@@ -1,6 +1,19 @@
 # M1 progress and evidence — 2026-11-01
 
-## Python tooling repair and PR verification
+## Final acceptance packet — conditional owner acceptance
+
+Current recommendation: **CONDITIONAL PASS**, not the historical FAIL below.
+Final candidate `07a87687d2b4bd4fae962522cccddf75a1249294` passed all four
+[Windows/Linux PR jobs](https://github.com/JBABIRD/BlenderNURBS/actions/runs/41357913864).
+The [final acceptance summary](../M1_ACCEPTANCE.md) records the evidence, numerical
+and host limits, baseline screenshot qualifications and remaining packaging risks.
+The owner conditionally accepted M1 on 2026-11-01 for an experimental development
+prototype, retaining all limits and risks. Final documentation-head CI, PR #1 merge,
+annotated `v0.1.0-m1` tagging, Windows Blender 5.2 packaging and exact-ZIP tests are
+authorized in that order. They do not authorize M2. The records below describe earlier
+checkpoints and do not supersede this current status.
+
+## Historical checkpoint: Python tooling repair and PR verification
 
 The owner authorized `dev/m1-acceptance-tooling` and
 [PR #1](https://github.com/JBABIRD/BlenderNURBS/pull/1), which remains unmerged.
@@ -14,7 +27,7 @@ for `540870a`; final-head CI must also pass. See the controlling updated
 Current recommendation is CONDITIONAL PASS pending final-head CI and owner
 review; the historical rejection below is retained. M2 remains prohibited.
 
-## Independent acceptance update: FAIL; M1 remains open
+## Historical independent acceptance update: FAIL before tooling repair
 
 The independent acceptance review is complete. See
 [M1_ACCEPTANCE.md](../M1_ACCEPTANCE.md) for the controlling recommendation and

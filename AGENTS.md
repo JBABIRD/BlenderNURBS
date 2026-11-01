@@ -4,7 +4,7 @@
 
 Architecture and M1 are approved in principle, subject to the owner's Rust-first and millimeter corrections recorded in docs/ROADMAP.md. Update the design and verify Rust, Windows build dependencies, PyO3 compatibility and Blender Python before implementation; report the revised plan and blockers first. M1 functionality remains unchanged. Later phases require separate approval.
 
-M1 is now under acceptance freeze: no new features, only review tests, evidence and corrections required by acceptance findings. M1_ACCEPTANCE.md currently recommends FAIL pending quality/remote-CI gates. No M2 work is authorized without owner acceptance of M1 and separate explicit M2 approval.
+M1 remains feature frozen. The current recommendation is CONDITIONAL PASS; the historical FAIL is superseded. The owner conditionally accepted M1 for the first experimental Windows Blender 5.2 prototype with all documented risks retained. Final documentation commit, passing mandatory CI, PR #1 merge, annotated v0.1.0-m1 tag, packaging and exact-ZIP tests are authorized. No new geometry algorithms or tolerance relaxation. M2 requires separate explicit owner approval.
 
 Read README.md, docs/ARCHITECTURE.md, docs/CODING_STANDARDS.md, docs/TESTING.md and the current milestone before work. Follow the user's current instructions if they override these project defaults. Keep patches bounded and preserve unrelated work. No commits, publishing or scene cleanup are implied by a planning task.
 

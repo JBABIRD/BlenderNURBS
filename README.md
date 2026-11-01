@@ -1,6 +1,6 @@
 # NURBS surfacing project
 
-Status: independent M1 acceptance review recommends **FAIL**. Numerical and Blender findings have reviewed corrections, but mandatory Python quality gates are red and remote Windows CI has not run. M1 remains unaccepted, new feature work is frozen except for acceptance corrections, and M2 has not started.
+Status: independent M1 acceptance review recommends **CONDITIONAL PASS**. The owner conditionally accepted M1 for the first experimental development prototype, retaining all limitations and risks. All four reviewed Windows/Linux CI jobs pass; final documentation-head checks must pass before the authorized PR #1 merge and `v0.1.0-m1` baseline tag. The historical FAIL is separate in [M1_ACCEPTANCE.md](M1_ACCEPTANCE.md). Windows Blender 5.2 installable Prototype 0.1 packaging and exact-ZIP tests are authorized. M2 remains unauthorized.
 
 Goal: an open-source, Blender-integrated precision NURBS modeling system growing toward automotive surfacing workflows. Autodesk Alias is a scope reference, not a parity commitment or a source of code or proprietary test data. Class-A readiness requires explicit customer tolerances, fairness, usable tools, and independently reviewed evidence.
 

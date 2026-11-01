@@ -1,5 +1,13 @@
 # Active session task log
 
+## M1 owner acceptance and experimental distribution
+
+- Owner conditionally accepted M1 for the first prototype with every documented limit
+  retained; authorized final docs/CI, PR #1 merge, verified-main tag and Windows ZIP.
+- Lead `/root` retains sole live Blender ownership; no live Blender changes planned.
+  Packaging tests and screenshots use disposable isolated Blender processes only.
+- M2 remains unauthorized. No geometry algorithm or numerical threshold changes.
+
 ## Independent M1 acceptance review (active; features frozen)
 
 - Owner explicitly authorized independent reviewer agents and acceptance-only

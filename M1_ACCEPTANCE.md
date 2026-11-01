@@ -1,5 +1,95 @@
 # M1 independent acceptance review
 
+## Final M1 acceptance summary — current decision packet
+
+**Recommendation: CONDITIONAL PASS. Owner conditionally accepted M1 for the first
+development prototype on 2026-11-01, retaining every documented limitation and
+risk.** This is the
+current recommendation; the historical FAIL reproduced later in this document
+is superseded and is retained for audit. Passing CI is evidence, not owner approval.
+
+Reviewed candidate: `07a87687d2b4bd4fae962522cccddf75a1249294` on
+`dev/m1-acceptance-tooling`, [PR #1](https://github.com/JBABIRD/BlenderNURBS/pull/1).
+The final [PR run 41357913864](https://github.com/JBABIRD/BlenderNURBS/actions/runs/41357913864)
+completed successfully for that exact head: standalone Rust and Python/non-Blender
+integration on **both Windows and Linux**, all four jobs passing. This supersedes
+the earlier pending-final-head statements in the repair checkpoint below.
+
+The delivered M1 scope is standalone Rust IEEE 754 f64 rational curves in canonical
+millimeters, degree 1–5 open clamped evaluation and first/second derivatives,
+endpoint gap/tangent diagnostics with singular handling, bit-exact versioned
+storage, immutable entity revisions and atomic transactions, and disposable
+Blender curve/control-cage display with undo/redo and save/reopen persistence.
+Python remains integration/automation/reference tooling through PyO3/maturin.
+No M2 scope or acceptance-threshold relaxation is included.
+
+Acceptance evidence includes 11 Rust and 17 project Python tests, 190 independent
+Decimal-100 centered probes, 21 adverse probes, 135 contract probes, four detected
+seeded defects, 14 Blender adversarial phases, corrected-wheel combined Blender
+create/reopen/undo/redo tests, and a real-host typing/RNA probe. Rust formatting,
+Clippy with warnings denied, Ruff and strict mypy pass. Three independent component
+reviewers supplied the linked reports below. Seven original viewport screenshots
+were independently inspected; they remain baseline visual evidence.
+
+Normalized Decimal position/first/second residual maxima were
+`7.239554360041238e-16`, `1.530804154090081e-14`, and
+`8.24501589106393e-13`, against unchanged budgets `1e-11`, `1e-9`, `1e-7`.
+Finite automotive-scale samples do not prove accuracy for every possible input.
+No unresolved demonstrated critical or major defect remains within the tested
+supported scope. Historical CI-01 (Python gates) and CI-02 (remote Windows
+execution) are resolved by the repair and final-head run.
+
+### Conditions, known limitations and release risks
+
+- **Numerical envelope:** periodic/unclamped curves, derivatives above two and
+  other excluded domains remain unsupported. Valid but ill-conditioned inputs,
+  extreme weights/parameters, unsafe subnormal arithmetic or excessive coordinate
+  spacing may reject explicitly. Large absolute offsets require a suitable local
+  frame; serialization preserving bits does not promise evaluability. Zero-speed
+  endpoints retain gap diagnostics but cannot receive a tangent pass.
+- **Host scope and resources:** display publication supports the active scene in
+  Object Mode. Wrong/shared caches and unrepresentable float32 display values
+  reject before publication. There is a per-curve cap, but no independently verified
+  aggregate memory budget or exhaustive memory-pressure/GUI-context coverage.
+  Successful native publication followed by cache cleanup failure returns/stores
+  a warning and may leave disposable resources; this is not rollback or permission
+  to purge user data.
+- **Display evidence:** fixed 128-segment-per-span sampling is neither adaptive nor
+  a certified geometric bound. Observed display vertex error is about 0.00011501 mm
+  and sampled midpoint-to-segment discrepancy 0.1780107141 mm. Thin overview strokes,
+  overlapping straight cages and cages bridging discontinuities remain visual limits.
+  The seven screenshots were not recaptured for the typing repair; original GUI
+  Escape-cancel evidence was inspected rather than independently replayed in review.
+  Meshes/viewport curves never become mathematical authority.
+- **Compatibility and storage:** actual Blender coverage is Windows x64 Blender
+  5.2.3 LTS with bundled CPython 3.13.13. Linux CI checks the standalone/binding
+  path, not Linux Blender. No other Blender/platform matrix is certified. Native
+  schema v0 has no implemented migration ecosystem. Boundary stubs describe only M1.
+- **Development distribution:** the reviewed wheel/manual-loading path is not yet
+  a validated installable Blender package. Native ABI/platform compatibility,
+  packaging layout, clean install/enable/disable/reinstall, bundled licenses/notices
+  and artifact hashes must be checked for the development build. No automatic
+  dependency download, extension-store publication, production stability, latency
+  guarantee, Class-A certification or manufacturing suitability is claimed.
+
+### Owner gate and post-acceptance sequence
+
+The owner explicitly accepted only the bounded M1 candidate with these limits for
+the first experimental development prototype. Authorized actions are committing
+this packet, final-head CI verification, merging PR #1 only after passing checks,
+annotated tag `v0.1.0-m1` on verified main, and packaging/testing the Windows Blender
+5.2 extension ZIP. These actions do not authorize M2 or production release claims.
+
+After explicit owner acceptance: record the accepted scope and candidate in the
+roadmap, ensure PR #1's then-current mandatory checks pass, merge it, and tag the
+approved merged baseline. Record the tag and exact merge SHA. Then prepare
+**Blender NURBS Prototype 0.1** as an installable development build with its supported
+Blender/Python/platform requirements, license notices, installation instructions,
+checksums and reproducible build/test evidence. Test installation and persistence
+in disposable Blender environments before describing the package as usable.
+Any packaging correction must preserve M1 and rerun affected gates; no M2 feature
+work is authorized by acceptance, merge, tagging or development packaging.
+
 ## Tooling blocker repair, 2026-11-01
 
 Current candidate branch: `dev/m1-acceptance-tooling`, based on `53801e1`.
@@ -64,7 +154,13 @@ reruns. Stubs cover the M1 boundary only and are not a complete SDK. The origina
 GUI screenshot evidence was not recaptured by this typing-only correction.
 Only the owner can accept M1; M2 still requires explicit approval.
 
-Date: 2026-11-01. **Recommendation: FAIL — M1 is not accepted. M2 remains prohibited.**
+## Historical review — superseded FAIL, retained verbatim below
+
+The following report describes the pre-repair state. Its red tooling gates,
+missing remote, and required-next-action statements are historical, not current.
+Use the final summary above for the current recommendation and owner gate.
+
+Date: 2026-11-01. **Historical recommendation: FAIL — M1 was not accepted.**
 
 The independent kernel and Blender component reviews conditionally pass the bounded
 corrected implementation, but mandatory Python quality gates fail and remote
