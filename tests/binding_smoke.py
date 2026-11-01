@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Run against an extracted wheel; callable inside Blender without touching its scene."""
+
 import json
 import math
-from pathlib import Path
 import struct
 import sys
 import sysconfig
+from pathlib import Path
 
 
 def run():
@@ -31,10 +32,17 @@ def run():
         pass
     else:
         raise AssertionError("Implicit string conversion accepted")
-    return {"status": "pass", "finite_f64_fixtures": len(fixtures), "nonfinite_rejections": 3,
-            "max_roundtrip_residual_mm": 0.0, "unit": native.CANONICAL_LENGTH_UNIT,
-            "python": sys.version, "soabi": sysconfig.get_config_var("SOABI"),
-            "module": native.__file__, "pyo3": native.PYO3_VERSION}
+    return {
+        "status": "pass",
+        "finite_f64_fixtures": len(fixtures),
+        "nonfinite_rejections": 3,
+        "max_roundtrip_residual_mm": 0.0,
+        "unit": native.CANONICAL_LENGTH_UNIT,
+        "python": sys.version,
+        "soabi": sysconfig.get_config_var("SOABI"),
+        "module": native.__file__,
+        "pyo3": native.PYO3_VERSION,
+    }
 
 
 if __name__ == "__main__":

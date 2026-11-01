@@ -1,5 +1,18 @@
 # Phased roadmap and approval gate
 
+## Conditional owner acceptance of M1 for Prototype 0.1
+
+On 2026-11-01 the owner explicitly conditionally accepted M1 for the first experimental
+development prototype, retaining all documented limits and release risks in
+M1_ACCEPTANCE.md. Authorized scope: commit the final acceptance packet on the
+existing development branch, pass all final mandatory CI jobs, merge PR #1, annotate
+`v0.1.0-m1` on verified main, package the compatible Rust/PyO3 wheel in a Windows
+Blender 5.2 extension, and test the exact ZIP in clean Blender with creation, control
+cages, save/reopen and undo/redo plus screenshots and installation guidance.
+This is bounded M1 development distribution approval, not production certification.
+No new geometry algorithms, relaxed numerical gates or M2 work are authorized.
+The historical planning/review checkpoints below remain audit records.
+
 Status: architecture and unchanged M1 functionality approved in principle, with mandatory Rust-first and millimeter corrections from the owner on 2026-11-01. Documentation and environment verification precede implementation; see M1_IMPLEMENTATION_PLAN.md for findings and blockers. Milestones are capability gates, not calendar promises. Staffing, budgets and measured throughput are not established.
 
 | Phase | Deliverable | Exit gate / dependency |
