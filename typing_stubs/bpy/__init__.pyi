@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-from . import types as types, utils as utils
+from . import types as types
+from . import utils as utils
 from .types import Collection, Context, Curve, NamedCollection, Object, Scene
 
 class Curves(NamedCollection[Curve]):

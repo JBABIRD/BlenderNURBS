@@ -1,5 +1,19 @@
 # M1 progress and evidence — 2026-11-01
 
+## Python tooling repair and PR verification
+
+The owner authorized `dev/m1-acceptance-tooling` and
+[PR #1](https://github.com/JBABIRD/BlenderNURBS/pull/1), which remains unmerged.
+Ruff formatting/lint and strict mypy now pass with concrete first-party boundary
+stubs and runtime validation. No strictness/rule relaxation or Rust mathematics
+change was made. Rust tests/fmt/Clippy, 17 Python tests, independent numerical
+probes, four mutation checks, Blender create/reopen/undo/redo, runtime typing and
+all 14 adversarial phases passed. The actual PR Windows and Linux jobs passed
+for `540870a`; final-head CI must also pass. See the controlling updated
+[acceptance report](../M1_ACCEPTANCE.md) for exact evidence and retained limits.
+Current recommendation is CONDITIONAL PASS pending final-head CI and owner
+review; the historical rejection below is retained. M2 remains prohibited.
+
 ## Independent acceptance update: FAIL; M1 remains open
 
 The independent acceptance review is complete. See

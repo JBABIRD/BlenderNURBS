@@ -129,8 +129,9 @@ def run(python: str, wheel_dir: Path | None) -> None:
         [python, "-m", "ruff", "--version"],
         [python, "-m", "mypy", "--version"],
         [python, "-m", "pytest", "--version"],
-        [python, "-m", "ruff", "format", "--check", "adapters", "tests", "tools"],
-        [python, "-m", "ruff", "check", "adapters", "tests", "tools"],
+        [python, "-m", "ruff", "format", "--check", "adapters", "tests", "tools", "typing_stubs"],
+        [python, "-m", "ruff", "check", "adapters", "tests", "tools", "typing_stubs"],
+        [python, "-m", "mypy", "--strict", "typing_stubs"],
         [python, "-m", "mypy", "--strict", "adapters/blender_nurbs", "--exclude", "testing"],
         [python, "-m", "pytest", "-q", "tests/test_curves.py", "tests/test_m1.py"],
     ]

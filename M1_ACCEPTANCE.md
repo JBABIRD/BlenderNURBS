@@ -22,7 +22,7 @@ Actual local evidence (`artifacts/tooling-repair`, not source-controlled bulk da
 | Check | Result and evidence |
 |---|---|
 | Rust tests / fmt / workspace Clippy / source boundaries | PASS, `rust-source-checks.json`; 11 Rust unit tests, warnings denied |
-| Ruff format / lint / mypy strict / pytest | PASS, `python-tooling.json`; 22 Python files formatted, zero lint/type errors, 17 tests |
+| Ruff format / lint / mypy strict / pytest | PASS, `python-tooling.json`; 30 Python/stub files formatted, zero lint/type errors, 17 tests; all eight stub files also pass strict mypy |
 | Independent numerical review rerun | PASS, `numerical/adversarial.json` and `verification.json`; recorded project residual maxima reproduced exactly |
 | Seeded kernel defect detection | PASS, all four mutants detected; `mutations/report.json` |
 | Decimal-100 centered position/first/second normalized residual maxima | 7.239554360041238e-16 / 1.530804154090081e-14 / 8.24501589106393e-13; no failed contracts or adverse successful result outside budget |
@@ -45,10 +45,24 @@ then `acceptance_combined.py -- create` and `-- reopen`. Each phase listed in
 `blender-adversarial.json` is independently runnable with `acceptance_adversarial.py
 -- PHASE`. All use disposable fixtures; the user's live scene was untouched.
 
-PR/remote CI verification is pending at this checkpoint. Recommendation remains
-**FAIL pending mandatory remote checks**. Existing conditioning, host-context and
-baseline visual-evidence limitations below remain. Only the owner can accept M1;
-M2 still requires explicit approval.
+[PR #1](https://github.com/JBABIRD/BlenderNURBS/pull/1) is open and unmerged.
+The actual [PR workflow run 41357616242](https://github.com/JBABIRD/BlenderNURBS/actions/runs/41357616242)
+for `540870a606dadf0aaba902d47f51ff4289b5b18e` passed all four jobs: standalone
+Rust and Python/non-Blender integration on both Windows and Linux. Windows job
+`125000957019` reports success for wheel build, binding Clippy, analytic/reference
+and transaction integration, source boundaries, Ruff, strict mypy and pytest;
+job `125000957006` passed Rust formatting, tests and standalone Clippy. Logs and
+numerical/tooling artifacts were uploaded successfully. The follow-up extends
+the same quality gates to the stub files and records this evidence; its final
+head must also pass CI before merge.
+
+**Current recommendation: CONDITIONAL PASS**, superseding the historical FAIL
+below for the repaired candidate, subject to final-head CI and owner review of
+the already documented conditioning, host-context and baseline visual-evidence
+limitations. No unresolved critical or major tooling defects were found in the
+reruns. Stubs cover the M1 boundary only and are not a complete SDK. The original
+GUI screenshot evidence was not recaptured by this typing-only correction.
+Only the owner can accept M1; M2 still requires explicit approval.
 
 Date: 2026-11-01. **Recommendation: FAIL — M1 is not accepted. M2 remains prohibited.**
 
