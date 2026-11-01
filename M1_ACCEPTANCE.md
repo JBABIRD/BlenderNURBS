@@ -1,5 +1,55 @@
 # M1 independent acceptance review
 
+## Tooling blocker repair, 2026-11-01
+
+Current candidate branch: `dev/m1-acceptance-tooling`, based on `53801e1`.
+The historical review below is retained as the record of the original rejection.
+Remote repository is now configured as `JBABIRD/BlenderNURBS`; the first main-branch
+[Windows/Linux run](https://github.com/JBABIRD/BlenderNURBS/actions/runs/41354971623)
+failed its Python tooling gates. The owner authorized a development branch and PR.
+No M2 work or Rust/kernel/domain/binding mathematics changes are included.
+
+Ruff formatting and safe fixes were applied to adapters, tests and tools, with
+remaining import/line-length/unused-binding errors corrected manually. Strict
+mypy remains enabled and Ruff rules are unchanged. The adapter now has explicit
+types and checked boundaries for host metadata and curve data. First-party narrow
+Blender/mathutils and PyO3 declarations in `typing_stubs` contain no `Any` escape
+hatches or blanket ignores. They affect static analysis only. Runtime RNA property
+registration is preserved and tested against actual Blender.
+
+Actual local evidence (`artifacts/tooling-repair`, not source-controlled bulk data):
+
+| Check | Result and evidence |
+|---|---|
+| Rust tests / fmt / workspace Clippy / source boundaries | PASS, `rust-source-checks.json`; 11 Rust unit tests, warnings denied |
+| Ruff format / lint / mypy strict / pytest | PASS, `python-tooling.json`; 22 Python files formatted, zero lint/type errors, 17 tests |
+| Independent numerical review rerun | PASS, `numerical/adversarial.json` and `verification.json`; recorded project residual maxima reproduced exactly |
+| Seeded kernel defect detection | PASS, all four mutants detected; `mutations/report.json` |
+| Decimal-100 centered position/first/second normalized residual maxima | 7.239554360041238e-16 / 1.530804154090081e-14 / 8.24501589106393e-13; no failed contracts or adverse successful result outside budget |
+| Blender native/host typing contract | PASS, `typing-runtime.json`; 36 native members, real RNA enum, concrete value types and preserved scene objects |
+| Blender combined corrected-wheel create/reopen | PASS, `artifacts/acceptance/corrected/blender-combined/{create,reopen}.json`; embedded 17 numerical tests, undo/redo, rollback, save/reopen, scale and isolation |
+| Blender adversarial phases | PASS, all 14 process exits zero in `blender-adversarial.json`; individual `blender-*.log` files |
+
+Environment: Rust/Cargo 1.99.1, Ruff 0.14.3, mypy 1.18.2, pytest 8.4.2,
+Blender 5.2.3 LTS / bundled CPython 3.13.13. Corrected native wheel hash remains
+`fc1b3f144a0d2d904a67e6d8dadb34b0e4eec27a0518823333cb2f3456b8a6fa`.
+The initial source-check invocation used system Python 3.10 and failed to import
+`tomllib`; rerunning with bundled Python 3.13 passed. This was an interpreter
+selection error, not a waived gate.
+
+Reproduce source/Rust checks with bundled Python running `tools/run_m1_checks.py`;
+run `tools/acceptance_ci_checks.py run --wheel-dir artifacts/acceptance/corrected/extracted`
+using the hash-locked dev environment. Run Blender with `--background --factory-startup
+--python-exit-code 1 --python` and `adapters/blender_nurbs/testing/typing_runtime.py`,
+then `acceptance_combined.py -- create` and `-- reopen`. Each phase listed in
+`blender-adversarial.json` is independently runnable with `acceptance_adversarial.py
+-- PHASE`. All use disposable fixtures; the user's live scene was untouched.
+
+PR/remote CI verification is pending at this checkpoint. Recommendation remains
+**FAIL pending mandatory remote checks**. Existing conditioning, host-context and
+baseline visual-evidence limitations below remain. Only the owner can accept M1;
+M2 still requires explicit approval.
+
 Date: 2026-11-01. **Recommendation: FAIL — M1 is not accepted. M2 remains prohibited.**
 
 The independent kernel and Blender component reviews conditionally pass the bounded

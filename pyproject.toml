@@ -26,6 +26,7 @@ line-length = 100
 select = ["E", "F", "I"]
 
 [tool.mypy]
+mypy_path = ["typing_stubs"]
 python_version = "3.13"
 strict = true
 files = ["adapters/blender_nurbs"]

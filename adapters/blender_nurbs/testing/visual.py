@@ -1,11 +1,13 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Capture actual disposable Blender UI viewports, not renders or mockups."""
+
 import hashlib
+import importlib
 import json
 import math
-from pathlib import Path
 import sys
 import traceback
+from pathlib import Path
 
 import bpy
 from mathutils import Euler, Quaternion, Vector
@@ -15,7 +17,7 @@ RUN = ROOT / "artifacts/m1-completion"
 SHOTS = RUN / "screenshots"
 SHOTS.mkdir(exist_ok=True)
 sys.path[:0] = [str(RUN / "extracted"), str(ROOT / "adapters")]
-import blender_nurbs as adapter
+adapter = importlib.import_module("blender_nurbs")
 
 adapter.register()
 bpy.context.preferences.view.show_splash = False
@@ -56,7 +58,9 @@ def step():
         if state["cancel_phase"] == 0:
             state["objects_before_cancel"] = sorted(o.name for o in scene.objects)
             with bpy.context.temp_override(window=window, area=area):
-                assert bpy.ops.nurbs_m1.create_fixture("INVOKE_DEFAULT", kind="ARC") == {"RUNNING_MODAL"}
+                assert bpy.ops.nurbs_m1.create_fixture("INVOKE_DEFAULT", kind="ARC") == {
+                    "RUNNING_MODAL"
+                }
             state["cancel_phase"] = 1
             return 1.0
         if state["cancel_phase"] == 1:
@@ -66,16 +70,43 @@ def step():
         if state["cancel_phase"] == 2:
             assert adapter.PAYLOAD not in scene
             assert state["objects_before_cancel"] == sorted(o.name for o in scene.objects)
-            (RUN / "ui-dialog-cancel.json").write_text(json.dumps(dict(status="pass", method="invoke dialog then simulated Escape in disposable UI", canonical_document_created=False)))
+            (RUN / "ui-dialog-cancel.json").write_text(
+                json.dumps(
+                    dict(
+                        status="pass",
+                        method="invoke dialog then simulated Escape in disposable UI",
+                        canonical_document_created=False,
+                    )
+                )
+            )
             state["cancel_phase"] = 3
         if state["index"] >= len(shots):
-            (RUN / "screenshots.json").write_text(json.dumps(dict(status="captured; inspection pending",
-                blender=bpy.app.version_string, python=sys.version, shots=state["metadata"],
-                wheel_sha256=hashlib.sha256(next((RUN/"wheels").glob("*.whl")).read_bytes()).hexdigest(),
-                numerical_report_sha256=hashlib.sha256((RUN/"numerical.json").read_bytes()).hexdigest(),
-                source_sha256={p.relative_to(ROOT).as_posix():hashlib.sha256(p.read_bytes()).hexdigest()
-                               for scope in ("crates", "bindings", "adapters") for p in (ROOT/scope).rglob("*")
-                               if p.is_file() and p.suffix in (".rs", ".py", ".toml")}), indent=2)+"\n")
+            (RUN / "screenshots.json").write_text(
+                json.dumps(
+                    dict(
+                        status="captured; inspection pending",
+                        blender=bpy.app.version_string,
+                        python=sys.version,
+                        shots=state["metadata"],
+                        wheel_sha256=hashlib.sha256(
+                            next((RUN / "wheels").glob("*.whl")).read_bytes()
+                        ).hexdigest(),
+                        numerical_report_sha256=hashlib.sha256(
+                            (RUN / "numerical.json").read_bytes()
+                        ).hexdigest(),
+                        source_sha256={
+                            p.relative_to(ROOT).as_posix(): hashlib.sha256(
+                                p.read_bytes()
+                            ).hexdigest()
+                            for scope in ("crates", "bindings", "adapters")
+                            for p in (ROOT / scope).rglob("*")
+                            if p.is_file() and p.suffix in (".rs", ".py", ".toml")
+                        },
+                    ),
+                    indent=2,
+                )
+                + "\n"
+            )
             bpy.ops.wm.quit_blender()
             return None
         kind, name, location, distance, oblique = shots[state["index"]]
@@ -87,20 +118,39 @@ def step():
             adapter.sync_document(scene, tx.commit(doc))
             space.region_3d.view_location = Vector(location)
             space.region_3d.view_distance = distance
-            space.region_3d.view_rotation = (Euler((math.radians(58), 0, math.radians(-25))).to_quaternion()
-                                              if oblique else Quaternion((1, 0, 0, 0)))
+            space.region_3d.view_rotation = (
+                Euler((math.radians(58), 0, math.radians(-25))).to_quaternion()
+                if oblique
+                else Quaternion((1, 0, 0, 0))
+            )
             area.tag_redraw()
             bpy.context.view_layer.update()
             state["ready"] = True
             return 2.0
         with bpy.context.temp_override(window=window, area=area):
-            bpy.ops.screen.screenshot_area(filepath=str(SHOTS / (name + ".png")), check_existing=False)
-        state["metadata"].append(dict(file=name+".png", fixture=kind, fixture_sha256=hashlib.sha256(curve_bytes(kind)).hexdigest(),
-            view="oblique orthographic" if oblique else "top orthographic", location=location, distance=distance,
-            rotation=list(space.region_3d.view_rotation), shading="Solid/Object color/Flat", units="mm",
-            scene_scale_length=scene.unit_settings.scale_length, window_size=[window.width, window.height],
-            area_size=[area.width, area.height], numerical_report="../numerical.json",
-            observation_expected="cyan Rust-evaluated path, orange control cage/crosses; sampled display"))
+            bpy.ops.screen.screenshot_area(
+                filepath=str(SHOTS / (name + ".png")), check_existing=False
+            )
+        state["metadata"].append(
+            dict(
+                file=name + ".png",
+                fixture=kind,
+                fixture_sha256=hashlib.sha256(curve_bytes(kind)).hexdigest(),
+                view="oblique orthographic" if oblique else "top orthographic",
+                location=location,
+                distance=distance,
+                rotation=list(space.region_3d.view_rotation),
+                shading="Solid/Object color/Flat",
+                units="mm",
+                scene_scale_length=scene.unit_settings.scale_length,
+                window_size=[window.width, window.height],
+                area_size=[area.width, area.height],
+                numerical_report="../numerical.json",
+                observation_expected=(
+                    "cyan Rust-evaluated path, orange control cage/crosses; sampled display"
+                ),
+            )
+        )
         state["index"] += 1
         state["ready"] = False
         return 0.2

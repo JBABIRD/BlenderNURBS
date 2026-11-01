@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+from collections.abc import Sequence
+
+class PropertyDeferred: ...
+
+def EnumProperty(*, name: str, items: Sequence[tuple[str, str, str]]) -> PropertyDeferred: ...
