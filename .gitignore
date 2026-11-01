@@ -1,0 +1,9 @@
+# Local generated evidence and build environments
+.pytest_cache/
+/artifacts/
+/target/
+/.venv/
+__pycache__/
+*.pyc/
+*.pyd/
+.env

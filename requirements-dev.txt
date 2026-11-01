@@ -1,0 +1,6 @@
+# Development-only direct pins. Transitives and artifact hashes are resolved into
+# requirements-dev.lock; upstream notices/intake evidence are retained separately.
+maturin==1.16.0
+ruff==0.14.3
+mypy==1.18.2
+pytest==8.4.2

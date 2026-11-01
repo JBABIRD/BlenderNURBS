@@ -1,0 +1,17 @@
+[package]
+name = "nurbs-python"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "MIT"
+publish = false
+
+[lib]
+name = "nurbs_native"
+crate-type = ["cdylib"]
+
+[dependencies]
+nurbs-kernel = { path = "../../crates/nurbs_kernel" }
+nurbs-domain = { path = "../../crates/nurbs_domain" }
+pyo3 = { version = "=0.27.1", features = ["extension-module"] }
+

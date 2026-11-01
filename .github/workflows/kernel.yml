@@ -1,0 +1,88 @@
+name: M1 acceptance
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  rust-standalone:
+    name: Standalone Rust / ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install and record pinned Rust
+        run: |
+          rustup show > rust-environment.log 2>&1
+          rustc -vV >> rust-environment.log 2>&1
+          cargo -V >> rust-environment.log 2>&1
+      - name: Rust formatting
+        run: cargo fmt --all --check > rust-format.log 2>&1
+      - name: Blender/Python-independent unit tests
+        if: ${{ !cancelled() }}
+        run: cargo test -p nurbs-kernel -p nurbs-domain --locked > rust-tests.log 2>&1
+      - name: Standalone Clippy
+        if: ${{ !cancelled() }}
+        run: cargo clippy -p nurbs-kernel -p nurbs-domain --all-targets --locked -- -D warnings > rust-clippy.log 2>&1
+      - name: Upload Rust check logs, including failed gates
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rust-checks-${{ matrix.os }}
+          path: rust-*.log
+          if-no-files-found: warn
+
+  python-and-binding:
+    name: Python and non-Blender integration / ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    env:
+      PYO3_PYTHON: python
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Install pinned Rust and record interpreter
+        run: |
+          rustup show
+          python tools/python_environment.py
+      - name: Install hash-locked development tools
+        run: python -m pip install --require-hashes -r requirements-dev-lock.txt
+      - name: Build CPython wheel without Blender
+        run: maturin build --release --locked --interpreter python --out artifacts/kernel-20261101/wheels
+      - name: Binding Clippy
+        if: ${{ !cancelled() }}
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Analytic/reference, serialization and transaction integration
+        if: ${{ !cancelled() }}
+        run: python tools/test_kernel.py
+      - name: Original-source boundaries
+        if: ${{ !cancelled() }}
+        run: python tools/source_checks.py
+      - name: Ruff formatting/lint, strict public API types and pytest
+        if: ${{ !cancelled() }}
+        # Records every check and still runs pytest if a style/type gate fails.
+        # Genuine failures: no continue-on-error or blanket ignores.
+        run: python tools/acceptance_ci_checks.py run --wheel-dir artifacts/kernel-20261101/extracted
+      - name: Upload independent numerical and tooling evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: m1-acceptance-${{ matrix.os }}
+          path: |
+            artifacts/kernel-20261101/*.json
+            artifacts/acceptance/ci/python-tooling.json
+          if-no-files-found: warn

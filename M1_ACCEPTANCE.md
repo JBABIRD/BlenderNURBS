@@ -1,0 +1,222 @@
+# M1 independent acceptance review
+
+Date: 2026-11-01. **Recommendation: FAIL — M1 is not accepted. M2 remains prohibited.**
+
+The independent kernel and Blender component reviews conditionally pass the bounded
+corrected implementation, but mandatory Python quality gates fail and remote
+Windows CI has not executed. These are blocking acceptance gaps, not evidence of a
+green milestone. No production feature development, M2 work, commits or publishing
+was performed during this review; production edits were limited to reproduced
+acceptance findings.
+
+## Independence and reviewed revisions
+
+Three newly assigned agents did not implement the reviewed components:
+
+| Reviewer | Scope | Independent report |
+|---|---|---|
+| `/root/kernel_acceptance` | Rust geometry/domain, algorithms, units, tolerances, serialization, transactions, binding | [Kernel review](docs/reviews/KERNEL_REVIEW.md) |
+| `/root/blender_acceptance` | Display, persistence, undo/redo, scene isolation, all seven screenshots | [Blender review](docs/reviews/BLENDER_REVIEW.md) |
+| `/root/ci_acceptance` | Windows/Linux workflow and isolated Python tooling | [CI review](docs/reviews/CI_REVIEW.md) |
+
+The lead implemented the original components and coordinated corrections; it is not
+the sole numerical reviewer. Reviewers independently verified corrections without
+editing production. Reviewer turns briefly hit a session usage limit, then resumed;
+the final kernel and Blender reports include completed corrected-build retests.
+No agent called live Blender MCP during acceptance. All Blender tests used separate
+factory-startup processes and disposable files; the lead retained live-scene ownership.
+
+There are no Git commits or configured remotes. Revisions are identified by hashes:
+
+- Frozen baseline wheel: `364b97f9bba82be6b1af0df83c221aeb07124c2fffc8c0dbed2cc01def8b282e`.
+- Corrected wheel: `fc1b3f144a0d2d904a67e6d8dadb34b0e4eec27a0518823333cb2f3456b8a6fa`.
+- Final corrected adapter: `9b429b2df6ad90de973be6bc528d8aa1488348fe881b32be65a17d4538ed2903`.
+
+Original artifacts remain under artifacts/m1-completion. Frozen source copies and
+the source/hash manifest are under artifacts/acceptance/baseline and
+artifacts/acceptance/manifest.json. Corrected evidence is separate; it does not
+overwrite the baseline reports, wheel, extracted extension or screenshots.
+
+## Acceptance criteria and evidence
+
+The [roadmap](docs/ROADMAP.md) and [testing contract](docs/TESTING.md) remain the
+acceptance standard. Their normalized numerical thresholds were not relaxed.
+
+| Criterion | Result | Evidence |
+|---|---|---|
+| Blender/Python-independent Rust f64 kernel and domain | PASS | std-only kernel; domain depends only on kernel; independent Cargo tests and source review |
+| Validated full knots, positive weights, degree/domain/side rules and typed failures | PASS for tested supported inputs after corrections | 135 independent contract/corruption/transaction probes and project regression tests |
+| Analytic lines, polynomial/rational curves, first/second derivatives, repeated knots and degenerate endpoints | PASS on recorded corpus | 17 project Python tests, 11 Rust tests and independent Decimal-100 probes |
+| Approved position/first/second budgets | PASS on admitted centered fixtures | Numerical table below; unsupported conditioning is classified explicitly |
+| Independent references, seeded-defect detection and finite-difference supplements | PASS on recorded cases | Independent Decimal product-rule reference; existing scalar de Boor oracle; four corrected-source mutants detected; step sweep |
+| Lossless versioned storage and units | PASS on recorded cases | f64 bit round trips, CRC/version/corruption/unknown-unit tests, mm/source-unit metadata, physical scale checks |
+| Immutable revisions and atomic modeling behavior | PASS under documented contract | Exact-base stale/branch rejection, immutable snapshots, rollback/context cancellation and Blender publication tests |
+| Blender enable/disable, create, cancel, undo/redo, save/reopen and cache isolation | CONDITIONAL PASS | Fourteen independent phases plus corrected-wheel/adapter combined Blender tests; supported-context/range limits apply |
+| Seven actual viewport views inspected with linked metadata | PASS as baseline visual evidence | All seven independently opened; PNG dimensions and fixture/wheel/report hashes match |
+| Benchmark baseline | PASS as measurement only | Original 10,000-call report retained; no latency promise or performance threshold |
+| Formatting, Clippy, unit/reference tests and Python quality tooling | FAIL overall | Rust checks pass; Python format/lint/strict types fail |
+| Actual remote Windows CI | NOT RUN / acceptance blocked | Workflow configured; no repository destination/ref or authenticated dispatch path established |
+
+Passing samples are observations, not global geometry proofs or Class-A certification.
+
+## Numerical accuracy and tolerance review
+
+Independent references use 100-digit Decimal arithmetic on exact f64 inputs and
+separately written piecewise polynomial/product-rule derivatives. They import no
+production numerical helpers or the existing scalar oracle. The centered corpus
+covers degrees 1–5, nonuniform/non-unit domains, sided repeated knots (including
+multiplicity p+1), rational weights and characteristic dimensions
+0.1/1000/6000/20000 mm. There are 190 centered accuracy probes and 21 additional
+adversarial probes. No corrected adversarial input returned success outside its
+tested corresponding budget.
+
+| Normalized quantity | Approved maximum | Frozen project report, independently reproduced | Corrected project report, independently reproduced | Corrected independent Decimal corpus |
+|---|---:|---:|---:|---:|
+| Position / L | 1e-11 | 2.5579538487363605e-16 | 2.842170943040401e-16 | 7.239554360041238e-16 |
+| First normalized-parameter derivative / L | 1e-9 | 2.9103830456733704e-14 | 5.820766091346741e-14 | 1.530804154090081e-14 |
+| Second normalized-parameter derivative / L | 1e-7 | 1.1175870895385742e-11 | 2.980232238769531e-11 | 8.24501589106393e-13 |
+
+L and physical residuals use millimeters. The independent reviewer recomputed every
+stored maximum and reran the project tests; neither report was accepted merely
+because its status field said pass. Corrected values differ because the arithmetic
+changed. Evidence: artifacts/acceptance/kernel/corrected/{adversarial.json,
+verification.json,existing-python.log,rust-tests.log}.
+
+The reviewed corrective policy uses first-control-point local-origin arithmetic,
+coordinate scaling, and weights normalized over the active support. Nonconstant
+curves reject when adjacent f64 coordinate spacing exceeds the existing position
+budget of 1e-11 times the maximum coordinate displacement from P[0]. Unsafe
+normalizations/products/divisions and subnormal active weights/coefficients reject
+explicitly. Exactly constant geometry has a documented exception. This narrows the
+supported conditioning envelope; it does not change a residual threshold or repair
+stored data. Serialization still preserves all bits even when evaluation is unsupported.
+
+Gap/tangent policy is separate: gap in mm, oriented angle in radians, and a caller
+speed floor for dC/dt with t normalized to [0,1]. Singular endpoints retain their
+gap, omit angle/tangent-pass, and cannot earn a tangent pass. Missing thresholds
+produce observations only. No universal automotive tolerance was invented.
+
+## Independent findings and dispositions
+
+No critical defect causing loss of authoritative native geometry was demonstrated.
+The following major defects existed in the frozen baseline and required correction:
+
+| ID / severity | Reproduced defect | Corrected disposition |
+|---|---|---|
+| K-01 Major | Nonzero homogeneous products underflowed to successful zero; inactive global weights also caused automotive-scale active-span errors up to 0.11855578 mm | Resolved in independent retest: scaled local arithmetic, active-support normalization and explicit conditioning rejection |
+| K-02 Major | Large-offset input returned success without a conditioning diagnostic; at 1e14 mm, f64 spacing 0.015625 mm exceeds a 2e-8 mm position gate for L=2000 mm | Resolved: explicitly Unsupported; no false world-space precision claim |
+| B-01 Major | A scene cache pointer could cause deletion of another scene's display | Resolved: target-scene root membership/shared-use validation before allocation/removal |
+| B-02 / B-02a Major | Cleanup failure, then failed console reporting, could raise after native data had already committed | Resolved: successful publication returns/stores an explicit deferred-cleanup warning; console I/O is best effort; selection publication remains inside rollback scope |
+| B-03 Major | Float32 display silently clamped 1e300 mm or underflowed 1e-300 mm while publishing canonical data | Resolved: range/shape validation before allocation/RNA assignment; rejected display leaves canonical scene state unchanged |
+| B-04 Major | Late display allocation/RNA failure leaked an owned Curve datablock | Resolved: validation first and per-allocation cleanup; independent malformed and post-allocation cases pass |
+| B-05 Major | Refreshing an inactive scene lost its owned selection | Resolved by explicit supported-context rejection before mutation; active-scene selection mapping is retained |
+| K-03 Minor | Malformed point shape leaked generic ValueError | Resolved: InvalidGeometryError |
+| K-04 Minor | Negative derivative order leaked OverflowError | Resolved: InvalidGeometryError |
+
+Independent reviewers conditionally pass their corrected component scopes. There
+are no remaining demonstrated major kernel/Blender correctness defects in those
+tested scopes. This is not a claim that arbitrary input, memory pressure or all UI
+contexts are proven safe.
+
+**Open major acceptance defects/gaps:**
+
+- **CI-01:** mandatory Python tooling is red. Final local run reports 18 files
+  requiring Ruff formatting, 127 Ruff lint errors and 51 strict mypy errors in the
+  public adapter (including missing/insufficient external/native typing and untyped
+  interfaces). pytest passes 17 tests. No blanket ignores, lowered gates or fake
+  type coverage were introduced. Full logs are in artifacts/acceptance/ci/python-tooling.json;
+  the original 19/148/48 baseline is preserved separately.
+- **CI-02:** remote Windows execution is missing. Configuration and local Windows
+  results cannot satisfy this requirement.
+
+**Minor limitations:** full-view strokes can be thin and straight cages overlap
+their paths; details complement them. Fixed preview sampling is not adaptive or
+certified. These do not change the f64 source or justify a precision claim.
+
+## CI status and reproducibility
+
+[Workflow](.github/workflows/kernel.yml) now includes push/PR/manual dispatch,
+Windows and Linux Rust jobs, Python 3.13 binding builds, full workspace Clippy,
+hash-locked Python tools, pytest/reference/serialization/transaction checks, source
+boundaries, Ruff and strict mypy. Later checks and artifact upload run despite an
+earlier failed gate; the aggregate remains red. Blender is not required by these jobs.
+
+Selected development tools: maturin 1.16.0, Ruff 0.14.3, mypy 1.18.2 and pytest 8.4.2.
+The independent CI reviewer created an isolated environment, verified 12 wheel
+hashes/licenses/notices before installing, and preserved intake evidence. Neither
+system Python nor Blender's Python was mutated.
+
+**Remote Windows status: NOT RUN. Run URL/ID: none.** This repository has no
+commits or remote; gh is absent from PATH. No configured target/authenticated
+dispatch route was established. The owner was asked for repository URL/ref and
+review-commit/push scope; no destination was supplied. No repository was guessed,
+created, published or pushed. That input is required to execute the configured CI.
+
+Local commands and complete output are recorded in the three reviewer reports.
+Examples, from the repository root:
+
+```powershell
+cargo fmt --all --check
+cargo test -p nurbs-kernel -p nurbs-domain --locked --offline
+cargo clippy --workspace --all-targets --locked --offline -- -D warnings
+```
+
+Clippy for the local bundled interpreter uses the explicit generated PyO3 config
+under artifacts/acceptance/corrected; a normal CI development interpreter supplies
+its own development library. No Blender program-directory installation is needed.
+
+## Separate Blender acceptance and screenshots
+
+Environment: Blender 5.2.3 LTS/e13b728c6880, bundled CPython 3.13.13 AMD64/GIL enabled,
+Windows build 26300; Rust/Cargo 1.99.1 and PyO3 0.27.1. Reproduction details,
+phase names and reviewed adapter hashes are in the independent Blender report.
+Each phase uses a new `--background --factory-startup --python-exit-code 1` process,
+not the user's live session. Baseline create precedes baseline reopen.
+
+The independent reviewer ran all 14 phases after corrections, including ownership,
+shared caches, cleanup/reporting failures, real RNA failure cleanup, extreme/tiny
+display, inactive/Edit contexts, malformed envelopes, metadata and original
+create/reopen/undo tests. They pass on the final adapter hash. The lead additionally
+tested the corrected native wheel and corrected adapter together, including 17
+numerical tests inside Blender and fresh-process reopen:
+
+```powershell
+& 'C:/Program Files/Blender Foundation/Blender 5.2/blender.exe' --background --factory-startup --python-exit-code 1 --python adapters/blender_nurbs/testing/acceptance_combined.py -- create
+& 'C:/Program Files/Blender Foundation/Blender 5.2/blender.exe' --background --factory-startup --python-exit-code 1 --python adapters/blender_nurbs/testing/acceptance_combined.py -- reopen
+```
+
+Combined artifacts are under artifacts/acceptance/corrected/blender-combined.
+Exact native bytes restore on undo/redo/reopen. Measured display centerline error
+is approximately 0.00011501 mm and sampled midpoint-to-segment discrepancy
+0.1780107141 mm across the fixtures/scales; neither is a certified global maximum
+or the evaluator accuracy threshold. POLY/bevel displays remain disposable.
+
+All seven original 1178×857 viewport PNGs were independently inspected:
+
+| Image | Observation |
+|---|---|
+| [line full](artifacts/m1-completion/screenshots/line_full.png) | Complete straight path; coincident cage is largely occluded |
+| [line detail](artifacts/m1-completion/screenshots/line_detail.png) | Endpoint and orange control cross coincide |
+| [arc full](artifacts/m1-completion/screenshots/arc_full.png) | Rational quarter arc visibly distinct from angular cage |
+| [arc detail](artifacts/m1-completion/screenshots/arc_detail.png) | Smooth path/cage corner resolved; intentional crop |
+| [nonplanar full](artifacts/m1-completion/screenshots/nonplanar_full.png) | Complete oblique shape, with thin overview strokes |
+| [nonplanar detail](artifacts/m1-completion/screenshots/nonplanar_detail.png) | Distinct cyan path and orange cage |
+| [repeated knot](artifacts/m1-completion/screenshots/repeated_full.png) | Cyan strips disconnected; control polygon may bridge the gap |
+
+Fixture, view, environment, wheel and numerical-report hashes match the frozen
+baseline. These are baseline visual evidence; they are not recaptured corrected-build
+images and do not prove numerical accuracy. The original GUI Escape-cancel report
+was inspected, not independently repeated as a new GUI test in this review.
+
+## Required next actions
+
+1. Correct the reported Python format/lint/public typing defects without suppressing
+   mandatory gates, then rerun all local quality checks and affected integration tests.
+2. Supply the intended remote repository/ref and permitted publication scope; execute
+   the Windows workflow and inspect its actual job logs/artifacts. Preserve Linux status separately.
+3. Review the explicit conditioning/context/cleanup-warning contracts and confirm the
+   final candidate's remaining visual/release limitations before owner acceptance.
+
+No acceptance threshold was relaxed. The feature freeze stays in force except
+for acceptance corrections. **FAIL is the overall recommendation until the open
+gates have evidence. Only the owner can accept M1; M2 requires separate explicit approval.**
