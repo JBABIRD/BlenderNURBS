@@ -7,7 +7,7 @@ import bpy
 from bpy.app.handlers import persistent
 from bpy.props import StringProperty
 
-from . import PAYLOAD, cv_overlay, cv_view
+from . import PAYLOAD, cv_numeric, cv_overlay, cv_view
 from .cv_selection import Mode, box_refs, ranked_hits
 
 _box: "Box | None" = None
@@ -16,7 +16,10 @@ _TOOL: type[bpy.types.WorkSpaceTool] | None = None
 
 def ready(context: bpy.types.Context) -> bool:
     return (
-        cv_view.active(context) and context.region is not None and context.region.type == "WINDOW"
+        not cv_numeric.active()
+        and cv_view.active(context)
+        and context.region is not None
+        and context.region.type == "WINDOW"
     )
 
 
@@ -35,6 +38,8 @@ class NURBS_M21_OT_activate(bpy.types.Operator):
 
     def execute(self, context: bpy.types.Context) -> set[str]:
         try:
+            if cv_numeric.active():
+                raise ValueError("Finish or cancel the numeric edit first")
             if self.action_id != "pick.cv" or context.mode != "OBJECT":
                 raise ValueError("CV inspection requires Object Mode and pick.cv")
             snapshot = cv_view.capture(context)
@@ -119,6 +124,7 @@ class NURBS_M21_OT_leave(bpy.types.Operator):
 
     def execute(self, context: bpy.types.Context) -> set[str]:
         try:
+            cv_numeric.cancel()
             bpy.ops.wm.tool_set_by_id(name=cv_view._previous_tool)
         except RuntimeError:
             bpy.ops.wm.tool_set_by_id(name="builtin.select_box")
@@ -137,6 +143,8 @@ class NURBS_M21_OT_visibility(bpy.types.Operator):
     def execute(self, context: bpy.types.Context) -> set[str]:
         try:
             snapshot = cv_view.capture(context)
+            if cv_numeric.active():
+                raise ValueError("Finish or cancel the numeric edit first")
             snapshot.entity(self.entity_id)
             cv_view._excluded = cv_view._excluded.symmetric_difference((self.entity_id,))
             cv_view.prune_hidden(context)
@@ -279,6 +287,9 @@ class NURBS_M21_OT_box(bpy.types.Operator):
 
 
 def draw_inspection(layout: bpy.types.UILayout, context: bpy.types.Context) -> None:
+    cv_numeric.draw(layout, context)
+    if cv_numeric.active():
+        return
     layout.label(text=cv_view._status)
     layout.label(text="Click: replace | Shift: add")
     layout.label(text="Ctrl: remove | B: box | Esc: leave")
@@ -389,6 +400,7 @@ def register(blocked: list[str]) -> None:
         bpy.utils.register_tool(_TOOL, after={"nurbs_m2.palette"}, separator=True)
         tool_registered = True
         cv_overlay.register()
+        cv_numeric.register()
         bpy.app.handlers.load_pre.append(invalidate_on_load)
         for handlers in (
             bpy.app.handlers.load_post,
@@ -398,6 +410,8 @@ def register(blocked: list[str]) -> None:
             handlers.append(refresh)
         bpy.app.handlers.depsgraph_update_post.append(changed)
     except Exception:
+        if cv_numeric._registered:
+            cv_numeric.unregister()
         cv_overlay.unregister()
         if tool_registered:
             bpy.utils.unregister_tool(_TOOL)
@@ -425,6 +439,7 @@ def unregister() -> None:
                         bpy.ops.wm.tool_set_by_id(name=previous)
                     except RuntimeError:
                         bpy.ops.wm.tool_set_by_id(name="builtin.select_box")
+    cv_numeric.unregister()
     invalidate_on_load(None)
     cv_overlay.unregister()
     if invalidate_on_load in bpy.app.handlers.load_pre:

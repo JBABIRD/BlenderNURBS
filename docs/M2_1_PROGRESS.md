@@ -91,3 +91,10 @@ Owner requested the next step after this inspection delivery. P2a is tracked on
 separate branch dev/m2.1-native-edit-drafts; see [native editing contracts and evidence](M2_1_NATIVE_EDITING.md). It adds private Rust drafts and an additive binding,
 without enabling Move/numeric editing in the 0.3.0 inspection ZIP. Both prior PRs
 remain unmerged.
+
+## Numeric session continuation
+
+After the owner resumed following a laptop restart, the next numeric UI/session step
+is tracked on dev/m2.1-numeric-preview. See [numeric preview workflow and contracts](M2_1_NUMERIC_PREVIEW.md). The separate 0.4.0 candidate enables explicit numeric edits;
+0.3.0 remains the historical read-only inspection build. Mouse-axis movement remains
+unimplemented, and PRs remain unmerged.

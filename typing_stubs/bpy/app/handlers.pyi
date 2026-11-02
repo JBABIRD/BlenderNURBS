@@ -14,3 +14,7 @@ load_post: list[Callable[[object], None]]
 undo_post: list[Callable[[object], None]]
 redo_post: list[Callable[[object], None]]
 depsgraph_update_post: list[Callable[[Scene, Depsgraph], None]]
+
+undo_pre: list[Callable[[object], None]]
+redo_pre: list[Callable[[object], None]]
+save_pre: list[Callable[[object], None]]
