@@ -44,7 +44,7 @@ try:
         for id in ids:
             entry = next(e for e in ui.ENTRIES if e.id == id)
             if entry.command:
-                assert entry.command == "nurbs_m1.refresh"
+                assert entry.command in {"nurbs_m1.refresh", "nurbs_m21.activate"}
     results.append("three registered native menu projections")
     assert ui.conflict_roots(bpy.context) == [], ui.conflict_roots(bpy.context)
     config = bpy.context.window_manager.keyconfigs.addon

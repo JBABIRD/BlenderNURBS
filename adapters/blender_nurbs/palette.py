@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 import bpy
 from bpy.props import EnumProperty, StringProperty
 
-from . import preview, radial
+from . import cv_tool, cv_view, preview, radial
 from .tool_registry import ENTRIES, MENUS, Entry, resolve, validate
 
 TOOL_ID = "nurbs_m2.palette"
@@ -17,13 +17,16 @@ def eligible(context: bpy.types.Context) -> bool:
     if context.mode != "OBJECT" or not context.area or context.area.type != "VIEW_3D":
         return False
     tool = context.workspace.tools.from_space_view3d_mode("OBJECT", create=False)
-    return tool is not None and tool.idname == TOOL_ID
+    return tool is not None and tool.idname in {TOOL_ID, "nurbs_m21.cv_pick"}
 
 
 def draw_entry(layout: bpy.types.UILayout, entry: Entry, details: bool = True) -> None:
     row = layout.row()
     row.enabled = bool(entry.command)
-    op = row.operator("nurbs_m2.dispatch", text=entry.label)
+    operator = (
+        "nurbs_m21.activate" if entry.command == "nurbs_m21.activate" else "nurbs_m2.dispatch"
+    )
+    op = row.operator(operator, text=entry.label)
     op.action_id = entry.id
     if entry.reason and details:
         layout.label(text=entry.reason, icon="INFO")
@@ -32,6 +35,13 @@ def draw_entry(layout: bpy.types.UILayout, entry: Entry, details: bool = True) -
     for child in ENTRIES:
         if details and child.parent == entry.id:
             draw_entry(layout.box(), child)
+
+
+def execute_action(action_id: str) -> set[str]:
+    command, _options = resolve(action_id)
+    if command == "nurbs_m21.activate":
+        return bpy.ops.nurbs_m21.activate("EXEC_DEFAULT", action_id=action_id)
+    return bpy.ops.nurbs_m2.dispatch("EXEC_DEFAULT", True, action_id=action_id)
 
 
 class NURBS_M2_OT_dispatch(bpy.types.Operator):
@@ -140,7 +150,7 @@ class NURBS_M2_OT_menu(bpy.types.Operator):
             if self._session.failure:
                 self.report({"ERROR"}, self._session.failure)
             if outcome.action is not None:
-                return bpy.ops.nurbs_m2.dispatch("EXEC_DEFAULT", True, action_id=outcome.action)
+                return execute_action(outcome.action)
             return {"CANCELLED"} if outcome.done else {"RUNNING_MODAL"}
         except Exception as exc:
             self._session.close()
@@ -154,13 +164,16 @@ class NURBS_M2_OT_menu(bpy.types.Operator):
 
 class NURBS_M2_PT_palette(bpy.types.Panel):
     bl_idname = "NURBS_M2_PT_palette"
-    bl_label = "NURBS Palette - Prototype 0.2.2"
+    bl_label = "NURBS Palette - CV inspection preview"
     bl_space_type = "VIEW_3D"
     bl_region_type = "UI"
     bl_category = "NURBS"
 
     def draw(self: bpy.types.Panel, context: bpy.types.Context) -> None:
-        self.layout.label(text="Rust f64 | mm | M1 commands only")
+        if cv_view.active(context):
+            cv_tool.draw_inspection(self.layout, context)
+            return
+        self.layout.label(text="Rust f64 | mm | geometry: M1")
         op = self.layout.operator("wm.tool_set_by_id", text="Enable marking-menu profile")
         op.name = TOOL_ID
         self.layout.label(text="Exit: choose Blender Select tool")

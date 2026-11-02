@@ -142,6 +142,7 @@ def run(python: str, wheel_dir: Path | None) -> None:
             "tests/test_m1.py",
             "tests/test_m2_registry.py",
             "tests/test_m2_menus.py",
+            "tests/test_m21_selection.py",
         ],
     ]
     checks: list[Check] = []

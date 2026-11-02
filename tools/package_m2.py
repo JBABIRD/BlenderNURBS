@@ -9,6 +9,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = "0.2.2"
+if (ROOT / "adapters/blender_nurbs/cv_tool.py").exists():
+    raise SystemExit(
+        "M2.1 runtime detected; use tools/package_m21.py and preserve the confirmed M2.0 ZIP"
+    )
 OUT = ROOT / ("artifacts/prototype-" + VERSION)
 OUT.mkdir(parents=True, exist_ok=True)
 WHEEL = next((ROOT / "artifacts/prototype-0.1/native-build/wheels").glob("*.whl"))
