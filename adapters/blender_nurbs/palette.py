@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 import bpy
 from bpy.props import EnumProperty, StringProperty
 
-from . import preview
+from . import preview, radial
 from .tool_registry import ENTRIES, MENUS, Entry, resolve, validate
 
 TOOL_ID = "nurbs_m2.palette"
@@ -108,8 +108,11 @@ class NURBS_M2_OT_menu(bpy.types.Operator):
     bl_label = "NURBS marking menu"
     if TYPE_CHECKING:
         root: str
+        _session: radial.Session | None
     else:
         root: EnumProperty(items=[(name, name, "") for name, _ids in MENUS])
+
+    _session = None
 
     @classmethod
     def poll(cls, context: bpy.types.Context) -> bool:
@@ -121,12 +124,37 @@ class NURBS_M2_OT_menu(bpy.types.Operator):
         if self.root in conflict_roots(context):
             self.report({"WARNING"}, "Conflicting keymap; use Palette/F3")
             return {"PASS_THROUGH"}
-        return bpy.ops.wm.call_menu_pie("INVOKE_DEFAULT", name="NURBS_M2_MT_" + self.root)
+        self._session = radial.Session(self.root)
+        try:
+            return self._session.invoke(self, context, event)
+        except Exception as exc:
+            self._session.close()
+            self.report({"ERROR"}, "NURBS menu unavailable: " + str(exc))
+            return {"CANCELLED"}
+
+    def modal(self, context: bpy.types.Context, event: bpy.types.Event) -> set[str]:
+        if self._session is None:
+            return {"CANCELLED"}
+        try:
+            outcome = self._session.modal(context, event)
+            if self._session.failure:
+                self.report({"ERROR"}, self._session.failure)
+            if outcome.action is not None:
+                return bpy.ops.nurbs_m2.dispatch("EXEC_DEFAULT", True, action_id=outcome.action)
+            return {"CANCELLED"} if outcome.done else {"RUNNING_MODAL"}
+        except Exception as exc:
+            self._session.close()
+            self.report({"ERROR"}, "NURBS menu cancelled: " + str(exc))
+            return {"CANCELLED"}
+
+    def cancel(self, context: bpy.types.Context) -> None:
+        if self._session is not None:
+            self._session.close()
 
 
 class NURBS_M2_PT_palette(bpy.types.Panel):
     bl_idname = "NURBS_M2_PT_palette"
-    bl_label = "NURBS Palette — Prototype 0.2"
+    bl_label = "NURBS Palette - Prototype 0.2.2"
     bl_space_type = "VIEW_3D"
     bl_region_type = "UI"
     bl_category = "NURBS"
@@ -139,8 +167,8 @@ class NURBS_M2_PT_palette(bpy.types.Panel):
         self.layout.label(text="Ctrl+Shift + mouse:")
         self.layout.label(text="Left: Pick | Middle: Transform")
         self.layout.label(text="Right: Display | Middle replaces dolly")
-        self.layout.label(text="Dismiss: Esc / right-click")
-        self.layout.label(text="Releasing Ctrl+Shift keeps the pie open")
+        self.layout.label(text="Release Ctrl or Shift to close")
+        self.layout.label(text="Release opening button, then click a tool")
         self.layout.label(text="M1 curve: 3 px in-front sampled preview")
         if preview.error():
             self.layout.label(text=preview.error(), icon="ERROR")
@@ -285,13 +313,19 @@ def register() -> None:
     validate()
     BLOCKED[:] = conflict_roots(bpy.context)
     registered = []
+    tool_registered = False
     try:
         for cls in CLASSES:
             bpy.utils.register_class(cls)
             registered.append(cls)
         _TOOL = tool_class()
         bpy.utils.register_tool(_TOOL, after={"builtin.select_box"}, separator=True)
+        tool_registered = True
+        radial.register()
     except Exception:
+        radial.unregister()
+        if tool_registered and _TOOL is not None:
+            bpy.utils.unregister_tool(_TOOL)
         for cls in reversed(registered):
             bpy.utils.unregister_class(cls)
         _TOOL = None
@@ -300,6 +334,7 @@ def register() -> None:
 
 def unregister() -> None:
     global _TOOL
+    radial.unregister()
     if _TOOL is not None:
         bpy.utils.unregister_tool(_TOOL)
         _TOOL = None

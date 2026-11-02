@@ -17,6 +17,7 @@ results = []
 try:
     adapter = importlib.import_module("blender_nurbs")
     ui = importlib.import_module("blender_nurbs.palette")
+    radial = importlib.import_module("blender_nurbs.radial")
     before = [(o.name, list(o.location), o.select_get()) for o in bpy.context.scene.objects]
     payload = bpy.context.scene.get(adapter.PAYLOAD)
 
@@ -59,11 +60,13 @@ try:
     for _ in range(100):
         adapter.unregister()
         adapter.register()
-    results.append("100 unregister/register cycles")
+    assert bpy.app.handlers.load_pre.count(radial.cancel_on_load) == 1
+    results.append("100 unregister/register cycles; one owned load-pre callback")
     assert payload == bpy.context.scene.get(adapter.PAYLOAD)
     assert before == [(o.name, list(o.location), o.select_get()) for o in bpy.context.scene.objects]
     results.append("scene inventory and document unchanged")
     adapter.unregister()
+    assert radial.cancel_on_load not in bpy.app.handlers.load_pre
     assert owned_keys() == initial_keys
     results.append("teardown; owned keymap count restored")
     status = "pass"

@@ -27,3 +27,13 @@ preview and explicit native-pie dismissal instructions. No Rust/mm, transaction,
 M1 fixture geometry or future command changes. Lead /root retains live ownership;
 no live writes. Reproduction/testing uses separate disposable Blender processes.
 Prototype 0.2.1 is a patch candidate on the same unmerged feature branch/PR.
+
+## Approved custom marking menus (0.2.2)
+
+The owner chose "Build and test the release-to-close menus" after being told native
+pies cannot provide the required dismissal control. Implemented a separate public
+GPU/modal renderer with pure event ownership, explicit confirmation and modifier-
+release cancellation. No native popup runs concurrently. M1-only command allowlist,
+Rust f64/mm, transaction implementation and future-tool disablement remain intact.
+All testing uses disposable processes; the live scene/install remains unchanged.
+Draft PR remains unmerged; M2.1 is not started.

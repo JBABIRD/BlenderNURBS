@@ -79,6 +79,12 @@ class ViewLayer:
     def update(self) -> None: ...
 
 class Event:
+    type: str
+    value: str
+    mouse_x: int
+    mouse_y: int
+    mouse_region_x: int
+    mouse_region_y: int
     ctrl: bool
     shift: bool
     alt: bool
@@ -87,10 +93,15 @@ class Event:
 class Depsgraph: ...
 
 class WindowManager:
+    def modal_handler_add(self, operator: Operator) -> None: ...
+    def event_timer_add(self, time_step: float, *, window: Window) -> Timer: ...
+    def event_timer_remove(self, timer: Timer) -> None: ...
     keyconfigs: KeyConfigs
     def invoke_props_dialog(self, operator: Operator) -> set[str]: ...
 
 class Context:
+    window: Window | None
+    preferences: Preferences
     space_data: object
     area: Area | None
     region: Region | None
@@ -131,9 +142,15 @@ class OperatorProperties:
     name: str
 
 class Area:
+    regions: Sequence[Region]
+    def tag_redraw(self) -> None: ...
     type: str
 
 class Region:
+    x: int
+    y: int
+    width: int
+    height: int
     type: str
 
 class WorkSpaceTool:
@@ -187,3 +204,12 @@ class SpaceView3D:
     ) -> object: ...
     @staticmethod
     def draw_handler_remove(handler: object, region_type: str) -> None: ...
+
+class Window: ...
+class Timer: ...
+
+class SystemPreferences:
+    ui_scale: float
+
+class Preferences:
+    system: SystemPreferences

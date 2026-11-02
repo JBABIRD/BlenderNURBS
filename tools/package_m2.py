@@ -8,7 +8,7 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "0.2.1"
+VERSION = "0.2.2"
 OUT = ROOT / ("artifacts/prototype-" + VERSION)
 OUT.mkdir(parents=True, exist_ok=True)
 WHEEL = next((ROOT / "artifacts/prototype-0.1/native-build/wheels").glob("*.whl"))
@@ -48,7 +48,14 @@ files = {
     "source/" + source.name: source.read_bytes(),
     "README.md": (ROOT / "docs/M2_0_REVIEW.md").read_bytes(),
 }
-for name in ("__init__.py", "palette.py", "tool_registry.py", "preview.py"):
+for name in (
+    "__init__.py",
+    "palette.py",
+    "tool_registry.py",
+    "preview.py",
+    "menu_state.py",
+    "radial.py",
+):
     files[name] = (ROOT / "adapters/blender_nurbs" / name).read_bytes()
 for folder in ("LICENSES", "third_party/licenses"):
     for path in (ROOT / folder).rglob("*"):

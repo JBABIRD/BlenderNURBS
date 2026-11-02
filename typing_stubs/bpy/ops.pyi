@@ -8,3 +8,8 @@ class WM:
 
 nurbs_m1: NurbsM1
 wm: WM
+
+class NurbsM2:
+    def dispatch(self, execution_context: str, undo: bool, *, action_id: str) -> set[str]: ...
+
+nurbs_m2: NurbsM2

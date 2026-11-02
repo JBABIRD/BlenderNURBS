@@ -1,10 +1,48 @@
-# Prototype 0.2.1: M2.0 owner review candidate
+# Prototype 0.2.2: M2.0 owner review candidate
 
 2026-11-02. Implementation authorized by the owner's current work request.
 Status: experimental foundation; full F-01–F-10 acceptance and independent review pending.
 Do not merge, tag a release, or begin M2.1 from this packet.
 
-## Owner-feedback patch (0.2.1)
+## Release-to-close patch (0.2.2)
+
+The owner explicitly approved replacing native pies with custom release-to-close
+menus. The default NURBS profile now opens a public GPU/modal menu instead of a
+Blender popup. No competing native popup is open and no simulated input/OS hook is
+used in production. Palette commands and native fallback menu definitions remain.
+
+Hold Ctrl+Shift and press LMB/MMB/RMB for Pick/Transform/Display. Releasing either
+Ctrl or Shift closes the menu without selecting anything. The initial mouse release
+is consumed and never selects an item. To execute an enabled command, release the
+opening button, keep Ctrl+Shift held and explicitly click the item. Tab then Enter
+is also available after the opening release. Disabled tools show a reason; Pick and
+Transform tools are still future work. Only the existing M1 Display Refresh leaf
+executes in these three roots. The Palette still offers the four M1 fixture variants.
+
+The short-lived controller owns one draw handler and one timer while a menu is open.
+Cancellation hides the drawing immediately and drains owned mouse releases for up
+to 0.5 seconds; timeout only cancels. Esc, non-invoking secondary presses, sidebar
+entry, delivered window deactivation, mode/scene/area/viewport-bound changes, file
+load and extension disable cancel safely. One shared registry action dispatches at
+most once, after the menu resources are removed. No geometry draft exists here.
+
+Menu placement reserves the sidebar/toolbar and clamps the center without changing
+sector order. Edge clamping is labeled. Very small viewports decline with a Palette
+message; there is no claim of all-DPI/tiny-viewport compatibility. GPU depth/blend
+state is restored. Root labels use public font metrics. The original rendering is
+project code; no Alias artwork/code/assets are copied.
+
+Checks: 19 pure ownership/event tests include 100 traces per button family; GUI
+trials cover 20 openings/root with both release orders and no click-through/native
+byte/selection/view changes. Additional real GUI events check exactly-once enabled
+confirmation, disabled items, Escape, delivered deactivation, sidebar entry, edge
+placement, active-menu disable/re-enable, ordinary orbit parity and native dolly
+outside the profile. These are scripted events, not supervised physical-device or
+OS Alt-Tab acceptance. Missing OS release/focus notifications cannot be guaranteed;
+physical-device, alternate-keyconfig, all-DPI/themes and independent review remain
+pending. Blind flick/release-to-select and M2.1 geometry remain unimplemented.
+
+## Historical owner-feedback patch (0.2.1)
 
 The owner's recording showed a LINE fixture in the Outliner but no readable viewport
 curve. Read-only inspection confirmed an existing native line from -2200 to 2200 mm,
@@ -20,10 +58,8 @@ scene data or native bytes and captures no input. The width is a display style;
 physical geometry and tolerances stay unchanged. It is not a depth/occlusion analysis.
 The existing M1 display/cages and rendering geometry remain available unchanged.
 
-Native pie menus stay open after Ctrl+Shift release; use Esc/right-click to dismiss.
-This is now stated in the sidebar. Automatic modifier-release dismissal remains an
-unimplemented Alias interaction requirement. No custom radial/modal replacement has
-been added by this patch. Pick/Transform and future geometry commands remain disabled.
+In 0.2.1, native pie menus stayed open after Ctrl+Shift release. Version 0.2.2
+replaces them with the explicitly approved custom controller described above. Pick/Transform and future geometry commands remain disabled.
 Only four preset test curves (Line/Arc/Nonplanar/Repeated) can be created; drawing new
 curves or editing their CVs is outside this foundation.
 
@@ -50,7 +86,7 @@ were not used to infer unobserved release/flick behavior; no screenshot files we
 available in the repository (the existing _TESTING/1.blend was left untouched).
 
 Select **Enable marking-menu profile** to opt into the Object Mode workspace tool.
-Ctrl+Shift+LMB/MMB/RMB opens Pick/Transform/Display native Blender pies. Choose Blender
+Ctrl+Shift+LMB/MMB/RMB opens Pick/Transform/Display the custom menus. Choose Blender
 Select to exit. Ordinary navigation bindings are inherited; the exact MMB chord
 replaces Blender dolly only in the active profile. No global mouse keymap is installed.
 Foreign/user conflicts detected on registration leave affected chords unbound;
@@ -105,9 +141,8 @@ to support one grouped history action. The failing report is retained.
 Pending acceptance: supervised physical-device trials; alternate keyconfigs and
 right-select; focus/Alt-Tab/window/area loss; edge placement and DPI/narrow-width
 walkthroughs; timing measurements; ordinary navigation comparison across profiles;
-independent review. Native Blender popup semantics are an adaptation. Exact Alias
-hold/flick/release parity, blind marking strokes and OS-wide focus guarantees are
-unsupported claims. There is no custom radial renderer or competing modal listener.
+independent review. The release-to-close menus are an adaptation. Exact Alias flick/release-to-select
+parity, blind marking strokes and OS-wide focus guarantees remain unsupported.
 
 ## Reproduce
 
