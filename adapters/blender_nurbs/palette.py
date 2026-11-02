@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 import bpy
 from bpy.props import EnumProperty, StringProperty
 
-from . import cv_numeric, cv_tool, cv_view, preview, radial
+from . import cv_move, cv_numeric, cv_tool, cv_view, preview, radial
 from .tool_registry import ENTRIES, MENUS, Entry, resolve, validate
 
 TOOL_ID = "nurbs_m2.palette"
@@ -15,21 +15,24 @@ BLOCKED: list[str] = []
 
 def eligible(context: bpy.types.Context) -> bool:
     if (
-        cv_numeric.active()
+        cv_move.busy()
+        or cv_numeric.active()
         or context.mode != "OBJECT"
         or not context.area
         or context.area.type != "VIEW_3D"
     ):
         return False
     tool = context.workspace.tools.from_space_view3d_mode("OBJECT", create=False)
-    return tool is not None and tool.idname in {TOOL_ID, "nurbs_m21.cv_pick"}
+    return tool is not None and tool.idname in {TOOL_ID, cv_view.TOOL_ID, cv_view.MOVE_TOOL_ID}
 
 
 def draw_entry(layout: bpy.types.UILayout, entry: Entry, details: bool = True) -> None:
     row = layout.row()
     row.enabled = bool(entry.command)
     operator = (
-        "nurbs_m21.activate" if entry.command == "nurbs_m21.activate" else "nurbs_m2.dispatch"
+        entry.command
+        if entry.command in {"nurbs_m21.activate", "nurbs_m21.move_activate"}
+        else "nurbs_m2.dispatch"
     )
     op = row.operator(operator, text=entry.label)
     op.action_id = entry.id
@@ -46,6 +49,8 @@ def execute_action(action_id: str) -> set[str]:
     command, _options = resolve(action_id)
     if command == "nurbs_m21.activate":
         return bpy.ops.nurbs_m21.activate("EXEC_DEFAULT", action_id=action_id)
+    if command == "nurbs_m21.move_activate":
+        return bpy.ops.nurbs_m21.move_activate("EXEC_DEFAULT", action_id=action_id)
     return bpy.ops.nurbs_m2.dispatch("EXEC_DEFAULT", True, action_id=action_id)
 
 

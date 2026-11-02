@@ -71,14 +71,21 @@ def catalogue() -> tuple[Entry, ...]:
             entries[i] = Entry(
                 entry.id, "CV inspection (read only)", entry.parent, "nurbs_m21.activate", ""
             )
-    profile = Option(
-        "profile", "Mouse profile", ("AliasMouseXYZ", "BlenderNative"), "AliasMouseXYZ"
-    )
+    profile = Option("profile", "Mouse profile", ("AliasMouseXYZ",), "AliasMouseXYZ")
     for i, entry in enumerate(entries):
         if entry.id == "transform.move":
-            entries[i] = Entry(entry.id, entry.label, entry.parent, options=(profile,))
+            entries[i] = Entry(
+                entry.id,
+                entry.label,
+                entry.parent,
+                "nurbs_m21.move_activate",
+                "",
+                options=(profile,),
+            )
     for axis in ("X", "Y", "Z"):
-        entries.append(Entry("transform.move." + axis.lower(), "Move " + axis, "transform.move"))
+        entries.append(
+            Entry("transform.move." + axis.lower(), axis + " handle (future)", "transform.move")
+        )
     fixture = Option("kind", "Fixture", ("LINE", "ARC", "NONPLANAR", "REPEATED"), "LINE")
     entries.append(
         Entry(
@@ -113,7 +120,9 @@ MENUS = (
     ("Transform", ("transform.move", "transform.rotate", "transform.scale", "transform.pivot")),
     ("Display", ("view.refresh", "view.wireframe", "view.solid", "view.cvs", "view.hulls")),
 )
-ALLOWED_COMMANDS = frozenset(("nurbs_m1.create_fixture", "nurbs_m1.refresh", "nurbs_m21.activate"))
+ALLOWED_COMMANDS = frozenset(
+    ("nurbs_m1.create_fixture", "nurbs_m1.refresh", "nurbs_m21.activate", "nurbs_m21.move_activate")
+)
 
 
 def validate(entries: tuple[Entry, ...] = ENTRIES) -> None:

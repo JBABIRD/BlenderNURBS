@@ -91,7 +91,7 @@ class Owner:
             or not any(a == self.area for a in self.window.screen.areas)
             or not any(r == self.region for r in self.area.regions)
         ):
-            raise ValueError("Numeric edit viewport closed")
+            raise ValueError("CV edit viewport closed")
         if (
             context.window != self.window
             or context.area != self.area
@@ -99,16 +99,16 @@ class Owner:
             or context.view_layer != self.layer
             or not cv_view.active(context)
         ):
-            raise ValueError("Numeric edit context changed")
+            raise ValueError("CV edit context changed")
         if scene_scale(context.scene, _optional_scale(context.scene)) != self.scale:
-            raise ValueError("Numeric edit physical scale changed")
+            raise ValueError("CV edit physical scale changed")
         if self.scene.get(PAYLOAD) != self.payload or cv_view._selection != self.selection:
-            raise ValueError("Numeric edit base or selection changed")
+            raise ValueError("CV edit base or selection changed")
         if any(r.entity_id not in cv_view.visible_entities(context) for r in self.refs):
             raise ValueError("A selected CV entity became hidden")
         with context.temp_override(window=self.window, area=self.area, region=self.region):
             if view_token(bpy.context) != self.token:
-                raise ValueError("Numeric edit view or units changed")
+                raise ValueError("CV edit view or units changed")
 
     def buffers(self) -> None:
         draft = self.session.draft
@@ -187,16 +187,23 @@ class NURBS_M21_OT_numeric_begin(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context: bpy.types.Context) -> bool:
-        return not active() and cv_view.active(context) and bool(cv_view._selection.refs)
+        from . import cv_move
+
+        return (
+            not active()
+            and not cv_move.busy()
+            and cv_view.active(context)
+            and bool(cv_view._selection.refs)
+        )
 
     def execute(self, context: bpy.types.Context) -> set[str]:
         global _owner, _updating, _message
         try:
             if active():
                 raise ValueError("Another numeric edit owns the document")
-            from . import cv_tool
+            from . import cv_move, cv_tool
 
-            if cv_tool._box is not None:
+            if cv_move.busy() or cv_tool._box is not None:
                 raise ValueError("Finish box selection first")
             owner = Owner(context)
             _updating = True
