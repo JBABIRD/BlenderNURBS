@@ -130,6 +130,8 @@ class UILayout:
         self, operator: str, *, text: str = "", icon: str = "NONE"
     ) -> OperatorProperties: ...
 
+class PropertyGroup: ...
+
 class Operator:
     layout: UILayout
     bl_idname: str

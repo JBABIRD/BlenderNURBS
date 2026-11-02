@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 import bpy
 from bpy.props import EnumProperty, StringProperty
 
-from . import cv_tool, cv_view, preview, radial
+from . import cv_numeric, cv_tool, cv_view, preview, radial
 from .tool_registry import ENTRIES, MENUS, Entry, resolve, validate
 
 TOOL_ID = "nurbs_m2.palette"
@@ -14,7 +14,12 @@ BLOCKED: list[str] = []
 
 
 def eligible(context: bpy.types.Context) -> bool:
-    if context.mode != "OBJECT" or not context.area or context.area.type != "VIEW_3D":
+    if (
+        cv_numeric.active()
+        or context.mode != "OBJECT"
+        or not context.area
+        or context.area.type != "VIEW_3D"
+    ):
         return False
     tool = context.workspace.tools.from_space_view3d_mode("OBJECT", create=False)
     return tool is not None and tool.idname in {TOOL_ID, "nurbs_m21.cv_pick"}
@@ -164,7 +169,7 @@ class NURBS_M2_OT_menu(bpy.types.Operator):
 
 class NURBS_M2_PT_palette(bpy.types.Panel):
     bl_idname = "NURBS_M2_PT_palette"
-    bl_label = "NURBS Palette - CV inspection preview"
+    bl_label = "NURBS Palette - CV tools"
     bl_space_type = "VIEW_3D"
     bl_region_type = "UI"
     bl_category = "NURBS"

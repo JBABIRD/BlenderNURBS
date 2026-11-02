@@ -8,7 +8,7 @@ import bpy
 import gpu
 from gpu_extras.batch import batch_for_shader
 
-from . import cv_view
+from . import cv_numeric, cv_view
 from .cv_selection import CVRef
 
 _handles: list[object] = []
@@ -62,6 +62,18 @@ def hulls() -> None:
         scale = context.preferences.system.ui_scale
         line(ordinary, (0.55, 0.55, 0.55, 0.8), scale)
         line(incident, (1.0, 0.45, 0.05, 1.0), 2 * scale)
+        if cv_numeric.owns_draw(context):
+            ghost = [
+                point
+                for strip in cv_numeric.ghost()
+                for pair in zip(strip, strip[1:])
+                for point in pair
+            ]
+            line(
+                ghost,
+                (1.0, 0.15, 0.8, 1.0) if cv_numeric.valid() else (1.0, 0.1, 0.1, 1.0),
+                3 * scale,
+            )
     finally:
         gpu.state.depth_test_set(depth)
         gpu.state.blend_set(blend)
@@ -150,7 +162,16 @@ def labels() -> None:
         blf.size(0, 12 * scale)
         blf.color(0, 1, 1, 1, 1)
         blf.position(0, left + 12 * scale, context.region.height - 115 * scale, 0)
-        blf.draw(0, f"CV Pick | Through | Read only | {len(cv_view._selection.refs)} selected")
+        blf.draw(
+            0,
+            (
+                "Numeric mm | Ghost: magenta | original unchanged"
+                if cv_numeric.valid()
+                else "Numeric mm | STALE PREVIEW | Apply blocked"
+            )
+            if cv_numeric.owns_draw(context)
+            else f"CV Pick | Through | Read only | {len(cv_view._selection.refs)} selected",
+        )
     except (ValueError, RuntimeError) as exc:
         _error = "CV overlay unavailable: " + str(exc)
     finally:
