@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Narrow declarations for Blender APIs used by M1, not a complete Blender SDK."""
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from typing import Generic, TypeVar
 
 T = TypeVar("T")
@@ -27,6 +27,7 @@ class UnitSettings:
     scale_length: float
 
 class Scene(ID):
+    def as_pointer(self) -> int: ...
     unit_settings: UnitSettings
     collection: Collection
 
@@ -65,6 +66,8 @@ class Object(ID):
     data: ID | None
     users_collection: Sequence[Collection]
     color: Sequence[float]
+    def visible_get(self) -> bool: ...
+    def visible_in_viewport_get(self, viewport: SpaceView3D) -> bool: ...
     def select_get(self) -> bool: ...
     def select_set(self, state: bool) -> None: ...
 
@@ -75,13 +78,34 @@ class ViewLayer:
     objects: ViewLayerObjects
     def update(self) -> None: ...
 
-class Event: ...
+class Event:
+    type: str
+    value: str
+    mouse_x: int
+    mouse_y: int
+    mouse_region_x: int
+    mouse_region_y: int
+    ctrl: bool
+    shift: bool
+    alt: bool
+    oskey: bool
+
 class Depsgraph: ...
 
 class WindowManager:
+    def modal_handler_add(self, operator: Operator) -> None: ...
+    def event_timer_add(self, time_step: float, *, window: Window) -> Timer: ...
+    def event_timer_remove(self, timer: Timer) -> None: ...
+    keyconfigs: KeyConfigs
     def invoke_props_dialog(self, operator: Operator) -> set[str]: ...
 
 class Context:
+    window: Window | None
+    preferences: Preferences
+    space_data: object
+    area: Area | None
+    region: Region | None
+    workspace: Workspace
     scene: Scene
     mode: str
     view_layer: ViewLayer
@@ -89,9 +113,16 @@ class Context:
 
 class UILayout:
     def label(self, *, text: str, icon: str = "NONE") -> None: ...
-    def operator(self, operator: str) -> object: ...
+    enabled: bool
+    def prop(self, data: object, property: str) -> None: ...
+    def row(self) -> UILayout: ...
+    def column(self) -> UILayout: ...
+    def box(self) -> UILayout: ...
+    def menu_pie(self) -> UILayout: ...
+    def operator(self, operator: str, *, text: str = "") -> OperatorProperties: ...
 
 class Operator:
+    layout: UILayout
     bl_idname: str
     bl_label: str
     bl_options: set[str]
@@ -104,3 +135,81 @@ class Panel:
     bl_region_type: str
     bl_category: str
     layout: UILayout
+
+class OperatorProperties:
+    action_id: str
+    fixture_kind: str
+    name: str
+
+class Area:
+    regions: Sequence[Region]
+    def tag_redraw(self) -> None: ...
+    type: str
+
+class Region:
+    x: int
+    y: int
+    width: int
+    height: int
+    type: str
+
+class WorkSpaceTool:
+    idname: str
+
+class WorkspaceTools:
+    def from_space_view3d_mode(
+        self, mode: str, *, create: bool = False
+    ) -> WorkSpaceTool | None: ...
+
+class Workspace:
+    tools: WorkspaceTools
+
+class Menu:
+    layout: UILayout
+
+class KeyMapItem:
+    idname: str
+    key_modifier: str
+    active: bool
+    value: str
+    type: str
+    any: bool
+    ctrl: bool
+    shift: bool
+    alt: bool
+    oskey: bool
+    is_user_modified: bool
+
+class KeyMap:
+    name: str
+    space_type: str
+    keymap_items: Sequence[KeyMapItem]
+
+class KeyConfig:
+    keymaps: Sequence[KeyMap]
+
+class KeyConfigs:
+    default: KeyConfig | None
+    user: KeyConfig | None
+    addon: KeyConfig | None
+
+class Overlay:
+    show_overlays: bool
+
+class SpaceView3D:
+    overlay: Overlay
+    @staticmethod
+    def draw_handler_add(
+        callback: Callable[[], None], args: tuple[()], region_type: str, draw_type: str
+    ) -> object: ...
+    @staticmethod
+    def draw_handler_remove(handler: object, region_type: str) -> None: ...
+
+class Window: ...
+class Timer: ...
+
+class SystemPreferences:
+    ui_scale: float
+
+class Preferences:
+    system: SystemPreferences

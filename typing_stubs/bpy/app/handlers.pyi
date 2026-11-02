@@ -9,6 +9,7 @@ R = TypeVar("R")
 
 def persistent(function: Callable[P, R]) -> Callable[P, R]: ...
 
+load_pre: list[Callable[[object], None]]
 load_post: list[Callable[[object], None]]
 undo_post: list[Callable[[object], None]]
 redo_post: list[Callable[[object], None]]
