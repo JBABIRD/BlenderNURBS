@@ -98,3 +98,11 @@ After the owner resumed following a laptop restart, the next numeric UI/session 
 is tracked on dev/m2.1-numeric-preview. See [numeric preview workflow and contracts](M2_1_NUMERIC_PREVIEW.md). The separate 0.4.0 candidate enables explicit numeric edits;
 0.3.0 remains the historical read-only inspection build. Mouse-axis movement remains
 unimplemented, and PRs remain unmerged.
+
+## Constrained mouse step
+
+Owner requested the next step after 0.4.0. Branch dev/m2.1-constrained-move adds
+explicit Move with latched mouse X/Y/Z and keyboard axis/plane constraints. See
+[Move workflow, native guards and qualification](M2_1_CONSTRAINED_MOVE.md).
+This remains a review candidate with handles/snapping and acceptance matrices
+pending. Existing PRs remain unmerged.

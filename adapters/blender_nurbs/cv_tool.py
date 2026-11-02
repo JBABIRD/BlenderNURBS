@@ -7,7 +7,7 @@ import bpy
 from bpy.app.handlers import persistent
 from bpy.props import StringProperty
 
-from . import PAYLOAD, cv_numeric, cv_overlay, cv_view
+from . import PAYLOAD, cv_move, cv_numeric, cv_overlay, cv_view
 from .cv_selection import Mode, box_refs, ranked_hits
 
 _box: "Box | None" = None
@@ -17,6 +17,8 @@ _TOOL: type[bpy.types.WorkSpaceTool] | None = None
 def ready(context: bpy.types.Context) -> bool:
     return (
         not cv_numeric.active()
+        and not cv_move.busy()
+        and not cv_move.armed(context)
         and cv_view.active(context)
         and context.region is not None
         and context.region.type == "WINDOW"
@@ -38,15 +40,15 @@ class NURBS_M21_OT_activate(bpy.types.Operator):
 
     def execute(self, context: bpy.types.Context) -> set[str]:
         try:
-            if cv_numeric.active():
-                raise ValueError("Finish or cancel the numeric edit first")
+            if cv_numeric.active() or cv_move.busy():
+                raise ValueError("Finish or cancel the active CV edit first")
             if self.action_id != "pick.cv" or context.mode != "OBJECT":
                 raise ValueError("CV inspection requires Object Mode and pick.cv")
             snapshot = cv_view.capture(context)
             if not snapshot.entities:
                 raise ValueError("The document has no curves to inspect")
             tool = context.workspace.tools.from_space_view3d_mode("OBJECT", create=False)
-            if tool is not None and tool.idname != cv_view.TOOL_ID:
+            if tool is not None and tool.idname not in {cv_view.TOOL_ID, cv_view.MOVE_TOOL_ID}:
                 cv_view._previous_tool = tool.idname
             bpy.ops.wm.tool_set_by_id(name=cv_view.TOOL_ID)
             cv_view.prune_hidden(context)
@@ -143,8 +145,8 @@ class NURBS_M21_OT_visibility(bpy.types.Operator):
     def execute(self, context: bpy.types.Context) -> set[str]:
         try:
             snapshot = cv_view.capture(context)
-            if cv_numeric.active():
-                raise ValueError("Finish or cancel the numeric edit first")
+            if cv_numeric.active() or cv_move.busy():
+                raise ValueError("Finish or cancel the active CV edit first")
             snapshot.entity(self.entity_id)
             cv_view._excluded = cv_view._excluded.symmetric_difference((self.entity_id,))
             cv_view.prune_hidden(context)
@@ -287,6 +289,9 @@ class NURBS_M21_OT_box(bpy.types.Operator):
 
 
 def draw_inspection(layout: bpy.types.UILayout, context: bpy.types.Context) -> None:
+    if cv_move.armed(context) and not cv_numeric.active():
+        cv_move.draw(layout, context)
+        return
     cv_numeric.draw(layout, context)
     if cv_numeric.active():
         return
@@ -401,6 +406,7 @@ def register(blocked: list[str]) -> None:
         tool_registered = True
         cv_overlay.register()
         cv_numeric.register()
+        cv_move.register(blocked)
         bpy.app.handlers.load_pre.append(invalidate_on_load)
         for handlers in (
             bpy.app.handlers.load_post,
@@ -410,6 +416,8 @@ def register(blocked: list[str]) -> None:
             handlers.append(refresh)
         bpy.app.handlers.depsgraph_update_post.append(changed)
     except Exception:
+        if cv_move._tool is not None:
+            cv_move.unregister()
         if cv_numeric._registered:
             cv_numeric.unregister()
         cv_overlay.unregister()
@@ -433,12 +441,13 @@ def unregister() -> None:
             with bpy.context.temp_override(window=window, area=area, region=region):
                 if cv_view.active(bpy.context):
                     previous = cv_view._previous_tool
-                    if previous in {cv_view.TOOL_ID, "nurbs_m2.palette"}:
+                    if previous in {cv_view.TOOL_ID, cv_view.MOVE_TOOL_ID, "nurbs_m2.palette"}:
                         previous = "builtin.select_box"
                     try:
                         bpy.ops.wm.tool_set_by_id(name=previous)
                     except RuntimeError:
                         bpy.ops.wm.tool_set_by_id(name="builtin.select_box")
+    cv_move.unregister()
     cv_numeric.unregister()
     invalidate_on_load(None)
     cv_overlay.unregister()

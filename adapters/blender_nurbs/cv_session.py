@@ -14,26 +14,43 @@ class Intent:
     absolute: bool = False
 
 
+@dataclass(frozen=True)
+class PointerIntent:
+    view: native.CvPointerView
+    start: tuple[float, float]
+    current: tuple[float, float]
+    constraint: str
+
+
 class Session:
     def __init__(
         self, base: bytes, refs: tuple[tuple[str, int], ...], primary: tuple[str, int]
     ) -> None:
         self.base = native.CvEditBase(base, refs, primary)
         self.sequence = 0
-        self.intent = Intent()
+        self.intent: Intent | PointerIntent = Intent()
+        self.delta_mm: tuple[float, float, float] | None = None
         self.draft: native.CvEditDraft | None = None
         self.valid = False
         self.error = ""
         self.closed = False
 
-    def update(self, intent: Intent) -> bool:
+    def update(self, intent: Intent | PointerIntent) -> bool:
         if self.closed:
-            raise ValueError("Numeric edit session is closed")
+            raise ValueError("CV edit session is closed")
         self.sequence += 1
         self.intent = intent
         self.valid = False
         try:
-            draft = self.base.text(intent.fields, (True, True, True), absolute=intent.absolute)
+            if isinstance(intent, PointerIntent):
+                result = self.base.pointer(
+                    intent.view, intent.start, intent.current, intent.constraint
+                )
+                draft = result.draft
+                self.delta_mm = (result.delta_mm[0], result.delta_mm[1], result.delta_mm[2])
+            else:
+                draft = self.base.text(intent.fields, (True, True, True), absolute=intent.absolute)
+                self.delta_mm = None
         except (ValueError, ArithmeticError, RuntimeError) as exc:
             self.error = ": ".join(str(part) for part in exc.args)
             return False
@@ -46,7 +63,7 @@ class Session:
         self.valid = False
         self.error = message
 
-    def prepare(self, current: bytes, latest: Intent) -> bytes:
+    def prepare(self, current: bytes, latest: Intent | PointerIntent) -> bytes:
         # Confirm always flushes the latest fields synchronously, never an old draft.
         if not self.update(latest) or self.draft is None:
             raise ValueError(self.error)

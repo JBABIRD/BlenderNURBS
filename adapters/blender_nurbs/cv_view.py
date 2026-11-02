@@ -8,6 +8,7 @@ from . import CACHE, OWNER, PAYLOAD, _optional_scale, document, scene_scale
 from .cv_selection import MAX_CVS, CVRef, EntityView, Selection, Snapshot
 
 TOOL_ID = "nurbs_m21.cv_pick"
+MOVE_TOOL_ID = "nurbs_m21.cv_move"
 _snapshot: Snapshot | None = None
 _selection = Selection()
 _hover: CVRef | None = None
@@ -27,7 +28,7 @@ def active(context: bpy.types.Context) -> bool:
     if context.mode != "OBJECT" or not context.area or context.area.type != "VIEW_3D":
         return False
     tool = context.workspace.tools.from_space_view3d_mode("OBJECT", create=False)
-    return tool is not None and tool.idname == TOOL_ID
+    return tool is not None and tool.idname in {TOOL_ID, MOVE_TOOL_ID}
 
 
 def reset() -> None:

@@ -17,5 +17,6 @@ nurbs_m2: NurbsM2
 
 class NurbsM21:
     def activate(self, execution_context: str, *, action_id: str) -> set[str]: ...
+    def move_activate(self, execution_context: str, *, action_id: str) -> set[str]: ...
 
 nurbs_m21: NurbsM21

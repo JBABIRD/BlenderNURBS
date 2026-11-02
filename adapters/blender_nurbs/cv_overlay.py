@@ -8,7 +8,7 @@ import bpy
 import gpu
 from gpu_extras.batch import batch_for_shader
 
-from . import cv_numeric, cv_view
+from . import cv_move, cv_numeric, cv_view
 from .cv_selection import CVRef
 
 _handles: list[object] = []
@@ -72,6 +72,19 @@ def hulls() -> None:
             line(
                 ghost,
                 (1.0, 0.15, 0.8, 1.0) if cv_numeric.valid() else (1.0, 0.1, 0.1, 1.0),
+                3 * scale,
+            )
+        if cv_move.owns_draw(context) and cv_move._state is not None:
+            state = cv_move._state
+            ghost = [
+                point
+                for strip in state.owner.paths
+                for pair in zip(strip, strip[1:])
+                for point in pair
+            ]
+            line(
+                ghost,
+                (1, 0.15, 0.8, 1) if state.owner.session.valid else (1, 0.1, 0.1, 1),
                 3 * scale,
             )
     finally:
@@ -170,6 +183,20 @@ def labels() -> None:
                 else "Numeric mm | STALE PREVIEW | Apply blocked"
             )
             if cv_numeric.owns_draw(context)
+            else (
+                "CV Move | "
+                + (
+                    cv_move._state.constraint
+                    + (
+                        " | private ghost"
+                        if cv_move._state.owner.session.valid
+                        else " | BLOCKED; change view or use numeric"
+                    )
+                    if cv_move._state is not None and not cv_move._state.draining
+                    else "L/M/R = X/Y/Z | G: keyboard | Esc: Pick"
+                )
+            )
+            if cv_move.armed(context)
             else f"CV Pick | Through | Read only | {len(cv_view._selection.refs)} selected",
         )
     except (ValueError, RuntimeError) as exc:

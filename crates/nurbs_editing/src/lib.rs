@@ -5,6 +5,7 @@
 use nurbs_domain::Document;
 use nurbs_kernel::Curve;
 use std::collections::{BTreeMap, BTreeSet};
+pub mod pointer;
 
 pub const MAX_DOCUMENT_CVS: usize = 10_000;
 pub const MAX_SELECTED_CVS: usize = 2_000;
@@ -16,6 +17,7 @@ pub enum Error {
     Resource(&'static str),
     Range(&'static str),
     Resolution(&'static str),
+    Singular(&'static str),
     Stale,
     Geometry(nurbs_kernel::Error),
 }
@@ -26,6 +28,7 @@ impl Error {
             Self::Resource(_) => "Resource",
             Self::Range(_) => "Range",
             Self::Resolution(_) => "Resolution",
+            Self::Singular(_) => "Singular",
             Self::Stale => "Stale",
             Self::Geometry(_) => "Geometry",
         }
@@ -34,9 +37,11 @@ impl Error {
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Invalid(s) | Self::Resource(s) | Self::Range(s) | Self::Resolution(s) => {
-                f.write_str(s)
-            }
+            Self::Invalid(s)
+            | Self::Resource(s)
+            | Self::Range(s)
+            | Self::Resolution(s)
+            | Self::Singular(s) => f.write_str(s),
             Self::Stale => f.write_str("current document differs from exact edit base"),
             Self::Geometry(e) => e.fmt(f),
         }
