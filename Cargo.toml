@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/nurbs_kernel", "crates/nurbs_domain", "bindings/nurbs_python"]
+members = ["crates/nurbs_kernel", "crates/nurbs_domain", "crates/nurbs_editing", "bindings/nurbs_python"]
 resolver = "2"
 
 [workspace.package]

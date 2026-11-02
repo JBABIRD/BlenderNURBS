@@ -46,6 +46,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "nurbs-editing"
+version = "0.1.0"
+dependencies = [
+ "nurbs-domain",
+ "nurbs-kernel",
+]
+
+[[package]]
 name = "nurbs-kernel"
 version = "0.1.0"
 
@@ -54,6 +62,7 @@ name = "nurbs-python"
 version = "0.1.0"
 dependencies = [
  "nurbs-domain",
+ "nurbs-editing",
  "nurbs-kernel",
  "pyo3",
 ]
