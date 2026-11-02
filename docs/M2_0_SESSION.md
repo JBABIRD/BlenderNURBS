@@ -14,7 +14,7 @@ Read the required architecture, coding/testing guidance and both M2 plans first.
 No authoritative geometry, tolerance, transaction or original M1 test edits.
 
 The supplied 14-category order supersedes the older grouped Palette proposal.
-Native Blender pies are used without custom modal/GPU input interception. Only M1
+The first candidate used native Blender pies; 0.2.2 replaced them with the approved custom controller. Only M1
 commands execute. The implementation and failed/successful test evidence are
 summarized in M2_0_REVIEW.md. Independent acceptance remains pending.
 
@@ -37,3 +37,18 @@ release cancellation. No native popup runs concurrently. M1-only command allowli
 Rust f64/mm, transaction implementation and future-tool disablement remain intact.
 All testing uses disposable processes; the live scene/install remains unchanged.
 Draft PR remains unmerged; M2.1 is not started.
+
+## Owner functionality confirmation and continued qualification
+
+On 2026-11-02 the owner confirmed Prototype 0.2.2 functionality and asked to continue.
+M2_0_ACCEPTANCE.md records this confirmation against the exact accepted ZIP and source,
+without inventing physical-trial counts or full gate/independent acceptance. Continue
+remaining M2.0 qualification; preserve the no-merge/no-M2.1 boundary. Alternate input
+profile trials use separate factory processes, not the user's scene/preferences.
+
+Post-confirmation qualification: right-select passed20 scripted openings/root;
+pre-existing and late-added foreign chords reached their own operator with no
+scene/selection/view changes. Industry Compatible has a retained all-root failure:
+Pick/Transform are blocked by the conservative collision inventory. Display passed20
+separate trials. Record partial support, not a full pass. Runtime hashes match0.2.2;
+no accepted package rebuild or user's live scene/preferences changes.

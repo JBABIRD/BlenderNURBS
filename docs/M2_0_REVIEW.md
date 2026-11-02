@@ -1,8 +1,12 @@
 # Prototype 0.2.2: M2.0 owner review candidate
 
 2026-11-02. Implementation authorized by the owner's current work request.
-Status: experimental foundation; full F-01–F-10 acceptance and independent review pending.
+Status: owner-confirmed functionality (2026-11-02); full F-01–F-10 acceptance and independent review pending.
 Do not merge, tag a release, or begin M2.1 from this packet.
+
+Owner-confirmed 0.2.2 functionality; right-select and foreign-conflict GUI trials also pass.
+Industry Compatible remains partial (Pick/Transform blocked, Display verified).
+The confirmed runtime/ZIP is unchanged. Owner confirmation and remaining gates: [M2_0_ACCEPTANCE.md](M2_0_ACCEPTANCE.md).
 
 ## Release-to-close patch (0.2.2)
 
@@ -86,7 +90,7 @@ were not used to infer unobserved release/flick behavior; no screenshot files we
 available in the repository (the existing _TESTING/1.blend was left untouched).
 
 Select **Enable marking-menu profile** to opt into the Object Mode workspace tool.
-Ctrl+Shift+LMB/MMB/RMB opens Pick/Transform/Display the custom menus. Choose Blender
+Ctrl+Shift+LMB/MMB/RMB opens the custom Pick/Transform/Display menus. Choose Blender
 Select to exit. Ordinary navigation bindings are inherited; the exact MMB chord
 replaces Blender dolly only in the active profile. No global mouse keymap is installed.
 Foreign/user conflicts detected on registration leave affected chords unbound;
