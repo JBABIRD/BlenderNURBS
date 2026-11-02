@@ -1,8 +1,37 @@
-# Prototype 0.2: M2.0 owner review candidate
+# Prototype 0.2.1: M2.0 owner review candidate
 
 2026-11-02. Implementation authorized by the owner's current work request.
 Status: experimental foundation; full F-01–F-10 acceptance and independent review pending.
 Do not merge, tag a release, or begin M2.1 from this packet.
+
+## Owner-feedback patch (0.2.1)
+
+The owner's recording showed a LINE fixture in the Outliner but no readable viewport
+curve. Read-only inspection confirmed an existing native line from -2200 to 2200 mm,
+visible objects, Metric units and a view distance of about 18.388. The original
+beveled preview became subpixel under the red X-axis grid overlay. Earlier visual
+fixtures used closer views and object-color shading, so they missed this normal-view
+failure. This was a preview defect, not a failed native document transaction.
+
+An additional cyan 3-pixel in-front overlay now draws the same sampled Rust curve.
+It respects host overlay visibility and hidden/local-view objects, owns one public
+SpaceView3D draw handler and restores changed GPU depth/blend state. It writes no
+scene data or native bytes and captures no input. The width is a display style;
+physical geometry and tolerances stay unchanged. It is not a depth/occlusion analysis.
+The existing M1 display/cages and rendering geometry remain available unchanged.
+
+Native pie menus stay open after Ctrl+Shift release; use Esc/right-click to dismiss.
+This is now stated in the sidebar. Automatic modifier-release dismissal remains an
+unimplemented Alias interaction requirement. No custom radial/modal replacement has
+been added by this patch. Pick/Transform and future geometry commands remain disabled.
+Only four preset test curves (Line/Arc/Nonplanar/Repeated) can be created; drawing new
+curves or editing their CVs is outside this foundation.
+
+The new m2_visibility.py check reproduces the default Solid/grid failure at the
+recorded zoom, captures before/after/hidden images, verifies unchanged native bytes,
+object matrices and selection, tests hidden-curve behavior, and cycles the owned draw
+handler 100 times. See artifacts/m2.0-feedback/visibility.json and captures.
+No user scene or installed extension was altered during diagnosis.
 
 ## Behavior
 

@@ -8,7 +8,8 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-OUT = ROOT / "artifacts/m2.0"
+VERSION = "0.2.1"
+OUT = ROOT / ("artifacts/prototype-" + VERSION)
 OUT.mkdir(parents=True, exist_ok=True)
 WHEEL = next((ROOT / "artifacts/prototype-0.1/native-build/wheels").glob("*.whl"))
 REV = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
@@ -24,12 +25,12 @@ assert not subprocess.check_output(["git", "diff", "HEAD", "--", *SCOPE], cwd=RO
 assert not subprocess.check_output(
     ["git", "diff", "v0.1.0-m1", "--", "crates", "bindings"], cwd=ROOT
 ), "Frozen Rust/binding baseline changed"
-source = OUT / "m2.0-source.zip"
+source = OUT / f"prototype-{VERSION}-source.zip"
 subprocess.run(["git", "archive", "--format=zip", "-o", str(source), REV], cwd=ROOT, check=True)
 manifest = f"""schema_version = "1.0.0"
 id = "blender_nurbs_prototype"
-version = "0.2.0"
-name = "Blender NURBS Prototype 0.2"
+version = "{VERSION}"
+name = "Blender NURBS Prototype {VERSION}"
 tagline = "Experimental NURBS palette and native marking menu foundation"
 maintainer = "BlenderNURBS contributors"
 type = "add-on"
@@ -44,10 +45,10 @@ wheels = ["./wheels/{WHEEL.name}"]
 files = {
     "blender_manifest.toml": manifest.encode(),
     "wheels/" + WHEEL.name: WHEEL.read_bytes(),
-    "source/m2.0-source.zip": source.read_bytes(),
+    "source/" + source.name: source.read_bytes(),
     "README.md": (ROOT / "docs/M2_0_REVIEW.md").read_bytes(),
 }
-for name in ("__init__.py", "palette.py", "tool_registry.py"):
+for name in ("__init__.py", "palette.py", "tool_registry.py", "preview.py"):
     files[name] = (ROOT / "adapters/blender_nurbs" / name).read_bytes()
 for folder in ("LICENSES", "third_party/licenses"):
     for path in (ROOT / folder).rglob("*"):
@@ -61,7 +62,7 @@ provenance = {
     "files": {name: hashlib.sha256(data).hexdigest() for name, data in files.items()},
 }
 files["BUILD_INFO.json"] = json.dumps(provenance, indent=2).encode()
-package = OUT / "blender_nurbs_prototype-0.2.0-windows-x64.zip"
+package = OUT / f"blender_nurbs_prototype-{VERSION}-windows-x64.zip"
 with zipfile.ZipFile(package, "w", zipfile.ZIP_DEFLATED) as archive:
     for name, data in sorted(files.items()):
         archive.writestr(name, data)

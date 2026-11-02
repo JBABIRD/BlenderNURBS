@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+from collections.abc import Sequence
+
+class GPUShader:
+    def bind(self) -> None: ...
+    def uniform_float(self, name: str, value: float | Sequence[float]) -> None: ...
+
+class GPUBatch:
+    def draw(self, program: GPUShader) -> None: ...

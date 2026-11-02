@@ -17,3 +17,13 @@ The supplied 14-category order supersedes the older grouped Palette proposal.
 Native Blender pies are used without custom modal/GPU input interception. Only M1
 commands execute. The implementation and failed/successful test evidence are
 summarized in M2_0_REVIEW.md. Independent acceptance remains pending.
+
+## Owner feedback: invisible LINE / pie dismissal
+
+Reviewed supplied 37.63-second recording and queried the live scene read-only.
+The native line and display objects existed; the default thin display was hidden
+under the X-axis grid at normal zoom. Added a display-only constant-pixel sampled
+preview and explicit native-pie dismissal instructions. No Rust/mm, transaction,
+M1 fixture geometry or future command changes. Lead /root retains live ownership;
+no live writes. Reproduction/testing uses separate disposable Blender processes.
+Prototype 0.2.1 is a patch candidate on the same unmerged feature branch/PR.

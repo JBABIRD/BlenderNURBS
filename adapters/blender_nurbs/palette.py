@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 import bpy
 from bpy.props import EnumProperty, StringProperty
 
+from . import preview
 from .tool_registry import ENTRIES, MENUS, Entry, resolve, validate
 
 TOOL_ID = "nurbs_m2.palette"
@@ -138,7 +139,11 @@ class NURBS_M2_PT_palette(bpy.types.Panel):
         self.layout.label(text="Ctrl+Shift + mouse:")
         self.layout.label(text="Left: Pick | Middle: Transform")
         self.layout.label(text="Right: Display | Middle replaces dolly")
-        self.layout.label(text="Native pies; input qualification pending")
+        self.layout.label(text="Dismiss: Esc / right-click")
+        self.layout.label(text="Releasing Ctrl+Shift keeps the pie open")
+        self.layout.label(text="M1 curve: 3 px in-front sampled preview")
+        if preview.error():
+            self.layout.label(text=preview.error(), icon="ERROR")
         if BLOCKED:
             self.layout.label(text="Conflicts: " + ", ".join(BLOCKED), icon="ERROR")
 

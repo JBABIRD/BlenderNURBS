@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Narrow declarations for Blender APIs used by M1, not a complete Blender SDK."""
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from typing import Generic, TypeVar
 
 T = TypeVar("T")
@@ -27,6 +27,7 @@ class UnitSettings:
     scale_length: float
 
 class Scene(ID):
+    def as_pointer(self) -> int: ...
     unit_settings: UnitSettings
     collection: Collection
 
@@ -65,6 +66,8 @@ class Object(ID):
     data: ID | None
     users_collection: Sequence[Collection]
     color: Sequence[float]
+    def visible_get(self) -> bool: ...
+    def visible_in_viewport_get(self, viewport: SpaceView3D) -> bool: ...
     def select_get(self) -> bool: ...
     def select_set(self, state: bool) -> None: ...
 
@@ -88,6 +91,7 @@ class WindowManager:
     def invoke_props_dialog(self, operator: Operator) -> set[str]: ...
 
 class Context:
+    space_data: object
     area: Area | None
     region: Region | None
     workspace: Workspace
@@ -171,3 +175,15 @@ class KeyConfigs:
     default: KeyConfig | None
     user: KeyConfig | None
     addon: KeyConfig | None
+
+class Overlay:
+    show_overlays: bool
+
+class SpaceView3D:
+    overlay: Overlay
+    @staticmethod
+    def draw_handler_add(
+        callback: Callable[[], None], args: tuple[()], region_type: str, draw_type: str
+    ) -> object: ...
+    @staticmethod
+    def draw_handler_remove(handler: object, region_type: str) -> None: ...
