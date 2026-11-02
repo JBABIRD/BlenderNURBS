@@ -75,13 +75,22 @@ class ViewLayer:
     objects: ViewLayerObjects
     def update(self) -> None: ...
 
-class Event: ...
+class Event:
+    ctrl: bool
+    shift: bool
+    alt: bool
+    oskey: bool
+
 class Depsgraph: ...
 
 class WindowManager:
+    keyconfigs: KeyConfigs
     def invoke_props_dialog(self, operator: Operator) -> set[str]: ...
 
 class Context:
+    area: Area | None
+    region: Region | None
+    workspace: Workspace
     scene: Scene
     mode: str
     view_layer: ViewLayer
@@ -89,9 +98,16 @@ class Context:
 
 class UILayout:
     def label(self, *, text: str, icon: str = "NONE") -> None: ...
-    def operator(self, operator: str) -> object: ...
+    enabled: bool
+    def prop(self, data: object, property: str) -> None: ...
+    def row(self) -> UILayout: ...
+    def column(self) -> UILayout: ...
+    def box(self) -> UILayout: ...
+    def menu_pie(self) -> UILayout: ...
+    def operator(self, operator: str, *, text: str = "") -> OperatorProperties: ...
 
 class Operator:
+    layout: UILayout
     bl_idname: str
     bl_label: str
     bl_options: set[str]
@@ -104,3 +120,54 @@ class Panel:
     bl_region_type: str
     bl_category: str
     layout: UILayout
+
+class OperatorProperties:
+    action_id: str
+    fixture_kind: str
+    name: str
+
+class Area:
+    type: str
+
+class Region:
+    type: str
+
+class WorkSpaceTool:
+    idname: str
+
+class WorkspaceTools:
+    def from_space_view3d_mode(
+        self, mode: str, *, create: bool = False
+    ) -> WorkSpaceTool | None: ...
+
+class Workspace:
+    tools: WorkspaceTools
+
+class Menu:
+    layout: UILayout
+
+class KeyMapItem:
+    idname: str
+    key_modifier: str
+    active: bool
+    value: str
+    type: str
+    any: bool
+    ctrl: bool
+    shift: bool
+    alt: bool
+    oskey: bool
+    is_user_modified: bool
+
+class KeyMap:
+    name: str
+    space_type: str
+    keymap_items: Sequence[KeyMapItem]
+
+class KeyConfig:
+    keymaps: Sequence[KeyMap]
+
+class KeyConfigs:
+    default: KeyConfig | None
+    user: KeyConfig | None
+    addon: KeyConfig | None

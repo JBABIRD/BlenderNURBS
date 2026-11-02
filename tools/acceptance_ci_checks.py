@@ -133,7 +133,15 @@ def run(python: str, wheel_dir: Path | None) -> None:
         [python, "-m", "ruff", "check", "adapters", "tests", "tools", "typing_stubs"],
         [python, "-m", "mypy", "--strict", "typing_stubs"],
         [python, "-m", "mypy", "--strict", "adapters/blender_nurbs", "--exclude", "testing"],
-        [python, "-m", "pytest", "-q", "tests/test_curves.py", "tests/test_m1.py"],
+        [
+            python,
+            "-m",
+            "pytest",
+            "-q",
+            "tests/test_curves.py",
+            "tests/test_m1.py",
+            "tests/test_m2_registry.py",
+        ],
     ]
     checks: list[Check] = []
     for command in commands:
