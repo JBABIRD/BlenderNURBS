@@ -6,6 +6,7 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 mod domain;
+mod editing;
 
 pyo3::create_exception!(
     nurbs_native,
@@ -171,6 +172,7 @@ fn nurbs_native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyJet>()?;
     module.add_class::<PyDiagnostic>()?;
     domain::register(module)?;
+    editing::register(module)?;
     module.add_function(wrap_pyfunction!(endpoint_diagnostic, module)?)?;
     module.add_function(wrap_pyfunction!(probe_coordinate_mm, module)?)?;
     Ok(())

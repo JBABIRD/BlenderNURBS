@@ -84,3 +84,10 @@ Object Mode only, through-pick rather than occlusion-aware; 10,000 document / 2,
 selected CV limits apply. No coordinate edit, Move, Rust draft transaction or full
 M2.1 acceptance is claimed. PRs stay unmerged.
 
+
+## Subsequent native step
+
+Owner requested the next step after this inspection delivery. P2a is tracked on
+separate branch dev/m2.1-native-edit-drafts; see [native editing contracts and evidence](M2_1_NATIVE_EDITING.md). It adds private Rust drafts and an additive binding,
+without enabling Move/numeric editing in the 0.3.0 inspection ZIP. Both prior PRs
+remain unmerged.

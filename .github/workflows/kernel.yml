@@ -28,10 +28,10 @@ jobs:
         run: cargo fmt --all --check > rust-format.log 2>&1
       - name: Blender/Python-independent unit tests
         if: ${{ !cancelled() }}
-        run: cargo test -p nurbs-kernel -p nurbs-domain --locked > rust-tests.log 2>&1
+        run: cargo test -p nurbs-kernel -p nurbs-domain -p nurbs-editing --locked > rust-tests.log 2>&1
       - name: Standalone Clippy
         if: ${{ !cancelled() }}
-        run: cargo clippy -p nurbs-kernel -p nurbs-domain --all-targets --locked -- -D warnings > rust-clippy.log 2>&1
+        run: cargo clippy -p nurbs-kernel -p nurbs-domain -p nurbs-editing --all-targets --locked -- -D warnings > rust-clippy.log 2>&1
       - name: Upload Rust check logs, including failed gates
         if: always()
         uses: actions/upload-artifact@v4

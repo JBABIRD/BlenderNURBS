@@ -11,6 +11,7 @@ name = "nurbs_native"
 crate-type = ["cdylib"]
 
 [dependencies]
+nurbs-editing = { path = "../../crates/nurbs_editing" }
 nurbs-kernel = { path = "../../crates/nurbs_kernel" }
 nurbs-domain = { path = "../../crates/nurbs_domain" }
 pyo3 = { version = "=0.27.1", features = ["extension-module"] }
