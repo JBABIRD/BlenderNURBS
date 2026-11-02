@@ -2,7 +2,10 @@
 """Narrow declarations for Blender APIs used by M1, not a complete Blender SDK."""
 
 from collections.abc import Callable, Iterator, Sequence
+from contextlib import AbstractContextManager
 from typing import Generic, TypeVar
+
+from mathutils import Matrix
 
 T = TypeVar("T")
 
@@ -93,6 +96,7 @@ class Event:
 class Depsgraph: ...
 
 class WindowManager:
+    windows: Sequence[Window]
     def modal_handler_add(self, operator: Operator) -> None: ...
     def event_timer_add(self, time_step: float, *, window: Window) -> Timer: ...
     def event_timer_remove(self, timer: Timer) -> None: ...
@@ -100,6 +104,9 @@ class WindowManager:
     def invoke_props_dialog(self, operator: Operator) -> set[str]: ...
 
 class Context:
+    def temp_override(
+        self, *, window: Window, area: Area, region: Region
+    ) -> AbstractContextManager[None]: ...
     window: Window | None
     preferences: Preferences
     space_data: object
@@ -119,7 +126,9 @@ class UILayout:
     def column(self) -> UILayout: ...
     def box(self) -> UILayout: ...
     def menu_pie(self) -> UILayout: ...
-    def operator(self, operator: str, *, text: str = "") -> OperatorProperties: ...
+    def operator(
+        self, operator: str, *, text: str = "", icon: str = "NONE"
+    ) -> OperatorProperties: ...
 
 class Operator:
     layout: UILayout
@@ -137,6 +146,7 @@ class Panel:
     layout: UILayout
 
 class OperatorProperties:
+    entity_id: str
     action_id: str
     fixture_kind: str
     name: str
@@ -197,6 +207,7 @@ class Overlay:
     show_overlays: bool
 
 class SpaceView3D:
+    region_3d: RegionView3D
     overlay: Overlay
     @staticmethod
     def draw_handler_add(
@@ -205,7 +216,12 @@ class SpaceView3D:
     @staticmethod
     def draw_handler_remove(handler: object, region_type: str) -> None: ...
 
-class Window: ...
+class Window:
+    screen: Screen
+
+class Screen:
+    areas: Sequence[Area]
+
 class Timer: ...
 
 class SystemPreferences:
@@ -213,3 +229,6 @@ class SystemPreferences:
 
 class Preferences:
     system: SystemPreferences
+
+class RegionView3D:
+    perspective_matrix: Matrix

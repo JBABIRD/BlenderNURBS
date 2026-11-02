@@ -538,12 +538,17 @@ CLASSES: tuple[type[bpy.types.Operator] | type[bpy.types.Panel], ...] = (
 def register() -> None:
     for cls in CLASSES:
         bpy.utils.register_class(cls)
-    from . import palette, preview
+    from . import cv_tool, palette, preview
 
     try:
         palette.register()
         try:
             preview.register()
+            try:
+                cv_tool.register(palette.BLOCKED)
+            except Exception:
+                preview.unregister()
+                raise
         except Exception:
             palette.unregister()
             raise
@@ -563,8 +568,9 @@ def _remove_handler(handlers: list[H], function: H) -> None:
 
 
 def unregister() -> None:
-    from . import palette, preview
+    from . import cv_tool, palette, preview
 
+    cv_tool.unregister()
     preview.unregister()
     palette.unregister()
     _remove_handler(bpy.app.handlers.load_post, restore_display)

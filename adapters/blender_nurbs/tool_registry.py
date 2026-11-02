@@ -66,6 +66,11 @@ def catalogue() -> tuple[Entry, ...]:
         for label in labels:
             id = group.lower().replace(" ", "_") + "." + label.lower().replace(" ", "_")
             entries.append(Entry(id, label, category_id(group)))
+    for i, entry in enumerate(entries):
+        if entry.id == "pick.cv":
+            entries[i] = Entry(
+                entry.id, "CV inspection (read only)", entry.parent, "nurbs_m21.activate", ""
+            )
     profile = Option(
         "profile", "Mouse profile", ("AliasMouseXYZ", "BlenderNative"), "AliasMouseXYZ"
     )
@@ -108,7 +113,7 @@ MENUS = (
     ("Transform", ("transform.move", "transform.rotate", "transform.scale", "transform.pivot")),
     ("Display", ("view.refresh", "view.wireframe", "view.solid", "view.cvs", "view.hulls")),
 )
-ALLOWED_COMMANDS = frozenset(("nurbs_m1.create_fixture", "nurbs_m1.refresh"))
+ALLOWED_COMMANDS = frozenset(("nurbs_m1.create_fixture", "nurbs_m1.refresh", "nurbs_m21.activate"))
 
 
 def validate(entries: tuple[Entry, ...] = ENTRIES) -> None:
