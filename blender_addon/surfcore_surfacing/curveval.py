@@ -1,0 +1,323 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Diagnostic Shade > Curvature Evaluation as in Alias 2027 (alias_check/CURVATURE_EVAL_2027.md).
+
+Every surface is coloured by its curvature with Alias' default radius ramp: 11 colours from magenta
+(small positive radius) over blue and cyan to green ("flat") and over yellow and orange to red (small
+negative radius). A curvature k (1/mm) sits on the ramp at s = sign(k) 0.5 exp(-R / R0) from "flat", R
+the radius 1/|k| (Gaussian: 1/|K| in mm^2), R0 = 200 mm x Curvature Color Scale (Gaussian: R0^2); the ramp
+labels are R = R0 ln(0.5 / s). Positive: the surface bends towards its normal (du x dv). The colours are
+flat (unlit), as in Alias; the ramp is drawn at the left of the view."""
+
+import math
+
+import blf
+import bpy
+import gpu
+import numpy as np
+from gpu_extras.batch import batch_for_shader
+
+UV_ATTR = "sc_uv"
+COLOR_ATTR = "sc_curvature"
+MAT_NAME = "Surfcore Curvature"
+VIEW_KEY = "sc_curv_view"           # the Solid view settings before the evaluation (restored when it ends)
+
+# Alias' default ramp, top (position 0) to bottom (1), sRGB 0..255, read in Alias 2027
+RAMP = [(255, 0, 127), (193, 0, 255), (58, 0, 255), (0, 140, 255), (0, 255, 200), (0, 255, 100),
+        (0, 255, 0), (150, 255, 0), (255, 200, 0), (255, 100, 0), (255, 0, 0)]
+R0_MM = 200.0
+
+TYPES = [("V", "Crv V", "Normal curvature along the surface's V direction"),
+         ("U", "Crv U", "Normal curvature along the surface's U direction"),
+         ("Z", "Crv Z", "Normal curvature along Z (projected onto the surface)"),
+         ("Y", "Crv Y", "Normal curvature along Y (projected onto the surface)"),
+         ("X", "Crv X", "Normal curvature along X (projected onto the surface)"),
+         ("MEAN", "Mean", "The average of the two principal curvatures"),
+         ("GAUSS", "Gaussian", "The product of the two principal curvatures"),
+         ("PMIN", "Princ. Min", "The principal curvature of the flattest curves through each point"),
+         ("PMAX", "Princ. Max", "The principal curvature of the steepest curves through each point (Alias default)")]
+HEADERS = {"PMAX": "Max. Curvature", "PMIN": "Min. Curvature", "GAUSS": "Gaussian Curvature",
+           "MEAN": "Mean Curvature", "U": "U Curvature", "V": "V Curvature", "X": "X Curvature",
+           "Y": "Y Curvature", "Z": "Z Curvature"}
+
+
+def _srgb_to_linear(c):
+    c = np.asarray(c, dtype=np.float64)
+    return np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
+
+
+def ramp_position(k_mm, kind, scale=1.0):
+    """Position 0 (top) .. 1 (bottom) on the ramp of curvature values k (1/mm; Gaussian 1/mm^2)."""
+    k = np.asarray(k_mm, dtype=np.float64)
+    r0 = R0_MM * scale
+    if kind == "GAUSS":
+        r0 = r0 * r0
+    with np.errstate(divide='ignore', over='ignore'):
+        val = np.where(np.abs(k) > 0, 1.0 / np.abs(k), np.inf)
+        s = np.sign(k) * 0.5 * np.exp(-val / r0)
+    return 0.5 - s
+
+
+def ramp_colors(t, linear=True):
+    """RGB (0..1) at ramp positions t, blended between the 11 colours in sRGB as Alias does (its shades
+    fit sRGB blending exactly); `linear` converts the result for Blender's colour attributes."""
+    t = np.clip(np.asarray(t, dtype=np.float64), 0.0, 1.0) * (len(RAMP) - 1)
+    i = np.minimum(t.astype(np.int64), len(RAMP) - 2)
+    f = (t - i)[..., None]
+    tab = np.array(RAMP, dtype=np.float64) / 255.0
+    c = tab[i] * (1.0 - f) + tab[i + 1] * f
+    return _srgb_to_linear(c) if linear else c
+
+
+def ramp_labels(kind, scale=1.0):
+    """The ramp's labels at its 11 colours, as Alias shows them (radius values in mm, Gaussian mm^2)."""
+    r0 = R0_MM * scale
+    if kind == "GAUSS":
+        r0 = r0 * r0
+    out = []
+    for k in range(len(RAMP)):
+        s = 0.5 - k / (len(RAMP) - 1)
+        if abs(s) < 1e-12:
+            out.append("flat")
+        elif abs(abs(s) - 0.5) < 1e-12:
+            out.append("0.000" if s > 0 else "-0.000")
+        else:
+            out.append(f"{math.copysign(r0 * math.log(0.5 / abs(s)), s):.3f}")
+    return out
+
+
+# --------------------------------------------------------------------------- per object
+
+def store_uv(me, uvs):
+    """Keep each display vertex's (u, v) on the mesh (the curvature is evaluated there)."""
+    a = me.attributes.get(UV_ATTR)
+    if a is not None and (a.domain != 'POINT' or a.data_type != 'FLOAT2'):
+        me.attributes.remove(a)
+        a = None
+    if a is None:
+        a = me.attributes.new(UV_ATTR, 'FLOAT2', 'POINT')
+    flat = np.asarray(uvs, dtype=np.float32).reshape(-1)
+    if len(flat) == 2 * len(me.vertices):
+        a.data.foreach_set("vector", flat)
+
+
+def _material():
+    mat = bpy.data.materials.get(MAT_NAME)
+    if mat is not None:
+        return mat
+    mat = bpy.data.materials.new(MAT_NAME)
+    mat.use_nodes = True
+    nt = mat.node_tree
+    nt.nodes.clear()
+    out = nt.nodes.new("ShaderNodeOutputMaterial")
+    attr = nt.nodes.new("ShaderNodeVertexColor")
+    attr.layer_name = COLOR_ATTR
+    em = nt.nodes.new("ShaderNodeEmission")
+    nt.links.new(attr.outputs["Color"], em.inputs["Color"])
+    nt.links.new(em.outputs[0], out.inputs[0])
+    return mat
+
+
+def colour_object(ob, scene):
+    """Colour the display of surface `ob` by its curvature."""
+    from . import display_child, mm_per_unit, surface_tuple, sc
+    disp = display_child(ob)
+    if disp is None or disp.type != 'MESH':
+        return
+    me = disp.data
+    a = me.attributes.get(UV_ATTR)
+    if a is None or len(me.vertices) == 0:
+        return
+    uv = np.empty(2 * len(me.vertices), dtype=np.float32)
+    a.data.foreach_get("vector", uv)
+    kind = scene.surfcore_curv_type
+    try:
+        k = np.asarray(sc.surface_curvature(surface_tuple(ob, True), [tuple(p) for p in uv.reshape(-1, 2)],
+                                            kind), dtype=np.float64)
+    except ValueError:
+        return
+    # world units -> mm (curvature 1/length; Gaussian 1/length^2)
+    mm = mm_per_unit(scene)
+    k = k / (mm * mm) if kind == "GAUSS" else k / mm
+    rgb = ramp_colors(ramp_position(k, kind, scene.surfcore_curv_scale))
+    rgba = np.concatenate([rgb, np.ones((len(rgb), 1))], axis=1).astype(np.float32)
+    c = me.color_attributes.get(COLOR_ATTR)
+    if c is not None and (c.domain != 'POINT' or c.data_type != 'FLOAT_COLOR'):
+        me.color_attributes.remove(c)
+        c = None
+    if c is None:
+        c = me.color_attributes.new(COLOR_ATTR, 'FLOAT_COLOR', 'POINT')
+    c.data.foreach_set("color", rgba.reshape(-1))
+    me.color_attributes.active_color = c
+    mat = _material()
+    if not (len(me.materials) == 1 and me.materials[0] == mat):
+        me.materials.clear()
+        me.materials.append(mat)
+    me.update()
+
+
+def refresh_object(ob):
+    """Called after a display was rebuilt: colour it again while the evaluation is on."""
+    scene = bpy.context.scene
+    if getattr(scene, "surfcore_curv_eval", False):
+        try:
+            colour_object(ob, scene)
+        except (ReferenceError, AttributeError):
+            pass
+
+
+def _surfaces(scene):
+    from . import is_surface
+    return [o for o in scene.objects if is_surface(o)]
+
+
+def apply(scene):
+    for ob in _surfaces(scene):
+        colour_object(ob, scene)
+    _tag_redraw()
+
+
+def remove(scene):
+    from . import DISPLAY_KEY, cadio
+    zebra = getattr(scene, "surfcore_zebra", False)
+    for ob in scene.objects:
+        if ob.get(DISPLAY_KEY) and ob.type == 'MESH':
+            me = ob.data
+            if any(m is not None and m.name == MAT_NAME for m in me.materials):
+                me.materials.clear()
+                me.materials.append(cadio.display_material_for(ob, zebra))
+    _tag_redraw()
+
+
+# --------------------------------------------------------------------------- Solid view: flat attribute colours
+
+def _views():
+    for win in bpy.context.window_manager.windows:
+        for area in win.screen.areas:
+            if area.type == 'VIEW_3D':
+                yield area, area.spaces.active
+
+
+def _set_views(scene, on):
+    import json
+    if on:
+        saved = {}
+        for area, sp in _views():
+            sh = sp.shading
+            saved[str(area.as_pointer())] = (sh.color_type, sh.light)
+            if sh.type == 'SOLID':
+                sh.color_type = 'VERTEX'
+                sh.light = 'FLAT'
+        if VIEW_KEY not in scene:
+            scene[VIEW_KEY] = json.dumps(saved)
+    else:
+        saved = json.loads(scene.get(VIEW_KEY, "{}"))
+        for area, sp in _views():
+            old = saved.get(str(area.as_pointer()))
+            if old is not None:
+                try:
+                    sp.shading.color_type, sp.shading.light = old
+                except TypeError:
+                    pass
+        if VIEW_KEY in scene:
+            del scene[VIEW_KEY]
+
+
+def _tag_redraw():
+    for area, _sp in _views():
+        area.tag_redraw()
+
+
+def on_toggle(self, context):
+    scene = context.scene
+    if scene.surfcore_curv_eval:
+        if getattr(scene, "surfcore_zebra", False):      # one diagnostic shade at a time, as Alias
+            scene.surfcore_zebra = False
+        _set_views(scene, True)
+        apply(scene)
+    else:
+        remove(scene)
+        _set_views(scene, False)
+
+
+def on_settings(self, context):
+    if context.scene.surfcore_curv_eval:
+        apply(context.scene)
+
+
+# --------------------------------------------------------------------------- the ramp in the view
+
+def draw_ramp():
+    ctx = bpy.context
+    scene = ctx.scene
+    if not getattr(scene, "surfcore_curv_eval", False) or not scene.surfcore_curv_ramp:
+        return
+    region = ctx.region
+    ui = ctx.preferences.system.ui_scale
+    # right of the toolbar (it overlaps the view), below the view's name text
+    tools = next((r for r in ctx.area.regions if r.type == 'TOOLS'), None)
+    left = (tools.width if tools is not None and tools.width > 1 else 0) + 10 * ui
+    x0, w = left + 4 * ui, 22 * ui
+    top, bottom = region.height - 130 * ui, 50 * ui
+    if top - bottom < 120 * ui:
+        return
+    n = 64
+    verts, cols, idx = [], [], []
+    for k in range(n + 1):
+        t = k / n
+        y = top - (top - bottom) * t
+        c = ramp_colors([t], linear=False)[0]
+        verts += [(x0, y), (x0 + w, y)]
+        cols += [(*c, 1.0), (*c, 1.0)]
+        if k:
+            a = 2 * (k - 1)
+            idx += [(a, a + 1, a + 3), (a, a + 3, a + 2)]
+    sh = gpu.shader.from_builtin('SMOOTH_COLOR')
+    batch = batch_for_shader(sh, 'TRIS', {"pos": verts, "color": cols}, indices=idx)
+    gpu.state.blend_set('ALPHA')
+    batch.draw(sh)
+    line = gpu.shader.from_builtin('UNIFORM_COLOR')
+    ym = (top + bottom) / 2
+    lb = batch_for_shader(line, 'LINES', {"pos": [(x0, ym), (x0 + w, ym)]})
+    line.uniform_float("color", (0.0, 0.0, 0.0, 1.0))
+    lb.draw(line)
+    gpu.state.blend_set('NONE')
+    font = 0
+    blf.size(font, 11 * ui)
+    blf.color(font, 0.92, 0.92, 0.92, 1.0)
+    kind = scene.surfcore_curv_type
+    blf.position(font, left, top + 26 * ui, 0)
+    blf.draw(font, HEADERS.get(kind, "Curvature"))
+    blf.position(font, left, top + 12 * ui, 0)
+    blf.draw(font, "Radius values [mm²]" if kind == "GAUSS" else "Radius values [mm]")
+    for k, text in enumerate(ramp_labels(kind, scene.surfcore_curv_scale)):
+        y = top - (top - bottom) * k / (len(RAMP) - 1)
+        blf.position(font, x0 + w + 6 * ui, y - 4 * ui, 0)
+        blf.draw(font, text)
+
+
+_handle = None
+
+
+def register():
+    global _handle
+    S = bpy.types.Scene
+    S.surfcore_curv_eval = bpy.props.BoolProperty(
+        name="Curvature Evaluation", default=False, update=on_toggle,
+        description="Diagnostic Shade > Curvature Evaluation (Alias): colour the surfaces by their curvature")
+    S.surfcore_curv_type = bpy.props.EnumProperty(name="Type", items=TYPES, default="PMAX", update=on_settings)
+    S.surfcore_curv_scale = bpy.props.FloatProperty(
+        name="Curvature Color Scale", default=1.0, min=0.01, max=100.0, update=on_settings,
+        description="Scales the radius ramp to show finer details of curvature variation (Alias default 1)")
+    S.surfcore_curv_ramp = bpy.props.BoolProperty(name="Radius Ramp", default=True, update=lambda s, c: _tag_redraw(),
+                                                  description="Show the colour ramp with its radius values")
+    _handle = bpy.types.SpaceView3D.draw_handler_add(draw_ramp, (), 'WINDOW', 'POST_PIXEL')
+
+
+def unregister():
+    global _handle
+    if _handle is not None:
+        bpy.types.SpaceView3D.draw_handler_remove(_handle, 'WINDOW')
+        _handle = None
+    for p in ("surfcore_curv_eval", "surfcore_curv_type", "surfcore_curv_scale", "surfcore_curv_ramp"):
+        if hasattr(bpy.types.Scene, p):
+            delattr(bpy.types.Scene, p)

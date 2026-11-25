@@ -110,6 +110,29 @@ fn tessellate(surface: SurfT, steps_u: usize, steps_v: usize) -> PyResult<(Vec<P
     Ok((v.iter().map(|p| p.to_array()).collect(), n.iter().map(|p| p.to_array()).collect()))
 }
 
+/// Curvature at (u, v) points (Alias Curvature Evaluation): kind "PMAX", "PMIN", "GAUSS", "MEAN", "U", "V",
+/// "X", "Y", "Z". Signed: positive where the surface bends towards its normal (du x dv).
+#[pyfunction]
+fn surface_curvature(surface: SurfT, uvs: Vec<(f64, f64)>, kind: &str) -> PyResult<Vec<f64>> {
+    use surfcore::surface::CurvatureKind as K;
+    let s = to_surface(surface)?;
+    let k = match kind {
+        "PMAX" => K::PrincipalMax,
+        "PMIN" => K::PrincipalMin,
+        "GAUSS" => K::Gaussian,
+        "MEAN" => K::Mean,
+        "U" => K::U,
+        "V" => K::V,
+        "X" => K::Axis(0),
+        "Y" => K::Axis(1),
+        "Z" => K::Axis(2),
+        _ => return Err(PyValueError::new_err("kind: PMAX, PMIN, GAUSS, MEAN, U, V, X, Y or Z")),
+    };
+    let (u0, u1) = s.domain_u();
+    let (v0, v1) = s.domain_v();
+    Ok(uvs.into_iter().map(|(u, v)| s.frame(u.clamp(u0, u1), v.clamp(v0, v1)).curvature(k)).collect())
+}
+
 /// Align `slave` to `master` across the given edges. Returns (new_slave, (b1, b2, b3), far_end_affected).
 #[pyfunction]
 #[pyo3(signature = (master, master_edge, slave, slave_edge, continuity="G2", tangent_scale=1.0))]
@@ -834,6 +857,7 @@ fn surfcore_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(surface_fillet_variable, m)?)?;
     m.add_function(wrap_pyfunction!(surface_fillet_width, m)?)?;
     m.add_function(wrap_pyfunction!(align_surface_face, m)?)?;
+    m.add_function(wrap_pyfunction!(surface_curvature, m)?)?;
     m.add_function(wrap_pyfunction!(face_edge_continuity, m)?)?;
     m.add_function(wrap_pyfunction!(surface_fillet_bridge, m)?)?;
     m.add_function(wrap_pyfunction!(surface_fillet_sets, m)?)?;

@@ -77,6 +77,47 @@ impl SurfaceFrame {
     }
 }
 
+/// Alias' Curvature Evaluation types (Diagnostic Shade).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CurvatureKind {
+    /// Principal curvature of the larger magnitude, signed (Alias Princ. Max).
+    PrincipalMax,
+    /// Principal curvature of the smaller magnitude, signed (Princ. Min).
+    PrincipalMin,
+    Gaussian,
+    Mean,
+    /// Normal curvature along the u / v parameter direction (Crv U / Crv V).
+    U,
+    V,
+    /// Normal curvature along the X / Y / Z axis projected onto the tangent plane (Crv X / Y / Z).
+    Axis(usize),
+}
+
+impl SurfaceFrame {
+    /// The curvature of `kind` here (sign: positive when the surface bends towards `normal`, su x sv).
+    pub fn curvature(&self, kind: CurvatureKind) -> f64 {
+        let (k, h) = self.gaussian_mean();
+        match kind {
+            CurvatureKind::Gaussian => k,
+            CurvatureKind::Mean => h,
+            CurvatureKind::PrincipalMax | CurvatureKind::PrincipalMin => {
+                let d = (h * h - k).max(0.0).sqrt();
+                let (a, b) = (h + d, h - d);
+                let big = if a.abs() >= b.abs() { a } else { b };
+                let small = if a.abs() >= b.abs() { b } else { a };
+                if kind == CurvatureKind::PrincipalMax { big } else { small }
+            }
+            CurvatureKind::U => self.normal_curvature(self.su),
+            CurvatureKind::V => self.normal_curvature(self.sv),
+            CurvatureKind::Axis(i) => {
+                let a = [Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.0, 0.0, 1.0)][i.min(2)];
+                let t = a - self.normal * a.dot(self.normal);
+                if t.norm() < 1e-9 { 0.0 } else { self.normal_curvature(t) }
+            }
+        }
+    }
+}
+
 impl NurbsSurface {
     #[allow(clippy::too_many_arguments)]
     pub fn new(

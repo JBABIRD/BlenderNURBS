@@ -34,6 +34,7 @@ from mathutils import Matrix, Vector
 from . import corner
 from . import curves, degree_ui, importing, mmenus, picking, surftools
 from . import cadio
+from . import curveval
 from . import blendedit, cos, curveedit, diagnose, edges, editpoints, evaluate, fourpoint, handles, keypoints, measure, meshfit, meshtools, palette, panelgap, place, profileblend, prompts, shellbool, sketch, surfedit, symfillet, trimtool, tuboffset, units
 
 
@@ -316,8 +317,13 @@ def rebuild_display(ob):
     if disp.name != ob.name + " surface":
         disp.name = ob.name + " surface"
     disp.data.normals_split_custom_set_from_vertices(normals)
+    du_, dv_, ku_, kv_ = surf[0], surf[1], surf[2], surf[3]
+    u0_, u1_, v0_, v1_ = ku_[du_], ku_[len(ku_) - du_ - 1], kv_[dv_], kv_[len(kv_) - dv_ - 1]
+    curveval.store_uv(disp.data, [(u0_ + (u1_ - u0_) * i / TESS_STEPS, v0_ + (v1_ - v0_) * j / TESS_STEPS)
+                                  for i in range(r) for j in range(r)])
     disp.data.update()
     _comb_cache.pop(ob.name, None)
+    curveval.refresh_object(ob)
 
 
 def edge_row(d, pts, edge):
@@ -1117,6 +1123,8 @@ def _invalidate_combs(self, context):
 
 def _set_zebra(self, context):
     zebra = context.scene.surfcore_zebra
+    if zebra and getattr(context.scene, "surfcore_curv_eval", False):   # one diagnostic shade at a time
+        context.scene.surfcore_curv_eval = False
     for ob in context.scene.objects:
         if ob.get(DISPLAY_KEY) and ob.type == 'MESH':
             ob.data.materials.clear()
@@ -1609,6 +1617,7 @@ def register():
     handles.register()
     surfedit.register()
     trimtool.register()
+    curveval.register()
     evaluate.register()
     palette.register()
     prompts.register()
@@ -1633,6 +1642,7 @@ def unregister():
     prompts.unregister()
     palette.unregister()
     evaluate.unregister()
+    curveval.unregister()
     trimtool.unregister()
     surfedit.unregister()
     handles.unregister()
