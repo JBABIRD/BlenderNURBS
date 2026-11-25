@@ -1,0 +1,60 @@
+<svg xmlns='http://www.w3.org/2000/svg' width='1216' height='230' viewBox='0 0 1216 230'>
+<rect width='1216' height='230' rx='10' fill='#f6f8fa' stroke='#d0d7de'/>
+<text x='12' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='15' font-weight='600' fill='#1f2328'>Keypoint Curves</text>
+<text x='202' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='12' fill='#59636e'>18 tools</text>
+<g transform='translate(904,12)'><rect x='0.0' y='0' width='183.3' height='12' fill='#1a9850'><title>Built and checked: 11</title></rect><rect x='183.3' y='0' width='100.0' height='12' fill='#91cf60'><title>Prototype, smoke-tested: 6</title></rect><rect x='283.3' y='0' width='16.7' height='12' fill='#fc8d59'><title>Partly built: 1</title></rect></g>
+<g><title>Circular Arc: Built and checked</title><rect x='12' y='34' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='22' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Circular Arc</text>
+<text x='22' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked</text></g>
+<g><title>Ellipse: Built and checked</title><rect x='252' y='34' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='262' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Ellipse</text>
+<text x='262' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked</text></g>
+<g><title>Rectangle: Built and checked</title><rect x='492' y='34' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='502' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Rectangle</text>
+<text x='502' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked</text></g>
+<g><title>Arc (three Point): Built and checked</title><rect x='732' y='34' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='742' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Arc (three Point)</text>
+<text x='742' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked</text></g>
+<g><title>Arc (two Point): Built and checked</title><rect x='972' y='34' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='982' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Arc (two Point)</text>
+<text x='982' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked</text></g>
+<g><title>Arc Tangent to Curve: Built and checked</title><rect x='12' y='82' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='22' y='99' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Arc Tangent to Curve</text>
+<text x='22' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked</text></g>
+<g><title>Concentric Arc: Prototype, smoke-tested</title><rect x='252' y='82' width='232' height='40' rx='6' fill='#91cf60'/>
+<text x='262' y='99' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Concentric Arc</text>
+<text x='262' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested</text></g>
+<g><title>Line: Built and checked</title><rect x='492' y='82' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='502' y='99' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Line</text>
+<text x='502' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked</text></g>
+<g><title>Polyline: Built and checked</title><rect x='732' y='82' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='742' y='99' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Polyline</text>
+<text x='742' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked</text></g>
+<g><title>Parallel Line: Built and checked</title><rect x='972' y='82' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='982' y='99' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Parallel Line</text>
+<text x='982' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked</text></g>
+<g><title>Line at Angle: Prototype, smoke-tested</title><rect x='12' y='130' width='232' height='40' rx='6' fill='#91cf60'/>
+<text x='22' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Line at Angle</text>
+<text x='22' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested</text></g>
+<g><title>Line Tangent to Curve: Built and checked</title><rect x='252' y='130' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='262' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Line Tangent to Curve</text>
+<text x='262' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked</text></g>
+<g><title>Line Tangent From/to Curve: Prototype, smoke-tested</title><rect x='492' y='130' width='232' height='40' rx='6' fill='#91cf60'/>
+<text x='502' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Line Tangent From/to Curve</text>
+<text x='502' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested</text></g>
+<g><title>Line Perpendicular: Built and checked</title><rect x='732' y='130' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='742' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Line Perpendicular</text>
+<text x='742' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked</text></g>
+<g><title>Line-arc: Prototype, smoke-tested</title><rect x='972' y='130' width='232' height='40' rx='6' fill='#91cf60'/>
+<text x='982' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Line-arc</text>
+<text x='982' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested</text></g>
+<g><title>Break Curve at Keypoint: Prototype, smoke-tested</title><rect x='12' y='178' width='232' height='40' rx='6' fill='#91cf60'/>
+<text x='22' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Break Curve at Keypoint</text>
+<text x='22' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested</text></g>
+<g><title>Join Curves: Prototype, smoke-tested</title><rect x='252' y='178' width='232' height='40' rx='6' fill='#91cf60'/>
+<text x='262' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Join Curves</text>
+<text x='262' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested</text></g>
+<g><title>Drag Keypoints: Partly built, v0.32.0</title><rect x='492' y='178' width='232' height='40' rx='6' fill='#fc8d59'/>
+<text x='502' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a1400'>Drag Keypoints</text>
+<text x='502' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.32.0</text></g>
+</svg>
