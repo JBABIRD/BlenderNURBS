@@ -216,7 +216,7 @@ def trimmed_mesh(surf, loops, steps=32):
     remap = {k: i for i, k in enumerate(used)}
     uvs = [(u0 + vco[k][0] * su, v0 + vco[k][1] * sv) for k in used]
     pts, nrm = sc.surface_eval(surf, uvs)
-    return pts, nrm, [tuple(remap[k] for k in t) for t in tris]
+    return pts, nrm, [tuple(remap[k] for k in t) for t in tris], uvs
 
 
 def rebuild_trimmed_display(ob):
@@ -224,7 +224,7 @@ def rebuild_trimmed_display(ob):
     from . import DISPLAY_KEY, display_child, surface_material, surface_tuple
     from mathutils import Matrix
     trim = json.loads(ob[TRIM_KEY])
-    pts, nrm, tris = trimmed_mesh(surface_tuple(ob), trim["loops"])
+    pts, nrm, tris, uvs = trimmed_mesh(surface_tuple(ob), trim["loops"])
     disp = display_child(ob)
     me = bpy.data.meshes.new(ob.name + " surface")
     me.from_pydata(pts, [], tris)
@@ -245,7 +245,11 @@ def rebuild_trimmed_display(ob):
         disp.data = me
         bpy.data.meshes.remove(old)
     me.normals_split_custom_set_from_vertices(nrm)
+    from .curveval import store_uv
+    store_uv(me, uvs)
     me.update()
+    from . import curveval
+    curveval.refresh_object(ob)
 
 
 # --------------------------------------------------------------------------- import

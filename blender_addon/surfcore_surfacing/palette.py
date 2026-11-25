@@ -590,6 +590,12 @@ class SURFCORE_PT_evaluate(_Tab, bpy.types.Panel):
         draw_entries(self.layout, context, self.entries)
         col = self.layout.column(align=True)
         col.prop(sc_, "surfcore_zebra")
+        col.prop(sc_, "surfcore_curv_eval")
+        if sc_.surfcore_curv_eval:
+            box = col.box()
+            box.prop(sc_, "surfcore_curv_type")
+            box.prop(sc_, "surfcore_curv_scale")
+            box.prop(sc_, "surfcore_curv_ramp")
         col.prop(sc_, "surfcore_combs")
         if sc_.surfcore_combs:
             col.prop(sc_, "surfcore_comb_dir", text="")

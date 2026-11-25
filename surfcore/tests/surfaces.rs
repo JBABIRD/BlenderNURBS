@@ -101,3 +101,20 @@ fn extrude_a_periodic_circle() {
         assert!(s.point(u, 0.5).distance(c.point(a + (b - a) * u) + Vec3::new(0.0, 0.0, 10.0)) < 1e-9);
     }
 }
+
+#[test]
+fn curvature_kinds_on_a_cylinder_and_a_saddle() {
+    use surfcore::surface::CurvatureKind as K;
+    // z = (x^2 - y^2) / 200 over x, y -50..50 (exact quadratic Bezier): at the centre k = +-1/100
+    let x = [2500.0, -2500.0, 2500.0];
+    let pts: Vec<Vec3> = (0..3).flat_map(|i| (0..3).map(move |j| Vec3::new(-50.0 + 50.0 * i as f64, -50.0 + 50.0 * j as f64, (x[i] - x[j]) / 200.0))).collect();
+    let s = surfcore::NurbsSurface::bezier(3, 3, pts).unwrap();
+    let f = s.frame(0.5, 0.5);
+    assert!((f.curvature(K::Gaussian) + 1e-4).abs() < 1e-12);
+    assert!(f.curvature(K::Mean).abs() < 1e-12);
+    assert!((f.curvature(K::PrincipalMax).abs() - 0.01).abs() < 1e-12);
+    assert!((f.curvature(K::PrincipalMin).abs() - 0.01).abs() < 1e-12);
+    // along u (x): bends up (+z); the normal du x dv = x x y = +z: positive
+    assert!((f.curvature(K::U) - 0.01).abs() < 1e-12 && (f.curvature(K::V) + 0.01).abs() < 1e-12);
+    assert!((f.curvature(K::Axis(0)) - 0.01).abs() < 1e-12 && (f.curvature(K::Axis(1)) + 0.01).abs() < 1e-12);
+}
