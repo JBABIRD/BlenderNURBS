@@ -35,7 +35,7 @@ from . import corner
 from . import curves, degree_ui, importing, mmenus, picking, surftools
 from . import cadio
 from . import curveval
-from . import floatopts, icons, isoangle, isophotes, orientation, zebra as zebra_shade
+from . import clayshade, floatopts, icons, isoangle, isophotes, orientation, zebra as zebra_shade
 from . import blendedit, cos, curveedit, diagnose, edges, editpoints, evaluate, fourpoint, handles, keypoints, measure, meshfit, meshtools, palette, panelgap, place, profileblend, prompts, shellbool, sketch, surfedit, symfillet, trimtool, tuboffset, units
 
 
@@ -1181,7 +1181,7 @@ def _invalidate_combs(self, context):
 # Alias' diagnostic shades: one at a time. A new shade adds its switch here and its material to
 # cadio.SURFCORE_MATERIALS.
 DIAG_SHADES = ("surfcore_zebra", "surfcore_curv_eval", "surfcore_draft_eval", "surfcore_iso_eval",
-               "surfcore_isoang_eval", "surfcore_orient", "surfcore_random_color")
+               "surfcore_isoang_eval", "surfcore_orient", "surfcore_random_color", "surfcore_clay")
 
 
 def shades_off(scene, keep):
@@ -1710,6 +1710,7 @@ def register():
     isoangle.register()
     zebra_shade.register()
     orientation.register()
+    clayshade.register()
     evaluate.register()
     palette.register()
     floatopts.register()
@@ -1736,6 +1737,7 @@ def unregister():
     floatopts.unregister()
     palette.unregister()
     evaluate.unregister()
+    clayshade.unregister()
     orientation.unregister()
     zebra_shade.unregister()
     isoangle.unregister()
