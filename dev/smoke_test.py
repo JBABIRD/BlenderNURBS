@@ -1099,6 +1099,90 @@ def t_pick_tools():
             bpy.data.lights.remove(lamp_data)
 
 
+
+def t_iso_angle():
+    """Diagnostic Shade > Iso Angle as Alias 2027 (alias_check/ISO_ANGLE_2027.md), measured on a cylinder R 100 seen
+    from the top (3.676 px/mm, so x = n . v = pixel offset / 367.6), vector X."""
+    ia = sys.modules[M + ".isoangle"]
+    bg = 13.0                                       # Alias' black there
+
+    def prof_err(pairs, **kw):
+        xs = np.array([d / 367.6 for d, _v in pairs])
+        meas = np.array([(v - bg) / (255.0 - bg) for _d, v in pairs])
+        got = ia.colour(xs, "SINGLE", **kw)[:, 0]
+        return float(np.max(np.abs(np.clip(meas, 0, 1) - got)))
+
+    # Single, Width 8: the band ends at |x| = 8 / 180 (16.3 px); Blur 0.01 and 0.1 tails (mean of both sides)
+    b001 = [(15, 255), (16, 250), (17, 166), (18, 111), (19, 81), (20, 59), (21, 45), (22, 34), (23, 26), (24, 19)]
+    b01 = [(15, 255), (20, 183), (25, 146), (30, 121), (40, 88), (50, 65), (60, 48), (70, 36), (80, 27), (90, 20)]
+    e1, e2 = prof_err(b001, width=8.0, blur=0.01), prof_err(b01, width=8.0, blur=0.1)
+    # Width 4 / 16: saturated up to 8 / 32.5 px, black 10 / 41 px out
+    w4 = ia.colour([7.5 / 367.6, 17 / 367.6], "SINGLE", width=4.0)[:, 0]
+    w16 = ia.colour([32 / 367.6, 41 / 367.6], "SINGLE", width=16.0)[:, 0]
+    check("Iso Angle Single as Alias 2027: band |n.v| <= Width / 180 (Width 4 / 8 / 16), its Blur tail (0.01, 0.1) "
+          "within 0.1 of Alias' pixels", e1 < 0.1 and e2 < 0.1 and w4[0] == 1 and w4[1] < 0.03 and w16[0] == 1
+          and w16[1] < 0.03, f"errors {e1:.3f} / {e2:.3f}, w4 {w4}, w16 {w16}")
+
+    def edges(kind, n):
+        xs = np.linspace(0.0005, 0.9995, 4000)
+        c = ia.colour(xs, kind, bands=n, blur=0.0)
+        ch = np.any(np.abs(np.diff(c, axis=0)) > 0.1, axis=1)
+        return [round(float(x), 3) for x in (xs[:-1][ch] + xs[1:][ch]) / 2]
+
+    def near(a, b):
+        return len(a) == len(b) and all(abs(p - q) < 0.002 for p, q in zip(a, b))
+
+    def cols(kind, n, xs):
+        return [tuple(int(round(v * 255)) for v in c) for c in ia.colour(xs, kind, bands=n, blur=0.0)]
+
+    K, Wh, R = (0, 0, 0), (255, 255, 255), (255, 0, 0)
+    ok = (near(edges("DOUBLE", 2), [0.5]) and near(edges("DOUBLE", 3), [0.333, 0.667])
+          and near(edges("DOUBLE", 4), [0.25, 0.5, 0.75])
+          and cols("DOUBLE", 4, [0.125, 0.375, 0.625, 0.875]) == [Wh, K, Wh, K]
+          and cols("DOUBLE", 3, [0.17, 0.5, 0.83]) == [K, Wh, K]
+          and near(edges("MULTIPLE", 3), [0.111, 0.333, 0.556, 0.778])
+          and cols("MULTIPLE", 3, [0.05, 0.22, 0.44, 0.66, 0.89]) == [Wh, K, R, Wh, K]
+          and cols("MULTIPLE", 2, [0.17, 0.5, 0.83]) == [R, Wh, K]
+          and cols("MULTIPLE", 4, [0.08, 0.25, 0.42, 0.58, 0.75, 0.92]) == [R, Wh, K, R, Wh, K]
+          and near(edges("RAINBOW", 4)[:3], [0.071, 0.143, 0.214])
+          and cols("RAINBOW", 4, [0.035, 0.1, 0.18, 0.25, 0.32, 0.39, 0.46, 0.96]) ==
+          [(142, 0, 255), (75, 0, 130), (0, 0, 255), (0, 255, 0), (255, 255, 0), (255, 127, 0), (255, 0, 0),
+           (255, 0, 0)])
+    # Double, 2 bands, Blur 0.1: Alias' edge at n.v = 0.5
+    meas = [(0.476, 241), (0.49, 203), (0.503, 80), (0.517, 20), (0.53, 4)]
+    got = ia.colour([m[0] for m in meas], "DOUBLE", bands=2, blur=0.1)[:, 0]
+    eb = float(np.max(np.abs(got - np.array([m[1] / 255.0 for m in meas]))))
+    check("Iso Angle Double / Multiple / Rainbow as Alias 2027: stripe edges at Alias' n.v (2 / 3 / 4 bands), colours "
+          "from the edge (black, white / black, white, red / red .. violet); Blur 0.1 edge within 0.12",
+          ok and eb < 0.12, f"double {edges('DOUBLE', 3)}, multiple {edges('MULTIPLE', 3)}, "
+                            f"rainbow {edges('RAINBOW', 4)[:3]}, blur edge error {eb:.3f}")
+
+    # the material on the displays, Material Preview + Standard, one diagnostic shade at a time
+    sce = ctx.scene
+    pts = [(-100.0 * k, 0.0, 0.0), (-100.0 * k, 100.0 * k, 0.0), (0.0, 0.0, 100.0 * k), (0.0, 100.0 * k, 100.0 * k)]
+    ob = root.create_cage("SMOKE_isoang", (1, 1, [0, 0, 1, 1], [0, 0, 1, 1], 2, 2, pts, [1.0] * 4), [ctx.collection])
+    root.rebuild_display(ob)
+    disp = root.display_child(ob)
+    vt = sce.view_settings.view_transform
+    ok = True
+    for kind in ("SINGLE", "DOUBLE", "MULTIPLE", "RAINBOW"):
+        sce.surfcore_isoang_type = kind
+        sce.surfcore_isoang_eval = True
+        ok = ok and any(m is not None and m.name == ia.MAT_NAME for m in disp.data.materials)
+        sce.surfcore_isoang_eval = False
+    sce.surfcore_isoang_type = "SINGLE"
+    sce.surfcore_isoang_eval = True
+    std = sce.view_settings.view_transform == "Standard"
+    sce.surfcore_iso_eval = True                    # Isophotes switches Iso Angle off
+    off = not sce.surfcore_isoang_eval
+    sce.surfcore_iso_eval = False
+    back = sce.view_settings.view_transform == vt and not any(
+        m is not None and m.name == ia.MAT_NAME for m in disp.data.materials)
+    check("Iso Angle: the material for each Map Type on the displays, Standard view transform while on and put back; "
+          "one diagnostic shade at a time", ok and std and off and back, f"materials {ok}, standard {std}, off {off}, "
+                                                                          f"restored {back}")
+
+
 def t_rotational_scale():
     import math
     pts = [(100 * math.cos(math.radians(a)), 100 * math.sin(math.radians(a)), 7) for a in (-30, -10, 10, 30)]
@@ -2842,7 +2926,7 @@ def t_diagnostics():
 before = {o.name for o in bpy.data.objects}
 for name, fn in (("Add Points", t_add_points), ("Combine", t_combine), ("Stretch/Transform", t_stretch_transform),
                  ("Section/Sort", t_section_sort), ("Rebuild/Planarize/Offset", t_rebuild_planarize_offset),
-                 ("Blend", t_blend), ("Extend", t_extend), ("Attach", t_attach), ("Sketch", t_sketch), ("Surfaces", t_surfaces), ("Extrude tilt", t_extrude_tilt),("Rail/Draft", t_rail_draft), ("Skin/Revolve/Square", t_skin_revolve_square), ("Surface offset", t_surface_offset), ("Symmetric fillet", t_symmetric_fillet), ("Symmetric fillet line", t_symmetric_fillet_line), ("Symmetric fillet G3", t_symmetric_fillet_g3), ("Symmetric fillet Alias CVs", t_symmetric_fillet_alias_cvs),("Measure", t_measure), ("Pick modes", t_pick_modes), ("Surface from mesh", t_surface_from_mesh), ("Edit point", t_edit_point), ("Variable offset", t_variable_offset), ("Combine surfaces", t_combine_surfaces), ("Geometry mapping", t_geometry_mapping), ("Intersect", t_intersect), ("Place", t_place), ("Mesh tools", t_mesh_tools), ("Bevel", t_bevel), ("Variable fillet", t_variable_fillet), ("Fillet retrim", t_fillet_retrim), ("Variable fillet mid", t_variable_fillet_mid), ("Variable fillet points", t_variable_fillet_points), ("Rotational scale", t_rotational_scale), ("Multi blend", t_multi_blend), ("Multi blend three", t_multi_blend_three), ("Multi blend five", t_multi_blend_five), ("Bridge fillet", t_bridge_fillet), ("Panel gap", t_panel_gap), ("Panel gap Alias", t_panel_gap_alias), ("Tubular offset Alias", t_tubular_offset_alias), ("Tubular offset groove", t_tubular_offset_groove), ("Profile blend", t_profile_blend), ("Profile blend two", t_profile_blend_two), ("Shell boolean", t_shell_boolean), ("Shell boolean pole", t_shell_boolean_pole), ("Alias ids", t_alias_ids), ("Structured IGES", t_structured_iges), ("Fillet sets", t_fillet_sets), ("4 Point Surface", t_four_point_surface), ("Diagnostics", t_diagnostics), ("Curve align", t_curve_align), ("CAD exchange", t_cad_exchange), ("Curve trim", t_curve_trim), ("Offset history", t_offset_history), ("Offset trim", t_offset_trim), ("Trim and offset batch", t_batch_trim_offset), ("Align compatible", t_align_compatible), ("Rail continuity", t_rail_continuity), ("Trim types", t_trim_types), ("Trim convert", t_trim_convert), ("Draft options", t_draft_options), ("Fillet trimmed input", t_fillet_trimmed_input), ("Evaluate trims", t_evaluate_trims), ("Rail three generations", t_rail_three_generations), ("Trim Alias", t_trim_alias), ("Trim Convert Alias", t_trim_convert_alias), ("Fillet width", t_fillet_width), ("Inside fast", t_inside_fast), ("Align face", t_align_face), ("Curvature eval", t_curvature_eval), ("Draft eval", t_draft_eval), ("Palette UI", t_palette_ui), ("Isophotes", t_isophotes), ("Pick tools", t_pick_tools)):
+                 ("Blend", t_blend), ("Extend", t_extend), ("Attach", t_attach), ("Sketch", t_sketch), ("Surfaces", t_surfaces), ("Extrude tilt", t_extrude_tilt),("Rail/Draft", t_rail_draft), ("Skin/Revolve/Square", t_skin_revolve_square), ("Surface offset", t_surface_offset), ("Symmetric fillet", t_symmetric_fillet), ("Symmetric fillet line", t_symmetric_fillet_line), ("Symmetric fillet G3", t_symmetric_fillet_g3), ("Symmetric fillet Alias CVs", t_symmetric_fillet_alias_cvs),("Measure", t_measure), ("Pick modes", t_pick_modes), ("Surface from mesh", t_surface_from_mesh), ("Edit point", t_edit_point), ("Variable offset", t_variable_offset), ("Combine surfaces", t_combine_surfaces), ("Geometry mapping", t_geometry_mapping), ("Intersect", t_intersect), ("Place", t_place), ("Mesh tools", t_mesh_tools), ("Bevel", t_bevel), ("Variable fillet", t_variable_fillet), ("Fillet retrim", t_fillet_retrim), ("Variable fillet mid", t_variable_fillet_mid), ("Variable fillet points", t_variable_fillet_points), ("Rotational scale", t_rotational_scale), ("Multi blend", t_multi_blend), ("Multi blend three", t_multi_blend_three), ("Multi blend five", t_multi_blend_five), ("Bridge fillet", t_bridge_fillet), ("Panel gap", t_panel_gap), ("Panel gap Alias", t_panel_gap_alias), ("Tubular offset Alias", t_tubular_offset_alias), ("Tubular offset groove", t_tubular_offset_groove), ("Profile blend", t_profile_blend), ("Profile blend two", t_profile_blend_two), ("Shell boolean", t_shell_boolean), ("Shell boolean pole", t_shell_boolean_pole), ("Alias ids", t_alias_ids), ("Structured IGES", t_structured_iges), ("Fillet sets", t_fillet_sets), ("4 Point Surface", t_four_point_surface), ("Diagnostics", t_diagnostics), ("Curve align", t_curve_align), ("CAD exchange", t_cad_exchange), ("Curve trim", t_curve_trim), ("Offset history", t_offset_history), ("Offset trim", t_offset_trim), ("Trim and offset batch", t_batch_trim_offset), ("Align compatible", t_align_compatible), ("Rail continuity", t_rail_continuity), ("Trim types", t_trim_types), ("Trim convert", t_trim_convert), ("Draft options", t_draft_options), ("Fillet trimmed input", t_fillet_trimmed_input), ("Evaluate trims", t_evaluate_trims), ("Rail three generations", t_rail_three_generations), ("Trim Alias", t_trim_alias), ("Trim Convert Alias", t_trim_convert_alias), ("Fillet width", t_fillet_width), ("Inside fast", t_inside_fast), ("Align face", t_align_face), ("Curvature eval", t_curvature_eval), ("Draft eval", t_draft_eval), ("Palette UI", t_palette_ui), ("Isophotes", t_isophotes), ("Pick tools", t_pick_tools), ("Iso Angle", t_iso_angle)):
     run(name, fn)
 # clean up: everything this test made (new objects), the section collections it created, the build state
 for o in [o for o in bpy.data.objects if o.name not in before]:
