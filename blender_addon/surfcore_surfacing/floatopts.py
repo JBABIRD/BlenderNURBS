@@ -19,7 +19,6 @@ import traceback
 import bpy
 
 TITLE = "Tool Options"
-CATEGORY = "Tool Options"
 TICK = 0.1
 
 # interaction operators that never show (picking, view and mode switches)
@@ -96,12 +95,42 @@ def _trim_active():
 
 # ---------------------------------------------------------------------------- drawing
 
-class _Layout:
-    """A UILayout whose prop(op_proxy, ...) calls go to the operator's stored properties."""
+class _Count:
+    """Height of what is drawn into the window, in pixels at UI scale 1 (to fit the window to it)."""
 
-    def __init__(self, lay, props):
+    def __init__(self):
+        self.rows = 0.0
+
+
+# measured in Blender 5.2: an item in a column takes 21.4 px (UI scale 1), in a box 27.3 px; a box adds
+# 9.4 px of border
+ROW_COLUMN = 21.4
+ROW_BOX = 27.3
+BOX_BORDER = 9.4
+ROW_ITEMS = {"prop", "label", "operator", "menu", "prop_enum", "prop_menu_enum", "operator_menu_enum",
+             "template_ID", "prop_search"}
+
+
+class _Layout:
+    """A UILayout whose prop(op_proxy, ...) calls go to the operator stored properties; it also
+    adds up the height drawn (vertical layouts: one row per item; a row(), split() ... is one row)."""
+
+    def __init__(self, lay, props, cnt=None, vertical=True, row=ROW_COLUMN):
         object.__setattr__(self, "_lay", lay)
         object.__setattr__(self, "_props", props)
+        object.__setattr__(self, "_cnt", cnt if cnt is not None else _Count())
+        object.__setattr__(self, "_vertical", vertical)
+        object.__setattr__(self, "_row", row)
+
+    def _rows_of(self, name, a, k):
+        if name == "prop" and k.get("expand") and len(a) >= 2:
+            try:
+                p = a[0].bl_rna.properties[a[1]]
+                if p.type == 'ENUM' and not p.is_enum_flag:
+                    return len(p.enum_items)
+            except (AttributeError, KeyError, TypeError):
+                pass
+        return 1
 
     def __getattr__(self, name):
         attr = getattr(self._lay, name)
@@ -111,7 +140,23 @@ class _Layout:
         def call(*a, **k):
             a = tuple(self._props if isinstance(x, _Op) else x for x in a)
             r = attr(*a, **k)
-            return _Layout(r, self._props) if isinstance(r, bpy.types.UILayout) else r
+            cnt = self._cnt
+            if isinstance(r, bpy.types.UILayout):
+                if name == "box":
+                    if self._vertical:
+                        cnt.rows += BOX_BORDER
+                    return _Layout(r, self._props, cnt, self._vertical, ROW_BOX)
+                if name in ("column", "column_flow"):
+                    return _Layout(r, self._props, cnt, self._vertical, ROW_COLUMN)
+                if self._vertical:
+                    cnt.rows += self._row
+                return _Layout(r, self._props, cnt, False, self._row)
+            if self._vertical:
+                if name in ROW_ITEMS:
+                    cnt.rows += self._rows_of(name, a, k) * self._row
+                elif name == "separator":
+                    cnt.rows += 6.0
+            return r
         return call
 
     def __setattr__(self, name, value):
@@ -123,7 +168,7 @@ class _Op:
 
     def __init__(self, op, lay):
         object.__setattr__(self, "_op", op)
-        object.__setattr__(self, "layout", _Layout(lay, op.properties))
+        object.__setattr__(self, "layout", lay if isinstance(lay, _Layout) else _Layout(lay, op.properties))
 
     def __getattr__(self, name):
         try:
@@ -154,25 +199,37 @@ def _label_of(idname):
 
 
 def draw_options(layout, context):
+    """The window's contents; the tool's name is the window's title. Remembers the rows drawn."""
     from . import trimtool
-    from .icons import icon
-    if trimtool.draw_control(layout, context):
+    cnt = _Count()
+    try:
+        _draw_options(layout, context, cnt)
+    finally:
+        _st["rows"] = cnt.rows
+
+
+def _draw_options(layout, context, cnt):
+    from . import trimtool
+    if trimtool.ACTIVE.get("op") is not None:
+        _st["title"] = "Trim Control"
+        trimtool.draw_control(_Layout(layout, None, cnt), context)
         return
     op, live = current(context.window_manager)
     if op is None:
+        _st["title"] = TITLE
         layout.label(text="No tool options yet")
+        cnt.rows += ROW_COLUMN
         return
-    label = _label_of(op.bl_idname) or op.bl_label
-    head = layout.row()
-    head.label(text=op.bl_label, icon_value=icon(label))
+    _st["title"] = op.bl_label
     if not live:
-        layout.label(text="Picked or changed since: options are fixed", icon='INFO')
+        layout.label(text="Fixed: picked since", icon='INFO')
+        cnt.rows += ROW_COLUMN
     col = layout.column()
     col.enabled = live
     cls = bpy.types.Operator.bl_rna_get_subclass_py(op.bl_idname)
     if cls is not None and callable(getattr(cls, "draw", None)):
         try:
-            cls.draw(_Op(op, col), context)
+            cls.draw(_Op(op, _Layout(col, op.properties, cnt)), context)
             return
         except Exception:
             traceback.print_exc()
@@ -180,6 +237,7 @@ def draw_options(layout, context):
     col.use_property_decorate = False
     for name in _visible(op):
         col.prop(op.properties, name)
+        cnt.rows += ROW_COLUMN
 
 
 def is_float_area(area):
@@ -200,8 +258,8 @@ def _is_float_window_area(area):
 class SURFCORE_PT_float_options(bpy.types.Panel):
     bl_space_type = 'TEXT_EDITOR'
     bl_region_type = 'UI'
-    bl_category = CATEGORY
     bl_label = TITLE
+    bl_category = "Options"           # Blender always shows a sidebar tab; the Text Editor panels are hidden here
     bl_options = {'HIDE_HEADER'}
 
     @classmethod
@@ -270,6 +328,7 @@ def open_window(wm):
     _st["win"] = new.as_pointer()
     _st["hwnd"] = None
     _st["placed"] = False
+    _st["fitted"] = None
     return new
 
 
@@ -330,7 +389,9 @@ def _win32():
     return ctypes
 
 
-def _hwnd(wm):
+def _hwnd(wm, w):
+    """The Win32 handle of the floating window: a window of this process owned by another one
+    (a child window) whose client size is the Blender window's."""
     ct = _win32()
     if ct is None:
         return None
@@ -344,18 +405,34 @@ def _hwnd(wm):
         p = W.DWORD()
         u32.GetWindowThreadProcessId(h, ct.byref(p))
         if p.value == pid and u32.IsWindowVisible(h) and u32.GetWindow(h, 4):     # GW_OWNER: a child window
-            n = u32.GetWindowTextLengthW(h)
-            b = ct.create_unicode_buffer(n + 1)
-            u32.GetWindowTextW(h, b, n + 1)
-            if b.value in (TITLE, "Text Editor"):
-                found.append(h)
+            c = W.RECT()
+            u32.GetClientRect(h, ct.byref(c))
+            found.append((h, (c.right, c.bottom) == (w.width, w.height)))
         return True
     u32.EnumWindows(cb, 0)
-    return found[0] if len(found) == 1 else None
+    if len(found) == 1:
+        return found[0][0]
+    same = [h for h, ok in found if ok]
+    return same[0] if len(same) == 1 else None
+
+
+PAD = 22.0          # space above and below the options (pixels at UI scale 1)
+
+
+def _fit_height(h, u32, ct, W):
+    """The outer window height whose client area holds the rows drawn."""
+    ui = bpy.context.preferences.system.ui_scale
+    rows = max(_st.get("rows") or ROW_COLUMN, ROW_COLUMN)
+    client = int(round((rows + PAD) * ui))
+    r, c = W.RECT(), W.RECT()
+    u32.GetWindowRect(h, ct.byref(r))
+    u32.GetClientRect(h, ct.byref(c))
+    return client + (r.bottom - r.top) - c.bottom
 
 
 def _place(wm, w):
-    """Title the window; put it where it was last time, else at the top right of the 3D view."""
+    """Title the window with the tool name; fit its height to the options; the first time put it
+    where it was last (else at the top right of the 3D view), as narrow as Blender allows."""
     ct = _win32()
     if ct is None:
         _st["placed"] = True
@@ -364,54 +441,116 @@ def _place(wm, w):
     u32 = ct.windll.user32
     h = _st["hwnd"]
     if not h or not u32.IsWindow(h):
-        h = _st["hwnd"] = _hwnd(wm)
+        h = _st["hwnd"] = _hwnd(wm, w)
     if not h:
         return
+    title = _st.get("title") or TITLE
     n = u32.GetWindowTextLengthW(h)
     b = ct.create_unicode_buffer(n + 1)
     u32.GetWindowTextW(h, b, n + 1)
-    if b.value != TITLE:
-        u32.SetWindowTextW(h, TITLE)
+    if b.value != title:
+        u32.SetWindowTextW(h, title)
+    flags = 0x0004 | 0x0010                    # NOZORDER | NOACTIVATE
+    r = W.RECT()
+    u32.GetWindowRect(h, ct.byref(r))
     if _st["placed"]:
-        r = W.RECT()
-        if u32.GetWindowRect(h, ct.byref(r)):
-            rect = (r.left, r.top, r.right - r.left, r.bottom - r.top)
-            if rect != _st["rect"]:
-                _st["rect"] = rect
-                p = prefs()
-                if p is not None:
-                    p.float_rect = rect
+        rect = (r.left, r.top, r.right - r.left, r.bottom - r.top)
+        if _st.get("fitted") != _st.get("rows"):          # other options: fit the height to them
+            _st["fitted"] = _st.get("rows")
+            hh = _fit_height(h, u32, ct, W)
+            if hh != rect[3]:
+                u32.SetWindowPos(h, 0, rect[0], rect[1], rect[2], hh, flags)
+                u32.GetWindowRect(h, ct.byref(r))
+                rect = (r.left, r.top, r.right - r.left, r.bottom - r.top)
+        if rect != _st["rect"]:
+            _st["rect"] = rect
+            p = prefs()
+            if p is not None:
+                p.float_rect = rect
         return
+    ui = bpy.context.preferences.system.ui_scale
+    width = 1                                  # Blender makes it its smallest window
     rect = None
     p = prefs()
     if p is not None and p.float_rect[2] > 50:
         rect = tuple(p.float_rect)
-        r = W.RECT(rect[0], rect[1], rect[0] + rect[2], rect[1] + rect[3])
-        if not u32.MonitorFromRect(ct.byref(r), 0):          # MONITOR_DEFAULTTONULL: off every screen
+        rr = W.RECT(rect[0], rect[1], rect[0] + rect[2], rect[1] + rect[3])
+        if not u32.MonitorFromRect(ct.byref(rr), 0):        # MONITOR_DEFAULTTONULL: off every screen
             rect = None
-    if rect is None:
+    if rect is not None:
+        x, y, width = rect[0], rect[1], rect[2]
+    else:
         main = main_window(wm)
-        mh = u32.GetParent(h) or u32.GetWindow(h, 4)
+        mh = u32.GetWindow(h, 4)
         pt = W.POINT(0, 0)
         u32.ClientToScreen(mh, ct.byref(pt))
         cr = W.RECT()
         u32.GetClientRect(mh, ct.byref(cr))
-        ui = bpy.context.preferences.system.ui_scale
-        side = next((r.width for r in w.screen.areas[0].regions if r.type == 'UI'), int(240 * ui))
-        width, height = side + int(56 * ui), int(430 * ui)
-        x, y = pt.x + cr.right - width - int(300 * ui), pt.y + int(110 * ui)
+        x, y = pt.x + cr.right - int(620 * ui), pt.y + int(110 * ui)
         a = next((a for a in main.screen.areas if a.type == 'VIEW_3D'), None) if main else None
         if a is not None:
-            side = next((r.width for r in a.regions if r.type == 'UI'), 0)
-            x = pt.x + a.x + a.width - side - width - int(10 * ui)
+            side = next((rg.width for rg in a.regions if rg.type == 'UI'), 0)
+            x = pt.x + a.x + a.width - side - int(230 * ui)
             y = pt.y + (cr.bottom - (a.y + a.height)) + int(60 * ui)
-        rect = (x, y, width, height)
-    u32.SetWindowPos(h, 0, int(rect[0]), int(rect[1]), int(rect[2]), int(rect[3]), 0x0004 | 0x0010)  # NOZORDER|NOACTIVATE
-    _st["rect"] = rect
+    u32.SetWindowPos(h, 0, int(x), int(y), int(width), _fit_height(h, u32, ct, W), flags)
+    _st["fitted"] = _st.get("rows")
+    u32.GetWindowRect(h, ct.byref(r))
+    _st["rect"] = (r.left, r.top, r.right - r.left, r.bottom - r.top)
     _st["placed"] = True
     owner = u32.GetWindow(h, 4)
     if owner:
         u32.SetForegroundWindow(owner)       # keep working in the main window (the new window took the focus)
+
+
+# ---------------------------------------------------------------------------- the window look
+
+def _paint_margin():
+    """The Text Editor area left of the options (Blender keeps it some 40 px wide) gets the
+    options background colour, so the window reads as one panel."""
+    ctx = bpy.context
+    if not is_float_area(ctx.area):
+        return
+    import gpu
+    from gpu_extras.batch import batch_for_shader
+    c = tuple(ctx.preferences.themes[0].regions.sidebars.back)
+    reg = ctx.region
+    sh = gpu.shader.from_builtin('UNIFORM_COLOR')
+    batch = batch_for_shader(sh, 'TRIS', {"pos": [(0, 0), (reg.width, 0), (reg.width, reg.height), (0, reg.height)]},
+                             indices=[(0, 1, 2), (0, 2, 3)])
+    sh.bind()
+    sh.uniform_float("color", (c[0], c[1], c[2], 1.0))
+    batch.draw(sh)
+
+
+_TEXT_PANELS = ("TEXT_PT_properties", "TEXT_PT_find")
+_patched = []
+
+
+def _hide_text_panels():
+    """The Text Editor sidebar panels do not show in the floating window, so it has one tab only
+    (no tab strip). They have no poll; one is added that hides them there (removed on unregister)."""
+    for name in _TEXT_PANELS:
+        cls = getattr(bpy.types, name, None)
+        if cls is None or "poll" in cls.__dict__:
+            continue
+        try:
+            bpy.utils.unregister_class(cls)
+            cls.poll = classmethod(lambda c, context: not is_float_area(context.area))
+            bpy.utils.register_class(cls)
+            _patched.append(cls)
+        except (RuntimeError, ValueError):
+            traceback.print_exc()
+
+
+def _restore_text_panels():
+    while _patched:
+        cls = _patched.pop()
+        try:
+            bpy.utils.unregister_class(cls)
+            del cls.poll
+            bpy.utils.register_class(cls)
+        except (RuntimeError, ValueError, AttributeError):
+            traceback.print_exc()
 
 
 # ---------------------------------------------------------------------------- the timer
@@ -443,14 +582,11 @@ def _update():
     a = w.screen.areas[0]
     if _st["shown"] != key or trim != _st.get("trim"):
         a.tag_redraw()
+    if _st.get("drawn_rows") != _st.get("rows"):
+        _st["drawn_rows"] = _st.get("rows")
+        a.tag_redraw()
     _st["shown"] = key
     _st["trim"] = trim
-    reg = next((r for r in a.regions if r.type == 'UI'), None)
-    if reg is not None and reg.active_panel_category != CATEGORY:
-        try:
-            reg.active_panel_category = CATEGORY
-        except (TypeError, ValueError):
-            pass
     _place(wm, w)
     _set_hud(wm, op is not None and live)
     # an option changed in the window: run the tool again with it (undo, redo)
@@ -479,16 +615,22 @@ def _tick():
 
 @bpy.app.handlers.persistent
 def _on_load(_dummy):
-    _st.update(win=None, shown=None, closed=None, snap=None, hwnd=None, placed=False)
+    _st.update(win=None, shown=None, closed=None, snap=None, hwnd=None, placed=False, fitted=None)
     _st["hud"].clear()
 
 
 CLASSES = (SURFCORE_PT_float_options, SURFCORE_OT_float_options)
 
 
+_handle = None
+
+
 def register():
+    global _handle
     for c in CLASSES:
         bpy.utils.register_class(c)
+    _hide_text_panels()
+    _handle = bpy.types.SpaceTextEditor.draw_handler_add(_paint_margin, (), 'WINDOW', 'POST_PIXEL')
     bpy.app.handlers.load_post.append(_on_load)
     if not bpy.app.timers.is_registered(_tick):
         bpy.app.timers.register(_tick, first_interval=0.5, persistent=True)
@@ -505,5 +647,10 @@ def unregister():
         close_window(wm)
     except Exception:
         traceback.print_exc()
+    global _handle
+    if _handle is not None:
+        bpy.types.SpaceTextEditor.draw_handler_remove(_handle, 'WINDOW')
+        _handle = None
+    _restore_text_panels()
     for c in reversed(CLASSES):
         bpy.utils.unregister_class(c)
