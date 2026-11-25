@@ -1,0 +1,156 @@
+"""Tool status for the status board (Data artifact "Surfcore Tool Status"): every palette entry (by palette
+group) with its status from docs/alias-tool-catalogue.md, plus the foundations and diagnostic shades.
+    python dev/board_data.py      -> dev/board_rows.json (not published; uploaded to the board after each release)"""
+import json
+import os
+import re
+from collections import Counter
+
+ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+OUT = os.path.join(ROOT, "dev", "board_rows.json")
+src = open(ROOT + "/blender_addon/surfcore_surfacing/palette.py", encoding="utf-8").read()
+ns = {"TOOL": "surfcore.use_tool"}
+body = src[src.index("TOOL = "):src.index("# Alias command name")]
+exec("def _t(label, tool):\n    return (label, TOOL, {'tool': tool})\n" + body, ns)
+GROUPS = [("Pick", "PICK"), ("Transform", "TRANSFORM"), ("Curves", "CURVES"), ("Keypoint Curves", "KEYPOINT"),
+          ("Blend Curves", "BLEND_CURVE"), ("Curve Edit", "CURVE_EDIT"), ("Object Edit", "OBJECT_EDIT"),
+          ("Surfaces", "SURFACES"), ("Surface Edit", "SURFACE_EDIT"), ("Mesh", "MESH"),
+          ("Construction", "CONSTRUCTION"), ("Locators", "LOCATORS"), ("Evaluate", "EVALUATE")]
+
+cat = open(ROOT + "/docs/alias-tool-catalogue.md", encoding="utf-8").read()
+entries = []                     # (status, name part, full text) per status marker
+for line in cat.splitlines():
+    if not re.match(r"^\s*- \[[ xp~]\]", line):
+        continue
+    for m in re.finditer(r"\[([ xp~])\]\s*((?:(?!\[[ xp~]\]).)*)", line):
+        text = m.group(2).strip()
+        entries.append((m.group(1), text.split(":")[0].strip(), text))
+
+LEVEL = {"x": "checked", "p": "tested", "~": "partial", " ": "missing"}
+LOC = "Locators Distance, Angle, Radius, Closest Point"
+DEV = "Curve to Curve / Curve to Surface / Surface to Surface deviation"
+SHELL = "Shell Stitch, Planarize Hull"
+ALIAS = {
+    "New Edit Point Curve": "New CV Curve and New Edit Point Curve", "New CV Curve": "New CV Curve and New Edit Point Curve",
+    "Text...": "Text", "Ball Corner": "Ball Corner / Corner Blend", "Corner Blend": "Ball Corner / Corner Blend",
+    "Project": "Project and Intersect", "Intersect": "Project and Intersect",
+    "Shell Subtract": "Shell Subtract / Intersect / Union", "Shell Intersect": "Shell Subtract / Intersect / Union",
+    "Shell Union": "Shell Subtract / Intersect / Union", "Unify Surface Orientation": SHELL,
+    "Reverse Visual Surface Orientation": SHELL, "Attach": "Attach for curves", "Extend": "Extend for curves",
+    "Transform CV": "Query Edit, Transform CV", "Distance": LOC, "Angle": LOC, "Radius": LOC, "Closest Point": LOC,
+    "Move Locator": LOC, "Annotate": LOC, "Curve to Curve": DEV, "Curve to Surface": DEV, "Surface to Surface": DEV,
+    "Surface Continuity": DEV, "Curve Continuity": DEV,
+    "Highlights": "Surface and Curve Continuity, Highlights", "Curvature": "Surface and Curve Continuity, Highlights",
+    "Gap Check": "Surface and Curve Continuity, Highlights", "Curve Curvature": "Surface and Curve Continuity, Highlights",
+    "Min/Max Curvature": "Min/Max Curvature and Mass Properties", "Mass Properties": "Min/Max Curvature and Mass Properties",
+    "Point": "Construction", "Vector": "Construction", "Plane": "Construction", "Set Construction Plane": "Construction",
+    "Toggle Construction Plane": "Construction", "Grid Preset": "Construction", "Pick Chain": "Pick Chain with Position",
+    "Grow Current Selection": "Pick Chain with Position", "Shrink Current Selection": "Pick Chain with Position",
+    "Mesh Merge": "Mesh Cut", "Mesh Weld Vertices": "Mesh Cut", "Blend Point": "Blend Curve Edit",
+    "Pick Visible": "Pick Mask",
+}
+MESH_TOOLS = {"NURBS to Mesh", "Mesh Subset", "Mesh Project Curve", "Mesh Boundaries", "Mesh Smooth", "Mesh Reduce",
+              "Mesh Hole Fill", "Mesh Repair", "Mesh Offset", "Mesh Stitch", "Reverse Mesh Orientation"}
+PICK_MODES = {"Nothing", "Object", "Component", "Template", "CV", "Hull", "Edge", "Face", "Curve on Surface", "Cloud",
+              "All Objects/Lights", "Pick by Shader", "Pick by Layer", "Curves", "Surfaces", "Locator"}
+NONE = set()
+
+
+def items_of(name):
+    name = re.sub(r"\([^)]*\)", lambda m: m.group(0) if re.match(r"\((three|two) Point\)", m.group(0)) else "", name)
+    return [x.strip().rstrip(".").lower() for x in re.split(r",|\band\b", name) if x.strip()]
+
+
+def find(label):
+    if label in NONE:
+        return None
+    want = "Mesh tools" if label in MESH_TOOLS else "Pick Mask" if label in PICK_MODES else ALIAS.get(label)
+    low = label.lower()
+    for st, name, full in entries:
+        if want is not None:
+            if name.startswith(want):
+                return st, full
+        elif low in items_of(name):
+            return st, full
+    if want is None:
+        for st, name, full in entries:
+            if re.search(r"(?<![\w-])" + re.escape(low) + r"(?![\w-])", name.lower()):
+                return st, full
+    return None
+
+
+def detail(full):
+    t = re.sub(r"\s+", " ", full).replace("`", "").strip()
+    return (t[:277].rsplit(" ", 1)[0] + " ...") if len(t) > 280 else t
+
+
+def version(full):
+    m = re.search(r"\bv(\d+\.\d+\.\d+)", full)
+    return m.group(1) if m else ""
+
+
+def alias_ref(full):
+    m = re.search(r"alias_check/(\w+)\.md", full)
+    if m:
+        return m.group(1) + ".md"
+    return "yes" if re.search(r"(?<![Nn]ot )(?<![Nn]ot yet )(checked|compared) (against|in|with) Alias", full) else ""
+
+
+def row(group, name, status, full, built=True):
+    return {"group": group, "tool": name, "status": status, "version": version(full),
+            "alias_ref": alias_ref(full) if built else "", "detail": detail(full)}
+
+
+rows, unmatched = [], []
+RENAME = {"Options window at the bottom left changes the result": "Options window re-runs the tool",
+          "Import / export on a par with the separate Surfcore IGES add-on": "Parity with the IGES add-on",
+          "Controls ON/OFF for curves and surfaces": "Controls ON/OFF",
+          "Trimmed surfaces in our own IGES export": "Trimmed IGES export",
+          "Prompt line in the status bar": "Status-bar prompts"}
+CORE = ["Snapping as in Alias", "Typed points", "Prompt line in the status bar", "Options window at the bottom left",
+        "Option boxes", "Controls ON/OFF", "Box pick follows the pick mode", "IGES import", "Structured IGES import",
+        "Import / export on a par", "Direct .wire import", "STEP import", "Trimmed surfaces in our own IGES export",
+        "Units", "Speed on large models", "Degree under the mouse", "Security"]
+for c in CORE:
+    for st, name, full in entries:
+        if name.startswith(c):
+            short = re.split(r",| in v\d| \(", name)[0].rstrip(". ")
+            short = RENAME.get(short, short)
+            rows.append(row("Foundations", short, LEVEL[st], full))
+            break
+for gname, var in GROUPS:
+    for e in ns[var]:
+        if e[0] == "-":
+            continue
+        label = e[0]
+        built = not (len(e) >= 2 and e[1] is None)
+        hit = find(label)
+        if not built:
+            rows.append(row(gname, label, "missing", "Shown greyed out in the palette: not built yet.", False))
+        elif hit is None:
+            unmatched.append(label)
+            rows.append(row(gname, label, "untracked", "Built and on the palette; no entry in the tool catalogue yet."))
+        else:
+            rows.append(row(gname, label, LEVEL[hit[0]], hit[1]))
+    if gname == "Evaluate":
+        for st, name, full in entries:
+            if name.startswith("Diagnostic Shade > "):
+                rows.append(row(gname, re.sub(r"\s*\(.*", "", name).split(" > ")[-1], LEVEL[st], full))
+
+rows.insert(len([r for r in rows if r["group"] == "Foundations"]), {
+    "group": "Foundations", "tool": "Floating Tool Options", "status": "tested", "version": "0.122.0", "alias_ref": "",
+    "detail": "The options of the last Surfcore tool float in a compact window of their own; changing one re-runs the "
+              "tool; Trim Control shows there while Trim Surface runs. UI-tested on Surface Offset, Align, Rebuild "
+              "Surface and Trim Surface."})
+rows.insert(len([r for r in rows if r["group"] == "Foundations"]), {
+    "group": "Foundations", "tool": "Palette icons and groups", "status": "tested", "version": "0.121.0", "alias_ref": "",
+    "detail": "A line icon for every palette tool and tab, each of Alias' sub-groups in a box, Palette columns setting. "
+              "Smoke test: every entry has its icon."})
+keys = [(r["group"], r["tool"]) for r in rows]
+assert len(keys) == len(set(keys)), [k for k in keys if keys.count(k) > 1]
+json.dump(rows, open(OUT, "w", encoding="utf-8"), ensure_ascii=False)
+print(Counter(r["status"] for r in rows), len(rows), "alias refs", sum(1 for r in rows if r["alias_ref"]))
+print("unmatched:", unmatched)
+
+import runpy                                        # the GitHub board (docs/tool_status.md, docs/status/*.svg)
+runpy.run_path(os.path.join(ROOT, "dev", "board_docs.py"), run_name="__main__")

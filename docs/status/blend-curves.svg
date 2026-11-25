@@ -1,0 +1,12 @@
+<svg xmlns='http://www.w3.org/2000/svg' width='1216' height='86' viewBox='0 0 1216 86'>
+<rect width='1216' height='86' rx='10' fill='#f6f8fa' stroke='#d0d7de'/>
+<text x='12' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='15' font-weight='600' fill='#1f2328'>Blend Curves</text>
+<text x='202' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='12' fill='#59636e'>2 tools</text>
+<g transform='translate(904,12)'><rect x='0.0' y='0' width='300.0' height='12' fill='#fc8d59'><title>Partly built: 2</title></rect></g>
+<g><title>Blend Curve Create: Partly built, v0.28.0</title><rect x='12' y='34' width='232' height='40' rx='6' fill='#fc8d59'/>
+<text x='22' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a1400'>Blend Curve Create</text>
+<text x='22' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.28.0 · Alias</text></g>
+<g><title>Blend Curve Edit: Partly built, v0.30.0</title><rect x='252' y='34' width='232' height='40' rx='6' fill='#fc8d59'/>
+<text x='262' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a1400'>Blend Curve Edit</text>
+<text x='262' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.30.0</text></g>
+</svg>

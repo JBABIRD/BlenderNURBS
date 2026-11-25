@@ -1,0 +1,375 @@
+# Surfcore tool status
+
+Every tool of the Alias-style palette and the foundations, 204 in all, as of **v0.125.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
+
+![status of all tools](status/summary.svg)
+
+| Scale | Meaning | Tools |
+|---|---|---|
+| 🟢 | Built and checked | 74 |
+| 🟩 | Prototype, smoke-tested | 51 |
+| 🟨 | Built, not in the catalogue | 3 |
+| 🟧 | Partly built | 73 |
+| 🟥 | Not built | 3 |
+
+53 tools are compared with Alias 2027 (the reference data is in [alias_check](../alias_check)).
+
+Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) · [Curves](#curves) · [Keypoint Curves](#keypoint-curves) · [Blend Curves](#blend-curves) · [Curve Edit](#curve-edit) · [Object Edit](#object-edit) · [Surfaces](#surfaces) · [Surface Edit](#surface-edit) · [Mesh](#mesh) · [Construction](#construction) · [Locators](#locators) · [Evaluate](#evaluate)
+
+## Foundations
+
+![Foundations](status/foundations.svg)
+
+<details><summary>Notes</summary>
+
+| | Tool | Version | Alias | Note |
+|---|---|---|---|---|
+| 🟢 | Snapping as in Alias | 0.7.0 |  | Snapping as in Alias, in v0.7.0: Alt = grid, Ctrl = point, Ctrl+Alt = curve. |
+| 🟢 | Typed points | 0.7.0 |  | Typed points, in v0.7.0. Tab opens the input. "x y z" is absolute; "r dx dy dz" is relative to the last point. |
+| 🟢 | Status-bar prompts | 0.17.0 |  | Prompt line in the status bar (v0.17.0). |
+| 🟢 | Options window re-runs the tool | 0.18.1 |  | Options window at the bottom left changes the result (v0.18.1; tested through the UI for Extrude, Surface Fillet, Round, Draft). |
+| 🟢 | Option boxes | 0.89.0 |  | Option boxes (v0.89.0, user request): every palette tool with options has an empty circle to the right of its name, as Alias' option box. It opens the tool's options before the tool starts; Go keeps them for later starts in this session (length options in units.py's memory in ... |
+| 🟢 | Controls ON/OFF |  |  | Controls ON/OFF for curves and surfaces. |
+| 🟢 | Box pick follows the pick mode | 0.89.1 |  | Box pick follows the pick mode (v0.89.1, user report). Alias 2027, checked: with Pick Component set to Curves only, a box over a line lying on a surface picks only the line; with Pick Object (or Component with every type on) the surface behind is picked too, even when the box ... |
+| 🟧 | IGES import | 0.12.0 |  | IGES import, in v0.12.0. Tested on a generated test part; a real engineering file is still needed. |
+| 🟢 | Structured IGES import | 0.90.0 | [STRUCTURED_IGES_2027.md](../alias_check/STRUCTURED_IGES_2027.md) | Structured IGES import (v0.90.0; checked in Alias, alias_check/STRUCTURED_IGES_2027.md). The structure follows Alias: |
+| 🟢 | Parity with the IGES add-on | 0.95.0 |  | Import / export on a par with the separate Surfcore IGES add-on (v0.95.0, user request; cadio.py, iges_write.py, iges_info.py, blender_nurbs.py taken from that add-on): |
+| 🟥 | Direct .wire import |  |  | Direct .wire import: not built. Alias ships Autodesk's OpenModel SDK (ODS/Common/include, libalias_api), which can read .wire files. The Learning Edition stamps its files "LearningEdition" and limits export to .wire. Wait for the user to check the licence before building ... |
+| 🟩 | STEP import | 0.14.0 |  | STEP import (v0.14.0): B-spline, plane, cylinder and cone faces with edge loops. Spheres, tori and swept surfaces are skipped; colours are not read. |
+| 🟢 | Trimmed IGES export | 0.19.2 |  | Trimmed surfaces in our own IGES export (v0.19.2): IGES 144 with parameter-space trim curves; Alias 2027 reads them trimmed (alias_check/roundtrip). |
+| 🟢 | Units | 0.18.6 |  | Units (v0.18.6): files are in mm like Alias. Export writes mm using the scene's Unit Scale (1 Blender unit = 1000 x Unit Scale mm: 1000 mm in a default scene, 1 mm with Unit Scale 0.001). Import converts the file's unit (IGES flags 1-11 and named units, STEP SI prefixes, ... |
+| 🟧 | Speed on large models | 0.117.0 |  | Speed on large models: 14 faces take 0.2 s. A real model with thousands of faces is still to test. v0.117.0 (user report: a file with an imported IGES model opened slowly): objects made by the separate Surfcore IGES add-on are taken over in steps of about 0.5 s after a file ... |
+| 🟢 | Degree under the mouse |  |  | Degree under the mouse: keys 1–9. |
+| 🟢 | Security | 0.89.0 |  | Security (v0.89.0): malformed STEP/IGES files give an error instead of crashing Blender (depth limits for entity references and nesting, counts checked before allocating, no panics on short records or non-ASCII bytes, panics caught in the bridge); the native module is loaded ... |
+| 🟩 | Floating Tool Options | 0.122.0 |  | The options of the last Surfcore tool float in a compact window of their own; changing one re-runs the tool; Trim Control shows there while Trim Surface runs. UI-tested on Surface Offset, Align, Rebuild Surface and Trim Surface. |
+| 🟩 | Palette icons and groups | 0.121.0 |  | A line icon for every palette tool and tab, each of Alias' sub-groups in a box, Palette columns setting. Smoke test: every entry has its icon. |
+
+</details>
+
+## Pick
+
+![Pick](status/pick.svg)
+
+<details><summary>Notes</summary>
+
+| | Tool | Version | Alias | Note |
+|---|---|---|---|---|
+| 🟢 | Nothing | 0.124.0 | [PICK_2027.md](../alias_check/PICK_2027.md) | Pick Mask (v0.124.0, alias_check/PICK_2027.md): Pick Component with Alias' option box (types, Surface Types Multi Span / Single Span / Trimmed / All; defaults all on and All), Pick Locator (Measurement / Deviation / Others), Face, Cloud, All Objects/Lights, Pick by Shader, ... |
+| 🟢 | Object | 0.124.0 | [PICK_2027.md](../alias_check/PICK_2027.md) | Pick Mask (v0.124.0, alias_check/PICK_2027.md): Pick Component with Alias' option box (types, Surface Types Multi Span / Single Span / Trimmed / All; defaults all on and All), Pick Locator (Measurement / Deviation / Others), Face, Cloud, All Objects/Lights, Pick by Shader, ... |
+| 🟢 | Component | 0.124.0 | [PICK_2027.md](../alias_check/PICK_2027.md) | Pick Mask (v0.124.0, alias_check/PICK_2027.md): Pick Component with Alias' option box (types, Surface Types Multi Span / Single Span / Trimmed / All; defaults all on and All), Pick Locator (Measurement / Deviation / Others), Face, Cloud, All Objects/Lights, Pick by Shader, ... |
+| 🟢 | Template | 0.124.0 | [PICK_2027.md](../alias_check/PICK_2027.md) | Pick Mask (v0.124.0, alias_check/PICK_2027.md): Pick Component with Alias' option box (types, Surface Types Multi Span / Single Span / Trimmed / All; defaults all on and All), Pick Locator (Measurement / Deviation / Others), Face, Cloud, All Objects/Lights, Pick by Shader, ... |
+| 🟩 | Selection Set | 0.49.0 |  | Selection Set (v0.49.0): save the pick under a name, pick / add / delete saved sets. Not compared with Alias. |
+| 🟥 | Pick Reference |  |  | Shown greyed out in the palette: not built yet. |
+| 🟩 | Edit Point | 0.41.0 |  | Edit Point (v0.41.0): a tool that drags the edit points of curves; the curve passes through the new point, the other edit points and the knots stay (least change of the CVs). Smoke test; not compared with Alias. |
+| 🟢 | CV | 0.124.0 | [PICK_2027.md](../alias_check/PICK_2027.md) | Pick Mask (v0.124.0, alias_check/PICK_2027.md): Pick Component with Alias' option box (types, Surface Types Multi Span / Single Span / Trimmed / All; defaults all on and All), Pick Locator (Measurement / Deviation / Others), Face, Cloud, All Objects/Lights, Pick by Shader, ... |
+| 🟢 | Hull | 0.124.0 | [PICK_2027.md](../alias_check/PICK_2027.md) | Pick Mask (v0.124.0, alias_check/PICK_2027.md): Pick Component with Alias' option box (types, Surface Types Multi Span / Single Span / Trimmed / All; defaults all on and All), Pick Locator (Measurement / Deviation / Others), Face, Cloud, All Objects/Lights, Pick by Shader, ... |
+| 🟧 | Blend Point | 0.30.0 |  | Blend Curve Edit (v0.30.0): workspace tool; click a blend curve, drag its blend points along their curves (the blend leaves the curve there), Shift+drag for the shape (tangent scale), keys 0-3 for G0-G3 at the active point, Enter. Keeps history. Not compared with Alias' edit ... |
+| 🟢 | Edge | 0.124.0 | [PICK_2027.md](../alias_check/PICK_2027.md) | Pick Mask (v0.124.0, alias_check/PICK_2027.md): Pick Component with Alias' option box (types, Surface Types Multi Span / Single Span / Trimmed / All; defaults all on and All), Pick Locator (Measurement / Deviation / Others), Face, Cloud, All Objects/Lights, Pick by Shader, ... |
+| 🟢 | Face | 0.124.0 | [PICK_2027.md](../alias_check/PICK_2027.md) | Pick Mask (v0.124.0, alias_check/PICK_2027.md): Pick Component with Alias' option box (types, Surface Types Multi Span / Single Span / Trimmed / All; defaults all on and All), Pick Locator (Measurement / Deviation / Others), Face, Cloud, All Objects/Lights, Pick by Shader, ... |
+| 🟢 | Curve on Surface | 0.124.0 | [PICK_2027.md](../alias_check/PICK_2027.md) | Pick Mask (v0.124.0, alias_check/PICK_2027.md): Pick Component with Alias' option box (types, Surface Types Multi Span / Single Span / Trimmed / All; defaults all on and All), Pick Locator (Measurement / Deviation / Others), Face, Cloud, All Objects/Lights, Pick by Shader, ... |
+| 🟢 | Cloud | 0.124.0 | [PICK_2027.md](../alias_check/PICK_2027.md) | Pick Mask (v0.124.0, alias_check/PICK_2027.md): Pick Component with Alias' option box (types, Surface Types Multi Span / Single Span / Trimmed / All; defaults all on and All), Pick Locator (Measurement / Deviation / Others), Face, Cloud, All Objects/Lights, Pick by Shader, ... |
+| 🟢 | All Objects/Lights | 0.124.0 | [PICK_2027.md](../alias_check/PICK_2027.md) | Pick Mask (v0.124.0, alias_check/PICK_2027.md): Pick Component with Alias' option box (types, Surface Types Multi Span / Single Span / Trimmed / All; defaults all on and All), Pick Locator (Measurement / Deviation / Others), Face, Cloud, All Objects/Lights, Pick by Shader, ... |
+| 🟢 | Pick by Shader | 0.124.0 | [PICK_2027.md](../alias_check/PICK_2027.md) | Pick Mask (v0.124.0, alias_check/PICK_2027.md): Pick Component with Alias' option box (types, Surface Types Multi Span / Single Span / Trimmed / All; defaults all on and All), Pick Locator (Measurement / Deviation / Others), Face, Cloud, All Objects/Lights, Pick by Shader, ... |
+| 🟢 | Pick by Layer | 0.124.0 | [PICK_2027.md](../alias_check/PICK_2027.md) | Pick Mask (v0.124.0, alias_check/PICK_2027.md): Pick Component with Alias' option box (types, Surface Types Multi Span / Single Span / Trimmed / All; defaults all on and All), Pick Locator (Measurement / Deviation / Others), Face, Cloud, All Objects/Lights, Pick by Shader, ... |
+| 🟢 | Curves | 0.124.0 | [PICK_2027.md](../alias_check/PICK_2027.md) | Pick Mask (v0.124.0, alias_check/PICK_2027.md): Pick Component with Alias' option box (types, Surface Types Multi Span / Single Span / Trimmed / All; defaults all on and All), Pick Locator (Measurement / Deviation / Others), Face, Cloud, All Objects/Lights, Pick by Shader, ... |
+| 🟢 | Surfaces | 0.124.0 | [PICK_2027.md](../alias_check/PICK_2027.md) | Pick Mask (v0.124.0, alias_check/PICK_2027.md): Pick Component with Alias' option box (types, Surface Types Multi Span / Single Span / Trimmed / All; defaults all on and All), Pick Locator (Measurement / Deviation / Others), Face, Cloud, All Objects/Lights, Pick by Shader, ... |
+| 🟢 | Locator | 0.124.0 | [PICK_2027.md](../alias_check/PICK_2027.md) | Pick Mask (v0.124.0, alias_check/PICK_2027.md): Pick Component with Alias' option box (types, Surface Types Multi Span / Single Span / Trimmed / All; defaults all on and All), Pick Locator (Measurement / Deviation / Others), Face, Cloud, All Objects/Lights, Pick by Shader, ... |
+| 🟢 | Pick Visible | 0.124.0 | [PICK_2027.md](../alias_check/PICK_2027.md) | Pick Mask (v0.124.0, alias_check/PICK_2027.md): Pick Component with Alias' option box (types, Surface Types Multi Span / Single Span / Trimmed / All; defaults all on and All), Pick Locator (Measurement / Deviation / Others), Face, Cloud, All Objects/Lights, Pick by Shader, ... |
+| 🟢 | Pick Chain |  |  | Pick Chain with Position (G0) and Tangent (G1) criteria and Alias' options; Grow / Shrink; trimmed edges; Ctrl+click adds a chain. |
+| 🟢 | Grow Current Selection |  |  | Pick Chain with Position (G0) and Tangent (G1) criteria and Alias' options; Grow / Shrink; trimmed edges; Ctrl+click adds a chain. |
+| 🟢 | Shrink Current Selection |  |  | Pick Chain with Position (G0) and Tangent (G1) criteria and Alias' options; Grow / Shrink; trimmed edges; Ctrl+click adds a chain. |
+
+</details>
+
+## Transform
+
+![Transform](status/transform.svg)
+
+<details><summary>Notes</summary>
+
+| | Tool | Version | Alias | Note |
+|---|---|---|---|---|
+| 🟩 | Move | 0.14.0 |  | Snapping in the Move tool (v0.14.0). Snap markers in the view are still to do. |
+| 🟨 | Rotate |  |  | Built and on the palette; no entry in the tool catalogue yet. |
+| 🟧 | Scale | 0.59.0 |  | Rotational Scale (v0.59.0, from Alias' help: "scales picked objects around a rotational point"; Scale or Number of Divisions from/to): every CV of the picked curves and surfaces turns about the axis through the pivot (start: the 3D cursor; axis View/X/Y/Z) so its angle from ... |
+| 🟨 | Non-p Scale |  |  | Built and on the palette; no entry in the tool catalogue yet. |
+| 🟢 | Transform | 0.21.0 |  | Transform Curve (v0.21.0, checked in Alias): Translate / Rotate / Rotate_Scale (T / R / S, or the tool header); Rotate_Scale identical to Alias; Rotate turns about the other handle in the curve's plane, with Ctrl+Alt on a rail to where the handle's circle meets it (Alias' ... |
+| 🟧 | Transform CV |  |  | Query Edit, Transform CV. |
+| 🟩 | Soft Proportional Modification | 0.38.0 |  | Proportional Mod (along the hull), Soft Proportional Modification (by distance; v0.38.0, Blender's proportional editing), Move CV Normal, Set Pivot, Center Pivot, Zero Transforms. |
+| 🟩 | Proportional Mod | 0.38.0 |  | Proportional Mod (along the hull), Soft Proportional Modification (by distance; v0.38.0, Blender's proportional editing), Move CV Normal, Set Pivot, Center Pivot, Zero Transforms. |
+| 🟩 | Move CV Normal | 0.38.0 |  | Proportional Mod (along the hull), Soft Proportional Modification (by distance; v0.38.0, Blender's proportional editing), Move CV Normal, Set Pivot, Center Pivot, Zero Transforms. |
+| 🟧 | Rotational Scale | 0.59.0 |  | Rotational Scale (v0.59.0, from Alias' help: "scales picked objects around a rotational point"; Scale or Number of Divisions from/to): every CV of the picked curves and surfaces turns about the axis through the pivot (start: the 3D cursor; axis View/X/Y/Z) so its angle from ... |
+| 🟩 | Set Pivot | 0.38.0 |  | Proportional Mod (along the hull), Soft Proportional Modification (by distance; v0.38.0, Blender's proportional editing), Move CV Normal, Set Pivot, Center Pivot, Zero Transforms. |
+| 🟩 | Center Pivot | 0.38.0 |  | Proportional Mod (along the hull), Soft Proportional Modification (by distance; v0.38.0, Blender's proportional editing), Move CV Normal, Set Pivot, Center Pivot, Zero Transforms. |
+| 🟧 | Set Local Axes | 0.46.0 |  | Set Local Axes (v0.46.0): turns the picked objects' local axes to World, View or the construction plane; curves and surfaces stay where they are (checked: 0.0 movement). Not compared with Alias. |
+| 🟩 | Zero Transforms | 0.38.0 |  | Proportional Mod (along the hull), Soft Proportional Modification (by distance; v0.38.0, Blender's proportional editing), Move CV Normal, Set Pivot, Center Pivot, Zero Transforms. |
+| 🟧 | Place | 0.45.0 |  | Place (v0.45.0): pick objects, click 1-3 source points, Enter, the same number of target points: move (1 pair), move and turn the line (2), best rigid fit (3); snapping. Alias' construction-plane input is not built; not compared. |
+
+</details>
+
+## Curves
+
+![Curves](status/curves.svg)
+
+<details><summary>Notes</summary>
+
+| | Tool | Version | Alias | Note |
+|---|---|---|---|---|
+| 🟢 | New CV Curve |  |  | New CV Curve and New Edit Point Curve (Alias defaults, checked against Alias to 4 decimals). |
+| 🟢 | New Edit Point Curve |  |  | New CV Curve and New Edit Point Curve (Alias defaults, checked against Alias to 4 decimals). |
+| 🟧 | New Sketch Curve | 0.26.0 |  | New Sketch Curve (v0.26.0): workspace tool, drag to draw on the construction plane; fitted with Alias' option defaults (Curve Degree 3, Tolerance 3 mm, Maximum Spans 2; pivot at the first CV): the fewest uniform spans within the tolerance. Alias gave degree 3, 2 spans for an ... |
+| 🟢 | Curve Fillet |  |  | Curve Fillet: degree 5, 1 span, curves not trimmed by default (checked in Alias); trimming is an option. |
+| 🟧 | Freeform Curve Blend | 0.34.0 |  | Freeform Curve Blend (v0.34.0): workspace tool as in Alias: click a point on the first curve, then on the second; the blend leaves each curve there (G1 / G1, Alias' default; options window Side 1 / Side 2 Continuity), live with history; Blend Curve Edit moves the points. ... |
+| 🟢 | Circle |  |  | Circle: periodic, degree 5, 12 spans; matches Alias' CVs. |
+| 🟧 | New Curve on Surface | 0.27.0 |  | New Curve on Surface (v0.27.0): workspace tool; click points on a surface, Backspace, Enter. Alias' options Curve Degree 3 (1), Knot Spacing Chord (Uniform). The curve is interpolated in the surface's (u, v), stored as an exact uv polyline plus a 3D curve within the position ... |
+| 🟧 | Text... | 0.54.0 |  | Text (v0.54.0): the outlines of a text (Blender's default font) as closed cubic curves, exact from the font's Bezier outlines, at the 3D cursor; height and letter spacing options. Font choice is not offered; not compared with Alias. |
+| 🟧 | Curve & COS Offset | 0.29.0 | [OFFSET_2027.md](../alias_check/OFFSET_2027.md) | Curve & COS Offset (v0.29.0, alias_check/OFFSET_2027.md): Alias' options Offset Distance 5 mm, Flip, Both Sides, Deviation Tolerance 0.1 mm; same degree and spans as Alias on two tests (1 and 6 spans), CVs within 0.2 mm on the 1-span test. COS offset, CV Offset / Explicit ... |
+
+</details>
+
+## Keypoint Curves
+
+![Keypoint Curves](status/keypoint-curves.svg)
+
+<details><summary>Notes</summary>
+
+| | Tool | Version | Alias | Note |
+|---|---|---|---|---|
+| 🟢 | Circular Arc |  |  | Circular Arc, Ellipse, Rectangle, Arc (three Point), Arc (two Point), Arc Tangent to Curve, Line, Polyline, Parallel Line, Line Tangent to Curve, Line Perpendicular. |
+| 🟢 | Ellipse |  |  | Circular Arc, Ellipse, Rectangle, Arc (three Point), Arc (two Point), Arc Tangent to Curve, Line, Polyline, Parallel Line, Line Tangent to Curve, Line Perpendicular. |
+| 🟢 | Rectangle |  |  | Circular Arc, Ellipse, Rectangle, Arc (three Point), Arc (two Point), Arc Tangent to Curve, Line, Polyline, Parallel Line, Line Tangent to Curve, Line Perpendicular. |
+| 🟢 | Arc (three Point) |  |  | Circular Arc, Ellipse, Rectangle, Arc (three Point), Arc (two Point), Arc Tangent to Curve, Line, Polyline, Parallel Line, Line Tangent to Curve, Line Perpendicular. |
+| 🟢 | Arc (two Point) |  |  | Circular Arc, Ellipse, Rectangle, Arc (three Point), Arc (two Point), Arc Tangent to Curve, Line, Polyline, Parallel Line, Line Tangent to Curve, Line Perpendicular. |
+| 🟢 | Arc Tangent to Curve |  |  | Circular Arc, Ellipse, Rectangle, Arc (three Point), Arc (two Point), Arc Tangent to Curve, Line, Polyline, Parallel Line, Line Tangent to Curve, Line Perpendicular. |
+| 🟩 | Concentric Arc |  |  | Concentric Arc: an arc gives a true concentric arc of degree 6, 1 span. |
+| 🟢 | Line |  |  | Circular Arc, Ellipse, Rectangle, Arc (three Point), Arc (two Point), Arc Tangent to Curve, Line, Polyline, Parallel Line, Line Tangent to Curve, Line Perpendicular. |
+| 🟢 | Polyline |  |  | Circular Arc, Ellipse, Rectangle, Arc (three Point), Arc (two Point), Arc Tangent to Curve, Line, Polyline, Parallel Line, Line Tangent to Curve, Line Perpendicular. |
+| 🟢 | Parallel Line |  |  | Circular Arc, Ellipse, Rectangle, Arc (three Point), Arc (two Point), Arc Tangent to Curve, Line, Polyline, Parallel Line, Line Tangent to Curve, Line Perpendicular. |
+| 🟩 | Line at Angle |  |  | Line at Angle, Line Tangent From/to Curve, Line-arc. |
+| 🟢 | Line Tangent to Curve |  |  | Circular Arc, Ellipse, Rectangle, Arc (three Point), Arc (two Point), Arc Tangent to Curve, Line, Polyline, Parallel Line, Line Tangent to Curve, Line Perpendicular. |
+| 🟩 | Line Tangent From/to Curve |  |  | Line at Angle, Line Tangent From/to Curve, Line-arc. |
+| 🟢 | Line Perpendicular |  |  | Circular Arc, Ellipse, Rectangle, Arc (three Point), Arc (two Point), Arc Tangent to Curve, Line, Polyline, Parallel Line, Line Tangent to Curve, Line Perpendicular. |
+| 🟩 | Line-arc |  |  | Line at Angle, Line Tangent From/to Curve, Line-arc. |
+| 🟩 | Break Curve at Keypoint |  |  | Break Curve at Keypoint and Join Curves: use the curve Break/Join tools. |
+| 🟩 | Join Curves |  |  | Break Curve at Keypoint and Join Curves: use the curve Break/Join tools. |
+| 🟧 | Drag Keypoints | 0.32.0 |  | Drag Keypoints (v0.32.0): workspace tool; drag the keypoints (circles) of lines, polylines, arcs, circles, ellipses, rectangles ...; the curve is rebuilt from them (an arc stays an arc), with snapping and history. Points picked on other curves stay; a curve edited after ... |
+
+</details>
+
+## Blend Curves
+
+![Blend Curves](status/blend-curves.svg)
+
+<details><summary>Notes</summary>
+
+| | Tool | Version | Alias | Note |
+|---|---|---|---|---|
+| 🟧 | Blend Curve Create | 0.28.0 | [BLEND_CURVE_2027.md](../alias_check/BLEND_CURVE_2027.md) | Blend Curve Create (G0–G3, degree 3/5/7; Alias defaults Uniform, Relaxed, degree 5, G2). v0.28.0: the Relaxed start shape measured in Alias (alias_check/BLEND_CURVE_2027.md): tangent lengths within 0.3 mm of Alias on five blends between lines, other CVs within 2.5 mm; a blend ... |
+| 🟧 | Blend Curve Edit | 0.30.0 |  | Blend Curve Edit (v0.30.0): workspace tool; click a blend curve, drag its blend points along their curves (the blend leaves the curve there), Shift+drag for the shape (tangent scale), keys 0-3 for G0-G3 at the active point, Enter. Keeps history. Not compared with Alias' edit ... |
+
+</details>
+
+## Curve Edit
+
+![Curve Edit](status/curve-edit.svg)
+
+<details><summary>Notes</summary>
+
+| | Tool | Version | Alias | Note |
+|---|---|---|---|---|
+| 🟩 | Duplicate Curve |  |  | Duplicate Curve, Project Tangent, Reverse Curve. |
+| 🟧 | Combine Curves | 0.20.0 | [COMBINE_2027.md](../alias_check/COMBINE_2027.md) | Combine Curves (v0.20.0, checked in Alias, alias_check/COMBINE_2027.md): a 3D curve from two planar curves in two views, degree 3, fewest uniform spans within the tolerance (0.01 mm), with history. Same degree and spans as Alias (11 on the test); CVs within 0.76 mm of Alias' ... |
+| 🟢 | Add Points | 0.20.0 | [ADD_POINTS_2027.md](../alias_check/ADD_POINTS_2027.md) | Add Points (v0.20.0, checked in Alias, alias_check/ADD_POINTS_2027.md): click the curve (or pick it and start from the palette), then the new CVs; they continue the nearer end with the last span's knot spacing, so a uniform CV curve gives exactly New CV Curve with all CVs (as ... |
+| 🟢 | Transform Curve | 0.21.0 |  | Transform Curve (v0.21.0, checked in Alias): Translate / Rotate / Rotate_Scale (T / R / S, or the tool header); Rotate_Scale identical to Alias; Rotate turns about the other handle in the curve's plane, with Ctrl+Alt on a rail to where the handle's circle meets it (Alias' ... |
+| 🟢 | Stretch | 0.21.0 | [STRETCH_TRANSFORM_2027.md](../alias_check/STRETCH_TRANSFORM_2027.md) | Stretch (v0.21.0, checked in Alias, alias_check/STRETCH_TRANSFORM_2027.md): click a curve, drag its handles; parameter Locked (Alias' default): the curve moves by the polynomial through the handle displacements (exact, knots kept), CVs identical to Alias with 2, 3 handles; ... |
+| 🟢 | Break Curve at Inflections | 0.19.9 |  | Break Curve at Inflections (v0.19.9, checked in Alias: splits exactly at the inflection, the pieces replace the curve). |
+| 🟧 | Rebuild Curve | 0.23.0 | [REBUILD_2027.md](../alias_check/REBUILD_2027.md) | Rebuild Curve (v0.23.0, alias_check/REBUILD_2027.md): Alias' options (Rebuild Type Reduce spans (default, tolerance 1 mm) / Del multi-knots / Uniform knots with Change Number of CVs and Change Degree; Keep Originals on makes a new "rebuildcurve"). Reduce spans keeps the test ... |
+| 🟩 | Project Tangent |  |  | Duplicate Curve, Project Tangent, Reverse Curve. |
+| 🟢 | Curve Planarize | 0.24.0 | [PLANARIZE_2027.md](../alias_check/PLANARIZE_2027.md) | Curve Planarize (v0.24.0, alias_check/PLANARIZE_2027.md): Alias' options (Best / Axis / User Defined Plane / View, Lock Ends on, Principal Plane, Keep Originals on). Best + Lock Ends identical to Alias on two 3D curves (ends, tangent, arc length to 4 decimals). Curves near ... |
+| 🟧 | Curve & COS Trim | 0.25.0 |  | Curve & COS Trim (v0.25.0): Alias' control window options Segment, Keep Originals (on), crossings as seen in orthographic views; pick the curve to trim on the part to keep, then the cutting curves or surfaces, Enter. Not built: Trim Type Range, Project Curves, history, the ... |
+| 🟧 | Curve Section | 0.22.0 | [CURVE_SECTION_2027.md](../alias_check/CURVE_SECTION_2027.md) | Curve Section (v0.22.0, alias_check/CURVE_SECTION_2027.md): Alias' option window (Trim / Segment / Slice; Create Curve / Insert Edit Points / Insert Points; Geometry / Parameter / Distance; defaults Trim, Geometry). Geometry: the last picked curve or surface, or the ... |
+| 🟩 | Fit Curve | 0.56.0 | [FIT_CURVE_2027.md](../alias_check/FIT_CURVE_2027.md) | Fit Curve (Alias defaults: degree 3, 1 span). Checked in Alias (alias_check/FIT_CURVE_2027.md): Alias refits a picked curve geometrically (deviation 9.77 mm on the test; Surfcore's chord fit gave 11.92, since v0.56.0 a geometric fit with parameter corrections gives 10.91); ... |
+| 🟧 | Sort Sections | 0.22.0 |  | Sort Sections (v0.22.0): picked curves go to the collections X_sections, Y_sections, Z_sections, Other_sections by their constant coordinate. In Alias the tool did nothing with ordinary curves (it probably needs section data), so not compared. |
+| 🟩 | Reverse Curve |  |  | Duplicate Curve, Project Tangent, Reverse Curve. |
+
+</details>
+
+## Object Edit
+
+![Object Edit](status/object-edit.svg)
+
+<details><summary>Notes</summary>
+
+| | Tool | Version | Alias | Note |
+|---|---|---|---|---|
+| 🟢 | Attach |  |  | Attach for curves (checked in Alias 2026-11-11): two degree 3, 1-span curves meeting end to end give one curve of degree 3, 2 spans, 7 CVs (the joint knot kept), a new curve with the originals removed (Alias: curve#16; Keep Originals off). Surfcore's Join gives the same. ... |
+| 🟩 | Detach |  |  | Detach, Insert, Offset, Close, Smooth: each for curves and surfaces. |
+| 🟩 | Insert |  |  | Detach, Insert, Offset, Close, Smooth: each for curves and surfaces. |
+| 🟢 | Extend | 0.31.0 | [EXTEND_2027.md](../alias_check/EXTEND_2027.md) | Extend for curves (v0.31.0, alias_check/EXTEND_2027.md): Alias' options (Extend Type Linear / Extrapolate, Merge, Measurement Distance / Percentage), the end nearer the pick; Extrapolate identical to Alias on the test (1 span stays 1 span). Surface extend not compared. |
+| 🟩 | Symmetric Modeling | 0.97.0 | [ALIGN_FACE_2027.md](../alias_check/ALIGN_FACE_2027.md) | Symmetric Modeling (copies; a live mirror is still to do). v0.97.0: boundaries that differ in degree, knots or CV count along the shared edge are made compatible as Alias does (the lower degree raised exactly, each side's knots inserted into the other; only the slave changes ... |
+| 🟢 | Align |  |  | Align (G0–G3, live history). |
+| 🟩 | Symmetry Plane Align |  |  | Symmetry Plane Align. |
+| 🟩 | Offset |  |  | Detach, Insert, Offset, Close, Smooth: each for curves and surfaces. |
+| 🟩 | Close |  |  | Detach, Insert, Offset, Close, Smooth: each for curves and surfaces. |
+| 🟧 | Query Edit |  |  | Query Edit, Transform CV. |
+| 🟩 | Smooth |  |  | Detach, Insert, Offset, Close, Smooth: each for curves and surfaces. |
+
+</details>
+
+## Surfaces
+
+![Surfaces](status/surfaces.svg)
+
+<details><summary>Notes</summary>
+
+| | Tool | Version | Alias | Note |
+|---|---|---|---|---|
+| 🟢 | Primitives |  |  | Primitives (checked in Alias): Sphere, Cylinder, Cone, Torus with degree 3 × 3 and 8 spans around (U). Caps are untrimmed disks; normals point outward. Plane and Cube are also there. |
+| 🟢 | Set Planar | 0.30.1 | [SET_PLANAR_2027.md](../alias_check/SET_PLANAR_2027.md) | Set Planar (v0.30.1, alias_check/SET_PLANAR_2027.md): a trimmed degree 1 x 1 plane on the curves' bounding rectangle, as Alias (checked on a circle). Several curves (holes) and the plane axes for tilted curves are not compared. |
+| 🟧 | Bevel | 0.53.0 |  | Bevel (v0.53.0, Alias' option defaults: width 1 mm, depth 1 mm, extrude depth 10 mm, both sides, front and back caps): from closed planar curves a front chamfer to the curve set in by the width, the side wall, a back chamfer and trimmed planar caps. Holes (curves inside ... |
+| 🟢 | Revolve |  |  | Revolve (Alias defaults), |
+| 🟢 | Skin |  |  | Skin (checked in Alias): ruled surfaces between neighbouring curves by default; one smooth surface with "Multiple surfaces" off. |
+| 🟢 | Rail Surface | 0.98.0 | [RAIL_2027.md](../alias_check/RAIL_2027.md) | Rail Surface: one generation curve on one rail, or one or two between two rails. Checked in Alias (alias_check/RAIL_2027.md): one and two rails identical to 4 decimals. Alias' default is 2 rails; Surfcore takes the rail count from the picks. Rational rails (arcs) not checked. ... |
+| 🟢 | Extrude |  |  | Extrude, |
+| 🟧 | Profile | 0.19.3 | [PROFILE_2027.md](../alias_check/PROFILE_2027.md) | Profile (v0.19.3): profile curves swept along a path chain, one surface per profile and path curve, inputs' degrees and spans as Alias; shape within 0.26 mm of Alias on the recorded test (alias_check/PROFILE_2027.md). |
+| 🟢 | Square | 0.89.0 |  | Square. Extrude (v0.89.0, user request, not in Alias): Angle and Tilt Toward tilt the extrusion away from the direction (a sheared extrusion; the height along the direction stays the Distance, the end shifts by Distance x tan(Angle)); Angle 0 = Alias. |
+| 🟢 | 4 Point Surface | 0.91.0 |  | 4 Point Surface (v0.91.0, user request, not an Alias tool; palette Surfaces after Square): click four corners with LMB (snapping as the curve tools: Ctrl points, Ctrl+Alt curves, Alt grid; Backspace removes the last, Esc cancels); the bilinear patch through them, 1 x 1 spans, ... |
+| 🟧 | Multi Blend | 0.60.0 | [MULTI_BLEND_2027.md](../alias_check/MULTI_BLEND_2027.md) | Multi Blend (Alias' defaults: degree 3 x 3, G1 tolerance 0.1 degree, Chain Select on). Four sides (v0.60.0): pick the four surfaces around the hole (the edges facing it are used) or four edges with Pick > Edge; the Square surface through the edges is the start, all inner CVs ... |
+| 🟢 | Surface Fillet | 0.76.0 | [FILLET_2027.md](../alias_check/FILLET_2027.md) | Surface Fillet: Alias' default G1 Tangent section (Center Radius 5 mm, Form Factor 0.5; shape table measured in Alias) and G1 Circular (radius 10 mm); degree 5 × 5, fewest spans along; runs out to the surface edges; fillet side between the larger parts of the surfaces; trims ... |
+| 🟧 | Symmetric Fillet | 0.73.0 | [SYMMETRIC_FILLET_2027.md](../alias_check/SYMMETRIC_FILLET_2027.md) | Symmetric Fillet (v0.73.0, as Alias: alias_check/SYMMETRIC_FILLET_2027.md): pick a tangent line (curve on surface) on the first surface and the second surface; the fillet touches the first surface exactly along the line and the second where the circle tangent to both meets it ... |
+| 🟧 | Bridge Fillet | 0.61.0 | [BRIDGE_FILLET_2027.md](../alias_check/BRIDGE_FILLET_2027.md) | Bridge Fillet (v0.61.0; Alias: "a circular fillet between three surfaces ... tangent to all three; the size is determined by the geometry"): pick the first wall, the top, the other wall; at every station the ball touching all three is solved (centre and radius), circular ... |
+| 🟧 | Freeform Blend |  |  | Freeform Blend (Blend Surface tool). |
+| 🟧 | Profile Blend | 0.63.0 |  | Profile Blend (v0.63.0): pick two surfaces and a profile curve running from one to the other; the blend between their facing edges carries the profile's CVs along (in the frame of the chord between the edges, scaled by its length); with G1 (default) the second and ... |
+| 🟩 | Fillet Flange |  |  | Fillet Flange. |
+| 🟧 | Tube Flange |  | [TUBE_FLANGE_2027.md](../alias_check/TUBE_FLANGE_2027.md) | Tube Flange: tube tangent to the surface from the curve (G1 Circular, radius, 90° sweep) and a separate flange surface, degree 5 along. Checked in Alias (alias_check/TUBE_FLANGE_2027.md): same surfaces, degrees, spans and box except the top (27.0 vs 27.25). |
+| 🟢 | Tubular Offset | 0.87.0 | [TUBULAR_OFFSET_2027.md](../alias_check/TUBULAR_OFFSET_2027.md) | Tubular Offset (v0.87.0, tuboffset.py; checked in Alias, alias_check/TUBULAR_OFFSET_2027.md): pick a curve on surface (or a curve and the surface); Alias' control window (Surface None / Groove / Tube, Radius 10 mm, Tangent / Normal Offset, Trim Type Off / Curves On Surface / ... |
+| 🟧 | Panel Gap | 0.62.0 | [PANEL_GAP_2027.md](../alias_check/PANEL_GAP_2027.md) | Panel Gap (v0.62.0, Alias' option defaults: gap 5 mm, G1 Tangent section with center radius 5 mm and form factor 0.5, 90 degrees, flange 10 mm, degree 5 x 5, trim): pick a curve on a surface; on both sides a G1 Tangent fillet turns from the surface into a flange wall, the ... |
+| 🟢 | Round | 0.19.5 | [ROUND_2027.md](../alias_check/ROUND_2027.md) | Round (v0.19.5, checked in Alias in v0.19.7, alias_check/ROUND_2027.md): click surface edges (yellow), Enter builds a G1 circular 10 mm fillet between each edge's surface and its neighbour; identical to Alias (3 x 5, U along). Natural (untrimmed) edges only; no corner blends; ... |
+| 🟧 | Multi-Surface Draft | 0.19.8 | [DRAFT_2027.md](../alias_check/DRAFT_2027.md) | Multi-Surface Draft: from curves (draft angle 0, length 10 mm as Alias), keeps the curve's degree and spans, linear across. Checked in Alias (alias_check/DRAFT_2027.md): angle 0 identical, angle 10 within 0.001. Also from surface edges picked with Pick > Edge (v0.19.8, tested ... |
+| 🟧 | Combine Surfaces | 0.43.0 |  | Combine Surfaces (v0.43.0): surfaces meeting edge to edge in a grid (any orientations) become one surface: each piece's own parameters are mapped into its cell (chord-length cell sizes) and fitted, as few spans as the tolerance (0.1 mm) allows; four pieces split from one ... |
+| 🟧 | Ball Corner |  |  | Ball Corner / Corner Blend: the Corner Fill tool. |
+| 🟧 | Corner Blend |  |  | Ball Corner / Corner Blend: the Corner Fill tool. |
+| 🟥 | Stitch And Seam |  |  | Shown greyed out in the palette: not built yet. |
+| 🟧 | Surface From Mesh | 0.38.0 |  | Surface From Mesh (v0.38.0): fits a degree 3 x 3 surface to a mesh (Edit Mode: the selected faces) by least squares over its best-fit plane, the fewest uniform spans within 0.1 mm (at most what the points carry), trimmed to the area's border; a 64-segment sphere cap gives 4 x ... |
+| 🟧 | Surface Offset | 0.33.0 | [OFFSET_2027.md](../alias_check/OFFSET_2027.md) | Surface Offset (v0.33.0): keeps the surface's degrees and knots and refines spans only while the deviation is above the tolerance (as Alias' curve offset; defaults 5 mm, 0.1 mm taken from the curve offset window); a 2 x 1-span test patch gives 4 x 1 spans within 0.02 mm (the ... |
+| 🟧 | Variable Surface Offset | 0.42.0 |  | Variable Surface Offset (v0.42.0): a distance per corner (options window), bilinear between them, with the surface offset's fit (degrees and knots kept, spans as the tolerance needs); history. Alias sets the corners with manipulators; not compared. |
+
+</details>
+
+## Surface Edit
+
+![Surface Edit](status/surface-edit.svg)
+
+<details><summary>Notes</summary>
+
+| | Tool | Version | Alias | Note |
+|---|---|---|---|---|
+| 🟩 | Project | 0.44.0 |  | Project and Intersect: both create curves on surface; since v0.44.0 their 3D curves are fitted within the position tolerance (split at sharp corners). v0.67.0: intersections through the pole of a revolved surface no longer drift (see the Shell booleans). |
+| 🟩 | Intersect | 0.44.0 |  | Project and Intersect: both create curves on surface; since v0.44.0 their 3D curves are fitted within the position tolerance (split at sharp corners). v0.67.0: intersections through the pole of a revolved surface no longer drift (see the Shell booleans). |
+| 🟧 | Geometry Mapping | 0.44.0 |  | Geometry Mapping (v0.44.0): the picked curves' bounding rectangle (in their plane) is mapped onto the surface's parameter range (Margin, Flip U/V, Swap); the results are curves on surface. Not compared with Alias (its mapping options were not looked at). |
+| 🟢 | Trim Surface | 0.108.0 | [TRIM_2027.md](../alias_check/TRIM_2027.md) | Trim Surface (v0.108.0, rebuilt after Alias 2027, alias_check/TRIM_2027.md): the tool starts with nothing picked ("Select surfaces to trim.") and does its own picking, with Alias' prompts. With 3D Trimming off (default) only surfaces with free curves on surface can be picked, ... |
+| 🟨 | Untrim |  |  | Built and on the palette; no entry in the tool catalogue yet. |
+| 🟢 | Trim Convert | 0.100.0 | [TRIM_CONVERT_2027.md](../alias_check/TRIM_CONVERT_2027.md) | Trim Convert (checked in Alias, alias_check/TRIM_CONVERT_2027.md): keeps the original's degrees and spans (exact sub-surface for isoparm regions, fitted otherwise) and reports the largest deviation; "Auto spans" refines, "Original structure" off uses 3 × 3 / 5 × 5. Originals ... |
+| 🟩 | Shell Stitch |  |  | Shell Stitch, Planarize Hull, Rebuild Surface, Unify / Reverse Surface Orientation, NURBS to Bezier. |
+| 🟧 | Shell Unstitch | 0.49.0 |  | Shell Unstitch (v0.49.0): the picked shells' surfaces back to separate surfaces (out of the shell collection). Shell Subtract / Intersect / Union: see below. |
+| 🟧 | Shell Subtract | 0.64.0 |  | Shell Subtract / Intersect / Union (v0.64.0): pick a surface of each of two closed shells (Shell Stitch); every surface of one shell is intersected with every surface of the other, the chains joined per surface split its trimmed region, and each region is kept by a ray-parity ... |
+| 🟧 | Shell Intersect | 0.64.0 |  | Shell Subtract / Intersect / Union (v0.64.0): pick a surface of each of two closed shells (Shell Stitch); every surface of one shell is intersected with every surface of the other, the chains joined per surface split its trimmed region, and each region is kept by a ray-parity ... |
+| 🟧 | Shell Union | 0.64.0 |  | Shell Subtract / Intersect / Union (v0.64.0): pick a surface of each of two closed shells (Shell Stitch); every surface of one shell is intersected with every surface of the other, the chains joined per surface split its trimmed region, and each region is kept by a ray-parity ... |
+| 🟩 | Planarize Hull |  |  | Shell Stitch, Planarize Hull, Rebuild Surface, Unify / Reverse Surface Orientation, NURBS to Bezier. |
+| 🟩 | Rebuild Surface |  |  | Shell Stitch, Planarize Hull, Rebuild Surface, Unify / Reverse Surface Orientation, NURBS to Bezier. |
+| 🟧 | Fit Scan | 0.52.0 |  | Fit Scan (v0.52.0): the picked surface keeps its degrees and knots, its CVs move onto the picked scan mesh (closest-point parameters, least squares with fairness, two passes; Keep Edges option); a flat patch over a sphere-cap scan ends within 0.24 mm of the true sphere. Not ... |
+| 🟩 | Unify Surface Orientation |  |  | Shell Stitch, Planarize Hull, Rebuild Surface, Unify / Reverse Surface Orientation, NURBS to Bezier. |
+| 🟩 | Reverse Visual Surface Orientation |  |  | Shell Stitch, Planarize Hull, Rebuild Surface, Unify / Reverse Surface Orientation, NURBS to Bezier. |
+| 🟩 | NURBS to Bezier |  |  | Shell Stitch, Planarize Hull, Rebuild Surface, Unify / Reverse Surface Orientation, NURBS to Bezier. |
+
+</details>
+
+## Mesh
+
+![Mesh](status/mesh.svg)
+
+<details><summary>Notes</summary>
+
+| | Tool | Version | Alias | Note |
+|---|---|---|---|---|
+| 🟧 | NURBS to Mesh | 0.47.0 |  | Mesh tools (v0.47.0, Blender's mesh functions under Alias' names and defaults): NURBS to Mesh (trimmed tessellation, shared edges welded), Mesh Subset, Mesh Project Curve (along the view), Mesh Boundaries (borders as curves), Mesh Smooth (4 iterations, borders fixed), Mesh ... |
+| 🟧 | Mesh Subset | 0.47.0 |  | Mesh tools (v0.47.0, Blender's mesh functions under Alias' names and defaults): NURBS to Mesh (trimmed tessellation, shared edges welded), Mesh Subset, Mesh Project Curve (along the view), Mesh Boundaries (borders as curves), Mesh Smooth (4 iterations, borders fixed), Mesh ... |
+| 🟩 | Mesh Merge |  |  | Mesh Cut (whole faces), Mesh Merge, Mesh Weld Vertices. |
+| 🟩 | Mesh Cut |  |  | Mesh Cut (whole faces), Mesh Merge, Mesh Weld Vertices. |
+| 🟧 | Mesh Project Curve | 0.47.0 |  | Mesh tools (v0.47.0, Blender's mesh functions under Alias' names and defaults): NURBS to Mesh (trimmed tessellation, shared edges welded), Mesh Subset, Mesh Project Curve (along the view), Mesh Boundaries (borders as curves), Mesh Smooth (4 iterations, borders fixed), Mesh ... |
+| 🟧 | Mesh Intersect | 0.48.0 |  | Mesh Intersect (v0.48.0): curves where two meshes cross (triangle pairs from Blender's BVH tree, the segments chained): two spheres give one closed curve. Meshes that touch along coinciding triangle edges (e.g. mirror images meeting at the mirror plane) come out in pieces. |
+| 🟧 | Mesh Boundaries | 0.47.0 |  | Mesh tools (v0.47.0, Blender's mesh functions under Alias' names and defaults): NURBS to Mesh (trimmed tessellation, shared edges welded), Mesh Subset, Mesh Project Curve (along the view), Mesh Boundaries (borders as curves), Mesh Smooth (4 iterations, borders fixed), Mesh ... |
+| 🟧 | Mesh Smooth | 0.47.0 |  | Mesh tools (v0.47.0, Blender's mesh functions under Alias' names and defaults): NURBS to Mesh (trimmed tessellation, shared edges welded), Mesh Subset, Mesh Project Curve (along the view), Mesh Boundaries (borders as curves), Mesh Smooth (4 iterations, borders fixed), Mesh ... |
+| 🟧 | Mesh Reduce | 0.47.0 |  | Mesh tools (v0.47.0, Blender's mesh functions under Alias' names and defaults): NURBS to Mesh (trimmed tessellation, shared edges welded), Mesh Subset, Mesh Project Curve (along the view), Mesh Boundaries (borders as curves), Mesh Smooth (4 iterations, borders fixed), Mesh ... |
+| 🟧 | Mesh Hole Fill | 0.47.0 |  | Mesh tools (v0.47.0, Blender's mesh functions under Alias' names and defaults): NURBS to Mesh (trimmed tessellation, shared edges welded), Mesh Subset, Mesh Project Curve (along the view), Mesh Boundaries (borders as curves), Mesh Smooth (4 iterations, borders fixed), Mesh ... |
+| 🟩 | Mesh Weld Vertices |  |  | Mesh Cut (whole faces), Mesh Merge, Mesh Weld Vertices. |
+| 🟧 | Mesh Repair | 0.47.0 |  | Mesh tools (v0.47.0, Blender's mesh functions under Alias' names and defaults): NURBS to Mesh (trimmed tessellation, shared edges welded), Mesh Subset, Mesh Project Curve (along the view), Mesh Boundaries (borders as curves), Mesh Smooth (4 iterations, borders fixed), Mesh ... |
+| 🟧 | Mesh Offset | 0.47.0 |  | Mesh tools (v0.47.0, Blender's mesh functions under Alias' names and defaults): NURBS to Mesh (trimmed tessellation, shared edges welded), Mesh Subset, Mesh Project Curve (along the view), Mesh Boundaries (borders as curves), Mesh Smooth (4 iterations, borders fixed), Mesh ... |
+| 🟧 | Mesh Stitch | 0.47.0 |  | Mesh tools (v0.47.0, Blender's mesh functions under Alias' names and defaults): NURBS to Mesh (trimmed tessellation, shared edges welded), Mesh Subset, Mesh Project Curve (along the view), Mesh Boundaries (borders as curves), Mesh Smooth (4 iterations, borders fixed), Mesh ... |
+| 🟧 | Reverse Mesh Orientation | 0.47.0 |  | Mesh tools (v0.47.0, Blender's mesh functions under Alias' names and defaults): NURBS to Mesh (trimmed tessellation, shared edges welded), Mesh Subset, Mesh Project Curve (along the view), Mesh Boundaries (borders as curves), Mesh Smooth (4 iterations, borders fixed), Mesh ... |
+
+</details>
+
+## Construction
+
+![Construction](status/construction.svg)
+
+<details><summary>Notes</summary>
+
+| | Tool | Version | Alias | Note |
+|---|---|---|---|---|
+| 🟩 | Point | 0.14.0 |  | Construction (v0.14.0): Point, Vector, Plane, and Set Construction Plane. Toggle Construction Plane (set plane <-> ground) and Grid Preset (1 to 1000 mm for Alt snapping and the view grid) in v0.39.0. |
+| 🟩 | Vector | 0.14.0 |  | Construction (v0.14.0): Point, Vector, Plane, and Set Construction Plane. Toggle Construction Plane (set plane <-> ground) and Grid Preset (1 to 1000 mm for Alt snapping and the view grid) in v0.39.0. |
+| 🟩 | Plane | 0.14.0 |  | Construction (v0.14.0): Point, Vector, Plane, and Set Construction Plane. Toggle Construction Plane (set plane <-> ground) and Grid Preset (1 to 1000 mm for Alt snapping and the view grid) in v0.39.0. |
+| 🟩 | Set Construction Plane | 0.14.0 |  | Construction (v0.14.0): Point, Vector, Plane, and Set Construction Plane. Toggle Construction Plane (set plane <-> ground) and Grid Preset (1 to 1000 mm for Alt snapping and the view grid) in v0.39.0. |
+| 🟩 | Toggle Construction Plane | 0.14.0 |  | Construction (v0.14.0): Point, Vector, Plane, and Set Construction Plane. Toggle Construction Plane (set plane <-> ground) and Grid Preset (1 to 1000 mm for Alt snapping and the view grid) in v0.39.0. |
+| 🟩 | Grid Preset | 0.14.0 |  | Construction (v0.14.0): Point, Vector, Plane, and Set Construction Plane. Toggle Construction Plane (set plane <-> ground) and Grid Preset (1 to 1000 mm for Alt snapping and the view grid) in v0.39.0. |
+
+</details>
+
+## Locators
+
+![Locators](status/locators.svg)
+
+<details><summary>Notes</summary>
+
+| | Tool | Version | Alias | Note |
+|---|---|---|---|---|
+| 🟧 | Move Locator | 0.36.0 |  | Locators Distance, Angle, Radius, Closest Point (v0.36.0): click tools with snapping; the locator stays as an object and shows its value (mm) in the view. Not attached to the geometry (they do not follow edits). Annotate (v0.40.0): click a point, type a note. Move Locator ... |
+| 🟧 | Annotate | 0.36.0 |  | Locators Distance, Angle, Radius, Closest Point (v0.36.0): click tools with snapping; the locator stays as an object and shows its value (mm) in the view. Not attached to the geometry (they do not follow edits). Annotate (v0.40.0): click a point, type a note. Move Locator ... |
+| 🟧 | Distance | 0.36.0 |  | Locators Distance, Angle, Radius, Closest Point (v0.36.0): click tools with snapping; the locator stays as an object and shows its value (mm) in the view. Not attached to the geometry (they do not follow edits). Annotate (v0.40.0): click a point, type a note. Move Locator ... |
+| 🟧 | Angle | 0.36.0 |  | Locators Distance, Angle, Radius, Closest Point (v0.36.0): click tools with snapping; the locator stays as an object and shows its value (mm) in the view. Not attached to the geometry (they do not follow edits). Annotate (v0.40.0): click a point, type a note. Move Locator ... |
+| 🟧 | Radius | 0.36.0 |  | Locators Distance, Angle, Radius, Closest Point (v0.36.0): click tools with snapping; the locator stays as an object and shows its value (mm) in the view. Not attached to the geometry (they do not follow edits). Annotate (v0.40.0): click a point, type a note. Move Locator ... |
+| 🟧 | Closest Point | 0.36.0 |  | Locators Distance, Angle, Radius, Closest Point (v0.36.0): click tools with snapping; the locator stays as an object and shows its value (mm) in the view. Not attached to the geometry (they do not follow edits). Annotate (v0.40.0): click a point, type a note. Move Locator ... |
+| 🟩 | Deviation | 0.104.0 |  | Deviation, Dynamic Section, Check Model, Deviation Map. v0.104.0: they respect trims. Dynamic Section keeps only the parts of each section on the trimmed surface (the ends found on the trim boundary); Deviation and Deviation Map sample the measured surface inside its trim and ... |
+| 🟧 | Curve to Curve | 0.92.0 | [DIAGNOSTICS_2027.md](../alias_check/DIAGNOSTICS_2027.md) | Curve to Curve / Curve to Surface / Surface to Surface deviation and Surface / Curve Continuity (v0.92.0, diagnose.py; option names and defaults read in Alias, alias_check/DIAGNOSTICS_2027.md): deviation locators with min / max / mean labels (Show Min. / Max. on, Mean off) ... |
+| 🟧 | Surface to Surface | 0.92.0 | [DIAGNOSTICS_2027.md](../alias_check/DIAGNOSTICS_2027.md) | Curve to Curve / Curve to Surface / Surface to Surface deviation and Surface / Curve Continuity (v0.92.0, diagnose.py; option names and defaults read in Alias, alias_check/DIAGNOSTICS_2027.md): deviation locators with min / max / mean labels (Show Min. / Max. on, Mean off) ... |
+| 🟧 | Curve to Surface | 0.92.0 | [DIAGNOSTICS_2027.md](../alias_check/DIAGNOSTICS_2027.md) | Curve to Curve / Curve to Surface / Surface to Surface deviation and Surface / Curve Continuity (v0.92.0, diagnose.py; option names and defaults read in Alias, alias_check/DIAGNOSTICS_2027.md): deviation locators with min / max / mean labels (Show Min. / Max. on, Mean off) ... |
+| 🟧 | Curve Curvature | 0.105.0 |  | Surface and Curve Continuity, Highlights (zebra), Curvature (combs), Gap Check. Gap Check v0.105.0 (Alias 2025+: "uses a guide curve to measure the gap between surfaces, and then displays the maximum and minimum gap values on a comb locator"; options and defaults from Alias' ... |
+| 🟧 | Gap Check | 0.105.0 |  | Surface and Curve Continuity, Highlights (zebra), Curvature (combs), Gap Check. Gap Check v0.105.0 (Alias 2025+: "uses a guide curve to measure the gap between surfaces, and then displays the maximum and minimum gap values on a comb locator"; options and defaults from Alias' ... |
+
+</details>
+
+## Evaluate
+
+![Evaluate](status/evaluate.svg)
+
+<details><summary>Notes</summary>
+
+| | Tool | Version | Alias | Note |
+|---|---|---|---|---|
+| 🟧 | Surface Continuity | 0.92.0 | [DIAGNOSTICS_2027.md](../alias_check/DIAGNOSTICS_2027.md) | Curve to Curve / Curve to Surface / Surface to Surface deviation and Surface / Curve Continuity (v0.92.0, diagnose.py; option names and defaults read in Alias, alias_check/DIAGNOSTICS_2027.md): deviation locators with min / max / mean labels (Show Min. / Max. on, Mean off) ... |
+| 🟧 | Curve Continuity | 0.92.0 | [DIAGNOSTICS_2027.md](../alias_check/DIAGNOSTICS_2027.md) | Curve to Curve / Curve to Surface / Surface to Surface deviation and Surface / Curve Continuity (v0.92.0, diagnose.py; option names and defaults read in Alias, alias_check/DIAGNOSTICS_2027.md): deviation locators with min / max / mean labels (Show Min. / Max. on, Mean off) ... |
+| 🟧 | Highlights | 0.105.0 |  | Surface and Curve Continuity, Highlights (zebra), Curvature (combs), Gap Check. Gap Check v0.105.0 (Alias 2025+: "uses a guide curve to measure the gap between surfaces, and then displays the maximum and minimum gap values on a comb locator"; options and defaults from Alias' ... |
+| 🟧 | Curvature | 0.105.0 |  | Surface and Curve Continuity, Highlights (zebra), Curvature (combs), Gap Check. Gap Check v0.105.0 (Alias 2025+: "uses a guide curve to measure the gap between surfaces, and then displays the maximum and minimum gap values on a comb locator"; options and defaults from Alias' ... |
+| 🟩 | Dynamic Section | 0.104.0 |  | Deviation, Dynamic Section, Check Model, Deviation Map. v0.104.0: they respect trims. Dynamic Section keeps only the parts of each section on the trimmed surface (the ends found on the trim boundary); Deviation and Deviation Map sample the measured surface inside its trim and ... |
+| 🟧 | Min/Max Curvature | 0.36.0 |  | Min/Max Curvature and Mass Properties (v0.36.0): curvature extremes of curves and surfaces (principal curvatures on a grid) with locators there; length, trimmed area, centroid and enclosed volume (text 'Surfcore Mass Properties'). Not compared with Alias. |
+| 🟧 | Mass Properties | 0.36.0 |  | Min/Max Curvature and Mass Properties (v0.36.0): curvature extremes of curves and surfaces (principal curvatures on a grid) with locators there; length, trimmed area, centroid and enclosed volume (text 'Surfcore Mass Properties'). Not compared with Alias. |
+| 🟩 | Check Model | 0.104.0 |  | Deviation, Dynamic Section, Check Model, Deviation Map. v0.104.0: they respect trims. Dynamic Section keeps only the parts of each section on the trimmed surface (the ends found on the trim boundary); Deviation and Deviation Map sample the measured surface inside its trim and ... |
+| 🟩 | Deviation Map | 0.104.0 |  | Deviation, Dynamic Section, Check Model, Deviation Map. v0.104.0: they respect trims. Dynamic Section keeps only the parts of each section on the trimmed surface (the ends found on the trim boundary); Deviation and Deviation Map sample the measured surface inside its trim and ... |
+| 🟢 | Iso Angle | 0.125.0 | [ISO_ANGLE_2027.md](../alias_check/ISO_ANGLE_2027.md) | Diagnostic Shade > Iso Angle (v0.125.0, alias_check/ISO_ANGLE_2027.md; palette Evaluate > Iso Angle): highlights from a light beam as Alias, all from n . v mirrored about 0: Map Type Single (white band \|n . v\| <= Width / 180, Width 4, Blur tail 0.76 exp(-d / 0.7 Blur)), ... |
+| 🟢 | Isophotes | 0.123.0 | [ISOPHOTES_2027.md](../alias_check/ISOPHOTES_2027.md) | Diagnostic Shade > Isophotes (v0.123.0, alias_check/ISOPHOTES_2027.md; palette Evaluate > Isophotes): thin lines of equal brightness for a light vector, as Alias: lines where n . v = -1 + (2k+1)/Count (Count 8: +-0.125 .. +-0.875), Thickness x the line spacing wide, Sharpness ... |
+| 🟢 | Draft Angle | 0.120.0 | [DRAFT_EVAL_2027.md](../alias_check/DRAFT_EVAL_2027.md) | Diagnostic Shade > Surface Evaluation > Draft Angle (v0.120.0, alias_check/DRAFT_EVAL_2027.md; palette Evaluate > Draft Angle): the draft angle asin(n . d) against the pull direction (default +Z; X / Y / Z / View buttons or typed) colours the surfaces flat as Alias: blue ... |
+| 🟢 | Curvature Evaluation | 0.119.0 | [CURVATURE_EVAL_2027.md](../alias_check/CURVATURE_EVAL_2027.md) | Diagnostic Shade > Curvature Evaluation (v0.119.0, alias_check/CURVATURE_EVAL_2027.md; palette Evaluate > Curvature Evaluation): the surfaces are coloured flat by their curvature with Alias' default radius ramp (11 colours, magenta - blue - cyan - green 'flat' - yellow - ... |
+
+</details>

@@ -10,7 +10,11 @@ surface, edit, align G0–G3), surfaces (rail, skin, draft, extrude, revolve, sq
 fillets, flange, tube, panel gap ...), surface edit (trim / untrim / trim convert as in Alias,
 intersect, project, offset, extend, rebuild), evaluation (continuity, curvature, zebra, gap check,
 deviation), IGES / STEP import, IGES export with structure, marking menus. The full list with status
-is in [docs/alias-tool-catalogue.md](docs/alias-tool-catalogue.md).
+is in [docs/alias-tool-catalogue.md](docs/alias-tool-catalogue.md); the status of every tool as cards, green
+(built and checked against Alias) to red (not built), is in [docs/tool_status.md](docs/tool_status.md),
+regenerated for every release.
+
+[![tool status](docs/status/summary.svg)](docs/tool_status.md)
 
 ## Layout
 
