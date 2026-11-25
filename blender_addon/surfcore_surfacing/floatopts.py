@@ -25,7 +25,8 @@ TICK = 0.1
 SKIP = {"SURFCORE_OT_pick_click", "SURFCORE_OT_mouse", "SURFCORE_OT_pick_mode", "SURFCORE_OT_pick_nothing",
         "SURFCORE_OT_controls", "SURFCORE_OT_visibility", "SURFCORE_OT_toggle_template", "SURFCORE_OT_toggle_shade",
         "SURFCORE_OT_use_tool", "SURFCORE_OT_palette_tool", "SURFCORE_OT_alias_dispatch", "SURFCORE_OT_pick_visible",
-        "SURFCORE_OT_grow_shrink", "SURFCORE_OT_float_options"}
+        "SURFCORE_OT_grow_shrink", "SURFCORE_OT_float_options", "SURFCORE_OT_pick_component",
+        "SURFCORE_OT_pick_locator", "SURFCORE_OT_pick_all"}
 HIDE_PROPS = {"rna_type", "sc_options_only", "sc_inputs"}
 
 _st = {"win": None,          # as_pointer() of the floating window

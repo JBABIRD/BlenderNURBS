@@ -925,6 +925,180 @@ def t_isophotes():
           f"{len(seg)} segments, on {on}, off {off}, restored {restored}")
 
 
+
+def _view3d():
+    for a in ctx.window.screen.areas:
+        if a.type == 'VIEW_3D':
+            return a, [r for r in a.regions if r.type == 'WINDOW'][0]
+    return None, None
+
+
+def t_pick_tools():
+    """Pick palette as Alias 2027 (alias_check/PICK_2027.md): Pick Component's types and Surface Types (Multi Span /
+    Single Span / Trimmed / All, defaults all on and All), Pick Locator's kinds, All Objects/Lights, Pick by Shader,
+    Pick by Layer, Face (four corner CVs), Cloud and Pick Visible (only what is seen)."""
+    from mathutils import Quaternion, Vector
+    pk = sys.modules[M + ".picking"]
+    me = sys.modules[M + ".measure"]
+    dg = sys.modules[M + ".diagnose"]
+    imp = sys.modules[M + ".importing"]
+    X = Y = 30000.0 * k                         # 30 m: away from anything else in the scene
+
+    def patch(name, x0, y0, z=0.0, size=100.0, spans=1):
+        n = spans + 1
+        kn = [0.0] + [i / spans for i in range(n)] + [1.0]
+        pts = [((x0 + size * i / spans) * k + X, (y0 + size * j) * k + Y, z * k) for i in range(n) for j in range(2)]
+        ob = root.create_cage("SMOKE_pk_" + name, (1, 1, kn, [0.0, 0.0, 1.0, 1.0], n, 2, pts, [1.0] * (2 * n)),
+                              [ctx.collection])
+        root.rebuild_display(ob)
+        return ob
+
+    s1 = patch("single", 0, 0)
+    s2 = patch("multi", 200, 0, spans=3)
+    sh = patch("shell", 400, 0)
+    sh["sc_shell"] = "SMOKE_pk_shellset"
+    circ = ce.new_curve(ctx, "SMOKE_pk_circ", sc.circle_open((X + 650 * k, Y + 50 * k, 0), (X + 700 * k, Y + 50 * k, 0),
+                                                             (0, 0, 1), 6, 1))
+    pick([circ])
+    bpy.ops.surfcore.set_planar('EXEC_DEFAULT')
+    tr = ctx.view_layer.objects.active
+    tr.name = "SMOKE_pk_trimmed"
+    c1 = mk("pk_curve", [(X / k, Y / k - 100, 0), (X / k + 100, Y / k - 100, 0)], 1)
+    lamp = bpy.data.objects.new("SMOKE_pk_light", bpy.data.lights.new("SMOKE_pk_light", 'POINT'))
+    ctx.collection.objects.link(lamp)
+    cme = bpy.data.meshes.new("SMOKE_pk_cloud")
+    cme.from_pydata([(X + (900 + 10 * i) * k, Y + 50 * k, 0.0) for i in range(5)], [], [])
+    cloud = bpy.data.objects.new("SMOKE_pk_cloud", cme)
+    ctx.collection.objects.link(cloud)
+    mme = bpy.data.meshes.new("SMOKE_pk_mesh")
+    mme.from_pydata([(X + 1100 * k, Y, 0), (X + 1200 * k, Y, 0), (X + 1200 * k, Y + 100 * k, 0), (X + 1100 * k, Y + 100 * k, 0)],
+                     [], [(0, 1, 2, 3)])
+    mesh = bpy.data.objects.new("SMOKE_pk_mesh", mme)
+    ctx.collection.objects.link(mesh)
+    cpt = bpy.data.objects.new("SMOKE_pk_cpoint", None)
+    cpt["sc_construction"] = "POINT"
+    ctx.collection.objects.link(cpt)
+    ld = me.make_distance(ctx, (X, Y, 0), (X + 10 * k, Y, 0))
+    ldev = dg.new_locator(ctx, "DEVIATION", "SMOKE_pk_dev", {"pts": [[X, Y, 0.0]]})
+    lann = dg.new_locator(ctx, "ANNOTATE", "SMOKE_pk_ann", {"pts": [[X, Y, 0.0]]})
+    ours = [s1, s2, sh, tr, c1, lamp, cloud, mesh, cpt, ld, ldev, lann]
+    sce = ctx.scene
+
+    def allowed(**opts):
+        o = sce.surfcore_pick_opts
+        for n, _l in pk.COMPONENT_TYPES:
+            setattr(o, n, opts.get(n, False))
+        o.surface_type = opts.get("surface_type", "ALL")
+        return {x.name for x in ours if pk.component_allowed(x, sce)}
+
+    o = sce.surfcore_pick_opts
+    defaults = all(getattr(o, n) for n, _l in pk.COMPONENT_TYPES) and o.surface_type == "ALL"
+    every = allowed(**{n: True for n, _l in pk.COMPONENT_TYPES})
+    cur = allowed(curves=True)
+    single = allowed(surfaces=True, surface_type="SINGLE")
+    multi = allowed(surfaces=True, shells=True, surface_type="MULTI")
+    trimmed = allowed(surfaces=True, surface_type="TRIMMED")
+    kinds = allowed(construction=True, lights=True, sections=True, meshes=True)
+    others = allowed(others=True)
+    bpy.ops.surfcore.pick_component('EXEC_DEFAULT', curves=True, construction=False, shells=False, surfaces=False,
+                                    meshes=False, lights=False, sections=False, others=False)
+    via_op = sce.surfcore_pick_mode == "COMPONENT" and o.curves and not o.surfaces
+    for n, _l in pk.COMPONENT_TYPES:
+        setattr(o, n, True)
+    o.surface_type = "ALL"
+    ok = (defaults and every == {x.name for x in ours} and cur == {c1.name} and single == {s1.name, tr.name}
+          and multi == {s2.name} and trimmed == {tr.name}
+          and kinds == {cpt.name, lamp.name, cloud.name, mesh.name}
+          and others == {ld.name, ldev.name, lann.name} and via_op)
+    check("Pick Component as Alias 2027: defaults all on / All; Curves only; Single Span / Multi Span / Trimmed; "
+          "construction, lights, sections (clouds), meshes; locators under Others; shells apart from surfaces",
+          ok, f"cur {cur}, single {single}, multi {multi}, trimmed {trimmed}, kinds {kinds}, others {others}")
+
+    got = {}
+    for name, kw in (("meas", dict(measurement=True, deviation=False, loc_others=False)),
+                     ("dev", dict(measurement=False, deviation=True, loc_others=False)),
+                     ("oth", dict(measurement=False, deviation=False, loc_others=True))):
+        bpy.ops.surfcore.pick_locator('EXEC_DEFAULT', **kw)
+        got[name] = {x.name for x in (ld, ldev, lann) if pk.matches(x, "LOCATOR")}
+    bpy.ops.surfcore.pick_locator('EXEC_DEFAULT', measurement=True, deviation=True, loc_others=True)
+    check("Pick Locator: Measurement / Deviation / Others pick their own locators (Alias' option window)",
+          got == {"meas": {ld.name}, "dev": {ldev.name}, "oth": {lann.name}}, str(got))
+
+    pick([])
+    bpy.ops.surfcore.pick_all('EXEC_DEFAULT')
+    sel = {x.name for x in ctx.selected_objects}
+    check("All Objects/Lights picks every object, the light too", {x.name for x in ours} <= sel,
+          str({x.name for x in ours} - sel))
+
+    cad = sys.modules[M + ".cadio"]
+    red = cad.color_material((1.0, 0.0, 0.0), "SMOKE_pk_red", {})
+    cad.set_display_material(s2, red)
+    shader = {x.name for x in pk.same_set(ctx, s1, "SHADER") if x in ours}
+    shader_red = {x.name for x in pk.same_set(ctx, s2, "SHADER") if x in ours}
+    lay = bpy.data.collections.new("SMOKE_pk_layer")
+    lay[imp.LAYER_KEY] = True
+    ctx.scene.collection.children.link(lay)
+    for x in (c1, lamp):
+        for c in list(x.users_collection):
+            c.objects.unlink(x)
+        lay.objects.link(x)
+    layer = {x.name for x in pk.same_set(ctx, c1, "LAYER")}
+    check("Pick by Shader: the surfaces with the same shader (plain ones together, the red one alone); Pick by "
+          "Layer: everything on the clicked object's layer", shader == {s1.name, sh.name, tr.name}
+          and shader_red == {s2.name} and layer == {c1.name, lamp.name}, f"{shader} / {shader_red} / {layer}")
+
+    # in a 3D view, top orthographic: Face, Cloud, Pick Visible
+    area, region = _view3d()
+    if area is None:
+        check("Pick tools in a 3D view (no 3D view open)", False)
+        return
+    r3d = area.spaces.active.region_3d
+    keep = (r3d.view_perspective, r3d.view_rotation.copy(), r3d.view_location.copy(), r3d.view_distance)
+    top = patch("top", 0, 300, z=10)            # covers `bot` completely, seen from the top
+    bot = patch("bot", 0, 300, z=0)
+    ours += [top, bot]
+    try:
+        r3d.view_perspective = 'ORTHO'
+        r3d.view_rotation = Quaternion((1, 0, 0, 0))
+        r3d.view_location = Vector((X + 600 * k, Y + 200 * k, 0.0))
+        r3d.view_distance = 2000 * k
+        r3d.update()
+        from bpy_extras.view3d_utils import location_3d_to_region_2d as l2r
+        with ctx.temp_override(area=area, region=region):
+            c = bpy.context
+            box = [l2r(region, r3d, Vector(p)) for p in ((X - 50 * k, Y - 50 * k, 0), (X + 1300 * k, Y + 500 * k, 0))]
+            vis = {x.name for x in pk.visible_in_box(c, box[0].x, box[0].y, box[1].x, box[1].y)}
+            cl = l2r(region, r3d, Vector((X + 920 * k, Y + 50 * k, 0)))
+            hit_cloud = pk.pick_object_at(c, (cl.x, cl.y), "CLOUD")
+            pick([s2])
+            root.set_controls(s2, True)
+            bpy.ops.surfcore.pick_mode(mode="FACE")
+            fc = l2r(region, r3d, Vector(((200 + 50) * k + X, 50 * k + Y, 0)))   # inside the 2nd span's face
+            face = pk.hull_face_at(bpy.context, (fc.x, fc.y))
+            bpy.ops.object.mode_set(mode='OBJECT')
+        sce.surfcore_pick_mode = "OBJECT"
+        root.set_controls(s2, False)
+        want_vis = {s1.name, s2.name, sh.name, tr.name, mesh.name, top.name}
+        check("Pick Visible: a box picks the surfaces and meshes seen, not the one hidden under another",
+              vis == want_vis, f"got {vis}, want {want_vis}")
+        check("Cloud: a click on a point of a point cloud picks the cloud", hit_cloud is not None
+              and hit_cloud.name == cloud.name, str(hit_cloud))
+        check("Face: the hull face under the mouse gives its four corner CVs (2nd span of a 3-span patch: 2, 4, 5, 3)",
+              face is not None and face[0] is s2 and face[1] == [2, 4, 5, 3], str(face))
+    finally:
+        r3d.view_perspective, r3d.view_rotation, r3d.view_location, r3d.view_distance = keep
+        if lay.name in bpy.data.collections:
+            for x in list(lay.objects):
+                lay.objects.unlink(x)
+                ctx.collection.objects.link(x)
+            bpy.data.collections.remove(lay)
+        bpy.data.materials.remove(red)
+        if lamp.data is not None and lamp.data.users <= 1:
+            lamp_data = lamp.data
+            bpy.data.objects.remove(lamp)
+            bpy.data.lights.remove(lamp_data)
+
+
 def t_rotational_scale():
     import math
     pts = [(100 * math.cos(math.radians(a)), 100 * math.sin(math.radians(a)), 7) for a in (-30, -10, 10, 30)]
@@ -2668,7 +2842,7 @@ def t_diagnostics():
 before = {o.name for o in bpy.data.objects}
 for name, fn in (("Add Points", t_add_points), ("Combine", t_combine), ("Stretch/Transform", t_stretch_transform),
                  ("Section/Sort", t_section_sort), ("Rebuild/Planarize/Offset", t_rebuild_planarize_offset),
-                 ("Blend", t_blend), ("Extend", t_extend), ("Attach", t_attach), ("Sketch", t_sketch), ("Surfaces", t_surfaces), ("Extrude tilt", t_extrude_tilt),("Rail/Draft", t_rail_draft), ("Skin/Revolve/Square", t_skin_revolve_square), ("Surface offset", t_surface_offset), ("Symmetric fillet", t_symmetric_fillet), ("Symmetric fillet line", t_symmetric_fillet_line), ("Symmetric fillet G3", t_symmetric_fillet_g3), ("Symmetric fillet Alias CVs", t_symmetric_fillet_alias_cvs),("Measure", t_measure), ("Pick modes", t_pick_modes), ("Surface from mesh", t_surface_from_mesh), ("Edit point", t_edit_point), ("Variable offset", t_variable_offset), ("Combine surfaces", t_combine_surfaces), ("Geometry mapping", t_geometry_mapping), ("Intersect", t_intersect), ("Place", t_place), ("Mesh tools", t_mesh_tools), ("Bevel", t_bevel), ("Variable fillet", t_variable_fillet), ("Fillet retrim", t_fillet_retrim), ("Variable fillet mid", t_variable_fillet_mid), ("Variable fillet points", t_variable_fillet_points), ("Rotational scale", t_rotational_scale), ("Multi blend", t_multi_blend), ("Multi blend three", t_multi_blend_three), ("Multi blend five", t_multi_blend_five), ("Bridge fillet", t_bridge_fillet), ("Panel gap", t_panel_gap), ("Panel gap Alias", t_panel_gap_alias), ("Tubular offset Alias", t_tubular_offset_alias), ("Tubular offset groove", t_tubular_offset_groove), ("Profile blend", t_profile_blend), ("Profile blend two", t_profile_blend_two), ("Shell boolean", t_shell_boolean), ("Shell boolean pole", t_shell_boolean_pole), ("Alias ids", t_alias_ids), ("Structured IGES", t_structured_iges), ("Fillet sets", t_fillet_sets), ("4 Point Surface", t_four_point_surface), ("Diagnostics", t_diagnostics), ("Curve align", t_curve_align), ("CAD exchange", t_cad_exchange), ("Curve trim", t_curve_trim), ("Offset history", t_offset_history), ("Offset trim", t_offset_trim), ("Trim and offset batch", t_batch_trim_offset), ("Align compatible", t_align_compatible), ("Rail continuity", t_rail_continuity), ("Trim types", t_trim_types), ("Trim convert", t_trim_convert), ("Draft options", t_draft_options), ("Fillet trimmed input", t_fillet_trimmed_input), ("Evaluate trims", t_evaluate_trims), ("Rail three generations", t_rail_three_generations), ("Trim Alias", t_trim_alias), ("Trim Convert Alias", t_trim_convert_alias), ("Fillet width", t_fillet_width), ("Inside fast", t_inside_fast), ("Align face", t_align_face), ("Curvature eval", t_curvature_eval), ("Draft eval", t_draft_eval), ("Palette UI", t_palette_ui), ("Isophotes", t_isophotes)):
+                 ("Blend", t_blend), ("Extend", t_extend), ("Attach", t_attach), ("Sketch", t_sketch), ("Surfaces", t_surfaces), ("Extrude tilt", t_extrude_tilt),("Rail/Draft", t_rail_draft), ("Skin/Revolve/Square", t_skin_revolve_square), ("Surface offset", t_surface_offset), ("Symmetric fillet", t_symmetric_fillet), ("Symmetric fillet line", t_symmetric_fillet_line), ("Symmetric fillet G3", t_symmetric_fillet_g3), ("Symmetric fillet Alias CVs", t_symmetric_fillet_alias_cvs),("Measure", t_measure), ("Pick modes", t_pick_modes), ("Surface from mesh", t_surface_from_mesh), ("Edit point", t_edit_point), ("Variable offset", t_variable_offset), ("Combine surfaces", t_combine_surfaces), ("Geometry mapping", t_geometry_mapping), ("Intersect", t_intersect), ("Place", t_place), ("Mesh tools", t_mesh_tools), ("Bevel", t_bevel), ("Variable fillet", t_variable_fillet), ("Fillet retrim", t_fillet_retrim), ("Variable fillet mid", t_variable_fillet_mid), ("Variable fillet points", t_variable_fillet_points), ("Rotational scale", t_rotational_scale), ("Multi blend", t_multi_blend), ("Multi blend three", t_multi_blend_three), ("Multi blend five", t_multi_blend_five), ("Bridge fillet", t_bridge_fillet), ("Panel gap", t_panel_gap), ("Panel gap Alias", t_panel_gap_alias), ("Tubular offset Alias", t_tubular_offset_alias), ("Tubular offset groove", t_tubular_offset_groove), ("Profile blend", t_profile_blend), ("Profile blend two", t_profile_blend_two), ("Shell boolean", t_shell_boolean), ("Shell boolean pole", t_shell_boolean_pole), ("Alias ids", t_alias_ids), ("Structured IGES", t_structured_iges), ("Fillet sets", t_fillet_sets), ("4 Point Surface", t_four_point_surface), ("Diagnostics", t_diagnostics), ("Curve align", t_curve_align), ("CAD exchange", t_cad_exchange), ("Curve trim", t_curve_trim), ("Offset history", t_offset_history), ("Offset trim", t_offset_trim), ("Trim and offset batch", t_batch_trim_offset), ("Align compatible", t_align_compatible), ("Rail continuity", t_rail_continuity), ("Trim types", t_trim_types), ("Trim convert", t_trim_convert), ("Draft options", t_draft_options), ("Fillet trimmed input", t_fillet_trimmed_input), ("Evaluate trims", t_evaluate_trims), ("Rail three generations", t_rail_three_generations), ("Trim Alias", t_trim_alias), ("Trim Convert Alias", t_trim_convert_alias), ("Fillet width", t_fillet_width), ("Inside fast", t_inside_fast), ("Align face", t_align_face), ("Curvature eval", t_curvature_eval), ("Draft eval", t_draft_eval), ("Palette UI", t_palette_ui), ("Isophotes", t_isophotes), ("Pick tools", t_pick_tools)):
     run(name, fn)
 # clean up: everything this test made (new objects), the section collections it created, the build state
 for o in [o for o in bpy.data.objects if o.name not in before]:

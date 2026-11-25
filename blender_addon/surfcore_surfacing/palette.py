@@ -27,7 +27,7 @@ def _t(label, tool):
 PICK = [
     ("Nothing", "surfcore.pick_nothing", {}),
     ("Object", "surfcore.pick_mode", {"mode": "OBJECT"}),
-    ("Component", "surfcore.pick_mode", {"mode": "CURVES"}),   # Alias default component type: curves
+    ("Component", "surfcore.pick_component", {}),
     ("Template", "surfcore.pick_mode", {"mode": "TEMPLATE"}),
     ("Selection Set", "surfcore.selection_set", {}),
     ("Pick Reference", None),
@@ -35,14 +35,19 @@ PICK = [
     _t("Edit Point", "surfcore.edit_point_tool"),
     ("CV", "surfcore.pick_mode", {"mode": "CV"}),
     ("Hull", "surfcore.pick_mode", {"mode": "HULL"}),
-    ("Edge", "surfcore.pick_mode", {"mode": "EDGE"}),
     _t("Blend Point", "surfcore.blend_edit_tool"),
+    ("Edge", "surfcore.pick_mode", {"mode": "EDGE"}),
+    ("Face", "surfcore.pick_mode", {"mode": "FACE"}),
     ("Curve on Surface", "surfcore.pick_mode", {"mode": "COS"}),
-    ("Curves", "surfcore.pick_mode", {"mode": "CURVES"}),
-    ("Surfaces", "surfcore.pick_mode", {"mode": "SURFACES"}),
+    ("Cloud", "surfcore.pick_mode", {"mode": "CLOUD"}),
+    ("All Objects/Lights", "surfcore.pick_all", {}),
+    ("Pick by Shader", "surfcore.pick_mode", {"mode": "SHADER"}),
+    ("Pick by Layer", "surfcore.pick_mode", {"mode": "LAYER"}),
+    ("Curves", "surfcore.pick_mode", {"mode": "CURVES"}),    # Alias' marking menu: Pick Curve
+    ("Surfaces", "surfcore.pick_mode", {"mode": "SURFACES"}),  # Alias' marking menu: Pick Surface
     ("-",),
-    ("Locator", "surfcore.pick_mode", {"mode": "LOCATOR"}),
-    ("Pick Visible", "surfcore.pick_visible", {}),
+    ("Locator", "surfcore.pick_locator", {}),
+    ("Pick Visible", "surfcore.pick_mode", {"mode": "VISIBLE"}),
     ("Pick Chain", "surfcore.pick_mode", {"mode": "CHAIN"}),
     ("Grow Current Selection", "surfcore.grow_shrink", {"grow": True}),
     ("Shrink Current Selection", "surfcore.grow_shrink", {"grow": False}),
