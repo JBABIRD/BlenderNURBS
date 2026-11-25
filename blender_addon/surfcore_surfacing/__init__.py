@@ -828,6 +828,11 @@ def _drop_displays_from_edit_mode():
     return None
 
 
+# Surfaces whose display was just built by code that runs outside a depsgraph update (the take-over of
+# the IGES add-on's objects): the next update must not build it again.
+fresh_displays = set()
+
+
 @persistent
 def on_depsgraph_update(scene, depsgraph):
     global _busy, _fix_pending
@@ -858,6 +863,10 @@ def on_depsgraph_update(scene, depsgraph):
             curves.append(idb)
         elif cadio.is_foreign(idb):          # made by the Surfcore IGES add-on: make it a Surfcore object
             cadio.schedule_adopt()
+    if fresh_displays:
+        changed = [o for o in changed if o.name not in fresh_displays]
+        curves = [o for o in curves if o.name not in fresh_displays]
+        fresh_displays.clear()
     for c in curves:
         try:  # one bad object (e.g. malformed sc_* data from a .blend) must not stop the others
             _comb_cache.pop(c.name, None)
