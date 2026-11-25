@@ -1739,6 +1739,17 @@ def _(ic):
     ic.line(list(q) + [q[0]], SRF, 3)
 
 
+@icon("Show Orientation")
+def _(ic):
+    q = PATCH
+    mid = [bilin(q, 0.5, 0), bilin(q, 0.5, 1)]
+    ic.fill([q[0], mid[0], mid[1], q[3]], (200, 200, 205), 255)
+    ic.fill([mid[0], q[1], q[2], mid[1]], (190, 60, 60), 255)
+    ic.line(list(q) + [q[0]], SRF, 3)
+    c = bilin(q, 0.25, 0.5)
+    ic.arrow(c, (c[0], c[1] - 18), FG, 3, 8)
+
+
 @icon("Curvature combs")
 def _(ic):
     _comb(ic)

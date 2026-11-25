@@ -35,7 +35,7 @@ from . import corner
 from . import curves, degree_ui, importing, mmenus, picking, surftools
 from . import cadio
 from . import curveval
-from . import floatopts, icons, isoangle, isophotes, zebra as zebra_shade
+from . import floatopts, icons, isoangle, isophotes, orientation, zebra as zebra_shade
 from . import blendedit, cos, curveedit, diagnose, edges, editpoints, evaluate, fourpoint, handles, keypoints, measure, meshfit, meshtools, palette, panelgap, place, profileblend, prompts, shellbool, sketch, surfedit, symfillet, trimtool, tuboffset, units
 
 
@@ -1175,7 +1175,8 @@ def _invalidate_combs(self, context):
 
 def _set_zebra(self, context):
     zebra = context.scene.surfcore_zebra
-    for p in ("surfcore_curv_eval", "surfcore_draft_eval", "surfcore_iso_eval", "surfcore_isoang_eval"):   # one at a time
+    for p in ("surfcore_curv_eval", "surfcore_draft_eval", "surfcore_iso_eval", "surfcore_isoang_eval",
+              "surfcore_orient"):   # one diagnostic shade at a time
         if zebra and getattr(context.scene, p, False):
             setattr(context.scene, p, False)
     if zebra:
@@ -1692,6 +1693,7 @@ def register():
     isophotes.register()
     isoangle.register()
     zebra_shade.register()
+    orientation.register()
     evaluate.register()
     palette.register()
     floatopts.register()
@@ -1718,6 +1720,7 @@ def unregister():
     floatopts.unregister()
     palette.unregister()
     evaluate.unregister()
+    orientation.unregister()
     zebra_shade.unregister()
     isoangle.unregister()
     isophotes.unregister()

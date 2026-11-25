@@ -219,8 +219,8 @@ def refresh_object(ob):
             colour_object(ob, scene)
         except (ReferenceError, AttributeError):
             pass
-    from . import isoangle, isophotes
-    for mod in (isophotes, isoangle):
+    from . import isoangle, isophotes, orientation
+    for mod in (isophotes, isoangle, orientation):
         try:
             mod.refresh_object(ob)
         except (ReferenceError, AttributeError):
@@ -291,7 +291,7 @@ def _tag_redraw():
 
 def _toggle(scene, me, other):
     if getattr(scene, me):
-        for p in ("surfcore_zebra", other, "surfcore_iso_eval", "surfcore_isoang_eval"):   # one at a time, as Alias
+        for p in ("surfcore_zebra", other, "surfcore_iso_eval", "surfcore_isoang_eval", "surfcore_orient"):   # one at a time
             if getattr(scene, p, False):
                 setattr(scene, p, False)
         _set_views(scene, True)

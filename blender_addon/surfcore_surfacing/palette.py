@@ -698,6 +698,9 @@ class SURFCORE_PT_evaluate(_Tab, bpy.types.Panel):
             row = sub.row(align=True)
             for ax in ("X", "Y", "Z"):
                 row.operator("surfcore.isoang_vector", text=ax).axis = ax
+        col.prop(sc_, "surfcore_orient", icon_value=icon("Show Orientation"))
+        if sc_.surfcore_orient:
+            col.box().prop(sc_, "surfcore_orient_mode", expand=True)
         col.prop(sc_, "surfcore_combs", icon_value=icon("Curvature combs"))
         if sc_.surfcore_combs:
             col.prop(sc_, "surfcore_comb_dir", text="")

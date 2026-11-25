@@ -30,7 +30,8 @@ from . import blender_nurbs, iges_write
 COLOR_MAT_KEY = "sc_color_material"     # on a surface cage: its colour material (display child)
 FILE_KEY = "sc_iges_file"               # on the group empty made for an imported file
 LEVEL_KEY = "sc_iges_level"             # on layer collections: the IGES level they came from
-SURFCORE_MATERIALS = ("Surfcore Surface", "Surfcore Zebra")
+SURFCORE_MATERIALS = ("Surfcore Surface", "Surfcore Zebra", "Surfcore Isophotes", "Surfcore Iso Angle",
+                      "Surfcore Curvature", "Surfcore Orientation")   # display and diagnostic-shade materials
 
 # keys of the Surfcore IGES add-on
 FOREIGN_SURF, FOREIGN_CURVE, FOREIGN_CV, FOREIGN_TRIM = "sc_iges", "sc_iges_curve", "sc_iges_cv", "sc_iges_trim"
@@ -145,7 +146,8 @@ def set_display_material(ob, mat):
     disp = display_child(ob)
     if disp is None:
         return
-    if any(getattr(bpy.context.scene, p, False) for p in ("surfcore_zebra", "surfcore_iso_eval", "surfcore_isoang_eval")):
+    if any(getattr(bpy.context.scene, p, False) for p in ("surfcore_zebra", "surfcore_iso_eval", "surfcore_isoang_eval",
+                                                          "surfcore_orient")):
         return                                  # Zebra / Isophotes on: it shows when they are switched off
     disp.data.materials.clear()
     disp.data.materials.append(mat)
@@ -164,7 +166,11 @@ def display_material_for(disp, zebra):
 
 def object_color(ob):
     """(rgb sRGB 0..1, name) for export, or None: the first own material (on the object or its
-    displayed surface), else a non-white object colour."""
+    displayed surface), else a non-white object colour. A surface's colour material (sc_color_material) comes
+    first: while a diagnostic shade is on, the display carries the shade's material instead."""
+    m = bpy.data.materials.get(ob.get(COLOR_MAT_KEY, "") or "")
+    if m is not None:
+        return material_rgb(m), m.name
     for o in [ob] + _displays(ob):
         for slot in getattr(o, "material_slots", []):
             m = slot.material

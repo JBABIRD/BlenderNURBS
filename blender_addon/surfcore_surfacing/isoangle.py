@@ -260,7 +260,7 @@ def _set_views(scene, on):
             del scene[VIEW_KEY]
 
 
-OTHERS = ("surfcore_zebra", "surfcore_curv_eval", "surfcore_draft_eval", "surfcore_iso_eval")
+OTHERS = ("surfcore_zebra", "surfcore_curv_eval", "surfcore_draft_eval", "surfcore_iso_eval", "surfcore_orient")
 
 
 def on_toggle(self, context):
