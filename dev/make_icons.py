@@ -1728,6 +1728,17 @@ def _(ic):
     ic.line(list(q) + [q[0]], SRF, 3)
 
 
+@icon("Iso Angle")
+def _(ic):
+    q = PATCH
+    ic.fill(q, (20, 20, 20), 255)
+    for t, col in ((0.2, (250, 0, 0)), (0.35, (250, 200, 0)), (0.5, (0, 220, 0)), (0.65, (0, 90, 255)),
+                   (0.8, (150, 0, 255))):
+        pts = [bilin(q, u / 20, t + 0.06 * math.sin(math.pi * u / 20)) for u in range(21)]
+        ic.line(pts, col, 3.2)
+    ic.line(list(q) + [q[0]], SRF, 3)
+
+
 @icon("Curvature combs")
 def _(ic):
     _comb(ic)

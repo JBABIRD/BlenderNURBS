@@ -673,6 +673,20 @@ class SURFCORE_PT_evaluate(_Tab, bpy.types.Panel):
             row = sub.row(align=True)
             for ax in ("X", "Y", "Z"):
                 row.operator("surfcore.iso_vector", text=ax).axis = ax
+        col.prop(sc_, "surfcore_isoang_eval", icon_value=icon("Iso Angle"))
+        if sc_.surfcore_isoang_eval:
+            box = col.box()
+            box.prop(sc_, "surfcore_isoang_type")
+            if sc_.surfcore_isoang_type == "SINGLE":
+                box.prop(sc_, "surfcore_isoang_width")
+            else:
+                box.prop(sc_, "surfcore_isoang_bands")
+            box.prop(sc_, "surfcore_isoang_blur")
+            sub = box.column(align=True)
+            sub.prop(sc_, "surfcore_isoang_vector", text="")
+            row = sub.row(align=True)
+            for ax in ("X", "Y", "Z"):
+                row.operator("surfcore.isoang_vector", text=ax).axis = ax
         col.prop(sc_, "surfcore_combs", icon_value=icon("Curvature combs"))
         if sc_.surfcore_combs:
             col.prop(sc_, "surfcore_comb_dir", text="")
