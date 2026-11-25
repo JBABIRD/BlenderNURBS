@@ -1,5 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Diagnostic Shade > Multi Color > Show Orientation, as in Alias 2027 (alias_check/MULTI_COLOR_2027.md).
+"""Diagnostic Shade > Multi Color > Show Orientation and Random Color, as in Alias 2027
+(alias_check/MULTI_COLOR_2027.md).
+
+Random Color: every surface in a colour of its own, saturation 0.8 (Alias' Color Saturation default); the hue is
+taken from the surface's name, so it stays the same between sessions (Alias' own random colours are not reproduced).
 
 Alias shades every surface in its own colour and, with Show Orientation Geometric (or Visual), shows the side of a
 surface that faces away from its normal in dark red: measured on Alias' grey surfaces, the back is the front's
@@ -18,6 +22,36 @@ VIEW_KEY = "sc_orient_view"
 BACK = (0.523, 0.06, 0.06)          # Alias: x (0.75, 0.27, 0.27) in display values, here in linear light
 MODES = [("GEOMETRIC", "Geometric", "The back of every surface (against its normals) in red"),
          ("VISUAL", "Visual", "As Geometric (Surfcore turns surfaces round instead of flagging them)")]
+
+
+RANDOM_MAT = "Surfcore Random Color"
+
+
+def random_colour(name, saturation=0.8):
+    """A stable colour for a surface name: hue from a hash of the name, the given saturation, full value (linear)."""
+    import colorsys
+    import zlib
+    h = (zlib.crc32(name.encode("utf-8")) % 1000) / 1000.0
+    r, g, b = colorsys.hsv_to_rgb(h, saturation, 0.9)
+    lin = [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in (r, g, b)]
+    return (*lin, 1.0)
+
+
+def random_material():
+    mat = bpy.data.materials.get(RANDOM_MAT)
+    if mat is not None:
+        return mat
+    mat = bpy.data.materials.new(RANDOM_MAT)
+    mat.use_nodes = True
+    nt = mat.node_tree
+    nt.nodes.clear()
+    info = nt.nodes.new("ShaderNodeObjectInfo")
+    bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
+    bsdf.inputs["Roughness"].default_value = 0.35
+    nt.links.new(info.outputs["Color"], bsdf.inputs["Base Color"])
+    out = nt.nodes.new("ShaderNodeOutputMaterial")
+    nt.links.new(bsdf.outputs[0], out.inputs[0])
+    return mat
 
 
 def material():
@@ -46,7 +80,11 @@ def material():
 
 
 def active(scene):
-    return getattr(scene, "surfcore_orient", False)
+    return getattr(scene, "surfcore_orient", False) or getattr(scene, "surfcore_random_color", False)
+
+
+def _which(scene):
+    return "RANDOM" if getattr(scene, "surfcore_random_color", False) else "ORIENT"
 
 
 def _displays(scene):
@@ -68,14 +106,22 @@ def _front_colour(disp):
 
 
 def _put(disp, mat):
-    disp.color = _front_colour(disp)
+    if mat.name == RANDOM_MAT:
+        owner = disp.parent if disp.parent is not None else disp
+        disp.color = random_colour(owner.name, bpy.context.scene.surfcore_random_saturation)
+    else:
+        disp.color = _front_colour(disp)
     if len(disp.data.materials) != 1 or disp.data.materials[0] is not mat:
         disp.data.materials.clear()
         disp.data.materials.append(mat)
 
 
+def _mat(scene):
+    return random_material() if _which(scene) == "RANDOM" else material()
+
+
 def apply(scene):
-    mat = material()
+    mat = _mat(scene)
     for ob in _displays(scene):
         _put(ob, mat)
 
@@ -85,7 +131,7 @@ def remove(scene):
     zebra = getattr(scene, "surfcore_zebra", False)
     for ob in _displays(scene):
         me = ob.data
-        if any(m is not None and m.name == MAT_NAME for m in me.materials):
+        if any(m is not None and m.name in (MAT_NAME, RANDOM_MAT) for m in me.materials):
             me.materials.clear()
             me.materials.append(cadio.display_material_for(ob, zebra))
 
@@ -97,7 +143,7 @@ def refresh_object(ob):
         return
     disp = display_child(ob) if not ob.get("sc_display") else ob
     if disp is not None and disp.type == 'MESH':
-        _put(disp, material())
+        _put(disp, _mat(bpy.context.scene))
 
 
 def _views():
@@ -133,33 +179,47 @@ def _set_views(scene, on):
         del scene[VIEW_KEY]
 
 
-OTHERS = ("surfcore_zebra", "surfcore_curv_eval", "surfcore_draft_eval", "surfcore_iso_eval", "surfcore_isoang_eval")
-
-
-def on_toggle(self, context):
-    scene = context.scene
-    if active(scene):
-        for p in OTHERS:                                   # one diagnostic shade at a time, as Alias
-            if getattr(scene, p, False):
-                setattr(scene, p, False)
+def _toggle(scene, me):
+    if getattr(scene, me, False):
+        from . import shades_off
+        shades_off(scene, me)                             # one diagnostic shade at a time, as Alias
         _set_views(scene, True)
         apply(scene)
-    else:
+    elif not active(scene):
         remove(scene)
         _set_views(scene, False)
+
+
+def on_orient(self, context):
+    _toggle(context.scene, "surfcore_orient")
+
+
+def on_random(self, context):
+    _toggle(context.scene, "surfcore_random_color")
+
+
+def on_settings(self, context):
+    if getattr(context.scene, "surfcore_random_color", False):
+        apply(context.scene)
 
 
 def register():
     S = bpy.types.Scene
     S.surfcore_orient = bpy.props.BoolProperty(
-        name="Show Orientation", default=False, update=on_toggle,
+        name="Show Orientation", default=False, update=on_orient,
         description="Diagnostic Shade > Multi Color > Show Orientation (Alias): every surface in its colour, the side "
                     "against its normals in red")
     S.surfcore_orient_mode = bpy.props.EnumProperty(name="Mode", items=MODES, default="GEOMETRIC")
+    S.surfcore_random_color = bpy.props.BoolProperty(
+        name="Random Color", default=False, update=on_random,
+        description="Diagnostic Shade > Random Color (Alias): every surface in a colour of its own")
+    S.surfcore_random_saturation = bpy.props.FloatProperty(
+        name="Color Saturation", default=0.8, min=0.0, max=1.0, update=on_settings,
+        description="Saturation of the random colours (Alias default 0.8)")
 
 
 def unregister():
     S = bpy.types.Scene
-    for p in ("surfcore_orient", "surfcore_orient_mode"):
+    for p in ("surfcore_orient", "surfcore_orient_mode", "surfcore_random_color", "surfcore_random_saturation"):
         if hasattr(S, p):
             delattr(S, p)

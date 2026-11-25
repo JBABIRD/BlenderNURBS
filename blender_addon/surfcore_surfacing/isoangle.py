@@ -260,15 +260,11 @@ def _set_views(scene, on):
             del scene[VIEW_KEY]
 
 
-OTHERS = ("surfcore_zebra", "surfcore_curv_eval", "surfcore_draft_eval", "surfcore_iso_eval", "surfcore_orient")
-
-
 def on_toggle(self, context):
     scene = context.scene
     if active(scene):
-        for p in OTHERS:                                   # one diagnostic shade at a time, as Alias
-            if getattr(scene, p, False):
-                setattr(scene, p, False)
+        from . import shades_off
+        shades_off(scene, "surfcore_isoang_eval")         # one diagnostic shade at a time, as Alias
         _set_views(scene, True)
         apply(scene)
     else:

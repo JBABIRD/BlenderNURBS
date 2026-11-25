@@ -1290,6 +1290,21 @@ def t_orientation():
           "material back afterwards; IGES export keeps the surface's colour while a shade is on",
           on and off and back and col is not None and col[1] == red.name and col_iso is not None
           and col_iso[1] == red.name, f"on {on}, off {off}, back {back}, export {col} / {col_iso}")
+    # Random Color: a stable colour per surface, the orientation off, both shades share one switch-over
+    ob2 = root.create_cage("SMOKE_orient2", (1, 1, [0, 0, 1, 1], [0, 0, 1, 1], 2, 2,
+                                            [(x + 200.0 * k, y, z) for x, y, z in pts], [1.0] * 4), [ctx.collection])
+    root.rebuild_display(ob2)
+    d2 = root.display_child(ob2)
+    sce.surfcore_orient = True
+    sce.surfcore_random_color = True
+    parts = (not sce.surfcore_orient, disp.data.materials[0].name == orn.RANDOM_MAT,
+             np.allclose(tuple(disp.color), orn.random_colour(ob.name), atol=1e-6),
+             not np.allclose(tuple(disp.color), tuple(d2.color), atol=1e-3))
+    rnd = all(parts)
+    sce.surfcore_random_color = False
+    back2 = disp.data.materials[0].name == red.name and sce.view_settings.view_transform is not None
+    check("Random Color: every surface in its own stable colour (from its name), Show Orientation switched off, the "
+          "colour materials back afterwards", rnd and back2, f"random {parts}, back {back2}")
     bpy.data.materials.remove(red)
 
 
