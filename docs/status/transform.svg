@@ -2,22 +2,22 @@
 <rect width='1216' height='182' rx='10' fill='#f6f8fa' stroke='#d0d7de'/>
 <text x='12' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='15' font-weight='600' fill='#1f2328'>Transform</text>
 <text x='202' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='12' fill='#59636e'>15 tools</text>
-<g transform='translate(904,12)'><rect x='0.0' y='0' width='20.0' height='12' fill='#1a9850'><title>Built and checked: 1</title></rect><rect x='20.0' y='0' width='140.0' height='12' fill='#91cf60'><title>Prototype, smoke-tested: 7</title></rect><rect x='160.0' y='0' width='40.0' height='12' fill='#fee08b'><title>Built, not in the catalogue: 2</title></rect><rect x='200.0' y='0' width='100.0' height='12' fill='#fc8d59'><title>Partly built: 5</title></rect></g>
-<g><title>Move: Prototype, smoke-tested, v0.14.0</title><rect x='12' y='34' width='232' height='40' rx='6' fill='#91cf60'/>
+<g transform='translate(904,12)'><rect x='0.0' y='0' width='220.0' height='12' fill='#91cf60'><title>Prototype, smoke-tested: 11</title></rect><rect x='220.0' y='0' width='80.0' height='12' fill='#fc8d59'><title>Partly built: 4</title></rect></g>
+<g><title>Move: Prototype, smoke-tested</title><rect x='12' y='34' width='232' height='40' rx='6' fill='#91cf60'/>
 <text x='22' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Move</text>
-<text x='22' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.14.0</text></g>
-<g><title>Rotate: Built, not in the catalogue</title><rect x='252' y='34' width='232' height='40' rx='6' fill='#fee08b'/>
-<text x='262' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a2f00'>Rotate</text>
-<text x='262' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a2f00' opacity='0.85'>Built, not in the catalogue</text></g>
-<g><title>Scale: Partly built, v0.59.0</title><rect x='492' y='34' width='232' height='40' rx='6' fill='#fc8d59'/>
-<text x='502' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a1400'>Scale</text>
-<text x='502' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.59.0</text></g>
-<g><title>Non-p Scale: Built, not in the catalogue</title><rect x='732' y='34' width='232' height='40' rx='6' fill='#fee08b'/>
-<text x='742' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a2f00'>Non-p Scale</text>
-<text x='742' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a2f00' opacity='0.85'>Built, not in the catalogue</text></g>
-<g><title>Transform: Built and checked, v0.21.0</title><rect x='972' y='34' width='232' height='40' rx='6' fill='#1a9850'/>
-<text x='982' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Transform</text>
-<text x='982' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.21.0</text></g>
+<text x='22' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested</text></g>
+<g><title>Rotate: Prototype, smoke-tested</title><rect x='252' y='34' width='232' height='40' rx='6' fill='#91cf60'/>
+<text x='262' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Rotate</text>
+<text x='262' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested</text></g>
+<g><title>Scale: Prototype, smoke-tested</title><rect x='492' y='34' width='232' height='40' rx='6' fill='#91cf60'/>
+<text x='502' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Scale</text>
+<text x='502' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested</text></g>
+<g><title>Non-p Scale: Prototype, smoke-tested</title><rect x='732' y='34' width='232' height='40' rx='6' fill='#91cf60'/>
+<text x='742' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Non-p Scale</text>
+<text x='742' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested</text></g>
+<g><title>Transform: Prototype, smoke-tested</title><rect x='972' y='34' width='232' height='40' rx='6' fill='#91cf60'/>
+<text x='982' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Transform</text>
+<text x='982' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested</text></g>
 <g><title>Transform CV: Partly built</title><rect x='12' y='82' width='232' height='40' rx='6' fill='#fc8d59'/>
 <text x='22' y='99' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a1400'>Transform CV</text>
 <text x='22' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built</text></g>

@@ -6,13 +6,13 @@ Every tool of the Alias-style palette and the foundations, 204 in all, as of **v
 
 | Scale | Meaning | Tools |
 |---|---|---|
-| 🟢 | Built and checked | 74 |
-| 🟩 | Prototype, smoke-tested | 51 |
-| 🟨 | Built, not in the catalogue | 3 |
-| 🟧 | Partly built | 73 |
+| 🟢 | Built and checked | 73 |
+| 🟩 | Prototype, smoke-tested | 56 |
+| 🟨 | Built, not in the catalogue | 0 |
+| 🟧 | Partly built | 72 |
 | 🟥 | Not built | 3 |
 
-53 tools are compared with Alias 2027 (the reference data is in [alias_check](../alias_check)).
+58 tools are compared with Alias 2027 (the reference data is in [alias_check](../alias_check)).
 
 Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) · [Curves](#curves) · [Keypoint Curves](#keypoint-curves) · [Blend Curves](#blend-curves) · [Curve Edit](#curve-edit) · [Object Edit](#object-edit) · [Surfaces](#surfaces) · [Surface Edit](#surface-edit) · [Mesh](#mesh) · [Construction](#construction) · [Locators](#locators) · [Evaluate](#evaluate)
 
@@ -89,11 +89,11 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 
 | | Tool | Version | Alias | Note |
 |---|---|---|---|---|
-| 🟩 | Move | 0.14.0 |  | Snapping in the Move tool (v0.14.0). Snap markers in the view are still to do. |
-| 🟨 | Rotate |  |  | Built and on the palette; no entry in the tool catalogue yet. |
-| 🟧 | Scale | 0.59.0 |  | Rotational Scale (v0.59.0, from Alias' help: "scales picked objects around a rotational point"; Scale or Number of Divisions from/to): every CV of the picked curves and surfaces turns about the axis through the pivot (start: the 3D cursor; axis View/X/Y/Z) so its angle from ... |
-| 🟨 | Non-p Scale |  |  | Built and on the palette; no entry in the tool catalogue yet. |
-| 🟢 | Transform | 0.21.0 |  | Transform Curve (v0.21.0, checked in Alias): Translate / Rotate / Rotate_Scale (T / R / S, or the tool header); Rotate_Scale identical to Alias; Rotate turns about the other handle in the curve's plane, with Ctrl+Alt on a rail to where the handle's circle meets it (Alias' ... |
+| 🟩 | Move |  |  | Move, Rotate, Scale, Non-p Scale (Transform palette; workspace tools since v0.5): the mouse buttons pick the axis as Alias: Move and Non-p Scale in a perspective view left = X, middle = Y, right = Z, in an orthographic view left = free in the view plane, middle = horizontal, ... |
+| 🟩 | Rotate |  |  | Move, Rotate, Scale, Non-p Scale (Transform palette; workspace tools since v0.5): the mouse buttons pick the axis as Alias: Move and Non-p Scale in a perspective view left = X, middle = Y, right = Z, in an orthographic view left = free in the view plane, middle = horizontal, ... |
+| 🟩 | Scale |  |  | Move, Rotate, Scale, Non-p Scale (Transform palette; workspace tools since v0.5): the mouse buttons pick the axis as Alias: Move and Non-p Scale in a perspective view left = X, middle = Y, right = Z, in an orthographic view left = free in the view plane, middle = horizontal, ... |
+| 🟩 | Non-p Scale |  |  | Move, Rotate, Scale, Non-p Scale (Transform palette; workspace tools since v0.5): the mouse buttons pick the axis as Alias: Move and Non-p Scale in a perspective view left = X, middle = Y, right = Z, in an orthographic view left = free in the view plane, middle = horizontal, ... |
+| 🟩 | Transform |  |  | Move, Rotate, Scale, Non-p Scale (Transform palette; workspace tools since v0.5): the mouse buttons pick the axis as Alias: Move and Non-p Scale in a perspective view left = X, middle = Y, right = Z, in an orthographic view left = free in the view plane, middle = horizontal, ... |
 | 🟧 | Transform CV |  |  | Query Edit, Transform CV. |
 | 🟩 | Soft Proportional Modification | 0.38.0 |  | Proportional Mod (along the hull), Soft Proportional Modification (by distance; v0.38.0, Blender's proportional editing), Move CV Normal, Set Pivot, Center Pivot, Zero Transforms. |
 | 🟩 | Proportional Mod | 0.38.0 |  | Proportional Mod (along the hull), Soft Proportional Modification (by distance; v0.38.0, Blender's proportional editing), Move CV Normal, Set Pivot, Center Pivot, Zero Transforms. |
@@ -268,7 +268,7 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟩 | Intersect | 0.44.0 |  | Project and Intersect: both create curves on surface; since v0.44.0 their 3D curves are fitted within the position tolerance (split at sharp corners). v0.67.0: intersections through the pole of a revolved surface no longer drift (see the Shell booleans). |
 | 🟧 | Geometry Mapping | 0.44.0 |  | Geometry Mapping (v0.44.0): the picked curves' bounding rectangle (in their plane) is mapped onto the surface's parameter range (Margin, Flip U/V, Swap); the results are curves on surface. Not compared with Alias (its mapping options were not looked at). |
 | 🟢 | Trim Surface | 0.108.0 | [TRIM_2027.md](../alias_check/TRIM_2027.md) | Trim Surface (v0.108.0, rebuilt after Alias 2027, alias_check/TRIM_2027.md): the tool starts with nothing picked ("Select surfaces to trim.") and does its own picking, with Alias' prompts. With 3D Trimming off (default) only surfaces with free curves on surface can be picked, ... |
-| 🟨 | Untrim |  |  | Built and on the palette; no entry in the tool catalogue yet. |
+| 🟩 | Untrim |  | [TRIM_2027.md](../alias_check/TRIM_2027.md) | Untrim (surfedit.py; Alias' options, alias_check/TRIM_2027.md): Untrim Stages Last (default: back to the trim before the last one) / All (natural boundary); Delete Curves on Surface Used in Trim / Not used in Trim (both off). Smoke tests (history: untrimming an original ... |
 | 🟢 | Trim Convert | 0.100.0 | [TRIM_CONVERT_2027.md](../alias_check/TRIM_CONVERT_2027.md) | Trim Convert (checked in Alias, alias_check/TRIM_CONVERT_2027.md): keeps the original's degrees and spans (exact sub-surface for isoparm regions, fitted otherwise) and reports the largest deviation; "Auto spans" refines, "Original structure" off uses 3 × 3 / 5 × 5. Originals ... |
 | 🟩 | Shell Stitch |  |  | Shell Stitch, Planarize Hull, Rebuild Surface, Unify / Reverse Surface Orientation, NURBS to Bezier. |
 | 🟧 | Shell Unstitch | 0.49.0 |  | Shell Unstitch (v0.49.0): the picked shells' surfaces back to separate surfaces (out of the shell collection). Shell Subtract / Intersect / Union: see below. |
@@ -345,8 +345,8 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟧 | Curve to Curve | 0.92.0 | [DIAGNOSTICS_2027.md](../alias_check/DIAGNOSTICS_2027.md) | Curve to Curve / Curve to Surface / Surface to Surface deviation and Surface / Curve Continuity (v0.92.0, diagnose.py; option names and defaults read in Alias, alias_check/DIAGNOSTICS_2027.md): deviation locators with min / max / mean labels (Show Min. / Max. on, Mean off) ... |
 | 🟧 | Surface to Surface | 0.92.0 | [DIAGNOSTICS_2027.md](../alias_check/DIAGNOSTICS_2027.md) | Curve to Curve / Curve to Surface / Surface to Surface deviation and Surface / Curve Continuity (v0.92.0, diagnose.py; option names and defaults read in Alias, alias_check/DIAGNOSTICS_2027.md): deviation locators with min / max / mean labels (Show Min. / Max. on, Mean off) ... |
 | 🟧 | Curve to Surface | 0.92.0 | [DIAGNOSTICS_2027.md](../alias_check/DIAGNOSTICS_2027.md) | Curve to Curve / Curve to Surface / Surface to Surface deviation and Surface / Curve Continuity (v0.92.0, diagnose.py; option names and defaults read in Alias, alias_check/DIAGNOSTICS_2027.md): deviation locators with min / max / mean labels (Show Min. / Max. on, Mean off) ... |
-| 🟧 | Curve Curvature | 0.105.0 |  | Surface and Curve Continuity, Highlights (zebra), Curvature (combs), Gap Check. Gap Check v0.105.0 (Alias 2025+: "uses a guide curve to measure the gap between surfaces, and then displays the maximum and minimum gap values on a comb locator"; options and defaults from Alias' ... |
-| 🟧 | Gap Check | 0.105.0 |  | Surface and Curve Continuity, Highlights (zebra), Curvature (combs), Gap Check. Gap Check v0.105.0 (Alias 2025+: "uses a guide curve to measure the gap between surfaces, and then displays the maximum and minimum gap values on a comb locator"; options and defaults from Alias' ... |
+| 🟧 | Curve Curvature | 0.105.0 | [ZEBRA_2027.md](../alias_check/ZEBRA_2027.md) | Surface and Curve Continuity, Highlights (zebra), Curvature (combs), Gap Check. Zebra: Alias' Diagnostic Shade > Horizontal/Vertical looked at on 2026-11-25 (alias_check/ZEBRA_2027.md: its settings, and its stripes depend on more than the reflection direction); Surfcore's ... |
+| 🟧 | Gap Check | 0.105.0 | [ZEBRA_2027.md](../alias_check/ZEBRA_2027.md) | Surface and Curve Continuity, Highlights (zebra), Curvature (combs), Gap Check. Zebra: Alias' Diagnostic Shade > Horizontal/Vertical looked at on 2026-11-25 (alias_check/ZEBRA_2027.md: its settings, and its stripes depend on more than the reflection direction); Surfcore's ... |
 
 </details>
 
@@ -360,8 +360,8 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 |---|---|---|---|---|
 | 🟧 | Surface Continuity | 0.92.0 | [DIAGNOSTICS_2027.md](../alias_check/DIAGNOSTICS_2027.md) | Curve to Curve / Curve to Surface / Surface to Surface deviation and Surface / Curve Continuity (v0.92.0, diagnose.py; option names and defaults read in Alias, alias_check/DIAGNOSTICS_2027.md): deviation locators with min / max / mean labels (Show Min. / Max. on, Mean off) ... |
 | 🟧 | Curve Continuity | 0.92.0 | [DIAGNOSTICS_2027.md](../alias_check/DIAGNOSTICS_2027.md) | Curve to Curve / Curve to Surface / Surface to Surface deviation and Surface / Curve Continuity (v0.92.0, diagnose.py; option names and defaults read in Alias, alias_check/DIAGNOSTICS_2027.md): deviation locators with min / max / mean labels (Show Min. / Max. on, Mean off) ... |
-| 🟧 | Highlights | 0.105.0 |  | Surface and Curve Continuity, Highlights (zebra), Curvature (combs), Gap Check. Gap Check v0.105.0 (Alias 2025+: "uses a guide curve to measure the gap between surfaces, and then displays the maximum and minimum gap values on a comb locator"; options and defaults from Alias' ... |
-| 🟧 | Curvature | 0.105.0 |  | Surface and Curve Continuity, Highlights (zebra), Curvature (combs), Gap Check. Gap Check v0.105.0 (Alias 2025+: "uses a guide curve to measure the gap between surfaces, and then displays the maximum and minimum gap values on a comb locator"; options and defaults from Alias' ... |
+| 🟧 | Highlights | 0.105.0 | [ZEBRA_2027.md](../alias_check/ZEBRA_2027.md) | Surface and Curve Continuity, Highlights (zebra), Curvature (combs), Gap Check. Zebra: Alias' Diagnostic Shade > Horizontal/Vertical looked at on 2026-11-25 (alias_check/ZEBRA_2027.md: its settings, and its stripes depend on more than the reflection direction); Surfcore's ... |
+| 🟧 | Curvature | 0.105.0 | [ZEBRA_2027.md](../alias_check/ZEBRA_2027.md) | Surface and Curve Continuity, Highlights (zebra), Curvature (combs), Gap Check. Zebra: Alias' Diagnostic Shade > Horizontal/Vertical looked at on 2026-11-25 (alias_check/ZEBRA_2027.md: its settings, and its stripes depend on more than the reflection direction); Surfcore's ... |
 | 🟩 | Dynamic Section | 0.104.0 |  | Deviation, Dynamic Section, Check Model, Deviation Map. v0.104.0: they respect trims. Dynamic Section keeps only the parts of each section on the trimmed surface (the ends found on the trim boundary); Deviation and Deviation Map sample the measured surface inside its trim and ... |
 | 🟧 | Min/Max Curvature | 0.36.0 |  | Min/Max Curvature and Mass Properties (v0.36.0): curvature extremes of curves and surfaces (principal curvatures on a grid) with locators there; length, trimmed area, centroid and enclosed volume (text 'Surfcore Mass Properties'). Not compared with Alias. |
 | 🟧 | Mass Properties | 0.36.0 |  | Min/Max Curvature and Mass Properties (v0.36.0): curvature extremes of curves and surfaces (principal curvatures on a grid) with locators there; length, trimmed area, centroid and enclosed volume (text 'Surfcore Mass Properties'). Not compared with Alias. |
