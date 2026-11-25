@@ -291,9 +291,8 @@ def _tag_redraw():
 
 def _toggle(scene, me, other):
     if getattr(scene, me):
-        for p in ("surfcore_zebra", other, "surfcore_iso_eval", "surfcore_isoang_eval", "surfcore_orient"):   # one at a time
-            if getattr(scene, p, False):
-                setattr(scene, p, False)
+        from . import shades_off
+        shades_off(scene, me)                             # one diagnostic shade at a time, as Alias
         _set_views(scene, True)
         apply(scene)
     elif not active(scene):

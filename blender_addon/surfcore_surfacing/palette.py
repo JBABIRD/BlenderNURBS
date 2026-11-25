@@ -701,6 +701,9 @@ class SURFCORE_PT_evaluate(_Tab, bpy.types.Panel):
         col.prop(sc_, "surfcore_orient", icon_value=icon("Show Orientation"))
         if sc_.surfcore_orient:
             col.box().prop(sc_, "surfcore_orient_mode", expand=True)
+        col.prop(sc_, "surfcore_random_color", icon_value=icon("Random Color"))
+        if sc_.surfcore_random_color:
+            col.box().prop(sc_, "surfcore_random_saturation")
         col.prop(sc_, "surfcore_combs", icon_value=icon("Curvature combs"))
         if sc_.surfcore_combs:
             col.prop(sc_, "surfcore_comb_dir", text="")

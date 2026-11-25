@@ -1750,6 +1750,12 @@ def _(ic):
     ic.arrow(c, (c[0], c[1] - 18), FG, 3, 8)
 
 
+@icon("Random Color")
+def _(ic):
+    for (x, y), col in zip(((6, 8), (32, 8), (6, 34), (32, 34)), ((230, 70, 60), (90, 200, 80), (240, 190, 50), (80, 130, 240))):
+        ic.fill([(x, y), (x + 24, y), (x + 24, y + 22), (x, y + 22)], col, 255)
+
+
 @icon("Curvature combs")
 def _(ic):
     _comb(ic)

@@ -1173,12 +1173,23 @@ def _invalidate_combs(self, context):
             area.tag_redraw()
 
 
+# Alias' diagnostic shades: one at a time. A new shade adds its switch here and its material to
+# cadio.SURFCORE_MATERIALS.
+DIAG_SHADES = ("surfcore_zebra", "surfcore_curv_eval", "surfcore_draft_eval", "surfcore_iso_eval",
+               "surfcore_isoang_eval", "surfcore_orient", "surfcore_random_color")
+
+
+def shades_off(scene, keep):
+    """Switch every diagnostic shade but `keep` off (each one puts its view settings back)."""
+    for p in DIAG_SHADES:
+        if p != keep and getattr(scene, p, False):
+            setattr(scene, p, False)
+
+
 def _set_zebra(self, context):
     zebra = context.scene.surfcore_zebra
-    for p in ("surfcore_curv_eval", "surfcore_draft_eval", "surfcore_iso_eval", "surfcore_isoang_eval",
-              "surfcore_orient"):   # one diagnostic shade at a time
-        if zebra and getattr(context.scene, p, False):
-            setattr(context.scene, p, False)
+    if zebra:
+        shades_off(context.scene, "surfcore_zebra")
     if zebra:
         zebra_shade.material(context.scene)
     zebra_shade.set_views(context.scene, zebra)
