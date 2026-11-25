@@ -8,3 +8,4 @@ __pycache__/
 *.blend
 *.blend1
 *.log
+!releases/*.zip
