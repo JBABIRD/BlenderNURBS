@@ -35,7 +35,7 @@ from . import corner
 from . import curves, degree_ui, importing, mmenus, picking, surftools
 from . import cadio
 from . import curveval
-from . import floatopts, icons, isoangle, isophotes
+from . import floatopts, icons, isoangle, isophotes, zebra as zebra_shade
 from . import blendedit, cos, curveedit, diagnose, edges, editpoints, evaluate, fourpoint, handles, keypoints, measure, meshfit, meshtools, palette, panelgap, place, profileblend, prompts, shellbool, sketch, surfedit, symfillet, trimtool, tuboffset, units
 
 
@@ -248,7 +248,9 @@ def display_child(ob):
 
 
 def surface_material(zebra):
-    name = "Surfcore Zebra" if zebra else "Surfcore Surface"
+    if zebra:                                   # Alias' Horizontal/Vertical (zebra.py)
+        return zebra_shade.material(bpy.context.scene, rebuild=False)
+    name = "Surfcore Surface"
     mat = bpy.data.materials.get(name)
     if mat:
         return mat
@@ -1176,6 +1178,9 @@ def _set_zebra(self, context):
     for p in ("surfcore_curv_eval", "surfcore_draft_eval", "surfcore_iso_eval", "surfcore_isoang_eval"):   # one at a time
         if zebra and getattr(context.scene, p, False):
             setattr(context.scene, p, False)
+    if zebra:
+        zebra_shade.material(context.scene)
+    zebra_shade.set_views(context.scene, zebra)
     for ob in context.scene.objects:
         if ob.get(DISPLAY_KEY) and ob.type == 'MESH':
             ob.data.materials.clear()
@@ -1639,7 +1644,8 @@ CLASSES = (SURFCORE_OT_add_patch, SURFCORE_OT_blend_curve, SURFCORE_OT_blend_sur
 def register():
     global _draw_handle
     S = bpy.types.Scene
-    S.surfcore_zebra = BoolProperty(name="Zebra stripes", default=False, update=_set_zebra)
+    S.surfcore_zebra = BoolProperty(name="Zebra stripes", default=False, update=_set_zebra,
+                                    description="Diagnostic Shade > Horizontal/Vertical (Alias): reflected stripes, to judge the flow of highlights across surfaces (shown in Material Preview)")
     S.surfcore_combs = BoolProperty(name="Curvature combs", default=False, update=_invalidate_combs)
     S.surfcore_comb_dir = EnumProperty(name="Comb direction", items=[("V", "Along V", ""), ("U", "Along U", ""), ("BOTH", "Both", "")],
                                        default="V", update=_invalidate_combs)
@@ -1685,6 +1691,7 @@ def register():
     curveval.register()
     isophotes.register()
     isoangle.register()
+    zebra_shade.register()
     evaluate.register()
     palette.register()
     floatopts.register()
@@ -1711,6 +1718,7 @@ def unregister():
     floatopts.unregister()
     palette.unregister()
     evaluate.unregister()
+    zebra_shade.unregister()
     isoangle.unregister()
     isophotes.unregister()
     curveval.unregister()

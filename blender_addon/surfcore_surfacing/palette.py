@@ -634,6 +634,17 @@ class SURFCORE_PT_evaluate(_Tab, bpy.types.Panel):
         self.layout.separator(factor=0.4)
         col = self.layout.box().column(align=True)
         col.prop(sc_, "surfcore_zebra", icon_value=icon("Zebra stripes"))
+        if sc_.surfcore_zebra:
+            box = col.box()
+            box.prop(sc_, "surfcore_zebra_type")
+            if sc_.surfcore_zebra_type.startswith("BW"):
+                row = box.row(align=True)
+                row.prop(sc_, "surfcore_zebra_color1", text="")
+                row.prop(sc_, "surfcore_zebra_color2", text="")
+                box.prop(sc_, "surfcore_zebra_thickness")
+            box.prop(sc_, "surfcore_zebra_repeats")
+            box.prop(sc_, "surfcore_zebra_ambient")
+            box.prop(sc_, "surfcore_zebra_diffuse")
         col.prop(sc_, "surfcore_curv_eval", icon_value=icon("Curvature Evaluation"))
         if sc_.surfcore_curv_eval:
             box = col.box()
