@@ -1,13 +1,13 @@
 # Surfcore tool status
 
-Every tool of the Alias-style palette and the foundations, 209 in all, as of **v0.132.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
+Every tool of the Alias-style palette and the foundations, 210 in all, as of **v0.133.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
 
 ![status of all tools](status/summary.svg)
 
 | Scale | Meaning | Tools |
 |---|---|---|
 | 🟢 | Built and checked | 75 |
-| 🟩 | Prototype, smoke-tested | 57 |
+| 🟩 | Prototype, smoke-tested | 58 |
 | 🟨 | Built, not in the catalogue | 0 |
 | 🟧 | Partly built | 72 |
 | 🟥 | Not built | 5 |
@@ -369,7 +369,8 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟩 | Deviation Map | 0.104.0 |  | Deviation, Dynamic Section, Check Model, Deviation Map. v0.104.0: they respect trims. Dynamic Section keeps only the parts of each section on the trimmed surface (the ends found on the trim boundary); Deviation and Deviation Map sample the measured surface inside its trim and ... |
 | 🟩 | Random Color | 0.128.0 | [MULTI_COLOR_2027.md](../alias_check/MULTI_COLOR_2027.md) | Diagnostic Shade > Random Color (v0.128.0, alias_check/MULTI_COLOR_2027.md; palette Evaluate > Random Color): every surface in a colour of its own, Color Saturation 0.8 as Alias; the colours come from the surface names (stable), not Alias' random sequence. Smoke test. |
 | 🟥 | Light Tunnel |  | [MULTI_COLOR_2027.md](../alias_check/MULTI_COLOR_2027.md) | Diagnostic Shade > Light Tunnel (settings read in Alias: Number of Bands 10, Band Width 0.2, Band Fringe 0, Intensity 1, alias_check/MULTI_COLOR_2027.md): not built; the tunnel's geometry is still to be measured. |
-| 🟥 | Clay w/ AO, User Defined Texture, Box Mode |  |  | Diagnostic Shade > Clay w/ AO, User Defined Texture, Box Mode: not built. |
+| 🟩 | Clay w/ AO | 0.133.0 |  | Diagnostic Shade > Clay w/ AO (v0.133.0, clayshade.py; palette Evaluate > Clay w/ AO): the model in Alias' clay colour (126, 97, 75) with occlusion, using Blender's Solid shading with cavity (Concentration 0.3, Contrast 1.0 as Alias' defaults, mapped onto the cavity ... |
+| 🟥 | User Defined Texture, Box Mode |  |  | Diagnostic Shade > User Defined Texture, Box Mode: not built. |
 | 🟢 | Show Orientation | 0.127.0 | [MULTI_COLOR_2027.md](../alias_check/MULTI_COLOR_2027.md) | Diagnostic Shade > Multi Color > Show Orientation (v0.127.0, alias_check/MULTI_COLOR_2027.md; palette Evaluate > Show Orientation): every surface in its own colour, the side against its normals dark red as Alias (Geometric; Visual is the same in Surfcore); checked on Alias' ... |
 | 🟢 | Horizontal/Vertical | 0.126.0 | [ZEBRA_2027.md](../alias_check/ZEBRA_2027.md) | Diagnostic Shade > Horizontal/Vertical (zebra; v0.126.0, alias_check/ZEBRA_2027.md; palette Evaluate > Zebra stripes and Highlights): Alias' rule, an OpenGL sphere map of the eye-space reflection: BW Horz / BW Vert (16 stripe pairs, Color 1 black / Color 2 white, Thickness 1, ... |
 | 🟢 | Iso Angle | 0.125.0 | [ISO_ANGLE_2027.md](../alias_check/ISO_ANGLE_2027.md) | Diagnostic Shade > Iso Angle (v0.125.0, alias_check/ISO_ANGLE_2027.md; palette Evaluate > Iso Angle): highlights from a light beam as Alias, all from n . v mirrored about 0: Map Type Single (white band \|n . v\| <= Width / 180, Width 4, Blur tail 0.76 exp(-d / 0.7 Blur)), ... |

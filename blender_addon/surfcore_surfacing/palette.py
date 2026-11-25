@@ -704,6 +704,12 @@ class SURFCORE_PT_evaluate(_Tab, bpy.types.Panel):
         col.prop(sc_, "surfcore_random_color", icon_value=icon("Random Color"))
         if sc_.surfcore_random_color:
             col.box().prop(sc_, "surfcore_random_saturation")
+        col.prop(sc_, "surfcore_clay", icon_value=icon("Clay w/ AO"))
+        if sc_.surfcore_clay:
+            box = col.box()
+            box.prop(sc_, "surfcore_clay_color")
+            box.prop(sc_, "surfcore_clay_concentration")
+            box.prop(sc_, "surfcore_clay_contrast")
         col.prop(sc_, "surfcore_combs", icon_value=icon("Curvature combs"))
         if sc_.surfcore_combs:
             col.prop(sc_, "surfcore_comb_dir", text="")

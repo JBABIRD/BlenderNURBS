@@ -1756,6 +1756,15 @@ def _(ic):
         ic.fill([(x, y), (x + 24, y), (x + 24, y + 22), (x, y + 22)], col, 255)
 
 
+@icon("Clay w/ AO")
+def _(ic):
+    q = PATCH
+    ic.fill(q, (160, 120, 92), 255)
+    for t in (0.15, 0.3):
+        ic.line([bilin(q, u / 20, 1.0 - t * 0.5) for u in range(21)], (95, 70, 52), 3.0)
+    ic.line(list(q) + [q[0]], (120, 90, 70), 3)
+
+
 @icon("Curvature combs")
 def _(ic):
     _comb(ic)
