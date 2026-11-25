@@ -14,6 +14,7 @@
 
 pub mod adjacency;
 pub mod align;
+pub mod align_face;
 pub mod arc;
 pub mod build;
 pub mod basis;

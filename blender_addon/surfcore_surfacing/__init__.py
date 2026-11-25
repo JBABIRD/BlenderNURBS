@@ -376,6 +376,131 @@ def check(slave, master, master_edge, slave_edge, scene):
     return lv, text
 
 
+# ---- Align to a trimmed edge or projected onto a surface (Alias: Edge alignment to a trim edge, Project)
+
+ALIGN_TYPES = [("EDGE", "Edge", "Align to the master's edge: a natural boundary or a trimmed edge (Alias default)"),
+               ("PROJECT", "Project", "Project the slave's edge onto the master along the vector and align it "
+                                      "there (the master stays untrimmed; a curve on surface marks the line)")]
+ALIGN_VECTORS = [("X", "X", ""), ("Y", "Y", ""), ("Z", "Z", ""),
+                 ("VIEW", "View", "Along the view direction when the tool ran (Alias default)"),
+                 ("NORMAL", "Normal", "Along the master's normals (the closest points)")]
+MASTER_EDGES = EDGES + [("TRIM", "Trim edge", "The master's trimmed edge nearest the slave")]
+
+
+def _edge_points(S, edge, n=9):
+    du, dv, ku, kv = S[0], S[1], S[2], S[3]
+    u0, u1, v0, v1 = ku[du], ku[len(ku) - du - 1], kv[dv], kv[len(kv) - dv - 1]
+    ts = [k / (n - 1) for k in range(n)]
+    if edge in ("U0", "U1"):
+        u = u0 if edge == "U0" else u1
+        uv = [(u, v0 + (v1 - v0) * t) for t in ts]
+    else:
+        v = v0 if edge == "V0" else v1
+        uv = [(u0 + (u1 - u0) * t, v) for t in ts]
+    return np.array(sc.surface_eval(S, uv)[0])
+
+
+def master_trim_loops(master):
+    """The master's trim loops in (u, v), each closed (first point repeated)."""
+    from .importing import TRIM_KEY
+    if TRIM_KEY not in master:
+        return []
+    out = []
+    for lp in json.loads(master[TRIM_KEY])["loops"]:
+        lp = [(float(q[0]), float(q[1])) for q in lp]
+        if len(lp) >= 3 and lp[0] != lp[-1]:
+            lp.append(lp[0])
+        if len(lp) >= 4:
+            out.append(lp)
+    return out
+
+
+def _dense_loop(lp, most=400):
+    """About `most` points evenly along a (u, v) polyline (a loop may be only its corners, or 60 000 points)."""
+    L = np.asarray(lp, dtype=np.float64)
+    seg = np.linalg.norm(np.diff(L, axis=0), axis=1)
+    acc = np.concatenate([[0.0], np.cumsum(seg)])
+    if acc[-1] <= 0:
+        return [tuple(L[0])]
+    t = np.linspace(0.0, acc[-1], most)
+    return list(zip(np.interp(t, acc, L[:, 0]), np.interp(t, acc, L[:, 1])))
+
+
+def _mean_dist(A, B):
+    """Mean over A of the distance to the nearest point of B."""
+    d = np.linalg.norm(A[:, None, :] - B[None, :, :], axis=2)
+    return float(d.min(axis=1).mean())
+
+
+def nearest_trim(master, slave, slave_edge="AUTO"):
+    """(distance, loop index, slave edge) of the master's trim loop nearest a slave edge."""
+    M, S = surface_tuple(master, True), surface_tuple(slave, True)
+    best = None
+    for i, lp in enumerate(master_trim_loops(master)):
+        P = np.array(sc.surface_eval(M, _dense_loop(lp))[0])
+        for se in (("U0", "U1", "V0", "V1") if slave_edge == "AUTO" else (slave_edge,)):
+            d = _mean_dist(_edge_points(S, se), P)
+            if best is None or d < best[0]:
+                best = (d, i, se)
+    return best
+
+
+def nearest_edge_to_surface(master, slave):
+    """The slave edge nearest the master surface (for Project)."""
+    M, S = surface_tuple(master, True), surface_tuple(slave, True)
+    best = None
+    for se in ("U0", "U1", "V0", "V1"):
+        E = _edge_points(S, se)
+        d = float(np.mean([sc.surface_closest(M, tuple(q))[2] for q in E]))
+        if best is None or d < best[0]:
+            best = (d, se)
+    return best[1]
+
+
+def align_vector(kind, view=(0.0, 0.0, -1.0)):
+    return {"X": (1.0, 0.0, 0.0), "Y": (0.0, 1.0, 0.0), "Z": (0.0, 0.0, 1.0)}.get(kind, tuple(view))
+
+
+def do_align_face(slave, master, spec):
+    """Align to a trim edge (spec mode TRIM) or projected (PROJECT) and write the slave. Returns
+    (moved, betas, far, contact uv, gap)."""
+    M, S = surface_tuple(master, True), surface_tuple(slave, True)
+    loops = master_trim_loops(master)
+    if spec["mode"] == "TRIM":
+        if not loops:
+            raise ValueError("the master is not trimmed")
+        kind, data = "TRIM", loops[min(spec.get("loop", 0), len(loops) - 1)]
+    elif spec["mode"] == "COS":
+        c = bpy.data.objects.get(spec.get("cos", ""))
+        if c is None or "sc_cos" not in c:
+            raise ValueError("the curve on surface is gone")
+        kind, data = "TRIM", [(float(q[0]), float(q[1])) for q in json.loads(c["sc_cos"])["uv"]]
+    else:
+        kind, data = ("NORMAL" if spec.get("vector") == "NORMAL" else "PROJECT"), []
+    new, betas, far, contact, gap = sc.align_surface_face(
+        M, kind, S, spec["slave_edge"], spec["level"], spec.get("tangent_scale", 1.0), data,
+        list(spec.get("dir", (0.0, 0.0, -1.0))), loops, spec.get("refine_tol", 0.0))
+    if tuple(new[:2]) != tuple(S[:2]) or new[4:6] != S[4:6] or list(new[2]) != list(S[2]) or list(new[3]) != list(S[3]):
+        from .degree_ui import write_surface
+        write_surface(slave, (*new[:6], to_local(slave, new[6]), new[7]))
+        return True, betas, far, contact, gap
+    return set_cage_points(slave, to_local(slave, new[6])), betas, far, contact, gap
+
+
+def check_face(slave, master, slave_edge, scene):
+    gap, ang, crel = sc.face_edge_continuity(surface_tuple(slave, True), slave_edge, surface_tuple(master, True), 40)
+    lv = "none"
+    if gap <= scene.surfcore_tol_position:
+        lv = "G0"
+        if ang <= scene.surfcore_tol_angle:
+            lv = "G1"
+            if crel <= scene.surfcore_tol_curv / 100.0:
+                lv = "G2"
+    text = f"{lv}  gap {gap:.1e}  angle {ang:.1e} deg  curvature diff {crel * 100:.3f}%"
+    slave[REPORT_KEY] = text
+    return lv, text
+
+
 
 # --------------------------------------------------------------------------- curves (Blend Curve)
 
@@ -619,8 +744,12 @@ def refresh(ob, depth=0):
         master = bpy.data.objects.get(link["master"])
         if is_surface(master):
             try:
-                do_align(ob, master, link["master_edge"], link["slave_edge"], link["level"], link.get("tangent_scale", 1.0))
-                check(ob, master, link["master_edge"], link["slave_edge"], bpy.context.scene)
+                if link.get("mode") in ("TRIM", "PROJECT", "COS"):
+                    do_align_face(ob, master, link)
+                    check_face(ob, master, link["slave_edge"], bpy.context.scene)
+                else:
+                    do_align(ob, master, link["master_edge"], link["slave_edge"], link["level"], link.get("tangent_scale", 1.0))
+                    check(ob, master, link["master_edge"], link["slave_edge"], bpy.context.scene)
             except ValueError as e:
                 ob[REPORT_KEY] = f"Align failed: {e}"
     rebuild_display(ob)
@@ -1167,8 +1296,16 @@ class SURFCORE_OT_align(bpy.types.Operator):
     bl_options = {'REGISTER', 'UNDO'}
 
     continuity: EnumProperty(name="Continuity", items=LEVELS, default="G0")   # Alias 2027 Align default
-    master_edge: EnumProperty(name="Master edge", items=EDGES, default="AUTO")
+    alignment_type: EnumProperty(name="Alignment Type", items=ALIGN_TYPES, default="EDGE")
+    vector: EnumProperty(name="Vector", items=ALIGN_VECTORS, default="VIEW")
+    no_cos: BoolProperty(name="No COS", default=False,
+                         description="Project without creating a curve on surface on the master (Alias: off)")
+    explicit_control: BoolProperty(name="Explicit Control", default=True,
+                                   description="Keep the slave's degree and spans along the edge (Alias: on); off adds "
+                                               "spans until the edge follows a trimmed or projected curve")
+    master_edge: EnumProperty(name="Master edge", items=MASTER_EDGES, default="AUTO")
     slave_edge: EnumProperty(name="Slave edge", items=EDGES, default="AUTO")
+    sc_view: bpy.props.FloatVectorProperty(size=3, default=(0.0, 0.0, 0.0), options={'HIDDEN', 'SKIP_SAVE'})
     tangent_scale: FloatProperty(name="Tangent scale", default=1.0, min=0.05, max=20.0,
                                  description="1.0 keeps the slave's own tangent length")
     live: BoolProperty(name="Create History", default=True,
@@ -1182,10 +1319,17 @@ class SURFCORE_OT_align(bpy.types.Operator):
     def draw(self, context):
         lay = self.layout
         lay.prop(self, "continuity", expand=True)
+        if not self.sc_ends:
+            lay.prop(self, "alignment_type")
+            if self.alignment_type == "PROJECT":
+                lay.prop(self, "vector")
+                lay.prop(self, "no_cos")
         lay.prop(self, "tangent_scale")
         lay.prop(self, "live")
         if not self.sc_ends:                     # surfaces: the edges (curves pick their ends by the pick)
-            lay.prop(self, "master_edge")
+            lay.prop(self, "explicit_control")
+            if self.alignment_type == "EDGE":
+                lay.prop(self, "master_edge")
             lay.prop(self, "slave_edge")
 
     def execute(self, context):
@@ -1194,6 +1338,16 @@ class SURFCORE_OT_align(bpy.types.Operator):
         if len(cs) == 2:
             return run_curve_align(self, context, cs[0], cs[1])
         self.sc_ends = ""
+        surfs = [o for o in context.selected_objects if is_surface(o)]
+        coss = [c for c in cs if "sc_cos" in c]
+        if len(surfs) == 1 and len(coss) == 1:
+            # Alias: a curve on surface as the master - the slave's edge goes onto it, continuous with its surface
+            host = bpy.data.objects.get(json.loads(coss[0]["sc_cos"]).get("surface", ""))
+            if not is_surface(host) or host == surfs[0]:
+                self.report({'WARNING'}, "Align: the curve on surface must lie on another surface")
+                return {'CANCELLED'}
+            se = self.slave_edge if self.slave_edge != "AUTO" else self._nearest_cos_edge(surfs[0], host, coss[0])
+            return self._run_face(context, host, surfs[0], ("COS", 0, se), cos=coss[0].name)
         sel = [o for o in context.selected_objects if is_surface(o)]
         if len(sel) != 2:
             self.report({'INFO'}, "Align: pick two curves or two surfaces (the one to change first, then the master)")
@@ -1202,7 +1356,16 @@ class SURFCORE_OT_align(bpy.types.Operator):
             context.view_layer.objects.active = sel[-1]
         master = context.active_object
         slave = next(o for o in context.selected_objects if is_surface(o) and o != master)
+        rv3d = getattr(context, "region_data", None)
+        if rv3d is not None and not any(self.sc_view):
+            v = rv3d.view_rotation.to_matrix().col[2]
+            self.sc_view = (-v[0], -v[1], -v[2])
+        face = self._face_mode(master, slave)
+        if face is not None:
+            return self._run_face(context, master, slave, face)
         me, se = self.master_edge, self.slave_edge
+        if me == "TRIM":
+            me = "AUTO"
         if "AUTO" in (me, se):
             ame, ase = auto_edges(master, slave)
             me = ame if me == "AUTO" else me
@@ -1226,6 +1389,69 @@ class SURFCORE_OT_align(bpy.types.Operator):
         msg = f"Align {self.continuity} ({me} -> {se}): {text}"
         if far:
             msg += "  [slave has too few rows: its far edge moved too]"
+        self.report({'INFO'}, msg)
+        return {'FINISHED'}
+
+    def _face_mode(self, master, slave):
+        """("PROJECT", slave edge) / ("TRIM", loop, slave edge), or None for a natural edge. With Auto, a trimmed
+        master is aligned to its trim edge when that is nearer the slave than its natural edges (the natural
+        edge there is trimmed away)."""
+        se = self.slave_edge
+        if self.alignment_type == "PROJECT":
+            return ("PROJECT", 0, nearest_edge_to_surface(master, slave) if se == "AUTO" else se)
+        if self.master_edge not in ("AUTO", "TRIM") or not master_trim_loops(master):
+            return None
+        t = nearest_trim(master, slave, se)
+        if t is None:
+            return None
+        if self.master_edge == "TRIM":
+            return ("TRIM", t[1], t[2])
+        me, nse = auto_edges(master, slave)
+        M, S = surface_tuple(master, True), surface_tuple(slave, True)
+        d_nat = _mean_dist(_edge_points(S, nse if se == "AUTO" else se), _edge_points(M, me, 33))
+        return ("TRIM", t[1], t[2]) if t[0] < 0.9 * d_nat - 1e-9 else None
+
+    def _nearest_cos_edge(self, slave, host, cos_ob):
+        M, S = surface_tuple(host, True), surface_tuple(slave, True)
+        uv = [(float(q[0]), float(q[1])) for q in json.loads(cos_ob["sc_cos"])["uv"]]
+        P = np.array(sc.surface_eval(M, _dense_loop(uv, 200))[0])
+        return min(("U0", "U1", "V0", "V1"), key=lambda e: _mean_dist(_edge_points(S, e), P))
+
+    def _run_face(self, context, master, slave, face, cos=""):
+        mode, loop, se = face
+        tol = float(getattr(context.scene, "surfcore_tol_position", 1e-5))
+        spec = {"master": master.name, "mode": mode, "loop": loop, "slave_edge": se, "master_edge": mode, "cos": cos,
+                "level": self.continuity, "tangent_scale": self.tangent_scale, "vector": self.vector,
+                "dir": list(align_vector(self.vector, self.sc_view if any(self.sc_view) else (0.0, 0.0, -1.0))),
+                "refine_tol": 0.0 if self.explicit_control else tol}
+        global _busy
+        _busy = True
+        try:
+            moved, betas, far, contact, gap = do_align_face(slave, master, spec)
+            lv, text = check_face(slave, master, se, context.scene)
+            if self.live:
+                slave[LINK_KEY] = json.dumps(spec)
+            elif LINK_KEY in slave:
+                del slave[LINK_KEY]
+            rebuild_display(slave)
+            made = None
+            if mode == "PROJECT" and not self.no_cos and len(contact) >= 2:
+                from .surfedit import _make_cos
+                pts = sc.surface_eval(surface_tuple(master, True), [tuple(q) for q in contact])[0]
+                made = _make_cos(context, f"{master.name} align", pts, contact, master)
+        except ValueError as e:
+            self.report({'ERROR'}, str(e))
+            return {'CANCELLED'}
+        finally:
+            _busy = False
+        where = "trim edge" if mode == "TRIM" else f"projected ({self.vector})"
+        msg = f"Align {self.continuity} to the {where} of {master.name} ({se}): {text}" if mode != "COS" else f"Align {self.continuity} to the curve on surface {cos} on {master.name} ({se}): {text}"
+        if self.explicit_control and gap > tol:
+            msg += f"  [the slave's spans follow the curve within {gap:.1e}; Explicit Control off adds spans]"
+        if far:
+            msg += "  [slave has too few rows: its far edge moved too]"
+        if made is not None:
+            msg += f"  curve on surface {made.name}"
         self.report({'INFO'}, msg)
         return {'FINISHED'}
 
