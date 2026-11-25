@@ -1402,6 +1402,16 @@ def t_cos_offset():
             info.append((round(d_curve, 3), round(d_axis, 3)))
     check("COS Offset along a cylinder: the offset curve on surface lies on the cylinder 10 mm (chord) from the curve",
           ok, f"{len(res)} curves, (distance, radius) {info[:4]}")
+    # history (Alias' Create History): the offset follows when the plane is moved
+    before = {o.name for o in bpy.data.objects}
+    pick([c])
+    bpy.ops.surfcore.curve_offset('EXEC_DEFAULT', distance=5 * k, history=True)
+    h = new_cos(before)
+    pl.location.z += 20 * k
+    ctx.view_layer.update()
+    zs = [round(float(np.mean([p[2] for p in cw(o)[2]])) / k, 3) for o in h]
+    check("COS Offset with history: the offset curve on surface follows when its surface moves 20 mm",
+          len(h) == 1 and abs(zs[0] - 20) < 1e-3, f"{len(h)} curves, z {zs}")
 
 
 
