@@ -1,18 +1,18 @@
 # Surfcore tool status
 
-Every tool of the Alias-style palette and the foundations, 204 in all, as of **v0.125.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
+Every tool of the Alias-style palette and the foundations, 205 in all, as of **v0.126.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
 
 ![status of all tools](status/summary.svg)
 
 | Scale | Meaning | Tools |
 |---|---|---|
-| 🟢 | Built and checked | 73 |
+| 🟢 | Built and checked | 74 |
 | 🟩 | Prototype, smoke-tested | 56 |
 | 🟨 | Built, not in the catalogue | 0 |
 | 🟧 | Partly built | 72 |
 | 🟥 | Not built | 3 |
 
-58 tools are compared with Alias 2027 (the reference data is in [alias_check](../alias_check)).
+55 tools are compared with Alias 2027 (the reference data is in [alias_check](../alias_check)).
 
 Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) · [Curves](#curves) · [Keypoint Curves](#keypoint-curves) · [Blend Curves](#blend-curves) · [Curve Edit](#curve-edit) · [Object Edit](#object-edit) · [Surfaces](#surfaces) · [Surface Edit](#surface-edit) · [Mesh](#mesh) · [Construction](#construction) · [Locators](#locators) · [Evaluate](#evaluate)
 
@@ -345,8 +345,8 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟧 | Curve to Curve | 0.92.0 | [DIAGNOSTICS_2027.md](../alias_check/DIAGNOSTICS_2027.md) | Curve to Curve / Curve to Surface / Surface to Surface deviation and Surface / Curve Continuity (v0.92.0, diagnose.py; option names and defaults read in Alias, alias_check/DIAGNOSTICS_2027.md): deviation locators with min / max / mean labels (Show Min. / Max. on, Mean off) ... |
 | 🟧 | Surface to Surface | 0.92.0 | [DIAGNOSTICS_2027.md](../alias_check/DIAGNOSTICS_2027.md) | Curve to Curve / Curve to Surface / Surface to Surface deviation and Surface / Curve Continuity (v0.92.0, diagnose.py; option names and defaults read in Alias, alias_check/DIAGNOSTICS_2027.md): deviation locators with min / max / mean labels (Show Min. / Max. on, Mean off) ... |
 | 🟧 | Curve to Surface | 0.92.0 | [DIAGNOSTICS_2027.md](../alias_check/DIAGNOSTICS_2027.md) | Curve to Curve / Curve to Surface / Surface to Surface deviation and Surface / Curve Continuity (v0.92.0, diagnose.py; option names and defaults read in Alias, alias_check/DIAGNOSTICS_2027.md): deviation locators with min / max / mean labels (Show Min. / Max. on, Mean off) ... |
-| 🟧 | Curve Curvature | 0.105.0 | [ZEBRA_2027.md](../alias_check/ZEBRA_2027.md) | Surface and Curve Continuity, Highlights (zebra), Curvature (combs), Gap Check. Zebra: Alias' Diagnostic Shade > Horizontal/Vertical looked at on 2026-11-25 (alias_check/ZEBRA_2027.md: its settings, and its stripes depend on more than the reflection direction); Surfcore's ... |
-| 🟧 | Gap Check | 0.105.0 | [ZEBRA_2027.md](../alias_check/ZEBRA_2027.md) | Surface and Curve Continuity, Highlights (zebra), Curvature (combs), Gap Check. Zebra: Alias' Diagnostic Shade > Horizontal/Vertical looked at on 2026-11-25 (alias_check/ZEBRA_2027.md: its settings, and its stripes depend on more than the reflection direction); Surfcore's ... |
+| 🟧 | Curve Curvature | 0.105.0 |  | Surface and Curve Continuity, Highlights (zebra), Curvature (combs), Gap Check. Zebra: see Diagnostic Shade > Horizontal/Vertical. Gap Check v0.105.0 (Alias 2025+: "uses a guide curve to measure the gap between surfaces, and then displays the maximum and minimum gap values on ... |
+| 🟧 | Gap Check | 0.105.0 |  | Surface and Curve Continuity, Highlights (zebra), Curvature (combs), Gap Check. Zebra: see Diagnostic Shade > Horizontal/Vertical. Gap Check v0.105.0 (Alias 2025+: "uses a guide curve to measure the gap between surfaces, and then displays the maximum and minimum gap values on ... |
 
 </details>
 
@@ -360,13 +360,14 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 |---|---|---|---|---|
 | 🟧 | Surface Continuity | 0.92.0 | [DIAGNOSTICS_2027.md](../alias_check/DIAGNOSTICS_2027.md) | Curve to Curve / Curve to Surface / Surface to Surface deviation and Surface / Curve Continuity (v0.92.0, diagnose.py; option names and defaults read in Alias, alias_check/DIAGNOSTICS_2027.md): deviation locators with min / max / mean labels (Show Min. / Max. on, Mean off) ... |
 | 🟧 | Curve Continuity | 0.92.0 | [DIAGNOSTICS_2027.md](../alias_check/DIAGNOSTICS_2027.md) | Curve to Curve / Curve to Surface / Surface to Surface deviation and Surface / Curve Continuity (v0.92.0, diagnose.py; option names and defaults read in Alias, alias_check/DIAGNOSTICS_2027.md): deviation locators with min / max / mean labels (Show Min. / Max. on, Mean off) ... |
-| 🟧 | Highlights | 0.105.0 | [ZEBRA_2027.md](../alias_check/ZEBRA_2027.md) | Surface and Curve Continuity, Highlights (zebra), Curvature (combs), Gap Check. Zebra: Alias' Diagnostic Shade > Horizontal/Vertical looked at on 2026-11-25 (alias_check/ZEBRA_2027.md: its settings, and its stripes depend on more than the reflection direction); Surfcore's ... |
-| 🟧 | Curvature | 0.105.0 | [ZEBRA_2027.md](../alias_check/ZEBRA_2027.md) | Surface and Curve Continuity, Highlights (zebra), Curvature (combs), Gap Check. Zebra: Alias' Diagnostic Shade > Horizontal/Vertical looked at on 2026-11-25 (alias_check/ZEBRA_2027.md: its settings, and its stripes depend on more than the reflection direction); Surfcore's ... |
+| 🟧 | Highlights | 0.105.0 |  | Surface and Curve Continuity, Highlights (zebra), Curvature (combs), Gap Check. Zebra: see Diagnostic Shade > Horizontal/Vertical. Gap Check v0.105.0 (Alias 2025+: "uses a guide curve to measure the gap between surfaces, and then displays the maximum and minimum gap values on ... |
+| 🟧 | Curvature | 0.105.0 |  | Surface and Curve Continuity, Highlights (zebra), Curvature (combs), Gap Check. Zebra: see Diagnostic Shade > Horizontal/Vertical. Gap Check v0.105.0 (Alias 2025+: "uses a guide curve to measure the gap between surfaces, and then displays the maximum and minimum gap values on ... |
 | 🟩 | Dynamic Section | 0.104.0 |  | Deviation, Dynamic Section, Check Model, Deviation Map. v0.104.0: they respect trims. Dynamic Section keeps only the parts of each section on the trimmed surface (the ends found on the trim boundary); Deviation and Deviation Map sample the measured surface inside its trim and ... |
 | 🟧 | Min/Max Curvature | 0.36.0 |  | Min/Max Curvature and Mass Properties (v0.36.0): curvature extremes of curves and surfaces (principal curvatures on a grid) with locators there; length, trimmed area, centroid and enclosed volume (text 'Surfcore Mass Properties'). Not compared with Alias. |
 | 🟧 | Mass Properties | 0.36.0 |  | Min/Max Curvature and Mass Properties (v0.36.0): curvature extremes of curves and surfaces (principal curvatures on a grid) with locators there; length, trimmed area, centroid and enclosed volume (text 'Surfcore Mass Properties'). Not compared with Alias. |
 | 🟩 | Check Model | 0.104.0 |  | Deviation, Dynamic Section, Check Model, Deviation Map. v0.104.0: they respect trims. Dynamic Section keeps only the parts of each section on the trimmed surface (the ends found on the trim boundary); Deviation and Deviation Map sample the measured surface inside its trim and ... |
 | 🟩 | Deviation Map | 0.104.0 |  | Deviation, Dynamic Section, Check Model, Deviation Map. v0.104.0: they respect trims. Dynamic Section keeps only the parts of each section on the trimmed surface (the ends found on the trim boundary); Deviation and Deviation Map sample the measured surface inside its trim and ... |
+| 🟢 | Horizontal/Vertical | 0.126.0 | [ZEBRA_2027.md](../alias_check/ZEBRA_2027.md) | Diagnostic Shade > Horizontal/Vertical (zebra; v0.126.0, alias_check/ZEBRA_2027.md; palette Evaluate > Zebra stripes and Highlights): Alias' rule, an OpenGL sphere map of the eye-space reflection: BW Horz / BW Vert (16 stripe pairs, Color 1 black / Color 2 white, Thickness 1, ... |
 | 🟢 | Iso Angle | 0.125.0 | [ISO_ANGLE_2027.md](../alias_check/ISO_ANGLE_2027.md) | Diagnostic Shade > Iso Angle (v0.125.0, alias_check/ISO_ANGLE_2027.md; palette Evaluate > Iso Angle): highlights from a light beam as Alias, all from n . v mirrored about 0: Map Type Single (white band \|n . v\| <= Width / 180, Width 4, Blur tail 0.76 exp(-d / 0.7 Blur)), ... |
 | 🟢 | Isophotes | 0.123.0 | [ISOPHOTES_2027.md](../alias_check/ISOPHOTES_2027.md) | Diagnostic Shade > Isophotes (v0.123.0, alias_check/ISOPHOTES_2027.md; palette Evaluate > Isophotes): thin lines of equal brightness for a light vector, as Alias: lines where n . v = -1 + (2k+1)/Count (Count 8: +-0.125 .. +-0.875), Thickness x the line spacing wide, Sharpness ... |
 | 🟢 | Draft Angle | 0.120.0 | [DRAFT_EVAL_2027.md](../alias_check/DRAFT_EVAL_2027.md) | Diagnostic Shade > Surface Evaluation > Draft Angle (v0.120.0, alias_check/DRAFT_EVAL_2027.md; palette Evaluate > Draft Angle): the draft angle asin(n . d) against the pull direction (default +Z; X / Y / Z / View buttons or typed) colours the surfaces flat as Alias: blue ... |

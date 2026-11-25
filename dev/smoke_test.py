@@ -1183,6 +1183,87 @@ def t_iso_angle():
                                                                           f"restored {back}")
 
 
+
+ZEBRA_SPHERE = [(0.4317, 0.5046, 0), (0.9703, 0.2054, 0), (0.5732, 0.374, 0), (0.0998, 0.0258, 0), (0.3229, 0.0748, 0),
+                (0.0073, 0.2435, 0), (0.4045, 0.1347, 0), (0.1053, 0.7059, 1), (0.2794, 0.4448, 1), (0.6602, 0.0585, 1),
+                (0.4589, 0.6733, 1), (0.6439, 0.2652, 1), (0.448, 0.7875, 1), (0.3719, 0.9127, 0), (0.8017, 0.151, 0),
+                (0.6004, 0.0911, 1), (0.1542, 0.1619, 1), (0.6766, 0.5318, 0), (0.7146, 0.5264, 0), (0.2413, 0.4937, 1),
+                (0.1053, 0.1619, 1), (0.6602, 0.238, 1), (0.5024, 0.5917, 1), (0.6711, 0.3904, 1), (0.2903, 0.6134, 0),
+                (0.7582, 0.3686, 0), (0.5732, 0.7875, 0), (0.7473, 0.1727, 0), (0.5569, 0.0095, 0), (0.2467, 0.7603, 0),
+                (0.6766, 0.5101, 0), (0.2739, 0.3632, 1), (0.8942, 0.3632, 0), (0.7962, 0.5917, 0), (0.3229, 0.0585, 0),
+                (0.4698, 0.2326, 1), (0.1216, 0.6352, 1), (0.8833, 0.3795, 1), (0.4154, 0.1564, 0), (0.546, 0.4883, 1),
+                (0.1107, 0.1836, 1), (0.9595, 0.1619, 0), (0.1814, 0.6406, 0), (0.8779, 0.0258, 1), (0.6493, 0.053, 1),
+                (0.4045, 0.1945, 0), (0.7473, 0.423, 0), (0.9703, 0.1891, 0), (0.6657, 0.1782, 0), (0.4807, 0.0639, 0),
+                (0.1923, 0.7603, 1), (0.9323, 0.1891, 0), (0.2576, 0.2544, 1), (0.2576, 0.0639, 0), (0.1379, 0.8256, 0),
+                (0.0781, 0.4937, 1), (0.2032, 0.7495, 1), (0.2413, 0.7821, 0), (0.2576, 0.2924, 1), (0.8126, 0.2816, 0)]
+
+
+def t_zebra():
+    """Diagnostic Shade > Horizontal/Vertical as Alias 2027 (alias_check/ZEBRA_2027.md): a sphere map in eye space
+    with 16 stripe pairs, Thickness / Repeats, rainbow bands, the light at the eye. Alias' Top view used an eye at
+    about (0, 0, 50 m); with it the rule gives Alias' black / white on a sphere octant R 100 at x 120300 and Alias'
+    one white line on a cylinder."""
+    zb = sys.modules[M + ".zebra"]
+
+    def at(nrm, pos, eye=(0.0, 0.0, 50000.0)):
+        n = np.asarray(nrm, dtype=float)
+        d = np.asarray(pos, dtype=float) - np.asarray(eye)
+        d /= np.linalg.norm(d)
+        return zb.sphere_map([d - 2 * d.dot(n) * n])
+
+    good = 0
+    for nx, ny, white in ZEBRA_SPHERE:
+        nz = math.sqrt(max(0.0, 1 - nx * nx - ny * ny))
+        s_, t_ = at((nx, ny, nz), (120300 + 100 * nx, 100 * ny, 100 * nz))
+        good += int(round(zb.colour(s_, t_)[0][0])) == white
+    cyl = []
+    for nx in np.arange(-0.99, 0.991, 0.01):
+        nz = math.sqrt(1 - nx * nx)
+        s_, t_ = at((nx, 0.0, nz), (120000 + 100 * nx, 50.0, 100 * nz))
+        cyl.append(int(round(zb.colour(s_, t_)[0][0])))
+    white_at = [round(float(x), 2) for x, c in zip(np.arange(-0.99, 0.991, 0.01), cyl) if c]
+    check("Zebra (Horizontal/Vertical) as Alias 2027: Alias' black / white on a sphere octant (60 pixels) and its one "
+          "white line on a cylinder at n.x 0.83, from the sphere-map rule", good == len(ZEBRA_SPHERE)
+          and white_at == [0.83], f"{good} / {len(ZEBRA_SPHERE)} sphere pixels, cylinder white at {white_at}")
+
+    def edges(**kw):
+        tt = np.linspace(0.0005, 0.6, 6000)
+        c = zb.colour(np.zeros_like(tt), tt, **kw)
+        ch = np.any(np.abs(np.diff(c, axis=0)) > 0.1, axis=1)
+        return [round(float(x), 3) for x in (tt[:-1][ch] + tt[1:][ch]) / 2]
+
+    e1, e05, e2, rb = edges(), edges(thickness=0.5), edges(repeats=2.0), edges(kind="RB_HORZ")
+    ok = (np.allclose(e1[:4], [0.0156, 0.0469, 0.0781, 0.1094], atol=0.002)          # Alias 0.0151 0.0463 0.0794 0.1125
+          and np.allclose(e05[:4], [0.0469, 0.0625, 0.1094, 0.125], atol=0.002)      # Alias 0.0468 0.0627 0.1139 0.1299
+          and np.allclose(e2[:3], [0.0078, 0.0234, 0.0391], atol=0.002)               # Alias 0.0076 0.0229 0.0381
+          and np.allclose(rb[:4], [1 / 7, 2 / 7, 3 / 7, 4 / 7], atol=0.002)           # Alias ~0.15 0.30 0.44 0.575
+          and zb.colour([0.5], [0.05], kind="RB_HORZ").tolist() == [[1.0, 0.0, 0.0]])
+    check("Zebra options as Alias: stripe edges for Thickness 1 / 0.5 and Repeats 2, rainbow bands of 1/7 from red",
+          ok, f"{e1[:4]} / {e05[:4]} / {e2[:3]} / {rb[:4]}")
+
+    sce = ctx.scene
+    pts = [(0.0, 0.0, 0.0), (0.0, 100.0 * k, 0.0), (100.0 * k, 0.0, 50.0 * k), (100.0 * k, 100.0 * k, 50.0 * k)]
+    ob = root.create_cage("SMOKE_zebra", (1, 1, [0, 0, 1, 1], [0, 0, 1, 1], 2, 2, pts, [1.0] * 4), [ctx.collection])
+    root.rebuild_display(ob)
+    disp = root.display_child(ob)
+    vt = sce.view_settings.view_transform
+    ok = True
+    for kind in ("BW_HORZ", "BW_VERT", "RB_HORZ", "RB_VERT"):
+        sce.surfcore_zebra_type = kind
+        sce.surfcore_zebra = True
+        ok = ok and disp.data.materials[0].name == zb.MAT_NAME
+        sce.surfcore_zebra = False
+    sce.surfcore_zebra_type = "BW_HORZ"
+    sce.surfcore_zebra = True
+    std = sce.view_settings.view_transform == "Standard"
+    sce.surfcore_isoang_eval = True                 # another shade switches the zebra off
+    off = not sce.surfcore_zebra
+    sce.surfcore_isoang_eval = False
+    back = sce.view_settings.view_transform == vt and disp.data.materials[0].name != zb.MAT_NAME
+    check("Zebra: the material for each Map Type, Standard view transform while on and put back, one shade at a time",
+          ok and std and off and back, f"materials {ok}, standard {std}, off {off}, restored {back}")
+
+
 def t_rotational_scale():
     import math
     pts = [(100 * math.cos(math.radians(a)), 100 * math.sin(math.radians(a)), 7) for a in (-30, -10, 10, 30)]
@@ -2926,7 +3007,7 @@ def t_diagnostics():
 before = {o.name for o in bpy.data.objects}
 for name, fn in (("Add Points", t_add_points), ("Combine", t_combine), ("Stretch/Transform", t_stretch_transform),
                  ("Section/Sort", t_section_sort), ("Rebuild/Planarize/Offset", t_rebuild_planarize_offset),
-                 ("Blend", t_blend), ("Extend", t_extend), ("Attach", t_attach), ("Sketch", t_sketch), ("Surfaces", t_surfaces), ("Extrude tilt", t_extrude_tilt),("Rail/Draft", t_rail_draft), ("Skin/Revolve/Square", t_skin_revolve_square), ("Surface offset", t_surface_offset), ("Symmetric fillet", t_symmetric_fillet), ("Symmetric fillet line", t_symmetric_fillet_line), ("Symmetric fillet G3", t_symmetric_fillet_g3), ("Symmetric fillet Alias CVs", t_symmetric_fillet_alias_cvs),("Measure", t_measure), ("Pick modes", t_pick_modes), ("Surface from mesh", t_surface_from_mesh), ("Edit point", t_edit_point), ("Variable offset", t_variable_offset), ("Combine surfaces", t_combine_surfaces), ("Geometry mapping", t_geometry_mapping), ("Intersect", t_intersect), ("Place", t_place), ("Mesh tools", t_mesh_tools), ("Bevel", t_bevel), ("Variable fillet", t_variable_fillet), ("Fillet retrim", t_fillet_retrim), ("Variable fillet mid", t_variable_fillet_mid), ("Variable fillet points", t_variable_fillet_points), ("Rotational scale", t_rotational_scale), ("Multi blend", t_multi_blend), ("Multi blend three", t_multi_blend_three), ("Multi blend five", t_multi_blend_five), ("Bridge fillet", t_bridge_fillet), ("Panel gap", t_panel_gap), ("Panel gap Alias", t_panel_gap_alias), ("Tubular offset Alias", t_tubular_offset_alias), ("Tubular offset groove", t_tubular_offset_groove), ("Profile blend", t_profile_blend), ("Profile blend two", t_profile_blend_two), ("Shell boolean", t_shell_boolean), ("Shell boolean pole", t_shell_boolean_pole), ("Alias ids", t_alias_ids), ("Structured IGES", t_structured_iges), ("Fillet sets", t_fillet_sets), ("4 Point Surface", t_four_point_surface), ("Diagnostics", t_diagnostics), ("Curve align", t_curve_align), ("CAD exchange", t_cad_exchange), ("Curve trim", t_curve_trim), ("Offset history", t_offset_history), ("Offset trim", t_offset_trim), ("Trim and offset batch", t_batch_trim_offset), ("Align compatible", t_align_compatible), ("Rail continuity", t_rail_continuity), ("Trim types", t_trim_types), ("Trim convert", t_trim_convert), ("Draft options", t_draft_options), ("Fillet trimmed input", t_fillet_trimmed_input), ("Evaluate trims", t_evaluate_trims), ("Rail three generations", t_rail_three_generations), ("Trim Alias", t_trim_alias), ("Trim Convert Alias", t_trim_convert_alias), ("Fillet width", t_fillet_width), ("Inside fast", t_inside_fast), ("Align face", t_align_face), ("Curvature eval", t_curvature_eval), ("Draft eval", t_draft_eval), ("Palette UI", t_palette_ui), ("Isophotes", t_isophotes), ("Pick tools", t_pick_tools), ("Iso Angle", t_iso_angle)):
+                 ("Blend", t_blend), ("Extend", t_extend), ("Attach", t_attach), ("Sketch", t_sketch), ("Surfaces", t_surfaces), ("Extrude tilt", t_extrude_tilt),("Rail/Draft", t_rail_draft), ("Skin/Revolve/Square", t_skin_revolve_square), ("Surface offset", t_surface_offset), ("Symmetric fillet", t_symmetric_fillet), ("Symmetric fillet line", t_symmetric_fillet_line), ("Symmetric fillet G3", t_symmetric_fillet_g3), ("Symmetric fillet Alias CVs", t_symmetric_fillet_alias_cvs),("Measure", t_measure), ("Pick modes", t_pick_modes), ("Surface from mesh", t_surface_from_mesh), ("Edit point", t_edit_point), ("Variable offset", t_variable_offset), ("Combine surfaces", t_combine_surfaces), ("Geometry mapping", t_geometry_mapping), ("Intersect", t_intersect), ("Place", t_place), ("Mesh tools", t_mesh_tools), ("Bevel", t_bevel), ("Variable fillet", t_variable_fillet), ("Fillet retrim", t_fillet_retrim), ("Variable fillet mid", t_variable_fillet_mid), ("Variable fillet points", t_variable_fillet_points), ("Rotational scale", t_rotational_scale), ("Multi blend", t_multi_blend), ("Multi blend three", t_multi_blend_three), ("Multi blend five", t_multi_blend_five), ("Bridge fillet", t_bridge_fillet), ("Panel gap", t_panel_gap), ("Panel gap Alias", t_panel_gap_alias), ("Tubular offset Alias", t_tubular_offset_alias), ("Tubular offset groove", t_tubular_offset_groove), ("Profile blend", t_profile_blend), ("Profile blend two", t_profile_blend_two), ("Shell boolean", t_shell_boolean), ("Shell boolean pole", t_shell_boolean_pole), ("Alias ids", t_alias_ids), ("Structured IGES", t_structured_iges), ("Fillet sets", t_fillet_sets), ("4 Point Surface", t_four_point_surface), ("Diagnostics", t_diagnostics), ("Curve align", t_curve_align), ("CAD exchange", t_cad_exchange), ("Curve trim", t_curve_trim), ("Offset history", t_offset_history), ("Offset trim", t_offset_trim), ("Trim and offset batch", t_batch_trim_offset), ("Align compatible", t_align_compatible), ("Rail continuity", t_rail_continuity), ("Trim types", t_trim_types), ("Trim convert", t_trim_convert), ("Draft options", t_draft_options), ("Fillet trimmed input", t_fillet_trimmed_input), ("Evaluate trims", t_evaluate_trims), ("Rail three generations", t_rail_three_generations), ("Trim Alias", t_trim_alias), ("Trim Convert Alias", t_trim_convert_alias), ("Fillet width", t_fillet_width), ("Inside fast", t_inside_fast), ("Align face", t_align_face), ("Curvature eval", t_curvature_eval), ("Draft eval", t_draft_eval), ("Palette UI", t_palette_ui), ("Isophotes", t_isophotes), ("Pick tools", t_pick_tools), ("Iso Angle", t_iso_angle), ("Zebra", t_zebra)):
     run(name, fn)
 # clean up: everything this test made (new objects), the section collections it created, the build state
 for o in [o for o in bpy.data.objects if o.name not in before]:
