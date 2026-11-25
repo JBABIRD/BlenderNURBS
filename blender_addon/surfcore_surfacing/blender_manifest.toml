@@ -1,0 +1,16 @@
+schema_version = "1.0.0"
+
+id = "surfcore_surfacing"
+version = "0.115.0"
+name = "Surfcore Surfacing"
+tagline = "Class-A style NURBS surfacing: pick tools, marking menus, Align, blends, zebra, combs"
+maintainer = "surfcore contributors"
+type = "add-on"
+
+blender_version_min = "5.2.0"
+license = ["SPDX:GPL-3.0-or-later"]
+platforms = ["windows-x64"]
+
+# The native core (surfcore_py.pyd, Apache-2.0) ships inside the package.
+[permissions]
+files = "Import and export IGES and STEP files"

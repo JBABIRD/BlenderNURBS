@@ -1,0 +1,565 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Surface From Mesh (Alias Surfaces palette): fit a NURBS surface to an area of a mesh.
+
+Pick a mesh (Object Mode: all of it) or select faces of it in Edit Mode, then run the tool. The area is
+parameterized by its best-fit plane (it should not fold over when seen along that plane's normal), fitted
+by least squares with a little smoothing (so areas without points stay calm), with as few uniform spans
+as keep the deviation within the tolerance, and trimmed to the area's border.
+Alias gives no option defaults for this tool; Surfcore's: degree 3 x 3, tolerance 0.1 mm, at most 16 x 16
+spans, trimmed.
+"""
+import json
+
+import bmesh
+import bpy
+import numpy as np
+from bpy.props import BoolProperty, FloatProperty, IntProperty
+
+
+def _basis(k, p, ts):
+    from .curveedit import basis_matrix
+    return basis_matrix(k, p, ts)
+
+
+def _knots(deg, spans):
+    return [0.0] * (deg + 1) + [i / spans for i in range(1, spans)] + [1.0] * (deg + 1)
+
+
+def region_points(ob, context):
+    """(points, border loops) in world space: the selected faces in Edit Mode, else the whole mesh."""
+    M = ob.matrix_world
+    if ob.mode == 'EDIT':
+        bm = bmesh.from_edit_mesh(ob.data)
+        faces = [f for f in bm.faces if f.select]
+        if not faces:
+            verts = [v for v in bm.verts if v.select]
+            pts = [tuple(M @ v.co) for v in verts]
+            return pts, []
+    else:
+        bm = bmesh.new()
+        bm.from_mesh(ob.data)
+        faces = list(bm.faces)
+    fset = set(faces)
+    verts = {v for f in faces for v in f.verts}
+    pts = [tuple(M @ v.co) for v in verts]           # vertices only: face centres lie inside a curved mesh
+    border = [e for f in faces for e in f.edges if sum(1 for lf in e.link_faces if lf in fset) == 1]
+    loops = []
+    left = set(border)
+    while left:
+        e = left.pop()
+        loop = [e.verts[0], e.verts[1]]
+        grew = True
+        while grew:
+            grew = False
+            for e2 in list(left):
+                a, b = e2.verts
+                if a == loop[-1]:
+                    loop.append(b)
+                elif b == loop[-1]:
+                    loop.append(a)
+                else:
+                    continue
+                left.discard(e2)
+                grew = True
+                break
+        if len(loop) > 3 and loop[0] == loop[-1]:
+            loops.append([tuple(M @ v.co) for v in loop[:-1]])
+    if ob.mode != 'EDIT':
+        bm.free()
+    return pts, loops
+
+
+def plane_frame(P):
+    c = P.mean(axis=0)
+    _u, s, vt = np.linalg.svd(P - c, full_matrices=False)
+    return c, vt[0], vt[1], vt[2]
+
+
+def fit_patch(P, uv, deg, su, sv, smooth):
+    """Least-squares tensor B-spline through points P at parameters uv (both in [0,1]), with a small
+    second-difference penalty. Returns the control net (nu, nv, 3)."""
+    ku, kv = _knots(deg, su), _knots(deg, sv)
+    Bu, Bv = _basis(ku, deg, uv[:, 0]), _basis(kv, deg, uv[:, 1])
+    nu, nv = Bu.shape[1], Bv.shape[1]
+    A = (Bu[:, :, None] * Bv[:, None, :]).reshape(len(P), nu * nv)
+    AtA = A.T @ A
+    D = []
+    for i in range(nu):
+        for j in range(nv):
+            if 0 < i < nu - 1:
+                r = np.zeros(nu * nv)
+                r[(i - 1) * nv + j], r[i * nv + j], r[(i + 1) * nv + j] = 1, -2, 1
+                D.append(r)
+            if 0 < j < nv - 1:
+                r = np.zeros(nu * nv)
+                r[i * nv + j - 1], r[i * nv + j], r[i * nv + j + 1] = 1, -2, 1
+                D.append(r)
+    R = np.array(D) if D else np.zeros((1, nu * nv))
+    lam = smooth * np.trace(AtA) / max(np.trace(R.T @ R), 1e-300)
+    Q = np.linalg.solve(AtA + lam * (R.T @ R) + 1e-12 * np.eye(nu * nv), A.T @ P)
+    dev = float(np.linalg.norm(A @ Q - P, axis=1).max())
+    return Q.reshape(nu, nv, 3), ku, kv, dev
+
+
+class SURFCORE_OT_surface_from_mesh(bpy.types.Operator):
+    """Surface From Mesh: fit a NURBS surface to the picked mesh, or to the faces selected in Edit Mode"""
+    bl_idname = "surfcore.surface_from_mesh"
+    bl_label = "Surface From Mesh"
+    bl_options = {'REGISTER', 'UNDO'}
+    degree: IntProperty(name="Degree", default=3, min=1, max=7)
+    tolerance: FloatProperty(name="Tolerance", default=0.0001, min=1e-9, unit='LENGTH', precision=5,
+                             description="Largest distance of the mesh points from the surface (0.1 mm)")
+    max_spans: IntProperty(name="Maximum Spans", default=16, min=1, max=64)
+    smoothing: FloatProperty(name="Smoothing", default=1e-4, min=0.0, max=1.0, precision=5,
+                             description="Keeps the surface calm where there are no points")
+    trim: BoolProperty(name="Trim to the border", default=True)
+
+    @classmethod
+    def poll(cls, context):
+        ob = context.active_object
+        return ob is not None and ob.type == 'MESH' and not ob.get("sc_display") and "sc_surface" not in ob \
+            and "sc_curve" not in ob
+
+    def execute(self, context):
+        from . import create_cage, rebuild_display
+        from .importing import TRIM_KEY
+        ob = context.active_object
+        pts, loops = region_points(ob, context)
+        if len(pts) < 16:
+            self.report({'WARNING'}, "Surface From Mesh: too few points (select more faces)")
+            return {'CANCELLED'}
+        P = np.array(pts, dtype=np.float64)
+        c, e1, e2, n = plane_frame(P)
+        xy = np.stack([(P - c) @ e1, (P - c) @ e2], axis=1)
+        lo, hi = xy.min(axis=0), xy.max(axis=0)
+        span = np.maximum(hi - lo, 1e-12)
+        uv = (xy - lo) / span
+        aspect = span[0] / span[1]
+        su = sv = 1
+        if aspect > 1:
+            su = max(1, int(round(aspect)))
+        else:
+            sv = max(1, int(round(1 / aspect)))
+        # no more spans than the points can carry: about 3 points per span in each direction
+        cap = max(1, min(self.max_spans, int(np.sqrt(len(P)) / 3)))
+        while True:
+            Q, ku, kv, dev = fit_patch(P, uv, self.degree, min(su, cap), min(sv, cap), self.smoothing)
+            if dev <= self.tolerance or (su >= cap and sv >= cap):
+                break
+            su, sv = min(su * 2, cap), min(sv * 2, cap)
+        nu, nv = Q.shape[0], Q.shape[1]
+        S = (self.degree, self.degree, ku, kv, nu, nv, [tuple(map(float, q)) for q in Q.reshape(-1, 3)], None)
+        if context.mode != 'OBJECT':
+            bpy.ops.object.mode_set(mode='OBJECT')
+        surf = create_cage(ob.name + " surface", S, list(ob.users_collection))
+        if self.trim and loops:
+            tl = []
+            for lp in loops:
+                L = np.array(lp)
+                q = np.stack([((L - c) @ e1 - lo[0]) / span[0], ((L - c) @ e2 - lo[1]) / span[1]], axis=1)
+                tl.append([list(map(float, x)) for x in np.clip(q, 0.0, 1.0)])
+            area = lambda l: abs(sum(l[k][0] * l[k - 1][1] - l[k - 1][0] * l[k][1] for k in range(len(l)))) / 2
+            tl.sort(key=area, reverse=True)
+            surf[TRIM_KEY] = json.dumps({"loops": tl})
+        rebuild_display(surf)
+        for o in context.selected_objects:
+            o.select_set(False)
+        surf.select_set(True)
+        context.view_layer.objects.active = surf
+        from .units import mm_per_unit
+        self.report({'WARNING'} if dev > self.tolerance else {'INFO'},
+                    f"Surface From Mesh: degree {self.degree}, {nu - self.degree} x {nv - self.degree} spans, "
+                    f"deviation {dev * mm_per_unit(context.scene):.4f} mm from {len(pts)} points"
+                    + (", trimmed" if self.trim and loops else ""))
+        return {'FINISHED'}
+
+
+def register():
+    bpy.utils.register_class(SURFCORE_OT_surface_from_mesh)
+
+
+def unregister():
+    bpy.utils.unregister_class(SURFCORE_OT_surface_from_mesh)
+
+
+# --------------------------------------------------------------------------- Combine Surfaces
+
+def _sc():
+    from . import sc
+    return sc
+
+
+def _ends(c):
+    sc = _sc()
+    d, k = c[0], c[1]
+    return (np.array(sc.curve_eval(c, float(k[d]), 0)[0]),
+            np.array(sc.curve_eval(c, float(k[len(k) - d - 1]), 0)[0]))
+
+
+def _mid(c):
+    sc = _sc()
+    d, k = c[0], c[1]
+    return np.array(sc.curve_eval(c, 0.5 * (float(k[d]) + float(k[len(k) - d - 1])), 0)[0])
+
+
+def _tangent(c, at_end):
+    sc = _sc()
+    d, k = c[0], c[1]
+    u = float(k[len(k) - d - 1]) if at_end else float(k[d])
+    t = np.array(sc.curve_eval(c, u, 1)[1])
+    return t / (np.linalg.norm(t) or 1.0)
+
+
+def outer_sides(surfs, tol, corner_deg=25.0):
+    """The four sides (curves) of the outer border of surfaces that meet edge to edge."""
+    from .curves import reverse_curve
+    from .edges import EDGES, edge_curve
+    edges = []
+    for S in surfs:
+        for e in EDGES:
+            c = edge_curve(S, e)
+            a, b = _ends(c)
+            if np.linalg.norm(b - a) > tol:          # skip collapsed edges
+                edges.append(c)
+    border = []
+    for i, c in enumerate(edges):
+        a, b = _ends(c)
+        m = _mid(c)
+        shared = False
+        for j, d in enumerate(edges):
+            if i == j:
+                continue
+            a2, b2 = _ends(d)
+            same_ends = ((np.linalg.norm(a - a2) < tol and np.linalg.norm(b - b2) < tol)
+                         or (np.linalg.norm(a - b2) < tol and np.linalg.norm(b - a2) < tol))
+            if same_ends and np.linalg.norm(m - _mid(d)) < tol:
+                shared = True
+                break
+        if not shared:
+            border.append(c)
+    if not border:
+        raise ValueError("the surfaces have no outer border (closed?)")
+    chain = [border.pop(0)]
+    while border:
+        end = _ends(chain[-1])[1]
+        for i, c in enumerate(border):
+            a, b = _ends(c)
+            if np.linalg.norm(a - end) < tol:
+                chain.append(border.pop(i))
+                break
+            if np.linalg.norm(b - end) < tol:
+                chain.append(reverse_curve(border.pop(i)))
+                break
+        else:
+            raise ValueError("the outer border is not one closed loop (do the surfaces meet edge to edge?)")
+    if np.linalg.norm(_ends(chain[-1])[1] - _ends(chain[0])[0]) > tol:
+        raise ValueError("the outer border does not close")
+    n = len(chain)
+    turn = [float(np.degrees(np.arccos(np.clip(np.dot(_tangent(chain[i - 1], True), _tangent(chain[i], False)), -1, 1))))
+            for i in range(n)]
+    idx = [i for i in range(n) if turn[i] > corner_deg]
+    if len(idx) != 4:
+        raise ValueError(f"the outer border has {len(idx)} corners; Combine Surfaces needs exactly four sides")
+    sc = _sc()
+    sides = []
+    for s in range(4):
+        i0, i1 = idx[s], idx[(s + 1) % 4]
+        parts = [chain[(i0 + t) % n] for t in range((i1 - i0) % n)]
+        crv = parts[0]
+        for p in parts[1:]:
+            crv, _g = sc.curve_join(crv, p)
+        sides.append(crv)
+    return sides
+
+
+# the eight symmetries of the unit square: (s, t) -> (x, y)
+_SYMS = [lambda s, t: (s, t), lambda s, t: (1 - s, t), lambda s, t: (s, 1 - t), lambda s, t: (1 - s, 1 - t),
+         lambda s, t: (t, s), lambda s, t: (1 - t, s), lambda s, t: (t, 1 - s), lambda s, t: (1 - t, 1 - s)]
+
+
+def _corners3d(S):
+    sc = _sc()
+    du, dv, ku, kv = S[0], S[1], S[2], S[3]
+    u0, u1, v0, v1 = ku[du], ku[-du - 1], kv[dv], kv[-dv - 1]
+    P = sc.surface_eval(S, [(u0, v0), (u1, v0), (u0, v1), (u1, v1)])[0]
+    return {(0, 0): np.array(P[0]), (1, 0): np.array(P[1]), (0, 1): np.array(P[2]), (1, 1): np.array(P[3])}
+
+
+def grid_layout(surfs, tol):
+    """Cells and orientations of surfaces that meet edge to edge in a rectangular grid, or None.
+    Returns [(col, row, sym)] per surface and the grid size (ncols, nrows)."""
+    C = [_corners3d(S) for S in surfs]
+    n = len(surfs)
+    place = {0: (0, 0, 0)}
+    todo = [0]
+    while todo:
+        i = todo.pop()
+        ci, ri, si = place[i]
+        # global integer corner coordinates of piece i
+        gi = {}
+        for st_, p in C[i].items():
+            x, y = _SYMS[si](*st_)
+            gi[(ci + x, ri + y)] = p
+        for j in range(n):
+            if j in place:
+                continue
+            for sj in range(8):
+                for dc, dr in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                    cj, rj = ci + dc, ri + dr
+                    shared = 0
+                    ok = True
+                    for st_, p in C[j].items():
+                        x, y = _SYMS[sj](*st_)
+                        g = (cj + x, rj + y)
+                        if g in gi:
+                            if np.linalg.norm(gi[g] - p) < tol:
+                                shared += 1
+                            else:
+                                ok = False
+                    if ok and shared == 2:
+                        place[j] = (cj, rj, sj)
+                        todo.append(j)
+                        break
+                if j in place:
+                    break
+    if len(place) != n:
+        return None
+    cs = [place[i][0] for i in range(n)]
+    rs = [place[i][1] for i in range(n)]
+    c0, r0 = min(cs), min(rs)
+    ncols, nrows = max(cs) - c0 + 1, max(rs) - r0 + 1
+    cells = {(place[i][0] - c0, place[i][1] - r0) for i in range(n)}
+    if len(cells) != n or ncols * nrows != n:
+        return None                                  # not a full rectangle of cells
+    return [(place[i][0] - c0, place[i][1] - r0, place[i][2]) for i in range(n)], (ncols, nrows)
+
+
+def _grid_params(surfs, layout, size, per_span):
+    """Sample points of every surface with their global (u, v) from the grid layout (chord-length cell sizes)."""
+    sc = _sc()
+    ncols, nrows = size
+    widths = np.zeros(ncols)
+    heights = np.zeros(nrows)
+    cw = np.zeros(ncols)
+    ch = np.zeros(nrows)
+    for S, (c, r, sym) in zip(surfs, layout):
+        K = _corners3d(S)
+        g = {}
+        for st_, p in K.items():
+            g[_SYMS[sym](*st_)] = p
+        widths[c] += 0.5 * (np.linalg.norm(g[(1, 0)] - g[(0, 0)]) + np.linalg.norm(g[(1, 1)] - g[(0, 1)]))
+        heights[r] += 0.5 * (np.linalg.norm(g[(0, 1)] - g[(0, 0)]) + np.linalg.norm(g[(1, 1)] - g[(1, 0)]))
+        cw[c] += 1
+        ch[r] += 1
+    widths, heights = widths / np.maximum(cw, 1), heights / np.maximum(ch, 1)
+    X = np.concatenate([[0.0], np.cumsum(widths)]) / widths.sum()
+    Y = np.concatenate([[0.0], np.cumsum(heights)]) / heights.sum()
+    P, UV = [], []
+    for S, (c, r, sym) in zip(surfs, layout):
+        du, dv, ku, kv = S[0], S[1], S[2], S[3]
+        u0, u1, v0, v1 = ku[du], ku[-du - 1], kv[dv], kv[-dv - 1]
+        m = max(len(set(ku)) - 1, len(set(kv)) - 1, 1) * per_span + 1
+        ss, ts = np.linspace(0, 1, m), np.linspace(0, 1, m)
+        pts = sc.surface_eval(S, [(u0 + s * (u1 - u0), v0 + t * (v1 - v0)) for s in ss for t in ts])[0]
+        k = 0
+        for s in ss:
+            for t in ts:
+                x, y = _SYMS[sym](s, t)
+                UV.append((X[c] + x * (X[c + 1] - X[c]), Y[r] + y * (Y[r + 1] - Y[r])))
+                P.append(pts[k])
+                k += 1
+    return np.array(P, dtype=np.float64), np.array(UV, dtype=np.float64)
+
+
+def combine_surfaces(surfs, tol, deg=3, max_spans=24, per_span=12, smoothing=1e-6):
+    """One surface for several surfaces with a four-sided outer border. Returns (SurfT, (su, sv), deviation)."""
+    sc = _sc()
+    lay = grid_layout(surfs, max(tol * 10, 1e-6))
+    if lay is not None:                       # pieces in a grid: their own parameters, mapped into their cells
+        layout, (ncols, nrows) = lay
+        P, uv = _grid_params(surfs, layout, (ncols, nrows), per_span)
+        q = max(tol, 1e-12)
+        _u, keep = np.unique(np.round(P / q) * q, axis=0, return_index=True)
+        P, uv = P[keep], uv[keep]
+        cap = max(1, min(max_spans, int(np.sqrt(len(P)) / 3)))
+        su, sv = 1, 1
+        while True:
+            Q, ku, kv, dev = fit_patch(P, uv, deg, su, sv, smoothing)
+            S = (deg, deg, ku, kv, Q.shape[0], Q.shape[1], [tuple(map(float, x)) for x in Q.reshape(-1, 3)], None)
+            if dev <= tol or (su >= cap and sv >= cap):
+                return S, (su, sv), dev
+            su, sv = min(su * 2, cap), min(sv * 2, cap)
+    sides = outer_sides(surfs, max(tol * 10, 1e-6))
+    base, _gap = sc.surface_square(sides, 3)
+    bdu, bdv, bku, bkv = base[0], base[1], base[2], base[3]
+    bu0, bu1, bv0, bv1 = bku[bdu], bku[-bdu - 1], bkv[bdv], bkv[-bdv - 1]
+    pts = []
+    for S in surfs:
+        du, dv, ku, kv = S[0], S[1], S[2], S[3]
+        nu_ = max(len(set(ku)) - 1, 1) * per_span + 1
+        nv_ = max(len(set(kv)) - 1, 1) * per_span + 1
+        uv = [(u, v) for u in np.linspace(ku[du], ku[-du - 1], nu_) for v in np.linspace(kv[dv], kv[-dv - 1], nv_)]
+        pts += [tuple(p) for p in sc.surface_eval(S, uv)[0]]
+    P = np.array(pts, dtype=np.float64)
+    q = max(tol, 1e-12)
+    P = np.unique(np.round(P / q) * q, axis=0)            # points on shared edges once
+    params = np.array([sc.surface_closest(base, tuple(p))[:2] for p in P])
+    uv = np.stack([(params[:, 0] - bu0) / (bu1 - bu0), (params[:, 1] - bv0) / (bv1 - bv0)], axis=1)
+    su = max(1, max(len(set(sides[0][1])), len(set(sides[2][1]))) - 1)
+    sv = max(1, max(len(set(sides[1][1])), len(set(sides[3][1]))) - 1)
+    cap = max(1, min(max_spans, int(np.sqrt(len(P)) / 3)))
+    su, sv = min(su, cap), min(sv, cap)
+    while True:
+        Q, ku, kv, dev = fit_patch(P, uv, deg, su, sv, smoothing)
+        S = (deg, deg, ku, kv, Q.shape[0], Q.shape[1], [tuple(map(float, x)) for x in Q.reshape(-1, 3)], None)
+        params = np.array([sc.surface_closest(S, tuple(p))[:2] for p in P])     # parameter correction
+        uv = np.clip(params, 0.0, 1.0)
+        Q, ku, kv, dev = fit_patch(P, uv, deg, su, sv, smoothing)
+        S = (deg, deg, ku, kv, Q.shape[0], Q.shape[1], [tuple(map(float, x)) for x in Q.reshape(-1, 3)], None)
+        if dev <= tol or (su >= cap and sv >= cap):
+            return S, (su, sv), dev
+        su, sv = min(su * 2, cap), min(sv * 2, cap)
+
+
+class SURFCORE_OT_combine_surfaces(bpy.types.Operator):
+    """Combine Surfaces (Alias): one surface for several surfaces that meet edge to edge and whose outer border
+    has exactly four sides (for example the faces of a subdivision cage)"""
+    bl_idname = "surfcore.combine_surfaces"
+    bl_label = "Combine Surfaces"
+    bl_options = {'REGISTER', 'UNDO'}
+    degree: IntProperty(name="Degree", default=3, min=2, max=7)
+    tolerance: FloatProperty(name="Tolerance", default=0.0001, min=1e-9, unit='LENGTH', precision=5,
+                             description="Largest distance from the input surfaces (0.1 mm)")
+    keep_originals: BoolProperty(name="Keep Originals", default=True)
+
+    def execute(self, context):
+        from . import create_cage, is_surface, rebuild_display, surface_tuple
+        obs = [o for o in context.selected_objects if is_surface(o) and not o.get("sc_display")]
+        if len(obs) < 2:
+            self.report({'INFO'}, "Combine Surfaces: pick two or more surfaces that meet edge to edge")
+            return {'CANCELLED'}
+        try:
+            S, (su, sv), dev = combine_surfaces([surface_tuple(o, world=True) for o in obs], self.tolerance,
+                                                self.degree)
+        except (ValueError, np.linalg.LinAlgError) as e:
+            self.report({'WARNING'}, f"Combine Surfaces: {e}")
+            return {'CANCELLED'}
+        ob = create_cage("combined", S, list(obs[0].users_collection))
+        rebuild_display(ob)
+        if not self.keep_originals:
+            for o in obs:
+                for ch in list(o.children):
+                    bpy.data.objects.remove(ch)
+                bpy.data.objects.remove(o)
+        for o in context.selected_objects:
+            o.select_set(False)
+        ob.select_set(True)
+        context.view_layer.objects.active = ob
+        from .units import mm_per_unit
+        self.report({'WARNING'} if dev > self.tolerance else {'INFO'},
+                    f"Combine Surfaces: degree {self.degree}, {su} x {sv} spans, deviation "
+                    f"{dev * mm_per_unit(context.scene):.4f} mm")
+        return {'FINISHED'}
+
+
+# --------------------------------------------------------------------------- Fit Scan
+
+def fit_surface_to_points(S, P, smoothing=1e-4, iterations=2, keep_edges=False):
+    """S refitted to the points P (same degrees and knots): parameters from the closest points on S,
+    least squares with a small fairness term; returns (SurfT, largest distance of the points)."""
+    from .curveedit import basis_matrix
+    sc = _sc()
+    du, dv, ku, kv, nu, nv, pts, w = S
+    Q0 = np.asarray(pts, dtype=np.float64).reshape(nu, nv, 3)
+    cur = S
+    for _ in range(iterations):
+        uv = np.array([sc.surface_closest(cur, tuple(p))[:2] for p in P])
+        Bu, Bv = basis_matrix(ku, du, uv[:, 0]), basis_matrix(kv, dv, uv[:, 1])
+        A = (Bu[:, :, None] * Bv[:, None, :]).reshape(len(P), nu * nv)
+        AtA = A.T @ A
+        D = []
+        for i in range(nu):
+            for j in range(nv):
+                if 0 < i < nu - 1:
+                    r = np.zeros(nu * nv); r[(i - 1) * nv + j], r[i * nv + j], r[(i + 1) * nv + j] = 1, -2, 1; D.append(r)
+                if 0 < j < nv - 1:
+                    r = np.zeros(nu * nv); r[i * nv + j - 1], r[i * nv + j], r[i * nv + j + 1] = 1, -2, 1; D.append(r)
+        R = np.array(D) if D else np.zeros((1, nu * nv))
+        lam = smoothing * np.trace(AtA) / max(np.trace(R.T @ R), 1e-300)
+        # the fairness term pulls toward the current shape's second differences, not toward flatness
+        x0 = np.asarray(cur[6], dtype=np.float64)
+        rhs = A.T @ P + lam * (R.T @ (R @ x0))
+        M = AtA + lam * (R.T @ R) + 1e-12 * np.eye(nu * nv)
+        if keep_edges:
+            fixed = np.zeros((nu, nv), bool)
+            fixed[0, :] = fixed[-1, :] = fixed[:, 0] = fixed[:, -1] = True
+            fi = fixed.ravel()
+            X = x0.copy()
+            free = ~fi
+            X[free] = np.linalg.solve(M[np.ix_(free, free)], rhs[free] - M[np.ix_(free, fi)] @ x0[fi])
+        else:
+            X = np.linalg.solve(M, rhs)
+        cur = (du, dv, ku, kv, nu, nv, [tuple(map(float, q)) for q in X], None)
+    dev = max(sc.surface_closest(cur, tuple(p))[2] for p in P)
+    return cur, float(dev)
+
+
+class SURFCORE_OT_fit_scan(bpy.types.Operator):
+    """Fit Scan (Alias Surface Edit): fit the picked surface to the picked scan mesh (or point cloud mesh): the
+    surface keeps its degrees and knots, its CVs move to the scan by least squares (a little fairness)"""
+    bl_idname = "surfcore.fit_scan"
+    bl_label = "Fit Scan"
+    bl_options = {'REGISTER', 'UNDO'}
+    smoothing: FloatProperty(name="Fairness", default=1e-4, min=0.0, max=1.0, precision=5)
+    keep_edges: BoolProperty(name="Keep Edges", default=False, description="The edge CVs stay (for neighbours)")
+    max_points: IntProperty(name="Points used (at most)", default=4000, min=100, max=100000)
+
+    def execute(self, context):
+        from . import is_surface, surface_tuple
+        from .surfedit import replace_surface
+        surfs = [o for o in context.selected_objects if is_surface(o) and not o.get("sc_display")]
+        meshes = [o for o in context.selected_objects if o.type == 'MESH' and not o.get("sc_display")
+                  and "sc_surface" not in o and "sc_curve" not in o]
+        if len(surfs) != 1 or not meshes:
+            self.report({'INFO'}, "Fit Scan: pick one surface and the scan mesh")
+            return {'CANCELLED'}
+        P = []
+        for m in meshes:
+            Mw = np.array(m.matrix_world)
+            V = np.array([v.co[:] for v in m.data.vertices])
+            P.append(V @ Mw[:3, :3].T + Mw[:3, 3])
+        P = np.vstack(P)
+        if len(P) > self.max_points:
+            P = P[np.linspace(0, len(P) - 1, self.max_points).astype(int)]
+        S = surface_tuple(surfs[0], world=True)
+        # use only the scan points that lie over the surface (not past its edges)
+        sc = _sc()
+        du, dv, ku, kv = S[0], S[1], S[2], S[3]
+        uvs = np.array([sc.surface_closest(S, tuple(p))[:2] for p in P])
+        eps = 1e-6
+        inside = ((uvs[:, 0] > ku[du] + eps) & (uvs[:, 0] < ku[-du - 1] - eps)
+                  & (uvs[:, 1] > kv[dv] + eps) & (uvs[:, 1] < kv[-dv - 1] - eps))
+        P = P[inside]
+        if len(P) < S[4] * S[5]:
+            self.report({'WARNING'}, "Fit Scan: too few scan points over the surface")
+            return {'CANCELLED'}
+        F, dev = fit_surface_to_points(S, P, self.smoothing, 2, self.keep_edges)
+        replace_surface(surfs[0], F)
+        from .units import mm_per_unit
+        self.report({'INFO'}, f"Fit Scan: {len(P)} points, largest distance {dev * mm_per_unit(context.scene):.4f} mm")
+        return {'FINISHED'}
+
+
+_orig_reg, _orig_unreg = register, unregister
+
+
+def register():
+    _orig_reg()
+    bpy.utils.register_class(SURFCORE_OT_combine_surfaces)
+    bpy.utils.register_class(SURFCORE_OT_fit_scan)
+
+
+def unregister():
+    bpy.utils.unregister_class(SURFCORE_OT_fit_scan)
+    bpy.utils.unregister_class(SURFCORE_OT_combine_surfaces)
+    _orig_unreg()

@@ -1,0 +1,456 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Tensor-product NURBS surfaces.
+
+use crate::basis::{basis_derivatives, bezier_knots, binomial, find_span, validate_knots};
+use crate::curve::NurbsCurve;
+use crate::{Error, Vec3};
+
+/// Control net stored row-major: `points[i * count_v + j]`, i along u, j along v.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NurbsSurface {
+    pub degree_u: usize,
+    pub degree_v: usize,
+    pub knots_u: Vec<f64>,
+    pub knots_v: Vec<f64>,
+    pub count_u: usize,
+    pub count_v: usize,
+    pub points: Vec<Vec3>,
+    pub weights: Option<Vec<f64>>,
+}
+
+/// One of the four boundaries of a surface.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Edge {
+    /// u = u_min
+    U0,
+    /// u = u_max
+    U1,
+    /// v = v_min
+    V0,
+    /// v = v_max
+    V1,
+}
+
+/// First and second fundamental quantities at a point.
+#[derive(Clone, Copy, Debug)]
+pub struct SurfaceFrame {
+    pub point: Vec3,
+    pub su: Vec3,
+    pub sv: Vec3,
+    pub suu: Vec3,
+    pub suv: Vec3,
+    pub svv: Vec3,
+    /// Unit normal su x sv (zero at degenerate points).
+    pub normal: Vec3,
+}
+
+impl SurfaceFrame {
+    /// Normal curvature in tangent direction `dir` (any length; projected onto the tangent plane).
+    /// Sign follows `normal`: positive when the surface bends towards the normal.
+    pub fn normal_curvature(&self, dir: Vec3) -> f64 {
+        let (e, f, g) = (self.su.dot(self.su), self.su.dot(self.sv), self.sv.dot(self.sv));
+        let (l, m, n) = (self.suu.dot(self.normal), self.suv.dot(self.normal), self.svv.dot(self.normal));
+        // express dir = a su + b sv (least squares on the tangent plane)
+        let (r1, r2) = (dir.dot(self.su), dir.dot(self.sv));
+        let det = e * g - f * f;
+        if det.abs() < 1e-300 {
+            return 0.0;
+        }
+        let a = (g * r1 - f * r2) / det;
+        let b = (e * r2 - f * r1) / det;
+        let den = e * a * a + 2.0 * f * a * b + g * b * b;
+        if den <= 0.0 {
+            return 0.0;
+        }
+        (l * a * a + 2.0 * m * a * b + n * b * b) / den
+    }
+
+    /// Gaussian and mean curvature.
+    pub fn gaussian_mean(&self) -> (f64, f64) {
+        let (e, f, g) = (self.su.dot(self.su), self.su.dot(self.sv), self.sv.dot(self.sv));
+        let (l, m, n) = (self.suu.dot(self.normal), self.suv.dot(self.normal), self.svv.dot(self.normal));
+        let det = e * g - f * f;
+        if det.abs() < 1e-300 {
+            return (0.0, 0.0);
+        }
+        ((l * n - m * m) / det, (e * n - 2.0 * f * m + g * l) / (2.0 * det))
+    }
+}
+
+impl NurbsSurface {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        degree_u: usize,
+        degree_v: usize,
+        knots_u: Vec<f64>,
+        knots_v: Vec<f64>,
+        count_u: usize,
+        count_v: usize,
+        points: Vec<Vec3>,
+        weights: Option<Vec<f64>>,
+    ) -> Result<Self, Error> {
+        validate_knots(&knots_u, degree_u, count_u)?;
+        validate_knots(&knots_v, degree_v, count_v)?;
+        if points.len() != count_u * count_v {
+            return Err(Error::Invalid("control net size mismatch".into()));
+        }
+        if points.iter().any(|p| !(p.x.is_finite() && p.y.is_finite() && p.z.is_finite())) {
+            return Err(Error::Invalid("control points must be finite".into()));
+        }
+        if let Some(w) = &weights {
+            if w.len() != points.len() || w.iter().any(|&x| !(x > 0.0 && x.is_finite())) {
+                return Err(Error::Invalid("weights must match the net and be positive".into()));
+            }
+        }
+        Ok(NurbsSurface { degree_u, degree_v, knots_u, knots_v, count_u, count_v, points, weights })
+    }
+
+    /// Single-patch polynomial Bezier surface from a `count_u x count_v` net.
+    pub fn bezier(count_u: usize, count_v: usize, points: Vec<Vec3>) -> Result<Self, Error> {
+        if count_u < 2 || count_v < 2 {
+            return Err(Error::Invalid("a Bezier surface needs at least 2x2 points".into()));
+        }
+        NurbsSurface::new(
+            count_u - 1,
+            count_v - 1,
+            bezier_knots(count_u - 1),
+            bezier_knots(count_v - 1),
+            count_u,
+            count_v,
+            points,
+            None,
+        )
+    }
+
+    pub fn idx(&self, i: usize, j: usize) -> usize {
+        i * self.count_v + j
+    }
+
+    pub fn cp(&self, i: usize, j: usize) -> Vec3 {
+        self.points[self.idx(i, j)]
+    }
+
+    pub fn weight(&self, i: usize, j: usize) -> f64 {
+        self.weights.as_ref().map_or(1.0, |w| w[self.idx(i, j)])
+    }
+
+    pub fn is_rational(&self) -> bool {
+        self.weights.as_ref().is_some_and(|w| w.iter().any(|&x| (x - 1.0).abs() > 1e-12))
+    }
+
+    pub fn domain_u(&self) -> (f64, f64) {
+        (self.knots_u[self.degree_u], self.knots_u[self.count_u])
+    }
+
+    pub fn domain_v(&self) -> (f64, f64) {
+        (self.knots_v[self.degree_v], self.knots_v[self.count_v])
+    }
+
+    /// Mixed partial derivatives: `out[k][l]` = d^(k+l) S / du^k dv^l for k + l <= d.
+    pub fn derivatives(&self, u: f64, v: f64, d: usize) -> Vec<Vec<Vec3>> {
+        let (p, q) = (self.degree_u, self.degree_v);
+        let su = find_span(&self.knots_u, p, self.count_u, u);
+        let sv = find_span(&self.knots_v, q, self.count_v, v);
+        let nu = basis_derivatives(&self.knots_u, p, su, u, d);
+        let nv = basis_derivatives(&self.knots_v, q, sv, v, d);
+        let mut a = vec![vec![Vec3::ZERO; d + 1]; d + 1];
+        let mut w = vec![vec![0.0; d + 1]; d + 1];
+        for k in 0..=d {
+            for l in 0..=(d - k) {
+                for r in 0..=p {
+                    let i = su - p + r;
+                    for s in 0..=q {
+                        let j = sv - q + s;
+                        let b = nu[k][r] * nv[l][s];
+                        if b == 0.0 {
+                            continue;
+                        }
+                        let wij = self.weight(i, j);
+                        a[k][l] += self.cp(i, j) * (b * wij);
+                        w[k][l] += b * wij;
+                    }
+                }
+            }
+        }
+        // rational correction
+        let mut s = vec![vec![Vec3::ZERO; d + 1]; d + 1];
+        for k in 0..=d {
+            for l in 0..=(d - k) {
+                let mut val = a[k][l];
+                for j in 1..=l {
+                    val -= s[k][l - j] * (binomial(l, j) * w[0][j]);
+                }
+                for i in 1..=k {
+                    val -= s[k - i][l] * (binomial(k, i) * w[i][0]);
+                    let mut inner = Vec3::ZERO;
+                    for j in 1..=l {
+                        inner += s[k - i][l - j] * (binomial(l, j) * w[i][j]);
+                    }
+                    val -= inner * binomial(k, i);
+                }
+                s[k][l] = val / w[0][0];
+            }
+        }
+        s
+    }
+
+    pub fn point(&self, u: f64, v: f64) -> Vec3 {
+        self.derivatives(u, v, 0)[0][0]
+    }
+
+    pub fn frame(&self, u: f64, v: f64) -> SurfaceFrame {
+        let d = self.derivatives(u, v, 2);
+        let n = d[1][0].cross(d[0][1]).normalized(1e-300).unwrap_or(Vec3::ZERO);
+        SurfaceFrame { point: d[0][0], su: d[1][0], sv: d[0][1], suu: d[2][0], suv: d[1][1], svv: d[0][2], normal: n }
+    }
+
+    /// Swap the u and v directions (normal flips).
+    pub fn transposed(&self) -> NurbsSurface {
+        let mut pts = Vec::with_capacity(self.points.len());
+        let mut ws = self.weights.as_ref().map(|_| Vec::with_capacity(self.points.len()));
+        for j in 0..self.count_v {
+            for i in 0..self.count_u {
+                pts.push(self.cp(i, j));
+                if let Some(w) = ws.as_mut() {
+                    w.push(self.weight(i, j));
+                }
+            }
+        }
+        NurbsSurface {
+            degree_u: self.degree_v,
+            degree_v: self.degree_u,
+            knots_u: self.knots_v.clone(),
+            knots_v: self.knots_u.clone(),
+            count_u: self.count_v,
+            count_v: self.count_u,
+            points: pts,
+            weights: ws,
+        }
+    }
+
+    /// Reverse the u direction (normal flips).
+    pub fn reversed_u(&self) -> NurbsSurface {
+        let (a, b) = (self.knots_u[0], *self.knots_u.last().unwrap());
+        let mut out = self.clone();
+        out.knots_u = self.knots_u.iter().rev().map(|&k| a + b - k).collect();
+        for i in 0..self.count_u {
+            for j in 0..self.count_v {
+                let src = self.idx(self.count_u - 1 - i, j);
+                out.points[self.idx(i, j)] = self.points[src];
+                if let (Some(w), Some(sw)) = (out.weights.as_mut(), self.weights.as_ref()) {
+                    w[self.idx(i, j)] = sw[src];
+                }
+            }
+        }
+        out
+    }
+
+    /// Reverse the v direction (normal flips).
+    pub fn reversed_v(&self) -> NurbsSurface {
+        self.transposed().reversed_u().transposed()
+    }
+
+    /// Reorient so that `edge` becomes the V1 edge (v = v_max). Returns the
+    /// reoriented surface; the boundary's u direction follows the original edge
+    /// direction (increasing u or v of the original).
+    pub fn with_edge_at_v1(&self, edge: Edge) -> NurbsSurface {
+        match edge {
+            Edge::V1 => self.clone(),
+            Edge::V0 => self.reversed_v(),
+            Edge::U1 => self.transposed(),
+            Edge::U0 => self.transposed().reversed_v(),
+        }
+    }
+
+    /// Reorient so that `edge` becomes the V0 edge (v = v_min).
+    pub fn with_edge_at_v0(&self, edge: Edge) -> NurbsSurface {
+        match edge {
+            Edge::V0 => self.clone(),
+            Edge::V1 => self.reversed_v(),
+            Edge::U0 => self.transposed(),
+            Edge::U1 => self.transposed().reversed_v(),
+        }
+    }
+
+    /// Inverse of `with_edge_at_v1` (restores the original orientation).
+    pub fn undo_edge_at_v1(&self, edge: Edge) -> NurbsSurface {
+        match edge {
+            Edge::V1 => self.clone(),
+            Edge::V0 => self.reversed_v(),
+            Edge::U1 => self.transposed(),
+            Edge::U0 => self.reversed_v().transposed(),
+        }
+    }
+
+    /// Inverse of `with_edge_at_v0`.
+    pub fn undo_edge_at_v0(&self, edge: Edge) -> NurbsSurface {
+        match edge {
+            Edge::V0 => self.clone(),
+            Edge::V1 => self.reversed_v(),
+            Edge::U0 => self.transposed(),
+            Edge::U1 => self.reversed_v().transposed(),
+        }
+    }
+
+    /// Boundary curve along `edge`, parameterised along the original u (for V edges) or v (for U edges).
+    pub fn edge_curve(&self, edge: Edge) -> NurbsCurve {
+        let (fixed_u, at_max) = match edge {
+            Edge::U0 => (true, false),
+            Edge::U1 => (true, true),
+            Edge::V0 => (false, false),
+            Edge::V1 => (false, true),
+        };
+        // Boundary rows of a clamped net are exact; for unclamped knots, evaluate
+        // the iso-curve by blending rows with the basis at the boundary parameter.
+        if fixed_u {
+            let u = if at_max { self.domain_u().1 } else { self.domain_u().0 };
+            let span = find_span(&self.knots_u, self.degree_u, self.count_u, u);
+            let nb = basis_derivatives(&self.knots_u, self.degree_u, span, u, 0);
+            let mut pts = vec![Vec3::ZERO; self.count_v];
+            let mut ws = vec![0.0; self.count_v];
+            for (j, (pt, wt)) in pts.iter_mut().zip(ws.iter_mut()).enumerate() {
+                for r in 0..=self.degree_u {
+                    let i = span - self.degree_u + r;
+                    let w = self.weight(i, j);
+                    *pt += self.cp(i, j) * (nb[0][r] * w);
+                    *wt += nb[0][r] * w;
+                }
+            }
+            let points = pts.iter().zip(&ws).map(|(&p, &w)| p / w).collect();
+            let weights = if self.weights.is_some() { Some(ws) } else { None };
+            NurbsCurve { degree: self.degree_v, knots: self.knots_v.clone(), points, weights }
+        } else {
+            let t = self.transposed();
+            t.edge_curve(if at_max { Edge::U1 } else { Edge::U0 })
+        }
+    }
+
+    /// (u, v) parameters of boundary parameter `t` (in the edge curve's domain) on `edge`.
+    pub fn edge_uv(&self, edge: Edge, t: f64) -> (f64, f64) {
+        let (u0, u1) = self.domain_u();
+        let (v0, v1) = self.domain_v();
+        match edge {
+            Edge::U0 => (u0, t),
+            Edge::U1 => (u1, t),
+            Edge::V0 => (t, v0),
+            Edge::V1 => (t, v1),
+        }
+    }
+
+    /// Regular grid tessellation for display: vertices, normals and quads (as index quadruples).
+    pub fn tessellate(&self, steps_u: usize, steps_v: usize) -> (Vec<Vec3>, Vec<Vec3>, Vec<[u32; 4]>) {
+        let (su, sv) = (steps_u.max(1), steps_v.max(1));
+        let (u0, u1) = self.domain_u();
+        let (v0, v1) = self.domain_v();
+        let mut verts = Vec::with_capacity((su + 1) * (sv + 1));
+        let mut normals = Vec::with_capacity(verts.capacity());
+        for i in 0..=su {
+            let u = u0 + (u1 - u0) * i as f64 / su as f64;
+            for j in 0..=sv {
+                let v = v0 + (v1 - v0) * j as f64 / sv as f64;
+                let d = self.derivatives(u, v, 1);
+                verts.push(d[0][0]);
+                normals.push(d[1][0].cross(d[0][1]).normalized(1e-300).unwrap_or(Vec3::ZERO));
+            }
+        }
+        let mut quads = Vec::with_capacity(su * sv);
+        let row = (sv + 1) as u32;
+        for i in 0..su as u32 {
+            for j in 0..sv as u32 {
+                let a = i * row + j;
+                quads.push([a, a + row, a + row + 1, a + 1]);
+            }
+        }
+        (verts, normals, quads)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Quarter cylinder of radius r, height h: rational quadratic in u, linear in v.
+    pub(crate) fn quarter_cylinder(r: f64, h: f64) -> NurbsSurface {
+        let s = std::f64::consts::FRAC_1_SQRT_2;
+        let ring = [Vec3::new(r, 0.0, 0.0), Vec3::new(r, r, 0.0), Vec3::new(0.0, r, 0.0)];
+        let mut pts = vec![];
+        let mut ws = vec![];
+        for (i, p) in ring.iter().enumerate() {
+            for j in 0..2 {
+                pts.push(*p + Vec3::new(0.0, 0.0, h * j as f64));
+                ws.push(if i == 1 { s } else { 1.0 });
+            }
+        }
+        NurbsSurface::new(2, 1, bezier_knots(2), bezier_knots(1), 3, 2, pts, Some(ws)).unwrap()
+    }
+
+    #[test]
+    fn cylinder_normal_curvatures() {
+        let c = quarter_cylinder(4.0, 3.0);
+        for (u, v) in [(0.0, 0.0), (0.3, 0.5), (1.0, 1.0)] {
+            let f = c.frame(u, v);
+            assert!((Vec3::new(f.point.x, f.point.y, 0.0).norm() - 4.0).abs() < 1e-12);
+            let around = f.normal_curvature(f.su).abs();
+            let along = f.normal_curvature(f.sv).abs();
+            assert!((around - 0.25).abs() < 1e-10, "around {around}");
+            assert!(along < 1e-12);
+            let (k, h) = f.gaussian_mean();
+            assert!(k.abs() < 1e-12);
+            assert!((h.abs() - 0.125).abs() < 1e-10);
+        }
+    }
+
+    #[test]
+    fn surface_derivatives_match_finite_differences() {
+        let mut pts = vec![];
+        let mut ws = vec![];
+        for i in 0..4 {
+            for j in 0..3 {
+                let (x, y) = (i as f64, j as f64);
+                pts.push(Vec3::new(x, y, (x * 0.7).sin() + 0.3 * y * y));
+                ws.push(1.0 + 0.2 * ((i + 2 * j) % 3) as f64);
+            }
+        }
+        let s = NurbsSurface::new(3, 2, bezier_knots(3), bezier_knots(2), 4, 3, pts, Some(ws)).unwrap();
+        let h = 1e-5;
+        for (u, v) in [(0.2, 0.3), (0.6, 0.8), (0.9, 0.1)] {
+            let d = s.derivatives(u, v, 2);
+            let du = (s.derivatives(u + h, v, 1)[0][0] - s.derivatives(u - h, v, 1)[0][0]) / (2.0 * h);
+            let dv = (s.derivatives(u, v + h, 1)[0][0] - s.derivatives(u, v - h, 1)[0][0]) / (2.0 * h);
+            let duv = (s.derivatives(u, v + h, 1)[1][0] - s.derivatives(u, v - h, 1)[1][0]) / (2.0 * h);
+            let duu = (s.derivatives(u + h, v, 1)[1][0] - s.derivatives(u - h, v, 1)[1][0]) / (2.0 * h);
+            assert!((du - d[1][0]).norm() < 1e-6);
+            assert!((dv - d[0][1]).norm() < 1e-6);
+            assert!((duv - d[1][1]).norm() < 1e-5);
+            assert!((duu - d[2][0]).norm() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn reorientation_round_trips() {
+        let c = quarter_cylinder(2.0, 1.0);
+        for e in [Edge::U0, Edge::U1, Edge::V0, Edge::V1] {
+            assert_eq!(c.with_edge_at_v1(e).undo_edge_at_v1(e), c);
+            assert_eq!(c.with_edge_at_v0(e).undo_edge_at_v0(e), c);
+            // the chosen edge really is at v = v_max / v_min
+            let a = c.with_edge_at_v1(e).edge_curve(Edge::V1);
+            let b = c.edge_curve(e);
+            let pa = a.point(a.domain().0);
+            assert!(b.closest_param(pa).is_finite());
+            assert!(b.point(b.closest_param(pa)).distance(pa) < 1e-12);
+        }
+    }
+
+    #[test]
+    fn edge_curve_matches_surface_boundary() {
+        let c = quarter_cylinder(3.0, 2.0);
+        let e = c.edge_curve(Edge::V1);
+        for t in [0.0, 0.4, 1.0] {
+            assert!(e.point(t).distance(c.point(t, 1.0)) < 1e-12);
+        }
+        let e = c.edge_curve(Edge::U0);
+        for t in [0.0, 0.4, 1.0] {
+            assert!(e.point(t).distance(c.point(0.0, t)) < 1e-12);
+        }
+    }
+}

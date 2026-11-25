@@ -1,0 +1,156 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Surface edges as picks (Alias: Round and Multi-Surface Draft pick edges, not objects).
+
+An edge is (surface object name, "U0" | "U1" | "V0" | "V1"): one of the four natural edges of a
+surface. The picked edges of a scene are kept in the scene property `surfcore_edges` (JSON) and
+drawn highlighted. Trim boundaries are not edges yet.
+"""
+
+import json
+
+import bpy
+import gpu
+import numpy as np
+from bpy_extras import view3d_utils
+from gpu_extras.batch import batch_for_shader
+from mathutils import Vector
+
+EDGES = ("U0", "U1", "V0", "V1")
+SCENE_KEY = "surfcore_edges"
+PICK_RADIUS_PX = 14.0
+ROUND_TOL_M = 1e-5          # Alias Round topological distance 0.01 mm
+
+
+def picked(scene):
+    try:
+        return [tuple(e) for e in json.loads(scene.get(SCENE_KEY, "[]"))]
+    except ValueError:
+        return []
+
+
+def edge_key(e):
+    """Key of a picked edge in the pick order (surftools._pick_order)."""
+    return f"{e[0]}|{e[1]}"
+
+
+def set_picked(scene, edges):
+    old = set(picked(scene))
+    new = [tuple(e) for e in edges if tuple(e) not in old]
+    if new:
+        try:
+            from .surftools import note_keys
+            note_keys([edge_key(e) for e in new])
+        except ImportError:
+            pass
+    scene[SCENE_KEY] = json.dumps([list(e) for e in edges])
+    for w in bpy.context.window_manager.windows:
+        for a in w.screen.areas:
+            if a.type == 'VIEW_3D':
+                a.tag_redraw()
+
+
+def edge_curve(S, edge):
+    """The exact boundary curve (CurveT) of a SurfT along one of its natural edges."""
+    du, dv, ku, kv, nu, nv, pts, w = S
+    if edge in ("U0", "U1"):
+        i = 0 if edge == "U0" else nu - 1
+        idx = [i * nv + j for j in range(nv)]
+        deg, knots = dv, kv
+    else:
+        j = 0 if edge == "V0" else nv - 1
+        idx = [i * nv + j for i in range(nu)]
+        deg, knots = du, ku
+    return (deg, list(knots), [tuple(pts[k]) for k in idx], None if w is None else [w[k] for k in idx])
+
+
+def edge_points(S, edge, n=33):
+    from . import sc
+    c = edge_curve(S, edge)
+    a, b = c[1][c[0]], c[1][-c[0] - 1]
+    return [np.array(sc.curve_eval(c, a + (b - a) * k / (n - 1), 0)[0]) for k in range(n)]
+
+
+def _seg_dist(p, a, b):
+    ab = b - a
+    t = 0.0 if ab.length_squared == 0 else max(0.0, min(1.0, (p - a).dot(ab) / ab.length_squared))
+    return (a + ab * t - p).length
+
+
+def edge_at(context, mouse):
+    """(surface name, edge) nearest to the mouse in screen space, or None."""
+    from . import is_surface, surface_tuple
+    region, rv3d = context.region, context.region_data
+    m = Vector(mouse)
+    best, best_d = None, PICK_RADIUS_PX
+    for ob in context.visible_objects:
+        if not is_surface(ob):
+            continue
+        S = surface_tuple(ob, world=True)
+        for e in EDGES:
+            pts = [view3d_utils.location_3d_to_region_2d(region, rv3d, Vector(p)) for p in edge_points(S, e, 25)]
+            for a, b in zip(pts, pts[1:]):
+                if a is None or b is None:
+                    continue
+                d = _seg_dist(m, a, b)
+                if d < best_d:
+                    best, best_d = (ob.name, e), d
+    return best
+
+
+def neighbour(context, name, edge, tol):
+    """The other visible surface on which this edge lies (within tol), or None."""
+    from . import is_surface, sc, surface_tuple
+    S = surface_tuple(bpy.data.objects[name], world=True)
+    pts = edge_points(S, edge, 9)
+    for ob in context.visible_objects:
+        if ob.name == name or not is_surface(ob):
+            continue
+        T = surface_tuple(ob, world=True)
+        if all(sc.surface_closest(T, tuple(p))[2] <= tol for p in pts):
+            return ob.name
+    return None
+
+
+# --------------------------------------------------------------------------- overlay
+
+_handle = None
+
+
+def _draw():
+    scene = bpy.context.scene
+    edges = picked(scene)
+    if not edges:
+        return
+    from . import surface_tuple
+    coords = []
+    for name, e in edges:
+        ob = bpy.data.objects.get(name)
+        if ob is None:
+            continue
+        try:
+            pts = edge_points(surface_tuple(ob, world=True), e, 33)
+        except (ValueError, IndexError):
+            continue
+        for a, b in zip(pts, pts[1:]):
+            coords += [tuple(a), tuple(b)]
+    if not coords:
+        return
+    shader = gpu.shader.from_builtin('POLYLINE_UNIFORM_COLOR')
+    batch = batch_for_shader(shader, 'LINES', {"pos": coords})
+    gpu.state.depth_test_set('NONE')
+    shader.uniform_float("viewportSize", gpu.state.viewport_get()[2:])
+    shader.uniform_float("lineWidth", 4.0)
+    shader.uniform_float("color", (1.0, 0.85, 0.1, 1.0))
+    batch.draw(shader)
+
+
+def register():
+    global _handle
+    _handle = bpy.types.SpaceView3D.draw_handler_add(_draw, (), 'WINDOW', 'POST_VIEW')
+
+
+def unregister():
+    global _handle
+    if _handle is not None:
+        bpy.types.SpaceView3D.draw_handler_remove(_handle, 'WINDOW')
+        _handle = None

@@ -1,0 +1,495 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Align: move the first control-point rows of a "slave" curve or surface so it
+//! meets a "master" with G0, G1, G2 or G3 continuity.
+//!
+//! Method: geometric continuity of order k means the slave's derivatives at the
+//! joint equal those of a reparameterised master. With master derivatives
+//! m1, m2, m3 and shape parameters b1 > 0, b2, b3 (the "beta constraints"):
+//!
+//!   s1 = b1 m1
+//!   s2 = b1^2 m2 + b2 m1
+//!   s3 = b1^3 m3 + 3 b1 b2 m2 + b3 m1
+//!
+//! At a clamped start the k-th derivative depends only on the first k+1
+//! control points, and linearly on the (k+1)-th, so the rows are solved one
+//! after another. Defaults for b1, b2, b3 keep the slave's own tangent length
+//! and tangential components, which disturbs its shape least. For curves the
+//! tangential components are taken along the slave's own end tangent, as Alias
+//! does (alias_check/ALIGN_CURVE_2027.md); surfaces use the master's tangents.
+
+use crate::basis::{clamped_end, clamped_start};
+use crate::continuity::{End, Level};
+use crate::curve::NurbsCurve;
+use crate::surface::{Edge, NurbsSurface};
+use crate::{Error, Vec3};
+
+#[derive(Clone, Copy, Debug)]
+pub struct AlignOptions {
+    /// Target continuity (G0..G3).
+    pub continuity: Level,
+    /// Multiplier on the default b1 (1.0 keeps the slave's tangent length).
+    pub tangent_scale: f64,
+    /// Explicit b2; `None` keeps the slave's tangential second-derivative component.
+    pub beta2: Option<f64>,
+    /// Explicit b3; `None` keeps the slave's tangential third-derivative component.
+    pub beta3: Option<f64>,
+}
+
+impl Default for AlignOptions {
+    fn default() -> Self {
+        AlignOptions { continuity: Level::G2, tangent_scale: 1.0, beta2: None, beta3: None }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct AlignResult<T> {
+    pub result: T,
+    /// The b1, b2, b3 actually used (unused entries are 0).
+    pub betas: [f64; 3],
+    /// True when the slave has too few control rows to keep its far end untouched.
+    pub far_end_affected: bool,
+}
+
+/// k-th derivative at the clamped start, from the first k+1 control points.
+fn start_derivative(points: &[Vec3], knots: &[f64], p: usize, k: usize) -> Result<Vec3, Error> {
+    let mut q: Vec<Vec3> = points[..=k].to_vec();
+    for m in 1..=k {
+        let mut next = Vec::with_capacity(q.len() - 1);
+        for i in 0..q.len() - 1 {
+            let den = knots[i + p + 1] - knots[i + m];
+            if den <= 0.0 {
+                return Err(Error::Invalid("degenerate knot spacing at the joint".into()));
+            }
+            next.push((q[i + 1] - q[i]) * ((p - m + 1) as f64 / den));
+        }
+        q = next;
+    }
+    Ok(q[0])
+}
+
+/// Solve control points 0..=k of a clamped-start control polygon so that its
+/// derivatives at the start equal `targets[0..=k]` (targets[0] is the point).
+fn solve_start_rows(points: &mut [Vec3], knots: &[f64], p: usize, targets: &[Vec3]) -> Result<(), Error> {
+    points[0] = targets[0];
+    for k in 1..targets.len() {
+        let saved = points[k];
+        points[k] = Vec3::ZERO;
+        let r = start_derivative(points, knots, p, k)?;
+        points[k] = Vec3::new(1.0, 0.0, 0.0);
+        let c = (start_derivative(points, knots, p, k)? - r).x;
+        if c.abs() < 1e-300 {
+            points[k] = saved;
+            return Err(Error::Invalid("joint row cannot be solved".into()));
+        }
+        points[k] = (targets[k] - r) / c;
+    }
+    Ok(())
+}
+
+fn beta_targets(m: &[Vec3], b: [f64; 3], k: usize) -> Vec<Vec3> {
+    let [b1, b2, b3] = b;
+    let mut t = vec![m[0]];
+    if k >= 1 {
+        t.push(m[1] * b1);
+    }
+    if k >= 2 {
+        t.push(m[2] * (b1 * b1) + m[1] * b2);
+    }
+    if k >= 3 {
+        t.push(m[3] * (b1 * b1 * b1) + m[2] * (3.0 * b1 * b2) + m[1] * b3);
+    }
+    t
+}
+
+fn check_order(continuity: Level) -> Result<usize, Error> {
+    continuity.order().ok_or_else(|| Error::Invalid("choose G0, G1, G2 or G3".into()))
+}
+
+/// Least-squares betas over a set of (master derivs, slave derivs) pairs.
+fn default_betas(pairs: &[(Vec<Vec3>, Vec<Vec3>)], k: usize, opts: &AlignOptions) -> Result<[f64; 3], Error> {
+    let mut b = [0.0; 3];
+    if k == 0 {
+        return Ok(b);
+    }
+    let m1sq: f64 = pairs.iter().map(|(m, _)| m[1].norm2()).sum();
+    if m1sq < 1e-300 {
+        return Err(Error::Invalid("master has no tangent at the joint".into()));
+    }
+    let m1n: f64 = pairs.iter().map(|(m, _)| m[1].norm()).sum();
+    let s1n: f64 = pairs.iter().map(|(_, s)| s[1].norm()).sum();
+    if !(opts.tangent_scale > 0.0) {
+        return Err(Error::Invalid("tangent scale must be positive".into()));
+    }
+    b[0] = if s1n > 0.0 { s1n / m1n } else { 1.0 } * opts.tangent_scale;
+    if k >= 2 {
+        b[1] = match opts.beta2 {
+            Some(v) => v,
+            None => pairs.iter().map(|(m, s)| (s[2] - m[2] * (b[0] * b[0])).dot(m[1])).sum::<f64>() / m1sq,
+        };
+    }
+    if k >= 3 {
+        b[2] = match opts.beta3 {
+            Some(v) => v,
+            None => {
+                pairs
+                    .iter()
+                    .map(|(m, s)| (s[3] - m[3] * b[0].powi(3) - m[2] * (3.0 * b[0] * b[1])).dot(m[1]))
+                    .sum::<f64>()
+                    / m1sq
+            }
+        };
+    }
+    Ok(b)
+}
+
+/// Betas for a curve, as Alias 2027 (alias_check/ALIGN_CURVE_2027.md): b1 keeps the slave's tangent length;
+/// b2 and b3 keep the slave's second and third derivative components along its OWN original end tangent
+/// (so every moved CV keeps its distance along the tangent from the end point, now measured along the
+/// master's tangent). Only the components across the tangent change.
+fn slave_frame_betas(m: &[Vec3], s: &[Vec3], k: usize, opts: &AlignOptions) -> Result<[f64; 3], Error> {
+    let mut b = [0.0; 3];
+    if k == 0 {
+        return Ok(b);
+    }
+    let m1n = m[1].norm();
+    if m1n < 1e-150 {
+        return Err(Error::Invalid("master has no tangent at the joint".into()));
+    }
+    let s1n = s[1].norm();
+    if s1n < 1e-150 {
+        return default_betas(&[(m.to_vec(), s.to_vec())], k, opts);
+    }
+    if !(opts.tangent_scale > 0.0) {
+        return Err(Error::Invalid("tangent scale must be positive".into()));
+    }
+    let tm = m[1] / m1n;
+    let ts = s[1] / s1n;
+    b[0] = s1n / m1n * opts.tangent_scale;
+    if k >= 2 {
+        b[1] = match opts.beta2 {
+            Some(v) => v,
+            None => (s[2].dot(ts) - m[2].dot(tm) * (b[0] * b[0])) / m1n,
+        };
+    }
+    if k >= 3 {
+        b[2] = match opts.beta3 {
+            Some(v) => v,
+            None => (s[3].dot(ts) - (m[3] * b[0].powi(3) + m[2] * (3.0 * b[0] * b[1])).dot(tm)) / m1n,
+        };
+    }
+    Ok(b)
+}
+
+fn check_slave(degree: usize, count: usize, knots: &[f64], rational: bool, k: usize) -> Result<bool, Error> {
+    if rational {
+        return Err(Error::Invalid("the slave must be non-rational (all weights 1)".into()));
+    }
+    if !clamped_start(knots, degree) {
+        return Err(Error::Invalid("the slave's knot vector must be clamped at the joint".into()));
+    }
+    if degree < k {
+        return Err(Error::Invalid(format!("G{k} needs slave degree >= {k} across the joint, it is {degree}")));
+    }
+    if count < k + 1 {
+        return Err(Error::Invalid("the slave has too few control rows".into()));
+    }
+    Ok(count < 2 * (k + 1))
+}
+
+/// Both surfaces with the same degree and knot vector along u, on [0, 1]: the lower degree raised
+/// (exact), the knots of each inserted into the other (shape kept).
+fn compatible_u(m: &NurbsSurface, s: &NurbsSurface) -> Result<(NurbsSurface, NurbsSurface), Error> {
+    use crate::degree::surface_with_degree;
+    use crate::ops::{surface_from_lines, surface_lines};
+    fn unit(x: &NurbsSurface) -> NurbsSurface {
+        let mut y = x.clone();
+        let (a, b) = x.domain_u();
+        let d = if b > a { b - a } else { 1.0 };
+        y.knots_u = x.knots_u.iter().map(|k| (k - a) / d).collect();
+        y
+    }
+    let (mut m, mut s) = (unit(m), unit(s));
+    let p = m.degree_u.max(s.degree_u);
+    if m.degree_u < p {
+        m = unit(&surface_with_degree(&m, true, p)?.0);
+    }
+    if s.degree_u < p {
+        s = unit(&surface_with_degree(&s, true, p)?.0);
+    }
+    // interior knots with multiplicities, values within 1e-10 taken as the same knot
+    fn interior(k: &[f64], p: usize) -> Vec<(f64, usize)> {
+        let mut out: Vec<(f64, usize)> = Vec::new();
+        for &x in &k[p + 1..k.len() - p - 1] {
+            match out.last_mut() {
+                Some((v, n)) if (x - *v).abs() <= 1e-10 => *n += 1,
+                _ => out.push((x, 1)),
+            }
+        }
+        out
+    }
+    fn refine(x: &NurbsSurface, want: &[(f64, usize)]) -> Result<NurbsSurface, Error> {
+        let have = interior(&x.knots_u, x.degree_u);
+        let mut lines = surface_lines(x, true);
+        for &(v, n) in want {
+            let got = have.iter().find(|(h, _)| (h - v).abs() <= 1e-10);
+            let (val, cur) = match got {
+                Some(&(h, c)) => (h, c),
+                None => (v, 0),
+            };
+            if n > cur {
+                lines = lines.iter().map(|l| l.insert_knot(val, n - cur)).collect::<Result<_, _>>()?;
+            }
+        }
+        surface_from_lines(&lines, true, x)
+    }
+    let km = interior(&m.knots_u, p);
+    let ks = interior(&s.knots_u, p);
+    let mut all: Vec<(f64, usize)> = km.clone();
+    for &(v, n) in &ks {
+        match all.iter_mut().find(|(h, _)| (*h - v).abs() <= 1e-10) {
+            Some(e) => e.1 = e.1.max(n),
+            None => all.push((v, n)),
+        }
+    }
+    all.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+    let m = refine(&m, &all)?;
+    let mut s = refine(&s, &all)?;
+    if s.knots_u.len() == m.knots_u.len() {
+        s.knots_u = m.knots_u.clone();          // the same values exactly (insertions may differ by 1e-16)
+    }
+    Ok((m, s))
+}
+
+/// Align curve `slave` (at `slave_end`) to curve `master` (at `master_end`).
+pub fn align_curve(master: &NurbsCurve, master_end: End, slave: &NurbsCurve, slave_end: End, opts: &AlignOptions) -> Result<AlignResult<NurbsCurve>, Error> {
+    let k = check_order(opts.continuity)?;
+    let m = if master_end == End::End { master.clone() } else { master.reversed() };
+    let mut s = if slave_end == End::Start { slave.clone() } else { slave.reversed() };
+    let far = check_slave(s.degree, s.points.len(), &s.knots, s.is_rational(), k)?;
+    let md = m.derivatives(m.domain().1, 3);
+    let sd = s.derivatives(s.domain().0, 3);
+    let betas = slave_frame_betas(&md, &sd, k, opts)?;
+    let targets = beta_targets(&md, betas, k);
+    solve_start_rows(&mut s.points, &s.knots, s.degree, &targets)?;
+    s.weights = None;
+    let result = if slave_end == End::Start { s } else { s.reversed() };
+    Ok(AlignResult { result, betas, far_end_affected: far })
+}
+
+/// Raise a Bezier control polygon by one degree (the curve stays the same).
+fn elevate(q: &[Vec3]) -> Vec<Vec3> {
+    let n = q.len() - 1;
+    let m = (n + 1) as f64;
+    (0..=n + 1)
+        .map(|i| {
+            let f = i as f64 / m;
+            let lo = if i > 0 { q[i - 1] * f } else { Vec3::new(0.0, 0.0, 0.0) };
+            let hi = if i <= n { q[i] * (1.0 - f) } else { Vec3::new(0.0, 0.0, 0.0) };
+            lo + hi
+        })
+        .collect()
+}
+
+/// Starting shape of a blend ("Relaxed", as Alias 2027; alias_check/BLEND_CURVE_2027.md): when the end
+/// tangent lines meet ahead of both ends at K, the parabola pa, K, pb; otherwise the cubic whose tangent
+/// lengths are a third of the chord's projection on each tangent. Raised to `degree`; the alignment that
+/// follows keeps its tangents and moves the next control points for G2/G3. On five Alias blends between
+/// lines the result is within 2.4 mm (tangent lengths within 0.3 mm).
+fn relaxed_start(pa: Vec3, ta: Vec3, pb: Vec3, tb: Vec3, degree: usize) -> Vec<Vec3> {
+    let chord = pb - pa;
+    let len = chord.norm();
+    // pa + x ta = pb - y tb, least squares; the lines must really meet
+    let (a11, a12, a22) = (1.0, ta.dot(tb), 1.0);
+    let (r1, r2) = (chord.dot(ta), chord.dot(tb));
+    let det = a11 * a22 - a12 * a12;
+    let mut cubic: Option<(f64, f64)> = None;
+    if det > 1e-8 {
+        let x = (r1 * a22 - a12 * r2) / det;
+        let y = (a11 * r2 - a12 * r1) / det;
+        let k1 = pa + ta * x;
+        let k2 = pb - tb * y;
+        let floor = 1e-9 * len;
+        if x >= -floor && y >= -floor && k1.distance(k2) <= 1e-6 * len.max(1e-300) && (x > floor || y > floor) {
+            cubic = Some((2.0 * x.max(0.0) / 3.0, 2.0 * y.max(0.0) / 3.0));
+        }
+    }
+    let (al, be) = cubic.unwrap_or_else(|| {
+        let pa_ = r1.max(0.0) / 3.0;
+        let pb_ = r2.max(0.0) / 3.0;
+        (if pa_ > 1e-9 * len { pa_ } else { len / 3.0 }, if pb_ > 1e-9 * len { pb_ } else { len / 3.0 })
+    });
+    let tiny = 1e-6 * len;
+    let mut q = vec![pa, pa + ta * al.max(tiny), pb - tb * be.max(tiny), pb];
+    while q.len() < degree + 1 {
+        q = elevate(&q);
+    }
+    if q.len() > degree + 1 {
+        // degree below 3 is not used by blend_curve (degree >= 3); keep the straight polygon
+        return (0..=degree).map(|i| pa + chord * (i as f64 / degree as f64)).collect();
+    }
+    q
+}
+
+/// Blend curve: a single Bezier span from curve `a` (at `end_a`) to curve `b`
+/// (at `end_b`), meeting each with its own continuity (G0..G3).
+/// Degree is `level_a + level_b + 1` (at least 3), so the two ends are
+/// controlled by separate control points. `tangent_scale_a/b` scale the
+/// default tangent lengths (1.0 = Alias' Relaxed shape, see `relaxed_start`).
+pub fn blend_curve(
+    a: &NurbsCurve,
+    end_a: End,
+    b: &NurbsCurve,
+    end_b: End,
+    level_a: Level,
+    level_b: Level,
+    tangent_scale_a: f64,
+    tangent_scale_b: f64,
+) -> Result<NurbsCurve, Error> {
+    let ka = check_order(level_a)?;
+    let kb = check_order(level_b)?;
+    let degree = (ka + kb + 1).max(3);
+    let pa = a.point(if end_a == End::End { a.domain().1 } else { a.domain().0 });
+    let pb = b.point(if end_b == End::End { b.domain().1 } else { b.domain().0 });
+    if pa.distance(pb) < 1e-12 {
+        return Err(Error::Invalid("the two curve ends touch; nothing to blend".into()));
+    }
+    // directions of travel along the blend at its two ends (out of a, into b)
+    let da = a.derivatives(if end_a == End::End { a.domain().1 } else { a.domain().0 }, 1)[1];
+    let db = b.derivatives(if end_b == End::End { b.domain().1 } else { b.domain().0 }, 1)[1];
+    let ta = (if end_a == End::End { da } else { -da }).normalized(1e-300);
+    let tb = (if end_b == End::Start { db } else { -db }).normalized(1e-300);
+    let pts = match (ta, tb) {
+        (Some(ta), Some(tb)) => relaxed_start(pa, ta, pb, tb, degree),
+        _ => (0..=degree).map(|i| pa + (pb - pa) * (i as f64 / degree as f64)).collect(),
+    };
+    let start = NurbsCurve::bezier(pts)?;
+    let step1 = align_curve(a, end_a, &start, End::Start, &AlignOptions { continuity: level_a, tangent_scale: tangent_scale_a, ..Default::default() })?;
+    let step2 = align_curve(b, end_b, &step1.result, End::End, &AlignOptions { continuity: level_b, tangent_scale: tangent_scale_b, ..Default::default() })?;
+    Ok(step2.result)
+}
+
+/// Blend surface between edge `edge_a` of `a` and edge `edge_b` of `b`, with
+/// its own continuity on each side (G0..G3). The two edges must be compatible
+/// (same degree, knots and control-point count along the edge). Across the
+/// blend the degree is `level_a + level_b + 1` (at least 3), so each side is
+/// controlled by its own control rows. The result runs v = 0 at `a`, v = 1 at `b`.
+#[allow(clippy::too_many_arguments)]
+pub fn blend_surface(
+    a: &NurbsSurface,
+    edge_a: Edge,
+    b: &NurbsSurface,
+    edge_b: Edge,
+    level_a: Level,
+    level_b: Level,
+    tangent_scale_a: f64,
+    tangent_scale_b: f64,
+) -> Result<NurbsSurface, Error> {
+    let ka = check_order(level_a)?;
+    let kb = check_order(level_b)?;
+    if a.is_rational() || b.is_rational() {
+        return Err(Error::Invalid("Blend Surface needs non-rational surfaces".into()));
+    }
+    let ma = a.with_edge_at_v1(edge_a);
+    let mut mb = b.with_edge_at_v1(edge_b);
+    let row = |s: &NurbsSurface| -> Vec<Vec3> { (0..s.count_u).map(|i| s.cp(i, s.count_v - 1)).collect() };
+    let ra = row(&ma);
+    let mut rb = row(&mb);
+    if ra.len() == rb.len() && ra[0].distance(rb[rb.len() - 1]) < ra[0].distance(rb[0]) {
+        mb = mb.reversed_u();
+        rb = row(&mb);
+    }
+    let same_knots = ma.knots_u.len() == mb.knots_u.len()
+        && ma.knots_u.iter().zip(&mb.knots_u).all(|(x, y)| (x - y).abs() <= 1e-12 * (1.0 + x.abs()));
+    if ma.degree_u != mb.degree_u || ma.count_u != mb.count_u || !same_knots {
+        return Err(Error::Invalid(
+            "edges are not compatible: same degree, knots and control-point count are required along both edges".into(),
+        ));
+    }
+    if !(clamped_end(&ma.knots_v, ma.degree_v) && clamped_end(&mb.knots_v, mb.degree_v)) {
+        return Err(Error::Invalid("both surfaces must be clamped at the chosen edges".into()));
+    }
+    let degree = (ka + kb + 1).max(3);
+    let nv = degree + 1;
+    let mut pts = Vec::with_capacity(ma.count_u * nv);
+    for i in 0..ma.count_u {
+        for j in 0..nv {
+            let t = j as f64 / degree as f64;
+            pts.push(ra[i] + (rb[i] - ra[i]) * t);
+        }
+    }
+    let ruled = NurbsSurface::new(ma.degree_u, degree, ma.knots_u.clone(), crate::basis::bezier_knots(degree), ma.count_u, nv, pts, None)?;
+    let s1 = align_surface(&ma, Edge::V1, &ruled, Edge::V0, &AlignOptions { continuity: level_a, tangent_scale: tangent_scale_a, ..Default::default() })?;
+    let s2 = align_surface(&mb, Edge::V1, &s1.result, Edge::V1, &AlignOptions { continuity: level_b, tangent_scale: tangent_scale_b, ..Default::default() })?;
+    Ok(s2.result)
+}
+
+fn column(s: &NurbsSurface, i: usize) -> NurbsCurve {
+    NurbsCurve {
+        degree: s.degree_v,
+        knots: s.knots_v.clone(),
+        points: (0..s.count_v).map(|j| s.cp(i, j)).collect(),
+        weights: None,
+    }
+}
+
+/// Align surface `slave` (edge `slave_edge`) to surface `master` (edge `master_edge`).
+///
+/// Both surfaces must be non-rational and share the same degree, knots and
+/// control-point count along the common boundary (make them compatible first
+/// with knot insertion / degree elevation). The boundary may run in opposite
+/// directions on the two surfaces.
+pub fn align_surface(master: &NurbsSurface, master_edge: Edge, slave: &NurbsSurface, slave_edge: Edge, opts: &AlignOptions) -> Result<AlignResult<NurbsSurface>, Error> {
+    let k = check_order(opts.continuity)?;
+    if master.is_rational() {
+        return Err(Error::Invalid("surface Align needs a non-rational master".into()));
+    }
+    let m = master.with_edge_at_v1(master_edge);
+    let mut s = slave.with_edge_at_v0(slave_edge);
+    // make the boundary run the same way on both
+    let (mu0, mu1) = m.domain_u();
+    let (su0, su1) = s.domain_u();
+    let m_start = m.point(mu0, m.domain_v().1);
+    let s_v0 = s.domain_v().0;
+    let flip = m_start.distance(s.point(su1, s_v0)) < m_start.distance(s.point(su0, s_v0));
+    if flip {
+        s = s.reversed_u();
+    }
+    let _ = mu1;
+    // Alias makes the boundaries compatible itself: same degree along the edge (the lower one raised,
+    // exact), the same knots (each side gets the other's, shape kept). Only the slave changes; the
+    // master copy is refined for the computation only. The slave keeps its own u range.
+    let (su0, su1) = s.domain_u();
+    let (m2, s2) = compatible_u(&m, &s)?;
+    let m = m2;
+    s = s2;
+    let same_knots = m.knots_u.len() == s.knots_u.len()
+        && m.knots_u.iter().zip(&s.knots_u).all(|(a, b)| (a - b).abs() <= 1e-12 * (1.0 + a.abs()));
+    if m.degree_u != s.degree_u || m.count_u != s.count_u || !same_knots {
+        return Err(Error::Invalid(
+            "boundaries are not compatible: same degree, knots and control-point count are required along the shared edge".into(),
+        ));
+    }
+    let far = check_slave(s.degree_v, s.count_v, &s.knots_v, s.is_rational(), k)?;
+
+    let v_end = m.domain_v().1;
+    let v_start = s.domain_v().0;
+    let pairs: Vec<(Vec<Vec3>, Vec<Vec3>)> = (0..m.count_u)
+        .map(|i| (column(&m, i).derivatives(v_end, 3), column(&s, i).derivatives(v_start, 3)))
+        .collect();
+    let betas = default_betas(&pairs, k, opts)?;
+    for (i, (md, _)) in pairs.iter().enumerate() {
+        let targets = beta_targets(md, betas, k);
+        let mut col: Vec<Vec3> = (0..s.count_v).map(|j| s.cp(i, j)).collect();
+        solve_start_rows(&mut col, &s.knots_v, s.degree_v, &targets)?;
+        for (j, p) in col.into_iter().enumerate() {
+            let idx = s.idx(i, j);
+            s.points[idx] = p;
+        }
+    }
+    s.weights = None;
+    s.knots_u = s.knots_u.iter().map(|k| su0 + k * (su1 - su0)).collect();
+    if flip {
+        s = s.reversed_u();
+    }
+    Ok(AlignResult { result: s.undo_edge_at_v0(slave_edge), betas, far_end_affected: far })
+}

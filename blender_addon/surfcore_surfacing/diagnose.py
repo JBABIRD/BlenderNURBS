@@ -1,0 +1,645 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Deviation and continuity diagnostics (Alias Locators > Deviation, Evaluate > Continuity).
+
+Option names and defaults as read in Alias 2027 (alias_check/DIAGNOSTICS_2027.md).
+
+    Curve to Curve       pick the curve to measure from, then the curve to measure to: min / max /
+                         mean deviation locators and a comb (Length True / Projected, Modify Range)
+    Curve to Surface     pick the curve, then the surface (the surface's trim is respected)
+    Surface to Surface   pick the surface to measure from, then the reference surface
+    Surface Continuity   pick surfaces: every edge that meets another picked surface is checked
+                         for G0 / G1 / G2 (Find) against the scene's tolerances; coloured marks
+                         along the edge (green: as found, yellow: one level less, orange: G0 only,
+                         red: gap), optional labels and comb
+    Curve Continuity     pick curves: every pair of ends that meet is checked the same way
+
+The results are locators (key `sc_locator`, kinds DEVIATION / CONTINUITY): they stay until
+deleted (Delete Locators), except a continuity check with Locator Persistence off, which the
+next check replaces. Values are drawn in mm.
+"""
+import json
+import math
+
+import bpy
+import numpy as np
+from bpy.props import BoolProperty, EnumProperty, FloatProperty
+
+from .measure import LOC_KEY
+
+GREEN, YELLOW, ORANGE, RED = (0.2, 0.9, 0.3), (1.0, 0.9, 0.2), (1.0, 0.55, 0.1), (1.0, 0.2, 0.2)
+COMB = (0.35, 0.75, 1.0)
+MARK = (1.0, 0.8, 0.3)
+PER_SPAN = 20          # samples per span (Alias' default 'Number Per Span' of the edge diagnostics)
+
+
+def _sc():
+    from . import sc
+    return sc
+
+
+def _mm(scene):
+    from .units import mm_per_unit
+    return mm_per_unit(scene)
+
+
+# --------------------------------------------------------------------------- inputs
+
+def face_of(ob):
+    """(world surface tuple, trim loops in uv; [] = untrimmed)."""
+    from . import surface_tuple
+    from .importing import TRIM_KEY
+    loops = []
+    if TRIM_KEY in ob:
+        try:
+            loops = [[(float(p[0]), float(p[1])) for p in lp] for lp in json.loads(ob[TRIM_KEY])["loops"]]
+        except (ValueError, KeyError, TypeError):
+            loops = []
+    return surface_tuple(ob, world=True), loops
+
+
+def inside(loops, uv):
+    """Even-odd test over all loops (vectorised over uv: (n, 2))."""
+    uv = np.asarray(uv, dtype=float)
+    if not loops:
+        return np.ones(len(uv), dtype=bool)
+    res = np.zeros(len(uv), dtype=bool)
+    x, y = uv[:, 0], uv[:, 1]
+    for lp in loops:
+        if len(lp) < 3:
+            continue
+        P = np.asarray(lp, dtype=float)
+        Q = np.roll(P, 1, axis=0)
+        for (xi, yi), (xj, yj) in zip(P, Q):
+            if yi == yj:
+                continue
+            cross = ((yi > y) != (yj > y)) & (x < (xj - xi) * (y - yi) / (yj - yi) + xi)
+            res ^= cross
+    return res
+
+
+def _spans(knots, deg):
+    inner = knots[deg:len(knots) - deg]
+    return max(len(set(round(k, 12) for k in inner)) - 1, 1)
+
+
+def surface_samples(S, loops, per_span=10, cap=80):
+    """Grid points of a face inside its trim: (uv array, point array)."""
+    from .surfedit import domain
+    (u0, u1), (v0, v1) = domain(S)
+    nu = min(max(_spans(S[2], S[0]) * per_span, 10), cap) + 1
+    nv = min(max(_spans(S[3], S[1]) * per_span, 10), cap) + 1
+    uu, vv = np.meshgrid(np.linspace(u0, u1, nu), np.linspace(v0, v1, nv), indexing="ij")
+    uv = np.stack([uu.ravel(), vv.ravel()], axis=1)
+    uv = uv[inside(loops, uv)]
+    if not len(uv):
+        return uv, np.zeros((0, 3))
+    pts = np.array(_sc().surface_eval(S, [tuple(map(float, q)) for q in uv])[0])
+    return uv, pts
+
+
+def _project(pts, view):
+    """Points moved along the view direction into the plane through the origin."""
+    v = np.asarray(view, dtype=float)
+    v = v / (np.linalg.norm(v) or 1.0)
+    P = np.asarray(pts, dtype=float)
+    return P - np.outer(P @ v, v)
+
+
+# --------------------------------------------------------------------------- locators
+
+def new_locator(context, kind, name, data, transient=False):
+    if transient:
+        for o in [o for o in context.scene.objects if LOC_KEY in o]:
+            try:
+                d = json.loads(o[LOC_KEY])
+            except ValueError:
+                continue
+            if d.get("kind") == kind and d.get("transient"):
+                bpy.data.objects.remove(o)
+    ob = bpy.data.objects.new(name, None)
+    ob.empty_display_type = 'PLAIN_AXES'
+    ob.empty_display_size = 1e-6
+    ob.location = data["pts"][0]
+    ob[LOC_KEY] = json.dumps({"kind": kind, "transient": transient, **data})
+    context.collection.objects.link(ob)
+    return ob
+
+
+def _r(p):
+    return [round(float(x), 9) for x in p]
+
+
+def _comb(P, Q, d, length):
+    """Whiskers from P toward Q, scaled so the longest is a tenth of `length`."""
+    dmax = float(np.max(d)) if len(d) else 0.0
+    if dmax <= 0 or length <= 0:
+        return []
+    k = 0.1 * length / dmax
+    segs, tips = [], []
+    for p, q, dd in zip(P, Q, d):
+        v = q - p
+        n = np.linalg.norm(v)
+        tip = p + (v / n * dd * k if n > 0 else 0.0)
+        segs.append([_r(p), _r(tip)])
+        tips.append(tip)
+    segs += [[_r(a), _r(b)] for a, b in zip(tips[:-1], tips[1:])]
+    return segs
+
+
+def deviation_locator(context, name, P, Q, d, opts, extent, transient=False):
+    """Locator with min / max / mean marks (lines from the measured point to its closest point)."""
+    mm = _mm(context.scene)
+    i_max, i_min = int(np.argmax(d)), int(np.argmin(d))
+    mean = float(np.mean(d))
+    marks, tags, segs = [], [], []
+    items = []
+    if opts.get("max", True):
+        items.append(("Max", i_max))
+    if opts.get("min", True):
+        items.append(("Min", i_min))
+    for tag, i in items:
+        marks.append([_r(P[i]), _r(Q[i])])
+        tags.append([_r(P[i]), f"{tag} {d[i] * mm:.4f}"])
+    if opts.get("mean", False):
+        i_mean = int(np.argmin(np.abs(d - mean)))
+        tags.append([_r(P[i_mean]), f"Mean {mean * mm:.4f}"])
+    if opts.get("comb", True):
+        segs = _comb(P, Q, d, extent)
+    summary = f"max {d[i_max] * mm:.4f} mm, min {d[i_min] * mm:.4f} mm, mean {mean * mm:.4f} mm"
+    data = {"pts": [_r(P[i_max])], "label": "", "summary": summary,
+            "segs": segs, "seg_color": list(COMB), "marks": marks, "tags": tags,
+            "value": {"max": float(d[i_max] * mm), "min": float(d[i_min] * mm), "mean": mean * mm}}
+    return new_locator(context, "DEVIATION", name, data, transient), summary
+
+
+# --------------------------------------------------------------------------- deviation tools
+
+class _DeviationShow:
+    show_min: BoolProperty(name="Show Min.", default=True)
+    show_max: BoolProperty(name="Show Max.", default=True)
+    show_mean: BoolProperty(name="Show Mean", default=False)
+    show_comb: BoolProperty(name="Show Comb", default=True)
+
+    def _opts(self):
+        return {"min": self.show_min, "max": self.show_max, "mean": self.show_mean, "comb": self.show_comb}
+
+
+def _inputs(context, want):
+    """The picked inputs in pick order, checked against want ('C'/'S' per input)."""
+    from . import is_surface
+    from .curves import is_sc_curve
+    from .prompts import _picked_inputs
+    obs = [o for o in _picked_inputs(context) if is_surface(o) or is_sc_curve(o)]
+    curves_ = [o for o in obs if is_sc_curve(o)]
+    surfs = [o for o in obs if is_surface(o)]
+    out = []
+    for w in want:
+        pool = curves_ if w == "C" else surfs
+        if not pool:
+            return None
+        out.append(pool.pop(0))
+    return out
+
+
+def curve_samples(crv, t0=0.0, t1=1.0, per_span=50):
+    res = _sc().curve_samples(crv, per_span, t0, t1, False)
+    return np.array([r[0] for r in res]), np.array([r[1] for r in res])
+
+
+def _length(P):
+    return float(np.sum(np.linalg.norm(np.diff(P, axis=0), axis=1))) if len(P) > 1 else 0.0
+
+
+class SURFCORE_OT_dev_curve_curve(_DeviationShow, bpy.types.Operator):
+    """Curve to Curve: deviation from the first picked curve to the second (min, max, mean, comb)"""
+    bl_idname = "surfcore.dev_curve_curve"
+    bl_label = "Curve to Curve"
+    bl_options = {'REGISTER', 'UNDO'}
+    length: EnumProperty(name="Length", items=[("TRUE", "True", "distance in space"),
+                                              ("PROJECTED", "Projected", "distance seen along the view direction")],
+                         default="TRUE")
+    modify_range: BoolProperty(name="Modify Range", default=True)
+    start: FloatProperty(name="Start", default=0.0, min=0.0, max=1.0, precision=4, subtype='FACTOR')
+    end: FloatProperty(name="End", default=1.0, min=0.0, max=1.0, precision=4, subtype='FACTOR')
+    sc_view: bpy.props.FloatVectorProperty(size=3, default=(0.0, 0.0, 0.0), options={'HIDDEN', 'SKIP_SAVE'})
+
+    def draw(self, context):
+        L = self.layout
+        L.prop(self, "length", expand=True)
+        for p in ("show_min", "show_max", "show_mean", "show_comb", "modify_range"):
+            L.prop(self, p)
+        col = L.column()
+        col.enabled = self.modify_range
+        col.prop(self, "start")
+        col.prop(self, "end")
+
+    def execute(self, context):
+        from .curveedit import view_axis, world
+        obs = _inputs(context, "CC")
+        if obs is None:
+            self.report({'INFO'}, "Curve to Curve: pick the curve to measure from, then the other curve")
+            return {'CANCELLED'}
+        a, b = world(obs[0]), world(obs[1])
+        t0, t1 = (self.start, self.end) if self.modify_range else (0.0, 1.0)
+        if abs(t1 - t0) < 1e-9:
+            self.report({'INFO'}, "Curve to Curve: Start and End are the same")
+            return {'CANCELLED'}
+        _u, P = curve_samples(a, t0, t1)
+        sc = _sc()
+        if self.length == "PROJECTED":
+            view = view_axis(self, context)
+            bp = (b[0], b[1], [tuple(map(float, p)) for p in _project(b[2], view)], b[3])
+            res = sc.curve_closest_many(bp, [tuple(map(float, p)) for p in _project(P, view)])
+            ub = [r[0] for r in res]
+            Q = np.array([sc.curve_eval(b, float(u), 0)[0] for u in ub])
+            d = np.linalg.norm(_project(Q, view) - _project(P, view), axis=1)
+        else:
+            res = sc.curve_closest_many(b, [tuple(map(float, p)) for p in P])
+            Q = np.array([r[1] for r in res])
+            d = np.linalg.norm(Q - P, axis=1)
+        _ob, summary = deviation_locator(context, "curve_curve_deviation", P, Q, d, self._opts(), _length(P))
+        self.report({'INFO'}, f"Curve to Curve {obs[0].name} -> {obs[1].name}: {summary}")
+        return {'FINISHED'}
+
+
+class SURFCORE_OT_dev_curve_surface(_DeviationShow, bpy.types.Operator):
+    """Curve to Surface: deviation from the picked curve to the picked surface (its trim respected)"""
+    bl_idname = "surfcore.dev_curve_surface"
+    bl_label = "Curve to Surface"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def execute(self, context):
+        from .curveedit import world
+        obs = _inputs(context, "CS")
+        if obs is None:
+            self.report({'INFO'}, "Curve to Surface: pick a curve and a surface")
+            return {'CANCELLED'}
+        _u, P = curve_samples(world(obs[0]))
+        S, loops = face_of(obs[1])
+        res = _sc().face_closest_many(S, loops, [tuple(map(float, p)) for p in P])
+        Q = np.array([r[2] for r in res])
+        d = np.array([r[3] for r in res])
+        _ob, summary = deviation_locator(context, "curve_surface_deviation", P, Q, d, self._opts(), _length(P))
+        self.report({'INFO'}, f"Curve to Surface {obs[0].name} -> {obs[1].name}: {summary}")
+        return {'FINISHED'}
+
+
+class SURFCORE_OT_dev_surface_surface(_DeviationShow, bpy.types.Operator):
+    """Surface to Surface: deviation from the first picked surface to the second (both trims respected)"""
+    bl_idname = "surfcore.dev_surface_surface"
+    bl_label = "Surface to Surface"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def execute(self, context):
+        obs = _inputs(context, "SS")
+        if obs is None:
+            self.report({'INFO'}, "Surface to Surface: pick the surface to measure from, then the reference")
+            return {'CANCELLED'}
+        Sa, la = face_of(obs[0])
+        _uv, P = surface_samples(Sa, la)
+        if not len(P):
+            self.report({'WARNING'}, f"Surface to Surface: no points inside the trim of {obs[0].name}")
+            return {'CANCELLED'}
+        Sb, lb = face_of(obs[1])
+        res = _sc().face_closest_many(Sb, lb, [tuple(map(float, p)) for p in P])
+        Q = np.array([r[2] for r in res])
+        d = np.array([r[3] for r in res])
+        opts = self._opts()
+        opts["comb"] = False                       # a comb over a grid is not readable; marks only
+        ext = float(np.linalg.norm(P.max(axis=0) - P.min(axis=0)))
+        ob, summary = deviation_locator(context, "surface_surface_deviation", P, Q, d, opts, ext)
+        if self.show_comb:                         # whiskers at the grid points, scaled to the part
+            data = json.loads(ob[LOC_KEY])
+            dmax = float(d.max())
+            if dmax > 0:
+                k = 0.1 * ext / dmax
+                data["segs"] = [[_r(p), _r(p + (q - p) / (np.linalg.norm(q - p) or 1.0) * dd * k)]
+                                for p, q, dd in zip(P, Q, d)]
+            ob[LOC_KEY] = json.dumps(data)
+        self.report({'INFO'}, f"Surface to Surface {obs[0].name} -> {obs[1].name}: {summary}")
+        return {'FINISHED'}
+
+
+# --------------------------------------------------------------------------- continuity
+
+LEVELS = ("G0", "G1", "G2")
+
+
+def _level(gap, ang, d2, scene):
+    """0: gap, 1: G0, 2: G1, 3: G2."""
+    if gap > scene.surfcore_tol_position:
+        return 0
+    if ang > scene.surfcore_tol_angle:
+        return 1
+    if d2 > scene.surfcore_tol_curv / 100.0:
+        return 2
+    return 3
+
+
+def _colour(level, want):
+    """want: 1 = G0, 2 = G1, 3 = G2."""
+    if level >= want:
+        return GREEN
+    if level == 0:
+        return RED
+    return YELLOW if level == want - 1 else ORANGE
+
+
+def boundary_uv(S, loops, spacing, per_span=PER_SPAN):
+    """Boundary polylines of a face in uv: the trim loops, or the four parameter edges."""
+    from .surfedit import domain
+    sc = _sc()
+    out = []
+    if loops:
+        for lp in loops:
+            L = np.asarray(lp + lp[:1], dtype=float)
+            P = np.array(sc.surface_eval(S, [tuple(map(float, q)) for q in L])[0])
+            seg = np.linalg.norm(np.diff(P, axis=0), axis=1)
+            acc = np.concatenate([[0.0], np.cumsum(seg)])
+            if acc[-1] <= 0:
+                continue
+            n = max(int(per_span * max(_spans(S[2], S[0]), _spans(S[3], S[1]))), 8) * 2
+            s = np.linspace(0.0, acc[-1], n + 1)
+            u = np.interp(s, acc, L[:, 0])
+            v = np.interp(s, acc, L[:, 1])
+            out.append(np.stack([u, v], axis=1))
+        return out
+    (u0, u1), (v0, v1) = domain(S)
+    for fixed, val, lo, hi, k in (("v", v0, u0, u1, 2), ("u", u1, v0, v1, 3), ("v", v1, u0, u1, 2), ("u", u0, v0, v1, 3)):
+        deg = S[0] if k == 2 else S[1]
+        knots = sorted(set(round(x, 12) for x in S[k][deg:len(S[k]) - deg]))
+        ts = np.concatenate([np.linspace(a, b, per_span + 1)[:-1] for a, b in zip(knots[:-1], knots[1:])] + [[knots[-1]]])
+        if spacing == "LENGTH":
+            uv = np.stack([ts, np.full_like(ts, val)] if fixed == "v" else [np.full_like(ts, val), ts], axis=1)
+            P = np.array(sc.surface_eval(S, [tuple(map(float, q)) for q in uv])[0])
+            acc = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(P, axis=0), axis=1))])
+            if acc[-1] > 0:
+                ts = np.interp(np.linspace(0, acc[-1], len(ts)), acc, ts)
+        uv = np.stack([ts, np.full_like(ts, val)] if fixed == "v" else [np.full_like(ts, val), ts], axis=1)
+        out.append(uv)
+    return out
+
+
+def match_runs(Sa, uvs, fb, near):
+    """edge_match of a's boundary samples against face b, cut into runs of samples within `near`."""
+    rows = _sc().edge_match(Sa, [tuple(map(float, q)) for q in uvs], fb[0], fb[1])
+    runs, cur = [], []
+    for r in rows:
+        if r[2] <= near:
+            cur.append(r)
+        elif cur:
+            runs.append(cur)
+            cur = []
+    if cur:
+        runs.append(cur)
+    return [r for r in runs if len(r) >= 2]
+
+
+class SURFCORE_OT_surface_continuity(bpy.types.Operator):
+    """Surface Continuity: check G0 / G1 / G2 along every edge where the picked surfaces meet"""
+    bl_idname = "surfcore.surface_continuity"
+    bl_label = "Surface Continuity"
+    bl_options = {'REGISTER', 'UNDO'}
+    find: EnumProperty(name="Find", items=[("G0", "G0 Positional", ""), ("G1", "G1 Tangent", ""),
+                                          ("G2", "G2 Curvature", "")], default="G2")
+    spacing: EnumProperty(name="Check Spacing By", items=[("LENGTH", "Arc Length", ""), ("SPAN", "# Per Span", "")],
+                          default="SPAN")
+    persistence: BoolProperty(name="Locator Persistence", default=True)
+    max_labels: BoolProperty(name="Show Max. Labels", default=False)
+    edge_labels: BoolProperty(name="Show Edge Labels", default=False)
+    comb: BoolProperty(name="Show Comb", default=False)
+
+    def execute(self, context):
+        from . import is_surface
+        from .prompts import _picked_inputs
+        scene = context.scene
+        obs = [o for o in _picked_inputs(context) if is_surface(o)]
+        if len(obs) < 2:
+            self.report({'INFO'}, "Surface Continuity: pick the surfaces that meet (2 or more)")
+            return {'CANCELLED'}
+        faces = {o.name: face_of(o) for o in obs}
+        near = max(50 * scene.surfcore_tol_position, 0.5 / _mm(scene))
+        want = LEVELS.index(self.find) + 1
+        mm = _mm(scene)
+        dots, tags, segs, seg_cols = [], [], [], []
+        edges, worst = 0, 3
+        for i, a in enumerate(obs):
+            for b in obs[i + 1:]:
+                best = None
+                for x, y in ((a, b), (b, a)):
+                    Sx, lx = faces[x.name]
+                    runs = []
+                    for uvs in boundary_uv(Sx, lx, self.spacing):
+                        runs += match_runs(Sx, uvs, faces[y.name], near)
+                    n = sum(len(r) for r in runs)
+                    if runs and (best is None or n > best[0]):
+                        best = (n, x, y, runs)
+                if best is None:
+                    continue
+                _n, x, y, runs = best
+                for run in runs:
+                    edges += 1
+                    lv = [_level(r[2], r[3], r[6], scene) for r in run]
+                    for r, l in zip(run, lv):
+                        dots.append([_r(r[0]), list(_colour(l, want))])
+                    elev = min(lv)
+                    worst = min(worst, elev)
+                    P = np.array([r[0] for r in run])
+                    mid = run[len(run) // 2][0]
+                    if self.edge_labels:
+                        tags.append([_r(mid), ("gap" if elev == 0 else LEVELS[elev - 1]) + f"  {x.name} / {y.name}"])
+                    q = {"G0": 2, "G1": 3, "G2": 6}[self.find]
+                    vals = np.array([r[q] for r in run])
+                    k = int(np.argmax(vals))
+                    if self.max_labels:
+                        txt = {"G0": f"{vals[k] * mm:.4f} mm", "G1": f"{vals[k]:.4f} deg",
+                               "G2": f"{vals[k] * 100:.3f} %"}[self.find]
+                        tags.append([_r(run[k][0]), f"max {txt}"])
+                    if self.comb and vals.max() > 0:
+                        sc_ = 0.1 * _length(P) / vals.max()
+                        tips = [np.array(r[0]) + np.array(r[7]) * v * sc_ for r, v in zip(run, vals)]
+                        segs += [[_r(r[0]), _r(t)] for r, t in zip(run, tips)]
+                        segs += [[_r(t0), _r(t1)] for t0, t1 in zip(tips[:-1], tips[1:])]
+        if not edges:
+            self.report({'INFO'}, "Surface Continuity: the picked surfaces do not meet")
+            return {'CANCELLED'}
+        anchor = dots[0][0]
+        res = "gap" if worst == 0 else LEVELS[worst - 1]
+        summary = f"{edges} edge{'s' if edges != 1 else ''}, lowest {res} (asked {self.find})"
+        new_locator(context, "CONTINUITY", "surface_continuity",
+                    {"pts": [anchor], "label": "", "summary": summary, "dots": dots, "tags": tags,
+                     "segs": segs, "seg_color": list(COMB), "find": self.find, "lowest": res},
+                    transient=not self.persistence)
+        self.report({'INFO'}, f"Surface Continuity: {summary}")
+        return {'FINISHED'}
+
+
+def _end_frame(crv, end):
+    """(point, unit tangent pointing out of the curve, curvature vector) at an end."""
+    from .curveedit import _domain
+    a, b = _domain(crv)
+    u = b if end else a
+    p, d1, d2 = (np.array(x, dtype=float) for x in _sc().curve_eval(crv, float(u), 2)[:3])
+    s = np.linalg.norm(d1)
+    if s == 0:
+        return p, np.zeros(3), np.zeros(3)
+    t = d1 / s
+    kv = (d2 - t * (d2 @ t)) / (s * s)
+    return p, (t if end else -t), kv
+
+
+class SURFCORE_OT_curve_continuity(bpy.types.Operator):
+    """Curve Continuity: check G0 / G1 / G2 where the ends of the picked curves meet"""
+    bl_idname = "surfcore.curve_continuity"
+    bl_label = "Curve Continuity"
+    bl_options = {'REGISTER', 'UNDO'}
+    find: EnumProperty(name="Find", items=[("G0", "G0 Positional", ""), ("G1", "G1 Tangent", ""),
+                                          ("G2", "G2 Curvature", "")], default="G2")
+    persistence: BoolProperty(name="Locator Persistence", default=True)
+
+    def execute(self, context):
+        from .curves import is_sc_curve
+        from .curveedit import world
+        from .prompts import _picked_inputs
+        scene = context.scene
+        obs = [o for o in _picked_inputs(context) if is_sc_curve(o)]
+        if len(obs) < 2:
+            self.report({'INFO'}, "Curve Continuity: pick the curves that meet (2 or more)")
+            return {'CANCELLED'}
+        near = max(50 * scene.surfcore_tol_position, 0.5 / _mm(scene))
+        want = LEVELS.index(self.find) + 1
+        mm = _mm(scene)
+        ends = [(o, e, *_end_frame(world(o), e)) for o in obs for e in (0, 1)]
+        dots, tags, lines, worst = [], [], [], 3
+        for i, (oa, ea, pa, ta, ka) in enumerate(ends):
+            for ob_, eb, pb, tb, kb in ends[i + 1:]:
+                if ob_ is oa:
+                    continue
+                gap = float(np.linalg.norm(pb - pa))
+                if gap > near:
+                    continue
+                ang = math.degrees(math.acos(min(1.0, abs(float(-ta @ tb))))) if ta.any() and tb.any() else 0.0
+                na, nb = np.linalg.norm(ka), np.linalg.norm(kb)
+                d2 = float(np.linalg.norm(ka - kb) / (na + nb)) if na + nb > 1e-12 else 0.0
+                lv = _level(gap, ang, d2, scene)
+                worst = min(worst, lv)
+                dots.append([_r(pa), list(_colour(lv, want))])
+                txt = "gap" if lv == 0 else LEVELS[lv - 1]
+                tags.append([_r(pa), f"{txt}  gap {gap * mm:.4f} mm, {ang:.4f} deg, curvature {d2 * 100:.3f} %"])
+                lines.append(f"{oa.name}/{ob_.name}: {txt}")
+        if not dots:
+            self.report({'INFO'}, "Curve Continuity: no ends of the picked curves meet")
+            return {'CANCELLED'}
+        res = "gap" if worst == 0 else LEVELS[worst - 1]
+        new_locator(context, "CONTINUITY", "curve_continuity",
+                    {"pts": [dots[0][0]], "label": "", "summary": "; ".join(lines), "dots": dots, "tags": tags,
+                     "find": self.find, "lowest": res}, transient=not self.persistence)
+        self.report({'INFO'}, f"Curve Continuity: {'; '.join(lines)}")
+        return {'FINISHED'}
+
+
+# --------------------------------------------------------------------------- gap check
+
+def gap_sections(guide, faces, n, t0=0.0, t1=1.0):
+    """Gap Check at n sections evenly by arc length along the guide curve (between t0 and t1 of its
+    parameter range): at each, the closest points of the two faces nearest the guide point. Returns
+    (guide points, points on the first, points on the second, gaps, angles between the normals in degrees,
+    (index of the first face, of the second) per section)."""
+    sc = _sc()
+    _u, D = curve_samples(guide, t0, t1, per_span=200)
+    L = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(D, axis=0), axis=1))])
+    want = np.linspace(0.0, L[-1], max(n, 2)) if n >= 2 else np.array([0.5 * L[-1]])
+    G = np.array([[np.interp(w, L, D[:, j]) for j in range(3)] for w in want])
+    near = [sc.face_closest_many(S, loops, [tuple(map(float, g)) for g in G]) for S, loops in faces]
+    P, Q, gaps, angs, pairs = [], [], [], [], []
+    for i in range(len(G)):
+        order = sorted(range(len(faces)), key=lambda f: near[f][i][3])
+        a, b = order[0], order[1]
+        ra, rb = near[a][i], near[b][i]
+        pa, pb = np.array(ra[2]), np.array(rb[2])
+        na, nb = np.array(ra[4]), np.array(rb[4])
+        c = abs(float(np.dot(na, nb))) if np.linalg.norm(na) > 0 and np.linalg.norm(nb) > 0 else 1.0
+        P.append(pa)
+        Q.append(pb)
+        gaps.append(float(np.linalg.norm(pb - pa)))
+        angs.append(float(np.degrees(np.arccos(min(1.0, c)))))
+        pairs.append((a, b))
+    return G, np.array(P), np.array(Q), np.array(gaps), np.array(angs), pairs
+
+
+class SURFCORE_OT_gap_check(bpy.types.Operator):
+    """Gap Check: along a guide curve, the gap and the angle between the surfaces on either side at evenly
+    spaced sections; min / max on a comb locator (Alias' option defaults)"""
+    bl_idname = "surfcore.gap_check"
+    bl_label = "Gap Check"
+    bl_options = {'REGISTER', 'UNDO'}
+    num_sections: bpy.props.IntProperty(name="Number of Sections", default=10, min=1, max=1000)
+    tol_g0: FloatProperty(name="G0 Tolerance", default=0.00001, min=0.0, unit='LENGTH', precision=4,
+                          description="Gaps above it are reported (Alias default 0.01 mm)")
+    tol_g1: FloatProperty(name="G1 Tolerance", default=0.001745, min=0.0, subtype='ANGLE', precision=2,
+                          description="Angles between the normals above it are reported (Alias default 0.1 degrees)")
+    show_min: BoolProperty(name="Show Min.", default=True)
+    show_max: BoolProperty(name="Show Max.", default=True)
+    show_comb: BoolProperty(name="Show Comb", default=True)
+    clip: BoolProperty(name="Clip", default=False, description="Check only a part of the guide curve")
+    clip_start: FloatProperty(name="Start", default=0.0, min=0.0, max=1.0, precision=4, subtype='FACTOR')
+    clip_end: FloatProperty(name="End", default=1.0, min=0.0, max=1.0, precision=4, subtype='FACTOR')
+
+    def draw(self, context):
+        L = self.layout
+        for p in ("num_sections", "tol_g0", "tol_g1", "show_min", "show_max", "show_comb", "clip"):
+            L.prop(self, p)
+        col = L.column()
+        col.enabled = self.clip
+        col.prop(self, "clip_start")
+        col.prop(self, "clip_end")
+
+    def execute(self, context):
+        from . import is_surface
+        from .curves import is_sc_curve
+        from .curveedit import world
+        from .prompts import _picked_inputs
+        obs = _picked_inputs(context)
+        guides = [o for o in obs if is_sc_curve(o)]
+        surfs = [o for o in obs if is_surface(o)]
+        if not guides or len(surfs) < 2:
+            self.report({'INFO'}, "Gap Check: pick the guide curve, then the surfaces on both sides of the gap")
+            return {'CANCELLED'}
+        t0, t1 = (self.clip_start, self.clip_end) if self.clip else (0.0, 1.0)
+        if abs(t1 - t0) < 1e-9:
+            self.report({'INFO'}, "Gap Check: Start and End are the same")
+            return {'CANCELLED'}
+        G, P, Q, d, ang, _pairs = gap_sections(world(guides[0]), [face_of(o) for o in surfs], self.num_sections,
+                                               min(t0, t1), max(t0, t1))
+        opts = {"min": self.show_min, "max": self.show_max, "mean": False, "comb": self.show_comb}
+        ob, summary = deviation_locator(context, "gap_check", P, Q, d, opts, _length(G))
+        data = json.loads(ob[LOC_KEY])
+        mm = _mm(context.scene)
+        over0 = int((d > self.tol_g0).sum())
+        over1 = int((np.radians(ang) > self.tol_g1).sum())
+        data["value"].update({"angle_max": float(ang.max()), "angle_min": float(ang.min()),
+                              "over_g0": over0, "over_g1": over1, "sections": len(d)})
+        if self.show_max:
+            i = int(np.argmax(ang))
+            data["tags"].append([_r(0.5 * (P[i] + Q[i])), f"Max angle {ang[i]:.3f} deg"])
+        ob[LOC_KEY] = json.dumps(data)
+        self.report({'WARNING' if over0 or over1 else 'INFO'},
+                    f"Gap Check ({len(d)} sections): gap {summary.split(', mean')[0]}; angle max {ang.max():.3f} deg; "
+                    f"above tolerance: G0 {over0} (tol {self.tol_g0 * mm:.4g} mm), G1 {over1} "
+                    f"(tol {np.degrees(self.tol_g1):.3g} deg)")
+        return {'FINISHED'}
+
+
+CLASSES = (SURFCORE_OT_dev_curve_curve, SURFCORE_OT_dev_curve_surface, SURFCORE_OT_dev_surface_surface,
+           SURFCORE_OT_surface_continuity, SURFCORE_OT_curve_continuity, SURFCORE_OT_gap_check)
+
+
+def register():
+    from .prompts import prepare
+    for c in CLASSES:
+        bpy.utils.register_class(prepare(c))
+
+
+def unregister():
+    for c in reversed(CLASSES):
+        bpy.utils.unregister_class(c)

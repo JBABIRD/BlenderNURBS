@@ -1,0 +1,264 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Surface Fillet between surface sets: sections G1 / G2 / G3, explicit control, surface types.
+use surfcore::build::{curvature_shape, g1_tangent_shape, Section};
+use surfcore::curve::NurbsCurve;
+use surfcore::fillet_sets::{fillet_sets, FilletOptions, FilletPiece, FilletSurfaceType};
+use surfcore::surface::NurbsSurface;
+use surfcore::vec3::Vec3;
+
+fn v(x: f64, y: f64, z: f64) -> Vec3 {
+    Vec3::new(x, y, z)
+}
+
+fn line(a: Vec3, b: Vec3) -> NurbsCurve {
+    NurbsCurve::bezier(vec![a, b]).unwrap()
+}
+
+/// Floor z = 0 between x 500 and 800, y from y0 to y1.
+fn floor(y0: f64, y1: f64) -> NurbsSurface {
+    surfcore::surfaces::skin(&[line(v(500.0, y0, 0.0), v(500.0, y1, 0.0)), line(v(800.0, y0, 0.0), v(800.0, y1, 0.0))]).unwrap()
+}
+
+/// Wall x = 700 between z -50 and 100, y from y0 to y1.
+fn wall(y0: f64, y1: f64) -> NurbsSurface {
+    surfcore::surfaces::skin(&[line(v(700.0, y0, 100.0), v(700.0, y1, 100.0)), line(v(700.0, y0, -50.0), v(700.0, y1, -50.0))]).unwrap()
+}
+
+/// A valley floor z = h ((x - 650) / 150)^2, y from 0 to 300 (curvature 2 h / 150^2 at x = 650).
+fn valley(h: f64) -> NurbsSurface {
+    let mut pts = Vec::new();
+    for (x, z) in [(500.0, h), (650.0, -h), (800.0, h)] {
+        for y in [0.0, 300.0] {
+            pts.push(v(x, y, z));
+        }
+    }
+    NurbsSurface::bezier(3, 2, pts).unwrap()
+}
+
+fn all_points(ps: &[FilletPiece]) -> Vec<Vec3> {
+    ps.iter().flat_map(|p| p.surface.points.clone()).collect()
+}
+
+/// The fillet in the corner x < 700 above the floor, whatever the input normals.
+fn corner(a: &[NurbsSurface], b: &[NurbsSurface], o: &FilletOptions) -> Vec<FilletPiece> {
+    for sa in [1.0, -1.0] {
+        for sb in [1.0, -1.0] {
+            let Ok(ps) = fillet_sets(a, b, &vec![sa; a.len()], &vec![sb; b.len()], o) else { continue };
+            let pts = all_points(&ps);
+            if pts.iter().all(|p| p.x <= 700.0 + 1e-3 && p.z >= -1e-3) && pts.iter().any(|p| p.z > 1.0) {
+                return ps;
+            }
+        }
+    }
+    panic!("no fillet in the corner");
+}
+
+fn bbox(pts: &[Vec3]) -> (Vec3, Vec3) {
+    let lo = pts.iter().fold(v(f64::MAX, f64::MAX, f64::MAX), |a, p| v(a.x.min(p.x), a.y.min(p.y), a.z.min(p.z)));
+    let hi = pts.iter().fold(v(f64::MIN, f64::MIN, f64::MIN), |a, p| v(a.x.max(p.x), a.y.max(p.y), a.z.max(p.z)));
+    (lo, hi)
+}
+
+#[test]
+fn one_pair_g1_tangent_as_alias() {
+    // Alias 2027 default Surface Fillet (G1 Tangent, center radius 5, form 0.5) on the 90 degree
+    // corner: contacts 7.4359 from the corner (alias_check/FILLET_2027.md)
+    let o = FilletOptions { section: Section::Fixed(g1_tangent_shape(0.5)), radius: 5.0, center: true, ..Default::default() };
+    let ps = corner(&[floor(0.0, 300.0)], &[wall(0.0, 300.0)], &o);
+    assert_eq!(ps.len(), 1);
+    let (lo, hi) = bbox(&ps[0].surface.points);
+    assert!((lo.x - 692.5641).abs() < 2e-3 && (hi.z - 7.4359).abs() < 2e-3, "{lo:?} {hi:?}");
+    assert!(lo.y.abs() < 1e-6 && (hi.y - 300.0).abs() < 1e-6, "ends at the surface edges: {lo:?} {hi:?}");
+    assert_eq!((ps[0].surface.degree_u, ps[0].surface.degree_v), (5, 5));
+}
+
+#[test]
+fn g2_section_as_alias_on_a_planar_corner() {
+    // Alias' G2 Curvature section (Symmetric Fillet, alias_check/SYMMETRIC_FILLET_2027.md): 90 degree
+    // corner, contacts 7 from the corner, form 0.5: the inner CVs 3.6723 and 1.1765 from the corner
+    let sh = curvature_shape(0.5, 2, std::f64::consts::FRAC_PI_2);
+    assert!((sh[1].0 * 7.0 - 3.6723).abs() < 2e-4 && (sh[2].0 * 7.0 - 1.1765).abs() < 2e-4, "{sh:?}");
+    let o = FilletOptions { section: Section::Curvature { form: 0.5, m: 2 }, radius: 7.0, ..Default::default() };
+    let ps = corner(&[floor(0.0, 300.0)], &[wall(0.0, 300.0)], &o);
+    let s = &ps[0].surface;
+    assert_eq!((s.degree_u, s.degree_v, s.count_u), (5, 5, 6));
+    // the section in the middle: CVs (across) on the floor's and the wall's tangent lines
+    let j = s.count_v / 2;
+    let col: Vec<Vec3> = (0..s.count_u).map(|i| s.cp(i, j)).collect();
+    let floor_side = if col[0].z.abs() < 1e-6 { col.clone() } else { col.iter().rev().copied().collect() };
+    assert!((floor_side[0].x - 693.0).abs() < 1e-3 && floor_side[1].z.abs() < 1e-3 && floor_side[2].z.abs() < 1e-3, "{floor_side:?}");
+    assert!((floor_side[1].x - (700.0 - 3.6723)).abs() < 2e-3 && (floor_side[2].x - (700.0 - 1.1765)).abs() < 2e-3, "{floor_side:?}");
+}
+
+/// Curvature of the section (across, u) at its floor end, and of the floor's section in the same
+/// plane, in the middle of the fillet.
+fn curvatures(s: &NurbsSurface, h: f64) -> (f64, f64, f64) {
+    let vm = 0.5;
+    let p0 = s.point(0.0, vm);
+    let (end, other) = if (p0.x - 700.0).abs() > 1e-3 { (0.0, 1.0) } else { (1.0, 0.0) };
+    let _ = other;
+    let d = s.derivatives(end, vm, 3);
+    let (c1, c2) = (d[1][0], d[2][0]);
+    let k_sec = c1.cross(c2).norm() / c1.norm().powi(3);
+    // the floor z = h ((x - 650) / 150)^2 in the xz plane
+    let x = s.point(end, vm).x;
+    let a = h / (150.0 * 150.0);
+    let zp = 2.0 * a * (x - 650.0);
+    let k_floor = 2.0 * a / (1.0 + zp * zp).powf(1.5);
+    // curvature derivative of the section by arc length, by finite differences
+    let k_at = |u: f64| {
+        let d = s.derivatives(u, vm, 2);
+        d[1][0].cross(d[2][0]).norm() / d[1][0].norm().powi(3)
+    };
+    // forward differences by arc length, Richardson-extrapolated (error O(h^2))
+    let du = 1e-3 * if end == 0.0 { 1.0 } else { -1.0 };
+    let fd = |h: f64| {
+        let ds = (1..=8).map(|m| s.point(end + h * m as f64 / 8.0, vm).distance(s.point(end + h * (m - 1) as f64 / 8.0, vm))).sum::<f64>();
+        (k_at(end + h) - k_sec) / ds
+    };
+    let dk = 2.0 * fd(du) - fd(2.0 * du);
+    (k_sec, k_floor, dk)
+}
+
+#[test]
+fn g2_and_g3_are_curvature_continuous_on_a_curved_floor() {
+    let h = 22.5; // floor curvature 0.002 at the valley bottom
+    for (m, deg) in [(2usize, 5usize), (3, 7)] {
+        let o = FilletOptions { section: Section::Curvature { form: 0.5, m }, radius: 10.0, ..Default::default() };
+        let ps = corner(&[valley(h)], &[wall(0.0, 300.0)], &o);
+        let s = &ps[0].surface;
+        assert_eq!(s.degree_u, deg);
+        let (k_sec, k_floor, dk) = curvatures(s, h);
+        assert!((k_sec - k_floor).abs() < 0.02 * k_floor, "m {m}: section {k_sec}, floor {k_floor}");
+        // curvature derivative of the floor along +x by arc length at the contact
+        let x = s.point(if (s.point(0.0, 0.5).x - 700.0).abs() > 1e-3 { 0.0 } else { 1.0 }, 0.5).x;
+        let a2 = h / (150.0 * 150.0);
+        let kf = |x: f64| { let zp = 2.0 * a2 * (x - 650.0); 2.0 * a2 / (1.0 + zp * zp).powf(1.5) };
+        let ds = |x: f64| { let zp = 2.0 * a2 * (x - 650.0); (1.0 + zp * zp).sqrt() };
+        let dkf = (kf(x + 1e-3) - kf(x - 1e-3)) / (2e-3 * ds(x));
+        eprintln!("m {m}: k {k_sec:.6e} / {k_floor:.6e}, dk/ds {dk:.4e} / floor {dkf:.4e}");
+        if m == 3 {
+            assert!((dk - dkf).abs() < 1e-5, "G3: section dk/ds {dk}, floor {dkf}");
+        }
+    }
+    // the plain Alias rule (CVs on the tangent lines) is not curvature continuous here
+    let o = FilletOptions { section: Section::Curvature { form: 0.5, m: 2 }, radius: 10.0, ..Default::default() };
+    let flat = corner(&[floor(0.0, 300.0)], &[wall(0.0, 300.0)], &o);
+    let (k_flat, _, _) = curvatures(&flat[0].surface, 0.0);
+    assert!(k_flat.abs() < 1e-6, "flat floor: section curvature {k_flat}");
+}
+
+#[test]
+fn several_surfaces_per_side_one_fillet_per_pair_ending_at_the_edges() {
+    let a = [floor(0.0, 120.0), floor(120.0, 300.0)];
+    let b = [wall(0.0, 200.0), wall(200.0, 300.0)];
+    let o = FilletOptions { section: Section::Circular, radius: 10.0, ..Default::default() };
+    let ps = corner(&a, &b, &o);
+    // pieces: y 0..120 (a0 b0), 120..200 (a1 b0), 200..300 (a1 b1)
+    assert_eq!(ps.len(), 3, "{:?}", ps.iter().map(|p| bbox(&p.surface.points)).collect::<Vec<_>>());
+    assert!(ps.iter().all(|p| p.chain == 0));
+    let mut ys: Vec<(f64, f64)> = ps.iter().map(|p| { let (lo, hi) = bbox(&p.surface.points); (lo.y, hi.y) }).collect();
+    ys.sort_by(|x, y| x.0.total_cmp(&y.0));
+    for (k, (y0, y1)) in [(0.0, 120.0), (120.0, 200.0), (200.0, 300.0)].iter().enumerate() {
+        assert!((ys[k].0 - y0).abs() < 1e-3 && (ys[k].1 - y1).abs() < 1e-3, "{ys:?}");
+    }
+    // neighbours share their boundary exactly (split from one surface)
+    let (s0, s1) = (&ps[0].surface, &ps[1].surface);
+    let (e0, e1) = (s0.domain_v().1, s1.domain_v().0);
+    for k in 0..=10 {
+        let u = k as f64 / 10.0;
+        assert!(s0.point(u, e0).distance(s1.point(u, e1)) < 1e-9);
+    }
+    // contacts: every input is touched
+    let mut touched: Vec<(bool, usize)> = ps.iter().flat_map(|p| p.contacts.iter().map(|c| (c.0, c.1))).collect();
+    touched.sort();
+    touched.dedup();
+    assert_eq!(touched, vec![(false, 0), (false, 1), (true, 0), (true, 1)]);
+
+    // Single: one surface from y 0 to 300
+    let o1 = FilletOptions { surface_type: FilletSurfaceType::Single, ..o.clone() };
+    let ps1 = corner(&a, &b, &o1);
+    assert_eq!(ps1.len(), 1);
+    let (lo, hi) = bbox(&ps1[0].surface.points);
+    assert!(lo.y.abs() < 1e-3 && (hi.y - 300.0).abs() < 1e-3);
+    assert!((lo.x - 690.0).abs() < 2e-3 && (hi.z - 10.0).abs() < 2e-3, "{lo:?} {hi:?}");
+}
+
+#[test]
+fn explicit_control_and_bezier_surfaces() {
+    let a = [floor(0.0, 300.0)];
+    let b = [wall(0.0, 300.0)];
+    let o = FilletOptions {
+        section: Section::Curvature { form: 0.5, m: 2 },
+        radius: 10.0,
+        degree_along: 3,
+        degree_across: 6,
+        spans_along: 4,
+        surface_type: FilletSurfaceType::Bezier,
+        ..Default::default()
+    };
+    let ps = corner(&a, &b, &o);
+    assert_eq!(ps.len(), 4);
+    for p in &ps {
+        let s = &p.surface;
+        assert_eq!((s.degree_u, s.degree_v, s.count_u, s.count_v), (6, 3, 7, 4));
+    }
+    // Multiple with the same options: one surface, degree 6 x 3, 4 spans along
+    let ps = corner(&a, &b, &FilletOptions { surface_type: FilletSurfaceType::Multiple, ..o.clone() });
+    assert_eq!(ps.len(), 1);
+    assert_eq!((ps[0].surface.degree_u, ps[0].surface.degree_v, ps[0].surface.count_v), (6, 3, 7));
+    // a degree across below the section's is raised to it (G3 needs 7)
+    let ps = corner(&a, &b, &FilletOptions { section: Section::Curvature { form: 0.5, m: 3 }, degree_across: 5, ..o });
+    assert!(ps.iter().all(|p| p.surface.degree_u == 7));
+}
+
+/// The trim loop (uv) of `s` that keeps the part with world y between y0 and y1 (planar floor).
+fn trim_y(s: &NurbsSurface, y0: f64, y1: f64) -> Vec<Vec<(f64, f64)>> {
+    let corners = [v(500.0, y0, 0.0), v(800.0, y0, 0.0), v(800.0, y1, 0.0), v(500.0, y1, 0.0)];
+    vec![corners.iter().map(|&p| surfcore::iges_read::project_uv(s, p, None)).collect()]
+}
+
+/// World y range of the contacts on side A (on_a) or B over all pieces.
+fn contact_y(ps: &[FilletPiece], srfs: &[NurbsSurface], on_a: bool) -> (f64, f64) {
+    let ys: Vec<f64> = ps
+        .iter()
+        .flat_map(|p| p.contacts.iter())
+        .filter(|c| c.0 == on_a)
+        .flat_map(|c| c.2.iter().map(move |&(u, v)| srfs[c.1].point(u, v).y))
+        .collect();
+    (ys.iter().cloned().fold(f64::MAX, f64::min), ys.iter().cloned().fold(f64::MIN, f64::max))
+}
+
+#[test]
+fn trimmed_inputs_end_the_fillet_at_the_trim() {
+    // Alias: a fillet on trimmed surfaces runs to the trimmed edges, not to the natural ones; as at
+    // natural edges, each end runs from A's edge to B's edge
+    let o = FilletOptions { section: Section::Circular, radius: 10.0, ..Default::default() };
+    let a = [floor(0.0, 300.0)];
+    let b = [wall(0.0, 300.0)];
+    let ot = FilletOptions { trims_a: vec![trim_y(&a[0], 40.0, 260.0)], ..o.clone() };
+    let ps = corner(&a, &b, &ot);
+    assert_eq!(ps.len(), 1);
+    let (y0, y1) = contact_y(&ps, &a, true);
+    assert!((y0 - 40.0).abs() < 1e-3 && (y1 - 260.0).abs() < 1e-3, "A: {y0} {y1}");
+    let (y0, y1) = contact_y(&ps, &b, false);
+    assert!(y0.abs() < 1e-3 && (y1 - 300.0).abs() < 1e-3, "B: {y0} {y1}");
+    let (lo, hi) = bbox(&ps[0].surface.points);
+    assert!((lo.x - 690.0).abs() < 2e-3 && (hi.z - 10.0).abs() < 2e-3, "{lo:?} {hi:?}");
+
+    // two surfaces on side A, the second one trimmed short: the chain ends at its trim
+    let a2 = [floor(0.0, 120.0), floor(120.0, 300.0)];
+    let ot2 = FilletOptions { trims_a: vec![Vec::new(), trim_y(&a2[1], 120.0, 230.0)], ..o.clone() };
+    let ps = corner(&a2, &b, &ot2);
+    assert_eq!(ps.len(), 2);
+    let (y0, y1) = contact_y(&ps, &a2, true);
+    assert!(y0.abs() < 1e-3 && (y1 - 230.0).abs() < 1e-3, "A: {y0} {y1}");
+
+    // a trim that removes nothing changes nothing
+    let ot3 = FilletOptions { trims_a: vec![trim_y(&a[0], 0.0, 300.0)], ..o.clone() };
+    let (p0, p1) = (corner(&a, &b, &o), corner(&a, &b, &ot3));
+    assert_eq!(p0.len(), p1.len());
+    for (x, y) in p0[0].surface.points.iter().zip(&p1[0].surface.points) {
+        assert!(x.distance(*y) < 1e-6);
+    }
+}

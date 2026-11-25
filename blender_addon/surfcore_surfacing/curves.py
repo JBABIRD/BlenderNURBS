@@ -1,0 +1,1271 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Curves in the style of Alias: New CV Curve, New Edit Point Curve, snapping, typed points.
+
+A Surfcore curve is a mesh object (the "cage") whose vertices are the control
+points and whose edges are the hull, plus a child mesh that shows the curve
+itself (key ``sc_display``). The exact control points are kept as doubles in
+obj["sc_cv"]; degree and knots are in obj["sc_curve"]. The maths (Edit Point
+interpolation, CV curves, evaluation) runs in the Rust core.
+
+Creation tools (the same mouse rules as Alias):
+    click             place the next point (keep the button down and drag to adjust it)
+    Alt               snap to the grid
+    Ctrl              snap to points (CVs, edit points, curve ends, pivots) that are displayed
+    Ctrl+Alt          snap to curves and surface edges
+    Tab               type the point: "x y z" (absolute) or "r dx dy dz" (relative to the last point)
+    Backspace         remove the last point
+    Enter             Next Curve: finish this curve, the next click starts a new one
+
+Keypoint curves (Alias Keypoint Curve Toolbox; Alias defaults):
+    Line              two points, degree 1
+    Polyline          points until Enter, degree 1
+    Arc (3 points)    start, a point on the arc, end; degree 6, one span (a fitted, non-rational arc)
+    Rectangle         two opposite corners on the construction plane, degree 1, closed
+    Circle (keypoint) centre and a point on the circle; degree 6, one span, open at that point
+    Ellipse           centre and the end of the major axis; ratio 0.5, periodic, degree 3, 36 spans
+    Arc (2 point)     start, end, then the centre (it slides on the perpendicular bisector)
+    Arc tangent       click on a curve (the arc starts there, tangent to it), then the end point
+    Line tangent      start point, then click the curve: the line ends where it touches the curve
+    Line perpendicular start point, then click the curve: the line ends at the foot of the perpendicular
+    Parallel line     click a curve (its direction there), then start and end of the line
+
+Curves > Circle: centre and a point on the circle; periodic, degree 5, 12 spans (Alias' defaults;
+the control points match Alias to the 4 decimals it shows).
+
+CVs are drawn as in Alias: the first CV as a square, the second as a "U" (the curve's
+direction), the others as crosses, with the hull between them.
+"""
+import json
+import math
+
+import bmesh
+import bpy
+import gpu
+import numpy as np
+from gpu_extras.batch import batch_for_shader
+from bpy.props import EnumProperty, IntProperty, StringProperty
+from bpy_extras import view3d_utils
+from mathutils import Vector
+
+from .units import real_length_property
+
+CURVE_KEY = "sc_curve"
+INPUT_KEY = "sc_input"        # the points as entered (CVs or edit points), world space doubles
+BUILD_PROP = "surfcore_building_curve"
+SNAP_PX = 20.0      # snap radius in pixels at UI scale 1
+
+
+def _snap_radius():
+    try:
+        return SNAP_PX * bpy.context.preferences.system.ui_scale
+    except AttributeError:
+        return SNAP_PX
+
+
+def _f3(p):
+    """Plain double-precision tuple (mathutils vectors are only single precision)."""
+    return (float(p[0]), float(p[1]), float(p[2]))
+
+
+def _core():
+    from . import CV_KEY, CONTROLS_KEY, DISPLAY_KEY, REPORT_KEY, sc
+    return sc, CV_KEY, CONTROLS_KEY, DISPLAY_KEY, REPORT_KEY
+
+
+def is_sc_curve(ob):
+    return ob is not None and ob.type == 'MESH' and CURVE_KEY in ob
+
+
+def curve_def(ob):
+    return json.loads(ob[CURVE_KEY])
+
+
+def curve_tuple(ob, world=False):
+    """(degree, knots, points, None) in local or world space, double precision."""
+    from . import cage_points, to_world
+    d = curve_def(ob)
+    pts = cage_points(ob)
+    if world:
+        pts = to_world(ob, pts)
+    return (d["degree"], list(d["knots"]), [tuple(p) for p in pts], None)
+
+
+def chain_edges(n):
+    return [(k, k + 1) for k in range(n - 1)]
+
+
+# --------------------------------------------------------------------------- building geometry
+
+def _display_child(ob):
+    _, _, _, DISPLAY_KEY, _ = _core()
+    for c in ob.children:
+        if c.get(DISPLAY_KEY):
+            return c
+    return None
+
+
+def rebuild_display(ob):
+    """Polyline of the curve as a child mesh of the cage."""
+    sc, _, _, DISPLAY_KEY, REPORT_KEY = _core()
+    d = curve_def(ob)
+    disp = _display_child(ob)
+    pts = []
+    try:
+        if len(d["knots"]) >= 2:
+            pts = sc.curve_polyline(curve_tuple(ob), 24)
+    except ValueError as e:
+        ob[REPORT_KEY] = f"Curve failed: {e}"
+    if disp is None:
+        me = bpy.data.meshes.new(ob.name + " curve")
+        disp = bpy.data.objects.new(ob.name + " curve", me)
+        for coll in ob.users_collection:
+            coll.objects.link(disp)
+        disp.parent = ob
+        from mathutils import Matrix
+        disp.matrix_parent_inverse = Matrix.Identity(4)
+        disp[DISPLAY_KEY] = True
+        disp.hide_select = False
+    me = disp.data
+    if len(me.vertices) != len(pts):
+        me.clear_geometry()
+        me.from_pydata([tuple(p) for p in pts], chain_edges(len(pts)), [])
+    else:
+        me.vertices.foreach_set("co", [c for p in pts for c in p])
+    me.update()
+    return disp
+
+
+def polynomial(crv, rel_tol=1e-6):
+    """A rational curve (weights not all 1) as a non-rational one, as Surfcore and Alias curves are: degree 3
+    (or the curve's degree, if higher), the spans doubled until within rel_tol of the curve's size (at most
+    256 spans). Non-rational curves come back unchanged (weights None)."""
+    deg, knots, pts, w = crv
+    if w is None or all(abs(float(x) - 1.0) < 1e-12 for x in w):
+        return (deg, list(knots), [tuple(p) for p in pts], None)
+    from . import sc
+    P = np.asarray(pts, dtype=np.float64)
+    tol = max(rel_tol * float(np.linalg.norm(P.max(axis=0) - P.min(axis=0))), 1e-12)
+    a, b = knots[deg], knots[-deg - 1]
+    T = np.linspace(a, b, 401)
+    Q = np.array([sc.curve_eval(crv, float(t), 0)[0] for t in T])
+    spans = max(1, len(set(round(float(k), 12) for k in knots[deg:len(knots) - deg])) - 1)
+    d = max(3, deg)
+    best = None
+    while True:
+        c = sc.curve_rebuild(crv, d, spans)
+        dev = max(float(np.linalg.norm(np.array(sc.curve_closest(c, tuple(q))[1]) - q)) for q in Q[::4])
+        best = c
+        if dev <= tol or spans >= 256:
+            break
+        spans *= 2
+    return (best[0], list(best[1]), [tuple(p) for p in best[2]], None)
+
+
+def write_curve(ob, crv_local, controls=None):
+    """Store a curve tuple (local space) in the cage: doubles, knots, CV mesh. A rational curve (IGES/STEP
+    arcs, exact circles) is stored as a non-rational curve within 1e-6 of its size (polynomial())."""
+    _, CV_KEY, CONTROLS_KEY, _, _ = _core()
+    if crv_local[3] is not None:
+        crv_local = polynomial(crv_local)
+    deg, knots, pts, _w = crv_local
+    old = curve_def(ob) if CURVE_KEY in ob else {}
+    ob[CURVE_KEY] = json.dumps({**old, "degree": deg, "knots": list(knots)})
+    ob[CV_KEY] = [c for p in pts for c in p]
+    if controls is not None:
+        ob[CONTROLS_KEY] = bool(controls)
+    show = bool(ob.get(CONTROLS_KEY, True))
+    me = ob.data
+    if ob.mode == 'EDIT':
+        return
+    want = len(pts) if show else 0
+    if len(me.vertices) != want or len(me.edges):
+        me.clear_geometry()
+        if show:
+            me.from_pydata([tuple(p) for p in pts], [], [])      # the hull is drawn by the CV overlay
+    elif show:
+        me.vertices.foreach_set("co", [c for p in pts for c in p])
+    me.update()
+
+
+def refresh(ob):
+    """After the CVs changed (edit mode, transforms): new display."""
+    if is_sc_curve(ob):
+        rebuild_display(ob)
+
+
+def new_curve_object(context, name, kind, first_point):
+    me = bpy.data.meshes.new(name)
+    ob = bpy.data.objects.new(name, me)
+    context.collection.objects.link(ob)
+    from mathutils import Matrix
+    ob.matrix_world = Matrix.Translation(first_point)   # pivot at the first CV, as Alias does by default
+    ob[CURVE_KEY] = json.dumps({"degree": 1, "knots": [], "kind": kind})
+    ob[INPUT_KEY] = []
+    ob.show_in_front = True
+    return ob
+
+
+def rebuild_from_input(ob, settings):
+    """Recompute the curve from the entered points (world space)."""
+    sc, _, _, _, REPORT_KEY = _core()
+    from . import to_local
+    if ob.get(ADD_KEY):
+        _rebuild_added(ob)
+        return
+    flat = list(ob[INPUT_KEY])
+    pts = [tuple(flat[k:k + 3]) for k in range(0, len(flat), 3)]
+    d = curve_def(ob)
+    kind = d.get("kind", "CV")
+    local = to_local(ob, pts) if pts else []
+    if len(pts) < 2:
+        write_curve(ob, (1, [], local, None))
+        rebuild_display(ob)
+        return
+    deg = settings.degree
+    try:
+        if kind in ("LINE", "POLY"):
+            crv = sc.curve_from_cvs(local, 1, "chord")
+        elif kind == "ARC3":
+            if len(local) == 2:
+                crv = sc.curve_from_cvs(local, 1, "chord")          # preview until the third point
+            else:
+                crv = sc.arc_three_points(local[0], local[1], local[2], settings.arc_degree, settings.arc_spans)
+        elif kind == "ELLIPSE":
+            crv = sc.ellipse_periodic(local[0], local[1], tuple(d.get("normal", [0.0, 0.0, 1.0])),
+                                      settings.ellipse_ratio, 3, 36)
+        elif kind in ("ARC2", "ARCTAN", "LTAN", "LPERP", "LPAR", "LANGLE", "LTAN2", "OFFPT", "LINEARC"):
+            crv = _construct(ob, kind, local, d, settings, sc)
+            if crv is None:
+                write_curve(ob, (1, [], local, None))
+                rebuild_display(ob)
+                return
+        elif kind in ("KCIRC", "CIRCLE"):
+            nrm = d.get("normal", [0.0, 0.0, 1.0])
+            if kind == "KCIRC":
+                crv = sc.circle_open(local[0], local[1], tuple(nrm), settings.kcirc_degree, settings.kcirc_spans)
+            else:
+                crv = sc.circle_periodic(local[0], local[1], tuple(nrm), settings.circle_degree, settings.circle_spans)
+        elif kind == "RECT":
+            e1, e2 = d.get("plane", [[1, 0, 0], [0, 1, 0]])
+            a, c = np.array(local[0]), np.array(local[1])
+            dv = c - a
+            u = np.array(e1) * dv.dot(e1)
+            v = np.array(e2) * dv.dot(e2)
+            corners = [a, a + u, a + u + v, a + v, a]
+            crv = sc.curve_from_cvs([tuple(map(float, q)) for q in corners], 1, "chord")
+        elif kind == "EP":
+            crv = sc.curve_interpolate(local, deg, settings.knot_spacing.lower())
+        else:
+            if not settings.progressive and len(pts) < deg + 1:
+                write_curve(ob, (1, [], local, None))     # Alias shows nothing yet, only the CVs
+                rebuild_display(ob)
+                return
+            crv = sc.curve_from_cvs(local, deg, settings.knot_spacing.lower())
+        ob[REPORT_KEY] = ""
+    except ValueError as e:
+        ob[REPORT_KEY] = f"Curve: {e}"
+        return
+    write_curve(ob, crv)
+    rebuild_display(ob)
+
+
+# --------------------------------------------------------------------------- constructions with reference curves
+
+REF_KEY = "sc_refs"
+
+
+def _refs(ob):
+    return json.loads(ob[REF_KEY]) if REF_KEY in ob else {}
+
+
+def set_ref(ob, index, owner_name, u):
+    r = _refs(ob)
+    r[str(index)] = [owner_name, float(u)]
+    ob[REF_KEY] = json.dumps(r)
+
+
+def _ref_curve(ob, index):
+    r = _refs(ob).get(str(index))
+    if not r:
+        return None, None
+    o = bpy.data.objects.get(r[0])
+    return (curve_tuple(o, world=True), r[1]) if is_sc_curve(o) else (None, None)
+
+
+def _unit(v):
+    n = np.linalg.norm(v)
+    return v / n if n > 0 else v
+
+
+def _tangent_point(sc, crv, start, nrm, u_click):
+    """Point where a line from `start` touches the curve (in the plane with normal nrm), nearest u_click."""
+    knots = crv[1]
+    a, b = knots[crv[0]], knots[len(knots) - crv[0] - 1]
+    f = lambda u: float(np.dot(np.cross(np.array(sc.curve_eval(crv, u, 1)[0]) - start,
+                                        np.array(sc.curve_eval(crv, u, 1)[1])), nrm))
+    us = np.linspace(a, b, 401)
+    vals = [f(u) for u in us]
+    roots = []
+    for k in range(400):
+        if vals[k] == 0.0 or vals[k] * vals[k + 1] < 0:
+            lo, hi, flo = us[k], us[k + 1], vals[k]
+            for _ in range(60):
+                mid = 0.5 * (lo + hi)
+                fm = f(mid)
+                if (fm < 0) == (flo < 0):
+                    lo, flo = mid, fm
+                else:
+                    hi = mid
+            roots.append(0.5 * (lo + hi))
+    if not roots:
+        return None
+    u = min(roots, key=lambda r: abs(r - u_click))
+    return np.array(sc.curve_eval(crv, u, 0)[0])
+
+
+def _construct(ob, kind, local, d, settings, sc):
+    """Keypoint constructions that need a third point or a reference curve. Local space."""
+    from . import to_local, to_world
+    nrm = np.array(d.get("normal", [0.0, 0.0, 1.0]), dtype=np.float64)
+    P = [np.array(p, dtype=np.float64) for p in local]
+    if kind == "ARC2":
+        if len(P) < 3:
+            return sc.curve_from_cvs([tuple(q) for q in P], 1, "chord")
+        s_, e_, q = P
+        m = 0.5 * (s_ + e_)
+        w = _unit(np.cross(nrm, e_ - s_))
+        c = m + w * np.dot(q - m, w)
+        r = np.linalg.norm(s_ - c)
+        v = m - c
+        if np.linalg.norm(v) < 1e-12 * max(r, 1e-12):
+            v = -w
+        mid = c + _unit(v) * r
+        return sc.arc_three_points(tuple(s_), tuple(mid), tuple(e_), settings.arc_degree, settings.arc_spans)
+    if kind == "ARCTAN":
+        crv, u = _ref_curve(ob, 0)
+        if crv is None or len(P) < 2:
+            return None
+        t = _unit(np.array(sc.curve_eval(crv, u, 1)[1]))
+        s_, e_ = P
+        dv = e_ - s_
+        n = dv - t * np.dot(dv, t)
+        if np.linalg.norm(n) < 1e-12 * max(np.linalg.norm(dv), 1e-12):
+            return sc.curve_from_cvs([tuple(s_), tuple(e_)], 1, "chord")
+        n = _unit(n)
+        rho = np.dot(dv, dv) / (2.0 * np.dot(dv, n))
+        c = s_ + n * rho
+        u1 = (s_ - c) / abs(rho)
+        t_dir = t if rho > 0 else t
+        ang = math.atan2(np.dot(e_ - c, t_dir), np.dot(e_ - c, u1))
+        if ang < 0:
+            ang += 2 * math.pi
+        mid = c + abs(rho) * (math.cos(ang / 2) * u1 + math.sin(ang / 2) * t_dir)
+        return sc.arc_three_points(tuple(s_), tuple(mid), tuple(e_), settings.arc_degree, settings.arc_spans)
+    if kind in ("LTAN", "LPERP"):
+        crv, u = _ref_curve(ob, 1)
+        if crv is None or len(P) < 2:
+            return None
+        start_w = np.array(to_world(ob, [tuple(P[0])])[0])
+        if kind == "LPERP":
+            _u, foot = sc.curve_closest(crv, tuple(start_w))
+            end_w = np.array(foot)
+        else:
+            end_w = _tangent_point(sc, crv, start_w, nrm, u)
+            if end_w is None:
+                ob["sc_report"] = "No tangent from that point to the curve"
+                return None
+        end_l = np.array(to_local(ob, [tuple(end_w)])[0])
+        return sc.curve_from_cvs([tuple(P[0]), tuple(end_l)], 1, "chord")
+    if kind == "LANGLE":
+        if len(P) < 2:
+            return None
+        e1, e2 = _plane_axes(nrm)
+        a = math.radians(settings.line_angle)
+        dirv = math.cos(a) * e1 + math.sin(a) * e2
+        e_ = P[0] + dirv * float(np.dot(P[1] - P[0], dirv))
+        return sc.curve_from_cvs([tuple(P[0]), tuple(e_)], 1, "chord")
+    if kind == "LTAN2":
+        c1, u1 = _ref_curve(ob, 0)
+        c2, u2 = _ref_curve(ob, 1)
+        if c1 is None or c2 is None or len(P) < 2:
+            return None
+        a = np.array(sc.curve_eval(c1, u1, 0)[0])
+        b = np.array(sc.curve_eval(c2, u2, 0)[0])
+        for _ in range(30):                 # alternate: tangent from a to curve 2, from b to curve 1
+            nb = _tangent_point(sc, c2, a, nrm, sc.curve_closest(c2, tuple(b))[0])
+            if nb is None:
+                break
+            na = _tangent_point(sc, c1, nb, nrm, sc.curve_closest(c1, tuple(a))[0])
+            if na is None:
+                break
+            done = np.linalg.norm(na - a) + np.linalg.norm(nb - b) < 1e-12
+            a, b = na, nb
+            if done:
+                break
+        la, lb = to_local(ob, [tuple(a), tuple(b)])
+        return sc.curve_from_cvs([la, lb], 1, "chord")
+    if kind == "OFFPT":
+        crv, u = _ref_curve(ob, 0)
+        if crv is None or len(P) < 2:
+            return None
+        through = np.array(to_world(ob, [tuple(P[1])])[0])
+        arc = _concentric_arc(sc, crv, through, settings)
+        if arc is not None:                 # Alias Concentric Arc: same centre, degree 6, 1 span
+            return (arc[0], arc[1], to_local(ob, arc[2]), arc[3])
+        uu, foot = sc.curve_closest(crv, tuple(through))
+        d0, d1 = sc.curve_eval(crv, uu, 1)[:2]
+        side = np.cross(nrm, np.array(d1))
+        dist = float(np.dot(through - np.array(foot), _unit(side)))
+        try:
+            off = sc.curve_offset(crv, dist, tuple(nrm))
+        except ValueError:
+            return None
+        return (off[0], off[1], to_local(ob, off[2]), off[3])
+    if kind == "LINEARC":
+        return _line_arc(P, settings.linearc_radius, sc)
+    if kind == "LPAR":
+        crv, u = _ref_curve(ob, 0)
+        if crv is None or len(P) < 3:
+            return None
+        t = _unit(np.array(sc.curve_eval(crv, u, 1)[1]))
+        s_, e_ = P[1], P[2]
+        e2 = s_ + t * np.dot(e_ - s_, t)
+        return sc.curve_from_cvs([tuple(s_), tuple(e2)], 1, "chord")
+    return None
+
+
+def _concentric_arc(sc, crv, through, settings):
+    """If crv is a circular arc: the arc with the same centre and sweep through `through`."""
+    k = crv[1]
+    a, b = k[crv[0]], k[len(k) - crv[0] - 1]
+    pts = [np.array(sc.curve_eval(crv, a + (b - a) * t, 0)[0]) for t in (0.0, 0.25, 0.5, 0.75, 1.0)]
+    p0, pm, p1 = pts[0], pts[2], pts[4]
+    n = np.cross(pm - p0, p1 - p0)
+    if np.linalg.norm(n) < 1e-12:
+        return None
+    n /= np.linalg.norm(n)
+    # circle through p0, pm, p1
+    A = np.array([pm - p0, p1 - p0, n])
+    rhs = np.array([np.dot(pm - p0, pm + p0) / 2, np.dot(p1 - p0, p1 + p0) / 2, np.dot(n, p0)])
+    try:
+        c = np.linalg.solve(A, rhs)
+    except np.linalg.LinAlgError:
+        return None
+    r = np.linalg.norm(p0 - c)
+    if max(abs(np.linalg.norm(q - c) - r) for q in pts) > 1e-4 * max(r, 1e-12):
+        return None                         # not an arc
+    t = through - n * np.dot(through - c, n)
+    rr = np.linalg.norm(t - c)
+    if rr < 1e-12:
+        return None
+    f = rr / r
+    q = [c + (x - c) * f for x in (p0, pm, p1)]
+    if np.linalg.norm(p0 - p1) < 1e-9 * r:  # full circle
+        return sc.circle_open(tuple(c), tuple(q[0]), tuple(n), 6, 1)
+    return sc.arc_three_points(tuple(q[0]), tuple(q[1]), tuple(q[2]), 6, 1)
+
+
+def _plane_axes(nrm):
+    n = _unit(np.asarray(nrm, dtype=np.float64))
+    a = np.array([1.0, 0.0, 0.0]) if abs(n[0]) < 0.9 else np.array([0.0, 1.0, 0.0])
+    e1 = _unit(a - n * np.dot(a, n))
+    return e1, np.cross(n, e1)
+
+
+def _line_arc(P, r, sc):
+    """Polyline with an arc of radius r at every corner, as one curve (Alias Line-Arc)."""
+    if len(P) < 3 or r <= 0:
+        return sc.curve_from_cvs([tuple(q) for q in P], 1, "chord")
+    pieces, start = [], P[0]
+    for k in range(1, len(P) - 1):
+        a, b, c = P[k - 1], P[k], P[k + 1]
+        u, w = _unit(a - b), _unit(c - b)
+        cosang = float(np.clip(np.dot(u, w), -1.0, 1.0))
+        half = math.acos(cosang) / 2.0
+        if half < 1e-6 or abs(half - math.pi / 2) < 1e-6:
+            pieces.append(sc.curve_from_cvs([tuple(start), tuple(b)], 1, "chord"))
+            start = b
+            continue
+        t = r / math.tan(half)
+        t = min(t, 0.5 * np.linalg.norm(a - b), 0.5 * np.linalg.norm(c - b))
+        p1, p2 = b + u * t, b + w * t
+        bis = _unit(u + w)
+        centre = b + bis * (t / math.cos(half))
+        rr = np.linalg.norm(p1 - centre)
+        mid = centre - bis * rr
+        pieces.append(sc.curve_from_cvs([tuple(start), tuple(p1)], 1, "chord"))
+        pieces.append(sc.arc_three_points(tuple(p1), tuple(mid), tuple(p2), 6, 1))
+        start = p2
+    pieces.append(sc.curve_from_cvs([tuple(start), tuple(P[-1])], 1, "chord"))
+    crv = pieces[0]
+    for pc in pieces[1:]:
+        crv, _gap = sc.curve_join(crv, pc)
+    return crv
+
+
+def pick_curve(context, region, rv3d, mouse, exclude=()):
+    """(curve object, parameter, point) of the Surfcore curve under the mouse, or None."""
+    m = Vector(mouse)
+    best, bd = None, _snap_radius()
+    for owner, poly in _snap_curves(context, exclude):
+        if owner is None:
+            continue
+        sp = [_region_point(region, rv3d, p) for p in poly]
+        for k in range(len(poly) - 1):
+            a, b = sp[k], sp[k + 1]
+            if a is None or b is None:
+                continue
+            ab = b - a
+            L2 = ab.length_squared
+            f = 0.0 if L2 == 0 else max(0.0, min(1.0, (m - a).dot(ab) / L2))
+            dd = (a + ab * f - m).length
+            if dd < bd:
+                best, bd = (owner, poly[k].lerp(poly[k + 1], f)), dd
+    if best is None:
+        return None
+    owner, p = best
+    u, q = _core()[0].curve_closest(curve_tuple(owner, world=True), tuple(p))
+    return owner, u, _f3(q)
+
+
+CURVE_STEPS = {"ARCTAN": {0}, "LTAN": {1}, "LPERP": {1}, "LPAR": {0}, "LTAN2": {0, 1}, "OFFPT": {0}}
+
+
+# --------------------------------------------------------------------------- snapping
+
+def _region_point(region, rv3d, co):
+    return view3d_utils.location_3d_to_region_2d(region, rv3d, Vector(co))
+
+
+def construction_point(region, rv3d, mouse):
+    """Mouse ray onto the construction plane: the ground (XY) in perspective views,
+    the plane through the origin facing the view in orthographic views."""
+    origin = view3d_utils.region_2d_to_origin_3d(region, rv3d, mouse)
+    direction = view3d_utils.region_2d_to_vector_3d(region, rv3d, mouse)
+    base = Vector((0, 0, 0))
+    if rv3d.is_perspective:
+        n = Vector((0, 0, 1))
+        from .evaluate import cplane
+        cp = cplane(bpy.context.scene)
+        if cp is not None:              # Set Construction Plane
+            base, n = Vector(tuple(cp[0])), Vector(tuple(cp[1]))
+    else:
+        n = rv3d.view_rotation @ Vector((0, 0, 1))
+    denom = direction.dot(n)
+    if abs(denom) < 1e-9:
+        return view3d_utils.region_2d_to_location_3d(region, rv3d, mouse, base)
+    t = (base - origin).dot(n) / denom
+    return origin + direction * t
+
+
+def grid_snap(p, rv3d, spacing):
+    """Round the in-plane coordinates to the grid (in double precision); the plane coordinate stays."""
+    g = lambda x: round(x / spacing) * spacing
+    if rv3d.is_perspective:
+        return (g(p[0]), g(p[1]), float(p[2]))
+    R = np.array(rv3d.view_rotation.to_matrix(), dtype=np.float64)
+    R = np.round(R, 12)                      # axis views: exact 0 and 1
+    local = R.T @ np.array(_f3(p))
+    local[0], local[1] = g(local[0]), g(local[1])
+    return _f3(R @ local)
+
+
+def _snap_points(context, exclude):
+    """Displayed points: CVs of objects whose controls are shown, curve ends and edit points, pivots."""
+    from . import cage_points, controls_on, is_surface, to_world
+    out = []
+    for ob in context.visible_objects:
+        if ob.name in exclude or ob.get("sc_display"):
+            continue
+        if (is_surface(ob) or is_sc_curve(ob)) and controls_on(ob):
+            out += to_world(ob, cage_points(ob))
+        if is_sc_curve(ob):
+            try:
+                sc = _core()[0]
+                crv = curve_tuple(ob, world=True)
+                if len(crv[1]) >= 2:
+                    ks = sorted(set(crv[1]))
+                    out += [tuple(sc.curve_eval(crv, u, 0)[0]) for u in ks]
+            except ValueError:
+                pass
+        out.append(tuple(ob.matrix_world.translation))
+    return out
+
+
+def _snap_curves(context, exclude):
+    """Polylines to snap onto: Surfcore curves and the boundaries of displayed surfaces (world space)."""
+    from . import display_child, is_surface
+    lines = []
+    for ob in context.visible_objects:
+        if ob.name in exclude or ob.get("sc_display"):
+            continue
+        if is_sc_curve(ob):
+            disp = _display_child(ob)
+            if disp and len(disp.data.vertices) > 1:
+                M = disp.matrix_world
+                lines.append((ob, [M @ v.co for v in disp.data.vertices]))
+        elif is_surface(ob):
+            disp = display_child(ob)
+            if disp is None:
+                continue
+            me = disp.data
+            count = {}
+            for poly in me.polygons:
+                vs = poly.vertices
+                for k in range(len(vs)):
+                    e = tuple(sorted((vs[k], vs[(k + 1) % len(vs)])))
+                    count[e] = count.get(e, 0) + 1
+            M = disp.matrix_world
+            for (a, b), c in count.items():
+                if c == 1:
+                    lines.append((None, [M @ me.vertices[a].co, M @ me.vertices[b].co]))
+    return lines
+
+
+def snap(context, region, rv3d, mouse, alt, ctrl, exclude=(), spacing=0.1):
+    """World point for a click, with Alias snapping. Returns (point, what)."""
+    m = Vector(mouse)
+    radius = _snap_radius()
+    if ctrl and not alt:
+        best, bd = None, radius
+        for p in _snap_points(context, exclude):
+            s = _region_point(region, rv3d, p)
+            if s is not None and (s - m).length < bd:
+                best, bd = p, (s - m).length
+        if best is not None:
+            return _f3(best), "point"
+    if ctrl and alt:
+        best, bd = None, radius
+        for owner, poly in _snap_curves(context, exclude):
+            sp = [_region_point(region, rv3d, p) for p in poly]
+            for k in range(len(poly) - 1):
+                a, b = sp[k], sp[k + 1]
+                if a is None or b is None:
+                    continue
+                ab = b - a
+                L2 = ab.length_squared
+                f = 0.0 if L2 == 0 else max(0.0, min(1.0, (m - a).dot(ab) / L2))
+                dd = (a + ab * f - m).length
+                if dd < bd:
+                    best, bd = (owner, poly[k].lerp(poly[k + 1], f)), dd
+        if best is not None:
+            owner, p = best
+            if owner is not None:                      # exact point on the curve, not on the polyline
+                try:
+                    _u, q = _core()[0].curve_closest(curve_tuple(owner, world=True), tuple(p))
+                    p = q
+                except ValueError:
+                    pass
+            return _f3(p), "curve"
+    p = construction_point(region, rv3d, mouse)
+    if alt and not ctrl:
+        return grid_snap(p, rv3d, spacing), "grid"
+    return _f3(p), ""
+
+
+# --------------------------------------------------------------------------- tool settings and state
+
+class SurfcoreCurveSettings(bpy.types.PropertyGroup):
+    degree: EnumProperty(name="Curve Degree", items=[("1", "1", ""), ("2", "2", ""), ("3", "3", ""), ("5", "5", ""),
+                                                     ("7", "7", "")], default="3")
+    knot_spacing_cv: EnumProperty(name="Knot Spacing", items=[("UNIFORM", "Uniform", ""), ("CHORD", "Chord", "")],
+                                  default="UNIFORM")
+    knot_spacing_ep: EnumProperty(name="Knot Spacing", items=[("CHORD", "Chord", ""), ("UNIFORM", "Uniform", "")],
+                                  default="CHORD")
+    progressive: bpy.props.BoolProperty(name="Progressive Degree", default=True,
+                                        description="Show the curve from two CVs on, raising the degree with each CV")
+    grid_spacing: real_length_property("grid_spacing_m", 0.1, name="Grid", min=1e-6,
+                                          description="Spacing for grid snapping (Alt)")
+    arc_degree: IntProperty(name="Degree", default=6, min=2, max=9, description="Degree of keypoint arcs (Alias: 6)")
+    arc_spans: IntProperty(name="Spans", default=1, min=1, max=16, description="Spans of keypoint arcs (Alias: 1)")
+    ellipse_ratio: bpy.props.FloatProperty(name="Axis length ratio", default=0.5, min=1e-3, max=1.0,
+                                           description="Minor / major axis (Alias: 0.5)")
+    kcirc_degree: IntProperty(name="Degree", default=6, min=2, max=9, description="Keypoint circle degree (Alias: 6)")
+    kcirc_spans: IntProperty(name="Spans", default=1, min=1, max=16, description="Keypoint circle spans (Alias: 1)")
+    circle_degree: IntProperty(name="Degree", default=5, min=1, max=9, description="Circle degree (Alias: 5)")
+    circle_spans: IntProperty(name="Spans", default=12, min=3, max=64, description="Circle spans (Alias: 12)")
+    line_angle: bpy.props.FloatProperty(name="Angle", default=45.0, min=-360.0, max=360.0,
+                                        description="Angle of the line from the construction plane's X axis (degrees)")
+    linearc_radius: real_length_property("linearc_radius_m", 0.1, name="Radius", min=0.0,
+                                            description="Radius of the arcs placed at the corners of a line-arc curve")
+
+
+class _Opts:
+    def __init__(self, s, kind):
+        self.degree = int(s.degree)
+        self.knot_spacing = s.knot_spacing_ep if kind == "EP" else s.knot_spacing_cv
+        self.progressive = s.progressive
+        self.arc_degree = s.arc_degree
+        self.arc_spans = s.arc_spans
+        self.kcirc_degree, self.kcirc_spans = s.kcirc_degree, s.kcirc_spans
+        self.ellipse_ratio = s.ellipse_ratio
+        self.circle_degree, self.circle_spans = s.circle_degree, s.circle_spans
+        self.line_angle = s.line_angle
+        self.linearc_radius = s.linearc_radius
+
+
+def building(context):
+    name = context.scene.get(BUILD_PROP, "")
+    ob = bpy.data.objects.get(name) if name else None
+    return ob if is_sc_curve(ob) and ob.name in context.scene.objects else None
+
+
+POINTS_NEEDED = {"LINE": 2, "ARC3": 3, "RECT": 2, "KCIRC": 2, "CIRCLE": 2, "ELLIPSE": 2, "ARC2": 3, "ARCTAN": 2,
+                 "LTAN": 2, "LPERP": 2, "LPAR": 3, "LANGLE": 2, "LTAN2": 2, "OFFPT": 2}
+NAMES = {"CV": "curve", "EP": "curve", "LINE": "line", "POLY": "polyline", "ARC3": "arc", "RECT": "rectangle",
+         "KCIRC": "circle", "CIRCLE": "circle", "ELLIPSE": "ellipse", "ARC2": "arc", "ARCTAN": "arc",
+         "LTAN": "line", "LPERP": "line", "LPAR": "line", "LANGLE": "line", "LTAN2": "line",
+         "OFFPT": "offset", "LINEARC": "linearc"}
+
+
+# --------------------------------------------------------------------------- Add Points
+
+ADD_KEY = "sc_add"      # Add Points in progress: {"base": world curve in drawing order, "n0": CVs, "at": end}
+
+
+def build_kind(ob):
+    """The kind of point placing going on for a curve being built ("ADD" while adding points)."""
+    return "ADD" if ob.get(ADD_KEY) else curve_def(ob).get("kind")
+
+
+def _clamped(deg, k):
+    return len(k) >= 2 * (deg + 1) and len(set(k[:deg + 1])) == 1 and len(set(k[-deg - 1:])) == 1
+
+
+def append_cvs(crv, pts):
+    """CVs appended after the last CV, as if the curve were still being drawn (Alias Add Points).
+    The knot spacing of the last span continues: a uniform curve stays uniform, which gives the
+    same curve as New CV Curve with all the CVs (checked in Alias, alias_check/ADD_POINTS_2027.md)."""
+    deg, k, P, w = crv
+    m = len(pts)
+    if not m:
+        return crv
+    k = list(k)
+    b = k[-1]
+    lower = [x for x in k if x < b]
+    d = (b - lower[-1]) if lower else 1.0
+    # the old end knot (multiplicity deg + 1) becomes a simple interior knot
+    knots = k[:-deg - 1] + [b + i * d for i in range(m)] + [b + m * d] * (deg + 1)
+    ww = None if w is None else list(w) + [1.0] * m
+    return deg, knots, [tuple(q) for q in P] + [tuple(q) for q in pts], ww
+
+
+def reverse_curve(crv):
+    deg, k, P, w = crv
+    top = k[-1] + k[0]
+    return deg, [top - x for x in reversed(k)], list(reversed(P)), None if w is None else list(reversed(w))
+
+
+def start_add(context, ob):
+    """Add Points: the curve becomes the one being drawn; returns an error text or None."""
+    crv = curve_tuple(ob, world=True)
+    if not _clamped(crv[0], crv[1]):
+        return f"Add Points: {ob.name} is periodic (closed); points can only be added to open curves"
+    old = building(context)
+    if old is not None and old != ob:
+        finish(context)
+    ob[ADD_KEY] = json.dumps({"base": [crv[0], list(crv[1]), [list(p) for p in crv[2]], None],
+                              "n0": len(crv[2]), "at": ""})
+    ob[INPUT_KEY] = [c for p in crv[2] for c in p]
+    context.scene[BUILD_PROP] = ob.name
+    write_curve(ob, curve_tuple(ob), controls=True)      # CVs shown while adding, as in Alias
+    for o in context.selected_objects:
+        o.select_set(False)
+    ob.select_set(True)
+    context.view_layer.objects.active = ob
+    return None
+
+
+def _add_choose_end(ob, p):
+    """The first new CV decides the end: the one nearer to it. Adding at the start draws on the
+    reversed curve (reversed back when it is written)."""
+    st = json.loads(ob[ADD_KEY])
+    if st["at"]:
+        return
+    deg, k, P, w = st["base"]
+    q = np.array(p, dtype=float)
+    if np.linalg.norm(q - np.array(P[0])) < np.linalg.norm(q - np.array(P[-1])):
+        st["base"] = list(reverse_curve((deg, k, P, w)))
+        st["at"] = "start"
+        ob[INPUT_KEY] = [c for pt in st["base"][2] for c in pt]
+    else:
+        st["at"] = "end"
+    ob[ADD_KEY] = json.dumps(st)
+
+
+def _rebuild_added(ob):
+    from . import to_local
+    st = json.loads(ob[ADD_KEY])
+    flat = list(ob[INPUT_KEY])
+    pts = [tuple(flat[k:k + 3]) for k in range(0, len(flat), 3)]
+    deg, k, P, w = st["base"]
+    crv = append_cvs((deg, k, P, w), pts[st["n0"]:])
+    if st["at"] == "start":
+        crv = reverse_curve(crv)
+    write_curve(ob, (crv[0], list(crv[1]), to_local(ob, crv[2]), None))
+    rebuild_display(ob)
+    try:
+        from .surftools import update_builds_using
+        update_builds_using(ob.name)
+    except Exception as e:            # history must never break an edit
+        print("Surfcore history:", e)
+
+
+def add_point(context, kind, p, rv3d=None):
+    """Append a point to the curve being built (a new curve if none, or if the last one is complete)."""
+    ob = building(context)
+    if ob is not None and build_kind(ob) != kind:
+        ob = None
+    if ob is not None and kind in POINTS_NEEDED and len(ob[INPUT_KEY]) // 3 >= POINTS_NEEDED[kind]:
+        ob = None
+    if kind == "ADD":
+        if ob is None:
+            return None                          # Add Points: a curve must be clicked first
+        _add_choose_end(ob, p)
+        ob[INPUT_KEY] = list(ob[INPUT_KEY]) + [p[0], p[1], p[2]]
+        rebuild_from_input(ob, None)
+        return ob
+    if ob is None:
+        ob = new_curve_object(context, NAMES.get(kind, "curve"), kind, p)
+        context.scene[BUILD_PROP] = ob.name
+        if kind == "RECT":
+            if rv3d is not None and not rv3d.is_perspective:
+                R = rv3d.view_rotation.to_matrix()
+                plane = [list(map(float, R.col[0])), list(map(float, R.col[1]))]
+            else:
+                plane = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]
+            ob[CURVE_KEY] = json.dumps({**curve_def(ob), "plane": plane})
+        if kind in ("KCIRC", "CIRCLE", "ELLIPSE", "ARC2", "ARCTAN", "LTAN", "LPERP", "LPAR", "LANGLE", "LTAN2",
+                    "OFFPT", "LINEARC"):
+            if rv3d is not None and not rv3d.is_perspective:
+                nrm = list(map(float, rv3d.view_rotation.to_matrix().col[2]))
+            else:
+                nrm = [0.0, 0.0, 1.0]
+            ob[CURVE_KEY] = json.dumps({**curve_def(ob), "normal": nrm})
+        for o in context.selected_objects:
+            o.select_set(False)
+    ob[INPUT_KEY] = list(ob[INPUT_KEY]) + [p[0], p[1], p[2]]
+    rebuild_from_input(ob, _Opts(context.scene.surfcore_curve, kind))
+    return ob
+
+
+def move_last_point(context, ob, kind, p):
+    flat = list(ob[INPUT_KEY])
+    flat[-3:] = [p[0], p[1], p[2]]
+    ob[INPUT_KEY] = flat
+    rebuild_from_input(ob, _Opts(context.scene.surfcore_curve, kind))
+
+
+def last_point(context):
+    ob = building(context)
+    if ob is None or not len(ob[INPUT_KEY]):
+        return None
+    f = list(ob[INPUT_KEY])
+    return _f3(f[-3:])
+
+
+def finish(context):
+    """Next Curve: the curve is done; drop it if it has fewer than two points."""
+    ob = building(context)
+    context.scene[BUILD_PROP] = ""
+    if ob is not None and ob.get(ADD_KEY):
+        del ob[ADD_KEY]                          # Add Points: the curve is done, keep it
+        return
+    if ob is not None and len(ob[INPUT_KEY]) < 6:
+        disp = _display_child(ob)
+        if disp:
+            bpy.data.objects.remove(disp)
+        bpy.data.objects.remove(ob)
+
+
+# --------------------------------------------------------------------------- operators
+
+class SURFCORE_OT_place_point(bpy.types.Operator):
+    """Place a point of the new curve (drag before releasing to adjust it)"""
+    bl_idname = "surfcore.place_point"
+    bl_label = "Place Curve Point"
+    bl_options = {'REGISTER', 'UNDO', 'BLOCKING'}
+
+    kind: EnumProperty(items=[("CV", "CV", ""), ("EP", "Edit Point", ""), ("LINE", "Line", ""), ("POLY", "Polyline", ""),
+                              ("ARC3", "Arc (3 points)", ""), ("RECT", "Rectangle", ""),
+                              ("KCIRC", "Circle (keypoint)", ""), ("CIRCLE", "Circle", ""),
+                              ("ELLIPSE", "Ellipse", ""), ("ARC2", "Arc (2 point)", ""), ("ARCTAN", "Arc tangent", ""),
+                              ("LTAN", "Line tangent", ""), ("LPERP", "Line perpendicular", ""), ("LPAR", "Parallel line", ""),
+                              ("LANGLE", "Line at angle", ""), ("LTAN2", "Line tangent to two curves", ""),
+                              ("OFFPT", "Concentric / offset through point", ""), ("LINEARC", "Line-arc", ""),
+                              ("ADD", "Add Points", "")], default="CV")
+
+    def _point(self, context, event, index):
+        b = building(context)
+        mouse = (event.mouse_region_x, event.mouse_region_y)
+        exclude = {b.name} if b else set()
+        if index in CURVE_STEPS.get(self.kind, ()):
+            hit = pick_curve(context, context.region, context.region_data, mouse, exclude)
+            if hit is None:
+                return None, "no curve", None
+            return hit[2], "on curve", hit
+        p, what = snap(context, context.region, context.region_data, mouse, event.alt, event.ctrl, exclude=exclude,
+                       spacing=context.scene.surfcore_curve.grid_spacing)
+        return p, what, None
+
+    def _next_index(self, context):
+        b = building(context)
+        if b is None or build_kind(b) != self.kind:
+            return 0
+        n = len(b[INPUT_KEY]) // 3
+        need = POINTS_NEEDED.get(self.kind)
+        return 0 if need and n >= need else n
+
+    def invoke(self, context, event):
+        if context.area is None or context.area.type != 'VIEW_3D':
+            return {'PASS_THROUGH'}
+        if context.mode != 'OBJECT':
+            bpy.ops.object.mode_set(mode='OBJECT')
+        if self.kind == "ADD" and (building(context) is None or build_kind(building(context)) != "ADD"):
+            hit = pick_curve(context, context.region, context.region_data,
+                             (event.mouse_region_x, event.mouse_region_y))
+            if hit is None:
+                self.report({'WARNING'}, "Add Points: click the curve to add CVs to")
+                return {'CANCELLED'}
+            msg = start_add(context, hit[0])
+            if msg:
+                self.report({'WARNING'}, msg)
+                return {'CANCELLED'}
+            self.report({'INFO'}, f"Add Points: {hit[0].name}; click the new CVs (they continue the nearer end), "
+                                  "Enter: done")
+            return {'FINISHED'}
+        self.index = self._next_index(context)
+        p, what, ref = self._point(context, event, self.index)
+        if p is None:
+            self.report({'WARNING'}, "Click on a curve (a Surfcore curve) for this step")
+            return {'CANCELLED'}
+        if ref is not None and self.index > 0:
+            set_ref(building(context), self.index, ref[0].name, ref[1])
+        self.ob = add_point(context, self.kind, p, context.region_data)
+        if ref is not None and self.index == 0:
+            set_ref(self.ob, 0, ref[0].name, ref[1])
+            rebuild_from_input(self.ob, _Opts(context.scene.surfcore_curve, self.kind))
+        self._header(context, p, what)
+        context.window_manager.modal_handler_add(self)
+        return {'RUNNING_MODAL'}
+
+    def _header(self, context, p, what):
+        n = len(self.ob[INPUT_KEY]) // 3
+        label = {"EP": "edit point", "CV": "CV", "ADD": "CV"}.get(self.kind, "point")
+        title = {"EP": "New Edit Point Curve", "CV": "New CV Curve", "LINE": "Line", "POLY": "Polyline",
+                 "ARC3": "Arc (start, point on arc, end)", "RECT": "Rectangle (two corners)",
+                 "KCIRC": "Circle (centre, point on circle)", "CIRCLE": "Circle (centre, point on circle)",
+                 "ELLIPSE": "Ellipse (centre, end of major axis)", "ARC2": "Arc (start, end, centre)",
+                 "ARCTAN": "Arc tangent (point on a curve, end)", "LTAN": "Line tangent (start, then the curve)",
+                 "LPERP": "Line perpendicular (start, then the curve)",
+                 "LPAR": "Parallel line (curve, start, end)", "LANGLE": "Line at angle (start, length)",
+                 "LTAN2": "Line tangent to two curves (click both curves)",
+                 "OFFPT": "Concentric arc / offset (curve, then a point it passes through)",
+                 "LINEARC": "Line-arc (corners, Enter to finish)", "ADD": "Add Points"}[self.kind]
+        snap_txt = f"  [{what} snap]" if what else ""
+        context.area.header_text_set(f"{title}: {label} {n} at "
+                                     f"{p[0]:.4f} {p[1]:.4f} {p[2]:.4f}{snap_txt}   Tab: type   Backspace: remove last   "
+                                     f"Enter: {'done' if self.kind == 'ADD' else 'next curve'}")
+
+    def modal(self, context, event):
+        if event.type == 'MOUSEMOVE':
+            p, what, ref = self._point(context, event, self.index)
+            if p is None:
+                return {'RUNNING_MODAL'}
+            if ref is not None:
+                set_ref(self.ob, self.index, ref[0].name, ref[1])
+            move_last_point(context, self.ob, self.kind, p)
+            self._header(context, p, what)
+            return {'RUNNING_MODAL'}
+        if event.type == 'LEFTMOUSE' and event.value == 'RELEASE':
+            context.area.header_text_set(None)
+            n = len(self.ob[INPUT_KEY]) // 3
+            nxt = "done" if self.kind == "ADD" else "next curve"
+            self.report({'INFO'}, f"{self.ob.name}: {n} points (Tab: type, Backspace: remove last, Enter: {nxt})")
+            return {'FINISHED'}
+        return {'RUNNING_MODAL'}
+
+
+class SURFCORE_OT_curve_key(bpy.types.Operator):
+    """Keys of the curve tools: remove the last point, or start the next curve"""
+    bl_idname = "surfcore.curve_key"
+    bl_label = "Curve Tool Key"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    action: EnumProperty(items=[("BACK", "Remove last point", ""), ("NEXT", "Next Curve", "")], default="NEXT")
+
+    def execute(self, context):
+        ob = building(context)
+        if self.action == "NEXT":
+            finish(context)
+            self.report({'INFO'}, "Next curve")
+            return {'FINISHED'}
+        if ob is None:
+            return {'CANCELLED'}
+        if ob.get(ADD_KEY):
+            n0 = json.loads(ob[ADD_KEY])["n0"]
+            if len(ob[INPUT_KEY]) // 3 <= n0:
+                return {'CANCELLED'}              # only added CVs can be removed
+            ob[INPUT_KEY] = list(ob[INPUT_KEY])[:-3]
+            rebuild_from_input(ob, None)
+            return {'FINISHED'}
+        flat = list(ob[INPUT_KEY])[:-3]
+        ob[INPUT_KEY] = flat
+        if not flat:
+            finish(context)
+            return {'FINISHED'}
+        kind = curve_def(ob).get("kind", "CV")
+        rebuild_from_input(ob, _Opts(context.scene.surfcore_curve, kind))
+        return {'FINISHED'}
+
+
+def _parse_point(text, last):
+    """"x y z" absolute, "r dx dy dz" relative (commas allowed), as on Alias' prompt line."""
+    t = text.strip().lower().replace(",", " ")
+    rel = t.startswith("r")
+    if rel or t.startswith("a"):
+        t = t[1:]
+    vals = [float(v) for v in t.split()]
+    if len(vals) == 2:
+        vals.append(0.0)
+    if len(vals) != 3:
+        raise ValueError("type three numbers: x y z (or r dx dy dz for relative)")
+    if rel:
+        if last is None:
+            raise ValueError("relative input needs a previous point")
+        return (last[0] + vals[0], last[1] + vals[1], last[2] + vals[2])
+    return tuple(vals)
+
+
+class SURFCORE_OT_type_point(bpy.types.Operator):
+    """Type the next point: x y z (absolute) or r dx dy dz (relative to the last point).
+    Values are in scene units (the add-on keeps Blender's units)"""
+    bl_idname = "surfcore.type_point"
+    bl_label = "Enter Point"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    kind: EnumProperty(items=[("CV", "CV", ""), ("EP", "Edit Point", ""), ("LINE", "Line", ""), ("POLY", "Polyline", ""),
+                              ("ARC3", "Arc (3 points)", ""), ("RECT", "Rectangle", ""),
+                              ("KCIRC", "Circle (keypoint)", ""), ("CIRCLE", "Circle", ""),
+                              ("ELLIPSE", "Ellipse", ""), ("ARC2", "Arc (2 point)", ""), ("ARCTAN", "Arc tangent", ""),
+                              ("LTAN", "Line tangent", ""), ("LPERP", "Line perpendicular", ""), ("LPAR", "Parallel line", ""),
+                              ("LANGLE", "Line at angle", ""), ("LTAN2", "Line tangent to two curves", ""),
+                              ("OFFPT", "Concentric / offset through point", ""), ("LINEARC", "Line-arc", ""),
+                              ("ADD", "Add Points", "")], default="CV")
+    text: StringProperty(name="x y z", description="x y z, or r dx dy dz for relative input")
+
+    def invoke(self, context, event):
+        self.text = ""
+        return context.window_manager.invoke_props_dialog(self, title="Enter point (x y z, or r dx dy dz)")
+
+    def execute(self, context):
+        try:
+            p = _parse_point(self.text, last_point(context))
+        except ValueError as e:
+            self.report({'WARNING'}, str(e))
+            return {'CANCELLED'}
+        if add_point(context, self.kind, p, context.region_data) is None:
+            self.report({'WARNING'}, "Add Points: click the curve to add CVs to first")
+            return {'CANCELLED'}
+        return {'FINISHED'}
+
+
+# --------------------------------------------------------------------------- tools
+
+def _curve_keymap(kind):
+    return (
+        ("surfcore.place_point", {"type": 'LEFTMOUSE', "value": 'PRESS'}, {"properties": [("kind", kind)]}),
+        ("surfcore.place_point", {"type": 'LEFTMOUSE', "value": 'PRESS', "alt": True}, {"properties": [("kind", kind)]}),
+        ("surfcore.place_point", {"type": 'LEFTMOUSE', "value": 'PRESS', "ctrl": True}, {"properties": [("kind", kind)]}),
+        ("surfcore.place_point", {"type": 'LEFTMOUSE', "value": 'PRESS', "ctrl": True, "alt": True},
+         {"properties": [("kind", kind)]}),
+        ("surfcore.type_point", {"type": 'TAB', "value": 'PRESS'}, {"properties": [("kind", kind)]}),
+        ("surfcore.curve_key", {"type": 'BACK_SPACE', "value": 'PRESS'}, {"properties": [("action", 'BACK')]}),
+        ("surfcore.curve_key", {"type": 'RET', "value": 'PRESS'}, {"properties": [("action", 'NEXT')]}),
+        ("surfcore.curve_key", {"type": 'NUMPAD_ENTER', "value": 'PRESS'}, {"properties": [("action", 'NEXT')]}),
+        # middle and right button: nothing (keeps Blender from orbiting or opening menus)
+        ("surfcore.noop", {"type": 'MIDDLEMOUSE', "value": 'PRESS'}, None),
+        ("surfcore.noop", {"type": 'RIGHTMOUSE', "value": 'PRESS'}, None),
+    )
+
+
+class SURFCORE_OT_noop(bpy.types.Operator):
+    bl_idname = "surfcore.noop"
+    bl_label = "Nothing"
+    bl_options = {'INTERNAL'}
+
+    def invoke(self, context, event):
+        return {'FINISHED'}
+
+
+class SURFCORE_TL_cv_curve(bpy.types.WorkSpaceTool):
+    bl_space_type = 'VIEW_3D'
+    bl_context_mode = 'OBJECT'
+    bl_idname = "surfcore.cv_curve_tool"
+    bl_label = "New CV Curve"
+    bl_description = ("Click to place control points. Alt: grid snap, Ctrl: point snap, Ctrl+Alt: curve snap. "
+                      "Tab: type a point. Backspace: remove last. Enter: next curve")
+    bl_icon = "ops.curve.draw"
+    bl_widget = None
+    bl_keymap = _curve_keymap("CV")
+
+    def draw_settings(context, layout, tool):
+        s = context.scene.surfcore_curve
+        layout.prop(s, "knot_spacing_cv")
+        layout.prop(s, "degree")
+        layout.prop(s, "progressive")
+        layout.prop(s, "grid_spacing")
+
+
+class SURFCORE_TL_ep_curve(bpy.types.WorkSpaceTool):
+    bl_space_type = 'VIEW_3D'
+    bl_context_mode = 'OBJECT'
+    bl_idname = "surfcore.ep_curve_tool"
+    bl_label = "New Edit Point Curve"
+    bl_description = ("Click to place points the curve passes through. Alt: grid snap, Ctrl: point snap, "
+                      "Ctrl+Alt: curve snap. Tab: type a point. Backspace: remove last. Enter: next curve")
+    bl_icon = "ops.curve.pen"
+    bl_widget = None
+    bl_keymap = _curve_keymap("EP")
+
+    def draw_settings(context, layout, tool):
+        s = context.scene.surfcore_curve
+        layout.prop(s, "knot_spacing_ep")
+        layout.prop(s, "degree")
+        layout.prop(s, "grid_spacing")
+
+
+def _keypoint_tool(idname, label, kind, icon, desc, settings=()):
+    def draw_settings(context, layout, tool):
+        s = context.scene.surfcore_curve
+        for prop in settings:
+            layout.prop(s, prop)
+        layout.prop(s, "grid_spacing")
+    return type("SURFCORE_TL_" + kind.lower(), (bpy.types.WorkSpaceTool,), {
+        "bl_space_type": 'VIEW_3D', "bl_context_mode": 'OBJECT', "bl_idname": idname, "bl_label": label,
+        "bl_description": desc + ". Alt: grid snap, Ctrl: point snap, Ctrl+Alt: curve snap. Tab: type a point",
+        "bl_icon": icon, "bl_widget": None, "bl_keymap": _curve_keymap(kind), "draw_settings": draw_settings})
+
+
+SURFCORE_TL_line = _keypoint_tool("surfcore.line_tool", "Line", "LINE", "ops.gpencil.primitive_line",
+                                  "Click start and end point (degree 1)")
+SURFCORE_TL_polyline = _keypoint_tool("surfcore.polyline_tool", "Polyline", "POLY", "ops.gpencil.primitive_polyline",
+                                      "Click the corners, Enter to finish (degree 1)")
+SURFCORE_TL_arc3 = _keypoint_tool("surfcore.arc3_tool", "Arc (3 Point)", "ARC3", "ops.gpencil.primitive_arc",
+                                  "Click start, a point on the arc, end (Alias: degree 6, 1 span)",
+                                  ("arc_degree", "arc_spans"))
+SURFCORE_TL_kcirc = _keypoint_tool("surfcore.kcircle_tool", "Circular Arc", "KCIRC", "ops.gpencil.primitive_circle",
+                                   "Click the centre, then a point on the circle (Alias: degree 6, 1 span)",
+                                   ("kcirc_degree", "kcirc_spans"))
+SURFCORE_TL_circle = _keypoint_tool("surfcore.circle_tool", "Circle", "CIRCLE", "mesh.primitive_circle_add",
+                                    "Click the centre, then a point on the circle (Alias: periodic, degree 5, 12 spans)",
+                                    ("circle_degree", "circle_spans"))
+SURFCORE_TL_ellipse = _keypoint_tool("surfcore.ellipse_tool", "Ellipse", "ELLIPSE", "ops.gpencil.primitive_circle",
+                                     "Click the centre, then the end of the major axis (Alias: periodic, degree 3, 36 spans)",
+                                     ("ellipse_ratio",))
+SURFCORE_TL_arc2 = _keypoint_tool("surfcore.arc2_tool", "Arc (2 Point)", "ARC2", "ops.gpencil.primitive_arc",
+                                  "Click start and end, then the centre (Alias: degree 6, 1 span)", ("arc_degree", "arc_spans"))
+SURFCORE_TL_arctan = _keypoint_tool("surfcore.arctan_tool", "Arc Tangent to Curve", "ARCTAN", "ops.gpencil.primitive_arc",
+                                    "Click on a curve where the arc starts tangent to it, then the end point",
+                                    ("arc_degree", "arc_spans"))
+SURFCORE_TL_ltan = _keypoint_tool("surfcore.ltan_tool", "Line Tangent to Curve", "LTAN", "ops.gpencil.primitive_line",
+                                  "Click the start point, then the curve: the line ends where it touches the curve")
+SURFCORE_TL_lperp = _keypoint_tool("surfcore.lperp_tool", "Line Perpendicular", "LPERP", "ops.gpencil.primitive_line",
+                                   "Click the start point, then the curve: the line ends at the foot of the perpendicular")
+SURFCORE_TL_lpar = _keypoint_tool("surfcore.lpar_tool", "Parallel Line", "LPAR", "ops.gpencil.primitive_line",
+                                  "Click a curve (its direction there), then start and end of the parallel line")
+SURFCORE_TL_langle = _keypoint_tool("surfcore.langle_tool", "Line at Angle", "LANGLE", "ops.gpencil.primitive_line",
+                                    "Click the start, then the length: the line runs at the set angle", ("line_angle",))
+SURFCORE_TL_ltan2 = _keypoint_tool("surfcore.ltan2_tool", "Line Tangent From/to Curve", "LTAN2",
+                                   "ops.gpencil.primitive_line", "Click the first curve, then the second curve")
+SURFCORE_TL_offpt = _keypoint_tool("surfcore.offpt_tool", "Concentric Arc", "OFFPT", "ops.gpencil.primitive_arc",
+                                   "Click an arc or curve, then the point the concentric curve passes through")
+SURFCORE_TL_linearc = _keypoint_tool("surfcore.linearc_tool", "Line-Arc", "LINEARC", "ops.gpencil.primitive_polyline",
+                                     "Click the corners (arcs of the set radius at each), Enter to finish",
+                                     ("linearc_radius",))
+SURFCORE_TL_add = _keypoint_tool("surfcore.add_points_tool", "Add Points", "ADD", "ops.curve.extrude_move",
+                                 "Click a curve, then the new CVs: they continue the curve at the nearer end "
+                                 "(Enter: done)")
+SURFCORE_TL_rect = _keypoint_tool("surfcore.rect_tool", "Rectangle", "RECT", "ops.gpencil.primitive_box",
+                                  "Click two opposite corners on the construction plane (degree 1)")
+
+
+# --------------------------------------------------------------------------- CV overlay
+
+HULL_COLOR = (0.93, 0.62, 0.30, 0.9)
+_handle = None
+
+
+def draw_cv_overlay():
+    ctx = bpy.context
+    region, rv3d = ctx.region, ctx.region_data
+    if rv3d is None:
+        return
+    from . import cage_points, controls_on, to_world
+    hull, marks = [], []
+    for ob in ctx.visible_objects:
+        if not is_sc_curve(ob) or not controls_on(ob):
+            continue
+        try:
+            pts = [_region_point(region, rv3d, p) for p in to_world(ob, cage_points(ob))]
+        except (ReferenceError, ValueError):
+            continue
+        for a, b in zip(pts, pts[1:]):
+            if a is not None and b is not None:
+                hull += [a, b]
+        for k, p in enumerate(pts):
+            if p is None:
+                continue
+            x, y, r = p.x, p.y, 4.0
+            if k == 0:          # first CV: square
+                q = [(x - r, y - r), (x + r, y - r), (x + r, y + r), (x - r, y + r)]
+                marks += [q[0], q[1], q[1], q[2], q[2], q[3], q[3], q[0]]
+            elif k == 1:        # second CV: "U" (shows the direction of the curve)
+                marks += [(x - r, y + r), (x - r, y - r * 0.4), (x - r, y - r * 0.4), (x, y - r),
+                          (x, y - r), (x + r, y - r * 0.4), (x + r, y - r * 0.4), (x + r, y + r)]
+            else:               # other CVs: cross
+                marks += [(x - r, y - r), (x + r, y + r), (x - r, y + r), (x + r, y - r)]
+    if not hull and not marks:
+        return
+    shader = gpu.shader.from_builtin('UNIFORM_COLOR')
+    gpu.state.blend_set('ALPHA')
+    gpu.state.line_width_set(1.0)
+    shader.uniform_float("color", HULL_COLOR)
+    if hull:
+        batch_for_shader(shader, 'LINES', {"pos": [(p.x, p.y) for p in hull]}).draw(shader)
+    if marks:
+        gpu.state.line_width_set(1.5)
+        batch_for_shader(shader, 'LINES', {"pos": marks}).draw(shader)
+    gpu.state.line_width_set(1.0)
+    gpu.state.blend_set('NONE')
+
+
+CLASSES = (SurfcoreCurveSettings, SURFCORE_OT_place_point, SURFCORE_OT_curve_key, SURFCORE_OT_type_point,
+           SURFCORE_OT_noop)
+TOOLS = (SURFCORE_TL_cv_curve, SURFCORE_TL_ep_curve, SURFCORE_TL_circle, SURFCORE_TL_line, SURFCORE_TL_polyline,
+         SURFCORE_TL_arc3, SURFCORE_TL_arc2, SURFCORE_TL_arctan, SURFCORE_TL_kcirc, SURFCORE_TL_ellipse, SURFCORE_TL_rect,
+         SURFCORE_TL_ltan, SURFCORE_TL_lperp, SURFCORE_TL_lpar, SURFCORE_TL_langle, SURFCORE_TL_ltan2, SURFCORE_TL_offpt,
+         SURFCORE_TL_linearc, SURFCORE_TL_add)
+
+
+def register():
+    for c in CLASSES:
+        bpy.utils.register_class(c)
+    bpy.types.Scene.surfcore_curve = bpy.props.PointerProperty(type=SurfcoreCurveSettings)
+    for i, t in enumerate(TOOLS):
+        bpy.utils.register_tool(t, separator=(i in (0, 3)), group=False)
+    global _handle
+    _handle = bpy.types.SpaceView3D.draw_handler_add(draw_cv_overlay, (), 'WINDOW', 'POST_PIXEL')
+
+
+def unregister():
+    global _handle
+    if _handle is not None:
+        bpy.types.SpaceView3D.draw_handler_remove(_handle, 'WINDOW')
+        _handle = None
+    for t in reversed(TOOLS):
+        bpy.utils.unregister_tool(t)
+    if hasattr(bpy.types.Scene, "surfcore_curve"):
+        del bpy.types.Scene.surfcore_curve
+    for c in reversed(CLASSES):
+        bpy.utils.unregister_class(c)

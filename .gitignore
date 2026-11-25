@@ -1,0 +1,10 @@
+target/
+__pycache__/
+*.pyc
+*.pyd
+*.dll
+*.bak
+*.zip
+*.blend
+*.blend1
+*.log

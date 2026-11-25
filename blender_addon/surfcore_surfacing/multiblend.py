@@ -1,0 +1,193 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Multi Blend (Alias Surfaces palette), four-sided: the surface that fills a hole bounded by four
+surface edges, tangent (G1) to all four surfaces.
+
+Method: the Square surface through the four edge curves is the start. Its boundary CVs stay; all
+inner CVs are solved at once by least squares so that along every side the cross-boundary
+derivative lies in the neighbour's tangent plane (a linear condition: n . dS/dcross = 0 at sample
+points), while the rest of the net stays close to the Square surface and fair. Aligning the sides
+one after another (the first attempt) fails because each alignment moves CVs of the neighbouring
+sides; the joint solve does not. Spans are added (uniformly, both directions) until the tangent
+angle along the sides is within the tolerance (Alias: 0.1 degree), away from the corners: where
+the four surfaces themselves are not tangent to each other at a corner, no surface can be G1 there.
+"""
+
+import numpy as np
+
+EDGES = ("U0", "U1", "V0", "V1")
+
+
+def basis(knots, p, t):
+    """All B-spline basis function values of degree p at t (clamped knot vector)."""
+    k = np.asarray(knots, dtype=np.float64)
+    n = len(k) - p - 1
+    t = min(max(t, k[p]), k[n])
+    N = np.zeros(len(k) - 1)
+    for i in range(len(k) - 1):
+        if k[i] <= t < k[i + 1]:
+            N[i] = 1.0
+    if t >= k[n]:                      # the end of the domain belongs to the last non-empty span
+        i = max(i for i in range(len(k) - 1) if k[i] < k[i + 1])
+        N[:] = 0.0
+        N[i] = 1.0
+    for d in range(1, p + 1):
+        M = np.zeros(len(k) - 1 - d)
+        for i in range(len(M)):
+            a = 0.0 if k[i + d] == k[i] else (t - k[i]) / (k[i + d] - k[i]) * N[i]
+            b = 0.0 if k[i + d + 1] == k[i + 1] else (k[i + d + 1] - t) / (k[i + d + 1] - k[i + 1]) * N[i + 1]
+            M[i] = a + b
+        N = M
+    return N[:n]
+
+
+def _edge_samples(sc, S, e, n):
+    from .edges import edge_curve
+    c = edge_curve(S, e)
+    d, k = c[0], c[1]
+    return np.array([sc.curve_eval(c, float(t), 0)[0] for t in np.linspace(k[d], k[-d - 1], n)])
+
+
+def match_sides(sc, Q, masters):
+    """For each (surface, edge) of the masters the edge of Q lying on it."""
+    out = []
+    used = set()
+    for Sm, em in masters:
+        mp = _edge_samples(sc, Sm, em, 9)
+        cand = [e for e in EDGES if e not in used]
+        best = min(cand, key=lambda e: max(np.min(np.linalg.norm(_edge_samples(sc, Q, e, 33) - p, axis=1)) for p in mp))
+        used.add(best)
+        out.append(best)
+    return out
+
+
+def _refined(sc, Q, spans):
+    """Q with knots inserted so that each direction has at least `spans` uniform spans."""
+    for d, (deg, kn) in (("u", (Q[0], Q[2])), ("v", (Q[1], Q[3]))):
+        a, b = kn[deg], kn[-deg - 1]
+        for s in range(1, spans):
+            t = a + (b - a) * s / spans
+            have = Q[2] if d == "u" else Q[3]
+            if min(abs(t - x) for x in have) > 1e-9 * (b - a):
+                Q = sc.surface_insert_knot(Q, d, t)
+    return Q
+
+
+def _solve(sc, Q, masters, sides, w_g1=1e2, w_keep=1.0, w_fair=0.1, fade=0.1):
+    du, dv, ku, kv, nu, nv, pts, w = Q
+    P0 = np.array(pts, dtype=np.float64).reshape(nu, nv, 3)
+    fixed = np.zeros((nu, nv), bool)
+    fixed[0, :] = fixed[-1, :] = fixed[:, 0] = fixed[:, -1] = True
+    free = np.argwhere(~fixed)
+    nf = len(free)
+    if nf == 0:
+        return Q
+    idx = -np.ones((nu, nv), int)
+    for m, (i, j) in enumerate(free):
+        idx[i, j] = m
+    A, b = [], []
+
+    def add(coeffs, wgt):
+        row = np.zeros(3 * nf)
+        c0 = 0.0
+        for (i, j), vec in coeffs:
+            if fixed[i, j]:
+                c0 += vec @ P0[i, j]
+            else:
+                row[3 * idx[i, j]:3 * idx[i, j] + 3] += vec
+        A.append(row * wgt)
+        b.append(-c0 * wgt)
+
+    spans = max(len(set(ku)) - 1, len(set(kv)) - 1)
+    samples = 12 * spans + 30
+    for (Sm, _em), e in zip(masters, sides):
+        along_u = e in ("V0", "V1")
+        kn, p = (ku, du) if along_u else (kv, dv)
+        if along_u:
+            r0, r1 = (0, 1) if e == "V0" else (nv - 1, nv - 2)
+
+            def cp(a, r):
+                return (a, r)
+        else:
+            r0, r1 = (0, 1) if e == "U0" else (nu - 1, nu - 2)
+
+            def cp(a, r):
+                return (r, a)
+        for t in np.linspace(kn[p], kn[-p - 1], samples):
+            N = basis(kn, p, t)
+            pb = sum(N[a] * P0[cp(a, r0)] for a in range(len(N)) if N[a])
+            uu, vv, _d = sc.surface_closest(Sm, tuple(map(float, pb)))
+            nrm = np.array(sc.surface_eval(Sm, [(uu, vv)])[1][0])
+            tt = (t - kn[p]) / (kn[-p - 1] - kn[p])
+            f = min(1.0, min(tt, 1.0 - tt) / fade) if fade > 0 else 1.0
+            coeffs = []
+            for a in range(len(N)):
+                if N[a]:
+                    coeffs.append((cp(a, r1), N[a] * nrm))
+                    coeffs.append((cp(a, r0), -N[a] * nrm))
+            add(coeffs, w_g1 * f)
+    for (i, j) in free:                     # stay near the Square surface
+        for c in range(3):
+            row = np.zeros(3 * nf)
+            row[3 * idx[i, j] + c] = w_keep
+            A.append(row)
+            b.append(w_keep * P0[i, j, c])
+    eye = np.eye(3)
+    for i in range(nu):                     # fair: small second differences of the net
+        for j in range(nv):
+            for di, dj in ((1, 0), (0, 1)):
+                if not (0 < i < nu - 1 if di else 0 < j < nv - 1):
+                    continue
+                nb = [((i - di, j - dj), 1.0), ((i, j), -2.0), ((i + di, j + dj), 1.0)]
+                if all(fixed[q] for q, _ in nb):
+                    continue
+                for c in range(3):
+                    add([(q, s * eye[c]) for q, s in nb], w_fair)
+    X = np.linalg.lstsq(np.array(A), np.array(b), rcond=None)[0].reshape(nf, 3)
+    P = P0.copy()
+    for m, (i, j) in enumerate(free):
+        P[i, j] = X[m]
+    return (du, dv, list(ku), list(kv), nu, nv, [tuple(map(float, q)) for q in P.reshape(-1, 3)], w)
+
+
+def side_angles(sc, F, masters, sides, n=41, skip=0.03):
+    """Largest tangent-plane angle (degrees) along each side, away from the corners (skip), and at
+    the corners themselves."""
+    du, dv, ku, kv = F[0], F[1], F[2], F[3]
+    out, corner = [], 0.0
+    for (Sm, _em), e in zip(masters, sides):
+        worst = 0.0
+        for t in np.linspace(0.0, 1.0, n):
+            if e in ("V0", "V1"):
+                uv = (ku[du] + (ku[-du - 1] - ku[du]) * t, kv[dv] if e == "V0" else kv[-dv - 1])
+            else:
+                uv = (ku[du] if e == "U0" else ku[-du - 1], kv[dv] + (kv[-dv - 1] - kv[dv]) * t)
+            p, nf = sc.surface_eval(F, [uv])
+            uu, vv, _d = sc.surface_closest(Sm, tuple(p[0]))
+            nm = sc.surface_eval(Sm, [(uu, vv)])[1][0]
+            ang = float(np.degrees(np.arccos(min(1.0, abs(float(np.dot(nf[0], nm)))))))
+            if skip <= t <= 1.0 - skip:
+                worst = max(worst, ang)
+            else:
+                corner = max(corner, ang)
+        out.append(worst)
+    return out, corner
+
+
+def multi_blend(sc, masters, degree=3, tol_deg=0.1, max_spans=8):
+    """masters: four (SurfT, edge). Returns (surface, spans, worst side angle, corner angle, gap)."""
+    from .edges import edge_curve
+    curves = [edge_curve(S, e) for S, e in masters]
+    Q0, gap = sc.surface_square(curves, min(degree, 3))
+    best = None
+    for spans in range(1, max_spans + 1):
+        Q = _refined(sc, Q0, spans)
+        for d in ("u", "v"):
+            if (Q[0] if d == "u" else Q[1]) < degree:
+                Q, _dev = sc.surface_change_degree(Q, d, degree)
+        sides = match_sides(sc, Q, masters)
+        R = _solve(sc, Q, masters, sides)
+        worst, corner = side_angles(sc, R, masters, sides)
+        best = (R, spans, max(worst), corner, gap, sides)
+        if max(worst) <= tol_deg:
+            break
+    return best

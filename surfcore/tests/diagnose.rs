@@ -1,0 +1,137 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Diagnostics: trimmed closest points, matching across edges, section curvature, curve pairs.
+use surfcore::diagnose::*;
+use surfcore::surfaces::*;
+use surfcore::*;
+
+fn line(a: Vec3, b: Vec3) -> NurbsCurve {
+    NurbsCurve::new(1, vec![0.0, 0.0, 1.0, 1.0], vec![a, b], None).unwrap()
+}
+
+fn plane(size: f64) -> NurbsSurface {
+    extrude(&line(Vec3::new(0.0, 0.0, 0.0), Vec3::new(size, 0.0, 0.0)), Vec3::new(0.0, size, 0.0)).unwrap()
+}
+
+/// Quarter cylinder about the Y axis, radius r, from (r, 0, 0) up to (0, 0, r), length 50 along y.
+fn cylinder_piece(r: f64, from_deg: f64, to_deg: f64) -> NurbsSurface {
+    let a = |d: f64| Vec3::new(r * d.to_radians().cos(), 0.0, r * d.to_radians().sin());
+    let arc = arc_three_points(a(from_deg), a(0.5 * (from_deg + to_deg)), a(to_deg), 5, 1).unwrap();
+    extrude(&arc, Vec3::new(0.0, 50.0, 0.0)).unwrap()
+}
+
+#[test]
+fn inside_loops_even_odd() {
+    let outer = vec![(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)];
+    let hole = vec![(0.4, 0.4), (0.6, 0.4), (0.6, 0.6), (0.4, 0.6)];
+    let l: Loops = vec![outer, hole];
+    assert!(inside_loops(&l, (0.2, 0.2)));
+    assert!(!inside_loops(&l, (0.5, 0.5)));
+    assert!(!inside_loops(&l, (1.5, 0.5)));
+    assert!(inside_loops(&Vec::new(), (5.0, 5.0)));
+}
+
+#[test]
+fn closest_point_respects_the_trim() {
+    // plane 100 x 100 trimmed to its middle square 25..75; a point above (10, 50, 5) is
+    // closest to the trim edge at x = 25: distance sqrt(15^2 + 5^2)
+    let s = plane(100.0);
+    let l: Loops = vec![vec![(0.25, 0.25), (0.75, 0.25), (0.75, 0.75), (0.25, 0.75)]];
+    let f = Face::new(&s, &l);
+    let c = f.closest(Vec3::new(10.0, 50.0, 5.0), None);
+    assert!(c.on_trim);
+    assert!((c.dist - (15.0f64 * 15.0 + 25.0).sqrt()).abs() < 1e-6, "{}", c.dist);
+    assert!((c.point.x - 25.0).abs() < 1e-6 && (c.point.y - 50.0).abs() < 1e-6);
+    // inside the trim: straight down
+    let c = f.closest(Vec3::new(40.0, 60.0, -3.0), None);
+    assert!(!c.on_trim && (c.dist - 3.0).abs() < 1e-9);
+    assert!((c.normal.z.abs() - 1.0).abs() < 1e-12);
+    // nearest boundary sample is the loop's first point: the closing segment counts too (v0.104.0)
+    let l2: Loops = vec![vec![(0.5, 0.0), (1.0, 0.0), (1.0, 1.0), (0.5, 1.0)]];
+    let f2 = Face::new(&s, &l2);
+    let (x, y) = (f2.surface.point(0.0, 0.1034).x, f2.surface.point(0.0, 0.1034).y);
+    let c = f2.closest(Vec3::new(x, y, 5.0), None);
+    let want = ((50.0 - x).powi(2) + 25.0).sqrt();
+    assert!(c.on_trim && (c.dist - want).abs() < 1e-6, "{} {}", c.dist, want);
+}
+
+#[test]
+fn edge_match_of_two_cylinder_pieces_is_g2() {
+    let r = 20.0;
+    let a = cylinder_piece(r, 0.0, 45.0);
+    let b = cylinder_piece(r, 45.0, 90.0);
+    let none: Loops = Vec::new();
+    let fb = Face::new(&b, &none);
+    // a's edge at u = 1 (the 45 degree line)
+    let uvs: Vec<(f64, f64)> = (0..=10).map(|i| (1.0, i as f64 / 10.0)).collect();
+    let m = edge_match(&a, &uvs, &fb);
+    for s in &m {
+        assert!(s.gap < 1e-9, "gap {}", s.gap);
+        assert!(s.angle_deg < 1e-4, "angle {}", s.angle_deg); // degree 5 arcs approximate the circle
+        assert!((s.ka.abs() - 1.0 / r).abs() < 1e-3 && s.d2 < 1e-3, "ka {} kb {} d2 {}", s.ka, s.kb, s.d2);
+    }
+}
+
+#[test]
+fn edge_match_cylinder_to_tangent_plane_is_g1_not_g2() {
+    // quarter cylinder 0..90 degrees ends at (0, y, 20) with a horizontal tangent plane z = 20
+    let r = 20.0;
+    let a = cylinder_piece(r, 0.0, 90.0);
+    let p = extrude(&line(Vec3::new(0.0, 0.0, r), Vec3::new(-40.0, 0.0, r)), Vec3::new(0.0, 50.0, 0.0)).unwrap();
+    let none: Loops = Vec::new();
+    let fb = Face::new(&p, &none);
+    let uvs: Vec<(f64, f64)> = (0..=8).map(|i| (1.0, i as f64 / 8.0)).collect();
+    for s in edge_match(&a, &uvs, &fb) {
+        assert!(s.gap < 1e-9 && s.angle_deg < 1e-6);
+        assert!((s.ka.abs() - 1.0 / r).abs() < 1e-3 && s.kb.abs() < 1e-12);
+        assert!((s.d2 - 1.0).abs() < 1e-9);
+    }
+    // tilt the plane by 3 degrees about its edge line: G1 angle 3
+    let t = 3f64.to_radians();
+    let q = extrude(&line(Vec3::new(0.0, 0.0, r), Vec3::new(-40.0 * t.cos(), 0.0, r + 40.0 * t.sin())),
+        Vec3::new(0.0, 50.0, 0.0)).unwrap();
+    let fq = Face::new(&q, &none);
+    for s in edge_match(&a, &uvs, &fq) {
+        assert!((s.angle_deg - 3.0).abs() < 1e-6, "{}", s.angle_deg);
+    }
+}
+
+#[test]
+fn section_curvature_is_exact_on_a_cylinder_and_a_slanted_plane() {
+    let r = 20.0;
+    let a = cylinder_piece(r, 0.0, 90.0);
+    // plane y = const: the section is the circle, curvature 1/r pointing to the axis
+    let (p, k) = section_curvature(&a, (0.3, 0.5), Vec3::new(0.0, 1.0, 0.0));
+    assert!((k.norm() - 1.0 / r).abs() < 1e-3, "{}", k.norm());
+    let to_axis = Vec3::new(-p.x, 0.0, -p.z).normalized(1e-12).unwrap();
+    assert!(k.normalized(1e-12).unwrap().dot(to_axis) > 0.999999);
+    // plane slanted 30 degrees from the axis' normal: an ellipse section; at the vertex on the
+    // minor axis (where the plane crosses x = 0 line... use the top line u = 1, i.e. (0, y, r))
+    // the curvature is cos^2(30) / r
+    let n = Vec3::new(0.0, 30f64.to_radians().cos(), 30f64.to_radians().sin());
+    let (_p, k) = section_curvature(&a, (1.0, 0.5), Vec3::new(n.z, n.y, 0.0));
+    let c2 = 30f64.to_radians().cos().powi(2);
+    assert!((k.norm() - c2 / r).abs() < 2e-3, "{} vs {}", k.norm(), c2 / r);
+}
+
+#[test]
+fn curve_pair_closest_points() {
+    let a = line(Vec3::new(0.0, 0.0, 0.0), Vec3::new(10.0, 0.0, 0.0));
+    let b = line(Vec3::new(5.0, -5.0, 3.0), Vec3::new(5.0, 5.0, 3.0));
+    let (ua, ub, d) = curve_curve_closest(&a, &b);
+    assert!((d - 3.0).abs() < 1e-9 && (ua - 0.5).abs() < 1e-9 && (ub - 0.5).abs() < 1e-9);
+}
+
+#[test]
+fn curve_samples_per_span_and_range() {
+    let c = arc_three_points(Vec3::new(0.0, 0.0, 0.0), Vec3::new(10.0, 5.0, 0.0), Vec3::new(20.0, 0.0, 0.0), 3, 4).unwrap();
+    let s = curve_samples(&c, 20, 0.0, 1.0, false);
+    assert_eq!(s.len(), 81);
+    let half = curve_samples(&c, 20, 0.25, 0.75, false);
+    let (lo, hi) = c.domain();
+    assert!((half[0].0 - (lo + 0.25 * (hi - lo))).abs() < 1e-12);
+    assert!((half.last().unwrap().0 - (lo + 0.75 * (hi - lo))).abs() < 1e-12);
+    let even = curve_samples(&c, 20, 0.0, 1.0, true);
+    let d: Vec<f64> = even.windows(2).map(|w| w[0].1.distance(w[1].1)).collect();
+    let (mn, mx) = d.iter().fold((f64::MAX, 0.0f64), |(a, b), &x| (a.min(x), b.max(x)));
+    assert!(mx / mn < 1.01, "{mn} {mx}");
+}
