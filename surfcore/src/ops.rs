@@ -1,0 +1,1071 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Editing operations used by the object- and surface-edit tools: least-squares fitting,
+//! rebuild, split, join (attach), extend, offset, planarize, smooth, fillet, projection of
+//! curves onto surfaces and surface/surface intersection.
+//!
+//! Exact where the operation allows it (split, join, extend by extrapolation keep the
+//! shape); fitted otherwise (rebuild, offset), with the deviation measurable by the caller.
+
+use crate::arc::arc_three_points;
+use crate::basis::{basis_derivatives, find_span};
+use crate::curve::NurbsCurve;
+use crate::degree::{curve_with_degree, surface_with_degree};
+use crate::iges_read::project_uv;
+use crate::surface::NurbsSurface;
+use crate::surfaces::normalized;
+use crate::vec3::Vec3;
+use crate::Error;
+
+// --------------------------------------------------------------------------- small linear algebra
+
+fn solve_dense(mut a: Vec<Vec<f64>>, mut b: Vec<Vec<f64>>) -> Result<Vec<Vec<f64>>, Error> {
+    let n = a.len();
+    for c in 0..n {
+        let piv = (c..n).max_by(|&x, &y| a[x][c].abs().partial_cmp(&a[y][c].abs()).unwrap()).unwrap();
+        if a[piv][c].abs() < 1e-300 {
+            return Err(Error::Invalid("singular system (too few samples for the requested spans)".into()));
+        }
+        a.swap(c, piv);
+        b.swap(c, piv);
+        for r in 0..n {
+            if r != c {
+                let f = a[r][c] / a[c][c];
+                if f != 0.0 {
+                    let (ac, bc) = (a[c].clone(), b[c].clone());
+                    for k in c..n {
+                        a[r][k] -= f * ac[k];
+                    }
+                    for k in 0..bc.len() {
+                        b[r][k] -= f * bc[k];
+                    }
+                }
+            }
+        }
+    }
+    for r in 0..n {
+        let d = a[r][r];
+        for v in b[r].iter_mut() {
+            *v /= d;
+        }
+    }
+    Ok(b)
+}
+
+fn basis_full(knots: &[f64], p: usize, n: usize, u: f64) -> Vec<f64> {
+    let span = find_span(knots, p, n, u);
+    let d = basis_derivatives(knots, p, span, u, 0);
+    let mut row = vec![0.0; n];
+    for r in 0..=p {
+        row[span - p + r] = d[0][r];
+    }
+    row
+}
+
+/// Chord-length parameters in [0, 1].
+pub fn chord_params(pts: &[Vec3]) -> Vec<f64> {
+    let mut t = vec![0.0; pts.len()];
+    for k in 1..pts.len() {
+        t[k] = t[k - 1] + pts[k].distance(pts[k - 1]).max(1e-300);
+    }
+    let l = *t.last().unwrap();
+    t.iter().map(|x| x / l).collect()
+}
+
+fn uniform_knots(p: usize, spans: usize) -> Vec<f64> {
+    let mut k = vec![0.0; p + 1];
+    k.extend((1..spans).map(|i| i as f64 / spans as f64));
+    k.extend(std::iter::repeat(1.0).take(p + 1));
+    k
+}
+
+/// Least-squares fit of a clamped curve of `degree` with `spans` uniform spans through the
+/// points at parameters `params` (chord length when None). End points are interpolated.
+pub fn fit_curve(points: &[Vec3], degree: usize, spans: usize, params: Option<&[f64]>) -> Result<NurbsCurve, Error> {
+    let p = degree.max(1);
+    let spans = spans.max(1);
+    let n = spans + p;
+    let t: Vec<f64> = match params {
+        Some(t) => t.to_vec(),
+        None => chord_params(points),
+    };
+    if points.len() < n {
+        return Err(Error::Invalid(format!("fit needs at least {n} samples")));
+    }
+    fit_curve_knots(points, p, uniform_knots(p, spans), &t)
+}
+
+/// [`fit_curve`] with a given clamped knot vector (degree `p`) and parameters `t`.
+pub fn fit_curve_knots(points: &[Vec3], p: usize, knots: Vec<f64>, t: &[f64]) -> Result<NurbsCurve, Error> {
+    let n = knots.len() - p - 1;
+    if points.len() < n || t.len() != points.len() {
+        return Err(Error::Invalid(format!("fit needs at least {n} samples")));
+    }
+    if n == 2 {
+        return NurbsCurve::new(1, knots, vec![points[0], *points.last().unwrap()], None);
+    }
+    let (p0, pn) = (points[0], *points.last().unwrap());
+    let m = n - 2;
+    let mut ata = vec![vec![0.0; m]; m];
+    let mut atb = vec![vec![0.0; 3]; m];
+    for (k, &u) in t.iter().enumerate() {
+        let row = basis_full(&knots, p, n, u);
+        let r = points[k] - p0 * row[0] - pn * row[n - 1];
+        for i in 0..m {
+            let bi = row[i + 1];
+            if bi == 0.0 {
+                continue;
+            }
+            for j in 0..m {
+                ata[i][j] += bi * row[j + 1];
+            }
+            atb[i][0] += bi * r.x;
+            atb[i][1] += bi * r.y;
+            atb[i][2] += bi * r.z;
+        }
+    }
+    // a whisper of smoothing keeps empty spans well defined
+    for i in 0..m {
+        ata[i][i] += 1e-12;
+    }
+    let x = solve_dense(ata, atb)?;
+    let mut pts = vec![p0];
+    pts.extend(x.iter().map(|r| Vec3::new(r[0], r[1], r[2])));
+    pts.push(pn);
+    NurbsCurve::new(p, knots, pts, None)
+}
+
+/// Least-squares surface through a grid of points (rows along u, `cols` points along v).
+pub fn fit_surface(grid: &[Vec3], rows: usize, cols: usize, du: usize, dv: usize, su: usize, sv: usize) -> Result<NurbsSurface, Error> {
+    if grid.len() != rows * cols {
+        return Err(Error::Invalid("grid size mismatch".into()));
+    }
+    // averaged chord parameters in each direction
+    let mut tv = vec![0.0; cols];
+    for i in 0..rows {
+        let c = chord_params(&grid[i * cols..(i + 1) * cols]);
+        for j in 0..cols {
+            tv[j] += c[j] / rows as f64;
+        }
+    }
+    let mut tu = vec![0.0; rows];
+    for j in 0..cols {
+        let col: Vec<Vec3> = (0..rows).map(|i| grid[i * cols + j]).collect();
+        let c = chord_params(&col);
+        for i in 0..rows {
+            tu[i] += c[i] / cols as f64;
+        }
+    }
+    let mut mid: Vec<Vec<Vec3>> = Vec::with_capacity(rows);
+    for i in 0..rows {
+        mid.push(fit_curve(&grid[i * cols..(i + 1) * cols], dv, sv, Some(&tv))?.points);
+    }
+    let nv = mid[0].len();
+    let mut out: Vec<Vec<Vec3>> = Vec::with_capacity(nv);
+    for k in 0..nv {
+        let col: Vec<Vec3> = (0..rows).map(|i| mid[i][k]).collect();
+        out.push(fit_curve(&col, du, su, Some(&tu))?.points);
+    }
+    let nu = out[0].len();
+    let mut pts = Vec::with_capacity(nu * nv);
+    for i in 0..nu {
+        for k in 0..nv {
+            pts.push(out[k][i]);
+        }
+    }
+    NurbsSurface::new(du.max(1), dv.max(1), uniform_knots(du.max(1), su.max(1)), uniform_knots(dv.max(1), sv.max(1)), nu, nv, pts, None)
+}
+
+/// Points on the curve at evenly spaced parameters (n >= 2).
+pub fn sample_curve(c: &NurbsCurve, n: usize) -> (Vec<Vec3>, Vec<f64>) {
+    let (a, b) = c.domain();
+    let t: Vec<f64> = (0..n).map(|k| k as f64 / (n - 1) as f64).collect();
+    (t.iter().map(|&x| c.point(a + (b - a) * x)).collect(), t)
+}
+
+// --------------------------------------------------------------------------- curves
+
+/// Rebuild with a new degree and number of spans (least squares, ends kept).
+pub fn curve_rebuild(c: &NurbsCurve, degree: usize, spans: usize) -> Result<NurbsCurve, Error> {
+    let (pts, t) = sample_curve(c, 40 * spans.max(1) + 2 * degree + 20);
+    fit_curve(&pts, degree, spans, Some(&t))
+}
+
+/// Split at parameter u (shape kept exactly). u must lie inside the domain.
+pub fn curve_split(c: &NurbsCurve, u: f64) -> Result<(NurbsCurve, NurbsCurve), Error> {
+    let c = normalized(c);
+    let p = c.degree;
+    let have = c.knots.iter().filter(|&&k| (k - u).abs() < 1e-14).count();
+    let c = if have < p { c.insert_knot(u, p - have)? } else { c };
+    let k = c.knots.iter().position(|&x| (x - u).abs() < 1e-14).ok_or_else(|| Error::Invalid("split failed".into()))?;
+    // CVs 0 .. k-1 belong to the first piece (k = index of first u knot; first piece has k CVs)
+    let n1 = k;
+    let mut k1: Vec<f64> = c.knots[..n1 + p + 1].to_vec();
+    if let Some(l) = k1.last_mut() {
+        *l = u;
+    }
+    let mut k1 = k1;
+    k1.truncate(n1 + p + 1);
+    let k1: Vec<f64> = k1.iter().map(|&x| x.min(u)).collect();
+    let p1: Vec<Vec3> = c.points[..n1].to_vec();
+    let w1 = c.weights.as_ref().map(|w| w[..n1].to_vec());
+    let p2: Vec<Vec3> = c.points[n1 - 1..].to_vec();
+    let w2 = c.weights.as_ref().map(|w| w[n1 - 1..].to_vec());
+    let mut k2 = vec![u; p + 1];
+    k2.extend(c.knots[k + p..].iter().copied());
+    let a = NurbsCurve::new(p, k1, p1, w1)?;
+    let b = NurbsCurve::new(p, k2, p2, w2)?;
+    Ok((a, b))
+}
+
+/// Join two curves end to end (C0 at the joint). They are turned around as needed so that
+/// the closest pair of ends meet; the joint is placed half way between them. Returns the
+/// curve and the gap that was closed.
+pub fn curve_join(a: &NurbsCurve, b: &NurbsCurve) -> Result<(NurbsCurve, f64), Error> {
+    let (a0, a1) = (a.point(a.domain().0), a.point(a.domain().1));
+    let (b0, b1) = (b.point(b.domain().0), b.point(b.domain().1));
+    let opts = [(false, false, a1.distance(b0)), (false, true, a1.distance(b1)), (true, false, a0.distance(b0)), (true, true, a0.distance(b1))];
+    let &(ra, rb, gap) = opts.iter().min_by(|x, y| x.2.partial_cmp(&y.2).unwrap()).unwrap();
+    let a = if ra { a.reversed() } else { a.clone() };
+    let b = if rb { b.reversed() } else { b.clone() };
+    let p = a.degree.max(b.degree);
+    let a = normalized(&if a.degree < p { curve_with_degree(&a, p)?.0 } else { a });
+    let mut b = normalized(&if b.degree < p { curve_with_degree(&b, p)?.0 } else { b });
+    // equal weights at the joint
+    if let (Some(wa), Some(wb)) = (a.weights.as_ref(), b.weights.as_mut()) {
+        let f = wa[wa.len() - 1] / wb[0];
+        for w in wb.iter_mut() {
+            *w *= f;
+        }
+    }
+    let na = a.points.len();
+    let mut knots: Vec<f64> = a.knots[..na].to_vec(); // 0.. up to the last interior of a (p+1 zeros + interior)
+    knots.extend(std::iter::repeat(1.0).take(p));
+    knots.extend(b.knots[p + 1..].iter().map(|k| k + 1.0));
+    let mut pts = a.points.clone();
+    let joint = (pts[na - 1] + b.points[0]) * 0.5;
+    pts[na - 1] = joint;
+    pts.extend(b.points[1..].iter().copied());
+    let weights = match (a.weights.as_ref(), b.weights.as_ref()) {
+        (None, None) => None,
+        _ => {
+            let mut w: Vec<f64> = (0..na).map(|i| a.weight(i)).collect();
+            w.extend((1..b.points.len()).map(|i| b.weight(i)));
+            Some(w)
+        }
+    };
+    let c = NurbsCurve::new(p, knots.iter().map(|k| k / 2.0).collect(), pts, weights)?;
+    Ok((c, gap))
+}
+
+fn last_span_bezier(c: &NurbsCurve) -> Result<(NurbsCurve, f64, f64), Error> {
+    let c = normalized(c);
+    let p = c.degree;
+    let interior: Vec<f64> = c.knots[p + 1..c.knots.len() - p - 1].to_vec();
+    let start = interior.last().copied().unwrap_or(0.0);
+    let piece = if start > 0.0 { curve_split(&c, start)?.1 } else { c.clone() };
+    Ok((piece, start, 1.0))
+}
+
+/// Extend at the end (or start) by `length` (approximately, along the curve), continuing the
+/// last span's polynomial: the extension has the same curvature behaviour (G-infinity).
+pub fn curve_extend(c: &NurbsCurve, at_end: bool, length: f64) -> Result<NurbsCurve, Error> {
+    if !at_end {
+        return Ok(curve_extend(&c.reversed(), true, length)?.reversed());
+    }
+    let c = normalized(c);
+    let speed = c.derivatives(1.0, 1)[1].norm().max(1e-300);
+    let mut dt = length / speed;
+    let mut out = extend_by_param(&c, dt)?;
+    for _ in 0..4 {
+        // arc length of the added piece
+        let s = 1.0 / (1.0 + dt);
+        let n = 64;
+        let mut got = 0.0;
+        let mut prev = out.point(s);
+        for k in 1..=n {
+            let q = out.point(s + (1.0 - s) * k as f64 / n as f64);
+            got += q.distance(prev);
+            prev = q;
+        }
+        if got <= 0.0 || (got - length).abs() < 1e-9 * length.max(1.0) {
+            break;
+        }
+        dt *= length / got;
+        out = extend_by_param(&c, dt)?;
+    }
+    Ok(out)
+}
+
+fn extend_by_param(c: &NurbsCurve, dt: f64) -> Result<NurbsCurve, Error> {
+    let p = c.degree;
+    let (bez, k0, k1) = last_span_bezier(c)?;
+    let new_end = 1.0 + dt;
+    // homogeneous Bezier control points of the last span, evaluated by de Casteljau beyond 1
+    let hw: Vec<(Vec3, f64)> = (0..bez.points.len()).map(|i| (bez.points[i] * bez.weight(i), bez.weight(i))).collect();
+    let eval = |u: f64| -> Vec3 {
+        if u <= k0 + 1e-15 {
+            return c.point(u);
+        }
+        let t = (u - k0) / (k1 - k0);
+        let mut q = hw.clone();
+        for r in 1..q.len() {
+            for i in 0..q.len() - r {
+                q[i] = (q[i].0 * (1.0 - t) + q[i + 1].0 * t, q[i].1 * (1.0 - t) + q[i + 1].1 * t);
+            }
+        }
+        q[0].0 / q[0].1
+    };
+    if c.weights.is_some() {
+        // rational: sample and refit with the same structure plus the stretched end
+        let n = 200;
+        let pts: Vec<Vec3> = (0..=n).map(|k| eval(new_end * k as f64 / n as f64)).collect();
+        let t: Vec<f64> = (0..=n).map(|k| k as f64 / n as f64).collect();
+        let spans = c.span_count() + 1;
+        let _ = c;
+        return fit_curve(&pts, p, spans, Some(&t));
+    }
+    let mut knots = c.knots.clone();
+    let m = knots.len();
+    for k in knots[m - p - 1..].iter_mut() {
+        *k = new_end;
+    }
+    let n = c.points.len();
+    let g: Vec<f64> = (0..n).map(|i| knots[i + 1..=i + p].iter().sum::<f64>() / p as f64).collect();
+    let a: Vec<Vec<f64>> = g.iter().map(|&u| basis_full(&knots, p, n, u)).collect();
+    let b: Vec<Vec<f64>> = g.iter().map(|&u| { let q = eval(u); vec![q.x, q.y, q.z] }).collect();
+    let x = solve_dense(a, b)?;
+    let pts: Vec<Vec3> = x.iter().map(|r| Vec3::new(r[0], r[1], r[2])).collect();
+    let s = 1.0 / new_end;
+    NurbsCurve::new(p, knots.iter().map(|k| k * s).collect(), pts, None)
+}
+
+/// Offset in a plane (normal `normal`) by `distance` (positive = to the left of the tangent).
+pub fn curve_offset(c: &NurbsCurve, distance: f64, normal: Vec3) -> Result<NurbsCurve, Error> {
+    let spans = (c.span_count() * 2).max(4);
+    let (_, t) = sample_curve(c, 30 * spans + 1);
+    let (a, b) = c.domain();
+    let nrm = normal.normalized(1e-300).unwrap_or(Vec3::new(0.0, 0.0, 1.0));
+    let pts: Vec<Vec3> = t
+        .iter()
+        .map(|&x| {
+            let d = c.derivatives(a + (b - a) * x, 1);
+            let side = nrm.cross(d[1]).normalized(1e-300).unwrap_or(Vec3::ZERO);
+            d[0] + side * distance
+        })
+        .collect();
+    fit_curve(&pts, c.degree.max(3), spans, Some(&t))
+}
+
+/// Symmetric 3x3 eigen decomposition (Jacobi). Returns (values, vectors as columns).
+fn eig3(m: [[f64; 3]; 3]) -> ([f64; 3], [[f64; 3]; 3]) {
+    let mut a = m;
+    let mut v = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    for _ in 0..50 {
+        let (mut p, mut q, mut big) = (0, 1, 0.0);
+        for i in 0..3 {
+            for j in i + 1..3 {
+                if a[i][j].abs() > big {
+                    big = a[i][j].abs();
+                    p = i;
+                    q = j;
+                }
+            }
+        }
+        if big < 1e-15 {
+            break;
+        }
+        let th = 0.5 * (2.0 * a[p][q]).atan2(a[q][q] - a[p][p]);
+        let (c, s) = (th.cos(), th.sin());
+        for k in 0..3 {
+            let (akp, akq) = (a[k][p], a[k][q]);
+            a[k][p] = c * akp - s * akq;
+            a[k][q] = s * akp + c * akq;
+        }
+        for k in 0..3 {
+            let (apk, aqk) = (a[p][k], a[q][k]);
+            a[p][k] = c * apk - s * aqk;
+            a[q][k] = s * apk + c * aqk;
+        }
+        for k in 0..3 {
+            let (vkp, vkq) = (v[k][p], v[k][q]);
+            v[k][p] = c * vkp - s * vkq;
+            v[k][q] = s * vkp + c * vkq;
+        }
+    }
+    ([a[0][0], a[1][1], a[2][2]], v)
+}
+
+/// Best-fit plane of points: (centroid, unit normal).
+pub fn best_plane(pts: &[Vec3]) -> (Vec3, Vec3) {
+    let n = pts.len().max(1) as f64;
+    let c = pts.iter().fold(Vec3::ZERO, |a, &p| a + p) / n;
+    let mut m = [[0.0; 3]; 3];
+    for p in pts {
+        let d = [p.x - c.x, p.y - c.y, p.z - c.z];
+        for i in 0..3 {
+            for j in 0..3 {
+                m[i][j] += d[i] * d[j];
+            }
+        }
+    }
+    let (vals, vecs) = eig3(m);
+    let k = (0..3).min_by(|&a, &b| vals[a].partial_cmp(&vals[b]).unwrap()).unwrap();
+    (c, Vec3::new(vecs[0][k], vecs[1][k], vecs[2][k]))
+}
+
+/// Project points onto their best-fit plane (Curve Planarize / Planarize Hull).
+pub fn planarize(pts: &[Vec3]) -> Vec<Vec3> {
+    let (c, n) = best_plane(pts);
+    pts.iter().map(|&p| p - n * (p - c).dot(n)).collect()
+}
+
+/// Laplacian smoothing of the interior control points (ends fixed).
+pub fn smooth_points(pts: &[Vec3], factor: f64, iterations: usize) -> Vec<Vec3> {
+    let mut q = pts.to_vec();
+    for _ in 0..iterations {
+        let prev = q.clone();
+        for i in 1..q.len().saturating_sub(1) {
+            let avg = (prev[i - 1] + prev[i + 1]) * 0.5;
+            q[i] = prev[i] + (avg - prev[i]) * factor;
+        }
+    }
+    q
+}
+
+/// Closest parameter on a curve to a point, refined from dense sampling.
+pub fn curve_closest(c: &NurbsCurve, p: Vec3) -> f64 {
+    c.closest_param(p)
+}
+
+/// Fillet arc of radius `r` between two curves lying in a plane with normal `normal`
+/// (Alias Curve Fillet default: degree 5, 1 span).
+/// Returns (arc, parameter on a, parameter on b) of the contact points.
+pub fn curve_fillet(a: &NurbsCurve, b: &NurbsCurve, r: f64, normal: Vec3) -> Result<(NurbsCurve, f64, f64), Error> {
+    let nrm = normal.normalized(1e-300).ok_or_else(|| Error::Invalid("fillet needs a plane".into()))?;
+    let sample = |c: &NurbsCurve, side: f64| -> Vec<(Vec3, f64)> {
+        let (u0, u1) = c.domain();
+        (0..=400)
+            .map(|k| {
+                let u = u0 + (u1 - u0) * k as f64 / 400.0;
+                let d = c.derivatives(u, 1);
+                let s = nrm.cross(d[1]).normalized(1e-300).unwrap_or(Vec3::ZERO);
+                (d[0] + s * (r * side), u)
+            })
+            .collect()
+    };
+    // try the four side combinations; keep the closest crossing of the offset polylines
+    let mut best: Option<(f64, Vec3)> = None;
+    for sa in [-1.0, 1.0] {
+        for sb in [-1.0, 1.0] {
+            let oa = sample(a, sa);
+            let ob = sample(b, sb);
+            for i in 0..oa.len() - 1 {
+                for j in 0..ob.len() - 1 {
+                    if let Some(x) = seg_seg_2d(oa[i].0, oa[i + 1].0, ob[j].0, ob[j + 1].0, nrm) {
+                        let score = (x - a.point(oa[i].1)).norm() + (x - b.point(ob[j].1)).norm();
+                        if best.as_ref().map_or(true, |(s, _)| score < *s) {
+                            best = Some((score, x));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let (_, center) = best.ok_or_else(|| Error::Invalid("no fillet of that radius fits between the curves".into()))?;
+    let ua = a.closest_param(center);
+    let ub = b.closest_param(center);
+    let pa = a.point(ua);
+    let pb = b.point(ub);
+    let mid_dir = ((pa - center) + (pb - center)).normalized(1e-300).ok_or_else(|| Error::Invalid("fillet: half circle".into()))?;
+    let mid = center + mid_dir * r;
+    let arc = arc_three_points(pa, mid, pb, 5, 1)?;
+    Ok((arc, ua, ub))
+}
+
+fn seg_seg_2d(p1: Vec3, p2: Vec3, q1: Vec3, q2: Vec3, n: Vec3) -> Option<Vec3> {
+    // intersection in the plane with normal n (points are in that plane)
+    let e1 = (p2 - p1).normalized(1e-300)?;
+    let e2 = n.cross(e1);
+    let to2 = |v: Vec3| ((v - p1).dot(e1), (v - p1).dot(e2));
+    let (ax, ay) = (0.0, 0.0);
+    let (bx, by) = to2(p2);
+    let (cx, cy) = to2(q1);
+    let (dx, dy) = to2(q2);
+    let den = (bx - ax) * (dy - cy) - (by - ay) * (dx - cx);
+    if den.abs() < 1e-300 {
+        return None;
+    }
+    let t = ((cx - ax) * (dy - cy) - (cy - ay) * (dx - cx)) / den;
+    let s = ((cx - ax) * (by - ay) - (cy - ay) * (bx - ax)) / den;
+    if (0.0..=1.0).contains(&t) && (0.0..=1.0).contains(&s) {
+        Some(p1 + (p2 - p1) * t)
+    } else {
+        None
+    }
+}
+
+// --------------------------------------------------------------------------- surfaces
+
+/// The control-point lines of a surface as curves: along u (one per v index) or along v.
+pub fn surface_lines(s: &NurbsSurface, along_u: bool) -> Vec<NurbsCurve> {
+    let (nu, nv) = (s.count_u, s.count_v);
+    let mut out = Vec::new();
+    if along_u {
+        for j in 0..nv {
+            let pts: Vec<Vec3> = (0..nu).map(|i| s.points[i * nv + j]).collect();
+            let w = s.weights.as_ref().map(|w| (0..nu).map(|i| w[i * nv + j]).collect());
+            out.push(NurbsCurve { degree: s.degree_u, knots: s.knots_u.clone(), points: pts, weights: w });
+        }
+    } else {
+        for i in 0..nu {
+            let pts: Vec<Vec3> = s.points[i * nv..(i + 1) * nv].to_vec();
+            let w = s.weights.as_ref().map(|w| w[i * nv..(i + 1) * nv].to_vec());
+            out.push(NurbsCurve { degree: s.degree_v, knots: s.knots_v.clone(), points: pts, weights: w });
+        }
+    }
+    out
+}
+
+/// Rebuild a surface from lines that all have the same degree and knots.
+pub fn surface_from_lines(lines: &[NurbsCurve], along_u: bool, other: &NurbsSurface) -> Result<NurbsSurface, Error> {
+    let l0 = &lines[0];
+    let n_line = l0.points.len();
+    let n_lines = lines.len();
+    let rational = lines.iter().any(|l| l.weights.is_some());
+    let (nu, nv) = if along_u { (n_line, n_lines) } else { (n_lines, n_line) };
+    let mut pts = vec![Vec3::ZERO; nu * nv];
+    let mut w = vec![1.0; nu * nv];
+    for (li, l) in lines.iter().enumerate() {
+        for k in 0..n_line {
+            let idx = if along_u { k * nv + li } else { li * nv + k };
+            pts[idx] = l.points[k];
+            w[idx] = l.weight(k);
+        }
+    }
+    let (du, dv, ku, kv) = if along_u {
+        (l0.degree, other.degree_v, l0.knots.clone(), other.knots_v.clone())
+    } else {
+        (other.degree_u, l0.degree, other.knots_u.clone(), l0.knots.clone())
+    };
+    NurbsSurface::new(du, dv, ku, kv, nu, nv, pts, if rational { Some(w) } else { None })
+}
+
+/// Split a surface at parameter t (normalized 0..1) along u or v: two surfaces, shape kept.
+pub fn surface_split(s: &NurbsSurface, along_u: bool, t: f64) -> Result<(NurbsSurface, NurbsSurface), Error> {
+    let lines: Vec<NurbsCurve> = surface_lines(s, along_u).iter().map(normalized).collect();
+    let mut a = Vec::new();
+    let mut b = Vec::new();
+    for l in &lines {
+        let (x, y) = curve_split(l, t)?;
+        a.push(x);
+        b.push(y);
+    }
+    Ok((surface_from_lines(&a, along_u, s)?, surface_from_lines(&b, along_u, s)?))
+}
+
+/// All Bezier patches of a surface (NURBS to Bezier).
+pub fn surface_to_bezier(s: &NurbsSurface) -> Result<Vec<NurbsSurface>, Error> {
+    let mut parts = vec![s.clone()];
+    for along_u in [true, false] {
+        let mut next = Vec::new();
+        for p in parts {
+            let lines: Vec<NurbsCurve> = surface_lines(&p, along_u).iter().map(normalized).collect();
+            let deg = lines[0].degree;
+            let mut cuts: Vec<f64> = lines[0].knots[deg + 1..lines[0].knots.len() - deg - 1].to_vec();
+            cuts.dedup_by(|a, b| (*a - *b).abs() < 1e-14);
+            let mut rest = p;
+            let mut done = 0.0;
+            for c in cuts {
+                let local = (c - done) / (1.0 - done);
+                let (x, y) = surface_split(&rest, along_u, local)?;
+                next.push(x);
+                rest = y;
+                done = c;
+            }
+            next.push(rest);
+        }
+        parts = next;
+    }
+    Ok(parts)
+}
+
+/// Rebuild a surface with new degrees and spans (least squares on a dense grid).
+pub fn surface_rebuild(s: &NurbsSurface, du: usize, dv: usize, su: usize, sv: usize) -> Result<NurbsSurface, Error> {
+    let (u0, u1) = s.domain_u();
+    let (v0, v1) = s.domain_v();
+    let (m, n) = (12 * su + 2 * du + 8, 12 * sv + 2 * dv + 8);
+    let mut grid = Vec::with_capacity(m * n);
+    for i in 0..m {
+        for j in 0..n {
+            grid.push(s.point(u0 + (u1 - u0) * i as f64 / (m - 1) as f64, v0 + (v1 - v0) * j as f64 / (n - 1) as f64));
+        }
+    }
+    fit_surface_params(&grid, m, n, du, dv, su, sv)
+}
+
+/// Like fit_surface, with evenly spaced parameters (keeps the original parametrization).
+pub fn fit_surface_params(grid: &[Vec3], rows: usize, cols: usize, du: usize, dv: usize, su: usize, sv: usize) -> Result<NurbsSurface, Error> {
+    let tv: Vec<f64> = (0..cols).map(|j| j as f64 / (cols - 1) as f64).collect();
+    let tu: Vec<f64> = (0..rows).map(|i| i as f64 / (rows - 1) as f64).collect();
+    let mut mid: Vec<Vec<Vec3>> = Vec::with_capacity(rows);
+    for i in 0..rows {
+        mid.push(fit_curve(&grid[i * cols..(i + 1) * cols], dv, sv, Some(&tv))?.points);
+    }
+    let nv = mid[0].len();
+    let mut out: Vec<Vec<Vec3>> = Vec::with_capacity(nv);
+    for k in 0..nv {
+        let col: Vec<Vec3> = (0..rows).map(|i| mid[i][k]).collect();
+        out.push(fit_curve(&col, du, su, Some(&tu))?.points);
+    }
+    let nu = out[0].len();
+    let mut pts = Vec::with_capacity(nu * nv);
+    for i in 0..nu {
+        for k in 0..nv {
+            pts.push(out[k][i]);
+        }
+    }
+    NurbsSurface::new(du, dv, uniform_knots(du, su), uniform_knots(dv, sv), nu, nv, pts, None)
+}
+
+fn span_count(knots: &[f64], p: usize) -> usize {
+    let mut k: Vec<f64> = knots[p..knots.len() - p].to_vec();
+    k.dedup_by(|a, b| (*a - *b).abs() < 1e-14);
+    k.len().saturating_sub(1).max(1)
+}
+
+/// Offset surface at `distance` along the normals (refitted with twice the spans).
+pub fn surface_offset(s: &NurbsSurface, distance: f64) -> Result<NurbsSurface, Error> {
+    let su = (span_count(&s.knots_u, s.degree_u) * 2).max(2);
+    let sv = (span_count(&s.knots_v, s.degree_v) * 2).max(2);
+    let du = s.degree_u.max(3);
+    let dv = s.degree_v.max(3);
+    let (u0, u1) = s.domain_u();
+    let (v0, v1) = s.domain_v();
+    let (m, n) = (10 * su + 8, 10 * sv + 8);
+    let mut grid = Vec::with_capacity(m * n);
+    for i in 0..m {
+        for j in 0..n {
+            let (u, v) = (u0 + (u1 - u0) * i as f64 / (m - 1) as f64, v0 + (v1 - v0) * j as f64 / (n - 1) as f64);
+            let d = s.derivatives(u, v, 1);
+            let nn = d[1][0].cross(d[0][1]).normalized(1e-300).unwrap_or(Vec3::ZERO);
+            grid.push(d[0][0] + nn * distance);
+        }
+    }
+    fit_surface_params(&grid, m, n, du, dv, su, sv)
+}
+
+/// Extend a surface across one of its edges ("U0", "U1", "V0", "V1") by `length`,
+/// continuing every control-point line's last span (curvature continuous).
+pub fn surface_extend(s: &NurbsSurface, edge: &str, length: f64) -> Result<NurbsSurface, Error> {
+    let (along_u, at_end) = match edge {
+        "U0" => (true, false),
+        "U1" => (true, true),
+        "V0" => (false, false),
+        "V1" => (false, true),
+        _ => return Err(Error::Invalid("edge must be U0, U1, V0 or V1".into())),
+    };
+    // the same parameter step for every line: from the average speed across the edge
+    let lines: Vec<NurbsCurve> = surface_lines(s, along_u).iter().map(normalized).collect();
+    let speed: f64 = lines
+        .iter()
+        .map(|l| l.derivatives(if at_end { 1.0 } else { 0.0 }, 1)[1].norm())
+        .sum::<f64>()
+        / lines.len() as f64;
+    let lines: Vec<NurbsCurve> = if at_end { lines } else { lines.iter().map(|l| l.reversed()).collect() };
+    let dt = length / speed.max(1e-300);
+    let mut out = Vec::new();
+    for l in &lines {
+        let e = extend_by_param(&normalized(l), dt)?;
+        out.push(if at_end { e } else { normalized(&e.reversed()) });
+    }
+    surface_from_lines(&out, along_u, s)
+}
+
+/// Join two surfaces that share an edge into one (C0 across the joint).
+pub fn surface_join(a: &NurbsSurface, b: &NurbsSurface) -> Result<(NurbsSurface, f64), Error> {
+    use crate::surface::Edge;
+    let edges = [Edge::U0, Edge::U1, Edge::V0, Edge::V1];
+    let mut best = (f64::MAX, Edge::U0, Edge::U0);
+    for &ea in &edges {
+        let ca = a.edge_curve(ea);
+        let (x0, x1) = (ca.point(ca.domain().0), ca.point(ca.domain().1));
+        for &eb in &edges {
+            let cb = b.edge_curve(eb);
+            let (y0, y1) = (cb.point(cb.domain().0), cb.point(cb.domain().1));
+            let d = (x0.distance(y0) + x1.distance(y1)).min(x0.distance(y1) + x1.distance(y0));
+            if d < best.0 {
+                best = (d, ea, eb);
+            }
+        }
+    }
+    let (_, ea, eb) = best;
+    let a2 = a.with_edge_at_v1(ea);
+    let mut b2 = b.with_edge_at_v0(eb);
+    // same running direction in u
+    let (pa, pb) = (a2.point(a2.domain_u().0, a2.domain_v().1), b2.point(b2.domain_u().0, b2.domain_v().0));
+    let (pa1, pb1) = (a2.point(a2.domain_u().1, a2.domain_v().1), b2.point(b2.domain_u().1, b2.domain_v().0));
+    if pa.distance(pb) + pa1.distance(pb1) > pa.distance(pb1) + pa1.distance(pb) {
+        b2 = b2.reversed_u();
+    }
+    // compatible in u: lines along u of each made compatible with the other's first line
+    let la: Vec<NurbsCurve> = surface_lines(&a2, true);
+    let lb: Vec<NurbsCurve> = surface_lines(&b2, true);
+    let ra = la[0].clone();
+    let rb = lb[0].clone();
+    let la2: Vec<NurbsCurve> = la.iter().map(|l| crate::surfaces::make_compatible(&[l.clone(), rb.clone()], 1).map(|v| v[0].clone())).collect::<Result<_, _>>()?;
+    let lb2: Vec<NurbsCurve> = lb.iter().map(|l| crate::surfaces::make_compatible(&[l.clone(), ra.clone()], 1).map(|v| v[0].clone())).collect::<Result<_, _>>()?;
+    let a3 = surface_from_lines(&la2, true, &a2)?;
+    let b3 = surface_from_lines(&lb2, true, &b2)?;
+    // join every line along v
+    let va = surface_lines(&a3, false);
+    let vb = surface_lines(&b3, false);
+    let mut joined = Vec::new();
+    let mut gap: f64 = 0.0;
+    for (x, y) in va.iter().zip(&vb) {
+        let x0 = normalized(x);
+        let y0 = normalized(y);
+        // fixed orientation: x end meets y start
+        let g = x0.point(1.0).distance(y0.point(0.0));
+        gap = gap.max(g);
+        joined.push(join_fixed(&x0, &y0)?);
+    }
+    let k0 = joined[0].knots.clone();
+    for j in joined.iter_mut() {
+        j.knots = k0.clone();
+    }
+    Ok((surface_from_lines(&joined, false, &a3)?, gap))
+}
+
+fn join_fixed(a: &NurbsCurve, b: &NurbsCurve) -> Result<NurbsCurve, Error> {
+    let p = a.degree.max(b.degree);
+    let a = if a.degree < p { normalized(&curve_with_degree(a, p)?.0) } else { a.clone() };
+    let b = if b.degree < p { normalized(&curve_with_degree(b, p)?.0) } else { b.clone() };
+    let na = a.points.len();
+    let mut knots: Vec<f64> = a.knots[..na].to_vec();
+    knots.extend(std::iter::repeat(1.0).take(p));
+    knots.extend(b.knots[p + 1..].iter().map(|k| k + 1.0));
+    let mut pts = a.points.clone();
+    pts[na - 1] = (pts[na - 1] + b.points[0]) * 0.5;
+    pts.extend(b.points[1..].iter().copied());
+    let weights = match (a.weights.as_ref(), b.weights.as_ref()) {
+        (None, None) => None,
+        _ => {
+            let f = a.weight(na - 1) / b.weight(0);
+            let mut w: Vec<f64> = (0..na).map(|i| a.weight(i)).collect();
+            w.extend((1..b.points.len()).map(|i| b.weight(i) * f));
+            Some(w)
+        }
+    };
+    NurbsCurve::new(p, knots.iter().map(|k| k / 2.0).collect(), pts, weights)
+}
+
+/// Raise a surface's degree so both directions are at least `min` (exact).
+pub fn surface_min_degree(s: &NurbsSurface, min: usize) -> Result<NurbsSurface, Error> {
+    let mut s = s.clone();
+    if s.degree_u < min {
+        s = surface_with_degree(&s, true, min)?.0;
+    }
+    if s.degree_v < min {
+        s = surface_with_degree(&s, false, min)?.0;
+    }
+    Ok(s)
+}
+
+// --------------------------------------------------------------------------- projection and intersection
+
+/// Point on the surface hit by the line p + t*dir nearest to p: (u, v, point), or None.
+pub fn ray_surface(s: &NurbsSurface, p: Vec3, dir: Vec3, guess: Option<(f64, f64)>) -> Option<(f64, f64, Vec3)> {
+    let d = dir.normalized(1e-300)?;
+    let (u0, u1) = s.domain_u();
+    let (v0, v1) = s.domain_v();
+    let (mut u, mut v) = match guess {
+        Some(g) => g,
+        None => {
+            let mut best = (u0, v0, f64::MAX);
+            for i in 0..=20 {
+                for j in 0..=20 {
+                    let uu = u0 + (u1 - u0) * i as f64 / 20.0;
+                    let vv = v0 + (v1 - v0) * j as f64 / 20.0;
+                    let q = s.point(uu, vv) - p;
+                    let off = (q - d * q.dot(d)).norm();
+                    if off < best.2 {
+                        best = (uu, vv, off);
+                    }
+                }
+            }
+            (best.0, best.1)
+        }
+    };
+    for _ in 0..40 {
+        let dd = s.derivatives(u, v, 1);
+        let q = dd[0][0] - p;
+        // residual: component of q perpendicular to d
+        let r = q - d * q.dot(d);
+        let su = dd[1][0] - d * dd[1][0].dot(d);
+        let sv = dd[0][1] - d * dd[0][1].dot(d);
+        let a = su.dot(su);
+        let b = su.dot(sv);
+        let c = sv.dot(sv);
+        let f = r.dot(su);
+        let g = r.dot(sv);
+        let det = a * c - b * b;
+        if det.abs() < 1e-300 {
+            break;
+        }
+        let du = (c * f - b * g) / det;
+        let dv = (a * g - b * f) / det;
+        u = (u - du).clamp(u0, u1);
+        v = (v - dv).clamp(v0, v1);
+        if du.abs() + dv.abs() < 1e-14 {
+            break;
+        }
+    }
+    let q = s.point(u, v);
+    let off = q - p;
+    let miss = (off - d * off.dot(d)).norm();
+    let size = s.points.iter().fold(0.0f64, |m, x| m.max(x.distance(s.points[0])));
+    if miss <= 1e-6 * size.max(1.0) {
+        Some((u, v, q))
+    } else {
+        None
+    }
+}
+
+/// Project a curve onto a surface, along `dir` or along the surface normal (dir None).
+/// Returns the (u, v) polyline and the 3D points of the curve on surface.
+pub fn project_curve(c: &NurbsCurve, s: &NurbsSurface, dir: Option<Vec3>, samples: usize) -> (Vec<(f64, f64)>, Vec<Vec3>) {
+    let (a, b) = c.domain();
+    let mut uv = Vec::new();
+    let mut pts = Vec::new();
+    let mut guess = None;
+    for k in 0..samples {
+        let p = c.point(a + (b - a) * k as f64 / (samples - 1) as f64);
+        match dir {
+            Some(d) => {
+                if let Some((u, v, q)) = ray_surface(s, p, d, guess).or_else(|| ray_surface(s, p, d, None)) {
+                    guess = Some((u, v));
+                    uv.push((u, v));
+                    pts.push(q);
+                }
+            }
+            None => {
+                let (u, v) = project_uv(s, p, guess);
+                guess = Some((u, v));
+                uv.push((u, v));
+                pts.push(s.point(u, v));
+            }
+        }
+    }
+    (uv, pts)
+}
+
+/// Intersection curves of two surfaces: each a list of (point, (u, v) on a, (u, v) on b).
+pub fn intersect_surfaces(a: &NurbsSurface, b: &NurbsSurface, steps: usize) -> Vec<Vec<(Vec3, (f64, f64), (f64, f64))>> {
+    let tri = |s: &NurbsSurface| -> (Vec<Vec3>, Vec<(f64, f64)>, Vec<[usize; 3]>) {
+        let (u0, u1) = s.domain_u();
+        let (v0, v1) = s.domain_v();
+        let mut p = Vec::new();
+        let mut uv = Vec::new();
+        for i in 0..=steps {
+            for j in 0..=steps {
+                let (u, v) = (u0 + (u1 - u0) * i as f64 / steps as f64, v0 + (v1 - v0) * j as f64 / steps as f64);
+                p.push(s.point(u, v));
+                uv.push((u, v));
+            }
+        }
+        let r = steps + 1;
+        let mut t = Vec::new();
+        for i in 0..steps {
+            for j in 0..steps {
+                let q = i * r + j;
+                t.push([q, q + r, q + r + 1]);
+                t.push([q, q + r + 1, q + 1]);
+            }
+        }
+        (p, uv, t)
+    };
+    let (pa, _uva, ta) = tri(a);
+    let (pb, _uvb, tb) = tri(b);
+    let bbox = |p: &[Vec3], t: &[usize; 3]| {
+        let xs = [p[t[0]], p[t[1]], p[t[2]]];
+        let lo = Vec3::new(xs.iter().map(|q| q.x).fold(f64::MAX, f64::min), xs.iter().map(|q| q.y).fold(f64::MAX, f64::min), xs.iter().map(|q| q.z).fold(f64::MAX, f64::min));
+        let hi = Vec3::new(xs.iter().map(|q| q.x).fold(f64::MIN, f64::max), xs.iter().map(|q| q.y).fold(f64::MIN, f64::max), xs.iter().map(|q| q.z).fold(f64::MIN, f64::max));
+        (lo, hi)
+    };
+    let bb_b: Vec<(Vec3, Vec3)> = tb.iter().map(|t| bbox(&pb, t)).collect();
+    let mut segs: Vec<(Vec3, Vec3)> = Vec::new();
+    for t1 in &ta {
+        let (lo1, hi1) = bbox(&pa, t1);
+        for (k, t2) in tb.iter().enumerate() {
+            let (lo2, hi2) = bb_b[k];
+            if lo1.x > hi2.x || lo2.x > hi1.x || lo1.y > hi2.y || lo2.y > hi1.y || lo1.z > hi2.z || lo2.z > hi1.z {
+                continue;
+            }
+            if let Some(sg) = tri_tri(&[pa[t1[0]], pa[t1[1]], pa[t1[2]]], &[pb[t2[0]], pb[t2[1]], pb[t2[2]]]) {
+                segs.push(sg);
+            }
+        }
+    }
+    // chain segments into polylines
+    let size = pa.iter().chain(pb.iter()).fold(0.0f64, |m, x| m.max(x.distance(pa[0])));
+    let eps = 1e-7 * size.max(1.0);
+    let mut used = vec![false; segs.len()];
+    let mut chains: Vec<Vec<Vec3>> = Vec::new();
+    for s0 in 0..segs.len() {
+        if used[s0] {
+            continue;
+        }
+        used[s0] = true;
+        let mut chain = vec![segs[s0].0, segs[s0].1];
+        for _dir in 0..2 {
+            loop {
+                let end = *chain.last().unwrap();
+                let mut found = None;
+                for (k, sg) in segs.iter().enumerate() {
+                    if used[k] {
+                        continue;
+                    }
+                    if sg.0.distance(end) < eps {
+                        found = Some((k, sg.1));
+                        break;
+                    }
+                    if sg.1.distance(end) < eps {
+                        found = Some((k, sg.0));
+                        break;
+                    }
+                }
+                match found {
+                    Some((k, nxt)) => {
+                        used[k] = true;
+                        chain.push(nxt);
+                    }
+                    None => break,
+                }
+            }
+            chain.reverse();
+        }
+        if chain.len() >= 3 {
+            chains.push(chain);
+        }
+    }
+    // refine every point onto both surfaces (alternating projections)
+    let mut out = Vec::new();
+    for ch in chains {
+        let mut pts = Vec::new();
+        let mut ga = None;
+        let mut gb = None;
+        for p in ch {
+            let mut q = p;
+            let (mut ua, mut ub);
+            for it in 0..30 {
+                ua = project_uv(a, q, ga);
+                ub = project_uv(b, q, gb);
+                if it == 0 {
+                    // the previous point's (u, v) can mislead the projection (after a pole, where u
+                    // is arbitrary, or across a seam): when it lands far from the point (more than
+                    // a quarter of a tessellation cell), also project from scratch, keep the closer
+                    let far = 0.25 * size.max(1e-300) / steps as f64;
+                    if a.point(ua.0, ua.1).distance(q) > far {
+                        let f0 = project_uv(a, q, None);
+                        if a.point(f0.0, f0.1).distance(q) < a.point(ua.0, ua.1).distance(q) {
+                            ua = f0;
+                        }
+                    }
+                    if b.point(ub.0, ub.1).distance(q) > far {
+                        let f0 = project_uv(b, q, None);
+                        if b.point(f0.0, f0.1).distance(q) < b.point(ub.0, ub.1).distance(q) {
+                            ub = f0;
+                        }
+                    }
+                }
+                let fa = a.derivatives(ua.0, ua.1, 1);
+                let fb = b.derivatives(ub.0, ub.1, 1);
+                let na = fa[1][0].cross(fa[0][1]).normalized(1e-300).unwrap_or(Vec3::ZERO);
+                let nb = fb[1][0].cross(fb[0][1]).normalized(1e-300).unwrap_or(Vec3::ZERO);
+                // closest point to q on the line where both tangent planes meet
+                let (ra, rb) = (na.dot(fa[0][0] - q), nb.dot(fb[0][0] - q));
+                let c = na.dot(nb);
+                let det = 1.0 - c * c;
+                let nq = if det.abs() < 1e-12 {
+                    (fa[0][0] + fb[0][0]) * 0.5
+                } else {
+                    let l1 = (ra - c * rb) / det;
+                    let l2 = (rb - c * ra) / det;
+                    q + na * l1 + nb * l2
+                };
+                let step = nq.distance(q);
+                q = nq;
+                ga = Some(ua);
+                gb = Some(ub);
+                if step < 1e-13 * size.max(1.0) {
+                    break;
+                }
+            }
+            ua = project_uv(a, q, ga);
+            ub = project_uv(b, q, gb);
+            ga = Some(ua);
+            gb = Some(ub);
+            pts.push((q, ua, ub));
+        }
+        // a chain that is one point in space (along a degenerate edge, e.g. a pole) is no curve
+        let len: f64 = pts.windows(2).map(|w| w[0].0.distance(w[1].0)).sum();
+        if len > 1e-6 * size.max(1e-300) {
+            out.push(pts);
+        }
+    }
+    out
+}
+
+fn tri_tri(t1: &[Vec3; 3], t2: &[Vec3; 3]) -> Option<(Vec3, Vec3)> {
+    // segment where triangle 1 crosses the plane of triangle 2, clipped to both triangles
+    let n2 = (t2[1] - t2[0]).cross(t2[2] - t2[0]);
+    let n1 = (t1[1] - t1[0]).cross(t1[2] - t1[0]);
+    if n1.norm2() == 0.0 || n2.norm2() == 0.0 {
+        return None;
+    }
+    let cut = |t: &[Vec3; 3], n: Vec3, o: Vec3| -> Option<(Vec3, Vec3)> {
+        let d: Vec<f64> = t.iter().map(|p| (*p - o).dot(n)).collect();
+        let mut pts = Vec::new();
+        for i in 0..3 {
+            let j = (i + 1) % 3;
+            if (d[i] > 0.0) != (d[j] > 0.0) {
+                let s = d[i] / (d[i] - d[j]);
+                pts.push(t[i] + (t[j] - t[i]) * s);
+            }
+        }
+        if pts.len() == 2 {
+            Some((pts[0], pts[1]))
+        } else {
+            None
+        }
+    };
+    let (a0, a1) = cut(t1, n2, t2[0])?;
+    let (b0, b1) = cut(t2, n1, t1[0])?;
+    // both segments lie on the line of the two planes: intersect the intervals
+    let dir = n1.cross(n2).normalized(1e-300)?;
+    let (sa0, sa1) = (a0.dot(dir), a1.dot(dir));
+    let (sb0, sb1) = (b0.dot(dir), b1.dot(dir));
+    let (lo_a, hi_a, pa_lo, pa_hi) = if sa0 <= sa1 { (sa0, sa1, a0, a1) } else { (sa1, sa0, a1, a0) };
+    let (lo_b, hi_b, pb_lo, pb_hi) = if sb0 <= sb1 { (sb0, sb1, b0, b1) } else { (sb1, sb0, b1, b0) };
+    let lo = lo_a.max(lo_b);
+    let hi = hi_a.min(hi_b);
+    if hi <= lo {
+        return None;
+    }
+    let p_lo = if lo_a >= lo_b { pa_lo } else { pb_lo };
+    let p_hi = if hi_a <= hi_b { pa_hi } else { pb_hi };
+    Some((p_lo, p_hi))
+}
+
+/// Closest point on a surface: (u, v, distance).
+pub fn surface_closest(s: &NurbsSurface, p: Vec3) -> (f64, f64, f64) {
+    let (u, v) = project_uv(s, p, None);
+    (u, v, s.point(u, v).distance(p))
+}
+
+/// Insert a knot (normalized parameter t) along u or v; shape kept.
+pub fn surface_insert_knot(s: &NurbsSurface, along_u: bool, t: f64) -> Result<NurbsSurface, Error> {
+    let lines: Vec<NurbsCurve> = surface_lines(s, along_u).iter().map(normalized).collect();
+    let out: Vec<NurbsCurve> = lines.iter().map(|l| l.insert_knot(t, 1)).collect::<Result<_, _>>()?;
+    surface_from_lines(&out, along_u, s)
+}

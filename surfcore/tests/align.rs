@@ -1,0 +1,343 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Align tests. Every result is judged twice: by the crate's continuity
+//! checker and by an independent finite-difference measurement that only
+//! uses point evaluation (circle through three nearby points).
+
+use surfcore::*;
+
+fn tight() -> Tolerances {
+    Tolerances { position: 1e-9, tangent_deg: 1e-6, curvature_rel: 1e-6, curvature_floor: 1e-9, g3_rel: 1e-5 }
+}
+
+fn master_curve() -> NurbsCurve {
+    // rational quadratic arc followed by nothing: a quarter circle of radius 40, lifted in z
+    let s = std::f64::consts::FRAC_1_SQRT_2;
+    NurbsCurve::new(
+        2,
+        vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+        vec![Vec3::new(40.0, 0.0, 0.0), Vec3::new(40.0, 40.0, 5.0), Vec3::new(0.0, 40.0, 0.0)],
+        Some(vec![1.0, s, 1.0]),
+    )
+    .unwrap()
+}
+
+fn slave_curve() -> NurbsCurve {
+    // degree-5 Bezier starting near the master's end, wandering off
+    NurbsCurve::bezier(vec![
+        Vec3::new(-1.0, 41.0, 0.5),
+        Vec3::new(-8.0, 42.0, 1.0),
+        Vec3::new(-15.0, 39.0, 0.0),
+        Vec3::new(-22.0, 35.0, -2.0),
+        Vec3::new(-30.0, 33.0, -1.0),
+        Vec3::new(-38.0, 34.0, 0.0),
+    ])
+    .unwrap()
+}
+
+/// Curvature from the circle through three points (independent of analytic derivatives).
+fn circle_curvature(a: Vec3, b: Vec3, c: Vec3) -> f64 {
+    let (ab, bc, ca) = (a.distance(b), b.distance(c), c.distance(a));
+    let area2 = (b - a).cross(c - a).norm();
+    2.0 * area2 / (ab * bc * ca)
+}
+
+#[test]
+fn curve_align_reaches_each_level() {
+    let m = master_curve();
+    let s = slave_curve();
+    for (level, expect) in [(Level::G0, Level::G0), (Level::G1, Level::G1), (Level::G2, Level::G2), (Level::G3, Level::G3)] {
+        let opts = AlignOptions { continuity: level, ..Default::default() };
+        let r = align_curve(&m, End::End, &s, End::Start, &opts).unwrap();
+        let rep = curve_joint(&m, End::End, &r.result, End::Start, &tight());
+        assert!(rep.level >= expect, "{level:?}: got {:?} ({rep:?})", rep.level);
+        // far end untouched: points beyond the first k+1 keep their positions
+        let k = level.order().unwrap();
+        for i in (k + 1)..s.points.len() {
+            assert_eq!(r.result.points[i], s.points[i], "{level:?} moved point {i}");
+        }
+        // the far end's own continuity depends on its last k+1 rows; they overlap when points < 2(k+1)
+        assert_eq!(r.far_end_affected, s.points.len() < 2 * (k + 1));
+    }
+}
+
+#[test]
+fn curve_g2_confirmed_by_three_point_circles() {
+    let m = master_curve();
+    let s = slave_curve();
+    let r = align_curve(&m, End::End, &s, End::Start, &AlignOptions::default()).unwrap().result;
+    let h = 1e-4;
+    let km = circle_curvature(m.point(1.0 - 2.0 * h), m.point(1.0 - h), m.point(1.0));
+    let ks = circle_curvature(r.point(0.0), r.point(h), r.point(2.0 * h));
+    assert!((km - 1.0 / 40.0).abs() / (1.0 / 40.0) < 0.05, "master arc curvature {km}");
+    assert!((km - ks).abs() / km < 2e-3, "master {km} vs slave {ks}");
+    // and before Align the curvatures clearly differ
+    let ks0 = circle_curvature(s.point(0.0), s.point(h), s.point(2.0 * h));
+    assert!((km - ks0).abs() / km > 0.1);
+}
+
+#[test]
+fn curve_align_works_for_every_end_combination() {
+    let m = master_curve();
+    let s = slave_curve();
+    for (me, se) in [(End::End, End::Start), (End::Start, End::Start), (End::End, End::End), (End::Start, End::End)] {
+        let mm = if me == End::End { m.clone() } else { m.reversed() };
+        let ss = if se == End::Start { s.clone() } else { s.reversed() };
+        let r = align_curve(&mm, me, &ss, se, &AlignOptions { continuity: Level::G3, ..Default::default() }).unwrap();
+        let rep = curve_joint(&mm, me, &r.result, se, &tight());
+        assert_eq!(rep.level, Level::G3, "{me:?}/{se:?}: {rep:?}");
+    }
+}
+
+#[test]
+fn tangent_scale_and_explicit_betas_are_respected() {
+    let m = master_curve();
+    let s = slave_curve();
+    let base = align_curve(&m, End::End, &s, End::Start, &AlignOptions::default()).unwrap();
+    let opts = AlignOptions { tangent_scale: 2.0, beta2: Some(0.0), ..Default::default() };
+    let r = align_curve(&m, End::End, &s, End::Start, &opts).unwrap();
+    assert!((r.betas[0] - 2.0 * base.betas[0]).abs() < 1e-12);
+    assert_eq!(r.betas[1], 0.0);
+    let rep = curve_joint(&m, End::End, &r.result, End::Start, &tight());
+    assert!(rep.level >= Level::G2);
+}
+
+#[test]
+fn short_slave_reports_far_end_and_low_degree_is_rejected() {
+    let m = master_curve();
+    let cubic = NurbsCurve::bezier(vec![
+        Vec3::new(0.0, 41.0, 0.0),
+        Vec3::new(-10.0, 41.0, 0.0),
+        Vec3::new(-20.0, 38.0, 0.0),
+        Vec3::new(-30.0, 30.0, 0.0),
+    ])
+    .unwrap();
+    let r = align_curve(&m, End::End, &cubic, End::Start, &AlignOptions { continuity: Level::G3, ..Default::default() }).unwrap();
+    assert!(r.far_end_affected);
+    assert_eq!(curve_joint(&m, End::End, &r.result, End::Start, &tight()).level, Level::G3);
+
+    let quad = NurbsCurve::bezier(vec![Vec3::new(0.0, 41.0, 0.0), Vec3::new(-10.0, 41.0, 0.0), Vec3::new(-20.0, 38.0, 0.0)]).unwrap();
+    assert!(align_curve(&m, End::End, &quad, End::Start, &AlignOptions { continuity: Level::G3, ..Default::default() }).is_err());
+}
+
+#[test]
+fn curve_align_matches_alias_2027() {
+    // alias_check/ALIGN_CURVE_2027.md: master 1 span, slave 3 spans, both degree 3
+    let m = NurbsCurve::bezier(vec![Vec3::new(0.0, 0.0, 0.0), Vec3::new(30.0, 0.0, 0.0), Vec3::new(60.0, 10.0, 0.0), Vec3::new(90.0, 30.0, 0.0)]).unwrap();
+    let knots = vec![0.0, 0.0, 0.0, 0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0, 1.0, 1.0, 1.0];
+    let pts = [(95.0, 40.0), (105.0, 55.0), (120.0, 65.0), (135.0, 70.0), (150.0, 72.0), (165.0, 72.0)];
+    let s = NurbsCurve::new(3, knots, pts.iter().map(|&(x, y)| Vec3::new(x, y, 0.0)).collect(), None).unwrap();
+    let alias = [(90.0, 30.0), (105.0, 40.0), (116.5385, 52.6923), (142.1006, 36.8491)];
+    for (level, k) in [(Level::G1, 1), (Level::G2, 2), (Level::G3, 3)] {
+        let r = align_curve(&m, End::End, &s, End::Start, &AlignOptions { continuity: level, ..Default::default() }).unwrap().result;
+        for (i, &(x, y)) in alias.iter().enumerate().take(k + 1) {
+            assert!(r.points[i].distance(Vec3::new(x, y, 0.0)) < 1e-4, "{level:?} u{i}: {:?}", r.points[i]);
+        }
+        for i in (k + 1)..6 {
+            assert_eq!(r.points[i], s.points[i]);
+        }
+    }
+}
+
+fn bicubic_master() -> NurbsSurface {
+    // 4x4 Bezier patch, x along u, y along v, crowned in z
+    let mut pts = vec![];
+    for i in 0..4 {
+        for j in 0..4 {
+            let (x, y) = (i as f64 * 20.0, j as f64 * 15.0);
+            let z = 8.0 * (1.0 - ((x - 30.0) / 40.0).powi(2)) + 0.004 * y * y + 0.5 * (i as f64 - 1.5) * (j as f64) * 0.3;
+            pts.push(Vec3::new(x, y, z));
+        }
+    }
+    NurbsSurface::bezier(4, 4, pts).unwrap()
+}
+
+fn quintic_slave() -> NurbsSurface {
+    // degree 3 along the shared edge (u), degree 5 across (v); starts near y = 45
+    let mut pts = vec![];
+    for i in 0..4 {
+        for j in 0..6 {
+            let (x, y) = (i as f64 * 20.0, 46.0 + j as f64 * 9.0);
+            let z = 6.0 * (1.0 - ((x - 30.0) / 40.0).powi(2)) - 0.01 * (y - 46.0).powi(2) + 1.0;
+            pts.push(Vec3::new(x, y, z));
+        }
+    }
+    NurbsSurface::bezier(4, 6, pts).unwrap()
+}
+
+#[test]
+fn surface_align_g2_and_g3_rows() {
+    let m = bicubic_master();
+    let s = quintic_slave();
+    let before = surface_edge(&m, Edge::V1, &s, Edge::V0, 25, &tight());
+    assert_eq!(before.level, Level::None);
+    for level in [Level::G0, Level::G1, Level::G2] {
+        let r = align_surface(&m, Edge::V1, &s, Edge::V0, &AlignOptions { continuity: level, ..Default::default() }).unwrap();
+        let rep = surface_edge(&m, Edge::V1, &r.result, Edge::V0, 25, &tight());
+        assert!(rep.level >= level, "{level:?}: {:?} gap {} angle {} crel {}", rep.level, rep.max_position_gap, rep.max_normal_angle_deg, rep.max_curvature_rel_diff);
+        // rows beyond k stay where they were
+        let k = level.order().unwrap();
+        for i in 0..s.count_u {
+            for j in (k + 1)..s.count_v {
+                assert_eq!(r.result.cp(i, j), s.cp(i, j));
+            }
+        }
+    }
+    // G1 alone does not give G2 here (the slave's curvature differs)
+    let g1 = align_surface(&m, Edge::V1, &s, Edge::V0, &AlignOptions { continuity: Level::G1, ..Default::default() }).unwrap();
+    assert_eq!(surface_edge(&m, Edge::V1, &g1.result, Edge::V0, 25, &tight()).level, Level::G1);
+    // G3 rows also keep G2 along the edge
+    let g3 = align_surface(&m, Edge::V1, &s, Edge::V0, &AlignOptions { continuity: Level::G3, ..Default::default() }).unwrap();
+    assert_eq!(surface_edge(&m, Edge::V1, &g3.result, Edge::V0, 25, &tight()).level, Level::G2);
+}
+
+#[test]
+fn surface_align_handles_other_edges_and_reversed_boundaries() {
+    let m = bicubic_master();
+    let s = quintic_slave();
+    // Present the same slave with its joint on U1, boundary running backwards.
+    let s_rot = s.transposed().reversed_u().reversed_v();
+    // after transpose: joint (orig V0) is U0; reversed_u moves it to U1; reversed_v flips the boundary direction
+    let r = align_surface(&m, Edge::V1, &s_rot, Edge::U1, &AlignOptions::default()).unwrap();
+    let rep = surface_edge(&m, Edge::V1, &r.result, Edge::U1, 25, &tight());
+    assert_eq!(rep.level, Level::G2, "gap {} angle {} crel {}", rep.max_position_gap, rep.max_normal_angle_deg, rep.max_curvature_rel_diff);
+    // same geometry as aligning the unrotated slave
+    let direct = align_surface(&m, Edge::V1, &s, Edge::V0, &AlignOptions::default()).unwrap();
+    for (u, v) in [(0.0, 0.0), (0.5, 0.2), (1.0, 0.7)] {
+        let p = direct.result.point(u, v);
+        // s_rot(a, b) = s(1 - b... ) mapping: transposed swaps, reversed flips
+        let q = r.result.point(1.0 - v, 1.0 - u);
+        assert!(p.distance(q) < 1e-9, "({u},{v}): {p:?} vs {q:?}");
+    }
+}
+
+#[test]
+fn higher_degree_slave_is_aligned_without_change_of_degree() {
+    let m = bicubic_master();
+    let mut pts = vec![];
+    for i in 0..5 {
+        for j in 0..6 {
+            pts.push(Vec3::new(i as f64 * 15.0, 46.0 + j as f64 * 9.0, 0.0));
+        }
+    }
+    let s = NurbsSurface::bezier(5, 6, pts).unwrap(); // degree 4 along the edge, the master has 3
+    // the master copy is raised to 4 (exact), so the slave keeps its degree and meets the master exactly
+    let r = align_surface(&m, Edge::V1, &s, Edge::V0, &AlignOptions::default()).unwrap();
+    assert_eq!((r.result.degree_u, r.result.count_u), (4, 5));
+    assert!(surface_edge(&m, Edge::V1, &r.result, Edge::V0, 25, &tight()).level >= Level::G2);
+}
+
+#[test]
+fn blend_curve_meets_both_curves() {
+    let a = NurbsCurve::bezier(vec![Vec3::new(0.0, 0.0, 0.0), Vec3::new(10.0, 5.0, 0.0), Vec3::new(20.0, 6.0, 1.0), Vec3::new(30.0, 2.0, 0.0)]).unwrap();
+    let b = NurbsCurve::bezier(vec![Vec3::new(60.0, 10.0, 0.0), Vec3::new(55.0, 20.0, 2.0), Vec3::new(50.0, 30.0, 0.0), Vec3::new(52.0, 40.0, 0.0)]).unwrap();
+    for (la, lb) in [(Level::G0, Level::G0), (Level::G1, Level::G2), (Level::G2, Level::G2), (Level::G3, Level::G2)] {
+        let c = blend_curve(&a, End::End, &b, End::Start, la, lb, 1.0, 1.0).unwrap();
+        assert_eq!(c.degree, (la.order().unwrap() + lb.order().unwrap() + 1).max(3));
+        let ja = curve_joint(&a, End::End, &c, End::Start, &tight());
+        let jb = curve_joint(&c, End::End, &b, End::Start, &tight());
+        assert!(ja.level >= la, "{la:?}/{lb:?} start: {ja:?}");
+        assert!(jb.level >= lb, "{la:?}/{lb:?} end: {jb:?}");
+    }
+    assert!(blend_curve(&a, End::End, &a, End::End, Level::G1, Level::G1, 1.0, 1.0).is_err());
+}
+
+/// Three crowned faces of a box corner (top, +x side, +y side), each a bicubic
+/// Bezier stopping `r` short of the box edges, as used for the ball-corner case.
+pub fn corner_faces(r: f64, crown: f64) -> (NurbsSurface, NurbsSurface, NurbsSurface) {
+    let e = 1.0 - r;
+    let face = |f: &dyn Fn(f64, f64) -> Vec3| {
+        let mut pts = vec![];
+        for i in 0..4 {
+            for j in 0..4 {
+                pts.push(f(i as f64 / 3.0, j as f64 / 3.0));
+            }
+        }
+        NurbsSurface::bezier(4, 4, pts).unwrap()
+    };
+    let bump = |s: f64, t: f64| crown * 16.0 * s * (1.0 - s) * t * (1.0 - t);
+    let lerp = |s: f64| -1.0 + (e + 1.0) * s;
+    // top z = 1: u along x, v along y
+    let top = face(&|s, t| Vec3::new(lerp(s), lerp(t), 1.0 + bump(s, t)));
+    // side x = 1: u along z, v along y
+    let sx = face(&|s, t| Vec3::new(1.0 + bump(s, t), lerp(t), lerp(s)));
+    // side y = 1: u along x, v along z
+    let sy = face(&|s, t| Vec3::new(lerp(s), 1.0 + bump(s, t), lerp(t)));
+    (top, sx, sy)
+}
+
+#[test]
+fn blend_surface_box_edges_are_g2() {
+    let (top, sx, sy) = corner_faces(0.25, 0.08);
+    // top x-max edge (U1) to side-x z-max edge (U1)
+    for (a, ea, b, eb) in [(&top, Edge::U1, &sx, Edge::U1), (&top, Edge::V1, &sy, Edge::V1), (&sx, Edge::V1, &sy, Edge::U1)] {
+        let bl = blend_surface(a, ea, b, eb, Level::G2, Level::G2, 1.0, 1.0).unwrap();
+        assert_eq!(bl.degree_v, 5);
+        let ra = surface_edge(a, ea, &bl, Edge::V0, 25, &tight());
+        let rb = surface_edge(b, eb, &bl, Edge::V1, 25, &tight());
+        assert_eq!(ra.level, Level::G2, "side a: gap {} angle {} crel {}", ra.max_position_gap, ra.max_normal_angle_deg, ra.max_curvature_rel_diff);
+        assert_eq!(rb.level, Level::G2, "side b: gap {} angle {} crel {}", rb.max_position_gap, rb.max_normal_angle_deg, rb.max_curvature_rel_diff);
+    }
+}
+
+/// Blends between lines recorded in Alias 2027 (alias_check/BLEND_CURVE_2027.md): G2/G2, degree 5.
+/// Alias' CVs were read off the screen (about +-0.5 mm); the "Relaxed" start shape gets the tangent
+/// lengths to 0.3 mm and the second CVs to 2.5 mm.
+#[test]
+fn blend_curve_relaxed_like_alias() {
+    let line = |a: [f64; 2], b: [f64; 2]| NurbsCurve::bezier(vec![Vec3::new(a[0], a[1], 0.0), Vec3::new(b[0], b[1], 0.0)]).unwrap();
+    let s = 0.5f64.sqrt();
+    let cases: Vec<(NurbsCurve, NurbsCurve, Vec<[f64; 2]>)> = vec![
+        (line([150., -150.], [250., -150.]), line([350., -50.], [450., -50.]),
+         vec![[250., -150.], [270., -150.], [290., -150.], [310., -50.], [330., -50.], [350., -50.]]),
+        (line([500., -150.], [600., -150.]), line([750., -50.], [750., 50.]),
+         vec![[600., -150.], [659.9, -150.], [707.3, -150.], [750., -122.4], [750., -89.6], [750., -50.]]),
+        (line([500., 150.], [600., 150.]), line([650., 250.], [650., 350.]),
+         vec![[600., 150.], [620.3, 150.], [636.5, 150.], [650., 178.1], [650., 209.9], [650., 250.]]),
+        (line([850., -500.], [950., -500.]), line([1050., -400.], [1050. + 100. * s, -400. + 100. * s]),
+         vec![[950., -500.], [950., -500.], [959.6, -500.], [978.7, -471.1], [1009.9, -440.], [1050., -400.]]),
+        (line([850., -650.], [950., -650.]), line([1010., -530.], [1110., -530.]),
+         vec![[950., -650.], [961.7, -650.], [973.7, -650.], [986., -530.], [998., -530.], [1010., -530.]]),
+        (NurbsCurve::bezier(vec![Vec3::new(800., -480., 0.), Vec3::new(850., -480., 0.), Vec3::new(900., -460., 0.), Vec3::new(930., -430., 0.)]).unwrap(),
+         line([990., -340.], [990., -310.]),
+         vec![[930., -430.], [953.7, -406.0], [966.0, -377.7], [990., -365.7], [990., -351.7], [990., -340.]]),
+    ];
+    for (k, (a, b, alias)) in cases.iter().enumerate() {
+        let c = blend_curve(a, End::End, b, End::Start, Level::G2, Level::G2, 1.0, 1.0).unwrap();
+        assert_eq!(c.degree, 5);
+        for (i, (p, q)) in c.points.iter().zip(alias).enumerate() {
+            let d = ((p.x - q[0]).powi(2) + (p.y - q[1]).powi(2)).sqrt();
+            let lim = if i == 1 || i == 4 { 0.6 } else { 2.5 };
+            assert!(d <= lim, "case {}: CV {i} {:?} vs Alias {:?} ({d:.2} mm)", k + 1, p, q);
+        }
+    }
+}
+
+#[test]
+fn surface_align_makes_boundaries_compatible() {
+    // slave: degree 2 with 2 spans along the edge on u in [0, 5] (the master: degree 3, 1 span, [0, 1]);
+    // Alias raises the degree and merges the knots itself instead of refusing
+    let m = bicubic_master();
+    let mut pts = vec![];
+    for i in 0..4 {
+        for j in 0..6 {
+            let (x, y) = (i as f64 * 20.0, 46.0 + j as f64 * 9.0);
+            pts.push(Vec3::new(x, y, 3.0 - 0.01 * (y - 46.0).powi(2) + 0.2 * i as f64));
+        }
+    }
+    let kv = vec![0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0];
+    let s = NurbsSurface::new(2, 5, vec![0.0, 0.0, 0.0, 2.5, 5.0, 5.0, 5.0], kv, 4, 6, pts, None).unwrap();
+    for level in [Level::G0, Level::G1, Level::G2] {
+        let r = align_surface(&m, Edge::V1, &s, Edge::V0, &AlignOptions { continuity: level, ..Default::default() }).unwrap();
+        let rep = surface_edge(&m, Edge::V1, &r.result, Edge::V0, 25, &tight());
+        assert!(rep.level >= level, "{level:?}: {:?} gap {} angle {}", rep.level, rep.max_position_gap, rep.max_normal_angle_deg);
+        assert_eq!(r.result.degree_u, 3, "degree raised along the edge");
+        assert_eq!(r.result.domain_u(), (0.0, 5.0), "the slave keeps its u range");
+        // the far rows did not move: the slave's shape there is the old one (compare points, not CVs)
+        let k = level.order().unwrap();
+        let v = 1.0;
+        for t in [0.0, 1.3, 2.5, 4.1, 5.0] {
+            let d = r.result.point(t, v).distance(s.point(t, v));
+            assert!(d < 1e-9 || k >= 5, "{level:?}: far edge moved {d} at u {t}");
+        }
+    }
+}

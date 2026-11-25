@@ -1,0 +1,1718 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Surface edit and object edit tools (Alias Surface Edit / Object Edit palettes).
+
+Surface edit:
+    Project, Intersect          curves on surface (COS) from curves or from two surfaces
+    Trim, Untrim, Trim Convert  cut surfaces with COS or curves; click the piece to keep
+    Rebuild, Insert, Extend, Detach (split), Attach (join), Planarize Hull, Smooth Hull,
+    Reverse orientation, Unify normals, NURBS to Bezier, Close, Shell stitch
+
+Object edit:
+    Symmetry plane align, Mirror (symmetric modelling), Move CVs along the normal,
+    Proportional modification, Set pivot, Zero transforms
+"""
+import json
+
+import bpy
+import numpy as np
+from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty
+from bpy_extras import view3d_utils
+
+COS_KEY = "sc_cos"      # curve on surface: {"surface": name, "uv": [[u, v], ...]}
+
+
+def _sc():
+    from . import sc
+    return sc
+
+
+def picked_surfaces(context):
+    from . import is_surface
+    from .surftools import _pick_order
+    sel = [o for o in context.selected_objects if is_surface(o)]
+    order = {n: i for i, n in enumerate(_pick_order)}
+    return sorted(sel, key=lambda o: order.get(o.name, -1))
+
+
+def sworld(ob):
+    from . import surface_tuple
+    return surface_tuple(ob, world=True)
+
+
+def replace_surface(ob, s_world):
+    """Store a new world-space surface in an existing cage (keeps transform and controls state)."""
+    from . import rebuild_display, to_local
+    from .degree_ui import write_surface
+    write_surface(ob, (*s_world[:6], to_local(ob, s_world[6]), s_world[7]))
+    rebuild_display(ob)
+    try:
+        from .surftools import update_builds_using
+        update_builds_using(ob.name)
+    except Exception as e:
+        print("Surfcore history:", e)
+
+
+def trim_followers(name):
+    """After the user trims or untrims a surface: its offsets (Create Trim) take the new trim. Only
+    offsets: other history (fillets re-trimming their inputs) must not run on a trim edit."""
+    from .surftools import BUILD_KEY, builds_using, make_or_update
+    from . import REPORT_KEY
+    for o in builds_using(name):
+        spec = json.loads(o[BUILD_KEY])
+        if spec.get("tool") in ("OFFSET", "VAROFFSET"):
+            try:
+                make_or_update(o, spec, o.name, o.users_collection)
+            except ValueError as e:
+                o[REPORT_KEY] = f"History: {e}"
+
+
+def new_surface(context, name, s_world, like=None, loops=None):
+    from . import create_cage, rebuild_display
+    from .importing import TRIM_KEY
+    ob = create_cage(name, s_world, like.users_collection if like else [context.collection])
+    if loops:
+        ob[TRIM_KEY] = json.dumps({"loops": loops})
+    rebuild_display(ob)
+    return ob
+
+
+def _select(context, obs):
+    for o in context.selected_objects:
+        o.select_set(False)
+    for o in obs:
+        o.select_set(True)
+    if obs:
+        context.view_layer.objects.active = obs[-1]
+    from . import sync_display_selection
+    sync_display_selection(context.view_layer)
+
+
+def domain(s):
+    du, dv, ku, kv = s[0], s[1], s[2], s[3]
+    return (ku[du], ku[len(ku) - du - 1]), (kv[dv], kv[len(kv) - dv - 1])
+
+
+def natural_loop(s, n=16):
+    (u0, u1), (v0, v1) = domain(s)
+    out = [(u0 + (u1 - u0) * k / n, v0) for k in range(n)]
+    out += [(u1, v0 + (v1 - v0) * k / n) for k in range(n)]
+    out += [(u1 - (u1 - u0) * k / n, v1) for k in range(n)]
+    out += [(u0, v1 - (v1 - v0) * k / n) for k in range(n)]
+    return out
+
+
+def current_loops(ob):
+    from .importing import TRIM_KEY
+    if TRIM_KEY in ob:
+        return [[tuple(p) for p in lp] for lp in json.loads(ob[TRIM_KEY])["loops"]]
+    return [natural_loop(sworld(ob))]
+
+
+# --------------------------------------------------------------------------- polygon helpers (uv)
+
+def _inside(pt, poly):
+    x, y = pt
+    c = False
+    n = len(poly)
+    for k in range(n):
+        (x1, y1), (x2, y2) = poly[k], poly[(k + 1) % n]
+        if (y1 > y) != (y2 > y) and x < (x2 - x1) * (y - y1) / (y2 - y1) + x1:
+            c = not c
+    return c
+
+
+def _seg_x(p1, p2, q1, q2):
+    """Intersection parameters (t on p, s on q) of two segments, or None."""
+    d1 = (p2[0] - p1[0], p2[1] - p1[1])
+    d2 = (q2[0] - q1[0], q2[1] - q1[1])
+    den = d1[0] * d2[1] - d1[1] * d2[0]
+    if abs(den) < 1e-300:
+        return None
+    w = (q1[0] - p1[0], q1[1] - p1[1])
+    t = (w[0] * d2[1] - w[1] * d2[0]) / den
+    s = (w[0] * d1[1] - w[1] * d1[0]) / den
+    if 0.0 <= t <= 1.0 and 0.0 <= s <= 1.0:
+        return t, s
+    return None
+
+
+def split_polygon(poly, line):
+    """Cut a closed polygon with an open polyline that crosses its boundary twice: two polygons, or None."""
+    hits = []
+    for i in range(len(line) - 1):
+        for j in range(len(poly)):
+            r = _seg_x(line[i], line[i + 1], poly[j], poly[(j + 1) % len(poly)])
+            if r is not None:
+                t, s = r
+                p = (line[i][0] + (line[i + 1][0] - line[i][0]) * t, line[i][1] + (line[i + 1][1] - line[i][1]) * t)
+                hits.append((i + t, j, s, p))
+    if len(hits) < 2:
+        return None
+    hits.sort()
+    a, b = hits[0], hits[-1]
+    ia, ib = a[1], b[1]
+    mid = [line[k] for k in range(int(a[0]) + 1, int(b[0]) + 1)]
+    n = len(poly)
+
+    def walk(j_from, j_to):
+        """Polygon corners after edge j_from up to and including corner j_to (wrapping)."""
+        out, j = [], (j_from + 1) % n
+        while True:
+            out.append(poly[j])
+            if j == j_to:
+                break
+            j = (j + 1) % n
+        return out
+    same = ia == ib
+    p1 = [a[3]] + mid + [b[3]] + ([] if same and b[2] < a[2] else walk(ib, ia))
+    p2 = [b[3]] + list(reversed(mid)) + [a[3]] + ([] if same and a[2] < b[2] else walk(ia, ib))
+    return p1, p2
+
+
+def _extend_line(line, amount):
+    if len(line) < 2:
+        return line
+    P = [np.array(p, dtype=np.float64) for p in line]
+    eps = 1e-12 * (1.0 + max(float(np.abs(p).max()) for p in P))
+    # the direction from the nearest distinct point (repeated end points would give none)
+    a = next((P[0] - q for q in P[1:] if np.linalg.norm(P[0] - q) > eps), P[0] - P[1])
+    b = next((P[-1] - q for q in reversed(P[:-1]) if np.linalg.norm(P[-1] - q) > eps), P[-1] - P[-2])
+    a = a / (np.linalg.norm(a) or 1.0) * amount
+    b = b / (np.linalg.norm(b) or 1.0) * amount
+    return [tuple(np.array(line[0]) + a)] + [tuple(p) for p in line] + [tuple(np.array(line[-1]) + b)]
+
+
+def trim_with_uv(ob, uv, click_uv, keep_click=True):
+    """Cut the surface's trimmed region with a uv polyline; keep the piece with (or without) click_uv."""
+    from . import rebuild_display
+    from .importing import TRIM_KEY
+    from .importing import trim_regions
+    loops = current_loops(ob)
+    regions = trim_regions(loops)
+    if len(regions) > 1:              # several regions (e.g. Tubular Offset's trimmed gap): cut only the one
+        return _trim_regions_with_uv(ob, regions, [tuple(p) for p in uv], click_uv, keep_click)
+    outer, holes = loops[0], loops[1:]
+    uv = [tuple(p) for p in uv]
+    (u0, u1), (v0, v1) = domain(sworld(ob))
+    size = max(u1 - u0, v1 - v0)
+    closed = np.linalg.norm(np.array(uv[0]) - np.array(uv[-1])) < 1e-4 * size
+    want = (lambda poly: _inside(click_uv, poly) == keep_click)
+    if closed:
+        if want(uv[:-1]):
+            new = [uv[:-1]] + [h for h in holes if _inside(h[0], uv[:-1])]
+        else:
+            new = [outer] + holes + [uv[:-1]]
+    else:
+        parts = split_polygon(outer, _extend_line(uv, 0.02 * size))
+        if parts is None:
+            return False
+        keep = parts[0] if want(parts[0]) else parts[1]
+        new = [keep] + [h for h in holes if _inside(h[0], keep)]
+    ob[TRIM_KEY] = json.dumps({"loops": [[list(map(float, p)) for p in lp] for lp in new]})
+    rebuild_display(ob)
+    try:
+        from .importing import invalidate_contacts
+        invalidate_contacts()
+    except ImportError:
+        pass
+    return True
+
+
+def _trim_regions_with_uv(ob, regions, uv, click_uv, keep_click):
+    """trim_with_uv for a surface with several trimmed regions: the region the line crosses (or the closed
+    loop lies in) is cut as a single region would be; the other regions stay."""
+    from . import rebuild_display
+    from .importing import TRIM_KEY
+    (u0, u1), (v0, v1) = domain(sworld(ob))
+    size = max(u1 - u0, v1 - v0)
+    closed = np.linalg.norm(np.array(uv[0]) - np.array(uv[-1])) < 1e-4 * size
+    want = (lambda poly: _inside(click_uv, poly) == keep_click)
+    new, done = [], False
+    for outer, holes in regions:
+        if done:
+            new += [outer] + holes
+            continue
+        if closed:
+            if not _inside(uv[0], outer):
+                new += [outer] + holes
+                continue
+            new += ([uv[:-1]] + [h for h in holes if _inside(h[0], uv[:-1])]) if want(uv[:-1]) else [outer] + holes + [uv[:-1]]
+            done = True
+            continue
+        parts = split_polygon(outer, _extend_line(uv, 0.02 * size))
+        if parts is None:
+            new += [outer] + holes
+            continue
+        keep = parts[0] if want(parts[0]) else parts[1]
+        new += [keep] + [h for h in holes if _inside(h[0], keep)]
+        done = True
+    if not done:
+        return False
+    ob[TRIM_KEY] = json.dumps({"loops": [[list(map(float, p)) for p in lp] for lp in new]})
+    rebuild_display(ob)
+    return True
+
+
+# --------------------------------------------------------------------------- curves on surface
+
+def cos_uv(curve_ob, surf_ob, samples=200):
+    """uv polyline of a curve on a surface: stored for COS, else the curve projected along the normal."""
+    if COS_KEY in curve_ob:
+        d = json.loads(curve_ob[COS_KEY])
+        if d.get("surface") == surf_ob.name:
+            return [tuple(p) for p in d["uv"]]
+    from .curveedit import world
+    uv, _pts = _sc().project_curve(world(curve_ob), sworld(surf_ob), None, samples)
+    return uv
+
+
+def _make_cos(context, name, pts, uv, surf_ob):
+    """A curve on surface: the 3D curve fitted to the points (fewest spans within the position tolerance,
+    at most 256) and the exact (u, v) polyline kept for trimming."""
+    from .curveedit import new_curve
+    tol = max(float(getattr(context.scene, "surfcore_tol_position", 1e-5)), 1e-9)
+    crv = cos_fit(pts, tol)
+    ob = new_curve(context, name, crv, surf_ob)
+    ob[COS_KEY] = json.dumps({"surface": surf_ob.name, "uv": [list(p) for p in uv]})
+    return ob
+
+
+def cos_fit(pts, tol):
+    """The 3D curve of a curve on surface through its points: degree 3, the fewest spans within tol
+    (doubling, at most 256), split at sharp corners and joined again."""
+    sc = _sc()
+    P = np.asarray(pts, dtype=np.float64)
+
+    def fit(Q):
+        if len(Q) < 4:
+            return sc.curve_from_cvs([tuple(q) for q in Q], 1, "chord")
+        spans = max(1, min(64, len(Q) // 12))
+        while True:
+            c = sc.curve_fit([tuple(q) for q in Q], 3, spans)
+            dev = max(float(np.linalg.norm(np.array(sc.curve_closest(c, tuple(q))[1]) - q)) for q in Q)
+            if dev <= tol or spans >= 256 or len(Q) < 3 + 2 * spans:
+                return c
+            spans *= 2
+
+    # sharp corners (e.g. a mapped polyline) split the fit; the pieces are joined again
+    d = np.diff(P, axis=0)
+    ln = np.linalg.norm(d, axis=1)
+    keep = ln > 1e-15
+    corners = []
+    if keep.sum() >= 2:
+        t = d / np.maximum(ln[:, None], 1e-300)
+        for i in range(1, len(t)):
+            if keep[i] and keep[i - 1] and np.dot(t[i - 1], t[i]) < np.cos(np.radians(30.0)):
+                corners.append(i)
+    cuts = [0] + corners + [len(P) - 1]
+    crv = None
+    for a_, b_ in zip(cuts, cuts[1:]):
+        piece = fit(P[a_:b_ + 1])
+        crv = piece if crv is None else sc.curve_join(crv, piece)[0]
+    return crv
+
+
+DIRS = [("VIEW", "View", "Along the view direction"), ("NORMAL", "Surface normal", ""),
+        ("X", "X", ""), ("Y", "Y", ""), ("Z", "Z", "")]
+
+
+class SURFCORE_OT_project(bpy.types.Operator):
+    """Project: curves onto surfaces, creating curves on surface (pick curves and surfaces)"""
+    bl_idname = "surfcore.project"
+    bl_label = "Project"
+    bl_options = {'REGISTER', 'UNDO'}
+    direction: EnumProperty(name="Direction", items=DIRS, default="VIEW")
+    samples: IntProperty(name="Samples", default=120, min=8, max=2000)
+    sc_view: bpy.props.FloatVectorProperty(size=3, default=(0.0, 0.0, 0.0), options={'HIDDEN', 'SKIP_SAVE'})
+
+    def execute(self, context):
+        from .curveedit import picked_curves, world
+        cs, ss = picked_curves(context), picked_surfaces(context)
+        if not cs or not ss:
+            self.report({'INFO'}, "Pick curves and the surfaces to project onto")
+            return {'CANCELLED'}
+        d = None
+        if self.direction == "VIEW":
+            from .curveedit import view_axis
+            d = tuple(-x for x in view_axis(self, context))
+        elif self.direction in "XYZ":
+            d = {"X": (1.0, 0, 0), "Y": (0, 1.0, 0), "Z": (0, 0, 1.0)}[self.direction]
+        made = []
+        for c in cs:
+            for s in ss:
+                uv, pts = _sc().project_curve(world(c), sworld(s), d, self.samples)
+                if len(pts) < 4:
+                    continue
+                made.append(_make_cos(context, f"{c.name} on {s.name}", pts, uv, s))
+        _select(context, made)
+        self.report({'INFO'}, f"Project: {len(made)} curve(s) on surface")
+        return {'FINISHED'} if made else {'CANCELLED'}
+
+
+class SURFCORE_OT_intersect(bpy.types.Operator):
+    """Intersect: curves on surface where the picked surfaces cross"""
+    bl_idname = "surfcore.intersect"
+    bl_label = "Intersect"
+    bl_options = {'REGISTER', 'UNDO'}
+    steps: IntProperty(name="Search grid", default=32, min=4, max=200)
+
+    def execute(self, context):
+        ss = picked_surfaces(context)
+        if len(ss) < 2:
+            self.report({'INFO'}, "Pick two or more surfaces")
+            return {'CANCELLED'}
+        made = []
+        for i in range(len(ss)):
+            for j in range(i + 1, len(ss)):
+                for ch in _sc().intersect_surfaces(sworld(ss[i]), sworld(ss[j]), self.steps):
+                    pts = [p for p, _a, _b in ch]
+                    if len(pts) < 4:
+                        continue
+                    made.append(_make_cos(context, f"{ss[i].name} x {ss[j].name}", pts, [a for _p, a, _b in ch], ss[i]))
+                    made.append(_make_cos(context, f"{ss[j].name} x {ss[i].name}", pts, [b for _p, _a, b in ch], ss[j]))
+        _select(context, made)
+        self.report({'INFO'}, f"Intersect: {len(made)} curve(s) on surface")
+        return {'FINISHED'} if made else {'CANCELLED'}
+
+
+STAGES_KEY = "sc_trim_stages"     # earlier trims of a surface (JSON list; "" = untrimmed), for Untrim Last Stage
+
+
+def push_stage(ob, before):
+    st = json.loads(ob.get(STAGES_KEY, "[]"))
+    st.append(before or "")
+    ob[STAGES_KEY] = json.dumps(st[-32:])
+
+
+def curve_belongs(c, ob):
+    """Is curve `c` a trim curve of surface `ob`? A curve on surface: only on its own surface. A free curve:
+    when its projection along the normals lands inside the surface (several surfaces are trimmed in one
+    run, each with its own curves)."""
+    if COS_KEY in c:
+        return json.loads(c[COS_KEY]).get("surface") == ob.name
+    S = sworld(ob)
+    du, dv, ku, kv = S[0], S[1], S[2], S[3]
+    (u0, u1), (v0, v1) = (ku[du], ku[-du - 1]), (kv[dv], kv[-dv - 1])
+    eu, ev = 1e-6 * (u1 - u0), 1e-6 * (v1 - v0)
+    from .curveedit import world
+    crv = world(c)
+    a, b = crv[1][crv[0]], crv[1][-crv[0] - 1]
+    inside = 0
+    for t in np.linspace(a, b, 9):
+        u, v, _d = _sc().surface_closest(S, tuple(_sc().curve_eval(crv, float(t), 0)[0]))
+        if u0 + eu < u < u1 - eu and v0 + ev < v < v1 - ev:
+            inside += 1
+    return inside >= 2
+
+
+def trim_click(context, ob, click_uv, curve_names, mode="KEEP"):
+    """One Trim click on surface `ob` at (u, v): KEEP the clicked piece, DISCARD it, or DIVIDE (Alias'
+    trim types): the surface keeps the clicked piece and a copy gets the rest. Returns (cuts, copy)."""
+    from .importing import TRIM_KEY
+    before = ob.get(TRIM_KEY, "")
+    copy = None
+    if mode == "DIVIDE":
+        loops = json.loads(before)["loops"] if before else None
+        copy = new_surface(context, ob.name, sworld(ob), like=ob, loops=loops)
+    n = 0
+    for cn in curve_names:
+        c = bpy.data.objects.get(cn)
+        if c is None or not curve_belongs(c, ob):
+            continue
+        uv = cos_uv(c, ob)
+        if trim_with_uv(ob, uv, click_uv, keep_click=(mode != "DISCARD")):
+            n += 1
+            if copy is not None:
+                trim_with_uv(copy, uv, click_uv, keep_click=False)
+    if n:
+        push_stage(ob, before)
+        trim_followers(ob.name)
+    elif copy is not None:
+        me = copy.data
+        for d in list(copy.children):
+            bpy.data.objects.remove(d)
+        bpy.data.objects.remove(copy)
+        if me.users == 0:
+            bpy.data.meshes.remove(me)
+        copy = None
+    return n, copy
+
+
+class SURFCORE_OT_untrim(bpy.types.Operator):
+    """Untrim (Alias): back to the trim before the last one (Untrim Stages: Last, the default) or to the natural
+    boundary (All); optionally delete the surface's curves on surface (used in a trim, or free ones)"""
+    bl_idname = "surfcore.untrim"
+    bl_label = "Untrim"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    stages: bpy.props.EnumProperty(name="Untrim Stages", items=[("LAST", "Last", "Undo only the last trim (Alias default)"),
+                                                                ("ALL", "All", "Back to the natural boundary")],
+                                   default="LAST")
+    delete_used: bpy.props.BoolProperty(name="Used in Trim", default=False,
+                                        description="Delete the curves on surface that a trim used (trim edges)")
+    delete_free: bpy.props.BoolProperty(name="Not used in Trim", default=False,
+                                        description="Delete the free curves on surface")
+
+    def draw(self, context):
+        L = self.layout
+        L.row().prop(self, "stages", expand=True)
+        L.label(text="Delete Curves on Surface")
+        row = L.row()
+        row.prop(self, "delete_used")
+        row.prop(self, "delete_free")
+
+    def execute(self, context):
+        from . import display_child, rebuild_display
+        from .importing import TRIM_KEY
+        from .trimtool import STAGE_COS_KEY, USED_KEY
+        for ob in picked_surfaces(context):
+            freed = set()
+            if TRIM_KEY in ob:
+                prev = ""
+                cos_st = json.loads(ob.get(STAGE_COS_KEY, "[]"))
+                if self.stages == "LAST":
+                    st = json.loads(ob.get(STAGES_KEY, "[]"))
+                    if st:
+                        prev = st.pop()
+                        ob[STAGES_KEY] = json.dumps(st)
+                    if cos_st:
+                        freed = set(cos_st.pop())
+                        ob[STAGE_COS_KEY] = json.dumps(cos_st)
+                else:
+                    ob[STAGES_KEY] = "[]"
+                    ob[STAGE_COS_KEY] = "[]"
+                if "sc_trim_history" in ob:          # the trim with history is gone
+                    del ob["sc_trim_history"]
+                if prev:
+                    ob[TRIM_KEY] = prev
+                else:
+                    del ob[TRIM_KEY]
+                    d = display_child(ob)
+                    if d is not None:
+                        bpy.data.objects.remove(d)
+                rebuild_display(ob)
+                trim_followers(ob.name)
+            # curves on surface: the ones a trim used are free again, or deleted as asked
+            for cname in [o.name for o in bpy.data.objects if COS_KEY in o]:
+                c = bpy.data.objects.get(cname)
+                if c is None:
+                    continue
+                try:
+                    if json.loads(c[COS_KEY]).get("surface") != ob.name:
+                        continue
+                except ValueError:
+                    continue
+                used = bool(c.get(USED_KEY))
+                if (used and self.delete_used) or (not used and self.delete_free):
+                    for d in list(c.children):
+                        bpy.data.objects.remove(d)
+                    bpy.data.objects.remove(c)
+                elif used and (self.stages == "ALL" or TRIM_KEY not in ob or c.name in freed):
+                    del c[USED_KEY]
+        return {'FINISHED'}
+
+
+def _loop_corners(S, loop, min_turn=30.0):
+    """Indices of the corners of a closed uv loop (sharpest turns in model space), in loop order."""
+    sc = _sc()
+    P = np.array(sc.surface_eval(S, [tuple(p) for p in loop])[0])
+    n = len(P)
+    turns = np.zeros(n)
+    for i in range(n):
+        a = P[i] - P[(i - 2) % n]
+        b = P[(i + 2) % n] - P[i]
+        la, lb = np.linalg.norm(a), np.linalg.norm(b)
+        if la > 0 and lb > 0:
+            turns[i] = np.degrees(np.arccos(np.clip(np.dot(a, b) / (la * lb), -1, 1)))
+    cand = [i for i in range(n) if turns[i] >= min_turn and turns[i] >= turns[(i - 1) % n] and turns[i] >= turns[(i + 1) % n]]
+    # one corner per sharp region
+    cand.sort(key=lambda i: -turns[i])
+    picked = []
+    for i in cand:
+        if all(min(abs(i - j), n - abs(i - j)) > 3 for j in picked):
+            picked.append(i)
+    return sorted(picked[:4]), P
+
+
+def _spline(x, y, xs):
+    """Natural cubic spline through (x, y), evaluated at xs (x increasing). The trim polyline's
+    vertices lie on the true trim curve; straight chords between them sag, a spline does not."""
+    n = len(x)
+    if n < 3:
+        return np.interp(xs, x, y)
+    h = np.diff(x)
+    A = np.zeros((n, n))
+    r = np.zeros(n)
+    A[0, 0] = A[-1, -1] = 1.0
+    for i in range(1, n - 1):
+        A[i, i - 1], A[i, i], A[i, i + 1] = h[i - 1], 2 * (h[i - 1] + h[i]), h[i]
+        r[i] = 6 * ((y[i + 1] - y[i]) / h[i] - (y[i] - y[i - 1]) / h[i - 1])
+    M = np.linalg.solve(A, r)
+    j = np.clip(np.searchsorted(x, xs) - 1, 0, n - 2)
+    a, b = x[j + 1] - xs, xs - x[j]
+    hj = h[j]
+    return (M[j] * a ** 3 + M[j + 1] * b ** 3) / (6 * hj) + (y[j] / hj - M[j] * hj / 6) * a + (y[j + 1] / hj - M[j + 1] * hj / 6) * b
+
+
+def _resample_param(uv, P3, m):
+    """m uv points along a trim side, evenly spaced in the surface parameter it mainly runs along
+    (keeps the original parametrization, so a side that is a cubic in u stays one); by model
+    length when the side is not monotonic in that parameter."""
+    uv = np.array(uv)
+    k = int(np.argmax(np.ptp(uv, axis=0)))
+    t = uv[:, k]
+    d = np.diff(t)
+    if not (np.all(d > 0) or np.all(d < 0)):
+        return _resample(None, uv, P3, m)
+    o = 1 - k
+    tt = np.linspace(t[0], t[-1], m)
+    if d[0] < 0:
+        other = _spline(-t, uv[:, o], -tt)
+    else:
+        other = _spline(t, uv[:, o], tt)
+    out = np.empty((m, 2))
+    out[:, k], out[:, o] = tt, other
+    return out
+
+
+def _resample(S, uv, P3, m):
+    """m uv points along a polyline, evenly spaced by model-space length."""
+    L = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(P3, axis=0), axis=1))])
+    t = np.linspace(0.0, L[-1], m)
+    uv = np.array(uv)
+    return np.stack([np.interp(t, L, uv[:, 0]), np.interp(t, L, uv[:, 1])], axis=1)
+
+
+def _iso_rect(S, loop, tol=1e-6):
+    """(ua, ub, va, vb) when the trim loop runs only along isoparms of S (a parameter rectangle)."""
+    (u0, u1), (v0, v1) = domain(S)
+    uv = np.array(loop, dtype=float)
+    us, vs = uv[:, 0], uv[:, 1]
+    ua, ub, va, vb = us.min(), us.max(), vs.min(), vs.max()
+    tu, tv = tol * (u1 - u0), tol * (v1 - v0)
+    if ub - ua <= tu or vb - va <= tv:
+        return None
+    on = (np.abs(us - ua) < tu) | (np.abs(us - ub) < tu) | (np.abs(vs - va) < tv) | (np.abs(vs - vb) < tv)
+    # every side must run along u or v (a diagonal between two boundary points is not an isoparm)
+    d = np.diff(np.vstack([uv, uv[:1]]), axis=0)
+    straight = (np.abs(d[:, 0]) < tu) | (np.abs(d[:, 1]) < tv)
+    return (ua, ub, va, vb) if on.all() and straight.all() else None
+
+
+def _sub_surface(S, rect):
+    """The exact piece of S over the parameter rectangle (keeps degrees, cuts at the trim lines)."""
+    sc = _sc()
+    (u0, u1), (v0, v1) = domain(S)
+    ua, ub, va, vb = rect
+    for d, lo, hi in (("u", (ua - u0) / (u1 - u0), (ub - u0) / (u1 - u0)),
+                      ("v", (va - v0) / (v1 - v0), (vb - v0) / (v1 - v0))):
+        if hi < 1.0 - 1e-9:
+            S = sc.surface_split(S, d, hi)[0]
+        if lo > 1e-9:
+            S = sc.surface_split(S, d, lo / hi)[1]
+    return S
+
+
+def _spans(knots, p):
+    inner = sorted(set(round(k, 12) for k in knots[p:len(knots) - p]))
+    return max(len(inner) - 1, 1)
+
+
+def trim_convert_surface(S, loop, du=3, dv=3, su=5, sv=5, grid=41, keep_structure=True, tol=None):
+    """Alias Trim Convert: (untrimmed surface along the four sides of a trimmed region, largest
+    deviation from the region), or None. As Alias 2027 (alias_check/TRIM_CONVERT_2027.md):
+    a region bounded by isoparms becomes the exact sub-surface; other four-sided regions are
+    fitted with the original surface's degrees and spans (keep_structure; Alias does not add
+    spans by itself, it shows the deviation). With `tol`, spans are added only where they help
+    until the fit is within tol. With keep_structure off: degree du x dv, su x sv spans."""
+    rect = _iso_rect(S, loop)
+    if rect is not None:
+        sub = _sub_surface(S, rect)
+        if keep_structure:
+            return sub, 0.0
+        # other degrees / spans asked for (the options window after the pick): refit the exact sub-surface
+        new = _sc().surface_rebuild(sub, du, dv, su, sv)
+        g = np.linspace(0.0, 1.0, 21)
+        (a0, a1), (b0, b1) = domain(sub)
+        (c0, c1), (e0, e1) = domain(new)
+        A = np.array(_sc().surface_eval(sub, [(a0 + (a1 - a0) * x, b0 + (b1 - b0) * y) for x in g for y in g])[0])
+        B = np.array(_sc().surface_eval(new, [(c0 + (c1 - c0) * x, e0 + (e1 - e0) * y) for x in g for y in g])[0])
+        return new, float(np.max(np.linalg.norm(A - B, axis=1)))
+    corners, P = _loop_corners(S, loop)
+    if len(corners) != 4:
+        return None
+    n = len(loop)
+    sides = []
+    for k in range(4):
+        i, j = corners[k], corners[(k + 1) % 4]
+        idx = [(i + q) % n for q in range(((j - i) % n) + 1)]
+        res = _resample_param if keep_structure else _resample
+        sides.append(res([loop[q] for q in idx], P[idx], grid) if keep_structure else res(S, [loop[q] for q in idx], P[idx], grid))
+    B, R, T, Lf = sides[0], sides[1], sides[2][::-1], sides[3][::-1]
+    c00, c10, c11, c01 = B[0], B[-1], T[-1], T[0]
+    (u0, u1), (v0, v1) = domain(S)
+    g = np.linspace(0.0, 1.0, grid)
+    uvs = []
+    for i, s_ in enumerate(g):
+        for j, t_ in enumerate(g):
+            q = ((1 - t_) * B[i] + t_ * T[i] + (1 - s_) * Lf[j] + s_ * R[j]
+                 - ((1 - s_) * (1 - t_) * c00 + s_ * (1 - t_) * c10 + s_ * t_ * c11 + (1 - s_) * t_ * c01))
+            uvs.append((min(max(q[0], u0), u1), min(max(q[1], v0), v1)))
+    UV = np.array(uvs).reshape(grid, grid, 2)
+    pts = np.array(_sc().surface_eval(S, uvs)[0]).reshape(grid, grid, 3)
+    # orient like the original: rows (first index) along its U, increasing
+    dB = UV[-1, 0] - UV[0, 0]
+    if abs(dB[1] / (v1 - v0)) > abs(dB[0] / (u1 - u0)):       # side B runs along V: swap
+        UV, pts = UV.transpose(1, 0, 2), pts.transpose(1, 0, 2)
+    if UV[-1, 0, 0] < UV[0, 0, 0]:
+        UV, pts = UV[::-1], pts[::-1]
+    if UV[0, -1, 1] < UV[0, 0, 1]:
+        UV, pts = UV[:, ::-1], pts[:, ::-1]
+    flat = [tuple(p) for p in pts.reshape(-1, 3)]
+    if keep_structure:
+        du, dv = S[0], S[1]
+        su, sv = _spans(S[2], du), _spans(S[3], dv)
+    g2 = [(a, b) for a in g for b in g]
+    target = pts.reshape(-1, 3)
+
+    def fit(a, b):
+        f = _sc().surface_fit_grid(flat, grid, grid, du, dv, a, b)
+        return f, float(np.max(np.linalg.norm(np.array(_sc().surface_eval(f, g2)[0]) - target, axis=1)))
+
+    cap_u, cap_v = grid // 2 - du, grid // 2 - dv
+    new, dev = fit(su, sv)
+    while tol is not None and dev > tol and (su < cap_u or sv < cap_v):
+        # more spans only where they help (Alias keeps the structure as far as it can)
+        tries = []
+        if su < cap_u:
+            tries.append((min(su * 2, cap_u), sv))
+        if sv < cap_v:
+            tries.append((su, min(sv * 2, cap_v)))
+        best = min((fit(a, b) + (a, b) for a, b in tries), key=lambda r: r[1])
+        if best[1] >= dev * 0.9 and len(tries) == 2:      # neither alone helps much: both
+            a, b = tries[0][0], tries[1][1]
+            best = fit(a, b) + (a, b)
+        new, dev, su, sv = best
+    return new, dev
+
+
+class SURFCORE_OT_trim_convert(bpy.types.Operator):
+    """Trim Convert: an untrimmed surface that follows the four sides of the trimmed region (Alias: the
+    original's degrees and spans; the largest deviation is reported; originals kept)"""
+    bl_idname = "surfcore.trim_convert"
+    bl_label = "Trim Convert"
+    bl_options = {'REGISTER', 'UNDO'}
+    structure: BoolProperty(name="Original structure", default=True,
+                            description="Use the surface's own degrees and spans, as Alias does on the pick; "
+                                        "off: the values below")
+    auto_spans: BoolProperty(name="Auto spans", default=False,
+                             description="Add spans (only in the direction that helps) until the surface is within "
+                                         "the position tolerance. Alias does not; it shows the deviation")
+    du: IntProperty(name="Degree U", default=3, min=1, max=9)
+    dv: IntProperty(name="Degree V", default=3, min=1, max=9)
+    su: IntProperty(name="Spans U", default=5, min=1, max=100)
+    sv: IntProperty(name="Spans V", default=5, min=1, max=100)
+    switch_uv: BoolProperty(name="Switch U/V", default=False, description="Swap the new surface's U and V (Alias option)")
+    keep: BoolProperty(name="Keep originals", default=True)
+    shrink: BoolProperty(name="Shrink other regions", default=False,
+                         description="Regions without four edges (or with holes): shrink the surface to the region, "
+                                     "still trimmed. Off as Alias: those regions are left alone and reported")
+
+    def invoke(self, context, event):
+        """From the palette / a menu: the interactive tool, as in Alias (pick a trimmed surface: converted at
+        once; or pick a surface, its curves, the region, then Convert / Divide). Scripts run execute()."""
+        bpy.ops.surfcore.trim('INVOKE_DEFAULT', mode="CONVERT")
+        return {'CANCELLED'}           # the tool runs on; this launcher leaves no undo step of its own
+
+    def execute(self, context):
+        from . import display_child
+        from .importing import TRIM_KEY
+        made, shrunk, devs, failed = [], 0, [], []
+        for ob in picked_surfaces(context):
+            if TRIM_KEY not in ob:
+                continue
+            S = sworld(ob)
+            loops = current_loops(ob)
+            # every region (outer loop) on its own: a surface trimmed into several pieces (Tubular Offset's
+            # gap, Divide) converts each four-sided piece; a region with holes has more than four edges
+            from .importing import trim_regions
+            regions = trim_regions(loops) if len(loops) > 1 else [(loops[0], [])] if loops else []
+            news = []
+            for outer, holes in regions:
+                if holes:
+                    continue
+                try:
+                    r = trim_convert_surface(S, outer, self.du, self.dv, self.su, self.sv, keep_structure=self.structure,
+                                             tol=context.scene.surfcore_tol_position if self.auto_spans else None)
+                    if r is not None:
+                        news.append(r[0])
+                        devs.append(r[1])
+                except ValueError as e:
+                    self.report({'WARNING'}, f"{ob.name}: {e}")
+            if not news:                        # not four-sided (or has holes): Alias fails; optionally shrink
+                if self.shrink and len(loops) == 1:
+                    self._shrink(ob, S, loops)
+                    shrunk += 1
+                else:
+                    failed.append(ob.name)
+                continue
+            if len(news) < len(regions):
+                failed.append(f"{ob.name} ({len(regions) - len(news)} of {len(regions)} regions)")
+            for new in news:
+                if self.switch_uv:
+                    from .surftools import _transposed
+                    new = _transposed(new)
+                made.append(new_surface(context, ob.name + " converted", new, ob))
+            if not self.keep and len(news) == len(regions):
+                d = display_child(ob)
+                if d:
+                    bpy.data.objects.remove(d)
+                bpy.data.objects.remove(ob)
+        if made:
+            _select(context, made)
+        from .units import mm_per_unit
+        dev_txt = f", largest deviation {max(devs) * mm_per_unit(context.scene):.4g} mm" if devs else ""
+        if failed and not made and not shrunk:
+            self.report({'WARNING'}, f"Trimmed region does not have 4 edges. Trim convert failed ({', '.join(failed)})")
+            return {'CANCELLED'}
+        self.report({'WARNING'} if failed else {'INFO'}, f"Trim Convert: {len(made)} converted{dev_txt}"
+                    + (f", {shrunk} not four-sided (shrunk to the trimmed region, still trimmed)" if shrunk else "")
+                    + (f"; not four-sided, not converted: {', '.join(failed)}" if failed else ""))
+        return {'FINISHED'}
+
+    def _shrink(self, ob, S, loops):
+        from .importing import TRIM_KEY
+        sc = _sc()
+        (u0, u1), (v0, v1) = domain(S)
+        lo = np.min(np.array(loops[0]), axis=0)
+        hi = np.max(np.array(loops[0]), axis=0)
+        nu = lambda x: (x - u0) / (u1 - u0)
+        nv = lambda x: (x - v0) / (v1 - v0)
+        a, b = nu(lo[0]), nu(hi[0])
+        c, d = nv(lo[1]), nv(hi[1])
+        part = S
+        if b < 0.999:
+            part = sc.surface_split(part, "u", b)[0]
+        if a > 0.001:
+            part = sc.surface_split(part, "u", a / max(b, 1e-9))[1]
+        if d < 0.999:
+            part = sc.surface_split(part, "v", d)[0]
+        if c > 0.001:
+            part = sc.surface_split(part, "v", c / max(d, 1e-9))[1]
+        (pu0, pu1), (pv0, pv1) = domain(part)
+        remap = lambda p: (pu0 + (nu(p[0]) - a) / (b - a) * (pu1 - pu0), pv0 + (nv(p[1]) - c) / (d - c) * (pv1 - pv0))
+        replace_surface(ob, part)
+        ob[TRIM_KEY] = json.dumps({"loops": [[list(remap(p)) for p in lp] for lp in loops]})
+        from . import rebuild_display
+        rebuild_display(ob)
+
+
+# --------------------------------------------------------------------------- surface edits
+
+class _SEdit:
+    bl_options = {'REGISTER', 'UNDO'}
+
+    @classmethod
+    def poll(cls, context):
+        return context.mode == 'OBJECT'
+
+    def each(self, context, fn):
+        ss = picked_surfaces(context)
+        if not ss:
+            self.report({'INFO'}, f"{self.bl_label}: pick surfaces first")
+            return {'CANCELLED'}
+        for o in ss:
+            try:
+                fn(o)
+            except ValueError as e:
+                self.report({'WARNING'}, f"{o.name}: {e}")
+        return {'FINISHED'}
+
+
+class SURFCORE_OT_surface_rebuild(_SEdit, bpy.types.Operator):
+    """Rebuild Surface: new degrees and spans, fitted to the old shape"""
+    bl_idname = "surfcore.surface_rebuild"
+    bl_label = "Rebuild Surface"
+    du: IntProperty(name="Degree U", default=3, min=1, max=9)
+    dv: IntProperty(name="Degree V", default=3, min=1, max=9)
+    su: IntProperty(name="Spans U", default=4, min=1, max=100)
+    sv: IntProperty(name="Spans V", default=4, min=1, max=100)
+
+    def execute(self, context):
+        return self.each(context, lambda o: replace_surface(o, _sc().surface_rebuild(sworld(o), self.du, self.dv, self.su, self.sv)))
+
+
+class SURFCORE_OT_surface_insert(_SEdit, bpy.types.Operator):
+    """Insert: a knot (one more row of CVs) without changing the shape"""
+    bl_idname = "surfcore.surface_insert"
+    bl_label = "Insert Isoparm"
+    direction: EnumProperty(name="Direction", items=[("U", "U", ""), ("V", "V", "")], default="U")
+    at: FloatProperty(name="At (0..1)", default=0.5, min=0.001, max=0.999)
+
+    def execute(self, context):
+        return self.each(context, lambda o: replace_surface(o, _sc().surface_insert_knot(sworld(o), self.direction, self.at)))
+
+
+EDGES = [("U0", "U start", ""), ("U1", "U end", ""), ("V0", "V start", ""), ("V1", "V end", "")]
+
+
+class SURFCORE_OT_surface_extend(_SEdit, bpy.types.Operator):
+    """Extend: continue the surface across an edge (curvature continuous)"""
+    bl_idname = "surfcore.surface_extend"
+    bl_label = "Extend Surface"
+    edge: EnumProperty(name="Edge", items=EDGES, default="V1")
+    length: FloatProperty(name="Length", default=0.05, min=0.0, unit='LENGTH')
+
+    def execute(self, context):
+        return self.each(context, lambda o: replace_surface(o, _sc().surface_extend(sworld(o), self.edge, self.length)))
+
+
+class SURFCORE_OT_surface_detach(_SEdit, bpy.types.Operator):
+    """Detach: split a surface in two along an isoparm"""
+    bl_idname = "surfcore.surface_detach"
+    bl_label = "Detach"
+    direction: EnumProperty(name="Direction", items=[("U", "U", ""), ("V", "V", "")], default="U")
+    at: FloatProperty(name="At (0..1)", default=0.5, min=0.001, max=0.999)
+
+    def execute(self, context):
+        made = []
+
+        def fn(o):
+            a, b = _sc().surface_split(sworld(o), self.direction, self.at)
+            replace_surface(o, a)
+            made.append(new_surface(context, o.name + " part", b, o))
+        r = self.each(context, fn)
+        return r
+
+
+class SURFCORE_OT_surface_attach(_SEdit, bpy.types.Operator):
+    """Attach: join two surfaces that share an edge into one"""
+    bl_idname = "surfcore.surface_attach"
+    bl_label = "Attach"
+    keep: BoolProperty(name="Keep originals", default=False)
+
+    def execute(self, context):
+        from . import display_child
+        ss = picked_surfaces(context)
+        if len(ss) != 2:
+            self.report({'INFO'}, "Pick two surfaces that share an edge")
+            return {'CANCELLED'}
+        try:
+            s, gap = _sc().surface_join(sworld(ss[0]), sworld(ss[1]))
+        except ValueError as e:
+            self.report({'WARNING'}, str(e))
+            return {'CANCELLED'}
+        ob = new_surface(context, ss[0].name + " attached", s, ss[0])
+        if not self.keep:
+            for o in ss:
+                d = display_child(o)
+                if d:
+                    bpy.data.objects.remove(d)
+                bpy.data.objects.remove(o)
+        _select(context, [ob])
+        self.report({'INFO'}, f"Attached (gap closed {gap:.3g})")
+        return {'FINISHED'}
+
+
+def _hull(s):
+    return np.array(s[6], dtype=np.float64).reshape(s[4], s[5], 3)
+
+
+def _with_hull(s, H):
+    return (*s[:6], [tuple(map(float, p)) for p in H.reshape(-1, 3)], s[7])
+
+
+class SURFCORE_OT_planarize_hull(_SEdit, bpy.types.Operator):
+    """Planarize Hull: all CVs onto their best-fit plane"""
+    bl_idname = "surfcore.planarize_hull"
+    bl_label = "Planarize Hull"
+
+    def execute(self, context):
+        return self.each(context, lambda o: replace_surface(o, (*sworld(o)[:6], _sc().planarize(sworld(o)[6]), sworld(o)[7])))
+
+
+class SURFCORE_OT_smooth_hull(_SEdit, bpy.types.Operator):
+    """Smooth Hull: relax the interior CVs (the boundary stays)"""
+    bl_idname = "surfcore.smooth_hull"
+    bl_label = "Smooth Hull"
+    factor: FloatProperty(name="Factor", default=0.5, min=0.0, max=1.0)
+    iterations: IntProperty(name="Iterations", default=1, min=1, max=100)
+
+    def execute(self, context):
+        def fn(o):
+            s = sworld(o)
+            H = _hull(s)
+            for _ in range(self.iterations):
+                avg = H.copy()
+                avg[1:-1, 1:-1] = (H[:-2, 1:-1] + H[2:, 1:-1] + H[1:-1, :-2] + H[1:-1, 2:]) / 4
+                H = H + (avg - H) * self.factor
+            replace_surface(o, _with_hull(s, H))
+        return self.each(context, fn)
+
+
+def reverse_u(s):
+    du, dv, ku, kv, nu, nv, pts, w = s
+    H = np.array(pts).reshape(nu, nv, 3)[::-1]
+    W = None if w is None else list(np.array(w).reshape(nu, nv)[::-1].reshape(-1))
+    top = ku[-1] + ku[0]
+    return (du, dv, [top - k for k in reversed(ku)], kv, nu, nv, [tuple(p) for p in H.reshape(-1, 3)], W)
+
+
+class SURFCORE_OT_surface_reverse(_SEdit, bpy.types.Operator):
+    """Reverse orientation: flip the surface normal (reverses U)"""
+    bl_idname = "surfcore.surface_reverse"
+    bl_label = "Reverse Orientation"
+
+    def execute(self, context):
+        from .importing import TRIM_KEY
+
+        def fn(o):
+            s = sworld(o)
+            replace_surface(o, reverse_u(s))
+            if TRIM_KEY in o:                  # mirror the trim loops with the parameter
+                (u0, u1), _ = domain(s)
+                loops = [[[u0 + u1 - p[0], p[1]] for p in lp] for lp in current_loops(o)]
+                o[TRIM_KEY] = json.dumps({"loops": loops})
+                from . import rebuild_display
+                rebuild_display(o)
+        return self.each(context, fn)
+
+
+class SURFCORE_OT_unify_normals(_SEdit, bpy.types.Operator):
+    """Unify normals: point every picked surface's normal away from (or toward) the middle of the set"""
+    bl_idname = "surfcore.unify_normals"
+    bl_label = "Unify Normals"
+    inward: BoolProperty(name="Inward", default=False)
+
+    def execute(self, context):
+        ss = picked_surfaces(context)
+        if not ss:
+            return {'CANCELLED'}
+        centre = np.mean([np.mean(np.array(sworld(o)[6]), axis=0) for o in ss], axis=0)
+        flipped = 0
+        for o in ss:
+            s = sworld(o)
+            (u0, u1), (v0, v1) = domain(s)
+            p, n = _sc().surface_eval(s, [((u0 + u1) / 2, (v0 + v1) / 2)])
+            out = np.dot(np.array(n[0]), np.array(p[0]) - centre) > 0
+            if out == self.inward:
+                replace_surface(o, reverse_u(s))
+                flipped += 1
+        self.report({'INFO'}, f"Unify normals: {flipped} surface(s) reversed")
+        return {'FINISHED'}
+
+
+class SURFCORE_OT_to_bezier(_SEdit, bpy.types.Operator):
+    """NURBS to Bezier: one surface per span"""
+    bl_idname = "surfcore.to_bezier"
+    bl_label = "NURBS to Bezier"
+
+    def execute(self, context):
+        from . import display_child
+        made = []
+        for o in picked_surfaces(context):
+            parts = _sc().surface_to_bezier(sworld(o))
+            if len(parts) <= 1:
+                continue
+            for k, p in enumerate(parts):
+                made.append(new_surface(context, f"{o.name}.b{k}", p, o))
+            d = display_child(o)
+            if d:
+                bpy.data.objects.remove(d)
+            bpy.data.objects.remove(o)
+        _select(context, made)
+        self.report({'INFO'}, f"{len(made)} Bezier patches")
+        return {'FINISHED'}
+
+
+class SURFCORE_OT_surface_close(_SEdit, bpy.types.Operator):
+    """Close: make the surface meet itself (last row of CVs onto the first)"""
+    bl_idname = "surfcore.surface_close"
+    bl_label = "Close Surface"
+    direction: EnumProperty(name="Direction", items=[("U", "U", ""), ("V", "V", "")], default="U")
+
+    def execute(self, context):
+        def fn(o):
+            s = sworld(o)
+            H = _hull(s)
+            if self.direction == "U":
+                m = (H[0] + H[-1]) / 2
+                H[0], H[-1] = m, m
+            else:
+                m = (H[:, 0] + H[:, -1]) / 2
+                H[:, 0], H[:, -1] = m, m
+            replace_surface(o, _with_hull(s, H))
+        return self.each(context, fn)
+
+
+class SURFCORE_OT_shell_stitch(_SEdit, bpy.types.Operator):
+    """Shell Stitch: gather the picked surfaces into one shell (a collection) and report open edges"""
+    bl_idname = "surfcore.shell_stitch"
+    bl_label = "Shell Stitch"
+    gap: FloatProperty(name="Tolerance", default=0.001, min=0.0, unit='LENGTH')
+
+    def execute(self, context):
+        from . import display_child
+        ss = picked_surfaces(context)
+        if len(ss) < 2:
+            self.report({'INFO'}, "Pick the surfaces of the shell")
+            return {'CANCELLED'}
+        coll = bpy.data.collections.new("shell")
+        context.scene.collection.children.link(coll)
+        for o in ss:
+            for c in list(o.users_collection):
+                c.objects.unlink(o)
+            coll.objects.link(o)
+            d = display_child(o)
+            if d:
+                for c in list(d.users_collection):
+                    c.objects.unlink(d)
+                coll.objects.link(d)
+            o["sc_shell"] = coll.name
+        faces = [(sworld(o), current_loops(o)) for o in ss]
+        contacts = _sc().face_contacts(faces, max(self.gap * 10, 1e-6))
+        bad = [c for c in contacts if c[2] > self.gap]
+        self.report({'INFO'}, f"Shell '{coll.name}': {len(ss)} surfaces, {len(contacts)} shared edges"
+                    + (f", {len(bad)} with gaps above the tolerance" if bad else ""))
+        return {'FINISHED'}
+
+
+class SURFCORE_OT_shell_unstitch(_SEdit, bpy.types.Operator):
+    """Shell Unstitch: turn the shells of the picked surfaces back into separate surfaces (out of the shell
+    collection, back into the scene's active collection)"""
+    bl_idname = "surfcore.shell_unstitch"
+    bl_label = "Shell Unstitch"
+
+    def execute(self, context):
+        from . import display_child, is_surface
+        ss = [o for o in context.selected_objects if is_surface(o) and not o.get("sc_display")]
+        shells = {o.get("sc_shell") for o in ss if o.get("sc_shell")}
+        if not shells:
+            self.report({'INFO'}, "Shell Unstitch: pick a surface of a shell")
+            return {'CANCELLED'}
+        target = context.view_layer.active_layer_collection.collection
+        n = 0
+        for name in shells:
+            coll = bpy.data.collections.get(name)
+            members = [o for o in bpy.data.objects if o.get("sc_shell") == name]
+            for o in members:
+                for ob in [o] + ([display_child(o)] if display_child(o) else []):
+                    if coll is not None and ob.name in coll.objects:
+                        coll.objects.unlink(ob)
+                    if ob.name not in target.objects:
+                        target.objects.link(ob)
+                del o["sc_shell"]
+                n += 1
+            if coll is not None and not coll.objects and not coll.children:
+                bpy.data.collections.remove(coll)
+        self.report({'INFO'}, f"Shell Unstitch: {n} surface(s) from {len(shells)} shell(s)")
+        return {'FINISHED'}
+
+
+def _moved(crv, v):
+    deg, k, P, w = crv
+    return deg, list(k), [tuple(float(a + b) for a, b in zip(p, v)) for p in P], w
+
+
+class SURFCORE_OT_bevel(bpy.types.Operator):
+    """Bevel (Alias, legacy): bevelled solid surfaces from closed planar curves (logos, lettering): a front
+    chamfer from the curve set in by the width, the side wall, a back chamfer and planar caps"""
+    bl_idname = "surfcore.bevel"
+    bl_label = "Bevel"
+    bl_options = {'REGISTER', 'UNDO'}
+    width: FloatProperty(name="Bevel Width", default=0.001, min=0.0, unit='LENGTH', description="Alias: 1 mm")
+    depth: FloatProperty(name="Bevel Depth", default=0.001, min=0.0, unit='LENGTH', description="Alias: 1 mm")
+    result_depth: FloatProperty(name="Extrude Depth", default=0.01, min=1e-6, unit='LENGTH', description="Alias: 10 mm")
+    both_sides: BoolProperty(name="Both Sides", default=True, description="A bevel at the back too (Alias: on)")
+    front_cap: BoolProperty(name="Front Cap", default=True)
+    back_cap: BoolProperty(name="Back Cap", default=True)
+    flip: BoolProperty(name="Flip Direction", default=False)
+    sc_view: bpy.props.FloatVectorProperty(size=3, default=(0.0, 0.0, 0.0), options={'HIDDEN', 'SKIP_SAVE'})
+
+    def execute(self, context):
+        from . import create_cage, rebuild_display, sc
+        from .curveedit import _length, _plane_normal, picked_curves, world
+        from .importing import TRIM_KEY
+        cs = picked_curves(context)
+        if not cs:
+            self.report({'INFO'}, "Bevel: pick closed planar curves")
+            return {'CANCELLED'}
+        made = []
+        crvs = [world(o) for o in cs]
+        allp = np.vstack([np.array(sc.curve_polyline(c, 8)) for c in crvs])
+        n = np.array(_plane_normal((3, [], [tuple(p) for p in allp[:: max(1, len(allp) // 300)]], None), context, self),
+                     dtype=np.float64)
+        n = -n if self.flip else n
+        a_ = np.array([1.0, 0.0, 0.0]) if abs(n[0]) < 0.9 else np.array([0.0, 1.0, 0.0])
+        e1 = a_ - n * a_.dot(n)
+        e1 /= np.linalg.norm(e1)
+        e2 = np.cross(n, e1)
+
+        def poly2d(c):
+            P = np.array(sc.curve_polyline(c, 16))
+            return np.stack([P @ e1, P @ e2], axis=1)
+
+        def inside(pt, poly):
+            x, y = pt
+            hit = False
+            for (x1, y1), (x2, y2) in zip(poly, np.roll(poly, -1, axis=0)):
+                if (y1 > y) != (y2 > y) and x < x1 + (y - y1) * (x2 - x1) / (y2 - y1):
+                    hit = not hit
+            return hit
+
+        polys = [poly2d(c) for c in crvs]
+        # a curve inside an odd number of others is a hole
+        depth_ = [sum(inside(polys[i][0], polys[j]) for j in range(len(crvs)) if j != i) for i in range(len(crvs))]
+        insets = []
+        for o, c, dep in zip(cs, crvs, depth_):
+            hole = dep % 2 == 1
+            try:
+                cands = [sc.curve_offset(c, s * self.width, tuple(n)) for s in (1.0, -1.0)] if self.width > 0 else [c]
+            except ValueError as e:
+                self.report({'WARNING'}, f"{o.name}: {e}")
+                insets.append(None)
+                continue
+            # set into the material: outer contours shrink, holes grow
+            inset = (max if hole else min)(cands, key=_length)
+            insets.append(inset)
+            back = -n * self.result_depth
+            d1 = -n * self.depth
+            d2 = -n * (self.result_depth - (self.depth if self.both_sides else 0.0))
+            pieces = []
+            if self.depth > 0 or self.width > 0:
+                pieces.append(("bevel front", sc.surface_skin([inset, _moved(c, d1)])))
+            wall_to = d2 - d1
+            if np.linalg.norm(wall_to) > 1e-12:
+                pieces.append(("wall", sc.surface_extrude(_moved(c, d1), tuple(wall_to))))
+            if self.both_sides and (self.depth > 0 or self.width > 0):
+                pieces.append(("bevel back", sc.surface_skin([_moved(c, d2), _moved(inset, back)])))
+            for name, S in pieces:
+                ob = create_cage(f"{o.name} {name}", S, list(o.users_collection))
+                rebuild_display(ob)
+                made.append(ob)
+        # caps: each outer contour with the holes directly inside it
+        from .surftools import _planar
+        back = -n * self.result_depth
+        for i, dep in enumerate(depth_):
+            if dep % 2 == 1 or insets[i] is None:
+                continue
+            holes = [j for j in range(len(crvs)) if depth_[j] == dep + 1 and insets[j] is not None
+                     and inside(polys[j][0], polys[i])]
+            loops_front = [insets[i]] + [insets[j] for j in holes]
+            for name, loop_crvs in (("front cap", loops_front) if self.front_cap else (None, None),
+                                    ("back cap", [_moved(c, back) for c in (loops_front if self.both_sides else
+                                                                            [crvs[i]] + [crvs[j] for j in holes])])
+                                    if self.back_cap else (None, None)):
+                if name is None:
+                    continue
+                surf, _note, loops = _planar(sc, loop_crvs)
+                ob = create_cage(f"{cs[i].name} {name}", surf, list(cs[i].users_collection))
+                ob[TRIM_KEY] = json.dumps({"loops": loops})
+                rebuild_display(ob)
+                made.append(ob)
+        _select(context, made)
+        self.report({'INFO'}, f"Bevel: {len(made)} surface(s) from {len(cs)} curve(s)")
+        return {'FINISHED'} if made else {'CANCELLED'}
+
+
+class SURFCORE_OT_text(bpy.types.Operator):
+    """Text (Alias Curves palette): the outlines of a text as curves (cubic, exact from the font's Bezier outlines),
+    on the construction plane at the 3D cursor"""
+    bl_idname = "surfcore.text"
+    bl_label = "Text"
+    bl_options = {'REGISTER', 'UNDO'}
+    text: bpy.props.StringProperty(name="Text", default="Text")
+    size: FloatProperty(name="Height", default=0.01, min=1e-6, unit='LENGTH', description="Character height")
+    spacing: FloatProperty(name="Letter spacing", default=1.0, min=0.1, max=5.0)
+
+    def invoke(self, context, event):
+        return context.window_manager.invoke_props_dialog(self)
+
+    def execute(self, context):
+        from mathutils import Matrix
+        from .curveedit import _select, new_curve
+        if not self.text.strip():
+            return {'CANCELLED'}
+        cu = bpy.data.curves.new("sc_text_tmp", 'FONT')
+        cu.body = self.text
+        cu.size = self.size
+        cu.space_character = self.spacing
+        tmp = bpy.data.objects.new("sc_text_tmp", cu)
+        context.collection.objects.link(tmp)
+        tmp.matrix_world = context.scene.cursor.matrix.copy()
+        dg = context.evaluated_depsgraph_get()
+        ev = tmp.evaluated_get(dg)
+        made = []
+        try:
+            curve = bpy.data.curves.new_from_object(ev) if hasattr(bpy.data.curves, "new_from_object") else None
+        except (RuntimeError, AttributeError):
+            curve = None
+        splines = []
+        if curve is None:
+            # older API: convert a copy of the object
+            for o in context.selected_objects:
+                o.select_set(False)
+            tmp.select_set(True)
+            context.view_layer.objects.active = tmp
+            bpy.ops.object.convert(target='CURVE')
+            curve = tmp.data
+        M = tmp.matrix_world.copy()
+        for sp in curve.splines:
+            if sp.type != 'BEZIER' or len(sp.bezier_points) < 2:
+                continue
+            bp = list(sp.bezier_points)
+            if sp.use_cyclic_u:
+                bp = bp + [bp[0]]
+            P = [tuple(M @ bp[0].co)]
+            for a, b in zip(bp, bp[1:]):
+                P += [tuple(M @ a.handle_right), tuple(M @ b.handle_left), tuple(M @ b.co)]
+            nseg = len(bp) - 1
+            knots = [0.0] * 4 + [float(i) for i in range(1, nseg) for _ in range(3)] + [float(nseg)] * 4
+            splines.append((3, knots, P, None))
+        for i, crv in enumerate(splines):
+            made.append(new_curve(context, f"text {self.text[:12]}", crv))
+        if tmp.name in bpy.data.objects:
+            bpy.data.objects.remove(tmp)
+        for c in (cu, curve):
+            try:
+                if c is not None and c.users == 0:
+                    bpy.data.curves.remove(c)
+            except (ReferenceError, RuntimeError):
+                pass
+        if not made:
+            self.report({'WARNING'}, "Text: no outlines (font without curves?)")
+            return {'CANCELLED'}
+        _select(context, made)
+        self.report({'INFO'}, f"Text: {len(made)} outline curve(s)")
+        return {'FINISHED'}
+
+
+# --------------------------------------------------------------------------- object edit
+
+PLANES = [("X", "YZ plane (X = 0)", ""), ("Y", "XZ plane (Y = 0)", ""), ("Z", "XY plane (Z = 0)", "")]
+
+
+class SURFCORE_OT_symmetry_align(_SEdit, bpy.types.Operator):
+    """Symmetry Plane Align: put the edge nearest the plane on it, with the tangent across it (G1 when mirrored)"""
+    bl_idname = "surfcore.symmetry_align"
+    bl_label = "Symmetry Plane Align"
+    plane: EnumProperty(name="Plane", items=PLANES, default="Y")
+
+    def execute(self, context):
+        k = "XYZ".index(self.plane)
+
+        def fn(o):
+            s = sworld(o)
+            H = _hull(s)
+            rows = {"U0": (H[0], H[1]), "U1": (H[-1], H[-2]), "V0": (H[:, 0], H[:, 1]), "V1": (H[:, -1], H[:, -2])}
+            e = min(rows, key=lambda r: np.abs(rows[r][0][:, k]).mean())
+            edge, nxt = rows[e]
+            edge[:, k] = 0.0
+            for i in (0, 1, 2):
+                if i != k:
+                    nxt[:, i] = edge[:, i]              # tangent row straight across the plane
+            replace_surface(o, _with_hull(s, H))
+        return self.each(context, fn)
+
+
+class SURFCORE_OT_mirror(_SEdit, bpy.types.Operator):
+    """Symmetric modelling: mirrored copies of the picked surfaces across a plane"""
+    bl_idname = "surfcore.mirror"
+    bl_label = "Mirror"
+    plane: EnumProperty(name="Plane", items=PLANES, default="Y")
+
+    def execute(self, context):
+        k = "XYZ".index(self.plane)
+        made = []
+        for o in picked_surfaces(context):
+            s = sworld(o)
+            H = _hull(s)
+            H[:, :, k] *= -1
+            m = reverse_u(_with_hull(s, H))          # keep the normals facing outwards
+            made.append(new_surface(context, o.name + " mirror", m, o))
+            made[-1]["sc_mirror_of"] = o.name
+        _select(context, made)
+        return {'FINISHED'} if made else {'CANCELLED'}
+
+
+class SURFCORE_OT_move_cv_normal(bpy.types.Operator):
+    """Move CV along the normal: move the picked surface CVs along the surface normal"""
+    bl_idname = "surfcore.move_cv_normal"
+    bl_label = "Move CVs along Normal"
+    bl_options = {'REGISTER', 'UNDO'}
+    distance: FloatProperty(name="Distance", default=0.01, unit='LENGTH')
+
+    @classmethod
+    def poll(cls, context):
+        return context.mode == 'EDIT_MESH'
+
+    def execute(self, context):
+        import bmesh
+        from . import is_surface, surf_def, surface_tuple
+        moved = 0
+        for ob in context.objects_in_mode:
+            if not is_surface(ob):
+                continue
+            d = surf_def(ob)
+            bm = bmesh.from_edit_mesh(ob.data)
+            bm.verts.ensure_lookup_table()
+            sel = [v for v in bm.verts if v.select]
+            if not sel:
+                continue
+            s = surface_tuple(ob)
+            gu = [sum(d["ku"][i + 1:i + d["du"] + 1]) / d["du"] for i in range(d["nu"])]
+            gv = [sum(d["kv"][j + 1:j + d["dv"] + 1]) / d["dv"] for j in range(d["nv"])]
+            uvs = [(gu[v.index // d["nv"]], gv[v.index % d["nv"]]) for v in sel]
+            _p, nrm = _sc().surface_eval(s, uvs)
+            for v, n in zip(sel, nrm):
+                v.co += type(v.co)(n) * self.distance
+                moved += 1
+            bmesh.update_edit_mesh(ob.data)
+        self.report({'INFO'}, f"{moved} CVs moved")
+        return {'FINISHED'}
+
+
+class SURFCORE_OT_prop_mod(bpy.types.Operator):
+    """Proportional Mod: CV moves drag their neighbours along the hull (toggle; mouse wheel while moving: reach)"""
+    bl_idname = "surfcore.prop_mod"
+    bl_label = "Proportional Modification"
+
+    def execute(self, context):
+        ts = context.scene.tool_settings
+        on = not (ts.use_proportional_edit and ts.use_proportional_connected)
+        ts.use_proportional_edit = on
+        ts.use_proportional_connected = True          # along the hull, as Alias' Proportional Mod
+        ts.use_proportional_projected = False
+        ts.proportional_edit_falloff = 'SMOOTH'
+        self.report({'INFO'}, "Proportional Mod " + ("on (along the hull)" if on else "off"))
+        return {'FINISHED'}
+
+
+class SURFCORE_OT_soft_mod(bpy.types.Operator):
+    """Soft Proportional Modification: CV moves drag every CV within a radius along, by distance, with a smooth
+    falloff (toggle; mouse wheel while moving changes the radius)"""
+    bl_idname = "surfcore.soft_mod"
+    bl_label = "Soft Proportional Modification"
+
+    def execute(self, context):
+        ts = context.scene.tool_settings
+        on = not (ts.use_proportional_edit and not ts.use_proportional_connected)
+        ts.use_proportional_edit = on
+        ts.use_proportional_connected = False         # by distance in space, across objects' hulls
+        ts.use_proportional_projected = False
+        ts.proportional_edit_falloff = 'SMOOTH'        # Alias: smooth step falloff
+        self.report({'INFO'}, "Soft Proportional Modification " + ("on (by distance)" if on else "off"))
+        return {'FINISHED'}
+
+
+class SURFCORE_OT_set_pivot(bpy.types.Operator):
+    """Set Pivot: the pivot of the picked objects to the 3D cursor, the first CV, or the world origin"""
+    bl_idname = "surfcore.set_pivot"
+    bl_label = "Set Pivot"
+    bl_options = {'REGISTER', 'UNDO'}
+    to: EnumProperty(name="To", items=[("CURSOR", "3D cursor", ""), ("FIRST", "First CV", ""),
+                                       ("ORIGIN", "World origin", "")], default="CURSOR")
+
+    def execute(self, context):
+        from mathutils import Matrix, Vector
+        from . import cage_points, is_surface, set_cage_points, to_local, to_world
+        from .curves import is_sc_curve
+        for ob in context.selected_objects:
+            if not (is_surface(ob) or is_sc_curve(ob)):
+                continue
+            pts_w = to_world(ob, cage_points(ob))
+            target = {"CURSOR": Vector(context.scene.cursor.location), "FIRST": Vector(pts_w[0]),
+                      "ORIGIN": Vector((0, 0, 0))}[self.to]
+            M = ob.matrix_world.copy()
+            M.translation = target
+            ob.matrix_world = M
+            set_cage_points(ob, to_local(ob, pts_w))
+            _refresh(ob)
+        return {'FINISHED'}
+
+
+def _refresh(ob):
+    from . import is_surface, rebuild_display
+    from .curves import is_sc_curve, rebuild_display as crv_display
+    if is_surface(ob):
+        rebuild_display(ob)
+    elif is_sc_curve(ob):
+        crv_display(ob)
+
+
+class SURFCORE_OT_zero_transforms(bpy.types.Operator):
+    """Zero Transforms: keep the shape, reset move/rotate/scale (the CVs carry the transform)"""
+    bl_idname = "surfcore.zero_transforms"
+    bl_label = "Zero Transforms"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def execute(self, context):
+        from mathutils import Matrix
+        from . import cage_points, is_surface, set_cage_points, to_world
+        from .curves import is_sc_curve
+        for ob in context.selected_objects:
+            if not (is_surface(ob) or is_sc_curve(ob)):
+                continue
+            pts_w = to_world(ob, cage_points(ob))
+            ob.matrix_world = Matrix.Identity(4)
+            set_cage_points(ob, pts_w)
+            _refresh(ob)
+        return {'FINISHED'}
+
+
+class SURFCORE_OT_geometry_mapping(bpy.types.Operator):
+    """Geometry Mapping (Alias): map the picked curves onto the picked surface like a texture: the curves'
+    bounding rectangle (in their plane) becomes the surface's parameter range; the results are curves on surface"""
+    bl_idname = "surfcore.geometry_mapping"
+    bl_label = "Geometry Mapping"
+    bl_options = {'REGISTER', 'UNDO'}
+    margin: FloatProperty(name="Margin", default=0.0, min=0.0, max=0.45, subtype='FACTOR',
+                          description="Keep this share of the surface free at each side")
+    flip_u: bpy.props.BoolProperty(name="Flip U", default=False)
+    flip_v: bpy.props.BoolProperty(name="Flip V", default=False)
+    swap: bpy.props.BoolProperty(name="Swap U and V", default=False)
+    samples: IntProperty(name="Samples per span", default=64, min=4, max=400)
+
+    def execute(self, context):
+        from .curveedit import picked_curves, world, _plane_normal
+        cs, ss = picked_curves(context), picked_surfaces(context)
+        if not cs or len(ss) != 1:
+            self.report({'INFO'}, "Geometry Mapping: pick the curves, then one surface")
+            return {'CANCELLED'}
+        sc = _sc()
+        S = sworld(ss[0])
+        du, dv, ku, kv = S[0], S[1], S[2], S[3]
+        u0, u1, v0, v1 = ku[du], ku[-du - 1], kv[dv], kv[-dv - 1]
+        polys = [np.array(sc.curve_polyline(world(o), self.samples)) for o in cs]
+        allp = np.vstack(polys)
+        c = allp.mean(axis=0)
+        n = np.array(_plane_normal((3, [], [tuple(p) for p in allp[:: max(1, len(allp) // 200)]], None), context))
+        a = np.array([1.0, 0.0, 0.0]) if abs(n[0]) < 0.9 else np.array([0.0, 1.0, 0.0])
+        e1 = a - n * a.dot(n)
+        e1 /= np.linalg.norm(e1)
+        e2 = np.cross(n, e1)
+        xy_all = np.stack([(allp - c) @ e1, (allp - c) @ e2], axis=1)
+        lo, hi = xy_all.min(axis=0), xy_all.max(axis=0)
+        span = np.maximum(hi - lo, 1e-12)
+        m = self.margin
+        made = []
+        from .surfedit import _make_cos
+        for o, P in zip(cs, polys):
+            xy = np.stack([((P - c) @ e1 - lo[0]) / span[0], ((P - c) @ e2 - lo[1]) / span[1]], axis=1)
+            if self.flip_u:
+                xy[:, 0] = 1 - xy[:, 0]
+            if self.flip_v:
+                xy[:, 1] = 1 - xy[:, 1]
+            if self.swap:
+                xy = xy[:, ::-1]
+            xy = m + (1 - 2 * m) * xy
+            uv = [(u0 + x * (u1 - u0), v0 + y * (v1 - v0)) for x, y in xy]
+            pts, _n = sc.surface_eval(S, uv)
+            if len(pts) < 4:
+                continue
+            made.append(_make_cos(context, f"{o.name} mapped", pts, uv, ss[0]))
+        _select(context, made)
+        self.report({'INFO'}, f"Geometry Mapping: {len(made)} curve(s) on {ss[0].name}")
+        return {'FINISHED'} if made else {'CANCELLED'}
+
+
+class SURFCORE_OT_set_local_axes(bpy.types.Operator):
+    """Set Local Axes (Alias): turn the local axes of the picked objects; the geometry stays where it is"""
+    bl_idname = "surfcore.set_local_axes"
+    bl_label = "Set Local Axes"
+    bl_options = {'REGISTER', 'UNDO'}
+    align: EnumProperty(name="Align to", items=[("WORLD", "World", "The world axes"),
+                                               ("VIEW", "View", "X right, Y up, Z toward you in the view"),
+                                               ("CPLANE", "Construction Plane", "The construction plane's axes")],
+                        default="WORLD")
+    sc_view_rot: bpy.props.FloatVectorProperty(size=4, default=(1.0, 0.0, 0.0, 0.0), options={'HIDDEN', 'SKIP_SAVE'})
+
+    def invoke(self, context, event):
+        rv3d = getattr(context, "region_data", None)
+        if rv3d is not None:
+            self.sc_view_rot = tuple(rv3d.view_rotation)
+        return self.execute(context)
+
+    def execute(self, context):
+        from mathutils import Matrix, Quaternion
+        from . import is_surface
+        from .curves import is_sc_curve
+        from .curveedit import replace_curve, world
+        if self.align == "VIEW":
+            R = Quaternion(self.sc_view_rot).to_matrix()
+        elif self.align == "CPLANE":
+            from .evaluate import CPLANE_KEY
+            m = context.scene.get(CPLANE_KEY)
+            if not m:
+                self.report({'INFO'}, "Set Local Axes: no construction plane is set")
+                return {'CANCELLED'}
+            R = Matrix([list(m)[r * 4:r * 4 + 4] for r in range(4)]).to_3x3().normalized()
+        else:
+            R = Matrix.Identity(3)
+        done = 0
+        for ob in [o for o in context.selected_objects if not o.get("sc_display")]:
+            loc = ob.matrix_world.translation.copy()
+            new = R.to_4x4()
+            new.translation = loc
+            if is_sc_curve(ob):
+                crv = world(ob)
+                ob.matrix_world = new
+                replace_curve(ob, crv)
+            elif is_surface(ob):
+                S = sworld(ob)
+                ob.matrix_world = new
+                replace_surface(ob, S)
+            elif ob.type == 'MESH':
+                old = ob.matrix_world.copy()
+                ob.matrix_world = new
+                ob.data.transform(new.inverted() @ old)
+                ob.data.update()
+            else:
+                ob.matrix_world = new @ Matrix.Diagonal(ob.matrix_world.to_scale()).to_4x4()
+            done += 1
+        self.report({'INFO'}, f"Set Local Axes: {done} object(s) aligned to {self.align.lower()}")
+        return {'FINISHED'}
+
+
+
+def rotational_scale_points(P, pivot, axis, ref, s):
+    """Turn every point about the axis through `pivot` so its angle from the half-plane toward `ref`
+    is multiplied by `s` (Alias' Rotational Scale). Heights along the axis and radii stay."""
+    P = np.asarray(P, dtype=np.float64)
+    a = np.asarray(axis, dtype=np.float64)
+    a = a / np.linalg.norm(a)
+    e1 = np.asarray(ref, dtype=np.float64) - np.asarray(pivot, dtype=np.float64)
+    e1 = e1 - a * (e1 @ a)
+    if np.linalg.norm(e1) < 1e-12:
+        raise ValueError("the reference point lies on the axis")
+    e1 = e1 / np.linalg.norm(e1)
+    e2 = np.cross(a, e1)
+    d = P - np.asarray(pivot, dtype=np.float64)
+    h = d @ a
+    x, y = d @ e1, d @ e2
+    r = np.hypot(x, y)
+    th = np.arctan2(y, x) * s
+    return np.asarray(pivot) + np.outer(h, a) + np.outer(r * np.cos(th), e1) + np.outer(r * np.sin(th), e2)
+
+
+class SURFCORE_OT_rotational_scale(bpy.types.Operator):
+    """Rotational Scale (Alias Transform palette): scale the picked curves and surfaces rotationally about an axis
+    through the pivot: each CV's angle from the reference direction is multiplied by Scale (or by the
+    ratio of Number of Divisions, e.g. a 5-spoke sector into a 6-spoke one); heights and radii stay"""
+    bl_idname = "surfcore.rotational_scale"
+    bl_label = "Rotational Scale"
+    bl_options = {'REGISTER', 'UNDO'}
+    mode: EnumProperty(name="Input", items=[("SCALE", "Scale", "Multiply the angles by Scale"),
+                                            ("DIVISIONS", "Number of Divisions",
+                                             "Change a sector of a wheel with From divisions into one with To")],
+                       default="SCALE")
+    scale: FloatProperty(name="Scale", default=1.0, min=-100.0, max=100.0)
+    div_from: bpy.props.IntProperty(name="From", default=5, min=1)
+    div_to: bpy.props.IntProperty(name="To", default=6, min=1)
+    pivot: bpy.props.FloatVectorProperty(name="Pivot", size=3, subtype='TRANSLATION', unit='LENGTH',
+                                         description="Centre of the rotational scale (start: the 3D cursor)")
+    axis: EnumProperty(name="Axis", items=[("VIEW", "View", "Along the view direction"), ("X", "X", ""),
+                                           ("Y", "Y", ""), ("Z", "Z", "")], default="VIEW")
+    reference: bpy.props.FloatVectorProperty(name="Reference Point", size=3, subtype='TRANSLATION', unit='LENGTH',
+                                             description="Angles are measured from the direction toward this point "
+                                                         "(start: the middle of the picked CVs)")
+    sc_view: bpy.props.FloatVectorProperty(size=3, default=(0.0, 0.0, 1.0), options={'HIDDEN', 'SKIP_SAVE'})
+
+    def draw(self, context):
+        col = self.layout.column()
+        col.prop(self, "mode")
+        if self.mode == "SCALE":
+            col.prop(self, "scale")
+        else:
+            row = col.row(align=True)
+            row.prop(self, "div_from")
+            row.prop(self, "div_to")
+        col.prop(self, "axis")
+        col.prop(self, "pivot")
+        col.prop(self, "reference")
+
+    def _objects(self, context):
+        from . import is_surface
+        from .curves import is_sc_curve
+        return [o for o in context.selected_objects if not o.get("sc_display") and (is_sc_curve(o) or is_surface(o))]
+
+    def invoke(self, context, event):
+        from .curveedit import world
+        rv3d = getattr(context, "region_data", None)
+        if rv3d is not None:
+            from mathutils import Vector
+            self.sc_view = tuple(rv3d.view_rotation @ Vector((0.0, 0.0, 1.0)))
+        self.pivot = tuple(context.scene.cursor.location)
+        obs = self._objects(context)
+        if obs:
+            from .curves import is_sc_curve
+            P = np.vstack([np.array(world(o)[2] if is_sc_curve(o) else sworld(o)[6]) for o in obs])
+            self.reference = tuple(P.mean(axis=0))
+        return self.execute(context)
+
+    def execute(self, context):
+        from .curves import is_sc_curve
+        from .curveedit import replace_curve, world
+        context.view_layer.update()     # after the options window's undo, matrix_world is stale until updated
+        obs = self._objects(context)
+        if not obs:
+            self.report({'INFO'}, "Rotational Scale: pick curves or surfaces")
+            return {'CANCELLED'}
+        s = self.scale if self.mode == "SCALE" else self.div_from / self.div_to
+        axis = {"X": (1, 0, 0), "Y": (0, 1, 0), "Z": (0, 0, 1)}.get(self.axis, tuple(self.sc_view))
+        ref = np.array(self.reference)
+        if np.linalg.norm(ref - np.array(self.pivot)) < 1e-12:
+            from .curves import is_sc_curve as _c
+            ref = np.vstack([np.array(world(o)[2] if _c(o) else sworld(o)[6]) for o in obs]).mean(axis=0)
+        try:
+            for o in obs:
+                if is_sc_curve(o):
+                    deg, k, P, w = world(o)
+                    Q = rotational_scale_points(P, self.pivot, axis, ref, s)
+                    replace_curve(o, (deg, k, [tuple(map(float, q)) for q in Q], w))
+                else:
+                    S = sworld(o)
+                    Q = rotational_scale_points(S[6], self.pivot, axis, ref, s)
+                    replace_surface(o, (*S[:6], [tuple(map(float, q)) for q in Q], S[7]))
+        except ValueError as e:
+            self.report({'WARNING'}, f"Rotational Scale: {e}")
+            return {'CANCELLED'}
+        self.report({'INFO'}, f"Rotational Scale: {len(obs)} object(s), angles x {s:.4g}")
+        return {'FINISHED'}
+
+
+CLASSES = (SURFCORE_OT_rotational_scale, SURFCORE_OT_text, SURFCORE_OT_bevel, SURFCORE_OT_shell_unstitch, SURFCORE_OT_set_local_axes, SURFCORE_OT_geometry_mapping, SURFCORE_OT_project, SURFCORE_OT_intersect, SURFCORE_OT_untrim, SURFCORE_OT_trim_convert,
+           SURFCORE_OT_surface_rebuild, SURFCORE_OT_surface_insert, SURFCORE_OT_surface_extend,
+           SURFCORE_OT_surface_detach, SURFCORE_OT_surface_attach, SURFCORE_OT_planarize_hull,
+           SURFCORE_OT_smooth_hull, SURFCORE_OT_surface_reverse, SURFCORE_OT_unify_normals, SURFCORE_OT_to_bezier,
+           SURFCORE_OT_surface_close, SURFCORE_OT_shell_stitch, SURFCORE_OT_symmetry_align, SURFCORE_OT_mirror,
+           SURFCORE_OT_move_cv_normal, SURFCORE_OT_prop_mod, SURFCORE_OT_soft_mod, SURFCORE_OT_set_pivot, SURFCORE_OT_zero_transforms)
+
+SURFACE_BUTTONS = [("surfcore.project", "Project"), ("surfcore.intersect", "Intersect"), ("surfcore.trim", "Trim"),
+                   ("surfcore.untrim", "Untrim"), ("surfcore.trim_convert", "Trim Convert"),
+                   ("surfcore.surface_rebuild", "Rebuild"), ("surfcore.surface_insert", "Insert"),
+                   ("surfcore.surface_extend", "Extend"), ("surfcore.surface_detach", "Detach"),
+                   ("surfcore.surface_attach", "Attach"), ("surfcore.planarize_hull", "Planarize Hull"),
+                   ("surfcore.smooth_hull", "Smooth Hull"), ("surfcore.surface_reverse", "Reverse"),
+                   ("surfcore.unify_normals", "Unify Normals"), ("surfcore.to_bezier", "To Bezier"),
+                   ("surfcore.surface_close", "Close"), ("surfcore.shell_stitch", "Shell Stitch")]
+OBJECT_BUTTONS = [("surfcore.symmetry_align", "Symmetry Align"), ("surfcore.mirror", "Mirror"),
+                  ("surfcore.move_cv_normal", "CVs along Normal"), ("surfcore.prop_mod", "Prop. Mod"),
+                  ("surfcore.set_pivot", "Set Pivot"), ("surfcore.zero_transforms", "Zero Transforms")]
+
+
+def draw_buttons(layout, which):
+    grid = layout.grid_flow(columns=2, align=True)
+    for op, label in (SURFACE_BUTTONS if which == "SURFACE" else OBJECT_BUTTONS):
+        grid.operator(op, text=label)
+
+
+def register():
+    from .prompts import prepare
+    for c in CLASSES:
+        bpy.utils.register_class(prepare(c))
+
+
+def unregister():
+    for c in reversed(CLASSES):
+        bpy.utils.unregister_class(c)

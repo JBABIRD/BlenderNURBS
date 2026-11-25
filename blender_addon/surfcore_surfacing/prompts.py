@@ -1,0 +1,756 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Alias-style prompt line in Blender's status bar (bottom of the window).
+
+* Every palette tool that works on picked objects says what it does and what it needs
+  ("Skin: surfaces through curves. Pick 2 or more curves in order (1 picked), Enter: build").
+  Started from the palette, the tool waits until enough is picked, as in Alias. A tool that
+  needs a fixed number runs as soon as they are picked; otherwise Enter (or Space) runs it.
+  Esc cancels. When the right objects are already picked, the tool runs at once.
+* While a curve tool is active, the status bar asks for the next point
+  ("Arc (three Point): click the point on the arc (2 of 3)").
+* The pick and transform tools show their mouse buttons.
+"""
+import json
+
+import bpy
+
+# operator -> (curves needed, surfaces needed, exact?, what the tool does, what to pick)
+#   exact: the tool runs as soon as the numbers are reached (Alias continues by itself);
+#   otherwise Enter/Space runs it.
+NEEDS = {
+    # Curves / Curve Edit
+    "surfcore.curve_fillet": (2, 0, True, "an arc of a radius tangent to two curves", "pick two curves"),
+    "surfcore.blend_curve": (2, 0, True, "a blend curve between two curves", "pick two curves near the ends to blend"),
+    "surfcore.curve_offset": (1, 0, False, "a curve at a distance in the curve's plane", "pick one or more curves"),
+    "surfcore.curve_duplicate": (1, 0, False, "an independent copy", "pick one or more curves"),
+    "surfcore.combine_curves": (2, 0, True, "one 3D curve from two planar curves drawn in two views",
+                                "pick the two curves (plan and elevation, for instance)"),
+    "surfcore.curve_rebuild": (1, 0, False, "fewer spans within the tolerance, or even knots (Alias Rebuild Curve)",
+                              "pick one or more curves; Enter: rebuild"),
+    "surfcore.curve_project_tangent": (1, 1, True, "the curve end tangent into the surface's tangent plane",
+                                       "pick the curve, then the surface it ends on"),
+    "surfcore.curve_planarize": (1, 0, False, "the CVs onto a plane (Lock Ends: the ends stay)",
+                                 "pick one or more curves; Enter: planarize"),
+    "surfcore.sort_sections": (1, 0, False, "section curves into the layers X/Y/Z_sections and "
+                                "Other_sections", "pick the section curves; Enter: sort"),
+    "surfcore.curve_section": (1, 0, False, "cut, split or slice curves where they cross a curve, a surface "
+                                "or the construction plane", "pick the curves (Trim: on the part to keep), "
+                                "then the curve or surface to section with; Enter: run"),
+    "surfcore.curve_trim": (None, 2, False, "cut a curve where other curves, surfaces or the construction plane cross it, "
+                                         "keep the picked part",
+                            "pick the curve to trim (on the part to keep), then the cutting curves or surfaces "
+                            "(none: the construction plane); Enter: trim"),
+    "surfcore.curve_fit": (1, 0, False, "one smooth curve through curves (or mesh vertices)", "pick the curves in order"),
+    "surfcore.curve_reverse": (1, 0, False, "reverse the direction", "pick one or more curves"),
+    "surfcore.curve_join": (2, 0, False, "join curves end to end", "pick the curves to join"),
+    "surfcore.break_inflections": (1, 0, False, "split curves where their bending changes side", "pick one or more curves"),
+    "surfcore.curve_break": (1, 0, False, "split a curve in two (where a second picked curve crosses, if any)",
+                             "pick the curve (and a crossing curve)"),
+    "surfcore.curve_insert": (1, 0, False, "one more CV, same shape", "pick one or more curves"),
+    "surfcore.curve_align": (2, 0, True, "the first curve's end meets the second (the master) with G0 to G3",
+                             "pick the curve to change near its end, then the master"),
+    "surfcore.curve_extend": (1, 0, False, "continue the curve at an end", "pick one or more curves"),
+    "surfcore.curve_smooth": (1, 0, False, "relax the inner CVs", "pick one or more curves"),
+    "surfcore.curve_close": (1, 0, False, "make the curve meet itself", "pick one or more curves"),
+    # Surfaces
+    "surfcore.symmetric_fillet": (0, 1, False, "a fillet against the mirror image across the symmetry plane",
+                                  "pick the surface(s) running into the symmetry plane; Enter: build"),
+    "surfcore.set_planar": (1, 0, False, "a trimmed plane bounded by closed planar curves",
+                            "pick the boundary curves (outer and holes)"),
+    "surfcore.revolve": (1, 0, False, "the curve turned about an axis through its pivot", "pick the profile curve(s)"),
+    "surfcore.skin": (2, 0, False, "surfaces through curves", "pick 2 or more curves in order"),
+    "surfcore.rail": (2, 0, False, "generation curve(s) swept along one or two rails",
+                      "pick the generation curve, then one or two rails"),
+    "surfcore.extrude": (1, 0, False, "the curve moved along a direction", "pick one or more curves"),
+    "surfcore.profile": (2, 0, False, "profile curve(s) swept along a chain of path curves",
+                         "pick the profile curve(s), then the path curve(s)"),
+    "surfcore.square": (4, 0, True, "a surface from four boundary curves", "pick the four boundary curves"),
+    "surfcore.multi_blend": (None, 3, False, "surfaces filling a hole (3 or more sides), tangent to the surfaces around it",
+                             "pick the surfaces around the hole (or their edges with Pick > Edge), Enter"),
+    "surfcore.profile_blend": (1, 2, False, "a blend between two surfaces shaped by profile curves",
+                               "pick the two surfaces and one or more profile curves"),
+    "surfcore.symmetric_fillet_line": (1, 1, False, "a fillet along a tangent line on one surface, matching a second surface",
+                                       "pick the tangent line (curve on surface) and the second surface"),
+    "surfcore.panel_gap": (1, 0, False, "a gap along a curve on a surface, with fillets and flanges on both sides",
+                           "pick the curve on the surface (and the surface)"),
+    "surfcore.bridge_fillet": (0, 3, True, "a round tangent to three surfaces (its radius follows from them)",
+                               "pick the first wall, the top, then the other wall"),
+    "surfcore.blend_surface": (0, 2, True, "a blend between the closest edges of two surfaces", "pick the two surfaces"),
+    "surfcore.flange": (1, 1, True, "a flange (with fillet) leaving a curve on a surface",
+                        "pick the curve on the surface, then the surface"),
+    "surfcore.tube_flange": (1, 1, True, "a circular section around a curve on a surface, then a flange",
+                             "pick the curve on the surface, then the surface"),
+    "surfcore.tube": (1, 0, False, "a tube (or groove) along a curve on a surface, with offset curves on the surface "
+                                   "or the gap trimmed out", "pick the curve(s) on surface (and the surface)"),
+    "surfcore.draft": (1, 0, False, "a surface leaving curves or surface edges at a draft angle",
+                       "pick curves, or surface edges with Pick > Edge"),
+    "surfcore.corner_fill": (0, 3, True, "fill the hole between three blend surfaces", "pick the three blends"),
+    "surfcore.surface_offset": (0, 1, False, "a surface at a distance along the normals", "pick one or more surfaces"),
+    "surfcore.variable_offset": (0, 1, False, "an offset with its own distance at each corner", "pick one or more surfaces"),
+    "surfcore.check": (0, 2, True, "gap, angle and curvature difference where two surfaces meet", "pick the two surfaces"),
+    # Surface Edit
+    "surfcore.project": (1, 1, False, "curves on surface by projection", "pick the curves, then the surfaces"),
+    "surfcore.intersect": (0, 2, False, "curves on surface where surfaces cross", "pick two or more surfaces"),
+    "surfcore.untrim": (0, 1, False, "back to the natural boundary", "pick trimmed surfaces"),
+    "surfcore.shell_stitch": (0, 2, False, "group surfaces into a shell", "pick the surfaces of the shell"),
+    "surfcore.planarize_hull": (0, 1, False, "all CVs onto their best-fit plane", "pick one or more surfaces"),
+    "surfcore.surface_rebuild": (0, 1, False, "new degrees and spans, fitted to the old shape", "pick one or more surfaces"),
+    "surfcore.unify_normals": (0, 2, False, "all normals pointing the same way", "pick the surfaces"),
+    "surfcore.surface_reverse": (0, 1, False, "flip the surface normal", "pick one or more surfaces"),
+    "surfcore.to_bezier": (0, 1, False, "one surface per span", "pick one or more surfaces"),
+    # Object Edit (surface versions; the curve versions are listed above)
+    "surfcore.surface_attach": (0, 2, True, "two surfaces that share an edge joined into one", "pick the two surfaces"),
+    "surfcore.surface_detach": (0, 1, False, "split along an isoparm", "pick the surface"),
+    "surfcore.surface_insert": (0, 1, False, "one more row of CVs, same shape", "pick one or more surfaces"),
+    "surfcore.surface_extend": (0, 1, False, "continue the surface across an edge", "pick one or more surfaces"),
+    "surfcore.surface_close": (0, 1, False, "make the surface meet itself", "pick one or more surfaces"),
+    "surfcore.smooth_hull": (0, 1, False, "relax the inner CVs", "pick one or more surfaces"),
+    "surfcore.mirror": (0, 1, False, "mirrored copies across a plane", "pick the surfaces"),
+    "surfcore.symmetry_align": (0, 1, False, "the edge nearest the plane onto it, tangent across",
+                                "pick the surfaces at the symmetry plane"),
+    # Evaluate / Locators
+    "surfcore.dynamic_section": (0, 1, False, "sections through surfaces", "pick the surfaces"),
+    "surfcore.deviation_map": (0, 2, True, "colours by distance to a reference", "pick the surface, then the reference"),
+    "surfcore.dev_curve_curve": (2, 0, True, "min / max deviation between two curves",
+                                 "pick the curve to measure from, then the other curve"),
+    "surfcore.dev_curve_surface": (1, 1, True, "min / max deviation from a curve to a surface",
+                                   "pick the curve, then the surface"),
+    "surfcore.dev_surface_surface": (0, 2, True, "min / max deviation between two surfaces",
+                                     "pick the surface to measure from, then the reference"),
+    "surfcore.surface_continuity": (0, 2, False, "G0 / G1 / G2 along the edges where surfaces meet",
+                                    "pick the surfaces; Enter: check"),
+    "surfcore.curve_continuity": (2, 0, False, "G0 / G1 / G2 where curve ends meet", "pick the curves; Enter: check"),
+    "surfcore.gap_check": (1, 2, False, "gap and angle between the surfaces along a guide curve",
+                           "pick the guide curve, then the surfaces on both sides; Enter: check"),
+}
+# tools that count any two picked objects (curve or surface)
+ANY_TWO = {"surfcore.deviation": ("distance between two objects (max, mean)",
+                                  "pick the first object, then the reference"),
+           "surfcore.align": ("the first curve's end or surface's edge meets the second (the master), G0 to G3",
+                              "pick the curve or surface to change (near its end), then the master")}
+
+
+def picked_counts(context):
+    from . import is_surface
+    from .curves import is_sc_curve
+    c = s = 0
+    for o in context.selected_objects:
+        if o.get("sc_display"):
+            continue
+        if is_surface(o):
+            s += 1
+        elif is_sc_curve(o):
+            c += 1
+    return c, s
+
+
+def need_of(op):
+    if op in NEEDS:
+        return NEEDS[op]
+    if op in ANY_TWO:
+        what, pick = ANY_TWO[op]
+        return (None, 2, True, what, pick)
+    return None
+
+
+EDGE_TOOLS = {"surfcore.draft", "surfcore.multi_blend", "surfcore.rail"}          # tools that also take picked surface edges as curves
+
+
+def satisfied(op, context):
+    n = need_of(op)
+    if n is None:
+        return True, True
+    c, s = picked_counts(context)
+    if op in EDGE_TOOLS:
+        from .edges import picked
+        c += len(picked(context.scene))
+    if n[0] is None:                       # any two objects
+        total = c + s
+        if op == "surfcore.curve_trim" and total == 1 and c == 1:
+            from .evaluate import cplane       # one curve: the construction plane cuts it
+            return cplane(context.scene) is not None, False
+        return total >= n[1], total == n[1]
+    ok = c >= n[0] and s >= n[1]
+    return ok, ok and c == n[0] and s == n[1]
+
+
+def prompt_text(label, op, context):
+    n = need_of(op)
+    if n is None:
+        return label
+    c, s = picked_counts(context)
+    if n[0] is None:
+        have = f"{c + s} picked"
+    else:
+        parts = []
+        if n[0]:
+            parts.append(f"{c} of {n[0]}{'' if n[2] else '+'} curve{'s' if n[0] != 1 else ''}")
+        if n[1]:
+            parts.append(f"{s} of {n[1]}{'' if n[2] else '+'} surface{'s' if n[1] != 1 else ''}")
+        have = ", ".join(parts) + " picked"
+    go = "" if n[2] else "   Enter/Space: run"
+    return f"{label}: {n[3]}.   ► {n[4][0].upper() + n[4][1:]} ({have}){go}   Esc: cancel"
+
+
+def set_status(context, text):
+    ws = getattr(context, "workspace", None) or context.window.workspace
+    try:
+        ws.status_text_set(text)
+    except (AttributeError, RuntimeError):
+        pass
+    _shown["text"] = None if text is None else "palette"
+
+
+_session = {"id": 0}
+
+
+class SURFCORE_OT_palette_tool(bpy.types.Operator):
+    """Run a palette tool the Alias way: show what it needs at the bottom, wait for the picks"""
+    bl_idname = "surfcore.palette_tool"
+    bl_label = "Palette Tool"
+
+    label: bpy.props.StringProperty()
+    op: bpy.props.StringProperty()
+    props: bpy.props.StringProperty(default="{}")
+
+    @classmethod
+    def description(cls, context, properties):
+        op = properties.op
+        try:
+            mod, fn = op.split(".")
+            doc = getattr(getattr(bpy.ops, mod), fn).get_rna_type().description
+        except (AttributeError, ValueError):
+            doc = ""
+        n = need_of(op)
+        need = f"\n\nInput: {n[4]}." if n else ""
+        return (doc or properties.label) + need
+
+    def _target(self, context):
+        if self.op == "surfcore.alias_dispatch":
+            from .palette import OBJECT_EDIT, _picked_kind
+            kind = _picked_kind(context) or "SURFACE"
+            name = json.loads(self.props).get("name")
+            for e in OBJECT_EDIT:
+                if e[0] == name and isinstance(e[1], dict) and e[1].get(kind):
+                    return e[1][kind]
+            return None
+        return self.op, json.loads(self.props)
+
+    def _prompt(self, context, op):
+        if self.op == "surfcore.alias_dispatch":
+            from .palette import _picked_kind
+            if _picked_kind(context) is None:
+                return f"{self.label}:   ► Pick curves or surfaces   Esc: cancel"
+        return prompt_text(self.label, op, context)
+
+    def _run(self, context):
+        set_status(context, None)
+        t = self._target(context)
+        if t is None:
+            self.report({'INFO'}, f"{self.label}: not available for this pick yet")
+            return {'CANCELLED'}
+        op, props = t
+        mod, fn = op.split(".")
+        try:
+            getattr(getattr(bpy.ops, mod), fn)('INVOKE_DEFAULT', **props)
+        except RuntimeError as e:
+            self.report({'WARNING'}, str(e).splitlines()[-1])
+            return {'CANCELLED'}
+        return {'FINISHED'}
+
+    def invoke(self, context, event):
+        t = self._target(context)
+        op = t[0] if t else self.op
+        self.real_op = op
+        ok, _exact = satisfied(op, context)
+        if ok:                                    # the right objects are already picked
+            return self._run(context)
+        _session["id"] += 1
+        self.sid = _session["id"]
+        set_status(context, self._prompt(context, op))
+        context.window_manager.modal_handler_add(self)
+        return {'RUNNING_MODAL'}
+
+    def modal(self, context, event):
+        if self.sid != _session["id"]:            # another palette tool was chosen
+            return {'CANCELLED'}
+        if event.type == 'ESC' and event.value == 'PRESS':
+            set_status(context, None)
+            return {'CANCELLED'}
+        if ctrl_click_adds(context, event):
+            set_status(context, self._prompt(context, self.real_op))
+            return {'RUNNING_MODAL'}
+        t = self._target(context)
+        op = t[0] if t else self.real_op
+        ok, exact = satisfied(op, context)
+        if event.type in {'RET', 'NUMPAD_ENTER', 'SPACE'} and event.value == 'PRESS':
+            if ok:
+                return self._run(context)
+            self.report({'INFO'}, self._prompt(context, op).split("   Esc")[0])
+            return {'RUNNING_MODAL'}
+        n = need_of(op)
+        released = event.value == 'RELEASE' or (_box_pick[0] and event.type == 'MOUSEMOVE')
+        if released and _box_pick[0]:
+            _box_done(context)
+        if ok and exact and n is not None and n[2] and released:
+            return self._run(context)            # fixed number reached: go on, as Alias does
+        set_status(context, self._prompt(context, op))
+        return {'PASS_THROUGH'}
+
+
+# ---------------------------------------------------------------------------- the tools themselves wait for picks
+
+_box_pick = [False, set()]   # a box pick ran (it eats the mouse release, so the next mouse move counts as it),
+                             # and what was picked before it
+
+
+def _box_done(context):
+    """After a box pick: what it added counts as the latest picks (pick order, e.g. Align's master)."""
+    _box_pick[0] = False
+    new = [o for o in context.selected_objects if o.name not in _box_pick[1] and not o.get("sc_display")]
+    if new:
+        from .surftools import note_picked
+        note_picked(new)
+
+
+_UI_REGIONS = {'UI', 'TOOLS', 'HEADER', 'TOOL_HEADER', 'HUD', 'ASSET_SHELF', 'ASSET_SHELF_HEADER', 'FOOTER'}
+
+
+def _viewport_at(context, event):
+    """(window, area, region) of the 3D viewport under the mouse, or None when the mouse is over
+    something else (also the sidebar, toolbar, headers and the options window drawn over the viewport)."""
+    win = context.window
+    for area in win.screen.areas:
+        if area.type != 'VIEW_3D':
+            continue
+        if not (area.x <= event.mouse_x < area.x + area.width and area.y <= event.mouse_y < area.y + area.height):
+            continue
+        for r in area.regions:
+            if r.type in _UI_REGIONS and r.width > 1 and r.height > 1 and                     r.x <= event.mouse_x < r.x + r.width and r.y <= event.mouse_y < r.y + r.height:
+                return None
+        for region in area.regions:
+            if region.type == 'WINDOW' and region.x <= event.mouse_x < region.x + region.width                     and region.y <= event.mouse_y < region.y + region.height:
+                return win, area, region
+    return None
+
+
+def ctrl_click_adds(context, event):
+    """While a tool waits for picks, clicks pick its inputs the Alias way, whatever Blender tool is
+    active: a click (or Ctrl+click) on an object adds it as the next input, Shift+click toggles it,
+    a click on empty space keeps the picks, and a box drag adds what it encloses. True when the
+    event was used (the caller then consumes it)."""
+    if event.type != 'LEFTMOUSE' or event.alt or context.mode != 'OBJECT':
+        return False
+    if event.value not in {'PRESS', 'CLICK', 'CLICK_DRAG'}:
+        return False
+    at = _viewport_at(context, event)
+    if at is None:
+        return False
+    win, area, region = at
+    if event.value == 'CLICK_DRAG':                 # box pick: add (Blender's box would replace the picks)
+        if context.scene.surfcore_pick_mode == "EDGE":
+            return False
+        with context.temp_override(window=win, area=area, region=region):
+            try:
+                _box_pick[1] = {o.name for o in context.selected_objects}
+                bpy.ops.view3d.select_box('INVOKE_DEFAULT', mode='SUB' if event.shift else 'ADD')
+                _box_pick[0] = True
+            except RuntimeError:
+                return False
+        return True
+    if event.value == 'CLICK':
+        return True                                 # the pick happened on PRESS; no Blender click (it would replace)
+    from .picking import apply_pick, pick_object_at
+    mouse = (event.mouse_x - region.x, event.mouse_y - region.y)
+    if context.scene.surfcore_pick_mode == "EDGE":
+        from .edges import edge_at, picked, set_picked
+        with context.temp_override(window=win, area=area, region=region):
+            e = edge_at(bpy.context, mouse)
+        cur = picked(context.scene)
+        if e is not None:
+            if e not in cur:
+                set_picked(context.scene, cur + [e])
+            elif event.shift:
+                set_picked(context.scene, [x for x in cur if x != e])
+            return True
+        return False                                # empty space: let a box drag start
+    with context.temp_override(window=win, area=area, region=region):
+        c = bpy.context
+        ob = pick_object_at(c, mouse, c.scene.surfcore_pick_mode if c.scene.surfcore_pick_mode != "CHAIN" else "OBJECT")
+        if ob is None:
+            return False                            # empty space: a drag starts a box; the click is swallowed above
+        if event.shift and ob.select_get():
+            apply_pick(c, [ob], "REMOVE")
+        else:
+            apply_pick(c, [ob], "ADD")
+            from .surftools import note_pick_point
+            note_pick_point(c, ob, mouse)
+    return True
+
+
+def _picked_inputs(context):
+    """The picked curves and surfaces, in pick order (display meshes map to their owner)."""
+    from .surftools import _pick_order
+    obs = []
+    for o in context.selected_objects:
+        if o.get("sc_display") and o.parent is not None:
+            o = o.parent
+        if o not in obs:
+            obs.append(o)
+    order = {n: i for i, n in enumerate(_pick_order)}
+    obs.sort(key=lambda o: order.get(o.name, -1))
+    act = context.view_layer.objects.active
+    if act in obs:                              # the active object goes last (e.g. Align's master)
+        obs.remove(act)
+        obs.append(act)
+    return obs
+
+
+def _repick(context, obs):
+    from . import remember_selection
+    from .surftools import note_picked
+    for o in context.selected_objects:
+        o.select_set(False)
+    for o in obs:
+        o.select_set(True)
+        for ch in o.children:
+            if ch.get("sc_display"):
+                ch.select_set(True)
+    note_picked(obs)
+    context.view_layer.objects.active = obs[-1]
+    remember_selection(context.view_layer)
+
+
+def _remember_inputs(cls):
+    """The options window at the bottom left re-runs the tool after an undo, and the undo also
+    restores the selection from before the picks. So the tool keeps the names of its inputs
+    and picks them again itself when it is re-run with changed options."""
+    ann = dict(cls.__dict__.get("__annotations__", {}))
+    ann["sc_inputs"] = bpy.props.StringProperty(default="", options={'HIDDEN', 'SKIP_SAVE'})
+    cls.__annotations__ = ann
+    orig = cls.execute
+
+    def execute(self, context):
+        if context.mode != 'OBJECT':          # edit-mode tools work on the picked CVs
+            return orig(self, context)
+        # after the options window's undo the objects' matrix_world can be stale (identity) until
+        # the depsgraph runs; curves have their origin at the first CV, so world coordinates
+        # read from them would be wrong
+        context.view_layer.update()
+        if self.sc_inputs:
+            obs = [bpy.data.objects.get(n) for n in json.loads(self.sc_inputs)]
+            obs = [o for o in obs if o is not None]
+            if obs:
+                _repick(context, obs)
+        else:
+            self.sc_inputs = json.dumps([o.name for o in _picked_inputs(context)])
+        return orig(self, context)
+
+    execute.__doc__ = orig.__doc__
+    cls.execute = execute
+
+
+def prepare(cls):
+    """Prepare a tool for registration: the Alias start (_prepare), then real-length defaults
+    for its length options (units.real_lengths, which must wrap the final invoke/execute)."""
+    from .units import real_lengths
+    return _options_box(real_lengths(_prepare(cls)))
+
+
+# ---------------------------------------------------------------------------- option box (palette circle)
+
+_skip_saved = {}      # (bl_idname, option) -> value, for visible SKIP_SAVE options; used once at the next start
+
+
+def option_names(op_idname):
+    """Names of the visible, editable options of a prepared tool (what its option box shows)."""
+    try:
+        mod, fn = op_idname.split(".")
+        props = getattr(getattr(bpy.ops, mod), fn).get_rna_type().properties
+    except (AttributeError, ValueError):
+        return []
+    if "sc_options_only" not in props:
+        return []
+    return [p.identifier for p in props
+            if p.identifier not in {"rna_type", "sc_options_only"} and not p.is_hidden
+            and not p.is_readonly and p.type != 'POINTER']
+
+
+def _options_go(self, context, idn):
+    """OK in the option box: remember the values for later starts, then start the tool."""
+    from . import units
+    mod, fn = idn.split(".")
+    props = getattr(getattr(bpy.ops, mod), fn).get_rna_type().properties
+    last = context.window_manager.operator_properties_last(idn)
+    lengths = getattr(type(self), "_sc_length_defaults", {})
+    kw = {}
+    for p in props:
+        name = p.identifier
+        if name in {"rna_type", "sc_options_only", "sc_inputs"} or p.is_hidden or p.is_readonly \
+                or p.type == 'POINTER':
+            continue
+        v = getattr(self, name)
+        if p.type == 'ENUM' and p.is_enum_flag:
+            v = set(v)
+        elif getattr(v, "__len__", None) and not isinstance(v, str):
+            v = tuple(v)
+        kw[name] = v
+        if name in lengths:
+            units.remember_length(idn, name, v, context.scene)
+        elif p.is_skip_save:
+            _skip_saved[(idn, name)] = v
+        elif last is not None:
+            try:
+                setattr(last, name, v)
+            except (AttributeError, TypeError, ValueError):
+                pass
+    try:
+        getattr(getattr(bpy.ops, mod), fn)('INVOKE_DEFAULT', **kw)
+    except RuntimeError as e:
+        self.report({'WARNING'}, str(e).splitlines()[-1])
+    return {'CANCELLED'}          # the started tool is the last operation, not this box
+
+
+def _options_box(cls):
+    """Add the option box: started with sc_options_only (palette circle), the tool shows its options
+    in a dialog first; OK stores them and starts the tool (which then waits for picks as usual)."""
+    if not hasattr(cls, "execute") or not getattr(cls, "bl_idname", "").startswith("surfcore."):
+        return cls
+    from . import units
+    ann = dict(cls.__dict__.get("__annotations__", {}))
+    ann["sc_options_only"] = bpy.props.BoolProperty(default=False, options={'HIDDEN', 'SKIP_SAVE'})
+    cls.__annotations__ = ann
+    idname = cls.bl_idname
+    orig_invoke = getattr(cls, "invoke", None)
+    orig_execute = cls.execute
+
+    def invoke(self, context, event):
+        if self.sc_options_only:
+            units.apply_memory(self, context, idname)
+            return context.window_manager.invoke_props_dialog(
+                self, width=320, title=f"{self.bl_label} Options", confirm_text="Go")
+        for (idn, name), v in list(_skip_saved.items()):       # a value chosen in the option box
+            if idn == idname and not self.properties.is_property_set(name):
+                setattr(self, name, v)
+                del _skip_saved[(idn, name)]
+        if orig_invoke is not None:
+            return orig_invoke(self, context, event)
+        return self.execute(context)
+
+    def execute(self, context):
+        if self.sc_options_only:
+            return _options_go(self, context, idname)
+        return orig_execute(self, context)
+
+    invoke.__doc__ = getattr(orig_invoke, "__doc__", None)
+    execute.__doc__ = orig_execute.__doc__
+    cls.invoke = invoke
+    cls.execute = execute
+    return cls
+
+
+def _prepare(cls):
+    """Give a tool the Alias start: show what it needs in the status bar and wait for the picks.
+
+    The tool itself runs (not a wrapper), so Blender records it as the last operation and shows
+    its options in the "Adjust Last Operation" window at the bottom left, where they can be
+    changed afterwards. Call before bpy.utils.register_class(cls)."""
+    idn = getattr(cls, "bl_idname", "")
+    n = need_of(idn)
+    if "invoke" in cls.__dict__ or "modal" in cls.__dict__:   # tools with their own start (Trim) keep it
+        return cls
+    if 'UNDO' in getattr(cls, "bl_options", set()) and hasattr(cls, "execute"):
+        _remember_inputs(cls)                 # every tool with an options window
+    if n is None:
+        return cls
+    doc = (cls.__doc__ or cls.bl_label or "").strip()
+    cls.bl_description = f"{doc}\n\nInput: {n[4]}."
+
+    def poll(c, context):
+        return context.mode == 'OBJECT'
+
+    def invoke(self, context, event):
+        ok, _exact = satisfied(idn, context)
+        if ok:                                  # the right objects are already picked
+            return self.execute(context)
+        _session["id"] += 1
+        self._sc_sid = _session["id"]
+        set_status(context, prompt_text(self.bl_label, idn, context))
+        context.window_manager.modal_handler_add(self)
+        return {'RUNNING_MODAL'}
+
+    def modal(self, context, event):
+        if getattr(self, "_sc_sid", None) != _session["id"]:    # another tool was started
+            return {'CANCELLED'}
+        if event.type == 'ESC' and event.value == 'PRESS':
+            set_status(context, None)
+            return {'CANCELLED'}
+        if ctrl_click_adds(context, event):
+            set_status(context, prompt_text(self.bl_label, idn, context))
+            return {'RUNNING_MODAL'}
+        ok, exact = satisfied(idn, context)
+        released = event.value == 'RELEASE' or (_box_pick[0] and event.type == 'MOUSEMOVE')
+        if released and _box_pick[0]:
+            _box_done(context)
+        ready = (event.type in {'RET', 'NUMPAD_ENTER', 'SPACE'} and event.value == 'PRESS') or \
+                (n[2] and exact and released)   # fixed number picked: go on, as Alias does
+        if ready:
+            if not ok:
+                self.report({'INFO'}, prompt_text(self.bl_label, idn, context).split("   Esc")[0])
+                return {'RUNNING_MODAL'}
+            set_status(context, None)
+            return self.execute(context)
+        set_status(context, prompt_text(self.bl_label, idn, context))
+        return {'PASS_THROUGH'}
+
+    cls.poll = classmethod(poll)
+    cls.invoke = invoke
+    cls.modal = modal
+    return cls
+
+
+# ---------------------------------------------------------------------------- curve tools and pick/transform
+
+CURVE_STEPS = {
+    "LINE": ["start point", "end point"],
+    "ARC3": ["start point", "a point on the arc", "end point"],
+    "RECT": ["first corner", "opposite corner"],
+    "KCIRC": ["centre", "a point on the circle"],
+    "CIRCLE": ["centre", "a point on the circle (radius)"],
+    "ELLIPSE": ["centre", "end of the major axis"],
+    "ARC2": ["start point", "end point", "centre"],
+    "ARCTAN": ["the curve where the arc starts", "end point"],
+    "LTAN": ["start point", "the curve to touch"],
+    "LPERP": ["start point", "the curve"],
+    "LPAR": ["the curve to be parallel to", "start point", "end point"],
+    "LANGLE": ["start point", "length (the angle is set in the tool settings)"],
+    "LTAN2": ["the first curve", "the second curve"],
+    "OFFPT": ["the arc or curve", "a point the new curve passes through"],
+}
+OPEN_ENDED = {"CV": "CV", "EP": "edit point", "POLY": "corner", "LINEARC": "corner"}
+TITLES = {"CV": "New CV Curve", "EP": "New Edit Point Curve", "LINE": "Line", "POLY": "Polyline",
+          "ARC3": "Arc (three Point)", "RECT": "Rectangle", "KCIRC": "Circular Arc", "CIRCLE": "Circle",
+          "ELLIPSE": "Ellipse", "ARC2": "Arc (two Point)", "ARCTAN": "Arc Tangent to Curve",
+          "LTAN": "Line Tangent to Curve", "LPERP": "Line Perpendicular", "LPAR": "Parallel Line",
+          "LANGLE": "Line at Angle", "LTAN2": "Line Tangent From/to Curve", "OFFPT": "Concentric Arc",
+          "LINEARC": "Line-arc"}
+SNAP_HINT = "   Alt: grid  Ctrl: point  Ctrl+Alt: curve  Tab: type"
+OTHER_TOOLS = {
+    "surfcore.edit_point_tool": "Edit Point: drag an edit point (square) of a curve; the other edit points stay   "
+                                "Alt: grid  Ctrl: point  Ctrl+Alt: curve",
+    "surfcore.drag_keypoints_tool": "Drag Keypoints: drag a keypoint (circles) of a line, arc, circle or "
+                                    "rectangle   Alt: grid  Ctrl: point  Ctrl+Alt: curve",
+    "surfcore.sketch_tool": "New Sketch Curve: drag to draw a curve; on release it is fitted "
+                            "(tool settings: degree, tolerance, maximum spans)",
+    "surfcore.pick_tool": "Pick: click picks, Ctrl+click adds, drag a box; Alt+Shift+C / O: controls on / off",
+    "surfcore.move_tool": "Move: drag with LMB (X) / MMB (Y) / RMB (Z); ortho views: LMB free, MMB horizontal, "
+                          "RMB vertical   Alt: grid  Ctrl: point  Ctrl+Alt: curve snap",
+    "surfcore.rotate_tool": "Rotate: drag with LMB (X) / MMB (Y) / RMB (Z) around the pivot",
+    "surfcore.scale_tool": "Scale: drag to scale uniformly about the pivot",
+    "surfcore.scale_np_tool": "Non-p Scale: drag with LMB (X) / MMB (Y) / RMB (Z)",
+}
+
+
+def _tool_kind(idname):
+    from . import curves
+    for name in dir(curves):
+        cls = getattr(curves, name)
+        if not name.startswith("SURFCORE_TL_"):
+            continue
+        if getattr(cls, "bl_idname", None) == idname:
+            km = getattr(cls, "bl_keymap", ())
+            for item in km:
+                for k, v in (item[2] or {}).get("properties", []):
+                    if k == "kind":
+                        return v
+    return {"surfcore.cv_curve_tool": "CV", "surfcore.ep_curve_tool": "EP"}.get(idname)
+
+
+def curve_prompt(context, kind):
+    from .curves import ADD_KEY, INPUT_KEY, build_kind, building
+    ob = building(context)
+    n = 0
+    if ob is not None and build_kind(ob) == kind:
+        n = len(ob[INPUT_KEY]) // 3
+    if kind == "ADD":
+        if not n:
+            return "Add Points: click the curve to add CVs to"
+        added = n - json.loads(ob[ADD_KEY])["n0"]
+        return (f"Add Points ({ob.name}): click new CV {added + 1}, it continues the nearer end   "
+                f"Enter: done   Backspace: remove last" + SNAP_HINT)
+    title = TITLES.get(kind, kind)
+    if kind in OPEN_ENDED:
+        return (f"{title}: click {OPEN_ENDED[kind]} {n + 1}   Enter: finish the curve   "
+                f"Backspace: remove last" + SNAP_HINT)
+    steps = CURVE_STEPS.get(kind, [])
+    if not steps:
+        return title
+    if n >= len(steps):
+        n = 0                                  # the curve is complete: the next click starts a new one
+    return f"{title}: click {steps[n]} ({n + 1} of {len(steps)})" + SNAP_HINT
+
+
+_shown = {"text": None}
+
+
+def _update_status():
+    """Timer: the status bar follows the active Surfcore tool."""
+    try:
+        wm = bpy.context.window_manager
+        for win in wm.windows:
+            ws = win.workspace
+            if _shown["text"] == "palette":       # a palette tool is waiting for picks
+                continue
+            tool = ws.tools.from_space_view3d_mode(bpy.context.mode if bpy.context.mode else 'OBJECT', create=False)
+            idname = tool.idname if tool else ""
+            text = None
+            kind = _tool_kind(idname) if idname.startswith("surfcore.") else None
+            if kind:
+                with bpy.context.temp_override(window=win):
+                    text = curve_prompt(bpy.context, kind)
+            elif idname in OTHER_TOOLS:
+                text = OTHER_TOOLS[idname]
+            else:
+                from . import handles
+                if idname in handles.TOOL_IDS.values():
+                    with bpy.context.temp_override(window=win):
+                        text = handles.prompt(bpy.context, idname)
+                elif idname.startswith("surfcore.loc_"):
+                    from . import measure
+                    with bpy.context.temp_override(window=win):
+                        text = measure.prompt(bpy.context, idname)
+                elif idname == "surfcore.place_tool":
+                    from . import place
+                    with bpy.context.temp_override(window=win):
+                        text = place.prompt(bpy.context)
+                elif idname == "surfcore.ffblend_tool":
+                    from . import blendedit
+                    with bpy.context.temp_override(window=win):
+                        text = blendedit.ff_prompt(bpy.context)
+                elif idname == "surfcore.blend_edit_tool":
+                    from . import blendedit
+                    with bpy.context.temp_override(window=win):
+                        text = blendedit.prompt(bpy.context)
+                elif idname == "surfcore.cos_tool":
+                    from . import cos
+                    with bpy.context.temp_override(window=win):
+                        text = cos.prompt(bpy.context)
+            if text != _shown["text"]:
+                with bpy.context.temp_override(window=win):
+                    ws.status_text_set(text)
+                _shown["text"] = text
+    except (AttributeError, ReferenceError, RuntimeError):
+        pass
+    return 0.25
+
+
+def register():
+    bpy.utils.register_class(SURFCORE_OT_palette_tool)
+    if not bpy.app.timers.is_registered(_update_status):
+        bpy.app.timers.register(_update_status, first_interval=0.5, persistent=True)
+
+
+def unregister():
+    if bpy.app.timers.is_registered(_update_status):
+        bpy.app.timers.unregister(_update_status)
+    bpy.utils.unregister_class(SURFCORE_OT_palette_tool)

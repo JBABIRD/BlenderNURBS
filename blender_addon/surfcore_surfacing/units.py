@@ -1,0 +1,152 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Real lengths: tool defaults and settings are lengths in the world (Alias works in mm), not bare
+Blender-unit numbers. One Blender unit is `scale_length` metres (Scene Properties > Units > Unit
+Scale), so a 10 mm default is 0.01 units in a default scene and 10 units with Unit Scale 0.001.
+
+* Operator options with unit='LENGTH' keep their declared default as metres. When a tool starts
+  (invoke), every such option not passed explicitly is set from the last real length used in
+  this session, or from that default, in the current scene's units. After a run the value is
+  remembered in metres. Blender's own memory of these options is switched off (SKIP_SAVE): it
+  stores bare numbers, which would be wrong after a change of Unit Scale.
+* Scene settings use `real_length_property`: stored in metres, shown and edited in scene units.
+"""
+
+import bpy
+
+_memory = {}        # (bl_idname, option) -> metres
+
+
+def scale(scene=None):
+    """Metres per Blender unit (Unit Scale, rounded: Blender stores it as float32)."""
+    s = (scene or bpy.context.scene).unit_settings.scale_length
+    return float(f"{s:.7g}")
+
+
+def mm_per_unit(scene=None):
+    return 1000.0 * scale(scene)
+
+
+def to_units(metres, scene=None):
+    return metres / scale(scene)
+
+
+def to_metres(units, scene=None):
+    return units * scale(scene)
+
+
+def real_length_property(key, default_m, **kw):
+    """FloatProperty for Scene / PropertyGroup settings that holds a real length (metres in the
+    custom property `key`) and shows it in the scene's units."""
+    def _scene(self):
+        idd = getattr(self, "id_data", None)
+        return idd if isinstance(idd, bpy.types.Scene) else bpy.context.scene
+
+    def get(self):
+        return self.get(key, default_m) / scale(_scene(self))
+
+    def set_(self, value):
+        self[key] = value * scale(_scene(self))
+
+    return bpy.props.FloatProperty(get=get, set=set_, unit='LENGTH', **kw)
+
+
+def _length_options(cls):
+    out = {}
+    for name, ann in cls.__dict__.get("__annotations__", {}).items():
+        fn = getattr(ann, "function", None)
+        kw = getattr(ann, "keywords", None)
+        if fn is bpy.props.FloatProperty and kw and kw.get("unit") == 'LENGTH' and "get" not in kw:
+            out[name] = (ann, kw)
+    return out
+
+
+def real_lengths(cls):
+    """Give an operator class real-length defaults (see the module docstring). Call last, after
+    every other change to the class's invoke/execute, before registration."""
+    opts = _length_options(cls)
+    if not opts:
+        return cls
+    ann = dict(cls.__dict__["__annotations__"])
+    defaults = {}
+    for name, (a, kw) in opts.items():
+        kw = dict(kw)
+        defaults[name] = kw.get("default", 0.0)
+        kw["options"] = set(kw.get("options", set())) | {'SKIP_SAVE'}
+        ann[name] = a.function(**kw)
+    cls.__annotations__ = ann
+    idname = cls.bl_idname
+    orig_invoke = getattr(cls, "invoke", None)
+    orig_execute = cls.execute
+
+    def invoke(self, context, event):
+        for name, d in defaults.items():
+            if not self.properties.is_property_set(name):
+                setattr(self, name, to_units(_memory.get((idname, name), d), context.scene))
+        if orig_invoke is not None:
+            return orig_invoke(self, context, event)
+        return self.execute(context)
+
+    def execute(self, context):
+        # called from a script with EXEC (invoke skipped) and the option not given: its declared
+        # default (metres) in scene units, as invoke would set it (invoke and the options window's
+        # redo always have the option set, so they are not touched)
+        for name, d in defaults.items():
+            if not self.properties.is_property_set(name):
+                setattr(self, name, to_units(d, context.scene))
+        res = orig_execute(self, context)
+        if 'FINISHED' in res:
+            for name in defaults:
+                _memory[(idname, name)] = to_metres(getattr(self, name), context.scene)
+        return res
+
+    invoke.__doc__ = getattr(orig_invoke, "__doc__", None)
+    execute.__doc__ = orig_execute.__doc__
+    cls.invoke = invoke
+    cls.execute = execute
+    cls._sc_length_defaults = defaults
+    return cls
+
+
+def apply_memory(op, context, idname):
+    """Set every length option of `op` that is not set yet from the session memory (or its
+    declared default), in scene units: what real_lengths' invoke does, for the options box."""
+    for name, d in getattr(type(op), "_sc_length_defaults", {}).items():
+        if not op.properties.is_property_set(name):
+            setattr(op, name, to_units(_memory.get((idname, name), d), context.scene))
+
+
+def remember_length(idname, name, units_value, scene=None):
+    _memory[(idname, name)] = to_metres(units_value, scene)
+
+
+class SURFCORE_OT_mm_scene(bpy.types.Operator):
+    """Millimetre scene, as Alias: 1 Blender unit = 1 mm (Unit Scale 0.001, lengths shown in mm) and the 3D views'
+    clip range widened to 1 mm .. 100 m so parts in millimetres are not cut away. The geometry is not changed"""
+    bl_idname = "surfcore.mm_scene"
+    bl_label = "Millimetre Scene"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def execute(self, context):
+        us = context.scene.unit_settings
+        old = scale(context.scene)
+        us.system = 'METRIC'
+        us.scale_length = 0.001
+        us.length_unit = 'MILLIMETERS'
+        for w in context.window_manager.windows:
+            for a in w.screen.areas:
+                if a.type == 'VIEW_3D':
+                    sp = a.spaces.active
+                    sp.clip_start, sp.clip_end = 1.0, 100000.0
+                    a.tag_redraw()
+        note = "" if abs(old - 0.001) < 1e-12 else \
+            f" (was {old:g} m per unit: existing geometry now reads {old / 0.001:g} times smaller in real size)"
+        self.report({'INFO'}, "Millimetre scene: 1 unit = 1 mm" + note)
+        return {'FINISHED'}
+
+
+def register():
+    bpy.utils.register_class(SURFCORE_OT_mm_scene)
+
+
+def unregister():
+    bpy.utils.unregister_class(SURFCORE_OT_mm_scene)

@@ -1,0 +1,49 @@
+# Multi Blend: observed in Alias 2027.0.1 (2026-11-11)
+
+Palette: Surfaces > Boundary Surfaces > Multi Blend (flyout of Square). Tool clip: "Creates a surface
+from two or more input edges that define a closed region."
+
+MultiBlend Control window (defaults): Edge Split Type Parameter, Edge Continuity G1 Tangent, Seam
+Continuity G1 Tangent, Shape Factor 1.0, Cross Variation off, Inner Curvature off, Star Point
+Modification Automatic, U Degree 3, V Degree 3, Single surface off; Control options: Auto Update off,
+Continuity Check off, Create History on, Chain Select on. Buttons: reset, Update, Undo All, Next.
+Option defaults file: mo_multiblend_tolG0 0.01 (cm = 0.1 mm), mo_multiblend_tolG1 0.1 degree.
+
+Prompt: "Pick curve for current edge. Click Accept for next edge or Done when finished." Each picked
+edge gets a "Continuity [G1]" label; after three edges the Accept button becomes Build.
+
+Test: `50_multiblend_hole.igs` (four degree 3 surfaces, 2 x 2 spans each, cut from one 6 x 6-span
+bicubic surface around a 50 x 50 mm hole at the origin; imported "Translation of mbhole.igs
+succeeded"). With Chain Select on, a hole edge is picked together with the tangent-continuous edges of
+the neighbours (whole straight lines across the "+"); Build then made nothing visible. With Chain
+Select off, the four hole edges were picked (three accepted, the fourth current), Build was pressed
+and greyed out, a star-point marker appeared in the middle of the hole, but no surface could be seen
+in the top view (wireframe; Multi-colour shading did not change the view). Not finished: the result
+(if any) was not inspected, so there is no Alias reference geometry yet.
+
+Surfcore v0.60.0 on the same four surfaces: one surface, degree 3 x 3, 2 x 2 spans (5 x 5 CVs),
+CV box (-25, -25, 23.5868) .. (25, 25, 31.1734), G1 within 0.004 degree on all four sides; the exact
+piece of the original surface has the same boundary and CV box z 23.5868 .. 32.2439; Surfcore's fill is
+tangent but its inside lies up to 0.39 mm from that piece (the inside shape is not prescribed by the
+edges; Surfcore keeps it near the Square surface).
+
+Second attempt (2026-11-11 04:33, Chain Select off, the four hole edges picked, Build): the Control
+Panel showed the result: **degree 3 x 3, spans 2 x 2** (the same structure as Surfcore's fill of this
+hole: degree 3 x 3, 2 x 2 spans). After Next the surface could not be picked again in the wireframe top
+view (no Information Window entry), so its CV box was not read.
+
+## Three-sided hole (2026-11-11 05:12)
+
+Test `51_multiblend_3sided.igs`: three degree 3 surfaces (3 x 3 spans) fitted to z = 300 - 0.0004 (x^2 + y^2)
++ 0.0001 x y around a triangular hole with corners (0, 300), (-260, -150), (260, -150) (in the file moved
+by (-1500, 1500)). Alias Multi Blend (defaults; the three hole edges chained by one pick, Done, Build):
+"3 picked surfaces", **degree 4 x 4, spans 1 x 1**, three patches around a star point, the seams from the
+side midpoints to the star (wireframe); CV box of all three (relative) (-260, -150, 260.06) .. (260, 300,
+300.6836).
+
+Surfcore v0.83.0 on the same input: the same layout (three patches, seams from the side midpoints to a
+star point), but degree 7 x 7; CV box (-260, -150, 260.06) .. (260, 300, 298.88) (star point 298.88; the
+true surface is 300 there). Border G1 0.000 degree, seams within 0.015 degree. Not matched: Alias' degree
+4 and its star point height.
+
+Surfcore v0.84.0: degree 4 x 4 as Alias; CV box (-260, -150, 260.06) .. (260, 300, 298.27), seams within 0.03 degree.

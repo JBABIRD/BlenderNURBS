@@ -1,0 +1,605 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""IGES import (trimmed surfaces) and Pick Chain.
+
+File > Import > IGES (Surfcore): every face becomes a Surfcore surface (its NURBS cage,
+controls off, as in Alias) with its trim loops kept in obj["sc_trim"]; the displayed
+surface is cut to the trim (holes included). Free curves become Surfcore curves.
+
+IGES structure as Alias reads it (alias_check/STRUCTURED_IGES_2027.md): the file becomes a group
+(an empty, the objects parented to it); IGES groups (402) become groups inside it, nested groups
+flattened; every level but 0 becomes an Alias layer, here a collection shared by all imports, named
+after the level's 406/3 name or "LEVEL<n>" and coloured like a coloured entity on it; objects are
+named by their 406/15 name or DE label; blanked entities are hidden.
+
+Pick Chain (pick mode "Chain", as Alias' Pick > Pick Chain): clicking one surface picks
+every surface reachable over shared edges whose gap is within the G0 tolerance and, with
+"Tangent" on, whose normals agree within the G1 angle. A sharp edge stops the spread,
+so one click on the inside of a part picks its whole B side. Ctrl+click adds a chain,
+right click removes one. Grow / Shrink add or remove one ring of neighbours.
+"""
+import json
+import os
+
+import bpy
+import numpy as np
+from bpy.props import BoolProperty, CollectionProperty, EnumProperty, FloatProperty, StringProperty
+from mathutils import geometry
+
+from .units import real_length_property
+
+TRIM_KEY = "sc_trim"
+GROUP_KEY = "sc_group"          # on empties: an Alias group (imported file or IGES 402 group)
+LAYER_KEY = "sc_layer"          # on collections: an Alias layer (IGES level)
+
+# Blender's collection colour tags, roughly as RGB, to pick the nearest for a layer colour
+_TAGS = {"COLOR_01": (0.9, 0.25, 0.2), "COLOR_02": (0.95, 0.6, 0.15), "COLOR_03": (0.95, 0.9, 0.2),
+         "COLOR_04": (0.3, 0.75, 0.3), "COLOR_05": (0.2, 0.45, 0.9), "COLOR_06": (0.6, 0.35, 0.85),
+         "COLOR_07": (0.9, 0.4, 0.7), "COLOR_08": (0.5, 0.35, 0.25)}
+
+
+def _color_tag(rgb):
+    return min(_TAGS, key=lambda t: sum((a - b) ** 2 for a, b in zip(_TAGS[t], rgb)))
+
+
+def layer_collection(context, name, color=None):
+    """The Alias layer `name` as a collection under the scene (layers are global: reused by later imports)."""
+    coll = next((c for c in bpy.data.collections if c.get(LAYER_KEY) == name), None)
+    if coll is None:
+        coll = bpy.data.collections.new(name)
+        coll[LAYER_KEY] = name
+    if coll.name not in context.scene.collection.children:
+        context.scene.collection.children.link(coll)
+    if color is not None and "sc_layer_color" not in coll:
+        coll["sc_layer_color"] = list(color)
+        coll.color_tag = _color_tag(color)
+    return coll
+
+
+def new_group(context, name, parent=None):
+    """An Alias group node: an empty at the origin (identity transform)."""
+    g = bpy.data.objects.new(name, None)
+    g.empty_display_size = 0.0
+    g[GROUP_KEY] = True
+    context.collection.objects.link(g)
+    if parent is not None:
+        g.parent = parent
+    return g
+
+
+def _parent(ob, group):
+    """Parent `ob` to an identity group without moving it."""
+    mw = ob.matrix_world.copy()
+    ob.parent = group
+    ob.matrix_parent_inverse = group.matrix_world.inverted()
+    ob.matrix_world = mw
+
+
+def _paint(ob, rgb):
+    """Object colour on the object and its display child (seen with Viewport Shading > Color > Object)."""
+    if rgb is None:
+        return
+    for o in [ob] + [c for c in ob.children if c.get("sc_display")]:
+        o.color = (rgb[0], rgb[1], rgb[2], 1.0)
+
+
+def _core():
+    from . import sc
+    return sc
+
+
+# --------------------------------------------------------------------------- trimmed display
+
+def _inside(pt, loops):
+    """Even-odd rule over all loops (outer + holes)."""
+    x, y = pt
+    c = False
+    for lp in loops:
+        n = len(lp)
+        j = n - 1
+        for i in range(n):
+            xi, yi = lp[i]
+            xj, yj = lp[j]
+            if (yi > y) != (yj > y) and x < (xj - xi) * (y - yi) / (yj - yi + 1e-300) + xi:
+                c = not c
+            j = i
+    return c
+
+
+def _inside_many(pts, loops, budget=2_000_000):
+    """Even-odd rule for many points at once (numpy). The points go in blocks so that a block times
+    a loop's length stays within `budget` values: trim loops read from files can have tens of
+    thousands of points (one had 60 000; the whole matrix would have needed 52 GB)."""
+    P = np.asarray(pts, dtype=np.float64).reshape(-1, 2)
+    inside = np.zeros(len(P), dtype=bool)
+    for lp in loops:
+        L = np.asarray(lp, dtype=np.float64)
+        if len(L) < 3:
+            continue
+        xi, yi = L[:, 0][None, :], L[:, 1][None, :]
+        xj, yj = np.roll(L[:, 0], 1)[None, :], np.roll(L[:, 1], 1)[None, :]
+        step = max(1, budget // len(L))
+        for a in range(0, len(P), step):
+            x, y = P[a:a + step, 0][:, None], P[a:a + step, 1][:, None]
+            cond = (yi > y) != (yj > y)
+            with np.errstate(divide='ignore', invalid='ignore'):
+                xc = (xj - xi) * (y - yi) / (yj - yi) + xi
+            inside[a:a + step] ^= (np.count_nonzero(cond & (x < xc), axis=1) % 2).astype(bool)
+    return inside
+
+
+def trim_regions(loops):
+    """Group trim loops into regions [(outer, [holes])] by nesting depth (even-odd rule): a surface
+    trimmed by Tubular Offset (Automatic) keeps two separate outer loops in one surface, as in Alias."""
+    loops = [lp for lp in loops if len(lp) >= 3]
+    if len(loops) <= 1:
+        return [(lp, []) for lp in loops]
+    inside = [[j for j, other in enumerate(loops) if j != i and _inside_many([lp[0]], [other])[0]]
+              for i, lp in enumerate(loops)]
+    outers = [i for i in range(len(loops)) if len(inside[i]) % 2 == 0]
+    regions = {i: [] for i in outers}
+    for i in range(len(loops)):
+        if i in regions:
+            continue
+        hosts = [j for j in inside[i] if j in regions]
+        if hosts:      # the innermost containing outer loop
+            regions[max(hosts, key=lambda j: len(inside[j]))].append(loops[i])
+    return [(loops[i], regions[i]) for i in outers]
+
+
+DISPLAY_LOOP_POINTS = 4000
+
+
+def _thin(lp, most=DISPLAY_LOOP_POINTS):
+    """At most `most` points of a trim loop for the display (files can carry 60 000); the stored
+    loop is not changed."""
+    n = len(lp)
+    if n <= most:
+        return lp
+    idx = sorted(set(int(round(k * (n - 1) / (most - 1))) for k in range(most)))
+    return [lp[i] for i in idx]
+
+
+def trimmed_mesh(surf, loops, steps=32):
+    """(verts, normals, triangles) of the surface cut to its trim loops."""
+    sc = _core()
+    du, dv, ku, kv = surf[0], surf[1], surf[2], surf[3]
+    u0, u1 = ku[du], ku[len(ku) - du - 1]
+    v0, v1 = kv[dv], kv[len(kv) - dv - 1]
+    su, sv = (u1 - u0) or 1.0, (v1 - v0) or 1.0
+    norm = lambda p: ((p[0] - u0) / su, (p[1] - v0) / sv)
+    nl = [[norm(p) for p in _thin(lp)] for lp in loops if len(lp) >= 3]
+    verts2d, edges = [], []
+    for lp in nl:
+        base = len(verts2d)
+        pts = lp[:-1] if lp[0] == lp[-1] else lp
+        verts2d += pts
+        n = len(pts)
+        edges += [(base + k, base + (k + 1) % n) for k in range(n)]
+    g = np.linspace(0.0, 1.0, steps + 1)
+    grid = np.array([(a, b) for a in g for b in g])
+    verts2d += [tuple(q) for q in grid[_inside_many(grid, nl)]]
+    out = geometry.delaunay_2d_cdt([tuple(p) for p in verts2d], edges, [], 0, 1e-9)
+    vco, _e, faces = out[0], out[1], out[2]
+    cent = np.array([[sum(vco[k][0] for k in f) / len(f), sum(vco[k][1] for k in f) / len(f)] for f in faces])
+    keep = _inside_many(cent, nl) if len(cent) else []
+    tris = [tuple(f) for f, k in zip(faces, keep) if k]
+    used = sorted({k for t in tris for k in t})
+    remap = {k: i for i, k in enumerate(used)}
+    uvs = [(u0 + vco[k][0] * su, v0 + vco[k][1] * sv) for k in used]
+    pts, nrm = sc.surface_eval(surf, uvs)
+    return pts, nrm, [tuple(remap[k] for k in t) for t in tris]
+
+
+def rebuild_trimmed_display(ob):
+    """Display mesh for a trimmed surface (called by rebuild_display)."""
+    from . import DISPLAY_KEY, display_child, surface_material, surface_tuple
+    from mathutils import Matrix
+    trim = json.loads(ob[TRIM_KEY])
+    pts, nrm, tris = trimmed_mesh(surface_tuple(ob), trim["loops"])
+    disp = display_child(ob)
+    me = bpy.data.meshes.new(ob.name + " surface")
+    me.from_pydata(pts, [], tris)
+    me.shade_smooth()
+    if disp is None:
+        disp = bpy.data.objects.new(ob.name + " surface", me)
+        for coll in ob.users_collection:
+            coll.objects.link(disp)
+        disp.parent = ob
+        disp.matrix_parent_inverse = Matrix.Identity(4)
+        disp[DISPLAY_KEY] = True
+        zebra = bpy.context.scene.surfcore_zebra if hasattr(bpy.context.scene, "surfcore_zebra") else False
+        me.materials.append(surface_material(zebra))
+    else:
+        old = disp.data
+        for m in old.materials:
+            me.materials.append(m)
+        disp.data = me
+        bpy.data.meshes.remove(old)
+    me.normals_split_custom_set_from_vertices(nrm)
+    me.update()
+
+
+# --------------------------------------------------------------------------- import
+
+class _ImportCAD:
+    """Shared IGES/STEP import. A mixin, not an Operator: registering a subclass of a registered
+    operator class makes Blender lose the parent's callbacks ("could not find function execute")."""
+    bl_options = {'REGISTER', 'UNDO', 'PRESET'}
+
+    filepath: StringProperty(subtype='FILE_PATH', options={'SKIP_SAVE'})
+    directory: StringProperty(subtype='DIR_PATH', options={'HIDDEN', 'SKIP_SAVE'})
+    files: CollectionProperty(type=bpy.types.OperatorFileListElement, options={'HIDDEN', 'SKIP_SAVE'})
+    units: EnumProperty(name="Units", items=[
+        ("SCENE", "Convert to scene units", "Use the file's unit and the scene's Unit Scale: 1000 mm become 1 m in a "
+                                            "default scene, 1000 Blender units with Unit Scale 0.001 (millimetres)"),
+        ("KEEP", "Keep numbers", "One file unit becomes one Blender unit, whatever the file's unit")], default="SCENE")
+    curves: BoolProperty(name="Curves", default=True, description="Import the free curves of the file")
+    structure: BoolProperty(name="Layers and groups", default=True,
+                            description="Levels become layer collections, groups become group empties "
+                                        "(as Alias reads the file); off: one collection per file")
+    materials: BoolProperty(name="Colours as materials", default=True,
+                            description="Every IGES colour becomes a material on the surfaces of that colour")
+
+    def invoke(self, context, event):
+        dropped = (self.filepath and os.path.isfile(self.filepath)) or (self.directory and any(f.name for f in self.files))
+        if dropped:                                     # dragged onto the window: just the options
+            return context.window_manager.invoke_props_dialog(self)
+        context.window_manager.fileselect_add(self)
+        return {'RUNNING_MODAL'}
+
+    def draw(self, context):
+        col = self.layout.column()
+        col.use_property_split = True
+        for p in ("units", "curves", "structure", "materials"):
+            col.prop(self, p)
+
+    def _paths(self):
+        names = [f.name for f in self.files if f.name]
+        if names and self.directory:
+            return [os.path.join(self.directory, n) for n in names]
+        return [self.filepath] if self.filepath else []
+
+    def execute(self, context):
+        from . import REPORT_KEY, create_cage, mm_per_unit, rebuild_display, to_local
+        from . import cadio, iges_info
+        from . import curves as crv_mod
+        sc = _core()
+        totals, all_warn, made_all, hidden_all, mats = [0, 0], [], [], [], {}
+        for path in self._paths():
+            is_step = path.lower().endswith((".stp", ".step"))
+            structure = None
+            try:
+                if is_step:
+                    faces, curves, unit_mm, warnings = sc.read_step(path)
+                    cnames = {}
+                else:
+                    faces, curves, unit_mm, warnings, structure = sc.read_iges_structured(path)
+                    cnames = iges_info.colour_names(path)
+            except Exception as e:  # malformed files must never end in a traceback
+                self.report({'ERROR'}, f"{os.path.basename(path)}: cannot read the file ({e})")
+                continue
+            warnings = list(warnings)
+            scale = unit_mm / mm_per_unit(context.scene) if self.units == "SCENE" else 1.0
+            name = os.path.splitext(os.path.basename(path))[0]
+            if structure is not None:
+                fmeta, cmeta, groups, level_names = structure
+            else:
+                fmeta, cmeta, groups, level_names = [None] * len(faces), [None] * len(curves), [], []
+            if not self.curves:
+                curves, cmeta = [], []
+            use_structure = structure is not None and self.structure
+            if use_structure:
+                coll = context.collection          # level 0: the current collection (Alias: DefaultLayer)
+            else:
+                coll = bpy.data.collections.new(name)
+                context.scene.collection.children.link(coll)
+            metas = [m for m in list(fmeta) + list(cmeta) if m is not None]
+            # a layer's colour: that of a coloured entity on it (Alias), with the file's colour name
+            layer_col = {}
+            for m in metas:
+                if m[1] > 0 and m[3] is not None and m[1] not in layer_col:
+                    layer_col[m[1]] = cnames.get(m[0], (tuple(m[3]), ""))
+            layers, group_of, file_group = {}, {}, None
+            if use_structure:
+                names = dict(level_names)
+                for m in metas:
+                    lv = m[1]
+                    if lv > 0 and lv not in layers:
+                        c = layer_collection(context, names.get(lv, f"LEVEL{lv}"),
+                                             layer_col[lv][0] if lv in layer_col else None)
+                        c[cadio.LEVEL_KEY] = int(lv)
+                        layers[lv] = c
+                file_group = new_group(context, name)
+                file_group[cadio.FILE_KEY] = True
+                for gname, members in groups:
+                    g = new_group(context, gname, file_group)
+                    for de in members:
+                        group_of.setdefault(de, g)
+            hidden = []
+
+            def place(ob, m, own_rgb):
+                """Colour (own, else its layer's), layer, group and visibility from the file."""
+                col = None
+                if m is not None:
+                    de, lv = m[0], m[1]
+                    if de in cnames:
+                        col = cnames[de]
+                    elif m[3] is not None:
+                        col = (tuple(m[3]), "")
+                    elif lv > 0 and lv in layer_col:
+                        col = layer_col[lv]
+                elif own_rgb is not None:
+                    col = (tuple(own_rgb), "")
+                if col is not None:
+                    cadio.apply_color(ob, col[0], col[1], self.materials, mats)
+                if m is None:
+                    return
+                de, lv, hide = m[0], m[1], m[2]
+                if use_structure:
+                    if lv > 0:
+                        for o in [ob] + [d for d in ob.children if d.get("sc_display")]:
+                            for c in list(o.users_collection):
+                                c.objects.unlink(o)
+                            layers[lv].objects.link(o)
+                    _parent(ob, group_of.get(de, file_group))
+                if hide:
+                    hidden.append(ob)
+
+            made = []
+            for k, (label, surf, loops, natural, color) in enumerate(faces):
+                if scale != 1.0:
+                    surf = (*surf[:6], [tuple(c * scale for c in p) for p in surf[6]], surf[7])
+                ob = create_cage(label or f"{name} {k + 1}", surf, [coll])
+                if not natural:
+                    ob[TRIM_KEY] = json.dumps({"loops": [[list(p) for p in lp] for lp in loops]})
+                try:
+                    rebuild_display(ob)
+                except Exception as e:      # one surface must not stop the import (it stays, without display)
+                    ob[REPORT_KEY] = f"Display failed: {e}"
+                    warnings.append(f"{label}: display failed ({e})")
+                place(ob, fmeta[k], color)
+                made.append(ob)
+                totals[0] += 1
+            for k, (label, c) in enumerate(curves):
+                deg, knots, pts, w = c
+                pts = [tuple(x * scale for x in p) for p in pts]
+                ob = crv_mod.new_curve_object(context, label or f"{name} curve {k + 1}", "IMPORT", pts[0])
+                for col in list(ob.users_collection):
+                    col.objects.unlink(ob)
+                coll.objects.link(ob)
+                crv_mod.write_curve(ob, (deg, list(knots), to_local(ob, pts), w), controls=False)
+                crv_mod.rebuild_display(ob)
+                place(ob, cmeta[k] if k < len(cmeta) else None, None)
+                made.append(ob)
+                totals[1] += 1
+            # blanked entities: invisible, as Alias (after all linking: hide_set needs the view layer)
+            for ob in hidden:
+                for o in [ob] + list(ob.children):
+                    o.hide_set(True)
+            made_all += made
+            hidden_all += hidden
+            all_warn += [f"{name}: {w}" for w in warnings]
+        invalidate_contacts()
+        if not made_all:
+            if not all_warn:
+                self.report({'WARNING'}, "No surfaces or curves imported")
+            return {'CANCELLED'}
+        for o in context.selected_objects:
+            o.select_set(False)
+        shown = [o for o in made_all if o not in hidden_all]
+        for o in shown:
+            o.select_set(True)
+        if shown:
+            context.view_layer.objects.active = shown[0]
+        from . import remember_selection, sync_display_selection
+        sync_display_selection(context.view_layer)
+        remember_selection(context.view_layer)
+        for w in all_warn[:50]:
+            print("Surfcore IGES:", w)
+        msg = f"Imported {totals[0]} surfaces and {totals[1]} curves"
+        files = self._paths()
+        if len(files) == 1:
+            msg += f" from {os.path.basename(files[0])}"
+        if mats:
+            msg += f", {len({m.name for m in mats.values()})} colours"
+        if all_warn:
+            msg += f" ({len(all_warn)} warnings, see the system console)"
+        self.report({'WARNING' if all_warn else 'INFO'}, msg)
+        return {'FINISHED'}
+
+
+class SURFCORE_OT_import_iges(_ImportCAD, bpy.types.Operator):
+    """Import IGES or STEP: trimmed NURBS surfaces (with holes) and curves as Surfcore objects, with the
+    file's layers, groups, names and colours"""
+    bl_idname = "surfcore.import_iges"
+    bl_label = "Import IGES / STEP (Surfcore)"
+
+    filter_glob: StringProperty(default="*.igs;*.iges;*.stp;*.step", options={'HIDDEN'})
+
+
+class SURFCORE_OT_import_step(_ImportCAD, bpy.types.Operator):
+    """Import a STEP file: B-spline, planar, cylindrical and conical faces with their edge loops"""
+    bl_idname = "surfcore.import_step"
+    bl_label = "Import STEP (Surfcore)"
+
+    filter_glob: StringProperty(default="*.stp;*.step", options={'HIDDEN'})
+
+
+class SURFCORE_FH_iges(bpy.types.FileHandler):
+    """Drag IGES / STEP files onto the 3D view"""
+    bl_idname = "SURFCORE_FH_iges"
+    bl_label = "IGES / STEP (Surfcore)"
+    bl_import_operator = "surfcore.import_iges"
+    bl_file_extensions = ".igs;.iges;.stp;.step"
+
+    @classmethod
+    def poll_drop(cls, context):
+        return context.area is not None and context.area.type == 'VIEW_3D'
+
+
+def menu_import(self, context):
+    self.layout.operator(SURFCORE_OT_import_iges.bl_idname, text="IGES / STEP (Surfcore, .igs/.iges/.stp/.step)")
+
+
+# --------------------------------------------------------------------------- Pick Chain
+
+_contacts = {"key": None, "names": [], "list": []}
+
+
+def invalidate_contacts():
+    _contacts["key"] = None
+
+
+def _faces(context):
+    from . import is_surface
+    from .picking import is_templated
+    return [o for o in context.visible_objects if is_surface(o) and not is_templated(o)]
+
+
+def _loops_of(ob):
+    from . import surface_tuple
+    if TRIM_KEY in ob:
+        return [[tuple(p) for p in lp] for lp in json.loads(ob[TRIM_KEY])["loops"]]
+    s = surface_tuple(ob)
+    du, dv, ku, kv = s[0], s[1], s[2], s[3]
+    u0, u1 = ku[du], ku[len(ku) - du - 1]
+    v0, v1 = kv[dv], kv[len(kv) - dv - 1]
+    n = 32
+    lp = [(u0 + (u1 - u0) * k / n, v0) for k in range(n)] + [(u1, v0 + (v1 - v0) * k / n) for k in range(n)] + \
+         [(u1 - (u1 - u0) * k / n, v1) for k in range(n)] + [(u0, v1 - (v1 - v0) * k / n) for k in range(n)]
+    return [lp]
+
+
+def chain_tolerances(scene):
+    s = scene.surfcore_chain
+    if s.use_construction:
+        return scene.surfcore_tol_position, (scene.surfcore_tol_angle if s.tangent else None)
+    return s.gap, (s.angle if s.tangent else None)
+
+
+def contacts(context, gap):
+    """Shared edges of all visible surfaces (cached until surfaces change)."""
+    from . import surface_tuple
+    obs = _faces(context)
+    search = max(gap * 10.0, 1e-9)
+    key = (tuple(o.name for o in obs), round(search, 12))
+    if _contacts["key"] == key:
+        return _contacts["names"], _contacts["list"]
+    data = [(surface_tuple(o, world=True), _loops_of(o)) for o in obs]
+    lst = _core().face_contacts(data, search)
+    _contacts.update(key=key, names=[o.name for o in obs], list=lst)
+    return _contacts["names"], lst
+
+
+def neighbours(names, lst, gap, angle):
+    nb = {n: set() for n in names}
+    sharp = {n: 0 for n in names}
+    for a, b, g, ang, _l in lst:
+        ok = g <= gap and (angle is None or ang <= angle)
+        if ok:
+            nb[names[a]].add(names[b])
+            nb[names[b]].add(names[a])
+        elif g <= gap:
+            sharp[names[a]] += 1
+            sharp[names[b]] += 1
+    return nb, sharp
+
+
+def chain_from(context, ob):
+    gap, angle = chain_tolerances(context.scene)
+    names, lst = contacts(context, gap)
+    if ob.name not in names:
+        return [ob], 0
+    nb, sharp = neighbours(names, lst, gap, angle)
+    seen, todo = {ob.name}, [ob.name]
+    while todo:
+        n = todo.pop()
+        for m in nb[n]:
+            if m not in seen:
+                seen.add(m)
+                todo.append(m)
+    stops = sum(sharp[n] for n in seen)
+    return [bpy.data.objects[n] for n in sorted(seen)], stops
+
+
+class SURFCORE_OT_grow_shrink(bpy.types.Operator):
+    """Grow: pick the neighbours of the picked surfaces that pass the chain tolerances.
+    Shrink: unpick the picked surfaces at the border of the selection"""
+    bl_idname = "surfcore.grow_shrink"
+    bl_label = "Grow / Shrink Selection"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    grow: BoolProperty(default=True)
+
+    def execute(self, context):
+        from . import is_surface
+        gap, angle = chain_tolerances(context.scene)
+        names, lst = contacts(context, gap)
+        nb, _ = neighbours(names, lst, gap, angle)
+        from . import display_child, remember_selection
+        sel = {o.name for o in context.selected_objects if is_surface(o)}
+        sel |= {o.parent.name for o in context.selected_objects if o.get("sc_display") and is_surface(o.parent)}
+
+        def setsel(name, state):
+            ob = bpy.data.objects[name]
+            ob.select_set(state)
+            d = display_child(ob)
+            if d is not None:
+                d.select_set(state)
+        if self.grow:
+            new = {m for n in sel if n in nb for m in nb[n]} - sel
+            for n in sel | new:
+                setsel(n, True)
+            self.report({'INFO'}, f"Grow: +{len(new)} surfaces")
+        else:
+            touch, _ = neighbours(names, lst, gap, None)     # the edge of the selection: any touching face
+            border = {n for n in sel if n in touch and any(m not in sel for m in touch[n])}
+            for n in sel:
+                setsel(n, n not in border)
+            self.report({'INFO'}, f"Shrink: -{len(border)} surfaces")
+        remember_selection(context.view_layer)
+        return {'FINISHED'}
+
+
+class SurfcoreChainSettings(bpy.types.PropertyGroup):
+    tangent: BoolProperty(name="Tangent (G1)", default=True,
+                          description="Continuity: on = G0 and G1 (stop at sharp edges); off = G0 only (any touching edge)")
+    use_construction: BoolProperty(name="Use Construction", default=False,
+                                   description="Use the construction tolerances (Position, Tangent) of the Surfacing panel")
+    gap: real_length_property("gap_m", 1e-5, name="Maximum Gap G0", min=0.0, precision=5,
+                              description="Largest gap between two surfaces that still counts as touching (Alias: 0.01 mm)")
+    angle: FloatProperty(name="Tangent Angle G1", default=1.0, min=0.0, max=90.0, precision=3,
+                         description="Largest angle (degrees) between the surface normals along the shared edge")
+
+
+def draw_chain_settings(layout, scene):
+    s = scene.surfcore_chain
+    col = layout.column(align=True)
+    col.prop(s, "tangent")
+    col.prop(s, "use_construction")
+    sub = col.column(align=True)
+    sub.enabled = not s.use_construction
+    sub.prop(s, "gap")
+    sub.prop(s, "angle")
+    row = col.row(align=True)
+    row.operator("surfcore.grow_shrink", text="Grow").grow = True
+    row.operator("surfcore.grow_shrink", text="Shrink").grow = False
+
+
+CLASSES = (SurfcoreChainSettings, SURFCORE_OT_import_iges, SURFCORE_OT_import_step, SURFCORE_OT_grow_shrink,
+           SURFCORE_FH_iges)
+
+
+def register():
+    for c in CLASSES:
+        bpy.utils.register_class(c)
+    bpy.types.Scene.surfcore_chain = bpy.props.PointerProperty(type=SurfcoreChainSettings)
+    bpy.types.TOPBAR_MT_file_import.append(menu_import)
+
+
+def unregister():
+    bpy.types.TOPBAR_MT_file_import.remove(menu_import)
+    if hasattr(bpy.types.Scene, "surfcore_chain"):
+        del bpy.types.Scene.surfcore_chain
+    for c in reversed(CLASSES):
+        bpy.utils.unregister_class(c)

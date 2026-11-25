@@ -1,0 +1,1434 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Surfcore Surfacing: Class-A style NURBS surfacing for Blender.
+
+Data model
+----------
+A surface is a *cage* object: a mesh whose vertices are the control points
+(row-major, index i * count_v + j) and whose edges draw the control net.
+The cage stores the rest of the NURBS definition in ``obj["sc_surface"]``.
+A child mesh object (``obj["sc_display"]``) shows the evaluated surface and is
+rebuilt from the cage whenever the cage changes, in Object or Edit Mode.
+
+Align history
+-------------
+Align can stay *live*: the slave cage keeps ``obj["sc_align"]`` (master name,
+edges, continuity). Whenever master or slave changes, the slave's joint rows
+are solved again, so continuity holds while you keep modelling.
+
+The exact maths runs in the Rust core (``surfcore_py``); this file is UI only.
+"""
+
+import json
+import math
+import os
+
+import bmesh
+import bpy
+import numpy as np
+import gpu
+from bpy.app.handlers import persistent
+from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty
+from gpu_extras.batch import batch_for_shader
+from mathutils import Matrix, Vector
+
+from . import corner
+from . import curves, degree_ui, importing, mmenus, picking, surftools
+from . import cadio
+from . import blendedit, cos, curveedit, diagnose, edges, editpoints, evaluate, fourpoint, handles, keypoints, measure, meshfit, meshtools, palette, panelgap, place, profileblend, prompts, shellbool, sketch, surfedit, symfillet, trimtool, tuboffset, units
+
+
+def _load_native():
+    """Load the Rust core from a private copy in the user's extension folder.
+
+    Windows keeps a loaded .pyd locked, so loading a copy leaves the packaged file free:
+    an update can replace it and a reload of the add-on picks up the new core
+    without restarting Blender. The copy is named after the source's content hash, is
+    written under a temporary name and moved into place atomically, and an existing
+    copy is only loaded when its hash matches the shipped file (never trusted blindly)."""
+    import hashlib
+    import importlib.util
+    import shutil
+    import tempfile
+    src = os.path.join(os.path.dirname(__file__), "surfcore_py.pyd")
+
+    def digest(path):
+        h = hashlib.sha256()
+        with open(path, "rb") as f:
+            for chunk in iter(lambda: f.read(1 << 20), b""):
+                h.update(chunk)
+        return h.hexdigest()
+
+    want = digest(src)
+    try:
+        base = bpy.utils.extension_path_user(__package__, path="native", create=True)
+    except Exception:
+        base = ""
+    if not base:  # fallback: a per-user folder, never a shared predictable temp path
+        base = os.path.join(os.environ.get("LOCALAPPDATA") or tempfile.gettempdir(), "surfcore_native")
+        os.makedirs(base, exist_ok=True)
+    folder = os.path.join(base, want[:24])
+    dst = os.path.join(folder, "surfcore_py.pyd")
+    if not (os.path.isfile(dst) and digest(dst) == want):
+        os.makedirs(folder, exist_ok=True)
+        tmp = f"{dst}.{os.getpid()}.tmp"
+        try:
+            shutil.copyfile(src, tmp)
+            os.replace(tmp, dst)  # may fail while an older instance has the file loaded: verify below
+        except OSError:
+            if os.path.exists(tmp):
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
+        if not (os.path.isfile(dst) and digest(dst) == want):
+            raise ImportError("surfcore: could not make a verified copy of surfcore_py.pyd")
+    # tidy: drop older copies that are not loaded (a locked file just fails and is left alone)
+    try:
+        for d in os.listdir(base):
+            if d != os.path.basename(folder):
+                shutil.rmtree(os.path.join(base, d), ignore_errors=True)
+    except OSError:
+        pass
+    spec = importlib.util.spec_from_file_location("surfcore_py", dst)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+sc = _load_native()
+curves_mod = curves
+
+SURF_KEY = "sc_surface"
+CV_KEY = "sc_cv"          # control points as doubles (mesh vertices are only float32)
+BLEND_KEY = "sc_blend"
+SBLEND_KEY = "sc_sblend"  # live Blend Surface link
+CORNER_KEY = "sc_corner"  # live corner fill link
+DISPLAY_KEY = "sc_display"
+LINK_KEY = "sc_align"
+REPORT_KEY = "sc_report"
+CONTROLS_KEY = "sc_controls"  # Alias "Controls ON/OFF": are the CVs and hulls of this surface shown (and pickable)?
+TESS_STEPS = 32
+
+EDGES = [("AUTO", "Auto", "Use the closest pair of boundaries"),
+         ("U0", "U0", "u = min"), ("U1", "U1", "u = max"),
+         ("V0", "V0", "v = min"), ("V1", "V1", "v = max")]
+LEVELS = [("G0", "G0 position", ""), ("G1", "G1 tangent", ""),
+          ("G2", "G2 curvature", ""), ("G3", "G3 curvature rate", "")]
+
+
+# --------------------------------------------------------------------------- data
+
+def is_surface(ob):
+    return ob is not None and ob.type == 'MESH' and SURF_KEY in ob
+
+
+def surf_def(ob):
+    return json.loads(ob[SURF_KEY])
+
+
+def _mesh_points(ob):
+    me = ob.data
+    if ob.mode == 'EDIT':
+        bm = bmesh.from_edit_mesh(me)
+        bm.verts.ensure_lookup_table()
+        return np.array([tuple(v.co) for v in bm.verts], dtype=np.float64)
+    co = np.zeros(len(me.vertices) * 3, dtype=np.float32)
+    me.vertices.foreach_get("co", co)
+    return co.reshape(-1, 3).astype(np.float64)
+
+
+def hull_edges(nu, nv):
+    return [(i * nv + j, i * nv + j + 1) for i in range(nu) for j in range(nv - 1)] + \
+           [(i * nv + j, (i + 1) * nv + j) for i in range(nu - 1) for j in range(nv)]
+
+
+def controls_on(ob):
+    """Alias: surface CVs/hulls are hidden until Controls ON; curves show them."""
+    if curves.is_sc_curve(ob):
+        return bool(ob.get(CONTROLS_KEY, True))
+    if not is_surface(ob):
+        return ob is not None and ob.type == 'CURVE'
+    if CONTROLS_KEY not in ob:                     # files from before Controls ON/OFF existed
+        return len(ob.data.vertices) > 0
+    return bool(ob[CONTROLS_KEY])
+
+
+def set_controls(ob, show):
+    """Show or hide the control points and hulls of a surface.
+
+    Hidden controls are not drawn and cannot be picked: the cage mesh is emptied and the
+    control points live only in obj["sc_cv"] (doubles). Showing them rebuilds the hull net.
+    Must be called in object mode."""
+    if curves.is_sc_curve(ob) and ob.mode != 'EDIT':
+        was = controls_on(ob)
+        curves.write_curve(ob, curves.curve_tuple(ob), controls=show)
+        return was != bool(show)
+    if not is_surface(ob) or ob.mode == 'EDIT':
+        return False
+    pts = cage_points(ob)
+    d = surf_def(ob)
+    me = ob.data
+    has = len(me.vertices) > 0
+    ob[CV_KEY] = [c for p in pts for c in p]
+    ob[CONTROLS_KEY] = bool(show)
+    if bool(show) == has:
+        return False
+    me.clear_geometry()
+    if show:
+        me.from_pydata(pts, hull_edges(d["nu"], d["nv"]), [])
+    me.update()
+    return True
+
+
+def cage_points(ob):
+    """Control points in the cage's local space, in double precision.
+
+    The doubles in obj["sc_cv"] are the truth. A vertex whose float32 mesh
+    position no longer equals the rounded double was moved by the user, so
+    the mesh value wins for that vertex only.
+    """
+    m = _mesh_points(ob)
+    stored = ob.get(CV_KEY)
+    if m.size == 0 and stored is not None:          # controls off: the doubles are all there is
+        return [tuple(p) for p in np.array(stored, dtype=np.float64).reshape(-1, 3)]
+    if stored is not None and len(stored) == m.size:
+        s = np.array(stored, dtype=np.float64).reshape(-1, 3)
+        same = np.all(s.astype(np.float32).astype(np.float64) == m, axis=1)
+        m[same] = s[same]
+    return [tuple(p) for p in m]
+
+
+
+def _mat(ob):
+    return np.array(ob.matrix_world, dtype=np.float64)
+
+
+def to_world(ob, pts):
+    """Local -> world in double precision (mathutils works in float32)."""
+    P = np.asarray(pts, dtype=np.float64)
+    M = _mat(ob)
+    return [tuple(r) for r in P @ M[:3, :3].T + M[:3, 3]]
+
+
+def to_local(ob, pts):
+    P = np.asarray(pts, dtype=np.float64)
+    Mi = np.linalg.inv(_mat(ob))
+    return [tuple(r) for r in P @ Mi[:3, :3].T + Mi[:3, 3]]
+
+
+def surface_tuple(ob, world=False):
+    d = surf_def(ob)
+    pts = cage_points(ob)
+    if world:
+        pts = to_world(ob, pts)
+    return (d["du"], d["dv"], d["ku"], d["kv"], d["nu"], d["nv"], pts, d.get("w"))
+
+
+def set_cage_points(ob, pts_local):
+    """Write control points (doubles + float32 mesh); returns True when anything moved."""
+    old = cage_points(ob)
+    if len(old) == len(pts_local) and all(
+            abs(a[0] - b[0]) + abs(a[1] - b[1]) + abs(a[2] - b[2]) < 1e-14 for a, b in zip(old, pts_local)):
+        return False
+    flat = [c for p in pts_local for c in p]
+    ob[CV_KEY] = flat
+    if len(ob.data.vertices) == len(pts_local):
+        ob.data.vertices.foreach_set("co", flat)
+        ob.data.update()
+    return True
+
+
+def display_child(ob):
+    for c in ob.children:
+        if c.get(DISPLAY_KEY):
+            return c
+    return None
+
+
+def surface_material(zebra):
+    name = "Surfcore Zebra" if zebra else "Surfcore Surface"
+    mat = bpy.data.materials.get(name)
+    if mat:
+        return mat
+    mat = bpy.data.materials.new(name)
+    mat.use_nodes = True
+    nt = mat.node_tree
+    nt.nodes.clear()
+    out = nt.nodes.new("ShaderNodeOutputMaterial")
+    if zebra:
+        tc = nt.nodes.new("ShaderNodeTexCoord")
+        sep = nt.nodes.new("ShaderNodeSeparateXYZ")
+        mul = nt.nodes.new("ShaderNodeMath"); mul.operation = 'MULTIPLY'; mul.inputs[1].default_value = 40.0
+        sin = nt.nodes.new("ShaderNodeMath"); sin.operation = 'SINE'
+        ramp = nt.nodes.new("ShaderNodeValToRGB"); ramp.color_ramp.interpolation = 'CONSTANT'
+        ramp.color_ramp.elements[0].color = (0.02, 0.02, 0.02, 1)
+        ramp.color_ramp.elements[1].position = 0.5
+        ramp.color_ramp.elements[1].color = (0.95, 0.95, 0.95, 1)
+        em = nt.nodes.new("ShaderNodeEmission")
+        nt.links.new(tc.outputs["Reflection"], sep.inputs[0])
+        nt.links.new(sep.outputs["Z"], mul.inputs[0])
+        nt.links.new(mul.outputs[0], sin.inputs[0])
+        nt.links.new(sin.outputs[0], ramp.inputs[0])
+        nt.links.new(ramp.outputs[0], em.inputs[0])
+        nt.links.new(em.outputs[0], out.inputs[0])
+    else:
+        bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
+        bsdf.inputs["Base Color"].default_value = (0.55, 0.6, 0.66, 1)
+        bsdf.inputs["Roughness"].default_value = 0.25
+        nt.links.new(bsdf.outputs[0], out.inputs[0])
+    return mat
+
+
+def rebuild_display(ob):
+    """Re-tessellate the display child from the cage."""
+    if importing.TRIM_KEY in ob:
+        importing.rebuild_trimmed_display(ob)
+        _comb_cache.pop(ob.name, None)
+        return
+    surf = surface_tuple(ob)
+    verts, normals = sc.tessellate(surf, TESS_STEPS, TESS_STEPS)
+    disp = display_child(ob)
+    r = TESS_STEPS + 1
+    if disp is None or len(disp.data.vertices) != len(verts):
+        me = bpy.data.meshes.new(ob.name + " surface")
+        faces = [(i * r + j, (i + 1) * r + j, (i + 1) * r + j + 1, i * r + j + 1)
+                 for i in range(TESS_STEPS) for j in range(TESS_STEPS)]
+        me.from_pydata(verts, [], faces)
+        me.shade_smooth()
+        if disp is None:
+            disp = bpy.data.objects.new(ob.name + " surface", me)
+            for coll in ob.users_collection:
+                coll.objects.link(disp)
+            disp.parent = ob
+            disp.matrix_parent_inverse = Matrix.Identity(4)
+            disp[DISPLAY_KEY] = True
+            disp.hide_select = False    # selected together with its cage: it carries the pick highlight
+            zebra = bpy.context.scene.surfcore_zebra if hasattr(bpy.context.scene, "surfcore_zebra") else False
+            me.materials.append(surface_material(zebra))
+        else:
+            old = disp.data
+            for m in old.materials:
+                me.materials.append(m)
+            disp.data = me
+            bpy.data.meshes.remove(old)
+    else:
+        disp.data.vertices.foreach_set("co", [c for v in verts for c in v])
+    if disp.name != ob.name + " surface":
+        disp.name = ob.name + " surface"
+    disp.data.normals_split_custom_set_from_vertices(normals)
+    disp.data.update()
+    _comb_cache.pop(ob.name, None)
+
+
+def edge_row(d, pts, edge):
+    nu, nv = d["nu"], d["nv"]
+    if edge == "U0":
+        return [pts[j] for j in range(nv)]
+    if edge == "U1":
+        return [pts[(nu - 1) * nv + j] for j in range(nv)]
+    if edge == "V0":
+        return [pts[i * nv] for i in range(nu)]
+    return [pts[i * nv + nv - 1] for i in range(nu)]
+
+
+def auto_edges(master, slave):
+    """Closest pair of boundaries, judged on the boundary control rows (world space)."""
+    dm, ds = surf_def(master), surf_def(slave)
+    pm, ps = surface_tuple(master, True)[6], surface_tuple(slave, True)[6]
+    best = None
+    for em in ("U0", "U1", "V0", "V1"):
+        a = edge_row(dm, pm, em)
+        for es in ("U0", "U1", "V0", "V1"):
+            b = edge_row(ds, ps, es)
+            ends = [(Vector(a[0]), Vector(a[-1]))]
+            pairs = [(Vector(b[0]), Vector(b[-1])), (Vector(b[-1]), Vector(b[0]))]
+            score = min((ends[0][0] - p[0]).length + (ends[0][1] - p[1]).length for p in pairs)
+            mid_a = sum((Vector(p) for p in a), Vector()) / len(a)
+            mid_b = sum((Vector(p) for p in b), Vector()) / len(b)
+            score += (mid_a - mid_b).length
+            if best is None or score < best[0]:
+                best = (score, em, es)
+    return best[1], best[2]
+
+
+def do_align(slave, master, master_edge, slave_edge, level, tangent_scale):
+    """Run Align in world space and write the slave cage. Returns (moved, betas, far)."""
+    m = surface_tuple(master, world=True)
+    s = surface_tuple(slave, world=True)
+    new, betas, far = sc.align_surface(m, master_edge, s, slave_edge, level, tangent_scale)
+    if tuple(new[:2]) != tuple(s[:2]) or new[4:6] != s[4:6] or list(new[2]) != list(s[2]) or list(new[3]) != list(s[3]):
+        # Align made the boundary compatible (degree raised, knots inserted, as Alias): a new structure
+        from .degree_ui import write_surface
+        write_surface(slave, (*new[:6], to_local(slave, new[6]), new[7]))
+        return True, betas, far
+    moved = set_cage_points(slave, to_local(slave, new[6]))
+    return moved, betas, far
+
+
+def check(slave, master, master_edge, slave_edge, scene):
+    m = surface_tuple(master, world=True)
+    s = surface_tuple(slave, world=True)
+    lv, gap, ang, crel = sc.surface_continuity(
+        m, master_edge, s, slave_edge, 40,
+        scene.surfcore_tol_position, scene.surfcore_tol_angle, scene.surfcore_tol_curv / 100.0)
+    text = f"{lv}  gap {gap:.1e}  angle {ang:.1e} deg  curvature diff {crel * 100:.3f}%"
+    slave[REPORT_KEY] = text
+    return lv, text
+
+
+
+# --------------------------------------------------------------------------- curves (Blend Curve)
+
+def _clamped_knots(degree, n):
+    spans = n - degree
+    return [0.0] * (degree + 1) + [i / spans for i in range(1, spans)] + [1.0] * (degree + 1)
+
+
+def curve_segments_world(ob):
+    """All spans of the first spline of a curve object as curve tuples in world space."""
+    if curves.is_sc_curve(ob):
+        return [curves.curve_tuple(ob, world=True)]
+    sp = ob.data.splines[0]
+    W = lambda v: to_world(ob, [tuple(v[:3])])[0]
+    if sp.type == 'BEZIER':
+        bp = sp.bezier_points
+        segs = []
+        for k in range(len(bp) - 1):
+            pts = [W(bp[k].co), W(bp[k].handle_right), W(bp[k + 1].handle_left), W(bp[k + 1].co)]
+            segs.append((3, [0.0] * 4 + [1.0] * 4, pts, None))
+        return segs
+    if BLEND_KEY in ob and CV_KEY in ob:
+        flat = list(ob[CV_KEY])
+        pts = to_world(ob, [tuple(flat[k:k + 3]) for k in range(0, len(flat), 3)])
+    else:
+        pts = [W(tuple(p.co)) for p in sp.points]
+    if sp.type == 'POLY':
+        return [(1, _clamped_knots(1, len(pts)), pts, None)]
+    if sp.use_cyclic_u or not sp.use_endpoint_u or sp.use_bezier_u:
+        raise ValueError("only open NURBS splines with 'Endpoint' on are supported")
+    deg = sp.order_u - 1
+    w = [p.co[3] for p in sp.points]
+    return [(deg, _clamped_knots(deg, len(pts)), pts, None if all(abs(x - 1) < 1e-12 for x in w) else w)]
+
+
+def curve_end_tuple(ob, end):
+    """Curve tuple of the span touching `end` ('start'/'end') of the object's first spline."""
+    segs = curve_segments_world(ob)
+    return segs[-1] if end == "end" else segs[0]
+
+
+def curve_end_point(ob, end):
+    t = curve_end_tuple(ob, end)
+    return Vector(t[2][-1] if end == "end" else t[2][0])
+
+
+def is_curve(ob):
+    if curves.is_sc_curve(ob):
+        return len(curves.curve_def(ob)["knots"]) >= 2
+    return ob is not None and ob.type == 'CURVE' and len(ob.data.splines) > 0
+
+
+def blend_input(ob, end, frac):
+    """The curve piece a blend leaves from: the end segment, cut at `frac` (0..1 along it) when the blend
+    point was moved along the curve (Blend Curve Edit); `end` says which side the blend leaves from."""
+    t = curve_end_tuple(ob, end)
+    if frac is None or not 1e-9 < frac < 1 - 1e-9:
+        return t
+    left, right = sc.curve_split(t, float(frac))
+    return left if end == "end" else right
+
+
+def make_or_update_blend(blend, link):
+    a, b = bpy.data.objects.get(link["a"]), bpy.data.objects.get(link["b"])
+    ta, tb = blend_input(a, link["end_a"], link.get("pa")), blend_input(b, link["end_b"], link.get("pb"))
+    deg, knots, pts, _ = sc.blend_curve(ta, link["end_a"], tb, link["end_b"], link["la"], link["lb"],
+                                        link.get("ta", 1.0), link.get("tb", 1.0))
+    if blend is None:
+        cu = bpy.data.curves.new("Blend", 'CURVE')
+        cu.dimensions = '3D'
+        sp = cu.splines.new('NURBS')
+        sp.points.add(len(pts) - 1)
+        sp.order_u = deg + 1
+        sp.use_endpoint_u = True
+        sp.resolution_u = 32
+        blend = bpy.data.objects.new("Blend", cu)
+        for coll in a.users_collection:
+            coll.objects.link(blend)
+    sp = blend.data.splines[0]
+    if len(sp.points) != len(pts) or sp.order_u != deg + 1:
+        blend.data.splines.clear()
+        sp = blend.data.splines.new('NURBS')
+        sp.points.add(len(pts) - 1)
+        sp.order_u = deg + 1
+        sp.use_endpoint_u = True
+        sp.resolution_u = 32
+    local = to_local(blend, pts)
+    old = blend.get(CV_KEY)
+    flat = [c for p in local for c in p]
+    if old is None or len(old) != len(flat) or any(abs(x - y) > 1e-14 for x, y in zip(old, flat)):
+        blend[CV_KEY] = flat
+        for p, q in zip(sp.points, local):
+            p.co = (q[0], q[1], q[2], 1.0)
+        blend.data.update_tag()
+    blend[BLEND_KEY] = json.dumps(link)
+    sc_ = bpy.context.scene
+    tol = (sc_.surfcore_tol_position, sc_.surfcore_tol_angle, sc_.surfcore_tol_curv / 100.0)
+    btuple = (deg, knots, pts, None)
+    ra = sc.curve_continuity(ta, link["end_a"], btuple, "start", *tol)
+    rb = sc.curve_continuity(btuple, "end", tb, link["end_b"], *tol)
+    blend[REPORT_KEY] = f"start {ra[0]} (angle {ra[2]:.1e}, curv {ra[3] * 100:.3f}%)  end {rb[0]} (angle {rb[2]:.1e}, curv {rb[3] * 100:.3f}%)"
+    _comb_cache.pop(blend.name, None)
+    return blend
+
+
+def _blends_using(name):
+    return [o for o in bpy.data.objects if BLEND_KEY in o
+            and name in (json.loads(o[BLEND_KEY])["a"], json.loads(o[BLEND_KEY])["b"])]
+
+
+
+# --------------------------------------------------------------------------- Blend Surface
+
+def create_cage(name, surf_world, collections):
+    """New surface cage object (identity transform) from a world-space surface tuple."""
+    du, dv, ku, kv, nu, nv, pts, weights = surf_world
+    me = bpy.data.meshes.new(name)
+    edges = [(i * nv + j, i * nv + j + 1) for i in range(nu) for j in range(nv - 1)] + \
+            [(i * nv + j, (i + 1) * nv + j) for i in range(nu - 1) for j in range(nv)]
+    me.from_pydata([tuple(p) for p in pts], edges, [])
+    ob = bpy.data.objects.new(name, me)
+    for coll in collections:
+        coll.objects.link(ob)
+    sdef = {"du": du, "dv": dv, "ku": list(ku), "kv": list(kv), "nu": nu, "nv": nv}
+    if weights is not None:
+        sdef["w"] = list(weights)               # rational surface (exact fillets, cylinders ...)
+    ob[SURF_KEY] = json.dumps(sdef)
+    ob[CV_KEY] = [c for p in pts for c in p]
+    ob.show_in_front = True
+    set_controls(ob, False)          # Alias default: surface CVs and hulls are off
+    return ob
+
+
+def _sblends_using(name):
+    out = []
+    for o in bpy.data.objects:
+        if SBLEND_KEY in o:
+            l = json.loads(o[SBLEND_KEY])
+            if name in (l["a"], l["b"]):
+                out.append(o)
+    return out
+
+
+def make_or_update_sblend(ob, link):
+    a, b = bpy.data.objects.get(link["a"]), bpy.data.objects.get(link["b"])
+    if not (is_surface(a) and is_surface(b)):
+        raise ValueError("a source surface of this blend is missing")
+    res = sc.blend_surface(surface_tuple(a, True), link["edge_a"], surface_tuple(b, True), link["edge_b"],
+                           link["la"], link["lb"], link.get("ta", 1.0), link.get("tb", 1.0))
+    if ob is None:
+        ob = create_cage("Blend Surface", res, a.users_collection)
+    else:
+        d = surf_def(ob)
+        if (d["dv"], d["nu"], d["nv"]) != (res[1], res[4], res[5]):
+            # structure changed (other continuity): rebuild the cage mesh
+            me = ob.data
+            nu, nv = res[4], res[5]
+            edges = [(i * nv + j, i * nv + j + 1) for i in range(nu) for j in range(nv - 1)] + \
+                    [(i * nv + j, (i + 1) * nv + j) for i in range(nu - 1) for j in range(nv)]
+            new = bpy.data.meshes.new(me.name)
+            local = to_local(ob, res[6])
+            new.from_pydata(local, edges, [])
+            ob.data = new
+            bpy.data.meshes.remove(me)
+            ob[SURF_KEY] = json.dumps({"du": res[0], "dv": res[1], "ku": res[2], "kv": res[3], "nu": nu, "nv": nv})
+            ob[CV_KEY] = [c for p in local for c in p]
+            if not controls_on(ob):
+                set_controls(ob, False)
+        else:
+            set_cage_points(ob, to_local(ob, res[6]))
+    ob[SBLEND_KEY] = json.dumps(link)
+    sc_ = bpy.context.scene
+    tol = (sc_.surfcore_tol_position, sc_.surfcore_tol_angle, sc_.surfcore_tol_curv / 100.0)
+    bw = surface_tuple(ob, True)
+    ra = sc.surface_continuity(surface_tuple(a, True), link["edge_a"], bw, "V0", 40, *tol)
+    rb = sc.surface_continuity(surface_tuple(b, True), link["edge_b"], bw, "V1", 40, *tol)
+    ob[REPORT_KEY] = f"{link['a']}: {ra[0]} (curv {ra[3] * 100:.3f}%)   {link['b']}: {rb[0]} (curv {rb[3] * 100:.3f}%)"
+    rebuild_display(ob)
+    return ob
+
+
+
+# --------------------------------------------------------------------------- Corner Fill
+
+def _corner_groups_using(name):
+    groups = {}
+    for o in bpy.data.objects:
+        if CORNER_KEY in o:
+            l = json.loads(o[CORNER_KEY])
+            if name in l["blends"]:
+                groups.setdefault(tuple(l["blends"]), []).append(o)
+    return groups
+
+
+def make_or_update_corner(blend_names, quads=None, collections=None):
+    blends = [bpy.data.objects.get(n) for n in blend_names]
+    if not all(is_surface(b) for b in blends):
+        raise ValueError("a blend of this corner is missing")
+    tuples = [surface_tuple(b, True) for b in blends]
+    loop = corner.build_loop(tuples)
+    pts = corner.solve(loop)
+    if quads is None:
+        quads = []
+        for k in range(3):
+            quads.append(create_cage(f"Corner {k}", sc.bezier_surface(corner.CV, corner.CV, pts[k]), collections))
+    else:
+        quads = sorted(quads, key=lambda o: json.loads(o[CORNER_KEY])["k"])
+        for k, q in enumerate(quads):
+            set_cage_points(q, to_local(q, pts[k]))
+    sc_ = bpy.context.scene
+    tol = (sc_.surfcore_tol_position, sc_.surfcore_tol_angle, sc_.surfcore_tol_curv / 100.0)
+    QT = [surface_tuple(q, True) for q in quads]
+    for k, q in enumerate(quads):
+        q[CORNER_KEY] = json.dumps({"blends": list(blend_names), "k": k})
+        s_own, s_prev, kn = loop[k], loop[(k - 1) % 3], (k + 1) % 3
+        o1 = sc.surface_continuity(QT[k], "V0", tuples[s_own["b"]], s_own["edge"], 40, *tol)
+        o2 = sc.surface_continuity(QT[k], "U0", tuples[s_prev["b"]], s_prev["edge"], 40, *tol)
+        inner = sc.surface_continuity(QT[k], "U1", QT[kn], "V1", 40, *tol)
+        q[REPORT_KEY] = (f"blends {o1[0]}/{o2[0]} (curv {max(o1[3], o2[3]) * 100:.3f}%)  "
+                         f"seam {inner[0]} (angle {inner[2]:.1e} deg)")
+        rebuild_display(q)
+    return quads
+
+
+# --------------------------------------------------------------------------- live updates
+
+_busy = False
+
+
+def _slaves_of(name):
+    return [o for o in bpy.data.objects if is_surface(o) and LINK_KEY in o
+            and json.loads(o[LINK_KEY]).get("master") == name]
+
+
+def refresh(ob, depth=0):
+    """Rebuild the display of `ob`, re-apply its own Align link, then update its slaves."""
+    if depth > 16:
+        return
+    link = json.loads(ob[LINK_KEY]) if LINK_KEY in ob else None
+    if link and ob.mode != 'EDIT':
+        master = bpy.data.objects.get(link["master"])
+        if is_surface(master):
+            try:
+                do_align(ob, master, link["master_edge"], link["slave_edge"], link["level"], link.get("tangent_scale", 1.0))
+                check(ob, master, link["master_edge"], link["slave_edge"], bpy.context.scene)
+            except ValueError as e:
+                ob[REPORT_KEY] = f"Align failed: {e}"
+    rebuild_display(ob)
+    for s in _slaves_of(ob.name):
+        refresh(s, depth + 1)
+    fed = [ob.name]
+    for bl in _sblends_using(ob.name):
+        try:
+            make_or_update_sblend(bl, json.loads(bl[SBLEND_KEY]))
+        except ValueError as e:
+            bl[REPORT_KEY] = f"Blend Surface failed: {e}"
+        fed.append(bl.name)
+        for s in _slaves_of(bl.name):
+            refresh(s, depth + 1)
+    done = set()
+    for name in fed:
+        for key, quads in _corner_groups_using(name).items():
+            if key in done:
+                continue
+            done.add(key)
+            try:
+                make_or_update_corner(list(key), quads)
+            except ValueError as e:
+                for q in quads:
+                    q[REPORT_KEY] = f"Corner fill failed: {e}"
+
+
+_sel_state = {}
+
+
+def _sel_key(disp, cage):
+    """Key of the remembered selection state: the objects themselves, not their names (a deleted
+    object's name is soon reused, and its stale state then deselected the new object)."""
+    return (getattr(disp, "session_uid", disp.name), getattr(cage, "session_uid", cage.name))
+
+
+def sync_display_selection(view_layer):
+    """A surface is picked through its cage; its displayed surface shows the highlight.
+    Whichever of the two changed since the last look decides the state of both."""
+    if bpy.context.mode != 'OBJECT':
+        return
+    for disp in view_layer.objects:
+        if disp is None:              # a just-deleted object, until Blender updates the view layer
+            continue
+        if not disp.get(DISPLAY_KEY) or disp.parent is None:
+            continue
+        cage = disp.parent
+        if disp.hide_select:
+            disp.hide_select = False
+        try:
+            c, d = cage.select_get(view_layer=view_layer), disp.select_get(view_layer=view_layer)
+        except RuntimeError:
+            continue
+        key = _sel_key(disp, cage)
+        if c == d:
+            _sel_state[key] = (c, d)
+            continue
+        last = _sel_state.get(key, (not c, d))           # unknown history: the cage decides
+        state = d if d != last[1] and c == last[0] else c
+        if c != state:
+            cage.select_set(state, view_layer=view_layer)
+        if d != state:
+            disp.select_set(state, view_layer=view_layer)
+        if state and view_layer.objects.active is disp:
+            view_layer.objects.active = cage
+        _sel_state[key] = (state, state)
+    if len(_sel_state) > 4096:                           # forget objects that are gone
+        live = {_sel_key(o, o.parent) for o in view_layer.objects if o.get(DISPLAY_KEY) and o.parent is not None}
+        for k in [k for k in _sel_state if k not in live]:
+            del _sel_state[k]
+
+
+AREA_SELECT_OPS = {"VIEW3D_OT_select_box", "VIEW3D_OT_select_circle", "VIEW3D_OT_select_lasso"}
+_area_pick = {"op": None, "sel": set()}
+
+
+def filter_area_pick(scene, view_layer):
+    """Alias: a box pick takes only what the pick mode allows (checked in Alias 2027: Pick Component
+    with only Curves on, a box over a line lying on a surface picks the line only; with Pick Object
+    the surface behind is picked too). Blender's box / circle / lasso select knows nothing of the pick
+    mode, so right after one ran, drop what it added that the mode does not pick (single clicks are
+    filtered by picking.pick_object_at already)."""
+    def picked():
+        return {o.session_uid for o in view_layer.objects if o.select_get(view_layer=view_layer)}
+    sel = picked()
+    try:
+        ops = bpy.context.window_manager.operators
+        last = ops[-1] if len(ops) else None
+        if last is None or last.bl_idname not in AREA_SELECT_OPS:
+            return
+        try:
+            props = repr(sorted(last.properties.items()))
+        except (AttributeError, TypeError):
+            props = ""
+        key = (last.as_pointer(), last.bl_idname, len(ops), props)
+        if key == _area_pick["op"]:
+            return
+        _area_pick["op"] = key
+        # the box hits displayed surfaces and curves, not their cages: the display decides for both
+        # (else a box that re-picks an already picked surface, Set mode, left it unpicked: the box
+        # cleared the cage and the selection sync then sided with the cage)
+        how = getattr(last.properties, "mode", "SET")
+        for disp in view_layer.objects:
+            if disp is None:              # a just-deleted object, until Blender updates the view layer
+                continue
+            if not disp.get(DISPLAY_KEY) or disp.parent is None:
+                continue
+            cage = disp.parent
+            try:
+                c, d = cage.select_get(view_layer=view_layer), disp.select_get(view_layer=view_layer)
+            except RuntimeError:
+                continue
+            state = (c and d) if how in {"SUB", "AND"} else (c or d)
+            if c != state:
+                cage.select_set(state, view_layer=view_layer)
+            if d != state:
+                disp.select_set(state, view_layer=view_layer)
+            _sel_state[_sel_key(disp, cage)] = (state, state)
+        sel = picked()
+        mode = getattr(scene, "surfcore_pick_mode", "OBJECT")
+        if mode not in {"OBJECT", "CURVES", "SURFACES", "TEMPLATE", "COS", "LOCATOR"}:
+            return
+        from .picking import matches, owner
+        old = _area_pick["sel"]
+        new = sel - old
+        if how not in {"SUB", "AND"}:   # Alias: a group is picked through its members (set again below)
+            for ob in [o for o in view_layer.objects if o.get("sc_group") and o.select_get(view_layer=view_layer)]:
+                ob.select_set(False, view_layer=view_layer)
+        new = {o.session_uid for o in view_layer.objects if o.session_uid in new and not o.get("sc_group")}
+        for ob in [o for o in view_layer.objects if o.session_uid in new]:
+            o = owner(ob)
+            if o is None or matches(o, mode):
+                continue
+            for x in [o] + [c for c in o.children if c.get(DISPLAY_KEY)]:
+                if x.select_get(view_layer=view_layer):
+                    x.select_set(False, view_layer=view_layer)
+            if view_layer.objects.active is o:
+                view_layer.objects.active = None
+        if mode == "OBJECT":            # Alias' Pick Object takes whole top-level groups
+            from .picking import group_members, top_group
+            sel = picked()
+            if how in {"SUB", "AND"}:
+                obs = [o for o in view_layer.objects if o.session_uid in old - sel and not o.get("sc_group")]
+                state = False
+            else:
+                obs = [o for o in view_layer.objects if o.session_uid in sel and not o.get("sc_group")]
+                state = True
+            for g in {top_group(owner(o)) for o in obs} - {None}:
+                for x in group_members(g):
+                    x.select_set(state, view_layer=view_layer)
+        sel = picked()
+    finally:
+        _area_pick["sel"] = sel
+
+
+def remember_selection(view_layer):
+    """Take the current selection as the reference, so the next sync changes nothing."""
+    for disp in view_layer.objects:
+        if disp is None:              # a just-deleted object, until Blender updates the view layer
+            continue
+        if disp.get(DISPLAY_KEY) and disp.parent is not None:
+            try:
+                _sel_state[_sel_key(disp, disp.parent)] = (disp.parent.select_get(view_layer=view_layer),
+                                                           disp.select_get(view_layer=view_layer))
+            except RuntimeError:
+                pass
+
+
+_fix_pending = False
+
+
+def _drop_displays_from_edit_mode():
+    """Displayed surfaces and curves are drawing meshes, never control points: if one ended
+    up in Edit Mode (for example with Tab), leave Edit Mode and come back with the cages only."""
+    global _fix_pending, _busy
+    _fix_pending = False
+    ctx = bpy.context
+    win = ctx.window_manager.windows[0] if ctx.window_manager.windows else None
+    if win is None:
+        return None
+    with ctx.temp_override(window=win):
+        if ctx.mode != 'EDIT_MESH':
+            return None
+        in_mode = list(ctx.objects_in_mode)
+        if not any(o.get(DISPLAY_KEY) for o in in_mode):
+            return None
+        cages = [o for o in in_mode if not o.get(DISPLAY_KEY)]
+        active = ctx.view_layer.objects.active
+        _busy = True
+        try:
+            bpy.ops.object.mode_set(mode='OBJECT')
+            for o in ctx.view_layer.objects:
+                if o.select_get():
+                    o.select_set(False)
+            for o in cages:
+                o.select_set(True)
+            if cages:
+                ctx.view_layer.objects.active = active if active in cages else cages[0]
+                remember_selection(ctx.view_layer)
+                bpy.ops.object.mode_set(mode='EDIT')
+            else:
+                remember_selection(ctx.view_layer)
+        finally:
+            _busy = False
+    return None
+
+
+@persistent
+def on_depsgraph_update(scene, depsgraph):
+    global _busy, _fix_pending
+    if _busy:
+        return
+    try:
+        _busy = True
+        if bpy.context.mode == 'EDIT_MESH':
+            if not _fix_pending and any(o.get(DISPLAY_KEY) for o in bpy.context.objects_in_mode):
+                _fix_pending = True
+                bpy.app.timers.register(_drop_displays_from_edit_mode, first_interval=0.0)
+        else:
+            if bpy.context.mode == 'OBJECT':
+                filter_area_pick(scene, depsgraph.view_layer)
+            sync_display_selection(depsgraph.view_layer)
+    except (AttributeError, ReferenceError):
+        pass
+    finally:
+        _busy = False
+    changed, curves = [], []
+    for upd in depsgraph.updates:
+        idb = upd.id.original if hasattr(upd.id, "original") else upd.id
+        if not isinstance(idb, bpy.types.Object) or not (upd.is_updated_geometry or upd.is_updated_transform):
+            continue
+        if is_surface(idb):
+            changed.append(idb)
+        elif is_curve(idb):
+            curves.append(idb)
+        elif cadio.is_foreign(idb):          # made by the Surfcore IGES add-on: make it a Surfcore object
+            cadio.schedule_adopt()
+    for c in curves:
+        try:  # one bad object (e.g. malformed sc_* data from a .blend) must not stop the others
+            _comb_cache.pop(c.name, None)
+            if globals()["curves_mod"].is_sc_curve(c):
+                globals()["curves_mod"].refresh(c)
+            surftools.update_builds_using(c.name)
+        except Exception as e:
+            print(f"surfcore: update of curve {c.name!r} failed: {e!r}")
+    if changed:
+        importing.invalidate_contacts()
+    if not changed and not curves:
+        return
+    _busy = True
+    try:
+        seen = set()
+        for ob in changed:
+            if ob.name not in seen:
+                seen.add(ob.name)
+                try:
+                    refresh(ob)
+                    surftools.update_builds_using(ob.name)      # offsets, fillets, flanges ... follow
+                except Exception as e:
+                    print(f"surfcore: update of {ob.name!r} failed: {e!r}")
+        todo = [c.name for c in curves]
+        done = set()
+        while todo:
+            name = todo.pop()
+            try:
+                users = _blends_using(name)
+            except Exception as e:
+                print(f"surfcore: blend lookup for {name!r} failed: {e!r}")
+                continue
+            for bl in users:
+                if bl.name in done:
+                    continue
+                done.add(bl.name)
+                try:
+                    make_or_update_blend(bl, json.loads(bl[BLEND_KEY]))
+                except Exception as e:
+                    bl[REPORT_KEY] = f"Blend failed: {e}"
+                todo.append(bl.name)
+    finally:
+        _busy = False
+
+
+# --------------------------------------------------------------------------- comb overlay
+
+_comb_cache = {}
+_draw_handle = None
+
+
+def _comb_lines(ob, scene):
+    key = ob.name
+    if key in _comb_cache:
+        return _comb_cache[key]
+    surf = surface_tuple(ob, world=True)
+    lines = []
+    dirs = {"V": ["v"], "U": ["u"], "BOTH": ["u", "v"]}[scene.surfcore_comb_dir]
+    for d in dirs:
+        for iso in sc.iso_combs(surf, d, scene.surfcore_comb_count, 48, scene.surfcore_comb_scale):
+            for k, (p, t) in enumerate(iso):
+                lines += [p, t]
+                if k:
+                    lines += [iso[k - 1][1], t]
+    _comb_cache[key] = lines
+    return lines
+
+
+def draw_combs():
+    scene = bpy.context.scene
+    if not getattr(scene, "surfcore_combs", False):
+        return
+    coords = []
+    for ob in scene.objects:
+        if is_surface(ob) and ob.visible_get():
+            try:
+                coords += _comb_lines(ob, scene)
+            except ValueError:
+                pass
+    shown = set()
+    for ob in scene.objects:
+        if BLEND_KEY in ob and ob.visible_get():
+            link = json.loads(ob[BLEND_KEY])
+            shown.update([ob.name, link["a"], link["b"]])
+    for name in shown:
+        ob = scene.objects.get(name)
+        if ob is None or not is_curve(ob):
+            continue
+        if name not in _comb_cache:
+            lines = []
+            try:
+                for seg in curve_segments_world(ob):
+                    teeth = sc.curvature_comb(seg, 40, scene.surfcore_comb_scale)
+                    for k, (p, t) in enumerate(teeth):
+                        lines += [p, t]
+                        if k:
+                            lines += [teeth[k - 1][1], t]
+            except ValueError:
+                pass
+            _comb_cache[name] = lines
+        coords += _comb_cache[name]
+    if not coords:
+        return
+    shader = gpu.shader.from_builtin('UNIFORM_COLOR')
+    batch = batch_for_shader(shader, 'LINES', {"pos": coords})
+    gpu.state.blend_set('ALPHA')
+    gpu.state.line_width_set(1.0)
+    shader.uniform_float("color", (1.0, 0.45, 0.1, 0.9))
+    batch.draw(shader)
+    gpu.state.blend_set('NONE')
+
+
+def _invalidate_combs(self, context):
+    _comb_cache.clear()
+    for area in context.screen.areas if context.screen else []:
+        if area.type == 'VIEW_3D':
+            area.tag_redraw()
+
+
+def _set_zebra(self, context):
+    zebra = context.scene.surfcore_zebra
+    for ob in context.scene.objects:
+        if ob.get(DISPLAY_KEY) and ob.type == 'MESH':
+            ob.data.materials.clear()
+            ob.data.materials.append(cadio.display_material_for(ob, zebra))   # colour material back when off
+
+
+# --------------------------------------------------------------------------- operators
+
+class SURFCORE_OT_add_patch(bpy.types.Operator):
+    """Add a single-span Bezier patch with an editable control-point cage"""
+    bl_idname = "surfcore.add_patch"
+    bl_label = "Bezier Patch"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    degree_u: IntProperty(name="Degree U", default=3, min=1, max=9)
+    degree_v: IntProperty(name="Degree V", default=3, min=1, max=9)
+    size_u: FloatProperty(name="Size U", default=2.0, min=0.001, unit='LENGTH')
+    size_v: FloatProperty(name="Size V", default=2.0, min=0.001, unit='LENGTH')
+    crown: FloatProperty(name="Crown", default=0.2, unit='LENGTH', description="Height of a gentle dome")
+
+    def execute(self, context):
+        nu, nv = self.degree_u + 1, self.degree_v + 1
+        pts = []
+        for i in range(nu):
+            for j in range(nv):
+                x = (i / (nu - 1) - 0.5) * self.size_u
+                y = (j / (nv - 1) - 0.5) * self.size_v
+                z = self.crown * (1 - (2 * x / self.size_u) ** 2) * (1 - (2 * y / self.size_v) ** 2)
+                pts.append((x, y, z))
+        s = sc.bezier_surface(nu, nv, pts)
+        me = bpy.data.meshes.new("Patch")
+        edges = [(i * nv + j, i * nv + j + 1) for i in range(nu) for j in range(nv - 1)] + \
+                [(i * nv + j, (i + 1) * nv + j) for i in range(nu - 1) for j in range(nv)]
+        me.from_pydata(pts, edges, [])
+        ob = bpy.data.objects.new("Patch", me)
+        context.collection.objects.link(ob)
+        ob.location = context.scene.cursor.location
+        ob[SURF_KEY] = json.dumps({"du": s[0], "dv": s[1], "ku": s[2], "kv": s[3], "nu": s[4], "nv": s[5]})
+        ob[CV_KEY] = [c for p in pts for c in p]
+        ob.show_in_front = True
+        set_controls(ob, False)
+        for o in context.selected_objects:
+            o.select_set(False)
+        ob.select_set(True)
+        context.view_layer.objects.active = ob
+        rebuild_display(ob)
+        return {'FINISHED'}
+
+
+
+class SURFCORE_OT_blend_curve(bpy.types.Operator):
+    """Blend curve between the two selected curves, with G0-G2 continuity at each end"""
+    bl_idname = "surfcore.blend_curve"
+    bl_label = "Blend Curve"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    continuity_a: EnumProperty(name="Start continuity", items=LEVELS[:3], default="G2")
+    continuity_b: EnumProperty(name="End continuity", items=LEVELS[:3], default="G2")
+    tangent_a: FloatProperty(name="Start tangent scale", default=1.0, min=0.05, max=20.0)
+    tangent_b: FloatProperty(name="End tangent scale", default=1.0, min=0.05, max=20.0)
+    live: BoolProperty(name="Keep live (history)", default=True)
+
+    @classmethod
+    def poll(cls, context):
+        return len([o for o in context.selected_objects if is_curve(o) and BLEND_KEY not in o]) >= 2 or \
+            len([o for o in context.selected_objects if is_curve(o)]) == 2
+
+    def execute(self, context):
+        curves = [o for o in context.selected_objects if is_curve(o)]
+        if len(curves) != 2:
+            self.report({'ERROR'}, "Select exactly two curves")
+            return {'CANCELLED'}
+        a, b = curves
+        if context.active_object in curves and context.active_object is a:
+            a, b = b, a  # the active curve is where the blend ends
+        try:
+            best = min(((ea, eb) for ea in ("start", "end") for eb in ("start", "end")),
+                       key=lambda e: (curve_end_point(a, e[0]) - curve_end_point(b, e[1])).length)
+            link = {"a": a.name, "end_a": best[0], "b": b.name, "end_b": best[1],
+                    "la": self.continuity_a, "lb": self.continuity_b, "ta": self.tangent_a, "tb": self.tangent_b}
+            global _busy
+            _busy = True
+            try:
+                bl = make_or_update_blend(None, link)
+            finally:
+                _busy = False
+        except ValueError as e:
+            self.report({'ERROR'}, str(e))
+            return {'CANCELLED'}
+        if not self.live:
+            del bl[BLEND_KEY]
+        self.report({'INFO'}, f"Blend {a.name} {best[0]} -> {b.name} {best[1]}: {bl[REPORT_KEY]}")
+        return {'FINISHED'}
+
+
+
+class SURFCORE_OT_blend_surface(bpy.types.Operator):
+    """Blend surface between the closest edges of the two selected surfaces"""
+    bl_idname = "surfcore.blend_surface"
+    bl_label = "Blend Surface"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    continuity_a: EnumProperty(name="Continuity to first", items=LEVELS, default="G2")
+    continuity_b: EnumProperty(name="Continuity to active", items=LEVELS, default="G2")
+    edge_a: EnumProperty(name="First edge", items=EDGES, default="AUTO")
+    edge_b: EnumProperty(name="Active edge", items=EDGES, default="AUTO")
+    tangent_a: FloatProperty(name="Tangent scale first", default=1.0, min=0.05, max=20.0)
+    tangent_b: FloatProperty(name="Tangent scale active", default=1.0, min=0.05, max=20.0)
+    live: BoolProperty(name="Keep live (history)", default=True)
+
+    @classmethod
+    def poll(cls, context):
+        return SURFCORE_OT_align.poll(context)
+
+    def execute(self, context):
+        b = context.active_object
+        a = next(o for o in context.selected_objects if is_surface(o) and o != b)
+        ea, eb = self.edge_a, self.edge_b
+        if "AUTO" in (ea, eb):
+            # auto_edges(master, slave) returns (master edge, slave edge)
+            xb, xa = auto_edges(b, a)
+            ea = xa if ea == "AUTO" else ea
+            eb = xb if eb == "AUTO" else eb
+        link = {"a": a.name, "edge_a": ea, "b": b.name, "edge_b": eb, "la": self.continuity_a,
+                "lb": self.continuity_b, "ta": self.tangent_a, "tb": self.tangent_b}
+        global _busy
+        _busy = True
+        try:
+            bl = make_or_update_sblend(None, link)
+        except ValueError as e:
+            self.report({'ERROR'}, str(e))
+            return {'CANCELLED'}
+        finally:
+            _busy = False
+        if not self.live:
+            del bl[SBLEND_KEY]
+        self.report({'INFO'}, f"Blend Surface {a.name} {ea} -> {b.name} {eb}: {bl[REPORT_KEY]}")
+        return {'FINISHED'}
+
+
+
+class SURFCORE_OT_corner_fill(bpy.types.Operator):
+    """Fill the three-sided hole between three blend surfaces with three degree-7 patches (G2 to the blends)"""
+    bl_idname = "surfcore.corner_fill"
+    bl_label = "Corner Fill (3-sided)"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    live: BoolProperty(name="Keep live (history)", default=True)
+
+    @classmethod
+    def poll(cls, context):
+        return len([o for o in context.selected_objects if is_surface(o)]) == 3
+
+    def execute(self, context):
+        blends = [o for o in context.selected_objects if is_surface(o)]
+        global _busy
+        _busy = True
+        try:
+            quads = make_or_update_corner([b.name for b in blends], None, blends[0].users_collection)
+        except ValueError as e:
+            self.report({'ERROR'}, str(e))
+            return {'CANCELLED'}
+        finally:
+            _busy = False
+        if not self.live:
+            for q in quads:
+                del q[CORNER_KEY]
+        self.report({'INFO'}, "Corner fill: " + quads[0][REPORT_KEY])
+        return {'FINISHED'}
+
+
+class SURFCORE_OT_align(bpy.types.Operator):
+    """Align (Alias Object Edit): the first picked curve or surface is changed at its end or edge so it meets
+    the second (the master) with G0 to G3 continuity"""
+    bl_idname = "surfcore.align"
+    bl_label = "Align"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    continuity: EnumProperty(name="Continuity", items=LEVELS, default="G0")   # Alias 2027 Align default
+    master_edge: EnumProperty(name="Master edge", items=EDGES, default="AUTO")
+    slave_edge: EnumProperty(name="Slave edge", items=EDGES, default="AUTO")
+    tangent_scale: FloatProperty(name="Tangent scale", default=1.0, min=0.05, max=20.0,
+                                 description="1.0 keeps the slave's own tangent length")
+    live: BoolProperty(name="Create History", default=True,
+                       description="Re-apply Align whenever the master (or a surface slave) changes")
+    sc_ends: bpy.props.StringProperty(default="", options={'HIDDEN', 'SKIP_SAVE'})
+
+    @classmethod
+    def poll(cls, context):
+        return context.mode == 'OBJECT'
+
+    def draw(self, context):
+        lay = self.layout
+        lay.prop(self, "continuity", expand=True)
+        lay.prop(self, "tangent_scale")
+        lay.prop(self, "live")
+        if not self.sc_ends:                     # surfaces: the edges (curves pick their ends by the pick)
+            lay.prop(self, "master_edge")
+            lay.prop(self, "slave_edge")
+
+    def execute(self, context):
+        from .curveedit import picked_curves, run_curve_align
+        cs = picked_curves(context)
+        if len(cs) == 2:
+            return run_curve_align(self, context, cs[0], cs[1])
+        self.sc_ends = ""
+        sel = [o for o in context.selected_objects if is_surface(o)]
+        if len(sel) != 2:
+            self.report({'INFO'}, "Align: pick two curves or two surfaces (the one to change first, then the master)")
+            return {'CANCELLED'}
+        if not is_surface(context.active_object):
+            context.view_layer.objects.active = sel[-1]
+        master = context.active_object
+        slave = next(o for o in context.selected_objects if is_surface(o) and o != master)
+        me, se = self.master_edge, self.slave_edge
+        if "AUTO" in (me, se):
+            ame, ase = auto_edges(master, slave)
+            me = ame if me == "AUTO" else me
+            se = ase if se == "AUTO" else se
+        global _busy
+        _busy = True
+        try:
+            moved, betas, far = do_align(slave, master, me, se, self.continuity, self.tangent_scale)
+            lv, text = check(slave, master, me, se, context.scene)
+            if self.live:
+                slave[LINK_KEY] = json.dumps({"master": master.name, "master_edge": me, "slave_edge": se,
+                                              "level": self.continuity, "tangent_scale": self.tangent_scale})
+            elif LINK_KEY in slave:
+                del slave[LINK_KEY]
+            rebuild_display(slave)
+        except ValueError as e:
+            self.report({'ERROR'}, str(e))
+            return {'CANCELLED'}
+        finally:
+            _busy = False
+        msg = f"Align {self.continuity} ({me} -> {se}): {text}"
+        if far:
+            msg += "  [slave has too few rows: its far edge moved too]"
+        self.report({'INFO'}, msg)
+        return {'FINISHED'}
+
+
+class SURFCORE_OT_check(bpy.types.Operator):
+    """Measure continuity between the selected surface and the active surface"""
+    bl_idname = "surfcore.check"
+    bl_label = "Continuity Check"
+
+    @classmethod
+    def poll(cls, context):
+        return SURFCORE_OT_align.poll(context)
+
+    def execute(self, context):
+        master = context.active_object
+        slave = next(o for o in context.selected_objects if is_surface(o) and o != master)
+        me, se = auto_edges(master, slave)
+        lv, text = check(slave, master, me, se, context.scene)
+        self.report({'INFO'}, f"{master.name} {me} / {slave.name} {se}: {text}")
+        return {'FINISHED'}
+
+
+class SURFCORE_OT_unlink(bpy.types.Operator):
+    """Stop re-applying Align on the active surface (freeze its current shape)"""
+    bl_idname = "surfcore.unlink"
+    bl_label = "Freeze (remove history)"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    @classmethod
+    def poll(cls, context):
+        ob = context.active_object
+        return is_surface(ob) and (LINK_KEY in ob or SBLEND_KEY in ob or CORNER_KEY in ob)
+
+    def execute(self, context):
+        for k in (LINK_KEY, SBLEND_KEY, CORNER_KEY):
+            if k in context.active_object:
+                del context.active_object[k]
+        return {'FINISHED'}
+
+
+def mm_per_unit(scene):
+    """Millimetres per Blender unit: Blender's internal length is metres times the scene's Unit Scale
+    (Scene Properties > Units), also when the display system is Imperial or None."""
+    from .units import mm_per_unit as _mm
+    return _mm(scene)
+
+
+# --------------------------------------------------------------------------- UI
+
+class SURFCORE_PT_panel(bpy.types.Panel):
+    bl_label = "Surfacing"
+    bl_space_type = 'VIEW_3D'
+    bl_region_type = 'UI'
+    bl_category = "Surfacing"
+
+    def draw(self, context):
+        lay = self.layout
+        trimtool.draw_control(lay, context)          # the running tool's option window first (Alias)
+        lay.label(text="Alias palette (tabs below)")
+        ob = context.active_object
+        if ob is not None and BLEND_KEY in ob:
+            box = lay.box()
+            box.label(text=ob.name, icon='CURVE_NCURVE')
+            link = json.loads(ob[BLEND_KEY])
+            box.label(text=f"Live blend {link['a']} ({link['la']}) to {link['b']} ({link['lb']})", icon='LINKED')
+            if REPORT_KEY in ob:
+                box.label(text=ob[REPORT_KEY])
+        if is_surface(ob):
+            box = lay.box()
+            box.label(text=ob.name, icon='SURFACE_DATA')
+            d = surf_def(ob)
+            box.label(text=f"Degree {d['du']} x {d['dv']}, {d['nu']} x {d['nv']} CVs")
+            if CORNER_KEY in ob:
+                box.label(text="Live corner fill: " + ", ".join(json.loads(ob[CORNER_KEY])["blends"]), icon='LINKED')
+            if SBLEND_KEY in ob:
+                l2 = json.loads(ob[SBLEND_KEY])
+                box.label(text=f"Live blend {l2['a']} ({l2['la']}) to {l2['b']} ({l2['lb']})", icon='LINKED')
+            if LINK_KEY in ob:
+                link = json.loads(ob[LINK_KEY])
+                box.label(text=f"Live Align {link['level']} to {link['master']}", icon='LINKED')
+            if REPORT_KEY in ob:
+                box.label(text=ob[REPORT_KEY])
+        row = lay.row(align=True)
+        row.operator("surfcore.import_iges", text="Import IGES / STEP", icon='IMPORT')
+        row.operator("surfcore.export_iges", text="Export IGES", icon='EXPORT')
+
+
+
+class SURFCORE_AP_prefs(bpy.types.AddonPreferences):
+    bl_idname = __name__
+
+    alias_pref_file: bpy.props.StringProperty(
+        name="Alias preference file", subtype='FILE_PATH', default="",
+        description="Your Alias 'User Profile.json'; empty = find it automatically")
+    mm_set: bpy.props.StringProperty(
+        name="Marking menu set", default="Default_MMenus",
+        description="Name of the marking-menu set in that file (e.g. Default_MMenus, modeling_MMenus)")
+
+    def draw(self, context):
+        self.layout.prop(self, "alias_pref_file")
+        self.layout.prop(self, "mm_set")
+        self.layout.operator("surfcore.mm_reload")
+
+
+def menu_add(self, context):
+    self.layout.operator("surfcore.add_patch", icon='SURFACE_NSURFACE', text="Bezier Patch (Surfcore)")
+
+
+CLASSES = (SURFCORE_OT_add_patch, SURFCORE_OT_blend_curve, SURFCORE_OT_blend_surface, SURFCORE_OT_corner_fill, SURFCORE_OT_align, SURFCORE_OT_check, SURFCORE_OT_unlink,
+           SURFCORE_PT_panel)
+
+
+def register():
+    global _draw_handle
+    S = bpy.types.Scene
+    S.surfcore_zebra = BoolProperty(name="Zebra stripes", default=False, update=_set_zebra)
+    S.surfcore_combs = BoolProperty(name="Curvature combs", default=False, update=_invalidate_combs)
+    S.surfcore_comb_dir = EnumProperty(name="Comb direction", items=[("V", "Along V", ""), ("U", "Along U", ""), ("BOTH", "Both", "")],
+                                       default="V", update=_invalidate_combs)
+    S.surfcore_comb_count = IntProperty(name="Iso-curves", default=9, min=1, max=64, update=_invalidate_combs)
+    S.surfcore_comb_scale = FloatProperty(name="Comb scale", default=1.0, min=0.0, soft_max=100.0, update=_invalidate_combs)
+    from .units import real_length_property
+    S.surfcore_tol_position = real_length_property("surfcore_tol_position_m", 1e-5, name="Position", min=0.0, precision=5,
+                                                   description="Position tolerance (Alias default 0.01 mm)")
+    S.surfcore_tol_angle = FloatProperty(name="Tangent (deg)", default=0.01, min=0.0, precision=4)
+    S.surfcore_tol_curv = FloatProperty(name="Curvature (%)", default=0.5, min=0.0, precision=3)
+    for c in CLASSES:
+        bpy.utils.register_class(prompts.prepare(c))
+    bpy.utils.register_class(SURFCORE_AP_prefs)
+    picking.register()
+    edges.register()
+    units.register()
+    curves.register()
+    sketch.register()
+    cos.register()
+    blendedit.register()
+    keypoints.register()
+    measure.register()
+    diagnose.register()
+    cadio.register()
+    meshfit.register()
+    panelgap.register()
+    tuboffset.register()
+    profileblend.register()
+    shellbool.register()
+    symfillet.register()
+    fourpoint.register()
+    editpoints.register()
+    place.register()
+    meshtools.register()
+    degree_ui.register()
+    importing.register()
+    surftools.register()
+    curveedit.register()
+    handles.register()
+    surfedit.register()
+    trimtool.register()
+    evaluate.register()
+    palette.register()
+    prompts.register()
+    mmenus.register()
+    bpy.types.VIEW3D_MT_surface_add.append(menu_add)
+    if on_depsgraph_update not in bpy.app.handlers.depsgraph_update_post:
+        bpy.app.handlers.depsgraph_update_post.append(on_depsgraph_update)
+    _draw_handle = bpy.types.SpaceView3D.draw_handler_add(draw_combs, (), 'WINDOW', 'POST_VIEW')
+
+
+def unregister():
+    edges.unregister()
+    units.unregister()
+    global _draw_handle
+    if _draw_handle is not None:
+        bpy.types.SpaceView3D.draw_handler_remove(_draw_handle, 'WINDOW')
+        _draw_handle = None
+    if on_depsgraph_update in bpy.app.handlers.depsgraph_update_post:
+        bpy.app.handlers.depsgraph_update_post.remove(on_depsgraph_update)
+    bpy.types.VIEW3D_MT_surface_add.remove(menu_add)
+    mmenus.unregister()
+    prompts.unregister()
+    palette.unregister()
+    evaluate.unregister()
+    trimtool.unregister()
+    surfedit.unregister()
+    handles.unregister()
+    curveedit.unregister()
+    surftools.unregister()
+    importing.unregister()
+    degree_ui.unregister()
+    meshtools.unregister()
+    place.unregister()
+    editpoints.unregister()
+    fourpoint.unregister()
+    symfillet.unregister()
+    shellbool.unregister()
+    profileblend.unregister()
+    tuboffset.unregister()
+    panelgap.unregister()
+    meshfit.unregister()
+    cadio.unregister()
+    diagnose.unregister()
+    measure.unregister()
+    keypoints.unregister()
+    blendedit.unregister()
+    cos.unregister()
+    sketch.unregister()
+    curves.unregister()
+    picking.unregister()
+    bpy.utils.unregister_class(SURFCORE_AP_prefs)
+    for c in reversed(CLASSES):
+        bpy.utils.unregister_class(c)
+    S = bpy.types.Scene
+    for p in ("surfcore_zebra", "surfcore_combs", "surfcore_comb_dir", "surfcore_comb_count", "surfcore_comb_scale",
+              "surfcore_tol_position", "surfcore_tol_angle", "surfcore_tol_curv"):
+        if hasattr(S, p):
+            delattr(S, p)

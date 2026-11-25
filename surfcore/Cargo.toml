@@ -1,0 +1,17 @@
+[package]
+name = "surfcore"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "NURBS core for an Alias-style Class-A surfacing add-on for Blender: evaluation, curvature, continuity checks, Align (G0-G3), IGES export."
+rust-version = "1.75"
+
+[lib]
+name = "surfcore"
+path = "src/lib.rs"
+
+# No dependencies on purpose: the core must build offline and stay easy to audit.
+[dependencies]
+
+[profile.release]
+debug = false

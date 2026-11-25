@@ -1,0 +1,528 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Tubular Offset (Alias Surfaces palette, Rolled Edge group).
+
+Alias' tool clip: "Creates a tube surface along a surface curve(s) to create offset curves-on-surface for
+trimming a gap ... The tube surface can be a full circular tube, a half-tube creating a groove, or not built
+at all."  Observed in Alias 2027 (alias_check/TUBULAR_OFFSET_2027.md):
+
+- Surface Tube (default): ONE surface, degree 5 along (1 span on a straight curve) x degree 7 around,
+  1 span, closed, non-rational, running 1 mm past both ends of the curve. Its section CVs are scale-free;
+  TUBE_CVS below are Alias' own CVs divided by the radius (in the frame side = n x t, normal n of the
+  surface), the seam on the diagonal between the side and minus the normal.
+- Surface Groove: the half below the surface (against its normal), degree 5 x 5, 1 x 1 spans; its arc
+  ends R / 60 above the surface on both sides (Alias' box: z up to 0.167 at radius 10, 0.334 at 20).
+- Trim Type Curves On Surface (default): two curves on the surface where the tube meets it (at the radius
+  from the curve); the surface is not trimmed. Automatic: the strip between them is trimmed out, the
+  surface stays one surface with two regions. Off: neither.
+"""
+
+import json
+import math
+
+import bpy
+import numpy as np
+from bpy.props import BoolProperty, EnumProperty, FloatProperty
+
+# Alias' tube section (radius 1), seam first, in (side, normal); v7 = v0 closes it. Read in Alias 2027 on a
+# radius 10 tube (v1..v3, the rest by its symmetry about the seam's diagonal). Radial error 2.7e-5 R.
+# The order is reversed from Alias' (whose V runs up the side first) so that the normals point outward.
+_ALIAS_TUBE = ((0.70710678, -0.70710678), (1.41041, -0.00380), (1.21475, 1.43325), (-0.60276, 2.17532),
+               (-2.17532, 0.60276), (-1.43325, -1.21475), (0.00380, -1.41041), (0.70710678, -0.70710678))
+TUBE_CVS = tuple(reversed(_ALIAS_TUBE))
+# The groove (radius 1): a degree 5 Bezier half circle below the surface, the ends R / 60 above it,
+# tangent to the circle there (radial error 2e-6 R); from the -side end to the +side end (normals toward
+# the centre, i.e. out of the groove like the surface's).
+GROOVE_CVS = ((-0.999861101465, 0.016666666667), (-1.011131045754, -0.659436067957),
+              (-0.449923729179, -1.271946764795), (0.449923729179, -1.271946764795),
+              (1.011131045754, -0.659436067957), (0.999861101465, 0.016666666667))
+
+SURFACE_KINDS = [("NONE", "None", "No surface: only the offset curves on surface or the trimmed gap"),
+                 ("GROOVE", "Groove", "A half tube below the surface"),
+                 ("TUBE", "Tube", "A full circular tube (Alias' default)")]
+TRIM_TYPES = [("OFF", "Off", "Neither curves on surface nor trimming"),
+              ("COS", "Curves On Surface", "Curves on the surface where the tube meets it (Alias' default)"),
+              ("AUTOMATIC", "Automatic", "Trim the gap out of the surface")]
+
+
+# --------------------------------------------------------------------------- frames along the curve
+
+def _sample_curve(sc, crv, m=601):
+    """Points, unit tangents and arc lengths of a curve at m parameters."""
+    k, p = crv[1], crv[0]
+    ts = np.linspace(k[p], k[len(k) - p - 1], m)
+    ev = [sc.curve_eval(crv, float(t), 1) for t in ts]
+    P = np.array([e[0] for e in ev])
+    T = np.array([e[1] for e in ev])
+    T /= np.maximum(np.linalg.norm(T, axis=1)[:, None], 1e-300)
+    sl = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(P, axis=0), axis=1))])
+    if sl[-1] <= 0.0:
+        raise ValueError("the curve has no length")
+    return P, T, sl
+
+
+def frames_on_surface(sc, S, crv, ext, n=161):
+    """Stations along a curve lying on surface S (the curve on surface's 3D curve), its normals from S:
+    (arc lengths from -ext0 to L + ext1, centres, tangents, sides n x t, normals). ext: one length or
+    (before the start, after the end)."""
+    P, T, sl = _sample_curve(sc, crv)
+    Nn = []
+    for q in P:
+        cu, cv, _d = sc.surface_closest(S, tuple(map(float, q)))
+        Nn.append(sc.surface_eval(S, [(cu, cv)])[1][0])
+    return _stations(P, T, np.array(Nn), sl, ext, n)
+
+
+def frames_free(sc, crv, ext, n=161):
+    """Stations along a plain curve (no surface): the 'normal' is the curve's plane normal (or world Z
+    across the curve), carried along by a rotation-minimizing frame."""
+    P, T, sl = _sample_curve(sc, crv)
+    c = P - P.mean(axis=0)
+    w, V = np.linalg.eigh(c.T @ c)
+    planar = w[0] <= 1e-10 * max(w[-1], 1e-300) and w[1] > 1e-12 * max(w[-1], 1e-300)
+    n0 = V[:, 0] if planar else np.array([0.0, 0.0, 1.0])
+    if n0[2] < 0:
+        n0 = -n0
+    n0 = n0 - T[0] * float(n0 @ T[0])
+    if np.linalg.norm(n0) < 1e-6:
+        n0 = np.array([0.0, 1.0, 0.0]) - T[0] * T[0][1]
+    N = [n0 / np.linalg.norm(n0)]
+    for i in range(1, len(P)):              # double reflection (Wang et al.)
+        v1 = P[i] - P[i - 1]
+        c1 = float(v1 @ v1)
+        if c1 < 1e-300:
+            N.append(N[-1])
+            continue
+        rL = N[-1] - (2.0 / c1) * float(v1 @ N[-1]) * v1
+        tL = T[i - 1] - (2.0 / c1) * float(v1 @ T[i - 1]) * v1
+        v2 = T[i] - tL
+        c2 = float(v2 @ v2)
+        r = rL - (2.0 / c2) * float(v2 @ rL) * v2 if c2 > 1e-300 else rL
+        r = r - T[i] * float(r @ T[i])
+        N.append(r / np.linalg.norm(r))
+    return _stations(P, T, np.array(N), sl, ext, n)
+
+
+def _continue(sl, A, s, end):
+    """A (samples x 3) continued past an end of the curve by a quadratic through its last samples (the
+    curvature carries on: a straight extension would leave a kink that degree 5 cannot follow)."""
+    idx = np.arange(8) if end == 0 else np.arange(len(sl) - 8, len(sl))
+    x = sl[idx] - sl[idx[0] if end == 0 else idx[-1]]
+    V = np.vander(x, 3)
+    coef = np.linalg.lstsq(V, A[idx], rcond=None)[0]
+    xs = s - (sl[0] if end == 0 else sl[-1])
+    return np.vander(np.atleast_1d(xs), 3) @ coef
+
+
+def _stations(P, T, Nn, sl, ext, n):
+    e0, e1 = (ext, ext) if np.isscalar(ext) else ext
+    L = float(sl[-1])
+    ss = np.linspace(-e0, L + e1, n)
+    C, Tt, Ss, NN = [], [], [], []
+    for s in ss:
+        if 0.0 <= s <= L:
+            p = np.array([np.interp(s, sl, P[:, k]) for k in range(3)])
+            t = np.array([np.interp(s, sl, T[:, k]) for k in range(3)])
+            nn = np.array([np.interp(s, sl, Nn[:, k]) for k in range(3)])
+        else:
+            end = 0 if s < 0.0 else 1
+            p, t, nn = (_continue(sl, A, s, end)[0] for A in (P, T, Nn))
+        nn = nn / np.linalg.norm(nn)
+        t = t - nn * float(t @ nn)
+        t /= np.linalg.norm(t)
+        side = np.cross(nn, t)
+        C.append(p), Tt.append(t), Ss.append(side), NN.append(nn)
+    return ss, np.array(C), np.array(Tt), np.array(Ss), np.array(NN)
+
+
+# --------------------------------------------------------------------------- the surfaces
+
+def _knots(deg, spans):
+    return [0.0] * (deg + 1) + [i / spans for i in range(1, spans)] + [1.0] * (deg + 1)
+
+
+def _section_tracks(fr, radius, kind, toff, noff):
+    """The section CVs at every station: array (stations, CVs across, 3)."""
+    _ss, C, _T, Sd, Nn = fr
+    tmpl = np.array(TUBE_CVS if kind == "TUBE" else GROOVE_CVS)
+    O = C + toff * Sd + noff * Nn
+    return O[:, None, :] + radius * (tmpl[None, :, 0, None] * Sd[:, None, :] + tmpl[None, :, 1, None] * Nn[:, None, :])
+
+
+def fit_along(fr, tracks, tol, deg=5, max_spans=64):
+    """Degree 5 along with the fewest uniform spans so that the surface is within tol of the exact sweep
+    (the residuals of the section CV tracks, combined by the Bezier basis across). The end sections are
+    exact. (knots, CVs, spans, dev)."""
+    from .curveedit import basis_matrix
+    ss = fr[0]
+    ts = (ss - ss[0]) / (ss[-1] - ss[0])
+    N = len(ts)
+    m, flat = tracks.shape[1], tracks.reshape(N, -1)
+    vs = np.linspace(0.0, 1.0, 4 * m)
+    Bv = np.array([[math.comb(m - 1, j) * v ** j * (1 - v) ** (m - 1 - j) for j in range(m)] for v in vs])
+    top = max(1, min(max_spans, (N - 2 - deg) // 2))
+    cache = {}
+
+    def fit(spans):
+        if spans not in cache:
+            k = _knots(deg, spans)
+            B = basis_matrix(k, deg, ts)
+            X = np.zeros((B.shape[1], flat.shape[1]))
+            X[0], X[-1] = flat[0], flat[-1]
+            rhs = flat - np.outer(B[:, 0], X[0]) - np.outer(B[:, -1], X[-1])
+            X[1:-1] = np.linalg.lstsq(B[:, 1:-1], rhs, rcond=None)[0]
+            res = (B @ X - flat).reshape(N, m, 3)
+            dev = float(np.linalg.norm(np.einsum("vj,ijk->ivk", Bv, res), axis=2).max())
+            cache[spans] = (k, X.reshape(-1, m, 3), spans, dev)
+        return cache[spans]
+    # the fewest spans within tol: doubling, then bisection (the deviation falls with the span count)
+    lo, hi = 0, 1
+    while fit(hi)[3] > tol and hi < top:
+        lo, hi = hi, min(2 * hi, top)
+    if fit(hi)[3] > tol:
+        return fit(hi)
+    while hi - lo > 1:
+        mid = (lo + hi) // 2
+        if fit(mid)[3] <= tol:
+            hi = mid
+        else:
+            lo = mid
+    return fit(hi)
+
+
+def tube_surface(fr, radius, kind, toff, noff, tol):
+    """The tube (kind TUBE) or groove (GROOVE) as a surface tuple: U along, V around. (surface, spans, dev)"""
+    tracks = _section_tracks(fr, radius, kind, toff, noff)
+    ku, Q, spans, dev = fit_along(fr, tracks, tol)
+    dv = 7 if kind == "TUBE" else 5
+    kv = [0.0] * (dv + 1) + [1.0] * (dv + 1)
+    surf = (5, dv, list(ku), kv, Q.shape[0], Q.shape[1], [tuple(map(float, q)) for q in Q.reshape(-1, 3)], None)
+    return surf, spans, dev
+
+
+# --------------------------------------------------------------------------- the offset lines
+
+def _extended(sc, S, amount):
+    X = S
+    for e in ("U0", "U1", "V0", "V1"):
+        try:
+            X = sc.surface_extend(X, e, amount)
+        except ValueError:
+            pass
+    return X
+
+
+def offset_lines(sc, S, fr, radius, toff, noff):
+    """Where the tube meets the surface, on both sides: {+1 / -1: (uv polyline on S, points)}. Each line is
+    the stretch of stations whose point lies on S, its ends refined to S's edges."""
+    ss, C, T, Sd, Nn = fr
+    L = float(ss[-1] - ss[0])
+    X = _extended(sc, S, 2.0 * radius + 0.1 * L)
+    O = C + toff * Sd + noff * Nn
+    eps = 1e-6 * (1.0 + L + radius)
+
+    def point(side, s):
+        o = np.array([np.interp(s, ss, O[:, k]) for k in range(3)])
+        t = np.array([np.interp(s, ss, T[:, k]) for k in range(3)])
+        d = np.array([np.interp(s, ss, Sd[:, k]) for k in range(3)])
+        t /= np.linalg.norm(t)
+        p = o + side * radius * d / np.linalg.norm(d)
+        q = p
+        for _ in range(12):
+            cu, cv, _d = sc.surface_closest(X, tuple(map(float, p)))
+            q = np.array(sc.surface_eval(X, [(cu, cv)])[0][0])
+            w = q - o
+            w -= t * float(w @ t)
+            nw = np.linalg.norm(w)
+            if nw < 1e-300:
+                break
+            pn = o + radius * w / nw
+            if np.linalg.norm(pn - p) < 1e-9 * (1.0 + radius):
+                p = pn
+                break
+            p = pn
+        u0, v0, dS = sc.surface_closest(S, tuple(map(float, q)))
+        on = dS < eps
+        if on:                                   # exactly on S (the ends land on its edges)
+            q = np.array(sc.surface_eval(S, [(u0, v0)])[0][0])
+        return (u0, v0), q, on
+
+    out = {}
+    for side in (1.0, -1.0):
+        flags = [point(side, float(s))[2] for s in ss]
+        inside = [k for k, f in enumerate(flags) if f]
+        if not inside:
+            continue
+        k0, k1 = inside[0], inside[-1]
+
+        def crossing(s_in, s_out):
+            for _ in range(30):
+                m = 0.5 * (s_in + s_out)
+                if point(side, m)[2]:
+                    s_in = m
+                else:
+                    s_out = m
+            return s_in
+        sa = crossing(float(ss[k0]), float(ss[k0 - 1])) if k0 > 0 else float(ss[0])
+        sb = crossing(float(ss[k1]), float(ss[k1 + 1])) if k1 < len(ss) - 1 else float(ss[-1])
+        res = [point(side, float(s)) for s in np.linspace(sa, sb, 81)]
+        out[side] = ([tuple(map(float, r[0])) for r in res], np.array([r[1] for r in res]))
+    return out
+
+
+def straight_or_fit(sc, pts, tol):
+    """Alias makes a straight offset a degree 1, 1-span curve; otherwise the usual curve-on-surface fit."""
+    P = np.asarray(pts)
+    a, b = P[0], P[-1]
+    d = b - a
+    ln = np.linalg.norm(d)
+    if ln > 0:
+        off = np.linalg.norm(np.cross(P - a, d / ln), axis=1).max()
+        if off <= tol:
+            return sc.curve_from_cvs([tuple(map(float, a)), tuple(map(float, b))], 1, "uniform")
+    return None
+
+
+def make_offset_cos(context, name, sc, uv, pts, surf_ob):
+    from .curveedit import new_curve
+    from .surfedit import COS_KEY, _make_cos
+    tol = max(float(getattr(context.scene, "surfcore_tol_position", 1e-5)), 1e-9)
+    line = straight_or_fit(sc, pts, tol)
+    if line is None:
+        return _make_cos(context, name, pts, uv, surf_ob)
+    ob = new_curve(context, name, line, surf_ob)
+    ob[COS_KEY] = json.dumps({"surface": surf_ob.name, "uv": [list(p) for p in uv]})
+    return ob
+
+
+# --------------------------------------------------------------------------- trimming the gap out
+
+def cut_strip(ob, uv_a, uv_b, centre_uv):
+    """Trim the strip between two uv lines (containing centre_uv) out of the surface's region holding it;
+    the surface keeps both sides (one surface, two regions). False if a line does not cross the region."""
+    from . import rebuild_display
+    from .importing import TRIM_KEY, trim_regions
+    from .surfedit import _extend_line, _inside, current_loops, domain, split_polygon, sworld
+    loops = current_loops(ob)
+    regions = trim_regions(loops)
+    (u0, u1), (v0, v1) = domain(sworld(ob))
+    size = max(u1 - u0, v1 - v0)
+    hit = next((i for i, (outer, _h) in enumerate(regions) if _inside(centre_uv, outer)), None)
+    if hit is None:
+        return False
+    outer, holes = regions[hit]
+    pa = split_polygon(outer, _extend_line([tuple(p) for p in uv_a], 0.02 * size))
+    if pa is None:
+        return False
+    side_a, rest = (pa[1], pa[0]) if _inside(centre_uv, pa[0]) else (pa[0], pa[1])
+    pb = split_polygon(rest, _extend_line([tuple(p) for p in uv_b], 0.02 * size))
+    if pb is None:
+        return False
+    side_b = pb[1] if _inside(centre_uv, pb[0]) else pb[0]
+    new = []
+    for i, (o, hs) in enumerate(regions):
+        if i != hit:
+            new += [o] + hs
+    for part in (side_a, side_b):
+        new += [part] + [h for h in holes if _inside(h[0], part)]
+    ob[TRIM_KEY] = json.dumps({"loops": [[list(map(float, p)) for p in lp] for lp in new]})
+    rebuild_display(ob)
+    try:
+        from .importing import invalidate_contacts
+        invalidate_contacts()
+    except ImportError:
+        pass
+    return True
+
+
+# --------------------------------------------------------------------------- history
+
+def offset_frames(sc, S, crv, ext, radius, toff=0.0):
+    """Stations for the offset lines: 1 mm past an end that lies inside the surface (as the tube); where the
+    curve ends at (within 1 mm of) S's edge, far enough on for the lines to reach the edge, where they
+    are cut."""
+    fr0 = frames_on_surface(sc, S, crv, ext, n=3)
+    eps = 1e-6 * (1.0 + radius + float(fr0[0][-1]))
+    e = tuple(ext + 3.0 * radius + abs(toff) if sc.surface_closest(S, tuple(map(float, c)))[2] > eps else ext
+              for c in (fr0[1][0], fr0[1][-1]))
+    return frames_on_surface(sc, S, crv, e)
+
+
+def on_surface(sc, crv, S, tol):
+    """The curve itself when it lies on S; else its projection onto S along the normal, fitted again (as
+    Panel Gap's history: a curve on surface stays where it is in the surface when the surface moves)."""
+    P, _T, _sl = _sample_curve(sc, crv, 41)
+    if max(sc.surface_closest(S, tuple(map(float, q)))[2] for q in P) <= 10.0 * tol:
+        return crv
+    from .surfedit import cos_fit
+    _uv, pts = sc.project_curve(crv, S, None, 200)
+    return cos_fit(pts, tol)
+
+
+def mid_uv(sc, S, crv):
+    k, p = crv[1], crv[0]
+    m = sc.curve_eval(crv, 0.5 * (k[p] + k[len(k) - p - 1]), 0)[0]
+    cu, cv, _d = sc.surface_closest(S, tuple(map(float, m)))
+    return (cu, cv)
+
+
+def compute_build(sc, crv, S, spec):
+    """sc_build 'TUBOFF' (the tube or groove): (surface, note, None, contacts for the gap's re-trim)."""
+    toff, noff = spec.get("toff", 0.0), spec.get("noff", 0.0)
+    if S is not None:
+        crv = on_surface(sc, crv, S, spec["tol"])
+    fr = frames_free(sc, crv, spec["ext"]) if S is None else frames_on_surface(sc, S, crv, spec["ext"])
+    surf, spans, dev = tube_surface(fr, spec["radius"], spec["kind"], toff, noff, spec["tol"])
+    contacts = None
+    if spec.get("retrim") and S is not None:
+        lines = offset_lines(sc, S, offset_frames(sc, S, crv, spec["ext"], spec["radius"], toff), spec["radius"],
+                             toff, noff)
+        if 1.0 in lines and -1.0 in lines:
+            contacts = {name: None for name in spec["retrim"]}
+            contacts["_strip"] = (lines[1.0][0], lines[-1.0][0], mid_uv(sc, S, crv))
+    note = f"{spans} span(s) along, deviation {dev:.3g}" if dev > spec["tol"] else ""
+    return surf, note, None, contacts
+
+
+def update_offset_cos(ob, spec):
+    """sc_build 'TUBOFFCOS' on an offset curve on surface: recompute its line."""
+    from . import sc
+    from .curveedit import replace_curve
+    from .surfedit import COS_KEY
+    from .surftools import curve_world, surface_world
+    src = bpy.data.objects.get(spec["curves"][0])
+    if src is None:
+        raise ValueError("the input curve is missing")
+    S = surface_world(spec["surfaces"][0])
+    toff = spec.get("toff", 0.0)
+    fr = offset_frames(sc, S, on_surface(sc, curve_world(src), S, spec["tol"]), spec["ext"], spec["radius"], toff)
+    lines = offset_lines(sc, S, fr, spec["radius"], toff, spec.get("noff", 0.0))
+    if spec["side"] not in lines:
+        raise ValueError("the offset no longer lies on the surface")
+    uv, pts = lines[spec["side"]]
+    line = straight_or_fit(sc, pts, spec["tol"])
+    if line is None:
+        from .surfedit import cos_fit
+        line = cos_fit(pts, spec["tol"])
+    replace_curve(ob, line)
+    ob[COS_KEY] = json.dumps({"surface": spec["surfaces"][0], "uv": [list(p) for p in uv]})
+
+
+# --------------------------------------------------------------------------- operator
+
+class SURFCORE_OT_tube(bpy.types.Operator):
+    """Tubular Offset (Alias): a tube (or a groove) of a radius along a curve on a surface, with curves on the
+    surface where it meets the tube, or the gap trimmed out (also around plain curves: the tube alone)"""
+    bl_idname = "surfcore.tube"
+    bl_label = "Tubular Offset"
+    bl_options = {'REGISTER', 'UNDO'}
+    surface: EnumProperty(name="Surface", items=SURFACE_KINDS, default="TUBE")
+    radius: FloatProperty(name="Radius", default=0.01, min=1e-6, unit='LENGTH', description="Alias: 10 mm")
+    tangent_offset: FloatProperty(name="Tangent Offset", default=0.0, unit='LENGTH',
+                                  description="Moves the tube across the curve, in the surface")
+    normal_offset: FloatProperty(name="Normal Offset", default=0.0, unit='LENGTH',
+                                 description="Moves the tube along the surface normal")
+    trim_type: EnumProperty(name="Trim Type", items=TRIM_TYPES, default="COS")
+    history: BoolProperty(name="Create History", default=True)
+
+    @classmethod
+    def poll(cls, context):
+        return context.mode == 'OBJECT'
+
+    def execute(self, context):
+        from . import create_cage, is_surface, rebuild_display, remember_selection, sc
+        from .curves import is_sc_curve
+        from .importing import TRIM_KEY
+        from .surfedit import COS_KEY, sworld
+        from .surftools import BUILD_KEY, curve_world
+        from .units import to_units
+        sel = [o for o in context.selected_objects if not o.get("sc_display")]
+        crvs = [o for o in sel if is_sc_curve(o)]
+        surfs = [o for o in sel if is_surface(o)]
+        if not crvs:
+            self.report({'INFO'}, "Tubular Offset: pick a curve on a surface (or a curve)")
+            return {'CANCELLED'}
+        tol = max(float(getattr(context.scene, "surfcore_tol_position", 1e-5)), 1e-9)
+        ext = to_units(0.001, context.scene)                 # Alias: 1 mm past both ends
+        made, n_cos, notes = [], 0, []
+        for crv in crvs:
+            so = surfs[0] if surfs else None
+            if so is None and COS_KEY in crv:
+                so = bpy.data.objects.get(json.loads(crv[COS_KEY]).get("surface", ""))
+            try:
+                cw = curve_world(crv)
+                if so is not None:
+                    S = sworld(so)
+                    cw = on_surface(sc, cw, S, tol)
+                    fr = frames_on_surface(sc, S, cw, ext)
+                else:
+                    S = None
+                    fr = frames_free(sc, cw, ext)
+                spec = {"curves": [crv.name], "surfaces": [so.name] if so else [], "radius": self.radius,
+                        "toff": self.tangent_offset, "noff": self.normal_offset, "ext": ext, "tol": tol}
+                tube_ob = None
+                if self.surface != "NONE":
+                    surf, spans, dev = tube_surface(fr, self.radius, self.surface, self.tangent_offset,
+                                                    self.normal_offset, tol)
+                    colls = list(so.users_collection) if so else list(crv.users_collection)
+                    tube_ob = create_cage("Tube_srf", surf, colls)
+                    rebuild_display(tube_ob)
+                    if self.history:
+                        tube_ob[BUILD_KEY] = json.dumps(dict(spec, tool="TUBOFF", kind=self.surface))
+                    made.append(tube_ob)
+                    if dev > tol:
+                        notes.append(f"along {spans} spans, deviation {dev:.3g}")
+                if so is None or self.trim_type == "OFF":
+                    continue
+                lines = offset_lines(sc, S, offset_frames(sc, S, cw, ext, self.radius, self.tangent_offset),
+                                     self.radius, self.tangent_offset, self.normal_offset)
+                if 1.0 not in lines or -1.0 not in lines:
+                    notes.append(f"{crv.name}: the tube does not meet the surface on both sides")
+                    continue
+                if self.trim_type == "COS":
+                    for side, tag in ((1.0, "A"), (-1.0, "B")):
+                        uv, pts = lines[side]
+                        c = make_offset_cos(context, f"{so.name} tubular offset {tag}", sc, uv, pts, so)
+                        if self.history:
+                            c["sc_build"] = json.dumps(dict(spec, tool="TUBOFFCOS", side=side))
+                        made.append(c)
+                        n_cos += 1
+                else:
+                    before = json.loads(so[TRIM_KEY])["loops"] if TRIM_KEY in so else None
+                    if not cut_strip(so, lines[1.0][0], lines[-1.0][0], mid_uv(sc, S, cw)):
+                        notes.append(f"{so.name}: the offset lines do not cross the surface's edges; not trimmed")
+                    elif tube_ob is not None and self.history:
+                        sp = json.loads(tube_ob[BUILD_KEY])
+                        sp["retrim"] = {so.name: before}
+                        tube_ob[BUILD_KEY] = json.dumps(sp)
+            except (ValueError, ZeroDivisionError, FloatingPointError, np.linalg.LinAlgError) as e:
+                self.report({'WARNING'}, f"Tubular Offset: {crv.name}: {e}")
+                continue
+        if not made and self.trim_type != "AUTOMATIC":
+            return {'CANCELLED'}
+        for o in context.selected_objects:
+            o.select_set(False)
+        for o in made:
+            o.select_set(True)
+        if made:
+            context.view_layer.objects.active = made[0]
+        remember_selection(context.view_layer)
+        n_srf = sum(1 for o in made if is_surface(o))
+        msg = f"Tubular Offset: {n_srf} surface(s), {n_cos} curve(s) on surface"
+        if self.trim_type == "AUTOMATIC":
+            msg += ", gap trimmed"
+        self.report({'WARNING'} if notes else {'INFO'}, msg + ("; " + "; ".join(notes) if notes else ""))
+        return {'FINISHED'}
+
+
+CLASSES = (SURFCORE_OT_tube,)
+
+
+def register():
+    from .prompts import prepare
+    for c in CLASSES:
+        bpy.utils.register_class(prepare(c))
+
+
+def unregister():
+    for c in reversed(CLASSES):
+        bpy.utils.unregister_class(c)

@@ -1,0 +1,817 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Python bindings for surfcore. Plain tuples and lists only, so the Blender
+//! side needs no extra packages.
+//!
+//! Surface tuple: (degree_u, degree_v, knots_u, knots_v, count_u, count_v, points, weights)
+//!   points: list of (x, y, z), row-major (index i * count_v + j, i along u)
+//!   weights: list of floats or None
+//! Curve tuple: (degree, knots, points, weights)
+//! Edges: "U0", "U1", "V0", "V1". Ends: "start", "end". Levels: "G0".."G3".
+
+use pyo3::exceptions::PyValueError;
+use pyo3::prelude::*;
+use surfcore::{AlignOptions, Edge, End, Level, NurbsCurve, NurbsSurface, Tolerances, Vec3};
+
+type P3 = [f64; 3];
+type SurfT = (usize, usize, Vec<f64>, Vec<f64>, usize, usize, Vec<P3>, Option<Vec<f64>>);
+type CurveT = (usize, Vec<f64>, Vec<P3>, Option<Vec<f64>>);
+
+fn err(e: surfcore::Error) -> PyErr {
+    PyValueError::new_err(e.to_string())
+}
+
+fn to_surface(t: SurfT) -> PyResult<NurbsSurface> {
+    let (du, dv, ku, kv, nu, nv, pts, w) = t;
+    NurbsSurface::new(du, dv, ku, kv, nu, nv, pts.into_iter().map(Vec3::from_array).collect(), w).map_err(err)
+}
+
+fn from_surface(s: &NurbsSurface) -> SurfT {
+    (
+        s.degree_u,
+        s.degree_v,
+        s.knots_u.clone(),
+        s.knots_v.clone(),
+        s.count_u,
+        s.count_v,
+        s.points.iter().map(|p| p.to_array()).collect(),
+        s.weights.clone(),
+    )
+}
+
+fn to_curve(t: CurveT) -> PyResult<NurbsCurve> {
+    let (d, k, pts, w) = t;
+    NurbsCurve::new(d, k, pts.into_iter().map(Vec3::from_array).collect(), w).map_err(err)
+}
+
+fn from_curve(c: &NurbsCurve) -> CurveT {
+    (c.degree, c.knots.clone(), c.points.iter().map(|p| p.to_array()).collect(), c.weights.clone())
+}
+
+fn edge(s: &str) -> PyResult<Edge> {
+    match s.to_ascii_uppercase().as_str() {
+        "U0" => Ok(Edge::U0),
+        "U1" => Ok(Edge::U1),
+        "V0" => Ok(Edge::V0),
+        "V1" => Ok(Edge::V1),
+        _ => Err(PyValueError::new_err("edge must be U0, U1, V0 or V1")),
+    }
+}
+
+fn end(s: &str) -> PyResult<End> {
+    match s.to_ascii_lowercase().as_str() {
+        "start" => Ok(End::Start),
+        "end" => Ok(End::End),
+        _ => Err(PyValueError::new_err("end must be 'start' or 'end'")),
+    }
+}
+
+fn level(s: &str) -> PyResult<Level> {
+    match s.to_ascii_uppercase().as_str() {
+        "G0" => Ok(Level::G0),
+        "G1" => Ok(Level::G1),
+        "G2" => Ok(Level::G2),
+        "G3" => Ok(Level::G3),
+        _ => Err(PyValueError::new_err("level must be G0, G1, G2 or G3")),
+    }
+}
+
+fn level_str(l: Level) -> &'static str {
+    match l {
+        Level::None => "none",
+        Level::G0 => "G0",
+        Level::G1 => "G1",
+        Level::G2 => "G2",
+        Level::G3 => "G3",
+    }
+}
+
+fn tolerances(position: f64, tangent_deg: f64, curvature_rel: f64) -> Tolerances {
+    Tolerances { position, tangent_deg, curvature_rel, ..Tolerances::default() }
+}
+
+/// Library version.
+#[pyfunction]
+fn version() -> &'static str {
+    env!("CARGO_PKG_VERSION")
+}
+
+/// Bezier surface tuple from a count_u x count_v net (row-major points).
+#[pyfunction]
+fn bezier_surface(count_u: usize, count_v: usize, points: Vec<P3>) -> PyResult<SurfT> {
+    let s = NurbsSurface::bezier(count_u, count_v, points.into_iter().map(Vec3::from_array).collect()).map_err(err)?;
+    Ok(from_surface(&s))
+}
+
+/// Tessellate: returns (vertices, normals) on a (steps_u+1) x (steps_v+1) grid, row-major.
+#[pyfunction]
+fn tessellate(surface: SurfT, steps_u: usize, steps_v: usize) -> PyResult<(Vec<P3>, Vec<P3>)> {
+    let s = to_surface(surface)?;
+    let (v, n, _) = s.tessellate(steps_u, steps_v);
+    Ok((v.iter().map(|p| p.to_array()).collect(), n.iter().map(|p| p.to_array()).collect()))
+}
+
+/// Align `slave` to `master` across the given edges. Returns (new_slave, (b1, b2, b3), far_end_affected).
+#[pyfunction]
+#[pyo3(signature = (master, master_edge, slave, slave_edge, continuity="G2", tangent_scale=1.0))]
+fn align_surface(master: SurfT, master_edge: &str, slave: SurfT, slave_edge: &str, continuity: &str, tangent_scale: f64) -> PyResult<(SurfT, (f64, f64, f64), bool)> {
+    let m = to_surface(master)?;
+    let s = to_surface(slave)?;
+    let opts = AlignOptions { continuity: level(continuity)?, tangent_scale, ..Default::default() };
+    let r = surfcore::align_surface(&m, edge(master_edge)?, &s, edge(slave_edge)?, &opts).map_err(err)?;
+    Ok((from_surface(&r.result), (r.betas[0], r.betas[1], r.betas[2]), r.far_end_affected))
+}
+
+/// Continuity along a shared edge: (level, max_gap, max_normal_angle_deg, max_curvature_rel_diff).
+#[pyfunction]
+#[pyo3(signature = (a, edge_a, b, edge_b, samples=50, position=0.001, tangent_deg=0.01, curvature_rel=0.005))]
+#[allow(clippy::too_many_arguments)]
+fn surface_continuity(a: SurfT, edge_a: &str, b: SurfT, edge_b: &str, samples: usize, position: f64, tangent_deg: f64, curvature_rel: f64) -> PyResult<(String, f64, f64, f64)> {
+    let sa = to_surface(a)?;
+    let sb = to_surface(b)?;
+    let r = surfcore::surface_edge(&sa, edge(edge_a)?, &sb, edge(edge_b)?, samples, &tolerances(position, tangent_deg, curvature_rel));
+    Ok((level_str(r.level).to_string(), r.max_position_gap, r.max_normal_angle_deg, r.max_curvature_rel_diff))
+}
+
+/// Align curve `slave` (at slave_end) to `master` (at master_end). Returns (new_curve, betas, far_end_affected).
+#[pyfunction]
+#[pyo3(signature = (master, master_end, slave, slave_end, continuity="G2", tangent_scale=1.0))]
+fn align_curve(master: CurveT, master_end: &str, slave: CurveT, slave_end: &str, continuity: &str, tangent_scale: f64) -> PyResult<(CurveT, (f64, f64, f64), bool)> {
+    let m = to_curve(master)?;
+    let s = to_curve(slave)?;
+    let opts = AlignOptions { continuity: level(continuity)?, tangent_scale, ..Default::default() };
+    let r = surfcore::align_curve(&m, end(master_end)?, &s, end(slave_end)?, &opts).map_err(err)?;
+    Ok((from_curve(&r.result), (r.betas[0], r.betas[1], r.betas[2]), r.far_end_affected))
+}
+
+/// Blend curve between curve `a` (at end_a) and curve `b` (at end_b). Returns a curve tuple.
+#[pyfunction]
+#[pyo3(signature = (a, end_a, b, end_b, level_a="G2", level_b="G2", tangent_scale_a=1.0, tangent_scale_b=1.0))]
+#[allow(clippy::too_many_arguments)]
+fn blend_curve(a: CurveT, end_a: &str, b: CurveT, end_b: &str, level_a: &str, level_b: &str, tangent_scale_a: f64, tangent_scale_b: f64) -> PyResult<CurveT> {
+    let ca = to_curve(a)?;
+    let cb = to_curve(b)?;
+    let c = surfcore::blend_curve(&ca, end(end_a)?, &cb, end(end_b)?, level(level_a)?, level(level_b)?, tangent_scale_a, tangent_scale_b).map_err(err)?;
+    Ok(from_curve(&c))
+}
+
+/// Blend surface between edge_a of `a` and edge_b of `b`. Returns a surface tuple (v = 0 at a, v = 1 at b).
+#[pyfunction]
+#[pyo3(signature = (a, edge_a, b, edge_b, level_a="G2", level_b="G2", tangent_scale_a=1.0, tangent_scale_b=1.0))]
+#[allow(clippy::too_many_arguments)]
+fn blend_surface(a: SurfT, edge_a: &str, b: SurfT, edge_b: &str, level_a: &str, level_b: &str, tangent_scale_a: f64, tangent_scale_b: f64) -> PyResult<SurfT> {
+    let sa = to_surface(a)?;
+    let sb = to_surface(b)?;
+    let s = surfcore::blend_surface(&sa, edge(edge_a)?, &sb, edge(edge_b)?, level(level_a)?, level(level_b)?, tangent_scale_a, tangent_scale_b).map_err(err)?;
+    Ok(from_surface(&s))
+}
+
+/// Continuity where curve a (at end_a) meets curve b (at end_b): (level, gap, tangent_angle_deg, curvature_rel_diff).
+#[pyfunction]
+#[pyo3(signature = (a, end_a, b, end_b, position=0.001, tangent_deg=0.01, curvature_rel=0.005))]
+#[allow(clippy::too_many_arguments)]
+fn curve_continuity(a: CurveT, end_a: &str, b: CurveT, end_b: &str, position: f64, tangent_deg: f64, curvature_rel: f64) -> PyResult<(String, f64, f64, f64)> {
+    let ca = to_curve(a)?;
+    let cb = to_curve(b)?;
+    let r = surfcore::curve_joint(&ca, end(end_a)?, &cb, end(end_b)?, &tolerances(position, tangent_deg, curvature_rel));
+    Ok((level_str(r.level).to_string(), r.position_gap, r.tangent_angle_deg, r.curvature_rel_diff))
+}
+
+/// Curvature comb of a curve: list of (point, tip).
+#[pyfunction]
+#[pyo3(signature = (curve, samples_per_span=32, scale=1.0))]
+fn curvature_comb(curve: CurveT, samples_per_span: usize, scale: f64) -> PyResult<Vec<(P3, P3)>> {
+    let c = to_curve(curve)?;
+    Ok(c.curvature_comb(samples_per_span, scale).into_iter().map(|(p, t)| (p.to_array(), t.to_array())).collect())
+}
+
+/// Curvature combs of iso-curves. `direction` "v": curves running along v at
+/// `count` evenly spaced u values (combs across V0/V1 edges); "u": the other way.
+/// Returns one list of (point, tip) pairs per iso-curve; tips sit on the convex side.
+#[pyfunction]
+#[pyo3(signature = (surface, direction="v", count=9, samples=40, scale=1.0))]
+fn iso_combs(surface: SurfT, direction: &str, count: usize, samples: usize, scale: f64) -> PyResult<Vec<Vec<(P3, P3)>>> {
+    let s = to_surface(surface)?;
+    let along_v = match direction {
+        "v" | "V" => true,
+        "u" | "U" => false,
+        _ => return Err(PyValueError::new_err("direction must be 'u' or 'v'")),
+    };
+    let (u0, u1) = s.domain_u();
+    let (v0, v1) = s.domain_v();
+    let n = count.max(1);
+    let m = samples.max(2);
+    let mut out = Vec::with_capacity(n);
+    for a in 0..n {
+        let f = if n == 1 { 0.5 } else { a as f64 / (n - 1) as f64 };
+        let mut line = Vec::with_capacity(m);
+        for b in 0..m {
+            let g = b as f64 / (m - 1) as f64;
+            let (u, v) = if along_v { (u0 + (u1 - u0) * f, v0 + (v1 - v0) * g) } else { (u0 + (u1 - u0) * g, v0 + (v1 - v0) * f) };
+            let d = s.derivatives(u, v, 2);
+            let (d1, d2) = if along_v { (d[0][1], d[0][2]) } else { (d[1][0], d[2][0]) };
+            let fr = surfcore::curve::frame_from_derivatives(d[0][0], d1, d2, Vec3::ZERO);
+            line.push((fr.point.to_array(), (fr.point - fr.curvature_vector * scale).to_array()));
+        }
+        out.push(line);
+    }
+    Ok(out)
+}
+
+/// Write surfaces to an IGES file for checking in Alias. `items`: list of (label, surface).
+#[pyfunction]
+fn write_iges_surfaces(path: &str, items: Vec<(String, SurfT)>) -> PyResult<()> {
+    let surfaces: Vec<(String, NurbsSurface)> = items.into_iter().map(|(l, s)| Ok((l, to_surface(s)?))).collect::<PyResult<_>>()?;
+    let ents: Vec<surfcore::iges::Entity> = surfaces.iter().map(|(l, s)| surfcore::iges::Entity::Surface(s, l.as_str())).collect();
+    let txt = surfcore::iges::write_iges(&ents, &surfcore::iges::IgesOptions { file_name: path.to_string(), ..Default::default() });
+    std::fs::write(path, txt).map_err(|e| PyValueError::new_err(e.to_string()))
+}
+
+fn spacing(s: &str) -> PyResult<surfcore::Spacing> {
+    match s {
+        "uniform" | "UNIFORM" => Ok(surfcore::Spacing::Uniform),
+        "chord" | "CHORD" => Ok(surfcore::Spacing::Chord),
+        "centripetal" | "CENTRIPETAL" => Ok(surfcore::Spacing::Centripetal),
+        _ => Err(PyValueError::new_err("spacing must be 'uniform', 'chord' or 'centripetal'")),
+    }
+}
+
+/// New CV Curve: the points are the control points (progressive degree below degree+1 points).
+#[pyfunction]
+#[pyo3(signature = (points, degree=3, spacing="uniform"))]
+fn curve_from_cvs(points: Vec<P3>, degree: usize, spacing: &str) -> PyResult<CurveT> {
+    let p: Vec<Vec3> = points.into_iter().map(Vec3::from_array).collect();
+    Ok(from_curve(&surfcore::cv_curve(&p, degree, self::spacing(spacing)?).map_err(err)?))
+}
+
+/// New Edit Point Curve: a curve through the points, as Alias builds it.
+#[pyfunction]
+#[pyo3(signature = (points, degree=3, spacing="chord"))]
+fn curve_interpolate(points: Vec<P3>, degree: usize, spacing: &str) -> PyResult<CurveT> {
+    let p: Vec<Vec3> = points.into_iter().map(Vec3::from_array).collect();
+    Ok(from_curve(&surfcore::interpolate(&p, degree, self::spacing(spacing)?).map_err(err)?))
+}
+
+/// Points along the curve for display: `samples_per_span` per knot span.
+#[pyfunction]
+#[pyo3(signature = (curve, samples_per_span=24))]
+fn curve_polyline(curve: CurveT, samples_per_span: usize) -> PyResult<Vec<P3>> {
+    let c = to_curve(curve)?;
+    Ok(c.polyline(samples_per_span.max(1)).into_iter().map(|p| p.to_array()).collect())
+}
+
+/// Closest point on the curve: (parameter, point).
+#[pyfunction]
+fn curve_closest(curve: CurveT, point: P3) -> PyResult<(f64, P3)> {
+    let c = to_curve(curve)?;
+    let u = c.closest_param(Vec3::from_array(point));
+    Ok((u, c.point(u).to_array()))
+}
+
+/// Point and derivatives at u: list of nder+1 vectors.
+#[pyfunction]
+#[pyo3(signature = (curve, u, nder=1))]
+fn curve_eval(curve: CurveT, u: f64, nder: usize) -> PyResult<Vec<P3>> {
+    let c = to_curve(curve)?;
+    Ok(c.derivatives(u, nder).into_iter().map(|p| p.to_array()).collect())
+}
+
+/// Write curves and surfaces to one IGES file. `curves`, `surfaces`: lists of (label, geometry).
+/// `trims` (optional, parallel to `surfaces`): None, or the trim loops in (u, v) of that surface
+/// (outer first, then holes); trimmed surfaces are written as IGES 144.
+#[pyfunction]
+#[pyo3(signature = (path, curves, surfaces=Vec::new(), trims=Vec::new()))]
+fn write_iges(path: &str, curves: Vec<(String, CurveT)>, surfaces: Vec<(String, SurfT)>, trims: Vec<Option<Loops>>) -> PyResult<()> {
+    let cs: Vec<(String, NurbsCurve)> = curves.into_iter().map(|(l, c)| Ok((l, to_curve(c)?))).collect::<PyResult<_>>()?;
+    let ss: Vec<(String, NurbsSurface)> = surfaces.into_iter().map(|(l, s)| Ok((l, to_surface(s)?))).collect::<PyResult<_>>()?;
+    let mut ents: Vec<surfcore::iges::Entity> = cs.iter().map(|(l, c)| surfcore::iges::Entity::Curve(c, l.as_str())).collect();
+    for (i, (l, s)) in ss.iter().enumerate() {
+        match trims.get(i).and_then(|t| t.as_ref()) {
+            Some(loops) if !loops.is_empty() => ents.push(surfcore::iges::Entity::Trimmed(s, loops.as_slice(), l.as_str())),
+            _ => ents.push(surfcore::iges::Entity::Surface(s, l.as_str())),
+        }
+    }
+    let txt = surfcore::iges::write_iges(&ents, &surfcore::iges::IgesOptions { file_name: path.to_string(), ..Default::default() });
+    std::fs::write(path, txt).map_err(|e| PyValueError::new_err(e.to_string()))
+}
+
+/// Change the degree of a curve: (new curve, largest deviation). Raising is exact.
+#[pyfunction]
+fn curve_change_degree(curve: CurveT, degree: usize) -> PyResult<(CurveT, f64)> {
+    let c = to_curve(curve)?;
+    let (n, dev) = surfcore::curve_with_degree(&c, degree).map_err(err)?;
+    Ok((from_curve(&n), dev))
+}
+
+/// Change the degree of a surface in "u" or "v": (new surface, largest deviation). Raising is exact.
+#[pyfunction]
+fn surface_change_degree(surface: SurfT, direction: &str, degree: usize) -> PyResult<(SurfT, f64)> {
+    let s = to_surface(surface)?;
+    let along_u = match direction {
+        "u" | "U" => true,
+        "v" | "V" => false,
+        _ => return Err(PyValueError::new_err("direction must be 'u' or 'v'")),
+    };
+    let (n, dev) = surfcore::surface_with_degree(&s, along_u, degree).map_err(err)?;
+    Ok((from_surface(&n), dev))
+}
+
+/// Keypoint arc from a through b to c (Alias defaults: degree 6, one span).
+#[pyfunction]
+#[pyo3(signature = (a, b, c, degree=6, spans=1))]
+fn arc_three_points(a: P3, b: P3, c: P3, degree: usize, spans: usize) -> PyResult<CurveT> {
+    let arc = surfcore::arc_three_points(Vec3::from_array(a), Vec3::from_array(b), Vec3::from_array(c), degree, spans)
+        .map_err(err)?;
+    Ok(from_curve(&arc))
+}
+
+/// Keypoint circle: one open curve from `start` around `center` (Alias: degree 6, one span).
+#[pyfunction]
+#[pyo3(signature = (center, start, normal, degree=6, spans=1))]
+fn circle_open(center: P3, start: P3, normal: P3, degree: usize, spans: usize) -> PyResult<CurveT> {
+    let c = surfcore::circle_open(Vec3::from_array(center), Vec3::from_array(start), Vec3::from_array(normal), degree, spans)
+        .map_err(err)?;
+    Ok(from_curve(&c))
+}
+
+/// Periodic circle (Alias Curves > Circle: degree 5, 12 spans).
+#[pyfunction]
+#[pyo3(signature = (center, start, normal, degree=5, spans=12))]
+fn circle_periodic(center: P3, start: P3, normal: P3, degree: usize, spans: usize) -> PyResult<CurveT> {
+    let c = surfcore::circle_periodic(Vec3::from_array(center), Vec3::from_array(start), Vec3::from_array(normal), degree, spans)
+        .map_err(err)?;
+    Ok(from_curve(&c))
+}
+
+/// Periodic ellipse (Alias: degree 3, 36 spans, ratio 0.5).
+#[pyfunction]
+#[pyo3(signature = (center, major_end, normal, ratio=0.5, degree=3, spans=36))]
+fn ellipse_periodic(center: P3, major_end: P3, normal: P3, ratio: f64, degree: usize, spans: usize) -> PyResult<CurveT> {
+    let c = surfcore::ellipse_periodic(Vec3::from_array(center), Vec3::from_array(major_end), Vec3::from_array(normal), ratio, degree, spans)
+        .map_err(err)?;
+    Ok(from_curve(&c))
+}
+
+type Loops = Vec<Vec<(f64, f64)>>;
+
+/// Read an IGES file: (faces, curves, unit_mm, warnings).
+/// faces: (label, surface, trim loops in (u, v) - outer first, natural boundary?, colour or None).
+#[pyfunction]
+#[allow(clippy::type_complexity)]
+fn read_iges(path: &str) -> PyResult<(Vec<(String, SurfT, Loops, bool, Option<[f64; 3]>)>, Vec<(String, CurveT)>, f64, Vec<String>)> {
+    let bytes = std::fs::read(path).map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let text = String::from_utf8_lossy(&bytes);
+    let m = std::panic::catch_unwind(|| surfcore::iges_read::read_iges(&text))
+        .map_err(|_| PyValueError::new_err("the file is malformed (reader failed internally)"))?
+        .map_err(err)?;
+    let faces = m.faces.iter().map(|f| (f.label.clone(), from_surface(&f.surface), f.loops.clone(), f.natural, f.color)).collect();
+    let curves = m.curves.iter().map(|c| (c.label.clone(), from_curve(&c.curve))).collect();
+    Ok((faces, curves, m.unit_mm, m.warnings))
+}
+
+type Meta = (usize, i64, bool, Option<[f64; 3]>);
+
+/// IGES structure as Alias reads it, next to the same faces and curves as read_iges:
+/// (faces, curves, unit_mm, warnings, (face_meta, curve_meta, groups, level_names)).
+/// meta = (DE number, level, hidden, colour); groups = [(name, [DE numbers])], nested ones flattened.
+#[pyfunction]
+#[allow(clippy::type_complexity)]
+fn read_iges_structured(
+    path: &str,
+) -> PyResult<(
+    Vec<(String, SurfT, Loops, bool, Option<[f64; 3]>)>,
+    Vec<(String, CurveT)>,
+    f64,
+    Vec<String>,
+    (Vec<Meta>, Vec<Meta>, Vec<(String, Vec<usize>)>, Vec<(i64, String)>),
+)> {
+    let bytes = std::fs::read(path).map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let text = String::from_utf8_lossy(&bytes);
+    let m = std::panic::catch_unwind(|| surfcore::iges_read::read_iges(&text))
+        .map_err(|_| PyValueError::new_err("the file is malformed (reader failed internally)"))?
+        .map_err(err)?;
+    let meta = |x: &surfcore::iges_read::EntityMeta| (x.de, x.level, x.hidden, x.color);
+    let faces = m.faces.iter().map(|f| (f.label.clone(), from_surface(&f.surface), f.loops.clone(), f.natural, f.color)).collect();
+    let curves = m.curves.iter().map(|c| (c.label.clone(), from_curve(&c.curve))).collect();
+    let fm = m.faces.iter().map(|f| meta(&f.meta)).collect();
+    let cm = m.curves.iter().map(|c| meta(&c.meta)).collect();
+    Ok((faces, curves, m.unit_mm, m.warnings, (fm, cm, m.groups, m.level_names)))
+}
+
+/// Points and unit normals of a surface at the given (u, v).
+#[pyfunction]
+fn surface_eval(surface: SurfT, uvs: Vec<(f64, f64)>) -> PyResult<(Vec<P3>, Vec<P3>)> {
+    let s = to_surface(surface)?;
+    let mut pts = Vec::with_capacity(uvs.len());
+    let mut nrm = Vec::with_capacity(uvs.len());
+    for (u, v) in uvs {
+        let d = s.derivatives(u, v, 1);
+        pts.push(d[0][0].to_array());
+        nrm.push(d[1][0].cross(d[0][1]).normalized(1e-300).unwrap_or(Vec3::ZERO).to_array());
+    }
+    Ok((pts, nrm))
+}
+
+/// Faces that share an edge: list of (a, b, max_gap, max_normal_angle_deg, shared_length).
+/// `faces`: (surface, trim loops); `search`: largest gap looked at.
+#[pyfunction]
+fn face_contacts(faces: Vec<(SurfT, Loops)>, search: f64) -> PyResult<Vec<(usize, usize, f64, f64, f64)>> {
+    let surfs: Vec<(NurbsSurface, Loops)> = faces.into_iter().map(|(s, l)| Ok((to_surface(s)?, l))).collect::<PyResult<_>>()?;
+    let fb: Vec<surfcore::adjacency::FaceBoundary> =
+        surfs.iter().map(|(s, l)| surfcore::adjacency::FaceBoundary { surface: s, loops: l }).collect();
+    Ok(surfcore::adjacency::face_contacts(&fb, search)
+        .into_iter()
+        .map(|c| (c.a, c.b, c.max_gap, c.max_angle_deg, c.shared_length))
+        .collect())
+}
+
+/// Extrude a curve along a vector.
+#[pyfunction]
+fn surface_extrude(curve: CurveT, vector: P3) -> PyResult<SurfT> {
+    Ok(from_surface(&surfcore::surfaces::extrude(&to_curve(curve)?, Vec3::from_array(vector)).map_err(err)?))
+}
+
+/// Revolve a curve about an axis (Alias defaults: 360 degrees, degree 5, 1 span).
+#[pyfunction]
+#[pyo3(signature = (curve, origin, axis, sweep=360.0, degree=5, spans=1))]
+fn surface_revolve(curve: CurveT, origin: P3, axis: P3, sweep: f64, degree: usize, spans: usize) -> PyResult<SurfT> {
+    let s = surfcore::surfaces::revolve(&to_curve(curve)?, Vec3::from_array(origin), Vec3::from_array(axis), sweep, degree, spans)
+        .map_err(err)?;
+    Ok(from_surface(&s))
+}
+
+/// Skin through curves in the given order.
+#[pyfunction]
+fn surface_skin(curves: Vec<CurveT>) -> PyResult<SurfT> {
+    let cs: Vec<NurbsCurve> = curves.into_iter().map(to_curve).collect::<PyResult<_>>()?;
+    Ok(from_surface(&surfcore::surfaces::skin(&cs).map_err(err)?))
+}
+
+/// Square (Coons patch) from four boundary curves: (surface, largest corner gap).
+#[pyfunction]
+#[pyo3(signature = (curves, min_degree=3))]
+fn surface_square(curves: Vec<CurveT>, min_degree: usize) -> PyResult<(SurfT, f64)> {
+    let cs: Vec<NurbsCurve> = curves.into_iter().map(to_curve).collect::<PyResult<_>>()?;
+    let (s, gap) = surfcore::surfaces::square(&cs, min_degree).map_err(err)?;
+    Ok((from_surface(&s), gap))
+}
+
+
+// ---------------------------------------------------------------- edit operations (ops)
+
+fn v3(p: P3) -> Vec3 { Vec3::new(p[0], p[1], p[2]) }
+fn a3(v: Vec3) -> P3 { [v.x, v.y, v.z] }
+fn pts_in(p: Vec<P3>) -> Vec<Vec3> { p.into_iter().map(v3).collect() }
+fn pts_out(p: &[Vec3]) -> Vec<P3> { p.iter().map(|&q| a3(q)).collect() }
+
+/// Least-squares curve (ends kept) through points.
+#[pyfunction]
+fn curve_fit(points: Vec<P3>, degree: usize, spans: usize) -> PyResult<CurveT> {
+    Ok(from_curve(&surfcore::ops::fit_curve(&pts_in(points), degree, spans, None).map_err(err)?))
+}
+#[pyfunction]
+fn curve_rebuild(curve: CurveT, degree: usize, spans: usize) -> PyResult<CurveT> {
+    Ok(from_curve(&surfcore::ops::curve_rebuild(&to_curve(curve)?, degree, spans).map_err(err)?))
+}
+/// Split at a normalized parameter (0..1).
+#[pyfunction]
+fn curve_split(curve: CurveT, t: f64) -> PyResult<(CurveT, CurveT)> {
+    let (a, b) = surfcore::ops::curve_split(&to_curve(curve)?, t).map_err(err)?;
+    Ok((from_curve(&a), from_curve(&b)))
+}
+#[pyfunction]
+fn curve_join(a: CurveT, b: CurveT) -> PyResult<(CurveT, f64)> {
+    let (c, g) = surfcore::ops::curve_join(&to_curve(a)?, &to_curve(b)?).map_err(err)?;
+    Ok((from_curve(&c), g))
+}
+#[pyfunction]
+fn curve_extend(curve: CurveT, at_end: bool, length: f64) -> PyResult<CurveT> {
+    Ok(from_curve(&surfcore::ops::curve_extend(&to_curve(curve)?, at_end, length).map_err(err)?))
+}
+#[pyfunction]
+fn curve_offset(curve: CurveT, distance: f64, normal: P3) -> PyResult<CurveT> {
+    Ok(from_curve(&surfcore::ops::curve_offset(&to_curve(curve)?, distance, v3(normal)).map_err(err)?))
+}
+#[pyfunction]
+fn planarize(points: Vec<P3>) -> Vec<P3> {
+    pts_out(&surfcore::ops::planarize(&pts_in(points)))
+}
+#[pyfunction]
+fn best_plane(points: Vec<P3>) -> (P3, P3) {
+    let (c, n) = surfcore::ops::best_plane(&pts_in(points));
+    (a3(c), a3(n))
+}
+#[pyfunction]
+fn smooth_points(points: Vec<P3>, factor: f64, iterations: usize) -> Vec<P3> {
+    pts_out(&surfcore::ops::smooth_points(&pts_in(points), factor, iterations))
+}
+#[pyfunction]
+fn curve_fillet(a: CurveT, b: CurveT, radius: f64, normal: P3) -> PyResult<(CurveT, f64, f64)> {
+    let (c, ua, ub) = surfcore::ops::curve_fillet(&to_curve(a)?, &to_curve(b)?, radius, v3(normal)).map_err(err)?;
+    Ok((from_curve(&c), ua, ub))
+}
+#[pyfunction]
+fn surface_split(surface: SurfT, direction: &str, t: f64) -> PyResult<(SurfT, SurfT)> {
+    let (a, b) = surfcore::ops::surface_split(&to_surface(surface)?, direction.eq_ignore_ascii_case("u"), t).map_err(err)?;
+    Ok((from_surface(&a), from_surface(&b)))
+}
+#[pyfunction]
+fn surface_join(a: SurfT, b: SurfT) -> PyResult<(SurfT, f64)> {
+    let (s, g) = surfcore::ops::surface_join(&to_surface(a)?, &to_surface(b)?).map_err(err)?;
+    Ok((from_surface(&s), g))
+}
+#[pyfunction]
+fn surface_extend(surface: SurfT, edge: &str, length: f64) -> PyResult<SurfT> {
+    Ok(from_surface(&surfcore::ops::surface_extend(&to_surface(surface)?, edge, length).map_err(err)?))
+}
+#[pyfunction]
+fn surface_offset(surface: SurfT, distance: f64) -> PyResult<SurfT> {
+    Ok(from_surface(&surfcore::ops::surface_offset(&to_surface(surface)?, distance).map_err(err)?))
+}
+#[pyfunction]
+fn surface_rebuild(surface: SurfT, du: usize, dv: usize, su: usize, sv: usize) -> PyResult<SurfT> {
+    Ok(from_surface(&surfcore::ops::surface_rebuild(&to_surface(surface)?, du, dv, su, sv).map_err(err)?))
+}
+#[pyfunction]
+fn surface_to_bezier(surface: SurfT) -> PyResult<Vec<SurfT>> {
+    Ok(surfcore::ops::surface_to_bezier(&to_surface(surface)?).map_err(err)?.iter().map(from_surface).collect())
+}
+#[pyfunction]
+fn surface_closest(surface: SurfT, point: P3) -> PyResult<(f64, f64, f64)> {
+    Ok(surfcore::ops::surface_closest(&to_surface(surface)?, v3(point)))
+}
+/// Project a curve on a surface along a direction (None = surface normal): (uv, points).
+#[pyfunction]
+#[pyo3(signature = (curve, surface, direction, samples))]
+fn project_curve(curve: CurveT, surface: SurfT, direction: Option<P3>, samples: usize) -> PyResult<(Vec<(f64, f64)>, Vec<P3>)> {
+    let (uv, p) = surfcore::ops::project_curve(&to_curve(curve)?, &to_surface(surface)?, direction.map(v3), samples.max(2));
+    Ok((uv, pts_out(&p)))
+}
+/// Intersection chains: lists of (point, (u, v) on a, (u, v) on b).
+#[pyfunction]
+#[allow(clippy::type_complexity)]
+fn intersect_surfaces(a: SurfT, b: SurfT, steps: usize) -> PyResult<Vec<Vec<(P3, (f64, f64), (f64, f64))>>> {
+    let r = surfcore::ops::intersect_surfaces(&to_surface(a)?, &to_surface(b)?, steps.max(4));
+    Ok(r.into_iter().map(|c| c.into_iter().map(|(p, x, y)| (a3(p), x, y)).collect()).collect())
+}
+/// Read a STEP file: same result shape as read_iges.
+#[pyfunction]
+#[allow(clippy::type_complexity)]
+fn read_step(path: &str) -> PyResult<(Vec<(String, SurfT, Loops, bool, Option<[f64; 3]>)>, Vec<(String, CurveT)>, f64, Vec<String>)> {
+    let bytes = std::fs::read(path).map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let text = String::from_utf8_lossy(&bytes);
+    let m = std::panic::catch_unwind(|| surfcore::step_read::read_step(&text))
+        .map_err(|_| PyValueError::new_err("the file is malformed (reader failed internally)"))?
+        .map_err(err)?;
+    let faces = m.faces.iter().map(|f| (f.label.clone(), from_surface(&f.surface), f.loops.clone(), f.natural, f.color)).collect();
+    let curves = m.curves.iter().map(|c| (c.label.clone(), from_curve(&c.curve))).collect();
+    Ok((faces, curves, m.unit_mm, m.warnings))
+}
+
+#[pyfunction]
+fn surface_insert_knot(surface: SurfT, direction: &str, t: f64) -> PyResult<SurfT> {
+    Ok(from_surface(&surfcore::ops::surface_insert_knot(&to_surface(surface)?, direction.eq_ignore_ascii_case("u"), t).map_err(err)?))
+}
+#[pyfunction]
+fn curve_insert_knot(curve: CurveT, t: f64) -> PyResult<CurveT> {
+    let c = surfcore::surfaces::normalized(&to_curve(curve)?);
+    Ok(from_curve(&c.insert_knot(t, 1).map_err(err)?))
+}
+
+/// Least-squares surface through a grid of points (rows along u), evenly spaced parameters.
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+fn surface_fit_grid(points: Vec<P3>, rows: usize, cols: usize, du: usize, dv: usize, su: usize, sv: usize) -> PyResult<SurfT> {
+    if points.len() != rows * cols || rows < du + su || cols < dv + sv {
+        return Err(PyValueError::new_err("grid size does not match rows x cols, or too few points for the spans"));
+    }
+    Ok(from_surface(&surfcore::ops::fit_surface_params(&pts_in(points), rows, cols, du, dv, su, sv).map_err(err)?))
+}
+
+// ---------------------------------------------------------------- construction (build)
+
+#[pyfunction]
+fn surface_rail1(profile: CurveT, rail: CurveT, end_scale: f64) -> PyResult<SurfT> {
+    Ok(from_surface(&surfcore::build::rail1_alias(&to_curve(profile)?, &to_curve(rail)?, end_scale).map_err(err)?))
+}
+#[pyfunction]
+fn surface_rail2(profiles: Vec<CurveT>, rail_a: CurveT, rail_b: CurveT) -> PyResult<SurfT> {
+    let p: Vec<NurbsCurve> = profiles.into_iter().map(to_curve).collect::<PyResult<_>>()?;
+    Ok(from_surface(&surfcore::build::rail2_alias(&p, &to_curve(rail_a)?, &to_curve(rail_b)?).map_err(err)?))
+}
+#[pyfunction]
+fn surface_tube(path: CurveT, radius: f64) -> PyResult<SurfT> {
+    Ok(from_surface(&surfcore::build::tube(&to_curve(path)?, radius).map_err(err)?))
+}
+#[pyfunction]
+fn surface_draft(curve: CurveT, pull: P3, angle: f64, length: f64, side: f64) -> PyResult<SurfT> {
+    Ok(from_surface(&surfcore::build::draft(&to_curve(curve)?, v3(pull), angle, length, side).map_err(err)?))
+}
+#[pyfunction]
+fn surface_flange(curve: CurveT, surface: SurfT, angle: f64, length: f64, side: f64) -> PyResult<SurfT> {
+    Ok(from_surface(&surfcore::build::flange(&to_curve(curve)?, &to_surface(surface)?, angle, length, side).map_err(err)?))
+}
+/// Surface fillet. section "G1_CIRCULAR" (radius = ball radius) or "G1_TANGENT"
+/// (radius = Alias' center radius, form = Alias' form factor).
+#[pyfunction]
+#[pyo3(signature = (a, b, radius, side_a, side_b, section = "G1_CIRCULAR", form = 0.5))]
+#[allow(clippy::type_complexity)]
+fn surface_fillet(a: SurfT, b: SurfT, radius: f64, side_a: f64, side_b: f64, section: &str, form: f64) -> PyResult<(SurfT, Vec<(f64, f64)>, Vec<(f64, f64)>)> {
+    let (a, b) = (to_surface(a)?, to_surface(b)?);
+    let (s, ua, ub) = match section {
+        "G1_TANGENT" => surfcore::build::fillet_g1_tangent(&a, &b, radius, form, side_a, side_b),
+        _ => surfcore::build::fillet(&a, &b, radius, side_a, side_b),
+    }
+    .map_err(err)?;
+    Ok((from_surface(&s), ua, ub))
+}
+
+/// Variable radius fillet (circular sections), radius r0 at the start edge to r1 at the end.
+#[pyfunction]
+#[pyo3(signature = (a, b, r0, r1, side_a, side_b, mids = Vec::new()))]
+#[allow(clippy::type_complexity)]
+fn surface_fillet_variable(a: SurfT, b: SurfT, r0: f64, r1: f64, side_a: f64, side_b: f64, mids: Vec<(f64, f64)>) -> PyResult<(SurfT, Vec<(f64, f64)>, Vec<(f64, f64)>)> {
+    let (a, b) = (to_surface(a)?, to_surface(b)?);
+    let mut pts = vec![(0.0, r0)];
+    pts.extend(mids);
+    pts.push((1.0, r1));
+    let (s, ua, ub) = surfcore::build::fillet_variable_points(&a, &b, &pts, side_a, side_b).map_err(err)?;
+    Ok((from_surface(&s), ua, ub))
+}
+
+/// Surface Fillet between two sets of surfaces. Returns [(surface, chain, [(on set A, index, uv polyline)])].
+#[pyfunction]
+#[pyo3(signature = (a, b, sides_a, sides_b, section, radius, center = false, form = 0.5, degree_along = 5,
+                    degree_across = 0, spans_along = 0, max_spans = 24, tol = 0.0, surface_type = "MULTIPLE",
+                    trims_a = None, trims_b = None))]
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
+fn surface_fillet_sets(a: Vec<SurfT>, b: Vec<SurfT>, sides_a: Vec<f64>, sides_b: Vec<f64>, section: &str, radius: f64,
+                       center: bool, form: f64, degree_along: usize, degree_across: usize, spans_along: usize,
+                       max_spans: usize, tol: f64, surface_type: &str,
+                       trims_a: Option<Vec<Vec<Vec<(f64, f64)>>>>, trims_b: Option<Vec<Vec<Vec<(f64, f64)>>>>)
+                       -> PyResult<Vec<(SurfT, usize, Vec<(bool, usize, Vec<(f64, f64)>)>)>> {
+    use surfcore::build::Section;
+    use surfcore::fillet_sets::{fillet_sets, FilletOptions, FilletSurfaceType};
+    let a: Vec<_> = a.into_iter().map(to_surface).collect::<PyResult<_>>()?;
+    let b: Vec<_> = b.into_iter().map(to_surface).collect::<PyResult<_>>()?;
+    let section = match section {
+        "G1_TANGENT" => Section::Fixed(surfcore::build::g1_tangent_shape(form)),
+        "G2_CURVATURE" => Section::Curvature { form: form.clamp(0.05, 1.0), m: 2 },
+        "G3_CURVATURE" => Section::Curvature { form: form.clamp(0.05, 1.0), m: 3 },
+        _ => Section::Circular,
+    };
+    let surface_type = match surface_type {
+        "SINGLE" => FilletSurfaceType::Single,
+        "BEZIER" => FilletSurfaceType::Bezier,
+        _ => FilletSurfaceType::Multiple,
+    };
+    let o = FilletOptions { section, radius, center, degree_along, degree_across, spans_along, max_spans, tol, surface_type,
+                            trims_a: trims_a.unwrap_or_default(), trims_b: trims_b.unwrap_or_default() };
+    let res = fillet_sets(&a, &b, &sides_a, &sides_b, &o).map_err(err)?;
+    Ok(res.into_iter().map(|p| (from_surface(&p.surface), p.chain, p.contacts)).collect())
+}
+
+/// Bridge fillet: circular, tangent to a, b and c; returns (fillet, contacts on a, contacts on c, r min, r max).
+#[pyfunction]
+#[pyo3(signature = (a, b, c, side_a, side_b, side_c, tol = 0.0))]
+#[allow(clippy::type_complexity)]
+fn surface_fillet_bridge(a: SurfT, b: SurfT, c: SurfT, side_a: f64, side_b: f64, side_c: f64, tol: f64) -> PyResult<(SurfT, Vec<(f64, f64)>, Vec<(f64, f64)>, f64, f64)> {
+    let (a, b, c) = (to_surface(a)?, to_surface(b)?, to_surface(c)?);
+    let (s, ua, uc, r0, r1) = surfcore::build::fillet_bridge(&a, &b, &c, side_a, side_b, side_c, tol).map_err(err)?;
+    Ok((from_surface(&s), ua, uc, r0, r1))
+}
+
+// ------------------------------------------------------------------ diagnostics
+
+/// Closest points on a trimmed face (loops empty: untrimmed) for points in order along a path:
+/// list of (u, v, point, distance, unit normal, on_trim).
+#[pyfunction]
+#[allow(clippy::type_complexity)]
+fn face_closest_many(surface: SurfT, loops: Loops, points: Vec<P3>) -> PyResult<Vec<(f64, f64, P3, f64, P3, bool)>> {
+    let s = to_surface(surface)?;
+    let f = surfcore::diagnose::Face::new(&s, &loops);
+    let pts: Vec<Vec3> = points.into_iter().map(v3).collect();
+    Ok(surfcore::diagnose::face_closest_many(&f, &pts)
+        .into_iter()
+        .map(|c| (c.u, c.v, a3(c.point), c.dist, a3(c.normal), c.on_trim))
+        .collect())
+}
+/// Closest points on a curve: list of (u, point).
+#[pyfunction]
+fn curve_closest_many(curve: CurveT, points: Vec<P3>) -> PyResult<Vec<(f64, P3)>> {
+    let c = to_curve(curve)?;
+    let pts: Vec<Vec3> = points.into_iter().map(v3).collect();
+    Ok(surfcore::diagnose::curve_closest_many(&c, &pts).into_iter().map(|(u, p)| (u, a3(p))).collect())
+}
+/// Curve samples between normalized t0..t1: (u, point, unit tangent); per_span points per span,
+/// or evenly by arc length.
+#[pyfunction]
+#[pyo3(signature = (curve, per_span, t0=0.0, t1=1.0, by_length=false))]
+fn curve_samples(curve: CurveT, per_span: usize, t0: f64, t1: f64, by_length: bool) -> PyResult<Vec<(f64, P3, P3)>> {
+    let c = to_curve(curve)?;
+    Ok(surfcore::diagnose::curve_samples(&c, per_span, t0, t1, by_length)
+        .into_iter()
+        .map(|(u, p, t)| (u, a3(p), a3(t)))
+        .collect())
+}
+/// Matching across an edge: surface a at uvs (in order along the edge) against face b:
+/// list of (pa, pb, gap, angle_deg, ka, kb, d2, na, across).
+#[pyfunction]
+#[allow(clippy::type_complexity)]
+fn edge_match(a: SurfT, uvs: Vec<(f64, f64)>, b: SurfT, loops_b: Loops) -> PyResult<Vec<(P3, P3, f64, f64, f64, f64, f64, P3, P3)>> {
+    let (a, b) = (to_surface(a)?, to_surface(b)?);
+    let f = surfcore::diagnose::Face::new(&b, &loops_b);
+    Ok(surfcore::diagnose::edge_match(&a, &uvs, &f)
+        .into_iter()
+        .map(|m| (a3(m.pa), a3(m.pb), m.gap, m.angle_deg, m.ka, m.kb, m.d2, a3(m.na), a3(m.across)))
+        .collect())
+}
+/// Curvature vectors of a plane section (plane normal given) at surface points (u, v): (point, k).
+#[pyfunction]
+fn section_curvature(surface: SurfT, uvs: Vec<(f64, f64)>, plane_normal: P3) -> PyResult<Vec<(P3, P3)>> {
+    let s = to_surface(surface)?;
+    let n = v3(plane_normal);
+    Ok(uvs.into_iter().map(|uv| {
+        let (p, k) = surfcore::diagnose::section_curvature(&s, uv, n);
+        (a3(p), a3(k))
+    }).collect())
+}
+/// Closest pair between two curves: (ua, ub, distance).
+#[pyfunction]
+fn curve_curve_closest(a: CurveT, b: CurveT) -> PyResult<(f64, f64, f64)> {
+    Ok(surfcore::diagnose::curve_curve_closest(&to_curve(a)?, &to_curve(b)?))
+}
+
+#[pymodule]
+fn surfcore_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(version, m)?)?;
+    m.add_function(wrap_pyfunction!(curve_fit, m)?)?;
+    m.add_function(wrap_pyfunction!(surface_fit_grid, m)?)?;
+    m.add_function(wrap_pyfunction!(surface_insert_knot, m)?)?;
+    m.add_function(wrap_pyfunction!(curve_insert_knot, m)?)?;
+    m.add_function(wrap_pyfunction!(curve_rebuild, m)?)?;
+    m.add_function(wrap_pyfunction!(curve_split, m)?)?;
+    m.add_function(wrap_pyfunction!(curve_join, m)?)?;
+    m.add_function(wrap_pyfunction!(curve_extend, m)?)?;
+    m.add_function(wrap_pyfunction!(curve_offset, m)?)?;
+    m.add_function(wrap_pyfunction!(planarize, m)?)?;
+    m.add_function(wrap_pyfunction!(best_plane, m)?)?;
+    m.add_function(wrap_pyfunction!(smooth_points, m)?)?;
+    m.add_function(wrap_pyfunction!(curve_fillet, m)?)?;
+    m.add_function(wrap_pyfunction!(surface_split, m)?)?;
+    m.add_function(wrap_pyfunction!(surface_join, m)?)?;
+    m.add_function(wrap_pyfunction!(surface_extend, m)?)?;
+    m.add_function(wrap_pyfunction!(surface_offset, m)?)?;
+    m.add_function(wrap_pyfunction!(surface_rebuild, m)?)?;
+    m.add_function(wrap_pyfunction!(surface_to_bezier, m)?)?;
+    m.add_function(wrap_pyfunction!(surface_closest, m)?)?;
+    m.add_function(wrap_pyfunction!(project_curve, m)?)?;
+    m.add_function(wrap_pyfunction!(intersect_surfaces, m)?)?;
+    m.add_function(wrap_pyfunction!(read_step, m)?)?;
+    m.add_function(wrap_pyfunction!(surface_rail1, m)?)?;
+    m.add_function(wrap_pyfunction!(surface_rail2, m)?)?;
+    m.add_function(wrap_pyfunction!(surface_tube, m)?)?;
+    m.add_function(wrap_pyfunction!(surface_draft, m)?)?;
+    m.add_function(wrap_pyfunction!(surface_flange, m)?)?;
+    m.add_function(wrap_pyfunction!(surface_fillet, m)?)?;
+    m.add_function(wrap_pyfunction!(surface_fillet_variable, m)?)?;
+    m.add_function(wrap_pyfunction!(surface_fillet_bridge, m)?)?;
+    m.add_function(wrap_pyfunction!(surface_fillet_sets, m)?)?;
+    m.add_function(wrap_pyfunction!(surface_extrude, m)?)?;
+    m.add_function(wrap_pyfunction!(surface_revolve, m)?)?;
+    m.add_function(wrap_pyfunction!(surface_skin, m)?)?;
+    m.add_function(wrap_pyfunction!(surface_square, m)?)?;
+    m.add_function(wrap_pyfunction!(read_iges, m)?)?;
+    m.add_function(wrap_pyfunction!(read_iges_structured, m)?)?;
+    m.add_function(wrap_pyfunction!(surface_eval, m)?)?;
+    m.add_function(wrap_pyfunction!(face_contacts, m)?)?;
+    m.add_function(wrap_pyfunction!(ellipse_periodic, m)?)?;
+    m.add_function(wrap_pyfunction!(circle_open, m)?)?;
+    m.add_function(wrap_pyfunction!(circle_periodic, m)?)?;
+    m.add_function(wrap_pyfunction!(arc_three_points, m)?)?;
+    m.add_function(wrap_pyfunction!(curve_change_degree, m)?)?;
+    m.add_function(wrap_pyfunction!(surface_change_degree, m)?)?;
+    m.add_function(wrap_pyfunction!(curve_from_cvs, m)?)?;
+    m.add_function(wrap_pyfunction!(curve_interpolate, m)?)?;
+    m.add_function(wrap_pyfunction!(curve_polyline, m)?)?;
+    m.add_function(wrap_pyfunction!(curve_closest, m)?)?;
+    m.add_function(wrap_pyfunction!(curve_eval, m)?)?;
+    m.add_function(wrap_pyfunction!(write_iges, m)?)?;
+    m.add_function(wrap_pyfunction!(bezier_surface, m)?)?;
+    m.add_function(wrap_pyfunction!(tessellate, m)?)?;
+    m.add_function(wrap_pyfunction!(align_surface, m)?)?;
+    m.add_function(wrap_pyfunction!(surface_continuity, m)?)?;
+    m.add_function(wrap_pyfunction!(align_curve, m)?)?;
+    m.add_function(wrap_pyfunction!(curvature_comb, m)?)?;
+    m.add_function(wrap_pyfunction!(iso_combs, m)?)?;
+    m.add_function(wrap_pyfunction!(blend_curve, m)?)?;
+    m.add_function(wrap_pyfunction!(blend_surface, m)?)?;
+    m.add_function(wrap_pyfunction!(curve_continuity, m)?)?;
+    m.add_function(wrap_pyfunction!(write_iges_surfaces, m)?)?;
+    m.add_function(wrap_pyfunction!(face_closest_many, m)?)?;
+    m.add_function(wrap_pyfunction!(curve_closest_many, m)?)?;
+    m.add_function(wrap_pyfunction!(curve_samples, m)?)?;
+    m.add_function(wrap_pyfunction!(edge_match, m)?)?;
+    m.add_function(wrap_pyfunction!(section_curvature, m)?)?;
+    m.add_function(wrap_pyfunction!(curve_curve_closest, m)?)?;
+    Ok(())
+}

@@ -1,0 +1,636 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""The Surfacing sidebar laid out like Alias' tool palette.
+
+Tabs (sub-panels) and their entries follow Alias 2027's palette (layouts/Menus.json,
+"Palette" level), in Alias' order and with Alias' tool names. Tools that are not built yet
+are shown greyed out in their Alias place. Object Edit entries that work on curves and on
+surfaces (Attach, Detach, Insert, Extend, Close, Smooth, Offset) run the curve or the
+surface version depending on what is picked, as in Alias.
+
+Entry formats in the tables:
+    ("Label", "operator.id", {props})            a button
+    ("Label", None)                              not built yet (greyed)
+    ("Label", {"CURVE": (op, props), "SURFACE": (op, props)})   picks the version by selection
+    ("-",)                                       a separator (Alias' sub-groups)
+"""
+import json
+
+import bpy
+
+TOOL = "surfcore.use_tool"
+
+
+def _t(label, tool):
+    return (label, TOOL, {"tool": tool})
+
+
+PICK = [
+    ("Nothing", "surfcore.pick_nothing", {}),
+    ("Object", "surfcore.pick_mode", {"mode": "OBJECT"}),
+    ("Component", "surfcore.pick_mode", {"mode": "CURVES"}),   # Alias default component type: curves
+    ("Template", "surfcore.pick_mode", {"mode": "TEMPLATE"}),
+    ("Selection Set", "surfcore.selection_set", {}),
+    ("Pick Reference", None),
+    ("-",),
+    _t("Edit Point", "surfcore.edit_point_tool"),
+    ("CV", "surfcore.pick_mode", {"mode": "CV"}),
+    ("Hull", "surfcore.pick_mode", {"mode": "HULL"}),
+    ("Edge", "surfcore.pick_mode", {"mode": "EDGE"}),
+    _t("Blend Point", "surfcore.blend_edit_tool"),
+    ("Curve on Surface", "surfcore.pick_mode", {"mode": "COS"}),
+    ("Curves", "surfcore.pick_mode", {"mode": "CURVES"}),
+    ("Surfaces", "surfcore.pick_mode", {"mode": "SURFACES"}),
+    ("-",),
+    ("Locator", "surfcore.pick_mode", {"mode": "LOCATOR"}),
+    ("Pick Visible", "surfcore.pick_visible", {}),
+    ("Pick Chain", "surfcore.pick_mode", {"mode": "CHAIN"}),
+    ("Grow Current Selection", "surfcore.grow_shrink", {"grow": True}),
+    ("Shrink Current Selection", "surfcore.grow_shrink", {"grow": False}),
+]
+
+TRANSFORM = [
+    _t("Move", "surfcore.move_tool"),
+    _t("Rotate", "surfcore.rotate_tool"),
+    _t("Scale", "surfcore.scale_tool"),
+    _t("Non-p Scale", "surfcore.scale_np_tool"),
+    _t("Transform", "surfcore.move_tool"),
+    ("Transform CV", "surfcore.transform_cv", {}),
+    ("-",),
+    ("Soft Proportional Modification", "surfcore.soft_mod", {}),
+    ("Proportional Mod", "surfcore.prop_mod", {}),
+    ("Move CV Normal", "surfcore.move_cv_normal", {}),
+    ("Rotational Scale", "surfcore.rotational_scale", {}),
+    ("Set Pivot", "surfcore.move_pivot", {}),
+    ("Center Pivot", "surfcore.center_pivot", {}),
+    ("Set Local Axes", "surfcore.set_local_axes", {}),
+    ("-",),
+    ("Zero Transforms", "surfcore.zero_transforms", {}),
+    _t("Place", "surfcore.place_tool"),
+]
+
+CURVES = [
+    _t("New CV Curve", "surfcore.cv_curve_tool"),
+    _t("New Edit Point Curve", "surfcore.ep_curve_tool"),
+    _t("New Sketch Curve", "surfcore.sketch_tool"),
+    ("Curve Fillet", "surfcore.curve_fillet", {}),
+    _t("Freeform Curve Blend", "surfcore.ffblend_tool"),
+    _t("Circle", "surfcore.circle_tool"),
+    _t("New Curve on Surface", "surfcore.cos_tool"),
+    ("Text...", "surfcore.text", {}),
+    ("Curve & COS Offset", "surfcore.curve_offset", {}),
+]
+
+KEYPOINT = [
+    _t("Circular Arc", "surfcore.kcircle_tool"),
+    _t("Ellipse", "surfcore.ellipse_tool"),
+    _t("Rectangle", "surfcore.rect_tool"),
+    ("-",),
+    _t("Arc (three Point)", "surfcore.arc3_tool"),
+    _t("Arc (two Point)", "surfcore.arc2_tool"),
+    _t("Arc Tangent to Curve", "surfcore.arctan_tool"),
+    _t("Concentric Arc", "surfcore.offpt_tool"),
+    ("-",),
+    _t("Line", "surfcore.line_tool"),
+    _t("Polyline", "surfcore.polyline_tool"),
+    _t("Parallel Line", "surfcore.lpar_tool"),
+    _t("Line at Angle", "surfcore.langle_tool"),
+    _t("Line Tangent to Curve", "surfcore.ltan_tool"),
+    _t("Line Tangent From/to Curve", "surfcore.ltan2_tool"),
+    _t("Line Perpendicular", "surfcore.lperp_tool"),
+    ("-",),
+    _t("Line-arc", "surfcore.linearc_tool"),
+    ("Break Curve at Keypoint", "surfcore.curve_break", {}),
+    ("Join Curves", "surfcore.curve_join", {}),
+    _t("Drag Keypoints", "surfcore.drag_keypoints_tool"),
+]
+
+BLEND_CURVE = [
+    ("Blend Curve Create", "surfcore.blend_curve", {}),
+    _t("Blend Curve Edit", "surfcore.blend_edit_tool"),
+]
+
+CURVE_EDIT = [
+    ("Duplicate Curve", "surfcore.curve_duplicate", {}),
+    ("Combine Curves", "surfcore.combine_curves", {}),
+    ("Add Points", "surfcore.add_points", {}),
+    ("Transform Curve", "surfcore.transform_curve", {}),
+    ("Stretch", "surfcore.stretch", {}),
+    ("-",),
+    ("Break Curve at Inflections", "surfcore.break_inflections", {}),
+    ("Rebuild Curve", "surfcore.curve_rebuild", {}),
+    ("Project Tangent", "surfcore.curve_project_tangent", {}),
+    ("Curve Planarize", "surfcore.curve_planarize", {}),
+    ("Curve & COS Trim", "surfcore.curve_trim", {}),
+    ("Curve Section", "surfcore.curve_section", {}),
+    ("Fit Curve", "surfcore.curve_fit", {}),
+    ("Sort Sections", "surfcore.sort_sections", {}),
+    ("Reverse Curve", "surfcore.curve_reverse", {}),
+]
+
+OBJECT_EDIT = [
+    ("Attach", {"CURVE": ("surfcore.curve_join", {}), "SURFACE": ("surfcore.surface_attach", {})}),
+    ("Detach", {"CURVE": ("surfcore.curve_break", {}), "SURFACE": ("surfcore.surface_detach", {})}),
+    ("Insert", {"CURVE": ("surfcore.curve_insert", {}), "SURFACE": ("surfcore.surface_insert", {})}),
+    ("Extend", {"CURVE": ("surfcore.curve_extend", {}), "SURFACE": ("surfcore.surface_extend", {})}),
+    ("Symmetric Modeling", "surfcore.mirror", {}),
+    ("-",),
+    ("Align", "surfcore.align", {}),
+    ("Symmetry Plane Align", "surfcore.symmetry_align", {}),
+    ("Offset", {"CURVE": ("surfcore.curve_offset", {}), "SURFACE": ("surfcore.surface_offset", {})}),
+    ("-",),
+    ("Close", {"CURVE": ("surfcore.curve_close", {}), "SURFACE": ("surfcore.surface_close", {})}),
+    ("Query Edit", "surfcore.query_edit", {}),
+    ("Smooth", {"CURVE": ("surfcore.curve_smooth", {}), "SURFACE": ("surfcore.smooth_hull", {})}),
+]
+
+SURFACES = [
+    ("Primitives", "MENU", "surfcore.primitive"),
+    ("Set Planar", "surfcore.set_planar", {}),
+    ("Bevel", "surfcore.bevel", {}),
+    ("-",),
+    ("Revolve", "surfcore.revolve", {}),
+    ("Skin", "surfcore.skin", {}),
+    ("Rail Surface", "surfcore.rail", {}),
+    ("Extrude", "surfcore.extrude", {}),
+    ("Profile", "surfcore.profile", {}),
+    ("Square", "surfcore.square", {}),
+    ("4 Point Surface", "surfcore.four_point_surface", {}),
+    ("Multi Blend", "surfcore.multi_blend", {}),
+    ("-",),
+    ("Surface Fillet", "surfcore.surface_fillet", {}),
+    ("Symmetric Fillet", "surfcore.symmetric_fillet_line", {}),
+    ("Bridge Fillet", "surfcore.bridge_fillet", {}),
+    ("Freeform Blend", "surfcore.blend_surface", {}),
+    ("Profile Blend", "surfcore.profile_blend", {}),
+    ("Fillet Flange", "surfcore.flange", {}),
+    ("Tube Flange", "surfcore.tube_flange", {}),
+    ("Tubular Offset", "surfcore.tube", {}),
+    ("Panel Gap", "surfcore.panel_gap", {}),
+    ("-",),
+    ("Round", "surfcore.round", {}),
+    ("Multi-Surface Draft", "surfcore.draft", {}),
+    ("Combine Surfaces", "surfcore.combine_surfaces", {}),
+    ("Ball Corner", "surfcore.corner_fill", {}),
+    ("Corner Blend", "surfcore.corner_fill", {}),
+    ("Stitch And Seam", None),
+    ("Surface From Mesh", "surfcore.surface_from_mesh", {}),
+    ("-",),
+    ("Surface Offset", "surfcore.surface_offset", {}),
+    ("Variable Surface Offset", "surfcore.variable_offset", {}),
+]
+
+SURFACE_EDIT = [
+    ("Project", "surfcore.project", {}),
+    ("Intersect", "surfcore.intersect", {}),
+    ("Geometry Mapping", "surfcore.geometry_mapping", {}),
+    ("Trim Surface", "surfcore.trim", {}),
+    ("Untrim", "surfcore.untrim", {}),
+    ("Trim Convert", "surfcore.trim_convert", {}),
+    ("-",),
+    ("Shell Stitch", "surfcore.shell_stitch", {}),
+    ("Shell Unstitch", "surfcore.shell_unstitch", {}),
+    ("Shell Subtract", "surfcore.shell_boolean", {"op": "SUBTRACT"}),
+    ("Shell Intersect", "surfcore.shell_boolean", {"op": "INTERSECT"}),
+    ("Shell Union", "surfcore.shell_boolean", {"op": "UNION"}),
+    ("-",),
+    ("Planarize Hull", "surfcore.planarize_hull", {}),
+    ("Rebuild Surface", "surfcore.surface_rebuild", {}),
+    ("Fit Scan", "surfcore.fit_scan", {}),
+    ("-",),
+    ("Unify Surface Orientation", "surfcore.unify_normals", {}),
+    ("Reverse Visual Surface Orientation", "surfcore.surface_reverse", {}),
+    ("-",),
+    ("NURBS to Bezier", "surfcore.to_bezier", {}),
+]
+
+MESH = [
+    ("NURBS to Mesh", "surfcore.nurbs_to_mesh", {}),
+    ("Mesh Subset", "surfcore.mesh_subset", {}),
+    ("Mesh Merge", "surfcore.mesh_merge", {}),
+    ("Mesh Cut", "surfcore.mesh_trim", {}),
+    ("Mesh Project Curve", "surfcore.mesh_project_curve", {}),
+    ("Mesh Intersect", "surfcore.mesh_intersect", {}),
+    ("Mesh Boundaries", "surfcore.mesh_boundaries", {}),
+    ("Mesh Smooth", "surfcore.mesh_smooth", {}),
+    ("Mesh Reduce", "surfcore.mesh_reduce", {}),
+    ("Mesh Hole Fill", "surfcore.mesh_hole_fill", {}),
+    ("Mesh Weld Vertices", "surfcore.mesh_merge", {}),
+    ("Mesh Repair", "surfcore.mesh_repair", {}),
+    ("Mesh Offset", "surfcore.mesh_offset", {}),
+    ("Mesh Stitch", "surfcore.mesh_stitch", {}),
+    ("Reverse Mesh Orientation", "surfcore.mesh_reverse", {}),
+]
+
+CONSTRUCTION = [
+    ("Point", "surfcore.construction", {"kind": "POINT"}),
+    ("Vector", "surfcore.construction", {"kind": "VECTOR"}),
+    ("Plane", "surfcore.construction", {"kind": "PLANE"}),
+    ("Set Construction Plane", "surfcore.set_cplane", {}),
+    ("Toggle Construction Plane", "surfcore.toggle_cplane", {}),
+    ("Grid Preset", "surfcore.grid_preset", {}),
+]
+
+LOCATORS = [
+    _t("Move Locator", "surfcore.move_locator_tool"),
+    _t("Annotate", "surfcore.loc_annotate_tool"),
+    _t("Distance", "surfcore.loc_distance_tool"),
+    _t("Angle", "surfcore.loc_angle_tool"),
+    _t("Radius", "surfcore.loc_radius_tool"),
+    _t("Closest Point", "surfcore.loc_closest_tool"),
+    ("Deviation", "surfcore.deviation", {}),
+    ("Curve to Curve", "surfcore.dev_curve_curve", {}),
+    ("Surface to Surface", "surfcore.dev_surface_surface", {}),
+    ("Curve to Surface", "surfcore.dev_curve_surface", {}),
+    ("-",),
+    ("Curve Curvature", "wm.context_toggle", {"data_path": "scene.surfcore_combs"}),
+    ("Gap Check", "surfcore.gap_check", {}),
+]
+
+EVALUATE = [
+    ("Surface Continuity", "surfcore.surface_continuity", {}),
+    ("Curve Continuity", "surfcore.curve_continuity", {}),
+    ("Highlights", "wm.context_toggle", {"data_path": "scene.surfcore_zebra"}),
+    ("Curvature", "wm.context_toggle", {"data_path": "scene.surfcore_combs"}),
+    ("-",),
+    ("Dynamic Section", "surfcore.dynamic_section", {}),
+    ("Min/Max Curvature", "surfcore.minmax_curvature", {}),
+    ("Mass Properties", "surfcore.mass_properties", {}),
+    ("Check Model", "surfcore.check_model", {}),
+    ("Deviation Map", "surfcore.deviation_map", {}),
+]
+
+
+# Alias command name (Menus.json) -> palette label, for marking menus
+ALIAS_IDS = {
+    "SoftMod": "Soft Proportional Modification", "PropMove": "Proportional Mod", "MoveCVNormal": "Move CV Normal",
+    "ZeroTransforms": "Zero Transforms", "CurveFillet": "Curve Fillet", "FreeformCurve": "Freeform Curve Blend",
+    "NewCurveOnSurf": "New Curve on Surface", "CurveOffsetTool": "Curve & COS Offset",
+    "DE_ArcConcentric": "Concentric Arc", "DE_LineAtAngle": "Line at Angle",
+    "DE_LineTangentFromTo": "Line Tangent From/to Curve", "DE_LineArc": "Line-arc", "DE_Break": "Break Curve at Keypoint",
+    "DE_Join": "Join Curves", "BlendCurve": "Blend Curve Create", "RebuildCurve": "Rebuild Curve",
+    "ProjectTangent": "Project Tangent", "CurvePlanar": "Curve Planarize", "CurveTrim": "Curve & COS Trim",
+    "FitCurve": "Fit Curve", "ReverseCurve": "Reverse Curve", "Attach": "Attach", "Detach": "Detach",
+    "Insert": "Insert", "ObjectSymmetric": "Symmetric Modeling", "Align": "Align",
+    "SymAlign": "Symmetry Plane Align", "OffsetHistory": "Offset", "Close": "Close", "SmoothTool": "Smooth",
+    "SetFace": "Set Planar", "Birail_I": "Rail Surface", "SurfaceFillet": "Surface Fillet",
+    "FreeformBlend": "Freeform Blend", "FilletFlange": "Fillet Flange", "TubeFlange": "Tube Flange",
+    "TubularOffset": "Tubular Offset", "Round": "Round", "MSDraft": "Multi-Surface Draft",
+    "BallCorner": "Ball Corner", "CornerBlend": "Corner Blend", "SurfaceOffsetTool": "Surface Offset",
+    "ShellStitch": "Shell Stitch", "HullPlanarize": "Planarize Hull", "RebuildSurface": "Rebuild Surface",
+    "UnifyNormals": "Unify Surface Orientation", "ReverseDirection": "Reverse Visual Surface Orientation",
+    "NurbsToBezierTool": "NURBS to Bezier", "MeshMerge": "Mesh Merge", "MeshCut": "Mesh Cut",
+    "MeshMergeVertices": "Mesh Weld Vertices", "CreatePoint": "Point", "CreateLineSeg": "Vector",
+    "CreatePlane": "Plane", "SetConstPlane": "Set Construction Plane", "Deviation": "Deviation",
+    "MinMaxDevSrfSrf": "Surface to Surface", "MinMaxDevCrvSrf": "Curve to Surface", "GapCheck": "Gap Check",
+    "SurfaceContinuity": "Surface Continuity", "CurveContinuity": "Curve Continuity", "Highlights": "Highlights",
+    "Curvature": "Curvature", "DynamicCrossSection": "Dynamic Section", "ModelCheckCmd": "Check Model",
+    "DeviationMap": "Deviation Map", "Project": "Project", "Intersect": "Intersect", "Trim": "Trim Surface",
+}
+# tools added in v0.21-0.56 (names from Alias' Menus.json)
+ALIAS_IDS["AddPoints"] = "Add Points"
+ALIAS_IDS["Bevel"] = "Bevel"
+ALIAS_IDS["BlendCurveEditTangent"] = "Blend Curve Edit"
+ALIAS_IDS["BreakAtInflections"] = "Break Curve at Inflections"
+ALIAS_IDS["Circle"] = "Circle"
+ALIAS_IDS["CombineCurves"] = "Combine Curves"
+ALIAS_IDS["CombineSurfs"] = "Combine Surfaces"
+ALIAS_IDS["CurveSection"] = "Curve Section"
+ALIAS_IDS["DE_Arc"] = "Arc (three Point)"
+ALIAS_IDS["DE_ArcTangent"] = "Arc Tangent to Curve"
+ALIAS_IDS["DE_ArcTwoPoint"] = "Arc (two Point)"
+ALIAS_IDS["DE_CurveCV"] = "New CV Curve"
+ALIAS_IDS["DE_CurveEditPoint"] = "New Edit Point Curve"
+ALIAS_IDS["DE_CurveSketch"] = "New Sketch Curve"
+ALIAS_IDS["DE_DragKeypoint"] = "Drag Keypoints"
+ALIAS_IDS["DE_Line"] = "Line"
+ALIAS_IDS["DE_LineParallel"] = "Parallel Line"
+ALIAS_IDS["DE_LinePerpendicular"] = "Line Perpendicular"
+ALIAS_IDS["DE_LinePoly"] = "Polyline"
+ALIAS_IDS["DE_LineTangentTo"] = "Line Tangent to Curve"
+ALIAS_IDS["DE_Rectangle"] = "Rectangle"
+ALIAS_IDS["DuplicateCurve"] = "Duplicate Curve"
+ALIAS_IDS["Ellipse"] = "Ellipse"
+ALIAS_IDS["Extrude"] = "Extrude"
+ALIAS_IDS["GeometryMapping"] = "Geometry Mapping"
+ALIAS_IDS["GridPreset"] = "Grid Preset"
+ALIAS_IDS["GrowSelection"] = "Grow Current Selection"
+ALIAS_IDS["LocatorAngle"] = "Angle"
+ALIAS_IDS["LocatorAnnotate"] = "Annotate"
+ALIAS_IDS["LocatorClosestPoint"] = "Closest Point"
+ALIAS_IDS["LocatorDist"] = "Distance"
+ALIAS_IDS["LocatorMove"] = "Move Locator"
+ALIAS_IDS["LocatorRadius"] = "Radius"
+ALIAS_IDS["MassProperties14"] = "Mass Properties"
+ALIAS_IDS["MeshBoundaries"] = "Mesh Boundaries"
+ALIAS_IDS["MeshHoleFill"] = "Mesh Hole Fill"
+ALIAS_IDS["MeshIntersect"] = "Mesh Intersect"
+ALIAS_IDS["MeshOffset"] = "Mesh Offset"
+ALIAS_IDS["MeshProjectCurve"] = "Mesh Project Curve"
+ALIAS_IDS["MeshReduce"] = "Mesh Reduce"
+ALIAS_IDS["MeshRepair"] = "Mesh Repair"
+ALIAS_IDS["MeshReverseNormals"] = "Reverse Mesh Orientation"
+ALIAS_IDS["MeshSmooth"] = "Mesh Smooth"
+ALIAS_IDS["MeshStitch"] = "Mesh Stitch"
+ALIAS_IDS["MeshSubset"] = "Mesh Subset"
+ALIAS_IDS["MinMaxCurvature"] = "Min/Max Curvature"
+ALIAS_IDS["MinMaxDeviation"] = "Curve to Curve"
+ALIAS_IDS["NewFitScan"] = "Fit Scan"
+ALIAS_IDS["NurbsToMesh"] = "NURBS to Mesh"
+ALIAS_IDS["PickVisible"] = "Pick Visible"
+ALIAS_IDS["PlaceTool"] = "Place"
+ALIAS_IDS["Profile"] = "Profile"
+ALIAS_IDS["Revolve"] = "Revolve"
+ALIAS_IDS["SelectionSet"] = "Selection Set"
+ALIAS_IDS["RotationalScale"] = "Rotational Scale"
+ALIAS_IDS["MultiBlend"] = "Multi Blend"
+ALIAS_IDS["BlendPoint"] = "Blend Point"
+ALIAS_IDS["EditPoint"] = "Edit Point"
+ALIAS_IDS["Locator"] = "Locator"
+ALIAS_IDS["CurveOnSurf"] = "Curve on Surface"
+ALIAS_IDS["BridgeFillet"] = "Bridge Fillet"
+ALIAS_IDS["PanelGap"] = "Panel Gap"
+ALIAS_IDS["ProfileBlend"] = "Profile Blend"
+ALIAS_IDS["ShellSubtract"] = "Shell Subtract"
+ALIAS_IDS["ShellIntersect"] = "Shell Intersect"
+ALIAS_IDS["ShellUnion"] = "Shell Union"
+ALIAS_IDS["SetLocalAxes"] = "Set Local Axes"
+ALIAS_IDS["ShellUnStitch"] = "Shell Unstitch"
+ALIAS_IDS["ShrinkSelection"] = "Shrink Current Selection"
+ALIAS_IDS["SkinTool"] = "Skin"
+ALIAS_IDS["SortSections"] = "Sort Sections"
+ALIAS_IDS["Square"] = "Square"
+ALIAS_IDS["Stretch"] = "Stretch"
+ALIAS_IDS["SurfaceChain"] = "Pick Chain"
+ALIAS_IDS["SurfaceFromMesh"] = "Surface From Mesh"
+ALIAS_IDS["SymmetricFillet"] = "Symmetric Fillet"
+ALIAS_IDS["Text"] = "Text..."
+ALIAS_IDS["ToggleCP"] = "Toggle Construction Plane"
+ALIAS_IDS["TransformCurve"] = "Transform Curve"
+ALIAS_IDS["TrimConvert"] = "Trim Convert"
+ALIAS_IDS["Untrim"] = "Untrim"
+ALIAS_IDS["VariableSurfaceOffset"] = "Variable Surface Offset"
+PRIMITIVE_IDS = {"Sphere": "SPHERE", "Torus": "TORUS", "Cylinder": "CYLINDER", "Cone": "CONE", "Cube": "CUBE",
+                 "Plane": "PLANE"}
+ALL_TABLES = ()       # filled below
+
+
+def alias_command(alias_id):
+    """(label, operator, props) for an Alias command name, or None."""
+    if alias_id in PRIMITIVE_IDS:
+        return (alias_id, "surfcore.primitive", {"kind": PRIMITIVE_IDS[alias_id]})
+    label = ALIAS_IDS.get(alias_id)
+    if label is None:
+        return None
+    for table in ALL_TABLES:
+        for e in table:
+            if e[0] != label or len(e) < 2 or e[1] is None or e[1] == "MENU":
+                continue
+            if isinstance(e[1], dict):
+                return (label, "surfcore.alias_dispatch", {"name": label})
+            return (label, e[1], e[2])
+    return None
+
+
+class SURFCORE_OT_alias_dispatch(bpy.types.Operator):
+    """Run the curve or the surface version of an Object Edit tool, depending on what is picked"""
+    bl_idname = "surfcore.alias_dispatch"
+    bl_label = "Alias Tool"
+    name: bpy.props.StringProperty()
+
+    def execute(self, context):
+        kind = _picked_kind(context) or "SURFACE"
+        for e in OBJECT_EDIT:
+            if e[0] == self.name and isinstance(e[1], dict):
+                pick = e[1].get(kind)
+                if pick is None:
+                    self.report({'INFO'}, f"{self.name}: not available for {kind.lower()}s yet")
+                    return {'CANCELLED'}
+                op, props = pick
+                mod, fn = op.split(".")
+                return getattr(getattr(bpy.ops, mod), fn)('INVOKE_DEFAULT', **props)
+        return {'CANCELLED'}
+
+
+def _picked_kind(context):
+    from . import is_surface
+    from .curves import is_sc_curve
+    kinds = set()
+    for o in context.selected_objects:
+        if o.get("sc_display"):
+            continue
+        if is_surface(o):
+            kinds.add("SURFACE")
+        elif is_sc_curve(o):
+            kinds.add("CURVE")
+    return "SURFACE" if "SURFACE" in kinds else ("CURVE" if "CURVE" in kinds else None)
+
+
+_options_cache = {}
+
+
+def _has_options(op, props):
+    """True when the tool has options the entry does not fix itself (Alias: it has an option box)."""
+    key = (op, tuple(sorted(props)))
+    if key not in _options_cache:
+        from .prompts import option_names
+        _options_cache[key] = any(n not in props for n in option_names(op))
+    return _options_cache[key]
+
+
+def draw_entries(layout, context, entries, columns=2):
+    grid = None
+    kind = None
+    nothing_picked = False
+    for e in entries:
+        if e[0] == "-" or grid is None:
+            grid = layout.grid_flow(columns=columns, even_columns=True, align=True)
+            if e[0] == "-":
+                continue
+        label = e[0]
+        if len(e) == 3 and e[1] == "MENU":
+            grid.operator_menu_enum(e[2], "kind", text=label)
+            continue
+        target = e[1]
+        dispatch = False
+        if isinstance(target, dict):              # curve or surface version, chosen by the selection
+            if kind is None:
+                picked = _picked_kind(context)
+                kind = picked or "SURFACE"
+                nothing_picked = picked is None
+            # nothing picked yet: the button waits for the picks and then starts the curve or the
+            # surface version (as Alias' tool, which takes either)
+            dispatch = nothing_picked and len(target) > 1
+            pick = target.get(kind) or (next(iter(target.values())) if dispatch else None)
+            if pick is None:
+                row = grid.row()
+                row.enabled = False
+                row.label(text=label)
+                continue
+            op, props = pick
+        elif target is None:                      # not built yet
+            row = grid.row()
+            row.enabled = False
+            row.label(text=label)
+            continue
+        else:
+            op, props = target, e[2]
+        if _has_options(op, props):
+            row = grid.row(align=True)
+            if dispatch:
+                b = row.operator("surfcore.palette_tool", text=label)
+                b.op, b.label, b.props = "surfcore.alias_dispatch", label, json.dumps({"name": label})
+            else:
+                b = row.operator(op, text=label)
+                for k, v in props.items():
+                    setattr(b, k, v)
+            sub = row.row(align=True)
+            sub.ui_units_x = 1.3
+            ob = sub.operator(op, text="", icon='RADIOBUT_OFF')      # option box, as Alias' palette
+            for k, v in props.items():
+                setattr(ob, k, v)
+            ob.sc_options_only = True
+        elif dispatch:
+            b = grid.operator("surfcore.palette_tool", text=label)
+            b.op, b.label, b.props = "surfcore.alias_dispatch", label, json.dumps({"name": label})
+        else:
+            b = grid.operator(op, text=label)
+            for k, v in props.items():
+                setattr(b, k, v)
+
+
+class _Tab:
+    bl_space_type = 'VIEW_3D'
+    bl_region_type = 'UI'
+    bl_category = "Surfacing"
+    bl_parent_id = "SURFCORE_PT_panel"
+    bl_options = {'DEFAULT_CLOSED'}
+    entries = ()
+
+    def draw(self, context):
+        draw_entries(self.layout, context, self.entries)
+
+
+class SURFCORE_PT_pick(_Tab, bpy.types.Panel):
+    bl_label = "Pick"
+    bl_options = set()
+    entries = PICK
+
+    def draw(self, context):
+        from . import importing
+        sc_ = context.scene
+        self.layout.prop(sc_, "surfcore_pick_mode", text="")
+        draw_entries(self.layout, context, self.entries)
+        if sc_.surfcore_pick_mode == "CHAIN":
+            importing.draw_chain_settings(self.layout, sc_)
+
+
+class SURFCORE_PT_transform(_Tab, bpy.types.Panel):
+    bl_label = "Transform"
+    entries = TRANSFORM
+
+
+class SURFCORE_PT_curves(_Tab, bpy.types.Panel):
+    bl_label = "Curves"
+    entries = CURVES
+
+
+class SURFCORE_PT_keypoint(_Tab, bpy.types.Panel):
+    bl_label = "Keypoint Curve Toolbox"
+    bl_parent_id = "SURFCORE_PT_curves"
+    entries = KEYPOINT
+
+
+class SURFCORE_PT_blend_curve(_Tab, bpy.types.Panel):
+    bl_label = "Blend Curve Toolbox"
+    bl_parent_id = "SURFCORE_PT_curves"
+    entries = BLEND_CURVE
+
+
+class SURFCORE_PT_curve_edit(_Tab, bpy.types.Panel):
+    bl_label = "Curve Edit"
+    entries = CURVE_EDIT
+
+
+class SURFCORE_PT_object_edit(_Tab, bpy.types.Panel):
+    bl_label = "Object Edit"
+    entries = OBJECT_EDIT
+
+
+class SURFCORE_PT_surfaces(_Tab, bpy.types.Panel):
+    bl_label = "Surfaces"
+    entries = SURFACES
+
+
+class SURFCORE_PT_surface_edit(_Tab, bpy.types.Panel):
+    bl_label = "Surface Edit"
+    entries = SURFACE_EDIT
+
+
+class SURFCORE_PT_mesh(_Tab, bpy.types.Panel):
+    bl_label = "Mesh"
+    entries = MESH
+
+
+class SURFCORE_PT_construction(_Tab, bpy.types.Panel):
+    bl_label = "Construction"
+    entries = CONSTRUCTION
+
+
+class SURFCORE_PT_locators(_Tab, bpy.types.Panel):
+    bl_label = "Locators"
+    entries = LOCATORS
+
+
+class SURFCORE_PT_evaluate(_Tab, bpy.types.Panel):
+    bl_label = "Evaluate"
+    entries = EVALUATE
+
+    def draw(self, context):
+        sc_ = context.scene
+        draw_entries(self.layout, context, self.entries)
+        col = self.layout.column(align=True)
+        col.prop(sc_, "surfcore_zebra")
+        col.prop(sc_, "surfcore_combs")
+        if sc_.surfcore_combs:
+            col.prop(sc_, "surfcore_comb_dir", text="")
+            col.prop(sc_, "surfcore_comb_count")
+            col.prop(sc_, "surfcore_comb_scale")
+
+
+class SURFCORE_PT_settings(_Tab, bpy.types.Panel):
+    bl_label = "Settings"
+
+    def draw(self, context):
+        sc_ = context.scene
+        col = self.layout.column(align=True)
+        col.operator("surfcore.mm_scene", icon='DRIVER_DISTANCE')
+        col = self.layout.column(align=True)
+        col.label(text="Tolerances")
+        col.prop(sc_, "surfcore_tol_position")
+        col.prop(sc_, "surfcore_tol_angle")
+        col.prop(sc_, "surfcore_tol_curv")
+        col = self.layout.column(align=True)
+        col.label(text="Shift+Ctrl + mouse button: marking menus")
+        col.operator("surfcore.mm_reload", icon='FILE_REFRESH')
+        col.operator("surfcore.unlink", icon='UNLINKED')
+        col.operator("surfcore.add_patch", icon='SURFACE_NSURFACE')
+
+
+ALL_TABLES = (PICK, TRANSFORM, CURVES, KEYPOINT, BLEND_CURVE, CURVE_EDIT, OBJECT_EDIT, SURFACES, SURFACE_EDIT,
+              MESH, CONSTRUCTION, LOCATORS, EVALUATE)
+
+# Alias' palette order
+CLASSES = (SURFCORE_OT_alias_dispatch, SURFCORE_PT_pick, SURFCORE_PT_transform, SURFCORE_PT_curves, SURFCORE_PT_keypoint, SURFCORE_PT_blend_curve,
+           SURFCORE_PT_curve_edit, SURFCORE_PT_object_edit, SURFCORE_PT_surfaces, SURFCORE_PT_surface_edit,
+           SURFCORE_PT_mesh, SURFCORE_PT_construction, SURFCORE_PT_locators, SURFCORE_PT_evaluate,
+           SURFCORE_PT_settings)
+
+
+def register():
+    for c in CLASSES:
+        bpy.utils.register_class(c)
+
+
+def unregister():
+    for c in reversed(CLASSES):
+        bpy.utils.unregister_class(c)

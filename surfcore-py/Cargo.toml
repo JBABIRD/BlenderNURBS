@@ -1,0 +1,21 @@
+[package]
+name = "surfcore-py"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Python bindings for surfcore, for use inside Blender."
+
+[lib]
+name = "surfcore_py"
+crate-type = ["cdylib"]
+
+[dependencies]
+surfcore = { path = "../surfcore" }
+# abi3: one build works for every Python >= 3.11 (Blender 5.2 ships 3.13).
+# generate-import-lib: no Python installation or headers needed to link on Windows.
+pyo3 = { version = "0.30", features = ["extension-module", "abi3-py311", "generate-import-lib"] }
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
