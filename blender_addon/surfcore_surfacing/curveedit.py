@@ -151,6 +151,16 @@ def basis_matrix(k, p, ts):
     return out
 
 
+def match_knots(crv, ref):
+    """Rebuild Curve > Match knots: the curve refitted (ends kept) to the reference curve's degree and knot
+    spacing, the reference's knots mapped onto the curve's own parameter range."""
+    a, b = _domain(crv)
+    ra, rb = _domain(ref)
+    deg, kr = ref[0], [float(x) for x in ref[1]]
+    knots = [a + (x - ra) / (rb - ra) * (b - a) for x in kr]
+    return fit_on_knots(crv, deg, knots)[0]
+
+
 def fit_on_knots(crv, deg, knots, per_span=24):
     """Least-squares fit of the curve onto a clamped knot vector (same parameter range), ends kept.
     Returns (curve, largest deviation at the samples)."""
@@ -230,7 +240,9 @@ class SURFCORE_OT_curve_rebuild(_Edit, bpy.types.Operator):
     rebuild_type: EnumProperty(name="Rebuild Type", items=[
         ("REDUCE", "Reduce spans", "Remove knots while the curve stays within the tolerance"),
         ("DEL_MULTI", "Del multi-knots", "Repeated interior knots become simple"),
-        ("UNIFORM", "Uniform knots", "Even knot spacing (and optionally new spans and degree)")], default="REDUCE")
+        ("UNIFORM", "Uniform knots", "Even knot spacing (and optionally new spans and degree)"),
+        ("MATCH", "Match knots", "The degree and knot spacing of the last picked curve (the others are rebuilt)")],
+        default="REDUCE")
     tolerance: FloatProperty(name="Tolerance", default=0.001, min=0.0, unit='LENGTH', precision=4,
                              description="Largest change of the curve (Alias default 1 mm)")
     change_cvs: BoolProperty(name="Change Number of CVs", default=False)
@@ -258,11 +270,19 @@ class SURFCORE_OT_curve_rebuild(_Edit, bpy.types.Operator):
         cs = self.curves(context)
         if not cs:
             return {'CANCELLED'}
+        ref = None
+        if self.rebuild_type == "MATCH":
+            if len(cs) < 2:
+                self.report({'WARNING'}, "Match knots: pick the curves to rebuild, then the curve whose knots they take")
+                return {'CANCELLED'}
+            ref, cs = world(cs[-1]), cs[:-1]
         made, msgs = [], []
         for o in cs:
             c = world(o)
             try:
-                if self.rebuild_type == "REDUCE":
+                if ref is not None:
+                    r = match_knots(c, ref)
+                elif self.rebuild_type == "REDUCE":
                     r = reduce_spans(c, self.tolerance)
                 elif self.rebuild_type == "DEL_MULTI":
                     r = delete_multi_knots(c)
