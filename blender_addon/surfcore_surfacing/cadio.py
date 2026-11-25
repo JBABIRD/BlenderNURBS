@@ -145,8 +145,8 @@ def set_display_material(ob, mat):
     disp = display_child(ob)
     if disp is None:
         return
-    if getattr(bpy.context.scene, "surfcore_zebra", False):
-        return                                  # Zebra on: it shows when Zebra is switched off
+    if getattr(bpy.context.scene, "surfcore_zebra", False) or getattr(bpy.context.scene, "surfcore_iso_eval", False):
+        return                                  # Zebra / Isophotes on: it shows when they are switched off
     disp.data.materials.clear()
     disp.data.materials.append(mat)
 

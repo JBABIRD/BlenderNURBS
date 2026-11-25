@@ -652,6 +652,22 @@ class SURFCORE_PT_evaluate(_Tab, bpy.types.Panel):
             row = box.row(align=True)
             for ax in ("X", "Y", "Z", "VIEW"):
                 row.operator("surfcore.draft_vector", text=ax.title() if ax == "VIEW" else ax).axis = ax
+        col.prop(sc_, "surfcore_iso_eval", icon_value=icon("Isophotes"))
+        if sc_.surfcore_iso_eval:
+            box = col.box()
+            row = box.row(align=True)
+            row.prop(sc_, "surfcore_iso_base", text="")
+            row.prop(sc_, "surfcore_iso_stripe", text="")
+            box.prop(sc_, "surfcore_iso_count")
+            box.prop(sc_, "surfcore_iso_thickness")
+            box.prop(sc_, "surfcore_iso_sharpness")
+            box.prop(sc_, "surfcore_iso_camera")
+            sub = box.column(align=True)
+            sub.active = not sc_.surfcore_iso_camera
+            sub.prop(sc_, "surfcore_iso_vector", text="")
+            row = sub.row(align=True)
+            for ax in ("X", "Y", "Z"):
+                row.operator("surfcore.iso_vector", text=ax).axis = ax
         col.prop(sc_, "surfcore_combs", icon_value=icon("Curvature combs"))
         if sc_.surfcore_combs:
             col.prop(sc_, "surfcore_comb_dir", text="")
