@@ -1,0 +1,39 @@
+# Surfcore Surfacing packages
+
+Installable Blender 5.2 extension packages (Windows x64), newest first. Install with Edit > Preferences > Get Extensions > Install from Disk. Each zip has a `.sha256` next to it; check a download with
+`certutil -hashfile <zip> SHA256` (Windows) or `sha256sum <zip>`.
+
+Only the latest version receives fixes; versions before 0.115.0 use pyo3 0.27.2 (RUSTSEC-2026-0176/0177) and the IGES/STEP readers without the malformed-data check (see ../docs/security_review_2026-11-25.md).
+What changed in each version is in ../docs/alias-tool-catalogue.md.
+
+| Version | Package | SHA-256 |
+|---|---|---|
+| 0.115.0 | [surfcore_surfacing-0.115.0-windows-x64.zip](surfcore_surfacing-0.115.0-windows-x64.zip) | `7279d5b4daa10143b44842494ae5f84432848b59f93d8896037de71db9bf3fb2` |
+| 0.114.0 | [surfcore_surfacing-0.114.0-windows-x64.zip](surfcore_surfacing-0.114.0-windows-x64.zip) | `01df2c85dd5cf2ec37c96f749f561da273a970f4d9e7fd0fdcad4062e5e591c7` |
+| 0.113.0 | [surfcore_surfacing-0.113.0-windows-x64.zip](surfcore_surfacing-0.113.0-windows-x64.zip) | `057c2da7f23876d23e406af16387416bb92a3566ab74a13d11367ecaaaeab633` |
+| 0.112.0 | [surfcore_surfacing-0.112.0-windows-x64.zip](surfcore_surfacing-0.112.0-windows-x64.zip) | `b7a234a31ed08b02313efea95bbe956cc72db0b272b971c3012bd4d76fde0887` |
+| 0.111.0 | [surfcore_surfacing-0.111.0-windows-x64.zip](surfcore_surfacing-0.111.0-windows-x64.zip) | `5676bccaa3870f60f5a8490791bbc3dbf39b0604ca4c205d10e36a2c87492c4a` |
+| 0.110.0 | [surfcore_surfacing-0.110.0-windows-x64.zip](surfcore_surfacing-0.110.0-windows-x64.zip) | `22d4db3ebe6450e8323bf580467052ed9b34a2b5f38d6a6c6efc092483ca136e` |
+| 0.109.0 | [surfcore_surfacing-0.109.0-windows-x64.zip](surfcore_surfacing-0.109.0-windows-x64.zip) | `f46b895907bbe89ee884a30a47f057540829d0b3190001d34f1867438b5faa7d` |
+| 0.108.0 | [surfcore_surfacing-0.108.0-windows-x64.zip](surfcore_surfacing-0.108.0-windows-x64.zip) | `f3b7602331d47f3f3079db082f4e8aa66a11026b5bf4307e850aaa2841bfdee6` |
+| 0.107.0 | [surfcore_surfacing-0.107.0-windows-x64.zip](surfcore_surfacing-0.107.0-windows-x64.zip) | `757499eb71b5c77103996a87d41f9edde5519d03a187d12b98883ddba42c478d` |
+| 0.106.0 | [surfcore_surfacing-0.106.0-windows-x64.zip](surfcore_surfacing-0.106.0-windows-x64.zip) | `b3e45bc52d51ef9645764fa35cbfec369f872eac786abf8801c5da36b7874f6a` |
+| 0.105.0 | [surfcore_surfacing-0.105.0-windows-x64.zip](surfcore_surfacing-0.105.0-windows-x64.zip) | `397afbf9c3e0a1df5e9c7c710d0aeddd03b3af0624b6a822070259dd68e00ef6` |
+| 0.104.0 | [surfcore_surfacing-0.104.0-windows-x64.zip](surfcore_surfacing-0.104.0-windows-x64.zip) | `687f602c21979898acebff99a007291fc2c9403487f2afe396ba4188188e4428` |
+| 0.103.0 | [surfcore_surfacing-0.103.0-windows-x64.zip](surfcore_surfacing-0.103.0-windows-x64.zip) | `5676e650a1680f3792ad39329630279cf473d5be97b89e897daf21c9600100f2` |
+| 0.102.0 | [surfcore_surfacing-0.102.0-windows-x64.zip](surfcore_surfacing-0.102.0-windows-x64.zip) | `e31164a7fae288f14e7e8b72d7ed2e82337e069c3832b1715ea2dbf76fa93c67` |
+| 0.101.0 | [surfcore_surfacing-0.101.0-windows-x64.zip](surfcore_surfacing-0.101.0-windows-x64.zip) | `d8c99f443678f80c51c6821fa0025d1188d92149f31af0a54f650e27f6aee49b` |
+| 0.100.0 | [surfcore_surfacing-0.100.0-windows-x64.zip](surfcore_surfacing-0.100.0-windows-x64.zip) | `becfe14009a3882bbda54013dc61e1f43934faf6fd4e5dfb59739ab1f8a78bf6` |
+| 0.99.0 | [surfcore_surfacing-0.99.0-windows-x64.zip](surfcore_surfacing-0.99.0-windows-x64.zip) | `f7eb656c805250cc742f54b18c6aef69daa210418b1348a07ea2f01e01d6c822` |
+| 0.98.0 | [surfcore_surfacing-0.98.0-windows-x64.zip](surfcore_surfacing-0.98.0-windows-x64.zip) | `3f95080f83888c35b03041b79373cb1274e42262fc2c1ac24bb65ac50e342a09` |
+| 0.97.0 | [surfcore_surfacing-0.97.0-windows-x64.zip](surfcore_surfacing-0.97.0-windows-x64.zip) | `efcb31e16dbdafcf58b4fdfe2a8445088996b8290ae0a7cf39dfe97df519aeac` |
+| 0.96.0 | [surfcore_surfacing-0.96.0-windows-x64.zip](surfcore_surfacing-0.96.0-windows-x64.zip) | `c88b84271203fe22da39f19e6d175739bbe35037c5abb76bfc785996a3e35a19` |
+| 0.95.1 | [surfcore_surfacing-0.95.1-windows-x64.zip](surfcore_surfacing-0.95.1-windows-x64.zip) | `1cae7df5b081071289652ad382949490faae51ef8043db2bb42e423dc574703c` |
+| 0.95.0 | [surfcore_surfacing-0.95.0-windows-x64.zip](surfcore_surfacing-0.95.0-windows-x64.zip) | `ec2da787c5387d9c6681b6a7c5b3186fa5cbc4034e3655a4de5548b1533d1a26` |
+| 0.94.0 | [surfcore_surfacing-0.94.0-windows-x64.zip](surfcore_surfacing-0.94.0-windows-x64.zip) | `120c3d75bc955b563fd6f57db9348c77ce58008165b0cd14dc7163e54c8e356e` |
+| 0.93.0 | [surfcore_surfacing-0.93.0-windows-x64.zip](surfcore_surfacing-0.93.0-windows-x64.zip) | `0b5dff831244aa74382c61b4fa6a1f39bdba50b812d4117666cb4e4a068b8af6` |
+| 0.92.0 | [surfcore_surfacing-0.92.0-windows-x64.zip](surfcore_surfacing-0.92.0-windows-x64.zip) | `dc7370241b5edbb6eb306ce3573eb32322e21a456c367ffcb1f4cb1808005733` |
+| 0.91.0 | [surfcore_surfacing-0.91.0-windows-x64.zip](surfcore_surfacing-0.91.0-windows-x64.zip) | `b270bf79ed1cde9a31c974fc995510b81355d62961aa67f6ab7ebba5732c11e4` |
+| 0.90.0 | [surfcore_surfacing-0.90.0-windows-x64.zip](surfcore_surfacing-0.90.0-windows-x64.zip) | `462c94a494c96441712ff1bb10e67971551071aa45a15aff0837d43cdeea6005` |
+| 0.89.1 | [surfcore_surfacing-0.89.1-windows-x64.zip](surfcore_surfacing-0.89.1-windows-x64.zip) | `446ce1225ba644774f24a19f088755609f39bbf21876e77569a94ea06fb01010` |
+| 0.89.0 | [surfcore_surfacing-0.89.0-windows-x64.zip](surfcore_surfacing-0.89.0-windows-x64.zip) | `d9d4d42cc2b9f229be76f9c8b1639c0519870b2f661e04d97760d4565717e150` |
