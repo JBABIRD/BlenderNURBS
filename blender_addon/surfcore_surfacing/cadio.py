@@ -465,6 +465,8 @@ def adopt(context, ob):
     if old_mesh.users == 0:
         bpy.data.meshes.remove(old_mesh)
     new.name = name
+    from . import fresh_displays
+    fresh_displays.add(new.name)                # built just now: the next depsgraph update leaves it
     if parent is not None:
         _parent(new, parent)
     for o in [new] + _displays(new):
@@ -489,25 +491,72 @@ def adopt(context, ob):
 
 
 _pending = [False]
+ADOPT_STEP = 0.5          # seconds of work per timer step; Blender redraws and takes input in between
+_progress = {"done": 0, "total": 0}
+
+
+def _status(win, text):
+    try:
+        with bpy.context.temp_override(window=win):
+            bpy.context.workspace.status_text_set(text)
+    except (RuntimeError, AttributeError, ReferenceError) as e:    # no workspace (e.g. background mode)
+        print(f"Surfcore: status text: {e!r}")
+
+
+def _mark_modified(win):
+    """An undo step marks the file as modified, so Blender asks to save it: saved, the converted objects
+    load at once next time (otherwise every opening converts them again)."""
+    try:
+        area = next((a for a in win.screen.areas if a.type == 'VIEW_3D'), None)
+        kw = {"window": win} if area is None else {"window": win, "area": area}
+        with bpy.context.temp_override(**kw):
+            bpy.ops.ed.undo_push(message="Surfcore: IGES objects converted")
+    except (RuntimeError, AttributeError, ReferenceError) as e:
+        print(f"Surfcore: could not mark the file as modified: {e!r}")
 
 
 def _adopt_all():
-    """Timer: adopt every object of the Surfcore IGES add-on in the file."""
-    _pending[0] = False
+    """Timer: adopt the objects of the Surfcore IGES add-on in the file, about ADOPT_STEP seconds of work
+    per step so that Blender stays usable while a large model is converted (progress in the status bar)."""
     ctx = bpy.context
     wm = ctx.window_manager
     win = wm.windows[0] if wm and wm.windows else None
     obs = [o for o in bpy.data.objects if is_foreign(o)]
     if not obs:
+        _pending[0] = False
+        _progress.update(done=0, total=0)
         return None
+    if _progress["total"] == 0:
+        _progress["total"] = len(obs)
+    import time
+    t0, batch = time.time(), []
     try:
-        if win is not None:
-            with ctx.temp_override(window=win):
-                _adopt_list(bpy.context, obs)
-        else:
-            _adopt_list(ctx, obs)
+        while len(batch) < len(obs) and time.time() - t0 < ADOPT_STEP:
+            chunk = obs[len(batch):len(batch) + 10]
+            if win is not None:
+                with ctx.temp_override(window=win):
+                    _adopt_list(bpy.context, chunk)
+            else:
+                _adopt_list(ctx, chunk)
+            batch += chunk
     except Exception as e:              # never break Blender over this
         print("Surfcore: taking over IGES objects failed:", repr(e))
+        _pending[0] = False
+        _progress.update(done=0, total=0)
+        return None
+    _progress["done"] += len(batch)
+    if len(obs) > len(batch):
+        if win is not None:
+            _status(win, f"Surfcore: converting IGES objects {_progress['done']} / {_progress['total']} ...")
+        return 0.01
+    total = _progress["total"]
+    _pending[0] = False
+    _progress.update(done=0, total=0)
+    if win is not None:
+        _status(win, None)
+        _mark_modified(win)
+    print(f"Surfcore: {total} objects of the Surfcore IGES add-on are now Surfcore surfaces / curves "
+          "(save the file to keep them)")
     return None
 
 
@@ -527,8 +576,7 @@ def _adopt_list(context, obs):
     importing.invalidate_contacts()
     remember_selection(context.view_layer)
     sync_display_selection(context.view_layer)
-    if made:
-        print(f"Surfcore: {len(made)} objects of the Surfcore IGES add-on are now Surfcore surfaces / curves")
+    return made
 
 
 def schedule_adopt():
@@ -539,6 +587,9 @@ def schedule_adopt():
 
 @persistent
 def _on_load(_dummy):
+    # a conversion still running in the previous file ended with it (its timer is not persistent)
+    _pending[0] = False
+    _progress.update(done=0, total=0)
     if any(is_foreign(o) for o in bpy.data.objects):
         schedule_adopt()
 

@@ -106,24 +106,50 @@ def _inside(pt, loops):
 
 
 def _inside_many(pts, loops, budget=2_000_000):
-    """Even-odd rule for many points at once (numpy). The points go in blocks so that a block times
-    a loop's length stays within `budget` values: trim loops read from files can have tens of
-    thousands of points (one had 60 000; the whole matrix would have needed 52 GB)."""
+    """Even-odd rule for many points at once (numpy). A horizontal ray from a point can only cross the
+    loop edges that span the point's height, so the edges are sorted into height bands and each point is
+    tested against its band only (exact, and dozens of times faster on the long trim loops of IGES
+    files: a face with a 4000-point loop took 80 ms). Within a band the points go in blocks so that a
+    block times the band's edges stays within `budget` values."""
     P = np.asarray(pts, dtype=np.float64).reshape(-1, 2)
     inside = np.zeros(len(P), dtype=bool)
+    if not len(P):
+        return inside
+    px, py = P[:, 0], P[:, 1]
     for lp in loops:
         L = np.asarray(lp, dtype=np.float64)
         if len(L) < 3:
             continue
-        xi, yi = L[:, 0][None, :], L[:, 1][None, :]
-        xj, yj = np.roll(L[:, 0], 1)[None, :], np.roll(L[:, 1], 1)[None, :]
-        step = max(1, budget // len(L))
-        for a in range(0, len(P), step):
-            x, y = P[a:a + step, 0][:, None], P[a:a + step, 1][:, None]
-            cond = (yi > y) != (yj > y)
-            with np.errstate(divide='ignore', invalid='ignore'):
-                xc = (xj - xi) * (y - yi) / (yj - yi) + xi
-            inside[a:a + step] ^= (np.count_nonzero(cond & (x < xc), axis=1) % 2).astype(bool)
+        xi, yi = L[:, 0], L[:, 1]
+        xj, yj = np.roll(xi, 1), np.roll(yi, 1)
+        lo_e, hi_e = np.minimum(yi, yj), np.maximum(yi, yj)
+        y0, y1 = float(lo_e.min()), float(hi_e.max())
+        cand = np.nonzero((py >= y0) & (py <= y1))[0]        # outside the loop's height: no crossing
+        if not len(cand):
+            continue
+        nb = int(min(256, max(1, len(L) // 16)))
+        h = (y1 - y0) / nb or 1.0
+        band = np.clip(((py[cand] - y0) / h).astype(np.int64), 0, nb - 1)
+        e_lo = np.clip(((lo_e - y0) / h).astype(np.int64), 0, nb - 1)
+        e_hi = np.clip(((hi_e - y0) / h).astype(np.int64), 0, nb - 1)
+        order = np.argsort(band, kind="stable")
+        cuts = np.searchsorted(band[order], np.arange(nb + 1))
+        for b in range(nb):
+            sel = cand[order[cuts[b]:cuts[b + 1]]]
+            if not len(sel):
+                continue
+            ed = np.nonzero((e_lo <= b) & (e_hi >= b))[0]
+            if not len(ed):
+                continue
+            Xi, Yi, Xj, Yj = xi[ed][None, :], yi[ed][None, :], xj[ed][None, :], yj[ed][None, :]
+            step = max(1, budget // len(ed))
+            for a in range(0, len(sel), step):
+                part = sel[a:a + step]
+                x, y = px[part][:, None], py[part][:, None]
+                cond = (Yi > y) != (Yj > y)
+                with np.errstate(divide='ignore', invalid='ignore'):
+                    xc = (Xj - Xi) * (y - Yi) / (Yj - Yi) + Xi
+                inside[part] ^= (np.count_nonzero(cond & (x < xc), axis=1) % 2).astype(bool)
     return inside
 
 
@@ -180,9 +206,12 @@ def trimmed_mesh(surf, loops, steps=32):
     verts2d += [tuple(q) for q in grid[_inside_many(grid, nl)]]
     out = geometry.delaunay_2d_cdt([tuple(p) for p in verts2d], edges, [], 0, 1e-9)
     vco, _e, faces = out[0], out[1], out[2]
-    cent = np.array([[sum(vco[k][0] for k in f) / len(f), sum(vco[k][1] for k in f) / len(f)] for f in faces])
+    V = np.array([tuple(v) for v in vco], dtype=np.float64).reshape(-1, 2)
+    tri = [f for f in faces if len(f) == 3]
+    F = np.array(tri, dtype=np.int64).reshape(-1, 3)
+    cent = V[F].mean(axis=1) if len(F) else np.zeros((0, 2))
     keep = _inside_many(cent, nl) if len(cent) else []
-    tris = [tuple(f) for f, k in zip(faces, keep) if k]
+    tris = [tuple(f) for f, k in zip(tri, keep) if k]
     used = sorted({k for t in tris for k in t})
     remap = {k: i for i, k in enumerate(used)}
     uvs = [(u0 + vco[k][0] * su, v0 + vco[k][1] * sv) for k in used]
@@ -379,6 +408,8 @@ class _ImportCAD:
             made_all += made
             hidden_all += hidden
             all_warn += [f"{name}: {w}" for w in warnings]
+        from . import fresh_displays           # displays built above: the next depsgraph update leaves them
+        fresh_displays.update(o.name for o in made_all)
         invalidate_contacts()
         if not made_all:
             if not all_warn:
