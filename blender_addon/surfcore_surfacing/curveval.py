@@ -1,5 +1,12 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Diagnostic Shade > Curvature Evaluation as in Alias 2027 (alias_check/CURVATURE_EVAL_2027.md).
+"""Diagnostic Shade > Curvature Evaluation and Surface Evaluation > Draft Angle as in Alias 2027
+(alias_check/CURVATURE_EVAL_2027.md, alias_check/DRAFT_EVAL_2027.md).
+
+Draft Angle: the draft angle a = asin(n . d) (n the surface normal du x dv, d the pull direction) colours
+each point: blue a > Pos Draft Angle, cyan within Pos Tolerance below it, green a < Neg Draft Angle, yellow
+within Neg Tolerance above it, red otherwise (out of draft); a switched-off side is red.
+
+Curvature Evaluation:
 
 Every surface is coloured by its curvature with Alias' default radius ramp: 11 colours from magenta
 (small positive radius) over blue and cyan to green ("flat") and over yellow and orange to red (small
@@ -85,6 +92,48 @@ def ramp_labels(kind, scale=1.0):
     return out
 
 
+# Alias 2027 Draft Angle colours (sRGB 0..255, read on its flat shading)
+DRAFT_COLORS = {"in_pos": (0, 0, 250), "tol_pos": (32, 230, 230), "in_neg": (0, 250, 0),
+                "tol_neg": (230, 230, 32), "out": (250, 0, 0)}
+
+
+def draft_angles(normals, pull):
+    """Draft angle in degrees of unit normals against the pull direction."""
+    d = np.asarray(pull, dtype=np.float64)
+    d = d / (np.linalg.norm(d) or 1.0)
+    return np.degrees(np.arcsin(np.clip(np.asarray(normals, dtype=np.float64) @ d, -1.0, 1.0)))
+
+
+def draft_classes(a, pos_on=True, pos_angle=1.0, pos_tol=0.0, neg_on=True, neg_angle=-1.0, neg_tol=0.0):
+    """Alias' class names for draft angles `a` (degrees), see the module text."""
+    # a face exactly at a limit is out of draft (Alias); rounding keeps that independent of float noise
+    a = np.round(np.asarray(a, dtype=np.float64), 6)
+    out = np.full(a.shape, "out", dtype=object)
+    if pos_on:
+        out[(a > pos_angle - pos_tol) & (a <= pos_angle) & (pos_tol > 0)] = "tol_pos"
+        out[a > pos_angle] = "in_pos"
+    if neg_on:
+        out[(a < neg_angle + neg_tol) & (a >= neg_angle) & (neg_tol > 0)] = "tol_neg"
+        out[a < neg_angle] = "in_neg"
+    return out
+
+
+def draft_colors(a, scene):
+    cls = draft_classes(a, scene.surfcore_draft_pos_on, scene.surfcore_draft_pos_angle, scene.surfcore_draft_pos_tol,
+                        scene.surfcore_draft_neg_on, scene.surfcore_draft_neg_angle, scene.surfcore_draft_neg_tol)
+    tab = {k: _srgb_to_linear(np.array(v, dtype=np.float64) / 255.0) for k, v in DRAFT_COLORS.items()}
+    return np.array([tab[c] for c in cls]).reshape(-1, 3)
+
+
+def active(scene):
+    """The diagnostic shade of this module that is on: "CURV", "DRAFT" or None."""
+    if getattr(scene, "surfcore_curv_eval", False):
+        return "CURV"
+    if getattr(scene, "surfcore_draft_eval", False):
+        return "DRAFT"
+    return None
+
+
 # --------------------------------------------------------------------------- per object
 
 def store_uv(me, uvs):
@@ -129,16 +178,23 @@ def colour_object(ob, scene):
         return
     uv = np.empty(2 * len(me.vertices), dtype=np.float32)
     a.data.foreach_get("vector", uv)
-    kind = scene.surfcore_curv_type
-    try:
-        k = np.asarray(sc.surface_curvature(surface_tuple(ob, True), [tuple(p) for p in uv.reshape(-1, 2)],
-                                            kind), dtype=np.float64)
-    except ValueError:
-        return
-    # world units -> mm (curvature 1/length; Gaussian 1/length^2)
-    mm = mm_per_unit(scene)
-    k = k / (mm * mm) if kind == "GAUSS" else k / mm
-    rgb = ramp_colors(ramp_position(k, kind, scene.surfcore_curv_scale))
+    uvs = [tuple(p) for p in uv.reshape(-1, 2)]
+    if active(scene) == "DRAFT":
+        try:
+            _pts, nrm = sc.surface_eval(surface_tuple(ob, True), uvs)
+        except ValueError:
+            return
+        rgb = draft_colors(draft_angles(nrm, tuple(scene.surfcore_draft_vector)), scene)
+    else:
+        kind = scene.surfcore_curv_type
+        try:
+            k = np.asarray(sc.surface_curvature(surface_tuple(ob, True), uvs, kind), dtype=np.float64)
+        except ValueError:
+            return
+        # world units -> mm (curvature 1/length; Gaussian 1/length^2)
+        mm = mm_per_unit(scene)
+        k = k / (mm * mm) if kind == "GAUSS" else k / mm
+        rgb = ramp_colors(ramp_position(k, kind, scene.surfcore_curv_scale))
     rgba = np.concatenate([rgb, np.ones((len(rgb), 1))], axis=1).astype(np.float32)
     c = me.color_attributes.get(COLOR_ATTR)
     if c is not None and (c.domain != 'POINT' or c.data_type != 'FLOAT_COLOR'):
@@ -158,7 +214,7 @@ def colour_object(ob, scene):
 def refresh_object(ob):
     """Called after a display was rebuilt: colour it again while the evaluation is on."""
     scene = bpy.context.scene
-    if getattr(scene, "surfcore_curv_eval", False):
+    if active(scene):
         try:
             colour_object(ob, scene)
         except (ReferenceError, AttributeError):
@@ -227,20 +283,28 @@ def _tag_redraw():
         area.tag_redraw()
 
 
-def on_toggle(self, context):
-    scene = context.scene
-    if scene.surfcore_curv_eval:
-        if getattr(scene, "surfcore_zebra", False):      # one diagnostic shade at a time, as Alias
-            scene.surfcore_zebra = False
+def _toggle(scene, me, other):
+    if getattr(scene, me):
+        for p in ("surfcore_zebra", other):               # one diagnostic shade at a time, as Alias
+            if getattr(scene, p, False):
+                setattr(scene, p, False)
         _set_views(scene, True)
         apply(scene)
-    else:
+    elif not active(scene):
         remove(scene)
         _set_views(scene, False)
 
 
+def on_toggle(self, context):
+    _toggle(context.scene, "surfcore_curv_eval", "surfcore_draft_eval")
+
+
+def on_draft_toggle(self, context):
+    _toggle(context.scene, "surfcore_draft_eval", "surfcore_curv_eval")
+
+
 def on_settings(self, context):
-    if context.scene.surfcore_curv_eval:
+    if active(context.scene):
         apply(context.scene)
 
 
@@ -295,11 +359,36 @@ def draw_ramp():
         blf.draw(font, text)
 
 
+class SURFCORE_OT_draft_vector(bpy.types.Operator):
+    """Set the pull direction of the Draft Angle evaluation (X / Y / Z, or the view direction)"""
+    bl_idname = "surfcore.draft_vector"
+    bl_label = "Pull Direction"
+    bl_options = {'REGISTER', 'UNDO'}
+    axis: bpy.props.EnumProperty(items=[("X", "X", ""), ("Y", "Y", ""), ("Z", "Z", ""),
+                                        ("VIEW", "View", "Towards the viewer of the 3D view")], default="Z")
+
+    def execute(self, context):
+        v = {"X": (1.0, 0.0, 0.0), "Y": (0.0, 1.0, 0.0), "Z": (0.0, 0.0, 1.0)}.get(self.axis)
+        if v is None:
+            rv3d = getattr(context, "region_data", None)
+            if rv3d is None:
+                for area, sp in _views():
+                    rv3d = sp.region_3d
+                    break
+            if rv3d is None:
+                return {'CANCELLED'}
+            c = rv3d.view_rotation.to_matrix().col[2]
+            v = (float(c[0]), float(c[1]), float(c[2]))
+        context.scene.surfcore_draft_vector = v
+        return {'FINISHED'}
+
+
 _handle = None
 
 
 def register():
     global _handle
+    bpy.utils.register_class(SURFCORE_OT_draft_vector)
     S = bpy.types.Scene
     S.surfcore_curv_eval = bpy.props.BoolProperty(
         name="Curvature Evaluation", default=False, update=on_toggle,
@@ -310,14 +399,36 @@ def register():
         description="Scales the radius ramp to show finer details of curvature variation (Alias default 1)")
     S.surfcore_curv_ramp = bpy.props.BoolProperty(name="Radius Ramp", default=True, update=lambda s, c: _tag_redraw(),
                                                   description="Show the colour ramp with its radius values")
+    # Surface Evaluation > Draft Angle (Alias 2027 defaults)
+    S.surfcore_draft_eval = bpy.props.BoolProperty(
+        name="Draft Angle", default=False, update=on_draft_toggle,
+        description="Diagnostic Shade > Surface Evaluation > Draft Angle (Alias): colour the surfaces by their draft "
+                    "against the pull direction (blue / green in draft, red out of draft)")
+    S.surfcore_draft_pos_on = bpy.props.BoolProperty(name="Positive Draft", default=True, update=on_settings)
+    S.surfcore_draft_pos_angle = bpy.props.FloatProperty(name="Pos Draft Angle", default=1.0, min=-90.0, max=90.0,
+                                                         update=on_settings, description="Degrees")
+    S.surfcore_draft_pos_tol = bpy.props.FloatProperty(name="Pos Tolerance", default=0.0, min=0.0, max=90.0,
+                                                       update=on_settings,
+                                                       description="Degrees below Pos Draft Angle shown cyan (0: none)")
+    S.surfcore_draft_neg_on = bpy.props.BoolProperty(name="Negative Draft", default=True, update=on_settings)
+    S.surfcore_draft_neg_angle = bpy.props.FloatProperty(name="Neg Draft Angle", default=-1.0, min=-90.0, max=90.0,
+                                                         update=on_settings, description="Degrees")
+    S.surfcore_draft_neg_tol = bpy.props.FloatProperty(name="Neg Tolerance", default=0.0, min=0.0, max=90.0,
+                                                       update=on_settings,
+                                                       description="Degrees above Neg Draft Angle shown yellow (0: none)")
+    S.surfcore_draft_vector = bpy.props.FloatVectorProperty(name="Pull Direction", size=3, default=(0.0, 0.0, 1.0),
+                                                            update=on_settings)
     _handle = bpy.types.SpaceView3D.draw_handler_add(draw_ramp, (), 'WINDOW', 'POST_PIXEL')
 
 
 def unregister():
     global _handle
+    bpy.utils.unregister_class(SURFCORE_OT_draft_vector)
     if _handle is not None:
         bpy.types.SpaceView3D.draw_handler_remove(_handle, 'WINDOW')
         _handle = None
-    for p in ("surfcore_curv_eval", "surfcore_curv_type", "surfcore_curv_scale", "surfcore_curv_ramp"):
+    for p in ("surfcore_curv_eval", "surfcore_curv_type", "surfcore_curv_scale", "surfcore_curv_ramp",
+              "surfcore_draft_eval", "surfcore_draft_pos_on", "surfcore_draft_pos_angle", "surfcore_draft_pos_tol",
+              "surfcore_draft_neg_on", "surfcore_draft_neg_angle", "surfcore_draft_neg_tol", "surfcore_draft_vector"):
         if hasattr(bpy.types.Scene, p):
             delattr(bpy.types.Scene, p)

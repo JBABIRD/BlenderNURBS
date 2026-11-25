@@ -596,6 +596,23 @@ class SURFCORE_PT_evaluate(_Tab, bpy.types.Panel):
             box.prop(sc_, "surfcore_curv_type")
             box.prop(sc_, "surfcore_curv_scale")
             box.prop(sc_, "surfcore_curv_ramp")
+        col.prop(sc_, "surfcore_draft_eval")
+        if sc_.surfcore_draft_eval:
+            box = col.box()
+            box.prop(sc_, "surfcore_draft_pos_on")
+            sub = box.column(align=True)
+            sub.active = sc_.surfcore_draft_pos_on
+            sub.prop(sc_, "surfcore_draft_pos_angle")
+            sub.prop(sc_, "surfcore_draft_pos_tol")
+            box.prop(sc_, "surfcore_draft_neg_on")
+            sub = box.column(align=True)
+            sub.active = sc_.surfcore_draft_neg_on
+            sub.prop(sc_, "surfcore_draft_neg_angle")
+            sub.prop(sc_, "surfcore_draft_neg_tol")
+            box.prop(sc_, "surfcore_draft_vector", text="")
+            row = box.row(align=True)
+            for ax in ("X", "Y", "Z", "VIEW"):
+                row.operator("surfcore.draft_vector", text=ax.title() if ax == "VIEW" else ax).axis = ax
         col.prop(sc_, "surfcore_combs")
         if sc_.surfcore_combs:
             col.prop(sc_, "surfcore_comb_dir", text="")

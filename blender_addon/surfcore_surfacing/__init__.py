@@ -1123,8 +1123,9 @@ def _invalidate_combs(self, context):
 
 def _set_zebra(self, context):
     zebra = context.scene.surfcore_zebra
-    if zebra and getattr(context.scene, "surfcore_curv_eval", False):   # one diagnostic shade at a time
-        context.scene.surfcore_curv_eval = False
+    for p in ("surfcore_curv_eval", "surfcore_draft_eval"):              # one diagnostic shade at a time
+        if zebra and getattr(context.scene, p, False):
+            setattr(context.scene, p, False)
     for ob in context.scene.objects:
         if ob.get(DISPLAY_KEY) and ob.type == 'MESH':
             ob.data.materials.clear()
