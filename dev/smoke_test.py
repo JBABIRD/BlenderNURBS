@@ -1342,6 +1342,68 @@ def t_locators_follow():
           f"pts {np.round(np.array(got['pts']) / k, 3).tolist()}, label {got['label'][:20]} (want {want / k:.4f}), radius {r0} -> {r1}")
 
 
+
+def t_cos_offset():
+    """Curve & COS Offset on a curve on surface: new curves on the same surface at the distance, side n x t
+    (Flip / Both Sides), on a plane and along a cylinder (chord distance from the curve, on the surface)."""
+    import math as _m
+    sfe = sys.modules[M + ".surfedit"]
+    Y = 4000.0
+
+    def cos_on(surf, uv, name):
+        S = sfe.sworld(surf)
+        pts = [sc.surface_eval(S, [tuple(q)])[0][0] for q in uv]
+        return sfe._make_cos(ctx, "SMOKE_" + name, pts, uv, surf)
+
+    def new_cos(before):
+        return [o for o in bpy.data.objects if o.name not in before and "sc_cos" in o]
+
+    pl = root.create_cage("SMOKE_cosplane", (1, 1, [0, 0, 1, 1], [0, 0, 1, 1], 2, 2,
+                                            [(0, Y * k, 0), (0, (Y + 100) * k, 0), (100 * k, Y * k, 0),
+                                             (100 * k, (Y + 100) * k, 0)], [1.0] * 4), [ctx.collection])
+    root.rebuild_display(pl)
+    c = cos_on(pl, [(0.5, 0.0), (0.5, 0.5), (0.5, 1.0)], "cosline")
+    before = {o.name for o in bpy.data.objects}
+    pick([c])
+    bpy.ops.surfcore.curve_offset('EXEC_DEFAULT', distance=5 * k, history=False)
+    one = new_cos(before)
+    xs1 = [round(float(np.mean(np.array(o["sc_cv"]).reshape(-1, 3)[:, 0] + o.location.x)) / k, 3) for o in one]         if one and "sc_cv" in one[0] else [round(float(np.mean([p[0] for p in sys.modules[M + ".curveedit"].world(o)[2]])) / k, 3) for o in one]
+    before = {o.name for o in bpy.data.objects}
+    pick([c])
+    bpy.ops.surfcore.curve_offset('EXEC_DEFAULT', distance=5 * k, both=True, history=False)
+    two = new_cos(before)
+    cw = sys.modules[M + ".curveedit"].world
+    xs2 = sorted(round(float(np.mean([p[0] for p in cw(o)[2]])) / k, 3) for o in two)
+    on_pl = all(json.loads(o["sc_cos"])["surface"] == pl.name for o in one + two)
+    check("COS Offset on a plane: one curve on surface 5 mm to the side n x t (x 45), Both Sides x 45 and 55",
+          len(one) == 1 and on_pl and abs(float(np.mean([p[0] for p in cw(one[0])[2]])) / k - 45) < 1e-3
+          and len(two) == 2 and np.allclose(xs2, [45, 55], atol=1e-3), f"one {len(one)}, both {xs2}, on plane {on_pl}")
+    # a quarter cylinder R 100 (axis along y), the curve along its top; offset 10: chord 10 from the curve
+    w = _m.sqrt(0.5)
+    P = [(ax * k, (y + Y + 300) * k, az * k) for (ax, az) in ((-100.0, 0.0), (-100.0, 100.0), (0.0, 100.0))
+         for y in (0.0, 100.0)]
+    cyl = root.create_cage("SMOKE_coscyl", (2, 1, [0, 0, 0, 1, 1, 1], [0, 0, 1, 1], 3, 2, P, [1.0, 1.0, w, w, 1.0, 1.0]),
+                           [ctx.collection])
+    root.rebuild_display(cyl)
+    S = sfe.sworld(cyl)
+    u_top = sc.surface_closest(S, (0.0, (Y + 350) * k, 100 * k))[0]
+    ct = cos_on(cyl, [(u_top, 0.0), (u_top, 0.5), (u_top, 1.0)], "costop")
+    before = {o.name for o in bpy.data.objects}
+    pick([ct])
+    bpy.ops.surfcore.curve_offset('EXEC_DEFAULT', distance=10 * k, both=True, history=False)
+    res = new_cos(before)
+    ok, info = len(res) >= 1, []
+    for o in res:
+        Q = np.array(cw(o)[2])
+        for q in Q[[0, len(Q) // 2, -1]]:
+            d_curve = _m.hypot(q[0] / k, q[2] / k - 100)                 # chord distance to the top line
+            d_axis = _m.hypot(q[0] / k, q[2] / k)                        # on the cylinder: 100
+            ok = ok and abs(d_curve - 10) < 0.05 and abs(d_axis - 100) < 0.05
+            info.append((round(d_curve, 3), round(d_axis, 3)))
+    check("COS Offset along a cylinder: the offset curve on surface lies on the cylinder 10 mm (chord) from the curve",
+          ok, f"{len(res)} curves, (distance, radius) {info[:4]}")
+
+
 def t_rotational_scale():
     import math
     pts = [(100 * math.cos(math.radians(a)), 100 * math.sin(math.radians(a)), 7) for a in (-30, -10, 10, 30)]
@@ -3085,7 +3147,7 @@ def t_diagnostics():
 before = {o.name for o in bpy.data.objects}
 for name, fn in (("Add Points", t_add_points), ("Combine", t_combine), ("Stretch/Transform", t_stretch_transform),
                  ("Section/Sort", t_section_sort), ("Rebuild/Planarize/Offset", t_rebuild_planarize_offset),
-                 ("Blend", t_blend), ("Extend", t_extend), ("Attach", t_attach), ("Sketch", t_sketch), ("Surfaces", t_surfaces), ("Extrude tilt", t_extrude_tilt),("Rail/Draft", t_rail_draft), ("Skin/Revolve/Square", t_skin_revolve_square), ("Surface offset", t_surface_offset), ("Symmetric fillet", t_symmetric_fillet), ("Symmetric fillet line", t_symmetric_fillet_line), ("Symmetric fillet G3", t_symmetric_fillet_g3), ("Symmetric fillet Alias CVs", t_symmetric_fillet_alias_cvs),("Measure", t_measure), ("Pick modes", t_pick_modes), ("Surface from mesh", t_surface_from_mesh), ("Edit point", t_edit_point), ("Variable offset", t_variable_offset), ("Combine surfaces", t_combine_surfaces), ("Geometry mapping", t_geometry_mapping), ("Intersect", t_intersect), ("Place", t_place), ("Mesh tools", t_mesh_tools), ("Bevel", t_bevel), ("Variable fillet", t_variable_fillet), ("Fillet retrim", t_fillet_retrim), ("Variable fillet mid", t_variable_fillet_mid), ("Variable fillet points", t_variable_fillet_points), ("Rotational scale", t_rotational_scale), ("Multi blend", t_multi_blend), ("Multi blend three", t_multi_blend_three), ("Multi blend five", t_multi_blend_five), ("Bridge fillet", t_bridge_fillet), ("Panel gap", t_panel_gap), ("Panel gap Alias", t_panel_gap_alias), ("Tubular offset Alias", t_tubular_offset_alias), ("Tubular offset groove", t_tubular_offset_groove), ("Profile blend", t_profile_blend), ("Profile blend two", t_profile_blend_two), ("Shell boolean", t_shell_boolean), ("Shell boolean pole", t_shell_boolean_pole), ("Alias ids", t_alias_ids), ("Structured IGES", t_structured_iges), ("Fillet sets", t_fillet_sets), ("4 Point Surface", t_four_point_surface), ("Diagnostics", t_diagnostics), ("Curve align", t_curve_align), ("CAD exchange", t_cad_exchange), ("Curve trim", t_curve_trim), ("Offset history", t_offset_history), ("Offset trim", t_offset_trim), ("Trim and offset batch", t_batch_trim_offset), ("Align compatible", t_align_compatible), ("Rail continuity", t_rail_continuity), ("Trim types", t_trim_types), ("Trim convert", t_trim_convert), ("Draft options", t_draft_options), ("Fillet trimmed input", t_fillet_trimmed_input), ("Evaluate trims", t_evaluate_trims), ("Rail three generations", t_rail_three_generations), ("Trim Alias", t_trim_alias), ("Trim Convert Alias", t_trim_convert_alias), ("Fillet width", t_fillet_width), ("Inside fast", t_inside_fast), ("Align face", t_align_face), ("Curvature eval", t_curvature_eval), ("Draft eval", t_draft_eval), ("Palette UI", t_palette_ui), ("Isophotes", t_isophotes), ("Pick tools", t_pick_tools), ("Iso Angle", t_iso_angle), ("Zebra", t_zebra), ("Orientation", t_orientation), ("Locators follow", t_locators_follow)):
+                 ("Blend", t_blend), ("Extend", t_extend), ("Attach", t_attach), ("Sketch", t_sketch), ("Surfaces", t_surfaces), ("Extrude tilt", t_extrude_tilt),("Rail/Draft", t_rail_draft), ("Skin/Revolve/Square", t_skin_revolve_square), ("Surface offset", t_surface_offset), ("Symmetric fillet", t_symmetric_fillet), ("Symmetric fillet line", t_symmetric_fillet_line), ("Symmetric fillet G3", t_symmetric_fillet_g3), ("Symmetric fillet Alias CVs", t_symmetric_fillet_alias_cvs),("Measure", t_measure), ("Pick modes", t_pick_modes), ("Surface from mesh", t_surface_from_mesh), ("Edit point", t_edit_point), ("Variable offset", t_variable_offset), ("Combine surfaces", t_combine_surfaces), ("Geometry mapping", t_geometry_mapping), ("Intersect", t_intersect), ("Place", t_place), ("Mesh tools", t_mesh_tools), ("Bevel", t_bevel), ("Variable fillet", t_variable_fillet), ("Fillet retrim", t_fillet_retrim), ("Variable fillet mid", t_variable_fillet_mid), ("Variable fillet points", t_variable_fillet_points), ("Rotational scale", t_rotational_scale), ("Multi blend", t_multi_blend), ("Multi blend three", t_multi_blend_three), ("Multi blend five", t_multi_blend_five), ("Bridge fillet", t_bridge_fillet), ("Panel gap", t_panel_gap), ("Panel gap Alias", t_panel_gap_alias), ("Tubular offset Alias", t_tubular_offset_alias), ("Tubular offset groove", t_tubular_offset_groove), ("Profile blend", t_profile_blend), ("Profile blend two", t_profile_blend_two), ("Shell boolean", t_shell_boolean), ("Shell boolean pole", t_shell_boolean_pole), ("Alias ids", t_alias_ids), ("Structured IGES", t_structured_iges), ("Fillet sets", t_fillet_sets), ("4 Point Surface", t_four_point_surface), ("Diagnostics", t_diagnostics), ("Curve align", t_curve_align), ("CAD exchange", t_cad_exchange), ("Curve trim", t_curve_trim), ("Offset history", t_offset_history), ("Offset trim", t_offset_trim), ("Trim and offset batch", t_batch_trim_offset), ("Align compatible", t_align_compatible), ("Rail continuity", t_rail_continuity), ("Trim types", t_trim_types), ("Trim convert", t_trim_convert), ("Draft options", t_draft_options), ("Fillet trimmed input", t_fillet_trimmed_input), ("Evaluate trims", t_evaluate_trims), ("Rail three generations", t_rail_three_generations), ("Trim Alias", t_trim_alias), ("Trim Convert Alias", t_trim_convert_alias), ("Fillet width", t_fillet_width), ("Inside fast", t_inside_fast), ("Align face", t_align_face), ("Curvature eval", t_curvature_eval), ("Draft eval", t_draft_eval), ("Palette UI", t_palette_ui), ("Isophotes", t_isophotes), ("Pick tools", t_pick_tools), ("Iso Angle", t_iso_angle), ("Zebra", t_zebra), ("Orientation", t_orientation), ("Locators follow", t_locators_follow), ("COS offset", t_cos_offset)):
     run(name, fn)
 # clean up: everything this test made (new objects), the section collections it created, the build state
 for o in [o for o in bpy.data.objects if o.name not in before]:

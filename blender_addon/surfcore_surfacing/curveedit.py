@@ -517,6 +517,9 @@ class SURFCORE_OT_curve_offset(_Edit, bpy.types.Operator):
         made, info = [], []
         d0 = -self.distance if self.flip else self.distance
         for o in cs:
+            if _cos_surface(o) is not None:           # a curve on surface: offset along the surface
+                made += self._offset_cos(context, o, d0)
+                continue
             c = world(o)
             nrm = _plane_normal(c, context, self)
             for d in ([d0, -d0] if self.both else [d0]):
@@ -540,6 +543,41 @@ class SURFCORE_OT_curve_offset(_Edit, bpy.types.Operator):
     def _mm(context):
         from .units import mm_per_unit
         return mm_per_unit(context.scene)
+
+    def _offset_cos(self, context, o, d0):
+        """COS offset: new curves on the same surface at the offset distance from the curve, on the side n x t
+        (Flip: the other side, Both Sides: both), cut at the surface's edges (as Tubular Offset's lines)."""
+        from .surfedit import sworld
+        from .tuboffset import frames_on_surface, make_offset_cos, offset_lines
+        sc = _sc()
+        surf = _cos_surface(o)
+        S = sworld(surf)
+        try:
+            fr = frames_on_surface(sc, S, world(o), 0.0)
+            lines = offset_lines(sc, S, fr, abs(d0), 0.0, 0.0)
+        except (ValueError, np.linalg.LinAlgError) as e:
+            self.report({'WARNING'}, f"{o.name}: {e}")
+            return []
+        made = []
+        for side in ([1.0, -1.0] if self.both else [1.0 if d0 >= 0 else -1.0]):
+            if side not in lines:
+                self.report({'INFO'}, f"{o.name}: the offset on that side leaves the surface")
+                continue
+            uv, pts = lines[side]
+            made.append(make_offset_cos(context, "offset", sc, uv, pts, surf))
+        return made
+
+
+def _cos_surface(o):
+    """The surface object a curve on surface lies on, or None."""
+    import json
+    from .surfedit import COS_KEY
+    if COS_KEY not in o:
+        return None
+    try:
+        return bpy.data.objects.get(json.loads(o[COS_KEY]).get("surface", ""))
+    except (ValueError, AttributeError):
+        return None
 
 
 PRINCIPAL = {"XY": (2, 0), "YZ": (0, 1), "XZ": (1, 0)}     # plane -> (normal axis, first in-plane axis)

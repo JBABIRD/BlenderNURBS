@@ -225,23 +225,35 @@ def offset_lines(sc, S, fr, radius, toff, noff):
         t = np.array([np.interp(s, ss, T[:, k]) for k in range(3)])
         d = np.array([np.interp(s, ss, Sd[:, k]) for k in range(3)])
         t /= np.linalg.norm(t)
-        p = o + side * radius * d / np.linalg.norm(d)
-        q = p
-        for _ in range(12):
-            cu, cv, _d = sc.surface_closest(X, tuple(map(float, p)))
-            q = np.array(sc.surface_eval(X, [(cu, cv)])[0][0])
-            w = q - o
-            w -= t * float(w @ t)
-            nw = np.linalg.norm(w)
-            if nw < 1e-300:
-                break
-            pn = o + radius * w / nw
-            if np.linalg.norm(pn - p) < 1e-9 * (1.0 + radius):
+        p0 = o + side * radius * d / np.linalg.norm(d)
+
+        def solve(surf, p):
+            q = p
+            for _ in range(12):
+                cu, cv, _d = sc.surface_closest(surf, tuple(map(float, p)))
+                q = np.array(sc.surface_eval(surf, [(cu, cv)])[0][0])
+                w = q - o
+                w -= t * float(w @ t)
+                nw = np.linalg.norm(w)
+                if nw < 1e-300:
+                    break
+                pn = o + radius * w / nw
+                if np.linalg.norm(pn - p) < 1e-9 * (1.0 + radius):
+                    p = pn
+                    break
                 p = pn
-                break
-            p = pn
+            return q, p
+
+        q, p = solve(X, p0)
         u0, v0, dS = sc.surface_closest(S, tuple(map(float, q)))
         on = dS < eps
+        if not on:                               # an extension of a curved (rational) surface is not exactly S:
+            q2, _p = solve(S, p)                 # solve on S itself; on S when at the radius in the normal plane
+            w = q2 - o
+            w -= t * float(w @ t)
+            if abs(np.linalg.norm(w) - radius) < 1e-5 * (1.0 + radius):
+                u0, v0, _dS = sc.surface_closest(S, tuple(map(float, q2)))
+                q, on = q2, True
         if on:                                   # exactly on S (the ends land on its edges)
             q = np.array(sc.surface_eval(S, [(u0, v0)])[0][0])
         return (u0, v0), q, on
