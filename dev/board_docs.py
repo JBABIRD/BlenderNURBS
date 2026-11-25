@@ -103,8 +103,9 @@ def main():
         if f.endswith(".svg"):
             os.remove(os.path.join(SVG_DIR, f))
     open(os.path.join(SVG_DIR, "summary.svg"), "w", encoding="utf-8").write(summary_svg(rows))
-    version = max((tuple(int(x) for x in r["version"].split(".")) for r in rows if r["version"]), default=None)
-    vtxt = ".".join(map(str, version)) if version else "?"
+    man = open(os.path.join(ROOT, "blender_addon", "surfcore_surfacing", "blender_manifest.toml"), encoding="utf-8").read()
+    m = re.search(r'^version = "([^"]+)"', man, re.M)
+    vtxt = m.group(1) if m else "?"
     counts = Counter(r["status"] for r in rows)
     lines = ["# Surfcore tool status",
              "",

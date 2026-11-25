@@ -3,6 +3,9 @@
 
 Locators are empties with the key `sc_locator` (JSON: kind and points, world space). They are drawn
 with their value (in mm when the scene is in metres, else in scene units) and stay until deleted.
+As in Alias they belong to the geometry they were put on: each point keeps a reference ("refs": the curve
+and its parameter, the surface and its (u, v), or the object and the point in its own coordinates) and is
+measured again when that object moves or changes (update_locators, from the depsgraph handler).
 
     Distance        click two points (Alt grid, Ctrl point, Ctrl+Alt curve snap): distance and dx dy dz
     Angle           click three points, the corner second: the angle there
@@ -83,8 +86,14 @@ def curvature_at(crv, u):
     return k, p, p + n / k
 
 
-def make_radius(context, crv, u):
+def make_radius(context, crv, u, curve_name=None):
     k, p, c = curvature_at(crv, u)
+    if curve_name:
+        refs = [{"obj": curve_name, "u": float(u)}]
+        if c is None:
+            return _new_locator(context, "RADIUS", {"pts": [list(p)], "refs": refs}, "R = infinite (straight)")
+        return _new_locator(context, "RADIUS", {"pts": [list(p), list(c)], "refs": refs + [None]},
+                            f"R = {_fmt_len(context.scene, 1.0 / k)}")
     if c is None:
         return _new_locator(context, "RADIUS", {"pts": [list(p)]}, "R = infinite (straight)")
     return _new_locator(context, "RADIUS", {"pts": [list(p), list(c)]}, f"R = {_fmt_len(context.scene, 1.0 / k)}")
@@ -103,6 +112,96 @@ def make_closest(context, target, q):
     p, q = np.array(p, dtype=float), np.array(q, dtype=float)
     return _new_locator(context, "CLOSEST", {"pts": [list(p), list(q)], "on": target.name},
                         f"{_fmt_len(context.scene, np.linalg.norm(q - p))} to {target.name}")
+
+
+# --------------------------------------------------------------------------- belonging to the geometry
+
+def _close(a, b):
+    a, b = np.asarray(a, dtype=float), np.asarray(b, dtype=float)
+    return float(np.linalg.norm(a - b)) <= 1e-6 * max(1.0, float(np.linalg.norm(a)))
+
+
+def point_ref(context, region, rv3d, mouse, p, what):
+    """(reference, point) for a clicked locator point: on a curve its parameter, on a surface its (u, v)
+    (a plain click on a surface lands on the surface, Alias' 'object / position'), a snapped point the object
+    that has it, in that object's own coordinates; (None, p) for free points."""
+    from . import is_surface, surface_tuple
+    from .curves import pick_curve
+    from .curveedit import world
+    sc = _sc()
+    if what == "grid":
+        return None, p
+    hit = pick_curve(context, region, rv3d, mouse) if what in ("curve", "point") else None
+    if hit is not None:
+        u, q = sc.curve_closest(world(hit[0]), tuple(p))
+        if what == "curve" or _close(q, p):
+            return {"obj": hit[0].name, "u": float(u)}, (tuple(q) if what == "curve" else p)
+    sh = _surface_hit(context, mouse)
+    if sh is not None:
+        ob, loc = sh
+        S = surface_tuple(ob, world=True)
+        u, v, _d = sc.surface_closest(S, tuple(loc if what == "" else p))
+        q = sc.surface_eval(S, [(u, v)])[0][0]
+        if what == "" or _close(q, p):
+            return {"obj": ob.name, "uv": [float(u), float(v)]}, (tuple(q) if what == "" else p)
+    if what == "point":
+        owner = hit[0] if hit is not None else (sh[0] if sh is not None else None)
+        if owner is not None:
+            local = owner.matrix_world.inverted() @ Vector(p)
+            return {"obj": owner.name, "local": list(local)}, p
+    return None, p
+
+
+def ref_point(ref):
+    """The world point of a reference now, or None when its object is gone."""
+    from . import is_surface, surface_tuple
+    from .curveedit import world
+    ob = bpy.data.objects.get(ref.get("obj", ""))
+    if ob is None:
+        return None
+    sc = _sc()
+    try:
+        if "u" in ref:
+            return list(map(float, sc.curve_eval(world(ob), float(ref["u"]), 0)[0]))
+        if "uv" in ref and is_surface(ob):
+            return list(map(float, sc.surface_eval(surface_tuple(ob, world=True), [tuple(ref["uv"])])[0][0]))
+        if "local" in ref:
+            return list(ob.matrix_world @ Vector(ref["local"]))
+    except (ValueError, KeyError, TypeError, RuntimeError):
+        return None
+    return None
+
+
+def update_locators(context, names):
+    """Measure again every locator that belongs to one of the objects `names` (moved or changed)."""
+    from .curveedit import world
+    names = set(names)
+    for ob in context.scene.objects:
+        if LOC_KEY not in ob:
+            continue
+        try:
+            d = json.loads(ob[LOC_KEY])
+        except ValueError:
+            continue
+        refs = d.get("refs") or []
+        if not (any(r and r.get("obj") in names for r in refs) or d.get("on") in names):
+            continue
+        for i, r in enumerate(refs):
+            if r and r.get("obj") in names and i < len(d["pts"]):
+                p = ref_point(r)
+                if p is not None:
+                    d["pts"][i] = p
+        if d["kind"] == "RADIUS" and refs and refs[0] and "u" in refs[0]:
+            crv = bpy.data.objects.get(refs[0]["obj"])
+            if crv is not None:
+                k, p, c = curvature_at(world(crv), refs[0]["u"])
+                d["pts"] = [list(p)] + ([list(c)] if c is not None else [])
+                d["label"] = "R = infinite (straight)" if c is None else f"R = {_fmt_len(context.scene, 1.0 / k)}"
+                d["refs"] = refs[:1] + ([None] if c is not None else [])
+        else:
+            d = relabel(context, d)
+        ob[LOC_KEY] = json.dumps(d)
+        ob.location = d["pts"][0]
 
 
 # --------------------------------------------------------------------------- click tool
@@ -171,7 +270,7 @@ class SURFCORE_OT_locator_click(bpy.types.Operator):
                 if hit is None:
                     self.report({'INFO'}, "Radius: click on a curve")
                     return {'CANCELLED'}
-                ob = make_radius(context, world(hit[0]), hit[1])
+                ob = make_radius(context, world(hit[0]), hit[1], hit[0].name)
                 self.report({'INFO'}, f"Radius: {json.loads(ob[LOC_KEY])['label']}")
                 _set_pending(context, None)
                 return {'FINISHED'}
@@ -189,22 +288,32 @@ class SURFCORE_OT_locator_click(bpy.types.Operator):
                 return {'FINISHED'}
             p, what = snap(context, region, rv3d, mouse, event.alt, event.ctrl,
                            spacing=context.scene.surfcore_curve.grid_spacing)
+            ref, p = point_ref(context, region, rv3d, mouse, p, what)
             pend["pts"].append(list(p))
+            pend.setdefault("refs", []).append(ref)
             if len(pend["pts"]) < NEED[self.kind] - (1 if self.kind == "CLOSEST" else 0):
                 _set_pending(context, pend)
                 self.report({'INFO'}, f"{TITLE[self.kind]}: point {len(pend['pts'])}{' (' + what + ')' if what else ''}; "
                                       "click the next")
                 return {'FINISHED'}
             _set_pending(context, None)
+            refs = pend.get("refs") or [None] * len(pend["pts"])
             if self.kind == "DISTANCE":
                 ob = make_distance(context, *pend["pts"])
+                stored = refs
             elif self.kind == "ANGLE":
                 ob = make_angle(context, *pend["pts"])
+                stored = [refs[1], refs[0], refs[2]]          # the corner is stored first
             else:
                 tgt = bpy.data.objects.get(pend.get("on", ""))
                 if tgt is None:
                     return {'CANCELLED'}
                 ob = make_closest(context, tgt, pend["pts"][0])
+                stored = [None, refs[0]]                      # the closest point follows the target
+            if any(stored):
+                dd = json.loads(ob[LOC_KEY])
+                dd["refs"] = stored
+                ob[LOC_KEY] = json.dumps(dd)
         except ValueError as e:
             _set_pending(context, None)
             self.report({'WARNING'}, f"{TITLE[self.kind]}: {e}")
@@ -469,6 +578,8 @@ class SURFCORE_OT_locator_drag(bpy.types.Operator):
                 p = tuple(self.p0 + (w - self.w0))
             d = json.loads(json.dumps(self.d0))
             d["pts"][self.i] = [float(p[0]), float(p[1]), float(p[2])]
+            if d.get("refs") and self.i < len(d["refs"]):
+                d["refs"][self.i] = None                      # dragged off: a free point now
             d = relabel(context, d)
             self.ob[LOC_KEY] = json.dumps(d)
             self.ob.location = d["pts"][0]

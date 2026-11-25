@@ -1064,6 +1064,11 @@ def on_depsgraph_update(scene, depsgraph):
             print(f"surfcore: update of curve {c.name!r} failed: {e!r}")
     if changed:
         importing.invalidate_contacts()
+    if changed or curves:                     # locators belong to their geometry (Alias)
+        try:
+            measure.update_locators(bpy.context, [o.name for o in changed + curves])
+        except Exception as e:
+            print(f"surfcore: locator update failed: {e!r}")
     if not changed and not curves:
         return
     _busy = True
