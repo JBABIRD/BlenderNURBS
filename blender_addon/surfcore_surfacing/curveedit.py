@@ -584,7 +584,15 @@ class SURFCORE_OT_curve_offset(_Edit, bpy.types.Operator):
                 self.report({'INFO'}, f"{o.name}: the offset on that side leaves the surface")
                 continue
             uv, pts = lines[side]
-            made.append(make_offset_cos(context, "offset", sc, uv, pts, surf))
+            ob = make_offset_cos(context, "offset", sc, uv, pts, surf)
+            if self.history:                      # follows the curve and the surface (Tubular Offset's lines)
+                import json
+                from .surftools import BUILD_KEY
+                tol = max(float(getattr(context.scene, "surfcore_tol_position", 1e-5)), 1e-9)
+                ob[BUILD_KEY] = json.dumps({"tool": "TUBOFFCOS", "curves": [o.name], "surfaces": [surf.name],
+                                            "radius": abs(d0), "side": side, "ext": 0.0, "tol": tol,
+                                            "toff": 0.0, "noff": 0.0})
+            made.append(ob)
         return made
 
 
