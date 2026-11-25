@@ -424,6 +424,59 @@ def _(ic):
     ic.cursor()
 
 
+@icon("Face")
+def _(ic):
+    g = [[(6 + 16 * i + 2 * j, 46 - 15 * j) for j in range(3)] for i in range(3)]
+    for i in range(3):
+        ic.line([g[i][j] for j in range(3)], DIM, 2.4)
+    for j in range(3):
+        ic.line([g[i][j] for i in range(3)], DIM, 2.4)
+    q = [g[1][0], g[2][0], g[2][1], g[1][1]]
+    ic.fill(q, YEL, 90)
+    for p in q:
+        ic.sq(p, 3.6, YEL)
+    ic.cursor((46, 40), 0.9)
+
+
+@icon("Cloud")
+def _(ic):
+    import random
+    rnd = random.Random(7)
+    for _k in range(34):
+        a, r = rnd.uniform(0, 2 * math.pi), 18 * math.sqrt(rnd.random())
+        ic.dot((26 + r * math.cos(a) * 1.15, 26 + r * math.sin(a) * 0.8), 1.9, FG)
+    ic.cursor()
+
+
+@icon("All Objects/Lights")
+def _(ic):
+    ic.poly([(4, 18), (16, 12), (26, 17), (14, 23)], FG, 3, fill=FG, alpha=40)
+    ic.line([(4, 18), (4, 32), (14, 37), (14, 23)], FG, 3)
+    ic.line([(14, 37), (26, 31), (26, 17)], FG, 3)
+    ic.ring((44, 18), 8, YEL, 3.4)
+    for k in range(8):
+        a = math.radians(k * 45)
+        ic.line([(44 + 11 * math.cos(a), 18 + 11 * math.sin(a)), (44 + 15 * math.cos(a), 18 + 15 * math.sin(a))], YEL, 2.6)
+    ic.line(bez((6, 54), (20, 40), (30, 60), (42, 46)), CRV, W)
+    ic.check((52, 50), 7)
+
+
+@icon("Pick by Shader")
+def _(ic):
+    ic.ring((24, 24), 17, FG, 3.4)
+    ic.fill(arcpts((24, 24), 17, 0, 360, 40), SRF, 120)
+    ic.dot((18, 18), 4.5, (235, 245, 255))
+    ic.cursor()
+
+
+@icon("Pick by Layer")
+def _(ic):
+    for k, col in enumerate((DIM, FG, SRF)):
+        y = 38 - 11 * k
+        ic.poly([(4, y), (26, y - 9), (48, y), (26, y + 9)], col, 3, fill=col, alpha=70 if k == 2 else 30)
+    ic.cursor((44, 40), 0.9)
+
+
 @icon("Pick Chain")
 def _(ic):
     for i, x in enumerate((4, 22, 40)):

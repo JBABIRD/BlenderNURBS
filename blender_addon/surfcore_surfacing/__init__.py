@@ -877,11 +877,12 @@ def filter_area_pick(scene, view_layer):
             _sel_state[_sel_key(disp, cage)] = (state, state)
         sel = picked()
         mode = getattr(scene, "surfcore_pick_mode", "OBJECT")
-        if mode not in {"OBJECT", "CURVES", "SURFACES", "TEMPLATE", "COS", "LOCATOR"}:
+        if mode not in {"OBJECT", "CURVES", "SURFACES", "TEMPLATE", "COS", "LOCATOR", "COMPONENT", "CLOUD", "SHADER",
+                        "LAYER", "VISIBLE"}:
             return
         from .picking import matches, owner
         old = _area_pick["sel"]
-        new = sel - old
+        new = sel if how == "SET" else sel - old     # a Set box cleared the pick first: all of it is the box's
         if how not in {"SUB", "AND"}:   # Alias: a group is picked through its members (set again below)
             for ob in [o for o in view_layer.objects if o.get("sc_group") and o.select_get(view_layer=view_layer)]:
                 ob.select_set(False, view_layer=view_layer)
@@ -907,9 +908,57 @@ def filter_area_pick(scene, view_layer):
             for g in {top_group(owner(o)) for o in obs} - {None}:
                 for x in group_members(g):
                     x.select_set(state, view_layer=view_layer)
+        if mode == "VISIBLE" and how not in {"SUB", "AND"}:
+            p = last.properties
+            box = tuple(getattr(p, n, 0) for n in ("xmin", "ymin", "xmax", "ymax"))
+            if box != (0, 0, 0, 0):
+                _visible_box[:] = [box, [o.name for o in view_layer.objects if o.session_uid in new]]
+                bpy.app.timers.register(_drop_hidden_from_box, first_interval=0.0)
         sel = picked()
     finally:
         _area_pick["sel"] = sel
+
+
+_visible_box = []
+
+
+def _drop_hidden_from_box():
+    """Pick Visible (Alias: only what is seen when shaded): after a box pick, unpick the surfaces and
+    meshes the box added that are hidden behind others in it. The box is in the region of a 3D view;
+    with several views, the one whose visible set holds most of what the box added."""
+    if not _visible_box:
+        return None
+    box, names = _visible_box
+    _visible_box.clear()
+    added = [bpy.data.objects.get(n) for n in names]
+    added = [o for o in added if o is not None]
+    owners = {picking.owner(o) for o in added} - {None}
+    if not owners:
+        return None
+    ctx = bpy.context
+    best, best_n = None, -1
+    for win in ctx.window_manager.windows:
+        for area in win.screen.areas:
+            if area.type != 'VIEW_3D':
+                continue
+            for reg in area.regions:
+                if reg.type != 'WINDOW' or box[2] > reg.width or box[3] > reg.height:
+                    continue
+                with ctx.temp_override(window=win, area=area, region=reg):
+                    seen = set(picking.visible_in_box(bpy.context, *box))
+                n = len(seen & owners)
+                if n > best_n:
+                    best, best_n = seen, n
+    if best is None:
+        return None
+    vl = ctx.view_layer
+    for o in owners - best:
+        for x in [o] + [c for c in o.children if c.get(DISPLAY_KEY)]:
+            x.select_set(False)
+        if vl.objects.active is o:
+            vl.objects.active = None
+    remember_selection(vl)
+    return None
 
 
 def remember_selection(view_layer):

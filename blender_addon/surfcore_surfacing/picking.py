@@ -34,7 +34,26 @@ PICK_MODES = [
     ("EDGE", "Edge", "Pick surface edges (for Round and Multi-Surface Draft); picked edges are drawn yellow"),
     ("COS", "Curve on Surface", "Pick curves on surface only"),
     ("LOCATOR", "Locator", "Pick locators (distance, angle, radius ...) only"),
+    ("COMPONENT", "Component", "Pick Component: the types set in its option box (Curves, Surfaces, Shells ...), "
+                               "single objects inside groups"),
+    ("FACE", "Face", "Pick the four corner CVs of a hull face (Controls ON)"),
+    ("CLOUD", "Cloud", "Pick point clouds (a click on one of its points picks the whole cloud)"),
+    ("SHADER", "Pick by Shader", "A click on a surface picks every surface with the same shader (material)"),
+    ("LAYER", "Pick by Layer", "A click on an object picks every object on the same layer (collection)"),
+    ("VISIBLE", "Pick Visible", "Pick the surfaces and meshes that are seen: a box picks only what is not hidden "
+                                "behind other surfaces"),
 ]
+SURFACE_TYPES = [("MULTI", "Multi Span", "Only surfaces with more than one span"),
+                 ("SINGLE", "Single Span", "Only surfaces of one span in both directions"),
+                 ("TRIMMED", "Trimmed", "Only trimmed surfaces"),
+                 ("ALL", "All", "Surfaces of every kind")]
+COMPONENT_TYPES = (("curves", "Curves"), ("construction", "Construction Objects"), ("shells", "Shells"),
+                   ("surfaces", "Surfaces"), ("meshes", "Meshes"), ("lights", "Lights"), ("sections", "Sections"),
+                   ("others", "Others"))
+KIND_OPTION = {"CURVE": "curves", "CONSTRUCTION": "construction", "SHELL": "shells", "SURFACE": "surfaces",
+               "MESH": "meshes", "LIGHT": "lights", "SECTION": "sections", "LOCATOR": "others", "OTHER": "others"}
+LOCATOR_GROUP = {"DISTANCE": "measurement", "ANGLE": "measurement", "RADIUS": "measurement",
+                 "CLOSEST": "measurement", "DEVIATION": "deviation"}       # the rest: Others
 TEMPLATE_KEY = "sc_template"
 PICK_RADIUS_PX = 12.0
 
@@ -90,8 +109,96 @@ def matches(ob, mode):
         from .curves import is_sc_curve
         return is_sc_curve(ob) and "sc_cos" in ob
     if mode == "LOCATOR":
-        return "sc_locator" in ob
-    return ob.type in {'MESH', 'CURVE', 'SURFACE', 'EMPTY', 'LIGHT', 'CAMERA'}
+        return "sc_locator" in ob and locator_allowed(ob, bpy.context.scene)
+    if mode == "COMPONENT":
+        return component_allowed(ob, bpy.context.scene)
+    if mode == "CLOUD":
+        return is_cloud(ob)
+    if mode in ("SHADER", "VISIBLE"):
+        return kind_of(ob) in ("SURFACE", "SHELL", "MESH")
+    return ob.type in {'MESH', 'CURVE', 'SURFACE', 'EMPTY', 'LIGHT', 'CAMERA', 'POINTCLOUD'}
+
+
+def is_cloud(ob):
+    """A point cloud: Blender's point cloud object, or a mesh of points only (scan data)."""
+    if ob.type == 'POINTCLOUD':
+        return True
+    if ob.type != 'MESH' or ob.get("sc_display") or ob.get("sc_construction") or "sc_locator" in ob:
+        return False
+    from .curves import is_sc_curve
+    if _api()["is_surface"](ob) or is_sc_curve(ob):
+        return False
+    me = ob.data
+    return len(me.vertices) > 0 and not me.edges and not me.polygons
+
+
+def kind_of(ob):
+    """Alias' object type for Pick Component: CURVE, SURFACE, SHELL, MESH, CONSTRUCTION, LIGHT, SECTION
+    (point clouds, Alias' scan data), LOCATOR or OTHER; None for what is never picked itself (displays, groups)."""
+    api = _api()
+    if ob.get(api["DISPLAY_KEY"]) or ob.get("sc_group"):
+        return None
+    if "sc_locator" in ob:
+        return "LOCATOR"
+    if ob.get("sc_construction"):
+        return "CONSTRUCTION"
+    if api["is_surface"](ob):
+        return "SHELL" if ob.get("sc_shell") else "SURFACE"
+    from .curves import is_sc_curve
+    if ob.type == 'CURVE' or is_sc_curve(ob):
+        return "CURVE"
+    if ob.type == 'SURFACE':
+        return "SURFACE"
+    if ob.type == 'LIGHT':
+        return "LIGHT"
+    if is_cloud(ob):
+        return "SECTION"
+    if ob.type == 'MESH':
+        return "MESH"
+    return "OTHER"
+
+
+def _spans(knots, deg):
+    inner = knots[deg:len(knots) - deg]
+    return max(len(set(round(k, 12) for k in inner)) - 1, 1)
+
+
+def surface_type_ok(ob, surface_type):
+    """Alias' Surface Types: Multi Span (more than one span in either direction), Single Span, Trimmed, All."""
+    if surface_type == "ALL":
+        return True
+    api = _api()
+    if not api["is_surface"](ob):
+        return False                            # Blender's own NURBS surfaces: only with All
+    if surface_type == "TRIMMED":
+        return "sc_trim" in ob
+    try:
+        d = api["surf_def"](ob)
+        single = _spans(d["ku"], d["du"]) == 1 and _spans(d["kv"], d["dv"]) == 1
+    except (KeyError, ValueError, TypeError):
+        return False
+    return single if surface_type == "SINGLE" else not single
+
+
+def component_allowed(ob, scene):
+    k = kind_of(ob)
+    if k is None:
+        return False
+    o = scene.surfcore_pick_opts
+    if not getattr(o, KIND_OPTION[k]):
+        return False
+    if k in ("SURFACE", "SHELL"):
+        return surface_type_ok(ob, o.surface_type)
+    return True
+
+
+def locator_allowed(ob, scene):
+    try:
+        kind = json.loads(ob["sc_locator"]).get("kind", "")
+    except (ValueError, KeyError, TypeError, AttributeError):
+        kind = ""
+    o = scene.surfcore_pick_opts
+    return bool(getattr(o, LOCATOR_GROUP.get(kind, "loc_others")))
 
 
 def _screen(region, rv3d, co):
@@ -117,10 +224,19 @@ def pick_object_at(context, mouse, mode):
         o = owner(hob.original if hasattr(hob, "original") else hob)
         if o is not None and matches(o, mode) and o.visible_get():
             return o
+    if mode == "VISIBLE":
+        return None                         # Pick Visible: only what is seen in front
     # 2. wires and curves: nearest edge in screen space
     mpos = Vector(mouse)
     from .curves import is_sc_curve
     for ob in context.visible_objects:
+        if ob.type == 'POINTCLOUD':
+            if matches(ob, mode):
+                for p in _cloud_points(ob):
+                    s = _screen(region, rv3d, p)
+                    if s is not None and (s - mpos).length < best_d:
+                        best, best_d = ob, (s - mpos).length
+            continue
         if ob.type not in {'MESH', 'CURVE'}:
             continue
         target = owner(ob)
@@ -154,10 +270,10 @@ def pick_object_at(context, mouse, mode):
         finally:
             ev.to_mesh_clear()
     # 3. locators: their points on screen
-    if mode in ("OBJECT", "LOCATOR"):
+    if mode in ("OBJECT", "LOCATOR", "COMPONENT"):
         import json as _json
         for ob in context.visible_objects:
-            if "sc_locator" not in ob:
+            if "sc_locator" not in ob or not matches(ob, mode):
                 continue
             try:
                 pts = _json.loads(ob["sc_locator"])["pts"]
@@ -168,6 +284,18 @@ def pick_object_at(context, mouse, mode):
                 if s is not None and (s - mpos).length < best_d:
                     best, best_d = ob, (s - mpos).length
     return best
+
+
+def _cloud_points(ob, cap=5000):
+    """World positions of a point cloud's points (at most `cap`, evenly taken)."""
+    att = ob.data.attributes.get("position")
+    if att is None or not len(att.data):
+        return []
+    co = np.zeros(len(att.data) * 3, dtype=np.float32)
+    att.data.foreach_get("vector", co)
+    co = co.reshape(-1, 3)[::max(1, len(att.data) // cap)]
+    mw = ob.matrix_world
+    return [mw @ Vector(p) for p in co]
 
 
 def apply_pick(context, obs, how):
@@ -232,6 +360,111 @@ def hull_line_at(context, mouse):
     return best
 
 
+def _inside(p, poly):
+    """Point in polygon (screen), by the crossing rule."""
+    x, y = p
+    n, ins = len(poly), False
+    for k in range(n):
+        (x1, y1), (x2, y2) = poly[k], poly[(k + 1) % n]
+        if (y1 > y) != (y2 > y) and x < x1 + (y - y1) * (x2 - x1) / (y2 - y1):
+            ins = not ins
+    return ins
+
+
+def hull_face_at(context, mouse):
+    """(object, the four corner vertex indices) of the hull face under the mouse, in edit mode; the
+    face nearest the viewer when several are under it."""
+    api = _api()
+    region, rv3d = context.region, context.region_data
+    eye = view3d_utils.region_2d_to_origin_3d(region, rv3d, mouse)
+    best, best_d = None, None
+    for ob in context.objects_in_mode:
+        if not api["is_surface"](ob):
+            continue
+        d = api["surf_def"](ob)
+        nu, nv = d["nu"], d["nv"]
+        bm = bmesh.from_edit_mesh(ob.data)
+        bm.verts.ensure_lookup_table()
+        if len(bm.verts) != nu * nv:
+            continue
+        mw = ob.matrix_world
+        world = [mw @ v.co for v in bm.verts]
+        pts = [_screen(region, rv3d, w) for w in world]
+        for i in range(nu - 1):
+            for j in range(nv - 1):
+                idx = [i * nv + j, (i + 1) * nv + j, (i + 1) * nv + j + 1, i * nv + j + 1]
+                q = [pts[k] for k in idx]
+                if any(p is None for p in q) or not _inside(mouse, [(p.x, p.y) for p in q]):
+                    continue
+                dist = (sum((world[k] for k in idx), Vector()) / 4.0 - eye).length
+                if best_d is None or dist < best_d:
+                    best, best_d = (ob, idx), dist
+    return best
+
+
+def shader_of(ob):
+    """The shader (material) a surface or mesh is drawn with: a surface's colour material, else the
+    plain surface material (Alias' default shader); a mesh's first material."""
+    from . import display_child
+    from .cadio import display_material_for
+    if _api()["is_surface"](ob):
+        disp = display_child(ob)
+        if disp is not None:
+            m = display_material_for(disp, False)
+            return m.name if m is not None else ""
+        from . import surface_material
+        return ob.get("sc_color_material", "") or surface_material(False).name
+    m = ob.active_material
+    return m.name if m is not None else ""
+
+
+def layer_of(ob):
+    """An object's Alias layer: the layer collection it is in (imported IGES levels), else its first
+    collection (Alias' DefaultLayer)."""
+    from .importing import LAYER_KEY
+    cols = list(ob.users_collection)
+    for c in cols:
+        if c.get(LAYER_KEY):
+            return c
+    return cols[0] if cols else None
+
+
+def same_set(context, ob, mode):
+    """Pick by Shader / Pick by Layer: everything that shares the shader or the layer of `ob`."""
+    obs = [o for o in context.visible_objects if not is_templated(o) and kind_of(o) is not None]
+    if mode == "SHADER":
+        want = shader_of(ob)
+        return [o for o in obs if kind_of(o) in ("SURFACE", "SHELL", "MESH") and shader_of(o) == want]
+    lay = layer_of(ob)
+    return [o for o in obs if layer_of(o) == lay]
+
+
+def visible_in_box(context, x0, y0, x1, y1, mode="VISIBLE", step=None):
+    """Surfaces and meshes seen (not hidden behind others) in a screen box: rays through a grid of
+    pixels; the first surface or mesh each ray meets counts."""
+    region, rv3d = context.region, context.region_data
+    depsgraph = context.evaluated_depsgraph_get()
+    x0, x1 = sorted((x0, x1))
+    y0, y1 = sorted((y0, y1))
+    if step is None:                    # about 10 000 rays at most, never coarser than 12 px
+        step = max(2.0, min(12.0, ((x1 - x0 + 1) * (y1 - y0 + 1) / 10000.0) ** 0.5))
+    found = {}
+    y = y0
+    while y <= y1:
+        x = x0
+        while x <= x1:
+            org = view3d_utils.region_2d_to_origin_3d(region, rv3d, (x, y))
+            vec = view3d_utils.region_2d_to_vector_3d(region, rv3d, (x, y))
+            hit, _l, _n, _i, hob, _m = context.scene.ray_cast(depsgraph, org, vec)
+            if hit:
+                o = owner(hob.original if hasattr(hob, "original") else hob)
+                if o is not None and o.name not in found and matches(o, mode):
+                    found[o.name] = o
+            x += step
+        y += step
+    return list(found.values())
+
+
 # --------------------------------------------------------------------------- pick operators
 
 class SURFCORE_OT_pick_click(bpy.types.Operator):
@@ -253,10 +486,10 @@ class SURFCORE_OT_pick_click(bpy.types.Operator):
             kw = {"REPLACE": dict(deselect_all=True), "TOGGLE": dict(toggle=True), "ADD": dict(extend=True),
                   "REMOVE": dict(deselect=True)}[self.how]
             return bpy.ops.view3d.select('INVOKE_DEFAULT', location=mouse, **kw)
-        if mode == "HULL":
+        if mode in ("HULL", "FACE"):
             if context.mode != 'EDIT_MESH':
                 return {'CANCELLED'}
-            found = hull_line_at(context, mouse)
+            found = hull_line_at(context, mouse) if mode == "HULL" else hull_face_at(context, mouse)
             if self.how == "REPLACE":
                 for o in context.objects_in_mode:
                     obm = bmesh.from_edit_mesh(o.data)
@@ -312,7 +545,7 @@ class SURFCORE_OT_pick_click(bpy.types.Operator):
             self.report({'INFO'}, f"Pick Chain: {len(obs)} surfaces from {ob.name}"
                                   f" (stopped at {stops} edges outside the tolerances)")
             return {'FINISHED'}
-        ob = pick_object_at(context, mouse, mode)
+        ob = pick_object_at(context, mouse, "OBJECT" if mode == "LAYER" else mode)
         if ob is None:
             if self.how == "REPLACE":
                 for o in context.selected_objects:
@@ -321,6 +554,15 @@ class SURFCORE_OT_pick_click(bpy.types.Operator):
                 sync_display_selection(context.view_layer)
                 return {'FINISHED'}
             return {'CANCELLED'}
+        if mode in ("SHADER", "LAYER"):     # Alias: the click picks or unpicks the whole set
+            obs = same_set(context, ob, mode)
+            how = self.how
+            if how == "TOGGLE":
+                how = "REMOVE" if ob.select_get() else "ADD"
+            apply_pick(context, obs, how)
+            what = f"shader {shader_of(ob)}" if mode == "SHADER" else f"layer {getattr(layer_of(ob), 'name', '?')}"
+            self.report({'INFO'}, f"{len(obs)} object(s) with the {what}")
+            return {'FINISHED'}
         g = top_group(ob) if mode == "OBJECT" else None
         if g is not None:               # Alias' Pick Object picks the whole top-level group
             how = self.how
@@ -445,7 +687,7 @@ class SURFCORE_OT_pick_mode(bpy.types.Operator):
     def execute(self, context):
         api = _api()
         context.scene.surfcore_pick_mode = self.mode
-        if self.mode in {"CV", "HULL"}:
+        if self.mode in {"CV", "HULL", "FACE"}:
             # As in Alias: only objects whose controls are displayed offer CVs and hulls to pick.
             if context.mode != 'OBJECT':
                 bpy.ops.object.mode_set(mode='OBJECT')
@@ -466,7 +708,13 @@ class SURFCORE_OT_pick_mode(bpy.types.Operator):
                 self.report({'INFO'}, NO_CONTROLS)
             if meshes:
                 context.view_layer.objects.active = meshes[0]
-                bpy.ops.object.mode_set(mode='EDIT')
+                import sys
+                pkg = sys.modules[__package__]
+                pkg._busy = True        # no selection sync now: it would select the displays into Edit Mode too
+                try:
+                    bpy.ops.object.mode_set(mode='EDIT')
+                finally:
+                    pkg._busy = False
                 if meshes[0].type == 'MESH':
                     bpy.ops.mesh.select_mode(type='VERT')
                     bpy.ops.mesh.select_all(action='DESELECT')
@@ -476,6 +724,127 @@ class SURFCORE_OT_pick_mode(bpy.types.Operator):
             bpy.ops.wm.tool_set_by_id(name="surfcore.pick_tool")
         except (RuntimeError, TypeError):
             pass
+        return {'FINISHED'}
+
+
+def _set_all(self, value):
+    for name, _label in COMPONENT_TYPES:
+        setattr(self, name, value)
+
+
+def _all_on(self, context):
+    if self.all_on:
+        _set_all(self, True)
+        self.all_on = False
+
+
+def _all_off(self, context):
+    if self.all_off:
+        _set_all(self, False)
+        self.all_off = False
+
+
+def _bool(label, desc):
+    return BoolProperty(name=label, default=True, description=desc)
+
+
+class SurfcorePickOptions(bpy.types.PropertyGroup):
+    """The scene's Pick Component and Pick Locator options (Alias: their option boxes)."""
+    curves: _bool("Curves", "Curves (also curves on surface)")
+    construction: _bool("Construction Objects", "Construction points, vectors and planes")
+    shells: _bool("Shells", "Surfaces of a shell")
+    surfaces: _bool("Surfaces", "Surfaces (of the Surface Types)")
+    meshes: _bool("Meshes", "Meshes")
+    lights: _bool("Lights", "Lights")
+    sections: _bool("Sections", "Sections (Surfcore: point clouds, Alias' scan data)")
+    others: _bool("Others", "Everything else: cameras, empties, locators")
+    surface_type: EnumProperty(name="Surface Types", items=SURFACE_TYPES, default="ALL")
+    measurement: _bool("Measurement", "Distance, angle, radius and closest-point locators")
+    deviation: _bool("Deviation", "Deviation locators (Curve to Curve ..., Gap Check)")
+    loc_others: _bool("Others", "The other locators (annotations, continuity)")
+
+
+class _OptionsOp:
+    """Shared by Pick Component and Pick Locator: the options are the operator's (option box, last used)
+    and are copied to the scene, where the pick reads them."""
+    NAMES = ()
+    MODE = "OBJECT"
+
+    def invoke(self, context, event):
+        o = context.scene.surfcore_pick_opts
+        for n in self.NAMES:                    # unless set by the option box: the scene's values
+            if not self.properties.is_property_set(n):
+                setattr(self, n, getattr(o, n))
+        return self.execute(context)
+
+    def execute(self, context):
+        o = context.scene.surfcore_pick_opts
+        for n in self.NAMES:
+            setattr(o, n, getattr(self, n))
+        bpy.ops.surfcore.pick_mode(mode=self.MODE)
+        return {'FINISHED'}
+
+
+class SURFCORE_OT_pick_component(_OptionsOp, bpy.types.Operator):
+    """Pick Component: pick single objects (also inside groups) of the types set in the option box"""
+    bl_idname = "surfcore.pick_component"
+    bl_label = "Pick Component"
+    bl_options = {'REGISTER', 'UNDO'}
+    MODE = "COMPONENT"
+    NAMES = tuple(n for n, _l in COMPONENT_TYPES) + ("surface_type",)
+
+    all_on: BoolProperty(name="All On", default=False, update=_all_on, options={'SKIP_SAVE'})
+    all_off: BoolProperty(name="All Off", default=False, update=_all_off, options={'SKIP_SAVE'})
+    curves: _bool("Curves", "Curves (also curves on surface)")
+    construction: _bool("Construction Objects", "Construction points, vectors and planes")
+    shells: _bool("Shells", "Surfaces of a shell")
+    surfaces: _bool("Surfaces", "Surfaces (of the Surface Types)")
+    surface_type: EnumProperty(name="Surface Types", items=SURFACE_TYPES, default="ALL")
+    meshes: _bool("Meshes", "Meshes")
+    lights: _bool("Lights", "Lights")
+    sections: _bool("Sections", "Sections (Surfcore: point clouds, Alias' scan data)")
+    others: _bool("Others", "Everything else: cameras, empties, locators")
+
+    def draw(self, context):
+        lay = self.layout
+        col = lay.column(align=True)
+        col.prop(self, "all_on", toggle=True)
+        col.prop(self, "all_off", toggle=True)
+        g = lay.grid_flow(columns=2, even_columns=True, row_major=True)      # Alias' rows
+        for n in ("curves", "construction", "shells", "surfaces"):
+            g.prop(self, n)
+        lay.label(text="Surface Types")
+        lay.prop(self, "surface_type", expand=True)
+        g = lay.grid_flow(columns=2, even_columns=True, row_major=True)
+        for n in ("meshes", "lights", "sections", "others"):
+            g.prop(self, n)
+
+
+class SURFCORE_OT_pick_locator(_OptionsOp, bpy.types.Operator):
+    """Pick Locator: pick locators of the kinds set in the option box"""
+    bl_idname = "surfcore.pick_locator"
+    bl_label = "Pick Locator"
+    bl_options = {'REGISTER', 'UNDO'}
+    MODE = "LOCATOR"
+    NAMES = ("measurement", "deviation", "loc_others")
+
+    measurement: _bool("Measurement", "Distance, angle, radius and closest-point locators")
+    deviation: _bool("Deviation", "Deviation locators (Curve to Curve ..., Gap Check)")
+    loc_others: _bool("Others", "The other locators (annotations, continuity)")
+
+
+class SURFCORE_OT_pick_all(bpy.types.Operator):
+    """All Objects/Lights: pick every object of the scene (geometry, groups' members, lights ...)"""
+    bl_idname = "surfcore.pick_all"
+    bl_label = "All Objects/Lights"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def execute(self, context):
+        if context.mode != 'OBJECT':
+            bpy.ops.object.mode_set(mode='OBJECT')
+        obs = [o for o in context.visible_objects if kind_of(o) is not None and not is_templated(o)]
+        apply_pick(context, obs, "ADD")
+        self.report({'INFO'}, f"All Objects/Lights: {len(obs)} object(s) picked")
         return {'FINISHED'}
 
 
@@ -1062,15 +1431,20 @@ class SURFCORE_OT_use_tool(bpy.types.Operator):
         return {'FINISHED'}
 
 
-CLASSES = (SURFCORE_OT_mouse, SURFCORE_OT_use_tool, SURFCORE_OT_pick_click, SURFCORE_OT_pick_visible, SURFCORE_OT_selection_set, SURFCORE_OT_pick_nothing, SURFCORE_OT_pick_mode, SURFCORE_OT_toggle_template,
+CLASSES = (SurfcorePickOptions, SURFCORE_OT_pick_component, SURFCORE_OT_pick_locator, SURFCORE_OT_pick_all,
+           SURFCORE_OT_mouse, SURFCORE_OT_use_tool, SURFCORE_OT_pick_click, SURFCORE_OT_pick_visible, SURFCORE_OT_selection_set, SURFCORE_OT_pick_nothing, SURFCORE_OT_pick_mode, SURFCORE_OT_toggle_template,
            SURFCORE_OT_toggle_shade, SURFCORE_OT_controls, SURFCORE_OT_visibility, SURFCORE_OT_center_pivot,
            SURFCORE_OT_query_edit, SURFCORE_OT_transform_cv, SURFCORE_OT_move_pivot)
 
 
 def register():
     bpy.types.Scene.surfcore_pick_mode = EnumProperty(name="Pick mode", items=PICK_MODES, default="OBJECT")
+    from .prompts import _options_box
     for c in CLASSES:
+        if c in (SURFCORE_OT_pick_component, SURFCORE_OT_pick_locator):
+            _options_box(c)                     # the palette circle opens their options (Alias' option box)
         bpy.utils.register_class(c)
+    bpy.types.Scene.surfcore_pick_opts = bpy.props.PointerProperty(type=SurfcorePickOptions)
     kc = bpy.context.window_manager.keyconfigs.addon
     if kc:
         for km_name in ("Object Mode", "Mesh", "Curve"):
@@ -1101,3 +1475,5 @@ def unregister():
         bpy.utils.unregister_class(c)
     if hasattr(bpy.types.Scene, "surfcore_pick_mode"):
         del bpy.types.Scene.surfcore_pick_mode
+    if hasattr(bpy.types.Scene, "surfcore_pick_opts"):
+        del bpy.types.Scene.surfcore_pick_opts
