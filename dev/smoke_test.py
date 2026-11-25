@@ -1264,6 +1264,35 @@ def t_zebra():
           ok and std and off and back, f"materials {ok}, standard {std}, off {off}, restored {back}")
 
 
+
+def t_orientation():
+    """Diagnostic Shade > Multi Color > Show Orientation (Alias 2027, alias_check/MULTI_COLOR_2027.md): the side against
+    the normals in red; export keeps the surface's own colour while any diagnostic shade is on."""
+    orn = sys.modules[M + ".orientation"]
+    cad = sys.modules[M + ".cadio"]
+    sce = ctx.scene
+    pts = [(0.0, 0.0, 0.0), (0.0, 100.0 * k, 0.0), (100.0 * k, 0.0, 0.0), (100.0 * k, 100.0 * k, 0.0)]
+    ob = root.create_cage("SMOKE_orient", (1, 1, [0, 0, 1, 1], [0, 0, 1, 1], 2, 2, pts, [1.0] * 4), [ctx.collection])
+    root.rebuild_display(ob)
+    disp = root.display_child(ob)
+    red = cad.color_material((0.9, 0.1, 0.1), "SMOKE_orient_red", {})
+    cad.set_display_material(ob, red)
+    sce.surfcore_orient = True
+    on = disp.data.materials[0].name == orn.MAT_NAME and abs(disp.color[0] - red.node_tree.nodes[
+        "Principled BSDF"].inputs["Base Color"].default_value[0]) < 1e-6 if "Principled BSDF" in red.node_tree.nodes         else disp.data.materials[0].name == orn.MAT_NAME
+    col = cad.object_color(ob)
+    sce.surfcore_iso_eval = True                    # another shade takes over
+    off = not sce.surfcore_orient
+    col_iso = cad.object_color(ob)
+    sce.surfcore_iso_eval = False
+    back = disp.data.materials[0].name == red.name
+    check("Show Orientation: the orientation material with the surface's colour, one shade at a time, the colour "
+          "material back afterwards; IGES export keeps the surface's colour while a shade is on",
+          on and off and back and col is not None and col[1] == red.name and col_iso is not None
+          and col_iso[1] == red.name, f"on {on}, off {off}, back {back}, export {col} / {col_iso}")
+    bpy.data.materials.remove(red)
+
+
 def t_rotational_scale():
     import math
     pts = [(100 * math.cos(math.radians(a)), 100 * math.sin(math.radians(a)), 7) for a in (-30, -10, 10, 30)]
@@ -3007,7 +3036,7 @@ def t_diagnostics():
 before = {o.name for o in bpy.data.objects}
 for name, fn in (("Add Points", t_add_points), ("Combine", t_combine), ("Stretch/Transform", t_stretch_transform),
                  ("Section/Sort", t_section_sort), ("Rebuild/Planarize/Offset", t_rebuild_planarize_offset),
-                 ("Blend", t_blend), ("Extend", t_extend), ("Attach", t_attach), ("Sketch", t_sketch), ("Surfaces", t_surfaces), ("Extrude tilt", t_extrude_tilt),("Rail/Draft", t_rail_draft), ("Skin/Revolve/Square", t_skin_revolve_square), ("Surface offset", t_surface_offset), ("Symmetric fillet", t_symmetric_fillet), ("Symmetric fillet line", t_symmetric_fillet_line), ("Symmetric fillet G3", t_symmetric_fillet_g3), ("Symmetric fillet Alias CVs", t_symmetric_fillet_alias_cvs),("Measure", t_measure), ("Pick modes", t_pick_modes), ("Surface from mesh", t_surface_from_mesh), ("Edit point", t_edit_point), ("Variable offset", t_variable_offset), ("Combine surfaces", t_combine_surfaces), ("Geometry mapping", t_geometry_mapping), ("Intersect", t_intersect), ("Place", t_place), ("Mesh tools", t_mesh_tools), ("Bevel", t_bevel), ("Variable fillet", t_variable_fillet), ("Fillet retrim", t_fillet_retrim), ("Variable fillet mid", t_variable_fillet_mid), ("Variable fillet points", t_variable_fillet_points), ("Rotational scale", t_rotational_scale), ("Multi blend", t_multi_blend), ("Multi blend three", t_multi_blend_three), ("Multi blend five", t_multi_blend_five), ("Bridge fillet", t_bridge_fillet), ("Panel gap", t_panel_gap), ("Panel gap Alias", t_panel_gap_alias), ("Tubular offset Alias", t_tubular_offset_alias), ("Tubular offset groove", t_tubular_offset_groove), ("Profile blend", t_profile_blend), ("Profile blend two", t_profile_blend_two), ("Shell boolean", t_shell_boolean), ("Shell boolean pole", t_shell_boolean_pole), ("Alias ids", t_alias_ids), ("Structured IGES", t_structured_iges), ("Fillet sets", t_fillet_sets), ("4 Point Surface", t_four_point_surface), ("Diagnostics", t_diagnostics), ("Curve align", t_curve_align), ("CAD exchange", t_cad_exchange), ("Curve trim", t_curve_trim), ("Offset history", t_offset_history), ("Offset trim", t_offset_trim), ("Trim and offset batch", t_batch_trim_offset), ("Align compatible", t_align_compatible), ("Rail continuity", t_rail_continuity), ("Trim types", t_trim_types), ("Trim convert", t_trim_convert), ("Draft options", t_draft_options), ("Fillet trimmed input", t_fillet_trimmed_input), ("Evaluate trims", t_evaluate_trims), ("Rail three generations", t_rail_three_generations), ("Trim Alias", t_trim_alias), ("Trim Convert Alias", t_trim_convert_alias), ("Fillet width", t_fillet_width), ("Inside fast", t_inside_fast), ("Align face", t_align_face), ("Curvature eval", t_curvature_eval), ("Draft eval", t_draft_eval), ("Palette UI", t_palette_ui), ("Isophotes", t_isophotes), ("Pick tools", t_pick_tools), ("Iso Angle", t_iso_angle), ("Zebra", t_zebra)):
+                 ("Blend", t_blend), ("Extend", t_extend), ("Attach", t_attach), ("Sketch", t_sketch), ("Surfaces", t_surfaces), ("Extrude tilt", t_extrude_tilt),("Rail/Draft", t_rail_draft), ("Skin/Revolve/Square", t_skin_revolve_square), ("Surface offset", t_surface_offset), ("Symmetric fillet", t_symmetric_fillet), ("Symmetric fillet line", t_symmetric_fillet_line), ("Symmetric fillet G3", t_symmetric_fillet_g3), ("Symmetric fillet Alias CVs", t_symmetric_fillet_alias_cvs),("Measure", t_measure), ("Pick modes", t_pick_modes), ("Surface from mesh", t_surface_from_mesh), ("Edit point", t_edit_point), ("Variable offset", t_variable_offset), ("Combine surfaces", t_combine_surfaces), ("Geometry mapping", t_geometry_mapping), ("Intersect", t_intersect), ("Place", t_place), ("Mesh tools", t_mesh_tools), ("Bevel", t_bevel), ("Variable fillet", t_variable_fillet), ("Fillet retrim", t_fillet_retrim), ("Variable fillet mid", t_variable_fillet_mid), ("Variable fillet points", t_variable_fillet_points), ("Rotational scale", t_rotational_scale), ("Multi blend", t_multi_blend), ("Multi blend three", t_multi_blend_three), ("Multi blend five", t_multi_blend_five), ("Bridge fillet", t_bridge_fillet), ("Panel gap", t_panel_gap), ("Panel gap Alias", t_panel_gap_alias), ("Tubular offset Alias", t_tubular_offset_alias), ("Tubular offset groove", t_tubular_offset_groove), ("Profile blend", t_profile_blend), ("Profile blend two", t_profile_blend_two), ("Shell boolean", t_shell_boolean), ("Shell boolean pole", t_shell_boolean_pole), ("Alias ids", t_alias_ids), ("Structured IGES", t_structured_iges), ("Fillet sets", t_fillet_sets), ("4 Point Surface", t_four_point_surface), ("Diagnostics", t_diagnostics), ("Curve align", t_curve_align), ("CAD exchange", t_cad_exchange), ("Curve trim", t_curve_trim), ("Offset history", t_offset_history), ("Offset trim", t_offset_trim), ("Trim and offset batch", t_batch_trim_offset), ("Align compatible", t_align_compatible), ("Rail continuity", t_rail_continuity), ("Trim types", t_trim_types), ("Trim convert", t_trim_convert), ("Draft options", t_draft_options), ("Fillet trimmed input", t_fillet_trimmed_input), ("Evaluate trims", t_evaluate_trims), ("Rail three generations", t_rail_three_generations), ("Trim Alias", t_trim_alias), ("Trim Convert Alias", t_trim_convert_alias), ("Fillet width", t_fillet_width), ("Inside fast", t_inside_fast), ("Align face", t_align_face), ("Curvature eval", t_curvature_eval), ("Draft eval", t_draft_eval), ("Palette UI", t_palette_ui), ("Isophotes", t_isophotes), ("Pick tools", t_pick_tools), ("Iso Angle", t_iso_angle), ("Zebra", t_zebra), ("Orientation", t_orientation)):
     run(name, fn)
 # clean up: everything this test made (new objects), the section collections it created, the build state
 for o in [o for o in bpy.data.objects if o.name not in before]:

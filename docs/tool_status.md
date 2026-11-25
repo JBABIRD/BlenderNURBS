@@ -1,18 +1,18 @@
 # Surfcore tool status
 
-Every tool of the Alias-style palette and the foundations, 205 in all, as of **v0.126.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
+Every tool of the Alias-style palette and the foundations, 206 in all, as of **v0.127.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
 
 ![status of all tools](status/summary.svg)
 
 | Scale | Meaning | Tools |
 |---|---|---|
-| 🟢 | Built and checked | 74 |
+| 🟢 | Built and checked | 75 |
 | 🟩 | Prototype, smoke-tested | 56 |
 | 🟨 | Built, not in the catalogue | 0 |
 | 🟧 | Partly built | 72 |
 | 🟥 | Not built | 3 |
 
-55 tools are compared with Alias 2027 (the reference data is in [alias_check](../alias_check)).
+56 tools are compared with Alias 2027 (the reference data is in [alias_check](../alias_check)).
 
 Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) · [Curves](#curves) · [Keypoint Curves](#keypoint-curves) · [Blend Curves](#blend-curves) · [Curve Edit](#curve-edit) · [Object Edit](#object-edit) · [Surfaces](#surfaces) · [Surface Edit](#surface-edit) · [Mesh](#mesh) · [Construction](#construction) · [Locators](#locators) · [Evaluate](#evaluate)
 
@@ -367,6 +367,7 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟧 | Mass Properties | 0.36.0 |  | Min/Max Curvature and Mass Properties (v0.36.0): curvature extremes of curves and surfaces (principal curvatures on a grid) with locators there; length, trimmed area, centroid and enclosed volume (text 'Surfcore Mass Properties'). Not compared with Alias. |
 | 🟩 | Check Model | 0.104.0 |  | Deviation, Dynamic Section, Check Model, Deviation Map. v0.104.0: they respect trims. Dynamic Section keeps only the parts of each section on the trimmed surface (the ends found on the trim boundary); Deviation and Deviation Map sample the measured surface inside its trim and ... |
 | 🟩 | Deviation Map | 0.104.0 |  | Deviation, Dynamic Section, Check Model, Deviation Map. v0.104.0: they respect trims. Dynamic Section keeps only the parts of each section on the trimmed surface (the ends found on the trim boundary); Deviation and Deviation Map sample the measured surface inside its trim and ... |
+| 🟢 | Show Orientation | 0.127.0 | [MULTI_COLOR_2027.md](../alias_check/MULTI_COLOR_2027.md) | Diagnostic Shade > Multi Color > Show Orientation (v0.127.0, alias_check/MULTI_COLOR_2027.md; palette Evaluate > Show Orientation): every surface in its own colour, the side against its normals dark red as Alias (Geometric; Visual is the same in Surfcore); checked on Alias' ... |
 | 🟢 | Horizontal/Vertical | 0.126.0 | [ZEBRA_2027.md](../alias_check/ZEBRA_2027.md) | Diagnostic Shade > Horizontal/Vertical (zebra; v0.126.0, alias_check/ZEBRA_2027.md; palette Evaluate > Zebra stripes and Highlights): Alias' rule, an OpenGL sphere map of the eye-space reflection: BW Horz / BW Vert (16 stripe pairs, Color 1 black / Color 2 white, Thickness 1, ... |
 | 🟢 | Iso Angle | 0.125.0 | [ISO_ANGLE_2027.md](../alias_check/ISO_ANGLE_2027.md) | Diagnostic Shade > Iso Angle (v0.125.0, alias_check/ISO_ANGLE_2027.md; palette Evaluate > Iso Angle): highlights from a light beam as Alias, all from n . v mirrored about 0: Map Type Single (white band \|n . v\| <= Width / 180, Width 4, Blur tail 0.76 exp(-d / 0.7 Blur)), ... |
 | 🟢 | Isophotes | 0.123.0 | [ISOPHOTES_2027.md](../alias_check/ISOPHOTES_2027.md) | Diagnostic Shade > Isophotes (v0.123.0, alias_check/ISOPHOTES_2027.md; palette Evaluate > Isophotes): thin lines of equal brightness for a light vector, as Alias: lines where n . v = -1 + (2k+1)/Count (Count 8: +-0.125 .. +-0.875), Thickness x the line spacing wide, Sharpness ... |
