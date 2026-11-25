@@ -35,6 +35,7 @@ from . import corner
 from . import curves, degree_ui, importing, mmenus, picking, surftools
 from . import cadio
 from . import curveval
+from . import floatopts, icons
 from . import blendedit, cos, curveedit, diagnose, edges, editpoints, evaluate, fourpoint, handles, keypoints, measure, meshfit, meshtools, palette, panelgap, place, profileblend, prompts, shellbool, sketch, surfedit, symfillet, trimtool, tuboffset, units
 
 
@@ -1518,7 +1519,8 @@ class SURFCORE_PT_panel(bpy.types.Panel):
 
     def draw(self, context):
         lay = self.layout
-        trimtool.draw_control(lay, context)          # the running tool's option window first (Alias)
+        if not floatopts.shown(context):
+            trimtool.draw_control(lay, context)      # the running tool's option window first (Alias)
         lay.label(text="Alias palette (tabs below)")
         ob = context.active_object
         if ob is not None and BLEND_KEY in ob:
@@ -1558,10 +1560,22 @@ class SURFCORE_AP_prefs(bpy.types.AddonPreferences):
     mm_set: bpy.props.StringProperty(
         name="Marking menu set", default="Default_MMenus",
         description="Name of the marking-menu set in that file (e.g. Default_MMenus, modeling_MMenus)")
+    float_options: bpy.props.BoolProperty(
+        name="Floating Tool Options", default=True,
+        description="Show the options of the last Surfcore tool in a window of its own that floats over "
+                    "Blender (as Alias' option windows) instead of the Adjust Last Operation panel")
+    palette_columns: bpy.props.IntProperty(
+        name="Palette columns", default=2, min=1, max=4,
+        description="Tool buttons per row in the Surfacing palette (1 shows the full names)")
+    float_rect: bpy.props.IntVectorProperty(
+        name="Tool Options window", size=4, default=(0, 0, 0, 0), options={'HIDDEN'},
+        description="Where the floating Tool Options window was last (screen x, y, width, height)")
 
     def draw(self, context):
         self.layout.prop(self, "alias_pref_file")
         self.layout.prop(self, "mm_set")
+        self.layout.prop(self, "float_options")
+        self.layout.prop(self, "palette_columns")
         self.layout.operator("surfcore.mm_reload")
 
 
@@ -1590,6 +1604,7 @@ def register():
     for c in CLASSES:
         bpy.utils.register_class(prompts.prepare(c))
     bpy.utils.register_class(SURFCORE_AP_prefs)
+    icons.register()
     picking.register()
     edges.register()
     units.register()
@@ -1621,6 +1636,7 @@ def register():
     curveval.register()
     evaluate.register()
     palette.register()
+    floatopts.register()
     prompts.register()
     mmenus.register()
     bpy.types.VIEW3D_MT_surface_add.append(menu_add)
@@ -1641,6 +1657,7 @@ def unregister():
     bpy.types.VIEW3D_MT_surface_add.remove(menu_add)
     mmenus.unregister()
     prompts.unregister()
+    floatopts.unregister()
     palette.unregister()
     evaluate.unregister()
     curveval.unregister()
@@ -1670,6 +1687,7 @@ def unregister():
     sketch.unregister()
     curves.unregister()
     picking.unregister()
+    icons.unregister()
     bpy.utils.unregister_class(SURFCORE_AP_prefs)
     for c in reversed(CLASSES):
         bpy.utils.unregister_class(c)

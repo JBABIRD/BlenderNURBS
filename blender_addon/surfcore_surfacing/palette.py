@@ -437,18 +437,28 @@ def _has_options(op, props):
     return _options_cache[key]
 
 
-def draw_entries(layout, context, entries, columns=2):
+def draw_entries(layout, context, entries, columns=None):
+    """The entries of a palette tab; each of Alias' sub-groups (between separators) in its own box."""
+    from .icons import icon
+    if columns is None:
+        try:
+            columns = context.preferences.addons[__package__].preferences.palette_columns
+        except (KeyError, AttributeError):
+            columns = 2
     grid = None
     kind = None
     nothing_picked = False
     for e in entries:
         if e[0] == "-" or grid is None:
-            grid = layout.grid_flow(columns=columns, even_columns=True, align=True)
+            if grid is not None:
+                layout.separator(factor=0.4)
+            grid = layout.box().grid_flow(columns=columns, even_columns=True, align=True)
             if e[0] == "-":
                 continue
         label = e[0]
+        ic = icon(label)
         if len(e) == 3 and e[1] == "MENU":
-            grid.operator_menu_enum(e[2], "kind", text=label)
+            grid.menu("SURFCORE_MT_palette_enum", text=label, icon_value=ic)
             continue
         target = e[1]
         dispatch = False
@@ -464,23 +474,23 @@ def draw_entries(layout, context, entries, columns=2):
             if pick is None:
                 row = grid.row()
                 row.enabled = False
-                row.label(text=label)
+                row.label(text=label, icon_value=ic)
                 continue
             op, props = pick
         elif target is None:                      # not built yet
             row = grid.row()
             row.enabled = False
-            row.label(text=label)
+            row.label(text=label, icon_value=ic)
             continue
         else:
             op, props = target, e[2]
         if _has_options(op, props):
             row = grid.row(align=True)
             if dispatch:
-                b = row.operator("surfcore.palette_tool", text=label)
+                b = row.operator("surfcore.palette_tool", text=label, icon_value=ic)
                 b.op, b.label, b.props = "surfcore.alias_dispatch", label, json.dumps({"name": label})
             else:
-                b = row.operator(op, text=label)
+                b = row.operator(op, text=label, icon_value=ic)
                 for k, v in props.items():
                     setattr(b, k, v)
             sub = row.row(align=True)
@@ -490,12 +500,20 @@ def draw_entries(layout, context, entries, columns=2):
                 setattr(ob, k, v)
             ob.sc_options_only = True
         elif dispatch:
-            b = grid.operator("surfcore.palette_tool", text=label)
+            b = grid.operator("surfcore.palette_tool", text=label, icon_value=ic)
             b.op, b.label, b.props = "surfcore.alias_dispatch", label, json.dumps({"name": label})
         else:
-            b = grid.operator(op, text=label)
+            b = grid.operator(op, text=label, icon_value=ic)
             for k, v in props.items():
                 setattr(b, k, v)
+
+
+class SURFCORE_MT_palette_enum(bpy.types.Menu):
+    """The kinds of a palette menu entry (Primitives)"""
+    bl_label = "Primitives"
+
+    def draw(self, context):
+        self.layout.operator_enum("surfcore.primitive", "kind")
 
 
 class _Tab:
@@ -505,6 +523,12 @@ class _Tab:
     bl_parent_id = "SURFCORE_PT_panel"
     bl_options = {'DEFAULT_CLOSED'}
     entries = ()
+    tab = ""
+
+    def draw_header(self, context):
+        from .icons import icon
+        if self.tab:
+            self.layout.label(text="", icon_value=icon("tab_" + self.tab))
 
     def draw(self, context):
         draw_entries(self.layout, context, self.entries)
@@ -512,6 +536,7 @@ class _Tab:
 
 class SURFCORE_PT_pick(_Tab, bpy.types.Panel):
     bl_label = "Pick"
+    tab = "pick"
     bl_options = set()
     entries = PICK
 
@@ -526,77 +551,91 @@ class SURFCORE_PT_pick(_Tab, bpy.types.Panel):
 
 class SURFCORE_PT_transform(_Tab, bpy.types.Panel):
     bl_label = "Transform"
+    tab = "transform"
     entries = TRANSFORM
 
 
 class SURFCORE_PT_curves(_Tab, bpy.types.Panel):
     bl_label = "Curves"
+    tab = "curves"
     entries = CURVES
 
 
 class SURFCORE_PT_keypoint(_Tab, bpy.types.Panel):
     bl_label = "Keypoint Curve Toolbox"
+    tab = "keypoint"
     bl_parent_id = "SURFCORE_PT_curves"
     entries = KEYPOINT
 
 
 class SURFCORE_PT_blend_curve(_Tab, bpy.types.Panel):
     bl_label = "Blend Curve Toolbox"
+    tab = "blend_curve"
     bl_parent_id = "SURFCORE_PT_curves"
     entries = BLEND_CURVE
 
 
 class SURFCORE_PT_curve_edit(_Tab, bpy.types.Panel):
     bl_label = "Curve Edit"
+    tab = "curve_edit"
     entries = CURVE_EDIT
 
 
 class SURFCORE_PT_object_edit(_Tab, bpy.types.Panel):
     bl_label = "Object Edit"
+    tab = "object_edit"
     entries = OBJECT_EDIT
 
 
 class SURFCORE_PT_surfaces(_Tab, bpy.types.Panel):
     bl_label = "Surfaces"
+    tab = "surfaces"
     entries = SURFACES
 
 
 class SURFCORE_PT_surface_edit(_Tab, bpy.types.Panel):
     bl_label = "Surface Edit"
+    tab = "surface_edit"
     entries = SURFACE_EDIT
 
 
 class SURFCORE_PT_mesh(_Tab, bpy.types.Panel):
     bl_label = "Mesh"
+    tab = "mesh"
     entries = MESH
 
 
 class SURFCORE_PT_construction(_Tab, bpy.types.Panel):
     bl_label = "Construction"
+    tab = "construction"
     entries = CONSTRUCTION
 
 
 class SURFCORE_PT_locators(_Tab, bpy.types.Panel):
     bl_label = "Locators"
+    tab = "locators"
     entries = LOCATORS
 
 
 class SURFCORE_PT_evaluate(_Tab, bpy.types.Panel):
     bl_label = "Evaluate"
+    tab = "evaluate"
     entries = EVALUATE
 
     def draw(self, context):
         sc_ = context.scene
+        from .icons import icon
         draw_entries(self.layout, context, self.entries)
-        col = self.layout.column(align=True)
-        col.prop(sc_, "surfcore_zebra")
-        col.prop(sc_, "surfcore_curv_eval")
+        self.layout.separator(factor=0.4)
+        col = self.layout.box().column(align=True)
+        col.prop(sc_, "surfcore_zebra", icon_value=icon("Zebra stripes"))
+        col.prop(sc_, "surfcore_curv_eval", icon_value=icon("Curvature Evaluation"))
         if sc_.surfcore_curv_eval:
             box = col.box()
             box.prop(sc_, "surfcore_curv_type")
             box.prop(sc_, "surfcore_curv_scale")
             box.prop(sc_, "surfcore_curv_ramp")
-        col.prop(sc_, "surfcore_draft_eval")
+        col.prop(sc_, "surfcore_draft_eval", icon_value=icon("Draft Angle"))
         if sc_.surfcore_draft_eval:
             box = col.box()
             box.prop(sc_, "surfcore_draft_pos_on")
@@ -613,7 +652,7 @@ class SURFCORE_PT_evaluate(_Tab, bpy.types.Panel):
             row = box.row(align=True)
             for ax in ("X", "Y", "Z", "VIEW"):
                 row.operator("surfcore.draft_vector", text=ax.title() if ax == "VIEW" else ax).axis = ax
-        col.prop(sc_, "surfcore_combs")
+        col.prop(sc_, "surfcore_combs", icon_value=icon("Curvature combs"))
         if sc_.surfcore_combs:
             col.prop(sc_, "surfcore_comb_dir", text="")
             col.prop(sc_, "surfcore_comb_count")
@@ -622,11 +661,17 @@ class SURFCORE_PT_evaluate(_Tab, bpy.types.Panel):
 
 class SURFCORE_PT_settings(_Tab, bpy.types.Panel):
     bl_label = "Settings"
+    tab = "settings"
 
     def draw(self, context):
         sc_ = context.scene
         col = self.layout.column(align=True)
         col.operator("surfcore.mm_scene", icon='DRIVER_DISTANCE')
+        p = context.preferences.addons[__package__].preferences
+        row = self.layout.row(align=True)
+        row.prop(p, "float_options")
+        row.operator("surfcore.float_options", text="", icon='WINDOW')
+        self.layout.prop(p, "palette_columns")
         col = self.layout.column(align=True)
         col.label(text="Tolerances")
         col.prop(sc_, "surfcore_tol_position")
@@ -643,7 +688,7 @@ ALL_TABLES = (PICK, TRANSFORM, CURVES, KEYPOINT, BLEND_CURVE, CURVE_EDIT, OBJECT
               MESH, CONSTRUCTION, LOCATORS, EVALUATE)
 
 # Alias' palette order
-CLASSES = (SURFCORE_OT_alias_dispatch, SURFCORE_PT_pick, SURFCORE_PT_transform, SURFCORE_PT_curves, SURFCORE_PT_keypoint, SURFCORE_PT_blend_curve,
+CLASSES = (SURFCORE_OT_alias_dispatch, SURFCORE_MT_palette_enum, SURFCORE_PT_pick, SURFCORE_PT_transform, SURFCORE_PT_curves, SURFCORE_PT_keypoint, SURFCORE_PT_blend_curve,
            SURFCORE_PT_curve_edit, SURFCORE_PT_object_edit, SURFCORE_PT_surfaces, SURFCORE_PT_surface_edit,
            SURFCORE_PT_mesh, SURFCORE_PT_construction, SURFCORE_PT_locators, SURFCORE_PT_evaluate,
            SURFCORE_PT_settings)
