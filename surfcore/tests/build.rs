@@ -345,3 +345,78 @@ fn birail_through_three_generation_curves() {
         assert!((z - h).abs() < 0.3, "x {x}: apex {z}, want {h}");
     }
 }
+
+#[test]
+fn width_fillets_keep_their_contact_lines() {
+    // Alias' Construction Type Arc (Chord): the contacts are given, the radius follows. 90 degree corner,
+    // floor z = 0 (x 500..800) and wall x = 700: Chord Length 10 gives r = 10 / sqrt 2 (contacts 7.0711
+    // from the corner), Tangent Length 10 gives r = 10 (contacts 10 from the corner).
+    let line = |a: (f64, f64, f64), b: (f64, f64, f64)| NurbsCurve::bezier(vec![v(a.0, a.1, a.2), v(b.0, b.1, b.2)]).unwrap();
+    let floor = surfcore::surfaces::skin(&[line((500.0, 0.0, 0.0), (500.0, 300.0, 0.0)), line((800.0, 0.0, 0.0), (800.0, 300.0, 0.0))]).unwrap();
+    let wall = surfcore::surfaces::skin(&[line((700.0, 0.0, 100.0), (700.0, 300.0, 100.0)), line((700.0, 0.0, -50.0), (700.0, 300.0, -50.0))]).unwrap();
+    let corner = |w: FilletWidth, sec: &Section| {
+        for sa in [1.0, -1.0] { for sb in [1.0, -1.0] {
+            let Ok((f, _, _, r)) = fillet_width(&floor, &wall, w, sec, sa, sb, 0.0) else { continue };
+            let m = f.point(0.5, 0.5);
+            if m.x < 700.0 && m.z > 0.0 {
+                return (f, r);
+            }
+        }}
+        panic!("no fillet in the corner");
+    };
+    for (w, d, rr) in [(FilletWidth::Chord(10.0), 10.0 / 2f64.sqrt(), 10.0 / 2f64.sqrt()), (FilletWidth::Tangent(10.0), 10.0, 10.0)] {
+        let (f, r) = corner(w, &Section::Circular);
+        let xmin = f.points.iter().map(|p| p.x).fold(f64::MAX, f64::min);
+        let zmax = f.points.iter().map(|p| p.z).fold(f64::MIN, f64::max);
+        assert!((700.0 - xmin - d).abs() < 2e-3 && (zmax - d).abs() < 2e-3, "{w:?}: {} / {zmax}, want {d}", 700.0 - xmin);
+        assert!((r.0 - rr).abs() < 1e-6 && (r.1 - rr).abs() < 1e-6, "{w:?}: radii {r:?}");
+        // circular: the middle of the section is r from the ball centre (700 - r, z = r)
+        let c = v(700.0 - rr, 150.0, rr);
+        let p = f.point(0.5, 0.5);
+        assert!((v(p.x, 150.0, p.z).distance(c) - rr).abs() < 2e-3, "{w:?}: mid {p:?}");
+    }
+    // the same contacts with a G2 section, and a chamfer (a straight section between them)
+    let (g2, _) = corner(FilletWidth::Chord(10.0), &Section::Curvature { form: 0.5, m: 2 });
+    let d = 10.0 / 2f64.sqrt();
+    let xmin = g2.points.iter().map(|p| p.x).fold(f64::MAX, f64::min);
+    assert!((700.0 - xmin - d).abs() < 2e-3 && g2.degree_u == 5, "G2: {}", 700.0 - xmin);
+    let (ch, _) = corner(FilletWidth::Chord(10.0), &Section::Fixed(vec![(1.0, 0.0), (0.0, 1.0)]));
+    let p = ch.point(0.5, 0.5);
+    assert!((p.x - (700.0 - 0.5 * d)).abs() < 2e-3 && (p.z - 0.5 * d).abs() < 2e-3 && ch.degree_u == 1, "chamfer {p:?}");
+}
+
+#[test]
+fn chord_fillet_keeps_its_width_where_the_corner_opens() {
+    // floor z = 0; the wall leans from vertical (y = 0) to 30 degrees off vertical (y = 300): the corner
+    // opens from 90 to 120 degrees, a constant Chord Length keeps the contacts 10 apart while the radius grows
+    // (10 / sqrt 2 = 7.07 at 90 degrees, 10 at 120 degrees: chord = 2 r sin(60 / 2)).
+    let line = |a: (f64, f64, f64), b: (f64, f64, f64)| NurbsCurve::bezier(vec![v(a.0, a.1, a.2), v(b.0, b.1, b.2)]).unwrap();
+    let floor = surfcore::surfaces::skin(&[line((500.0, -20.0, 0.0), (500.0, 320.0, 0.0)), line((800.0, -20.0, 0.0), (800.0, 320.0, 0.0))]).unwrap();
+    let lean = |y: f64| (y / 300.0 * 30.0f64).to_radians().tan();
+    let top = |y: f64| (700.0 + 100.0 * lean(y), y, 100.0);
+    let bot = |y: f64| (700.0 - 50.0 * lean(y), y, -50.0);
+    let wall = surfcore::surfaces::skin(&[
+        NurbsCurve::bezier(vec![v(top(0.0).0, 0.0, 100.0), v(top(150.0).0, 150.0, 100.0), v(top(300.0).0, 300.0, 100.0)]).unwrap(),
+        NurbsCurve::bezier(vec![v(bot(0.0).0, 0.0, -50.0), v(bot(150.0).0, 150.0, -50.0), v(bot(300.0).0, 300.0, -50.0)]).unwrap(),
+    ]).unwrap();
+    let mut found = None;
+    for sa in [1.0, -1.0] { for sb in [1.0, -1.0] {
+        let Ok((f, _, _, r)) = fillet_width(&floor, &wall, FilletWidth::Chord(10.0), &Section::Circular, sa, sb, 0.0) else { continue };
+        let m = f.point(0.5, 0.5);
+        if m.x < 700.0 && m.z > 0.0 {
+            found = Some((f, r));
+        }
+    }}
+    let (f, r) = found.expect("no fillet in the corner");
+    // each section's own chord: the contact on the wall edge to the nearest point of the floor edge (the
+    // two edges are cut at different ends, so equal parameters are not the same section)
+    let floor_edge: Vec<Vec3> = (0..=4000).map(|k| f.point(0.0, k as f64 / 4000.0)).collect();
+    let mut worst: f64 = 0.0;
+    for k in 1..20 {
+        let b = f.point(1.0, k as f64 / 20.0);
+        let chord = floor_edge.iter().map(|p| p.distance(b)).fold(f64::MAX, f64::min);
+        worst = worst.max((chord - 10.0).abs());
+    }
+    assert!(worst < 0.01, "chord off by {worst}");
+    assert!(r.0 < 7.2 && r.1 > 9.0, "radii {r:?}");
+}

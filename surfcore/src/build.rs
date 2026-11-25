@@ -773,8 +773,44 @@ pub(crate) fn fillet_core_ex(a: &NurbsSurface, b: &NurbsSurface, radius: f64, si
         ga = Some(pa);
         gb = Some(pb);
         let (fa, fb) = (a.point(pa.0, pa.1), b.point(pb.0, pb.1));
-        let mid_dir = ((fa - *c) + (fb - *c)).normalized(1e-300).unwrap_or_else(|| any_perp((fb - fa).normalized(1e-300).unwrap_or(Vec3::new(1.0, 0.0, 0.0))));
-        let sec = match section {
+        let sec = section_curve(section, a, b, *c, radius, fa, fb, pa, pb)?;
+        uva.push(pa);
+        uvb.push(pb);
+        sections.push(sec.points.clone());
+        proto = Some(sec);
+    }
+    // chord-length stations along the spine; as in Alias, degree 5 along the fillet with the
+    // fewest spans that keep the surface within `tol` of the exact ball sections
+    let t = crate::ops::chord_params(&centers);
+    let proto = proto.unwrap();
+    let deg = degree_along.clamp(1, 9).min(centers.len() - 1);
+    let max_spans = (centers.len() - deg).clamp(1, 24);
+    let samples: Vec<f64> = (0..=8).map(|i| i as f64 / 8.0).collect();
+    let mut best = None;
+    for spans in min_spans.min(max_spans)..=max_spans {
+        let s = loft_sections(&sections, None, &proto, &t, deg, spans)?;
+        let mut dev: f64 = 0.0;
+        for (k, sec) in sections.iter().enumerate() {
+            let arc = NurbsCurve::new(proto.degree, proto.knots.clone(), sec.clone(), proto.weights.clone())?;
+            for &u in &samples {
+                dev = dev.max(s.point(u, t[k]).distance(arc.point(u)));
+            }
+        }
+        best = Some(s);
+        if dev <= tol {
+            break;
+        }
+    }
+    Ok((best.unwrap(), uva, uvb))
+}
+
+/// One section of a rolling-ball fillet: ball centre `c`, radius `radius`, contacts `fa` on `a` (at
+/// `pa`) and `fb` on `b` (at `pb`).
+#[allow(clippy::too_many_arguments)]
+fn section_curve(section: &Section, a: &NurbsSurface, b: &NurbsSurface, c: Vec3, radius: f64, fa: Vec3, fb: Vec3, pa: (f64, f64), pb: (f64, f64)) -> Result<NurbsCurve, Error> {
+    let c = &c;
+    let mid_dir = ((fa - *c) + (fb - *c)).normalized(1e-300).unwrap_or_else(|| any_perp((fb - fa).normalized(1e-300).unwrap_or(Vec3::new(1.0, 0.0, 0.0))));
+    let sec = match section {
             Section::Circular => arc_three_points(fa, *c + mid_dir * radius, fb, 5, 1)?,
             Section::Curvature { form, m } => {
                 let (ra, rb) = match ((fa - *c).normalized(1e-300), (fb - *c).normalized(1e-300)) {
@@ -817,34 +853,7 @@ pub(crate) fn fillet_core_ex(a: &NurbsSurface, b: &NurbsSurface, radius: f64, si
                 NurbsCurve::bezier(sh.iter().map(|&(x, y)| k + e1 * (x * d) + e2 * (y * d)).collect())?
             }
         };
-        uva.push(pa);
-        uvb.push(pb);
-        sections.push(sec.points.clone());
-        proto = Some(sec);
-    }
-    // chord-length stations along the spine; as in Alias, degree 5 along the fillet with the
-    // fewest spans that keep the surface within `tol` of the exact ball sections
-    let t = crate::ops::chord_params(&centers);
-    let proto = proto.unwrap();
-    let deg = degree_along.clamp(1, 9).min(centers.len() - 1);
-    let max_spans = (centers.len() - deg).clamp(1, 24);
-    let samples: Vec<f64> = (0..=8).map(|i| i as f64 / 8.0).collect();
-    let mut best = None;
-    for spans in min_spans.min(max_spans)..=max_spans {
-        let s = loft_sections(&sections, None, &proto, &t, deg, spans)?;
-        let mut dev: f64 = 0.0;
-        for (k, sec) in sections.iter().enumerate() {
-            let arc = NurbsCurve::new(proto.degree, proto.knots.clone(), sec.clone(), proto.weights.clone())?;
-            for &u in &samples {
-                dev = dev.max(s.point(u, t[k]).distance(arc.point(u)));
-            }
-        }
-        best = Some(s);
-        if dev <= tol {
-            break;
-        }
-    }
-    Ok((best.unwrap(), uva, uvb))
+    Ok(sec)
 }
 
 /// Unit normal of `s` at (u, v) (d/du x d/dv, the side `surface_offset` uses).
@@ -908,8 +917,77 @@ pub fn fillet_variable_points(a: &NurbsSurface, b: &NurbsSurface, radii: &[(f64,
     }
     let rmin = pts.iter().map(|p| p.1).fold(f64::MAX, f64::min);
     let rmax = pts.iter().map(|p| p.1).fold(0.0, f64::max);
+    let law = |s: f64, _na: Vec3, _nb: Vec3| radius_law(&pts, s);
+    fillet_law(a, b, rmin, rmax, &law, &Section::Circular, side_a, side_b, 0.0).map(|(f, ua, ub, _)| (f, ua, ub))
+}
+
+/// The width of a fillet whose contact lines are given instead of its radius (Alias' Construction Type
+/// Arc (Chord), Specify Chord Length or Tangent Length).
+#[derive(Clone, Copy, Debug)]
+pub enum FilletWidth {
+    /// The straight distance between the two contact lines.
+    Chord(f64),
+    /// The distance from each contact line along the surface's tangent to the corner where the two
+    /// tangent lines meet.
+    Tangent(f64),
+}
+
+impl FilletWidth {
+    /// The ball radius that gives this width where the (ball-side) unit normals are `na` and `nb`:
+    /// the contacts lie r (nb - na) apart, and the tangent lines meet r tan(beta / 2) from them
+    /// (beta the angle between the normals).
+    pub fn radius(&self, na: Vec3, nb: Vec3) -> f64 {
+        let dif = (nb - na).norm().max(1e-9);
+        match *self {
+            FilletWidth::Chord(c) => c / dif,
+            FilletWidth::Tangent(t) => t * (nb + na).norm() / dif,
+        }
+    }
+
+    fn value(&self) -> f64 {
+        match *self {
+            FilletWidth::Chord(x) | FilletWidth::Tangent(x) => x,
+        }
+    }
+}
+
+/// Fillet with fixed contact lines (Alias' Construction Type Arc (Chord)): at every station the ball's
+/// radius is the one whose contacts lie `width` apart (Chord Length) or `width` from the corner of the
+/// tangent lines (Tangent Length), so on a corner whose angle changes the radius changes and the
+/// width stays. Any section is drawn between the contacts (circular: a symmetric arc). Cut to the
+/// edges like [`fillet`]. Returns the fillet, the contact polylines (uv) and the smallest and largest radius.
+#[allow(clippy::type_complexity)]
+pub fn fillet_width(a: &NurbsSurface, b: &NurbsSurface, width: FilletWidth, section: &Section, side_a: f64, side_b: f64, tol: f64) -> Result<(NurbsSurface, Vec<(f64, f64)>, Vec<(f64, f64)>, (f64, f64)), Error> {
+    let w = width.value();
+    if !(w > 0.0) {
+        return Err(Error::Invalid("the fillet width must be positive".into()));
+    }
+    let law = |_s: f64, na: Vec3, nb: Vec3| width.radius(na, nb);
+    // the first guess: a right-angled corner; then the radii found there
+    let mut est = match width {
+        FilletWidth::Chord(c) => (c / 2f64.sqrt(), c / 2f64.sqrt()),
+        FilletWidth::Tangent(t) => (t, t),
+    };
+    let mut last = Err(Error::Invalid("fillet: no result".into()));
+    for _ in 0..3 {
+        last = fillet_law(a, b, est.0, est.1, &law, section, side_a, side_b, tol);
+        match &last {
+            Ok((_, _, _, r)) if r.0 >= 0.6 * est.0 && r.1 <= 1.6 * est.1 => break,
+            Ok((_, _, _, r)) => est = *r,
+            Err(_) => break,
+        }
+    }
+    last
+}
+
+/// The fillet whose ball radius at every station is `law(s, na, nb)` (s = 0..1 between the ends of the
+/// contacts on the originals, na / nb the unit normals toward the ball at the contacts). `rmin` /
+/// `rmax` estimate the radii (extension of the inputs, the starting centre line, the tolerance).
+/// Returns the fillet cut to the edges, the contact polylines and the smallest and largest radius used.
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
+fn fillet_law(a: &NurbsSurface, b: &NurbsSurface, rmin: f64, rmax: f64, law: &dyn Fn(f64, Vec3, Vec3) -> f64, section: &Section, side_a: f64, side_b: f64, tol: f64) -> Result<(NurbsSurface, Vec<(f64, f64)>, Vec<(f64, f64)>, (f64, f64)), Error> {
     let rm = 0.5 * (rmin + rmax);
-    let tol = FILLET_TOL_PER_RADIUS * rmin;
+    let tol = if tol > 0.0 { tol } else { FILLET_TOL_PER_RADIUS * rmin };
     let extend_all = |s: &NurbsSurface| -> Result<NurbsSurface, Error> {
         let mut e = s.clone();
         for edge in ["U0", "U1", "V0", "V1"] {
@@ -944,21 +1022,23 @@ pub fn fillet_variable_points(a: &NurbsSurface, b: &NurbsSurface, radii: &[(f64,
     let first = inside.iter().position(|&x| x).ok_or_else(|| Error::Invalid("the fillet does not touch both surfaces".into()))?;
     let last = inside.iter().rposition(|&x| x).unwrap();
     let (t0, t1) = (t[first], t[last].max(t[first] + 1e-9));
-    let radius_at = |tk: f64| radius_law(&pts, (tk - t0) / (t1 - t0)).max(0.05 * rmin);
     // move every centre onto its own radius
     let (mut ga, mut gb) = (None, None);
     let mut moved = Vec::with_capacity(n);
     let mut radii = Vec::with_capacity(n);
     let mut contacts = Vec::with_capacity(n);
+    let mut uvs = Vec::with_capacity(n);
     for k in 0..n {
-        let r = radius_at(t[k]);
+        let sk = (t[k] - t0) / (t1 - t0);
+        let mut r = law(sk, Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0)).max(0.05 * rmin);
         let tan = (centers[(k + 1).min(n - 1)] - centers[k.saturating_sub(1)]).normalized(1e-300)
             .ok_or_else(|| Error::Invalid("degenerate fillet spine".into()))?;
         let mut c = centers[k];
         let (mut fa, mut fb) = (c, c);
-        for _ in 0..40 {
-            let pa = project_uv(&ae, c, ga);
-            let pb = project_uv(&be, c, gb);
+        let (mut pa, mut pb) = ((0.0, 0.0), (0.0, 0.0));
+        for _ in 0..60 {
+            pa = project_uv(&ae, c, ga);
+            pb = project_uv(&be, c, gb);
             ga = Some(pa);
             gb = Some(pb);
             fa = ae.point(pa.0, pa.1);
@@ -967,6 +1047,7 @@ pub fn fillet_variable_points(a: &NurbsSurface, b: &NurbsSurface, radii: &[(f64,
                 (Some(x), Some(y)) => (x * side_a, y * side_b),
                 _ => break,
             };
+            r = law(sk, na, nb).max(0.05 * rmin);
             let next = match three_planes([na, nb, tan], [na.dot(fa) + r, nb.dot(fb) + r, tan.dot(centers[k])]) {
                 Some(x) => x,
                 None => break,
@@ -980,14 +1061,13 @@ pub fn fillet_variable_points(a: &NurbsSurface, b: &NurbsSurface, radii: &[(f64,
         moved.push(c);
         radii.push(r);
         contacts.push((fa, fb));
+        uvs.push((pa, pb));
     }
     let mut sections = Vec::with_capacity(n);
     let mut proto = None;
     for k in 0..n {
-        let (c, r, (fa, fb)) = (moved[k], radii[k], contacts[k]);
-        let mid_dir = ((fa - c) + (fb - c)).normalized(1e-300)
-            .unwrap_or_else(|| any_perp((fb - fa).normalized(1e-300).unwrap_or(Vec3::new(1.0, 0.0, 0.0))));
-        let sec = arc_three_points(fa, c + mid_dir * r, fb, 5, 1)?;
+        let (c, r, (fa, fb), (pa, pb)) = (moved[k], radii[k], contacts[k], uvs[k]);
+        let sec = section_curve(section, &ae, &be, c, r, fa, fb, pa, pb)?;
         sections.push(sec.points.clone());
         proto = Some(sec);
     }
@@ -1012,7 +1092,11 @@ pub fn fillet_variable_points(a: &NurbsSurface, b: &NurbsSurface, radii: &[(f64,
         }
     }
     let f = best.unwrap();
-    fillet_to_edges(&f, a, b, tol, 1).ok_or_else(|| Error::Invalid("variable fillet: could not cut it to the surface edges".into()))
+    // the radii between the ends on the originals
+    let used: Vec<f64> = (0..n).filter(|&k| t[k] >= t0 - 1e-12 && t[k] <= t1 + 1e-12).map(|k| radii[k]).collect();
+    let rr = (used.iter().copied().fold(f64::MAX, f64::min), used.iter().copied().fold(0.0, f64::max));
+    let (g, ua, ub) = fillet_to_edges(&f, a, b, tol, 1).ok_or_else(|| Error::Invalid("variable fillet: could not cut it to the surface edges".into()))?;
+    Ok((g, ua, ub, rr))
 }
 
 /// Solve the 4 x 4 system m x = r by Gaussian elimination with partial pivoting.

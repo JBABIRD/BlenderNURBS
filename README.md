@@ -5,7 +5,7 @@ names, option defaults, picking and mouse behaviour, so that Class-A style model
 like in Alias. Alias is used only as a reference (results compared side by side); no Alias code or
 files are part of this project.
 
-Status: v0.115.0, Windows x64. Tools include curves (CV / EP, keypoints, sketch, curve on
+Status: v0.116.0, Windows x64. Tools include curves (CV / EP, keypoints, sketch, curve on
 surface, edit, align G0–G3), surfaces (rail, skin, draft, extrude, revolve, square, multi blend,
 fillets, flange, tube, panel gap ...), surface edit (trim / untrim / trim convert as in Alias,
 intersect, project, offset, extend, rebuild), evaluation (continuity, curvature, zebra, gap check,

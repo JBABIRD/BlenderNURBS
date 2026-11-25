@@ -531,6 +531,105 @@ def t_variable_fillet():
     check("Surface Fillet Variable: radius 5 mm at one end to 15 mm at the other, inputs trimmed", ok, info)
 
 
+def t_fillet_width():
+    """Surface Fillet, Construction Type Arc (Chord) (Alias help: the contact lines are set by a width, the radius
+    follows): on a 90 degree corner Chord Length 10 mm puts the contacts 7.071 mm from the corner, Tangent Length
+    10 mm 10 mm; G0 Chamfer: a straight section; history keeps the width when the wall moves."""
+    def plane(name, pts):
+        S = (1, 1, [0, 0, 1, 1], [0, 0, 1, 1], 2, 2, [tuple(c * k for c in q) for q in pts], None)
+        ob = root.create_cage(name, S, [ctx.collection])
+        root.rebuild_display(ob)
+        return ob
+
+    def contacts(o):
+        """Distances of the two contact lines from the corner (x 700, z 0) along the fillet."""
+        F = st.surface_world(o.name)
+        ku, kv = F[2], F[3]
+        out = []
+        for u in np.linspace(ku[F[0]], ku[-F[0] - 1], 5):
+            a, b = sc.surface_eval(F, [(u, kv[F[1]]), (u, kv[-F[1] - 1])])[0]
+            fl, wa = (a, b) if abs(a[2]) < abs(b[2]) else (b, a)
+            out.append((700 - fl[0] / k, wa[2] / k))
+        return out
+
+    res = {}
+    for name, kw in (("chord", dict(chordal_type="CHORD", section="G1_CIRCULAR")),
+                     ("tangent", dict(chordal_type="TANGENT", section="G1_CIRCULAR")),
+                     ("g2", dict(chordal_type="CHORD", section="G2_CURVATURE"))):
+        floor = plane("SMOKE_wfloor_" + name, [(500, 0, 0), (500, 300, 0), (800, 0, 0), (800, 300, 0)])
+        wall = plane("SMOKE_wwall_" + name, [(700, 0, 100), (700, 300, 100), (700, 0, -50), (700, 300, -50)])
+        pick([floor, wall])
+        r, new = _new_surface(bpy.ops.surfcore.surface_fillet, construction="ARC_CHORD", chord_distance=10 * k, **kw)
+        res[name] = (r, new, floor, wall)
+    d = 10 / 2 ** 0.5
+    r, new, floor, wall = res["chord"]
+    c = contacts(new[0]) if r == {'FINISHED'} and len(new) == 1 else []
+    check("Surface Fillet Arc (Chord), Chord Length 10 mm on a 90 degree corner: contacts 7.071 mm from the corner, "
+          "inputs trimmed", c and all(abs(x - d) < 0.01 and abs(y - d) < 0.01 for x, y in c)
+          and "sc_trim" in floor and "sc_trim" in wall, c)
+    r, new, _f, _w = res["tangent"]
+    c = contacts(new[0]) if r == {'FINISHED'} and len(new) == 1 else []
+    check("Arc (Chord), Tangent Length 10 mm: contacts 10 mm from the corner (radius 10)",
+          c and all(abs(x - 10) < 0.01 and abs(y - 10) < 0.01 for x, y in c), c)
+    r, new, _f, _w = res["g2"]
+    c = contacts(new[0]) if r == {'FINISHED'} and len(new) == 1 else []
+    check("Arc (Chord) with a G2 Curvature section: the same contacts (7.071 mm)",
+          c and all(abs(x - d) < 0.01 and abs(y - d) < 0.01 for x, y in c), c)
+    # history: the wall moves 20 mm toward -x and leans; the width stays
+    r, new, floor, wall = res["chord"]
+    if new:
+        wall.location.x -= 20 * k
+        ctx.view_layer.update()
+        st.update_builds_using(wall.name)
+        F = st.surface_world(new[0].name)
+        ku, kv = F[2], F[3]
+        a, b = sc.surface_eval(F, [(0.5 * (ku[F[0]] + ku[-F[0] - 1]), kv[F[1]]),
+                                   (0.5 * (ku[F[0]] + ku[-F[0] - 1]), kv[-F[1] - 1])])[0]
+        fl, wa = (a, b) if abs(a[2]) < abs(b[2]) else (b, a)
+        moved = (round(680 - fl[0] / k, 3), round(wa[2] / k, 3), round(np.linalg.norm(np.subtract(a, b)) / k, 3))
+        check("Arc (Chord) history: the wall moves 20 mm, the fillet follows with the same width (7.071 / 7.071, "
+              "chord 10)", abs(moved[0] - d) < 0.01 and abs(moved[1] - d) < 0.01 and abs(moved[2] - 10) < 0.01, moved)
+    # Alias 2027 (alias_check/FILLET_CHORD_2027.md): the corner opening from 90 to 120 degrees, Arc (Chord) with
+    # the default G1 Tangent section, Chordal length 10: CV box (1692.9291, 0, 0) .. (1702.8868, 300.0009, 7.0711)
+    import math
+    K3, K1 = [0, 0, 0, 0, 1, 1, 1, 1], [0, 0, 1, 1]
+    lean = lambda y: math.tan(math.radians(y / 300 * 30))
+    def cage(name, rows):
+        S = (3, 1, K3, K1, 4, 2, [tuple(c * k for c in p) for pair in rows for p in pair], None)
+        ob = root.create_cage(name, S, [ctx.collection])
+        root.rebuild_display(ob)
+        return ob
+    ys = (0, 100, 200, 300)
+    fb = cage("SMOKE_bfloor", [((1500, y, 0), (1800, y, 0)) for y in ys])
+    wb = cage("SMOKE_bwall", [((1700 + 100 * lean(y), y, 100), (1700 - 50 * lean(y), y, -50)) for y in ys])
+    pick([fb, wb])
+    r, new = _new_surface(bpy.ops.surfcore.surface_fillet, construction="ARC_CHORD", chord_distance=10 * k)
+    box = None
+    if r == {'FINISHED'} and len(new) == 1:
+        P = np.array(root.surface_tuple(new[0], True)[6]) / k
+        box = (tuple(np.round(P.min(0), 4)), tuple(np.round(P.max(0), 4)))
+    check("Arc (Chord) as Alias 2027 on a corner opening from 90 to 120 degrees (G1 Tangent, Chordal length 10): "
+          "CV box x 1692.929 .. 1702.887, z 0 .. 7.071", box is not None
+          and abs(box[0][0] - 1692.9291) < 0.01 and abs(box[1][0] - 1702.8868) < 0.01
+          and abs(box[0][2]) < 0.01 and abs(box[1][2] - 7.0711) < 0.01, box)
+    # G0 Chamfer with Construction Type Radius: the contacts of a 10 mm ball, a straight section between them
+    floor = plane("SMOKE_cfloor", [(500, 0, 0), (500, 300, 0), (800, 0, 0), (800, 300, 0)])
+    wall = plane("SMOKE_cwall", [(700, 0, 100), (700, 300, 100), (700, 0, -50), (700, 300, -50)])
+    pick([floor, wall])
+    r, new = _new_surface(bpy.ops.surfcore.surface_fillet, section="G0_CHAMFER", radius=10 * k)
+    ok, info = r == {'FINISHED'} and len(new) == 1, (r, len(new))
+    if ok:
+        F = st.surface_world(new[0].name)
+        ku, kv = F[2], F[3]
+        mids = sc.surface_eval(F, [(0.5 * (ku[F[0]] + ku[-F[0] - 1]), v) for v in np.linspace(kv[F[1]], kv[-F[1] - 1], 7)])[0]
+        c = contacts(new[0])
+        # straight: every point across lies on x - z = 690 (the line from (690, 0) to (700, 10))
+        info = (c, [round(m[0] / k - m[2] / k, 3) for m in mids], F[1])
+        ok = all(abs(x - 10) < 0.01 and abs(y - 10) < 0.01 for x, y in c) \
+            and all(abs(m[0] / k - m[2] / k - 690) < 0.01 for m in mids)
+    check("Surface Fillet G0 Chamfer, Radius 10 mm: contacts 10 mm from the corner, a straight section", ok, info)
+
+
 def t_rotational_scale():
     import math
     pts = [(100 * math.cos(math.radians(a)), 100 * math.sin(math.radians(a)), 7) for a in (-30, -10, 10, 30)]
@@ -2274,7 +2373,7 @@ def t_diagnostics():
 before = {o.name for o in bpy.data.objects}
 for name, fn in (("Add Points", t_add_points), ("Combine", t_combine), ("Stretch/Transform", t_stretch_transform),
                  ("Section/Sort", t_section_sort), ("Rebuild/Planarize/Offset", t_rebuild_planarize_offset),
-                 ("Blend", t_blend), ("Extend", t_extend), ("Attach", t_attach), ("Sketch", t_sketch), ("Surfaces", t_surfaces), ("Extrude tilt", t_extrude_tilt),("Rail/Draft", t_rail_draft), ("Skin/Revolve/Square", t_skin_revolve_square), ("Surface offset", t_surface_offset), ("Symmetric fillet", t_symmetric_fillet), ("Symmetric fillet line", t_symmetric_fillet_line), ("Symmetric fillet G3", t_symmetric_fillet_g3), ("Symmetric fillet Alias CVs", t_symmetric_fillet_alias_cvs),("Measure", t_measure), ("Pick modes", t_pick_modes), ("Surface from mesh", t_surface_from_mesh), ("Edit point", t_edit_point), ("Variable offset", t_variable_offset), ("Combine surfaces", t_combine_surfaces), ("Geometry mapping", t_geometry_mapping), ("Intersect", t_intersect), ("Place", t_place), ("Mesh tools", t_mesh_tools), ("Bevel", t_bevel), ("Variable fillet", t_variable_fillet), ("Fillet retrim", t_fillet_retrim), ("Variable fillet mid", t_variable_fillet_mid), ("Variable fillet points", t_variable_fillet_points), ("Rotational scale", t_rotational_scale), ("Multi blend", t_multi_blend), ("Multi blend three", t_multi_blend_three), ("Multi blend five", t_multi_blend_five), ("Bridge fillet", t_bridge_fillet), ("Panel gap", t_panel_gap), ("Panel gap Alias", t_panel_gap_alias), ("Tubular offset Alias", t_tubular_offset_alias), ("Tubular offset groove", t_tubular_offset_groove), ("Profile blend", t_profile_blend), ("Profile blend two", t_profile_blend_two), ("Shell boolean", t_shell_boolean), ("Shell boolean pole", t_shell_boolean_pole), ("Alias ids", t_alias_ids), ("Structured IGES", t_structured_iges), ("Fillet sets", t_fillet_sets), ("4 Point Surface", t_four_point_surface), ("Diagnostics", t_diagnostics), ("Curve align", t_curve_align), ("CAD exchange", t_cad_exchange), ("Curve trim", t_curve_trim), ("Offset history", t_offset_history), ("Offset trim", t_offset_trim), ("Trim and offset batch", t_batch_trim_offset), ("Align compatible", t_align_compatible), ("Rail continuity", t_rail_continuity), ("Trim types", t_trim_types), ("Trim convert", t_trim_convert), ("Draft options", t_draft_options), ("Fillet trimmed input", t_fillet_trimmed_input), ("Evaluate trims", t_evaluate_trims), ("Rail three generations", t_rail_three_generations), ("Trim Alias", t_trim_alias), ("Trim Convert Alias", t_trim_convert_alias)):
+                 ("Blend", t_blend), ("Extend", t_extend), ("Attach", t_attach), ("Sketch", t_sketch), ("Surfaces", t_surfaces), ("Extrude tilt", t_extrude_tilt),("Rail/Draft", t_rail_draft), ("Skin/Revolve/Square", t_skin_revolve_square), ("Surface offset", t_surface_offset), ("Symmetric fillet", t_symmetric_fillet), ("Symmetric fillet line", t_symmetric_fillet_line), ("Symmetric fillet G3", t_symmetric_fillet_g3), ("Symmetric fillet Alias CVs", t_symmetric_fillet_alias_cvs),("Measure", t_measure), ("Pick modes", t_pick_modes), ("Surface from mesh", t_surface_from_mesh), ("Edit point", t_edit_point), ("Variable offset", t_variable_offset), ("Combine surfaces", t_combine_surfaces), ("Geometry mapping", t_geometry_mapping), ("Intersect", t_intersect), ("Place", t_place), ("Mesh tools", t_mesh_tools), ("Bevel", t_bevel), ("Variable fillet", t_variable_fillet), ("Fillet retrim", t_fillet_retrim), ("Variable fillet mid", t_variable_fillet_mid), ("Variable fillet points", t_variable_fillet_points), ("Rotational scale", t_rotational_scale), ("Multi blend", t_multi_blend), ("Multi blend three", t_multi_blend_three), ("Multi blend five", t_multi_blend_five), ("Bridge fillet", t_bridge_fillet), ("Panel gap", t_panel_gap), ("Panel gap Alias", t_panel_gap_alias), ("Tubular offset Alias", t_tubular_offset_alias), ("Tubular offset groove", t_tubular_offset_groove), ("Profile blend", t_profile_blend), ("Profile blend two", t_profile_blend_two), ("Shell boolean", t_shell_boolean), ("Shell boolean pole", t_shell_boolean_pole), ("Alias ids", t_alias_ids), ("Structured IGES", t_structured_iges), ("Fillet sets", t_fillet_sets), ("4 Point Surface", t_four_point_surface), ("Diagnostics", t_diagnostics), ("Curve align", t_curve_align), ("CAD exchange", t_cad_exchange), ("Curve trim", t_curve_trim), ("Offset history", t_offset_history), ("Offset trim", t_offset_trim), ("Trim and offset batch", t_batch_trim_offset), ("Align compatible", t_align_compatible), ("Rail continuity", t_rail_continuity), ("Trim types", t_trim_types), ("Trim convert", t_trim_convert), ("Draft options", t_draft_options), ("Fillet trimmed input", t_fillet_trimmed_input), ("Evaluate trims", t_evaluate_trims), ("Rail three generations", t_rail_three_generations), ("Trim Alias", t_trim_alias), ("Trim Convert Alias", t_trim_convert_alias), ("Fillet width", t_fillet_width)):
     run(name, fn)
 # clean up: everything this test made (new objects), the section collections it created, the build state
 for o in [o for o in bpy.data.objects if o.name not in before]:

@@ -1259,9 +1259,10 @@ def _show_set(names):
 
 
 SECTIONS = [
+    ("G0_CHAMFER", "G0 Chamfer", "A straight section between the contact lines (position continuous with both surfaces)"),
+    ("G1_CIRCULAR", "G1 Circular", "Circular section of constant radius (rolling ball)"),
     ("G1_TANGENT", "G1 Tangent", "Tangent to both surfaces; Center Radius is the radius of curvature in the "
                                  "middle of the section, Form Factor its shape (Alias default)"),
-    ("G1_CIRCULAR", "G1 Circular", "Circular section of constant radius (rolling ball)"),
     ("G2_CURVATURE", "G2 Curvature", "Curvature continuous with both surfaces: a degree 5 section, its inner CVs "
                                      "placed as Alias' (Form Factor); on curved surfaces they follow the surface's curvature"),
     ("G3_CURVATURE", "G3 Curvature", "Continuous in curvature and its rate of change: a degree 7 section")]
@@ -1272,6 +1273,17 @@ class SURFCORE_OT_surface_fillet(_CurveTool, bpy.types.Operator):
     Pick the surfaces of set 1, Enter, the surfaces of set 2, Enter"""
     bl_idname = "surfcore.surface_fillet"
     bl_label = "Surface Fillet"
+    construction: EnumProperty(name="Construction Type", items=[
+        ("RADIUS", "Radius", "The section is set by a radius (or center radius); the contact lines follow (Alias default)"),
+        ("ARC_CHORD", "Arc (Chord)", "The contact lines are set by a width (Chord Length or Tangent Length); the radius "
+                                     "follows at every station, so the width stays where the corner angle changes")],
+        default="RADIUS")
+    chordal_type: EnumProperty(name="Specify", items=[
+        ("TANGENT", "Tangent length", "The distance from each contact line along the surface tangent to the corner "
+                                      "where the two tangent lines meet"),
+        ("CHORD", "Chordal length", "The straight distance between the two contact lines (Alias default)")],
+        default="CHORD")
+    chord_distance: FloatProperty(name="Length", default=0.01, min=1e-6, unit='LENGTH')   # metres; Alias 10 mm
     section: EnumProperty(name="Section Type", items=SECTIONS, default="G1_TANGENT")
     specify: EnumProperty(name="Specify", items=[
         ("CENTER", "Center Radius", "The radius of curvature in the middle of the section (Alias default)"),
@@ -1324,14 +1336,22 @@ class SURFCORE_OT_surface_fillet(_CurveTool, bpy.types.Operator):
                 col.prop(self, "mid_position")
             col.prop(self, "radius_points")
         else:
+            col.prop(self, "construction")
             col.prop(self, "section")
-            if self.section != "G1_CIRCULAR":
-                col.prop(self, "specify")
-            if self.section != "G1_CIRCULAR" and self.specify == "CENTER":
-                col.prop(self, "center_radius")
+            width = self.construction == "ARC_CHORD"
+            if width:
+                col.prop(self, "chordal_type")
+                col.prop(self, "chord_distance",
+                         text="Chordal Length" if self.chordal_type == "CHORD" else "Tangent Length")
             else:
-                col.prop(self, "radius")
-            if self.section != "G1_CIRCULAR":
+                if self.section not in ("G1_CIRCULAR", "G0_CHAMFER"):
+                    col.prop(self, "specify")
+                if self.section not in ("G1_CIRCULAR", "G0_CHAMFER") and self.specify == "CENTER":
+                    col.prop(self, "center_radius")
+                else:
+                    # Alias: a chamfer's size is its Tangent Offset (the contacts of a ball of that radius)
+                    col.prop(self, "radius", text="Tangent Offset" if self.section == "G0_CHAMFER" else "Radius")
+            if self.section not in ("G1_CIRCULAR", "G0_CHAMFER"):
                 col.prop(self, "form")
             col.prop(self, "surface_type")
             col.prop(self, "explicit_control")
@@ -1464,12 +1484,18 @@ class SURFCORE_OT_surface_fillet(_CurveTool, bpy.types.Operator):
                 return {'CANCELLED'}
             return make_fillet(self, context, [A[0], B[0]], "G1_CIRCULAR", self.radius, self.form, self.flip_a,
                                self.flip_b, self.trim, {"end_radius": self.end_radius, "mids": self._mids(context)})
+        if self.construction == "ARC_CHORD":
+            if not one_each:
+                self.report({'WARNING'}, "Surface Fillet: Arc (Chord) needs one surface per side")
+                return {'CANCELLED'}
+            return make_fillet(self, context, [A[0], B[0]], self.section, self.chord_distance, self.form, self.flip_a,
+                               self.flip_b, self.trim, {"width": self.chordal_type})
         classic = self.section == "G1_CIRCULAR" or (self.section == "G1_TANGENT" and self.specify == "CENTER")
         if one_each and classic and not self.explicit_control and self.surface_type != "BEZIER":
             # the fillet checked in Alias (alias_check/FILLET_2027.md)
             r = self.center_radius if self.section == "G1_TANGENT" else self.radius
             return make_fillet(self, context, [A[0], B[0]], self.section, r, self.form, self.flip_a, self.flip_b, self.trim)
-        center = self.section != "G1_CIRCULAR" and self.specify == "CENTER"
+        center = self.section not in ("G1_CIRCULAR", "G0_CHAMFER") and self.specify == "CENTER"
         ex = self.explicit_control
         opts = {"section": self.section, "radius": self.center_radius if center else self.radius, "center": center,
                 "form": self.form, "surface_type": self.surface_type,
@@ -1588,7 +1614,13 @@ def make_fillet_sets(self, context, A, B, opts, flip_a, flip_b, trim):
 
 def fillet_call(sc, A, B, spec, sa, sb):
     """The fillet for a FILLET spec: constant (G1 Tangent / G1 Circular) or, with "end_radius",
-    variable from "radius" at the start edge to "end_radius" at the end (circular sections)."""
+    variable from "radius" at the start edge to "end_radius" at the end (circular sections); with
+    "width" ("CHORD" / "TANGENT", Alias' Construction Type Arc (Chord)) "radius" is the width and the
+    radius follows at every station."""
+    if spec.get("width"):
+        f, ua, ub, _r0, _r1 = sc.surface_fillet_width(A, B, spec["radius"], spec["width"], sa, sb,
+                                                       spec.get("section", "G1_CIRCULAR"), spec.get("form", 0.5))
+        return f, ua, ub
     if spec.get("end_radius"):
         mids = [tuple(m) for m in spec.get("mids", [])]
         return sc.surface_fillet_variable(A, B, spec["radius"], spec["end_radius"], sa, sb, mids)
