@@ -638,6 +638,37 @@ fn surface_fillet_variable(a: SurfT, b: SurfT, r0: f64, r1: f64, side_a: f64, si
     Ok((from_surface(&s), ua, ub))
 }
 
+/// A fillet section by Alias' Section Type name.
+fn section_of(name: &str, form: f64) -> surfcore::build::Section {
+    use surfcore::build::Section;
+    match name {
+        "G1_TANGENT" => Section::Fixed(surfcore::build::g1_tangent_shape(form)),
+        "G2_CURVATURE" => Section::Curvature { form: form.clamp(0.05, 1.0), m: 2 },
+        "G3_CURVATURE" => Section::Curvature { form: form.clamp(0.05, 1.0), m: 3 },
+        // G0 Chamfer: a straight section between the contacts
+        "G0_CHAMFER" => Section::Fixed(vec![(1.0, 0.0), (0.0, 1.0)]),
+        _ => Section::Circular,
+    }
+}
+
+/// Fillet with given contact lines (Alias Construction Type Arc (Chord)): kind "CHORD" (the distance
+/// between the contact lines) or "TANGENT" (from each contact to the corner of the tangent lines); the
+/// radius follows at every station. Returns (fillet, contacts on a, contacts on b, smallest radius, largest).
+#[pyfunction]
+#[pyo3(signature = (a, b, width, kind, side_a, side_b, section = "G1_CIRCULAR", form = 0.5, tol = 0.0))]
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
+fn surface_fillet_width(a: SurfT, b: SurfT, width: f64, kind: &str, side_a: f64, side_b: f64, section: &str, form: f64, tol: f64)
+                        -> PyResult<(SurfT, Vec<(f64, f64)>, Vec<(f64, f64)>, f64, f64)> {
+    use surfcore::build::FilletWidth;
+    let (a, b) = (to_surface(a)?, to_surface(b)?);
+    let w = match kind {
+        "TANGENT" => FilletWidth::Tangent(width),
+        _ => FilletWidth::Chord(width),
+    };
+    let (s, ua, ub, (r0, r1)) = surfcore::build::fillet_width(&a, &b, w, &section_of(section, form), side_a, side_b, tol).map_err(err)?;
+    Ok((from_surface(&s), ua, ub, r0, r1))
+}
+
 /// Surface Fillet between two sets of surfaces. Returns [(surface, chain, [(on set A, index, uv polyline)])].
 #[pyfunction]
 #[pyo3(signature = (a, b, sides_a, sides_b, section, radius, center = false, form = 0.5, degree_along = 5,
@@ -649,16 +680,10 @@ fn surface_fillet_sets(a: Vec<SurfT>, b: Vec<SurfT>, sides_a: Vec<f64>, sides_b:
                        max_spans: usize, tol: f64, surface_type: &str,
                        trims_a: Option<Vec<Vec<Vec<(f64, f64)>>>>, trims_b: Option<Vec<Vec<Vec<(f64, f64)>>>>)
                        -> PyResult<Vec<(SurfT, usize, Vec<(bool, usize, Vec<(f64, f64)>)>)>> {
-    use surfcore::build::Section;
     use surfcore::fillet_sets::{fillet_sets, FilletOptions, FilletSurfaceType};
     let a: Vec<_> = a.into_iter().map(to_surface).collect::<PyResult<_>>()?;
     let b: Vec<_> = b.into_iter().map(to_surface).collect::<PyResult<_>>()?;
-    let section = match section {
-        "G1_TANGENT" => Section::Fixed(surfcore::build::g1_tangent_shape(form)),
-        "G2_CURVATURE" => Section::Curvature { form: form.clamp(0.05, 1.0), m: 2 },
-        "G3_CURVATURE" => Section::Curvature { form: form.clamp(0.05, 1.0), m: 3 },
-        _ => Section::Circular,
-    };
+    let section = section_of(section, form);
     let surface_type = match surface_type {
         "SINGLE" => FilletSurfaceType::Single,
         "BEZIER" => FilletSurfaceType::Bezier,
@@ -774,6 +799,7 @@ fn surfcore_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(surface_flange, m)?)?;
     m.add_function(wrap_pyfunction!(surface_fillet, m)?)?;
     m.add_function(wrap_pyfunction!(surface_fillet_variable, m)?)?;
+    m.add_function(wrap_pyfunction!(surface_fillet_width, m)?)?;
     m.add_function(wrap_pyfunction!(surface_fillet_bridge, m)?)?;
     m.add_function(wrap_pyfunction!(surface_fillet_sets, m)?)?;
     m.add_function(wrap_pyfunction!(surface_extrude, m)?)?;
