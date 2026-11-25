@@ -1665,6 +1665,16 @@ def _(ic):
     ic.arrow((56, 40), (56, 2), FG, 2.6, 7)
 
 
+@icon("Isophotes")
+def _(ic):
+    q = PATCH
+    ic.fill(q, FG, 235)
+    for t in (0.22, 0.45, 0.68):
+        pts = [bilin(q, u / 20, t + 0.12 * math.sin(math.pi * u / 20)) for u in range(21)]
+        ic.line(pts, (30, 30, 30), 2.4)
+    ic.line(list(q) + [q[0]], SRF, 3)
+
+
 @icon("Curvature combs")
 def _(ic):
     _comb(ic)
