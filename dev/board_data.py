@@ -46,7 +46,7 @@ ALIAS = {
     "Point": "Construction", "Vector": "Construction", "Plane": "Construction", "Set Construction Plane": "Construction",
     "Toggle Construction Plane": "Construction", "Grid Preset": "Construction", "Pick Chain": "Pick Chain with Position",
     "Grow Current Selection": "Pick Chain with Position", "Shrink Current Selection": "Pick Chain with Position",
-    "Mesh Merge": "Mesh Cut", "Mesh Weld Vertices": "Mesh Cut", "Blend Point": "Blend Curve Edit",
+    "Transform": "Move, Rotate, Scale, Non-p Scale", "Mesh Merge": "Mesh Cut", "Mesh Weld Vertices": "Mesh Cut", "Blend Point": "Blend Curve Edit",
     "Pick Visible": "Pick Mask",
 }
 MESH_TOOLS = {"NURBS to Mesh", "Mesh Subset", "Mesh Project Curve", "Mesh Boundaries", "Mesh Smooth", "Mesh Reduce",
