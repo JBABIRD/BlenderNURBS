@@ -121,6 +121,39 @@ fn align_surface(master: SurfT, master_edge: &str, slave: SurfT, slave_edge: &st
     Ok((from_surface(&r.result), (r.betas[0], r.betas[1], r.betas[2]), r.far_end_affected))
 }
 
+/// Align the slave's edge to a curve on `master` (Alias Align to a trimmed edge, or Alignment Type
+/// Project): kind "TRIM" (data = the trim edge's (u, v) polyline), "PROJECT" (vector = direction) or
+/// "NORMAL". `trims`: the master's trim loops (which side it continues on). refine_tol > 0 adds spans to
+/// the slave along the edge until it follows the curve (Explicit Control off). Returns (new slave, betas,
+/// far end affected, contact (u, v) polyline, gap).
+#[pyfunction]
+#[pyo3(signature = (master, kind, slave, slave_edge, continuity="G0", tangent_scale=1.0, data=Vec::new(), vector=[0.0, 0.0, -1.0], trims=Vec::new(), refine_tol=0.0))]
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
+fn align_surface_face(master: SurfT, kind: &str, slave: SurfT, slave_edge: &str, continuity: &str, tangent_scale: f64,
+                      data: Vec<(f64, f64)>, vector: P3, trims: Loops, refine_tol: f64)
+                      -> PyResult<(SurfT, (f64, f64, f64), bool, Vec<(f64, f64)>, f64)> {
+    use surfcore::align_face::{align_surface_to_face, FaceTarget};
+    let m = to_surface(master)?;
+    let s = to_surface(slave)?;
+    let target = match kind {
+        "TRIM" => FaceTarget::Trim(data),
+        "NORMAL" => FaceTarget::Normal,
+        _ => FaceTarget::Project(v3(vector)),
+    };
+    let opts = AlignOptions { continuity: level(continuity)?, tangent_scale, ..Default::default() };
+    let tol = if refine_tol > 0.0 { Some(refine_tol) } else { None };
+    let r = align_surface_to_face(&m, &target, &trims, &s, edge(slave_edge)?, &opts, tol).map_err(err)?;
+    let b = r.align.betas;
+    Ok((from_surface(&r.align.result), (b[0], b[1], b[2]), r.align.far_end_affected, r.contact, r.gap))
+}
+
+/// Continuity of the slave's edge with the master surface it lies on: (gap, normal angle deg, relative curvature diff).
+#[pyfunction]
+#[pyo3(signature = (slave, slave_edge, master, samples=40))]
+fn face_edge_continuity(slave: SurfT, slave_edge: &str, master: SurfT, samples: usize) -> PyResult<(f64, f64, f64)> {
+    Ok(surfcore::align_face::face_edge_continuity(&to_surface(slave)?, edge(slave_edge)?, &to_surface(master)?, samples))
+}
+
 /// Continuity along a shared edge: (level, max_gap, max_normal_angle_deg, max_curvature_rel_diff).
 #[pyfunction]
 #[pyo3(signature = (a, edge_a, b, edge_b, samples=50, position=0.001, tangent_deg=0.01, curvature_rel=0.005))]
@@ -800,6 +833,8 @@ fn surfcore_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(surface_fillet, m)?)?;
     m.add_function(wrap_pyfunction!(surface_fillet_variable, m)?)?;
     m.add_function(wrap_pyfunction!(surface_fillet_width, m)?)?;
+    m.add_function(wrap_pyfunction!(align_surface_face, m)?)?;
+    m.add_function(wrap_pyfunction!(face_edge_continuity, m)?)?;
     m.add_function(wrap_pyfunction!(surface_fillet_bridge, m)?)?;
     m.add_function(wrap_pyfunction!(surface_fillet_sets, m)?)?;
     m.add_function(wrap_pyfunction!(surface_extrude, m)?)?;

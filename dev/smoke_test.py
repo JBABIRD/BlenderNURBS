@@ -650,6 +650,103 @@ def t_inside_fast():
     check("Point-in-trim test (banded) agrees with the plain even-odd rule on 9000 points", bad == 0, bad)
 
 
+def t_align_face():
+    """Align to a trimmed edge and, with Alignment Type Project, onto an untrimmed surface (v0.118.0, Alias' Align:
+    masters can be trimmed edges; Project aligns an edge to the interior along a vector and makes a curve on
+    surface). Master z = 0.002 (x - 100)^2 + 0.001 y^2 over x 0..200, y 0..100 (exact bicubic)."""
+    cx, cy = [20.0, -20.0 / 3.0, -20.0 / 3.0, 20.0], [0.0, 0.0, 10.0 / 3.0, 10.0]
+    fz = lambda x, y: 0.002 * (x - 100.0) ** 2 + 0.001 * y * y
+
+    def master(name):
+        pts = [(200.0 * i / 3.0, 100.0 * j / 3.0, cx[i] + cy[j]) for i in range(4) for j in range(4)]
+        S = (3, 3, [0, 0, 0, 0, 1, 1, 1, 1], [0, 0, 0, 0, 1, 1, 1, 1], 4, 4, [tuple(c * k for c in q) for q in pts], None)
+        ob = root.create_cage("SMOKE_af_" + name, S, [ctx.collection])
+        root.rebuild_display(ob)
+        return ob
+
+    def plate(name, z0):
+        pts = [(125.0 + 25.0 * i, 100.0 * j / 3.0, z0 + 2.0 * i) for i in range(4) for j in range(4)]
+        S = (3, 3, [0, 0, 0, 0, 1, 1, 1, 1], [0, 0, 0, 0, 1, 1, 1, 1], 4, 4, [tuple(c * k for c in q) for q in pts], None)
+        ob = root.create_cage("SMOKE_af_" + name, S, [ctx.collection])
+        root.rebuild_display(ob)
+        return ob
+
+    def edge_pts(o, edge="U0"):
+        S = root.surface_tuple(o, True)
+        uv = [(0.0 if edge == "U0" else 1.0, t / 8.0) for t in range(9)]
+        return np.array(sc.surface_eval(S, uv)[0]) / k
+
+    # 1. trimmed master (kept x 0..120), the slave beside it; Auto finds the trim edge, G2
+    m = master("trimmed")
+    m["sc_trim"] = json.dumps({"loops": [[[0, 0], [0.6, 0], [0.6, 1], [0, 1]]]})
+    root.rebuild_display(m)
+    sl = plate("beside", 5.0)
+    pick([sl, m])
+    ctx.view_layer.objects.active = m
+    r = bpy.ops.surfcore.align('EXEC_DEFAULT', continuity="G2")
+    E = edge_pts(sl)
+    rep = sl.get("sc_report", "")
+    check("Align to a trimmed edge (Auto: the master is trimmed at x 120), G2: the slave's edge lies on the trim "
+          "edge, G2 with the master", r == {'FINISHED'} and np.allclose(E[:, 0], 120.0, atol=1e-4)
+          and np.allclose(E[:, 2], [fz(120.0, y) for y in E[:, 1]], atol=1e-4) and rep.startswith("G2"), str((rep, E[:3].round(4).tolist())))
+    # 2. untrimmed master, the slave above it: Project along Z, G1; the edge lands at x 125 on the master,
+    #    a curve on surface is made on the master
+    m2 = master("open")
+    sl2 = plate("above", 30.0)
+    pick([sl2, m2])
+    ctx.view_layer.objects.active = m2
+    seen = {o.name for o in bpy.data.objects}
+    r = bpy.ops.surfcore.align('EXEC_DEFAULT', continuity="G1", alignment_type="PROJECT", vector="Z", slave_edge="U0")
+    E = edge_pts(sl2)
+    rep = sl2.get("sc_report", "")
+    cos = [o for o in bpy.data.objects if o.name not in seen and "sc_cos" in o]
+    check("Align Project along Z onto an untrimmed surface, G1: the edge lands on the master at x 125 (y kept), "
+          "G1, a curve on surface on the master", r == {'FINISHED'} and np.allclose(E[:, 0], 125.0, atol=1e-4)
+          and np.allclose(E[:, 1], np.linspace(0, 100, 9), atol=1e-4)
+          and np.allclose(E[:, 2], [fz(125.0, y) for y in E[:, 1]], atol=1e-4) and rep[:2] in ("G1", "G2")
+          and len(cos) == 1 and json.loads(cos[0]["sc_cos"])["surface"] == m2.name, str((rep, E[:2].round(4).tolist(), [o.name for o in cos])))
+    # 3. history: the master moves up 10 mm, the slave follows
+    m2.location.z += 10 * k
+    ctx.view_layer.update()
+    root.refresh(m2)
+    E = edge_pts(sl2)
+    check("Align Project history: the master moves 10 mm up, the slave's edge follows onto it",
+          np.allclose(E[:, 2], [fz(125.0, y) + 10.0 for y in E[:, 1]], atol=1e-4), str(E[:2].round(4).tolist()))
+    for o in cos:
+        bpy.data.objects.remove(o)
+    # 4. Alias 2027 (alias_check/ALIGN_FACE_2027.md): Project, Vector Z, G2 moves the CVs along Z only
+    m3 = master("alias")
+    sl3 = plate("alias", 30.0)
+    pick([sl3, m3])
+    ctx.view_layer.objects.active = m3
+    seen = {o.name for o in bpy.data.objects}
+    r = bpy.ops.surfcore.align('EXEC_DEFAULT', continuity="G2", alignment_type="PROJECT", vector="Z", slave_edge="U0")
+    P = np.array(root.surface_tuple(sl3, True)[6]) / k
+    cv = lambda i, j: tuple(np.round(P[i * 4 + j], 4))
+    want = {(1, 1): (150.0, 33.3333, 3.75), (1, 2): (150.0, 66.6667, 7.0833), (2, 0): (175.0, 0.0, 10.0),
+            (2, 3): (175.0, 100.0, 20.0)}
+    check("Align Project, Vector Z, G2 as Alias 2027: the tangent and curvature rows move along Z only "
+          "(u1v1 150 / 33.333 / 3.75, u2v0 175 / 0 / 10)", r == {'FINISHED'}
+          and all(np.allclose(cv(*ij), w, atol=1e-3) for ij, w in want.items()), str({ij: cv(*ij) for ij in want}))
+    for o in [o for o in bpy.data.objects if o.name not in seen and "sc_cos" in o]:
+        bpy.data.objects.remove(o)
+    # 5. a curve on surface as the master (Alias: masters can be curves on surface): x 120 on an untrimmed master
+    se_ = sys.modules[M + ".surfedit"]
+    m4 = master("cos")
+    uv = [(0.6, t / 20.0) for t in range(21)]
+    pts = sc.surface_eval(root.surface_tuple(m4, True), uv)[0]
+    cob = se_._make_cos(ctx, "SMOKE_af_cosline", pts, uv, m4)
+    sl4 = plate("cos", 5.0)
+    pick([sl4, cob])
+    r = bpy.ops.surfcore.align('EXEC_DEFAULT', continuity="G1")
+    E = edge_pts(sl4)
+    rep = sl4.get("sc_report", "")
+    check("Align to a curve on surface (x 120 on an untrimmed master), G1: the slave's edge lies on the curve, "
+          "G1 with its surface", r == {'FINISHED'} and np.allclose(E[:, 0], 120.0, atol=1e-4)
+          and np.allclose(E[:, 2], [fz(120.0, y) for y in E[:, 1]], atol=1e-4) and rep[:2] in ("G1", "G2"),
+          str((rep, E[:2].round(4).tolist())))
+
+
 def t_rotational_scale():
     import math
     pts = [(100 * math.cos(math.radians(a)), 100 * math.sin(math.radians(a)), 7) for a in (-30, -10, 10, 30)]
@@ -2393,7 +2490,7 @@ def t_diagnostics():
 before = {o.name for o in bpy.data.objects}
 for name, fn in (("Add Points", t_add_points), ("Combine", t_combine), ("Stretch/Transform", t_stretch_transform),
                  ("Section/Sort", t_section_sort), ("Rebuild/Planarize/Offset", t_rebuild_planarize_offset),
-                 ("Blend", t_blend), ("Extend", t_extend), ("Attach", t_attach), ("Sketch", t_sketch), ("Surfaces", t_surfaces), ("Extrude tilt", t_extrude_tilt),("Rail/Draft", t_rail_draft), ("Skin/Revolve/Square", t_skin_revolve_square), ("Surface offset", t_surface_offset), ("Symmetric fillet", t_symmetric_fillet), ("Symmetric fillet line", t_symmetric_fillet_line), ("Symmetric fillet G3", t_symmetric_fillet_g3), ("Symmetric fillet Alias CVs", t_symmetric_fillet_alias_cvs),("Measure", t_measure), ("Pick modes", t_pick_modes), ("Surface from mesh", t_surface_from_mesh), ("Edit point", t_edit_point), ("Variable offset", t_variable_offset), ("Combine surfaces", t_combine_surfaces), ("Geometry mapping", t_geometry_mapping), ("Intersect", t_intersect), ("Place", t_place), ("Mesh tools", t_mesh_tools), ("Bevel", t_bevel), ("Variable fillet", t_variable_fillet), ("Fillet retrim", t_fillet_retrim), ("Variable fillet mid", t_variable_fillet_mid), ("Variable fillet points", t_variable_fillet_points), ("Rotational scale", t_rotational_scale), ("Multi blend", t_multi_blend), ("Multi blend three", t_multi_blend_three), ("Multi blend five", t_multi_blend_five), ("Bridge fillet", t_bridge_fillet), ("Panel gap", t_panel_gap), ("Panel gap Alias", t_panel_gap_alias), ("Tubular offset Alias", t_tubular_offset_alias), ("Tubular offset groove", t_tubular_offset_groove), ("Profile blend", t_profile_blend), ("Profile blend two", t_profile_blend_two), ("Shell boolean", t_shell_boolean), ("Shell boolean pole", t_shell_boolean_pole), ("Alias ids", t_alias_ids), ("Structured IGES", t_structured_iges), ("Fillet sets", t_fillet_sets), ("4 Point Surface", t_four_point_surface), ("Diagnostics", t_diagnostics), ("Curve align", t_curve_align), ("CAD exchange", t_cad_exchange), ("Curve trim", t_curve_trim), ("Offset history", t_offset_history), ("Offset trim", t_offset_trim), ("Trim and offset batch", t_batch_trim_offset), ("Align compatible", t_align_compatible), ("Rail continuity", t_rail_continuity), ("Trim types", t_trim_types), ("Trim convert", t_trim_convert), ("Draft options", t_draft_options), ("Fillet trimmed input", t_fillet_trimmed_input), ("Evaluate trims", t_evaluate_trims), ("Rail three generations", t_rail_three_generations), ("Trim Alias", t_trim_alias), ("Trim Convert Alias", t_trim_convert_alias), ("Fillet width", t_fillet_width), ("Inside fast", t_inside_fast)):
+                 ("Blend", t_blend), ("Extend", t_extend), ("Attach", t_attach), ("Sketch", t_sketch), ("Surfaces", t_surfaces), ("Extrude tilt", t_extrude_tilt),("Rail/Draft", t_rail_draft), ("Skin/Revolve/Square", t_skin_revolve_square), ("Surface offset", t_surface_offset), ("Symmetric fillet", t_symmetric_fillet), ("Symmetric fillet line", t_symmetric_fillet_line), ("Symmetric fillet G3", t_symmetric_fillet_g3), ("Symmetric fillet Alias CVs", t_symmetric_fillet_alias_cvs),("Measure", t_measure), ("Pick modes", t_pick_modes), ("Surface from mesh", t_surface_from_mesh), ("Edit point", t_edit_point), ("Variable offset", t_variable_offset), ("Combine surfaces", t_combine_surfaces), ("Geometry mapping", t_geometry_mapping), ("Intersect", t_intersect), ("Place", t_place), ("Mesh tools", t_mesh_tools), ("Bevel", t_bevel), ("Variable fillet", t_variable_fillet), ("Fillet retrim", t_fillet_retrim), ("Variable fillet mid", t_variable_fillet_mid), ("Variable fillet points", t_variable_fillet_points), ("Rotational scale", t_rotational_scale), ("Multi blend", t_multi_blend), ("Multi blend three", t_multi_blend_three), ("Multi blend five", t_multi_blend_five), ("Bridge fillet", t_bridge_fillet), ("Panel gap", t_panel_gap), ("Panel gap Alias", t_panel_gap_alias), ("Tubular offset Alias", t_tubular_offset_alias), ("Tubular offset groove", t_tubular_offset_groove), ("Profile blend", t_profile_blend), ("Profile blend two", t_profile_blend_two), ("Shell boolean", t_shell_boolean), ("Shell boolean pole", t_shell_boolean_pole), ("Alias ids", t_alias_ids), ("Structured IGES", t_structured_iges), ("Fillet sets", t_fillet_sets), ("4 Point Surface", t_four_point_surface), ("Diagnostics", t_diagnostics), ("Curve align", t_curve_align), ("CAD exchange", t_cad_exchange), ("Curve trim", t_curve_trim), ("Offset history", t_offset_history), ("Offset trim", t_offset_trim), ("Trim and offset batch", t_batch_trim_offset), ("Align compatible", t_align_compatible), ("Rail continuity", t_rail_continuity), ("Trim types", t_trim_types), ("Trim convert", t_trim_convert), ("Draft options", t_draft_options), ("Fillet trimmed input", t_fillet_trimmed_input), ("Evaluate trims", t_evaluate_trims), ("Rail three generations", t_rail_three_generations), ("Trim Alias", t_trim_alias), ("Trim Convert Alias", t_trim_convert_alias), ("Fillet width", t_fillet_width), ("Inside fast", t_inside_fast), ("Align face", t_align_face)):
     run(name, fn)
 # clean up: everything this test made (new objects), the section collections it created, the build state
 for o in [o for o in bpy.data.objects if o.name not in before]:
