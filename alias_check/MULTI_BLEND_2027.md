@@ -28,9 +28,17 @@ tangent but its inside lies up to 0.39 mm from that piece (the inside shape is n
 edges; Surfcore keeps it near the Square surface).
 
 Second attempt (2026-11-11 04:33, Chain Select off, the four hole edges picked, Build): the Control
-Panel showed the result: **degree 3 x 3, spans 2 x 2** (the same structure as Surfcore's fill of this
+Panel showed (an input surface, see the third attempt): **degree 3 x 3, spans 2 x 2** (the same structure as Surfcore's fill of this
 hole: degree 3 x 3, 2 x 2 spans). After Next the surface could not be picked again in the wireframe top
 view (no Information Window entry), so its CV box was not read.
+
+Third attempt (2026-11-26, a fresh stage, Chain Select off, the four hole edges picked with Accept between them,
+Build; once more with Single surface on): Build greys out and the star-point marker appears in the middle, but
+**no surface is made**: the Object Lister lists only the four inputs (mb_south / north / west / east), a box pick
+inside the hole picks nothing, and Multi Color shading shows the hole empty. The "degree 3 x 3, spans 2 x 2" in the
+Control Panel is there before Build too: it is the picked edges' surface (the inputs are degree 3, 2 x 2 spans),
+not a result. So the 2026-11-11 reading above was an input, and Alias has no four-sided reference on this part;
+why Alias refuses it (four separate surfaces whose corners only touch) is not known.
 
 ## Three-sided hole (2026-11-11 05:12)
 
