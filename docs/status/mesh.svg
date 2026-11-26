@@ -9,12 +9,12 @@
 <g><title>Mesh Subset: Partly built, v0.47.0</title><rect x='252' y='34' width='232' height='40' rx='6' fill='#fc8d59'/>
 <text x='262' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a1400'>Mesh Subset</text>
 <text x='262' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.47.0</text></g>
-<g><title>Mesh Merge: Prototype, smoke-tested</title><rect x='492' y='34' width='232' height='40' rx='6' fill='#91cf60'/>
+<g><title>Mesh Merge: Prototype, smoke-tested, v0.134.0</title><rect x='492' y='34' width='232' height='40' rx='6' fill='#91cf60'/>
 <text x='502' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Mesh Merge</text>
-<text x='502' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested</text></g>
-<g><title>Mesh Cut: Prototype, smoke-tested</title><rect x='732' y='34' width='232' height='40' rx='6' fill='#91cf60'/>
+<text x='502' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.134.0</text></g>
+<g><title>Mesh Cut: Prototype, smoke-tested, v0.134.0</title><rect x='732' y='34' width='232' height='40' rx='6' fill='#91cf60'/>
 <text x='742' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Mesh Cut</text>
-<text x='742' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested</text></g>
+<text x='742' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.134.0</text></g>
 <g><title>Mesh Project Curve: Partly built, v0.47.0</title><rect x='972' y='34' width='232' height='40' rx='6' fill='#fc8d59'/>
 <text x='982' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a1400'>Mesh Project Curve</text>
 <text x='982' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.47.0</text></g>
@@ -33,9 +33,9 @@
 <g><title>Mesh Hole Fill: Partly built, v0.47.0</title><rect x='972' y='82' width='232' height='40' rx='6' fill='#fc8d59'/>
 <text x='982' y='99' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a1400'>Mesh Hole Fill</text>
 <text x='982' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.47.0</text></g>
-<g><title>Mesh Weld Vertices: Prototype, smoke-tested</title><rect x='12' y='130' width='232' height='40' rx='6' fill='#91cf60'/>
+<g><title>Mesh Weld Vertices: Prototype, smoke-tested, v0.134.0</title><rect x='12' y='130' width='232' height='40' rx='6' fill='#91cf60'/>
 <text x='22' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Mesh Weld Vertices</text>
-<text x='22' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested</text></g>
+<text x='22' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.134.0</text></g>
 <g><title>Mesh Repair: Partly built, v0.47.0</title><rect x='252' y='130' width='232' height='40' rx='6' fill='#fc8d59'/>
 <text x='262' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a1400'>Mesh Repair</text>
 <text x='262' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.47.0</text></g>
