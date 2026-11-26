@@ -85,7 +85,9 @@ pub fn face_contacts(faces: &[FaceBoundary], search: f64) -> Vec<Contact> {
         }
     }
     let diag = (hi - lo).norm().max(1e-9);
-    let step = (diag / 2000.0).max(search * 0.5);
+    // fine enough for the part: a search distance as large as the part (small parts, default tolerance)
+    // must not make the samples so coarse that whole edges are missed
+    let step = (diag / 2000.0).max(search * 0.5).min(diag / 200.0);
     let samples: Vec<Vec<Vec<Sample>>> = faces.iter().map(|f| sample_face(f, step)).collect();
     // spatial hash of boundary segments
     let cell = (step * 4.0).max(search * 2.0);

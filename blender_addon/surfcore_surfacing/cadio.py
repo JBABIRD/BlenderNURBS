@@ -23,7 +23,7 @@ import os
 import bpy
 import numpy as np
 from bpy.app.handlers import persistent
-from bpy.props import BoolProperty, EnumProperty, StringProperty
+from bpy.props import BoolProperty, EnumProperty, FloatProperty, StringProperty
 
 from . import blender_nurbs, iges_write
 
@@ -323,7 +323,8 @@ def collect(objects, scene, structure=True):
                 items.append({"kind": "trimmed" if reg else kind, "geom": geom,
                               "loops": [reg[0]] + list(reg[1]) if reg else None,
                               "name": ob.name, "label": ob.name, "level": level, "color": color,
-                              "hidden": hidden, "key": grp.name if grp is not None else None})
+                              "hidden": hidden, "key": grp.name if grp is not None else None,
+                              "shell": ob.get("sc_shell")})
     return items, skipped, {lv: nm for lv, nm in levels.values()}
 
 
@@ -359,6 +360,12 @@ class SURFCORE_OT_export_iges(bpy.types.Operator):
                                         "materials as colours, hidden objects blanked")
     trim_3d: BoolProperty(name="3D trim curves", default=True,
                           description="Also write each trim loop as a 3D curve (Alias and most CAD readers accept both)")
+    shells: BoolProperty(name="Shells as B-rep", default=False,
+                         description="Write each shell (Shell Stitch) as an IGES B-rep with shared edges: a "
+                                     "manifold solid (186) when it is closed, else an open shell (514); off, its "
+                                     "surfaces are written as trimmed surfaces (144)")
+    shell_tol: FloatProperty(name="Shell tolerance (mm)", default=0.1, min=1e-6, max=10.0, precision=4,
+                             description="Largest gap between two faces' boundaries that still makes a shared edge")
 
     def invoke(self, context, event):
         if not self.filepath:
@@ -376,8 +383,10 @@ class SURFCORE_OT_export_iges(bpy.types.Operator):
     def draw(self, context):
         col = self.layout.column()
         col.use_property_split = True
-        for p in ("scope", "units", "structure", "trim_3d"):
+        for p in ("scope", "units", "structure", "trim_3d", "shells"):
             col.prop(self, p)
+        if self.shells:
+            col.prop(self, "shell_tol")
 
     def execute(self, context):
         from . import mm_per_unit, sc
@@ -406,10 +415,12 @@ class SURFCORE_OT_export_iges(bpy.types.Operator):
                 except Exception:
                     it["loops3d"] = None
         groups = groups_of(objects) if self.structure else []
+        rep = {}
         try:
             iges_write.write_iges(self.filepath, objects=items, groups=groups,
                                   level_names=level_names if self.structure else {},
-                                  author=os.environ.get("USERNAME", ""), organization="",
+                                  evaluate=sc.surface_eval if self.shells else None, shell_tol=self.shell_tol,
+                                  report=rep, author=os.environ.get("USERNAME", ""), organization="",
                                   system=f"Blender {bpy.app.version_string} Surfcore Surfacing")
         except OSError as e:
             self.report({'ERROR'}, f"Could not write {self.filepath}: {e}")
@@ -420,6 +431,11 @@ class SURFCORE_OT_export_iges(bpy.types.Operator):
         if self.structure:
             ncol = len({it["color"] for it in items if it["color"] is not None})
             msg += f", {len(level_names)} layers, {len(groups)} groups, {ncol} colours"
+        if rep.get("shells"):
+            closed = sum(1 for x in rep["shells"] if x[1])
+            free = sum(x[4] for x in rep["shells"])
+            msg += (f", {len(rep['shells'])} shells as B-rep ({closed} closed"
+                    + (f", {free} free edges" if free else "") + ")")
         msg += f" to {os.path.basename(self.filepath)} (mm; 1 Blender unit = {s:g} mm)"
         if skipped:
             print("Surfcore export: skipped", ", ".join(skipped))

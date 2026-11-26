@@ -81,6 +81,23 @@ def _domain(knots, degree):
     return knots[degree], knots[len(knots) - degree - 1]
 
 
+def _turned(srf, loops):
+    """A face turned round for the shell: its surface reversed in u (the normal flips) and its loops
+    mirrored to match, each loop's edge uses in the opposite order and direction (the (u, v) curves
+    still run along their edges' model curves)."""
+    du, dv, ku, kv, nu, nv, pts, w = srf
+    a, b = ku[0], ku[-1]
+    ku2 = [a + b - k for k in reversed(ku)]
+    pts2 = [pts[(nu - 1 - i) * nv + j] for i in range(nu) for j in range(nv)]
+    w2 = None if w is None else [w[(nu - 1 - i) * nv + j] for i in range(nu) for j in range(nv)]
+    out = []
+    for lp in loops:
+        out.append([{**u, "forward": u["forward"] if u["vertex"] else not u["forward"],
+                     "uv": [(a + b - p[0], p[1]) for p in u["uv"]][::(-1 if u["vertex"] else 1)]}
+                    for u in reversed(lp)])
+    return (du, dv, ku2, kv, nu, nv, pts2, w2), out
+
+
 class _File:
     """Entities collected in order; each gets its directory pointer (1, 3, 5, ...)."""
 
@@ -190,6 +207,55 @@ class _File:
         v = ["144", str(sde), "1", str(len(holes)), str(outer)] + [str(h) for h in holes]
         return self.add(144, v, top_status, label=label)
 
+    def brep_shell(self, faces, topo, name="", status="00000000", turn_surfaces=True):
+        """A shell as IGES B-rep: vertex list 502, edge list 504 (model curves 126), per face a 128
+        surface, its loops 508 (edge uses with (u, v) curves 126 along the model curves) and a face 510;
+        the shell 514 (form 1 closed, form 2 open; a face turned against its surface normal has
+        orientation flag 0), and around a closed shell a manifold solid 186.
+        faces: [(surface, label, level, colour pointer)] in the order of topo["faces"] (from
+        breptopo.build). The name goes on the 186 (closed) or the 514. Returns the top entity."""
+        sub = "00010000"
+        keep = self.attrs
+        V = topo["vertices"]
+        vl = self.add(502, ["502", str(len(V))] + [_real(c) for p in V for c in p], sub, "VERTEX", form=1,
+                      props=())
+        cdes = [self.polyline(pts, status=sub) for pts, _a, _b in topo["edges"]]
+        ev = ["504", str(len(cdes))]
+        for c, (_p, v0, v1) in zip(cdes, topo["edges"]):
+            ev += [str(c), str(vl), str(v0 + 1), str(vl), str(v1 + 1)]
+        el = self.add(504, ev, sub, "EDGE", form=1, props=()) if cdes else 0
+        face_des = []
+        for (srf, label, level, color), f in zip(faces, topo["faces"]):
+            if f is None or not f["loops"]:
+                continue
+            self.attrs = {"level": level, "color": color, "props": ()}
+            loops = f["loops"]
+            if f["flip"] and turn_surfaces:
+                srf, loops = _turned(srf, loops)
+            sde = self.surface(srf, status=sub, label=label)
+            loop_des = []
+            for lp in loops:
+                v = ["508", str(len(lp))]
+                for u in lp:
+                    pc = self.polyline([(float(x), float(y), 0.0) for x, y in u["uv"]], status="00010500")
+                    if u["vertex"]:
+                        v += ["1", str(vl), str(u["index"] + 1), "1", "1", "0", str(pc)]
+                    else:
+                        v += ["0", str(el), str(u["index"] + 1), "1" if u["forward"] else "0", "1", "0", str(pc)]
+                loop_des.append(self.add(508, v, sub, "LOOP", form=1, props=()))
+            props = (self.name_prop(label),) if label else ()
+            face_des.append((self.add(510, ["510", str(sde), str(len(loop_des)), "1"] + [str(d) for d in loop_des],
+                                      sub, label or "FACE", form=1, props=props), f["flip"]))
+        self.attrs = keep
+        sv = ["514", str(len(face_des))]
+        for d, flip in face_des:
+            sv += [str(d), "0" if flip and not turn_surfaces else "1"]
+        props = (self.name_prop(name),) if name else ()
+        if topo["closed"]:
+            sh = self.add(514, sv, sub, "SHELL", form=1, props=())
+            return self.add(186, ["186", str(sh), "1", "0"], status, name or "SOLID", form=0, props=props)
+        return self.add(514, sv, status, name or "SHELL", form=2, props=props)
+
     # -- output ------------------------------------------------------------------------
     def text(self, file_name="surfcore.igs", author="surfcore", organization="surfcore",
              timestamp=None, resolution=DEFAULT_RESOLUTION, max_coord=1.0, system="Surfcore IGES"):
@@ -222,16 +288,27 @@ class _File:
         return "\n".join(out) + "\n"
 
 
-def write_iges(path, curves=(), surfaces=(), trimmed=(), objects=(), groups=(), level_names=None, **header):
+def write_iges(path, curves=(), surfaces=(), trimmed=(), objects=(), groups=(), level_names=None,
+               evaluate=None, shell_tol=0.1, report=None, **header):
     """curves: [(label, curve)], surfaces: [(label, surface)] (untrimmed),
     trimmed: [(label, surface, loops_uv, loops_3d or None)].
     objects: structured items, dicts with
         kind "curve" | "surface" | "trimmed", geom, loops, loops3d (trimmed),
         name (full name, 406/15), level (int), color ((r, g, b) 0..1, name) or None, hidden (bool),
-        key (anything hashable, for groups).
+        key (anything hashable, for groups), shell (name of its shell, or None).
     groups: [(name, [keys])] -> 402 form 7. level_names: {level: name} -> 406 form 3.
+    evaluate(surface, uvs) -> (points, normals): given, the faces of each shell are written as one
+    B-rep shell (brep_shell, topology from breptopo.build with gaps up to shell_tol); without it every
+    face is a trimmed surface.
+    report: a dict that receives "shells" [(name, closed, faces, edges, free edges)].
     Returns the number of entities written."""
     f = _File()
+    shell_items = {}
+    if evaluate is not None:
+        for ob in objects:
+            if ob.get("shell") and ob["kind"] != "curve":
+                shell_items.setdefault(ob["shell"], []).append(ob)
+    in_shell = {id(ob) for obs in shell_items.values() for ob in obs}
     coords = [0.0]
     for label, srf in surfaces:
         f.surface(srf, label=label)
@@ -246,14 +323,55 @@ def write_iges(path, curves=(), surfaces=(), trimmed=(), objects=(), groups=(), 
     for lv, nm in sorted((level_names or {}).items()):
         if lv > 0 and nm:
             f.level_name(lv, nm)
+    def color_of(ob):
+        if ob.get("color") is None:
+            return 0
+        rgb, cname = ob["color"]
+        ck = (tuple(round(float(c), 4) for c in rgb[:3]), cname or "")
+        if ck not in colors:
+            colors[ck] = f.color(ck[0], ck[1])
+        return colors[ck]
+    shells_done = []
+    for sname, obs in shell_items.items():
+        try:
+            try:
+                from . import breptopo
+            except ImportError:
+                import breptopo
+            loops = []
+            for ob in obs:
+                g = ob["geom"]
+                if ob["kind"] == "trimmed" and ob.get("loops"):
+                    loops.append([list(map(tuple, lp)) for lp in ob["loops"]])
+                else:
+                    (u0, u1), (v0, v1) = _domain(g[2], g[0]), _domain(g[3], g[1])
+                    loops.append([[(u0, v0), (u1, v0), (u1, v1), (u0, v1)]])
+            topo = breptopo.build(loops, lambda i, uv: evaluate(obs[i]["geom"], uv), shell_tol)
+            if not topo["edges"]:
+                raise ValueError("no edges")
+        except Exception as e:  # the faces are written as trimmed surfaces instead
+            print(f"Surfcore IGES: shell {sname} written as separate surfaces ({e})")
+            in_shell -= {id(ob) for ob in obs}
+            continue
+        first = obs[0]
+        faces = [(ob["geom"], ob.get("label") or ob.get("name") or "", int(ob.get("level") or 0), color_of(ob))
+                 for ob in obs]
+        f.attrs = {"level": int(first.get("level") or 0), "color": color_of(first), "props": ()}
+        de = f.brep_shell(faces, topo, name=sname,
+                          status="01000000" if all(ob.get("hidden") for ob in obs) else "00000000")
+        f.attrs = {}
+        for ob in obs:
+            coords += [abs(c) for p in ob["geom"][6] for c in p]
+            if ob.get("key") is not None and de not in by_key.get(ob["key"], []):
+                by_key.setdefault(ob["key"], []).append(de)
+        shells_done.append((sname, topo["closed"], sum(x is not None for x in topo["faces"]), len(topo["edges"]),
+                            topo["free"]))
+    if report is not None:
+        report["shells"] = shells_done
     for ob in objects:
-        col = 0
-        if ob.get("color") is not None:
-            rgb, cname = ob["color"]
-            ck = (tuple(round(float(c), 4) for c in rgb[:3]), cname or "")
-            if ck not in colors:
-                colors[ck] = f.color(ck[0], ck[1])
-            col = colors[ck]
+        if id(ob) in in_shell:
+            continue
+        col = color_of(ob)
         name = ob.get("name") or ""
         props = (f.name_prop(name),) if name else ()
         label = ob.get("label") or name
