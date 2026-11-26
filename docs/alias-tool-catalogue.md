@@ -8,6 +8,8 @@ Status: [x] built and checked (against Alias where noted), [p] first working pro
 
 Packages (`surfcore_surfacing-<version>-windows-x64.zip`, with a `.sha256`) are saved in the project folder and copied to the maintainer's shared folder.
 
+**v0.136.0 (2026-11-26): Pick CV with a box picks every CV in the box** (user report): CVs lying on each other (the shared edge of two surfaces) or behind each other were picked only once, as Blender's box select keeps one per pixel, and CVs under another surface not at all. Shell Stitch no longer reports gaps on small parts (its search reached the parallel edges).
+
 **v0.135.0 (2026-11-26): Shells as IGES B-rep** (alias_check/IGES_BREP_2027.md): the IGES export writes each shell (Shell Stitch) with shared edges, as a solid (186) when it is closed, if Shells as B-rep is on; the import reads B-rep faces (510) and shells (514 / 186) back into shells. Alias reads the test shells as closed / open shells with the right faces and open edges. Fix: Shell Stitch counted no shared edges on small parts.
 
 **v0.134.0 (2026-11-26): Mesh Cut, Mesh Merge, Mesh Weld Vertices as Alias' help describes them**; Mesh Intersect also between meshes and surfaces, and its curves no longer break into pieces.
@@ -108,6 +110,7 @@ Working notes for Alias checks:
 ## 0b. Pick Chain (user request, high priority)
 - [x] Pick Chain with Position (G0) and Tangent (G1) criteria and Alias' options; Grow / Shrink; trimmed edges; Ctrl+click adds a chain.
 - [x] Pick Mask (v0.124.0, alias_check/PICK_2027.md): Pick Component with Alias' option box (types, Surface Types Multi Span / Single Span / Trimmed / All; defaults all on and All), Pick Locator (Measurement / Deviation / Others), Face, Cloud, All Objects/Lights, Pick by Shader, Pick by Layer, Pick Visible (only what is seen), palette order as Alias; the modes Object, Template, CV, Hull, Edge, Curve on Surface, Curves, Surfaces (since v0.37.0). Blend Point: Blend Curve Edit picks blend points.
+- [x] Pick CV with a box (v0.136.0, user report): every CV inside the box is picked (Set / Add) or unpicked (Subtract), also those Blender's Edit Mode box select leaves out because another CV lies on the same pixel: coincident CVs on the shared edge of two surfaces, CVs behind each other in an orthographic view, and CVs hidden under another surface (Blender's box with X-ray off skips them). Checked with a real mouse box in Blender (two surfaces sharing an edge: all four CVs picked; Blender's box alone picked two) and in the smoke test (the edge covered by a third surface: all four; also Subtract).
 - [p] Edit Point (v0.41.0): a tool that drags the edit points of curves; the curve passes through the new point, the other edit points and the knots stay (least change of the CVs). Smoke test; not compared with Alias.
 - [p] Selection Set (v0.49.0): save the pick under a name, pick / add / delete saved sets. Not compared with Alias.
 - [ ] Pick Reference (reference files), Curve on Surface's options Visual / Geometry, Pick Object's Filter unpickable layers, Face Loop, Subdiv picks: not built.

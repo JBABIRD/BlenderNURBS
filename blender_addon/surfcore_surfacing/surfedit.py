@@ -1070,7 +1070,7 @@ class SURFCORE_OT_shell_stitch(_SEdit, bpy.types.Operator):
                 coll.objects.link(d)
             o["sc_shell"] = coll.name
         faces = [(sworld(o), current_loops(o)) for o in ss]
-        contacts = _sc().face_contacts(faces, max(self.gap * 10, 1e-6))
+        contacts = _sc().face_contacts(faces, max(self.gap * 2, 1e-6))   # 10x reached parallel edges of small parts
         bad = [c for c in contacts if c[2] > self.gap]
         self.report({'INFO'}, f"Shell '{coll.name}': {len(ss)} surfaces, {len(contacts)} shared edges"
                     + (f", {len(bad)} with gaps above the tolerance" if bad else ""))
