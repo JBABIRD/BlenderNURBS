@@ -8,6 +8,8 @@ Status: [x] built and checked (against Alias where noted), [p] first working pro
 
 Packages (`surfcore_surfacing-<version>-windows-x64.zip`, with a `.sha256`) are saved in the project folder and copied to the maintainer's shared folder.
 
+**v0.135.0 (2026-11-26): Shells as IGES B-rep** (alias_check/IGES_BREP_2027.md): the IGES export writes each shell (Shell Stitch) with shared edges, as a solid (186) when it is closed, if Shells as B-rep is on; the import reads B-rep faces (510) and shells (514 / 186) back into shells. Alias reads the test shells as closed / open shells with the right faces and open edges. Fix: Shell Stitch counted no shared edges on small parts.
+
 **v0.134.0 (2026-11-26): Mesh Cut, Mesh Merge, Mesh Weld Vertices as Alias' help describes them**; Mesh Intersect also between meshes and surfaces, and its curves no longer break into pieces.
 
 **v0.133.0 (2026-11-26): Diagnostic Shade > Clay w/ AO** (clay colour with occlusion, Blender's Solid shading with cavity).
@@ -100,6 +102,7 @@ Working notes for Alias checks:
 - [ ] Direct .wire import: not built. Alias ships Autodesk's OpenModel SDK (ODS/Common/include, libalias_api), which can read .wire files. The Learning Edition stamps its files "LearningEdition" and limits export to .wire. Wait for the user to check the licence before building anything (2026-11-13).
 - [p] STEP import (v0.14.0): B-spline, plane, cylinder and cone faces with edge loops. Spheres, tori and swept surfaces are skipped; colours are not read.
 - [x] Trimmed surfaces in our own IGES export (v0.19.2): IGES 144 with parameter-space trim curves; Alias 2027 reads them trimmed (alias_check/roundtrip).
+- [x] Shells as IGES B-rep (v0.135.0, breptopo.py, export option Shells as B-rep with a shell tolerance, default 0.1 mm; off by default, then shells are trimmed surfaces as before): each shell's faces become faces 510 with loops 508 over shared edges (504, model curves 126) and vertices (502), the shell 514 (closed: form 1 inside a manifold solid 186; open: form 2); faces are oriented alike and, for a closed shell, outwards (a turned face is written with its surface reversed in u). The import reads 510 / 514 / 186 (loops from the (u, v) curves, else the projected edge curves) and puts each shell's faces into a shell collection. Checked in Alias 2027 (alias_check/IGES_BREP_2027.md): a cube and a can (cylinder with its seam and round caps) come in as CLOSED shells with 6 and 3 faces and no open edges, an open box as OPEN with 5 faces and 4 open edges. Tests: dev/test_breptopo.py, Rust iges_read (surfcore/tests/data_brep.igs, also a fuzz seed), smoke test (round trip of two closed shells: volumes as before).
 - [x] Units (v0.18.6): files are in mm like Alias. Export writes mm using the scene's Unit Scale (1 Blender unit = 1000 x Unit Scale mm: 1000 mm in a default scene, 1 mm with Unit Scale 0.001). Import converts the file's unit (IGES flags 1-11 and named units, STEP SI prefixes, inch, foot) to scene units by default; "Keep numbers" is still available. v0.18.7: tool defaults and settings are real lengths (Alias values in mm, converted to the scene's units when a tool starts; the last used value is remembered as a length). Position tolerance and Pick Chain gap 0.01 mm, Surface Fillet radius 10 mm as Alias. v0.18.6 also fixed the import operators (the STEP class subclassed the IGES operator, which broke IGES import in Blender 5.2).
 
 ## 0b. Pick Chain (user request, high priority)
@@ -237,7 +240,7 @@ Security (v0.115.0, docs/security_review_2026-11-25.md, SECURITY.md): the IGES a
 2. Side-by-side checks in Alias done for Rail, Surface Fillet, Tube Flange, Draft, Trim Convert, the IGES round trip (2026-11-09/10), and on 2026-11-11 Stretch, Transform Curve, Curve Section, Rebuild, Planarize, Fit Curve, Blend Curve, Offset, Set Planar, Extend, Attach, Bridge Fillet and Panel Gap. Open: the fillet span count on curved inputs (not the tangent tolerance), Rebuild Uniform's and Fit Curve's rules, Bridge Fillet's arc approximation (highest CV). Tubular Offset done on 2026-11-12.
 3. Alias results still missing: Profile Blend, Variable fillet. (Multi Blend four-sided: Alias builds nothing on the test part, 2026-11-26.) (Symmetric Fillet compared CV by CV on 2026-11-12.)
 4. Missing tools: Stitch And Seam (interior trim: grooves, bulges, stitch instances), variable-radius points picked by clicking along a fillet (typed points since v0.79.0). (Three-sided Trim Convert: Alias refuses it too.)
-5. (trimmed IGES export done 2026-11-10) Shell topology (shared edges) in the IGES export; STEP export is out of scope until asked.
+5. (trimmed IGES export done 2026-11-10; shells as B-rep done 2026-11-26, v0.135.0) STEP export is out of scope until asked.
 6. The rest of the Mesh palette.
 
 ## Out of scope for now

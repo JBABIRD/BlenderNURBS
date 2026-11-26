@@ -199,7 +199,7 @@ fn run_one(text: String, step: bool) -> Result<(), String> {
 fn seeds() -> Vec<(&'static str, String, bool)> {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/");
     let mut v = Vec::new();
-    for (name, step) in [("data_tray.igs", false), ("data_struct90.igs", false), ("data_struct91.igs", false), ("data_plate.stp", true)] {
+    for (name, step) in [("data_tray.igs", false), ("data_struct90.igs", false), ("data_struct91.igs", false), ("data_brep.igs", false), ("data_plate.stp", true)] {
         v.push((name, std::fs::read_to_string(format!("{dir}{name}")).unwrap(), step));
     }
     v

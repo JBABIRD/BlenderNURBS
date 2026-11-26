@@ -1744,6 +1744,61 @@ def _sb_shells():
     return A, B
 
 
+def t_shell_iges_brep():
+    """IGES export of shells as B-rep (Shells as B-rep): a closed shell becomes a manifold solid 186 around a
+    shell 514 of faces 510 with shared edges (504) and vertices (502); importing the file gives the same
+    shells back, faces turned outwards (volumes positive and as before)."""
+    import tempfile
+    me = sys.modules[M + ".measure"]
+    seen = {o.name for o in bpy.data.objects}
+    seen_c = {c.name for c in bpy.data.collections}
+    out = os.path.join(tempfile.gettempdir(), "surfcore_smoke_brep.igs")
+
+    def vol(obs):
+        ctx.view_layer.update()
+        return sum(me._mesh_area_volume(root.display_child(o))[1] for o in obs) / k ** 3
+    try:
+        A, B = _sb_shells()
+        va, vb = vol(A), vol(B)
+        pick(A + B)
+        r = bpy.ops.surfcore.export_iges('EXEC_DEFAULT', filepath=out, scope="SELECTED", shells=True)
+        types = {}
+        lines = open(out, encoding="ascii").read().splitlines()
+        dl = [ln for ln in lines if len(ln) >= 73 and ln[72] == "D"]
+        for a in dl[0::2]:
+            t = int(a[:8])
+            types[t] = types.get(t, 0) + 1
+        el = [int(x) for ln in lines if len(ln) >= 73 and ln[72] == "P" and ln.startswith("504,")
+              for x in ln[:64].split(",")[1:2]]
+        ok_file = (r == {'FINISHED'} and types.get(186) == 2 and types.get(514) == 2 and types.get(510) == 12
+                   and types.get(502) == 2 and types.get(504) == 2 and types.get(144, 0) == 0 and sorted(el) == [12, 12])
+        check("IGES export, Shells as B-rep: two closed shells as solids 186 / shells 514 with 12 faces 510, "
+              "12 shared edges each, no trimmed surfaces 144", ok_file, f"{r} {types} edges {el}")
+        for o in [o for o in bpy.data.objects if o.name not in seen]:
+            bpy.data.objects.remove(o)
+        for c in [c for c in bpy.data.collections if c.name not in seen_c]:
+            bpy.data.collections.remove(c)
+        seen2 = {o.name for o in bpy.data.objects}
+        r2 = bpy.ops.surfcore.import_iges('EXEC_DEFAULT', filepath=out)
+        new = [o for o in bpy.data.objects if o.name not in seen2 and root.is_surface(o)]
+        shells = {}
+        for o in new:
+            shells.setdefault(o.get("sc_shell"), []).append(o)
+        sizes = sorted(len(v) for n, v in shells.items() if n)
+        vols = sorted(round(vol(v), 3) for n, v in shells.items() if n)
+        want = sorted([round(abs(va), 3), round(abs(vb), 3)])
+        check("IGES import of the B-rep: two shells of six surfaces, faces outwards (volumes as before)",
+              r2 == {'FINISHED'} and sizes == [6, 6] and vols == want and None not in shells,
+              f"{r2} shells {sizes}, volumes {vols} (want {want})")
+    finally:
+        if os.path.exists(out):
+            os.remove(out)
+        for o in [o for o in bpy.data.objects if o.name not in seen]:
+            bpy.data.objects.remove(o)
+        for c in [c for c in bpy.data.collections if c.name not in seen_c]:
+            bpy.data.collections.remove(c)
+
+
 def t_shell_boolean():
     me = sys.modules[M + ".measure"]
 
@@ -3307,7 +3362,7 @@ def t_diagnostics():
 before = {o.name for o in bpy.data.objects}
 for name, fn in (("Add Points", t_add_points), ("Combine", t_combine), ("Stretch/Transform", t_stretch_transform),
                  ("Section/Sort", t_section_sort), ("Rebuild/Planarize/Offset", t_rebuild_planarize_offset),
-                 ("Blend", t_blend), ("Extend", t_extend), ("Attach", t_attach), ("Sketch", t_sketch), ("Surfaces", t_surfaces), ("Extrude tilt", t_extrude_tilt),("Rail/Draft", t_rail_draft), ("Skin/Revolve/Square", t_skin_revolve_square), ("Surface offset", t_surface_offset), ("Symmetric fillet", t_symmetric_fillet), ("Symmetric fillet line", t_symmetric_fillet_line), ("Symmetric fillet G3", t_symmetric_fillet_g3), ("Symmetric fillet Alias CVs", t_symmetric_fillet_alias_cvs),("Measure", t_measure), ("Pick modes", t_pick_modes), ("Surface from mesh", t_surface_from_mesh), ("Edit point", t_edit_point), ("Variable offset", t_variable_offset), ("Combine surfaces", t_combine_surfaces), ("Geometry mapping", t_geometry_mapping), ("Intersect", t_intersect), ("Place", t_place), ("Mesh tools", t_mesh_tools), ("Bevel", t_bevel), ("Variable fillet", t_variable_fillet), ("Fillet retrim", t_fillet_retrim), ("Variable fillet mid", t_variable_fillet_mid), ("Variable fillet points", t_variable_fillet_points), ("Rotational scale", t_rotational_scale), ("Multi blend", t_multi_blend), ("Multi blend three", t_multi_blend_three), ("Multi blend five", t_multi_blend_five), ("Bridge fillet", t_bridge_fillet), ("Panel gap", t_panel_gap), ("Panel gap Alias", t_panel_gap_alias), ("Tubular offset Alias", t_tubular_offset_alias), ("Tubular offset groove", t_tubular_offset_groove), ("Profile blend", t_profile_blend), ("Profile blend two", t_profile_blend_two), ("Shell boolean", t_shell_boolean), ("Shell boolean pole", t_shell_boolean_pole), ("Alias ids", t_alias_ids), ("Structured IGES", t_structured_iges), ("Fillet sets", t_fillet_sets), ("4 Point Surface", t_four_point_surface), ("Diagnostics", t_diagnostics), ("Curve align", t_curve_align), ("CAD exchange", t_cad_exchange), ("Curve trim", t_curve_trim), ("Offset history", t_offset_history), ("Offset trim", t_offset_trim), ("Trim and offset batch", t_batch_trim_offset), ("Align compatible", t_align_compatible), ("Rail continuity", t_rail_continuity), ("Trim types", t_trim_types), ("Trim convert", t_trim_convert), ("Draft options", t_draft_options), ("Fillet trimmed input", t_fillet_trimmed_input), ("Evaluate trims", t_evaluate_trims), ("Rail three generations", t_rail_three_generations), ("Trim Alias", t_trim_alias), ("Trim Convert Alias", t_trim_convert_alias), ("Fillet width", t_fillet_width), ("Inside fast", t_inside_fast), ("Align face", t_align_face), ("Curvature eval", t_curvature_eval), ("Draft eval", t_draft_eval), ("Palette UI", t_palette_ui), ("Isophotes", t_isophotes), ("Pick tools", t_pick_tools), ("Iso Angle", t_iso_angle), ("Zebra", t_zebra), ("Orientation", t_orientation), ("Locators follow", t_locators_follow), ("COS offset", t_cos_offset), ("Rebuild match", t_rebuild_match), ("Clay", t_clay), ("Mesh cut", t_mesh_cut)):
+                 ("Blend", t_blend), ("Extend", t_extend), ("Attach", t_attach), ("Sketch", t_sketch), ("Surfaces", t_surfaces), ("Extrude tilt", t_extrude_tilt),("Rail/Draft", t_rail_draft), ("Skin/Revolve/Square", t_skin_revolve_square), ("Surface offset", t_surface_offset), ("Symmetric fillet", t_symmetric_fillet), ("Symmetric fillet line", t_symmetric_fillet_line), ("Symmetric fillet G3", t_symmetric_fillet_g3), ("Symmetric fillet Alias CVs", t_symmetric_fillet_alias_cvs),("Measure", t_measure), ("Pick modes", t_pick_modes), ("Surface from mesh", t_surface_from_mesh), ("Edit point", t_edit_point), ("Variable offset", t_variable_offset), ("Combine surfaces", t_combine_surfaces), ("Geometry mapping", t_geometry_mapping), ("Intersect", t_intersect), ("Place", t_place), ("Mesh tools", t_mesh_tools), ("Bevel", t_bevel), ("Variable fillet", t_variable_fillet), ("Fillet retrim", t_fillet_retrim), ("Variable fillet mid", t_variable_fillet_mid), ("Variable fillet points", t_variable_fillet_points), ("Rotational scale", t_rotational_scale), ("Multi blend", t_multi_blend), ("Multi blend three", t_multi_blend_three), ("Multi blend five", t_multi_blend_five), ("Bridge fillet", t_bridge_fillet), ("Panel gap", t_panel_gap), ("Panel gap Alias", t_panel_gap_alias), ("Tubular offset Alias", t_tubular_offset_alias), ("Tubular offset groove", t_tubular_offset_groove), ("Profile blend", t_profile_blend), ("Profile blend two", t_profile_blend_two), ("Shell boolean", t_shell_boolean), ("Shell boolean pole", t_shell_boolean_pole), ("Alias ids", t_alias_ids), ("Structured IGES", t_structured_iges), ("Fillet sets", t_fillet_sets), ("4 Point Surface", t_four_point_surface), ("Diagnostics", t_diagnostics), ("Curve align", t_curve_align), ("CAD exchange", t_cad_exchange), ("Curve trim", t_curve_trim), ("Offset history", t_offset_history), ("Offset trim", t_offset_trim), ("Trim and offset batch", t_batch_trim_offset), ("Align compatible", t_align_compatible), ("Rail continuity", t_rail_continuity), ("Trim types", t_trim_types), ("Trim convert", t_trim_convert), ("Draft options", t_draft_options), ("Fillet trimmed input", t_fillet_trimmed_input), ("Evaluate trims", t_evaluate_trims), ("Rail three generations", t_rail_three_generations), ("Trim Alias", t_trim_alias), ("Trim Convert Alias", t_trim_convert_alias), ("Fillet width", t_fillet_width), ("Inside fast", t_inside_fast), ("Align face", t_align_face), ("Curvature eval", t_curvature_eval), ("Draft eval", t_draft_eval), ("Palette UI", t_palette_ui), ("Isophotes", t_isophotes), ("Pick tools", t_pick_tools), ("Iso Angle", t_iso_angle), ("Zebra", t_zebra), ("Orientation", t_orientation), ("Locators follow", t_locators_follow), ("COS offset", t_cos_offset), ("Rebuild match", t_rebuild_match), ("Clay", t_clay), ("Mesh cut", t_mesh_cut), ("Shell IGES B-rep", t_shell_iges_brep)):
     run(name, fn)
 # clean up: everything this test made (new objects), the section collections it created, the build state
 for o in [o for o in bpy.data.objects if o.name not in before]:

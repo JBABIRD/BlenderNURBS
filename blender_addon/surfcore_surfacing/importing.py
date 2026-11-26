@@ -314,8 +314,10 @@ class _ImportCAD:
             warnings = list(warnings)
             scale = unit_mm / mm_per_unit(context.scene) if self.units == "SCENE" else 1.0
             name = os.path.splitext(os.path.basename(path))[0]
+            shells = []
             if structure is not None:
-                fmeta, cmeta, groups, level_names = structure
+                fmeta, cmeta, groups, level_names = structure[:4]
+                shells = list(structure[4]) if len(structure) > 4 else []
             else:
                 fmeta, cmeta, groups, level_names = [None] * len(faces), [None] * len(curves), [], []
             if not self.curves:
@@ -393,6 +395,22 @@ class _ImportCAD:
                 place(ob, fmeta[k], color)
                 made.append(ob)
                 totals[0] += 1
+            # B-rep shells: their faces in a shell collection (as Shell Stitch); faces on a layer stay
+            # on it and are linked into the shell too
+            obj_of = {fmeta[k][0]: made[k] for k in range(len(faces)) if fmeta[k] is not None}
+            for sname, members in shells:
+                obs = [obj_of[d] for d in members if d in obj_of]
+                if not obs:
+                    continue
+                scoll = bpy.data.collections.new(sname)
+                context.scene.collection.children.link(scoll)
+                for o in obs:
+                    o["sc_shell"] = scoll.name
+                    for o2 in [o] + [d for d in o.children if d.get("sc_display")]:
+                        if list(o2.users_collection) == [coll]:
+                            coll.objects.unlink(o2)
+                        if o2.name not in scoll.objects:
+                            scoll.objects.link(o2)
             for k, (label, c) in enumerate(curves):
                 deg, knots, pts, w = c
                 pts = [tuple(x * scale for x in p) for p in pts]

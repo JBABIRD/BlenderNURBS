@@ -737,7 +737,7 @@ pub fn read_step(text: &str) -> Result<IgesModel, Error> {
             }
         }
     }
-    let mut m = IgesModel { faces, curves, unit_mm, warnings, groups: Vec::new(), level_names: Vec::new() };
+    let mut m = IgesModel { faces, curves, unit_mm, warnings, groups: Vec::new(), level_names: Vec::new(), shells: Vec::new() };
     crate::iges_read::sanitize(&mut m);
     Ok(m)
 }

@@ -8,6 +8,10 @@
 //! as polylines in the surface's (u, v) parameter space: one outer loop (the natural
 //! boundary when the file says so) and any number of holes. When a trim curve is only
 //! given in model space, it is projected onto the surface.
+//!
+//! B-rep shells: faces (510) with their loops (508: edge uses of edge lists 504, with
+//! parameter-space curves) come back as trimmed faces too; shells (514, also inside a manifold
+//! solid 186) are reported as lists of their faces.
 
 use std::collections::HashMap;
 
@@ -59,6 +63,9 @@ pub struct IgesModel {
     pub groups: Vec<(String, Vec<usize>)>,
     /// Level names (406 form 3 on that level).
     pub level_names: Vec<(i64, String)>,
+    /// B-rep shells (514, named by the 186 solid around them or by themselves): name and the DE
+    /// numbers of their faces (510).
+    pub shells: Vec<(String, Vec<usize>)>,
 }
 
 #[allow(dead_code)]
@@ -254,6 +261,9 @@ impl Reader {
                 12 + k + m + 2 + (k + 1) * 4
             }
             144 => 5 + n(3),
+            510 => 4 + n(2),
+            514 => 2 + n(1).checked_mul(2)?,
+            186 => 4 + n(3).checked_mul(2)?,
             402 | 102 => 2 + n(1),
             110 => 7,
             100 => 8,
@@ -488,6 +498,101 @@ impl Reader {
     }
 }
 
+impl Reader {
+    /// Model-space curve of edge `ndx` (1-based) of an edge list (504).
+    fn edge_curve(&self, list: usize, ndx: usize) -> Result<usize, Error> {
+        let p = self.p(list).ok_or_else(|| Error::Invalid("edge list missing".into()))?;
+        if self.etype(list) != 504 {
+            return Err(Error::Invalid("loop edge is not an edge list (504)".into()));
+        }
+        let n = cnt(pget(p, 1));
+        if ndx == 0 || ndx > n {
+            return Err(bad_params());
+        }
+        Ok(cnt(pget(p, 2 + 5 * (ndx - 1))))
+    }
+
+    /// A B-rep loop (508) as a closed (u, v) polyline: the edge uses in order, each from its
+    /// parameter-space curves (they run along the edge's model curve, reversed when the use's
+    /// orientation flag is 0), else from the model curve projected onto the surface.
+    fn brep_loop(&self, de: usize, surf: &NurbsSurface) -> Result<Vec<(f64, f64)>, Error> {
+        let p = self.p(de).ok_or_else(|| Error::Invalid("loop missing".into()))?;
+        if self.etype(de) != 508 {
+            return Err(Error::Invalid("face boundary is not a loop (508)".into()));
+        }
+        let n = cnt(pget(p, 1)).min(p.len());
+        let mut idx = 2;
+        let mut out: Vec<(f64, f64)> = Vec::new();
+        for _ in 0..n {
+            if idx + 5 > p.len() {
+                return Err(bad_params());
+            }
+            let typ = int(pget(p, idx));
+            let edge = cnt(pget(p, idx + 1));
+            let ndx = cnt(pget(p, idx + 2));
+            let forward = int(pget(p, idx + 3)) != 0;
+            let k = cnt(pget(p, idx + 4)).min(p.len());
+            idx += 5;
+            let psc: Vec<usize> = (0..k).map(|j| cnt(pget(p, idx + 2 * j + 1))).collect();
+            idx += 2 * k;
+            if typ != 0 && psc.is_empty() {
+                continue; // a vertex use (a pole) adds no boundary unless it has a (u, v) curve
+            }
+            let mut pts: Vec<(f64, f64)> = Vec::new();
+            if !psc.is_empty() {
+                for c in psc {
+                    for piece in self.curve_pieces(c, false, 0)? {
+                        pts.extend(piece.polyline(24).into_iter().map(|q| (q.x, q.y)));
+                    }
+                }
+            } else {
+                let curv = self.edge_curve(edge, ndx)?;
+                let mut guess = None;
+                for piece in self.curve_pieces(curv, true, 0)? {
+                    for q in piece.polyline(24) {
+                        let uv = project_uv(surf, q, guess);
+                        guess = Some(uv);
+                        pts.push(uv);
+                    }
+                }
+            }
+            if !forward {
+                pts.reverse();
+            }
+            for q in pts {
+                push_unique(&mut out, q);
+            }
+        }
+        Ok(out)
+    }
+
+    /// A B-rep face (510): its surface's DE, the surface and its loops (outer first; the natural
+    /// boundary when the file names no outer loop), and whether that outer loop is the natural boundary.
+    #[allow(clippy::type_complexity)]
+    fn brep_face(&self, de: usize) -> Result<(usize, NurbsSurface, Vec<Vec<(f64, f64)>>, bool), Error> {
+        let p = self.p(de).ok_or_else(|| Error::Invalid("face missing".into()))?;
+        let sptr = cnt(pget(p, 1));
+        let n = cnt(pget(p, 2)).min(p.len());
+        let has_outer = int(pget(p, 3)) != 0;
+        let surf = self.surface(sptr)?;
+        let mut loops = Vec::new();
+        if !has_outer {
+            loops.push(natural_loop(&surf));
+        }
+        for k in 0..n {
+            let l = self.brep_loop(cnt(pget(p, 4 + k)), &surf)?;
+            if l.len() >= 3 {
+                loops.push(l);
+            }
+        }
+        if loops.is_empty() {
+            loops.push(natural_loop(&surf));
+        }
+        let natural = !has_outer && loops.len() == 1;
+        Ok((sptr, surf, loops, natural))
+    }
+}
+
 fn push_unique(v: &mut Vec<(f64, f64)>, p: (f64, f64)) {
     if let Some(l) = v.last() {
         if (l.0 - p.0).abs() < 1e-14 && (l.1 - p.1).abs() < 1e-14 {
@@ -701,6 +806,120 @@ pub fn read_iges(text: &str) -> Result<IgesModel, Error> {
             faces.push(ImportedFace { label, surface: surf, loops, natural, color: meta.color, meta });
         }
     }
+    // B-rep: faces turned round by their shell (514 orientation flag 0) come back turned round
+    let mut turned: std::collections::HashSet<usize> = std::collections::HashSet::new();
+    for &de in &keys {
+        if rd.etype(de) == 514 {
+            let p = rd.p(de).cloned().unwrap_or_default();
+            let n = cnt(pget(&p, 1)).min(p.len());
+            for k in 0..n {
+                if int(pget(&p, 3 + 2 * k)) == 0 {
+                    turned.insert(cnt(pget(&p, 2 + 2 * k)));
+                }
+            }
+        }
+    }
+    let mut brep_faces: std::collections::HashSet<usize> = std::collections::HashSet::new();
+    for &de in &keys {
+        match rd.etype(de) {
+            504 => {
+                // the edges' model curves belong to the B-rep, not to the free curves
+                let p = rd.p(de).cloned().unwrap_or_default();
+                let n = cnt(pget(&p, 1)).min(p.len());
+                for k in 0..n {
+                    used.insert(cnt(pget(&p, 2 + 5 * k)));
+                }
+            }
+            508 => {
+                let p = rd.p(de).cloned().unwrap_or_default();
+                let n = cnt(pget(&p, 1)).min(p.len());
+                let mut idx = 2;
+                for _ in 0..n {
+                    let k = cnt(pget(&p, idx + 4)).min(p.len());
+                    for j in 0..k {
+                        used.insert(cnt(pget(&p, idx + 5 + 2 * j + 1)));
+                    }
+                    idx += 5 + 2 * k;
+                    if idx > p.len() {
+                        break;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    for &de in &keys {
+        if rd.etype(de) != 510 {
+            continue;
+        }
+        match rd.brep_face(de) {
+            Ok((sptr, mut surf, mut loops, natural)) => {
+                used.insert(sptr);
+                if turned.contains(&de) {
+                    // reversed_u mirrors u over the whole knot range
+                    let (u0, u1) = (surf.knots_u[0], surf.knots_u[surf.knots_u.len() - 1]);
+                    surf = surf.reversed_u();
+                    for l in loops.iter_mut() {
+                        for q in l.iter_mut() {
+                            q.0 = u0 + u1 - q.0;
+                        }
+                    }
+                }
+                let label = rd
+                    .name_prop(de)
+                    .or_else(|| rd.name_prop(sptr))
+                    .or_else(|| rd.name(de))
+                    .or_else(|| rd.name(sptr))
+                    .unwrap_or_else(|| format!("face{de}"));
+                let mut meta = rd.meta(de);
+                if meta.level == 0 {
+                    meta.level = rd.dirs.get(&sptr).map_or(0, |b| b.level);
+                }
+                meta.color = meta.color.or_else(|| rd.color(sptr));
+                base_of.insert(sptr, de);
+                brep_faces.insert(de);
+                faces.push(ImportedFace { label, surface: surf, loops, natural, color: meta.color, meta });
+            }
+            Err(e) => rd.warnings.push(format!("B-rep face {de}: {e}")),
+        }
+    }
+    // shells: named by the solid (186) around them, else by themselves
+    let mut solid_of: HashMap<usize, usize> = HashMap::new();
+    for &de in &keys {
+        if rd.etype(de) == 186 {
+            let p = rd.p(de).cloned().unwrap_or_default();
+            solid_of.insert(cnt(pget(&p, 1)), de);
+            let nv = cnt(pget(&p, 3)).min(p.len());
+            for k in 0..nv {
+                solid_of.entry(cnt(pget(&p, 4 + 2 * k))).or_insert(de);
+            }
+        }
+    }
+    let mut shells = Vec::new();
+    let mut shell_of: HashMap<usize, Vec<usize>> = HashMap::new(); // 514 / 186 DE -> its faces
+    for &de in &keys {
+        if rd.etype(de) != 514 {
+            continue;
+        }
+        let p = rd.p(de).cloned().unwrap_or_default();
+        let n = cnt(pget(&p, 1)).min(p.len());
+        let members: Vec<usize> = (0..n).map(|k| cnt(pget(&p, 2 + 2 * k))).filter(|f| brep_faces.contains(f)).collect();
+        if members.is_empty() {
+            continue;
+        }
+        let solid = solid_of.get(&de).copied();
+        let name = solid
+            .and_then(|s| rd.name_prop(s))
+            .or_else(|| rd.name_prop(de))
+            .or_else(|| solid.and_then(|s| rd.name(s)))
+            .or_else(|| rd.name(de))
+            .unwrap_or_else(|| format!("shell{de}"));
+        shell_of.insert(de, members.clone());
+        if let Some(s) = solid {
+            shell_of.entry(s).or_default().extend(members.iter().copied());
+        }
+        shells.push((name, members));
+    }
     // untrimmed surfaces not used by a 144, and independent (status: not subordinate)
     let mut curves = Vec::new();
     for &de in &keys {
@@ -745,7 +964,10 @@ pub fn read_iges(text: &str) -> Result<IgesModel, Error> {
         }
         let mut members = Vec::new();
         rd.group_members(de, 0, &mut members);
-        let members: Vec<usize> = members.into_iter().map(|m| base_of.get(&m).copied().unwrap_or(m)).collect();
+        let members: Vec<usize> = members
+            .into_iter()
+            .flat_map(|m| shell_of.get(&m).cloned().unwrap_or_else(|| vec![base_of.get(&m).copied().unwrap_or(m)]))
+            .collect();
         groups.push((rd.name(de).unwrap_or_else(|| format!("group{de}")), members));
     }
     let mut level_names: Vec<(i64, String)> = Vec::new();
@@ -759,7 +981,7 @@ pub fn read_iges(text: &str) -> Result<IgesModel, Error> {
             }
         }
     }
-    let mut m = IgesModel { faces, curves, unit_mm, warnings: rd.warnings, groups, level_names };
+    let mut m = IgesModel { faces, curves, unit_mm, warnings: rd.warnings, groups, level_names, shells };
     sanitize(&mut m);
     Ok(m)
 }

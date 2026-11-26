@@ -125,3 +125,44 @@ fn huge_hollerith_count_is_no_panic() {
     let t = iges_with(110, "110,18446744073709551615H");
     let _ = read_iges(&t);
 }
+
+/// B-rep shells written by Surfcore's exporter (dev/make_brep_testfile.py): a cube with two faces whose
+/// surfaces face inwards (orientation flag 0 in the shell) and a can (cylinder with its seam, round caps).
+#[test]
+fn reads_brep_shells() {
+    use surfcore::vec3::Vec3;
+    let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data_brep.igs")).unwrap();
+    let m = read_iges(&text).unwrap();
+    assert!(m.warnings.is_empty(), "{:?}", m.warnings);
+    assert_eq!(m.faces.len(), 9);
+    assert!(m.curves.is_empty(), "edge curves are not free curves: {}", m.curves.len());
+    let shells: Vec<(&str, usize)> = m.shells.iter().map(|(n, f)| (n.as_str(), f.len())).collect();
+    assert_eq!(shells, vec![("cube", 6), ("can", 3)]);
+    let face = |name: &str| m.faces.iter().find(|f| f.label == name).unwrap_or_else(|| panic!("{name}"));
+    let outward = |name: &str, centre: Vec3| {
+        let f = face(name);
+        let (u0, u1) = f.surface.domain_u();
+        let (v0, v1) = f.surface.domain_v();
+        let d = f.surface.derivatives((u0 + u1) / 2.0, (v0 + v1) / 2.0, 1);
+        d[1][0].cross(d[0][1]).dot(d[0][0] - centre)
+    };
+    for k in 0..6 {
+        let name = format!("cube_{k}");
+        assert!(outward(&name, Vec3::new(5.0, 5.0, 5.0)) > 0.0, "{name} faces inwards");
+        let f = face(&name);
+        assert_eq!(f.loops.len(), 1);
+        let lp = &f.loops[0];
+        let area: f64 = (0..lp.len()).map(|i| {
+            let (a, b) = (lp[i], lp[(i + 1) % lp.len()]);
+            a.0 * b.1 - b.0 * a.1
+        }).sum::<f64>() / 2.0;
+        assert!((area.abs() - 1.0).abs() < 1e-9, "{name}: loop area {area}");
+    }
+    for name in ["can_side", "can_bottom", "can_top"] {
+        assert!(outward(name, Vec3::new(30.0, 0.0, 10.0)) > 0.0, "{name} faces inwards");
+    }
+    for name in ["can_bottom", "can_top"] {
+        let f = face(name);
+        assert!(!f.natural && f.loops.len() == 1 && f.loops[0].len() >= 48, "{name}: {}", f.loops[0].len());
+    }
+}
