@@ -498,6 +498,113 @@ def t_mesh_tools():
 
 
 
+def t_mesh_cut():
+    """Mesh palette as Alias' help: Mesh Intersect of a mesh with a surface gives a curve on the mesh, Mesh Cut splits
+    the mesh along it into components (still one mesh), a closed curve cuts out a disc; Mesh Merge combines meshes
+    without welding; Mesh Weld Vertices merges the coincident vertices."""
+    import bmesh
+    import math
+
+    def grid(name, shift=(0, 0, 0)):
+        bm = bmesh.new()
+        bmesh.ops.create_grid(bm, x_segments=20, y_segments=20, size=50 * k)
+        bmesh.ops.triangulate(bm, faces=bm.faces)
+        for v in bm.verts:
+            v.co.x += shift[0] * k
+        me = bpy.data.meshes.new(name)
+        bm.to_mesh(me)
+        bm.free()
+        ob = bpy.data.objects.new(name, me)
+        ctx.collection.objects.link(ob)
+        return ob
+    g = grid("SMOKE_cutgrid")
+    # a vertical plane x = 13.3 mm crossing the grid
+    S = (1, 1, [0, 0, 1, 1], [0, 0, 1, 1], 2, 2,
+         [tuple(c * k for c in q) for q in [(13.3, -80, -20), (13.3, 80, -20), (13.3, -80, 20), (13.3, 80, 20)]], None)
+    wall = root.create_cage("SMOKE_cutwall", S, [ctx.collection])
+    root.rebuild_display(wall)
+    ctx.view_layer.update()
+    pick([g, wall])
+    r1 = bpy.ops.surfcore.mesh_intersect('EXEC_DEFAULT')
+    cut1 = [o for o in ctx.selected_objects if "sc_curve" in o]
+    xs = [float(p[0]) / k for p in ce.world(cut1[0])[2]] if cut1 else [0]
+    pick([g] + cut1)
+    r2 = bpy.ops.surfcore.mesh_cut('EXEC_DEFAULT')
+    n1 = len({tuple(sorted(i)) for i in _components(g)})
+    # a closed polygon (degree 1) round (-20, -20) mm, radius 12 mm
+    ring = [(-20 + 12 * math.cos(a), -20 + 12 * math.sin(a), 0.0) for a in np.linspace(0, 2 * math.pi, 41)]
+    c2 = ce.new_curve(ctx, "SMOKE_cutring", sc.curve_from_cvs([tuple(c * k for c in p) for p in ring], 1, "chord"))
+    pick([g, c2])
+    r3 = bpy.ops.surfcore.mesh_cut('EXEC_DEFAULT')
+    comps = _components(g)
+    n2 = len(comps)
+    # the disc: its border lies on the circle
+    disc = min(comps, key=len)
+    V = np.array([g.data.vertices[i].co[:] for i in disc]) / k
+    rad = np.hypot(V[:, 0] + 20, V[:, 1] + 20)
+    ok_cut = r1 == {'FINISHED'} and r2 == {'FINISHED'} and r3 == {'FINISHED'} and n1 == 2 and n2 == 3 \
+        and max(abs(x - 13.3) for x in xs) < 1e-4 and rad.max() < 12.0 + 1e-4 and len(g.data.polygons) > 800
+    check("Mesh Intersect (mesh x surface) and Mesh Cut: a straight cut gives 2 components, a closed curve cuts out "
+          "a disc (3), one mesh", ok_cut, f"{r1} {r2} {r3} comps {n1} {n2}, x {min(xs):.4f}..{max(xs):.4f}, "
+          f"disc r max {rad.max():.4f}, faces {len(g.data.polygons)}")
+    # a curved mesh: a ring projected onto a turned sphere (Mesh Project Curve, degree 3), then cut
+    bm = bmesh.new()
+    bmesh.ops.create_uvsphere(bm, u_segments=48, v_segments=24, radius=50 * k)
+    bmesh.ops.triangulate(bm, faces=bm.faces)
+    me = bpy.data.meshes.new("SMOKE_cutball")
+    bm.to_mesh(me)
+    bm.free()
+    ball = bpy.data.objects.new("SMOKE_cutball", me)
+    ctx.collection.objects.link(ball)
+    ball.location = (200 * k, 100 * k, 0)
+    ball.rotation_euler = (0.3, 0.2, 0.1)
+    ctx.view_layer.update()
+    ring2 = [((200 + 30 * math.cos(a)) * k, (100 + 30 * math.sin(a)) * k, 200 * k) for a in np.linspace(0, 2 * math.pi, 9)]
+    c3 = ce.new_curve(ctx, "SMOKE_cutring2", sc.curve_from_cvs(ring2, 1, "chord"))
+    pick([ball, c3])
+    r6 = bpy.ops.surfcore.mesh_project_curve('EXEC_DEFAULT', sc_view=(0, 0, 1))
+    pc = [o for o in ctx.selected_objects if "sc_curve" in o]
+    pick([ball] + pc)
+    r7 = bpy.ops.surfcore.mesh_cut('EXEC_DEFAULT')
+    nb = len(_components(ball))
+    check("Mesh Cut on a curved mesh along a projected curve: the cap comes off (2 components)",
+          r6 == {'FINISHED'} and r7 == {'FINISHED'} and len(pc) == 1 and nb == 2, f"{r6} {r7} {len(pc)} curves, {nb}")
+    h = grid("SMOKE_cutgrid2", (100, 0, 0))
+    nv = len(g.data.vertices) + len(h.data.vertices)
+    pick([g, h])
+    r4 = bpy.ops.surfcore.mesh_merge('EXEC_DEFAULT')
+    m = ctx.view_layer.objects.active
+    merged = len(m.data.vertices)
+    pick([m])
+    r5 = bpy.ops.surfcore.mesh_weld_vertices('EXEC_DEFAULT')
+    welded = len(m.data.vertices)
+    n3 = len(_components(m))
+    # the cut seams (doubled vertices) and the shared border at x = 50 mm are welded: one piece
+    check("Mesh Merge keeps every vertex, Mesh Weld Vertices merges the coincident ones (cut seams and the shared "
+          "border)", r4 == {'FINISHED'} and r5 == {'FINISHED'} and merged == nv and welded < merged and n3 == 1,
+          f"{nv} -> {merged} -> {welded}, components {n3}")
+
+
+def _components(ob):
+    """Vertex sets of the mesh's connected parts."""
+    me = ob.data
+    parent = list(range(len(me.vertices)))
+
+    def root_(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+    for e in me.edges:
+        a, b = root_(e.vertices[0]), root_(e.vertices[1])
+        if a != b:
+            parent[a] = b
+    out = {}
+    for i in range(len(me.vertices)):
+        out.setdefault(root_(i), []).append(i)
+    return list(out.values())
+
+
 def t_bevel():
     c = ce.new_curve(ctx, "SMOKE_logo", sc.circle_open((0, 0, 0), (0.02, 0, 0), (0, 0, 1), 6, 1))
     pick([c])
@@ -3200,7 +3307,7 @@ def t_diagnostics():
 before = {o.name for o in bpy.data.objects}
 for name, fn in (("Add Points", t_add_points), ("Combine", t_combine), ("Stretch/Transform", t_stretch_transform),
                  ("Section/Sort", t_section_sort), ("Rebuild/Planarize/Offset", t_rebuild_planarize_offset),
-                 ("Blend", t_blend), ("Extend", t_extend), ("Attach", t_attach), ("Sketch", t_sketch), ("Surfaces", t_surfaces), ("Extrude tilt", t_extrude_tilt),("Rail/Draft", t_rail_draft), ("Skin/Revolve/Square", t_skin_revolve_square), ("Surface offset", t_surface_offset), ("Symmetric fillet", t_symmetric_fillet), ("Symmetric fillet line", t_symmetric_fillet_line), ("Symmetric fillet G3", t_symmetric_fillet_g3), ("Symmetric fillet Alias CVs", t_symmetric_fillet_alias_cvs),("Measure", t_measure), ("Pick modes", t_pick_modes), ("Surface from mesh", t_surface_from_mesh), ("Edit point", t_edit_point), ("Variable offset", t_variable_offset), ("Combine surfaces", t_combine_surfaces), ("Geometry mapping", t_geometry_mapping), ("Intersect", t_intersect), ("Place", t_place), ("Mesh tools", t_mesh_tools), ("Bevel", t_bevel), ("Variable fillet", t_variable_fillet), ("Fillet retrim", t_fillet_retrim), ("Variable fillet mid", t_variable_fillet_mid), ("Variable fillet points", t_variable_fillet_points), ("Rotational scale", t_rotational_scale), ("Multi blend", t_multi_blend), ("Multi blend three", t_multi_blend_three), ("Multi blend five", t_multi_blend_five), ("Bridge fillet", t_bridge_fillet), ("Panel gap", t_panel_gap), ("Panel gap Alias", t_panel_gap_alias), ("Tubular offset Alias", t_tubular_offset_alias), ("Tubular offset groove", t_tubular_offset_groove), ("Profile blend", t_profile_blend), ("Profile blend two", t_profile_blend_two), ("Shell boolean", t_shell_boolean), ("Shell boolean pole", t_shell_boolean_pole), ("Alias ids", t_alias_ids), ("Structured IGES", t_structured_iges), ("Fillet sets", t_fillet_sets), ("4 Point Surface", t_four_point_surface), ("Diagnostics", t_diagnostics), ("Curve align", t_curve_align), ("CAD exchange", t_cad_exchange), ("Curve trim", t_curve_trim), ("Offset history", t_offset_history), ("Offset trim", t_offset_trim), ("Trim and offset batch", t_batch_trim_offset), ("Align compatible", t_align_compatible), ("Rail continuity", t_rail_continuity), ("Trim types", t_trim_types), ("Trim convert", t_trim_convert), ("Draft options", t_draft_options), ("Fillet trimmed input", t_fillet_trimmed_input), ("Evaluate trims", t_evaluate_trims), ("Rail three generations", t_rail_three_generations), ("Trim Alias", t_trim_alias), ("Trim Convert Alias", t_trim_convert_alias), ("Fillet width", t_fillet_width), ("Inside fast", t_inside_fast), ("Align face", t_align_face), ("Curvature eval", t_curvature_eval), ("Draft eval", t_draft_eval), ("Palette UI", t_palette_ui), ("Isophotes", t_isophotes), ("Pick tools", t_pick_tools), ("Iso Angle", t_iso_angle), ("Zebra", t_zebra), ("Orientation", t_orientation), ("Locators follow", t_locators_follow), ("COS offset", t_cos_offset), ("Rebuild match", t_rebuild_match), ("Clay", t_clay)):
+                 ("Blend", t_blend), ("Extend", t_extend), ("Attach", t_attach), ("Sketch", t_sketch), ("Surfaces", t_surfaces), ("Extrude tilt", t_extrude_tilt),("Rail/Draft", t_rail_draft), ("Skin/Revolve/Square", t_skin_revolve_square), ("Surface offset", t_surface_offset), ("Symmetric fillet", t_symmetric_fillet), ("Symmetric fillet line", t_symmetric_fillet_line), ("Symmetric fillet G3", t_symmetric_fillet_g3), ("Symmetric fillet Alias CVs", t_symmetric_fillet_alias_cvs),("Measure", t_measure), ("Pick modes", t_pick_modes), ("Surface from mesh", t_surface_from_mesh), ("Edit point", t_edit_point), ("Variable offset", t_variable_offset), ("Combine surfaces", t_combine_surfaces), ("Geometry mapping", t_geometry_mapping), ("Intersect", t_intersect), ("Place", t_place), ("Mesh tools", t_mesh_tools), ("Bevel", t_bevel), ("Variable fillet", t_variable_fillet), ("Fillet retrim", t_fillet_retrim), ("Variable fillet mid", t_variable_fillet_mid), ("Variable fillet points", t_variable_fillet_points), ("Rotational scale", t_rotational_scale), ("Multi blend", t_multi_blend), ("Multi blend three", t_multi_blend_three), ("Multi blend five", t_multi_blend_five), ("Bridge fillet", t_bridge_fillet), ("Panel gap", t_panel_gap), ("Panel gap Alias", t_panel_gap_alias), ("Tubular offset Alias", t_tubular_offset_alias), ("Tubular offset groove", t_tubular_offset_groove), ("Profile blend", t_profile_blend), ("Profile blend two", t_profile_blend_two), ("Shell boolean", t_shell_boolean), ("Shell boolean pole", t_shell_boolean_pole), ("Alias ids", t_alias_ids), ("Structured IGES", t_structured_iges), ("Fillet sets", t_fillet_sets), ("4 Point Surface", t_four_point_surface), ("Diagnostics", t_diagnostics), ("Curve align", t_curve_align), ("CAD exchange", t_cad_exchange), ("Curve trim", t_curve_trim), ("Offset history", t_offset_history), ("Offset trim", t_offset_trim), ("Trim and offset batch", t_batch_trim_offset), ("Align compatible", t_align_compatible), ("Rail continuity", t_rail_continuity), ("Trim types", t_trim_types), ("Trim convert", t_trim_convert), ("Draft options", t_draft_options), ("Fillet trimmed input", t_fillet_trimmed_input), ("Evaluate trims", t_evaluate_trims), ("Rail three generations", t_rail_three_generations), ("Trim Alias", t_trim_alias), ("Trim Convert Alias", t_trim_convert_alias), ("Fillet width", t_fillet_width), ("Inside fast", t_inside_fast), ("Align face", t_align_face), ("Curvature eval", t_curvature_eval), ("Draft eval", t_draft_eval), ("Palette UI", t_palette_ui), ("Isophotes", t_isophotes), ("Pick tools", t_pick_tools), ("Iso Angle", t_iso_angle), ("Zebra", t_zebra), ("Orientation", t_orientation), ("Locators follow", t_locators_follow), ("COS offset", t_cos_offset), ("Rebuild match", t_rebuild_match), ("Clay", t_clay), ("Mesh cut", t_mesh_cut)):
     run(name, fn)
 # clean up: everything this test made (new objects), the section collections it created, the build state
 for o in [o for o in bpy.data.objects if o.name not in before]:

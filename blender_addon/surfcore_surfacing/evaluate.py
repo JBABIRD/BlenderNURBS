@@ -427,14 +427,13 @@ class SURFCORE_OT_mesh_trim(bpy.types.Operator):
 
 
 class SURFCORE_OT_mesh_merge(bpy.types.Operator):
-    """Mesh Merge: join the picked meshes into one and weld vertices closer than the tolerance"""
+    """Mesh Merge (Alias): combine the picked meshes into one mesh; the normals are kept (no vertices are welded:
+    Mesh Weld Vertices does that)"""
     bl_idname = "surfcore.mesh_merge"
     bl_label = "Mesh Merge"
     bl_options = {'REGISTER', 'UNDO'}
-    tolerance: FloatProperty(name="Weld tolerance", default=1e-4, min=0.0, unit='LENGTH')
 
     def execute(self, context):
-        import bmesh
         meshes = [o for o in context.selected_objects if o.type == 'MESH' and not o.get("sc_display")
                   and "sc_surface" not in o and "sc_curve" not in o]
         if len(meshes) < 2:
@@ -443,16 +442,12 @@ class SURFCORE_OT_mesh_merge(bpy.types.Operator):
         for o in context.selected_objects:
             o.select_set(o in meshes)
         context.view_layer.objects.active = meshes[0]
+        n = len(meshes)
         bpy.ops.object.join()
         ob = context.view_layer.objects.active
-        bm = bmesh.new()
-        bm.from_mesh(ob.data)
-        n0 = len(bm.verts)
-        bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=self.tolerance)
-        n1 = len(bm.verts)
-        bm.to_mesh(ob.data)
-        bm.free()
-        self.report({'INFO'}, f"Mesh merge: {n0 - n1} vertices welded")
+        from . import remember_selection
+        remember_selection(context.view_layer)
+        self.report({'INFO'}, f"Mesh Merge: {n} meshes in {ob.name}")
         return {'FINISHED'}
 
 

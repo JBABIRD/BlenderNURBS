@@ -12,7 +12,11 @@
     Mesh Offset          a copy moved along the vertex normals (Alias: 1 mm)
     Mesh Stitch          welds vertices closer than the tolerance (Alias: 0.05 mm)
     Reverse Mesh Orientation   flips the normals
-    Mesh Intersect       curves where two meshes cross (triangle pairs from a BVH tree, segments chained)
+    Mesh Intersect       curves where two meshes cross, or meshes and surfaces (triangle pairs from a BVH tree,
+                         segments chained)
+    Mesh Cut             splits a mesh into components along curves on it (Alias: "components ... do not
+                         constitute separate meshes")
+    Mesh Weld Vertices   merges coincident vertices (Alias: "normals are averaged at the merged vertices")
 """
 import bmesh
 import bpy
@@ -400,15 +404,19 @@ class SURFCORE_OT_mesh_reverse(_MeshOp, bpy.types.Operator):
 def _tri_plane_cut(T, n, d):
     """Points where the triangle T's edges cross the plane n.x = d (0 or 2 points)."""
     s = T @ n - d
-    pts = []
+    eps = 1e-12 * (np.abs(T @ n).max() + abs(d) + 1e-300)
+    s = np.where(np.abs(s) < eps, 0.0, s)
+    pts = [T[i] for i in range(3) if s[i] == 0.0]            # vertices on the plane
     for i in range(3):
         a, b = i, (i + 1) % 3
-        if (s[a] > 0) != (s[b] > 0) and abs(s[a] - s[b]) > 1e-300:
+        if s[a] * s[b] < 0.0:
             t = s[a] / (s[a] - s[b])
             pts.append(T[a] + t * (T[b] - T[a]))
-        elif abs(s[a]) < 1e-15:
-            pts.append(T[a])
-    return pts[:2] if len(pts) >= 2 else []
+    if len(pts) < 2:
+        return []
+    if len(pts) == 3:                                         # all three on the plane: coplanar, no segment
+        return []
+    return pts[:2]
 
 
 def tri_tri_segment(A, B):
@@ -436,90 +444,406 @@ def tri_tri_segment(A, B):
     return f(lo), f(hi)
 
 
+def candidate_pairs(VA, TA, VB, TB):
+    """Pairs (i, j) of triangles of A and B that may meet: every B triangle within the circumradius (plus a hair) of
+    an A triangle's centre. Blender's BVH overlap misses triangles that only touch (an edge lying in the other mesh's
+    plane, flat bounding boxes), with any epsilon."""
+    from mathutils import Vector
+    from mathutils.bvhtree import BVHTree
+    size = max(float(np.ptp(np.vstack([VA, VB]), axis=0).max()), 1e-9)
+    tree = BVHTree.FromPolygons([tuple(v) for v in VB], [tuple(t) for t in TB])
+    C = VA[TA].mean(axis=1)
+    R = np.linalg.norm(VA[TA] - C[:, None, :], axis=2).max(axis=1) + 1e-7 * size
+    out = []
+    for i in range(len(TA)):
+        for _co, _n, j, _d in tree.find_nearest_range(Vector(tuple(map(float, C[i]))), float(R[i])):
+            out.append((i, j))
+    return out
+
+
 def _chain(segs, tol):
-    """Chain segments into polylines (ends within tol join)."""
-    segs = [list(s) for s in segs]
+    """Chain segments into polylines: ends within tol are one point (pieces shorter than tol vanish, a segment
+    found twice counts once); lines run between points where they branch or end, closed loops stay closed."""
+    from mathutils import Vector
+    from mathutils.kdtree import KDTree
+    ends = [p for s in segs for p in s]
+    kd = KDTree(len(ends))
+    for i, p in enumerate(ends):
+        kd.insert(Vector(tuple(map(float, p))), i)
+    kd.balance()
+    node = [-1] * len(ends)
+    pos = []
+    for i, p in enumerate(ends):
+        if node[i] >= 0:
+            continue
+        nid = len(pos)
+        pos.append(np.asarray(p, dtype=np.float64))
+        for _co, j, _d in kd.find_range(Vector(tuple(map(float, p))), tol):
+            if node[j] < 0:
+                node[j] = nid
+    adj, edges = {}, set()
+    for k in range(len(segs)):
+        a, b = node[2 * k], node[2 * k + 1]
+        if a == b or (min(a, b), max(a, b)) in edges:
+            continue
+        edges.add((min(a, b), max(a, b)))
+        adj.setdefault(a, []).append(b)
+        adj.setdefault(b, []).append(a)
+    used = set()
+
+    def walk(a, b):
+        line = [a, b]
+        used.add((min(a, b), max(a, b)))
+        while len(adj[line[-1]]) == 2:
+            nxt = [c for c in adj[line[-1]] if (min(line[-1], c), max(line[-1], c)) not in used]
+            if not nxt:
+                break
+            used.add((min(line[-1], nxt[0]), max(line[-1], nxt[0])))
+            line.append(nxt[0])
+        return line
     lines = []
-    while segs:
-        line = segs.pop()
-        grew = True
-        while grew:
-            grew = False
-            for i, (a, b) in enumerate(segs):
-                if np.linalg.norm(a - line[-1]) < tol:
-                    line.append(b); segs.pop(i); grew = True; break
-                if np.linalg.norm(b - line[-1]) < tol:
-                    line.append(a); segs.pop(i); grew = True; break
-                if np.linalg.norm(b - line[0]) < tol:
-                    line.insert(0, a); segs.pop(i); grew = True; break
-                if np.linalg.norm(a - line[0]) < tol:
-                    line.insert(0, b); segs.pop(i); grew = True; break
-        lines.append(line)
-    return lines
+    for a in adj:                                   # open lines and branches first
+        if len(adj[a]) != 2:
+            for b in adj[a]:
+                if (min(a, b), max(a, b)) not in used:
+                    lines.append(walk(a, b))
+    for a in adj:                                   # then closed loops
+        for b in adj[a]:
+            if (min(a, b), max(a, b)) not in used:
+                lines.append(walk(a, b))
+    return [[pos[n] for n in line] for line in lines]
 
 
 class SURFCORE_OT_mesh_intersect(bpy.types.Operator):
-    """Mesh Intersect: curves where the two picked meshes cross each other"""
+    """Mesh Intersect: curves where the two picked meshes cross each other, or the picked meshes and the picked
+    surfaces"""
     bl_idname = "surfcore.mesh_intersect"
     bl_label = "Mesh Intersect"
     bl_options = {'REGISTER', 'UNDO'}
     smooth: BoolProperty(name="Smooth (degree 3)", default=False)
 
     def execute(self, context):
-        from mathutils.bvhtree import BVHTree
         from . import sc
         from .curveedit import _select, new_curve
+        from . import display_child, is_surface
         ms = _meshes(context)
-        if len(ms) != 2:
-            self.report({'INFO'}, "Mesh Intersect: pick two meshes")
+        srfs = [o for o in context.selected_objects if is_surface(o) and not o.get("sc_display")]
+        if srfs and ms:
+            sets = [ms, [d for d in (display_child(s) for s in srfs) if d is not None]]
+        elif len(ms) == 2:
+            sets = [[ms[0]], [ms[1]]]
+        else:
+            self.report({'INFO'}, "Mesh Intersect: pick two meshes, or meshes and surfaces")
             return {'CANCELLED'}
         dg = context.evaluated_depsgraph_get()
         data = []
-        for m in ms:
-            ev = m.evaluated_get(dg)
-            me = ev.to_mesh()
-            me.calc_loop_triangles()
-            M = np.array(m.matrix_world)
-            V = np.array([v.co[:] for v in me.vertices]) @ M[:3, :3].T + M[:3, 3]
-            tris = np.array([t.vertices[:] for t in me.loop_triangles])
-            ev.to_mesh_clear()
-            data.append((V, tris))
-        trees = [BVHTree.FromPolygons([tuple(v) for v in V], [tuple(t) for t in T]) for V, T in data]
-        pairs = trees[0].overlap(trees[1])
+        for group in sets:
+            Vs, Ts, base = [], [], 0
+            for m in group:
+                ev = m.evaluated_get(dg)
+                me = ev.to_mesh()
+                me.calc_loop_triangles()
+                M = np.array(m.matrix_world)
+                V = np.array([v.co[:] for v in me.vertices]).reshape(-1, 3) @ M[:3, :3].T + M[:3, 3]
+                T = np.array([t.vertices[:] for t in me.loop_triangles], dtype=np.int64).reshape(-1, 3)
+                ev.to_mesh_clear()
+                Vs.append(V)
+                Ts.append(T + base)
+                base += len(V)
+            data.append((np.vstack(Vs), np.vstack(Ts)))
+        pairs = candidate_pairs(*data[0], *data[1])
         (VA, TA), (VB, TB) = data
-        segs = []
+        segs, seen = [], set()
+        q = 1e-9 * max(float(np.ptp(VA, axis=0).max()), 1e-9)
         for i, j in pairs:
             s = tri_tri_segment(VA[TA[i]], VB[TB[j]])
             if s is not None and np.linalg.norm(s[1] - s[0]) > 1e-12:
-                segs.append(s)
+                # a crossing along a shared triangle edge comes from both triangles: once
+                key = tuple(sorted((tuple(np.round(s[0] / q).astype(np.int64)), tuple(np.round(s[1] / q).astype(np.int64)))))
+                if key not in seen:
+                    seen.add(key)
+                    segs.append(s)
         if not segs:
             self.report({'INFO'}, "Mesh Intersect: the meshes do not cross")
             return {'CANCELLED'}
         scale = max(float(np.ptp(VA, axis=0).max()), 1e-9)
         made = []
         for line in _chain(segs, 1e-6 * scale):
-            if len(line) < 2:
+            ded = [line[0]]
+            for p in line[1:]:                        # segments meeting at a triangle edge repeat a point
+                if np.linalg.norm(p - ded[-1]) > 1e-9 * scale:
+                    ded.append(p)
+            if len(ded) < 2:
                 continue
-            pts = [tuple(map(float, p)) for p in line]
+            pts = [tuple(map(float, p)) for p in ded]
             if self.smooth and len(pts) >= 8:
                 crv = sc.curve_fit(pts, 3, max(2, min(64, len(pts) // 4)))
             else:
                 crv = sc.curve_from_cvs(pts, 1, "chord")
-            made.append(new_curve(context, f"{ms[0].name} x {ms[1].name}", crv, ms[0]))
+            other = srfs[0] if srfs else ms[1]
+            made.append(new_curve(context, f"{ms[0].name} x {other.name}", crv, ms[0]))
         _select(context, made)
         self.report({'INFO'}, f"Mesh Intersect: {len(made)} curve(s) from {len(segs)} segments")
         return {'FINISHED'}
 
 
-CLASSES = (SURFCORE_OT_mesh_intersect, SURFCORE_OT_nurbs_to_mesh, SURFCORE_OT_mesh_subset, SURFCORE_OT_mesh_boundaries,
+# --------------------------------------------------------------------------- Mesh Cut (Alias)
+
+def _trace(bm, tree, pts, jitter):
+    """The crossings of the polyline `pts` (points on the mesh, object space) with the mesh's edges, in order:
+    [(edge, fac)], the point at fac from edge.verts[0] to edge.verts[1]. Each segment is followed from the face of
+    its start to the face of its end through the plane that holds the segment and the mesh normal there (a hair
+    off by `jitter`, so that the plane does not run exactly through vertices). Also returns the number of
+    segments that could not be followed (the walk left the mesh)."""
+    from mathutils import Vector
+    out, lost = [], 0
+
+    def at(f, pn, off, a, d, L2, tgt, skip=None):
+        """A crossing of face f's edges with the plane within 1e-3 of parameter tgt (the polyline's own ends,
+        when they lie on an edge, e.g. the mesh border)."""
+        for e in f.edges:
+            if e is skip:
+                continue
+            v0, v1 = e.verts
+            s0, s1 = pn.dot(v0.co) - off, pn.dot(v1.co) - off
+            if (s0 >= 0.0) != (s1 >= 0.0):
+                fac = s0 / (s0 - s1)
+                if abs((v0.co.lerp(v1.co, fac) - a).dot(d) / L2 - tgt) < 1e-3:
+                    return (e, fac)
+        return None
+    nseg = len(pts) - 1
+    for k, (a, b) in enumerate(zip(pts[:-1], pts[1:])):
+        na, nb = tree.find_nearest(Vector(a)), tree.find_nearest(Vector(b))
+        if na[0] is None or nb[0] is None:
+            lost += 1
+            continue
+        a, fa = na[0], bm.faces[na[2]]
+        b, fb = nb[0], bm.faces[nb[2]]
+        d = b - a
+        L2 = d.length_squared
+        pn = d.cross(fa.normal + fb.normal)
+        if L2 < 1e-30 or pn.length < 1e-30:
+            continue
+        pn.normalize()
+        off = pn.dot(a) + jitter
+        # a point on an edge may be given the face behind it: a crossing right at the start counts (the
+        # jitter moves it by ~1e-7 of the segment)
+        f, came, t, seen, seg = fa, None, -1e-3, {fa}, []
+        if k == 0:
+            first = at(fa, pn, off, a, d, L2, 0.0)
+            if first is not None:
+                seg.append(first)
+        while f is not fb:                              # (a and b in one face: no crossing in between)
+            best = None
+            for e in f.edges:
+                if e is came:
+                    continue
+                v0, v1 = e.verts
+                s0, s1 = pn.dot(v0.co) - off, pn.dot(v1.co) - off
+                if (s0 >= 0.0) == (s1 >= 0.0):
+                    continue
+                fac = s0 / (s0 - s1)
+                tx = (v0.co.lerp(v1.co, fac) - a).dot(d) / L2
+                if tx > t - 1e-3 and (best is None or (tx > best[2] if came is None else tx < best[2])):
+                    best = (e, fac, tx)
+            if best is None or best[2] > 1.5:
+                break
+            e, fac, t = best
+            seg.append((e, fac))
+            nxt = [g for g in e.link_faces if g is not f]
+            if not nxt or nxt[0] in seen:
+                break
+            f, came = nxt[0], e
+            seen.add(f)
+        if f is not fb:
+            lost += 1
+        elif k == nseg - 1:
+            last = at(fb, pn, off, a, d, L2, 1.0, came)
+            if last is not None:
+                seg.append(last)
+        out += seg
+    return out, lost
+
+
+def _cut_in(bm, crossings, closed, eps=1e-4):
+    """Put the crossings into the mesh as vertices and connect them through their faces: the cut edges, and the
+    number of links that found no common face."""
+    import bmesh as _bm
+    verts = [None] * len(crossings)
+    by_edge = {}
+    for i, (e, fac) in enumerate(crossings):
+        by_edge.setdefault(e, []).append(i)
+    for e, idx in by_edge.items():
+        v0, v1 = e.verts
+        p0, p1 = v0.co.copy(), v1.co.copy()
+        cur, start, done = e, v0, 0.0
+        last = None
+        for i in sorted(idx, key=lambda i: crossings[i][1]):
+            fac = crossings[i][1]
+            if fac < eps:
+                verts[i] = v0
+            elif fac > 1.0 - eps:
+                verts[i] = v1
+            elif last is not None and fac - last[0] < eps:
+                verts[i] = last[1]
+            else:
+                _ne, nv = _bm.utils.edge_split(cur, start, (fac - done) / (1.0 - done))
+                nv.co = p0.lerp(p1, fac)
+                cur = next(x for x in nv.link_edges if x.other_vert(nv) is v1)
+                start, done = nv, fac
+                verts[i] = nv
+                last = (fac, nv)
+    seq = []
+    for v in verts:
+        if not seq or seq[-1] is not v:
+            seq.append(v)
+    if closed and len(seq) > 2 and seq[0] is not seq[-1]:
+        seq.append(seq[0])
+    cut, missed = [], 0
+    for v1, v2 in zip(seq[:-1], seq[1:]):
+        e = bm.edges.get((v1, v2))
+        if e is None:
+            common = set(v1.link_faces) & set(v2.link_faces)
+            if not common:
+                missed += 1
+                continue
+            _f, loop = _bm.utils.face_split(next(iter(common)), v1, v2)
+            e = loop.edge
+        cut.append(e)
+    return cut, missed
+
+
+def islands(bm):
+    """Number of components: faces joined by edges they share."""
+    parent = {f: f for f in bm.faces}
+
+    def root(f):
+        while parent[f] is not f:
+            parent[f] = parent[parent[f]]
+            f = parent[f]
+        return f
+    for e in bm.edges:
+        fs = e.link_faces
+        for g in fs[1:]:
+            ra, rb = root(fs[0]), root(g)
+            if ra is not rb:
+                parent[ra] = rb
+    return len({root(f) for f in bm.faces})
+
+
+def mesh_cut(ob, polylines):
+    """Alias' Mesh Cut on mesh object `ob`: every polyline (world points on the mesh; closed when its ends meet)
+    becomes a line of edges in the mesh and the mesh is split along it into components (still one mesh).
+    Returns (components before, components after, cut edges, links not made)."""
+    from mathutils import Vector
+    from mathutils.bvhtree import BVHTree
+    bm = bmesh.new()
+    bm.from_mesh(ob.data)
+    Mi = ob.matrix_world.inverted()
+    n0 = islands(bm)
+    size = max((max(v.co[k] for v in bm.verts) - min(v.co[k] for v in bm.verts)) for k in range(3)) if bm.verts else 1.0
+    all_cut, missed = [], 0
+    for pl in polylines:
+        pts = [Mi @ Vector(p) for p in pl]
+        if len(pts) < 2:
+            continue
+        closed = (pts[0] - pts[-1]).length < 1e-6 * size
+        bm.faces.ensure_lookup_table()
+        tree = BVHTree.FromBMesh(bm)
+        cr, lost = _trace(bm, tree, pts, 3.7e-9 * size)
+        cut, miss = _cut_in(bm, cr, closed)
+        all_cut += cut
+        missed += miss + lost
+    touched = {f for e in all_cut if e.is_valid for v in e.verts for f in v.link_faces if len(f.verts) > 3}
+    if touched:
+        bmesh.ops.triangulate(bm, faces=list(touched))
+    edges = [e for e in set(all_cut) if e.is_valid and not e.is_boundary]
+    if edges:
+        bmesh.ops.split_edges(bm, edges=edges)
+    n1 = islands(bm)
+    bm.to_mesh(ob.data)
+    bm.free()
+    ob.data.update()
+    return n0, n1, len(edges), missed
+
+
+def curve_points(crv_world, samples=32):
+    """A curve's points for cutting: the CVs of a degree-1 curve (Mesh Intersect gives those), else samples."""
+    from . import sc
+    deg, _k, pts, _w = crv_world
+    if deg == 1:
+        return [tuple(map(float, p)) for p in pts]
+    return [tuple(map(float, p)) for p in sc.curve_polyline(crv_world, samples)]
+
+
+class SURFCORE_OT_mesh_cut(bpy.types.Operator):
+    """Mesh Cut (Alias): split the picked mesh into components along the picked curves on it (from Mesh Project
+    Curve or Mesh Intersect); the components stay one mesh"""
+    bl_idname = "surfcore.mesh_cut"
+    bl_label = "Mesh Cut"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    @classmethod
+    def poll(cls, context):
+        return context.mode == 'OBJECT'
+
+    def execute(self, context):
+        from .curveedit import picked_curves, world
+        ms, cs = _meshes(context), picked_curves(context)
+        if not ms or not cs:
+            self.report({'INFO'}, "Mesh Cut: pick the mesh and the curves on it")
+            return {'CANCELLED'}
+        lines = [curve_points(world(c)) for c in cs]
+        out, bad = [], 0
+        for m in ms:
+            n0, n1, ne, missed = mesh_cut(m, lines)
+            bad += missed
+            out.append(f"{m.name}: {n0} -> {n1} components")
+        self.report({'WARNING'} if bad else {'INFO'}, "Mesh Cut: " + "; ".join(out)
+                    + (f" ({bad} pieces of the curves are not on the mesh)" if bad else ""))
+        return {'FINISHED'}
+
+
+class SURFCORE_OT_mesh_weld_vertices(_MeshOp, bpy.types.Operator):
+    """Mesh Weld Vertices (Alias): merge all coincident vertices of the picked meshes; the normals are averaged
+    at the merged vertices"""
+    bl_idname = "surfcore.mesh_weld_vertices"
+    bl_label = "Mesh Weld Vertices"
+    tolerance: FloatProperty(name="Tolerance", default=1e-7, min=0.0, unit='LENGTH', precision=6,
+                             description="Vertices closer than this are coincident (0.0001 mm; Alias has no option)")
+
+    def execute(self, context):
+        ms = self.meshes(context)
+        if not ms:
+            return {'CANCELLED'}
+        total = 0
+        for ob in ms:
+            def fn(bm):
+                n0 = len(bm.verts)
+                bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=self.tolerance)
+                return n0 - len(bm.verts)
+            n = _bm_apply(ob, fn)
+            if n and ob.data.has_custom_normals:
+                try:
+                    with context.temp_override(object=ob, active_object=ob, selected_objects=[ob]):
+                        bpy.ops.mesh.customdata_custom_splitnormals_clear()
+                except RuntimeError:
+                    pass
+            total += n
+        self.report({'INFO'}, f"Mesh Weld Vertices: {total} vertices merged")
+        return {'FINISHED'}
+
+
+CLASSES = (SURFCORE_OT_mesh_intersect, SURFCORE_OT_mesh_cut, SURFCORE_OT_mesh_weld_vertices, SURFCORE_OT_nurbs_to_mesh, SURFCORE_OT_mesh_subset, SURFCORE_OT_mesh_boundaries,
            SURFCORE_OT_mesh_project_curve, SURFCORE_OT_mesh_smooth, SURFCORE_OT_mesh_reduce,
            SURFCORE_OT_mesh_hole_fill, SURFCORE_OT_mesh_repair, SURFCORE_OT_mesh_offset, SURFCORE_OT_mesh_stitch,
            SURFCORE_OT_mesh_reverse)
 
 
 def register():
+    from .units import real_lengths
     for c in CLASSES:
-        bpy.utils.register_class(c)
+        bpy.utils.register_class(real_lengths(c))     # length options in real units (metres declared)
 
 
 def unregister():
