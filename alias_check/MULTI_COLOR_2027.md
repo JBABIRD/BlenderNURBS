@@ -28,3 +28,20 @@ saturation from Color Saturation, value 0.9; Alias' own random colours are not r
 Shader Settings: L None, Show Tunnel on, Color white, Transparency 0.000, Intensity 1.000, Number of Bands 10,
 Band Width 0.200, Band Fringe 0.000, Center Tunnel, Show Manip. On the test part in the Top view only a smooth
 gradient showed (no band reached the parts); the tunnel's place, size and axis are still to be found.
+
+Second look (2026-11-26):
+- Alias' preferences (alias_ref/ui/DefaultPrefs.json, `mo_diag_shade_light_tunnel_*`): radius 100, length 1000,
+  translation (0, 0, 0), rotation (0, 0, 0), band colour (255, 255, 255), visible 1.
+- With Show Tunnel on, the Top view draws the tunnel as a translucent green band along world **X**, centred on the
+  x axis. Measured against a plane 0..100 mm in y (5.6 px/mm): half-width 352 px = **62.86 mm** (+-0.2), not the
+  radius 100 of the preferences; unexplained.
+- Show Manip shows a move/rotate/scale manipulator at the tunnel's centre ("Use the manipulator to place and resize
+  the tunnel"). Center Tunnel with a plane 80 x 100 mm picked moved the centre to the plane's centre (40, 50) and
+  kept the size. With nothing picked, the manipulator did not show again, so whether the tunnel went back to the
+  origin is not known.
+- No bands showed on any surface: on the isophotes part (opened as a stage of its own), the perspective view stayed
+  plain grey and the Top view showed a smooth white-to-black gradient. Every change asks "Visual State is applied to
+  the Environment which is not currently set as the 'Background Source' environment. Edits will not be visible"; for
+  this shader that seems to hold (the first stage carries the environment). Setting the background source is
+  the next thing to try.
+
