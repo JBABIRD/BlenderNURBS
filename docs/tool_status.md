@@ -1,6 +1,6 @@
 # Surfcore tool status
 
-Every tool of the Alias-style palette and the foundations, 210 in all, as of **v0.135.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
+Every tool of the Alias-style palette and the foundations, 210 in all, as of **v0.136.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
 
 ![status of all tools](status/summary.svg)
 

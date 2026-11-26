@@ -963,6 +963,79 @@ def _drop_hidden_from_box():
     return None
 
 
+_edit_box = {"op": None}
+_cv_box = []
+
+
+def _last_op_key():
+    try:
+        ops = bpy.context.window_manager.operators
+        last = ops[-1] if len(ops) else None
+        if last is None:
+            return None, None
+        try:
+            props = repr(sorted(last.properties.items()))
+        except (AttributeError, TypeError):
+            props = ""
+        return last, (last.as_pointer(), last.bl_idname, len(ops), props)
+    except (AttributeError, ReferenceError):
+        return None, None
+
+
+def edit_area_pick():
+    """Pick CV with a box (Edit Mode): right after Blender's box select ran, every CV inside the box
+    is picked (or unpicked with Subtract), also those Blender's box left out because another CV lies on
+    the same pixel (coincident CVs on the shared edge of two surfaces, CVs behind each other)."""
+    last, key = _last_op_key()
+    if last is None or key == _edit_box["op"]:
+        return
+    _edit_box["op"] = key
+    if last.bl_idname != "VIEW3D_OT_select_box":
+        return
+    p = last.properties
+    how = getattr(p, "mode", "SET")
+    box = tuple(getattr(p, n, 0) for n in ("xmin", "ymin", "xmax", "ymax"))
+    if how not in {"SET", "ADD", "SUB"} or box == (0, 0, 0, 0):
+        return
+    _cv_box[:] = [(box, how)]
+    bpy.app.timers.register(_box_all_cvs, first_interval=0.0)
+
+
+def _box_all_cvs():
+    if not _cv_box:
+        return None
+    box, how = _cv_box[0]
+    _cv_box.clear()
+    ctx = bpy.context
+    obs = [o for o in ctx.view_layer.objects if o.type == 'MESH' and o.mode == 'EDIT' and not o.get(DISPLAY_KEY)]
+    if not obs:
+        return None
+    state = how != "SUB"
+    # the box was drawn in one 3D view: the one where Blender's box result fits it best, else (Blender's
+    # box picked nothing: every CV in it is hidden behind other surfaces) the one with most CVs in the box
+    best, best_n = None, (0, 0)
+    for win in ctx.window_manager.windows:
+        for area in win.screen.areas:
+            if area.type != 'VIEW_3D':
+                continue
+            for reg in area.regions:
+                if reg.type != 'WINDOW' or reg.data is None or max(box[0], box[2]) > reg.width \
+                        or max(box[1], box[3]) > reg.height:
+                    continue
+                found = picking.cvs_in_box(reg, reg.data, obs, box)
+                n_state = 0
+                for ob, idx in found.items():
+                    bm = bmesh.from_edit_mesh(ob.data)
+                    bm.verts.ensure_lookup_table()
+                    n_state += sum(1 for i in idx if bm.verts[i].select == state)
+                n = (n_state, sum(len(idx) for idx in found.values()))
+                if n[1] and n > best_n:
+                    best, best_n = found, n
+    if best:
+        picking.select_cvs(best, state)
+    return None
+
+
 def remember_selection(view_layer):
     """Take the current selection as the reference, so the next sync changes nothing."""
     for disp in view_layer.objects:
@@ -1031,7 +1104,9 @@ def on_depsgraph_update(scene, depsgraph):
             if not _fix_pending and any(o.get(DISPLAY_KEY) for o in bpy.context.objects_in_mode):
                 _fix_pending = True
                 bpy.app.timers.register(_drop_displays_from_edit_mode, first_interval=0.0)
+            edit_area_pick()
         else:
+            _edit_box["op"] = _last_op_key()[1]      # a box from before Edit Mode is not a CV box
             if bpy.context.mode == 'OBJECT':
                 filter_area_pick(scene, depsgraph.view_layer)
             sync_display_selection(depsgraph.view_layer)

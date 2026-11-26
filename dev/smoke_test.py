@@ -1040,6 +1040,81 @@ def _view3d():
     return None, None
 
 
+def t_cv_box():
+    """Pick CV with a box (Alias: every CV in the box): on the shared edge of two surfaces the CVs lie on
+    each other, and a third surface 5 mm above covers them in the Top view; Blender's box select (X-ray off)
+    picks only CVs it sees, one per pixel, here none; the box pick takes all four (and Subtract takes them
+    away)."""
+    import bmesh
+    from mathutils import Quaternion, Vector
+    from bpy_extras.view3d_utils import location_3d_to_region_2d as l2r
+    area, region = _view3d()
+    if area is None:
+        check("Pick CV box (no 3D view open)", False)
+        return
+    r3d = area.spaces.active.region_3d
+    keep = (r3d.view_perspective, r3d.view_rotation.copy(), r3d.view_location.copy(), r3d.view_distance)
+
+    def quad(name, x0, y0=0, z=0, w=10, h=10):
+        P = [(x0 + w * i, y0 + h * j, z) for i in range(2) for j in range(2)]
+        S = (1, 1, [0, 0, 1, 1], [0, 0, 1, 1], 2, 2, [tuple(c * k for c in p) for p in P], None)
+        ob = root.create_cage(name, S, [ctx.collection])
+        root.rebuild_display(ob)
+        return ob
+    A, B = quad("SMOKE_cvboxA", 0), quad("SMOKE_cvboxB", 10)
+    C = quad("SMOKE_cvboxC", -5, y0=-5, z=5, w=30, h=20)          # covers the shared edge, seen from the top
+    try:
+        r3d.view_perspective = 'ORTHO'
+        r3d.view_rotation = Quaternion((1, 0, 0, 0))
+        r3d.view_location = Vector((10 * k, 5 * k, 0))
+        r3d.view_distance = 60 * k
+        r3d.update()
+        with ctx.temp_override(area=area, region=region):
+            c = bpy.context
+            pick([A, B])
+            c.view_layer.objects.active = A
+            root.set_controls(A, True)
+            root.set_controls(B, True)
+            bpy.ops.surfcore.pick_mode(mode="CV")
+            nv = {o.name: len(o.data.vertices) for o in c.objects_in_mode}
+
+            def sel():
+                return {o.name: sorted(v.index for v in bmesh.from_edit_mesh(o.data).verts if v.select)
+                        for o in c.objects_in_mode}
+            p0 = l2r(region, r3d, Vector((10 * k, -2 * k, 0)))
+            p1 = l2r(region, r3d, Vector((10 * k, 12 * k, 0)))
+            box = (int(p0.x - 15), int(p0.y), int(p1.x + 15), int(p1.y))
+            bpy.ops.view3d.select_box('EXEC_DEFAULT', xmin=box[0], ymin=box[1], xmax=box[2], ymax=box[3], mode='SET',
+                                      wait_for_input=False)
+            blender = sel()
+            root._cv_box[:] = [(box, "SET")]
+            root._box_all_cvs()
+            ours = sel()
+            bpy.ops.view3d.select_box('EXEC_DEFAULT', xmin=box[0], ymin=box[1], xmax=box[2], ymax=box[3], mode='SUB',
+                                      wait_for_input=False)
+            root._cv_box[:] = [(box, "SUB")]
+            root._box_all_cvs()
+            gone = sel()
+            bpy.ops.object.mode_set(mode='OBJECT')
+        ctx.scene.surfcore_pick_mode = "OBJECT"
+        root.set_controls(A, False)
+        root.set_controls(B, False)
+        want = {A.name: [2, 3], B.name: [0, 1]}
+        blender = {n: v for n, v in blender.items() if n in want}
+        ours = {n: v for n, v in ours.items() if n in want}
+        gone = {n: v for n, v in gone.items() if n in want}
+        check("Pick CV box: both surfaces' CVs on the shared edge are picked (Blender's box alone keeps one of each "
+              "pair, none hidden under another surface), Subtract takes all of them away", ours == want and gone == {A.name: [], B.name: []}
+              and blender != want, f"Blender {blender}, box pick {ours}, after Subtract {gone}, CVs {nv}, box {box}, region {region.width}x{region.height}")
+    finally:
+        r3d.view_perspective, r3d.view_rotation, r3d.view_location, r3d.view_distance = keep
+        for o in (A, B, C):
+            d = root.display_child(o)
+            if d:
+                bpy.data.objects.remove(d)
+            bpy.data.objects.remove(o)
+
+
 def t_pick_tools():
     """Pick palette as Alias 2027 (alias_check/PICK_2027.md): Pick Component's types and Surface Types (Multi Span /
     Single Span / Trimmed / All, defaults all on and All), Pick Locator's kinds, All Objects/Lights, Pick by Shader,
@@ -3362,7 +3437,7 @@ def t_diagnostics():
 before = {o.name for o in bpy.data.objects}
 for name, fn in (("Add Points", t_add_points), ("Combine", t_combine), ("Stretch/Transform", t_stretch_transform),
                  ("Section/Sort", t_section_sort), ("Rebuild/Planarize/Offset", t_rebuild_planarize_offset),
-                 ("Blend", t_blend), ("Extend", t_extend), ("Attach", t_attach), ("Sketch", t_sketch), ("Surfaces", t_surfaces), ("Extrude tilt", t_extrude_tilt),("Rail/Draft", t_rail_draft), ("Skin/Revolve/Square", t_skin_revolve_square), ("Surface offset", t_surface_offset), ("Symmetric fillet", t_symmetric_fillet), ("Symmetric fillet line", t_symmetric_fillet_line), ("Symmetric fillet G3", t_symmetric_fillet_g3), ("Symmetric fillet Alias CVs", t_symmetric_fillet_alias_cvs),("Measure", t_measure), ("Pick modes", t_pick_modes), ("Surface from mesh", t_surface_from_mesh), ("Edit point", t_edit_point), ("Variable offset", t_variable_offset), ("Combine surfaces", t_combine_surfaces), ("Geometry mapping", t_geometry_mapping), ("Intersect", t_intersect), ("Place", t_place), ("Mesh tools", t_mesh_tools), ("Bevel", t_bevel), ("Variable fillet", t_variable_fillet), ("Fillet retrim", t_fillet_retrim), ("Variable fillet mid", t_variable_fillet_mid), ("Variable fillet points", t_variable_fillet_points), ("Rotational scale", t_rotational_scale), ("Multi blend", t_multi_blend), ("Multi blend three", t_multi_blend_three), ("Multi blend five", t_multi_blend_five), ("Bridge fillet", t_bridge_fillet), ("Panel gap", t_panel_gap), ("Panel gap Alias", t_panel_gap_alias), ("Tubular offset Alias", t_tubular_offset_alias), ("Tubular offset groove", t_tubular_offset_groove), ("Profile blend", t_profile_blend), ("Profile blend two", t_profile_blend_two), ("Shell boolean", t_shell_boolean), ("Shell boolean pole", t_shell_boolean_pole), ("Alias ids", t_alias_ids), ("Structured IGES", t_structured_iges), ("Fillet sets", t_fillet_sets), ("4 Point Surface", t_four_point_surface), ("Diagnostics", t_diagnostics), ("Curve align", t_curve_align), ("CAD exchange", t_cad_exchange), ("Curve trim", t_curve_trim), ("Offset history", t_offset_history), ("Offset trim", t_offset_trim), ("Trim and offset batch", t_batch_trim_offset), ("Align compatible", t_align_compatible), ("Rail continuity", t_rail_continuity), ("Trim types", t_trim_types), ("Trim convert", t_trim_convert), ("Draft options", t_draft_options), ("Fillet trimmed input", t_fillet_trimmed_input), ("Evaluate trims", t_evaluate_trims), ("Rail three generations", t_rail_three_generations), ("Trim Alias", t_trim_alias), ("Trim Convert Alias", t_trim_convert_alias), ("Fillet width", t_fillet_width), ("Inside fast", t_inside_fast), ("Align face", t_align_face), ("Curvature eval", t_curvature_eval), ("Draft eval", t_draft_eval), ("Palette UI", t_palette_ui), ("Isophotes", t_isophotes), ("Pick tools", t_pick_tools), ("Iso Angle", t_iso_angle), ("Zebra", t_zebra), ("Orientation", t_orientation), ("Locators follow", t_locators_follow), ("COS offset", t_cos_offset), ("Rebuild match", t_rebuild_match), ("Clay", t_clay), ("Mesh cut", t_mesh_cut), ("Shell IGES B-rep", t_shell_iges_brep)):
+                 ("Blend", t_blend), ("Extend", t_extend), ("Attach", t_attach), ("Sketch", t_sketch), ("Surfaces", t_surfaces), ("Extrude tilt", t_extrude_tilt),("Rail/Draft", t_rail_draft), ("Skin/Revolve/Square", t_skin_revolve_square), ("Surface offset", t_surface_offset), ("Symmetric fillet", t_symmetric_fillet), ("Symmetric fillet line", t_symmetric_fillet_line), ("Symmetric fillet G3", t_symmetric_fillet_g3), ("Symmetric fillet Alias CVs", t_symmetric_fillet_alias_cvs),("Measure", t_measure), ("Pick modes", t_pick_modes), ("Surface from mesh", t_surface_from_mesh), ("Edit point", t_edit_point), ("Variable offset", t_variable_offset), ("Combine surfaces", t_combine_surfaces), ("Geometry mapping", t_geometry_mapping), ("Intersect", t_intersect), ("Place", t_place), ("Mesh tools", t_mesh_tools), ("Bevel", t_bevel), ("Variable fillet", t_variable_fillet), ("Fillet retrim", t_fillet_retrim), ("Variable fillet mid", t_variable_fillet_mid), ("Variable fillet points", t_variable_fillet_points), ("Rotational scale", t_rotational_scale), ("Multi blend", t_multi_blend), ("Multi blend three", t_multi_blend_three), ("Multi blend five", t_multi_blend_five), ("Bridge fillet", t_bridge_fillet), ("Panel gap", t_panel_gap), ("Panel gap Alias", t_panel_gap_alias), ("Tubular offset Alias", t_tubular_offset_alias), ("Tubular offset groove", t_tubular_offset_groove), ("Profile blend", t_profile_blend), ("Profile blend two", t_profile_blend_two), ("Shell boolean", t_shell_boolean), ("Shell boolean pole", t_shell_boolean_pole), ("Alias ids", t_alias_ids), ("Structured IGES", t_structured_iges), ("Fillet sets", t_fillet_sets), ("4 Point Surface", t_four_point_surface), ("Diagnostics", t_diagnostics), ("Curve align", t_curve_align), ("CAD exchange", t_cad_exchange), ("Curve trim", t_curve_trim), ("Offset history", t_offset_history), ("Offset trim", t_offset_trim), ("Trim and offset batch", t_batch_trim_offset), ("Align compatible", t_align_compatible), ("Rail continuity", t_rail_continuity), ("Trim types", t_trim_types), ("Trim convert", t_trim_convert), ("Draft options", t_draft_options), ("Fillet trimmed input", t_fillet_trimmed_input), ("Evaluate trims", t_evaluate_trims), ("Rail three generations", t_rail_three_generations), ("Trim Alias", t_trim_alias), ("Trim Convert Alias", t_trim_convert_alias), ("Fillet width", t_fillet_width), ("Inside fast", t_inside_fast), ("Align face", t_align_face), ("Curvature eval", t_curvature_eval), ("Draft eval", t_draft_eval), ("Palette UI", t_palette_ui), ("Isophotes", t_isophotes), ("Pick tools", t_pick_tools), ("Iso Angle", t_iso_angle), ("Zebra", t_zebra), ("Orientation", t_orientation), ("Locators follow", t_locators_follow), ("COS offset", t_cos_offset), ("Rebuild match", t_rebuild_match), ("Clay", t_clay), ("Mesh cut", t_mesh_cut), ("Shell IGES B-rep", t_shell_iges_brep), ("Pick CV box", t_cv_box)):
     run(name, fn)
 # clean up: everything this test made (new objects), the section collections it created, the build state
 for o in [o for o in bpy.data.objects if o.name not in before]:

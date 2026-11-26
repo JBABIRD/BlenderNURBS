@@ -439,6 +439,55 @@ def same_set(context, ob, mode):
     return [o for o in obs if layer_of(o) == lay]
 
 
+def cvs_in_box(region, rv3d, objects, box):
+    """Control points inside a screen box, seen or not (Alias picks every CV in the box; Blender's box
+    select in Edit Mode keeps one of the CVs that fall on the same pixel, e.g. the shared edge of two
+    surfaces or CVs one behind the other in an orthographic view). Returns {object: indices}."""
+    x0, y0, x1, y1 = box
+    x0, x1 = sorted((x0, x1))
+    y0, y1 = sorted((y0, y1))
+    M = np.array(rv3d.perspective_matrix, dtype=np.float64)
+    out = {}
+    for ob in objects:
+        bm = bmesh.from_edit_mesh(ob.data)
+        if not len(bm.verts):
+            continue
+        co = np.array([v.co for v in bm.verts], dtype=np.float64).reshape(-1, 3)
+        mw = np.array(ob.matrix_world, dtype=np.float64)
+        W = co @ mw[:3, :3].T + mw[:3, 3]
+        H = np.c_[W, np.ones(len(W))] @ M.T
+        w = H[:, 3]
+        front = w > 1e-12
+        ws = np.where(front, w, 1.0)
+        x = (H[:, 0] / ws + 1.0) * region.width / 2.0
+        y = (H[:, 1] / ws + 1.0) * region.height / 2.0
+        hidden = np.array([v.hide for v in bm.verts])
+        inside = front & ~hidden & (x >= x0) & (x <= x1) & (y >= y0) & (y <= y1)
+        idx = np.nonzero(inside)[0]
+        if len(idx):
+            out[ob] = [int(i) for i in idx]
+    return out
+
+
+def select_cvs(objects_idx, state):
+    """Pick (state True) or unpick the given control points; returns how many changed."""
+    n = 0
+    for ob, idx in objects_idx.items():
+        bm = bmesh.from_edit_mesh(ob.data)
+        bm.verts.ensure_lookup_table()
+        changed = False
+        for i in idx:
+            v = bm.verts[i]
+            if v.select != state:
+                v.select_set(state)
+                n += 1
+                changed = True
+        if changed:
+            bm.select_flush_mode()
+            bmesh.update_edit_mesh(ob.data, loop_triangles=False, destructive=False)
+    return n
+
+
 def visible_in_box(context, x0, y0, x1, y1, mode="VISIBLE", step=None):
     """Surfaces and meshes seen (not hidden behind others) in a screen box: rays through a grid of
     pixels; the first surface or mesh each ray meets counts."""
