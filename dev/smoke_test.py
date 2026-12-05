@@ -569,6 +569,8 @@ def t_mesh_cut():
     nb = len(_components(ball))
     check("Mesh Cut on a curved mesh along a projected curve: the cap comes off (2 components)",
           r6 == {'FINISHED'} and r7 == {'FINISHED'} and len(pc) == 1 and nb == 2, f"{r6} {r7} {len(pc)} curves, {nb}")
+    _smoke_mesh_project_normal(ctx, k, pick)
+    _smoke_cloud_to_mesh(ctx, k, pick)
     h = grid("SMOKE_cutgrid2", (100, 0, 0))
     nv = len(g.data.vertices) + len(h.data.vertices)
     pick([g, h])
@@ -583,6 +585,101 @@ def t_mesh_cut():
     check("Mesh Merge keeps every vertex, Mesh Weld Vertices merges the coincident ones (cut seams and the shared "
           "border)", r4 == {'FINISHED'} and r5 == {'FINISHED'} and merged == nv and welded < merged and n3 == 1,
           f"{nv} -> {merged} -> {welded}, components {n3}")
+
+
+def _smoke_mesh_project_normal(ctx, k, pick):
+    """Mesh Project Normal (Alias): a ring above a turned sphere goes to the closest points (radially), a degree 1
+    curve with every vertex on the mesh; history follows the ring; Mesh Cut along it takes the cap off."""
+    from mathutils import Vector
+    from mathutils.bvhtree import BVHTree
+    import bmesh
+    bm = bmesh.new()
+    bmesh.ops.create_uvsphere(bm, u_segments=192, v_segments=96, radius=50 * k)
+    bmesh.ops.triangulate(bm, faces=bm.faces)
+    me = bpy.data.meshes.new("SMOKE_pnball")
+    bm.to_mesh(me)
+    bm.free()
+    ball = bpy.data.objects.new("SMOKE_pnball", me)
+    ctx.collection.objects.link(ball)
+    ball.location = (400 * k, 100 * k, 0)
+    ball.rotation_euler = (0.3, 0.2, 0.1)
+    ctx.view_layer.update()
+    cen = Vector((400 * k, 100 * k, 0))
+    ring = [((400 + 30 * math.cos(a)) * k, (100 + 30 * math.sin(a)) * k, 200 * k) for a in np.linspace(0, 2 * math.pi, 9)]
+    rc = ce.new_curve(ctx, "SMOKE_pnring", sc.curve_from_cvs(ring, 3, "chord"))
+    pick([ball, rc])
+    r1 = bpy.ops.surfcore.mesh_project_normal('EXEC_DEFAULT')
+    pc = [o for o in ctx.selected_objects if "sc_curve" in o]
+    ok1 = r1 == {'FINISHED'} and len(pc) == 1
+
+    def measure(o):
+        deg, _kn, pts, _w = ce.world(o)
+        Mi = ball.matrix_world.inverted()
+        tree = BVHTree.FromObject(ball, ctx.evaluated_depsgraph_get())
+        off = max((ball.matrix_world @ tree.find_nearest(Mi @ Vector(p))[0] - Vector(p)).length for p in pts) / k
+        rad = [(Vector(p) - cen).length / k for p in pts]
+        tilt = max(math.degrees(math.atan2(math.hypot(p[0] - cen.x, p[1] - cen.y), p[2] - cen.z)) for p in pts)
+        # out-and-back spikes (a closest point just over an edge, then the same crossing again): Mesh Cut along
+        # one cut a sliver triangle off
+        spikes = sum((Vector(pts[i - 1]) - Vector(pts[i + 1])).length < 1e-4 * k for i in range(1, len(pts) - 1))
+        return deg, len(pts), off, min(rad), max(rad), tilt, spikes
+    deg, n, off, rmin, rmax, tilt, sp1 = measure(pc[0]) if ok1 else (0, 0, 1, 0, 0, 0, 0)
+    # the closest point to a point at (30, 200) from the centre lies on the ray towards it: atan(30 / 200) = 8.53 deg
+    want = math.degrees(math.atan2(30, 200))
+    ok1 = ok1 and deg == 1 and n > 4 * 32 and off < 1e-4 and 49.9 < rmin and rmax < 50.0 + 1e-6 and abs(tilt - want) < 1.0         and sp1 == 0
+    check("Mesh Project Normal: a ring above a turned sphere goes to the closest points (8.53 deg off the axis), "
+          "degree 1, every vertex on the mesh, no out-and-back spikes", ok1,
+          f"{r1} deg {deg}, {n} vertices, off {off:.2e} mm, r {rmin:.3f}..{rmax:.3f}, tilt {tilt:.3f} (want {want:.3f}), "
+          f"spikes {sp1}")
+    # history: a wider ring (r 60 at height 200: 16.70 deg) moves the curve on the mesh
+    ring2 = [((400 + 60 * math.cos(a)) * k, (100 + 60 * math.sin(a)) * k, 200 * k) for a in np.linspace(0, 2 * math.pi, 9)]
+    ce.replace_curve(rc, sc.curve_from_cvs(ring2, 3, "chord"))
+    _d2, _n2, off2, _a, _b, tilt2, sp2 = measure(pc[0]) if ok1 else (0, 0, 1, 0, 0, 0, 0)
+    want2 = math.degrees(math.atan2(60, 200))
+    check("Mesh Project Normal history: the curve on the mesh follows the ring (16.70 deg)",
+          ok1 and abs(tilt2 - want2) < 1.0 and off2 < 1e-4 and sp2 == 0,
+          f"tilt {tilt2:.3f} (want {want2:.3f}), off {off2:.2e}, spikes {sp2}")
+    pick([ball] + pc)
+    r2 = bpy.ops.surfcore.mesh_cut('EXEC_DEFAULT')
+    nb = len(_components(ball))
+    check("Mesh Cut along the normal projection: the cap comes off (2 components)", r2 == {'FINISHED'} and nb == 2,
+          f"{r2}, {nb} components")
+
+
+def _smoke_cloud_to_mesh(ctx, k, pick):
+    """Cloud to Mesh (Alias options): a saddle cloud with a hole; Limit Edge Length keeps the hole open unless Max
+    Hole Edges fills it; Vertex Tolerance merges doubled points; the normals face one side."""
+    mt = sys.modules[M + ".meshtools"]
+    xs = np.linspace(-50, 50, 41)
+    P = [(x, y, (x * x - y * y) / 200.0) for x in xs for y in xs if math.hypot(x - 20, y - 20) > 6.0]
+    n = len(P)
+    P2 = P + [(x + 1e-4, y, z) for x, y, z in P[:50]]        # 50 doubled points 0.0001 mm off
+    me = bpy.data.meshes.new("SMOKE_cloud")
+    me.from_pydata([tuple(c * k for c in p) for p in P2], [], [])
+    cl = bpy.data.objects.new("SMOKE_cloud", me)
+    ctx.collection.objects.link(cl)
+    ctx.view_layer.update()
+
+    def run(**kw):
+        pick([cl])
+        r = bpy.ops.surfcore.cloud_to_mesh('EXEC_DEFAULT', **kw)
+        m = ctx.view_layer.objects.active
+        if r != {'FINISHED'} or m is cl:
+            return r, None, 0, 0, False
+        loops = len(mt._border_loops(m))
+        zs = [p.normal.z for p in m.data.polygons]
+        one_side = all(z > 0 for z in zs) or all(z < 0 for z in zs)
+        return r, m, len(m.data.vertices), loops, one_side
+    r1, m1, v1, l1, s1 = run(vertex_tolerance=0.001 * k)
+    r2, m2, v2, l2, _s2 = run(vertex_tolerance=0.001 * k, limit_edge_length=True, max_edge_length=5 * k,
+                              max_hole_edges=0)
+    r3, m3, v3, l3, s3 = run(vertex_tolerance=0.001 * k, limit_edge_length=True, max_edge_length=5 * k)
+    r4, m4, v4, _l4, _s4 = run()
+    ok = (r1 == r2 == r3 == r4 == {'FINISHED'} and v1 == n and l1 == 1 and s1 and l2 == 2 and l3 == 1 and s3
+          and v4 == n + 50)
+    check("Cloud to Mesh: one sheet with consistent normals; Limit Edge Length 5 mm opens the 12 mm hole, Max Hole "
+          "Edges 30 fills it; Vertex Tolerance merges the doubled points", ok,
+          f"{r1}{r2}{r3}{r4} verts {v1}/{v2}/{v3}/{v4} (points {n} + 50), border loops {l1}/{l2}/{l3}, one side {s1}/{s3}")
 
 
 def _components(ob):

@@ -2,8 +2,12 @@
 """Mesh palette (Alias, last priority): mostly Blender's own mesh functions with Alias' names and defaults.
 
     NURBS to Mesh        the picked surfaces' (trimmed) tessellation as one mesh, shared edges welded
+    Cloud to Mesh        point clouds to meshes (Delaunay in the cloud's best-fit plane; Alias' edge length limit,
+                         hole filling, vertex tolerance, unified normals)
     Mesh Subset          the faces selected in Edit Mode as a new mesh
     Mesh Project Curve   picked curves projected onto the picked mesh along the view: curves on the mesh
+    Mesh Project Normal  picked curves projected perpendicular onto the picked meshes: degree 1 curves on the mesh
+                         (vertices at the closest points and at every crossed triangle edge), with history
     Mesh Boundaries      the open borders of the picked meshes as curves
     Mesh Smooth          Laplacian smoothing (Alias: 4 iterations, borders fixed)
     Mesh Reduce          fewer triangles (Alias: to 75 %)
@@ -231,6 +235,268 @@ class SURFCORE_OT_mesh_project_curve(bpy.types.Operator):
             return {'CANCELLED'}
         _select(context, made)
         self.report({'INFO'}, f"Mesh Project Curve: {len(made)} curve(s)")
+        return {'FINISHED'}
+
+
+def _world_bmesh(context, meshes, evaluated=True):
+    """The picked meshes' triangles in world space as one bmesh (faces looked up by index). History updates pass
+    evaluated=False: evaluating the depsgraph there runs the depsgraph handler, which starts the update again."""
+    dg = context.evaluated_depsgraph_get() if evaluated else None
+    bm = bmesh.new()
+    for m in meshes:
+        if dg is None:
+            me = m.data.copy()
+        else:
+            ev = m.evaluated_get(dg)
+            me = ev.to_mesh().copy()
+            ev.to_mesh_clear()
+        me.transform(m.matrix_world)
+        bm.from_mesh(me)
+        bpy.data.meshes.remove(me)
+    bmesh.ops.triangulate(bm, faces=bm.faces[:])
+    bm.verts.ensure_lookup_table()
+    bm.faces.ensure_lookup_table()
+    return bm
+
+
+def project_normal(bm, tree, samples):
+    """Alias' Mesh Project Normal: each sample (world point) goes to its closest point on the mesh (normal
+    projection) and the path between two of them is followed across the triangles; returns the polyline on the
+    mesh (the projected samples plus every crossing with a triangle edge), or [] when it misses the mesh."""
+    from mathutils import Vector
+    if not bm.verts:
+        return []
+    lo = [min(v.co[k] for v in bm.verts) for k in range(3)]
+    hi = [max(v.co[k] for v in bm.verts) for k in range(3)]
+    size = max(h - l for h, l in zip(hi, lo)) or 1.0
+    on = []
+    for p in samples:
+        loc = tree.find_nearest(Vector(p))[0]
+        if loc is not None:
+            on.append(loc)
+    if len(on) < 2:
+        return []
+    out = [on[0]]
+    for a, b in zip(on[:-1], on[1:]):
+        cr, lost = _trace(bm, tree, [a, b], 3.7e-9 * size)
+        if not lost:
+            out += [e.verts[0].co.lerp(e.verts[1].co, fac) for e, fac in cr]
+        out.append(b)
+    # (a sample on an edge also comes back as a crossing, a float hair away; a closest point just over an edge
+    # makes the path cross it and come straight back)
+    return [tuple(map(float, q)) for q in _drop_spikes(out, 1e-6 * size)]
+
+
+def _drop_spikes(pts, tol):
+    """The polyline (Vectors) without repeated points and out-and-back spikes (a point whose neighbours meet within
+    `tol`): followed by Mesh Cut, a spike cuts a sliver off the mesh."""
+    out = []
+    for p in pts:
+        if out and (p - out[-1]).length <= tol:
+            continue
+        if len(out) >= 2 and (p - out[-2]).length <= tol:
+            out.pop()
+            continue
+        out.append(p)
+    return out
+
+
+def mesh_normal_curve(context, crv_world, meshes, samples, evaluated=True):
+    """The degree-1 curve of Mesh Project Normal for one curve, or None."""
+    from mathutils.bvhtree import BVHTree
+    from . import sc
+    bm = _world_bmesh(context, meshes, evaluated)
+    try:
+        tree = BVHTree.FromBMesh(bm)
+        pl = project_normal(bm, tree, sc.curve_polyline(crv_world, samples))
+    finally:
+        bm.free()
+    return sc.curve_from_cvs(pl, 1, "chord") if len(pl) >= 2 else None
+
+
+def update_project_normal(ob, spec):
+    """History of Mesh Project Normal: project the input curve again when it changes."""
+    from .curveedit import replace_curve, world
+    c = bpy.data.objects.get(spec["curves"][0])
+    ms = [bpy.data.objects.get(n) for n in spec.get("meshes", [])]
+    ms = [m for m in ms if m is not None and m.type == 'MESH']
+    if c is None or not ms:
+        raise ValueError("the curve or the meshes are missing")
+    crv = mesh_normal_curve(bpy.context, world(c), ms, spec.get("samples", 32), evaluated=False)
+    if crv is None:
+        raise ValueError("the curve misses the meshes")
+    replace_curve(ob, crv)
+
+
+class SURFCORE_OT_mesh_project_normal(bpy.types.Operator):
+    """Mesh Project Normal (Alias): project the picked curves perpendicular onto the picked meshes; the result is
+    a degree 1 curve on the mesh (it follows the input curve when Create History is on)"""
+    bl_idname = "surfcore.mesh_project_normal"
+    bl_label = "Mesh Project Normal"
+    bl_options = {'REGISTER', 'UNDO'}
+    samples: IntProperty(name="Samples per span", default=32, min=4, max=400,
+                         description="Points taken on each span of the curve before projecting (Surfcore option; "
+                                     "the crossings with the mesh's edges are added)")
+    history: BoolProperty(name="Create History", default=True,
+                          description="The curve on the mesh follows when the input curve changes (Alias)")
+
+    @classmethod
+    def poll(cls, context):
+        return context.mode == 'OBJECT'
+
+    def execute(self, context):
+        import json
+        from .curveedit import _select, new_curve, picked_curves, world
+        from .surftools import BUILD_KEY
+        cs, ms = picked_curves(context), _meshes(context)
+        if not cs or not ms:
+            self.report({'INFO'}, "Mesh Project Normal: pick curves and one or more meshes")
+            return {'CANCELLED'}
+        made = []
+        for c in cs:
+            crv = mesh_normal_curve(context, world(c), ms, self.samples)
+            if crv is None:
+                continue
+            ob = new_curve(context, f"{c.name} on {ms[0].name}", crv, c)
+            if self.history:
+                ob[BUILD_KEY] = json.dumps({"tool": "MESHPROJNORMAL", "curves": [c.name], "surfaces": [],
+                                            "meshes": [m.name for m in ms], "samples": self.samples})
+            made.append(ob)
+        if not made:
+            self.report({'INFO'}, "Mesh Project Normal: nothing to project")
+            return {'CANCELLED'}
+        _select(context, made)
+        self.report({'INFO'}, f"Mesh Project Normal: {len(made)} degree 1 curve(s) on the mesh")
+        return {'FINISHED'}
+
+
+def cloud_points(ob):
+    """All world positions of a point cloud (Blender point cloud, or a mesh of vertices only) as an (n, 3) array."""
+    if ob.type == 'POINTCLOUD':
+        att = ob.data.attributes.get("position")
+        n = len(att.data) if att is not None else 0
+        co = np.zeros(n * 3, dtype=np.float64)
+        if n:
+            att.data.foreach_get("vector", co)
+    else:
+        n = len(ob.data.vertices)
+        co = np.zeros(n * 3, dtype=np.float64)
+        ob.data.vertices.foreach_get("co", co)
+    P = co.reshape(-1, 3)
+    M = np.array(ob.matrix_world)
+    return P @ M[:3, :3].T + M[:3, 3]
+
+
+def cloud_to_mesh(P, max_edge=0.0, vertex_tol=0.0, max_hole_edges=30, unify=True):
+    """Alias' Cloud to Mesh for points P (n, 3): a Delaunay triangulation in the cloud's best-fit plane; triangles
+    with an edge longer than max_edge go (0: none), holes of up to max_hole_edges border edges are filled, points
+    closer than vertex_tol are merged, the normals are made consistent. Returns (bmesh, folded share): the share
+    of triangles nearly edge-on to the plane tells a cloud that folds over itself seen from it."""
+    from mathutils import Vector
+    from mathutils.geometry import delaunay_2d_cdt
+    P = np.asarray(P, dtype=np.float64)
+    if len(P) < 3:
+        raise ValueError("a cloud needs at least 3 points")
+    c = P.mean(axis=0)
+    _u, s, vt = np.linalg.svd(P - c, full_matrices=False)
+    if s[1] <= 1e-12 * max(s[0], 1e-300):
+        raise ValueError("the points lie on a line")
+    ex, ey, nz = vt[0], vt[1], vt[2]
+    Q = (P - c) @ np.stack([ex, ey]).T
+    size = float(np.ptp(Q, axis=0).max()) or 1.0
+    vs, _es, fs, orig, _oe, _of = delaunay_2d_cdt([Vector(q) for q in Q], [], [], 0, 1e-9 * size)
+    idx = [o[0] if o else -1 for o in orig]
+    bm = bmesh.new()
+    bv = [bm.verts.new(P[i]) if i >= 0 else bm.verts.new((*(c + v[0] * ex + v[1] * ey),)) for i, v in zip(idx, vs)]
+    for f in fs:
+        if len(f) < 3:
+            continue
+        pts = P[[idx[i] for i in f]] if all(idx[i] >= 0 for i in f) else None
+        if pts is not None and max_edge > 0.0:
+            if np.linalg.norm(pts - np.roll(pts, 1, axis=0), axis=1).max() > max_edge:
+                continue
+        try:
+            bm.faces.new([bv[i] for i in f])
+        except ValueError:
+            pass
+    # triangles standing nearly edge-on to the plane (over 84 deg) come from the projection, e.g. slivers along a
+    # border whose points are almost in a line seen from the plane: they go
+    nzv = Vector(nz)
+    bm.normal_update()
+    edge_on =[f for f in bm.faces if abs(f.normal.dot(nzv)) < 0.1]
+    folded = len(edge_on) / len(bm.faces) if bm.faces else 0.0
+    if edge_on:
+        bmesh.ops.delete(bm, geom=edge_on, context='FACES_ONLY')
+    loose = [v for v in bm.verts if not v.link_faces]
+    if loose:
+        bmesh.ops.delete(bm, geom=loose, context='VERTS')
+    if vertex_tol > 0.0:
+        bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=vertex_tol)
+        bmesh.ops.dissolve_degenerate(bm, edges=bm.edges, dist=vertex_tol)
+    if max_hole_edges > 2:
+        bmesh.ops.holes_fill(bm, edges=[e for e in bm.edges if e.is_boundary], sides=max_hole_edges)
+        bmesh.ops.triangulate(bm, faces=[f for f in bm.faces if len(f.verts) > 3])
+    if unify and bm.faces:
+        bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    return bm, folded
+
+
+class SURFCORE_OT_cloud_to_mesh(bpy.types.Operator):
+    """Cloud to Mesh (Alias): converts the picked point clouds to meshes for the mesh tools (a triangulation in
+    the cloud's best-fit plane: for scan patches seen from one side)"""
+    bl_idname = "surfcore.cloud_to_mesh"
+    bl_label = "Cloud to Mesh"
+    bl_options = {'REGISTER', 'UNDO'}
+    vertex_tolerance: FloatProperty(name="Vertex Tolerance", default=0.0, min=0.0, unit='LENGTH', precision=4,
+                                    description="Points closer than this become one vertex (Alias default 0)")
+    limit_edge_length: BoolProperty(name="Limit Edge Length", default=False,
+                                    description="Leave out triangles with a longer edge (Alias default off)")
+    max_edge_length: FloatProperty(name="Max Edge Length", default=0.0005, min=0.0, unit='LENGTH', precision=4,
+                                   description="Longest triangle edge when Limit Edge Length is on (Alias 0.5 mm)")
+    max_hole_edges: IntProperty(name="Max Hole Edges", default=30, min=0, max=100000,
+                                description="Holes with up to this many border edges are filled (Alias 30)")
+    unify_normals: BoolProperty(name="Unify Normals", default=True,
+                                description="All triangles face the same side (Alias default on)")
+
+    @classmethod
+    def poll(cls, context):
+        return context.mode == 'OBJECT'
+
+    def execute(self, context):
+        from .picking import is_cloud
+        clouds = [o for o in context.selected_objects if is_cloud(o)]
+        if not clouds:
+            self.report({'INFO'}, "Cloud to Mesh: pick point clouds")
+            return {'CANCELLED'}
+        made, notes = [], []
+        for cl in clouds:
+            try:
+                bm, folded = cloud_to_mesh(cloud_points(cl),
+                                           self.max_edge_length if self.limit_edge_length else 0.0,
+                                           self.vertex_tolerance, self.max_hole_edges, self.unify_normals)
+            except ValueError as e:
+                notes.append(f"{cl.name}: {e}")
+                continue
+            me = bpy.data.meshes.new(cl.name + " mesh")
+            bm.to_mesh(me)
+            nf = len(bm.faces)
+            bm.free()
+            ob = bpy.data.objects.new(cl.name + " mesh", me)
+            for col in cl.users_collection:
+                col.objects.link(ob)
+            made.append(ob)
+            notes.append(f"{cl.name}: {nf} triangles")
+            if folded > 0.05:
+                notes.append(f"{cl.name} folds over itself seen from its plane: those parts are not meshed well")
+        if not made:
+            self.report({'WARNING'}, "Cloud to Mesh: " + "; ".join(notes))
+            return {'CANCELLED'}
+        for o in context.selected_objects:
+            o.select_set(False)
+        for o in made:
+            o.select_set(True)
+        context.view_layer.objects.active = made[-1]
+        self.report({'INFO'}, "Cloud to Mesh: " + "; ".join(notes))
         return {'FINISHED'}
 
 
@@ -748,8 +1014,21 @@ def mesh_cut(ob, polylines):
         if len(pts) < 2:
             continue
         closed = (pts[0] - pts[-1]).length < 1e-6 * size
+        pts = _drop_spikes(pts, 1e-6 * size)
+        if len(pts) < 2:
+            continue
         bm.faces.ensure_lookup_table()
         tree = BVHTree.FromBMesh(bm)
+        # a point exactly on an edge or a vertex (closest points on a mesh often are: Mesh Project Normal) has no
+        # clear face to walk from: move it a hair (1e-5 of the face) into its nearest face
+        moved = []
+        for p in pts:
+            loc, _n, i, _d = tree.find_nearest(p)
+            if loc is None:
+                moved.append(p)
+                continue
+            moved.append(loc.lerp(bm.faces[i].calc_center_median(), 1e-5))
+        pts = moved
         cr, lost = _trace(bm, tree, pts, 3.7e-9 * size)
         cut, miss = _cut_in(bm, cr, closed)
         all_cut += cut
@@ -835,7 +1114,8 @@ class SURFCORE_OT_mesh_weld_vertices(_MeshOp, bpy.types.Operator):
 
 
 CLASSES = (SURFCORE_OT_mesh_intersect, SURFCORE_OT_mesh_cut, SURFCORE_OT_mesh_weld_vertices, SURFCORE_OT_nurbs_to_mesh, SURFCORE_OT_mesh_subset, SURFCORE_OT_mesh_boundaries,
-           SURFCORE_OT_mesh_project_curve, SURFCORE_OT_mesh_smooth, SURFCORE_OT_mesh_reduce,
+           SURFCORE_OT_mesh_project_curve, SURFCORE_OT_mesh_project_normal, SURFCORE_OT_cloud_to_mesh,
+           SURFCORE_OT_mesh_smooth, SURFCORE_OT_mesh_reduce,
            SURFCORE_OT_mesh_hole_fill, SURFCORE_OT_mesh_repair, SURFCORE_OT_mesh_offset, SURFCORE_OT_mesh_stitch,
            SURFCORE_OT_mesh_reverse)
 
