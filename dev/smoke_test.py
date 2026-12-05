@@ -2001,28 +2001,46 @@ def t_user_texture_box_mode():
 
 
 def t_pick_reference():
-    """Pick Reference (Alias: objects of reference files): in Blender, objects linked from another .blend file. Pick
-    Reference picks them and nothing else; the other pick modes leave them alone."""
+    """Pick Reference (Alias: objects of reference files; its option box: Curves, Surfaces, Shells, Meshes, all on;
+    Level): in Blender, objects linked from another .blend file (or an empty instancing a linked collection). Pick
+    Reference picks them and nothing else; the other pick modes leave them alone; the type options filter; Level
+    Reference File picks every object of the file."""
     import tempfile
     pk = sys.modules[M + ".picking"]
-    me = bpy.data.meshes.new("SMOKE_refmesh")
-    me.from_pydata([(0, 0, 0), (k, 0, 0), (0, k, 0)], [], [(0, 1, 2)])
-    src = bpy.data.objects.new("SMOKE_refsrc", me)
+    o = ctx.scene.surfcore_pick_opts
+    obs = []
+    for nm in ("SMOKE_refsrc", "SMOKE_refsrc2"):
+        me = bpy.data.meshes.new(nm)
+        me.from_pydata([(0, 0, 0), (k, 0, 0), (0, k, 0)], [], [(0, 1, 2)])
+        obs.append(bpy.data.objects.new(nm, me))
     path = os.path.join(tempfile.gettempdir(), "surfcore_smoke_reference.blend")
-    bpy.data.libraries.write(path, {src}, fake_user=True)
-    bpy.data.objects.remove(src)
-    bpy.data.meshes.remove(me)
+    bpy.data.libraries.write(path, set(obs), fake_user=True)
+    for ob in obs:
+        me = ob.data
+        bpy.data.objects.remove(ob)
+        bpy.data.meshes.remove(me)
     with bpy.data.libraries.load(path, link=True) as (data_from, data_to):
-        data_to.objects = ["SMOKE_refsrc"]
-    ref = data_to.objects[0]
+        data_to.objects = ["SMOKE_refsrc", "SMOKE_refsrc2"]
+    ref, ref2 = data_to.objects
     ctx.collection.objects.link(ref)
+    ctx.collection.objects.link(ref2)
     local_me = bpy.data.meshes.new("SMOKE_reflocal")
     local = bpy.data.objects.new("SMOKE_reflocal", local_me)
     ctx.collection.objects.link(local)
+    ctx.view_layer.update()
     got = (pk.matches(ref, "REFERENCE"), pk.matches(local, "REFERENCE"), pk.matches(ref, "OBJECT"),
            pk.matches(local, "OBJECT"))
+    old = (o.ref_meshes, o.ref_level)
+    bpy.ops.surfcore.pick_reference(ref_meshes=False)
+    filtered = not pk.matches(ref, "REFERENCE")
+    mode = ctx.scene.surfcore_pick_mode
+    bpy.ops.surfcore.pick_reference(ref_meshes=True, ref_level="FILE")
+    whole = sorted(x.name for x in pk.reference_set(ctx, ref, o.ref_level))
+    o.ref_meshes, o.ref_level = old
+    bpy.ops.surfcore.pick_mode(mode="OBJECT")
     lib = ref.library
-    ctx.collection.objects.unlink(ref)
+    for x in (ref, ref2):
+        ctx.collection.objects.unlink(x)
     bpy.data.objects.remove(local)
     bpy.data.meshes.remove(local_me)
     if lib is not None:
@@ -2031,8 +2049,119 @@ def t_pick_reference():
         os.remove(path)
     except OSError:
         pass
-    check("Pick Reference: a linked object (a reference) is picked by Pick Reference only; a local one by the other "
-          "modes only", got == (True, False, False, True), f"{got}")
+    check("Pick Reference: a linked object (a reference) is picked by Pick Reference only, a local one by the other "
+          "modes only; Meshes off leaves the reference's meshes; Level Reference File picks the whole file",
+          got == (True, False, False, True) and filtered and mode == "REFERENCE"
+          and whole == ["SMOKE_refsrc", "SMOKE_refsrc2"], f"{got}, filtered {filtered}, mode {mode}, file {whole}")
+
+
+def t_symmetric_modeling():
+    """Symmetric Modeling (Alias: a symmetric object that follows its original): the mirror image of a trimmed
+    bicubic surface across XZ (Y = 0), its trim reflected with it; with history it follows when the original's CVs
+    move; without, a plain copy."""
+    se = sys.modules[M + ".surfedit"]
+    st = sys.modules[M + ".surftools"]
+    du = sys.modules[M + ".degree_ui"]
+    kn = [0, 0, 0, 0, 1, 1, 1, 1]
+    pts = [((i * 30) * k, (20 + j * 25 + 5 * (i % 2)) * k, (8 * math.sin(i + j)) * k) for i in range(4) for j in range(4)]
+    ob = root.create_cage("SMOKE_symm", (3, 3, kn, kn, 4, 4, pts, None), [ctx.collection])
+    ob["sc_trim"] = json.dumps({"loops": [[(0.1, 0.1), (0.9, 0.2), (0.5, 0.9)]]})
+    root.rebuild_display(ob)
+    pick([ob])
+    r = bpy.ops.surfcore.mirror(plane="Y", create_history=True)
+    m = bpy.data.objects.get("SMOKE_symm mirror")
+
+    def agree():
+        S = root.surface_tuple(ob, world=True)
+        T = root.surface_tuple(m, world=True)
+        uv = [(a / 4, b / 4) for a in range(5) for b in range(5)]
+        P = np.array(sc.surface_eval(S, uv)[0])
+        Q = np.array(sc.surface_eval(T, [(1 - u, v) for u, v in uv])[0])
+        P[:, 1] *= -1
+        return float(np.abs(P - Q).max()) / k
+    d0 = agree() if m is not None else 1e9
+    lp = json.loads(m["sc_trim"])["loops"][0] if m is not None and "sc_trim" in m else []
+    trim_ok = sorted((round(a, 9), round(b, 9)) for a, b in lp) == sorted([(0.9, 0.1), (0.1, 0.2), (0.5, 0.9)])
+    area = lambda o: sum(p.area for p in root.display_child(o).data.polygons)
+    a0, a1 = area(ob), area(m)
+    S = root.surface_tuple(ob)                      # move the original's CVs: the mirror follows
+    moved = [(x, y, z + 6 * k * (x > 40 * k)) for x, y, z in S[6]]
+    du.write_surface(ob, (*S[:6], moved, S[7]))
+    root.rebuild_display(ob)
+    st.update_builds_using(ob.name)
+    d1 = agree()
+    pick([ob])
+    bpy.ops.surfcore.mirror(plane="Y", create_history=False)
+    c = ctx.view_layer.objects.active
+    plain = c is not None and c is not m and "sc_build" not in c and "sc_trim" in c
+    for o in (c, m, ob):
+        if o is not None:
+            for ch in list(o.children):
+                bpy.data.objects.remove(ch)
+            bpy.data.objects.remove(o)
+    check("Symmetric Modeling: the mirror image across XZ, its trim reflected (same trimmed area), following its "
+          "original's CV edits (history); Create History off: a plain trimmed copy",
+          r == {'FINISHED'} and d0 < 1e-9 and trim_ok and abs(a0 - a1) < 1e-6 * max(a0, 1e-12) and d1 < 1e-9 and plain,
+          f"{r} off {d0:.1e} mm, trim {trim_ok}, areas {a0:.6g} / {a1:.6g}, after the edit {d1:.1e} mm, plain {plain}")
+
+
+def t_layer_symmetry():
+    """Layers > Symmetry (Alias: On / Off, Set Symmetry Plane, Create Symmetric Geometry, Suspend Symmetry Display):
+    a collection's symmetrical half is an empty instancing it, scaled -1 across the plane (live, not pickable); Create
+    Symmetric Geometry makes real mirrored surfaces (trims kept) and curves and switches the symmetry off."""
+    ls = sys.modules[M + ".layersymm"]
+    pk = sys.modules[M + ".picking"]
+    coll = bpy.data.collections.new("SMOKE_symmlayer")
+    ctx.scene.collection.children.link(coll)
+    pts = [(0.0, 10 * k, 0.0), (0.0, 60 * k, 0.0), (50 * k, 10 * k, 20 * k), (50 * k, 60 * k, 20 * k)]
+    srf = root.create_cage("SMOKE_symmsrf", (1, 1, [0, 0, 1, 1], [0, 0, 1, 1], 2, 2, pts, [1.0] * 4), [coll])
+    srf["sc_trim"] = json.dumps({"loops": [[(0.1, 0.1), (0.9, 0.1), (0.9, 0.9), (0.1, 0.9)]]})
+    root.rebuild_display(srf)
+    crv = sys.modules[M + ".curveedit"].new_curve(ctx, "SMOKE_symmcrv",
+                                                 (3, [0, 0, 0, 0, 1, 1, 1, 1],
+                                                  [(0, 20 * k, 0), (10 * k, 30 * k, 5 * k), (20 * k, 30 * k, 5 * k),
+                                                   (30 * k, 20 * k, 0)], None), srf)
+    pick([srf])
+    r = bpy.ops.surfcore.layer_symmetry(on=True)
+    e = ls.half_of(coll)
+    on = e is not None and tuple(e.scale) == (1.0, -1.0, 1.0) and e.hide_select and not pk.matches(e, "OBJECT") \
+        and pk.kind_of(e) is None and coll.name not in [c.name for c in e.users_collection]
+    bpy.ops.surfcore.layer_symmetry_plane(plane="Z")
+    zplane = ls.half_of(coll) is e and tuple(e.scale) == (1.0, 1.0, -1.0)
+    ctx.scene.surfcore_symm_suspend = True
+    sus = e.hide_viewport
+    ctx.scene.surfcore_symm_suspend = False
+    shown = not e.hide_viewport
+    bpy.ops.surfcore.layer_symmetry_plane(plane="Y")
+    pick([srf])
+    r2 = bpy.ops.surfcore.layer_symmetry_create()
+    ms = bpy.data.objects.get("SMOKE_symmsrf symmetry")
+    mc = bpy.data.objects.get("SMOKE_symmcrv symmetry")
+    geo = False
+    if ms is not None and mc is not None:
+        A = np.array(root.surface_tuple(srf, world=True)[6])
+        B = np.array(root.surface_tuple(ms, world=True)[6])
+        A[:, 1] *= -1
+        C = np.array(sys.modules[M + ".curves"].curve_tuple(crv, world=True)[2])
+        D = np.array(sys.modules[M + ".curves"].curve_tuple(mc, world=True)[2])
+        C[:, 1] *= -1
+        geo = (sorted(map(tuple, np.round(A / k, 6))) == sorted(map(tuple, np.round(B / k, 6)))
+               and np.allclose(C, D) and "sc_trim" in ms)
+    off = ls.half_of(coll) is None and not ls.is_symmetric(coll)
+    pick([srf])
+    bpy.ops.surfcore.layer_symmetry(on=True)
+    bpy.ops.surfcore.layer_symmetry(on=False)
+    off2 = ls.half_of(coll) is None
+    for o in list(coll.all_objects):
+        bpy.data.objects.remove(o)
+    bpy.data.collections.remove(coll)
+    h = bpy.data.collections.get(ls.HOLDER)
+    if h is not None and not h.objects:
+        bpy.data.collections.remove(h)
+    check("Layer Symmetry: the half an unpickable instance scaled -1 across XZ, Set Symmetry Plane XY, Suspend hides "
+          "it; Create Symmetric Geometry: the mirrored trimmed surface and curve, symmetry off; Off removes the half",
+          r == {'FINISHED'} and on and zplane and sus and shown and r2 == {'FINISHED'} and geo and off and off2,
+          f"on {on}, plane Z {zplane}, suspend {sus}/{shown}, create {r2} geometry {geo}, off {off}/{off2}")
 
 
 
@@ -4318,7 +4447,7 @@ before = {o.name for o in bpy.data.objects}
 before_colls = {c.name for c in bpy.data.collections}
 for name, fn in (("Add Points", t_add_points), ("Combine", t_combine), ("Stretch/Transform", t_stretch_transform),
                  ("Section/Sort", t_section_sort), ("Rebuild/Planarize/Offset", t_rebuild_planarize_offset),
-                 ("Blend", t_blend), ("Extend", t_extend), ("Attach", t_attach), ("Sketch", t_sketch), ("Surfaces", t_surfaces), ("Extrude tilt", t_extrude_tilt),("Rail/Draft", t_rail_draft), ("Skin/Revolve/Square", t_skin_revolve_square), ("Surface offset", t_surface_offset), ("Symmetric fillet", t_symmetric_fillet), ("Symmetric fillet line", t_symmetric_fillet_line), ("Symmetric fillet G3", t_symmetric_fillet_g3), ("Symmetric fillet Alias CVs", t_symmetric_fillet_alias_cvs), ("Symmetric fillet curvature sides", t_symmetric_fillet_curvature_sides),("Measure", t_measure), ("Pick modes", t_pick_modes), ("Surface from mesh", t_surface_from_mesh), ("Edit point", t_edit_point), ("Variable offset", t_variable_offset), ("Combine surfaces", t_combine_surfaces), ("Geometry mapping", t_geometry_mapping), ("Intersect", t_intersect), ("Place", t_place), ("Mesh tools", t_mesh_tools), ("Bevel", t_bevel), ("Variable fillet", t_variable_fillet), ("Fillet retrim", t_fillet_retrim), ("Variable fillet mid", t_variable_fillet_mid), ("Variable fillet points", t_variable_fillet_points), ("Rotational scale", t_rotational_scale), ("Multi blend", t_multi_blend), ("Multi blend three", t_multi_blend_three), ("Multi blend five", t_multi_blend_five), ("Bridge fillet", t_bridge_fillet), ("Panel gap", t_panel_gap), ("Panel gap Alias", t_panel_gap_alias), ("Tubular offset Alias", t_tubular_offset_alias), ("Tubular offset groove", t_tubular_offset_groove), ("Stitch And Seam Alias", t_stitch_seam_alias), ("Pick COS over surface", t_pick_cos_over_surface), ("Variable fillet manipulators", t_variable_fillet_manipulators), ("Profile blend", t_profile_blend), ("Profile blend two", t_profile_blend_two), ("Shell boolean", t_shell_boolean), ("Shell boolean pole", t_shell_boolean_pole), ("Alias ids", t_alias_ids), ("Structured IGES", t_structured_iges), ("Fillet sets", t_fillet_sets), ("4 Point Surface", t_four_point_surface), ("Diagnostics", t_diagnostics), ("Curve align", t_curve_align), ("CAD exchange", t_cad_exchange), ("Curve trim", t_curve_trim), ("Offset history", t_offset_history), ("Offset trim", t_offset_trim), ("Trim and offset batch", t_batch_trim_offset), ("Align compatible", t_align_compatible), ("Rail continuity", t_rail_continuity), ("Trim types", t_trim_types), ("Trim convert", t_trim_convert), ("Draft options", t_draft_options), ("Fillet trimmed input", t_fillet_trimmed_input), ("Evaluate trims", t_evaluate_trims), ("Rail three generations", t_rail_three_generations), ("Trim Alias", t_trim_alias), ("Trim Convert Alias", t_trim_convert_alias), ("Fillet width", t_fillet_width), ("Inside fast", t_inside_fast), ("Align face", t_align_face), ("Curvature eval", t_curvature_eval), ("Draft eval", t_draft_eval), ("Palette UI", t_palette_ui), ("Isophotes", t_isophotes), ("Pick tools", t_pick_tools), ("Iso Angle", t_iso_angle), ("Zebra", t_zebra), ("Orientation", t_orientation), ("Locators follow", t_locators_follow), ("COS offset", t_cos_offset), ("Rebuild match", t_rebuild_match), ("Clay", t_clay), ("Light tunnel", t_light_tunnel), ("User texture box mode", t_user_texture_box_mode), ("Pick reference", t_pick_reference), ("Mesh cut", t_mesh_cut), ("Shell IGES B-rep", t_shell_iges_brep), ("Pick CV box", t_cv_box)):
+                 ("Blend", t_blend), ("Extend", t_extend), ("Attach", t_attach), ("Sketch", t_sketch), ("Surfaces", t_surfaces), ("Extrude tilt", t_extrude_tilt),("Rail/Draft", t_rail_draft), ("Skin/Revolve/Square", t_skin_revolve_square), ("Surface offset", t_surface_offset), ("Symmetric fillet", t_symmetric_fillet), ("Symmetric fillet line", t_symmetric_fillet_line), ("Symmetric fillet G3", t_symmetric_fillet_g3), ("Symmetric fillet Alias CVs", t_symmetric_fillet_alias_cvs), ("Symmetric fillet curvature sides", t_symmetric_fillet_curvature_sides),("Measure", t_measure), ("Pick modes", t_pick_modes), ("Surface from mesh", t_surface_from_mesh), ("Edit point", t_edit_point), ("Variable offset", t_variable_offset), ("Combine surfaces", t_combine_surfaces), ("Geometry mapping", t_geometry_mapping), ("Intersect", t_intersect), ("Place", t_place), ("Mesh tools", t_mesh_tools), ("Bevel", t_bevel), ("Variable fillet", t_variable_fillet), ("Fillet retrim", t_fillet_retrim), ("Variable fillet mid", t_variable_fillet_mid), ("Variable fillet points", t_variable_fillet_points), ("Rotational scale", t_rotational_scale), ("Multi blend", t_multi_blend), ("Multi blend three", t_multi_blend_three), ("Multi blend five", t_multi_blend_five), ("Bridge fillet", t_bridge_fillet), ("Panel gap", t_panel_gap), ("Panel gap Alias", t_panel_gap_alias), ("Tubular offset Alias", t_tubular_offset_alias), ("Tubular offset groove", t_tubular_offset_groove), ("Stitch And Seam Alias", t_stitch_seam_alias), ("Pick COS over surface", t_pick_cos_over_surface), ("Variable fillet manipulators", t_variable_fillet_manipulators), ("Profile blend", t_profile_blend), ("Profile blend two", t_profile_blend_two), ("Shell boolean", t_shell_boolean), ("Shell boolean pole", t_shell_boolean_pole), ("Alias ids", t_alias_ids), ("Structured IGES", t_structured_iges), ("Fillet sets", t_fillet_sets), ("4 Point Surface", t_four_point_surface), ("Diagnostics", t_diagnostics), ("Curve align", t_curve_align), ("CAD exchange", t_cad_exchange), ("Curve trim", t_curve_trim), ("Offset history", t_offset_history), ("Offset trim", t_offset_trim), ("Trim and offset batch", t_batch_trim_offset), ("Align compatible", t_align_compatible), ("Rail continuity", t_rail_continuity), ("Trim types", t_trim_types), ("Trim convert", t_trim_convert), ("Draft options", t_draft_options), ("Fillet trimmed input", t_fillet_trimmed_input), ("Evaluate trims", t_evaluate_trims), ("Rail three generations", t_rail_three_generations), ("Trim Alias", t_trim_alias), ("Trim Convert Alias", t_trim_convert_alias), ("Fillet width", t_fillet_width), ("Inside fast", t_inside_fast), ("Align face", t_align_face), ("Curvature eval", t_curvature_eval), ("Draft eval", t_draft_eval), ("Palette UI", t_palette_ui), ("Isophotes", t_isophotes), ("Pick tools", t_pick_tools), ("Iso Angle", t_iso_angle), ("Zebra", t_zebra), ("Orientation", t_orientation), ("Locators follow", t_locators_follow), ("COS offset", t_cos_offset), ("Rebuild match", t_rebuild_match), ("Clay", t_clay), ("Light tunnel", t_light_tunnel), ("User texture box mode", t_user_texture_box_mode), ("Pick reference", t_pick_reference), ("Symmetric modeling", t_symmetric_modeling), ("Layer symmetry", t_layer_symmetry), ("Mesh cut", t_mesh_cut), ("Shell IGES B-rep", t_shell_iges_brep), ("Pick CV box", t_cv_box)):
     run(name, fn)
 # clean up: everything this test made (new objects), the section collections it created, the build state
 for o in [o for o in bpy.data.objects if o.name not in before]:

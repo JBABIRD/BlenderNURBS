@@ -288,6 +288,13 @@ def _compute(spec):
         return S, note
     if tool == "PROFILE":
         return _profile_piece(sc, curves, spec), ""
+    if tool == "MIRROR":                        # Symmetric Modeling with history (surfedit.py)
+        from .importing import TRIM_KEY
+        from .surfedit import mirror_surface
+        src = bpy.data.objects[spec["surfaces"][0]]
+        loops = json.loads(src[TRIM_KEY])["loops"] if TRIM_KEY in src else None
+        S, loops = mirror_surface(surfs[0], spec.get("plane", "Y"), loops)
+        return S, "", loops if loops else UNTRIM
     if tool == "MESHCOLLAR":                    # Mesh Collar (meshtools.py)
         from .meshtools import collar_build
         return collar_build(spec, curves)

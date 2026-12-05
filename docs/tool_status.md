@@ -1,6 +1,6 @@
 # Surfcore tool status
 
-Every tool of the Alias-style palette and the foundations, 221 in all, as of **v0.142.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
+Every tool of the Alias-style palette and the foundations, 221 in all, as of **v0.143.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
 
 ![status of all tools](status/summary.svg)
 
@@ -59,7 +59,7 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟢 | Component | 0.124.0 | [PICK_2027.md](../alias_check/PICK_2027.md) | Pick Mask (v0.124.0, alias_check/PICK_2027.md): Pick Component with Alias' option box (types, Surface Types Multi Span / Single Span / Trimmed / All; defaults all on and All), Pick Locator (Measurement / Deviation / Others), Face, Cloud, All Objects/Lights, Pick by Shader, ... |
 | 🟢 | Template | 0.124.0 | [PICK_2027.md](../alias_check/PICK_2027.md) | Pick Mask (v0.124.0, alias_check/PICK_2027.md): Pick Component with Alias' option box (types, Surface Types Multi Span / Single Span / Trimmed / All; defaults all on and All), Pick Locator (Measurement / Deviation / Others), Face, Cloud, All Objects/Lights, Pick by Shader, ... |
 | 🟩 | Selection Set | 0.49.0 |  | Selection Set (v0.49.0): save the pick under a name, pick / add / delete saved sets. Not compared with Alias. |
-| 🟩 | Pick Reference | 0.142.0 |  | Pick Reference (v0.142.0, picking.py; Alias: picks the objects of reference files, Alias' Reference Manager): Blender's reference files are .blend files linked into the scene (File > Link); Pick Reference picks only objects linked from them (read only), and, as in Alias, the ... |
+| 🟩 | Pick Reference | 0.142.0 |  | Pick Reference (v0.142.0, options v0.143.0, picking.py; Alias' tool clip: "pick or unpick entities that are part of a reference file. Reference objects cannot be selected ... using any other Pick tool"; option box from Alias' prefs: Curves, Surfaces, Shells, Meshes, all on, ... |
 | 🟩 | Edit Point | 0.41.0 |  | Edit Point (v0.41.0): a tool that drags the edit points of curves; the curve passes through the new point, the other edit points and the knots stay (least change of the CVs). Smoke test; not compared with Alias. |
 | 🟢 | CV | 0.124.0 | [PICK_2027.md](../alias_check/PICK_2027.md) | Pick Mask (v0.124.0, alias_check/PICK_2027.md): Pick Component with Alias' option box (types, Surface Types Multi Span / Single Span / Trimmed / All; defaults all on and All), Pick Locator (Measurement / Deviation / Others), Face, Cloud, All Objects/Lights, Pick by Shader, ... |
 | 🟢 | Hull | 0.124.0 | [PICK_2027.md](../alias_check/PICK_2027.md) | Pick Mask (v0.124.0, alias_check/PICK_2027.md): Pick Component with Alias' option box (types, Surface Types Multi Span / Single Span / Trimmed / All; defaults all on and All), Pick Locator (Measurement / Deviation / Others), Face, Cloud, All Objects/Lights, Pick by Shader, ... |
@@ -206,7 +206,7 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟩 | Detach |  |  | Detach, Insert, Offset, Close, Smooth: each for curves and surfaces. |
 | 🟩 | Insert |  |  | Detach, Insert, Offset, Close, Smooth: each for curves and surfaces. |
 | 🟢 | Extend | 0.31.0 | [EXTEND_2027.md](../alias_check/EXTEND_2027.md) | Extend for curves (v0.31.0, alias_check/EXTEND_2027.md): Alias' options (Extend Type Linear / Extrapolate, Merge, Measurement Distance / Percentage), the end nearer the pick; Extrapolate identical to Alias on the test (1 span stays 1 span). Surface extend not compared. |
-| 🟩 | Symmetric Modeling | 0.97.0 | [ALIGN_FACE_2027.md](../alias_check/ALIGN_FACE_2027.md) | Symmetric Modeling (copies; a live mirror is still to do). v0.97.0: boundaries that differ in degree, knots or CV count along the shared edge are made compatible as Alias does (the lower degree raised exactly, each side's knots inserted into the other; only the slave changes ... |
+| 🟩 | Symmetric Modeling | 0.143.0 | [ALIGN_FACE_2027.md](../alias_check/ALIGN_FACE_2027.md) | Symmetric Modeling (v0.143.0 live: with Create History (on) the mirror image is a history object that follows its original when that changes, as Alias' symmetric objects; the trim is reflected with it (before v0.143.0 a trimmed original gave an untrimmed mirror); off: a plain ... |
 | 🟢 | Align |  |  | Align (G0–G3, live history). |
 | 🟩 | Symmetry Plane Align |  |  | Symmetry Plane Align. |
 | 🟩 | Offset |  |  | Detach, Insert, Offset, Close, Smooth: each for curves and surfaces. |
