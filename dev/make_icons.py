@@ -1487,6 +1487,17 @@ def _(ic):
     ic.plus((54, 12), 6)
 
 
+@icon("Mesh Bridge")
+def _(ic):
+    # two mesh pieces with a gap; a bridge (two triangles) across it in the middle
+    ic.mesh([(4, 58), (24, 58), (24, 6), (4, 6)], FG, 2)
+    ic.mesh([(40, 58), (60, 58), (60, 6), (40, 6)], FG, 2)
+    ic.fill([(24, 40), (40, 40), (40, 24), (24, 24)], EDT, 220)
+    ic.line([(24, 24), (40, 40)], EDT, W)
+    ic.line([(24, 40), (40, 40)], EDT, W)
+    ic.line([(24, 24), (40, 24)], EDT, W)
+
+
 @icon("Mesh Repair")
 def _(ic):
     ic.mesh(MQ, FG, 3)

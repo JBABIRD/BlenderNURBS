@@ -221,6 +221,7 @@ MESH = [
     ("Mesh Smooth", "surfcore.mesh_smooth", {}),
     ("Mesh Reduce", "surfcore.mesh_reduce", {}),
     ("Mesh Hole Fill", "surfcore.mesh_hole_fill", {}),
+    _t("Mesh Bridge", "surfcore.mesh_bridge_tool"),
     ("Mesh Weld Vertices", "surfcore.mesh_weld_vertices", {}),
     ("Mesh Repair", "surfcore.mesh_repair", {}),
     ("Mesh Offset", "surfcore.mesh_offset", {}),
@@ -329,6 +330,7 @@ ALIAS_IDS["LocatorMove"] = "Move Locator"
 ALIAS_IDS["LocatorRadius"] = "Radius"
 ALIAS_IDS["MassProperties14"] = "Mass Properties"
 ALIAS_IDS["MeshBoundaries"] = "Mesh Boundaries"
+ALIAS_IDS["MeshBridge"] = "Mesh Bridge"
 ALIAS_IDS["MeshHoleFill"] = "Mesh Hole Fill"
 ALIAS_IDS["MeshIntersect"] = "Mesh Intersect"
 ALIAS_IDS["MeshOffset"] = "Mesh Offset"

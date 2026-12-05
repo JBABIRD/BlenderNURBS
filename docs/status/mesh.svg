@@ -1,8 +1,8 @@
 <svg xmlns='http://www.w3.org/2000/svg' width='1216' height='230' viewBox='0 0 1216 230'>
 <rect width='1216' height='230' rx='10' fill='#f6f8fa' stroke='#d0d7de'/>
 <text x='12' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='15' font-weight='600' fill='#1f2328'>Mesh</text>
-<text x='202' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='12' fill='#59636e'>17 tools</text>
-<g transform='translate(904,12)'><rect x='0.0' y='0' width='88.2' height='12' fill='#91cf60'><title>Prototype, smoke-tested: 5</title></rect><rect x='88.2' y='0' width='211.8' height='12' fill='#fc8d59'><title>Partly built: 12</title></rect></g>
+<text x='202' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='12' fill='#59636e'>18 tools</text>
+<g transform='translate(904,12)'><rect x='0.0' y='0' width='100.0' height='12' fill='#91cf60'><title>Prototype, smoke-tested: 6</title></rect><rect x='100.0' y='0' width='200.0' height='12' fill='#fc8d59'><title>Partly built: 12</title></rect></g>
 <g><title>NURBS to Mesh: Partly built, v0.47.0</title><rect x='12' y='34' width='232' height='40' rx='6' fill='#fc8d59'/>
 <text x='22' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a1400'>NURBS to Mesh</text>
 <text x='22' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.47.0</text></g>
@@ -39,19 +39,22 @@
 <g><title>Mesh Hole Fill: Partly built, v0.47.0</title><rect x='252' y='130' width='232' height='40' rx='6' fill='#fc8d59'/>
 <text x='262' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a1400'>Mesh Hole Fill</text>
 <text x='262' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.47.0</text></g>
-<g><title>Mesh Weld Vertices: Prototype, smoke-tested, v0.134.0</title><rect x='492' y='130' width='232' height='40' rx='6' fill='#91cf60'/>
-<text x='502' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Mesh Weld Vertices</text>
-<text x='502' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.134.0</text></g>
-<g><title>Mesh Repair: Partly built, v0.47.0</title><rect x='732' y='130' width='232' height='40' rx='6' fill='#fc8d59'/>
-<text x='742' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a1400'>Mesh Repair</text>
-<text x='742' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.47.0</text></g>
-<g><title>Mesh Offset: Partly built, v0.47.0</title><rect x='972' y='130' width='232' height='40' rx='6' fill='#fc8d59'/>
-<text x='982' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a1400'>Mesh Offset</text>
+<g><title>Mesh Bridge: Prototype, smoke-tested, v0.141.0</title><rect x='492' y='130' width='232' height='40' rx='6' fill='#91cf60'/>
+<text x='502' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Mesh Bridge</text>
+<text x='502' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.141.0</text></g>
+<g><title>Mesh Weld Vertices: Prototype, smoke-tested, v0.134.0</title><rect x='732' y='130' width='232' height='40' rx='6' fill='#91cf60'/>
+<text x='742' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Mesh Weld Vertices</text>
+<text x='742' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.134.0</text></g>
+<g><title>Mesh Repair: Partly built, v0.47.0</title><rect x='972' y='130' width='232' height='40' rx='6' fill='#fc8d59'/>
+<text x='982' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a1400'>Mesh Repair</text>
 <text x='982' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.47.0</text></g>
-<g><title>Mesh Stitch: Partly built, v0.47.0</title><rect x='12' y='178' width='232' height='40' rx='6' fill='#fc8d59'/>
-<text x='22' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a1400'>Mesh Stitch</text>
+<g><title>Mesh Offset: Partly built, v0.47.0</title><rect x='12' y='178' width='232' height='40' rx='6' fill='#fc8d59'/>
+<text x='22' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a1400'>Mesh Offset</text>
 <text x='22' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.47.0</text></g>
-<g><title>Reverse Mesh Orientation: Partly built, v0.47.0</title><rect x='252' y='178' width='232' height='40' rx='6' fill='#fc8d59'/>
-<text x='262' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a1400'>Reverse Mesh Orientation</text>
+<g><title>Mesh Stitch: Partly built, v0.47.0</title><rect x='252' y='178' width='232' height='40' rx='6' fill='#fc8d59'/>
+<text x='262' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a1400'>Mesh Stitch</text>
 <text x='262' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.47.0</text></g>
+<g><title>Reverse Mesh Orientation: Partly built, v0.47.0</title><rect x='492' y='178' width='232' height='40' rx='6' fill='#fc8d59'/>
+<text x='502' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a1400'>Reverse Mesh Orientation</text>
+<text x='502' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.47.0</text></g>
 </svg>
