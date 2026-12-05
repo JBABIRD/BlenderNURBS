@@ -4,6 +4,8 @@
     NURBS to Mesh        the picked surfaces' (trimmed) tessellation as one mesh, shared edges welded
     Cloud to Mesh        point clouds to meshes (Delaunay in the cloud's best-fit plane; Alias' edge length limit,
                          hole filling, vertex tolerance, unified normals)
+    Subdiv to Mesh       meshes with a Subdivision Surface modifier (Blender's subdivision objects) as a mesh
+                         subdivided Subdivisions times (Alias: 3)
     Mesh Subset          the faces selected in Edit Mode as a new mesh
     Mesh Project Curve   picked curves projected onto the picked mesh along the view: curves on the mesh
     Mesh Project Normal  picked curves projected perpendicular onto the picked meshes: degree 1 curves on the mesh
@@ -12,6 +14,15 @@
     Mesh Smooth          Laplacian smoothing (Alias: 4 iterations, borders fixed)
     Mesh Reduce          fewer triangles (Alias: to 75 %)
     Mesh Hole Fill       closes holes up to a number of border edges
+    Mesh Patch           fills holes following the curvature around them (a quadratic fitted to the rings round the
+                         hole, corrected harmonically to meet the border; Alias' Tessellation Size, Stitch Patch)
+    Mesh Collar          a NURBS strip (Width wide, Spans across) fitted to the mesh along a border or a curve on
+                         it: into the mesh from a border, centred on an inner curve; with history
+    Mesh Positioning     moves a scan onto a destination mesh or surface (point-to-plane ICP over the faces selected
+                         on either; Alias' iterations, distance and normal culling, axis locks)
+    Mesh Extract Theoretical Intersection   the sharp edge a rounded mesh edge stands for: sections across a guide
+                         curve, a line fitted to each flank outside Radius, their crossing; also the feature curve
+    Mesh Edge Reconstruct   the same theoretical curve plus a NURBS skin surface along each flank, meeting sharp
     Mesh Bridge          a click tool: a border edge on each side of a gap are joined by two triangles, so that
                          Mesh Hole Fill can close the smaller holes left
     Mesh Repair          welds doubles, removes loose and degenerate parts, makes the normals consistent
@@ -25,11 +36,12 @@
     Mesh Weld Vertices   merges coincident vertices (Alias: "normals are averaged at the merged vertices")
 """
 import json
+import math
 
 import bmesh
 import bpy
 import numpy as np
-from bpy.props import BoolProperty, FloatProperty, IntProperty
+from bpy.props import BoolProperty, BoolVectorProperty, FloatProperty, IntProperty
 
 
 def _meshes(context):
@@ -104,6 +116,283 @@ class SURFCORE_OT_nurbs_to_mesh(bpy.types.Operator):
         ob.select_set(True)
         context.view_layer.objects.active = ob
         self.report({'INFO'}, f"NURBS to Mesh: {len(surfs)} surface(s), {nf} faces")
+        return {'FINISHED'}
+
+
+# --------------------------------------------------------------------------- Displacement Map to Mesh
+
+LUMA = (0.2126, 0.7152, 0.0722)               # Blender's colour-to-value weights (Rec. 709, linear)
+
+
+def _srgb_to_linear(c):
+    c = np.asarray(c, dtype=np.float64)
+    return np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
+
+
+def surface_material(ob):
+    """The surface's own material (not a diagnostic shade's): its display's, else its colour material."""
+    from . import display_child
+    from .cadio import COLOR_MAT_KEY, SURFCORE_MATERIALS
+    d = display_child(ob)
+    for m in (list(d.data.materials) if d is not None else []):
+        if m is not None and m.name not in SURFCORE_MATERIALS:
+            return m
+    return bpy.data.materials.get(ob.get(COLOR_MAT_KEY, "") or "")
+
+
+def displacement_spec(mat):
+    """The material's displacement map: a Displacement node into the Material Output's Displacement, its Height from
+    an Image Texture (Color as its value, or Alpha), optionally through a Mapping node (Point). Returns (sampler,
+    midlevel, scale) or a reason (str) when there is none Surfcore can read. sampler(st) takes (n, 2) texture
+    coordinates (the surface's normalised parameters) and gives (n,) heights."""
+    if mat is None or not mat.use_nodes or mat.node_tree is None:
+        return "no material with nodes"
+    nt = mat.node_tree
+    outs = [n for n in nt.nodes if n.type == 'OUTPUT_MATERIAL' and n.inputs["Displacement"].is_linked]
+    if not outs:
+        return "no displacement on the Material Output"
+    out = next((n for n in outs if n.is_active_output), outs[0])
+    disp = out.inputs["Displacement"].links[0].from_node
+    if disp.type != 'DISPLACEMENT':
+        return f"displacement from a {disp.bl_label} node (needs a Displacement node)"
+    mid = disp.inputs["Midlevel"].default_value
+    scale = disp.inputs["Scale"].default_value
+    h = disp.inputs["Height"]
+    if not h.is_linked:
+        const = h.default_value
+        return (lambda st: np.full(len(st), const)), mid, scale
+    link = h.links[0]
+    tex = link.from_node
+    if tex.type != 'TEX_IMAGE' or tex.image is None:
+        return f"height from a {tex.bl_label} node (needs an Image Texture)"
+    alpha = link.from_socket.name == "Alpha"
+    img = tex.image
+    w, hh = img.size
+    if w == 0 or hh == 0:
+        return f"image {img.name} has no pixels"
+    px = np.empty(w * hh * img.channels, dtype=np.float32)
+    img.pixels.foreach_get(px)
+    px = px.reshape(hh, w, img.channels).astype(np.float64)
+    if alpha:
+        val = px[:, :, 3] if img.channels == 4 else np.ones((hh, w))
+    else:
+        rgb = px[:, :, :3] if img.channels >= 3 else np.repeat(px[:, :, :1], 3, axis=2)
+        if not img.is_float and img.colorspace_settings.name == "sRGB":
+            rgb = _srgb_to_linear(rgb)
+        val = rgb @ np.array(LUMA)
+    mapping = None
+    vin = tex.inputs["Vector"]
+    if vin.is_linked:
+        mp = vin.links[0].from_node
+        if mp.type == 'MAPPING' and mp.vector_type in ('POINT', 'TEXTURE'):
+            from mathutils import Euler
+            loc = np.array(mp.inputs["Location"].default_value)
+            rot = np.array(Euler(mp.inputs["Rotation"].default_value).to_matrix())
+            sca = np.array(mp.inputs["Scale"].default_value)
+            mapping = (mp.vector_type, loc, rot, sca)
+            src = mp.inputs["Vector"].links[0].from_node if mp.inputs["Vector"].is_linked else None
+        else:
+            src = mp
+        if src is not None and src.type not in ('UVMAP', 'TEX_COORD'):
+            return f"texture coordinates from a {src.bl_label} node (needs UV)"
+    ext, interp = tex.extension, tex.interpolation
+
+    def sample(st):
+        v = np.column_stack([st, np.zeros(len(st))])
+        if mapping is not None:
+            kind, loc, rot, sca = mapping
+            if kind == 'POINT':
+                v = (v * sca) @ rot.T + loc
+            else:                                   # Texture: the inverse
+                v = ((v - loc) @ rot) / np.where(sca == 0, 1e-30, sca)
+        x, y = v[:, 0] * w - 0.5, v[:, 1] * hh - 0.5
+        if ext == 'REPEAT':
+            wrap_x, wrap_y = (lambda i: i % w), (lambda j: j % hh)
+        else:
+            wrap_x, wrap_y = (lambda i: np.clip(i, 0, w - 1)), (lambda j: np.clip(j, 0, hh - 1))
+        if interp == 'Closest':
+            out = val[wrap_y(np.floor(y + 0.5).astype(int)), wrap_x(np.floor(x + 0.5).astype(int))]
+        else:
+            x0, y0 = np.floor(x).astype(int), np.floor(y).astype(int)
+            fx, fy = x - x0, y - y0
+            a = val[wrap_y(y0), wrap_x(x0)]
+            b = val[wrap_y(y0), wrap_x(x0 + 1)]
+            c = val[wrap_y(y0 + 1), wrap_x(x0)]
+            d = val[wrap_y(y0 + 1), wrap_x(x0 + 1)]
+            out = (a * (1 - fx) + b * fx) * (1 - fy) + (c * (1 - fx) + d * fx) * fy
+        if ext == 'CLIP':
+            out = np.where((v[:, 0] < 0) | (v[:, 0] > 1) | (v[:, 1] < 0) | (v[:, 1] > 1), 0.0, out)
+        return out
+    return sample, mid, scale
+
+
+def displaced_grid(ob, spec, n):
+    """The surface tessellated n x n (cage space), each point moved along the normal by (height - midlevel) x scale;
+    returns (points (n+1)^2 x 3, normalised (s, t))."""
+    from . import sc, surface_tuple
+    sample, mid, scale = spec
+    S = surface_tuple(ob)
+    P, N = sc.tessellate(S, n, n)
+    P, N = np.array(P), np.array(N)
+    N /= np.maximum(np.linalg.norm(N, axis=1), 1e-30)[:, None]
+    r = n + 1
+    st = np.array([(i / n, j / n) for i in range(r) for j in range(r)])
+    return P + N * ((sample(st) - mid) * scale)[:, None], st
+
+
+def _grid_error(Pn, P2n, n):
+    """How far the n-grid's quads are from the 2n-grid's points between them (edge midpoints and centres)."""
+    A = Pn.reshape(n + 1, n + 1, 3)
+    B = P2n.reshape(2 * n + 1, 2 * n + 1, 3)
+    e = np.linalg.norm(B[1::2, ::2] - (A[:-1] + A[1:]) / 2, axis=2).max()
+    e = max(e, np.linalg.norm(B[::2, 1::2] - (A[:, :-1] + A[:, 1:]) / 2, axis=2).max())
+    c = (A[:-1, :-1] + A[1:, :-1] + A[:-1, 1:] + A[1:, 1:]) / 4
+    return max(e, np.linalg.norm(B[1::2, 1::2] - c, axis=2).max())
+
+
+def displacement_to_mesh(ob, spec, detail=40, tol=5e-5, most=1280):
+    """Displacement Map to Mesh for one surface: the displaced tessellation, Displacement Detail quads across each
+    direction, doubled while the mesh is more than Tolerance from the displaced surface sampled twice as finely
+    (at most `most`); trimmed surfaces keep the quads whose centres lie in the trimmed region. Returns (mesh object,
+    quads across, error)."""
+    from . import master_trim_loops
+    n = max(1, int(detail))
+    P, st = displaced_grid(ob, spec, n)
+    while True:
+        P2, st2 = displaced_grid(ob, spec, 2 * n)
+        err = _grid_error(P, P2, n)
+        if err <= tol or 2 * n > most:
+            break
+        n, P, st = 2 * n, P2, st2
+    r = n + 1
+    faces = [(i * r + j, (i + 1) * r + j, (i + 1) * r + j + 1, i * r + j + 1) for i in range(n) for j in range(n)]
+    loops = master_trim_loops(ob)
+    if loops:
+        from . import surface_tuple
+        S = surface_tuple(ob)
+        du, dv, ku, kv = S[0], S[1], S[2], S[3]
+        u0, u1, v0, v1 = ku[du], ku[len(ku) - du - 1], kv[dv], kv[len(kv) - dv - 1]
+        C = np.array([((i + 0.5) / n, (j + 0.5) / n) for i in range(n) for j in range(n)])
+        C = np.column_stack([u0 + (u1 - u0) * C[:, 0], v0 + (v1 - v0) * C[:, 1]])
+        inside = np.zeros(len(C), dtype=int)
+        for lp in loops:
+            inside += _in_polygon(C, np.asarray(lp[:-1], dtype=np.float64)).astype(int)
+        faces = [f for f, k in zip(faces, inside) if k % 2 == 1]
+    me = bpy.data.meshes.new(ob.name + " displaced")
+    me.from_pydata([tuple(p) for p in P], [], faces)
+    uv = me.uv_layers.new(name="UVMap")              # the texture's coordinates: the surface's normalised parameters
+    vi = np.empty(len(me.loops), dtype=np.int32)
+    me.loops.foreach_get("vertex_index", vi)
+    uv.data.foreach_set("uv", st[vi].astype(np.float32).ravel())
+    used = {v for f in faces for v in f}
+    if len(used) < len(P):                          # drop the trimmed-away points
+        import bmesh as _bm
+        bm = _bm.new()
+        bm.from_mesh(me)
+        _bm.ops.delete(bm, geom=[v for v in bm.verts if not v.link_faces], context='VERTS')
+        bm.to_mesh(me)
+        bm.free()
+    me.shade_smooth()
+    res = bpy.data.objects.new(ob.name + " displaced", me)
+    res.matrix_world = ob.matrix_world.copy()
+    for c in ob.users_collection:
+        c.objects.link(res)
+    return res, n, err
+
+
+class SURFCORE_OT_disp_map_to_mesh(bpy.types.Operator):
+    """Displacement Map to Mesh: the picked surfaces' displacement maps (their material's Displacement node fed by
+    an image texture over the surface's parameters) as meshes; the surfaces stay"""
+    bl_idname = "surfcore.disp_map_to_mesh"
+    bl_label = "Displacement Map to Mesh"
+    bl_options = {'REGISTER', 'UNDO'}
+    detail: IntProperty(name="Displacement Detail", default=40, min=1, max=1000,
+                        description="Quads across each direction to start with (Alias: 40)")
+    tolerance: FloatProperty(name="Tolerance", default=0.00005, min=0.0, unit='LENGTH', precision=5,
+                             description="The mesh is refined (doubled) until it is within this of the displaced "
+                                         "surface (Alias: 0.05 mm)")
+
+    @classmethod
+    def poll(cls, context):
+        return context.mode == 'OBJECT'
+
+    def execute(self, context):
+        from . import is_surface
+        surfs = [o for o in context.selected_objects if is_surface(o) and not o.get("sc_display")]
+        if not surfs:
+            self.report({'INFO'}, "Displacement Map to Mesh: pick surfaces with a displacement map")
+            return {'CANCELLED'}
+        made, skipped = [], []
+        for o in surfs:
+            spec = displacement_spec(surface_material(o))
+            if isinstance(spec, str):
+                skipped.append(f"{o.name}: {spec}")
+                continue
+            res, n, err = displacement_to_mesh(o, spec, self.detail, self.tolerance)
+            made.append((res, n, err))
+        if not made:
+            self.report({'WARNING'}, "Displacement Map to Mesh: nothing made (" + "; ".join(skipped) + ")")
+            return {'CANCELLED'}
+        for o in context.selected_objects:
+            o.select_set(False)
+        for res, _, _ in made:
+            res.select_set(True)
+        context.view_layer.objects.active = made[-1][0]
+        from . import remember_selection
+        remember_selection(context.view_layer)
+        from . import mm_per_unit
+        k = 1.0 / mm_per_unit(context.scene)
+        msg = ", ".join(f"{r.name}: {n} x {n} quads, {e / k:.3f} mm" for r, n, e in made)
+        if skipped:
+            msg += " (skipped " + "; ".join(skipped) + ")"
+        self.report({'INFO'}, "Displacement Map to Mesh: " + msg)
+        return {'FINISHED'}
+
+
+class SURFCORE_OT_subdiv_to_mesh(bpy.types.Operator):
+    """Subdiv to Mesh: the picked subdivision objects (meshes with a Subdivision Surface modifier) as meshes,
+    subdivided Subdivisions times; the originals stay"""
+    bl_idname = "surfcore.subdiv_to_mesh"
+    bl_label = "Subdiv to Mesh"
+    bl_options = {'REGISTER', 'UNDO'}
+    subdivisions: IntProperty(name="Subdivisions", default=3, min=0, max=6, description="Alias: 3")
+
+    @classmethod
+    def poll(cls, context):
+        return context.mode == 'OBJECT'
+
+    def execute(self, context):
+        subs = [o for o in _meshes(context) if any(m.type == 'SUBSURF' for m in o.modifiers)]
+        if not subs:
+            self.report({'INFO'}, "Subdiv to Mesh: pick meshes with a Subdivision Surface modifier")
+            return {'CANCELLED'}
+        made = []
+        for ob in subs:
+            tmp = bpy.data.objects.new("_sc_subdiv_tmp", ob.data)
+            context.scene.collection.objects.link(tmp)
+            try:
+                src = next(m for m in ob.modifiers if m.type == 'SUBSURF')
+                mod = tmp.modifiers.new("Subdivision", 'SUBSURF')
+                mod.subdivision_type = src.subdivision_type
+                mod.boundary_smooth = src.boundary_smooth
+                mod.levels = mod.render_levels = self.subdivisions
+                context.view_layer.update()
+                ev = tmp.evaluated_get(context.evaluated_depsgraph_get())
+                me = bpy.data.meshes.new_from_object(ev)
+            finally:
+                bpy.data.objects.remove(tmp, do_unlink=True)
+            me.name = ob.name + " mesh"
+            new = bpy.data.objects.new(ob.name + " mesh", me)
+            new.matrix_world = ob.matrix_world.copy()
+            for col in ob.users_collection:
+                col.objects.link(new)
+            made.append(new)
+        for o in context.selected_objects:
+            o.select_set(False)
+        for o in made:
+            o.select_set(True)
+        context.view_layer.objects.active = made[-1]
+        self.report({'INFO'}, f"Subdiv to Mesh: {len(made)} mesh(es), {sum(len(o.data.polygons) for o in made)} faces")
         return {'FINISHED'}
 
 
@@ -571,6 +860,891 @@ class SURFCORE_OT_mesh_hole_fill(_MeshOp, bpy.types.Operator):
                 return len(r["faces"])
             total += _bm_apply(ob, fn)
         self.report({'INFO'}, f"Mesh Hole Fill: {total} hole(s) closed")
+        return {'FINISHED'}
+
+
+# --------------------------------------------------------------------------- Mesh Patch
+
+def hole_loops(bm, hole_share=0.6):
+    """The holes of the bmesh: border loops (BMVerts in the order their faces run along them) whose bounding box
+    diagonal is under `hole_share` of the mesh's (the outer border of an open sheet is not a hole)."""
+    from mathutils import Vector
+    nxt = {}
+    for e in bm.edges:
+        if e.is_boundary and e.link_faces:
+            a, b = _loop_dir(e)
+            nxt[a] = b
+    if not nxt:
+        return []
+    lo = Vector([min(v.co[i] for v in bm.verts) for i in range(3)])
+    hi = Vector([max(v.co[i] for v in bm.verts) for i in range(3)])
+    diag = (hi - lo).length
+    loops, seen = [], set()
+    for start in list(nxt):
+        if start in seen:
+            continue
+        loop, v = [], start
+        while v is not None and v not in seen:
+            seen.add(v)
+            loop.append(v)
+            v = nxt.get(v)
+        if v is not start or len(loop) < 3:
+            continue                                     # not a simple loop (a bow tie): skipped
+        l_lo = Vector([min(u.co[i] for u in loop) for i in range(3)])
+        l_hi = Vector([max(u.co[i] for u in loop) for i in range(3)])
+        if (l_hi - l_lo).length < hole_share * diag:
+            loops.append(loop)
+    return loops
+
+
+def _rings(loop, depth):
+    """The vertices up to `depth` edges away from the loop (the loop excluded)."""
+    ring, front, seen = [], set(loop), set(loop)
+    for _ in range(depth):
+        nxt = set()
+        for v in front:
+            for e in v.link_edges:
+                w = e.other_vert(v)
+                if w not in seen:
+                    seen.add(w)
+                    nxt.add(w)
+        ring += list(nxt)
+        front = nxt
+    return ring
+
+
+def _cg(apply, b, x0, iters=2000, tol=1e-12):
+    """Conjugate gradients for a symmetric positive definite operator `apply`."""
+    x = x0.copy()
+    r = b - apply(x)
+    p = r.copy()
+    rr = float((r * r).sum())
+    if rr == 0.0:
+        return x
+    stop = tol * max(float((b * b).sum()), 1e-300)
+    for _ in range(iters):
+        Ap = apply(p)
+        den = float((p * Ap).sum())
+        if den == 0.0:
+            break
+        a = rr / den
+        x += a * p
+        r -= a * Ap
+        rn = float((r * r).sum())
+        if rn < stop:
+            break
+        p = r + (rn / rr) * p
+        rr = rn
+    return x
+
+
+def _in_polygon(P, poly):
+    """Which 2D points P (n, 2) lie inside the closed polygon poly (m, 2) (even-odd rule)."""
+    x, y = P[:, 0][:, None], P[:, 1][:, None]
+    a, b = poly, np.roll(poly, -1, axis=0)
+    cond = (a[:, 1] > y) != (b[:, 1] > y)
+    with np.errstate(divide='ignore', invalid='ignore'):
+        xs = a[:, 0] + (y - a[:, 1]) * (b[:, 0] - a[:, 0]) / (b[:, 1] - a[:, 1])
+    return (cond & (x < xs)).sum(axis=1) % 2 == 1
+
+
+def _dist_to_polygon(P, poly):
+    a, b = poly, np.roll(poly, -1, axis=0)
+    ab = b - a
+    L2 = np.maximum((ab * ab).sum(axis=1), 1e-300)
+    t = np.clip(((P[:, None, :] - a[None]) * ab[None]).sum(axis=2) / L2[None], 0.0, 1.0)
+    q = a[None] + t[:, :, None] * ab[None]
+    return np.sqrt(((P[:, None, :] - q) ** 2).sum(axis=2)).min(axis=1)
+
+
+def patch_hole(bm, loop, size, depth=2):
+    """Alias' Mesh Patch for one hole (object space; size = the tessellation size): triangles about `size` apart in
+    the hole, on a quadratic fitted to the mesh round it, plus the harmonic correction that makes it meet the border
+    exactly. Returns (positions (n, 3), triangles [(i, j, k)], the border's BMVerts for indices 0..len(loop)-1),
+    wound like the mesh."""
+    from mathutils.geometry import delaunay_2d_cdt
+    from mathutils import Vector
+    B = np.array([v.co[:] for v in loop])
+    ring = _rings(loop, depth)
+    R = np.array([v.co[:] for v in ring]) if ring else np.zeros((0, 3))
+    c = B.mean(axis=0)
+    nrm = Vector()
+    for v in loop:
+        for f in v.link_faces:
+            nrm += f.normal * f.calc_area()
+    if nrm.length < 1e-30:
+        _u, _s, vt = np.linalg.svd(B - c)
+        nrm = Vector(vt[2])
+    n = np.array(nrm.normalized())
+    u = np.cross(n, [1.0, 0.0, 0.0] if abs(n[0]) < 0.9 else [0.0, 1.0, 0.0])
+    u /= np.linalg.norm(u)
+    w = np.cross(n, u)
+    F = np.stack([u, w, n])                          # rows: the patch frame (x, y, height)
+    B2 = (B - c) @ F.T
+    poly = B2[:, :2]
+    # interior points: a triangular lattice `size` apart, inside the border and over half a step away from it
+    lo, hi = poly.min(axis=0), poly.max(axis=0)
+    dy = size * math.sqrt(3.0) / 2.0
+    pts = []
+    j = 0
+    y = lo[1] + dy / 2.0
+    while y < hi[1]:
+        x0 = lo[0] + (size / 2.0 if j % 2 else 0.0)
+        xs = np.arange(x0, hi[0], size)
+        pts += [(x, y) for x in xs]
+        y += dy
+        j += 1
+    Q = np.array(pts) if pts else np.zeros((0, 2))
+    if len(Q):
+        Q = Q[_in_polygon(Q, poly)]
+    if len(Q):
+        Q = Q[_dist_to_polygon(Q, poly) > 0.5 * size]
+    nb = len(loop)
+    V2 = [Vector(p) for p in poly] + [Vector(q) for q in Q]
+    edges = [(i, (i + 1) % nb) for i in range(nb)]
+    eps = 1e-9 * max(float((hi - lo).max()), 1e-30)
+    vo, _eo, fo, orig, _oe, _of = delaunay_2d_cdt(V2, edges, [], 1, eps)
+    idx = [o[0] if o else -1 for o in orig]
+    if len(vo) != len(V2) or any(i < 0 for i in idx):
+        raise ValueError("the hole's border folds over itself seen from its mean plane")
+    tris = [tuple(idx[i] for i in f) for f in fo if len(f) == 3]
+    # heights: a quadratic fitted to the border and the rings round it ...
+    Fit = np.vstack([B2, (R - c) @ F.T]) if len(R) else B2
+    X, Y, Z = Fit[:, 0], Fit[:, 1], Fit[:, 2]
+    if len(Fit) >= 10:
+        A = np.stack([np.ones_like(X), X, Y, X * X, X * Y, Y * Y], axis=1)
+    else:
+        A = np.stack([np.ones_like(X), X, Y], axis=1)
+    coef = np.linalg.lstsq(A, Z, rcond=None)[0]
+    P2 = np.vstack([poly, Q]) if len(Q) else poly.copy()
+
+    def quad(P):
+        x, y = P[:, 0], P[:, 1]
+        M = np.stack([np.ones_like(x), x, y, x * x, x * y, y * y], axis=1)[:, :len(coef)]
+        return M @ coef
+    h = quad(P2)
+    # ... plus the harmonic function that is the border's residual on the border
+    N = len(P2)
+    resid = np.zeros(N)
+    resid[:nb] = B2[:, 2] - h[:nb]
+    E = set()
+    for t in tris:
+        for a, b in ((t[0], t[1]), (t[1], t[2]), (t[2], t[0])):
+            E.add((min(a, b), max(a, b)))
+    E = np.array(sorted(E)) if E else np.zeros((0, 2), int)
+    free = np.ones(N, bool)
+    free[:nb] = False
+    if free.any() and len(E):
+        fi = np.flatnonzero(free)
+        pos = -np.ones(N, int)
+        pos[fi] = np.arange(len(fi))
+        deg = np.zeros(N)
+        np.add.at(deg, E[:, 0], 1.0)
+        np.add.at(deg, E[:, 1], 1.0)
+        # L x = 0 on the free vertices, the border values known: (D - W)_ff x_f = W_fb x_b
+        b = np.zeros(len(fi))
+        for a_, c_ in ((E[:, 0], E[:, 1]), (E[:, 1], E[:, 0])):
+            m = free[a_] & ~free[c_]
+            np.add.at(b, pos[a_[m]], resid[c_[m]])
+        ff = free[E[:, 0]] & free[E[:, 1]]
+        Ea, Eb = pos[E[ff, 0]], pos[E[ff, 1]]
+        dg = deg[fi]
+
+        def apply(x):
+            y = dg * x
+            np.subtract.at(y, Ea, x[Eb])
+            np.subtract.at(y, Eb, x[Ea])
+            return y
+        resid[fi] = _cg(apply, b, np.zeros(len(fi)))
+    Z3 = h + resid
+    Z3[:nb] = B2[:, 2]
+    P3 = c + np.column_stack([P2, Z3]) @ F
+    P3[:nb] = B
+    # wind the triangles so they face like the mesh (the frame's height axis is the mesh's mean normal there)
+    out = []
+    for t in tris:
+        a, b, cc = P2[t[0]], P2[t[1]], P2[t[2]]
+        area = (b[0] - a[0]) * (cc[1] - a[1]) - (b[1] - a[1]) * (cc[0] - a[0])
+        out.append(t if area > 0 else (t[0], t[2], t[1]))
+    return P3, out, loop
+
+
+def mesh_patch(ob, size, stitch=False, stitch_tol=0.0):
+    """Mesh Patch on the holes of mesh object `ob` (size in object units). Stitch: the patches become part of the
+    mesh (their border welded to the hole's within stitch_tol); otherwise a new mesh object holds them.
+    Returns (holes patched, triangles, the patch object or None)."""
+    bm = bmesh.new()
+    bm.from_mesh(ob.data)
+    bm.normal_update()
+    loops = hole_loops(bm)
+    patches = [patch_hole(bm, lp, size) for lp in loops]
+    ntri = sum(len(t) for _p, t, _l in patches)
+    new_ob = None
+    if stitch:
+        for P, tris, loop in patches:
+            vs = list(loop) + [bm.verts.new(tuple(q)) for q in P[len(loop):]]
+            for t in tris:
+                try:
+                    bm.faces.new([vs[i] for i in t])
+                except ValueError:
+                    pass
+        if stitch_tol > 0.0:
+            border = [v for P, _t, loop in patches for v in loop]
+            bmesh.ops.remove_doubles(bm, verts=border, dist=stitch_tol)
+        bm.normal_update()
+        bm.to_mesh(ob.data)
+        ob.data.update()
+    elif patches:
+        pb = bmesh.new()
+        for P, tris, _loop in patches:
+            vs = [pb.verts.new(tuple(q)) for q in P]
+            for t in tris:
+                pb.faces.new([vs[i] for i in t])
+        me = bpy.data.meshes.new(ob.name + " patch")
+        pb.to_mesh(me)
+        pb.free()
+        new_ob = bpy.data.objects.new(ob.name + " patch", me)
+        new_ob.matrix_world = ob.matrix_world.copy()
+        for col in ob.users_collection:
+            col.objects.link(new_ob)
+    bm.free()
+    return len(patches), ntri, new_ob
+
+
+class SURFCORE_OT_mesh_patch(_MeshOp, bpy.types.Operator):
+    """Mesh Patch: fill the holes of the picked meshes following the curvature round them (Alias: the boundary must
+    be closed)"""
+    bl_idname = "surfcore.mesh_patch"
+    bl_label = "Mesh Patch"
+    tessellation_size: FloatProperty(name="Tessellation Size", default=0.001, min=1e-7, unit='LENGTH', precision=4,
+                                     description="Distance between the patch's vertices (Alias: 1 mm)")
+    stitch_patch: BoolProperty(name="Stitch Patch", default=False,
+                               description="Make the patch part of the mesh (off: a new mesh)")
+    stitch_tolerance: FloatProperty(name="Stitch Tolerance", default=0.00005, min=0.0, unit='LENGTH', precision=5,
+                                    description="Border vertices closer than this are welded (Alias: 0.05 mm)")
+
+    def draw(self, context):
+        col = self.layout.column()
+        col.prop(self, "tessellation_size")
+        col.prop(self, "stitch_patch")
+        sub = col.row()
+        sub.enabled = self.stitch_patch
+        sub.prop(self, "stitch_tolerance")
+
+    def execute(self, context):
+        ms = self.meshes(context)
+        if not ms:
+            return {'CANCELLED'}
+        out, made, total = [], [], 0
+        for ob in ms:
+            S = float(np.mean(ob.matrix_world.to_scale())) or 1.0
+            try:
+                nh, nt, new = mesh_patch(ob, self.tessellation_size / S, self.stitch_patch, self.stitch_tolerance / S)
+            except ValueError as e:
+                self.report({'WARNING'}, f"Mesh Patch: {ob.name}: {e}")
+                continue
+            total += nh
+            out.append(f"{ob.name}: {nh} hole(s), {nt} triangles")
+            if new is not None:
+                made.append(new)
+        if made:
+            for o in context.selected_objects:
+                o.select_set(False)
+            for o in made:
+                o.select_set(True)
+            context.view_layer.objects.active = made[-1]
+        self.report({'INFO'} if total else {'WARNING'},
+                    "Mesh Patch: " + ("; ".join(out) if out else "no holes found"))
+        return {'FINISHED'}
+
+
+# --------------------------------------------------------------------------- Mesh Collar
+
+def _resample_even(P, n):
+    """n points evenly spaced along the polyline P (n, 3)."""
+    P = np.asarray(P, dtype=np.float64)
+    d = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(P, axis=0), axis=1))])
+    t = np.linspace(0.0, d[-1], n)
+    return np.column_stack([np.interp(t, d, P[:, i]) for i in range(3)]), d[-1]
+
+
+def _near_border(bm, tree_pts, tol):
+    """Share of the points lying within tol of a border edge of the bmesh."""
+    border = [(e.verts[0].co, e.verts[1].co) for e in bm.edges if e.is_boundary]
+    if not border:
+        return 0.0
+    A = np.array([a[:] for a, _b in border])
+    B = np.array([b[:] for _a, b in border])
+    AB = B - A
+    L2 = np.maximum((AB * AB).sum(axis=1), 1e-300)
+    hits = 0
+    for p in tree_pts:
+        t = np.clip(((p - A) * AB).sum(axis=1) / L2, 0.0, 1.0)
+        d = np.linalg.norm(A + t[:, None] * AB - p, axis=1).min()
+        hits += d <= tol
+    return hits / max(len(tree_pts), 1)
+
+
+def mesh_collar(crv, meshes, width, spans=1):
+    """Alias' Mesh Collar: a NURBS strip fitted to the meshes along the curve `crv` (world CurveT, a curve on the
+    mesh or its border). From a border it runs `width` into the mesh; along an inner curve it is centred on it.
+    u runs along the curve (degree 3, the curve's spans), v across (degree 3, `spans`); v = 0 is the curve for a
+    border collar. The surface's normal follows the mesh's. Returns (surface, largest distance of the surface from
+    the mesh, 'border' or 'centred')."""
+    from . import sc
+    from mathutils import Vector
+    from mathutils.bvhtree import BVHTree
+    bm = _world_bmesh(bpy.context, meshes, evaluated=False)
+    try:
+        if not bm.faces:
+            raise ValueError("the meshes have no faces")
+        tree = BVHTree.FromBMesh(bm)
+        su = max(1, len(set(crv[1])) - 1)
+        n_along = max(8 * su + 1, 25)
+        P, length = _resample_even(sc.curve_polyline(crv, 32), n_along)
+        if length <= 0.0:
+            raise ValueError("the curve has no length")
+        closed = np.linalg.norm(P[0] - P[-1]) < 1e-6 * length
+        T = np.gradient(P, axis=0)
+        if closed:
+            T[0] = T[-1] = P[1] - P[-2]
+        T /= np.maximum(np.linalg.norm(T, axis=1), 1e-300)[:, None]
+        X0, N0 = [], []
+        for p in P:
+            loc, nrm, _i, _d = tree.find_nearest(Vector(p))
+            if loc is None:
+                raise ValueError("the curve is not on the meshes")
+            X0.append(np.array(loc))
+            N0.append(np.array(nrm))
+        X0, N0 = np.array(X0), np.array(N0)
+        far = float(np.max(np.linalg.norm(X0 - P, axis=1)))
+        if far > 0.25 * width:
+            raise ValueError(f"the curve is {far:.4g} off the meshes: project it onto them first")
+        border = _near_border(bm, X0, 1e-3 * width + 1e-6 * length) > 0.5
+        B0 = np.cross(N0, T)
+        B0 /= np.maximum(np.linalg.norm(B0, axis=1), 1e-300)[:, None]
+        sign = 1.0
+        if border:                                    # into the mesh: where a step stays a step
+            votes = 0
+            for x, b in zip(X0, B0):
+                q = np.array(tree.find_nearest(Vector(x + 0.3 * width * b))[0])
+                votes += 1 if np.linalg.norm(q - x) > 0.15 * width else -1
+            sign = 1.0 if votes >= 0 else -1.0
+        m = 4 * (spans + 3) + 1                        # points across
+
+        def march(x, b, t, dist, steps):
+            row = [x]
+            ds = dist / steps
+            for _ in range(steps):
+                q, nrm, _i, _d = tree.find_nearest(Vector(row[-1] + ds * b))
+                q, nrm = np.array(q), np.array(nrm)
+                bn = np.cross(nrm, t)
+                bn /= max(np.linalg.norm(bn), 1e-300)
+                b = bn if bn @ b >= 0 else -bn
+                row.append(q)
+            return row
+        rows = []
+        for x, b, t in zip(X0, B0 * sign, T):
+            if border:
+                row = march(x, b, t, width, m - 1)
+            else:
+                half = (m - 1) // 2
+                row = march(x, -b, t, 0.5 * width, half)[::-1] + march(x, b, t, 0.5 * width, half)[1:]
+            rows.append(row)
+        G = np.array(rows)                             # (n_along, m, 3)
+        if closed:
+            G[-1] = G[0]
+        # the surface's normal (u x v) along the mesh's: else run u the other way
+        i = n_along // 2
+        j = m // 2
+        du_ = G[i + 1, j] - G[i - 1, j]
+        dv_ = G[i, j + 1] - G[i, j - 1]
+        if np.cross(du_, dv_) @ N0[i] < 0:
+            G = G[::-1]
+        pts = [tuple(map(float, q)) for row in G for q in row]
+        S = sc.surface_fit_grid(pts, n_along, m, 3, 3, su, spans)
+        # how far the surface is from the meshes
+        ku, kv = S[2], S[3]
+        uvs = [(ku[3] + (ku[-4] - ku[3]) * a, kv[3] + (kv[-4] - kv[3]) * b)
+               for a in np.linspace(0, 1, 4 * n_along) for b in np.linspace(0, 1, 9)]
+        Q = sc.surface_eval(S, uvs)[0]
+        dev = max((Vector(q) - tree.find_nearest(Vector(q))[0]).length for q in Q)
+        return S, dev, "border" if border else "centred"
+    finally:
+        bm.free()
+
+
+def collar_build(spec, curves):
+    """surftools._compute's part for tool MESHCOLLAR: (surface, note)."""
+    meshes = [bpy.data.objects.get(n) for n in spec.get("meshes", [])]
+    if not meshes or any(m is None for m in meshes):
+        raise ValueError("a mesh of the collar is missing")
+    S, dev, kind = mesh_collar(curves[0], meshes, spec["width"], spec.get("spans", 1))
+    from .units import mm_per_unit
+    k = mm_per_unit(bpy.context.scene)
+    return S, f"Mesh Collar ({kind}): {dev * k:.4f} mm from the mesh at most"
+
+
+class SURFCORE_OT_mesh_collar(bpy.types.Operator):
+    """Mesh Collar: a NURBS collar fitted to the mesh along a border or a curve on the mesh (pick the curves and the
+    meshes); it carries the mesh's tangent along the curve, to build further surfaces from"""
+    bl_idname = "surfcore.mesh_collar"
+    bl_label = "Mesh Collar"
+    bl_options = {'REGISTER', 'UNDO'}
+    width: FloatProperty(name="Width", default=0.0025, min=1e-7, unit='LENGTH', precision=4,
+                         description="The collar's width across the curve (Alias: 2.5 mm)")
+    spans: IntProperty(name="Spans", default=1, min=1, max=50, description="Spans across the collar (Alias: 1)")
+    create_history: BoolProperty(name="Create History", default=True)
+
+    @classmethod
+    def poll(cls, context):
+        return context.mode == 'OBJECT'
+
+    def execute(self, context):
+        from .curves import is_sc_curve
+        from .surftools import BUILD_KEY, make_or_update
+        from . import REPORT_KEY
+        sel = context.selected_objects
+        curves = [o for o in sel if is_sc_curve(o)]
+        meshes = _meshes(context)
+        if not curves or not meshes:
+            self.report({'INFO'}, "Mesh Collar: pick the curves on the mesh (or Mesh Boundaries' curves) and the mesh")
+            return {'CANCELLED'}
+        made = []
+        for c in curves:
+            spec = {"tool": "MESHCOLLAR", "curves": [c.name], "surfaces": [], "meshes": [m.name for m in meshes],
+                    "width": self.width, "spans": self.spans}
+            try:
+                ob = make_or_update(None, spec, c.name + " collar", c.users_collection)
+            except ValueError as e:
+                self.report({'WARNING'}, f"Mesh Collar: {c.name}: {e}")
+                continue
+            if not self.create_history:
+                del ob[BUILD_KEY]
+            made.append(ob)
+        if not made:
+            return {'CANCELLED'}
+        for o in context.selected_objects:
+            o.select_set(False)
+        for o in made:
+            o.select_set(True)
+        context.view_layer.objects.active = made[-1]
+        from . import remember_selection
+        remember_selection(context.view_layer)
+        self.report({'INFO'}, "; ".join(str(o.get(REPORT_KEY, o.name)) for o in made))
+        return {'FINISHED'}
+
+
+# --------------------------------------------------------------------------- Mesh Positioning
+
+def _region_verts(me):
+    """Vertex indices of the faces selected in Edit Mode, or all when none (or all) are selected."""
+    sel = [p for p in me.polygons if p.select]
+    if not sel or len(sel) == len(me.polygons):
+        return np.arange(len(me.vertices))
+    return np.array(sorted({i for p in sel for i in p.vertices}))
+
+
+def _target_tree(ob):
+    """BVH tree (world space) of the destination: a mesh's selected faces (all when none), or a surface's display."""
+    from mathutils.bvhtree import BVHTree
+    from . import display_child, is_surface
+    src = display_child(ob) if is_surface(ob) else ob
+    if src is None or src.type != 'MESH':
+        raise ValueError(f"{ob.name} is not a mesh or a surface")
+    me = src.data
+    sel = [p for p in me.polygons if p.select]
+    polys = sel if sel and len(sel) < len(me.polygons) and src is ob else list(me.polygons)
+    M = src.matrix_world
+    V = [M @ v.co for v in me.vertices]
+    return BVHTree.FromPolygons(V, [tuple(p.vertices) for p in polys])
+
+
+def position_mesh(src, tree, iterations=5, cull_dist=2.0, cull_angle=30.0, translate=(True, True, True),
+                  rotate=(True, True, True), pivot=None, samples_pct=1.0, min_samples=1000):
+    """Alias' Mesh Positioning: the rigid move (a world matrix) that brings mesh object `src` (its selected faces'
+    vertices, or all) onto the destination tree, point-to-plane ICP: each iteration pairs the samples with their
+    closest destination points, drops pairs further than cull_dist x the mean distance and pairs whose normals differ
+    by more than cull_angle (0 turns a cull off), and solves the small move; locked axes stay. pivot: the rotation
+    centre (None: the samples' centre). Returns (matrix, mean distance before, after, pairs used)."""
+    from mathutils import Matrix, Vector
+    me = src.data
+    idx = _region_verts(me)
+    n_all = len(idx)
+    n = min(n_all, max(min_samples, int(math.ceil(samples_pct / 100.0 * n_all))))
+    if n < n_all:
+        idx = np.random.default_rng(1).choice(idx, n, replace=False)
+    Mw = src.matrix_world.copy()
+    P0 = np.array([(Mw @ me.vertices[int(i)].co)[:] for i in idx])
+    Nm = Mw.to_3x3().inverted().transposed()
+    N0 = np.array([(Nm @ me.vertices[int(i)].normal).normalized()[:] for i in idx])
+    c = np.array(pivot) if pivot is not None else P0.mean(axis=0)
+    total = Matrix.Identity(4)
+    cos_cut = math.cos(math.radians(cull_angle)) if cull_angle > 0 else -2.0
+    free = [i for i, f in enumerate(tuple(rotate) + tuple(translate)) if f]
+    first = None
+    used = 0
+    mean = 0.0
+    for _it in range(max(1, iterations) + 1):
+        R3 = np.array(total.to_3x3())
+        t3 = np.array(total.translation)
+        P = P0 @ R3.T + t3
+        N = N0 @ R3.T
+        Q = np.zeros_like(P)
+        NQ = np.zeros_like(P)
+        ok = np.ones(len(P), bool)
+        for i, p in enumerate(P):
+            loc, nrm, _f, _d = tree.find_nearest(Vector(p))
+            if loc is None:
+                ok[i] = False
+                continue
+            Q[i] = loc
+            NQ[i] = nrm
+        d = np.linalg.norm(P - Q, axis=1)
+        mean = float(d[ok].mean()) if ok.any() else 0.0
+        if first is None:
+            first = mean
+        if _it == max(1, iterations):
+            break                                       # the last pass only measures
+        keep = ok.copy()
+        if cull_dist > 0 and mean > 0:
+            keep &= d <= cull_dist * mean
+        if cull_angle > 0:
+            keep &= np.abs((N * NQ).sum(axis=1)) >= cos_cut
+        used = int(keep.sum())
+        if used < 6 or not free:
+            break
+        p, q, nq = P[keep], Q[keep], NQ[keep]
+        A = np.hstack([np.cross(p - c, nq), nq])[:, free]
+        b = ((q - p) * nq).sum(axis=1)
+        x = np.zeros(6)
+        x[free] = np.linalg.lstsq(A, b, rcond=None)[0]
+        w, t = x[:3], x[3:]
+        ang = float(np.linalg.norm(w))
+        R = Matrix.Rotation(ang, 4, Vector(w / ang)) if ang > 1e-15 else Matrix.Identity(4)
+        step = Matrix.Translation(Vector(c + t)) @ R @ Matrix.Translation(Vector(-c))
+        total = step @ total
+    return total, first, mean, used
+
+
+class SURFCORE_OT_mesh_positioning(bpy.types.Operator):
+    """Mesh Positioning: move a scanned mesh onto a destination mesh or surface where they match (pick the scan,
+    then the destination; faces selected in Edit Mode on either limit the matching regions)"""
+    bl_idname = "surfcore.mesh_positioning"
+    bl_label = "Mesh Positioning"
+    bl_options = {'REGISTER', 'UNDO'}
+    iterations: IntProperty(name="Iterations", default=5, min=1, max=200, description="Alias: 5")
+    cull_by_distance: BoolProperty(name="Cull by Mean Distance", default=True)
+    cull_distance_factor: FloatProperty(name="Mean Distance Factor", default=2.0, min=1.0, max=100.0,
+                                        description="Pairs further apart than this times the mean are left out "
+                                                    "(Alias: 2)")
+    cull_by_angle: BoolProperty(name="Cull by Normal Angle", default=True)
+    cull_angle: FloatProperty(name="Normal Angle", default=30.0, min=0.1, max=180.0,
+                              description="Pairs whose normals differ by more are left out (Alias: 30 degrees)")
+    translate: BoolVectorProperty(name="Translate", size=3, default=(True, True, True), subtype='XYZ')
+    rotate: BoolVectorProperty(name="Rotate", size=3, default=(True, True, True), subtype='XYZ')
+    sampling_percent: FloatProperty(name="Sampling Percent", default=1.0, min=0.01, max=100.0,
+                                    description="Share of the scan's vertices used (at least 1000; Alias: 1)")
+
+    @classmethod
+    def poll(cls, context):
+        return context.mode == 'OBJECT'
+
+    def draw(self, context):
+        col = self.layout.column()
+        col.prop(self, "iterations")
+        row = col.row()
+        row.prop(self, "cull_by_distance")
+        sub = row.row()
+        sub.enabled = self.cull_by_distance
+        sub.prop(self, "cull_distance_factor", text="Factor")
+        row = col.row()
+        row.prop(self, "cull_by_angle")
+        sub = row.row()
+        sub.enabled = self.cull_by_angle
+        sub.prop(self, "cull_angle", text="Angle")
+        col.row().prop(self, "translate", toggle=True)
+        col.row().prop(self, "rotate", toggle=True)
+        col.prop(self, "sampling_percent")
+
+    def execute(self, context):
+        from . import is_surface
+        dest = context.view_layer.objects.active
+        scans = [o for o in _meshes(context) if o is not dest]
+        if dest is None or not (dest.type == 'MESH' or is_surface(dest)) or not scans or not dest.select_get():
+            self.report({'INFO'}, "Mesh Positioning: pick the scanned mesh, then the destination mesh or surface")
+            return {'CANCELLED'}
+        try:
+            tree = _target_tree(dest)
+        except ValueError as e:
+            self.report({'WARNING'}, f"Mesh Positioning: {e}")
+            return {'CANCELLED'}
+        k = _mm(context, 1.0)
+        out = []
+        for src in scans:
+            M, before, after, used = position_mesh(
+                src, tree, self.iterations, self.cull_distance_factor if self.cull_by_distance else 0.0,
+                self.cull_angle if self.cull_by_angle else 0.0, tuple(self.translate), tuple(self.rotate),
+                samples_pct=self.sampling_percent)
+            src.matrix_world = M @ src.matrix_world
+            out.append(f"{src.name}: mean distance {before * k:.4f} -> {after * k:.4f} mm ({used} pairs)")
+        context.view_layer.update()
+        self.report({'INFO'}, "Mesh Positioning: " + "; ".join(out))
+        return {'FINISHED'}
+
+
+# --------------------------------------------------------------------------- theoretical intersection / edge reconstruct
+
+FLANK_OUT = 3.0          # a flank is fitted from Radius to FLANK_OUT x Radius from the edge, along the section
+
+
+def edge_stations(bm, tree, guide, step, radius, samples):
+    """Sections of the (world, triangulated) bmesh across the guide curve every `step`: for each a tuple
+    (theoretical point, feature point, flank direction A, flank direction B), or None where it found no edge. Each
+    section is the mesh cut by the plane normal to the guide; the line through `samples` points of each flank
+    (from radius to FLANK_OUT x radius either side of the guide point, along the section) is fitted; the lines'
+    crossing is the theoretical point, the section's point closest to it the feature point."""
+    from . import sc
+    P, length = _resample_even(sc.curve_polyline(guide, 32), 3)
+    n = int(min(2000, max(5, round(length / step) + 1)))
+    P, length = _resample_even(sc.curve_polyline(guide, 32), n)
+    T = np.gradient(P, axis=0)
+    T /= np.maximum(np.linalg.norm(T, axis=1), 1e-300)[:, None]
+    from mathutils import Vector
+    reach = FLANK_OUT * radius
+    out = []
+    for p, t in zip(P, T):
+        near = tree.find_nearest_range(Vector(p), 1.5 * reach)
+        segs = []
+        d = float(t @ p)
+        for _loc, _n, i, _dist in near:
+            Tri = np.array([v.co[:] for v in bm.faces[i].verts])
+            seg = _tri_plane_cut(Tri, t, d)
+            if seg:
+                segs.append(seg)
+        lines = _chain(segs, 1e-7 * reach) if segs else []
+        best = None
+        for ln in lines:
+            L = np.array(ln)
+            if len(L) < 2:
+                continue
+            ab = np.diff(L, axis=0)
+            l2 = np.maximum((ab * ab).sum(axis=1), 1e-300)
+            u = np.clip(((p - L[:-1]) * ab).sum(axis=1) / l2, 0.0, 1.0)
+            q = L[:-1] + u[:, None] * ab
+            dist = np.linalg.norm(q - p, axis=1)
+            i = int(np.argmin(dist))
+            if best is None or dist[i] < best[0]:
+                sl = np.concatenate([[0.0], np.cumsum(np.sqrt(l2))])
+                best = (dist[i], L, sl, sl[i] + u[i] * math.sqrt(l2[i]))
+        if best is None:
+            out.append(None)
+            continue
+        _d, L, sl, s0 = best
+        if s0 - reach < sl[0] - 1e-9 * reach or s0 + reach > sl[-1] + 1e-9 * reach:
+            out.append(None)                                # the section is too short for the flanks
+            continue
+
+        def flank(a, b):
+            ss = np.linspace(a, b, max(2, samples))
+            F = np.column_stack([np.interp(ss, sl, L[:, j]) for j in range(3)])
+            c = F.mean(axis=0)
+            _u, _s, vt = np.linalg.svd(F - c)
+            return c, vt[0]
+        ca, da = flank(s0 - reach, s0 - radius)
+        cb, db = flank(s0 + radius, s0 + reach)
+        if abs(float(da @ db)) > math.cos(math.radians(3.0)):
+            out.append(None)                                # the flanks are in line: no edge here
+            continue
+        # the lines' closest points (they lie in one plane: their crossing)
+        w0 = ca - cb
+        a_, b_, c_ = da @ da, da @ db, db @ db
+        dd, e_ = da @ w0, db @ w0
+        den = a_ * c_ - b_ * b_
+        X = 0.5 * ((ca + (b_ * e_ - c_ * dd) / den * da) + (cb + (a_ * e_ - b_ * dd) / den * db))
+        ua = ca - X
+        ub = cb - X
+        ua /= max(np.linalg.norm(ua), 1e-300)
+        ub /= max(np.linalg.norm(ub), 1e-300)
+        ab = np.diff(L, axis=0)
+        l2 = np.maximum((ab * ab).sum(axis=1), 1e-300)
+        u = np.clip(((X - L[:-1]) * ab).sum(axis=1) / l2, 0.0, 1.0)
+        q = L[:-1] + u[:, None] * ab
+        F = q[int(np.argmin(np.linalg.norm(q - X, axis=1)))]
+        out.append((X, F, ua, ub))
+    return out
+
+
+def fit_curve_tol(points, degree, spans=None, tol=0.0):
+    """Degree `degree` least-squares curve through the points: with `spans` given exactly those, else the fewest
+    spans (up to 64) within tol. Returns (curve, largest deviation)."""
+    from . import sc
+    pts = [tuple(map(float, q)) for q in points]
+    P = np.array(pts)
+
+    def dev(c):
+        Q = np.array(sc.curve_polyline(c, 64))
+        return float(max(np.linalg.norm(Q - p, axis=1).min() for p in P))
+    if spans is not None:
+        c = sc.curve_fit(pts, degree, max(1, min(spans, len(pts) - degree)))
+        return c, dev(c)
+    best = None
+    for su in range(1, max(1, min(64, len(pts) - degree)) + 1):
+        c = sc.curve_fit(pts, degree, su)
+        e = dev(c)
+        best = (c, e)
+        if e <= tol:
+            break
+    return best
+
+
+def theoretical_edge(guide, meshes, step, radius, samples, degree, spans, tol):
+    """The theoretical and feature curves along the guide (world CurveT): (theoretical curve, its deviation from
+    the points, feature curve, stations used, stations, the stations' (X, F, ua, ub))."""
+    from mathutils.bvhtree import BVHTree
+    bm = _world_bmesh(bpy.context, meshes, evaluated=False)
+    try:
+        tree = BVHTree.FromBMesh(bm)
+        st = edge_stations(bm, tree, guide, step, radius, samples)
+    finally:
+        bm.free()
+    good = [x for x in st if x is not None]
+    if len(good) < degree + 2:
+        raise ValueError(f"an edge was found in {len(good)} of {len(st)} sections: put the guide curve along the "
+                         "rounded edge, and Radius about the rounding's width")
+    theo, dev = fit_curve_tol([g[0] for g in good], degree, spans, tol)
+    feat, _dv = fit_curve_tol([g[1] for g in good], degree, spans, tol)
+    return theo, dev, feat, len(good), len(st), good
+
+
+def _guides_and_meshes(op, context):
+    from .curves import is_sc_curve
+    curves = [o for o in context.selected_objects if is_sc_curve(o)]
+    meshes = _meshes(context)
+    if not curves or not meshes:
+        op.report({'INFO'}, f"{op.bl_label}: pick a curve along the rounded edge (a guide) and the mesh")
+        return None, None
+    return curves, meshes
+
+
+def _select_made(context, made):
+    for o in context.selected_objects:
+        o.select_set(False)
+    for o in made:
+        o.select_set(True)
+    context.view_layer.objects.active = made[-1]
+    from . import remember_selection
+    remember_selection(context.view_layer)
+
+
+class SURFCORE_OT_mesh_theoretical(bpy.types.Operator):
+    """Mesh Extract Theoretical Intersection: the sharp edge a rounded edge of a mesh (a scan) stands for, from a
+    guide curve along it; also the feature curve (on the mesh, along the rounding)"""
+    bl_idname = "surfcore.mesh_theoretical"
+    bl_label = "Mesh Extract Theoretical Intersection"
+    bl_options = {'REGISTER', 'UNDO'}
+    radius: FloatProperty(name="Radius", default=0.002, min=1e-7, unit='LENGTH', precision=4,
+                          description="Half width of the rounded zone left out of the flank fits (Alias: 2 mm)")
+    samples: IntProperty(name="Samples", default=20, min=2, max=1000,
+                         description="Points of each flank fitted per section (Alias: 20)")
+    sampling_factor: FloatProperty(name="Sampling Factor", default=0.5, min=0.01, max=100.0,
+                                   description="Sections every Sampling Factor x Radius along the guide (Alias: 0.5)")
+    degree: IntProperty(name="Curve Degree", default=5, min=1, max=9, description="Alias: 5")
+    rebuild: BoolProperty(name="Rebuild", default=False,
+                          description="Exactly Spans spans (off: the fewest within the fit tolerance)")
+    spans: IntProperty(name="Spans", default=2, min=1, max=64, description="Alias: 2")
+    create_theoretical: BoolProperty(name="Theoretical Curve", default=True)
+    create_feature: BoolProperty(name="Feature Curve", default=True)
+
+    @classmethod
+    def poll(cls, context):
+        return context.mode == 'OBJECT'
+
+    def execute(self, context):
+        from .curveedit import new_curve
+        from .units import mm_per_unit
+        curves, meshes = _guides_and_meshes(self, context)
+        if not curves:
+            return {'CANCELLED'}
+        k = mm_per_unit(context.scene)
+        made, notes = [], []
+        for g in curves:
+            from .surftools import curve_world
+            try:
+                theo, dev, feat, ng, ns, _st = theoretical_edge(
+                    curve_world(g), meshes, self.sampling_factor * self.radius, self.radius, self.samples,
+                    self.degree, self.spans if self.rebuild else None, 0.01 / k)
+            except ValueError as e:
+                self.report({'WARNING'}, f"{self.bl_label}: {g.name}: {e}")
+                continue
+            if self.create_theoretical:
+                made.append(new_curve(context, g.name + " theoretical", theo))
+            if self.create_feature:
+                made.append(new_curve(context, g.name + " feature", feat))
+            notes.append(f"{g.name}: {ng}/{ns} sections, {len(set(theo[1])) - 1} span(s), fit {dev * k:.4f} mm")
+        if not made:
+            return {'CANCELLED'}
+        _select_made(context, made)
+        self.report({'INFO'}, "Theoretical Intersection: " + "; ".join(notes))
+        return {'FINISHED'}
+
+
+class SURFCORE_OT_mesh_edge_reconstruct(bpy.types.Operator):
+    """Mesh Edge Reconstruct: rebuild a rounded edge of a mesh (a scan) sharp, as a NURBS skin surface along each
+    flank meeting at the theoretical intersection (pick a guide curve along the edge and the mesh)"""
+    bl_idname = "surfcore.mesh_edge_reconstruct"
+    bl_label = "Mesh Edge Reconstruct"
+    bl_options = {'REGISTER', 'UNDO'}
+    radius: FloatProperty(name="Radius", default=0.001, min=1e-7, unit='LENGTH', precision=4,
+                          description="Half width of the rounded zone left out of the flank fits (Alias: 1 mm)")
+    samples: IntProperty(name="Samples", default=20, min=2, max=1000, description="Alias: 20")
+    cross_curve_distance: FloatProperty(name="Cross Curve Distance", default=0.0005, min=1e-7, unit='LENGTH',
+                                        precision=4, description="Sections every this far along the guide "
+                                                                 "(Alias: 0.5 mm)")
+    degree: IntProperty(name="Curve Degree", default=5, min=1, max=9, description="Alias: 5")
+    rebuild: BoolProperty(name="Rebuild", default=True, description="Exactly Spans spans along (Alias: on)")
+    spans: IntProperty(name="Spans", default=2, min=1, max=64, description="Alias: 2")
+
+    @classmethod
+    def poll(cls, context):
+        return context.mode == 'OBJECT'
+
+    def execute(self, context):
+        from . import create_cage, rebuild_display, sc
+        from .curveedit import new_curve
+        from .surftools import curve_world
+        from .units import mm_per_unit
+        curves, meshes = _guides_and_meshes(self, context)
+        if not curves:
+            return {'CANCELLED'}
+        k = mm_per_unit(context.scene)
+        made, notes = [], []
+        for g in curves:
+            try:
+                theo, dev, _feat, ng, ns, st = theoretical_edge(
+                    curve_world(g), meshes, self.cross_curve_distance, self.radius, self.samples, self.degree,
+                    self.spans if self.rebuild else None, 0.01 / k)
+            except ValueError as e:
+                self.report({'WARNING'}, f"{self.bl_label}: {g.name}: {e}")
+                continue
+            made.append(new_curve(context, g.name + " theoretical", theo))
+            w = FLANK_OUT * self.radius
+            su = len(set(theo[1])) - 1
+            for side, j in (("A", 2), ("B", 3)):
+                pts = [tuple(map(float, q)) for x in st for q in (x[0], x[0] + w * x[j])]
+                try:
+                    S = sc.surface_fit_grid(pts, len(st), 2, min(self.degree, len(st) - su), 1, su, 1)
+                except ValueError as e:
+                    self.report({'WARNING'}, f"{self.bl_label}: {g.name}: {e}")
+                    continue
+                ob = create_cage(g.name + " edge " + side, S, g.users_collection)
+                rebuild_display(ob)
+                made.append(ob)
+            notes.append(f"{g.name}: {ng}/{ns} sections, fit {dev * k:.4f} mm")
+        if not made:
+            return {'CANCELLED'}
+        _select_made(context, made)
+        self.report({'INFO'}, "Mesh Edge Reconstruct: " + "; ".join(notes))
         return {'FINISHED'}
 
 
@@ -1330,10 +2504,11 @@ class SURFCORE_OT_mesh_weld_vertices(_MeshOp, bpy.types.Operator):
         return {'FINISHED'}
 
 
-CLASSES = (SURFCORE_OT_mesh_intersect, SURFCORE_OT_mesh_cut, SURFCORE_OT_mesh_weld_vertices, SURFCORE_OT_nurbs_to_mesh, SURFCORE_OT_mesh_subset, SURFCORE_OT_mesh_boundaries,
+CLASSES = (SURFCORE_OT_mesh_intersect, SURFCORE_OT_mesh_cut, SURFCORE_OT_mesh_weld_vertices, SURFCORE_OT_nurbs_to_mesh, SURFCORE_OT_subdiv_to_mesh, SURFCORE_OT_disp_map_to_mesh, SURFCORE_OT_mesh_subset, SURFCORE_OT_mesh_boundaries,
            SURFCORE_OT_mesh_project_curve, SURFCORE_OT_mesh_project_normal, SURFCORE_OT_cloud_to_mesh,
            SURFCORE_OT_mesh_smooth, SURFCORE_OT_mesh_reduce,
-           SURFCORE_OT_mesh_hole_fill, SURFCORE_OT_mesh_bridge, SURFCORE_OT_mesh_bridge_click,
+           SURFCORE_OT_mesh_hole_fill, SURFCORE_OT_mesh_patch, SURFCORE_OT_mesh_collar, SURFCORE_OT_mesh_positioning, SURFCORE_OT_mesh_theoretical,
+           SURFCORE_OT_mesh_edge_reconstruct, SURFCORE_OT_mesh_bridge, SURFCORE_OT_mesh_bridge_click,
            SURFCORE_OT_mesh_bridge_reset, SURFCORE_OT_mesh_repair, SURFCORE_OT_mesh_offset, SURFCORE_OT_mesh_stitch,
            SURFCORE_OT_mesh_reverse)
 

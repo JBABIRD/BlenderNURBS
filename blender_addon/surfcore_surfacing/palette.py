@@ -30,7 +30,7 @@ PICK = [
     ("Component", "surfcore.pick_component", {}),
     ("Template", "surfcore.pick_mode", {"mode": "TEMPLATE"}),
     ("Selection Set", "surfcore.selection_set", {}),
-    ("Pick Reference", None),
+    ("Pick Reference", "surfcore.pick_mode", {"mode": "REFERENCE"}),
     ("-",),
     _t("Edit Point", "surfcore.edit_point_tool"),
     ("CV", "surfcore.pick_mode", {"mode": "CV"}),
@@ -211,12 +211,15 @@ SURFACE_EDIT = [
 MESH = [
     ("NURBS to Mesh", "surfcore.nurbs_to_mesh", {}),
     ("Cloud to Mesh", "surfcore.cloud_to_mesh", {}),
+    ("Displacement Map to Mesh", "surfcore.disp_map_to_mesh", {}),
+    ("Subdiv to Mesh", "surfcore.subdiv_to_mesh", {}),
     ("Mesh Subset", "surfcore.mesh_subset", {}),
     ("Mesh Merge", "surfcore.mesh_merge", {}),
     ("Mesh Cut", "surfcore.mesh_cut", {}),
     ("Mesh Project Curve", "surfcore.mesh_project_curve", {}),
     ("Mesh Project Normal", "surfcore.mesh_project_normal", {}),
     ("Mesh Intersect", "surfcore.mesh_intersect", {}),
+    ("Mesh Extract Theoretical Intersection", "surfcore.mesh_theoretical", {}),
     ("Mesh Boundaries", "surfcore.mesh_boundaries", {}),
     ("Mesh Smooth", "surfcore.mesh_smooth", {}),
     ("Mesh Reduce", "surfcore.mesh_reduce", {}),
@@ -224,9 +227,13 @@ MESH = [
     _t("Mesh Bridge", "surfcore.mesh_bridge_tool"),
     ("Mesh Weld Vertices", "surfcore.mesh_weld_vertices", {}),
     ("Mesh Repair", "surfcore.mesh_repair", {}),
+    ("Mesh Collar", "surfcore.mesh_collar", {}),
     ("Mesh Offset", "surfcore.mesh_offset", {}),
     ("Mesh Stitch", "surfcore.mesh_stitch", {}),
     ("Reverse Mesh Orientation", "surfcore.mesh_reverse", {}),
+    ("Mesh Positioning", "surfcore.mesh_positioning", {}),
+    ("Mesh Edge Reconstruct", "surfcore.mesh_edge_reconstruct", {}),
+    ("Mesh Patch", "surfcore.mesh_patch", {}),
 ]
 
 CONSTRUCTION = [
@@ -331,6 +338,13 @@ ALIAS_IDS["LocatorRadius"] = "Radius"
 ALIAS_IDS["MassProperties14"] = "Mass Properties"
 ALIAS_IDS["MeshBoundaries"] = "Mesh Boundaries"
 ALIAS_IDS["MeshBridge"] = "Mesh Bridge"
+ALIAS_IDS["MeshPatch"] = "Mesh Patch"
+ALIAS_IDS["MeshCollar"] = "Mesh Collar"
+ALIAS_IDS["MeshAlignment"] = "Mesh Positioning"
+ALIAS_IDS["MeshFeatureCurves"] = "Mesh Extract Theoretical Intersection"
+ALIAS_IDS["MeshSharpen"] = "Mesh Edge Reconstruct"
+ALIAS_IDS["SubdivToMesh"] = "Subdiv to Mesh"
+ALIAS_IDS["DispMapToMesh"] = "Displacement Map to Mesh"
 ALIAS_IDS["MeshHoleFill"] = "Mesh Hole Fill"
 ALIAS_IDS["MeshIntersect"] = "Mesh Intersect"
 ALIAS_IDS["MeshOffset"] = "Mesh Offset"
@@ -704,6 +718,37 @@ class SURFCORE_PT_evaluate(_Tab, bpy.types.Panel):
             row = sub.row(align=True)
             for ax in ("X", "Y", "Z"):
                 row.operator("surfcore.isoang_vector", text=ax).axis = ax
+        col.prop(sc_, "surfcore_tunnel", icon_value=icon("Light Tunnel"))
+        if sc_.surfcore_tunnel:
+            box = col.box()
+            box.prop(sc_, "surfcore_tunnel_bands")
+            box.prop(sc_, "surfcore_tunnel_width")
+            box.prop(sc_, "surfcore_tunnel_fringe")
+            box.prop(sc_, "surfcore_tunnel_intensity")
+            box.prop(sc_, "surfcore_tunnel_color")
+            box.prop(sc_, "surfcore_tunnel_radius")
+            box.prop(sc_, "surfcore_tunnel_length")
+            box.row().prop(sc_, "surfcore_tunnel_axis", expand=True)
+            box.prop(sc_, "surfcore_tunnel_centre", text="")
+            box.operator("surfcore.center_tunnel")
+        col.prop(sc_, "surfcore_usertex", icon_value=icon("User Defined Texture"))
+        if sc_.surfcore_usertex:
+            box = col.box()
+            box.prop(sc_, "surfcore_usertex_source")
+            if sc_.surfcore_usertex_source == "IMAGE":
+                box.template_ID(sc_, "surfcore_usertex_image", open="image.open")
+            box.prop(sc_, "surfcore_usertex_ambient")
+            box.prop(sc_, "surfcore_usertex_diffuse")
+        col.prop(sc_, "surfcore_boxmode", icon_value=icon("Box Mode"))
+        if sc_.surfcore_boxmode:
+            box = col.box()
+            box.prop(sc_, "surfcore_boxmode_color")
+            box.prop(sc_, "surfcore_boxmode_transparency")
+            row = box.row()
+            row.prop(sc_, "surfcore_boxmode_edges")
+            sub = row.row()
+            sub.enabled = sc_.surfcore_boxmode_edges
+            sub.prop(sc_, "surfcore_boxmode_line_thickness", text="Thickness")
         col.prop(sc_, "surfcore_orient", icon_value=icon("Show Orientation"))
         if sc_.surfcore_orient:
             col.box().prop(sc_, "surfcore_orient_mode", expand=True)

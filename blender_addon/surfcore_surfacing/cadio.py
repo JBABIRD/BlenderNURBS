@@ -31,6 +31,7 @@ COLOR_MAT_KEY = "sc_color_material"     # on a surface cage: its colour material
 FILE_KEY = "sc_iges_file"               # on the group empty made for an imported file
 LEVEL_KEY = "sc_iges_level"             # on layer collections: the IGES level they came from
 SURFCORE_MATERIALS = ("Surfcore Surface", "Surfcore Zebra", "Surfcore Isophotes", "Surfcore Iso Angle",
+                      "Surfcore Light Tunnel", "Surfcore User Texture",
                       "Surfcore Curvature", "Surfcore Orientation", "Surfcore Random Color")   # display and diagnostic-shade materials
 
 # keys of the Surfcore IGES add-on
@@ -147,6 +148,7 @@ def set_display_material(ob, mat):
     if disp is None:
         return
     if any(getattr(bpy.context.scene, p, False) for p in ("surfcore_zebra", "surfcore_iso_eval", "surfcore_isoang_eval",
+                                                          "surfcore_tunnel", "surfcore_usertex",
                                                           "surfcore_orient", "surfcore_random_color")):
         return                                  # Zebra / Isophotes on: it shows when they are switched off
     disp.data.materials.clear()

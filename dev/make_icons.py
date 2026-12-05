@@ -1498,6 +1498,71 @@ def _(ic):
     ic.line([(24, 24), (40, 24)], EDT, W)
 
 
+@icon("Mesh Patch")
+def _(ic):
+    # a curved mesh with a hole, the patch following the curvature
+    ic.mesh(MQ, FG, 3)
+    ic.fill([bilin(MQ, 1 / 3, 1 / 3), bilin(MQ, 2 / 3, 1 / 3), bilin(MQ, 2 / 3, 2 / 3), bilin(MQ, 1 / 3, 2 / 3)], EDT, 220)
+    ic.line([bilin(MQ, 1 / 3, 0.5), bilin(MQ, 0.5, 0.42), bilin(MQ, 2 / 3, 0.5)], FG, W)
+    ic.line([bilin(MQ, 0.5, 1 / 3), bilin(MQ, 0.42, 0.5), bilin(MQ, 0.5, 2 / 3)], FG, W)
+
+
+@icon("Mesh Collar")
+def _(ic):
+    # a mesh with its border; the collar strip (a NURBS surface) along the border
+    ic.mesh([(4, 60), (60, 60), (60, 22), (4, 22)], FG, 3)
+    ic.fill([(4, 22), (60, 22), (60, 32), (4, 32)], EDT, 200)
+    ic.line([(4, 22), (60, 22)], EDT, W + 1)
+    for x in (4, 25, 46, 60):
+        ic.line([(x, 22), (x, 32)], EDT, W)
+
+
+@icon("Mesh Positioning")
+def _(ic):
+    # a scan (dim, off) moved onto the destination mesh
+    ic.mesh([(4, 50), (44, 50), (44, 14), (4, 14)], FG, 3)
+    ic.mesh([(18, 58), (58, 58), (58, 22), (18, 22)], DIM, 3, alpha=30)
+    ic.arrow((40, 40), (28, 32), EDT, 3, 7)
+
+
+@icon("Mesh Extract Theoretical Intersection")
+def _(ic):
+    # a rounded edge (section) and the theoretical sharp corner its flanks meet at
+    ic.line([(4, 52), (26, 30)], FG, W + 1)
+    ic.line([(38, 30), (60, 52)], FG, W + 1)
+    ic.line([(26, 30), (29, 27), (32, 26), (35, 27), (38, 30)], FG, W + 1)
+    ic.line([(26, 30), (32, 24)], EDT, W)
+    ic.line([(38, 30), (32, 24)], EDT, W)
+    ic.ring((32, 24), 4, EDT, 3)
+
+
+@icon("Mesh Edge Reconstruct")
+def _(ic):
+    # two flank surfaces meeting sharp where the mesh edge was rounded
+    ic.fill([(4, 56), (32, 30), (32, 10), (4, 36)], DIM, 120)
+    ic.fill([(32, 30), (60, 56), (60, 36), (32, 10)], DIM, 80)
+    ic.line([(32, 30), (32, 10)], EDT, W + 2)
+    ic.line([(4, 56), (32, 30), (60, 56)], FG, W)
+
+
+@icon("Displacement Map to Mesh")
+def _(ic):
+    # a surface with a bumpy mesh grown out of it
+    q = PATCH
+    ic.fill(q, (120, 120, 130), 255)
+    for t in (0.25, 0.5, 0.75):
+        pts = [bilin(q, u / 24, t + 0.06 * math.sin(math.pi * u / 3)) for u in range(25)]
+        ic.line(pts, (90, 220, 120), 2.5)
+    ic.line(list(q) + [q[0]], SRF, 3)
+
+
+@icon("Subdiv to Mesh")
+def _(ic):
+    # a coarse cage (dim) and the fine mesh it becomes
+    ic.line([(6, 50), (20, 14), (44, 14), (58, 50), (6, 50)], DIM, W)
+    ic.mesh([(14, 46), (50, 46), (42, 20), (22, 20)], FG, 4)
+
+
 @icon("Mesh Repair")
 def _(ic):
     ic.mesh(MQ, FG, 3)
@@ -1770,6 +1835,42 @@ def _(ic):
         pts = [bilin(q, u / 20, t + 0.06 * math.sin(math.pi * u / 20)) for u in range(21)]
         ic.line(pts, col, 3.2)
     ic.line(list(q) + [q[0]], SRF, 3)
+
+
+@icon("Light Tunnel")
+def _(ic):
+    # a dark patch with the tunnel's long lights reflected as bands along it
+    q = PATCH
+    ic.fill(q, (20, 20, 20), 255)
+    for t in (0.18, 0.42, 0.66, 0.9):                  # long lights, reflected as long bands
+        pts = [bilin(q, u / 20, t + 0.05 * math.sin(math.pi * u / 20)) for u in range(21)]
+        ic.line(pts, (255, 250, 225), 3.5)
+    ic.line(list(q) + [q[0]], SRF, 3)
+
+
+@icon("User Defined Texture")
+def _(ic):
+    # a patch with a coloured grid texture reflected on it
+    q = PATCH
+    ic.fill(q, (40, 40, 40), 255)
+    cols = [(230, 60, 60), (60, 160, 230), (240, 200, 40), (90, 200, 90)]
+    for i in range(4):
+        for j in range(4):
+            if (i + j) % 2 == 0:
+                ic.fill([bilin(q, i / 4, j / 4), bilin(q, (i + 1) / 4, j / 4), bilin(q, (i + 1) / 4, (j + 1) / 4),
+                         bilin(q, i / 4, (j + 1) / 4)], cols[(i + 2 * j) % 4], 255)
+    ic.line(list(q) + [q[0]], SRF, 3)
+
+
+@icon("Box Mode")
+def _(ic):
+    # a control cage shaded flat grey
+    q = [(8, 54), (56, 54), (56, 10), (8, 10)]
+    ic.fill(q, (117, 117, 117), 255)
+    for t in (1 / 3, 2 / 3):
+        ic.line([bilin(q, t, 0), bilin(q, t, 1)], (40, 40, 40), 2)
+        ic.line([bilin(q, 0, t), bilin(q, 1, t)], (40, 40, 40), 2)
+    ic.line(list(q) + [q[0]], (40, 40, 40), 3)
 
 
 @icon("Show Orientation")

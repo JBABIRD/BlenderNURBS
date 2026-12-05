@@ -572,6 +572,12 @@ def t_mesh_cut():
     _smoke_mesh_project_normal(ctx, k, pick)
     _smoke_cloud_to_mesh(ctx, k, pick)
     _smoke_mesh_bridge(ctx, k)
+    _smoke_mesh_patch(ctx, k)
+    _smoke_mesh_collar(ctx, k)
+    _smoke_mesh_positioning(ctx, k)
+    _smoke_mesh_theoretical(ctx, k)
+    _smoke_disp_map_to_mesh(ctx, k, pick)
+    _smoke_subdiv_to_mesh(ctx, k)
     h = grid("SMOKE_cutgrid2", (100, 0, 0))
     nv = len(g.data.vertices) + len(h.data.vertices)
     pick([g, h])
@@ -701,6 +707,365 @@ def _smoke_mesh_bridge(ctx, k):
     check("Mesh Bridge across the gap between two pieces of one mesh: one piece, one border, normals kept",
           r3 == {'FINISHED'} and (c0, c1) == (2, 1) and (b0, b1) == (2, 1) and up,
           f"{r3} components {c0} -> {c1}, borders {b0} -> {b1}, normals up {up}")
+
+
+def _smoke_mesh_patch(ctx, k):
+    """Mesh Patch (Alias: fills holes recognising the curvature round them; Tessellation Size 1 mm, Stitch Patch off,
+    Stitch Tolerance 0.05 mm): a 12 mm hole in the side of a 50 mm sphere is patched on the sphere (a flat fill would
+    sag 1.4 mm), its vertices about 1 mm apart, facing outwards; stitched, the sphere is closed."""
+    import bmesh
+    from mathutils import Vector
+    mt = sys.modules[M + ".meshtools"]
+
+    def holed(name):
+        bm = bmesh.new()
+        bmesh.ops.create_uvsphere(bm, u_segments=96, v_segments=48, radius=50 * k)
+        bmesh.ops.delete(bm, geom=[f for f in bm.faces if (f.calc_center_median() - Vector((50 * k, 0, 0))).length
+                                   < 12 * k], context='FACES')
+        bmesh.ops.triangulate(bm, faces=bm.faces)
+        me = bpy.data.meshes.new(name)
+        bm.to_mesh(me)
+        bm.free()
+        ob = bpy.data.objects.new(name, me)
+        ctx.collection.objects.link(ob)
+        ob.location = (0, 500 * k, 0)
+        ctx.view_layer.update()
+        return ob
+    s1 = holed("SMOKE_patchball")
+    pick([s1])
+    r1 = bpy.ops.surfcore.mesh_patch('EXEC_DEFAULT')
+    pt = ctx.view_layer.objects.active
+    ok = r1 == {'FINISHED'} and pt is not s1 and pt is not None and pt.type == 'MESH' and len(pt.data.polygons) > 50
+    cen = Vector((0, 500 * k, 0))
+    if ok:
+        Mw = pt.matrix_world
+        rad = [((Mw @ v.co) - cen).length / k for v in pt.data.vertices]
+        dev = max(abs(r - 50.0) for r in rad)
+        out = min((Mw.to_3x3() @ p.normal).dot((Mw @ p.center) - cen) for p in pt.data.polygons) > 0
+        el = [(pt.data.vertices[a].co - pt.data.vertices[b].co).length / k for a, b in (e.vertices for e in pt.data.edges)]
+        mean_e = sum(el) / len(el)
+        nv = len(pt.data.vertices)
+    else:
+        dev, out, mean_e, nv = 99.0, False, 0.0, 0
+    # a flat fill of the same hole: the sagitta of a 12 mm hole in a 50 mm sphere is 1.45 mm
+    check("Mesh Patch: a 12 mm hole in a 50 mm sphere patched on the sphere (flat would sag 1.45 mm), vertices about "
+          "1 mm apart, facing outwards, a new mesh", ok and dev < 0.08 and out and 0.6 < mean_e < 1.3,
+          f"{r1} {nv} vertices, off the sphere {dev:.4f} mm, mean edge {mean_e:.3f} mm, outwards {out}")
+    s2 = holed("SMOKE_patchball2")
+    pick([s2])
+    r2 = bpy.ops.surfcore.mesh_patch('EXEC_DEFAULT', stitch_patch=True, tessellation_size=2 * k)
+    loops = len(mt._border_loops(s2))
+    comps = len(_components(s2))
+    nz = [((s2.matrix_world.to_3x3() @ p.normal).dot((s2.matrix_world @ p.center) - cen)) > 0 for p in s2.data.polygons]
+    check("Mesh Patch with Stitch Patch (2 mm): the sphere closed, one piece, every face outwards",
+          r2 == {'FINISHED'} and loops == 0 and comps == 1 and all(nz) and ctx.view_layer.objects.active is s2,
+          f"{r2} borders {loops}, components {comps}, outwards {sum(nz)}/{len(nz)}")
+
+
+def _smoke_mesh_collar(ctx, k):
+    """Mesh Collar (Alias: Width 2.5 mm, Spans 1, Create History on): a NURBS strip fitted to the mesh along a border
+    (into the mesh) or a curve on it (centred), carrying the mesh's tangent; history follows the curve."""
+    import bmesh
+    from mathutils import Vector
+
+    def mesh_from(name, bm, loc):
+        bmesh.ops.triangulate(bm, faces=bm.faces)
+        me = bpy.data.meshes.new(name)
+        bm.to_mesh(me)
+        bm.free()
+        ob = bpy.data.objects.new(name, me)
+        ctx.collection.objects.link(ob)
+        ob.location = loc
+        ctx.view_layer.update()
+        return ob
+
+    def collar(crv, mesh):
+        pick([crv, mesh])
+        r = bpy.ops.surfcore.mesh_collar('EXEC_DEFAULT')
+        ob = ctx.view_layer.objects.active
+        if r != {'FINISHED'} or ob is None or "sc_surface" not in ob:
+            return r, None, None
+        S = root.surface_tuple(ob, world=True)
+        ku, kv = S[2], S[3]
+        uv = [(ku[3] + (ku[-4] - ku[3]) * a, kv[3] + (kv[-4] - kv[3]) * b)
+              for a in np.linspace(0, 1, 21) for b in (0.0, 0.5, 1.0)]
+        Q = np.array(sc.surface_eval(S, uv)[0]).reshape(21, 3, 3) / k
+        return r, ob, (S, Q)
+    off = np.array((0, 700, 0))
+    bm = bmesh.new()
+    bmesh.ops.create_grid(bm, x_segments=20, y_segments=20, size=50 * k)
+    sheet = mesh_from("SMOKE_collarsheet", bm, tuple(off * k))
+    line = ce.new_curve(ctx, "SMOKE_collarline", sc.curve_from_cvs(
+        [tuple((np.array(p) + off) * k) for p in ((-40, -50, 0), (-10, -50, 0), (20, -50, 0), (40, -50, 0))], 3, "chord"))
+    r1, c1, res = collar(line, sheet)
+    if res:
+        S, Q = res
+        Q = Q - off
+        ok1 = (S[0], S[1], len(set(S[3])) - 1) == (3, 3, 1) and np.abs(Q[:, :, 2]).max() < 1e-6 \
+            and np.abs(Q[:, 0, 1] + 50).max() < 1e-4 and np.abs(Q[:, 2, 1] + 47.5).max() < 0.01 \
+            and abs(Q[0, 0, 0] + 40) < 0.01 and abs(Q[-1, 0, 0] - 40) < 0.01
+        info1 = (f"deg {S[0]}x{S[1]}, spans across {len(set(S[3])) - 1}, z {np.abs(Q[:, :, 2]).max():.2e}, "
+                 f"edge y {Q[:, 0, 1].min():.4f}, far y {Q[:, 2, 1].min():.4f}..{Q[:, 2, 1].max():.4f}, "
+                 f"x {Q[0, 0, 0]:.3f}..{Q[-1, 0, 0]:.3f}, {c1.get('sc_report', '')}")
+    else:
+        ok1, info1 = False, ""
+    check("Mesh Collar along a border: degree 3 x 3, 1 span across, 2.5 mm into the flat mesh, from the curve's end to "
+          "end", r1 == {'FINISHED'} and ok1, f"{r1} {info1}")
+    # history: a shorter border curve
+    ce.replace_curve(line, sc.curve_from_cvs([tuple((np.array(p) + off) * k) for p in
+                                              ((-40, -50, 0), (-20, -50, 0), (0, -50, 0), (30, -50, 0))], 3, "chord"))
+    if c1 is not None:
+        S = root.surface_tuple(c1, world=True)
+        end = np.array(sc.surface_eval(S, [(S[2][-4], S[3][3])])[0][0]) / k - off
+    else:
+        end = np.zeros(3)
+    check("Mesh Collar history: the collar follows its curve (now ending at x 30 mm)", abs(end[0] - 30) < 0.01,
+          f"end {end.round(4)}")
+    # a curve inside the mesh: the collar is centred on it
+    mid = ce.new_curve(ctx, "SMOKE_collarmid", sc.curve_from_cvs(
+        [tuple((np.array(p) + off) * k) for p in ((-30, 0, 0), (-10, 0, 0), (10, 0, 0), (30, 0, 0))], 3, "chord"))
+    r2, c2, res = collar(mid, sheet)
+    ys = sorted([float(res[1][:, 0, 1].mean() - off[1]), float(res[1][:, 2, 1].mean() - off[1])]) if res else [0, 0]
+    check("Mesh Collar along a curve inside the mesh: centred on it (1.25 mm either side)",
+          r2 == {'FINISHED'} and abs(ys[0] + 1.25) < 0.01 and abs(ys[1] - 1.25) < 0.01, f"{r2} y {ys}")
+    # an open cylinder (r 30 mm), the circle at its top border: the collar runs down its side, closed
+    bm = bmesh.new()
+    bmesh.ops.create_cone(bm, cap_ends=False, segments=256, radius1=30 * k, radius2=30 * k, depth=60 * k)
+    cyl = mesh_from("SMOKE_collarcyl", bm, tuple((off + (200, 0, 0)) * k))
+    ring = [((200 + 30 * math.cos(a)) * k, (700 + 30 * math.sin(a)) * k, 30 * k) for a in np.linspace(0, 2 * math.pi, 65)]
+    circ = ce.new_curve(ctx, "SMOKE_collarring", sc.curve_fit(ring, 3, 8))
+    r3, c3, res = collar(circ, cyl)
+    if res:
+        S, Q = res
+        Q = Q - off - (200, 0, 0)
+        rad = np.hypot(Q[:, :, 0], Q[:, :, 1])
+        nrm_out = True
+        ku, kv = S[2], S[3]
+        um, vm = 0.5 * (ku[3] + ku[-4]), 0.5 * (kv[3] + kv[-4])
+        P0 = np.array(sc.surface_eval(S, [(um, vm)])[0][0])
+        Pu = np.array(sc.surface_eval(S, [(um + 1e-4 * (ku[-4] - ku[3]), vm)])[0][0]) - P0
+        Pv = np.array(sc.surface_eval(S, [(um, vm + 1e-4 * (kv[-4] - kv[3]))])[0][0]) - P0
+        radial = (P0 / k - off - (200, 0, 0)) * (1, 1, 0)
+        nrm_out = float(np.cross(Pu, Pv) @ radial) > 0
+        gap = np.linalg.norm(Q[0, 0] - Q[-1, 0])
+        ok3 = np.abs(rad - 30).max() < 0.02 and np.abs(Q[:, 0, 2] - 30).max() < 0.01 \
+            and np.abs(Q[:, 2, 2] - 27.5).max() < 0.02 and gap < 1e-3 and nrm_out
+        info3 = (f"r {rad.min():.4f}..{rad.max():.4f}, top z {Q[:, 0, 2].min():.4f}, far z {Q[:, 2, 2].min():.4f}.."
+                 f"{Q[:, 2, 2].max():.4f}, ends {gap:.1e}, outwards {nrm_out}")
+    else:
+        ok3, info3 = False, ""
+    check("Mesh Collar along a closed border (open cylinder): down the side 2.5 mm, on the cylinder, closed, facing "
+          "like the mesh", r3 == {'FINISHED'} and ok3, f"{r3} {info3}")
+
+
+def _smoke_mesh_positioning(ctx, k):
+    """Mesh Positioning (Alias: 5 iterations, pairs over 2 x the mean distance or 30 deg apart in normal left out):
+    a scan of part of a wavy sheet, with an area raised 3 mm (modified after the model), moved 2 deg / 2.7 mm off,
+    goes back onto the sheet; a locked axis stays."""
+    import bmesh
+    from mathutils import Matrix, Vector
+
+    def wave(x, y):
+        return 4.0 * math.sin(x / 12.0) * math.cos(y / 17.0) + 0.002 * x * x
+
+    def sheet(name, half, n, bump=False):
+        bm = bmesh.new()
+        bmesh.ops.create_grid(bm, x_segments=n, y_segments=n, size=half * k)
+        for v in bm.verts:
+            x, y = v.co.x / k, v.co.y / k
+            z = wave(x, y) + (3.0 if bump and (x - 20) ** 2 + (y - 20) ** 2 < 64 else 0.0)
+            v.co.z = z * k
+        bmesh.ops.triangulate(bm, faces=bm.faces)
+        me = bpy.data.meshes.new(name)
+        bm.to_mesh(me)
+        bm.free()
+        ob = bpy.data.objects.new(name, me)
+        ctx.collection.objects.link(ob)
+        return ob
+    dest = sheet("SMOKE_posdest", 50, 60)
+    scan = sheet("SMOKE_posscan", 35, 42, bump=True)
+    true = [v.co.copy() for v in scan.data.vertices]
+    flat = [i for i, v in enumerate(true) if (v.x / k - 20) ** 2 + (v.y / k - 20) ** 2 > 12 ** 2]
+    scan.matrix_world = Matrix.Translation(Vector((1.5, -1.0, 2.0)) * k) @ Matrix.Rotation(math.radians(2.0), 4,
+                                                                                            Vector((0.3, 0.5, 0.8)))
+    ctx.view_layer.update()
+    pick([scan, dest])
+    ctx.view_layer.objects.active = dest
+    r1 = bpy.ops.surfcore.mesh_positioning('EXEC_DEFAULT')
+    err = max((scan.matrix_world @ true[i] - true[i]).length for i in flat) / k
+    check("Mesh Positioning: a scan 2 deg / 2.7 mm off, with an area raised 3 mm, goes back onto the sheet (5 "
+          "iterations, the raised area left out)", r1 == {'FINISHED'} and err < 0.01, f"{r1} off {err:.5f} mm")
+    # locked axes: Translate Z off: a scan 1 mm off in x is corrected, its height stays; Translate X off: x stays
+    scan2 = sheet("SMOKE_posscan2", 35, 42)
+    locs = []
+    for tr in ((True, True, False), (False, True, True)):
+        scan2.matrix_world = Matrix.Translation(Vector((1.0 * k, 0.0, 0.0)))
+        ctx.view_layer.update()
+        pick([scan2, dest])
+        ctx.view_layer.objects.active = dest
+        r2 = bpy.ops.surfcore.mesh_positioning('EXEC_DEFAULT', translate=tr, rotate=(False, False, False))
+        locs.append((r2, np.array(scan2.matrix_world.translation) / k))
+    (ra, la), (rb, lb) = locs
+    check("Mesh Positioning with locked axes: Translate Z off corrects x and keeps the height; Translate X off keeps x",
+          ra == rb == {'FINISHED'} and abs(la[0]) < 0.001 and la[2] == 0.0 and abs(lb[0] - 1.0) < 1e-9,
+          f"{ra} {la.round(5)}, {rb} {lb.round(5)}")
+
+
+def _smoke_mesh_theoretical(ctx, k):
+    """Mesh Extract Theoretical Intersection and Mesh Edge Reconstruct on a rounded edge (faces 100 deg apart,
+    fillet radius 1.5 mm) swept round a 100 mm circle: the theoretical curve is the sharp edge (r 100, z 0), the
+    feature curve the rounding's middle (0.458 mm from it); the reconstructed flank surfaces lie on the faces and meet
+    at the theoretical curve."""
+    import bmesh
+    alpha, rf = math.radians(100.0), 1.5
+    u1 = np.array((-1.0, 0.0))
+    u2 = np.array((math.cos(math.pi - alpha), math.sin(math.pi - alpha)))
+    bis = (u1 + u2) / np.linalg.norm(u1 + u2)
+    dcen = rf / math.sin(alpha / 2)
+    cen = bis * dcen
+    tl = rf / math.tan(alpha / 2)
+    prof = [u2 * t for t in np.arange(10.0, tl, -0.25)]
+    a1 = math.atan2(*(u2 * tl - cen)[::-1])               # the short arc from the u2 face's tangent point to u1's
+    a2 = math.atan2(*(u1 * tl - cen)[::-1])
+    da = (a2 - a1 + math.pi) % (2 * math.pi) - math.pi
+    prof += [cen + rf * np.array((math.cos(a1 + da * t), math.sin(a1 + da * t))) for t in np.linspace(0, 1, 21)]
+    prof += [u1 * t for t in np.arange(tl + 0.25, 10.0 + 1e-9, 0.25)]
+    phis = np.radians(np.arange(0.0, 60.0 + 1e-9, 0.5))
+    bm = bmesh.new()
+    grid = [[bm.verts.new((((100 + a) * math.cos(f)) * k, ((100 + a) * math.sin(f)) * k, b * k)) for a, b in prof]
+            for f in phis]
+    for i in range(len(phis) - 1):
+        for j in range(len(prof) - 1):
+            bm.faces.new((grid[i][j], grid[i + 1][j], grid[i + 1][j + 1], grid[i][j + 1]))
+    bmesh.ops.triangulate(bm, faces=bm.faces)
+    me = bpy.data.meshes.new("SMOKE_theomesh")
+    bm.to_mesh(me)
+    bm.free()
+    mob = bpy.data.objects.new("SMOKE_theomesh", me)
+    ctx.collection.objects.link(mob)
+    ctx.view_layer.update()
+    guide = ce.new_curve(ctx, "SMOKE_theoguide", sc.curve_fit(
+        [(100 * math.cos(f) * k, 100 * math.sin(f) * k, 0.3 * k) for f in np.radians(np.linspace(5, 55, 41))], 3, 4))
+    mid = cen - rf * bis                                  # the rounding's middle in the profile
+    pick([guide, mob])
+    r1 = bpy.ops.surfcore.mesh_theoretical('EXEC_DEFAULT')
+    made = {o.name: o for o in ctx.selected_objects}
+    th, fe = made.get("SMOKE_theoguide theoretical"), made.get("SMOKE_theoguide feature")
+
+    def off(o, a, b):
+        P = np.array(sc.curve_polyline(ce.world(o), 16)) / k
+        r = np.hypot(P[:, 0], P[:, 1])
+        return float(np.max(np.hypot(r - 100 - a, P[:, 2] - b)))
+    ok1 = r1 == {'FINISHED'} and th is not None and fe is not None
+    e_t = off(th, 0.0, 0.0) if ok1 else 99
+    e_f = off(fe, mid[0], mid[1]) if ok1 else 99
+    deg = ce.world(th)[0] if ok1 else 0
+    check("Mesh Extract Theoretical Intersection: the theoretical curve on the sharp edge, the feature curve along the "
+          "rounding's middle (0.458 mm from it), degree 5", ok1 and e_t < 0.01 and e_f < 0.01 and deg == 5,
+          f"{r1} theoretical off {e_t:.5f} mm, feature off {e_f:.5f} mm, degree {deg}")
+    pick([guide, mob])
+    r2 = bpy.ops.surfcore.mesh_edge_reconstruct('EXEC_DEFAULT', radius=2 * k)
+    surfs = [o for o in ctx.selected_objects if "sc_surface" in o]
+    curves = [o for o in ctx.selected_objects if "sc_curve" in o]
+    worst, shared = 0.0, 99.0
+    for o in surfs:
+        S = root.surface_tuple(o, world=True)
+        ku, kv = S[2], S[3]
+        uv = [(ku[S[0]] + (ku[-S[0] - 1] - ku[S[0]]) * a, kv[1] + (kv[-2] - kv[1]) * b)
+              for a in np.linspace(0, 1, 15) for b in np.linspace(0, 1, 5)]
+        Q = np.array(sc.surface_eval(S, uv)[0]) / k
+        rr = np.hypot(Q[:, 0], Q[:, 1]) - 100
+        # on face 1 (b = 0, a < 0) or face 2 (along u2)
+        d1 = np.abs(Q[:, 2]).max()
+        d2 = np.abs(rr * u2[1] - Q[:, 2] * u2[0]).max()
+        worst = max(worst, min(d1, d2))
+        E = np.array(sc.surface_eval(S, [(ku[S[0]] + (ku[-S[0] - 1] - ku[S[0]]) * a, kv[1]) for a in np.linspace(0, 1, 15)])[0]) / k
+        shared = min(shared, float(np.max(np.hypot(np.hypot(E[:, 0], E[:, 1]) - 100, E[:, 2]))))
+    check("Mesh Edge Reconstruct: two flank surfaces on the faces, meeting sharp at the theoretical curve",
+          r2 == {'FINISHED'} and len(surfs) == 2 and len(curves) == 1 and worst < 0.01 and shared < 0.01,
+          f"{r2} {len(surfs)} surfaces, {len(curves)} curve, off the faces {worst:.5f} mm, edge off {shared:.5f} mm")
+
+def _smoke_disp_map_to_mesh(ctx, k, pick):
+    """Displacement Map to Mesh (Alias: "Converts a displacement map on a NURBS surface into mesh geometry"; Detail
+    40, Tolerance 0.05 mm): a flat 100 mm surface whose material displaces it by an image ramp (value = pixel column /
+    63, Midlevel 0, Scale 10 mm) becomes a mesh lifted by the bilinear ramp along the normal; a wavy image needs a finer
+    mesh for a tighter Tolerance."""
+    mt = sys.modules[M + ".meshtools"]
+    pts = [(0.0, 0.0, 0.0), (0.0, 100 * k, 0.0), (100 * k, 0.0, 0.0), (100 * k, 100 * k, 0.0)]
+    ob = root.create_cage("SMOKE_disp", (1, 1, [0, 0, 1, 1], [0, 0, 1, 1], 2, 2, pts, [1.0] * 4), [ctx.collection])
+    root.rebuild_display(ob)
+    W = 64
+    img = bpy.data.images.new("SMOKE_disp_img", W, W, float_buffer=True)
+    img.colorspace_settings.name = "Non-Color"
+    col = np.tile(np.arange(W, dtype=np.float32) / (W - 1), (W, 1))
+    img.pixels.foreach_set(np.dstack([col, col, col, np.ones_like(col)]).ravel())
+    mat = bpy.data.materials.new("SMOKE_disp_mat")
+    mat.use_nodes = True
+    nt = mat.node_tree
+    out = next(n for n in nt.nodes if n.type == 'OUTPUT_MATERIAL')
+    tex = nt.nodes.new("ShaderNodeTexImage")
+    tex.image = img
+    tex.extension = 'EXTEND'
+    dn = nt.nodes.new("ShaderNodeDisplacement")
+    dn.inputs["Midlevel"].default_value = 0.0
+    dn.inputs["Scale"].default_value = 10 * k
+    nt.links.new(tex.outputs["Color"], dn.inputs["Height"])
+    nt.links.new(dn.outputs[0], out.inputs["Displacement"])
+    disp = root.display_child(ob)
+    disp.data.materials.clear()
+    disp.data.materials.append(mat)
+    pick([ob])
+    r = bpy.ops.surfcore.disp_map_to_mesh(detail=40, tolerance=0.05 * k)
+    res = ctx.view_layer.objects.active
+    P = np.array([res.matrix_world @ v.co for v in res.data.vertices])
+    S = root.surface_tuple(ob)
+    Nz = np.sign(np.array(sc.tessellate(S, 1, 1)[1])[0, 2])
+    u = P[:, 0] / (100 * k)
+    want = np.clip((u * W - 0.5) / (W - 1), 0.0, 1.0) * 10 * k * Nz
+    dz = float(np.abs(P[:, 2] - want).max()) / k
+    nq = len(res.data.polygons)
+    made = [res]
+    # a wavy image (one cosine bump per 8 pixels across): Tolerance decides the mesh's size
+    col2 = (0.5 + 0.5 * np.cos(np.arange(W) * 2 * np.pi / 8)).astype(np.float32)
+    col2 = np.tile(col2, (W, 1))
+    img.pixels.foreach_set(np.dstack([col2, col2, col2, np.ones_like(col2)]).ravel())
+    sizes = []
+    for tol in (1.0, 0.01):
+        pick([ob])
+        bpy.ops.surfcore.disp_map_to_mesh(detail=8, tolerance=tol * k)
+        made.append(ctx.view_layer.objects.active)
+        sizes.append(len(made[-1].data.polygons))
+    for o in made:
+        bpy.data.meshes.remove(o.data)
+    bpy.data.materials.remove(mat)
+    bpy.data.images.remove(img)
+    check("Displacement Map to Mesh: the surface lifted along its normal by the image's bilinear ramp x Scale "
+          "(40 x 40 quads); a tighter Tolerance refines a wavy map", r == {'FINISHED'} and nq == 1600 and dz < 1e-4
+          and sizes[0] < sizes[1], f"{r} {nq} quads, ramp off {dz:.2e} mm, quads for tol 1 / 0.01 mm {sizes}")
+
+
+
+def _smoke_subdiv_to_mesh(ctx, k):
+    """Subdiv to Mesh (Alias: Subdivisions 3): a cube with a Subdivision Surface modifier (1 level shown) becomes a
+    mesh of 6 x 4^3 faces, inside the cube; the original stays."""
+    import bmesh
+    bm = bmesh.new()
+    bmesh.ops.create_cube(bm, size=20 * k)
+    me = bpy.data.meshes.new("SMOKE_subdiv")
+    bm.to_mesh(me)
+    bm.free()
+    ob = bpy.data.objects.new("SMOKE_subdiv", me)
+    ctx.collection.objects.link(ob)
+    ob.modifiers.new("Subdivision", 'SUBSURF').levels = 1
+    ctx.view_layer.update()
+    pick([ob])
+    r = bpy.ops.surfcore.subdiv_to_mesh('EXEC_DEFAULT')
+    m = ctx.view_layer.objects.active
+    ok = r == {'FINISHED'} and m is not ob and m.type == 'MESH' and len(m.data.polygons) == 6 * 4 ** 3 \
+        and not m.modifiers and bpy.data.objects.get("SMOKE_subdiv") is ob
+    ext = max(abs(c) for v in m.data.vertices for c in v.co) / k if ok else 0
+    check("Subdiv to Mesh: a subdivided cube as a mesh of 384 faces (3 subdivisions) inside the cube, the original kept",
+          ok and 5.0 < ext < 10.0, f"{r} faces {len(m.data.polygons) if m else 0}, extent {ext:.3f} mm")
 
 
 def _smoke_cloud_to_mesh(ctx, k, pick):
@@ -1517,6 +1882,157 @@ def t_iso_angle():
     check("Iso Angle: the material for each Map Type on the displays, Standard view transform while on and put back; "
           "one diagnostic shade at a time", ok and std and off and back, f"materials {ok}, standard {std}, off {off}, "
                                                                           f"restored {back}")
+
+
+def t_light_tunnel():
+    """Diagnostic Shade > Light Tunnel (Alias: "linear reflections ... a cylindrical tunnel of long lights"; settings
+    10 bands, Band Width 0.2, Fringe 0, Intensity 1; tunnel r 100, length 1000 along X at the origin): 10 long lights
+    36 deg apart round the tunnel (the first overhead), each 7.2 deg wide, seen in the reflection; the material on the
+    displays, one diagnostic shade at a time; Center Tunnel."""
+    lt = sys.modules[M + ".lighttunnel"]
+
+    def val(x=0.0, phi=0.0, **kw):
+        a = dict(centre=(0, 0, 0), axis=(1, 0, 0), radius=100 * k, length=1000 * k, bands=10, width=0.2)
+        a.update(kw)
+        r = [(0.0, math.sin(math.radians(phi)), math.cos(math.radians(phi)))]
+        return float(lt.tunnel_value([(x * k, 0.0, 0.0)], r, **a)[0])
+    got = [val(0), val(450), val(600), val(phi=3), val(phi=4), val(phi=18), val(phi=36), val(phi=-36),
+           val(phi=4, fringe=0.1), val(intensity=0.5)]
+    want = [1.0, 1.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0 - (4 / 36 - 0.1) / 0.1, 0.5]
+    check("Light Tunnel: long lights 36 deg apart round the tunnel (the first overhead), 7.2 deg wide, along its "
+          "length and dark beyond its ends; Fringe softens the edge, Intensity scales",
+          all(abs(g - w) < 1e-9 for g, w in zip(got, want)), f"{[round(g, 4) for g in got]}")
+    sce = ctx.scene
+    pts = [(-100.0 * k, 0.0, 0.0), (-100.0 * k, 100.0 * k, 0.0), (0.0, 0.0, 100.0 * k), (0.0, 100.0 * k, 100.0 * k)]
+    ob = root.create_cage("SMOKE_tunnel", (1, 1, [0, 0, 1, 1], [0, 0, 1, 1], 2, 2, pts, [1.0] * 4), [ctx.collection])
+    root.rebuild_display(ob)
+    disp = root.display_child(ob)
+    vt = sce.view_settings.view_transform
+    sce.surfcore_tunnel = True
+    on = any(m is not None and m.name == lt.MAT_NAME for m in disp.data.materials)
+    std = sce.view_settings.view_transform == "Standard"
+    sce.surfcore_isoang_eval = True                 # Iso Angle switches the tunnel off
+    off = not sce.surfcore_tunnel
+    sce.surfcore_isoang_eval = False
+    back = sce.view_settings.view_transform == vt and not any(
+        m is not None and m.name == lt.MAT_NAME for m in disp.data.materials)
+    check("Light Tunnel: its material on the displays, Standard view transform while on and put back; one "
+          "diagnostic shade at a time", on and std and off and back,
+          f"material {on}, standard {std}, off {off}, restored {back}")
+    old_c = tuple(sce.surfcore_tunnel_centre)
+    pick([ob])
+    r = bpy.ops.surfcore.center_tunnel('EXEC_DEFAULT')
+    c = np.array(sce.surfcore_tunnel_centre) / k
+    sce.surfcore_tunnel_centre = old_c
+    check("Center Tunnel: the tunnel's centre at the picked surface's centre", r == {'FINISHED'}
+          and np.abs(c - (-50, 50, 50)).max() < 1e-6, f"{r} centre {c.round(4)}")
+
+
+def t_user_texture_box_mode():
+    """Diagnostic Shade > User Defined Texture (Alias: a texture reflected on the selected surfaces; default textures
+    or the user's own) and Box Mode (Alias: the subdivision control cage shaded flat, Color 117 grey)."""
+    ut = sys.modules[M + ".usertexture"]
+    sce = ctx.scene
+
+    def patch(name, dx):
+        pts = [((dx - 100.0) * k, 0.0, 0.0), ((dx - 100.0) * k, 100.0 * k, 0.0), (dx * k, 0.0, 100.0 * k),
+               (dx * k, 100.0 * k, 100.0 * k)]
+        ob = root.create_cage(name, (1, 1, [0, 0, 1, 1], [0, 0, 1, 1], 2, 2, pts, [1.0] * 4), [ctx.collection])
+        root.rebuild_display(ob)
+        return ob
+    a, b = patch("SMOKE_utexA", 0), patch("SMOKE_utexB", 300)
+    da, db = root.display_child(a), root.display_child(b)
+
+    def has(d):
+        return any(m is not None and m.name == ut.MAT_NAME for m in d.data.materials)
+    vt = sce.view_settings.view_transform
+    pick([a])
+    sce.surfcore_usertex_source = "COLOR_GRID"
+    sce.surfcore_usertex = True
+    only = has(da) and not has(db)
+    img = bpy.data.materials[ut.MAT_NAME].node_tree.nodes
+    tex = next(n for n in img if n.type == 'TEX_IMAGE').image
+    grid = tex is not None and tex.generated_type == 'COLOR_GRID'
+    root.rebuild_display(a)                         # a rebuilt display keeps it
+    kept = has(root.display_child(a))
+    sce.surfcore_usertex_source = "IMAGE"           # no image of one's own yet: the colour grid
+    fallback = next(n for n in bpy.data.materials[ut.MAT_NAME].node_tree.nodes if n.type == 'TEX_IMAGE').image == tex
+    sce.surfcore_usertex_source = "COLOR_GRID"
+    std = sce.view_settings.view_transform == "Standard"
+    sce.surfcore_isoang_eval = True                 # another shade switches it off
+    off = not sce.surfcore_usertex
+    sce.surfcore_isoang_eval = False
+    back = not has(root.display_child(a)) and sce.view_settings.view_transform == vt
+    check("User Defined Texture: reflected on the picked surface only (default Color Grid), kept when its display is "
+          "rebuilt, Image without an image falls back to the grid; one shade at a time, settings put back",
+          only and grid and kept and fallback and std and off and back,
+          f"only picked {only}, grid {grid}, kept {kept}, fallback {fallback}, standard {std}, off {off}, back {back}")
+    # Box Mode: a subdivided cube's subdivision hidden while on, back after; a plain mesh untouched
+    import bmesh
+    bm = bmesh.new()
+    bmesh.ops.create_cube(bm, size=20 * k)
+    me = bpy.data.meshes.new("SMOKE_box")
+    bm.to_mesh(me)
+    bm.free()
+    cube = bpy.data.objects.new("SMOKE_box", me)
+    ctx.collection.objects.link(cube)
+    mod = cube.modifiers.new("Subdivision", 'SUBSURF')
+    sce.surfcore_boxmode = True
+    hidden = not mod.show_viewport
+    bx = sys.modules[M + ".boxmode"]
+    try:
+        import gpu
+        off_ = gpu.types.GPUOffScreen(32, 32)
+        with off_.bind():
+            bx._draw()
+        off_.free()
+        drew = True
+    except Exception as e:                           # (no GPU in some background runs)
+        drew = "no GPU" if "GPU" in str(e) or "gpu" in str(e) else repr(e)
+    sce.surfcore_zebra = True                       # another shade switches it off
+    off2 = not sce.surfcore_boxmode and mod.show_viewport
+    sce.surfcore_zebra = False
+    sce.surfcore_boxmode = True
+    sce.surfcore_boxmode = False
+    restored = mod.show_viewport
+    check("Box Mode: the subdivision objects' subdivision hidden while on (their cage drawn flat), put back when off "
+          "or when another shade comes on", hidden and off2 and restored and drew in (True, "no GPU"),
+          f"hidden {hidden}, off by Zebra {off2}, restored {restored}, overlay {drew}")
+
+
+def t_pick_reference():
+    """Pick Reference (Alias: objects of reference files): in Blender, objects linked from another .blend file. Pick
+    Reference picks them and nothing else; the other pick modes leave them alone."""
+    import tempfile
+    pk = sys.modules[M + ".picking"]
+    me = bpy.data.meshes.new("SMOKE_refmesh")
+    me.from_pydata([(0, 0, 0), (k, 0, 0), (0, k, 0)], [], [(0, 1, 2)])
+    src = bpy.data.objects.new("SMOKE_refsrc", me)
+    path = os.path.join(tempfile.gettempdir(), "surfcore_smoke_reference.blend")
+    bpy.data.libraries.write(path, {src}, fake_user=True)
+    bpy.data.objects.remove(src)
+    bpy.data.meshes.remove(me)
+    with bpy.data.libraries.load(path, link=True) as (data_from, data_to):
+        data_to.objects = ["SMOKE_refsrc"]
+    ref = data_to.objects[0]
+    ctx.collection.objects.link(ref)
+    local_me = bpy.data.meshes.new("SMOKE_reflocal")
+    local = bpy.data.objects.new("SMOKE_reflocal", local_me)
+    ctx.collection.objects.link(local)
+    got = (pk.matches(ref, "REFERENCE"), pk.matches(local, "REFERENCE"), pk.matches(ref, "OBJECT"),
+           pk.matches(local, "OBJECT"))
+    lib = ref.library
+    ctx.collection.objects.unlink(ref)
+    bpy.data.objects.remove(local)
+    bpy.data.meshes.remove(local_me)
+    if lib is not None:
+        bpy.data.libraries.remove(lib)
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+    check("Pick Reference: a linked object (a reference) is picked by Pick Reference only; a local one by the other "
+          "modes only", got == (True, False, False, True), f"{got}")
 
 
 
@@ -3802,7 +4318,7 @@ before = {o.name for o in bpy.data.objects}
 before_colls = {c.name for c in bpy.data.collections}
 for name, fn in (("Add Points", t_add_points), ("Combine", t_combine), ("Stretch/Transform", t_stretch_transform),
                  ("Section/Sort", t_section_sort), ("Rebuild/Planarize/Offset", t_rebuild_planarize_offset),
-                 ("Blend", t_blend), ("Extend", t_extend), ("Attach", t_attach), ("Sketch", t_sketch), ("Surfaces", t_surfaces), ("Extrude tilt", t_extrude_tilt),("Rail/Draft", t_rail_draft), ("Skin/Revolve/Square", t_skin_revolve_square), ("Surface offset", t_surface_offset), ("Symmetric fillet", t_symmetric_fillet), ("Symmetric fillet line", t_symmetric_fillet_line), ("Symmetric fillet G3", t_symmetric_fillet_g3), ("Symmetric fillet Alias CVs", t_symmetric_fillet_alias_cvs), ("Symmetric fillet curvature sides", t_symmetric_fillet_curvature_sides),("Measure", t_measure), ("Pick modes", t_pick_modes), ("Surface from mesh", t_surface_from_mesh), ("Edit point", t_edit_point), ("Variable offset", t_variable_offset), ("Combine surfaces", t_combine_surfaces), ("Geometry mapping", t_geometry_mapping), ("Intersect", t_intersect), ("Place", t_place), ("Mesh tools", t_mesh_tools), ("Bevel", t_bevel), ("Variable fillet", t_variable_fillet), ("Fillet retrim", t_fillet_retrim), ("Variable fillet mid", t_variable_fillet_mid), ("Variable fillet points", t_variable_fillet_points), ("Rotational scale", t_rotational_scale), ("Multi blend", t_multi_blend), ("Multi blend three", t_multi_blend_three), ("Multi blend five", t_multi_blend_five), ("Bridge fillet", t_bridge_fillet), ("Panel gap", t_panel_gap), ("Panel gap Alias", t_panel_gap_alias), ("Tubular offset Alias", t_tubular_offset_alias), ("Tubular offset groove", t_tubular_offset_groove), ("Stitch And Seam Alias", t_stitch_seam_alias), ("Pick COS over surface", t_pick_cos_over_surface), ("Variable fillet manipulators", t_variable_fillet_manipulators), ("Profile blend", t_profile_blend), ("Profile blend two", t_profile_blend_two), ("Shell boolean", t_shell_boolean), ("Shell boolean pole", t_shell_boolean_pole), ("Alias ids", t_alias_ids), ("Structured IGES", t_structured_iges), ("Fillet sets", t_fillet_sets), ("4 Point Surface", t_four_point_surface), ("Diagnostics", t_diagnostics), ("Curve align", t_curve_align), ("CAD exchange", t_cad_exchange), ("Curve trim", t_curve_trim), ("Offset history", t_offset_history), ("Offset trim", t_offset_trim), ("Trim and offset batch", t_batch_trim_offset), ("Align compatible", t_align_compatible), ("Rail continuity", t_rail_continuity), ("Trim types", t_trim_types), ("Trim convert", t_trim_convert), ("Draft options", t_draft_options), ("Fillet trimmed input", t_fillet_trimmed_input), ("Evaluate trims", t_evaluate_trims), ("Rail three generations", t_rail_three_generations), ("Trim Alias", t_trim_alias), ("Trim Convert Alias", t_trim_convert_alias), ("Fillet width", t_fillet_width), ("Inside fast", t_inside_fast), ("Align face", t_align_face), ("Curvature eval", t_curvature_eval), ("Draft eval", t_draft_eval), ("Palette UI", t_palette_ui), ("Isophotes", t_isophotes), ("Pick tools", t_pick_tools), ("Iso Angle", t_iso_angle), ("Zebra", t_zebra), ("Orientation", t_orientation), ("Locators follow", t_locators_follow), ("COS offset", t_cos_offset), ("Rebuild match", t_rebuild_match), ("Clay", t_clay), ("Mesh cut", t_mesh_cut), ("Shell IGES B-rep", t_shell_iges_brep), ("Pick CV box", t_cv_box)):
+                 ("Blend", t_blend), ("Extend", t_extend), ("Attach", t_attach), ("Sketch", t_sketch), ("Surfaces", t_surfaces), ("Extrude tilt", t_extrude_tilt),("Rail/Draft", t_rail_draft), ("Skin/Revolve/Square", t_skin_revolve_square), ("Surface offset", t_surface_offset), ("Symmetric fillet", t_symmetric_fillet), ("Symmetric fillet line", t_symmetric_fillet_line), ("Symmetric fillet G3", t_symmetric_fillet_g3), ("Symmetric fillet Alias CVs", t_symmetric_fillet_alias_cvs), ("Symmetric fillet curvature sides", t_symmetric_fillet_curvature_sides),("Measure", t_measure), ("Pick modes", t_pick_modes), ("Surface from mesh", t_surface_from_mesh), ("Edit point", t_edit_point), ("Variable offset", t_variable_offset), ("Combine surfaces", t_combine_surfaces), ("Geometry mapping", t_geometry_mapping), ("Intersect", t_intersect), ("Place", t_place), ("Mesh tools", t_mesh_tools), ("Bevel", t_bevel), ("Variable fillet", t_variable_fillet), ("Fillet retrim", t_fillet_retrim), ("Variable fillet mid", t_variable_fillet_mid), ("Variable fillet points", t_variable_fillet_points), ("Rotational scale", t_rotational_scale), ("Multi blend", t_multi_blend), ("Multi blend three", t_multi_blend_three), ("Multi blend five", t_multi_blend_five), ("Bridge fillet", t_bridge_fillet), ("Panel gap", t_panel_gap), ("Panel gap Alias", t_panel_gap_alias), ("Tubular offset Alias", t_tubular_offset_alias), ("Tubular offset groove", t_tubular_offset_groove), ("Stitch And Seam Alias", t_stitch_seam_alias), ("Pick COS over surface", t_pick_cos_over_surface), ("Variable fillet manipulators", t_variable_fillet_manipulators), ("Profile blend", t_profile_blend), ("Profile blend two", t_profile_blend_two), ("Shell boolean", t_shell_boolean), ("Shell boolean pole", t_shell_boolean_pole), ("Alias ids", t_alias_ids), ("Structured IGES", t_structured_iges), ("Fillet sets", t_fillet_sets), ("4 Point Surface", t_four_point_surface), ("Diagnostics", t_diagnostics), ("Curve align", t_curve_align), ("CAD exchange", t_cad_exchange), ("Curve trim", t_curve_trim), ("Offset history", t_offset_history), ("Offset trim", t_offset_trim), ("Trim and offset batch", t_batch_trim_offset), ("Align compatible", t_align_compatible), ("Rail continuity", t_rail_continuity), ("Trim types", t_trim_types), ("Trim convert", t_trim_convert), ("Draft options", t_draft_options), ("Fillet trimmed input", t_fillet_trimmed_input), ("Evaluate trims", t_evaluate_trims), ("Rail three generations", t_rail_three_generations), ("Trim Alias", t_trim_alias), ("Trim Convert Alias", t_trim_convert_alias), ("Fillet width", t_fillet_width), ("Inside fast", t_inside_fast), ("Align face", t_align_face), ("Curvature eval", t_curvature_eval), ("Draft eval", t_draft_eval), ("Palette UI", t_palette_ui), ("Isophotes", t_isophotes), ("Pick tools", t_pick_tools), ("Iso Angle", t_iso_angle), ("Zebra", t_zebra), ("Orientation", t_orientation), ("Locators follow", t_locators_follow), ("COS offset", t_cos_offset), ("Rebuild match", t_rebuild_match), ("Clay", t_clay), ("Light tunnel", t_light_tunnel), ("User texture box mode", t_user_texture_box_mode), ("Pick reference", t_pick_reference), ("Mesh cut", t_mesh_cut), ("Shell IGES B-rep", t_shell_iges_brep), ("Pick CV box", t_cv_box)):
     run(name, fn)
 # clean up: everything this test made (new objects), the section collections it created, the build state
 for o in [o for o in bpy.data.objects if o.name not in before]:
