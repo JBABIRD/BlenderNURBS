@@ -131,13 +131,26 @@ def reference_set(context, ob, level):
     return obs or [ob]
 
 
+def set_template(ob, on):
+    """Template an object (wireframe, picked by Pick Template only) or make it normal again."""
+    ob[TEMPLATE_KEY] = bool(on)
+    for o in _with_display([ob]):
+        o.display_type = 'WIRE' if on else ('WIRE' if o is ob and o.type == 'MESH' and "sc_surface" in o
+                                            else 'TEXTURED')
+
+
+def on_reference_layer(ob):
+    """On a layer set to Reference (Alias: visible, snapped to, not pickable): a collection that cannot be picked."""
+    return any(c.hide_select for c in ob.users_collection)
+
+
 def is_templated(ob):
     return bool(ob.get(TEMPLATE_KEY))
 
 
 def matches(ob, mode):
     api = _api()
-    if ob.get(api["DISPLAY_KEY"]) or ob.get("sc_symm_of"):
+    if ob.get(api["DISPLAY_KEY"]) or ob.get("sc_symm_of") or on_reference_layer(ob):
         return False
     if mode == "REFERENCE":
         return is_reference(ob) and reference_allowed(ob, bpy.context.scene)
@@ -365,13 +378,28 @@ def apply_pick(context, obs, how):
     sync_display_selection(context.view_layer)
 
 
+def _displays_follow(obs):
+    """A picked (unpicked) object's displayed surface is picked (unpicked) with it: otherwise the selection sync
+    takes a display left as it was for the user's latest pick and undoes the owner's."""
+    key = _api()["DISPLAY_KEY"]
+    for ob in obs:
+        st = ob.select_get()
+        for c in ob.children:
+            if c.get(key) and c.select_get() != st:
+                c.select_set(st)
+
+
 def _apply_pick(context, obs, how):
     if how == "REPLACE":
+        keep = set(obs)
+        key = _api()["DISPLAY_KEY"]
+        keep |= {c for o in obs for c in o.children if c.get(key)}
         for o in context.selected_objects:
-            if o not in obs:
+            if o not in keep:
                 o.select_set(False)
         for ob in obs:
             ob.select_set(True)
+        _displays_follow(obs)
         if obs:
             context.view_layer.objects.active = obs[-1]
         return
@@ -382,6 +410,7 @@ def _apply_pick(context, obs, how):
             ob.select_set(True)
         else:
             ob.select_set(not ob.select_get())
+    _displays_follow(obs)
     on = [o for o in obs if o.select_get()]
     if on:
         context.view_layer.objects.active = on[-1]
@@ -1015,10 +1044,7 @@ class SURFCORE_OT_toggle_template(bpy.types.Operator):
     def execute(self, context):
         obs = list(context.selected_objects)
         for ob in obs:
-            on = not is_templated(ob)
-            ob[TEMPLATE_KEY] = on
-            for o in _with_display([ob]):
-                o.display_type = 'WIRE' if on else ('WIRE' if o is ob and o.type == 'MESH' and "sc_surface" in o else 'TEXTURED')
+            set_template(ob, not is_templated(ob))
             ob.select_set(False)
         return {'FINISHED'}
 

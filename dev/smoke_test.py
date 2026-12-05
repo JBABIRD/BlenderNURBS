@@ -2164,6 +2164,71 @@ def t_layer_symmetry():
           f"on {on}, plane Z {zplane}, suspend {sus}/{shown}, create {r2} geometry {geo}, off {off}/{off2}")
 
 
+def t_layers():
+    """Alias' Layers menu on collections: New Layer from Selected Objects (the surface with its display), Pick Objects,
+    State Reference (not pickable, Blender's Disable Selection) / Inactive (templated) / Pickable, Duplicate Layer(s)
+    and Contents, Merge Duplicate Layers, Random / Clear Layer Colors, Delete (objects to the DefaultLayer), Delete
+    Unused, Delete Layer and content."""
+    ly = sys.modules[M + ".layers"]
+    pk = sys.modules[M + ".picking"]
+    sce = ctx.scene
+    pts = [(0.0, 0.0, 0.0), (0.0, 30 * k, 0.0), (30 * k, 0.0, 0.0), (30 * k, 30 * k, 0.0)]
+    srf = root.create_cage("SMOKE_lay", (1, 1, [0, 0, 1, 1], [0, 0, 1, 1], 2, 2, pts, [1.0] * 4), [ctx.collection])
+    root.rebuild_display(srf)
+    disp = root.display_child(srf)
+    pick([srf])
+    r = bpy.ops.surfcore.layer_new(kind="FROM_OBJECTS", name="SMOKE_L1")
+    L1 = bpy.data.collections.get("SMOKE_L1")
+    moved = L1 is not None and srf.name in L1.objects and disp.name in L1.objects and len(srf.users_collection) == 1
+    pick([srf])
+    bpy.ops.surfcore.layer_pick()
+    picked = srf.select_get()
+    pick([srf])
+    bpy.ops.surfcore.layer_state(state="REFERENCE")
+    ref = L1.hide_select and not pk.matches(srf, "OBJECT")
+    L1.hide_select = False                      # (to reach it again in the test)
+    pick([srf])
+    bpy.ops.surfcore.layer_state(state="INACTIVE")
+    inact = pk.is_templated(srf) and disp.display_type == 'WIRE' and not L1.hide_select
+    ly.set_state(sce, L1, "PICKABLE")
+    normal = not pk.is_templated(srf) and not L1.hide_select and pk.matches(srf, "OBJECT")
+    pick([srf])
+    bpy.ops.surfcore.layer_duplicate()
+    L2 = bpy.data.collections.get("SMOKE_L1.001")
+    dup = L2 is not None and len(L2.objects) == 2 and any(root.display_child(o) is not None and
+                                                          root.display_child(o).name in L2.objects
+                                                          for o in L2.objects if not o.get("sc_display"))
+    # (the scene-wide commands only on the test's own layers: the live scene's layers stay as they are)
+    ly.random_colors(sce, layers=[L1, L2])
+    coloured = L1.color_tag != 'NONE'
+    ly.clear_colors(sce, layers=[L1, L2])
+    cleared = L1.color_tag == 'NONE'
+    nmerge = ly.merge_duplicates(sce, layers=[L2])
+    merged = bpy.data.collections.get("SMOKE_L1.001") is None and len(L1.objects) == 4
+    empty = ly.new_layer(sce, "SMOKE_empty")
+    nun = ly.delete_unused(sce, layers=[empty])
+    unused = bpy.data.collections.get("SMOKE_empty") is None and nun == 1
+    pick([srf])
+    bpy.ops.surfcore.layer_cleanup(action="DELETE")
+    gone = bpy.data.collections.get("SMOKE_L1") is None and srf.name in sce.collection.objects
+    L3 = ly.new_layer(sce, "SMOKE_L3")
+    ly.move_to_layer([srf], L3)
+    others = [o for o in sce.collection.objects if o.name.startswith("SMOKE_lay") and not o.get("sc_display")]
+    for o in others:
+        for ch in list(o.children):
+            bpy.data.objects.remove(ch)
+        bpy.data.objects.remove(o)
+    ly.delete_layer(sce, L3, contents=True)
+    content = bpy.data.collections.get("SMOKE_L3") is None and "SMOKE_lay" not in bpy.data.objects
+    check("Layers: New Layer from Selected Objects, Pick Objects, State Reference / Inactive / Pickable, Duplicate "
+          "Layer(s) and Contents, Random / Clear Layer Colors, Merge Duplicate Layers, Delete Unused, Delete (to the "
+          "DefaultLayer), Delete Layer and content",
+          r == {'FINISHED'} and moved and picked and ref and inact and normal and dup and coloured and cleared
+          and nmerge == 1 and merged and unused and gone and content,
+          f"moved {moved}, pick {picked}, reference {ref}, inactive {inact}, pickable {normal}, duplicate {dup}, "
+          f"colours {coloured}/{cleared}, merged {nmerge} {merged}, unused {unused}, delete {gone}, content {content}")
+
+
 
 ZEBRA_SPHERE = [(0.4317, 0.5046, 0), (0.9703, 0.2054, 0), (0.5732, 0.374, 0), (0.0998, 0.0258, 0), (0.3229, 0.0748, 0),
                 (0.0073, 0.2435, 0), (0.4045, 0.1347, 0), (0.1053, 0.7059, 1), (0.2794, 0.4448, 1), (0.6602, 0.0585, 1),
@@ -4447,7 +4512,7 @@ before = {o.name for o in bpy.data.objects}
 before_colls = {c.name for c in bpy.data.collections}
 for name, fn in (("Add Points", t_add_points), ("Combine", t_combine), ("Stretch/Transform", t_stretch_transform),
                  ("Section/Sort", t_section_sort), ("Rebuild/Planarize/Offset", t_rebuild_planarize_offset),
-                 ("Blend", t_blend), ("Extend", t_extend), ("Attach", t_attach), ("Sketch", t_sketch), ("Surfaces", t_surfaces), ("Extrude tilt", t_extrude_tilt),("Rail/Draft", t_rail_draft), ("Skin/Revolve/Square", t_skin_revolve_square), ("Surface offset", t_surface_offset), ("Symmetric fillet", t_symmetric_fillet), ("Symmetric fillet line", t_symmetric_fillet_line), ("Symmetric fillet G3", t_symmetric_fillet_g3), ("Symmetric fillet Alias CVs", t_symmetric_fillet_alias_cvs), ("Symmetric fillet curvature sides", t_symmetric_fillet_curvature_sides),("Measure", t_measure), ("Pick modes", t_pick_modes), ("Surface from mesh", t_surface_from_mesh), ("Edit point", t_edit_point), ("Variable offset", t_variable_offset), ("Combine surfaces", t_combine_surfaces), ("Geometry mapping", t_geometry_mapping), ("Intersect", t_intersect), ("Place", t_place), ("Mesh tools", t_mesh_tools), ("Bevel", t_bevel), ("Variable fillet", t_variable_fillet), ("Fillet retrim", t_fillet_retrim), ("Variable fillet mid", t_variable_fillet_mid), ("Variable fillet points", t_variable_fillet_points), ("Rotational scale", t_rotational_scale), ("Multi blend", t_multi_blend), ("Multi blend three", t_multi_blend_three), ("Multi blend five", t_multi_blend_five), ("Bridge fillet", t_bridge_fillet), ("Panel gap", t_panel_gap), ("Panel gap Alias", t_panel_gap_alias), ("Tubular offset Alias", t_tubular_offset_alias), ("Tubular offset groove", t_tubular_offset_groove), ("Stitch And Seam Alias", t_stitch_seam_alias), ("Pick COS over surface", t_pick_cos_over_surface), ("Variable fillet manipulators", t_variable_fillet_manipulators), ("Profile blend", t_profile_blend), ("Profile blend two", t_profile_blend_two), ("Shell boolean", t_shell_boolean), ("Shell boolean pole", t_shell_boolean_pole), ("Alias ids", t_alias_ids), ("Structured IGES", t_structured_iges), ("Fillet sets", t_fillet_sets), ("4 Point Surface", t_four_point_surface), ("Diagnostics", t_diagnostics), ("Curve align", t_curve_align), ("CAD exchange", t_cad_exchange), ("Curve trim", t_curve_trim), ("Offset history", t_offset_history), ("Offset trim", t_offset_trim), ("Trim and offset batch", t_batch_trim_offset), ("Align compatible", t_align_compatible), ("Rail continuity", t_rail_continuity), ("Trim types", t_trim_types), ("Trim convert", t_trim_convert), ("Draft options", t_draft_options), ("Fillet trimmed input", t_fillet_trimmed_input), ("Evaluate trims", t_evaluate_trims), ("Rail three generations", t_rail_three_generations), ("Trim Alias", t_trim_alias), ("Trim Convert Alias", t_trim_convert_alias), ("Fillet width", t_fillet_width), ("Inside fast", t_inside_fast), ("Align face", t_align_face), ("Curvature eval", t_curvature_eval), ("Draft eval", t_draft_eval), ("Palette UI", t_palette_ui), ("Isophotes", t_isophotes), ("Pick tools", t_pick_tools), ("Iso Angle", t_iso_angle), ("Zebra", t_zebra), ("Orientation", t_orientation), ("Locators follow", t_locators_follow), ("COS offset", t_cos_offset), ("Rebuild match", t_rebuild_match), ("Clay", t_clay), ("Light tunnel", t_light_tunnel), ("User texture box mode", t_user_texture_box_mode), ("Pick reference", t_pick_reference), ("Symmetric modeling", t_symmetric_modeling), ("Layer symmetry", t_layer_symmetry), ("Mesh cut", t_mesh_cut), ("Shell IGES B-rep", t_shell_iges_brep), ("Pick CV box", t_cv_box)):
+                 ("Blend", t_blend), ("Extend", t_extend), ("Attach", t_attach), ("Sketch", t_sketch), ("Surfaces", t_surfaces), ("Extrude tilt", t_extrude_tilt),("Rail/Draft", t_rail_draft), ("Skin/Revolve/Square", t_skin_revolve_square), ("Surface offset", t_surface_offset), ("Symmetric fillet", t_symmetric_fillet), ("Symmetric fillet line", t_symmetric_fillet_line), ("Symmetric fillet G3", t_symmetric_fillet_g3), ("Symmetric fillet Alias CVs", t_symmetric_fillet_alias_cvs), ("Symmetric fillet curvature sides", t_symmetric_fillet_curvature_sides),("Measure", t_measure), ("Pick modes", t_pick_modes), ("Surface from mesh", t_surface_from_mesh), ("Edit point", t_edit_point), ("Variable offset", t_variable_offset), ("Combine surfaces", t_combine_surfaces), ("Geometry mapping", t_geometry_mapping), ("Intersect", t_intersect), ("Place", t_place), ("Mesh tools", t_mesh_tools), ("Bevel", t_bevel), ("Variable fillet", t_variable_fillet), ("Fillet retrim", t_fillet_retrim), ("Variable fillet mid", t_variable_fillet_mid), ("Variable fillet points", t_variable_fillet_points), ("Rotational scale", t_rotational_scale), ("Multi blend", t_multi_blend), ("Multi blend three", t_multi_blend_three), ("Multi blend five", t_multi_blend_five), ("Bridge fillet", t_bridge_fillet), ("Panel gap", t_panel_gap), ("Panel gap Alias", t_panel_gap_alias), ("Tubular offset Alias", t_tubular_offset_alias), ("Tubular offset groove", t_tubular_offset_groove), ("Stitch And Seam Alias", t_stitch_seam_alias), ("Pick COS over surface", t_pick_cos_over_surface), ("Variable fillet manipulators", t_variable_fillet_manipulators), ("Profile blend", t_profile_blend), ("Profile blend two", t_profile_blend_two), ("Shell boolean", t_shell_boolean), ("Shell boolean pole", t_shell_boolean_pole), ("Alias ids", t_alias_ids), ("Structured IGES", t_structured_iges), ("Fillet sets", t_fillet_sets), ("4 Point Surface", t_four_point_surface), ("Diagnostics", t_diagnostics), ("Curve align", t_curve_align), ("CAD exchange", t_cad_exchange), ("Curve trim", t_curve_trim), ("Offset history", t_offset_history), ("Offset trim", t_offset_trim), ("Trim and offset batch", t_batch_trim_offset), ("Align compatible", t_align_compatible), ("Rail continuity", t_rail_continuity), ("Trim types", t_trim_types), ("Trim convert", t_trim_convert), ("Draft options", t_draft_options), ("Fillet trimmed input", t_fillet_trimmed_input), ("Evaluate trims", t_evaluate_trims), ("Rail three generations", t_rail_three_generations), ("Trim Alias", t_trim_alias), ("Trim Convert Alias", t_trim_convert_alias), ("Fillet width", t_fillet_width), ("Inside fast", t_inside_fast), ("Align face", t_align_face), ("Curvature eval", t_curvature_eval), ("Draft eval", t_draft_eval), ("Palette UI", t_palette_ui), ("Isophotes", t_isophotes), ("Pick tools", t_pick_tools), ("Iso Angle", t_iso_angle), ("Zebra", t_zebra), ("Orientation", t_orientation), ("Locators follow", t_locators_follow), ("COS offset", t_cos_offset), ("Rebuild match", t_rebuild_match), ("Clay", t_clay), ("Light tunnel", t_light_tunnel), ("User texture box mode", t_user_texture_box_mode), ("Pick reference", t_pick_reference), ("Symmetric modeling", t_symmetric_modeling), ("Layer symmetry", t_layer_symmetry), ("Layers", t_layers), ("Mesh cut", t_mesh_cut), ("Shell IGES B-rep", t_shell_iges_brep), ("Pick CV box", t_cv_box)):
     run(name, fn)
 # clean up: everything this test made (new objects), the section collections it created, the build state
 for o in [o for o in bpy.data.objects if o.name not in before]:
