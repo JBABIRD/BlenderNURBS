@@ -141,6 +141,8 @@ def material(scene=None, rebuild=True):
     nt.links.new(gam.outputs[0], em.inputs["Color"])
     out = nt.nodes.new("ShaderNodeOutputMaterial")
     nt.links.new(em.outputs[0], out.inputs[0])
+    from .shadetransp import set_transparency
+    set_transparency(mat, getattr(scene, "surfcore_zebra_transp", 0.0))
     return mat
 
 
@@ -197,7 +199,7 @@ def on_settings(self, context):
 
 
 PROPS = ("surfcore_zebra_type", "surfcore_zebra_color1", "surfcore_zebra_color2", "surfcore_zebra_thickness",
-         "surfcore_zebra_repeats", "surfcore_zebra_ambient", "surfcore_zebra_diffuse")
+         "surfcore_zebra_repeats", "surfcore_zebra_ambient", "surfcore_zebra_diffuse", "surfcore_zebra_transp")
 
 
 def register():
@@ -217,6 +219,8 @@ def register():
                                                        update=on_settings)
     S.surfcore_zebra_diffuse = bpy.props.FloatProperty(name="Diffuse Light", default=0.5, min=0.0, max=1.0,
                                                        update=on_settings)
+    S.surfcore_zebra_transp = bpy.props.FloatProperty(name="Transparency", default=0.0, min=0.0, max=1.0,
+                                                      update=on_settings, description="Alias: 0")
 
 
 def unregister():

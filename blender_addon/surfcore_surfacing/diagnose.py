@@ -14,7 +14,8 @@ Option names and defaults as read in Alias 2027 (alias_check/DIAGNOSTICS_2027.md
     Curve Continuity     pick curves: every pair of ends that meet is checked the same way
 
 The results are locators (key `sc_locator`, kinds DEVIATION / CONTINUITY): they stay until
-deleted (Delete Locators), except a continuity check with Locator Persistence off, which the
+deleted (Delete Locators); the deviation locators are measured again when an input changes (key "live", as Alias'
+locators), except a continuity check with Locator Persistence off, which the
 next check replaces. Values are drawn in mm.
 """
 import json
@@ -146,8 +147,9 @@ def _comb(P, Q, d, length):
     return segs
 
 
-def deviation_locator(context, name, P, Q, d, opts, extent, transient=False):
-    """Locator with min / max / mean marks (lines from the measured point to its closest point)."""
+def deviation_data(context, P, Q, d, opts, extent):
+    """The locator data of a deviation: min / max / mean marks (lines from the measured point to its closest point),
+    the comb, the summary."""
     mm = _mm(context.scene)
     i_max, i_min = int(np.argmax(d)), int(np.argmin(d))
     mean = float(np.mean(d))
@@ -169,7 +171,109 @@ def deviation_locator(context, name, P, Q, d, opts, extent, transient=False):
     data = {"pts": [_r(P[i_max])], "label": "", "summary": summary,
             "segs": segs, "seg_color": list(COMB), "marks": marks, "tags": tags,
             "value": {"max": float(d[i_max] * mm), "min": float(d[i_min] * mm), "mean": mean * mm}}
+    return data, summary
+
+
+def deviation_locator(context, name, P, Q, d, opts, extent, transient=False, live=None):
+    """Locator with min / max / mean marks; `live` (tool, inputs, options) lets it be measured again when an input
+    changes (remeasure)."""
+    data, summary = deviation_data(context, P, Q, d, opts, extent)
+    if live is not None:
+        data["live"] = live
     return new_locator(context, "DEVIATION", name, data, transient), summary
+
+
+def measure(context, live):
+    """A deviation from its spec: (P, Q, d, opts, extent) or a reason (str). live = {"tool": "CC" / "CS" / "SS",
+    "inputs": [names], "opts": {...}, and for CC "length", "t0", "t1", "view"}."""
+    from .curveedit import world
+    obs = [bpy.data.objects.get(n) for n in live["inputs"]]
+    if any(o is None for o in obs):
+        return "an input is missing"
+    tool, opts = live["tool"], dict(live["opts"])
+    sc = _sc()
+    if tool == "CC":
+        a, b = world(obs[0]), world(obs[1])
+        _u, P = curve_samples(a, live.get("t0", 0.0), live.get("t1", 1.0))
+        if live.get("length") == "PROJECTED":
+            view = tuple(live["view"])
+            bp = (b[0], b[1], [tuple(map(float, p)) for p in _project(b[2], view)], b[3])
+            res = sc.curve_closest_many(bp, [tuple(map(float, p)) for p in _project(P, view)])
+            Q = np.array([sc.curve_eval(b, float(r[0]), 0)[0] for r in res])
+            d = np.linalg.norm(_project(Q, view) - _project(P, view), axis=1)
+        else:
+            res = sc.curve_closest_many(b, [tuple(map(float, p)) for p in P])
+            Q = np.array([r[1] for r in res])
+            d = np.linalg.norm(Q - P, axis=1)
+        return P, Q, d, opts, _length(P)
+    if tool == "CS":
+        _u, P = curve_samples(world(obs[0]))
+        S, loops = face_of(obs[1])
+        res = sc.face_closest_many(S, loops, [tuple(map(float, p)) for p in P])
+        return P, np.array([r[2] for r in res]), np.array([r[3] for r in res]), opts, _length(P)
+    Sa, la = face_of(obs[0])
+    _uv, P = surface_samples(Sa, la)
+    if not len(P):
+        return f"no points inside the trim of {obs[0].name}"
+    Sb, lb = face_of(obs[1])
+    res = sc.face_closest_many(Sb, lb, [tuple(map(float, p)) for p in P])
+    Q = np.array([r[2] for r in res])
+    d = np.array([r[3] for r in res])
+    return P, Q, d, opts, float(np.linalg.norm(P.max(axis=0) - P.min(axis=0)))
+
+
+def _surface_comb(data, P, Q, d, ext):
+    """Surface to Surface: whiskers at the grid points, scaled to the part (a comb over a grid is not readable)."""
+    dmax = float(d.max())
+    if dmax > 0:
+        k = 0.1 * ext / dmax
+        data["segs"] = [[_r(p), _r(p + (q - p) / (np.linalg.norm(q - p) or 1.0) * dd * k)]
+                        for p, q, dd in zip(P, Q, d)]
+
+
+def measured(context, live):
+    """(data, summary) of a deviation spec, or a reason (str)."""
+    res = measure(context, live)
+    if isinstance(res, str):
+        return res
+    P, Q, d, opts, ext = res
+    comb = opts.get("comb", True)
+    if live["tool"] == "SS":
+        opts["comb"] = False
+    data, summary = deviation_data(context, P, Q, d, opts, ext)
+    if live["tool"] == "SS" and comb:
+        _surface_comb(data, P, Q, d, ext)
+    data["live"] = live
+    return data, summary
+
+
+def make_deviation(context, name, live):
+    """A live deviation locator. Returns (object, summary) or (None, reason)."""
+    res = measured(context, live)
+    if isinstance(res, str):
+        return None, res
+    data, summary = res
+    return new_locator(context, "DEVIATION", name, data), summary
+
+
+def remeasure(context, ob):
+    """Measure a live deviation locator again (an input moved or changed)."""
+    try:
+        old = json.loads(ob[LOC_KEY])
+    except (ValueError, KeyError):
+        return
+    live = old.get("live")
+    if not live:
+        return
+    res = measured(context, live)
+    if isinstance(res, str):
+        old["summary"] = f"(not measured: {res})"
+        ob[LOC_KEY] = json.dumps(old)
+        return
+    data, _summary = res
+    data = {"kind": old.get("kind", "DEVIATION"), "transient": old.get("transient", False), **data}
+    ob[LOC_KEY] = json.dumps(data)
+    ob.location = data["pts"][0]
 
 
 # --------------------------------------------------------------------------- deviation tools
@@ -234,30 +338,23 @@ class SURFCORE_OT_dev_curve_curve(_DeviationShow, bpy.types.Operator):
         col.prop(self, "end")
 
     def execute(self, context):
-        from .curveedit import view_axis, world
+        from .curveedit import view_axis
         obs = _inputs(context, "CC")
         if obs is None:
             self.report({'INFO'}, "Curve to Curve: pick the curve to measure from, then the other curve")
             return {'CANCELLED'}
-        a, b = world(obs[0]), world(obs[1])
         t0, t1 = (self.start, self.end) if self.modify_range else (0.0, 1.0)
         if abs(t1 - t0) < 1e-9:
             self.report({'INFO'}, "Curve to Curve: Start and End are the same")
             return {'CANCELLED'}
-        _u, P = curve_samples(a, t0, t1)
-        sc = _sc()
+        live = {"tool": "CC", "inputs": [obs[0].name, obs[1].name], "opts": self._opts(), "length": self.length,
+                "t0": t0, "t1": t1}
         if self.length == "PROJECTED":
-            view = view_axis(self, context)
-            bp = (b[0], b[1], [tuple(map(float, p)) for p in _project(b[2], view)], b[3])
-            res = sc.curve_closest_many(bp, [tuple(map(float, p)) for p in _project(P, view)])
-            ub = [r[0] for r in res]
-            Q = np.array([sc.curve_eval(b, float(u), 0)[0] for u in ub])
-            d = np.linalg.norm(_project(Q, view) - _project(P, view), axis=1)
-        else:
-            res = sc.curve_closest_many(b, [tuple(map(float, p)) for p in P])
-            Q = np.array([r[1] for r in res])
-            d = np.linalg.norm(Q - P, axis=1)
-        _ob, summary = deviation_locator(context, "curve_curve_deviation", P, Q, d, self._opts(), _length(P))
+            live["view"] = [float(x) for x in view_axis(self, context)]
+        _ob, summary = make_deviation(context, "curve_curve_deviation", live)
+        if _ob is None:
+            self.report({'WARNING'}, f"Curve to Curve: {summary}")
+            return {'CANCELLED'}
         self.report({'INFO'}, f"Curve to Curve {obs[0].name} -> {obs[1].name}: {summary}")
         return {'FINISHED'}
 
@@ -269,17 +366,15 @@ class SURFCORE_OT_dev_curve_surface(_DeviationShow, bpy.types.Operator):
     bl_options = {'REGISTER', 'UNDO'}
 
     def execute(self, context):
-        from .curveedit import world
         obs = _inputs(context, "CS")
         if obs is None:
             self.report({'INFO'}, "Curve to Surface: pick a curve and a surface")
             return {'CANCELLED'}
-        _u, P = curve_samples(world(obs[0]))
-        S, loops = face_of(obs[1])
-        res = _sc().face_closest_many(S, loops, [tuple(map(float, p)) for p in P])
-        Q = np.array([r[2] for r in res])
-        d = np.array([r[3] for r in res])
-        _ob, summary = deviation_locator(context, "curve_surface_deviation", P, Q, d, self._opts(), _length(P))
+        live = {"tool": "CS", "inputs": [obs[0].name, obs[1].name], "opts": self._opts()}
+        _ob, summary = make_deviation(context, "curve_surface_deviation", live)
+        if _ob is None:
+            self.report({'WARNING'}, f"Curve to Surface: {summary}")
+            return {'CANCELLED'}
         self.report({'INFO'}, f"Curve to Surface {obs[0].name} -> {obs[1].name}: {summary}")
         return {'FINISHED'}
 
@@ -295,27 +390,11 @@ class SURFCORE_OT_dev_surface_surface(_DeviationShow, bpy.types.Operator):
         if obs is None:
             self.report({'INFO'}, "Surface to Surface: pick the surface to measure from, then the reference")
             return {'CANCELLED'}
-        Sa, la = face_of(obs[0])
-        _uv, P = surface_samples(Sa, la)
-        if not len(P):
-            self.report({'WARNING'}, f"Surface to Surface: no points inside the trim of {obs[0].name}")
+        live = {"tool": "SS", "inputs": [obs[0].name, obs[1].name], "opts": self._opts()}
+        _ob, summary = make_deviation(context, "surface_surface_deviation", live)
+        if _ob is None:
+            self.report({'WARNING'}, f"Surface to Surface: {summary}")
             return {'CANCELLED'}
-        Sb, lb = face_of(obs[1])
-        res = _sc().face_closest_many(Sb, lb, [tuple(map(float, p)) for p in P])
-        Q = np.array([r[2] for r in res])
-        d = np.array([r[3] for r in res])
-        opts = self._opts()
-        opts["comb"] = False                       # a comb over a grid is not readable; marks only
-        ext = float(np.linalg.norm(P.max(axis=0) - P.min(axis=0)))
-        ob, summary = deviation_locator(context, "surface_surface_deviation", P, Q, d, opts, ext)
-        if self.show_comb:                         # whiskers at the grid points, scaled to the part
-            data = json.loads(ob[LOC_KEY])
-            dmax = float(d.max())
-            if dmax > 0:
-                k = 0.1 * ext / dmax
-                data["segs"] = [[_r(p), _r(p + (q - p) / (np.linalg.norm(q - p) or 1.0) * dd * k)]
-                                for p, q, dd in zip(P, Q, d)]
-            ob[LOC_KEY] = json.dumps(data)
         self.report({'INFO'}, f"Surface to Surface {obs[0].name} -> {obs[1].name}: {summary}")
         return {'FINISHED'}
 

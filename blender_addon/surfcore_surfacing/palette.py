@@ -38,6 +38,9 @@ PICK = [
     _t("Blend Point", "surfcore.blend_edit_tool"),
     ("Edge", "surfcore.pick_mode", {"mode": "EDGE"}),
     ("Face", "surfcore.pick_mode", {"mode": "FACE"}),
+    ("Subdiv", "surfcore.pick_mode", {"mode": "SUBDIV"}),
+    ("Subdiv Edge Loop", "surfcore.subdiv_edge_loop", {}),
+    ("Subdiv Loop From Edge", "surfcore.subdiv_loop_from_edge", {}),
     ("Curve on Surface", "surfcore.pick_mode", {"mode": "COS"}),
     ("Cloud", "surfcore.pick_mode", {"mode": "CLOUD"}),
     ("All Objects/Lights", "surfcore.pick_all", {}),
@@ -345,6 +348,9 @@ ALIAS_IDS["MeshFeatureCurves"] = "Mesh Extract Theoretical Intersection"
 ALIAS_IDS["MeshSharpen"] = "Mesh Edge Reconstruct"
 ALIAS_IDS["SubdivToMesh"] = "Subdiv to Mesh"
 ALIAS_IDS["DispMapToMesh"] = "Displacement Map to Mesh"
+ALIAS_IDS["Subdiv"] = "Subdiv"
+ALIAS_IDS["SubdivEdgeLoop"] = "Subdiv Edge Loop"
+ALIAS_IDS["SubdivEdgeToLoop"] = "Subdiv Loop From Edge"
 ALIAS_IDS["MeshHoleFill"] = "Mesh Hole Fill"
 ALIAS_IDS["MeshIntersect"] = "Mesh Intersect"
 ALIAS_IDS["MeshOffset"] = "Mesh Offset"
@@ -671,12 +677,14 @@ class SURFCORE_PT_evaluate(_Tab, bpy.types.Panel):
             box.prop(sc_, "surfcore_zebra_repeats")
             box.prop(sc_, "surfcore_zebra_ambient")
             box.prop(sc_, "surfcore_zebra_diffuse")
+            box.prop(sc_, "surfcore_zebra_transp")
         col.prop(sc_, "surfcore_curv_eval", icon_value=icon("Curvature Evaluation"))
         if sc_.surfcore_curv_eval:
             box = col.box()
             box.prop(sc_, "surfcore_curv_type")
             box.prop(sc_, "surfcore_curv_scale")
             box.prop(sc_, "surfcore_curv_ramp")
+            box.prop(sc_, "surfcore_eval_transp")
         col.prop(sc_, "surfcore_draft_eval", icon_value=icon("Draft Angle"))
         if sc_.surfcore_draft_eval:
             box = col.box()
@@ -694,6 +702,8 @@ class SURFCORE_PT_evaluate(_Tab, bpy.types.Panel):
             row = box.row(align=True)
             for ax in ("X", "Y", "Z", "VIEW"):
                 row.operator("surfcore.draft_vector", text=ax.title() if ax == "VIEW" else ax).axis = ax
+            box.prop(sc_, "surfcore_eval_transp")
+            box.operator("surfcore.draft_curves")
         col.prop(sc_, "surfcore_iso_eval", icon_value=icon("Isophotes"))
         if sc_.surfcore_iso_eval:
             box = col.box()
@@ -719,11 +729,13 @@ class SURFCORE_PT_evaluate(_Tab, bpy.types.Panel):
             else:
                 box.prop(sc_, "surfcore_isoang_bands")
             box.prop(sc_, "surfcore_isoang_blur")
+            box.prop(sc_, "surfcore_isoang_transp")
             sub = box.column(align=True)
             sub.prop(sc_, "surfcore_isoang_vector", text="")
             row = sub.row(align=True)
             for ax in ("X", "Y", "Z"):
                 row.operator("surfcore.isoang_vector", text=ax).axis = ax
+            box.operator("surfcore.isoangle_curves")
         col.prop(sc_, "surfcore_tunnel", icon_value=icon("Light Tunnel"))
         if sc_.surfcore_tunnel:
             box = col.box()
@@ -732,6 +744,7 @@ class SURFCORE_PT_evaluate(_Tab, bpy.types.Panel):
             box.prop(sc_, "surfcore_tunnel_fringe")
             box.prop(sc_, "surfcore_tunnel_intensity")
             box.prop(sc_, "surfcore_tunnel_color")
+            box.prop(sc_, "surfcore_tunnel_transp")
             box.prop(sc_, "surfcore_tunnel_radius")
             box.prop(sc_, "surfcore_tunnel_length")
             box.row().prop(sc_, "surfcore_tunnel_axis", expand=True)
@@ -745,6 +758,7 @@ class SURFCORE_PT_evaluate(_Tab, bpy.types.Panel):
                 box.template_ID(sc_, "surfcore_usertex_image", open="image.open")
             box.prop(sc_, "surfcore_usertex_ambient")
             box.prop(sc_, "surfcore_usertex_diffuse")
+            box.prop(sc_, "surfcore_usertex_transp")
         col.prop(sc_, "surfcore_boxmode", icon_value=icon("Box Mode"))
         if sc_.surfcore_boxmode:
             box = col.box()

@@ -168,6 +168,8 @@ def material(scene):
         nt.links.new(ramp.outputs["Color"], em.inputs["Color"])
     out = nt.nodes.new("ShaderNodeOutputMaterial")
     nt.links.new(em.outputs[0], out.inputs[0])
+    from .shadetransp import set_transparency
+    set_transparency(mat, getattr(scene, "surfcore_isoang_transp", 0.0))
     return mat
 
 
@@ -291,7 +293,7 @@ class SURFCORE_OT_isoang_vector(bpy.types.Operator):
 
 
 PROPS = ("surfcore_isoang_eval", "surfcore_isoang_type", "surfcore_isoang_width", "surfcore_isoang_bands",
-         "surfcore_isoang_blur", "surfcore_isoang_vector")
+         "surfcore_isoang_blur", "surfcore_isoang_vector", "surfcore_isoang_transp")
 
 
 def register():
@@ -314,6 +316,8 @@ def register():
         description="Softness of the band and stripe edges (Alias default 0.01)")
     S.surfcore_isoang_vector = bpy.props.FloatVectorProperty(name="Vector", size=3, default=(0.0, 0.0, 1.0),
                                                              update=on_settings)
+    S.surfcore_isoang_transp = bpy.props.FloatProperty(name="Transparency", default=0.0, min=0.0, max=1.0,
+                                                       update=on_settings, description="Alias: 0")
 
 
 def unregister():

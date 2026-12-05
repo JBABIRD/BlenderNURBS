@@ -233,6 +233,8 @@ def _surfaces(scene):
 
 
 def apply(scene):
+    from .shadetransp import set_transparency
+    set_transparency(_material(), getattr(scene, "surfcore_eval_transp", 0.0))
     for ob in _surfaces(scene):
         colour_object(ob, scene)
     _tag_redraw()
@@ -423,6 +425,9 @@ def register():
                                                        description="Degrees above Neg Draft Angle shown yellow (0: none)")
     S.surfcore_draft_vector = bpy.props.FloatVectorProperty(name="Pull Direction", size=3, default=(0.0, 0.0, 1.0),
                                                             update=on_settings)
+    S.surfcore_eval_transp = bpy.props.FloatProperty(
+        name="Transparency", default=0.0, min=0.0, max=1.0, update=on_settings,
+        description="Curvature Evaluation and Draft Angle (Alias' Surface Evaluation): 0")
     _handle = bpy.types.SpaceView3D.draw_handler_add(draw_ramp, (), 'WINDOW', 'POST_PIXEL')
 
 
@@ -434,6 +439,7 @@ def unregister():
         _handle = None
     for p in ("surfcore_curv_eval", "surfcore_curv_type", "surfcore_curv_scale", "surfcore_curv_ramp",
               "surfcore_draft_eval", "surfcore_draft_pos_on", "surfcore_draft_pos_angle", "surfcore_draft_pos_tol",
-              "surfcore_draft_neg_on", "surfcore_draft_neg_angle", "surfcore_draft_neg_tol", "surfcore_draft_vector"):
+              "surfcore_draft_neg_on", "surfcore_draft_neg_angle", "surfcore_draft_neg_tol", "surfcore_draft_vector",
+              "surfcore_eval_transp"):
         if hasattr(bpy.types.Scene, p):
             delattr(bpy.types.Scene, p)

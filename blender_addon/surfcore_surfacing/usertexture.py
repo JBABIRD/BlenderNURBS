@@ -95,6 +95,8 @@ def material(scene):
     nt.links.new(lit.outputs[0], em.inputs["Color"])
     out = nt.nodes.new("ShaderNodeOutputMaterial")
     nt.links.new(em.outputs[0], out.inputs[0])
+    from .shadetransp import set_transparency
+    set_transparency(mat, getattr(scene, "surfcore_usertex_transp", 0.0))
     return mat
 
 
@@ -227,12 +229,14 @@ def on_settings(self, context):
         apply(context.scene)
 
 
-PROPS = ("surfcore_usertex", "surfcore_usertex_source", "surfcore_usertex_image", "surfcore_usertex_ambient",
+PROPS = ("surfcore_usertex_transp", "surfcore_usertex", "surfcore_usertex_source", "surfcore_usertex_image", "surfcore_usertex_ambient",
          "surfcore_usertex_diffuse")
 
 
 def register():
     S = bpy.types.Scene
+    S.surfcore_usertex_transp = bpy.props.FloatProperty(name="Transparency", default=0.0, min=0.0, max=1.0, update=on_settings,
+                                         description="Alias: 0")
     S.surfcore_usertex = bpy.props.BoolProperty(
         name="User Defined Texture", default=False, update=on_toggle,
         description="Diagnostic Shade > User Defined Texture (Alias): a texture reflected on the picked surfaces "

@@ -170,6 +170,8 @@ def material(scene):
     nt.links.new(rgb.outputs["Vector"], em.inputs["Color"])
     out = nt.nodes.new("ShaderNodeOutputMaterial")
     nt.links.new(em.outputs[0], out.inputs[0])
+    from .shadetransp import set_transparency
+    set_transparency(mat, getattr(scene, "surfcore_tunnel_transp", 0.0))
     return mat
 
 
@@ -357,7 +359,7 @@ def _length_prop(key, default_m, **kw):
     return bpy.props.FloatProperty(get=get, set=set_, unit='LENGTH', **kw)
 
 
-PROPS = ("surfcore_tunnel", "surfcore_tunnel_color", "surfcore_tunnel_axis", "surfcore_tunnel_centre", "surfcore_tunnel_radius",
+PROPS = ("surfcore_tunnel_transp", "surfcore_tunnel", "surfcore_tunnel_color", "surfcore_tunnel_axis", "surfcore_tunnel_centre", "surfcore_tunnel_radius",
          "surfcore_tunnel_length", "surfcore_tunnel_bands", "surfcore_tunnel_width", "surfcore_tunnel_fringe",
          "surfcore_tunnel_intensity")
 
@@ -366,6 +368,8 @@ def register():
     global _handle
     bpy.utils.register_class(SURFCORE_OT_center_tunnel)
     S = bpy.types.Scene
+    S.surfcore_tunnel_transp = bpy.props.FloatProperty(name="Transparency", default=0.0, min=0.0, max=1.0, update=on_settings,
+                                         description="Alias: 0")
     S.surfcore_tunnel = bpy.props.BoolProperty(
         name="Light Tunnel", default=False, update=on_toggle,
         description="Diagnostic Shade > Light Tunnel (Alias): linear reflections of a cylindrical tunnel of long lights")
