@@ -82,6 +82,9 @@ NEEDS = {
                              "pick the curve on the surface, then the surface"),
     "surfcore.tube": (1, 0, False, "a tube (or groove) along a curve on a surface, with offset curves on the surface "
                                    "or the gap trimmed out", "pick the curve(s) on surface (and the surface)"),
+    "surfcore.stitch_seam": (1, 0, False, "seams rolling into a curve on a surface, with bulges, grooves and "
+                                          "stitches; the surface under the seam trimmed away",
+                             "pick the curve(s) on surface (and the surface)"),
     "surfcore.draft": (1, 0, False, "a surface leaving curves or surface edges at a draft angle",
                        "pick curves, or surface edges with Pick > Edge"),
     "surfcore.corner_fill": (0, 3, True, "fill the hole between three blend surfaces", "pick the three blends"),

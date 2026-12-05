@@ -717,6 +717,11 @@ def update_builds_using(name):
         update_trim_history(name)
     except (ValueError, KeyError) as e:
         print(f"surfcore: trim history of {name!r}: {e!r}")
+    try:                                          # Stitch And Seam with Create History
+        from .stitchseam import update_history
+        update_history(name)
+    except (ValueError, KeyError) as e:
+        print(f"surfcore: stitch and seam history of {name!r}: {e!r}")
 
 
 # --------------------------------------------------------------------------- operators
