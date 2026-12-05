@@ -366,6 +366,13 @@ def _set_hud(wm, hide):
                 sp.show_region_hud = want
 
 
+def accept_values(wm):
+    """The last operator's options were changed by code (e.g. the variable fillet's manipulators wrote their
+    radius points into Surface Fillet): take them as they are, without running the tool again."""
+    op, _live = current(wm)
+    _st["snap"] = (_key(op), _values(op)) if op is not None else None
+
+
 def _redo(wm):
     win = main_window(wm)
     area = next((a for a in win.screen.areas if a.type == 'VIEW_3D'), None) if win else None

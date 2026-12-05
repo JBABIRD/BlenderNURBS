@@ -2428,6 +2428,79 @@ def t_pick_cos_over_surface():
           a == c and b == so, f"{a and a.name} / {b and b.name}")
 
 
+def t_variable_fillet_manipulators():
+    """Variable fillet radius manipulators (Alias: Variable Fillets): the stations run s 0 .. 1 along the fillet
+    with the radius law of the build; a radius point added at 0.5 (12 mm) rebuilds the fillet (contact 12 mm
+    from the wall there) and goes into its history spec; removing it gives the plain start-end law; the hit
+    test finds a manipulator's arc, its radius lines and the guide line (the theoretical intersection)."""
+    from mathutils import Quaternion, Vector
+    fr = sys.modules[M + ".filletradius"]
+    X = 3000.0
+
+    def quad(name, P):
+        S = (1, 1, [0, 0, 1, 1], [0, 0, 1, 1], 2, 2, [tuple(c * k for c in p) for p in P], None)
+        o = root.create_cage("SMOKE_" + name, S, [ctx.collection])
+        root.rebuild_display(o)
+        return o
+    floor = quad("vf_floor", [(X + 500, 0, 0), (X + 500, 300, 0), (X + 800, 0, 0), (X + 800, 300, 0)])
+    wall = quad("vf_wall", [(X + 700, 0, 100), (X + 700, 300, 100), (X + 700, 0, -50), (X + 700, 300, -50)])
+    pick([floor, wall])
+    r, new = _new_surface(bpy.ops.surfcore.surface_fillet, variable=True, radius=5 * k, end_radius=15 * k)
+    ok, info = r == {'FINISHED'} and len(new) == 1 and fr.is_variable_fillet(new[0]), f"{r} {len(new)}"
+    if not ok:
+        check("Variable fillet manipulators: a variable fillet", False, info)
+        return
+    fil = new[0]
+    keep = dict(fr._state)
+    try:
+        fr.load(fil.name)
+        S = fr._state["stations"]
+        law_ok = all(abs(rr - fr.radius_law(fr._state["points"], s)) < 1e-6 * k for s, rr in zip(S["s"], S["r"]))
+        G = S["guide"] / k
+        ok = (abs(S["s"][0]) < 1e-9 and abs(S["s"][-1] - 1) < 1e-9 and law_ok
+              and np.allclose(G[:, 0], X + 700, atol=1e-3) and np.allclose(G[:, 2], 0, atol=1e-3))
+        check("Variable fillet manipulators: stations s 0 .. 1 with the build's radius law, guide on the corner line",
+              ok, f"s {S['s'][0]} .. {S['s'][-1]} law {law_ok} guide x {G[:, 0].min()} .. {G[:, 0].max()}")
+        pts = sorted(fr._state["points"] + [(0.5, 12 * k)])
+        applied = fr.apply_points(ctx, pts)
+        spec = json.loads(fil["sc_build"])
+        F = st.surface_world(fil.name)
+        us = np.linspace(F[2][0], F[2][-1], 401)
+        P = np.array(sc.surface_eval(F, [(u, v) for u in us for v in (F[3][0], F[3][-1])])[0]) / k
+        low = P[np.abs(P[:, 2]) < 0.05]
+        y_mid = 0.5 * (G[0, 1] + G[-1, 1])
+        r_mid = X + 700 - low[np.argmin(np.abs(low[:, 1] - y_mid))][0]
+        ok = applied and spec["mids"] == [[0.5, 12 * k]] and abs(r_mid - 12) < 0.1
+        check("Variable fillet manipulators: a 12 mm point at 0.5 rebuilds the fillet (12 mm there) and its history spec",
+              ok, f"{applied} {spec['mids']} r {r_mid:.4f} {fr._state['note']}")
+        area, region = _view3d()
+        hit_ok, hinfo = None, "no 3D view"
+        if area is not None:
+            r3d = area.spaces.active.region_3d
+            view = (r3d.view_perspective, r3d.view_rotation.copy(), r3d.view_location.copy(), r3d.view_distance)
+            try:
+                r3d.view_perspective = 'PERSP'
+                r3d.view_location = Vector(((X + 690) * k, 150 * k, 10 * k))
+                r3d.view_rotation = Quaternion((0.6, 0.35, 0.35, 0.6)).normalized()
+                r3d.view_distance = 500 * k
+                r3d.update()
+                arc, c, a, _b = fr.manipulator(fr._state["stations"], 0.5, 12 * k)
+                q = fr._to_px(region, r3d, [arc[8], (c + a) / 2, fr._at(fr._state["stations"], 0.25, "guide")])
+                hits = [fr.hit(region, r3d, p) for p in q]
+                hit_ok = hits[0] == ("R", 1) and hits[1] == ("P", 1) and hits[2][0] == "G" and abs(hits[2][1] - 0.25) < 0.01
+                hinfo = str(hits)
+            finally:
+                r3d.view_perspective, r3d.view_rotation, r3d.view_location, r3d.view_distance = view
+        check("Variable fillet manipulators: the hit test finds the arc, the radius lines and the guide line", hit_ok, hinfo)
+        removed = fr.apply_points(ctx, [pts[0], pts[-1]])
+        spec = json.loads(fil["sc_build"])
+        check("Variable fillet manipulators: removing the point gives the start-end fillet again",
+              removed and spec["mids"] == [] and abs(spec["end_radius"] - 15 * k) < 1e-6 * k, str(spec.get("mids")))
+    finally:
+        fr._state.clear()
+        fr._state.update(keep)
+
+
 def t_structured_iges():
     """IGES structure as Alias 2027 imports it (alias_check/STRUCTURED_IGES_2027.md)."""
     imp = sys.modules[M + ".importing"]
@@ -3548,7 +3621,7 @@ before = {o.name for o in bpy.data.objects}
 before_colls = {c.name for c in bpy.data.collections}
 for name, fn in (("Add Points", t_add_points), ("Combine", t_combine), ("Stretch/Transform", t_stretch_transform),
                  ("Section/Sort", t_section_sort), ("Rebuild/Planarize/Offset", t_rebuild_planarize_offset),
-                 ("Blend", t_blend), ("Extend", t_extend), ("Attach", t_attach), ("Sketch", t_sketch), ("Surfaces", t_surfaces), ("Extrude tilt", t_extrude_tilt),("Rail/Draft", t_rail_draft), ("Skin/Revolve/Square", t_skin_revolve_square), ("Surface offset", t_surface_offset), ("Symmetric fillet", t_symmetric_fillet), ("Symmetric fillet line", t_symmetric_fillet_line), ("Symmetric fillet G3", t_symmetric_fillet_g3), ("Symmetric fillet Alias CVs", t_symmetric_fillet_alias_cvs),("Measure", t_measure), ("Pick modes", t_pick_modes), ("Surface from mesh", t_surface_from_mesh), ("Edit point", t_edit_point), ("Variable offset", t_variable_offset), ("Combine surfaces", t_combine_surfaces), ("Geometry mapping", t_geometry_mapping), ("Intersect", t_intersect), ("Place", t_place), ("Mesh tools", t_mesh_tools), ("Bevel", t_bevel), ("Variable fillet", t_variable_fillet), ("Fillet retrim", t_fillet_retrim), ("Variable fillet mid", t_variable_fillet_mid), ("Variable fillet points", t_variable_fillet_points), ("Rotational scale", t_rotational_scale), ("Multi blend", t_multi_blend), ("Multi blend three", t_multi_blend_three), ("Multi blend five", t_multi_blend_five), ("Bridge fillet", t_bridge_fillet), ("Panel gap", t_panel_gap), ("Panel gap Alias", t_panel_gap_alias), ("Tubular offset Alias", t_tubular_offset_alias), ("Tubular offset groove", t_tubular_offset_groove), ("Stitch And Seam Alias", t_stitch_seam_alias), ("Pick COS over surface", t_pick_cos_over_surface), ("Profile blend", t_profile_blend), ("Profile blend two", t_profile_blend_two), ("Shell boolean", t_shell_boolean), ("Shell boolean pole", t_shell_boolean_pole), ("Alias ids", t_alias_ids), ("Structured IGES", t_structured_iges), ("Fillet sets", t_fillet_sets), ("4 Point Surface", t_four_point_surface), ("Diagnostics", t_diagnostics), ("Curve align", t_curve_align), ("CAD exchange", t_cad_exchange), ("Curve trim", t_curve_trim), ("Offset history", t_offset_history), ("Offset trim", t_offset_trim), ("Trim and offset batch", t_batch_trim_offset), ("Align compatible", t_align_compatible), ("Rail continuity", t_rail_continuity), ("Trim types", t_trim_types), ("Trim convert", t_trim_convert), ("Draft options", t_draft_options), ("Fillet trimmed input", t_fillet_trimmed_input), ("Evaluate trims", t_evaluate_trims), ("Rail three generations", t_rail_three_generations), ("Trim Alias", t_trim_alias), ("Trim Convert Alias", t_trim_convert_alias), ("Fillet width", t_fillet_width), ("Inside fast", t_inside_fast), ("Align face", t_align_face), ("Curvature eval", t_curvature_eval), ("Draft eval", t_draft_eval), ("Palette UI", t_palette_ui), ("Isophotes", t_isophotes), ("Pick tools", t_pick_tools), ("Iso Angle", t_iso_angle), ("Zebra", t_zebra), ("Orientation", t_orientation), ("Locators follow", t_locators_follow), ("COS offset", t_cos_offset), ("Rebuild match", t_rebuild_match), ("Clay", t_clay), ("Mesh cut", t_mesh_cut), ("Shell IGES B-rep", t_shell_iges_brep), ("Pick CV box", t_cv_box)):
+                 ("Blend", t_blend), ("Extend", t_extend), ("Attach", t_attach), ("Sketch", t_sketch), ("Surfaces", t_surfaces), ("Extrude tilt", t_extrude_tilt),("Rail/Draft", t_rail_draft), ("Skin/Revolve/Square", t_skin_revolve_square), ("Surface offset", t_surface_offset), ("Symmetric fillet", t_symmetric_fillet), ("Symmetric fillet line", t_symmetric_fillet_line), ("Symmetric fillet G3", t_symmetric_fillet_g3), ("Symmetric fillet Alias CVs", t_symmetric_fillet_alias_cvs),("Measure", t_measure), ("Pick modes", t_pick_modes), ("Surface from mesh", t_surface_from_mesh), ("Edit point", t_edit_point), ("Variable offset", t_variable_offset), ("Combine surfaces", t_combine_surfaces), ("Geometry mapping", t_geometry_mapping), ("Intersect", t_intersect), ("Place", t_place), ("Mesh tools", t_mesh_tools), ("Bevel", t_bevel), ("Variable fillet", t_variable_fillet), ("Fillet retrim", t_fillet_retrim), ("Variable fillet mid", t_variable_fillet_mid), ("Variable fillet points", t_variable_fillet_points), ("Rotational scale", t_rotational_scale), ("Multi blend", t_multi_blend), ("Multi blend three", t_multi_blend_three), ("Multi blend five", t_multi_blend_five), ("Bridge fillet", t_bridge_fillet), ("Panel gap", t_panel_gap), ("Panel gap Alias", t_panel_gap_alias), ("Tubular offset Alias", t_tubular_offset_alias), ("Tubular offset groove", t_tubular_offset_groove), ("Stitch And Seam Alias", t_stitch_seam_alias), ("Pick COS over surface", t_pick_cos_over_surface), ("Variable fillet manipulators", t_variable_fillet_manipulators), ("Profile blend", t_profile_blend), ("Profile blend two", t_profile_blend_two), ("Shell boolean", t_shell_boolean), ("Shell boolean pole", t_shell_boolean_pole), ("Alias ids", t_alias_ids), ("Structured IGES", t_structured_iges), ("Fillet sets", t_fillet_sets), ("4 Point Surface", t_four_point_surface), ("Diagnostics", t_diagnostics), ("Curve align", t_curve_align), ("CAD exchange", t_cad_exchange), ("Curve trim", t_curve_trim), ("Offset history", t_offset_history), ("Offset trim", t_offset_trim), ("Trim and offset batch", t_batch_trim_offset), ("Align compatible", t_align_compatible), ("Rail continuity", t_rail_continuity), ("Trim types", t_trim_types), ("Trim convert", t_trim_convert), ("Draft options", t_draft_options), ("Fillet trimmed input", t_fillet_trimmed_input), ("Evaluate trims", t_evaluate_trims), ("Rail three generations", t_rail_three_generations), ("Trim Alias", t_trim_alias), ("Trim Convert Alias", t_trim_convert_alias), ("Fillet width", t_fillet_width), ("Inside fast", t_inside_fast), ("Align face", t_align_face), ("Curvature eval", t_curvature_eval), ("Draft eval", t_draft_eval), ("Palette UI", t_palette_ui), ("Isophotes", t_isophotes), ("Pick tools", t_pick_tools), ("Iso Angle", t_iso_angle), ("Zebra", t_zebra), ("Orientation", t_orientation), ("Locators follow", t_locators_follow), ("COS offset", t_cos_offset), ("Rebuild match", t_rebuild_match), ("Clay", t_clay), ("Mesh cut", t_mesh_cut), ("Shell IGES B-rep", t_shell_iges_brep), ("Pick CV box", t_cv_box)):
     run(name, fn)
 # clean up: everything this test made (new objects), the section collections it created, the build state
 for o in [o for o in bpy.data.objects if o.name not in before]:

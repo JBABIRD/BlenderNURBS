@@ -317,6 +317,32 @@ fn variable_fillet_through_three_radii() {
 }
 
 #[test]
+fn variable_fillet_stations_for_manipulators() {
+    // the same corner: s runs 0 .. 1 from y 0 to y 300, the radius at each station follows the law,
+    // each contact lies one radius from the ball centre
+    let line = |a: (f64, f64, f64), b: (f64, f64, f64)| NurbsCurve::bezier(vec![v(a.0, a.1, a.2), v(b.0, b.1, b.2)]).unwrap();
+    let floor = surfcore::surfaces::skin(&[line((500.0, 0.0, 0.0), (500.0, 300.0, 0.0)), line((800.0, 0.0, 0.0), (800.0, 300.0, 0.0))]).unwrap();
+    let wall = surfcore::surfaces::skin(&[line((700.0, 0.0, 100.0), (700.0, 300.0, 100.0)), line((700.0, 0.0, -50.0), (700.0, 300.0, -50.0))]).unwrap();
+    let pts = [(0.0, 5.0), (0.5, 12.0), (1.0, 5.0)];
+    let mut ok = false;
+    for sa in [1.0, -1.0] { for sb in [1.0, -1.0] {
+        let Ok(st) = fillet_variable_stations(&floor, &wall, &pts, sa, sb) else { continue };
+        let c = st[st.len() / 2].1;
+        if !(c.x < 700.0 && c.z > 0.0) { continue; }
+        ok = true;
+        assert!(st.len() > 10);
+        assert!(st.first().unwrap().0.abs() < 0.05 && (st.last().unwrap().0 - 1.0).abs() < 0.05);
+        let y_end = if st.first().unwrap().1.y < st.last().unwrap().1.y { 0.0 } else { 300.0 };
+        for &(s, c, fa, fb, r) in &st {
+            assert!((r - radius_law(&pts, s)).abs() < 1e-9 * r.max(1.0) || r <= 0.05 * 5.0 + 1e-12);
+            assert!(((fa - c).norm() - r).abs() < 1e-6 && ((fb - c).norm() - r).abs() < 1e-6, "contacts at {s}");
+            assert!(((c.y - y_end).abs() / 300.0 - s).abs() < 0.02, "s {s} at y {}", c.y);
+        }
+    }}
+    assert!(ok);
+}
+
+#[test]
 fn birail_through_three_generation_curves() {
     // rails along x at y 0 and 100; arches (apex h) at x 0, 150 and 300 with h 10, 40, 10: the surface
     // runs through each, and between them follows the cubic Hermite blend (apex 28.75 at x 75)
