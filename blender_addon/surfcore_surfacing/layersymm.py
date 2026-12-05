@@ -231,11 +231,6 @@ class SURFCORE_MT_layer_symmetry(bpy.types.Menu):
         lay.prop(context.scene, "surfcore_symm_suspend")
 
 
-def _outliner_menu(self, context):
-    self.layout.separator()
-    self.layout.menu("SURFCORE_MT_layer_symmetry", text="Layer Symmetry (Surfcore)")
-
-
 CLASSES = (SURFCORE_OT_layer_symmetry, SURFCORE_OT_layer_symmetry_plane, SURFCORE_OT_layer_symmetry_create,
            SURFCORE_MT_layer_symmetry)
 
@@ -246,11 +241,9 @@ def register():
     bpy.types.Scene.surfcore_symm_suspend = BoolProperty(
         name="Suspend Symmetry Display", default=False, update=on_suspend,
         description="Alias: temporarily suspends the display of layer symmetry")
-    bpy.types.OUTLINER_MT_collection.append(_outliner_menu)
 
 
 def unregister():
-    bpy.types.OUTLINER_MT_collection.remove(_outliner_menu)
     if hasattr(bpy.types.Scene, "surfcore_symm_suspend"):
         del bpy.types.Scene.surfcore_symm_suspend
     for c in reversed(CLASSES):
