@@ -1,13 +1,13 @@
 # Surfcore tool status
 
-Every tool of the Alias-style palette and the foundations, 210 in all, as of **v0.139.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
+Every tool of the Alias-style palette and the foundations, 212 in all, as of **v0.140.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
 
 ![status of all tools](status/summary.svg)
 
 | Scale | Meaning | Tools |
 |---|---|---|
 | 🟢 | Built and checked | 75 |
-| 🟩 | Prototype, smoke-tested | 58 |
+| 🟩 | Prototype, smoke-tested | 60 |
 | 🟨 | Built, not in the catalogue | 0 |
 | 🟧 | Partly built | 73 |
 | 🟥 | Not built | 4 |
@@ -293,10 +293,12 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | | Tool | Version | Alias | Note |
 |---|---|---|---|---|
 | 🟧 | NURBS to Mesh | 0.47.0 |  | Mesh tools (v0.47.0, Blender's mesh functions under Alias' names and defaults): NURBS to Mesh (trimmed tessellation, shared edges welded), Mesh Subset, Mesh Project Curve (along the view), Mesh Boundaries (borders as curves), Mesh Smooth (4 iterations, borders fixed), Mesh ... |
+| 🟩 | Cloud to Mesh | 0.140.0 |  | Cloud to Mesh (v0.140.0, meshtools.py; Alias' tool clip: "Converts cloud data to a mesh for processing and editing with Alias mesh tools"; options and defaults from Alias' prefs: Vertex Tolerance 0, Limit Edge Length off, Max Edge Length 0.5 mm, Max Hole Edges 30, Unify ... |
 | 🟧 | Mesh Subset | 0.47.0 |  | Mesh tools (v0.47.0, Blender's mesh functions under Alias' names and defaults): NURBS to Mesh (trimmed tessellation, shared edges welded), Mesh Subset, Mesh Project Curve (along the view), Mesh Boundaries (borders as curves), Mesh Smooth (4 iterations, borders fixed), Mesh ... |
 | 🟩 | Mesh Merge | 0.134.0 |  | Mesh Cut, Mesh Merge, Mesh Weld Vertices (v0.134.0, meshtools.py / evaluate.py; Alias' tool clips: Mesh Cut "splits a mesh into components ... along degree 1 curves-on-mesh ... components ... do not constitute separate meshes", Mesh Merge "combines smaller meshes into one ... |
 | 🟩 | Mesh Cut | 0.134.0 |  | Mesh Cut, Mesh Merge, Mesh Weld Vertices (v0.134.0, meshtools.py / evaluate.py; Alias' tool clips: Mesh Cut "splits a mesh into components ... along degree 1 curves-on-mesh ... components ... do not constitute separate meshes", Mesh Merge "combines smaller meshes into one ... |
 | 🟧 | Mesh Project Curve | 0.47.0 |  | Mesh tools (v0.47.0, Blender's mesh functions under Alias' names and defaults): NURBS to Mesh (trimmed tessellation, shared edges welded), Mesh Subset, Mesh Project Curve (along the view), Mesh Boundaries (borders as curves), Mesh Smooth (4 iterations, borders fixed), Mesh ... |
+| 🟩 | Mesh Project Normal | 0.140.0 |  | Mesh Project Normal (v0.140.0, meshtools.py; Alias' tool clip: "Projects a curve normal (perpendicular) to one or more meshes. The result of the projection is a degree 1 NURBS curve on the mesh. Construction history is supported so that if the input curve is modified, the ... |
 | 🟧 | Mesh Intersect | 0.48.0 |  | Mesh Intersect (v0.48.0): curves where two meshes cross (triangle pairs from Blender's BVH tree, the segments chained): two spheres give one closed curve. v0.134.0: as Alias ("two sets of meshes, or one set of meshes and one set of NURBS surfaces") meshes and surfaces too (a ... |
 | 🟧 | Mesh Boundaries | 0.47.0 |  | Mesh tools (v0.47.0, Blender's mesh functions under Alias' names and defaults): NURBS to Mesh (trimmed tessellation, shared edges welded), Mesh Subset, Mesh Project Curve (along the view), Mesh Boundaries (borders as curves), Mesh Smooth (4 iterations, borders fixed), Mesh ... |
 | 🟧 | Mesh Smooth | 0.47.0 |  | Mesh tools (v0.47.0, Blender's mesh functions under Alias' names and defaults): NURBS to Mesh (trimmed tessellation, shared edges welded), Mesh Subset, Mesh Project Curve (along the view), Mesh Boundaries (borders as curves), Mesh Smooth (4 iterations, borders fixed), Mesh ... |

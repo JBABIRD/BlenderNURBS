@@ -1400,6 +1400,14 @@ def _(ic):
     ic.mesh([(34, 60), (62, 60), (62, 30), (34, 30)], FG, 3)
 
 
+@icon("Cloud to Mesh")
+def _(ic):
+    for x, y in [(4, 36), (10, 28), (16, 38), (8, 18), (18, 24), (22, 12), (4, 8), (14, 6), (24, 34)]:
+        ic.dot((x, y), 2.2, FG)
+    ic.arrow((26, 24), (36, 30), EDT, 3, 7)
+    ic.mesh([(34, 60), (62, 60), (62, 30), (34, 30)], FG, 3)
+
+
 @icon("Mesh Subset")
 def _(ic):
     ic.mesh(MQ, FG, 3)
@@ -1428,6 +1436,20 @@ def _(ic):
     ic.line(bez((10, 12), (22, 2), (36, 14), (50, 4)), FG, 3)
     ic.line(bez((12, 46), (24, 38), (38, 50), (50, 42)), CRV, W)
     ic.arrow((30, 10), (30, 34), EDT, 2.8, 7)
+
+
+@icon("Mesh Project Normal")
+def _(ic):
+    # a curved mesh section, the curve above it, arrows perpendicular to the mesh (not along one direction)
+    ic.line([(4, 58), (14, 46), (26, 40), (38, 40), (50, 46), (60, 58)], FG, 3)
+    ic.line([(14, 46), (14, 60)], DIM, 1.6)
+    ic.line([(26, 40), (26, 60)], DIM, 1.6)
+    ic.line([(38, 40), (38, 60)], DIM, 1.6)
+    ic.line([(50, 46), (50, 60)], DIM, 1.6)
+    ic.line(bez((6, 18), (20, 4), (42, 4), (58, 18)), FG, 3)
+    ic.arrow((14, 16), (18, 38), EDT, 2.6, 6)
+    ic.arrow((50, 16), (46, 38), EDT, 2.6, 6)
+    ic.line([(16, 42), (26, 37), (38, 37), (48, 42)], CRV, W)
 
 
 @icon("Mesh Intersect")

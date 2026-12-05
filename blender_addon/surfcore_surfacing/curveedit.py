@@ -1451,6 +1451,10 @@ def update_curve_build(ob, spec):
             raise ValueError("the master curve is missing")
         align_curve_to(ob, master, spec["slave_end"], spec["master_end"], spec["level"], spec.get("tangent_scale", 1.0))
         return
+    if spec["tool"] == "MESHPROJNORMAL":       # Mesh Project Normal (Alias: follows the input curve)
+        from .meshtools import update_project_normal
+        update_project_normal(ob, spec)
+        return
     if spec["tool"] == "TUBOFFCOS":            # Tubular Offset's offset curves on surface
         from .tuboffset import update_offset_cos
         update_offset_cos(ob, spec)

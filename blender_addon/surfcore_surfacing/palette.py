@@ -210,10 +210,12 @@ SURFACE_EDIT = [
 
 MESH = [
     ("NURBS to Mesh", "surfcore.nurbs_to_mesh", {}),
+    ("Cloud to Mesh", "surfcore.cloud_to_mesh", {}),
     ("Mesh Subset", "surfcore.mesh_subset", {}),
     ("Mesh Merge", "surfcore.mesh_merge", {}),
     ("Mesh Cut", "surfcore.mesh_cut", {}),
     ("Mesh Project Curve", "surfcore.mesh_project_curve", {}),
+    ("Mesh Project Normal", "surfcore.mesh_project_normal", {}),
     ("Mesh Intersect", "surfcore.mesh_intersect", {}),
     ("Mesh Boundaries", "surfcore.mesh_boundaries", {}),
     ("Mesh Smooth", "surfcore.mesh_smooth", {}),
@@ -331,6 +333,8 @@ ALIAS_IDS["MeshHoleFill"] = "Mesh Hole Fill"
 ALIAS_IDS["MeshIntersect"] = "Mesh Intersect"
 ALIAS_IDS["MeshOffset"] = "Mesh Offset"
 ALIAS_IDS["MeshProjectCurve"] = "Mesh Project Curve"
+ALIAS_IDS["MeshProjectNormal"] = "Mesh Project Normal"
+ALIAS_IDS["CloudToMesh"] = "Cloud to Mesh"
 ALIAS_IDS["MeshReduce"] = "Mesh Reduce"
 ALIAS_IDS["MeshRepair"] = "Mesh Repair"
 ALIAS_IDS["MeshReverseNormals"] = "Reverse Mesh Orientation"
