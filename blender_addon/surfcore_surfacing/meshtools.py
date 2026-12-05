@@ -12,6 +12,8 @@
     Mesh Smooth          Laplacian smoothing (Alias: 4 iterations, borders fixed)
     Mesh Reduce          fewer triangles (Alias: to 75 %)
     Mesh Hole Fill       closes holes up to a number of border edges
+    Mesh Bridge          a click tool: a border edge on each side of a gap are joined by two triangles, so that
+                         Mesh Hole Fill can close the smaller holes left
     Mesh Repair          welds doubles, removes loose and degenerate parts, makes the normals consistent
     Mesh Offset          a copy moved along the vertex normals (Alias: 1 mm)
     Mesh Stitch          welds vertices closer than the tolerance (Alias: 0.05 mm)
@@ -22,6 +24,8 @@
                          constitute separate meshes")
     Mesh Weld Vertices   merges coincident vertices (Alias: "normals are averaged at the merged vertices")
 """
+import json
+
 import bmesh
 import bpy
 import numpy as np
@@ -570,6 +574,219 @@ class SURFCORE_OT_mesh_hole_fill(_MeshOp, bpy.types.Operator):
         return {'FINISHED'}
 
 
+# --------------------------------------------------------------------------- Mesh Bridge
+
+BRIDGE_PENDING = "surfcore_bridge_pending"   # scene: the first border edge clicked (mesh, point)
+
+
+def border_edge_near(bm, p):
+    """The border edge (one face) of the bmesh closest to point p (object space), or None."""
+    from mathutils.geometry import intersect_point_line
+    best = None
+    for e in bm.edges:
+        if not e.is_boundary or not e.link_faces:
+            continue
+        a, b = e.verts[0].co, e.verts[1].co
+        q, t = intersect_point_line(p, a, b)
+        q = a if t <= 0.0 else b if t >= 1.0 else q
+        d = (q - p).length
+        if best is None or d < best[0]:
+            best = (d, e)
+    return best[1] if best else None
+
+
+def _loop_dir(e):
+    """The edge's vertices in the order its one face runs along it."""
+    lp = next(lp for lp in e.link_loops)
+    return lp.vert, lp.link_loop_next.vert
+
+
+def bridge_edges(bm, e1, e2):
+    """Alias' Mesh Bridge: border edges e1 and e2 joined by two triangles (one when they share a vertex), wound
+    like e1's face so the normals stay consistent; the quad is split along its shorter diagonal. Returns the new
+    faces; ValueError when the edges cannot be bridged."""
+    if e1 is e2:
+        raise ValueError("pick two different border edges")
+    if not (e1.is_boundary and e2.is_boundary):
+        raise ValueError("both edges must be on a border (one face)")
+    a0, a1 = _loop_dir(e1)                      # the new faces run along e1 as a1 -> a0
+    b0, b1 = _loop_dir(e2)
+    shared = {a0, a1} & {b0, b1}
+    if shared:
+        v = shared.pop()
+        other = b0 if b1 is v else b1
+        tris = [(a1, a0, other)]
+    else:
+        if (a0.co - b1.co).length + (a1.co - b0.co).length > (a0.co - b0.co).length + (a1.co - b1.co).length:
+            b0, b1 = b1, b0                     # the other side runs the other way (normals not unified): no twist
+        if (a1.co - b1.co).length <= (a0.co - b0.co).length:
+            tris = [(a1, a0, b1), (a1, b1, b0)]
+        else:
+            tris = [(a1, a0, b0), (a0, b1, b0)]
+    made = []
+    for t in tris:
+        if bm.faces.get(t) is not None:
+            raise ValueError("the bridge is there already")
+        made.append(bm.faces.new(t))
+    bm.normal_update()
+    return made
+
+
+def mesh_bridge(ob, p1, p2):
+    """Bridge the border edges of mesh object `ob` nearest the world points p1 and p2; returns the faces added."""
+    from mathutils import Vector
+    Mi = ob.matrix_world.inverted()
+    bm = bmesh.new()
+    bm.from_mesh(ob.data)
+    try:
+        e1 = border_edge_near(bm, Mi @ Vector(p1))
+        e2 = border_edge_near(bm, Mi @ Vector(p2))
+        if e1 is None or e2 is None:
+            raise ValueError(f"{ob.name} has no open border")
+        n = len(bridge_edges(bm, e1, e2))
+        bm.to_mesh(ob.data)
+    finally:
+        bm.free()
+    ob.data.update()
+    return n
+
+
+def _bridge_pending(context):
+    try:
+        return json.loads(context.scene.get(BRIDGE_PENDING, "") or "{}")
+    except ValueError:
+        return {}
+
+
+def _mesh_hit(context, event):
+    """(mesh object, world point) under the mouse, or None."""
+    from bpy_extras import view3d_utils
+    region, rv3d = context.region, context.region_data
+    mouse = (event.mouse_region_x, event.mouse_region_y)
+    origin = view3d_utils.region_2d_to_origin_3d(region, rv3d, mouse)
+    direction = view3d_utils.region_2d_to_vector_3d(region, rv3d, mouse)
+    hit, loc, _n, _i, ob, _m = context.scene.ray_cast(context.evaluated_depsgraph_get(), origin, direction)
+    if not hit or ob.type != 'MESH' or ob.get("sc_display") or "sc_surface" in ob or "sc_curve" in ob:
+        return None
+    return ob, tuple(loc)
+
+
+class SURFCORE_OT_mesh_bridge(bpy.types.Operator):
+    """Mesh Bridge: join a border edge on each side of a gap in a mesh by two triangles (Alias: build two or more
+    bridges across a gap, then close the holes left with Mesh Hole Fill)"""
+    bl_idname = "surfcore.mesh_bridge"
+    bl_label = "Mesh Bridge"
+    bl_options = {'REGISTER', 'UNDO'}
+    mesh: bpy.props.StringProperty(name="Mesh", options={'HIDDEN', 'SKIP_SAVE'})
+    points: bpy.props.FloatVectorProperty(size=6, options={'HIDDEN', 'SKIP_SAVE'})
+
+    def execute(self, context):
+        ob = bpy.data.objects.get(self.mesh)
+        if ob is None or ob.type != 'MESH':
+            self.report({'INFO'}, "Mesh Bridge: click a border edge of a mesh, then one across the gap")
+            return {'CANCELLED'}
+        try:
+            n = mesh_bridge(ob, self.points[:3], self.points[3:])
+        except ValueError as e:
+            self.report({'WARNING'}, f"Mesh Bridge: {e}")
+            return {'CANCELLED'}
+        self.report({'INFO'}, f"Mesh Bridge: {ob.name}: {n} triangle(s) across the gap")
+        return {'FINISHED'}
+
+
+class SURFCORE_OT_mesh_bridge_click(bpy.types.Operator):
+    """Mesh Bridge tool: click a border edge, then a border edge across the gap"""
+    bl_idname = "surfcore.mesh_bridge_click"
+    bl_label = "Mesh Bridge"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def invoke(self, context, event):
+        if context.area is None or context.area.type != 'VIEW_3D':
+            return {'PASS_THROUGH'}
+        hit = _mesh_hit(context, event)
+        pend = _bridge_pending(context)
+        if hit is None:
+            self.report({'INFO'}, "Mesh Bridge: click near a border edge of a mesh")
+            return {'CANCELLED'}
+        ob, p = hit
+        if not pend or pend.get("mesh") != ob.name or bpy.data.objects.get(pend["mesh"]) is None:
+            context.scene[BRIDGE_PENDING] = json.dumps({"mesh": ob.name, "point": list(p)})
+            self.report({'INFO'}, f"Mesh Bridge: {ob.name}: now click a border edge across the gap")
+            return {'FINISHED'}
+        context.scene[BRIDGE_PENDING] = ""
+        try:
+            n = mesh_bridge(ob, pend["point"], p)
+        except ValueError as e:
+            self.report({'WARNING'}, f"Mesh Bridge: {e}")
+            return {'CANCELLED'}
+        self.report({'INFO'}, f"Mesh Bridge: {ob.name}: {n} triangle(s) across the gap")
+        return {'FINISHED'}
+
+
+class SURFCORE_OT_mesh_bridge_reset(bpy.types.Operator):
+    """Mesh Bridge: forget the first edge clicked"""
+    bl_idname = "surfcore.mesh_bridge_reset"
+    bl_label = "Mesh Bridge: start again"
+    bl_options = {'INTERNAL'}
+
+    def execute(self, context):
+        context.scene[BRIDGE_PENDING] = ""
+        return {'FINISHED'}
+
+
+class SURFCORE_TL_mesh_bridge(bpy.types.WorkSpaceTool):
+    bl_space_type = 'VIEW_3D'
+    bl_context_mode = 'OBJECT'
+    bl_idname = "surfcore.mesh_bridge_tool"
+    bl_label = "Mesh Bridge"
+    bl_description = "Click a border edge of a mesh, then a border edge across the gap: two triangles join them"
+    bl_icon = "ops.mesh.loopcut_slide"
+    bl_widget = None
+    bl_keymap = (
+        ("surfcore.mesh_bridge_click", {"type": 'LEFTMOUSE', "value": 'PRESS'}, None),
+        ("surfcore.mesh_bridge_reset", {"type": 'ESC', "value": 'PRESS'}, None),
+        ("surfcore.noop", {"type": 'MIDDLEMOUSE', "value": 'PRESS'}, None),
+        ("surfcore.noop", {"type": 'RIGHTMOUSE', "value": 'PRESS'}, None),
+    )
+
+
+def bridge_prompt(context):
+    pend = _bridge_pending(context)
+    if pend.get("mesh"):
+        return f"Mesh Bridge ({pend['mesh']}): click a border edge across the gap   Esc: start again"
+    return "Mesh Bridge: click a border edge of a mesh (one side of the gap)"
+
+
+def _draw_bridge_pending():
+    """The first border edge clicked, drawn over the mesh while the tool waits for the second."""
+    context = bpy.context
+    try:
+        pend = _bridge_pending(context)
+    except (AttributeError, ReferenceError):
+        return
+    ob = bpy.data.objects.get(pend.get("mesh", "")) if pend else None
+    if ob is None or ob.type != 'MESH':
+        return
+    from mathutils import Vector
+    import gpu
+    from gpu_extras.batch import batch_for_shader
+    bm = bmesh.new()
+    bm.from_mesh(ob.data)
+    try:
+        e = border_edge_near(bm, ob.matrix_world.inverted() @ Vector(pend["point"]))
+        if e is None:
+            return
+        pts = [tuple(ob.matrix_world @ v.co) for v in e.verts]
+    finally:
+        bm.free()
+    sh = gpu.shader.from_builtin('POLYLINE_UNIFORM_COLOR')
+    sh.uniform_float("viewportSize", gpu.state.viewport_get()[2:])
+    sh.uniform_float("lineWidth", 4.0)
+    sh.uniform_float("color", (1.0, 0.85, 0.1, 1.0))
+    gpu.state.depth_test_set('NONE')
+    batch_for_shader(sh, 'LINES', {"pos": pts}).draw(sh)
+
+
 class SURFCORE_OT_mesh_repair(_MeshOp, bpy.types.Operator):
     """Mesh Repair: weld doubles, remove loose vertices/edges and degenerate faces, make the normals consistent"""
     bl_idname = "surfcore.mesh_repair"
@@ -1116,16 +1333,31 @@ class SURFCORE_OT_mesh_weld_vertices(_MeshOp, bpy.types.Operator):
 CLASSES = (SURFCORE_OT_mesh_intersect, SURFCORE_OT_mesh_cut, SURFCORE_OT_mesh_weld_vertices, SURFCORE_OT_nurbs_to_mesh, SURFCORE_OT_mesh_subset, SURFCORE_OT_mesh_boundaries,
            SURFCORE_OT_mesh_project_curve, SURFCORE_OT_mesh_project_normal, SURFCORE_OT_cloud_to_mesh,
            SURFCORE_OT_mesh_smooth, SURFCORE_OT_mesh_reduce,
-           SURFCORE_OT_mesh_hole_fill, SURFCORE_OT_mesh_repair, SURFCORE_OT_mesh_offset, SURFCORE_OT_mesh_stitch,
+           SURFCORE_OT_mesh_hole_fill, SURFCORE_OT_mesh_bridge, SURFCORE_OT_mesh_bridge_click,
+           SURFCORE_OT_mesh_bridge_reset, SURFCORE_OT_mesh_repair, SURFCORE_OT_mesh_offset, SURFCORE_OT_mesh_stitch,
            SURFCORE_OT_mesh_reverse)
+
+
+_handle = None
 
 
 def register():
     from .units import real_lengths
     for c in CLASSES:
         bpy.utils.register_class(real_lengths(c))     # length options in real units (metres declared)
+    bpy.utils.register_tool(SURFCORE_TL_mesh_bridge, separator=False, group=False)
+    global _handle
+    _handle = bpy.types.SpaceView3D.draw_handler_add(_draw_bridge_pending, (), 'WINDOW', 'POST_VIEW')
 
 
 def unregister():
+    global _handle
+    if _handle is not None:
+        bpy.types.SpaceView3D.draw_handler_remove(_handle, 'WINDOW')
+        _handle = None
+    try:
+        bpy.utils.unregister_tool(SURFCORE_TL_mesh_bridge)
+    except (RuntimeError, ValueError):
+        pass
     for c in reversed(CLASSES):
         bpy.utils.unregister_class(c)

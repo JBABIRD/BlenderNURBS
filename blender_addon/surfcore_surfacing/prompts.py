@@ -734,6 +734,10 @@ def _update_status():
                     from . import blendedit
                     with bpy.context.temp_override(window=win):
                         text = blendedit.prompt(bpy.context)
+                elif idname == "surfcore.mesh_bridge_tool":
+                    from . import meshtools
+                    with bpy.context.temp_override(window=win):
+                        text = meshtools.bridge_prompt(bpy.context)
                 elif idname == "surfcore.cos_tool":
                     from . import cos
                     with bpy.context.temp_override(window=win):

@@ -571,6 +571,7 @@ def t_mesh_cut():
           r6 == {'FINISHED'} and r7 == {'FINISHED'} and len(pc) == 1 and nb == 2, f"{r6} {r7} {len(pc)} curves, {nb}")
     _smoke_mesh_project_normal(ctx, k, pick)
     _smoke_cloud_to_mesh(ctx, k, pick)
+    _smoke_mesh_bridge(ctx, k)
     h = grid("SMOKE_cutgrid2", (100, 0, 0))
     nv = len(g.data.vertices) + len(h.data.vertices)
     pick([g, h])
@@ -644,6 +645,62 @@ def _smoke_mesh_project_normal(ctx, k, pick):
     nb = len(_components(ball))
     check("Mesh Cut along the normal projection: the cap comes off (2 components)", r2 == {'FINISHED'} and nb == 2,
           f"{r2}, {nb} components")
+
+
+def _smoke_mesh_bridge(ctx, k):
+    """Mesh Bridge (Alias: bridges across a gap, then Mesh Hole Fill closes the holes left): a border edge on each
+    side joined by two triangles, wound like the mesh; across a hole it leaves two holes, across the gap between
+    two pieces of one mesh it joins them."""
+    import bmesh
+    mt = sys.modules[M + ".meshtools"]
+
+    def flat(name, pieces, hole=False):
+        bm = bmesh.new()
+        for dx in pieces:
+            r = bmesh.ops.create_grid(bm, x_segments=20, y_segments=20, size=50 * k)
+            for v in r["verts"]:
+                v.co.x += dx * k
+        if hole:                                   # a 10 x 30 mm hole: |x| < 5, |y| < 15 mm
+            bmesh.ops.delete(bm, geom=[f for f in bm.faces if abs(f.calc_center_median().x) < 5 * k
+                                       and abs(f.calc_center_median().y) < 15 * k], context='FACES')
+        bmesh.ops.triangulate(bm, faces=bm.faces)
+        me = bpy.data.meshes.new(name)
+        bm.to_mesh(me)
+        bm.free()
+        ob = bpy.data.objects.new(name, me)
+        ctx.collection.objects.link(ob)
+        ob.location = (0, 300 * k, 0)
+        ctx.view_layer.update()
+        return ob
+
+    def stats(ob):
+        nz = [p.normal.z for p in ob.data.polygons]
+        return len(ob.data.polygons), len(mt._border_loops(ob)), len(_components(ob)), min(nz) > 0.99
+
+    h = flat("SMOKE_bridgehole", [0], hole=True)
+    f0, l0, _c0, _u0 = stats(h)
+    r1 = bpy.ops.surfcore.mesh_bridge('EXEC_DEFAULT', mesh=h.name,
+                                      points=(-5 * k, 301 * k, 0.1 * k, 5 * k, 301.5 * k, -0.1 * k))
+    f1, l1, c1, up1 = stats(h)
+    area = sum(p.area for p in h.data.polygons[f0:]) / (k * k)
+    pick([h])
+    r2 = bpy.ops.surfcore.mesh_hole_fill('EXEC_DEFAULT')
+    _f2, l2, _c2, up2 = stats(h)
+    left = mt._border_loops(h)
+    outer = sum(math.dist(a, b) for a, b in zip(left[0][:-1], left[0][1:])) / k if len(left) == 1 else 0.0
+    check("Mesh Bridge across a hole: two triangles (10 x 5 mm) facing like the mesh, two holes left; Mesh Hole Fill "
+          "closes them (the outer border stays)", r1 == {'FINISHED'} and f1 == f0 + 2 and (l0, l1, l2) == (2, 3, 1)
+          and c1 == 1 and up1 and up2 and abs(area - 50.0) < 1e-3 and r2 == {'FINISHED'} and abs(outer - 400) < 1e-3,
+          f"{r1} {r2} faces {f0} -> {f1}, borders {l0}/{l1}/{l2}, outer {outer:.3f} mm, area {area:.4f} mm2, "
+          f"normals up {up1} {up2}")
+    g = flat("SMOKE_bridgegap", [0, 102])           # two pieces of one mesh, 2 mm apart
+    _f, b0, c0, _u = stats(g)
+    r3 = bpy.ops.surfcore.mesh_bridge('EXEC_DEFAULT', mesh=g.name,
+                                      points=(50 * k, 302 * k, 0, 52 * k, 302 * k, 0))
+    _f, b1, c1, up = stats(g)
+    check("Mesh Bridge across the gap between two pieces of one mesh: one piece, one border, normals kept",
+          r3 == {'FINISHED'} and (c0, c1) == (2, 1) and (b0, b1) == (2, 1) and up,
+          f"{r3} components {c0} -> {c1}, borders {b0} -> {b1}, normals up {up}")
 
 
 def _smoke_cloud_to_mesh(ctx, k, pick):

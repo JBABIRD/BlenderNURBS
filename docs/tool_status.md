@@ -1,13 +1,13 @@
 # Surfcore tool status
 
-Every tool of the Alias-style palette and the foundations, 212 in all, as of **v0.140.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
+Every tool of the Alias-style palette and the foundations, 213 in all, as of **v0.141.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
 
 ![status of all tools](status/summary.svg)
 
 | Scale | Meaning | Tools |
 |---|---|---|
 | 🟢 | Built and checked | 75 |
-| 🟩 | Prototype, smoke-tested | 60 |
+| 🟩 | Prototype, smoke-tested | 61 |
 | 🟨 | Built, not in the catalogue | 0 |
 | 🟧 | Partly built | 73 |
 | 🟥 | Not built | 4 |
@@ -304,6 +304,7 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟧 | Mesh Smooth | 0.47.0 |  | Mesh tools (v0.47.0, Blender's mesh functions under Alias' names and defaults): NURBS to Mesh (trimmed tessellation, shared edges welded), Mesh Subset, Mesh Project Curve (along the view), Mesh Boundaries (borders as curves), Mesh Smooth (4 iterations, borders fixed), Mesh ... |
 | 🟧 | Mesh Reduce | 0.47.0 |  | Mesh tools (v0.47.0, Blender's mesh functions under Alias' names and defaults): NURBS to Mesh (trimmed tessellation, shared edges welded), Mesh Subset, Mesh Project Curve (along the view), Mesh Boundaries (borders as curves), Mesh Smooth (4 iterations, borders fixed), Mesh ... |
 | 🟧 | Mesh Hole Fill | 0.47.0 |  | Mesh tools (v0.47.0, Blender's mesh functions under Alias' names and defaults): NURBS to Mesh (trimmed tessellation, shared edges welded), Mesh Subset, Mesh Project Curve (along the view), Mesh Boundaries (borders as curves), Mesh Smooth (4 iterations, borders fixed), Mesh ... |
+| 🟩 | Mesh Bridge | 0.141.0 |  | Mesh Bridge (v0.141.0, meshtools.py; Alias' tool clip: "Builds small 'bridges' across gaps within a mesh. Use this tool to [build] two or more bridges across a gap so you can patch the remaining holes using Mesh Hole Fill"; Alias has no options for it): a click tool (palette ... |
 | 🟩 | Mesh Weld Vertices | 0.134.0 |  | Mesh Cut, Mesh Merge, Mesh Weld Vertices (v0.134.0, meshtools.py / evaluate.py; Alias' tool clips: Mesh Cut "splits a mesh into components ... along degree 1 curves-on-mesh ... components ... do not constitute separate meshes", Mesh Merge "combines smaller meshes into one ... |
 | 🟧 | Mesh Repair | 0.47.0 |  | Mesh tools (v0.47.0, Blender's mesh functions under Alias' names and defaults): NURBS to Mesh (trimmed tessellation, shared edges welded), Mesh Subset, Mesh Project Curve (along the view), Mesh Boundaries (borders as curves), Mesh Smooth (4 iterations, borders fixed), Mesh ... |
 | 🟧 | Mesh Offset | 0.47.0 |  | Mesh tools (v0.47.0, Blender's mesh functions under Alias' names and defaults): NURBS to Mesh (trimmed tessellation, shared edges welded), Mesh Subset, Mesh Project Curve (along the view), Mesh Boundaries (borders as curves), Mesh Smooth (4 iterations, borders fixed), Mesh ... |
