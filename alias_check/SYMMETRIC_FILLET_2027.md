@@ -59,3 +59,33 @@ Surfcore v0.88.0: `symfillet.section_cvs` builds this section; the side follows 
 normal. Smoke tests "Symmetric Fillet section CVs as Alias" (the four CV rows, within 0.0002 mm) and
 "Symmetric Fillet side as Alias". Not compared: G1 Circular, Curvature Side 1 / 2, the flow options, the
 fillet on curved surfaces, Alias' trim of the reversed-normal case.
+
+## Curvature Side 1 / Side 2 (2026-12-05)
+
+Test parts exported from Surfcore (alias_check/roundtrip/symedge.igs, symcurv.igs, symcurv2.igs), the tangent
+line being the first surface's natural edge (Alias accepts an edge: pick it, Accept, pick the wall, Accept, Build;
+the Accept button is at the bottom right of the view). Section CVs read with Pick > CV in the Right view (the
+fillet's u runs along the line, v across; v0 = the contact on the first surface).
+
+- Flat floor x 3500..3693 (edge = line), flat wall x = 3700: Side 1 gave the same section as Both sides (the
+  Form Factor 0.5 row above). Flat surfaces leave nothing to match.
+- Floor curved gently (quadratic, R about 930 mm at the edge, symcurv.igs): Side 1 looked like the flat case
+  at pixel level (the lift would be about 0.01 mm).
+- symcurv2.igs corner A: floor = quadratic x 4683 -> 4693, z 2.5, 0, 0 (tangent horizontal at the edge, curvature
+  0.05 /mm there, bending up toward the fillet side); flat wall x = 4700. **Side 1**, G2, Form Factor 0.5:
+  v0 (4693, 0) v1 (4696.2236, 0) v2 (4698.5527, 0.6495) v3 (4700, 1.3586) v4 (4700, 3.7763) v5 (4700, 7).
+  The third CV left the floor's tangent line by 0.6495 = 5/4 * 0.05 * a^2 with a = 3.2236 (the first arm,
+  both sides); the second arm kept its length 0.75 a (turned about v1), the arm across the corner is 0.5 a,
+  and a solves that (a = 3.2237 by the rule; planar a = 3.3277). All four CVs within 0.0002 mm of that rule.
+- symcurv2.igs corner B: flat floor x 5500..5693, wall = quadratic in z (x 5700, 5700, 5690 at z -50, 25, 100;
+  curvature 0.00089 /mm at the contact). **Side 2**: v0 (5693, 0) v1 (5695.7930, 0) v2 (5697.8867, 0)
+  v3 (5698.8452, 1.0156) v4 (5698.7500, 3.1079) v5 (5698.6113, 5.8971); bounding box (5693, 0, 0) ..
+  (5698.8452, 300, 5.8971). v3 lies 0.009 mm off the wall's tangent line, toward the wall's curvature, as the
+  same rule gives for the wall (Side 2 = the second surface). The contact on the curved wall (5698.6113,
+  5.8971) is the circle's, as Surfcore computes it.
+
+Surfcore v0.139.0 (symfillet.section_cvs with the surfaces' curvature vectors; Curvature option): corner A
+Side 1 within 0.0003 mm, corner B Side 2 within 0.0004 mm (smoke test "Symmetric Fillet Curvature as
+Alias"). Not measured: Both sides and Side 1 on corner B, Side 2 on corner A (Surfcore: the unmatched side
+keeps its CVs on the tangent line), G3 with curvature (Surfcore leaves G3 as before).
+
