@@ -36,7 +36,7 @@ from . import curves, degree_ui, importing, mmenus, picking, surftools
 from . import cadio
 from . import curveval
 from . import clayshade, floatopts, icons, isoangle, isophotes, orientation, zebra as zebra_shade
-from . import blendedit, cos, curveedit, diagnose, edges, editpoints, evaluate, fourpoint, handles, keypoints, measure, meshfit, meshtools, palette, panelgap, place, profileblend, prompts, shellbool, sketch, surfedit, symfillet, trimtool, tuboffset, units
+from . import blendedit, cos, curveedit, diagnose, edges, editpoints, evaluate, fourpoint, handles, keypoints, measure, meshfit, meshtools, palette, panelgap, place, profileblend, prompts, shellbool, sketch, stitchseam, surfedit, symfillet, trimtool, tuboffset, units
 
 
 def _load_native():
@@ -1766,6 +1766,7 @@ def register():
     meshfit.register()
     panelgap.register()
     tuboffset.register()
+    stitchseam.register()
     profileblend.register()
     shellbool.register()
     symfillet.register()
@@ -1832,6 +1833,7 @@ def unregister():
     symfillet.unregister()
     shellbool.unregister()
     profileblend.unregister()
+    stitchseam.unregister()
     tuboffset.unregister()
     panelgap.unregister()
     meshfit.unregister()

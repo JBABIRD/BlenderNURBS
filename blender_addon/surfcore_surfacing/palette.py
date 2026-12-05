@@ -177,7 +177,7 @@ SURFACES = [
     ("Combine Surfaces", "surfcore.combine_surfaces", {}),
     ("Ball Corner", "surfcore.corner_fill", {}),
     ("Corner Blend", "surfcore.corner_fill", {}),
-    ("Stitch And Seam", None),
+    ("Stitch And Seam", "surfcore.stitch_seam", {}),
     ("Surface From Mesh", "surfcore.surface_from_mesh", {}),
     ("-",),
     ("Surface Offset", "surfcore.surface_offset", {}),

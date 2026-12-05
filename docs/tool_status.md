@@ -1,6 +1,6 @@
 # Surfcore tool status
 
-Every tool of the Alias-style palette and the foundations, 210 in all, as of **v0.136.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
+Every tool of the Alias-style palette and the foundations, 210 in all, as of **v0.137.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
 
 ![status of all tools](status/summary.svg)
 
@@ -9,10 +9,10 @@ Every tool of the Alias-style palette and the foundations, 210 in all, as of **v
 | 🟢 | Built and checked | 75 |
 | 🟩 | Prototype, smoke-tested | 58 |
 | 🟨 | Built, not in the catalogue | 0 |
-| 🟧 | Partly built | 72 |
-| 🟥 | Not built | 5 |
+| 🟧 | Partly built | 73 |
+| 🟥 | Not built | 4 |
 
-58 tools are compared with Alias 2027 (the reference data is in [alias_check](../alias_check)).
+59 tools are compared with Alias 2027 (the reference data is in [alias_check](../alias_check)).
 
 Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) · [Curves](#curves) · [Keypoint Curves](#keypoint-curves) · [Blend Curves](#blend-curves) · [Curve Edit](#curve-edit) · [Object Edit](#object-edit) · [Surfaces](#surfaces) · [Surface Edit](#surface-edit) · [Mesh](#mesh) · [Construction](#construction) · [Locators](#locators) · [Evaluate](#evaluate)
 
@@ -249,7 +249,7 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟧 | Combine Surfaces | 0.43.0 |  | Combine Surfaces (v0.43.0): surfaces meeting edge to edge in a grid (any orientations) become one surface: each piece's own parameters are mapped into its cell (chord-length cell sizes) and fitted, as few spans as the tolerance (0.1 mm) allows; four pieces split from one ... |
 | 🟧 | Ball Corner |  |  | Ball Corner / Corner Blend: the Corner Fill tool. |
 | 🟧 | Corner Blend |  |  | Ball Corner / Corner Blend: the Corner Fill tool. |
-| 🟥 | Stitch And Seam |  |  | Shown greyed out in the palette: not built yet. |
+| 🟧 | Stitch And Seam | 0.137.0 | [STITCH_SEAM_2027.md](../alias_check/STITCH_SEAM_2027.md) | Stitch And Seam (v0.137.0, stitchseam.py; Alias' option defaults: French seam, Seam Offset 10 mm, Seam Depth 1 mm, Seam Shape 1, Gap 0, Flow Extend at both ends, Bulge A/B 1 mm, Groove A/B 2 mm, Stitches A/B diameter 1, length 10, spacing 1 mm, Tautness 0.5, Quick Stitch, ... |
 | 🟧 | Surface From Mesh | 0.38.0 |  | Surface From Mesh (v0.38.0): fits a degree 3 x 3 surface to a mesh (Edit Mode: the selected faces) by least squares over its best-fit plane, the fewest uniform spans within 0.1 mm (at most what the points carry), trimmed to the area's border; a 64-segment sphere cap gives 4 x ... |
 | 🟧 | Surface Offset | 0.33.0 | [OFFSET_2027.md](../alias_check/OFFSET_2027.md) | Surface Offset (v0.33.0): keeps the surface's degrees and knots and refines spans only while the deviation is above the tolerance (as Alias' curve offset; defaults 5 mm, 0.1 mm taken from the curve offset window); a 2 x 1-span test patch gives 4 x 1 spans within 0.02 mm (the ... |
 | 🟧 | Variable Surface Offset | 0.42.0 |  | Variable Surface Offset (v0.42.0): a distance per corner (options window), bilinear between them, with the surface offset's fit (degrees and knots kept, spans as the tolerance needs); history. Alias sets the corners with manipulators; not compared. |

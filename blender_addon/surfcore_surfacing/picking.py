@@ -217,16 +217,18 @@ def pick_object_at(context, mouse, mode):
     depsgraph = context.evaluated_depsgraph_get()
     origin = view3d_utils.region_2d_to_origin_3d(region, rv3d, mouse)
     direction = view3d_utils.region_2d_to_vector_3d(region, rv3d, mouse)
-    best, best_d = None, PICK_RADIUS_PX
+    best, best_d, best_at = None, PICK_RADIUS_PX, None
     # 1. shaded geometry under the cursor (surfaces through their display mesh)
-    hit, _loc, _n, _i, hob, _m = context.scene.ray_cast(depsgraph, origin, direction)
+    hit, loc, _n, _i, hob, _m = context.scene.ray_cast(depsgraph, origin, direction)
+    shaded = None
     if hit:
         o = owner(hob.original if hasattr(hob, "original") else hob)
         if o is not None and matches(o, mode) and o.visible_get():
-            return o
+            shaded = o
     if mode == "VISIBLE":
-        return None                         # Pick Visible: only what is seen in front
-    # 2. wires and curves: nearest edge in screen space
+        return shaded                       # Pick Visible: only what is seen in front
+    # 2. wires and curves: nearest edge in screen space (as Alias, a curve near the cursor wins over the
+    #    surface under it, e.g. a curve on that surface, unless the curve lies behind the surface)
     mpos = Vector(mouse)
     from .curves import is_sc_curve
     for ob in context.visible_objects:
@@ -248,6 +250,8 @@ def pick_object_at(context, mouse, mode):
             continue                        # pick a curve by the curve, not by its hull
         if not matches(target, mode):
             continue
+        if shaded is not None and not (is_sc_curve(target) or ob.type == 'CURVE'):
+            continue                        # over a surface only curves can win: no mesh conversions
         ev = ob.evaluated_get(depsgraph)
         try:
             me = ev.to_mesh()
@@ -262,13 +266,20 @@ def pick_object_at(context, mouse, mode):
                     continue
                 d = _seg_dist(mpos, a, b)
                 if d < best_d:
-                    best, best_d = target, d
+                    near = e.vertices[0] if (a - mpos).length <= (b - mpos).length else e.vertices[1]
+                    best, best_d, best_at = target, d, mw @ me.vertices[near].co
             if not me.edges:
-                for p in pts:
+                for i, p in enumerate(pts):
                     if p is not None and (p - mpos).length < best_d:
-                        best, best_d = target, (p - mpos).length
+                        best, best_d, best_at = target, (p - mpos).length, mw @ me.vertices[i].co
         finally:
             ev.to_mesh_clear()
+    if shaded is not None:
+        if best is not None and best_at is not None:
+            depth, wall = (best_at - origin).dot(direction), (loc - origin).dot(direction)
+            if depth <= wall + 0.02 * abs(wall):
+                return best
+        return shaded
     # 3. locators: their points on screen
     if mode in ("OBJECT", "LOCATOR", "COMPONENT"):
         import json as _json

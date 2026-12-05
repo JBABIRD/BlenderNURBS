@@ -2318,6 +2318,116 @@ def t_tubular_offset_groove():
     check("Tubular Offset groove + Automatic: degree 5 x 5 as Alias, gap trimmed (one surface, two regions), history", ok, info)
 
 
+def _stitch_run(**kw):
+    """Stitch And Seam on a fresh 200 mm plate with a curve on surface along x = 100: (result, plate, curve,
+    seams, stitch faces, group)."""
+    so, c = _tubular_plate()
+    pick([c])
+    seen = {o.name for o in bpy.data.objects}
+    r = bpy.ops.surfcore.stitch_seam('EXEC_DEFAULT', **kw)
+    new = [o for o in bpy.data.objects if o.name not in seen and not o.get("sc_display")]
+    seams = sorted((o for o in new if "sc_surface" in o and not o.get("sc_shell")), key=lambda o: o.name)
+    sts = [o for o in new if o.get("sc_shell")]
+    grp = [o for o in new if o.get("sc_stitch")]
+    return r, so, c, seams, sts, grp[0] if grp else None
+
+
+def _stitch_rows(sts):
+    """Per shell: the stitches' CV centres (mm), sorted along the seam."""
+    rows = {}
+    for o in sts:
+        rows.setdefault(o["sc_shell"], []).append(np.array(st.surface_world(o.name)[6]).mean(axis=0) / k)
+    return {n: sorted(v, key=lambda p: p[1]) for n, v in rows.items()}
+
+
+def t_stitch_seam_alias():
+    """Alias 2027 Stitch And Seam, defaults (French, offset 10, depth 1, groove 2, stitches 1 / 10 / 1, Trim Type
+    Automatic) on a flat 200 mm plate, curve on surface along its middle (alias_check/STITCH_SEAM_2027.md):
+    two seams degree 5 x 5, 1 x 15 spans, 12 mm wide each (offset + groove size), rolling 1 mm down into the
+    seam line, bulge top 0.73 at 3.3 mm from it; 16 stitches per side in the shells stitch / stitch#2, pitch 12
+    (length + spacing + diameter), centred (first CV box from y 4.592); the plate trimmed into two regions;
+    Stitch Spacing 3: 14 per side; history: the curve 10 mm over moves the seams and the cut."""
+    imp = sys.modules[M + ".importing"]
+    r, so, c, seams, sts, grp = _stitch_run()
+    ok, info = r == {'FINISHED'} and len(seams) == 2 and grp is not None, f"{r} {len(seams)}"
+    if ok:
+        Fs = [st.surface_world(o.name) for o in seams]
+        boxes = [(np.array(F[6]).min(axis=0) / k, np.array(F[6]).max(axis=0) / k) for F in Fs]
+        xs = sorted((round(float(lo[0]), 3), round(float(hi[0]), 3)) for lo, hi in boxes)
+        F = [F for F, (lo, hi) in zip(Fs, boxes) if hi[0] < 100.01][0]
+        um = 0.5 * (F[2][0] + F[2][-1])
+        P = np.array(sc.surface_eval(F, [(um, v) for v in np.linspace(F[3][0], F[3][-1], 801)])[0]) / k
+        d, z = 100.0 - P[:, 0], P[:, 2]
+        o = np.argsort(d)
+        z0, z33, z12 = (float(np.interp(x, d[o], z[o])) for x in (0.0, 3.3, 12.0))
+        rows = _stitch_rows(sts)
+        pitch = [float(np.diff([p[1] for p in v]).mean()) for v in rows.values()]
+        first = min(np.array(st.surface_world(o.name)[6])[:, 1].min() for o in sts) / k
+        regions = len(imp.trim_regions(json.loads(so["sc_trim"])["loops"])) if "sc_trim" in so else 0
+        ok = (all((G[0], G[1], len(set(G[2])) - 1, len(set(G[3])) - 1) == (5, 5, 1, 15) for G in Fs)
+              and xs == [(88.0, 100.0), (100.0, 112.0)] and abs(z0 + 1.0) < 1e-3 and abs(z33 - 0.7303) < 0.02
+              and abs(z12) < 1e-3 and sorted(rows) == ["stitch", "stitch#2"] and all(len(v) == 16 for v in rows.values())
+              and all(abs(p - 12.0) < 1e-3 for p in pitch) and abs(first - 4.592) < 0.01 and regions == 2)
+        info = (f"x {xs} z(0) {z0:.4f} z(3.3) {z33:.4f} z(12) {z12:.4f} rows {[(n, len(v)) for n, v in rows.items()]} "
+                f"pitch {pitch} first {first:.4f} regions {regions}")
+    check("Stitch And Seam as Alias: two seams 5 x 5, 1 x 15 spans, +-12 mm, section, 2 x 16 stitches at pitch 12, "
+          "plate trimmed", ok, info)
+    r, so, c, seams, sts, grp = _stitch_run(stitch_spacing=3 * k)
+    rows = _stitch_rows(sts)
+    check("Stitch And Seam: Stitch Spacing 3 gives 14 stitches per side (Alias)",
+          r == {'FINISHED'} and len(rows) == 2 and all(len(v) == 14 for v in rows.values()),
+          f"{r} {[(n, len(v)) for n, v in rows.items()]}")
+    r, so, c, seams, sts, grp = _stitch_run()
+    ok, info = r == {'FINISHED'} and grp is not None, str(r)
+    if ok:
+        c.location.x += 10 * k
+        ctx.view_layer.update()
+        st.update_builds_using(c.name)
+        kids = [o for o in grp.children if "sc_surface" in o]
+        xs = sorted(round(float(np.array(st.surface_world(o.name)[6])[:, 0].min() / k), 3)
+                    for o in kids if not o.get("sc_shell"))
+        n = sum(1 for o in kids if o.get("sc_shell"))
+        us = sorted(round(float(np.array(lp)[:, 0].max()), 4) for lp in json.loads(so["sc_trim"])["loops"])
+        ok = xs == [98.0, 110.0] and n == 32 and us == [0.49, 1.0]
+        info = f"seams x min {xs} stitches {n} cut u max {us}"
+    check("Stitch And Seam history: the curve 10 mm over moves the seams, stitches and the cut", ok, info)
+
+
+def t_pick_cos_over_surface():
+    """As Alias, a click on a curve on surface picks the curve (not the surface it lies on); next to it, the
+    surface."""
+    from mathutils import Quaternion, Vector
+    from bpy_extras.view3d_utils import location_3d_to_region_2d as l2r
+    pk = sys.modules[M + ".picking"]
+    area, region = _view3d()
+    if area is None:
+        check("Pick curve on surface (no 3D view open)", False)
+        return
+    r3d = area.spaces.active.region_3d
+    keep = (r3d.view_perspective, r3d.view_rotation.copy(), r3d.view_location.copy(), r3d.view_distance)
+    so, c = _tubular_plate()
+    for o in (so, c):
+        o.location += Vector((-4000 * k, -4000 * k, 0.0))     # away from the other tests' plates
+    ctx.view_layer.update()
+    X = so.matrix_world.translation.copy()
+    try:
+        r3d.view_perspective = 'PERSP'
+        r3d.view_rotation = Quaternion((0.82, 0.42, 0.18, 0.35)).normalized()
+        r3d.view_location = Vector((X.x + 100 * k, X.y + 100 * k, X.z))
+        r3d.view_distance = 450 * k
+        r3d.update()
+        ctx.view_layer.update()
+        with ctx.temp_override(area=area, region=region):
+            on = l2r(region, r3d, Vector((X.x + 100 * k, X.y + 120 * k, X.z)))
+            off = l2r(region, r3d, Vector((X.x + 150 * k, X.y + 120 * k, X.z)))
+            a = pk.pick_object_at(bpy.context, (on.x, on.y + 2), "OBJECT")
+            b = pk.pick_object_at(bpy.context, (off.x, off.y), "OBJECT")
+    finally:
+        r3d.view_perspective, r3d.view_rotation, r3d.view_location, r3d.view_distance = keep
+    check("Pick: a click on a curve on surface picks the curve, next to it the surface (Alias)",
+          a == c and b == so, f"{a and a.name} / {b and b.name}")
+
+
 def t_structured_iges():
     """IGES structure as Alias 2027 imports it (alias_check/STRUCTURED_IGES_2027.md)."""
     imp = sys.modules[M + ".importing"]
@@ -3435,9 +3545,10 @@ def t_diagnostics():
 
 
 before = {o.name for o in bpy.data.objects}
+before_colls = {c.name for c in bpy.data.collections}
 for name, fn in (("Add Points", t_add_points), ("Combine", t_combine), ("Stretch/Transform", t_stretch_transform),
                  ("Section/Sort", t_section_sort), ("Rebuild/Planarize/Offset", t_rebuild_planarize_offset),
-                 ("Blend", t_blend), ("Extend", t_extend), ("Attach", t_attach), ("Sketch", t_sketch), ("Surfaces", t_surfaces), ("Extrude tilt", t_extrude_tilt),("Rail/Draft", t_rail_draft), ("Skin/Revolve/Square", t_skin_revolve_square), ("Surface offset", t_surface_offset), ("Symmetric fillet", t_symmetric_fillet), ("Symmetric fillet line", t_symmetric_fillet_line), ("Symmetric fillet G3", t_symmetric_fillet_g3), ("Symmetric fillet Alias CVs", t_symmetric_fillet_alias_cvs),("Measure", t_measure), ("Pick modes", t_pick_modes), ("Surface from mesh", t_surface_from_mesh), ("Edit point", t_edit_point), ("Variable offset", t_variable_offset), ("Combine surfaces", t_combine_surfaces), ("Geometry mapping", t_geometry_mapping), ("Intersect", t_intersect), ("Place", t_place), ("Mesh tools", t_mesh_tools), ("Bevel", t_bevel), ("Variable fillet", t_variable_fillet), ("Fillet retrim", t_fillet_retrim), ("Variable fillet mid", t_variable_fillet_mid), ("Variable fillet points", t_variable_fillet_points), ("Rotational scale", t_rotational_scale), ("Multi blend", t_multi_blend), ("Multi blend three", t_multi_blend_three), ("Multi blend five", t_multi_blend_five), ("Bridge fillet", t_bridge_fillet), ("Panel gap", t_panel_gap), ("Panel gap Alias", t_panel_gap_alias), ("Tubular offset Alias", t_tubular_offset_alias), ("Tubular offset groove", t_tubular_offset_groove), ("Profile blend", t_profile_blend), ("Profile blend two", t_profile_blend_two), ("Shell boolean", t_shell_boolean), ("Shell boolean pole", t_shell_boolean_pole), ("Alias ids", t_alias_ids), ("Structured IGES", t_structured_iges), ("Fillet sets", t_fillet_sets), ("4 Point Surface", t_four_point_surface), ("Diagnostics", t_diagnostics), ("Curve align", t_curve_align), ("CAD exchange", t_cad_exchange), ("Curve trim", t_curve_trim), ("Offset history", t_offset_history), ("Offset trim", t_offset_trim), ("Trim and offset batch", t_batch_trim_offset), ("Align compatible", t_align_compatible), ("Rail continuity", t_rail_continuity), ("Trim types", t_trim_types), ("Trim convert", t_trim_convert), ("Draft options", t_draft_options), ("Fillet trimmed input", t_fillet_trimmed_input), ("Evaluate trims", t_evaluate_trims), ("Rail three generations", t_rail_three_generations), ("Trim Alias", t_trim_alias), ("Trim Convert Alias", t_trim_convert_alias), ("Fillet width", t_fillet_width), ("Inside fast", t_inside_fast), ("Align face", t_align_face), ("Curvature eval", t_curvature_eval), ("Draft eval", t_draft_eval), ("Palette UI", t_palette_ui), ("Isophotes", t_isophotes), ("Pick tools", t_pick_tools), ("Iso Angle", t_iso_angle), ("Zebra", t_zebra), ("Orientation", t_orientation), ("Locators follow", t_locators_follow), ("COS offset", t_cos_offset), ("Rebuild match", t_rebuild_match), ("Clay", t_clay), ("Mesh cut", t_mesh_cut), ("Shell IGES B-rep", t_shell_iges_brep), ("Pick CV box", t_cv_box)):
+                 ("Blend", t_blend), ("Extend", t_extend), ("Attach", t_attach), ("Sketch", t_sketch), ("Surfaces", t_surfaces), ("Extrude tilt", t_extrude_tilt),("Rail/Draft", t_rail_draft), ("Skin/Revolve/Square", t_skin_revolve_square), ("Surface offset", t_surface_offset), ("Symmetric fillet", t_symmetric_fillet), ("Symmetric fillet line", t_symmetric_fillet_line), ("Symmetric fillet G3", t_symmetric_fillet_g3), ("Symmetric fillet Alias CVs", t_symmetric_fillet_alias_cvs),("Measure", t_measure), ("Pick modes", t_pick_modes), ("Surface from mesh", t_surface_from_mesh), ("Edit point", t_edit_point), ("Variable offset", t_variable_offset), ("Combine surfaces", t_combine_surfaces), ("Geometry mapping", t_geometry_mapping), ("Intersect", t_intersect), ("Place", t_place), ("Mesh tools", t_mesh_tools), ("Bevel", t_bevel), ("Variable fillet", t_variable_fillet), ("Fillet retrim", t_fillet_retrim), ("Variable fillet mid", t_variable_fillet_mid), ("Variable fillet points", t_variable_fillet_points), ("Rotational scale", t_rotational_scale), ("Multi blend", t_multi_blend), ("Multi blend three", t_multi_blend_three), ("Multi blend five", t_multi_blend_five), ("Bridge fillet", t_bridge_fillet), ("Panel gap", t_panel_gap), ("Panel gap Alias", t_panel_gap_alias), ("Tubular offset Alias", t_tubular_offset_alias), ("Tubular offset groove", t_tubular_offset_groove), ("Stitch And Seam Alias", t_stitch_seam_alias), ("Pick COS over surface", t_pick_cos_over_surface), ("Profile blend", t_profile_blend), ("Profile blend two", t_profile_blend_two), ("Shell boolean", t_shell_boolean), ("Shell boolean pole", t_shell_boolean_pole), ("Alias ids", t_alias_ids), ("Structured IGES", t_structured_iges), ("Fillet sets", t_fillet_sets), ("4 Point Surface", t_four_point_surface), ("Diagnostics", t_diagnostics), ("Curve align", t_curve_align), ("CAD exchange", t_cad_exchange), ("Curve trim", t_curve_trim), ("Offset history", t_offset_history), ("Offset trim", t_offset_trim), ("Trim and offset batch", t_batch_trim_offset), ("Align compatible", t_align_compatible), ("Rail continuity", t_rail_continuity), ("Trim types", t_trim_types), ("Trim convert", t_trim_convert), ("Draft options", t_draft_options), ("Fillet trimmed input", t_fillet_trimmed_input), ("Evaluate trims", t_evaluate_trims), ("Rail three generations", t_rail_three_generations), ("Trim Alias", t_trim_alias), ("Trim Convert Alias", t_trim_convert_alias), ("Fillet width", t_fillet_width), ("Inside fast", t_inside_fast), ("Align face", t_align_face), ("Curvature eval", t_curvature_eval), ("Draft eval", t_draft_eval), ("Palette UI", t_palette_ui), ("Isophotes", t_isophotes), ("Pick tools", t_pick_tools), ("Iso Angle", t_iso_angle), ("Zebra", t_zebra), ("Orientation", t_orientation), ("Locators follow", t_locators_follow), ("COS offset", t_cos_offset), ("Rebuild match", t_rebuild_match), ("Clay", t_clay), ("Mesh cut", t_mesh_cut), ("Shell IGES B-rep", t_shell_iges_brep), ("Pick CV box", t_cv_box)):
     run(name, fn)
 # clean up: everything this test made (new objects), the section collections it created, the build state
 for o in [o for o in bpy.data.objects if o.name not in before]:
@@ -3449,6 +3560,8 @@ for n in ("X_sections", "Y_sections", "Z_sections", "Other_sections"):
     c = bpy.data.collections.get(n)
     if c is not None and not c.objects:
         bpy.data.collections.remove(c)
+for c in [c for c in bpy.data.collections if c.name not in before_colls and not c.all_objects and not c.children]:
+    bpy.data.collections.remove(c)      # e.g. Stitch And Seam's shells
 ctx.scene[cu.BUILD_PROP] = ""
 for m in [m for m in bpy.data.meshes if m.users == 0]:
     bpy.data.meshes.remove(m)

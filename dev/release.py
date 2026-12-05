@@ -1,0 +1,453 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Surfcore release in one command: the release steps of CLAUDE.md, stopping at the first failure.
+
+    python dev/release.py                      all stages, no push (shows what would be committed)
+    python dev/release.py --push -m "v0.137.0: ..."   all stages and push to GitHub
+    python dev/release.py --bump minor ...     raise the manifest version first (minor / patch)
+    python dev/release.py --only smoke         one stage (repeatable: --only build --only deploy)
+    python dev/release.py --from package       from a stage onwards
+    python dev/release.py --skip security      leave a stage out (repeatable)
+
+Stages: check, build, security, deploy, smoke, package, drive, board, github.
+Afterwards the status board's card data (dev/board_rows.json) still has to be uploaded to the Data
+artifact (CLAUDE.md step 9); the script prints that reminder.
+
+Machine-specific settings live in dev/release_local.json (never published), all optional:
+    {"drive": "<folder for package copies>", "clone": "<git clone of the surfcore branch>",
+     "private": ["<extra strings that must never be published>"], "blender": "5.2"}
+The Windows user name, the home folder, the computer name, the Drive folder and git's user.email are
+always treated as private: the github stage refuses to commit a file containing any of them, and the
+package stage refuses a zip whose files contain the user name or the home folder.
+"""
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import time
+import zipfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+ADDON = ROOT / "blender_addon" / "surfcore_surfacing"
+MANIFEST = ADDON / "blender_manifest.toml"
+CATALOGUE = ROOT / "docs" / "alias-tool-catalogue.md"
+MODULE = "bl_ext.user_default.surfcore_surfacing"
+REPO_URL = "https://github.com/JBABIRD/BlenderNURBS.git"
+BRANCH = "surfcore"
+STAGES = ["check", "build", "security", "deploy", "smoke", "package", "drive", "board", "github"]
+
+# What goes to GitHub: local files matching these patterns (relative to ROOT). Anything else
+# (CLAUDE.md, alias_ref/, .blend, logs, local build scripts, dev/*.json, dev/*.md) stays local.
+PUBLISH = [
+    "README.md", "SECURITY.md", "build_release.cmd",
+    "blender_addon/surfcore_surfacing/*.py", "blender_addon/surfcore_surfacing/blender_manifest.toml",
+    "blender_addon/surfcore_surfacing/icons/*.png",
+    "surfcore/Cargo.toml", "surfcore/Cargo.lock", "surfcore/README.md", "surfcore/src/*.rs",
+    "surfcore/tests/*.rs", "surfcore/tests/data_*", "surfcore/tools/*.py",
+    "surfcore-py/Cargo.toml", "surfcore-py/Cargo.lock", "surfcore-py/src/*.rs",
+    "dev/*.py", "dev/uitools/*.py",
+    "docs/*.md", "docs/status/*.svg",
+    "alias_check/*.md", "alias_check/*.igs", "alias_check/*/*",
+]
+NEVER = {"dev/board_rows.json", "dev/release_local.json"}
+
+
+# ---------------------------------------------------------------- helpers
+class Failed(Exception):
+    pass
+
+
+def say(msg):
+    print(msg, flush=True)
+
+
+def run(cmd, cwd=None, env=None, log=None):
+    """Run a command; stream its output (and append it to log); fail on a non-zero exit."""
+    say(f"  $ {' '.join(str(c) for c in cmd)}")
+    p = subprocess.Popen([str(c) for c in cmd], cwd=cwd, env=env, stdout=subprocess.PIPE,
+                         stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
+    out = []
+    for line in p.stdout:
+        out.append(line)
+        sys.stdout.write("    " + line)
+    p.wait()
+    text = "".join(out)
+    if log is not None:
+        with open(log, "a", encoding="utf-8") as f:
+            f.write(f"$ {' '.join(str(c) for c in cmd)}\n{text}\n")
+    if p.returncode != 0:
+        raise Failed(f"{Path(str(cmd[0])).name} exited with {p.returncode}")
+    return text
+
+
+def git(*args, cwd, check=True):
+    p = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8")
+    if check and p.returncode != 0:
+        raise Failed(f"git {' '.join(args)}: {p.stderr.strip()}")
+    return p.stdout
+
+
+def tool(name):
+    """A cargo-installed tool, from PATH or ~/.cargo/bin."""
+    found = shutil.which(name)
+    if found:
+        return found
+    p = Path.home() / ".cargo" / "bin" / (name + ".exe")
+    if p.exists():
+        return str(p)
+    raise Failed(f"{name} not found")
+
+
+def read_version():
+    m = re.search(r'^version\s*=\s*"([^"]+)"', MANIFEST.read_text(encoding="utf-8"), re.M)
+    if not m:
+        raise Failed("no version in blender_manifest.toml")
+    return m.group(1)
+
+
+def zip_name(version):
+    return f"surfcore_surfacing-{version}-windows-x64.zip"
+
+
+def load_local():
+    p = ROOT / "dev" / "release_local.json"
+    return json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
+
+
+def private_strings(local):
+    out = set(local.get("private", []))
+    for v in (os.environ.get("USERNAME"), os.environ.get("COMPUTERNAME"), local.get("drive")):
+        if v and len(v) >= 3:
+            out.add(v)
+    home = str(Path.home())
+    out |= {home, home.replace("\\", "/")}
+    try:
+        mail = subprocess.run(["git", "config", "user.email"], capture_output=True, text=True).stdout.strip()
+        if mail:
+            out.add(mail)
+    except OSError:
+        pass
+    return sorted(out, key=len, reverse=True)
+
+
+def find_private(data, strings):
+    """The private strings found in bytes (case-insensitive; UTF-8 and UTF-16-LE, as in a .dll)."""
+    low = data.lower()
+    hits = []
+    for s in strings:
+        for enc in ("utf-8", "utf-16-le"):
+            if s.lower().encode(enc) in low:
+                hits.append(s)
+                break
+    return hits
+
+
+# ---------------------------------------------------------------- Blender over the MCP socket
+def blender(code, timeout=1800):
+    """Run Python in the live Blender (Blender MCP add-on, 127.0.0.1:9876); return what it printed."""
+    try:
+        s = socket.create_connection(("127.0.0.1", 9876), timeout=10)
+    except OSError as e:
+        raise Failed(f"Blender MCP socket not reachable ({e}): start Blender and the MCP server")
+    with s:
+        s.settimeout(timeout)
+        s.sendall(json.dumps({"type": "execute_code", "params": {"code": code}}).encode("utf-8"))
+        buf = b""
+        while True:
+            chunk = s.recv(65536)
+            if not chunk:
+                break
+            buf += chunk
+            try:
+                reply = json.loads(buf.decode("utf-8"))
+                break
+            except (ValueError, UnicodeDecodeError):
+                continue
+        else:
+            raise Failed("Blender closed the connection without a reply")
+    if reply.get("status") != "success":
+        msg = reply.get("message", "")
+        try:
+            msg = json.loads(msg).get("traceback", msg)
+        except (ValueError, AttributeError):
+            pass
+        raise Failed("error in Blender:\n" + str(msg))
+    return reply["result"].get("result", "")
+
+
+SCENE_INFO = """
+import bpy
+print(bpy.context.scene.name, "|", bpy.context.scene.unit_settings.scale_length)
+"""
+
+RELOAD = """
+import bpy, sys
+M = %r
+busy = sorted({op.bl_idname for w in bpy.context.window_manager.windows
+               for op in getattr(w, "modal_operators", []) if "surfcore" in op.bl_idname.lower()})
+if busy:
+    print("BUSY", busy)
+else:
+    bpy.ops.preferences.addon_disable(module=M)
+    for k in [k for k in sys.modules if k == M or k.startswith(M + ".")]:
+        del sys.modules[k]
+    bpy.ops.preferences.addon_enable(module=M)
+    print("ENABLED" if M in bpy.context.preferences.addons else "NOT ENABLED")
+""" % MODULE
+
+
+def run_smoke(script):
+    path = (ROOT / "dev" / script).as_posix()
+    code = (f"_src = open({path!r}, encoding='utf-8').read()\n"
+            f"exec(compile(_src, {script!r}, 'exec'), {{'__name__': '__smoke__'}})\n")
+    t = time.time()
+    out = blender(code)
+    m = re.search(r"(\d+) passed, (\d+) failed; objects left: (\[.*?\])", out)
+    fails = [ln for ln in out.splitlines() if ln.startswith("FAIL ")]
+    if not m:
+        say(out[-3000:])
+        raise Failed(f"{script}: no result line")
+    say(f"  {script}: {m.group(1)} passed, {m.group(2)} failed, objects left {m.group(3)} "
+        f"({time.time() - t:.0f} s)")
+    for ln in fails:
+        say("    " + ln)
+    if m.group(2) != "0" or m.group(3) != "[]":
+        raise Failed(f"{script} did not pass cleanly")
+
+
+# ---------------------------------------------------------------- stages
+def st_check(a, local):
+    v = read_version()
+    say(f"  version {v}")
+    if (ROOT / zip_name(v)).exists() and not a.rebuild:
+        raise Failed(f"{zip_name(v)} exists already: bump the version (--bump minor) or pass --rebuild")
+    if f"v{v}" not in CATALOGUE.read_text(encoding="utf-8"):
+        say(f"  WARNING: docs/alias-tool-catalogue.md does not mention v{v} yet")
+
+
+def st_build(a, local):
+    log = ROOT / "build5.log"
+    log.write_text("", encoding="utf-8")
+    cargo = tool("cargo")
+    run([cargo, "test", "--release", "-q"], cwd=ROOT / "surfcore", log=log)
+    run([cargo, "build", "--release"], cwd=ROOT / "surfcore-py", log=log)
+    shutil.copyfile(ROOT / "surfcore-py" / "target" / "release" / "surfcore_py.dll", ADDON / "surfcore_py.pyd")
+    say("  surfcore_py.pyd updated")
+
+
+def st_security(a, local):
+    run([tool("cargo-audit"), "audit"], cwd=ROOT / "surfcore-py")
+    env = dict(os.environ, SURFCORE_FUZZ_ITERS="5000")
+    run([tool("cargo"), "test", "--release", "--test", "fuzz_readers"], cwd=ROOT / "surfcore", env=env)
+    uvx = shutil.which("uvx") or str(Path.home() / ".local" / "bin" / "uvx.exe")
+    run([uvx, "bandit", "-q", "-r", str(ADDON)])
+
+
+def addon_files():
+    files = [p for p in ADDON.glob("*.py")] + [MANIFEST, ADDON / "surfcore_py.pyd"]
+    files += sorted((ADDON / "icons").glob("*.png"))
+    return files
+
+
+def st_deploy(a, local):
+    dest = (Path(os.environ["APPDATA"]) / "Blender Foundation" / "Blender" / local.get("blender", "5.2")
+            / "extensions" / "user_default" / "surfcore_surfacing")
+    if not dest.is_dir():
+        raise Failed(f"extension folder not found: {dest}")
+    n = 0
+    for f in addon_files():
+        target = dest / f.relative_to(ADDON)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(f, target)
+        n += 1
+    say(f"  {n} files copied to the extension folder")
+    out = blender(RELOAD).strip()
+    say("  " + out)
+    if not out.startswith("ENABLED"):
+        raise Failed("add-on not reloaded (a Surfcore modal tool still running? finish it first)")
+
+
+def st_smoke(a, local):
+    info = blender(SCENE_INFO).strip()
+    scene = info.split("|")[0].strip()
+    say(f"  active scene: {info}")
+    if a.scene and scene != a.scene:
+        raise Failed(f"active scene is {scene!r}, expected {a.scene!r} (another session may be using Blender)")
+    run_smoke("smoke_test.py")
+    run_smoke("smoke_test_mm.py")
+
+
+def st_package(a, local):
+    v = read_version()
+    z = ROOT / zip_name(v)
+    strings = [s for s in (os.environ.get("USERNAME"), str(Path.home())) if s]
+    with zipfile.ZipFile(z, "w", zipfile.ZIP_DEFLATED) as zf:
+        for f in addon_files():
+            data = f.read_bytes()
+            hits = find_private(data, strings)
+            if hits:
+                zf.close()
+                z.unlink()
+                raise Failed(f"{f.name} contains private data ({len(hits)} string(s)); package not written")
+            zf.writestr(f.relative_to(ADDON).as_posix(), data)
+    digest = hashlib.sha256(z.read_bytes()).hexdigest()
+    (ROOT / (z.name + ".sha256")).write_text(f"{digest}  {z.name}\n", encoding="utf-8", newline="\n")
+    say(f"  {z.name} ({z.stat().st_size // 1024} KB, {len(addon_files())} files), sha256 {digest[:16]}...")
+
+
+def st_drive(a, local):
+    drive = local.get("drive")
+    if not drive:
+        raise Failed('no "drive" folder in dev/release_local.json')
+    if not Path(drive).is_dir():
+        raise Failed("Drive folder not reachable (Google Drive running?)")
+    z = zip_name(read_version())
+    for name in (z, z + ".sha256"):
+        shutil.copyfile(ROOT / name, Path(drive) / name)
+    say("  package copied to the Drive folder")
+
+
+def st_board(a, local):
+    run([sys.executable, str(ROOT / "dev" / "board_data.py")], cwd=ROOT)
+
+
+def publish_list():
+    out = set()
+    for pat in PUBLISH:
+        for p in ROOT.glob(pat):
+            rel = p.relative_to(ROOT).as_posix()
+            if p.is_file() and rel not in NEVER and "__pycache__" not in rel and not rel.endswith(".bak"):
+                out.add(rel)
+    return sorted(out)
+
+
+def st_github(a, local):
+    v = read_version()
+    clone = Path(local.get("clone") or Path(os.environ.get("LOCALAPPDATA", Path.home())) / "surfcore-release" / "BlenderNURBS")
+    if not (clone / ".git").is_dir():
+        clone.parent.mkdir(parents=True, exist_ok=True)
+        run(["git", "clone", "-b", BRANCH, REPO_URL, str(clone)])
+    if git("rev-parse", "--abbrev-ref", "HEAD", cwd=clone).strip() != BRANCH:
+        raise Failed(f"the clone is not on branch {BRANCH}")
+    if git("status", "--porcelain", cwd=clone).strip():
+        raise Failed(f"the clone has uncommitted changes: {clone}")
+    git("pull", "--ff-only", "origin", BRANCH, cwd=clone)
+
+    changed, new = [], []
+    for rel in publish_list():
+        src, dst = ROOT / rel, clone / rel
+        data = src.read_bytes()
+        if dst.exists() and dst.read_bytes().replace(b"\r\n", b"\n") == data.replace(b"\r\n", b"\n"):
+            continue        # same apart from line endings (git's autocrlf)
+        (changed if dst.exists() else new).append(rel)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_bytes(data)
+    z = zip_name(v)
+    for name in (z, z + ".sha256"):
+        if not (clone / "releases" / name).exists():
+            shutil.copyfile(ROOT / name, clone / "releases" / name)
+            new.append("releases/" + name)
+    readme = clone / "releases" / "README.md"
+    text = readme.read_text(encoding="utf-8")
+    if f"| {v} |" not in text:
+        digest = (ROOT / (z + ".sha256")).read_text(encoding="utf-8").split()[0]
+        row = f"| {v} | [{z}]({z}) | `{digest}` |"
+        text = text.replace("|---|---|---|\n", "|---|---|---|\n" + row + "\n", 1)
+        readme.write_text(text, encoding="utf-8", newline="\n")
+        changed.append("releases/README.md")
+    gone = [rel for rel in git("ls-files", cwd=clone).splitlines()
+            if not rel.startswith(("releases/", "LICENSES/", ".git")) and not (ROOT / rel).exists()]
+
+    say(f"  {len(changed)} changed, {len(new)} new file(s)")
+    for rel in new:
+        say(f"    new: {rel}")
+    for rel in gone:
+        say(f"    WARNING: in the repo but gone locally (not deleted): {rel}")
+
+    strings = private_strings(local)
+    bad = []
+    for rel in changed + new:
+        if rel.endswith(".zip"):
+            continue        # checked when packaged
+        hits = find_private((clone / rel).read_bytes(), strings)
+        if hits:
+            bad.append(f"{rel} ({len(hits)} private string(s))")
+    if bad:
+        git("checkout", "--", ".", cwd=clone)
+        git("clean", "-fdq", cwd=clone)
+        raise Failed("private data found, nothing committed:\n    " + "\n    ".join(bad))
+
+    if not changed and not new:
+        say("  nothing to commit")
+        return
+    if not a.push:
+        say(git("status", "--short", cwd=clone).rstrip())
+        git("checkout", "--", ".", cwd=clone)
+        git("clean", "-fdq", cwd=clone)
+        say('  dry run: nothing committed, clone restored; rerun with --push -m "..." to publish')
+        return
+    if not a.message:
+        raise Failed('--push needs a commit message (-m "v{0}: ...")'.format(v))
+    git("add", "-A", cwd=clone)
+    git("commit", "-q", "-m", a.message, cwd=clone)
+    run(["git", "push", "origin", BRANCH], cwd=clone)
+    say("  pushed " + git("rev-parse", "--short", "HEAD", cwd=clone).strip())
+
+
+# ---------------------------------------------------------------- main
+def bump(kind):
+    v = read_version()
+    major, minor, patch = (int(x) for x in v.split("."))
+    nv = f"{major}.{minor + 1}.0" if kind == "minor" else f"{major}.{minor}.{patch + 1}"
+    text = MANIFEST.read_text(encoding="utf-8")
+    MANIFEST.write_text(re.sub(r'^version\s*=\s*"[^"]+"', f'version = "{nv}"', text, count=1, flags=re.M),
+                        encoding="utf-8", newline="\n")
+    say(f"version {v} -> {nv}")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--only", action="append", choices=STAGES)
+    ap.add_argument("--from", dest="start", choices=STAGES)
+    ap.add_argument("--skip", action="append", choices=STAGES, default=[])
+    ap.add_argument("--bump", choices=["minor", "patch"])
+    ap.add_argument("--rebuild", action="store_true", help="allow repackaging an existing version")
+    ap.add_argument("--push", action="store_true", help="commit and push to GitHub")
+    ap.add_argument("-m", "--message", help="commit message for the github stage")
+    ap.add_argument("--scene", help="refuse the smoke test unless this scene is active")
+    a = ap.parse_args()
+
+    if a.only:
+        stages = [s for s in STAGES if s in a.only]
+    elif a.start:
+        stages = STAGES[STAGES.index(a.start):]
+    else:
+        stages = list(STAGES)
+    stages = [s for s in stages if s not in a.skip]
+    if a.bump:
+        bump(a.bump)
+    local = load_local()
+    t0 = time.time()
+    for name in stages:
+        say(f"== {name}")
+        t = time.time()
+        try:
+            globals()["st_" + name](a, local)
+        except Failed as e:
+            say(f"FAILED in {name}: {e}")
+            say(f"(fix it, then continue with: python dev/release.py --from {name} ...)")
+            return 1
+        say(f"   ok ({time.time() - t:.0f} s)")
+    say(f"done in {time.time() - t0:.0f} s: {', '.join(stages)}")
+    if "board" in stages:
+        say("reminder: upload dev/board_rows.json to the status board artifact (CLAUDE.md step 9)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
