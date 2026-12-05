@@ -219,8 +219,8 @@ def refresh_object(ob):
             colour_object(ob, scene)
         except (ReferenceError, AttributeError):
             pass
-    from . import isoangle, isophotes, orientation
-    for mod in (isophotes, isoangle, orientation):
+    from . import isoangle, isophotes, lighttunnel, orientation, usertexture
+    for mod in (isophotes, isoangle, lighttunnel, usertexture, orientation):
         try:
             mod.refresh_object(ob)
         except (ReferenceError, AttributeError):

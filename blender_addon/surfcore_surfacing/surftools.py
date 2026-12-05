@@ -288,6 +288,9 @@ def _compute(spec):
         return S, note
     if tool == "PROFILE":
         return _profile_piece(sc, curves, spec), ""
+    if tool == "MESHCOLLAR":                    # Mesh Collar (meshtools.py)
+        from .meshtools import collar_build
+        return collar_build(spec, curves)
     if tool == "TUBE":                          # tubes made before v0.87.0
         return sc.surface_tube(curves[0], spec["radius"]), ""
     if tool == "TUBOFF":                        # Tubular Offset (tuboffset.py)

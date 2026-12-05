@@ -28,6 +28,8 @@ PICK_MODES = [
     ("CURVES", "Curves", "Pick curve objects only"),
     ("SURFACES", "Surfaces", "Pick surfaces only"),
     ("TEMPLATE", "Template", "Pick templated (reference) objects only"),
+    ("REFERENCE", "Pick Reference", "Pick objects of reference files only (Blender: objects linked from other "
+                                    ".blend files, read only)"),
     ("CV", "CV", "Pick control points"),
     ("HULL", "Hull", "Pick whole hull lines (rows or columns of control points)"),
     ("CHAIN", "Chain", "Pick Chain: a surface and every surface reached over edges within the G0/G1 tolerances"),
@@ -88,6 +90,11 @@ def group_members(g):
     return [c for c in g.children_recursive if not c.get("sc_display") and c.visible_get()] + [g]
 
 
+def is_reference(ob):
+    """An object of a reference file (Alias' Reference Manager): in Blender, one linked from another .blend file."""
+    return ob.library is not None
+
+
 def is_templated(ob):
     return bool(ob.get(TEMPLATE_KEY))
 
@@ -95,6 +102,10 @@ def is_templated(ob):
 def matches(ob, mode):
     api = _api()
     if ob.get(api["DISPLAY_KEY"]):
+        return False
+    if mode == "REFERENCE":
+        return is_reference(ob)
+    if is_reference(ob):                         # as Alias: reference objects only with Pick Reference
         return False
     if mode == "TEMPLATE":
         return is_templated(ob)
