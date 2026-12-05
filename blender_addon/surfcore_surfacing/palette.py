@@ -30,7 +30,7 @@ PICK = [
     ("Component", "surfcore.pick_component", {}),
     ("Template", "surfcore.pick_mode", {"mode": "TEMPLATE"}),
     ("Selection Set", "surfcore.selection_set", {}),
-    ("Pick Reference", "surfcore.pick_mode", {"mode": "REFERENCE"}),
+    ("Pick Reference", "surfcore.pick_reference", {}),
     ("-",),
     _t("Edit Point", "surfcore.edit_point_tool"),
     ("CV", "surfcore.pick_mode", {"mode": "CV"}),
@@ -610,6 +610,12 @@ class SURFCORE_PT_object_edit(_Tab, bpy.types.Panel):
     bl_label = "Object Edit"
     tab = "object_edit"
     entries = OBJECT_EDIT
+
+    def draw(self, context):
+        draw_entries(self.layout, context, self.entries)
+        self.layout.separator(factor=0.4)
+        from .layersymm import draw_box
+        draw_box(self.layout, context)
 
 
 class SURFCORE_PT_surfaces(_Tab, bpy.types.Panel):

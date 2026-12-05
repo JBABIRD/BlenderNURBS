@@ -90,9 +90,45 @@ def group_members(g):
     return [c for c in g.children_recursive if not c.get("sc_display") and c.visible_get()] + [g]
 
 
+def reference_library(ob):
+    """The reference file (Blender library) an object comes from: linked itself, or an empty instancing a linked
+    collection (File > Link's Instance Collections); None for a local object."""
+    if ob.library is not None:
+        return ob.library
+    ic = ob.instance_collection if ob.instance_type == 'COLLECTION' else None
+    return ic.library if ic is not None else None
+
+
 def is_reference(ob):
     """An object of a reference file (Alias' Reference Manager): in Blender, one linked from another .blend file."""
-    return ob.library is not None
+    return reference_library(ob) is not None
+
+
+REFERENCE_TYPES = {"CURVE": "ref_curves", "SURFACE": "ref_surfaces", "SHELL": "ref_shells", "MESH": "ref_meshes"}
+REFERENCE_LEVELS = [("OBJECT", "Object", "The clicked object"),
+                    ("GROUP", "Group", "The clicked object's top-level group"),
+                    ("LAYER", "Layer", "Every object of the reference on the clicked object's layer (collection)"),
+                    ("FILE", "Reference File", "Every object of the clicked object's reference file")]
+
+
+def reference_allowed(ob, scene):
+    """Pick Reference's option box: which types of the references it picks (the rest always)."""
+    key = REFERENCE_TYPES.get(kind_of(ob) or "")
+    return key is None or bool(getattr(scene.surfcore_pick_opts, key))
+
+
+def reference_set(context, ob, level):
+    """Pick Reference's Level: what a click on the reference object `ob` picks."""
+    if level == "GROUP":
+        g = top_group(ob)
+        return group_members(g) if g is not None else [ob]
+    lib = reference_library(ob)
+    obs = [o for o in context.visible_objects if reference_library(o) == lib and kind_of(o) is not None
+           and reference_allowed(o, context.scene)]
+    if level == "LAYER":
+        lay = layer_of(ob)
+        obs = [o for o in obs if layer_of(o) == lay]
+    return obs or [ob]
 
 
 def is_templated(ob):
@@ -101,10 +137,10 @@ def is_templated(ob):
 
 def matches(ob, mode):
     api = _api()
-    if ob.get(api["DISPLAY_KEY"]):
+    if ob.get(api["DISPLAY_KEY"]) or ob.get("sc_symm_of"):
         return False
     if mode == "REFERENCE":
-        return is_reference(ob)
+        return is_reference(ob) and reference_allowed(ob, bpy.context.scene)
     if is_reference(ob):                         # as Alias: reference objects only with Pick Reference
         return False
     if mode == "TEMPLATE":
@@ -147,8 +183,8 @@ def kind_of(ob):
     """Alias' object type for Pick Component: CURVE, SURFACE, SHELL, MESH, CONSTRUCTION, LIGHT, SECTION
     (point clouds, Alias' scan data), LOCATOR or OTHER; None for what is never picked itself (displays, groups)."""
     api = _api()
-    if ob.get(api["DISPLAY_KEY"]) or ob.get("sc_group"):
-        return None
+    if ob.get(api["DISPLAY_KEY"]) or ob.get("sc_group") or ob.get("sc_symm_of"):
+        return None              # (sc_symm_of: a layer's symmetrical half, layersymm.py)
     if "sc_locator" in ob:
         return "LOCATOR"
     if ob.get("sc_construction"):
@@ -634,6 +670,14 @@ class SURFCORE_OT_pick_click(bpy.types.Operator):
             what = f"shader {shader_of(ob)}" if mode == "SHADER" else f"layer {getattr(layer_of(ob), 'name', '?')}"
             self.report({'INFO'}, f"{len(obs)} object(s) with the {what}")
             return {'FINISHED'}
+        if mode == "REFERENCE" and context.scene.surfcore_pick_opts.ref_level != "OBJECT":
+            obs = reference_set(context, ob, context.scene.surfcore_pick_opts.ref_level)
+            how = self.how
+            if how == "TOGGLE":
+                how = "REMOVE" if ob.select_get() else "ADD"
+            apply_pick(context, obs, how)
+            self.report({'INFO'}, f"Pick Reference: {len(obs)} object(s)")
+            return {'FINISHED'}
         g = top_group(ob) if mode == "OBJECT" else None
         if g is not None:               # Alias' Pick Object picks the whole top-level group
             how = self.how
@@ -833,6 +877,11 @@ class SurfcorePickOptions(bpy.types.PropertyGroup):
     measurement: _bool("Measurement", "Distance, angle, radius and closest-point locators")
     deviation: _bool("Deviation", "Deviation locators (Curve to Curve ..., Gap Check)")
     loc_others: _bool("Others", "The other locators (annotations, continuity)")
+    ref_curves: _bool("Curves", "Curves of reference files")
+    ref_surfaces: _bool("Surfaces", "Surfaces of reference files")
+    ref_shells: _bool("Shells", "Shells of reference files")
+    ref_meshes: _bool("Meshes", "Meshes of reference files")
+    ref_level: EnumProperty(name="Level", items=REFERENCE_LEVELS, default="OBJECT")
 
 
 class _OptionsOp:
@@ -902,6 +951,29 @@ class SURFCORE_OT_pick_locator(_OptionsOp, bpy.types.Operator):
     measurement: _bool("Measurement", "Distance, angle, radius and closest-point locators")
     deviation: _bool("Deviation", "Deviation locators (Curve to Curve ..., Gap Check)")
     loc_others: _bool("Others", "The other locators (annotations, continuity)")
+
+
+class SURFCORE_OT_pick_reference(_OptionsOp, bpy.types.Operator):
+    """Pick Reference: pick the objects of reference files (in Blender: linked from other .blend files) of the
+    types set in the option box; no other pick tool picks them"""
+    bl_idname = "surfcore.pick_reference"
+    bl_label = "Pick Reference"
+    bl_options = {'REGISTER', 'UNDO'}
+    MODE = "REFERENCE"
+    NAMES = ("ref_curves", "ref_surfaces", "ref_shells", "ref_meshes", "ref_level")
+
+    ref_curves: _bool("Curves", "Curves of reference files")
+    ref_surfaces: _bool("Surfaces", "Surfaces of reference files")
+    ref_shells: _bool("Shells", "Shells of reference files")
+    ref_meshes: _bool("Meshes", "Meshes of reference files")
+    ref_level: EnumProperty(name="Level", items=REFERENCE_LEVELS, default="OBJECT")
+
+    def draw(self, context):
+        lay = self.layout
+        g = lay.grid_flow(columns=2, even_columns=True, row_major=True)
+        for n in ("ref_curves", "ref_surfaces", "ref_shells", "ref_meshes"):
+            g.prop(self, n)
+        lay.prop(self, "ref_level")
 
 
 class SURFCORE_OT_pick_all(bpy.types.Operator):
@@ -1502,7 +1574,8 @@ class SURFCORE_OT_use_tool(bpy.types.Operator):
         return {'FINISHED'}
 
 
-CLASSES = (SurfcorePickOptions, SURFCORE_OT_pick_component, SURFCORE_OT_pick_locator, SURFCORE_OT_pick_all,
+CLASSES = (SurfcorePickOptions, SURFCORE_OT_pick_component, SURFCORE_OT_pick_locator, SURFCORE_OT_pick_reference,
+           SURFCORE_OT_pick_all,
            SURFCORE_OT_mouse, SURFCORE_OT_use_tool, SURFCORE_OT_pick_click, SURFCORE_OT_pick_visible, SURFCORE_OT_selection_set, SURFCORE_OT_pick_nothing, SURFCORE_OT_pick_mode, SURFCORE_OT_toggle_template,
            SURFCORE_OT_toggle_shade, SURFCORE_OT_controls, SURFCORE_OT_visibility, SURFCORE_OT_center_pivot,
            SURFCORE_OT_query_edit, SURFCORE_OT_transform_cv, SURFCORE_OT_move_pivot)
@@ -1512,7 +1585,7 @@ def register():
     bpy.types.Scene.surfcore_pick_mode = EnumProperty(name="Pick mode", items=PICK_MODES, default="OBJECT")
     from .prompts import _options_box
     for c in CLASSES:
-        if c in (SURFCORE_OT_pick_component, SURFCORE_OT_pick_locator):
+        if c in (SURFCORE_OT_pick_component, SURFCORE_OT_pick_locator, SURFCORE_OT_pick_reference):
             _options_box(c)                     # the palette circle opens their options (Alias' option box)
         bpy.utils.register_class(c)
     bpy.types.Scene.surfcore_pick_opts = bpy.props.PointerProperty(type=SurfcorePickOptions)

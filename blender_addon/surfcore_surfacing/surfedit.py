@@ -1315,22 +1315,44 @@ class SURFCORE_OT_symmetry_align(_SEdit, bpy.types.Operator):
         return self.each(context, fn)
 
 
+def mirror_surface(s_world, plane, loops=None):
+    """The mirror image of a world-space surface across the plane X, Y or Z = 0, its u reversed so the normals face
+    outwards; its trim loops (uv) reflected with it. Returns (surface, loops)."""
+    k = "XYZ".index(plane)
+    H = _hull(s_world)
+    H[:, :, k] *= -1
+    m = reverse_u(_with_hull(s_world, H))
+    if loops:
+        ku = s_world[2]
+        top = ku[0] + ku[-1]
+        loops = [[(top - float(q[0]), float(q[1])) for q in reversed(lp)] for lp in loops]
+    return m, loops
+
+
 class SURFCORE_OT_mirror(_SEdit, bpy.types.Operator):
-    """Symmetric modelling: mirrored copies of the picked surfaces across a plane"""
+    """Symmetric Modeling: mirror images of the picked surfaces across a plane (their trims too); with history they
+    follow their originals live, as Alias' symmetric objects"""
     bl_idname = "surfcore.mirror"
     bl_label = "Mirror"
     plane: EnumProperty(name="Plane", items=PLANES, default="Y")
+    create_history: BoolProperty(name="Create History", default=True,
+                                 description="The mirror image follows its original when that changes (Alias' "
+                                             "symmetric objects); off: a plain copy")
 
     def execute(self, context):
-        k = "XYZ".index(self.plane)
+        from .importing import TRIM_KEY
         made = []
         for o in picked_surfaces(context):
-            s = sworld(o)
-            H = _hull(s)
-            H[:, :, k] *= -1
-            m = reverse_u(_with_hull(s, H))          # keep the normals facing outwards
-            made.append(new_surface(context, o.name + " mirror", m, o))
-            made[-1]["sc_mirror_of"] = o.name
+            if self.create_history:
+                from .surftools import make_or_update
+                spec = {"tool": "MIRROR", "curves": [], "surfaces": [o.name], "plane": self.plane}
+                m = make_or_update(None, spec, o.name + " mirror", o.users_collection)
+            else:
+                loops = json.loads(o[TRIM_KEY])["loops"] if TRIM_KEY in o else None
+                S, loops = mirror_surface(sworld(o), self.plane, loops)
+                m = new_surface(context, o.name + " mirror", S, o, loops)
+            m["sc_mirror_of"] = o.name
+            made.append(m)
         _select(context, made)
         return {'FINISHED'} if made else {'CANCELLED'}
 
