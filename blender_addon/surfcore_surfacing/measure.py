@@ -183,6 +183,11 @@ def update_locators(context, names):
             d = json.loads(ob[LOC_KEY])
         except ValueError:
             continue
+        live = d.get("live")
+        if live and names & set(live.get("inputs", [])):     # a deviation locator (diagnose.py)
+            from .diagnose import remeasure
+            remeasure(context, ob)
+            continue
         refs = d.get("refs") or []
         if not (any(r and r.get("obj") in names for r in refs) or d.get("on") in names):
             continue

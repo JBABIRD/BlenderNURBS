@@ -1862,6 +1862,39 @@ def _(ic):
     ic.line(list(q) + [q[0]], SRF, 3)
 
 
+@icon("Subdiv")
+def _(ic):
+    # a rounded box (a subdivision object) inside its square cage
+    q = [(10, 54), (54, 54), (54, 10), (10, 10)]
+    ic.line(q + [q[0]], (150, 150, 150), 2)
+    pts = [(32 + 18 * abs(math.cos(2 * math.pi * t / 40)) ** 0.6 * (1 if math.cos(2 * math.pi * t / 40) >= 0 else -1),
+            32 + 18 * abs(math.sin(2 * math.pi * t / 40)) ** 0.6 * (1 if math.sin(2 * math.pi * t / 40) >= 0 else -1))
+           for t in range(41)]
+    ic.fill(pts, (90, 170, 220), 255)
+    ic.line(pts, (40, 90, 140), 2.5)
+
+
+@icon("Subdiv Edge Loop")
+def _(ic):
+    # a cage grid with one edge loop highlighted
+    q = [(8, 54), (56, 54), (56, 10), (8, 10)]
+    for t in (0, 1 / 3, 2 / 3, 1):
+        ic.line([bilin(q, t, 0), bilin(q, t, 1)], (150, 150, 150), 2)
+        ic.line([bilin(q, 0, t), bilin(q, 1, t)], (150, 150, 150), 2)
+    ic.line([bilin(q, 0, 1 / 3), bilin(q, 1, 1 / 3)], (255, 200, 40), 4)
+
+
+@icon("Subdiv Loop From Edge")
+def _(ic):
+    # one picked edge grown into its loop
+    q = [(8, 54), (56, 54), (56, 10), (8, 10)]
+    for t in (0, 1 / 3, 2 / 3, 1):
+        ic.line([bilin(q, t, 0), bilin(q, t, 1)], (150, 150, 150), 2)
+        ic.line([bilin(q, 0, t), bilin(q, 1, t)], (150, 150, 150), 2)
+    ic.line([bilin(q, 0, 2 / 3), bilin(q, 1, 2 / 3)], (255, 200, 40), 2.5)
+    ic.line([bilin(q, 1 / 3, 2 / 3), bilin(q, 2 / 3, 2 / 3)], (255, 120, 20), 5)
+
+
 @icon("Box Mode")
 def _(ic):
     # a control cage shaded flat grey

@@ -1,8 +1,8 @@
-<svg xmlns='http://www.w3.org/2000/svg' width='1216' height='278' viewBox='0 0 1216 278'>
-<rect width='1216' height='278' rx='10' fill='#f6f8fa' stroke='#d0d7de'/>
+<svg xmlns='http://www.w3.org/2000/svg' width='1216' height='326' viewBox='0 0 1216 326'>
+<rect width='1216' height='326' rx='10' fill='#f6f8fa' stroke='#d0d7de'/>
 <text x='12' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='15' font-weight='600' fill='#1f2328'>Pick</text>
-<text x='202' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='12' fill='#59636e'>24 tools</text>
-<g transform='translate(904,12)'><rect x='0.0' y='0' width='250.0' height='12' fill='#1a9850'><title>Built and checked: 20</title></rect><rect x='250.0' y='0' width='37.5' height='12' fill='#91cf60'><title>Prototype, smoke-tested: 3</title></rect><rect x='287.5' y='0' width='12.5' height='12' fill='#fc8d59'><title>Partly built: 1</title></rect></g>
+<text x='202' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='12' fill='#59636e'>27 tools</text>
+<g transform='translate(904,12)'><rect x='0.0' y='0' width='222.2' height='12' fill='#1a9850'><title>Built and checked: 20</title></rect><rect x='222.2' y='0' width='66.7' height='12' fill='#91cf60'><title>Prototype, smoke-tested: 6</title></rect><rect x='288.9' y='0' width='11.1' height='12' fill='#fc8d59'><title>Partly built: 1</title></rect></g>
 <g><title>Nothing: Built and checked, v0.124.0</title><rect x='12' y='34' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='22' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Nothing</text>
 <text x='22' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.124.0 · Alias</text></g>
@@ -39,40 +39,49 @@
 <g><title>Face: Built and checked, v0.124.0</title><rect x='252' y='130' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='262' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Face</text>
 <text x='262' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.124.0 · Alias</text></g>
-<g><title>Curve on Surface: Built and checked, v0.124.0</title><rect x='492' y='130' width='232' height='40' rx='6' fill='#1a9850'/>
-<text x='502' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Curve on Surface</text>
-<text x='502' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.124.0 · Alias</text></g>
-<g><title>Cloud: Built and checked, v0.124.0</title><rect x='732' y='130' width='232' height='40' rx='6' fill='#1a9850'/>
-<text x='742' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Cloud</text>
-<text x='742' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.124.0 · Alias</text></g>
-<g><title>All Objects/Lights: Built and checked, v0.124.0</title><rect x='972' y='130' width='232' height='40' rx='6' fill='#1a9850'/>
-<text x='982' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>All Objects/Lights</text>
-<text x='982' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.124.0 · Alias</text></g>
-<g><title>Pick by Shader: Built and checked, v0.124.0</title><rect x='12' y='178' width='232' height='40' rx='6' fill='#1a9850'/>
-<text x='22' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Pick by Shader</text>
+<g><title>Subdiv: Prototype, smoke-tested, v0.145.0</title><rect x='492' y='130' width='232' height='40' rx='6' fill='#91cf60'/>
+<text x='502' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Subdiv</text>
+<text x='502' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.145.0</text></g>
+<g><title>Subdiv Edge Loop: Prototype, smoke-tested, v0.145.0</title><rect x='732' y='130' width='232' height='40' rx='6' fill='#91cf60'/>
+<text x='742' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Subdiv Edge Loop</text>
+<text x='742' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.145.0</text></g>
+<g><title>Subdiv Loop From Edge: Prototype, smoke-tested, v0.145.0</title><rect x='972' y='130' width='232' height='40' rx='6' fill='#91cf60'/>
+<text x='982' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Subdiv Loop From Edge</text>
+<text x='982' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.145.0</text></g>
+<g><title>Curve on Surface: Built and checked, v0.124.0</title><rect x='12' y='178' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='22' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Curve on Surface</text>
 <text x='22' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.124.0 · Alias</text></g>
-<g><title>Pick by Layer: Built and checked, v0.124.0</title><rect x='252' y='178' width='232' height='40' rx='6' fill='#1a9850'/>
-<text x='262' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Pick by Layer</text>
+<g><title>Cloud: Built and checked, v0.124.0</title><rect x='252' y='178' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='262' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Cloud</text>
 <text x='262' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.124.0 · Alias</text></g>
-<g><title>Curves: Built and checked, v0.124.0</title><rect x='492' y='178' width='232' height='40' rx='6' fill='#1a9850'/>
-<text x='502' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Curves</text>
+<g><title>All Objects/Lights: Built and checked, v0.124.0</title><rect x='492' y='178' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='502' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>All Objects/Lights</text>
 <text x='502' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.124.0 · Alias</text></g>
-<g><title>Surfaces: Built and checked, v0.124.0</title><rect x='732' y='178' width='232' height='40' rx='6' fill='#1a9850'/>
-<text x='742' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Surfaces</text>
+<g><title>Pick by Shader: Built and checked, v0.124.0</title><rect x='732' y='178' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='742' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Pick by Shader</text>
 <text x='742' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.124.0 · Alias</text></g>
-<g><title>Locator: Built and checked, v0.124.0</title><rect x='972' y='178' width='232' height='40' rx='6' fill='#1a9850'/>
-<text x='982' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Locator</text>
+<g><title>Pick by Layer: Built and checked, v0.124.0</title><rect x='972' y='178' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='982' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Pick by Layer</text>
 <text x='982' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.124.0 · Alias</text></g>
-<g><title>Pick Visible: Built and checked, v0.124.0</title><rect x='12' y='226' width='232' height='40' rx='6' fill='#1a9850'/>
-<text x='22' y='243' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Pick Visible</text>
+<g><title>Curves: Built and checked, v0.124.0</title><rect x='12' y='226' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='22' y='243' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Curves</text>
 <text x='22' y='258' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.124.0 · Alias</text></g>
-<g><title>Pick Chain: Built and checked</title><rect x='252' y='226' width='232' height='40' rx='6' fill='#1a9850'/>
-<text x='262' y='243' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Pick Chain</text>
-<text x='262' y='258' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked</text></g>
-<g><title>Grow Current Selection: Built and checked</title><rect x='492' y='226' width='232' height='40' rx='6' fill='#1a9850'/>
-<text x='502' y='243' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Grow Current Selection</text>
-<text x='502' y='258' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked</text></g>
-<g><title>Shrink Current Selection: Built and checked</title><rect x='732' y='226' width='232' height='40' rx='6' fill='#1a9850'/>
-<text x='742' y='243' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Shrink Current Selection</text>
-<text x='742' y='258' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked</text></g>
+<g><title>Surfaces: Built and checked, v0.124.0</title><rect x='252' y='226' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='262' y='243' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Surfaces</text>
+<text x='262' y='258' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.124.0 · Alias</text></g>
+<g><title>Locator: Built and checked, v0.124.0</title><rect x='492' y='226' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='502' y='243' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Locator</text>
+<text x='502' y='258' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.124.0 · Alias</text></g>
+<g><title>Pick Visible: Built and checked, v0.124.0</title><rect x='732' y='226' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='742' y='243' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Pick Visible</text>
+<text x='742' y='258' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.124.0 · Alias</text></g>
+<g><title>Pick Chain: Built and checked</title><rect x='972' y='226' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='982' y='243' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Pick Chain</text>
+<text x='982' y='258' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked</text></g>
+<g><title>Grow Current Selection: Built and checked</title><rect x='12' y='274' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='22' y='291' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Grow Current Selection</text>
+<text x='22' y='306' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked</text></g>
+<g><title>Shrink Current Selection: Built and checked</title><rect x='252' y='274' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='262' y='291' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Shrink Current Selection</text>
+<text x='262' y='306' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked</text></g>
 </svg>

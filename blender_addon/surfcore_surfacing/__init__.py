@@ -36,7 +36,7 @@ from . import curves, degree_ui, importing, mmenus, picking, surftools
 from . import cadio
 from . import curveval
 from . import boxmode, clayshade, floatopts, icons, isoangle, isophotes, layers, layersymm, lighttunnel
-from . import orientation
+from . import isocurves, orientation, subdivpick
 from . import usertexture
 from . import zebra as zebra_shade
 from . import blendedit, cos, curveedit, diagnose, edges, editpoints, evaluate, fourpoint, handles, keypoints, measure, meshfit, meshtools, palette, panelgap, place, profileblend, prompts, shellbool, sketch, stitchseam, filletradius, surfedit, symfillet, trimtool, tuboffset, units
@@ -1792,6 +1792,8 @@ def register():
     lighttunnel.register()
     layersymm.register()
     layers.register()
+    subdivpick.register()
+    isocurves.register()
     usertexture.register()
     boxmode.register()
     zebra_shade.register()
@@ -1826,6 +1828,8 @@ def unregister():
     clayshade.unregister()
     orientation.unregister()
     zebra_shade.unregister()
+    isocurves.unregister()
+    subdivpick.unregister()
     layers.unregister()
     layersymm.unregister()
     boxmode.unregister()

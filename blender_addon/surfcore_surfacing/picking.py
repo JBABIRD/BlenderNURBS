@@ -40,6 +40,7 @@ PICK_MODES = [
                                "single objects inside groups"),
     ("FACE", "Face", "Pick the four corner CVs of a hull face (Controls ON)"),
     ("CLOUD", "Cloud", "Pick point clouds (a click on one of its points picks the whole cloud)"),
+    ("SUBDIV", "Subdiv", "Pick subdivision objects only (meshes with a Subdivision Surface modifier)"),
     ("SHADER", "Pick by Shader", "A click on a surface picks every surface with the same shader (material)"),
     ("LAYER", "Pick by Layer", "A click on an object picks every object on the same layer (collection)"),
     ("VISIBLE", "Pick Visible", "Pick the surfaces and meshes that are seen: a box picks only what is not hidden "
@@ -174,6 +175,9 @@ def matches(ob, mode):
         return component_allowed(ob, bpy.context.scene)
     if mode == "CLOUD":
         return is_cloud(ob)
+    if mode == "SUBDIV":
+        from .subdivpick import is_subdiv
+        return is_subdiv(ob)
     if mode in ("SHADER", "VISIBLE"):
         return kind_of(ob) in ("SURFACE", "SHELL", "MESH")
     return ob.type in {'MESH', 'CURVE', 'SURFACE', 'EMPTY', 'LIGHT', 'CAMERA', 'POINTCLOUD'}
