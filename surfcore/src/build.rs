@@ -980,14 +980,24 @@ pub fn fillet_width(a: &NurbsSurface, b: &NurbsSurface, width: FilletWidth, sect
     last
 }
 
-/// The fillet whose ball radius at every station is `law(s, na, nb)` (s = 0..1 between the ends of the
-/// contacts on the originals, na / nb the unit normals toward the ball at the contacts). `rmin` /
-/// `rmax` estimate the radii (extension of the inputs, the starting centre line, the tolerance).
-/// Returns the fillet cut to the edges, the contact polylines and the smallest and largest radius used.
+/// The ball stations of a fillet whose radius follows `law` (see [`fillet_law`]): the inputs extended, the
+/// chord parameters of the spine, the part between the contacts' ends on the originals (t0 .. t1), and per
+/// station the ball's centre, radius, contact points and their uv on the extended inputs.
+struct LawStations {
+    ae: NurbsSurface,
+    be: NurbsSurface,
+    t: Vec<f64>,
+    t0: f64,
+    t1: f64,
+    moved: Vec<Vec3>,
+    radii: Vec<f64>,
+    contacts: Vec<(Vec3, Vec3)>,
+    uvs: Vec<((f64, f64), (f64, f64))>,
+}
+
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
-fn fillet_law(a: &NurbsSurface, b: &NurbsSurface, rmin: f64, rmax: f64, law: &dyn Fn(f64, Vec3, Vec3) -> f64, section: &Section, side_a: f64, side_b: f64, tol: f64) -> Result<(NurbsSurface, Vec<(f64, f64)>, Vec<(f64, f64)>, (f64, f64)), Error> {
+fn law_stations(a: &NurbsSurface, b: &NurbsSurface, rmin: f64, rmax: f64, law: &dyn Fn(f64, Vec3, Vec3) -> f64, side_a: f64, side_b: f64) -> Result<LawStations, Error> {
     let rm = 0.5 * (rmin + rmax);
-    let tol = if tol > 0.0 { tol } else { FILLET_TOL_PER_RADIUS * rmin };
     let extend_all = |s: &NurbsSurface| -> Result<NurbsSurface, Error> {
         let mut e = s.clone();
         for edge in ["U0", "U1", "V0", "V1"] {
@@ -1063,6 +1073,40 @@ fn fillet_law(a: &NurbsSurface, b: &NurbsSurface, rmin: f64, rmax: f64, law: &dy
         contacts.push((fa, fb));
         uvs.push((pa, pb));
     }
+    Ok(LawStations { ae, be, t, t0, t1, moved, radii, contacts, uvs })
+}
+
+/// One station of a variable fillet for its radius manipulators: (s = 0 .. 1 along the fillet as its radius
+/// law counts it, ball centre, contact on the first surface, contact on the second, radius).
+pub type FilletStation = (f64, Vec3, Vec3, Vec3, f64);
+
+/// The stations of [`fillet_variable_points`] between its ends (s from 0 to 1), without building the
+/// fillet: where the radius points lie along it, and its sections (Alias' Variable Fillets manipulators).
+pub fn fillet_variable_stations(a: &NurbsSurface, b: &NurbsSurface, radii: &[(f64, f64)], side_a: f64, side_b: f64) -> Result<Vec<FilletStation>, Error> {
+    let mut pts: Vec<(f64, f64)> = radii.to_vec();
+    pts.sort_by(|x, y| x.0.partial_cmp(&y.0).unwrap_or(std::cmp::Ordering::Equal));
+    if pts.is_empty() || pts.iter().any(|p| !(p.1 > 0.0)) {
+        return Err(Error::Invalid("fillet radii must be positive".into()));
+    }
+    let rmin = pts.iter().map(|p| p.1).fold(f64::MAX, f64::min);
+    let rmax = pts.iter().map(|p| p.1).fold(0.0, f64::max);
+    let law = |s: f64, _na: Vec3, _nb: Vec3| radius_law(&pts, s);
+    let st = law_stations(a, b, rmin, rmax, &law, side_a, side_b)?;
+    Ok((0..st.moved.len())
+        .map(|k| ((st.t[k] - st.t0) / (st.t1 - st.t0), st.moved[k], st.contacts[k].0, st.contacts[k].1, st.radii[k]))
+        .filter(|x| x.0 >= -1e-9 && x.0 <= 1.0 + 1e-9)
+        .collect())
+}
+
+/// The fillet whose ball radius at every station is `law(s, na, nb)` (s = 0..1 between the ends of the
+/// contacts on the originals, na / nb the unit normals toward the ball at the contacts). `rmin` /
+/// `rmax` estimate the radii (extension of the inputs, the starting centre line, the tolerance).
+/// Returns the fillet cut to the edges, the contact polylines and the smallest and largest radius used.
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
+fn fillet_law(a: &NurbsSurface, b: &NurbsSurface, rmin: f64, rmax: f64, law: &dyn Fn(f64, Vec3, Vec3) -> f64, section: &Section, side_a: f64, side_b: f64, tol: f64) -> Result<(NurbsSurface, Vec<(f64, f64)>, Vec<(f64, f64)>, (f64, f64)), Error> {
+    let tol = if tol > 0.0 { tol } else { FILLET_TOL_PER_RADIUS * rmin };
+    let LawStations { ae, be, t, t0, t1, moved, radii, contacts, uvs } = law_stations(a, b, rmin, rmax, law, side_a, side_b)?;
+    let n = moved.len();
     let mut sections = Vec::with_capacity(n);
     let mut proto = None;
     for k in 0..n {

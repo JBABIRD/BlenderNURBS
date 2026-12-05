@@ -695,6 +695,19 @@ fn surface_fillet_variable(a: SurfT, b: SurfT, r0: f64, r1: f64, side_a: f64, si
     Ok((from_surface(&s), ua, ub))
 }
 
+/// The stations of a variable fillet (radius manipulators): list of (s 0..1, centre, contact a, contact b, radius).
+#[pyfunction]
+#[pyo3(signature = (a, b, r0, r1, side_a, side_b, mids = Vec::new()))]
+#[allow(clippy::type_complexity)]
+fn surface_fillet_variable_stations(a: SurfT, b: SurfT, r0: f64, r1: f64, side_a: f64, side_b: f64, mids: Vec<(f64, f64)>) -> PyResult<Vec<(f64, P3, P3, P3, f64)>> {
+    let (a, b) = (to_surface(a)?, to_surface(b)?);
+    let mut pts = vec![(0.0, r0)];
+    pts.extend(mids);
+    pts.push((1.0, r1));
+    let st = surfcore::build::fillet_variable_stations(&a, &b, &pts, side_a, side_b).map_err(err)?;
+    Ok(st.into_iter().map(|(s, c, fa, fb, r)| (s, a3(c), a3(fa), a3(fb), r)).collect())
+}
+
 /// A fillet section by Alias' Section Type name.
 fn section_of(name: &str, form: f64) -> surfcore::build::Section {
     use surfcore::build::Section;
@@ -846,6 +859,7 @@ fn surfcore_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(surface_rebuild, m)?)?;
     m.add_function(wrap_pyfunction!(surface_to_bezier, m)?)?;
     m.add_function(wrap_pyfunction!(surface_closest, m)?)?;
+    m.add_function(wrap_pyfunction!(surface_fillet_variable_stations, m)?)?;
     m.add_function(wrap_pyfunction!(project_curve, m)?)?;
     m.add_function(wrap_pyfunction!(intersect_surfaces, m)?)?;
     m.add_function(wrap_pyfunction!(read_step, m)?)?;

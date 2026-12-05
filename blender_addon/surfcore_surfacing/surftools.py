@@ -1393,6 +1393,10 @@ class SURFCORE_OT_surface_fillet(_CurveTool, bpy.types.Operator):
         if self.set_a and self.set_b:
             return self.execute(context)
         picked = _input_surfaces(context)
+        from .filletradius import is_variable_fillet, start_later
+        if len(picked) == 1 and is_variable_fillet(picked[0]):   # a variable fillet: its radius manipulators
+            start_later(picked[0].name)
+            return {'CANCELLED'}
         if len(picked) == 2:                  # one surface per side picked already: build at once
             self.set_a, self.set_b = json.dumps([picked[0].name]), json.dumps([picked[1].name])
             return self.execute(context)
@@ -1487,8 +1491,13 @@ class SURFCORE_OT_surface_fillet(_CurveTool, bpy.types.Operator):
             if not one_each:
                 self.report({'WARNING'}, "Surface Fillet: Variable radius needs one surface per side")
                 return {'CANCELLED'}
-            return make_fillet(self, context, [A[0], B[0]], "G1_CIRCULAR", self.radius, self.form, self.flip_a,
-                               self.flip_b, self.trim, {"end_radius": self.end_radius, "mids": self._mids(context)})
+            res = make_fillet(self, context, [A[0], B[0]], "G1_CIRCULAR", self.radius, self.form, self.flip_a,
+                              self.flip_b, self.trim, {"end_radius": self.end_radius, "mids": self._mids(context)})
+            fil = context.view_layer.objects.active
+            if res == {'FINISHED'} and fil is not None and (self.options.is_invoke or self.options.is_repeat):
+                from .filletradius import start_later      # Alias: the radius manipulators along the fillet
+                start_later(fil.name)
+            return res
         if self.construction == "ARC_CHORD":
             if not one_each:
                 self.report({'WARNING'}, "Surface Fillet: Arc (Chord) needs one surface per side")
