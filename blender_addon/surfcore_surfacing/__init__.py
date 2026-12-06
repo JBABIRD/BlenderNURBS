@@ -42,6 +42,8 @@ from . import history
 from . import visualclip
 from . import isoparms
 from . import groups
+from . import orient
+from . import dynmeasure
 from . import zebra as zebra_shade
 from . import blendedit, cos, curveedit, diagnose, edges, editpoints, evaluate, fourpoint, handles, keypoints, measure, meshfit, meshtools, palette, panelgap, place, profileblend, prompts, shellbool, sketch, stitchseam, filletradius, surfedit, symfillet, trimtool, tuboffset, units
 
@@ -1810,6 +1812,8 @@ def register():
     visualclip.register()
     isoparms.register()
     groups.register()
+    orient.register()
+    dynmeasure.register()
     layers.register()
     subdivpick.register()
     isocurves.register()
@@ -1850,6 +1854,8 @@ def unregister():
     isocurves.unregister()
     subdivpick.unregister()
     layers.unregister()
+    dynmeasure.unregister()
+    orient.unregister()
     groups.unregister()
     isoparms.unregister()
     visualclip.unregister()

@@ -1,8 +1,8 @@
 <svg xmlns='http://www.w3.org/2000/svg' width='1216' height='278' viewBox='0 0 1216 278'>
 <rect width='1216' height='278' rx='10' fill='#f6f8fa' stroke='#d0d7de'/>
 <text x='12' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='15' font-weight='600' fill='#1f2328'>Evaluate</text>
-<text x='202' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='12' fill='#59636e'>21 tools</text>
-<g transform='translate(904,12)'><rect x='0.0' y='0' width='85.7' height='12' fill='#1a9850'><title>Built and checked: 6</title></rect><rect x='85.7' y='0' width='128.6' height='12' fill='#91cf60'><title>Prototype, smoke-tested: 9</title></rect><rect x='214.3' y='0' width='85.7' height='12' fill='#fc8d59'><title>Partly built: 6</title></rect></g>
+<text x='202' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='12' fill='#59636e'>22 tools</text>
+<g transform='translate(904,12)'><rect x='0.0' y='0' width='81.8' height='12' fill='#1a9850'><title>Built and checked: 6</title></rect><rect x='81.8' y='0' width='136.4' height='12' fill='#91cf60'><title>Prototype, smoke-tested: 10</title></rect><rect x='218.2' y='0' width='81.8' height='12' fill='#fc8d59'><title>Partly built: 6</title></rect></g>
 <g><title>Surface Continuity: Partly built, v0.92.0</title><rect x='12' y='34' width='232' height='40' rx='6' fill='#fc8d59'/>
 <text x='22' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a1400'>Surface Continuity</text>
 <text x='22' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.92.0 · Alias</text></g>
@@ -30,40 +30,43 @@
 <g><title>Deviation Map: Prototype, smoke-tested, v0.104.0</title><rect x='732' y='82' width='232' height='40' rx='6' fill='#91cf60'/>
 <text x='742' y='99' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Deviation Map</text>
 <text x='742' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.104.0</text></g>
-<g><title>Visual Clip: Prototype, smoke-tested, v0.146.0</title><rect x='972' y='82' width='232' height='40' rx='6' fill='#91cf60'/>
-<text x='982' y='99' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Visual Clip</text>
-<text x='982' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.146.0</text></g>
-<g><title>Random Color: Prototype, smoke-tested, v0.128.0</title><rect x='12' y='130' width='232' height='40' rx='6' fill='#91cf60'/>
-<text x='22' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Random Color</text>
-<text x='22' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.128.0 · Al…</text></g>
-<g><title>Light Tunnel: Prototype, smoke-tested, v0.142.0</title><rect x='252' y='130' width='232' height='40' rx='6' fill='#91cf60'/>
-<text x='262' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Light Tunnel</text>
-<text x='262' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.142.0</text></g>
-<g><title>Clay w/ AO: Prototype, smoke-tested, v0.133.0</title><rect x='492' y='130' width='232' height='40' rx='6' fill='#91cf60'/>
-<text x='502' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Clay w/ AO</text>
-<text x='502' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.133.0</text></g>
-<g><title>User Defined Texture: Prototype, smoke-tested, v0.142.0</title><rect x='732' y='130' width='232' height='40' rx='6' fill='#91cf60'/>
-<text x='742' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>User Defined Texture</text>
-<text x='742' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.142.0</text></g>
-<g><title>Box Mode: Prototype, smoke-tested, v0.142.0</title><rect x='972' y='130' width='232' height='40' rx='6' fill='#91cf60'/>
-<text x='982' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Box Mode</text>
+<g><title>Dynamic Measurement: Prototype, smoke-tested, v0.148.0</title><rect x='972' y='82' width='232' height='40' rx='6' fill='#91cf60'/>
+<text x='982' y='99' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Dynamic Measurement</text>
+<text x='982' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.148.0</text></g>
+<g><title>Visual Clip: Prototype, smoke-tested, v0.146.0</title><rect x='12' y='130' width='232' height='40' rx='6' fill='#91cf60'/>
+<text x='22' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Visual Clip</text>
+<text x='22' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.146.0</text></g>
+<g><title>Random Color: Prototype, smoke-tested, v0.128.0</title><rect x='252' y='130' width='232' height='40' rx='6' fill='#91cf60'/>
+<text x='262' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Random Color</text>
+<text x='262' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.128.0 · Al…</text></g>
+<g><title>Light Tunnel: Prototype, smoke-tested, v0.142.0</title><rect x='492' y='130' width='232' height='40' rx='6' fill='#91cf60'/>
+<text x='502' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Light Tunnel</text>
+<text x='502' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.142.0</text></g>
+<g><title>Clay w/ AO: Prototype, smoke-tested, v0.133.0</title><rect x='732' y='130' width='232' height='40' rx='6' fill='#91cf60'/>
+<text x='742' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Clay w/ AO</text>
+<text x='742' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.133.0</text></g>
+<g><title>User Defined Texture: Prototype, smoke-tested, v0.142.0</title><rect x='972' y='130' width='232' height='40' rx='6' fill='#91cf60'/>
+<text x='982' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>User Defined Texture</text>
 <text x='982' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.142.0</text></g>
-<g><title>Show Orientation: Built and checked, v0.127.0</title><rect x='12' y='178' width='232' height='40' rx='6' fill='#1a9850'/>
-<text x='22' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Show Orientation</text>
-<text x='22' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.127.0 · Alias</text></g>
-<g><title>Horizontal/Vertical: Built and checked, v0.126.0</title><rect x='252' y='178' width='232' height='40' rx='6' fill='#1a9850'/>
-<text x='262' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Horizontal/Vertical</text>
-<text x='262' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.126.0 · Alias</text></g>
-<g><title>Iso Angle: Built and checked, v0.125.0</title><rect x='492' y='178' width='232' height='40' rx='6' fill='#1a9850'/>
-<text x='502' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Iso Angle</text>
-<text x='502' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.125.0 · Alias</text></g>
-<g><title>Isophotes: Built and checked, v0.123.0</title><rect x='732' y='178' width='232' height='40' rx='6' fill='#1a9850'/>
-<text x='742' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Isophotes</text>
-<text x='742' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.123.0 · Alias</text></g>
-<g><title>Draft Angle: Built and checked, v0.120.0</title><rect x='972' y='178' width='232' height='40' rx='6' fill='#1a9850'/>
-<text x='982' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Draft Angle</text>
-<text x='982' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.120.0 · Alias</text></g>
-<g><title>Curvature Evaluation: Built and checked, v0.119.0</title><rect x='12' y='226' width='232' height='40' rx='6' fill='#1a9850'/>
-<text x='22' y='243' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Curvature Evaluation</text>
-<text x='22' y='258' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.119.0 · Alias</text></g>
+<g><title>Box Mode: Prototype, smoke-tested, v0.142.0</title><rect x='12' y='178' width='232' height='40' rx='6' fill='#91cf60'/>
+<text x='22' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Box Mode</text>
+<text x='22' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.142.0</text></g>
+<g><title>Show Orientation: Built and checked, v0.127.0</title><rect x='252' y='178' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='262' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Show Orientation</text>
+<text x='262' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.127.0 · Alias</text></g>
+<g><title>Horizontal/Vertical: Built and checked, v0.126.0</title><rect x='492' y='178' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='502' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Horizontal/Vertical</text>
+<text x='502' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.126.0 · Alias</text></g>
+<g><title>Iso Angle: Built and checked, v0.125.0</title><rect x='732' y='178' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='742' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Iso Angle</text>
+<text x='742' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.125.0 · Alias</text></g>
+<g><title>Isophotes: Built and checked, v0.123.0</title><rect x='972' y='178' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='982' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Isophotes</text>
+<text x='982' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.123.0 · Alias</text></g>
+<g><title>Draft Angle: Built and checked, v0.120.0</title><rect x='12' y='226' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='22' y='243' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Draft Angle</text>
+<text x='22' y='258' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.120.0 · Alias</text></g>
+<g><title>Curvature Evaluation: Built and checked, v0.119.0</title><rect x='252' y='226' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='262' y='243' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Curvature Evaluation</text>
+<text x='262' y='258' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.119.0 · Alias</text></g>
 </svg>

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Edit > Group, Edit > Ungroup and Delete > Delete Null Nodes, after Alias 2027.
+"""Edit > Group, Ungroup, Expand Instances and Delete > Delete Null Nodes, after Alias 2027.
 
 Alias' tool clips: Ungroup "Separates the components of a group into individually pickable objects"; Delete Null
 Nodes removes group nodes that hold nothing.
@@ -8,6 +8,8 @@ A group is an empty with `sc_group` and the objects parented to it (as the IGES 
 Object picks a group as a whole. Group puts the picked objects (for objects already in a group: their outermost
 group) into a new group "node" at the origin; Ungroup dissolves the picked objects' outermost groups one level (their
 members move up to the group's parent, staying where they are); Delete Null Nodes removes groups with nothing in them.
+Expand Instances ("Creates real geometry in place of instanced objects"): an instance is an empty instancing a
+collection; its objects are copied where it shows them (one level) and the instance goes.
 """
 import bpy
 
@@ -79,6 +81,40 @@ def delete_null_nodes(scene, only=None):
             n += 1
 
 
+def is_instance(ob):
+    """An instance (Alias: an instanced object linked to its original): an empty instancing a collection, other than
+    Surfcore's layer symmetry halves."""
+    return (ob is not None and ob.type == 'EMPTY' and ob.instance_type == 'COLLECTION'
+            and ob.instance_collection is not None and not ob.get("sc_symm_of"))
+
+
+def expand_instance(inst):
+    """Real copies of everything the instance shows (one level), where it shows them; the instance goes. Returns the
+    copies."""
+    from mathutils import Matrix
+    coll = inst.instance_collection
+    T = inst.matrix_world @ Matrix.Translation(-coll.instance_offset)
+    obs = list(coll.all_objects)
+    made = {}
+    for o in obs:
+        c = o.copy()
+        if o.data is not None and o.type in {'MESH', 'CURVE', 'SURFACE'}:
+            c.data = o.data.copy()
+        for uc in inst.users_collection:
+            uc.objects.link(c)
+        made[o] = c
+    for o, c in made.items():
+        if o.parent in made:
+            c.parent = made[o.parent]
+            c.matrix_parent_inverse = o.matrix_parent_inverse.copy()
+            c.matrix_basis = o.matrix_basis.copy()
+        else:
+            c.parent = None
+            c.matrix_world = T @ o.matrix_world
+    bpy.data.objects.remove(inst)
+    return list(made.values())
+
+
 def _picked(context):
     return [o for o in context.selected_objects if not o.get("sc_symm_of")]
 
@@ -126,6 +162,30 @@ class SURFCORE_OT_ungroup(bpy.types.Operator):
         return {'FINISHED'}
 
 
+class SURFCORE_OT_expand_instances(bpy.types.Operator):
+    """Expand Instances (Alias: Edit): real geometry in place of the picked instances (empties instancing a
+    collection)"""
+    bl_idname = "surfcore.expand_instances"
+    bl_label = "Expand Instances"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def execute(self, context):
+        from . import remember_selection
+        insts = [o for o in context.selected_objects if is_instance(o)]
+        if not insts:
+            self.report({'INFO'}, "Expand Instances: pick instances (empties instancing a collection)")
+            return {'CANCELLED'}
+        made = []
+        for e in insts:
+            made += expand_instance(e)
+        for o in made:
+            if not o.get("sc_display"):
+                o.select_set(True)
+        remember_selection(context.view_layer)
+        self.report({'INFO'}, f"Expand Instances: {len(insts)} instance(s), {len(made)} object(s) made")
+        return {'FINISHED'}
+
+
 class SURFCORE_OT_delete_null_nodes(bpy.types.Operator):
     """Delete Null Nodes (Alias: Delete): remove groups that hold nothing"""
     bl_idname = "surfcore.delete_null_nodes"
@@ -143,9 +203,10 @@ def draw_box(layout, context):
     row.operator("surfcore.group")
     row.operator("surfcore.ungroup")
     row.operator("surfcore.delete_null_nodes", text="Null Nodes", icon='X')
+    layout.operator("surfcore.expand_instances")
 
 
-CLASSES = (SURFCORE_OT_group, SURFCORE_OT_ungroup, SURFCORE_OT_delete_null_nodes)
+CLASSES = (SURFCORE_OT_group, SURFCORE_OT_ungroup, SURFCORE_OT_expand_instances, SURFCORE_OT_delete_null_nodes)
 
 
 def register():

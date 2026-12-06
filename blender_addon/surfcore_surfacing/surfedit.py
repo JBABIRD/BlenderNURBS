@@ -958,24 +958,26 @@ def reverse_u(s):
     return (du, dv, [top - k for k in reversed(ku)], kv, nu, nv, [tuple(p) for p in H.reshape(-1, 3)], W)
 
 
+def reverse_surface(o):
+    """Turn a surface round (its normal flips; U reversed), its trim loops mirrored with the parameter."""
+    from .importing import TRIM_KEY
+    s = sworld(o)
+    replace_surface(o, reverse_u(s))
+    if TRIM_KEY in o:                          # mirror the trim loops with the parameter
+        (u0, u1), _ = domain(s)
+        loops = [[[u0 + u1 - p[0], p[1]] for p in lp] for lp in current_loops(o)]
+        o[TRIM_KEY] = json.dumps({"loops": loops})
+        from . import rebuild_display
+        rebuild_display(o)
+
+
 class SURFCORE_OT_surface_reverse(_SEdit, bpy.types.Operator):
     """Reverse orientation: flip the surface normal (reverses U)"""
     bl_idname = "surfcore.surface_reverse"
     bl_label = "Reverse Orientation"
 
     def execute(self, context):
-        from .importing import TRIM_KEY
-
-        def fn(o):
-            s = sworld(o)
-            replace_surface(o, reverse_u(s))
-            if TRIM_KEY in o:                  # mirror the trim loops with the parameter
-                (u0, u1), _ = domain(s)
-                loops = [[[u0 + u1 - p[0], p[1]] for p in lp] for lp in current_loops(o)]
-                o[TRIM_KEY] = json.dumps({"loops": loops})
-                from . import rebuild_display
-                rebuild_display(o)
-        return self.each(context, fn)
+        return self.each(context, reverse_surface)
 
 
 class SURFCORE_OT_unify_normals(_SEdit, bpy.types.Operator):

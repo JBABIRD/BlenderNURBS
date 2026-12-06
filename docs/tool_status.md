@@ -1,13 +1,13 @@
 # Surfcore tool status
 
-Every tool of the Alias-style palette and the foundations, 227 in all, as of **v0.147.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
+Every tool of the Alias-style palette and the foundations, 230 in all, as of **v0.148.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
 
 ![status of all tools](status/summary.svg)
 
 | Scale | Meaning | Tools |
 |---|---|---|
 | 🟢 | Built and checked | 75 |
-| 🟩 | Prototype, smoke-tested | 78 |
+| 🟩 | Prototype, smoke-tested | 81 |
 | 🟨 | Built, not in the catalogue | 0 |
 | 🟧 | Partly built | 73 |
 | 🟥 | Not built | 1 |
@@ -282,6 +282,8 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟩 | Planarize Hull |  |  | Shell Stitch, Planarize Hull, Rebuild Surface, Unify / Reverse Surface Orientation, NURBS to Bezier. |
 | 🟩 | Rebuild Surface |  |  | Shell Stitch, Planarize Hull, Rebuild Surface, Unify / Reverse Surface Orientation, NURBS to Bezier. |
 | 🟧 | Fit Scan | 0.52.0 |  | Fit Scan (v0.52.0): the picked surface keeps its degrees and knots, its CVs move onto the picked scan mesh (closest-point parameters, least squares with fairness, two passes; Keep Edges option); a flat patch over a sphere-cap scan ends within 0.24 mm of the true sphere. Not ... |
+| 🟩 | Set Visual Surface Orientation | 0.148.0 |  | Set Visual / Set Geometric Surface Orientation (v0.148.0, orient.py, palette Surface Edit; Alias' tool clips: "Left-click the surface to orient the normal towards the camera. Middle-click the surface to orient it away from the camera"): a click tool that stays on (Esc / Enter ... |
+| 🟩 | Set Geometric Surface Orientation | 0.148.0 |  | Set Visual / Set Geometric Surface Orientation (v0.148.0, orient.py, palette Surface Edit; Alias' tool clips: "Left-click the surface to orient the normal towards the camera. Middle-click the surface to orient it away from the camera"): a click tool that stays on (Esc / Enter ... |
 | 🟩 | Unify Surface Orientation |  |  | Shell Stitch, Planarize Hull, Rebuild Surface, Unify / Reverse Surface Orientation, NURBS to Bezier. |
 | 🟩 | Reverse Visual Surface Orientation |  |  | Shell Stitch, Planarize Hull, Rebuild Surface, Unify / Reverse Surface Orientation, NURBS to Bezier. |
 | 🟩 | NURBS to Bezier |  |  | Shell Stitch, Planarize Hull, Rebuild Surface, Unify / Reverse Surface Orientation, NURBS to Bezier. |
@@ -382,6 +384,7 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟧 | Mass Properties | 0.36.0 |  | Min/Max Curvature and Mass Properties (v0.36.0): curvature extremes of curves and surfaces (principal curvatures on a grid) with locators there; length, trimmed area, centroid and enclosed volume (text 'Surfcore Mass Properties'). Not compared with Alias. |
 | 🟩 | Check Model | 0.104.0 |  | Deviation, Dynamic Section, Check Model, Deviation Map. v0.104.0: they respect trims. Dynamic Section keeps only the parts of each section on the trimmed surface (the ends found on the trim boundary); Deviation and Deviation Map sample the measured surface inside its trim and ... |
 | 🟩 | Deviation Map | 0.104.0 |  | Deviation, Dynamic Section, Check Model, Deviation Map. v0.104.0: they respect trims. Dynamic Section keeps only the parts of each section on the trimmed surface (the ends found on the trim boundary); Deviation and Deviation Map sample the measured surface inside its trim and ... |
+| 🟩 | Dynamic Measurement | 0.148.0 |  | Dynamic Measurement (v0.148.0, dynmeasure.py, palette Evaluate; Alias' tool clip: "Quickly measures distances. It is especially useful on shaded models during design reviews"): press on the model and drag; the distance and its X / Y / Z parts (mm) are drawn and shown in the ... |
 | 🟩 | Visual Clip | 0.146.0 |  | Visual Clip (v0.146.0, visualclip.py, palette Evaluate; Alias' tool clip: "Lets you visually clip the wireframe and shaded model, leaving the sections visible"; Alias' defaults: Visual Clip off, Flip off, Clip Offset off / 10 mm, Capping on): every 3D view is clipped at a ... |
 | 🟩 | Random Color | 0.128.0 | [MULTI_COLOR_2027.md](../alias_check/MULTI_COLOR_2027.md) | Diagnostic Shade > Random Color (v0.128.0, alias_check/MULTI_COLOR_2027.md; palette Evaluate > Random Color): every surface in a colour of its own, Color Saturation 0.8 as Alias; the colours come from the surface names (stable), not Alias' random sequence. Smoke test. |
 | 🟩 | Light Tunnel | 0.142.0 |  | Diagnostic Shade > Light Tunnel (v0.142.0, lighttunnel.py; palette Evaluate > Light Tunnel; Alias' tool clip: "Creates linear reflections on the model by surrounding it in a cylindrical tunnel of long lights"; settings from Alias' prefs: Number of Bands 10, Band Width 0.2, ... |
