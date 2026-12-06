@@ -78,7 +78,7 @@ fn g2_section_as_alias_on_a_planar_corner() {
     // corner, contacts 7 from the corner, form 0.5: the inner CVs 3.6723 and 1.1765 from the corner
     let sh = curvature_shape(0.5, 2, std::f64::consts::FRAC_PI_2);
     assert!((sh[1].0 * 7.0 - 3.6723).abs() < 2e-4 && (sh[2].0 * 7.0 - 1.1765).abs() < 2e-4, "{sh:?}");
-    let o = FilletOptions { section: Section::Curvature { form: 0.5, m: 2 }, radius: 7.0, ..Default::default() };
+    let o = FilletOptions { section: Section::Curvature { form: 0.5, m: 2, match_a: true, match_b: true }, radius: 7.0, ..Default::default() };
     let ps = corner(&[floor(0.0, 300.0)], &[wall(0.0, 300.0)], &o);
     let s = &ps[0].surface;
     assert_eq!((s.degree_u, s.degree_v, s.count_u), (5, 5, 6));
@@ -124,7 +124,7 @@ fn curvatures(s: &NurbsSurface, h: f64) -> (f64, f64, f64) {
 fn g2_and_g3_are_curvature_continuous_on_a_curved_floor() {
     let h = 22.5; // floor curvature 0.002 at the valley bottom
     for (m, deg) in [(2usize, 5usize), (3, 7)] {
-        let o = FilletOptions { section: Section::Curvature { form: 0.5, m }, radius: 10.0, ..Default::default() };
+        let o = FilletOptions { section: Section::Curvature { form: 0.5, m, match_a: true, match_b: true }, radius: 10.0, ..Default::default() };
         let ps = corner(&[valley(h)], &[wall(0.0, 300.0)], &o);
         let s = &ps[0].surface;
         assert_eq!(s.degree_u, deg);
@@ -142,7 +142,7 @@ fn g2_and_g3_are_curvature_continuous_on_a_curved_floor() {
         }
     }
     // the plain Alias rule (CVs on the tangent lines) is not curvature continuous here
-    let o = FilletOptions { section: Section::Curvature { form: 0.5, m: 2 }, radius: 10.0, ..Default::default() };
+    let o = FilletOptions { section: Section::Curvature { form: 0.5, m: 2, match_a: true, match_b: true }, radius: 10.0, ..Default::default() };
     let flat = corner(&[floor(0.0, 300.0)], &[wall(0.0, 300.0)], &o);
     let (k_flat, _, _) = curvatures(&flat[0].surface, 0.0);
     assert!(k_flat.abs() < 1e-6, "flat floor: section curvature {k_flat}");
@@ -189,7 +189,7 @@ fn explicit_control_and_bezier_surfaces() {
     let a = [floor(0.0, 300.0)];
     let b = [wall(0.0, 300.0)];
     let o = FilletOptions {
-        section: Section::Curvature { form: 0.5, m: 2 },
+        section: Section::Curvature { form: 0.5, m: 2, match_a: true, match_b: true },
         radius: 10.0,
         degree_along: 3,
         degree_across: 6,
@@ -208,7 +208,7 @@ fn explicit_control_and_bezier_surfaces() {
     assert_eq!(ps.len(), 1);
     assert_eq!((ps[0].surface.degree_u, ps[0].surface.degree_v, ps[0].surface.count_v), (6, 3, 7));
     // a degree across below the section's is raised to it (G3 needs 7)
-    let ps = corner(&a, &b, &FilletOptions { section: Section::Curvature { form: 0.5, m: 3 }, degree_across: 5, ..o });
+    let ps = corner(&a, &b, &FilletOptions { section: Section::Curvature { form: 0.5, m: 3, match_a: true, match_b: true }, degree_across: 5, ..o });
     assert!(ps.iter().all(|p| p.surface.degree_u == 7));
 }
 
@@ -274,7 +274,7 @@ fn sections_with_center_radius_on_oblique_corners_as_alias() {
         let at = |s: f64, y: f64| v(700.0, y, 0.0) + e2 * s;
         let w = surfcore::surfaces::skin(&[line(at(-60.0, 0.0), at(-60.0, 300.0)), line(at(150.0, 0.0), at(150.0, 300.0))]).unwrap();
         let n2 = (v(-1.0, 0.0, 0.0) - e2 * v(-1.0, 0.0, 0.0).dot(e2)).normalized(1e-12).unwrap();
-        for (section, want) in [(Section::Curvature { form: 0.5, m: 2 }, g2), (Section::G1Tangent { form: 0.5 }, g1)] {
+        for (section, want) in [(Section::Curvature { form: 0.5, m: 2, match_a: true, match_b: true }, g2), (Section::G1Tangent { form: 0.5 }, g1)] {
             let o = FilletOptions { section: section.clone(), radius: 5.0, center: true, ..Default::default() };
             let mut got = None;
             for sa in [1.0, -1.0] { for sb in [1.0, -1.0] {
@@ -328,5 +328,40 @@ fn lead_sections_as_alias() {
             assert_eq!(sh.len(), 4);
             assert!((sh[1].0 * d - x).abs() < 2e-4 && (sh[2].1 * d - x).abs() < 2e-4, "{th} knee {knee}: {} vs {x}", sh[1].0 * d);
         }
+    }
+}
+
+/// Alias 2027.1's G2 Curvature Surface Fillet on a curved floor (z = 0.0025 (700 - x)^2, curvature radius
+/// 200 mm at the wall) against a flat wall x = 700 (API, 2026-12-06, alias_check/FILLET_2027.md): both
+/// sides matched and the floor unmatched (Alias' Curvature Side 1 / Side 2: the first / second set's
+/// curvature only), with Tangent Offset (ball radius 10) and Center Radius 5. Section CVs (x, z) in mm.
+#[test]
+fn curvature_sides_on_a_curved_floor_as_alias() {
+    let c = 0.0025;
+    let z = |x: f64| c * (700.0 - x) * (700.0 - x);
+    let floor = NurbsSurface::new(2, 1, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0], vec![0.0, 0.0, 1.0, 1.0], 3, 2,
+        vec![v(670.0, 0.0, z(670.0)), v(670.0, 300.0, z(670.0)), v(690.0, 0.0, z(670.0) - 2.0 * c * 30.0 * 20.0), v(690.0, 300.0, z(670.0) - 2.0 * c * 30.0 * 20.0), v(710.0, 0.0, z(710.0)), v(710.0, 300.0, z(710.0))], None).unwrap();
+    let wall = NurbsSurface::new(1, 1, vec![0.0, 0.0, 1.0, 1.0], vec![0.0, 0.0, 1.0, 1.0], 2, 2,
+        vec![v(700.0, 0.0, 100.0), v(700.0, 300.0, 100.0), v(700.0, 0.0, -50.0), v(700.0, 300.0, -50.0)], None).unwrap();
+    let alias: [(&str, bool, bool, f64, [(f64, f64); 6]); 4] = [
+        ("ball 10, both", false, true, 10.0, [(689.4744, 0.277), (694.4188, 0.0168), (698.1319, -0.0259), (700.0, 1.5986), (700.0, 5.312), (700.0, 10.2631)]),
+        ("ball 10, floor unmatched", false, false, 10.0, [(689.4744, 0.277), (694.4552, 0.0148), (698.1908, -0.1818), (700.0, 1.5347), (700.0, 5.2755), (700.0, 10.2631)]),
+        ("center 5, both", true, true, 5.0, [(686.6092, 0.4483), (692.8851, 0.0281), (697.5967, -0.0412), (700.0, 1.9705), (700.0, 6.6825), (700.0, 12.9725)]),
+        ("center 5, floor unmatched", true, false, 5.0, [(686.2526, 0.4725), (692.7345, 0.0269), (697.6079, -0.3081), (700.0, 1.9252), (700.0, 6.8101), (700.0, 13.3074)]),
+    ];
+    for (label, center, match_floor, radius, want) in alias {
+        let o = FilletOptions { section: Section::Curvature { form: 0.5, m: 2, match_a: match_floor, match_b: true }, radius, center, ..Default::default() };
+        let ps = fillet_sets(&[floor.clone()], &[wall.clone()], &[1.0], &[-1.0], &o).unwrap();
+        let s = &ps[0].surface;
+        let (nu, nv) = (s.count_u, s.count_v);
+        let row: Vec<Vec3> = if s.degree_u == 5 && nu == 6 { (0..nu).map(|i| s.points[i * nv + nv / 2]).collect() } else { (0..nv).map(|j| s.points[(nu / 2) * nv + j]).collect() };
+        let row: Vec<Vec3> = if row[0].x < row[row.len() - 1].x { row } else { row.into_iter().rev().collect() };
+        let diffs: Vec<f64> = row.iter().zip(want).map(|(q, w)| ((q.x - w.0).powi(2) + (q.z - w.1).powi(2)).sqrt()).collect();
+        // Tangent Offset (ball radius): Alias' rule exactly; Center Radius: the smallest radius of curvature
+        // is the Center Radius (matched: 0.025 mm; unmatched: Alias' arms run 1 : 0.7518 : 0.5037, not the
+        // form's 1 : 0.75 : 0.5, so 0.06 mm)
+        let tol = if !center { 1e-3 } else if match_floor { 0.03 } else { 0.07 };
+        let worst = diffs.iter().cloned().fold(0.0, f64::max);
+        assert!(worst < tol, "{label}: {worst} mm from Alias ({diffs:?})");
     }
 }

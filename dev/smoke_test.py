@@ -1333,6 +1333,33 @@ def t_fillet_width():
             ok = abs(rad - 5.0) < 0.01 and abs(dist[0] - dist[-1]) < 1e-3 and (p_alias is None or abs(p - p_alias) < 1e-3)
         check(f"Surface Fillet {section} Form Factor 1.5 (Alias allows 0.1 .. 2.0): middle radius = Center Radius 5 mm"
               + (f", Alias' section (second CV {p_alias:.4f})" if p_alias else ""), ok, info)
+    # G2 Curvature on a curved floor (z = 0.0025 (700 - x)^2) against the flat wall x = 700, ball radius 10 mm
+    # (Alias 2027.1 API, alias_check/FILLET_2027.md): Curvature Both, and Side 2 (only the wall's: the floor,
+    # picked first, unmatched); Alias' section CVs (x, z)
+    zf = lambda x: 0.0025 * (700 - x) ** 2
+    for curv, want in (("BOTH", [(689.4744, 0.277), (694.4188, 0.0168), (698.1319, -0.0259), (700.0, 1.5986), (700.0, 5.312), (700.0, 10.2631)]),
+                       ("SIDE2", [(689.4744, 0.277), (694.4552, 0.0148), (698.1908, -0.1818), (700.0, 1.5347), (700.0, 5.2755), (700.0, 10.2631)])):
+        K2, K1 = [0, 0, 0, 1, 1, 1], [0, 0, 1, 1]
+        rows = [((670, y, zf(670)), (690, y, zf(670) - 0.0025 * 2 * 30 * 20), (710, y, zf(710))) for y in (0, 300)]
+        S = (2, 1, K2, K1, 3, 2, [tuple(c * k for c in rows[j][i]) for i in range(3) for j in range(2)], None)
+        floor = root.create_cage("SMOKE_gfloor", S, [ctx.collection])
+        root.rebuild_display(floor)
+        wall = plane("SMOKE_gwall", [(700, 0, 100), (700, 300, 100), (700, 0, -50), (700, 300, -50)])
+        pick([floor, wall])
+        r, new = _new_surface(bpy.ops.surfcore.surface_fillet, section="G2_CURVATURE", specify="RADIUS", radius=10 * k,
+                              curvature=curv, trim=False)
+        ok, info = r == {'FINISHED'} and len(new) == 1, (r, len(new))
+        if ok:
+            F = st.surface_world(new[0].name)
+            P = np.array(F[6]).reshape(F[4], F[5], 3) / k
+            across_u = abs(P[0, 0, 1] - P[-1, 0, 1]) < 1
+            sec = P[:, F[5] // 2] if across_u else P[F[4] // 2, :]
+            sec = sec if sec[0][0] < sec[-1][0] else sec[::-1]
+            dev = max(float(np.hypot(q[0] - w[0], q[2] - w[1])) for q, w in zip(sec, want))
+            info = f"{dev:.5f} mm from Alias' section CVs"
+            ok = len(sec) == 6 and dev < 1e-3
+        check(f"Surface Fillet G2 Curvature {curv} on a curved floor, ball radius 10 mm, as Alias 2027.1 (section CVs "
+              "within 0.001 mm)", ok, info)
     # Lead (Alias 2027.1 API, alias_check/FILLET_2027.md): Radius 10 mm on a 90 degree corner, a cubic between the
     # ball's contacts (10 mm from the corner), inner CVs 4.4575 (Knee Ratio 1) / 6.4237 mm (2) from the corner
     for knee, x_alias in ((1.0, 4.4575), (2.0, 6.4237)):

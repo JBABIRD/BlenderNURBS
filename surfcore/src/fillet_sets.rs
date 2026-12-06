@@ -12,7 +12,7 @@
 //! edge of the B surface. A chain is fitted as one surface (knots at the joins), then split at the
 //! joins (Multiple) or at every knot (Bezier).
 
-use crate::build::{fillet_core_ex, outside, shape_mid_radius, unit_normal, Section, FILLET_TOL_PER_RADIUS};
+use crate::build::{ball_radius_for_center, fillet_core_ex, outside, shape_mid_radius, unit_normal, Section, FILLET_TOL_PER_RADIUS};
 use crate::diagnose::{inside_loops, Loops};
 use crate::iges_read::project_uv;
 use crate::ops::{fit_curve_knots, surface_extend, surface_split, surface_to_bezier};
@@ -213,7 +213,9 @@ pub fn fillet_sets(a: &[NurbsSurface], b: &[NurbsSurface], sides_a: &[f64], side
         let theta = std::f64::consts::PI - phi;
         let shape = o.section.shape(theta).unwrap();
         let d = o.radius / shape_mid_radius(&shape, theta);
-        d / (phi / 2.0).tan()
+        let planar = d / (phi / 2.0).tan();
+        // on curved inputs the section's own middle radius (Alias 2027.1): solved at the middle station
+        ball_radius_for_center(fa[r.i].s, fb[r.j].s, &o.section, o.radius, (pa + pb) * 0.5, planar).unwrap_or(planar)
     } else {
         o.radius
     };

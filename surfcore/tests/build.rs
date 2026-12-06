@@ -477,7 +477,7 @@ fn width_fillets_keep_their_contact_lines() {
         assert!((v(p.x, 150.0, p.z).distance(c) - rr).abs() < 2e-3, "{w:?}: mid {p:?}");
     }
     // the same contacts with a G2 section, and a chamfer (a straight section between them)
-    let (g2, _) = corner(FilletWidth::Chord(10.0), &Section::Curvature { form: 0.5, m: 2 });
+    let (g2, _) = corner(FilletWidth::Chord(10.0), &Section::Curvature { form: 0.5, m: 2, match_a: true, match_b: true });
     let d = 10.0 / 2f64.sqrt();
     let xmin = g2.points.iter().map(|p| p.x).fold(f64::MAX, f64::min);
     assert!((700.0 - xmin - d).abs() < 2e-3 && g2.degree_u == 5, "G2: {}", 700.0 - xmin);

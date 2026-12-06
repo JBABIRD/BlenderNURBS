@@ -519,6 +519,71 @@ pub(crate) fn shape_mid_radius(shape: &[(f64, f64)], theta: f64) -> f64 {
     d[1].norm().powi(3) / d[1].cross(d[2]).norm().max(1e-300)
 }
 
+/// The ball touching `a` and `b` near the centre `c0` with radius `rho`: (centre, uv on a, uv on b),
+/// each contact one radius from the centre along its surface's normal.
+pub(crate) fn ball_at(a: &NurbsSurface, b: &NurbsSurface, c0: Vec3, rho: f64) -> Option<(Vec3, (f64, f64), (f64, f64))> {
+    let (mut cc, mut ga, mut gb) = (c0, None, None);
+    for _ in 0..100 {
+        let qa = project_uv(a, cc, ga);
+        let qb = project_uv(b, cc, gb);
+        ga = Some(qa);
+        gb = Some(qb);
+        let (fa, fb) = (a.point(qa.0, qa.1), b.point(qb.0, qb.1));
+        let (na, nb) = (unit_normal(a, qa.0, qa.1)?, unit_normal(b, qb.0, qb.1)?);
+        let na = if (cc - fa).dot(na) < 0.0 { na * -1.0 } else { na };
+        let nb = if (cc - fb).dot(nb) < 0.0 { nb * -1.0 } else { nb };
+        let next = (fa + na * rho + fb + nb * rho) * 0.5;
+        let step = next.distance(cc);
+        cc = next;
+        if step < 1e-12 * rho.max(1.0) {
+            break;
+        }
+    }
+    Some((cc, ga?, gb?))
+}
+
+/// Specify = Center Radius on curved inputs (Alias 2027.1, 2026-12-06, alias_check/FILLET_2027.md): the
+/// ball radius whose actual section (with the surfaces' curvature, as `section` takes it) has its smallest
+/// radius of curvature `target` (in the middle part), for the ball near the centre `c0` (radius `rho0`, a first guess).
+pub(crate) fn ball_radius_for_center(a: &NurbsSurface, b: &NurbsSurface, section: &Section, target: f64, c0: Vec3, rho0: f64) -> Option<f64> {
+    let mid_radius = |rho: f64| -> Option<f64> {
+        let (c, pa, pb) = ball_at(a, b, c0, rho)?;
+        let (fa, fb) = (a.point(pa.0, pa.1), b.point(pb.0, pb.1));
+        let sec = section_curve(section, a, b, c, rho, fa, fb, pa, pb).ok()?;
+        let r = |s: f64| {
+            let d = sec.derivatives(s, 2);
+            d[1].norm().powi(3) / d[1].cross(d[2]).norm().max(1e-300)
+        };
+        // the smallest radius of curvature in the middle part (Alias: 5.0000 at t 0.507 on a section
+        // matching one curved surface, where t = 0.5 gives 5.0053)
+        let (mut x0, mut x1) = (0.3, 0.7);
+        let g = 0.5 * (5f64.sqrt() - 1.0);
+        for _ in 0..60 {
+            let (p, q) = (x1 - g * (x1 - x0), x0 + g * (x1 - x0));
+            if r(p) < r(q) {
+                x1 = q;
+            } else {
+                x0 = p;
+            }
+        }
+        Some(r(0.5 * (x0 + x1)))
+    };
+    let (mut lo, mut hi) = (0.5 * rho0, 2.0 * rho0);
+    let (flo, fhi) = (mid_radius(lo)?, mid_radius(hi)?);
+    if !(flo < target && fhi > target) {
+        return None;
+    }
+    for _ in 0..60 {
+        let mid = (lo * hi).sqrt();
+        if mid_radius(mid)? < target {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    Some((lo * hi).sqrt())
+}
+
 /// Alias' default Surface Fillet section, "G1 Tangent": tangent to both surfaces, radius of
 /// curvature `center_radius` in the middle of each section, shape set by `form` (Alias'
 /// Form Factor, default 0.5). Runs out to the surface edges like [`fillet`].
@@ -748,7 +813,9 @@ pub enum Section {
     /// Alias' G2 (m = 2, degree 5) or G3 (m = 3, degree 7) Curvature section, see [`curvature_shape`];
     /// on curved surfaces the inner CVs leave the tangent lines so that the section is curvature
     /// (G2) or curvature-derivative (G3) continuous with each surface.
-    Curvature { form: f64, m: usize },
+    /// `match_a` / `match_b`: whether the section takes that surface's curvature (Alias' Curvature
+    /// Side 1 / Side 2 match only one); an unmatched side keeps its CVs on its tangent line.
+    Curvature { form: f64, m: usize, match_a: bool, match_b: bool },
     /// Alias' Lead section: a cubic between the ball's contacts with its inner CVs on the tangent
     /// lines, whose middle radius of curvature is `knee` x the ball radius, see [`lead_shape`].
     Lead { knee: f64 },
@@ -772,7 +839,7 @@ impl Section {
             Section::Circular => None,
             Section::Fixed(v) => Some(v.clone()),
             Section::G1Tangent { form } => Some(g1_tangent_shape(*form, theta)),
-            Section::Curvature { form, m } => Some(curvature_shape(*form, *m, theta)),
+            Section::Curvature { form, m, .. } => Some(curvature_shape(*form, *m, theta)),
             Section::Lead { knee } => Some(lead_shape(*knee, theta)),
         }
     }
@@ -882,6 +949,49 @@ pub(crate) fn normal_section(s: &NurbsSurface, p: Vec3, uv: (f64, f64), t: Vec3,
 /// line `t`) moved along `n` so that the section has the curvature (and with three inner CVs also
 /// the curvature derivative) of the surface's normal section y = c2 x^2 + c3 x^3 there.
 /// `deg` = the section's degree.
+/// Alias' G2 Curvature section on curved surfaces (Symmetric Fillet 2026-12-05, Surface Fillet
+/// 2026-12-06, alias_check/FILLET_2027.md: within 0.0001 mm): contacts `fa` / `fb`, unit tangents `ta` /
+/// `tb` toward the corner of the tangent lines (`d` from each contact), `ka` / `kb` the surfaces'
+/// curvature vectors along the section (zero: not matched, Alias' Curvature Side 1 / 2). The first arm
+/// `arm` lies on the tangent line, the second (form-scaled) keeps its length while its end leaves the
+/// line by 5/4 |k| arm^2 along k, and `arm` is solved so that the arm across the corner is
+/// fac[2] x arm. Without curvature this is [`curvature_shape`] (m = 2).
+fn curvature_section_g2(form: f64, fa: Vec3, fb: Vec3, ta: Vec3, tb: Vec3, d: f64, ka: Vec3, kb: Vec3) -> Result<NurbsCurve, Error> {
+    let fac = [1.0, 1.0 + (form - 1.0) * 0.5, form];
+    let legs = |arm: f64| {
+        let leg = |p: Vec3, e: Vec3, k: Vec3| {
+            let p1 = p + e * arm;
+            let hv = k * (1.25 * arm * arm);
+            let along = ((fac[1] * arm).powi(2) - hv.norm2()).max(0.0).sqrt();
+            (p1, p1 + e * along + hv)
+        };
+        (leg(fa, ta, ka), leg(fb, tb, kb))
+    };
+    let gap = |arm: f64| {
+        let ((_, a2), (_, b2)) = legs(arm);
+        a2.distance(b2) - fac[2] * arm
+    };
+    let g = (ta - tb).norm().max(1e-12);
+    let a0 = d / (fac[0] + fac[1] + fac[2] / g);
+    let (mut lo, mut hi) = (0.25 * a0, a0);
+    while gap(hi) > 0.0 && hi < 4.0 * d {
+        hi *= 1.25;
+    }
+    while gap(lo) < 0.0 && lo > 1e-9 * d {
+        lo *= 0.5;
+    }
+    for _ in 0..100 {
+        let mid = 0.5 * (lo + hi);
+        if gap(mid) > 0.0 {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let ((a1, a2), (b1, b2)) = legs(0.5 * (lo + hi));
+    NurbsCurve::bezier(vec![fa, a1, a2, b2, b1, fb])
+}
+
 fn curvature_side(planar: &[Vec3], t: Vec3, n: Vec3, c2: f64, c3: f64, deg: usize) -> Vec<Vec3> {
     let p0 = planar[0];
     let nf = deg as f64;
@@ -918,9 +1028,19 @@ pub(crate) fn fillet_core_ex(a: &NurbsSurface, b: &NurbsSurface, radius: f64, si
     let ob = surface_offset(b, radius * side_b)?;
     let chains = intersect_surfaces(&oa, &ob, 40);
     let spine = chains.into_iter().max_by_key(|c| c.len()).ok_or_else(|| Error::Invalid("the ball does not fit between the surfaces (try the other sides)".into()))?;
-    let centers: Vec<Vec3> = spine.iter().map(|x| x.0).collect();
+    let mut centers: Vec<Vec3> = spine.iter().map(|x| x.0).collect();
     if centers.len() < 4 {
         return Err(Error::Invalid("fillet spine too short".into()));
+    }
+    // the offset surfaces are approximations: move each centre until it lies one radius from both
+    // surfaces along their normals (else the sections' tangent lines miss the surfaces' tangents on
+    // curved inputs: 0.2 mm on a floor curved like the fillet, 2026-12-06)
+    for c in centers.iter_mut() {
+        if let Some((cc, _, _)) = ball_at(a, b, *c, radius) {
+            if cc.distance(*c) < 0.25 * radius {
+                *c = cc;
+            }
+        }
     }
     let mut sections = Vec::new();
     let mut uva = Vec::new();
@@ -972,7 +1092,7 @@ fn section_curve(section: &Section, a: &NurbsSurface, b: &NurbsSurface, c: Vec3,
     let mid_dir = ((fa - *c) + (fb - *c)).normalized(1e-300).unwrap_or_else(|| any_perp((fb - fa).normalized(1e-300).unwrap_or(Vec3::new(1.0, 0.0, 0.0))));
     let sec = match section {
             Section::Circular => arc_three_points(fa, *c + mid_dir * radius, fb, 5, 1)?,
-            Section::Curvature { form, m } => {
+            Section::Curvature { form, m, match_a, match_b } => {
                 let (ra, rb) = match ((fa - *c).normalized(1e-300), (fb - *c).normalized(1e-300)) {
                     (Some(x), Some(y)) => (x, y),
                     _ => return Err(Error::Invalid("degenerate fillet section".into())),
@@ -983,21 +1103,25 @@ fn section_curve(section: &Section, a: &NurbsSurface, b: &NurbsSurface, c: Vec3,
                 }
                 let k = *c + mid_dir * (radius / half.cos());
                 let d = radius * half.tan();
-                let sh = curvature_shape(*form, *m, std::f64::consts::PI - 2.0 * half);
                 let (e1, e2) = ((fa - k) / d, (fb - k) / d);
-                let cvs: Vec<Vec3> = sh.iter().map(|&(x, y)| k + e1 * (x * d) + e2 * (y * d)).collect();
-                let deg = cvs.len() - 1;
                 let h = 0.25 * d;
                 let (ta, tb) = (-e1, -e2); // from the contacts toward the corner
                 let (na, nb) = (-ra, -rb); // from the contacts toward the ball's centre
-                let (a2, a3) = normal_section(a, fa, pa, ta, na, h);
-                let (b2, b3) = normal_section(b, fb, pb, tb, nb, h);
-                let side_a = curvature_side(&cvs[..=*m], ta, na, a2, a3, deg);
-                let rev: Vec<Vec3> = cvs.iter().rev().copied().collect();
-                let side_b = curvature_side(&rev[..=*m], tb, nb, b2, b3, deg);
-                let mut out = side_a;
-                out.extend(side_b.iter().rev());
-                NurbsCurve::bezier(out)?
+                let (a2, a3) = if *match_a { normal_section(a, fa, pa, ta, na, h) } else { (0.0, 0.0) };
+                let (b2, b3) = if *match_b { normal_section(b, fb, pb, tb, nb, h) } else { (0.0, 0.0) };
+                if *m == 2 {
+                    curvature_section_g2(*form, fa, fb, ta, tb, d, na * (2.0 * a2), nb * (2.0 * b2))?
+                } else {
+                    let sh = curvature_shape(*form, *m, std::f64::consts::PI - 2.0 * half);
+                    let cvs: Vec<Vec3> = sh.iter().map(|&(x, y)| k + e1 * (x * d) + e2 * (y * d)).collect();
+                    let deg = cvs.len() - 1;
+                    let side_a = curvature_side(&cvs[..=*m], ta, na, a2, a3, deg);
+                    let rev: Vec<Vec3> = cvs.iter().rev().copied().collect();
+                    let side_b = curvature_side(&rev[..=*m], tb, nb, b2, b3, deg);
+                    let mut out = side_a;
+                    out.extend(side_b.iter().rev());
+                    NurbsCurve::bezier(out)?
+                }
             }
             Section::Fixed(_) | Section::G1Tangent { .. } | Section::Lead { .. } => {
                 // corner of the two tangent lines: on the bisector, radius / cos(phi / 2) from the centre
