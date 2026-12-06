@@ -712,7 +712,7 @@ fn surface_fillet_variable_stations(a: SurfT, b: SurfT, r0: f64, r1: f64, side_a
 fn section_of(name: &str, form: f64) -> surfcore::build::Section {
     use surfcore::build::Section;
     match name {
-        "G1_TANGENT" => Section::Fixed(surfcore::build::g1_tangent_shape(form)),
+        "G1_TANGENT" => Section::G1Tangent { form },
         "G2_CURVATURE" => Section::Curvature { form: form.clamp(0.05, 1.0), m: 2 },
         "G3_CURVATURE" => Section::Curvature { form: form.clamp(0.05, 1.0), m: 3 },
         // G0 Chamfer: a straight section between the contacts

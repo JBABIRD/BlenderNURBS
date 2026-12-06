@@ -71,3 +71,36 @@ tests); Surfcore does the same since 0.19.0 (Flip side A/B invert it).
 UI test in Blender (0.19.4, 2026-11-10): palette Surface Fillet, click the wall, Ctrl+click the
 floor -> G1 Tangent fillet with Alias' box (692.5641 .. 700, z 0 .. 7.4359), both inputs trimmed
 (larger parts kept); options window Form Factor 0.25 -> (689.7301, z 10.2699) as Alias.
+
+## G1 Tangent on other corner angles (2026-12-06, Alias 2027.1 over the Alias MCP)
+
+`AlToolSurfaceFillet` with Section Tangent, Specify Center Radius, flow Auto/Auto/Auto, Multiple
+surfaces, trim Off, history off; planar corners: floor z = 0 (x 500..800), wall through x = 700
+leaning so that the angle between the floor (toward -x) and the wall (upward) is theta.
+The API's defaults are not the UI's (Form Factor 1.0, flow Simple, Single surface), so every
+parameter was set. The API's `radius` with Center Radius gives a section whose middle radius of
+curvature is form x radius (at every angle); the UI's Center Radius is the middle radius itself
+(radius 10 at form 0.5 = the UI's Center Radius 5: d = 7.4359 at 90 degrees, as recorded above).
+The normalized section shapes are the UI's (90 degrees: P1 0.5089 / 0.5818 / 0.6359 for form
+0.25 / 0.5 / 0.75, as read in the UI).
+
+Findings:
+- The section shape depends on the corner angle (Surfcore up to v0.151.0 drew the 90 degree shape
+  for every angle). Form 0.5: P1 = 0.715 d at 45, 0.660 at 60, 0.582 at 90, 0.534 at 120,
+  0.508 at 150 degrees.
+- At form 1.0 the section is a quintic approximation of the circle of the radius (end and middle
+  curvature 1/R, d = R tan(turn / 2) within 1e-4). Not a conic; no closed rule found.
+- The form factor is clamped at 0.1 from below (0.05 and 0 give 0.1's section); above 1 it goes on
+  (1.25 .. 2.0 measured). Corners of 5 degrees fail (status 1, code 11).
+- Measured 805 sections (theta 10..175 step 5 and 178; form 0.1..1.0 step 0.05 and 1.25..2.0);
+  Surfcore v0.152.0 keeps a 10 degree x 0.1 grid (`G1_TANGENT_TABLE` in surfcore/src/build.rs)
+  and interpolates cubically: within 9e-5 d of every measured section.
+
+Contact distance d (mm) for the UI's Center Radius 5, Form Factor 0.5:
+theta 45: 17.8231, 60: 12.8452, 90: 7.4359, 120: 4.2873, 150: 1.9858 (Rust test
+`g1_tangent_fillet_oblique_corners_match_alias_2027`).
+
+Curved test part (wall/floor above) through the API: G1 Circular radius 10 and G1 Tangent
+(radius 10 = Center Radius 5) both give 1 span along (box top 37.1064 / 34.5846), also with trim
+Automatic or history on; the UI built 2 spans (37.1708 / 34.6302). So the span count on curved
+inputs is set by something the API does not share with the UI (a construction tolerance?); still open.

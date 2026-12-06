@@ -1285,6 +1285,27 @@ def t_fillet_width():
         ok = all(abs(x - 10) < 0.01 and abs(y - 10) < 0.01 for x, y in c) \
             and all(abs(m[0] / k - m[2] / k - 690) < 0.01 for m in mids)
     check("Surface Fillet G0 Chamfer, Radius 10 mm: contacts 10 mm from the corner, a straight section", ok, info)
+    # Alias 2027.1's default G1 Tangent (Center Radius 5, Form Factor 0.5) on a 120 degree corner: contacts 4.2873 mm
+    # from the corner, the section's second CV 0.5341 of that along the tangent line (alias_check/FILLET_2027.md)
+    floor = plane("SMOKE_tfloor", [(500, 0, 0), (500, 300, 0), (800, 0, 0), (800, 300, 0)])
+    e2 = np.array([0.5, 0.0, 3 ** 0.5 / 2])
+    w = lambda s, y: tuple(np.array([700.0, y, 0.0]) + s * e2)
+    wall = plane("SMOKE_twall", [w(-60, 0), w(-60, 300), w(150, 0), w(150, 300)])
+    pick([floor, wall])
+    r, new = _new_surface(bpy.ops.surfcore.surface_fillet)
+    ok, info = r == {'FINISHED'} and len(new) == 1, (r, len(new))
+    if ok:
+        F = st.surface_world(new[0].name)
+        nu, nv = F[4], F[5]
+        P = np.array(F[6]).reshape(nu, nv, 3) / k
+        # across the fillet (the direction whose ends lie at the same y), in the middle along
+        sec = P[:, nv // 2] if abs(P[0, 0, 1] - P[-1, 0, 1]) < 1 else P[nu // 2, :]
+        corner = np.array([700.0, sec[0][1], 0.0])
+        dist = [float(np.linalg.norm(q - corner)) for q in sec]
+        info = f"contacts {dist[0]:.4f} / {dist[-1]:.4f} mm (Alias 4.2873), second CV {min(dist[1], dist[-2]) / 4.2873:.4f} (Alias 0.5341)"
+        ok = abs(dist[0] - 4.2873) < 0.01 and abs(dist[-1] - 4.2873) < 0.01 and abs(min(dist[1], dist[-2]) / 4.2873 - 0.5341) < 2e-3
+    check("Surface Fillet G1 Tangent (defaults) on a 120 degree corner as Alias 2027.1: contacts 4.2873 mm, its own "
+          "section shape", ok, info)
 
 
 def t_inside_fast():
