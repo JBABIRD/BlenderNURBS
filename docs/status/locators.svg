@@ -1,8 +1,8 @@
 <svg xmlns='http://www.w3.org/2000/svg' width='1216' height='182' viewBox='0 0 1216 182'>
 <rect width='1216' height='182' rx='10' fill='#f6f8fa' stroke='#d0d7de'/>
 <text x='12' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='15' font-weight='600' fill='#1f2328'>Locators</text>
-<text x='202' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='12' fill='#59636e'>12 tools</text>
-<g transform='translate(904,12)'><rect x='0.0' y='0' width='25.0' height='12' fill='#91cf60'><title>Prototype, smoke-tested: 1</title></rect><rect x='25.0' y='0' width='275.0' height='12' fill='#fc8d59'><title>Partly built: 11</title></rect></g>
+<text x='202' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='12' fill='#59636e'>13 tools</text>
+<g transform='translate(904,12)'><rect x='0.0' y='0' width='46.2' height='12' fill='#91cf60'><title>Prototype, smoke-tested: 2</title></rect><rect x='46.2' y='0' width='253.8' height='12' fill='#fc8d59'><title>Partly built: 11</title></rect></g>
 <g><title>Move Locator: Partly built, v0.36.0</title><rect x='12' y='34' width='232' height='40' rx='6' fill='#fc8d59'/>
 <text x='22' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a1400'>Move Locator</text>
 <text x='22' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.36.0</text></g>
@@ -33,10 +33,13 @@
 <g><title>Curve to Surface: Partly built, v0.92.0</title><rect x='972' y='82' width='232' height='40' rx='6' fill='#fc8d59'/>
 <text x='982' y='99' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a1400'>Curve to Surface</text>
 <text x='982' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.92.0 · Alias</text></g>
-<g><title>Curve Curvature: Partly built, v0.105.0</title><rect x='12' y='130' width='232' height='40' rx='6' fill='#fc8d59'/>
-<text x='22' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a1400'>Curve Curvature</text>
-<text x='22' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.105.0</text></g>
-<g><title>Gap Check: Partly built, v0.105.0</title><rect x='252' y='130' width='232' height='40' rx='6' fill='#fc8d59'/>
-<text x='262' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a1400'>Gap Check</text>
+<g><title>Object to Plane: Prototype, smoke-tested, v0.147.0</title><rect x='12' y='130' width='232' height='40' rx='6' fill='#91cf60'/>
+<text x='22' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Object to Plane</text>
+<text x='22' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.147.0</text></g>
+<g><title>Curve Curvature: Partly built, v0.105.0</title><rect x='252' y='130' width='232' height='40' rx='6' fill='#fc8d59'/>
+<text x='262' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a1400'>Curve Curvature</text>
 <text x='262' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.105.0</text></g>
+<g><title>Gap Check: Partly built, v0.105.0</title><rect x='492' y='130' width='232' height='40' rx='6' fill='#fc8d59'/>
+<text x='502' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a1400'>Gap Check</text>
+<text x='502' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.105.0</text></g>
 </svg>

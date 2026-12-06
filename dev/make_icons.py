@@ -1777,6 +1777,25 @@ def _(ic):
     ic.arrow((44, 8), (58, 8), EDT, 3, 7)
 
 
+@icon("Patch Precision")
+def _(ic):
+    q = [(4, 46), (26, 60), (60, 40), (36, 24)]
+    ic.patch(q, iso=0, alpha=40)
+    for t in (0.2, 0.4, 0.6, 0.8):
+        ic.line([bilin(q, t, 0), bilin(q, t, 1)], EVL, 2.4)
+        ic.line([bilin(q, 0, t), bilin(q, 1, t)], EVL, 2.4)
+    ic.arrow((44, 14), (58, 4), EDT, 3, 7)
+
+
+@icon("Object to Plane")
+def _(ic):
+    ic.poly([(4, 50), (40, 60), (60, 44), (24, 34)], EVL, 3, fill=EVL, alpha=35)
+    c = bez((6, 26), (22, 4), (42, 30), (58, 12))
+    ic.line(c, FG)
+    for t in (4, 14, 24, 34):
+        ic.line([c[t], (c[t][0], c[t][1] + 18)], RED, 2.2)
+
+
 @icon("Visual Clip")
 def _(ic):
     ic.patch([(4, 40), (24, 56), (40, 44), (20, 28)], iso=1)

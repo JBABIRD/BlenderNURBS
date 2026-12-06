@@ -40,6 +40,8 @@ from . import isocurves, orientation, subdivpick
 from . import usertexture
 from . import history
 from . import visualclip
+from . import isoparms
+from . import groups
 from . import zebra as zebra_shade
 from . import blendedit, cos, curveedit, diagnose, edges, editpoints, evaluate, fourpoint, handles, keypoints, measure, meshfit, meshtools, palette, panelgap, place, profileblend, prompts, shellbool, sketch, stitchseam, filletradius, surfedit, symfillet, trimtool, tuboffset, units
 
@@ -1145,6 +1147,7 @@ def on_depsgraph_update(scene, depsgraph):
     if changed:
         importing.invalidate_contacts()
         visualclip.invalidate()
+        isoparms.invalidate([o.name for o in changed])
     if changed or curves:                     # locators belong to their geometry (Alias)
         try:
             measure.update_locators(bpy.context, [o.name for o in changed + curves])
@@ -1805,6 +1808,8 @@ def register():
     layersymm.register()
     history.register()
     visualclip.register()
+    isoparms.register()
+    groups.register()
     layers.register()
     subdivpick.register()
     isocurves.register()
@@ -1845,6 +1850,8 @@ def unregister():
     isocurves.unregister()
     subdivpick.unregister()
     layers.unregister()
+    groups.unregister()
+    isoparms.unregister()
     visualclip.unregister()
     history.unregister()
     layersymm.unregister()
