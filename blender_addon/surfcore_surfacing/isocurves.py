@@ -8,7 +8,8 @@ at most 256 a direction), each grid edge where it changes sign gives a point fou
 points are chained into lines (a saddle cell paired by its centre value), and between two points one more is put on
 the contour (along the normal to the chord in (u, v)) wherever the chord is farther than Tolerance from it, up to
 Subdivision Depth times. Each line becomes a curve on surface (its 3D curve fitted, its (u, v) points kept exact);
-trimmed-away parts are left out.
+trimmed-away parts are left out, and so are lines of no length (along a degenerate edge such as a pole, where the
+normal is not defined).
 
 Draft Angle: the value asin(n . d) - angle (the shade's draft angle against the pull direction d), at 0 degrees
 (Zero Degree) and at the Pos / Neg Draft Angles of the sides that are on. Iso Angle: n . v - cos(Angle) for the
@@ -191,10 +192,14 @@ def make_curves(context, ob, field, tol, depth, label):
     """Curves on the surface `ob` where field = 0. Returns the curve objects."""
     from .surfedit import _make_cos, sworld
     S = sworld(ob)
+    size = float(np.ptp(np.asarray(S[6], dtype=np.float64), axis=0).max())
     made = []
     for line in contour_uv(S, field, tol, depth):
         for piece in _split_trimmed(ob, line):
-            pts = [tuple(p) for p in np.asarray(_sc().surface_eval(S, piece)[0])]
+            P = np.asarray(_sc().surface_eval(S, piece)[0], dtype=np.float64)
+            if float(np.linalg.norm(np.diff(P, axis=0), axis=1).sum()) < max(10 * tol, 1e-6 * size):
+                continue                                # collapsed (a degenerate edge, e.g. a pole)
+            pts = [tuple(p) for p in P]
             c = _make_cos(context, f"{ob.name} {label}", pts, piece, ob)
             c["sc_eval_curve"] = label
             made.append(c)

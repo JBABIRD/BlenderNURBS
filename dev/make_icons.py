@@ -1777,6 +1777,14 @@ def _(ic):
     ic.arrow((44, 8), (58, 8), EDT, 3, 7)
 
 
+@icon("Visual Clip")
+def _(ic):
+    ic.patch([(4, 40), (24, 56), (40, 44), (20, 28)], iso=1)
+    ic.poly([(36, 6), (54, 18), (54, 58), (36, 46)], EVL, 3, fill=EVL, alpha=45)
+    ic.line([(20, 28), (40, 44)], EVL, 4)
+    ic.line([(40, 44), (60, 30)], FG, 2.4, dash=(4, 4))
+
+
 @icon("Min/Max Curvature")
 def _(ic):
     c = bez((4, 50), (14, 4), (30, 60), (60, 30))

@@ -711,9 +711,12 @@ def builds_using(name):
     return out
 
 
-def update_builds_using(name):
+def update_builds_using(name, force=False):
     from . import REPORT_KEY
     from .curves import is_sc_curve
+    from .history import defer
+    if not force and defer(name):                 # Suspend Rebuilds: remembered until Resume Rebuilds
+        return
     for o in builds_using(name):
         try:
             if is_sc_curve(o):                    # a curve made by a curve tool (Combine Curves)

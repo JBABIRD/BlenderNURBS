@@ -552,7 +552,7 @@ class SURFCORE_OT_locator_drag(bpy.types.Operator):
             if LOC_KEY not in ob:
                 continue
             d = json.loads(ob[LOC_KEY])
-            if d["kind"] in ("RADIUS", "DEVIATION", "CONTINUITY"):
+            if d["kind"] in ("RADIUS", "DEVIATION", "CONTINUITY", "CURVATURE"):
                 continue                                  # these belong to their geometry
             for i, p in enumerate(d["pts"]):
                 if d["kind"] == "CLOSEST" and i == 0:
@@ -679,7 +679,7 @@ def draw_locators():
             if LOC_KEY not in ob:
                 continue
             d = _parsed(ob)
-            if d["kind"] in ("DEVIATION", "CONTINUITY"):
+            if d["kind"] in ("DEVIATION", "CONTINUITY", "CURVATURE"):
                 _draw_diagnostic(region, rv3d, d, flat, labels)
                 continue
             pts = [view3d_utils.location_3d_to_region_2d(region, rv3d, Vector(p)) for p in d["pts"]]

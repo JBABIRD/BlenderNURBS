@@ -61,7 +61,7 @@ def map_command(instance_of, symbols):
         "LookAt": _cmd("Look At", "view3d.view_selected"),
         "DelConstrHistory": _cmd("Delete History", "surfcore.unlink"),
         "InfoWindow": _cmd("Information", "surfcore.query_edit"),
-        "CurveCurvature": _cmd("Curvature Combs", "wm.context_toggle", data_path="scene.surfcore_combs"),
+        "CurveCurvature": _cmd("Curve Curvature", "surfcore.curve_curvature"),
         "Trim": _cmd("Trim", "surfcore.trim"),
         "TrimConvert": _cmd("Trim Convert", "surfcore.trim_convert"),
         "Project": _cmd("Project", "surfcore.project"),
