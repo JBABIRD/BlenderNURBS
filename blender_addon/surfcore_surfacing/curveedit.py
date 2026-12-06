@@ -1023,6 +1023,71 @@ class SURFCORE_OT_curve_duplicate(bpy.types.Operator):
     parameter: FloatProperty(name="Parameter", default=0.5, min=0.0, max=1.0,
                              description="Where the isoparm lies (0..1 of the surface's range) when the surface was not "
                                          "picked by a click (e.g. from a script)")
+    duplicate_type: EnumProperty(name="Duplicate Type", default="NONE", items=[
+        ("NONE", "No rebuild", "The curve as it is (curves on surface and trim edges: the fewest spans within the "
+                               "Fit Tolerance)"),
+        ("CURVATURE", "Curvature", "Spans halved where the curve is farther than the Tolerance"),
+        ("REDUCE", "Reduce spans", "The fewest spans within the Tolerance"),
+        ("DEL_MULTI", "Del multi-knots", "Repeated interior knots become simple"),
+        ("UNIFORM", "Uniform knots", "Even knots, the given number of spans"),
+        ("MATCH", "Match knots", "The degree and knot spacing of the last picked curve (which is not duplicated)")])
+    tolerance: FloatProperty(name="Tolerance", default=0.001, min=1e-9, unit='LENGTH', precision=4,
+                             description="Curvature / Reduce spans: largest distance to the original (Alias: 1 mm)")
+    max_spans_type: EnumProperty(name="Max Spans Type", default="RELATIVE", items=[
+        ("RELATIVE", "Relative", "At most Max Spans Factor times the spans of the plain duplicate"),
+        ("ABSOLUTE", "Absolute", "At most Max Spans Factor spans")])
+    max_spans_factor: FloatProperty(name="Max Spans Factor", default=5.0, min=1.0, max=1000.0)
+    spans: IntProperty(name="Number of Spans", default=3, min=1, max=500)
+    change_degree: BoolProperty(name="Change Degree", default=False)
+    degree: IntProperty(name="Degree", default=3, min=1, max=9)
+
+    def draw(self, context):
+        lay = self.layout
+        lay.prop(self, "duplicate_type")
+        t = self.duplicate_type
+        if t in ("CURVATURE", "REDUCE"):
+            lay.prop(self, "tolerance")
+        if t == "CURVATURE":
+            lay.prop(self, "max_spans_type")
+            lay.prop(self, "max_spans_factor")
+        if t == "UNIFORM":
+            lay.prop(self, "spans")
+        if t in ("CURVATURE", "UNIFORM"):
+            lay.prop(self, "change_degree")
+            if self.change_degree:
+                lay.prop(self, "degree")
+        lay.prop(self, "fit_tol")
+        lay.prop(self, "isoparm")
+
+    def _rebuild(self, crv, pts, ref):
+        """The Duplicate Type applied to a duplicated curve; pts: the points it was fitted to (curves on surface,
+        trim edges) or None. Returns (curve, note)."""
+        t = self.duplicate_type
+        if t == "NONE":
+            return crv, ""
+        if pts is None:
+            pts = _sc().curve_polyline(crv, 40)
+        P = np.asarray(pts, dtype=np.float64)
+        spans0 = max(len(set(crv[1])) - 1, 1)
+        deg = self.degree if self.change_degree else crv[0]
+        if t == "CURVATURE":
+            most = self.max_spans_factor * (spans0 if self.max_spans_type == "RELATIVE" else 1)
+            k = [float(x) for x in crv[1]]
+            k = [(x - k[0]) / ((k[-1] - k[0]) or 1.0) for x in k]
+            inner = k[crv[0] + 1:len(k) - crv[0] - 1]
+            k = [0.0] * (deg + 1) + inner + [1.0] * (deg + 1)
+            c, n, d = curvature_fit(P, deg, self.tolerance, k, max(int(most), 1))
+            return c, f"Curvature: {n} span(s)"
+        if t == "REDUCE":
+            fit = fit_fewest_spans(P, self.tolerance, degree=crv[0])
+            return (fit[0], f"Reduce spans: {fit[1]} span(s)") if fit is not None else (crv, "")
+        if t == "DEL_MULTI":
+            return delete_multi_knots(crv), "Del multi-knots"
+        if t == "UNIFORM":
+            return geometric_fit(P, deg, self.spans), f"Uniform knots: {self.spans} span(s)"
+        if ref is not None:
+            return match_knots(crv, ref), "Match knots"
+        return crv, ""
 
     @classmethod
     def poll(cls, context):
@@ -1104,21 +1169,37 @@ class SURFCORE_OT_curve_duplicate(bpy.types.Operator):
         from .edges import edge_curve, picked
         from .surfedit import COS_KEY, sworld
         made, notes = [], []
-        for o in picked_curves(context):
+        curves = picked_curves(context)
+        ref = None
+        if self.duplicate_type == "MATCH":
+            if not curves:
+                self.report({'WARNING'}, "Match knots: pick the curves to duplicate, then the curve whose knots "
+                                         "they take")
+                return {'CANCELLED'}
+            ref, curves = world(curves[-1]), curves[:-1]
+
+        def add(name, crv, like, pts=None):
+            crv, note = self._rebuild(crv, pts, ref)
+            if note:
+                notes.append(f"{name}: {note}")
+            made.append(new_curve(context, name, crv, like))
+
+        for o in curves:
             crv = world(o)
             st = json.loads(o[COS_KEY]) if COS_KEY in o else None
             surf = bpy.data.objects.get(st["surface"]) if st else None
+            pts = None
             if surf is not None and is_surface(surf) and len(st.get("uv", [])) >= 2:
                 pts = _sc().surface_eval(sworld(surf), [tuple(p) for p in st["uv"]])[0]
                 fit = fit_fewest_spans(pts, self.fit_tol)
                 if fit is not None:
                     crv = fit[0]
                     notes.append(f"{o.name}: {fit[1]} span(s), within {fit[2] * mm_per_unit(context.scene):.3g} mm")
-            made.append(new_curve(context, o.name, crv, o))
+            add(o.name, crv, o, pts)
         edges = [e for e in picked(context.scene) if e[0] in bpy.data.objects]
         for name, e in edges:
             ob = bpy.data.objects[name]
-            made.append(new_curve(context, f"{name} {e}", edge_curve(surface_tuple(ob, world=True), e), ob))
+            add(f"{name} {e}", edge_curve(surface_tuple(ob, world=True), e), ob)
         edged = {name for name, _e in edges}
         for ob in context.selected_objects:
             if is_surface(ob) and not ob.get("sc_display") and ob.name not in edged:
@@ -1130,11 +1211,11 @@ class SURFCORE_OT_curve_duplicate(bpy.types.Operator):
                     pts = _sc().surface_eval(S, densify_uv(trim[0], 400))[0]
                     fit = fit_fewest_spans(pts, self.fit_tol)
                     if fit is not None:
-                        made.append(new_curve(context, f"{ob.name} trim edge", fit[0], ob))
                         notes.append(f"{ob.name}: trim edge, {fit[1]} span(s), within "
                                      f"{fit[2] * mm_per_unit(context.scene):.3g} mm")
+                        add(f"{ob.name} trim edge", fit[0], ob, pts)
                         continue
-                made.append(new_curve(context, f"{ob.name} iso {const.lower()}", crv, ob))
+                add(f"{ob.name} iso {const.lower()}", crv, ob)
                 notes.append(f"{ob.name}: isoparm {const} = {t:.4g}")
         if not made:
             self.report({'INFO'}, "Duplicate Curve: pick curves, curves on surface, surfaces (the isoparm where "
@@ -1187,20 +1268,27 @@ class SURFCORE_OT_curve_fit(bpy.types.Operator):
 def geometric_fit(pts, degree, spans, iterations=20):
     """Least-squares curve with fixed ends whose parameters are corrected toward the closest points
     (a geometric fit: Alias' Fit Curve deviates 9.77 mm on its test, this 10.2 mm, the chord fit 11.9 mm)."""
+    k = [0.0] * (degree + 1) + [i / spans for i in range(1, spans)] + [1.0] * (degree + 1)
+    return fit_points_on_knots(pts, degree, k, iterations)[0]
+
+
+def fit_points_on_knots(pts, degree, k, iterations=20):
+    """geometric_fit on a given clamped knot vector over [0, 1]. Returns (curve, parameters of the points)."""
     sc = _sc()
     P = np.asarray(pts, dtype=np.float64)
-    c = sc.curve_fit([tuple(p) for p in P], degree, spans)
-    k = [0.0] * (degree + 1) + [i / spans for i in range(1, spans)] + [1.0] * (degree + 1)
+    k = [float(x) for x in k]
     # chord-length parameters to start; a point whose closest parameter jumps by more than a quarter of the
     # range (on a closed curve: to the other end of the seam) keeps its last one
     seg = np.linalg.norm(np.diff(P, axis=0), axis=1)
     t_last = np.concatenate([[0.0], np.cumsum(seg)]) / (seg.sum() or 1.0)
-    for _ in range(iterations):
-        a, b = _domain(c)
-        t = np.array([(sc.curve_closest(c, tuple(p))[0] - a) / ((b - a) or 1.0) for p in P])
-        t = np.where(np.abs(t - t_last) > 0.25, t_last, t)
-        t[0], t[-1] = 0.0, 1.0
-        t_last = t
+    t = t_last
+    c = None
+    for it in range(iterations + 1):
+        if c is not None:
+            t = np.array([sc.curve_closest(c, tuple(p))[0] for p in P])
+            t = np.where(np.abs(t - t_last) > 0.25, t_last, t)
+            t[0], t[-1] = 0.0, 1.0
+            t_last = t
         A = basis_matrix(k, degree, t)
         n = A.shape[1]
         Q = np.zeros((n, 3))
@@ -1208,7 +1296,34 @@ def geometric_fit(pts, degree, spans, iterations=20):
         if n > 2:
             Q[1:-1] = np.linalg.lstsq(A[:, 1:-1], P - np.outer(A[:, 0], Q[0]) - np.outer(A[:, -1], Q[-1]), rcond=None)[0]
         c = (degree, list(k), [tuple(map(float, q)) for q in Q], None)
-    return c
+    return c, t
+
+
+def curvature_fit(pts, degree, tol, knots, most):
+    """Duplicate Curve > Curvature (Alias): starting from the knots of the plain duplicate, every span on which
+    the curve is farther than tol from the points is halved, until all are within tol or the curve has `most`
+    spans. Alias splits spans in two in the same way (2, 4 and 11 spans at 1, 0.01 and 0.001 mm on its test);
+    where it places its first knots is not known, so its knots differ. Returns (curve, spans, deviation)."""
+    sc = _sc()
+    P = np.asarray(pts, dtype=np.float64)
+    inner = sorted(set(float(x) for x in knots[degree + 1:len(knots) - degree - 1]))
+    while True:
+        k = [0.0] * (degree + 1) + inner + [1.0] * (degree + 1)
+        c, _t = fit_points_on_knots(P, degree, k, 8)
+        cl = [sc.curve_closest(c, tuple(q)) for q in P]
+        d = np.array([np.linalg.norm(np.array(r[1]) - q) for r, q in zip(cl, P)])
+        dev = float(d.max())
+        edges = [0.0] + inner + [1.0]
+        if dev <= tol or len(edges) - 1 >= most:
+            return c, len(edges) - 1, dev
+        bad = set()
+        for r, e in zip(cl, d):
+            if e > tol:
+                bad.add(min(max(int(np.searchsorted(edges, r[0], side="right")) - 1, 0), len(edges) - 2))
+        room = most - (len(edges) - 1)
+        for i in sorted(bad)[:room]:
+            inner.append(0.5 * (edges[i] + edges[i + 1]))
+        inner.sort()
 
 
 class SURFCORE_OT_curve_fillet(_Edit, bpy.types.Operator):

@@ -17,6 +17,14 @@ u32 = ui.u32
 STATE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "al_state.json")
 
 
+def alias_window():
+    """Alias' main window: the largest window titled with "Alias" that is not a terminal (a terminal tab
+    named after the Alias connection matched once, 2026-12-06: never drive that)."""
+    ws = [w for w in ui.windows("Alias") if "claude" not in w[1].lower() and not w[1].lstrip().startswith(("◐", "◑"))]
+    ws.sort(key=lambda w: -(w[2][2] - w[2][0]) * (w[2][3] - w[2][1]))
+    return ws[0] if ws else None
+
+
 def fg_title():
     h = u32.GetForegroundWindow()
     n = u32.GetWindowTextLengthW(h)
@@ -27,7 +35,7 @@ def fg_title():
 
 def fg_is_alias():
     """The foreground window belongs to the Alias process (main window or one of its dialogs)."""
-    w = ui.biggest("Alias")
+    w = alias_window()
     if w is None:
         return False
     pa, pf = W.DWORD(), W.DWORD()
@@ -88,7 +96,7 @@ if __name__ == "__main__":
     a = sys.argv[1:]
     c = a[0]
     if c == "shot":
-        w = ui.biggest("Alias")
+        w = alias_window()
         l, t, r, b = w[2]
         l, t = max(l, 0), max(t, 0)
         s = float(a[2]) if len(a) > 2 else 0.5
@@ -104,7 +112,7 @@ if __name__ == "__main__":
         sys.exit(0)
     if c == "front":
         guard(need_alias=False)
-        w = ui.biggest("Alias")
+        w = alias_window()
         ui._send(ui._key(0xA4))
         ui._send(ui._key(0xA4, True))
         u32.BringWindowToTop(w[0])

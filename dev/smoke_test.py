@@ -3512,6 +3512,65 @@ def t_duplicate_curve_trim_edge():
     check("Duplicate Curve on a trimmed surface away from its trim edges: the isoparm", c is not None and " iso " in name, name)
 
 
+def t_duplicate_curve_types():
+    """Duplicate Curve's Duplicate Types on Alias 2027.1's trim-edge test (alias_check/DUPLICATE_CURVE_2027.md): a
+    domed bicubic 200 x 300 mm trimmed by a circular fillet; Alias' trim curve (uv) is the sc_trim loop. Alias:
+    No rebuild 2 spans, Reduce spans (1 mm) 1, Curvature 2 at 1 mm and 4 at 0.01 mm, Uniform knots (3 spans) the
+    curve below."""
+    ce = sys.modules[M + ".curveedit"]
+    ka = [0.0, 0.7382131, 0.7382131, 0.7382131, 1.4728328, 1.4728328, 1.4728328, 2.1966215, 2.1966215, 2.1966215,
+          2.9073813, 2.9073813, 2.9073813, 3.6218162, 3.6218162, 3.6218162, 4.3384351, 4.3384351, 4.3384351,
+          5.0485633, 5.0485633, 5.0485633, 5.7521654, 5.7521654, 5.7521654, 8.6348353, 8.6348353, 8.6348353,
+          11.635082, 11.635082, 11.635082, 17.401736, 17.401736, 17.401736, 21.0926159]
+    cv = [(1.0, 0.5777856), (0.9921139, 0.5700878), (0.9874104, 0.5654982), (0.9795214, 0.5578034),
+          (0.9727694, 0.5512176), (0.9658715, 0.5444889), (0.9591178, 0.5379049), (0.9524175, 0.531373),
+          (0.945684, 0.5248127), (0.9389825, 0.5182821), (0.9323443, 0.5118131), (0.9258207, 0.5054546),
+          (0.9191806, 0.4989876), (0.9125327, 0.492513), (0.9058849, 0.486043), (0.899237, 0.4795684),
+          (0.8925576, 0.4730631), (0.8858849, 0.4665601), (0.8792047, 0.4600557), (0.8725243, 0.4535511),
+          (0.8659911, 0.447196), (0.859309, 0.4406931), (0.8525836, 0.4341482), (0.8462927, 0.4280221),
+          (0.8395705, 0.4214738), (0.8132262, 0.3958108), (0.7847946, 0.3681242), (0.7584698, 0.3424411),
+          (0.7303581, 0.3150148), (0.7020696, 0.2873444), (0.6740369, 0.2598373), (0.6197943, 0.2066116),
+          (0.5675721, 0.1550281), (0.5138763, 0.1012494), (0.4801251, 0.0674462), (0.447117, 0.0341061),
+          (0.4136718, 0.0)]
+    K = [ka[0]] * 4 + ka[1:-1] + [ka[-1]] * 4
+    uvs = [tuple(q[:2]) for q in sc.curve_polyline((3, K, [(u, v, 0.0) for u, v in cv], None), 40)]
+    loop = [(0.0, 0.0), (uvs[-1][0], 0.0)] + list(reversed(uvs))[1:-1] + [(1.0, uvs[0][1]), (1.0, 1.0), (0.0, 1.0),
+                                                                        (0.0, 0.0)]
+    pts = []
+    for i in range(4):
+        for j in range(4):
+            z = 30.0 if (i in (1, 2) and j in (1, 2)) else 0.0
+            pts.append((200.0 * i / 3 * k, 300.0 * j / 3 * k, z * k))
+    KK = [0, 0, 0, 0, 1, 1, 1, 1]
+    so = root.create_cage("SMOKE_dtt_surf", (3, 3, KK, KK, 4, 4, pts, None), [ctx.collection])
+    so["sc_trim"] = json.dumps({"loops": [[list(map(float, q)) for q in loop]]})
+    root.rebuild_display(so)
+    S = root.surface_tuple(so, world=True)
+    at = tuple(sc.surface_eval(S, [cv[18]])[0][0])
+
+    def run(**kw):
+        pick([so], where={so.name: at})
+        seen = {o.name for o in bpy.data.objects}
+        r = bpy.ops.surfcore.curve_duplicate('EXEC_DEFAULT', **kw)
+        new = [o for o in bpy.data.objects if o.name not in seen and "sc_curve" in o]
+        if r != {'FINISHED'} or len(new) != 1 or "trim edge" not in new[0].name:
+            return None, f"{r} {[o.name for o in new]}"
+        c = ce.world(new[0])
+        return c, len(set(c[1])) - 1
+
+    got = [run()[1], run(duplicate_type="REDUCE", tolerance=1.0 * k)[1],
+           run(duplicate_type="CURVATURE", tolerance=1.0 * k)[1], run(duplicate_type="CURVATURE", tolerance=0.01 * k)[1]]
+    check("Duplicate Curve types on a trim edge as Alias: No rebuild 2, Reduce spans 1, Curvature 2 / 4 spans",
+          got == [2, 1, 2, 4], got)
+    AU = [(82.73437, 0.0, 0.0), (95.327, 19.26166, 4.19901), (121.06454, 57.9003, 11.9813),
+          (160.75112, 116.01194, 12.10243), (187.08349, 154.42285, 4.25588), (200.0, 173.33568, 0.0)]
+    alias_u = (3, [0, 0, 0, 0, 1 / 3, 2 / 3, 1, 1, 1, 1], [tuple(np.array(q) * k) for q in AU], None)
+    c, n = run(duplicate_type="UNIFORM", spans=3)
+    d = ce.curve_deviation(alias_u, c, 60) / k if c is not None else None
+    check("Duplicate Curve > Uniform knots (3 spans): within 0.03 mm of Alias' curve",
+          c is not None and n == 3 and d < 0.03, f"{n} spans, {d if d is None else round(d, 4)} mm")
+
+
 def t_duplicate_curve_alias():
     """Duplicate Curve on Alias 2027.1's test part (alias_check/DUPLICATE_CURVE_2027.md): a domed bicubic
     200 x 100 mm with a curve on surface; the curve on surface, the edge v = 1 and the isoparm v = 0.52018788."""
@@ -5474,7 +5533,7 @@ for _p in _user_settings:
         pass
 for name, fn in (("Add Points", t_add_points), ("Combine", t_combine), ("Stretch/Transform", t_stretch_transform),
                  ("Section/Sort", t_section_sort), ("Rebuild/Planarize/Offset", t_rebuild_planarize_offset),
-                 ("Blend", t_blend), ("Extend", t_extend), ("Attach", t_attach), ("Sketch", t_sketch), ("Surfaces", t_surfaces), ("Extrude tilt", t_extrude_tilt), ("History rebuilds", t_history_rebuilds),("Rail/Draft", t_rail_draft), ("Skin/Revolve/Square", t_skin_revolve_square), ("Surface offset", t_surface_offset), ("Symmetric fillet", t_symmetric_fillet), ("Symmetric fillet line", t_symmetric_fillet_line), ("Symmetric fillet G3", t_symmetric_fillet_g3), ("Symmetric fillet Alias CVs", t_symmetric_fillet_alias_cvs), ("Symmetric fillet curvature sides", t_symmetric_fillet_curvature_sides),("Measure", t_measure), ("Pick modes", t_pick_modes), ("Surface from mesh", t_surface_from_mesh), ("Edit point", t_edit_point), ("Variable offset", t_variable_offset), ("Combine surfaces", t_combine_surfaces), ("Geometry mapping", t_geometry_mapping), ("Intersect", t_intersect), ("Place", t_place), ("Mesh tools", t_mesh_tools), ("Bevel", t_bevel), ("Variable fillet", t_variable_fillet), ("Fillet retrim", t_fillet_retrim), ("Variable fillet mid", t_variable_fillet_mid), ("Variable fillet points", t_variable_fillet_points), ("Rotational scale", t_rotational_scale), ("Multi blend", t_multi_blend), ("Multi blend three", t_multi_blend_three), ("Multi blend five", t_multi_blend_five), ("Bridge fillet", t_bridge_fillet), ("Panel gap", t_panel_gap), ("Panel gap Alias", t_panel_gap_alias), ("Tubular offset Alias", t_tubular_offset_alias), ("Tubular offset groove", t_tubular_offset_groove), ("Stitch And Seam Alias", t_stitch_seam_alias), ("Pick COS over surface", t_pick_cos_over_surface), ("Variable fillet manipulators", t_variable_fillet_manipulators), ("Profile blend", t_profile_blend), ("Profile blend two", t_profile_blend_two), ("Freeform blend Alias", t_freeform_blend_alias), ("Duplicate curve Alias", t_duplicate_curve_alias), ("Duplicate curve trim edge", t_duplicate_curve_trim_edge), ("Fillet curved Alias", t_fillet_curved_alias), ("Shell boolean", t_shell_boolean), ("Shell boolean pole", t_shell_boolean_pole), ("Alias ids", t_alias_ids), ("Structured IGES", t_structured_iges), ("Fillet sets", t_fillet_sets), ("4 Point Surface", t_four_point_surface), ("Diagnostics", t_diagnostics), ("Curve align", t_curve_align), ("CAD exchange", t_cad_exchange), ("Curve trim", t_curve_trim), ("Offset history", t_offset_history), ("Offset trim", t_offset_trim), ("Trim and offset batch", t_batch_trim_offset), ("Align compatible", t_align_compatible), ("Rail continuity", t_rail_continuity), ("Trim types", t_trim_types), ("Trim convert", t_trim_convert), ("Draft options", t_draft_options), ("Fillet trimmed input", t_fillet_trimmed_input), ("Evaluate trims", t_evaluate_trims), ("Rail three generations", t_rail_three_generations), ("Trim Alias", t_trim_alias), ("Trim Convert Alias", t_trim_convert_alias), ("Fillet width", t_fillet_width), ("Inside fast", t_inside_fast), ("Align face", t_align_face), ("Curvature eval", t_curvature_eval), ("Draft eval", t_draft_eval), ("Palette UI", t_palette_ui), ("Isophotes", t_isophotes), ("Pick tools", t_pick_tools), ("Iso Angle", t_iso_angle), ("Zebra", t_zebra), ("Orientation", t_orientation), ("Locators follow", t_locators_follow), ("COS offset", t_cos_offset), ("Rebuild match", t_rebuild_match), ("Clay", t_clay), ("Light tunnel", t_light_tunnel), ("User texture box mode", t_user_texture_box_mode), ("Pick reference", t_pick_reference), ("Symmetric modeling", t_symmetric_modeling), ("Layer symmetry", t_layer_symmetry), ("Layers", t_layers), ("Subdiv picks", t_subdiv_picks), ("Evaluation curves", t_eval_curves), ("Shade transparency", t_shade_transparency), ("Curve curvature", t_curve_curvature), ("Visual clip", t_visual_clip), ("Patch precision", t_patch_precision), ("Groups", t_groups), ("Object to plane", t_object_to_plane), ("Orient normals", t_orient_normals), ("Dynamic measurement", t_dynamic_measurement), ("Mesh to surface deviation", t_mesh_surface_deviation), ("Rigs", t_rigs), ("Personal marking menus", t_personal_marking_menus), ("Extend Free", t_extend_free), ("Extend Free picking", t_extend_free_view), ("Mesh cut", t_mesh_cut), ("Shell IGES B-rep", t_shell_iges_brep), ("Pick CV box", t_cv_box)):
+                 ("Blend", t_blend), ("Extend", t_extend), ("Attach", t_attach), ("Sketch", t_sketch), ("Surfaces", t_surfaces), ("Extrude tilt", t_extrude_tilt), ("History rebuilds", t_history_rebuilds),("Rail/Draft", t_rail_draft), ("Skin/Revolve/Square", t_skin_revolve_square), ("Surface offset", t_surface_offset), ("Symmetric fillet", t_symmetric_fillet), ("Symmetric fillet line", t_symmetric_fillet_line), ("Symmetric fillet G3", t_symmetric_fillet_g3), ("Symmetric fillet Alias CVs", t_symmetric_fillet_alias_cvs), ("Symmetric fillet curvature sides", t_symmetric_fillet_curvature_sides),("Measure", t_measure), ("Pick modes", t_pick_modes), ("Surface from mesh", t_surface_from_mesh), ("Edit point", t_edit_point), ("Variable offset", t_variable_offset), ("Combine surfaces", t_combine_surfaces), ("Geometry mapping", t_geometry_mapping), ("Intersect", t_intersect), ("Place", t_place), ("Mesh tools", t_mesh_tools), ("Bevel", t_bevel), ("Variable fillet", t_variable_fillet), ("Fillet retrim", t_fillet_retrim), ("Variable fillet mid", t_variable_fillet_mid), ("Variable fillet points", t_variable_fillet_points), ("Rotational scale", t_rotational_scale), ("Multi blend", t_multi_blend), ("Multi blend three", t_multi_blend_three), ("Multi blend five", t_multi_blend_five), ("Bridge fillet", t_bridge_fillet), ("Panel gap", t_panel_gap), ("Panel gap Alias", t_panel_gap_alias), ("Tubular offset Alias", t_tubular_offset_alias), ("Tubular offset groove", t_tubular_offset_groove), ("Stitch And Seam Alias", t_stitch_seam_alias), ("Pick COS over surface", t_pick_cos_over_surface), ("Variable fillet manipulators", t_variable_fillet_manipulators), ("Profile blend", t_profile_blend), ("Profile blend two", t_profile_blend_two), ("Freeform blend Alias", t_freeform_blend_alias), ("Duplicate curve Alias", t_duplicate_curve_alias), ("Duplicate curve trim edge", t_duplicate_curve_trim_edge), ("Duplicate curve types", t_duplicate_curve_types), ("Fillet curved Alias", t_fillet_curved_alias), ("Shell boolean", t_shell_boolean), ("Shell boolean pole", t_shell_boolean_pole), ("Alias ids", t_alias_ids), ("Structured IGES", t_structured_iges), ("Fillet sets", t_fillet_sets), ("4 Point Surface", t_four_point_surface), ("Diagnostics", t_diagnostics), ("Curve align", t_curve_align), ("CAD exchange", t_cad_exchange), ("Curve trim", t_curve_trim), ("Offset history", t_offset_history), ("Offset trim", t_offset_trim), ("Trim and offset batch", t_batch_trim_offset), ("Align compatible", t_align_compatible), ("Rail continuity", t_rail_continuity), ("Trim types", t_trim_types), ("Trim convert", t_trim_convert), ("Draft options", t_draft_options), ("Fillet trimmed input", t_fillet_trimmed_input), ("Evaluate trims", t_evaluate_trims), ("Rail three generations", t_rail_three_generations), ("Trim Alias", t_trim_alias), ("Trim Convert Alias", t_trim_convert_alias), ("Fillet width", t_fillet_width), ("Inside fast", t_inside_fast), ("Align face", t_align_face), ("Curvature eval", t_curvature_eval), ("Draft eval", t_draft_eval), ("Palette UI", t_palette_ui), ("Isophotes", t_isophotes), ("Pick tools", t_pick_tools), ("Iso Angle", t_iso_angle), ("Zebra", t_zebra), ("Orientation", t_orientation), ("Locators follow", t_locators_follow), ("COS offset", t_cos_offset), ("Rebuild match", t_rebuild_match), ("Clay", t_clay), ("Light tunnel", t_light_tunnel), ("User texture box mode", t_user_texture_box_mode), ("Pick reference", t_pick_reference), ("Symmetric modeling", t_symmetric_modeling), ("Layer symmetry", t_layer_symmetry), ("Layers", t_layers), ("Subdiv picks", t_subdiv_picks), ("Evaluation curves", t_eval_curves), ("Shade transparency", t_shade_transparency), ("Curve curvature", t_curve_curvature), ("Visual clip", t_visual_clip), ("Patch precision", t_patch_precision), ("Groups", t_groups), ("Object to plane", t_object_to_plane), ("Orient normals", t_orient_normals), ("Dynamic measurement", t_dynamic_measurement), ("Mesh to surface deviation", t_mesh_surface_deviation), ("Rigs", t_rigs), ("Personal marking menus", t_personal_marking_menus), ("Extend Free", t_extend_free), ("Extend Free picking", t_extend_free_view), ("Mesh cut", t_mesh_cut), ("Shell IGES B-rep", t_shell_iges_brep), ("Pick CV box", t_cv_box)):
     run(name, fn)
 # clean up: everything this test made (new objects), the section collections it created, the build state
 for o in [o for o in bpy.data.objects if o.name not in before]:
