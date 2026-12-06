@@ -29,3 +29,8 @@ knots are uniform. Smoke test "Duplicate Curve ... as Alias" (three checks).
 
 Not compared: the other Duplicate Types, Interactive dragging of an isoparm, trim boundaries, Chain Select,
 which isoparm direction Alias takes for a click (Surfcore: the drawn isoparm nearest to the click).
+
+Surfcore v0.155.0: trim edges. A click on a trimmed surface within the pick radius of a trim edge duplicates
+the edge (loops split at turns above 20 degrees; fitted like a curve on surface, fewest spans within the Fit
+Tolerance). Not yet compared with Alias: which trim edges Alias offers for a click (its trim curves between
+vertices) and how it fits them.
