@@ -576,6 +576,41 @@ pub(crate) fn outside(s: &NurbsSurface, p: Vec3) -> bool {
     on_edge && s.point(u, v).distance(p) > 1e-9 * (1.0 + p.norm())
 }
 
+/// Unit direction of the boundary of `s` through `p` (a point on one of its natural edges).
+fn edge_tangent(s: &NurbsSurface, p: Vec3) -> Option<Vec3> {
+    let (u0, u1) = s.domain_u();
+    let (v0, v1) = s.domain_v();
+    let (u, v) = project_uv(s, p, None);
+    let fu = ((u - u0).abs().min((u1 - u).abs())) / (u1 - u0);
+    let fv = ((v - v0).abs().min((v1 - v).abs())) / (v1 - v0);
+    if fu.min(fv) > 1e-6 {
+        return None; // not on an edge
+    }
+    let (d, e) = if fu <= fv {
+        let h = 1e-4 * (v1 - v0);
+        (s.point(u, (v + h).min(v1)), s.point(u, (v - h).max(v0)))
+    } else {
+        let h = 1e-4 * (u1 - u0);
+        (s.point((u + h).min(u1), v), s.point((u - h).max(u0), v))
+    };
+    (d - e).normalized(1e-300)
+}
+
+/// Normal of the plane through the contacts `pa`, `pb` that holds the two input edges' directions
+/// `ea`, `eb` there (None when the edges do not lie nearly in one plane through both contacts).
+fn end_plane_normal(pa: Vec3, pb: Vec3, ea: Vec3, eb: Vec3) -> Option<Vec3> {
+    let d = pb - pa;
+    let na = d.cross(ea).normalized(1e-12 * d.norm().max(1e-300))?;
+    let mut nb = d.cross(eb).normalized(1e-12 * d.norm().max(1e-300))?;
+    if na.dot(nb) < 0.0 {
+        nb = nb * -1.0;
+    }
+    if na.dot(nb) < 0.98 {
+        return None;
+    }
+    (na + nb).normalized(1e-300)
+}
+
 /// Cut a fillet built on extended inputs to the original surfaces `a` (at u0) and `b` (at u1).
 #[allow(clippy::type_complexity)]
 fn fillet_to_edges(f: &NurbsSurface, a: &NurbsSurface, b: &NurbsSurface, tol: f64, min_spans: usize) -> Option<(NurbsSurface, Vec<(f64, f64)>, Vec<(f64, f64)>)> {
@@ -609,12 +644,61 @@ fn fillet_to_edges(f: &NurbsSurface, a: &NurbsSurface, b: &NurbsSurface, tol: f6
     if !(ta1 > ta0 && tb1 > tb0) {
         return None;
     }
-    // resample: row s runs from the start line (a's edge to b's edge) to the end line
+    // resample: row s runs from the start line (a's edge to b's edge) to the end line. As Alias 2027.1
+    // (alias_check/FILLET_2027.md, curved test part) each end lies in the plane of the two input edges
+    // there; where the edges are not (nearly) in one plane, the end runs straight in the fillet's
+    // parameters from one contact to the other.
     let (rows, cols) = (21usize, 121usize);
+    let ends = |ta: f64, tb: f64| -> Vec<f64> {
+        let lin: Vec<f64> = (0..rows).map(|i| { let s = i as f64 / (rows - 1) as f64; ta * (1.0 - s) + tb * s }).collect();
+        let (pa, pb) = (at(u0, ta), at(u1, tb));
+        let n = match (edge_tangent(a, pa), edge_tangent(b, pb)) {
+            (Some(ea), Some(eb)) => end_plane_normal(pa, pb, ea, eb),
+            _ => None,
+        };
+        let Some(n) = n else { return lin };
+        let h = |i: usize, t: f64| (at(u0 + (u1 - u0) * i as f64 / (rows - 1) as f64, t.clamp(0.0, 1.0)) - pa).dot(n);
+        let span = 0.25 * (ta1 - ta0).min(tb1 - tb0).max(1e-6);
+        lin.iter()
+            .enumerate()
+            .map(|(i, &tl)| {
+                // the sign change of h nearest the straight end, refined by bisection
+                let k = 64;
+                let mut best: Option<(f64, f64, f64)> = None;
+                for side in [-1.0, 1.0] {
+                    let mut prev = tl;
+                    let mut hp = h(i, prev);
+                    if hp == 0.0 {
+                        return tl;
+                    }
+                    for step in 1..=k {
+                        let t = (tl + side * span * step as f64 / k as f64).clamp(0.0, 1.0);
+                        let ht = h(i, t);
+                        if hp * ht <= 0.0 {
+                            let d = (t - tl).abs();
+                            if best.is_none_or(|b| d < (b.1 - tl).abs()) {
+                                best = Some((prev, t, hp));
+                            }
+                            break;
+                        }
+                        prev = t;
+                        hp = ht;
+                    }
+                }
+                let Some((mut lo, mut hi, hlo)) = best else { return tl };
+                for _ in 0..50 {
+                    let m = 0.5 * (lo + hi);
+                    if h(i, m) * hlo > 0.0 { lo = m } else { hi = m }
+                }
+                0.5 * (lo + hi)
+            })
+            .collect()
+    };
+    let (starts, stops) = (ends(ta0, tb0), ends(ta1, tb1));
     let mut grid = Vec::with_capacity(rows * cols);
     for i in 0..rows {
         let s = i as f64 / (rows - 1) as f64;
-        let (t0, t1) = (ta0 * (1.0 - s) + tb0 * s, ta1 * (1.0 - s) + tb1 * s);
+        let (t0, t1) = (starts[i], stops[i]);
         for j in 0..cols {
             let w = j as f64 / (cols - 1) as f64;
             grid.push(at(u0 + (u1 - u0) * s, t0 + (t1 - t0) * w));
