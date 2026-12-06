@@ -1,6 +1,6 @@
 # Surfcore tool status
 
-Every tool of the Alias-style palette and the foundations, 234 in all, as of **v0.158.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
+Every tool of the Alias-style palette and the foundations, 234 in all, as of **v0.159.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
 
 ![status of all tools](status/summary.svg)
 
@@ -180,7 +180,7 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 
 | | Tool | Version | Alias | Note |
 |---|---|---|---|---|
-| 🟧 | Duplicate Curve | 0.155.0 | [DUPLICATE_CURVE_2027.md](../alias_check/DUPLICATE_CURVE_2027.md) | Duplicate Curve (v0.151.0, user report 2026-12-06: it only copied free curves; alias_check/DUPLICATE_CURVE_2027.md): free 3D curves from picked curves (a copy), curves on surface (degree 3, the fewest spans within the Fit Tolerance 0.1 mm as Alias, each fit with parameter ... |
+| 🟧 | Duplicate Curve | 0.159.0 | [DUPLICATE_CURVE_2027.md](../alias_check/DUPLICATE_CURVE_2027.md) | Duplicate Curve (v0.151.0, user report 2026-12-06: it only copied free curves; alias_check/DUPLICATE_CURVE_2027.md): free 3D curves from picked curves (a copy), curves on surface (degree 3, the fewest spans within the Fit Tolerance 0.1 mm as Alias, each fit with parameter ... |
 | 🟧 | Combine Curves | 0.20.0 | [COMBINE_2027.md](../alias_check/COMBINE_2027.md) | Combine Curves (v0.20.0, checked in Alias, alias_check/COMBINE_2027.md): a 3D curve from two planar curves in two views, degree 3, fewest uniform spans within the tolerance (0.01 mm), with history. Same degree and spans as Alias (11 on the test); CVs within 0.76 mm of Alias' ... |
 | 🟢 | Add Points | 0.20.0 | [ADD_POINTS_2027.md](../alias_check/ADD_POINTS_2027.md) | Add Points (v0.20.0, checked in Alias, alias_check/ADD_POINTS_2027.md): click the curve (or pick it and start from the palette), then the new CVs; they continue the nearer end with the last span's knot spacing, so a uniform CV curve gives exactly New CV Curve with all CVs (as ... |
 | 🟢 | Transform Curve | 0.21.0 |  | Transform Curve (v0.21.0, checked in Alias): Translate / Rotate / Rotate_Scale (T / R / S, or the tool header); Rotate_Scale identical to Alias; Rotate turns about the other handle in the curve's plane, with Ctrl+Alt on a rail to where the handle's circle meets it (Alias' ... |
