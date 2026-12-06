@@ -2,7 +2,7 @@
 <rect width='1216' height='326' rx='10' fill='#f6f8fa' stroke='#d0d7de'/>
 <text x='12' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='15' font-weight='600' fill='#1f2328'>Surfaces</text>
 <text x='202' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='12' fill='#59636e'>29 tools</text>
-<g transform='translate(904,12)'><rect x='0.0' y='0' width='124.1' height='12' fill='#1a9850'><title>Built and checked: 12</title></rect><rect x='124.1' y='0' width='10.3' height='12' fill='#91cf60'><title>Prototype, smoke-tested: 1</title></rect><rect x='134.5' y='0' width='165.5' height='12' fill='#fc8d59'><title>Partly built: 16</title></rect></g>
+<g transform='translate(904,12)'><rect x='0.0' y='0' width='134.5' height='12' fill='#1a9850'><title>Built and checked: 13</title></rect><rect x='134.5' y='0' width='10.3' height='12' fill='#91cf60'><title>Prototype, smoke-tested: 1</title></rect><rect x='144.8' y='0' width='155.2' height='12' fill='#fc8d59'><title>Partly built: 15</title></rect></g>
 <g><title>Primitives: Built and checked</title><rect x='12' y='34' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='22' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Primitives</text>
 <text x='22' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked</text></g>
@@ -48,9 +48,9 @@
 <g><title>Freeform Blend: Built and checked, v0.150.0</title><rect x='972' y='130' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='982' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Freeform Blend</text>
 <text x='982' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.150.0 · Alias</text></g>
-<g><title>Profile Blend: Partly built, v0.63.0</title><rect x='12' y='178' width='232' height='40' rx='6' fill='#fc8d59'/>
-<text x='22' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a1400'>Profile Blend</text>
-<text x='22' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.63.0 · Alias</text></g>
+<g><title>Profile Blend: Built and checked, v0.63.0</title><rect x='12' y='178' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='22' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Profile Blend</text>
+<text x='22' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.63.0 · Alias</text></g>
 <g><title>Fillet Flange: Prototype, smoke-tested</title><rect x='252' y='178' width='232' height='40' rx='6' fill='#91cf60'/>
 <text x='262' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Fillet Flange</text>
 <text x='262' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested</text></g>

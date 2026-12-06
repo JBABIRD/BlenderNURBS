@@ -6,10 +6,10 @@ Every tool of the Alias-style palette and the foundations, 234 in all, as of **v
 
 | Scale | Meaning | Tools |
 |---|---|---|
-| 🟢 | Built and checked | 76 |
+| 🟢 | Built and checked | 77 |
 | 🟩 | Prototype, smoke-tested | 85 |
 | 🟨 | Built, not in the catalogue | 0 |
-| 🟧 | Partly built | 72 |
+| 🟧 | Partly built | 71 |
 | 🟥 | Not built | 1 |
 
 60 tools are compared with Alias 2027 (the reference data is in [alias_check](../alias_check)).
@@ -246,7 +246,7 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟧 | Symmetric Fillet | 0.73.0 | [SYMMETRIC_FILLET_2027.md](../alias_check/SYMMETRIC_FILLET_2027.md) | Symmetric Fillet (v0.73.0, as Alias: alias_check/SYMMETRIC_FILLET_2027.md): pick a tangent line (curve on surface) on the first surface and the second surface; the fillet touches the first surface exactly along the line and the second where the circle tangent to both meets it ... |
 | 🟧 | Bridge Fillet | 0.61.0 | [BRIDGE_FILLET_2027.md](../alias_check/BRIDGE_FILLET_2027.md) | Bridge Fillet (v0.61.0; Alias: "a circular fillet between three surfaces ... tangent to all three; the size is determined by the geometry"): pick the first wall, the top, the other wall; at every station the ball touching all three is solved (centre and radius), circular ... |
 | 🟢 | Freeform Blend | 0.150.0 | [FREEFORM_BLEND_2027.md](../alias_check/FREEFORM_BLEND_2027.md) | Freeform Blend (Blend Surface tool). Compared with Alias 2027.1 on 2026-12-06 (alias_check/FREEFORM_BLEND_2027.md: a straight and a bulging degree-3 edge against a slanted step) and matched in v0.150.0, both to 1e-6 mm: default continuity G1 / G1 as Alias (was G2); the edges ... |
-| 🟧 | Profile Blend | 0.63.0 | [PROFILE_BLEND_2027.md](../alias_check/PROFILE_BLEND_2027.md) | Profile Blend (v0.63.0): pick two surfaces and a profile curve running from one to the other; the blend between their facing edges carries the profile's CVs along (in the frame of the chord between the edges, scaled by its length); with G1 (default) the second and ... |
+| 🟢 | Profile Blend | 0.63.0 | [PROFILE_BLEND_2027.md](../alias_check/PROFILE_BLEND_2027.md) | Profile Blend (v0.63.0; as Alias since v0.150.0): pick two surfaces and a profile curve running from one to the other; the blend between their facing edges carries the profile's CVs along (in the frame of the chord between the edges, scaled by its length); with G1 (default) ... |
 | 🟩 | Fillet Flange |  |  | Fillet Flange. |
 | 🟧 | Tube Flange |  | [TUBE_FLANGE_2027.md](../alias_check/TUBE_FLANGE_2027.md) | Tube Flange: tube tangent to the surface from the curve (G1 Circular, radius, 90° sweep) and a separate flange surface, degree 5 along. Checked in Alias (alias_check/TUBE_FLANGE_2027.md): same surfaces, degrees, spans and box except the top (27.0 vs 27.25). |
 | 🟢 | Tubular Offset | 0.87.0 | [TUBULAR_OFFSET_2027.md](../alias_check/TUBULAR_OFFSET_2027.md) | Tubular Offset (v0.87.0, tuboffset.py; checked in Alias, alias_check/TUBULAR_OFFSET_2027.md): pick a curve on surface (or a curve and the surface); Alias' control window (Surface None / Groove / Tube, Radius 10 mm, Tangent / Normal Offset, Trim Type Off / Curves On Surface / ... |
