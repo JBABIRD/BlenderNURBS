@@ -279,6 +279,51 @@ fn blend_surface_box_edges_are_g2() {
     }
 }
 
+/// Freeform Blend recorded in Alias 2027.1 (alias_check/FREEFORM_BLEND_2027.md), G1 / G1 defaults: a floor
+/// (edge x = 100, straight or bulging 15 mm, degree 3) and a step at z 40 with a slanted edge. Alias' CVs
+/// were read exactly over its API.
+#[test]
+fn freeform_blend_like_alias() {
+    let p = |x: f64, y: f64, z: f64| Vec3::new(x, y, z);
+    let step = |y0: f64| {
+        NurbsSurface::new(1, 1, vec![0., 0., 1., 1.], vec![0., 0., 1., 1.], 2, 2,
+                          vec![p(160., y0, 40.), p(180., y0 + 200., 40.), p(260., y0, 40.), p(280., y0 + 200., 40.)], None).unwrap()
+    };
+    let check = |bl: &NurbsSurface, want: &[[f64; 3]], nu: usize| {
+        assert_eq!((bl.degree_v, bl.count_u, bl.count_v), (3, nu, 4));
+        for i in 0..nu {
+            for j in 0..4 {
+                let (g, w) = (bl.cp(i, j), want[i * 4 + j]);
+                assert!(g.distance(p(w[0], w[1], w[2])) < 1e-6, "CV {i},{j}: {g:?} vs {w:?}");
+            }
+        }
+    };
+    // straight edges: degree 2 along, the tangent length a third of the chord at each end, linear between
+    let floor = NurbsSurface::new(1, 1, vec![0., 0., 1., 1.], vec![0., 0., 1., 1.], 2, 2,
+                                  vec![p(0., 0., 0.), p(0., 200., 0.), p(100., 0., 0.), p(100., 200., 0.)], None).unwrap();
+    let bl = blend_surface(&floor, Edge::U1, &step(0.), Edge::U0, Level::G1, Level::G1, 1.0, 1.0).unwrap();
+    assert_eq!(bl.degree_u, 2);
+    check(&bl, &[[100., 0., 0.], [124.0370085, 0., 0.], [135.9629915, 0., 40.], [160., 0., 40.],
+                 [100., 100., 0.], [126.9256241, 100., 0.], [143.0743759, 100., 40.], [170., 100., 40.],
+                 [100., 200., 0.], [129.8142397, 200., 0.], [150.1857603, 200., 40.], [180., 200., 40.]], 3);
+    // bulging floor edge (degree 3): b1 runs with the chord length along the edge's control polygon
+    let b = [0., 15., 15., 0.];
+    let mut pts = vec![];
+    for x in [0., 100.] {
+        for (j, bj) in b.iter().enumerate() {
+            pts.push(p(if x > 0. { x + bj } else { 0. }, 400. + 200. * j as f64 / 3., 0.));
+        }
+    }
+    let floor = NurbsSurface::new(1, 3, vec![0., 0., 1., 1.], vec![0., 0., 0., 0., 1., 1., 1., 1.], 2, 4, pts, None).unwrap();
+    let bl = blend_surface(&floor, Edge::U1, &step(400.), Edge::U0, Level::G1, Level::G1, 1.0, 1.0).unwrap();
+    assert_eq!(bl.degree_u, 3);
+    let y = |j: f64| 400. + 200. * j / 3.;
+    check(&bl, &[[100., y(0.), 0.], [124.0370085, y(0.), 0.], [135.9629915, y(0.), 40.], [160., y(0.), 40.],
+                 [115., y(1.), 0.], [144.8753176, y(1.), 0.], [140.7039144, y(1.), 40.], [166.6666667, y(1.), 40.],
+                 [115., y(2.), 0.], [147.0536179, y(2.), 0.], [145.4448374, y(2.), 40.], [173.3333333, y(2.), 40.],
+                 [100., y(3.), 0.], [129.8142397, y(3.), 0.], [150.1857603, y(3.), 40.], [180., y(3.), 40.]], 4);
+}
+
 /// Blends between lines recorded in Alias 2027 (alias_check/BLEND_CURVE_2027.md): G2/G2, degree 5.
 /// Alias' CVs were read off the screen (about +-0.5 mm); the "Relaxed" start shape gets the tangent
 /// lengths to 0.3 mm and the second CVs to 2.5 mm.

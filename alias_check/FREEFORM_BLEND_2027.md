@@ -1,0 +1,70 @@
+# Freeform Blend in Alias 2027.1 (recorded 2026-12-06 over the Alias MCP)
+
+Inputs (mm), built over the API like `t_profile_blend` in `dev/smoke_test.py`:
+- `pb_floor`: bilinear, (0,0,0) (0,200,0) (100,0,0) (100,200,0).
+- `pb_step`: bilinear, (160,0,40) (180,200,40) (260,0,40) (280,200,40) (edge x 160..180 slanted).
+- `pb_prof`: cubic Bezier (100,100,0) (125,100,5) (135,100,35) (170,100,40).
+
+Run by the user in the UI: **Freeform Blend** (Surfaces > Multi-Surface Blend flyout; prompt `ffblnd`;
+meant as Profile Blend, the entry below it, so the profile curve was not asked for and not used), default
+options as its control window shows them: Side 1 / 2 Continuity G1 Tangent, Blend Control Shape, Lock Shape
+Controls on, Side 1 / 2 Shape 1.0, Modify Parameter on (Side 1 Parameter 1.0, Side 2 Parameter 0.0), Crown
+Off, Explicit Control off, Flow Start / End Edge Align, Interior Free, Surface Type Multiple surfaces, Short
+Edge Tolerance 0.01, Bezier off, Trim Type Automatic, Create History on. Picks: the floor edge x = 100, then
+the step edge.
+
+Result `Blend_srf` (history on): degree 2 along the edges (3 CVs) x 3 across (4 CVs), 1 span each way,
+non-rational. CVs (x, y, z):
+
+| along | floor edge | 2nd | 3rd | step edge |
+|---|---|---|---|---|
+| u0 | (100, 0, 0) | (124.037, 0, 0) | (135.963, 0, 40) | (160, 0, 40) |
+| u1 | (100, 100, 0) | (126.9256, 100, 0) | (143.0744, 100, 40) | (170, 100, 40) |
+| u2 | (100, 200, 0) | (129.8142, 200, 0) | (150.1858, 200, 40) | (180, 200, 40) |
+
+Reading:
+- Across: a cubic (Bezier) section. The tangent CVs lie in the surface's tangent plane, in the direction of
+  the chord (other edge's point minus this edge's point) projected into that plane (the step's CVs move in
+  pure -x although its edge is slanted, i.e. NOT perpendicular to the edge), at 1/3 of the full chord length:
+  y = 0: chord 72.111, /3 = 24.037; y = 200: chord 89.443, /3 = 29.814.
+- Along: the middle row is the average of the end rows (126.9256; the exact chord/3 at y = 100 would be
+  126.874): the rows vary linearly; degree 2 presumably = edge degree 1 + 1 (linear length x linear edge).
+- Moving an input's CV over the API (`set_cv_pos` + geometry-modified message + do_updates) did NOT rebuild
+  the blend's history; each new case needs a run in the UI.
+
+Surfcore v0.149.0 (`surfcore.blend_surface` = Rust `align::blend_surface`) on the same inputs:
+- G1: degree 1 along x 3 across; same tangent directions, but ONE tangent length per side (Align's
+  default beta, the mean): 26.9256 at both ends (Alias 24.037 / 29.814), i.e. up to 2.89 mm off at the
+  ends, equal in the middle.
+- Default continuity G2 (degree 5 across); Alias' default is G1 Tangent.
+
+## Second case: a curved edge (same defaults)
+
+Inputs: `ff_floor` degree 1 across (x) x 3 along (y), 1 span: v0 x = 0, edge CVs x = 100, 115, 115, 100 at
+y = 400, 466.67, 533.33, 600 (z 0); `ff_step` = pb_step moved to y 400..600. Picks: the bulging floor edge,
+then the step edge. Result `Blend_srf#2`: degree 3 along (4 CVs, 1 span) x 3 across:
+
+| along | floor edge | 2nd | 3rd | step edge |
+|---|---|---|---|---|
+| u0 | (100, 400, 0) | (124.0370085, 400, 0) | (135.9629915, 400, 40) | (160, 400, 40) |
+| u1 | (115, 466.667, 0) | (144.8753176, 466.667, 0) | (140.7039144, 466.667, 40) | (166.6666667, 466.667, 40) |
+| u2 | (115, 533.333, 0) | (147.0536179, 533.333, 0) | (145.4448374, 533.333, 40) | (173.3333333, 533.333, 40) |
+| u3 | (100, 600, 0) | (129.8142397, 600, 0) | (150.1857603, 600, 40) | (180, 600, 40) |
+
+## The rule (both cases exact to 1e-6 mm)
+
+- The edges are made compatible (the lower degree raised, knots merged); at least degree 2 along.
+- Across: cubic for G1 / G1. Per CV column i: P1_i = P0_i + b_i D_i / 3, D_i the surface's cross-boundary
+  derivative at the edge's CV i (so the tangent CVs follow each surface's own across direction, not the
+  chord and not the edge normal).
+- b at the edge's two ends: the chord (distance between the two edges' corresponding end points) / |D| there,
+  so the tangent CV lies a third of the chord from the edge.
+- Between: b runs linearly with the chord length along the edge's control polygon (floor: inner CVs at
+  0.336067 of the polygon; Alias' b puts them at 0.336067; the straight step: 1/3, 2/3).
+
+Surfcore v0.150.0 (Rust `align::blend_surface`, per-column b1 in `align_surface_inner`): both cases identical
+to 1e-6 mm (Rust test `freeform_blend_like_alias`); default continuity G1 / G1 as Alias; smoke test
+"Freeform Blend as Alias" through the operator.
+
+Not compared: G2 / G3 sides (Surfcore keeps its Align rows there), Blend Control Shape values other than 1,
+Modify Parameter, Flow options, Crown, trimmed or chained edges.

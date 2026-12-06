@@ -5,7 +5,8 @@ with an added curve to define the profile shape").
 
 The profile's CVs are expressed in the frame of the chord between the two edges at the profile's
 position (scaled by the chord length) and carried along the edges; at every station the second CV
-(and the second-to-last) is moved into the tangent plane of its surface, which makes the blend
+(and the second-to-last) is turned into the tangent plane of its surface, its distance to the edge
+kept (as Alias: alias_check/PROFILE_BLEND_2027.md, identical to 0.0001 mm), which makes the blend
 tangent (G1) to both surfaces. All sections share the profile's knots, so the blend is exact across
 (the profile's degree) and fitted along (degree 5 as Alias' default, the fewest spans within the
 tolerance).
@@ -50,6 +51,16 @@ def _frame(pa, pb, ta, tb):
     e2 = t - e1 * float(t @ e1)
     e2 /= np.linalg.norm(e2)
     return L, e1, e2, np.cross(e1, e2)
+
+
+def _into_plane(p0, p1, n):
+    """p1 turned about p0 into the plane through p0 with normal n, its distance to p0 kept (Alias'
+    Profile Blend keeps the profile's tangent length; a plain projection shortened it, 0.16 mm off)."""
+    d = p1 - p0
+    L = float(np.linalg.norm(d))
+    d = d - n * float(d @ n)
+    m = float(np.linalg.norm(d))
+    return p0 + d * (L / m) if m > 1e-12 * max(L, 1e-300) else p1
 
 
 def profile_blend(sc, SA, ea, SB, eb, prof, cont_a="G1", cont_b="G1", tol=1e-5, stations=31):
@@ -114,10 +125,10 @@ def profile_blend(sc, SA, ea, SB, eb, prof, cont_a="G1", cont_b="G1", tol=1e-5, 
     for i in range(stations):
         L, f1, f2, f3 = _frame(PA[i], PB[i], TA[i], TB[i])
         cv = np.array([PA[i] + L * (x * f1 + y * f2 + z * f3) for x, y, z in loc_at(float(ts[i]))])
-        if cont_a == "G1" and len(cv) > 2:      # second CV into A's tangent plane
-            cv[1] -= NA[i] * float((cv[1] - cv[0]) @ NA[i])
+        if cont_a == "G1" and len(cv) > 2:      # second CV turned into A's tangent plane
+            cv[1] = _into_plane(cv[0], cv[1], NA[i])
         if cont_b == "G1" and len(cv) > 2:
-            cv[-2] -= NB[i] * float((cv[-2] - cv[-1]) @ NB[i])
+            cv[-2] = _into_plane(cv[-1], cv[-2], NB[i])
         grid.append(cv)
     grid = np.array(grid)                       # stations x CVs
     ncv = grid.shape[1]

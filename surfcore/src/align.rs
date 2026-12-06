@@ -392,12 +392,23 @@ pub fn blend_surface(
     let ma = a.with_edge_at_v1(edge_a);
     let mut mb = b.with_edge_at_v1(edge_b);
     let row = |s: &NurbsSurface| -> Vec<Vec3> { (0..s.count_u).map(|i| s.cp(i, s.count_v - 1)).collect() };
-    let ra = row(&ma);
-    let mut rb = row(&mb);
-    if ra.len() == rb.len() && ra[0].distance(rb[rb.len() - 1]) < ra[0].distance(rb[0]) {
-        mb = mb.reversed_u();
-        rb = row(&mb);
+    {
+        let (ra, rb) = (row(&ma), row(&mb));
+        if ra[0].distance(rb[rb.len() - 1]) < ra[0].distance(rb[0]) {
+            mb = mb.reversed_u();
+        }
     }
+    // As Alias: the edges made compatible (the lower degree raised, the knots of each inserted into the
+    // other), at least degree 2 along (Alias' blend between two straight edges is degree 2).
+    let (mut ma, mut mb) = compatible_u(&ma, &mb)?;
+    if ma.degree_u < 2 {
+        use crate::degree::surface_with_degree;
+        ma = surface_with_degree(&ma, true, 2)?.0;
+        mb = surface_with_degree(&mb, true, 2)?.0;
+        mb.knots_u = ma.knots_u.clone();
+    }
+    let ra = row(&ma);
+    let rb = row(&mb);
     let same_knots = ma.knots_u.len() == mb.knots_u.len()
         && ma.knots_u.iter().zip(&mb.knots_u).all(|(x, y)| (x - y).abs() <= 1e-12 * (1.0 + x.abs()));
     if ma.degree_u != mb.degree_u || ma.count_u != mb.count_u || !same_knots {
@@ -418,8 +429,10 @@ pub fn blend_surface(
         }
     }
     let ruled = NurbsSurface::new(ma.degree_u, degree, ma.knots_u.clone(), crate::basis::bezier_knots(degree), ma.count_u, nv, pts, None)?;
-    let s1 = align_surface(&ma, Edge::V1, &ruled, Edge::V0, &AlignOptions { continuity: level_a, tangent_scale: tangent_scale_a, ..Default::default() })?;
-    let s2 = align_surface(&mb, Edge::V1, &s1.result, Edge::V1, &AlignOptions { continuity: level_b, tangent_scale: tangent_scale_b, ..Default::default() })?;
+    let n = ra.len();
+    let chords = Some((ra[0].distance(rb[0]), ra[n - 1].distance(rb[n - 1])));
+    let s1 = align_surface_inner(&ma, Edge::V1, &ruled, Edge::V0, &AlignOptions { continuity: level_a, tangent_scale: tangent_scale_a, ..Default::default() }, chords)?;
+    let s2 = align_surface_inner(&mb, Edge::V1, &s1.result, Edge::V1, &AlignOptions { continuity: level_b, tangent_scale: tangent_scale_b, ..Default::default() }, chords)?;
     Ok(s2.result)
 }
 
@@ -439,6 +452,22 @@ fn column(s: &NurbsSurface, i: usize) -> NurbsCurve {
 /// with knot insertion / degree elevation). The boundary may run in opposite
 /// directions on the two surfaces.
 pub fn align_surface(master: &NurbsSurface, master_edge: Edge, slave: &NurbsSurface, slave_edge: Edge, opts: &AlignOptions) -> Result<AlignResult<NurbsSurface>, Error> {
+    align_surface_inner(master, master_edge, slave, slave_edge, opts, None)
+}
+
+/// Align with b1 per control column (Freeform Blend, as Alias 2027: alias_check/FREEFORM_BLEND_2027.md):
+/// `chords` = the blend's chord at the slave's u start and u end; b1 there makes the slave's first
+/// derivative across as long as the chord (a cubic's tangent CV a third of the chord from the edge), and
+/// in between b1 runs linearly with the chord length along the master edge's control polygon. The
+/// returned betas hold the first column's b1.
+fn align_surface_inner(
+    master: &NurbsSurface,
+    master_edge: Edge,
+    slave: &NurbsSurface,
+    slave_edge: Edge,
+    opts: &AlignOptions,
+    chords: Option<(f64, f64)>,
+) -> Result<AlignResult<NurbsSurface>, Error> {
     let k = check_order(opts.continuity)?;
     if master.is_rational() {
         return Err(Error::Invalid("surface Align needs a non-rational master".into()));
@@ -476,9 +505,42 @@ pub fn align_surface(master: &NurbsSurface, master_edge: Edge, slave: &NurbsSurf
     let pairs: Vec<(Vec<Vec3>, Vec<Vec3>)> = (0..m.count_u)
         .map(|i| (column(&m, i).derivatives(v_end, 3), column(&s, i).derivatives(v_start, 3)))
         .collect();
-    let betas = default_betas(&pairs, k, opts)?;
+    let mut betas = default_betas(&pairs, k, opts)?;
+    let per_column: Option<Vec<f64>> = match chords {
+        Some((c0, c1)) if k >= 1 => {
+            let (c0, c1) = if flip { (c1, c0) } else { (c0, c1) };
+            let n = m.count_u;
+            let (m0, m1) = (pairs[0].0[1].norm(), pairs[n - 1].0[1].norm());
+            if m0 < 1e-300 || m1 < 1e-300 {
+                return Err(Error::Invalid("master has no tangent at the joint".into()));
+            }
+            let (b0, b1) = (c0 / m0 * opts.tangent_scale, c1 / m1 * opts.tangent_scale);
+            let edge: Vec<Vec3> = (0..n).map(|i| m.cp(i, m.count_v - 1)).collect();
+            let mut acc = vec![0.0; n];
+            for i in 1..n {
+                acc[i] = acc[i - 1] + edge[i].distance(edge[i - 1]);
+            }
+            let total = acc[n - 1];
+            Some(
+                (0..n)
+                    .map(|i| {
+                        let f = if total > 0.0 { acc[i] / total } else { i as f64 / (n - 1).max(1) as f64 };
+                        b0 + (b1 - b0) * f
+                    })
+                    .collect(),
+            )
+        }
+        _ => None,
+    };
+    if let Some(b) = &per_column {
+        betas[0] = b[0];
+    }
     for (i, (md, _)) in pairs.iter().enumerate() {
-        let targets = beta_targets(md, betas, k);
+        let mut bi = betas;
+        if let Some(b) = &per_column {
+            bi[0] = b[i];
+        }
+        let targets = beta_targets(md, bi, k);
         let mut col: Vec<Vec3> = (0..s.count_v).map(|j| s.cp(i, j)).collect();
         solve_start_rows(&mut col, &s.knots_v, s.degree_v, &targets)?;
         for (j, p) in col.into_iter().enumerate() {
