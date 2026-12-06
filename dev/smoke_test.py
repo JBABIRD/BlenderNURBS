@@ -3283,11 +3283,54 @@ def t_profile_blend():
         info = f"deg {F[0]}x{F[1]}, through the profile within {d / k:.4f} mm, {rep}"
     check("Profile Blend: degree 5 x 3 through the (tangent-corrected) profile, G1 to both surfaces", ok, info)
     if new:
+        # Alias 2027.1's Profile Blend on the same inputs (alias_check/PROFILE_BLEND_2027.md)
+        x2 = [122.8035059, 123.8560097, 124.9354758, 126.0357124, 127.1529290, 128.2842691]
+        x3 = [128.3772425, 130.9174606, 133.4204340, 135.8947044, 138.3455076, 140.7767889]
+        y2 = [-0.0109002, 39.9946601, 79.9995109, 120.0037919, 160.0075999, 200.0110084]
+        y3 = [0.0347692, 40.0169678, 80.0015325, 119.9878759, 159.9756600, 199.9646308]
+        rows = [[(100, 40 * i, 0), (x2[i], y2[i], 0), (x3[i], y3[i], 40), (160 + 4 * i, 40 * i, 40)] for i in range(6)]
+        AL = (5, 3, [0.0] * 6 + [1.0] * 6, [0.0] * 4 + [1.0] * 4, 6, 4, [tuple(c * k for c in p) for r in rows for p in r], None)
+        F = st.surface_world(new[0].name)
+        pts = sc.surface_eval(AL, [(u, v) for u in np.linspace(0, 1, 9) for v in np.linspace(0, 1, 9)])[0]
+        worst = max(sc.surface_closest(F, tuple(map(float, p)))[2] for p in pts) / k
+        check("Profile Blend as Alias: the blend lies on Alias' (tangent CVs turned into the tangent plane, length kept)",
+              worst < 1e-3, f"largest distance {worst:.5f} mm")
         se = sys.modules[M + ".surfedit"]
         S = se.sworld(B)
         se.replace_surface(B, (*S[:6], [(x, y, z + 10 * k) for x, y, z in S[6]], S[7]))
         top = max(p[2] for p in st.surface_world(new[0].name)[6]) / k
         check("Profile Blend history: moving the second surface up 10 mm rebuilds the blend", abs(top - 50.0) < 1e-6, f"{top}")
+
+
+def t_freeform_blend_alias():
+    """Freeform Blend with its defaults (G1 / G1) on Alias 2027.1's test part (alias_check/FREEFORM_BLEND_2027.md):
+    a floor whose edge bulges 15 mm (degree 3) and a step at z 40 with a slanted edge."""
+    b = [0, 15, 15, 0]
+    fpts = [(0, 400 + 200 * j / 3, 0) for j in range(4)] + [(100 + b[j], 400 + 200 * j / 3, 0) for j in range(4)]
+    F = (1, 3, [0, 0, 1, 1], [0, 0, 0, 0, 1, 1, 1, 1], 2, 4, [tuple(c * k for c in q) for q in fpts], None)
+    S = (1, 1, [0, 0, 1, 1], [0, 0, 1, 1], 2, 2,
+         [tuple(c * k for c in q) for q in [(160, 400, 40), (180, 600, 40), (260, 400, 40), (280, 600, 40)]], None)
+    A = root.create_cage("SMOKE_ffb_floor", F, [ctx.collection])
+    root.rebuild_display(A)
+    B = root.create_cage("SMOKE_ffb_step", S, [ctx.collection])
+    root.rebuild_display(B)
+    pick([A, B])
+    r, new = _new_surface(bpy.ops.surfcore.blend_surface)
+    ok, info = r == {'FINISHED'} and len(new) == 1, f"{r} {len(new)}"
+    if ok:
+        W = st.surface_world(new[0].name)
+        y = [400 + 200 * j / 3 for j in range(4)]
+        alias = [(100, y[0], 0), (124.0370085, y[0], 0), (135.9629915, y[0], 40), (160, y[0], 40),
+                 (115, y[1], 0), (144.8753176, y[1], 0), (140.7039144, y[1], 40), (166.6666667, y[1], 40),
+                 (115, y[2], 0), (147.0536179, y[2], 0), (145.4448374, y[2], 40), (173.3333333, y[2], 40),
+                 (100, y[3], 0), (129.8142397, y[3], 0), (150.1857603, y[3], 40), (180, y[3], 40)]
+        P = np.array(W[6]) / k
+        worst = max(float(np.min(np.linalg.norm(P - np.array(q), axis=1))) for q in alias)
+        rep = new[0].get("sc_report", "")
+        ok = (sorted((W[0], W[1])) == [3, 3]) and len(P) == 16 and worst < 1e-4 and rep.count("G1") == 2
+        info = f"deg {W[0]}x{W[1]}, {len(P)} CVs, largest CV distance to Alias' {worst:.6f} mm, {rep}"
+    check("Freeform Blend as Alias: G1 / G1 by default, degree 3 x 3, tangent lengths a third of the chord at the ends, "
+          "along the edge's control polygon between (Alias' CVs)", ok, info)
 
 
 def _sb_shells():
@@ -5194,7 +5237,7 @@ for _p in _user_settings:
         pass
 for name, fn in (("Add Points", t_add_points), ("Combine", t_combine), ("Stretch/Transform", t_stretch_transform),
                  ("Section/Sort", t_section_sort), ("Rebuild/Planarize/Offset", t_rebuild_planarize_offset),
-                 ("Blend", t_blend), ("Extend", t_extend), ("Attach", t_attach), ("Sketch", t_sketch), ("Surfaces", t_surfaces), ("Extrude tilt", t_extrude_tilt), ("History rebuilds", t_history_rebuilds),("Rail/Draft", t_rail_draft), ("Skin/Revolve/Square", t_skin_revolve_square), ("Surface offset", t_surface_offset), ("Symmetric fillet", t_symmetric_fillet), ("Symmetric fillet line", t_symmetric_fillet_line), ("Symmetric fillet G3", t_symmetric_fillet_g3), ("Symmetric fillet Alias CVs", t_symmetric_fillet_alias_cvs), ("Symmetric fillet curvature sides", t_symmetric_fillet_curvature_sides),("Measure", t_measure), ("Pick modes", t_pick_modes), ("Surface from mesh", t_surface_from_mesh), ("Edit point", t_edit_point), ("Variable offset", t_variable_offset), ("Combine surfaces", t_combine_surfaces), ("Geometry mapping", t_geometry_mapping), ("Intersect", t_intersect), ("Place", t_place), ("Mesh tools", t_mesh_tools), ("Bevel", t_bevel), ("Variable fillet", t_variable_fillet), ("Fillet retrim", t_fillet_retrim), ("Variable fillet mid", t_variable_fillet_mid), ("Variable fillet points", t_variable_fillet_points), ("Rotational scale", t_rotational_scale), ("Multi blend", t_multi_blend), ("Multi blend three", t_multi_blend_three), ("Multi blend five", t_multi_blend_five), ("Bridge fillet", t_bridge_fillet), ("Panel gap", t_panel_gap), ("Panel gap Alias", t_panel_gap_alias), ("Tubular offset Alias", t_tubular_offset_alias), ("Tubular offset groove", t_tubular_offset_groove), ("Stitch And Seam Alias", t_stitch_seam_alias), ("Pick COS over surface", t_pick_cos_over_surface), ("Variable fillet manipulators", t_variable_fillet_manipulators), ("Profile blend", t_profile_blend), ("Profile blend two", t_profile_blend_two), ("Shell boolean", t_shell_boolean), ("Shell boolean pole", t_shell_boolean_pole), ("Alias ids", t_alias_ids), ("Structured IGES", t_structured_iges), ("Fillet sets", t_fillet_sets), ("4 Point Surface", t_four_point_surface), ("Diagnostics", t_diagnostics), ("Curve align", t_curve_align), ("CAD exchange", t_cad_exchange), ("Curve trim", t_curve_trim), ("Offset history", t_offset_history), ("Offset trim", t_offset_trim), ("Trim and offset batch", t_batch_trim_offset), ("Align compatible", t_align_compatible), ("Rail continuity", t_rail_continuity), ("Trim types", t_trim_types), ("Trim convert", t_trim_convert), ("Draft options", t_draft_options), ("Fillet trimmed input", t_fillet_trimmed_input), ("Evaluate trims", t_evaluate_trims), ("Rail three generations", t_rail_three_generations), ("Trim Alias", t_trim_alias), ("Trim Convert Alias", t_trim_convert_alias), ("Fillet width", t_fillet_width), ("Inside fast", t_inside_fast), ("Align face", t_align_face), ("Curvature eval", t_curvature_eval), ("Draft eval", t_draft_eval), ("Palette UI", t_palette_ui), ("Isophotes", t_isophotes), ("Pick tools", t_pick_tools), ("Iso Angle", t_iso_angle), ("Zebra", t_zebra), ("Orientation", t_orientation), ("Locators follow", t_locators_follow), ("COS offset", t_cos_offset), ("Rebuild match", t_rebuild_match), ("Clay", t_clay), ("Light tunnel", t_light_tunnel), ("User texture box mode", t_user_texture_box_mode), ("Pick reference", t_pick_reference), ("Symmetric modeling", t_symmetric_modeling), ("Layer symmetry", t_layer_symmetry), ("Layers", t_layers), ("Subdiv picks", t_subdiv_picks), ("Evaluation curves", t_eval_curves), ("Shade transparency", t_shade_transparency), ("Curve curvature", t_curve_curvature), ("Visual clip", t_visual_clip), ("Patch precision", t_patch_precision), ("Groups", t_groups), ("Object to plane", t_object_to_plane), ("Orient normals", t_orient_normals), ("Dynamic measurement", t_dynamic_measurement), ("Mesh to surface deviation", t_mesh_surface_deviation), ("Rigs", t_rigs), ("Personal marking menus", t_personal_marking_menus), ("Extend Free", t_extend_free), ("Extend Free picking", t_extend_free_view), ("Mesh cut", t_mesh_cut), ("Shell IGES B-rep", t_shell_iges_brep), ("Pick CV box", t_cv_box)):
+                 ("Blend", t_blend), ("Extend", t_extend), ("Attach", t_attach), ("Sketch", t_sketch), ("Surfaces", t_surfaces), ("Extrude tilt", t_extrude_tilt), ("History rebuilds", t_history_rebuilds),("Rail/Draft", t_rail_draft), ("Skin/Revolve/Square", t_skin_revolve_square), ("Surface offset", t_surface_offset), ("Symmetric fillet", t_symmetric_fillet), ("Symmetric fillet line", t_symmetric_fillet_line), ("Symmetric fillet G3", t_symmetric_fillet_g3), ("Symmetric fillet Alias CVs", t_symmetric_fillet_alias_cvs), ("Symmetric fillet curvature sides", t_symmetric_fillet_curvature_sides),("Measure", t_measure), ("Pick modes", t_pick_modes), ("Surface from mesh", t_surface_from_mesh), ("Edit point", t_edit_point), ("Variable offset", t_variable_offset), ("Combine surfaces", t_combine_surfaces), ("Geometry mapping", t_geometry_mapping), ("Intersect", t_intersect), ("Place", t_place), ("Mesh tools", t_mesh_tools), ("Bevel", t_bevel), ("Variable fillet", t_variable_fillet), ("Fillet retrim", t_fillet_retrim), ("Variable fillet mid", t_variable_fillet_mid), ("Variable fillet points", t_variable_fillet_points), ("Rotational scale", t_rotational_scale), ("Multi blend", t_multi_blend), ("Multi blend three", t_multi_blend_three), ("Multi blend five", t_multi_blend_five), ("Bridge fillet", t_bridge_fillet), ("Panel gap", t_panel_gap), ("Panel gap Alias", t_panel_gap_alias), ("Tubular offset Alias", t_tubular_offset_alias), ("Tubular offset groove", t_tubular_offset_groove), ("Stitch And Seam Alias", t_stitch_seam_alias), ("Pick COS over surface", t_pick_cos_over_surface), ("Variable fillet manipulators", t_variable_fillet_manipulators), ("Profile blend", t_profile_blend), ("Profile blend two", t_profile_blend_two), ("Freeform blend Alias", t_freeform_blend_alias), ("Shell boolean", t_shell_boolean), ("Shell boolean pole", t_shell_boolean_pole), ("Alias ids", t_alias_ids), ("Structured IGES", t_structured_iges), ("Fillet sets", t_fillet_sets), ("4 Point Surface", t_four_point_surface), ("Diagnostics", t_diagnostics), ("Curve align", t_curve_align), ("CAD exchange", t_cad_exchange), ("Curve trim", t_curve_trim), ("Offset history", t_offset_history), ("Offset trim", t_offset_trim), ("Trim and offset batch", t_batch_trim_offset), ("Align compatible", t_align_compatible), ("Rail continuity", t_rail_continuity), ("Trim types", t_trim_types), ("Trim convert", t_trim_convert), ("Draft options", t_draft_options), ("Fillet trimmed input", t_fillet_trimmed_input), ("Evaluate trims", t_evaluate_trims), ("Rail three generations", t_rail_three_generations), ("Trim Alias", t_trim_alias), ("Trim Convert Alias", t_trim_convert_alias), ("Fillet width", t_fillet_width), ("Inside fast", t_inside_fast), ("Align face", t_align_face), ("Curvature eval", t_curvature_eval), ("Draft eval", t_draft_eval), ("Palette UI", t_palette_ui), ("Isophotes", t_isophotes), ("Pick tools", t_pick_tools), ("Iso Angle", t_iso_angle), ("Zebra", t_zebra), ("Orientation", t_orientation), ("Locators follow", t_locators_follow), ("COS offset", t_cos_offset), ("Rebuild match", t_rebuild_match), ("Clay", t_clay), ("Light tunnel", t_light_tunnel), ("User texture box mode", t_user_texture_box_mode), ("Pick reference", t_pick_reference), ("Symmetric modeling", t_symmetric_modeling), ("Layer symmetry", t_layer_symmetry), ("Layers", t_layers), ("Subdiv picks", t_subdiv_picks), ("Evaluation curves", t_eval_curves), ("Shade transparency", t_shade_transparency), ("Curve curvature", t_curve_curvature), ("Visual clip", t_visual_clip), ("Patch precision", t_patch_precision), ("Groups", t_groups), ("Object to plane", t_object_to_plane), ("Orient normals", t_orient_normals), ("Dynamic measurement", t_dynamic_measurement), ("Mesh to surface deviation", t_mesh_surface_deviation), ("Rigs", t_rigs), ("Personal marking menus", t_personal_marking_menus), ("Extend Free", t_extend_free), ("Extend Free picking", t_extend_free_view), ("Mesh cut", t_mesh_cut), ("Shell IGES B-rep", t_shell_iges_brep), ("Pick CV box", t_cv_box)):
     run(name, fn)
 # clean up: everything this test made (new objects), the section collections it created, the build state
 for o in [o for o in bpy.data.objects if o.name not in before]:

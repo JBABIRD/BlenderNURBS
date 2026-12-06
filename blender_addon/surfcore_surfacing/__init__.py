@@ -675,8 +675,10 @@ def make_or_update_sblend(ob, link):
         ob = create_cage("Blend Surface", res, a.users_collection)
     else:
         d = surf_def(ob)
-        if (d["dv"], d["nu"], d["nv"]) != (res[1], res[4], res[5]):
-            # structure changed (other continuity): rebuild the cage mesh
+        same_knots = (len(d["ku"]), len(d["kv"])) == (len(res[2]), len(res[3])) and all(
+            abs(x - y) <= 1e-12 for x, y in zip(list(d["ku"]) + list(d["kv"]), list(res[2]) + list(res[3])))
+        if (d["du"], d["dv"], d["nu"], d["nv"]) != (res[0], res[1], res[4], res[5]) or not same_knots:
+            # structure changed (other continuity, edges of another degree): rebuild the cage mesh
             me = ob.data
             nu, nv = res[4], res[5]
             edges = [(i * nv + j, i * nv + j + 1) for i in range(nu) for j in range(nv - 1)] + \
@@ -1401,8 +1403,10 @@ class SURFCORE_OT_blend_surface(bpy.types.Operator):
     bl_label = "Blend Surface"
     bl_options = {'REGISTER', 'UNDO'}
 
-    continuity_a: EnumProperty(name="Continuity to first", items=LEVELS, default="G2")
-    continuity_b: EnumProperty(name="Continuity to active", items=LEVELS, default="G2")
+    continuity_a: EnumProperty(name="Continuity to first", items=LEVELS, default="G1",
+                               description="Side 1 Continuity (Alias' Freeform Blend default: G1 Tangent)")
+    continuity_b: EnumProperty(name="Continuity to active", items=LEVELS, default="G1",
+                               description="Side 2 Continuity (Alias' Freeform Blend default: G1 Tangent)")
     edge_a: EnumProperty(name="First edge", items=EDGES, default="AUTO")
     edge_b: EnumProperty(name="Active edge", items=EDGES, default="AUTO")
     tangent_a: FloatProperty(name="Tangent scale first", default=1.0, min=0.05, max=20.0)
