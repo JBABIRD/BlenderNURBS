@@ -9,18 +9,18 @@
 <g><title>Set Planar: Built and checked, v0.30.1</title><rect x='252' y='34' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='262' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Set Planar</text>
 <text x='262' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.30.1 · Alias</text></g>
-<g><title>Bevel: Partly built, v0.53.0</title><rect x='492' y='34' width='232' height='40' rx='6' fill='#fc8d59'/>
+<g><title>Bevel: Partly built, v0.55.0</title><rect x='492' y='34' width='232' height='40' rx='6' fill='#fc8d59'/>
 <text x='502' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a1400'>Bevel</text>
-<text x='502' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.53.0</text></g>
+<text x='502' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.55.0</text></g>
 <g><title>Revolve: Built and checked</title><rect x='732' y='34' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='742' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Revolve</text>
 <text x='742' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked</text></g>
 <g><title>Skin: Built and checked</title><rect x='972' y='34' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='982' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Skin</text>
 <text x='982' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked</text></g>
-<g><title>Rail Surface: Built and checked, v0.98.0</title><rect x='12' y='82' width='232' height='40' rx='6' fill='#1a9850'/>
+<g><title>Rail Surface: Built and checked, v0.107.0</title><rect x='12' y='82' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='22' y='99' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Rail Surface</text>
-<text x='22' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.98.0 · Alias</text></g>
+<text x='22' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.107.0 · Alias</text></g>
 <g><title>Extrude: Built and checked</title><rect x='252' y='82' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='262' y='99' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Extrude</text>
 <text x='262' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked</text></g>
@@ -33,24 +33,24 @@
 <g><title>4 Point Surface: Built and checked, v0.91.0</title><rect x='972' y='82' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='982' y='99' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>4 Point Surface</text>
 <text x='982' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.91.0</text></g>
-<g><title>Multi Blend: Partly built, v0.60.0</title><rect x='12' y='130' width='232' height='40' rx='6' fill='#fc8d59'/>
+<g><title>Multi Blend: Partly built, v0.86.0</title><rect x='12' y='130' width='232' height='40' rx='6' fill='#fc8d59'/>
 <text x='22' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a1400'>Multi Blend</text>
-<text x='22' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.60.0 · Alias</text></g>
-<g><title>Surface Fillet: Built and checked, v0.152.0</title><rect x='252' y='130' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='22' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.86.0 · Alias</text></g>
+<g><title>Surface Fillet: Built and checked, v0.156.0</title><rect x='252' y='130' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='262' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Surface Fillet</text>
-<text x='262' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.152.0 · Alias</text></g>
-<g><title>Symmetric Fillet: Partly built, v0.73.0</title><rect x='492' y='130' width='232' height='40' rx='6' fill='#fc8d59'/>
+<text x='262' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.156.0 · Alias</text></g>
+<g><title>Symmetric Fillet: Partly built, v0.139.0</title><rect x='492' y='130' width='232' height='40' rx='6' fill='#fc8d59'/>
 <text x='502' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a1400'>Symmetric Fillet</text>
-<text x='502' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.73.0 · Alias</text></g>
-<g><title>Bridge Fillet: Partly built, v0.61.0</title><rect x='732' y='130' width='232' height='40' rx='6' fill='#fc8d59'/>
+<text x='502' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.139.0 · Alias</text></g>
+<g><title>Bridge Fillet: Partly built, v0.65.0</title><rect x='732' y='130' width='232' height='40' rx='6' fill='#fc8d59'/>
 <text x='742' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a1400'>Bridge Fillet</text>
-<text x='742' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.61.0 · Alias</text></g>
+<text x='742' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.65.0 · Alias</text></g>
 <g><title>Freeform Blend: Built and checked, v0.150.0</title><rect x='972' y='130' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='982' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Freeform Blend</text>
 <text x='982' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.150.0 · Alias</text></g>
-<g><title>Profile Blend: Built and checked, v0.63.0</title><rect x='12' y='178' width='232' height='40' rx='6' fill='#1a9850'/>
+<g><title>Profile Blend: Built and checked, v0.150.0</title><rect x='12' y='178' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='22' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Profile Blend</text>
-<text x='22' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.63.0 · Alias</text></g>
+<text x='22' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.150.0 · Alias</text></g>
 <g><title>Fillet Flange: Prototype, smoke-tested</title><rect x='252' y='178' width='232' height='40' rx='6' fill='#91cf60'/>
 <text x='262' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Fillet Flange</text>
 <text x='262' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested</text></g>
@@ -60,15 +60,15 @@
 <g><title>Tubular Offset: Built and checked, v0.87.0</title><rect x='732' y='178' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='742' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Tubular Offset</text>
 <text x='742' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.87.0 · Alias</text></g>
-<g><title>Panel Gap: Partly built, v0.62.0</title><rect x='972' y='178' width='232' height='40' rx='6' fill='#fc8d59'/>
+<g><title>Panel Gap: Partly built, v0.85.0</title><rect x='972' y='178' width='232' height='40' rx='6' fill='#fc8d59'/>
 <text x='982' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a1400'>Panel Gap</text>
-<text x='982' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.62.0 · Alias</text></g>
-<g><title>Round: Built and checked, v0.19.5</title><rect x='12' y='226' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='982' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.85.0 · Alias</text></g>
+<g><title>Round: Built and checked, v0.19.7</title><rect x='12' y='226' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='22' y='243' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Round</text>
-<text x='22' y='258' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.19.5 · Alias</text></g>
-<g><title>Multi-Surface Draft: Partly built, v0.19.8</title><rect x='252' y='226' width='232' height='40' rx='6' fill='#fc8d59'/>
+<text x='22' y='258' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.19.7 · Alias</text></g>
+<g><title>Multi-Surface Draft: Partly built, v0.106.0</title><rect x='252' y='226' width='232' height='40' rx='6' fill='#fc8d59'/>
 <text x='262' y='243' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a1400'>Multi-Surface Draft</text>
-<text x='262' y='258' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.19.8 · Alias</text></g>
+<text x='262' y='258' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.106.0 · Alias</text></g>
 <g><title>Combine Surfaces: Partly built, v0.43.0</title><rect x='492' y='226' width='232' height='40' rx='6' fill='#fc8d59'/>
 <text x='502' y='243' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a1400'>Combine Surfaces</text>
 <text x='502' y='258' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.43.0</text></g>
@@ -84,9 +84,9 @@
 <g><title>Surface From Mesh: Partly built, v0.38.0</title><rect x='252' y='274' width='232' height='40' rx='6' fill='#fc8d59'/>
 <text x='262' y='291' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a1400'>Surface From Mesh</text>
 <text x='262' y='306' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.38.0</text></g>
-<g><title>Surface Offset: Partly built, v0.33.0</title><rect x='492' y='274' width='232' height='40' rx='6' fill='#fc8d59'/>
+<g><title>Surface Offset: Partly built, v0.97.0</title><rect x='492' y='274' width='232' height='40' rx='6' fill='#fc8d59'/>
 <text x='502' y='291' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a1400'>Surface Offset</text>
-<text x='502' y='306' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.33.0 · Alias</text></g>
+<text x='502' y='306' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.97.0 · Alias</text></g>
 <g><title>Variable Surface Offset: Partly built, v0.42.0</title><rect x='732' y='274' width='232' height='40' rx='6' fill='#fc8d59'/>
 <text x='742' y='291' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a1400'>Variable Surface Offset</text>
 <text x='742' y='306' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.42.0</text></g>

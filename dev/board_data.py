@@ -86,8 +86,9 @@ def detail(full):
 
 
 def version(full):
-    m = re.search(r"\bv(\d+\.\d+\.\d+)", full)
-    return m.group(1) if m else ""
+    """The latest version the tool's catalogue line names (when it last changed)."""
+    vs = re.findall(r"\bv(\d+\.\d+\.\d+)", full)
+    return max(vs, key=lambda s: tuple(map(int, s.split(".")))) if vs else ""
 
 
 def alias_ref(full):
