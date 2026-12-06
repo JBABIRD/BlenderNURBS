@@ -1,0 +1,202 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Object Edit > Twist Rig and Bend Rig, after Alias 2027 (their geometric core).
+
+Alias' tool clips: Twist Rig "Twists a surface or collection of surfaces about a single axis curve"; Bend Rig "Bends
+selected geometry to conform to a curve that you create; or a continuous sequence of curves"; the axis: "Choose the
+X, Y, or Z axis through the middle of the bounding box of the input targets."
+
+Alias' rigs are interactive (twist handles, a bend axis, Commit / Revert of duplicated targets). Here they are tools
+with options in the options window, the axis X / Y / Z through the middle of the targets' bounding box; undo plays the
+part of Revert. Both move the CVs of the picked surfaces and curves (the shapes follow as their CVs do, as in any
+CV deformation):
+
+    Twist Rig   every CV turns about the axis by an angle going from Start Angle to End Angle along it
+    Bend Rig    the targets' axis is laid onto the picked bend curve (the last picked curve): a CV at length s along
+                the axis and offset (a, b) across it goes to the curve's point at length s (Fit Length: the axis'
+                length spread over the whole curve) plus (a, b) in the curve's rotation-minimising frame there
+"""
+import math
+
+import bpy
+import numpy as np
+from bpy.props import BoolProperty, EnumProperty, FloatProperty
+
+AXES = [("X", "X", ""), ("Y", "Y", ""), ("Z", "Z", "")]
+
+
+def _targets(obs):
+    from . import is_surface
+    from .curves import is_sc_curve
+    return [o for o in obs if is_surface(o) or is_sc_curve(o)]
+
+
+def _world_points(ob):
+    from . import is_surface
+    from .curves import curve_tuple
+    from .surfedit import sworld
+    if is_surface(ob):
+        return np.array(sworld(ob)[6], dtype=float)
+    return np.array(curve_tuple(ob, world=True)[2], dtype=float)
+
+
+def _write(ob, P):
+    from . import is_surface
+    from .curves import curve_tuple
+    from .curveedit import replace_curve
+    from .surfedit import replace_surface, sworld
+    pts = [tuple(map(float, p)) for p in P]
+    if is_surface(ob):
+        s = sworld(ob)
+        replace_surface(ob, (*s[:6], pts, s[7]))
+    else:
+        c = curve_tuple(ob, world=True)
+        replace_curve(ob, (c[0], c[1], pts, c[3]))
+
+
+def bbox(obs):
+    P = np.vstack([_world_points(o) for o in obs])
+    return P.min(axis=0), P.max(axis=0)
+
+
+def twist_points(P, axis, lo, hi, a0, a1):
+    """Points turned about the axis line (through the box middle) by a0 .. a1 (radians) along it."""
+    k = "XYZ".index(axis)
+    i, j = [(1, 2), (2, 0), (0, 1)][k]               # right-handed about the axis
+    c = (lo + hi) / 2
+    span = (hi[k] - lo[k]) or 1.0
+    out = P.copy()
+    t = np.clip((P[:, k] - lo[k]) / span, 0.0, 1.0)
+    a = a0 + (a1 - a0) * t
+    ca, sa = np.cos(a), np.sin(a)
+    di, dj = P[:, i] - c[i], P[:, j] - c[j]
+    out[:, i] = c[i] + ca * di - sa * dj
+    out[:, j] = c[j] + sa * di + ca * dj
+    return out
+
+
+def _curve_frames(crv, n=400):
+    """Arc-length table of a world curve: lengths, points, tangents, and a rotation-minimising normal / binormal."""
+    import sys
+    sc = sys.modules[__package__].sc
+    res = sc.curve_samples(crv, max(8, n // max(1, len(crv[1]) - 2 * crv[0] - 1)), 0.0, 1.0, False)
+    us = [r[0] for r in res]
+    P = np.array([r[1] for r in res], dtype=float)
+    T = np.array([sc.curve_eval(crv, float(u), 1)[1] for u in us], dtype=float)
+    T /= np.linalg.norm(T, axis=1, keepdims=True)
+    L = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(P, axis=0), axis=1))])
+    return L, P, T
+
+
+def bend_points(P, axis, lo, hi, crv, fit_length=True):
+    """Points of targets laid along `axis` bent onto the world curve `crv` (see the module docstring)."""
+    k = "XYZ".index(axis)
+    i, j = [(1, 2), (2, 0), (0, 1)][k]
+    c = (lo + hi) / 2
+    L, C, T = _curve_frames(crv)
+    # the frame at the start: the axis' cross directions turned onto the curve's start tangent (minimal rotation)
+    ex, ei, ej = np.eye(3)[k], np.eye(3)[i], np.eye(3)[j]
+    N = [_rotate_between(ex, T[0], ei)]
+    for a, b in zip(T[:-1], T[1:]):                  # parallel transport (double reflection would do the same)
+        N.append(_rotate_between(a, b, N[-1]))
+    N = np.array(N)
+    N -= (N * T).sum(axis=1, keepdims=True) * T
+    N /= np.linalg.norm(N, axis=1, keepdims=True)
+    B = np.cross(T, N)
+    length = (hi[k] - lo[k]) or 1.0
+    scale = L[-1] / length if fit_length else 1.0
+    s = (P[:, k] - lo[k]) * scale
+    out = np.empty_like(P)
+    for m, (sv, p) in enumerate(zip(s, P)):
+        q = int(np.clip(np.searchsorted(L, sv) - 1, 0, len(L) - 2))
+        f = 0.0 if L[q + 1] == L[q] else (sv - L[q]) / (L[q + 1] - L[q])
+        if sv > L[-1]:                               # beyond the curve's end: straight on along its end tangent
+            base, t_, n_, b_ = C[-1] + T[-1] * (sv - L[-1]), T[-1], N[-1], B[-1]
+        elif sv < 0:
+            base, t_, n_, b_ = C[0] + T[0] * sv, T[0], N[0], B[0]
+        else:
+            base = C[q] + (C[q + 1] - C[q]) * f
+            n_, b_ = N[q] + (N[q + 1] - N[q]) * f, B[q] + (B[q + 1] - B[q]) * f
+        out[m] = base + n_ * (p[i] - c[i]) + b_ * (p[j] - c[j])
+    return out
+
+
+def _rotate_between(a, b, v):
+    """v turned by the rotation that takes the unit vector a to the unit vector b (about a x b)."""
+    a, b = a / np.linalg.norm(a), b / np.linalg.norm(b)
+    ax = np.cross(a, b)
+    s, cth = np.linalg.norm(ax), float(a @ b)
+    if s < 1e-12:
+        return v.copy() if cth > 0 else -v
+    ax /= s
+    ang = math.atan2(s, cth)
+    return v * math.cos(ang) + np.cross(ax, v) * math.sin(ang) + ax * (ax @ v) * (1 - math.cos(ang))
+
+
+class _Rig:
+    axis: EnumProperty(name="Axis", items=AXES, default="X",
+                       description="Alias: the X, Y or Z axis through the middle of the targets' bounding box")
+
+
+class SURFCORE_OT_twist_rig(_Rig, bpy.types.Operator):
+    """Twist Rig (Alias: Object Edit): twist the picked surfaces and curves about an axis through the middle of their
+    bounding box, from Start Angle to End Angle along it"""
+    bl_idname = "surfcore.twist_rig"
+    bl_label = "Twist Rig"
+    bl_options = {'REGISTER', 'UNDO'}
+    start_angle: FloatProperty(name="Start Angle", default=0.0, subtype='ANGLE')
+    end_angle: FloatProperty(name="End Angle", default=math.radians(45.0), subtype='ANGLE')
+
+    def execute(self, context):
+        from .prompts import _picked_inputs
+        obs = _targets(_picked_inputs(context))
+        if not obs:
+            self.report({'INFO'}, "Twist Rig: pick the surfaces and curves to twist")
+            return {'CANCELLED'}
+        lo, hi = bbox(obs)
+        for o in obs:
+            _write(o, twist_points(_world_points(o), self.axis, lo, hi, self.start_angle, self.end_angle))
+        self.report({'INFO'}, f"Twist Rig: {len(obs)} object(s) twisted about {self.axis}, "
+                              f"{math.degrees(self.start_angle):g} .. {math.degrees(self.end_angle):g} deg")
+        return {'FINISHED'}
+
+
+class SURFCORE_OT_bend_rig(_Rig, bpy.types.Operator):
+    """Bend Rig (Alias: Object Edit): bend the picked surfaces and curves onto the bend curve (pick it last), their
+    axis through the middle of their bounding box laid along it"""
+    bl_idname = "surfcore.bend_rig"
+    bl_label = "Bend Rig"
+    bl_options = {'REGISTER', 'UNDO'}
+    fit_length: BoolProperty(name="Fit Length", default=True,
+                             description="Spread the targets' length over the whole bend curve (off: keep lengths)")
+
+    def execute(self, context):
+        from .curves import is_sc_curve
+        from .curveedit import world
+        from .prompts import _picked_inputs
+        picked = _targets(_picked_inputs(context))
+        curves = [o for o in picked if is_sc_curve(o)]
+        if not curves or len(picked) < 2:
+            self.report({'INFO'}, "Bend Rig: pick the surfaces and curves to bend, then the bend curve")
+            return {'CANCELLED'}
+        bend = curves[-1]
+        obs = [o for o in picked if o is not bend]
+        lo, hi = bbox(obs)
+        crv = world(bend)
+        for o in obs:
+            _write(o, bend_points(_world_points(o), self.axis, lo, hi, crv, self.fit_length))
+        self.report({'INFO'}, f"Bend Rig: {len(obs)} object(s) bent onto {bend.name}")
+        return {'FINISHED'}
+
+
+CLASSES = (SURFCORE_OT_twist_rig, SURFCORE_OT_bend_rig)
+
+
+def register():
+    from .prompts import prepare
+    for c in CLASSES:
+        bpy.utils.register_class(prepare(c))
+
+
+def unregister():
+    for c in reversed(CLASSES):
+        bpy.utils.unregister_class(c)

@@ -22,9 +22,9 @@ def label(a, b, mm):
     return f"{d.length:.4f} mm   dx {d.x:.4f}  dy {d.y:.4f}  dz {d.z:.4f}"
 
 
-def point_at(context, mouse, plane_point=None):
+def point_at(context, mouse, plane_point=None, view=None):
     """The point on the shaded geometry under the mouse; else on the plane through plane_point facing the view."""
-    region, rv3d = context.region, context.region_data
+    region, rv3d = view if view is not None else (context.region, context.region_data)
     origin = view3d_utils.region_2d_to_origin_3d(region, rv3d, mouse)
     direction = view3d_utils.region_2d_to_vector_3d(region, rv3d, mouse)
     hit, loc, _n, _i, _ob, _m = context.scene.ray_cast(context.evaluated_depsgraph_get(), origin, direction)
@@ -101,8 +101,8 @@ class SURFCORE_OT_dynamic_measurement(bpy.types.Operator):
     bl_options = {'REGISTER'}
 
     def invoke(self, context, event):
-        if context.area is None or context.area.type != 'VIEW_3D':
-            self.report({'INFO'}, "Dynamic Measurement: start it in a 3D view")
+        if not any(a.type == 'VIEW_3D' for a in context.window.screen.areas):
+            self.report({'INFO'}, "Dynamic Measurement: needs a 3D view")
             return {'CANCELLED'}
         _start_drawing()
         _state["live"] = False
@@ -120,17 +120,21 @@ class SURFCORE_OT_dynamic_measurement(bpy.types.Operator):
         if event.type in {'ESC', 'RET', 'NUMPAD_ENTER', 'RIGHTMOUSE'} and event.value == 'PRESS':
             self._end(context)
             return {'FINISHED'}
-        in_view = context.region is not None and context.region.type == 'WINDOW'
-        mouse = (event.mouse_region_x, event.mouse_region_y)
-        if event.type == 'LEFTMOUSE' and event.value == 'PRESS' and in_view and not (event.ctrl or event.alt):
-            p = point_at(context, mouse)
+        from .prompts import view_under_mouse
+        if event.type == 'LEFTMOUSE' and event.value == 'PRESS' and not (event.ctrl or event.alt):
+            vm = view_under_mouse(context, event)  # not context.region: from the palette that is the sidebar
+            if vm is None:
+                return {'PASS_THROUGH'}
+            p = point_at(context, vm[1], view=vm[0])
             if p is None:
                 return {'RUNNING_MODAL'}
             _state["a"], _state["b"], _state["live"] = p, p.copy(), True
+            self.view = vm[0]
             _redraw(context)
             return {'RUNNING_MODAL'}
-        if event.type == 'MOUSEMOVE' and _state["live"] and in_view:
-            p = point_at(context, mouse, _state["a"])
+        if event.type == 'MOUSEMOVE' and _state["live"]:
+            region = self.view[0]
+            p = point_at(context, (event.mouse_x - region.x, event.mouse_y - region.y), _state["a"], self.view)
             if p is not None:
                 _state["b"] = p
                 from .units import mm_per_unit

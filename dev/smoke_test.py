@@ -2659,6 +2659,193 @@ def t_dynamic_measurement():
           and "dx 30.0000" in t and "dy 40.0000" in t and hasattr(bpy.ops.surfcore, "dynamic_measurement"), t)
 
 
+def t_mesh_surface_deviation():
+    """Mesh to Surface (Alias: Locators > Deviation): a mesh grid 2 mm above a plane with one vertex at 6 mm:
+    min 2, max 6; moving the mesh 1 mm up re-measures (3 / 7)."""
+    me = bpy.data.meshes.new("SMOKE_msd")
+    V = [(x * 10 * k, y * 10 * k, 2 * k) for x in range(1, 10) for y in range(1, 10)]
+    V[40] = (V[40][0], V[40][1], 6 * k)
+    me.from_pydata(V, [], [])
+    mo = bpy.data.objects.new("SMOKE_msd", me)
+    ctx.collection.objects.link(mo)
+    pts = [(x * k, y * k, 0.0) for x in (0, 100) for y in (0, 100)]
+    pl = root.create_cage("SMOKE_msd_plane", (1, 1, [0.0, 0.0, 1.0, 1.0], [0.0, 0.0, 1.0, 1.0], 2, 2, pts, None),
+                          [ctx.collection])
+    root.rebuild_display(pl)
+    pick([mo, pl])
+    seen = {o.name for o in bpy.data.objects}
+    r = bpy.ops.surfcore.dev_mesh_surface()
+    new = [o for o in bpy.data.objects if o.name not in seen and "sc_locator" in o]
+    d1 = json.loads(new[0]["sc_locator"])["value"] if new else None
+    mo.location.z += 1 * k
+    ctx.view_layer.update()                          # the depsgraph handler measures again (a plain mesh moved)
+    d2 = json.loads(new[0]["sc_locator"])["value"] if new else None
+    for o in new + [mo, pl] + list(pl.children):
+        bpy.data.objects.remove(o)
+    ok = (r == {'FINISHED'} and d1 and abs(d1["min"] - 2) < 1e-6 and abs(d1["max"] - 6) < 1e-6
+          and d2 and abs(d2["min"] - 3) < 1e-6 and abs(d2["max"] - 7) < 1e-6)
+    check("Mesh to Surface: mesh 2 mm above a plane, one vertex at 6: min 2, max 6; moved up 1 mm: 3 / 7", ok,
+          f"{r} {d1} / {d2}")
+
+
+def t_rigs():
+    """Twist Rig / Bend Rig (Alias: Object Edit): a strip along X (0 .. 100, y -10 .. 10) twisted 0 .. 90 deg about X:
+    its far edge stands up (y 0, z -10 .. 10), the near edge stays; a centre line bent onto a quarter circle R 100 mm
+    (Fit Length) lies on the circle."""
+    pts = [(x * k, y * k, 0.0) for x in (0, 25, 50, 75, 100) for y in (-10, 10)]
+    S = (3, 1, [0.0] * 4 + [0.5] + [1.0] * 4, [0.0, 0.0, 1.0, 1.0], 5, 2, pts, None)
+    ob = root.create_cage("SMOKE_twist", S, [ctx.collection])
+    root.rebuild_display(ob)
+    pick([ob])
+    r1 = bpy.ops.surfcore.twist_rig(axis="X", start_angle=0.0, end_angle=math.radians(90))
+    P = np.array(root.surface_tuple(ob, world=True)[6]) / k
+    near, far = P[:2], P[-2:]
+    twist_ok = (r1 == {'FINISHED'} and np.allclose(near, [(0, -10, 0), (0, 10, 0)], atol=1e-6)
+                and np.allclose(far, [(100, 0, -10), (100, 0, 10)], atol=1e-6))
+    for ch in list(ob.children):
+        bpy.data.objects.remove(ch)
+    bpy.data.objects.remove(ob)
+    line = mk("bend_line", [(0, 0, 0), (25, 0, 0), (50, 0, 0), (75, 0, 0), (100, 0, 0)], 1)
+    R = 100.0
+    arc = ce.new_curve(ctx, "SMOKE_bend_arc", sc.arc_three_points((0, 0, 0), (R * k * math.sin(math.pi / 4),
+                                                                              R * k * (1 - math.cos(math.pi / 4)), 0),
+                                                                  (R * k, R * k, 0), 5, 2))
+    pick([line, arc])
+    r2 = bpy.ops.surfcore.bend_rig(axis="X", fit_length=True)
+    Q = np.array(sys.modules[M + ".curves"].curve_tuple(line, True)[2]) / k
+    rad = np.linalg.norm(Q[:, :2] - np.array([0.0, R]), axis=1)
+    bend_ok = r2 == {'FINISHED'} and np.allclose(rad, R, atol=0.05) and np.allclose(Q[-1, :2], [R, R], atol=0.05)
+    check("Twist Rig 0 .. 90 deg about X: near edge kept, far edge upright; Bend Rig: a line onto a quarter circle "
+          "R 100 mm, its CVs on the circle, its end at the circle's end",
+          twist_ok and bend_ok, f"twist {r1} far {far.round(4).tolist()} / bend {r2} radii {rad.round(4).tolist()}")
+
+
+def t_personal_marking_menus():
+    """Personal marking menus (user request 2026-12-06): set, rename, add to the list, move, clear; saved at once
+    and read back from the file; export, reset to the Alias layout, import. Written to a temporary file, never to the
+    user's own."""
+    import tempfile
+    me_ = sys.modules[M + ".mmedit"]
+    mm_ = sys.modules[M + ".mmenus"]
+    tmp = tempfile.mkdtemp()
+    me_._path_override[0] = os.path.join(tmp, "marking_menus.json")
+    try:
+        me_._changed()
+        orig = [x and x["label"] for x in mm_.current_layout()["left"][0]]
+        cmds = me_.commands()
+        names = [c[1] for c in cmds]
+        missing = [c[0] for c in cmds if not me_._op_exists(c[2])]
+        it, ib = names.index("Twist Rig"), names.index("Bend Rig")
+        me_.assign("left", 0, me_.entry_for(it))
+        saved = os.path.isfile(me_._path_override[0])
+        a = mm_.current_layout()["left"][0][0]["label"]
+        me_.rename("left", 0, "Twist!")
+        n_extra = len(mm_.current_layout()["left"][1])
+        me_.assign("left", 8 + n_extra, me_.entry_for(ib))
+        me_.move("left", 0, 1)
+        me_._changed()                               # read back from the file
+        lay = mm_.current_layout()["left"]
+        moved = lay[0][1] and lay[0][1]["label"] == "Twist!" and lay[0][1]["op"] == "surfcore.twist_rig"
+        listed = lay[1] and lay[1][-1]["label"] == "Bend Rig"
+        me_.clear("left", 1)
+        cleared = mm_.current_layout()["left"][0][1] is None
+        exp = os.path.join(tmp, "export.json")
+        me_.save(me_.editable(), exp)
+        me_.reset()
+        back = [x and x["label"] for x in mm_.current_layout()["left"][0]] == orig and mm_._layout["source"] != "personal"
+        me_.import_file(exp)
+        imported = mm_._layout["menus"] is None and mm_.current_layout()["left"][1][-1]["label"] == "Bend Rig"
+        me_.reset()
+    finally:
+        me_._path_override[0] = None
+        me_._changed()
+    check("Personal marking menus: a slot set (saved to the file at once), renamed, moved, a list entry added, "
+          "cleared, read back; export, reset to the Alias layout, import; every listed command exists",
+          saved and a == "Twist Rig" and moved and listed and cleared and back and imported and not missing,
+          f"{len(cmds)} commands, missing {missing[:5]}, saved {saved}, moved {moved}, listed {listed}, "
+          f"cleared {cleared}, back {back}, imported {imported}")
+
+
+def t_extend_free():
+    """Extend Free (user request 2026-12-06: drag a curve's end or a surface's edge longer or shorter, the change
+    shown): +20 / -30 mm at either end of a line and of a quarter arc R 50, and across each edge of a 100 x 100 mm
+    surface whose parameters do not run 0 .. 1, change the length by exactly that; cutting everything away is refused."""
+    ef = sys.modules[M + ".extendfree"]
+    line = sc.curve_from_cvs([(0, 0, 0), (50 * k, 0, 0), (100 * k, 0, 0)], 2, "uniform")
+    r = 50 * k
+    arc = sc.arc_three_points((r, 0, 0), (r * math.sqrt(0.5), r * math.sqrt(0.5), 0), (0, r, 0), 5, 2)
+    got = []
+    for c in (line, arc):
+        L = ef.curve_length(c)
+        for at_end in (True, False):
+            for d in (20, -30):
+                got.append((ef.curve_length(ef.curve_change(c, at_end, d * k)) - L) / k - d)
+    pts = [(x * k, y * k, 0.0) for x in (0, 50, 100) for y in (0, 100)]
+    S = (2, 1, [0, 0, 0, 7, 7, 7], [2, 2, 5, 5], 3, 2, pts, None)
+    for edge in ("U0", "U1", "V0", "V1"):
+        L = ef.surface_across_length(S, edge)
+        for d in (20, -30):
+            got.append((ef.surface_across_length(ef.surface_change(S, edge, d * k), edge) - L) / k - d)
+    try:
+        ef.curve_change(line, True, -100 * k)
+        refused = False
+    except ValueError:
+        refused = True
+    check("Extend Free: +20 / -30 mm at both ends of a line and an arc, across all four edges of a surface: the "
+          "length changes by exactly that; cutting the whole curve away is refused",
+          max(abs(g) for g in got) < 1e-3 and refused and hasattr(bpy.ops.surfcore, "extend_free"),
+          f"worst {max(abs(g) for g in got):.2e} mm, refused {refused}")
+
+
+def t_extend_free_view():
+    """Extend Free in a Top view: a press next to a curve's end finds that end, next to a surface's edge that edge;
+    a drag of 50 px along the end tangent reads the view's length of 50 px (positive), back the same negative."""
+    from mathutils import Quaternion, Vector
+    from bpy_extras.view3d_utils import location_3d_to_region_2d as l2r
+    ef = sys.modules[M + ".extendfree"]
+    area, region = _view3d()
+    if area is None:
+        check("Extend Free picking (no 3D view open)", False)
+        return
+    r3d = area.spaces.active.region_3d
+    keep = (r3d.view_perspective, r3d.view_rotation.copy(), r3d.view_location.copy(), r3d.view_distance)
+    X = 20000.0                                      # far from the user's own objects
+    crv = mk("extfree_line", [(X, 0, 0), (X + 50, 0, 0), (X + 100, 0, 0)], 2)
+    P = [(X + x, y, 0.0) for x in (0, 100) for y in (40, 140)]
+    srf = root.create_cage("SMOKE_extfree_srf", (1, 1, [0, 0, 1, 1], [0, 0, 1, 1], 2, 2,
+                                                  [tuple(c * k for c in p) for p in P], None), [ctx.collection])
+    root.rebuild_display(srf)
+    try:
+        r3d.view_perspective = 'ORTHO'
+        r3d.view_rotation = Quaternion((1, 0, 0, 0))
+        r3d.view_location = Vector(((X + 50) * k, 70 * k, 0))
+        r3d.view_distance = 400 * k
+        r3d.update()
+        ctx.view_layer.update()
+        with ctx.temp_override(area=area, region=region):
+            c = bpy.context
+            end = l2r(region, r3d, Vector(((X + 100) * k, 0, 0)))
+            edge = l2r(region, r3d, Vector(((X + 50) * k, 140 * k, 0)))
+            t1 = ef.find_target(c, (end.x + 4, end.y + 3))
+            t2 = ef.find_target(c, (edge.x + 2, edge.y + 5))
+            t3 = ef.find_target(c, (end.x + 200, end.y + 200))
+            px = (l2r(region, r3d, Vector(((X + 1) * k, 0, 0))) - l2r(region, r3d, Vector((X * k, 0, 0)))).x
+            p3, d3 = np.array([(X + 100) * k, 0, 0]), np.array([1.0, 0, 0])
+            out = ef.drag_length((end.x, end.y), (end.x + 50, end.y + 7), p3, d3, c) / k
+            back = ef.drag_length((end.x, end.y), (end.x - 50, end.y), p3, d3, c) / k
+    finally:
+        r3d.view_perspective, r3d.view_rotation, r3d.view_location, r3d.view_distance = keep
+        for ch in list(srf.children):
+            bpy.data.objects.remove(ch)
+        bpy.data.objects.remove(srf)
+    ok = (t1 and t1[0] == "CURVE" and t1[1] == crv and t1[2] is True and t2 and t2[0] == "SURFACE"
+          and t2[1] == srf and t2[2] == "V1" and t3 is None
+          and abs(out - 50 / px) < 0.01 * 50 / px and abs(back + 50 / px) < 0.01 * 50 / px)
+    check("Extend Free picking: the curve's end and the surface's top edge found from the cursor, nothing far away; "
+          "a 50 px drag along the end tangent is +50 px of length, back -50 px",
+          ok, f"{t1 and t1[::2]} {t2 and t2[::2]} {t3} out {out:.3f} back {back:.3f} mm, 50 px = {50 / px:.3f} mm")
+
+
 def t_shade_transparency():
     """Transparency of the diagnostic shades (Alias: Zebra, Iso Angle, Surface Evaluation; default 0): 0.5 mixes the
     shade half with a transparent shader in a blended material; 0 restores the opaque material."""
@@ -5007,7 +5194,7 @@ for _p in _user_settings:
         pass
 for name, fn in (("Add Points", t_add_points), ("Combine", t_combine), ("Stretch/Transform", t_stretch_transform),
                  ("Section/Sort", t_section_sort), ("Rebuild/Planarize/Offset", t_rebuild_planarize_offset),
-                 ("Blend", t_blend), ("Extend", t_extend), ("Attach", t_attach), ("Sketch", t_sketch), ("Surfaces", t_surfaces), ("Extrude tilt", t_extrude_tilt), ("History rebuilds", t_history_rebuilds),("Rail/Draft", t_rail_draft), ("Skin/Revolve/Square", t_skin_revolve_square), ("Surface offset", t_surface_offset), ("Symmetric fillet", t_symmetric_fillet), ("Symmetric fillet line", t_symmetric_fillet_line), ("Symmetric fillet G3", t_symmetric_fillet_g3), ("Symmetric fillet Alias CVs", t_symmetric_fillet_alias_cvs), ("Symmetric fillet curvature sides", t_symmetric_fillet_curvature_sides),("Measure", t_measure), ("Pick modes", t_pick_modes), ("Surface from mesh", t_surface_from_mesh), ("Edit point", t_edit_point), ("Variable offset", t_variable_offset), ("Combine surfaces", t_combine_surfaces), ("Geometry mapping", t_geometry_mapping), ("Intersect", t_intersect), ("Place", t_place), ("Mesh tools", t_mesh_tools), ("Bevel", t_bevel), ("Variable fillet", t_variable_fillet), ("Fillet retrim", t_fillet_retrim), ("Variable fillet mid", t_variable_fillet_mid), ("Variable fillet points", t_variable_fillet_points), ("Rotational scale", t_rotational_scale), ("Multi blend", t_multi_blend), ("Multi blend three", t_multi_blend_three), ("Multi blend five", t_multi_blend_five), ("Bridge fillet", t_bridge_fillet), ("Panel gap", t_panel_gap), ("Panel gap Alias", t_panel_gap_alias), ("Tubular offset Alias", t_tubular_offset_alias), ("Tubular offset groove", t_tubular_offset_groove), ("Stitch And Seam Alias", t_stitch_seam_alias), ("Pick COS over surface", t_pick_cos_over_surface), ("Variable fillet manipulators", t_variable_fillet_manipulators), ("Profile blend", t_profile_blend), ("Profile blend two", t_profile_blend_two), ("Shell boolean", t_shell_boolean), ("Shell boolean pole", t_shell_boolean_pole), ("Alias ids", t_alias_ids), ("Structured IGES", t_structured_iges), ("Fillet sets", t_fillet_sets), ("4 Point Surface", t_four_point_surface), ("Diagnostics", t_diagnostics), ("Curve align", t_curve_align), ("CAD exchange", t_cad_exchange), ("Curve trim", t_curve_trim), ("Offset history", t_offset_history), ("Offset trim", t_offset_trim), ("Trim and offset batch", t_batch_trim_offset), ("Align compatible", t_align_compatible), ("Rail continuity", t_rail_continuity), ("Trim types", t_trim_types), ("Trim convert", t_trim_convert), ("Draft options", t_draft_options), ("Fillet trimmed input", t_fillet_trimmed_input), ("Evaluate trims", t_evaluate_trims), ("Rail three generations", t_rail_three_generations), ("Trim Alias", t_trim_alias), ("Trim Convert Alias", t_trim_convert_alias), ("Fillet width", t_fillet_width), ("Inside fast", t_inside_fast), ("Align face", t_align_face), ("Curvature eval", t_curvature_eval), ("Draft eval", t_draft_eval), ("Palette UI", t_palette_ui), ("Isophotes", t_isophotes), ("Pick tools", t_pick_tools), ("Iso Angle", t_iso_angle), ("Zebra", t_zebra), ("Orientation", t_orientation), ("Locators follow", t_locators_follow), ("COS offset", t_cos_offset), ("Rebuild match", t_rebuild_match), ("Clay", t_clay), ("Light tunnel", t_light_tunnel), ("User texture box mode", t_user_texture_box_mode), ("Pick reference", t_pick_reference), ("Symmetric modeling", t_symmetric_modeling), ("Layer symmetry", t_layer_symmetry), ("Layers", t_layers), ("Subdiv picks", t_subdiv_picks), ("Evaluation curves", t_eval_curves), ("Shade transparency", t_shade_transparency), ("Curve curvature", t_curve_curvature), ("Visual clip", t_visual_clip), ("Patch precision", t_patch_precision), ("Groups", t_groups), ("Object to plane", t_object_to_plane), ("Orient normals", t_orient_normals), ("Dynamic measurement", t_dynamic_measurement), ("Mesh cut", t_mesh_cut), ("Shell IGES B-rep", t_shell_iges_brep), ("Pick CV box", t_cv_box)):
+                 ("Blend", t_blend), ("Extend", t_extend), ("Attach", t_attach), ("Sketch", t_sketch), ("Surfaces", t_surfaces), ("Extrude tilt", t_extrude_tilt), ("History rebuilds", t_history_rebuilds),("Rail/Draft", t_rail_draft), ("Skin/Revolve/Square", t_skin_revolve_square), ("Surface offset", t_surface_offset), ("Symmetric fillet", t_symmetric_fillet), ("Symmetric fillet line", t_symmetric_fillet_line), ("Symmetric fillet G3", t_symmetric_fillet_g3), ("Symmetric fillet Alias CVs", t_symmetric_fillet_alias_cvs), ("Symmetric fillet curvature sides", t_symmetric_fillet_curvature_sides),("Measure", t_measure), ("Pick modes", t_pick_modes), ("Surface from mesh", t_surface_from_mesh), ("Edit point", t_edit_point), ("Variable offset", t_variable_offset), ("Combine surfaces", t_combine_surfaces), ("Geometry mapping", t_geometry_mapping), ("Intersect", t_intersect), ("Place", t_place), ("Mesh tools", t_mesh_tools), ("Bevel", t_bevel), ("Variable fillet", t_variable_fillet), ("Fillet retrim", t_fillet_retrim), ("Variable fillet mid", t_variable_fillet_mid), ("Variable fillet points", t_variable_fillet_points), ("Rotational scale", t_rotational_scale), ("Multi blend", t_multi_blend), ("Multi blend three", t_multi_blend_three), ("Multi blend five", t_multi_blend_five), ("Bridge fillet", t_bridge_fillet), ("Panel gap", t_panel_gap), ("Panel gap Alias", t_panel_gap_alias), ("Tubular offset Alias", t_tubular_offset_alias), ("Tubular offset groove", t_tubular_offset_groove), ("Stitch And Seam Alias", t_stitch_seam_alias), ("Pick COS over surface", t_pick_cos_over_surface), ("Variable fillet manipulators", t_variable_fillet_manipulators), ("Profile blend", t_profile_blend), ("Profile blend two", t_profile_blend_two), ("Shell boolean", t_shell_boolean), ("Shell boolean pole", t_shell_boolean_pole), ("Alias ids", t_alias_ids), ("Structured IGES", t_structured_iges), ("Fillet sets", t_fillet_sets), ("4 Point Surface", t_four_point_surface), ("Diagnostics", t_diagnostics), ("Curve align", t_curve_align), ("CAD exchange", t_cad_exchange), ("Curve trim", t_curve_trim), ("Offset history", t_offset_history), ("Offset trim", t_offset_trim), ("Trim and offset batch", t_batch_trim_offset), ("Align compatible", t_align_compatible), ("Rail continuity", t_rail_continuity), ("Trim types", t_trim_types), ("Trim convert", t_trim_convert), ("Draft options", t_draft_options), ("Fillet trimmed input", t_fillet_trimmed_input), ("Evaluate trims", t_evaluate_trims), ("Rail three generations", t_rail_three_generations), ("Trim Alias", t_trim_alias), ("Trim Convert Alias", t_trim_convert_alias), ("Fillet width", t_fillet_width), ("Inside fast", t_inside_fast), ("Align face", t_align_face), ("Curvature eval", t_curvature_eval), ("Draft eval", t_draft_eval), ("Palette UI", t_palette_ui), ("Isophotes", t_isophotes), ("Pick tools", t_pick_tools), ("Iso Angle", t_iso_angle), ("Zebra", t_zebra), ("Orientation", t_orientation), ("Locators follow", t_locators_follow), ("COS offset", t_cos_offset), ("Rebuild match", t_rebuild_match), ("Clay", t_clay), ("Light tunnel", t_light_tunnel), ("User texture box mode", t_user_texture_box_mode), ("Pick reference", t_pick_reference), ("Symmetric modeling", t_symmetric_modeling), ("Layer symmetry", t_layer_symmetry), ("Layers", t_layers), ("Subdiv picks", t_subdiv_picks), ("Evaluation curves", t_eval_curves), ("Shade transparency", t_shade_transparency), ("Curve curvature", t_curve_curvature), ("Visual clip", t_visual_clip), ("Patch precision", t_patch_precision), ("Groups", t_groups), ("Object to plane", t_object_to_plane), ("Orient normals", t_orient_normals), ("Dynamic measurement", t_dynamic_measurement), ("Mesh to surface deviation", t_mesh_surface_deviation), ("Rigs", t_rigs), ("Personal marking menus", t_personal_marking_menus), ("Extend Free", t_extend_free), ("Extend Free picking", t_extend_free_view), ("Mesh cut", t_mesh_cut), ("Shell IGES B-rep", t_shell_iges_brep), ("Pick CV box", t_cv_box)):
     run(name, fn)
 # clean up: everything this test made (new objects), the section collections it created, the build state
 for o in [o for o in bpy.data.objects if o.name not in before]:
