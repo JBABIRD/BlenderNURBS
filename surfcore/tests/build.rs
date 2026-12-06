@@ -169,6 +169,39 @@ fn g1_tangent_fillet_matches_alias_2027() {
 }
 
 #[test]
+fn g1_tangent_fillet_oblique_corners_match_alias_2027() {
+    // Alias 2027.1 G1 Tangent (Center Radius 5, Form Factor 0.5) on planar corners of other angles
+    // (read over the Alias API, alias_check/FILLET_2027.md): floor z = 0 (x 500..800), wall through
+    // x = 700 leaning so that the corner angle is theta; contact distance d and the section's
+    // second CV p * d along the tangent line.
+    let line = |a: (f64, f64, f64), b: (f64, f64, f64)| NurbsCurve::bezier(vec![v(a.0, a.1, a.2), v(b.0, b.1, b.2)]).unwrap();
+    let floor = surfcore::surfaces::skin(&[line((500.0, 0.0, 0.0), (500.0, 300.0, 0.0)), line((800.0, 0.0, 0.0), (800.0, 300.0, 0.0))]).unwrap();
+    for (theta, d, p) in [(45.0f64, 17.8230676, 0.7158), (60.0, 12.8452424, 0.6600664), (120.0, 4.2873398, 0.5341073), (150.0, 1.9858263, 0.5082192)] {
+        let th = theta.to_radians();
+        let (e1, e2) = (v(-1.0, 0.0, 0.0), v(-th.cos(), 0.0, th.sin()));
+        let at = |s: f64, y: f64| (700.0 + s * e2.x, y, s * e2.z);
+        let wall = surfcore::surfaces::skin(&[line(at(-60.0, 0.0), at(-60.0, 300.0)), line(at(150.0, 0.0), at(150.0, 300.0))]).unwrap();
+        let n2 = (e1 - e2 * e1.dot(e2)).normalized(1e-12).unwrap();
+        let mut ok = false;
+        for sa in [1.0, -1.0] { for sb in [1.0, -1.0] {
+            let Ok((f, _, _)) = fillet_g1_tangent(&floor, &wall, 5.0, 0.5, sa, sb) else { continue };
+            let w = f.point(0.5, 0.5) - v(700.0, f.point(0.5, 0.5).y, 0.0);
+            if !(w.z > 0.0 && w.dot(n2) > 0.0) { continue; }
+            ok = true;
+            // the section at the middle along: CVs i * count_v + j0
+            let j0 = f.count_v / 2;
+            let sec: Vec<Vec3> = (0..f.count_u).map(|i| f.points[i * f.count_v + j0]).collect();
+            let corner = v(700.0, sec[0].y, 0.0);
+            let (d0, d5) = (sec[0].distance(corner), sec[5].distance(corner));
+            assert!((d0 - d).abs() < 0.01 && (d5 - d).abs() < 0.01, "theta {theta}: contacts {d0} / {d5}, Alias {d}");
+            let p1 = sec[1].distance(corner).min(sec[4].distance(corner)) / d;
+            assert!((p1 - p).abs() < 2e-3, "theta {theta}: second CV {p1}, Alias {p}");
+        }}
+        assert!(ok, "theta {theta}: no fillet in the corner");
+    }
+}
+
+#[test]
 fn fillet_between_planes() {
     let floor = NurbsSurface::bezier(2, 2, vec![v(0.0, 0.0, 0.0), v(0.0, 10.0, 0.0), v(10.0, 0.0, 0.0), v(10.0, 10.0, 0.0)]).unwrap();
     let wall = NurbsSurface::bezier(2, 2, vec![v(0.0, 0.0, 0.0), v(0.0, 10.0, 0.0), v(0.0, 0.0, 10.0), v(0.0, 10.0, 10.0)]).unwrap();

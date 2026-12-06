@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Surface Fillet between surface sets: sections G1 / G2 / G3, explicit control, surface types.
-use surfcore::build::{curvature_shape, g1_tangent_shape, Section};
+use surfcore::build::{curvature_shape, Section};
 use surfcore::curve::NurbsCurve;
 use surfcore::fillet_sets::{fillet_sets, FilletOptions, FilletPiece, FilletSurfaceType};
 use surfcore::surface::NurbsSurface;
@@ -63,7 +63,7 @@ fn bbox(pts: &[Vec3]) -> (Vec3, Vec3) {
 fn one_pair_g1_tangent_as_alias() {
     // Alias 2027 default Surface Fillet (G1 Tangent, center radius 5, form 0.5) on the 90 degree
     // corner: contacts 7.4359 from the corner (alias_check/FILLET_2027.md)
-    let o = FilletOptions { section: Section::Fixed(g1_tangent_shape(0.5)), radius: 5.0, center: true, ..Default::default() };
+    let o = FilletOptions { section: Section::G1Tangent { form: 0.5 }, radius: 5.0, center: true, ..Default::default() };
     let ps = corner(&[floor(0.0, 300.0)], &[wall(0.0, 300.0)], &o);
     assert_eq!(ps.len(), 1);
     let (lo, hi) = bbox(&ps[0].surface.points);

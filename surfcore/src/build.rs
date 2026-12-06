@@ -445,30 +445,69 @@ pub fn fillet_tol(a: &NurbsSurface, b: &NurbsSurface, radius: f64, side_a: f64, 
 /// fails (the extension or the cut), the fillet ends where the ball's centre line ends.
 #[allow(clippy::type_complexity)]
 pub fn fillet_spans(a: &NurbsSurface, b: &NurbsSurface, radius: f64, side_a: f64, side_b: f64, tol: f64, min_spans: usize) -> Result<(NurbsSurface, Vec<(f64, f64)>, Vec<(f64, f64)>), Error> {
-    fillet_shaped(a, b, radius, side_a, side_b, tol, min_spans, None)
+    fillet_shaped(a, b, radius, side_a, side_b, tol, min_spans, &Section::Circular)
 }
 
-/// Unit section of Alias' "G1 Tangent" fillet for a form factor, as six Bezier CVs in the
-/// oblique frame of the two tangent lines (corner at 0, contacts at (1, 0) and (0, 1)).
-/// Measured in Alias 2027 on a 90 degree corner (alias_check/FILLET_2027.md) at form factors
-/// 0.25, 0.5 and 0.75 and interpolated quadratically; Alias' exact rule is not known.
-pub fn g1_tangent_shape(form: f64) -> Vec<(f64, f64)> {
-    let f = form.clamp(0.05, 1.0);
-    let lag = |y: [f64; 3]| {
-        let x = [0.25, 0.5, 0.75];
-        (0..3).map(|i| {
-            let mut w = y[i];
-            for j in 0..3 {
-                if j != i {
-                    w *= (f - x[j]) / (x[i] - x[j]);
-                }
+/// Corner angles (degrees) of [`G1_TANGENT_TABLE`].
+const G1_TANGENT_ANGLES: [f64; 20] = [10.0, 15.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0, 90.0, 100.0, 110.0, 120.0, 130.0, 140.0, 150.0, 160.0, 170.0, 175.0, 178.0];
+/// Form factors of [`G1_TANGENT_TABLE`] (Alias clamps the form factor at 0.1 from below).
+const G1_TANGENT_FORMS: [f64; 14] = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0, 1.25, 1.5, 1.75, 2.0];
+/// Alias 2027.1's G1 Tangent section (p, q, r) per corner angle and form factor, read over the
+/// Alias API from planar corners (2026-12-06, alias_check/FILLET_2027.md): the six Bezier CVs in
+/// the oblique frame of the two tangent lines are (1, 0) (p, 0) (q, r) (r, q) (0, p) (0, 1).
+#[rustfmt::skip]
+const G1_TANGENT_TABLE: [[[f64; 3]; 14]; 20] = [
+    [[0.8613995, 0.4464284, 0.3580117], [0.8803815, 0.4896846, 0.3370694], [0.8947905, 0.5225197, 0.3211724], [0.9061013, 0.5482948, 0.3086935], [0.9152162, 0.5690659, 0.2986373], [0.9227181, 0.5861612, 0.2903607], [0.9290003, 0.6004771, 0.2834296], [0.9343379, 0.6126406, 0.2775408], [0.9389292, 0.6231030, 0.2724754], [0.9429203, 0.6321980, 0.2680721], [0.9509363, 0.6504650, 0.2592282], [0.9569782, 0.6642331, 0.2525625], [0.9616951, 0.6749821, 0.2473584], [0.9654799, 0.6836070, 0.2431827]], // 10 deg
+    [[0.8066150, 0.4056904, 0.3234383], [0.8315613, 0.4506093, 0.3073258], [0.8508069, 0.4852634, 0.2948954], [0.8661056, 0.5128104, 0.2850142], [0.8785585, 0.5352334, 0.2769710], [0.8888922, 0.5538404, 0.2702966], [0.8976051, 0.5695291, 0.2646691], [0.9050509, 0.5829362, 0.2598599], [0.9114872, 0.5945256, 0.2557028], [0.9171064, 0.6046435, 0.2520735], [0.9284604, 0.6250878, 0.2447401], [0.9370788, 0.6406062, 0.2391736], [0.9438439, 0.6527877, 0.2348041], [0.9492955, 0.6626040, 0.2312830]], // 15 deg
+    [[0.7591080, 0.3708795, 0.2940249], [0.7884830, 0.4166063, 0.2816409], [0.8114725, 0.4523931, 0.2719488], [0.8299545, 0.4811634, 0.2641571], [0.8451363, 0.5047963, 0.2577566], [0.8578295, 0.5245552, 0.2524054], [0.8685995, 0.5413204, 0.2478649], [0.8778527, 0.5557244, 0.2439639], [0.8858884, 0.5682333, 0.2405762], [0.8929320, 0.5791979, 0.2376067], [0.9072455, 0.6014790, 0.2315723], [0.9181832, 0.6185053, 0.2269611], [0.9268135, 0.6319397, 0.2233227], [0.9337968, 0.6428103, 0.2203787]], // 20 deg
+    [[0.6810919, 0.3149135, 0.2470339], [0.7161796, 0.3606634, 0.2398409], [0.7443116, 0.3973439, 0.2340738], [0.7673696, 0.4274087, 0.2293469], [0.7866129, 0.4524995, 0.2254020], [0.8029158, 0.4737564, 0.2220599], [0.8169044, 0.4919958, 0.2191922], [0.8290389, 0.5078176, 0.2167046], [0.8396649, 0.5216726, 0.2145263], [0.8490473, 0.5339060, 0.2126029], [0.8683124, 0.5590252, 0.2086535], [0.8832167, 0.5784585, 0.2055981], [0.8950903, 0.5939402, 0.2031640], [0.9047723, 0.6065642, 0.2011792]], // 30 deg
+    [[0.6200802, 0.2723643, 0.2116048], [0.6582246, 0.3169832, 0.2076648], [0.6894085, 0.3534599, 0.2044438], [0.7153776, 0.3838368, 0.2017614], [0.7373392, 0.4095260, 0.1994929], [0.7561544, 0.4315348, 0.1975494], [0.7724542, 0.4506012, 0.1958658], [0.7867114, 0.4672783, 0.1943932], [0.7992874, 0.4819888, 0.1930942], [0.8104629, 0.4950612, 0.1919398], [0.8336224, 0.5221516, 0.1895476], [0.8517384, 0.5433425, 0.1876764], [0.8662966, 0.5603717, 0.1861726], [0.8782515, 0.5743557, 0.1849378]], // 40 deg
+    [[0.5714382, 0.2393474, 0.1843307], [0.6110927, 0.2823336, 0.1824815], [0.6440304, 0.3180386, 0.1809455], [0.6718245, 0.3481678, 0.1796493], [0.6955927, 0.3739328, 0.1785409], [0.7161505, 0.3962178, 0.1775823], [0.7341073, 0.4156832, 0.1767449], [0.7499273, 0.4328324, 0.1760071], [0.7639705, 0.4480554, 0.1753522], [0.7765204, 0.4616596, 0.1747670], [0.8027413, 0.4900835, 0.1735442], [0.8234553, 0.5125378, 0.1725783], [0.8402324, 0.5307245, 0.1717959], [0.8540976, 0.5457545, 0.1711493]], // 50 deg
+    [[0.5320838, 0.2133116, 0.1629845], [0.5723369, 0.2545011, 0.1625057], [0.6062128, 0.2891651, 0.1621028], [0.6351160, 0.3187406, 0.1617590], [0.6600664, 0.3442715, 0.1614623], [0.6818230, 0.3665342, 0.1612035], [0.7009622, 0.3861187, 0.1609758], [0.7179295, 0.4034807, 0.1607740], [0.7330747, 0.4189782, 0.1605939], [0.7466764, 0.4328964, 0.1604321], [0.7753014, 0.4621872, 0.1600916], [0.7981140, 0.4855305, 0.1598203], [0.8167214, 0.5045708, 0.1595990], [0.8321883, 0.5203975, 0.1594150]], // 60 deg
+    [[0.4998957, 0.1925235, 0.1460605], [0.5402118, 0.2319282, 0.1464936], [0.5745126, 0.2654536, 0.1468621], [0.6040510, 0.2943243, 0.1471794], [0.6297543, 0.3194466, 0.1474555], [0.6523240, 0.3415060, 0.1476979], [0.6723001, 0.3610306, 0.1479125], [0.6901054, 0.3784334, 0.1481038], [0.7060756, 0.3940426, 0.1482753], [0.7204804, 0.4081218, 0.1484301], [0.7509896, 0.4379412, 0.1487578], [0.7754941, 0.4618918, 0.1490210], [0.7956078, 0.4815508, 0.1492371], [0.8124138, 0.4979769, 0.1494176]], // 70 deg
+    [[0.4733716, 0.1757720, 0.1325120], [0.5134448, 0.2134949, 0.1335586], [0.5478506, 0.2458828, 0.1344571], [0.5777118, 0.2739927, 0.1352369], [0.6038732, 0.2986197, 0.1359201], [0.6269822, 0.3203733, 0.1365236], [0.6475436, 0.3397288, 0.1370606], [0.6659567, 0.3570619, 0.1375415], [0.6825414, 0.3726739, 0.1379746], [0.6975571, 0.3868090, 0.1383667], [0.7295391, 0.4169152, 0.1392020], [0.7554040, 0.4412631, 0.1398774], [0.7767537, 0.4613606, 0.1404350], [0.7946755, 0.4782313, 0.1409030]], // 80 deg
+    [[0.4514231, 0.1621919, 0.1215946], [0.4910902, 0.1983805, 0.1230569], [0.5254075, 0.2296885, 0.1243220], [0.5553890, 0.2570409, 0.1254273], [0.5818075, 0.2811427, 0.1264013], [0.6052625, 0.3025409, 0.1272660], [0.6262262, 0.3216664, 0.1280388], [0.6450756, 0.3388628, 0.1287337], [0.6621151, 0.3544081, 0.1293619], [0.6775934, 0.3685291, 0.1299325], [0.7107225, 0.3987531, 0.1311538], [0.7376777, 0.4233445, 0.1321476], [0.7600376, 0.4437436, 0.1329719], [0.7788851, 0.4609384, 0.1336667]], // 90 deg
+    [[0.4332471, 0.1511531, 0.1127687], [0.4724351, 0.1859748, 0.1145141], [0.5065544, 0.2162925, 0.1160338], [0.5365285, 0.2429269, 0.1173689], [0.5630696, 0.2665108, 0.1185511], [0.5867356, 0.2875399, 0.1196052], [0.6079696, 0.3064080, 0.1205510], [0.6271282, 0.3234319, 0.1214043], [0.6445015, 0.3388695, 0.1221781], [0.6603278, 0.3529325, 0.1228831], [0.6943462, 0.3831606, 0.1243983], [0.7221710, 0.4078851, 0.1256376], [0.7453525, 0.4284837, 0.1266701], [0.7649634, 0.4459096, 0.1275436]], // 100 deg
+    [[0.4182422, 0.1421904, 0.1056379], [0.4569363, 0.1758189, 0.1075764], [0.4908041, 0.2052530, 0.1092731], [0.5206957, 0.2312313, 0.1107705], [0.5472723, 0.2543288, 0.1121020], [0.5710565, 0.2749993, 0.1132935], [0.5924665, 0.2936064, 0.1143661], [0.6118407, 0.3104443, 0.1153366], [0.6294565, 0.3257539, 0.1162191], [0.6455427, 0.3397343, 0.1170250], [0.6802461, 0.3698945, 0.1187636], [0.7087601, 0.3946757, 0.1201920], [0.7326051, 0.4153990, 0.1213866], [0.7528409, 0.4329857, 0.1224004]], // 110 deg
+    [[0.4059540, 0.1349567, 0.0999078], [0.4441767, 0.1675652, 0.1019775], [0.4777780, 0.1962310, 0.1037971], [0.5075482, 0.2216286, 0.1054091], [0.5341073, 0.2442866, 0.1068473], [0.5579482, 0.2646258, 0.1081383], [0.5794679, 0.2829846, 0.1093036], [0.5989897, 0.2996390, 0.1103607], [0.6167794, 0.3148157, 0.1113241], [0.6330577, 0.3287030, 0.1122055], [0.6682841, 0.3587553, 0.1141131], [0.6973394, 0.3835429, 0.1156864], [0.7217147, 0.4043379, 0.1170064], [0.7424564, 0.4220331, 0.1181295]], // 120 deg
+    [[0.3960380, 0.1291922, 0.0953585], [0.4338359, 0.1609496, 0.0975170], [0.4671814, 0.1889662, 0.0994214], [0.4968175, 0.2138661, 0.1011138], [0.5233305, 0.2361421, 0.1026279], [0.5471893, 0.2561881, 0.1039905], [0.5687736, 0.2743230, 0.1052231], [0.5883938, 0.2908077, 0.1063436], [0.6063063, 0.3058576, 0.1073666], [0.6227247, 0.3196523, 0.1083042], [0.6583453, 0.3495804, 0.1103384], [0.6878200, 0.3743447, 0.1120217], [0.7126129, 0.3951755, 0.1134376], [0.7337575, 0.4129410, 0.1146451]], // 130 deg
+    [[0.3882334, 0.1247022, 0.0918262], [0.4256690, 0.1557726, 0.0940441], [0.4587872, 0.1832598, 0.0960063], [0.4882942, 0.2077497, 0.0977544], [0.5147501, 0.2297073, 0.0993219], [0.5386049, 0.2495060, 0.1007352], [0.5602242, 0.2674493, 0.1020160], [0.5799082, 0.2837864, 0.1031822], [0.5979055, 0.2987237, 0.1042485], [0.6144242, 0.3124337, 0.1052272], [0.6503360, 0.3422394, 0.1073548], [0.6801283, 0.3669661, 0.1091199], [0.7052424, 0.3878100, 0.1106078], [0.7267000, 0.4056192, 0.1118791]], // 140 deg
+    [[0.3823457, 0.1213433, 0.0891904], [0.4194916, 0.1518855, 0.0914471], [0.4524231, 0.1789625, 0.0934477], [0.4818188, 0.2031323, 0.0952335], [0.5082192, 0.2248393, 0.0968373], [0.5320599, 0.2444416, 0.0982857], [0.5536960, 0.2622312, 0.0996001], [0.5734197, 0.2784485, 0.1007983], [0.5914739, 0.2932931, 0.1018951], [0.6080619, 0.3069321, 0.1029029], [0.6441815, 0.3366304, 0.1050972], [0.6742056, 0.3613169, 0.1069211], [0.6995570, 0.3821614, 0.1084613], [0.7212479, 0.3999961, 0.1097790]], // 150 deg
+    [[0.3782343, 0.1190125, 0.0873648], [0.4151695, 0.1491808, 0.0896455], [0.4479627, 0.1759659, 0.0916704], [0.4772735, 0.1999066, 0.0934802], [0.5036286, 0.2214332, 0.0951076], [0.5274538, 0.2408933, 0.0965787], [0.5490965, 0.2585709, 0.0979151], [0.5688436, 0.2747000, 0.0991344], [0.5869336, 0.2894758, 0.1002514], [0.6035668, 0.3030615, 0.1012785], [0.6398251, 0.3326770, 0.1035173], [0.6700068, 0.3573290, 0.1053810], [0.6955213, 0.3781689, 0.1069564], [0.7173734, 0.3960175, 0.1083057]], // 160 deg
+    [[0.3758041, 0.1176405, 0.0862916], [0.4126116, 0.1475859, 0.0885853], [0.4453199, 0.1741963, 0.0906235], [0.4745777, 0.1979995, 0.0924467], [0.5009035, 0.2194174, 0.0940872], [0.5247172, 0.2387914, 0.0955712], [0.5463619, 0.2564008, 0.0969200], [0.5661211, 0.2724762, 0.0981513], [0.5842308, 0.2872097, 0.0992798], [0.6008893, 0.3007625, 0.1003179], [0.6372271, 0.3303257, 0.1025823], [0.6675001, 0.3549549, 0.1044688], [0.6931098, 0.3757902, 0.1060646], [0.7150567, 0.3936454, 0.1074323]], // 170 deg
+    [[0.3752007, 0.1173005, 0.0860259], [0.4119761, 0.1471904, 0.0883226], [0.4446630, 0.1737572, 0.0903641], [0.4739073, 0.1975260, 0.0921905], [0.5002257, 0.2189166, 0.0938342], [0.5240362, 0.2382691, 0.0953212], [0.5456812, 0.2558614, 0.0966731], [0.5654431, 0.2719232, 0.0979073], [0.5835575, 0.2866460, 0.0990386], [0.6002222, 0.3001904, 0.1000794], [0.6365794, 0.3297404, 0.1023500], [0.6668749, 0.3543636, 0.1042421], [0.6925081, 0.3751974, 0.1058430], [0.7144784, 0.3930541, 0.1072151]], // 175 deg
+    [[0.3750319, 0.1172056, 0.0859517], [0.4117985, 0.1470799, 0.0882493], [0.4444794, 0.1736345, 0.0902916], [0.4737199, 0.1973936, 0.0921189], [0.5000361, 0.2187766, 0.0937635], [0.5238458, 0.2381230, 0.0952514], [0.5454908, 0.2557105, 0.0966041], [0.5652535, 0.2717686, 0.0978391], [0.5833692, 0.2864883, 0.0989712], [0.6000356, 0.3000305, 0.1000127], [0.6363981, 0.3295766, 0.1022851], [0.6667000, 0.3541982, 0.1041787], [0.6923397, 0.3750316, 0.1057810], [0.7143165, 0.3928886, 0.1071544]], // 178 deg
+];
+
+/// Local four-point Lagrange interpolation on a sorted grid (clamped to its ends).
+fn lagrange4(xs: &[f64], x: f64, y: impl Fn(usize) -> f64) -> f64 {
+    let n = xs.len();
+    let x = x.clamp(xs[0], xs[n - 1]);
+    let i = xs.iter().position(|&g| g >= x).unwrap_or(n - 1).max(1) - 1;
+    let lo = i.saturating_sub(1).min(n - 4);
+    let mut s = 0.0;
+    for j in lo..lo + 4 {
+        let mut w = y(j);
+        for m in lo..lo + 4 {
+            if m != j {
+                w *= (x - xs[m]) / (xs[j] - xs[m]);
             }
-            w
-        }).sum::<f64>()
-    };
-    let p = lag([0.5089, 0.5821, 0.6357]);
-    let q = lag([0.2143, 0.28125, 0.3304]);
-    let r = lag([0.12483, 0.12593, 0.12866]); // tuned within 2 px so the contact distances match Alias
+        }
+        s += w;
+    }
+    s
+}
+
+/// Unit section of Alias' "G1 Tangent" fillet for a form factor and the corner angle `theta`
+/// (radians, between the two tangent lines), as six Bezier CVs in the oblique frame of the
+/// tangent lines (corner at 0, contacts at (1, 0) and (0, 1)). Interpolated (cubic in angle and
+/// form) in Alias' sections [`G1_TANGENT_TABLE`]: within 1e-4 of the contact distance of Alias'
+/// CVs on a 5 degree x 0.05 grid; the radius of curvature in the middle is Alias' Center Radius.
+pub fn g1_tangent_shape(form: f64, theta: f64) -> Vec<(f64, f64)> {
+    let f = form.clamp(0.1, 2.0);
+    let a = theta.to_degrees().clamp(10.0, 178.0);
+    let at = |c: usize| lagrange4(&G1_TANGENT_ANGLES, a, |i| lagrange4(&G1_TANGENT_FORMS, f, |j| G1_TANGENT_TABLE[i][j][c]));
+    let (p, q, r) = (at(0), at(1), at(2));
     vec![(1.0, 0.0), (p, 0.0), (q, r), (r, q), (0.0, p), (0.0, 1.0)]
 }
 
@@ -485,9 +524,8 @@ pub(crate) fn shape_mid_radius(shape: &[(f64, f64)], theta: f64) -> f64 {
 /// Form Factor, default 0.5). Runs out to the surface edges like [`fillet`].
 #[allow(clippy::type_complexity)]
 pub fn fillet_g1_tangent(a: &NurbsSurface, b: &NurbsSurface, center_radius: f64, form: f64, side_a: f64, side_b: f64) -> Result<(NurbsSurface, Vec<(f64, f64)>, Vec<(f64, f64)>), Error> {
-    let shape = g1_tangent_shape(form);
     // the corner angle in the middle, from a circular fillet of the same radius
-    let (f0, _, _) = fillet_core(a, b, center_radius, side_a, side_b, FILLET_TOL_PER_RADIUS * center_radius, 1, None)?;
+    let (f0, _, _) = fillet_core(a, b, center_radius, side_a, side_b, FILLET_TOL_PER_RADIUS * center_radius, 1, &Section::Circular)?;
     let (u0, u1) = f0.domain_u();
     let (v0, v1) = f0.domain_v();
     let vm = 0.5 * (v0 + v1);
@@ -499,14 +537,16 @@ pub fn fillet_g1_tangent(a: &NurbsSurface, b: &NurbsSurface, center_radius: f64,
         return Err(Error::Invalid("the surfaces meet almost tangentially: no G1 Tangent fillet".into()));
     }
     let theta = std::f64::consts::PI - phi; // corner angle between the tangent lines
+    let shape = g1_tangent_shape(form, theta);
     let d = center_radius / shape_mid_radius(&shape, theta); // contact distance from the corner
     let rho = d / (phi / 2.0).tan(); // the ball that touches at that distance
-    fillet_shaped(a, b, rho, side_a, side_b, FILLET_TOL_PER_RADIUS * center_radius, 1, Some(&shape))
+    // each section takes Alias' shape for its own corner angle
+    fillet_shaped(a, b, rho, side_a, side_b, FILLET_TOL_PER_RADIUS * center_radius, 1, &Section::G1Tangent { form })
 }
 
-/// [`fillet_spans`] with an optional section shape (see [`g1_tangent_shape`]); None = circular.
+/// [`fillet_spans`] with a [`Section`].
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
-fn fillet_shaped(a: &NurbsSurface, b: &NurbsSurface, radius: f64, side_a: f64, side_b: f64, tol: f64, min_spans: usize, shape: Option<&[(f64, f64)]>) -> Result<(NurbsSurface, Vec<(f64, f64)>, Vec<(f64, f64)>), Error> {
+fn fillet_shaped(a: &NurbsSurface, b: &NurbsSurface, radius: f64, side_a: f64, side_b: f64, tol: f64, min_spans: usize, shape: &Section) -> Result<(NurbsSurface, Vec<(f64, f64)>, Vec<(f64, f64)>), Error> {
     let extend_all = |s: &NurbsSurface| -> Result<NurbsSurface, Error> {
         let mut e = s.clone();
         for edge in ["U0", "U1", "V0", "V1"] {
@@ -617,8 +657,10 @@ fn fillet_to_edges(f: &NurbsSurface, a: &NurbsSurface, b: &NurbsSurface, tol: f6
 pub enum Section {
     /// The ball's arc (G1 Circular).
     Circular,
-    /// Fixed Bezier CVs in the oblique frame of the two tangent lines (G1 Tangent, [`g1_tangent_shape`]).
+    /// Fixed Bezier CVs in the oblique frame of the two tangent lines (e.g. G0 Chamfer).
     Fixed(Vec<(f64, f64)>),
+    /// Alias' G1 Tangent section: [`g1_tangent_shape`] for each section's own corner angle.
+    G1Tangent { form: f64 },
     /// Alias' G2 (m = 2, degree 5) or G3 (m = 3, degree 7) Curvature section, see [`curvature_shape`];
     /// on curved surfaces the inner CVs leave the tangent lines so that the section is curvature
     /// (G2) or curvature-derivative (G3) continuous with each surface.
@@ -631,6 +673,7 @@ impl Section {
         match self {
             Section::Circular => 5,
             Section::Fixed(v) => v.len() - 1,
+            Section::G1Tangent { .. } => 5,
             Section::Curvature { m, .. } => 2 * m + 1,
         }
     }
@@ -640,6 +683,7 @@ impl Section {
         match self {
             Section::Circular => None,
             Section::Fixed(v) => Some(v.clone()),
+            Section::G1Tangent { form } => Some(g1_tangent_shape(*form, theta)),
             Section::Curvature { form, m } => Some(curvature_shape(*form, *m, theta)),
         }
     }
@@ -743,12 +787,8 @@ fn curvature_side(planar: &[Vec3], t: Vec3, n: Vec3, c2: f64, c3: f64, deg: usiz
 
 /// The rolling-ball fillet between `a` and `b`, ending where the ball's centre line ends.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
-fn fillet_core(a: &NurbsSurface, b: &NurbsSurface, radius: f64, side_a: f64, side_b: f64, tol: f64, min_spans: usize, shape: Option<&[(f64, f64)]>) -> Result<(NurbsSurface, Vec<(f64, f64)>, Vec<(f64, f64)>), Error> {
-    let sec = match shape {
-        None => Section::Circular,
-        Some(v) => Section::Fixed(v.to_vec()),
-    };
-    fillet_core_ex(a, b, radius, side_a, side_b, tol, min_spans, &sec, 5)
+fn fillet_core(a: &NurbsSurface, b: &NurbsSurface, radius: f64, side_a: f64, side_b: f64, tol: f64, min_spans: usize, section: &Section) -> Result<(NurbsSurface, Vec<(f64, f64)>, Vec<(f64, f64)>), Error> {
+    fillet_core_ex(a, b, radius, side_a, side_b, tol, min_spans, section, 5)
 }
 
 /// [`fillet_core`] with any [`Section`] and a degree along the fillet.
@@ -839,7 +879,7 @@ fn section_curve(section: &Section, a: &NurbsSurface, b: &NurbsSurface, c: Vec3,
                 out.extend(side_b.iter().rev());
                 NurbsCurve::bezier(out)?
             }
-            Section::Fixed(sh) => {
+            Section::Fixed(_) | Section::G1Tangent { .. } => {
                 // corner of the two tangent lines: on the bisector, radius / cos(phi / 2) from the centre
                 let (ra, rb) = ((fa - *c).normalized(1e-300), (fb - *c).normalized(1e-300));
                 let (ra, rb) = match (ra, rb) { (Some(x), Some(y)) => (x, y), _ => return Err(Error::Invalid("degenerate fillet section".into())) };
@@ -850,6 +890,7 @@ fn section_curve(section: &Section, a: &NurbsSurface, b: &NurbsSurface, c: Vec3,
                 let k = *c + mid_dir * (radius / half.cos());
                 let d = radius * half.tan();
                 let (e1, e2) = ((fa - k) / d, (fb - k) / d);
+                let sh = section.shape(std::f64::consts::PI - 2.0 * half).unwrap();
                 NurbsCurve::bezier(sh.iter().map(|&(x, y)| k + e1 * (x * d) + e2 * (y * d)).collect())?
             }
         };
