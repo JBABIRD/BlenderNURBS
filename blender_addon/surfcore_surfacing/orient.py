@@ -36,9 +36,9 @@ def orient_at(ob, point, view_dir, toward=True):
     return True
 
 
-def _hit(context, mouse):
+def _hit(context, mouse, view=None):
     from . import is_surface
-    region, rv3d = context.region, context.region_data
+    region, rv3d = view if view is not None else (context.region, context.region_data)
     origin = view3d_utils.region_2d_to_origin_3d(region, rv3d, mouse)
     direction = view3d_utils.region_2d_to_vector_3d(region, rv3d, mouse)
     hit, loc, _n, _i, ob, _m = context.scene.ray_cast(context.evaluated_depsgraph_get(), origin, direction)
@@ -66,8 +66,8 @@ class SURFCORE_OT_orient_normals(bpy.types.Operator):
                     "(Esc / Enter / right click: done)")
 
     def invoke(self, context, event):
-        if context.area is None or context.area.type != 'VIEW_3D':
-            self.report({'INFO'}, "Set Surface Orientation: start it in a 3D view")
+        if not any(a.type == 'VIEW_3D' for a in context.window.screen.areas):
+            self.report({'INFO'}, "Set Surface Orientation: needs a 3D view")
             return {'CANCELLED'}
         self.turned = 0
         self._status(context)
@@ -80,9 +80,11 @@ class SURFCORE_OT_orient_normals(bpy.types.Operator):
             self.report({'INFO'}, f"Set Surface Orientation: {self.turned} surface(s) turned round")
             return {'FINISHED'}
         if event.type in {'LEFTMOUSE', 'MIDDLEMOUSE'} and event.value == 'PRESS' and not (event.ctrl or event.alt):
-            if context.region is None or context.region.type != 'WINDOW':
+            from .prompts import view_under_mouse
+            vm = view_under_mouse(context, event)   # not context.region: from the palette that is the sidebar
+            if vm is None:
                 return {'PASS_THROUGH'}
-            hit = _hit(context, (event.mouse_region_x, event.mouse_region_y))
+            hit = _hit(context, vm[1], vm[0])
             if hit is None:
                 return {'RUNNING_MODAL'}
             ob, p, d = hit

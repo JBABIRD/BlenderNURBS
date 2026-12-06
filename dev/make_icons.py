@@ -1814,6 +1814,42 @@ def _(ic):
     ic.line([(56, 10), (56, 22)], FG, 2.6)
 
 
+@icon("Mesh to Surface")
+def _(ic):
+    q = [(4, 46), (26, 60), (60, 42), (36, 28)]
+    ic.patch(q, iso=0, alpha=50)
+    ic.mesh([(6, 26), (28, 38), (58, 22), (34, 8)], n=3, alpha=20)
+    for p in ((18, 32), (32, 26), (44, 22)):
+        ic.line([p, (p[0], p[1] + 14)], RED, 2.2)
+
+
+@icon("Extend Free")
+def _(ic):
+    ic.line(bez((6, 50), (16, 20), (30, 30), (38, 22)), CRV, 3)
+    ic.line(bez((38, 22), (44, 17), (50, 15), (58, 14)), EDT, 3, dash=(4, 3))
+    ic.dot((38, 22), 5, FG)
+    ic.line([(30, 58), (58, 58)], FG, 2.4)
+    ic.poly([(58, 58), (52, 54), (52, 62)], FG, 1, fill=FG)
+    ic.poly([(30, 58), (36, 54), (36, 62)], FG, 1, fill=FG)
+
+
+@icon("Twist Rig")
+def _(ic):
+    ic.line([(6, 32), (58, 32)], FG, 2.4, dash=(4, 4))
+    ic.poly([(8, 20), (24, 20), (24, 44), (8, 44)], SRF, 3, fill=SRF, alpha=60)
+    ic.poly([(40, 24), (56, 16), (56, 40), (40, 48)], SRF, 3, fill=SRF, alpha=60)
+    ic.curve_arrow(bez((44, 8), (54, 6), (62, 14), (60, 24)), EDT, 3, 8)
+
+
+@icon("Bend Rig")
+def _(ic):
+    c = bez((6, 56), (10, 20), (30, 8), (58, 8))
+    ic.line(c, EDT, 3)
+    for t in (6, 16, 26, 36):
+        ic.dot(c[t], 4, SRF)
+    ic.line([(6, 60), (58, 60)], FG, 2.4, dash=(4, 4))
+
+
 @icon("Visual Clip")
 def _(ic):
     ic.patch([(4, 40), (24, 56), (40, 44), (20, 28)], iso=1)

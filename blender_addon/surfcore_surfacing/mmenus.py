@@ -2,6 +2,7 @@
 """Marking menus: Shift+Ctrl + left / middle / right mouse button opens a radial menu.
 
 Layout source, in order of preference:
+0. the user's personal marking menus (mmedit.py: edited in Settings, saved in Blender's config folder);
 1. the user's own Alias preference file (the marking-menu set chosen in the
    add-on preferences), read at runtime from the user's own computer;
 2. a built-in layout with the same arrangement.
@@ -20,7 +21,7 @@ import bpy
 CLOCKWISE_TO_PIE = [6, 2, 4, 0, 7, 1, 5, 3]
 
 
-def _cmd(label, op, **props):
+def _cmd(label, op, /, **props):
     return {"label": label, "op": op, "props": props}
 
 
@@ -29,10 +30,9 @@ def _later(label):
 
 
 # command id from the preference file -> our command
-def map_command(instance_of, symbols):
-    s = symbols or {}
-    on = lambda k: str(s.get(k, "0")) == "1"
-    m = {
+def alias_table():
+    """Alias command name -> our command (those not taken from the palette by alias_command)."""
+    return {
         "Nothing": _cmd("Pick Nothing", "surfcore.pick_nothing"),
         "Template": _cmd("Pick Template", "surfcore.pick_mode", mode="TEMPLATE"),
         "CV": _cmd("Pick CV", "surfcore.pick_mode", mode="CV"),
@@ -97,6 +97,18 @@ def map_command(instance_of, symbols):
         "AzimInc": _later("Azimuth/Elevation"),
         "TglOne2One": _later("Toggle 1:1"),
     }
+
+
+def alias_names():
+    """Every Alias command name a marking menu can hold."""
+    from .palette import ALIAS_IDS
+    return set(alias_table()) | set(ALIAS_IDS)
+
+
+def map_command(instance_of, symbols):
+    s = symbols or {}
+    on = lambda k: str(s.get(k, "0")) == "1"
+    m = alias_table()
     if instance_of == "Component":
         if on("mo_pick_curves"):
             return _cmd("Pick Curves", "surfcore.pick_mode", mode="CURVES")
@@ -191,6 +203,11 @@ _layout = {"menus": None, "source": ""}
 
 def current_layout():
     if _layout["menus"] is None:
+        from .mmedit import load_personal
+        personal = load_personal()              # the user's own marking menus (mmedit.py) come first
+        if personal is not None:
+            _layout["menus"], _layout["source"] = personal, "personal"
+            return _layout["menus"]
         prefs = bpy.context.preferences.addons.get(__package__)
         pf, sn = (prefs.preferences.alias_pref_file, prefs.preferences.mm_set) if prefs else (default_pref_file(), "Default_MMenus")
         _layout["menus"], _layout["source"] = load_layout(pf or default_pref_file(), sn)
@@ -206,9 +223,14 @@ def _draw_item(layout, item):
         row.enabled = False
         row.operator("surfcore.mm_noop", text=item["label"])
         return
-    op = layout.operator(item["op"], text=item["label"])
-    for k, v in item["props"].items():
-        setattr(op, k, v)
+    try:
+        op = layout.operator(item["op"], text=item["label"])
+        for k, v in item["props"].items():
+            setattr(op, k, v)
+    except (TypeError, AttributeError, KeyError):   # an operator or option that no longer exists
+        row = layout.row()
+        row.enabled = False
+        row.operator("surfcore.mm_noop", text=item["label"] + " (missing)")
 
 
 def _make_pie(key):

@@ -206,6 +206,17 @@ def measure(context, live):
             Q = np.array([r[1] for r in res])
             d = np.linalg.norm(Q - P, axis=1)
         return P, Q, d, opts, _length(P)
+    if tool == "MS":                                 # Mesh to Surface: the mesh's vertices to the trimmed surface
+        P, _kind = object_samples(obs[0])
+        if len(P) > live.get("most", 20000):         # thin a dense scan evenly
+            P = P[np.linspace(0, len(P) - 1, live.get("most", 20000)).astype(int)]
+        if not len(P):
+            return f"{obs[0].name} has no vertices"
+        S, loops = face_of(obs[1])
+        res = sc.face_closest_many(S, loops, [tuple(map(float, p)) for p in P])
+        Q = np.array([r[2] for r in res])
+        d = np.array([r[3] for r in res])
+        return P, Q, d, opts, float(np.linalg.norm(P.max(axis=0) - P.min(axis=0)))
     if tool == "CS":
         _u, P = curve_samples(world(obs[0]))
         S, loops = face_of(obs[1])
@@ -349,10 +360,10 @@ def measured(context, live):
         return res
     P, Q, d, opts, ext = res
     comb = opts.get("comb", True)
-    if live["tool"] == "SS":
+    if live["tool"] in ("SS", "MS"):
         opts["comb"] = False
     data, summary = deviation_data(context, P, Q, d, opts, ext)
-    if live["tool"] == "SS" and comb:
+    if live["tool"] in ("SS", "MS") and comb:
         _surface_comb(data, P, Q, d, ext)
     data["live"] = live
     return data, summary
@@ -889,6 +900,33 @@ class SURFCORE_OT_curve_curvature(bpy.types.Operator):
         return {'FINISHED'}
 
 
+class SURFCORE_OT_dev_mesh_surface(_DeviationShow, bpy.types.Operator):
+    """Mesh to Surface (Alias: Locators > Deviation): deviation from the picked mesh (e.g. a scan) to the picked
+    surface, its trim respected (min, max, mean, comb at the vertices)"""
+    bl_idname = "surfcore.dev_mesh_surface"
+    bl_label = "Mesh to Surface"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def execute(self, context):
+        from . import is_surface
+        from .curves import is_sc_curve
+        from .prompts import _picked_inputs
+        picked = _picked_inputs(context)
+        meshes = [o for o in picked if o.type == 'MESH' and not is_surface(o) and not is_sc_curve(o)
+                  and not o.get("sc_display")]
+        surfs = [o for o in picked if is_surface(o)]
+        if not meshes or not surfs:
+            self.report({'INFO'}, "Mesh to Surface: pick a mesh and a surface")
+            return {'CANCELLED'}
+        live = {"tool": "MS", "inputs": [meshes[0].name, surfs[0].name], "opts": self._opts()}
+        _ob, summary = make_deviation(context, "mesh_surface_deviation", live)
+        if _ob is None:
+            self.report({'WARNING'}, f"Mesh to Surface: {summary}")
+            return {'CANCELLED'}
+        self.report({'INFO'}, f"Mesh to Surface {meshes[0].name} -> {surfs[0].name}: {summary}")
+        return {'FINISHED'}
+
+
 class SURFCORE_OT_object_to_plane(_DeviationShow, bpy.types.Operator):
     """Object to Plane (Alias: Locators > Deviation): the deviation between a construction plane and the picked
     curves, surfaces or meshes (min, max, mean, comb); pick a construction plane too, else the set construction plane
@@ -922,7 +960,7 @@ class SURFCORE_OT_object_to_plane(_DeviationShow, bpy.types.Operator):
 
 CLASSES = (SURFCORE_OT_dev_curve_curve, SURFCORE_OT_dev_curve_surface, SURFCORE_OT_dev_surface_surface,
            SURFCORE_OT_surface_continuity, SURFCORE_OT_curve_continuity, SURFCORE_OT_gap_check,
-           SURFCORE_OT_curve_curvature, SURFCORE_OT_object_to_plane)
+           SURFCORE_OT_curve_curvature, SURFCORE_OT_object_to_plane, SURFCORE_OT_dev_mesh_surface)
 
 
 def register():

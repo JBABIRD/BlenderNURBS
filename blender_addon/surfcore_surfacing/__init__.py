@@ -44,6 +44,9 @@ from . import isoparms
 from . import groups
 from . import orient
 from . import dynmeasure
+from . import rigs
+from . import mmedit
+from . import extendfree
 from . import zebra as zebra_shade
 from . import blendedit, cos, curveedit, diagnose, edges, editpoints, evaluate, fourpoint, handles, keypoints, measure, meshfit, meshtools, palette, panelgap, place, profileblend, prompts, shellbool, sketch, stitchseam, filletradius, surfedit, symfillet, trimtool, tuboffset, units
 
@@ -1123,7 +1126,7 @@ def on_depsgraph_update(scene, depsgraph):
         pass
     finally:
         _busy = False
-    changed, curves = [], []
+    changed, curves, others = [], [], []
     for upd in depsgraph.updates:
         idb = upd.id.original if hasattr(upd.id, "original") else upd.id
         if not isinstance(idb, bpy.types.Object) or not (upd.is_updated_geometry or upd.is_updated_transform):
@@ -1134,6 +1137,8 @@ def on_depsgraph_update(scene, depsgraph):
             curves.append(idb)
         elif cadio.is_foreign(idb):          # made by the Surfcore IGES add-on: make it a Surfcore object
             cadio.schedule_adopt()
+        elif idb.type in {'MESH', 'EMPTY'} and not idb.get(DISPLAY_KEY) and "sc_locator" not in idb:
+            others.append(idb.name)          # plain meshes, construction planes: inputs of live locators
     if fresh_displays:
         changed = [o for o in changed if o.name not in fresh_displays]
         curves = [o for o in curves if o.name not in fresh_displays]
@@ -1150,9 +1155,9 @@ def on_depsgraph_update(scene, depsgraph):
         importing.invalidate_contacts()
         visualclip.invalidate()
         isoparms.invalidate([o.name for o in changed])
-    if changed or curves:                     # locators belong to their geometry (Alias)
+    if changed or curves or others:           # locators belong to their geometry (Alias)
         try:
-            measure.update_locators(bpy.context, [o.name for o in changed + curves])
+            measure.update_locators(bpy.context, [o.name for o in changed + curves] + others)
         except Exception as e:
             print(f"surfcore: locator update failed: {e!r}")
     if not changed and not curves:
@@ -1744,6 +1749,7 @@ class SURFCORE_AP_prefs(bpy.types.AddonPreferences):
         self.layout.prop(self, "float_options")
         self.layout.prop(self, "palette_columns")
         self.layout.operator("surfcore.mm_reload")
+        mmedit.draw_editor(self.layout, context)
 
 
 def menu_add(self, context):
@@ -1814,6 +1820,9 @@ def register():
     groups.register()
     orient.register()
     dynmeasure.register()
+    rigs.register()
+    mmedit.register()
+    extendfree.register()
     layers.register()
     subdivpick.register()
     isocurves.register()
@@ -1854,6 +1863,9 @@ def unregister():
     isocurves.unregister()
     subdivpick.unregister()
     layers.unregister()
+    extendfree.unregister()
+    mmedit.unregister()
+    rigs.unregister()
     dynmeasure.unregister()
     orient.unregister()
     groups.unregister()

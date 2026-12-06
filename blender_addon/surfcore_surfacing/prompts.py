@@ -337,6 +337,16 @@ def _viewport_at(context, event):
     return None
 
 
+
+def view_under_mouse(context, event):
+    """((region, region_3d), mouse in that region) of the 3D viewport under the mouse, or None. Modal tools use it
+    instead of context.region: started from a palette button, their context region is the sidebar."""
+    vp = _viewport_at(context, event)
+    if vp is None:
+        return None
+    _win, area, region = vp
+    return (region, area.spaces.active.region_3d), (event.mouse_x - region.x, event.mouse_y - region.y)
+
 def ctrl_click_adds(context, event):
     """While a tool waits for picks, clicks pick its inputs the Alias way, whatever Blender tool is
     active: a click (or Ctrl+click) on an object adds it as the next input, Shift+click toggles it,

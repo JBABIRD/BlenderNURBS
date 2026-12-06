@@ -140,6 +140,7 @@ OBJECT_EDIT = [
     ("Detach", {"CURVE": ("surfcore.curve_break", {}), "SURFACE": ("surfcore.surface_detach", {})}),
     ("Insert", {"CURVE": ("surfcore.curve_insert", {}), "SURFACE": ("surfcore.surface_insert", {})}),
     ("Extend", {"CURVE": ("surfcore.curve_extend", {}), "SURFACE": ("surfcore.surface_extend", {})}),
+    ("Extend Free", "surfcore.extend_free", {}),
     ("Symmetric Modeling", "surfcore.mirror", {}),
     ("-",),
     ("Align", "surfcore.align", {}),
@@ -150,6 +151,9 @@ OBJECT_EDIT = [
     ("Query Edit", "surfcore.query_edit", {}),
     ("Smooth", {"CURVE": ("surfcore.curve_smooth", {}), "SURFACE": ("surfcore.smooth_hull", {})}),
     ("Patch Precision", "surfcore.patch_precision", {}),
+    ("-",),
+    ("Twist Rig", "surfcore.twist_rig", {}),
+    ("Bend Rig", "surfcore.bend_rig", {}),
 ]
 
 SURFACES = [
@@ -262,6 +266,7 @@ LOCATORS = [
     ("Curve to Curve", "surfcore.dev_curve_curve", {}),
     ("Surface to Surface", "surfcore.dev_surface_surface", {}),
     ("Curve to Surface", "surfcore.dev_curve_surface", {}),
+    ("Mesh to Surface", "surfcore.dev_mesh_surface", {}),
     ("Object to Plane", "surfcore.object_to_plane", {}),
     ("-",),
     ("Curve Curvature", "surfcore.curve_curvature", {}),
@@ -366,6 +371,13 @@ ALIAS_IDS["CloudToMesh"] = "Cloud to Mesh"
 ALIAS_IDS["MeshReduce"] = "Mesh Reduce"
 ALIAS_IDS["MeshRepair"] = "Mesh Repair"
 ALIAS_IDS["MeshReverseNormals"] = "Reverse Mesh Orientation"
+ALIAS_IDS["MeasureToPlane"] = "Object to Plane"
+ALIAS_IDS["TwistRig"] = "Twist Rig"
+ALIAS_IDS["BendRig"] = "Bend Rig"
+ALIAS_IDS["MinMaxDevMeshSrf"] = "Mesh to Surface"
+ALIAS_IDS["VisualClip"] = "Visual Clip"
+ALIAS_IDS["PatchPrecision"] = "Patch Precision"
+ALIAS_IDS["CurveCurvature"] = "Curve Curvature"
 ALIAS_IDS["DynamicMeasurement"] = "Dynamic Measurement"
 ALIAS_IDS["OrientVisualNormals"] = "Set Visual Surface Orientation"
 ALIAS_IDS["OrientGeometricNormals"] = "Set Geometric Surface Orientation"
@@ -823,6 +835,8 @@ class SURFCORE_PT_settings(_Tab, bpy.types.Panel):
         col = self.layout.column(align=True)
         col.label(text="Shift+Ctrl + mouse button: marking menus")
         col.operator("surfcore.mm_reload", icon='FILE_REFRESH')
+        from .mmedit import draw_editor
+        draw_editor(self.layout, context)
         col.operator("surfcore.unlink", icon='UNLINKED')
         self.layout.prop(sc_, "surfcore_isoparms")
         from .history import draw_box as _history_box
