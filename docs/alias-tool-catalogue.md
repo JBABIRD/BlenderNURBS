@@ -8,6 +8,8 @@ Status: [x] built and checked (against Alias where noted), [p] first working pro
 
 Packages (`surfcore_surfacing-<version>-windows-x64.zip`, with a `.sha256`) are saved in the project folder and copied to the maintainer's shared folder.
 
+**v0.156.0 (2026-12-06): Form Factor 0.1 .. 2.0 as Alias** (alias_check/FILLET_2027.md: Alias clamps at 0.1 and takes values above 1): Surface Fillet, the variable fillet and Bridge Fillet allowed 0.05 .. 1.0 (the G2/G3 sections were clamped to 1.0 in the bridge). Smoke tests: G1 Tangent form 1.5 at 90 degrees has Alias' measured section (second CV 0.7377 of the contact distance), G1 Tangent and G2 Curvature keep the middle radius at the Center Radius. G2 Curvature above 1 not compared with Alias.
+
 **v0.155.0 (2026-12-06): Duplicate Curve of trim edges** (the last input type of Alias' Duplicate Curve Surfcore lacked): click a trimmed surface on its trim edge (within the pick radius) and the edge becomes a free curve, fitted as a curve on surface; a round trim hole gives one closed curve. Faster fit of curves on surface (span count by halving). Smoke test: a cut-off corner, a round hole and a click in the open area. Not compared with Alias.
 
 **v0.154.0 (2026-12-06): Surface Fillet ends as Alias 2027.1** (alias_check/FILLET_2027.md): the fillet's ends lie in the plane of the input edges (Alias' flow Auto); before, Surfcore ended it across the rolling direction. On the curved test part Alias' fillet is now within 0.024 mm (G1 Tangent) and 0.006 mm (G1 Circular) of Surfcore's everywhere (before up to 0.6 mm at the ends). Applies to the Surface Fillet, the variable fillet and the Bridge Fillet, which share this step. Rust test against Alias' CVs, smoke test on the operator.

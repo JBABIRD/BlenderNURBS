@@ -1306,6 +1306,33 @@ def t_fillet_width():
         ok = abs(dist[0] - 4.2873) < 0.01 and abs(dist[-1] - 4.2873) < 0.01 and abs(min(dist[1], dist[-2]) / 4.2873 - 0.5341) < 2e-3
     check("Surface Fillet G1 Tangent (defaults) on a 120 degree corner as Alias 2027.1: contacts 4.2873 mm, its own "
           "section shape", ok, info)
+    # Form Factor above 1 (Alias takes 0.1 .. 2.0): G1 Tangent form 1.5 at 90 degrees, Alias' measured section (second
+    # CV at 0.7377 of the contact distance); the middle radius of curvature is the Center Radius (5 mm) for both
+    for section, p_alias in (("G1_TANGENT", 0.7376777), ("G2_CURVATURE", None)):
+        floor = plane("SMOKE_ffloor", [(500, 0, 0), (500, 300, 0), (800, 0, 0), (800, 300, 0)])
+        wall = plane("SMOKE_fwall", [(700, 0, 100), (700, 300, 100), (700, 0, -50), (700, 300, -50)])
+        pick([floor, wall])
+        r, new = _new_surface(bpy.ops.surfcore.surface_fillet, section=section, form=1.5)
+        ok, info = r == {'FINISHED'} and len(new) == 1, (r, len(new))
+        if ok:
+            F = st.surface_world(new[0].name)
+            nu, nv = F[4], F[5]
+            P = np.array(F[6]).reshape(nu, nv, 3) / k
+            across_u = abs(P[0, 0, 1] - P[-1, 0, 1]) < 1
+            sec = P[:, nv // 2] if across_u else P[nu // 2, :]
+            corner = np.array([700.0, sec[0][1], 0.0])
+            dist = [float(np.linalg.norm(q - corner)) for q in sec]
+            ku, kv = F[2], F[3]
+            mu, mv = 0.5 * (ku[F[0]] + ku[-F[0] - 1]), 0.5 * (kv[F[1]] + kv[-F[1] - 1])
+            h = 1e-3 * ((ku[-1] - ku[0]) if across_u else (kv[-1] - kv[0]))
+            uvs = [(mu + s * h, mv) if across_u else (mu, mv + s * h) for s in (-1, 0, 1)]
+            a, b, c = (np.array(q) / k for q in sc.surface_eval(F, uvs)[0])
+            rad = np.linalg.norm(a - b) * np.linalg.norm(b - c) * np.linalg.norm(c - a) / (2 * np.linalg.norm(np.cross(b - a, c - a)))
+            p = min(dist[1], dist[-2]) / dist[0]
+            info = f"contacts {dist[0]:.4f} mm, second CV {p:.4f} of it, middle radius {rad:.4f} mm"
+            ok = abs(rad - 5.0) < 0.01 and abs(dist[0] - dist[-1]) < 1e-3 and (p_alias is None or abs(p - p_alias) < 1e-3)
+        check(f"Surface Fillet {section} Form Factor 1.5 (Alias allows 0.1 .. 2.0): middle radius = Center Radius 5 mm"
+              + (f", Alias' section (second CV {p_alias:.4f})" if p_alias else ""), ok, info)
 
 
 def t_inside_fast():
