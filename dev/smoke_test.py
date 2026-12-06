@@ -1333,6 +1333,28 @@ def t_fillet_width():
             ok = abs(rad - 5.0) < 0.01 and abs(dist[0] - dist[-1]) < 1e-3 and (p_alias is None or abs(p - p_alias) < 1e-3)
         check(f"Surface Fillet {section} Form Factor 1.5 (Alias allows 0.1 .. 2.0): middle radius = Center Radius 5 mm"
               + (f", Alias' section (second CV {p_alias:.4f})" if p_alias else ""), ok, info)
+    # Lead (Alias 2027.1 API, alias_check/FILLET_2027.md): Radius 10 mm on a 90 degree corner, a cubic between the
+    # ball's contacts (10 mm from the corner), inner CVs 4.4575 (Knee Ratio 1) / 6.4237 mm (2) from the corner
+    for knee, x_alias in ((1.0, 4.4575), (2.0, 6.4237)):
+        floor = plane("SMOKE_lfloor", [(500, 0, 0), (500, 300, 0), (800, 0, 0), (800, 300, 0)])
+        wall = plane("SMOKE_lwall", [(700, 0, 100), (700, 300, 100), (700, 0, -50), (700, 300, -50)])
+        pick([floor, wall])
+        r, new = _new_surface(bpy.ops.surfcore.surface_fillet, section="LEAD", radius=10 * k, knee_ratio=knee)
+        ok, info = r == {'FINISHED'} and len(new) == 1, (r, len(new))
+        if ok:
+            F = st.surface_world(new[0].name)
+            nu, nv = F[4], F[5]
+            P = np.array(F[6]).reshape(nu, nv, 3) / k
+            across_u = abs(P[0, 0, 1] - P[-1, 0, 1]) < 1
+            sec = P[:, nv // 2] if across_u else P[nu // 2, :]
+            corner = np.array([700.0, sec[0][1], 0.0])
+            dist = [float(np.linalg.norm(q - corner)) for q in sec]
+            deg = F[0] if across_u else F[1]
+            info = f"degree across {deg}, CVs {np.round(dist, 4).tolist()} mm from the corner"
+            ok = deg == 3 and len(dist) == 4 and abs(dist[0] - 10) < 0.01 and abs(dist[-1] - 10) < 0.01 \
+                and abs(dist[1] - x_alias) < 0.01 and abs(dist[2] - x_alias) < 0.01
+        check(f"Surface Fillet Lead, Radius 10 mm, Knee Ratio {knee:g} on a 90 degree corner as Alias 2027.1: degree 3, "
+              f"contacts 10 mm, inner CVs {x_alias} mm from the corner", ok, info)
 
 
 def t_inside_fast():

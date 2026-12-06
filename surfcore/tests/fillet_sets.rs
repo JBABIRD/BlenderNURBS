@@ -293,3 +293,40 @@ fn sections_with_center_radius_on_oblique_corners_as_alias() {
         }
     }
 }
+
+/// Alias 2027.1's G2 / G3 Curvature Surface Fillet sections with Form Factor above 1 (API, 2026-12-06,
+/// alias_check/FILLET_2027.md): the CVs on the first tangent line (corner at 0, contact at 1).
+#[test]
+fn curvature_sections_above_form_one_as_alias() {
+    let cases: [(usize, f64, f64, &[f64]); 8] = [
+        (2, 90.0, 1.5, &[1.0, 0.697945, 0.320377]),
+        (2, 90.0, 2.0, &[1.0, 0.744521, 0.361302]),
+        (2, 120.0, 1.5, &[1.0, 0.679078, 0.277926]),
+        (2, 120.0, 2.0, &[1.0, 0.72638, 0.315949]),
+        (3, 90.0, 1.5, &[1.0, 0.780733, 0.524923, 0.232567]),
+        (3, 90.0, 2.0, &[1.0, 0.815301, 0.569036, 0.261204]),
+        (3, 120.0, 1.5, &[1.0, 0.770959, 0.503744, 0.198356]),
+        (3, 120.0, 2.0, &[1.0, 0.806002, 0.547339, 0.224009]),
+    ];
+    for (m, th, form, alias) in cases {
+        let sh = curvature_shape(form, m, th.to_radians());
+        for (k, &x) in alias.iter().enumerate() {
+            assert!((sh[k].0 - x).abs() < 2e-6 && sh[k].1.abs() < 1e-12, "G{m} {th} form {form}: CV {k} {:?} vs {x}", sh[k]);
+        }
+    }
+}
+
+/// Alias 2027.1's Lead section (API, 2026-12-06, alias_check/FILLET_2027.md): radius 10 mm, the inner
+/// CVs' distance from the corner (mm) for Knee Ratio 0.5 / 1 / 2 / 5 at 90 and 120 degree corners.
+#[test]
+fn lead_sections_as_alias() {
+    use surfcore::build::lead_shape;
+    let cases: [(f64, f64, [f64; 4]); 2] = [(90.0, 10.0, [2.1592, 4.4575, 6.4237, 8.2363]), (120.0, 5.7735, [0.8452, 2.1986, 3.4044, 4.5699])];
+    for (th, d, xs) in cases {
+        for (knee, x) in [0.5, 1.0, 2.0, 5.0].into_iter().zip(xs) {
+            let sh = lead_shape(knee, th.to_radians());
+            assert_eq!(sh.len(), 4);
+            assert!((sh[1].0 * d - x).abs() < 2e-4 && (sh[2].1 * d - x).abs() < 2e-4, "{th} knee {knee}: {} vs {x}", sh[1].0 * d);
+        }
+    }
+}
