@@ -6,6 +6,7 @@ They work on the picked Surfcore curves; the options can be changed afterwards i
 redo panel (Alias' option boxes). Tools that change a curve keep its history links:
 surfaces built from it update.
 """
+import json
 import math
 
 import bpy
@@ -884,16 +885,127 @@ class SURFCORE_OT_curve_join(_Edit, bpy.types.Operator):
         return {'FINISHED'}
 
 
-class SURFCORE_OT_curve_duplicate(_Edit, bpy.types.Operator):
-    """Duplicate curve (an independent copy)"""
+def isoparm_curve(S, const, t):
+    """The exact isoparm of a SurfT: const "U" = the curve at u = t (running along v), "V" = at v = t."""
+    du, dv, ku, kv, nu, nv, pts, w = S
+    P = np.asarray(pts, dtype=np.float64).reshape(nu, nv, 3)
+    W = np.ones((nu, nv)) if w is None else np.asarray(w, dtype=np.float64).reshape(nu, nv)
+    if const == "U":
+        N = basis_matrix(ku, du, [t])[0]                      # weights over the u index
+        Wc = N @ W                                            # (nv,)
+        Pc = np.einsum("i,ij,ijk->jk", N, W, P) / Wc[:, None]
+        deg, knots = dv, kv
+    else:
+        N = basis_matrix(kv, dv, [t])[0]
+        Wc = W @ N                                            # (nu,)
+        Pc = np.einsum("j,ij,ijk->ik", N, W, P) / Wc[:, None]
+        deg, knots = du, ku
+    rational = w is not None and np.any(np.abs(Wc - Wc[0]) > 1e-12 * max(1.0, abs(Wc[0])))
+    return (deg, [float(k) for k in knots], [tuple(map(float, p)) for p in Pc],
+            [float(x) for x in Wc] if rational else None)
+
+
+def fit_fewest_spans(pts, tol, degree=3, most=200):
+    """Degree-3 curve through points: the fewest spans (1, 2, 3 ...) whose largest distance to the points is
+    within tol (Alias' Duplicate Curve of a curve on surface: alias_check/DUPLICATE_CURVE_2027.md). Each fit
+    moves its parameters to the closest points (as Fit Curve): on Alias' test 4 spans within 0.073 mm, as
+    Alias' 4 within 0.083 mm (a plain chord-length fit needs 5)."""
+    sc = _sc()
+    P = np.asarray(pts, dtype=np.float64)
+    best = None
+    for spans in range(1, most + 1):
+        if len(P) < degree + spans + 1:
+            break
+        c = geometric_fit([tuple(q) for q in P], degree, spans, 20)
+        dev = max(float(np.linalg.norm(np.array(sc.curve_closest(c, tuple(q))[1]) - q)) for q in P)
+        best = (c, spans, dev)
+        if dev <= tol:
+            break
+    return best
+
+
+class SURFCORE_OT_curve_duplicate(bpy.types.Operator):
+    """Duplicate Curve (Alias): free 3D curves from picked curves (a copy), curves on surface (fitted to the fit
+    tolerance), surface edges (Pick > Edge, exact) and isoparms (pick a surface where the isoparm should be:
+    the exact isoparm through that point)"""
     bl_idname = "surfcore.curve_duplicate"
     bl_label = "Duplicate Curve"
+    bl_options = {'REGISTER', 'UNDO'}
+    fit_tol: FloatProperty(name="Fit Tolerance", default=1e-4, min=1e-9, unit='LENGTH',
+                           description="Curves on surface: the free curve lies this close to them (Alias: 0.1 mm)")
+    isoparm: EnumProperty(name="Isoparm", default="AUTO", items=[
+        ("AUTO", "Auto", "The direction of the drawn isoparm nearest to the click (as clicking on an isoparm in Alias)"),
+        ("U", "Constant U", "The isoparm at the clicked u (running along v)"),
+        ("V", "Constant V", "The isoparm at the clicked v (running along u)")])
+    parameter: FloatProperty(name="Parameter", default=0.5, min=0.0, max=1.0,
+                             description="Where the isoparm lies (0..1 of the surface's range) when the surface was not "
+                                         "picked by a click (e.g. from a script)")
+
+    @classmethod
+    def poll(cls, context):
+        return context.mode == 'OBJECT'
+
+    def _isoparm(self, context, ob):
+        from . import surface_tuple
+        from .isoparms import iso_values, precision_of
+        from .surftools import _pick_where
+        sc = _sc()
+        S = surface_tuple(ob, world=True)
+        du, dv, ku, kv = S[0], S[1], S[2], S[3]
+        u0, u1, v0, v1 = ku[du], ku[-du - 1], kv[dv], kv[-dv - 1]
+        at = _pick_where.get(ob.name)
+        if at is not None:
+            u, v, _d = sc.surface_closest(S, tuple(map(float, at)))
+        else:
+            u, v = u0 + (u1 - u0) * self.parameter, v0 + (v1 - v0) * self.parameter
+        const = self.isoparm
+        if const == "AUTO":
+            if at is None:
+                const = "U"
+            else:
+                # 3D distance from the click to the nearest drawn isoparm of each direction
+                h = 1e-6
+                p = lambda a, b: np.array(sc.surface_eval(S, [(a, b)])[0][0])
+                su = np.linalg.norm(p(min(u + h, u1), v) - p(max(u - h, u0), v)) / (min(u + h, u1) - max(u - h, u0))
+                sv = np.linalg.norm(p(u, min(v + h, v1)) - p(u, max(v - h, v0))) / (min(v + h, v1) - max(v - h, v0))
+                prec = precision_of(ob)
+                dist_u = min(abs(u - x) for x in iso_values(ku, du, prec)) * su
+                dist_v = min(abs(v - x) for x in iso_values(kv, dv, prec)) * sv
+                const = "U" if dist_u <= dist_v else "V"
+        return isoparm_curve(S, const, u if const == "U" else v), const, (u if const == "U" else v)
 
     def execute(self, context):
-        cs = self.curves(context)
-        if not cs:
+        from . import is_surface, mm_per_unit, surface_tuple
+        from .edges import edge_curve, picked
+        from .surfedit import COS_KEY, sworld
+        made, notes = [], []
+        for o in picked_curves(context):
+            crv = world(o)
+            st = json.loads(o[COS_KEY]) if COS_KEY in o else None
+            surf = bpy.data.objects.get(st["surface"]) if st else None
+            if surf is not None and is_surface(surf) and len(st.get("uv", [])) >= 2:
+                pts = _sc().surface_eval(sworld(surf), [tuple(p) for p in st["uv"]])[0]
+                fit = fit_fewest_spans(pts, self.fit_tol)
+                if fit is not None:
+                    crv = fit[0]
+                    notes.append(f"{o.name}: {fit[1]} span(s), within {fit[2] * mm_per_unit(context.scene):.3g} mm")
+            made.append(new_curve(context, o.name, crv, o))
+        edges = [e for e in picked(context.scene) if e[0] in bpy.data.objects]
+        for name, e in edges:
+            ob = bpy.data.objects[name]
+            made.append(new_curve(context, f"{name} {e}", edge_curve(surface_tuple(ob, world=True), e), ob))
+        edged = {name for name, _e in edges}
+        for ob in context.selected_objects:
+            if is_surface(ob) and not ob.get("sc_display") and ob.name not in edged:
+                crv, const, t = self._isoparm(context, ob)
+                made.append(new_curve(context, f"{ob.name} iso {const.lower()}", crv, ob))
+                notes.append(f"{ob.name}: isoparm {const} = {t:.4g}")
+        if not made:
+            self.report({'INFO'}, "Duplicate Curve: pick curves, curves on surface, surfaces (the isoparm where "
+                                  "clicked) or surface edges (Pick > Edge)")
             return {'CANCELLED'}
-        _select(context, [new_curve(context, o.name, world(o), o) for o in cs])
+        _select(context, made)
+        self.report({'INFO'}, f"Duplicate Curve: {len(made)} curve(s)" + (f" ({'; '.join(notes)})" if notes else ""))
         return {'FINISHED'}
 
 

@@ -21,8 +21,24 @@ _pick_where = {}          # curve name -> world point where it was last picked (
 
 
 def note_pick_point(context, ob, mouse):
-    """Remember where on a curve the pick click was (world point), or forget it."""
+    """Remember where on a curve or a surface the pick click was (world point), or forget it. Surfaces:
+    Duplicate Curve takes the isoparm through that point (as Alias)."""
+    from . import is_surface
     from .curves import is_sc_curve, pick_curve
+    if is_surface(ob):
+        _pick_where.pop(ob.name, None)
+        try:
+            from bpy_extras import view3d_utils
+            from .picking import owner
+            region, rv3d = context.region, context.region_data
+            org = view3d_utils.region_2d_to_origin_3d(region, rv3d, mouse)
+            vec = view3d_utils.region_2d_to_vector_3d(region, rv3d, mouse)
+            hit, loc, _n, _i, hob, _m = context.scene.ray_cast(context.evaluated_depsgraph_get(), org, vec)
+        except (AttributeError, ValueError, ReferenceError, TypeError):
+            return
+        if hit and owner(hob.original if hasattr(hob, "original") else hob) == ob:
+            _pick_where[ob.name] = tuple(loc)
+        return
     if not is_sc_curve(ob):
         return
     _pick_where.pop(ob.name, None)

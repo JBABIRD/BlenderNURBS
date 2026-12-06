@@ -22,7 +22,8 @@ NEEDS = {
     "surfcore.curve_fillet": (2, 0, True, "an arc of a radius tangent to two curves", "pick two curves"),
     "surfcore.blend_curve": (2, 0, True, "a blend curve between two curves", "pick two curves near the ends to blend"),
     "surfcore.curve_offset": (1, 0, False, "a curve at a distance in the curve's plane", "pick one or more curves"),
-    "surfcore.curve_duplicate": (1, 0, False, "an independent copy", "pick one or more curves"),
+    "surfcore.curve_duplicate": (None, 1, False, "free curves from curves, curves on surface, surface edges and isoparms",
+                                 "pick curves, surfaces where the isoparm should be, or edges (Pick > Edge), Enter"),
     "surfcore.combine_curves": (2, 0, True, "one 3D curve from two planar curves drawn in two views",
                                 "pick the two curves (plan and elevation, for instance)"),
     "surfcore.curve_rebuild": (1, 0, False, "fewer spans within the tolerance, or even knots (Alias Rebuild Curve)",
@@ -156,7 +157,7 @@ def need_of(op):
     return None
 
 
-EDGE_TOOLS = {"surfcore.draft", "surfcore.multi_blend", "surfcore.rail"}          # tools that also take picked surface edges as curves
+EDGE_TOOLS = {"surfcore.draft", "surfcore.multi_blend", "surfcore.rail", "surfcore.curve_duplicate"}          # tools that also take picked surface edges as curves
 
 
 def satisfied(op, context):
