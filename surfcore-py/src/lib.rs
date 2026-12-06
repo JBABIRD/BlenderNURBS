@@ -717,6 +717,8 @@ fn section_of(name: &str, form: f64) -> surfcore::build::Section {
         "G3_CURVATURE" => Section::Curvature { form: form.clamp(0.1, 2.0), m: 3 },
         // G0 Chamfer: a straight section between the contacts
         "G0_CHAMFER" => Section::Fixed(vec![(1.0, 0.0), (0.0, 1.0)]),
+        // Lead: the caller passes the Knee Ratio in place of the form factor
+        "LEAD" => Section::Lead { knee: form.clamp(0.5, 100.0) },
         _ => Section::Circular,
     }
 }

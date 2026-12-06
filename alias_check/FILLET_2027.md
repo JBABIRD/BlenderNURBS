@@ -144,3 +144,31 @@ against 34.5846): the CVs along are spread differently, the surfaces agree.
 Surfcore v0.156.0: Form Factor 0.1 .. 2.0 in Surface Fillet, the variable fillet and Bridge Fillet (before 0.05 .. 1.0;
 Symmetric Fillet already 0.1 .. 2.0). Smoke-checked against the measured G1 Tangent node theta 90, form 1.5
 (p 0.7376777); G2 Curvature above 1 follows the same arm rule, not measured in Alias.
+
+## Form factors above 1, Lead and Bias (Alias 2027.1 API, 2026-12-06)
+
+Planar corners as above (floor z = 0, wall through x = 700 at theta), API radius 10 mm, flow Auto,
+Multiple, trim Off. Section CVs read in the oblique frame of the tangent lines.
+
+G2 / G3 Curvature, forms 0.5 / 1.0 / 1.5 / 2.0 at 90 and 120 degrees: Surfcore's `curvature_shape`
+gives Alias' CVs within 5e-7 (normalized) for every case; Alias' middle radius of curvature is
+API radius x form (5 / 10 / 15 / 20 mm), i.e. the UI's Center Radius. Contact distances d (mm):
+G2 90: 12.70277 / 17.20915 / 20.58181 / 23.63857; G2 120: 6.61846 / 9.20983 / 11.13631 / 12.86087;
+G3 90: 15.94319 / 22.01687 / 27.02616 / 31.76056; G3 120: 8.24631 / 11.62508 / 14.3817 / 16.9639.
+Rust test `curvature_sections_above_form_one_as_alias`.
+
+Lead (API defaults: knee_ratio 0.5, lead_in_factor 1.0; the UI's mo_fillet_srf_knee_ratio 1.0): degree 3
+across, contacts those of the ball of the radius (d = 10 at 90, 5.7735 at 120 degrees), inner CVs on the
+tangent lines, symmetric. Inner CV distance from the corner (mm) for Knee Ratio 0.5 / 1 / 2 / 5:
+90: 2.1592 / 4.4575 / 6.4237 / 8.2363; 120: 0.8452 / 2.1986 / 3.4044 / 4.5699.
+Rule (exact to 1e-4 mm): the middle radius of curvature is Knee Ratio x radius (5 / 10 / 20 / 50 mm).
+Form Factor, Lead-in Factor, Specify (Center Radius / Tangent Offset) and v_degree change nothing on
+these planar corners. Surfcore v0.157.0: `lead_shape` (Rust test `lead_sections_as_alias`, smoke test).
+Not checked: the UI's Lead options (labels, whether its radius is the ball radius), curved inputs
+(where the Lead-in Factor may act).
+
+Bias (API, 90 degrees): degree 7 across; Bias Factor 0 (the UI default) fails (status 1, code 11), as
+BiasSide1 at -0.5. Bias 0.5: symmetric, CVs on the tangent lines at 10 / 9.1772 / 6.6342 / 4.0912 mm
+from the corner (Knee Ratio 2: 10 / 9.1772 / 7.5803 / 5.9834). BiasSide1 0.5: asymmetric, wall side
+10 / 7.6331 / 5.4155 / 3.1809 / 1.5905, floor side 2.9368 / 5.8737 / 10. Bias -0.5 and 0.9 put CVs off
+the tangent lines (e.g. 0.9: (7.3047, 0.9608)). No rule found yet; not built.

@@ -1298,6 +1298,8 @@ SECTIONS = [
     ("G1_CIRCULAR", "G1 Circular", "Circular section of constant radius (rolling ball)"),
     ("G1_TANGENT", "G1 Tangent", "Tangent to both surfaces; Center Radius is the radius of curvature in the "
                                  "middle of the section, Form Factor its shape (Alias default)"),
+    ("LEAD", "Lead", "A cubic between the contacts of the rolling ball (Radius); Knee Ratio x Radius is its radius "
+                     "of curvature in the middle (Alias' Lead)"),
     ("G2_CURVATURE", "G2 Curvature", "Curvature continuous with both surfaces: a degree 5 section, its inner CVs "
                                      "placed as Alias' (Form Factor); on curved surfaces they follow the surface's curvature"),
     ("G3_CURVATURE", "G3 Curvature", "Continuous in curvature and its rate of change: a degree 7 section")]
@@ -1327,6 +1329,9 @@ class SURFCORE_OT_surface_fillet(_CurveTool, bpy.types.Operator):
     form: FloatProperty(name="Form Factor", default=0.5, min=0.1, max=2.0,
                         description="Shape of the section (Alias: 0.5; Alias takes 0.1 .. 2.0)")
     radius: FloatProperty(name="Radius", default=0.01, min=1e-6, unit='LENGTH')   # metres; Alias default 10 mm
+    knee_ratio: FloatProperty(name="Knee Ratio", default=1.0, min=0.5, max=100.0,
+                              description="Lead section: its radius of curvature in the middle / the Radius (Alias: 1.0); "
+                                          "larger values pull the middle toward the corner")
     variable: bpy.props.BoolProperty(name="Variable", default=False,
                                      description="Variable radius (Alias: Variable mode, off): the radius runs from "
                                                  "Start Radius at the first end of the fillet to End Radius at the other; "
@@ -1361,6 +1366,10 @@ class SURFCORE_OT_surface_fillet(_CurveTool, bpy.types.Operator):
     def poll(cls, context):
         return context.mode == 'OBJECT'
 
+    def _shape(self):
+        """The section's shape value for the core: the Knee Ratio for Lead, else the Form Factor."""
+        return self.knee_ratio if self.section == "LEAD" else self.form
+
     def draw(self, context):
         col = self.layout.column()
         col.prop(self, "variable")
@@ -1380,14 +1389,16 @@ class SURFCORE_OT_surface_fillet(_CurveTool, bpy.types.Operator):
                 col.prop(self, "chord_distance",
                          text="Chordal Length" if self.chordal_type == "CHORD" else "Tangent Length")
             else:
-                if self.section not in ("G1_CIRCULAR", "G0_CHAMFER"):
+                if self.section not in ("G1_CIRCULAR", "G0_CHAMFER", "LEAD"):
                     col.prop(self, "specify")
-                if self.section not in ("G1_CIRCULAR", "G0_CHAMFER") and self.specify == "CENTER":
+                if self.section not in ("G1_CIRCULAR", "G0_CHAMFER", "LEAD") and self.specify == "CENTER":
                     col.prop(self, "center_radius")
                 else:
                     # Alias: a chamfer's size is its Tangent Offset (the contacts of a ball of that radius)
                     col.prop(self, "radius", text="Tangent Offset" if self.section == "G0_CHAMFER" else "Radius")
-            if self.section not in ("G1_CIRCULAR", "G0_CHAMFER"):
+            if self.section == "LEAD":
+                col.prop(self, "knee_ratio")
+            elif self.section not in ("G1_CIRCULAR", "G0_CHAMFER"):
                 col.prop(self, "form")
             col.prop(self, "surface_type")
             col.prop(self, "explicit_control")
@@ -1533,17 +1544,17 @@ class SURFCORE_OT_surface_fillet(_CurveTool, bpy.types.Operator):
             if not one_each:
                 self.report({'WARNING'}, "Surface Fillet: Arc (Chord) needs one surface per side")
                 return {'CANCELLED'}
-            return make_fillet(self, context, [A[0], B[0]], self.section, self.chord_distance, self.form, self.flip_a,
+            return make_fillet(self, context, [A[0], B[0]], self.section, self.chord_distance, self._shape(), self.flip_a,
                                self.flip_b, self.trim, {"width": self.chordal_type})
         classic = self.section == "G1_CIRCULAR" or (self.section == "G1_TANGENT" and self.specify == "CENTER")
         if one_each and classic and not self.explicit_control and self.surface_type != "BEZIER":
             # the fillet checked in Alias (alias_check/FILLET_2027.md)
             r = self.center_radius if self.section == "G1_TANGENT" else self.radius
             return make_fillet(self, context, [A[0], B[0]], self.section, r, self.form, self.flip_a, self.flip_b, self.trim)
-        center = self.section not in ("G1_CIRCULAR", "G0_CHAMFER") and self.specify == "CENTER"
+        center = self.section not in ("G1_CIRCULAR", "G0_CHAMFER", "LEAD") and self.specify == "CENTER"
         ex = self.explicit_control
         opts = {"section": self.section, "radius": self.center_radius if center else self.radius, "center": center,
-                "form": self.form, "surface_type": self.surface_type,
+                "form": self._shape(), "surface_type": self.surface_type,
                 "degree_along": self.u_degree if ex else 5, "degree_across": self.v_degree if ex else 0,
                 "spans_along": self.spans if ex and self.uniform else 0,
                 "max_spans": self.max_spans if ex else 24}

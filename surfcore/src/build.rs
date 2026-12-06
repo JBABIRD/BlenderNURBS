@@ -749,6 +749,9 @@ pub enum Section {
     /// on curved surfaces the inner CVs leave the tangent lines so that the section is curvature
     /// (G2) or curvature-derivative (G3) continuous with each surface.
     Curvature { form: f64, m: usize },
+    /// Alias' Lead section: a cubic between the ball's contacts with its inner CVs on the tangent
+    /// lines, whose middle radius of curvature is `knee` x the ball radius, see [`lead_shape`].
+    Lead { knee: f64 },
 }
 
 impl Section {
@@ -759,6 +762,7 @@ impl Section {
             Section::Fixed(v) => v.len() - 1,
             Section::G1Tangent { .. } => 5,
             Section::Curvature { m, .. } => 2 * m + 1,
+            Section::Lead { .. } => 3,
         }
     }
 
@@ -769,8 +773,40 @@ impl Section {
             Section::Fixed(v) => Some(v.clone()),
             Section::G1Tangent { form } => Some(g1_tangent_shape(*form, theta)),
             Section::Curvature { form, m } => Some(curvature_shape(*form, *m, theta)),
+            Section::Lead { knee } => Some(lead_shape(*knee, theta)),
         }
     }
+}
+
+/// Alias' Lead section (measured over the Alias 2027.1 API, 2026-12-06, alias_check/FILLET_2027.md) as
+/// Bezier CVs in the oblique frame of the two tangent lines (corner at 0, the ball's contacts at
+/// (1, 0) and (0, 1), angle `theta` between the lines): a cubic (1, 0) (x, 0) (0, x) (0, 1) whose
+/// radius of curvature in the middle is `knee` x the ball radius (in this frame the ball radius is
+/// tan(theta / 2)); the Knee Ratio (0.5 .. 100, Alias' default 1) slides the inner CVs toward the
+/// corner as it grows. Alias' Form Factor and Lead-in Factor do not change it on planar corners.
+pub fn lead_shape(knee: f64, theta: f64) -> Vec<(f64, f64)> {
+    let target = knee.clamp(0.5, 100.0) * (0.5 * theta).tan();
+    let (c, s) = (theta.cos(), theta.sin());
+    // middle radius of curvature of the cubic for the inner arm x (grows with x)
+    let mid = |x: f64| {
+        // P0 = e1, P1 = x e1, P2 = x e2, P3 = e2 with e1 = (1, 0), e2 = (c, s)
+        let (p0, p1, p2, p3) = ((1.0, 0.0), (x, 0.0), (x * c, x * s), (c, s));
+        let d1 = (0.75 * (p3.0 + p2.0 - p1.0 - p0.0), 0.75 * (p3.1 + p2.1 - p1.1 - p0.1));
+        let d2 = (3.0 * (p3.0 - p2.0 - p1.0 + p0.0), 3.0 * (p3.1 - p2.1 - p1.1 + p0.1));
+        let cr = (d1.0 * d2.1 - d1.1 * d2.0).abs().max(1e-300);
+        (d1.0 * d1.0 + d1.1 * d1.1).powf(1.5) / cr
+    };
+    let (mut lo, mut hi) = (1e-9, 1.0 - 1e-9);
+    for _ in 0..100 {
+        let m = 0.5 * (lo + hi);
+        if mid(m) < target {
+            lo = m;
+        } else {
+            hi = m;
+        }
+    }
+    let x = 0.5 * (lo + hi);
+    vec![(1.0, 0.0), (x, 0.0), (0.0, x), (0.0, 1.0)]
 }
 
 /// Alias' G2 / G3 Curvature section (read from Alias' CVs on the Symmetric Fillet, 2026-11-12,
@@ -963,7 +999,7 @@ fn section_curve(section: &Section, a: &NurbsSurface, b: &NurbsSurface, c: Vec3,
                 out.extend(side_b.iter().rev());
                 NurbsCurve::bezier(out)?
             }
-            Section::Fixed(_) | Section::G1Tangent { .. } => {
+            Section::Fixed(_) | Section::G1Tangent { .. } | Section::Lead { .. } => {
                 // corner of the two tangent lines: on the bisector, radius / cos(phi / 2) from the centre
                 let (ra, rb) = ((fa - *c).normalized(1e-300), (fb - *c).normalized(1e-300));
                 let (ra, rb) = match (ra, rb) { (Some(x), Some(y)) => (x, y), _ => return Err(Error::Invalid("degenerate fillet section".into())) };
