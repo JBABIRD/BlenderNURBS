@@ -1324,7 +1324,8 @@ class SURFCORE_OT_surface_fillet(_CurveTool, bpy.types.Operator):
         ("CENTER", "Center Radius", "The radius of curvature in the middle of the section (Alias default)"),
         ("RADIUS", "Radius", "The radius of the rolling ball that sets the contact lines")], default="CENTER")
     center_radius: FloatProperty(name="Center Radius", default=0.005, min=1e-6, unit='LENGTH')   # metres; Alias 5 mm
-    form: FloatProperty(name="Form Factor", default=0.5, min=0.05, max=1.0)
+    form: FloatProperty(name="Form Factor", default=0.5, min=0.1, max=2.0,
+                        description="Shape of the section (Alias: 0.5; Alias takes 0.1 .. 2.0)")
     radius: FloatProperty(name="Radius", default=0.01, min=1e-6, unit='LENGTH')   # metres; Alias default 10 mm
     variable: bpy.props.BoolProperty(name="Variable", default=False,
                                      description="Variable radius (Alias: Variable mode, off): the radius runs from "
@@ -1877,7 +1878,8 @@ class SURFCORE_OT_symmetric_fillet(_CurveTool, bpy.types.Operator):
         ("G1_TANGENT", "G1 Tangent", "Center Radius is the radius of curvature in the middle (Alias default)"),
         ("G1_CIRCULAR", "G1 Circular", "Circular section of constant radius")], default="G1_TANGENT")
     center_radius: FloatProperty(name="Center Radius", default=0.005, min=1e-6, unit='LENGTH')
-    form: FloatProperty(name="Form Factor", default=0.5, min=0.05, max=1.0)
+    form: FloatProperty(name="Form Factor", default=0.5, min=0.1, max=2.0,
+                        description="Shape of the section (Alias: 0.5; Alias takes 0.1 .. 2.0)")
     radius: FloatProperty(name="Radius", default=0.01, min=1e-6, unit='LENGTH')
     flip: bpy.props.BoolProperty(name="Flip", default=False)
     trim: bpy.props.BoolProperty(name="Trim", default=True, description="Trim the surface at the contact line")
@@ -1948,7 +1950,8 @@ class SURFCORE_OT_round(_CurveTool, bpy.types.Operator):
         ("G1_CIRCULAR", "G1 Circular", "Circular section of constant radius"),
         ("G1_TANGENT", "G1 Tangent", "Radius is the radius of curvature in the middle; Form Factor the shape")],
         default="G1_CIRCULAR")
-    form: FloatProperty(name="Form Factor", default=0.5, min=0.05, max=1.0)
+    form: FloatProperty(name="Form Factor", default=0.5, min=0.1, max=2.0,
+                        description="Shape of the section (Alias: 0.5; Alias takes 0.1 .. 2.0)")
     trim: bpy.props.BoolProperty(name="Trim", default=True)
     edges_json: bpy.props.StringProperty(default="", options={'HIDDEN', 'SKIP_SAVE'})
 

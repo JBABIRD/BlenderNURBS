@@ -140,3 +140,7 @@ and 0.0059 mm (G1 Circular) of Surfcore's everywhere (before: 0.57 / 0.60 mm at 
 lie within 0.001 mm of the planes y = 0 / 300. Rust test `fillet_on_curved_inputs_matches_alias_2027_1`,
 smoke test "Surface Fillet on the curved floor as Alias 2027.1". The CV boxes still differ (top 34.6126
 against 34.5846): the CVs along are spread differently, the surfaces agree.
+
+Surfcore v0.156.0: Form Factor 0.1 .. 2.0 in Surface Fillet, the variable fillet and Bridge Fillet (before 0.05 .. 1.0;
+Symmetric Fillet already 0.1 .. 2.0). Smoke-checked against the measured G1 Tangent node theta 90, form 1.5
+(p 0.7376777); G2 Curvature above 1 follows the same arm rule, not measured in Alias.
