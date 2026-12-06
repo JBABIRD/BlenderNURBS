@@ -3,22 +3,22 @@
 <text x='12' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='15' font-weight='600' fill='#1f2328'>Construction</text>
 <text x='202' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='12' fill='#59636e'>6 tools</text>
 <g transform='translate(904,12)'><rect x='0.0' y='0' width='300.0' height='12' fill='#91cf60'><title>Prototype, smoke-tested: 6</title></rect></g>
-<g><title>Point: Prototype, smoke-tested, v0.14.0</title><rect x='12' y='34' width='232' height='40' rx='6' fill='#91cf60'/>
+<g><title>Point: Prototype, smoke-tested, v0.39.0</title><rect x='12' y='34' width='232' height='40' rx='6' fill='#91cf60'/>
 <text x='22' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Point</text>
-<text x='22' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.14.0</text></g>
-<g><title>Vector: Prototype, smoke-tested, v0.14.0</title><rect x='252' y='34' width='232' height='40' rx='6' fill='#91cf60'/>
+<text x='22' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.39.0</text></g>
+<g><title>Vector: Prototype, smoke-tested, v0.39.0</title><rect x='252' y='34' width='232' height='40' rx='6' fill='#91cf60'/>
 <text x='262' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Vector</text>
-<text x='262' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.14.0</text></g>
-<g><title>Plane: Prototype, smoke-tested, v0.14.0</title><rect x='492' y='34' width='232' height='40' rx='6' fill='#91cf60'/>
+<text x='262' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.39.0</text></g>
+<g><title>Plane: Prototype, smoke-tested, v0.39.0</title><rect x='492' y='34' width='232' height='40' rx='6' fill='#91cf60'/>
 <text x='502' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Plane</text>
-<text x='502' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.14.0</text></g>
-<g><title>Set Construction Plane: Prototype, smoke-tested, v0.14.0</title><rect x='732' y='34' width='232' height='40' rx='6' fill='#91cf60'/>
+<text x='502' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.39.0</text></g>
+<g><title>Set Construction Plane: Prototype, smoke-tested, v0.39.0</title><rect x='732' y='34' width='232' height='40' rx='6' fill='#91cf60'/>
 <text x='742' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Set Construction Plane</text>
-<text x='742' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.14.0</text></g>
-<g><title>Toggle Construction Plane: Prototype, smoke-tested, v0.14.0</title><rect x='972' y='34' width='232' height='40' rx='6' fill='#91cf60'/>
+<text x='742' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.39.0</text></g>
+<g><title>Toggle Construction Plane: Prototype, smoke-tested, v0.39.0</title><rect x='972' y='34' width='232' height='40' rx='6' fill='#91cf60'/>
 <text x='982' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Toggle Construction Plane</text>
-<text x='982' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.14.0</text></g>
-<g><title>Grid Preset: Prototype, smoke-tested, v0.14.0</title><rect x='12' y='82' width='232' height='40' rx='6' fill='#91cf60'/>
+<text x='982' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.39.0</text></g>
+<g><title>Grid Preset: Prototype, smoke-tested, v0.39.0</title><rect x='12' y='82' width='232' height='40' rx='6' fill='#91cf60'/>
 <text x='22' y='99' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Grid Preset</text>
-<text x='22' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.14.0</text></g>
+<text x='22' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.39.0</text></g>
 </svg>
