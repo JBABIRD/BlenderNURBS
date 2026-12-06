@@ -132,3 +132,11 @@ G1_CIRCULAR:
 ```
 [[[200.0, 300.0, 10.4321], [200.0, 300.0, 7.0698], [198.7007, 299.9762, 3.8526], [196.3147, 299.9745, 1.3636], [193.2241, 300.0, 0.0], [190.0, 300.0, 0.0]], [[200.0, 241.6211, 27.6126], [200.0, 241.6042, 24.3628], [198.7005, 241.5933, 21.2426], [196.3159, 241.6078, 18.8269], [193.2247, 241.6427, 17.5072], [190.0, 241.6549, 17.5035]], [[200.0, 180.868, 37.1064], [200.0, 180.8664, 33.9238], [198.7003, 180.8788, 30.8741], [196.3163, 180.9062, 28.52], [193.2249, 180.9415, 27.2425], [190.0, 180.9634, 27.2439]], [[200.0, 119.132, 37.1064], [200.0, 119.1336, 33.9238], [198.7003, 119.1211, 30.8741], [196.3163, 119.0938, 28.52], [193.2249, 119.0585, 27.2425], [190.0, 119.0366, 27.2439]], [[200.0, 58.3789, 27.6126], [200.0, 58.3958, 24.3628], [198.7005, 58.4067, 21.2426], [196.3159, 58.3922, 18.8269], [193.2247, 58.3573, 17.5072], [190.0, 58.3451, 17.5035]], [[200.0, 0.0, 10.4321], [200.0, -0.0, 7.0698], [198.7007, 0.0238, 3.8526], [196.3147, 0.0255, 1.3636], [193.2241, -0.0, -0.0], [190.0, 0.0, 0.0]]]
 ```
+
+Surfcore v0.154.0: the fillet's ends lie in the plane through both contacts that holds the two input
+edges' directions there (where the edges are not nearly in one plane: as before, straight in the
+fillet's parameters). On the curved part Alias' fillet is now within 0.0240 mm (G1 Tangent; mean 0.0022)
+and 0.0059 mm (G1 Circular) of Surfcore's everywhere (before: 0.57 / 0.60 mm at the ends); the end CVs
+lie within 0.001 mm of the planes y = 0 / 300. Rust test `fillet_on_curved_inputs_matches_alias_2027_1`,
+smoke test "Surface Fillet on the curved floor as Alias 2027.1". The CV boxes still differ (top 34.6126
+against 34.5846): the CVs along are spread differently, the surfaces agree.

@@ -123,6 +123,46 @@ fn fillet_structure_matches_alias_2027() {
 }
 
 #[test]
+fn fillet_on_curved_inputs_matches_alias_2027_1() {
+    // Alias 2027.1 Surface Fillet on the curved floor and the wall above (UI defaults G1 Tangent,
+    // Center Radius 5; and G1 Circular radius 10), its CVs read over the Alias API
+    // (alias_check/FILLET_2027.md): degree 5 x 5, 1 x 1 span; each end of the fillet lies in the
+    // plane of the input edges (y = 0 / 300). Surfcore's fillet within 0.03 mm of Alias' everywhere.
+    let curve = |pts: [(f64, f64, f64); 4]| NurbsCurve::bezier(pts.iter().map(|p| v(p.0, p.1, p.2)).collect()).unwrap();
+    let floor = surfcore::surfaces::skin(&[
+        curve([(0.0, 0.0, 0.0), (0.0, 100.0, 30.0), (0.0, 200.0, 30.0), (0.0, 300.0, 0.0)]),
+        curve([(300.0, 0.0, 0.0), (300.0, 100.0, 30.0), (300.0, 200.0, 30.0), (300.0, 300.0, 0.0)]),
+    ]).unwrap();
+    let wall = surfcore::surfaces::skin(&[
+        curve([(200.0, 0.0, 100.0), (200.0, 100.0, 100.0), (200.0, 200.0, 100.0), (200.0, 300.0, 100.0)]),
+        curve([(200.0, 0.0, -50.0), (200.0, 100.0, -50.0), (200.0, 200.0, -50.0), (200.0, 300.0, -50.0)]),
+    ]).unwrap();
+    let tangent: [[(f64, f64, f64); 6]; 6] = [[(200.0, 300.0, 7.7588), (200.0, 300.0, 4.5149), (199.0601, 300.0264, 2.1742), (197.9094, 300.0465, 0.9673), (195.6737, 300.0, -0.0), (192.5641, 300.0, 0.0)], [(200.0, 241.6317, 25.0213), (200.0, 241.6157, 21.8859), (199.06, 241.6352, 19.6252), (197.9102, 241.66, 18.4569), (195.6742, 241.6465, 17.506), (192.5641, 241.6587, 17.5024)], [(200.0, 180.8878, 34.5846), (200.0, 180.8856, 31.5151), (199.0599, 180.9024, 29.3097), (197.9104, 180.9227, 28.1734), (195.6743, 180.9345, 27.2433), (192.5641, 180.955, 27.2447)], [(200.0, 119.1122, 34.5846), (200.0, 119.1144, 31.5151), (199.0599, 119.0976, 29.3097), (197.9104, 119.0773, 28.1734), (195.6743, 119.0655, 27.2433), (192.5641, 119.045, 27.2447)], [(200.0, 58.3683, 25.0213), (200.0, 58.3843, 21.8859), (199.06, 58.3648, 19.6252), (197.9102, 58.34, 18.4569), (195.6742, 58.3535, 17.506), (192.5641, 58.3413, 17.5024)], [(200.0, 0.0, 7.7588), (200.0, 0.0, 4.5149), (199.0601, -0.0264, 2.1742), (197.9094, -0.0465, 0.9673), (195.6737, 0.0, 0.0), (192.5641, 0.0, 0.0)]];
+    let circular: [[(f64, f64, f64); 6]; 6] = [[(200.0, 300.0, 10.4321), (200.0, 300.0, 7.0698), (198.7007, 299.9762, 3.8526), (196.3147, 299.9745, 1.3636), (193.2241, 300.0, 0.0), (190.0, 300.0, 0.0)], [(200.0, 241.6211, 27.6126), (200.0, 241.6042, 24.3628), (198.7005, 241.5933, 21.2426), (196.3159, 241.6078, 18.8269), (193.2247, 241.6427, 17.5072), (190.0, 241.6549, 17.5035)], [(200.0, 180.868, 37.1064), (200.0, 180.8664, 33.9238), (198.7003, 180.8788, 30.8741), (196.3163, 180.9062, 28.52), (193.2249, 180.9415, 27.2425), (190.0, 180.9634, 27.2439)], [(200.0, 119.132, 37.1064), (200.0, 119.1336, 33.9238), (198.7003, 119.1211, 30.8741), (196.3163, 119.0938, 28.52), (193.2249, 119.0585, 27.2425), (190.0, 119.0366, 27.2439)], [(200.0, 58.3789, 27.6126), (200.0, 58.3958, 24.3628), (198.7005, 58.4067, 21.2426), (196.3159, 58.3922, 18.8269), (193.2247, 58.3573, 17.5072), (190.0, 58.3451, 17.5035)], [(200.0, 0.0, 10.4321), (200.0, -0.0, 7.0698), (198.7007, 0.0238, 3.8526), (196.3147, 0.0255, 1.3636), (193.2241, -0.0, -0.0), (190.0, 0.0, 0.0)]];
+    for (name, alias) in [("G1 Tangent", tangent), ("G1 Circular", circular)] {
+        let a = NurbsSurface::bezier(6, 6, alias.iter().flatten().map(|p| v(p.0, p.1, p.2)).collect()).unwrap();
+        let mut got = None;
+        for sa in [1.0, -1.0] { for sb in [1.0, -1.0] {
+            let r = if name == "G1 Tangent" { fillet_g1_tangent(&wall, &floor, 5.0, 0.5, sa, sb) } else { fillet(&wall, &floor, 10.0, sa, sb) };
+            let Ok((f, _, _)) = r else { continue };
+            let m = f.point(0.5, 0.5);
+            if m.x < 200.0 && m.z > floor.point(0.5, 0.5).z - 1.0 { got = Some(f); }
+        }}
+        let f = got.expect("no fillet in the corner");
+        assert_eq!((f.degree_u, f.degree_v), (5, 5));
+        let mut worst: f64 = 0.0;
+        let mut guess = None;
+        for i in 0..=20 { for j in 0..=20 {
+            let p = a.point(i as f64 / 20.0, j as f64 / 20.0);
+            let uv = surfcore::iges_read::project_uv(&f, p, guess);
+            guess = Some(uv);
+            worst = worst.max(f.point(uv.0, uv.1).distance(p));
+        }}
+        assert!(worst < 0.03, "{name}: Alias' fillet up to {worst} mm from Surfcore's");
+    }
+}
+
+#[test]
 fn draft_matches_alias_2027() {
     // Alias 2027 Multi-Surface Draft from c2, pull +Z, length 10 (alias_check/DRAFT_2027.md):
     // angle 0: degree 3 x 1, spans 1 x 1, CV box (300,0,0)..(300,300,40);
@@ -274,7 +314,9 @@ fn bridge_fillet_rounds_a_tapered_rib() {
         let (u0, u1) = f.domain_u();
         let (v0, v1) = f.domain_v();
         let m = f.point(0.5 * (u0 + u1), 0.5 * (v0 + v1));
-        if !(m.x > 0.0 && m.z < 50.0 + 1e-6 && m.x < 14.0) { continue; }
+        // the round under the top (its contacts on the walls below z = 50, not the ball sitting on the top)
+        let side = f.point(u0, 0.5 * (v0 + v1));
+        if !(m.x > 0.0 && m.z < 50.0 + 1e-3 && m.x < 14.0 && side.z < 50.0) { continue; }
         ok = true;
         assert!(!ua.is_empty() && !uc.is_empty());
         assert!((rmin - 5.0).abs() < 0.05 && (rmax - 7.0).abs() < 0.05, "radius {rmin}..{rmax}");
