@@ -38,6 +38,8 @@ from . import curveval
 from . import boxmode, clayshade, floatopts, icons, isoangle, isophotes, layers, layersymm, lighttunnel
 from . import isocurves, orientation, subdivpick
 from . import usertexture
+from . import history
+from . import visualclip
 from . import zebra as zebra_shade
 from . import blendedit, cos, curveedit, diagnose, edges, editpoints, evaluate, fourpoint, handles, keypoints, measure, meshfit, meshtools, palette, panelgap, place, profileblend, prompts, shellbool, sketch, stitchseam, filletradius, surfedit, symfillet, trimtool, tuboffset, units
 
@@ -1142,6 +1144,7 @@ def on_depsgraph_update(scene, depsgraph):
             print(f"surfcore: update of curve {c.name!r} failed: {e!r}")
     if changed:
         importing.invalidate_contacts()
+        visualclip.invalidate()
     if changed or curves:                     # locators belong to their geometry (Alias)
         try:
             measure.update_locators(bpy.context, [o.name for o in changed + curves])
@@ -1160,26 +1163,35 @@ def on_depsgraph_update(scene, depsgraph):
                     surftools.update_builds_using(ob.name)      # offsets, fillets, flanges ... follow
                 except Exception as e:
                     print(f"surfcore: update of {ob.name!r} failed: {e!r}")
-        todo = [c.name for c in curves]
-        done = set()
-        while todo:
-            name = todo.pop()
-            try:
-                users = _blends_using(name)
-            except Exception as e:
-                print(f"surfcore: blend lookup for {name!r} failed: {e!r}")
-                continue
-            for bl in users:
-                if bl.name in done:
-                    continue
-                done.add(bl.name)
-                try:
-                    make_or_update_blend(bl, json.loads(bl[BLEND_KEY]))
-                except Exception as e:
-                    bl[REPORT_KEY] = f"Blend failed: {e}"
-                todo.append(bl.name)
+        if history.suspended(scene):           # Suspend Rebuilds: the blends wait for Resume Rebuilds
+            for c in curves:
+                history.defer(c.name, scene)
+        else:
+            update_blends_from([c.name for c in curves])
     finally:
         _busy = False
+
+
+def update_blends_from(names):
+    """Rebuild the blend surfaces using the curves `names` (and the blends using those, in turn)."""
+    todo = list(names)
+    done = set()
+    while todo:
+        name = todo.pop()
+        try:
+            users = _blends_using(name)
+        except Exception as e:
+            print(f"surfcore: blend lookup for {name!r} failed: {e!r}")
+            continue
+        for bl in users:
+            if bl.name in done:
+                continue
+            done.add(bl.name)
+            try:
+                make_or_update_blend(bl, json.loads(bl[BLEND_KEY]))
+            except Exception as e:
+                bl[REPORT_KEY] = f"Blend failed: {e}"
+            todo.append(bl.name)
 
 
 # --------------------------------------------------------------------------- comb overlay
@@ -1791,6 +1803,8 @@ def register():
     isoangle.register()
     lighttunnel.register()
     layersymm.register()
+    history.register()
+    visualclip.register()
     layers.register()
     subdivpick.register()
     isocurves.register()
@@ -1831,6 +1845,8 @@ def unregister():
     isocurves.unregister()
     subdivpick.unregister()
     layers.unregister()
+    visualclip.unregister()
+    history.unregister()
     layersymm.unregister()
     boxmode.unregister()
     usertexture.unregister()

@@ -260,7 +260,7 @@ LOCATORS = [
     ("Surface to Surface", "surfcore.dev_surface_surface", {}),
     ("Curve to Surface", "surfcore.dev_curve_surface", {}),
     ("-",),
-    ("Curve Curvature", "wm.context_toggle", {"data_path": "scene.surfcore_combs"}),
+    ("Curve Curvature", "surfcore.curve_curvature", {}),
     ("Gap Check", "surfcore.gap_check", {}),
 ]
 
@@ -275,6 +275,7 @@ EVALUATE = [
     ("Mass Properties", "surfcore.mass_properties", {}),
     ("Check Model", "surfcore.check_model", {}),
     ("Deviation Map", "surfcore.deviation_map", {}),
+    ("Visual Clip", "surfcore.visual_clip", {}),
 ]
 
 
@@ -786,6 +787,9 @@ class SURFCORE_PT_evaluate(_Tab, bpy.types.Panel):
             col.prop(sc_, "surfcore_comb_dir", text="")
             col.prop(sc_, "surfcore_comb_count")
             col.prop(sc_, "surfcore_comb_scale")
+        if sc_.surfcore_vclip:
+            from .visualclip import draw_box as _vclip_box
+            _vclip_box(self.layout, context)
 
 
 class SURFCORE_PT_settings(_Tab, bpy.types.Panel):
@@ -810,6 +814,8 @@ class SURFCORE_PT_settings(_Tab, bpy.types.Panel):
         col.label(text="Shift+Ctrl + mouse button: marking menus")
         col.operator("surfcore.mm_reload", icon='FILE_REFRESH')
         col.operator("surfcore.unlink", icon='UNLINKED')
+        from .history import draw_box as _history_box
+        _history_box(self.layout, context)
         col.operator("surfcore.add_patch", icon='SURFACE_NSURFACE')
 
 

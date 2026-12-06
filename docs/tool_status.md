@@ -1,13 +1,13 @@
 # Surfcore tool status
 
-Every tool of the Alias-style palette and the foundations, 224 in all, as of **v0.145.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
+Every tool of the Alias-style palette and the foundations, 225 in all, as of **v0.146.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
 
 ![status of all tools](status/summary.svg)
 
 | Scale | Meaning | Tools |
 |---|---|---|
 | 🟢 | Built and checked | 75 |
-| 🟩 | Prototype, smoke-tested | 75 |
+| 🟩 | Prototype, smoke-tested | 76 |
 | 🟨 | Built, not in the catalogue | 0 |
 | 🟧 | Partly built | 73 |
 | 🟥 | Not built | 1 |
@@ -380,6 +380,7 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟧 | Mass Properties | 0.36.0 |  | Min/Max Curvature and Mass Properties (v0.36.0): curvature extremes of curves and surfaces (principal curvatures on a grid) with locators there; length, trimmed area, centroid and enclosed volume (text 'Surfcore Mass Properties'). Not compared with Alias. |
 | 🟩 | Check Model | 0.104.0 |  | Deviation, Dynamic Section, Check Model, Deviation Map. v0.104.0: they respect trims. Dynamic Section keeps only the parts of each section on the trimmed surface (the ends found on the trim boundary); Deviation and Deviation Map sample the measured surface inside its trim and ... |
 | 🟩 | Deviation Map | 0.104.0 |  | Deviation, Dynamic Section, Check Model, Deviation Map. v0.104.0: they respect trims. Dynamic Section keeps only the parts of each section on the trimmed surface (the ends found on the trim boundary); Deviation and Deviation Map sample the measured surface inside its trim and ... |
+| 🟩 | Visual Clip | 0.146.0 |  | Visual Clip (v0.146.0, visualclip.py, palette Evaluate; Alias' tool clip: "Lets you visually clip the wireframe and shaded model, leaving the sections visible"; Alias' defaults: Visual Clip off, Flip off, Clip Offset off / 10 mm, Capping on): every 3D view is clipped at a ... |
 | 🟩 | Random Color | 0.128.0 | [MULTI_COLOR_2027.md](../alias_check/MULTI_COLOR_2027.md) | Diagnostic Shade > Random Color (v0.128.0, alias_check/MULTI_COLOR_2027.md; palette Evaluate > Random Color): every surface in a colour of its own, Color Saturation 0.8 as Alias; the colours come from the surface names (stable), not Alias' random sequence. Smoke test. |
 | 🟩 | Light Tunnel | 0.142.0 |  | Diagnostic Shade > Light Tunnel (v0.142.0, lighttunnel.py; palette Evaluate > Light Tunnel; Alias' tool clip: "Creates linear reflections on the model by surrounding it in a cylindrical tunnel of long lights"; settings from Alias' prefs: Number of Bands 10, Band Width 0.2, ... |
 | 🟩 | Clay w/ AO | 0.133.0 |  | Diagnostic Shade > Clay w/ AO (v0.133.0, clayshade.py; palette Evaluate > Clay w/ AO): the model in Alias' clay colour (126, 97, 75) with occlusion, using Blender's Solid shading with cavity (Concentration 0.3, Contrast 1.0 as Alias' defaults, mapped onto the cavity ... |

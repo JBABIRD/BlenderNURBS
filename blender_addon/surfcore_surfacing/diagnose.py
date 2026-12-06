@@ -231,8 +231,59 @@ def _surface_comb(data, P, Q, d, ext):
                         for p, q, dd in zip(P, Q, d)]
 
 
+def curvature_data(context, live):
+    """Curve Curvature locator data: the curve's comb over the range (teeth on the convex side, as the curvature,
+    or the radius), the smallest radius marked; radii outside the threshold drawn red when it is on."""
+    from .curveedit import world
+    from .measure import curvature_at
+    ob = bpy.data.objects.get(live["inputs"][0])
+    if ob is None:
+        return "the curve is missing"
+    o = live["opts"]
+    crv = world(ob)
+    t0, t1 = (o.get("start", 0.0), o.get("end", 1.0)) if o.get("modify_range", True) else (0.0, 1.0)
+    u, P = curve_samples(crv, t0, t1, per_span=int(o.get("samples", 50)))
+    mm = _mm(context.scene)
+    ks, tips_dir = [], []
+    for ui in u:
+        kk, p, c = curvature_at(crv, ui)
+        ks.append(kk)
+        tips_dir.append(np.zeros(3) if c is None else (p - c) / np.linalg.norm(p - c))
+    ks = np.array(ks)
+    radius_comb = o.get("display", "CURVATURE") == "RADIUS"
+    with np.errstate(divide="ignore"):
+        val = np.where(ks > 1e-12, 1.0 / np.maximum(ks, 1e-300), 0.0) if radius_comb else ks
+    vmax = float(val.max()) if len(val) else 0.0
+    length = _length(P)
+    k = (0.1 * length / vmax if vmax > 0 else 0.0) * float(o.get("scale", 1.0))
+    tips = [p + dd * vv * k for p, dd, vv in zip(P, tips_dir, val)]
+    segs = [[_r(p), _r(t)] for p, t in zip(P, tips)] + [[_r(a), _r(c)] for a, c in zip(tips[:-1], tips[1:])]
+    data = {"pts": [_r(P[0])], "label": "", "segs": segs, "seg_color": [1.0, 0.45, 0.1], "marks": [], "tags": []}
+    curved = ks > 1e-12
+    if curved.any():
+        i = int(np.argmax(ks))
+        rmin = 1.0 / ks[i] * mm
+        data["marks"].append([_r(P[i]), _r(tips[i])])
+        data["tags"].append([_r(tips[i]), f"Min R {rmin:.4f}"])
+        summary = f"min radius {rmin:.4f} mm, max curvature {ks[i] / mm:.6f} 1/mm"
+    else:
+        rmin = None
+        summary = "straight (curvature 0)"
+    if o.get("threshold", False):
+        lo, hi = o.get("min_radius", 0.0003) * 1000.0, o.get("max_radius", 10.0) * 1000.0       # mm
+        out = [i for i in range(len(P)) if ks[i] > 1e-12 and not (lo <= 1.0 / ks[i] * mm <= hi)]
+        data["dots"] = [[_r(P[i]), [1.0, 0.2, 0.2]] for i in out]
+        summary += f", {len(out)} sample(s) outside {lo:g} .. {hi:g} mm"
+    data["summary"] = summary
+    data["value"] = {"min_radius": rmin, "samples": len(P)}
+    data["live"] = live
+    return data, summary
+
+
 def measured(context, live):
     """(data, summary) of a deviation spec, or a reason (str)."""
+    if live["tool"] == "CURV":
+        return curvature_data(context, live)
     res = measure(context, live)
     if isinstance(res, str):
         return res
@@ -247,13 +298,13 @@ def measured(context, live):
     return data, summary
 
 
-def make_deviation(context, name, live):
-    """A live deviation locator. Returns (object, summary) or (None, reason)."""
+def make_deviation(context, name, live, kind="DEVIATION"):
+    """A live deviation (or curvature) locator. Returns (object, summary) or (None, reason)."""
     res = measured(context, live)
     if isinstance(res, str):
         return None, res
     data, summary = res
-    return new_locator(context, "DEVIATION", name, data), summary
+    return new_locator(context, kind, name, data), summary
 
 
 def remeasure(context, ob):
@@ -709,8 +760,78 @@ class SURFCORE_OT_gap_check(bpy.types.Operator):
         return {'FINISHED'}
 
 
+class SURFCORE_OT_curve_curvature(bpy.types.Operator):
+    """Curve Curvature (Alias: Locators): adds a locator that shows the curvature or radius comb of a curve; it
+    follows the curve when the curve changes"""
+    bl_idname = "surfcore.curve_curvature"
+    bl_label = "Curve Curvature"
+    bl_options = {'REGISTER', 'UNDO'}
+    display: EnumProperty(name="Comb", items=[("CURVATURE", "Curvature", "teeth as long as the curvature"),
+                                              ("RADIUS", "Radius", "teeth as long as the radius")],
+                          default="CURVATURE")
+    auto_scale: BoolProperty(name="Auto Scale", default=True,
+                             description="Alias: on. The longest tooth a tenth of the curve's length")
+    scale: FloatProperty(name="Comb Scale", default=1.0, min=0.001, soft_max=100.0,
+                         description="Factor on the automatic length (used when Auto Scale is off)")
+    samples: bpy.props.IntProperty(name="Samples Per Span", default=50, min=2, max=500)
+    modify_range: BoolProperty(name="Modify Range", default=True, description="Alias: on")
+    start: FloatProperty(name="Start", default=0.0, min=0.0, max=1.0, precision=4, subtype='FACTOR')
+    end: FloatProperty(name="End", default=1.0, min=0.0, max=1.0, precision=4, subtype='FACTOR')
+    threshold: BoolProperty(name="Enable Radius Threshold", default=False,
+                            description="Alias: off. Samples whose radius is outside the range are marked red")
+    min_radius: FloatProperty(name="Min Radius", default=0.0003, min=0.0, unit='LENGTH', precision=4,
+                              description="Alias: 0.3 mm")
+    max_radius: FloatProperty(name="Max Radius", default=10.0, min=0.0, unit='LENGTH', precision=4,
+                              description="Alias: 10000 mm")
+
+    def draw(self, context):
+        L = self.layout
+        L.prop(self, "display", expand=True)
+        L.prop(self, "auto_scale")
+        r = L.row()
+        r.enabled = not self.auto_scale
+        r.prop(self, "scale")
+        L.prop(self, "samples")
+        L.prop(self, "modify_range")
+        col = L.column()
+        col.enabled = self.modify_range
+        col.prop(self, "start")
+        col.prop(self, "end")
+        L.prop(self, "threshold")
+        col = L.column()
+        col.enabled = self.threshold
+        col.prop(self, "min_radius")
+        col.prop(self, "max_radius")
+
+    def execute(self, context):
+        from .curves import is_sc_curve
+        from .prompts import _picked_inputs
+        from .units import mm_per_unit
+        crvs = [o for o in _picked_inputs(context) if is_sc_curve(o)]
+        if not crvs:
+            self.report({'INFO'}, "Curve Curvature: pick curves")
+            return {'CANCELLED'}
+        if self.modify_range and abs(self.end - self.start) < 1e-9:
+            self.report({'INFO'}, "Curve Curvature: Start and End are the same")
+            return {'CANCELLED'}
+        to_m = mm_per_unit(context.scene) / 1000.0           # scene units -> metres (stored in metres)
+        opts = {"display": self.display, "scale": 1.0 if self.auto_scale else self.scale, "samples": self.samples,
+                "modify_range": self.modify_range, "start": self.start, "end": self.end,
+                "threshold": self.threshold, "min_radius": self.min_radius * to_m,
+                "max_radius": self.max_radius * to_m}
+        out = []
+        for c in crvs:
+            ob, summary = make_deviation(context, f"curve_curvature_{c.name}", {"tool": "CURV", "inputs": [c.name],
+                                                                             "opts": opts}, kind="CURVATURE")
+            if ob is not None:
+                out.append(f"{c.name}: {summary}")
+        self.report({'INFO'}, "Curve Curvature " + "; ".join(out))
+        return {'FINISHED'}
+
+
 CLASSES = (SURFCORE_OT_dev_curve_curve, SURFCORE_OT_dev_curve_surface, SURFCORE_OT_dev_surface_surface,
-           SURFCORE_OT_surface_continuity, SURFCORE_OT_curve_continuity, SURFCORE_OT_gap_check)
+           SURFCORE_OT_surface_continuity, SURFCORE_OT_curve_continuity, SURFCORE_OT_gap_check,
+           SURFCORE_OT_curve_curvature)
 
 
 def register():
