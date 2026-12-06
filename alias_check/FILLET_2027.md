@@ -104,3 +104,31 @@ Curved test part (wall/floor above) through the API: G1 Circular radius 10 and G
 (radius 10 = Center Radius 5) both give 1 span along (box top 37.1064 / 34.5846), also with trim
 Automatic or history on; the UI built 2 spans (37.1708 / 34.6302). So the span count on curved
 inputs is set by something the API does not share with the UI (a construction tolerance?); still open.
+
+## Curved test part in Alias 2027.1 (2026-12-06, UI and API)
+
+The default Surface Fillet run in the UI (wall picked, then floor, Build; G1 Tangent, Center Radius 5)
+now gives **1 span along** (box (192.5641, -0.0465, 0) .. (200, 300.0465, 34.5846)), the same as the
+API; the 2 spans recorded above came from Alias 2027.0.1. So Surfcore's 1 span is Alias 2027.1's.
+G1 Circular radius 10 (API): 1 x 1, box top 37.1064.
+
+Surface against surface (Alias' fillet sampled 21 x 21, closest distance to Surfcore v0.152.0's):
+G1 Tangent max 0.5715 mm (mean 0.0355), 0.0026 mm away from the ends (10 %);
+G1 Circular max 0.5960 mm (mean 0.0374), 0.0059 mm away from the ends.
+All of the difference is at the two ends: Alias' end sections lie in the plane of the input edges
+(y = 0 / 300; the inner end CVs within 0.05 mm of it), Surfcore cuts its fillet across the rolling
+direction where the contacts leave the inputs (inner end CVs at y 299.43 / 0.57). Next step: end the
+fillet in the plane of the two input edges (flow Auto) and refit.
+
+Alias' CVs (mm), rows along the fillet from y = 300 to 0, each row across from the wall to the floor
+(degree 5 x 5, Bezier):
+
+G1_TANGENT:
+```
+[[[200.0, 300.0, 7.7588], [200.0, 300.0, 4.5149], [199.0601, 300.0264, 2.1742], [197.9094, 300.0465, 0.9673], [195.6737, 300.0, -0.0], [192.5641, 300.0, 0.0]], [[200.0, 241.6317, 25.0213], [200.0, 241.6157, 21.8859], [199.06, 241.6352, 19.6252], [197.9102, 241.66, 18.4569], [195.6742, 241.6465, 17.506], [192.5641, 241.6587, 17.5024]], [[200.0, 180.8878, 34.5846], [200.0, 180.8856, 31.5151], [199.0599, 180.9024, 29.3097], [197.9104, 180.9227, 28.1734], [195.6743, 180.9345, 27.2433], [192.5641, 180.955, 27.2447]], [[200.0, 119.1122, 34.5846], [200.0, 119.1144, 31.5151], [199.0599, 119.0976, 29.3097], [197.9104, 119.0773, 28.1734], [195.6743, 119.0655, 27.2433], [192.5641, 119.045, 27.2447]], [[200.0, 58.3683, 25.0213], [200.0, 58.3843, 21.8859], [199.06, 58.3648, 19.6252], [197.9102, 58.34, 18.4569], [195.6742, 58.3535, 17.506], [192.5641, 58.3413, 17.5024]], [[200.0, 0.0, 7.7588], [200.0, 0.0, 4.5149], [199.0601, -0.0264, 2.1742], [197.9094, -0.0465, 0.9673], [195.6737, 0.0, 0.0], [192.5641, 0.0, 0.0]]]
+```
+
+G1_CIRCULAR:
+```
+[[[200.0, 300.0, 10.4321], [200.0, 300.0, 7.0698], [198.7007, 299.9762, 3.8526], [196.3147, 299.9745, 1.3636], [193.2241, 300.0, 0.0], [190.0, 300.0, 0.0]], [[200.0, 241.6211, 27.6126], [200.0, 241.6042, 24.3628], [198.7005, 241.5933, 21.2426], [196.3159, 241.6078, 18.8269], [193.2247, 241.6427, 17.5072], [190.0, 241.6549, 17.5035]], [[200.0, 180.868, 37.1064], [200.0, 180.8664, 33.9238], [198.7003, 180.8788, 30.8741], [196.3163, 180.9062, 28.52], [193.2249, 180.9415, 27.2425], [190.0, 180.9634, 27.2439]], [[200.0, 119.132, 37.1064], [200.0, 119.1336, 33.9238], [198.7003, 119.1211, 30.8741], [196.3163, 119.0938, 28.52], [193.2249, 119.0585, 27.2425], [190.0, 119.0366, 27.2439]], [[200.0, 58.3789, 27.6126], [200.0, 58.3958, 24.3628], [198.7005, 58.4067, 21.2426], [196.3159, 58.3922, 18.8269], [193.2247, 58.3573, 17.5072], [190.0, 58.3451, 17.5035]], [[200.0, 0.0, 10.4321], [200.0, -0.0, 7.0698], [198.7007, 0.0238, 3.8526], [196.3147, 0.0255, 1.3636], [193.2241, -0.0, -0.0], [190.0, 0.0, 0.0]]]
+```

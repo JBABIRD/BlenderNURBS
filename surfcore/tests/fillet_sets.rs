@@ -262,3 +262,34 @@ fn trimmed_inputs_end_the_fillet_at_the_trim() {
         assert!(x.distance(*y) < 1e-6);
     }
 }
+
+#[test]
+fn sections_with_center_radius_on_oblique_corners_as_alias() {
+    // Alias 2027.1 Surface Fillet, Specify Center Radius 5, Form Factor 0.5, planar corners of the
+    // angle theta between the floor (toward -x) and a wall through x = 700 (read over the Alias API,
+    // alias_check/FILLET_2027.md): contact distances from the corner, G2 Curvature and G1 Tangent
+    for (theta, g2, g1) in [(60.0f64, 25.45054, 12.8452424), (90.0, 12.70277, 7.4359421), (120.0, 6.61846, 4.2873398)] {
+        let th = theta.to_radians();
+        let e2 = v(-th.cos(), 0.0, th.sin());
+        let at = |s: f64, y: f64| v(700.0, y, 0.0) + e2 * s;
+        let w = surfcore::surfaces::skin(&[line(at(-60.0, 0.0), at(-60.0, 300.0)), line(at(150.0, 0.0), at(150.0, 300.0))]).unwrap();
+        let n2 = (v(-1.0, 0.0, 0.0) - e2 * v(-1.0, 0.0, 0.0).dot(e2)).normalized(1e-12).unwrap();
+        for (section, want) in [(Section::Curvature { form: 0.5, m: 2 }, g2), (Section::G1Tangent { form: 0.5 }, g1)] {
+            let o = FilletOptions { section: section.clone(), radius: 5.0, center: true, ..Default::default() };
+            let mut got = None;
+            for sa in [1.0, -1.0] { for sb in [1.0, -1.0] {
+                let Ok(ps) = fillet_sets(&[floor(0.0, 300.0)], &[w.clone()], &[sa], &[sb], &o) else { continue };
+                let s = &ps[0].surface;
+                let m = s.point(0.5, 0.5) - v(700.0, s.point(0.5, 0.5).y, 0.0);
+                if m.z > 0.0 && m.dot(n2) > 0.0 {
+                    let j = s.count_v / 2;
+                    let (a, b) = (s.cp(0, j), s.cp(s.count_u - 1, j));
+                    let c = v(700.0, a.y, 0.0);
+                    got = Some((a.distance(c), b.distance(c)));
+                }
+            }}
+            let (da, db) = got.unwrap_or_else(|| panic!("theta {theta} {section:?}: no fillet in the corner"));
+            assert!((da - want).abs() < 0.01 && (db - want).abs() < 0.01, "theta {theta} {section:?}: {da} / {db}, Alias {want}");
+        }
+    }
+}
