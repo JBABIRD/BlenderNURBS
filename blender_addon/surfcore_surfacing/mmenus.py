@@ -62,6 +62,7 @@ def map_command(instance_of, symbols):
         "DelConstrHistory": _cmd("Delete History", "surfcore.unlink"),
         "Group": _cmd("Group", "surfcore.group"),
         "Ungroup": _cmd("Ungroup", "surfcore.ungroup"),
+        "ExpandInstances": _cmd("Expand Instances", "surfcore.expand_instances"),
         "DelNullNodes": _cmd("Delete Null Nodes", "surfcore.delete_null_nodes"),
         "InfoWindow": _cmd("Information", "surfcore.query_edit"),
         "CurveCurvature": _cmd("Curve Curvature", "surfcore.curve_curvature"),

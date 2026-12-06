@@ -206,6 +206,8 @@ SURFACE_EDIT = [
     ("Rebuild Surface", "surfcore.surface_rebuild", {}),
     ("Fit Scan", "surfcore.fit_scan", {}),
     ("-",),
+    ("Set Visual Surface Orientation", "surfcore.orient_normals", {"kind": "VISUAL"}),
+    ("Set Geometric Surface Orientation", "surfcore.orient_normals", {"kind": "GEOMETRIC"}),
     ("Unify Surface Orientation", "surfcore.unify_normals", {}),
     ("Reverse Visual Surface Orientation", "surfcore.surface_reverse", {}),
     ("-",),
@@ -277,6 +279,7 @@ EVALUATE = [
     ("Mass Properties", "surfcore.mass_properties", {}),
     ("Check Model", "surfcore.check_model", {}),
     ("Deviation Map", "surfcore.deviation_map", {}),
+    ("Dynamic Measurement", "surfcore.dynamic_measurement", {}),
     ("Visual Clip", "surfcore.visual_clip", {}),
 ]
 
@@ -363,6 +366,9 @@ ALIAS_IDS["CloudToMesh"] = "Cloud to Mesh"
 ALIAS_IDS["MeshReduce"] = "Mesh Reduce"
 ALIAS_IDS["MeshRepair"] = "Mesh Repair"
 ALIAS_IDS["MeshReverseNormals"] = "Reverse Mesh Orientation"
+ALIAS_IDS["DynamicMeasurement"] = "Dynamic Measurement"
+ALIAS_IDS["OrientVisualNormals"] = "Set Visual Surface Orientation"
+ALIAS_IDS["OrientGeometricNormals"] = "Set Geometric Surface Orientation"
 ALIAS_IDS["MeshSmooth"] = "Mesh Smooth"
 ALIAS_IDS["MeshStitch"] = "Mesh Stitch"
 ALIAS_IDS["MeshSubset"] = "Mesh Subset"

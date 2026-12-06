@@ -2533,6 +2533,38 @@ def t_groups():
     inner = imp.new_group(ctx, "SMOKE_null_inner", outer)
     n = gm.delete_null_nodes(ctx.scene, only={outer.name, inner.name})
     gone = bpy.data.objects.get("SMOKE_null_outer") is None and bpy.data.objects.get("SMOKE_null_inner") is None
+    # Expand Instances: a collection with a surface, instanced 200 mm along x and turned 90 deg about Z
+    src = bpy.data.collections.new("SMOKE_inst_src")
+    ctx.scene.collection.children.link(src)
+    pts = [(x * k, y * k, 0.0) for x in (0, 10) for y in (0, 10)]
+    so = root.create_cage("SMOKE_inst_srf", (1, 1, [0.0, 0.0, 1.0, 1.0], [0.0, 0.0, 1.0, 1.0], 2, 2, pts, None), [src])
+    root.rebuild_display(so)
+    inst = bpy.data.objects.new("SMOKE_inst", None)
+    inst.instance_type = 'COLLECTION'
+    inst.instance_collection = src
+    ctx.collection.objects.link(inst)
+    inst.location = (200 * k, 0, 0)
+    inst.rotation_euler = (0, 0, math.pi / 2)
+    ctx.view_layer.update()
+    pick([inst])
+    seen = {o.name for o in bpy.data.objects}
+    r3 = bpy.ops.surfcore.expand_instances()
+    ctx.view_layer.update()
+    copies = [o for o in bpy.data.objects if o.name not in seen]
+    cage = [o for o in copies if "sc_surface" in o]
+    box = None
+    if len(cage) == 1:
+        P = np.array(root.surface_tuple(cage[0], world=True)[6]) / k
+        box = (P.min(axis=0).round(4).tolist(), P.max(axis=0).round(4).tolist())
+    expanded = (r3 == {'FINISHED'} and bpy.data.objects.get("SMOKE_inst") is None and len(cage) == 1
+                and any(o.get("sc_display") and o.parent is cage[0] for o in copies)
+                and box == ([190.0, 0.0, 0.0], [200.0, 10.0, 0.0]))
+    for o in copies + [so] + list(so.children):
+        if bpy.data.objects.get(o.name) is not None:
+            bpy.data.objects.remove(o)
+    bpy.data.collections.remove(src)
+    check("Expand Instances: a collection instanced 200 mm along x, turned 90 deg: a real surface (with its display) "
+          "at x 190 .. 200, y 0 .. 10, the instance gone", expanded, f"{r3} {len(copies)} copies, box {box}")
     check("Group / Ungroup / Delete Null Nodes: two curves in one group (picked together), ungrouped where they were, "
           "an empty group of an empty group removed",
           r1 == {'FINISHED'} and grouped and {a.name, b.name} <= members and r2 == {'FINISHED'} and apart and still
@@ -2587,6 +2619,44 @@ def t_object_to_plane():
           and res["tilted"][1]["max"] < 1e-3)
     check("Object to Plane: line z 3 .. 13 mm to the ground: min 3, max 13, mean 8; plane z = 5: 5; to a construction "
           "plane along the line: 0", ok, f"{res}")
+
+
+def t_orient_normals():
+    """Set Geometric / Visual Surface Orientation (Alias: Surface Edit): looking down on a plane whose normal points
+    up, 'toward the camera' leaves it, 'away' turns it round (normal down, trim kept), 'toward' turns it back."""
+    on = sys.modules[M + ".orient"]
+    pts = [(x * k, y * k, 0.0) for x in (0, 100) for y in (0, 100)]
+    ob = root.create_cage("SMOKE_orient", (1, 1, [0.0, 0.0, 1.0, 1.0], [0.0, 0.0, 1.0, 1.0], 2, 2, pts, None),
+                          [ctx.collection])
+    ob["sc_trim"] = json.dumps({"loops": [[[0.1, 0.1], [0.4, 0.1], [0.4, 0.4], [0.1, 0.4]]]})
+    root.rebuild_display(ob)
+    hit, down = (25 * k, 25 * k, 0.0), (0.0, 0.0, -1.0)
+    try:
+        up0 = on.faces_camera(ob, hit, down)
+        t1 = on.orient_at(ob, hit, down, toward=True)
+        t2 = on.orient_at(ob, hit, down, toward=False)
+        up2 = on.faces_camera(ob, hit, down)
+        loops = json.loads(ob["sc_trim"])["loops"][0]
+        trim_ok = sorted(round(p[0], 6) for p in loops) == [0.6, 0.6, 0.9, 0.9]   # mirrored with U
+        t3 = on.orient_at(ob, hit, down, toward=True)
+        up3 = on.faces_camera(ob, hit, down)
+    finally:
+        for ch in list(ob.children):
+            bpy.data.objects.remove(ch)
+        bpy.data.objects.remove(ob)
+    check("Set Surface Orientation: normal up seen from above: toward leaves it, away turns it (trim kept), toward "
+          "turns it back", up0 and not t1 and t2 and not up2 and trim_ok and t3 and up3,
+          f"up {up0}, toward {t1}, away {t2} -> up {up2}, trim {trim_ok}, toward {t3} -> up {up3}")
+
+
+def t_dynamic_measurement():
+    """Dynamic Measurement (Alias: Evaluate): the label of two points 30 / 40 mm apart in x / y reads 50 mm."""
+    dm = sys.modules[M + ".dynmeasure"]
+    from mathutils import Vector as V
+    mm = 1.0 / k
+    t = dm.label(V((0, 0, 0)), V((30 * k, 40 * k, 0)), mm)
+    check("Dynamic Measurement: 30 / 40 mm apart reads 50 mm, dx 30, dy 40", t.startswith("50.0000 mm")
+          and "dx 30.0000" in t and "dy 40.0000" in t and hasattr(bpy.ops.surfcore, "dynamic_measurement"), t)
 
 
 def t_shade_transparency():
@@ -3902,7 +3972,11 @@ def t_cad_exchange():
               and cm_.is_sc_curve(c_new) and c_new.name == "SMOKE_iges_curve"
               and np.allclose(np.array(cm_.curve_tuple(c_new, True)[2]) / k, [(0, 7000, 0), (100, 7100, 0)]))
         check("Objects of the Surfcore IGES add-on become Surfcore surfaces / curves (name, layer, group, material, trim)",
-              ok, (s_new.name, root.is_surface(s_new), s_new.parent and s_new.parent.name, c_new.name))
+              ok, (s_new.name, root.is_surface(s_new), s_new.parent and s_new.parent.name, c_new.name,
+                   "trim", "sc_trim" in s_new, "layer", lay in s_new.users_collection,
+                   "mat", disp is not None and [m.name for m in disp.data.materials],
+                   "leftover", "SMOKE_iges_face (IGES)" in bpy.data.objects, "curve", cm_.is_sc_curve(c_new)
+                   and np.round(np.array(cm_.curve_tuple(c_new, True)[2]) / k, 4).tolist()))
         bpy.data.materials.remove(mat)
     finally:
         if os.path.exists(out):
@@ -4910,9 +4984,30 @@ def t_diagnostics():
 
 before = {o.name for o in bpy.data.objects}
 before_colls = {c.name for c in bpy.data.collections}
+# the user's own Surfcore scene settings (diagnostic shades, Draft Angle values ...) must not change the results:
+# remember them, run with the defaults, put them back afterwards
+_user_settings = {}
+for _p in [p for p in dir(ctx.scene) if p.startswith("surfcore_")]:
+    try:
+        _v = getattr(ctx.scene, _p)
+    except Exception:
+        continue
+    if isinstance(_v, (bool, int, float, str)):
+        _user_settings[_p] = _v
+    elif hasattr(_v, "__len__") and hasattr(_v, "__getitem__") and not isinstance(_v, bpy.types.bpy_struct):
+        try:
+            _user_settings[_p] = tuple(_v)
+        except TypeError:
+            pass
+root.shades_off(ctx.scene, None)
+for _p in _user_settings:
+    try:
+        ctx.scene.property_unset(_p)
+    except Exception:
+        pass
 for name, fn in (("Add Points", t_add_points), ("Combine", t_combine), ("Stretch/Transform", t_stretch_transform),
                  ("Section/Sort", t_section_sort), ("Rebuild/Planarize/Offset", t_rebuild_planarize_offset),
-                 ("Blend", t_blend), ("Extend", t_extend), ("Attach", t_attach), ("Sketch", t_sketch), ("Surfaces", t_surfaces), ("Extrude tilt", t_extrude_tilt), ("History rebuilds", t_history_rebuilds),("Rail/Draft", t_rail_draft), ("Skin/Revolve/Square", t_skin_revolve_square), ("Surface offset", t_surface_offset), ("Symmetric fillet", t_symmetric_fillet), ("Symmetric fillet line", t_symmetric_fillet_line), ("Symmetric fillet G3", t_symmetric_fillet_g3), ("Symmetric fillet Alias CVs", t_symmetric_fillet_alias_cvs), ("Symmetric fillet curvature sides", t_symmetric_fillet_curvature_sides),("Measure", t_measure), ("Pick modes", t_pick_modes), ("Surface from mesh", t_surface_from_mesh), ("Edit point", t_edit_point), ("Variable offset", t_variable_offset), ("Combine surfaces", t_combine_surfaces), ("Geometry mapping", t_geometry_mapping), ("Intersect", t_intersect), ("Place", t_place), ("Mesh tools", t_mesh_tools), ("Bevel", t_bevel), ("Variable fillet", t_variable_fillet), ("Fillet retrim", t_fillet_retrim), ("Variable fillet mid", t_variable_fillet_mid), ("Variable fillet points", t_variable_fillet_points), ("Rotational scale", t_rotational_scale), ("Multi blend", t_multi_blend), ("Multi blend three", t_multi_blend_three), ("Multi blend five", t_multi_blend_five), ("Bridge fillet", t_bridge_fillet), ("Panel gap", t_panel_gap), ("Panel gap Alias", t_panel_gap_alias), ("Tubular offset Alias", t_tubular_offset_alias), ("Tubular offset groove", t_tubular_offset_groove), ("Stitch And Seam Alias", t_stitch_seam_alias), ("Pick COS over surface", t_pick_cos_over_surface), ("Variable fillet manipulators", t_variable_fillet_manipulators), ("Profile blend", t_profile_blend), ("Profile blend two", t_profile_blend_two), ("Shell boolean", t_shell_boolean), ("Shell boolean pole", t_shell_boolean_pole), ("Alias ids", t_alias_ids), ("Structured IGES", t_structured_iges), ("Fillet sets", t_fillet_sets), ("4 Point Surface", t_four_point_surface), ("Diagnostics", t_diagnostics), ("Curve align", t_curve_align), ("CAD exchange", t_cad_exchange), ("Curve trim", t_curve_trim), ("Offset history", t_offset_history), ("Offset trim", t_offset_trim), ("Trim and offset batch", t_batch_trim_offset), ("Align compatible", t_align_compatible), ("Rail continuity", t_rail_continuity), ("Trim types", t_trim_types), ("Trim convert", t_trim_convert), ("Draft options", t_draft_options), ("Fillet trimmed input", t_fillet_trimmed_input), ("Evaluate trims", t_evaluate_trims), ("Rail three generations", t_rail_three_generations), ("Trim Alias", t_trim_alias), ("Trim Convert Alias", t_trim_convert_alias), ("Fillet width", t_fillet_width), ("Inside fast", t_inside_fast), ("Align face", t_align_face), ("Curvature eval", t_curvature_eval), ("Draft eval", t_draft_eval), ("Palette UI", t_palette_ui), ("Isophotes", t_isophotes), ("Pick tools", t_pick_tools), ("Iso Angle", t_iso_angle), ("Zebra", t_zebra), ("Orientation", t_orientation), ("Locators follow", t_locators_follow), ("COS offset", t_cos_offset), ("Rebuild match", t_rebuild_match), ("Clay", t_clay), ("Light tunnel", t_light_tunnel), ("User texture box mode", t_user_texture_box_mode), ("Pick reference", t_pick_reference), ("Symmetric modeling", t_symmetric_modeling), ("Layer symmetry", t_layer_symmetry), ("Layers", t_layers), ("Subdiv picks", t_subdiv_picks), ("Evaluation curves", t_eval_curves), ("Shade transparency", t_shade_transparency), ("Curve curvature", t_curve_curvature), ("Visual clip", t_visual_clip), ("Patch precision", t_patch_precision), ("Groups", t_groups), ("Object to plane", t_object_to_plane), ("Mesh cut", t_mesh_cut), ("Shell IGES B-rep", t_shell_iges_brep), ("Pick CV box", t_cv_box)):
+                 ("Blend", t_blend), ("Extend", t_extend), ("Attach", t_attach), ("Sketch", t_sketch), ("Surfaces", t_surfaces), ("Extrude tilt", t_extrude_tilt), ("History rebuilds", t_history_rebuilds),("Rail/Draft", t_rail_draft), ("Skin/Revolve/Square", t_skin_revolve_square), ("Surface offset", t_surface_offset), ("Symmetric fillet", t_symmetric_fillet), ("Symmetric fillet line", t_symmetric_fillet_line), ("Symmetric fillet G3", t_symmetric_fillet_g3), ("Symmetric fillet Alias CVs", t_symmetric_fillet_alias_cvs), ("Symmetric fillet curvature sides", t_symmetric_fillet_curvature_sides),("Measure", t_measure), ("Pick modes", t_pick_modes), ("Surface from mesh", t_surface_from_mesh), ("Edit point", t_edit_point), ("Variable offset", t_variable_offset), ("Combine surfaces", t_combine_surfaces), ("Geometry mapping", t_geometry_mapping), ("Intersect", t_intersect), ("Place", t_place), ("Mesh tools", t_mesh_tools), ("Bevel", t_bevel), ("Variable fillet", t_variable_fillet), ("Fillet retrim", t_fillet_retrim), ("Variable fillet mid", t_variable_fillet_mid), ("Variable fillet points", t_variable_fillet_points), ("Rotational scale", t_rotational_scale), ("Multi blend", t_multi_blend), ("Multi blend three", t_multi_blend_three), ("Multi blend five", t_multi_blend_five), ("Bridge fillet", t_bridge_fillet), ("Panel gap", t_panel_gap), ("Panel gap Alias", t_panel_gap_alias), ("Tubular offset Alias", t_tubular_offset_alias), ("Tubular offset groove", t_tubular_offset_groove), ("Stitch And Seam Alias", t_stitch_seam_alias), ("Pick COS over surface", t_pick_cos_over_surface), ("Variable fillet manipulators", t_variable_fillet_manipulators), ("Profile blend", t_profile_blend), ("Profile blend two", t_profile_blend_two), ("Shell boolean", t_shell_boolean), ("Shell boolean pole", t_shell_boolean_pole), ("Alias ids", t_alias_ids), ("Structured IGES", t_structured_iges), ("Fillet sets", t_fillet_sets), ("4 Point Surface", t_four_point_surface), ("Diagnostics", t_diagnostics), ("Curve align", t_curve_align), ("CAD exchange", t_cad_exchange), ("Curve trim", t_curve_trim), ("Offset history", t_offset_history), ("Offset trim", t_offset_trim), ("Trim and offset batch", t_batch_trim_offset), ("Align compatible", t_align_compatible), ("Rail continuity", t_rail_continuity), ("Trim types", t_trim_types), ("Trim convert", t_trim_convert), ("Draft options", t_draft_options), ("Fillet trimmed input", t_fillet_trimmed_input), ("Evaluate trims", t_evaluate_trims), ("Rail three generations", t_rail_three_generations), ("Trim Alias", t_trim_alias), ("Trim Convert Alias", t_trim_convert_alias), ("Fillet width", t_fillet_width), ("Inside fast", t_inside_fast), ("Align face", t_align_face), ("Curvature eval", t_curvature_eval), ("Draft eval", t_draft_eval), ("Palette UI", t_palette_ui), ("Isophotes", t_isophotes), ("Pick tools", t_pick_tools), ("Iso Angle", t_iso_angle), ("Zebra", t_zebra), ("Orientation", t_orientation), ("Locators follow", t_locators_follow), ("COS offset", t_cos_offset), ("Rebuild match", t_rebuild_match), ("Clay", t_clay), ("Light tunnel", t_light_tunnel), ("User texture box mode", t_user_texture_box_mode), ("Pick reference", t_pick_reference), ("Symmetric modeling", t_symmetric_modeling), ("Layer symmetry", t_layer_symmetry), ("Layers", t_layers), ("Subdiv picks", t_subdiv_picks), ("Evaluation curves", t_eval_curves), ("Shade transparency", t_shade_transparency), ("Curve curvature", t_curve_curvature), ("Visual clip", t_visual_clip), ("Patch precision", t_patch_precision), ("Groups", t_groups), ("Object to plane", t_object_to_plane), ("Orient normals", t_orient_normals), ("Dynamic measurement", t_dynamic_measurement), ("Mesh cut", t_mesh_cut), ("Shell IGES B-rep", t_shell_iges_brep), ("Pick CV box", t_cv_box)):
     run(name, fn)
 # clean up: everything this test made (new objects), the section collections it created, the build state
 for o in [o for o in bpy.data.objects if o.name not in before]:
@@ -4927,6 +5022,18 @@ for n in ("X_sections", "Y_sections", "Z_sections", "Other_sections"):
 for c in [c for c in bpy.data.collections if c.name not in before_colls and not c.all_objects and not c.children]:
     bpy.data.collections.remove(c)      # e.g. Stitch And Seam's shells
 ctx.scene[cu.BUILD_PROP] = ""
+root.shades_off(ctx.scene, None)
+for _p, _v in _user_settings.items():          # the user's settings back (shades last: they read the others)
+    if _p not in root.DIAG_SHADES:
+        try:
+            _now = getattr(ctx.scene, _p)
+            if (tuple(_now) if isinstance(_v, tuple) else _now) != _v:
+                setattr(ctx.scene, _p, _v)
+        except Exception:
+            pass
+for _p in root.DIAG_SHADES:
+    if _user_settings.get(_p):
+        setattr(ctx.scene, _p, True)
 for m in [m for m in bpy.data.meshes if m.users == 0]:
     bpy.data.meshes.remove(m)
 fails = [r for r in results if not r[1]]

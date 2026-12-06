@@ -1796,6 +1796,24 @@ def _(ic):
         ic.line([c[t], (c[t][0], c[t][1] + 18)], RED, 2.2)
 
 
+@icon("Set Visual Surface Orientation", "Set Geometric Surface Orientation")
+def _(ic):
+    ic.patch([(4, 44), (26, 58), (58, 40), (34, 26)], iso=1)
+    ic.arrow((31, 42), (31, 12), EDT, 3.4, 9)
+    ic.cursor((44, 40), 0.8)
+
+
+@icon("Dynamic Measurement")
+def _(ic):
+    ic.patch([(4, 44), (26, 58), (58, 40), (34, 26)], iso=0, alpha=40)
+    ic.line([(14, 44), (46, 36)], EVL, 3)
+    ic.dot((14, 44), 4.5, EVL)
+    ic.dot((46, 36), 4.5, EVL)
+    ic.line([(8, 16), (56, 16)], FG, 2.6)
+    ic.line([(8, 10), (8, 22)], FG, 2.6)
+    ic.line([(56, 10), (56, 22)], FG, 2.6)
+
+
 @icon("Visual Clip")
 def _(ic):
     ic.patch([(4, 40), (24, 56), (40, 44), (20, 28)], iso=1)
