@@ -906,22 +906,104 @@ def isoparm_curve(S, const, t):
 
 
 def fit_fewest_spans(pts, tol, degree=3, most=200):
-    """Degree-3 curve through points: the fewest spans (1, 2, 3 ...) whose largest distance to the points is
-    within tol (Alias' Duplicate Curve of a curve on surface: alias_check/DUPLICATE_CURVE_2027.md). Each fit
-    moves its parameters to the closest points (as Fit Curve): on Alias' test 4 spans within 0.073 mm, as
-    Alias' 4 within 0.083 mm (a plain chord-length fit needs 5)."""
+    """Degree-3 curve through points: the fewest spans whose largest distance to the points is within tol
+    (Alias' Duplicate Curve of a curve on surface: alias_check/DUPLICATE_CURVE_2027.md). Each fit moves its
+    parameters to the closest points (as Fit Curve): on Alias' test 4 spans within 0.073 mm, as Alias' 4 within
+    0.083 mm (a plain chord-length fit needs 5). The plain fit (fast) brackets the span count by doubling and
+    halving; the corrected fit needs at most as many spans and is searched by halving below that."""
     sc = _sc()
     P = np.asarray(pts, dtype=np.float64)
-    best = None
-    for spans in range(1, most + 1):
-        if len(P) < degree + spans + 1:
+    T = [tuple(q) for q in P]
+    most = max(1, min(most, len(P) - degree - 1))
+
+    def dev(c):
+        return max(float(np.linalg.norm(np.array(sc.curve_closest(c, tuple(q))[1]) - q)) for q in P)
+
+    def plain(s):
+        c = sc.curve_fit(T, degree, s)
+        return c, dev(c)
+
+    # smallest span count whose plain fit is within tol (doubling, then halving)
+    s, hi = 1, None
+    while s <= most:
+        c, d = plain(s)
+        if d <= tol:
+            hi = (s, c, d)
             break
-        c = geometric_fit([tuple(q) for q in P], degree, spans, 20)
-        dev = max(float(np.linalg.norm(np.array(sc.curve_closest(c, tuple(q))[1]) - q)) for q in P)
-        best = (c, spans, dev)
-        if dev <= tol:
-            break
-    return best
+        s *= 2
+    if hi is None:
+        c, d = plain(most)
+        hi = (most, c, d)
+        if d > tol:
+            return (geometric_fit(T, degree, most, 20), most, d)
+    lo = max(1, hi[0] // 2 + (1 if hi[0] > 1 else 0))     # hi[0] // 2 failed (or is 0)
+    while lo < hi[0]:
+        m = (lo + hi[0]) // 2
+        c, d = plain(m)
+        if d <= tol:
+            hi = (m, c, d)
+        else:
+            lo = m + 1
+    # the corrected fit within the bracket [1, plain spans]
+    best = hi
+    a, b = 1, hi[0]
+    while a <= b:
+        m = (a + b) // 2
+        c = geometric_fit(T, degree, m, 20)
+        d = dev(c)
+        if d <= tol:
+            if m <= best[0]:
+                best = (m, c, d)
+            b = m - 1
+        else:
+            a = m + 1
+    return (best[1], best[0], best[2])
+
+def _polyline_distance(p, P):
+    """Distance from the point p to the polyline P (n x 3)."""
+    a, b = P[:-1], P[1:]
+    ab = b - a
+    L = np.einsum("ij,ij->i", ab, ab)
+    t = np.clip(np.einsum("ij,ij->i", p - a, ab) / np.where(L > 0, L, 1.0), 0.0, 1.0)
+    return float(np.min(np.linalg.norm(a + ab * t[:, None] - p, axis=1))) if len(P) > 1 else float(np.linalg.norm(P[0] - p))
+
+
+def trim_edges(sc, S, uv, corner_deg=20.0):
+    """A trim loop (uv polyline of S) split into its edges at the corners (3D turns above corner_deg): a list
+    of uv polylines. A loop without corners is one closed edge."""
+    uv = list(uv)
+    if len(uv) > 2 and np.allclose(uv[0], uv[-1]):
+        uv = uv[:-1]
+    n = len(uv)
+    if n < 2:
+        return []
+    P = np.array(sc.surface_eval(S, uv)[0])
+    cos_lim = np.cos(np.radians(corner_deg))
+    corners = []
+    for i in range(n):
+        d0, d1 = P[i] - P[i - 1], P[(i + 1) % n] - P[i]
+        l0, l1 = np.linalg.norm(d0), np.linalg.norm(d1)
+        if l0 > 0 and l1 > 0 and float(d0 @ d1) / (l0 * l1) < cos_lim:
+            corners.append(i)
+    if not corners:
+        return [uv + [uv[0]]]
+    out = []
+    for a, b in zip(corners, corners[1:] + [corners[0] + n]):
+        out.append([uv[k % n] for k in range(a, b + 1)])
+    return out
+
+
+def densify_uv(uv, n):
+    """About n points along a uv polyline (straight in uv between its points, every original point kept)."""
+    uv = np.asarray(uv, dtype=np.float64)
+    seg = np.linalg.norm(np.diff(uv, axis=0), axis=1)
+    tot = float(seg.sum()) or 1.0
+    out = [tuple(uv[0])]
+    for k in range(len(seg)):
+        m = max(1, int(round(n * seg[k] / tot)))
+        for j in range(1, m + 1):
+            out.append(tuple(uv[k] + (uv[k + 1] - uv[k]) * j / m))
+    return out
 
 
 class SURFCORE_OT_curve_duplicate(bpy.types.Operator):
@@ -934,7 +1016,8 @@ class SURFCORE_OT_curve_duplicate(bpy.types.Operator):
     fit_tol: FloatProperty(name="Fit Tolerance", default=1e-4, min=1e-9, unit='LENGTH',
                            description="Curves on surface: the free curve lies this close to them (Alias: 0.1 mm)")
     isoparm: EnumProperty(name="Isoparm", default="AUTO", items=[
-        ("AUTO", "Auto", "The direction of the drawn isoparm nearest to the click (as clicking on an isoparm in Alias)"),
+        ("AUTO", "Auto", "A click on a trim edge duplicates the edge; elsewhere the isoparm through the click, in the "
+                         "direction of the drawn isoparm nearest to it (as clicking in Alias)"),
         ("U", "Constant U", "The isoparm at the clicked u (running along v)"),
         ("V", "Constant V", "The isoparm at the clicked v (running along u)")])
     parameter: FloatProperty(name="Parameter", default=0.5, min=0.0, max=1.0,
@@ -974,6 +1057,48 @@ class SURFCORE_OT_curve_duplicate(bpy.types.Operator):
                 const = "U" if dist_u <= dist_v else "V"
         return isoparm_curve(S, const, u if const == "U" else v), const, (u if const == "U" else v)
 
+    @staticmethod
+    def _pick_radius(context, ob):
+        """The pick radius at the click as a length: Pick > Edge's 14 pixels in the 3D view; without a view (a
+        script) 2 % of the surface's size."""
+        from .edges import PICK_RADIUS_PX
+        from .surftools import _pick_where
+        at = _pick_where.get(ob.name)
+        region, rv3d = getattr(context, "region", None), getattr(context, "region_data", None)
+        if at is not None and region is not None and rv3d is not None and getattr(region, "type", "") == 'WINDOW':
+            from bpy_extras import view3d_utils
+            from mathutils import Vector
+            p = Vector(at)
+            q = view3d_utils.location_3d_to_region_2d(region, rv3d, p)
+            if q is not None:
+                r = view3d_utils.region_2d_to_location_3d(region, rv3d, q + Vector((PICK_RADIUS_PX, 0.0)), p)
+                return float((r - p).length)
+        from . import surface_tuple
+        P = np.array(surface_tuple(ob, world=True)[6], dtype=np.float64)    # the world CVs
+        return 0.02 * float(np.linalg.norm(P.max(0) - P.min(0))) if len(P) else 0.0
+
+    def _trim_edge(self, ob, S):
+        """The trim edge of a trimmed surface nearest to the click: (uv polyline, 3D distance) or None. A trim loop
+        is split into edges where it turns by more than 20 degrees (Alias' trim edges run between vertices)."""
+        from .importing import TRIM_KEY
+        from .surftools import _pick_where
+        at = _pick_where.get(ob.name)
+        if at is None or TRIM_KEY not in ob:
+            return None
+        try:
+            loops = json.loads(ob[TRIM_KEY])["loops"]
+        except (ValueError, KeyError):
+            return None
+        best = None
+        for lp in loops:
+            uv = [tuple(map(float, q[:2])) for q in lp]
+            for seg in trim_edges(_sc(), S, uv):
+                P = np.array(_sc().surface_eval(S, densify_uv(seg, 200))[0])
+                d = _polyline_distance(np.array(at, dtype=np.float64), P)
+                if best is None or d < best[1]:
+                    best = (seg, d)
+        return best
+
     def execute(self, context):
         from . import is_surface, mm_per_unit, surface_tuple
         from .edges import edge_curve, picked
@@ -998,6 +1123,17 @@ class SURFCORE_OT_curve_duplicate(bpy.types.Operator):
         for ob in context.selected_objects:
             if is_surface(ob) and not ob.get("sc_display") and ob.name not in edged:
                 crv, const, t = self._isoparm(context, ob)
+                trim = self._trim_edge(ob, surface_tuple(ob, world=True)) if self.isoparm == "AUTO" else None
+                if trim is not None and trim[1] <= self._pick_radius(context, ob):
+                    # the click is nearer to a trim edge: a free curve from it, fitted as a curve on surface
+                    S = surface_tuple(ob, world=True)
+                    pts = _sc().surface_eval(S, densify_uv(trim[0], 400))[0]
+                    fit = fit_fewest_spans(pts, self.fit_tol)
+                    if fit is not None:
+                        made.append(new_curve(context, f"{ob.name} trim edge", fit[0], ob))
+                        notes.append(f"{ob.name}: trim edge, {fit[1]} span(s), within "
+                                     f"{fit[2] * mm_per_unit(context.scene):.3g} mm")
+                        continue
                 made.append(new_curve(context, f"{ob.name} iso {const.lower()}", crv, ob))
                 notes.append(f"{ob.name}: isoparm {const} = {t:.4g}")
         if not made:
@@ -1055,10 +1191,16 @@ def geometric_fit(pts, degree, spans, iterations=20):
     P = np.asarray(pts, dtype=np.float64)
     c = sc.curve_fit([tuple(p) for p in P], degree, spans)
     k = [0.0] * (degree + 1) + [i / spans for i in range(1, spans)] + [1.0] * (degree + 1)
+    # chord-length parameters to start; a point whose closest parameter jumps by more than a quarter of the
+    # range (on a closed curve: to the other end of the seam) keeps its last one
+    seg = np.linalg.norm(np.diff(P, axis=0), axis=1)
+    t_last = np.concatenate([[0.0], np.cumsum(seg)]) / (seg.sum() or 1.0)
     for _ in range(iterations):
         a, b = _domain(c)
         t = np.array([(sc.curve_closest(c, tuple(p))[0] - a) / ((b - a) or 1.0) for p in P])
+        t = np.where(np.abs(t - t_last) > 0.25, t_last, t)
         t[0], t[-1] = 0.0, 1.0
+        t_last = t
         A = basis_matrix(k, degree, t)
         n = A.shape[1]
         Q = np.zeros((n, 3))
