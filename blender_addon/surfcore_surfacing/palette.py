@@ -149,6 +149,7 @@ OBJECT_EDIT = [
     ("Close", {"CURVE": ("surfcore.curve_close", {}), "SURFACE": ("surfcore.surface_close", {})}),
     ("Query Edit", "surfcore.query_edit", {}),
     ("Smooth", {"CURVE": ("surfcore.curve_smooth", {}), "SURFACE": ("surfcore.smooth_hull", {})}),
+    ("Patch Precision", "surfcore.patch_precision", {}),
 ]
 
 SURFACES = [
@@ -259,6 +260,7 @@ LOCATORS = [
     ("Curve to Curve", "surfcore.dev_curve_curve", {}),
     ("Surface to Surface", "surfcore.dev_surface_surface", {}),
     ("Curve to Surface", "surfcore.dev_curve_surface", {}),
+    ("Object to Plane", "surfcore.object_to_plane", {}),
     ("-",),
     ("Curve Curvature", "surfcore.curve_curvature", {}),
     ("Gap Check", "surfcore.gap_check", {}),
@@ -623,6 +625,8 @@ class SURFCORE_PT_object_edit(_Tab, bpy.types.Panel):
         self.layout.separator(factor=0.4)
         from .layersymm import draw_box
         draw_box(self.layout, context)
+        from .groups import draw_box as _groups_box
+        _groups_box(self.layout, context)
 
 
 class SURFCORE_PT_surfaces(_Tab, bpy.types.Panel):
@@ -814,6 +818,7 @@ class SURFCORE_PT_settings(_Tab, bpy.types.Panel):
         col.label(text="Shift+Ctrl + mouse button: marking menus")
         col.operator("surfcore.mm_reload", icon='FILE_REFRESH')
         col.operator("surfcore.unlink", icon='UNLINKED')
+        self.layout.prop(sc_, "surfcore_isoparms")
         from .history import draw_box as _history_box
         _history_box(self.layout, context)
         col.operator("surfcore.add_patch", icon='SURFACE_NSURFACE')

@@ -1,13 +1,13 @@
 # Surfcore tool status
 
-Every tool of the Alias-style palette and the foundations, 225 in all, as of **v0.146.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
+Every tool of the Alias-style palette and the foundations, 227 in all, as of **v0.147.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
 
 ![status of all tools](status/summary.svg)
 
 | Scale | Meaning | Tools |
 |---|---|---|
 | 🟢 | Built and checked | 75 |
-| 🟩 | Prototype, smoke-tested | 76 |
+| 🟩 | Prototype, smoke-tested | 78 |
 | 🟨 | Built, not in the catalogue | 0 |
 | 🟧 | Partly built | 73 |
 | 🟥 | Not built | 1 |
@@ -216,6 +216,7 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟩 | Close |  |  | Detach, Insert, Offset, Close, Smooth: each for curves and surfaces. |
 | 🟧 | Query Edit |  |  | Query Edit, Transform CV. |
 | 🟩 | Smooth |  |  | Detach, Insert, Offset, Close, Smooth: each for curves and surfaces. |
+| 🟩 | Patch Precision | 0.147.0 |  | Isoparm display and Patch Precision (v0.147.0, isoparms.py; palette Settings > Show Isoparms, Object Edit > Patch Precision; Alias' tool clip: "Increases or decreases the number of descriptive isoparametric curves drawn on the picked surface"): with Show Isoparms on, every ... |
 
 </details>
 
@@ -358,6 +359,7 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟧 | Curve to Curve | 0.92.0 | [DIAGNOSTICS_2027.md](../alias_check/DIAGNOSTICS_2027.md) | Curve to Curve / Curve to Surface / Surface to Surface deviation and Surface / Curve Continuity (v0.92.0, diagnose.py; option names and defaults read in Alias, alias_check/DIAGNOSTICS_2027.md): deviation locators with min / max / mean labels (Show Min. / Max. on, Mean off) ... |
 | 🟧 | Surface to Surface | 0.92.0 | [DIAGNOSTICS_2027.md](../alias_check/DIAGNOSTICS_2027.md) | Curve to Curve / Curve to Surface / Surface to Surface deviation and Surface / Curve Continuity (v0.92.0, diagnose.py; option names and defaults read in Alias, alias_check/DIAGNOSTICS_2027.md): deviation locators with min / max / mean labels (Show Min. / Max. on, Mean off) ... |
 | 🟧 | Curve to Surface | 0.92.0 | [DIAGNOSTICS_2027.md](../alias_check/DIAGNOSTICS_2027.md) | Curve to Curve / Curve to Surface / Surface to Surface deviation and Surface / Curve Continuity (v0.92.0, diagnose.py; option names and defaults read in Alias, alias_check/DIAGNOSTICS_2027.md): deviation locators with min / max / mean labels (Show Min. / Max. on, Mean off) ... |
+| 🟩 | Object to Plane | 0.147.0 |  | Object to Plane (v0.147.0, diagnose.py, palette Locators after Curve to Surface; Alias' tool clip: "Adds a measurement showing the minimum and maximum deviation between a construction plane and a curve, surface, or mesh ... labeling the minimum, maximum, and mean ... a ... |
 | 🟧 | Curve Curvature | 0.105.0 |  | Surface and Curve Continuity, Highlights (zebra), Curvature (combs), Gap Check. Zebra: see Diagnostic Shade > Horizontal/Vertical. Gap Check v0.105.0 (Alias 2025+: "uses a guide curve to measure the gap between surfaces, and then displays the maximum and minimum gap values on ... |
 | 🟧 | Gap Check | 0.105.0 |  | Surface and Curve Continuity, Highlights (zebra), Curvature (combs), Gap Check. Zebra: see Diagnostic Shade > Horizontal/Vertical. Gap Check v0.105.0 (Alias 2025+: "uses a guide curve to measure the gap between surfaces, and then displays the maximum and minimum gap values on ... |
 

@@ -280,10 +280,70 @@ def curvature_data(context, live):
     return data, summary
 
 
+def plane_of(context, plane_name=None):
+    """(origin, unit normal, label) of the plane Object to Plane measures to: the named construction plane object
+    (its local Z), else the set construction plane, else the ground plane (world XY)."""
+    from .evaluate import CPLANE_KEY
+    ob = bpy.data.objects.get(plane_name) if plane_name else None
+    if ob is not None:
+        M = ob.matrix_world
+        n = np.array(M.to_3x3() @ __import__("mathutils").Vector((0, 0, 1)), dtype=float)
+        return np.array(M.translation, dtype=float), n / (np.linalg.norm(n) or 1.0), ob.name
+    if CPLANE_KEY in context.scene:
+        M = np.array(context.scene[CPLANE_KEY], dtype=float).reshape(4, 4)
+        n = M[:3, 2]
+        return M[:3, 3], n / (np.linalg.norm(n) or 1.0), "construction plane"
+    return np.zeros(3), np.array([0.0, 0.0, 1.0]), "ground plane"
+
+
+def object_samples(ob):
+    """World sample points of a curve, surface (inside its trim) or mesh; (points, comb kind 'CURVE' / 'GRID')."""
+    from . import is_surface
+    from .curveedit import world
+    from .curves import is_sc_curve
+    if is_sc_curve(ob):
+        return curve_samples(world(ob))[1], "CURVE"
+    if is_surface(ob):
+        S, loops = face_of(ob)
+        return surface_samples(S, loops)[1], "GRID"
+    if ob.type == 'MESH':
+        M = np.array(ob.matrix_world)
+        V = np.array([v.co[:] for v in ob.data.vertices], dtype=float)
+        return (V @ M[:3, :3].T + M[:3, 3]) if len(V) else V, "GRID"
+    return np.zeros((0, 3)), "GRID"
+
+
+def to_plane_data(context, live):
+    """Object to Plane: distances of the object's samples to the plane, min / max / mean, comb."""
+    ob = bpy.data.objects.get(live["inputs"][0])
+    if ob is None:
+        return "the object is missing"
+    P, comb_kind = object_samples(ob)
+    if not len(P):
+        return f"nothing to measure on {ob.name}"
+    o, n, label = plane_of(context, live.get("plane"))
+    sd = (P - o) @ n
+    Q = P - np.outer(sd, n)
+    d = np.abs(sd)
+    opts = dict(live["opts"])
+    ext = float(np.linalg.norm(P.max(axis=0) - P.min(axis=0)))
+    comb = opts.get("comb", True)
+    if comb_kind == "GRID":
+        opts["comb"] = False
+    data, summary = deviation_data(context, P, Q, d, opts, _length(P) if comb_kind == "CURVE" else ext)
+    if comb_kind == "GRID" and comb:
+        _surface_comb(data, P, Q, d, ext)
+    data["summary"] = summary = f"{summary} (to the {label})"
+    data["live"] = live
+    return data, summary
+
+
 def measured(context, live):
     """(data, summary) of a deviation spec, or a reason (str)."""
     if live["tool"] == "CURV":
         return curvature_data(context, live)
+    if live["tool"] == "PLANE":
+        return to_plane_data(context, live)
     res = measure(context, live)
     if isinstance(res, str):
         return res
@@ -829,9 +889,40 @@ class SURFCORE_OT_curve_curvature(bpy.types.Operator):
         return {'FINISHED'}
 
 
+class SURFCORE_OT_object_to_plane(_DeviationShow, bpy.types.Operator):
+    """Object to Plane (Alias: Locators > Deviation): the deviation between a construction plane and the picked
+    curves, surfaces or meshes (min, max, mean, comb); pick a construction plane too, else the set construction plane
+    (or the ground plane) is used"""
+    bl_idname = "surfcore.object_to_plane"
+    bl_label = "Object to Plane"
+    bl_options = {'REGISTER', 'UNDO'}
+    show_mean: BoolProperty(name="Show Mean", default=True, description="Alias: on")
+
+    def execute(self, context):
+        from . import is_surface
+        from .curves import is_sc_curve
+        from .prompts import _picked_inputs
+        picked = _picked_inputs(context)
+        planes = [o for o in picked if o.get("sc_construction") == "PLANE"]
+        obs = [o for o in picked if o.get("sc_construction") is None and not o.get("sc_display")
+               and (is_sc_curve(o) or is_surface(o) or o.type == 'MESH')]
+        if not obs:
+            self.report({'INFO'}, "Object to Plane: pick curves, surfaces or meshes (and a construction plane)")
+            return {'CANCELLED'}
+        out = []
+        for o in obs:
+            live = {"tool": "PLANE", "inputs": [o.name] + ([planes[0].name] if planes else []),
+                    "plane": planes[0].name if planes else None, "opts": self._opts()}
+            ob, summary = make_deviation(context, f"object_to_plane_{o.name}", live)
+            if ob is not None:
+                out.append(f"{o.name}: {summary}")
+        self.report({'INFO'}, "Object to Plane " + "; ".join(out))
+        return {'FINISHED'}
+
+
 CLASSES = (SURFCORE_OT_dev_curve_curve, SURFCORE_OT_dev_curve_surface, SURFCORE_OT_dev_surface_surface,
            SURFCORE_OT_surface_continuity, SURFCORE_OT_curve_continuity, SURFCORE_OT_gap_check,
-           SURFCORE_OT_curve_curvature)
+           SURFCORE_OT_curve_curvature, SURFCORE_OT_object_to_plane)
 
 
 def register():
