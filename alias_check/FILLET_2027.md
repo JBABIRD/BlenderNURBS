@@ -172,3 +172,32 @@ BiasSide1 at -0.5. Bias 0.5: symmetric, CVs on the tangent lines at 10 / 9.1772 
 from the corner (Knee Ratio 2: 10 / 9.1772 / 7.5803 / 5.9834). BiasSide1 0.5: asymmetric, wall side
 10 / 7.6331 / 5.4155 / 3.1809 / 1.5905, floor side 2.9368 / 5.8737 / 10. Bias -0.5 and 0.9 put CVs off
 the tangent lines (e.g. 0.9: (7.3047, 0.9608)). No rule found yet; not built.
+
+## Curvature Side 1 / Side 2 and curved inputs (Alias 2027.1 API, 2026-12-06)
+
+Planar corners: Curvature, CurvatureSide1 and CurvatureSide2 give identical sections (nothing to match).
+
+Curved floor z = 0.0025 (700 - x)^2 (degree 2, x 670..710; curvature radius 200 mm at the wall) and the flat
+wall x = 700, G2, form 0.5. Section CVs (x, z) in mm:
+- Tangent Offset (ball radius 10), Both = floor matched:
+  (689.4744, 0.277) (694.4188, 0.0168) (698.1319, -0.0259) (700, 1.5986) (700, 5.312) (700, 10.2631)
+- Tangent Offset, floor unmatched (CurvatureSide1 with the wall picked first, CurvatureSide2 with the floor
+  first: Side 1 / Side 2 = the first / second picked set):
+  (689.4744, 0.277) (694.4552, 0.0148) (698.1908, -0.1818) (700, 1.5347) (700, 5.2755) (700, 10.2631)
+- Center Radius 5, Both: (686.6092, 0.4483) (692.8851, 0.0281) (697.5967, -0.0412) (700, 1.9705) (700, 6.6825)
+  (700, 12.9725); its smallest radius of curvature is 5.0000 (at t 0.507; at t 0.5: 5.0053).
+- Center Radius 5, floor unmatched: (686.2526, 0.4725) (692.7345, 0.0269) (697.6079, -0.3081) (700, 1.9252)
+  (700, 6.8101) (700, 13.3074); radius 5.0000 at t 0.5, but its arms run 1 : 0.7518 : 0.5037 (the form's
+  rule: 1 : 0.75 : 0.5, kept exactly with a ball radius). Not explained.
+Rule (Tangent Offset, within 0.0001 mm): the Symmetric Fillet rule of 2026-12-05 - the matched side's third CV
+leaves the tangent line by 5/4 |k| a^2, its second arm keeps its length, a solved so that the arm across the
+corner stays form x a; an unmatched side keeps the planar CVs on its tangent line.
+Steeper floor (curvature radius 20 mm at the wall, about the fillet's size): Alias builds it; Surfcore v0.157.0
+built a section 0.2 mm off the floor's tangent (approximate offset surfaces put the ball centres off).
+
+Surfcore v0.158.0: G2 sections in the core use the rule (`curvature_section_g2`), Surface Fillet has the
+Curvature option (Both / Side 1 / Side 2), every ball centre is refined onto both surfaces (`ball_at`), and
+Center Radius solves the ball radius so that the actual section's smallest radius of curvature is the Center
+Radius (`ball_radius_for_center`). Against Alias: Tangent Offset 0.0001 mm (both cases), Center Radius
+Both 0.025 mm, floor unmatched 0.06 mm (the 0.5037 arms). Rust test
+`curvature_sides_on_a_curved_floor_as_alias`, smoke test. G3 with sides: the old lift, not measured.

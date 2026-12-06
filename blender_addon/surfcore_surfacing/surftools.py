@@ -1329,6 +1329,10 @@ class SURFCORE_OT_surface_fillet(_CurveTool, bpy.types.Operator):
     form: FloatProperty(name="Form Factor", default=0.5, min=0.1, max=2.0,
                         description="Shape of the section (Alias: 0.5; Alias takes 0.1 .. 2.0)")
     radius: FloatProperty(name="Radius", default=0.01, min=1e-6, unit='LENGTH')   # metres; Alias default 10 mm
+    curvature: EnumProperty(name="Curvature", items=[
+        ("BOTH", "Both sides", "The G2 / G3 section takes the curvature of both sets (Alias default)"),
+        ("SIDE1", "Side 1", "Only the first set's curvature; on the second set the section keeps to the tangent line"),
+        ("SIDE2", "Side 2", "Only the second set's curvature")], default="BOTH")
     knee_ratio: FloatProperty(name="Knee Ratio", default=1.0, min=0.5, max=100.0,
                               description="Lead section: its radius of curvature in the middle / the Radius (Alias: 1.0); "
                                           "larger values pull the middle toward the corner")
@@ -1366,6 +1370,12 @@ class SURFCORE_OT_surface_fillet(_CurveTool, bpy.types.Operator):
     def poll(cls, context):
         return context.mode == 'OBJECT'
 
+    def _section(self):
+        """The section name for the core: G2 / G3 with Curvature Side 1 / 2 get a suffix."""
+        if self.section in ("G2_CURVATURE", "G3_CURVATURE") and self.curvature != "BOTH":
+            return f"{self.section}_{self.curvature}"
+        return self.section
+
     def _shape(self):
         """The section's shape value for the core: the Knee Ratio for Lead, else the Form Factor."""
         return self.knee_ratio if self.section == "LEAD" else self.form
@@ -1396,6 +1406,8 @@ class SURFCORE_OT_surface_fillet(_CurveTool, bpy.types.Operator):
                 else:
                     # Alias: a chamfer's size is its Tangent Offset (the contacts of a ball of that radius)
                     col.prop(self, "radius", text="Tangent Offset" if self.section == "G0_CHAMFER" else "Radius")
+            if self.section in ("G2_CURVATURE", "G3_CURVATURE"):
+                col.prop(self, "curvature")
             if self.section == "LEAD":
                 col.prop(self, "knee_ratio")
             elif self.section not in ("G1_CIRCULAR", "G0_CHAMFER"):
@@ -1544,7 +1556,7 @@ class SURFCORE_OT_surface_fillet(_CurveTool, bpy.types.Operator):
             if not one_each:
                 self.report({'WARNING'}, "Surface Fillet: Arc (Chord) needs one surface per side")
                 return {'CANCELLED'}
-            return make_fillet(self, context, [A[0], B[0]], self.section, self.chord_distance, self._shape(), self.flip_a,
+            return make_fillet(self, context, [A[0], B[0]], self._section(), self.chord_distance, self._shape(), self.flip_a,
                                self.flip_b, self.trim, {"width": self.chordal_type})
         classic = self.section == "G1_CIRCULAR" or (self.section == "G1_TANGENT" and self.specify == "CENTER")
         if one_each and classic and not self.explicit_control and self.surface_type != "BEZIER":
@@ -1553,7 +1565,7 @@ class SURFCORE_OT_surface_fillet(_CurveTool, bpy.types.Operator):
             return make_fillet(self, context, [A[0], B[0]], self.section, r, self.form, self.flip_a, self.flip_b, self.trim)
         center = self.section not in ("G1_CIRCULAR", "G0_CHAMFER", "LEAD") and self.specify == "CENTER"
         ex = self.explicit_control
-        opts = {"section": self.section, "radius": self.center_radius if center else self.radius, "center": center,
+        opts = {"section": self._section(), "radius": self.center_radius if center else self.radius, "center": center,
                 "form": self._shape(), "surface_type": self.surface_type,
                 "degree_along": self.u_degree if ex else 5, "degree_across": self.v_degree if ex else 0,
                 "spans_along": self.spans if ex and self.uniform else 0,

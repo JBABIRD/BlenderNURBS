@@ -713,8 +713,13 @@ fn section_of(name: &str, form: f64) -> surfcore::build::Section {
     use surfcore::build::Section;
     match name {
         "G1_TANGENT" => Section::G1Tangent { form },
-        "G2_CURVATURE" => Section::Curvature { form: form.clamp(0.1, 2.0), m: 2 },
-        "G3_CURVATURE" => Section::Curvature { form: form.clamp(0.1, 2.0), m: 3 },
+        "G2_CURVATURE" => Section::Curvature { form: form.clamp(0.1, 2.0), m: 2, match_a: true, match_b: true },
+        "G3_CURVATURE" => Section::Curvature { form: form.clamp(0.1, 2.0), m: 3, match_a: true, match_b: true },
+        // Alias' Curvature Side 1 / Side 2: only the first / second set's curvature
+        "G2_CURVATURE_SIDE1" => Section::Curvature { form: form.clamp(0.1, 2.0), m: 2, match_a: true, match_b: false },
+        "G2_CURVATURE_SIDE2" => Section::Curvature { form: form.clamp(0.1, 2.0), m: 2, match_a: false, match_b: true },
+        "G3_CURVATURE_SIDE1" => Section::Curvature { form: form.clamp(0.1, 2.0), m: 3, match_a: true, match_b: false },
+        "G3_CURVATURE_SIDE2" => Section::Curvature { form: form.clamp(0.1, 2.0), m: 3, match_a: false, match_b: true },
         // G0 Chamfer: a straight section between the contacts
         "G0_CHAMFER" => Section::Fixed(vec![(1.0, 0.0), (0.0, 1.0)]),
         // Lead: the caller passes the Knee Ratio in place of the form factor
