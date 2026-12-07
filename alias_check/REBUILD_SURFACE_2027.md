@@ -46,3 +46,12 @@ core. Smoke test: the four Uniform cases and Reduce spans of a refined patch.
 
 The option box was restored (Reduce spans, Tolerance 1.0, U and V, Change Number of CVs off, Change Surf. Degree
 off, spans 3 3, degree 3 3).
+
+## Reduce spans: the rule (2026-12-07, exact)
+
+Test surface `rd_srf` (dev/smoke_test.py ALIAS_REDUCE["srf"]): the bicubic 3 x 3 test surface with u knot 1.5 and
+v knot 1.3 inserted, CV (3, 2) z + 0.5, CV (2, 3) z - 0.4. Removal errors (Rebuild Curve's rule, the largest of
+the lines across the knot): u 1.5 3.0, v 1.3 5.70; after removing u 1.5 the v error is 6.97, after removing v 1.3
+the u error 4.62. Alias, U and V: 2.9 mm 4 x 4 spans, 6 mm 3 x 4 (CVs identical, 3e-7 mm), 7.1 mm 3 x 3. So
+u first, then v, each with the curve rule on every line (v first would give 3 x 3 at 6 mm). V Only / U Only not
+tested. Surfcore since v0.161.0: surfedit.reduce_surface_spans (rational surfaces: the old refit).
