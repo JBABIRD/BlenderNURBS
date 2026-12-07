@@ -1,18 +1,18 @@
 # Surfcore tool status
 
-Every tool of the Alias-style palette and the foundations, 237 in all, as of **v0.166.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
+Every tool of the Alias-style palette and the foundations, 237 in all, as of **v0.167.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
 
 ![status of all tools](status/summary.svg)
 
 | Scale | Meaning | Tools |
 |---|---|---|
-| 🟢 | Built and checked | 82 |
-| 🟩 | Prototype, smoke-tested | 77 |
+| 🟢 | Built and checked | 83 |
+| 🟩 | Prototype, smoke-tested | 76 |
 | 🟨 | Built, not in the catalogue | 6 |
 | 🟧 | Partly built | 71 |
 | 🟥 | Not built | 1 |
 
-81 tools are compared with Alias 2027 (the reference data is in [alias_check](../alias_check)).
+84 tools are compared with Alias 2027 (the reference data is in [alias_check](../alias_check)).
 
 Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) · [Curves](#curves) · [Keypoint Curves](#keypoint-curves) · [Blend Curves](#blend-curves) · [Curve Edit](#curve-edit) · [Object Edit](#object-edit) · [Surfaces](#surfaces) · [Surface Edit](#surface-edit) · [Mesh](#mesh) · [Construction](#construction) · [Locators](#locators) · [Evaluate](#evaluate)
 
@@ -190,13 +190,13 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟢 | Stretch | 0.21.0 | [STRETCH_TRANSFORM_2027.md](../alias_check/STRETCH_TRANSFORM_2027.md) | Stretch (v0.21.0, checked in Alias, alias_check/STRETCH_TRANSFORM_2027.md): click a curve, drag its handles; parameter Locked (Alias' default): the curve moves by the polynomial through the handle displacements (exact, knots kept), CVs identical to Alias with 2, 3 handles; ... |
 | 🟢 | Break Curve at Inflections | 0.19.9 |  | Break Curve at Inflections (v0.19.9, checked in Alias: splits exactly at the inflection, the pieces replace the curve). |
 | 🟧 | Rebuild Curve | 0.162.0 | [REBUILD_2027.md](../alias_check/REBUILD_2027.md) | Rebuild Curve (v0.23.0, alias_check/REBUILD_2027.md): Alias' options (Rebuild Type Reduce spans (default, tolerance 1 mm) / Del multi-knots / Uniform knots with Change Number of CVs and Change Degree; Keep Originals on makes a new "rebuildcurve"). Reduce spans keeps the test ... |
-| 🟩 | Project Tangent |  |  | Project Tangent, Reverse Curve. |
+| 🟩 | Project Tangent |  | [PROJECT_TANGENT_2027.md](../alias_check/PROJECT_TANGENT_2027.md) | Project Tangent (alias_check/PROJECT_TANGENT_2027.md): Surfcore projects the end tangent into the surface's tangent plane and keeps its length, moving the second CV from the end. Alias 2027.1 does exactly that with its default handles (flat plane, and a surface curved in one ... |
 | 🟢 | Curve Planarize | 0.24.0 | [PLANARIZE_2027.md](../alias_check/PLANARIZE_2027.md) | Curve Planarize (v0.24.0, alias_check/PLANARIZE_2027.md): Alias' options (Best / Axis / User Defined Plane / View, Lock Ends on, Principal Plane, Keep Originals on). Best + Lock Ends identical to Alias on two 3D curves (ends, tangent, arc length to 4 decimals). Curves near ... |
-| 🟧 | Curve & COS Trim | 0.97.0 |  | Curve & COS Trim (v0.25.0): Alias' control window options Segment, Keep Originals (on), crossings as seen in orthographic views; pick the curve to trim on the part to keep, then the cutting curves or surfaces, Enter. Not built: Trim Type Range, Project Curves, history, the ... |
+| 🟧 | Curve & COS Trim | 0.167.0 | [CURVE_TRIM_2027.md](../alias_check/CURVE_TRIM_2027.md) | Curve & COS Trim (v0.25.0; v0.167.0 checked against Alias 2027.1, alias_check/CURVE_TRIM_2027.md: the kept piece has Alias' CVs exactly (split at the crossing), and the new curve is named trim_curve as in Alias; smoke test): Alias' control window options Segment, Keep ... |
 | 🟧 | Curve Section | 0.22.0 | [CURVE_SECTION_2027.md](../alias_check/CURVE_SECTION_2027.md) | Curve Section (v0.22.0, alias_check/CURVE_SECTION_2027.md): Alias' option window (Trim / Segment / Slice; Create Curve / Insert Edit Points / Insert Points; Geometry / Parameter / Distance; defaults Trim, Geometry). Geometry: the last picked curve or surface, or the ... |
 | 🟩 | Fit Curve | 0.56.0 | [FIT_CURVE_2027.md](../alias_check/FIT_CURVE_2027.md) | Fit Curve (Alias defaults: degree 3, 1 span). Checked in Alias (alias_check/FIT_CURVE_2027.md): Alias refits a picked curve geometrically (deviation 9.77 mm on the test; Surfcore's chord fit gave 11.92, since v0.56.0 a geometric fit with parameter corrections gives 10.91); ... |
 | 🟧 | Sort Sections | 0.22.0 |  | Sort Sections (v0.22.0): picked curves go to the collections X_sections, Y_sections, Z_sections, Other_sections by their constant coordinate. In Alias the tool did nothing with ordinary curves (it probably needs section data), so not compared. |
-| 🟩 | Reverse Curve |  |  | Project Tangent, Reverse Curve. |
+| 🟢 | Reverse Curve |  | [REVERSE_CURVE_2027.md](../alias_check/REVERSE_CURVE_2027.md) | Reverse Curve (checked in Alias 2027.1, alias_check/REVERSE_CURVE_2027.md): the same result as Alias (CVs reversed, knots mirrored about the domain, the curve changed in place, name kept). Alias' tool waits with Reverse Active / Reverse All buttons; Surfcore reverses the ... |
 
 </details>
 

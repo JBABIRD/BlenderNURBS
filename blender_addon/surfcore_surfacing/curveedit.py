@@ -1544,7 +1544,7 @@ class SURFCORE_OT_curve_trim(_Edit, bpy.types.Operator):
                 replace_curve(o, pc)
                 ob = o
             else:
-                ob = new_curve(context, o.name, pc, o)
+                ob = new_curve(context, "trim_curve", pc, o)      # Alias' name for a trimmed copy
             set_piece_cos(ob, o, rg)
             made.append(ob)
         history = self.history and not self.segment and self.keep_originals
