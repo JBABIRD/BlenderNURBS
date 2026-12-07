@@ -536,14 +536,19 @@ class SURFCORE_OT_curve_extend(_Edit, bpy.types.Operator):
         return {'FINISHED'}
 
 
-def offset_fit(crv, dist, normal, tol, per_span=48):
-    """Planar offset as Alias' Curve & COS Offset (Automatic): the exact offset points, sampled at the
-    original's parameters, fitted with the original's degree and knots (spans doubled only while the
-    deviation is above tol), ends on the exact offset and end tangent directions kept; one round of
-    parameter correction (as Alias: same span counts on the 1- and 3-span tests).
-    Returns (curve, spans, deviation). Checked in Alias: alias_check/OFFSET_2027.md."""
+def offset_fit(crv, dist, normal, tol, nseg=6):
+    """Planar offset as Alias' Curve & COS Offset (Automatic), alias_check/OFFSET_2027.md. Each span of the
+    result covers a parameter interval of the original (its 'breaks', at first the original's knots); it is
+    sampled at nseg equal steps of the original's parameter (Alias: 6), the samples being the exact offset
+    points; their parameters on the result add up the steps scaled by the speed ratio (offset chord / original
+    chord), and the result's knots are those parameters at the breaks; the CVs are the least-squares fit to
+    all samples with the first and last CV on the exact offset ends (no tangent constraint). This gives
+    Alias' knots and CVs (1e-5 mm) on its two recorded cases when the breaks are known. While a span is more
+    than tol from the true offset it is split in two (the worst span first); Alias splits elsewhere than the
+    middle (rule not found), so curves that need splits differ from Alias' by a fraction of a mm.
+    Returns (curve, spans, deviation)."""
     sc = _sc()
-    deg, k = crv[0], [float(x) for x in crv[1]]
+    deg = crv[0]
     a, b = _domain(crv)
     n = np.asarray(normal, dtype=np.float64)
     n = n / np.linalg.norm(n)
@@ -552,54 +557,49 @@ def offset_fit(crv, dist, normal, tol, per_span=48):
         p, d1 = sc.curve_eval(crv, float(u), 1)[:2]
         t = np.asarray(d1, dtype=np.float64)
         t = t / np.linalg.norm(t)
-        return np.asarray(p, dtype=np.float64) + dist * np.cross(n, t), t
+        p = np.asarray(p, dtype=np.float64)
+        return p, p + dist * np.cross(n, t)
 
-    knots = list(k)
+    def fit(breaks):
+        ts = [breaks[0]]
+        for lo, hi in zip(breaks, breaks[1:]):
+            ts += list(np.linspace(lo, hi, nseg + 1)[1:])
+        ts = np.array(ts)
+        CO = [exact(u) for u in ts]
+        C = np.array([c for c, _o in CO])
+        O = np.array([o for _c, o in CO])
+        dc = np.linalg.norm(np.diff(C, axis=0), axis=1)
+        do = np.linalg.norm(np.diff(O, axis=0), axis=1)
+        ratio = np.where(dc > 1e-300, do / np.maximum(dc, 1e-300), 1.0)
+        us = a + np.concatenate([[0.0], np.cumsum(np.diff(ts) * ratio)])
+        ku = list(us[::nseg])
+        knots = [ku[0]] * deg + ku + [ku[-1]] * deg
+        A = basis_matrix(knots, deg, us)
+        m = A.shape[1]
+        Q = np.zeros((m, 3))
+        Q[0], Q[-1] = O[0], O[-1]
+        if m > 2:
+            rhs = O - np.outer(A[:, 0], O[0]) - np.outer(A[:, -1], O[-1])
+            Q[1:-1] = np.linalg.lstsq(A[:, 1:-1], rhs, rcond=None)[0]
+        res = (deg, [float(x) for x in knots], [tuple(map(float, q)) for q in Q], None)
+        devs = []
+        for j in range(len(ku) - 1):
+            worst = 0.0
+            for u in np.linspace(ku[j], ku[j + 1], 25):
+                p = np.array(sc.curve_eval(res, float(u), 0)[0])
+                q = np.array(sc.curve_closest(crv, tuple(p))[1])
+                worst = max(worst, abs(float(np.linalg.norm(p - q)) - abs(dist)))
+            devs.append(worst)
+        return res, devs
+
+    breaks = sorted(set(float(x) for x in crv[1][deg:len(crv[1]) - deg]))
     while True:
-        ks = sorted(set(knots[deg:len(knots) - deg]))
-        us = []
-        for lo, hi in zip(ks, ks[1:]):
-            us += list(np.linspace(lo, hi, per_span, endpoint=False))
-        us.append(b)
-        us = np.array(us)
-        P = np.array([exact(u)[0] for u in us])
-        q0, t0 = exact(a)
-        q1, t1 = exact(b)
-        params = us.copy()
-        for rnd in range(2):          # the second round with the samples' parameters on the first fit
-            A = basis_matrix(knots, deg, params)
-            m = A.shape[1]
-            if m < 4:
-                Q = np.array([q0, q1])
-                break
-            # unknowns: alpha, beta (end tangent lengths) and the free interior CVs (3 each)
-            free = list(range(2, m - 2))
-            rhs = P - np.outer(A[:, 0] + A[:, 1], q0) - np.outer(A[:, m - 1] + A[:, m - 2], q1)
-            cols = [np.outer(A[:, 1], t0).ravel(), np.outer(A[:, m - 2], -t1).ravel()]
-            for j in free:
-                for c in range(3):
-                    e = np.zeros((len(us), 3))
-                    e[:, c] = A[:, j]
-                    cols.append(e.ravel())
-            sol = np.linalg.lstsq(np.column_stack(cols), rhs.ravel(), rcond=None)[0]
-            Q = np.zeros((m, 3))
-            Q[0], Q[m - 1] = q0, q1
-            Q[1] = q0 + sol[0] * t0
-            Q[m - 2] = q1 - sol[1] * t1
-            for i, j in enumerate(free):
-                Q[j] = sol[2 + 3 * i: 5 + 3 * i]
-            if rnd == 0:
-                first = (deg, list(knots), [tuple(map(float, q)) for q in Q], None)
-                params = np.array([sc.curve_closest(first, tuple(p))[0] for p in P])
-                params[0], params[-1] = a, b
-        res = (deg, list(knots), [tuple(map(float, q)) for q in Q], None)
-        dev = max(abs(float(np.linalg.norm(np.array(sc.curve_closest(crv, tuple(p))[1]) - np.array(p))) - abs(dist))
-                  for p in sc.curve_polyline(res, 32))
-        spans = len(ks) - 1
-        if dev <= tol or spans >= 256:
-            return res, spans, dev
-        mids = [0.5 * (lo + hi) for lo, hi in zip(ks, ks[1:])]
-        knots = sorted(knots + mids)
+        res, devs = fit(breaks)
+        dev = max(devs)
+        if dev <= tol or len(breaks) > 256:
+            return res, len(breaks) - 1, dev
+        j = int(np.argmax(devs))
+        breaks.insert(j + 1, 0.5 * (breaks[j] + breaks[j + 1]))
 
 
 def offset_curve(c, d, nrm, tol):
@@ -1640,7 +1640,8 @@ def trim_pieces(src, cutters, view, tol, plane=None):
                 hits = keep
             us += hits
         else:
-            us += curve_curve_hits(A, world(c), view, tol)
+            uvh = cos_cos_hits(src, c, A)
+            us += uvh if uvh is not None else curve_curve_hits(A, world(c), view, tol)
     if plane is not None:
         us += curve_plane_hits(A, plane[0], plane[1])
     if not us:
@@ -1657,6 +1658,48 @@ def trim_pieces(src, cutters, view, tol, plane=None):
         ranges = [(float(sc.curve_closest(A, tuple(sc.curve_eval(p, _domain(p)[0], 0)[0]))[0]),
                    float(sc.curve_closest(A, tuple(sc.curve_eval(p, _domain(p)[1], 0)[0]))[0])) for p in pieces]
     return us, pieces, ranges
+
+
+def cos_cos_hits(src, cutter, A=None):
+    """Two curves on the same surface cross where their (u, v) polylines cross (on the surface, whatever the
+    view): the parameters on the source's 3D curve A there; None when they are not both on one surface."""
+    import json
+    if COS_KEY_ not in src or COS_KEY_ not in cutter:
+        return None
+    da, db = json.loads(src[COS_KEY_]), json.loads(cutter[COS_KEY_])
+    if not da.get("surface") or da.get("surface") != db.get("surface"):
+        return None
+    s_ob = bpy.data.objects.get(da["surface"])
+    if s_ob is None:
+        return None
+    from . import surface_tuple
+    sc = _sc()
+    S = surface_tuple(s_ob, world=True)
+    A = world(src) if A is None else A
+    pa, pb = np.asarray(da["uv"], dtype=np.float64), np.asarray(db["uv"], dtype=np.float64)
+    hits = []
+    for i in range(len(pa) - 1):
+        a0, r = pa[i], pa[i + 1] - pa[i]
+        lo, hi = np.minimum(pa[i], pa[i + 1]), np.maximum(pa[i], pa[i + 1])
+        for j in range(len(pb) - 1):
+            b0, s = pb[j], pb[j + 1] - pb[j]
+            if (np.maximum(pb[j], pb[j + 1]) < lo - 1e-12).any() or (np.minimum(pb[j], pb[j + 1]) > hi + 1e-12).any():
+                continue
+            den = r[0] * s[1] - r[1] * s[0]
+            if abs(den) < 1e-300:
+                continue
+            w = b0 - a0
+            ta = (w[0] * s[1] - w[1] * s[0]) / den
+            tb = (w[0] * r[1] - w[1] * r[0]) / den
+            if -1e-12 <= ta <= 1 + 1e-12 and -1e-12 <= tb <= 1 + 1e-12:
+                hits.append(tuple(a0 + ta * r))
+    out = []
+    for uv in hits:
+        p = sc.surface_eval(S, [uv])[0][0]
+        u = float(sc.curve_closest(A, tuple(p))[0])
+        if not any(abs(u - x) < 1e-9 for x in out):
+            out.append(u)
+    return out
 
 
 def set_piece_cos(ob, src, rng):
