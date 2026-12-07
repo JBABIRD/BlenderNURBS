@@ -2,7 +2,7 @@
 <rect width='1216' height='230' rx='10' fill='#f6f8fa' stroke='#d0d7de'/>
 <text x='12' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='15' font-weight='600' fill='#1f2328'>Surface Edit</text>
 <text x='202' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='12' fill='#59636e'>19 tools</text>
-<g transform='translate(904,12)'><rect x='0.0' y='0' width='31.6' height='12' fill='#1a9850'><title>Built and checked: 2</title></rect><rect x='31.6' y='0' width='173.7' height='12' fill='#91cf60'><title>Prototype, smoke-tested: 11</title></rect><rect x='205.3' y='0' width='94.7' height='12' fill='#fc8d59'><title>Partly built: 6</title></rect></g>
+<g transform='translate(904,12)'><rect x='0.0' y='0' width='47.4' height='12' fill='#1a9850'><title>Built and checked: 3</title></rect><rect x='47.4' y='0' width='157.9' height='12' fill='#91cf60'><title>Prototype, smoke-tested: 10</title></rect><rect x='205.3' y='0' width='94.7' height='12' fill='#fc8d59'><title>Partly built: 6</title></rect></g>
 <g><title>Project: Prototype, smoke-tested, v0.67.0</title><rect x='12' y='34' width='232' height='40' rx='6' fill='#91cf60'/>
 <text x='22' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Project</text>
 <text x='22' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.67.0</text></g>
@@ -39,9 +39,9 @@
 <g><title>Planarize Hull: Prototype, smoke-tested</title><rect x='252' y='130' width='232' height='40' rx='6' fill='#91cf60'/>
 <text x='262' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Planarize Hull</text>
 <text x='262' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested</text></g>
-<g><title>Rebuild Surface: Prototype, smoke-tested</title><rect x='492' y='130' width='232' height='40' rx='6' fill='#91cf60'/>
-<text x='502' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Rebuild Surface</text>
-<text x='502' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested</text></g>
+<g><title>Rebuild Surface: Built and checked, v0.160.0</title><rect x='492' y='130' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='502' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Rebuild Surface</text>
+<text x='502' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.160.0 · Alias</text></g>
 <g><title>Fit Scan: Partly built, v0.52.0</title><rect x='732' y='130' width='232' height='40' rx='6' fill='#fc8d59'/>
 <text x='742' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a1400'>Fit Scan</text>
 <text x='742' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.52.0</text></g>

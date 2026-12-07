@@ -153,13 +153,15 @@ def basis_matrix(k, p, ts):
 
 
 def match_knots(crv, ref):
-    """Rebuild Curve > Match knots: the curve refitted (ends kept) to the reference curve's degree and knot
-    spacing, the reference's knots mapped onto the curve's own parameter range."""
+    """Rebuild Curve > Match knots as Alias 2027.1 (alias_check/REBUILD_2027.md, exact): the reference's knots
+    mapped onto the curve's own parameter range, the curve rebuilt on them by cv_space_fit (ends kept); the
+    result takes the reference's degree and knot values."""
     a, b = _domain(crv)
     ra, rb = _domain(ref)
     deg, kr = ref[0], [float(x) for x in ref[1]]
     knots = [a + (x - ra) / (rb - ra) * (b - a) for x in kr]
-    return fit_on_knots(crv, deg, knots)[0]
+    r = cv_space_fit(crv, deg, knots)
+    return (r[0], kr, r[2], r[3])
 
 
 def fit_on_knots(crv, deg, knots, per_span=24):
@@ -224,12 +226,73 @@ def delete_multi_knots(crv):
     return fit_on_knots(crv, deg, knots)[0]
 
 
+def _knot_union(ka, pa, kb, pb, p):
+    """The knot vector of degree p holding both curves exactly: each interior knot with the larger of its
+    multiplicities, a curve raised from degree q to p adding p - q to each of its interior knots."""
+    a, b = float(ka[0]), float(ka[-1])
+    eps = 1e-9 * max(b - a, 1.0)
+
+    def mults(k, q):
+        out = []
+        for x in [float(v) for v in k[q + 1:len(k) - q - 1]]:
+            if out and abs(out[-1][0] - x) <= eps:
+                out[-1][1] += 1
+            else:
+                out.append([x, 1])
+        return [(x, m + p - q) for x, m in out]
+
+    merged = []
+    for x, m in sorted(mults(ka, pa) + mults(kb, pb)):
+        if merged and abs(merged[-1][0] - x) <= eps:
+            merged[-1][1] = max(merged[-1][1], m)
+        else:
+            merged.append([x, m])
+    inner = [x for x, m in merged for _ in range(min(m, p))]
+    return [a] * (p + 1) + inner + [b] * (p + 1)
+
+
+def _respace(ka, pa, kb, pb):
+    """Matrix taking the CVs of a curve on (ka, pa) to its CVs on (kb, pb); exact when that space holds it
+    (a finer knot vector and/or a higher degree): least squares at enough points in every span."""
+    xs = sorted(set(float(x) for x in kb))
+    ts = []
+    for lo, hi in zip(xs, xs[1:]):
+        ts += list(np.linspace(lo, hi, 2 * pb + 3, endpoint=False))
+    ts.append(xs[-1])
+    return np.linalg.lstsq(basis_matrix(kb, pb, ts), basis_matrix(ka, pa, ts), rcond=None)[0]
+
+
+def cv_space_fit(crv, deg, knots):
+    """Alias' rebuild onto new knots (Rebuild Curve > Uniform knots, measured exactly in Alias 2027.1,
+    alias_check/REBUILD_2027.md): both the old and the new curve are written on the union of their knot vectors
+    (at the higher degree) and the new CVs are the least-squares fit of those control points, ends kept.
+    Exact against Alias for the same or a higher degree; for a lower degree the same construction is used
+    (Alias differs by up to 3 mm on its test there). Rational curves: the old fit on samples (fit_on_knots)."""
+    p0 = crv[0]
+    if crv[3] is not None and any(abs(float(w) - 1.0) > 1e-12 for w in crv[3]):
+        return fit_on_knots(crv, deg, knots)[0]
+    k0 = [float(x) for x in crv[1]]
+    knots = [float(x) for x in knots]
+    p = max(p0, deg)
+    U = _knot_union(k0, p0, knots, deg, p)
+    P = np.asarray(crv[2], dtype=np.float64)
+    target = _respace(k0, p0, U, p) @ P
+    R = _respace(knots, deg, U, p)
+    n = R.shape[1]
+    Q = np.zeros((n, P.shape[1]))
+    Q[0], Q[-1] = P[0], P[-1]
+    if n > 2:
+        rhs = target - np.outer(R[:, 0], Q[0]) - np.outer(R[:, -1], Q[-1])
+        Q[1:-1] = np.linalg.lstsq(R[:, 1:-1], rhs, rcond=None)[0]
+    return (deg, knots, [tuple(map(float, q)) for q in Q], None)
+
+
 def uniform_rebuild(crv, degree, spans):
-    """Alias Rebuild > Uniform knots: uniform knots over the same parameter range, least squares,
-    ends kept (Alias' own fit differs by a few mm on the test curve; alias_check/REBUILD_2027.md)."""
+    """Alias Rebuild > Uniform knots: uniform knots over the same parameter range, Alias' fit of the control
+    points on the union of the knots (cv_space_fit; exact against Alias 2027.1, alias_check/REBUILD_2027.md)."""
     a, b = _domain(crv)
     knots = [a] * (degree + 1) + [a + (b - a) * i / spans for i in range(1, spans)] + [b] * (degree + 1)
-    return fit_on_knots(crv, degree, knots)[0]
+    return cv_space_fit(crv, degree, knots)
 
 
 class SURFCORE_OT_curve_rebuild(_Edit, bpy.types.Operator):
@@ -1065,6 +1128,7 @@ class SURFCORE_OT_curve_duplicate(bpy.types.Operator):
         t = self.duplicate_type
         if t == "NONE":
             return crv, ""
+        fitted = pts is not None
         if pts is None:
             pts = _sc().curve_polyline(crv, 40)
         P = np.asarray(pts, dtype=np.float64)
@@ -1084,7 +1148,9 @@ class SURFCORE_OT_curve_duplicate(bpy.types.Operator):
         if t == "DEL_MULTI":
             return delete_multi_knots(crv), "Del multi-knots"
         if t == "UNIFORM":
-            return geometric_fit(P, deg, self.spans), f"Uniform knots: {self.spans} span(s)"
+            if fitted:
+                return geometric_fit(P, deg, self.spans), f"Uniform knots: {self.spans} span(s)"
+            return uniform_rebuild(crv, deg, self.spans), f"Uniform knots: {self.spans} span(s)"
         if ref is not None:
             return match_knots(crv, ref), "Match knots"
         return crv, ""

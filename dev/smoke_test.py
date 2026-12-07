@@ -3225,6 +3225,94 @@ def t_rebuild_match():
 
 
 
+def t_rebuild_uniform_alias():
+    """Rebuild Curve > Uniform knots as Alias 2027.1 (alias_check/REBUILD_2027.md, CVs read over the API): the
+    old and the new curve on the union of their knots, the control points fitted (ends kept). Test curve#3 to
+    2 spans (degree 3) and a curve with unit CVs to 2 spans degree 5."""
+    C3 = [(0, 200, 0), (100, 208.3333, 0), (200, 315.7407, 0), (300, 299.0741, 0), (400, 169.4444, 0), (500, 150, 0)]
+    K0 = [0, 0, 0, 0, 1, 2, 3, 3, 3, 3]
+    al3 = [(0, 200, 0), (143.75, 218.990318, 0), (250, 407.051324, 0), (356.25, 185.657012, 0), (500, 150, 0)]
+    A = ce.new_curve(ctx, "SMOKE_rbu_a", (3, K0, [tuple(np.array(q) * k) for q in C3], None))
+    seen = {o.name for o in bpy.data.objects}
+    pick([A])
+    r = bpy.ops.surfcore.curve_rebuild('EXEC_DEFAULT', rebuild_type="UNIFORM", change_cvs=True, spans=2)
+    new = [o for o in bpy.data.objects if o.name not in seen and o.name.startswith("rebuildcurve") and not o.get("sc_display") and not o.name.endswith(" curve")]
+    ok, info = r == {'FINISHED'} and len(new) == 1, f"{r} {len(new)}"
+    if ok:
+        c = ce.world(new[0])
+        d = float(np.abs(np.array(c[2]) / k - np.array(al3, dtype=float)).max()) if len(c[2]) == 5 else 1e9
+        ok, info = d < 1e-4, f"{len(c[2])} CVs, largest difference to Alias {d:.2e} mm"
+        for o in new:
+            for ch in list(o.children):
+                bpy.data.objects.remove(ch, do_unlink=True)
+            bpy.data.objects.remove(o, do_unlink=True)
+    check("Rebuild Curve, Uniform knots, 2 spans: Alias' CVs (within 0.0001 mm)", ok, info)
+    Ci = [(i * 100.0, 100.0 if i == 1 else 0.0, 100.0 if i == 2 else 0.0) for i in range(6)]
+    al5 = [(0, 0, 0), (91.090799, 96.09459, -5.416879), (196.525119, 32.906725, 97.68967), (250, -43.405961, 76.459697),
+           (303.474881, 19.180658, -23.584263), (408.909201, -3.722604, 4.400314), (500, 0, 0)]
+    r = ce.uniform_rebuild((3, [0, 0, 0, 0, 1, 2, 3, 3, 3, 3], Ci, None), 5, 2)
+    d = float(np.abs(np.array(r[2]) - np.array(al5)).max())
+    check("Rebuild Curve, Uniform knots, 2 spans degree 5: Alias' CVs", r[0] == 5 and d < 1e-4, f"{d:.2e} mm")
+    ref = [(x, 300.0, 0.0) for x in (0, 60, 150, 260, 380, 500)]
+    Cz = [(i * 100.0, 0.0, 100.0 if i == 1 else 0.0) for i in range(6)]
+    alm = [(0, 0, 0), (61.082176, 0, 69.592515), (201.278089, 0, 30.453824), (277.346272, 0, -20.130829),
+           (410.181605, 0, 3.922041), (500, 0, 0)]
+    r = ce.match_knots((3, [0, 0, 0, 0, 1, 2, 3, 3, 3, 3], Cz, None), (3, [0, 0, 0, 0, 1, 3.5, 5, 5, 5, 5], ref, None))
+    d = float(np.abs(np.array(r[2]) - np.array(alm)).max())
+    check("Rebuild Curve, Match knots (knots 0 1 3.5 5): Alias' CVs and knots", d < 1e-4 and list(r[1])[3:7] == [0, 1, 3.5, 5],
+          f"{d:.2e} mm, knots {list(r[1])}")
+
+
+ALIAS_REBUILD_SURFACE = {"UV":[[[0.0,0.0,0.0],[1.315789,143.421053,1.841719],[1.315789,250.0,9.407145],[1.315789,356.578947,-5.481688],[0.0,500.0,0.0]],[[143.75,1.859818,-8.214118],[143.421053,143.421053,40.505901],[143.421053,250.0,95.181255],[143.421053,356.578947,-11.692852],[143.75,498.140182,7.089526]],[[250.0,0.607287,7.21913],[250.0,143.421053,-35.752211],[250.0,250.0,-27.012282],[250.0,356.578947,-45.225895],[250.0,499.392713,-8.084514]],[[356.25,1.859818,-0.558644],[356.578947,143.421053,2.830485],[356.578947,250.0,34.406677],[356.578947,356.578947,-27.865499],[356.25,498.140182,-0.353684]],[[500.0,0.0,0.0],[498.684211,143.421053,-0.566097],[498.684211,250.0,-6.881335],[498.684211,356.578947,5.5731],[500.0,500.0,0.0]]],"U":[[[0.0,0.0,0.0],[1.315789,100.0,0.0],[1.315789,200.0,7.571996],[1.315789,300.0,0.0],[1.315789,400.0,-3.128103],[0.0,500.0,0.0]],[[143.75,0.0,0.0],[143.421053,100.0,0.0],[143.421053,200.0,112.14002],[143.421053,300.0,0.0],[143.421053,400.0,15.640516],[143.75,500.0,0.0]],[[250.0,0.0,0.0],[250.0,100.0,0.0],[250.0,200.0,-71.226415],[250.0,300.0,0.0],[250.0,400.0,-56.886792],[250.0,500.0,0.0]],[[356.25,0.0,0.0],[356.578947,100.0,0.0],[356.578947,200.0,21.350546],[356.578947,300.0,0.0],[356.578947,400.0,-19.885799],[356.25,500.0,0.0]],[[500.0,0.0,0.0],[498.684211,100.0,0.0],[498.684211,200.0,-4.270109],[498.684211,300.0,0.0],[498.684211,400.0,3.97716],[500.0,500.0,0.0]]],"V":[[[0.0,0.0,0.0],[0.0,143.421053,0.0],[0.0,250.0,0.0],[0.0,356.578947,0.0],[0.0,500.0,0.0]],[[100.0,1.315789,-6.6286],[100.0,143.421053,33.142999],[100.0,250.0,94.811321],[100.0,356.578947,-26.067527],[100.0,498.684211,5.213505]],[[200.0,1.315789,0.0],[200.0,143.421053,0.0],[200.0,250.0,0.0],[200.0,356.578947,0.0],[200.0,498.684211,0.0]],[[300.0,1.315789,2.562066],[300.0,143.421053,-12.810328],[300.0,250.0,42.735849],[300.0,356.578947,-67.284012],[300.0,498.684211,-4.543198]],[[400.0,1.315789,0.0],[400.0,143.421053,0.0],[400.0,250.0,0.0],[400.0,356.578947,0.0],[400.0,498.684211,0.0]],[[500.0,0.0,0.0],[500.0,143.421053,0.0],[500.0,250.0,0.0],[500.0,356.578947,0.0],[500.0,500.0,0.0]]],"UV53":[[[0.0,0.0,0.0],[-0.150382,143.421053,-0.18723],[-0.150382,250.0,-1.029089],[-0.150382,356.578947,0.628172],[0.0,500.0,0.0]],[[91.090799,1.934242,-6.256987],[91.151154,143.421053,31.363487],[91.151154,250.0,93.40883],[91.151154,356.578947,-28.26206],[91.090799,498.065758,4.809982]],[[196.525119,0.327604,-2.785499],[196.465997,143.421053,13.836126],[196.465997,250.0,20.680618],[196.465997,356.578947,7.536154],[196.525119,499.672396,2.787074]],[[250.0,2.464441,4.836155],[250.0,143.421053,-24.137445],[250.0,250.0,-8.392268],[250.0,356.578947,-40.127186],[250.0,497.535559,-5.736687]],[[303.474881,0.327604,1.231464],[303.534003,143.421053,-6.140504],[303.534003,250.0,60.226072],[303.534003,356.578947,-70.980481],[303.474881,499.672396,-3.43825]],[[408.909201,1.934242,0.107973],[408.848846,143.421053,-0.571756],[408.848846,250.0,-6.171781],[408.848846,356.578947,4.870297],[408.909201,498.065758,0.052021]],[[500.0,0.0,0.0],[500.150382,143.421053,0.08796],[500.150382,250.0,0.832529],[500.150382,356.578947,-0.635285],[500.0,500.0,0.0]]]}
+
+
+def t_rebuild_surface_alias():
+    """Rebuild Surface as Alias 2027.1 (alias_check/REBUILD_SURFACE_2027.md, CVs read over the API): a bicubic
+    3 x 3 span surface (CVs 100 mm apart, z 100 at CV (1, 2), -60 at (3, 4)) rebuilt with Uniform rebuild to
+    2 spans: U and V, U Only, V Only and U and V with degree 5 x 3; Reduce spans takes inserted knots out again."""
+    se = sys.modules[M + ".surfedit"]
+    K = [0, 0, 0, 0, 1, 2, 3, 3, 3, 3]
+    pts = []
+    for i in range(6):
+        for j in range(6):
+            z = 100.0 if (i, j) == (1, 2) else (-60.0 if (i, j) == (3, 4) else 0.0)
+            pts.append((i * 100.0 * k, j * 100.0 * k, z * k))
+    so = root.create_cage("SMOKE_rbs_surf", (3, 3, K, K, 6, 6, pts, None), [ctx.collection])
+    root.rebuild_display(so)
+
+    def run(**kw):
+        pick([so])
+        seen = {o.name for o in bpy.data.objects}
+        r = bpy.ops.surfcore.surface_rebuild('EXEC_DEFAULT', **kw)
+        new = [o for o in bpy.data.objects if o.name not in seen and o.name.startswith("rebuild") and "sc_surface" in o]
+        if r != {'FINISHED'} or len(new) != 1:
+            return None, f"{r} {[o.name for o in new]}"
+        S = root.surface_tuple(new[0], world=True)
+        for o in new:
+            for ch in list(o.children):
+                bpy.data.objects.remove(ch, do_unlink=True)
+            bpy.data.objects.remove(o, do_unlink=True)
+        return S, ""
+
+    for key, kw in (("UV", {}), ("U", {"direction": "U"}), ("V", {"direction": "V"}),
+                    ("UV53", {"change_degree": True, "du": 5, "dv": 3})):
+        S, info = run(rebuild_type="UNIFORM", change_cvs=True, su=2, sv=2, **kw)
+        ref = np.array(ALIAS_REBUILD_SURFACE[key], dtype=float)
+        ok = S is not None and (S[4], S[5]) == ref.shape[:2]
+        if ok:
+            d = float(np.abs(np.array(S[6]).reshape(ref.shape) / k - ref).max())
+            ok, info = d < 1e-4, f"degree {S[0]} x {S[1]}, {S[4]} x {S[5]} CVs, {d:.2e} mm from Alias"
+        check(f"Rebuild Surface, Uniform rebuild {key}: Alias' CVs (within 0.0001 mm)", ok, info)
+    # Reduce spans: a 1 x 1 span patch with knots inserted comes back to 1 x 1 (its CVs exactly)
+    B = (3, 3, [0, 0, 0, 0, 1, 1, 1, 1], [0, 0, 0, 0, 1, 1, 1, 1], 4, 4,
+         [(i * 0.1, j * 0.1, 0.03 * ((i in (1, 2)) and (j in (1, 2)))) for i in range(4) for j in range(4)], None)
+    R = sc.surface_insert_knot(sc.surface_insert_knot(B, "U", 0.4), "V", 0.7)
+    back = se.reduce_surface_spans(R, "UV", 1e-6)
+    d = float(np.abs(np.array(back[6]) - np.array(B[6])).max()) if back[4:6] == (4, 4) else None
+    check("Rebuild Surface, Reduce spans: inserted knots removed again (1 x 1 spans, the original CVs)",
+          d is not None and d < 1e-9, f"{back[4]} x {back[5]} CVs, {d}")
+
+
 def t_clay():
     """Diagnostic Shade > Clay w/ AO: Solid shading in the clay colour with cavity, the views' own settings back."""
     sce = ctx.scene
@@ -5533,7 +5621,7 @@ for _p in _user_settings:
         pass
 for name, fn in (("Add Points", t_add_points), ("Combine", t_combine), ("Stretch/Transform", t_stretch_transform),
                  ("Section/Sort", t_section_sort), ("Rebuild/Planarize/Offset", t_rebuild_planarize_offset),
-                 ("Blend", t_blend), ("Extend", t_extend), ("Attach", t_attach), ("Sketch", t_sketch), ("Surfaces", t_surfaces), ("Extrude tilt", t_extrude_tilt), ("History rebuilds", t_history_rebuilds),("Rail/Draft", t_rail_draft), ("Skin/Revolve/Square", t_skin_revolve_square), ("Surface offset", t_surface_offset), ("Symmetric fillet", t_symmetric_fillet), ("Symmetric fillet line", t_symmetric_fillet_line), ("Symmetric fillet G3", t_symmetric_fillet_g3), ("Symmetric fillet Alias CVs", t_symmetric_fillet_alias_cvs), ("Symmetric fillet curvature sides", t_symmetric_fillet_curvature_sides),("Measure", t_measure), ("Pick modes", t_pick_modes), ("Surface from mesh", t_surface_from_mesh), ("Edit point", t_edit_point), ("Variable offset", t_variable_offset), ("Combine surfaces", t_combine_surfaces), ("Geometry mapping", t_geometry_mapping), ("Intersect", t_intersect), ("Place", t_place), ("Mesh tools", t_mesh_tools), ("Bevel", t_bevel), ("Variable fillet", t_variable_fillet), ("Fillet retrim", t_fillet_retrim), ("Variable fillet mid", t_variable_fillet_mid), ("Variable fillet points", t_variable_fillet_points), ("Rotational scale", t_rotational_scale), ("Multi blend", t_multi_blend), ("Multi blend three", t_multi_blend_three), ("Multi blend five", t_multi_blend_five), ("Bridge fillet", t_bridge_fillet), ("Panel gap", t_panel_gap), ("Panel gap Alias", t_panel_gap_alias), ("Tubular offset Alias", t_tubular_offset_alias), ("Tubular offset groove", t_tubular_offset_groove), ("Stitch And Seam Alias", t_stitch_seam_alias), ("Pick COS over surface", t_pick_cos_over_surface), ("Variable fillet manipulators", t_variable_fillet_manipulators), ("Profile blend", t_profile_blend), ("Profile blend two", t_profile_blend_two), ("Freeform blend Alias", t_freeform_blend_alias), ("Duplicate curve Alias", t_duplicate_curve_alias), ("Duplicate curve trim edge", t_duplicate_curve_trim_edge), ("Duplicate curve types", t_duplicate_curve_types), ("Fillet curved Alias", t_fillet_curved_alias), ("Shell boolean", t_shell_boolean), ("Shell boolean pole", t_shell_boolean_pole), ("Alias ids", t_alias_ids), ("Structured IGES", t_structured_iges), ("Fillet sets", t_fillet_sets), ("4 Point Surface", t_four_point_surface), ("Diagnostics", t_diagnostics), ("Curve align", t_curve_align), ("CAD exchange", t_cad_exchange), ("Curve trim", t_curve_trim), ("Offset history", t_offset_history), ("Offset trim", t_offset_trim), ("Trim and offset batch", t_batch_trim_offset), ("Align compatible", t_align_compatible), ("Rail continuity", t_rail_continuity), ("Trim types", t_trim_types), ("Trim convert", t_trim_convert), ("Draft options", t_draft_options), ("Fillet trimmed input", t_fillet_trimmed_input), ("Evaluate trims", t_evaluate_trims), ("Rail three generations", t_rail_three_generations), ("Trim Alias", t_trim_alias), ("Trim Convert Alias", t_trim_convert_alias), ("Fillet width", t_fillet_width), ("Inside fast", t_inside_fast), ("Align face", t_align_face), ("Curvature eval", t_curvature_eval), ("Draft eval", t_draft_eval), ("Palette UI", t_palette_ui), ("Isophotes", t_isophotes), ("Pick tools", t_pick_tools), ("Iso Angle", t_iso_angle), ("Zebra", t_zebra), ("Orientation", t_orientation), ("Locators follow", t_locators_follow), ("COS offset", t_cos_offset), ("Rebuild match", t_rebuild_match), ("Clay", t_clay), ("Light tunnel", t_light_tunnel), ("User texture box mode", t_user_texture_box_mode), ("Pick reference", t_pick_reference), ("Symmetric modeling", t_symmetric_modeling), ("Layer symmetry", t_layer_symmetry), ("Layers", t_layers), ("Subdiv picks", t_subdiv_picks), ("Evaluation curves", t_eval_curves), ("Shade transparency", t_shade_transparency), ("Curve curvature", t_curve_curvature), ("Visual clip", t_visual_clip), ("Patch precision", t_patch_precision), ("Groups", t_groups), ("Object to plane", t_object_to_plane), ("Orient normals", t_orient_normals), ("Dynamic measurement", t_dynamic_measurement), ("Mesh to surface deviation", t_mesh_surface_deviation), ("Rigs", t_rigs), ("Personal marking menus", t_personal_marking_menus), ("Extend Free", t_extend_free), ("Extend Free picking", t_extend_free_view), ("Mesh cut", t_mesh_cut), ("Shell IGES B-rep", t_shell_iges_brep), ("Pick CV box", t_cv_box)):
+                 ("Blend", t_blend), ("Extend", t_extend), ("Attach", t_attach), ("Sketch", t_sketch), ("Surfaces", t_surfaces), ("Extrude tilt", t_extrude_tilt), ("History rebuilds", t_history_rebuilds),("Rail/Draft", t_rail_draft), ("Skin/Revolve/Square", t_skin_revolve_square), ("Surface offset", t_surface_offset), ("Symmetric fillet", t_symmetric_fillet), ("Symmetric fillet line", t_symmetric_fillet_line), ("Symmetric fillet G3", t_symmetric_fillet_g3), ("Symmetric fillet Alias CVs", t_symmetric_fillet_alias_cvs), ("Symmetric fillet curvature sides", t_symmetric_fillet_curvature_sides),("Measure", t_measure), ("Pick modes", t_pick_modes), ("Surface from mesh", t_surface_from_mesh), ("Edit point", t_edit_point), ("Variable offset", t_variable_offset), ("Combine surfaces", t_combine_surfaces), ("Geometry mapping", t_geometry_mapping), ("Intersect", t_intersect), ("Place", t_place), ("Mesh tools", t_mesh_tools), ("Bevel", t_bevel), ("Variable fillet", t_variable_fillet), ("Fillet retrim", t_fillet_retrim), ("Variable fillet mid", t_variable_fillet_mid), ("Variable fillet points", t_variable_fillet_points), ("Rotational scale", t_rotational_scale), ("Multi blend", t_multi_blend), ("Multi blend three", t_multi_blend_three), ("Multi blend five", t_multi_blend_five), ("Bridge fillet", t_bridge_fillet), ("Panel gap", t_panel_gap), ("Panel gap Alias", t_panel_gap_alias), ("Tubular offset Alias", t_tubular_offset_alias), ("Tubular offset groove", t_tubular_offset_groove), ("Stitch And Seam Alias", t_stitch_seam_alias), ("Pick COS over surface", t_pick_cos_over_surface), ("Variable fillet manipulators", t_variable_fillet_manipulators), ("Profile blend", t_profile_blend), ("Profile blend two", t_profile_blend_two), ("Freeform blend Alias", t_freeform_blend_alias), ("Duplicate curve Alias", t_duplicate_curve_alias), ("Duplicate curve trim edge", t_duplicate_curve_trim_edge), ("Duplicate curve types", t_duplicate_curve_types), ("Fillet curved Alias", t_fillet_curved_alias), ("Shell boolean", t_shell_boolean), ("Shell boolean pole", t_shell_boolean_pole), ("Alias ids", t_alias_ids), ("Structured IGES", t_structured_iges), ("Fillet sets", t_fillet_sets), ("4 Point Surface", t_four_point_surface), ("Diagnostics", t_diagnostics), ("Curve align", t_curve_align), ("CAD exchange", t_cad_exchange), ("Curve trim", t_curve_trim), ("Offset history", t_offset_history), ("Offset trim", t_offset_trim), ("Trim and offset batch", t_batch_trim_offset), ("Align compatible", t_align_compatible), ("Rail continuity", t_rail_continuity), ("Trim types", t_trim_types), ("Trim convert", t_trim_convert), ("Draft options", t_draft_options), ("Fillet trimmed input", t_fillet_trimmed_input), ("Evaluate trims", t_evaluate_trims), ("Rail three generations", t_rail_three_generations), ("Trim Alias", t_trim_alias), ("Trim Convert Alias", t_trim_convert_alias), ("Fillet width", t_fillet_width), ("Inside fast", t_inside_fast), ("Align face", t_align_face), ("Curvature eval", t_curvature_eval), ("Draft eval", t_draft_eval), ("Palette UI", t_palette_ui), ("Isophotes", t_isophotes), ("Pick tools", t_pick_tools), ("Iso Angle", t_iso_angle), ("Zebra", t_zebra), ("Orientation", t_orientation), ("Locators follow", t_locators_follow), ("COS offset", t_cos_offset), ("Rebuild match", t_rebuild_match), ("Rebuild uniform Alias", t_rebuild_uniform_alias), ("Rebuild surface Alias", t_rebuild_surface_alias), ("Clay", t_clay), ("Light tunnel", t_light_tunnel), ("User texture box mode", t_user_texture_box_mode), ("Pick reference", t_pick_reference), ("Symmetric modeling", t_symmetric_modeling), ("Layer symmetry", t_layer_symmetry), ("Layers", t_layers), ("Subdiv picks", t_subdiv_picks), ("Evaluation curves", t_eval_curves), ("Shade transparency", t_shade_transparency), ("Curve curvature", t_curve_curvature), ("Visual clip", t_visual_clip), ("Patch precision", t_patch_precision), ("Groups", t_groups), ("Object to plane", t_object_to_plane), ("Orient normals", t_orient_normals), ("Dynamic measurement", t_dynamic_measurement), ("Mesh to surface deviation", t_mesh_surface_deviation), ("Rigs", t_rigs), ("Personal marking menus", t_personal_marking_menus), ("Extend Free", t_extend_free), ("Extend Free picking", t_extend_free_view), ("Mesh cut", t_mesh_cut), ("Shell IGES B-rep", t_shell_iges_brep), ("Pick CV box", t_cv_box)):
     run(name, fn)
 # clean up: everything this test made (new objects), the section collections it created, the build state
 for o in [o for o in bpy.data.objects if o.name not in before]:

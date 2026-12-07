@@ -31,3 +31,45 @@ Surfcore: Reduce spans removes interior knots one at a time (the one that moves 
 while the curve stays within the tolerance (exact when a knot is removable: a 1-span curve refined to
 4 spans comes back to the original CVs, 0.000000 mm); Del multi-knots fits onto simple knots; Uniform
 knots is a least-squares fit with the ends kept. Curvature and Match knots are not built.
+
+## Uniform knots: the rule (Alias 2027.1, CVs read over the API, 2026-12-07)
+
+curve#3 built over the API (`rb_crv`, real knots 0 1 2 3), Rebuild Curve > Uniform knots, Change Number of
+CVs on, Number of Spans 2, picked, Go: `rebuildCurve` degree 3, knots 0 1 2, CVs (0, 200) (143.75, 218.990318)
+(250, 407.051324) (356.25, 185.657012) (500, 150) (the screen reading above was within 0.5 mm).
+
+Unit CVs (x = 100 i, y = 100 at CV 1, z = 100 at CV 2, else 0), Update: CVs (0,0,0) (143.75, 114.302885,
+31.370192) (250, -72.115385, 95.192308) (356.25, 20.552885, -24.879808) (500,0,0). The map is linear with
+rational weights over 832: new CV1 = [-276, 951, 261, -207, 171, -68] / 832 of the old CVs, the middle CV
+[224, -600, 792, 792, -600, 224] / 832.
+
+The rule (exact, 0.000000 mm): write the old curve and the new uniform curve on the union of both knot
+vectors (knot insertion; here 1/3, 1/2, 2/3) and fit the new curve's CVs so that its inserted control points
+are closest to the old curve's (least squares over control points, ends kept). Not a fit of the curves
+themselves (continuous or sampled least squares differs by 5 to 7 mm).
+
+Change Degree to 5 (2 spans): CVs (0,0,0) (91.090799, 96.09459, -5.416879) (196.525119, 32.906725, 97.68967)
+(250, -43.405961, 76.459697) (303.474881, 19.180658, -23.584263) (408.909201, -3.722604, 4.400314) (500,0,0):
+the same rule with the old curve degree-elevated to 5 first (the union then holds 1/3 and 2/3 three times):
+exact. Change Degree to 2: CVs (0,0,0) (191.294643, 60.484702, 80.838189) (308.705357, -29.917084, 2.489975)
+(500,0,0); not found (the new curve elevated to 3 and the same rule: 3.06 mm; a degree-2 union, two steps,
+continuous L2: 6 to 27 mm).
+
+Del multi-knots on a curve with a double knot (real knots 0 0 0 1 1 3 3 3, unit CVs): Alias returned the
+same curve with the knot inserted to full multiplicity (0 0 0 1 1 1 3 3 3, CVs unchanged plus (233.333, 0,
+66.667)), not a curve with simple knots. Not understood; Surfcore keeps its own Del multi-knots.
+
+Fit Curve (alias_check/FIT_CURVE_2027.md) is not this rule: the control-point fit gives 20 mm deviation,
+Alias 9.77 mm.
+
+Surfcore v0.160.0: Rebuild Curve > Uniform knots uses this rule (curveedit.cv_space_fit); Duplicate Curve's
+Uniform knots of a free curve too. Smoke test: both cases above to 0.0001 mm. The option box was restored
+(Reduce spans; Uniform: Change Number of CVs off, 3 spans, Change Degree off, degree 3).
+
+Match knots (2026-12-07): curve `mk_a` (x = 100 i, z = 100 at CV 1, real knots 0 1 2 3) and reference `mk_ref`
+(x = 0 60 150 260 380 500 at y = 300, real knots 0 1 3.5 5). Rebuild Type Match knots, pick mk_a, Go; prompt
+"Select a curve from which to get the knots/parameterization for rebuild.", pick mk_ref. Result: degree 3,
+real knots 0 1 3.5 5 (the reference's values), CVs (0,0,0) (61.082176, 0, 69.592515) (201.278089, 0, 30.453824)
+(277.346272, 0, -20.130829) (410.181605, 0, 3.922041) (500,0,0). The same rule with the reference's knots
+mapped onto the curve's range (0 0.6 2.1 3): exact (0.000000 mm); a least-squares fit of the curve was
+5.96 mm off (Surfcore before v0.160.0). Surfcore v0.160.0 uses the rule and the reference's knot values.
