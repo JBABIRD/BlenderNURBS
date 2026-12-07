@@ -58,6 +58,8 @@ continuous L2: 6 to 27 mm).
 Del multi-knots on a curve with a double knot (real knots 0 0 0 1 1 3 3 3, unit CVs): Alias returned the
 same curve with the knot inserted to full multiplicity (0 0 0 1 1 1 3 3 3, CVs unchanged plus (233.333, 0,
 66.667)), not a curve with simple knots. Not understood; Surfcore keeps its own Del multi-knots.
+(2026-12-07, later: repeated with the same curve, Del multi-knots gives simple knots, see below; the triple knot
+is what Reduce spans does with a double knot it cannot remove, so that first run was most likely Reduce spans.)
 
 Fit Curve (alias_check/FIT_CURVE_2027.md) is not this rule: the control-point fit gives 20 mm deviation,
 Alias 9.77 mm.
@@ -93,3 +95,24 @@ a_i = (u - k[i]) / (k[i+p+1] - k[i]) for i = first..last; the new CVs are Q[firs
 removal the sweep starts again from the left. Not tested: multiple knots, rational curves.
 
 Surfcore since v0.161.0: curveedit.reduce_spans / alias_remove_knot (rational curves: the old refit).
+
+## Double knots (2026-12-07, exact)
+
+Curves built over the API: curve #3 with the knot 1.5 inserted twice (`dm_exact`), the same with CV 4 y + 0.3
+(`dm_bump`, dev/smoke_test.py ALIAS_MULTI), the 4-span test curve (knot 1.5, error 3.0) with 1.5 inserted once
+more (`dm_half`), and the unit-CV curve with knots 0 1 1 3 (`dm_old`).
+
+Reduce spans:
+- dm_exact, 1 mm: both copies go, the original curve #3 comes back.
+- dm_bump: the first copy's error (the rule above, s = 2) is 1.2. At 1.21 mm both copies go (3 spans); at 1.19 mm
+  Alias returns the knot raised to triple: knots 0 1 1.5 1.5 1.5 2 3, CVs as before plus (250, 300.149991), the
+  midpoint of its neighbours (plain insertion, shape unchanged).
+- dm_half, 1 mm: one copy goes (error 0), the simple knot stays (error 3.0): the 4-span curve with its CVs.
+So: the left-to-right sweep removes copies one at a time; a knot left with multiplicity between 2 and degree - 1
+is then raised to full multiplicity (Surfcore v0.162.0: curveedit.reduce_spans).
+
+Del multi-knots (no options besides the Control Options): dm_bump gives a simple knot 1.5 with CVs (175, 288.853556)
+(250, 307.6074) (325, 266.701969): Rebuild's rule (cv_space_fit onto the same knots with the double knot simple)
+to 0.000000 mm; dm_half gives curve #3 back exactly; dm_old gives knots 0 1 3 and CVs (119.354839, 74.193548,
+38.709677) (274.193548, -32.258065, 48.387097) (395.16129, 6.451613, -9.677419), the same rule to 5e-7 mm.
+Surfcore v0.162.0: curveedit.delete_multi_knots uses cv_space_fit (before: a fit on samples).
