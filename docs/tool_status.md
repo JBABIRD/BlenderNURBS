@@ -1,18 +1,18 @@
 # Surfcore tool status
 
-Every tool of the Alias-style palette and the foundations, 237 in all, as of **v0.165.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
+Every tool of the Alias-style palette and the foundations, 237 in all, as of **v0.166.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
 
 ![status of all tools](status/summary.svg)
 
 | Scale | Meaning | Tools |
 |---|---|---|
-| 🟢 | Built and checked | 80 |
-| 🟩 | Prototype, smoke-tested | 80 |
+| 🟢 | Built and checked | 82 |
+| 🟩 | Prototype, smoke-tested | 77 |
 | 🟨 | Built, not in the catalogue | 6 |
-| 🟧 | Partly built | 70 |
+| 🟧 | Partly built | 71 |
 | 🟥 | Not built | 1 |
 
-67 tools are compared with Alias 2027 (the reference data is in [alias_check](../alias_check)).
+81 tools are compared with Alias 2027 (the reference data is in [alias_check](../alias_check)).
 
 Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) · [Curves](#curves) · [Keypoint Curves](#keypoint-curves) · [Blend Curves](#blend-curves) · [Curve Edit](#curve-edit) · [Object Edit](#object-edit) · [Surfaces](#surfaces) · [Surface Edit](#surface-edit) · [Mesh](#mesh) · [Construction](#construction) · [Locators](#locators) · [Evaluate](#evaluate)
 
@@ -141,21 +141,21 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 
 | | Tool | Version | Alias | Note |
 |---|---|---|---|---|
-| 🟢 | Circular Arc |  |  | Circular Arc, Ellipse, Rectangle, Arc (three Point), Arc (two Point), Arc Tangent to Curve, Line, Polyline, Parallel Line, Line Tangent to Curve, Line Perpendicular. |
-| 🟢 | Ellipse |  |  | Circular Arc, Ellipse, Rectangle, Arc (three Point), Arc (two Point), Arc Tangent to Curve, Line, Polyline, Parallel Line, Line Tangent to Curve, Line Perpendicular. |
-| 🟢 | Rectangle |  |  | Circular Arc, Ellipse, Rectangle, Arc (three Point), Arc (two Point), Arc Tangent to Curve, Line, Polyline, Parallel Line, Line Tangent to Curve, Line Perpendicular. |
-| 🟢 | Arc (three Point) |  |  | Circular Arc, Ellipse, Rectangle, Arc (three Point), Arc (two Point), Arc Tangent to Curve, Line, Polyline, Parallel Line, Line Tangent to Curve, Line Perpendicular. |
-| 🟢 | Arc (two Point) |  |  | Circular Arc, Ellipse, Rectangle, Arc (three Point), Arc (two Point), Arc Tangent to Curve, Line, Polyline, Parallel Line, Line Tangent to Curve, Line Perpendicular. |
-| 🟢 | Arc Tangent to Curve |  |  | Circular Arc, Ellipse, Rectangle, Arc (three Point), Arc (two Point), Arc Tangent to Curve, Line, Polyline, Parallel Line, Line Tangent to Curve, Line Perpendicular. |
-| 🟩 | Concentric Arc |  |  | Concentric Arc: an arc gives a true concentric arc of degree 6, 1 span. |
-| 🟢 | Line |  |  | Circular Arc, Ellipse, Rectangle, Arc (three Point), Arc (two Point), Arc Tangent to Curve, Line, Polyline, Parallel Line, Line Tangent to Curve, Line Perpendicular. |
-| 🟢 | Polyline |  |  | Circular Arc, Ellipse, Rectangle, Arc (three Point), Arc (two Point), Arc Tangent to Curve, Line, Polyline, Parallel Line, Line Tangent to Curve, Line Perpendicular. |
-| 🟢 | Parallel Line |  |  | Circular Arc, Ellipse, Rectangle, Arc (three Point), Arc (two Point), Arc Tangent to Curve, Line, Polyline, Parallel Line, Line Tangent to Curve, Line Perpendicular. |
-| 🟩 | Line at Angle |  |  | Line at Angle, Line Tangent From/to Curve, Line-arc. |
-| 🟢 | Line Tangent to Curve |  |  | Circular Arc, Ellipse, Rectangle, Arc (three Point), Arc (two Point), Arc Tangent to Curve, Line, Polyline, Parallel Line, Line Tangent to Curve, Line Perpendicular. |
-| 🟩 | Line Tangent From/to Curve |  |  | Line at Angle, Line Tangent From/to Curve, Line-arc. |
-| 🟢 | Line Perpendicular |  |  | Circular Arc, Ellipse, Rectangle, Arc (three Point), Arc (two Point), Arc Tangent to Curve, Line, Polyline, Parallel Line, Line Tangent to Curve, Line Perpendicular. |
-| 🟩 | Line-arc |  |  | Line at Angle, Line Tangent From/to Curve, Line-arc. |
+| 🟢 | Circular Arc |  | [KEYPOINT_LINES_2027.md](../alias_check/KEYPOINT_LINES_2027.md) | Circular Arc, Ellipse, Rectangle, Arc (three Point), Arc (two Point), Arc Tangent to Curve, Line, Polyline, Parallel Line, Line Tangent to Curve, Line Perpendicular. (2026-12-07: Alias' degree-6 Arc (three Point) lies on the same circle, but its inner CVs differ from ... |
+| 🟢 | Ellipse |  | [KEYPOINT_LINES_2027.md](../alias_check/KEYPOINT_LINES_2027.md) | Circular Arc, Ellipse, Rectangle, Arc (three Point), Arc (two Point), Arc Tangent to Curve, Line, Polyline, Parallel Line, Line Tangent to Curve, Line Perpendicular. (2026-12-07: Alias' degree-6 Arc (three Point) lies on the same circle, but its inner CVs differ from ... |
+| 🟢 | Rectangle |  | [KEYPOINT_LINES_2027.md](../alias_check/KEYPOINT_LINES_2027.md) | Circular Arc, Ellipse, Rectangle, Arc (three Point), Arc (two Point), Arc Tangent to Curve, Line, Polyline, Parallel Line, Line Tangent to Curve, Line Perpendicular. (2026-12-07: Alias' degree-6 Arc (three Point) lies on the same circle, but its inner CVs differ from ... |
+| 🟢 | Arc (three Point) |  | [KEYPOINT_LINES_2027.md](../alias_check/KEYPOINT_LINES_2027.md) | Circular Arc, Ellipse, Rectangle, Arc (three Point), Arc (two Point), Arc Tangent to Curve, Line, Polyline, Parallel Line, Line Tangent to Curve, Line Perpendicular. (2026-12-07: Alias' degree-6 Arc (three Point) lies on the same circle, but its inner CVs differ from ... |
+| 🟢 | Arc (two Point) |  | [KEYPOINT_LINES_2027.md](../alias_check/KEYPOINT_LINES_2027.md) | Circular Arc, Ellipse, Rectangle, Arc (three Point), Arc (two Point), Arc Tangent to Curve, Line, Polyline, Parallel Line, Line Tangent to Curve, Line Perpendicular. (2026-12-07: Alias' degree-6 Arc (three Point) lies on the same circle, but its inner CVs differ from ... |
+| 🟢 | Arc Tangent to Curve |  | [KEYPOINT_LINES_2027.md](../alias_check/KEYPOINT_LINES_2027.md) | Circular Arc, Ellipse, Rectangle, Arc (three Point), Arc (two Point), Arc Tangent to Curve, Line, Polyline, Parallel Line, Line Tangent to Curve, Line Perpendicular. (2026-12-07: Alias' degree-6 Arc (three Point) lies on the same circle, but its inner CVs differ from ... |
+| 🟧 | Concentric Arc | 0.166.0 | [KEYPOINT_LINES_2027.md](../alias_check/KEYPOINT_LINES_2027.md) | Concentric Arc (v0.166.0, alias_check/KEYPOINT_LINES_2027.md): as Alias, click an arc, then the start point (radius and start), then the end point (end angle); the new arc turns the same way as the picked arc, degree 6, 1 span; a curve that is not an arc is refused. Smoke ... |
+| 🟢 | Line |  | [KEYPOINT_LINES_2027.md](../alias_check/KEYPOINT_LINES_2027.md) | Circular Arc, Ellipse, Rectangle, Arc (three Point), Arc (two Point), Arc Tangent to Curve, Line, Polyline, Parallel Line, Line Tangent to Curve, Line Perpendicular. (2026-12-07: Alias' degree-6 Arc (three Point) lies on the same circle, but its inner CVs differ from ... |
+| 🟢 | Polyline |  | [KEYPOINT_LINES_2027.md](../alias_check/KEYPOINT_LINES_2027.md) | Circular Arc, Ellipse, Rectangle, Arc (three Point), Arc (two Point), Arc Tangent to Curve, Line, Polyline, Parallel Line, Line Tangent to Curve, Line Perpendicular. (2026-12-07: Alias' degree-6 Arc (three Point) lies on the same circle, but its inner CVs differ from ... |
+| 🟢 | Parallel Line |  | [KEYPOINT_LINES_2027.md](../alias_check/KEYPOINT_LINES_2027.md) | Circular Arc, Ellipse, Rectangle, Arc (three Point), Arc (two Point), Arc Tangent to Curve, Line, Polyline, Parallel Line, Line Tangent to Curve, Line Perpendicular. (2026-12-07: Alias' degree-6 Arc (three Point) lies on the same circle, but its inner CVs differ from ... |
+| 🟢 | Line at Angle | 0.166.0 | [KEYPOINT_LINES_2027.md](../alias_check/KEYPOINT_LINES_2027.md) | Line at Angle (v0.166.0, alias_check/KEYPOINT_LINES_2027.md): as Alias, click a curve (the line starts at its nearest point), then the end; the line runs at the Angle option (Alias: typed, 0 by default) to the curve's tangent there, counter-clockwise in the view; degree 1. ... |
+| 🟢 | Line Tangent to Curve |  | [KEYPOINT_LINES_2027.md](../alias_check/KEYPOINT_LINES_2027.md) | Circular Arc, Ellipse, Rectangle, Arc (three Point), Arc (two Point), Arc Tangent to Curve, Line, Polyline, Parallel Line, Line Tangent to Curve, Line Perpendicular. (2026-12-07: Alias' degree-6 Arc (three Point) lies on the same circle, but its inner CVs differ from ... |
+| 🟩 | Line Tangent From/to Curve |  |  | Line Tangent From/to Curve. (Alias' tangent-line tools accept only keypoint arcs and circles; Surfcore any curve.) |
+| 🟢 | Line Perpendicular |  | [KEYPOINT_LINES_2027.md](../alias_check/KEYPOINT_LINES_2027.md) | Circular Arc, Ellipse, Rectangle, Arc (three Point), Arc (two Point), Arc Tangent to Curve, Line, Polyline, Parallel Line, Line Tangent to Curve, Line Perpendicular. (2026-12-07: Alias' degree-6 Arc (three Point) lies on the same circle, but its inner CVs differ from ... |
+| 🟢 | Line-arc | 0.166.0 | [KEYPOINT_LINES_2027.md](../alias_check/KEYPOINT_LINES_2027.md) | Line-arc (v0.166.0, alias_check/KEYPOINT_LINES_2027.md): rebuilt as Alias: the start, then the ends of a line, a tangent arc, a line ... in turn (Enter to finish); one degree-5 curve, lines of parameter width 1, each arc 8 C2 quintic pieces over its angle, multiplicity 5 ... |
 | 🟩 | Break Curve at Keypoint |  |  | Break Curve at Keypoint and Join Curves: use the curve Break/Join tools. |
 | 🟩 | Join Curves |  |  | Break Curve at Keypoint and Join Curves: use the curve Break/Join tools. |
 | 🟧 | Drag Keypoints | 0.32.0 |  | Drag Keypoints (v0.32.0): workspace tool; drag the keypoints (circles) of lines, polylines, arcs, circles, ellipses, rectangles ...; the curve is rebuilt from them (an arc stays an arc), with snapping and history. Points picked on other curves stay; a curve edited after ... |

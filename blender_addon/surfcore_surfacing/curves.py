@@ -377,13 +377,20 @@ def _construct(ob, kind, local, d, settings, sc):
         end_l = np.array(to_local(ob, [tuple(end_w)])[0])
         return sc.curve_from_cvs([tuple(P[0]), tuple(end_l)], 1, "chord")
     if kind == "LANGLE":
-        if len(P) < 2:
+        # Alias: the line starts at the picked curve's point and runs at the angle to its tangent there
+        # (counter-clockwise about the view / construction plane normal); the end click sets the length
+        crv, u = _ref_curve(ob, 0)
+        if crv is None or len(P) < 2:
             return None
-        e1, e2 = _plane_axes(nrm)
+        s_w, d1 = (np.array(v, dtype=np.float64) for v in sc.curve_eval(crv, u, 1)[:2])
+        n = _unit(nrm)
+        t = _unit(d1 - n * np.dot(d1, n))
         a = math.radians(settings.line_angle)
-        dirv = math.cos(a) * e1 + math.sin(a) * e2
-        e_ = P[0] + dirv * float(np.dot(P[1] - P[0], dirv))
-        return sc.curve_from_cvs([tuple(P[0]), tuple(e_)], 1, "chord")
+        dirv = math.cos(a) * t + math.sin(a) * np.cross(n, t)
+        e_w = np.array(to_world(ob, [tuple(P[1])])[0])
+        end_w = s_w + dirv * float(np.dot(e_w - s_w, dirv))
+        ls, le = to_local(ob, [tuple(s_w), tuple(end_w)])
+        return sc.curve_from_cvs([ls, le], 1, "chord")
     if kind == "LTAN2":
         c1, u1 = _ref_curve(ob, 0)
         c2, u2 = _ref_curve(ob, 1)
@@ -405,24 +412,19 @@ def _construct(ob, kind, local, d, settings, sc):
         la, lb = to_local(ob, [tuple(a), tuple(b)])
         return sc.curve_from_cvs([la, lb], 1, "chord")
     if kind == "OFFPT":
+        # Alias' Concentric arc: an arc, then the start point (radius and start), then the end point (end angle);
+        # the new arc turns the same way as the picked one, degree 6, 1 span
         crv, u = _ref_curve(ob, 0)
-        if crv is None or len(P) < 2:
+        if crv is None or len(P) < 3:
             return None
-        through = np.array(to_world(ob, [tuple(P[1])])[0])
-        arc = _concentric_arc(sc, crv, through, settings)
-        if arc is not None:                 # Alias Concentric Arc: same centre, degree 6, 1 span
-            return (arc[0], arc[1], to_local(ob, arc[2]), arc[3])
-        uu, foot = sc.curve_closest(crv, tuple(through))
-        d0, d1 = sc.curve_eval(crv, uu, 1)[:2]
-        side = np.cross(nrm, np.array(d1))
-        dist = float(np.dot(through - np.array(foot), _unit(side)))
-        try:
-            off = sc.curve_offset(crv, dist, tuple(nrm))
-        except ValueError:
+        s_w, e_w = to_world(ob, [tuple(P[1]), tuple(P[2])])
+        arc = _concentric_arc(sc, crv, np.array(s_w), np.array(e_w))
+        if arc is None:
+            ob["sc_report"] = "Concentric Arc: pick an arc"
             return None
-        return (off[0], off[1], to_local(ob, off[2]), off[3])
+        return (arc[0], arc[1], to_local(ob, arc[2]), arc[3])
     if kind == "LINEARC":
-        return _line_arc(P, settings.linearc_radius, sc)
+        return _line_arc(P, nrm, sc)
     if kind == "LPAR":
         crv, u = _ref_curve(ob, 0)
         if crv is None or len(P) < 3:
@@ -434,35 +436,41 @@ def _construct(ob, kind, local, d, settings, sc):
     return None
 
 
-def _concentric_arc(sc, crv, through, settings):
-    """If crv is a circular arc: the arc with the same centre and sweep through `through`."""
+def _concentric_arc(sc, crv, start, end):
+    """If crv is a circular arc: the arc with the same centre from `start` (its radius) to the direction of `end`,
+    turning the same way as crv (Alias' Concentric arc: degree 6, 1 span)."""
     k = crv[1]
     a, b = k[crv[0]], k[len(k) - crv[0] - 1]
     pts = [np.array(sc.curve_eval(crv, a + (b - a) * t, 0)[0]) for t in (0.0, 0.25, 0.5, 0.75, 1.0)]
     p0, pm, p1 = pts[0], pts[2], pts[4]
-    n = np.cross(pm - p0, p1 - p0)
+    n = np.cross(pm - p0, p1 - p0)          # the arc turns counter-clockwise about n
     if np.linalg.norm(n) < 1e-12:
         return None
     n /= np.linalg.norm(n)
-    # circle through p0, pm, p1
     A = np.array([pm - p0, p1 - p0, n])
     rhs = np.array([np.dot(pm - p0, pm + p0) / 2, np.dot(p1 - p0, p1 + p0) / 2, np.dot(n, p0)])
     try:
         c = np.linalg.solve(A, rhs)
     except np.linalg.LinAlgError:
         return None
-    r = np.linalg.norm(p0 - c)
-    if max(abs(np.linalg.norm(q - c) - r) for q in pts) > 1e-4 * max(r, 1e-12):
+    r0 = np.linalg.norm(p0 - c)
+    if max(abs(np.linalg.norm(q - c) - r0) for q in pts) > 1e-4 * max(r0, 1e-12):
         return None                         # not an arc
-    t = through - n * np.dot(through - c, n)
-    rr = np.linalg.norm(t - c)
-    if rr < 1e-12:
+    s_ = start - n * np.dot(start - c, n)
+    e_ = end - n * np.dot(end - c, n)
+    r = np.linalg.norm(s_ - c)
+    if r < 1e-12 or np.linalg.norm(e_ - c) < 1e-12:
         return None
-    f = rr / r
-    q = [c + (x - c) * f for x in (p0, pm, p1)]
-    if np.linalg.norm(p0 - p1) < 1e-9 * r:  # full circle
-        return sc.circle_open(tuple(c), tuple(q[0]), tuple(n), 6, 1)
-    return sc.arc_three_points(tuple(q[0]), tuple(q[1]), tuple(q[2]), 6, 1)
+    x = (s_ - c) / r
+    y = np.cross(n, x)
+    phi = math.atan2(np.dot(e_ - c, y), np.dot(e_ - c, x))
+    if phi <= 1e-9:
+        phi += 2 * math.pi
+    if phi > 2 * math.pi - 1e-9:
+        return sc.circle_open(tuple(c), tuple(s_), tuple(n), 6, 1)
+    mid = c + r * (math.cos(phi / 2) * x + math.sin(phi / 2) * y)
+    q1 = c + r * (math.cos(phi) * x + math.sin(phi) * y)
+    return sc.arc_three_points(tuple(s_), tuple(mid), tuple(q1), 6, 1)
 
 
 def _plane_axes(nrm):
@@ -472,35 +480,68 @@ def _plane_axes(nrm):
     return e1, np.cross(n, e1)
 
 
-def _line_arc(P, r, sc):
-    """Polyline with an arc of radius r at every corner, as one curve (Alias Line-Arc)."""
-    if len(P) < 3 or r <= 0:
-        return sc.curve_from_cvs([tuple(q) for q in P], 1, "chord")
-    pieces, start = [], P[0]
-    for k in range(1, len(P) - 1):
-        a, b, c = P[k - 1], P[k], P[k + 1]
-        u, w = _unit(a - b), _unit(c - b)
-        cosang = float(np.clip(np.dot(u, w), -1.0, 1.0))
-        half = math.acos(cosang) / 2.0
-        if half < 1e-6 or abs(half - math.pi / 2) < 1e-6:
-            pieces.append(sc.curve_from_cvs([tuple(start), tuple(b)], 1, "chord"))
-            start = b
+def _line_arc(P, nrm, sc):
+    """Alias' Line-arc (alias_check/KEYPOINT_LINES_2027.md): start, line end, arc end, line end, arc end ...; each
+    arc is tangent to the segment before it, the lines run straight to their point. One curve of degree 5: a line
+    takes parameter width 1 (CVs evenly spaced), an arc its angle in radians as 8 quintic pieces matching the
+    circle's position, first and second derivatives (C2 joins, knot multiplicity 3); multiplicity 5 between
+    segments."""
+    from .curveedit import basis_matrix
+    P = [np.asarray(q, dtype=np.float64) for q in P]
+    if len(P) < 2:
+        return None
+    pieces = []                                   # (6 Bezier CVs, parameter width, multiplicity before it)
+    tan = None
+    for i in range(1, len(P)):
+        a, b = P[i - 1], P[i]
+        ch = b - a
+        m = np.cross(tan, ch) if tan is not None else np.zeros(3)
+        if i % 2 == 1 or tan is None or np.linalg.norm(m) < 1e-12 * max(np.dot(ch, ch), 1e-30):
+            pieces.append(([a + ch * j / 5.0 for j in range(6)], 1.0, 5))
+            if np.linalg.norm(ch) > 0:
+                tan = _unit(ch)
             continue
-        t = r / math.tan(half)
-        t = min(t, 0.5 * np.linalg.norm(a - b), 0.5 * np.linalg.norm(c - b))
-        p1, p2 = b + u * t, b + w * t
-        bis = _unit(u + w)
-        centre = b + bis * (t / math.cos(half))
-        rr = np.linalg.norm(p1 - centre)
-        mid = centre - bis * rr
-        pieces.append(sc.curve_from_cvs([tuple(start), tuple(p1)], 1, "chord"))
-        pieces.append(sc.arc_three_points(tuple(p1), tuple(mid), tuple(p2), 6, 1))
-        start = p2
-    pieces.append(sc.curve_from_cvs([tuple(start), tuple(P[-1])], 1, "chord"))
-    crv = pieces[0]
-    for pc in pieces[1:]:
-        crv, _gap = sc.curve_join(crv, pc)
-    return crv
+        m = _unit(m)
+        q = np.cross(m, tan)                      # towards the centre
+        rho = float(np.dot(ch, ch) / (2.0 * np.dot(ch, q)))
+        c = a + rho * q
+        x, y = -q, tan
+        phi = 2.0 * math.atan2(float(np.dot(ch, q)), float(np.dot(ch, tan)))
+        if phi <= 0:
+            phi += 2 * math.pi
+        h = phi / 8.0
+
+        def C(f, k):
+            v = [math.cos(f) * x + math.sin(f) * y, -math.sin(f) * x + math.cos(f) * y]
+            v += [-v[0], -v[1]]
+            return (c if k == 0 else 0) + rho * v[k]
+        for j in range(8):
+            f0, f1 = j * h, (j + 1) * h
+            Q0, Q5 = C(f0, 0), C(f1, 0)
+            Q1, Q4 = Q0 + h / 5 * C(f0, 1), Q5 - h / 5 * C(f1, 1)
+            Q2, Q3 = 2 * Q1 - Q0 + h * h / 20 * C(f0, 2), 2 * Q4 - Q5 + h * h / 20 * C(f1, 2)
+            pieces.append(([Q0, Q1, Q2, Q3, Q4, Q5], h, 5 if j == 0 else 3))
+        tan = _unit(C(phi, 1))
+    knots, u = [0.0] * 6, 0.0
+    for j, (_cv, w, mult) in enumerate(pieces):
+        if j:
+            knots += [u] * mult
+        u += w
+    knots += [u] * 6
+    starts = np.cumsum([0.0] + [w for _cv, w, _m in pieces])
+    ncv = len(knots) - 6
+    gre = [sum(knots[i + 1:i + 6]) / 5.0 for i in range(ncv)]
+    from math import comb
+
+    def point(t):
+        j = min(int(np.searchsorted(starts, t, side="right")) - 1, len(pieces) - 1)
+        cv, w, _m = pieces[j]
+        s_ = (t - starts[j]) / w
+        return sum(comb(5, i) * s_ ** i * (1 - s_) ** (5 - i) * cv[i] for i in range(6))
+    A = basis_matrix(knots, 5, gre)
+    Q = np.linalg.solve(A, np.array([point(t) for t in gre]))
+    Q[0], Q[-1] = P[0], pieces[-1][0][5]
+    return (5, [float(v) for v in knots], [tuple(map(float, q)) for q in Q], None)
 
 
 def pick_curve(context, region, rv3d, mouse, exclude=()):
@@ -528,7 +569,7 @@ def pick_curve(context, region, rv3d, mouse, exclude=()):
     return owner, u, _f3(q)
 
 
-CURVE_STEPS = {"ARCTAN": {0}, "LTAN": {1}, "LPERP": {1}, "LPAR": {0}, "LTAN2": {0, 1}, "OFFPT": {0}}
+CURVE_STEPS = {"ARCTAN": {0}, "LTAN": {1}, "LPERP": {1}, "LPAR": {0}, "LANGLE": {0}, "LTAN2": {0, 1}, "OFFPT": {0}}
 
 
 # --------------------------------------------------------------------------- snapping
@@ -684,8 +725,9 @@ class SurfcoreCurveSettings(bpy.types.PropertyGroup):
     kcirc_spans: IntProperty(name="Spans", default=1, min=1, max=16, description="Keypoint circle spans (Alias: 1)")
     circle_degree: IntProperty(name="Degree", default=5, min=1, max=9, description="Circle degree (Alias: 5)")
     circle_spans: IntProperty(name="Spans", default=12, min=3, max=64, description="Circle spans (Alias: 12)")
-    line_angle: bpy.props.FloatProperty(name="Angle", default=45.0, min=-360.0, max=360.0,
-                                        description="Angle of the line from the construction plane's X axis (degrees)")
+    line_angle: bpy.props.FloatProperty(name="Angle", default=0.0, min=-360.0, max=360.0,
+                                        description="Angle of the line to the picked curve's tangent, counter-"
+                                                    "clockwise in the view (degrees; Alias: typed, 0 by default)")
     linearc_radius: real_length_property("linearc_radius_m", 0.1, name="Radius", min=0.0,
                                             description="Radius of the arcs placed at the corners of a line-arc curve")
 
@@ -711,11 +753,11 @@ def building(context):
 
 
 POINTS_NEEDED = {"LINE": 2, "ARC3": 3, "RECT": 2, "KCIRC": 2, "CIRCLE": 2, "ELLIPSE": 2, "ARC2": 3, "ARCTAN": 2,
-                 "LTAN": 2, "LPERP": 2, "LPAR": 3, "LANGLE": 2, "LTAN2": 2, "OFFPT": 2}
+                 "LTAN": 2, "LPERP": 2, "LPAR": 3, "LANGLE": 2, "LTAN2": 2, "OFFPT": 3}
 NAMES = {"CV": "curve", "EP": "curve", "LINE": "line", "POLY": "polyline", "ARC3": "arc", "RECT": "rectangle",
          "KCIRC": "circle", "CIRCLE": "circle", "ELLIPSE": "ellipse", "ARC2": "arc", "ARCTAN": "arc",
          "LTAN": "line", "LPERP": "line", "LPAR": "line", "LANGLE": "line", "LTAN2": "line",
-         "OFFPT": "offset", "LINEARC": "linearc"}
+         "OFFPT": "arc", "LINEARC": "linearc"}
 
 
 # --------------------------------------------------------------------------- Add Points
@@ -892,7 +934,7 @@ class SURFCORE_OT_place_point(bpy.types.Operator):
                               ("ELLIPSE", "Ellipse", ""), ("ARC2", "Arc (2 point)", ""), ("ARCTAN", "Arc tangent", ""),
                               ("LTAN", "Line tangent", ""), ("LPERP", "Line perpendicular", ""), ("LPAR", "Parallel line", ""),
                               ("LANGLE", "Line at angle", ""), ("LTAN2", "Line tangent to two curves", ""),
-                              ("OFFPT", "Concentric / offset through point", ""), ("LINEARC", "Line-arc", ""),
+                              ("OFFPT", "Concentric arc", ""), ("LINEARC", "Line-arc", ""),
                               ("ADD", "Add Points", "")], default="CV")
 
     def _point(self, context, event, index):
@@ -958,10 +1000,10 @@ class SURFCORE_OT_place_point(bpy.types.Operator):
                  "ELLIPSE": "Ellipse (centre, end of major axis)", "ARC2": "Arc (start, end, centre)",
                  "ARCTAN": "Arc tangent (point on a curve, end)", "LTAN": "Line tangent (start, then the curve)",
                  "LPERP": "Line perpendicular (start, then the curve)",
-                 "LPAR": "Parallel line (curve, start, end)", "LANGLE": "Line at angle (start, length)",
+                 "LPAR": "Parallel line (curve, start, end)", "LANGLE": "Line at angle (curve, end)",
                  "LTAN2": "Line tangent to two curves (click both curves)",
-                 "OFFPT": "Concentric arc / offset (curve, then a point it passes through)",
-                 "LINEARC": "Line-arc (corners, Enter to finish)", "ADD": "Add Points"}[self.kind]
+                 "OFFPT": "Concentric arc (arc, start point, end point)",
+                 "LINEARC": "Line-arc (start, line end, arc end, ... Enter to finish)", "ADD": "Add Points"}[self.kind]
         snap_txt = f"  [{what} snap]" if what else ""
         context.area.header_text_set(f"{title}: {label} {n} at "
                                      f"{p[0]:.4f} {p[1]:.4f} {p[2]:.4f}{snap_txt}   Tab: type   Backspace: remove last   "
@@ -1050,7 +1092,7 @@ class SURFCORE_OT_type_point(bpy.types.Operator):
                               ("ELLIPSE", "Ellipse", ""), ("ARC2", "Arc (2 point)", ""), ("ARCTAN", "Arc tangent", ""),
                               ("LTAN", "Line tangent", ""), ("LPERP", "Line perpendicular", ""), ("LPAR", "Parallel line", ""),
                               ("LANGLE", "Line at angle", ""), ("LTAN2", "Line tangent to two curves", ""),
-                              ("OFFPT", "Concentric / offset through point", ""), ("LINEARC", "Line-arc", ""),
+                              ("OFFPT", "Concentric arc", ""), ("LINEARC", "Line-arc", ""),
                               ("ADD", "Add Points", "")], default="CV")
     text: StringProperty(name="x y z", description="x y z, or r dx dy dz for relative input")
 
@@ -1175,14 +1217,15 @@ SURFCORE_TL_lperp = _keypoint_tool("surfcore.lperp_tool", "Line Perpendicular", 
 SURFCORE_TL_lpar = _keypoint_tool("surfcore.lpar_tool", "Parallel Line", "LPAR", "ops.gpencil.primitive_line",
                                   "Click a curve (its direction there), then start and end of the parallel line")
 SURFCORE_TL_langle = _keypoint_tool("surfcore.langle_tool", "Line at Angle", "LANGLE", "ops.gpencil.primitive_line",
-                                    "Click the start, then the length: the line runs at the set angle", ("line_angle",))
+                                    "Click a curve (the line starts there), then the end: the line runs at the set angle "
+                                    "to the curve's tangent", ("line_angle",))
 SURFCORE_TL_ltan2 = _keypoint_tool("surfcore.ltan2_tool", "Line Tangent From/to Curve", "LTAN2",
                                    "ops.gpencil.primitive_line", "Click the first curve, then the second curve")
 SURFCORE_TL_offpt = _keypoint_tool("surfcore.offpt_tool", "Concentric Arc", "OFFPT", "ops.gpencil.primitive_arc",
-                                   "Click an arc or curve, then the point the concentric curve passes through")
+                                   "Click an arc, then the start point (the radius), then the end point")
 SURFCORE_TL_linearc = _keypoint_tool("surfcore.linearc_tool", "Line-Arc", "LINEARC", "ops.gpencil.primitive_polyline",
-                                     "Click the corners (arcs of the set radius at each), Enter to finish",
-                                     ("linearc_radius",))
+                                     "Click the start, then the end of a line, the end of a tangent arc, the end of "
+                                     "the next line ... (Enter to finish)")
 SURFCORE_TL_add = _keypoint_tool("surfcore.add_points_tool", "Add Points", "ADD", "ops.curve.extrude_move",
                                  "Click a curve, then the new CVs: they continue the curve at the nearer end "
                                  "(Enter: done)")

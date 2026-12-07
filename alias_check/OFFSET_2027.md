@@ -21,6 +21,26 @@ round of parameter correction (v0.29.1) 6 spans, 0.093 mm, and the 1-span test s
 Not recorded: CV Offset / Explicit modes,
 Both Sides, curves on surface (COS offset is not built in Surfcore).
 
+## Exact results over the Alias MCP (Alias 2027.1, 2026-12-07; defaults: Automatic, 5 mm, tolerance 0.1 mm)
+
+Curve & COS Offset is the last entry of the Curves palette; picking a curve makes the offset at once (in a group
+"Offset_Group"), Next finishes. Inputs built over the API (mm, z = 0), offset to the left of the curve direction:
+- A: cubic Bezier (0,0) (50,0) (100,20) (130,50) (test 1 moved): "offset", degree 3, 1 span, knots [0, 0.972301],
+  CVs (0,5) (48.599914,5.01205) (97.264769,24.37641) (126.464466,53.535534).
+- B: degree 3, 3 uniform spans (knots 0 1 2 3), CVs (300,0) (320,0) (340,40) (360,40) (380,0) (400,0):
+  "offset#2", degree 3, 6 spans, knots [0, 0.451039, 0.919859, 1.586629, 2.253398, 2.726391, 3.173256], CVs
+  (300,5) (309.017937,4.966158) (322.33658,15.155546) (336.539072,38.13461) (349.999776,45.009854)
+  (363.492581,38.120165) (377.702479,15.073279) (391.06457,4.962387) (400,5).
+
+Findings: the ends lie exactly on the offset, but the end tangents are NOT kept (A's second CV is 0.012 mm off the
+tangent line; B's start tangent turns 0.2 deg). Alias' curves lie within 0.018 mm (A) and 0.035 mm (B) of the
+exact offset. Every original span is split in two for B; each original span's parameter range is scaled
+(B: 0.919859, 1.333539, 0.919858; A: 0.972301), close to but not equal to the ratio of offset to original arc
+length (0.9725; 0.914, 1.306, 0.914) and not 1 - kd at any one point. Not matched by: least squares of exact
+offset points at the original's parameters (uniform or interior samples, ends fixed), chord-length
+parameters, moving each CV along the normal at its Greville point. Rule still open; Surfcore (same span counts)
+differs by about 0.2 mm in the CVs.
+
 ## Surface Offset (Surfaces > Surface Offset)
 
 Test 3 (2026-11-11): Skin of two CV curves (820,-370,0) (845,-370,15) (875,-370,-10) (900,-370,0) and

@@ -644,9 +644,9 @@ CURVE_STEPS = {
     "LTAN": ["start point", "the curve to touch"],
     "LPERP": ["start point", "the curve"],
     "LPAR": ["the curve to be parallel to", "start point", "end point"],
-    "LANGLE": ["start point", "length (the angle is set in the tool settings)"],
+    "LANGLE": ["the curve to make the line at an angle to", "end point (the angle to the curve's tangent is set in the tool settings)"],
     "LTAN2": ["the first curve", "the second curve"],
-    "OFFPT": ["the arc or curve", "a point the new curve passes through"],
+    "OFFPT": ["the arc to make the arc concentric to", "start point of the concentric arc", "end point of the concentric arc"],
 }
 OPEN_ENDED = {"CV": "CV", "EP": "edit point", "POLY": "corner", "LINEARC": "corner"}
 TITLES = {"CV": "New CV Curve", "EP": "New Edit Point Curve", "LINE": "Line", "POLY": "Polyline",
@@ -700,6 +700,9 @@ def curve_prompt(context, kind):
         return (f"Add Points ({ob.name}): click new CV {added + 1}, it continues the nearer end   "
                 f"Enter: done   Backspace: remove last" + SNAP_HINT)
     title = TITLES.get(kind, kind)
+    if kind == "LINEARC":                     # Alias: start point, then the ends of lines and arcs in turn
+        what = "the start point" if n == 0 else ("the end of the line" if n % 2 else "the end of the arc")
+        return (f"{title}: click {what}   Enter: finish the curve   Backspace: remove last" + SNAP_HINT)
     if kind in OPEN_ENDED:
         return (f"{title}: click {OPEN_ENDED[kind]} {n + 1}   Enter: finish the curve   "
                 f"Backspace: remove last" + SNAP_HINT)
