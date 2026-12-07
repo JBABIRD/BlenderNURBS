@@ -1,18 +1,18 @@
 # Surfcore tool status
 
-Every tool of the Alias-style palette and the foundations, 237 in all, as of **v0.164.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
+Every tool of the Alias-style palette and the foundations, 237 in all, as of **v0.165.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
 
 ![status of all tools](status/summary.svg)
 
 | Scale | Meaning | Tools |
 |---|---|---|
-| 🟢 | Built and checked | 79 |
+| 🟢 | Built and checked | 80 |
 | 🟩 | Prototype, smoke-tested | 80 |
 | 🟨 | Built, not in the catalogue | 6 |
-| 🟧 | Partly built | 71 |
+| 🟧 | Partly built | 70 |
 | 🟥 | Not built | 1 |
 
-66 tools are compared with Alias 2027 (the reference data is in [alias_check](../alias_check)).
+67 tools are compared with Alias 2027 (the reference data is in [alias_check](../alias_check)).
 
 Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) · [Curves](#curves) · [Keypoint Curves](#keypoint-curves) · [Blend Curves](#blend-curves) · [Curve Edit](#curve-edit) · [Object Edit](#object-edit) · [Surfaces](#surfaces) · [Surface Edit](#surface-edit) · [Mesh](#mesh) · [Construction](#construction) · [Locators](#locators) · [Evaluate](#evaluate)
 
@@ -125,7 +125,7 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟢 | New Edit Point Curve |  |  | New CV Curve and New Edit Point Curve (Alias defaults, checked against Alias to 4 decimals). |
 | 🟧 | New Sketch Curve | 0.26.0 |  | New Sketch Curve (v0.26.0): workspace tool, drag to draw on the construction plane; fitted with Alias' option defaults (Curve Degree 3, Tolerance 3 mm, Maximum Spans 2; pivot at the first CV): the fewest uniform spans within the tolerance. Alias gave degree 3, 2 spans for an ... |
 | 🟢 | Curve Fillet |  |  | Curve Fillet: degree 5, 1 span, curves not trimmed by default (checked in Alias); trimming is an option. |
-| 🟧 | Freeform Curve Blend | 0.34.0 |  | Freeform Curve Blend (v0.34.0): workspace tool as in Alias: click a point on the first curve, then on the second; the blend leaves each curve there (G1 / G1, Alias' default; options window Side 1 / Side 2 Continuity), live with history; Blend Curve Edit moves the points. ... |
+| 🟢 | Freeform Curve Blend | 0.165.0 | [FREEFORM_CURVE_BLEND_2027.md](../alias_check/FREEFORM_CURVE_BLEND_2027.md) | Freeform Curve Blend (v0.34.0; v0.165.0 rebuilt after Alias 2027.1, alias_check/FREEFORM_CURVE_BLEND_2027.md): workspace tool: click the first curve, then the second; as in Alias the blend joins the middles of the two curves (parameter 0.5, wherever they are clicked; Blend ... |
 | 🟢 | Circle |  |  | Circle: periodic, degree 5, 12 spans; matches Alias' CVs. |
 | 🟧 | New Curve on Surface | 0.27.0 |  | New Curve on Surface (v0.27.0): workspace tool; click points on a surface, Backspace, Enter. Alias' options Curve Degree 3 (1), Knot Spacing Chord (Uniform). The curve is interpolated in the surface's (u, v), stored as an exact uv polyline plus a 3D curve within the position ... |
 | 🟧 | Text... | 0.54.0 |  | Text (v0.54.0): the outlines of a text (Blender's default font) as closed cubic curves, exact from the font's Bezier outlines, at the 3D cursor; height and letter spacing options. Font choice is not offered; not compared with Alias. |

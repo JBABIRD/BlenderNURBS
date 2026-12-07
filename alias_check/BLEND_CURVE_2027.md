@@ -46,10 +46,38 @@ case 2 36.06 for all four. Candidates for Alias' "Relaxed" shape (free tangent l
 - |C''|^2 + 0.063 |C'''|^2: (59.5, 49.0, 39.7, 32.7), within 1.6 mm, but the weight was fitted to these numbers.
 These energy ideas were not adopted (see the rule above). Not recorded: G0/G1/G3, Tight, blends in 3D.
 
+## Exact CVs read over the Alias MCP (Alias 2027.1, 2026-12-07; defaults: Relaxed, degree 5, G2)
+
+Workflow: Blend Curve Toolbox > "new" before EACH blend (without it the next Ctrl+clicks extend the same blend
+into more spans), Ctrl+click near the end of the first curve, Ctrl+click near the start of the second.
+All results degree 5, 1 span, non-rational. (mm, z = 0)
+
+| inputs | CVs |
+|---|---|
+| lines (500,-150)-(600,-150), (750,-50)-(750,50) | (600,-150) (659.981609,-150) (707.911256,-150) (750,-121.940837) (750,-89.98774) (750,-50) |
+| lines (0,0)-(100,0), (200,100)-(300,100) (parallel) | (100,0) (120.000164,0) (140.000129,0) (159.999871,100) (179.999836,100) (200,100) |
+| lines (330,0)-(380,0), (405,50)-(405,100) | (380,0) (389.996935,0) (397.985209,0) (405,14.029581) (405,30.00613) (405,50) |
+| cubic (430,0)(480,0)(530,20)(560,50), line (620,140)-(620,170) | (560,50) (583.985112,73.985112) (596.21402,102.194175) (620,114.383579) (620,127.981049) (620,140) |
+| lines (0,0)-(100,0), (240,69.282032)-(265,112.583302) (60 deg corner) | (100,0) (139.992777,0) (175.356084,0) (208.979619,15.553156) (223.99987,41.568995) (240,69.282032) |
+| lines (330,0)-(400,0), (470,51.961524)-(445,95.262794) (120 deg) | (400,0) (439.969295,0) (468.527604,0) (488.997486,19.056914) (481.985421,31.202166) (470,51.961524) |
+| cubic (430,0)(480,0)(530,10)(560,10), line (620,60)-(620,100) | (560,10) (583.992644,10) (603.164502,4.669936) (620,22.987876) (620,40.00613) (620,60) |
+
+Fractions of the distance from the blend end to the corner K of the tangent lines (first CV, second CV):
+90 deg: 0.399877, 0.719408 at both ends whatever the side lengths (150 x 100 and 25 x 50 alike); 60 deg (sides
+100 / 80): 0.399928, 0.753561 / 0.400003, 0.775504; 120 deg (100 / 60): 0.399693, 0.685276 / 0.399512,
+0.633254; 90 deg next to a curved end: line side 0.399877, 0.740242. Parallel lines: 0.2 / 0.4 of the chord's
+projection (exact to 2e-4 mm).
+
+So close to the quadratic P0, K, P5 raised to degree 5 (0.4, 0.7) but not equal: the second CVs lie 1.3-1.9 % of
+|K - P0| beyond the raised quadratic's third CV projected onto the tangent line, and the rule is neither affine
+invariant (60 / 120 deg differ from 90 deg) nor a function of the angle alone (the two ends of one corner differ).
+Tried and rejected (none fits the 90 deg ratios): least |C^(k)|^2 (k = 1..4) and pairs of them, least change of the
+raised quadratic in |d^(k)|^2, control-polygon difference energies and pairs. Surfcore (raised quadratic, the
+third CV projected) is 0.0002 mm off for parallel lines and 1-3 mm off for corners. Rule still open.
+
 ## Freeform Curve Blend (Curves palette)
 
 Control window: Side 1 / Side 2 Continuity G1 Tangent, Alignment Curve Flow, Flip 1 / Flip 2, Planar off, Closest Point off,
 Blend Control Shape, Lock Shape Controls on, Side 1 / Side 2 Shape 1.0, Rebuild off; Update, Undo All, Next; Build button.
-Prompt "Select first side end point.": the clicks pick points on the curves (they snapped to the lines' middle edit
-points), the blend runs between them. Result on the 45-degree lines of case 4: degree 3, 1 span. Its CVs were not
-displayed, so not recorded. Surfcore: the palette entry runs Blend Curve with G1/G1 (degree 3) from the curve ends.
+Superseded: measured exactly in FREEFORM_CURVE_BLEND_2027.md (the blend joins the curves' middles, t = 0.5);
+Surfcore v0.165.0 follows it.

@@ -15,7 +15,7 @@ import math
 import bpy
 import gpu
 import numpy as np
-from bpy.props import EnumProperty
+from bpy.props import BoolProperty, EnumProperty, FloatProperty
 from bpy_extras import view3d_utils
 from gpu_extras.batch import batch_for_shader
 from mathutils import Vector
@@ -62,7 +62,7 @@ def blend_points(ob):
     for side in ("a", "b"):
         src = bpy.data.objects.get(link[side])
         end = link["end_" + side]
-        t = curve_end_tuple(src, end)
+        t = _whole_curve(src) if link.get("kind") == "ffcurve" else curve_end_tuple(src, end)
         frac = link.get("p" + side)
         if frac is None:
             frac = 1.0 if end == "end" else 0.0
@@ -75,6 +75,8 @@ def blend_points(ob):
 def _side_curve(ob, side):
     from . import curve_end_tuple
     link = _link(ob)
+    if link.get("kind") == "ffcurve":                  # Freeform Curve Blend: positions along the whole curve
+        return _whole_curve(bpy.data.objects.get(link[side]))
     return curve_end_tuple(bpy.data.objects.get(link[side]), link["end_" + side])
 
 
@@ -346,6 +348,115 @@ def _pick_on_curve(context, mouse):
     return ob, _norm_param(world(ob), u)
 
 
+def _elevate(P, n):
+    P = np.asarray(P, dtype=np.float64)
+    while len(P) - 1 < n:
+        m = len(P) - 1
+        Q = [P[0]] + [(i / (m + 1)) * P[i - 1] + (1 - i / (m + 1)) * P[i] for i in range(1, m + 1)] + [P[-1]]
+        P = np.array(Q)
+    return P
+
+
+def ffcurve_cvs(da, db, ga, gb, sa=1.0, sb=1.0, form_factor=None):
+    """Alias' Freeform Curve Blend (alias_check/FREEFORM_CURVE_BLEND_2027.md): the Bezier CVs of the blend.
+    da / db: (point, first, second derivative) of side 1 / side 2's curve at the blend point, the first
+    derivative already pointing the way the blend leaves side 1 / arrives at side 2. ga / gb: 0..3 (G0..G3).
+    sa / sb: the Shape values; form_factor: Blend Control Form Factor (None: Shape)."""
+    p0, p3 = np.asarray(da[0], float), np.asarray(db[0], float)
+    chord = p3 - p0
+    L = float(np.linalg.norm(chord))
+    if L < 1e-15:
+        raise ValueError("the two blend points coincide")
+    if ga == 0 and gb == 0:
+        return np.array([p0, p3])
+    ta = np.asarray(da[1], float) / np.linalg.norm(da[1]) if ga else chord / L
+    tb = np.asarray(db[1], float) / np.linalg.norm(db[1]) if gb else chord / L
+    th = float(np.arccos(np.clip(ta @ tb, -1.0, 1.0)))
+    if form_factor is not None and np.linalg.norm(np.cross(ta, tb)) > 1e-9:
+        # the rational quadratic (P0, X, P3) with weight cos(theta / 2) / F, raised to a cubic, weights dropped
+        (a, b), *_ = np.linalg.lstsq(np.column_stack([ta, tb]), chord, rcond=None)
+        w = np.cos(th / 2) / max(form_factor, 1e-9)
+        k = 2 * w / (2 * w + 1)
+        C = np.array([p0, p0 + k * a * ta, p3 - k * b * tb, p3])
+    else:
+        # the circular-arc handle between the two tangents (chord / 3 when parallel); a G0 side: chord / 3 (Alias)
+        h = L / (3 * np.cos(th / 4) ** 2) if ga and gb else L / 3
+        C = np.array([p0, p0 + sa * h * ta, p3 - sb * h * tb, p3])
+    n = max(3, ga + gb + 1)
+    P = _elevate(C, n)
+    for side, g, d in ((0, ga, da), (1, gb, db)):
+        if g < 2:
+            continue
+        Q = P if side == 0 else P[::-1].copy()
+        c1 = np.asarray(d[1], float) * (1 if side == 0 else -1)      # the curve's derivative leaving this end
+        c2 = np.asarray(d[2], float)
+        tv = Q[1] - Q[0]
+        tu = tv / np.linalg.norm(tv)
+        lam = n * np.linalg.norm(tv) / np.linalg.norm(c1)
+        want = lam ** 2 * c2
+        want_n = want - (want @ tu) * tu
+        cur = Q[2] - 2 * Q[1] + Q[0]
+        Q[2] = Q[2] + want_n / (n * (n - 1)) - (cur - (cur @ tu) * tu)
+        if g >= 3:                          # Alias' G3: no normal part in the third derivative
+            c3 = Q[3] - 3 * Q[2] + 3 * Q[1] - Q[0]
+            Q[3] = Q[3] - (c3 - (c3 @ tu) * tu)
+        P = Q if side == 0 else Q[::-1].copy()
+    return P
+
+
+def _whole_curve(ob):
+    from .curves import is_sc_curve
+    from . import curve_end_tuple
+    if is_sc_curve(ob):
+        from .curveedit import world
+        return world(ob)
+    return curve_end_tuple(ob, "end")
+
+
+def _at(crv, f, nd=2):
+    _B, _m, sc = _root()
+    k = crv[1]
+    lo, hi = float(k[crv[0]]), float(k[len(k) - crv[0] - 1])
+    d = sc.curve_eval(crv, lo + (hi - lo) * f, nd)
+    return [np.array(v, dtype=np.float64) for v in d]
+
+
+def ffcurve_build(link):
+    """(degree, knots, CVs, side-1 piece, side-2 piece) of an Alias Freeform Curve Blend link."""
+    _B, _m, sc = _root()
+    ca = _whole_curve(bpy.data.objects[link["a"]])
+    cb = _whole_curve(bpy.data.objects[link["b"]])
+    fa, fb = float(link["pa"]), float(link["pb"])
+    da, db = _at(ca, fa), _at(cb, fb)
+    chord = db[0] - da[0]
+    sga = 1.0 if da[1] @ chord >= 0 else -1.0             # Curve Flow: leave side 1 towards side 2
+    sgb = 1.0 if db[1] @ chord >= 0 else -1.0             # ... and arrive at side 2 along its flow
+    if link.get("flip_a"):
+        sga = -sga
+    if link.get("flip_b"):
+        sgb = -sgb
+    lv = {"G0": 0, "G1": 1, "G2": 2, "G3": 3}
+    sa = float(link.get("ta", 1.0))
+    sb = sa if link.get("lock", True) else float(link.get("tb", 1.0))
+    P = ffcurve_cvs((da[0], sga * da[1], da[2]), (db[0], sgb * db[1], db[2]), lv[link["la"]], lv[link["lb"]],
+                    sa, sb, link.get("form_factor") if link.get("control") == "FORM_FACTOR" else None)
+    n = len(P) - 1
+    knots = [0.0] * (n + 1) + [1.0] * (n + 1)
+
+    def piece(crv, f, keep_left):
+        if f <= 1e-9:
+            return crv if not keep_left else None
+        if f >= 1 - 1e-9:
+            return crv if keep_left else None
+        left, right = sc.curve_split(crv, f)
+        return left if keep_left else right
+    pa_ = piece(ca, fa, sga > 0) or ca
+    pb_ = piece(cb, fb, sgb < 0) or cb
+    link["end_a"] = "end" if sga > 0 else "start"
+    link["end_b"] = "start" if sgb > 0 else "end"
+    return n, knots, [tuple(map(float, p)) for p in P], pa_, pb_
+
+
 def ffblend_link(a, fa, b, fb, la="G1", lb="G1"):
     """Blend link between points of two curves: each side leaves its curve in the direction that faces
     the other point (Alias: Curve Flow alignment, Flip to reverse)."""
@@ -363,23 +474,54 @@ def ffblend_link(a, fa, b, fb, la="G1", lb="G1"):
     pb, tb = at(cb, fb)
     end_a = "end" if np.dot(ta, pb - pa) >= 0 else "start"      # leave a forwards or backwards
     end_b = "start" if np.dot(tb, pb - pa) >= 0 else "end"      # arrive along b's direction or against it
-    # the blend point is given as a fraction of the end segment (blend_input); one-segment curves: the same
-    return {"a": a.name, "end_a": end_a, "b": b.name, "end_b": end_b, "la": la, "lb": lb, "ta": 1.0, "tb": 1.0,
-            "pa": float(fa), "pb": float(fb)}
+    return {"kind": "ffcurve", "a": a.name, "end_a": end_a, "b": b.name, "end_b": end_b, "la": la, "lb": lb,
+            "ta": 1.0, "tb": 1.0, "pa": float(fa), "pb": float(fb)}
 
 
 class SURFCORE_OT_ffblend_click(bpy.types.Operator):
-    """Freeform Curve Blend: click a point on the first curve, then on the second; a G1 blend joins them"""
+    """Freeform Curve Blend (Alias): click the first curve, then the second; the blend joins their middles
+    (parameter 0.5, as Alias; Closest Point: side 2 at the point nearest side 1's); Blend Curve Edit moves them"""
     bl_idname = "surfcore.ffblend_click"
     bl_label = "Freeform Curve Blend"
     bl_options = {'REGISTER', 'UNDO'}
     continuity_a: EnumProperty(name="Side 1 Continuity", items=[(l, l, "") for l in LEVELS], default="G1")
+    flip_a: BoolProperty(name="Flip 1", default=False, description="Leave side 1 the other way")
     continuity_b: EnumProperty(name="Side 2 Continuity", items=[(l, l, "") for l in LEVELS], default="G1")
+    flip_b: BoolProperty(name="Flip 2", default=False, description="Arrive at side 2 the other way")
+    closest_point: BoolProperty(name="Closest Point", default=False,
+                                description="Side 2's point is the point of its curve nearest to side 1's point")
+    control: EnumProperty(name="Blend Control", items=[("FORM_FACTOR", "Form Factor", ""), ("SHAPE", "Shape", "")],
+                          default="SHAPE")
+    lock: BoolProperty(name="Lock Shape Controls", default=True)
+    shape_a: FloatProperty(name="Side 1 Shape", default=1.0, min=0.01, soft_max=5.0)
+    shape_b: FloatProperty(name="Side 2 Shape", default=1.0, min=0.01, soft_max=5.0)
+    form_factor: FloatProperty(name="Form Factor", default=1.0, min=0.01, soft_max=5.0)
     # the picks, kept so that the options window can re-run the tool
     a: bpy.props.StringProperty(options={'HIDDEN', 'SKIP_SAVE'})
     b: bpy.props.StringProperty(options={'HIDDEN', 'SKIP_SAVE'})
-    fa: bpy.props.FloatProperty(options={'HIDDEN', 'SKIP_SAVE'})
-    fb: bpy.props.FloatProperty(options={'HIDDEN', 'SKIP_SAVE'})
+    fa: bpy.props.FloatProperty(default=0.5, options={'HIDDEN', 'SKIP_SAVE'})
+    fb: bpy.props.FloatProperty(default=0.5, options={'HIDDEN', 'SKIP_SAVE'})
+
+    def draw(self, context):
+        lay = self.layout
+        lay.prop(self, "continuity_a")
+        lay.prop(self, "flip_a", toggle=True)
+        lay.separator()
+        lay.prop(self, "continuity_b")
+        lay.prop(self, "flip_b", toggle=True)
+        lay.prop(self, "closest_point")
+        if self.continuity_a == "G0" and self.continuity_b == "G0":
+            return
+        lay.separator()
+        lay.prop(self, "control")
+        if self.control == "FORM_FACTOR":
+            lay.prop(self, "form_factor")
+        else:
+            lay.prop(self, "lock")
+            lay.prop(self, "shape_a")
+            row = lay.row()
+            row.enabled = not self.lock
+            row.prop(self, "shape_b")
 
     def invoke(self, context, event):
         if context.area is None or context.area.type != 'VIEW_3D':
@@ -390,7 +532,7 @@ class SURFCORE_OT_ffblend_click(bpy.types.Operator):
             return {'CANCELLED'}
         first = context.scene.get(FF_PROP, "")
         if not first:
-            context.scene[FF_PROP] = json.dumps({"curve": hit[0].name, "frac": hit[1]})
+            context.scene[FF_PROP] = json.dumps({"curve": hit[0].name, "frac": 0.5})
             self.report({'INFO'}, f"Freeform Curve Blend: side 1 on {hit[0].name}; click the second curve")
             return {'FINISHED'}
         f = json.loads(first)
@@ -399,7 +541,7 @@ class SURFCORE_OT_ffblend_click(bpy.types.Operator):
         if a is None or a == hit[0]:
             self.report({'WARNING'}, "Freeform Curve Blend: pick two different curves")
             return {'CANCELLED'}
-        self.a, self.fa, self.b, self.fb = a.name, f["frac"], hit[0].name, hit[1]
+        self.a, self.fa, self.b, self.fb = a.name, 0.5, hit[0].name, 0.5     # Alias: the middle of each curve
         return self.execute(context)
 
     def execute(self, context):
@@ -408,7 +550,17 @@ class SURFCORE_OT_ffblend_click(bpy.types.Operator):
         a, b = bpy.data.objects.get(self.a), bpy.data.objects.get(self.b)
         if a is None or b is None:
             return {'CANCELLED'}
-        link = ffblend_link(a, self.fa, b, self.fb, self.continuity_a, self.continuity_b)
+        fb = self.fb
+        if self.closest_point:
+            _B, _m, sc = _root()
+            ca, cb = _whole_curve(a), _whole_curve(b)
+            u, _q = sc.curve_closest(cb, tuple(map(float, _at(ca, self.fa, 0)[0])))
+            k = cb[1]
+            lo, hi = float(k[cb[0]]), float(k[len(k) - cb[0] - 1])
+            fb = (u - lo) / (hi - lo) if hi > lo else 0.0
+        link = ffblend_link(a, self.fa, b, fb, self.continuity_a, self.continuity_b)
+        link.update({"flip_a": self.flip_a, "flip_b": self.flip_b, "control": self.control, "lock": self.lock,
+                     "ta": self.shape_a, "tb": self.shape_b, "form_factor": self.form_factor})
         import sys
         mod = sys.modules[__package__]
         mod._busy = True
