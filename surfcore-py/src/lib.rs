@@ -468,6 +468,14 @@ fn surface_eval(surface: SurfT, uvs: Vec<(f64, f64)>) -> PyResult<(Vec<P3>, Vec<
     Ok((pts, nrm))
 }
 
+/// Partial derivatives of a surface at (u, v): result[i][j] = d^(i+j) S / du^i dv^j for i + j <= order.
+#[pyfunction]
+fn surface_derivs(surface: SurfT, u: f64, v: f64, order: usize) -> PyResult<Vec<Vec<P3>>> {
+    let s = to_surface(surface)?;
+    let d = s.derivatives(u, v, order.min(4));
+    Ok(d.iter().map(|row| row.iter().map(|p| p.to_array()).collect()).collect())
+}
+
 /// Faces that share an edge: list of (a, b, max_gap, max_normal_angle_deg, shared_length).
 /// `faces`: (surface, trim loops); `search`: largest gap looked at.
 #[pyfunction]
@@ -890,6 +898,7 @@ fn surfcore_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(read_iges, m)?)?;
     m.add_function(wrap_pyfunction!(read_iges_structured, m)?)?;
     m.add_function(wrap_pyfunction!(surface_eval, m)?)?;
+    m.add_function(wrap_pyfunction!(surface_derivs, m)?)?;
     m.add_function(wrap_pyfunction!(face_contacts, m)?)?;
     m.add_function(wrap_pyfunction!(ellipse_periodic, m)?)?;
     m.add_function(wrap_pyfunction!(circle_open, m)?)?;

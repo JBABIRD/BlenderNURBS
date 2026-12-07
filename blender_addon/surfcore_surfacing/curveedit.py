@@ -1362,16 +1362,29 @@ class SURFCORE_OT_curve_fit(bpy.types.Operator):
     spans: IntProperty(name="Spans", default=1, min=1, max=200)  # Alias: degree 3, 1 span
     iterations: IntProperty(name="Parameter corrections", default=20, min=0, max=200,
                             description="Passes that move the fit's parameters to the closest points (0: chord fit)")
+    history: BoolProperty(name="Create History", default=True,
+                          description="The fit follows when the picked curves change (Alias default; not for meshes)")
 
     def execute(self, context):
+        import json
+        from .surftools import BUILD_KEY
         pts = []
         cs = picked_curves(context)
         if cs:
-            for o in cs:
-                p = _sc().curve_polyline(world(o), 30)
-                if pts and np.linalg.norm(np.array(p[0]) - np.array(pts[-1])) > np.linalg.norm(np.array(p[-1]) - np.array(pts[-1])):
-                    p = list(reversed(p))
-                pts += [tuple(q) for q in (p if not pts else p[1:])]
+            try:
+                c, dev = fit_from_curves(cs, self.degree, self.spans, self.iterations)
+            except (ValueError, np.linalg.LinAlgError) as e:
+                self.report({'WARNING'}, str(e))
+                return {'CANCELLED'}
+            ob = new_curve(context, "fit_curve", c)
+            if self.history:
+                ob[BUILD_KEY] = json.dumps({"tool": "FIT", "curves": [o.name for o in cs], "degree": self.degree,
+                                            "spans": self.spans, "iterations": self.iterations})
+            _select(context, [ob])
+            from .units import mm_per_unit
+            self.report({'INFO'}, f"Fit Curve: degree {self.degree}, {self.spans} span(s), "
+                                  f"max={dev * mm_per_unit(context.scene):.4f} mm" + (", history" if self.history else ""))
+            return {'FINISHED'}
         else:
             for o in context.selected_objects:
                 if o.type == 'MESH' and not o.get("sc_display"):
@@ -1390,6 +1403,33 @@ class SURFCORE_OT_curve_fit(bpy.types.Operator):
         from .units import mm_per_unit
         self.report({'INFO'}, f"Fit Curve: degree {self.degree}, {self.spans} span(s), max={dev * mm_per_unit(context.scene):.4f} mm")
         return {'FINISHED'}
+
+
+def fit_from_curves(cs, degree, spans, iterations=20):
+    """Fit Curve on curves: one fit through the curves' points (joined end to end in pick order). With one
+    curve the fit gets that curve's parameter range (Alias: fit_curve's knots 0 .. 3 for a 3-span source).
+    Returns (curve, largest distance of the points from it)."""
+    pts = []
+    for o in cs:
+        p = _sc().curve_polyline(world(o), 30)
+        if pts and np.linalg.norm(np.array(p[0]) - np.array(pts[-1])) > np.linalg.norm(np.array(p[-1]) - np.array(pts[-1])):
+            p = list(reversed(p))
+        pts += [tuple(q) for q in (p if not pts else p[1:])]
+    if len(pts) < degree + spans:
+        raise ValueError("Fit Curve: not enough points on the picked curves")
+    c = geometric_fit(pts, degree, spans, iterations)
+    dev = max(float(np.linalg.norm(np.array(_sc().curve_closest(c, tuple(p))[1]) - np.array(p))) for p in pts)
+    if len(cs) == 1:
+        c = _map_knots(c, *_domain(world(cs[0])))
+    return c, dev
+
+
+def update_fit_build(ob, spec):
+    cs = [bpy.data.objects.get(n) for n in spec["curves"]]
+    if any(c is None for c in cs):
+        raise ValueError("an input curve is missing")
+    c, _dev = fit_from_curves(cs, spec["degree"], spec["spans"], spec.get("iterations", 20))
+    replace_curve(ob, c)
 
 
 def geometric_fit(pts, degree, spans, iterations=20):
@@ -1716,7 +1756,35 @@ class SURFCORE_OT_curve_project_tangent(bpy.types.Operator):
     bl_idname = "surfcore.curve_project_tangent"
     bl_label = "Project Tangent"
     bl_options = {'REGISTER', 'UNDO'}
+    # Alias' Project Tangent Adjustment window (alias_check/PROJECT_TANGENT_2027.md). Measured in Alias: the default
+    # (Tangent, Normal, Scale 1, Rotation 0, Tangent Angle 0) projects the end tangent into the tangent plane, length
+    # kept. The other settings follow their names; what Alias does with them exactly is not measured.
+    control: EnumProperty(name="Transform Control", items=[
+        ("TANGENT", "Tangent", "Move the second CV from the end: the end tangent lies in the surface's tangent plane"),
+        ("CURVATURE", "Curvature", "Also move the third CV: the curve's curvature across the surface equals the "
+                                   "surface's normal curvature in the tangent's direction (G2)")], default="TANGENT")
+    align: EnumProperty(name="Tangent Align", items=[
+        ("NORMAL", "Normal", "The tangent projected into the tangent plane (square to the surface normal)"),
+        ("U", "U", "The tangent along the surface's U direction at the end"),
+        ("V", "V", "The tangent along the surface's V direction at the end")], default="NORMAL")
+    reverse: BoolProperty(name="Reverse", default=False, description="Turn the tangent round (the other way along "
+                                                                      "the tangent plane)")
+    scale: FloatProperty(name="Scale", default=1.0, min=0.0, soft_max=10.0,
+                         description="Tangent length: this times the original length")
+    rotation: FloatProperty(name="Rotation", default=0.0, soft_min=-180.0, soft_max=180.0,
+                            description="Turn the tangent about the surface normal (degrees)")
+    tangent_angle: FloatProperty(name="Tangent Angle", default=0.0, soft_min=-90.0, soft_max=90.0,
+                                 description="Lift the tangent out of the tangent plane, towards the surface normal "
+                                             "(degrees)")
     keep_length: BoolProperty(name="Keep tangent length", default=True)
+
+    def draw(self, context):
+        lay = self.layout
+        lay.prop(self, "control", expand=True)
+        lay.prop(self, "align", expand=True)
+        lay.prop(self, "reverse")
+        for p in ("scale", "rotation", "tangent_angle", "keep_length"):
+            lay.prop(self, p)
 
     def execute(self, context):
         from . import is_surface, surface_tuple
@@ -1729,22 +1797,72 @@ class SURFCORE_OT_curve_project_tangent(bpy.types.Operator):
         sc = _sc()
         for o in cs:
             d, k, p, w = world(o)
-            p = [np.array(q) for q in p]
+            p = [np.array(q, dtype=float) for q in p]
             ends = []
-            for i0, i1 in ((0, 1), (len(p) - 1, len(p) - 2)):
+            for i0, i1, i2 in ((0, 1, 2), (len(p) - 1, len(p) - 2, len(p) - 3)):
                 u, v, dist = sc.surface_closest(S, tuple(p[i0]))
-                ends.append((dist, i0, i1, u, v))
-            dist, i0, i1, u, v = min(ends)
-            pts, nrms = sc.surface_eval(S, [(u, v)])
-            n = np.array(nrms[0])
+                ends.append((dist, i0, i1, i2, u, v))
+            dist, i0, i1, i2, u, v = min(ends)
+            D = [[np.array(x, dtype=float) for x in row] for row in sc.surface_derivs(S, u, v, 2)]
+            su, sv = D[1][0], D[0][1]
+            n = np.cross(su, sv)
+            if np.linalg.norm(n) < 1e-300:
+                pts, nrms = sc.surface_eval(S, [(u, v)])
+                n = np.array(nrms[0], dtype=float)
+            n /= max(np.linalg.norm(n), 1e-300)
             t = p[i1] - p[i0]
-            tp = t - n * np.dot(t, n)
-            if self.keep_length and np.linalg.norm(tp) > 0:
-                tp *= np.linalg.norm(t) / np.linalg.norm(tp)
-            p[i0] = np.array(pts[0])
-            p[i1] = p[i0] + tp
+            length = float(np.linalg.norm(t))
+            if self.align == "NORMAL":
+                tp = t - n * np.dot(t, n)
+            else:
+                axis = su if self.align == "U" else sv
+                tp = axis * (1.0 if np.dot(axis, t) >= 0 else -1.0)
+            if np.linalg.norm(tp) < 1e-300:
+                continue                            # the tangent is along the normal: no direction in the plane
+            tp = tp / np.linalg.norm(tp)
+            if self.reverse:
+                tp = -tp
+            if abs(self.rotation) > 0:
+                a = math.radians(self.rotation)
+                tp = tp * math.cos(a) + np.cross(n, tp) * math.sin(a)
+            side = 1.0 if np.dot(t, n) >= 0 else -1.0
+            if abs(self.tangent_angle) > 0:
+                a = math.radians(self.tangent_angle)
+                tp = tp * math.cos(a) + n * side * math.sin(a)
+            proj = np.linalg.norm(t - n * np.dot(t, n))
+            ln = length if self.keep_length or self.align != "NORMAL" else float(proj)
+            p[i0] = np.array(D[0][0])
+            p[i1] = p[i0] + tp * ln * self.scale
+            if self.control == "CURVATURE" and d >= 2 and len(p) >= 3 and i2 not in (i0, i1):
+                p = _match_normal_curvature(d, k, p, w, i0, i2, D, n)
             replace_curve(o, (d, k, [tuple(map(float, q)) for q in p], w))
         return {'FINISHED'}
+
+
+def _match_normal_curvature(d, k, p, w, i0, i2, D, n):
+    """Move the third CV from the end (i2) along the surface normal so that the curve's second derivative
+    across the surface (n . C'') equals the surface's: n . (Suu du^2 + 2 Suv du dv + Svv dv^2) for the
+    (du, dv) of the curve's end velocity in the tangent plane (equal normal curvature: G2 to the surface)."""
+    sc = _sc()
+    crv = (d, k, [tuple(map(float, q)) for q in p], w)
+    a, b = _domain(crv)
+    ue = a if i0 == 0 else b
+    ev = sc.curve_eval(crv, ue, 2)
+    c1, c2 = np.array(ev[1], dtype=float), np.array(ev[2], dtype=float)
+    su, sv = D[1][0], D[0][1]
+    J = np.stack([su, sv], axis=1)
+    duv, *_ = np.linalg.lstsq(J, c1 - n * np.dot(c1, n), rcond=None)
+    du, dv = float(duv[0]), float(duv[1])
+    want = float(np.dot(n, D[2][0] * du * du + 2.0 * D[1][1] * du * dv + D[0][2] * dv * dv))
+    q = [x.copy() for x in p]
+    q[i2] = q[i2] + n                               # the effect of the CV on C'' is linear: measure it
+    c2b = np.array(sc.curve_eval((d, k, [tuple(map(float, x)) for x in q], w), ue, 2)[2], dtype=float)
+    gain = float(np.dot(n, c2b - c2))
+    if abs(gain) < 1e-300:
+        return p
+    p = [x.copy() for x in p]
+    p[i2] = p[i2] + n * ((want - float(np.dot(n, c2))) / gain)
+    return p
 
 
 def _curve_normal(crv):
@@ -1940,6 +2058,9 @@ def update_curve_build(ob, spec):
         return
     if spec["tool"] == "OFFSET_CURVE":
         update_offset_build(ob, spec)
+        return
+    if spec["tool"] == "FIT":                  # Fit Curve with Create History (Alias default)
+        update_fit_build(ob, spec)
         return
     if spec["tool"] == "ALIGN":
         master = bpy.data.objects.get(spec["curves"][0])
@@ -2294,16 +2415,33 @@ def split_many(crv, params):
     eps = 1e-9 * max(b - a, 1e-300)
     cuts = sorted(u for u in params if a + eps < u < b - eps)
     pts = [tuple(sc.curve_eval(crv, float(u), 0)[0]) for u in cuts]
-    pieces, rest = [], crv
-    for p in pts:
+    pieces, rest, lo = [], crv, a
+    for u0, p in zip(cuts, pts):
         u, _q = sc.curve_closest(rest, p)
         t = _norm_param(rest, u)
         if not 1e-9 < t < 1 - 1e-9:
             continue
         left, rest = sc.curve_split(rest, t)
-        pieces.append(left)
-    pieces.append(rest)
+        pieces.append(_shift_knots(left, u0 - lo))
+        lo = u0
+    pieces.append(_shift_knots(rest, b - lo))
     return pieces
+
+
+def _shift_knots(crv, width):
+    """The piece's knots as Alias gives them: the original parameters, shifted to start at 0 (the piece's
+    knots mapped linearly onto 0 .. width)."""
+    return _map_knots(crv, 0.0, width)
+
+
+def _map_knots(crv, a, b):
+    """The curve with its knots mapped linearly onto the domain a .. b (shape unchanged)."""
+    d, kn, P, W = crv
+    k0, k1 = kn[d], kn[len(kn) - d - 1]
+    if not k1 > k0 or not b > a:
+        return crv
+    s = (b - a) / (k1 - k0)
+    return (d, [a + (x - k0) * s for x in kn], P, W)
 
 
 class SURFCORE_OT_curve_section(_Edit, bpy.types.Operator):
@@ -2324,10 +2462,12 @@ class SURFCORE_OT_curve_section(_Edit, bpy.types.Operator):
         ("GEOMETRY", "Geometry", "Where the curves cross the last picked curve or surface (or the construction plane)"),
         ("PARAMETER", "Parameter", "At a parameter value of each curve"),
         ("DISTANCE", "Distance", "At a distance from each curve's start")], default="GEOMETRY")
-    parameter: FloatProperty(name="Parameter", default=0.5,
-                             description="Curve parameter (as Alias: 0 to spans on a uniform curve)")
-    distance: FloatProperty(name="Distance", default=0.01, min=0.0, unit='LENGTH',
-                            description="Arc length from the start of each curve")
+    parameter: FloatProperty(name="Parameter", default=0.5, min=0.0, max=1.0,
+                             description="Where along the curve's parameter range, 0 at the start, 1 at the end "
+                                         "(Alias 2027.1 cuts at the middle, 0.5, and has no value to type)")
+    distance: FloatProperty(name="Distance", default=0.0, min=0.0, unit='LENGTH',
+                            description="Arc length from the start of each curve; 0: the middle of the parameter "
+                                        "range (Alias 2027.1's Distance cuts there unless its marker is dragged)")
     exact: BoolProperty(name="Exact 3D intersections", default=False,
                         description="Curves must meet in 3D (Alias: perspective views); off: crossings as seen "
                                     "in the view (Alias: orthographic views)")
@@ -2382,12 +2522,16 @@ class SURFCORE_OT_curve_section(_Edit, bpy.types.Operator):
         cuts = {}
         for o in targets:
             A = world(o)
-            if self.criterion == "PARAMETER":
+            if self.criterion == "PARAMETER":           # a fraction of the parameter range (Alias: the middle)
                 a, b = _domain(A)
-                us = [self.parameter] if a < self.parameter < b else []
+                us = [a + self.parameter * (b - a)] if 0.0 < self.parameter < 1.0 else []
             elif self.criterion == "DISTANCE":
-                u = param_at_distance(A, self.distance)
-                us = [] if u is None else [u]
+                if self.distance <= 0.0:                # Alias' default: the marker at the parameter middle
+                    a, b = _domain(A)
+                    us = [0.5 * (a + b)]
+                else:
+                    u = param_at_distance(A, self.distance)
+                    us = [] if u is None else [u]
             elif tool is None:
                 o_, n_ = cplane(context.scene)
                 us = curve_plane_hits(A, o_, n_)
@@ -2418,18 +2562,23 @@ class SURFCORE_OT_curve_section(_Edit, bpy.types.Operator):
                         t = _norm_param(crv, uu)
                         if 1e-9 < t < 1 - 1e-9:
                             crv = sc.curve_insert_knot(crv, t)
-                    replace_curve(o, crv)
+                    replace_curve(o, _map_knots(crv, *_domain(A)))     # Alias: the knots keep their values
                     made.append(o)
-            else:
+            else:                                   # Alias: curve points, which stay on their curve
+                import json
+                from .measure import CURVE_POINT_KEY
                 from .units import mm_per_unit
-                for p in pts:
-                    e = bpy.data.objects.new("point", None)
-                    e.empty_display_type = 'SPHERE'
-                    e.empty_display_size = 2.0 / mm_per_unit(context.scene)      # 2 mm
-                    e.location = p
-                    e["sc_construction"] = "POINT"
-                    context.collection.objects.link(e)
-                    made.append(e)
+                for o in targets:
+                    A, us = cuts[o.name]
+                    for u in us:
+                        e = bpy.data.objects.new("point", None)
+                        e.empty_display_type = 'SPHERE'
+                        e.empty_display_size = 2.0 / mm_per_unit(context.scene)      # 2 mm
+                        e.location = tuple(sc.curve_eval(A, float(u), 0)[0])
+                        e["sc_construction"] = "POINT"
+                        e[CURVE_POINT_KEY] = json.dumps({"obj": o.name, "u": float(u)})
+                        context.collection.objects.link(e)
+                        made.append(e)
         else:
             for o in targets:
                 A, us = cuts[o.name]
@@ -2439,8 +2588,8 @@ class SURFCORE_OT_curve_section(_Edit, bpy.types.Operator):
                 if self.mode == "SEGMENT":
                     replace_curve(o, pieces[0])
                     made.append(o)
-                    for pc in pieces[1:]:
-                        made.append(new_curve(context, o.name, pc, o))
+                    for pc in pieces[1:]:            # Alias: the first piece stays, the others are "CrvSection"
+                        made.append(new_curve(context, "CrvSection", pc, o))
                     continue
                 where = _pick_where.get(o.name)
                 if where is not None:          # the piece that was picked
