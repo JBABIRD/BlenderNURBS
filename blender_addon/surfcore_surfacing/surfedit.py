@@ -909,7 +909,41 @@ def _simple(k, p):
 
 
 def reduce_surface_spans(S, direction, tol):
-    """Rebuild Surface > Reduce spans: interior knots removed one at a time (the one whose removal changes the
+    """Rebuild Surface > Reduce spans: Rebuild Curve's knot removal (curveedit.alias_remove_knot) on every line of
+    CVs across the knot's direction; a knot goes when the largest error of its lines is within tol. Knots are
+    tried from the left, the sweep starts again after each removal; U and V: u first, then v. Rational surfaces:
+    knots removed by refitting while the surface stays within tol."""
+    from .curveedit import alias_remove_knot
+    du, dv, ku, kv, nu, nv, pts, w = S
+    if w is not None and any(abs(float(x) - 1.0) > 1e-12 for x in w):
+        return _reduce_surface_fitted(S, direction, tol)
+    G = np.asarray(pts, dtype=np.float64).reshape(nu, nv, 3)
+    ku, kv = [float(x) for x in ku], [float(x) for x in kv]
+
+    def sweep(deg, k, lines):
+        while True:
+            for r in range(deg + 1, len(k) - deg - 1):
+                if k[r + 1] == k[r]:
+                    continue
+                res = [alias_remove_knot(deg, k, line, r) for line in lines]
+                if max(e for _k, _p, e in res) <= tol:
+                    k = res[0][0]
+                    lines = [np.array(p) for _k, p, _e in res]
+                    break
+            else:
+                return k, lines
+
+    if direction in ("UV", "U"):
+        ku, cols = sweep(du, ku, [G[:, j] for j in range(G.shape[1])])
+        G = np.stack(cols, axis=1)
+    if direction in ("UV", "V"):
+        kv, rows = sweep(dv, kv, [G[i] for i in range(G.shape[0])])
+        G = np.stack(rows, axis=0)
+    return (du, dv, ku, kv, G.shape[0], G.shape[1], [tuple(map(float, p)) for p in G.reshape(-1, 3)], None)
+
+
+def _reduce_surface_fitted(S, direction, tol):
+    """Reduce spans of a rational surface: interior knots removed one at a time (the one whose removal changes the
     surface least first) while the surface stays within tol of the original; the rebuild of rebuild_surface_on.
     Alias' own choice of knots is not compared."""
     cur = S

@@ -187,8 +187,46 @@ def fit_on_knots(crv, deg, knots, per_span=24):
     return (deg, [float(x) for x in knots], [tuple(map(float, q)) for q in Q], None), dev
 
 
+def alias_remove_knot(deg, k, P, r):
+    """Remove one copy of the interior knot k[r] (r: its last index) as Alias' Reduce spans does
+    (alias_check/REBUILD_2027.md): the new CVs come from the knot removal recurrence run from the left only
+    (Piegl & Tiller), and the error is the distance between the CV that recurrence gives at the end of the changed
+    range and the old CV that must stay there. Returns (knots, points, error)."""
+    u = k[r]
+    s = sum(1 for x in k if abs(x - u) <= 1e-12)
+    first, last = r - deg, r - s
+    P = [np.asarray(q, dtype=float) for q in P]
+    Q = {first - 1: P[first - 1]}
+    for i in range(first, last + 1):
+        a = (u - k[i]) / (k[i + deg + 1] - k[i])
+        Q[i] = (P[i] - (1.0 - a) * Q[i - 1]) / a
+    err = float(np.linalg.norm(Q[last] - P[last + 1]))
+    return k[:r] + k[r + 1:], P[:first] + [Q[i] for i in range(first, last)] + P[last + 1:], err
+
+
 def reduce_spans(crv, tol):
-    """Alias Rebuild > Reduce spans: remove interior knots while the curve stays within tol
+    """Alias Rebuild > Reduce spans (exact against Alias 2027.1): the interior knots are tried from the left; the
+    first one whose removal error (alias_remove_knot) is within tol is removed, then the sweep starts again from
+    the left, until no knot can go. Rational curves: knots removed by refitting while the curve stays within tol."""
+    deg = crv[0]
+    if crv[3] is not None and any(abs(float(w) - 1.0) > 1e-12 for w in crv[3]):
+        return _reduce_spans_fitted(crv, tol)
+    k = [float(x) for x in crv[1]]
+    P = [np.asarray(p, dtype=float) for p in crv[2]]
+    while True:
+        for r in range(deg + 1, len(k) - deg - 1):
+            if k[r + 1] == k[r]:
+                continue
+            k2, P2, err = alias_remove_knot(deg, k, P, r)
+            if err <= tol:
+                k, P = k2, P2
+                break
+        else:
+            return (deg, k, [tuple(map(float, p)) for p in P], None)
+
+
+def _reduce_spans_fitted(crv, tol):
+    """Reduce spans of a rational curve: remove interior knots (refitted) while the curve stays within tol
     (the knot whose removal moves the curve least goes first)."""
     deg = crv[0]
     cur = (crv[0], [float(x) for x in crv[1]], crv[2], None)

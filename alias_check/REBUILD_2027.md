@@ -73,3 +73,23 @@ real knots 0 1 3.5 5 (the reference's values), CVs (0,0,0) (61.082176, 0, 69.592
 (277.346272, 0, -20.130829) (410.181605, 0, 3.922041) (500,0,0). The same rule with the reference's knots
 mapped onto the curve's range (0 0.6 2.1 3): exact (0.000000 mm); a least-squares fit of the curve was
 5.96 mm off (Surfcore before v0.160.0). Surfcore v0.160.0 uses the rule and the reference's knot values.
+
+## Reduce spans: the rule (Alias 2027.1, 2026-12-07, exact)
+
+Test curves built over the API (degree 3, a knot inserted into the 3-span curve #3 and a CV moved), Reduce spans
+with Update at different tolerances, spans and CVs read back:
+- curve 1 (knot 1.5 inserted, CV 3 y + 0.5): 4 spans up to tolerance 3.0, 3 spans from 3.01; at 10 mm the CVs
+  (0,200) (100,208.3333) (200,315.740633) (300,300.074167) (400,169.4444) (500,150).
+- curve 2 (knot 1.3, CV 2 y + 0.4, CV 3 y - 0.2): 4 spans at 7.0, 3 spans at 7.5 (CVs as the rule at 8 mm).
+- curve 1 with CV 3 y + 1.0: removed between 5.9 and 6.1 (linear).
+- two inserted knots 1.3 and 1.7 (errors 1.141 and 0.680, the curve in dev/smoke_test.py): at 1.64 mm Alias
+  removes both (3 spans); removing the smaller error first would keep 4.
+
+The rule: Piegl & Tiller's knot removal run from the left only. For the knot u = k[r] (multiplicity s),
+first = r - p, last = r - s, Q[first-1] = P[first-1], Q[i] = (P[i] - (1 - a_i) Q[i-1]) / a_i with
+a_i = (u - k[i]) / (k[i+p+1] - k[i]) for i = first..last; the new CVs are Q[first..last-1]; the error is
+|Q[last] - P[last+1]| (curve 1: 3.0, curve 2: 7.18). A knot goes when its error is within the tolerance
+(curve 1 at exactly 3.0 stays: equality or rounding). The interior knots are tried from the left; after a
+removal the sweep starts again from the left. Not tested: multiple knots, rational curves.
+
+Surfcore since v0.161.0: curveedit.reduce_spans / alias_remove_knot (rational curves: the old refit).
