@@ -72,45 +72,70 @@ fn seg_closest(p: Vec3, a: Vec3, b: Vec3) -> (f64, f64) {
     ((a + ab * t).distance(p), t)
 }
 
+/// Sampling step of one face: from its own size (not the model's, so a part far away or a large
+/// face elsewhere does not make the samples coarse, which merged every face into a few grid cells
+/// and dropped short edges). A search distance as large as the face must not leave it with only a
+/// few samples.
+fn face_step(f: &FaceBoundary, search: f64) -> f64 {
+    let mut lo = Vec3::new(f64::MAX, f64::MAX, f64::MAX);
+    let mut hi = Vec3::new(f64::MIN, f64::MIN, f64::MIN);
+    for p in &f.surface.points {
+        lo = Vec3::new(lo.x.min(p.x), lo.y.min(p.y), lo.z.min(p.z));
+        hi = Vec3::new(hi.x.max(p.x), hi.y.max(p.y), hi.z.max(p.z));
+    }
+    let size = if f.surface.points.is_empty() { 1e-9 } else { (hi - lo).norm().max(1e-9) };
+    (size / 200.0).max(search * 0.5).min(size / 20.0)
+}
+
 /// Contacts between faces. `search`: largest gap that is still looked at (use a few times
 /// the G0 tolerance, so the caller can change tolerances without recomputing).
 pub fn face_contacts(faces: &[FaceBoundary], search: f64) -> Vec<Contact> {
-    // model size and sampling step
-    let mut lo = Vec3::new(f64::MAX, f64::MAX, f64::MAX);
-    let mut hi = Vec3::new(f64::MIN, f64::MIN, f64::MIN);
-    for f in faces {
-        for p in &f.surface.points {
-            lo = Vec3::new(lo.x.min(p.x), lo.y.min(p.y), lo.z.min(p.z));
-            hi = Vec3::new(hi.x.max(p.x), hi.y.max(p.y), hi.z.max(p.z));
-        }
-    }
-    let diag = (hi - lo).norm().max(1e-9);
-    // fine enough for the part: a search distance as large as the part (small parts, default tolerance)
-    // must not make the samples so coarse that whole edges are missed
-    let step = (diag / 2000.0).max(search * 0.5).min(diag / 200.0);
-    let samples: Vec<Vec<Vec<Sample>>> = faces.iter().map(|f| sample_face(f, step)).collect();
-    // spatial hash of boundary segments
-    let cell = (step * 4.0).max(search * 2.0);
+    let steps: Vec<f64> = faces.iter().map(|f| face_step(f, search)).collect();
+    let samples: Vec<Vec<Vec<Sample>>> = faces.iter().zip(&steps).map(|(f, &st)| sample_face(f, st)).collect();
+    // spatial hash of boundary segments; the cell from the typical step, long segments are entered
+    // piece by piece along their length (not by their bounding box)
+    let mut sorted = steps.clone();
+    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let typical = sorted.get(sorted.len() / 2).copied().unwrap_or(1e-3);
+    let cell = (typical * 4.0).max(search * 2.0).max(1e-12);
     let key = |p: Vec3| ((p.x / cell).floor() as i64, (p.y / cell).floor() as i64, (p.z / cell).floor() as i64);
     let mut grid: HashMap<(i64, i64, i64), Vec<(usize, usize, usize)>> = HashMap::new();
+    let mut keys: Vec<(i64, i64, i64)> = Vec::new();
     for (fi, loops) in samples.iter().enumerate() {
         for (li, lp) in loops.iter().enumerate() {
             let n = lp.len();
             for k in 0..n {
                 let (a, b) = (lp[k].p, lp[(k + 1) % n].p);
-                let (ka, kb) = (key(a), key(b));
-                for x in ka.0.min(kb.0) - 1..=ka.0.max(kb.0) + 1 {
-                    for y in ka.1.min(kb.1) - 1..=ka.1.max(kb.1) + 1 {
-                        for z in ka.2.min(kb.2) - 1..=ka.2.max(kb.2) + 1 {
-                            grid.entry((x, y, z)).or_default().push((fi, li, k));
+                let pieces = ((a.distance(b) / cell).ceil() as usize).clamp(1, 100_000);
+                keys.clear();
+                for j in 0..pieces {
+                    let pa = a + (b - a) * (j as f64 / pieces as f64);
+                    let pb = a + (b - a) * ((j + 1) as f64 / pieces as f64);
+                    // the cells of the piece's box grown by the search distance: a sample within
+                    // `search` of the segment lies in one of them
+                    let r = Vec3::new(search, search, search);
+                    let lo = Vec3::new(pa.x.min(pb.x), pa.y.min(pb.y), pa.z.min(pb.z)) - r;
+                    let hi = Vec3::new(pa.x.max(pb.x), pa.y.max(pb.y), pa.z.max(pb.z)) + r;
+                    let (ka, kb) = (key(lo), key(hi));
+                    for x in ka.0..=kb.0 {
+                        for y in ka.1..=kb.1 {
+                            for z in ka.2..=kb.2 {
+                                keys.push((x, y, z));
+                            }
                         }
                     }
+                }
+                keys.sort_unstable();
+                keys.dedup();
+                for &c in &keys {
+                    grid.entry(c).or_default().push((fi, li, k));
                 }
             }
         }
     }
     // per ordered pair: matched length, max gap, max angle
     let mut acc: HashMap<(usize, usize), (f64, f64, f64)> = HashMap::new();
+    let mut best: Vec<(usize, f64, Vec3)> = Vec::new();
     for (fi, loops) in samples.iter().enumerate() {
         for lp in loops {
             let n = lp.len();
@@ -119,7 +144,7 @@ pub fn face_contacts(faces: &[FaceBoundary], search: f64) -> Vec<Contact> {
                 let seg_len = s.p.distance(lp[(k + 1) % n].p);
                 let dir = (lp[(k + 1) % n].p - s.p).normalized(1e-300);
                 let Some(cands) = grid.get(&key(s.p)) else { continue };
-                let mut best: HashMap<usize, (f64, Vec3)> = HashMap::new();
+                best.clear();
                 for &(fj, lj, kj) in cands {
                     if fj == fi {
                         continue;
@@ -134,16 +159,17 @@ pub fn face_contacts(faces: &[FaceBoundary], search: f64) -> Vec<Contact> {
                         _ => false,
                     };
                     // past the end of the other boundary (beyond a corner) is not along it
-                    let inside = (t > 0.0 && t < 1.0) || d <= 1e-9 * diag;
+                    let inside = (t > 0.0 && t < 1.0) || d <= 1e-9 * cell;
                     if d <= search && along && inside {
                         let nn = (a.n * (1.0 - t) + b.n * t).normalized(1e-300).unwrap_or(a.n);
-                        let e = best.entry(fj).or_insert((f64::MAX, nn));
-                        if d < e.0 {
-                            *e = (d, nn);
+                        match best.iter_mut().find(|e| e.0 == fj) {
+                            Some(e) if d < e.1 => *e = (fj, d, nn),
+                            Some(_) => {}
+                            None => best.push((fj, d, nn)),
                         }
                     }
                 }
-                for (fj, (d, nn)) in best {
+                for &(fj, d, nn) in &best {
                     let ang = if s.n.norm2() > 0.0 && nn.norm2() > 0.0 {
                         let c = s.n.dot(nn).abs().min(1.0);
                         c.acos().to_degrees()
@@ -166,7 +192,7 @@ pub fn face_contacts(faces: &[FaceBoundary], search: f64) -> Vec<Contact> {
         }
         let Some(&(len_ba, gap_ba, ang_ba)) = acc.get(&(b, a)) else { continue };
         let shared = len_ab.min(len_ba);
-        if shared < 6.0 * step {
+        if shared < 6.0 * steps[a].max(steps[b]) {
             continue; // touching at a corner only
         }
         out.push(Contact { a, b, max_gap: gap_ab.max(gap_ba), max_angle_deg: ang_ab.max(ang_ba), shared_length: shared });

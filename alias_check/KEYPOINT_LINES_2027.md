@@ -51,6 +51,17 @@ span. Not explained: uniform-angle interpolation / least squares, the rational a
 symmetric G2 fits exact in radius at chosen parameters. Surfcore's degree-6 arc is the same circle (1e-4 mm)
 with CVs up to about 1.2 mm (135 deg) from Alias'.
 
+Offline study of the seven degree-6 arcs (2026-12-08, no rule found): the concentric arcs have radius 140 (not 100) and
+sweeps 134.1955 / 224.7564 deg. The end curvature is NOT exactly 1/r for large sweeps (the third CV is off the exact
+G2 position by 3e-7 mm at 45 deg, 4e-4 at 135, -1e-3 at 180, -0.014 at 225, -0.048 at 270), so Alias fits these arcs.
+The middle point lies on the circle; the angle runs as phi (t + c t (1 - t)(1 - 2t)) with c about phi^2 / 288 at 45,
+90, 180, 225 (and roughly 270), but about 2.5 times that at 135 deg (also 134.2): a different solution branch (one
+complex root of the curve in the other half-plane), not a smooth function of the sweep. Ruled out: every fit on
+uniform-angle parameters (Line-arc's quintic pieces or rational quadratics refitted, degree reduction, least squares
+with exact G2 ends), foot-point / radial parameter correction, radial Gauss-Newton, high-contact error polynomials,
+mixed radial / parametric weights, other arc parameterisations. Data that would settle it: arcs every 15 deg from 15
+to 345 (plus 120 / 150 / 160 around the 135 jump), and the same arcs with Spans 2.
+
 Concentric arc: needs an orthographic window ("You cannot use the PERSP window.", tested in a Top window made
 over the API, deleted afterwards). Prompts: "Select arc to make arc concentric to." (a curve that is not an
 arc: "No arc was picked."), "Use mouse or enter start point of concentric arc (x, y, z): (ABS):", "Use mouse or

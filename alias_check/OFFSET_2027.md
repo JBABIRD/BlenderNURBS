@@ -41,6 +41,26 @@ offset points at the original's parameters (uniform or interior samples, ends fi
 parameters, moving each CV along the normal at its Greville point. Rule still open; Surfcore (same span counts)
 differs by about 0.2 mm in the CVs.
 
+## Rule found (2026-12-08, offline from the two exact results above)
+
+For given span breaks (intervals of the ORIGINAL's parameter t; the original's knots are always breaks):
+1. each result span is sampled at 6 equal steps of t (7 points, ends shared); the samples are the exact offset
+   points O(t) = C(t) + d n(t) (n: the left normal in the curve's plane);
+2. their parameters on the result add up from the original's start: u[i+1] = u[i] + (t[i+1] - t[i]) |O[i+1] - O[i]| /
+   |C[i+1] - C[i]|; the result's knots are the u at the breaks (simple interior knots);
+3. the CVs are the plain least-squares fit to all samples with the first and last CV on the exact offset ends (no
+   tangent constraint, no parameter correction).
+A: knot 0.9723015 (Alias 0.972301), CVs within 1.1e-5 mm. Any other sample count than 6 per span is 20 to 100 times
+worse. B with the breaks t = 0 0.527572 1 1.5 2 2.476953 3: knots within 5e-7, CVs within 5.7e-5 mm (two breaks
+solved from two of Alias' knots; the other three knots then follow to 1e-7, so the model is well supported).
+Not found: where Alias splits a span that misses the tolerance (B's 0.527572 and 2.476953 are not mirror images
+although B is symmetric: Alias splits one span at a time and refits, or works along the curve). Ruled out as the
+split point: the middle in t, u, arc length or turning angle, the worst point, error zero crossings / centroid /
+median / balance, optimal knots. Measurements that would settle it: A at Deviation Tolerance 0.01 mm (2 spans: one
+split alone), the same with A's CVs reversed, and B reversed.
+Surfcore v0.170.0 uses this rule; it splits the worst span at its middle in t (so a curve needing splits differs
+from Alias' by a fraction of a mm; B still gets 6 spans).
+
 ## Surface Offset (Surfaces > Surface Offset)
 
 Test 3 (2026-11-11): Skin of two CV curves (820,-370,0) (845,-370,15) (875,-370,-10) (900,-370,0) and
