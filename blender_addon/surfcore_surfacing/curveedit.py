@@ -222,7 +222,28 @@ def reduce_spans(crv, tol):
                 k, P = k2, P2
                 break
         else:
-            return (deg, k, [tuple(map(float, p)) for p in P], None)
+            break
+    # a repeated knot that could not go is raised to full multiplicity (Alias 2027.1: a double knot of a cubic
+    # becomes triple, the shape unchanged)
+    for x in sorted(set(k[deg + 1:len(k) - deg - 1])):
+        while 1 < sum(1 for y in k if y == x) < deg:
+            k, P = _insert_knot(deg, k, P, x)
+    return (deg, k, [tuple(map(float, p)) for p in P], None)
+
+
+def _insert_knot(deg, k, P, x):
+    """One more copy of the knot x (Boehm); the shape is unchanged."""
+    j = max(i for i in range(len(k) - 1) if k[i] <= x < k[i + 1])
+    Q = []
+    for i in range(len(P) + 1):
+        if i <= j - deg:
+            Q.append(P[i])
+        elif i >= j + 1:
+            Q.append(P[i - 1])
+        else:
+            a = (x - k[i]) / (k[i + deg] - k[i])
+            Q.append(a * np.asarray(P[i], dtype=float) + (1.0 - a) * np.asarray(P[i - 1], dtype=float))
+    return sorted(k + [x]), Q
 
 
 def _reduce_spans_fitted(crv, tol):
@@ -254,14 +275,16 @@ def curve_deviation(ref, crv, samples=24):
 
 
 def delete_multi_knots(crv):
-    """Alias Rebuild > Del multi-knots: interior knots of multiplicity > 1 become simple (fitted)."""
+    """Alias Rebuild > Del multi-knots (exact against Alias 2027.1): interior knots of multiplicity > 1 become
+    simple; the new CVs by Rebuild's rule (cv_space_fit: both curves on the union of their knots, control points
+    fitted). No tolerance."""
     deg, k = crv[0], [float(x) for x in crv[1]]
     inner = k[deg + 1:len(k) - deg - 1]
     single = sorted(set(inner))
     if len(single) == len(inner):
         return crv
     knots = k[:deg + 1] + single + k[len(k) - deg - 1:]
-    return fit_on_knots(crv, deg, knots)[0]
+    return cv_space_fit(crv, deg, knots)
 
 
 def _knot_union(ka, pa, kb, pb, p):
