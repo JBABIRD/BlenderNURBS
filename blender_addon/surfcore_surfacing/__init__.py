@@ -39,6 +39,7 @@ from . import boxmode, clayshade, floatopts, icons, isoangle, isophotes, layers,
 from . import isocurves, orientation, subdivpick
 from . import usertexture
 from . import history
+from . import arrays
 from . import visualclip
 from . import isoparms
 from . import groups
@@ -1805,6 +1806,7 @@ def register():
     fourpoint.register()
     editpoints.register()
     place.register()
+    arrays.register()
     meshtools.register()
     degree_ui.register()
     importing.register()
@@ -1891,6 +1893,7 @@ def unregister():
     importing.unregister()
     degree_ui.unregister()
     meshtools.unregister()
+    arrays.unregister()
     place.unregister()
     editpoints.unregister()
     fourpoint.unregister()

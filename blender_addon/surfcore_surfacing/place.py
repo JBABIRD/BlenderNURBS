@@ -6,17 +6,36 @@
     click as many target points: the objects move when the last one is clicked
         1 pair:  move only
         2 pairs: move, and turn so that the line between the points takes the target line's direction
-        3 pairs: move and turn so that the three points fit the three targets best (no scaling)
+        3 pairs: Alias' From / To Origin, Vector, Plane: the first point goes onto the first target, the
+                 direction to the second onto the direction to the second target, the plane of the three onto
+                 the plane of the three targets (no scaling)
+    Options as Alias' Place Tool Control: Keep original (off: the object itself moves; on: a copy is placed),
+    Set Local Axis of From Object (on: with three pairs, the placed object's local axes become the target frame).
     Esc: start again
 """
 import json
 
 import bpy
 import numpy as np
-from bpy.props import EnumProperty
+from bpy.props import BoolProperty, EnumProperty
 from mathutils import Matrix
 
 STATE = "surfcore_place"           # scene: {"src": [...], "dst": [...], "phase": "src" | "dst", "objects": [...]}
+
+
+def frame(P):
+    """Alias' placement frame of origin, vector and plane points: X toward the vector point, Z normal to the plane
+    of the three, Y = Z x X (columns). None when the points are collinear."""
+    o, v, w = (np.asarray(q, dtype=np.float64) for q in P[:3])
+    x = v - o
+    if np.linalg.norm(x) < 1e-15:
+        return None
+    x = x / np.linalg.norm(x)
+    z = np.cross(x, w - o)
+    if np.linalg.norm(z) < 1e-12 * max(1.0, np.linalg.norm(w - o)):
+        return None
+    z = z / np.linalg.norm(z)
+    return np.column_stack([x, np.cross(z, x), z])
 
 
 def rigid(src, dst):
@@ -41,17 +60,34 @@ def rigid(src, dst):
                 ang = np.arctan2(s, c)
                 R = np.eye(3) + np.sin(ang) * K + (1 - np.cos(ang)) * (K @ K)
     elif len(S) >= 3:
-        cs, cd = S.mean(axis=0), D.mean(axis=0)
-        H = (S - cs).T @ (D - cd)
-        U, _s, Vt = np.linalg.svd(H)
-        dfix = np.sign(np.linalg.det(Vt.T @ U.T)) or 1.0
-        R = Vt.T @ np.diag([1, 1, dfix]) @ U.T
-    cs = S.mean(axis=0) if len(S) >= 3 else S[0]
-    cd = D.mean(axis=0) if len(S) >= 3 else D[0]
+        Fs, Fd = frame(S[:3]), frame(D[:3])
+        if Fs is not None and Fd is not None:
+            R = Fd @ Fs.T
+        else:                                               # collinear points: the line pair as above
+            return rigid(S[:2], D[:2])
+    cs, cd = S[0], D[0]
     M = np.eye(4)
     M[:3, :3] = R
     M[:3, 3] = cd - R @ cs
     return M
+
+
+def set_axes(ob, R):
+    """The object's local axes become R (3x3, columns); the pivot and the geometry stay."""
+    from . import is_surface
+    from .curves import is_sc_curve
+    new = R.to_4x4()
+    new.translation = ob.matrix_world.translation.copy()
+    if is_sc_curve(ob):
+        from .curveedit import replace_curve, world
+        crv = world(ob)
+        ob.matrix_world = new
+        replace_curve(ob, crv)
+    elif is_surface(ob):
+        from .surfedit import replace_surface, sworld
+        S = sworld(ob)
+        ob.matrix_world = new
+        replace_surface(ob, S)
 
 
 def _state(scene):
@@ -66,6 +102,12 @@ class SURFCORE_OT_place_click(bpy.types.Operator):
     bl_idname = "surfcore.place_click"
     bl_label = "Place"
     bl_options = {'REGISTER', 'UNDO'}
+
+    keep_original: BoolProperty(name="Keep original", default=False,
+                                description="Place a copy; the object stays where it is (Alias' Keep original)")
+    set_local_axis: BoolProperty(name="Set Local Axis of From Object", default=True,
+                                 description="With three point pairs, the placed object's local axes become the "
+                                             "target frame (Origin, Vector, Plane); the geometry stays")
 
     def invoke(self, context, event):
         from .curves import snap
@@ -92,12 +134,18 @@ class SURFCORE_OT_place_click(bpy.types.Operator):
             self.report({'INFO'}, f"Place: target point {len(st['dst'])} of {len(st['src'])}")
             return {'FINISHED'}
         M = Matrix(rigid(st["src"], st["dst"]).tolist())
+        Fd = frame(st["dst"]) if len(st["dst"]) >= 3 else None
         moved = 0
         for n in st["objects"]:
             o = bpy.data.objects.get(n)
             if o is None or (o.parent is not None and o.parent.name in st["objects"]):
                 continue
+            if self.keep_original:
+                from .arrays import duplicate
+                o = duplicate(o)
             o.matrix_world = M @ o.matrix_world
+            if self.set_local_axis and Fd is not None:
+                set_axes(o, Matrix(Fd.tolist()))
             moved += 1
         context.scene[STATE] = ""
         self.report({'INFO'}, f"Place: {moved} object(s) placed with {len(st['src'])} point pair(s)")

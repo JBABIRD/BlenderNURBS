@@ -61,7 +61,7 @@ TRANSFORM = [
     _t("Rotate", "surfcore.rotate_tool"),
     _t("Scale", "surfcore.scale_tool"),
     _t("Non-p Scale", "surfcore.scale_np_tool"),
-    _t("Transform", "surfcore.move_tool"),
+    _t("Transform", "builtin.transform"),
     ("Transform CV", "surfcore.transform_cv", {}),
     ("-",),
     ("Soft Proportional Modification", "surfcore.soft_mod", {}),
@@ -74,6 +74,9 @@ TRANSFORM = [
     ("-",),
     ("Zero Transforms", "surfcore.zero_transforms", {}),
     _t("Place", "surfcore.place_tool"),
+    ("Array", "surfcore.array_tool", {}),
+    ("Path Array", "surfcore.path_array", {}),
+    ("Surface Array", "surfcore.surface_array", {}),
 ]
 
 CURVES = [
@@ -390,6 +393,9 @@ ALIAS_IDS["NewFitScan"] = "Fit Scan"
 ALIAS_IDS["NurbsToMesh"] = "NURBS to Mesh"
 ALIAS_IDS["PickVisible"] = "Pick Visible"
 ALIAS_IDS["PlaceTool"] = "Place"
+ALIAS_IDS["ArrayTool"] = "Array"
+ALIAS_IDS["PathArray"] = "Path Array"
+ALIAS_IDS["SurfaceArray"] = "Surface Array"
 ALIAS_IDS["Profile"] = "Profile"
 ALIAS_IDS["Revolve"] = "Revolve"
 ALIAS_IDS["SelectionSet"] = "Selection Set"

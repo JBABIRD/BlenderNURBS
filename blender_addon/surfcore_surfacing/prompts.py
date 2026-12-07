@@ -112,6 +112,13 @@ NEEDS = {
     "surfcore.mirror": (0, 1, False, "mirrored copies across a plane", "pick the surfaces"),
     "surfcore.symmetry_align": (0, 1, False, "the edge nearest the plane onto it, tangent across",
                                 "pick the surfaces at the symmetry plane"),
+    # Transform (arrays.py): None = any picked curves / surfaces count
+    "surfcore.array_tool": (None, 1, False, "copies of the picked objects in a linear grid or in rings",
+                            "pick the objects to copy"),
+    "surfcore.path_array": (None, 2, False, "copies at equal distances along curves, turned with them",
+                            "pick the objects to copy, then the path curve(s)"),
+    "surfcore.surface_array": (None, 2, False, "copies in rows on surfaces, standing on the normal",
+                               "pick the objects to copy, then the surface(s)"),
     # Evaluate / Locators
     "surfcore.dynamic_section": (0, 1, False, "sections through surfaces", "pick the surfaces"),
     "surfcore.deviation_map": (0, 2, True, "colours by distance to a reference", "pick the surface, then the reference"),

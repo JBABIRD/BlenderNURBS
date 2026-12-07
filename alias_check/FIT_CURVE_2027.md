@@ -35,3 +35,27 @@ two-sided deviation 10.01, Alias reports max=9.7744). Candidate rules, distance 
 - orthogonal distances in the L4 norm: (627.45, 513.30), (923.48, 413.55), 7.8 mm (closest);
   L6 13.2 mm, L8 16.0 mm, minimax (L-infinity, deviation 9.01) 17.4 mm.
 None reproduces Alias; its rule lies between L2 and L-infinity (about L4). Not changed.
+
+## Alias 2027.1, CVs read over the API (2026-12-07)
+
+The test curve built over the API (`fc_crv`, knots 0 1 2 3), picked, Fit Curve from the palette (defaults):
+`fit_curve` degree 3, knots 0 3 (the source's range), CVs (620, 420) (634.286076, 517.133725)
+(921.838177, 409.641342) (900, 480); the deviation display shows max=10.0114 (2027.0.1 showed 9.7744). The
+reconstruction above (634.28, 517.13) (921.84, 409.64) was right to 0.01 mm.
+
+Fit Curve keeps history: moving the source's CVs over the API (send_geometry_modified_message, do_updates)
+refits at once, so the response can be probed without the UI.
+- A straight source (CVs 0, 33.3, 100, 200, 266.7, 300 on a line) gives (100.0003, 0) (199.9997, 0): an iterative
+  fit stopping near 3e-4 mm; 1 mm bumps move the CVs along the line by up to 37 mm (the line's parameterisation
+  is free).
+- A source that is a single cubic Bezier (0,0) (60,120) (250,110) (300,0) with knots 1 and 2 inserted is
+  reproduced to 3e-5 mm. Bumps of 0.1 and 0.2 mm on each inner source CV in x and y respond linearly (data in
+  dev history: scratchpad lin2_alias.json, e.g. source CV 1 y + 0.2: fit CV 1 (59.781145, 120.160102),
+  CV 2 (250.051552, 109.886587)). With a y bump on CV 1 the fit keeps the new start tangent direction exactly;
+  with an x bump it does not.
+- Not reproduced by the linearised geometric least squares (normal residuals; samples uniform in parameter or
+  arc length, continuous or 4..120 points): 1.7 to 1.9 off in the response; nor by fixed-parameter point
+  least squares (1.72) or the control-point rule of Rebuild (cv_space_fit, 1.87); a search over sample counts,
+  initial parameters (same, chord, uniform) and 0..11 parameter corrections gets no closer than 57 mm on the
+  original test.
+The rule stays open; Surfcore's Fit Curve is unchanged.

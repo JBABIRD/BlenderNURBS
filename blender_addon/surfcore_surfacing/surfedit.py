@@ -15,7 +15,7 @@ import json
 
 import bpy
 import numpy as np
-from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty
+from bpy.props import BoolProperty, EnumProperty, FloatProperty, FloatVectorProperty, IntProperty
 from bpy_extras import view3d_utils
 
 COS_KEY = "sc_cos"      # curve on surface: {"surface": name, "uv": [[u, v], ...]}
@@ -1607,56 +1607,223 @@ class SURFCORE_OT_mirror(_SEdit, bpy.types.Operator):
         return {'FINISHED'} if made else {'CANCELLED'}
 
 
+def cv_frames(ob, idx):
+    """Unit normal, U and V tangent (object space) of a surface at the Greville points of its CVs `idx`."""
+    from . import surf_def, surface_tuple
+    d = surf_def(ob)
+    s = surface_tuple(ob)
+    gu = [sum(d["ku"][i + 1:i + d["du"] + 1]) / d["du"] for i in range(d["nu"])]
+    gv = [sum(d["kv"][j + 1:j + d["dv"] + 1]) / d["dv"] for j in range(d["nv"])]
+    uvs = [(gu[i // d["nv"]], gv[i % d["nv"]]) for i in idx]
+    P, N = _sc().surface_eval(s, uvs)
+    P, N = np.array(P, dtype=np.float64), np.array(N, dtype=np.float64)
+    T = []
+    for k, (u, v) in enumerate(uvs):
+        e = 1e-5 * max(1.0, abs(d["ku"][-1] - d["ku"][0]))
+        f = 1e-5 * max(1.0, abs(d["kv"][-1] - d["kv"][0]))
+        u0, u1 = max(d["ku"][0], u - e), min(d["ku"][-1], u + e)
+        v0, v1 = max(d["kv"][0], v - f), min(d["kv"][-1], v + f)
+        Q = np.array(_sc().surface_eval(s, [(u0, v), (u1, v), (u, v0), (u, v1)])[0], dtype=np.float64)
+        tu, tv = Q[1] - Q[0], Q[3] - Q[2]
+        T.append((tu / (np.linalg.norm(tu) or 1.0), tv / (np.linalg.norm(tv) or 1.0)))
+    return N, [t[0] for t in T], [t[1] for t in T]
+
+
 class SURFCORE_OT_move_cv_normal(bpy.types.Operator):
-    """Move CV along the normal: move the picked surface CVs along the surface normal"""
+    """Move CV Normal (Alias): drag the picked surface CVs along the surface normal (left mouse), along U
+    (middle) or along V (right); the distance follows the horizontal mouse motion times Mouse sensitivity"""
     bl_idname = "surfcore.move_cv_normal"
-    bl_label = "Move CVs along Normal"
+    bl_label = "Move CV Normal"
     bl_options = {'REGISTER', 'UNDO'}
-    distance: FloatProperty(name="Distance", default=0.01, unit='LENGTH')
+    sensitivity: FloatProperty(name="Mouse sensitivity", default=0.025, min=0.0001, soft_max=1.0,
+                               description="Alias' option (default 0.025): millimetres x 10 per pixel of mouse "
+                                           "motion (the scale is not compared with Alias)")
+    direction: EnumProperty(name="Direction", items=[("N", "Normal", ""), ("U", "U", ""), ("V", "V", "")],
+                            default="N")
+    distance: FloatProperty(name="Distance", default=0.0, unit='LENGTH',
+                            description="How far the CVs moved (the drag sets it; type to change it)")
 
     @classmethod
     def poll(cls, context):
         return context.mode == 'EDIT_MESH'
 
-    def execute(self, context):
+    def _targets(self, context):
         import bmesh
-        from . import is_surface, surf_def, surface_tuple
-        moved = 0
+        from . import is_surface
+        out = []
         for ob in context.objects_in_mode:
             if not is_surface(ob):
                 continue
-            d = surf_def(ob)
             bm = bmesh.from_edit_mesh(ob.data)
             bm.verts.ensure_lookup_table()
             sel = [v for v in bm.verts if v.select]
             if not sel:
                 continue
-            s = surface_tuple(ob)
-            gu = [sum(d["ku"][i + 1:i + d["du"] + 1]) / d["du"] for i in range(d["nu"])]
-            gv = [sum(d["kv"][j + 1:j + d["dv"] + 1]) / d["dv"] for j in range(d["nv"])]
-            uvs = [(gu[v.index // d["nv"]], gv[v.index % d["nv"]]) for v in sel]
-            _p, nrm = _sc().surface_eval(s, uvs)
-            for v, n in zip(sel, nrm):
-                v.co += type(v.co)(n) * self.distance
-                moved += 1
-            bmesh.update_edit_mesh(ob.data)
-        self.report({'INFO'}, f"{moved} CVs moved")
+            N, TU, TV = cv_frames(ob, [v.index for v in sel])
+            dirs = {"N": N, "U": np.array(TU), "V": np.array(TV)}
+            out.append((ob, bm, sel, np.array([tuple(v.co) for v in sel]), dirs))
+        return out
+
+    def _apply(self, targets, dist_world):
+        import bmesh
+        for ob, bm, sel, co0, dirs in targets:
+            sc = ob.matrix_world.to_scale()
+            d = dist_world / max(1e-12, (abs(sc[0]) + abs(sc[1]) + abs(sc[2])) / 3.0)
+            D = co0 + dirs[self.direction] * d
+            for v, c in zip(sel, D):
+                v.co = c
+            bmesh.update_edit_mesh(ob.data, loop_triangles=True, destructive=False)
+
+    def invoke(self, context, event):
+        self.targets = self._targets(context)
+        if not self.targets:
+            self.report({'INFO'}, "Move CV Normal: pick surface CVs first")
+            return {'CANCELLED'}
+        self.x0 = None                     # the drag starts at the next button press in the view
+        self.distance = 0.0
+        context.window_manager.modal_handler_add(self)
+        context.workspace.status_text_set("Move CV Normal: drag with the left (normal), middle (U) or right (V) "
+                                          "mouse button; Esc: cancel")
+        return {'RUNNING_MODAL'}
+
+    def modal(self, context, event):
+        from .units import mm_per_unit
+        buttons = {"LEFTMOUSE": "N", "MIDDLEMOUSE": "U", "RIGHTMOUSE": "V"}
+        if event.type == 'ESC' or (self.x0 is None and event.type in ('RET', 'NUMPAD_ENTER')):
+            self._apply(self.targets, 0.0)
+            self._end(context)
+            return {'CANCELLED'}
+        if self.x0 is None:
+            if event.type in buttons and event.value == 'PRESS':
+                self.x0 = event.mouse_x
+                self.direction = buttons[event.type]
+                self.button = event.type
+                return {'RUNNING_MODAL'}
+            return {'PASS_THROUGH'} if event.type in ('WHEELUPMOUSE', 'WHEELDOWNMOUSE') else {'RUNNING_MODAL'}
+        if event.type == 'MOUSEMOVE':
+            mm = (event.mouse_x - self.x0) * self.sensitivity * 10.0
+            self.distance = mm / mm_per_unit(context.scene)
+            self._apply(self.targets, self.distance)
+            if context.area:
+                context.area.header_text_set(f"Move CV Normal ({self.direction}): {mm:.4f} mm")
+            return {'RUNNING_MODAL'}
+        if event.type == self.button and event.value == 'RELEASE':
+            self._end(context)
+            return {'FINISHED'}
+        return {'RUNNING_MODAL'}
+
+    def _end(self, context):
+        context.workspace.status_text_set(None)
+        if context.area:
+            context.area.header_text_set(None)
+
+    def execute(self, context):
+        targets = self._targets(context)
+        self._apply(targets, self.distance)
+        self.report({'INFO'}, f"{sum(len(t[2]) for t in targets)} CVs moved")
         return {'FINISHED'}
 
 
+PROP_MOD_KEY = "sc_prop_mod"
+
+
+def prop_mod_weights(nu, nv, i0, j0, prec_u, succ_u, prec_v, succ_v, fall_u, fall_v):
+    """Alias' Proportional Mod (alias_check/TRANSFORM_2027.md): the k-th CV before / after the primary one along
+    a direction with n CVs counted (Preceding# / Succeeding#) moves by (1 - k / (n + 1)) ** Falloff of the primary
+    CV's motion (measured: n = 3, Falloff 1 and 2, exact). Both directions: the product of the two weights
+    (not measured). Returns {(i, j): weight}, the primary CV included with 1."""
+    def side(n, k, f):
+        return (1.0 - k / (n + 1.0)) ** f
+    wu = {0: 1.0}
+    for k in range(1, prec_u + 1):
+        wu[-k] = side(prec_u, k, fall_u)
+    for k in range(1, succ_u + 1):
+        wu[k] = side(succ_u, k, fall_u)
+    wv = {0: 1.0}
+    for k in range(1, prec_v + 1):
+        wv[-k] = side(prec_v, k, fall_v)
+    for k in range(1, succ_v + 1):
+        wv[k] = side(succ_v, k, fall_v)
+    out = {}
+    for a, x in wu.items():
+        for b, y in wv.items():
+            i, j = i0 + a, j0 + b
+            if 0 <= i < nu and 0 <= j < nv and x * y > 0:
+                out[(i, j)] = x * y
+    return out
+
+
+def prop_mod_targets(ob, index, settings):
+    """{vertex index: weight} of a curve's or surface's cage for the primary CV `index`."""
+    from . import is_surface
+    if is_surface(ob):
+        from . import surf_def
+        d = surf_def(ob)
+        nu, nv = d["nu"], d["nv"]
+        i0, j0 = divmod(index, nv)
+    else:
+        nu, nv, i0, j0 = len(ob.data.vertices), 1, index, 0
+    w = prop_mod_weights(nu, nv, i0, j0, settings["prec_u"], settings["succ_u"],
+                         settings["prec_v"] if nv > 1 else 0, settings["succ_v"] if nv > 1 else 0,
+                         settings["fall_u"], settings["fall_v"])
+    return {i * nv + j: x for (i, j), x in w.items()}
+
+
 class SURFCORE_OT_prop_mod(bpy.types.Operator):
-    """Proportional Mod: CV moves drag their neighbours along the hull (toggle; mouse wheel while moving: reach)"""
+    """Proportional Mod (Alias): the primary CV (the one picked) moves, its neighbours along U and V follow
+    with a falloff; also while dragging CVs with the Move tool, until switched off"""
     bl_idname = "surfcore.prop_mod"
-    bl_label = "Proportional Modification"
+    bl_label = "Proportional Mod"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    use: BoolProperty(name="Proportional Mod on", default=True,
+                      description="CV drags with the Move tool move the neighbours too")
+    fall_u: FloatProperty(name="Falloff - U", default=1.0, min=0.0, soft_max=10.0)
+    fall_v: FloatProperty(name="Falloff - V", default=1.0, min=0.0, soft_max=10.0)
+    prec_u: IntProperty(name="Preceding# - U", default=0, min=0, soft_max=50)
+    prec_v: IntProperty(name="Preceding# - V", default=0, min=0, soft_max=50)
+    succ_u: IntProperty(name="Succeeding# - U", default=0, min=0, soft_max=50)
+    succ_v: IntProperty(name="Succeeding# - V", default=0, min=0, soft_max=50)
+    move: FloatVectorProperty(name="Move", size=3, default=(0.0, 0.0, 0.0), subtype='TRANSLATION', unit='LENGTH',
+                              description="Move the primary CV by this much (world); its neighbours follow")
+
+    def settings(self):
+        return {"use": self.use, "fall_u": self.fall_u, "fall_v": self.fall_v, "prec_u": self.prec_u,
+                "prec_v": self.prec_v, "succ_u": self.succ_u, "succ_v": self.succ_v}
+
+    def invoke(self, context, event):
+        old = context.scene.get(PROP_MOD_KEY)
+        if old:
+            old = json.loads(old)
+            for k, v in old.items():
+                if k != "use":
+                    setattr(self, k, v)
+            if not any(self.move):
+                self.use = not old.get("use", False)      # the palette button switches it on and off
+        return self.execute(context)
 
     def execute(self, context):
-        ts = context.scene.tool_settings
-        on = not (ts.use_proportional_edit and ts.use_proportional_connected)
-        ts.use_proportional_edit = on
-        ts.use_proportional_connected = True          # along the hull, as Alias' Proportional Mod
-        ts.use_proportional_projected = False
-        ts.proportional_edit_falloff = 'SMOOTH'
-        self.report({'INFO'}, "Proportional Mod " + ("on (along the hull)" if on else "off"))
+        import bmesh
+        from mathutils import Vector
+        context.scene[PROP_MOD_KEY] = json.dumps(self.settings())
+        if not any(self.move) or context.mode != 'EDIT_MESH':
+            self.report({'INFO'}, "Proportional Mod " + ("on: drag a CV with the Move tool" if self.use else "off"))
+            return {'FINISHED'}
+        done = 0
+        for ob in context.objects_in_mode:
+            bm = bmesh.from_edit_mesh(ob.data)
+            sel = [v for v in bm.verts if v.select]
+            if len(sel) != 1:
+                continue
+            bm.verts.ensure_lookup_table()
+            Mi = ob.matrix_world.inverted().to_3x3()
+            d = Mi @ Vector(self.move)
+            for idx, w in prop_mod_targets(ob, sel[0].index, self.settings()).items():
+                bm.verts[idx].co += d * w
+            bmesh.update_edit_mesh(ob.data, loop_triangles=True, destructive=False)
+            done += 1
+        if not done:
+            self.report({'INFO'}, "Proportional Mod: pick the primary CV (one CV)")
         return {'FINISHED'}
 
 
@@ -1695,12 +1862,27 @@ class SURFCORE_OT_set_pivot(bpy.types.Operator):
             pts_w = to_world(ob, cage_points(ob))
             target = {"CURSOR": Vector(context.scene.cursor.location), "FIRST": Vector(pts_w[0]),
                       "ORIGIN": Vector((0, 0, 0))}[self.to]
-            M = ob.matrix_world.copy()
-            M.translation = target
-            ob.matrix_world = M
-            set_cage_points(ob, to_local(ob, pts_w))
-            _refresh(ob)
+            pivot_to(ob, target)
         return {'FINISHED'}
+
+
+def pivot_to(ob, target):
+    """Put a Surfcore curve's or surface's pivot (its origin) at the world point `target`; the CVs stay
+    where they are in world space."""
+    from mathutils import Vector
+    from . import cage_points, set_cage_points, to_local, to_world
+    pts_w = to_world(ob, cage_points(ob))
+    M = ob.matrix_world.copy()
+    M.translation = Vector(target)
+    ob.matrix_world = M
+    set_cage_points(ob, to_local(ob, pts_w))
+    _refresh(ob)
+
+
+def cv_centre(ob):
+    """Alias' Center Pivot: the plain average of the CVs in world space (alias_check/TRANSFORM_2027.md)."""
+    from . import cage_points, to_world
+    return tuple(np.mean(np.array(to_world(ob, cage_points(ob)), dtype=np.float64), axis=0))
 
 
 def _refresh(ob):
@@ -1713,21 +1895,23 @@ def _refresh(ob):
 
 
 class SURFCORE_OT_zero_transforms(bpy.types.Operator):
-    """Zero Transforms: keep the shape, reset move/rotate/scale (the CVs carry the transform)"""
+    """Zero Transforms: keep the shape and the pivot, reset rotate and scale (the CVs carry the transform)"""
     bl_idname = "surfcore.zero_transforms"
     bl_label = "Zero Transforms"
     bl_options = {'REGISTER', 'UNDO'}
 
     def execute(self, context):
         from mathutils import Matrix
-        from . import cage_points, is_surface, set_cage_points, to_world
+        from . import cage_points, is_surface, set_cage_points, to_local, to_world
         from .curves import is_sc_curve
         for ob in context.selected_objects:
             if not (is_surface(ob) or is_sc_curve(ob)):
                 continue
+            # Alias: translation, rotation and scale go to zero, the CVs keep their world positions and the
+            # pivot stays where it was (alias_check/TRANSFORM_2027.md)
             pts_w = to_world(ob, cage_points(ob))
-            ob.matrix_world = Matrix.Identity(4)
-            set_cage_points(ob, pts_w)
+            ob.matrix_world = Matrix.Translation(ob.matrix_world.translation)
+            set_cage_points(ob, to_local(ob, pts_w))
             _refresh(ob)
         return {'FINISHED'}
 
@@ -1793,10 +1977,17 @@ class SURFCORE_OT_set_local_axes(bpy.types.Operator):
     bl_idname = "surfcore.set_local_axes"
     bl_label = "Set Local Axes"
     bl_options = {'REGISTER', 'UNDO'}
-    align: EnumProperty(name="Align to", items=[("WORLD", "World", "The world axes"),
-                                               ("VIEW", "View", "X right, Y up, Z toward you in the view"),
-                                               ("CPLANE", "Construction Plane", "The construction plane's axes")],
-                        default="WORLD")
+    # Alias' Method: Interactive (default: typed angles), Object, Reset (alias_check/TRANSFORM_2027.md); View and
+    # Construction Plane are Surfcore's additions
+    align: EnumProperty(name="Method", items=[
+        ("INTERACTIVE", "Interactive", "Turn the local axes by the angles (degrees, X Y Z order)"),
+        ("OBJECT", "Object", "The axes of the last picked object (the others take them)"),
+        ("WORLD", "Reset", "Back to the world axes"),
+        ("VIEW", "View", "X right, Y up, Z toward you in the view"),
+        ("CPLANE", "Construction Plane", "The construction plane's axes")],
+        default="INTERACTIVE")
+    angles: FloatVectorProperty(name="Rotation", size=3, default=(0.0, 0.0, 0.0), subtype='XYZ',
+                                description="Interactive: Alias' 'Local Axes ROTATION amount (x, y, z)' in degrees")
     sc_view_rot: bpy.props.FloatVectorProperty(size=4, default=(1.0, 0.0, 0.0, 0.0), options={'HIDDEN', 'SKIP_SAVE'})
 
     def invoke(self, context, event):
@@ -1819,11 +2010,24 @@ class SURFCORE_OT_set_local_axes(bpy.types.Operator):
                 self.report({'INFO'}, "Set Local Axes: no construction plane is set")
                 return {'CANCELLED'}
             R = Matrix([list(m)[r * 4:r * 4 + 4] for r in range(4)]).to_3x3().normalized()
+        elif self.align == "OBJECT":
+            ref = context.view_layer.objects.active
+            if ref is None or ref.get("sc_display"):
+                self.report({'INFO'}, "Set Local Axes (Object): pick the objects, the reference last")
+                return {'CANCELLED'}
+            R = ref.matrix_world.to_3x3().normalized()
         else:
             R = Matrix.Identity(3)
         done = 0
-        for ob in [o for o in context.selected_objects if not o.get("sc_display")]:
+        obs = [o for o in context.selected_objects if not o.get("sc_display")]
+        if self.align == "OBJECT":
+            obs = [o for o in obs if o != context.view_layer.objects.active]
+        for ob in obs:
             loc = ob.matrix_world.translation.copy()
+            if self.align == "INTERACTIVE":
+                from mathutils import Euler
+                R = ob.matrix_world.to_3x3().normalized() @ Euler(
+                    [np.radians(a) for a in self.angles], 'XYZ').to_matrix()
             new = R.to_4x4()
             new.translation = loc
             if is_sc_curve(ob):
@@ -1842,7 +2046,7 @@ class SURFCORE_OT_set_local_axes(bpy.types.Operator):
             else:
                 ob.matrix_world = new @ Matrix.Diagonal(ob.matrix_world.to_scale()).to_4x4()
             done += 1
-        self.report({'INFO'}, f"Set Local Axes: {done} object(s) aligned to {self.align.lower()}")
+        self.report({'INFO'}, f"Set Local Axes ({self.align.title()}): {done} object(s)")
         return {'FINISHED'}
 
 
@@ -1874,8 +2078,8 @@ class SURFCORE_OT_rotational_scale(bpy.types.Operator):
     bl_idname = "surfcore.rotational_scale"
     bl_label = "Rotational Scale"
     bl_options = {'REGISTER', 'UNDO'}
-    mode: EnumProperty(name="Input", items=[("SCALE", "Scale", "Multiply the angles by Scale"),
-                                            ("DIVISIONS", "Number of Divisions",
+    mode: EnumProperty(name="Type of input", items=[("SCALE", "Scale", "Multiply the angles by Scale"),
+                                            ("DIVISIONS", "Number Of Divisions",
                                              "Change a sector of a wheel with From divisions into one with To")],
                        default="SCALE")
     scale: FloatProperty(name="Scale", default=1.0, min=-100.0, max=100.0)

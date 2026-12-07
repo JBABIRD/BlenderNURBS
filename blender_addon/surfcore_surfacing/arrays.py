@@ -1,0 +1,1138 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Transform palette > Array, Path Array and Surface Array, after Alias 2027.
+
+Alias' tool clips:
+    Array          "Creates arrays of objects, either linearly or radially, from duplicates of an original object
+                   (or set of objects). Options let you create various patterns."
+    Path Array     "Duplicates one or more objects and places the copies at equal distances along one or more
+                   curves, creating stitch patterns."
+    Surface Array  "Duplicates one or more objects and places the copies in arrays on surfaces."
+Option names, layout and defaults: Alias 2027.1's option boxes (alias_check/ARRAY_2027.md); the lengths in
+tool_option_defaults.json are cm (Spacing 10.0 there = 100 mm). The results are not compared with Alias yet: what an
+option does is read from its name (see the catalogue for the guesses).
+
+The copies are real Surfcore objects: the cage and its display (and any other children) are copied, the copy keeps
+the original's CVs, trims and colour and gets its place through its transform (its pivot moves with it). The
+original stays where it is.
+
+Picks (in pick order): Array takes every picked object. Path Array: the curves picked last are the paths, everything
+picked before them is copied (when only curves are picked, the last one is the path). Surface Array likewise with
+surfaces. The reference point of a set of objects is the pivot of the first picked one.
+
+Placement:
+    Array linear   Axis 1 x Axis 2 Number copies in the plane, Spacing apart, the original at the first corner
+                   (5 x 5: 24 copies); Offset: a gap after the original's row / column; Mirror: towards -axis
+    Array radial   rings Radial Spacing apart about the plane normal, each with Angular Number copies Angle apart
+                   (Fit to Circle: 360 / Number). Center Original: the original is the centre and the rings go round
+                   it (5 rings incl. the centre x 5: 20 copies); off: the original is on the first ring, the centre
+                   Radial Spacing (+ Offset) away along -Axis 1
+    Path Array     copies at equal arc-length distances along each curve (Spacing, or Number over Start..End);
+                   the reference pivot goes onto the curve; Orientation Tangent: world X turned onto the tangent;
+                   Normal: world X / Z onto the curve's rotation-minimising frame (Z: the plane normal of a planar
+                   curve, else world Z made perpendicular; on a curve on surface the surface normal);
+                   Chain Select: the curves as one path
+    Surface Array  a Primary row of Number copies from Start to End along one direction of the surface (V for
+                   Direction U, else U) through the middle of the other, and from each of them Secondary rows of
+                   Number Per Side copies going out along Direction (U, V, or Perpendicular to the primary row in
+                   the surface) on the Positive / Negative / Both sides, reaching Positive / Negative End of the
+                   way to the surface's edge (default 3 x (1 + 2 x 3) = 21 copies); world Z onto the normal
+
+Create History: each copy keeps a link (sc_build tool "ARRAYCOPY") to its original, the reference object and the
+paths / surfaces; when one of them changes the copy follows (new CVs from the original, new place from the array).
+"""
+import json
+import math
+
+import bpy
+import numpy as np
+from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty
+from mathutils import Matrix
+
+TOOL = "ARRAYCOPY"
+# keys a copy must not keep: links to the original's own history, its curve-on-surface, blend, shell ...
+STRIP = ("sc_build", "sc_report", "sc_trim_history", "sc_trim_stages", "sc_trim_stage_cos", "sc_cos", "sc_cos_input",
+         "sc_cos_used", "sc_blend", "sc_sblend", "sc_corner", "sc_align", "sc_mirror_of", "sc_symm_of", "sc_refs",
+         "sc_handles", "sc_add", "sc_shell", "sc_history_pending")
+MAX_COPIES = 10000
+
+
+# ---------------------------------------------------------------------------- small maths
+
+def _unit(v):
+    v = np.asarray(v, dtype=np.float64)
+    n = float(np.linalg.norm(v))
+    return v / n if n > 1e-300 else v
+
+
+def _T(p):
+    M = np.eye(4)
+    M[:3, 3] = p
+    return M
+
+
+def _R3(R):
+    M = np.eye(4)
+    M[:3, :3] = R
+    return M
+
+
+def _S(s):
+    M = np.eye(4)
+    M[0, 0] = M[1, 1] = M[2, 2] = s
+    return M
+
+
+def _axis_angle(axis, deg):
+    a = _unit(axis)
+    t = math.radians(deg)
+    K = np.array([[0, -a[2], a[1]], [a[2], 0, -a[0]], [-a[1], a[0], 0]])
+    return np.eye(3) + math.sin(t) * K + (1 - math.cos(t)) * (K @ K)
+
+
+def _euler(x, y, z):
+    """Rotation offsets in degrees about the local X, then Y, then Z."""
+    return _axis_angle((0, 0, 1), z) @ _axis_angle((0, 1, 0), y) @ _axis_angle((1, 0, 0), x)
+
+
+def _z_to(n):
+    """The smallest rotation taking world Z onto n."""
+    n = _unit(n)
+    z = np.array([0.0, 0.0, 1.0])
+    c = float(z @ n)
+    v = np.cross(z, n)
+    s = float(np.linalg.norm(v))
+    if s < 1e-12:
+        return np.eye(3) if c > 0 else np.diag([1.0, -1.0, -1.0])
+    return _axis_angle(v, math.degrees(math.atan2(s, c)))
+
+
+def _frame(x, z):
+    """Rotation whose columns are X (along x), Y = Z x X, Z (z made perpendicular to x)."""
+    x = _unit(x)
+    z = np.asarray(z, dtype=np.float64) - float(np.dot(z, x)) * x
+    if np.linalg.norm(z) < 1e-12:
+        for c in ((0, 0, 1.0), (0, 1.0, 0), (1.0, 0, 0)):
+            z = np.array(c) - float(np.dot(c, x)) * x
+            if np.linalg.norm(z) > 1e-6:
+                break
+    z = _unit(z)
+    return np.column_stack([x, np.cross(z, x), z])
+
+
+def _geo(n, f):
+    """Sum of f^k for the steps from 0 to n (negative n: backwards): positions that scale with the copies."""
+    if abs(f - 1.0) < 1e-12:
+        return float(n)
+    return (f ** n - 1.0) / (f - 1.0)
+
+
+def stations(length, a, b, specify, number, spacing, fit, closed):
+    """Distances along a length for the copies: the range a..b (fractions), by Number or Spacing; Range Fit spreads
+    them over the whole range (first at its start, last at its end), else Number puts them in the middle of equal
+    cells and Spacing steps from the start. A closed curve over its whole range gets no copy twice at the seam."""
+    a, b = min(a, b), max(a, b)
+    s0, span = a * length, (b - a) * length
+    full = closed and span >= length * (1 - 1e-9)
+    if span <= 1e-15:
+        return [s0]
+    if specify == "NUMBER":
+        n = max(1, int(number))
+        if fit:
+            if n == 1:
+                return [s0]
+            step = span / n if full else span / (n - 1)
+            return [s0 + k * step for k in range(n)]
+        return [s0 + (k + 0.5) * span / n for k in range(n)]
+    d = float(spacing)
+    if d <= 1e-15:
+        return [s0]
+    if fit:
+        n = max(1, int(round(span / d)))
+        out = [s0 + k * span / n for k in range(n if full else n + 1)]
+    else:
+        out = []
+        k = 0
+        while k * d <= span * (1 + 1e-6) + 1e-12 and k < MAX_COPIES:      # float32 options: 1e-6
+            out.append(s0 + k * d)
+            k += 1
+        if full and len(out) > 1 and abs(out[-1] - (s0 + length)) < 1e-6 * max(length, 1e-12):
+            out.pop()
+    return out[:MAX_COPIES]
+
+
+# ---------------------------------------------------------------------------- Array (linear / radial)
+
+PLANES = {"XY": ((1.0, 0, 0), (0, 1.0, 0)), "XZ": ((1.0, 0, 0), (0, 0, 1.0)), "YZ": ((0, 1.0, 0), (0, 0, 1.0))}
+
+
+def array_placements(o, pivot):
+    """[(key, 4x4)] for Array: the transforms taking the original to its copies (the original itself left out).
+    `o`: the option dict, lengths in scene units, angles in degrees."""
+    a1, a2 = (np.array(v) for v in PLANES[o["plane"]])
+    nrm = np.cross(a1, a2)
+    p0 = np.asarray(pivot, dtype=np.float64)
+
+    def at(q, R, s):                      # the pivot to q, turned by R, scaled by s about the pivot
+        return _T(q) @ _R3(R) @ _S(s) @ _T(-p0)
+    out = []
+    if o["mode"] == "LINEAR":
+        n1, n2 = max(1, o["number_1"]), max(1, o["number_2"])
+        f1 = o["scale_1"] if o["scale_position"] else 1.0
+        f2 = o["scale_2"] if o["scale_position"] else 1.0
+        g1 = -1.0 if o["mirror_1"] else 1.0
+        g2 = -1.0 if o["mirror_2"] else 1.0
+        for i in range(n1):
+            for j in range(n2):
+                if i == 0 and j == 0:
+                    continue
+                x = g1 * (o["spacing_1"] * _geo(i, f1) + (o["offset_1"] if i else 0.0))
+                y = g2 * (o["spacing_2"] * _geo(j, f2) + (o["offset_2"] if j else 0.0))
+                if o["stagger_1"] and j % 2:
+                    x += g1 * 0.5 * o["spacing_1"]
+                if o["stagger_2"] and i % 2:
+                    y += g2 * 0.5 * o["spacing_2"]
+                out.append(((i, j), at(p0 + x * a1 + y * a2, np.eye(3), o["scale_1"] ** i * o["scale_2"] ** j)))
+        return out
+    # radial: rings (Radial) of copies around (Angular)
+    fr = o["radial_scale"] if o["scale_position"] else 1.0
+    centred = o["center_original"]
+
+    def radius(m):
+        return o["radial_offset"] + o["radial_spacing"] * _geo(m, fr)
+    nr = max(1, o["radial_number"])
+    rings = range(1, nr) if centred else range(1, nr + 1)
+    C = p0 if centred else p0 - radius(1) * a1
+    r1 = radius(1)
+    for m in rings:
+        j = m if centred else m - 1             # ring index for Scale / Stagger
+        rm = radius(m)
+        n = max(1, o["angular_number"])
+        if o["grow_radially"] and abs(r1) > 1e-12:
+            n = max(1, int(round(o["angular_number"] * abs(rm) / abs(r1))))
+        if o["fit_to_circle"]:
+            step = 360.0 / n
+        else:
+            step = o["angle"] * (abs(r1) / abs(rm) if o["grow_radially"] and abs(rm) > 1e-12 else 1.0)
+        for k in range(n):
+            if not centred and m == 1 and k == 0:
+                continue                         # the original
+            th = o["angular_offset"] + k * step + (0.5 * step if o["radial_stagger"] and j % 2 else 0.0)
+            r = rm + (0.5 * o["radial_spacing"] if o["angular_stagger"] and k % 2 else 0.0)
+            R = _axis_angle(nrm, th)
+            q = C + R @ (r * a1)
+            s = o["radial_scale"] ** j * o["angular_scale"] ** k
+            out.append(((m, k), at(q, R if o["rotate_duplicates"] else np.eye(3), s)))
+    return out
+
+
+# ---------------------------------------------------------------------------- Path Array
+
+def _sc():
+    from . import sc
+    return sc
+
+
+class _CurveTable:
+    """Arc length along a curve (Simpson on the speed, refined by Newton) and its rotation-minimising frame."""
+
+    def __init__(self, crv, per_span=32):
+        sc = _sc()
+        self.crv = crv
+        deg, knots = crv[0], crv[1]
+        brk = sorted(set(float(x) for x in knots[deg:len(knots) - deg]))
+        us = [brk[0]]
+        for a, b in zip(brk[:-1], brk[1:]):
+            us += list(np.linspace(a, b, per_span + 1)[1:])
+        self.u = np.array(us)
+        P, D = [], []
+        for u in self.u:
+            d = sc.curve_eval(crv, float(u), 1)
+            P.append(d[0])
+            D.append(d[1])
+        self.P, self.D = np.array(P), np.array(D)
+        speed = np.linalg.norm(self.D, axis=1)
+        mids = 0.5 * (self.u[:-1] + self.u[1:])
+        ms = np.array([np.linalg.norm(sc.curve_eval(crv, float(m), 1)[1]) for m in mids])
+        h = np.diff(self.u)
+        seg = h / 6.0 * (speed[:-1] + 4 * ms + speed[1:])
+        self.s = np.concatenate([[0.0], np.cumsum(seg)])
+        self.length = float(self.s[-1])
+        self.closed = float(np.linalg.norm(self.P[0] - self.P[-1])) <= 1e-9 * max(self.length, 1e-12)
+        self.T = np.array([_unit(d) for d in self.D])
+
+    def _speed(self, u):
+        return float(np.linalg.norm(_sc().curve_eval(self.crv, float(u), 1)[1]))
+
+    def param_at(self, s):
+        s = min(max(s, 0.0), self.length)
+        i = int(np.clip(np.searchsorted(self.s, s) - 1, 0, len(self.u) - 2))
+        u0, u1, s0, s1 = self.u[i], self.u[i + 1], self.s[i], self.s[i + 1]
+        u = u0 + (u1 - u0) * ((s - s0) / (s1 - s0) if s1 > s0 else 0.0)
+        for _ in range(3):              # Newton on the length from the table point u0
+            m = 0.5 * (u0 + u)
+            L = (u - u0) / 6.0 * (self._speed(u0) + 4 * self._speed(m) + self._speed(u))
+            f = s0 + L - s
+            sp = self._speed(u)
+            if sp < 1e-300 or abs(f) < 1e-13 * max(self.length, 1e-12):
+                break
+            u = min(max(u - f / sp, u0), u1)
+        return float(u), i
+
+    def start_up(self):
+        """Up vector at the start: the plane normal of a planar curve, else world Z (Y, X) made perpendicular."""
+        t0 = self.T[0]
+        Q = self.P - self.P.mean(axis=0)
+        _u, sv, vt = np.linalg.svd(Q, full_matrices=True)
+        if len(sv) >= 3 and sv[1] > 1e-9 * max(sv[0], 1e-300) and sv[2] <= 1e-7 * sv[0]:
+            n = vt[2]
+            for ax in (2, 1, 0):
+                if abs(n[ax]) > 1e-9:
+                    return n if n[ax] > 0 else -n
+            return n
+        for c in ((0, 0, 1.0), (0, 1.0, 0), (1.0, 0, 0)):
+            c = np.array(c)
+            if abs(float(c @ t0)) < 0.99:
+                return _unit(c - float(c @ t0) * t0)
+        return np.array([0.0, 0.0, 1.0])
+
+    def frames(self, up0=None):
+        """Rotation-minimising up vectors at the table points (double reflection, Wang et al. 2008), starting from
+        up0 (made perpendicular) or start_up()."""
+        u0 = self.start_up() if up0 is None else np.asarray(up0, dtype=np.float64)
+        r = [_unit(u0 - float(u0 @ self.T[0]) * self.T[0])]
+        for i in range(len(self.u) - 1):
+            r.append(_reflect(self.P[i], self.T[i], r[-1], self.P[i + 1], self.T[i + 1]))
+        self.R = np.array(r)
+
+    def at(self, s):
+        """(point, unit tangent, up) at arc length s."""
+        u, i = self.param_at(s)
+        d = _sc().curve_eval(self.crv, u, 1)
+        p, t = np.array(d[0]), _unit(d[1])
+        up = _reflect(self.P[i], self.T[i], self.R[i], p, t)
+        return p, t, up
+
+
+def _reflect(x0, t0, r0, x1, t1):
+    v1 = x1 - x0
+    c1 = float(v1 @ v1)
+    if c1 < 1e-300:
+        rl, tl = r0, t0
+    else:
+        rl = r0 - (2.0 / c1) * float(v1 @ r0) * v1
+        tl = t0 - (2.0 / c1) * float(v1 @ t0) * v1
+    v2 = t1 - tl
+    c2 = float(v2 @ v2)
+    r1 = rl if c2 < 1e-300 else rl - (2.0 / c2) * float(v2 @ rl) * v2
+    r1 = r1 - float(r1 @ t1) * t1
+    return _unit(r1)
+
+
+def _path_curve(ob):
+    from .surftools import curve_world
+    return curve_world(ob)
+
+
+def _reversed(crv):
+    deg, knots, pts, w = crv
+    a, b = knots[0], knots[-1]
+    return (deg, [a + b - x for x in reversed(knots)], list(reversed(pts)), None if w is None else list(reversed(w)))
+
+
+def _x_to(t):
+    """The smallest rotation taking world X onto t."""
+    t = _unit(t)
+    x = np.array([1.0, 0.0, 0.0])
+    c = float(x @ t)
+    v = np.cross(x, t)
+    s = float(np.linalg.norm(v))
+    if s < 1e-12:
+        return np.eye(3) if c > 0 else np.diag([-1.0, -1.0, 1.0])
+    return _axis_angle(v, math.degrees(math.atan2(s, c)))
+
+
+def _chains(o, path_names):
+    """Lists of (curve object, table): one per curve, or one chain of all curves (Chain Select; each next curve
+    turned to start where the previous ends, its frame going on from there)."""
+    obs = []
+    for name in path_names:
+        ob = bpy.data.objects.get(name)
+        if ob is None:
+            raise ValueError(f"path curve {name} is missing")
+        obs.append(ob)
+    if not o["chain_select"]:
+        out = []
+        for ob in obs:
+            t = _CurveTable(_path_curve(ob))
+            t.frames()
+            out.append([(ob, t)])
+        return out
+    chain, last = [], None
+    for ob in obs:
+        crv = _path_curve(ob)
+        if last is not None:
+            P = np.array(crv[2])
+            if np.linalg.norm(P[-1] - last.P[-1]) < np.linalg.norm(P[0] - last.P[-1]):
+                crv = _reversed(crv)
+        t = _CurveTable(crv)
+        t.frames(None if last is None else last.R[-1])
+        chain.append((ob, t))
+        last = t
+    return [chain]
+
+
+def path_placements(o, pivot, path_names):
+    """[(key, 4x4)] for Path Array: copies along every path curve (or along the chain of them)."""
+    from .surftools import surface_world
+    sc = _sc()
+    p0 = np.asarray(pivot, dtype=np.float64)
+    out = []
+    for ci, chain in enumerate(_chains(o, path_names)):
+        lengths = [t.length for _ob, t in chain]
+        total = float(sum(lengths))
+        closed = float(np.linalg.norm(chain[0][1].P[0] - chain[-1][1].P[-1])) <= 1e-9 * max(total, 1e-12)
+        st = stations(total, o["start"], o["end"], o["specify"], o["number"], o["spacing"], o["range_fit"], closed)
+        surfs = {}
+        for k, s in enumerate(st):
+            i, s_i = 0, s
+            while i < len(chain) - 1 and s_i > lengths[i]:
+                s_i -= lengths[i]
+                i += 1
+            ob, tab = chain[i]
+            p, t, up = tab.at(s_i)
+            if o["orientation"] == "NORMAL" and ob.get("sc_cos"):
+                if ob.name not in surfs:
+                    try:
+                        surfs[ob.name] = surface_world(json.loads(ob["sc_cos"])["surface"])
+                    except (ValueError, KeyError):
+                        surfs[ob.name] = None
+                if surfs[ob.name] is not None:
+                    cu, cv, _d = sc.surface_closest(surfs[ob.name], tuple(p))
+                    up = np.array(sc.surface_eval(surfs[ob.name], [(cu, cv)])[1][0])
+            F = _frame(t, up)
+            off = F @ np.array([o["pos_x"], o["pos_y"], o["pos_z"]])
+            R = {"NONE": np.eye(3), "TANGENT": _x_to(t)}.get(o["orientation"], F)
+            Ro = _euler(o["rot_x"] + k * o["inc_x"], o["rot_y"] + k * o["inc_y"], o["rot_z"] + k * o["inc_z"])
+            M = _T(p + off) @ _R3(R @ Ro) @ _S(o["scale"] ** k) @ _T(-p0)
+            out.append(((ci, k), M))
+    return out
+
+
+# ---------------------------------------------------------------------------- Surface Array
+
+def _domain(S):
+    du, dv, ku, kv = S[0], S[1], S[2], S[3]
+    return (ku[du], ku[len(ku) - du - 1]), (kv[dv], kv[len(kv) - dv - 1])
+
+
+def _iso_table(S, along_u, fixed, n=400):
+    """(parameters, arc lengths, closed) of the isoparm through `fixed` in the other direction."""
+    sc = _sc()
+    (u0, u1), (v0, v1) = _domain(S)
+    ts = np.linspace(u0, u1, n + 1) if along_u else np.linspace(v0, v1, n + 1)
+    uvs = [(float(t), fixed) if along_u else (fixed, float(t)) for t in ts]
+    P = np.array(sc.surface_eval(S, uvs)[0])
+    s = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(P, axis=0), axis=1))])
+    closed = float(np.linalg.norm(P[0] - P[-1])) <= 1e-9 * max(float(s[-1]), 1e-12)
+    return ts, s, closed
+
+
+def _inside(loops, u, v, eps=1e-9):
+    """Even-odd test against the trim loops (uv); a point on a trim edge (within eps) counts as on the face."""
+    ins = False
+    for lp in loops:
+        n = len(lp)
+        for i in range(n):
+            (x0, y0), (x1, y1) = lp[i][:2], lp[(i + 1) % n][:2]
+            dx, dy = x1 - x0, y1 - y0
+            dd = dx * dx + dy * dy
+            t = min(max(((u - x0) * dx + (v - y0) * dy) / dd, 0.0), 1.0) if dd > 0 else 0.0
+            if (u - x0 - t * dx) ** 2 + (v - y0 - t * dy) ** 2 <= eps * eps:
+                return True
+            if (y0 > v) != (y1 > v):
+                x = x0 + (v - y0) * (x1 - x0) / (y1 - y0)
+                if x > u:
+                    ins = not ins
+    return ins
+
+
+def _local(S, sc, u, v, dom):
+    """Point, unit normal, unit u and v tangents at (u, v) (tangents by a small step inside the domain)."""
+    (u0, u1), (v0, v1) = dom
+    hu, hv = 1e-6 * (u1 - u0), 1e-6 * (v1 - v0)
+    du_ = hu if u + hu <= u1 else -hu
+    dv_ = hv if v + hv <= v1 else -hv
+    P, N = sc.surface_eval(S, [(u, v), (u + du_, v), (u, v + dv_)])
+    p = np.array(P[0])
+    tu = (np.array(P[1]) - p) * np.sign(du_)
+    tv = (np.array(P[2]) - p) * np.sign(dv_)
+    return p, _unit(N[0]), _unit(tu), _unit(tv), tu / abs(du_), tv / abs(dv_)
+
+
+def _side_path(S, sc, dom, uv, mode, sign, t_primary, size):
+    """The way out from uv to the surface's edge: (uv points, arc lengths). U / V: along the isoparm; PERPENDICULAR:
+    marching on the surface at right angles to the primary row (in the tangent plane)."""
+    (u0, u1), (v0, v1) = dom
+    if mode in ("U", "V"):
+        k = 0 if mode == "U" else 1
+        lo, hi = (u0, u1) if k == 0 else (v0, v1)
+        end = hi if sign > 0 else lo
+        ts = np.linspace(uv[k], end, 201)
+        uvs = np.array([(t, uv[1]) if k == 0 else (uv[0], t) for t in ts])
+    else:
+        h = size / 400.0
+        p, n, _tu, _tv, Su, Sv = _local(S, sc, uv[0], uv[1], dom)
+        d = _unit(np.cross(n, t_primary)) * sign
+        pts = [np.array(uv, dtype=float)]
+        for _ in range(4000):
+            cur = pts[-1]
+            p, n, _tu, _tv, Su, Sv = _local(S, sc, cur[0], cur[1], dom)
+            d = _unit(d - float(d @ n) * n)
+            J = np.column_stack([Su, Sv])
+            x = np.linalg.lstsq(J, d * h, rcond=None)[0]
+            nxt = cur + x
+            f = 1.0                              # clip the last step at the edge
+            for kk, (lo, hi) in enumerate(((u0, u1), (v0, v1))):
+                if nxt[kk] > hi and x[kk] > 0:
+                    f = min(f, (hi - cur[kk]) / x[kk])
+                if nxt[kk] < lo and x[kk] < 0:
+                    f = min(f, (lo - cur[kk]) / x[kk])
+            pts.append(cur + f * x)
+            if f < 1.0 or not np.any(x):
+                break
+        uvs = np.array(pts)
+    P = np.array(sc.surface_eval(S, [tuple(map(float, q)) for q in uvs])[0])
+    s = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(P, axis=0), axis=1))])
+    return uvs, s
+
+
+def surface_placements(o, pivot, surface_names):
+    """[(key, 4x4)] for Surface Array: a primary row and secondary rows out from it, on every surface."""
+    from .importing import TRIM_KEY
+    from .surftools import surface_world
+    sc = _sc()
+    p0 = np.asarray(pivot, dtype=np.float64)
+    out = []
+    for si, name in enumerate(surface_names):
+        S = surface_world(name)
+        ob = bpy.data.objects.get(name)
+        loops = json.loads(ob[TRIM_KEY])["loops"] if TRIM_KEY in ob else None
+        dom = _domain(S)
+        (u0, u1), (v0, v1) = dom
+        size = float(np.linalg.norm(np.ptp(np.array(S[6], dtype=float), axis=0))) or 1.0
+        prim_u = o["direction"] != "U"           # the primary row runs along U (Direction V / Perpendicular) or V
+        mid = 0.5 * (v0 + v1) if prim_u else 0.5 * (u0 + u1)
+        ts, sl, closed = _iso_table(S, prim_u, mid)
+        L = float(sl[-1])
+        st = stations(L, o["start_1"], o["end_1"], o["specify_1"], o["number_1"], o["spacing_1"],
+                      o["specify_1"] == "NUMBER", closed)
+        step = (st[1] - st[0]) if len(st) > 1 else 0.0
+        sides = {"POSITIVE": (1,), "NEGATIVE": (-1,), "BOTH": (1, -1)}[o["side"]]
+
+        def base(s):
+            t = float(np.interp(s, sl, ts)) if L > 1e-15 else float(ts[0])
+            return (t, mid) if prim_u else (mid, t)
+
+        def place(key, uv, i, k, t_dir):
+            uu, vv = min(max(uv[0], u0), u1), min(max(uv[1], v0), v1)
+            if loops and not o["ignore_internal_trim"] and \
+                    not _inside(loops, uu, vv, 1e-9 * max(u1 - u0, v1 - v0)):
+                return
+            p, n, tu, tv, _su, _sv = _local(S, sc, uu, vv, dom)
+            t = tu if t_dir == "U" else tv
+            R = {"NONE": np.eye(3), "TANGENT": _x_to(t)}.get(o["orientation"], None)
+            if R is None:
+                R = _frame(t, n)
+            off = o["pos_u"] * tu + o["pos_v"] * tv + (o["pos_n"] + i * o["offset_1"] + k * o["offset_2"]) * n
+            ex = [o["rot_" + a] + (i * o[f"inc_{a}_1"] if o["rotation_1"] else 0.0)
+                  + (k * o[f"inc_{a}_2"] if o["rotation_2"] else 0.0) for a in "xyz"]
+            s = o["scale_1"] ** i * o["scale_2"] ** k
+            out.append((key, _T(p + off) @ _R3(R @ _euler(*ex)) @ _S(s) @ _T(-p0)))
+
+        t_dir = "U" if prim_u else "V"
+        paths = {}
+        for i, s in enumerate(st):
+            uv = base(s)
+            place((si, i, 0, 0), uv, i, 0, t_dir)
+            for sign in sides:
+                frac = o["positive_end"] if sign > 0 else o["negative_end"]
+                for k in range(1, max(1, o["number_2"]) + 1 if o["specify_2"] == "NUMBER" else MAX_COPIES):
+                    s_k = s + (0.5 * step if o["stagger_1"] and k % 2 else 0.0)
+                    if s_k > L * max(o["start_1"], o["end_1"]) * (1 + 1e-9) + 1e-12:
+                        continue                 # a staggered row past the primary's end
+                    uvb = base(s_k)
+                    _p, n0, tu0, tv0, _a, _b = _local(S, sc, uvb[0], uvb[1], dom)
+                    key_path = (round(s_k, 12), sign)
+                    if key_path not in paths:
+                        paths[key_path] = _side_path(S, sc, dom, uvb, o["direction"], sign,
+                                                     tu0 if prim_u else tv0, size)
+                    uvs, sp = paths[key_path]
+                    reach = float(sp[-1]) * frac
+                    if o["specify_2"] == "NUMBER":
+                        d2 = reach / max(1, o["number_2"])
+                    else:
+                        d2 = o["spacing_2"]
+                    if d2 <= 1e-15:
+                        break
+                    dist = k * d2 - (0.5 * d2 if o["stagger_2"] and i % 2 else 0.0)
+                    if dist > reach * (1 + 1e-6) + 1e-12:
+                        break
+                    uv2 = (float(np.interp(dist, sp, uvs[:, 0])), float(np.interp(dist, sp, uvs[:, 1])))
+                    place((si, i, sign, k), uv2, i, k, t_dir)
+                    if len(out) > MAX_COPIES:
+                        return out[:MAX_COPIES]
+    return out[:MAX_COPIES]
+
+
+# ---------------------------------------------------------------------------- copies
+
+def _pivot(ob):
+    return np.array(ob.matrix_world, dtype=np.float64)[:3, 3]
+
+
+def _home_collections(ob):
+    """Where a copy goes: the original's collections, but not a shell's own collection (a copy is not a member)."""
+    shell = ob.get("sc_shell")
+    out = []
+    for c in ob.users_collection:
+        if shell and c.name == shell:
+            par = next((p for p in bpy.data.collections if c.name in p.children), None)
+            c = par or bpy.context.scene.collection
+        if c not in out:
+            out.append(c)
+    return out
+
+
+def duplicate(ob):
+    """A copy of the object and its children (the display mesh, group members ...), with their own data."""
+    from . import fresh_displays
+
+    def rec(o, parent_copy, colls):
+        c = o.copy()
+        if o.data is not None:
+            c.data = o.data.copy()
+        for k in STRIP:
+            if k in c:
+                del c[k]
+        for coll in colls:
+            coll.objects.link(c)
+        if parent_copy is not None:
+            c.parent = parent_copy
+            c.matrix_parent_inverse = o.matrix_parent_inverse.copy()
+        fresh_displays.add(c.name)
+        for ch in o.children:          # the display goes where its owner goes; other children keep their homes
+            rec(ch, c, colls if ch.get("sc_display") or not ch.users_collection else _home_collections(ch))
+        return c
+    return rec(ob, None, _home_collections(ob))
+
+
+def _transform_input_points(cp, M):
+    """A curve's points as entered (world space) move with the copy."""
+    from .curves import INPUT_KEY
+    if INPUT_KEY in cp:
+        flat = list(cp[INPUT_KEY])
+        if flat and len(flat) % 3 == 0:
+            P = np.array(flat, dtype=np.float64).reshape(-1, 3)
+            P = P @ M[:3, :3].T + M[:3, 3]
+            cp[INPUT_KEY] = [float(x) for x in P.ravel()]
+
+
+def _is_geometry(ob):
+    from . import is_surface
+    from .curves import is_sc_curve
+    return is_surface(ob) or is_sc_curve(ob)
+
+
+def _placements(kind, o, ref, inputs):
+    if kind == "ARRAY":
+        return array_placements(o, _pivot(ref))
+    if kind == "PATH":
+        return path_placements(o, _pivot(ref), inputs)
+    return surface_placements(o, _pivot(ref), inputs)
+
+
+_cache = {}
+
+
+def _stamp(names):
+    out = []
+    for n in names:
+        ob = bpy.data.objects.get(n)
+        if ob is None:
+            out.append(None)
+            continue
+        out.append((n, tuple(round(x, 12) for r in ob.matrix_world for x in r),
+                    hash(tuple(ob.get("sc_cv", []))), ob.get("sc_surface", ob.get("sc_curve", "")),
+                    ob.get("sc_trim", "")))
+    return repr(out)
+
+
+def _placements_cached(spec):
+    names = [spec["ref"]] + spec.get("inputs", [])
+    key = spec.get("group", "")
+    stamp = json.dumps(spec["opts"], sort_keys=True) + _stamp(names)
+    hit = _cache.get(key)
+    if hit is not None and hit[0] == stamp:
+        return hit[1]
+    ref = bpy.data.objects.get(spec["ref"])
+    if ref is None:
+        raise ValueError(f"the array's reference object {spec['ref']} is missing")
+    res = {json.dumps(list(k)): M for k, M in _placements(spec["kind"], spec["opts"], ref, spec.get("inputs", []))}
+    _cache[key] = (stamp, res)
+    if len(_cache) > 64:
+        _cache.pop(next(iter(_cache)))
+    return res
+
+
+def update_copy(cp, spec):
+    """History: the copy takes its original's CVs (and trims) again and its place in the array."""
+    from . import REPORT_KEY, is_surface, rebuild_display, surface_tuple
+    from .curves import curve_tuple, is_sc_curve, rebuild_display as curve_display, write_curve
+    from .degree_ui import write_surface
+    from .importing import TRIM_KEY
+    if cp.mode == 'EDIT':
+        return
+    src = bpy.data.objects.get(spec["source"])
+    if src is None:
+        raise ValueError(f"the original {spec['source']} is missing")
+    places = _placements_cached(spec)
+    M = places.get(json.dumps(list(spec["key"])))
+    if M is None:
+        cp[REPORT_KEY] = "History: this copy is no longer part of the array"
+        return
+    want = M @ np.array(src.matrix_world, dtype=np.float64)
+    if is_surface(src) and is_surface(cp):
+        S = surface_tuple(src)
+        same = S == surface_tuple(cp) and src.get(TRIM_KEY) == cp.get(TRIM_KEY)
+    elif is_sc_curve(src) and is_sc_curve(cp):
+        S = curve_tuple(src)
+        same = S == curve_tuple(cp)
+    else:
+        same = True
+    if not same and is_surface(src):
+        write_surface(cp, S)
+        if TRIM_KEY in src:
+            cp[TRIM_KEY] = src[TRIM_KEY]
+        elif TRIM_KEY in cp:
+            del cp[TRIM_KEY]
+        rebuild_display(cp)
+    elif not same:
+        write_curve(cp, S)
+        curve_display(cp)
+    if np.abs(np.array(cp.matrix_world, dtype=np.float64) - want).max() > 1e-12 * max(1.0, np.abs(want).max()):
+        cp.matrix_world = Matrix(want.tolist())
+    if REPORT_KEY in cp:
+        cp[REPORT_KEY] = ""
+
+
+def _inputs(context):
+    """The picked objects in pick order (a display maps to its owner); children of picked objects go with them."""
+    from .prompts import _picked_inputs
+    obs = [o for o in _picked_inputs(context) if not o.get("sc_display")]
+    names = {o.name for o in obs}
+
+    def under_picked(o):
+        p = o.parent
+        while p is not None:
+            if p.name in names:
+                return True
+            p = p.parent
+        return False
+    return [o for o in obs if not under_picked(o)]
+
+
+def _split(obs, want):
+    """(objects to copy, targets): the trailing run of `want` objects (curves / surfaces) are the targets; when every
+    pick is one, only the last one is."""
+    n = 0
+    for o in reversed(obs):
+        if want(o):
+            n += 1
+        else:
+            break
+    if n == len(obs):
+        n = 1
+    return obs[:len(obs) - n], obs[len(obs) - n:]
+
+
+def make_copies(context, op, kind, originals, inputs, opts, history):
+    """Copy every original to every place; history links per copy. Returns the copies."""
+    import uuid
+    from .surftools import BUILD_KEY
+    ref = originals[0]
+    places = _placements(kind, opts, ref, [o.name for o in inputs])
+    if len(places) * len(originals) > MAX_COPIES:
+        raise ValueError(f"{len(places) * len(originals)} copies: more than {MAX_COPIES}")
+    group = uuid.uuid4().hex[:12]
+    made = []
+    for src in originals:
+        Mw = np.array(src.matrix_world, dtype=np.float64)
+        for key, M in places:
+            cp = duplicate(src)
+            cp.matrix_world = Matrix((M @ Mw).tolist())
+            _transform_input_points(cp, M)
+            if history and _is_geometry(src):
+                from . import is_surface
+                names = list(dict.fromkeys([src.name, ref.name] + [o.name for o in inputs]))
+                cur = [n for n in names if not is_surface(bpy.data.objects[n])]
+                srf = [n for n in names if is_surface(bpy.data.objects[n])]
+                cp[BUILD_KEY] = json.dumps({"tool": TOOL, "kind": kind, "source": src.name, "ref": ref.name,
+                                            "inputs": [o.name for o in inputs], "key": list(key), "group": group,
+                                            "opts": opts, "curves": cur, "surfaces": srf})
+            made.append(cp)
+    return made
+
+
+def _select(context, obs):
+    from . import remember_selection, sync_display_selection
+    for o in context.selected_objects:
+        o.select_set(False)
+    for o in obs:
+        o.select_set(True)
+    if obs:
+        context.view_layer.objects.active = obs[-1]
+    sync_display_selection(context.view_layer)
+    remember_selection(context.view_layer)
+
+
+def _opts(op, names):
+    return {n: getattr(op, n) for n in names}
+
+
+def _run(op, context, kind, originals, inputs, opts):
+    context.view_layer.update()
+    try:
+        made = make_copies(context, op, kind, originals, inputs, opts, op.create_history)
+    except ValueError as e:
+        op.report({'WARNING'}, f"{op.bl_label}: {e}")
+        return {'CANCELLED'}
+    _select(context, made)
+    op.report({'INFO'}, f"{op.bl_label}: {len(made)} cop{'y' if len(made) == 1 else 'ies'} of "
+                        f"{len(originals)} object(s)" + (" (with history)" if op.create_history else ""))
+    return {'FINISHED'} if made else {'CANCELLED'}
+
+
+# ---------------------------------------------------------------------------- operators
+
+def _section(lay, title, active=True):
+    box = lay.box()
+    box.active = active
+    box.label(text=title)
+    return box.column(align=True)
+
+
+ARRAY_NAMES = ("plane", "mode", "number_1", "spacing_1", "offset_1", "scale_1", "stagger_1", "mirror_1", "number_2",
+               "spacing_2", "offset_2", "scale_2", "stagger_2", "mirror_2", "radial_number", "radial_spacing",
+               "radial_offset", "radial_scale", "radial_stagger", "angular_number", "angle", "angular_offset",
+               "angular_scale", "angular_stagger", "fit_to_circle", "scale_position", "rotate_duplicates",
+               "grow_radially", "center_original")
+
+
+class SURFCORE_OT_array_tool(bpy.types.Operator):
+    """Array: copies of the picked objects in a linear grid or radially in rings (Alias' Array tool)"""
+    bl_idname = "surfcore.array_tool"
+    bl_label = "Array"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    plane: EnumProperty(name="Plane", items=[("XY", "XY", ""), ("XZ", "XZ", ""), ("YZ", "YZ", "")], default="XY",
+                        description="The plane of the array (Alias mo_arraytool_plane 0 = XY)")
+    mode: EnumProperty(name="Mode", items=[("LINEAR", "Linear", "A grid of copies along Axis 1 and Axis 2"),
+                                           ("RADIAL", "Radial", "Rings of copies about the plane's normal")],
+                       default="LINEAR")
+    # Linear: Axis 1 / Axis 2 (Alias dimx, spacingx, posoffx, scalex, staggerx, mirrorx and the y keys)
+    number_1: IntProperty(name="Number", default=5, min=1, max=1000, description="Copies along Axis 1 (with the original)")
+    spacing_1: FloatProperty(name="Spacing", default=0.1, unit='LENGTH', description="Distance between copies")
+    offset_1: FloatProperty(name="Offset", default=0.0, unit='LENGTH',
+                            description="Extra distance between the original's column and the next ones")
+    scale_1: FloatProperty(name="Scale", default=1.0, min=0.001, soft_max=10.0,
+                           description="Each step along the axis scales the copy by this factor")
+    stagger_1: BoolProperty(name="Stagger", default=False,
+                            description="Every other row shifted half a spacing along this axis")
+    mirror_1: BoolProperty(name="Mirror", default=False, description="The array grows towards the negative axis")
+    number_2: IntProperty(name="Number", default=5, min=1, max=1000, description="Copies along Axis 2 (with the original)")
+    spacing_2: FloatProperty(name="Spacing", default=0.1, unit='LENGTH', description="Distance between copies")
+    offset_2: FloatProperty(name="Offset", default=0.0, unit='LENGTH',
+                            description="Extra distance between the original's row and the next ones")
+    scale_2: FloatProperty(name="Scale", default=1.0, min=0.001, soft_max=10.0,
+                           description="Each step along the axis scales the copy by this factor")
+    stagger_2: BoolProperty(name="Stagger", default=False,
+                            description="Every other column shifted half a spacing along this axis")
+    mirror_2: BoolProperty(name="Mirror", default=False, description="The array grows towards the negative axis")
+    # Radial: Radial (rings) and Angular (around)
+    radial_number: IntProperty(name="Number", default=5, min=1, max=1000,
+                               description="Rings (Center Original: the original counts as the first)")
+    radial_spacing: FloatProperty(name="Spacing", default=0.1, unit='LENGTH', description="Distance between the rings")
+    radial_offset: FloatProperty(name="Offset", default=0.0, unit='LENGTH', description="Added to every ring's radius")
+    radial_scale: FloatProperty(name="Scale", default=1.0, min=0.001, soft_max=10.0,
+                                description="Each ring outwards scales the copies by this factor")
+    radial_stagger: BoolProperty(name="Stagger", default=False, description="Every other ring turned half an angle")
+    angular_number: IntProperty(name="Number", default=5, min=1, max=1000, description="Copies around each ring")
+    angle: FloatProperty(name="Angle", default=72.0, min=-360.0, max=360.0, description="Degrees between the copies")
+    angular_offset: FloatProperty(name="Offset", default=0.0, min=-360.0, max=360.0,
+                                  description="Degrees the copies are turned on")
+    angular_scale: FloatProperty(name="Scale", default=1.0, min=0.001, soft_max=10.0,
+                                 description="Each step around scales the copy by this factor")
+    angular_stagger: BoolProperty(name="Stagger", default=False,
+                                  description="Every other copy around half a spacing further out")
+    fit_to_circle: BoolProperty(name="Fit to Circle", default=False,
+                                description="The copies spread evenly over 360 degrees")
+    # Control Options
+    scale_position: BoolProperty(name="Scale Position", default=False, description="The spacing scales with the copies")
+    create_history: BoolProperty(name="Create History", default=True,
+                                 description="The copies follow when the original changes")
+    rotate_duplicates: BoolProperty(name="Rotate Duplicates", default=False,
+                                    description="Radial: the copies turn with their angle (off: they only move)")
+    grow_radially: BoolProperty(name="Grow Radially", default=False,
+                                description="Radial: outer rings get more copies, the same distance apart")
+    center_original: BoolProperty(name="Center Original", default=True,
+                                  description="Radial: the original is the centre (off: it is on the first ring)")
+
+    def draw(self, context):
+        lay = self.layout
+        lay.row().prop(self, "plane", expand=True)
+        lay.row().prop(self, "mode", expand=True)
+        if self.mode == "LINEAR":
+            for ax in ("1", "2"):
+                col = _section(lay, "Axis " + ax)
+                for n in ("number_", "spacing_", "offset_", "scale_"):
+                    col.prop(self, n + ax)
+                row = col.row()
+                row.prop(self, "stagger_" + ax)
+                row.prop(self, "mirror_" + ax)
+        else:
+            col = _section(lay, "Radial")
+            for n in ("number", "spacing", "offset", "scale", "stagger"):
+                col.prop(self, "radial_" + n)
+            col = _section(lay, "Angular")
+            col.prop(self, "angular_number")
+            r = col.row()
+            r.active = not self.fit_to_circle
+            r.prop(self, "angle")
+            for n in ("offset", "scale", "stagger"):
+                col.prop(self, "angular_" + n)
+            col.prop(self, "fit_to_circle")
+        col = _section(lay, "Control Options")
+        col.prop(self, "scale_position")
+        col.prop(self, "create_history")
+        if self.mode == "RADIAL":
+            col.prop(self, "rotate_duplicates")
+            col.prop(self, "grow_radially")
+            col.prop(self, "center_original")
+
+    def execute(self, context):
+        obs = _inputs(context)
+        if not obs:
+            self.report({'INFO'}, "Array: pick the objects to copy first")
+            return {'CANCELLED'}
+        return _run(self, context, "ARRAY", obs, [], _opts(self, ARRAY_NAMES))
+
+
+SPECIFY = [("SPACING", "Spacing", "Copies a set distance apart"), ("NUMBER", "Number", "A set number of copies")]
+ORIENT = [("NONE", "None", "The copies only move"),
+          ("TANGENT", "Tangent", "The copies' X axis turned onto the tangent (smallest turn)"),
+          ("NORMAL", "Normal", "The copies stand on the normal: X along the tangent, Z on the curve's normal "
+                               "(rotation-minimising frame) or the surface normal")]
+PATH_NAMES = ("specify", "number", "spacing", "start", "end", "scale", "pos_x", "pos_y", "pos_z", "rot_x", "rot_y",
+              "rot_z", "inc_x", "inc_y", "inc_z", "orientation", "chain_select", "range_fit")
+
+
+class SURFCORE_OT_path_array(bpy.types.Operator):
+    """Path Array: copies of the picked objects at equal distances along curves, turned with the curve (stitch
+    patterns). The curves picked last are the paths"""
+    bl_idname = "surfcore.path_array"
+    bl_label = "Path Array"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    specify: EnumProperty(name="Specify", items=SPECIFY, default="SPACING")
+    number: IntProperty(name="Number", default=10, min=1, max=MAX_COPIES, description="Copies per curve")
+    spacing: FloatProperty(name="Spacing", default=0.1, min=0.0, unit='LENGTH', description="Arc length between copies")
+    start: FloatProperty(name="Start", default=0.0, min=0.0, max=1.0,
+                         description="Start of the range, as a fraction of the curve's length")
+    end: FloatProperty(name="End", default=1.0, min=0.0, max=1.0,
+                       description="End of the range, as a fraction of the curve's length")
+    scale: FloatProperty(name="Scale", default=1.0, min=0.001, soft_max=10.0,
+                         description="Each copy along the curve is this much larger than the one before")
+    pos_x: FloatProperty(name="X", default=0.0, unit='LENGTH', description="Position offset along the tangent")
+    pos_y: FloatProperty(name="Y", default=0.0, unit='LENGTH', description="Position offset sideways")
+    pos_z: FloatProperty(name="Z", default=0.0, unit='LENGTH', description="Position offset along the normal")
+    rot_x: FloatProperty(name="X", default=0.0, description="Rotation offset about the copy's X (degrees)")
+    rot_y: FloatProperty(name="Y", default=0.0, description="Rotation offset about the copy's Y (degrees)")
+    rot_z: FloatProperty(name="Z", default=0.0, description="Rotation offset about the copy's Z (degrees)")
+    inc_x: FloatProperty(name="X", default=0.0, description="Degrees added per copy about X")
+    inc_y: FloatProperty(name="Y", default=0.0, description="Degrees added per copy about Y")
+    inc_z: FloatProperty(name="Z", default=0.0, description="Degrees added per copy about Z")
+    orientation: EnumProperty(name="Orientation", items=ORIENT, default="NORMAL")
+    chain_select: BoolProperty(name="Chain Select", default=False,
+                               description="The path curves (in pick order) as one chain: the copies run on across them")
+    create_history: BoolProperty(name="Create History", default=True,
+                                 description="The copies follow when the original or the curve changes")
+    range_fit: BoolProperty(name="Range Fit", default=False,
+                            description="The copies spread over the whole range, first at Start, last at End (Spacing "
+                                        "is rounded to fit; Number off: copies in the middle of equal cells)")
+
+    def draw(self, context):
+        lay = self.layout
+        lay.row().prop(self, "specify", expand=True)
+        col = lay.column(align=True)
+        col.prop(self, "spacing" if self.specify == "SPACING" else "number")
+        col.prop(self, "start")
+        col.prop(self, "end")
+        col.prop(self, "scale")
+        for title, pre in (("Position", "pos_"), ("Rotation", "rot_"), ("Incremental Rotation", "inc_")):
+            lay.label(text=title)
+            row = lay.row(align=True)
+            for a in "xyz":
+                row.prop(self, pre + a)
+        col = _section(lay, "Control Options")
+        col.prop(self, "orientation")
+        for n in ("chain_select", "create_history", "range_fit"):
+            col.prop(self, n)
+
+    def execute(self, context):
+        from .curves import is_sc_curve
+        obs = _inputs(context)
+        originals, paths = _split(obs, is_sc_curve)
+        if not originals or not paths or not is_sc_curve(paths[-1]):
+            self.report({'INFO'}, "Path Array: pick the objects to copy, then the path curve(s)")
+            return {'CANCELLED'}
+        return _run(self, context, "PATH", originals, paths, _opts(self, PATH_NAMES))
+
+
+SURF_NAMES = ("pos_n", "pos_u", "pos_v", "rot_x", "rot_y", "rot_z", "specify_1", "number_1", "spacing_1", "start_1",
+              "end_1", "scale_1", "offset_1", "stagger_1", "rotation_1", "inc_x_1", "inc_y_1", "inc_z_1", "direction",
+              "side", "specify_2", "number_2", "spacing_2", "positive_end", "negative_end", "scale_2", "offset_2",
+              "stagger_2", "rotation_2", "inc_x_2", "inc_y_2", "inc_z_2", "orientation", "ignore_internal_trim")
+SPECIFY_N = [("NUMBER", "Number", "A set number of copies"), ("SPACING", "Spacing", "Copies a set distance apart")]
+
+
+class SURFCORE_OT_surface_array(bpy.types.Operator):
+    """Surface Array: copies of the picked objects on surfaces, a primary row and secondary rows out from it, standing
+    on the surface normal. The surfaces picked last are the targets"""
+    bl_idname = "surfcore.surface_array"
+    bl_label = "Surface Array"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    pos_n: FloatProperty(name="N", default=0.0, unit='LENGTH', description="Position offset along the normal")
+    pos_u: FloatProperty(name="U", default=0.0, unit='LENGTH', description="Position offset along U")
+    pos_v: FloatProperty(name="V", default=0.0, unit='LENGTH', description="Position offset along V")
+    rot_x: FloatProperty(name="X", default=0.0, description="Rotation offset about the copy's X (degrees)")
+    rot_y: FloatProperty(name="Y", default=0.0, description="Rotation offset about the copy's Y (degrees)")
+    rot_z: FloatProperty(name="Z", default=0.0, description="Rotation offset about the copy's Z (degrees)")
+    # Primary (Alias specify_1, number_1, spacing_1, rngstart, rngend, scalefactor_1, incroffset_1, stagger_1,
+    # enablerotation_1, x/y/zincrementalrotationaloffset_1)
+    specify_1: EnumProperty(name="Specify", items=SPECIFY_N, default="NUMBER")
+    number_1: IntProperty(name="Number", default=3, min=1, max=1000, description="Copies in the primary row")
+    spacing_1: FloatProperty(name="Spacing", default=0.1, min=0.0, unit='LENGTH',
+                             description="Distance between the copies of the primary row")
+    start_1: FloatProperty(name="Start", default=0.0, min=0.0, max=1.0,
+                           description="Where the primary row starts, as a fraction of the surface's length")
+    end_1: FloatProperty(name="End", default=1.0, min=0.0, max=1.0,
+                         description="Where the primary row ends, as a fraction of the surface's length")
+    scale_1: FloatProperty(name="Scale", default=1.0, min=0.001, soft_max=10.0,
+                           description="Each step along the primary row scales the copy by this factor")
+    offset_1: FloatProperty(name="Offset", default=0.0, unit='LENGTH',
+                            description="Each step along the primary row lifts the copy this much along the normal")
+    stagger_1: BoolProperty(name="Stagger", default=False,
+                            description="Every other copy of the secondary rows half a step along the primary row")
+    rotation_1: BoolProperty(name="Rotation", default=False,
+                             description="Each step along the primary row turns the copy by the incremental angles")
+    inc_x_1: FloatProperty(name="X", default=0.0)
+    inc_y_1: FloatProperty(name="Y", default=0.0)
+    inc_z_1: FloatProperty(name="Z", default=0.0)
+    # Secondary (Alias direction, uvdirection, specify_2, number_2, spacing_2, rngend_2, rngstart_2, scalefactor_2,
+    # incroffset_2, stagger_2, enablerotation_2, *_2 incremental rotations)
+    direction: EnumProperty(name="Direction", items=[("U", "U", "Secondary rows along U (the primary row along V)"),
+                                                     ("V", "V", "Secondary rows along V (the primary row along U)"),
+                                                     ("PERPENDICULAR", "Perpendicular",
+                                                      "Secondary rows at right angles to the primary row (along U), "
+                                                      "in the surface")], default="U")
+    side: EnumProperty(name="Side", items=[("POSITIVE", "Positive", ""), ("NEGATIVE", "Negative", ""),
+                                           ("BOTH", "Both", "")], default="BOTH",
+                       description="Which side(s) of the primary row get secondary rows")
+    specify_2: EnumProperty(name="Specify", items=SPECIFY_N, default="NUMBER")
+    number_2: IntProperty(name="Number Per Side", default=3, min=1, max=1000)
+    spacing_2: FloatProperty(name="Spacing", default=0.1, min=0.0, unit='LENGTH',
+                             description="Distance between the copies of a secondary row")
+    positive_end: FloatProperty(name="Positive End", default=1.0, min=0.0, max=1.0,
+                                description="How far the rows reach on the positive side, as a fraction of the way "
+                                            "to the surface's edge")
+    negative_end: FloatProperty(name="Negative End", default=1.0, min=0.0, max=1.0,
+                                description="How far the rows reach on the negative side, as a fraction of the way "
+                                            "to the surface's edge")
+    scale_2: FloatProperty(name="Scale", default=1.0, min=0.001, soft_max=10.0,
+                           description="Each step out from the primary row scales the copy by this factor")
+    offset_2: FloatProperty(name="Offset", default=0.0, unit='LENGTH',
+                            description="Each step out from the primary row lifts the copy this much along the normal")
+    stagger_2: BoolProperty(name="Stagger", default=False,
+                            description="Every other secondary row half a step further in")
+    rotation_2: BoolProperty(name="Rotation", default=False,
+                             description="Each step out from the primary row turns the copy by the incremental angles")
+    inc_x_2: FloatProperty(name="X", default=0.0)
+    inc_y_2: FloatProperty(name="Y", default=0.0)
+    inc_z_2: FloatProperty(name="Z", default=0.0)
+    # Control Options
+    orientation: EnumProperty(name="Orientation", items=ORIENT, default="NORMAL")
+    create_history: BoolProperty(name="Create History", default=True,
+                                 description="The copies follow when the original or the surface changes")
+    ignore_internal_trim: BoolProperty(name="Ignore Internal Trim", default=False,
+                                       description="Also place copies where the surface is trimmed away")
+
+    def draw(self, context):
+        lay = self.layout
+        for title, keys in (("Position", ("pos_n", "pos_u", "pos_v")), ("Rotation", ("rot_x", "rot_y", "rot_z"))):
+            lay.label(text=title)
+            row = lay.row(align=True)
+            for n in keys:
+                row.prop(self, n)
+        for sec, sfx in (("Primary", "1"), ("Secondary", "2")):
+            col = _section(lay, sec)
+            if sfx == "2":
+                col.prop(self, "direction")
+                col.prop(self, "side")
+            col.prop(self, "specify_" + sfx)
+            if getattr(self, "specify_" + sfx) == "NUMBER":
+                col.prop(self, "number_" + sfx)
+            else:
+                col.prop(self, "spacing_" + sfx)
+            if sfx == "1":
+                col.prop(self, "start_1")
+                col.prop(self, "end_1")
+            else:
+                col.prop(self, "positive_end")
+                col.prop(self, "negative_end")
+            col.prop(self, "scale_" + sfx)
+            col.prop(self, "offset_" + sfx)
+            row = col.row()
+            row.prop(self, "stagger_" + sfx)
+            row.prop(self, "rotation_" + sfx)
+            if getattr(self, "rotation_" + sfx):
+                row = col.row(align=True)
+                for a in "xyz":
+                    row.prop(self, f"inc_{a}_{sfx}")
+        col = _section(lay, "Control Options")
+        col.prop(self, "orientation")
+        col.prop(self, "create_history")
+        col.prop(self, "ignore_internal_trim")
+
+    def execute(self, context):
+        from . import is_surface
+        obs = _inputs(context)
+        originals, targets = _split(obs, is_surface)
+        if not originals or not targets or not is_surface(targets[-1]):
+            self.report({'INFO'}, "Surface Array: pick the objects to copy, then the surface(s)")
+            return {'CANCELLED'}
+        return _run(self, context, "SURFACE", originals, targets, _opts(self, SURF_NAMES))
+
+
+CLASSES = (SURFCORE_OT_array_tool, SURFCORE_OT_path_array, SURFCORE_OT_surface_array)
+
+
+def register():
+    from .prompts import prepare
+    for c in CLASSES:
+        bpy.utils.register_class(prepare(c))
+
+
+def unregister():
+    for c in reversed(CLASSES):
+        bpy.utils.unregister_class(c)

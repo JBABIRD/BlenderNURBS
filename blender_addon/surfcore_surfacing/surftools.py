@@ -735,6 +735,11 @@ def update_builds_using(name, force=False):
         return
     for o in builds_using(name):
         try:
+            spec = json.loads(o[BUILD_KEY])
+            if spec.get("tool") == "ARRAYCOPY":   # a copy made by Array / Path Array / Surface Array (arrays.py)
+                from .arrays import update_copy
+                update_copy(o, spec)
+                continue
             if is_sc_curve(o):                    # a curve made by a curve tool (Combine Curves)
                 from .curveedit import update_curve_build
                 update_curve_build(o, json.loads(o[BUILD_KEY]))
