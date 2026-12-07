@@ -829,17 +829,232 @@ class _SEdit:
         return {'FINISHED'}
 
 
+def _uniform_knots(a, b, deg, spans):
+    return [a] * (deg + 1) + [a + (b - a) * i / spans for i in range(1, spans)] + [b] * (deg + 1)
+
+
+def _line_ops(k0, p0, k1, p1):
+    """Old and new knot vectors of one direction written on their union (Alias' rebuild, curveedit.cv_space_fit)."""
+    from .curveedit import _knot_union, _respace
+    p = max(p0, p1)
+    U = _knot_union(k0, p0, k1, p1, p)
+    return _respace(k0, p0, U, p), _respace(k1, p1, U, p)
+
+
+def _fit_line(Ro, Rn, line, ends=None):
+    T = Ro @ line
+    if ends is None:
+        return np.linalg.lstsq(Rn, T, rcond=None)[0]
+    n = Rn.shape[1]
+    q = np.zeros((n, line.shape[1]))
+    q[0], q[-1] = ends
+    if n > 2:
+        q[1:-1] = np.linalg.lstsq(Rn[:, 1:-1], T - np.outer(Rn[:, 0], q[0]) - np.outer(Rn[:, -1], q[-1]), rcond=None)[0]
+    return q
+
+
+def rebuild_surface_on(S, direction, du1, ku1, dv1, kv1):
+    """Alias' Rebuild Surface onto new knots (exact against Alias 2027.1's Uniform rebuild,
+    alias_check/REBUILD_SURFACE_2027.md). Each line of CVs is rebuilt as a curve (both lines on the union of the
+    knots, control points fitted). V: every line along v with free ends, the two edge lines (u min / max) get
+    their corner CVs back. U: the two edge lines (v min / max) with their ends fixed at the original corners,
+    the inner lines with free ends. U and V: v first, then u. direction: 'UV', 'U' or 'V'; the other direction
+    keeps its degree and knots. Non-rational surfaces (rational ones: the sampled fit of the Rust core)."""
+    du, dv, ku, kv, nu, nv, pts, w = S
+    if w is not None and any(abs(float(x) - 1.0) > 1e-12 for x in w):
+        su = len(set(ku1)) - 1 if direction != "V" else len(set(ku)) - 1
+        sv = len(set(kv1)) - 1 if direction != "U" else len(set(kv)) - 1
+        return _sc().surface_rebuild(S, du1 if direction != "V" else du, dv1 if direction != "U" else dv, su, sv)
+    C = np.asarray(pts, dtype=np.float64).reshape(nu, nv, 3)
+    G = C
+    if direction in ("UV", "V"):
+        Ro, Rn = _line_ops([float(x) for x in kv], dv, kv1, dv1)
+        G = np.array([_fit_line(Ro, Rn, C[i]) for i in range(nu)])
+        if direction == "V":
+            for i in (0, nu - 1):
+                G[i, 0], G[i, -1] = C[i, 0], C[i, -1]
+    if direction in ("UV", "U"):
+        Ro, Rn = _line_ops([float(x) for x in ku], du, ku1, du1)
+        m = G.shape[1]
+        out = np.zeros((Rn.shape[1], m, 3))
+        for j in range(m):
+            if j in (0, m - 1):
+                c = 0 if j == 0 else -1
+                out[:, j] = _fit_line(Ro, Rn, G[:, j], (C[0, c], C[-1, c]))
+            else:
+                out[:, j] = _fit_line(Ro, Rn, G[:, j])
+        G = out
+    nu1, nv1 = G.shape[0], G.shape[1]
+    du_, ku_ = (du1, list(ku1)) if direction != "V" else (du, list(ku))
+    dv_, kv_ = (dv1, list(kv1)) if direction != "U" else (dv, list(kv))
+    return (du_, dv_, [float(x) for x in ku_], [float(x) for x in kv_], nu1, nv1,
+            [tuple(map(float, p)) for p in G.reshape(-1, 3)], None)
+
+
+def surface_deviation(A, B, per_span=6):
+    """Largest distance between two surfaces over the same parameter domain, at the same (u, v) on a grid."""
+    sc = _sc()
+    (u0, u1), (v0, v1) = domain(A)
+    nu = per_span * max(len(set(A[2])) - 1, len(set(B[2])) - 1, 1) + 1
+    nv = per_span * max(len(set(A[3])) - 1, len(set(B[3])) - 1, 1) + 1
+    uv = [(float(u), float(v)) for u in np.linspace(u0, u1, nu) for v in np.linspace(v0, v1, nv)]
+    pa = np.array(sc.surface_eval(A, uv)[0])
+    pb = np.array(sc.surface_eval(B, uv)[0])
+    return float(np.linalg.norm(pa - pb, axis=1).max())
+
+
+def _simple(k, p):
+    inner = sorted(set(float(x) for x in k[p + 1:len(k) - p - 1]))
+    return [float(k[0])] * (p + 1) + inner + [float(k[-1])] * (p + 1)
+
+
+def reduce_surface_spans(S, direction, tol):
+    """Rebuild Surface > Reduce spans: interior knots removed one at a time (the one whose removal changes the
+    surface least first) while the surface stays within tol of the original; the rebuild of rebuild_surface_on.
+    Alias' own choice of knots is not compared."""
+    cur = S
+    dirs = {"UV": ("U", "V"), "U": ("U",), "V": ("V",)}[direction]
+    while True:
+        best = None
+        for d in dirs:
+            p, k = (cur[0], cur[2]) if d == "U" else (cur[1], cur[3])
+            inner = sorted(set(float(x) for x in k[p + 1:len(k) - p - 1]))
+            for x in inner:
+                kk = list(k)
+                kk.remove(x)
+                if d == "U":
+                    cand = rebuild_surface_on(cur, "U", p, kk, cur[1], cur[3])
+                else:
+                    cand = rebuild_surface_on(cur, "V", cur[0], cur[2], p, kk)
+                dev = surface_deviation(S, cand)
+                if dev <= tol and (best is None or dev < best[1]):
+                    best = (cand, dev)
+        if best is None:
+            return cur
+        cur = best[0]
+
+
 class SURFCORE_OT_surface_rebuild(_SEdit, bpy.types.Operator):
-    """Rebuild Surface: new degrees and spans, fitted to the old shape"""
+    """Rebuild Surface (Alias): Reduce spans (default) removes knots while the surface stays within the Tolerance;
+    Uniform rebuild / Rebuild: even knots (Change Number of CVs, Change Surf. Degree); Del multi-knots: repeated
+    knots made simple; Match knots: the knots of the last picked surface; Non-rational: a rational surface
+    refitted without weights. Rebuild Direction U and V / V Only / U Only. Keep Originals makes a new surface"""
     bl_idname = "surfcore.surface_rebuild"
     bl_label = "Rebuild Surface"
-    du: IntProperty(name="Degree U", default=3, min=1, max=9)
-    dv: IntProperty(name="Degree V", default=3, min=1, max=9)
-    su: IntProperty(name="Spans U", default=4, min=1, max=100)
-    sv: IntProperty(name="Spans V", default=4, min=1, max=100)
+    rebuild_type: EnumProperty(name="Rebuild Type", default="REDUCE", items=[
+        ("REBUILD", "Rebuild", "New spans and degrees, even knots (as Uniform rebuild; not compared with Alias)"),
+        ("NONRATIONAL", "Non-rational", "A rational surface refitted without weights, within the Tolerance"),
+        ("REDUCE", "Reduce spans", "Remove knots while the surface stays within the Tolerance"),
+        ("DEL_MULTI", "Del multi-knots", "Repeated interior knots become simple"),
+        ("UNIFORM", "Uniform rebuild", "Even knots (and optionally new spans and degrees), as Alias"),
+        ("MATCH", "Match knots", "The degrees and knots of the last picked surface (which is not rebuilt)")])
+    tolerance: FloatProperty(name="Tolerance", default=0.001, min=1e-9, unit='LENGTH', precision=4,
+                             description="Reduce spans / Non-rational: largest change of the surface (Alias: 1 mm)")
+    continuity_angle: FloatProperty(name="Continuity Angle", default=0.1, min=0.0, max=90.0, precision=4,
+                                    description="Non-rational: largest change of the normal at the edges (degrees)")
+    direction: EnumProperty(name="Rebuild Direction", default="UV", items=[
+        ("UV", "U and V", ""), ("V", "V Only", ""), ("U", "U Only", "")])
+    change_cvs: BoolProperty(name="Change Number of CVs", default=False)
+    su: IntProperty(name="Number of Spans U", default=3, min=1, max=200)
+    sv: IntProperty(name="Number of Spans V", default=3, min=1, max=200)
+    change_degree: BoolProperty(name="Change Surf. Degree", default=False)
+    du: IntProperty(name="Surface Degree U", default=3, min=1, max=9)
+    dv: IntProperty(name="Surface Degree V", default=3, min=1, max=9)
+    keep_originals: BoolProperty(name="Keep Originals", default=True,
+                                 description="Keep the old surface; the result is a new surface (Alias default)")
+
+    def draw(self, context):
+        lay = self.layout
+        t = self.rebuild_type
+        lay.prop(self, "rebuild_type")
+        if t in ("NONRATIONAL", "REDUCE"):
+            lay.prop(self, "tolerance")
+        if t == "NONRATIONAL":
+            lay.prop(self, "continuity_angle")
+        else:
+            lay.prop(self, "direction")
+        if t in ("REBUILD", "UNIFORM"):
+            lay.prop(self, "change_cvs")
+            if self.change_cvs:
+                row = lay.row(align=True)
+                if self.direction != "V":
+                    row.prop(self, "su", text="Spans U")
+                if self.direction != "U":
+                    row.prop(self, "sv", text="Spans V")
+            lay.prop(self, "change_degree")
+            if self.change_degree:
+                row = lay.row(align=True)
+                if self.direction != "V":
+                    row.prop(self, "du", text="Degree U")
+                if self.direction != "U":
+                    row.prop(self, "dv", text="Degree V")
+        lay.prop(self, "keep_originals")
+
+    def _rebuild(self, S, ref):
+        du, dv, ku, kv = S[0], S[1], S[2], S[3]
+        t = self.rebuild_type
+        (u0, u1), (v0, v1) = domain(S)
+        if t in ("REBUILD", "UNIFORM"):
+            su = self.su if self.change_cvs else max(len(set(ku)) - 1, 1)
+            sv = self.sv if self.change_cvs else max(len(set(kv)) - 1, 1)
+            du1 = self.du if self.change_degree else du
+            dv1 = self.dv if self.change_degree else dv
+            return rebuild_surface_on(S, self.direction, du1, _uniform_knots(u0, u1, du1, su),
+                                      dv1, _uniform_knots(v0, v1, dv1, sv))
+        if t == "REDUCE":
+            return reduce_surface_spans(S, self.direction, self.tolerance)
+        if t == "DEL_MULTI":
+            return rebuild_surface_on(S, self.direction, du, _simple(ku, du), dv, _simple(kv, dv))
+        if t == "MATCH":
+            (a0, a1), (b0, b1) = domain(ref)
+            ku1 = [u0 + (float(x) - a0) / (a1 - a0) * (u1 - u0) for x in ref[2]]
+            kv1 = [v0 + (float(x) - b0) / (b1 - b0) * (v1 - v0) for x in ref[3]]
+            r = rebuild_surface_on(S, self.direction, ref[0], ku1, ref[1], kv1)
+            ku_out = [float(x) for x in ref[2]] if self.direction != "V" else r[2]
+            kv_out = [float(x) for x in ref[3]] if self.direction != "U" else r[3]
+            return (r[0], r[1], ku_out, kv_out, *r[4:])
+        # NONRATIONAL
+        if S[7] is None or all(abs(float(x) - 1.0) <= 1e-12 for x in S[7]):
+            return S
+        su, sv = max(len(set(ku)) - 1, 1), max(len(set(kv)) - 1, 1)
+        for _ in range(8):
+            r = _sc().surface_rebuild(S, du, dv, su, sv)
+            if surface_deviation(S, r) <= self.tolerance:
+                return r
+            su, sv = su * 2, sv * 2
+        return r
 
     def execute(self, context):
-        return self.each(context, lambda o: replace_surface(o, _sc().surface_rebuild(sworld(o), self.du, self.dv, self.su, self.sv)))
+        ss = picked_surfaces(context)
+        if not ss:
+            self.report({'INFO'}, "Rebuild Surface: pick surfaces first")
+            return {'CANCELLED'}
+        ref = None
+        if self.rebuild_type == "MATCH":
+            if len(ss) < 2:
+                self.report({'WARNING'}, "Match knots: pick the surfaces to rebuild, then the surface whose knots "
+                                         "they take")
+                return {'CANCELLED'}
+            ref, ss = sworld(ss[-1]), ss[:-1]
+        made, notes = [], []
+        for o in ss:
+            S = sworld(o)
+            try:
+                r = self._rebuild(S, ref)
+            except (ValueError, np.linalg.LinAlgError) as e:
+                self.report({'WARNING'}, f"{o.name}: {e}")
+                continue
+            notes.append(f"{o.name}: degree {r[0]} x {r[1]}, spans {len(set(r[2])) - 1} x {len(set(r[3])) - 1} "
+                         f"(was {len(set(S[2])) - 1} x {len(set(S[3])) - 1})")
+            if self.keep_originals:
+                made.append(new_surface(context, "rebuild" + o.name, r, o))
+            else:
+                replace_surface(o, r)
+                made.append(o)
+        if made:
+            _select(context, made)
+        self.report({'INFO'}, "Rebuild Surface: " + "; ".join(notes))
+        return {'FINISHED'}
 
 
 class SURFCORE_OT_surface_insert(_SEdit, bpy.types.Operator):

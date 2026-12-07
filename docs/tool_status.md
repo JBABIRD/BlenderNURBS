@@ -1,18 +1,18 @@
 # Surfcore tool status
 
-Every tool of the Alias-style palette and the foundations, 234 in all, as of **v0.159.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
+Every tool of the Alias-style palette and the foundations, 234 in all, as of **v0.160.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
 
 ![status of all tools](status/summary.svg)
 
 | Scale | Meaning | Tools |
 |---|---|---|
-| 🟢 | Built and checked | 77 |
-| 🟩 | Prototype, smoke-tested | 84 |
+| 🟢 | Built and checked | 78 |
+| 🟩 | Prototype, smoke-tested | 83 |
 | 🟨 | Built, not in the catalogue | 0 |
 | 🟧 | Partly built | 72 |
 | 🟥 | Not built | 1 |
 
-61 tools are compared with Alias 2027 (the reference data is in [alias_check](../alias_check)).
+62 tools are compared with Alias 2027 (the reference data is in [alias_check](../alias_check)).
 
 Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) · [Curves](#curves) · [Keypoint Curves](#keypoint-curves) · [Blend Curves](#blend-curves) · [Curve Edit](#curve-edit) · [Object Edit](#object-edit) · [Surfaces](#surfaces) · [Surface Edit](#surface-edit) · [Mesh](#mesh) · [Construction](#construction) · [Locators](#locators) · [Evaluate](#evaluate)
 
@@ -186,7 +186,7 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟢 | Transform Curve | 0.21.0 |  | Transform Curve (v0.21.0, checked in Alias): Translate / Rotate / Rotate_Scale (T / R / S, or the tool header); Rotate_Scale identical to Alias; Rotate turns about the other handle in the curve's plane, with Ctrl+Alt on a rail to where the handle's circle meets it (Alias' ... |
 | 🟢 | Stretch | 0.21.0 | [STRETCH_TRANSFORM_2027.md](../alias_check/STRETCH_TRANSFORM_2027.md) | Stretch (v0.21.0, checked in Alias, alias_check/STRETCH_TRANSFORM_2027.md): click a curve, drag its handles; parameter Locked (Alias' default): the curve moves by the polynomial through the handle displacements (exact, knots kept), CVs identical to Alias with 2, 3 handles; ... |
 | 🟢 | Break Curve at Inflections | 0.19.9 |  | Break Curve at Inflections (v0.19.9, checked in Alias: splits exactly at the inflection, the pieces replace the curve). |
-| 🟧 | Rebuild Curve | 0.131.0 | [REBUILD_2027.md](../alias_check/REBUILD_2027.md) | Rebuild Curve (v0.23.0, alias_check/REBUILD_2027.md): Alias' options (Rebuild Type Reduce spans (default, tolerance 1 mm) / Del multi-knots / Uniform knots with Change Number of CVs and Change Degree; Keep Originals on makes a new "rebuildcurve"). Reduce spans keeps the test ... |
+| 🟧 | Rebuild Curve | 0.160.0 | [REBUILD_2027.md](../alias_check/REBUILD_2027.md) | Rebuild Curve (v0.23.0, alias_check/REBUILD_2027.md): Alias' options (Rebuild Type Reduce spans (default, tolerance 1 mm) / Del multi-knots / Uniform knots with Change Number of CVs and Change Degree; Keep Originals on makes a new "rebuildcurve"). Reduce spans keeps the test ... |
 | 🟩 | Project Tangent |  |  | Project Tangent, Reverse Curve. |
 | 🟢 | Curve Planarize | 0.24.0 | [PLANARIZE_2027.md](../alias_check/PLANARIZE_2027.md) | Curve Planarize (v0.24.0, alias_check/PLANARIZE_2027.md): Alias' options (Best / Axis / User Defined Plane / View, Lock Ends on, Principal Plane, Keep Originals on). Best + Lock Ends identical to Alias on two 3D curves (ends, tangent, arc length to 4 decimals). Curves near ... |
 | 🟧 | Curve & COS Trim | 0.97.0 |  | Curve & COS Trim (v0.25.0): Alias' control window options Segment, Keep Originals (on), crossings as seen in orthographic views; pick the curve to trim on the part to keep, then the cutting curves or surfaces, Enter. Not built: Trim Type Range, Project Curves, history, the ... |
@@ -277,19 +277,19 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟢 | Trim Surface | 0.114.0 | [TRIM_2027.md](../alias_check/TRIM_2027.md) | Trim Surface (v0.108.0, rebuilt after Alias 2027, alias_check/TRIM_2027.md): the tool starts with nothing picked ("Select surfaces to trim.") and does its own picking, with Alias' prompts. With 3D Trimming off (default) only surfaces with free curves on surface can be picked, ... |
 | 🟩 | Untrim |  | [TRIM_2027.md](../alias_check/TRIM_2027.md) | Untrim (surfedit.py; Alias' options, alias_check/TRIM_2027.md): Untrim Stages Last (default: back to the trim before the last one) / All (natural boundary); Delete Curves on Surface Used in Trim / Not used in Trim (both off). Smoke tests (history: untrimming an original ... |
 | 🟢 | Trim Convert | 0.111.0 | [TRIM_CONVERT_2027.md](../alias_check/TRIM_CONVERT_2027.md) | Trim Convert (checked in Alias, alias_check/TRIM_CONVERT_2027.md): keeps the original's degrees and spans (exact sub-surface for isoparm regions, fitted otherwise) and reports the largest deviation; "Auto spans" refines, "Original structure" off uses 3 × 3 / 5 × 5. Originals ... |
-| 🟩 | Shell Stitch |  |  | Shell Stitch, Planarize Hull, Rebuild Surface, Unify / Reverse Surface Orientation, NURBS to Bezier. |
+| 🟩 | Shell Stitch |  |  | Shell Stitch, Planarize Hull, Unify / Reverse Surface Orientation, NURBS to Bezier. |
 | 🟧 | Shell Unstitch | 0.49.0 |  | Shell Unstitch (v0.49.0): the picked shells' surfaces back to separate surfaces (out of the shell collection). Shell Subtract / Intersect / Union: see below. |
 | 🟧 | Shell Subtract | 0.67.0 |  | Shell Subtract / Intersect / Union (v0.64.0): pick a surface of each of two closed shells (Shell Stitch); every surface of one shell is intersected with every surface of the other, the chains joined per surface split its trimmed region, and each region is kept by a ray-parity ... |
 | 🟧 | Shell Intersect | 0.67.0 |  | Shell Subtract / Intersect / Union (v0.64.0): pick a surface of each of two closed shells (Shell Stitch); every surface of one shell is intersected with every surface of the other, the chains joined per surface split its trimmed region, and each region is kept by a ray-parity ... |
 | 🟧 | Shell Union | 0.67.0 |  | Shell Subtract / Intersect / Union (v0.64.0): pick a surface of each of two closed shells (Shell Stitch); every surface of one shell is intersected with every surface of the other, the chains joined per surface split its trimmed region, and each region is kept by a ray-parity ... |
-| 🟩 | Planarize Hull |  |  | Shell Stitch, Planarize Hull, Rebuild Surface, Unify / Reverse Surface Orientation, NURBS to Bezier. |
-| 🟩 | Rebuild Surface |  |  | Shell Stitch, Planarize Hull, Rebuild Surface, Unify / Reverse Surface Orientation, NURBS to Bezier. |
+| 🟩 | Planarize Hull |  |  | Shell Stitch, Planarize Hull, Unify / Reverse Surface Orientation, NURBS to Bezier. |
+| 🟢 | Rebuild Surface | 0.160.0 | [REBUILD_SURFACE_2027.md](../alias_check/REBUILD_SURFACE_2027.md) | Rebuild Surface (v0.160.0, alias_check/REBUILD_SURFACE_2027.md): Alias' option box; Uniform rebuild exactly as Alias (U and V, U Only, V Only, degree change); Reduce spans, Del multi-knots, Match knots, Non-rational and Rebuild built with the same rule but not compared with ... |
 | 🟧 | Fit Scan | 0.52.0 |  | Fit Scan (v0.52.0): the picked surface keeps its degrees and knots, its CVs move onto the picked scan mesh (closest-point parameters, least squares with fairness, two passes; Keep Edges option); a flat patch over a sphere-cap scan ends within 0.24 mm of the true sphere. Not ... |
 | 🟩 | Set Visual Surface Orientation | 0.148.0 |  | Set Visual / Set Geometric Surface Orientation (v0.148.0, orient.py, palette Surface Edit; Alias' tool clips: "Left-click the surface to orient the normal towards the camera. Middle-click the surface to orient it away from the camera"): a click tool that stays on (Esc / Enter ... |
 | 🟩 | Set Geometric Surface Orientation | 0.148.0 |  | Set Visual / Set Geometric Surface Orientation (v0.148.0, orient.py, palette Surface Edit; Alias' tool clips: "Left-click the surface to orient the normal towards the camera. Middle-click the surface to orient it away from the camera"): a click tool that stays on (Esc / Enter ... |
-| 🟩 | Unify Surface Orientation |  |  | Shell Stitch, Planarize Hull, Rebuild Surface, Unify / Reverse Surface Orientation, NURBS to Bezier. |
-| 🟩 | Reverse Visual Surface Orientation |  |  | Shell Stitch, Planarize Hull, Rebuild Surface, Unify / Reverse Surface Orientation, NURBS to Bezier. |
-| 🟩 | NURBS to Bezier |  |  | Shell Stitch, Planarize Hull, Rebuild Surface, Unify / Reverse Surface Orientation, NURBS to Bezier. |
+| 🟩 | Unify Surface Orientation |  |  | Shell Stitch, Planarize Hull, Unify / Reverse Surface Orientation, NURBS to Bezier. |
+| 🟩 | Reverse Visual Surface Orientation |  |  | Shell Stitch, Planarize Hull, Unify / Reverse Surface Orientation, NURBS to Bezier. |
+| 🟩 | NURBS to Bezier |  |  | Shell Stitch, Planarize Hull, Unify / Reverse Surface Orientation, NURBS to Bezier. |
 
 </details>
 
