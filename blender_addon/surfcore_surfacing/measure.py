@@ -28,6 +28,7 @@ from gpu_extras.batch import batch_for_shader
 from mathutils import Vector
 
 LOC_KEY = "sc_locator"
+CURVE_POINT_KEY = "sc_curve_point"       # Alias' curve point: {"obj": curve, "u": parameter}, follows the curve
 PENDING = "surfcore_locator_pending"     # scene: points clicked so far for the current locator
 NEED = {"DISTANCE": 2, "ANGLE": 3, "RADIUS": 1, "CLOSEST": 2, "ANNOTATE": 1}
 TITLE = {"DISTANCE": "Distance", "ANGLE": "Angle", "RADIUS": "Radius", "CLOSEST": "Closest Point",
@@ -177,6 +178,16 @@ def update_locators(context, names):
     from .curveedit import world
     names = set(names)
     for ob in context.scene.objects:
+        if CURVE_POINT_KEY in ob:                 # a curve point (Curve Section > Insert Points) follows its curve
+            try:
+                r = json.loads(ob[CURVE_POINT_KEY])
+            except ValueError:
+                continue
+            if r.get("obj") in names:
+                p = ref_point(r)
+                if p is not None and not _close(p, ob.location):
+                    ob.location = p
+            continue
         if LOC_KEY not in ob:
             continue
         try:

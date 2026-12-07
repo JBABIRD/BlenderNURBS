@@ -53,6 +53,42 @@ geometry).
 
 Option box restored to Trim afterwards; test objects deleted.
 
+## Trim, Segment, Insert Edit Points, Insert Points, Parameter (Alias 2027.1, 2026-12-07, read over the Alias MCP)
+
+Top view, cs_A degree 3, knots 0 1 2 3, CVs (0,0) (30,40) (60,-20) (90,30) (120,0) (150,10) mm; lines cs_L x = 75 and
+cs_M x = 40 (y -50 .. 60). Flow for every mode: the option box, Go, click the curve(s) ("Select/drag select curve(s) to
+section (Trim)."), the Go button (bottom right), then "Select geometry to section (Trim) with." and the line.
+- Trim, picked left of x = 75: cs_A in place, knots [0, 1, 1.5], CVs (0,0) (30,40) (52.5,-5) (69.375,2.5) (75,5.9375)
+  (a plain split; the crossing is at u = 1.5).
+- Trim, picked right of x = 40: cs_A in place, knots [0, 0.4100548, 1.4100548, 2.4100548] (the original spacing,
+  shifted to start at 0), CVs (40,16.869369) (46.828268,12.724113) (65.899452,-10.16758) (90,30) (120,0) (150,10).
+- Segment at x = 40: the first piece stays cs_A (knots [0, 0.5899452], CVs (0,0) (17.698356,23.597808)
+  (30.176182,22.833142) (40,16.869369)); the other piece is a new curve "CrvSection" (capital C; Slice's curve is
+  "crvSection"), knots shifted to start at 0 as above, CVs as the right piece above.
+- Slice > Insert Edit Points at x = 40: cs_A keeps its knots plus 0.5899452 (knots [0, 0.5899452, 1, 2, 3]), CVs
+  (0,0) (17.698356,23.597808) (38.849178,22.301644) (65.899452,-10.16758) (90,30) (120,0) (150,10).
+- Slice > Insert Points at x = 40: cs_A unchanged; a curve point (AlCurvePoint, a construction entity on the
+  curve, drawn with N1 / N2 / du labels) at the crossing. Not a DAG node.
+- Parameter (Segment): the curve is cut at once after the first Go + pick, at the middle of its parameter range
+  (u = 1.5 of 0..3; the curve is not symmetric, so not the arc-length middle): cs_A (0,0) (30,40) (52.5,-5)
+  (69.375,2.5) (75,5.9375), CrvSection (75,5.9375) (80.625,9.375) (97.5,22.5) (120,0) (150,10), knots [0, 0.5, 1.5].
+  The option box has no value field and no handle to drag was found (a drag over the curve only toggled picks).
+- Distance (Segment), after an Alias restart (Alias crashed at 23:35 while the user worked in it; the stage was
+  reopened from its emergency save): the same as Parameter: the first Go + pick cut cs_A at once at u = 1.5 (x = 75,
+  not the arc-length middle at x = 70.24), and two cross markers appeared at the pieces' parameter middles
+  (x 47.46 and 102.54; their arc-length middles would be 36.64 and 111.50). The markers can be dragged along the
+  curve (the prompt shows "Point Position: 115.1948, 8.5135, 0.0000"); the next Go cut the pieces at the markers
+  (and new markers appeared at the new pieces' middles). Read from screenshots only: the Alias MCP was not connected,
+  so these pieces stayed in the reopened stage (cs_A cut into several pieces).
+- Parameter shows the same markers (the cross markers seen after its first cut): dragging them was not tried
+  there, a drag on the cut point itself only toggled picks.
+
+Surfcore (v0.169.0): the same CVs (smoke test); Segment names the new pieces CrvSection; Parameter is a fraction of
+the parameter range, default 0.5 (the middle, as Alias); Distance 0 (the new default) cuts at the parameter middle as
+Alias, a length cuts at that arc length from the start (in place of dragging Alias' marker); Insert Points makes points that keep the curve and its
+parameter and follow the curve when it moves or changes. Surfcore's split pieces keep the knot ratios but not Alias'
+absolute knot values (Alias: the original spacing shifted to 0).
+
 ## Sort Sections
 
 Two ordinary curves picked (curve#5 in the XY plane, the line curve#4): the tool ran without a
