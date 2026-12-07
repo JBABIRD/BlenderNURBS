@@ -1,6 +1,6 @@
 # Surfcore tool status
 
-Every tool of the Alias-style palette and the foundations, 234 in all, as of **v0.162.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
+Every tool of the Alias-style palette and the foundations, 234 in all, as of **v0.163.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
 
 ![status of all tools](status/summary.svg)
 
@@ -283,7 +283,7 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟧 | Shell Intersect | 0.67.0 |  | Shell Subtract / Intersect / Union (v0.64.0): pick a surface of each of two closed shells (Shell Stitch); every surface of one shell is intersected with every surface of the other, the chains joined per surface split its trimmed region, and each region is kept by a ray-parity ... |
 | 🟧 | Shell Union | 0.67.0 |  | Shell Subtract / Intersect / Union (v0.64.0): pick a surface of each of two closed shells (Shell Stitch); every surface of one shell is intersected with every surface of the other, the chains joined per surface split its trimmed region, and each region is kept by a ray-parity ... |
 | 🟩 | Planarize Hull |  |  | Shell Stitch, Planarize Hull, Unify / Reverse Surface Orientation, NURBS to Bezier. |
-| 🟢 | Rebuild Surface | 0.161.0 | [REBUILD_SURFACE_2027.md](../alias_check/REBUILD_SURFACE_2027.md) | Rebuild Surface (v0.160.0, alias_check/REBUILD_SURFACE_2027.md): Alias' option box; Uniform rebuild exactly as Alias (U and V, U Only, V Only, degree change); Reduce spans exactly as Alias since v0.161.0 (U and V); Del multi-knots, Match knots, Non-rational and Rebuild built ... |
+| 🟢 | Rebuild Surface | 0.163.0 | [REBUILD_SURFACE_2027.md](../alias_check/REBUILD_SURFACE_2027.md) | Rebuild Surface (v0.160.0, alias_check/REBUILD_SURFACE_2027.md): Alias' option box; Uniform rebuild exactly as Alias (U and V, U Only, V Only, degree change); Reduce spans exactly as Alias since v0.161.0 (U and V); Del multi-knots and Match knots exactly as Alias since ... |
 | 🟧 | Fit Scan | 0.52.0 |  | Fit Scan (v0.52.0): the picked surface keeps its degrees and knots, its CVs move onto the picked scan mesh (closest-point parameters, least squares with fairness, two passes; Keep Edges option); a flat patch over a sphere-cap scan ends within 0.24 mm of the true sphere. Not ... |
 | 🟩 | Set Visual Surface Orientation | 0.148.0 |  | Set Visual / Set Geometric Surface Orientation (v0.148.0, orient.py, palette Surface Edit; Alias' tool clips: "Left-click the surface to orient the normal towards the camera. Middle-click the surface to orient it away from the camera"): a click tool that stays on (Esc / Enter ... |
 | 🟩 | Set Geometric Surface Orientation | 0.148.0 |  | Set Visual / Set Geometric Surface Orientation (v0.148.0, orient.py, palette Surface Edit; Alias' tool clips: "Left-click the surface to orient the normal towards the camera. Middle-click the surface to orient it away from the camera"): a click tool that stays on (Esc / Enter ... |
