@@ -1,0 +1,82 @@
+# Keypoint line and arc tools in Alias 2027.1 (recorded 2026-12-07; UI run, results read over the Alias MCP)
+
+Keypoint Curve Toolbox (Curves > Keypoint Curve Toolbox): circ, ellips, rect, arc3pt, line, ltan, arc, break,
+drag. Holding an icon shows its flyout, which stays open after the release:
+- line: ang (Line at Angle), para (Parallel Line), poly (Polyline), line (Line);
+- ltan: lnperp (Line Perpendicular, has an option box), lntanf (Line Tangent From/to Curve), lntan (Line Tangent to Curve).
+
+## Line at Angle (prompt `ang`)
+
+Line Angle Options: Degree 1 (nothing else).
+1. "Select curve to make line at angle to." A click on a curve: the line starts at the curve point nearest the click.
+2. "Use mouse to specify end point OR enter relative angle:". The typed angle is measured from the curve's tangent
+   there, counter-clockwise seen from above (Top-like view, +z towards the viewer). With nothing typed the angle
+   is 0 (the line runs along the tangent; a dashed tangent line is shown); the angle is not kept for the next
+   line. A click then sets the end on that direction (as a projection of the click, within the reading
+   accuracy of 0.5 mm in the first test; 4 mm short in the second, not explained).
+3. The result is a line of degree 1, 1 span (named `line`), and the tool returns to step 1.
+
+Reference curve `la_ref`: cubic Bezier (100,20) (200,20) (300,60) (400,40) (mm, z = 0).
+- Pick near t = 0.5, angle 45 typed, end click at about (609.3, 407.1): line (250.17082, 37.52561) -
+  (553.46019, 447.76243). Direction 53.52 deg = 45 + the tangent's 8.53 deg.
+- Pick near t = 0.8, nothing typed, end click at about (637.8, 441.3): line (340.2087, 45.5999) -
+  (633.9641, 45.5999) (the tangent there is horizontal).
+
+## Line Tangent to Curve (lntan), Line Tangent From/to Curve (lntanf)
+
+lntan: "Use mouse or enter line start point (x, y, z):", then "Select curve to make line tangent to.". A free
+cubic curve is refused: "Selected curve was not valid." lntanf ("Select curve to make line tangent from.")
+ignored clicks and drags on free cubic curves. Both accept only keypoint curves (arcs, circles); not tested on
+those. Surfcore accepts any curve (the tangent from a point to an arc is unique geometry, so not measured).
+
+## Arc (three Point) (arc3pt) and Concentric arc (arc con)
+
+The arc3pt flyout holds arc con / arc tan / arc2pt / arc3pt. Arc (3 Point) Options and Concentric Arc Options:
+Degree 6, Spans 1 (default). arc3pt prompts "Use mouse or enter arc first point (x, y, z):", then the point
+the arc passes through, then the end. Results are non-rational, degree 6, 1 span (CVs, mm, z = 0):
+
+| typed points | CVs |
+|---|---|
+| (100,0) (92.387953,38.268343) (70.710678,70.710678) (45 deg) | (100,0) (100,13.118153) (97.934969,26.20234) (93.824956,38.863569) (87.778332,50.722628) (79.986613,61.434743) (70.710678,70.710678) |
+| (400,0) (370.710678,70.710678) (300,100) (90 deg) | (400,0) (400,26.410771) (391.62966,52.539669) (375.223942,75.223942) (352.539669,91.62966) (326.410771,100) (300,100) |
+| (100,0) (200,100) (270.710678,70.710678) (135 deg, clockwise) | (100,0) (100,41.245195) (120.413557,79.862516) (156.378316,105.312061) (199.804786,112.74744) (241.545921,99.875435) (270.710678,70.710678) |
+| (700,0) (600,100) (500,0) (180 deg) | (700,0) (700,54.239139) (664.696342,106.06726) (600,128.355779) (535.303658,106.06726) (500,54.239139) (500,0) |
+| (1000,0) (829.289322,70.710678) (900,-100) (270 deg) | (1000,0) (1000,86.153818) (910.881927,160.807196) (777.014459,122.985541) (739.192804,-10.881927) (813.846182,-100) (900,-100) |
+
+The arcs are symmetric, have curvature 1/r at the ends, and lie on the circle within 4.5e-7 mm (45, 90 deg),
+6.7e-5 (135), 8.2e-5 (180), 0.016 mm (270). End handle / r: 0.13118, 0.26411, 0.41245, 0.54239, 0.86154
+(arc length / 6 would be 0.1309, 0.2618, 0.3927, 0.5236, 0.7854). The angle runs nearly uniformly in t, with a
+bulge that does not grow smoothly with the sweep (135 deg more than 180 deg): probably pieces refitted to one
+span. Not explained: uniform-angle interpolation / least squares, the rational arc times a quartic for 1/w,
+symmetric G2 fits exact in radius at chosen parameters. Surfcore's degree-6 arc is the same circle (1e-4 mm)
+with CVs up to about 1.2 mm (135 deg) from Alias'.
+
+Concentric arc: needs an orthographic window ("You cannot use the PERSP window.", tested in a Top window made
+over the API, deleted afterwards). Prompts: "Select arc to make arc concentric to." (a curve that is not an
+arc: "No arc was picked."), "Use mouse or enter start point of concentric arc (x, y, z): (ABS):", "Use mouse or
+enter end point of concentric arc (x, y, z):". The start point sets the radius and the start, the end point
+(clicked) the end angle; the new arc turns the same way as the picked one, even the long way round. A typed end
+point gave an end near 28 deg whatever was typed (not understood); clicked ends work. Arc centre (-1500,-800),
+r 100, from 180 deg clockwise to 45 deg; start (-1640,-800):
+- end clicked at 45 deg: (-1640,-800) (-1640,-742.627332) (-1611.78687,-688.872994) (-1562.011573,-653.214057)
+  (-1501.746549,-642.385073) (-1443.538936,-659.629878) (-1402.404734,-699.624884);
+- end clicked at -45 deg (the arc goes over the top, 225 deg): (-1640,-800) (-1640,-703.4111) (-1560.0199,-613.4729)
+  (-1421.0856,-608.3323) (-1326.0469,-709.8054) (-1332.5774,-829.9847) (-1400.585,-898.5731).
+Degree 6, 1 span (the option box).
+
+## Line-arc (arc, the toolbox icon after lntan)
+
+No option box (a double-click starts the tool). Prompts: "Use mouse or enter linearc start point (x, y, z):",
+then "Use mouse or enter end of line (x, y, z) (ABS):" and "... end of arc (x, y, z) (ABS):" in turn. Each arc is
+tangent to the segment before it; a line runs straight to its point (no tangency: a kink if the point is off the
+tangent). The whole path is ONE curve `linearc`, rebuilt at every point: degree 5, non-rational; a line has
+parameter width 1 with its 6 CVs evenly spaced; an arc has width = its angle in radians, made of 8 equal pieces
+(knot multiplicity 3, C2); multiplicity 5 between segments. 8 pieces whatever the angle (45, 90, 180 deg seen).
+Alias' arc pieces lie within 2e-4 mm of the circle and of quintic Hermite pieces (position, first and second
+derivative of the circle in the angle), not exactly on them.
+
+Typed points (mm): (0,0) (100,0) (150,50) (150,150) (100,200) (0,250) (-44.72136,160.55728) (44.72136,115.83592)
+(82.892786,113.122993): line, 90 deg arc, line, 90 deg arc, line (not tangent), 180 deg arc, line, 45 deg arc;
+125 CVs. Full CVs and knots: alias_check/LINEARC_2027.json.
+
+Test objects deleted, camera restored, Top window deleted, toolbox closed, Pick > Object active.

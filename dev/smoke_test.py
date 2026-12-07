@@ -5823,6 +5823,115 @@ def t_transform_alias():
         bpy.data.objects.remove(o, do_unlink=True)
 
 
+def t_line_arc_alias():
+    """Line-arc as Alias 2027.1 (alias_check/KEYPOINT_LINES_2027.md): start, then line and arc ends in turn; one
+    degree-5 curve, lines of parameter width 1, arcs of 8 C2 pieces over their angle; Alias' knots and CVs."""
+    cv = sys.modules[M + ".curves"]
+    pts = [(0, 0), (100, 0), (150, 50), (150, 150), (100, 200), (0, 250), (-44.72136, 160.55728),
+           (44.72136, 115.83592), (82.892786, 113.122993)]
+    res = cv._line_arc([np.array((x * k, y * k, 0.0)) for x, y in pts], np.array((0.0, 0.0, 1.0)), root.sc)
+    a1 = [(0.0, 0.0), (20.0, 0.0), (40.0, 0.0), (60.0, 0.0), (80.0, 0.0), (100.0, 0.0), (101.963495, 0.0),
+          (103.926976, 0.096693), (105.884161, 0.289459), (109.773376, 0.865901), (113.58715, 1.821682),
+          (115.469129, 2.392574), (119.171175, 3.716691), (122.725206, 5.398138), (124.459646, 6.325215),
+          (127.832231, 8.346122), (130.989938, 10.688617), (132.510188, 11.936254), (135.423711, 14.576289),
+          (138.063746, 17.489812), (139.311383, 19.010062), (141.653878, 22.167769), (143.674785, 25.540354),
+          (144.601862, 27.274794), (146.283309, 30.828825), (147.607426, 34.530871), (148.178318, 36.41285),
+          (149.134099, 40.226624), (149.710541, 44.115839), (149.903307, 46.073024), (150.0, 48.036505),
+          (150.0, 50.0), (150.0, 70.0), (150.0, 90.0), (150.0, 110.0), (150.0, 130.0), (150.0, 150.0)]
+    a180 = [(0.0, 250.0), (-3.512402, 251.756201), (-7.19904, 253.162916), (-11.0111, 254.206815),
+            (-18.788434, 255.542325), (-26.676936, 255.319938), (-30.598542, 254.825599), (-38.295588, 253.083292),
+            (-45.498555, 249.85904), (-48.932407, 247.901587), (-55.376624, 243.346345), (-60.79742, 237.61107),
+            (-63.220818, 234.488545), (-67.431327, 227.813964), (-70.244686, 220.440809), (-71.288667, 216.628575),
+            (-72.624411, 208.850773), (-72.402074, 200.962255), (-71.907725, 197.040702), (-70.165346, 189.343776),
+            (-66.940965, 182.140755), (-64.983472, 178.706867), (-60.428281, 172.262633), (-54.693473, 166.842072),
+            (-51.571117, 164.418763), (-48.233762, 162.313481), (-44.721361, 160.55728)]
+    q8, q16 = np.pi / 16, np.pi / 8
+    want_k = ([0.0] * 6 + [1.0] * 5 + [1 + q8 * i for i in range(1, 8) for _ in range(3)] + [1 + np.pi / 2] * 5
+              + [2 + np.pi / 2] * 5 + [2 + np.pi / 2 + q8 * i for i in range(1, 8) for _ in range(3)] + [2 + np.pi] * 5
+              + [3 + np.pi] * 5 + [3 + np.pi + q16 * i for i in range(1, 8) for _ in range(3)] + [3 + 2 * np.pi] * 5
+              + [4 + 2 * np.pi] * 5 + [4 + 2 * np.pi + np.pi / 32 * i for i in range(1, 8) for _ in range(3)]
+              + [4 + 2.25 * np.pi] * 6)
+    Q = np.array(res[2])[:, :2] / k
+    kn_ok = res[0] == 5 and len(res[1]) == len(want_k) and np.allclose(res[1], want_k, atol=1e-6)
+    err = max(float(np.abs(Q[:37] - np.array(a1)).max()), float(np.abs(Q[67:94] - np.array(a180)).max()))
+    check("Line-arc as Alias: lines and tangent arcs, degree 5, Alias' knots (125 CVs), CVs as Alias'",
+          kn_ok and len(Q) == 125 and err < 1e-2,
+          f"knots {kn_ok}, {len(Q)} CVs, CVs within {err:.1e} mm (Surfcore's pieces are exact quintic Hermite "
+          f"pieces of the circle; Alias' lie 2e-4 mm off it)")
+
+
+def t_concentric_arc_alias():
+    """Concentric Arc as Alias 2027.1 (alias_check/KEYPOINT_LINES_2027.md): an arc, the start point (radius),
+    the end point (end angle); same turning sense as the arc, degree 6, 1 span; Alias' CVs."""
+    cv = sys.modules[M + ".curves"]
+    K = lambda q: tuple(v * k for v in q)
+    base = root.sc.arc_three_points(K((-1600, -800, 0)), K((-1500, -700, 0)), K((-1429.289322, -729.289322, 0)), 6, 1)
+    want0 = [(-1600.0, -800.0), (-1600.0, -758.754805), (-1579.586443, -720.137484), (-1543.621684, -694.687939),
+             (-1500.195214, -687.25256), (-1458.454079, -700.124565), (-1429.289322, -729.289322)]
+    e0 = float(np.abs(np.array(base[2])[:, :2] / k - np.array(want0)).max())
+    cases = [((-1402.404734, -699.624884), [(-1640.0, -800.0), (-1640.0, -742.627332), (-1611.78687, -688.872994),
+              (-1562.011573, -653.214057), (-1501.746549, -642.385073), (-1443.538936, -659.629878),
+              (-1402.404734, -699.624884)]),
+             ((-1400.585, -898.5731), [(-1640.0, -800.0), (-1640.0, -703.4111), (-1560.0199, -613.4729),
+              (-1421.0856, -608.3323), (-1326.0469, -709.8054), (-1332.5774, -829.9847), (-1400.585, -898.5731)])]
+    # Alias' degree-6 arcs space their CVs slightly differently (its own circle fit, up to ~2 mm, not known):
+    # compare the geometry: ends, the middle point C(0.5) and the radius along the arc
+    def ev(crv, t):
+        kk = crv[1]
+        lo, hi = kk[crv[0]], kk[len(kk) - crv[0] - 1]
+        return np.array(root.sc.curve_eval(crv, lo + (hi - lo) * t, 0)[0])[:2] / k
+    from math import comb
+    bz = lambda P, t: sum(comb(6, i) * t ** i * (1 - t) ** (6 - i) * np.array(P[i]) for i in range(7))
+    worst, degs, rad = 0.0, [base[0]], 0.0
+    for end, want in cases:
+        r = cv._concentric_arc(root.sc, base, np.array(K((-1640, -800, 0))), np.array(K(end + (0,))))
+        degs.append(r[0] if r else None)
+        if r is None:
+            worst = 1e9
+            continue
+        for t in (0.0, 0.5, 1.0):
+            worst = max(worst, float(np.abs(ev(r, t) - bz(want, t)).max()))
+        rad = max(rad, max(abs(np.linalg.norm(ev(r, t) - (-1500, -800)) - 140) for t in np.linspace(0, 1, 41)))
+    check("Concentric Arc as Alias: radius from the start, end angle, the arc's turning sense (225 deg too)",
+          worst < 2e-3 and rad < 0.02 and degs == [6, 6, 6],
+          f"ends/middle {worst:.1e} mm, radius {rad:.1e} mm, degrees {degs} (CVs differ: base {e0:.2f} mm)")
+
+
+def t_line_at_angle_alias():
+    """Line at Angle as Alias 2027.1 (alias_check/KEYPOINT_LINES_2027.md): the line starts at the picked curve's
+    point and runs at the typed angle to its tangent (counter-clockwise from above); degree 1, 1 span."""
+    import types
+    cv = sys.modules[M + ".curves"]
+    ref = mk("lang_ref", [(100, 20, 0), (200, 20, 0), (300, 60, 0), (400, 40, 0)])
+    hold = mk("lang_line", [(0, 0, 0), (10, 0, 0)])
+    try:
+        ok, info = True, []
+        crv = cv.curve_tuple(ref, world=True)
+        for ang, start, end in ((45.0, (250.17082, 37.52561), (553.46019, 447.76243)),
+                                (0.0, (340.2087, 45.5999), (633.9641, 45.5999))):
+            u, _q = root.sc.curve_closest(crv, (start[0] * k, start[1] * k, 0.0))
+            cv.set_ref(hold, 0, ref.name, u)
+            local = root.to_local(hold, [(start[0] * k, start[1] * k, 0.0), (end[0] * k + 7 * k, end[1] * k, 0.0)])
+            res = cv._construct(hold, "LANGLE", local, {"normal": [0.0, 0.0, 1.0]},
+                                types.SimpleNamespace(line_angle=ang), root.sc)
+            W = np.array(root.to_world(hold, res[2])) / k
+            want = np.array([start, end])
+            # the end click was moved 7 mm along x: only its projection onto the line counts
+            d = (want[1] - want[0]) / np.linalg.norm(want[1] - want[0])
+            e_exp = want[0] + d * np.dot(np.array(end) + (7, 0) - want[0], d)
+            err = max(np.abs(W[0, :2] - want[0]).max(), np.abs(W[1, :2] - e_exp).max())
+            # 0 deg: Alias' line is exactly along X, the tangent at its start is 0.03 deg off (0.17 mm at the
+            # end): Alias may take the tangent at the click; that pick cannot tell
+            ok = ok and res[0] == 1 and len(res[2]) == 2 and err < (2e-3 if ang else 0.2)
+            info.append((ang, res[0], round(float(err), 5)))
+        check("Line at Angle as Alias: from the picked curve, angle to its tangent (45 / 0 deg)", ok, info)
+    finally:
+        for o in (ref, hold):
+            for ch in list(o.children):
+                bpy.data.objects.remove(ch, do_unlink=True)
+            bpy.data.objects.remove(o, do_unlink=True)
+
+
 def t_freeform_curve_blend_alias():
     """Freeform Curve Blend as Alias 2027.1 (alias_check/FREEFORM_CURVE_BLEND_2027.md): two cubic curves, the
     blend at the middle of each; G0..G3, Shape 2, Closest Point and Form Factor 0.5 / 1 / 2 give Alias' CVs."""
@@ -6102,7 +6211,7 @@ for _p in _user_settings:
         pass
 for name, fn in (("Add Points", t_add_points), ("Combine", t_combine), ("Stretch/Transform", t_stretch_transform),
                  ("Section/Sort", t_section_sort), ("Rebuild/Planarize/Offset", t_rebuild_planarize_offset),
-                 ("Blend", t_blend), ("Extend", t_extend), ("Attach", t_attach), ("Sketch", t_sketch), ("Surfaces", t_surfaces), ("Extrude tilt", t_extrude_tilt), ("History rebuilds", t_history_rebuilds),("Rail/Draft", t_rail_draft), ("Skin/Revolve/Square", t_skin_revolve_square), ("Surface offset", t_surface_offset), ("Symmetric fillet", t_symmetric_fillet), ("Symmetric fillet line", t_symmetric_fillet_line), ("Symmetric fillet G3", t_symmetric_fillet_g3), ("Symmetric fillet Alias CVs", t_symmetric_fillet_alias_cvs), ("Symmetric fillet curvature sides", t_symmetric_fillet_curvature_sides),("Measure", t_measure), ("Pick modes", t_pick_modes), ("Surface from mesh", t_surface_from_mesh), ("Edit point", t_edit_point), ("Variable offset", t_variable_offset), ("Combine surfaces", t_combine_surfaces), ("Geometry mapping", t_geometry_mapping), ("Intersect", t_intersect), ("Place", t_place), ("Mesh tools", t_mesh_tools), ("Bevel", t_bevel), ("Variable fillet", t_variable_fillet), ("Fillet retrim", t_fillet_retrim), ("Variable fillet mid", t_variable_fillet_mid), ("Variable fillet points", t_variable_fillet_points), ("Rotational scale", t_rotational_scale), ("Multi blend", t_multi_blend), ("Multi blend three", t_multi_blend_three), ("Multi blend five", t_multi_blend_five), ("Bridge fillet", t_bridge_fillet), ("Panel gap", t_panel_gap), ("Panel gap Alias", t_panel_gap_alias), ("Tubular offset Alias", t_tubular_offset_alias), ("Tubular offset groove", t_tubular_offset_groove), ("Stitch And Seam Alias", t_stitch_seam_alias), ("Pick COS over surface", t_pick_cos_over_surface), ("Variable fillet manipulators", t_variable_fillet_manipulators), ("Profile blend", t_profile_blend), ("Profile blend two", t_profile_blend_two), ("Freeform blend Alias", t_freeform_blend_alias), ("Duplicate curve Alias", t_duplicate_curve_alias), ("Duplicate curve trim edge", t_duplicate_curve_trim_edge), ("Duplicate curve types", t_duplicate_curve_types), ("Fillet curved Alias", t_fillet_curved_alias), ("Shell boolean", t_shell_boolean), ("Shell boolean pole", t_shell_boolean_pole), ("Alias ids", t_alias_ids), ("Structured IGES", t_structured_iges), ("Fillet sets", t_fillet_sets), ("4 Point Surface", t_four_point_surface), ("Diagnostics", t_diagnostics), ("Curve align", t_curve_align), ("CAD exchange", t_cad_exchange), ("Curve trim", t_curve_trim), ("Offset history", t_offset_history), ("Offset trim", t_offset_trim), ("Trim and offset batch", t_batch_trim_offset), ("Align compatible", t_align_compatible), ("Rail continuity", t_rail_continuity), ("Trim types", t_trim_types), ("Trim convert", t_trim_convert), ("Draft options", t_draft_options), ("Fillet trimmed input", t_fillet_trimmed_input), ("Evaluate trims", t_evaluate_trims), ("Rail three generations", t_rail_three_generations), ("Trim Alias", t_trim_alias), ("Trim Convert Alias", t_trim_convert_alias), ("Fillet width", t_fillet_width), ("Inside fast", t_inside_fast), ("Align face", t_align_face), ("Curvature eval", t_curvature_eval), ("Draft eval", t_draft_eval), ("Palette UI", t_palette_ui), ("Isophotes", t_isophotes), ("Pick tools", t_pick_tools), ("Iso Angle", t_iso_angle), ("Zebra", t_zebra), ("Orientation", t_orientation), ("Locators follow", t_locators_follow), ("COS offset", t_cos_offset), ("Rebuild match", t_rebuild_match), ("Rebuild uniform Alias", t_rebuild_uniform_alias), ("Rebuild surface Alias", t_rebuild_surface_alias), ("Reduce spans Alias", t_reduce_spans_alias), ("Multi knots Alias", t_multi_knots_alias), ("Rebuild surface types Alias", t_rebuild_surface_types_alias), ("Clay", t_clay), ("Light tunnel", t_light_tunnel), ("User texture box mode", t_user_texture_box_mode), ("Pick reference", t_pick_reference), ("Symmetric modeling", t_symmetric_modeling), ("Layer symmetry", t_layer_symmetry), ("Layers", t_layers), ("Subdiv picks", t_subdiv_picks), ("Evaluation curves", t_eval_curves), ("Shade transparency", t_shade_transparency), ("Curve curvature", t_curve_curvature), ("Visual clip", t_visual_clip), ("Patch precision", t_patch_precision), ("Groups", t_groups), ("Object to plane", t_object_to_plane), ("Orient normals", t_orient_normals), ("Dynamic measurement", t_dynamic_measurement), ("Mesh to surface deviation", t_mesh_surface_deviation), ("Rigs", t_rigs), ("Personal marking menus", t_personal_marking_menus), ("Extend Free", t_extend_free), ("Extend Free picking", t_extend_free_view), ("Mesh cut", t_mesh_cut), ("Shell IGES B-rep", t_shell_iges_brep), ("Pick CV box", t_cv_box), ("Arrays", t_arrays), ("Transform Alias", t_transform_alias), ("Prop Mod Alias", t_prop_mod_alias), ("Freeform Curve Blend Alias", t_freeform_curve_blend_alias)):
+                 ("Blend", t_blend), ("Extend", t_extend), ("Attach", t_attach), ("Sketch", t_sketch), ("Surfaces", t_surfaces), ("Extrude tilt", t_extrude_tilt), ("History rebuilds", t_history_rebuilds),("Rail/Draft", t_rail_draft), ("Skin/Revolve/Square", t_skin_revolve_square), ("Surface offset", t_surface_offset), ("Symmetric fillet", t_symmetric_fillet), ("Symmetric fillet line", t_symmetric_fillet_line), ("Symmetric fillet G3", t_symmetric_fillet_g3), ("Symmetric fillet Alias CVs", t_symmetric_fillet_alias_cvs), ("Symmetric fillet curvature sides", t_symmetric_fillet_curvature_sides),("Measure", t_measure), ("Pick modes", t_pick_modes), ("Surface from mesh", t_surface_from_mesh), ("Edit point", t_edit_point), ("Variable offset", t_variable_offset), ("Combine surfaces", t_combine_surfaces), ("Geometry mapping", t_geometry_mapping), ("Intersect", t_intersect), ("Place", t_place), ("Mesh tools", t_mesh_tools), ("Bevel", t_bevel), ("Variable fillet", t_variable_fillet), ("Fillet retrim", t_fillet_retrim), ("Variable fillet mid", t_variable_fillet_mid), ("Variable fillet points", t_variable_fillet_points), ("Rotational scale", t_rotational_scale), ("Multi blend", t_multi_blend), ("Multi blend three", t_multi_blend_three), ("Multi blend five", t_multi_blend_five), ("Bridge fillet", t_bridge_fillet), ("Panel gap", t_panel_gap), ("Panel gap Alias", t_panel_gap_alias), ("Tubular offset Alias", t_tubular_offset_alias), ("Tubular offset groove", t_tubular_offset_groove), ("Stitch And Seam Alias", t_stitch_seam_alias), ("Pick COS over surface", t_pick_cos_over_surface), ("Variable fillet manipulators", t_variable_fillet_manipulators), ("Profile blend", t_profile_blend), ("Profile blend two", t_profile_blend_two), ("Freeform blend Alias", t_freeform_blend_alias), ("Duplicate curve Alias", t_duplicate_curve_alias), ("Duplicate curve trim edge", t_duplicate_curve_trim_edge), ("Duplicate curve types", t_duplicate_curve_types), ("Fillet curved Alias", t_fillet_curved_alias), ("Shell boolean", t_shell_boolean), ("Shell boolean pole", t_shell_boolean_pole), ("Alias ids", t_alias_ids), ("Structured IGES", t_structured_iges), ("Fillet sets", t_fillet_sets), ("4 Point Surface", t_four_point_surface), ("Diagnostics", t_diagnostics), ("Curve align", t_curve_align), ("CAD exchange", t_cad_exchange), ("Curve trim", t_curve_trim), ("Offset history", t_offset_history), ("Offset trim", t_offset_trim), ("Trim and offset batch", t_batch_trim_offset), ("Align compatible", t_align_compatible), ("Rail continuity", t_rail_continuity), ("Trim types", t_trim_types), ("Trim convert", t_trim_convert), ("Draft options", t_draft_options), ("Fillet trimmed input", t_fillet_trimmed_input), ("Evaluate trims", t_evaluate_trims), ("Rail three generations", t_rail_three_generations), ("Trim Alias", t_trim_alias), ("Trim Convert Alias", t_trim_convert_alias), ("Fillet width", t_fillet_width), ("Inside fast", t_inside_fast), ("Align face", t_align_face), ("Curvature eval", t_curvature_eval), ("Draft eval", t_draft_eval), ("Palette UI", t_palette_ui), ("Isophotes", t_isophotes), ("Pick tools", t_pick_tools), ("Iso Angle", t_iso_angle), ("Zebra", t_zebra), ("Orientation", t_orientation), ("Locators follow", t_locators_follow), ("COS offset", t_cos_offset), ("Rebuild match", t_rebuild_match), ("Rebuild uniform Alias", t_rebuild_uniform_alias), ("Rebuild surface Alias", t_rebuild_surface_alias), ("Reduce spans Alias", t_reduce_spans_alias), ("Multi knots Alias", t_multi_knots_alias), ("Rebuild surface types Alias", t_rebuild_surface_types_alias), ("Clay", t_clay), ("Light tunnel", t_light_tunnel), ("User texture box mode", t_user_texture_box_mode), ("Pick reference", t_pick_reference), ("Symmetric modeling", t_symmetric_modeling), ("Layer symmetry", t_layer_symmetry), ("Layers", t_layers), ("Subdiv picks", t_subdiv_picks), ("Evaluation curves", t_eval_curves), ("Shade transparency", t_shade_transparency), ("Curve curvature", t_curve_curvature), ("Visual clip", t_visual_clip), ("Patch precision", t_patch_precision), ("Groups", t_groups), ("Object to plane", t_object_to_plane), ("Orient normals", t_orient_normals), ("Dynamic measurement", t_dynamic_measurement), ("Mesh to surface deviation", t_mesh_surface_deviation), ("Rigs", t_rigs), ("Personal marking menus", t_personal_marking_menus), ("Extend Free", t_extend_free), ("Extend Free picking", t_extend_free_view), ("Mesh cut", t_mesh_cut), ("Shell IGES B-rep", t_shell_iges_brep), ("Pick CV box", t_cv_box), ("Arrays", t_arrays), ("Transform Alias", t_transform_alias), ("Prop Mod Alias", t_prop_mod_alias), ("Freeform Curve Blend Alias", t_freeform_curve_blend_alias), ("Line at Angle Alias", t_line_at_angle_alias), ("Concentric Arc Alias", t_concentric_arc_alias), ("Line-arc Alias", t_line_arc_alias)):
     run(name, fn)
 # clean up: everything this test made (new objects), the section collections it created, the build state
 for o in [o for o in bpy.data.objects if o.name not in before]:
