@@ -587,9 +587,13 @@ def blend_input(ob, end, frac):
 
 def make_or_update_blend(blend, link):
     a, b = bpy.data.objects.get(link["a"]), bpy.data.objects.get(link["b"])
-    ta, tb = blend_input(a, link["end_a"], link.get("pa")), blend_input(b, link["end_b"], link.get("pb"))
-    deg, knots, pts, _ = sc.blend_curve(ta, link["end_a"], tb, link["end_b"], link["la"], link["lb"],
-                                        link.get("ta", 1.0), link.get("tb", 1.0))
+    if link.get("kind") == "ffcurve":               # Alias' Freeform Curve Blend (blendedit.ffcurve_cvs)
+        from .blendedit import ffcurve_build
+        deg, knots, pts, ta, tb = ffcurve_build(link)
+    else:
+        ta, tb = blend_input(a, link["end_a"], link.get("pa")), blend_input(b, link["end_b"], link.get("pb"))
+        deg, knots, pts, _ = sc.blend_curve(ta, link["end_a"], tb, link["end_b"], link["la"], link["lb"],
+                                            link.get("ta", 1.0), link.get("tb", 1.0))
     if blend is None:
         cu = bpy.data.curves.new("Blend", 'CURVE')
         cu.dimensions = '3D'
