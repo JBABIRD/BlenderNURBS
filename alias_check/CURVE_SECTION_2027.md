@@ -28,6 +28,31 @@ follows the help: Trim keeps the part where each curve was picked (Surfcore reco
 without one it keeps the longest piece), Segment splits, orthographic views section where the curves
 cross as seen in the view, perspective views need real 3D intersections.
 
+## Slice > Create Curve, exact (Alias 2027.1, 2026-12-07, results read over the Alias MCP)
+
+Section line cs_L (-200,-100) - (-200,450), straight curves from x -250 to -150 crossing it, picked bottom up
+("Click on first curve to slice." / "Click on the next curve (in sequence) to Slice."), the Go button (bottom
+right), then "Select geometry to section (Slice) with." and the line. Result "crvSection", knots in unit steps
+(one span between neighbouring crossings), all CVs on the line (x -200); the y values:
+
+| sliced curves | crossings y | crvSection |
+| --- | --- | --- |
+| 4 lines, degree 1 | 0 40 160 400 | degree 1, CVs = the crossings |
+| 4 cubics (straight) | 0 40 160 400 | degree 3, CVs 0 9.346405 26.688453 132.570806 312.875817 400 |
+| 1 line + 3 cubics | 0 40 160 400 | degree 3, the same CVs |
+| 4 quadratics | 0 40 160 400 | degree 2, CVs 0 13.333333 66.666667 253.333333 400 |
+| 4 quadratics | 0 100 160 400 | degree 2, CVs 0 93.333333 106.666667 213.333333 400 |
+| 5 cubics | 0 40 160 250 400 | degree 3, CVs 0 7.504946 14.17682 179.123711 229.328335 345.484744 400 |
+
+Rule found (all six exactly, 4e-7 mm): the degree is the highest degree of the sliced curves; the curve passes
+through the crossings at parameters 0, 1, 2, ... and among those curves has the least integral of
+D2^2 + 60/11 D1^2 (D1, D2: first and second derivative in that parameter). Not natural end conditions (those gave
+8.889 / 26.667 / 133.333 / 311.111 for the first cubic case). The 2026-11-11 screen reading (3 crossings) agrees
+within its 3 px. Not tested: sliced curves of degree above 3, crossings not on a line (a curved section
+geometry).
+
+Option box restored to Trim afterwards; test objects deleted.
+
 ## Sort Sections
 
 Two ordinary curves picked (curve#5 in the XY plane, the line curve#4): the tool ran without a
