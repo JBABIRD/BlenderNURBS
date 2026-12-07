@@ -981,7 +981,8 @@ class SURFCORE_OT_surface_rebuild(_SEdit, bpy.types.Operator):
         ("REDUCE", "Reduce spans", "Remove knots while the surface stays within the Tolerance"),
         ("DEL_MULTI", "Del multi-knots", "Repeated interior knots become simple"),
         ("UNIFORM", "Uniform rebuild", "Even knots (and optionally new spans and degrees), as Alias"),
-        ("MATCH", "Match knots", "The degrees and knots of the last picked surface (which is not rebuilt)")])
+        ("MATCH", "Match knots", "The degrees and knots of the last picked surface (which is not rebuilt); "
+                                  "Alias asks for the U and the V reference separately")])
     tolerance: FloatProperty(name="Tolerance", default=0.001, min=1e-9, unit='LENGTH', precision=4,
                              description="Reduce spans / Non-rational: largest change of the surface (Alias: 1 mm)")
     continuity_angle: FloatProperty(name="Continuity Angle", default=0.1, min=0.0, max=90.0, precision=4,
@@ -1005,7 +1006,7 @@ class SURFCORE_OT_surface_rebuild(_SEdit, bpy.types.Operator):
             lay.prop(self, "tolerance")
         if t == "NONRATIONAL":
             lay.prop(self, "continuity_angle")
-        else:
+        elif t != "MATCH":          # Alias' Match knots has no direction: both come from the reference
             lay.prop(self, "direction")
         if t in ("REBUILD", "UNIFORM"):
             lay.prop(self, "change_cvs")
@@ -1043,10 +1044,8 @@ class SURFCORE_OT_surface_rebuild(_SEdit, bpy.types.Operator):
             (a0, a1), (b0, b1) = domain(ref)
             ku1 = [u0 + (float(x) - a0) / (a1 - a0) * (u1 - u0) for x in ref[2]]
             kv1 = [v0 + (float(x) - b0) / (b1 - b0) * (v1 - v0) for x in ref[3]]
-            r = rebuild_surface_on(S, self.direction, ref[0], ku1, ref[1], kv1)
-            ku_out = [float(x) for x in ref[2]] if self.direction != "V" else r[2]
-            kv_out = [float(x) for x in ref[3]] if self.direction != "U" else r[3]
-            return (r[0], r[1], ku_out, kv_out, *r[4:])
+            r = rebuild_surface_on(S, "UV", ref[0], ku1, ref[1], kv1)
+            return (r[0], r[1], [float(x) for x in ref[2]], [float(x) for x in ref[3]], *r[4:])
         # NONRATIONAL
         if S[7] is None or all(abs(float(x) - 1.0) <= 1e-12 for x in S[7]):
             return S

@@ -55,3 +55,21 @@ the lines across the knot): u 1.5 3.0, v 1.3 5.70; after removing u 1.5 the v er
 the u error 4.62. Alias, U and V: 2.9 mm 4 x 4 spans, 6 mm 3 x 4 (CVs identical, 3e-7 mm), 7.1 mm 3 x 3. So
 u first, then v, each with the curve rule on every line (v first would give 3 x 3 at 6 mm). V Only / U Only not
 tested. Surfcore since v0.161.0: surfedit.reduce_surface_spans (rational surfaces: the old refit).
+
+## Del multi-knots, Match knots, Rebuild (2026-12-07; data in rebuild_surface_2027_types.json)
+
+Test surface `sdm_srf`: the bicubic test surface with u knot 1.5 inserted twice, CV (4, 2) z + 0.3 and CV (3, 3)
+z - 0.5 (knots u 0 1 1.5 1.5 2 3, v 0 1 2 3).
+- Del multi-knots (options: Rebuild Direction only), U and V: u knots 0 1 1.5 2 3, CVs = rebuild_surface_on with the
+  repeated knots made simple (the Uniform rule per line of CVs): 5e-7 mm.
+- Match knots (no direction; prompts "Select an object from which to get the U knots/parameterization for
+  rebuild." and then the same for V: the two references can differ), reference `ref_srf` (degree 3 x 3, u knots
+  0 1 3.5 5, v knots 0 2 3): result knots u 0 1 3.5 5, v 0 2 3 (the reference's values), CVs = rebuild_surface_on
+  onto the reference's knots mapped to the surface's ranges: 5e-7 mm.
+- Rebuild (Change Number of CVs and Change Surf. Degree off): u knots 0 0.8 1.3 1.7 2.2 3 (8 CVs kept, the double
+  knot gone), v unchanged; on the uniform test surface (knots 0 1 2 3) the result is identical to the input. A
+  reparameterisation whose knot rule is not found (not the knot average of the Greville or chord-length
+  parameters); Surfcore treats Rebuild as Uniform rebuild.
+
+Surfcore v0.163.0: Match knots without a direction (both from the last picked surface; Alias' separate U / V
+references not offered). Smoke test: Del multi-knots and Match knots against these CVs.
