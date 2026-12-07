@@ -2031,47 +2031,91 @@ class SURFCORE_OT_add_points(bpy.types.Operator):
 
 # --------------------------------------------------------------------------- Curve Section
 
-def natural_interp(points):
-    """Degree 3 curve through the points, uniform parameters, zero second derivative at the ends
-    (Alias Curve Section > Slice > Create Curve: degree 3, points - 1 spans; alias_check/CURVE_SECTION_2027.md).
-    Two points give a line."""
+def _basis_ders(knots, deg, n, u, nd):
+    """Values and derivatives up to nd of the n B-spline basis functions at u (rows: derivative order)."""
+    k = np.asarray(knots, dtype=np.float64)
+    span = deg
+    while span < n - 1 and u >= k[span + 1]:
+        span += 1
+    out = np.zeros((nd + 1, n))
+    # Piegl & Tiller A2.3
+    ndu = np.zeros((deg + 1, deg + 1))
+    ndu[0, 0] = 1.0
+    left = np.zeros(deg + 1)
+    right = np.zeros(deg + 1)
+    for j in range(1, deg + 1):
+        left[j] = u - k[span + 1 - j]
+        right[j] = k[span + j] - u
+        saved = 0.0
+        for r in range(j):
+            ndu[j, r] = right[r + 1] + left[j - r]
+            temp = ndu[r, j - 1] / ndu[j, r]
+            ndu[r, j] = saved + right[r + 1] * temp
+            saved = left[j - r] * temp
+        ndu[j, j] = saved
+    ders = np.zeros((nd + 1, deg + 1))
+    ders[0] = ndu[:, deg]
+    a = np.zeros((2, deg + 1))
+    for r in range(deg + 1):
+        s1, s2 = 0, 1
+        a[0, 0] = 1.0
+        for kk in range(1, nd + 1):
+            d = 0.0
+            rk, pk = r - kk, deg - kk
+            if r >= kk:
+                a[s2, 0] = a[s1, 0] / ndu[pk + 1, rk]
+                d = a[s2, 0] * ndu[rk, pk]
+            j1 = 1 if rk >= -1 else -rk
+            j2 = kk - 1 if r - 1 <= pk else deg - r
+            for j in range(j1, j2 + 1):
+                a[s2, j] = (a[s1, j] - a[s1, j - 1]) / ndu[pk + 1, rk + j]
+                d += a[s2, j] * ndu[rk + j, pk]
+            if r <= pk:
+                a[s2, kk] = -a[s1, kk - 1] / ndu[pk + 1, r]
+                d += a[s2, kk] * ndu[r, pk]
+            ders[kk, r] = d
+            s1, s2 = s2, s1
+    rr = deg
+    for kk in range(1, nd + 1):
+        ders[kk] *= rr
+        rr *= deg - kk
+    out[:, span - deg:span + 1] = ders[:nd + 1] if nd <= deg else np.vstack([ders, np.zeros((nd - deg, deg + 1))])[:nd + 1]
+    return out
+
+
+SLICE_D1_WEIGHT = 60.0 / 11.0     # Alias' slice curve: least integral of D2^2 + 60/11 D1^2 (unit spans;
+                                  # alias_check/CURVE_SECTION_2027.md, six cases exact)
+
+
+def fair_interp(points, deg=3):
+    """Alias Curve Section > Slice > Create Curve: the degree-`deg` curve through the points at unit parameter
+    steps (one span between neighbours) with the least integral of D2^2 + 60/11 D1^2; degree 1: the polyline.
+    Knots are returned scaled to 0..1."""
     P = np.asarray(points, dtype=np.float64)
-    n = len(P)
-    if n < 2:
+    m = len(P) - 1
+    if m < 1:
         raise ValueError("at least two points are needed")
-    if n == 2:
-        return 1, [0.0, 0.0, 1.0, 1.0], [tuple(map(float, p)) for p in P], None
-    t = [i / (n - 1) for i in range(n)]
-    k = [0.0] * 4 + t[1:-1] + [1.0] * 4
-    m = n + 2
-
-    def basis(u):
-        if u >= 1.0:
-            row = np.zeros(m)
-            row[-1] = 1.0
-            return row
-        N = np.zeros(len(k) - 1)
-        for i in range(len(k) - 1):
-            N[i] = 1.0 if k[i] <= u < k[i + 1] else 0.0
-        for p in range(1, 4):
-            for i in range(len(k) - p - 1):
-                a = (u - k[i]) / (k[i + p] - k[i]) * N[i] if k[i + p] > k[i] else 0.0
-                b = (k[i + p + 1] - u) / (k[i + p + 1] - k[i + 1]) * N[i + 1] if k[i + p + 1] > k[i + 1] else 0.0
-                N[i] = a + b
-        return N[:m]
-
-    A = np.zeros((m, m))
-    rhs = np.zeros((m, 3))
-    for i, u in enumerate(t):
-        A[i] = basis(u)
-        rhs[i] = P[i]
-    # C''(0) = 0: (Q2 - Q1) / k5 - (Q1 - Q0) / k4 = 0 (clamped cubic), and the same at the end
-    k4, k5 = k[4], k[5]
-    A[n, 0], A[n, 1], A[n, 2] = 1.0 / k4, -1.0 / k4 - 1.0 / k5, 1.0 / k5
-    e4, e5 = 1.0 - k[-5], 1.0 - k[-6]
-    A[n + 1, m - 1], A[n + 1, m - 2], A[n + 1, m - 3] = 1.0 / e4, -1.0 / e4 - 1.0 / e5, 1.0 / e5
-    Q = np.linalg.solve(A, rhs)
-    return 3, k, [tuple(map(float, q)) for q in Q], None
+    deg = max(1, int(deg))
+    n = m + deg
+    k = [0.0] * deg + [float(i) for i in range(m + 1)] + [float(m)] * deg
+    if deg == 1:
+        cv = P
+    else:
+        xs, ws = np.polynomial.legendre.leggauss(deg + 2)
+        Q = np.zeros((n, n))
+        for a in range(m):
+            for x, wq in zip(xs, ws):
+                u = a + 0.5 + 0.5 * x
+                D = _basis_ders(k, deg, n, u, 2)
+                Q += 0.5 * wq * (np.outer(D[2], D[2]) + SLICE_D1_WEIGHT * np.outer(D[1], D[1]))
+        C = np.array([_basis_ders(k, deg, n, min(float(i), m - 1e-12) if i < m else float(m), 0)[0] for i in range(m + 1)])
+        C[-1] = 0.0
+        C[-1, -1] = 1.0
+        K = np.block([[Q, C.T], [C, np.zeros((m + 1, m + 1))]])
+        rhs = np.vstack([np.zeros((n, P.shape[1])), P])
+        cv = np.linalg.solve(K, rhs)[:n]
+    knots = [x / m for x in k]
+    return deg, knots, [tuple(map(float, p)) for p in cv], None
 
 
 def _samples(crv, per_span=48):
@@ -2363,7 +2407,8 @@ class SURFCORE_OT_curve_section(_Edit, bpy.types.Operator):
                 if len(pts) < 2:
                     self.report({'INFO'}, "Curve Section: one section point only, no curve")
                     return {'CANCELLED'}
-                made.append(new_curve(context, "crvSection", natural_interp(pts), targets[0]))
+                deg = max(cuts[o.name][0][0] for o in targets if cuts[o.name][1])   # Alias: the sliced curves' degree
+                made.append(new_curve(context, "crvSection", fair_interp(pts, deg), targets[0]))
             elif self.slice_type == "EDIT_POINTS":
                 for o in targets:
                     A, us = cuts[o.name]
