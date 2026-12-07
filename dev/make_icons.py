@@ -637,6 +637,38 @@ def _(ic):
     ic.arrow((34, 28), (26, 33), EDT, 3, 7)
 
 
+def _box(ic, c, s, col, alpha):
+    ic.poly([(c[0] - s, c[1] - s), (c[0] + s, c[1] - s), (c[0] + s, c[1] + s), (c[0] - s, c[1] + s)], col, 2.6,
+            fill=col, alpha=alpha)
+
+
+@icon("Array")
+def _(ic):
+    for i in range(3):
+        for j in range(3):
+            first = i == 0 and j == 2
+            _box(ic, (12 + 20 * i, 12 + 20 * j), 6, FG if first else EDT, 90 if first else 50)
+
+
+@icon("Path Array")
+def _(ic):
+    pts = spline([(4, 50), (20, 30), (40, 40), (60, 14)])
+    ic.line(pts, DIM, 3)
+    for t in (0.1, 0.37, 0.63, 0.9):
+        p = pts[int(t * (len(pts) - 1))]
+        ic.line([(p[0] - 5, p[1] + 5), (p[0] + 5, p[1] - 5)], EDT if t > 0.2 else FG, 4)
+
+
+@icon("Surface Array")
+def _(ic):
+    ic.patch(PATCH, iso=0)
+    for u in (0.25, 0.5, 0.75):
+        for v in (0.25, 0.5, 0.75):
+            c = bilin(PATCH, u, v)
+            ic.line([c, (c[0], c[1] - 8)], EDT, 3)
+            ic.dot(c, 2.4, FG)
+
+
 # --- Curves
 @icon("New CV Curve")
 def _(ic):

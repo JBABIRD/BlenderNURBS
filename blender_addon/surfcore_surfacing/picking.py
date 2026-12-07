@@ -19,7 +19,7 @@ import json
 import bmesh
 import numpy as np
 import bpy
-from bpy.props import BoolProperty, EnumProperty, FloatVectorProperty
+from bpy.props import BoolProperty, EnumProperty, FloatVectorProperty, StringProperty
 from bpy_extras import view3d_utils
 from mathutils import Vector
 
@@ -1144,27 +1144,54 @@ class SURFCORE_OT_visibility(bpy.types.Operator):
 
 
 class SURFCORE_OT_center_pivot(bpy.types.Operator):
-    """Move the pivot (origin) to the centre of the object, keeping surfaces in double precision"""
+    """Center Pivot (Alias): both pivots of the picked objects go to the average of their CVs; the
+    geometry stays where it is (alias_check/TRANSFORM_2027.md)"""
     bl_idname = "surfcore.center_pivot"
     bl_label = "Center Pivot"
     bl_options = {'REGISTER', 'UNDO'}
 
+    method: EnumProperty(name="Method", items=[
+        ("CV_CENTROID", "CV Centroid", "The average of the CVs"),
+        ("CV_BOX", "CV Bounding Box", "The centre of the CVs' bounding box"),
+        ("GEOMETRY_BOX", "Geometry Bounding Box", "The centre of the curve's or surface's bounding box")],
+        default="CV_CENTROID")
+
+    def _centre(self, ob):
+        from . import display_child, to_world, cage_points
+        from .surfedit import cv_centre
+        if self.method == "CV_CENTROID":
+            return cv_centre(ob)
+        if self.method == "CV_BOX":
+            P = np.array(to_world(ob, cage_points(ob)), dtype=np.float64)
+        else:
+            d = display_child(ob)
+            if d is None or not len(d.data.vertices):
+                return cv_centre(ob)
+            co = np.empty(len(d.data.vertices) * 3)
+            d.data.vertices.foreach_get("co", co)
+            M = _np(d.matrix_world)
+            P = co.reshape(-1, 3) @ M[:3, :3].T + M[:3, 3]
+        return tuple((P.min(axis=0) + P.max(axis=0)) / 2)
+
     def execute(self, context):
+        from mathutils import Matrix
+        from .curves import is_sc_curve
+        from .surfedit import pivot_to
         api = _api()
-        for ob in context.selected_objects:
-            if api["is_surface"](ob):
-                pts = api["cage_points"](ob)
-                lo = [min(p[k] for p in pts) for k in range(3)]
-                hi = [max(p[k] for p in pts) for k in range(3)]
-                c = [(lo[k] + hi[k]) / 2 for k in range(3)]
-                world_shift = ob.matrix_world.to_3x3() @ Vector(c)
-                api["set_cage_points"](ob, [(p[0] - c[0], p[1] - c[1], p[2] - c[2]) for p in pts])
-                ob.location = ob.location + world_shift
-            else:
-                for o in context.selected_objects:
-                    o.select_set(o == ob)
-                context.view_layer.objects.active = ob
-                bpy.ops.object.origin_set(type='ORIGIN_GEOMETRY', center='BOUNDS')
+        for ob in list(context.selected_objects):
+            if ob.get("sc_display"):
+                continue
+            if api["is_surface"](ob) or is_sc_curve(ob):
+                pivot_to(ob, self._centre(ob))
+            elif ob.type == 'MESH' and len(ob.data.vertices):
+                # other meshes: the average of their vertices, the mesh kept in place
+                M = _np(ob.matrix_world)
+                co = np.empty(len(ob.data.vertices) * 3)
+                ob.data.vertices.foreach_get("co", co)
+                c = co.reshape(-1, 3).mean(axis=0)
+                ob.data.transform(Matrix.Translation(Vector(-c)))
+                ob.data.update()
+                ob.matrix_world.translation = Vector(M[:3, :3] @ c + M[:3, 3])
         return {'FINISHED'}
 
 
@@ -1226,29 +1253,69 @@ class SURFCORE_OT_query_edit(bpy.types.Operator):
 
 
 class SURFCORE_OT_transform_cv(bpy.types.Operator):
-    """Move the picked control points (enters CV picking when needed)"""
+    """Transform CV (Alias): transform the picked control points; Transform picks Move, Rotate, Scale,
+    Non P Scale, Pivot or Prop Mod, Mode XYZ (world axes, as the Move tools) or NUV (along the surface normal,
+    U and V: Move CV Normal)"""
     bl_idname = "surfcore.transform_cv"
     bl_label = "Transform CV"
     bl_options = {'REGISTER', 'UNDO'}
+
+    transform: EnumProperty(name="Transform", items=[
+        ("MOVE", "Move", ""), ("ROTATE", "Rotate", ""), ("SCALE", "Scale", ""),
+        ("SCALE_NP", "Non P Scale", ""), ("PIVOT", "Pivot", "Move the pivot only"),
+        ("PROP_MOD", "Prop Mod", "Move with Proportional Mod's falloff")], default="MOVE")
+    mode: EnumProperty(name="Mode", items=[
+        ("XYZ", "XYZ", "Along the world axes (mouse buttons as the Move tool)"),
+        ("NUV", "NUV", "Along the surface normal (left), U (middle) and V (right), as Move CV Normal")],
+        default="XYZ")
 
     def invoke(self, context, event):
         if context.mode not in {'EDIT_MESH', 'EDIT_CURVE'}:
             bpy.ops.surfcore.pick_mode(mode="CV")
             self.report({'INFO'}, "Pick control points, then use Transform CV again")
             return {'FINISHED'}
-        bpy.ops.wm.tool_set_by_id(name="surfcore.move_tool")
+        return self.execute(context)
+
+    def execute(self, context):
+        if context.mode not in {'EDIT_MESH', 'EDIT_CURVE'}:
+            self.report({'INFO'}, "Transform CV: pick control points first")
+            return {'CANCELLED'}
+        ts = context.scene.tool_settings
+        ts.use_transform_data_origin = self.transform == "PIVOT"
+        pm = context.scene.get("sc_prop_mod")
+        if pm or self.transform == "PROP_MOD":
+            d = json.loads(pm) if pm else {"fall_u": 1.0, "fall_v": 1.0, "prec_u": 0, "prec_v": 0,
+                                            "succ_u": 0, "succ_v": 0}
+            d["use"] = self.transform == "PROP_MOD"
+            context.scene["sc_prop_mod"] = json.dumps(d)
+        try:
+            if self.mode == "NUV" and self.transform in ("MOVE", "PROP_MOD"):
+                bpy.ops.surfcore.move_cv_normal('INVOKE_DEFAULT')
+            else:
+                tool = {"ROTATE": "surfcore.rotate_tool", "SCALE": "surfcore.scale_tool",
+                        "SCALE_NP": "surfcore.scale_np_tool"}.get(self.transform, "surfcore.move_tool")
+                bpy.ops.wm.tool_set_by_id(name=tool)
+        except (RuntimeError, TypeError) as e:
+            self.report({'WARNING'}, str(e).splitlines()[-1])
         return {'FINISHED'}
 
 
 class SURFCORE_OT_move_pivot(bpy.types.Operator):
-    """Toggle moving the pivot only (the object stays where it is)"""
+    """Set Pivot: toggle moving the pivot only; Move (drag, or Tab and a typed point) then takes the pivot of
+    the picked objects, the geometry stays where it is"""
     bl_idname = "surfcore.move_pivot"
-    bl_label = "Move Pivot"
+    bl_label = "Set Pivot"
 
     def execute(self, context):
         ts = context.scene.tool_settings
         ts.use_transform_data_origin = not ts.use_transform_data_origin
-        self.report({'INFO'}, "Move pivot: " + ("on (move now moves the pivot)" if ts.use_transform_data_origin else "off"))
+        if ts.use_transform_data_origin:
+            try:
+                bpy.ops.wm.tool_set_by_id(name="surfcore.move_tool")
+            except (RuntimeError, TypeError):
+                pass
+        self.report({'INFO'}, "Set Pivot: " + ("on (Move takes the pivot; Tab types its position)"
+                                               if ts.use_transform_data_origin else "off"))
         return {'FINISHED'}
 
 
@@ -1315,11 +1382,146 @@ def _mouse_keymap(kind):
                       {"properties": [("kind", kind), ("button", btn), ("how", CLICK_HOW[btn])]}))
     items.append(("surfcore.mouse", {"type": 'LEFTMOUSE', "value": 'PRESS', "ctrl": True},
                   {"properties": [("kind", kind), ("button", 'LEFTMOUSE'), ("how", 'ADD')]}))
+    items.append(("surfcore.type_transform", {"type": 'TAB', "value": 'PRESS'}, {"properties": [("kind", kind)]}))
     return tuple(items)
+
+
+TYPED_PROMPT = {"MOVE": "Enter MOVE amounts (x, y, z)", "ROTATE": "Enter ROTATION amounts (x, y, z)",
+                "SCALE": "Enter SCALE", "SCALE_NP": "Enter SCALES (x, y, z)"}
+
+
+def parse_typed(kind, text):
+    """Alias' prompt line for Move / Rotate / Scale / Non-p Scale: "x y z" absolute, "r x y z" relative
+    (Alias' Abs / Rel switch). Scale takes one number. Returns (relative, (x, y, z))."""
+    t = text.strip().lower().replace(",", " ")
+    rel = t.startswith("r")
+    if rel or t.startswith("a"):
+        t = t[1:]
+    vals = [float(v) for v in t.split()]
+    if kind == "SCALE":
+        if len(vals) != 1:
+            raise ValueError("type one scale factor (r f for relative)")
+        vals = vals * 3
+    elif len(vals) == 2:
+        vals.append(0.0 if kind in ("MOVE", "ROTATE") else 1.0)
+    if len(vals) != 3:
+        raise ValueError("type three numbers: x y z (r x y z for relative)")
+    if kind in ("SCALE", "SCALE_NP") and any(abs(v) < 1e-12 for v in vals):
+        raise ValueError("a scale of 0 is not allowed")
+    return rel, tuple(vals)
+
+
+def typed_matrix(kind, M, rel, vals):
+    """The new world matrix of an object (pivot = origin) for a typed Move / Rotate / Scale, as Alias
+    (alias_check/TRANSFORM_2027.md): Move ABS puts the pivot at the point, REL adds the vector; Rotate ABS sets
+    the angles (XYZ order, about the pivot), REL adds them; Scale / Non-p Scale ABS set the scale (in the
+    object's own axes), REL multiply it."""
+    from mathutils import Euler, Matrix, Vector
+    loc, rot, sca = M.decompose()
+    if kind == "MOVE":
+        loc = loc + Vector(vals) if rel else Vector(vals)
+    elif kind == "ROTATE":
+        e = rot.to_euler('XYZ')
+        if rel:
+            e = Euler((e.x + np.radians(vals[0]), e.y + np.radians(vals[1]), e.z + np.radians(vals[2])), 'XYZ')
+        else:
+            e = Euler(tuple(np.radians(vals)), 'XYZ')
+        rot = e.to_quaternion()
+    else:
+        sca = Vector((sca.x * vals[0], sca.y * vals[1], sca.z * vals[2])) if rel else Vector(vals)
+    return Matrix.LocRotScale(loc, rot, sca)
+
+
+class SURFCORE_OT_type_transform(bpy.types.Operator):
+    """Type the amounts, as on Alias' prompt line: x y z (absolute: Move puts the pivot there, Rotate and
+    Scale set the angles / scale) or r x y z (relative: added, scales multiplied). Lengths in scene units"""
+    bl_idname = "surfcore.type_transform"
+    bl_label = "Enter Amounts"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    kind: EnumProperty(items=[("MOVE", "Move", ""), ("ROTATE", "Rotate", ""), ("SCALE", "Scale", ""),
+                              ("SCALE_NP", "Non-p Scale", "")], default="MOVE")
+    text: StringProperty(name="Amounts", description="x y z (absolute) or r x y z (relative); Scale: one number")
+
+    def invoke(self, context, event):
+        self.text = ""
+        return context.window_manager.invoke_props_dialog(self, title=TYPED_PROMPT[self.kind] + " (r = relative)")
+
+    def execute(self, context):
+        try:
+            rel, vals = parse_typed(self.kind, self.text)
+        except ValueError as e:
+            self.report({'WARNING'}, str(e))
+            return {'CANCELLED'}
+        if context.mode == 'EDIT_MESH':
+            return self._cvs(context, rel, vals)
+        obs = [o for o in context.selected_objects if o.type in {'MESH', 'CURVE', 'EMPTY', 'SURFACE'}
+               and not o.get("sc_display")]
+        sel = set(obs)
+        obs = [o for o in obs if not any(p in sel for p in _ancestors(o))]
+        if not obs:
+            self.report({'INFO'}, "Nothing picked")
+            return {'CANCELLED'}
+        pivot_only = self.kind == "MOVE" and context.scene.tool_settings.use_transform_data_origin
+        for o in obs:
+            M = typed_matrix(self.kind, o.matrix_world.copy(), rel, vals)
+            if pivot_only and _is_sc(o):
+                from .surfedit import pivot_to
+                pivot_to(o, tuple(M.translation))       # Set Pivot on: the pivot goes there, the CVs stay
+            else:
+                o.matrix_world = M
+        return {'FINISHED'}
+
+    def _cvs(self, context, rel, vals):
+        """Picked CVs: Move ABS puts their centre at the point, REL moves them; Rotate / Scale turn or scale
+        them about their centre (angles / factors as typed)."""
+        from mathutils import Euler
+        sets = []
+        for ob in context.objects_in_mode:
+            bm = bmesh.from_edit_mesh(ob.data)
+            vs = [v for v in bm.verts if v.select]
+            if vs:
+                M = _np(ob.matrix_world)
+                w = np.array([tuple(v.co) for v in vs], dtype=np.float64) @ M[:3, :3].T + M[:3, 3]
+                sets.append((ob, bm, vs, w, M))
+        if not sets:
+            self.report({'INFO'}, "Nothing picked")
+            return {'CANCELLED'}
+        c = np.vstack([s[3] for s in sets]).mean(axis=0)
+        v = np.array(vals, dtype=np.float64)
+        for ob, bm, vs, w, M in sets:
+            if self.kind == "MOVE":
+                w2 = w + (v if rel else v - c)
+            elif self.kind == "ROTATE":
+                R = np.array(Euler(tuple(np.radians(vals)), 'XYZ').to_matrix(), dtype=np.float64)
+                w2 = (w - c) @ R.T + c
+            else:
+                w2 = (w - c) * v + c
+            Mi = np.linalg.inv(M)
+            for vert, p in zip(vs, w2 @ Mi[:3, :3].T + Mi[:3, 3]):
+                vert.co = p
+            bmesh.update_edit_mesh(ob.data, loop_triangles=True, destructive=False)
+        return {'FINISHED'}
 
 
 def _np(v):
     return np.array(v, dtype=np.float64)
+
+
+def _is_sc(o):
+    """A Surfcore curve or surface (its pivot can move without the CVs)."""
+    from .curves import is_sc_curve
+    return bool(_api()["is_surface"](o) or is_sc_curve(o))
+
+
+def _ancestors(o):
+    """The object's parents up to the top (Blender has children_recursive but no parent_recursive)."""
+    out = []
+    p = o.parent
+    while p is not None:
+        out.append(p)
+        p = p.parent
+    return out
 
 
 class SURFCORE_OT_mouse(bpy.types.Operator):
@@ -1386,31 +1588,55 @@ class SURFCORE_OT_mouse(bpy.types.Operator):
         if context.mode == 'EDIT_MESH':
             self.edit = True
             self.targets = []
+            pm = context.scene.get("sc_prop_mod")
+            pm = json.loads(pm) if pm else None
+            centres = []
             for ob in context.objects_in_mode:
                 bm = bmesh.from_edit_mesh(ob.data)
                 vs = [v for v in bm.verts if v.select]
                 if not vs:
                     continue
                 M = _np(ob.matrix_world)
+                wts = np.ones(len(vs))
+                if pm and pm.get("use") and len(vs) == 1:
+                    # Alias' Proportional Mod: the primary CV's neighbours follow with their weights
+                    from .surfedit import prop_mod_targets
+                    bm.verts.ensure_lookup_table()
+                    tw = prop_mod_targets(ob, vs[0].index, pm)
+                    centres.append(_np(vs[0].co) @ M[:3, :3].T + M[:3, 3])
+                    vs = [bm.verts[i] for i in tw]
+                    wts = np.array(list(tw.values()))
                 loc = np.array([tuple(v.co) for v in vs], dtype=np.float64)
                 world = loc @ M[:3, :3].T + M[:3, 3]
-                self.targets.append((ob, bm, vs, world, M))
+                self.targets.append((ob, bm, vs, world, M, wts))
             if not self.targets:
                 self.report({'INFO'}, "Nothing picked")
                 return False
-            allp = np.vstack([t[3] for t in self.targets])
+            if centres and len(centres) == len(self.targets):
+                allp = np.vstack(centres)
+            else:
+                allp = np.vstack([t[3] for t in self.targets])
             self.pivot = allp.mean(axis=0)
         else:
             self.edit = False
             obs = [o for o in context.selected_objects if o.type in {'MESH', 'CURVE', 'EMPTY', 'SURFACE'}
                    and not o.get("sc_display")]
             sel = set(obs)
-            obs = [o for o in obs if not any(p in sel for p in o.parent_recursive)]
+            obs = [o for o in obs if not any(p in sel for p in _ancestors(o))]
             if not obs:
                 self.report({'INFO'}, "Nothing picked")
                 return False
             self.targets = [(o, o.matrix_world.copy()) for o in obs]
             self.pivot = np.mean([_np(o.matrix_world.translation) for o in obs], axis=0)
+            self.pivot_only = self.kind == "MOVE" and context.scene.tool_settings.use_transform_data_origin
+            if self.kind == "SCALE_NP" and self.ortho:
+                # Alias keeps a non-proportional scale in each object's own axes: the view's horizontal and
+                # vertical directions scale the local axes closest to them
+                self.np_axes = []
+                for o, M0 in self.targets:
+                    R = _np(M0.to_3x3().normalized())
+                    self.np_axes.append((int(np.argmax(np.abs(self.view_x @ R))),
+                                         int(np.argmax(np.abs(self.view_y @ R)))))
         self.region, self.rv3d = context.region, rv3d
         self.pix = self._world_per_pixel(self.pivot)
         return True
@@ -1483,9 +1709,11 @@ class SURFCORE_OT_mouse(bpy.types.Operator):
                 fx = f(d[0]) if self.button in ('LEFTMOUSE', 'MIDDLEMOUSE') else 1.0
                 fy = f(d[1]) if self.button in ('LEFTMOUSE', 'RIGHTMOUSE') else 1.0
                 S = np.eye(3) + (fx - 1.0) * hx + (fy - 1.0) * hy
+                self.np_f = (fx, fy)
             else:
                 S = np.eye(3)
                 S[k, k] = f(d[0])
+                self.np_f = (S[k, k], 1.0)
             A[:3, :3] = S
             A[:3, 3] = p - S @ p
             info = "Scale  %.4f %.4f %.4f" % tuple(np.diag(S)) if self.kind == "SCALE_NP" or self.kind == "SCALE" else ""
@@ -1495,25 +1723,43 @@ class SURFCORE_OT_mouse(bpy.types.Operator):
     def _set(self, A):
         from mathutils import Matrix
         if self.edit:
-            for ob, bm, vs, world, M in self.targets:
-                w = world @ A[:3, :3].T + A[:3, 3]
+            for ob, bm, vs, world, M, wts in self.targets:
+                w = world + (world @ A[:3, :3].T + A[:3, 3] - world) * wts[:, None]
                 Mi = np.linalg.inv(M)
                 loc = w @ Mi[:3, :3].T + Mi[:3, 3]
                 for v, c in zip(vs, loc):
                     v.co = c
                 bmesh.update_edit_mesh(ob.data, loop_triangles=True, destructive=False)
         else:
-            for ob, M0 in self.targets:
-                if self.kind in ("SCALE_NP", "SCALE"):
-                    # scale about the object's own origin, like Alias does for whole objects
+            for i, (ob, M0) in enumerate(self.targets):
+                if self.kind == "SCALE_NP":
+                    # Alias (alias_check/TRANSFORM_2027.md): the scale is kept in the object's own axes,
+                    # about its pivot (the origin): the button / view direction picks the local axis
+                    s = np.ones(3)
+                    if self.ortho:
+                        ax, ay = self.np_axes[i]
+                        if self.button in ('LEFTMOUSE', 'MIDDLEMOUSE'):
+                            s[ax] = float(self.np_f[0])
+                        if self.button in ('LEFTMOUSE', 'RIGHTMOUSE'):
+                            s[ay] *= float(self.np_f[1])
+                    else:
+                        s[BUTTON_AXIS[self.button]] = float(self.np_f[0])
+                    ob.matrix_world = M0 @ Matrix.Diagonal((s[0], s[1], s[2], 1.0))
+                elif self.kind in ("SCALE", "ROTATE"):
+                    # each object about its own pivot (Alias: two picked objects turn about their own pivots)
                     o = _np(M0.translation)
                     B = A.copy()
                     B[:3, 3] = o - A[:3, :3] @ o
                     ob.matrix_world = Matrix(B.tolist()) @ M0
+                elif getattr(self, "pivot_only", False) and _is_sc(ob):
+                    # Set Pivot is on: the move takes the pivot only, the CVs stay (Alias' Set Pivot)
+                    from .surfedit import pivot_to
+                    pivot_to(ob, tuple(A[:3, :3] @ _np(M0.translation) + A[:3, 3]))
                 else:
                     ob.matrix_world = Matrix(A.tolist()) @ M0
 
     def _restore(self):
+        self.np_f = (1.0, 1.0)
         self._set(np.eye(4))
 
     def _end(self, context):
@@ -1608,7 +1854,7 @@ CLASSES = (SurfcorePickOptions, SURFCORE_OT_pick_component, SURFCORE_OT_pick_loc
            SURFCORE_OT_pick_all,
            SURFCORE_OT_mouse, SURFCORE_OT_use_tool, SURFCORE_OT_pick_click, SURFCORE_OT_pick_visible, SURFCORE_OT_selection_set, SURFCORE_OT_pick_nothing, SURFCORE_OT_pick_mode, SURFCORE_OT_toggle_template,
            SURFCORE_OT_toggle_shade, SURFCORE_OT_controls, SURFCORE_OT_visibility, SURFCORE_OT_center_pivot,
-           SURFCORE_OT_query_edit, SURFCORE_OT_transform_cv, SURFCORE_OT_move_pivot)
+           SURFCORE_OT_query_edit, SURFCORE_OT_transform_cv, SURFCORE_OT_move_pivot, SURFCORE_OT_type_transform)
 
 
 def register():

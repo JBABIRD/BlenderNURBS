@@ -1,18 +1,18 @@
 # Surfcore tool status
 
-Every tool of the Alias-style palette and the foundations, 234 in all, as of **v0.163.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
+Every tool of the Alias-style palette and the foundations, 237 in all, as of **v0.164.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
 
 ![status of all tools](status/summary.svg)
 
 | Scale | Meaning | Tools |
 |---|---|---|
-| 🟢 | Built and checked | 78 |
-| 🟩 | Prototype, smoke-tested | 83 |
-| 🟨 | Built, not in the catalogue | 0 |
-| 🟧 | Partly built | 72 |
+| 🟢 | Built and checked | 79 |
+| 🟩 | Prototype, smoke-tested | 80 |
+| 🟨 | Built, not in the catalogue | 6 |
+| 🟧 | Partly built | 71 |
 | 🟥 | Not built | 1 |
 
-62 tools are compared with Alias 2027 (the reference data is in [alias_check](../alias_check)).
+66 tools are compared with Alias 2027 (the reference data is in [alias_check](../alias_check)).
 
 Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) · [Curves](#curves) · [Keypoint Curves](#keypoint-curves) · [Blend Curves](#blend-curves) · [Curve Edit](#curve-edit) · [Object Edit](#object-edit) · [Surfaces](#surfaces) · [Surface Edit](#surface-edit) · [Mesh](#mesh) · [Construction](#construction) · [Locators](#locators) · [Evaluate](#evaluate)
 
@@ -98,15 +98,18 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟩 | Non-p Scale |  |  | Move, Rotate, Scale, Non-p Scale (Transform palette; workspace tools since v0.5): the mouse buttons pick the axis as Alias: Move and Non-p Scale in a perspective view left = X, middle = Y, right = Z, in an orthographic view left = free in the view plane, middle = horizontal, ... |
 | 🟩 | Transform |  |  | Move, Rotate, Scale, Non-p Scale (Transform palette; workspace tools since v0.5): the mouse buttons pick the axis as Alias: Move and Non-p Scale in a perspective view left = X, middle = Y, right = Z, in an orthographic view left = free in the view plane, middle = horizontal, ... |
 | 🟧 | Transform CV |  |  | Query Edit, Transform CV. |
-| 🟩 | Soft Proportional Modification | 0.38.0 |  | Proportional Mod (along the hull), Soft Proportional Modification (by distance; v0.38.0, Blender's proportional editing), Move CV Normal, Set Pivot, Center Pivot, Zero Transforms. |
-| 🟩 | Proportional Mod | 0.38.0 |  | Proportional Mod (along the hull), Soft Proportional Modification (by distance; v0.38.0, Blender's proportional editing), Move CV Normal, Set Pivot, Center Pivot, Zero Transforms. |
-| 🟩 | Move CV Normal | 0.38.0 |  | Proportional Mod (along the hull), Soft Proportional Modification (by distance; v0.38.0, Blender's proportional editing), Move CV Normal, Set Pivot, Center Pivot, Zero Transforms. |
-| 🟧 | Rotational Scale | 0.59.0 |  | Rotational Scale (v0.59.0, from Alias' help: "scales picked objects around a rotational point"; Scale or Number of Divisions from/to): every CV of the picked curves and surfaces turns about the axis through the pivot (start: the 3D cursor; axis View/X/Y/Z) so its angle from ... |
-| 🟩 | Set Pivot | 0.38.0 |  | Proportional Mod (along the hull), Soft Proportional Modification (by distance; v0.38.0, Blender's proportional editing), Move CV Normal, Set Pivot, Center Pivot, Zero Transforms. |
-| 🟩 | Center Pivot | 0.38.0 |  | Proportional Mod (along the hull), Soft Proportional Modification (by distance; v0.38.0, Blender's proportional editing), Move CV Normal, Set Pivot, Center Pivot, Zero Transforms. |
-| 🟧 | Set Local Axes | 0.46.0 |  | Set Local Axes (v0.46.0): turns the picked objects' local axes to World, View or the construction plane; curves and surfaces stay where they are (checked: 0.0 movement). Not compared with Alias. |
-| 🟩 | Zero Transforms | 0.38.0 |  | Proportional Mod (along the hull), Soft Proportional Modification (by distance; v0.38.0, Blender's proportional editing), Move CV Normal, Set Pivot, Center Pivot, Zero Transforms. |
-| 🟧 | Place | 0.45.0 |  | Place (v0.45.0): pick objects, click 1-3 source points, Enter, the same number of target points: move (1 pair), move and turn the line (2), best rigid fit (3); snapping. Alias' construction-plane input is not built; not compared. |
+| 🟨 | Soft Proportional Modification |  |  | Built and on the palette; no entry in the tool catalogue yet. |
+| 🟨 | Proportional Mod |  |  | Built and on the palette; no entry in the tool catalogue yet. |
+| 🟨 | Move CV Normal |  |  | Built and on the palette; no entry in the tool catalogue yet. |
+| 🟧 | Rotational Scale | 0.164.0 |  | Rotational Scale (v0.59.0, from Alias' help: "scales picked objects around a rotational point"; Scale or Number of Divisions from/to): every CV of the picked curves and surfaces turns about the axis through the pivot (start: the 3D cursor; axis View/X/Y/Z) so its angle from ... |
+| 🟨 | Set Pivot |  |  | Built and on the palette; no entry in the tool catalogue yet. |
+| 🟨 | Center Pivot |  |  | Built and on the palette; no entry in the tool catalogue yet. |
+| 🟢 | Set Local Axes | 0.164.0 |  | Set Local Axes (v0.46.0; v0.164.0 Alias' Method Interactive (default: typed angles relative to the object's turned axes, "0 0 30" as Alias) / Object (the active object's axes to the others) / Reset (the world axes), plus View and the construction plane): the geometry stays ... |
+| 🟨 | Zero Transforms |  |  | Built and on the palette; no entry in the tool catalogue yet. |
+| 🟧 | Place | 0.164.0 | [TRANSFORM_2027.md](../alias_check/TRANSFORM_2027.md) | Place (v0.45.0): pick objects, click 1-3 source points, Enter, the same number of target points: move (1 pair), move and turn the line (2); snapping. v0.164.0 (Alias' Place Tool Control, alias_check/TRANSFORM_2027.md): three pairs are Alias' From / To Origin, Vector, Plane ... |
+| 🟩 | Array | 0.164.0 | [ARRAY_2027.md](../alias_check/ARRAY_2027.md) | Array, Path Array, Surface Array (v0.164.0, arrays.py; Transform palette after Place, Alias ids ArrayTool / PathArray / SurfaceArray): option names, layout and defaults from Alias 2027.1's option boxes (alias_check/ARRAY_2027.md; the lengths in tool_option_defaults.json are ... |
+| 🟩 | Path Array | 0.164.0 | [ARRAY_2027.md](../alias_check/ARRAY_2027.md) | Array, Path Array, Surface Array (v0.164.0, arrays.py; Transform palette after Place, Alias ids ArrayTool / PathArray / SurfaceArray): option names, layout and defaults from Alias 2027.1's option boxes (alias_check/ARRAY_2027.md; the lengths in tool_option_defaults.json are ... |
+| 🟩 | Surface Array | 0.164.0 | [ARRAY_2027.md](../alias_check/ARRAY_2027.md) | Array, Path Array, Surface Array (v0.164.0, arrays.py; Transform palette after Place, Alias ids ArrayTool / PathArray / SurfaceArray): option names, layout and defaults from Alias 2027.1's option boxes (alias_check/ARRAY_2027.md; the lengths in tool_option_defaults.json are ... |
 
 </details>
 
