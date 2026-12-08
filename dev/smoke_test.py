@@ -648,6 +648,12 @@ def t_curve_close_alias():
         errs.append((nm, R[4], sorted(set(R[2])), float(np.abs(G - W).max()) if G.shape == W.shape else -1.0))
     check("Surface Attach as Alias: Blend joins the edge rows (one middle row, knots 0 1 2), Alias' CVs",
           all(e[1] == 5 and e[2] == [0, 1, 2] and 0 <= e[3] < 1e-9 for e in errs), errs)
+    R = se.attach_surfaces(S1, S2, "CONNECT")
+    G = np.array(R[6]).reshape(R[4], R[5], 3)
+    ok = (R[4] == 10 and sorted(set(R[2])) == [0, 1, 2, 3] and
+          np.abs(G[4, :, 2] - [1 / 3, 16 / 3, 29 / 3, 14 / 3]).max() < 1e-9 and np.abs(G[5, :, 0] - 103.33333).max() < 1e-4 and
+          np.abs(G[6:] - np.array(S2[6]).reshape(4, 4, 3)).max() < 1e-12)
+    check("Surface Attach as Alias: Connect, a straight span (CVs at thirds), knots 0 1 2 3, Alias' CVs", ok, R[2])
     # Close for surfaces: the curve rule on every row (Alias: c1's CVs with z + 0 / 8 / 22 / 30 along v)
     Sc = (3, 3, kn1, [0.0] * 4 + [1.0] * 4, 7, 4, [(P1[i][0], P1[i][1], P1[i][2] + zv) for i in range(7) for zv in (0, 8, 22, 30)],
           None)
@@ -731,6 +737,15 @@ def t_curve_close_alias():
           and np.abs(np.array(bk[2])[:, :2] - want).max() < 1e-4)
     check("Bevel as Alias: Corner Type Line mitres every corner, degree 1 stays 1; Sides Single ends on the offset at 11 mm",
           ok, {nm: S[:2] + S[4:6] for nm, S in pcs})
+    # Detach on a closed (periodic) curve as Alias: one open curve from the click point round to it, knots kept
+    Pc = [(0, 0, 0), (40, -20, 0), (90, 0, 5), (100, 50, 0), (50, 80, -5), (0, 60, 0), (-10, 20, 0)]
+    R = ce.detach_periodic(ce.close_curve((3, [0.0, 0, 0, 0, 1, 2, 3, 4, 4, 4, 4], Pc, None)), 1.48994)
+    want = [(92.83869, 24.76847, 2.329137), (94.199188, 32.197862, 1.7002), (91.834333, 54.8994, -0.816567), (50, 80, -5),
+            (0, 60, 0), (-10, 20, 0), (0, 0, 0), (40, -20, 0), (81.499, -3.4004, 4.1499), (91.531859, 17.632139, 2.933265),
+            (92.83869, 24.76847, 2.329137)]
+    ok = (len(R[2]) == 11 and np.abs(np.array(R[2]) - want).max() < 1e-5 and abs(R[1][0] - 1.48994) < 1e-12
+          and abs(R[1][-1] - 8.48994) < 1e-12 and sorted(set(R[1]))[1:-1] == [2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0])
+    check("Detach on a closed curve as Alias: one open curve at the click point, the knot values kept, Alias' CVs", ok, R[1])
     made = []
     try:
         crv = mk("close_c", P1)

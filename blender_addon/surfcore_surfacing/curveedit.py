@@ -1063,6 +1063,11 @@ class SURFCORE_OT_curve_break(_Edit, bpy.types.Operator):
         if self.at_crossing and len(cs) > 1:
             t = closest_between(c, world(cs[1]))[0]
             t = min(max(t, 0.001), 0.999)
+        if _is_periodic(c):                            # Alias: a closed curve opens there into one curve
+            k0, k1 = float(c[1][c[0]]), float(c[1][-c[0] - 1])
+            replace_curve(o, detach_periodic(c, k0 + t * (k1 - k0)))
+            _select(context, [o])
+            return {'FINISHED'}
         try:
             a, b = alias_pieces(c, *_sc().curve_split(c, t))
         except ValueError as e:
@@ -2118,6 +2123,32 @@ class SURFCORE_OT_curve_insert(_Edit, bpy.types.Operator):
 def _is_periodic(crv):
     deg, k = crv[0], crv[1]
     return not (all(abs(x - k[0]) < 1e-12 for x in k[:deg + 1]) and all(abs(x - k[-1]) < 1e-12 for x in k[-deg - 1:]))
+
+
+def detach_periodic(crv, u):
+    """Alias' Detach on a closed (periodic) curve (alias_check/DETACH_2027.md): one open curve that starts and ends
+    at the parameter u, the shape unchanged, the original's knot values kept (range u .. u + period)."""
+    deg, k, P, w = crv
+    k = [float(x) for x in k]
+    m = len(P) - deg                                  # the distinct CVs
+    a, L = k[deg], k[-deg - 1] - k[deg]
+    kk = list(k)
+    while len(kk) < 3 * m + 2 * deg + 1:              # three periods
+        kk.append(kk[len(kk) - m] + L)
+    PP = [tuple(P[i % m]) for i in range(3 * m + deg)]
+    WW = None if w is None else [float(w[i % m]) for i in range(3 * m + deg)]
+    us = a + ((u - a) % L)                            # u within one period
+    u0 = us + L                                       # ... in the middle period of the unrolled curve
+    c = (deg, kk, PP, WW)
+    for t in (u0, u0 + L):
+        while sum(1 for x in c[1] if abs(x - t) < 1e-12) < deg:
+            c = insert_knot(c, t)
+    kn = c[1]
+    r0 = min(i for i, x in enumerate(kn) if abs(x - u0) < 1e-12)
+    r1 = min(i for i, x in enumerate(kn) if abs(x - (u0 + L)) < 1e-12)
+    knots = [us] * (deg + 1) + [x - L for x in kn[r0 + deg:r1]] + [us + L] * (deg + 1)
+    pts = [tuple(map(float, q)) for q in c[2][r0 - 1:r1]]
+    return deg, knots, pts, None if c[3] is None else [float(x) for x in c[3][r0 - 1:r1]]
 
 
 def open_curve(crv):

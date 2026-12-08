@@ -33,3 +33,15 @@ click on the v = 0 edge moves the locator (an isoparm, no typed parameter), Go. 
 - `det_srf#2`: u knots 0 0 0 1.630433 (x3), row (61.1501,0,1.94225) (77.73279,0,0.92025) (95.5435,0,0.18478) (120,0,1).
 Unlike curves, the pieces keep the original's knot spacing (1.369567 + 1.630433 = 3, the original range, not the
 span count), the second shifted to 0; and here the start piece keeps the name. Surfcore v0.192.0 does the same.
+
+## Closed (periodic) curve (2026-12-08)
+
+c1 of CLOSE_2027.md built periodic over the API (7 CVs, 7 spans, knots 0..7; real knot vector -2 .. 9), Detach, a
+click on the curve, Go: no second piece; the curve (name kept) becomes an open (form 0) cubic of 8 spans that starts
+and ends at the click point, u = 1.48994: real knots 1.48994 (x3) 2 3 4 5 6 7 8 8.48994 (x3) (the original's values,
+not shifted to 0 or scaled), CVs (92.83869, 24.76847, 2.329137) (94.199188, 32.197862, 1.7002) (91.834333, 54.8994,
+-0.816567) (50,80,-5) (0,60,0) (-10,20,0) (0,0,0) (40,-20,0) (81.499, -3.4004, 4.1499) (91.531859, 17.632139,
+2.933265) (92.83869, 24.76847, 2.329137): the periodic curve unchanged, cut open there.
+
+Surfcore v0.198.0: Break / Detach on a periodic curve does this (curveedit.detach_periodic; Alias' CVs and knots to
+1e-5 mm, smoke test). Not compared: closed (periodic) surfaces.
