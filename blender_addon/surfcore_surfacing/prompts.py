@@ -80,6 +80,9 @@ NEEDS = {
     "surfcore.blend_surface": (0, 2, True, "a blend between the closest edges of two surfaces", "pick the two surfaces"),
     "surfcore.flange": (1, 1, True, "a flange (with fillet) leaving a curve on a surface",
                         "pick the curve on the surface, then the surface"),
+    "surfcore.fillet_flange": (1, 0, False, "a fillet leaving a curve on a surface, turning over the sweep angle, "
+                                            "then a straight flange (two surfaces)",
+                               "pick the curve(s) on surface"),
     "surfcore.tube_flange": (1, 1, True, "a circular section around a curve on a surface, then a flange",
                              "pick the curve on the surface, then the surface"),
     "surfcore.tube": (1, 0, False, "a tube (or groove) along a curve on a surface, with offset curves on the surface "

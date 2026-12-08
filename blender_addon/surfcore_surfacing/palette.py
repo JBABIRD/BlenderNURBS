@@ -179,7 +179,7 @@ SURFACES = [
     ("Bridge Fillet", "surfcore.bridge_fillet", {}),
     ("Freeform Blend", "surfcore.blend_surface", {}),
     ("Profile Blend", "surfcore.profile_blend", {}),
-    ("Fillet Flange", "surfcore.flange", {}),
+    ("Fillet Flange", "surfcore.fillet_flange", {}),
     ("Tube Flange", "surfcore.tube_flange", {}),
     ("Tubular Offset", "surfcore.tube", {}),
     ("Panel Gap", "surfcore.panel_gap", {}),

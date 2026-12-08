@@ -32,3 +32,7 @@ Plane Best fit / View based (the plane through the end CVs along the view, not c
 Vector Closest point (smoke test: the CVs above). Not built: Single (one picked hull), Adaptive, Closest boundary,
 User Defined, Check Deviation. Not compared: U And V, All V (by symmetry the same rule), View based. The Alias options
 were set back to Single, View based, Include Edges off, Adaptive.
+
+Adaptive, tried offline (scratchpad): not the projection along the plane normal, the x axis (0.16 mm off), the line
+through the neighbouring rows' CVs (0.23), the row's old best-fit normal (0.50) or the hull's local normal; its moves
+have the closest-point move along the normal plus an in-plane part with no simple ratio. Open.
