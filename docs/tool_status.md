@@ -1,6 +1,6 @@
 # Surfcore tool status
 
-Every tool of the Alias-style palette and the foundations, 238 in all, as of **v0.180.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
+Every tool of the Alias-style palette and the foundations, 238 in all, as of **v0.181.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
 
 ![status of all tools](status/summary.svg)
 
@@ -130,7 +130,7 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟢 | Circle |  |  | Circle: periodic, degree 5, 12 spans; matches Alias' CVs. |
 | 🟧 | New Curve on Surface | 0.27.0 |  | New Curve on Surface (v0.27.0): workspace tool; click points on a surface, Backspace, Enter. Alias' options Curve Degree 3 (1), Knot Spacing Chord (Uniform). The curve is interpolated in the surface's (u, v), stored as an exact uv polyline plus a 3D curve within the position ... |
 | 🟧 | Text... | 0.54.0 |  | Text (v0.54.0): the outlines of a text (Blender's default font) as closed cubic curves, exact from the font's Bezier outlines, at the 3D cursor; height and letter spacing options. Font choice is not offered; not compared with Alias. |
-| 🟧 | Curve & COS Offset | 0.175.0 | [OFFSET_2027.md](../alias_check/OFFSET_2027.md) | Curve & COS Offset (v0.29.0, alias_check/OFFSET_2027.md): Alias' options Offset Distance 5 mm, Flip, Both Sides, Deviation Tolerance 0.1 mm; same degree and spans as Alias on two tests (1 and 6 spans), CVs within 0.2 mm on the 1-span test. v0.130.0: COS offset: a curve on ... |
+| 🟧 | Curve & COS Offset | 0.181.0 | [OFFSET_2027.md](../alias_check/OFFSET_2027.md) | Curve & COS Offset (v0.29.0, alias_check/OFFSET_2027.md): Alias' options Offset Distance 5 mm, Flip, Both Sides, Deviation Tolerance 0.1 mm; same degree and spans as Alias on two tests (1 and 6 spans), CVs within 0.2 mm on the 1-span test. v0.130.0: COS offset: a curve on ... |
 
 </details>
 
@@ -275,8 +275,8 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 
 | | Tool | Version | Alias | Note |
 |---|---|---|---|---|
-| 🟩 | Project | 0.67.0 | [PROJECT_2027.md](../alias_check/PROJECT_2027.md) | Project and Intersect (Alias' Project read over the API 2026-12-08, alias_check/PROJECT_2027.md: its curve on surface is cubic pieces broken at the surface's knot lines, parametrised by arc length; Curve3D output uses max_spans uniform spans; the UI tool not checked): both ... |
-| 🟩 | Intersect | 0.67.0 | [PROJECT_2027.md](../alias_check/PROJECT_2027.md) | Project and Intersect (Alias' Project read over the API 2026-12-08, alias_check/PROJECT_2027.md: its curve on surface is cubic pieces broken at the surface's knot lines, parametrised by arc length; Curve3D output uses max_spans uniform spans; the UI tool not checked): both ... |
+| 🟩 | Project | 0.67.0 | [PROJECT_2027.md](../alias_check/PROJECT_2027.md) | Project and Intersect (Alias' Project read over the API 2026-12-08, alias_check/PROJECT_2027.md: its curve on surface is cubic pieces broken at the surface's knot lines, parametrised by arc length; Curve3D output uses max_spans uniform spans; the UI tool (2026-12-08, Vector ... |
+| 🟩 | Intersect | 0.67.0 | [PROJECT_2027.md](../alias_check/PROJECT_2027.md) | Project and Intersect (Alias' Project read over the API 2026-12-08, alias_check/PROJECT_2027.md: its curve on surface is cubic pieces broken at the surface's knot lines, parametrised by arc length; Curve3D output uses max_spans uniform spans; the UI tool (2026-12-08, Vector ... |
 | 🟧 | Geometry Mapping | 0.44.0 |  | Geometry Mapping (v0.44.0): the picked curves' bounding rectangle (in their plane) is mapped onto the surface's parameter range (Margin, Flip U/V, Swap); the results are curves on surface. Not compared with Alias (its mapping options were not looked at). |
 | 🟢 | Trim Surface | 0.114.0 | [TRIM_2027.md](../alias_check/TRIM_2027.md) | Trim Surface (v0.108.0, rebuilt after Alias 2027, alias_check/TRIM_2027.md): the tool starts with nothing picked ("Select surfaces to trim.") and does its own picking, with Alias' prompts. With 3D Trimming off (default) only surfaces with free curves on surface can be picked, ... |
 | 🟩 | Untrim |  | [TRIM_2027.md](../alias_check/TRIM_2027.md) | Untrim (surfedit.py; Alias' options, alias_check/TRIM_2027.md): Untrim Stages Last (default: back to the trim before the last one) / All (natural boundary); Delete Curves on Surface Used in Trim / Not used in Trim (both off). Smoke tests (history: untrimming an original ... |

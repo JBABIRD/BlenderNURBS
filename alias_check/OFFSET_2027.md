@@ -92,7 +92,7 @@ spans field to 1): Max 4 gives 4 spans, CVs (moved back) (318.1724,5.8821) (333.
 middle) within 0.0009 mm. Max 5 also gives 4 spans (so the two outer spans, with equal errors 0.2001 mm, seem to
 be split as a pair). Where Automatic then splits them (0.527572 and 2.476953) is still not explained: not the
 error maximum in the span (t 0.175), not the split that balances the halves' errors (0.393), not the one that
-minimises the largest error. Max is not built in Surfcore.
+minimises the largest error. Max: built in v0.181.0, see below.
 
 Offset Mode CV Offset (same session, same curve, tolerance 0.1 active, extra option Keep Continuity off): 3 spans,
 the original's knots; CVs (moved back) (300,5) (318.0790,5.0) (334.7716,44.4259) (365.2284,44.4259) (381.9210,5.0)
@@ -111,6 +111,42 @@ together by the error along the foot point's normal) stopped at 0.0025 mm: Alias
 0.0027 mm (10 mm). The stop is fitted to these two results; Alias' exact update and stop are not known.
 Surfcore v0.170.0 uses this rule; it splits the worst span at its middle in t (so a curve needing splits differs
 from Alias' by a fraction of a mm; B still gets 6 spans).
+
+More measurements (2026-12-08 afternoon, read exactly over the API; raw data kept with the analysis scripts):
+- B flipped (d = -5), tolerance 0.1: 6 spans, knots 0 0.487484 1.080176 1.413407 1.746638 2.334849 2.826812, breaks
+  (solved) 0 0.420791 1 1.5 2 2.575164 3. Tolerance 0.05: the same. Explicit Max 6 and Max 8: the same. Explicit
+  Max 4 and Max 5: 4 spans, knots 0 1.080367 1.413599 1.74683 2.827197, CVs (300,-5) (321.685072,-5.475275)
+  (336.785514,22.345731) (350,34.870878) and mirrored. At 3 spans the middle span's error is the largest (0.82 mm
+  against 0.68 for the outer pair), so each round splits the worst span, spans of equal error together.
+- Tolerance 0.01: d = -5 gives 14 spans (knots 0 0.487484 0.616352 1.080138 1.220825 1.223565 1.411725 1.413152
+  1.545021 1.740852 1.746136 1.766365 2.016697 2.334263 2.826226), d = +5 gives 20 spans (knots 0 0.027237
+  0.078201 0.109228 0.135882 0.168395 0.446142 0.451035 0.919771 1.490683 1.580727 1.586304 2.25267 2.725578
+  2.732893 2.979135 3.011959 3.045259 3.073792 3.108079 3.17244). Pairs of nearly equal knots (1.220825 /
+  1.223565, 0.446142 / 0.451035) and the asymmetry show that the splits are not at span middles. Surfcore gives
+  10 spans for both.
+- CV Offset on C (cubic, knots 0 1 2, CVs (300,-200) (330,-200) (350,-160) (370,-200) (400,-200)): d = 5: CVs
+  (300,-195) (327.880931,-195) (350,-155) (372.119069,-195) (400,-195); d = 10: (300,-190) (325.746693,-190)
+  (350,-150) (374.253307,-190) (400,-190). The middle CV moves exactly by d. Surfcore's iteration (stop 0.0025)
+  gives 327.929 / 325.762: 0.049 / 0.015 mm off; converged 327.939. Alias leaves 0.0143 mm (5) and 0.0063 mm (10)
+  at the 2nd CV's Greville point, against 0.0016 on B, so its stop is not a fixed geometric error.
+- CV Offset on A (the Bezier (300,-400) (350,-400) (400,-380) (430,-350)): d = 5: (348.761479,-395)
+  (397.474326,-375.454606); d = 10: (347.522958,-390) (394.94866,-370.909204). Exactly linear in d. Surfcore's start
+  (no iteration) is 0.0006 / 0.0013 mm off, one iteration 0.0002 / 0.0004.
+
+CV Offset rule (found 2026-12-08 from the six results A, B, C at 5 / 10 mm): start as above (CVs along their
+Greville normals, 2nd / 2nd-last projected onto the end tangent lines); Jacobi steps in which each interior CV moves
+by e_i / sqrt(N_i(g_i)) along the foot point's normal (N_i its own basis function at its Greville parameter g_i;
+the 2nd / 2nd-last only along the end tangent); at least one step, stopping when max |e_i| over the CVs other than
+the 2nd / 2nd-last is below 1e-4 * d. A and C have no such CVs carrying an error, so they get exactly one step
+(hence A's linearity in d and C's residual); B gets 21 (5 mm) and 18 (10 mm) steps. All six results within
+5.5e-5 mm (A and C within 4e-7). The stop is the weak point: B at 10 mm stops at 0.0009991 against 0.001; "step
+below ~4e-4 d" or "residual below ~6.5e-4 of the first" fit too. Ruled out: least squares / interpolation fits,
+same-parameter errors, step factors 1 and 1 / N_i, Gauss-Seidel, Tiller-Hanson polygon offset, end-curvature
+formulas for the 2nd CV.
+
+Surfcore v0.181.0 builds CV Offset with this rule and Explicit's Spans "Max": Automatic with the given degree, stopping before a round that would
+exceed the maximum; Automatic now splits per round the worst span(s) (the same results as before on the tests).
+Alias' B Max 4 CVs within 0.0004 mm, Max 5 / 6 / 8 give Alias' span counts. Min (degree) is not built.
 
 ## Surface Offset (Surfaces > Surface Offset)
 
