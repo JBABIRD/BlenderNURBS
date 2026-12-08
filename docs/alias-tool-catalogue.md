@@ -8,6 +8,8 @@ Status: [x] built and checked (against Alias where noted), [p] first working pro
 
 Packages (`surfcore_surfacing-<version>-windows-x64.zip`, with a `.sha256`) are saved in the project folder and copied to the maintainer's shared folder.
 
+**v0.177.0 (2026-12-08): review fixes**: a code review of the speed-ups and of v0.173–v0.176 found and fixed: Pick by Name and the Reference-layer check missed layers inside a Reference folder (Disable Selection of a parent collection), and Pick by Name could make such an object active; Pick by Name was quadratic in the number of objects; a surface whose display was built only after its cage had been moved to another layer (an IGES import whose display failed first) got its display in the old collection; a renamed cage could keep a stale cache entry (also cleared when a file loads); Pick Hull / Face Loop on a cage whose CVs were added or deleted in Edit Mode raised an error. Smoke test extended.
+
 **v0.176.0 (2026-12-08): Pick by name**: Tab in the Pick tool picks objects by typed name (wildcards), as Alias' Pick prompt line. Checked in Alias 2027.1: Pick Object's Filter unpickable layers changed nothing on a Reference layer (alias_check/PICK_2027.md). Smoke test.
 
 **v0.175.0 (2026-12-08): Curve & COS Offset Mode CV Offset**: the last offset mode, from Alias 2027.1 results measured in its UI (alias_check/OFFSET_2027.md): the original's knots, each CV moved until the curve keeps the distance at its Greville point; Alias' CVs within 0.003 mm at 5 and 10 mm (the stopping point fitted to those two results). Smoke test.
