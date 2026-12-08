@@ -8,6 +8,8 @@ Status: [x] built and checked (against Alias where noted), [p] first working pro
 
 Packages (`surfcore_surfacing-<version>-windows-x64.zip`, with a `.sha256`) are saved in the project folder and copied to the maintainer's shared folder.
 
+**v0.206.0 (2026-12-08): Bevel of curves of degree > 1 exact as Alias 2027.1** (alias_check/BEVEL_2027.md, E): the offset edge is the curve's control polygon moved out by the width (miter points), the curve refined at the worst sixth of every span where that misses the exact offset by more than 0.1 mm; the pieces are ruled, cubic across. Alias' knots and CVs to 5e-6 mm (smoke test).
+
 **v0.205.0 (2026-12-08): Bevel with nested curves as Alias 2027.1** (alias_check/BEVEL_2027.md, D): a curve inside another is no longer a hole; every picked curve is bevelled on its own (its right-hand normal, offset outward, its own caps), as Alias does. Rebuild Curve reports a closed curve's spans per period. Smoke test.
 
 **v0.204.0 (2026-12-08): Rebuild Curve on closed curves** (alias_check/REBUILD_2027.md): Uniform knots keeps a periodic curve periodic, as Alias 2027.1 does (integer knots, the same anchor; CVs within 0.41 mm of Alias, its exact fit rule for closed curves still unknown); fixes a bug where the closed curve came back open and not closed with the spans of its unrolled knots (13 instead of 7). Curvature's Max Spans counts the period's spans. Smoke test.

@@ -30,7 +30,7 @@ Knots: each edge 2.5 (A) or 2.6 (B) in the parameter whatever its length (split 
 Surfcore v0.194.0 rebuilds Bevel to this (before: the outline set inward, the wall on the curve, 10 mm in all,
 straight corners): CVs of A and B as Alias (smoke test). Not compared: Corner Type Line (Surfcore: one straight
 piece across a convex corner), Sides Single, holes (see D), curves of degree > 1
-(Surfcore: its curve offset, no corner arcs), several outer curves.
+(see E), several outer curves.
 
 ## C: B with Corner Type Line and Sides Single (2026-12-08)
 
@@ -49,3 +49,25 @@ x 9.9 .. 30.1 at z 0 and -12). The rectangle: as A.
 
 Surfcore up to v0.204.0 made the square a hole (one direction for all, offset into the hole, the caps of the
 rectangle trimmed by it). v0.205.0 bevels every curve on its own as Alias (smoke test: the two boxes).
+
+## E: a closed cubic (2026-12-08)
+
+c1 of CLOSE_2027.md flat (z = 0), periodic (7 CVs, knots 0 .. 7, counter-clockwise), Bevel with the defaults:
+FrontBevel, Extrusion, BackBevel periodic in u (form 2), 10 CVs, degree 3 x 3; real u knots -1.166667 -1 0 1 2
+2.333333 3 4 5 5.138889 5.833333 6 7 8 9: the curve with three knots inserted (2 + 1/3, 5 + 5/36, 5 + 5/6; the shape
+the same), the offset edge on the same knots. FrontBevel row 0 (the curve,
+z 0): (11.11111, -5.55556) (40, -20) (90, 0) (97.77778, 38.88889) (77.77778, 63.33333) (44.44444, 77.77778) (0, 60)
+(-7.12963, 31.48148) (-6.28086, 13.99691) (-2.84722, 6.85185); row 3 (the offset, z 1): (10.5456, -6.39083)
+(39.95444, -21.09526) (90.87434, -0.7273) (98.85106, 39.15628) (78.39806, 64.1544) (44.45983, 78.86096)
+(-0.84613, 60.73858) (-8.13562, 31.58063) (-7.26987, 13.74623) (-3.66161, 6.23779); rows 1, 2 at thirds.
+Extrusion: the offset row from z 1 to 11; caps degree 1 planes, trimmed.
+
+Rule (found offline, exact): the offset row is the refined curve's control polygon moved out by the width: every
+hull edge along its right-hand normal, each CV at the miter point of its two edges (all ten CVs to 8e-6 mm, the
+rounding of the values above). The refinement: the offset's error is measured against the exact offset C(u) + w n(u)
+at the same parameter, at each span's interior sixths (k = 1 .. 5); every span above 0.1 mm gets a knot at its worst
+sixth, then again: round 1 splits 2..3 at 2 + 2/6 (0.1096 mm) and 5..6 at 5 + 5/6 (0.1044; the largest other is
+0.0996, span ends not counted), round 2 splits 5..5.8333 at its first sixth, 5.138889 (0.1153), then every span is
+within 0.1 mm. Surfcore v0.206.0: surfedit.bevel_offset_hull (non-rational curves of degree > 1), the pieces ruled
+cubic across as for degree 1 (before: Surfcore's exact offset, skinned). Smoke test: knots and both rows as Alias.
+Not compared: open or rational curves of degree > 1, other widths (whether the 0.1 mm is fixed or scales).
