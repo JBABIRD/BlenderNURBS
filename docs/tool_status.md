@@ -1,6 +1,6 @@
 # Surfcore tool status
 
-Every tool of the Alias-style palette and the foundations, 238 in all, as of **v0.188.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
+Every tool of the Alias-style palette and the foundations, 238 in all, as of **v0.189.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
 
 ![status of all tools](status/summary.svg)
 
@@ -12,7 +12,7 @@ Every tool of the Alias-style palette and the foundations, 238 in all, as of **v
 | 🟧 | Partly built | 71 |
 | 🟥 | Not built | 1 |
 
-99 tools are compared with Alias 2027 (the reference data is in [alias_check](../alias_check)).
+104 tools are compared with Alias 2027 (the reference data is in [alias_check](../alias_check)).
 
 Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) · [Curves](#curves) · [Keypoint Curves](#keypoint-curves) · [Blend Curves](#blend-curves) · [Curve Edit](#curve-edit) · [Object Edit](#object-edit) · [Surfaces](#surfaces) · [Surface Edit](#surface-edit) · [Mesh](#mesh) · [Construction](#construction) · [Locators](#locators) · [Evaluate](#evaluate)
 
@@ -210,17 +210,17 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | | Tool | Version | Alias | Note |
 |---|---|---|---|---|
 | 🟢 | Attach |  |  | Attach for curves (checked in Alias 2026-11-11): two degree 3, 1-span curves meeting end to end give one curve of degree 3, 2 spans, 7 CVs (the joint knot kept), a new curve with the originals removed (Alias: curve#16; Keep Originals off). Surfcore's Join gives the same. ... |
-| 🟩 | Detach |  |  | Detach, Insert, Offset, Close, Smooth: each for curves and surfaces. |
-| 🟩 | Insert |  |  | Detach, Insert, Offset, Close, Smooth: each for curves and surfaces. |
+| 🟩 | Detach | 0.189.0 | [CLOSE_2027.md](../alias_check/CLOSE_2027.md) | Detach, Insert, Offset, Close, Smooth: each for curves and surfaces. Close for curves compared with Alias 2027.1 in v0.189.0 (alias_check/CLOSE_2027.md): default and Open exact; Preserve Shape exact except the closing span length (rule not found, closing CVs within 2.1 mm). ... |
+| 🟩 | Insert | 0.189.0 | [CLOSE_2027.md](../alias_check/CLOSE_2027.md) | Detach, Insert, Offset, Close, Smooth: each for curves and surfaces. Close for curves compared with Alias 2027.1 in v0.189.0 (alias_check/CLOSE_2027.md): default and Open exact; Preserve Shape exact except the closing span length (rule not found, closing CVs within 2.1 mm). ... |
 | 🟢 | Extend | 0.31.0 | [EXTEND_2027.md](../alias_check/EXTEND_2027.md) | Extend for curves (v0.31.0, alias_check/EXTEND_2027.md): Alias' options (Extend Type Linear / Extrapolate, Merge, Measurement Distance / Percentage), the end nearer the pick; Extrapolate identical to Alias on the test (1 span stays 1 span). Surface extend not compared. |
 | 🟩 | Extend Free | 0.149.0 |  | Extend Free (v0.149.0, extendfree.py, palette Object Edit after Extend; not an Alias tool, user request 2026-12-06): a modal tool: press near a curve's end or a surface's edge (untrimmed) and drag: out along the end tangent / across the edge makes it longer (the core's ... |
 | 🟩 | Symmetric Modeling | 0.143.0 | [ALIGN_FACE_2027.md](../alias_check/ALIGN_FACE_2027.md) | Symmetric Modeling (v0.143.0 live: with Create History (on) the mirror image is a history object that follows its original when that changes, as Alias' symmetric objects; the trim is reflected with it (before v0.143.0 a trimmed original gave an untrimmed mirror); off: a plain ... |
 | 🟢 | Align |  |  | Align (G0–G3, live history). |
 | 🟩 | Symmetry Plane Align |  |  | Symmetry Plane Align. |
-| 🟩 | Offset |  |  | Detach, Insert, Offset, Close, Smooth: each for curves and surfaces. |
-| 🟩 | Close |  |  | Detach, Insert, Offset, Close, Smooth: each for curves and surfaces. |
+| 🟩 | Offset | 0.189.0 | [CLOSE_2027.md](../alias_check/CLOSE_2027.md) | Detach, Insert, Offset, Close, Smooth: each for curves and surfaces. Close for curves compared with Alias 2027.1 in v0.189.0 (alias_check/CLOSE_2027.md): default and Open exact; Preserve Shape exact except the closing span length (rule not found, closing CVs within 2.1 mm). ... |
+| 🟩 | Close | 0.189.0 | [CLOSE_2027.md](../alias_check/CLOSE_2027.md) | Detach, Insert, Offset, Close, Smooth: each for curves and surfaces. Close for curves compared with Alias 2027.1 in v0.189.0 (alias_check/CLOSE_2027.md): default and Open exact; Preserve Shape exact except the closing span length (rule not found, closing CVs within 2.1 mm). ... |
 | 🟧 | Query Edit |  |  | Query Edit, Transform CV. |
-| 🟩 | Smooth |  |  | Detach, Insert, Offset, Close, Smooth: each for curves and surfaces. |
+| 🟩 | Smooth | 0.189.0 | [CLOSE_2027.md](../alias_check/CLOSE_2027.md) | Detach, Insert, Offset, Close, Smooth: each for curves and surfaces. Close for curves compared with Alias 2027.1 in v0.189.0 (alias_check/CLOSE_2027.md): default and Open exact; Preserve Shape exact except the closing span length (rule not found, closing CVs within 2.1 mm). ... |
 | 🟩 | Patch Precision | 0.147.0 |  | Isoparm display and Patch Precision (v0.147.0, isoparms.py; palette Settings > Show Isoparms, Object Edit > Patch Precision; Alias' tool clip: "Increases or decreases the number of descriptive isoparametric curves drawn on the picked surface"): with Show Isoparms on, every ... |
 | 🟩 | Twist Rig | 0.149.0 |  | Twist Rig / Bend Rig (v0.149.0, rigs.py, palette Object Edit; Alias' tool clips: "Twists a surface or collection of surfaces about a single axis curve", "Bends selected geometry to conform to a curve that you create", the axis "the X, Y, or Z axis through the middle of the ... |
 | 🟩 | Bend Rig | 0.149.0 |  | Twist Rig / Bend Rig (v0.149.0, rigs.py, palette Object Edit; Alias' tool clips: "Twists a surface or collection of surfaces about a single axis curve", "Bends selected geometry to conform to a curve that you create", the axis "the X, Y, or Z axis through the middle of the ... |
