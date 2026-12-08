@@ -662,6 +662,8 @@ def _tube_flange(sc, crv, surf, spec):
     and bends over `sweep` degrees with `radius` toward the normal side; the flange continues
     straight for `length`. Tube and flange are separate surfaces (spec "part": "tube" or
     "flange"), degree 5 along the curve. Old builds without "part" keep the joined profile."""
+    if spec.get("rule") == "STATIONS":         # v0.210.0: Alias' sections at stations across the curve
+        return _tube_flange_stations(sc, crv, surf, spec)
     r, L, sweep, side = spec["radius"], spec["length"], math.radians(spec["sweep"]), spec["side"]
     part = spec.get("part")
     u0 = crv[1][crv[0]]
@@ -695,6 +697,35 @@ def _tube_flange(sc, crv, surf, spec):
     rail = crv if crv[0] >= 5 else sc.curve_change_degree(crv, 5)[0]
     s = sc.surface_rail1(profile, rail, 1.0)
     return _transposed(s) if part == "flange" else s    # Alias: the flange's U runs along the curve
+
+
+def _tube_side(sc, crv, surf):
+    """+1: the tube goes along n x t (Alias on a curve on surface, 2027.1); on a surface edge -1 when n x t points
+    into the surface (Alias 2027.0.1 built the tube outward from an edge)."""
+    du, dv, ku, kv = surf[0], surf[1], surf[2], surf[3]
+    u0, u1, v0, v1 = ku[du], ku[-du - 1], kv[dv], kv[-dv - 1]
+    tm = 0.5 * (crv[1][crv[0]] + crv[1][-crv[0] - 1])
+    d = sc.curve_eval(crv, tm, 1)
+    p0, t0 = np.array(d[0]), np.array(d[1])
+    u, v, _d = sc.surface_closest(surf, tuple(p0))
+    tol = 1e-6
+    if not (min(u - u0, u1 - u) < tol * (u1 - u0) or min(v - v0, v1 - v) < tol * (v1 - v0)):
+        return 1.0
+    n = np.array(sc.surface_eval(surf, [(u, v)])[1][0])
+    mid = np.array(sc.surface_eval(surf, [((u0 + u1) / 2, (v0 + v1) / 2)])[0][0])
+    return -1.0 if float(np.dot(mid - p0, np.cross(n, t0))) > 0.0 else 1.0
+
+
+def _tube_flange_stations(sc, crv, surf, spec):
+    """Tube Flange from Alias' sections at stations along the curve (fflange.tube_flange); spec "part" tube /
+    flange, "side" from _tube_side, "flip" Alias' Tube Flip (the arc turns against the normal)."""
+    from .fflange import _tol, tube_flange
+    r = tube_flange(sc, surf, crv, spec["radius"], spec["sweep"], spec["length"], spec["length"] > 0,
+                    spec.get("flip", False), spec.get("side", 1.0), _tol())
+    S = r["fillet"] if spec.get("part") == "tube" else r["flange"]
+    if S is None:
+        raise ValueError("flange length is 0")
+    return S
 
 
 def _transposed(s):
@@ -1282,7 +1313,8 @@ class SURFCORE_OT_tube_flange(_CurveTool, bpy.types.Operator):
     sweep: FloatProperty(name="Sweep angle", default=90.0, min=1.0, max=180.0)      # Alias default 90
     flange: bpy.props.BoolProperty(name="Create flange", default=True)                  # Alias default on
     length: FloatProperty(name="Flange length", default=0.01, min=0.0, unit='LENGTH')
-    flip: bpy.props.BoolProperty(name="Flip", default=False)
+    flip: bpy.props.BoolProperty(name="Flip", default=False,
+                                 description="The tube turns against the surface normal (Alias' Tube Flip)")
 
     def execute(self, context):
         cs = _input_curves(context)
@@ -1292,10 +1324,12 @@ class SURFCORE_OT_tube_flange(_CurveTool, bpy.types.Operator):
             return {'CANCELLED'}
         # as Alias: the tube and the flange are two surfaces
         parts = ["tube", "flange"] if self.flange and self.length > 0 else ["tube"]
-        return self.run(context, lambda g: {"tool": "TFLANGE", "curves": [g[0].name], "surfaces": [ss[0].name],
-                                            "radius": self.radius, "sweep": self.sweep,
+        from . import sc
+        side = {c.name: _tube_side(sc, curve_world(c), surface_world(ss[0].name)) for c in cs}
+        return self.run(context, lambda g: {"tool": "TFLANGE", "rule": "STATIONS", "curves": [g[0].name],
+                                            "surfaces": [ss[0].name], "radius": self.radius, "sweep": self.sweep,
                                             "length": self.length if self.flange else 0.0,
-                                            "side": -1.0 if self.flip else 1.0, "part": g[1]},
+                                            "side": side[g[0].name], "flip": self.flip, "part": g[1]},
                         "tube flange", [[c, p] for c in cs for p in parts])
 
 
