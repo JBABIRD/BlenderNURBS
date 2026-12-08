@@ -157,6 +157,7 @@ def fillet_flange(sc, S, crv, opts, tol, stations=81):
     side = -1.0 if opts.get("fillet_flip") else 1.0
     upsign = -1.0 if opts.get("wall_flip") else 1.0
     shift = opts.get("shift", "FLANGE_FILLET")
+    tube = bool(opts.get("tube"))               # Tube Flange: the section starts on the curve, toward n x t
     d90 = sec.distance(0.5 * math.pi)
     delta = 0.0
     if shift == "FILLET":
@@ -220,6 +221,14 @@ def fillet_flange(sc, S, crv, opts, tol, stations=81):
 
     def station(s):
         p, t, n, sd = frame(s)
+        if tube:
+            up = n * upsign
+            tau = -sd
+            cv = sec.cvs(p, tau, up, theta)
+            e = cv[-1]
+            d2 = math.cos(theta) * tau + math.sin(theta) * up
+            u0, v0, _dS = sc.surface_closest(S, tuple(map(float, p)))
+            return cv, (e, e + d2 * L), (u0, v0), p, True
         s0, s1 = d90, d90 * 1.01 + eps
         f0, f1 = touch(p, t, n, sd, s0), touch(p, t, n, sd, s1)
         for _ in range(40):                    # secant: the section touching the wall
@@ -282,6 +291,15 @@ def fillet_flange(sc, S, crv, opts, tol, stations=81):
     return {"fillet": F, "flange": Fl, "contact_uv": [r[2] for r in rows], "contact_pts": [tuple(map(float, r[3]))
                                                                                          for r in rows],
             "spans": spans, "dev": dev}
+
+
+def tube_flange(sc, S, crv, radius, sweep, length, flange, flip, side, tol):
+    """Tube Flange as Alias 2027.1 (alias_check/TUBE_FLANGE_2027.md): at every station across the curve Alias'
+    degree-5 arc of `radius` starts on the curve along n x t (`side` -1: t x n), turns toward the surface normal
+    (`flip`: against it) over `sweep` degrees, then the flange runs straight for `length`. Returns the
+    fillet_flange result (its "fillet" is the tube)."""
+    return fillet_flange(sc, S, crv, {"continuity": "G1_CIRCULAR", "radius": radius, "sweep": sweep, "length": length,
+                                      "flange": flange, "tube": True, "fillet_flip": side < 0, "wall_flip": flip}, tol)
 
 
 def _tol():
