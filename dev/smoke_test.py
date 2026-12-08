@@ -654,6 +654,21 @@ def t_curve_close_alias():
         G = np.array(R[6]).reshape(R[4], R[5], 3)
         errs.append(float(max(abs(G[-1, 0, 0] - xe), np.abs(G[-1, :, 2] - ze).max())) if R[4] == 4 else -1.0)
     check("Surface Extend as Alias: Extrapolate 20 mm, the step from the two corners, Alias' CVs", all(0 <= e < 1e-4 for e in errs), errs)
+    Se = (3, 3, k1, k1, 4, 4, [(30.0 * i, 30.0 * j, float(zA[i][j])) for i in range(4) for j in range(4)], None)
+    R = se.surface_extend_linear(Se, "U1", 20.0)
+    G = np.array(R[6]).reshape(R[4], R[5], 3)
+    ok = (R[4] == 7 and sorted(set(round(x, 5) for x in R[2])) == [0, 1, 1.22173] and R[2].count(1.0) == 3 and
+          np.abs(G[-1, :, 0] - 109.89533).max() < 1e-4 and abs(G[-1, 0, 2] + 1.32636) < 1e-4 and abs(G[-1, 3, 2] - 3.01047) < 1e-4
+          and np.abs(G[5] - (G[3] + 2 * (G[6] - G[3]) / 3)).max() < 1e-9)
+    Rb = se.surface_extend_linear(Se, "U0", 20.0)
+    Gb = np.array(Rb[6]).reshape(Rb[4], Rb[5], 3)
+    ok = ok and Rb[4] == 7 and np.abs(Gb[3:] - G[:4]).max() < 1e-12 and Gb[0, 0, 0] < -19.0
+    SeB = (3, 3, k1, k1, 4, 4, [(30.0 * i, 30.0 * j, float(zB[i][j])) for i in range(4) for j in range(4)], None)
+    RB = se.surface_extend_linear(SeB, "U1", 20.0)
+    GB = np.array(RB[6]).reshape(7, 4, 3)
+    ok = ok and abs(RB[2][-1] - 1.222222) < 1e-6 and np.abs(GB[-1, :, 0] - 107.13005).max() < 1e-4 and         np.abs(GB[-1, :, 2] - [0, 15.71002, 31.42003, 47.13005]).max() < 1e-4
+    check("Surface Extend Linear as Alias: a triple knot, a straight span, the rows' common step (end x 109.89533)",
+          ok, (R[2], G[-1, :, 0].round(5).tolist()))
     # Bevel as Alias (alias_check/BEVEL_2027.md): a 60 x 40 mm counter-clockwise rectangle, degree 1, defaults
     rect = (1, [0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0], [(0, 0, 0), (60, 0, 0), (60, 40, 0), (0, 40, 0), (0, 0, 0)], None)
     pcs, fr, bk = se.bevel_pieces(rect, (0, 0, 1), 1.0, 1.0, 10.0)
