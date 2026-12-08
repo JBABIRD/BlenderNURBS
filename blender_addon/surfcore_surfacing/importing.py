@@ -251,6 +251,8 @@ def rebuild_trimmed_display(ob):
             me.materials.append(m)
         disp.data = me
         bpy.data.meshes.remove(old)
+    if disp.name != ob.name + " surface":      # a renamed surface: keep the display findable by name (fast lookup)
+        disp.name = ob.name + " surface"
     me.normals_split_custom_set_from_vertices(nrm)
     from .curveval import store_uv
     store_uv(me, uvs)
@@ -436,7 +438,7 @@ class _ImportCAD:
                 totals[1] += 1
             # blanked entities: invisible, as Alias (after all linking: hide_set needs the view layer)
             for ob in hidden:
-                for o in [ob] + list(ob.children):
+                for o in _with_display(ob):
                     o.hide_set(True)
             made_all += made
             hidden_all += hidden

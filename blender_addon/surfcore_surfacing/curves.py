@@ -130,6 +130,8 @@ def rebuild_display(ob):
     else:
         me.vertices.foreach_set("co", [c for p in pts for c in p])
     me.update()
+    if disp.name != ob.name + " curve":        # a renamed curve: keep the display findable by name (fast lookup)
+        disp.name = ob.name + " curve"
     return disp
 
 
