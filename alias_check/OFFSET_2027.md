@@ -200,3 +200,29 @@ fixed with a plain least squares on the 3 x 3 (0.26).
 Surfcore v0.184.0 builds surface offsets this way (`surftools.surface_offset_fit`), with Alias' Edge Accuracy
 option; its splits halve the worst sample's spans (os_two: 3 x 3 as Alias, breaks at 1.5). Smoke test "Surface
 offset Alias".
+
+## Surface Offset: Original, Explicit, CV Offset (Alias 2027.1, os_two and cb_a, 5 mm, 2026-12-08)
+
+- **Original**: os_two gives 2 x 2 spans, knots 0 0.991852 2 / 0 0.993935 2: the Automatic rule without splitting
+  (the old break mapped by the chord ratio). Surfcore's CVs within 0.0021 mm.
+- **Explicit** (Explicit Control Options: Explicit / Min UV, U and V degree 3, Explicit / Max UV, U and V spans 1):
+  1 x 1 bicubic; U spans 2: the break at the original's middle (1), mapped to 0.991852; U degree 5: degree 5 x 3,
+  1 span. Best rule found: the breaks evenly spaced in the original's parameter, 2 x degree samples per result span,
+  the same map and edges-first fit: CVs within 0.011 (1 x 1), 0.016 (2 x 1) and 0.015 mm (5 x 3); the edges alone
+  within 0.0012. Not exact; tried: samples per original span, separate map / fit samples, 2 .. 14 samples per span.
+- **CV Offset** (Deviation Tolerance active, Edge Accuracy grey): the original's degrees and knots (os_two 2 x 2,
+  knots 0 1 2). Rule (os_two: all 25 CVs within 1e-5 mm, the data's rounding):
+  1. start: every CV moved by d along the surface normal at its Greville point (corners are then exact);
+  2. one step: p = the start surface's point at the CV's Greville parameters, q = the closest point to p on the
+     exact offset surface (for a CV on the boundary: on the exact offset of that edge); the CV moves by
+     (q - p) / sqrt(N_i(g_i) N_j(g_j)).
+  Interior CVs so move along their own Greville normals (to 0.00°), boundary CVs across the edge. More steps move
+  away from Alias. On cb_a (one span) the rule is exact except the u=0 edge's two inner CVs (0.023 / 0.028 mm): there
+  Alias' step is exactly 2/3 of the rule's (factor 1 instead of 1/sqrt(N) = 1.5), although 1.5 would leave the smaller
+  error; that edge is straight and planar in the original. Why is not known.
+  Ruled out: Jacobi steps along the foot normal (0.8 mm), hull-leg normals, edge-curve fits, steps toward the exact
+  point at the Greville parameter.
+
+Surfcore v0.185.0: Surface Offset's Offset Mode (Automatic / CV Offset / Explicit / Original) with Explicit's U / V
+degree and spans (`surftools.surface_offset_fit`, `surface_cv_offset`). Smoke test "Surface offset modes".
+Not built: Explicit's Min UV / Max UV, Keep Continuity, Create Wall, Shrink to Trim off, Min. Span Length.
