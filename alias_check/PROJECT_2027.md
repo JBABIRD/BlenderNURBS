@@ -31,6 +31,13 @@ next script; keep the default `create_history = True`.
   Project (options Explicit Control, degree 3, spans 1 by default per tool_option_defaults.json) behaves the same
   was not checked.
 
+## Curve3D: tolerance and max_spans (2026-12-08, one projection per call)
+
+Same inputs rebuilt. tolerance 0.01 cm (0.1 mm), max_spans 100: again 100 uniform spans; tolerance 0.01 cm,
+max_spans 10: 10 uniform spans (knots 0, 2.2841, 4.5682 ... 22.8412). So the API's Curve3D output always has
+max_spans uniform spans (arc-length parameter), whatever the tolerance. (The total parameter came out 22.84 here
+against 22.58 in the first run on the "same" inputs; not explained.)
+
 ## Not measured
 
 A loop over max_spans 10 / 3 and tolerance 0.01 / 0.1, deleting each result node with `delete_object()` while

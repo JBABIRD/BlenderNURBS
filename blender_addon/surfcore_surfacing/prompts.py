@@ -110,6 +110,7 @@ NEEDS = {
     "surfcore.surface_close": (0, 1, False, "make the surface meet itself", "pick one or more surfaces"),
     "surfcore.smooth_hull": (0, 1, False, "relax the inner CVs", "pick one or more surfaces"),
     "surfcore.mirror": (0, 1, False, "mirrored copies across a plane", "pick the surfaces"),
+    "surfcore.duplicate_mirror": (0, 1, False, "mirrored copies across a world plane (Edit > Duplicate > Mirror)", "pick the curves or surfaces"),
     "surfcore.symmetry_align": (0, 1, False, "the edge nearest the plane onto it, tangent across",
                                 "pick the surfaces at the symmetry plane"),
     # Transform (arrays.py): None = any picked curves / surfaces count
