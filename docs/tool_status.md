@@ -1,18 +1,18 @@
 # Surfcore tool status
 
-Every tool of the Alias-style palette and the foundations, 238 in all, as of **v0.207.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
+Every tool of the Alias-style palette and the foundations, 238 in all, as of **v0.208.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
 
 ![status of all tools](status/summary.svg)
 
 | Scale | Meaning | Tools |
 |---|---|---|
 | 🟢 | Built and checked | 95 |
-| 🟩 | Prototype, smoke-tested | 72 |
-| 🟨 | Built, not in the catalogue | 0 |
-| 🟧 | Partly built | 70 |
+| 🟩 | Prototype, smoke-tested | 70 |
+| 🟨 | Built, not in the catalogue | 1 |
+| 🟧 | Partly built | 71 |
 | 🟥 | Not built | 1 |
 
-106 tools are compared with Alias 2027 (the reference data is in [alias_check](../alias_check)).
+107 tools are compared with Alias 2027 (the reference data is in [alias_check](../alias_check)).
 
 Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) · [Curves](#curves) · [Keypoint Curves](#keypoint-curves) · [Blend Curves](#blend-curves) · [Curve Edit](#curve-edit) · [Object Edit](#object-edit) · [Surfaces](#surfaces) · [Surface Edit](#surface-edit) · [Mesh](#mesh) · [Construction](#construction) · [Locators](#locators) · [Evaluate](#evaluate)
 
@@ -286,13 +286,13 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟧 | Shell Subtract | 0.67.0 |  | Shell Subtract / Intersect / Union (v0.64.0): pick a surface of each of two closed shells (Shell Stitch); every surface of one shell is intersected with every surface of the other, the chains joined per surface split its trimmed region, and each region is kept by a ray-parity ... |
 | 🟧 | Shell Intersect | 0.67.0 |  | Shell Subtract / Intersect / Union (v0.64.0): pick a surface of each of two closed shells (Shell Stitch); every surface of one shell is intersected with every surface of the other, the chains joined per surface split its trimmed region, and each region is kept by a ray-parity ... |
 | 🟧 | Shell Union | 0.67.0 |  | Shell Subtract / Intersect / Union (v0.64.0): pick a surface of each of two closed shells (Shell Stitch); every surface of one shell is intersected with every surface of the other, the chains joined per surface split its trimmed region, and each region is kept by a ray-parity ... |
-| 🟩 | Planarize Hull |  |  | Planarize Hull, Reverse Surface Orientation. |
+| 🟧 | Planarize Hull | 0.208.0 | [HULL_PLANARIZE_2027.md](../alias_check/HULL_PLANARIZE_2027.md) | Planarize Hull (v0.208.0, alias_check/HULL_PLANARIZE_2027.md): Alias' rule exact for Type All U / All V, Plane Best fit, Project Vector Closest point, Include Edges (every CV row through its end CVs on the least-squares plane about their line); not built: Single (one picked ... |
 | 🟢 | Rebuild Surface | 0.163.0 | [REBUILD_SURFACE_2027.md](../alias_check/REBUILD_SURFACE_2027.md) | Rebuild Surface (v0.160.0, alias_check/REBUILD_SURFACE_2027.md): Alias' option box; Uniform rebuild exactly as Alias (U and V, U Only, V Only, degree change); Reduce spans exactly as Alias since v0.161.0 (U and V); Del multi-knots and Match knots exactly as Alias since ... |
 | 🟧 | Fit Scan | 0.52.0 |  | Fit Scan (v0.52.0): the picked surface keeps its degrees and knots, its CVs move onto the picked scan mesh (closest-point parameters, least squares with fairness, two passes; Keep Edges option); a flat patch over a sphere-cap scan ends within 0.24 mm of the true sphere. Not ... |
 | 🟩 | Set Visual Surface Orientation | 0.148.0 |  | Set Visual / Set Geometric Surface Orientation (v0.148.0, orient.py, palette Surface Edit; Alias' tool clips: "Left-click the surface to orient the normal towards the camera. Middle-click the surface to orient it away from the camera"): a click tool that stays on (Esc / Enter ... |
 | 🟩 | Set Geometric Surface Orientation | 0.148.0 |  | Set Visual / Set Geometric Surface Orientation (v0.148.0, orient.py, palette Surface Edit; Alias' tool clips: "Left-click the surface to orient the normal towards the camera. Middle-click the surface to orient it away from the camera"): a click tool that stays on (Esc / Enter ... |
 | 🟢 | Unify Surface Orientation | 0.179.0 | [UNIFY_2027.md](../alias_check/UNIFY_2027.md) | Unify Surface Orientation (v0.179.0, checked against Alias 2027.1 over the API, alias_check/UNIFY_2027.md): sets of surfaces connected by shared edges (gap below 0.2 mm; a corner alone does not connect) follow the first picked surface of each set (not forced outward); ... |
-| 🟩 | Reverse Visual Surface Orientation |  |  | Planarize Hull, Reverse Surface Orientation. |
+| 🟨 | Reverse Visual Surface Orientation |  |  | Built and on the palette; no entry in the tool catalogue yet. |
 | 🟢 | NURBS to Bezier | 0.182.0 | [NURBS_TO_BEZIER_2027.md](../alias_check/NURBS_TO_BEZIER_2027.md) | NURBS to Bezier (v0.182.0, checked against Alias 2027.1 in its UI, alias_check/NURBS_TO_BEZIER_2027.md): one single-span surface per span, named surface, surface#2 ... in Alias' order (v outer, u inner), each keeping its span's knot range; options Surfaces Selected / Global, ... |
 
 </details>

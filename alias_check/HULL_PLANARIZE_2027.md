@@ -1,0 +1,34 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+# Surface Edit > Planarize Hull ("Hull Planarize"), Alias 2027.1 (2026-12-08)
+
+Option window "Hull Planarize": Type Single (default) / U And V / All U / All V; Plane View based (default) / Best fit
+/ User Defined; Project Vector Adaptive (default) / Closest point / Closest boundary; Check Deviation, Proxy Display
+(off); with All U / All V also Include Edges (off). Prompts: Single "Select a hull to planarize.", All U "Select a
+surface to planarize." (a click on the surface applies it at once).
+
+Test surface (built over the API, mm): degree 3 x 3, 5 x 4 CVs, u knots 0 0 0 0 1 2 2 2 2, v one span, CV (i, j) =
+(30 i + DX, 30 j + DY, Z) with Z = [[0,3,5,2],[4,9,12,6],[2,10,14,7],[5,8,9,3],[1,2,4,0]], DX =
+[[0,2,-1,3],[1,-2,2,0],[-2,1,3,-1],[2,0,-3,1],[0,1,-1,2]], DY = [[0,-1,2,0],[2,1,-2,3],[-1,3,0,-2],[1,-2,1,2],
+[0,2,-1,1]] (a first try without DX / DY changed nothing: its rows were already planar).
+
+All U, Plane Best fit, Include Edges off: the CV rows at a fixed u (i = 1, 2, 3; each running along v) become planar
+(to 1e-6); the boundary rows i = 0, 4 and every row's end CVs (j = 0, 3) stay.
+- Project Vector Closest point: (1,1) (30.62028, 31.028, 9.03618) (1,2) (30.29166, 57.98175, 11.97641)
+  (2,1) (61.24385, 33.00382, 9.88316) (2,2) (62.8317, 59.99736, 14.08064) (3,1) (89.41645, 27.98434, 7.57931)
+  (3,2) (87.33302, 61.00894, 9.24008).
+- Include Edges on (Closest point): the same, and the boundary rows too: (0,1) (0.2006, 29.08531, 1.86004)
+  (0,2) (-0.45006, 61.97393, 5.3484) (4,1) (120.19802, 32.01269, 1.5508) (4,2) (119.19271, 58.99695, 4.10794).
+- Project Vector Adaptive: the same planes, other points: (1,1) (30.61829, 31.15868, 9.07934) (1,2) (30.29384,
+  57.88993, 11.88993) (2,1) (61.29106, 32.94982, 9.97993) (2,2) (62.81191, 59.99216, 14.03918) (3,1) (89.06176,
+  28.16177, 8.06471) (3,2) (87.57169, 60.96427, 8.91067).
+
+Rule (exact, 4e-6 mm on all ten CVs): the plane holds the row's two end CVs and is turned about their line to the
+least-squares fit of the inner CVs (the smallest sum of squared distances); Closest point puts each CV straight onto
+it. Adaptive moves the CVs onto the same plane along vectors not found (neither the plane normal nor one direction;
+in one case the move's y and z are equal, in another y = 2 z).
+
+Surfcore before v0.208.0 put all CVs of the surface onto one best-fit plane. v0.208.0: Type All U / All V / U And V,
+Plane Best fit / View based (the plane through the end CVs along the view, not compared), Include Edges, Project
+Vector Closest point (smoke test: the CVs above). Not built: Single (one picked hull), Adaptive, Closest boundary,
+User Defined, Check Deviation. Not compared: U And V, All V (by symmetry the same rule), View based. The Alias options
+were set back to Single, View based, Include Edges off, Adaptive.

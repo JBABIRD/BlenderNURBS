@@ -826,6 +826,25 @@ def t_curve_close_alias():
     R7 = ce.uniform_rebuild_periodic(pr, 3, 7)
     check("Rebuild Uniform on a closed curve: periodic, Alias' CVs within 0.45 mm (5 and 4 spans), 7 spans unchanged",
           all(0 <= e < 0.45 for e in errs) and R7 == pr and ce.periodic_spans(pr) == 7, errs)
+    # Planarize Hull as Alias (alias_check/HULL_PLANARIZE_2027.md): All U, Best fit, Closest point, edges off / on
+    se = sys.modules[M + ".surfedit"]
+    Zp = [[0, 3, 5, 2], [4, 9, 12, 6], [2, 10, 14, 7], [5, 8, 9, 3], [1, 2, 4, 0]]
+    DXp = [[0, 2, -1, 3], [1, -2, 2, 0], [-2, 1, 3, -1], [2, 0, -3, 1], [0, 1, -1, 2]]
+    DYp = [[0, -1, 2, 0], [2, 1, -2, 3], [-1, 3, 0, -2], [1, -2, 1, 2], [0, 2, -1, 1]]
+    Sph = (3, 3, [0.0, 0, 0, 0, 1, 2, 2, 2, 2], [0.0] * 4 + [1.0] * 4, 5, 4,
+           [(30.0 * i + DXp[i][j], 30.0 * j + DYp[i][j], float(Zp[i][j])) for i in range(5) for j in range(4)], None)
+    Hn = np.array(se.planarize_hull(Sph, "ALL_U", False)[6]).reshape(5, 4, 3)
+    He = np.array(se.planarize_hull(Sph, "ALL_U", True)[6]).reshape(5, 4, 3)
+    wantN = {(1, 1): (30.62028, 31.028, 9.03618), (1, 2): (30.29166, 57.98175, 11.97641), (2, 1): (61.24385, 33.00382, 9.88316),
+             (2, 2): (62.8317, 59.99736, 14.08064), (3, 1): (89.41645, 27.98434, 7.57931), (3, 2): (87.33302, 61.00894, 9.24008)}
+    wantE = {(0, 1): (0.2006, 29.08531, 1.86004), (0, 2): (-0.45006, 61.97393, 5.3484), (4, 1): (120.19802, 32.01269, 1.5508),
+             (4, 2): (119.19271, 58.99695, 4.10794)}
+    G0 = np.array(Sph[6]).reshape(5, 4, 3)
+    eN = max(float(np.abs(Hn[i, j] - w).max()) for (i, j), w in wantN.items())
+    eE = max(float(np.abs(He[i, j] - w).max()) for (i, j), w in list(wantN.items()) + list(wantE.items()))
+    same = float(np.abs(Hn[[0, 4]] - G0[[0, 4]]).max()) + float(np.abs(Hn[:, [0, 3]] - G0[:, [0, 3]]).max())
+    check("Planarize Hull as Alias: All U rows through their end CVs, least-squares plane, closest point; edges off / on",
+          eN < 2e-5 and eE < 2e-5 and same == 0.0, (eN, eE, same))
     # Detach on a closed (periodic) curve as Alias: one open curve from the click point round to it, knots kept
     Pc = [(0, 0, 0), (40, -20, 0), (90, 0, 5), (100, 50, 0), (50, 80, -5), (0, 60, 0), (-10, 20, 0)]
     R = ce.detach_periodic(ce.close_curve((3, [0.0, 0, 0, 0, 1, 2, 3, 4, 4, 4, 4], Pc, None)), 1.48994)
