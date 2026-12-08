@@ -1658,43 +1658,179 @@ def _moved(crv, v):
     return deg, list(k), [tuple(float(a + b) for a, b in zip(p, v)) for p in P], w
 
 
+def _signed_area(P, d):
+    """Twice the signed area of a closed polygon P (n x 3) about the unit normal d (positive: counter-clockwise)."""
+    P = np.asarray(P, dtype=np.float64)
+    return float(np.dot(np.sum(np.cross(P, np.roll(P, -1, axis=0)), axis=0), d))
+
+
+def bevel_loop(V, d, width, away=1.0, corner="ARC"):
+    """Alias' Bevel outline of a closed polyline (alias_check/BEVEL_2027.md): the curve and its offset by the
+    width, away from the material (away = +1: to the right of the loop's direction seen against d, i.e. outward
+    for a counter-clockwise loop), as two cubic curves with the same knots, one Bezier piece per edge and per
+    corner piece. Convex corners, ARC (Alias' default): circular arcs of radius width around the corner (rational,
+    exact), split into equal pieces of at most 90 degrees; LINE: one straight piece. Concave corners: the offset
+    edges meet at the miter point, the curve's edges are cut at the feet of the perpendiculars from it, and three
+    pieces fan to it (before the corner, the corner itself, after it), as Alias."""
+    V = [np.asarray(v, dtype=np.float64) for v in V]
+    m = len(V)
+    t = [(V[(i + 1) % m] - V[i]) / np.linalg.norm(V[(i + 1) % m] - V[i]) for i in range(m)]
+    nrm = [away * np.cross(ti, d) for ti in t]
+    convex, miter, foot_in, foot_out = [], [], [], []
+    for j in range(m):                                      # the corner at V[j]: edge j - 1 in, edge j out
+        n0, n1 = nrm[j - 1], nrm[j]
+        cv = float(np.dot(n1, t[j - 1])) > 1e-9
+        convex.append(cv)
+        M = V[j] + width * (n0 + n1) / (1.0 + float(np.dot(n0, n1)))
+        miter.append(M)
+        foot_in.append(V[j] + t[j - 1] * float(np.dot(M - V[j], t[j - 1])))
+        foot_out.append(V[j] + t[j] * float(np.dot(M - V[j], t[j])))
+
+    def line(a, b):
+        return [a + (b - a) * k / 3 for k in range(4)]
+    pieces = []                                             # (inner CVs, offset CVs, weights)
+    for i in range(m):
+        j = (i + 1) % m
+        a = V[i] if convex[i] else foot_out[i]
+        b = V[j] if convex[j] else foot_in[j]
+        oa = V[i] + width * nrm[i] if convex[i] else miter[i]
+        ob = V[j] + width * nrm[i] if convex[j] else miter[j]
+        pieces.append((line(a, b), line(oa, ob), [1.0] * 4))
+        c = V[j]
+        if not convex[j]:
+            M = miter[j]
+            for ia, ib in ((foot_in[j], c), (c, c), (c, foot_out[j])):
+                pieces.append((line(ia, ib), [M] * 4, [1.0] * 4))
+        elif width > 0:
+            n0, n1 = nrm[i], nrm[j]
+            if corner == "ARC":
+                ang = float(np.arccos(np.clip(np.dot(n0, n1), -1.0, 1.0)))
+                k = max(1, int(np.ceil(ang / (np.pi / 2) - 1e-9)))
+                axis = np.cross(n0, n1)
+                axis = axis / np.linalg.norm(axis) if np.linalg.norm(axis) > 1e-12 else d
+                prev = n0
+                for s_ in range(1, k + 1):
+                    phi = ang * s_ / k
+                    nx = n0 * np.cos(phi) + np.cross(axis, n0) * np.sin(phi) + axis * np.dot(axis, n0) * (1 - np.cos(phi))
+                    p0, p2 = c + width * prev, c + width * nx
+                    cos_t = float(np.clip(np.dot(prev, nx), -1.0, 1.0))
+                    p1 = c + width * (prev + nx) / (1.0 + cos_t)
+                    w1 = float(np.sqrt((1.0 + cos_t) / 2.0))  # cos of half the angle
+                    q1 = (p0 + 2 * w1 * p1) / (1 + 2 * w1)
+                    q2 = (2 * w1 * p1 + p2) / (1 + 2 * w1)
+                    wq = (1 + 2 * w1) / 3
+                    pieces.append(([c] * 4, [p0, q1, q2, p2], [1.0, wq, wq, 1.0]))
+                    prev = nx
+            else:
+                pieces.append(([c] * 4, line(c + width * n0, c + width * n1), [1.0] * 4))
+    lens = [max(float(np.linalg.norm(off[3] - off[0])), float(np.linalg.norm(inn[3] - inn[0])), 1e-3 * max(width, 1e-9))
+            for inn, off, _ in pieces]
+    scale = len(pieces) / sum(lens)
+    knots = [0.0] * 4
+    acc = 0.0
+    for L in lens[:-1]:
+        acc += L * scale
+        knots += [acc] * 3
+    knots += [float(len(pieces))] * 4
+    inner, offset, wts = [pieces[0][0][0]], [pieces[0][1][0]], [pieces[0][2][0]]
+    for a_, o_, w_ in pieces:
+        inner += a_[1:]
+        offset += o_[1:]
+        wts += w_[1:]
+    rational = any(abs(x - 1.0) > 1e-12 for x in wts)
+    W = wts if rational else None
+    return ((3, knots, [tuple(map(float, p)) for p in inner], W), (3, knots, [tuple(map(float, p)) for p in offset], W))
+
+
+def ruled_cubic(A, B):
+    """The ruled surface between two curves with the same degree and knots, cubic across (CVs at thirds), as
+    Alias' Bevel builds its pieces."""
+    deg, k, PA, W = A
+    PB = B[2]
+    pts = []
+    for a, b in zip(PA, PB):
+        a, b = np.asarray(a, dtype=np.float64), np.asarray(b, dtype=np.float64)
+        pts += [tuple(map(float, a + (b - a) * j / 3)) for j in range(4)]
+    w = None if W is None else [float(x) for x in W for _ in range(4)]
+    return (deg, 3, list(k), [0.0] * 4 + [1.0] * 4, len(PA), 4, pts, w)
+
+
+def _moved_crv(crv, v):
+    return crv[0], list(crv[1]), [tuple(float(a + b) for a, b in zip(p, v)) for p in crv[2]], crv[3]
+
+
+def bevel_pieces(crv, d, width, depth, extrude, double=True, corner="ARC", away=1.0):
+    """Alias' Bevel for one closed curve: [(name, SurfT)] and the cap loops (front, back). The front bevel runs
+    from the curve (at 0) out to the offset at the depth, the extrusion along d on the offset, the back bevel
+    (Double) from the offset back to the curve; total depth 2 x depth + extrude (Alias: 1 + 10 + 1 mm)."""
+    d = np.asarray(d, dtype=np.float64)
+    if crv[0] == 1:
+        V = [np.asarray(p, dtype=np.float64) for p in crv[2]]
+        if np.linalg.norm(V[0] - V[-1]) < 1e-9:
+            V = V[:-1]
+        inner, off = bevel_loop(V, d, width, away, corner)
+    else:
+        from .curveedit import _length
+        inner = crv
+        cands = [_sc().curve_offset(crv, s * width, tuple(d)) for s in (1.0, -1.0)]
+        off = (max if away > 0 else min)(cands, key=_length)
+    z1, z2 = d * depth, d * (depth + extrude)
+    out = [("FrontBevel", ruled_cubic(inner, _moved_crv(off, z1)) if crv[0] == 1
+            else _sc().surface_skin([inner, _moved_crv(off, z1)])),
+           ("Extrusion", ruled_cubic(_moved_crv(off, z1), _moved_crv(off, z2)) if crv[0] == 1
+            else _sc().surface_extrude(_moved_crv(off, z1), tuple(z2 - z1)))]
+    if double:
+        z3 = d * (2 * depth + extrude)
+        out.append(("BackBevel", ruled_cubic(_moved_crv(off, z2), _moved_crv(inner, z3)) if crv[0] == 1
+                    else _sc().surface_skin([_moved_crv(off, z2), _moved_crv(crv, z3)])))
+        back = _moved_crv(crv, z3)
+    else:
+        back = _moved_crv(off, z2)
+    return out, crv, back
+
+
 class SURFCORE_OT_bevel(bpy.types.Operator):
-    """Bevel (Alias, legacy): bevelled solid surfaces from closed planar curves (logos, lettering): a front
-    chamfer from the curve set in by the width, the side wall, a back chamfer and planar caps"""
+    """Bevel (Alias, Planar Surfaces > Bevel): bevelled solid surfaces from closed planar curves (logos,
+    lettering), as Alias 2027: a front bevel from the curve out by the width, the extrusion on that outline, a back
+    bevel in to the curve again and trimmed planar caps on the curve"""
     bl_idname = "surfcore.bevel"
     bl_label = "Bevel"
     bl_options = {'REGISTER', 'UNDO'}
-    width: FloatProperty(name="Bevel Width", default=0.001, min=0.0, unit='LENGTH', description="Alias: 1 mm")
-    depth: FloatProperty(name="Bevel Depth", default=0.001, min=0.0, unit='LENGTH', description="Alias: 1 mm")
-    result_depth: FloatProperty(name="Extrude Depth", default=0.01, min=1e-6, unit='LENGTH', description="Alias: 10 mm")
-    both_sides: BoolProperty(name="Both Sides", default=True, description="A bevel at the back too (Alias: on)")
+    both_sides: BoolProperty(name="Double Sides", default=True,
+                             description="Sides Double: a bevel at the back too (Alias' default); off: Single")
+    corner: EnumProperty(name="Corner Type", items=[("ARC", "Arc", "Convex corners as arcs of radius width (Alias)"),
+                                                     ("LINE", "Line", "Convex corners as straight pieces")],
+                         default="ARC")
     front_cap: BoolProperty(name="Front Cap", default=True)
     back_cap: BoolProperty(name="Back Cap", default=True)
-    flip: BoolProperty(name="Flip Direction", default=False)
+    width: FloatProperty(name="Bevel Width", default=0.001, min=0.0, unit='LENGTH', description="Alias: 1 mm")
+    depth: FloatProperty(name="Bevel Depth", default=0.001, min=0.0, unit='LENGTH', description="Alias: 1 mm")
+    result_depth: FloatProperty(name="Bevel Extrusion Depth", default=0.01, min=1e-6, unit='LENGTH',
+                                description="Alias: 10 mm")
+    flip: BoolProperty(name="Flip Direction", default=False,
+                       description="Alias extrudes along the curve's right-hand normal (counter-clockwise: towards you)")
     sc_view: bpy.props.FloatVectorProperty(size=3, default=(0.0, 0.0, 0.0), options={'HIDDEN', 'SKIP_SAVE'})
 
     def execute(self, context):
         from . import create_cage, rebuild_display, sc
-        from .curveedit import _length, _plane_normal, picked_curves, world
+        from .curveedit import _plane_normal, picked_curves, world
         from .importing import TRIM_KEY
+        from .surftools import _planar
         cs = picked_curves(context)
         if not cs:
             self.report({'INFO'}, "Bevel: pick closed planar curves")
             return {'CANCELLED'}
-        made = []
         crvs = [world(o) for o in cs]
         allp = np.vstack([np.array(sc.curve_polyline(c, 8)) for c in crvs])
         n = np.array(_plane_normal((3, [], [tuple(p) for p in allp[:: max(1, len(allp) // 300)]], None), context, self),
                      dtype=np.float64)
-        n = -n if self.flip else n
+        n /= np.linalg.norm(n)
+        polys3 = [np.array(sc.curve_polyline(c, 16)) for c in crvs]
         a_ = np.array([1.0, 0.0, 0.0]) if abs(n[0]) < 0.9 else np.array([0.0, 1.0, 0.0])
         e1 = a_ - n * a_.dot(n)
         e1 /= np.linalg.norm(e1)
         e2 = np.cross(n, e1)
-
-        def poly2d(c):
-            P = np.array(sc.curve_polyline(c, 16))
-            return np.stack([P @ e1, P @ e2], axis=1)
+        polys = [np.stack([P @ e1, P @ e2], axis=1) for P in polys3]
 
         def inside(pt, poly):
             x, y = pt
@@ -1704,52 +1840,38 @@ class SURFCORE_OT_bevel(bpy.types.Operator):
                     hit = not hit
             return hit
 
-        polys = [poly2d(c) for c in crvs]
-        # a curve inside an odd number of others is a hole
+        # a curve inside an odd number of others is a hole; the direction: the largest curve's right-hand normal
         depth_ = [sum(inside(polys[i][0], polys[j]) for j in range(len(crvs)) if j != i) for i in range(len(crvs))]
-        insets = []
-        for o, c, dep in zip(cs, crvs, depth_):
-            hole = dep % 2 == 1
+        areas = [_signed_area(P, n) for P in polys3]
+        big = int(np.argmax([abs(a) for a in areas]))
+        d = n if areas[big] > 0 else -n
+        d = -d if self.flip else d
+        made, fronts, backs = [], {}, {}
+        for i, (o, c) in enumerate(zip(cs, crvs)):
+            hole = depth_[i] % 2 == 1
+            ccw = _signed_area(polys3[i], d) > 0
+            away = (1.0 if ccw else -1.0) * (-1.0 if hole else 1.0)
             try:
-                cands = [sc.curve_offset(c, s * self.width, tuple(n)) for s in (1.0, -1.0)] if self.width > 0 else [c]
+                pieces, front, back = bevel_pieces(c, d, self.width, self.depth, self.result_depth, self.both_sides,
+                                                   self.corner, away)
             except ValueError as e:
                 self.report({'WARNING'}, f"{o.name}: {e}")
-                insets.append(None)
                 continue
-            # set into the material: outer contours shrink, holes grow
-            inset = (max if hole else min)(cands, key=_length)
-            insets.append(inset)
-            back = -n * self.result_depth
-            d1 = -n * self.depth
-            d2 = -n * (self.result_depth - (self.depth if self.both_sides else 0.0))
-            pieces = []
-            if self.depth > 0 or self.width > 0:
-                pieces.append(("bevel front", sc.surface_skin([inset, _moved(c, d1)])))
-            wall_to = d2 - d1
-            if np.linalg.norm(wall_to) > 1e-12:
-                pieces.append(("wall", sc.surface_extrude(_moved(c, d1), tuple(wall_to))))
-            if self.both_sides and (self.depth > 0 or self.width > 0):
-                pieces.append(("bevel back", sc.surface_skin([_moved(c, d2), _moved(inset, back)])))
+            fronts[i], backs[i] = front, back
             for name, S in pieces:
                 ob = create_cage(f"{o.name} {name}", S, list(o.users_collection))
                 rebuild_display(ob)
                 made.append(ob)
         # caps: each outer contour with the holes directly inside it
-        from .surftools import _planar
-        back = -n * self.result_depth
         for i, dep in enumerate(depth_):
-            if dep % 2 == 1 or insets[i] is None:
+            if dep % 2 == 1 or i not in fronts:
                 continue
-            holes = [j for j in range(len(crvs)) if depth_[j] == dep + 1 and insets[j] is not None
-                     and inside(polys[j][0], polys[i])]
-            loops_front = [insets[i]] + [insets[j] for j in holes]
-            for name, loop_crvs in (("front cap", loops_front) if self.front_cap else (None, None),
-                                    ("back cap", [_moved(c, back) for c in (loops_front if self.both_sides else
-                                                                            [crvs[i]] + [crvs[j] for j in holes])])
-                                    if self.back_cap else (None, None)):
-                if name is None:
+            holes = [j for j in range(len(crvs)) if depth_[j] == dep + 1 and j in fronts and inside(polys[j][0], polys[i])]
+            for name, on, loops_ in (("FrontCap", self.front_cap, [fronts[i]] + [fronts[j] for j in holes]),
+                                     ("BackCap", self.back_cap, [backs[i]] + [backs[j] for j in holes])):
+                if not on:
                     continue
-                surf, _note, loops = _planar(sc, loop_crvs)
+                surf, _note, loops = _planar(sc, loops_)
                 ob = create_cage(f"{cs[i].name} {name}", surf, list(cs[i].users_collection))
                 ob[TRIM_KEY] = json.dumps({"loops": loops})
                 rebuild_display(ob)

@@ -1,18 +1,18 @@
 # Surfcore tool status
 
-Every tool of the Alias-style palette and the foundations, 238 in all, as of **v0.193.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
+Every tool of the Alias-style palette and the foundations, 238 in all, as of **v0.194.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
 
 ![status of all tools](status/summary.svg)
 
 | Scale | Meaning | Tools |
 |---|---|---|
-| 🟢 | Built and checked | 94 |
+| 🟢 | Built and checked | 95 |
 | 🟩 | Prototype, smoke-tested | 72 |
 | 🟨 | Built, not in the catalogue | 0 |
-| 🟧 | Partly built | 71 |
+| 🟧 | Partly built | 70 |
 | 🟥 | Not built | 1 |
 
-105 tools are compared with Alias 2027 (the reference data is in [alias_check](../alias_check)).
+106 tools are compared with Alias 2027 (the reference data is in [alias_check](../alias_check)).
 
 Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) · [Curves](#curves) · [Keypoint Curves](#keypoint-curves) · [Blend Curves](#blend-curves) · [Curve Edit](#curve-edit) · [Object Edit](#object-edit) · [Surfaces](#surfaces) · [Surface Edit](#surface-edit) · [Mesh](#mesh) · [Construction](#construction) · [Locators](#locators) · [Evaluate](#evaluate)
 
@@ -237,7 +237,7 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 |---|---|---|---|---|
 | 🟢 | Primitives |  |  | Primitives (checked in Alias): Sphere, Cylinder, Cone, Torus with degree 3 × 3 and 8 spans around (U). Caps are untrimmed disks; normals point outward. Plane and Cube are also there. |
 | 🟢 | Set Planar | 0.30.1 | [SET_PLANAR_2027.md](../alias_check/SET_PLANAR_2027.md) | Set Planar (v0.30.1, alias_check/SET_PLANAR_2027.md): a trimmed degree 1 x 1 plane on the curves' bounding rectangle, as Alias (checked on a circle). Several curves (holes) and the plane axes for tilted curves are not compared. |
-| 🟧 | Bevel | 0.55.0 |  | Bevel (v0.53.0, Alias' option defaults: width 1 mm, depth 1 mm, extrude depth 10 mm, both sides, front and back caps): from closed planar curves a front chamfer to the curve set in by the width, the side wall, a back chamfer and trimmed planar caps. Holes (curves inside ... |
+| 🟢 | Bevel | 0.194.0 | [BEVEL_2027.md](../alias_check/BEVEL_2027.md) | Bevel (v0.53.0; as Alias 2027.1 since v0.194.0, alias_check/BEVEL_2027.md): Sides Double / Single, Corner Type Arc / Line, Front / Back Cap, Bevel Width 1 mm, Bevel Depth 1 mm, Bevel Extrusion Depth 10 mm. A front bevel from the curve out to the outline offset by the width, ... |
 | 🟢 | Revolve |  |  | Revolve (Alias defaults), |
 | 🟢 | Skin |  |  | Skin (checked in Alias): ruled surfaces between neighbouring curves by default; one smooth surface with "Multiple surfaces" off. |
 | 🟢 | Rail Surface | 0.107.0 | [RAIL_2027.md](../alias_check/RAIL_2027.md) | Rail Surface: one generation curve on one rail, or one or two between two rails. Checked in Alias (alias_check/RAIL_2027.md): one and two rails identical to 4 decimals. Alias' default is 2 rails; Surfcore takes the rail count from the picks. Rational rails (arcs) not checked. ... |

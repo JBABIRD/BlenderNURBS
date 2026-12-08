@@ -2,16 +2,16 @@
 <rect width='1216' height='326' rx='10' fill='#f6f8fa' stroke='#d0d7de'/>
 <text x='12' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='15' font-weight='600' fill='#1f2328'>Surfaces</text>
 <text x='202' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='12' fill='#59636e'>29 tools</text>
-<g transform='translate(904,12)'><rect x='0.0' y='0' width='134.5' height='12' fill='#1a9850'><title>Built and checked: 13</title></rect><rect x='134.5' y='0' width='10.3' height='12' fill='#91cf60'><title>Prototype, smoke-tested: 1</title></rect><rect x='144.8' y='0' width='155.2' height='12' fill='#fc8d59'><title>Partly built: 15</title></rect></g>
+<g transform='translate(904,12)'><rect x='0.0' y='0' width='144.8' height='12' fill='#1a9850'><title>Built and checked: 14</title></rect><rect x='144.8' y='0' width='10.3' height='12' fill='#91cf60'><title>Prototype, smoke-tested: 1</title></rect><rect x='155.2' y='0' width='144.8' height='12' fill='#fc8d59'><title>Partly built: 14</title></rect></g>
 <g><title>Primitives: Built and checked</title><rect x='12' y='34' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='22' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Primitives</text>
 <text x='22' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked</text></g>
 <g><title>Set Planar: Built and checked, v0.30.1</title><rect x='252' y='34' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='262' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Set Planar</text>
 <text x='262' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.30.1 · Alias</text></g>
-<g><title>Bevel: Partly built, v0.55.0</title><rect x='492' y='34' width='232' height='40' rx='6' fill='#fc8d59'/>
-<text x='502' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a1400'>Bevel</text>
-<text x='502' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.55.0</text></g>
+<g><title>Bevel: Built and checked, v0.194.0</title><rect x='492' y='34' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='502' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Bevel</text>
+<text x='502' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.194.0 · Alias</text></g>
 <g><title>Revolve: Built and checked</title><rect x='732' y='34' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='742' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Revolve</text>
 <text x='742' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked</text></g>
