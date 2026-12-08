@@ -58,6 +58,22 @@ although B is symmetric: Alias splits one span at a time and refits, or works al
 split point: the middle in t, u, arc length or turning angle, the worst point, error zero crossings / centroid /
 median / balance, optimal knots. Measurements that would settle it: A at Deviation Tolerance 0.01 mm (2 spans: one
 split alone), the same with A's CVs reversed, and B reversed.
+Measured 2026-12-08 in the Alias 2027.1 UI (no API: the curve typed in, CVs read in the Information Window, 4
+decimals): A moved by (40, -60), Deviation Tolerance 0.01 mm: still 1 span (the rule's fit is 0.0040 mm from the
+true offset, measured as distance to the original minus 5 mm; the 0.022 mm above is the parametric error, which
+Alias does not use). Tolerance 0.0025 mm: 2 spans, CVs (40,-55) (64.3769,-54.9982) (112.9843,-45.2717)
+(151.9143,-21.0078) (166.4645,-6.4645): the rule with the split at t = 0.5000005 gives exactly these (solved from
+CV 1; CVs 2 and 3 then agree to the last digit). So a single span is split at the middle of the original's
+parameter. B's uneven splits (0.527572, 2.476953) remain unexplained: B reversed would show whether they depend
+on the direction.
+B reversed (same UI session): CVs (400,0) (380,0) (360,40) (340,40) (320,0) (300,0) moved by (-240, +20), offset
+with Flip Offset (distance -5, so the offset lies on the same side as B's): 6 spans; its interior CVs (moved back)
+(391.0646,4.9624) (377.7025,15.0733) (363.4926,38.1202) (349.9998,45.0098) (336.5391,38.1346) (322.3366,15.1555)
+(309.0179,4.9662) are B's result in reverse order (to the 4 decimals shown). So the result does not depend on the
+curve's direction, yet it is not mirror-symmetric although B is (B's CV 1 mirrored about x = 350 would be
+(390.982, 4.966), Alias has 391.065): the uneven splits come from something else (perhaps Alias reverses a curve
+offset to the negative side and offsets it to the positive side; B with Flip against reversed B without Flip, both
+offset into the bump, would test that).
 Surfcore v0.170.0 uses this rule; it splits the worst span at its middle in t (so a curve needing splits differs
 from Alias' by a fraction of a mm; B still gets 6 spans).
 

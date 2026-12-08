@@ -209,21 +209,21 @@ def trimmed_mesh(surf, loops, steps=32):
         n = len(pts)
         edges += [(base + k, base + (k + 1) % n) for k in range(n)]
     g = np.linspace(0.0, 1.0, steps + 1)
-    grid = np.array([(a, b) for a in g for b in g])
-    verts2d += [tuple(q) for q in grid[_inside_many(grid, nl)]]
-    out = geometry.delaunay_2d_cdt([tuple(p) for p in verts2d], edges, [], 0, 1e-9)
+    grid = np.stack(np.meshgrid(g, g, indexing="ij"), -1).reshape(-1, 2)      # (a, b) for a in g for b in g
+    verts2d += [tuple(q) for q in grid[_inside_many(grid, nl)].tolist()]
+    out = geometry.delaunay_2d_cdt(verts2d, edges, [], 0, 1e-9)
     vco, _e, faces = out[0], out[1], out[2]
+    # the triangles inside the trim and their vertices, renumbered (numpy: the Python loops here were half
+    # of a trimmed surface's display time)
     V = np.array([tuple(v) for v in vco], dtype=np.float64).reshape(-1, 2)
-    tri = [f for f in faces if len(f) == 3]
-    F = np.array(tri, dtype=np.int64).reshape(-1, 3)
-    cent = V[F].mean(axis=1) if len(F) else np.zeros((0, 2))
-    keep = _inside_many(cent, nl) if len(cent) else []
-    tris = [tuple(f) for f, k in zip(tri, keep) if k]
-    used = sorted({k for t in tris for k in t})
-    remap = {k: i for i, k in enumerate(used)}
-    uvs = [(u0 + vco[k][0] * su, v0 + vco[k][1] * sv) for k in used]
+    F = np.array([f for f in faces if len(f) == 3], dtype=np.int64).reshape(-1, 3)
+    if len(F):
+        F = F[_inside_many(V[F].mean(axis=1), nl)]
+    used, inv = np.unique(F, return_inverse=True)
+    tris = [tuple(t) for t in inv.reshape(-1, 3).tolist()]
+    uvs = [tuple(p) for p in np.stack([u0 + V[used, 0] * su, v0 + V[used, 1] * sv], 1).tolist()]
     pts, nrm = sc.surface_eval(surf, uvs)
-    return pts, nrm, [tuple(remap[k] for k in t) for t in tris], uvs
+    return pts, nrm, tris, uvs
 
 
 def rebuild_trimmed_display(ob):
