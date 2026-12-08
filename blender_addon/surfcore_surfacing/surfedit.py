@@ -1228,27 +1228,97 @@ class SURFCORE_OT_surface_reverse(_SEdit, bpy.types.Operator):
         return self.each(context, reverse_surface)
 
 
+def swap_uv(s):
+    """The surface with u and v exchanged (its normal flips; Alias' Unify default "Swap UV")."""
+    du, dv, ku, kv, nu, nv, pts, w = s
+    H = np.array(pts).reshape(nu, nv, 3).transpose(1, 0, 2)
+    W = None if w is None else list(np.array(w).reshape(nu, nv).T.reshape(-1))
+    return (dv, du, kv, ku, nv, nu, [tuple(p) for p in H.reshape(-1, 3)], W)
+
+
+def reverse_v(s):
+    du, dv, ku, kv, nu, nv, pts, w = s
+    H = np.array(pts).reshape(nu, nv, 3)[:, ::-1]
+    W = None if w is None else list(np.array(w).reshape(nu, nv)[:, ::-1].reshape(-1))
+    top = kv[-1] + kv[0]
+    return (du, dv, ku, [top - k for k in reversed(kv)], nu, nv, [tuple(p) for p in H.reshape(-1, 3)], W)
+
+
+FLIP_OPS = [("SWAP_UV", "Swap UV", "Exchange U and V (Alias' default)"),
+            ("REVERSE_U", "Reverse U", "Reverse the U direction"),
+            ("REVERSE_V", "Reverse V", "Reverse the V direction")]
+
+
+def flip_surface(o, op="REVERSE_U"):
+    """Turn a surface round with one of Alias' geometric operations; its trim loops follow the parameter."""
+    from .importing import TRIM_KEY
+    s = sworld(o)
+    (u0, u1), (v0, v1) = domain(s)
+    fn = {"SWAP_UV": (swap_uv, lambda p: [p[1], p[0]]),
+          "REVERSE_U": (reverse_u, lambda p: [u0 + u1 - p[0], p[1]]),
+          "REVERSE_V": (reverse_v, lambda p: [p[0], v0 + v1 - p[1]])}[op]
+    replace_surface(o, fn[0](s))
+    if TRIM_KEY in o:
+        loops = [[fn[1](p) for p in lp] for lp in current_loops(o)]
+        o[TRIM_KEY] = json.dumps({"loops": loops})
+        from . import rebuild_display
+        rebuild_display(o)
+
+
+UNIFY_GAP_MM = 0.2      # Alias 2027.1: edges closer than 0.2 mm connect (0.19 did, 0.2 did not; a corner alone does not)
+
+
+def unify_flips(faces, evaluate, tol):
+    """Alias' Unify Surface Orientation (alias_check/UNIFY_2027.md): the faces are split into sets connected by
+    shared edges (gaps below `tol`; touching at a corner is not enough); in every set the first face (pick
+    order) keeps its orientation and the others are turned to agree with it across the shared edges. Returns the
+    indices of the faces to turn round. faces: per face its (u, v) loops, outer first."""
+    from . import breptopo
+    topo = breptopo.build(faces, evaluate, tol)
+    n = len(faces)
+    parent = list(range(n))
+
+    def root(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+    users = {}
+    for fi, f in enumerate(topo["faces"]):
+        for lp in (f or {}).get("loops", ()):
+            for use in lp:
+                if not use["vertex"]:
+                    users.setdefault(use["index"], []).append(fi)
+    for fs in users.values():
+        for g in fs[1:]:
+            ra, rb = root(fs[0]), root(g)
+            if ra != rb:
+                parent[max(ra, rb)] = min(ra, rb)     # the root is the set's first face
+    flip = [bool(f and f["flip"]) for f in topo["faces"]]
+    return [i for i in range(n) if topo["faces"][i] is not None and flip[i] != flip[root(i)]]
+
+
 class SURFCORE_OT_unify_normals(_SEdit, bpy.types.Operator):
-    """Unify normals: point every picked surface's normal away from (or toward) the middle of the set"""
+    """Unify Surface Orientation (Alias): surfaces connected along their edges are turned to agree with the first
+    picked surface of their set"""
     bl_idname = "surfcore.unify_normals"
-    bl_label = "Unify Normals"
-    inward: BoolProperty(name="Inward", default=False)
+    bl_label = "Unify Surface Orientation"
+    op: EnumProperty(name="Operation", items=FLIP_OPS, default="SWAP_UV",
+                     description="How a surface is turned round")
 
     def execute(self, context):
+        from . import mm_per_unit
         ss = picked_surfaces(context)
-        if not ss:
+        if len(ss) < 2:
+            self.report({'INFO'}, "Unify Surface Orientation: pick the surfaces (the first one sets the direction)")
             return {'CANCELLED'}
-        centre = np.mean([np.mean(np.array(sworld(o)[6]), axis=0) for o in ss], axis=0)
-        flipped = 0
-        for o in ss:
-            s = sworld(o)
-            (u0, u1), (v0, v1) = domain(s)
-            p, n = _sc().surface_eval(s, [((u0 + u1) / 2, (v0 + v1) / 2)])
-            out = np.dot(np.array(n[0]), np.array(p[0]) - centre) > 0
-            if out == self.inward:
-                replace_surface(o, reverse_u(s))
-                flipped += 1
-        self.report({'INFO'}, f"Unify normals: {flipped} surface(s) reversed")
+        geo = [sworld(o) for o in ss]
+        faces = [[list(map(tuple, lp)) for lp in current_loops(o)] for o in ss]
+        tol = UNIFY_GAP_MM / mm_per_unit(context.scene)
+        turn = unify_flips(faces, lambda i, uv: _sc().surface_eval(geo[i], [tuple(map(float, p)) for p in uv]), tol)
+        for i in turn:
+            flip_surface(ss[i], self.op)
+        self.report({'INFO'}, f"Unify Surface Orientation: {len(turn)} surface(s) turned round")
         return {'FINISHED'}
 
 
