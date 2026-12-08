@@ -8,6 +8,8 @@ Status: [x] built and checked (against Alias where noted), [p] first working pro
 
 Packages (`surfcore_surfacing-<version>-windows-x64.zip`, with a `.sha256`) are saved in the project folder and copied to the maintainer's shared folder.
 
+**v0.203.0 (2026-12-08): IGES closed / periodic flags** (alias_check/IGES_PERIODIC_2027.md): the export sets the IGES closed and periodic flags of curves (126) and surfaces (128) as the standard defines them (before: always 0). Alias 2027.1 reads Surfcore's periodic curves and surfaces either way as closed ones with the same shape (checked by importing into Alias). Smoke test.
+
 **v0.202.0 (2026-12-08): Detach on closed surfaces as Alias 2027.1** (alias_check/DETACH_2027.md): a surface closed in the picked direction is opened at the isoparm into one surface, knots from 0 (before: the unrolled form was split into two pieces); Alias' CVs (smoke test).
 
 **v0.201.0 (2026-12-08): Insert on closed curves and surfaces as Alias 2027.1** (alias_check/INSERT_2027.md): a periodic curve stays periodic with one CV more (Alias' CVs at u = 2.5); fixes a bug where an insert near the seam left the wrap-around CVs unchanged, so the curve or surface was no longer closed there. Smoke tests.
