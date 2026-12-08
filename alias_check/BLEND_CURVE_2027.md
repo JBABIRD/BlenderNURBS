@@ -81,3 +81,20 @@ Control window: Side 1 / Side 2 Continuity G1 Tangent, Alignment Curve Flow, Fli
 Blend Control Shape, Lock Shape Controls on, Side 1 / Side 2 Shape 1.0, Rebuild off; Update, Undo All, Next; Build button.
 Superseded: measured exactly in FREEFORM_CURVE_BLEND_2027.md (the blend joins the curves' middles, t = 0.5);
 Surfcore v0.165.0 follows it.
+
+### Decomposition (2026-12-08, from the exact CVs above)
+
+Start from the quadratic P0, K, P5 raised to degree 5 and its 2nd / 4th CVs (P2, P3) projected onto the tangent
+lines (fractions of the distance to K: P1 0.4, P2 0.7 + 0.1 (P5 - K).t0 / d0, the same from the other end). Alias'
+CVs differ from that by small slides along the lines (fractions of the own side):
+
+| corner | P1 | P2 | P3 | P4 |
+|---|---|---|---|---|
+| 90 deg (150 x 100 and 25 x 50 alike) | -0.000123 | +0.019408 | +0.019408 | -0.000123 |
+| 120 deg (100 / 80) | -0.000072 | +0.013561 | +0.013010 | +0.000003 |
+| 60 deg (100 / 60) | -0.000307 | +0.015276 | +0.016583 | -0.000486 |
+
+For 90 deg every decoupled quadratic energy gives side-proportional results, as measured; with P1 fixed at 0.4 the
+optimum P2 fraction is 0.6833 for |C''|^2 and 0.7333 for |C'''|^2 (Alias 0.7194). Smallest change of the curve
+(integral |dC|^2 .. |dC'''|^2) to reach G2 from the raised quadratic: 1-23 mm off. The tiny P1 / P4 moves suggest
+an iterative step; rule still open.

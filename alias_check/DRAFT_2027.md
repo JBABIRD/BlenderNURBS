@@ -63,4 +63,7 @@ angle 20, length 10: 27 spans, knots 0 .125 .25 .375 .5 .625 .75 .875 .9375 1 1.
 Surfcore v0.183.0's rule gives 28 spans (it also splits [2.75, 3]: 0.126 deg on the 12-span pass); on Alias' knots
 its far edge is within 0.0023 mm of Alias' (largest near the ends). Checking the angle only at 1/3 and 2/3 of each
 span gives Alias' 27 here but 6 instead of 7 spans on the one-span curve at 31 deg; the surface-normal angle gives
-21. Open.
+21. Open. 2026-12-08: the fit on Alias' knots is 0.0018 mm off whatever the samples (per span 2..60, global
+100..8000) or end conditions (exact end derivatives 0.011, tangent directions 0.0017); splitting only the worst span
+per round, or the spans within 0.1 % of the worst, gives 27 here but 6 instead of 7 at 31 deg; all at once stays the
+rule that fits the one-span results.
