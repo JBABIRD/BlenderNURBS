@@ -83,3 +83,18 @@ Surfcore v0.213.0 builds these edges, solves G1 on all four sides and adds spans
 inside the wall fillet needs them across too): test 1 within 0.1195 mm of Alias' surface (mean 0.024; top 0.040,
 sides 0.051 / 0.027, 4th edge 0.12), tangent within 0.073 deg, 6 x 6 spans; test 2's edges within 0.060 / 0.119 /
 0.027 / 0.051 mm; the four corners exact; the wall fillet trimmed below the top edge.
+
+## A 105-degree corner (2026-12-09)
+
+Wall A turned 15 degrees about the corner line (from (200, 200) toward (231.06, 84.09)), floor x 80 .. 240, three
+10 mm fillets (Automatic trim), the same picks, Edge Ratio 0.7. Alias: degree 5 x 5, 9 x 6 CVs, U knots 0.2332 0.49546
+0.79161, the same as the 90-degree result, and every row at the same height (z 10, 9.18206, 7.45748, ... as at 90
+degrees). The top edge is the wall fillet's end arc at z 10 from (192.32677, 200) to (201.98598, 192.58823); the 4th
+edge's ends (185.32673, 190) and (194.13847, 183.23852) lie 7.000 mm from the contact lines' corner (192.327, 190): the
+setback is 0.7 x the radius here too (R = chord / (2 sin(phi / 2)) = 10 with phi 75 degrees). Full CVs in
+dev/smoke_test.py (BALL_CORNER_105_ALIAS). Alias' floor - wall B fillet ends at x 200 (CV box (80, 190, 0) ..
+(200, 200, 10)); Surfcore's runs to a slanted end (wall contact x 200, floor contact x 220, the floor running on to
+x 240), so its isoparms run askew; v0.214.0's Ball Corner takes its sections square to the contact line (a station
+is the contact point whose normal plane holds the point), not the isoparms. Result within 0.039 mm of Alias' surface
+(mean 0.010, 4th edge 0.004, sides 0.025), the corners exact, tangent within 0.073 deg, 5 spans where Alias has 4.
+Not checked: where exactly Alias' fillet ends in this case (only its CV box was read).
