@@ -29,7 +29,7 @@ Knots: each edge 2.5 (A) or 2.6 (B) in the parameter whatever its length (split 
 
 Surfcore v0.194.0 rebuilds Bevel to this (before: the outline set inward, the wall on the curve, 10 mm in all,
 straight corners): CVs of A and B as Alias (smoke test). Not compared: Corner Type Line (Surfcore: one straight
-piece across a convex corner), Sides Single, holes (Surfcore offsets them into the hole), curves of degree > 1
+piece across a convex corner), Sides Single, holes (see D), curves of degree > 1
 (Surfcore: its curve offset, no corner arcs), several outer curves.
 
 ## C: B with Corner Type Line and Sides Single (2026-12-08)
@@ -38,3 +38,14 @@ FrontBevel 6 x 4 CVs, degree 1 x 3: the curve itself (degree 1, its knots 0..5) 
 corner mitred ((-1,-1) (61,-1) (61,41.8685) (30,21.2019) (-1,41.8685)) at z = 1. Extrusion 6 x 2, degree 1 x 1, z 1 to
 11. Single: no BackBevel; the BackCap at z = 11 on the offset outline (plane 61.31 x 42.08, trimmed). Surfcore
 v0.195.0 builds this (smoke test).
+
+## D: a curve inside another (2026-12-08)
+
+The rectangle of A (counter-clockwise) and a square (20,10) (20,30) (40,30) (40,10) inside it (clockwise), both
+degree 1, picked together, Bevel with the defaults: two groups "Bevel", each with its five surfaces. Alias knows no
+holes here: the square is bevelled on its own like any curve, along its own right-hand normal (clockwise: along -z,
+z 0 .. -12), its offset outward (x 19 .. 41, y 9 .. 31, so into the rectangle's material), its own caps (19.9 .. 40.1
+x 9.9 .. 30.1 at z 0 and -12). The rectangle: as A.
+
+Surfcore up to v0.204.0 made the square a hole (one direction for all, offset into the hole, the caps of the
+rectangle trimmed by it). v0.205.0 bevels every curve on its own as Alias (smoke test: the two boxes).

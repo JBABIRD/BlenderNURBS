@@ -1928,31 +1928,13 @@ class SURFCORE_OT_bevel(bpy.types.Operator):
                      dtype=np.float64)
         n /= np.linalg.norm(n)
         polys3 = [np.array(sc.curve_polyline(c, 16)) for c in crvs]
-        a_ = np.array([1.0, 0.0, 0.0]) if abs(n[0]) < 0.9 else np.array([0.0, 1.0, 0.0])
-        e1 = a_ - n * a_.dot(n)
-        e1 /= np.linalg.norm(e1)
-        e2 = np.cross(n, e1)
-        polys = [np.stack([P @ e1, P @ e2], axis=1) for P in polys3]
-
-        def inside(pt, poly):
-            x, y = pt
-            hit = False
-            for (x1, y1), (x2, y2) in zip(poly, np.roll(poly, -1, axis=0)):
-                if (y1 > y) != (y2 > y) and x < x1 + (y - y1) * (x2 - x1) / (y2 - y1):
-                    hit = not hit
-            return hit
-
-        # a curve inside an odd number of others is a hole; the direction: the largest curve's right-hand normal
-        depth_ = [sum(inside(polys[i][0], polys[j]) for j in range(len(crvs)) if j != i) for i in range(len(crvs))]
-        areas = [_signed_area(P, n) for P in polys3]
-        big = int(np.argmax([abs(a) for a in areas]))
-        d = n if areas[big] > 0 else -n
-        d = -d if self.flip else d
+        # Alias 2027.1 (alias_check/BEVEL_2027.md, D): every curve is bevelled on its own, a curve inside another
+        # too (no holes): along its own right-hand normal, the offset outward, its own caps
         made, fronts, backs = [], {}, {}
         for i, (o, c) in enumerate(zip(cs, crvs)):
-            hole = depth_[i] % 2 == 1
-            ccw = _signed_area(polys3[i], d) > 0
-            away = (1.0 if ccw else -1.0) * (-1.0 if hole else 1.0)
+            d = n if _signed_area(polys3[i], n) > 0 else -n
+            d = -d if self.flip else d
+            away = 1.0 if _signed_area(polys3[i], d) > 0 else -1.0
             try:
                 pieces, front, back = bevel_pieces(c, d, self.width, self.depth, self.result_depth, self.both_sides,
                                                    self.corner, away)
@@ -1964,13 +1946,10 @@ class SURFCORE_OT_bevel(bpy.types.Operator):
                 ob = create_cage(f"{o.name} {name}", S, list(o.users_collection))
                 rebuild_display(ob)
                 made.append(ob)
-        # caps: each outer contour with the holes directly inside it
-        for i, dep in enumerate(depth_):
-            if dep % 2 == 1 or i not in fronts:
-                continue
-            holes = [j for j in range(len(crvs)) if depth_[j] == dep + 1 and j in fronts and inside(polys[j][0], polys[i])]
-            for name, on, loops_ in (("FrontCap", self.front_cap, [fronts[i]] + [fronts[j] for j in holes]),
-                                     ("BackCap", self.back_cap, [backs[i]] + [backs[j] for j in holes])):
+        # caps: each curve its own
+        for i in sorted(fronts):
+            for name, on, loops_ in (("FrontCap", self.front_cap, [fronts[i]]),
+                                     ("BackCap", self.back_cap, [backs[i]])):
                 if not on:
                     continue
                 surf, _note, loops = _planar(sc, loops_)
