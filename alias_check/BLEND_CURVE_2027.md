@@ -98,3 +98,31 @@ For 90 deg every decoupled quadratic energy gives side-proportional results, as 
 optimum P2 fraction is 0.6833 for |C''|^2 and 0.7333 for |C'''|^2 (Alias 0.7194). Smallest change of the curve
 (integral |dC|^2 .. |dC'''|^2) to reach G2 from the raised quadratic: 1-23 mm off. The tiny P1 / P4 moves suggest
 an iterative step; rule still open.
+
+## The Relaxed G2 rule (solved 2026-12-09, Surfcore v0.215.0)
+
+Alias' blend follows its input curves (history), so one blend#2 between two lines was re-read over the Alias MCP
+after moving line b through 140 planar positions (turns of 5..175 degrees at side ratios 1/6 .. 6), 30 random
+spatial ones and near-parallel ones (alias_check/blend_curve_relaxed_2027.json).
+
+Result: the CVs minimise a fixed quadratic form E = sum G[i][j] P_i . P_j of the six control points over the free
+positions (P1, P2 on the start's tangent line, P3, P4 on the end's). The optimality conditions are linear in G, so
+G's rows follow from the measurements by a null-space fit (rows 1 and 2; rows 3 and 4 by symmetry; each row sums
+to zero; the fit leaves a second null direction that changes no result):
+
+    row 1:  4.224494469  -6.337905195  -1.500309501   0.293219887   8.143506833  -4.823006493
+    row 2:  0.619778017  -1.500309501   1             -0.195439475   0.293219887  -0.217248928
+
+Fitted on the planar cases and 20 spatial ones, it predicts the 10 other spatial ones within 0.00001 mm, the
+near-parallel ones (where the tangents run backwards, e.g. P1 244 mm behind P0 at 1 degree) within 0.003 mm (read
+to 1e-4 mm, ill-conditioned) and every older case of this file. It is not a combination of the usual integral
+energies (|C^(k)|^2, k = 1..5) nor of control-polygon differences; its origin is unknown.
+
+Curved ends: P2 (P3) lies off the tangent line by 5/4 k a^2 (k the input's curvature vector, a the tangent length,
+which gives G2); Alias finds it by iteration with the offset held in the energy (both recorded curved cases exact
+to 1e-6 mm; the true minimum with the offset depending on a is different).
+
+So the start shape of v0.28.0 (the raised quadratic P0, K, P5) was close only for corners ahead of both ends; with
+K behind an end Surfcore used another shape. Surfcore v0.215.0 builds the G2 / G2 blend (tangent scales 1) from
+this rule directly (core align::relaxed_g2; tests blend_curve_relaxed_exact_alias, smoke test). Not measured: other
+continuities and degrees, Tight, blends to surfaces.

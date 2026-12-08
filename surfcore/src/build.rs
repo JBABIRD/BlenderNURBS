@@ -1429,7 +1429,7 @@ fn fillet_law(a: &NurbsSurface, b: &NurbsSurface, rmin: f64, rmax: f64, law: &dy
 }
 
 /// Solve the 4 x 4 system m x = r by Gaussian elimination with partial pivoting.
-fn solve4(mut m: [[f64; 4]; 4], mut r: [f64; 4]) -> Option<[f64; 4]> {
+pub(crate) fn solve4(mut m: [[f64; 4]; 4], mut r: [f64; 4]) -> Option<[f64; 4]> {
     for col in 0..4 {
         let piv = (col..4).max_by(|&i, &j| m[i][col].abs().partial_cmp(&m[j][col].abs()).unwrap())?;
         if m[piv][col].abs() < 1e-14 {
