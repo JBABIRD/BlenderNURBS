@@ -54,3 +54,13 @@ Rule (all within 9e-5 mm):
 Surfcore v0.183.0 builds drafts this way (`surftools.draft_alias`; drafts made before keep the old build in
 history); Double Sided reverses the rulings (before, both tilted to the same side). Smoke test "Draft Alias fit".
 Not measured: rational curves (Surfcore keeps the old build for them), curves with several spans, edge drafts.
+
+### A curve of three spans (2026-12-08)
+
+`dr3_crv`: cubic, real knots 0 1 2 3, CVs (180,-160) (200,-120) (240,-170) (270,-110) (300,-150) (330,-120), z 0;
+angle 20, length 10: 27 spans, knots 0 .125 .25 .375 .5 .625 .75 .875 .9375 1 1.0625 1.125 1.25 ... 1.875 1.9375 2
+2.0625 2.125 2.25 2.375 2.5 2.625 2.75 3 (bisection from the curve's own knots, sixteenths beside the knots).
+Surfcore v0.183.0's rule gives 28 spans (it also splits [2.75, 3]: 0.126 deg on the 12-span pass); on Alias' knots
+its far edge is within 0.0023 mm of Alias' (largest near the ends). Checking the angle only at 1/3 and 2/3 of each
+span gives Alias' 27 here but 6 instead of 7 spans on the one-span curve at 31 deg; the surface-normal angle gives
+21. Open.

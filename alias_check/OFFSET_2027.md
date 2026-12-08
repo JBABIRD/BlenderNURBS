@@ -167,3 +167,36 @@ From the tolerance-0.01 results (breaks solved exactly from Alias' CVs): samples
 min(6, 99 // spans) (the 20-span result needs 4); the tolerance is checked at those sample points only; a split
 that would land within Min Span Length (0.1 mm) of an existing break is clamped to it; breaks never move once
 made. Where Alias puts a new break is still not known (Surfcore: 10 spans where Alias makes 14 / 20).
+
+## Surface Offset: the rule (Alias 2027.1, CVs read over the API, 2026-12-08)
+
+Surface Offset Control (Surfaces > Offset Surfaces > Surface Offset, option box): Offset Mode Automatic (default) /
+CV Offset / Explicit / Original, Offset Distance 5, Flip Offset; More Options: Deviation Tolerance 0.1, Min. Span
+Length 0.1, Shrink to Trim on, Edge Accuracy off, Both Sides off, Create Wall off, Keep Continuity off (G1 / G2).
+With a surface picked, the palette entry offsets it at once.
+
+Three surfaces (CVs of inputs and results in the dev data):
+- `cb_a`: bicubic, one span, gentle: `offset#4` 1 x 1 spans.
+- `os_skin` (test 3 above, degree 3 x 1): 1 x 1, CV box as recorded in 2027.0.1.
+- `os_two`: bicubic 2 x 2 spans (knots 0 1 2), CV(i,j) = (300 + 40i, 500 + 35j, z table): `offset#6` 3 x 3 spans,
+  u knots 0 0.991848 1.609121 2, v knots 0 0.993902 1.427338 2.
+
+Rule (cb_a within 5e-6 mm, the skin within 4e-4, os_two within 0.0017 with its split positions):
+- Samples: 6 equal steps of the original's parameter per span (between the breaks); a degree-1 direction only at
+  its span ends.
+- Parameters on the result: per direction, the chord ratio (offset chord / original chord) of the steps along the
+  middle isoparm of the other direction, accumulated and scaled to the original's range; the result's knots are
+  those parameters at the breaks (os_two's old break at 1 -> 0.991848 / 0.993902 exactly).
+- Fit: the four edges first (ends exact, least squares), then the inside with the edges fixed.
+- Deviation: at the inner sample points (the boundary ones only with Edge Accuracy), measured as the result's
+  distance to the original against the offset distance (Alias' 3 x 3 os_two offset is 0.080 mm off so, under 0.1;
+  the 2 x 2 fit 0.133). The ruled skin has no inner samples across, so its 1 x 1 offset stays (0.6 mm off in the
+  middle of the rulings, as Alias shows).
+- Splits: os_two's second span in each direction, at 1.6136 (u) and 1.4209 (v) of the original's parameter: not
+  the middle, not the largest deviation; open (as for curves).
+Ruled out: one map per row (0.077), maps averaged over all rows (0.0075), maps from the edges (0.017), corners
+fixed with a plain least squares on the 3 x 3 (0.26).
+
+Surfcore v0.184.0 builds surface offsets this way (`surftools.surface_offset_fit`), with Alias' Edge Accuracy
+option; its splits halve the worst sample's spans (os_two: 3 x 3 as Alias, breaks at 1.5). Smoke test "Surface
+offset Alias".

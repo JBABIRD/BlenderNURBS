@@ -258,28 +258,34 @@ def surface_world(name):
     return surface_tuple(o, world=True)
 
 
-def surface_offset_fit(S, dist, tol, per_span=10, max_spans=64):
-    """Surface offset as Alias' Automatic mode does for curves (alias_check/OFFSET_2027.md): the exact
-    offset sampled on the original's parameters, fitted with the original's degrees and knots, spans
-    doubled (in the direction that needs it) only while the deviation is above tol.
+def surface_offset_fit(S, dist, tol, per_span=6, max_spans=64, edge_accuracy=False):
+    """Surface Offset as Alias 2027.1 (alias_check/OFFSET_2027.md; CVs within 0.002 mm on three surfaces): the
+    exact offset sampled at `per_span` equal steps of the original's parameter per span (Alias: 6; a degree-1
+    direction only at the span ends); the samples' parameters on the result follow the chord ratio (offset chord /
+    original chord) along the middle isoparm of the other direction, scaled to the original's range, and the
+    result's knots are those parameters at the span breaks; edges first (ends exact, least squares), then the
+    inside. While the deviation at the sample points (the result's distance to the original against the offset
+    distance, as Alias: its 3 x 3 offset of a test surface is 0.08 mm off so, though 0.24 mm from the samples'
+    own parameters) is above tol, the u and v spans of the worst sample are halved. Alias' option Edge Accuracy (off by default) also checks the samples on the surface's boundary; off,
+    only the inner samples count (so a ruled surface, sampled only on its edges across, keeps its 1 x 1 offset as
+    Alias does). Where Alias puts its splits is not known (it does not halve).
     Returns (SurfT, (spans u, spans v), deviation)."""
     from . import sc
     from .curveedit import basis_matrix
     du, dv, ku, kv, nu, nv, P, W = S
     ku, kv = [float(x) for x in ku], [float(x) for x in kv]
-
-    def params(k, d):
-        ks = sorted(set(k[d:len(k) - d]))
-        out = []
-        for lo, hi in zip(ks, ks[1:]):
-            out += list(np.linspace(lo, hi, per_span, endpoint=False))
-        out.append(ks[-1])
-        return np.array(out), len(ks) - 1
-
     u0, u1, v0, v1 = ku[du], ku[-du - 1], kv[dv], kv[-dv - 1]
     corners = tuple(dist) if isinstance(dist, (tuple, list)) else (dist, dist, dist, dist)
 
-    def exact(us, vs):
+    def params(k, d):
+        ks = sorted(set(k[d:len(k) - d]))
+        ns = per_span if d > 1 else 1
+        out = [ks[0]]
+        for lo, hi in zip(ks, ks[1:]):
+            out += list(np.linspace(lo, hi, ns + 1)[1:])
+        return np.array(out), len(ks) - 1, ks
+
+    def both(us, vs):
         uv = [(float(u), float(v)) for u in us for v in vs]
         pts, nrm = sc.surface_eval(S, uv)
         pts, nrm = np.asarray(pts, dtype=np.float64), np.asarray(nrm, dtype=np.float64)
@@ -289,17 +295,29 @@ def surface_offset_fit(S, dist, tol, per_span=10, max_spans=64):
         t_ = np.tile((np.asarray(vs) - v0) / ((v1 - v0) or 1.0), len(us))
         d = (corners[0] * (1 - s_) * (1 - t_) + corners[1] * s_ * (1 - t_) + corners[2] * (1 - s_) * t_
              + corners[3] * s_ * t_)
-        return (pts + d[:, None] * nrm).reshape(len(us), len(vs), 3)
+        shape = (len(us), len(vs), 3)
+        return pts.reshape(shape), (pts + d[:, None] * nrm).reshape(shape)
 
-    def refine(k, d):
-        ks = sorted(set(k[d:len(k) - d]))
-        return sorted(k + [0.5 * (a + b) for a, b in zip(ks, ks[1:])])
+    def chord_map(ts, base, offs, a, b):
+        dc = np.linalg.norm(np.diff(base, axis=0), axis=1)
+        do = np.linalg.norm(np.diff(offs, axis=0), axis=1)
+        r = np.where(dc > 1e-300, do / np.maximum(dc, 1e-300), 1.0)
+        acc = np.concatenate([[0.0], np.cumsum(np.diff(ts) * r)])
+        return a + (b - a) * acc / (acc[-1] or 1.0)
 
     def fit(fu, fv):
-        us, su = params(fu, du)
-        vs, sv = params(fv, dv)
-        G = exact(us, vs)
-        Bu, Bv = basis_matrix(fu, du, us), basis_matrix(fv, dv, vs)
+        us, su, bu = params(fu, du)
+        vs, sv, bv = params(fv, dv)
+        Pu, Ou = both(us, [0.5 * (v0 + v1)])
+        Pv, Ov = both([0.5 * (u0 + u1)], vs)
+        mu = chord_map(us, Pu[:, 0], Ou[:, 0], u0, u1)
+        mv = chord_map(vs, Pv[0], Ov[0], v0, v1)
+        to_u = dict(zip(bu, [float(mu[int(np.argmin(np.abs(us - b)))]) for b in bu]))
+        to_v = dict(zip(bv, [float(mv[int(np.argmin(np.abs(vs - b)))]) for b in bv]))
+        ru = [to_u.get(x, x) for x in fu]
+        rv = [to_v.get(x, x) for x in fv]
+        base, G = both(us, vs)
+        Bu, Bv = basis_matrix(ru, du, mu), basis_matrix(rv, dv, mv)
         nu_, nv_ = Bu.shape[1], Bv.shape[1]
         Q = np.zeros((nu_, nv_, 3))
 
@@ -312,35 +330,41 @@ def surface_offset_fit(S, dist, tol, per_span=10, max_spans=64):
                 c[1:-1] = np.linalg.lstsq(B[:, 1:-1], rhs, rcond=None)[0]
             return c
 
-        # as Alias (checked on a ruled skin, alias_check/OFFSET_2027.md): the edges first, then the inside
+        # as Alias: the edges first, then the inside
         Q[:, 0], Q[:, -1] = edge(Bu, G[:, 0]), edge(Bu, G[:, -1])
         Q[0, :], Q[-1, :] = edge(Bv, G[0, :]), edge(Bv, G[-1, :])
         if nu_ > 2 and nv_ > 2:
             R = G - np.einsum("ia,abk,jb->ijk", Bu, Q, Bv)
             Q[1:-1, 1:-1] = np.einsum("ia,abk,jb->ijk", np.linalg.pinv(Bu[:, 1:-1]), R, np.linalg.pinv(Bv[:, 1:-1]))
-        # deviation half-way between the samples (parametric: an upper bound of the distance)
-        um = 0.5 * (us[1:] + us[:-1])
-        vm = 0.5 * (vs[1:] + vs[:-1])
-        F = np.einsum("ia,abk,jb->ijk", basis_matrix(fu, du, um), Q, basis_matrix(fv, dv, vm))
-        dev = float(np.linalg.norm(exact(um, vm) - F, axis=2).max())
-        res = (du, dv, list(fu), list(fv), Q.shape[0], Q.shape[1], [tuple(map(float, q)) for q in Q.reshape(-1, 3)], None)
-        return res, (su, sv), dev
+        # the deviation at the sample points (as Alias): how far the result's distance to the original is from the
+        # offset distance there (along the surface the result may run off the samples' parameters)
+        F = np.einsum("ia,abk,jb->ijk", Bu, Q, Bv)
+        E = np.zeros(F.shape[:2])
+        lo = 0 if edge_accuracy else 1
+        for i in range(lo, F.shape[0] - lo):
+            for j in range(lo, F.shape[1] - lo):
+                want = float(np.linalg.norm(G[i, j] - base[i, j]))
+                E[i, j] = abs(float(sc.surface_closest(S, tuple(map(float, F[i, j])))[2]) - want)
+        i, j = np.unravel_index(int(np.argmax(E)), E.shape)
+        worst = (int(np.searchsorted(bu, us[i], side="left")) - 1, int(np.searchsorted(bv, vs[j], side="left")) - 1)
+        res = (du, dv, ru, rv, Q.shape[0], Q.shape[1], [tuple(map(float, q)) for q in Q.reshape(-1, 3)], None)
+        return res, (su, sv), float(E.max()), worst
 
     fu, fv = list(ku), list(kv)
     best = fit(fu, fv)
     while best[2] > tol and (best[1][0] < max_spans or best[1][1] < max_spans):
-        cands = []
-        if best[1][0] < max_spans:
-            cands.append((refine(fu, du), fv))
-        if best[1][1] < max_spans:
-            cands.append((fu, refine(fv, dv)))
-        tried = [(fit(a, b), a, b) for a, b in cands]
-        (res, sp, dev), fu2, fv2 = min(tried, key=lambda t: (t[0][2] > tol, t[0][1][0] * t[0][1][1], t[0][2]))
-        if dev >= best[2] * 0.98 and len(tried) == 2:     # neither direction alone helps: refine both
-            res, sp, dev = fit(refine(fu, du), refine(fv, dv))
-            fu2, fv2 = refine(fu, du), refine(fv, dv)
-        fu, fv, best = fu2, fv2, (res, sp, dev)
-    return best
+        (iu, iv) = best[3]
+        grown = False
+        for k_, d_, i_, n_ in ((fu, du, iu, best[1][0]), (fv, dv, iv, best[1][1])):
+            ks = sorted(set(k_[d_:len(k_) - d_]))
+            if n_ < max_spans and 0 <= i_ < len(ks) - 1:
+                k_.append(0.5 * (ks[i_] + ks[i_ + 1]))
+                k_.sort()
+                grown = True
+        if not grown:
+            break
+        best = fit(fu, fv)
+    return best[:3]
 
 
 def _compute(spec):
@@ -416,7 +440,8 @@ def _compute(spec):
     if tool == "OFFSET":
         if spec.get("tolerance") is None:                 # surfaces made before v0.33: the old fit
             return sc.surface_offset(surfs[0], spec["distance"]), ""
-        s, (su, sv), dev = surface_offset_fit(surfs[0], spec["distance"], spec["tolerance"])
+        s, (su, sv), dev = surface_offset_fit(surfs[0], spec["distance"], spec["tolerance"],
+                                              edge_accuracy=spec.get("edge_accuracy", False))
         return (s, (f"{su} x {sv} spans, deviation {dev:.3g}" if dev > spec["tolerance"] else ""),
                 offset_trim(spec, surfs[0], s))
     if tool == "FILLET":
@@ -2147,6 +2172,8 @@ class SURFCORE_OT_surface_offset(_CurveTool, bpy.types.Operator):
     create_trim: bpy.props.BoolProperty(name="Create Trim", default=True,
                                         description="A trimmed surface's offset is trimmed the same way (Alias default)")
     both: bpy.props.BoolProperty(name="Both Sides", default=False, description="An offset on each side (Alias: off)")
+    edge_accuracy: bpy.props.BoolProperty(name="Edge Accuracy", default=False,
+                                          description="Also check the deviation on the surface's edges (Alias: off)")
 
     def execute(self, context):
         ss = _input_surfaces(context)
@@ -2157,7 +2184,8 @@ class SURFCORE_OT_surface_offset(_CurveTool, bpy.types.Operator):
         signs = (1.0, -1.0) if self.both else (1.0,)
         return self.run(context, lambda g: {"tool": "OFFSET", "curves": [], "surfaces": [g[0].name],
                                             "distance": d * g[1], "tolerance": self.tolerance,
-                                            "create_trim": self.create_trim}, "offset",
+                                            "create_trim": self.create_trim,
+                                            "edge_accuracy": self.edge_accuracy}, "offset",
                         [[s, sg] for s in ss for sg in signs])
 
 
