@@ -1,6 +1,6 @@
 # Surfcore tool status
 
-Every tool of the Alias-style palette and the foundations, 237 in all, as of **v0.170.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
+Every tool of the Alias-style palette and the foundations, 237 in all, as of **v0.171.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
 
 ![status of all tools](status/summary.svg)
 
@@ -38,7 +38,7 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟩 | STEP import | 0.14.0 |  | STEP import (v0.14.0): B-spline, plane, cylinder and cone faces with edge loops. Spheres, tori and swept surfaces are skipped; colours are not read. |
 | 🟢 | Trimmed IGES export | 0.19.2 |  | Trimmed surfaces in our own IGES export (v0.19.2): IGES 144 with parameter-space trim curves; Alias 2027 reads them trimmed (alias_check/roundtrip). |
 | 🟢 | Units | 0.18.7 |  | Units (v0.18.6): files are in mm like Alias. Export writes mm using the scene's Unit Scale (1 Blender unit = 1000 x Unit Scale mm: 1000 mm in a default scene, 1 mm with Unit Scale 0.001). Import converts the file's unit (IGES flags 1-11 and named units, STEP SI prefixes, ... |
-| 🟧 | Speed on large models | 0.169.0 |  | Speed on large models: 14 faces take 0.2 s. Measured 2026-12-08 (v0.169.0, synthetic scene of 1500 bicubic surfaces): building takes about 7 ms per surface (cage + display); moving one surface costs 0.05 s per depsgraph update, of which Surfcore's handler is 0.017 s ... |
+| 🟧 | Speed on large models | 0.171.0 |  | Speed on large models: 14 faces take 0.2 s. Measured 2026-12-08 (v0.169.0, synthetic scene of 1500 bicubic surfaces): building takes about 7 ms per surface (cage + display); moving one surface costs 0.05 s per depsgraph update, of which Surfcore's handler is 0.017 s ... |
 | 🟢 | Degree under the mouse |  |  | Degree under the mouse: keys 1–9. |
 | 🟢 | Security | 0.89.0 |  | Security (v0.89.0): malformed STEP/IGES files give an error instead of crashing Blender (depth limits for entity references and nesting, counts checked before allocating, no panics on short records or non-ASCII bytes, panics caught in the bridge); the native module is loaded ... |
 | 🟩 | Floating Tool Options | 0.122.0 |  | The options of the last Surfcore tool float in a compact window of their own; changing one re-runs the tool; Trim Control shows there while Trim Surface runs. UI-tested on Surface Offset, Align, Rebuild Surface and Trim Surface. |

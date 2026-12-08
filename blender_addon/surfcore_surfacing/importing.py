@@ -78,8 +78,15 @@ def _paint(ob, rgb):
     """Object colour on the object and its display child (seen with Viewport Shading > Color > Object)."""
     if rgb is None:
         return
-    for o in [ob] + [c for c in ob.children if c.get("sc_display")]:
+    for o in _with_display(ob):
         o.color = (rgb[0], rgb[1], rgb[2], 1.0)
+
+
+def _with_display(ob):
+    """The object and its display child (fast: see display_child)."""
+    from . import display_child
+    d = display_child(ob)
+    return [ob] if d is None else [ob, d]
 
 
 def _core():
@@ -221,17 +228,17 @@ def trimmed_mesh(surf, loops, steps=32):
 
 def rebuild_trimmed_display(ob):
     """Display mesh for a trimmed surface (called by rebuild_display)."""
-    from . import DISPLAY_KEY, display_child, surface_material, surface_tuple
+    from . import DISPLAY_KEY, display_child, surface_material, surface_tuple, collections_of, new_cage_collections
     from mathutils import Matrix
     trim = json.loads(ob[TRIM_KEY])
     pts, nrm, tris, uvs = trimmed_mesh(surface_tuple(ob), trim["loops"])
     disp = display_child(ob)
     me = bpy.data.meshes.new(ob.name + " surface")
-    me.from_pydata(pts, [], tris)
-    me.shade_smooth()
+    me.from_pydata(pts, [], tris, shade_flat=False)   # smooth (shade_flat loops over every face in Python)
     if disp is None:
         disp = bpy.data.objects.new(ob.name + " surface", me)
-        for coll in ob.users_collection:
+        colls = new_cage_collections(ob)
+        for coll in (colls if colls is not None else collections_of(ob)):
             coll.objects.link(disp)
         disp.parent = ob
         disp.matrix_parent_inverse = Matrix.Identity(4)
@@ -293,7 +300,7 @@ class _ImportCAD:
         return [self.filepath] if self.filepath else []
 
     def execute(self, context):
-        from . import REPORT_KEY, create_cage, mm_per_unit, rebuild_display, to_local
+        from . import REPORT_KEY, collections_of, create_cage, mm_per_unit, rebuild_display, to_local
         from . import cadio, iges_info
         from . import curves as crv_mod
         sc = _core()
@@ -372,9 +379,13 @@ class _ImportCAD:
                 de, lv, hide = m[0], m[1], m[2]
                 if use_structure:
                     if lv > 0:
-                        for o in [ob] + [d for d in ob.children if d.get("sc_display")]:
-                            for c in list(o.users_collection):
-                                c.objects.unlink(o)
+                        for o in _with_display(ob):
+                            # made in the import collection only (a lookup of its collections scans them all)
+                            try:
+                                coll.objects.unlink(o)
+                            except RuntimeError:
+                                for c in collections_of(o):
+                                    c.objects.unlink(o)
                             layers[lv].objects.link(o)
                     _parent(ob, group_of.get(de, file_group))
                 if hide:
@@ -406,8 +417,8 @@ class _ImportCAD:
                 context.scene.collection.children.link(scoll)
                 for o in obs:
                     o["sc_shell"] = scoll.name
-                    for o2 in [o] + [d for d in o.children if d.get("sc_display")]:
-                        if list(o2.users_collection) == [coll]:
+                    for o2 in _with_display(o):
+                        if collections_of(o2) == [coll]:
                             coll.objects.unlink(o2)
                         if o2.name not in scoll.objects:
                             scoll.objects.link(o2)

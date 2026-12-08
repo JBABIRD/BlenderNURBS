@@ -385,19 +385,19 @@ def apply_pick(context, obs, how):
 def _displays_follow(obs):
     """A picked (unpicked) object's displayed surface is picked (unpicked) with it: otherwise the selection sync
     takes a display left as it was for the user's latest pick and undoes the owner's."""
-    key = _api()["DISPLAY_KEY"]
+    from . import display_child                 # not ob.children: it scans every object of the file
     for ob in obs:
         st = ob.select_get()
-        for c in ob.children:
-            if c.get(key) and c.select_get() != st:
-                c.select_set(st)
+        c = display_child(ob)
+        if c is not None and c.select_get() != st:
+            c.select_set(st)
 
 
 def _apply_pick(context, obs, how):
     if how == "REPLACE":
         keep = set(obs)
-        key = _api()["DISPLAY_KEY"]
-        keep |= {c for o in obs for c in o.children if c.get(key)}
+        from . import display_child
+        keep |= {d for d in map(display_child, obs) if d is not None}
         for o in context.selected_objects:
             if o not in keep:
                 o.select_set(False)
@@ -1031,12 +1031,8 @@ NO_CONTROLS = ("No CVs are displayed. Pick the surface, then Controls ON "
 
 
 def _with_display(obs):
-    api = _api()
-    out = []
-    for o in obs:
-        out.append(o)
-        out += [c for c in o.children if c.get(api["DISPLAY_KEY"])]
-    return out
+    from . import with_display
+    return [x for o in obs for x in with_display(o)]
 
 
 class SURFCORE_OT_toggle_template(bpy.types.Operator):
@@ -1063,7 +1059,8 @@ class SURFCORE_OT_toggle_shade(bpy.types.Operator):
         api = _api()
         obs = [o for o in context.selected_objects if api["is_surface"](o)] or \
               [o for o in context.visible_objects if api["is_surface"](o)]
-        disp = [c for o in obs for c in o.children if c.get(api["DISPLAY_KEY"])]
+        from . import display_child
+        disp = [d for d in map(display_child, obs) if d is not None]
         shade = any(d.display_type == 'WIRE' for d in disp)
         for d in disp:
             d.display_type = 'TEXTURED' if shade else 'WIRE'

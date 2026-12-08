@@ -253,11 +253,53 @@ def set_cage_points(ob, pts_local):
     return True
 
 
+# cages made by create_cage whose display is not built yet, with their collections ((name, pointer): never
+# matches another file's object); every name lookup in bpy.data is a linear search
+_no_display_yet = {}
+
+
 def display_child(ob):
+    """The display mesh of a surface or curve. Found by its name ("<surface> surface", "<curve> curve"); Blender's
+    ob.children scans every object of the file, which made imports and tools quadratic in the scene size."""
+    if (ob.name, ob.as_pointer()) in _no_display_yet or (SURF_KEY not in ob and "sc_curve" not in ob):
+        return None                             # only surfaces and curves have one
+    for suffix in (" surface", " curve"):        # surfaces' and curves' display names
+        c = bpy.data.objects.get(ob.name + suffix)
+        if c is not None and c.parent == ob and c.get(DISPLAY_KEY):
+            return c
     for c in ob.children:
         if c.get(DISPLAY_KEY):
             return c
     return None
+
+
+def new_cage_collections(ob):
+    """The collections create_cage linked a new cage to (once; None for other objects or if one is gone)."""
+    entries = _no_display_yet.pop((ob.name, ob.as_pointer()), None)
+    if entries is None:
+        return None
+    out = []
+    for name, ptr in entries:
+        c = bpy.data.collections.get(name)
+        if c is None or c.as_pointer() != ptr:
+            c = next((sc.collection for sc in bpy.data.scenes if sc.collection.as_pointer() == ptr), None)
+        if c is None:
+            return None
+        out.append(c)
+    return out
+
+
+def with_display(ob):
+    """[ob] and its display child, if it has one."""
+    d = display_child(ob)
+    return [ob] if d is None else [ob, d]
+
+
+def collections_of(ob):
+    """The collections ob is linked to, as ob.users_collection (which copies every collection's object list)."""
+    n = ob.name
+    return ([c for c in bpy.data.collections if c.objects.get(n) == ob] +
+            [s.collection for s in bpy.data.scenes if s.collection.objects.get(n) == ob])
 
 
 def surface_material(zebra):
@@ -296,6 +338,29 @@ def surface_material(zebra):
     return mat
 
 
+_GRID_QUADS = {}
+
+
+def _grid_mesh(me, verts, n):
+    """Fill an empty mesh with the (n + 1) x (n + 1) grid of verts (row by row, as tessellate gives them) and
+    its n x n quads, smooth shaded; numpy arrays instead of from_pydata's Python tuples (faster on imports)."""
+    g = _GRID_QUADS.get(n)
+    if g is None:
+        r = n + 1
+        i, j = np.meshgrid(np.arange(n), np.arange(n), indexing="ij")
+        a = (i * r + j).reshape(-1)
+        g = _GRID_QUADS[n] = (np.stack([a, a + r, a + r + 1, a + 1], 1).astype(np.int32).reshape(-1),
+                              np.arange(0, 4 * n * n, 4, dtype=np.int32))
+    quads, starts = g
+    me.vertices.add(len(verts))
+    me.vertices.foreach_set("co", np.asarray(verts, dtype=np.float32).reshape(-1))
+    me.loops.add(len(quads))
+    me.polygons.add(len(starts))
+    me.polygons.foreach_set("loop_start", starts)
+    me.polygons.foreach_set("vertices", quads)
+    me.update(calc_edges=True)
+
+
 def rebuild_display(ob):
     """Re-tessellate the display child from the cage."""
     if importing.TRIM_KEY in ob:
@@ -308,13 +373,11 @@ def rebuild_display(ob):
     r = TESS_STEPS + 1
     if disp is None or len(disp.data.vertices) != len(verts):
         me = bpy.data.meshes.new(ob.name + " surface")
-        faces = [(i * r + j, (i + 1) * r + j, (i + 1) * r + j + 1, i * r + j + 1)
-                 for i in range(TESS_STEPS) for j in range(TESS_STEPS)]
-        me.from_pydata(verts, [], faces)
-        me.shade_smooth()
+        _grid_mesh(me, verts, TESS_STEPS)
         if disp is None:
             disp = bpy.data.objects.new(ob.name + " surface", me)
-            for coll in ob.users_collection:
+            colls = new_cage_collections(ob)
+            for coll in (colls if colls is not None else collections_of(ob)):
                 coll.objects.link(disp)
             disp.parent = ob
             disp.matrix_parent_inverse = Matrix.Identity(4)
@@ -329,14 +392,14 @@ def rebuild_display(ob):
             disp.data = me
             bpy.data.meshes.remove(old)
     else:
-        disp.data.vertices.foreach_set("co", [c for v in verts for c in v])
+        disp.data.vertices.foreach_set("co", np.asarray(verts, dtype=np.float32).reshape(-1))
     if disp.name != ob.name + " surface":
         disp.name = ob.name + " surface"
     disp.data.normals_split_custom_set_from_vertices(normals)
     du_, dv_, ku_, kv_ = surf[0], surf[1], surf[2], surf[3]
     u0_, u1_, v0_, v1_ = ku_[du_], ku_[len(ku_) - du_ - 1], kv_[dv_], kv_[len(kv_) - dv_ - 1]
-    curveval.store_uv(disp.data, [(u0_ + (u1_ - u0_) * i / TESS_STEPS, v0_ + (v1_ - v0_) * j / TESS_STEPS)
-                                  for i in range(r) for j in range(r)])
+    gu, gv = np.meshgrid(np.linspace(u0_, u1_, r), np.linspace(v0_, v1_, r), indexing="ij")
+    curveval.store_uv(disp.data, np.stack([gu.reshape(-1), gv.reshape(-1)], 1))
     disp.data.update()
     _comb_cache.pop(ob.name, None)
     curveval.refresh_object(ob)
@@ -657,6 +720,9 @@ def create_cage(name, surf_world, collections):
     ob[CV_KEY] = [c for p in pts for c in p]
     ob.show_in_front = True
     set_controls(ob, False)          # Alias default: surface CVs and hulls are off
+    if len(_no_display_yet) > 10000:            # cages never displayed (temporary ones): do not keep them forever
+        _no_display_yet.clear()
+    _no_display_yet[(ob.name, ob.as_pointer())] = [(c.name, c.as_pointer()) for c in collections]
     return ob
 
 
@@ -912,7 +978,7 @@ def filter_area_pick(scene, view_layer):
             o = owner(ob)
             if o is None or matches(o, mode):
                 continue
-            for x in [o] + [c for c in o.children if c.get(DISPLAY_KEY)]:
+            for x in with_display(o):
                 if x.select_get(view_layer=view_layer):
                     x.select_set(False, view_layer=view_layer)
             if view_layer.objects.active is o:
@@ -974,7 +1040,7 @@ def _drop_hidden_from_box():
         return None
     vl = ctx.view_layer
     for o in owners - best:
-        for x in [o] + [c for c in o.children if c.get(DISPLAY_KEY)]:
+        for x in with_display(o):
             x.select_set(False)
         if vl.objects.active is o:
             vl.objects.active = None
