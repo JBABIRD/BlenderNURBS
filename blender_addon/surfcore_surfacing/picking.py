@@ -1327,6 +1327,60 @@ class SURFCORE_OT_move_pivot(bpy.types.Operator):
         return {'FINISHED'}
 
 
+def objects_named(context, text):
+    """The objects a name typed on Alias' prompt line names: each word an object name, * and ? as wildcards; display
+    children and hidden objects are left out. Objects of Reference layers are included here (Alias 2027.1 picks them
+    by name, alias_check/PICK_2027.md), but Blender cannot select them: Pick by Name reports them."""
+    import fnmatch
+    words = text.replace(",", " ").split()
+    out = []
+    for o in context.view_layer.objects:
+        if o.get("sc_display") or not o.visible_get():
+            continue
+        if any(fnmatch.fnmatchcase(o.name, w) for w in words) and o not in out:
+            out.append(o)
+    return out
+
+
+class SURFCORE_OT_pick_by_name(bpy.types.Operator):
+    """Pick by name, as on Alias' prompt line ("Use mouse or enter name of item to pick"): the named objects are
+    added to the picks; * and ? are wildcards, several names separated by spaces"""
+    bl_idname = "surfcore.pick_by_name"
+    bl_label = "Enter Name to Pick"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    text: StringProperty(name="Name", description="Object names; * and ? as wildcards")
+
+    def invoke(self, context, event):
+        self.text = ""
+        return context.window_manager.invoke_props_dialog(self, title="Enter name of item to pick")
+
+    def execute(self, context):
+        if context.mode != 'OBJECT':
+            bpy.ops.object.mode_set(mode='OBJECT')
+        named = objects_named(context, self.text)
+        obs = [o for o in named if not _unselectable(o)]
+        ref = len(named) - len(obs)
+        note = f"; {ref} on a Reference (unselectable) layer not picked (Alias would)" if ref else ""
+        if not obs:
+            self.report({'INFO'}, f"No pickable object named {self.text!r}{note}")
+            return {'CANCELLED'}
+        apply_pick(context, obs, "ADD")
+        context.view_layer.objects.active = obs[-1]
+        from . import remember_selection
+        remember_selection(context.view_layer)
+        self.report({'INFO'}, f"Picked {len(obs)} object(s) by name{note}")
+        return {'FINISHED'}
+
+
+def _unselectable(o):
+    """True if Blender will not select the object: its own or one of its collections' Disable Selection."""
+    if o.hide_select:
+        return True
+    from . import collections_of
+    return any(getattr(c, "hide_select", False) for c in collections_of(o))
+
+
 # --------------------------------------------------------------------------- the Pick tool
 
 class SURFCORE_TL_pick(bpy.types.WorkSpaceTool):
@@ -1346,6 +1400,7 @@ class SURFCORE_TL_pick(bpy.types.WorkSpaceTool):
          {"properties": [("kind", 'PICK'), ("button", 'MIDDLEMOUSE'), ("how", 'ADD')]}),
         ("surfcore.mouse", {"type": 'RIGHTMOUSE', "value": 'PRESS'},
          {"properties": [("kind", 'PICK'), ("button", 'RIGHTMOUSE'), ("how", 'REMOVE')]}),
+        ("surfcore.pick_by_name", {"type": 'TAB', "value": 'PRESS'}, None),
     )
 
     def draw_settings(context, layout, tool):
@@ -1361,6 +1416,8 @@ class SURFCORE_TL_pick(bpy.types.WorkSpaceTool):
 
 class SURFCORE_TL_pick_edit(SURFCORE_TL_pick):
     bl_context_mode = 'EDIT_MESH'
+    # Alias' CV / hull prompts take no names ("Use mouse to pick / unpick"); Tab keeps Blender's meaning here
+    bl_keymap = tuple(k for k in SURFCORE_TL_pick.bl_keymap if k[0] != "surfcore.pick_by_name")
 
 
 
@@ -1860,7 +1917,7 @@ class SURFCORE_OT_use_tool(bpy.types.Operator):
 
 CLASSES = (SurfcorePickOptions, SURFCORE_OT_pick_component, SURFCORE_OT_pick_locator, SURFCORE_OT_pick_reference,
            SURFCORE_OT_pick_all,
-           SURFCORE_OT_mouse, SURFCORE_OT_use_tool, SURFCORE_OT_pick_click, SURFCORE_OT_pick_visible, SURFCORE_OT_selection_set, SURFCORE_OT_pick_nothing, SURFCORE_OT_pick_mode, SURFCORE_OT_toggle_template,
+           SURFCORE_OT_mouse, SURFCORE_OT_use_tool, SURFCORE_OT_pick_click, SURFCORE_OT_pick_visible, SURFCORE_OT_selection_set, SURFCORE_OT_pick_nothing, SURFCORE_OT_pick_by_name, SURFCORE_OT_pick_mode, SURFCORE_OT_toggle_template,
            SURFCORE_OT_toggle_shade, SURFCORE_OT_controls, SURFCORE_OT_visibility, SURFCORE_OT_center_pivot,
            SURFCORE_OT_query_edit, SURFCORE_OT_transform_cv, SURFCORE_OT_move_pivot, SURFCORE_OT_type_transform)
 
