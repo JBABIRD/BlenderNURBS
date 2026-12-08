@@ -509,6 +509,15 @@ class SURFCORE_OT_curve_reverse(_Edit, bpy.types.Operator):
         return {'FINISHED'}
 
 
+def end_span_length(crv, at_end, n=400):
+    """Arc length of the curve's span at that end: Alias' Extend measures Percentage on it (alias_check/EXTEND_2027.md)."""
+    deg, k = crv[0], [float(x) for x in crv[1]]
+    ks = sorted(set(k[deg:len(k) - deg]))
+    a, b = (ks[-2], ks[-1]) if at_end else (ks[0], ks[1])
+    pts = np.array([_sc().curve_eval(crv, float(u), 0)[0] for u in np.linspace(a, b, n)])
+    return float(np.linalg.norm(np.diff(pts, axis=0), axis=1).sum())
+
+
 def extend_curve(crv, at_end, length, kind="EXTRAPOLATE", merge=True, span=None):
     """Alias Extend on a curve end. EXTRAPOLATE: the end span's polynomial carried on by `length` of arc
     (exact; checked in Alias, alias_check/EXTEND_2027.md); LINEAR: a straight line along the end tangent, merged as
@@ -526,7 +535,11 @@ def extend_curve(crv, at_end, length, kind="EXTRAPOLATE", merge=True, span=None)
         p_old = sc.curve_eval(crv, _domain(crv)[1] if at_end else _domain(crv)[0], 0)[0]
         u, _q = sc.curve_closest(ext, tuple(p_old))
         left, right = sc.curve_split(ext, _norm_param(ext, u))
-        return crv, (right if at_end else left)
+        piece = right if at_end else left
+        k = [float(x) for x in piece[1]]
+        lo, hi = k[piece[0]], k[-piece[0] - 1]
+        # Alias 2027.1: the extension is a curve of its own on 0 .. 1 (alias_check/EXTEND_2027.md)
+        return crv, (piece[0], [(x - lo) / (hi - lo) for x in k], piece[2], piece[3])
     a, b = _domain(crv)
     u = b if at_end else a
     p, d1 = sc.curve_eval(crv, u, 1)[:2]
@@ -567,7 +580,8 @@ class SURFCORE_OT_curve_extend(_Edit, bpy.types.Operator):
                               default="DISTANCE")
     length: FloatProperty(name="Distance", default=0.02, min=0.0, unit='LENGTH',
                           description="Arc length of the extension (Alias asks for it interactively)")
-    percentage: FloatProperty(name="Percentage", default=10.0, min=0.0, max=1000.0, subtype='PERCENTAGE')
+    percentage: FloatProperty(name="Percentage", default=10.0, min=0.0, max=1000.0, subtype='PERCENTAGE',
+                              description="Of the end span's arc length (Alias)")
     end: EnumProperty(name="End", items=[("PICKED", "Nearer the pick", "The end nearer to where the curve was picked "
                                                                         "(the curve's end if unknown)"),
                                          ("END", "End", ""), ("START", "Start", ""), ("BOTH", "Both", "")],
@@ -589,7 +603,6 @@ class SURFCORE_OT_curve_extend(_Edit, bpy.types.Operator):
         made = []
         for o in cs:
             c = world(o)
-            L = self.length if self.measurement == "DISTANCE" else _length(c) * self.percentage / 100.0
             ends = {"END": [True], "START": [False], "BOTH": [True, False]}.get(self.end)
             if ends is None:
                 where = _pick_where.get(o.name)
@@ -603,6 +616,8 @@ class SURFCORE_OT_curve_extend(_Edit, bpy.types.Operator):
                 ends = [at_end]
             try:
                 for at_end in ends:
+                    # Alias: Percentage of the end span's arc length
+                    L = self.length if self.measurement == "DISTANCE" else end_span_length(c, at_end) * self.percentage / 100.0
                     c, extra = extend_curve(c, at_end, L, self.extend_type, self.merge)
                     if extra is not None:
                         made.append(new_curve(context, o.name + " extension", extra, o))
