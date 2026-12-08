@@ -37,5 +37,12 @@ surfaces; Surfcore's surface Extend operator still has only Edge and Length.
 Linear (surface A, 20 mm, edge picked at v = 0.2): a new straight span, u knots 0 0 0 1 1 1 1.22173 (x3) (a triple knot
 at the old end, 1.22173 - 1 = 20 / |dS/du| at the v = 0 corner), each row continued along its end tangent with CVs at
 thirds; the rows end at x = 109.89533 (19.895 mm in x for every row, end row z -1.32636 at v = 0 and 3.01047 at v = 1).
-Why 19.895 mm (not 20 along the tangent: 19.94 / 19.97 mm on the two corner rows) is not found. Surfcore does not
-build Linear for surfaces.
+Why 19.895 mm (not 20 along the tangent: 19.94 / 19.97 mm on the two corner rows): see the rule below.
+
+Linear on surface B (20 mm, edge picked at v = 0.3): u knots 0 0 0 1 1 1 1.22222 (x3) (20 / 90, the v = 0 corner
+again), rows end at x = 107.13005, end row z 0, 15.71002, 31.42003, 47.13005 (CVs at thirds along each row's tangent).
+
+Rule (A and B exact): every CV row j goes on by h D_j (D_j = the row's end derivative, 3 (P3 - P2) here) with one
+h = length / the mean of |D_j| over all CV rows (B: 20 / 105.0786 = 0.190334; A: 20 / 90.4736). The new span's
+parameter length is length / |D_0| (the v = 0 corner, whichever point of the edge was picked). Surfcore v0.196.0 builds
+Linear for surfaces this way (smoke test; Extend Type option of the surface Extend operator).
