@@ -654,6 +654,31 @@ def t_curve_close_alias():
         G = np.array(R[6]).reshape(R[4], R[5], 3)
         errs.append(float(max(abs(G[-1, 0, 0] - xe), np.abs(G[-1, :, 2] - ze).max())) if R[4] == 4 else -1.0)
     check("Surface Extend as Alias: Extrapolate 20 mm, the step from the two corners, Alias' CVs", all(0 <= e < 1e-4 for e in errs), errs)
+    # Bevel as Alias (alias_check/BEVEL_2027.md): a 60 x 40 mm counter-clockwise rectangle, degree 1, defaults
+    rect = (1, [0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0], [(0, 0, 0), (60, 0, 0), (60, 40, 0), (0, 40, 0), (0, 0, 0)], None)
+    pcs, fr, bk = se.bevel_pieces(rect, (0, 0, 1), 1.0, 1.0, 10.0)
+    P = {nm: np.array(S[6]).reshape(S[4], S[5], 3) for nm, S in pcs}
+    Wb = np.array(pcs[0][1][7]).reshape(pcs[0][1][4], 4) if pcs[0][1][7] is not None else None
+    fb_want = [[(0, 0, 0), (0, -1 / 3, 1 / 3), (0, -2 / 3, 2 / 3), (0, -1, 1)], [(60, 0, 0), (60, -1, 1)][0:0]]
+    ok = (len(pcs) == 3 and P["FrontBevel"].shape == (25, 4, 3) and
+          np.abs(P["FrontBevel"][0] - np.array(fb_want[0])).max() < 1e-9 and
+          np.abs(P["FrontBevel"][4:7, 3] - [(60.5858, -1, 1), (61, -0.5858, 1), (61, 0, 1)]).max() < 1e-4 and
+          np.abs(P["FrontBevel"][4:7, 0] - [60, 0, 0]).max() < 1e-12 and
+          Wb is not None and abs(Wb[5, 0] - 0.804738) < 1e-6 and
+          np.abs(P["Extrusion"][0] - [(0, -1, 1), (0, -1, 13 / 3), (0, -1, 23 / 3), (0, -1, 11)]).max() < 1e-9 and
+          np.abs(P["BackBevel"][0, 3] - [0, 0, 12]).max() < 1e-12 and abs(bk[2][0][2] - 12) < 1e-12)
+    check("Bevel as Alias: front bevel out by the width, arcs at the corners, extrusion on the offset, total 12 mm",
+          ok, [P[k].shape for k in P])
+    notch = (1, [0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 5.0], [(0, 0, 0), (60, 0, 0), (60, 40, 0), (30, 20, 0), (0, 40, 0), (0, 0, 0)], None)
+    pcs, fr, bk = se.bevel_pieces(notch, (0, 0, 1), 1.0, 1.0, 10.0)
+    F = np.array(pcs[0][1][6]).reshape(pcs[0][1][4], 4, 3)
+    Wn = np.array(pcs[0][1][7]).reshape(pcs[0][1][4], 4)
+    v3 = [(61, 40.3784), (60.8055, 40.7031), (60.4719, 40.8817), (60.1382, 41.0602), (59.7602, 41.042), (59.4453, 40.8321)]
+    v0 = [(30.5547, 20.3698), (30.3698, 20.2465), (30.1849, 20.1233), (30, 20), (30, 20), (30, 20), (30, 20), (29.8151, 20.1233)]
+    ok = (F.shape == (43, 4, 3) and np.abs(F[10:16, 3, :2] - v3).max() < 1e-4 and np.abs(Wn[10:12, 0] - 0.905242).max() < 1e-6
+          and np.abs(F[18:26, 0, :2] - v0).max() < 1e-4 and np.abs(F[18:28, 3, :2] - [30, 21.2019]).max() < 1e-4)
+    check("Bevel as Alias: obtuse corners in two arcs, a concave corner fanned to the miter point (Alias' 43 x 4 CVs)",
+          ok, F.shape)
     made = []
     try:
         crv = mk("close_c", P1)
@@ -1446,9 +1471,10 @@ def t_bevel():
     c = ce.new_curve(ctx, "SMOKE_logo", sc.circle_open((0, 0, 0), (0.02, 0, 0), (0, 0, 1), 6, 1))
     pick([c])
     r, new = _new_surface(bpy.ops.surfcore.bevel, sc_view=(0, 0, 1))
-    zs = sorted(round(float(np.array(st.surface_world(o.name)[6])[:, 2].min()) / k, 3) for o in new)
-    check("Bevel: 5 surfaces, front at 0, back at -10 mm, caps trimmed", r == {'FINISHED'} and len(new) == 5
-          and zs[0] == -10.0 and zs[-1] == 0.0 and sum("sc_trim" in o for o in new) == 2, str(zs))
+    zs = [np.array(st.surface_world(o.name)[6])[:, 2] / k for o in new]
+    lo, hi = round(float(min(z.min() for z in zs)), 3), round(float(max(z.max() for z in zs)), 3)
+    check("Bevel (Alias): 5 surfaces, front at 0, 1 + 10 + 1 = 12 mm deep, caps trimmed", r == {'FINISHED'} and len(new) == 5
+          and {lo, hi} in ({0.0, 12.0}, {0.0, -12.0}) and sum("sc_trim" in o for o in new) == 2, (lo, hi))
 
 
 def t_variable_fillet():
