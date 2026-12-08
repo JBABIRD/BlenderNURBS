@@ -74,6 +74,18 @@ curve's direction, yet it is not mirror-symmetric although B is (B's CV 1 mirror
 (390.982, 4.966), Alias has 391.065): the uneven splits come from something else (perhaps Alias reverses a curve
 offset to the negative side and offsets it to the positive side; B with Flip against reversed B without Flip, both
 offset into the bump, would test that).
+Offset Mode Original (same session, on the reversed B above, Flip): 3 spans (the original's), the tolerance greyed
+out; CVs moved back (300,5) (318.1795,7.0054) (339.3652,46.6202) (360.6348,46.6202) (381.8205,7.0054) (400,5),
+mirror-symmetric. The rule above with the original's knots as the only breaks gives (318.1797,7.0033)
+(339.365,46.621) ...: 0.0021 mm off. Other sample counts are worse (5: 0.008, 8: 0.008, 100: 0.020), and so are
+the plain original parameter (6.9 mm), the original's knots (2.5), end tangents kept (2.0), one parameter
+correction (0.54) and the exact speed ratio instead of chords (0.021). Surfcore v0.173.0 builds Original this way.
+Offset Mode Explicit (same session, same curve): Explicit Control Options Degree Explicit 3 (or Min), Spans Explicit 1
+(or Max); with Spans 2: 2 spans, CVs 1 and 3 (moved back) (328.3102,13.0159) (371.6898,13.0159), symmetric (the
+middle CV was above the view). The rule with the break at the middle of the original's parameter (t = 1.5) and 6
+samples per span gives (328.3135,13.0058): 0.010 mm off; other total sample counts are worse (10: 0.033, 14: 0.022),
+and samples on the union of the original's knots and the break are 0.65 mm off. Surfcore v0.173.0 builds Explicit this
+way (Degree / Spans; the Min / Max choices are not built).
 Surfcore v0.170.0 uses this rule; it splits the worst span at its middle in t (so a curve needing splits differs
 from Alias' by a fraction of a mm; B still gets 6 spans).
 

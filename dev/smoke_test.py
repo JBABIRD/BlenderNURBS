@@ -6016,6 +6016,20 @@ def t_offset_alias_exact():
     e2 = float(np.abs(P2 - want2).max()) if P2.shape == want2.shape else 1e9
     check("Curve & COS Offset at tolerance 0.0025 mm: 2 spans, Alias' CVs (split at the middle of the parameter)",
           sp2 == 2 and e2 < 1.5e-4, (sp2, e2))
+    # Offset Mode Original on B (Alias 2027.1 UI, 2026-12-08, B reversed and moved; CVs as read, moved back)
+    r3, sp3, _d3 = ce.offset_fit(B, 5 * k, (0, 0, 1), 0.1 * k, mode="ORIGINAL")
+    want3 = np.array([(300, 5), (318.1795, 7.0054), (339.3652, 46.6202), (360.6348, 46.6202), (381.8205, 7.0054),
+                      (400, 5)])
+    P3 = np.array(r3[2])[:, :2] / k
+    e3 = float(np.abs(P3 - want3).max()) if P3.shape == want3.shape else 1e9
+    check("Curve & COS Offset Mode Original: B keeps its 3 spans, Alias' CVs within 0.003 mm", sp3 == 3 and e3 < 3e-3,
+          (sp3, e3))
+    # Offset Mode Explicit, degree 3, 2 spans (Alias 2027.1 UI, same session): CVs 1 and 3 (the middle one was off screen)
+    r4, sp4, _d4 = ce.offset_fit(B, 5 * k, (0, 0, 1), 0.1 * k, mode="EXPLICIT", degree=3, spans=2)
+    P4 = np.array(r4[2])[:, :2] / k
+    e4 = float(np.abs(P4[[1, 3]] - np.array([(328.3102, 13.0159), (371.6898, 13.0159)])).max()) if len(P4) == 5 else 1e9
+    check("Curve & COS Offset Mode Explicit 3 / 2 spans: 5 CVs, Alias' CVs 1 and 3 within 0.012 mm", sp4 == 2 and e4 < 0.012,
+          (sp4, e4))
 
 
 def t_cos_cos_trim():

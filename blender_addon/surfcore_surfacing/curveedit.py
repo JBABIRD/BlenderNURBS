@@ -536,7 +536,7 @@ class SURFCORE_OT_curve_extend(_Edit, bpy.types.Operator):
         return {'FINISHED'}
 
 
-def offset_fit(crv, dist, normal, tol, nseg=6):
+def offset_fit(crv, dist, normal, tol, nseg=6, mode="AUTOMATIC", degree=3, spans=1):
     """Planar offset as Alias' Curve & COS Offset (Automatic), alias_check/OFFSET_2027.md. Each span of the
     result covers a parameter interval of the original (its 'breaks', at first the original's knots); it is
     sampled at nseg equal steps of the original's parameter (Alias: 6), the samples being the exact offset
@@ -546,6 +546,9 @@ def offset_fit(crv, dist, normal, tol, nseg=6):
     Alias' knots and CVs (1e-5 mm) on its two recorded cases when the breaks are known. While a span is more
     than tol from the true offset it is split in two (the worst span first); Alias splits elsewhere than the
     middle (rule not found), so curves that need splits differ from Alias' by a fraction of a mm.
+    mode "ORIGINAL" (Alias' Offset Mode Original): the original's spans only, no splits and no tolerance (Alias'
+    CVs within 0.002 mm on its 3-span test); mode "EXPLICIT": the given degree and number of spans, the breaks
+    evenly spaced in the original's parameter (Alias' CVs within 0.01 mm on its test, degree 3, 2 spans).
     Returns (curve, spans, deviation)."""
     sc = _sc()
     deg = crv[0]
@@ -561,9 +564,10 @@ def offset_fit(crv, dist, normal, tol, nseg=6):
         return p, p + dist * np.cross(n, t)
 
     def fit(breaks):
+        ns = max(nseg, rdeg + 3)        # degree 3: Alias' 6; higher explicit degrees need more samples than CVs
         ts = [breaks[0]]
         for lo, hi in zip(breaks, breaks[1:]):
-            ts += list(np.linspace(lo, hi, nseg + 1)[1:])
+            ts += list(np.linspace(lo, hi, ns + 1)[1:])
         ts = np.array(ts)
         CO = [exact(u) for u in ts]
         C = np.array([c for c, _o in CO])
@@ -572,16 +576,16 @@ def offset_fit(crv, dist, normal, tol, nseg=6):
         do = np.linalg.norm(np.diff(O, axis=0), axis=1)
         ratio = np.where(dc > 1e-300, do / np.maximum(dc, 1e-300), 1.0)
         us = a + np.concatenate([[0.0], np.cumsum(np.diff(ts) * ratio)])
-        ku = list(us[::nseg])
-        knots = [ku[0]] * deg + ku + [ku[-1]] * deg
-        A = basis_matrix(knots, deg, us)
+        ku = list(us[::ns])
+        knots = [ku[0]] * rdeg + ku + [ku[-1]] * rdeg
+        A = basis_matrix(knots, rdeg, us)
         m = A.shape[1]
         Q = np.zeros((m, 3))
         Q[0], Q[-1] = O[0], O[-1]
         if m > 2:
             rhs = O - np.outer(A[:, 0], O[0]) - np.outer(A[:, -1], O[-1])
             Q[1:-1] = np.linalg.lstsq(A[:, 1:-1], rhs, rcond=None)[0]
-        res = (deg, [float(x) for x in knots], [tuple(map(float, q)) for q in Q], None)
+        res = (rdeg, [float(x) for x in knots], [tuple(map(float, q)) for q in Q], None)
         devs = []
         for j in range(len(ku) - 1):
             worst = 0.0
@@ -592,22 +596,26 @@ def offset_fit(crv, dist, normal, tol, nseg=6):
             devs.append(worst)
         return res, devs
 
+    rdeg = deg
     breaks = sorted(set(float(x) for x in crv[1][deg:len(crv[1]) - deg]))
+    if mode == "EXPLICIT":
+        rdeg = max(1, int(degree))
+        breaks = [float(x) for x in np.linspace(a, b, max(1, int(spans)) + 1)]
     while True:
         res, devs = fit(breaks)
         dev = max(devs)
-        if dev <= tol or len(breaks) > 256:
+        if mode in ("ORIGINAL", "EXPLICIT") or dev <= tol or len(breaks) > 256:
             return res, len(breaks) - 1, dev
         j = int(np.argmax(devs))
         breaks.insert(j + 1, 0.5 * (breaks[j] + breaks[j + 1]))
 
 
-def offset_curve(c, d, nrm, tol):
+def offset_curve(c, d, nrm, tol, mode="AUTOMATIC", degree=3, spans=1):
     """(offset curve, report) of a world-space curve: the tolerance fit for clamped curves, else the core's."""
     from .curves import _clamped
     if _clamped(c[0], c[1]):
-        r, spans, dev = offset_fit(c, d, nrm, tol)
-        return r, f"{spans} span(s), deviation {{mm}} mm|{dev}"
+        r, n, dev = offset_fit(c, d, nrm, tol, mode=mode, degree=degree, spans=spans)
+        return r, f"{n} span(s), deviation {{mm}} mm|{dev}"
     return _sc().curve_offset(c, d, nrm), ""
 
 
@@ -626,7 +634,8 @@ def update_offset_build(ob, spec):
     n = np.array(_plane_normal(c, None) if _is_planar(c) else n0, dtype=np.float64)
     if float(np.dot(n, n0)) < 0:
         n = -n
-    r, _note = offset_curve(c, spec["distance"], tuple(map(float, n)), spec.get("tol", 1e-4))
+    r, _note = offset_curve(c, spec["distance"], tuple(map(float, n)), spec.get("tol", 1e-4),
+                            spec.get("mode", "AUTOMATIC"), spec.get("degree", 3), spec.get("spans", 1))
     replace_curve(ob, r)
 
 
@@ -643,6 +652,13 @@ class SURFCORE_OT_curve_offset(_Edit, bpy.types.Operator):
     tolerance with as few spans as the original allows"""
     bl_idname = "surfcore.curve_offset"
     bl_label = "Curve & COS Offset"
+    mode: EnumProperty(name="Offset Mode", items=[
+        ("AUTOMATIC", "Automatic", "As few spans as the deviation tolerance allows, starting from the original's "
+                                   "spans (Alias default)"),
+        ("EXPLICIT", "Explicit", "The degree and number of spans given below"),
+        ("ORIGINAL", "Original", "The original's degree and spans; the tolerance is not used")], default="AUTOMATIC")
+    degree: IntProperty(name="Degree", default=3, min=1, max=9, description="Explicit mode (Alias default 3)")
+    spans: IntProperty(name="Spans", default=1, min=1, max=256, description="Explicit mode (Alias default 1)")
     distance: FloatProperty(name="Offset Distance", default=0.005, unit='LENGTH',
                             description="Alias default 5 mm")
     flip: BoolProperty(name="Flip Offset", default=False)
@@ -669,13 +685,14 @@ class SURFCORE_OT_curve_offset(_Edit, bpy.types.Operator):
             nrm = _plane_normal(c, context, self)
             for d in ([d0, -d0] if self.both else [d0]):
                 try:
-                    r, note = offset_curve(c, d, nrm, self.tolerance)
+                    r, note = offset_curve(c, d, nrm, self.tolerance, self.mode, self.degree, self.spans)
                     if note:
                         info.append(note.replace("{mm}", f"{note_mm(note, self._mm(context))}"))
                     ob = new_curve(context, "offset", r, o)
                     if self.history:
                         ob[BUILD_KEY] = json.dumps({"tool": "OFFSET_CURVE", "curves": [o.name], "surfaces": [],
-                                                    "distance": d, "normal": list(nrm), "tol": self.tolerance})
+                                                    "distance": d, "normal": list(nrm), "tol": self.tolerance,
+                                                    "mode": self.mode, "degree": self.degree, "spans": self.spans})
                     made.append(ob)
                 except (ValueError, np.linalg.LinAlgError) as e:
                     self.report({'WARNING'}, f"{o.name}: {e}")
@@ -683,6 +700,22 @@ class SURFCORE_OT_curve_offset(_Edit, bpy.types.Operator):
         if info:
             self.report({'INFO'}, "Offset: " + "; ".join(i.split("|")[0] for i in info))
         return {'FINISHED'} if made else {'CANCELLED'}
+
+    def draw(self, context):
+        """As Alias' option window: Degree / Spans only in Explicit mode, the tolerance only in Automatic."""
+        lay = self.layout
+        lay.use_property_split = True
+        lay.prop(self, "mode")
+        lay.prop(self, "distance")
+        lay.prop(self, "flip")
+        if self.mode == "EXPLICIT":
+            lay.prop(self, "degree")
+            lay.prop(self, "spans")
+        col = lay.column()
+        col.active = self.mode == "AUTOMATIC"
+        col.prop(self, "tolerance")
+        lay.prop(self, "both")
+        lay.prop(self, "history")
 
     @staticmethod
     def _mm(context):
