@@ -8,6 +8,8 @@ Status: [x] built and checked (against Alias where noted), [p] first working pro
 
 Packages (`surfcore_surfacing-<version>-windows-x64.zip`, with a `.sha256`) are saved in the project folder and copied to the maintainer's shared folder.
 
+**v0.207.0 (2026-12-08): Bevel refinement order as Alias 2027.1** (alias_check/BEVEL_2027.md, E): one span split at a time (the worst over the whole curve, then measured again), the 0.1 mm tolerance fixed for any width: Alias' 26 knots and its CVs at Bevel Width 5 (smoke test).
+
 **v0.206.0 (2026-12-08): Bevel of curves of degree > 1 exact as Alias 2027.1** (alias_check/BEVEL_2027.md, E): the offset edge is the curve's control polygon moved out by the width (miter points), the curve refined at the worst sixth of every span where that misses the exact offset by more than 0.1 mm; the pieces are ruled, cubic across. Alias' knots and CVs to 5e-6 mm (smoke test).
 
 **v0.205.0 (2026-12-08): Bevel with nested curves as Alias 2027.1** (alias_check/BEVEL_2027.md, D): a curve inside another is no longer a hole; every picked curve is bevelled on its own (its right-hand normal, offset outward, its own caps), as Alias does. Rebuild Curve reports a closed curve's spans per period. Smoke test.
