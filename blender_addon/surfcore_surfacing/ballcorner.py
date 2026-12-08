@@ -162,9 +162,66 @@ class _Side:
             self.al = (v0, v1)
             self.cP = u0 if eP == "U0" else u1
             self.cW = u1 if eP == "U0" else u0
+        self._cache = {}
+
+    def _raw(self, a, c):
+        return (a, c) if self.along_u else (c, a)
 
     def uv(self, a, c):
-        return (a, c) if self.along_u else (c, a)
+        """The parameters of the point at across parameter c in the section through the contact point at a (the
+        plane square to the contact line there). For most fillets that is the isoparm; a fillet with a slanted
+        end (one input runs on past the other's edge) spreads its stations along each edge separately, so its
+        isoparms run askew (v0.213.0)."""
+        if abs(c - self.cP) < 1e-12:
+            return self._raw(a, c)
+        return self._raw(self._sec(a, c), c)
+
+    def _contact(self, a):
+        """Contact point and unit tangent at a."""
+        lo, hi = self.al
+        h = 1e-6 * (hi - lo)
+        a2 = a + h if a + h <= hi else a - h
+        C, C2 = _pts(self.sc, self.F, [self._raw(a, self.cP), self._raw(a2, self.cP)])
+        T = (C2 - C) / (a2 - a)
+        n = float(np.linalg.norm(T)) or 1.0
+        return C, T / n, n
+
+    def _sec(self, a, c):
+        key = (round(float(a), 13), round(float(c), 13))
+        hit = self._cache.get(key)
+        if hit is not None:
+            return hit
+        lo, hi = self.al
+        h = 1e-6 * (hi - lo)
+        C, T, _n = self._contact(a)
+        t = float(a)
+        for _ in range(30):
+            t2 = t + h if t + h <= hi else t - h
+            p, p2 = _pts(self.sc, self.F, [self._raw(t, c), self._raw(t2, c)])
+            f = float((p - C) @ T)
+            df = float((p2 - p) @ T) / (t2 - t)
+            if abs(df) < 1e-15:
+                break
+            tn = min(max(t - f / df, lo), hi)
+            done = abs(tn - t) < 1e-13 * (hi - lo)
+            t = tn
+            if done:
+                break
+        self._cache[key] = t
+        return t
+
+    def station(self, p):
+        """The contact parameter whose section passes through the point p."""
+        lo, hi = self.al
+        a = self.ac(self.sc.surface_closest(self.F, tuple(map(float, p)))[:2])[0]
+        for _ in range(30):
+            C, T, speed = self._contact(a)
+            an = min(max(a + float((np.asarray(p) - C) @ T) / speed, lo), hi)
+            done = abs(an - a) < 1e-13 * (hi - lo)
+            a = an
+            if done:
+                break
+        return a
 
     def ac(self, uv):
         return (uv[0], uv[1]) if self.along_u else (uv[1], uv[0])
@@ -203,8 +260,8 @@ def top_curve(sc, F3, e3, A_a, A_b, n=61):
     (x along e3, across its section; y up from e3) a cubic with flat ends. (uv polyline, points, a uv in the
     piece between it and e3)."""
     s3 = _Side(sc, F3, e3)
-    ua = s3.ac(sc.surface_closest(F3, tuple(map(float, A_a)))[:2])
-    ub = s3.ac(sc.surface_closest(F3, tuple(map(float, A_b)))[:2])
+    ua = (s3.station(A_a), s3.ac(sc.surface_closest(F3, tuple(map(float, A_a)))[:2])[1])
+    ub = (s3.station(A_b), s3.ac(sc.surface_closest(F3, tuple(map(float, A_b)))[:2])[1])
     sgn = 1.0 if ub[0] >= ua[0] else -1.0
     s_al, t_al = s3.along_table(ua[0], sgn)
     W = _interp(ub[0], t_al, s_al)
@@ -232,8 +289,7 @@ def side_curve(sc, side, P, A, other_A, ratio, R=None, K=None, n=61):
     """The side edge on one fillet: (uv polyline on the fillet, 3D points, B, its uv, contact tangent toward
     the corner, setback d from the station of A along the contact line). d = ratio x R from K (the corner
     of the contact lines; without K from A's station), R by default the fillet's radius."""
-    uA = sc.surface_closest(side.F, tuple(map(float, A)))
-    aA = side.ac((uA[0], uA[1]))[0]
+    aA = side.station(A)
     C = side.at(aA, side.cP)
     r = R or side.radius(aA)
     d = ratio * r
@@ -245,7 +301,7 @@ def side_curve(sc, side, P, A, other_A, ratio, R=None, K=None, n=61):
         sgn = -1.0
     s_al, t_al = side.along_table(aA, sgn)
     if K is not None:                              # measured from the corner of the contact lines
-        aK = side.ac(sc.surface_closest(side.F, tuple(map(float, K)))[:2])[0]
+        aK = side.station(K)
         if (aK - aA) * sgn >= 0:
             sK = _interp(aK, t_al, s_al)
         else:

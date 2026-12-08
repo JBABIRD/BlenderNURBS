@@ -13,3 +13,8 @@ Test: the Ball Corner part (three 10 mm fillets made with the surface_fillet rec
 three fillets, Accept, base Fillet_srf#3 (Accept: nothing), then Fillet_srf#2 (Accept: the Build prompt). Nothing
 was built. Probably the blends must cross each other (untrimmed, overlapping in the corner), or Build is elsewhere;
 not tried further. Surfcore's Corner Blend still runs Corner Fill (three degree-7 patches).
+
+Second try (2026-12-09): three untrimmed 10 mm fillets (Trim Off) overlapping in the box corner, picked (Shift+click
+adds), Accept; base surface: Fillet_srf#2 (Accept: nothing), the floor (not taken), Fillet_srf (Accept: "Change
+parameters, then click Build."). No Build button showed; Update stayed disabled; Next built nothing. The API docs
+of the Alias MCP have no entry for Corner Blend. Still no result to compare.
