@@ -1986,7 +1986,9 @@ class SURFCORE_OT_curve_project_tangent(bpy.types.Operator):
     bl_options = {'REGISTER', 'UNDO'}
     # Alias' Project Tangent Adjustment window (alias_check/PROJECT_TANGENT_2027.md). Measured in Alias: the default
     # (Tangent, Normal, Scale 1, Rotation 0, Tangent Angle 0) projects the end tangent into the tangent plane, length
-    # kept. The other settings follow their names; what Alias does with them exactly is not measured.
+    # kept; Scale multiplies the tangent, Rotation turns it about the normal Su x Sv (right-handed), Tangent Angle
+    # turns it about the surface's U direction (right-handed), Align U gives Alias' result. Not matched: Align V's
+    # sign, Normal / Reverse (Alias then lays the tangent along the normal), Curvature (Alias 5 % more curvature).
     control: EnumProperty(name="Transform Control", items=[
         ("TANGENT", "Tangent", "Move the second CV from the end: the end tangent lies in the surface's tangent plane"),
         ("CURVATURE", "Curvature", "Also move the third CV: the curve's curvature across the surface equals the "
@@ -2002,8 +2004,8 @@ class SURFCORE_OT_curve_project_tangent(bpy.types.Operator):
     rotation: FloatProperty(name="Rotation", default=0.0, soft_min=-180.0, soft_max=180.0,
                             description="Turn the tangent about the surface normal (degrees)")
     tangent_angle: FloatProperty(name="Tangent Angle", default=0.0, soft_min=-90.0, soft_max=90.0,
-                                 description="Lift the tangent out of the tangent plane, towards the surface normal "
-                                             "(degrees)")
+                                 description="Turn the tangent out of the tangent plane about the surface's U "
+                                             "direction (degrees, as Alias)")
     keep_length: BoolProperty(name="Keep tangent length", default=True)
 
     def draw(self, context):
@@ -2053,10 +2055,10 @@ class SURFCORE_OT_curve_project_tangent(bpy.types.Operator):
             if abs(self.rotation) > 0:
                 a = math.radians(self.rotation)
                 tp = tp * math.cos(a) + np.cross(n, tp) * math.sin(a)
-            side = 1.0 if np.dot(t, n) >= 0 else -1.0
-            if abs(self.tangent_angle) > 0:
+            if abs(self.tangent_angle) > 0:          # as Alias: a right-handed turn about the U direction
                 a = math.radians(self.tangent_angle)
-                tp = tp * math.cos(a) + n * side * math.sin(a)
+                ax = su / max(np.linalg.norm(su), 1e-300)
+                tp = tp * math.cos(a) + np.cross(ax, tp) * math.sin(a) + ax * np.dot(ax, tp) * (1.0 - math.cos(a))
             proj = np.linalg.norm(t - n * np.dot(t, n))
             ln = length if self.keep_length or self.align != "NORMAL" else float(proj)
             p[i0] = np.array(D[0][0])

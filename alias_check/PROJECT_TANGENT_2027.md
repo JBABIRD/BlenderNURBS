@@ -33,3 +33,39 @@ measured.
 
 An earlier attempt was cut short: deleting a test curve over the API while the tool still held it crashed Alias
 (Emergency Save; the stage was saved and reopened).
+
+## Doubly curved surface and the options (Alias 2027.1, 2026-12-08; UI run, CVs read over the API)
+
+Test 3's surface and curve built again over the API, translated by (220, -560, 0) mm (`pt3_srf`, `pt3_crv`; the
+numbers below are moved back). Clicks found with `AlWindow.map_to_world_space` (three rays give the pinhole; screen
+pixel = (x, 1555 - y) for the maximised Persp window). Fresh start from the option box: Scale 1, Rotation 0,
+Tangent Angle 0; picks: the curve near its end, then the surface's v = 1 edge. Tangent Stats Position
+(260, -500, 17.664): the curve end.
+
+Results (third CV; the end (40, 60, 17.664) and the first two CVs stay unless said):
+- Default: (26.037187, 31.191216, 17.489133). The end tangent keeps its length (32.0146 of 32.0156) and lies in a
+  plane whose normal is 0.45 deg from the exact one at the end (it is the exact normal at (u, v) = (0.408, 0.610),
+  not at (0.4, 0.6)): Alias' frame at the end is approximate (perhaps from the display tessellation; this would also
+  explain the scattered runs of 2026-12-07). Surfcore (exact plane): 0.25 mm off.
+- Scale 1.5: (19.055781, 16.786824, 17.4017): the tangent exactly 1.5 times as long.
+- Rotation 30: (41.969024, 28.214963, 20.945936): turned by 30.000 deg, length kept, right-handed about an axis 1 deg
+  from the exact normal Su x Sv.
+- Tangent Angle 10 / 20 / 45: (27.115973, 31.18323, 12.564314) / (28.177277, 32.050827, 7.712655) /
+  (30.546376, 37.814372, -3.146558): a right-handed turn by the angle about the surface's **U direction** (the fitted
+  axis is 0.33 deg from Su; the tangent here runs mostly along V, so the angle between old and new tangent is only
+  9.04 / 18.07 / 40.56 deg), lifting the forward tangent (end minus third CV) towards Su x Sv; the length shrinks by
+  0.12 / 0.24 / 0.50 % (not explained).
+- Transform Control Curvature: the CV before (index 1) moves from (0, 10, 57.664) to (13.170155, 4.386854,
+  6.762657), 2.4 deg off the normal direction; the curve's normal curvature at the end is then -0.006703 / mm against
+  the surface's -0.006387 in that direction (4.9 % more; also at the shifted frame). Rule not found.
+- Tangent Align U: (8.60802, 60.052055, 11.380874): forward tangent along +Su (1.1 deg off), length kept.
+  Tangent Align V: (39.997959, 91.883247, 14.766536): forward tangent along **-Sv**, although the old tangent ran
+  along +Sv (so the sign is not "nearest to the old tangent"); length kept.
+- Choosing Tangent Align Normal again (after V) lays the tangent along the surface normal (+n, length kept: third CV
+  (46.829857, 57.15923, -13.484391)); Reverse flips it (-n: (33.170143, 62.84077, 48.812391)) and back. The tool's
+  starting state is the in-plane projection although the list shows Normal. Reverse did not change Align V's result.
+
+Surfcore v0.186.0: Tangent Angle turns about the U direction as measured (before: lifted towards the normal on the
+curve's side, which here had the opposite sign). Scale, Rotation and Align U already agreed. Left as before (one
+case is not enough to settle the signs): Align V, Normal / Reverse, Curvature. Smoke test "Project Tangent Alias
+options" (directions within 1.2 deg, which covers Alias' frame offset; measured 0.45 / 0.08 / 0.38 deg).
