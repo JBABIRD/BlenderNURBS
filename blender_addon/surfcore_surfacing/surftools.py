@@ -652,8 +652,59 @@ def _profile_piece(sc, curves, spec):
     prof, pj = _join_chain(sc, curves[:n])
     path, qj = _join_chain(sc, curves[n:])
     S = sc.surface_rail1(prof, path, 1.0)
+    alias = spec.get("rule") == "ALIAS2027"     # v0.211.0 (alias_check/PROFILE_2027.md); older builds unchanged
+    if alias and len(set(path[1][path[0]:len(path[1]) - path[0]])) == 2:
+        S = _profile_single_span(sc, prof, path, S)
     i, j = spec.get("piece", (0, 0))
-    return _piece_of(sc, _piece_of(sc, S, "u", pj, i), "v", qj, j)
+    S = _piece_of(sc, _piece_of(sc, S, "u", pj, i), "v", qj, j)
+    return _transposed(S) if alias else S       # Alias: U along the path
+
+
+def _profile_single_span(sc, prof, path, S):
+    """Alias 2027.1's Profile along a one-span path: the exact sections (the profile carried on the path's
+    rotation-minimizing frame) at 6 even steps of the path's parameter, each profile CV's track fitted by least
+    squares with the end sections kept (within 0.005 mm of Alias on three paths; paths of several spans: Alias
+    interpolates at the Greville points as surface_rail1 does). S: surface_rail1's result (U the profile)."""
+    if prof[3] is not None or path[3] is not None:
+        return S
+    from .fflange import _basis
+    deg, kn = path[0], path[1]
+    ta, tb = kn[deg], kn[-deg - 1]
+    steps, every = 1200, 240
+    ts = np.linspace(ta, tb, steps + 1)
+    X, Tg = [], []
+    for t in ts:
+        d = sc.curve_eval(path, float(t), 1)
+        X.append(np.array(d[0], float))
+        Tg.append(np.array(d[1], float) / np.linalg.norm(d[1]))
+    r = np.cross(Tg[0], (1.0, 0.0, 0.0) if abs(Tg[0][0]) < 0.9 else (0.0, 1.0, 0.0))
+    r /= np.linalg.norm(r)
+    frames = [np.column_stack([Tg[0], r, np.cross(Tg[0], r)])]
+    for k in range(steps):                      # double reflection (Wang et al.)
+        v1 = X[k + 1] - X[k]
+        c1 = float(v1 @ v1)
+        if c1 < 1e-300:
+            frames.append(frames[-1])
+            continue
+        rl = r - (2.0 / c1) * float(v1 @ r) * v1
+        tl = Tg[k] - (2.0 / c1) * float(v1 @ Tg[k]) * v1
+        v2 = Tg[k + 1] - tl
+        c2 = float(v2 @ v2)
+        r = rl - (2.0 / c2) * float(v2 @ rl) * v2 if c2 > 1e-300 else rl
+        r = r - Tg[k + 1] * float(r @ Tg[k + 1])
+        r /= np.linalg.norm(r)
+        frames.append(np.column_stack([Tg[k + 1], r, np.cross(Tg[k + 1], r)]))
+    idx = list(range(0, steps + 1, every))
+    du, dv, ku, kv, nu, nv = S[:6]
+    G = np.array(S[6], float).reshape(nu, nv, 3)
+    A = _basis(kv, dv, [ts[k] for k in idx])
+    out = G.copy()
+    for j in range(nu):
+        c = G[j][0] - X[0]                      # the profile CV relative to the path's start
+        Y = np.array([X[k] + frames[k] @ (frames[0].T @ c) for k in idx])
+        R = Y - np.outer(A[:, 0], G[j][0]) - np.outer(A[:, -1], G[j][-1])
+        out[j][1:-1] = np.linalg.lstsq(A[:, 1:-1], R, rcond=None)[0]
+    return (du, dv, ku, kv, nu, nv, [tuple(map(float, q)) for q in out.reshape(-1, 3)], None)
 
 
 def _tube_flange(sc, crv, surf, spec):
@@ -1237,8 +1288,8 @@ class SURFCORE_OT_profile(_CurveTool, bpy.types.Operator):
         names = [o.name for o in cs]
         npath = len(cs) - self.profiles
         groups = [[cs[0], i, j] for i in range(self.profiles) for j in range(npath)]
-        return self.run(context, lambda g: {"tool": "PROFILE", "curves": names, "profiles": self.profiles,
-                                            "piece": [g[1], g[2]]}, "profile", groups)
+        return self.run(context, lambda g: {"tool": "PROFILE", "rule": "ALIAS2027", "curves": names,
+                                            "profiles": self.profiles, "piece": [g[1], g[2]]}, "profile", groups)
 
 
 CONT_ITEMS = [("G0", "G0 Position", ""), ("G1", "G1 Tangent", ""), ("G2", "G2 Curvature", "")]
