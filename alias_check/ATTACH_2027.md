@@ -37,3 +37,13 @@ The catalogue's earlier note (2026-11-11: touching 1-span curves gave 7 CVs with
 for Blend in 2027.1 (that run was probably a plain C0 join, as Surfcore's Join Curves; not repeated).
 Surfcore v0.191.0: `surfcore.curve_attach` (the palette's Attach for curves) with these options; Join Curves (C0,
 the joint halfway) stays.
+
+## Surfaces (2026-12-08): the curve rule on every CV row
+
+Two bicubic one-span patches, CVs (30 i, 30 j, z) with z1 = [0 5 8 3] [4 12 10 6] [2 9 14 8] [0 6 10 5] (x 0..90)
+and z2 = [1 4 9 4] [-3 4 9 4] [1 7 12 6] [0 3 6 2] (x 110..200), 20 mm apart; defaults (Blend); picked on the
+facing edges (a pick must hit a drawn edge in wireframe). Result `at1_srf` (the first surface's name): u knots
+0 0 0 1 2 2 2, 5 x 4 CVs: the first patch's rows x = 0, 30; a row at x = 100 with z 0.5 5 9.5 4.5 (the midpoints of
+the two edge rows); the second patch's rows x = 170, 200. So Blend for surfaces is Blend for curves on every CV row
+across the joint. Not measured for surfaces: Bias, Insert Spans, Connect, different knots along the edge.
+Surfcore v0.192.0: `surfcore.surface_attach` with the same options (the closest edges are joined).

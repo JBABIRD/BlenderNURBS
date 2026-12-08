@@ -36,3 +36,16 @@ end speed, mean speed, the closing piece's arc length, peak curvature (Alias' h 
 lowest peak curvature), speed matching.
 
 Not measured: degrees other than 3 (Surfcore adds `degree` closing spans), rational curves, Close on surfaces.
+
+## Surfaces (2026-12-08): the curve rule on every CV row
+
+Surface: c1's CVs along u, each moved up by z = 0, 8, 22, 30 along v (7 x 4 CVs, u knots 0 0 0 1 2 3 4 4 4, v one
+span). A click on a drawn edge closes the direction across that edge (a click on the v = 0 edge closed V, on the
+u = 0 edge U).
+- Preserve Shape off (default): U periodic, the same CVs, uniform knots -2 .. 9 (7 spans): Close for curves on every row.
+- Preserve Shape on (it had been left on from the curve test): U periodic with c1's closing CVs on every row (h = 0.05,
+  first CV (-6.075, 3.15, 0.0125) + z), i.e. the curve rule with one h for all rows; V (a straight one-span direction,
+  z 0 10 20 30 on that run) became periodic on knots -2 .. 6 with z -30 0 30 60: the same blossom rule with h = 1.
+Surfcore v0.192.0: `surfcore.surface_close` (Direction U / V, Preserve Shape) does this on every row (the common h of
+Preserve Shape: the mean of the rows' curve rule); a periodic surface is opened again. Not compared: h on surfaces
+other than these, rational surfaces.

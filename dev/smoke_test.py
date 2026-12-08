@@ -594,6 +594,56 @@ def t_curve_close_alias():
     errs.append(("reversed", float(np.abs(np.array(R[2])[::-1] - np.array(cases[0][3])).max())))
     check("Attach as Alias: Blend (bias 0.5 / 1, Insert Spans) and Connect, Alias' knots and CVs",
           all(0 <= e < 1e-5 for _, e in errs), errs)
+    # Insert / Detach on a surface isoparm as Alias: bicubic, u knots 0 1 3 (2 spans), v 0 1
+    se = sys.modules[M + ".surfedit"]
+    Zs = [[0, 5, 8, 3], [4, 12, 10, 6], [2, 9, 14, 8], [0, 6, 10, 5], [1, 4, 7, 2]]
+    S = (3, 3, [0.0] * 4 + [1.0] + [3.0] * 4, [0.0] * 4 + [1.0] * 4, 5, 4,
+         [(30.0 * i, 30.0 * j, float(Zs[i][j])) for i in range(5) for j in range(4)], None)
+    R = se.surface_insert(S, "U", 2.0)
+    xs = [round(R[6][i * 4][0], 4) for i in range(R[4])]
+    z1 = [round(q[2], 4) for q in R[6][8:12]]
+    check("Surface Insert as Alias: knot at u = 2 with the knots kept, Alias' CVs",
+          sorted(set(R[2])) == [0, 1, 2, 3] and xs == [0, 30, 50, 80, 105, 120] and z1 == [2.6667, 10.0, 12.6667, 7.3333],
+          (R[2], xs, z1))
+    t = 1.369567 / 3.0
+    A, B = se.surface_detach(S, "U", t)
+    ka, kb = sorted(set(round(x, 5) for x in A[2])), sorted(set(round(x, 5) for x in B[2]))
+    ea = max(abs(A[6][i * 4][0] - x) + abs(A[6][i * 4][2] - z) for i, (x, z) in
+             enumerate([(0, 0), (30, 4), (43.69567, 3.08696), (57.39134, 2.17391), (61.1501, 1.94225)]))
+    eb = max(abs(B[6][i * 4][0] - x) + abs(B[6][i * 4][2] - z) for i, (x, z) in
+             enumerate([(61.1501, 1.94225), (77.73279, 0.92025), (95.5435, 0.18478), (120, 1)]))
+    check("Surface Detach as Alias: knots 0 1 1.369567 and 0 1.630433 (not scaled), Alias' CVs",
+          ka == [0, 1, 1.36957] and kb == [0, 1.63043] and max(ea, eb) < 1e-4, (ka, kb, ea, eb))
+    # Attach for surfaces (Blend defaults): two bicubic patches 20 mm apart, Alias' result
+    z1 = [[0, 5, 8, 3], [4, 12, 10, 6], [2, 9, 14, 8], [0, 6, 10, 5]]
+    z2 = [[1, 4, 9, 4], [-3, 4, 9, 4], [1, 7, 12, 6], [0, 3, 6, 2]]
+    k1 = [0.0] * 4 + [1.0] * 4
+    S1 = (3, 3, k1, k1, 4, 4, [(30.0 * i, 30.0 * j, float(z1[i][j])) for i in range(4) for j in range(4)], None)
+    S2 = (3, 3, k1, k1, 4, 4, [(110 + 30.0 * i, 30.0 * j, float(z2[i][j])) for i in range(4) for j in range(4)], None)
+    want = [[0, 5, 8, 3], [4, 12, 10, 6], [0.5, 5, 9.5, 4.5], [1, 7, 12, 6], [0, 3, 6, 2]]
+    xs = [0, 30, 100, 170, 200]
+    errs = []
+    for nm, a_, b_ in (("as picked", S1, S2), ("the other way", S2, S1)):
+        R = se.attach_surfaces(a_, b_)
+        G = np.array(R[6]).reshape(R[4], R[5], 3)
+        if nm == "the other way":
+            G = G[::-1]
+        W = np.array([[(xs[i], 30.0 * j, want[i][j]) for j in range(4)] for i in range(5)])
+        errs.append((nm, R[4], sorted(set(R[2])), float(np.abs(G - W).max()) if G.shape == W.shape else -1.0))
+    check("Surface Attach as Alias: Blend joins the edge rows (one middle row, knots 0 1 2), Alias' CVs",
+          all(e[1] == 5 and e[2] == [0, 1, 2] and 0 <= e[3] < 1e-9 for e in errs), errs)
+    # Close for surfaces: the curve rule on every row (Alias: c1's CVs with z + 0 / 8 / 22 / 30 along v)
+    Sc = (3, 3, kn1, [0.0] * 4 + [1.0] * 4, 7, 4, [(P1[i][0], P1[i][1], P1[i][2] + zv) for i in range(7) for zv in (0, 8, 22, 30)],
+          None)
+    R = se.surface_close(Sc, "U")
+    Ro = se.surface_close(R, "U")
+    Rp = se.surface_close(Sc, "U", preserve=True)
+    G = np.array(Rp[6]).reshape(Rp[4], Rp[5], 3)
+    ok = (sorted(set(R[2])) == [float(x) for x in range(-3, 11)] and R[4] == 10 and
+          np.abs(np.array(R[6][:28]) - np.array(Sc[6])).max() == 0 and Ro[2] == kn1 and Ro[6] == Sc[6] and
+          np.abs(G[:, 3] - G[:, 0] - [0, 0, 30]).max() < 1e-9)
+    check("Surface Close as Alias: the same CVs periodic in U (uniform knots), opened back, Preserve Shape on all rows",
+          ok, (R[2], R[4], Ro[2]))
     made = []
     try:
         crv = mk("close_c", P1)

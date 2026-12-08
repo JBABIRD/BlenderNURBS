@@ -1212,7 +1212,7 @@ def _reverse_curve(crv):
     return deg, [k[0] + k[-1] - x for x in reversed(k)], list(reversed(P)), None if w is None else list(reversed(w))
 
 
-def attach_curves(a, b, mode="BLEND", position=0.1, bias=0.5, insert_spans=False):
+def attach_curves(a, b, mode="BLEND", position=0.1, bias=0.5, insert_spans=False, orient=True):
     """Alias' Object Edit > Attach for two curves (alias_check/ATTACH_2027.md). The closest pair of ends is joined
     (the curves are turned around as needed); the result runs along the first curve.
     BLEND (Alias' default): with Insert Spans, a knot is first put into the end span of each curve at Position (a
@@ -1227,7 +1227,7 @@ def attach_curves(a, b, mode="BLEND", position=0.1, bias=0.5, insert_spans=False
     a0, a1 = ends(a)
     b0, b1 = ends(b)
     d = [np.linalg.norm(a1 - b0), np.linalg.norm(a1 - b1), np.linalg.norm(a0 - b0), np.linalg.norm(a0 - b1)]
-    i = int(np.argmin(d))
+    i = int(np.argmin(d)) if orient else 0          # orient False: a's end meets b's start as given
     if i in (2, 3):
         a = _reverse_curve(a)
     if i in (1, 3):

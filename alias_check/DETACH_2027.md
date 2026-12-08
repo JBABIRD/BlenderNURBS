@@ -23,3 +23,13 @@ piece and calls the start piece "#2".
 Cubic (0,0,0) (30,25,5) (70,-15,0) (110,30,-5) (140,0,0), knots 0 0 0 3 7 7 7, clicked near u = 5, Go:
 `det_crv#2` knots 0 0 0 0.857143 1.440155 (x3), `det_crv` (end piece, original name) knots 0 0 0 0.559845 (x3);
 total 2.0 = the span count, the inner knot 3 -> 0.857143 = 3 x 2 / 7. The rule holds.
+
+## Surfaces (2026-12-08): no scaling
+
+The surface of INSERT_2027.md (u knots 0 1 3), Detach: "Select detach location", a click on the u = 0 edge, then a
+click on the v = 0 edge moves the locator (an isoparm, no typed parameter), Go. Split at u = 1.369567:
+- `det_srf` (the start piece keeps the name): u knots 0 0 0 1 1.369567 (x3), v = 0 row (0,0,0) (30,0,4)
+  (43.69567,0,3.08696) (57.39134,0,2.17391) (61.1501,0,1.94225);
+- `det_srf#2`: u knots 0 0 0 1.630433 (x3), row (61.1501,0,1.94225) (77.73279,0,0.92025) (95.5435,0,0.18478) (120,0,1).
+Unlike curves, the pieces keep the original's knot spacing (1.369567 + 1.630433 = 3, the original range, not the
+span count), the second shifted to 0; and here the start piece keeps the name. Surfcore v0.192.0 does the same.

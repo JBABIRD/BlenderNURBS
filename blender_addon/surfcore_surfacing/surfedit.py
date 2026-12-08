@@ -1090,15 +1090,66 @@ class SURFCORE_OT_surface_rebuild(_SEdit, bpy.types.Operator):
         return {'FINISHED'}
 
 
+def _range(k, deg):
+    return float(k[deg]), float(k[-deg - 1])
+
+
+def surface_insert(S, direction, u):
+    """One knot at the surface's own parameter u in U or V (Boehm on every CV row), the other knots and the
+    parameter range kept, as Alias' Insert on a surface isoparm (alias_check/INSERT_2027.md)."""
+    from .curveedit import insert_knot
+    du, dv, ku, kv, nu, nv, pts, w = S
+    P = np.asarray(pts, dtype=np.float64).reshape(nu, nv, 3)
+    W = None if w is None else np.asarray(w, dtype=np.float64).reshape(nu, nv)
+    if direction == "U":
+        rows = [insert_knot((du, ku, P[:, j], None if W is None else W[:, j]), u) for j in range(nv)]
+        Q = np.stack([np.asarray(r[2]) for r in rows], axis=1)               # (nu + 1, nv, 3)
+        QW = None if W is None else np.stack([np.asarray(r[3]) for r in rows], axis=1)
+        ku = rows[0][1]
+    else:
+        rows = [insert_knot((dv, kv, P[i], None if W is None else W[i]), u) for i in range(nu)]
+        Q = np.stack([np.asarray(r[2]) for r in rows], axis=0)               # (nu, nv + 1, 3)
+        QW = None if W is None else np.stack([np.asarray(r[3]) for r in rows], axis=0)
+        kv = rows[0][1]
+    n1, n2 = Q.shape[0], Q.shape[1]
+    return (du, dv, list(ku), list(kv), n1, n2, [tuple(map(float, q)) for q in Q.reshape(-1, 3)],
+            None if QW is None else [float(x) for x in QW.reshape(-1)])
+
+
+def surface_detach(S, direction, t):
+    """Alias' Detach on a surface isoparm (alias_check/DETACH_2027.md): two exact pieces at the fraction t of the
+    parameter range; both keep the original's knot spacing (unlike curves, no scaling), the first piece its start,
+    the second shifted to start at 0."""
+    a, b = _sc().surface_split(S, direction, t)
+    du, dv, ku, kv = S[:4]
+    lo, hi = _range(ku, du) if direction == "U" else _range(kv, dv)
+    L = hi - lo
+
+    def remap(piece, first):
+        piece = list(piece)
+        i = 2 if direction == "U" else 3
+        k = [float(x) for x in piece[i]]
+        k = [lo + x * L for x in k] if first else [(x - k[0]) * L for x in k]
+        piece[i] = k
+        return tuple(piece)
+    return remap(a, True), remap(b, False)
+
+
 class SURFCORE_OT_surface_insert(_SEdit, bpy.types.Operator):
-    """Insert: a knot (one more row of CVs) without changing the shape"""
+    """Insert: a knot (one more row of CVs) without changing the shape (Alias' Insert on an isoparm: the knots and
+    the parameter range are kept)"""
     bl_idname = "surfcore.surface_insert"
     bl_label = "Insert Isoparm"
     direction: EnumProperty(name="Direction", items=[("U", "U", ""), ("V", "V", "")], default="U")
-    at: FloatProperty(name="At (0..1)", default=0.5, min=0.001, max=0.999)
+    at: FloatProperty(name="At (0..1)", default=0.5, min=0.001, max=0.999,
+                      description="Where, as a fraction of the surface's parameter range in that direction")
 
     def execute(self, context):
-        return self.each(context, lambda o: replace_surface(o, _sc().surface_insert_knot(sworld(o), self.direction, self.at)))
+        def fn(o):
+            S = sworld(o)
+            lo, hi = _range(S[2], S[0]) if self.direction == "U" else _range(S[3], S[1])
+            replace_surface(o, surface_insert(S, self.direction, lo + self.at * (hi - lo)))
+        return self.each(context, fn)
 
 
 EDGES = [("U0", "U start", ""), ("U1", "U end", ""), ("V0", "V start", ""), ("V1", "V end", "")]
@@ -1126,39 +1177,131 @@ class SURFCORE_OT_surface_detach(_SEdit, bpy.types.Operator):
         made = []
 
         def fn(o):
-            a, b = _sc().surface_split(sworld(o), self.direction, self.at)
+            a, b = surface_detach(sworld(o), self.direction, self.at)
             replace_surface(o, a)
             made.append(new_surface(context, o.name + " part", b, o))
         r = self.each(context, fn)
         return r
 
 
+def _grid(S):
+    du, dv, ku, kv, nu, nv, pts, w = S
+    P = np.asarray(pts, dtype=np.float64).reshape(nu, nv, 3)
+    W = None if w is None else np.asarray(w, dtype=np.float64).reshape(nu, nv)
+    return [du, dv, [float(x) for x in ku], [float(x) for x in kv], P, W]
+
+
+def _g_transpose(g):
+    du, dv, ku, kv, P, W = g
+    return [dv, du, kv, ku, P.transpose(1, 0, 2), None if W is None else W.T]
+
+
+def _g_reverse(g, direction):
+    du, dv, ku, kv, P, W = g
+    if direction == "U":
+        return [du, dv, [ku[0] + ku[-1] - x for x in reversed(ku)], kv, P[::-1], None if W is None else W[::-1]]
+    return [du, dv, ku, [kv[0] + kv[-1] - x for x in reversed(kv)], P[:, ::-1], None if W is None else W[:, ::-1]]
+
+
+def _g_edge(g, e):
+    P = g[4]
+    return {"U0": P[0], "U1": P[-1], "V0": P[:, 0], "V1": P[:, -1]}[e]
+
+
+def attach_surfaces(A, B, mode="BLEND", position=0.1, bias=0.5, insert_spans=False):
+    """Alias' Object Edit > Attach for two surfaces (alias_check/ATTACH_2027.md): the closest pair of edges is
+    joined; every CV row across the joint is attached as Attach for curves does (Blend: the two CV rows next to the
+    joint on each side become one row between the edges, a simple knot; Connect: a straight span)."""
+    from .curveedit import attach_curves
+    ga, gb = _grid(A), _grid(B)
+    best = None
+    for ea in ("U0", "U1", "V0", "V1"):
+        for eb in ("U0", "U1", "V0", "V1"):
+            xa, xb = _g_edge(ga, ea), _g_edge(gb, eb)
+            if len(xa) != len(xb):
+                continue
+            for flip in (False, True):
+                yb = xb[::-1] if flip else xb
+                dist = float(np.linalg.norm(xa[0] - yb[0]) + np.linalg.norm(xa[-1] - yb[-1]))
+                if best is None or dist < best[0]:
+                    best = (dist, ea, eb, flip)
+    if best is None:
+        raise ValueError("the surfaces have no edges with the same number of CVs")
+    _, ea, eb, flip = best
+    if ea[0] == "V":
+        ga = _g_transpose(ga)
+    if ea[1] == "0":
+        ga = _g_reverse(ga, "U")                      # the joined edge is A's U end
+    if eb[0] == "V":
+        gb = _g_transpose(gb)
+    if eb[1] == "1":
+        gb = _g_reverse(gb, "U")                      # ... and B's U start
+    if flip:
+        gb = _g_reverse(gb, "V")
+    if ga[0] != gb[0] or ga[1] != gb[1]:
+        raise ValueError("the surfaces must have the same degrees")
+    nv = ga[4].shape[1]
+    rows = []
+    for j in range(nv):
+        ca = (ga[0], ga[2], ga[4][:, j], None if ga[5] is None else ga[5][:, j])
+        cb = (gb[0], gb[2], gb[4][:, j], None if gb[5] is None else gb[5][:, j])
+        rows.append(attach_curves(ca, cb, mode, position, bias, insert_spans, orient=False))
+    Q = np.stack([np.asarray(r[2], dtype=np.float64) for r in rows], axis=1)
+    rational = any(r[3] is not None for r in rows)
+    QW = np.stack([np.asarray(r[3] if r[3] is not None else [1.0] * len(r[2])) for r in rows], axis=1) if rational else None
+    ku = rows[0][1]
+    return (ga[0], ga[1], list(ku), ga[3], Q.shape[0], Q.shape[1], [tuple(map(float, q)) for q in Q.reshape(-1, 3)],
+            None if QW is None else [float(x) for x in QW.reshape(-1)])
+
+
 class SURFCORE_OT_surface_attach(_SEdit, bpy.types.Operator):
-    """Attach: join two surfaces that share an edge into one"""
+    """Attach: two surfaces into one across their closest edges, as Alias' Object Edit > Attach (Blend: a C2 joint,
+    the edge rows blended; Connect: a straight span between the edges)"""
     bl_idname = "surfcore.surface_attach"
     bl_label = "Attach"
-    keep: BoolProperty(name="Keep originals", default=False)
+    mode: EnumProperty(name="Type", items=[("BLEND", "Blend", "One C2 joint: the edge CV rows blended (Alias' default)"),
+                                           ("CONNECT", "Connect", "A straight span joins the edges; the surfaces are kept")],
+                       default="BLEND")
+    position: FloatProperty(name="Position", default=0.1, min=0.0, max=1.0,
+                            description="With Insert Spans: where the knots go, as a fraction of each end span")
+    blend_bias: FloatProperty(name="Blend Bias", default=0.5, min=0.0, max=1.0,
+                              description="Where the joint goes: 1 at the first surface's edge, 0 at the second's")
+    insert_spans: BoolProperty(name="Insert Spans", default=False,
+                               description="Insert a knot in each end span first, so less of the surfaces changes")
+    keep: BoolProperty(name="Keep Originals", default=False)
+
+    def draw(self, context):
+        col = self.layout.column()
+        col.prop(self, "mode", expand=True)
+        col.prop(self, "position")
+        r = col.row()
+        r.enabled = self.mode == "BLEND"
+        r.prop(self, "blend_bias")
+        col.prop(self, "insert_spans")
+        col.prop(self, "keep")
 
     def execute(self, context):
         from . import display_child
         ss = picked_surfaces(context)
         if len(ss) != 2:
-            self.report({'INFO'}, "Pick two surfaces that share an edge")
+            self.report({'INFO'}, "Pick two surfaces")
             return {'CANCELLED'}
         try:
-            s, gap = _sc().surface_join(sworld(ss[0]), sworld(ss[1]))
+            s = attach_surfaces(sworld(ss[0]), sworld(ss[1]), self.mode, self.position, self.blend_bias,
+                                self.insert_spans)
         except ValueError as e:
             self.report({'WARNING'}, str(e))
             return {'CANCELLED'}
-        ob = new_surface(context, ss[0].name + " attached", s, ss[0])
+        name = ss[0].name
+        ob = new_surface(context, name + " attached", s, ss[0])
         if not self.keep:
             for o in ss:
                 d = display_child(o)
                 if d:
                     bpy.data.objects.remove(d)
                 bpy.data.objects.remove(o)
+            ob.name = name                                    # Alias keeps the first surface's name
         _select(context, [ob])
-        self.report({'INFO'}, f"Attached (gap closed {gap:.3g})")
         return {'FINISHED'}
 
 
@@ -1383,23 +1526,57 @@ class SURFCORE_OT_to_bezier(_SEdit, bpy.types.Operator):
         return {'FINISHED'}
 
 
+def surface_close(S, direction="U", preserve=False):
+    """Alias' Object Edit > Close for a surface (alias_check/CLOSE_2027.md): Close for curves on every CV row in
+    that direction (Preserve Shape off: the same CVs periodic on uniform knots; on: closing spans of one common
+    length h); a surface that is already closed (periodic) in that direction is opened."""
+    from .curveedit import _is_periodic, close_curve, open_curve
+    g = _grid(S)
+    if direction == "V":
+        g = _g_transpose(g)
+    du, dv, ku, kv, P, W = g
+    rows = [(du, ku, P[:, j], None if W is None else W[:, j]) for j in range(P.shape[1])]
+    if _is_periodic(rows[0]):
+        out = [open_curve(r) for r in rows]
+    else:
+        h = None
+        if preserve:
+            ks = sorted(set(ku[du:len(ku) - du]))
+            mean_span = (ks[-1] - ks[0]) / (len(ks) - 1)
+            hs = []
+            for r in rows:
+                Q = np.asarray(r[2])
+                speed0 = du * np.linalg.norm(Q[1] - Q[0]) / (ku[du + 1] - ku[1])
+                gap = float(np.linalg.norm(Q[-1] - Q[0]))
+                hs.append(gap / (du * speed0) if speed0 > 0 else 0.0)
+            h = max(float(np.mean(hs)), 0.05 * mean_span)
+        out = [close_curve(r, preserve, h) for r in rows]
+    Q = np.stack([np.asarray(r[2], dtype=np.float64) for r in out], axis=1)
+    QW = None if out[0][3] is None else np.stack([np.asarray(r[3], dtype=np.float64) for r in out], axis=1)
+    g = [du, dv, [float(x) for x in out[0][1]], kv, Q, QW]
+    if direction == "V":
+        g = _g_transpose(g)
+    du, dv, ku, kv, Q, QW = g
+    return (du, dv, ku, kv, Q.shape[0], Q.shape[1], [tuple(map(float, q)) for q in Q.reshape(-1, 3)],
+            None if QW is None else [float(x) for x in QW.reshape(-1)])
+
+
 class SURFCORE_OT_surface_close(_SEdit, bpy.types.Operator):
-    """Close: make the surface meet itself (last row of CVs onto the first)"""
+    """Close: make the surface periodic (closed) in one direction, or open it again, as Alias' Object Edit > Close"""
     bl_idname = "surfcore.surface_close"
     bl_label = "Close Surface"
-    direction: EnumProperty(name="Direction", items=[("U", "U", ""), ("V", "V", "")], default="U")
+    direction: EnumProperty(name="Direction", items=[("U", "U", ""), ("V", "V", "")], default="U",
+                            description="Alias: the direction across the picked edge")
+    preserve_shape: BoolProperty(
+        name="Preserve Shape", default=False,
+        description="Keep the shape and add closing spans (Alias: off; off makes the same CVs periodic)")
 
     def execute(self, context):
         def fn(o):
-            s = sworld(o)
-            H = _hull(s)
-            if self.direction == "U":
-                m = (H[0] + H[-1]) / 2
-                H[0], H[-1] = m, m
-            else:
-                m = (H[:, 0] + H[:, -1]) / 2
-                H[:, 0], H[:, -1] = m, m
-            replace_surface(o, _with_hull(s, H))
+            try:
+                replace_surface(o, surface_close(sworld(o), self.direction, self.preserve_shape))
+            except ValueError as e:
+                self.report({'INFO'}, f"{o.name}: {e}")
         return self.each(context, fn)
 
 
