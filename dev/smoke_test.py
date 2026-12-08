@@ -737,6 +737,21 @@ def t_curve_close_alias():
           and np.abs(np.array(bk[2])[:, :2] - want).max() < 1e-4)
     check("Bevel as Alias: Corner Type Line mitres every corner, degree 1 stays 1; Sides Single ends on the offset at 11 mm",
           ok, {nm: S[:2] + S[4:6] for nm, S in pcs})
+    # Extend Linear for curves as Alias (alias_check/EXTEND_2027.md): 20 / 30 mm along the end tangent, CVs at thirds,
+    # a full knot at the old end, the knots kept, the new span 2 / 3 long (the length in cm)
+    c4 = (3, [0.0, 0, 0, 0, 1, 2, 3, 4, 4, 4, 4], [(0, 0, 0), (40, -20, 0), (90, 0, 5), (100, 50, 0), (50, 80, -5), (0, 60, 0), (-10, 20, 0)], None)
+    R2, _x = ce.extend_curve(c4, True, 20.0, "LINEAR", True, span=2.0)
+    R3, _x = ce.extend_curve(c4, True, 30.0, "LINEAR", True, span=3.0)
+    ok = (R2[1] == [0.0, 0, 0, 0, 1, 2, 3, 4, 4, 4, 6, 6, 6, 6] and R3[1][-1] == 7.0 and
+          np.abs(np.array(R2[2][7:]) - [(-11.616904, 13.532383, 0), (-13.233808, 7.064767, 0), (-14.850713, 0.59715, 0)]).max() < 1e-5
+          and np.abs(np.array(R3[2][-1]) - (-17.276069, -9.104275, 0)).max() < 1e-5 and R2[2][:7] == c4[2])
+    check("Curve Extend Linear as Alias: a cubic straight span after a full knot, knots kept, span = length in cm", ok, R2[1])
+    R, _x = ce.extend_curve(c4, True, 20.0, "EXTRAPOLATE", True)
+    want = [(0, 0, 0), (40, -20, 0), (90, 0, 5), (100, 50, 0), (47.544806, 81.473116, -5.245519), (-7.456002, 56.83676, 0.781768),
+            (-13.381545, 0.305603, -0.177407)]
+    kin = sorted(set(R[1]))
+    ok = float(np.abs(np.array(R[2]) - want).max()) < 5e-4 and len(kin) == 5 and abs(kin[1] / kin[-1] - 0.25 / 1.036828) < 1e-5
+    check("Curve Extend Extrapolate as Alias on 4 spans: the last span carried on 20 mm of arc, Alias' CVs, knot ratios", ok, kin)
     # Detach on a closed (periodic) curve as Alias: one open curve from the click point round to it, knots kept
     Pc = [(0, 0, 0), (40, -20, 0), (90, 0, 5), (100, 50, 0), (50, 80, -5), (0, 60, 0), (-10, 20, 0)]
     R = ce.detach_periodic(ce.close_curve((3, [0.0, 0, 0, 0, 1, 2, 3, 4, 4, 4, 4], Pc, None)), 1.48994)
