@@ -6008,6 +6008,14 @@ def t_offset_alias_exact():
     rb, sb, db = ce.offset_fit(B, 5 * k, (0, 0, 1), 0.1 * k)
     check("Curve & COS Offset as Alias (rule found): 1-span case knots and CVs (1e-4 mm), 3-span case 6 spans",
           spans == 1 and e < 1e-4 and ke < 1e-6 and sb == 6 and db < 0.1 * k, (spans, e, ke, sb, db / k))
+    # A at Deviation Tolerance 0.0025 mm (Alias 2027.1 UI, 2026-12-08): 2 spans, split at the original's t = 0.5,
+    # CVs read in the Information Window (4 decimals)
+    r2, sp2, _d2 = ce.offset_fit(A, 5 * k, (0, 0, 1), 0.0025 * k)
+    want2 = np.array([(0, 5), (24.3769, 5.0018), (72.9843, 14.7283), (111.9143, 38.9922), (126.4645, 53.5355)])
+    P2 = np.array(r2[2])[:, :2] / k
+    e2 = float(np.abs(P2 - want2).max()) if P2.shape == want2.shape else 1e9
+    check("Curve & COS Offset at tolerance 0.0025 mm: 2 spans, Alias' CVs (split at the middle of the parameter)",
+          sp2 == 2 and e2 < 1.5e-4, (sp2, e2))
 
 
 def t_cos_cos_trim():
