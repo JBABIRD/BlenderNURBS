@@ -44,4 +44,18 @@ not shifted to 0 or scaled), CVs (92.83869, 24.76847, 2.329137) (94.199188, 32.1
 2.933265) (92.83869, 24.76847, 2.329137): the periodic curve unchanged, cut open there.
 
 Surfcore v0.198.0: Break / Detach on a periodic curve does this (curveedit.detach_periodic; Alias' CVs and knots to
-1e-5 mm, smoke test). Not compared: closed (periodic) surfaces.
+1e-5 mm, smoke test).
+
+## Closed (periodic) surface (2026-12-08)
+
+c1's 7 CVs along U, periodic (created over the API with the full knot vector -3 .. 10 and the wrapped CVs; Alias
+reports real knots -2 .. 9), 4 rows along V (z + 0, 8, 22, 30, one cubic span). Detach, a click on the seam isoparm
+put the locator there, Go: one surface (name kept), open in U (form 0), 11 x 4 CVs, real u knots 0 0 0 0.002137
+1.002137 .. 6.002137 7 7 7: opened at the locator (u = 6.997863), the shape unchanged, the knots shifted to start at 0
+(as the surface pieces of an open Detach; closed curves keep their values instead). First row (4.946649, 0.042735, 0)
+(4.96441, 0.02849, 0) (13.304843, -6.652422, 0) P1 .. P6 (-9.992877, 20.02849, 0) (-3.347563, 6.695172, 0)
+(4.946649, 0.042735, 0); the top row the same + 30 in z.
+
+Surfcore v0.202.0: Detach on a surface closed in that direction opens it (surfedit.surface_detach_periodic: Detach
+for closed curves on every CV row, knots from 0); before, it split the unrolled form into two pieces. Alias' CVs
+(smoke test; Surfcore's periodic parameter is one unit behind this API-built surface's, so the test uses 5.997863).

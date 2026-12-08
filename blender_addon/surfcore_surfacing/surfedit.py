@@ -1213,8 +1213,28 @@ class SURFCORE_OT_surface_extend(_SEdit, bpy.types.Operator):
         return self.each(context, fn)
 
 
+def surface_detach_periodic(S, direction, u):
+    """Alias' Detach on a surface closed (periodic) in that direction (alias_check/DETACH_2027.md): one surface,
+    opened along the isoparm at u (Detach for closed curves on every CV row), its knots shifted to start at 0."""
+    from .curveedit import detach_periodic
+    g = _grid(S)
+    if direction == "V":
+        g = _g_transpose(g)
+    du, dv, ku, kv, P, W = g
+    rows = [detach_periodic((du, ku, P[:, j], None if W is None else W[:, j]), u) for j in range(P.shape[1])]
+    k0 = rows[0][1][0]
+    Q = np.stack([np.asarray(r[2], dtype=np.float64) for r in rows], axis=1)
+    QW = None if W is None else np.stack([np.asarray(r[3], dtype=np.float64) for r in rows], axis=1)
+    g = [du, dv, [x - k0 for x in rows[0][1]], kv, Q, QW]
+    if direction == "V":
+        g = _g_transpose(g)
+    du, dv, ku, kv, Q, QW = g
+    return (du, dv, list(ku), list(kv), Q.shape[0], Q.shape[1], [tuple(map(float, q)) for q in Q.reshape(-1, 3)],
+            None if QW is None else [float(x) for x in QW.reshape(-1)])
+
+
 class SURFCORE_OT_surface_detach(_SEdit, bpy.types.Operator):
-    """Detach: split a surface in two along an isoparm"""
+    """Detach: split a surface in two along an isoparm (a surface closed in that direction is opened there, as Alias)"""
     bl_idname = "surfcore.surface_detach"
     bl_label = "Detach"
     direction: EnumProperty(name="Direction", items=[("U", "U", ""), ("V", "V", "")], default="U")
@@ -1224,7 +1244,14 @@ class SURFCORE_OT_surface_detach(_SEdit, bpy.types.Operator):
         made = []
 
         def fn(o):
-            a, b = surface_detach(sworld(o), self.direction, self.at)
+            from .curveedit import _is_periodic
+            S = sworld(o)
+            deg, k = (S[0], S[2]) if self.direction == "U" else (S[1], S[3])
+            if _is_periodic((deg, k, None, None)):
+                lo, hi = _range(k, deg)
+                replace_surface(o, surface_detach_periodic(S, self.direction, lo + self.at * (hi - lo)))
+                return
+            a, b = surface_detach(S, self.direction, self.at)
             replace_surface(o, a)
             made.append(new_surface(context, o.name + " part", b, o))
         r = self.each(context, fn)

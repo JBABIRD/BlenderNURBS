@@ -779,6 +779,18 @@ def t_curve_close_alias():
     G = np.array(Ri[6]).reshape(Ri[4], Ri[5], 3)
     check("Insert on a closed surface: still periodic, the wrap rows equal the first rows (the seam kept closed)",
           Ri[4] == Spc[4] + 1 and np.allclose(G[-3:], G[:3], atol=1e-9), (Spc[4], Ri[4]))
+    # Detach on a surface closed in U as Alias: one surface opened at the isoparm, knots shifted to 0
+    Pc7 = [(0, 0, 0), (40, -20, 0), (90, 0, 5), (100, 50, 0), (50, 80, -5), (0, 60, 0), (-10, 20, 0)]
+    Sp = se.surface_close((3, 3, [0.0, 0, 0, 0, 1, 2, 3, 4, 4, 4, 4], [0.0] * 4 + [1.0] * 4, 7, 4,
+                           [(p_[0], p_[1], p_[2] + zv) for p_ in Pc7 for zv in (0, 8, 22, 30)], None), "U")
+    Rd = se.surface_detach_periodic(Sp, "U", 6.0 - 0.002137)   # Alias u 6.997863 (its surface built one knot ahead)
+    G = np.array(Rd[6]).reshape(Rd[4], Rd[5], 3)
+    want0 = [(4.946649, 0.042735, 0), (4.96441, 0.02849, 0), (13.304843, -6.652422, 0), (40, -20, 0), (90, 0, 5), (100, 50, 0),
+             (50, 80, -5), (0, 60, 0), (-9.992877, 20.02849, 0), (-3.347563, 6.695172, 0), (4.946649, 0.042735, 0)]
+    ks = sorted(set(round(x, 6) for x in Rd[2]))
+    ok = (Rd[4] == 11 and np.abs(G[:, 0] - want0).max() < 2e-3 and np.abs(G[:, 3, 2] - G[:, 0, 2] - 30).max() < 1e-9
+          and ks[0] == 0 and abs(ks[1] - 0.002137) < 1e-6 and abs(ks[-1] - 7) < 1e-9)
+    check("Detach on a closed surface as Alias: one surface opened at the isoparm, 11 x 4 CVs, knots from 0", ok, ks[:3])
     # Detach on a closed (periodic) curve as Alias: one open curve from the click point round to it, knots kept
     Pc = [(0, 0, 0), (40, -20, 0), (90, 0, 5), (100, 50, 0), (50, 80, -5), (0, 60, 0), (-10, 20, 0)]
     R = ce.detach_periodic(ce.close_curve((3, [0.0, 0, 0, 0, 1, 2, 3, 4, 4, 4, 4], Pc, None)), 1.48994)
