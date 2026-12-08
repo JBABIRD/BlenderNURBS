@@ -491,6 +491,25 @@ def t_edit_point():
                for i, u in enumerate(us) if i != 1)
     check("Edit Point move: exact, the other edit points stay, knots kept", moved < 1e-12 and kept < 1e-12
           and list(R[1]) == list(C[1]))
+    # Alias 2027.1 (alias_check/EDIT_POINT_2027.md): a 3-span cubic, edit point 2 moved by (0, 0, 10) and back,
+    # then the first edit point by (5, -5, 8) and back (Move, typed relative values); CVs read over the API, mm
+    A = [[(0, 0, 0), (30, 20, 5), (60, -10, 0), (90, 30, -5), (120, 0, 0), (150, 20, 0)],
+         [(0, 0, 0), (16.869738, -1.56844, 9.069803), (67.674666, 2.919251, 16.038935), (82.834063, 17.135279, -7.240978),
+          (131.604077, 21.404848, -5.463675), (150, 20, 0)],
+         [(0, 0, 0), (19.423059, -1.548048, 1.301842), (66.40214, 2.927772, 1.379653), (83.457922, 17.07487, -4.281547),
+          (130.996755, 21.540121, -2.596158), (150, 20, 0)],
+         [(5, -5, 8), (22.812119, -3.506008, 4.92616), (64.820578, 3.841487, -0.311696), (83.909797, 16.813809, -3.798305),
+          (130.996755, 21.540121, -2.596158), (150, 20, 0)],
+         [(0, 0, 0), (18.821359, -1.500091, 1.261513), (66.682933, 2.905392, 1.398473), (83.377696, 17.081265, -4.286925),
+          (130.996755, 21.540121, -2.596158), (150, 20, 0)]]
+    errs = []
+    for i, (ix, mv) in enumerate(((1, (0, 0, 10)), (1, (0, 0, -10)), (0, (5, -5, 8)), (0, (-5, 5, -8)))):
+        Ci = (3, [0, 0, 0, 0, 1, 2, 3, 3, 3, 3], A[i], None)
+        e = np.array(sc.curve_eval(Ci, float(ix), 0)[0]) + np.array(mv)
+        R = ep.move_edit_point(Ci, ix, tuple(e))
+        errs.append(round(float(np.abs(np.array(R[2]) - np.array(A[i + 1])).max()), 6))
+    check("Edit Point move as Alias: inner edit point exact, end edit point (tangent length not known) within 1 mm",
+          errs[0] < 1e-5 and errs[1] < 1e-5 and errs[2] < 1.0 and errs[3] < 1.0, errs)
 
 
 
@@ -6130,7 +6149,7 @@ def t_project_tangent_alias_options():
 
 
 def t_project_tangent_options():
-    """Project Tangent Adjustment options (named as Alias' window; their exact Alias behaviour is not measured):
+    """Project Tangent Adjustment options (named as Alias' window; Curvature compared with Alias 2027.1 below):
     Align U, Reverse, Scale, Rotation, Tangent Angle, and Curvature (the curve's normal curvature at the end equals
     the surface's). Surface z = 80 u (1 - u) along x (x = 100 u), so z = f(x) with f'' = -0.016 / mm."""
     made = []
@@ -6188,6 +6207,12 @@ def t_project_tangent_options():
         info["curvature"] = (round(kn_surface, 8), round(kn_curve, 8),
                              float(np.abs(P[2:] - P0[2:]).max()))                 # end and tangent CV unchanged
         ok = ok and abs(kn_surface - kn_curve) < 1e-7 and info["curvature"][2] < 1e-9 and abs(kn_surface) > 1e-4
+        # Alias 2027.1 on this setup (alias_check/PROJECT_TANGENT_2027.md): second CV (10.858938, 9.343943, 8.459311),
+        # the same along the normal; Alias adds 1.30 mm sideways (n x t), not modelled
+        P1a = np.array([10.858938, 9.343943, 8.459311])
+        P1s = np.array(c[2])[1] / k
+        info["curvature_alias"] = (round(float(np.dot(P1s - P1a, nrm)), 6), round(float(np.linalg.norm(P1s - P1a)), 3))
+        ok = ok and abs(info["curvature_alias"][0]) < 1e-3 and info["curvature_alias"][1] < 1.4
         check("Project Tangent options: Align U, Reverse, Scale, Rotation, Tangent Angle, Curvature (G2 to the surface)",
               ok, info)
     finally:

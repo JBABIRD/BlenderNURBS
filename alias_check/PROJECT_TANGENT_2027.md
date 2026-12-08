@@ -84,3 +84,15 @@ end tangent (end minus third CV) along +U and -V, whichever way the curve arrive
 
 Surfcore v0.187.0: Align U / V as that rule (before: the sign nearest the old tangent, which gave +V in case 1).
 Smoke test "Project Tangent Alias options" includes both alignments of case 1.
+
+### Curvature on a singly curved surface (2026-12-08)
+
+Surface z = 80 u (1 - u), x = 100 u, y = 100 v (degree 2 x 1; the smoke test's), translated by (220, -560, 0);
+curve (-20, -30, 59.2) (0, 10, 69.2) (25, 40, 39.2) (40, 60, 19.2), picked near its end, the surface on its v = 0
+edge. Default: third CV (24.086013, 32.336636, 16.653762), exactly in the tangent plane (the frame is exact here),
+length kept. Transform Control Curvature: the second CV moves from (0, 10, 69.2) to (10.858938, 9.343943,
+8.459311): perpendicular to the end tangent (component along it 1e-7 mm), -61.693433 mm along the normal (Surfcore:
+-61.693434, which gives the surface's normal curvature exactly) and -1.303 mm along n x t. The curve's normal
+curvature at the end is -0.00390360 / mm, the surface's -0.00390360 (ratio 1.0000). So Curvature = G2 normal
+curvature, as Surfcore; the small sideways part (geodesic curvature 0.00139 -> 0.00054) is not explained. The 5 %
+of the doubly curved case comes from Alias' approximate frame there. Switching back to Tangent restores the CV.

@@ -1,8 +1,12 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Edit points (Alias Pick > Edit Point, then Move): drag the point where a curve passes at a knot.
 
-The curve keeps its degree and knots; the CVs change as little as possible (least squares) so that the
-dragged edit point goes exactly where the mouse is and every other edit point stays where it was.
+The curve keeps its degree and knots, the dragged edit point goes exactly where the mouse is and every other
+edit point stays where it was. Cubic curves with simple knots as Alias 2027.1 (alias_check/EDIT_POINT_2027.md):
+the edit points are interpolated again, the end tangents along the circle through the first / last three edit
+points, as long as the end chord was before the move divided by the knot step (exact on Alias' results); when
+an end edit point moves, the length at that end is the new chord (Alias' rule there is not known: 1 - 1.5 %
+longer or shorter). Other curves: the CVs change as little as possible (least squares).
 
     drag an edit point     it follows the mouse in the view plane
     Alt / Ctrl / Ctrl+Alt  grid / point / curve snap
@@ -24,8 +28,23 @@ def edit_params(crv):
     return sorted(set(float(x) for x in k[deg:len(k) - deg]))
 
 
+def _circle_tangent(a, b, c):
+    """Unit tangent at a of the circle through a, b, c, pointing towards b (the chord if they are collinear)."""
+    ab, ac = b - a, c - a
+    straight = ab / max(np.linalg.norm(ab), 1e-300)
+    nrm = np.cross(ab, ac)
+    nn = float(np.dot(nrm, nrm))
+    if nn <= 1e-24 * float(np.dot(ab, ab)) * float(np.dot(ac, ac)):
+        return straight
+    r = (np.cross(nrm, ab) * np.dot(ac, ac) + np.cross(ac, nrm) * np.dot(ab, ab)) / (2.0 * nn)
+    t = np.cross(nrm, -r)
+    t /= np.linalg.norm(t)
+    return t if np.dot(t, ab) >= 0 else -t
+
+
 def move_edit_point(crv, index, target):
-    """The curve with edit point `index` at `target`, the other edit points kept, minimal CV change."""
+    """The curve with edit point `index` at `target`, the other edit points kept: Alias' rule for cubic curves
+    with simple knots (see the module text), otherwise the least CV change."""
     from .curveedit import basis_matrix
     deg, k, P, w = crv
     if w is not None and any(abs(x - 1.0) > 1e-12 for x in w):
@@ -34,6 +53,21 @@ def move_edit_point(crv, index, target):
     B = basis_matrix(k, deg, us)                     # rows: edit points, columns: CVs
     P = np.asarray(P, dtype=np.float64)
     cur = B @ P
+    n = len(us)
+    if deg == 3 and n >= 3 and len(P) == n + 2:      # as Alias: interpolate again with circle end tangents
+        new = cur.copy()
+        new[index] = np.asarray(target, dtype=np.float64)
+        old0 = np.linalg.norm(cur[1] - cur[0]) if index != 0 else np.linalg.norm(new[1] - new[0])
+        old1 = np.linalg.norm(cur[-1] - cur[-2]) if index != n - 1 else np.linalg.norm(new[-1] - new[-2])
+        t0 = _circle_tangent(new[0], new[1], new[2]) * old0 / (us[1] - us[0])
+        t1 = -_circle_tangent(new[-1], new[-2], new[-3]) * old1 / (us[-1] - us[-2])
+        kk, m = [float(x) for x in k], len(P)
+        D1 = np.zeros((2, m))                        # C'(start) = 3 (P1 - P0) / (k4 - k1), likewise at the end
+        D1[0, 0], D1[0, 1] = -3.0 / (kk[4] - kk[1]), 3.0 / (kk[4] - kk[1])
+        D1[1, m - 2], D1[1, m - 1] = -3.0 / (kk[m + 2] - kk[m - 1]), 3.0 / (kk[m + 2] - kk[m - 1])
+        A = np.vstack([B, D1])
+        Q = np.linalg.solve(A, np.vstack([new, t0, t1]))
+        return deg, list(k), [tuple(map(float, q)) for q in Q], None
     D = np.zeros_like(cur)
     D[index] = np.asarray(target, dtype=np.float64) - cur[index]
     dP = np.linalg.pinv(B) @ D                       # minimum-norm solution of B dP = D
