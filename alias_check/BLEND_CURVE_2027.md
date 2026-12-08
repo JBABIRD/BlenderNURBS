@@ -126,3 +126,19 @@ So the start shape of v0.28.0 (the raised quadratic P0, K, P5) was close only fo
 K behind an end Surfcore used another shape. Surfcore v0.215.0 builds the G2 / G2 blend (tangent scales 1) from
 this rule directly (core align::relaxed_g2; tests blend_curve_relaxed_exact_alias, smoke test). Not measured: other
 continuities and degrees, Tight, blends to surfaces.
+
+## Shape Type Tight (2026-12-09, Surfcore v0.216.0)
+
+Blend Curve Options: Knot Spacing Uniform / Chord, Shape Type Relaxed / Tight, Curve Degree 1 2 3 5 7, Auto Align at
+Surface Curves, Curve to Curve Continuity G0 / G2, Pivot Position. A Tight blend (degree 5, G2) measured the same
+way (34 planar, 12 spatial, 3 near-parallel positions, data under "tight" in blend_curve_relaxed_2027.json) follows
+the same kind of rule with another form:
+
+    row 1:  4.010128748  -5.194758801  -1.695689445  0.247982896  5.313906388  -2.681569785
+    row 2:  0.765352613  -1.695689445  1.000000000  -0.146243547  0.247982896  -0.171402516
+
+Held-out spatial cases within 0.000001 mm, near-parallel within 0.000005 mm; from the curved end (cubic (430,0)
+(480,0) (530,10) (560,10) to the line (620,60)-(620,120)) exact with the same curvature iteration: (560,10)
+(580.536437,10) (599.00321,6.094951) (620,26.926237) (620,42.886302) (620,60). At 90 degrees the tangent CVs sit at
+0.34227 and 0.65005 of the way to the corner (Relaxed: 0.39988, 0.71941). Tight's near-parallel blends stay short
+(no backward tangents). Surfcore v0.216.0: Blend Curve's Shape Type option.

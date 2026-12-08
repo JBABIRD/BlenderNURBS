@@ -147,6 +147,21 @@ def t_blend():
         worst = max([worst] + [math.hypot(p[0] / k - q[0], p[1] / k - q[1]) for p, q in zip(P, al)])
     check("Blend Curve Relaxed G2 as Alias 2027.1 (corner, curved end, near-parallel with backward tangents): within 0.005 mm",
           worst < 0.005, f"{worst:.5f} mm")
+    d, kn, P, w = sc.blend_curve(c1, "end", line((620, 60), (620, 120)), "start", "G2", "G2", 1.0, 1.0, tight=True)
+    al = [(560, 10), (580.536437, 10), (599.00321, 6.094951), (620, 26.926237), (620, 42.886302), (620, 60)]
+    worst = max(math.hypot(p[0] / k - q[0], p[1] / k - q[1]) for p, q in zip(P, al))
+    check("Blend Curve Shape Type Tight as Alias 2027.1 (from a curved end): within 0.001 mm", worst < 0.001, f"{worst:.5f} mm")
+    # the operator's option reaches the result (history link)
+    ca = ce.new_curve(ctx, "SMOKE_tight_a", sc.curve_from_cvs([(60 * k, 100 * k, 0), (120 * k, 100 * k, 0)], 1, "uniform"))
+    cb = ce.new_curve(ctx, "SMOKE_tight_b", sc.curve_from_cvs([(200 * k, 160 * k, 0), (200 * k, 220 * k, 0)], 1, "uniform"))
+    pick([ca, cb])
+    seen = {o.name for o in bpy.data.objects}
+    r = bpy.ops.surfcore.blend_curve('EXEC_DEFAULT', shape="TIGHT")
+    new = [o for o in bpy.data.objects if o.name not in seen and o.type == 'CURVE']
+    x1 = (new[0].matrix_world @ new[0].data.splines[0].points[1].co.xyz).x / k if len(new) == 1 else None
+    for o in new:
+        bpy.data.objects.remove(o)
+    check("Blend Curve operator, Shape Type Tight: tangent 27.382 mm as Alias", x1 is not None and abs(x1 - 147.381916) < 1e-3, f"{x1}")
 
 
 def t_extend():
