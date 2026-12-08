@@ -1097,17 +1097,19 @@ def _range(k, deg):
 def surface_insert(S, direction, u):
     """One knot at the surface's own parameter u in U or V (Boehm on every CV row), the other knots and the
     parameter range kept, as Alias' Insert on a surface isoparm (alias_check/INSERT_2027.md)."""
-    from .curveedit import insert_knot
+    from .curveedit import _is_periodic, insert_knot, insert_knot_periodic
     du, dv, ku, kv, nu, nv, pts, w = S
     P = np.asarray(pts, dtype=np.float64).reshape(nu, nv, 3)
     W = None if w is None else np.asarray(w, dtype=np.float64).reshape(nu, nv)
     if direction == "U":
-        rows = [insert_knot((du, ku, P[:, j], None if W is None else W[:, j]), u) for j in range(nv)]
+        ins = insert_knot_periodic if _is_periodic((du, ku, None, None)) else insert_knot   # closed in U: keep it closed
+        rows = [ins((du, ku, P[:, j], None if W is None else W[:, j]), u) for j in range(nv)]
         Q = np.stack([np.asarray(r[2]) for r in rows], axis=1)               # (nu + 1, nv, 3)
         QW = None if W is None else np.stack([np.asarray(r[3]) for r in rows], axis=1)
         ku = rows[0][1]
     else:
-        rows = [insert_knot((dv, kv, P[i], None if W is None else W[i]), u) for i in range(nu)]
+        ins = insert_knot_periodic if _is_periodic((dv, kv, None, None)) else insert_knot
+        rows = [ins((dv, kv, P[i], None if W is None else W[i]), u) for i in range(nu)]
         Q = np.stack([np.asarray(r[2]) for r in rows], axis=0)               # (nu, nv + 1, 3)
         QW = None if W is None else np.stack([np.asarray(r[3]) for r in rows], axis=0)
         kv = rows[0][1]
