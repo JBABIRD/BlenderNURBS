@@ -97,11 +97,8 @@ def chain_edges(n):
 # --------------------------------------------------------------------------- building geometry
 
 def _display_child(ob):
-    _, _, _, DISPLAY_KEY, _ = _core()
-    for c in ob.children:
-        if c.get(DISPLAY_KEY):
-            return c
-    return None
+    from . import display_child                 # not ob.children: it scans every object of the file
+    return display_child(ob)
 
 
 def rebuild_display(ob):
@@ -118,7 +115,8 @@ def rebuild_display(ob):
     if disp is None:
         me = bpy.data.meshes.new(ob.name + " curve")
         disp = bpy.data.objects.new(ob.name + " curve", me)
-        for coll in ob.users_collection:
+        from . import collections_of
+        for coll in collections_of(ob):
             coll.objects.link(disp)
         disp.parent = ob
         from mathutils import Matrix

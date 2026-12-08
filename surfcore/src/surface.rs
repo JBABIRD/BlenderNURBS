@@ -385,13 +385,47 @@ impl NurbsSurface {
         let (v0, v1) = self.domain_v();
         let mut verts = Vec::with_capacity((su + 1) * (sv + 1));
         let mut normals = Vec::with_capacity(verts.capacity());
-        for i in 0..=su {
-            let u = u0 + (u1 - u0) * i as f64 / su as f64;
-            for j in 0..=sv {
+        // the basis functions (and first derivatives) of each row and column once, not per point
+        let (p, q) = (self.degree_u, self.degree_v);
+        let rows: Vec<(usize, Vec<Vec<f64>>)> = (0..=su)
+            .map(|i| {
+                let u = u0 + (u1 - u0) * i as f64 / su as f64;
+                let k = find_span(&self.knots_u, p, self.count_u, u);
+                (k, basis_derivatives(&self.knots_u, p, k, u, 1))
+            })
+            .collect();
+        let cols: Vec<(usize, Vec<Vec<f64>>)> = (0..=sv)
+            .map(|j| {
                 let v = v0 + (v1 - v0) * j as f64 / sv as f64;
-                let d = self.derivatives(u, v, 1);
-                verts.push(d[0][0]);
-                normals.push(d[1][0].cross(d[0][1]).normalized(1e-300).unwrap_or(Vec3::ZERO));
+                let k = find_span(&self.knots_v, q, self.count_v, v);
+                (k, basis_derivatives(&self.knots_v, q, k, v, 1))
+            })
+            .collect();
+        for (ku, nu) in &rows {
+            for (kv, nv) in &cols {
+                // homogeneous sums: A (point), Au, Av and the weights w, wu, wv
+                let (mut a, mut au, mut av) = (Vec3::ZERO, Vec3::ZERO, Vec3::ZERO);
+                let (mut w, mut wu, mut wv) = (0.0, 0.0, 0.0);
+                for r in 0..=p {
+                    let i = ku - p + r;
+                    for c in 0..=q {
+                        let j = kv - q + c;
+                        let wij = self.weight(i, j);
+                        let pw = self.cp(i, j) * wij;
+                        let (b, bu, bv) = (nu[0][r] * nv[0][c], nu[1][r] * nv[0][c], nu[0][r] * nv[1][c]);
+                        a += pw * b;
+                        au += pw * bu;
+                        av += pw * bv;
+                        w += wij * b;
+                        wu += wij * bu;
+                        wv += wij * bv;
+                    }
+                }
+                let s0 = a / w;
+                let su_ = (au - s0 * wu) / w;
+                let sv_ = (av - s0 * wv) / w;
+                verts.push(s0);
+                normals.push(su_.cross(sv_).normalized(1e-300).unwrap_or(Vec3::ZERO));
             }
         }
         let mut quads = Vec::with_capacity(su * sv);
@@ -409,6 +443,35 @@ impl NurbsSurface {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The grid tessellation (bases per row / column) equals point-by-point evaluation.
+    #[test]
+    fn tessellate_matches_derivatives() {
+        let cyl = quarter_cylinder(3.0, 2.0);
+        let mut pts = vec![];
+        for i in 0..5 {
+            for j in 0..4 {
+                pts.push(Vec3::new(i as f64, j as f64, ((i * 7 + j * 3) % 5) as f64 * 0.3));
+            }
+        }
+        let multi = NurbsSurface::new(3, 2, vec![0.0, 0.0, 0.0, 0.0, 0.4, 1.0, 1.0, 1.0, 1.0], vec![0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0],
+                                      5, 4, pts, None).unwrap();
+        for s in [&cyl, &multi] {
+            let (v, n, _) = s.tessellate(7, 5);
+            let (u0, u1) = s.domain_u();
+            let (v0, v1) = s.domain_v();
+            for i in 0..=7 {
+                for j in 0..=5 {
+                    let u = u0 + (u1 - u0) * i as f64 / 7.0;
+                    let w = v0 + (v1 - v0) * j as f64 / 5.0;
+                    let d = s.derivatives(u, w, 1);
+                    let nn = d[1][0].cross(d[0][1]).normalized(1e-300).unwrap();
+                    assert!(v[i * 6 + j].distance(d[0][0]) < 1e-12);
+                    assert!(n[i * 6 + j].distance(nn) < 1e-10);
+                }
+            }
+        }
+    }
 
     /// Quarter cylinder of radius r, height h: rational quadratic in u, linear in v.
     pub(crate) fn quarter_cylinder(r: f64, h: f64) -> NurbsSurface {

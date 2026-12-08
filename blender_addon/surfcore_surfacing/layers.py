@@ -95,7 +95,8 @@ def _parent_of(scene, coll):
 
 def _family(ob):
     """An object and its display children (they share its layer)."""
-    return [ob] + [c for c in ob.children if c.get("sc_display")]
+    from . import with_display                 # not ob.children: it scans every object of the file
+    return with_display(ob)
 
 
 def move_to_layer(obs, coll):

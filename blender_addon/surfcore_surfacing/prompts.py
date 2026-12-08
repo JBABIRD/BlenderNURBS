@@ -434,9 +434,10 @@ def _repick(context, obs):
         o.select_set(False)
     for o in obs:
         o.select_set(True)
-        for ch in o.children:
-            if ch.get("sc_display"):
-                ch.select_set(True)
+        from . import display_child
+        ch = display_child(o)
+        if ch is not None:
+            ch.select_set(True)
     note_picked(obs)
     context.view_layer.objects.active = obs[-1]
     remember_selection(context.view_layer)

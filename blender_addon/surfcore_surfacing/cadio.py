@@ -118,7 +118,9 @@ def color_material(rgb, name, cache):
 
 
 def _displays(ob):
-    return [c for c in ob.children if c.get("sc_display")]
+    from . import display_child               # not ob.children: it scans every object of the file
+    d = display_child(ob)
+    return [] if d is None else [d]
 
 
 def apply_color(ob, rgb, name="", material=True, cache=None):
@@ -245,7 +247,8 @@ DEFAULT_COLLECTIONS = ("Collection", "DefaultLayer")
 def _level_of(ob, scene, levels):
     """IGES level of an object: its collection, numbered (an imported layer keeps its number)."""
     from .importing import LAYER_KEY
-    colls = [c for c in ob.users_collection if c != scene.collection]
+    from . import collections_of               # not ob.users_collection: it copies every collection's objects
+    colls = [c for c in collections_of(ob) if c != scene.collection]
     if not colls:
         return 0
     c = colls[0]
