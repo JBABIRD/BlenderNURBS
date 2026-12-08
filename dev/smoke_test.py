@@ -679,6 +679,15 @@ def t_curve_close_alias():
           and np.abs(F[18:26, 0, :2] - v0).max() < 1e-4 and np.abs(F[18:28, 3, :2] - [30, 21.2019]).max() < 1e-4)
     check("Bevel as Alias: obtuse corners in two arcs, a concave corner fanned to the miter point (Alias' 43 x 4 CVs)",
           ok, F.shape)
+    pcs, fr, bk = se.bevel_pieces(notch, (0, 0, 1), 1.0, 1.0, 10.0, double=False, corner="LINE")
+    D = {nm: S for nm, S in pcs}
+    L = np.array(D["FrontBevel"][6]).reshape(6, 4, 3)
+    want = [(-1, -1), (61, -1), (61, 41.8685), (30, 21.2019), (-1, 41.8685), (-1, -1)]
+    ok = (sorted(D) == ["Extrusion", "FrontBevel"] and D["FrontBevel"][:2] == (1, 3) and D["Extrusion"][:2] == (1, 1)
+          and D["Extrusion"][4:6] == (6, 2) and np.abs(L[:, 3, :2] - want).max() < 1e-4 and abs(bk[2][0][2] - 11) < 1e-12
+          and np.abs(np.array(bk[2])[:, :2] - want).max() < 1e-4)
+    check("Bevel as Alias: Corner Type Line mitres every corner, degree 1 stays 1; Sides Single ends on the offset at 11 mm",
+          ok, {nm: S[:2] + S[4:6] for nm, S in pcs})
     made = []
     try:
         crv = mk("close_c", P1)

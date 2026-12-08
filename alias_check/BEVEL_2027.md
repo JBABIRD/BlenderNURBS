@@ -31,3 +31,10 @@ Surfcore v0.194.0 rebuilds Bevel to this (before: the outline set inward, the wa
 straight corners): CVs of A and B as Alias (smoke test). Not compared: Corner Type Line (Surfcore: one straight
 piece across a convex corner), Sides Single, holes (Surfcore offsets them into the hole), curves of degree > 1
 (Surfcore: its curve offset, no corner arcs), several outer curves.
+
+## C: B with Corner Type Line and Sides Single (2026-12-08)
+
+FrontBevel 6 x 4 CVs, degree 1 x 3: the curve itself (degree 1, its knots 0..5) to the offset polyline with every
+corner mitred ((-1,-1) (61,-1) (61,41.8685) (30,21.2019) (-1,41.8685)) at z = 1. Extrusion 6 x 2, degree 1 x 1, z 1 to
+11. Single: no BackBevel; the BackCap at z = 11 on the offset outline (plane 61.31 x 42.08, trimmed). Surfcore
+v0.195.0 builds this (smoke test).

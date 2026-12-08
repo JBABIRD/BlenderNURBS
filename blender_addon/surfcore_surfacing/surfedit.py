@@ -1742,6 +1742,30 @@ def bevel_loop(V, d, width, away=1.0, corner="ARC"):
     return ((3, knots, [tuple(map(float, p)) for p in inner], W), (3, knots, [tuple(map(float, p)) for p in offset], W))
 
 
+def miter_loop(crv, d, width, away=1.0):
+    """Alias' Bevel with Corner Type Line on a degree 1 curve: the offset polyline with every corner mitred (the
+    offset edges meet), the curve's own degree and knots."""
+    V = [np.asarray(p, dtype=np.float64) for p in crv[2]]
+    closed = np.linalg.norm(V[0] - V[-1]) < 1e-9
+    m = len(V) - 1 if closed else len(V)
+    t = [(V[(i + 1) % m] - V[i]) / np.linalg.norm(V[(i + 1) % m] - V[i]) for i in range(m)]
+    nrm = [away * np.cross(ti, d) for ti in t]
+    M = [V[j] + width * (nrm[j - 1] + nrm[j]) / (1.0 + float(np.dot(nrm[j - 1], nrm[j]))) for j in range(m)]
+    if closed:
+        M.append(M[0])
+    return crv[0], list(crv[1]), [tuple(map(float, p)) for p in M], crv[3]
+
+
+def ruled_linear(A, B):
+    """The ruled surface between two curves with the same degree and knots, degree 1 across."""
+    deg, k, PA, W = A
+    pts = []
+    for a, b in zip(PA, B[2]):
+        pts += [tuple(map(float, a)), tuple(map(float, b))]
+    w = None if W is None else [float(x) for x in W for _ in range(2)]
+    return (deg, 1, list(k), [0.0, 0.0, 1.0, 1.0], len(PA), 2, pts, w)
+
+
 def ruled_cubic(A, B):
     """The ruled surface between two curves with the same degree and knots, cubic across (CVs at thirds), as
     Alias' Bevel builds its pieces."""
@@ -1764,7 +1788,10 @@ def bevel_pieces(crv, d, width, depth, extrude, double=True, corner="ARC", away=
     from the curve (at 0) out to the offset at the depth, the extrusion along d on the offset, the back bevel
     (Double) from the offset back to the curve; total depth 2 x depth + extrude (Alias: 1 + 10 + 1 mm)."""
     d = np.asarray(d, dtype=np.float64)
-    if crv[0] == 1:
+    line = crv[0] == 1 and corner == "LINE"
+    if line:
+        inner, off = crv, miter_loop(crv, d, width, away)       # Alias: degree 1 stays degree 1, corners mitred
+    elif crv[0] == 1:
         V = [np.asarray(p, dtype=np.float64) for p in crv[2]]
         if np.linalg.norm(V[0] - V[-1]) < 1e-9:
             V = V[:-1]
@@ -1777,7 +1804,8 @@ def bevel_pieces(crv, d, width, depth, extrude, double=True, corner="ARC", away=
     z1, z2 = d * depth, d * (depth + extrude)
     out = [("FrontBevel", ruled_cubic(inner, _moved_crv(off, z1)) if crv[0] == 1
             else _sc().surface_skin([inner, _moved_crv(off, z1)])),
-           ("Extrusion", ruled_cubic(_moved_crv(off, z1), _moved_crv(off, z2)) if crv[0] == 1
+           ("Extrusion", ruled_linear(_moved_crv(off, z1), _moved_crv(off, z2)) if line else
+            ruled_cubic(_moved_crv(off, z1), _moved_crv(off, z2)) if crv[0] == 1
             else _sc().surface_extrude(_moved_crv(off, z1), tuple(z2 - z1)))]
     if double:
         z3 = d * (2 * depth + extrude)
@@ -1799,7 +1827,7 @@ class SURFCORE_OT_bevel(bpy.types.Operator):
     both_sides: BoolProperty(name="Double Sides", default=True,
                              description="Sides Double: a bevel at the back too (Alias' default); off: Single")
     corner: EnumProperty(name="Corner Type", items=[("ARC", "Arc", "Convex corners as arcs of radius width (Alias)"),
-                                                     ("LINE", "Line", "Convex corners as straight pieces")],
+                                                     ("LINE", "Line", "Every corner mitred; a degree 1 curve stays degree 1")],
                          default="ARC")
     front_cap: BoolProperty(name="Front Cap", default=True)
     back_cap: BoolProperty(name="Back Cap", default=True)
