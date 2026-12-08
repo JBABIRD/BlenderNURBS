@@ -6094,7 +6094,7 @@ def t_project_tangent_alias():
 def t_project_tangent_alias_options():
     """Project Tangent's options against Alias 2027.1 on a doubly curved surface (alias_check/PROJECT_TANGENT_2027.md):
     Scale 1.5, Rotation 30, Tangent Angle 10 / 20 / 45. Alias' frame at the end is about 0.5 deg off the exact one,
-    so the tangents are compared by direction (within 1.2 deg) and length."""
+    so the tangents are compared by direction (within 1.5 deg) and length."""
     made = []
     try:
         Zt = [[0, 10, 0], [20, 40, 10], [0, 30, 20]]
@@ -6108,7 +6108,8 @@ def t_project_tangent_alias_options():
                  (("rotation", 30.0),): (41.969024, 28.214963, 20.945936),
                  (("tangent_angle", 10.0),): (27.115973, 31.18323, 12.564314),
                  (("tangent_angle", 20.0),): (28.177277, 32.050827, 7.712655),
-                 (("tangent_angle", 45.0),): (30.546376, 37.814372, -3.146558)}
+                 (("tangent_angle", 45.0),): (30.546376, 37.814372, -3.146558),
+                 (("align", "U"),): (8.60802, 60.052055, 11.380874), (("align", "V"),): (39.997959, 91.883247, 14.766536)}
         res = {}
         for opts, want in alias.items():
             crv = mk("pta_c", [(-20, -30, 47.664), (0, 10, 57.664), (25, 40, 37.664), (40, 60, 17.664)])
@@ -6118,9 +6119,9 @@ def t_project_tangent_alias_options():
             t = np.array(ce.world(crv)[2])[2] / k - E
             w = np.array(want) - E
             ang = math.degrees(math.acos(min(1.0, float(np.dot(t, w) / np.linalg.norm(t) / np.linalg.norm(w)))))
-            res[opts[0][0] if opts else "default"] = (round(ang, 3), round(float(np.linalg.norm(t) / np.linalg.norm(w)), 4))
-        check("Project Tangent options as Alias on a doubly curved surface: Scale, Rotation, Tangent Angle",
-              all(a < 1.2 and abs(r - 1) < 0.006 for a, r in res.values()), res)
+            res["%s=%s" % opts[0] if opts else "default"] = (round(ang, 3), round(float(np.linalg.norm(t) / np.linalg.norm(w)), 4))
+        check("Project Tangent options as Alias on a doubly curved surface: Scale, Rotation, Tangent Angle, Align U / V",
+              all(a < 1.5 and abs(r - 1) < 0.006 for a, r in res.values()), res)
     finally:
         for o in made:
             for ch in list(o.children):

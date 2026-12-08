@@ -69,3 +69,18 @@ Surfcore v0.186.0: Tangent Angle turns about the U direction as measured (before
 curve's side, which here had the opposite sign). Scale, Rotation and Align U already agreed. Left as before (one
 case is not enough to settle the signs): Align V, Normal / Reverse, Curvature. Smoke test "Project Tangent Alias
 options" (directions within 1.2 deg, which covers Alias' frame offset; measured 0.45 / 0.08 / 0.38 deg).
+
+### Second case: the curve mirrored in v (2026-12-08)
+
+Same surface, the curve's CVs set over the API to (-20, 150, 47.664) (0, 110, 57.664) (25, 80, 37.664) (40, 60,
+17.664) (it now arrives along -V), picked near its end and the surface on its u = 0 edge. Third CV:
+- Default: (24.54439, 87.647863, 13.231088): 2.6 deg off the exact tangent plane this time (case 1: 0.45 deg), so
+  Alias' end frame depends on the run (perhaps on the pick: a loose intersection started there). Surfcore's exact
+  projection is 1.4 mm away.
+- Align U: (8.75558, 60.0005, 10.829006): forward tangent +Su (0.02 deg).
+- Align V: (39.646564, 91.955187, 16.37094): forward tangent -Sv (3 deg, the frame again).
+Together with case 1 (old tangent along +Sv, Align V also gave -Sv): Align U and V use a fixed sign, the forward
+end tangent (end minus third CV) along +U and -V, whichever way the curve arrives.
+
+Surfcore v0.187.0: Align U / V as that rule (before: the sign nearest the old tangent, which gave +V in case 1).
+Smoke test "Project Tangent Alias options" includes both alignments of case 1.
