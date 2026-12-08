@@ -330,11 +330,74 @@ fn relaxed_start(pa: Vec3, ta: Vec3, pb: Vec3, tb: Vec3, degree: usize) -> Vec<V
     q
 }
 
+/// Alias 2027's Relaxed blend between two G2 ends (degree 5): its control points minimise a fixed quadratic
+/// form of the six control points, sum G[i][j] P_i . P_j, over the free positions (P1, P2 on the start's
+/// tangent line, P3, P4 on the end's, P2 / P3 off them by the curvature of the input curves). Identified from
+/// Alias over its Python API (alias_check/BLEND_CURVE_2027.md): the optimality conditions are linear in G,
+/// so its rows follow from the measured blends; they reproduce 200 Alias blends (planar at 5..175 degrees,
+/// near-parallel, parallel, 30 spatial, two from curved ends) to 1e-4 mm. Rows 1 and 2; rows 3 and 4 by
+/// symmetry (G[5 - i][5 - j]); every row sums to zero.
+const RELAXED_G2: [[f64; 6]; 2] = [
+    [4.224494469050279, -6.337905194949557, -1.50030950129377, 0.293219887208123, 8.143506833446914, -4.823006493461989],
+    [0.619778016587838, -1.50030950129377, 1.0, -0.195439474570825, 0.293219887208123, -0.217248927931366],
+];
+
+fn relaxed_g2_row(i: usize) -> [f64; 6] {
+    match i {
+        1 | 2 => RELAXED_G2[i - 1],
+        _ => {
+            let r = RELAXED_G2[4 - i];
+            [r[5], r[4], r[3], r[2], r[1], r[0]]
+        }
+    }
+}
+
+/// The Relaxed G2 blend's control points (see `RELAXED_G2`): ta / tb the directions of travel at pa / pb,
+/// ka / kb the curvature vectors of the input curves there. As Alias, the offsets of P2 / P3 for the
+/// curvature (5/4 k a^2 for the tangent length a) are found by iteration, the energy minimised with them held.
+fn relaxed_g2(pa: Vec3, ta: Vec3, ka: Vec3, pb: Vec3, tb: Vec3, kb: Vec3) -> Option<Vec<Vec3>> {
+    let scale = pa.distance(pb).max(1e-300);
+    let dirs = [ta, ta, -tb, -tb];
+    // unknowns x: P1 = pa + x0 ta, P2 = pa + x1 ta + oa, P3 = pb - x2 tb + ob, P4 = pb - x3 tb
+    let (mut oa, mut ob) = (Vec3::ZERO, Vec3::ZERO);
+    for _ in 0..200 {
+        let base = [pa, pa, pa + oa, pb + ob, pb, pb];
+        let mut m = [[0.0; 4]; 4];
+        let mut r = [0.0; 4];
+        for i in 1..=4 {
+            let g = relaxed_g2_row(i);
+            let di = dirs[i - 1];
+            for j in 0..6 {
+                r[i - 1] -= g[j] * base[j].dot(di);
+                if (1..=4).contains(&j) {
+                    m[i - 1][j - 1] += g[j] * dirs[j - 1].dot(di);
+                }
+            }
+        }
+        let x = crate::build::solve4(m, r)?;
+        if !x.iter().all(|v| v.is_finite()) {
+            return None;
+        }
+        let (na, nb) = (ka * (1.25 * x[0] * x[0]), kb * (1.25 * x[3] * x[3]));
+        let moved = na.distance(oa) + nb.distance(ob);
+        oa = na;
+        ob = nb;
+        let pts = vec![pa, pa + ta * x[0], pa + ta * x[1] + oa, pb - tb * x[2] + ob, pb - tb * x[3], pb];
+        if moved <= 1e-12 * scale {
+            return Some(pts);
+        }
+        if !(moved < 1e6 * scale) {
+            return None;
+        }
+    }
+    None
+}
+
 /// Blend curve: a single Bezier span from curve `a` (at `end_a`) to curve `b`
 /// (at `end_b`), meeting each with its own continuity (G0..G3).
 /// Degree is `level_a + level_b + 1` (at least 3), so the two ends are
 /// controlled by separate control points. `tangent_scale_a/b` scale the
-/// default tangent lengths (1.0 = Alias' Relaxed shape, see `relaxed_start`).
+/// default tangent lengths (1.0 = Alias' Relaxed shape: `relaxed_g2` for G2 at both ends, else `relaxed_start`).
 pub fn blend_curve(
     a: &NurbsCurve,
     end_a: End,
@@ -358,7 +421,28 @@ pub fn blend_curve(
     let db = b.derivatives(if end_b == End::End { b.domain().1 } else { b.domain().0 }, 1)[1];
     let ta = (if end_a == End::End { da } else { -da }).normalized(1e-300);
     let tb = (if end_b == End::Start { db } else { -db }).normalized(1e-300);
+    // curvature vectors of the inputs at the ends (the same whichever way the curve runs)
+    let curv = |c: &NurbsCurve, e: End| -> Vec3 {
+        let d = c.derivatives(if e == End::End { c.domain().1 } else { c.domain().0 }, 2);
+        let s2 = d[1].norm2();
+        if s2 < 1e-300 {
+            return Vec3::ZERO;
+        }
+        (d[2] - d[1] * (d[2].dot(d[1]) / s2)) * (1.0 / s2)
+    };
+    if let (Some(ta), Some(tb)) = (ta, tb) {
+        if level_a == Level::G2 && level_b == Level::G2 && degree == 5 && tangent_scale_a == 1.0 && tangent_scale_b == 1.0 {
+            // already G2 at both ends; the alignment would turn a tangent that runs backwards (Alias builds
+            // those between near-parallel ends) forwards
+            if let Some(pts) = relaxed_g2(pa, ta, curv(a, end_a), pb, tb, curv(b, end_b)) {
+                return NurbsCurve::bezier(pts);
+            }
+        }
+    }
     let pts = match (ta, tb) {
+        (Some(ta), Some(tb)) if level_a == Level::G2 && level_b == Level::G2 && degree == 5 => {
+            relaxed_g2(pa, ta, curv(a, end_a), pb, tb, curv(b, end_b)).unwrap_or_else(|| relaxed_start(pa, ta, pb, tb, degree))
+        }
         (Some(ta), Some(tb)) => relaxed_start(pa, ta, pb, tb, degree),
         _ => (0..=degree).map(|i| pa + (pb - pa) * (i as f64 / degree as f64)).collect(),
     };

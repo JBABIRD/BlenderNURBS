@@ -129,7 +129,24 @@ def t_blend():
     A = sc.curve_from_cvs([(150 * k, -150 * k, 0), (250 * k, -150 * k, 0)], 1, "uniform")
     B = sc.curve_from_cvs([(350 * k, -50 * k, 0), (450 * k, -50 * k, 0)], 1, "uniform")
     d, kn, P, w = sc.blend_curve(A, "end", B, "start", "G2", "G2", 1.0, 1.0)
-    check("Blend Curve G2 between lines: tangent lengths 20 mm (Alias)", d == 5 and abs(P[1][0] / k - 270) < 1e-6)
+    check("Blend Curve G2 between parallel lines: tangent lengths 20 mm (Alias 20.000164)", d == 5 and abs(P[1][0] / k - 270.000164) < 1e-4,
+          f"{P[1][0] / k:.6f}")
+    # Alias 2027.1's Relaxed G2 blends, read over its Python API (alias_check/BLEND_CURVE_2027.md): a 90 degree corner,
+    # a curved end, and lines 1 degree off parallel (the tangents then run backwards, 244 mm)
+    line = lambda a, b: sc.curve_from_cvs([(a[0] * k, a[1] * k, 0), (b[0] * k, b[1] * k, 0)], 1, "uniform")
+    c1 = sc.curve_from_cvs([(430 * k, 0, 0), (480 * k, 0, 0), (530 * k, 10 * k, 0), (560 * k, 10 * k, 0)], 3, "uniform")
+    a1 = math.radians(1)
+    worst = 0.0
+    for A, B, al in ((line((500, -150), (600, -150)), line((750, -50), (750, 50)),
+                      [(600, -150), (659.981609, -150), (707.911256, -150), (750, -121.940837), (750, -89.98774), (750, -50)]),
+                     (c1, line((620, 60), (620, 100)),
+                      [(560, 10), (583.992644, 10), (603.164502, 4.669936), (620, 22.987876), (620, 40.00613), (620, 60)]),
+                     (line((60, 100), (120, 100)), line((220, 160), (220 + 60 * math.cos(a1), 160 + 60 * math.sin(a1))),
+                      [(120, 100), (-123.8529, 100), (-235.8859, 100), (-216.2375, 152.3854), (-64.0194, 155.0424), (220, 160)])):
+        d, kn, P, w = sc.blend_curve(A, "end", B, "start", "G2", "G2", 1.0, 1.0)
+        worst = max([worst] + [math.hypot(p[0] / k - q[0], p[1] / k - q[1]) for p, q in zip(P, al)])
+    check("Blend Curve Relaxed G2 as Alias 2027.1 (corner, curved end, near-parallel with backward tangents): within 0.005 mm",
+          worst < 0.005, f"{worst:.5f} mm")
 
 
 def t_extend():
