@@ -16,3 +16,41 @@ direction is pull * cos(angle) + (pull x tangent) * sin(angle); Surfcore interpo
 edge at the curve's Greville parameters. The remaining 0.0008 in x min is unexplained
 (Alias' "3D Rotation" may differ slightly from this direction away from the middle of the curve).
 Before 0.18.4 Surfcore fitted 4 spans of degree 3 and its default length was 0.1 instead of 0.01.
+
+## Alias 2027.1: the fit along a varying draft direction (UI + API, 2026-12-08)
+
+Curve `dr_crv`: planar cubic, one span, CVs (180,-60,0) (210,-20,0) (250,-70,0) (290,-30,0), knots 0 1; pull Z,
+length 10. The control window: Type Draft, Draft Angle, Flip Angle, Length, Angle Calculation 3D Rotation, Length
+Mode, Crown Mode Off, To Surface, Radial, Double Sided (with Single Surface), Intersect Flanges, Flip Surface,
+Explicit Control, Draft Vector Options X / Y / Z; Update, Undo All, Next. The surface is made with Update.
+
+| setting | result |
+|---|---|
+| angle 0 | 3 x 1, 1 span: the curve and the curve + 10 z (as Surfcore) |
+| angle 0, Explicit Control | 5 x 1, 1 span: the exact degree raise (as Surfcore) |
+| angle 10, Double Sided | two surfaces, each 3 x 1, 4 spans (u knots 0 .25 .5 .75 1) |
+| angle 31 | 3 x 1, 7 spans: u knots 0 .125 .25 .375 .5 .625 .75 1 |
+| angle 31, length 11 / 13 / 14 / 15 | 7 spans, the same knots |
+
+Far-edge CVs (mm), 10 deg up: (178.61081,-58.95811,9.84808) (186.28255,-48.62085) (203.62283,-39.38834)
+(231.35749,-43.35487) (259.84944,-46.91064) (278.98375,-38.52133) (288.77212,-28.77212); down: (181.38919,-61.04189,
+-9.84808) (188.71745,-51.37915) (203.87717,-43.11166) (230.51751,-46.64513) (260.15056,-50.58936) (281.01625,-41.47867)
+(291.22788,-31.22788). The near rows are the curve refined at the new knots. 31 deg (z 8.57167): (175.8797,-56.90977)
+(179.93778,-51.49819) (188.72484,-43.31375) (203.31535,-38.1639) (217.81047,-37.9911) (231.96705,-39.90548)
+(245.8927,-41.74093) (263.88896,-41.34936) (276.99798,-35.62574) (286.35813,-26.35813).
+
+Rule (all within 9e-5 mm):
+- The exact draft direction at t is pull cos(a) + (pull x tangent) sin(a), the far edge C(t) + length * direction.
+- The far row is the least-squares fit of that edge, ends fixed, samples evenly in the curve's parameter (the
+  continuous L2 fit; the Greville interpolation Surfcore used before is 0.19 mm off on 4 spans).
+- Spans: start with the curve's knots; every span whose fitted rulings leave the exact direction by more than
+  **0.1 deg** (Alias' tangent tolerance) is bisected in the curve's parameter; repeat. At 10 deg the 4-span errors
+  are 0.092 / 0.063 / 0.051 / 0.034 deg (kept), the 2-span ones 0.35 / 0.20 (split); at 31 deg 4 spans give 0.24 /
+  0.17 / 0.14 (split) / 0.088 (kept). A position tolerance is not used: the length does not change the spans (the
+  10-deg 4-span result is 0.016 mm off in position, more than 0.01).
+- Double Sided: the second surface runs along -pull with every ruling the first one's reversed (one straight
+  surface through the curve), not mirrored.
+
+Surfcore v0.183.0 builds drafts this way (`surftools.draft_alias`; drafts made before keep the old build in
+history); Double Sided reverses the rulings (before, both tilted to the same side). Smoke test "Draft Alias fit".
+Not measured: rational curves (Surfcore keeps the old build for them), curves with several spans, edge drafts.

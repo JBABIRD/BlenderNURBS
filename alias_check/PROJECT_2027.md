@@ -71,3 +71,17 @@ changes since the last save were lost. Untested: tolerance, max_spans (the UI to
 
 Surfcore keeps a curve on surface as a uv polyline plus a fitted 3D curve (no NURBS uv curve), so the uv
 representation above is not copied; nothing in Surfcore was changed from this.
+
+## Curve Fit and Match Original: rules searched (2026-12-08, not found)
+
+Data: scratchpad record of the four Curve Fit results (1 to 4 spans) and Match Original (PROJECT_2027.md above).
+- The curve on surface (58 CVs) lies within 0.0024 mm of the exact projection; its knot range 22.579 is not its
+  arc length (225.01 mm) nor that of the projection; dk / d(uv arc length) is about 9.15, changing region by region.
+- Match Original: x, y are exact, so a z-only least squares at the original's parameters; the best sample rule
+  (evenly in 3D arc length, ends fixed) is 0.10 mm off; samples evenly in the COS parameter 0.28, speed weights
+  0.34, Rebuild's control-point fit 0.61, free ends 0.9.
+- Curve Fit: fixed-parameter least squares (COS, chord, centripetal, uniform parameters) 7.5 mm or more off; a
+  converged orthogonal-distance fit (arc-length samples, ends fixed) is 0.37 / 0.48 mm off for 3 / 4 spans but
+  6.9 / 86 mm for 2 / 1 span (Alias stops at a different state).
+- Alias' "max=" figures (1.1112, 0.0671, 1.2202) are not the distances to the projection (1.51, 0.152, 1.236).
+Next: probe the linear response to small moves of the original's CVs (as for Fit Curve). Surfcore unchanged.

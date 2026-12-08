@@ -356,6 +356,54 @@ def uniform_rebuild(crv, degree, spans):
     return cv_space_fit(crv, degree, knots)
 
 
+def curvature_rebuild(crv, tol, most):
+    """Rebuild Curve > Curvature as Alias 2027.1 (alias_check/REBUILD_2027.md; knots and CVs to the printed digits
+    on four tolerances): a cubic through points of the curve. The points start at the curve's two ends; each pass
+    builds the cubic and bisects (in the curve's parameter) every segment over which the curve is farther than
+    `tol` from it, until none is; more than `most` spans raise ValueError("Curvature rebuild failed").
+    The cubic: the points Q_i plus one extra point a third into each end segment, chord-length parameters scaled
+    to the curve's range, knots at the Q_i only, interpolated; then the second and second-last CVs are moved
+    orthogonally onto the curve's end tangent lines (ends and end tangent directions kept)."""
+    sc = _sc()
+    a, b = _domain(crv)
+
+    def at(t):
+        return np.array(sc.curve_eval(crv, float(t), 0)[0], dtype=np.float64)
+
+    def build(u):
+        us = [u[0], u[0] + (u[1] - u[0]) / 3.0] + list(u[1:-1]) + [u[-1] - (u[-1] - u[-2]) / 3.0, u[-1]]
+        P = np.array([at(t) for t in us])
+        d = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(P, axis=0), axis=1))])
+        par = a + (b - a) * d / d[-1]
+        par[-1] = b
+        kn = [float(par[0])] + [float(x) for x in par[2:-2]] + [float(par[-1])]
+        K = [a] * 3 + kn + [b] * 3
+        C = np.linalg.solve(basis_matrix(K, 3, list(np.clip(par, a, b))), P)
+        for i, j, tu in ((1, 0, a), (-2, -1, b)):
+            T = np.array(sc.curve_eval(crv, float(tu), 1)[1], dtype=np.float64)
+            T /= np.linalg.norm(T)
+            C[i] = C[j] + float((C[i] - C[j]) @ T) * T
+        return (3, K, [tuple(map(float, q)) for q in C], None)
+
+    u = [a, b]
+    while True:
+        new = build(u)
+        dev = []
+        for s0, s1 in zip(u[:-1], u[1:]):           # the segment's interior only (its end points not counted)
+            dev.append(max(float(np.linalg.norm(np.array(sc.curve_closest(new, tuple(map(float, q)))[1]) - q))
+                           for q in (at(t) for t in np.linspace(s0, s1, 41)[1:-1])))
+        if max(dev) <= tol:
+            return new
+        nu = [u[0]]
+        for i in range(len(u) - 1):
+            if dev[i] > tol:
+                nu.append(0.5 * (u[i] + u[i + 1]))
+            nu.append(u[i + 1])
+        if len(nu) - 1 > most:
+            raise ValueError("Curvature rebuild failed")
+        u = nu
+
+
 class SURFCORE_OT_curve_rebuild(_Edit, bpy.types.Operator):
     """Rebuild Curve (Alias): Reduce spans removes knots while the curve stays within the tolerance;
     Del multi-knots makes repeated knots simple; Uniform knots refits with even knots (optionally a
@@ -363,6 +411,8 @@ class SURFCORE_OT_curve_rebuild(_Edit, bpy.types.Operator):
     bl_idname = "surfcore.curve_rebuild"
     bl_label = "Rebuild Curve"
     rebuild_type: EnumProperty(name="Rebuild Type", items=[
+        ("CURVATURE", "Curvature", "A cubic through points of the curve, more of them where it bends: segments "
+                                   "farther than the Tolerance are halved"),
         ("REDUCE", "Reduce spans", "Remove knots while the curve stays within the tolerance"),
         ("DEL_MULTI", "Del multi-knots", "Repeated interior knots become simple"),
         ("UNIFORM", "Uniform knots", "Even knot spacing (and optionally new spans and degree)"),
@@ -376,10 +426,18 @@ class SURFCORE_OT_curve_rebuild(_Edit, bpy.types.Operator):
     degree: IntProperty(name="Degree", default=3, min=1, max=9)
     keep_originals: BoolProperty(name="Keep Originals", default=True,
                                  description="Keep the old curve; the result is a new curve (Alias default)")
+    max_spans_type: EnumProperty(name="Max Spans Type", default="RELATIVE", items=[
+        ("RELATIVE", "Relative", "At most Max Spans Factor times the curve's spans"),
+        ("ABSOLUTE", "Absolute", "At most Max Spans Factor spans")])
+    max_spans_factor: FloatProperty(name="Max Spans Factor", default=5.0, min=1.0, max=1000.0)
 
     def draw(self, context):
         lay = self.layout
         lay.prop(self, "rebuild_type")
+        if self.rebuild_type == "CURVATURE":
+            lay.prop(self, "tolerance")
+            lay.prop(self, "max_spans_type")
+            lay.prop(self, "max_spans_factor")
         if self.rebuild_type == "REDUCE":
             lay.prop(self, "tolerance")
         elif self.rebuild_type == "UNIFORM":
@@ -407,6 +465,11 @@ class SURFCORE_OT_curve_rebuild(_Edit, bpy.types.Operator):
             try:
                 if ref is not None:
                     r = match_knots(c, ref)
+                elif self.rebuild_type == "CURVATURE":
+                    spans0 = max(len(set(c[1])) - 1, 1)
+                    most = int(math.floor(self.max_spans_factor * (spans0 if self.max_spans_type == "RELATIVE"
+                                                                   else 1) + 1e-9))
+                    r = curvature_rebuild(c, self.tolerance, max(most, 1))
                 elif self.rebuild_type == "REDUCE":
                     r = reduce_spans(c, self.tolerance)
                 elif self.rebuild_type == "DEL_MULTI":

@@ -132,6 +132,74 @@ def rail_continuity(sc, S, curves, spec):
     return S, "; ".join(notes)
 
 
+DRAFT_ANGLE_TOL = 0.1           # degrees: Alias' tangent tolerance, used by Multi-Surface Draft's fit
+
+
+def draft_alias(sc, crv, pull, angle, length, side, ang_tol=DRAFT_ANGLE_TOL, max_spans=256, per_span=40):
+    """Multi-Surface Draft as Alias 2027.1 (alias_check/DRAFT_2027.md): degree of the curve along, 1 across.
+    The far edge is a least-squares fit (ends fixed) of the exact tilted edge on the curve's knots; every
+    span whose rulings leave the exact draft direction by more than `ang_tol` degrees is bisected (in the
+    curve's parameter) and the fit repeated. None for rational curves (the caller keeps the old build)."""
+    from .curveedit import basis_matrix
+    p, kn, cps, w = crv
+    if w is not None and any(abs(x - 1.0) > 1e-12 for x in w):
+        return None
+    kn = [float(x) for x in kn]
+    a, b = kn[p], kn[-p - 1]
+    d = np.array(pull, dtype=np.float64)
+    d /= np.linalg.norm(d)
+    ca, sa = math.cos(math.radians(angle)), math.sin(math.radians(angle))
+    perp = np.cross(d, [1.0, 0.0, 0.0])
+    if np.linalg.norm(perp) < 1e-6:
+        perp = np.cross(d, [0.0, 1.0, 0.0])
+    perp /= np.linalg.norm(perp)
+
+    def ruling(t):
+        r = sc.curve_eval(crv, float(t), 1)
+        tg = np.array(r[1])
+        o = np.cross(d, tg)
+        o = o / np.linalg.norm(o) if np.linalg.norm(o) > 1e-12 else perp
+        return np.array(r[0]), d * ca + o * sa * side
+
+    inner = kn[p + 1:-p - 1]                              # the curve's own interior knots (multiplicities kept)
+    extra = []
+    while True:
+        brk = sorted(set([a, b] + inner + extra))
+        K = [a] * (p + 1) + sorted(inner + extra) + [b] * (p + 1)
+        n = len(K) - p - 1
+        # the fit: dense samples evenly in the curve's parameter (Alias' result is the continuous least squares)
+        ns = int(min(4000, max(400, 8 * (b - a) / min(brk[j + 1] - brk[j] for j in range(len(brk) - 1)))))
+        ts = list(np.linspace(a, b, ns + 1))
+        base, dirs = zip(*(ruling(t) for t in ts))
+        base, dirs = np.array(base), np.array(dirs)
+        A = basis_matrix(K, p, ts)
+        rows = []
+        for T in (base, base + length * dirs):
+            Q = np.zeros((n, 3))
+            Q[0], Q[-1] = T[0], T[-1]
+            if n > 2:
+                rhs = T - np.outer(A[:, 0], Q[0]) - np.outer(A[:, -1], Q[-1])
+                Q[1:-1] = np.linalg.lstsq(A[:, 1:-1], rhs, rcond=None)[0]
+            rows.append(Q)
+        # the check: the ruling direction per span against the exact draft direction
+        cs, span_of = [], []
+        for j in range(len(brk) - 1):
+            for t in np.linspace(brk[j], brk[j + 1], per_span + 1):
+                cs.append(float(t))
+                span_of.append(j)
+        span_of = np.array(span_of)
+        dirs = np.array([ruling(t)[1] for t in cs])
+        Ac = basis_matrix(K, p, cs)
+        R = Ac @ rows[1] - Ac @ rows[0]
+        cosang = np.einsum("ij,ij->i", R, dirs) / np.maximum(np.linalg.norm(R, axis=1), 1e-300)
+        err = np.degrees(np.arccos(np.clip(cosang, -1.0, 1.0)))
+        bad = [j for j in range(len(brk) - 1) if err[span_of == j].max() > ang_tol]
+        if not bad or len(brk) - 1 + len(bad) > max_spans:
+            pts = [tuple(map(float, rows[i][c])) for c in range(n) for i in (0, 1)]
+            return (p, 1, K, [0.0, 0.0, 1.0, 1.0], n, 2, pts, None)
+        extra += [0.5 * (brk[j] + brk[j + 1]) for j in bad]
+
+
 def along_dir(sc, S, crv):
     """"u" or "v": the surface direction that runs along the curve (compared at the curve's middle)."""
     a, b = crv[1][crv[0]], crv[1][-crv[0] - 1]
@@ -325,7 +393,11 @@ def _compute(spec):
             crv = edge_curve(surfs[0], spec["edge"])
         else:
             crv = curves[0]
-        S = sc.surface_draft(crv, tuple(spec["pull"]), spec["angle"], spec["length"], spec["side"])
+        S = None
+        if spec.get("fit") == "ALIAS":          # drafts made before v0.183.0 keep the old build
+            S = draft_alias(sc, crv, spec["pull"], spec["angle"], spec["length"], spec["side"])
+        if S is None:
+            S = sc.surface_draft(crv, tuple(spec["pull"]), spec["angle"], spec["length"], spec["side"])
         if spec.get("explicit"):                # Alias' Explicit Control: degree along / across, fewest spans
             ex = spec["explicit"]
             return fewest_spans(sc, S, along_dir(sc, S, crv), ex["degree"], ex["v_degree"], ex["max_spans"],
@@ -1169,16 +1241,16 @@ class SURFCORE_OT_draft(_CurveTool, bpy.types.Operator):
             pull = list(VEC[self.pull])
 
         def spec_for(g):
-            # Double Sided: the second draft goes along -pull; the tilt keeps its side (the angle's
-            # horizontal part stays the same), as for a parting line (not compared in Alias)
+            # Double Sided: the second draft goes along -pull with every ruling the first one's reversed
+            # (one straight surface through the curve), as Alias 2027.1 (alias_check/DRAFT_2027.md)
             sgn = g[-1]
             pl = [c * sgn for c in pull]
             if len(g) == 2:
                 return {"tool": "DRAFT", "curves": [g[0].name], "pull": pl, "angle": self.angle,
-                        "length": self.length, "side": flip * sgn}
+                        "length": self.length, "side": flip, "fit": "ALIAS"}
             return {"tool": "DRAFT", "curves": [], "surfaces": [g[0].name], "edge": g[1], "pull": pl,
                     "angle": self.angle, "length": self.length,
-                    "side": _edge_draft_side(g[0], g[1], pull) * flip * sgn}
+                    "side": _edge_draft_side(g[0], g[1], pull) * flip, "fit": "ALIAS"}
         signs = (1.0, -1.0) if self.double_sided else (1.0,)
         groups = [[c, sg] for c in cs for sg in signs] + [[bpy.data.objects[n], e, sg] for n, e in edges for sg in signs]
         if self.explicit_control:
