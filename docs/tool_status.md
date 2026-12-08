@@ -1,6 +1,6 @@
 # Surfcore tool status
 
-Every tool of the Alias-style palette and the foundations, 238 in all, as of **v0.190.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
+Every tool of the Alias-style palette and the foundations, 238 in all, as of **v0.191.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
 
 ![status of all tools](status/summary.svg)
 
@@ -12,7 +12,7 @@ Every tool of the Alias-style palette and the foundations, 238 in all, as of **v
 | 🟧 | Partly built | 71 |
 | 🟥 | Not built | 1 |
 
-104 tools are compared with Alias 2027 (the reference data is in [alias_check](../alias_check)).
+105 tools are compared with Alias 2027 (the reference data is in [alias_check](../alias_check)).
 
 Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) · [Curves](#curves) · [Keypoint Curves](#keypoint-curves) · [Blend Curves](#blend-curves) · [Curve Edit](#curve-edit) · [Object Edit](#object-edit) · [Surfaces](#surfaces) · [Surface Edit](#surface-edit) · [Mesh](#mesh) · [Construction](#construction) · [Locators](#locators) · [Evaluate](#evaluate)
 
@@ -209,7 +209,7 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 
 | | Tool | Version | Alias | Note |
 |---|---|---|---|---|
-| 🟢 | Attach |  |  | Attach for curves (checked in Alias 2026-11-11): two degree 3, 1-span curves meeting end to end give one curve of degree 3, 2 spans, 7 CVs (the joint knot kept), a new curve with the originals removed (Alias: curve#16; Keep Originals off). Surfcore's Join gives the same. ... |
+| 🟢 | Attach | 0.191.0 | [ATTACH_2027.md](../alias_check/ATTACH_2027.md) | Attach for curves (Alias 2027.1, 2026-12-08, alias_check/ATTACH_2027.md; v0.191.0): surfcore.curve_attach with Alias' options Type Blend / Connect, Position 0.1, Blend Bias 0.5, Insert Spans, Keep Originals. Blend replaces the two end CVs on each side of the joint by one CV ... |
 | 🟩 | Detach | 0.190.0 | [CLOSE_2027.md](../alias_check/CLOSE_2027.md) | Detach, Insert, Offset, Close, Smooth: each for curves and surfaces. Close for curves compared with Alias 2027.1 in v0.189.0 (alias_check/CLOSE_2027.md): default and Open exact; Preserve Shape exact except the closing span length (rule not found, closing CVs within 2.1 mm). ... |
 | 🟩 | Insert | 0.190.0 | [CLOSE_2027.md](../alias_check/CLOSE_2027.md) | Detach, Insert, Offset, Close, Smooth: each for curves and surfaces. Close for curves compared with Alias 2027.1 in v0.189.0 (alias_check/CLOSE_2027.md): default and Open exact; Preserve Shape exact except the closing span length (rule not found, closing CVs within 2.1 mm). ... |
 | 🟢 | Extend | 0.31.0 | [EXTEND_2027.md](../alias_check/EXTEND_2027.md) | Extend for curves (v0.31.0, alias_check/EXTEND_2027.md): Alias' options (Extend Type Linear / Extrapolate, Merge, Measurement Distance / Percentage), the end nearer the pick; Extrapolate identical to Alias on the test (1 span stays 1 span). Surface extend not compared. |

@@ -44,6 +44,7 @@ NEEDS = {
     "surfcore.curve_fit": (1, 0, False, "one smooth curve through curves (or mesh vertices)", "pick the curves in order"),
     "surfcore.curve_reverse": (1, 0, False, "reverse the direction", "pick one or more curves"),
     "surfcore.curve_join": (2, 0, False, "join curves end to end", "pick the curves to join"),
+    "surfcore.curve_attach": (2, 0, False, "attach curves end to end", "pick the curves to attach"),
     "surfcore.break_inflections": (1, 0, False, "split curves where their bending changes side", "pick one or more curves"),
     "surfcore.curve_break": (1, 0, False, "split a curve in two (where a second picked curve crosses, if any)",
                              "pick the curve (and a crossing curve)"),

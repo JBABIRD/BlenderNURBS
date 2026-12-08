@@ -3,9 +3,9 @@
 <text x='12' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='15' font-weight='600' fill='#1f2328'>Object Edit</text>
 <text x='202' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='12' fill='#59636e'>15 tools</text>
 <g transform='translate(904,12)'><rect x='0.0' y='0' width='60.0' height='12' fill='#1a9850'><title>Built and checked: 3</title></rect><rect x='60.0' y='0' width='220.0' height='12' fill='#91cf60'><title>Prototype, smoke-tested: 11</title></rect><rect x='280.0' y='0' width='20.0' height='12' fill='#fc8d59'><title>Partly built: 1</title></rect></g>
-<g><title>Attach: Built and checked</title><rect x='12' y='34' width='232' height='40' rx='6' fill='#1a9850'/>
+<g><title>Attach: Built and checked, v0.191.0</title><rect x='12' y='34' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='22' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Attach</text>
-<text x='22' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked</text></g>
+<text x='22' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.191.0 · Alias</text></g>
 <g><title>Detach: Prototype, smoke-tested, v0.190.0</title><rect x='252' y='34' width='232' height='40' rx='6' fill='#91cf60'/>
 <text x='262' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Detach</text>
 <text x='262' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.190.0 · Al…</text></g>

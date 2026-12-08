@@ -140,7 +140,7 @@ CURVE_EDIT = [
 ]
 
 OBJECT_EDIT = [
-    ("Attach", {"CURVE": ("surfcore.curve_join", {}), "SURFACE": ("surfcore.surface_attach", {})}),
+    ("Attach", {"CURVE": ("surfcore.curve_attach", {}), "SURFACE": ("surfcore.surface_attach", {})}),
     ("Detach", {"CURVE": ("surfcore.curve_break", {}), "SURFACE": ("surfcore.surface_detach", {})}),
     ("Insert", {"CURVE": ("surfcore.curve_insert", {}), "SURFACE": ("surfcore.surface_insert", {})}),
     ("Extend", {"CURVE": ("surfcore.curve_extend", {}), "SURFACE": ("surfcore.surface_extend", {})}),
