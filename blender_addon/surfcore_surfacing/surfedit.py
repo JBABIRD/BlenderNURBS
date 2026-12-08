@@ -1268,11 +1268,10 @@ def flip_surface(o, op="REVERSE_U"):
 UNIFY_GAP_MM = 0.2      # Alias 2027.1: edges closer than 0.2 mm connect (0.19 did, 0.2 did not; a corner alone does not)
 
 
-def unify_flips(faces, evaluate, tol):
-    """Alias' Unify Surface Orientation (alias_check/UNIFY_2027.md): the faces are split into sets connected by
-    shared edges (gaps below `tol`; touching at a corner is not enough); in every set the first face (pick
-    order) keeps its orientation and the others are turned to agree with it across the shared edges. Returns the
-    indices of the faces to turn round. faces: per face its (u, v) loops, outer first."""
+def edge_sets(faces, evaluate, tol):
+    """Alias' sets of surfaces connected by shared edges (gaps below `tol`; touching at a corner is not enough;
+    alias_check/UNIFY_2027.md, SHELL_STITCH_2027.md). faces: per face its (u, v) loops, outer first.
+    Returns (set number per face, numbered by each set's first face, topology from breptopo.build)."""
     from . import breptopo
     topo = breptopo.build(faces, evaluate, tol)
     n = len(faces)
@@ -1294,8 +1293,16 @@ def unify_flips(faces, evaluate, tol):
             ra, rb = root(fs[0]), root(g)
             if ra != rb:
                 parent[max(ra, rb)] = min(ra, rb)     # the root is the set's first face
+    return [root(i) for i in range(n)], topo
+
+
+def unify_flips(faces, evaluate, tol):
+    """Alias' Unify Surface Orientation (alias_check/UNIFY_2027.md): in every set of faces connected by shared edges
+    (edge_sets) the first face (pick order) keeps its orientation and the others are turned to agree with it across
+    the shared edges. Returns the indices of the faces to turn round."""
+    sets, topo = edge_sets(faces, evaluate, tol)
     flip = [bool(f and f["flip"]) for f in topo["faces"]]
-    return [i for i in range(n) if topo["faces"][i] is not None and flip[i] != flip[root(i)]]
+    return [i for i in range(len(faces)) if topo["faces"][i] is not None and flip[i] != flip[sets[i]]]
 
 
 class SURFCORE_OT_unify_normals(_SEdit, bpy.types.Operator):
@@ -1366,34 +1373,43 @@ class SURFCORE_OT_surface_close(_SEdit, bpy.types.Operator):
 
 
 class SURFCORE_OT_shell_stitch(_SEdit, bpy.types.Operator):
-    """Shell Stitch: gather the picked surfaces into one shell (a collection) and report open edges"""
+    """Shell Stitch (Alias): the picked surfaces become shells, one per set connected along shared edges (gaps
+    within the Stitch Tolerance); a surface on its own becomes a shell of its own"""
     bl_idname = "surfcore.shell_stitch"
     bl_label = "Shell Stitch"
-    gap: FloatProperty(name="Tolerance", default=0.001, min=0.0, unit='LENGTH')
+    gap: FloatProperty(name="Stitch Tolerance", default=0.0002, min=0.0, unit='LENGTH',
+                       description="Edges closer than this are stitched (Alias: 0.2 mm)")
 
     def execute(self, context):
         from . import display_child
         ss = picked_surfaces(context)
-        if len(ss) < 2:
+        if not ss:
             self.report({'INFO'}, "Pick the surfaces of the shell")
             return {'CANCELLED'}
-        coll = bpy.data.collections.new("shell")
-        context.scene.collection.children.link(coll)
-        for o in ss:
-            for c in list(o.users_collection):
-                c.objects.unlink(o)
-            coll.objects.link(o)
-            d = display_child(o)
-            if d:
-                for c in list(d.users_collection):
-                    c.objects.unlink(d)
-                coll.objects.link(d)
-            o["sc_shell"] = coll.name
-        faces = [(sworld(o), current_loops(o)) for o in ss]
-        contacts = _sc().face_contacts(faces, max(self.gap * 2, 1e-6))   # 10x reached parallel edges of small parts
-        bad = [c for c in contacts if c[2] > self.gap]
-        self.report({'INFO'}, f"Shell '{coll.name}': {len(ss)} surfaces, {len(contacts)} shared edges"
-                    + (f", {len(bad)} with gaps above the tolerance" if bad else ""))
+        geo = [sworld(o) for o in ss]
+        faces = [[list(map(tuple, lp)) for lp in current_loops(o)] for o in ss]
+        sets, topo = edge_sets(faces, lambda i, uv: _sc().surface_eval(geo[i], [tuple(map(float, p)) for p in uv]),
+                               max(self.gap, 1e-9))
+        groups = {}
+        for i, r in enumerate(sets):
+            groups.setdefault(r, []).append(ss[i])
+        names = []
+        for r in sorted(groups):
+            coll = bpy.data.collections.new("shell")
+            context.scene.collection.children.link(coll)
+            names.append(coll.name)
+            for o in groups[r]:
+                old = o.get("sc_shell")
+                for ob in [o] + ([display_child(o)] if display_child(o) else []):
+                    for c in list(ob.users_collection):
+                        c.objects.unlink(ob)
+                    coll.objects.link(ob)
+                o["sc_shell"] = coll.name
+                oc = bpy.data.collections.get(old) if old else None
+                if oc is not None and not oc.objects and not oc.children:
+                    bpy.data.collections.remove(oc)
+        shared = len(topo["edges"]) - topo["free"]
+        self.report({'INFO'}, f"Shell Stitch: {len(ss)} surface(s) in {len(names)} shell(s), {shared} shared edge(s)")
         return {'FINISHED'}
 
 
@@ -1675,6 +1691,63 @@ class SURFCORE_OT_mirror(_SEdit, bpy.types.Operator):
             made.append(m)
         _select(context, made)
         return {'FINISHED'} if made else {'CANCELLED'}
+
+
+MIRROR_PLANES = [("YZ", "YZ", "Across the YZ plane (x = 0)"), ("XZ", "XZ", "Across the XZ plane (y = 0, Alias' default)"),
+                 ("XY", "XY", "Across the XY plane (z = 0)")]
+MIRROR_REVERSE = [("NONE", "None", "Keep the parametrisation (Alias' default)")] + FLIP_OPS
+
+
+def _alias_copy_name(name):
+    """Alias' name for a copy: name#2, name#3 ... (the first free one)."""
+    base = name.split("#")[0] if "#" in name and name.rsplit("#", 1)[1].isdigit() else name
+    k = 2
+    while bpy.data.objects.get(f"{base}#{k}") is not None:
+        k += 1
+    return f"{base}#{k}"
+
+
+class SURFCORE_OT_duplicate_mirror(bpy.types.Operator):
+    """Edit > Duplicate > Mirror (Alias): mirrored copies of the picked curves and surfaces across a world plane; the
+    CVs are reflected and the parametrisation is kept (Reverse Normals None), trims stay as they are"""
+    bl_idname = "surfcore.duplicate_mirror"
+    bl_label = "Duplicate Mirror"
+    bl_options = {'REGISTER', 'UNDO'}
+    plane: EnumProperty(name="Mirror Across", items=MIRROR_PLANES, default="XZ")
+    reverse: EnumProperty(name="Reverse Normals", items=MIRROR_REVERSE, default="NONE")
+
+    @classmethod
+    def poll(cls, context):
+        return context.mode == 'OBJECT'
+
+    def execute(self, context):
+        from . import is_surface
+        from .arrays import duplicate
+        from .curveedit import picked_curves, replace_curve, world
+        k = {"YZ": 0, "XZ": 1, "XY": 2}[self.plane]
+        made = []
+        for o in picked_surfaces(context) + picked_curves(context):
+            cp = duplicate(o)
+            cp.name = _alias_copy_name(o.name)
+            if is_surface(o):
+                s = sworld(o)
+                P = np.array(s[6], dtype=np.float64)
+                P[:, k] *= -1.0
+                replace_surface(cp, (*s[:6], [tuple(p) for p in P], s[7]))
+                if self.reverse != "NONE":
+                    flip_surface(cp, self.reverse)
+            else:
+                deg, kn, pts, w = world(o)
+                P = np.array(pts, dtype=np.float64)
+                P[:, k] *= -1.0
+                replace_curve(cp, (deg, kn, [tuple(p) for p in P], w))
+            made.append(cp)
+        if not made:
+            self.report({'INFO'}, "Duplicate Mirror: pick curves or surfaces")
+            return {'CANCELLED'}
+        _select(context, made)
+        self.report({'INFO'}, f"Duplicate Mirror: {len(made)} mirrored copy(ies) across {self.plane}")
+        return {'FINISHED'}
 
 
 def cv_frames(ob, idx):
@@ -2231,7 +2304,7 @@ CLASSES = (SURFCORE_OT_rotational_scale, SURFCORE_OT_text, SURFCORE_OT_bevel, SU
            SURFCORE_OT_surface_rebuild, SURFCORE_OT_surface_insert, SURFCORE_OT_surface_extend,
            SURFCORE_OT_surface_detach, SURFCORE_OT_surface_attach, SURFCORE_OT_planarize_hull,
            SURFCORE_OT_smooth_hull, SURFCORE_OT_surface_reverse, SURFCORE_OT_unify_normals, SURFCORE_OT_to_bezier,
-           SURFCORE_OT_surface_close, SURFCORE_OT_shell_stitch, SURFCORE_OT_symmetry_align, SURFCORE_OT_mirror,
+           SURFCORE_OT_surface_close, SURFCORE_OT_shell_stitch, SURFCORE_OT_duplicate_mirror, SURFCORE_OT_symmetry_align, SURFCORE_OT_mirror,
            SURFCORE_OT_move_cv_normal, SURFCORE_OT_prop_mod, SURFCORE_OT_soft_mod, SURFCORE_OT_set_pivot, SURFCORE_OT_zero_transforms)
 
 SURFACE_BUTTONS = [("surfcore.project", "Project"), ("surfcore.intersect", "Intersect"), ("surfcore.trim", "Trim"),

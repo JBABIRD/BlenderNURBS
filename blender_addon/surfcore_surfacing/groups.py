@@ -204,6 +204,7 @@ def draw_box(layout, context):
     row.operator("surfcore.ungroup")
     row.operator("surfcore.delete_null_nodes", text="Null Nodes", icon='X')
     layout.operator("surfcore.expand_instances")
+    layout.operator("surfcore.duplicate_mirror", text="Duplicate > Mirror")
 
 
 CLASSES = (SURFCORE_OT_group, SURFCORE_OT_ungroup, SURFCORE_OT_expand_instances, SURFCORE_OT_delete_null_nodes)
