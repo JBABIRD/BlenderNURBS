@@ -1206,6 +1206,124 @@ class SURFCORE_OT_curve_join(_Edit, bpy.types.Operator):
         return {'FINISHED'}
 
 
+def _reverse_curve(crv):
+    deg, k, P, w = crv
+    k = [float(x) for x in k]
+    return deg, [k[0] + k[-1] - x for x in reversed(k)], list(reversed(P)), None if w is None else list(reversed(w))
+
+
+def attach_curves(a, b, mode="BLEND", position=0.1, bias=0.5, insert_spans=False):
+    """Alias' Object Edit > Attach for two curves (alias_check/ATTACH_2027.md). The closest pair of ends is joined
+    (the curves are turned around as needed); the result runs along the first curve.
+    BLEND (Alias' default): with Insert Spans, a knot is first put into the end span of each curve at Position (a
+    fraction of that span); then the last two CVs of the first curve and the first two of the second are replaced by
+    one CV between the two end CVs (Blend Bias 1: at the first curve's end, 0: at the second's), with one simple
+    knot at the joint: the curve is C2 there and its shape changes near the joint.
+    CONNECT: each curve's parameter range is scaled to its span count, and a straight span (as long in the parameter
+    as the mean of the two end spans) joins the ends, with full knots: the shape is kept."""
+    if a[0] != b[0]:
+        raise ValueError("the curves must have the same degree")
+    ends = lambda c: (np.asarray(c[2][0], dtype=np.float64), np.asarray(c[2][-1], dtype=np.float64))
+    a0, a1 = ends(a)
+    b0, b1 = ends(b)
+    d = [np.linalg.norm(a1 - b0), np.linalg.norm(a1 - b1), np.linalg.norm(a0 - b0), np.linalg.norm(a0 - b1)]
+    i = int(np.argmin(d))
+    if i in (2, 3):
+        a = _reverse_curve(a)
+    if i in (1, 3):
+        b = _reverse_curve(b)
+    p = a[0]
+    rational = a[3] is not None or b[3] is not None
+    if mode == "BLEND" and insert_spans and 0 < position < 1:
+        ka, kb = [float(x) for x in a[1]], [float(x) for x in b[1]]
+        ta = ka[-p - 1] - position * (ka[-p - 1] - max(x for x in ka if x < ka[-p - 1] - 1e-12))
+        tb = kb[p] + position * (min(x for x in kb if x > kb[p] + 1e-12) - kb[p])
+        a, b = insert_knot(a, ta), insert_knot(b, tb)
+    ka, kb = [float(x) for x in a[1]], [float(x) for x in b[1]]
+    na, nb = len(a[2]), len(b[2])
+    Pa, Pb = [tuple(map(float, q)) for q in a[2]], [tuple(map(float, q)) for q in b[2]]
+    wa = [1.0] * na if a[3] is None else [float(x) for x in a[3]]
+    wb = [1.0] * nb if b[3] is None else [float(x) for x in b[3]]
+    Ta = ka[-1]
+    if mode == "CONNECT":
+        def per_span(k):
+            sp = len(set(k[p:len(k) - p])) - 1
+            return [(x - k[0]) * sp / (k[-1] - k[0]) for x in k]
+        ka, kb = per_span(ka), per_span(kb)
+        Ta = ka[-1]
+        la = Ta - max(x for x in ka if x < Ta - 1e-12)
+        lb = min(x for x in kb if x > 1e-12)
+        Tc = Ta + (la + lb) / 2
+        shift = Tc
+        A, B = np.array(Pa[-1]), np.array(Pb[0])
+        mid = [tuple(map(float, A + (B - A) * j / p)) for j in range(1, p)]
+        wm = [wa[-1] + (wb[0] - wa[-1]) * j / p for j in range(1, p)]
+        knots = ka[:na] + [Ta] * p + [Tc] * p + [x + shift for x in kb[p + 1:]]
+        return p, knots, Pa + mid + Pb, (wa + wm + wb) if rational else None
+    if na < p + 1 or nb < p + 1:
+        raise ValueError("too few CVs to blend")
+    da = (p + 1) // 2
+    db = p + 1 - da
+    J = tuple(map(float, bias * np.array(Pa[-1]) + (1 - bias) * np.array(Pb[0])))
+    wj = bias * wa[-1] + (1 - bias) * wb[0]
+    shift = Ta - kb[0]
+    knots = ka[:na] + [Ta] + [x + shift for x in kb[p + 1:]]
+    pts = Pa[:na - da] + [J] + Pb[db:]
+    return p, knots, pts, (wa[:na - da] + [wj] + wb[db:]) if rational else None
+
+
+class SURFCORE_OT_curve_attach(_Edit, bpy.types.Operator):
+    """Attach: two curves into one, as Alias' Object Edit > Attach (Blend: a C2 joint, the ends blended; Connect:
+    a straight span between the ends, the shape kept)"""
+    bl_idname = "surfcore.curve_attach"
+    bl_label = "Attach Curves"
+    need = 2
+    mode: EnumProperty(name="Type", items=[("BLEND", "Blend", "One C2 joint: the end CVs blended (Alias' default)"),
+                                           ("CONNECT", "Connect", "A straight span joins the ends; the curves are kept")],
+                       default="BLEND")
+    position: FloatProperty(name="Position", default=0.1, min=0.0, max=1.0,
+                            description="With Insert Spans: where the knots go, as a fraction of each end span")
+    blend_bias: FloatProperty(name="Blend Bias", default=0.5, min=0.0, max=1.0,
+                              description="Where the joint goes: 1 at the first curve's end, 0 at the second's")
+    insert_spans: BoolProperty(name="Insert Spans", default=False,
+                               description="Insert a knot in each end span first, so less of the curves changes")
+    keep: BoolProperty(name="Keep Originals", default=False)
+
+    def draw(self, context):
+        col = self.layout.column()
+        col.prop(self, "mode", expand=True)
+        col.prop(self, "position")
+        r = col.row()
+        r.enabled = self.mode == "BLEND"
+        r.prop(self, "blend_bias")
+        col.prop(self, "insert_spans")
+        col.prop(self, "keep")
+
+    def execute(self, context):
+        cs = self.curves(context)
+        if not cs:
+            return {'CANCELLED'}
+        crv = world(cs[0])
+        for o in cs[1:]:
+            try:
+                crv = attach_curves(crv, world(o), self.mode, self.position, self.blend_bias, self.insert_spans)
+            except ValueError as e:
+                self.report({'WARNING'}, str(e))
+                return {'CANCELLED'}
+        name = cs[0].name
+        ob = new_curve(context, name + " attached", crv, cs[0])
+        if not self.keep:
+            from .curves import _display_child
+            for o in cs:
+                d = _display_child(o)
+                if d:
+                    bpy.data.objects.remove(d)
+                bpy.data.objects.remove(o)
+            ob.name = name                                    # Alias keeps the first curve's name
+        _select(context, [ob])
+        return {'FINISHED'}
+
+
 def isoparm_curve(S, const, t):
     """The exact isoparm of a SurfT: const "U" = the curve at u = t (running along v), "V" = at v = t."""
     du, dv, ku, kv, nu, nv, pts, w = S
@@ -2999,7 +3117,7 @@ class SURFCORE_OT_sort_sections(_Edit, bpy.types.Operator):
 
 
 CLASSES = (SURFCORE_OT_sort_sections, SURFCORE_OT_curve_section, SURFCORE_OT_combine_curves, SURFCORE_OT_add_points, SURFCORE_OT_break_inflections,SURFCORE_OT_curve_rebuild, SURFCORE_OT_curve_reverse, SURFCORE_OT_curve_extend, SURFCORE_OT_curve_offset,
-           SURFCORE_OT_curve_planarize, SURFCORE_OT_curve_smooth, SURFCORE_OT_curve_break, SURFCORE_OT_curve_join,
+           SURFCORE_OT_curve_planarize, SURFCORE_OT_curve_smooth, SURFCORE_OT_curve_break, SURFCORE_OT_curve_join, SURFCORE_OT_curve_attach,
            SURFCORE_OT_curve_duplicate, SURFCORE_OT_curve_fit, SURFCORE_OT_curve_fillet, SURFCORE_OT_curve_trim,
            SURFCORE_OT_curve_insert, SURFCORE_OT_curve_close, SURFCORE_OT_curve_project_tangent,
            SURFCORE_OT_curve_align)

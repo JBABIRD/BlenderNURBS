@@ -566,6 +566,34 @@ def t_curve_close_alias():
     errs = (float(np.abs(np.array(pa[2]) - np.array(A2)).max()), float(np.abs(np.array(pb[2]) - np.array(A1)).max()))
     check("Detach as Alias: two exact pieces, knots 0 .75 1.5 2.269389 and 0 .730611, CVs as Alias",
           ka == [0.0, 0.75, 1.5, 2.26939] and kb == [0.0, 0.73061] and max(errs) < 1e-4, (ka, kb, errs))
+    # Attach as Alias (alias_check/ATTACH_2027.md): a (2 spans) and b (1 span), 20 mm apart / touching
+    ca = (3, [0.0] * 4 + [1.0] + [2.0] * 4, [(0, 0, 0), (20, 20, 5), (50, -10, 0), (70, 10, 0), (90, 0, 0)], None)
+    cb = (3, [0.0] * 4 + [1.0] * 4, [(110, 5, 0), (130, -10, 0), (150, 20, -5), (170, 0, 0)], None)
+    cases = [("Blend", dict(), [0, 1, 2, 3], [(0, 0, 0), (20, 20, 5), (50, -10, 0), (100, 2.5, 0), (150, 20, -5), (170, 0, 0)]),
+             ("Bias 1", dict(bias=1.0), [0, 1, 2, 3], [(0, 0, 0), (20, 20, 5), (50, -10, 0), (90, 0, 0), (150, 20, -5), (170, 0, 0)]),
+             ("Insert Spans", dict(insert_spans=True), [0, 1, 1.9, 2, 2.1, 3],
+              [(0, 0, 0), (20, 20, 5), (48.5, -8.5, 0.25), (69, 9, 0), (100, 2.5, 0), (132, -7, -0.5), (152, 18, -4.5), (170, 0, 0)]),
+             ("Connect", dict(mode="CONNECT"), [0, 1, 2, 3, 4],
+              [(0, 0, 0), (20, 20, 5), (50, -10, 0), (70, 10, 0), (90, 0, 0), (96.666667, 1.666667, 0), (103.333333, 3.333333, 0),
+               (110, 5, 0), (130, -10, 0), (150, 20, -5), (170, 0, 0)])]
+    errs = []
+    for nm, kw, brk, want in cases:
+        R = ce.attach_curves(ca, cb, **kw)
+        ok = sorted(set(round(x, 6) for x in R[1])) == brk and len(R[2]) == len(want)
+        errs.append((nm, float(np.abs(np.array(R[2]) - np.array(want)).max()) if ok else -1.0))
+    # unequal spans: a's knots 0 2 5, b's 0 4 (Blend keeps them, Connect scales each curve to its span count)
+    ua = (3, [0.0] * 4 + [2.0] + [5.0] * 4, ca[2], None)
+    ub = (3, [0.0] * 4 + [4.0] * 4, cb[2], None)
+    R = ce.attach_curves(ua, ub)
+    errs.append(("Blend unequal", float(np.abs(np.array(R[2]) - np.array(cases[0][3])).max())
+                 if sorted(set(round(x, 6) for x in R[1])) == [0, 2, 5, 9] else -1.0))
+    R = ce.attach_curves(ua, ub, mode="CONNECT")
+    errs.append(("Connect unequal", float(np.abs(np.array(R[2]) - np.array(cases[3][3])).max())
+                 if sorted(set(round(x, 6) for x in R[1])) == [0, 0.8, 2, 3.1, 4.1] else -1.0))
+    R = ce.attach_curves(ce._reverse_curve(cb), ce._reverse_curve(ca))          # picked the other way round
+    errs.append(("reversed", float(np.abs(np.array(R[2])[::-1] - np.array(cases[0][3])).max())))
+    check("Attach as Alias: Blend (bias 0.5 / 1, Insert Spans) and Connect, Alias' knots and CVs",
+          all(0 <= e < 1e-5 for _, e in errs), errs)
     made = []
     try:
         crv = mk("close_c", P1)

@@ -12,9 +12,14 @@ u = 1.5, Go. Result (split at u = 1.512926):
   -2.83484) (113.147961, 16.769285, -3.091432) (125.387774, 14.612226, -2.435371) (140,0,0).
 
 Both pieces are the curve exactly (7.7e-7 mm). Their knots are the original's scaled from the range 2 to 3 (the
-span count) and each piece starts at 0. One case: whether Alias always scales the range to the span count is not
-confirmed.
+span count) and each piece starts at 0 (confirmed by a second case below).
 
 Surfcore v0.190.0: Break / Detach gives these knots (before: each piece kept its part of 0..1). The names differ:
 Surfcore keeps the original name on the start piece and names the end piece "... part"; Alias keeps it on the end
 piece and calls the start piece "#2".
+
+## Second case (2026-12-08): range 7, 2 spans
+
+Cubic (0,0,0) (30,25,5) (70,-15,0) (110,30,-5) (140,0,0), knots 0 0 0 3 7 7 7, clicked near u = 5, Go:
+`det_crv#2` knots 0 0 0 0.857143 1.440155 (x3), `det_crv` (end piece, original name) knots 0 0 0 0.559845 (x3);
+total 2.0 = the span count, the inner knot 3 -> 0.857143 = 3 x 2 / 7. The rule holds.
