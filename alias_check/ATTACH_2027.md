@@ -47,3 +47,15 @@ facing edges (a pick must hit a drawn edge in wireframe). Result `at1_srf` (the 
 the two edge rows); the second patch's rows x = 170, 200. So Blend for surfaces is Blend for curves on every CV row
 across the joint. Not measured for surfaces: Bias, Insert Spans, Connect, different knots along the edge.
 Surfcore v0.192.0: `surfcore.surface_attach` with the same options (the closest edges are joined).
+
+## Surfaces, Type Connect (2026-12-08)
+
+The same two bicubic patches as the Blend test (A: x 0..90, B: x 110..200), Type Connect, A picked near its u = 1
+edge, B near its u = 0 edge, both at v = 0.2: one surface "att_a", 10 x 4 CVs, u knots 0 1 1 1 2 2 2 3 (real knot
+vector 0 0 0 1 1 1 2 2 2 3 3 3: each piece one unit), the connecting span straight with CVs at thirds between the
+edge rows (row 4: (96.6667, y, z3 + (zB0 - z3) / 3)), A and B unchanged. Surfcore's attach_surfaces(..., "CONNECT")
+gives the same CVs and knots (smoke test).
+
+Picked at v = 0.5 on both edges (the middle) Alias reversed B in v and the connecting span twisted (rows 4 / 5 from
+A's (90, 0) to B's (110, 90)): the pick points decide the orientation and the middle is ambiguous. Surfcore orients by
+the edges' corners (the untwisted result).
