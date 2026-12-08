@@ -1987,16 +1987,17 @@ class SURFCORE_OT_curve_project_tangent(bpy.types.Operator):
     # Alias' Project Tangent Adjustment window (alias_check/PROJECT_TANGENT_2027.md). Measured in Alias: the default
     # (Tangent, Normal, Scale 1, Rotation 0, Tangent Angle 0) projects the end tangent into the tangent plane, length
     # kept; Scale multiplies the tangent, Rotation turns it about the normal Su x Sv (right-handed), Tangent Angle
-    # turns it about the surface's U direction (right-handed), Align U gives Alias' result. Not matched: Align V's
-    # sign, Normal / Reverse (Alias then lays the tangent along the normal), Curvature (Alias 5 % more curvature).
+    # turns it about the surface's U direction (right-handed), Align U / V give the end tangent +U / -V whatever the
+    # curve's direction (two cases). Not matched: Normal / Reverse (Alias then lays the tangent along the normal),
+    # Curvature (Alias 5 % more curvature), Alias' approximate frame at the end (0.5 - 3 deg off).
     control: EnumProperty(name="Transform Control", items=[
         ("TANGENT", "Tangent", "Move the second CV from the end: the end tangent lies in the surface's tangent plane"),
         ("CURVATURE", "Curvature", "Also move the third CV: the curve's curvature across the surface equals the "
                                    "surface's normal curvature in the tangent's direction (G2)")], default="TANGENT")
     align: EnumProperty(name="Tangent Align", items=[
         ("NORMAL", "Normal", "The tangent projected into the tangent plane (square to the surface normal)"),
-        ("U", "U", "The tangent along the surface's U direction at the end"),
-        ("V", "V", "The tangent along the surface's V direction at the end")], default="NORMAL")
+        ("U", "U", "The end tangent along the surface's +U direction (as Alias)"),
+        ("V", "V", "The end tangent along the surface's -V direction (as Alias)")], default="NORMAL")
     reverse: BoolProperty(name="Reverse", default=False, description="Turn the tangent round (the other way along "
                                                                       "the tangent plane)")
     scale: FloatProperty(name="Scale", default=1.0, min=0.0, soft_max=10.0,
@@ -2044,9 +2045,8 @@ class SURFCORE_OT_curve_project_tangent(bpy.types.Operator):
             length = float(np.linalg.norm(t))
             if self.align == "NORMAL":
                 tp = t - n * np.dot(t, n)
-            else:
-                axis = su if self.align == "U" else sv
-                tp = axis * (1.0 if np.dot(axis, t) >= 0 else -1.0)
+            else:                                   # as Alias (two cases): the curve leaves along +U or -V
+                tp = -su if self.align == "U" else sv  # (tp points from the end into the curve)
             if np.linalg.norm(tp) < 1e-300:
                 continue                            # the tangent is along the normal: no direction in the plane
             tp = tp / np.linalg.norm(tp)
