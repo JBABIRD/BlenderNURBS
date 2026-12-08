@@ -6058,14 +6058,37 @@ def t_offset_alias_exact():
     e4 = float(np.abs(P4[[1, 3]] - np.array([(328.3102, 13.0159), (371.6898, 13.0159)])).max()) if len(P4) == 5 else 1e9
     check("Curve & COS Offset Mode Explicit 3 / 2 spans: 5 CVs, Alias' CVs 1 and 3 within 0.012 mm", sp4 == 2 and e4 < 0.012,
           (sp4, e4))
-    # Offset Mode CV Offset (Alias 2027.1 UI, 2026-12-08): the original's knots, CVs 1 and 2 at 5 and 10 mm
+    # Offset Mode CV Offset (Alias 2027.1 UI and API, 2026-12-08): the original's knots; B's CVs 1 and 2 (4 decimals),
+    # A's and C's interior CVs (6 decimals) at 5 and 10 mm
+    Ac = sc.curve_from_cvs([(300 * k, -400 * k, 0), (350 * k, -400 * k, 0), (400 * k, -380 * k, 0), (430 * k, -350 * k, 0)],
+                           3, "uniform")
+    Cc = sc.curve_from_cvs([tuple(v * k for v in p) for p in [(300, -200, 0), (330, -200, 0), (350, -160, 0),
+                                                             (370, -200, 0), (400, -200, 0)]], 3, "uniform")
     e5 = []
-    for dd, want5 in ((5, [(318.0790, 5.0), (334.7716, 44.4259)]), (10, [(315.8805, 10.0), (329.7701, 48.7756)])):
-        r5, sp5, _d5 = ce.offset_cv_mode(B, dd * k, (0, 0, 1), 0.0025 * k)
+    for crv5, nsp, dd, idx, want5 in (
+            (B, 3, 5, [1, 2], [(318.0790, 5.0), (334.7716, 44.4259)]),
+            (B, 3, 10, [1, 2], [(315.8805, 10.0), (329.7701, 48.7756)]),
+            (Ac, 1, 5, [1, 2], [(348.761479, -395.0), (397.474326, -375.454606)]),
+            (Ac, 1, 10, [1, 2], [(347.522958, -390.0), (394.94866, -370.909204)]),
+            (Cc, 2, 5, [1, 2, 3], [(327.880931, -195.0), (350.0, -155.0), (372.119069, -195.0)]),
+            (Cc, 2, 10, [1, 2, 3], [(325.746693, -190.0), (350.0, -150.0), (374.253307, -190.0)])):
+        r5, sp5, _d5 = ce.offset_cv_mode(crv5, dd * k, (0, 0, 1))
         P5 = np.array(r5[2])[:, :2] / k
-        e5.append(float(np.abs(P5[1:3] - np.array(want5)).max()) if len(P5) == 6 and sp5 == 3 else 1e9)
-    check("Curve & COS Offset Mode CV Offset: the original's 3 spans, Alias' CVs within 0.004 mm at 5 and 10 mm",
-          max(e5) < 0.004, e5)
+        e5.append(float(np.abs(P5[idx] - np.array(want5)).max()) if sp5 == nsp else 1e9)
+    check("Curve & COS Offset Mode CV Offset: the original's spans, Alias' CVs within 2e-4 mm on three curves at 5 and "
+          "10 mm", max(e5) < 2e-4, e5)
+    # Explicit with Spans "Max" (Alias 2027.1 UI, 2026-12-08, Flip Offset = -5 mm, tolerance 0.1): Max 4 and 5 give
+    # 4 spans (the worst, middle span split at t = 1.5), Max 6 and 8 the 6-span Automatic result
+    want6 = np.array([(300.0, -5.0), (321.685072, -5.475275), (336.785514, 22.345731), (350.0, 34.870878),
+                      (363.214486, 22.345731), (378.314928, -5.475275), (400.0, -5.0)])
+    sp6, e6 = [], 1e9
+    for mx in (4, 5, 6, 8):
+        r6, s6, _d6 = ce.offset_fit(B, -5 * k, (0, 0, 1), 0.1 * k, mode="EXPLICIT", degree=3, spans=mx, max_spans=True)
+        sp6.append(s6)
+        if mx == 4 and len(r6[2]) == 7:
+            e6 = float(np.abs(np.array(r6[2])[:, :2] / k - want6).max())
+    check("Curve & COS Offset Explicit Max 4 / 5 / 6 / 8 spans: 4 / 4 / 6 / 6 spans, Max 4 Alias' CVs within 0.001 mm",
+          sp6 == [4, 4, 6, 6] and e6 < 1e-3, (sp6, e6))
 
 
 def t_cos_cos_trim():

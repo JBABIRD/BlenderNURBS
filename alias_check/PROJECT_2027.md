@@ -38,11 +38,36 @@ max_spans 10: 10 uniform spans (knots 0, 2.2841, 4.5682 ... 22.8412). So the API
 max_spans uniform spans (arc-length parameter), whatever the tolerance. (The total parameter came out 22.84 here
 against 22.58 in the first run on the "same" inputs; not explained.)
 
+## The UI tool (palette Surface Edit > Create CurvesOnSurface > Project, 2026-12-08)
+
+Option window defaults: Create Curves On Surfaces (or Curves), Vector Options X / Y / Z / **View** (default) /
+Picked / Normal, Refresh / Retain / Create Vector, Limit Projection off (Positive / Negative Distance 0). Prompts:
+"Select surface(s) or projection vector. Enter X, Y, or Z for axes.", Go, then "Select projecting curve(s)",
+then the Project button. Inputs `pj2_srf` / `pj2_crv`: the ones above moved by (250, -300, 0) mm.
+
+With Vector Z the curve on surface equals the API's: degree 3, 58 CVs, interior knots all triple (19 cubic pieces),
+the same uv CVs (first (0.143081, 0.22302), CV 21 = (1.0, 0.97662), CV 27 = (1.258517, 1.0), last (1.931008,
+1.493316)). Only the knot values differ: they run from -22.579483 to 0 (the API's 0 .. 22.579483 shifted by the
+length), the piece lengths the same. So the API result describes the UI tool with Vector Z.
+
+## Create Curves (same session, the live result switched in the option window)
+
+Create = Curves shows the choices Curve Fit (default) / Match Original and, for Curve Fit, Explicit Control
+Settings Degree 3, Spans 2 at the start (the json default is 1; 2 is the original's span count here). The result
+`projected_curve` (mm):
+- Curve Fit, spans 1 / 2 / 3 / 4: uniform knots over the curve on surface's parameter (-22.579483 .. 0), ends on
+  the projected ends (270,-270,4.85111) and (440,-160,10.78246); Alias shows max = 1.1112 (2 spans), 0.0671
+  (4 spans). 2 spans: CVs (312.57735,-185.48582,1.71465) (386.12047,-234.58798,-9.2752)
+  (429.73276,-130.28001,10.84548). Not a plain least squares on the exact projection (7 to 60 mm off).
+- Match Original: the original's knots (0 1 2) and its CVs' x, y; z = 4.85111, 1.39505, -9.13543, 10.48315,
+  10.78246; max = 1.2202. Not a least squares of z at the original's parameter (0.59 mm off) nor interpolation.
+Surfcore's Project makes curves on surface only (Create Curves not built).
+
 ## Not measured
 
 A loop over max_spans 10 / 3 and tolerance 0.01 / 0.1, deleting each result node with `delete_object()` while
 its `AlToolProject` was still alive, closed Alias at once (no error report dialog, the process was gone). Unsaved
-changes since the last save were lost. Untested: the UI tool's results, tolerance, max_spans.
+changes since the last save were lost. Untested: tolerance, max_spans (the UI tool with Vector Z: see above).
 
 Surfcore keeps a curve on surface as a uv polyline plus a fitted 3D curve (no NURBS uv curve), so the uv
 representation above is not copied; nothing in Surfcore was changed from this.
