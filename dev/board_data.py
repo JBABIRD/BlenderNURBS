@@ -52,7 +52,7 @@ ALIAS = {
 }
 MESH_TOOLS = {"NURBS to Mesh", "Mesh Subset", "Mesh Project Curve", "Mesh Boundaries", "Mesh Smooth", "Mesh Reduce",
               "Mesh Hole Fill", "Mesh Repair", "Mesh Offset", "Mesh Stitch", "Reverse Mesh Orientation"}
-PICK_MODES = {"Nothing", "Object", "Component", "Template", "CV", "Hull", "Edge", "Face", "Curve on Surface", "Cloud",
+PICK_MODES = {"Nothing", "Object", "Component", "Template", "CV", "Hull", "Edge", "Face", "Face Loop", "Curve on Surface", "Cloud",
               "All Objects/Lights", "Pick by Shader", "Pick by Layer", "Curves", "Surfaces", "Locator"}
 NONE = set()
 

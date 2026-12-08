@@ -39,6 +39,8 @@ PICK_MODES = [
     ("COMPONENT", "Component", "Pick Component: the types set in its option box (Curves, Surfaces, Shells ...), "
                                "single objects inside groups"),
     ("FACE", "Face", "Pick the four corner CVs of a hull face (Controls ON)"),
+    ("FACE_LOOP", "Face Loop", "Pick the CVs along a loop of hull faces: click a hull edge, the two CV rows at its "
+                               "ends are picked across the whole surface (Controls ON)"),
     ("CLOUD", "Cloud", "Pick point clouds (a click on one of its points picks the whole cloud)"),
     ("SUBDIV", "Subdiv", "Pick subdivision objects only (meshes with a Subdivision Surface modifier)"),
     ("SHADER", "Pick by Shader", "A click on a surface picks every surface with the same shader (material)"),
@@ -420,8 +422,12 @@ def _apply_pick(context, obs, how):
         context.view_layer.objects.active = on[-1]
 
 
-def hull_line_at(context, mouse):
-    """(object, list of vertex indices) of the hull line nearest the mouse, in edit mode."""
+def hull_line_at(context, mouse, loop=False):
+    """(object, list of vertex indices) of the hull line nearest the mouse, in edit mode.
+
+    loop: Pick Face Loop (Alias 2027, checked on a sphere 2026-12-08): the hull edge nearest the mouse picks the
+    loop of hull faces running across it, i.e. the CVs of the two rows at the edge's ends over the whole surface
+    (an edge along v between rows j and j + 1: every CV of those two rows; along u: of those two columns)."""
     api = _api()
     region, rv3d = context.region, context.region_data
     mpos = Vector(mouse)
@@ -443,11 +449,15 @@ def hull_line_at(context, mouse):
                 if j + 1 < nv and pts[i * nv + j + 1] is not None:      # segment along v -> row i
                     dd = _seg_dist(mpos, a, pts[i * nv + j + 1])
                     if dd < best_d:
-                        best, best_d = (ob, [i * nv + k for k in range(nv)]), dd
+                        idx = ([k * nv + jj for k in range(nu) for jj in (j, j + 1)] if loop
+                               else [i * nv + k for k in range(nv)])
+                        best, best_d = (ob, idx), dd
                 if i + 1 < nu and pts[(i + 1) * nv + j] is not None:    # segment along u -> column j
                     dd = _seg_dist(mpos, a, pts[(i + 1) * nv + j])
                     if dd < best_d:
-                        best, best_d = (ob, [k * nv + j for k in range(nu)]), dd
+                        idx = ([ii * nv + k for ii in (i, i + 1) for k in range(nv)] if loop
+                               else [k * nv + j for k in range(nu)])
+                        best, best_d = (ob, idx), dd
     return best
 
 
@@ -626,10 +636,11 @@ class SURFCORE_OT_pick_click(bpy.types.Operator):
             kw = {"REPLACE": dict(deselect_all=True), "TOGGLE": dict(toggle=True), "ADD": dict(extend=True),
                   "REMOVE": dict(deselect=True)}[self.how]
             return bpy.ops.view3d.select('INVOKE_DEFAULT', location=mouse, **kw)
-        if mode in ("HULL", "FACE"):
+        if mode in ("HULL", "FACE", "FACE_LOOP"):
             if context.mode != 'EDIT_MESH':
                 return {'CANCELLED'}
-            found = hull_line_at(context, mouse) if mode == "HULL" else hull_face_at(context, mouse)
+            found = (hull_face_at(context, mouse) if mode == "FACE"
+                     else hull_line_at(context, mouse, loop=mode == "FACE_LOOP"))
             if self.how == "REPLACE":
                 for o in context.objects_in_mode:
                     obm = bmesh.from_edit_mesh(o.data)
@@ -835,7 +846,7 @@ class SURFCORE_OT_pick_mode(bpy.types.Operator):
     def execute(self, context):
         api = _api()
         context.scene.surfcore_pick_mode = self.mode
-        if self.mode in {"CV", "HULL", "FACE"}:
+        if self.mode in {"CV", "HULL", "FACE", "FACE_LOOP"}:
             # As in Alias: only objects whose controls are displayed offer CVs and hulls to pick.
             if context.mode != 'OBJECT':
                 bpy.ops.object.mode_set(mode='OBJECT')
@@ -1097,7 +1108,7 @@ class SURFCORE_OT_controls(bpy.types.Operator):
             bpy.ops.object.mode_set(mode='OBJECT')
         for o in obs:
             api["set_controls"](o, self.show)
-        if pick_mode in {"CV", "HULL"}:
+        if pick_mode in {"CV", "HULL", "FACE", "FACE_LOOP"}:
             bpy.ops.surfcore.pick_mode(mode=pick_mode)       # re-enter with the new set of shown controls
         return {'FINISHED'}
 

@@ -1,18 +1,18 @@
 # Surfcore tool status
 
-Every tool of the Alias-style palette and the foundations, 237 in all, as of **v0.173.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
+Every tool of the Alias-style palette and the foundations, 238 in all, as of **v0.174.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
 
 ![status of all tools](status/summary.svg)
 
 | Scale | Meaning | Tools |
 |---|---|---|
-| 🟢 | Built and checked | 83 |
+| 🟢 | Built and checked | 84 |
 | 🟩 | Prototype, smoke-tested | 76 |
 | 🟨 | Built, not in the catalogue | 6 |
 | 🟧 | Partly built | 71 |
 | 🟥 | Not built | 1 |
 
-84 tools are compared with Alias 2027 (the reference data is in [alias_check](../alias_check)).
+85 tools are compared with Alias 2027 (the reference data is in [alias_check](../alias_check)).
 
 Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) · [Curves](#curves) · [Keypoint Curves](#keypoint-curves) · [Blend Curves](#blend-curves) · [Curve Edit](#curve-edit) · [Object Edit](#object-edit) · [Surfaces](#surfaces) · [Surface Edit](#surface-edit) · [Mesh](#mesh) · [Construction](#construction) · [Locators](#locators) · [Evaluate](#evaluate)
 
@@ -66,6 +66,7 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟧 | Blend Point | 0.30.0 |  | Blend Curve Edit (v0.30.0): workspace tool; click a blend curve, drag its blend points along their curves (the blend leaves the curve there), Shift+drag for the shape (tangent scale), keys 0-3 for G0-G3 at the active point, Enter. Keeps history. Not compared with Alias' edit ... |
 | 🟢 | Edge | 0.124.0 | [PICK_2027.md](../alias_check/PICK_2027.md) | Pick Mask (v0.124.0, alias_check/PICK_2027.md): Pick Component with Alias' option box (types, Surface Types Multi Span / Single Span / Trimmed / All; defaults all on and All), Pick Locator (Measurement / Deviation / Others), Face, Cloud, All Objects/Lights, Pick by Shader, ... |
 | 🟢 | Face | 0.124.0 | [PICK_2027.md](../alias_check/PICK_2027.md) | Pick Mask (v0.124.0, alias_check/PICK_2027.md): Pick Component with Alias' option box (types, Surface Types Multi Span / Single Span / Trimmed / All; defaults all on and All), Pick Locator (Measurement / Deviation / Others), Face, Cloud, All Objects/Lights, Pick by Shader, ... |
+| 🟢 | Face Loop | 0.124.0 | [PICK_2027.md](../alias_check/PICK_2027.md) | Pick Mask (v0.124.0, alias_check/PICK_2027.md): Pick Component with Alias' option box (types, Surface Types Multi Span / Single Span / Trimmed / All; defaults all on and All), Pick Locator (Measurement / Deviation / Others), Face, Cloud, All Objects/Lights, Pick by Shader, ... |
 | 🟩 | Subdiv | 0.145.0 |  | Pick > Subdiv, Subdiv Edge Loop, Subdiv Loop From Edge (v0.145.0, subdivpick.py; Alias' tool clips: Subdiv "Picks or unpicks subdivision objects", Subdiv Edge Loop "Picks or unpicks subdivision edge loops", Subdiv Loop From Edge "the edge loop of a pre-selected subdivision ... |
 | 🟩 | Subdiv Edge Loop | 0.145.0 |  | Pick > Subdiv, Subdiv Edge Loop, Subdiv Loop From Edge (v0.145.0, subdivpick.py; Alias' tool clips: Subdiv "Picks or unpicks subdivision objects", Subdiv Edge Loop "Picks or unpicks subdivision edge loops", Subdiv Loop From Edge "the edge loop of a pre-selected subdivision ... |
 | 🟩 | Subdiv Loop From Edge | 0.145.0 |  | Pick > Subdiv, Subdiv Edge Loop, Subdiv Loop From Edge (v0.145.0, subdivpick.py; Alias' tool clips: Subdiv "Picks or unpicks subdivision objects", Subdiv Edge Loop "Picks or unpicks subdivision edge loops", Subdiv Loop From Edge "the edge loop of a pre-selected subdivision ... |

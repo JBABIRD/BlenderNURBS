@@ -86,6 +86,13 @@ middle CV was above the view). The rule with the break at the middle of the orig
 samples per span gives (328.3135,13.0058): 0.010 mm off; other total sample counts are worse (10: 0.033, 14: 0.022),
 and samples on the union of the original's knots and the break are 0.65 mm off. Surfcore v0.173.0 builds Explicit this
 way (Degree / Spans; the Min / Max choices are not built).
+Offset Mode CV Offset (same session, same curve, tolerance 0.1 active, extra option Keep Continuity off): 3 spans,
+the original's knots; CVs (moved back) (300,5) (318.0790,5.0) (334.7716,44.4259) (365.2284,44.4259) (381.9210,5.0)
+(400,5), displacements from the original's CVs (0,5) (-1.921,5) (-5.2284,4.4259) and mirrored. Not a fit: its
+distance to the original runs from 4.46 to 5.12 mm. Not found: hull legs offset and intersected (2.1 mm off), CVs
+moved along the normal at their Greville point (1.4) or at their closest point (2.3), interpolation at the Greville
+points (1.9), least squares on the original's knots with end tangents kept (2.3, with parameter correction 0.9).
+Not built in Surfcore.
 Surfcore v0.170.0 uses this rule; it splits the worst span at its middle in t (so a curve needing splits differs
 from Alias' by a fraction of a mm; B still gets 6 spans).
 

@@ -38,6 +38,7 @@ PICK = [
     _t("Blend Point", "surfcore.blend_edit_tool"),
     ("Edge", "surfcore.pick_mode", {"mode": "EDGE"}),
     ("Face", "surfcore.pick_mode", {"mode": "FACE"}),
+    ("Face Loop", "surfcore.pick_mode", {"mode": "FACE_LOOP"}),
     ("Subdiv", "surfcore.pick_mode", {"mode": "SUBDIV"}),
     ("Subdiv Edge Loop", "surfcore.subdiv_edge_loop", {}),
     ("Subdiv Loop From Edge", "surfcore.subdiv_loop_from_edge", {}),

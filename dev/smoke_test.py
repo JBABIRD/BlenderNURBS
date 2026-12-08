@@ -1913,6 +1913,11 @@ def t_pick_tools():
             bpy.ops.surfcore.pick_mode(mode="FACE")
             fc = l2r(region, r3d, Vector(((200 + 50) * k + X, 50 * k + Y, 0)))   # inside the 2nd span's face
             face = pk.hull_face_at(bpy.context, (fc.x, fc.y))
+            bpy.ops.surfcore.pick_mode(mode="FACE_LOOP")
+            eu = l2r(region, r3d, Vector(((200 + 50) * k + X, Y, 0)))           # on the hull edge along u, CVs 1-2
+            ev = l2r(region, r3d, Vector(((200 + 100 / 3) * k + X, 50 * k + Y, 0)))   # on the edge along v at CV 1
+            loop_u = pk.hull_line_at(bpy.context, (eu.x, eu.y), loop=True)
+            loop_v = pk.hull_line_at(bpy.context, (ev.x, ev.y), loop=True)
             bpy.ops.object.mode_set(mode='OBJECT')
         sce.surfcore_pick_mode = "OBJECT"
         root.set_controls(s2, False)
@@ -1923,6 +1928,10 @@ def t_pick_tools():
               and hit_cloud.name == cloud.name, str(hit_cloud))
         check("Face: the hull face under the mouse gives its four corner CVs (2nd span of a 3-span patch: 2, 4, 5, 3)",
               face is not None and face[0] is s2 and face[1] == [2, 4, 5, 3], str(face))
+        check("Face Loop as Alias: a hull edge along u picks the two CV columns at its ends (2, 3, 4, 5), "
+              "an edge along v the two rows (all 8 CVs here)",
+              loop_u is not None and sorted(loop_u[1]) == [2, 3, 4, 5] and loop_v is not None
+              and sorted(loop_v[1]) == list(range(8)), f"{loop_u} {loop_v}")
     finally:
         r3d.view_perspective, r3d.view_rotation, r3d.view_location, r3d.view_distance = keep
         if lay.name in bpy.data.collections:

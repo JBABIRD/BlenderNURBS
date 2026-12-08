@@ -438,6 +438,21 @@ def _(ic):
     ic.cursor((46, 40), 0.9)
 
 
+@icon("Face Loop")
+def _(ic):
+    g = [[(6 + 16 * i + 2 * j, 46 - 15 * j) for j in range(3)] for i in range(3)]
+    for i in range(3):
+        ic.line([g[i][j] for j in range(3)], DIM, 2.4)
+    for j in range(3):
+        ic.line([g[i][j] for i in range(3)], DIM, 2.4)
+    strip = [g[1][0], g[2][0], g[2][2], g[1][2]]
+    ic.fill(strip, YEL, 90)
+    for i in (1, 2):
+        for j in range(3):
+            ic.sq(g[i][j], 3.6, YEL)
+    ic.cursor((46, 40), 0.9)
+
+
 @icon("Cloud")
 def _(ic):
     import random
