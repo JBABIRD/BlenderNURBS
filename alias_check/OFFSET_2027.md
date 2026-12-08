@@ -160,3 +160,10 @@ along the normal at its Greville point: x exact (the corners), y 2.3 mm off; eac
 with its ends fixed: 0.028 mm off (adopted in v0.51.0: edges first, then the inside by least squares with the edges
 fixed). Alias keeps 1 x 1 although that surface is about 0.4 mm from the true 5 mm offset inside; Surfcore checks
 the whole surface against its tolerance (0.1 mm) and refines to 2 x 4 spans here.
+
+## Automatic: facts found on the split positions (2026-12-08)
+
+From the tolerance-0.01 results (breaks solved exactly from Alias' CVs): samples per span are
+min(6, 99 // spans) (the 20-span result needs 4); the tolerance is checked at those sample points only; a split
+that would land within Min Span Length (0.1 mm) of an existing break is clamped to it; breaks never move once
+made. Where Alias puts a new break is still not known (Surfcore: 10 spans where Alias makes 14 / 20).

@@ -116,3 +116,28 @@ Del multi-knots (no options besides the Control Options): dm_bump gives a simple
 to 0.000000 mm; dm_half gives curve #3 back exactly; dm_old gives knots 0 1 3 and CVs (119.354839, 74.193548,
 38.709677) (274.193548, -32.258065, 48.387097) (395.16129, 6.451613, -9.677419), the same rule to 5e-7 mm.
 Surfcore v0.162.0: curveedit.delete_multi_knots uses cv_space_fit (before: a fit on samples).
+
+## Curvature (Alias 2027.1, UI + API, 2026-12-08)
+
+Options for Rebuild Type Curvature: Tolerance 1.0, Max Spans Type Relative, Max Spans Factor 5.0, Change Degree off;
+Keep Originals on. Curve `rbc`: cubic, real knots 0 1 2 3, CVs (300,-100) (320,-80) (345,-130) (370,-70) (390,-110)
+(400,-90). Results (`rebuildCurve`, knots without end piles):
+- tol 2: 7 spans, knots 0 .555612 1.012974 1.349836 1.68829 2.033139 2.305916 3
+- tol 1: 8 spans, knots 0 .553723 1.009532 1.345248 1.682552 2.026229 2.298078 2.617697 3
+- tol 0.5: 11 spans
+- tol 0.1, factor 5: "Curvature rebuild failed"; factor 10: 21 spans.
+(All CVs in the dev data, smoke test "Rebuild Curvature Alias".)
+
+Rule (all four results: knots within 5e-7, CVs within 5e-6 mm; the failure reproduced):
+- Points of the curve, starting with its two ends only (the curve's own knots play no part). Each pass builds the
+  cubic below, measures for every segment the largest distance of the curve's points inside the segment (its end
+  points not counted) to the cubic, and bisects (in the curve's parameter) every segment over the tolerance, all
+  in the same pass. Spans per pass at tol 1: 1, 2, 4, 8. More than factor x the curve's spans: failed.
+- The cubic: the points Q_i plus one extra point a third into each end segment; parameters by chord length over
+  all of them, scaled to the curve's range; knots at the Q_i only (m spans, m + 3 CVs); interpolation through all
+  points; then the second and second-last CVs are projected orthogonally onto the curve's end tangent lines.
+- Ruled out: least squares at the curve's parameters (8 to 10 mm off), least squares to the arc-length curve,
+  natural / not-a-knot / Bessel ends, knots from curvature integrals.
+Not measured: other degrees (Surfcore builds a cubic), 3D curves, Change Degree, Absolute max spans.
+
+Surfcore v0.183.0: Rebuild Curve > Curvature (`curveedit.curvature_rebuild`), Max Spans Type / Factor as Alias.
