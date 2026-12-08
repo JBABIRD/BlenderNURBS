@@ -342,11 +342,18 @@ const RELAXED_G2: [[f64; 6]; 2] = [
     [0.619778016587838, -1.50030950129377, 1.0, -0.195439474570825, 0.293219887208123, -0.217248927931366],
 ];
 
-fn relaxed_g2_row(i: usize) -> [f64; 6] {
+/// The same for Alias' Shape Type Tight (fitted the same way from 34 planar, 12 spatial and 3 near-parallel
+/// Alias blends and one from a curved end; held-out cases within 1e-5 mm).
+const TIGHT_G2: [[f64; 6]; 2] = [
+    [4.010128747901596, -5.194758801007626, -1.695689445384434, 0.24798289586151492, 5.313906387657166, -2.681569785028217],
+    [0.7653526129309944, -1.695689445384434, 1.0, -0.14624354741262738, 0.24798289586151492, -0.17140251599544792],
+];
+
+fn relaxed_g2_row(g: &[[f64; 6]; 2], i: usize) -> [f64; 6] {
     match i {
-        1 | 2 => RELAXED_G2[i - 1],
+        1 | 2 => g[i - 1],
         _ => {
-            let r = RELAXED_G2[4 - i];
+            let r = g[4 - i];
             [r[5], r[4], r[3], r[2], r[1], r[0]]
         }
     }
@@ -355,7 +362,7 @@ fn relaxed_g2_row(i: usize) -> [f64; 6] {
 /// The Relaxed G2 blend's control points (see `RELAXED_G2`): ta / tb the directions of travel at pa / pb,
 /// ka / kb the curvature vectors of the input curves there. As Alias, the offsets of P2 / P3 for the
 /// curvature (5/4 k a^2 for the tangent length a) are found by iteration, the energy minimised with them held.
-fn relaxed_g2(pa: Vec3, ta: Vec3, ka: Vec3, pb: Vec3, tb: Vec3, kb: Vec3) -> Option<Vec<Vec3>> {
+fn relaxed_g2(form: &[[f64; 6]; 2], pa: Vec3, ta: Vec3, ka: Vec3, pb: Vec3, tb: Vec3, kb: Vec3) -> Option<Vec<Vec3>> {
     let scale = pa.distance(pb).max(1e-300);
     let dirs = [ta, ta, -tb, -tb];
     // unknowns x: P1 = pa + x0 ta, P2 = pa + x1 ta + oa, P3 = pb - x2 tb + ob, P4 = pb - x3 tb
@@ -365,7 +372,7 @@ fn relaxed_g2(pa: Vec3, ta: Vec3, ka: Vec3, pb: Vec3, tb: Vec3, kb: Vec3) -> Opt
         let mut m = [[0.0; 4]; 4];
         let mut r = [0.0; 4];
         for i in 1..=4 {
-            let g = relaxed_g2_row(i);
+            let g = relaxed_g2_row(form, i);
             let di = dirs[i - 1];
             for j in 0..6 {
                 r[i - 1] -= g[j] * base[j].dot(di);
@@ -408,6 +415,23 @@ pub fn blend_curve(
     tangent_scale_a: f64,
     tangent_scale_b: f64,
 ) -> Result<NurbsCurve, Error> {
+    blend_curve_shaped(a, end_a, b, end_b, level_a, level_b, tangent_scale_a, tangent_scale_b, false)
+}
+
+/// `blend_curve` with Alias' Shape Type: Relaxed (`tight` false, the default) or Tight. Tight applies to
+/// G2 at both ends with tangent scales 1 (Alias' blend options); otherwise the Relaxed shape is used.
+#[allow(clippy::too_many_arguments)]
+pub fn blend_curve_shaped(
+    a: &NurbsCurve,
+    end_a: End,
+    b: &NurbsCurve,
+    end_b: End,
+    level_a: Level,
+    level_b: Level,
+    tangent_scale_a: f64,
+    tangent_scale_b: f64,
+    tight: bool,
+) -> Result<NurbsCurve, Error> {
     let ka = check_order(level_a)?;
     let kb = check_order(level_b)?;
     let degree = (ka + kb + 1).max(3);
@@ -434,14 +458,15 @@ pub fn blend_curve(
         if level_a == Level::G2 && level_b == Level::G2 && degree == 5 && tangent_scale_a == 1.0 && tangent_scale_b == 1.0 {
             // already G2 at both ends; the alignment would turn a tangent that runs backwards (Alias builds
             // those between near-parallel ends) forwards
-            if let Some(pts) = relaxed_g2(pa, ta, curv(a, end_a), pb, tb, curv(b, end_b)) {
+            let form = if tight { &TIGHT_G2 } else { &RELAXED_G2 };
+            if let Some(pts) = relaxed_g2(form, pa, ta, curv(a, end_a), pb, tb, curv(b, end_b)) {
                 return NurbsCurve::bezier(pts);
             }
         }
     }
     let pts = match (ta, tb) {
         (Some(ta), Some(tb)) if level_a == Level::G2 && level_b == Level::G2 && degree == 5 => {
-            relaxed_g2(pa, ta, curv(a, end_a), pb, tb, curv(b, end_b)).unwrap_or_else(|| relaxed_start(pa, ta, pb, tb, degree))
+            relaxed_g2(&RELAXED_G2, pa, ta, curv(a, end_a), pb, tb, curv(b, end_b)).unwrap_or_else(|| relaxed_start(pa, ta, pb, tb, degree))
         }
         (Some(ta), Some(tb)) => relaxed_start(pa, ta, pb, tb, degree),
         _ => (0..=degree).map(|i| pa + (pb - pa) * (i as f64 / degree as f64)).collect(),

@@ -399,6 +399,36 @@ fn blend_curve_relaxed_exact_alias() {
     }
 }
 
+/// Alias 2027.1's Shape Type Tight, read over its Python API (alias_check/BLEND_CURVE_2027.md): a 90 degree
+/// corner, a curved end, lines 1 degree off parallel and a spatial blend. Within 1e-3 mm.
+#[test]
+fn blend_curve_tight_exact_alias() {
+    let v = |x: f64, y: f64| Vec3::new(x, y, 0.0);
+    let (s1, c1) = (1f64.to_radians().sin(), 1f64.to_radians().cos());
+    let d = Vec3::new(0.231740468799, 0.93077126091, 0.282774141294);
+    let sp = Vec3::new(187.258980926, 135.145101352, -25.642415509);
+    let cases: Vec<(Vec<Vec3>, Vec<Vec3>, Vec<Vec3>)> = vec![
+        (vec![v(60., 100.), v(120., 100.)], vec![v(200., 160.), v(200., 220.)],
+         vec![v(120., 100.), v(147.381916, 100.), v(172.00428, 100.), v(200., 120.99679), v(200., 139.463563), v(200., 160.)]),
+        (vec![v(430., 0.), v(480., 0.), v(530., 10.), v(560., 10.)], vec![v(620., 60.), v(620., 120.)],
+         vec![v(560., 10.), v(580.536437, 10.), v(599.00321, 6.094951), v(620., 26.926237), v(620., 42.886302), v(620., 60.)]),
+        (vec![v(60., 100.), v(120., 100.)], vec![v(220., 160.), v(220. + 60. * c1, 160. + 60. * s1)],
+         vec![v(120., 100.), v(139.5039, 100.), v(159.13943, 100.), v(178.71413, 159.27935), v(199.27939, 159.63832), v(220., 160.)]),
+        (vec![v(60., 100.), v(120., 100.)], vec![sp, sp + d * 60.0],
+         vec![v(120., 100.), v(141.284628, 100.), v(160.685957, 100.), Vec3::new(182.488776, 115.985868, -31.463111),
+              Vec3::new(184.815361, 125.330453, -28.624167), sp]),
+    ];
+    for (k, (a, b, alias)) in cases.iter().enumerate() {
+        let a = NurbsCurve::bezier(a.clone()).unwrap();
+        let b = NurbsCurve::bezier(b.clone()).unwrap();
+        let c = surfcore::blend_curve_shaped(&a, End::End, &b, End::Start, Level::G2, Level::G2, 1.0, 1.0, true).unwrap();
+        assert_eq!(c.degree, 5);
+        for (i, (p, q)) in c.points.iter().zip(alias).enumerate() {
+            assert!(p.distance(*q) <= 1e-3, "case {}: CV {i} {:?} vs Alias {:?} ({:.5} mm)", k + 1, p, q, p.distance(*q));
+        }
+    }
+}
+
 #[test]
 fn surface_align_makes_boundaries_compatible() {
     // slave: degree 2 with 2 spans along the edge on u in [0, 5] (the master: degree 3, 1 span, [0, 1]);

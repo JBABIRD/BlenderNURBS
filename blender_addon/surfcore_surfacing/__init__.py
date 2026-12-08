@@ -666,7 +666,7 @@ def make_or_update_blend(blend, link):
     else:
         ta, tb = blend_input(a, link["end_a"], link.get("pa")), blend_input(b, link["end_b"], link.get("pb"))
         deg, knots, pts, _ = sc.blend_curve(ta, link["end_a"], tb, link["end_b"], link["la"], link["lb"],
-                                            link.get("ta", 1.0), link.get("tb", 1.0))
+                                            link.get("ta", 1.0), link.get("tb", 1.0), tight=link.get("shape") == "TIGHT")
     if blend is None:
         cu = bpy.data.curves.new("Blend", 'CURVE')
         cu.dimensions = '3D'
@@ -1440,6 +1440,9 @@ class SURFCORE_OT_blend_curve(bpy.types.Operator):
 
     continuity_a: EnumProperty(name="Start continuity", items=LEVELS[:3], default="G2")
     continuity_b: EnumProperty(name="End continuity", items=LEVELS[:3], default="G2")
+    shape: EnumProperty(name="Shape Type", items=[("RELAXED", "Relaxed", "Alias' default blend shape"),
+                                                  ("TIGHT", "Tight", "Shorter tangents, a tighter turn (G2 at both ends, tangent scales 1)")],
+                        default="RELAXED", description="Alias' Shape Type (for G2 at both ends with tangent scales 1)")
     tangent_a: FloatProperty(name="Start tangent scale", default=1.0, min=0.05, max=20.0)
     tangent_b: FloatProperty(name="End tangent scale", default=1.0, min=0.05, max=20.0)
     live: BoolProperty(name="Keep live (history)", default=True)
@@ -1461,7 +1464,8 @@ class SURFCORE_OT_blend_curve(bpy.types.Operator):
             best = min(((ea, eb) for ea in ("start", "end") for eb in ("start", "end")),
                        key=lambda e: (curve_end_point(a, e[0]) - curve_end_point(b, e[1])).length)
             link = {"a": a.name, "end_a": best[0], "b": b.name, "end_b": best[1],
-                    "la": self.continuity_a, "lb": self.continuity_b, "ta": self.tangent_a, "tb": self.tangent_b}
+                    "la": self.continuity_a, "lb": self.continuity_b, "ta": self.tangent_a, "tb": self.tangent_b,
+                    "shape": self.shape}
             global _busy
             _busy = True
             try:

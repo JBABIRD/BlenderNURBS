@@ -201,12 +201,12 @@ fn align_curve(master: CurveT, master_end: &str, slave: CurveT, slave_end: &str,
 
 /// Blend curve between curve `a` (at end_a) and curve `b` (at end_b). Returns a curve tuple.
 #[pyfunction]
-#[pyo3(signature = (a, end_a, b, end_b, level_a="G2", level_b="G2", tangent_scale_a=1.0, tangent_scale_b=1.0))]
+#[pyo3(signature = (a, end_a, b, end_b, level_a="G2", level_b="G2", tangent_scale_a=1.0, tangent_scale_b=1.0, tight=false))]
 #[allow(clippy::too_many_arguments)]
-fn blend_curve(a: CurveT, end_a: &str, b: CurveT, end_b: &str, level_a: &str, level_b: &str, tangent_scale_a: f64, tangent_scale_b: f64) -> PyResult<CurveT> {
+fn blend_curve(a: CurveT, end_a: &str, b: CurveT, end_b: &str, level_a: &str, level_b: &str, tangent_scale_a: f64, tangent_scale_b: f64, tight: bool) -> PyResult<CurveT> {
     let ca = to_curve(a)?;
     let cb = to_curve(b)?;
-    let c = surfcore::blend_curve(&ca, end(end_a)?, &cb, end(end_b)?, level(level_a)?, level(level_b)?, tangent_scale_a, tangent_scale_b).map_err(err)?;
+    let c = surfcore::blend_curve_shaped(&ca, end(end_a)?, &cb, end(end_b)?, level(level_a)?, level(level_b)?, tangent_scale_a, tangent_scale_b, tight).map_err(err)?;
     Ok(from_curve(&c))
 }
 
