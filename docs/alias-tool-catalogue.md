@@ -8,6 +8,8 @@ Status: [x] built and checked (against Alias where noted), [p] first working pro
 
 Packages (`surfcore_surfacing-<version>-windows-x64.zip`, with a `.sha256`) are saved in the project folder and copied to the maintainer's shared folder.
 
+**v0.204.0 (2026-12-08): Rebuild Curve on closed curves** (alias_check/REBUILD_2027.md): Uniform knots keeps a periodic curve periodic, as Alias 2027.1 does (integer knots, the same anchor; CVs within 0.41 mm of Alias, its exact fit rule for closed curves still unknown); fixes a bug where the closed curve came back open and not closed with the spans of its unrolled knots (13 instead of 7). Curvature's Max Spans counts the period's spans. Smoke test.
+
 **v0.203.0 (2026-12-08): IGES closed / periodic flags** (alias_check/IGES_PERIODIC_2027.md): the export sets the IGES closed and periodic flags of curves (126) and surfaces (128) as the standard defines them (before: always 0). Alias 2027.1 reads Surfcore's periodic curves and surfaces either way as closed ones with the same shape (checked by importing into Alias). Smoke test.
 
 **v0.202.0 (2026-12-08): Detach on closed surfaces as Alias 2027.1** (alias_check/DETACH_2027.md): a surface closed in the picked direction is opened at the isoparm into one surface, knots from 0 (before: the unrolled form was split into two pieces); Alias' CVs (smoke test).

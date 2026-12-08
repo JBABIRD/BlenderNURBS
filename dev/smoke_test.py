@@ -814,6 +814,18 @@ def t_curve_close_alias():
     ok = (Rd[4] == 11 and np.abs(G[:, 0] - want0).max() < 2e-3 and np.abs(G[:, 3, 2] - G[:, 0, 2] - 30).max() < 1e-9
           and ks[0] == 0 and abs(ks[1] - 0.002137) < 1e-6 and abs(ks[-1] - 7) < 1e-9)
     check("Detach on a closed surface as Alias: one surface opened at the isoparm, 11 x 4 CVs, knots from 0", ok, ks[:3])
+    # Rebuild Uniform on a closed curve as Alias: stays periodic, integer knots; 7 spans gives the curve back
+    pr = ce.close_curve((3, [0.0, 0, 0, 0, 1, 2, 3, 4, 4, 4, 4], [(0, 0, 0), (40, -20, 0), (90, 0, 5), (100, 50, 0), (50, 80, -5), (0, 60, 0), (-10, 20, 0)], None))
+    errs = []
+    for S_, want in ((5, [(-8.8972, 5.84254, -0.52619), (34.82889, -24.10838, 0.2024), (115.06899, 13.31522, 5.67582),
+                          (63.85013, 90.50968, -6.50812), (-11.80555, 50.04044, 1.11614)]),
+                     (4, [(-22.1876, 10.67046, 1.53226), (35.47626, -32.27107, 0.61414), (129.19935, 39.48978, 2.86211),
+                          (11.83389, 90.64538, -5.07019)])):
+        R = ce.uniform_rebuild_periodic(pr, 3, S_)
+        errs.append(round(float(np.abs(np.array(R[2][:S_]) - want).max()), 4) if ce._is_periodic(R) and len(R[2]) == S_ + 3 else -1)
+    R7 = ce.uniform_rebuild_periodic(pr, 3, 7)
+    check("Rebuild Uniform on a closed curve: periodic, Alias' CVs within 0.45 mm (5 and 4 spans), 7 spans unchanged",
+          all(0 <= e < 0.45 for e in errs) and R7 == pr and ce.periodic_spans(pr) == 7, errs)
     # Detach on a closed (periodic) curve as Alias: one open curve from the click point round to it, knots kept
     Pc = [(0, 0, 0), (40, -20, 0), (90, 0, 5), (100, 50, 0), (50, 80, -5), (0, 60, 0), (-10, 20, 0)]
     R = ce.detach_periodic(ce.close_curve((3, [0.0, 0, 0, 0, 1, 2, 3, 4, 4, 4, 4], Pc, None)), 1.48994)
