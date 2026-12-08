@@ -92,6 +92,9 @@ NEEDS = {
                              "pick the curve(s) on surface (and the surface)"),
     "surfcore.draft": (1, 0, False, "a surface leaving curves or surface edges at a draft angle",
                        "pick curves, or surface edges with Pick > Edge"),
+    "surfcore.ball_corner": (0, 4, True, "one surface in the corner of three fillets, its 4th edge on the primary "
+                                         "surface, tangent to all; the fillets and the primary trimmed",
+                             "pick the three fillets that meet in the corner, then the primary surface"),
     "surfcore.corner_fill": (0, 3, True, "fill the hole between three blend surfaces", "pick the three blends"),
     "surfcore.surface_offset": (0, 1, False, "a surface at a distance along the normals", "pick one or more surfaces"),
     "surfcore.variable_offset": (0, 1, False, "an offset with its own distance at each corner", "pick one or more surfaces"),
