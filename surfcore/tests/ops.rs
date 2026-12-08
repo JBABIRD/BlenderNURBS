@@ -114,6 +114,22 @@ fn surface_offset_extend_rebuild() {
 }
 
 #[test]
+fn surface_extend_as_alias() {
+    // Alias 2027.1, Extend (Extrapolate) 20 mm on the U end: the rows reach x = 107.07107 (alias_check/EXTEND_2027.md)
+    let z = [[0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0], [0.0, 10.0, 20.0, 30.0]];
+    let mut pts = Vec::new();
+    for i in 0..4 {
+        for j in 0..4 {
+            pts.push(v(30.0 * i as f64, 30.0 * j as f64, z[i][j]));
+        }
+    }
+    let s = NurbsSurface::bezier(4, 4, pts).unwrap();
+    let e = surface_extend(&s, "U1", 20.0).unwrap();
+    let last = e.points[(e.count_u - 1) * e.count_v + 3];
+    assert!((last.x - 107.07107).abs() < 1e-4 && (last.z - 50.51381).abs() < 1e-4, "{last:?}");
+}
+
+#[test]
 fn project_and_intersect() {
     let s = patch();
     let line = NurbsCurve::bezier(vec![v(0.2, 1.5, 5.0), v(3.8, 1.5, 5.0)]).unwrap();
