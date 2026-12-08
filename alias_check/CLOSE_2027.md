@@ -1,0 +1,38 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+# Object Edit > Close for curves, Alias 2027.1 (2026-12-08)
+
+Option box: one option, Preserve Shape (off; pref `mo_close_save_shape` 0). The tool waits for picks: "Select
+(open) object to close, or closed object to open"; each click closes an open curve or opens a closed one. Curves
+built over the API (cubic, CVs in mm, moved into the Persp view; the numbers below are moved back), read over the
+API after each click.
+
+Test curve c1: CVs (0,0,0) (40,-20,0) (90,0,5) (100,50,0) (50,80,-5) (0,60,0) (-10,20,0), knots 0 0 0 1 2 3 4 4 4
+(4 spans).
+
+## Preserve Shape off (default)
+
+The same 7 CVs, unchanged, become a periodic curve (form Periodic) on uniform knots: real knot vector -2 .. 9 in
+steps of 1, 7 spans. The shape changes (the ends no longer reach the end CVs). Clicking the closed curve again opens
+it: the same 7 CVs on clamped uniform knots 0 0 0 1 2 3 4 4 4, i.e. the original.
+
+## Preserve Shape on
+
+Periodic, 7 CVs, the original's knots plus three closing spans of length h:
+
+| curve | knot step | gap (end to start) | h | CVs after |
+|---|---|---|---|---|
+| c1 | 1 | 22.36 | 0.05 | (-6.075, 3.15, 0.0125) (38.75, -20.5, -0.125) P2 P3 P4 (-1.25, 59.5, 0.125) (-11.425, 13.85, -0.0125) |
+| c3: c1 with the last CV (-30, 40, 0), knots 0 2 4 6 8 | 2 | 50 | 0.25 | (-15.46875, 8.4375, 0.078125) (36.875, -21.25, -0.3125) P2 P3 P4 (-3.125, 58.75, 0.3125) (-41.40625, 32.1875, -0.078125) |
+| c4: c1 with the last CV (-33.81, 45.08, 0) | 1 | 56.35 | 0.15625 | (-19.482422, 10.839844, 0.12207) (36.09375, -21.5625, -0.390625) P2 P3 P4 (-3.90625, 58.4375, 0.390625) (-50.088613, 37.846016, -0.12207) |
+
+Rule (exact for a given h, 1e-12 mm): periodic knots = the original's breakpoints, then T + h, T + 2h (period
+T + 3h); every CV is the blossom of the original's end piece (first or last span) at its knot triple, so the curve
+on the old range is the original exactly (1e-13) and the closing piece is the C2 continuation.
+
+h: not found. The values are binary fractions of the span (5/32, 1/8) or 0.05 (the floor? pref `mo_close_fudge`
+50), which suggests a bisection. gap / (3 x start speed) = 0.0556 / 0.2485 / 0.140 lies inside each bracket;
+Surfcore v0.189.0 uses it (at least 5 % of a mean span): closing CVs 0.70 / 0.10 / 2.09 mm off Alias. Also tried:
+end speed, mean speed, the closing piece's arc length, peak curvature (Alias' h is a little below the h with the
+lowest peak curvature), speed matching.
+
+Not measured: degrees other than 3 (Surfcore adds `degree` closing spans), rational curves, Close on surfaces.

@@ -1952,30 +1952,95 @@ class SURFCORE_OT_curve_insert(_Edit, bpy.types.Operator):
         return {'FINISHED'}
 
 
+def _is_periodic(crv):
+    deg, k = crv[0], crv[1]
+    return not (all(abs(x - k[0]) < 1e-12 for x in k[:deg + 1]) and all(abs(x - k[-1]) < 1e-12 for x in k[-deg - 1:]))
+
+
+def open_curve(crv):
+    """Alias' Close on a closed (periodic) curve: open it, the same CVs on clamped uniform knots."""
+    deg, k, P, w = crv
+    m = len(P) - deg                                  # the distinct CVs
+    knots = [0.0] * (deg + 1) + [float(i) for i in range(1, m - deg)] + [float(m - deg)] * (deg + 1)
+    return deg, knots, [tuple(map(float, q)) for q in P[:m]], None if w is None else list(w[:m])
+
+
+def close_curve(crv, preserve=False, h=None):
+    """Alias' Object Edit > Close for an open curve (alias_check/CLOSE_2027.md).
+    preserve False (Alias' default): the same CVs as a periodic curve on uniform knots (the shape changes).
+    preserve True (Preserve Shape): the original's knots plus `degree` closing spans of length h; the CVs are the
+    blossoms of the end pieces, so the curve is unchanged on its old range (Alias' CVs exactly for a given h).
+    h: Alias' rule is not known; here the gap divided by degree x the start speed, at least 5 % of a mean span."""
+    deg, k, P, w = crv
+    P = np.asarray(P, dtype=np.float64)
+    m = len(P)
+    if m < deg + 1:
+        raise ValueError("too few CVs to close")
+    if not preserve:
+        knots = [float(i - deg) for i in range(m + 2 * deg + 1)]
+        pts = [tuple(map(float, q)) for q in P] + [tuple(map(float, q)) for q in P[:deg]]
+        return deg, knots, pts, None if w is None else list(w) + list(w[:deg])
+    if w is not None and any(abs(x - 1.0) > 1e-12 for x in w):
+        raise ValueError("Preserve Shape: rational curves are not supported")
+    ks = sorted(set(float(x) for x in k[deg:len(k) - deg]))
+    T0, T1 = ks[0], ks[-1]
+    mean_span = (T1 - T0) / (len(ks) - 1)
+    if h is None:
+        kk = [float(x) for x in k]
+        speed0 = deg * np.linalg.norm(P[1] - P[0]) / (kk[deg + 1] - kk[1])
+        gap = float(np.linalg.norm(P[-1] - P[0]))
+        h = max(gap / (deg * speed0) if speed0 > 0 else 0.0, 0.05 * mean_span)
+    brk = ks + [T1 + h * i for i in range(1, deg)]
+    L = T1 - T0 + deg * h
+    nb = len(brk)                                     # distinct CVs of the closed curve
+    ext = [x - L for x in brk[-deg:]] + brk + [x + L for x in brk[:deg + 1]]
+    spans = list(zip(ks[:-1], ks[1:]))
+    from math import comb
+    from itertools import combinations
+
+    def piece(a, b):                                  # monomial coefficients in (t - a) of the span [a, b]
+        ts = np.linspace(a, b, deg + 1)
+        V = np.vander(ts - a, deg + 1, increasing=True)
+        return np.linalg.solve(V, basis_matrix(k, deg, ts) @ P)
+
+    Q = []
+    for i in range(nb):
+        lo, hi = ext[i], ext[i + deg + 1]
+        a, b = next(((x, y) for x, y in spans if y > lo + 1e-12 and x < hi - 1e-12), spans[0])
+        C = piece(a, b)
+        args = [x - a for x in ext[i + 1:i + deg + 1]]
+        q = np.zeros(3)
+        for kd in range(deg + 1):
+            e = sum(np.prod(c) for c in combinations(args, kd)) if kd else 1.0
+            q += C[kd] * e / comb(deg, kd)
+        Q.append(q)
+    knots = [float(x) for x in ext]
+    pts = [tuple(map(float, q)) for q in Q] + [tuple(map(float, q)) for q in Q[:deg]]
+    return deg, knots, pts, None
+
+
 class SURFCORE_OT_curve_close(_Edit, bpy.types.Operator):
-    """Close: make an open curve meet itself; the seam is tangent continuous (the end tangents keep their lengths)"""
+    """Close: make an open curve periodic (closed), or open a closed one, as Alias' Object Edit > Close"""
     bl_idname = "surfcore.curve_close"
     bl_label = "Close Curve"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    preserve_shape: bpy.props.BoolProperty(
+        name="Preserve Shape", default=False,
+        description="Keep the curve's shape and add closing spans (Alias: off; off makes the same CVs periodic)")
 
     def execute(self, context):
         cs = self.curves(context)
         if not cs:
             return {'CANCELLED'}
         for o in cs:
-            d, k, p, w = world(o)
-            P = [np.array(q, dtype=np.float64) for q in p]
-            if len(P) < 3:
-                self.report({'INFO'}, f"{o.name}: too few CVs to close")
+            crv = world(o)
+            try:
+                new = open_curve(crv) if _is_periodic(crv) else close_curve(crv, self.preserve_shape)
+            except ValueError as e:
+                self.report({'INFO'}, f"{o.name}: {e}")
                 continue
-            seam = (P[0] + P[-1]) / 2
-            P[0], P[-1] = seam.copy(), seam.copy()
-            if d >= 2 and len(P) >= 4:            # G1 across the seam
-                a, b = P[1] - seam, seam - P[-2]
-                t = a / (np.linalg.norm(a) or 1.0) + b / (np.linalg.norm(b) or 1.0)
-                t /= np.linalg.norm(t) or 1.0
-                P[1] = seam + t * np.linalg.norm(a)
-                P[-2] = seam - t * np.linalg.norm(b)
-            replace_curve(o, (d, k, [tuple(map(float, q)) for q in P], w))
+            replace_curve(o, new)
         return {'FINISHED'}
 
 
