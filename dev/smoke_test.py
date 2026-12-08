@@ -761,6 +761,24 @@ def t_curve_close_alias():
     want = [(48.942309, 80.634614, -5.105769), (-3.189853, 58.690498, 0.325698), (-11.717714, 12.017054, -0.031377)]
     ok = abs(Ls - 81.6714) < 1e-3 and float(np.abs(np.array(R[2][-3:]) - want).max()) < 5e-4
     check("Curve Extend Percentage as Alias: 10 % of the end span's arc length (8.1671 mm), Alias' CVs", ok, Ls)
+    # Insert on a closed (periodic) curve as Alias: still periodic, 8 CVs, knot 2.5 added, Alias' CVs; also near the seam
+    perc = ce.close_curve((3, [0.0, 0, 0, 0, 1, 2, 3, 4, 4, 4, 4], [(0, 0, 0), (40, -20, 0), (90, 0, 5), (100, 50, 0), (50, 80, -5), (0, 60, 0), (-10, 20, 0)], None))
+    R = ce.insert_knot_periodic(perc, 2.5)
+    want = [(0, 0, 0), (40, -20, 0), (90, 0, 5), (98.333333, 41.666667, 0.833333), (75, 65, -2.5), (41.666667, 76.666667, -4.166667),
+            (0, 60, 0), (-10, 20, 0)]
+    R2 = ce.insert_knot_periodic(perc, 0.3)
+    us = np.linspace(0.0, 7.0, 71)
+    dev2 = max(float(np.linalg.norm(np.array(sc.curve_eval(perc, float(u), 0)[0]) - np.array(sc.curve_eval(R2, float(u), 0)[0]))) for u in us)
+    ok = (ce._is_periodic(R) and len(R[2]) == 11 and float(np.abs(np.array(R[2][:8]) - want).max()) < 1e-5 and np.allclose(R[2][8:], R[2][:3], atol=1e-9)
+          and 2.5 in R[1] and len(R2[2]) == 11 and np.allclose(R2[2][8:], R2[2][:3], atol=1e-9) and dev2 < 1e-9)
+    check("Insert on a closed curve as Alias: periodic with one CV more, knot 2.5, Alias' CVs; at 0.3 (the seam) the shape kept",
+          ok, (R[1], dev2))
+    Spc = se.surface_close((3, 3, [0.0, 0, 0, 0, 1, 2, 3, 4, 4, 4, 4], [0.0] * 4 + [1.0] * 4, 7, 4,
+                            [(p_[0], p_[1], p_[2] + zv) for p_ in perc[2][:7] for zv in (0, 8, 22, 30)], None), "U")
+    Ri = se.surface_insert(Spc, "U", 0.3)
+    G = np.array(Ri[6]).reshape(Ri[4], Ri[5], 3)
+    check("Insert on a closed surface: still periodic, the wrap rows equal the first rows (the seam kept closed)",
+          Ri[4] == Spc[4] + 1 and np.allclose(G[-3:], G[:3], atol=1e-9), (Spc[4], Ri[4]))
     # Detach on a closed (periodic) curve as Alias: one open curve from the click point round to it, knots kept
     Pc = [(0, 0, 0), (40, -20, 0), (90, 0, 5), (100, 50, 0), (50, 80, -5), (0, 60, 0), (-10, 20, 0)]
     R = ce.detach_periodic(ce.close_curve((3, [0.0, 0, 0, 0, 1, 2, 3, 4, 4, 4, 4], Pc, None)), 1.48994)

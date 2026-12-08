@@ -2144,7 +2144,8 @@ class SURFCORE_OT_curve_insert(_Edit, bpy.types.Operator):
             crv = world(o)
             a, b = float(crv[1][crv[0]]), float(crv[1][-crv[0] - 1])
             try:
-                replace_curve(o, insert_knot(crv, a + self.at * (b - a)))
+                u = a + self.at * (b - a)
+                replace_curve(o, insert_knot_periodic(crv, u) if _is_periodic(crv) else insert_knot(crv, u))
             except ValueError as e:
                 self.report({'WARNING'}, f"{o.name}: {e}")
         return {'FINISHED'}
@@ -2153,6 +2154,35 @@ class SURFCORE_OT_curve_insert(_Edit, bpy.types.Operator):
 def _is_periodic(crv):
     deg, k = crv[0], crv[1]
     return not (all(abs(x - k[0]) < 1e-12 for x in k[:deg + 1]) and all(abs(x - k[-1]) < 1e-12 for x in k[-deg - 1:]))
+
+
+def insert_knot_periodic(crv, u):
+    """Insert on a closed (periodic) curve as Alias 2027.1 (alias_check/INSERT_2027.md): one knot at u, the curve
+    stays periodic with one CV more and its shape. The curve is unrolled over three periods, the knot goes into all
+    three, and one period of the result is the new periodic curve."""
+    deg, k, P, w = crv
+    k = [float(x) for x in k]
+    m = len(P) - deg
+    a, L = k[deg], k[-deg - 1] - k[deg]
+    kk = list(k)
+    while len(kk) < 3 * m + 2 * deg + 1:
+        kk.append(kk[len(kk) - m] + L)
+    c = (deg, kk, [tuple(P[i % m]) for i in range(3 * m + deg)],
+         None if w is None else [float(w[i % m]) for i in range(3 * m + deg)])
+    us = a + ((u - a) % L)
+    if min(abs(us - x) for x in k) < 1e-12 and sum(1 for x in k if abs(x - us) < 1e-12) >= deg:
+        raise ValueError("the knot is already full there")
+    for t in (us + L, us, us + 2 * L):
+        if c[1][deg] < t < c[1][-deg - 1]:
+            c = insert_knot(c, t)
+    n = m + 1                                          # distinct CVs of the result
+    K = c[1]
+    j0 = min(i for i, x in enumerate(K) if x >= a + L - 1e-12)   # the middle period starts at a + L
+    s0 = j0 - deg
+    knots = [x - L for x in K[s0:s0 + n + 2 * deg + 1]]
+    pts = [tuple(map(float, q)) for q in c[2][s0:s0 + n + deg]]
+    W = None if c[3] is None else [float(x) for x in c[3][s0:s0 + n + deg]]
+    return deg, knots, pts, W
 
 
 def detach_periodic(crv, u):

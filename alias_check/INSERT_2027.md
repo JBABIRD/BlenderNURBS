@@ -19,3 +19,16 @@ Bicubic surface, u knots 0 0 0 1 3 3 3 (2 spans), v 0 0 0 1 1 1, CVs (30 i, 30 j
 or enter surface parameter (U)"; a click on the v = 0 edge gave V), typed 2 (ABS), Go -> u knots 0 0 0 1 2 3 3 3,
 CV columns at x = 0, 30, 50, 80, 105, 120 (z on the v = 0 row 0, 4, 2.66667, 0.66667, 0.5, 1): plain knot insertion at
 the surface's own parameter, knots kept, as for curves. Surfcore v0.192.0 does the same (before: renormalised to 0..1).
+
+## Closed (periodic) curve (2026-12-08)
+
+c1 of CLOSE_2027.md built periodic over the API (7 CVs, knots 0..7, real -2 .. 9). Insert, a click on the curve:
+"Curve is closed. Parameter: 1.49"; typed 2.5 (ABS), Go: still periodic (form 2), 8 spans and 8 CVs, real knots
+-2 -1 0 1 2 2.5 3 4 5 6 7 8 9, CVs (0,0,0) (40,-20,0) (90,0,5) (98.333333, 41.666667, 0.833333) (75, 65, -2.5)
+(41.666667, 76.666667, -4.166667) (0,60,0) (-10,20,0): plain knot insertion, the curve stays closed.
+
+Surfcore before v0.201.0 inserted into its unrolled periodic form without touching the wrapped CVs: right away from
+the seam (2.5 gives Alias' CVs), but near the seam (u = 0.3) the wrapped CVs no longer matched the first ones (the
+curve was no longer closed there). v0.201.0: curveedit.insert_knot_periodic (the curve unrolled over three periods,
+the knot in each, one period taken) for curves and for surfaces closed in that direction; smoke tests (Alias' CVs at
+2.5; at 0.3 the shape kept and the wrap CVs equal).

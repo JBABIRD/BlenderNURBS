@@ -8,6 +8,8 @@ Status: [x] built and checked (against Alias where noted), [p] first working pro
 
 Packages (`surfcore_surfacing-<version>-windows-x64.zip`, with a `.sha256`) are saved in the project folder and copied to the maintainer's shared folder.
 
+**v0.201.0 (2026-12-08): Insert on closed curves and surfaces as Alias 2027.1** (alias_check/INSERT_2027.md): a periodic curve stays periodic with one CV more (Alias' CVs at u = 2.5); fixes a bug where an insert near the seam left the wrap-around CVs unchanged, so the curve or surface was no longer closed there. Smoke tests.
+
 **v0.200.0 (2026-12-08): curve Extend Percentage and Merge off as Alias 2027.1** (alias_check/EXTEND_2027.md): Percentage measures the end span's arc length (Alias showed 10 % = 8.1671 mm on a 267 mm curve whose last span is 81.67 mm; before: the whole curve); with Merge off the extension is a curve of its own on 0..1 (Alias' CVs). Smoke tests.
 
 **v0.199.0 (2026-12-08): curve Extend Linear as Alias 2027.1** (alias_check/EXTEND_2027.md): Linear with Merge adds one straight span of the curve's degree after a full knot, the knots kept and the new span as long as the extension in centimetres (before: a separate line joined on); Extrapolate compared on a 4-span curve (Alias' CVs). Smoke tests.
