@@ -1329,26 +1329,57 @@ class SURFCORE_OT_unify_normals(_SEdit, bpy.types.Operator):
         return {'FINISHED'}
 
 
+def bezier_patches(s):
+    """Alias' NURBS to Bezier on a surface tuple: one single-span surface per span, ordered v outer, u inner (Alias
+    2027.1: surface = (u0, v0), #2 = (u1, v0), #3 = (u0, v1) ...), each keeping its span's knot range (1 .. 2 for the
+    second span) and the original's degrees."""
+    du, dv, ku, kv = s[0], s[1], [float(x) for x in s[2]], [float(x) for x in s[3]]
+    bu = sorted(set(ku[du:len(ku) - du]))
+    bv = sorted(set(kv[dv:len(kv) - dv]))
+    parts = _sc().surface_to_bezier(s)
+    nu, nv = len(bu) - 1, len(bv) - 1
+    if len(parts) != nu * nv:
+        return parts
+    out = []
+    for jv in range(nv):
+        for iu in range(nu):
+            p = parts[iu * nv + jv]                 # the core's order: u outer
+            out.append((p[0], p[1], [bu[iu]] * (p[0] + 1) + [bu[iu + 1]] * (p[0] + 1),
+                        [bv[jv]] * (p[1] + 1) + [bv[jv + 1]] * (p[1] + 1)) + tuple(p[4:]))
+    return out
+
+
 class SURFCORE_OT_to_bezier(_SEdit, bpy.types.Operator):
-    """NURBS to Bezier: one surface per span"""
+    """NURBS to Bezier (Alias): every span of the surfaces becomes its own single-span surface"""
     bl_idname = "surfcore.to_bezier"
     bl_label = "NURBS to Bezier"
+    bl_options = {'REGISTER', 'UNDO'}
+    surfaces: EnumProperty(name="Surfaces", items=[
+        ("SELECTED", "Selected", "The picked surfaces (Alias default)"),
+        ("GLOBAL", "Global", "Every surface in the scene")], default="SELECTED")
+    keep: BoolProperty(name="Keep Originals", default=True, description="Keep the original surfaces (Alias default on)")
 
     def execute(self, context):
-        from . import display_child
+        from . import display_child, is_surface
+        if self.surfaces == "GLOBAL":
+            srcs = [o for o in context.scene.objects if is_surface(o)]
+        else:
+            srcs = picked_surfaces(context)
         made = []
-        for o in picked_surfaces(context):
-            parts = _sc().surface_to_bezier(sworld(o))
+        for o in srcs:
+            parts = bezier_patches(sworld(o))
             if len(parts) <= 1:
                 continue
-            for k, p in enumerate(parts):
-                made.append(new_surface(context, f"{o.name}.b{k}", p, o))
-            d = display_child(o)
-            if d:
-                bpy.data.objects.remove(d)
-            bpy.data.objects.remove(o)
+            for p in parts:                       # Alias names them surface, surface#2, surface#3 ...
+                nm = "surface" if bpy.data.objects.get("surface") is None else _alias_copy_name("surface")
+                made.append(new_surface(context, nm, p, o))
+            if not self.keep:
+                d = display_child(o)
+                if d:
+                    bpy.data.objects.remove(d)
+                bpy.data.objects.remove(o)
         _select(context, made)
-        self.report({'INFO'}, f"{len(made)} Bezier patches")
+        self.report({'INFO'}, f"NURBS to Bezier: {len(made)} surface(s)")
         return {'FINISHED'}
 
 

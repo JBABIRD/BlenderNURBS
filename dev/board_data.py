@@ -29,13 +29,14 @@ for line in cat.splitlines():
 LEVEL = {"x": "checked", "p": "tested", "~": "partial", " ": "missing"}
 LOC = "Locators Distance, Angle, Radius, Closest Point"
 DEV = "Curve to Curve / Curve to Surface / Surface to Surface deviation"
-SHELL = "Shell Stitch, Planarize Hull"
+SHELL = "Planarize Hull, Reverse Surface Orientation"
+XFORM = "Transform tools checked against Alias"
 ALIAS = {
     "New Edit Point Curve": "New CV Curve and New Edit Point Curve", "New CV Curve": "New CV Curve and New Edit Point Curve",
     "Text...": "Text", "Ball Corner": "Ball Corner / Corner Blend", "Corner Blend": "Ball Corner / Corner Blend",
     "Project": "Project and Intersect", "Intersect": "Project and Intersect",
     "Shell Subtract": "Shell Subtract / Intersect / Union", "Shell Intersect": "Shell Subtract / Intersect / Union",
-    "Shell Union": "Shell Subtract / Intersect / Union", "Unify Surface Orientation": SHELL,
+    "Shell Union": "Shell Subtract / Intersect / Union",
     "Reverse Visual Surface Orientation": SHELL, "Set Visual Surface Orientation": "Set Visual / Set Geometric Surface Orientation",
     "Set Geometric Surface Orientation": "Set Visual / Set Geometric Surface Orientation", "Attach": "Attach for curves", "Extend": "Extend for curves",
     "Transform CV": "Query Edit, Transform CV", "Distance": LOC, "Angle": LOC, "Radius": LOC, "Closest Point": LOC,
@@ -48,7 +49,8 @@ ALIAS = {
     "Toggle Construction Plane": "Construction", "Grid Preset": "Construction", "Pick Chain": "Pick Chain with Position",
     "Grow Current Selection": "Pick Chain with Position", "Shrink Current Selection": "Pick Chain with Position",
     "Transform": "Move, Rotate, Scale, Non-p Scale", "Mesh Merge": "Mesh Cut", "Mesh Weld Vertices": "Mesh Cut", "Blend Point": "Blend Curve Edit",
-    "Pick Visible": "Pick Mask",
+    "Pick Visible": "Pick Mask", "Soft Proportional Modification": XFORM, "Proportional Mod": XFORM,
+    "Move CV Normal": XFORM, "Set Pivot": XFORM, "Center Pivot": XFORM, "Zero Transforms": XFORM,
 }
 MESH_TOOLS = {"NURBS to Mesh", "Mesh Subset", "Mesh Project Curve", "Mesh Boundaries", "Mesh Smooth", "Mesh Reduce",
               "Mesh Hole Fill", "Mesh Repair", "Mesh Offset", "Mesh Stitch", "Reverse Mesh Orientation"}

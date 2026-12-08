@@ -1,18 +1,18 @@
 # Surfcore tool status
 
-Every tool of the Alias-style palette and the foundations, 238 in all, as of **v0.181.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
+Every tool of the Alias-style palette and the foundations, 238 in all, as of **v0.182.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
 
 ![status of all tools](status/summary.svg)
 
 | Scale | Meaning | Tools |
 |---|---|---|
-| 🟢 | Built and checked | 85 |
+| 🟢 | Built and checked | 94 |
 | 🟩 | Prototype, smoke-tested | 73 |
-| 🟨 | Built, not in the catalogue | 8 |
-| 🟧 | Partly built | 71 |
+| 🟨 | Built, not in the catalogue | 0 |
+| 🟧 | Partly built | 70 |
 | 🟥 | Not built | 1 |
 
-88 tools are compared with Alias 2027 (the reference data is in [alias_check](../alias_check)).
+97 tools are compared with Alias 2027 (the reference data is in [alias_check](../alias_check)).
 
 Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) · [Curves](#curves) · [Keypoint Curves](#keypoint-curves) · [Blend Curves](#blend-curves) · [Curve Edit](#curve-edit) · [Object Edit](#object-edit) · [Surfaces](#surfaces) · [Surface Edit](#surface-edit) · [Mesh](#mesh) · [Construction](#construction) · [Locators](#locators) · [Evaluate](#evaluate)
 
@@ -99,14 +99,14 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟩 | Non-p Scale |  |  | Move, Rotate, Scale, Non-p Scale (Transform palette; workspace tools since v0.5): the mouse buttons pick the axis as Alias: Move and Non-p Scale in a perspective view left = X, middle = Y, right = Z, in an orthographic view left = free in the view plane, middle = horizontal, ... |
 | 🟩 | Transform |  |  | Move, Rotate, Scale, Non-p Scale (Transform palette; workspace tools since v0.5): the mouse buttons pick the axis as Alias: Move and Non-p Scale in a perspective view left = X, middle = Y, right = Z, in an orthographic view left = free in the view plane, middle = horizontal, ... |
 | 🟧 | Transform CV |  |  | Query Edit, Transform CV. |
-| 🟨 | Soft Proportional Modification |  |  | Built and on the palette; no entry in the tool catalogue yet. |
-| 🟨 | Proportional Mod |  |  | Built and on the palette; no entry in the tool catalogue yet. |
-| 🟨 | Move CV Normal |  |  | Built and on the palette; no entry in the tool catalogue yet. |
+| 🟢 | Soft Proportional Modification | 0.164.0 | [TRANSFORM_2027.md](../alias_check/TRANSFORM_2027.md) | Transform tools checked against Alias 2027.1 (v0.164.0, alias_check/TRANSFORM_2027.md; smoke test, 9 checks): **typed input** for Move / Rotate / Scale / Non-p Scale (Tab with the tool active, as Alias' prompt line): "x y z" ABS, "r x y z" REL; Move ABS puts each picked ... |
+| 🟢 | Proportional Mod | 0.164.0 | [TRANSFORM_2027.md](../alias_check/TRANSFORM_2027.md) | Transform tools checked against Alias 2027.1 (v0.164.0, alias_check/TRANSFORM_2027.md; smoke test, 9 checks): **typed input** for Move / Rotate / Scale / Non-p Scale (Tab with the tool active, as Alias' prompt line): "x y z" ABS, "r x y z" REL; Move ABS puts each picked ... |
+| 🟢 | Move CV Normal | 0.164.0 | [TRANSFORM_2027.md](../alias_check/TRANSFORM_2027.md) | Transform tools checked against Alias 2027.1 (v0.164.0, alias_check/TRANSFORM_2027.md; smoke test, 9 checks): **typed input** for Move / Rotate / Scale / Non-p Scale (Tab with the tool active, as Alias' prompt line): "x y z" ABS, "r x y z" REL; Move ABS puts each picked ... |
 | 🟧 | Rotational Scale | 0.164.0 |  | Rotational Scale (v0.59.0, from Alias' help: "scales picked objects around a rotational point"; Scale or Number of Divisions from/to): every CV of the picked curves and surfaces turns about the axis through the pivot (start: the 3D cursor; axis View/X/Y/Z) so its angle from ... |
-| 🟨 | Set Pivot |  |  | Built and on the palette; no entry in the tool catalogue yet. |
-| 🟨 | Center Pivot |  |  | Built and on the palette; no entry in the tool catalogue yet. |
+| 🟢 | Set Pivot | 0.164.0 | [TRANSFORM_2027.md](../alias_check/TRANSFORM_2027.md) | Transform tools checked against Alias 2027.1 (v0.164.0, alias_check/TRANSFORM_2027.md; smoke test, 9 checks): **typed input** for Move / Rotate / Scale / Non-p Scale (Tab with the tool active, as Alias' prompt line): "x y z" ABS, "r x y z" REL; Move ABS puts each picked ... |
+| 🟢 | Center Pivot | 0.164.0 | [TRANSFORM_2027.md](../alias_check/TRANSFORM_2027.md) | Transform tools checked against Alias 2027.1 (v0.164.0, alias_check/TRANSFORM_2027.md; smoke test, 9 checks): **typed input** for Move / Rotate / Scale / Non-p Scale (Tab with the tool active, as Alias' prompt line): "x y z" ABS, "r x y z" REL; Move ABS puts each picked ... |
 | 🟢 | Set Local Axes | 0.164.0 |  | Set Local Axes (v0.46.0; v0.164.0 Alias' Method Interactive (default: typed angles relative to the object's turned axes, "0 0 30" as Alias) / Object (the active object's axes to the others) / Reset (the world axes), plus View and the construction plane): the geometry stays ... |
-| 🟨 | Zero Transforms |  |  | Built and on the palette; no entry in the tool catalogue yet. |
+| 🟢 | Zero Transforms | 0.164.0 | [TRANSFORM_2027.md](../alias_check/TRANSFORM_2027.md) | Transform tools checked against Alias 2027.1 (v0.164.0, alias_check/TRANSFORM_2027.md; smoke test, 9 checks): **typed input** for Move / Rotate / Scale / Non-p Scale (Tab with the tool active, as Alias' prompt line): "x y z" ABS, "r x y z" REL; Move ABS puts each picked ... |
 | 🟧 | Place | 0.164.0 | [TRANSFORM_2027.md](../alias_check/TRANSFORM_2027.md) | Place (v0.45.0): pick objects, click 1-3 source points, Enter, the same number of target points: move (1 pair), move and turn the line (2); snapping. v0.164.0 (Alias' Place Tool Control, alias_check/TRANSFORM_2027.md): three pairs are Alias' From / To Origin, Vector, Plane ... |
 | 🟩 | Array | 0.164.0 | [ARRAY_2027.md](../alias_check/ARRAY_2027.md) | Array, Path Array, Surface Array (v0.164.0, arrays.py; Transform palette after Place, Alias ids ArrayTool / PathArray / SurfaceArray): option names, layout and defaults from Alias 2027.1's option boxes (alias_check/ARRAY_2027.md; the lengths in tool_option_defaults.json are ... |
 | 🟩 | Path Array | 0.164.0 | [ARRAY_2027.md](../alias_check/ARRAY_2027.md) | Array, Path Array, Surface Array (v0.164.0, arrays.py; Transform palette after Place, Alias ids ArrayTool / PathArray / SurfaceArray): option names, layout and defaults from Alias 2027.1's option boxes (alias_check/ARRAY_2027.md; the lengths in tool_option_defaults.json are ... |
@@ -128,7 +128,7 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟢 | Curve Fillet |  |  | Curve Fillet: degree 5, 1 span, curves not trimmed by default (checked in Alias); trimming is an option. |
 | 🟢 | Freeform Curve Blend | 0.165.0 | [FREEFORM_CURVE_BLEND_2027.md](../alias_check/FREEFORM_CURVE_BLEND_2027.md) | Freeform Curve Blend (v0.34.0; v0.165.0 rebuilt after Alias 2027.1, alias_check/FREEFORM_CURVE_BLEND_2027.md): workspace tool: click the first curve, then the second; as in Alias the blend joins the middles of the two curves (parameter 0.5, wherever they are clicked; Blend ... |
 | 🟢 | Circle |  |  | Circle: periodic, degree 5, 12 spans; matches Alias' CVs. |
-| 🟧 | New Curve on Surface | 0.27.0 |  | New Curve on Surface (v0.27.0): workspace tool; click points on a surface, Backspace, Enter. Alias' options Curve Degree 3 (1), Knot Spacing Chord (Uniform). The curve is interpolated in the surface's (u, v), stored as an exact uv polyline plus a 3D curve within the position ... |
+| 🟢 | New Curve on Surface | 0.182.0 | [NEW_COS_2027.md](../alias_check/NEW_COS_2027.md) | New Curve on Surface (v0.27.0): workspace tool; click points on a surface, Backspace, Enter. Alias' options Curve Degree 3 (1), Knot Spacing Chord (Uniform). The curve is interpolated in the surface's (u, v), stored as an exact uv polyline plus a 3D curve within the position ... |
 | 🟧 | Text... | 0.54.0 |  | Text (v0.54.0): the outlines of a text (Blender's default font) as closed cubic curves, exact from the font's Bezier outlines, at the 3D cursor; height and letter spacing options. Font choice is not offered; not compared with Alias. |
 | 🟧 | Curve & COS Offset | 0.181.0 | [OFFSET_2027.md](../alias_check/OFFSET_2027.md) | Curve & COS Offset (v0.29.0, alias_check/OFFSET_2027.md): Alias' options Offset Distance 5 mm, Flip, Both Sides, Deviation Tolerance 0.1 mm; same degree and spans as Alias on two tests (1 and 6 spans), CVs within 0.2 mm on the 1-span test. v0.130.0: COS offset: a curve on ... |
 
@@ -286,14 +286,14 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟧 | Shell Subtract | 0.67.0 |  | Shell Subtract / Intersect / Union (v0.64.0): pick a surface of each of two closed shells (Shell Stitch); every surface of one shell is intersected with every surface of the other, the chains joined per surface split its trimmed region, and each region is kept by a ray-parity ... |
 | 🟧 | Shell Intersect | 0.67.0 |  | Shell Subtract / Intersect / Union (v0.64.0): pick a surface of each of two closed shells (Shell Stitch); every surface of one shell is intersected with every surface of the other, the chains joined per surface split its trimmed region, and each region is kept by a ray-parity ... |
 | 🟧 | Shell Union | 0.67.0 |  | Shell Subtract / Intersect / Union (v0.64.0): pick a surface of each of two closed shells (Shell Stitch); every surface of one shell is intersected with every surface of the other, the chains joined per surface split its trimmed region, and each region is kept by a ray-parity ... |
-| 🟩 | Planarize Hull |  |  | Planarize Hull, Reverse Surface Orientation, NURBS to Bezier. |
+| 🟩 | Planarize Hull |  |  | Planarize Hull, Reverse Surface Orientation. |
 | 🟢 | Rebuild Surface | 0.163.0 | [REBUILD_SURFACE_2027.md](../alias_check/REBUILD_SURFACE_2027.md) | Rebuild Surface (v0.160.0, alias_check/REBUILD_SURFACE_2027.md): Alias' option box; Uniform rebuild exactly as Alias (U and V, U Only, V Only, degree change); Reduce spans exactly as Alias since v0.161.0 (U and V); Del multi-knots and Match knots exactly as Alias since ... |
 | 🟧 | Fit Scan | 0.52.0 |  | Fit Scan (v0.52.0): the picked surface keeps its degrees and knots, its CVs move onto the picked scan mesh (closest-point parameters, least squares with fairness, two passes; Keep Edges option); a flat patch over a sphere-cap scan ends within 0.24 mm of the true sphere. Not ... |
 | 🟩 | Set Visual Surface Orientation | 0.148.0 |  | Set Visual / Set Geometric Surface Orientation (v0.148.0, orient.py, palette Surface Edit; Alias' tool clips: "Left-click the surface to orient the normal towards the camera. Middle-click the surface to orient it away from the camera"): a click tool that stays on (Esc / Enter ... |
 | 🟩 | Set Geometric Surface Orientation | 0.148.0 |  | Set Visual / Set Geometric Surface Orientation (v0.148.0, orient.py, palette Surface Edit; Alias' tool clips: "Left-click the surface to orient the normal towards the camera. Middle-click the surface to orient it away from the camera"): a click tool that stays on (Esc / Enter ... |
-| 🟨 | Unify Surface Orientation |  |  | Built and on the palette; no entry in the tool catalogue yet. |
-| 🟨 | Reverse Visual Surface Orientation |  |  | Built and on the palette; no entry in the tool catalogue yet. |
-| 🟩 | NURBS to Bezier |  |  | Planarize Hull, Reverse Surface Orientation, NURBS to Bezier. |
+| 🟢 | Unify Surface Orientation | 0.179.0 | [UNIFY_2027.md](../alias_check/UNIFY_2027.md) | Unify Surface Orientation (v0.179.0, checked against Alias 2027.1 over the API, alias_check/UNIFY_2027.md): sets of surfaces connected by shared edges (gap below 0.2 mm; a corner alone does not connect) follow the first picked surface of each set (not forced outward); ... |
+| 🟩 | Reverse Visual Surface Orientation |  |  | Planarize Hull, Reverse Surface Orientation. |
+| 🟢 | NURBS to Bezier | 0.182.0 | [NURBS_TO_BEZIER_2027.md](../alias_check/NURBS_TO_BEZIER_2027.md) | NURBS to Bezier (v0.182.0, checked against Alias 2027.1 in its UI, alias_check/NURBS_TO_BEZIER_2027.md): one single-span surface per span, named surface, surface#2 ... in Alias' order (v outer, u inner), each keeping its span's knot range; options Surfaces Selected / Global, ... |
 
 </details>
 
