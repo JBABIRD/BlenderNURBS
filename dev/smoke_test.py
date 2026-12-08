@@ -1664,6 +1664,17 @@ def t_bevel():
     errE = (float(np.abs(G[:10, 0, :2] - rowA0).max()), float(np.abs(G[:10, 3, :2] - rowA3).max())) if FB[4] == 13 else (-1, -1)
     check("Bevel E as Alias: a closed cubic refined where the hull offset misses 0.1 mm, the offset its moved control polygon",
           FB[4] == 13 and kin == [1, 2, 2.33333, 3, 4, 5, 5.13889, 5.83333, 6] and max(errE) < 2e-4, (kin, errE))
+    pcs5, _f, _b = se.bevel_pieces(pe, (0, 0, 1), 5 * k, 1 * k, 10 * k, True, "ARC", 1.0)
+    FB5 = dict(pcs5)["FrontBevel"]
+    G5 = np.array(FB5[6]).reshape(FB5[4], FB5[5], 3) / k
+    want5 = [0.0, 0.5787, 0.69444, 0.83333, 1.0, 1.33333, 1.5, 1.54167, 1.75, 2.0, 2.27778, 2.33333, 2.55556, 3.0, 3.5787,
+             3.69444, 3.83333, 4.0, 4.69444, 4.83333, 5.0, 5.13889, 5.83333, 5.97222, 6.0, 6.33333]
+    k5 = sorted(set(round(x % 7, 5) for x in FB5[2]))
+    e5 = (float(np.abs(G5[0, 0, :2] - (17.77778, -8.88889)).max()), float(np.abs(G5[0, 3, :2] - (15.58694, -13.43758)).max()),
+          float(np.abs(G5[25, 3, :2] - (4.52884, -6.06552)).max()), float(np.abs(G5[13, 3, :2] - (70.7511, 71.87945)).max())) \
+        if FB5[4] == 29 else (-1,)
+    check("Bevel E at width 5 as Alias: 26 knots (0.1 mm, one split at a time, the worst first), offset CVs as Alias",
+          k5 == want5 and FB5[4] == 29 and 0 <= max(e5) < 2e-4, (len(k5), e5))
     check("Bevel D as Alias: a curve inside another is bevelled on its own (outward, along -z when clockwise), 10 surfaces",
           ok, (len(new), None if bh is None else (bh[0].round(3).tolist(), bh[1].round(3).tolist())))
 

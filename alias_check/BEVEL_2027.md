@@ -70,4 +70,15 @@ sixth, then again: round 1 splits 2..3 at 2 + 2/6 (0.1096 mm) and 5..6 at 5 + 5/
 0.0996, span ends not counted), round 2 splits 5..5.8333 at its first sixth, 5.138889 (0.1153), then every span is
 within 0.1 mm. Surfcore v0.206.0: surfedit.bevel_offset_hull (non-rational curves of degree > 1), the pieces ruled
 cubic across as for degree 1 (before: Surfcore's exact offset, skinned). Smoke test: knots and both rows as Alias.
-Not compared: open or rational curves of degree > 1, other widths (whether the 0.1 mm is fixed or scales).
+Not compared: open or rational curves of degree > 1.
+
+E at Bevel Width 5 (option box; Depth 1, Extrusion 10): FrontBevel 26 CVs, real u knots -1 -0.666667 0 0.578704
+0.694444 0.833333 1 1.333333 1.5 1.541667 1.75 2 2.277778 2.333333 2.555556 3 3.578704 3.694444 3.833333 4 4.694444
+4.833333 5 5.138889 5.833333 5.972222 6 6.333333 7 7.578704 7.694444; row 0 starts (17.77778, -8.88889)
+(39.70422, -15.90535), ends (3.40278, 1.2963) (7.5, -2.03704); row 3 starts (15.58694, -13.43758) (39.51579,
+-21.09482), CV 13 (70.7511, 71.87945), ends (0.14335, -2.49766) (4.52884, -6.06552). The rule above with the same
+0.1 mm tolerance gives all 26 knots only when ONE span is split at a time (the one with the largest error over the
+whole curve, then everything is measured again); splitting every failing span per round gives 33. With 0.5 mm
+(10 % of the width): 10 knots. So the tolerance is a fixed 0.1 mm.
+Surfcore v0.207.0 splits one span at a time (v0.206.0 split every failing span per round, right at width 1 only):
+the 26 knots and the offset CVs at width 5 as Alias to 5e-6 mm (smoke test).

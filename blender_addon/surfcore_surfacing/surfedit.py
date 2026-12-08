@@ -1902,13 +1902,14 @@ def bevel_offset_hull(crv, d, dist, tol):
     """Alias' Bevel offset of a curve of degree > 1 (alias_check/BEVEL_2027.md, E; exact against Alias 2027.1): the
     curve's control polygon moved out by dist (_hull_offset; the offset uses the curve's knots). While some span's
     offset is more than tol from the exact offset (C + dist n, n = C' x d, the same parameter) at one of its interior
-    sixths, every such span gets a knot at its worst sixth (the curve itself unchanged) and the offset is made again.
+    sixths, the worst such span gets a knot at its worst sixth (one at a time, the curve itself unchanged; Alias'
+    26 knots at width 5 need this order) and the offset is made again; the tolerance stays 0.1 mm for any width.
     Returns (the refined curve, its offset)."""
     from .curveedit import _is_periodic, insert_knot, insert_knot_periodic
     sc = _sc()
     d = np.asarray(d, dtype=np.float64)
     c = (crv[0], [float(x) for x in crv[1]], [tuple(map(float, p)) for p in crv[2]], crv[3])
-    for _round in range(12):
+    for _round in range(400):
         deg, k, P, w = c
         per = _is_periodic(c)
         if per:
@@ -1938,11 +1939,11 @@ def bevel_offset_hull(crv, d, dist, tol):
                 if e > worst:
                     worst, at = e, u
             if worst > tol and at is not None:
-                splits.append(at)
+                splits.append((worst, at))
         if not splits:
             return c, off
-        for u in splits:
-            c = insert_knot_periodic(c, u) if per else _ins(c, u, insert_knot)
+        u = max(splits)[1]
+        c = insert_knot_periodic(c, u) if per else _ins(c, u, insert_knot)
     return c, off
 
 
