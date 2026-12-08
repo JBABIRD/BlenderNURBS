@@ -2,7 +2,7 @@
 <rect width='1216' height='230' rx='10' fill='#f6f8fa' stroke='#d0d7de'/>
 <text x='12' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='15' font-weight='600' fill='#1f2328'>Transform</text>
 <text x='202' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='12' fill='#59636e'>18 tools</text>
-<g transform='translate(904,12)'><rect x='0.0' y='0' width='16.7' height='12' fill='#1a9850'><title>Built and checked: 1</title></rect><rect x='16.7' y='0' width='133.3' height='12' fill='#91cf60'><title>Prototype, smoke-tested: 8</title></rect><rect x='150.0' y='0' width='100.0' height='12' fill='#fee08b'><title>Built, not in the catalogue: 6</title></rect><rect x='250.0' y='0' width='50.0' height='12' fill='#fc8d59'><title>Partly built: 3</title></rect></g>
+<g transform='translate(904,12)'><rect x='0.0' y='0' width='116.7' height='12' fill='#1a9850'><title>Built and checked: 7</title></rect><rect x='116.7' y='0' width='133.3' height='12' fill='#91cf60'><title>Prototype, smoke-tested: 8</title></rect><rect x='250.0' y='0' width='50.0' height='12' fill='#fc8d59'><title>Partly built: 3</title></rect></g>
 <g><title>Move: Prototype, smoke-tested</title><rect x='12' y='34' width='232' height='40' rx='6' fill='#91cf60'/>
 <text x='22' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Move</text>
 <text x='22' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested</text></g>
@@ -21,30 +21,30 @@
 <g><title>Transform CV: Partly built</title><rect x='12' y='82' width='232' height='40' rx='6' fill='#fc8d59'/>
 <text x='22' y='99' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a1400'>Transform CV</text>
 <text x='22' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built</text></g>
-<g><title>Soft Proportional Modification: Built, not in the catalogue</title><rect x='252' y='82' width='232' height='40' rx='6' fill='#fee08b'/>
-<text x='262' y='99' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a2f00'>Soft Proportional Modifica…</text>
-<text x='262' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a2f00' opacity='0.85'>Built, not in the catalogue</text></g>
-<g><title>Proportional Mod: Built, not in the catalogue</title><rect x='492' y='82' width='232' height='40' rx='6' fill='#fee08b'/>
-<text x='502' y='99' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a2f00'>Proportional Mod</text>
-<text x='502' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a2f00' opacity='0.85'>Built, not in the catalogue</text></g>
-<g><title>Move CV Normal: Built, not in the catalogue</title><rect x='732' y='82' width='232' height='40' rx='6' fill='#fee08b'/>
-<text x='742' y='99' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a2f00'>Move CV Normal</text>
-<text x='742' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a2f00' opacity='0.85'>Built, not in the catalogue</text></g>
+<g><title>Soft Proportional Modification: Built and checked, v0.164.0</title><rect x='252' y='82' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='262' y='99' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Soft Proportional Modifica…</text>
+<text x='262' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.164.0 · Alias</text></g>
+<g><title>Proportional Mod: Built and checked, v0.164.0</title><rect x='492' y='82' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='502' y='99' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Proportional Mod</text>
+<text x='502' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.164.0 · Alias</text></g>
+<g><title>Move CV Normal: Built and checked, v0.164.0</title><rect x='732' y='82' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='742' y='99' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Move CV Normal</text>
+<text x='742' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.164.0 · Alias</text></g>
 <g><title>Rotational Scale: Partly built, v0.164.0</title><rect x='972' y='82' width='232' height='40' rx='6' fill='#fc8d59'/>
 <text x='982' y='99' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a1400'>Rotational Scale</text>
 <text x='982' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.164.0</text></g>
-<g><title>Set Pivot: Built, not in the catalogue</title><rect x='12' y='130' width='232' height='40' rx='6' fill='#fee08b'/>
-<text x='22' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a2f00'>Set Pivot</text>
-<text x='22' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a2f00' opacity='0.85'>Built, not in the catalogue</text></g>
-<g><title>Center Pivot: Built, not in the catalogue</title><rect x='252' y='130' width='232' height='40' rx='6' fill='#fee08b'/>
-<text x='262' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a2f00'>Center Pivot</text>
-<text x='262' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a2f00' opacity='0.85'>Built, not in the catalogue</text></g>
+<g><title>Set Pivot: Built and checked, v0.164.0</title><rect x='12' y='130' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='22' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Set Pivot</text>
+<text x='22' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.164.0 · Alias</text></g>
+<g><title>Center Pivot: Built and checked, v0.164.0</title><rect x='252' y='130' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='262' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Center Pivot</text>
+<text x='262' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.164.0 · Alias</text></g>
 <g><title>Set Local Axes: Built and checked, v0.164.0</title><rect x='492' y='130' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='502' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Set Local Axes</text>
 <text x='502' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.164.0</text></g>
-<g><title>Zero Transforms: Built, not in the catalogue</title><rect x='732' y='130' width='232' height='40' rx='6' fill='#fee08b'/>
-<text x='742' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a2f00'>Zero Transforms</text>
-<text x='742' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a2f00' opacity='0.85'>Built, not in the catalogue</text></g>
+<g><title>Zero Transforms: Built and checked, v0.164.0</title><rect x='732' y='130' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='742' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Zero Transforms</text>
+<text x='742' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.164.0 · Alias</text></g>
 <g><title>Place: Partly built, v0.164.0</title><rect x='972' y='130' width='232' height='40' rx='6' fill='#fc8d59'/>
 <text x='982' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a1400'>Place</text>
 <text x='982' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.164.0 · Alias</text></g>

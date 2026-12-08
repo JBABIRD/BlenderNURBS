@@ -2,7 +2,7 @@
 <rect width='1216' height='230' rx='10' fill='#f6f8fa' stroke='#d0d7de'/>
 <text x='12' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='15' font-weight='600' fill='#1f2328'>Surface Edit</text>
 <text x='202' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='12' fill='#59636e'>19 tools</text>
-<g transform='translate(904,12)'><rect x='0.0' y='0' width='63.2' height='12' fill='#1a9850'><title>Built and checked: 4</title></rect><rect x='63.2' y='0' width='110.5' height='12' fill='#91cf60'><title>Prototype, smoke-tested: 7</title></rect><rect x='173.7' y='0' width='31.6' height='12' fill='#fee08b'><title>Built, not in the catalogue: 2</title></rect><rect x='205.3' y='0' width='94.7' height='12' fill='#fc8d59'><title>Partly built: 6</title></rect></g>
+<g transform='translate(904,12)'><rect x='0.0' y='0' width='94.7' height='12' fill='#1a9850'><title>Built and checked: 6</title></rect><rect x='94.7' y='0' width='110.5' height='12' fill='#91cf60'><title>Prototype, smoke-tested: 7</title></rect><rect x='205.3' y='0' width='94.7' height='12' fill='#fc8d59'><title>Partly built: 6</title></rect></g>
 <g><title>Project: Prototype, smoke-tested, v0.67.0</title><rect x='12' y='34' width='232' height='40' rx='6' fill='#91cf60'/>
 <text x='22' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Project</text>
 <text x='22' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.67.0 · Ali…</text></g>
@@ -51,13 +51,13 @@
 <g><title>Set Geometric Surface Orientation: Prototype, smoke-tested, v0.148.0</title><rect x='12' y='178' width='232' height='40' rx='6' fill='#91cf60'/>
 <text x='22' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Set Geometric Surface Orie…</text>
 <text x='22' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.148.0</text></g>
-<g><title>Unify Surface Orientation: Built, not in the catalogue</title><rect x='252' y='178' width='232' height='40' rx='6' fill='#fee08b'/>
-<text x='262' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a2f00'>Unify Surface Orientation</text>
-<text x='262' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a2f00' opacity='0.85'>Built, not in the catalogue</text></g>
-<g><title>Reverse Visual Surface Orientation: Built, not in the catalogue</title><rect x='492' y='178' width='232' height='40' rx='6' fill='#fee08b'/>
-<text x='502' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a2f00'>Reverse Visual Surface Ori…</text>
-<text x='502' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a2f00' opacity='0.85'>Built, not in the catalogue</text></g>
-<g><title>NURBS to Bezier: Prototype, smoke-tested</title><rect x='732' y='178' width='232' height='40' rx='6' fill='#91cf60'/>
-<text x='742' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>NURBS to Bezier</text>
-<text x='742' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested</text></g>
+<g><title>Unify Surface Orientation: Built and checked, v0.179.0</title><rect x='252' y='178' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='262' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Unify Surface Orientation</text>
+<text x='262' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.179.0 · Alias</text></g>
+<g><title>Reverse Visual Surface Orientation: Prototype, smoke-tested</title><rect x='492' y='178' width='232' height='40' rx='6' fill='#91cf60'/>
+<text x='502' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Reverse Visual Surface Ori…</text>
+<text x='502' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested</text></g>
+<g><title>NURBS to Bezier: Built and checked, v0.182.0</title><rect x='732' y='178' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='742' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>NURBS to Bezier</text>
+<text x='742' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.182.0 · Alias</text></g>
 </svg>

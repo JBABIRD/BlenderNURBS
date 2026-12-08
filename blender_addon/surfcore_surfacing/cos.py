@@ -53,13 +53,42 @@ def building(context):
 
 
 def uv_curve(uvs, degree, spacing):
-    """(u, v) curve through the clicked points (degree lowered when there are few points)."""
+    """(u, v) curve through the clicked points (degree lowered when there are few points). Degree 3 as Alias 2027.1
+    (alias_check/NEW_COS_2027.md): the points at the knots (cumulative chord lengths in (u, v), or 0, 1, 2 ...) with
+    natural ends (second derivative zero at both ends); Alias' CVs to 5e-7."""
     sc = _sc()
     pts = [(float(u), float(v), 0.0) for u, v in uvs]
     d = max(1, min(degree, len(pts) - 1))
     if d == 1:
         return sc.curve_from_cvs(pts, 1, "chord" if spacing == "CHORD" else "uniform")
-    return sc.curve_interpolate(pts, d, spacing.lower())
+    if d != 3:
+        return sc.curve_interpolate(pts, d, spacing.lower())
+    return natural_cubic(pts, spacing)
+
+
+def natural_cubic(pts, spacing):
+    """Clamped cubic through `pts` at its knots, second derivative zero at both ends (n points: n + 2 CVs)."""
+    sc = _sc()
+    P = np.asarray(pts, dtype=np.float64)
+    n = len(P)
+    if spacing == "CHORD":
+        t = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(P, axis=0), axis=1))])
+    else:
+        t = np.arange(n, dtype=np.float64)
+    knots = [float(t[0])] * 4 + [float(x) for x in t[1:-1]] + [float(t[-1])] * 4
+    m = n + 2
+    rows = np.zeros((m, m))
+    for i in range(m):                    # basis function i: a curve with CV i = (1, 0, 0), the others 0
+        cv = [(1.0 if j == i else 0.0, 0.0, 0.0) for j in range(m)]
+        crv = (3, knots, cv, None)
+        for k in range(n):
+            rows[k, i] = sc.curve_eval(crv, float(t[k]), 0)[0][0]
+        rows[n, i] = sc.curve_eval(crv, float(t[0]), 2)[2][0]
+        rows[n + 1, i] = sc.curve_eval(crv, float(t[-1]), 2)[2][0]
+    rhs = np.zeros((m, 3))
+    rhs[:n] = P
+    Q = np.linalg.solve(rows, rhs)
+    return (3, knots, [tuple(map(float, q)) for q in Q], None)
 
 
 def rebuild(context, ob):
