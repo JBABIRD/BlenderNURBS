@@ -1387,13 +1387,66 @@ def _with_hull(s, H):
     return (*s[:6], [tuple(map(float, p)) for p in H.reshape(-1, 3)], s[7])
 
 
+def planarize_row(P, view=None):
+    """Alias' Planarize Hull on one CV row (alias_check/HULL_PLANARIZE_2027.md): the end CVs stay; the plane holds
+    them and is turned about their line to the least-squares fit of the inner CVs (Plane Best fit), or holds the view
+    direction (View based, not compared); the CVs go onto it by the closest point (Project Vector Closest point)."""
+    P = np.asarray(P, dtype=np.float64)
+    a, b = P[0], P[-1]
+    L = np.linalg.norm(b - a)
+    if L < 1e-12 or len(P) < 3:
+        return P.copy()
+    e = (b - a) / L
+    if view is not None and np.linalg.norm(np.cross(e, view)) > 1e-9:
+        n = np.cross(e, np.asarray(view, dtype=np.float64))
+        n /= np.linalg.norm(n)
+    else:
+        W = [(p - a) - ((p - a) @ e) * e for p in P[1:-1]]
+        M = sum(np.outer(w, w) for w in W)
+        B = np.linalg.svd(np.eye(3) - np.outer(e, e))[0][:, :2]
+        n = B @ np.linalg.eigh(B.T @ M @ B)[1][:, 0]
+    return np.array([p - ((p - a) @ n) * n for p in P])
+
+
+def planarize_hull(S, kind="ALL_U", include_edges=False, view=None):
+    """All U: every CV row at a fixed u (running along v) made planar, All V the rows at a fixed v, U And V both
+    (U first; not compared). Include Edges off (Alias' default) leaves the boundary rows alone."""
+    H = _hull(S)
+    nu, nv = H.shape[0], H.shape[1]
+    if kind in ("ALL_U", "U_AND_V"):
+        for i in range(nu):
+            if include_edges or 0 < i < nu - 1:
+                H[i] = planarize_row(H[i], view)
+    if kind in ("ALL_V", "U_AND_V"):
+        for j in range(nv):
+            if include_edges or 0 < j < nv - 1:
+                H[:, j] = planarize_row(H[:, j], view)
+    return _with_hull(S, H)
+
+
 class SURFCORE_OT_planarize_hull(_SEdit, bpy.types.Operator):
-    """Planarize Hull: all CVs onto their best-fit plane"""
+    """Planarize Hull (Alias' Hull Planarize): every CV row of the picked surfaces made planar, its end CVs kept"""
     bl_idname = "surfcore.planarize_hull"
     bl_label = "Planarize Hull"
+    kind: EnumProperty(name="Type", items=[
+        ("ALL_U", "All U", "Every CV row at a fixed u (running along v)"),
+        ("ALL_V", "All V", "Every CV row at a fixed v (running along u)"),
+        ("U_AND_V", "U And V", "Both: the U rows, then the V rows")], default="ALL_U",
+        description="Alias' default Single planarizes one picked hull; Surfcore does whole surfaces")
+    plane: EnumProperty(name="Plane", items=[
+        ("BEST", "Best fit", "Through the end CVs, turned to the least-squares fit of the others (as Alias)"),
+        ("VIEW", "View based", "Through the end CVs and along the view direction")], default="BEST")
+    include_edges: BoolProperty(name="Include Edges", default=False,
+                                description="The boundary rows too (Alias: off)")
+    project: EnumProperty(name="Project Vector", items=[
+        ("CLOSEST", "Closest point", "Each CV straight onto the plane (as Alias)")], default="CLOSEST",
+        description="Alias' default Adaptive moves the CVs onto the same plane along another vector (not found yet)")
+    sc_view: bpy.props.FloatVectorProperty(size=3, default=(0.0, 0.0, 0.0), options={'HIDDEN', 'SKIP_SAVE'})
 
     def execute(self, context):
-        return self.each(context, lambda o: replace_surface(o, (*sworld(o)[:6], _sc().planarize(sworld(o)[6]), sworld(o)[7])))
+        from .curveedit import view_axis
+        view = np.array(view_axis(self, context), dtype=np.float64) if self.plane == "VIEW" else None
+        return self.each(context, lambda o: replace_surface(o, planarize_hull(sworld(o), self.kind, self.include_edges, view)))
 
 
 class SURFCORE_OT_smooth_hull(_SEdit, bpy.types.Operator):

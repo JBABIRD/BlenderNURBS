@@ -98,7 +98,7 @@ NEEDS = {
     "surfcore.intersect": (0, 2, False, "curves on surface where surfaces cross", "pick two or more surfaces"),
     "surfcore.untrim": (0, 1, False, "back to the natural boundary", "pick trimmed surfaces"),
     "surfcore.shell_stitch": (0, 2, False, "group surfaces into a shell", "pick the surfaces of the shell"),
-    "surfcore.planarize_hull": (0, 1, False, "all CVs onto their best-fit plane", "pick one or more surfaces"),
+    "surfcore.planarize_hull": (0, 1, False, "every CV row made planar, its end CVs kept", "pick one or more surfaces"),
     "surfcore.surface_rebuild": (0, 1, False, "reduce spans, uniform rebuild or match knots (Rebuild Type)", "pick one or more surfaces (Match knots: the reference last)"),
     "surfcore.unify_normals": (0, 2, False, "all normals pointing the same way", "pick the surfaces"),
     "surfcore.surface_reverse": (0, 1, False, "flip the surface normal", "pick one or more surfaces"),
