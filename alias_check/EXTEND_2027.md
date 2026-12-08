@@ -67,5 +67,15 @@ c1 of CLOSE_2027.md (cubic, 7 CVs, knots 0 1 2 3 4), picked near its end, 20 typ
   centimetres (Alias' internal unit).
 
 Surfcore v0.199.0: Linear with Merge builds that span (before: a separate line joined on); smoke tests for both.
+- Merge off (Extrapolate, 20 mm): the curve unchanged; a new curve "curve#2", cubic, one span, knots 0 .. 1, CVs
+  (-10, 20, 0) (-11.473116, 14.107534, 0) (-12.620722, 7.564047, -0.054252) (-13.381545, 0.305603, -0.177407) (the
+  extrapolated piece). Surfcore v0.200.0: the same CVs (0.00018 mm), knots now 0 .. 1 (before: the piece's part of
+  the extended range); Surfcore names it "<curve> extension".
+- Measurement Percentage, 10 (Extrapolate): the prompt line shows "Extend percentage: 10.0000 (8.1671 mm)": the
+  percentage of the end span's arc length (the last span is 81.6714 mm; the whole curve 267.32), the curve then 275.488
+  mm long, last CVs (48.942309, 80.634614, -5.105769) (-3.189853, 58.690498, 0.325698) (-11.717714, 12.017054,
+  -0.031377), knots 0 0.25 0.5 0.75 1.015865. Surfcore v0.200.0: Percentage of the end span (before: of the whole
+  curve); Alias' CVs (smoke test).
+
 Not measured: Linear at the curve's start (Surfcore puts the span before the first knot, knots kept), rational
-curves, Along Edge, Merge off.
+curves, Along Edge, Linear with Merge off.

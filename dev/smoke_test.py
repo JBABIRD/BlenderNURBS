@@ -752,6 +752,15 @@ def t_curve_close_alias():
     kin = sorted(set(R[1]))
     ok = float(np.abs(np.array(R[2]) - want).max()) < 5e-4 and len(kin) == 5 and abs(kin[1] / kin[-1] - 0.25 / 1.036828) < 1e-5
     check("Curve Extend Extrapolate as Alias on 4 spans: the last span carried on 20 mm of arc, Alias' CVs, knot ratios", ok, kin)
+    R, X = ce.extend_curve(c4, True, 20.0, "EXTRAPOLATE", False)
+    want = [(-10, 20, 0), (-11.473116, 14.107534, 0), (-12.620722, 7.564047, -0.054252), (-13.381545, 0.305603, -0.177407)]
+    ok = R == c4 and X[1] == [0.0] * 4 + [1.0] * 4 and float(np.abs(np.array(X[2]) - want).max()) < 5e-4
+    check("Curve Extend Merge off as Alias: the curve kept, the extension one span on 0 .. 1 with Alias' CVs", ok, X[1])
+    Ls = ce.end_span_length(c4, True)
+    R, _x = ce.extend_curve(c4, True, 0.1 * Ls, "EXTRAPOLATE", True)
+    want = [(48.942309, 80.634614, -5.105769), (-3.189853, 58.690498, 0.325698), (-11.717714, 12.017054, -0.031377)]
+    ok = abs(Ls - 81.6714) < 1e-3 and float(np.abs(np.array(R[2][-3:]) - want).max()) < 5e-4
+    check("Curve Extend Percentage as Alias: 10 % of the end span's arc length (8.1671 mm), Alias' CVs", ok, Ls)
     # Detach on a closed (periodic) curve as Alias: one open curve from the click point round to it, knots kept
     Pc = [(0, 0, 0), (40, -20, 0), (90, 0, 5), (100, 50, 0), (50, 80, -5), (0, 60, 0), (-10, 20, 0)]
     R = ce.detach_periodic(ce.close_curve((3, [0.0, 0, 0, 0, 1, 2, 3, 4, 4, 4, 4], Pc, None)), 1.48994)
