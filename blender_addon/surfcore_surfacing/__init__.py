@@ -49,7 +49,7 @@ from . import rigs
 from . import mmedit
 from . import extendfree
 from . import zebra as zebra_shade
-from . import blendedit, cos, curveedit, diagnose, edges, editpoints, evaluate, fourpoint, handles, keypoints, measure, meshfit, meshtools, palette, panelgap, place, profileblend, prompts, shellbool, sketch, stitchseam, filletradius, surfedit, symfillet, trimtool, tuboffset, units
+from . import blendedit, cos, curveedit, diagnose, edges, editpoints, evaluate, fflange, fourpoint, handles, keypoints, measure, meshfit, meshtools, palette, panelgap, place, profileblend, prompts, shellbool, sketch, stitchseam, filletradius, surfedit, symfillet, trimtool, tuboffset, units
 
 
 def _load_native():
@@ -1877,6 +1877,7 @@ def register():
     cadio.register()
     meshfit.register()
     panelgap.register()
+    fflange.register()
     tuboffset.register()
     stitchseam.register()
     filletradius.register()
@@ -1987,6 +1988,7 @@ def unregister():
     filletradius.unregister()
     stitchseam.unregister()
     tuboffset.unregister()
+    fflange.unregister()
     panelgap.unregister()
     meshfit.unregister()
     cadio.unregister()

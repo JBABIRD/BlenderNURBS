@@ -82,3 +82,13 @@ whole curve, then everything is measured again); splitting every failing span pe
 (10 % of the width): 10 knots. So the tolerance is a fixed 0.1 mm.
 Surfcore v0.207.0 splits one span at a time (v0.206.0 split every failing span per round, right at width 1 only):
 the 26 knots and the offset CVs at width 5 as Alias to 5e-6 mm (smoke test).
+
+## F: an open curve (2026-12-08, recorded, not built)
+
+One cubic Bezier span (0,0) (30,-15) (60,10) (90,0), open, Bevel with the defaults: Alias closes it with the straight
+chord from the end back to the start and bevels that closed outline: FrontBevel 22 x 4 CVs, open in u, knots with
+triple knots at 1.47228, 2, 2.061323, 2.586607, 4.061323, 4.090834 (range 0 .. 4.120345); row 0 runs along the curve
+(refined at 1.47228: (0,0) (22.08421,-11.0421) (44.16841,-0.40811) (66.25262,1.98327) ...) to (90,0), the corner
+there (repeated point), back along the chord y = 0 to (0,0) and the corner at (0,0); the offset row (z 1) follows
+the offset outline with a mitred / arc corner at each end of the chord ((66.36222, 1) for the chord's offset end,
+an arc around (0,0) from (0,1) to (-0.44721,-0.89443)). Surfcore does not close open curves for Bevel.

@@ -531,6 +531,9 @@ def _compute(spec):
         return _transposed(res[k][0]), "", None, set_contacts(spec, res, k)
     if tool == "COPYSURF":
         return surfs[0], ""
+    if tool == "FILLETFLANGE":
+        from .fflange import compute_build as fillet_flange_build
+        return fillet_flange_build(sc, curves, surfs, spec)
     if tool == "PANELGAP":
         from .panelgap import panel_gap
         uv, _pts = sc.project_curve(curves[0], surfs[0], None, 200)

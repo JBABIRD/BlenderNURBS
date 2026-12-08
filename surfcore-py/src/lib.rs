@@ -371,6 +371,18 @@ fn surface_change_degree(surface: SurfT, direction: &str, degree: usize) -> PyRe
     Ok((from_surface(&n), dev))
 }
 
+/// Alias' fillet section as Bezier CVs in the oblique frame of its two tangent lines (corner at 0, contacts
+/// at (1, 0) and (0, 1), `theta` = the corner angle between the lines): kind "G1_TANGENT" (form factor) or
+/// "G2_CURVATURE" (form factor, two CVs on each tangent line).
+#[pyfunction]
+fn fillet_section_shape(kind: &str, form: f64, theta: f64) -> PyResult<Vec<(f64, f64)>> {
+    match kind {
+        "G1_TANGENT" => Ok(surfcore::build::g1_tangent_shape(form, theta)),
+        "G2_CURVATURE" => Ok(surfcore::build::curvature_shape(form, 2, theta)),
+        _ => Err(pyo3::exceptions::PyValueError::new_err(format!("unknown section kind {kind}"))),
+    }
+}
+
 /// Keypoint arc from a through b to c (Alias defaults: degree 6, one span).
 #[pyfunction]
 #[pyo3(signature = (a, b, c, degree=6, spans=1))]
@@ -904,6 +916,7 @@ fn surfcore_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(circle_open, m)?)?;
     m.add_function(wrap_pyfunction!(circle_periodic, m)?)?;
     m.add_function(wrap_pyfunction!(arc_three_points, m)?)?;
+    m.add_function(wrap_pyfunction!(fillet_section_shape, m)?)?;
     m.add_function(wrap_pyfunction!(curve_change_degree, m)?)?;
     m.add_function(wrap_pyfunction!(surface_change_degree, m)?)?;
     m.add_function(wrap_pyfunction!(curve_from_cvs, m)?)?;
