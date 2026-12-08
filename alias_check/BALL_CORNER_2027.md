@@ -45,10 +45,41 @@ projected onto the primary), the Square through them, its inner CVs solved for G
 (multiblend._solve), spans added along the sides until the tangent angle is within 0.1 degree; the two fillets and
 the primary trimmed (history re-trims them). Same part in Blender (Surfcore's own fillets): Alias' surface within
 0.048 mm (0.7; mean 0.009) and 0.051 mm (0.4), the 4th edge's ends exact, tangent within 0.075 / 0.060 degree;
-5 / 4 spans where Alias has 4 / 3. Not compared: other radii (the setback's "r" is the fillet's radius; with
-fillets of different radii Alias' reference length is not known), corners other than 90 degrees, curved primaries,
-Continuity other than Tangent, Explicit Control, Build Surface off, Control Options.
+5 / 4 spans where Alias has 4 / 3. Not compared: corners other than 90 degrees, curved primaries,
+Continuity other than Tangent, Explicit Control, Build Surface off, Control Options (fillets of different radii: see
+below).
 
 Found on the way (fixed in v0.212.0): Surfcore's second fillet (floor - wall B) ends at the floor's trim (x 190);
 its cut on wall B then ended inside the wall and the wall's trim loop came out wrong (a cut through a loop corner
 counted twice), and the third fillet between the two trimmed walls failed (its end station on the trim boundary).
+
+## Fillets of different radii (2026-12-08/09)
+
+Same part; fillets Fillet_srf (floor - wall A) 10 mm, Fillet_srf#2 (floor - wall B) 15 mm, Fillet_srf#3 (walls)
+10 mm (test 1), and 15 / 10 / 10 mm (test 2); picks as above, Edge Ratio 0.7.
+- Alias' fillets between trimmed surfaces run as far as either surface's trimmed region reaches: Fillet_srf#3 runs
+  z 10 .. 120 (wall A trimmed at z 10, wall B at z 15), Fillet_srf#2 to x 200 (the floor trimmed at x 190, the wall
+  not). Surfcore since v0.213.0 the same (before: it ended where the first contact left its trim).
+- Result: degree 5 x 5, 10 x 10 CVs (test 1; U 5 spans, knots 0.25832 0.38929 0.52027 0.81711; V 5 spans, knots
+  0.1995 0.41417 0.64972 0.85301, read on test 2), 11 x 10 in test 2 (U knot 0.90855 more). Full CVs of test 1 in
+  dev/smoke_test.py (BALL_CORNER_MIXED_ALIAS).
+- Top edge: a curve on the wall fillet from (200, 190, z_A) to (190, 200, z_B), z the tops of the side fillets
+  (where the wall fillet's contact line on each wall crosses that side fillet's wall edge); the wall fillet is
+  trimmed below it (its curve on surface from u 10.5, v 1 to u 11, v 0). Unrolled on the wall fillet (x across,
+  z up) it leaves both ends level (along the section); test 2's top equals test 1's with z -> 25 - z (the same
+  x, y), so its shape does not depend on which side is higher: the flat end is on wall A's side in both. A cubic
+  with arms 0.525 / 0.40 x the width fits within 0.06 mm; Alias' exact rule not found (not a plane section, not
+  sin^2, smoothstep or smootherstep in the angle: 0.42 .. 0.47 mm off).
+- 4th edge: ends at (190, 177.57554) and (182.57538, 185) (test 1): 7.4246 mm from the corner of the contact
+  lines (190, 185) on both sides = 0.7 x 10.6066 = 0.7 x the top's chord (15) / (2 sin 45 deg). Not symmetric
+  about the corner's diagonal (5 spans); Surfcore's equal-radius CV rule is within 0.12 mm of it.
+- Sides: the unrolled cubic of the equal case (tangent at B toward the top end's foot, arms 0.79 x hypot(D, h)
+  at B and 0.40 x the section length at the top, D the run along the contact line from the top's station) fits
+  within 0.025 / 0.038 mm.
+- Orientation: here U0 starts on wall A's side (the second picked fillet); in the equal-radius test on wall B's
+  (the first picked). Not explained.
+
+Surfcore v0.213.0 builds these edges, solves G1 on all four sides and adds spans along both directions (the top
+inside the wall fillet needs them across too): test 1 within 0.1195 mm of Alias' surface (mean 0.024; top 0.040,
+sides 0.051 / 0.027, 4th edge 0.12), tangent within 0.073 deg, 6 x 6 spans; test 2's edges within 0.060 / 0.119 /
+0.027 / 0.051 mm; the four corners exact; the wall fillet trimmed below the top edge.

@@ -1995,9 +1995,11 @@ def input_loops(spec, k):
 
 
 def clip_to_trims(sc, f, ua, ub, loops_a, loops_b):
-    """A fillet between trimmed surfaces ends where a contact line leaves its surface's trimmed region
-    (Alias: the fillet runs to the trimmed edges). The fillet (along its v before the transposition, the
-    contact points evenly along it) is cut to the run of stations inside both trims that holds the most
+    """A fillet between trimmed surfaces ends where both contact lines have left their surfaces' trimmed
+    regions (Alias 2027.1: the fillet runs as far as either surface's trimmed region reaches: between walls
+    trimmed at z 10 and z 15 it starts at z 10; between a floor trimmed at x 190 and an untrimmed wall it
+    runs to the wall's end, alias_check/BALL_CORNER_2027.md). The fillet (along its v before the transposition, the
+    contact points evenly along it) is cut to the run of stations inside either trim that holds the most
     stations, the ends found by bisection on the contact lines; the contact lines are cut the same way."""
     if not loops_a and not loops_b:
         return f, ua, ub
@@ -2013,7 +2015,7 @@ def clip_to_trims(sc, f, ua, ub, loops_a, loops_b):
         return tuple(P[k] + (x - k) * (P[k + 1] - P[k]))
 
     def ok(t):
-        return (La is None or _inside(at(A, t), La)) and (Lb is None or _inside(at(B, t), Lb))
+        return (La is None or _inside(at(A, t), La)) or (Lb is None or _inside(at(B, t), Lb))
     flags = [ok(k / (n - 1)) for k in range(n)]
     if all(flags):
         return f, ua, ub
