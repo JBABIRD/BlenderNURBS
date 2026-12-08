@@ -165,6 +165,22 @@ def t_surfaces():
     s = ctx.view_layer.objects.active
     d = json.loads(s["sc_surface"])
     check("Set Planar: degree 1 x 1, trimmed (Alias)", r == {'FINISHED'} and (d["du"], d["dv"]) == (1, 1) and "sc_trim" in s)
+    # Set Planar as Alias 2027.1 (alias_check/SET_PLANAR_2027.md): a rectangle 80 x 50 tilted 30 degrees about X with a
+    # hole, and a counter-clockwise 100 mm square: the plane 0.5 % larger, v along projected Y, clockwise normal
+    c30, s30 = np.cos(np.radians(30)), np.sin(np.radians(30))
+    def lin(P):
+        return (1, [0.0] + [float(i) for i in range(len(P))] + [float(len(P) - 1)], [(x, y * c30, y * s30) for x, y in P], None)
+    out = lin([(0, 0), (80, 0), (80, 50), (0, 50), (0, 0)])
+    hole = lin([(20, 10), (40, 10), (40, 30), (20, 30), (20, 10)])
+    S1, _n, loops = st._planar(sc, [out, hole])
+    sq = (1, [0.0, 0, 1, 2, 3, 4, 4], [(0, 0, 0), (100, 0, 0), (100, 100, 0), (0, 100, 0), (0, 0, 0)], None)
+    S2, _n, _l = st._planar(sc, [sq])
+    w1 = [(80.4, -0.2165, -0.125), (80.4, 43.5178, 25.125), (-0.4, -0.2165, -0.125), (-0.4, 43.5178, 25.125)]
+    w2 = [(100.5, -0.5, 0), (100.5, 100.5, 0), (-0.5, -0.5, 0), (-0.5, 100.5, 0)]
+    e1 = float(np.abs(np.array(S1[6]) - w1).max())
+    e2 = float(np.abs(np.array(S2[6]) - w2).max())
+    check("Set Planar as Alias: 0.5 % margin, v along projected Y, the outer curve clockwise about the normal, hole loop",
+          e1 < 1e-4 and e2 < 1e-9 and len(loops) == 2, (e1, e2, len(loops)))
     s.name = "SMOKE_planar"
     prof = mk("prof", [(0, 0, 0), (0, 50, 20), (0, 100, 0)], 2)
     pick([prof])
@@ -669,6 +685,18 @@ def t_curve_close_alias():
     ok = ok and abs(RB[2][-1] - 1.222222) < 1e-6 and np.abs(GB[-1, :, 0] - 107.13005).max() < 1e-4 and         np.abs(GB[-1, :, 2] - [0, 15.71002, 31.42003, 47.13005]).max() < 1e-4
     check("Surface Extend Linear as Alias: a triple knot, a straight span, the rows' common step (end x 109.89533)",
           ok, (R[2], G[-1, :, 0].round(5).tolist()))
+    zM = [[0, 5, 8, 3], [4, 12, 10, 6], [2, 9, 14, 8], [0, 6, 10, 5], [1, 4, 7, 2]]
+    SeM = (3, 3, [0.0, 0, 0, 0, 1, 2, 2, 2, 2], k1, 5, 4, [(30.0 * i, 30.0 * j, float(zM[i][j])) for i in range(5) for j in range(4)], None)
+    R = sc.surface_extend(SeM, "U1", 20.0)
+    G = np.array(R[6]).reshape(R[4], R[5], 3)
+    want = [[(63.32414, 1.77839), (63.32414, 8.66759), (63.32414, 14.44322), (63.32414, 8.22161)],
+            [(96.64827, -0.44322), (96.64827, 5.33517), (96.64827, 9.01534), (96.64827, 4.27378)],
+            [(142.31805, 1.98126), (142.31805, 2.59124), (142.31805, 4.86907), (142.31805, -0.2182)]]
+    kin = sorted(set(R[2]))
+    ok = (R[4] == 5 and np.abs(G[2:, :, [0, 2]] - np.array(want)).max() < 1e-4 and np.abs(G[:2] - np.array(SeM[6]).reshape(5, 4, 3)[:2]).max() < 1e-12
+          and len(kin) == 3 and abs(kin[1] / kin[2] - 0.5 / 1.110805) < 1e-5)
+    check("Surface Extend as Alias on two spans: only the last span carried on, Alias' CVs, knot ratio 0.5 : 1.110805",
+          ok, kin)
     # Bevel as Alias (alias_check/BEVEL_2027.md): a 60 x 40 mm counter-clockwise rectangle, degree 1, defaults
     rect = (1, [0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0], [(0, 0, 0), (60, 0, 0), (60, 40, 0), (0, 40, 0), (0, 0, 0)], None)
     pcs, fr, bk = se.bevel_pieces(rect, (0, 0, 1), 1.0, 1.0, 10.0)
