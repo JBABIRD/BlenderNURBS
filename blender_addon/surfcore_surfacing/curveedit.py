@@ -509,9 +509,11 @@ class SURFCORE_OT_curve_reverse(_Edit, bpy.types.Operator):
         return {'FINISHED'}
 
 
-def extend_curve(crv, at_end, length, kind="EXTRAPOLATE", merge=True):
+def extend_curve(crv, at_end, length, kind="EXTRAPOLATE", merge=True, span=None):
     """Alias Extend on a curve end. EXTRAPOLATE: the end span's polynomial carried on by `length` of arc
-    (exact; checked in Alias, alias_check/EXTEND_2027.md); LINEAR: a straight line along the end tangent.
+    (exact; checked in Alias, alias_check/EXTEND_2027.md); LINEAR: a straight line along the end tangent, merged as
+    Alias 2027.1 does: one more span of the curve's degree (CVs at equal steps) after a full knot at the old end, the
+    knots kept, the new span `span` long in the parameter (Alias: the length in centimetres).
     merge=False returns (curve unchanged, the extension as its own curve)."""
     sc = _sc()
     if length <= 0:
@@ -531,6 +533,19 @@ def extend_curve(crv, at_end, length, kind="EXTRAPOLATE", merge=True):
     t = np.asarray(d1, dtype=np.float64)
     t = t / np.linalg.norm(t) * (1.0 if at_end else -1.0)
     q = np.asarray(p, dtype=np.float64) + t * length
+    if merge:
+        from .units import mm_per_unit
+        deg, k, P, w = crv
+        k = [float(x) for x in k]
+        span = length * mm_per_unit() / 10.0 if span is None else span
+        p = np.asarray(p, dtype=np.float64)
+        steps = [tuple(map(float, p + t * length * i / deg)) for i in range(1, deg + 1)]
+        P = [tuple(map(float, x)) for x in P]
+        if at_end:
+            return (deg, k[:-1] + [k[-1] + span] * (deg + 1), P + steps,
+                    None if w is None else list(w) + [1.0] * deg), None
+        return (deg, [k[0] - span] * (deg + 1) + k[1:], steps[::-1] + P,
+                None if w is None else [1.0] * deg + list(w)), None
     line = sc.curve_from_cvs([tuple(map(float, p)), tuple(map(float, q))] if at_end else
                              [tuple(map(float, q)), tuple(map(float, p))], 1, "chord")
     if not merge:

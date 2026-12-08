@@ -53,3 +53,19 @@ the first two CV rows unchanged, the last span carried on to 2 + 0.221608 (the c
 CV rows x 63.32414, 96.64827, 142.31805 (end row z 1.98126, 2.59124, 4.86907, -0.2182). Knots 0 0 0 0.5 1.110805 1.110805
 1.110805: the old range scaled to 0..1, the extension appended. Surfcore's core gives the same CVs (1e-5 mm); its knots
 are 0 0.450124 1 (the same ratio; the whole range normalised). Smoke test.
+
+## Curves, Alias 2027.1 (2026-12-08): four spans, Linear
+
+c1 of CLOSE_2027.md (cubic, 7 CVs, knots 0 1 2 3 4), picked near its end, 20 typed.
+- Extrapolate: still 4 spans, real knots 0 0 0 0.25 0.5 0.75 1.036828 (x3) (the old range scaled to 0..1, the last
+  span carried on to 4.147312 in the old parameter), CVs P0..P3 unchanged, then (47.544806, 81.473116, -5.245519)
+  (-7.456002, 56.83676, 0.781768) (-13.381545, 0.305603, -0.177407). Surfcore's extend_curve: the same CVs to
+  0.00018 mm (20 mm of arc), knots 0 0.24112 0.48224 0.72336 1 (the same ratios; the whole range normalised).
+- Linear: the knots kept (0 1 2 3 4, not scaled), a full knot at 4 and one more cubic span to 6, CVs at thirds of 20 mm
+  along the end tangent: (-11.616904, 13.532383, 0) (-13.233808, 7.064767, 0) (-14.850713, 0.59715, 0). With 30 mm
+  the span runs to 7 and ends at (-17.276069, -9.104275, 0): the new span's parameter length is the length in
+  centimetres (Alias' internal unit).
+
+Surfcore v0.199.0: Linear with Merge builds that span (before: a separate line joined on); smoke tests for both.
+Not measured: Linear at the curve's start (Surfcore puts the span before the first knot, knots kept), rational
+curves, Along Edge, Merge off.
