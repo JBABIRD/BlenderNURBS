@@ -1033,6 +1033,18 @@ class SURFCORE_OT_curve_smooth(_Edit, bpy.types.Operator):
         return {'FINISHED'}
 
 
+def alias_pieces(orig, a, b):
+    """The two pieces of a split (normalised to 0..1 by the core) parameterised as Alias' Detach
+    (alias_check/DETACH_2027.md): the original's range scaled to its span count, each piece starting at 0."""
+    deg = orig[0]
+    spans = len(set(float(x) for x in orig[1][deg:len(orig[1]) - deg])) - 1
+
+    def scaled(c):
+        k = [float(x) * spans for x in c[1]]
+        return c[0], [x - k[0] for x in k], c[2], c[3]
+    return scaled(a), scaled(b)
+
+
 class SURFCORE_OT_curve_break(_Edit, bpy.types.Operator):
     """Break / Detach: split a curve in two at a parameter (or where another picked curve crosses it)"""
     bl_idname = "surfcore.curve_break"
@@ -1052,7 +1064,7 @@ class SURFCORE_OT_curve_break(_Edit, bpy.types.Operator):
             t = closest_between(c, world(cs[1]))[0]
             t = min(max(t, 0.001), 0.999)
         try:
-            a, b = _sc().curve_split(c, t)
+            a, b = alias_pieces(c, *_sc().curve_split(c, t))
         except ValueError as e:
             self.report({'WARNING'}, str(e))
             return {'CANCELLED'}
@@ -1934,19 +1946,52 @@ def update_trim_build(ob, spec):
     set_piece_cos(ob, src, ranges[k])
 
 
+def insert_knot(crv, u):
+    """One knot at the curve's own parameter u (Boehm), the other knots and the parameter range kept, as Alias'
+    Insert (alias_check/INSERT_2027.md); weights are carried as homogeneous coordinates."""
+    deg, k, P, w = crv
+    k = [float(x) for x in k]
+    a, b = k[deg], k[-deg - 1]
+    if not a < u < b:
+        raise ValueError("the parameter lies outside the curve")
+    H = np.asarray(P, dtype=np.float64)
+    W = np.ones(len(H)) if w is None else np.asarray(w, dtype=np.float64)
+    H = np.hstack([H * W[:, None], W[:, None]])
+    s = max(i for i in range(deg, len(k) - deg - 1) if k[i] <= u)
+    if sum(1 for x in k if abs(x - u) < 1e-12) >= deg:
+        raise ValueError("the knot is already full there")
+    Q = []
+    for i in range(len(H) + 1):
+        if i <= s - deg:
+            Q.append(H[i])
+        elif i > s:
+            Q.append(H[i - 1])
+        else:
+            al = (u - k[i]) / (k[i + deg] - k[i])
+            Q.append((1 - al) * H[i - 1] + al * H[i])
+    Q = np.array(Q)
+    nw = Q[:, 3]
+    pts = [tuple(map(float, q)) for q in Q[:, :3] / nw[:, None]]
+    return deg, k[:s + 1] + [float(u)] + k[s + 1:], pts, None if w is None else [float(x) for x in nw]
+
+
 class SURFCORE_OT_curve_insert(_Edit, bpy.types.Operator):
-    """Insert edit point / knot: one more CV without changing the shape"""
+    """Insert edit point / knot: one more CV without changing the shape (Alias' Insert, Type Span: the curve keeps
+    its parameter range and knots)"""
     bl_idname = "surfcore.curve_insert"
     bl_label = "Insert Knot"
-    at: FloatProperty(name="At (0..1)", default=0.5, min=0.001, max=0.999)
+    at: FloatProperty(name="At (0..1)", default=0.5, min=0.001, max=0.999,
+                      description="Where, as a fraction of the curve's parameter range")
 
     def execute(self, context):
         cs = self.curves(context)
         if not cs:
             return {'CANCELLED'}
         for o in cs:
+            crv = world(o)
+            a, b = float(crv[1][crv[0]]), float(crv[1][-crv[0] - 1])
             try:
-                replace_curve(o, _sc().curve_insert_knot(world(o), self.at))
+                replace_curve(o, insert_knot(crv, a + self.at * (b - a)))
             except ValueError as e:
                 self.report({'WARNING'}, f"{o.name}: {e}")
         return {'FINISHED'}

@@ -547,6 +547,25 @@ def t_curve_close_alias():
           max(exact) < 1e-5 and max(shape) < 1e-9, (exact, max(shape)))
     check("Close Preserve Shape: Surfcore's closing step (Alias' rule not known) within 2.2 mm of Alias' CVs",
           max(approx) < 2.2, approx)
+    # Insert (Type Span) as Alias: knots 0 0 0 1 2 2 2, inserted at parameter 0.5 (typed, ABS)
+    R = ce.insert_knot((3, [0.0] * 4 + [1.0] + [2.0] * 4, [(0, 0, 0), (30, 25, 5), (70, -15, 0), (110, 30, -5), (140, 0, 0)],
+                        None), 0.5)
+    want = [(0, 0, 0), (15, 12.5, 2.5), (40, 15, 3.75), (80, -3.75, -1.25), (110, 30, -5), (140, 0, 0)]
+    check("Insert as Alias: knot at the curve's own parameter, the knots and range kept, Alias' CVs",
+          list(R[1]) == [0.0] * 4 + [0.5, 1.0] + [2.0] * 4 and np.abs(np.array(R[2]) - np.array(want)).max() < 1e-9, R[1])
+    # Detach as Alias: that curve after the insert, split at u = 1.512926 (a click): both pieces exact, the
+    # range scaled to the span count (2 -> 3), each piece from 0
+    C = (3, [0.0] * 4 + [0.5, 1.0] + [2.0] * 4, want, None)
+    t = 1.512926 / 2.0
+    pa, pb = ce.alias_pieces(C, *sc.curve_split(C, t))
+    A2 = [(0, 0, 0), (15, 12.5, 2.5), (40, 15, 3.75), (70.258516, 0.816321, -0.032315), (90.517032, 13.123038, -2.564629),
+          (102.12502, 14.993292, -2.83484)]
+    A1 = [(102.12502, 14.993292, -2.83484), (113.147961, 16.769285, -3.091432), (125.387774, 14.612226, -2.435371), (140, 0, 0)]
+    ka = sorted(set(round(x, 5) for x in pa[1]))
+    kb = sorted(set(round(x, 5) for x in pb[1]))
+    errs = (float(np.abs(np.array(pa[2]) - np.array(A2)).max()), float(np.abs(np.array(pb[2]) - np.array(A1)).max()))
+    check("Detach as Alias: two exact pieces, knots 0 .75 1.5 2.269389 and 0 .730611, CVs as Alias",
+          ka == [0.0, 0.75, 1.5, 2.26939] and kb == [0.0, 0.73061] and max(errs) < 1e-4, (ka, kb, errs))
     made = []
     try:
         crv = mk("close_c", P1)
