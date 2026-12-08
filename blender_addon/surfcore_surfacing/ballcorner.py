@@ -6,11 +6,15 @@ surface, the third one between the two walls) and the primary (4th) surface. The
 surface, degree 5 x 5, tangent (G1) to the third fillet, the two fillets and the primary surface; the two
 fillets and the primary are trimmed at its edges (Alias: Trim Primary on).
 
-Edges (measured in Alias, test: three 10 mm fillets in a 90-degree box corner):
-- top: the third fillet's end edge (Alias rebuilds it as its degree-5 arc; Surfcore takes the edge itself);
+Edges (measured in Alias, tests: three 10 mm fillets in a 90-degree box corner; 10 / 15 / 10 mm):
+- top: the third fillet's end edge (Alias rebuilds it as its degree-5 arc; Surfcore takes the edge itself).
+  When the two other fillets' tops lie at different heights (different radii) the top edge is a curve on the
+  third fillet from where its wall contact lines cross the two fillets' wall edges: unrolled on it a cubic
+  with flat ends (arms fitted to Alias, within 0.06 mm); the third fillet is trimmed there too;
 - the 4th edge (bottom) on the primary: from the point B1 on the first fillet's contact line to B2 on the
-  second's, each at ratio x r from the corner (Start / End Edge Ratio, 0.7, locked: the same), r the
-  fillet's radius; tangent to the contact lines at both ends;
+  second's, each at ratio x R from the corner of the two contact lines (Start / End Edge Ratio, 0.7, locked:
+  the same); R = the top edge's chord / (2 sin(phi / 2)), phi the angle the third fillet turns through (its
+  radius when the tops are level; 10.607 for 10 / 15 mm fillets, as Alias); tangent to the contact lines;
 - the sides: curves on the two fillets from the top edge's ends (on the walls' contact lines) down to B1 /
   B2. At B they head toward the top end's foot on the primary, at the top they run straight across the
   fillet (along the section).
@@ -32,6 +36,8 @@ EDGES = ("U0", "U1", "V0", "V1")
 OPPOSITE = {"U0": "U1", "U1": "U0", "V0": "V1", "V1": "V0"}
 SIDE_A, SIDE_B = 0.78, 0.4          # unrolled side cubic: arm at B / hypot(d, h), arm at the top / section length
 BOT_ARM, BOT_IN, BOT_OUT = 0.3259, 0.3491, 0.0363   # 4th edge CVs (Alias, in units of the setbacks)
+TOP_A, TOP_B = 0.525, 0.40          # top curve on the third fillet (tops at different heights): unrolled cubic,
+                                    # flat ends, arms / width; the longer at its lower parameter along the end edge
 
 
 def _dom(S):
@@ -83,9 +89,27 @@ def _closest_dist(sc, S, p):
     return sc.surface_closest(S, tuple(map(float, p)))[2]
 
 
-def _top_edge(sc, F3, Fa, Fb, tol):
-    """The edge of the third fillet whose ends lie on the two other fillets; (edge, reversed) so that the
-    curve runs from Fa to Fb."""
+def _interp(x, xp, fp):
+    """np.interp for xp increasing or decreasing."""
+    xp, fp = np.asarray(xp), np.asarray(fp)
+    if xp[0] > xp[-1]:
+        xp, fp = xp[::-1], fp[::-1]
+    return float(np.interp(x, xp, fp))
+
+
+def _edge_cross(sc, S1, e1, S2, e2):
+    """Where edge e1 of S1 and edge e2 of S2 come closest: (point, distance)."""
+    from .edges import edge_curve
+    c1, c2 = edge_curve(S1, e1), edge_curve(S2, e2)
+    u1, u2, d = sc.curve_curve_closest(c1, c2)
+    p1, p2 = np.array(sc.curve_eval(c1, u1, 0)[0]), np.array(sc.curve_eval(c2, u2, 0)[0])
+    return 0.5 * (p1 + p2), float(d)
+
+
+def _top_ends(sc, F3, Fa, Fb, sa, sb, tol):
+    """The third fillet's end edge in the corner and the top edge's ends A_a (on Fa) and A_b (on Fb):
+    (e3, A_a, A_b, on_edge). With level tops these are the end edge's corners (on_edge); else where F3's
+    contact lines on the walls (its long edges) cross the wall edges of Fa / Fb."""
     best = None
     for e in EDGES:
         a, b = _pts(sc, F3, [_edge_uv(F3, e, 0.0), _edge_uv(F3, e, 1.0)])
@@ -93,10 +117,34 @@ def _top_edge(sc, F3, Fa, Fb, tol):
             err = _closest_dist(sc, Fa, pa) + _closest_dist(sc, Fb, pb)
             if best is None or err < best[0]:
                 best = (err, e, rev)
-    if best[0] > 2 * tol:
-        raise ValueError("the three transitional surfaces do not meet in a corner (the third one's end must lie "
-                         "on the other two)")
-    return best[1], best[2]
+    err, e3, rev = best
+    ta, tb = (1.0, 0.0) if rev else (0.0, 1.0)
+    ends = _pts(sc, F3, [_edge_uv(F3, e3, ta), _edge_uv(F3, e3, tb)])
+    if err <= 2 * tol:
+        return e3, ends[0], ends[1], True
+    longs = ("V0", "V1") if e3 in ("U0", "U1") else ("U0", "U1")
+    out = []
+    for p, side, t in ((ends[0], sa, ta), (ends[1], sb, tb)):
+        if _closest_dist(sc, side.F, p) <= tol:
+            out.append(p)
+            continue
+        q, dist = _edge_cross(sc, F3, longs[0] if t == 0.0 else longs[1], side.F, OPPOSITE[side.eP])
+        if dist > 10 * tol:
+            raise ValueError("the three transitional surfaces do not meet in a corner (the third one must reach "
+                             "the wall edges of the other two)")
+        out.append(q)
+    return e3, out[0], out[1], False
+
+
+def _ref_length(sc, F3, A_a, A_b):
+    """Alias' reference length for the Edge Ratios: the top's chord / (2 sin(phi / 2)), phi the angle between
+    the third fillet's normals at the top's ends (its radius when the tops are level)."""
+    na = _nrm(sc, F3, sc.surface_closest(F3, tuple(map(float, A_a)))[:2])
+    nb = _nrm(sc, F3, sc.surface_closest(F3, tuple(map(float, A_b)))[:2])
+    phi = math.acos(max(-1.0, min(1.0, float(np.dot(na, nb)))))
+    if phi < 1e-3:
+        return None
+    return float(np.linalg.norm(A_a - A_b)) / (2.0 * math.sin(0.5 * phi))
 
 
 class _Side:
@@ -150,13 +198,44 @@ def _bezier(P, ts):
     return sum(math.comb(n, i) * ((1 - ts) ** (n - i) * ts ** i)[:, None] * P[i] for i in range(n + 1))
 
 
-def side_curve(sc, side, P, A, other_A, ratio, n=61):
+def top_curve(sc, F3, e3, A_a, A_b, n=61):
+    """The top edge on the third fillet from A_a to A_b when they are not its end edge's corners: unrolled on F3
+    (x along e3, across its section; y up from e3) a cubic with flat ends. (uv polyline, points, a uv in the
+    piece between it and e3)."""
+    s3 = _Side(sc, F3, e3)
+    ua = s3.ac(sc.surface_closest(F3, tuple(map(float, A_a)))[:2])
+    ub = s3.ac(sc.surface_closest(F3, tuple(map(float, A_b)))[:2])
+    sgn = 1.0 if ub[0] >= ua[0] else -1.0
+    s_al, t_al = s3.along_table(ua[0], sgn)
+    W = _interp(ub[0], t_al, s_al)
+    s_ac, t_ac = s3.across_table(0.5 * (ua[0] + ub[0]))
+    ya, yb = _interp(ua[1], t_ac, s_ac), _interp(ub[1], t_ac, s_ac)
+    al, bl = (TOP_A, TOP_B) if sgn > 0 else (TOP_B, TOP_A)
+    Q = np.array([[0.0, ya], [al * W, ya], [W - bl * W, yb], [W, yb]])
+    xs = _bezier(Q, np.linspace(0.0, 1.0, n))
+    uv = [s3.uv(float(np.interp(x, s_al, t_al)), float(np.interp(y, s_ac, t_ac))) for x, y in xs]
+    pts = _pts(sc, F3, uv)
+    # an end on e3 (the lower top at the end edge's corner) leaves the domain diagonally, out of the corner
+    for i, (x, y) in ((0, xs[0]), (-1, xs[-1])):
+        if y < 1e-6 * W:
+            a, c = s3.ac(uv[i])
+            da = 0.02 * (s3.al[1] - s3.al[0]) * (-sgn if i == 0 else sgn)
+            dc = 0.02 * (s3.cP - s3.cW)
+            o = s3.uv(a + da, c + dc)
+            uv = [o] + uv if i == 0 else uv + [o]
+    xm, ym = xs[len(xs) // 2]
+    away = s3.uv(float(np.interp(xm, s_al, t_al)), float(np.interp(0.5 * ym, s_ac, t_ac)))
+    return [tuple(map(float, q)) for q in uv], pts, tuple(map(float, away))
+
+
+def side_curve(sc, side, P, A, other_A, ratio, R=None, K=None, n=61):
     """The side edge on one fillet: (uv polyline on the fillet, 3D points, B, its uv, contact tangent toward
-    the corner, setback d)."""
+    the corner, setback d from the station of A along the contact line). d = ratio x R from K (the corner
+    of the contact lines; without K from A's station), R by default the fillet's radius."""
     uA = sc.surface_closest(side.F, tuple(map(float, A)))
     aA = side.ac((uA[0], uA[1]))[0]
     C = side.at(aA, side.cP)
-    r = side.radius(aA)
+    r = R or side.radius(aA)
     d = ratio * r
     # away from the corner: the direction along the fillet that leads away from the other top end
     eps = 1e-3 * (side.al[1] - side.al[0])
@@ -165,6 +244,16 @@ def side_curve(sc, side, P, A, other_A, ratio, n=61):
             side.at(max(aA - eps, side.al[0]), side.cP) - other_A):
         sgn = -1.0
     s_al, t_al = side.along_table(aA, sgn)
+    if K is not None:                              # measured from the corner of the contact lines
+        aK = side.ac(sc.surface_closest(side.F, tuple(map(float, K)))[:2])[0]
+        if (aK - aA) * sgn >= 0:
+            sK = _interp(aK, t_al, s_al)
+        else:
+            s2, t2 = side.along_table(aA, -sgn)
+            sK = -_interp(aK, t2, s2)
+        d = d + sK
+        if d <= 0:
+            raise ValueError("the 4th edge would start above the top edge's station (Edge Ratio too small)")
     if s_al[-1] < d:
         raise ValueError("the fillet's contact line ends before the 4th edge's start (Edge Ratio too large)")
     aB = float(np.interp(d, s_al, t_al))
@@ -262,25 +351,34 @@ def ball_corner(sc, T, P, start_ratio=0.7, end_ratio=0.7, tol_deg=0.1, max_spans
     ia, ib = touch
     i3 = 3 - ia - ib
     Fa, Fb, F3 = T[ia], T[ib], T[i3]
-    e3, rev = _top_edge(sc, F3, Fa, Fb, 1e-3 * size)
-    A_a, A_b = _pts(sc, F3, [_edge_uv(F3, e3, 1.0 if rev else 0.0), _edge_uv(F3, e3, 0.0 if rev else 1.0)])
     sa, sb = _Side(sc, Fa, edges[ia]), _Side(sc, Fb, edges[ib])
-    uva, pa, Ba, awa, ta, da, Ca, foota = side_curve(sc, sa, P, A_a, A_b, start_ratio)
-    uvb, pb, Bb, awb, tb, db, Cb, footb = side_curve(sc, sb, P, A_b, A_a, end_ratio)
+    e3, A_a, A_b, on_edge = _top_ends(sc, F3, Fa, Fb, sa, sb, 1e-3 * size)
+    Lref = _ref_length(sc, F3, A_a, A_b)
+    K, kd = _edge_cross(sc, Fa, edges[ia], Fb, edges[ib])
+    K = K if kd <= 1e-2 * size else None
+    uva, pa, Ba, awa, ta, da, Ca, foota = side_curve(sc, sa, P, A_a, A_b, start_ratio, Lref, K)
+    uvb, pb, Bb, awb, tb, db, Cb, footb = side_curve(sc, sb, P, A_b, A_a, end_ratio, Lref, K)
     uvp, pp, awp = bottom_curve(sc, P, Ba, ta, da, Bb, tb, db)
     from .edges import edge_curve
-    top = edge_curve(F3, e3)
+    if on_edge:
+        top, uvt, awt = edge_curve(F3, e3), None, None
+        ptop = _pts(sc, F3, [_edge_uv(F3, e3, t) for t in np.linspace(0, 1, 9)])
+    else:
+        uvt, ptop, awt = top_curve(sc, F3, e3, A_a, A_b)
+        top_spans = _fit(sc, ptop, tol, max_spans)[1]
     best = None
     for spans in range(1, max_spans + 1):
         ca = sc.curve_fit([tuple(map(float, p)) for p in pa], 5, spans)
         cb = sc.curve_fit([tuple(map(float, p)) for p in pb], 5, spans)
         cp, _sp, _dev = _fit(sc, pp, tol, 4)
+        if not on_edge:                            # the top inside F3: its spans grow with the sides' (G1 to F3)
+            top = sc.curve_fit([tuple(map(float, p)) for p in ptop], 5, max(top_spans, spans))
         Q, gap = sc.surface_square([top, cb, cp, ca], 3)
         for d in ("u", "v"):
             if (Q[0] if d == "u" else Q[1]) < 5:
                 Q, _dv = sc.surface_change_degree(Q, d, 5)
         # orientation as Alias: U0 the top edge, V0 the first fillet's side
-        e = _edge_of(sc, Q, _pts(sc, F3, [_edge_uv(F3, e3, t) for t in np.linspace(0, 1, 9)]))
+        e = _edge_of(sc, Q, ptop)
         if e in ("V0", "V1"):
             Q = _transpose(Q)
             e = "U0" if e == "V0" else "U1"
@@ -298,8 +396,8 @@ def ball_corner(sc, T, P, start_ratio=0.7, end_ratio=0.7, tol_deg=0.1, max_spans
             break
     R, spans, worst, corner, gap, dev = best
     return {"surface": R, "spans": spans, "angle": worst, "corner_angle": corner, "gap": gap, "dev": dev,
-            "order": (ia, ib, i3), "cuts": (uva, uvb, _extend_out(sc, P, uvp, Ba, Bb, Ca, Cb, foota, footb, da, db)),
-            "setbacks": (da, db), "away": (awa, awb, awp)}
+            "order": (ia, ib, i3), "cuts": (uva, uvb, _extend_out(sc, P, uvp, Ba, Bb, Ca, Cb, foota, footb, da, db), uvt),
+            "setbacks": (da, db), "away": (awa, awb, awp, awt), "ref_length": Lref}
 
 
 def _extend_out(sc, P, uvp, Ba, Bb, Ca, Cb, foota, footb, da, db):
@@ -318,13 +416,16 @@ def compute_build(sc, surfs, spec):
     names = spec["surfaces"]
     res = ball_corner(sc, surfs[:3], surfs[3], spec.get("start_ratio", 0.7), spec.get("end_ratio", 0.7),
                       max_spans=spec.get("max_spans", 10))
-    ia, ib, _i3 = res["order"]
-    uva, uvb, uvp = res["cuts"]
-    awa, awb, awp = res["away"]
+    ia, ib, i3 = res["order"]
+    uva, uvb, uvp, uvt = res["cuts"]
+    awa, awb, awp, awt = res["away"]
     contacts = None
     if spec.get("trim", True):
         contacts = {names[ia]: uva, names[ib]: uvb, names[3]: uvp,
                     "_away_uv": {names[ia]: awa, names[ib]: awb, names[3]: awp}}
+        if uvt:                                    # the top runs inside the third fillet: trim it too
+            contacts[names[i3]] = uvt
+            contacts["_away_uv"][names[i3]] = awt
     return res["surface"], _note(res), None, contacts
 
 
@@ -345,7 +446,8 @@ class SURFCORE_OT_ball_corner(bpy.types.Operator):
                        description="End Edge Ratio follows Start Edge Ratio (Alias default)")
     start_ratio: FloatProperty(name="Start Edge Ratio", default=0.7, min=0.05, max=5.0,
                                description="Where the 4th edge starts on the first fillet's contact line: this "
-                                           "times the fillet's radius from the corner (Alias: 0.7)")
+                                           "times the fillets' radius from the corner of the contact lines "
+                                           "(Alias: 0.7; with fillets of different radii Alias' reference length)")
     end_ratio: FloatProperty(name="End Edge Ratio", default=0.7, min=0.05, max=5.0,
                              description="The same on the second fillet")
     max_spans: IntProperty(name="Max. New Spans", default=10, min=1, max=30,
