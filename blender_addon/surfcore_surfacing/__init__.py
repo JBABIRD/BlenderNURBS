@@ -274,8 +274,12 @@ def display_child(ob):
 
 
 def new_cage_collections(ob):
-    """The collections create_cage linked a new cage to (once; None for other objects or if one is gone)."""
-    entries = _no_display_yet.pop((ob.name, ob.as_pointer()), None)
+    """The collections create_cage linked a new cage to (once; None for other objects, if one is gone or if the
+    cage has been moved since: the caller then asks collections_of)."""
+    ptr0 = ob.as_pointer()
+    entries = _no_display_yet.pop((ob.name, ptr0), None)
+    for key in [k for k in _no_display_yet if k[1] == ptr0]:      # entries under an old name (renamed cage)
+        del _no_display_yet[key]
     if entries is None:
         return None
     out = []
@@ -283,10 +287,16 @@ def new_cage_collections(ob):
         c = bpy.data.collections.get(name)
         if c is None or c.as_pointer() != ptr:
             c = next((sc.collection for sc in bpy.data.scenes if sc.collection.as_pointer() == ptr), None)
-        if c is None:
+        if c is None or c.objects.get(ob.name) != ob:      # gone, or the cage was moved to another layer
             return None
         out.append(c)
     return out
+
+
+@persistent
+def _clear_display_cache(_dummy=None):
+    """A loaded file can reuse names and addresses: forget the cages of the file before."""
+    _no_display_yet.clear()
 
 
 def with_display(ob):
@@ -1915,6 +1925,8 @@ def register():
     bpy.types.VIEW3D_MT_surface_add.append(menu_add)
     if on_depsgraph_update not in bpy.app.handlers.depsgraph_update_post:
         bpy.app.handlers.depsgraph_update_post.append(on_depsgraph_update)
+    if _clear_display_cache not in bpy.app.handlers.load_post:
+        bpy.app.handlers.load_post.append(_clear_display_cache)
     _draw_handle = bpy.types.SpaceView3D.draw_handler_add(draw_combs, (), 'WINDOW', 'POST_VIEW')
 
 
@@ -1927,6 +1939,8 @@ def unregister():
         _draw_handle = None
     if on_depsgraph_update in bpy.app.handlers.depsgraph_update_post:
         bpy.app.handlers.depsgraph_update_post.remove(on_depsgraph_update)
+    for h in [h for h in bpy.app.handlers.load_post if getattr(h, "__name__", "") == "_clear_display_cache"]:
+        bpy.app.handlers.load_post.remove(h)
     bpy.types.VIEW3D_MT_surface_add.remove(menu_add)
     mmenus.unregister()
     prompts.unregister()

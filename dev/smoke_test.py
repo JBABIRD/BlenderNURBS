@@ -1933,10 +1933,20 @@ def t_pick_tools():
         refl.objects.link(s1)
         refl.hide_select = True                    # a Reference layer
         named = {o.name for o in pk.objects_named(bpy.context, "SMOKE_pk_sing* SMOKE_pk_multi")}
+        refl.hide_select = False
+        inner = bpy.data.collections.new("SMOKE_pk_reflayer_in")      # a layer inside a Reference folder
+        refl.children.link(inner)
         refl.objects.unlink(s1)
+        inner.objects.link(s1)
+        refl.hide_select = True
+        nested_ref = pk.on_reference_layer(s1) and pk._unselectable(s1)
+        refl.hide_select = False
+        inner.objects.unlink(s1)
+        bpy.data.collections.remove(inner)
         bpy.data.collections.remove(refl)
         check("Pick by name (Tab in the Pick tool, Alias' prompt line): wildcards, an object of a Reference layer named "
-              "too (Blender then refuses to select it), display children not", named == {s1.name, s2.name}, str(named))
+              "too (Blender then refuses to select it), display children not; a layer inside a Reference folder "
+              "counts as Reference", named == {s1.name, s2.name} and nested_ref, f"{named} {nested_ref}")
         check("Face Loop as Alias: a hull edge along u picks the two CV columns at its ends (2, 3, 4, 5), "
               "an edge along v the two rows (all 8 CVs here)",
               loop_u is not None and sorted(loop_u[1]) == [2, 3, 4, 5] and loop_v is not None

@@ -143,8 +143,15 @@ def set_template(ob, on):
 
 
 def on_reference_layer(ob):
-    """On a layer set to Reference (Alias: visible, snapped to, not pickable): a collection that cannot be picked."""
-    return any(c.hide_select for c in ob.users_collection)
+    """On a layer set to Reference (Alias: visible, snapped to, not pickable): a collection that cannot be picked,
+    itself or through a parent collection (a Reference layer folder)."""
+    cols = ob.users_collection
+    if any(c.hide_select for c in cols):
+        return True
+    if not any(c.hide_select for c in bpy.data.collections):
+        return False
+    blocked = unselectable_collections()
+    return any(c in blocked for c in cols)
 
 
 def is_templated(ob):
@@ -439,6 +446,8 @@ def hull_line_at(context, mouse, loop=False):
         nu, nv = d["nu"], d["nv"]
         bm = bmesh.from_edit_mesh(ob.data)
         bm.verts.ensure_lookup_table()
+        if len(bm.verts) != nu * nv:        # CVs added or deleted in Edit Mode: no hull grid to pick
+            continue
         mw = ob.matrix_world
         pts = [_screen(region, rv3d, mw @ v.co) for v in bm.verts]
         for i in range(nu):
@@ -1337,7 +1346,7 @@ def objects_named(context, text):
     for o in context.view_layer.objects:
         if o.get("sc_display") or not o.visible_get():
             continue
-        if any(fnmatch.fnmatchcase(o.name, w) for w in words) and o not in out:
+        if any(fnmatch.fnmatchcase(o.name, w) for w in words):
             out.append(o)
     return out
 
@@ -1359,7 +1368,8 @@ class SURFCORE_OT_pick_by_name(bpy.types.Operator):
         if context.mode != 'OBJECT':
             bpy.ops.object.mode_set(mode='OBJECT')
         named = objects_named(context, self.text)
-        obs = [o for o in named if not _unselectable(o)]
+        blocked = unselectable_collections()
+        obs = [o for o in named if not _unselectable(o, blocked)]
         ref = len(named) - len(obs)
         note = f"; {ref} on a Reference (unselectable) layer not picked (Alias would)" if ref else ""
         if not obs:
@@ -1373,12 +1383,25 @@ class SURFCORE_OT_pick_by_name(bpy.types.Operator):
         return {'FINISHED'}
 
 
-def _unselectable(o):
-    """True if Blender will not select the object: its own or one of its collections' Disable Selection."""
+def _unselectable(o, blocked=None):
+    """True if Blender will not select the object: its own Disable Selection or that of a collection holding it,
+    directly or through a parent collection (a Reference layer folder)."""
     if o.hide_select:
         return True
+    if blocked is None:
+        blocked = unselectable_collections()
     from . import collections_of
-    return any(getattr(c, "hide_select", False) for c in collections_of(o))
+    return any(c in blocked for c in collections_of(o))
+
+
+def unselectable_collections():
+    """Every collection whose objects Blender will not select: those with Disable Selection and all inside them."""
+    out = set()
+    for c in bpy.data.collections:
+        if c.hide_select and c not in out:
+            out.add(c)
+            out.update(c.children_recursive)
+    return out
 
 
 # --------------------------------------------------------------------------- the Pick tool
