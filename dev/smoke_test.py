@@ -644,6 +644,16 @@ def t_curve_close_alias():
           np.abs(G[:, 3] - G[:, 0] - [0, 0, 30]).max() < 1e-9)
     check("Surface Close as Alias: the same CVs periodic in U (uniform knots), opened back, Preserve Shape on all rows",
           ok, (R[2], R[4], Ro[2]))
+    # Extend for surfaces (Extrapolate, 20 mm on the U end) as Alias: one step for all rows from the two corners
+    zA = [[0, 5, 8, 3], [4, 12, 10, 6], [2, 9, 14, 8], [0, 6, 10, 5]]
+    zB = [[0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 10, 20, 30]]
+    errs = []
+    for z, xe, ze in ((zA, 109.92822, [-1.26341, 4.11574, 6.05765, 2.22832]), (zB, 107.07107, [0, 16.83794, 33.67587, 50.51381])):
+        Se = (3, 3, k1, k1, 4, 4, [(30.0 * i, 30.0 * j, float(z[i][j])) for i in range(4) for j in range(4)], None)
+        R = sc.surface_extend(Se, "U1", 20.0)
+        G = np.array(R[6]).reshape(R[4], R[5], 3)
+        errs.append(float(max(abs(G[-1, 0, 0] - xe), np.abs(G[-1, :, 2] - ze).max())) if R[4] == 4 else -1.0)
+    check("Surface Extend as Alias: Extrapolate 20 mm, the step from the two corners, Alias' CVs", all(0 <= e < 1e-4 for e in errs), errs)
     made = []
     try:
         crv = mk("close_c", P1)

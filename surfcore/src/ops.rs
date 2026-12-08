@@ -664,15 +664,12 @@ pub fn surface_extend(s: &NurbsSurface, edge: &str, length: f64) -> Result<Nurbs
         "V1" => (false, true),
         _ => return Err(Error::Invalid("edge must be U0, U1, V0 or V1".into())),
     };
-    // the same parameter step for every line: from the average speed across the edge
+    // the same parameter step for every line, as Alias 2027 (alias_check/EXTEND_2027.md): the mean over the
+    // edge's two corners of length / speed across the edge there
     let lines: Vec<NurbsCurve> = surface_lines(s, along_u).iter().map(normalized).collect();
-    let speed: f64 = lines
-        .iter()
-        .map(|l| l.derivatives(if at_end { 1.0 } else { 0.0 }, 1)[1].norm())
-        .sum::<f64>()
-        / lines.len() as f64;
+    let speed = |l: &NurbsCurve| l.derivatives(if at_end { 1.0 } else { 0.0 }, 1)[1].norm().max(1e-300);
+    let dt = 0.5 * (length / speed(&lines[0]) + length / speed(&lines[lines.len() - 1]));
     let lines: Vec<NurbsCurve> = if at_end { lines } else { lines.iter().map(|l| l.reversed()).collect() };
-    let dt = length / speed.max(1e-300);
     let mut out = Vec::new();
     for l in &lines {
         let e = extend_by_param(&normalized(l), dt)?;

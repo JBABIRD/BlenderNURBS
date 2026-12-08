@@ -15,3 +15,27 @@ v0.31.0 adds Alias' options (Extend Type Linear, Merge off = separate curve, Mea
 the end nearer to the pick by default.
 
 Not recorded: multi-span curves, Linear, Merge off, Along Edge, surfaces.
+
+## Surfaces, Alias 2027.1 (2026-12-08)
+
+Extend with the defaults (Extrapolate, Merge, Distance 0), a click on the surface's u = 1 edge, then 20 typed on the
+prompt line ("Extend length"). Bicubic one-span patches, CVs (30 i, 30 j, z[i][j]) mm:
+- A: z = [0 5 8 3] [4 12 10 6] [2 9 14 8] [0 6 10 5]: still 1 span (knots 0 0 0 1 1 1), every row carried on as the same
+  cubic to u = s = 1.221425 and reparameterised to 0..1: the CV columns at x = 0, 36.64274, 73.28548, 109.92822 (end
+  row z -1.26341, 4.11574, 6.05765, 2.22832). The same when the edge is picked at v = 0.2 or 0.4.
+- B: z = 0 except the last row [0 10 20 30] (the end slope 0 at v = 0, 45 degrees at v = 1): x end 107.07107, end row
+  z 0, 16.83794, 33.67587, 50.51381 (s = 1.189679).
+
+Rule (both exact): s - 1 = the mean over the edge's two corners of length / |dS/du| there (A: 20 / 90.1998 and
+20 / 90.4489; B: 20 / 90 and 20 / 127.279, i.e. 17.071 mm = 20 (1 + cos 45) / 2 in x). No row's arc length is 20 mm
+(A: 19.97 .. 20.18). For curves the 20 mm are arc length (see above), so the two differ.
+
+Surfcore v0.193.0: the core's surface_extend uses this step (before: length / the mean speed of all CV lines); Rust test
+surface_extend_as_alias. Not compared: Linear, Along Edge, Merge off, Percentage, multi-span surfaces, rational
+surfaces; Surfcore's surface Extend operator still has only Edge and Length.
+
+Linear (surface A, 20 mm, edge picked at v = 0.2): a new straight span, u knots 0 0 0 1 1 1 1.22173 (x3) (a triple knot
+at the old end, 1.22173 - 1 = 20 / |dS/du| at the v = 0 corner), each row continued along its end tangent with CVs at
+thirds; the rows end at x = 109.89533 (19.895 mm in x for every row, end row z -1.32636 at v = 0 and 3.01047 at v = 1).
+Why 19.895 mm (not 20 along the tangent: 19.94 / 19.97 mm on the two corner rows) is not found. Surfcore does not
+build Linear for surfaces.
