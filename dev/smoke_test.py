@@ -1928,6 +1928,15 @@ def t_pick_tools():
               and hit_cloud.name == cloud.name, str(hit_cloud))
         check("Face: the hull face under the mouse gives its four corner CVs (2nd span of a 3-span patch: 2, 4, 5, 3)",
               face is not None and face[0] is s2 and face[1] == [2, 4, 5, 3], str(face))
+        refl = bpy.data.collections.new("SMOKE_pk_reflayer")
+        ctx.scene.collection.children.link(refl)
+        refl.objects.link(s1)
+        refl.hide_select = True                    # a Reference layer
+        named = {o.name for o in pk.objects_named(bpy.context, "SMOKE_pk_sing* SMOKE_pk_multi")}
+        refl.objects.unlink(s1)
+        bpy.data.collections.remove(refl)
+        check("Pick by name (Tab in the Pick tool, Alias' prompt line): wildcards, an object of a Reference layer named "
+              "too (Blender then refuses to select it), display children not", named == {s1.name, s2.name}, str(named))
         check("Face Loop as Alias: a hull edge along u picks the two CV columns at its ends (2, 3, 4, 5), "
               "an edge along v the two rows (all 8 CVs here)",
               loop_u is not None and sorted(loop_u[1]) == [2, 3, 4, 5] and loop_v is not None
