@@ -146,9 +146,14 @@ def split_polygon(poly, line):
                 t, s = r
                 p = (line[i][0] + (line[i + 1][0] - line[i][0]) * t, line[i][1] + (line[i + 1][1] - line[i][1]) * t)
                 hits.append((i + t, j, s, p))
+    hits.sort()
+    # a line through a corner of the polygon hits both edges there: one crossing (v0.212.0; counted twice it
+    # gave a sliver and the whole polygon)
+    scale = 1e-9 * (1.0 + max(abs(c) for q in poly for c in q))
+    hits = [h for n, h in enumerate(hits)
+            if n == 0 or abs(h[3][0] - hits[n - 1][3][0]) + abs(h[3][1] - hits[n - 1][3][1]) > scale]
     if len(hits) < 2:
         return None
-    hits.sort()
     a, b = hits[0], hits[-1]
     ia, ib = a[1], b[1]
     mid = [line[k] for k in range(int(a[0]) + 1, int(b[0]) + 1)]
@@ -203,7 +208,11 @@ def trim_with_uv(ob, uv, click_uv, keep_click=True):
         else:
             new = [outer] + holes + [uv[:-1]]
     else:
-        parts = split_polygon(outer, _extend_line(uv, 0.02 * size))
+        parts = None
+        for ext in (0.02, 0.1, 0.3, 1.0):           # a cut ending inside the region is carried on to its boundary
+            parts = split_polygon(outer, _extend_line(uv, ext * size))
+            if parts is not None:
+                break
         if parts is None:
             return False
         keep = parts[0] if want(parts[0]) else parts[1]

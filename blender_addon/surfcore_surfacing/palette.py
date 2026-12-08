@@ -187,7 +187,7 @@ SURFACES = [
     ("Round", "surfcore.round", {}),
     ("Multi-Surface Draft", "surfcore.draft", {}),
     ("Combine Surfaces", "surfcore.combine_surfaces", {}),
-    ("Ball Corner", "surfcore.corner_fill", {}),
+    ("Ball Corner", "surfcore.ball_corner", {}),
     ("Corner Blend", "surfcore.corner_fill", {}),
     ("Stitch And Seam", "surfcore.stitch_seam", {}),
     ("Surface From Mesh", "surfcore.surface_from_mesh", {}),

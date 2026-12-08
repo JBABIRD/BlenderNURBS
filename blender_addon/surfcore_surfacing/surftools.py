@@ -531,6 +531,9 @@ def _compute(spec):
         return _transposed(res[k][0]), "", None, set_contacts(spec, res, k)
     if tool == "COPYSURF":
         return surfs[0], ""
+    if tool == "BALLCORNER":                    # Ball Corner (ballcorner.py)
+        from .ballcorner import compute_build as ball_corner_build
+        return ball_corner_build(sc, surfs, spec)
     if tool == "FILLETFLANGE":
         from .fflange import compute_build as fillet_flange_build
         return fillet_flange_build(sc, curves, surfs, spec)
@@ -962,6 +965,18 @@ def retrim_inputs(fillet_ob, retrim, contacts):
             elif TRIM_KEY in o:
                 del o[TRIM_KEY]
             cut_strip(o, ua, ub, mid)
+        return
+    away = contacts.get("_away_uv")         # Ball Corner: per input a uv inside the piece that goes
+    if away:
+        for name, loops in retrim.items():
+            o = bpy.data.objects.get(name)
+            if o is None or name not in contacts or name not in away:
+                continue
+            if loops:
+                o[TRIM_KEY] = json.dumps({"loops": loops})
+            elif TRIM_KEY in o:
+                del o[TRIM_KEY]
+            trim_with_uv(o, [tuple(p) for p in contacts[name]], tuple(away[name]), keep_click=False)
         return
     if "_keep_away" in contacts:            # Panel Gap: the side holding the gap's curve goes
         centre = contacts["_keep_away"]
@@ -2023,6 +2038,12 @@ def clip_to_trims(sc, f, ua, ub, loops_a, loops_b):
         return t_in
     t0 = 0.0 if a == 0 else edge(a / (n - 1), (a - 1) / (n - 1))
     t1 = 1.0 if b == n - 1 else edge(b / (n - 1), (b + 1) / (n - 1))
+    # an end station lying on the trim boundary (e.g. the walls' common top edge) counts as outside: an end
+    # within 1e-6 of the fillet's end is the end (a split there left a piece without spans, v0.212.0)
+    t0 = 0.0 if t0 < 1e-6 else t0
+    t1 = 1.0 if t1 > 1.0 - 1e-6 else t1
+    if t0 == 0.0 and t1 == 1.0:
+        return f, ua, ub
     if t1 - t0 < 1e-6:
         raise ValueError("the fillet lies outside the trimmed surfaces")
     g = f

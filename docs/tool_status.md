@@ -1,6 +1,6 @@
 # Surfcore tool status
 
-Every tool of the Alias-style palette and the foundations, 238 in all, as of **v0.211.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
+Every tool of the Alias-style palette and the foundations, 238 in all, as of **v0.212.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
 
 ![status of all tools](status/summary.svg)
 
@@ -8,8 +8,8 @@ Every tool of the Alias-style palette and the foundations, 238 in all, as of **v
 |---|---|---|
 | 🟢 | Built and checked | 95 |
 | 🟩 | Prototype, smoke-tested | 69 |
-| 🟨 | Built, not in the catalogue | 1 |
-| 🟧 | Partly built | 72 |
+| 🟨 | Built, not in the catalogue | 3 |
+| 🟧 | Partly built | 70 |
 | 🟥 | Not built | 1 |
 
 108 tools are compared with Alias 2027 (the reference data is in [alias_check](../alias_check)).
@@ -258,8 +258,8 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟢 | Round | 0.19.7 | [ROUND_2027.md](../alias_check/ROUND_2027.md) | Round (v0.19.5, checked in Alias in v0.19.7, alias_check/ROUND_2027.md): click surface edges (yellow), Enter builds a G1 circular 10 mm fillet between each edge's surface and its neighbour; identical to Alias (3 x 5, U along). Natural (untrimmed) edges only; no corner blends; ... |
 | 🟧 | Multi-Surface Draft | 0.183.0 | [DRAFT_2027.md](../alias_check/DRAFT_2027.md) | Multi-Surface Draft: from curves (draft angle 0, length 10 mm as Alias), keeps the curve's degree and spans, linear across. Checked in Alias (alias_check/DRAFT_2027.md): angle 0 identical, angle 10 within 0.001. Also from surface edges picked with Pick > Edge (v0.19.8, tested ... |
 | 🟧 | Combine Surfaces | 0.184.0 | [COMBINE_SURFACES_2027.md](../alias_check/COMBINE_SURFACES_2027.md) | Combine Surfaces (v0.43.0): surfaces meeting edge to edge in a grid (any orientations) become one surface: each piece's own parameters are mapped into its cell (chord-length cell sizes) and fitted, as few spans as the tolerance (0.1 mm) allows; four pieces split from one ... |
-| 🟧 | Ball Corner |  |  | Ball Corner / Corner Blend: the Corner Fill tool. |
-| 🟧 | Corner Blend |  |  | Ball Corner / Corner Blend: the Corner Fill tool. |
+| 🟨 | Ball Corner |  |  | Built and on the palette; no entry in the tool catalogue yet. |
+| 🟨 | Corner Blend |  |  | Built and on the palette; no entry in the tool catalogue yet. |
 | 🟧 | Stitch And Seam | 0.137.0 | [STITCH_SEAM_2027.md](../alias_check/STITCH_SEAM_2027.md) | Stitch And Seam (v0.137.0, stitchseam.py; Alias' option defaults: French seam, Seam Offset 10 mm, Seam Depth 1 mm, Seam Shape 1, Gap 0, Flow Extend at both ends, Bulge A/B 1 mm, Groove A/B 2 mm, Stitches A/B diameter 1, length 10, spacing 1 mm, Tautness 0.5, Quick Stitch, ... |
 | 🟧 | Surface From Mesh | 0.38.0 |  | Surface From Mesh (v0.38.0): fits a degree 3 x 3 surface to a mesh (Edit Mode: the selected faces) by least squares over its best-fit plane, the fewest uniform spans within 0.1 mm (at most what the points carry), trimmed to the area's border; a 64-segment sphere cap gives 4 x ... |
 | 🟧 | Surface Offset | 0.185.0 | [OFFSET_2027.md](../alias_check/OFFSET_2027.md) | Surface Offset (v0.33.0): keeps the surface's degrees and knots and refines spans only while the deviation is above the tolerance (as Alias' curve offset; defaults 5 mm, 0.1 mm taken from the curve offset window); a 2 x 1-span test patch gives 4 x 1 spans within 0.02 mm (the ... |
