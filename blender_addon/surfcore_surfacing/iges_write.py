@@ -81,6 +81,23 @@ def _domain(knots, degree):
     return knots[degree], knots[len(knots) - degree - 1]
 
 
+def _close(a, b, tol=1e-9):
+    return all(abs(float(x) - float(y)) <= tol * max(1.0, abs(float(x)), abs(float(y))) for x, y in zip(a, b))
+
+
+def _flags(deg, knots, rows):
+    """IGES closed / periodic flags (126 PROP2 / PROP4, 128 PROP1-2 / PROP4-5) for one direction: rows are the CV
+    rows along it. Periodic: unclamped ends, the last deg CVs of every row the first deg again and the knot steps
+    repeating; closed: periodic, or each row's first CV equal to its last."""
+    k = [float(x) for x in knots]
+    m = len(rows[0]) - deg
+    periodic = (deg >= 1 and m > deg and k[0] != k[deg] and
+                all(_close(r[i + m], r[i]) for r in rows for i in range(deg)) and
+                _close([k[i + 1] - k[i] for i in range(2 * deg)], [k[i + m + 1] - k[i + m] for i in range(2 * deg)]))
+    closed = periodic or all(_close(r[0], r[-1]) for r in rows)
+    return ("1" if closed else "0"), ("1" if periodic else "0")
+
+
 def _turned(srf, loops):
     """A face turned round for the shell: its surface reversed in u (the normal flips) and its loops
     mirrored to match, each loop's edge uses in the opposite order and direction (the (u, v) curves
@@ -141,8 +158,9 @@ class _File:
         n = len(pts)
         rational = w is not None and any(abs(x - 1.0) > 1e-15 for x in w)
         weights = list(w) if w is not None else [1.0] * n
-        v = ["126", str(n - 1), str(deg), "1" if planar_normal else "0", "0",
-             "0" if rational else "1", "0"]
+        closed, periodic = _flags(deg, knots, [[tuple(p) for p in pts]])
+        v = ["126", str(n - 1), str(deg), "1" if planar_normal else "0", closed,
+             "0" if rational else "1", periodic]
         v += [_real(k) for k in knots]
         v += [_real(x) for x in weights]
         for p in pts:
@@ -157,7 +175,9 @@ class _File:
         du, dv, ku, kv, nu, nv, pts, w = srf
         rational = w is not None and any(abs(x - 1.0) > 1e-15 for x in w)
         weights = list(w) if w is not None else [1.0] * (nu * nv)
-        v = ["128", str(nu - 1), str(nv - 1), str(du), str(dv), "0", "0", "0" if rational else "1", "0", "0"]
+        cu, pu = _flags(du, ku, [[tuple(pts[i * nv + j]) for i in range(nu)] for j in range(nv)])
+        cv, pv = _flags(dv, kv, [[tuple(pts[i * nv + j]) for j in range(nv)] for i in range(nu)])
+        v = ["128", str(nu - 1), str(nv - 1), str(du), str(dv), cu, cv, "0" if rational else "1", pu, pv]
         v += [_real(k) for k in ku]
         v += [_real(k) for k in kv]
         for j in range(nv):              # IGES: the first index (u) varies fastest

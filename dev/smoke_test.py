@@ -779,6 +779,29 @@ def t_curve_close_alias():
     G = np.array(Ri[6]).reshape(Ri[4], Ri[5], 3)
     check("Insert on a closed surface: still periodic, the wrap rows equal the first rows (the seam kept closed)",
           Ri[4] == Spc[4] + 1 and np.allclose(G[-3:], G[:3], atol=1e-9), (Spc[4], Ri[4]))
+    # IGES: a periodic curve / surface gets the closed and periodic flags (126 PROP2 / PROP4, 128 PROP1 / PROP4) and
+    # reads back with the same shape; an open curve gets 0 / 0 (Alias 2027.1 reads both as closed, same shape, 7 spans)
+    import tempfile as _tf
+    iw_ = sys.modules[ce.__name__.rsplit(".", 1)[0] + ".iges_write"]
+    ipath = os.path.join(_tf.gettempdir(), "sc_smoke_periodic.igs")
+    iw_.write_iges(ipath, curves=[("pc", perc), ("oc", (3, [0.0, 0, 0, 0, 1, 1, 1, 1], [(0, 0, 0), (1, 0, 0), (2, 1, 0), (3, 1, 0)], None))],
+                   surfaces=[("ps", Spc)])
+    txt = open(ipath).read()
+    rows = [l[:72] for l in txt.splitlines() if len(l) >= 73 and l[72] == "P"]
+    f126 = [r.split(",")[:7] for r in rows if r.startswith("126,")]
+    f128 = [r.split(",")[:10] for r in rows if r.startswith("128,")]
+    rf, rc, _u, _w, _st = sc.read_iges_structured(ipath)
+    os.remove(ipath)
+    def flat(x):
+        if isinstance(x, (tuple, list)) and len(x) == 4 and isinstance(x[0], int):
+            return x
+        return next(y for y in x if isinstance(y, (tuple, list)) and len(y) == 4 and isinstance(y[0], int))
+    rcv = [flat(c) for c in rc]
+    rdev = max(float(np.linalg.norm(np.array(sc.curve_eval(perc, float(t), 0)[0]) - np.array(sc.curve_eval(rcv[0], float(t), 0)[0])))
+               for t in np.linspace(0, 7, 29))
+    check("IGES export of closed curves / surfaces: closed and periodic flags set, open ones 0, read back unchanged",
+          f126[0][4] == "1" and f126[0][6] == "1" and f126[1][4] == "0" and f126[1][6] == "0" and f128[0][5] == "1"
+          and f128[0][8] == "1" and f128[0][6] == "0" and f128[0][9] == "0" and rdev < 1e-9, (f126, f128[0], rdev))
     # Detach on a surface closed in U as Alias: one surface opened at the isoparm, knots shifted to 0
     Pc7 = [(0, 0, 0), (40, -20, 0), (90, 0, 5), (100, 50, 0), (50, 80, -5), (0, 60, 0), (-10, 20, 0)]
     Sp = se.surface_close((3, 3, [0.0, 0, 0, 0, 1, 2, 3, 4, 4, 4, 4], [0.0] * 4 + [1.0] * 4, 7, 4,

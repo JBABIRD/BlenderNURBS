@@ -141,3 +141,22 @@ Rule (all four results: knots within 5e-7, CVs within 5e-6 mm; the failure repro
 Not measured: other degrees (Surfcore builds a cubic), 3D curves, Change Degree, Absolute max spans.
 
 Surfcore v0.183.0: Rebuild Curve > Curvature (`curveedit.curvature_rebuild`), Max Spans Type / Factor as Alias.
+
+## Closed (periodic) curve (2026-12-08)
+
+c1 of CLOSE_2027.md built periodic over the API (7 CVs, uniform knots, real -2 .. 9, range 0 .. 7), picked, Rebuild
+Curve (a tool window with Update / Undo All / Next; Keep Originals on: the result is a new curve "rebuildCurve#2").
+- Curvature, Tolerance 0.5 (the window's values), Go: "rebuild completed", the curve unchanged.
+- Uniform knots, Change Number of CVs, Number of Spans 5: still periodic (form 2), 5 spans, 5 CVs, real knots
+  -2 .. 7 (range 0 .. 5: integer knots, not the old range), CVs (-8.8972, 5.84254, -0.52619)
+  (34.82889, -24.10838, 0.2024) (115.06899, 13.31522, 5.67582) (63.85013, 90.50968, -6.50812)
+  (-11.80555, 50.04044, 1.11614).
+- 4 spans: (-22.1876, 10.67046, 1.53226) (35.47626, -32.27107, 0.61414) (129.19935, 39.48978, 2.86211)
+  (11.83389, 90.64538, -5.07019), real knots -2 .. 6.
+- 7 spans: the original CVs again (to 1e-5).
+
+Fit rule, tried offline (scratchpad perfit*.py): the old period maps linearly onto the new one from their starts
+(t = 7 s / S; best anchor of every search). The new CVs are not an interpolation (at the knots or mid-spans: 1.3 to
+6 mm off). A least-squares fit of the dense curve comes within 0.41 mm (5 spans) / 0.16 mm (4); the CV-space fit on the
+union of the knots (Alias' rule for open curves) within 0.59 / 0.39 mm. Alias' exact rule for closed curves is still
+unknown.
