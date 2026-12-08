@@ -348,6 +348,37 @@ def cv_space_fit(crv, deg, knots):
     return (deg, knots, [tuple(map(float, q)) for q in Q], None)
 
 
+def periodic_spans(crv):
+    """Spans of a curve: for a closed (periodic) one the spans of one period, not of its unrolled knot vector."""
+    if _is_periodic(crv):
+        return len(crv[2]) - crv[0]
+    return max(len(set(float(x) for x in crv[1])) - 1, 1)
+
+
+def uniform_rebuild_periodic(crv, degree, spans, per_span=40):
+    """Alias Rebuild > Uniform knots on a closed (periodic) curve (alias_check/REBUILD_2027.md): the result stays
+    periodic, `spans` spans on integer knots from the old start; the old period is mapped linearly onto the new
+    one (Alias' anchor) and the CVs are the least-squares fit of the curve. Alias' exact rule is unknown: this comes
+    within 0.41 mm (5 spans) / 0.16 mm (4) of Alias on its test curve; the same number of spans gives the curve back."""
+    deg0, k0 = crv[0], [float(x) for x in crv[1]]
+    a, b = k0[deg0], k0[-deg0 - 1]
+    S, p = int(spans), int(degree)
+    if S < p:
+        raise ValueError(f"a closed curve of degree {p} needs at least {p} spans")
+    if S == len(crv[2]) - deg0 and p == deg0 and all(abs((k0[i + 1] - k0[i]) - (b - a) / S) < 1e-12
+                                                     for i in range(len(k0) - 1)):
+        return crv
+    knots = [a + j for j in range(-p, S + p + 1)]
+    ss = np.linspace(a, a + S, S * per_span, endpoint=False)
+    pts = np.array([_sc().curve_eval(crv, float(a + (s - a) * (b - a) / S), 0)[0] for s in ss])
+    A = basis_matrix(knots, p, ss)
+    F = A[:, :S].copy()
+    F[:, :p] += A[:, S:S + p]                          # the wrapped CVs are the first p again
+    Q = np.linalg.lstsq(F, pts, rcond=None)[0]
+    Q = np.vstack([Q, Q[:p]])
+    return (p, knots, [tuple(map(float, q)) for q in Q], None)
+
+
 def uniform_rebuild(crv, degree, spans):
     """Alias Rebuild > Uniform knots: uniform knots over the same parameter range, Alias' fit of the control
     points on the union of the knots (cv_space_fit; exact against Alias 2027.1, alias_check/REBUILD_2027.md)."""
@@ -466,7 +497,7 @@ class SURFCORE_OT_curve_rebuild(_Edit, bpy.types.Operator):
                 if ref is not None:
                     r = match_knots(c, ref)
                 elif self.rebuild_type == "CURVATURE":
-                    spans0 = max(len(set(c[1])) - 1, 1)
+                    spans0 = periodic_spans(c)   # Alias: a closed curve counts its period's spans (it comes back open)
                     most = int(math.floor(self.max_spans_factor * (spans0 if self.max_spans_type == "RELATIVE"
                                                                    else 1) + 1e-9))
                     r = curvature_rebuild(c, self.tolerance, max(most, 1))
@@ -475,9 +506,10 @@ class SURFCORE_OT_curve_rebuild(_Edit, bpy.types.Operator):
                 elif self.rebuild_type == "DEL_MULTI":
                     r = delete_multi_knots(c)
                 else:
-                    spans = self.spans if self.change_cvs else max(len(set(c[1])) - 1, 1)
+                    spans = self.spans if self.change_cvs else periodic_spans(c)
                     deg = self.degree if self.change_degree else c[0]
-                    r = uniform_rebuild(c, deg, spans)
+                    r = (uniform_rebuild_periodic(c, deg, spans) if _is_periodic(c)
+                         else uniform_rebuild(c, deg, spans))
             except (ValueError, np.linalg.LinAlgError) as e:
                 self.report({'WARNING'}, f"{o.name}: {e}")
                 continue

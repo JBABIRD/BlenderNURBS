@@ -160,3 +160,11 @@ Fit rule, tried offline (scratchpad perfit*.py): the old period maps linearly on
 6 mm off). A least-squares fit of the dense curve comes within 0.41 mm (5 spans) / 0.16 mm (4); the CV-space fit on the
 union of the knots (Alias' rule for open curves) within 0.59 / 0.39 mm. Alias' exact rule for closed curves is still
 unknown.
+- Curvature, Tolerance 0.01: an open curve (form Open), 31 spans, 34 CVs, knots clamped over 0 .. 7: Alias opens a
+  closed curve when Curvature has to change it.
+
+Surfcore before v0.204.0: Uniform knots on a closed curve counted the spans of the unrolled knot vector (13 instead
+of 7) and returned an open 13-span curve that did not even close (from (0,0,0) to (90,0,5)); Curvature's Max Spans
+counted 13 too. v0.204.0: curveedit.uniform_rebuild_periodic (periodic result, integer knots, Alias' anchor, the
+dense least-squares fit: 0.41 / 0.16 mm from Alias' CVs, 7 spans gives the curve back) and periodic_spans (the
+period's spans) for the default and for Curvature's limit. Smoke test.
