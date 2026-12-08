@@ -1155,15 +1155,60 @@ class SURFCORE_OT_surface_insert(_SEdit, bpy.types.Operator):
 EDGES = [("U0", "U start", ""), ("U1", "U end", ""), ("V0", "V start", ""), ("V1", "V end", "")]
 
 
+def surface_extend_linear(S, edge, length):
+    """Alias' Extend Type Linear for a surface (alias_check/EXTEND_2027.md): a new straight span across the edge
+    after a full-multiplicity knot at the old end; every CV row goes on along its own end tangent D_j by h D_j with
+    one h for all rows, length / the mean of |D_j| over the rows (CVs at equal steps), and the new span's parameter
+    length is length / |D_0| (the first row's corner). Two Alias results matched exactly."""
+    g = _grid(S)
+    if edge[0] == "V":
+        g = _g_transpose(g)
+    if edge[1] == "0":
+        g = _g_reverse(g, "U")
+    du, dv, ku, kv, P, W = g
+    m = P.shape[0]
+    D = du * (P[-1] - P[-2]) / (ku[m + du - 1] - ku[m - 1])          # (nv, 3): each row's end derivative
+    speed = np.linalg.norm(D, axis=1)
+    if speed.min() < 1e-300:
+        raise ValueError("a CV row ends with a zero tangent")
+    h = length / float(np.mean(speed))
+    new = [P[-1] + D * (h * k / du) for k in range(1, du + 1)]
+    Q = np.concatenate([P, np.stack(new)], axis=0)
+    QW = None if W is None else np.concatenate([W, np.repeat(W[-1:], du, axis=0)], axis=0)
+    b = ku[-1]
+    k2 = list(ku[:m]) + [b] * du + [b + length / float(speed[0])] * (du + 1)
+    g = [du, dv, k2, kv, Q, QW]
+    if edge[1] == "0":
+        g = _g_reverse(g, "U")
+    if edge[0] == "V":
+        g = _g_transpose(g)
+    du, dv, ku, kv, Q, QW = g
+    return (du, dv, list(ku), list(kv), Q.shape[0], Q.shape[1], [tuple(map(float, q)) for q in Q.reshape(-1, 3)],
+            None if QW is None else [float(x) for x in QW.reshape(-1)])
+
+
 class SURFCORE_OT_surface_extend(_SEdit, bpy.types.Operator):
-    """Extend: continue the surface across an edge (curvature continuous)"""
+    """Extend: continue the surface across an edge, as Alias' Object Edit > Extend (Extrapolate: the rows carried on
+    as the same polynomials; Linear: a straight span along the edge's tangents)"""
     bl_idname = "surfcore.surface_extend"
     bl_label = "Extend Surface"
     edge: EnumProperty(name="Edge", items=EDGES, default="V1")
+    extend_type: EnumProperty(name="Extend Type", items=[
+        ("EXTRAPOLATE", "Extrapolate", "Carry the surface on (Alias' default)"),
+        ("LINEAR", "Linear", "A new straight span along the tangents at the edge")], default="EXTRAPOLATE")
     length: FloatProperty(name="Length", default=0.05, min=0.0, unit='LENGTH')
 
     def execute(self, context):
-        return self.each(context, lambda o: replace_surface(o, _sc().surface_extend(sworld(o), self.edge, self.length)))
+        def fn(o):
+            S = sworld(o)
+            try:
+                R = (surface_extend_linear(S, self.edge, self.length) if self.extend_type == "LINEAR"
+                     else _sc().surface_extend(S, self.edge, self.length))
+            except ValueError as e:
+                self.report({'INFO'}, f"{o.name}: {e}")
+                return
+            replace_surface(o, R)
+        return self.each(context, fn)
 
 
 class SURFCORE_OT_surface_detach(_SEdit, bpy.types.Operator):
