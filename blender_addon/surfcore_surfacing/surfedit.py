@@ -1857,6 +1857,100 @@ def _moved_crv(crv, v):
     return crv[0], list(crv[1]), [tuple(float(a + b) for a, b in zip(p, v)) for p in crv[2]], crv[3]
 
 
+def _hull_offset(P, d, dist, closed):
+    """The control polygon moved out by dist: every edge along its right-hand normal (edge x d), each CV at the
+    miter point of its two edges (one edge at an open end); repeated CVs are skipped for the edge directions."""
+    P = [np.asarray(p, dtype=np.float64) for p in P]
+    n = len(P)
+
+    def nrm(a, b):
+        e = P[b] - P[a]
+        L = np.linalg.norm(e)
+        if L < 1e-12:
+            return None
+        v = np.cross(e / L, d)
+        return v / np.linalg.norm(v)
+
+    def edge(i, step):                      # the first non-degenerate edge from CV i forwards (+1) / backwards (-1)
+        j = i
+        for _ in range(n):
+            k = j + step
+            if closed:
+                k %= n
+            elif not 0 <= k < n:
+                return None
+            v = nrm(j, k) if step > 0 else nrm(k, j)
+            if v is not None:
+                return v
+            j = k
+        return None
+
+    out = []
+    for i in range(n):
+        a, b = edge(i, -1), edge(i, 1)
+        if a is None and b is None:
+            out.append(P[i])
+            continue
+        if a is None or b is None:
+            out.append(P[i] + dist * (a if b is None else b))
+            continue
+        out.append(P[i] + dist * (a + b) / max(1.0 + float(a @ b), 1e-9))
+    return out
+
+
+def bevel_offset_hull(crv, d, dist, tol):
+    """Alias' Bevel offset of a curve of degree > 1 (alias_check/BEVEL_2027.md, E; exact against Alias 2027.1): the
+    curve's control polygon moved out by dist (_hull_offset; the offset uses the curve's knots). While some span's
+    offset is more than tol from the exact offset (C + dist n, n = C' x d, the same parameter) at one of its interior
+    sixths, every such span gets a knot at its worst sixth (the curve itself unchanged) and the offset is made again.
+    Returns (the refined curve, its offset)."""
+    from .curveedit import _is_periodic, insert_knot, insert_knot_periodic
+    sc = _sc()
+    d = np.asarray(d, dtype=np.float64)
+    c = (crv[0], [float(x) for x in crv[1]], [tuple(map(float, p)) for p in crv[2]], crv[3])
+    for _round in range(12):
+        deg, k, P, w = c
+        per = _is_periodic(c)
+        if per:
+            m = len(P) - deg
+            H = _hull_offset(P[:m], d, dist, True)
+            H = H + H[:deg]
+        else:
+            closed = np.linalg.norm(np.subtract(P[0], P[-1])) < 1e-9
+            if closed:
+                H = _hull_offset(P[:-1], d, dist, True)
+                H = H + [H[0]]
+            else:
+                H = _hull_offset(P, d, dist, False)
+        off = (deg, k, [tuple(map(float, h)) for h in H], w)
+        ks = sorted(set(x for x in k[deg:len(k) - deg]))
+        splits = []
+        for a, b in zip(ks, ks[1:]):
+            worst, at = -1.0, None
+            for j in range(1, 6):
+                u = a + (b - a) * j / 6.0
+                C, D = sc.curve_eval(c, u, 1)[:2]
+                n_ = np.cross(np.asarray(D, dtype=np.float64), d)
+                L = np.linalg.norm(n_)
+                if L < 1e-12:
+                    continue
+                e = float(np.linalg.norm(np.asarray(sc.curve_eval(off, u, 0)[0]) - (np.asarray(C) + dist * n_ / L)))
+                if e > worst:
+                    worst, at = e, u
+            if worst > tol and at is not None:
+                splits.append(at)
+        if not splits:
+            return c, off
+        for u in splits:
+            c = insert_knot_periodic(c, u) if per else _ins(c, u, insert_knot)
+    return c, off
+
+
+def _ins(c, u, insert_knot):
+    r = insert_knot(c, u)
+    return (r[0], [float(x) for x in r[1]], [tuple(map(float, p)) for p in r[2]], r[3])
+
+
 def bevel_pieces(crv, d, width, depth, extrude, double=True, corner="ARC", away=1.0):
     """Alias' Bevel for one closed curve: [(name, SurfT)] and the cap loops (front, back). The front bevel runs
     from the curve (at 0) out to the offset at the depth, the extrusion along d on the offset, the back bevel
@@ -1870,25 +1964,29 @@ def bevel_pieces(crv, d, width, depth, extrude, double=True, corner="ARC", away=
         if np.linalg.norm(V[0] - V[-1]) < 1e-9:
             V = V[:-1]
         inner, off = bevel_loop(V, d, width, away, corner)
-    else:
+    elif crv[3] is None or all(abs(float(x) - 1.0) < 1e-12 for x in crv[3]):
+        from .units import mm_per_unit
+        inner, off = bevel_offset_hull(crv, d, away * width, 0.1 / mm_per_unit())
+    else:                                   # rational curves: Surfcore's own offset (not compared with Alias)
         from .curveedit import _length
         inner = crv
         cands = [_sc().curve_offset(crv, s * width, tuple(d)) for s in (1.0, -1.0)]
         off = (max if away > 0 else min)(cands, key=_length)
     z1, z2 = d * depth, d * (depth + extrude)
-    out = [("FrontBevel", ruled_cubic(inner, _moved_crv(off, z1)) if crv[0] == 1
+    same = len(inner[2]) == len(off[2]) and list(inner[1]) == list(off[1])
+    out = [("FrontBevel", ruled_cubic(inner, _moved_crv(off, z1)) if same
             else _sc().surface_skin([inner, _moved_crv(off, z1)])),
            ("Extrusion", ruled_linear(_moved_crv(off, z1), _moved_crv(off, z2)) if line else
-            ruled_cubic(_moved_crv(off, z1), _moved_crv(off, z2)) if crv[0] == 1
+            ruled_cubic(_moved_crv(off, z1), _moved_crv(off, z2)) if same
             else _sc().surface_extrude(_moved_crv(off, z1), tuple(z2 - z1)))]
     if double:
         z3 = d * (2 * depth + extrude)
-        out.append(("BackBevel", ruled_cubic(_moved_crv(off, z2), _moved_crv(inner, z3)) if crv[0] == 1
-                    else _sc().surface_skin([_moved_crv(off, z2), _moved_crv(crv, z3)])))
-        back = _moved_crv(crv, z3)
+        out.append(("BackBevel", ruled_cubic(_moved_crv(off, z2), _moved_crv(inner, z3)) if same
+                    else _sc().surface_skin([_moved_crv(off, z2), _moved_crv(inner, z3)])))
+        back = _moved_crv(inner, z3)
     else:
         back = _moved_crv(off, z2)
-    return out, crv, back
+    return out, inner, back
 
 
 class SURFCORE_OT_bevel(bpy.types.Operator):

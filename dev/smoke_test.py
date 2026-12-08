@@ -1648,6 +1648,22 @@ def t_bevel():
     ok = (r == {'FINISHED'} and len(new) == 10 and bh is not None and bo is not None
           and np.abs(bh[0] - (19, 9, -12)).max() < 1e-3 and np.abs(bh[1] - (41, 31, 0)).max() < 1e-3
           and np.abs(bo[0] - (-1, -1, 0)).max() < 1e-3 and np.abs(bo[1] - (61, 41, 12)).max() < 0.35)
+    # E: a closed cubic (alias_check/BEVEL_2027.md): the curve refined (knots 2 1/3, 5 5/36, 5 5/6), the offset edge
+    # its control polygon moved out by the width (miter points), CVs as Alias
+    se = sys.modules[M + ".surfedit"]
+    pe = ce.close_curve((3, [0.0, 0, 0, 0, 1, 2, 3, 4, 4, 4, 4], [(x * k, y * k, 0.0) for x, y in
+                         ((0, 0), (40, -20), (90, 0), (100, 50), (50, 80), (0, 60), (-10, 20))], None))
+    pcs, _f, _b = se.bevel_pieces(pe, (0, 0, 1), 1 * k, 1 * k, 10 * k, True, "ARC", 1.0)
+    FB = dict(pcs)["FrontBevel"]
+    G = np.array(FB[6]).reshape(FB[4], FB[5], 3) / k
+    rowA0 = [(11.11111, -5.55556), (40, -20), (90, 0), (97.77778, 38.88889), (77.77778, 63.33333), (44.44444, 77.77778),
+             (0, 60), (-7.12963, 31.48148), (-6.28086, 13.99691), (-2.84722, 6.85185)]
+    rowA3 = [(10.5456, -6.39083), (39.95444, -21.09526), (90.87434, -0.7273), (98.85106, 39.15628), (78.39806, 64.1544),
+             (44.45983, 78.86096), (-0.84613, 60.73858), (-8.13562, 31.58063), (-7.26987, 13.74623), (-3.66161, 6.23779)]
+    kin = sorted(set(round(x, 5) for x in FB[2] if 0 < x < 7))
+    errE = (float(np.abs(G[:10, 0, :2] - rowA0).max()), float(np.abs(G[:10, 3, :2] - rowA3).max())) if FB[4] == 13 else (-1, -1)
+    check("Bevel E as Alias: a closed cubic refined where the hull offset misses 0.1 mm, the offset its moved control polygon",
+          FB[4] == 13 and kin == [1, 2, 2.33333, 3, 4, 5, 5.13889, 5.83333, 6] and max(errE) < 2e-4, (kin, errE))
     check("Bevel D as Alias: a curve inside another is bevelled on its own (outward, along -z when clockwise), 10 surfaces",
           ok, (len(new), None if bh is None else (bh[0].round(3).tolist(), bh[1].round(3).tolist())))
 
