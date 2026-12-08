@@ -2,7 +2,7 @@
 <rect width='1216' height='326' rx='10' fill='#f6f8fa' stroke='#d0d7de'/>
 <text x='12' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='15' font-weight='600' fill='#1f2328'>Pick</text>
 <text x='202' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='12' fill='#59636e'>28 tools</text>
-<g transform='translate(904,12)'><rect x='0.0' y='0' width='225.0' height='12' fill='#1a9850'><title>Built and checked: 21</title></rect><rect x='225.0' y='0' width='64.3' height='12' fill='#91cf60'><title>Prototype, smoke-tested: 6</title></rect><rect x='289.3' y='0' width='10.7' height='12' fill='#fc8d59'><title>Partly built: 1</title></rect></g>
+<g transform='translate(904,12)'><rect x='0.0' y='0' width='225.0' height='12' fill='#1a9850'><title>Built and checked: 21</title></rect><rect x='225.0' y='0' width='53.6' height='12' fill='#91cf60'><title>Prototype, smoke-tested: 5</title></rect><rect x='278.6' y='0' width='21.4' height='12' fill='#fc8d59'><title>Partly built: 2</title></rect></g>
 <g><title>Nothing: Built and checked, v0.124.0</title><rect x='12' y='34' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='22' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Nothing</text>
 <text x='22' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.124.0 · Alias</text></g>
@@ -21,9 +21,9 @@
 <g><title>Pick Reference: Prototype, smoke-tested, v0.143.0</title><rect x='12' y='82' width='232' height='40' rx='6' fill='#91cf60'/>
 <text x='22' y='99' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Pick Reference</text>
 <text x='22' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.143.0</text></g>
-<g><title>Edit Point: Prototype, smoke-tested, v0.41.0</title><rect x='252' y='82' width='232' height='40' rx='6' fill='#91cf60'/>
-<text x='262' y='99' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Edit Point</text>
-<text x='262' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.41.0</text></g>
+<g><title>Edit Point: Partly built, v0.188.0</title><rect x='252' y='82' width='232' height='40' rx='6' fill='#fc8d59'/>
+<text x='262' y='99' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a1400'>Edit Point</text>
+<text x='262' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.188.0 · Alias</text></g>
 <g><title>CV: Built and checked, v0.124.0</title><rect x='492' y='82' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='502' y='99' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>CV</text>
 <text x='502' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.124.0 · Alias</text></g>
