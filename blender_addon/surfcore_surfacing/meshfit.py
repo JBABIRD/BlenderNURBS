@@ -13,7 +13,7 @@ import json
 import bmesh
 import bpy
 import numpy as np
-from bpy.props import BoolProperty, FloatProperty, IntProperty
+from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty
 
 
 def _basis(k, p, ts):
@@ -75,11 +75,12 @@ def plane_frame(P):
     return c, vt[0], vt[1], vt[2]
 
 
-def fit_patch(P, uv, deg, su, sv, smooth):
+def fit_patch(P, uv, deg, su, sv, smooth, corners=None):
     """Least-squares tensor B-spline through points P at parameters uv (both in [0,1]), with a small
-    second-difference penalty. Returns the control net (nu, nv, 3)."""
-    ku, kv = _knots(deg, su), _knots(deg, sv)
-    Bu, Bv = _basis(ku, deg, uv[:, 0]), _basis(kv, deg, uv[:, 1])
+    second-difference penalty. `deg`: one degree or (u degree, v degree). Returns the control net (nu, nv, 3)."""
+    du, dv = deg if isinstance(deg, (tuple, list)) else (deg, deg)
+    ku, kv = _knots(du, su), _knots(dv, sv)
+    Bu, Bv = _basis(ku, du, uv[:, 0]), _basis(kv, dv, uv[:, 1])
     nu, nv = Bu.shape[1], Bv.shape[1]
     A = (Bu[:, :, None] * Bv[:, None, :]).reshape(len(P), nu * nv)
     AtA = A.T @ A
@@ -96,7 +97,16 @@ def fit_patch(P, uv, deg, su, sv, smooth):
                 D.append(r)
     R = np.array(D) if D else np.zeros((1, nu * nv))
     lam = smooth * np.trace(AtA) / max(np.trace(R.T @ R), 1e-300)
-    Q = np.linalg.solve(AtA + lam * (R.T @ R) + 1e-12 * np.eye(nu * nv), A.T @ P)
+    M = AtA + lam * (R.T @ R) + 1e-12 * np.eye(nu * nv)
+    if corners is None:
+        Q = np.linalg.solve(M, A.T @ P)
+    else:                                   # the four corner CVs fixed (corners: (00, 0n, n0, nn) points)
+        fix = [0, nv - 1, (nu - 1) * nv, nu * nv - 1]
+        free = [i for i in range(nu * nv) if i not in fix]
+        Q = np.zeros((nu * nv, 3))
+        Q[fix] = np.asarray(corners, dtype=np.float64)
+        rhs = A.T @ P - M[:, fix] @ Q[fix]
+        Q[free] = np.linalg.solve(M[np.ix_(free, free)], rhs[free])
     dev = float(np.linalg.norm(A @ Q - P, axis=1).max())
     return Q.reshape(nu, nv, 3), ku, kv, dev
 
@@ -371,9 +381,18 @@ def _grid_params(surfs, layout, size, per_span):
     return np.array(P, dtype=np.float64), np.array(UV, dtype=np.float64)
 
 
-def combine_surfaces(surfs, tol, deg=3, max_spans=24, per_span=12, smoothing=1e-6):
-    """One surface for several surfaces with a four-sided outer border. Returns (SurfT, (su, sv), deviation)."""
+def combine_surfaces(surfs, tol, deg=3, max_spans=24, per_span=12, smoothing=1e-6, explicit=None):
+    """One surface for several surfaces with a four-sided outer border. Returns (SurfT, (su, sv), deviation).
+    explicit = (u degree, v degree, u spans, v spans): Alias' Explicit Control (one fit with these); None: degree
+    `deg`, the fewest spans within `tol`."""
     sc = _sc()
+    if explicit is not None:
+        deg = (int(explicit[0]), int(explicit[1]))
+        max_spans = max(int(explicit[2]), int(explicit[3]))
+    dd = deg if isinstance(deg, tuple) else (deg, deg)
+
+    def done(su, sv, at_cap):
+        return explicit is not None or at_cap         # explicit: one fit
     lay = grid_layout(surfs, max(tol * 10, 1e-6))
     if lay is not None:                       # pieces in a grid: their own parameters, mapped into their cells
         layout, (ncols, nrows) = lay
@@ -382,11 +401,15 @@ def combine_surfaces(surfs, tol, deg=3, max_spans=24, per_span=12, smoothing=1e-
         _u, keep = np.unique(np.round(P / q) * q, axis=0, return_index=True)
         P, uv = P[keep], uv[keep]
         cap = max(1, min(max_spans, int(np.sqrt(len(P)) / 3)))
-        su, sv = 1, 1
+        su, sv = (int(explicit[2]), int(explicit[3])) if explicit is not None else (1, 1)
+        corners = None
+        if explicit is not None:                     # Alias keeps the outer corners exactly
+            corners = [P[int(np.argmin(np.linalg.norm(uv - np.array(c), axis=1)))]
+                       for c in ((0, 0), (0, 1), (1, 0), (1, 1))]
         while True:
-            Q, ku, kv, dev = fit_patch(P, uv, deg, su, sv, smoothing)
-            S = (deg, deg, ku, kv, Q.shape[0], Q.shape[1], [tuple(map(float, x)) for x in Q.reshape(-1, 3)], None)
-            if dev <= tol or (su >= cap and sv >= cap):
+            Q, ku, kv, dev = fit_patch(P, uv, dd, su, sv, smoothing, corners)
+            S = (dd[0], dd[1], ku, kv, Q.shape[0], Q.shape[1], [tuple(map(float, x)) for x in Q.reshape(-1, 3)], None)
+            if dev <= tol or done(su, sv, su >= cap and sv >= cap):
                 return S, (su, sv), dev
             su, sv = min(su * 2, cap), min(sv * 2, cap)
     sides = outer_sides(surfs, max(tol * 10, 1e-6))
@@ -409,14 +432,16 @@ def combine_surfaces(surfs, tol, deg=3, max_spans=24, per_span=12, smoothing=1e-
     sv = max(1, max(len(set(sides[1][1])), len(set(sides[3][1]))) - 1)
     cap = max(1, min(max_spans, int(np.sqrt(len(P)) / 3)))
     su, sv = min(su, cap), min(sv, cap)
+    if explicit is not None:
+        su, sv = int(explicit[2]), int(explicit[3])
     while True:
-        Q, ku, kv, dev = fit_patch(P, uv, deg, su, sv, smoothing)
-        S = (deg, deg, ku, kv, Q.shape[0], Q.shape[1], [tuple(map(float, x)) for x in Q.reshape(-1, 3)], None)
+        Q, ku, kv, dev = fit_patch(P, uv, dd, su, sv, smoothing)
+        S = (dd[0], dd[1], ku, kv, Q.shape[0], Q.shape[1], [tuple(map(float, x)) for x in Q.reshape(-1, 3)], None)
         params = np.array([sc.surface_closest(S, tuple(p))[:2] for p in P])     # parameter correction
         uv = np.clip(params, 0.0, 1.0)
-        Q, ku, kv, dev = fit_patch(P, uv, deg, su, sv, smoothing)
-        S = (deg, deg, ku, kv, Q.shape[0], Q.shape[1], [tuple(map(float, x)) for x in Q.reshape(-1, 3)], None)
-        if dev <= tol or (su >= cap and sv >= cap):
+        Q, ku, kv, dev = fit_patch(P, uv, dd, su, sv, smoothing)
+        S = (dd[0], dd[1], ku, kv, Q.shape[0], Q.shape[1], [tuple(map(float, x)) for x in Q.reshape(-1, 3)], None)
+        if dev <= tol or done(su, sv, su >= cap and sv >= cap):
             return S, (su, sv), dev
         su, sv = min(su * 2, cap), min(sv * 2, cap)
 
@@ -427,10 +452,28 @@ class SURFCORE_OT_combine_surfaces(bpy.types.Operator):
     bl_idname = "surfcore.combine_surfaces"
     bl_label = "Combine Surfaces"
     bl_options = {'REGISTER', 'UNDO'}
+    spans_mode: EnumProperty(name="Spans", default="EXPLICIT", items=[
+        ("EXPLICIT", "Explicit Control", "The degrees and spans below (Alias' Explicit Control Options)"),
+        ("TOLERANCE", "Within tolerance", "Degree below, the fewest spans within the Tolerance (Surfcore)")])
+    u_degree: IntProperty(name="U Degree", default=3, min=1, max=9)
+    v_degree: IntProperty(name="V Degree", default=3, min=1, max=9)
+    u_spans: IntProperty(name="U Spans", default=3, min=1, max=100)
+    v_spans: IntProperty(name="V Spans", default=3, min=1, max=100)
     degree: IntProperty(name="Degree", default=3, min=2, max=7)
     tolerance: FloatProperty(name="Tolerance", default=0.0001, min=1e-9, unit='LENGTH', precision=5,
                              description="Largest distance from the input surfaces (0.1 mm)")
     keep_originals: BoolProperty(name="Keep Originals", default=True)
+
+    def draw(self, context):
+        lay = self.layout
+        lay.prop(self, "spans_mode")
+        if self.spans_mode == "EXPLICIT":
+            for p in ("u_degree", "v_degree", "u_spans", "v_spans"):
+                lay.prop(self, p)
+        else:
+            lay.prop(self, "degree")
+            lay.prop(self, "tolerance")
+        lay.prop(self, "keep_originals")
 
     def execute(self, context):
         from . import create_cage, is_surface, rebuild_display, surface_tuple
@@ -439,8 +482,10 @@ class SURFCORE_OT_combine_surfaces(bpy.types.Operator):
             self.report({'INFO'}, "Combine Surfaces: pick two or more surfaces that meet edge to edge")
             return {'CANCELLED'}
         try:
+            ex = ((self.u_degree, self.v_degree, self.u_spans, self.v_spans) if self.spans_mode == "EXPLICIT"
+                  else None)
             S, (su, sv), dev = combine_surfaces([surface_tuple(o, world=True) for o in obs], self.tolerance,
-                                                self.degree)
+                                                self.degree, explicit=ex)
         except (ValueError, np.linalg.LinAlgError) as e:
             self.report({'WARNING'}, f"Combine Surfaces: {e}")
             return {'CANCELLED'}
@@ -456,8 +501,8 @@ class SURFCORE_OT_combine_surfaces(bpy.types.Operator):
         ob.select_set(True)
         context.view_layer.objects.active = ob
         from .units import mm_per_unit
-        self.report({'WARNING'} if dev > self.tolerance else {'INFO'},
-                    f"Combine Surfaces: degree {self.degree}, {su} x {sv} spans, deviation "
+        self.report({'WARNING'} if dev > self.tolerance and self.spans_mode != "EXPLICIT" else {'INFO'},
+                    f"Combine Surfaces: degree {S[0]} x {S[1]}, {su} x {sv} spans, deviation "
                     f"{dev * mm_per_unit(context.scene):.4f} mm")
         return {'FINISHED'}
 
