@@ -46,3 +46,10 @@ Rule (A and B exact): every CV row j goes on by h D_j (D_j = the row's end deriv
 h = length / the mean of |D_j| over all CV rows (B: 20 / 105.0786 = 0.190334; A: 20 / 90.4736). The new span's
 parameter length is length / |D_0| (the v = 0 corner, whichever point of the edge was picked). Surfcore v0.196.0 builds
 Linear for surfaces this way (smoke test; Extend Type option of the surface Extend operator).
+
+Extrapolate on a two-span surface (2026-12-08): bicubic, u knots 0 0 0 1 2 2 2 (Alias' real knot vector), CVs
+(30 i, 30 j, z) with z rows [0 5 8 3] [4 12 10 6] [2 9 14 8] [0 6 10 5] [1 4 7 2], 20 mm on the u end: still 2 spans,
+the first two CV rows unchanged, the last span carried on to 2 + 0.221608 (the corner rule: 20 / 90.05 and 20 / 90.449),
+CV rows x 63.32414, 96.64827, 142.31805 (end row z 1.98126, 2.59124, 4.86907, -0.2182). Knots 0 0 0 0.5 1.110805 1.110805
+1.110805: the old range scaled to 0..1, the extension appended. Surfcore's core gives the same CVs (1e-5 mm); its knots
+are 0 0.450124 1 (the same ratio; the whole range normalised). Smoke test.

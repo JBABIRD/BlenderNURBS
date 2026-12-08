@@ -737,10 +737,22 @@ def _planar(sc, curves):
     allp = np.vstack([np.array(sc.curve_polyline(c, 96)) for c in curves])
     centre, nrm = sc.best_plane([tuple(p) for p in allp])
     centre, nrm = np.array(centre), np.array(nrm)
-    a = np.array([1.0, 0.0, 0.0]) if abs(nrm[0]) < 0.9 else np.array([0.0, 1.0, 0.0])
-    e1 = a - nrm * a.dot(nrm)
-    e1 /= np.linalg.norm(e1)
-    e2 = np.cross(nrm, e1)
+    # Alias 2027.1 (alias_check/SET_PLANAR_2027.md): the normal is the one the largest curve runs clockwise
+    # about; v follows world Y projected into the plane, u = v x normal (planes facing Y: u from X)
+    polys = [np.array(sc.curve_polyline(c, 96)) for c in curves]
+    areas = [float(np.dot(np.sum(np.cross(P, np.roll(P, -1, axis=0)), axis=0), nrm)) for P in polys]
+    if areas[int(np.argmax(np.abs(areas)))] > 0:
+        nrm = -nrm
+    Y = np.array([0.0, 1.0, 0.0])
+    if abs(nrm @ Y) < 0.9:
+        e2 = Y - nrm * (Y @ nrm)
+        e2 /= np.linalg.norm(e2)
+        e1 = np.cross(e2, nrm)
+    else:
+        X = np.array([1.0, 0.0, 0.0])
+        e1 = X - nrm * (X @ nrm)
+        e1 /= np.linalg.norm(e1)
+        e2 = np.cross(nrm, e1)
     xy = np.stack([(allp - centre) @ e1, (allp - centre) @ e2], axis=1)
     lo, hi = xy.min(axis=0), xy.max(axis=0)
     # exact extremes: refine each sampled extreme on the curve (golden section on the parameter)
@@ -769,9 +781,9 @@ def _planar(sc, curves):
                     hi[ax] = max(hi[ax], v)
                 else:
                     lo[ax] = min(lo[ax], v)
-    # Alias: the plane is the curves' bounding rectangle (degree 1 x 1, 1 x 1 spans; checked on a circle,
-    # alias_check/SET_PLANAR_2027.md); the trim curves run along its edges there.
-    pad = (hi - lo) * 1e-9 + 1e-12
+    # Alias: the plane is the curves' bounding rectangle grown by 0.5 % of its size on each side (degree 1 x 1,
+    # 1 x 1 spans; alias_check/SET_PLANAR_2027.md)
+    pad = (hi - lo) * 0.005 + 1e-12
     lo, hi = lo - pad, hi + pad
     c = lambda x, y: tuple(map(float, centre + e1 * x + e2 * y))
     surf = sc.bezier_surface(2, 2, [c(lo[0], lo[1]), c(lo[0], hi[1]), c(hi[0], lo[1]), c(hi[0], hi[1])])
