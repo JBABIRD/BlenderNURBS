@@ -6,12 +6,12 @@
 <g><title>Attach: Built and checked</title><rect x='12' y='34' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='22' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Attach</text>
 <text x='22' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked</text></g>
-<g><title>Detach: Prototype, smoke-tested, v0.189.0</title><rect x='252' y='34' width='232' height='40' rx='6' fill='#91cf60'/>
+<g><title>Detach: Prototype, smoke-tested, v0.190.0</title><rect x='252' y='34' width='232' height='40' rx='6' fill='#91cf60'/>
 <text x='262' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Detach</text>
-<text x='262' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.189.0 · Al…</text></g>
-<g><title>Insert: Prototype, smoke-tested, v0.189.0</title><rect x='492' y='34' width='232' height='40' rx='6' fill='#91cf60'/>
+<text x='262' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.190.0 · Al…</text></g>
+<g><title>Insert: Prototype, smoke-tested, v0.190.0</title><rect x='492' y='34' width='232' height='40' rx='6' fill='#91cf60'/>
 <text x='502' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Insert</text>
-<text x='502' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.189.0 · Al…</text></g>
+<text x='502' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.190.0 · Al…</text></g>
 <g><title>Extend: Built and checked, v0.31.0</title><rect x='732' y='34' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='742' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Extend</text>
 <text x='742' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.31.0 · Alias</text></g>
@@ -27,18 +27,18 @@
 <g><title>Symmetry Plane Align: Prototype, smoke-tested</title><rect x='492' y='82' width='232' height='40' rx='6' fill='#91cf60'/>
 <text x='502' y='99' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Symmetry Plane Align</text>
 <text x='502' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested</text></g>
-<g><title>Offset: Prototype, smoke-tested, v0.189.0</title><rect x='732' y='82' width='232' height='40' rx='6' fill='#91cf60'/>
+<g><title>Offset: Prototype, smoke-tested, v0.190.0</title><rect x='732' y='82' width='232' height='40' rx='6' fill='#91cf60'/>
 <text x='742' y='99' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Offset</text>
-<text x='742' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.189.0 · Al…</text></g>
-<g><title>Close: Prototype, smoke-tested, v0.189.0</title><rect x='972' y='82' width='232' height='40' rx='6' fill='#91cf60'/>
+<text x='742' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.190.0 · Al…</text></g>
+<g><title>Close: Prototype, smoke-tested, v0.190.0</title><rect x='972' y='82' width='232' height='40' rx='6' fill='#91cf60'/>
 <text x='982' y='99' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Close</text>
-<text x='982' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.189.0 · Al…</text></g>
+<text x='982' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.190.0 · Al…</text></g>
 <g><title>Query Edit: Partly built</title><rect x='12' y='130' width='232' height='40' rx='6' fill='#fc8d59'/>
 <text x='22' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a1400'>Query Edit</text>
 <text x='22' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built</text></g>
-<g><title>Smooth: Prototype, smoke-tested, v0.189.0</title><rect x='252' y='130' width='232' height='40' rx='6' fill='#91cf60'/>
+<g><title>Smooth: Prototype, smoke-tested, v0.190.0</title><rect x='252' y='130' width='232' height='40' rx='6' fill='#91cf60'/>
 <text x='262' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Smooth</text>
-<text x='262' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.189.0 · Al…</text></g>
+<text x='262' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.190.0 · Al…</text></g>
 <g><title>Patch Precision: Prototype, smoke-tested, v0.147.0</title><rect x='492' y='130' width='232' height='40' rx='6' fill='#91cf60'/>
 <text x='502' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Patch Precision</text>
 <text x='502' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.147.0</text></g>
