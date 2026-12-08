@@ -1631,6 +1631,25 @@ def t_bevel():
     lo, hi = round(float(min(z.min() for z in zs)), 3), round(float(max(z.max() for z in zs)), 3)
     check("Bevel (Alias): 5 surfaces, front at 0, 1 + 10 + 1 = 12 mm deep, caps trimmed", r == {'FINISHED'} and len(new) == 5
           and {lo, hi} in ({0.0, 12.0}, {0.0, -12.0}) and sum("sc_trim" in o for o in new) == 2, (lo, hi))
+    # D (alias_check/BEVEL_2027.md): a rectangle (counter-clockwise) with a square inside (clockwise): no hole, each
+    # curve bevelled on its own along its right-hand normal, offset outward, its own caps
+    kn = [0.0, 0, 1, 2, 3, 4, 4]
+    out = ce.new_curve(ctx, "SMOKE_bvout", (1, kn, [(x * k, y * k, 0.0) for x, y in ((0, 0), (60, 0), (60, 40), (0, 40), (0, 0))], None))
+    hol = ce.new_curve(ctx, "SMOKE_bvhole", (1, kn, [(x * k, y * k, 0.0) for x, y in ((20, 10), (20, 30), (40, 30), (40, 10), (20, 10))], None))
+    pick([out, hol])
+    r, new = _new_surface(bpy.ops.surfcore.bevel, sc_view=(0, 0, 1))
+    box = {}
+    for o in new:
+        P_ = np.array(st.surface_world(o.name)[6]) / k
+        key = "hole" if o.name.startswith("SMOKE_bvhole") else "out"
+        lo_, hi_ = box.get(key, (P_.min(axis=0), P_.max(axis=0)))
+        box[key] = (np.minimum(lo_, P_.min(axis=0)), np.maximum(hi_, P_.max(axis=0)))
+    bh, bo = box.get("hole"), box.get("out")
+    ok = (r == {'FINISHED'} and len(new) == 10 and bh is not None and bo is not None
+          and np.abs(bh[0] - (19, 9, -12)).max() < 1e-3 and np.abs(bh[1] - (41, 31, 0)).max() < 1e-3
+          and np.abs(bo[0] - (-1, -1, 0)).max() < 1e-3 and np.abs(bo[1] - (61, 41, 12)).max() < 0.35)
+    check("Bevel D as Alias: a curve inside another is bevelled on its own (outward, along -z when clockwise), 10 surfaces",
+          ok, (len(new), None if bh is None else (bh[0].round(3).tolist(), bh[1].round(3).tolist())))
 
 
 def t_variable_fillet():

@@ -513,7 +513,7 @@ class SURFCORE_OT_curve_rebuild(_Edit, bpy.types.Operator):
             except (ValueError, np.linalg.LinAlgError) as e:
                 self.report({'WARNING'}, f"{o.name}: {e}")
                 continue
-            msgs.append(f"{o.name}: degree {r[0]}, {len(set(r[1])) - 1} spans (was {len(set(c[1])) - 1})")
+            msgs.append(f"{o.name}: degree {r[0]}, {periodic_spans(r)} spans (was {periodic_spans(c)})")
             if self.keep_originals:
                 made.append(new_curve(context, "rebuildcurve", r, o))
             else:
