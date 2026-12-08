@@ -6039,6 +6039,14 @@ def t_offset_alias_exact():
     e4 = float(np.abs(P4[[1, 3]] - np.array([(328.3102, 13.0159), (371.6898, 13.0159)])).max()) if len(P4) == 5 else 1e9
     check("Curve & COS Offset Mode Explicit 3 / 2 spans: 5 CVs, Alias' CVs 1 and 3 within 0.012 mm", sp4 == 2 and e4 < 0.012,
           (sp4, e4))
+    # Offset Mode CV Offset (Alias 2027.1 UI, 2026-12-08): the original's knots, CVs 1 and 2 at 5 and 10 mm
+    e5 = []
+    for dd, want5 in ((5, [(318.0790, 5.0), (334.7716, 44.4259)]), (10, [(315.8805, 10.0), (329.7701, 48.7756)])):
+        r5, sp5, _d5 = ce.offset_cv_mode(B, dd * k, (0, 0, 1), 0.0025 * k)
+        P5 = np.array(r5[2])[:, :2] / k
+        e5.append(float(np.abs(P5[1:3] - np.array(want5)).max()) if len(P5) == 6 and sp5 == 3 else 1e9)
+    check("Curve & COS Offset Mode CV Offset: the original's 3 spans, Alias' CVs within 0.004 mm at 5 and 10 mm",
+          max(e5) < 0.004, e5)
 
 
 def t_cos_cos_trim():

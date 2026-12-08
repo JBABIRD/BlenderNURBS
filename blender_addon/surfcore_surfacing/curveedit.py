@@ -610,9 +610,75 @@ def offset_fit(crv, dist, normal, tol, nseg=6, mode="AUTOMATIC", degree=3, spans
         breaks.insert(j + 1, 0.5 * (breaks[j] + breaks[j + 1]))
 
 
+def offset_cv_mode(crv, dist, normal, stop, max_iter=200):
+    """Alias' Offset Mode CV Offset (alias_check/OFFSET_2027.md): the original's degree and knots; each CV is moved
+    until the result's point at the CV's Greville parameter lies at the offset distance from the original (measured
+    at its foot point there). Start: every CV moved by the distance along the normal at its Greville parameter, the
+    2nd and 2nd-last CVs onto the exact offset's end tangent lines (they then only slide along them); the ends are
+    the exact offset ends. Iterated (all CVs at once) until every error is below stop. Alias stops before this
+    converges, and its stop does not follow the deviation tolerance (same CVs at 0.1 and 0.01 mm); a stop at
+    0.0025 mm gives Alias' CVs within 0.003 mm at 5 and 10 mm on its test (fitted to those two results; converged:
+    0.006 / 0.010 mm). Returns (curve, spans, deviation from the true offset)."""
+    sc = _sc()
+    deg, kn, P0 = crv[0], [float(x) for x in crv[1]], np.asarray(crv[2], dtype=np.float64)
+    m = len(P0)
+    n = np.asarray(normal, dtype=np.float64)
+    n = n / np.linalg.norm(n)
+    g = [sum(kn[i + 1:i + deg + 1]) / deg for i in range(m)]
+
+    def frame(u):
+        p, d1 = sc.curve_eval(crv, float(u), 1)[:2]
+        t = np.asarray(d1, dtype=np.float64)
+        t = t / np.linalg.norm(t)
+        return np.asarray(p, dtype=np.float64), t, np.cross(n, t)
+
+    Q = P0.copy()
+    for i in range(m):
+        _p, _t, nn = frame(g[i])
+        Q[i] = P0[i] + dist * nn
+    p0, t0, n0 = frame(g[0])
+    p1, t1, n1 = frame(g[-1])
+    Q[0], Q[-1] = p0 + dist * n0, p1 + dist * n1
+    if m > 3:
+        Q[1] = Q[0] + np.dot(Q[1] - Q[0], t0) * t0
+        Q[-2] = Q[-1] + np.dot(Q[-2] - Q[-1], t1) * t1
+    for _it in range(max_iter):
+        cur = (deg, kn, [tuple(map(float, q)) for q in Q], crv[3])
+        new = Q.copy()
+        err = 0.0
+        for i in range(1, m - 1):
+            p = np.asarray(sc.curve_eval(cur, float(g[i]), 0)[0], dtype=np.float64)
+            tf = float(sc.curve_closest(crv, tuple(p))[0])
+            c, _t, nn = frame(tf)
+            e = dist - float(np.dot(p - c, nn))
+            err = max(err, abs(e))
+            v = e * nn
+            if i == 1 and m > 3:
+                v = np.dot(v, t0) * t0
+            elif i == m - 2 and m > 3:
+                v = np.dot(v, t1) * t1
+            new[i] = Q[i] + v
+        if err < stop:
+            break
+        Q = new
+    res = (deg, kn, [tuple(map(float, q)) for q in Q], crv[3])
+    ks = sorted(set(kn[deg:len(kn) - deg]))
+    dev = 0.0                      # as Automatic reports it: the distance to the original against the offset
+    for lo, hi in zip(ks, ks[1:]):
+        for u in np.linspace(lo, hi, 25):
+            p = np.array(sc.curve_eval(res, float(u), 0)[0])
+            q = np.array(sc.curve_closest(crv, tuple(p))[1])
+            dev = max(dev, abs(float(np.linalg.norm(p - q)) - abs(dist)))
+    return res, len(ks) - 1, dev
+
+
 def offset_curve(c, d, nrm, tol, mode="AUTOMATIC", degree=3, spans=1):
     """(offset curve, report) of a world-space curve: the tolerance fit for clamped curves, else the core's."""
     from .curves import _clamped
+    if _clamped(c[0], c[1]) and mode == "CV":
+        from .units import mm_per_unit
+        r, n, dev = offset_cv_mode(c, d, nrm, 0.0025 / mm_per_unit(bpy.context.scene))
+        return r, f"{n} span(s), deviation {{mm}} mm|{dev}"
     if _clamped(c[0], c[1]):
         r, n, dev = offset_fit(c, d, nrm, tol, mode=mode, degree=degree, spans=spans)
         return r, f"{n} span(s), deviation {{mm}} mm|{dev}"
@@ -655,6 +721,8 @@ class SURFCORE_OT_curve_offset(_Edit, bpy.types.Operator):
     mode: EnumProperty(name="Offset Mode", items=[
         ("AUTOMATIC", "Automatic", "As few spans as the deviation tolerance allows, starting from the original's "
                                    "spans (Alias default)"),
+        ("CV", "CV Offset", "The original's degree and knots, its CVs moved so that the curve keeps the distance "
+                            "at each CV's Greville point (the tolerance is not used)"),
         ("EXPLICIT", "Explicit", "The degree and number of spans given below"),
         ("ORIGINAL", "Original", "The original's degree and spans; the tolerance is not used")], default="AUTOMATIC")
     degree: IntProperty(name="Degree", default=3, min=1, max=9, description="Explicit mode (Alias default 3)")
@@ -712,7 +780,7 @@ class SURFCORE_OT_curve_offset(_Edit, bpy.types.Operator):
             lay.prop(self, "degree")
             lay.prop(self, "spans")
         col = lay.column()
-        col.active = self.mode == "AUTOMATIC"
+        col.active = self.mode in ("AUTOMATIC", "CV")      # Alias: active in CV Offset too (not used there)
         col.prop(self, "tolerance")
         lay.prop(self, "both")
         lay.prop(self, "history")

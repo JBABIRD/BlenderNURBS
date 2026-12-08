@@ -92,7 +92,15 @@ the original's knots; CVs (moved back) (300,5) (318.0790,5.0) (334.7716,44.4259)
 distance to the original runs from 4.46 to 5.12 mm. Not found: hull legs offset and intersected (2.1 mm off), CVs
 moved along the normal at their Greville point (1.4) or at their closest point (2.3), interpolation at the Greville
 points (1.9), least squares on the original's knots with end tangents kept (2.3, with parameter correction 0.9).
-Not built in Surfcore.
+Rule (agent study, 2026-12-08): Alias moves the CVs until the result's point at each CV's Greville parameter lies
+at distance d from the original (its foot point there); the 2nd and 2nd-last CVs stay on the offset's end tangent
+lines. Alias' result meets this within 0.0016 / 0.0005 mm at those parameters, so it stops before converging (the
+converged solution is 0.0055 mm from Alias' CVs). More measurements, same curve: Deviation Tolerance 0.01 gives the
+same CVs as 0.1 (the stop does not follow the tolerance); distance 10 mm: CVs (moved back) (315.8805,10)
+(329.7701,48.7756) (370.2299,48.7756) (384.1196,10). Surfcore v0.175.0 builds CV Offset with that iteration
+(start: CVs moved along their Greville normals, the 2nd / 2nd-last onto the end tangent lines; all CVs moved
+together by the error along the foot point's normal) stopped at 0.0025 mm: Alias' CVs within 0.0023 (5 mm) and
+0.0027 mm (10 mm). The stop is fitted to these two results; Alias' exact update and stop are not known.
 Surfcore v0.170.0 uses this rule; it splits the worst span at its middle in t (so a curve needing splits differs
 from Alias' by a fraction of a mm; B still gets 6 spans).
 
