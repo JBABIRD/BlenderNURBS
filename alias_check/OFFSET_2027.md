@@ -407,3 +407,26 @@ Max spans per direction (as the curve offset's Spans Max). Options restored (spa
 Surfcore v0.237.0: Max UV (Max 2 within 0.001 mm of Alias' 25 CVs; smoke test). Its Automatic on this patch splits
 the other half than Alias (the patch is symmetric, so both halves have the same worst deviation; Alias also does not
 split at the middle of the span: 0.649 / 0.759, Surfcore halves): 3 x 3 as Alias but other knots, not compared further.
+
+## Automatic: span splits at four tolerances (data offset_split_2027.json, 2026-12-09; rule still not found)
+
+Eight one-span cubics offset 5 mm at Deviation Tolerance 0.3 / 0.1 / 0.03 / 0.01 (all eight picked, the tool run
+once, the tolerance changed in its window; restored to 0.1). Offline study (helper agent, 2026-12-09):
+- With the breaks solved from Alias' data, the fit model reproduces all 32 results (CVs within 5e-4 mm, most 1e-5;
+  knots within 5e-6): samples per span min(6, 99 // spans) uniform in the original's t, the result's parameter
+  chained by the chord ratio, ends exact, the rest least squares.
+- The tolerance is checked on the geometric deviation at the samples (the distance to the original minus d); the
+  parametric residual contradicts 5 of the 32.
+- Alias splits one span at a time, the first failing one from the start (curve 7 at 0.1: the left span, 0.119,
+  although the right one is worse, 0.129).
+- The first split does not depend on the tolerance and is not the middle: t 0.3746 / 0.4658 / 0.4964 / 0.4009 /
+  0.5 (the symmetric curve) / 0.4023 / 0.4675, all at or below 0.5. Ruled out (0.03 .. 0.13 off in t): arc length,
+  offset arc length, turning, curvature-weighted medians and centroids, error maxima / zero crossings / medians /
+  centroids, optimal knots (least squares or minimax), balanced pieces, projections, flatness points, speed or
+  curvature extrema. Curve 4 shows the split ignores the error (0.5 would give 0.0044 mm, Alias' 0.4009 gives
+  0.0157).
+- Curves 3, 6, 7 cannot come from inserting Alias' final breaks one at a time into this model (curve 7's break 0.2575
+  at 0.03 lies in a span that never exceeds 0.0287): Alias' intermediate check differs, or splits depend on the
+  tolerance, or knots are removed later.
+- Close break pairs keep a constant gap in t per curve (curve 6: 0.000945 twice, curve 7: 0.000887).
+Surfcore's halving gets 19 of the 32 span counts (the agent's first-failing bisection 20): unchanged.

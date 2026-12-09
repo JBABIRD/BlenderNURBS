@@ -5,6 +5,9 @@ Pick a curve on a surface. A fillet leaves the surface tangentially, turns over 
 straight flange; the fillet and the flange are two surfaces (Alias: Fillet_srf degree 5 x 5, Flange_srf 5 x 1, U
 along the curve), and the fillet's contact line is left on the surface as a curve on surface.
 
+Explicit Control (Alias option): U degree along, V degree of the sections (3..6), Max Spans; spans along are halved
+from one as Alias does (alias_check/FILLET_FLANGE_2027.md).
+
 Each section lies in the plane across the curve. The profile starts at its contact on the surface, along the surface
 toward the curve, and turns toward the surface normal (Wall Flip: against it); Fillet Flip puts it on the other side
 of the curve (default: the side t x n, t the curve's direction, n the surface normal). Sections:
@@ -22,7 +25,7 @@ import math
 
 import bpy
 import numpy as np
-from bpy.props import BoolProperty, EnumProperty, FloatProperty
+from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty
 
 TOOL = "FILLETFLANGE"
 
@@ -67,6 +70,98 @@ def arc5(c, tau, nu, r, theta):
     return mk(0.5 * (lo + hi))
 
 
+def arc_n(c, tau, nu, r, theta, n):
+    """A circular arc of degree n (3..6) as Alias' Fillet Flange Explicit Control builds its sections: 5: arc5;
+    3: the cubic with arms 4/3 tan(theta/4) r (Alias exactly); 4, 6: curvature 1/r at both ends (6: arms
+    r theta / 6 as Alias), symmetric, the free CVs by least squares of the radial error (Alias' degree-6 CVs differ
+    by up to 0.003 mm, its curve and this one lie within 3e-6 mm of the circle)."""
+    if n == 5:
+        return arc5(c, tau, nu, r, theta)
+    c, tau, nu = (np.asarray(x, dtype=np.float64) for x in (c, tau, nu))
+    C = c + r * nu
+    E = C + r * (math.sin(theta) * tau - math.cos(theta) * nu)
+    t1 = math.cos(theta) * tau + math.sin(theta) * nu
+    n1 = (C - E) / r
+    if n == 3:
+        k = 4.0 / 3.0 * math.tan(0.25 * theta) * r
+        return np.array([c, c + k * tau, E - k * t1, E])
+    m = (c - C) + (E - C)
+    m /= np.linalg.norm(m)
+    ch = math.cos(0.5 * theta)
+    if n == 4:
+        def mk(x):
+            a = x[0]
+            h = 4.0 * a * a / (3.0 * r)
+            return np.array([c, c + a * tau, C + (r - h) / ch * m, E - a * t1, E])
+        x = np.array([r * theta / 4.0])
+    else:
+        a = r * theta / 6.0
+        h = 6.0 * a * a / (5.0 * r)
+
+        def mk(x):
+            return np.array([c, c + a * tau, c + x[0] * tau + h * nu, C + x[1] * m, E - x[0] * t1 + h * n1,
+                             E - a * t1, E])
+        P5 = arc5(c, tau, nu, r, theta)
+        x = np.array([2.0 * a, float((0.5 * P5[2] + 0.5 * P5[3] - C) @ m)])
+    ts = np.linspace(0.0, 1.0, 41)[1:-1]
+
+    def res(x):
+        P = mk(x)
+        return np.array([np.linalg.norm(_bezier(P, t) - C) - r for t in ts])
+    for _ in range(30):
+        f = res(x)
+        J = np.empty((len(ts), len(x)))
+        for j in range(len(x)):
+            dx = np.zeros_like(x)
+            dx[j] = 1e-7 * r
+            J[:, j] = (res(x + dx) - f) / dx[j]
+        step = np.linalg.lstsq(J, -f, rcond=None)[0]
+        x = x + step
+        if float(np.abs(step).max()) < 1e-13 * r:
+            break
+    return mk(x)
+
+
+def degree_change(P, n):
+    """A Bezier of degree n near P (other degree): raised exactly; lowered by least squares at uniform
+    parameters, the ends and end tangent directions kept."""
+    P = np.asarray(P, dtype=np.float64)
+    while len(P) - 1 < n:
+        m = len(P)
+        Q = np.empty((m + 1, P.shape[1]))
+        Q[0], Q[m] = P[0], P[-1]
+        for i in range(1, m):
+            Q[i] = i / m * P[i - 1] + (1.0 - i / m) * P[i]
+        P = Q
+    if len(P) - 1 == n:
+        return P
+    ts = np.linspace(0.0, 1.0, 4 * len(P) + 1)
+    target = np.array([_bezier(P, t) for t in ts])
+    d0 = P[1] - P[0]
+    d1 = P[-1] - P[-2]
+    d0 /= max(np.linalg.norm(d0), 1e-300)
+    d1 /= max(np.linalg.norm(d1), 1e-300)
+    B = np.array([[math.comb(n, i) * t ** i * (1 - t) ** (n - i) for i in range(n + 1)] for t in ts])
+    dim = P.shape[1]
+    # unknowns: arm lengths l0, l1, then the inner CVs 2 .. n-2
+    nin = n - 3
+    A = np.zeros((len(ts) * dim, 2 + nin * dim))
+    rhs = (target - np.outer(B[:, 0] + B[:, 1], P[0]) - np.outer(B[:, n] + B[:, n - 1], P[-1])).reshape(-1)
+    for k in range(dim):
+        A[k::dim, 0] = B[:, 1] * d0[k]
+        A[k::dim, 1] = -B[:, n - 1] * d1[k]
+        for i in range(nin):
+            A[k::dim, 2 + i * dim + k] = B[:, 2 + i]
+    x = np.linalg.lstsq(A, rhs, rcond=None)[0]
+    Q = np.empty((n + 1, dim))
+    Q[0], Q[n] = P[0], P[-1]
+    Q[1] = P[0] + x[0] * d0
+    Q[n - 1] = P[-1] - x[1] * d1
+    for i in range(nin):
+        Q[2 + i] = x[2 + i * dim: 2 + (i + 1) * dim]
+    return Q
+
+
 def _mid_radius(shape, corner):
     e1, e2 = np.array([1.0, 0.0]), np.array([math.cos(corner), math.sin(corner)])
     P = np.array([x * e1 + y * e2 for x, y in shape])
@@ -103,6 +198,14 @@ class Section:
         e2 = math.cos(theta) * tau + math.sin(theta) * nu
         return np.array([k + D * (-x * tau + y * e2) for x, y in sh])
 
+    def out(self, cv, c, tau, nu, theta, dv):
+        """The section's CVs in the surface's V degree dv (Explicit Control; 5 = cv)."""
+        if dv == 5:
+            return cv
+        if self.kind == "G1_CIRCULAR":
+            return arc_n(c, tau, nu, self.r, theta, dv)
+        return degree_change(cv, dv)
+
     def width(self, theta):
         """Width of the flat fillet across the wall (contact to end)."""
         return self.distance(theta) * (1.0 + math.cos(theta))
@@ -130,19 +233,39 @@ def _basis(knots, deg, xs):
     return out
 
 
-def _fit_tracks(params, tracks, spans, deg=5):
-    """CV tracks (stations x K x 3) fitted along by degree `deg` with uniform spans, first and last rows exact:
-    (knots, CV rows)."""
-    knots = [0.0] * (deg + 1) + [i / spans for i in range(1, spans)] + [1.0] * (deg + 1)
+def _fit_tracks(params, tracks, inner, deg=5):
+    """CV tracks (stations x K x 3) fitted along by degree `deg` with the interior knots `inner` (in 0..1), first
+    and last rows exact: (knots, CV rows)."""
+    knots = [0.0] * (deg + 1) + [float(x) for x in inner] + [1.0] * (deg + 1)
     A = _basis(knots, deg, params)
     T = np.asarray(tracks, dtype=np.float64)
     N, K = T.shape[0], T.shape[1]
     flat = T.reshape(N, -1)
     first, last = flat[0], flat[-1]
     R = flat - np.outer(A[:, 0], first) - np.outer(A[:, -1], last)
-    inner = np.linalg.lstsq(A[:, 1:-1], R, rcond=None)[0] if A.shape[1] > 2 else np.zeros((0, flat.shape[1]))
-    C = np.vstack([first, inner, last]).reshape(-1, K, 3)
+    inner_cv = np.linalg.lstsq(A[:, 1:-1], R, rcond=None)[0] if A.shape[1] > 2 else np.zeros((0, flat.shape[1]))
+    C = np.vstack([first, inner_cv, last]).reshape(-1, K, 3)
     return knots, C
+
+
+def halving_spans(fit_err, tol, max_spans):
+    """Alias' span rule along Fillet Flange (alias_check/FILLET_FLANGE_2027.md, Explicit Control): start with one
+    span; each round halves every span whose error exceeds tol, left to right, until Max Spans is reached.
+    fit_err(inner) -> per-span errors. Returns the interior knots and the log of rounds."""
+    inner, log = [], []
+    while True:
+        errs = fit_err(inner)
+        log.append([round(float(e), 6) for e in errs])
+        bounds = [0.0] + inner + [1.0]
+        n = len(bounds) - 1
+        new = list(inner)
+        for i, e in enumerate(errs):
+            if e > tol and n < max_spans:
+                new.append(0.5 * (bounds[i] + bounds[i + 1]))
+                n += 1
+        if len(new) == len(inner):
+            return inner, log
+        inner = sorted(new)
 
 
 def fillet_flange(sc, S, crv, opts, tol, stations=81):
@@ -157,7 +280,11 @@ def fillet_flange(sc, S, crv, opts, tol, stations=81):
     side = -1.0 if opts.get("fillet_flip") else 1.0
     upsign = -1.0 if opts.get("wall_flip") else 1.0
     shift = opts.get("shift", "FLANGE_FILLET")
-    tube = bool(opts.get("tube"))               # Tube Flange: the section starts on the curve, toward n x t
+    tube = bool(opts.get("tube"))
+    explicit = bool(opts.get("explicit"))       # Explicit Control: degrees along (U) and across (V), Max Spans
+    du = int(opts.get("u_degree", 5)) if explicit else 5
+    dv = int(opts.get("v_degree", 5)) if explicit else 5
+    max_spans = int(opts.get("max_spans", 100)) if explicit else 100               # Tube Flange: the section starts on the curve, toward n x t
     d90 = sec.distance(0.5 * math.pi)
     delta = 0.0
     if shift == "FILLET":
@@ -228,7 +355,7 @@ def fillet_flange(sc, S, crv, opts, tol, stations=81):
             e = cv[-1]
             d2 = math.cos(theta) * tau + math.sin(theta) * up
             u0, v0, _dS = sc.surface_closest(S, tuple(map(float, p)))
-            return cv, (e, e + d2 * L), (u0, v0), p, True
+            return sec.out(cv, p, tau, up, theta, dv), (e, e + d2 * L), (u0, v0), p, True
         s0, s1 = d90, d90 * 1.01 + eps
         f0, f1 = touch(p, t, n, sd, s0), touch(p, t, n, sd, s1)
         for _ in range(40):                    # secant: the section touching the wall
@@ -242,7 +369,7 @@ def fillet_flange(sc, S, crv, opts, tol, stations=81):
         e = cv[-1]
         d2 = math.cos(theta) * tau + math.sin(theta) * nu
         u0, v0, dS = sc.surface_closest(S, tuple(map(float, c)))
-        return cv, (e, e + d2 * L), (u0, v0), c, dS < 1e-6 * (1.0 + Lc)
+        return sec.out(cv, c, tau, nu, theta, dv), (e, e + d2 * L), (u0, v0), c, dS < 1e-6 * (1.0 + Lc)
 
     def crossing(s_in, s_out):
         for _ in range(40):
@@ -261,36 +388,56 @@ def fillet_flange(sc, S, crv, opts, tol, stations=81):
     k0, k1 = inside[0], inside[-1]
     sa = crossing(float(probe[k0]), float(probe[k0 - 1])) if k0 > 0 else 0.0
     sb = crossing(float(probe[k1]), float(probe[k1 + 1])) if k1 < len(probe) - 1 else Lc
-    ss = np.linspace(sa, sb, stations)
-    rows = [station(float(s)) for s in ss]
-    params = (ss - sa) / max(sb - sa, 1e-300)
-    fil = np.array([r[0] for r in rows])
-    fl = np.array([r[1] for r in rows])
+    span = max(sb - sa, 1e-300)
+    table = {}                                  # station parameter (0..1) -> row
+
+    def rows_at(ps):
+        for q in ps:
+            q = round(float(q), 12)
+            if q not in table:
+                table[q] = station(sa + q * span)
+
+    rows_at(np.linspace(0.0, 1.0, stations))
     xs = np.linspace(0.0, 1.0, 11)
-    exact = np.array([[_bezier(cv, x) for x in xs] for cv in fil])
-    best = None
-    for spans in range(1, max(1, (stations - 6) // 3) + 1):
-        knots, C = _fit_tracks(params, fil, spans)
-        A = _basis(knots, 5, params)
+
+    def tracks():
+        ps = sorted(table)
+        rows = [table[q] for q in ps]
+        return np.array(ps), np.array([r[0] for r in rows]), np.array([r[1] for r in rows]), rows
+
+    def fit(inner):
+        bounds = [0.0] + list(inner) + [1.0]
+        for b0, b1 in zip(bounds[:-1], bounds[1:]):   # enough stations in every span
+            rows_at(np.linspace(b0, b1, du + 4))
+        params, fil, fl, _rows = tracks()
+        knots, C = _fit_tracks(params, fil, inner, du)
+        A = _basis(knots, du, params)
         got = np.einsum('ij,jkl->ikl', A, C)
+        exact = np.array([[_bezier(cv, x) for x in xs] for cv in fil])
         pts = np.array([[_bezier(cv, x) for x in xs] for cv in got])
-        dev = float(np.max(np.linalg.norm(pts - exact, axis=2)))
+        dev = np.max(np.linalg.norm(pts - exact, axis=2), axis=1)
+        G = None
         if L > 0.0:
-            _k, G = _fit_tracks(params, fl, spans)
-            dev = max(dev, float(np.max(np.linalg.norm(np.einsum('ij,jkl->ikl', A, G) - fl, axis=2))))
-        else:
-            G = None
-        best = (spans, knots, C, G, dev)
-        if dev <= tol:
-            break
-    spans, knots, C, G, dev = best
-    nu_ = spans + 5
-    F = (5, 5, list(knots), [0.0] * 6 + [1.0] * 6, nu_, 6, [tuple(map(float, q)) for row in C for q in row], None)
-    Fl = None if G is None else (5, 1, list(knots), [0.0, 0.0, 1.0, 1.0], nu_, 2,
+            _k, G = _fit_tracks(params, fl, inner, du)
+            dev = np.maximum(dev, np.max(np.linalg.norm(np.einsum('ij,jkl->ikl', A, G) - fl, axis=2), axis=1))
+        idx = np.clip(np.searchsorted(bounds, params, side="right") - 1, 0, len(bounds) - 2)
+        errs = [float(dev[idx == i].max()) if np.any(idx == i) else 0.0 for i in range(len(bounds) - 1)]
+        return knots, C, G, errs
+
+    # Alias' split tolerance is not known: 5 x the position tolerance reproduces its 2 spans (degree 5) and
+    # 4 spans (degree 4) on alias_check's doubly curved test, not its 6 (degree 3), 1 (degree 6) or 12 (degree 2)
+    inner, log = halving_spans(lambda inn: fit(inn)[3], 5.0 * tol, max_spans)
+    knots, C, G, errs = fit(inner)
+    rows = tracks()[3]
+    spans = len(inner) + 1
+    nu_ = spans + du
+    F = (du, dv, list(knots), [0.0] * (dv + 1) + [1.0] * (dv + 1), nu_, dv + 1,
+         [tuple(map(float, q)) for row in C for q in row], None)
+    Fl = None if G is None else (du, 1, list(knots), [0.0, 0.0, 1.0, 1.0], nu_, 2,
                                  [tuple(map(float, q)) for row in G for q in row], None)
     return {"fillet": F, "flange": Fl, "contact_uv": [r[2] for r in rows], "contact_pts": [tuple(map(float, r[3]))
                                                                                          for r in rows],
-            "spans": spans, "dev": dev}
+            "spans": spans, "dev": max(errs), "split_log": log}
 
 
 def tube_flange(sc, S, crv, radius, sweep, length, flange, flip, side, tol):
@@ -309,7 +456,8 @@ def _tol():
 
 def opts_of(spec):
     return {k: spec[k] for k in ("continuity", "radius", "center_radius", "form", "sweep", "length", "flange", "shift",
-                                 "fillet_flip", "wall_flip") if k in spec}
+                                 "fillet_flip", "wall_flip", "explicit", "u_degree", "v_degree", "max_spans")
+            if k in spec}
 
 
 def compute_build(sc, curves, surfs, spec):
@@ -345,6 +493,13 @@ class SURFCORE_OT_fillet_flange(bpy.types.Operator):
     sweep: FloatProperty(name="Sweep Angle", default=90.0, min=1.0, max=179.0)
     flange: BoolProperty(name="Create Flange", default=True)
     length: FloatProperty(name="Length", default=0.01, min=0.0, unit='LENGTH', description="Alias: 10 mm")
+    explicit: BoolProperty(name="Explicit Control", default=False,
+                           description="Choose the degrees along and across and the most spans along (Alias option)")
+    u_degree: IntProperty(name="(Length) U Degree", default=5, min=1, max=9, description="Degree along the curve")
+    v_degree: IntProperty(name="(Section) V Degree", default=5, min=3, max=6,
+                          description="Degree of the sections (Alias: 3 to 6)")
+    max_spans: IntProperty(name="Max. Spans", default=100, min=1, max=1000,
+                           description="Most spans along: spans are halved until within tolerance or this many")
 
     @classmethod
     def poll(cls, context):
@@ -368,6 +523,11 @@ class SURFCORE_OT_fillet_flange(bpy.types.Operator):
         col.prop(self, "flange")
         if self.flange:
             col.prop(self, "length")
+        col.prop(self, "explicit")
+        if self.explicit:
+            col.prop(self, "u_degree")
+            col.prop(self, "v_degree")
+            col.prop(self, "max_spans")
 
     def execute(self, context):
         from . import create_cage, is_surface, rebuild_display, remember_selection, sc
@@ -383,6 +543,8 @@ class SURFCORE_OT_fillet_flange(bpy.types.Operator):
         opts = {"continuity": self.continuity, "radius": self.radius, "center_radius": self.center_radius,
                 "form": self.form, "sweep": self.sweep, "length": self.length, "flange": self.flange,
                 "shift": self.shift, "fillet_flip": self.fillet_flip, "wall_flip": self.wall_flip}
+        if self.explicit:
+            opts.update(explicit=True, u_degree=self.u_degree, v_degree=self.v_degree, max_spans=self.max_spans)
         made, notes = [], []
         for crv in curves:
             so = None

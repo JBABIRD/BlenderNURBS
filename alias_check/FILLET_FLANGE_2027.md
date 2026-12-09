@@ -54,3 +54,27 @@ Wall Type Draft, Wall Angle, Flange Type Parting line, Explicit Control, the Spe
 radius. Not compared: G1 Tangent / G2 Curvature and the shift methods on curved surfaces (there Surfcore shifts the
 contact by the flat profile's width; G2 sections do not take the surface's curvature), Create Flange off with
 Flange+Fillet (Surfcore then shifts by the fillet only).
+
+## Explicit Control (Alias 2027.1, 2026-12-09; data fillet_flange_explicit_2027.json)
+
+Options (Explicit Control on): (Length) U Degree 5, (Section) V Degree 5, Max. Spans 100. V Degree takes 3 .. 6
+(2 becomes 3, 7 becomes 6); U Degree took 1 .. 9. Also in the window: Surface Structure (Surface Type Multiple
+surfaces, Bezier Surfaces off, Short Edge Tolerance 0.01). Test 2 (doubly curved plate), G1 Circular defaults:
+- Sections: V 3 is one cubic span, the standard arc: arms 4/3 tan(sweep / 4) r (first row exact to 1.3e-6 mm).
+  V 6: arms r sweep / 6 and curvature 1/r at both ends (as the degree-5 arc), but not the degree-5 arc raised (0.0036
+  mm off) and not symmetric (second-CV tangential excess 0.00103 / 0.00241): a fit of the free CVs; its curve lies
+  within 3e-6 mm of the circle.
+- Spans along are halved from one span: each round halves every span that fails the tolerance, left to right,
+  until Max. Spans (U 3: breaks 1/8 1/4 1/2 3/4 7/8; Max 5: 1/8 1/4 1/2 3/4; Max 4: 1/4 1/2 3/4; Max 3: 1/4 1/2).
+  U 1: 100 spans (cap); U 2: 12 (1/16 .. 7/8); U 3: 6; U 4: 4 (quarters); U 5: 2 (as with Explicit Control off);
+  U 6, 7, 9: 1. V 3 with U 3 or 5 gives the same breaks as V 5.
+- The tolerance and error measure are not found: with Surfcore's fit (least squares of the CV tracks, rows at the
+  ends exact) no single tolerance gives all of these counts, whatever the measure (section points, CVs, edges,
+  flange end, RMS; dense stations or 4 .. 11 samples per span): U 2's eighths need a split at 0.0180 mm and none at
+  0.0187, U 3 needs a tolerance below 0.049 and U 5 one above.
+
+Surfcore v0.238.0: Explicit Control with these options; V 3 the cubic arc, V 6 G2 ends with arms r sweep / 6 and the
+middle CVs by least squares of the radial error (within 0.0008 mm of Alias' CVs), V 4 likewise (not compared with
+Alias); G1 Tangent / G2 Curvature sections of other degrees: degree raised exactly or lowered by least squares (not
+compared). Along: Alias' halving with 5 x the position tolerance (0.05 mm): Alias' counts for U 4 and U 5 (also with
+Explicit Control off: 2 spans, before 4), not for U 2 / 3 / 6.
