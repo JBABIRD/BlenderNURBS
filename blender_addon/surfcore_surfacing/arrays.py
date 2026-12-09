@@ -30,10 +30,13 @@ Placement:
                    (Fit to Circle: 360 / Number). Center Original: the original is the centre and the rings go round
                    it (5 rings incl. the centre x 5: 20 copies); off: the original is on the first ring, the centre
                    Radial Spacing (+ Offset) away along -Axis 1
-    Path Array     copies at equal arc-length distances along each curve (Spacing, or Number over Start..End);
-                   the reference pivot goes onto the curve; Orientation Tangent: world X turned onto the tangent;
-                   Normal: world X / Z onto the curve's rotation-minimising frame (Z: the plane normal of a planar
-                   curve, else world Z made perpendicular; on a curve on surface the surface normal);
+    Path Array     copies along each curve, the reference pivot on the curve (as Alias 2027.1): Spacing steps that
+                   arc length from Start, Number spreads them from Start to End (ends included); Start / End are
+                   curve parameters; Scale runs linearly from 1 to Scale over the copies; Orientation Normal: X
+                   along the tangent, Y against the up vector (the plane normal of a planar curve, else world Z
+                   made perpendicular, carried on the rotation-minimising frame; on a curve on surface the surface
+                   normal), Z across; Tangent: turned with the tangent since the path's start; None: only moved;
+                   Position in that frame; Rotation + k x Incremental Rotation in the copy's own axes;
                    Chain Select: the curves as one path
     Surface Array  a Primary row of Number copies from Start to End along one direction of the surface (V for
                    Direction U, else U) through the middle of the other, and from each of them Secondary rows of
@@ -179,19 +182,28 @@ def array_placements(o, pivot):
     def at(q, R, s):                      # the pivot to q, turned by R, scaled by s about the pivot
         return _T(q) @ _R3(R) @ _S(s) @ _T(-p0)
     out = []
+
+    def lin(k, n, sc):                    # Alias: the scale runs linearly from 1 to Scale over the Number
+        return 1.0 + (sc - 1.0) * k / (n - 1) if n > 1 else 1.0
+
+    def alt(k, sc):                       # with the other direction's Stagger: 1 and Scale in turn
+        return sc if k % 2 else 1.0
+
+    def shear(k, off, stagger):           # Offset: k x Offset, with Stagger Offset on every other one
+        return off * (k % 2 if stagger else k)
+
+    def dist(k, spacing, scale_of):       # distance of step k; Scale Position: gaps x the mean scale beside them
+        if not o["scale_position"]:
+            return spacing * k
+        return sum(spacing * 0.5 * (scale_of(m - 1) + scale_of(m)) for m in range(1, k + 1))
     if o["mode"] == "LINEAR":
         n1, n2 = max(1, o["number_1"]), max(1, o["number_2"])
 
-        def lin(k, n, s):                 # Alias: the scale runs linearly from 1 to Scale over the Number
-            return 1.0 + (s - 1.0) * k / (n - 1) if n > 1 else 1.0
+        def sc1(a):
+            return alt(a, o["scale_1"]) if o["stagger_2"] else lin(a, n1, o["scale_1"])
 
-        def dist(k, n, s, spacing):       # distance of copy k from the original along its axis
-            if not o["scale_position"]:
-                return spacing * k
-            return sum(spacing * 0.5 * (lin(m - 1, n, s) + lin(m, n, s)) for m in range(1, k + 1))
-
-        def shear(k, off, stagger):
-            return off * (k % 2 if stagger else k)
+        def sc2(b):
+            return alt(b, o["scale_2"]) if o["stagger_1"] else lin(b, n2, o["scale_2"])
         r1 = range(-(n1 - 1), n1) if o["mirror_1"] else range(n1)
         r2 = range(-(n2 - 1), n2) if o["mirror_2"] else range(n2)
         for j in r2:
@@ -199,40 +211,34 @@ def array_placements(o, pivot):
                 if i == 0 and j == 0:
                     continue
                 a, b = abs(i), abs(j)
-                x = (1 if i >= 0 else -1) * dist(a, n1, o["scale_1"], o["spacing_1"]) + shear(b, o["offset_1"], o["stagger_1"])
-                y = (1 if j >= 0 else -1) * dist(b, n2, o["scale_2"], o["spacing_2"]) + shear(a, o["offset_2"], o["stagger_2"])
-                s = lin(a, n1, o["scale_1"]) * lin(b, n2, o["scale_2"])
-                out.append(((i, j), at(p0 + x * a1 + y * a2, np.eye(3), s)))
+                x = (1 if i >= 0 else -1) * dist(a, o["spacing_1"], sc1) + shear(b, o["offset_1"], o["stagger_1"])
+                y = (1 if j >= 0 else -1) * dist(b, o["spacing_2"], sc2) + shear(a, o["offset_2"], o["stagger_2"])
+                out.append(((i, j), at(p0 + x * a1 + y * a2, np.eye(3), sc1(a) * sc2(b))))
         return out
-    # radial: rings (Radial) of copies around (Angular)
-    fr = o["radial_scale"] if o["scale_position"] else 1.0
+    # radial (Alias 2027.1, alias_check/ARRAY_2027.md): ring m (1 .. ), copy k around it (0 .. ); Center Original:
+    # the original is the centre; off: it is copy 0 of ring 1, the centre Radial Spacing along +Axis 1 from it
+    nr, na = max(1, o["radial_number"]), max(1, o["angular_number"])
     centred = o["center_original"]
-
-    def radius(m):
-        return o["radial_offset"] + o["radial_spacing"] * _geo(m, fr)
-    nr = max(1, o["radial_number"])
     rings = range(1, nr) if centred else range(1, nr + 1)
-    C = p0 if centred else p0 - radius(1) * a1
-    r1 = radius(1)
+    C = p0 if centred else p0 + o["radial_spacing"] * a1
+    base = 0.0 if centred else 180.0
+
+    def rsc(j):
+        return alt(j, o["radial_scale"]) if o["angular_stagger"] else lin(j, nr, o["radial_scale"])
     for m in rings:
-        j = m if centred else m - 1             # ring index for Scale / Stagger
-        rm = radius(m)
-        n = max(1, o["angular_number"])
-        if o["grow_radially"] and abs(r1) > 1e-12:
-            n = max(1, int(round(o["angular_number"] * abs(rm) / abs(r1))))
-        if o["fit_to_circle"]:
-            step = 360.0 / n
-        else:
-            step = o["angle"] * (abs(r1) / abs(rm) if o["grow_radially"] and abs(rm) > 1e-12 else 1.0)
+        j = m if centred else m - 1            # steps from the original's ring
+        rm = dist(j, o["radial_spacing"], rsc) + (0.0 if centred else o["radial_spacing"])
+        n = na * m if o["grow_radially"] else na
+        step = 360.0 / n if o["fit_to_circle"] else (o["angle"] / m if o["grow_radially"] else o["angle"])
         for k in range(n):
             if not centred and m == 1 and k == 0:
                 continue                         # the original
-            th = o["angular_offset"] + k * step + (0.5 * step if o["radial_stagger"] and j % 2 else 0.0)
-            r = rm + (0.5 * o["radial_spacing"] if o["angular_stagger"] and k % 2 else 0.0)
+            th = base + k * step + shear(j, o["angular_offset"], o["angular_stagger"])
+            r = rm + shear(k, o["radial_offset"], o["radial_stagger"])
             R = _axis_angle(nrm, th)
             q = C + R @ (r * a1)
-            s = o["radial_scale"] ** j * o["angular_scale"] ** k
-            out.append(((m, k), at(q, R if o["rotate_duplicates"] else np.eye(3), s)))
+            s = rsc(j) * (alt(k, o["angular_scale"]) if o["radial_stagger"] else lin(k, n, o["angular_scale"]))
+            out.append(((m, k), at(q, _axis_angle(nrm, th - base) if o["rotate_duplicates"] else np.eye(3), s)))
     return out
 
 
@@ -289,6 +295,14 @@ class _CurveTable:
             u = min(max(u - f / sp, u0), u1)
         return float(u), i
 
+    def length_at(self, u):
+        """Arc length from the start to parameter u."""
+        u = min(max(float(u), float(self.u[0])), float(self.u[-1]))
+        i = int(np.clip(np.searchsorted(self.u, u) - 1, 0, len(self.u) - 2))
+        u0 = float(self.u[i])
+        m = 0.5 * (u0 + u)
+        return float(self.s[i]) + (u - u0) / 6.0 * (self._speed(u0) + 4 * self._speed(m) + self._speed(u))
+
     def start_up(self):
         """Up vector at the start: the plane normal of a planar curve, else world Z (Y, X) made perpendicular."""
         t0 = self.T[0]
@@ -322,6 +336,9 @@ class _CurveTable:
         p, t = np.array(d[0]), _unit(d[1])
         up = _reflect(self.P[i], self.T[i], self.R[i], p, t)
         return p, t, up
+
+
+_RX_M90 = np.array([[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0]])     # -90 deg about X
 
 
 def _reflect(x0, t0, r0, x1, t1):
@@ -402,7 +419,17 @@ def path_placements(o, pivot, path_names):
         lengths = [t.length for _ob, t in chain]
         total = float(sum(lengths))
         closed = float(np.linalg.norm(chain[0][1].P[0] - chain[-1][1].P[-1])) <= 1e-9 * max(total, 1e-12)
-        st = stations(total, o["start"], o["end"], o["specify"], o["number"], o["spacing"], o["range_fit"], closed)
+        def s_at(f):                      # Alias: Start / End are curve parameters (0..1), not length fractions
+            f = min(max(float(f), 0.0), 1.0) * len(chain)
+            i = min(int(f), len(chain) - 1)
+            tab = chain[i][1]
+            return float(sum(lengths[:i])) + tab.length_at(tab.u[0] + (f - i) * (tab.u[-1] - tab.u[0]))
+        fa, fb = (s_at(o["start"]) / total, s_at(o["end"]) / total) if total > 1e-15 else (0.0, 0.0)
+        # Alias: Number spreads the copies from Start to End (both ends included)
+        st = stations(total, fa, fb, o["specify"], o["number"], o["spacing"],
+                      o["range_fit"] or o["specify"] == "NUMBER", closed)
+        p_0, t_0, up_0 = chain[0][1].at(0.0)
+        F_0 = _frame(t_0, up_0)
         surfs = {}
         for k, s in enumerate(st):
             i, s_i = 0, s
@@ -421,10 +448,15 @@ def path_placements(o, pivot, path_names):
                     cu, cv, _d = sc.surface_closest(surfs[ob.name], tuple(p))
                     up = np.array(sc.surface_eval(surfs[ob.name], [(cu, cv)])[1][0])
             F = _frame(t, up)
-            off = F @ np.array([o["pos_x"], o["pos_y"], o["pos_z"]])
-            R = {"NONE": np.eye(3), "TANGENT": _x_to(t)}.get(o["orientation"], F)
+            # Alias 2027.1 (alias_check/ARRAY_2027.md): Normal: X along the tangent, Y against the up vector (the
+            # plane normal), Z across; Tangent: turned with the tangent since the path's start; None: not turned.
+            # Position offsets in that frame, Rotation + k x Incremental Rotation in the copy's own axes.
+            R = {"NONE": np.eye(3), "TANGENT": F @ F_0.T}.get(o["orientation"], F @ _RX_M90)
+            off = R @ np.array([o["pos_x"], o["pos_y"], o["pos_z"]])
             Ro = _euler(o["rot_x"] + k * o["inc_x"], o["rot_y"] + k * o["inc_y"], o["rot_z"] + k * o["inc_z"])
-            M = _T(p + off) @ _R3(R @ Ro) @ _S(o["scale"] ** k) @ _T(-p0)
+            n_st = len(st)
+            sc_k = 1.0 + (o["scale"] - 1.0) * k / (n_st - 1) if n_st > 1 else 1.0     # Alias: linear to Scale
+            M = _T(p + off) @ _R3(R @ Ro) @ _S(sc_k) @ _T(-p0)
             out.append(((ci, k), M))
     return out
 
@@ -839,6 +871,20 @@ ARRAY_NAMES = ("plane", "mode", "number_1", "spacing_1", "offset_1", "scale_1", 
                "grow_radially", "center_original")
 
 
+def _stagger_update(flag, off, keep, half_of):
+    """Alias' option window: switching Stagger on keeps the plain Offset and sets Offset to half the Spacing (Angle);
+    switching it off brings the plain Offset back (alias_check/ARRAY_2027.md). Blender sets an operator's options in
+    their order of definition, so each Stagger is defined before its Offset: a scripted call that passes both gets
+    its Offset."""
+    def update(self, context):
+        if getattr(self, flag):
+            setattr(self, keep, getattr(self, off))
+            setattr(self, off, 0.5 * getattr(self, half_of))
+        else:
+            setattr(self, off, getattr(self, keep))
+    return update
+
+
 class SURFCORE_OT_array_tool(bpy.types.Operator):
     """Array: copies of the picked objects in a linear grid or radially in rings (Alias' Array tool)"""
     bl_idname = "surfcore.array_tool"
@@ -853,40 +899,49 @@ class SURFCORE_OT_array_tool(bpy.types.Operator):
     # Linear: Axis 1 / Axis 2 (Alias dimx, spacingx, posoffx, scalex, staggerx, mirrorx and the y keys)
     number_1: IntProperty(name="Number", default=5, min=1, max=1000, description="Copies along Axis 1 (with the original)")
     spacing_1: FloatProperty(name="Spacing", default=0.1, unit='LENGTH', description="Distance between copies")
+    stagger_1: BoolProperty(name="Stagger", default=False,
+                            description="Offset moves every other row instead of shearing them",
+                               update=_stagger_update("stagger_1", "offset_1", "offset_keep_1", "spacing_1"))
     offset_1: FloatProperty(name="Offset", default=0.0, unit='LENGTH',
                             description="Each row along Axis 2 shifted this much further along Axis 1 (with Stagger: "
                                         "every other row by this much)")
     scale_1: FloatProperty(name="Scale", default=1.0, min=0.001, soft_max=10.0,
                            description="The last copy along the axis is scaled by this, the others in between linearly")
-    stagger_1: BoolProperty(name="Stagger", default=False,
-                            description="Offset moves every other row instead of shearing them")
+    offset_keep_1: FloatProperty(default=0.0, unit='LENGTH', options={'HIDDEN', 'SKIP_SAVE'})
     mirror_1: BoolProperty(name="Mirror", default=False, description="The copies also on the negative side")
     number_2: IntProperty(name="Number", default=5, min=1, max=1000, description="Copies along Axis 2 (with the original)")
     spacing_2: FloatProperty(name="Spacing", default=0.1, unit='LENGTH', description="Distance between copies")
+    stagger_2: BoolProperty(name="Stagger", default=False,
+                            description="Offset moves every other column instead of shearing them",
+                               update=_stagger_update("stagger_2", "offset_2", "offset_keep_2", "spacing_2"))
     offset_2: FloatProperty(name="Offset", default=0.0, unit='LENGTH',
                             description="Each column along Axis 1 shifted this much further along Axis 2 (with "
                                         "Stagger: every other column by this much)")
     scale_2: FloatProperty(name="Scale", default=1.0, min=0.001, soft_max=10.0,
                            description="The last copy along the axis is scaled by this, the others in between linearly")
-    stagger_2: BoolProperty(name="Stagger", default=False,
-                            description="Offset moves every other column instead of shearing them")
+    offset_keep_2: FloatProperty(default=0.0, unit='LENGTH', options={'HIDDEN', 'SKIP_SAVE'})
     mirror_2: BoolProperty(name="Mirror", default=False, description="The copies also on the negative side")
     # Radial: Radial (rings) and Angular (around)
     radial_number: IntProperty(name="Number", default=5, min=1, max=1000,
                                description="Rings (Center Original: the original counts as the first)")
     radial_spacing: FloatProperty(name="Spacing", default=0.1, unit='LENGTH', description="Distance between the rings")
-    radial_offset: FloatProperty(name="Offset", default=0.0, unit='LENGTH', description="Added to every ring's radius")
+    radial_stagger: BoolProperty(name="Stagger", default=False, description="Offset moves every other copy around instead of each further",
+                                    update=_stagger_update("radial_stagger", "radial_offset", "radial_offset_keep", "radial_spacing"))
+    radial_offset: FloatProperty(name="Offset", default=0.0, unit='LENGTH',
+                                 description="Copy k around is k x Offset further out (with Stagger: every other copy)")
     radial_scale: FloatProperty(name="Scale", default=1.0, min=0.001, soft_max=10.0,
-                                description="Each ring outwards scales the copies by this factor")
-    radial_stagger: BoolProperty(name="Stagger", default=False, description="Every other ring turned half an angle")
+                                description="The outermost ring is scaled by this, the rings in between linearly")
+    radial_offset_keep: FloatProperty(default=0.0, unit='LENGTH', options={'HIDDEN', 'SKIP_SAVE'})
     angular_number: IntProperty(name="Number", default=5, min=1, max=1000, description="Copies around each ring")
     angle: FloatProperty(name="Angle", default=72.0, min=-360.0, max=360.0, description="Degrees between the copies")
-    angular_offset: FloatProperty(name="Offset", default=0.0, min=-360.0, max=360.0,
-                                  description="Degrees the copies are turned on")
-    angular_scale: FloatProperty(name="Scale", default=1.0, min=0.001, soft_max=10.0,
-                                 description="Each step around scales the copy by this factor")
     angular_stagger: BoolProperty(name="Stagger", default=False,
-                                  description="Every other copy around half a spacing further out")
+                                  description="Offset turns every other ring instead of each further",
+                                     update=_stagger_update("angular_stagger", "angular_offset", "angular_offset_keep", "angle"))
+    angular_offset: FloatProperty(name="Offset", default=0.0, min=-360.0, max=360.0,
+                                  description="Ring m is turned m x Offset degrees on (with Stagger: every other ring)")
+    angular_scale: FloatProperty(name="Scale", default=1.0, min=0.001, soft_max=10.0,
+                                 description="The last copy around is scaled by this, the ones in between linearly")
+    angular_offset_keep: FloatProperty(default=0.0, options={'HIDDEN', 'SKIP_SAVE'})
     fit_to_circle: BoolProperty(name="Fit to Circle", default=False,
                                 description="The copies spread evenly over 360 degrees")
     # Control Options
@@ -897,9 +952,10 @@ class SURFCORE_OT_array_tool(bpy.types.Operator):
     rotate_duplicates: BoolProperty(name="Rotate Duplicates", default=False,
                                     description="Radial: the copies turn with their angle (off: they only move)")
     grow_radially: BoolProperty(name="Grow Radially", default=False,
-                                description="Radial: outer rings get more copies, the same distance apart")
+                                description="Radial: ring m gets m times the copies, Angle / m apart")
     center_original: BoolProperty(name="Center Original", default=True,
-                                  description="Radial: the original is the centre (off: it is on the first ring)")
+                                  description="Radial: the original is the centre (off: it is on the first ring, "
+                                              "the centre Radial Spacing along +Axis 1)")
 
     def draw(self, context):
         lay = self.layout

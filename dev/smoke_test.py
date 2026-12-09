@@ -7972,7 +7972,7 @@ def t_arrays():
         check("Array linear Offset / Scale / Mirror / Scale Position as Alias 2027.1 (14 copies, positions and scales)",
               r == {'FINISHED'} and len(cps) == 14 and np.allclose(got, want, atol=2e-3), f"{len(cps)} {got[:3]}")
         drop(cps)
-        r, cps = run_tool(bpy.ops.surfcore.array_tool, [src], number_1=3, offset_1=30 * k, scale_1=1.5, stagger_1=True)
+        r, cps = run_tool(bpy.ops.surfcore.array_tool, [src], stagger_1=True, number_1=3, offset_1=30 * k, scale_1=1.5)
         got = sorted((round(float(at(o)[0]) - sv[0] / k, 3), round(float(at(o)[1]) - sv[1] / k, 3)) for o in cps)
         want = sorted((100.0 * i + (30.0 if j % 2 else 0.0), 100.0 * j) for i in range(3) for j in range(5) if (i, j) != (0, 0))
         check("Array Stagger as Alias 2027.1: Offset moves every other row", r == {'FINISHED'} and len(cps) == 14
@@ -7987,20 +7987,59 @@ def t_arrays():
               len(cps) == 20 and np.allclose(rad, sorted([100.0, 200, 300, 400] * 5), atol=1e-3)
               and sorted(ang) == [0.0, 72.0, 144.0, 216.0, 288.0], f"{rad[:6]} {sorted(ang)}")
         drop(cps)
-        # Center Original off: the original on the first ring (R = Radial Spacing 50 mm about the origin)
-        src.location = (50 * k, 0, 0)
-        ctx.view_layer.update()
-        r, cps = run_tool(bpy.ops.surfcore.array_tool, [src], mode="RADIAL", radial_number=1,
-                          radial_spacing=50 * k, center_original=False)
-        ang = sorted(round(math.degrees(math.atan2(at(o)[1], at(o)[0])), 3) for o in cps)
-        rad = [float(np.linalg.norm(at(o))) for o in cps]
-        check("Array radial, Center Original off, 72 deg: 4 copies at -144, -72, 72, 144 deg on the original's "
-              "circle (R 50)",
-              len(cps) == 4 and np.allclose(ang, [-144, -72, 72, 144], atol=1e-3) and np.allclose(rad, 50, atol=1e-3),
-              f"{ang} {rad}")
+        # Array radial as Alias 2027.1 (alias_check/ARRAY_2027.md, the original at the origin)
+
+        def polar(cps):
+            return sorted((round(float(np.hypot(*at(o)[:2])), 3), round(math.degrees(math.atan2(at(o)[1], at(o)[0])) % 360.0, 3),
+                           round(float(o.matrix_world.to_scale().x), 4)) for o in cps)
+        r, cps = run_tool(bpy.ops.surfcore.array_tool, [src], mode="RADIAL", radial_spacing=80 * k, radial_offset=30 * k,
+                          radial_scale=2.0, angular_offset=10.0, angular_scale=3.0)
+        want = sorted([(80, 10, 1.25), (160, 20, 1.5), (240, 30, 1.75), (320, 40, 2), (110, 82, 1.875), (190, 92, 2.25),
+                       (270, 102, 2.625), (350, 112, 3), (140, 154, 2.5), (220, 164, 3), (300, 174, 3.5), (380, 184, 4),
+                       (170, 226, 3.125), (250, 236, 3.75), (330, 246, 4.375), (410, 256, 5), (200, 298, 3.75),
+                       (280, 308, 4.5), (360, 318, 5.25), (440, 328, 6)])
+        got = polar(cps)
+        check("Array radial Offset / Scale as Alias 2027.1: radius 80 m + 30 k, angle 72 k + 10 m, scales linear and multiplied",
+              len(cps) == 20 and np.allclose(got, want, atol=2e-3), f"{got[:3]}")
         drop(cps)
-        src.location = (0, 0, 0)
-        ctx.view_layer.update()
+        r, cps = run_tool(bpy.ops.surfcore.array_tool, [src], mode="RADIAL", radial_stagger=True, angular_stagger=True,
+                          radial_spacing=80 * k, radial_offset=30 * k, radial_scale=2.0, angular_offset=36.0, angular_scale=3.0)
+        want = sorted([(80, 36, 2), (160, 0, 1), (240, 36, 2), (320, 0, 1), (110, 108, 6), (190, 72, 3), (270, 108, 6),
+                       (350, 72, 3), (80, 180, 2), (160, 144, 1), (240, 180, 2), (320, 144, 1), (110, 252, 6), (190, 216, 3),
+                       (270, 252, 6), (350, 216, 3), (80, 324, 2), (160, 288, 1), (240, 324, 2), (320, 288, 1)])
+        got = polar(cps)
+        check("Array radial with both Staggers as Alias 2027.1 (every other copy / ring, scales 1 and Scale in turn)",
+              len(cps) == 20 and np.allclose(got, want, atol=2e-3), f"{got[:3]}")
+        drop(cps)
+        r, cps = run_tool(bpy.ops.surfcore.array_tool, [src], mode="RADIAL", grow_radially=True)
+        got = polar(cps)
+        rings = [sorted(g[1] for g in got if abs(g[0] - 100 * m) < 1e-3) for m in (1, 2, 3, 4)]
+        check("Array Grow Radially as Alias 2027.1: ring m has 5 m copies, 72 / m deg apart (50 copies)",
+              len(cps) == 50 and all(np.allclose(rg, [72.0 / m * q for q in range(5 * m)], atol=2e-3)
+                                     for m, rg in zip((1, 2, 3, 4), rings)), f"{[len(rg) for rg in rings]}")
+        drop(cps)
+        r, cps = run_tool(bpy.ops.surfcore.array_tool, [src], mode="RADIAL", radial_scale=2.0, scale_position=True)
+        got = sorted({g[0] for g in polar(cps)})
+        check("Array radial Scale Position as Alias 2027.1: rings at 112.5, 250, 412.5, 600 mm",
+              np.allclose(got, [112.5, 250.0, 412.5, 600.0], atol=2e-3), str(got))
+        drop(cps)
+        r, cps = run_tool(bpy.ops.surfcore.array_tool, [src], mode="RADIAL", rotate_duplicates=True)
+        rot = sorted({round(math.degrees(o.matrix_world.to_euler().z) % 360.0, 3) for o in cps})
+        check("Array Rotate Duplicates as Alias 2027.1: each copy turned by its angle (0, 72 ... 288)",
+              np.allclose(rot, [0, 72, 144, 216, 288], atol=2e-3), str(rot))
+        drop(cps)
+        # Center Original off (Alias 2027.1): the centre 100 mm along +X from the original, which is copy 0 of ring 1
+        # (at 180 deg); 5 rings x 5 - 1 = 24 copies
+        r, cps = run_tool(bpy.ops.surfcore.array_tool, [src], mode="RADIAL", center_original=False)
+        got = sorted((round(float(at(o)[0]), 3), round(float(at(o)[1]), 3)) for o in cps)
+        want = sorted((round(100 + 100 * m * math.cos(math.radians(180 + 72 * q)), 3),
+                       round(100 * m * math.sin(math.radians(180 + 72 * q)), 3))
+                      for m in range(1, 6) for q in range(5) if (m, q) != (1, 0))
+        alias = [(-100.0, 0.0), (-400.0, 0.0), (69.098, -95.106), (504.508, 293.893), (-54.508, 475.528)]
+        check("Array radial, Center Original off, as Alias 2027.1: 24 copies about (100, 0), the original on ring 1",
+              len(cps) == 24 and np.allclose(got, want, atol=2e-3)
+              and all(min(np.hypot(g[0] - a_[0], g[1] - a_[1]) for g in got) < 2e-3 for a_ in alias), f"{got[:3]}")
+        drop(cps)
         # Path Array along a straight 400 mm line: Alias' default Spacing 100 mm -> 5 copies, 100 mm apart
         line = mk("arr_line", [(0, 0, 0), (400, 0, 0)], 1)
         made.append(line)
@@ -8033,14 +8072,68 @@ def t_arrays():
             ok_frame &= float(np.linalg.norm(np.array(p) / k - at(o))) < 1e-3
             t = np.array(sc.curve_eval(crv, u, 1)[1])
             ok_frame &= float(np.dot(np.array(o.matrix_world.to_3x3().col[0]), t / np.linalg.norm(t))) > 1 - 1e-6
-            ok_frame &= abs(o.matrix_world.to_3x3().col[2].z - 1.0) < 1e-6
+            ok_frame &= abs(o.matrix_world.to_3x3().col[1].z + 1.0) < 1e-6
             ss.append(arclen(u) / k)
         ss.sort()
         L = arclen(crv[1][-crv[0] - 1]) / k
         check("Path Array, curved path, Number 5, Range Fit: copies on the curve at 0, 1/4 ... 1 of its arc length",
               ok_frame and np.allclose(ss, [0, L / 4, L / 2, 3 * L / 4, L], atol=2e-3), f"{[round(s, 4) for s in ss]} L {L:.4f}")
-        check("Path Array, Orientation Normal (Alias default): X along the curve tangent, Z the plane normal "
+        check("Path Array, Orientation Normal (Alias default): X along the curve tangent, Y against the plane normal "
               "(rotation-minimising frame)", ok_frame)
+        drop(cps)
+        # Path Array as Alias 2027.1 (alias_check/ARRAY_2027.md): path (0,0) (100,100) (250,-50) (400,50), 418.47 mm
+        pth = mk("arr_pth", [(0, 0, 0), (100, 100, 0), (250, -50, 0), (400, 50, 0)])
+        made.append(pth)
+
+        def frame_ok(cps, pos, angles, ycol=(0, 0, -1)):
+            ok = len(cps) == len(pos)
+            for o, q, a in zip(sorted(cps, key=lambda o: float(at(o)[0])), pos, angles):
+                M3 = o.matrix_world.to_3x3().normalized()          # the columns without the copy's scale
+                ok &= bool(np.allclose(at(o)[:2], q, atol=1.5e-3))
+                ok &= bool(np.allclose(M3.col[0], (math.cos(math.radians(a)), math.sin(math.radians(a)), 0), atol=1e-5))
+                ok &= bool(np.allclose(M3.col[1], ycol, atol=1e-5))
+            return ok
+        r, cps = run_tool(bpy.ops.surfcore.path_array, [src, pth])
+        check("Path Array as Alias 2027.1 (Spacing 100): 5 copies 100 mm apart along the curve from its start, "
+              "X on the tangent, Y down", frame_ok(cps, [(0, 0), (90.3379, 36.1583), (189.3747, 23.5318),
+                                                         (288.7121, 14.0812), (384.2368, 40.3888)],
+                                                   [45, 0.852, -10.158, 2.532, 28.995]), str([tuple(at(o)[:2]) for o in cps][:3]))
+        drop(cps)
+        r, cps = run_tool(bpy.ops.surfcore.path_array, [src, pth], start=0.25, end=0.75)
+        xs = sorted(tuple(np.round(at(o)[:2], 3)) for o in cps)
+        check("Path Array Start / End as Alias 2027.1: curve parameters 0.25 .. 0.75 (3 copies)", len(cps) == 3 and
+              np.allclose(xs, [(83.5937, 35.9375), (182.7339, 24.7304), (281.9675, 13.8692)], atol=1.5e-3), str(xs))
+        drop(cps)
+        r, cps = run_tool(bpy.ops.surfcore.path_array, [src, pth], specify="NUMBER", number=5, scale=2.0)
+        sc_ = sorted(round(float(o.matrix_world.to_scale().x), 4) for o in cps)
+        n_pos = [(0, 0), (94.9545, 36.1739), (198.4678, 21.9278), (302.5249, 15.0736), (399.9997, 49.9998)]
+        check("Path Array Number 5 as Alias 2027.1: from end to end at equal arc lengths, Scale linear 1 .. 2",
+              frame_ok(cps, n_pos, [45, -0.449, -9.819, 5.736, 33.69])
+              and np.allclose(sc_, [1, 1.25, 1.5, 1.75, 2], atol=1e-4),
+              str([(tuple(np.round(at(o)[:2], 4)), round(math.degrees(math.atan2(o.matrix_world[1][0], o.matrix_world[0][0])), 3),
+                    tuple(np.round(o.matrix_world.to_3x3().col[1], 4))) for o in sorted(cps, key=lambda o: float(at(o)[0]))]))
+        drop(cps)
+        r, cps = run_tool(bpy.ops.surfcore.path_array, [src, pth], specify="NUMBER", number=5, orientation="TANGENT")
+        tan_ok = len(cps) == 5
+        for o, a in zip(sorted(cps, key=lambda o: float(at(o)[0])), [0, -45.449, -54.819, -39.264, -11.31]):
+            M3 = o.matrix_world.to_3x3()
+            tan_ok &= bool(np.allclose(M3.col[0], (math.cos(math.radians(a)), math.sin(math.radians(a)), 0), atol=1e-5))
+            tan_ok &= bool(np.allclose(M3.col[2], (0, 0, 1), atol=1e-6))
+        check("Path Array Orientation Tangent as Alias 2027.1: turned by the tangent's change since the start", tan_ok)
+        drop(cps)
+        r, cps = run_tool(bpy.ops.surfcore.path_array, [src, pth], specify="NUMBER", number=5, pos_x=10 * k, pos_y=20 * k,
+                          pos_z=5 * k, rot_z=30.0, inc_x=15.0)
+        got = sorted(tuple(np.round(at(o), 3)) for o in cps)
+        want = [(3.5355, 10.6066, -20), (104.9934, 41.0954, -20), (209.174, 25.1492, -20), (311.9751, 21.0481, -20),
+                (405.5467, 59.707, -20)]
+        rot_ok = True
+        for o, a in zip(sorted(cps, key=lambda o: float(at(o)[0])), range(5)):
+            th = [45, -0.449, -9.819, 5.736, 33.69][a]
+            Rw = (np.array(mathutils.Matrix.Rotation(math.radians(th), 3, 'Z')) @ np.array(mathutils.Matrix.Rotation(math.radians(30), 3, 'Y'))
+                  @ np.array(mathutils.Matrix.Rotation(math.radians(-90 + 15 * a), 3, 'X')))
+            rot_ok &= bool(np.allclose(np.array(o.matrix_world.to_3x3()), Rw, atol=1e-4))
+        check("Path Array Position / Rotation / Incremental Rotation as Alias 2027.1 (Normal frame, copy axes)",
+              len(cps) == 5 and np.allclose(got, want, atol=2e-3) and rot_ok, f"{got[:2]} {rot_ok}")
         drop(cps)
         # Chain Select: two lines (the second drawn backwards) as one path, Spacing 50 mm -> 0, 50 ... 200
         l1 = mk("arr_c1", [(0, 500, 0), (100, 500, 0)], 1)
