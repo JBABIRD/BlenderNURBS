@@ -1456,7 +1456,51 @@ def planarize_one(S, direction, index, view=None, project="ADAPTIVE"):
     return _with_hull(S, H)
 
 
-def planarize_hull(S, kind="ALL_U", include_edges=False, view=None, project="CLOSEST"):
+def hull_lines(sel, nu, nv):
+    """The hull lines (("U", i): the CV row at u index i; ("V", j): at v index j) that the picked CV indices
+    (i * nv + j) make up: whole rows / columns as Pick > Hull picks them, or one partly picked line."""
+    S = set(sel)
+    rows = [i for i in range(nu) if all(i * nv + j in S for j in range(nv))]
+    cols = [j for j in range(nv) if all(i * nv + j in S for i in range(nu))]
+    lines = [("U", i) for i in rows] + [("V", j) for j in cols]
+    cover = {i * nv + j for i in rows for j in range(nv)} | {i * nv + j for j in cols for i in range(nu)}
+    if lines and cover >= S:
+        return lines
+    r_, c_ = {i // nv for i in S}, {i % nv for i in S}
+    if len(r_) == 1 and len(c_) > 1:
+        return [("U", r_.pop())]
+    if len(c_) == 1 and len(r_) > 1:
+        return [("V", c_.pop())]
+    return []
+
+
+def planarize_common(hulls, view=None, project="ADAPTIVE"):
+    """Planarize Hull Single with several hulls (Alias: Shift picks hull lines on several surfaces, all go onto
+    one plane; its rule for that plane is not documented): the hull lines taken as one row in pick order (through
+    the first line's first CV and the last line's last CV, turned to the least-squares fit of the others, or holding
+    the view direction), each CV moved by the Project Vector along its own surface's hull legs. hulls: [(H (nu x nv
+    x 3 array), ("U" | "V", index))]; returns the new CVs of each line."""
+    P, legs, sizes = [], [], []
+    for H, (dirn, idx) in hulls:
+        nu, nv = H.shape[0], H.shape[1]
+        if dirn == "U":
+            row = H[idx]
+            lg = _row_legs(lambda r, c: H[r, c], idx, nu, nv, project) if project != "CLOSEST" else [None] * nv
+        else:
+            row = H[:, idx]
+            lg = _row_legs(lambda r, c: H[c, r], idx, nv, nu, project) if project != "CLOSEST" else [None] * nu
+        P += [np.asarray(q, dtype=np.float64) for q in row]
+        legs += lg
+        sizes.append(len(row))
+    Q = planarize_row(np.array(P), view, None if project == "CLOSEST" else legs)
+    out, a = [], 0
+    for n in sizes:
+        out.append(Q[a:a + n])
+        a += n
+    return out
+
+
+def planarize_hull(S, kind="ALL_U", include_edges=False, view=None, project="CLOSEST", iterations=1):
     """All U: every CV row at a fixed u (running along v) made planar, All V the rows at a fixed v, U And V both
     (U first; not compared). Include Edges off (Alias' default) leaves the boundary rows alone. Project "ADAPTIVE"
     (Alias' default): each CV moves along its hull leg to the neighbouring row's CV (of the hull before the tool)
@@ -1468,6 +1512,14 @@ def planarize_hull(S, kind="ALL_U", include_edges=False, view=None, project="CLO
 
     H = _hull(S)
     nu, nv = H.shape[0], H.shape[1]
+    for _it in range(max(1, iterations) if kind == "U_AND_V" else 1):
+        H = _planarize_pass(H, kind, include_edges, view, project, nu, nv, legs_of)
+    return _with_hull(S, H)
+
+
+def _planarize_pass(H, kind, include_edges, view, project, nu, nv, legs_of):
+    """One pass of All U / All V / U And V (U first) over the hull H."""
+    H = H.copy()
     if kind in ("ALL_U", "U_AND_V"):
         H0 = H.copy()
         for i in range(nu):
@@ -1484,7 +1536,7 @@ def planarize_hull(S, kind="ALL_U", include_edges=False, view=None, project="CLO
                 if project in ("ADAPTIVE", "BOUNDARY"):
                     legs = legs_of(lambda r, c: H0[c, r], j, nv, nu)
                 H[:, j] = planarize_row(H[:, j], view, legs)
-    return _with_hull(S, H)
+    return H
 
 
 class SURFCORE_OT_planarize_hull(_SEdit, bpy.types.Operator):
@@ -1509,16 +1561,33 @@ class SURFCORE_OT_planarize_hull(_SEdit, bpy.types.Operator):
         ("CLOSEST", "Closest point", "Each CV straight onto the plane (as Alias)"),
         ("BOUNDARY", "Closest boundary", "Each CV along its hull leg toward the nearer boundary row (as Alias)")],
         default="ADAPTIVE", description="Alias' Project Vector")
+    iterations: IntProperty(name="Iterations", default=1, min=1, max=50,
+                            description="U And V: planarize U then V this many times (Alias: 1); V moves CVs that "
+                                        "U made planar, so more passes converge")
     sc_view: bpy.props.FloatVectorProperty(size=3, default=(0.0, 0.0, 0.0), options={'HIDDEN', 'SKIP_SAVE'})
 
-    sc_edit_mode = True                         # prompts._prepare: runs in Edit Mode on the picked hull (Single)
+    sc_edit_mode = True
+
+    def draw(self, context):
+        lay = self.layout
+        if context.mode == 'EDIT_MESH':
+            lay.label(text="Type: Single (the picked hulls)")
+        else:
+            lay.prop(self, "kind")
+        lay.prop(self, "plane")
+        if self.kind == "U_AND_V" and context.mode != 'EDIT_MESH':
+            lay.prop(self, "iterations")
+        if self.kind != "SINGLE" and context.mode != 'EDIT_MESH':
+            lay.prop(self, "include_edges")
+        lay.prop(self, "project")                         # prompts._prepare: runs in Edit Mode on the picked hull (Single)
 
     def _single(self, context, view):
-        """Each surface in Edit Mode whose picked CVs lie in one row (or column) of its hull: that row planarized."""
+        """The hulls picked in Edit Mode: one hull made planar on its own plane; several (Alias: Shift picks hull
+        lines on several surfaces) all onto one plane (planarize_common)."""
         import bmesh
         from mathutils import Vector
         from . import is_surface, surf_def
-        done = 0
+        found = []                                  # (ob, bm, H world, (dir, index))
         for ob in context.objects_in_mode:
             if not is_surface(ob):
                 continue
@@ -1531,30 +1600,26 @@ class SURFCORE_OT_planarize_hull(_SEdit, bpy.types.Operator):
             sel = [v.index for v in bm.verts if v.select]
             if len(sel) < 2:
                 continue
-            rows, cols = {i // nv for i in sel}, {i % nv for i in sel}
             mw = ob.matrix_world
-            pts = [tuple(mw @ v.co) for v in bm.verts]
-            S = (3, 3, [0.0] * 8, [0.0] * 8, nu, nv, pts, None)        # only the hull is used
-            if len(rows) == 1 and len(cols) > 1:
-                i = rows.pop()
-                H = np.array(planarize_one(S, "U", i, view, self.project)[6]).reshape(nu, nv, 3)
-                idx = [i * nv + j for j in range(nv)]
-            elif len(cols) == 1 and len(rows) > 1:
-                j = cols.pop()
-                H = np.array(planarize_one(S, "V", j, view, self.project)[6]).reshape(nu, nv, 3)
-                idx = [i * nv + j for i in range(nu)]
-            else:
-                continue
-            inv = mw.inverted()
-            flat = H.reshape(-1, 3)
-            for vi in idx:
-                bm.verts[vi].co = inv @ Vector(tuple(flat[vi]))
-            bmesh.update_edit_mesh(ob.data, loop_triangles=True, destructive=False)
-            done += 1
-        if not done:
+            H = np.array([tuple(mw @ v.co) for v in bm.verts], dtype=np.float64).reshape(nu, nv, 3)
+            for line in hull_lines(sel, nu, nv):
+                found.append((ob, bm, H, line))
+        if not found:
             self.report({'INFO'}, "Planarize Hull Single: pick a hull (Pick > Hull, Controls ON)")
             return {'CANCELLED'}
-        self.report({'INFO'}, f"Planarize Hull: {done} hull(s) made planar")
+        news = planarize_common([(H, line) for _ob, _bm, H, line in found], view, self.project)
+        touched = {}
+        for (ob, bm, H, (dirn, idx)), Q in zip(found, news):
+            nv = H.shape[1]
+            ids = [idx * nv + j for j in range(nv)] if dirn == "U" else [i * nv + idx for i in range(H.shape[0])]
+            inv = ob.matrix_world.inverted()
+            for vi, q in zip(ids, Q):
+                bm.verts[vi].co = inv @ Vector(tuple(q))
+            touched[ob.name] = ob
+        for ob in touched.values():
+            bmesh.update_edit_mesh(ob.data, loop_triangles=True, destructive=False)
+        self.report({'INFO'}, f"Planarize Hull: {len(found)} hull(s) made planar"
+                              + (" on one plane" if len(found) > 1 else ""))
         return {'FINISHED'}
 
     def execute(self, context):
@@ -1565,7 +1630,8 @@ class SURFCORE_OT_planarize_hull(_SEdit, bpy.types.Operator):
         if self.kind == "SINGLE":
             self.report({'INFO'}, "Planarize Hull Single: pick a hull (Pick > Hull, Controls ON)")
             return {'CANCELLED'}
-        return self.each(context, lambda o: replace_surface(o, planarize_hull(sworld(o), self.kind, self.include_edges, view, self.project)))
+        return self.each(context, lambda o: replace_surface(o, planarize_hull(sworld(o), self.kind, self.include_edges, view,
+                                                                              self.project, self.iterations)))
 
 
 class SURFCORE_OT_smooth_hull(_SEdit, bpy.types.Operator):

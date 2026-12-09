@@ -983,6 +983,34 @@ def t_curve_close_alias():
         info = repr(e)
         if ctx.mode != 'OBJECT':
             bpy.ops.object.mode_set(mode='OBJECT')
+    # Single with several hulls (Alias: Shift picks hulls on several surfaces, all onto one plane; not compared):
+    # row 2 of the test surface and row 1 of a copy moved 200 mm in y: one plane through the first and last end CV
+    G1 = G0 + np.array([0.0, 200.0, 5.0])
+    Q2 = se.planarize_common([(G0.copy(), ("U", 2)), (G1.copy(), ("U", 1))], None, "ADAPTIVE")
+    allq = np.vstack(Q2)
+    a_, b_ = allq[0], allq[-1]
+    e_ = (b_ - a_) / np.linalg.norm(b_ - a_)
+    W_ = [(q - a_) - ((q - a_) @ e_) * e_ for q in allq]
+    nn = np.linalg.svd(np.array(W_))[2][-1]
+    flat2 = max(abs(float(w @ nn)) for w in W_)
+    fixed2 = float(np.abs(allq[0] - G0[2, 0]).max()) + float(np.abs(allq[-1] - G1[1, 3]).max())
+    lines = (se.hull_lines(list(range(8, 12)), 5, 4), se.hull_lines([1, 5, 9, 13, 17], 5, 4),
+             se.hull_lines(list(range(4, 12)), 5, 4), se.hull_lines([0, 5], 5, 4))
+    # U And V Iterations (Alias: 1): more passes leave the rows nearer planar after the V pass moved them
+    def worst_row(H):
+        out = 0.0
+        for i in range(1, 4):
+            r = H[i]
+            e2 = (r[-1] - r[0]) / np.linalg.norm(r[-1] - r[0])
+            W2 = np.array([(q - r[0]) - ((q - r[0]) @ e2) * e2 for q in r])
+            out = max(out, float(np.linalg.svd(W2)[1][-1]))
+        return out
+    it1 = worst_row(np.array(se.planarize_hull(Sph, "U_AND_V", False, None, "CLOSEST", 1)[6]).reshape(5, 4, 3))
+    it8 = worst_row(np.array(se.planarize_hull(Sph, "U_AND_V", False, None, "CLOSEST", 8)[6]).reshape(5, 4, 3))
+    check("Planarize Hull Single with two hulls on two surfaces: one plane through the first and last end CV; hull lines "
+          "from picked CVs; U And V Iterations converge",
+          flat2 < 1e-9 and fixed2 < 1e-12 and lines == ([("U", 2)], [("V", 1)], [("U", 1), ("U", 2)], [])
+          and it8 < it1, (flat2, fixed2, lines, it1, it8))
     check("Planarize Hull Single: one hull row as All U (Closest point, Adaptive), the rest unchanged; a column planar "
           "through its end CVs; the operator on a picked hull in Edit Mode",
           e1 < 2e-5 and e1a < 2e-5 and rest == 0.0 and flat < 1e-9 and ends < 1e-9 and ops_ok,
