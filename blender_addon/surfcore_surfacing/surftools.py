@@ -315,6 +315,65 @@ def surface_cv_offset(S, dist):
     return (du, dv, ku, kv, nu, nv, [tuple(map(float, q)) for q in Q.reshape(-1, 3)], W)
 
 
+WALL_EDGES = ("V1", "U0", "V0", "U1")       # Alias 2027.1 makes them in this order: wall, wall#2, wall#3, wall#4
+
+
+def _edge_row(S, edge):
+    """(degree, knots, CVs, weights) of a clamped surface's edge: its boundary row of CVs."""
+    du, dv, ku, kv, nu, nv, P, W = S
+    if edge in ("U0", "U1"):
+        i = 0 if edge == "U0" else nu - 1
+        idx = [i * nv + j for j in range(nv)]
+        deg, k = dv, list(kv)
+    else:
+        j = 0 if edge == "V0" else nv - 1
+        idx = [i * nv + j for i in range(nu)]
+        deg, k = du, list(ku)
+    return deg, [float(x) for x in k], [tuple(map(float, P[i])) for i in idx], None if W is None else [float(W[i]) for i in idx]
+
+
+def offset_wall(sc, S, O, edge):
+    """Surface Offset's Create Wall (Alias 2027.1): the ruled surface from the original's edge to the offset's edge:
+    the edge's degree and knots along U (both edges made compatible), degree 1 across, V from the original to the
+    offset, its range the mean distance of the CV pairs in centimetres (as Alias: 0.52262 for 5.2262 mm)."""
+    import numpy as np
+    from .units import mm_per_unit
+    a = _edge_row(S, edge)
+    b = _edge_row(O, edge)
+    k0, k1 = a[1][a[0]], a[1][-a[0] - 1]
+
+    def norm(c):
+        lo, hi = c[1][c[0]], c[1][-c[0] - 1]
+        return (c[0], [(x - lo) / (hi - lo) for x in c[1]], c[2], c[3])
+
+    a, b = norm(a), norm(b)
+
+    def inner(c):
+        return sorted(round(x, 12) for x in c[1][c[0] + 1:-c[0] - 1])
+
+    for t in inner(b):                          # the offset's extra knots into the original's edge and back
+        if inner(a).count(t) < inner(b).count(t):
+            a = sc.curve_insert_knot(a, t)
+    for t in inner(a):
+        if inner(b).count(t) < inner(a).count(t):
+            b = sc.curve_insert_knot(b, t)
+    if len(a[2]) != len(b[2]):
+        raise ValueError("the edges could not be made compatible")
+    PA, PB = np.array(a[2], dtype=np.float64), np.array(b[2], dtype=np.float64)
+    L = float(np.mean(np.linalg.norm(PB - PA, axis=1))) * mm_per_unit() / 10.0
+    ku = [k0 + (k1 - k0) * float(x) for x in a[1]]
+    pts, w = [], None
+    if a[3] is not None or b[3] is not None:
+        wa = a[3] or [1.0] * len(PA)
+        wb = b[3] or [1.0] * len(PB)
+        w = []
+    for i in range(len(PA)):
+        pts += [tuple(map(float, PA[i])), tuple(map(float, PB[i]))]
+        if w is not None:
+            w += [float(wa[i]), float(wb[i])]
+    return (a[0], 1, ku, [0.0, 0.0, L, L], len(PA), 2, pts, w)
+
+
 def surface_offset_fit(S, dist, tol, per_span=6, max_spans=64, edge_accuracy=False, mode="AUTOMATIC", explicit=None):
     """Surface Offset as Alias 2027.1 (alias_check/OFFSET_2027.md; CVs within 0.002 mm on three surfaces): the
     exact offset sampled at `per_span` equal steps of the original's parameter per span (Alias: 6; a degree-1
@@ -506,6 +565,11 @@ def _compute(spec):
         s, (su, sv), dev = surface_offset_fit(surfs[0], tuple(spec["corners"]), spec["tolerance"])
         return (s, (f"{su} x {sv} spans, deviation {dev:.3g}" if dev > spec["tolerance"] else ""),
                 offset_trim(spec, surfs[0], s))
+    if tool == "OFFSETWALL":                              # Surface Offset's Create Wall
+        s, _sp, _dev = surface_offset_fit(surfs[0], spec["distance"], spec["tolerance"],
+                                          edge_accuracy=spec.get("edge_accuracy", False),
+                                          mode=spec.get("mode", "AUTOMATIC"), explicit=spec.get("explicit"))
+        return offset_wall(sc, surfs[0], s, spec["edge"]), ""
     if tool == "OFFSET":
         if spec.get("tolerance") is None:                 # surfaces made before v0.33: the old fit
             return sc.surface_offset(surfs[0], spec["distance"]), ""
@@ -1167,7 +1231,7 @@ class _CurveTool:
         for grp in groups:
             spec = spec_for(grp)
             try:
-                ob = make_or_update(None, spec, name, grp[0].users_collection)
+                ob = make_or_update(None, spec, name(grp) if callable(name) else name, grp[0].users_collection)
             except ValueError as e:
                 self.report({'WARNING'}, f"{self.bl_label}: {e}")
                 continue
@@ -2480,6 +2544,9 @@ class SURFCORE_OT_surface_offset(_CurveTool, bpy.types.Operator):
     create_trim: bpy.props.BoolProperty(name="Create Trim", default=True,
                                         description="A trimmed surface's offset is trimmed the same way (Alias default)")
     both: bpy.props.BoolProperty(name="Both Sides", default=False, description="An offset on each side (Alias: off)")
+    create_wall: bpy.props.BoolProperty(name="Create Wall", default=False,
+                                        description="Ruled surfaces from the original's edges to the offset's edges "
+                                                    "(untrimmed surfaces; Alias: off)")
     edge_accuracy: bpy.props.BoolProperty(name="Edge Accuracy", default=False,
                                           description="Also check the deviation on the surface's edges (Alias: off)")
     mode: bpy.props.EnumProperty(name="Offset Mode", default='AUTOMATIC', items=[
@@ -2507,21 +2574,30 @@ class SURFCORE_OT_surface_offset(_CurveTool, bpy.types.Operator):
                 lay.prop(self, "edge_accuracy")
         lay.prop(self, "create_trim")
         lay.prop(self, "both")
+        lay.prop(self, "create_wall")
 
     def execute(self, context):
+        from .importing import TRIM_KEY
         ss = _input_surfaces(context)
         if not ss:
             self.report({'INFO'}, "Pick one or more surfaces")
             return {'CANCELLED'}
         d = -self.distance if self.flip else self.distance
         signs = (1.0, -1.0) if self.both else (1.0,)
-        return self.run(context, lambda g: {"tool": "OFFSET", "curves": [], "surfaces": [g[0].name],
-                                            "distance": d * g[1], "tolerance": self.tolerance,
-                                            "create_trim": self.create_trim,
-                                            "edge_accuracy": self.edge_accuracy, "mode": self.mode,
-                                            "explicit": [self.u_degree, self.v_degree, self.u_spans,
-                                                         self.v_spans]}, "offset",
-                        [[s, sg] for s in ss for sg in signs])
+        groups = [[s, sg] for s in ss for sg in signs]
+        if self.create_wall:                    # Alias: wall, wall#2 .. (untrimmed surfaces only here)
+            groups += [[s, sg, e] for s in ss if not s.get(TRIM_KEY) for sg in signs for e in WALL_EDGES]
+
+        def spec(g):
+            sp = {"tool": "OFFSET" if len(g) == 2 else "OFFSETWALL", "curves": [], "surfaces": [g[0].name],
+                  "distance": d * g[1], "tolerance": self.tolerance, "create_trim": self.create_trim,
+                  "edge_accuracy": self.edge_accuracy, "mode": self.mode,
+                  "explicit": [self.u_degree, self.v_degree, self.u_spans, self.v_spans]}
+            if len(g) == 3:
+                sp["edge"] = g[2]
+            return sp
+
+        return self.run(context, spec, lambda g: "offset" if len(g) == 2 else "wall", groups)
 
 
 class SURFCORE_OT_variable_offset(_CurveTool, bpy.types.Operator):

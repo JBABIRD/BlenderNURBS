@@ -273,3 +273,18 @@ and was set back to Project.
 
 Surfcore up to v0.229.0 measured the chord (Chordal Length). v0.230.0: Offset Measure with Arc Length as default (a
 straight walk on the surface across the curve; the smoke test reproduces both of Alias' lines within 1e-5 in u).
+
+## Surface Offset: Create Wall (Alias 2027.1, 2026-12-09)
+
+Bicubic patch `sow_srf` (CV x 0 / 33.3 / 66.7 / 100, z 0 / 25 / 25 / 0, y 0 / 20 / 40 / 60 mm), picked before Surface
+Offset (the tool runs at once). The Surface Offset Control had been left at CV Offset by an earlier session; set to
+Automatic (Alias' default; the window's defaults: Automatic, 5, tolerance 0.1, Min. Span Length 0.1, Shrink to Trim on,
+Edge Accuracy off, Both Sides off, Create Wall off, Keep Continuity off / G1). Create Wall on: five surfaces, offset#8
+(1 x 1, CVs x -3 / 32.33752 / 67.66248 / 103, z 4 / 30.36068 / 30.36068 / 4) and wall, wall#2, wall#3, wall#4 for the
+edges V = 1, U = 0, V = 0, U = 1. Each wall is degree 3 x 1, U along the edge (its knots 0 .. 1, same direction), V
+from the original's edge (first row of CVs) to the offset's edge, rows = the two edges' CVs; V range 0.52262 for the
+curved edges and 0.5 for the straight ones: the mean distance of the CV pairs in cm (5, 5.4524, 5.4524, 5 mm -> 5.2262).
+Create Wall set back to off, the objects deleted (also the empty Offset_Group#7 the deletion left).
+
+Surfcore v0.231.0: Create Wall (untrimmed surfaces; walls for both offsets with Both Sides, not compared; trimmed
+surfaces get no walls).
