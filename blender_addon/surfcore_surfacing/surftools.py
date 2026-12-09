@@ -858,6 +858,12 @@ def _profile_piece(sc, curves, spec):
             S = _profile_parallel(sc, prof, path)
             i, j = spec.get("piece", (0, 0))
             return _transposed(_piece_of(sc, _piece_of(sc, S, "u", pj, i), "v", qj, j))
+    ex = spec.get("explicit")
+    if ex and spec.get("rule") == "ALIAS2027B" and prof[3] is None and path[3] is None:
+        S = _profile_explicit(sc, prof, path, int(ex["u_degree"]), int(ex["v_degree"]), int(ex["max_spans"]),
+                              float(ex["tol"]))
+        i, j = spec.get("piece", (0, 0))
+        return _transposed(_piece_of(sc, _piece_of(sc, S, "u", pj, i), "v", qj, j))
     S = sc.surface_rail1(prof, path, 1.0)
     alias = spec.get("rule") in ("ALIAS2027", "ALIAS2027B")   # v0.211.0 (alias_check/PROFILE_2027.md); older builds unchanged
     if alias and len(set(path[1][path[0]:len(path[1]) - path[0]])) == 2:
@@ -969,6 +975,55 @@ def _profile_parallel(sc, prof, path):
     X0 = np.array(sc.curve_eval(path, float(path[1][path[0]]), 0)[0], float)
     pts = [tuple(map(float, q + p - X0)) for q in Q for p in P]
     return (prof[0], path[0], list(prof[1]), list(path[1]), len(Q), len(P), pts, None)
+
+
+def _profile_explicit(sc, prof, path, du, dv, max_spans, tol):
+    """Profile with Explicit control as Alias 2027.1 (alias_check/PROFILE_2027.md): the profile in V degree dv
+    (a one-span profile raised exactly, or lowered keeping its end tangents: degree 2 puts the middle CV where they
+    meet), the exact sections (the profile carried on the path's rotation-minimizing frame) at du + 3 even steps of
+    the path's parameter, every CV track fitted by least squares in degree du with the end sections kept (Alias'
+    one-span results within 0.0003 mm for degree 5 and 7). More spans (Max spans > 1): halved until the tracks are
+    within tol (Alias' breaks differ, its rule is not known). Returns a SurfT laid out as surface_rail1's (U the
+    profile, V the path)."""
+    from .fflange import _basis, _fit_tracks, degree_change, halving_spans
+    pdeg, pk = prof[0], prof[1]
+    if prof[3] is None and len(set(pk[pdeg:len(pk) - pdeg])) == 2:
+        Q = degree_change(np.array(prof[2], float), dv)
+        kv = [float(pk[pdeg])] * (dv + 1) + [float(pk[-pdeg - 1])] * (dv + 1)
+    else:
+        pc = prof if prof[0] == dv else sc.curve_change_degree(prof, dv)[0]
+        Q, kv = np.array(pc[2], float), list(pc[1])
+    deg, kn = path[0], path[1]
+    ta, tb = float(kn[deg]), float(kn[-deg - 1])
+    cache = {}
+
+    def sections(ps):
+        need = sorted(set(round(float(q), 12) for q in ps) - set(cache))
+        if need:
+            grid = sorted(set(round(float(q), 12) for q in np.linspace(0.0, 1.0, 1201)) | set(need) | {0.0})
+            X, _T, F = _path_frames(sc, path, [ta + q * (tb - ta) for q in grid])
+            rel = (Q - X[0]) @ F[0]
+            for q, x, f in zip(grid, X, F):
+                if q in need:
+                    cache[q] = x + rel @ f.T
+        return np.array([cache[round(float(q), 12)] for q in ps])
+
+    def fit(inner):
+        bounds = [0.0] + list(inner) + [1.0]
+        ps = sorted(set(round(float(x), 12) for b0, b1 in zip(bounds[:-1], bounds[1:])
+                        for x in np.linspace(b0, b1, du + 3)))
+        knots, C = _fit_tracks(np.array(ps), sections(ps), inner, du)
+        chk = np.linspace(0.0, 1.0, 8 * (du + 3) * len(bounds) + 1)
+        dev = np.linalg.norm(np.einsum('ij,jkl->ikl', _basis(knots, du, chk), C) - sections(chk), axis=2).max(1)
+        idx = np.clip(np.searchsorted(bounds, chk, side="right") - 1, 0, len(bounds) - 2)
+        return knots, C, [float(dev[idx == i].max()) for i in range(len(bounds) - 1)]
+
+    inner = halving_spans(lambda inn: fit(inn)[2], tol, max_spans)[0] if max_spans > 1 else []
+    knots, C, _e = fit(inner)
+    ku = [ta + k * (tb - ta) for k in knots]
+    nu, nv = C.shape[0], C.shape[1]
+    pts = [tuple(map(float, C[i][j])) for j in range(nv) for i in range(nu)]
+    return (dv, du, list(kv), ku, nv, nu, pts, None)
 
 
 def _profile_single_span(sc, prof, path, S):
@@ -1606,6 +1661,21 @@ class SURFCORE_OT_profile(_CurveTool, bpy.types.Operator):
                                items=[("RADIAL", "Radial", "Alias' default: the profile turns with the path (rotation-minimizing frame)"),
                                       ("PARALLEL", "Parallel", "The profile keeps its orientation: translated along the path")],
                                description="Alias' Frame travel")
+    explicit_control: bpy.props.BoolProperty(name="Explicit control", default=False,
+                                             description="Choose the degrees and the most spans along the path "
+                                                         "(Alias option)")
+    u_degree: IntProperty(name="(Length) U degree", default=5, min=1, max=9, description="Degree along the path")
+    v_degree: IntProperty(name="(Section) V degree", default=5, min=1, max=9, description="Degree of the profile")
+    max_spans: IntProperty(name="Maximum spans", default=1, min=1, max=100,
+                           description="Most spans along the path (Alias default 1)")
+
+    def draw(self, context):
+        lay = self.layout
+        for p in ("profiles", "frame_travel", "explicit_control"):
+            lay.prop(self, p)
+        if self.explicit_control:
+            for p in ("u_degree", "v_degree", "max_spans"):
+                lay.prop(self, p)
 
     def execute(self, context):
         cs = _input_curves(context)
@@ -1614,10 +1684,16 @@ class SURFCORE_OT_profile(_CurveTool, bpy.types.Operator):
             return {'CANCELLED'}
         names = [o.name for o in cs]
         npath = len(cs) - self.profiles
+        ex = {}
+        if self.explicit_control:
+            sc_ = context.scene
+            tol = max(float(getattr(sc_, "surfcore_tol_position", 1e-5)), 1e-9) / sc_.unit_settings.scale_length
+            ex = {"explicit": {"u_degree": self.u_degree, "v_degree": self.v_degree, "max_spans": self.max_spans,
+                               "tol": tol}}
         groups = [[cs[0], i, j] for i in range(self.profiles) for j in range(npath)]
         return self.run(context, lambda g: {"tool": "PROFILE", "rule": "ALIAS2027B", "curves": names,
                                             "profiles": self.profiles, "frame": self.frame_travel,
-                                            "piece": [g[1], g[2]]}, "profile", groups)
+                                            "piece": [g[1], g[2]], **ex}, "profile", groups)
 
 
 CONT_ITEMS = [("G0", "G0 Position", ""), ("G1", "G1 Tangent", ""), ("G2", "G2 Curvature", "")]
