@@ -122,7 +122,8 @@ def _blend_under_mouse(context, mouse):
             flat = list(ob[CV_KEY])
             pts = [M @ Vector(flat[i:i + 3]) for i in range(0, len(flat), 3)]
             deg = int(ob.get("sc_blend_deg", sp.order_u - 1))
-            crv = (deg, [0.0] * (deg + 1) + [1.0] * (deg + 1), [tuple(p) for p in pts], None)
+            spans = max(1, len(pts) - deg)        # clamped uniform knots (degree-3 blends have 3 spans)
+            crv = (deg, [0.0] * deg + [float(i) for i in range(spans + 1)] + [float(spans)] * deg, [tuple(p) for p in pts], None)
             poly = [Vector(p) for p in sc.curve_polyline(crv, 32)]
         except (KeyError, ValueError):
             poly = pts
