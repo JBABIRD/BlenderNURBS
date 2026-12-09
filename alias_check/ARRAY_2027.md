@@ -110,3 +110,38 @@ Surfcore v0.225.0 places path arrays so (smoke tests with these results). Before
 length, Number put the copies in the middle of equal cells (ends only with Range Fit), Normal had Z on the plane
 normal, Tangent turned world X onto the tangent, Scale was a power per copy. Not measured: non-planar paths, curves on
 surface, Chain Select, Range Fit, Tangent / None with Position.
+
+## Surface Array (Alias 2027.1, 2026-12-09, read over the API)
+
+Object `sa_obj` (a small curve, pivot at the origin), target `sa_tgt`: a bicubic plate 10 x 6 mm, z = x / 2 (U along
+X, V along Y). Surface Array, the object picked, Accept, then the prompt "Select target surface curves.": a click
+inside the surface picks nothing; a click on its edge y = 6 picks that edge. The copies go into a group
+`surface_array` (the next one `surface_array#2`).
+- On the pick Direction switches from U to V (across the edge) and Side shows Negative, greyed (into the surface).
+- Defaults (Primary Number 3, Number Per Side 3): 9 copies, x 0 / 5 / 10 along the edge, rows y 6 / 3 / 0; rotation
+  Ry -26.565 (X along U, Z on the normal). Number Per Side counts the primary row (2: y 6 / 0).
+- Primary Number 4: x 0, 3.333, 6.667, 10 (from end to end). Scale 2: 1, 1.333, 1.667, 2 along the edge, the rows
+  of a copy the same.
+- Primary Offset 1: the secondary copies of copy i come i mm back toward the edge (k = 1: y 3 + i, k = 2: y 0 + i;
+  i = 3, k = 1 lands on the edge); the primary row stays.
+- Secondary Offset 1: row k moves k mm on along the edge (x + 0.8944 k), held at x = 10.
+- Secondary Stagger: Offset becomes 1.8634 (half the primary gap, 3.7268 mm along the sloped edge); rows y 6 and 0
+  (k = 0 and 2) move it on along the edge (x + 1.6667, held at 10), row y 3 stays. Off: Offset 0 again.
+- Primary Stagger: Offset becomes 50 (half the secondary Spacing 100, though the rows are 3 apart); the rows of
+  copies 1 and 3 are pulled back to the edge (all at y 6). Off: Offset 0 again.
+- Negative End 0.5: rows y 6 / 4.5 / 3.
+- Secondary Specify Spacing (Spacing 100 by default: no rows fit): Spacing 2.5: y 6 / 3.5 / 1; with Range Fit: 6 / 3 /
+  0. Number+Spacing: Number Per Side 1: 6 / 3.5; 2: 6 / 3.5 / 1; 3 and 5: 6 / 3.5 / 1 (not past the edge).
+- Secondary Scale 2: rows y 6 / 3 / 0 scaled 1 / 1.5 / 2.
+- Position N 1, U 1, V 1, Rotation Z 30: each copy at the point + N normal + U tangent + V tangent ((0, 0, 0) ->
+  (0.4472, 1, 1.3416)), turned Ry(-26.565) then its own Rz(30) (Alias Euler (-14.036, -22.786, 32.842)).
+- Primary Rotation on shows Incremental Rotation X / Y / Z; Z 10: copy i and its rows turned 10 i about their Z.
+- Direction Perpendicular (shows Perpendicular UV Space (default) / 3D Space): the same rows as V on this plate.
+- Direction U (along the edge; Side enabled, still Negative): from each primary copy along the edge to its end:
+  from x 0: 5, 10; from 3.333: 6.667, 10; from 6.667: 8.333, 10; from 10 none (10 copies).
+The options were set back to the defaults (Side Both, Direction U), the test objects deleted.
+
+Surfcore v0.226.0 places surface arrays so (smoke tests with these results): a picked surface's edge nearest the pick
+point stands for Alias' picked surface curve (option Edge to choose another). Not measured: curves on surface and
+isoparms as the primary curve, Side with Direction along the edge (Surfcore: Positive = +parameter), the secondary
+Rotation, Chain Select, Ignore Internal Trim.

@@ -549,8 +549,47 @@ def _side_path(S, sc, dom, uv, mode, sign, t_primary, size):
     return uvs, s
 
 
+EDGES = {"U_START": (0, 0), "U_END": (0, 1), "V_START": (1, 0), "V_END": (1, 1)}   # (0: u fixed / 1: v fixed, end)
+
+
+def _edge_iso(S, code, n=400):
+    """(along_u, fixed parameter) of a surface edge."""
+    (u0, u1), (v0, v1) = _domain(S)
+    k, e = EDGES[code]
+    return (True, (v0, v1)[e]) if k == 1 else (False, (u0, u1)[e])
+
+
+def nearest_edge(S, w):
+    """The surface edge nearest the world point w (Alias picks the surface curve under the cursor)."""
+    sc = _sc()
+    w = np.asarray(w, dtype=np.float64)
+    best, code_best = None, "V_START"
+    for code in EDGES:
+        along_u, fixed = _edge_iso(S, code)
+        ts, _s, _c = _iso_table(S, along_u, fixed, n=200)
+        P = np.array(sc.surface_eval(S, [(float(t), fixed) if along_u else (fixed, float(t)) for t in ts])[0])
+        a, b = P[:-1], P[1:]
+        ab = b - a
+        tt = np.clip(np.einsum("ij,ij->i", w - a, ab) / np.maximum(np.einsum("ij,ij->i", ab, ab), 1e-300), 0, 1)
+        d = float(np.min(np.linalg.norm(a + tt[:, None] * ab - w, axis=1)))
+        if best is None or d < best:
+            best, code_best = d, code
+    return code_best
+
+
+def _lin(i, n, f):
+    """Alias' scale along a row: 1 at the first copy, f at the last, linear in between."""
+    return 1.0 + (f - 1.0) * i / (n - 1) if n > 1 else 1.0
+
+
 def surface_placements(o, pivot, surface_names):
-    """[(key, 4x4)] for Surface Array: a primary row and secondary rows out from it, on every surface."""
+    """[(key, 4x4)] for Surface Array (as Alias 2027.1): the primary row along a surface edge (Start / End are edge
+    parameters, Number from end to end at equal arc lengths), secondary rows out across the surface from each copy
+    of it; Number Per Side counts the primary copy and spreads the rows to the edge (End), Spacing steps that far,
+    Number + Spacing takes that many steps. Primary Offset pulls the secondary copies of copy i back toward the edge
+    by i x Offset (Stagger: the odd copies by Offset), secondary Offset moves row k k x Offset on along the edge
+    (Stagger: the even rows, the primary row too); clamped at the surface's edges. Scales run linearly to Scale,
+    the two multiply."""
     from .importing import TRIM_KEY
     from .surftools import surface_world
     sc = _sc()
@@ -563,65 +602,100 @@ def surface_placements(o, pivot, surface_names):
         dom = _domain(S)
         (u0, u1), (v0, v1) = dom
         size = float(np.linalg.norm(np.ptp(np.array(S[6], dtype=float), axis=0))) or 1.0
-        prim_u = o["direction"] != "U"           # the primary row runs along U (Direction V / Perpendicular) or V
-        mid = 0.5 * (v0 + v1) if prim_u else 0.5 * (u0 + u1)
-        ts, sl, closed = _iso_table(S, prim_u, mid)
+        code = (o.get("edges") or {}).get(name) or (o.get("edge") if o.get("edge") in EDGES else "V_START")
+        along_u, fixed = _edge_iso(S, code)
+        inward = 1 if EDGES[code][1] == 0 else -1          # from the start edge the way in is +parameter
+        ts, sl, closed = _iso_table(S, along_u, fixed)
         L = float(sl[-1])
-        st = stations(L, o["start_1"], o["end_1"], o["specify_1"], o["number_1"], o["spacing_1"],
+        lo, hi = (u0, u1) if along_u else (v0, v1)
+
+        def frac_s(f):                     # an edge parameter fraction (Start / End) -> arc length fraction
+            t = lo + min(max(float(f), 0.0), 1.0) * (hi - lo)
+            return float(np.interp(t, ts, sl)) / L if L > 1e-15 else 0.0
+        st = stations(L, frac_s(o["start_1"]), frac_s(o["end_1"]), o["specify_1"], o["number_1"], o["spacing_1"],
                       o["specify_1"] == "NUMBER", closed)
-        step = (st[1] - st[0]) if len(st) > 1 else 0.0
-        sides = {"POSITIVE": (1,), "NEGATIVE": (-1,), "BOTH": (1, -1)}[o["side"]]
+        n1 = len(st)
+        cross = "V" if along_u else "U"
+        prim_dir = "U" if along_u else "V"
+        dirn = o["direction"]
+        if dirn == "PERPENDICULAR" and o.get("perp_space", "UV") == "UV":
+            dirn = cross                                   # on an edge, perpendicular in uv is the other isoparm
+        if dirn == prim_dir:
+            sides = {"POSITIVE": (1,), "NEGATIVE": (-1,), "BOTH": (1, -1)}[o["side"]]
+        else:
+            sides = (inward,)                              # across an edge: only into the surface
 
         def base(s):
-            t = float(np.interp(s, sl, ts)) if L > 1e-15 else float(ts[0])
-            return (t, mid) if prim_u else (mid, t)
+            t = float(np.interp(min(max(s, 0.0), L), sl, ts)) if L > 1e-15 else float(ts[0])
+            return (t, fixed) if along_u else (fixed, t)
 
-        def place(key, uv, i, k, t_dir):
+        def place(key, uv, i, k, scale):
             uu, vv = min(max(uv[0], u0), u1), min(max(uv[1], v0), v1)
             if loops and not o["ignore_internal_trim"] and \
                     not _inside(loops, uu, vv, 1e-9 * max(u1 - u0, v1 - v0)):
                 return
             p, n, tu, tv, _su, _sv = _local(S, sc, uu, vv, dom)
-            t = tu if t_dir == "U" else tv
+            t = tu if prim_dir == "U" else tv
             R = {"NONE": np.eye(3), "TANGENT": _x_to(t)}.get(o["orientation"], None)
             if R is None:
                 R = _frame(t, n)
-            off = o["pos_u"] * tu + o["pos_v"] * tv + (o["pos_n"] + i * o["offset_1"] + k * o["offset_2"]) * n
+            off = o["pos_u"] * tu + o["pos_v"] * tv + o["pos_n"] * n
             ex = [o["rot_" + a] + (i * o[f"inc_{a}_1"] if o["rotation_1"] else 0.0)
                   + (k * o[f"inc_{a}_2"] if o["rotation_2"] else 0.0) for a in "xyz"]
-            s = o["scale_1"] ** i * o["scale_2"] ** k
-            out.append((key, _T(p + off) @ _R3(R @ _euler(*ex)) @ _S(s) @ _T(-p0)))
+            out.append((key, _T(p + off) @ _R3(R @ _euler(*ex)) @ _S(scale) @ _T(-p0)))
 
-        t_dir = "U" if prim_u else "V"
         paths = {}
+
+        def path(s, sign):
+            key = (round(s, 12), sign)
+            if key not in paths:
+                uvb = base(s)
+                _p, n0, tu0, tv0, _a, _b = _local(S, sc, uvb[0], uvb[1], dom)
+                t0 = tu0 if prim_dir == "U" else tv0
+                sgn = sign
+                if dirn == "PERPENDICULAR":                # 3D: march at right angles to the edge, into the surface
+                    tc = tv0 if prim_dir == "U" else tu0
+                    sgn = sign * (1 if float(np.cross(n0, t0) @ tc) >= 0 else -1)
+                paths[key] = _side_path(S, sc, dom, uvb, dirn, sgn, t0, size)
+            return paths[key]
+
+        def shift_2(k):                                    # secondary Offset: along the edge
+            if o["stagger_2"]:
+                return o["offset_2"] if k % 2 == 0 else 0.0
+            return k * o["offset_2"]
+
+        def pull_1(i):                                     # primary Offset: back toward the edge
+            if o["stagger_1"]:
+                return o["offset_1"] if i % 2 else 0.0
+            return i * o["offset_1"]
+
         for i, s in enumerate(st):
-            uv = base(s)
-            place((si, i, 0, 0), uv, i, 0, t_dir)
+            sc1 = _lin(i, n1, o["scale_1"])
+            place((si, i, 0, 0), base(min(max(s + shift_2(0), 0.0), L)), i, 0, sc1)
             for sign in sides:
                 frac = o["positive_end"] if sign > 0 else o["negative_end"]
-                for k in range(1, max(1, o["number_2"]) + 1 if o["specify_2"] == "NUMBER" else MAX_COPIES):
-                    s_k = s + (0.5 * step if o["stagger_1"] and k % 2 else 0.0)
-                    if s_k > L * max(o["start_1"], o["end_1"]) * (1 + 1e-9) + 1e-12:
-                        continue                 # a staggered row past the primary's end
-                    uvb = base(s_k)
-                    _p, n0, tu0, tv0, _a, _b = _local(S, sc, uvb[0], uvb[1], dom)
-                    key_path = (round(s_k, 12), sign)
-                    if key_path not in paths:
-                        paths[key_path] = _side_path(S, sc, dom, uvb, o["direction"], sign,
-                                                     tu0 if prim_u else tv0, size)
-                    uvs, sp = paths[key_path]
-                    reach = float(sp[-1]) * frac
-                    if o["specify_2"] == "NUMBER":
-                        d2 = reach / max(1, o["number_2"])
-                    else:
-                        d2 = o["spacing_2"]
-                    if d2 <= 1e-15:
-                        break
-                    dist = k * d2 - (0.5 * d2 if o["stagger_2"] and i % 2 else 0.0)
-                    if dist > reach * (1 + 1e-6) + 1e-12:
-                        break
-                    uv2 = (float(np.interp(dist, sp, uvs[:, 0])), float(np.interp(dist, sp, uvs[:, 1])))
-                    place((si, i, sign, k), uv2, i, k, t_dir)
+                uvs, sp = path(s, sign)
+                reach = float(sp[-1]) * frac
+                if reach <= 1e-9 * size:
+                    continue
+                d, n2, spec = o["spacing_2"], max(1, o["number_2"]), o["specify_2"]
+                if spec == "NUMBER":
+                    ds = [k * reach / (n2 - 1) for k in range(1, n2)] if n2 > 1 else []
+                elif spec == "NUMBER_SPACING":
+                    ds = [k * d for k in range(1, n2 + 1) if d > 1e-15 and k * d <= reach * (1 + 1e-6)]
+                elif d <= 1e-15:
+                    ds = []
+                elif o.get("range_fit_2"):
+                    m = max(1, int(round(reach / d)))
+                    ds = [k * reach / m for k in range(1, m + 1)]
+                else:
+                    ds = [k * d for k in range(1, MAX_COPIES) if k * d <= reach * (1 + 1e-6)]
+                rows = len(ds) + 1
+                for k, dist in enumerate(ds, 1):
+                    uvs_k, sp_k = path(min(max(s + shift_2(k), 0.0), L), sign)
+                    dk = min(max(dist - pull_1(i), 0.0), float(sp_k[-1]))
+                    uv2 = (float(np.interp(dk, sp_k, uvs_k[:, 0])), float(np.interp(dk, sp_k, uvs_k[:, 1])))
+                    place((si, i, sign, k), uv2, i, k, sc1 * _lin(k, rows, o["scale_2"]))
                     if len(out) > MAX_COPIES:
                         return out[:MAX_COPIES]
     return out[:MAX_COPIES]
@@ -1070,9 +1144,33 @@ class SURFCORE_OT_path_array(bpy.types.Operator):
 
 SURF_NAMES = ("pos_n", "pos_u", "pos_v", "rot_x", "rot_y", "rot_z", "specify_1", "number_1", "spacing_1", "start_1",
               "end_1", "scale_1", "offset_1", "stagger_1", "rotation_1", "inc_x_1", "inc_y_1", "inc_z_1", "direction",
-              "side", "specify_2", "number_2", "spacing_2", "positive_end", "negative_end", "scale_2", "offset_2",
-              "stagger_2", "rotation_2", "inc_x_2", "inc_y_2", "inc_z_2", "orientation", "ignore_internal_trim")
+              "perp_space", "side", "specify_2", "number_2", "spacing_2", "range_fit_2", "positive_end",
+              "negative_end", "scale_2", "offset_2", "stagger_2", "rotation_2", "inc_x_2", "inc_y_2", "inc_z_2",
+              "orientation", "ignore_internal_trim", "edge")
 SPECIFY_N = [("NUMBER", "Number", "A set number of copies"), ("SPACING", "Spacing", "Copies a set distance apart")]
+SPECIFY_2 = [("SPACING", "Spacing", "Rows a set distance apart, to the End"),
+             ("NUMBER", "Number", "Rows from the primary row to the End, the primary row counted"),
+             ("NUMBER_SPACING", "Number+Spacing", "That many rows beyond the primary row, Spacing apart (not past the "
+                                                  "End)")]
+
+
+def _direction_update(self, context):
+    self.direction_set = True
+
+
+def _offset_2_update(self, context):
+    self.half_gap_2 = False
+
+
+def _stagger_2_update(self, context):
+    """Alias: switching the secondary Stagger on sets its Offset to half the primary row's gap (known only when the
+    copies are placed: execute fills it in), off brings the plain Offset back."""
+    if self.stagger_2:
+        self.offset_keep_2 = self.offset_2
+        self.offset_2 = 0.5 * self.spacing_1
+        self.half_gap_2 = True
+    else:
+        self.offset_2 = self.offset_keep_2
 
 
 class SURFCORE_OT_surface_array(bpy.types.Operator):
@@ -1099,11 +1197,16 @@ class SURFCORE_OT_surface_array(bpy.types.Operator):
     end_1: FloatProperty(name="End", default=1.0, min=0.0, max=1.0,
                          description="Where the primary row ends, as a fraction of the surface's length")
     scale_1: FloatProperty(name="Scale", default=1.0, min=0.001, soft_max=10.0,
-                           description="Each step along the primary row scales the copy by this factor")
-    offset_1: FloatProperty(name="Offset", default=0.0, unit='LENGTH',
-                            description="Each step along the primary row lifts the copy this much along the normal")
+                           description="The last copy of the primary row is scaled by this, the others in between "
+                                       "linearly")
     stagger_1: BoolProperty(name="Stagger", default=False,
-                            description="Every other copy of the secondary rows half a step along the primary row")
+                            description="Offset pulls the secondary copies of every other primary copy back (Alias "
+                                        "sets Offset to half the secondary Spacing)",
+                            update=_stagger_update("stagger_1", "offset_1", "offset_keep_1", "spacing_2"))
+    offset_1: FloatProperty(name="Offset", default=0.0, unit='LENGTH',
+                            description="The secondary copies of primary copy i come i x Offset back toward the "
+                                        "primary row (with Stagger: those of every other copy by Offset)")
+    offset_keep_1: FloatProperty(default=0.0, unit='LENGTH', options={'HIDDEN', 'SKIP_SAVE'})
     rotation_1: BoolProperty(name="Rotation", default=False,
                              description="Each step along the primary row turns the copy by the incremental angles")
     inc_x_1: FloatProperty(name="X", default=0.0)
@@ -1111,18 +1214,36 @@ class SURFCORE_OT_surface_array(bpy.types.Operator):
     inc_z_1: FloatProperty(name="Z", default=0.0)
     # Secondary (Alias direction, uvdirection, specify_2, number_2, spacing_2, rngend_2, rngstart_2, scalefactor_2,
     # incroffset_2, stagger_2, enablerotation_2, *_2 incremental rotations)
-    direction: EnumProperty(name="Direction", items=[("U", "U", "Secondary rows along U (the primary row along V)"),
-                                                     ("V", "V", "Secondary rows along V (the primary row along U)"),
+    edge: EnumProperty(name="Edge", items=[("AUTO", "Picked", "The surface edge nearest where the surface was "
+                                                              "picked (Alias picks the surface curve)"),
+                                           ("U_START", "U Start", "The edge at the start of U (running along V)"),
+                                           ("U_END", "U End", "The edge at the end of U (running along V)"),
+                                           ("V_START", "V Start", "The edge at the start of V (running along U)"),
+                                           ("V_END", "V End", "The edge at the end of V (running along U)")],
+                       default="AUTO", description="The edge the primary row runs along")
+    direction: EnumProperty(name="Direction", items=[("U", "U", "Secondary rows along U"),
+                                                     ("V", "V", "Secondary rows along V"),
                                                      ("PERPENDICULAR", "Perpendicular",
-                                                      "Secondary rows at right angles to the primary row (along U), "
-                                                      "in the surface")], default="U")
+                                                      "Secondary rows at right angles to the primary row")],
+                            default="U", update=_direction_update,
+                            description="The way of the secondary rows (as Alias: set across the edge when the "
+                                        "tool starts)")
+    direction_set: BoolProperty(default=False, options={'HIDDEN', 'SKIP_SAVE'})
+    perp_space: EnumProperty(name="Perpendicular", items=[("UV", "UV Space", "At right angles in the surface's "
+                                                                             "parameters"),
+                                                          ("3D", "3D Space", "At right angles in space, in the "
+                                                                             "surface")], default="UV")
     side: EnumProperty(name="Side", items=[("POSITIVE", "Positive", ""), ("NEGATIVE", "Negative", ""),
                                            ("BOTH", "Both", "")], default="BOTH",
-                       description="Which side(s) of the primary row get secondary rows")
-    specify_2: EnumProperty(name="Specify", items=SPECIFY_N, default="NUMBER")
-    number_2: IntProperty(name="Number Per Side", default=3, min=1, max=1000)
+                       description="Which side(s) get secondary rows when they run along the edge (across an edge: "
+                                   "only into the surface)")
+    specify_2: EnumProperty(name="Specify", items=SPECIFY_2, default="NUMBER")
+    number_2: IntProperty(name="Number Per Side", default=3, min=1, max=1000,
+                          description="Number: rows with the primary row; Number+Spacing: rows beyond it")
     spacing_2: FloatProperty(name="Spacing", default=0.1, min=0.0, unit='LENGTH',
-                             description="Distance between the copies of a secondary row")
+                             description="Distance between the rows")
+    range_fit_2: BoolProperty(name="Range Fit", default=False,
+                              description="Spacing: the rows spread evenly to the End, about Spacing apart")
     positive_end: FloatProperty(name="Positive End", default=1.0, min=0.0, max=1.0,
                                 description="How far the rows reach on the positive side, as a fraction of the way "
                                             "to the surface's edge")
@@ -1130,11 +1251,15 @@ class SURFCORE_OT_surface_array(bpy.types.Operator):
                                 description="How far the rows reach on the negative side, as a fraction of the way "
                                             "to the surface's edge")
     scale_2: FloatProperty(name="Scale", default=1.0, min=0.001, soft_max=10.0,
-                           description="Each step out from the primary row scales the copy by this factor")
-    offset_2: FloatProperty(name="Offset", default=0.0, unit='LENGTH',
-                            description="Each step out from the primary row lifts the copy this much along the normal")
-    stagger_2: BoolProperty(name="Stagger", default=False,
-                            description="Every other secondary row half a step further in")
+                           description="The last row is scaled by this, the rows in between linearly")
+    stagger_2: BoolProperty(name="Stagger", default=False, update=_stagger_2_update,
+                            description="Offset moves every other row (the primary row first) along the edge (Alias "
+                                        "sets Offset to half the primary row's gap)")
+    offset_2: FloatProperty(name="Offset", default=0.0, unit='LENGTH', update=_offset_2_update,
+                            description="Row k moves k x Offset on along the edge (with Stagger: every other row by "
+                                        "Offset)")
+    offset_keep_2: FloatProperty(default=0.0, unit='LENGTH', options={'HIDDEN', 'SKIP_SAVE'})
+    half_gap_2: BoolProperty(default=False, options={'HIDDEN', 'SKIP_SAVE'})
     rotation_2: BoolProperty(name="Rotation", default=False,
                              description="Each step out from the primary row turns the copy by the incremental angles")
     inc_x_2: FloatProperty(name="X", default=0.0)
@@ -1156,13 +1281,18 @@ class SURFCORE_OT_surface_array(bpy.types.Operator):
                 row.prop(self, n)
         for sec, sfx in (("Primary", "1"), ("Secondary", "2")):
             col = _section(lay, sec)
-            if sfx == "2":
+            if sfx == "1":
+                col.prop(self, "edge")
+            else:
                 col.prop(self, "direction")
+                if self.direction == "PERPENDICULAR":
+                    col.prop(self, "perp_space")
                 col.prop(self, "side")
             col.prop(self, "specify_" + sfx)
-            if getattr(self, "specify_" + sfx) == "NUMBER":
+            spec = getattr(self, "specify_" + sfx)
+            if spec in ("NUMBER", "NUMBER_SPACING"):
                 col.prop(self, "number_" + sfx)
-            else:
+            if spec in ("SPACING", "NUMBER_SPACING"):
                 col.prop(self, "spacing_" + sfx)
             if sfx == "1":
                 col.prop(self, "start_1")
@@ -1175,6 +1305,8 @@ class SURFCORE_OT_surface_array(bpy.types.Operator):
             row = col.row()
             row.prop(self, "stagger_" + sfx)
             row.prop(self, "rotation_" + sfx)
+            if sfx == "2" and self.specify_2 == "SPACING":
+                col.prop(self, "range_fit_2")
             if getattr(self, "rotation_" + sfx):
                 row = col.row(align=True)
                 for a in "xyz":
@@ -1187,11 +1319,39 @@ class SURFCORE_OT_surface_array(bpy.types.Operator):
     def execute(self, context):
         from . import is_surface
         obs = _inputs(context)
+        from .surftools import _pick_where, surface_world
         originals, targets = _split(obs, is_surface)
         if not originals or not targets or not is_surface(targets[-1]):
-            self.report({'INFO'}, "Surface Array: pick the objects to copy, then the surface(s)")
+            self.report({'INFO'}, "Surface Array: pick the objects to copy, then the surface(s) near the edge to "
+                                  "follow")
             return {'CANCELLED'}
-        return _run(self, context, "SURFACE", originals, targets, _opts(self, SURF_NAMES))
+        opts = _opts(self, SURF_NAMES)
+        edges = {}
+        for t in targets:
+            code = self.edge
+            if code == "AUTO":
+                w = _pick_where.get(t.name)
+                code = nearest_edge(surface_world(t.name), w) if w is not None else "V_START"
+            edges[t.name] = code
+        opts["edges"] = edges
+        first = edges[targets[0].name]
+        if not self.direction_set:                        # Alias: Direction goes across the picked edge
+            self.direction = "V" if EDGES[first][0] == 1 else "U"
+            opts["direction"] = self.direction
+        if self.half_gap_2:                               # Alias: Stagger sets Offset to half the primary gap
+            S = surface_world(targets[0].name)
+            along_u, fixed = _edge_iso(S, first)
+            ts, sl, closed = _iso_table(S, along_u, fixed)
+            L = float(sl[-1])
+            lo, hi = _domain(S)[0] if along_u else _domain(S)[1]
+            fa, fb = [float(np.interp(lo + f * (hi - lo), ts, sl)) / L for f in (self.start_1, self.end_1)]
+            st = stations(L, fa, fb, self.specify_1, self.number_1, self.spacing_1, self.specify_1 == "NUMBER",
+                          closed)
+            if len(st) > 1:
+                self.offset_2 = 0.5 * (st[1] - st[0])
+            self.half_gap_2 = False
+            opts["offset_2"] = self.offset_2
+        return _run(self, context, "SURFACE", originals, targets, opts)
 
 
 CLASSES = (SURFCORE_OT_array_tool, SURFCORE_OT_path_array, SURFCORE_OT_surface_array)
