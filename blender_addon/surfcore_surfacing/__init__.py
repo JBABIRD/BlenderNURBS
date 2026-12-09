@@ -1453,10 +1453,12 @@ class SURFCORE_OT_blend_curve(bpy.types.Operator):
     shape: EnumProperty(name="Shape Type", items=[("RELAXED", "Relaxed", "Alias' default blend shape"),
                                                   ("TIGHT", "Tight", "Shorter tangents, a tighter turn (G2 at both ends, tangent scales 1)")],
                         default="RELAXED", description="Alias' Shape Type (for G2 at both ends with tangent scales 1)")
-    degree: EnumProperty(name="Curve Degree", items=[("3", "3", "Degree 3, 3 spans (Alias' Relaxed G2 blend at degree 3; other settings: the blend of the degree the continuities need)"),
+    degree: EnumProperty(name="Curve Degree", items=[("1", "1", "Degree 1: the straight line between the blend points"),
+                                                     ("2", "2", "Degree 2, 3 spans (Alias' blend at degree 2: tangent only, G1)"),
+                                                     ("3", "3", "Degree 3, 3 spans (Alias' Relaxed G2 blend at degree 3; other settings: the blend of the degree the continuities need)"),
                                                      ("5", "5", "Alias' default: degree 5 with G2 at both ends (lower continuities keep their own degree)"),
                                                      ("7", "7", "Degree 7 (Alias' Relaxed G2 blend at degree 7; other settings: the lower-degree blend raised)")],
-                         default="5", description="Alias' Curve Degree (1 and 2 are not built)")
+                         default="5", description="Alias' Curve Degree")
     tangent_a: FloatProperty(name="Start tangent scale", default=1.0, min=0.05, max=20.0)
     tangent_b: FloatProperty(name="End tangent scale", default=1.0, min=0.05, max=20.0)
     live: BoolProperty(name="Keep live (history)", default=True)
