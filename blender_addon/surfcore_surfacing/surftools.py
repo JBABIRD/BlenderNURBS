@@ -578,7 +578,9 @@ def surface_offset_fit(S, dist, tol, per_span=6, max_spans=64, edge_accuracy=Fal
     if mode == "CV" and not isinstance(dist, (tuple, list)):
         return surface_cv_offset(S, dist), (len(set(ku[du:len(ku) - du])) - 1, len(set(kv[dv:len(kv) - dv])) - 1), 0.0
     if mode == "EXPLICIT" and explicit:
-        pu, pv, su, sv = (max(1, int(x)) for x in explicit)
+        # a negative degree is Alias' Min UV: the original's degree, raised to it when lower (Alias 2027.1)
+        eu, ev = (max(-int(x), d) if int(x) < 0 else int(x) for x, d in zip(explicit[:2], (du, dv)))
+        pu, pv, su, sv = (max(1, int(x)) for x in (eu, ev, explicit[2], explicit[3]))
         fu = [u0] * (pu + 1) + list(np.linspace(u0, u1, su + 1)[1:-1]) + [u1] * (pu + 1)
         fv = [v0] * (pv + 1) + list(np.linspace(v0, v1, sv + 1)[1:-1]) + [v1] * (pv + 1)
         return fit(fu, fv, pu, pv, 2 * pu, 2 * pv)[:3]
@@ -2674,6 +2676,10 @@ class SURFCORE_OT_surface_offset(_CurveTool, bpy.types.Operator):
         ('CV', "CV Offset", "The original's degrees and knots, every CV moved once (as Alias)"),
         ('EXPLICIT', "Explicit", "Degrees and spans as given, the breaks evenly spaced"),
         ('ORIGINAL', "Original", "The original's degrees and knots, no spans added")])
+    degree_type: bpy.props.EnumProperty(name="Degree Type", default='EXPLICIT', items=[
+        ('EXPLICIT', "Explicit", "U and V degree as given (Alias default)"),
+        ('MIN', "Min UV", "The original's degrees, raised to Degree where lower")])
+    min_degree: bpy.props.IntProperty(name="Degree", default=2, min=1, max=9, description="Min UV (Alias default 2)")
     u_degree: bpy.props.IntProperty(name="U Degree", default=3, min=1, max=9)
     v_degree: bpy.props.IntProperty(name="V Degree", default=3, min=1, max=9)
     u_spans: bpy.props.IntProperty(name="U Spans", default=1, min=1, max=64)
@@ -2685,8 +2691,9 @@ class SURFCORE_OT_surface_offset(_CurveTool, bpy.types.Operator):
         lay.prop(self, "distance")
         lay.prop(self, "flip")
         if self.mode == 'EXPLICIT':
+            lay.row().prop(self, "degree_type", expand=True)
             col = lay.column(align=True)
-            for n in ("u_degree", "v_degree", "u_spans", "v_spans"):
+            for n in (("u_degree", "v_degree") if self.degree_type == 'EXPLICIT' else ("min_degree",)) + ("u_spans", "v_spans"):
                 col.prop(self, n)
         else:
             if self.mode == 'AUTOMATIC':
@@ -2725,7 +2732,8 @@ class SURFCORE_OT_surface_offset(_CurveTool, bpy.types.Operator):
             sp = {"tool": "OFFSET" if len(g) == 2 else "OFFSETWALL", "curves": [], "surfaces": [g[0].name],
                   "distance": d * g[1], "tolerance": self.tolerance, "create_trim": self.create_trim,
                   "edge_accuracy": self.edge_accuracy, "mode": self.mode,
-                  "explicit": [self.u_degree, self.v_degree, self.u_spans, self.v_spans]}
+                  "explicit": ([self.u_degree, self.v_degree] if self.degree_type == 'EXPLICIT'
+                               else [-self.min_degree, -self.min_degree]) + [self.u_spans, self.v_spans]}
             if len(g) == 3:
                 sp["edge"] = g[2]
             elif keep.get(g[0].name):
