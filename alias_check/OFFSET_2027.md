@@ -252,6 +252,24 @@ The options were set back to the defaults (Automatic, 5, Attach off, Blend on) a
   an Offset Plane section (X / Y / Z ...), not looked at.
 
 Surfcore v0.228.0 builds Restore Connection, Blend (G1) and Attach (smoke test "Offset chain Alias" with these
-results). v0.229.0: Blend G2 (smoke test). Not built: Cut Curve Loops, Attach's knot values (Surfcore joins with the pieces' own knots),
-history for connected curves (their offsets are made without history), extension of curved offsets with Blend off
+results). v0.229.0: Blend G2 (smoke test). v0.230.0: history for connected curves. Not built: Cut Curve Loops, Attach's knot values (Surfcore joins with the pieces' own knots),
+extension of curved offsets with Blend off
 (Surfcore carries the end span's polynomial on; Alias was only seen on lines).
+
+## Curves on surface: Offset Measure (Alias 2027.1, 2026-12-09)
+
+A curve on surface made with Geometry Mapping on a bicubic surface `cso_srf` (CV x 0 / 33.3 / 66.7 / 100, y 20 .. 80,
+z 0 / 25 / 25 / 0 mm), picked in Curve & COS Offset (defaults): the result is a curve on surface on the same surface,
+degree 3, 1 span (Automatic), named in no Offset_Group. For a curve on surface the option Offset Measure becomes active:
+Arc Length (default) / Chordal Length. The window also shows CoS Start / End (Default), not looked at.
+- Diagonal uv line (0.2,0.2) .. (0.8,0.7): offset CVs (0.1811832,0.2758225) (0.3801188,0.4436814) (0.5800255,0.6103883)
+  (0.7809823,0.7758225); ends 5 mm away. With z 0 / 90 / 90 / 0 (history): (0.1933814,0.2805999) (0.3897855,0.4515471)
+  (0.5895876,0.6183881) (0.793274,0.7805998).
+- Along V at u = 0.5 on the z 90 surface (the offset runs across the strongly curved direction): Arc Length gives the
+  line u = 0.4505809 (5.000 mm along the surface, chord 4.9857); Chordal Length u = 0.45044169 (chord 5.0000, along
+  the surface 5.0144). So Arc Length measures along the surface.
+The option was set back to Arc Length, the objects deleted; Geometry Mapping had become the palette flyout's default
+and was set back to Project.
+
+Surfcore up to v0.229.0 measured the chord (Chordal Length). v0.230.0: Offset Measure with Arc Length as default (a
+straight walk on the surface across the curve; the smoke test reproduces both of Alias' lines within 1e-5 in u).

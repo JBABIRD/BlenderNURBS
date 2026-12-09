@@ -281,6 +281,66 @@ def offset_lines(sc, S, fr, radius, toff, noff):
     return out
 
 
+def _walk_geodesic(sc, S, p, w, dist, dom, nstep=48):
+    """((u, v), point) reached by walking `dist` along S from p (on S) in the tangent direction w, keeping straight
+    on the surface (each step along the tangent, put back on S, the direction turned into the new tangent plane);
+    None when the walk leaves S."""
+    (u0, u1), (v0, v1) = dom
+    eu, ev = 1e-9 * (u1 - u0), 1e-9 * (v1 - v0)
+    p = np.asarray(p, dtype=np.float64)
+    w = np.asarray(w, dtype=np.float64)
+    w = w / np.linalg.norm(w)
+    total, h = 0.0, dist / nstep
+    uv = None
+    for k in range(nstep + 2):
+        step = h if k < nstep else dist - total     # the last steps make the length exact
+        if k >= nstep and abs(step) < 1e-12 * (1.0 + dist):
+            break
+        q_try = p + step * w
+        cu, cv, dd = sc.surface_closest(S, tuple(map(float, q_try)))
+        if (cu <= u0 + eu or cu >= u1 - eu or cv <= v0 + ev or cv >= v1 - ev) and dd > 1e-3 * abs(step) + 1e-12:
+            return None
+        pts, nrm = sc.surface_eval(S, [(cu, cv)])
+        q, n = np.array(pts[0]), np.array(nrm[0])
+        d = q - p
+        ln = float(np.linalg.norm(d))
+        if ln < 1e-300:
+            return None
+        total += ln if step > 0 else -ln
+        n = n / np.linalg.norm(n)
+        wn = d / ln if step > 0 else -d / ln
+        wn = wn - n * float(wn @ n)
+        w = wn / np.linalg.norm(wn)
+        p, uv = q, (float(cu), float(cv))
+    return uv, p
+
+
+def geodesic_offset_lines(sc, S, fr, dist):
+    """Curve & COS Offset with Offset Measure Arc Length (Alias 2027.1's default): on both sides, the points
+    `dist` away along the surface from each station, walking straight across the curve (side n x t);
+    {+1 / -1: (uv polyline on S, points)}, the longest run of stations whose walk stays on S."""
+    from .surfedit import domain
+    ss, C, T, Sd, Nn = fr
+    dom = domain(S)
+    out = {}
+    for side in (1.0, -1.0):
+        res = []
+        for k in range(len(ss)):
+            r = _walk_geodesic(sc, S, C[k], side * Sd[k], dist, dom)
+            res.append(r)
+        best, cur = [], []
+        for r in res + [None]:
+            if r is None:
+                if len(cur) > len(best):
+                    best = cur
+                cur = []
+            else:
+                cur.append(r)
+        if len(best) >= 2:
+            out[side] = ([r[0] for r in best], np.array([r[1] for r in best]))
+    return out
+
+
 def straight_or_fit(sc, pts, tol):
     """Alias makes a straight offset a degree 1, 1-span curve; otherwise the usual curve-on-surface fit."""
     P = np.asarray(pts)
@@ -406,8 +466,12 @@ def update_offset_cos(ob, spec):
         raise ValueError("the input curve is missing")
     S = surface_world(spec["surfaces"][0])
     toff = spec.get("toff", 0.0)
-    fr = offset_frames(sc, S, on_surface(sc, curve_world(src), S, spec["tol"]), spec["ext"], spec["radius"], toff)
-    lines = offset_lines(sc, S, fr, spec["radius"], toff, spec.get("noff", 0.0))
+    if spec.get("measure") == "ARC":            # Curve & COS Offset, Offset Measure Arc Length
+        from .tuboffset import frames_on_surface
+        lines = geodesic_offset_lines(sc, S, frames_on_surface(sc, S, curve_world(src), 0.0), spec["radius"])
+    else:
+        fr = offset_frames(sc, S, on_surface(sc, curve_world(src), S, spec["tol"]), spec["ext"], spec["radius"], toff)
+        lines = offset_lines(sc, S, fr, spec["radius"], toff, spec.get("noff", 0.0))
     if spec["side"] not in lines:
         raise ValueError("the offset no longer lies on the surface")
     uv, pts = lines[spec["side"]]

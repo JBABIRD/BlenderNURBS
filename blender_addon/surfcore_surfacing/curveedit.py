@@ -845,6 +845,30 @@ def update_offset_build(ob, spec):
     replace_curve(ob, r)
 
 
+def update_offset_chain_build(ob, spec):
+    """History of Curve & COS Offset of connected curves: the whole chain offset again (Restore Connection, Blend,
+    Attach as at the first run) and this piece (its kind and inputs) taken from the result."""
+    srcs = [bpy.data.objects.get(n) for n in spec["curves"]]
+    if any(s is None for s in srcs):
+        raise ValueError("an original curve is missing")
+    crvs = [world(s) for s in srcs]
+    allp = [p for c in crvs for p in c[2]]
+    n0 = np.array(spec["normal"], dtype=np.float64)
+    pc = (3, [], allp, None)
+    n = np.array(_plane_normal(pc, None) if _is_planar(pc) else n0, dtype=np.float64)
+    if float(np.dot(n, n0)) < 0:
+        n = -n
+    res = offset_chain(crvs, spec["distance"], tuple(map(float, n)), spec.get("tol", 1e-4), spec.get("restore", True),
+                       spec.get("blend", True), spec.get("attach", False), spec.get("mode", "AUTOMATIC"),
+                       spec.get("degree", 3), spec.get("spans", 1), spec.get("spans_type", "EXPLICIT") == "MAX",
+                       blend_g2=spec.get("g2", False))
+    for crv, idx, kind in res:
+        if kind == spec["kind"] and list(idx) == list(spec["idx"]):
+            replace_curve(ob, crv)
+            return
+    raise ValueError("this piece is no longer part of the offset (e.g. a blend where the offsets now cross)")
+
+
 def _is_planar(crv):
     pts = np.array(crv[2], dtype=np.float64)
     if len(pts) < 3:
@@ -1116,6 +1140,9 @@ class SURFCORE_OT_curve_offset(_Edit, bpy.types.Operator):
     distance: FloatProperty(name="Offset Distance", default=0.005, unit='LENGTH',
                             description="Alias default 5 mm")
     flip: BoolProperty(name="Flip Offset", default=False)
+    measure: EnumProperty(name="Offset Measure", items=[
+        ("ARC", "Arc Length", "Curves on surface: the distance measured along the surface (Alias default)"),
+        ("CHORD", "Chordal Length", "Curves on surface: the straight distance from the curve")], default="ARC")
     both: BoolProperty(name="Both Sides", default=False)
     tolerance: FloatProperty(name="Deviation Tolerance", default=0.0001, min=1e-9, unit='LENGTH', precision=5,
                              description="Alias default 0.1 mm")
@@ -1180,6 +1207,9 @@ class SURFCORE_OT_curve_offset(_Edit, bpy.types.Operator):
         lay.prop(self, "mode")
         lay.prop(self, "distance")
         lay.prop(self, "flip")
+        row = lay.row()
+        row.active = any(_cos_surface(o) is not None for o in context.selected_objects)
+        row.prop(self, "measure")
         if self.mode == "EXPLICIT":
             lay.prop(self, "degree")
             lay.row().prop(self, "spans_type", expand=True)
@@ -1205,7 +1235,8 @@ class SURFCORE_OT_curve_offset(_Edit, bpy.types.Operator):
 
     def _offset_connected(self, context, objs, d0):
         """Several picked curves: offset together, the connections restored at their joints (Alias' Restore
-        Connection / Blend / Attach). Curves that meet nothing come out as single offsets. No history here."""
+        Connection / Blend / Attach). Curves that meet nothing come out as single offsets. With Create History each
+        piece follows its originals (the whole chain is offset again)."""
         crvs = [world(o) for o in objs]
         allp = [p for c in crvs for p in c[2]]
         nrm = _plane_normal((3, [], allp, None), context, self)
@@ -1219,20 +1250,35 @@ class SURFCORE_OT_curve_offset(_Edit, bpy.types.Operator):
                 self.report({'WARNING'}, f"Offset: {e}")
                 continue
             for crv, idx, kind in res:
-                made.append(new_curve(context, "offset" if kind != "blend" else "offset blend", crv, objs[idx[0]]))
+                ob = new_curve(context, "offset" if kind != "blend" else "offset blend", crv, objs[idx[0]])
+                if self.history:
+                    import json
+                    from .surftools import BUILD_KEY
+                    ob[BUILD_KEY] = json.dumps({
+                        "tool": "OFFSET_CHAIN", "curves": [o.name for o in objs], "surfaces": [], "distance": d,
+                        "normal": list(nrm), "tol": self.tolerance, "mode": self.mode, "degree": self.degree,
+                        "spans": self.spans, "spans_type": self.spans_type, "restore": self.restore,
+                        "blend": self.blend, "attach": self.attach, "g2": self.blend_continuity == "G2",
+                        "kind": kind, "idx": list(idx)})
+                made.append(ob)
         return made
 
     def _offset_cos(self, context, o, d0):
         """COS offset: new curves on the same surface at the offset distance from the curve, on the side n x t
-        (Flip: the other side, Both Sides: both), cut at the surface's edges (as Tubular Offset's lines)."""
+        (Flip: the other side, Both Sides: both). Offset Measure Arc Length (Alias default): the distance along the
+        surface, walking straight across the curve (Alias 2027.1: 5 mm across a strongly curved surface, where the
+        chord is 4.986); Chordal Length: the straight distance (as Tubular Offset's lines), cut at the edges."""
         from .surfedit import sworld
-        from .tuboffset import frames_on_surface, make_offset_cos, offset_lines
+        from .tuboffset import frames_on_surface, geodesic_offset_lines, make_offset_cos, offset_lines
         sc = _sc()
         surf = _cos_surface(o)
         S = sworld(surf)
         try:
             fr = frames_on_surface(sc, S, world(o), 0.0)
-            lines = offset_lines(sc, S, fr, abs(d0), 0.0, 0.0)
+            if self.measure == "ARC":
+                lines = geodesic_offset_lines(sc, S, fr, abs(d0))
+            else:
+                lines = offset_lines(sc, S, fr, abs(d0), 0.0, 0.0)
         except (ValueError, np.linalg.LinAlgError) as e:
             self.report({'WARNING'}, f"{o.name}: {e}")
             return []
@@ -1249,7 +1295,7 @@ class SURFCORE_OT_curve_offset(_Edit, bpy.types.Operator):
                 tol = max(float(getattr(context.scene, "surfcore_tol_position", 1e-5)), 1e-9)
                 ob[BUILD_KEY] = json.dumps({"tool": "TUBOFFCOS", "curves": [o.name], "surfaces": [surf.name],
                                             "radius": abs(d0), "side": side, "ext": 0.0, "tol": tol,
-                                            "toff": 0.0, "noff": 0.0})
+                                            "toff": 0.0, "noff": 0.0, "measure": self.measure})
             made.append(ob)
         return made
 
@@ -2927,6 +2973,9 @@ def update_curve_build(ob, spec):
         return
     if spec["tool"] == "OFFSET_CURVE":
         update_offset_build(ob, spec)
+        return
+    if spec["tool"] == "OFFSET_CHAIN":           # offsets of connected curves (Restore Connection)
+        update_offset_chain_build(ob, spec)
         return
     if spec["tool"] == "FIT":                  # Fit Curve with Create History (Alias default)
         update_fit_build(ob, spec)
