@@ -1396,10 +1396,12 @@ def _with_hull(s, H):
     return (*s[:6], [tuple(map(float, p)) for p in H.reshape(-1, 3)], s[7])
 
 
-def planarize_row(P, view=None):
+def planarize_row(P, view=None, legs=None):
     """Alias' Planarize Hull on one CV row (alias_check/HULL_PLANARIZE_2027.md): the end CVs stay; the plane holds
     them and is turned about their line to the least-squares fit of the inner CVs (Plane Best fit), or holds the view
-    direction (View based, not compared); the CVs go onto it by the closest point (Project Vector Closest point)."""
+    direction (View based, not compared); the CVs go onto it by the closest point (Project Vector Closest point), or,
+    with `legs` (per CV the hull legs to its CVs in the neighbouring rows), along the leg nearest the plane's normal
+    (Project Vector Adaptive, as Alias 2027.1 within 1e-5 mm)."""
     P = np.asarray(P, dtype=np.float64)
     a, b = P[0], P[-1]
     L = np.linalg.norm(b - a)
@@ -1414,22 +1416,42 @@ def planarize_row(P, view=None):
         M = sum(np.outer(w, w) for w in W)
         B = np.linalg.svd(np.eye(3) - np.outer(e, e))[0][:, :2]
         n = B @ np.linalg.eigh(B.T @ M @ B)[1][:, 0]
-    return np.array([p - ((p - a) @ n) * n for p in P])
+    out = []
+    for k, p in enumerate(P):
+        h = (p - a) @ n
+        q = p - h * n
+        if legs is not None and legs[k]:
+            d = max(legs[k], key=lambda d: abs(d @ n) / max(np.linalg.norm(d), 1e-300))
+            dn = d @ n
+            if abs(dn) > 1e-9 * max(np.linalg.norm(d), 1e-300):
+                q = p - (h / dn) * d
+        out.append(q)
+    return np.array(out)
 
 
-def planarize_hull(S, kind="ALL_U", include_edges=False, view=None):
+def planarize_hull(S, kind="ALL_U", include_edges=False, view=None, project="CLOSEST"):
     """All U: every CV row at a fixed u (running along v) made planar, All V the rows at a fixed v, U And V both
-    (U first; not compared). Include Edges off (Alias' default) leaves the boundary rows alone."""
+    (U first; not compared). Include Edges off (Alias' default) leaves the boundary rows alone. Project "ADAPTIVE"
+    (Alias' default): each CV moves along its hull leg to the neighbouring row's CV (of the hull before the tool)
+    that is nearest the plane's normal; "CLOSEST": straight onto the plane."""
     H = _hull(S)
     nu, nv = H.shape[0], H.shape[1]
     if kind in ("ALL_U", "U_AND_V"):
+        H0 = H.copy()
         for i in range(nu):
             if include_edges or 0 < i < nu - 1:
-                H[i] = planarize_row(H[i], view)
+                legs = None
+                if project == "ADAPTIVE":
+                    legs = [[H0[m, j] - H0[i, j] for m in (i - 1, i + 1) if 0 <= m < nu] for j in range(nv)]
+                H[i] = planarize_row(H[i], view, legs)
     if kind in ("ALL_V", "U_AND_V"):
+        H0 = H.copy()
         for j in range(nv):
             if include_edges or 0 < j < nv - 1:
-                H[:, j] = planarize_row(H[:, j], view)
+                legs = None
+                if project == "ADAPTIVE":
+                    legs = [[H0[i, m] - H0[i, j] for m in (j - 1, j + 1) if 0 <= m < nv] for i in range(nu)]
+                H[:, j] = planarize_row(H[:, j], view, legs)
     return _with_hull(S, H)
 
 
@@ -1448,14 +1470,15 @@ class SURFCORE_OT_planarize_hull(_SEdit, bpy.types.Operator):
     include_edges: BoolProperty(name="Include Edges", default=False,
                                 description="The boundary rows too (Alias: off)")
     project: EnumProperty(name="Project Vector", items=[
-        ("CLOSEST", "Closest point", "Each CV straight onto the plane (as Alias)")], default="CLOSEST",
-        description="Alias' default Adaptive moves the CVs onto the same plane along another vector (not found yet)")
+        ("ADAPTIVE", "Adaptive", "Alias' default: each CV moves along its hull leg (to the neighbouring row) nearest the plane's normal"),
+        ("CLOSEST", "Closest point", "Each CV straight onto the plane (as Alias)")], default="ADAPTIVE",
+        description="Alias' Project Vector (Closest boundary not built)")
     sc_view: bpy.props.FloatVectorProperty(size=3, default=(0.0, 0.0, 0.0), options={'HIDDEN', 'SKIP_SAVE'})
 
     def execute(self, context):
         from .curveedit import view_axis
         view = np.array(view_axis(self, context), dtype=np.float64) if self.plane == "VIEW" else None
-        return self.each(context, lambda o: replace_surface(o, planarize_hull(sworld(o), self.kind, self.include_edges, view)))
+        return self.each(context, lambda o: replace_surface(o, planarize_hull(sworld(o), self.kind, self.include_edges, view, self.project)))
 
 
 class SURFCORE_OT_smooth_hull(_SEdit, bpy.types.Operator):

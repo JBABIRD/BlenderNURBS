@@ -189,3 +189,16 @@ straight ends, 12 between random lines, 6 of them spatial), it gives the other 1
 3.2e-7 mm). Curve Degree 1: blend#3, 1 span, the straight line between the two blend points. Surfcore v0.221.0:
 Curve Degree 1 / 2 / 3 / 5 / 7 (`relaxed_g1_deg2`, Rust test `blend_curve_degree2_and_1_exact_alias`); degree 2
 with Tight or tangent scales other than 1 gives the blend of the degree the continuities need (not compared).
+
+### Knot Spacing Chord and continuity G0 (2026-12-09, not built)
+
+Same lines (end of a: (120,100), start of b: (200,160)), Alias 2027.1 read over the API:
+- Chord, Relaxed, Curve Degree 3, G2: 3 equal spans as Uniform, but knots 0 1.054093 2.108185 3.162278 (range
+  sqrt(10) = 3.16228, the square root of the 10 cm chord), CVs (120,100) (137.6852202,100) (170.5433874,100)
+  (200,122.2288775) (200,146.7367381) (200,160); Uniform gives (137.697873,100) (170.5625945,100) (200,122.2140825)
+  (200,146.7271302): the minimised form depends on the parameter range (a mix of terms of different derivative
+  order), so Chord needs the form as a function of the range. Not built.
+- Uniform, Relaxed, Curve Degree 5, Curve to Curve Continuity G0: degree 5, 1 span, the straight line from blend
+  point to blend point with evenly spaced CVs (136.0001313,112.0000985) (152.0001032,124.0000774)
+  (167.9998968,135.9999226) (183.9998687,147.9999015), within 1.3e-4 mm of exact fifths. Surfcore's G0 / G0 blend
+  keeps its own degree (not changed, so that existing blends keep their shape).
