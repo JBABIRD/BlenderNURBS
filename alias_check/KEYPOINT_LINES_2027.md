@@ -62,6 +62,18 @@ with exact G2 ends), foot-point / radial parameter correction, radial Gauss-Newt
 mixed radial / parametric weights, other arc parameterisations. Data that would settle it: arcs every 15 deg from 15
 to 345 (plus 120 / 150 / 160 around the 135 jump), and the same arcs with Spans 2.
 
+Second study on arc6_2027.json (29 one-span arcs 15..345 deg, r 100, and 2 spans at 45/90/135/180/270; helper
+agent, 2026-12-09; no exact rule). With h the end arm and H = 6h / (r sweep) - 1, H / sweep^2 falls into three
+families picked erratically by the sweep: A (H about 1.03 sweep^2 / 288: 15, 30, 60, 75, 120, 125, 155, 210..240),
+B (about 2.6 times that: 105, 130..150, 160, 165, 195), C (255 and up: near the radial optimum but up to 0.028 mm
+inside the circle). Family A at small sweeps: h = r sweep / (6 (1 - sweep^2 / 280.74)) fits 15..120 deg to the data's
+rounding; given h, the inner CVs by least squares of the radial error are within 7e-6 mm at 60, 2e-5 at 75, 1e-4 at
+120 deg. 45 and 90 deg (recorded 2026-12-08) lie 5e-5 off that formula. Ruled out: geometric optima (L2 / minimax
+radial, orthogonal fits, G2-constrained fits, interpolation: H ratio 1.18..1.31), uniform-angle / rational / chord
+parameterisations, parameter corrections, energy minima (|C^(k)|^2, k 1..6), closed forms. The approximate model
+(scratchpad, not built): 7e-7 mm at 15 / 30 deg, 1e-4 at 120, 0.02 at 155, 0.2..0.6 at 210..240, 0.6..5.4 mm for
+families B and C. Data that might help: one sweep at several positions and radii, 1-deg steps 100..110.
+
 Concentric arc: needs an orthographic window ("You cannot use the PERSP window.", tested in a Top window made
 over the API, deleted afterwards). Prompts: "Select arc to make arc concentric to." (a curve that is not an
 arc: "No arc was picked."), "Use mouse or enter start point of concentric arc (x, y, z): (ABS):", "Use mouse or
