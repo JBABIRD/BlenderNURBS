@@ -12,6 +12,7 @@ import sys
 import traceback
 
 import bpy
+import mathutils
 import numpy as np
 
 M = "bl_ext.user_default.surfcore_surfacing"
@@ -162,6 +163,20 @@ def t_blend():
     for o in new:
         bpy.data.objects.remove(o)
     check("Blend Curve operator, Shape Type Tight: tangent 27.382 mm as Alias", x1 is not None and abs(x1 - 147.381916) < 1e-3, f"{x1}")
+    pick([ca, cb])
+    seen = {o.name for o in bpy.data.objects}
+    r = bpy.ops.surfcore.blend_curve('EXEC_DEFAULT', degree="7")
+    new = [o for o in bpy.data.objects if o.name not in seen and o.type == 'CURVE']
+    flat = list(new[0].get("sc_cv", [])) if len(new) == 1 else []
+    pts = [(new[0].matrix_world @ mathutils.Vector(flat[i:i + 3])) / k for i in range(0, len(flat), 3)]
+    deg7 = len(new) == 1 and new[0].get("sc_blend_deg") == 7 and new[0].data.splines[0].type == 'POLY'
+    for o in new:
+        bpy.data.objects.remove(o)
+    al = [(120, 100), (142.8500993, 100), (162.2980952, 100), (178.6771916, 109.0228644), (187.9695141, 115.9921063),
+          (200, 128.2764286), (200, 142.8624256), (200, 160)]
+    err = max((math.hypot(p.x - q[0], p.y - q[1]) for p, q in zip(pts, al)), default=1e9) if len(pts) == 8 else 1e9
+    check("Blend Curve operator, Curve Degree 7: Alias' 8 CVs (Relaxed G2) within 1e-4 mm, shown as a polyline", deg7 and err < 1e-4,
+          f"{len(pts)} CVs, {err}")
 
 
 def t_extend():

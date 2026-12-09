@@ -400,6 +400,74 @@ fn relaxed_g2(form: &[[f64; 6]; 2], pa: Vec3, ta: Vec3, ka: Vec3, pb: Vec3, tb: 
     None
 }
 
+/// Alias' Relaxed G2 blend at Curve Degree 7 (alias_check/BLEND_CURVE_2027.md): rows 1..6 of the quadratic
+/// form of the 8 CVs that Alias' blend minimises (fitted to 28 blends measured over the Alias MCP; P1, P2 on the
+/// start tangent line, P5, P6 on the end tangent line, P3 and P4 free).
+const RELAXED_G2_7: [[f64; 8]; 6] = [
+    [10.86325738908829, -10.000931375931165, -5.357876189574931, -2.083321653339504, -4.246208218417408, 0.7479676289783084, 30.327758983189153, -20.250646563992746],
+    [2.3006437711359538, -5.357876189574931, 3.773952076308541, -1.0326815250022017, 0.15669186019067372, 0.042827806053401696, 0.7479676289783084, -0.6315254280897463],
+    [1.2730765869363376, -2.083321653339504, -1.0326815250022017, 1.0, 2.8948748392038355, 0.15669186019067372, -4.246208218417408, 2.0375681104282664],
+    [2.037568114491625, -4.246208218417408, 0.15669186019067372, 2.8948748392038355, 1.0, -1.0326815250022017, -2.083321653339504, 1.2730765828729789],
+    [-0.6315254269631484, 0.7479676289783084, 0.042827806053401696, 0.15669186019067372, -1.0326815250022017, 3.773952076308541, -5.357876189574931, 2.3006437700093563],
+    [-20.25064655608854, 30.327758983189153, 0.7479676289783084, -4.246208218417408, -2.083321653339504, -5.357876189574931, -10.000931375931165, 10.863257381184088],
+];
+
+/// The degree-7 Relaxed G2 blend: minimum of the form RELAXED_G2_7 with P2 (P5) off the tangent line by
+/// 7/6 a^2 times the input's curvature vector (curvature matched; a = the leg P0P1), found as in `relaxed_g2`.
+/// Within 1.6e-6 mm of Alias 2027.1 on 9 blends between curved and spatial ends.
+fn relaxed_g2_deg7(pa: Vec3, ta: Vec3, ka: Vec3, pb: Vec3, tb: Vec3, kb: Vec3) -> Option<Vec<Vec3>> {
+    let scale = pa.distance(pb).max(1e-300);
+    let (mut oa, mut ob) = (Vec3::ZERO, Vec3::ZERO);
+    for _ in 0..200 {
+        let (ca, cb) = (oa, ob);
+        let place = move |x: &[f64]| -> [Vec3; 8] {
+            [pa, pa + ta * x[0], pa + ta * x[1] + ca, Vec3::new(x[2], x[3], x[4]), Vec3::new(x[5], x[6], x[7]), pb - tb * x[8] + cb, pb - tb * x[9], pb]
+        };
+        let residual = |x: &[f64]| -> Vec<f64> {
+            let p = place(x);
+            let mut out = Vec::with_capacity(10);
+            for (r, g) in RELAXED_G2_7.iter().enumerate() {
+                let i = r + 1;
+                let s = (0..8).fold(Vec3::ZERO, |acc, j| acc + p[j] * g[j]);
+                match i {
+                    1 | 2 => out.push(s.dot(ta)),
+                    5 | 6 => out.push(s.dot(tb)),
+                    _ => out.extend([s.x, s.y, s.z]),
+                }
+            }
+            out
+        };
+        let zero = [0.0; 10];
+        let r0 = residual(&zero);
+        let mut m = vec![vec![0.0; 10]; 10];
+        for k in 0..10 {
+            let mut e = [0.0; 10];
+            e[k] = 1.0;
+            let rk = residual(&e);
+            for i in 0..10 {
+                m[i][k] = rk[i] - r0[i];
+            }
+        }
+        let b: Vec<Vec<f64>> = r0.iter().map(|v| vec![-v]).collect();
+        let x: Vec<f64> = crate::ops::solve_dense(m, b).ok()?.into_iter().map(|r| r[0]).collect();
+        if !x.iter().all(|v| v.is_finite()) {
+            return None;
+        }
+        let (na, nb) = (ka * (7.0 / 6.0 * x[0] * x[0]), kb * (7.0 / 6.0 * x[9] * x[9]));
+        let moved = na.distance(oa) + nb.distance(ob);
+        let pts = place(&x).to_vec();
+        oa = na;
+        ob = nb;
+        if moved <= 1e-12 * scale {
+            return Some(pts);
+        }
+        if !(moved < 1e6 * scale) {
+            return None;
+        }
+    }
+    None
+}
+
 /// Blend curve: a single Bezier span from curve `a` (at `end_a`) to curve `b`
 /// (at `end_b`), meeting each with its own continuity (G0..G3).
 /// Degree is `level_a + level_b + 1` (at least 3), so the two ends are
@@ -422,6 +490,73 @@ pub fn blend_curve(
 /// G2 at both ends with tangent scales 1 (Alias' blend options); otherwise the Relaxed shape is used.
 #[allow(clippy::too_many_arguments)]
 pub fn blend_curve_shaped(
+    a: &NurbsCurve,
+    end_a: End,
+    b: &NurbsCurve,
+    end_b: End,
+    level_a: Level,
+    level_b: Level,
+    tangent_scale_a: f64,
+    tangent_scale_b: f64,
+    tight: bool,
+) -> Result<NurbsCurve, Error> {
+    blend_curve_degree(a, end_a, b, end_b, level_a, level_b, tangent_scale_a, tangent_scale_b, tight, 0)
+}
+
+/// `blend_curve_shaped` with Alias' Curve Degree (0 = from the continuities, as before). Degree 7 with G2 at both
+/// ends, Relaxed, tangent scales 1: Alias' degree-7 blend (`relaxed_g2_deg7`). Any other degree above the one the
+/// continuities need: the blend of that lower degree, raised exactly (not compared with Alias).
+#[allow(clippy::too_many_arguments)]
+pub fn blend_curve_degree(
+    a: &NurbsCurve,
+    end_a: End,
+    b: &NurbsCurve,
+    end_b: End,
+    level_a: Level,
+    level_b: Level,
+    tangent_scale_a: f64,
+    tangent_scale_b: f64,
+    tight: bool,
+    degree: usize,
+) -> Result<NurbsCurve, Error> {
+    if degree > 0 {
+        let natural = (check_order(level_a)? + check_order(level_b)? + 1).max(3);
+        if degree == 7 && natural == 5 && level_a == Level::G2 && level_b == Level::G2 && !tight && tangent_scale_a == 1.0 && tangent_scale_b == 1.0 {
+            let pa = a.point(if end_a == End::End { a.domain().1 } else { a.domain().0 });
+            let pb = b.point(if end_b == End::End { b.domain().1 } else { b.domain().0 });
+            let da = a.derivatives(if end_a == End::End { a.domain().1 } else { a.domain().0 }, 1)[1];
+            let db = b.derivatives(if end_b == End::End { b.domain().1 } else { b.domain().0 }, 1)[1];
+            let ta = (if end_a == End::End { da } else { -da }).normalized(1e-300);
+            let tb = (if end_b == End::Start { db } else { -db }).normalized(1e-300);
+            if let (Some(ta), Some(tb)) = (ta, tb) {
+                if pa.distance(pb) > 1e-12 {
+                    if let Some(pts) = relaxed_g2_deg7(pa, ta, end_curvature(a, end_a), pb, tb, end_curvature(b, end_b)) {
+                        return NurbsCurve::bezier(pts);
+                    }
+                }
+            }
+        }
+        let base = blend_curve_shaped_auto(a, end_a, b, end_b, level_a, level_b, tangent_scale_a, tangent_scale_b, tight)?;
+        if degree > base.degree {
+            return Ok(crate::degree::curve_with_degree(&base, degree)?.0);
+        }
+        return Ok(base);
+    }
+    blend_curve_shaped_auto(a, end_a, b, end_b, level_a, level_b, tangent_scale_a, tangent_scale_b, tight)
+}
+
+/// Curvature vector of a curve at one end (the same whichever way the curve runs).
+fn end_curvature(c: &NurbsCurve, e: End) -> Vec3 {
+    let d = c.derivatives(if e == End::End { c.domain().1 } else { c.domain().0 }, 2);
+    let s2 = d[1].norm2();
+    if s2 < 1e-300 {
+        return Vec3::ZERO;
+    }
+    (d[2] - d[1] * (d[2].dot(d[1]) / s2)) * (1.0 / s2)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn blend_curve_shaped_auto(
     a: &NurbsCurve,
     end_a: End,
     b: &NurbsCurve,

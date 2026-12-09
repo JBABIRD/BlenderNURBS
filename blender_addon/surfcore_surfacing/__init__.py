@@ -116,6 +116,7 @@ curves_mod = curves
 SURF_KEY = "sc_surface"
 CV_KEY = "sc_cv"          # control points as doubles (mesh vertices are only float32)
 BLEND_KEY = "sc_blend"
+BLEND_DEG_KEY = "sc_blend_deg"   # a blend's degree when above Blender's NURBS limit (5): the spline is then a polyline
 SBLEND_KEY = "sc_sblend"  # live Blend Surface link
 CORNER_KEY = "sc_corner"  # live corner fill link
 DISPLAY_KEY = "sc_display"
@@ -620,6 +621,9 @@ def curve_segments_world(ob):
     if BLEND_KEY in ob and CV_KEY in ob:
         flat = list(ob[CV_KEY])
         pts = to_world(ob, [tuple(flat[k:k + 3]) for k in range(0, len(flat), 3)])
+        if BLEND_DEG_KEY in ob:            # degree above Blender's limit: exact CVs, the spline only shows it
+            deg = int(ob[BLEND_DEG_KEY])
+            return [(deg, _clamped_knots(deg, len(pts)), pts, None)]
     else:
         pts = [W(tuple(p.co)) for p in sp.points]
     if sp.type == 'POLY':
@@ -666,32 +670,38 @@ def make_or_update_blend(blend, link):
     else:
         ta, tb = blend_input(a, link["end_a"], link.get("pa")), blend_input(b, link["end_b"], link.get("pb"))
         deg, knots, pts, _ = sc.blend_curve(ta, link["end_a"], tb, link["end_b"], link["la"], link["lb"],
-                                            link.get("ta", 1.0), link.get("tb", 1.0), tight=link.get("shape") == "TIGHT")
+                                            link.get("ta", 1.0), link.get("tb", 1.0), tight=link.get("shape") == "TIGHT",
+                                            degree=0 if link.get("degree", 5) == 5 else int(link.get("degree")))
     if blend is None:
         cu = bpy.data.curves.new("Blend", 'CURVE')
         cu.dimensions = '3D'
-        sp = cu.splines.new('NURBS')
-        sp.points.add(len(pts) - 1)
-        sp.order_u = deg + 1
-        sp.use_endpoint_u = True
-        sp.resolution_u = 32
         blend = bpy.data.objects.new("Blend", cu)
         for coll in a.users_collection:
             coll.objects.link(blend)
-    sp = blend.data.splines[0]
-    if len(sp.points) != len(pts) or sp.order_u != deg + 1:
+    high = deg > 5                          # Blender's NURBS splines stop at order 6: show a polyline then
+    shown = [tuple(p) for p in sc.curve_polyline((deg, knots, pts, None), 64)] if high else pts
+    sp = blend.data.splines[0] if len(blend.data.splines) else None
+    want_type = 'POLY' if high else 'NURBS'
+    fresh = sp is None or sp.type != want_type or len(sp.points) != len(shown) or (not high and sp.order_u != deg + 1)
+    if fresh:
         blend.data.splines.clear()
-        sp = blend.data.splines.new('NURBS')
-        sp.points.add(len(pts) - 1)
-        sp.order_u = deg + 1
-        sp.use_endpoint_u = True
-        sp.resolution_u = 32
+        sp = blend.data.splines.new(want_type)
+        sp.points.add(len(shown) - 1)
+        if not high:
+            sp.order_u = deg + 1
+            sp.use_endpoint_u = True
+            sp.resolution_u = 32
+    if high:
+        if blend.get(BLEND_DEG_KEY) != deg:
+            blend[BLEND_DEG_KEY] = deg
+    elif BLEND_DEG_KEY in blend:
+        del blend[BLEND_DEG_KEY]
     local = to_local(blend, pts)
     old = blend.get(CV_KEY)
     flat = [c for p in local for c in p]
-    if old is None or len(old) != len(flat) or any(abs(x - y) > 1e-14 for x, y in zip(old, flat)):
+    if old is None or len(old) != len(flat) or any(abs(x - y) > 1e-14 for x, y in zip(old, flat)) or fresh:
         blend[CV_KEY] = flat
-        for p, q in zip(sp.points, local):
+        for p, q in zip(sp.points, to_local(blend, shown) if high else local):
             p.co = (q[0], q[1], q[2], 1.0)
         blend.data.update_tag()
     blend[BLEND_KEY] = json.dumps(link)
@@ -1443,6 +1453,9 @@ class SURFCORE_OT_blend_curve(bpy.types.Operator):
     shape: EnumProperty(name="Shape Type", items=[("RELAXED", "Relaxed", "Alias' default blend shape"),
                                                   ("TIGHT", "Tight", "Shorter tangents, a tighter turn (G2 at both ends, tangent scales 1)")],
                         default="RELAXED", description="Alias' Shape Type (for G2 at both ends with tangent scales 1)")
+    degree: EnumProperty(name="Curve Degree", items=[("5", "5", "Alias' default: degree 5 with G2 at both ends (lower continuities keep their own degree)"),
+                                                     ("7", "7", "Degree 7 (Alias' Relaxed G2 blend at degree 7; other settings: the lower-degree blend raised)")],
+                         default="5", description="Alias' Curve Degree (1, 2 and 3 are not built)")
     tangent_a: FloatProperty(name="Start tangent scale", default=1.0, min=0.05, max=20.0)
     tangent_b: FloatProperty(name="End tangent scale", default=1.0, min=0.05, max=20.0)
     live: BoolProperty(name="Keep live (history)", default=True)
@@ -1465,7 +1478,7 @@ class SURFCORE_OT_blend_curve(bpy.types.Operator):
                        key=lambda e: (curve_end_point(a, e[0]) - curve_end_point(b, e[1])).length)
             link = {"a": a.name, "end_a": best[0], "b": b.name, "end_b": best[1],
                     "la": self.continuity_a, "lb": self.continuity_b, "ta": self.tangent_a, "tb": self.tangent_b,
-                    "shape": self.shape}
+                    "shape": self.shape, "degree": int(self.degree)}
             global _busy
             _busy = True
             try:

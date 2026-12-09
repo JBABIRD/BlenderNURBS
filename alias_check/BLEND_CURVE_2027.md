@@ -143,7 +143,7 @@ Held-out spatial cases within 0.000001 mm, near-parallel within 0.000005 mm; fro
 0.34227 and 0.65005 of the way to the corner (Relaxed: 0.39988, 0.71941). Tight's near-parallel blends stay short
 (no backward tangents). Surfcore v0.216.0: Blend Curve's Shape Type option.
 
-## Curve Degree 7 and 3 (2026-12-09, not built)
+## Curve Degree 7 and 3 (2026-12-09; degree 7 built in v0.219.0)
 
 Relaxed, Curve Degree 7, G2: one span, 8 CVs (two on each tangent line, P3 and P4 free in space). 22 planar and 12
 spatial positions (data under "degree7" in blend_curve_relaxed_2027.json; between (60,100)-(120,100) and (200,160)-(200,220):
@@ -152,3 +152,14 @@ spatial positions (data under "degree7" in blend_curve_relaxed_2027.json; betwee
 ones within 0.000001 mm; the fit leaves several null directions, so cases far from these may need more data).
 Curve Degree 3 with G2 gave 3 spans (6 CVs), but the second pick missed the line: not conclusive. Surfcore's blend
 degree still follows the continuities (G2 / G2: 5); a Curve Degree option is not built.
+
+### Degree 7 from curved ends (2026-12-09)
+
+blend#2 (Relaxed, Curve Degree 7, G2) between two cubics, their CVs moved through history (curved, spatial ends;
+9 positions, "degree7_curved" in blend_curve_relaxed_2027.json): the same quadratic form, with P2 (and P5) off the
+tangent line by 7/6 kappa a^2 (curvature matched; degree 5: 5/4), all within 1.6e-6 mm. Surfcore v0.219.0: option
+Curve Degree 5 / 7 (`blend_curve_degree`, Rust test `blend_curve_degree7_exact_alias`); degree 7 with other
+settings (Tight, G0/G1, tangent scales) gives the lower-degree blend raised exactly (not compared with Alias);
+Curve Degree 1, 2, 3 not built. Blender's NURBS splines stop at degree 5, so a degree-7 blend keeps its exact CVs
+in the object (sc_cv, sc_blend_deg) and shows as a polyline; Surfcore's tools and the IGES export use the exact
+curve.

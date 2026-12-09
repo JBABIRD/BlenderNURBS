@@ -18,7 +18,7 @@ use crate::Error;
 
 // --------------------------------------------------------------------------- small linear algebra
 
-fn solve_dense(mut a: Vec<Vec<f64>>, mut b: Vec<Vec<f64>>) -> Result<Vec<Vec<f64>>, Error> {
+pub(crate) fn solve_dense(mut a: Vec<Vec<f64>>, mut b: Vec<Vec<f64>>) -> Result<Vec<Vec<f64>>, Error> {
     let n = a.len();
     for c in 0..n {
         let piv = (c..n).max_by(|&x, &y| a[x][c].abs().partial_cmp(&a[y][c].abs()).unwrap()).unwrap();

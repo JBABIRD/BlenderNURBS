@@ -121,7 +121,7 @@ def _blend_under_mouse(context, mouse):
             from . import CV_KEY
             flat = list(ob[CV_KEY])
             pts = [M @ Vector(flat[i:i + 3]) for i in range(0, len(flat), 3)]
-            deg = sp.order_u - 1
+            deg = int(ob.get("sc_blend_deg", sp.order_u - 1))
             crv = (deg, [0.0] * (deg + 1) + [1.0] * (deg + 1), [tuple(p) for p in pts], None)
             poly = [Vector(p) for p in sc.curve_polyline(crv, 32)]
         except (KeyError, ValueError):
