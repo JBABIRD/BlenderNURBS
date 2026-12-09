@@ -1,6 +1,6 @@
 # Surfcore tool status
 
-Every tool of the Alias-style palette and the foundations, 238 in all, as of **v0.230.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
+Every tool of the Alias-style palette and the foundations, 238 in all, as of **v0.231.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
 
 ![status of all tools](status/summary.svg)
 
@@ -262,7 +262,7 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟨 | Corner Blend |  |  | Built and on the palette; no entry in the tool catalogue yet. |
 | 🟧 | Stitch And Seam | 0.137.0 | [STITCH_SEAM_2027.md](../alias_check/STITCH_SEAM_2027.md) | Stitch And Seam (v0.137.0, stitchseam.py; Alias' option defaults: French seam, Seam Offset 10 mm, Seam Depth 1 mm, Seam Shape 1, Gap 0, Flow Extend at both ends, Bulge A/B 1 mm, Groove A/B 2 mm, Stitches A/B diameter 1, length 10, spacing 1 mm, Tautness 0.5, Quick Stitch, ... |
 | 🟧 | Surface From Mesh | 0.38.0 |  | Surface From Mesh (v0.38.0): fits a degree 3 x 3 surface to a mesh (Edit Mode: the selected faces) by least squares over its best-fit plane, the fewest uniform spans within 0.1 mm (at most what the points carry), trimmed to the area's border; a 64-segment sphere cap gives 4 x ... |
-| 🟧 | Surface Offset | 0.185.0 | [OFFSET_2027.md](../alias_check/OFFSET_2027.md) | Surface Offset (v0.33.0): keeps the surface's degrees and knots and refines spans only while the deviation is above the tolerance (as Alias' curve offset; defaults 5 mm, 0.1 mm taken from the curve offset window); a 2 x 1-span test patch gives 4 x 1 spans within 0.02 mm (the ... |
+| 🟧 | Surface Offset | 0.231.0 | [OFFSET_2027.md](../alias_check/OFFSET_2027.md) | Surface Offset (v0.33.0): keeps the surface's degrees and knots and refines spans only while the deviation is above the tolerance (as Alias' curve offset; defaults 5 mm, 0.1 mm taken from the curve offset window); a 2 x 1-span test patch gives 4 x 1 spans within 0.02 mm (the ... |
 | 🟧 | Variable Surface Offset | 0.42.0 |  | Variable Surface Offset (v0.42.0): a distance per corner (options window), bilinear between them, with the surface offset's fit (degrees and knots kept, spans as the tolerance needs); history. Alias sets the corners with manipulators; not compared. |
 
 </details>
