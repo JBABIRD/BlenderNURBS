@@ -226,3 +226,26 @@ offset Alias".
 Surfcore v0.185.0: Surface Offset's Offset Mode (Automatic / CV Offset / Explicit / Original) with Explicit's U / V
 degree and spans (`surftools.surface_offset_fit`, `surface_cv_offset`). Smoke test "Surface offset modes".
 Not built: Explicit's Min UV / Max UV, Keep Continuity, Create Wall, Shrink to Trim off, Min. Span Length.
+
+## Connected curves: Restore Connection, Blend, Attach (Alias 2027.1, 2026-12-09)
+
+Two cubic lines picked one after the other in the tool, A (0,0)-(100,0) and B (100,0)-(100,80) (mm), defaults
+(Automatic, 5 mm, Restore Connection on, Blend on G1, Attach off); results read over the API, data in
+offset_chain_2027.json. The option window had been left at CV Offset by an earlier session; set back to Automatic.
+- Inside the corner (+5): both offsets trimmed where they cross, (0,5)..(95,5) and (95,5)..(95,80), 1 span each, CVs
+  uniform. With a curved A, Alias cuts the original where the offsets cross and offsets that piece again
+  (Surfcore so: within 0.0003 mm of Alias' CVs; splitting the fitted offset instead is 0.1 mm off).
+- Outside (Flip, -5): both offsets kept whole and a third curve, a cubic Bezier from A's offset end to B's offset start,
+  G1 to both: (100,-5) (103.047379,-5) (105,-3.047379) (105,0). Over B turned to 10 .. 170 degrees (history) the
+  tangent lengths are c (2 - cos a) / 3 at each end (c the chord, a the angle between the chord and that end's
+  tangent): exact to 1e-6 at all 13 angles. With a curved A the two ends differ; the rule holds with the fitted
+  offset's own end tangent (which is not exactly the original's).
+- Blend off: both offsets extended along their lines to meet at (105,-5) (1 span each, CVs uniform).
+- Attach: one curve, the three pieces joined with triple knots (0 0.555556 1.555556 2: the offsets get their
+  original's share of the chain's length, the blend 1.0).
+The options were set back to the defaults (Automatic, 5, Attach off, Blend on) and the test objects deleted.
+
+Surfcore v0.228.0 builds Restore Connection, Blend (G1) and Attach (smoke test "Offset chain Alias" with these
+results). Not built: Blend G2, Cut Curve Loops, Attach's knot values (Surfcore joins with the pieces' own knots),
+history for connected curves (their offsets are made without history), extension of curved offsets with Blend off
+(Surfcore carries the end span's polynomial on; Alias was only seen on lines).

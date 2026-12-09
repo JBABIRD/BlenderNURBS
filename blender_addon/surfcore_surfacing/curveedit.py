@@ -853,6 +853,223 @@ def _is_planar(crv):
     return len(s) >= 2 and s[1] > 1e-9 * max(s[0], 1e-300)
 
 
+def _reverse(c):
+    deg, k, P, w = c
+    a, b = float(k[0]), float(k[-1])
+    return (deg, [a + b - float(x) for x in reversed(k)], list(reversed(P)), None if w is None else list(reversed(w)))
+
+
+def offset_chains(curves, tol):
+    """The curves joined end to end (ends within tol) as chains: ([(index, reversed), ...], closed), each chain
+    oriented so that every curve runs on from the one before it."""
+    sc = _sc()
+    ends = []
+    for c in curves:
+        a, b = _domain(c)
+        ends.append((np.array(sc.curve_eval(c, a, 0)[0]), np.array(sc.curve_eval(c, b, 0)[0])))
+    used = [False] * len(curves)
+
+    def partner(p, skip):
+        for j in range(len(curves)):
+            if used[j] or j == skip:
+                continue
+            if np.linalg.norm(ends[j][0] - p) <= tol:
+                return j, False
+            if np.linalg.norm(ends[j][1] - p) <= tol:
+                return j, True
+        return None
+
+    chains = []
+    for s in range(len(curves)):
+        if used[s]:
+            continue
+        used[s] = True
+        chain = [(s, False)]
+        while True:                                  # on from the last curve's far end
+            i, r = chain[-1]
+            q = partner(ends[i][0 if r else 1], i)
+            if q is None:
+                break
+            used[q[0]] = True
+            chain.append(q)
+        while True:                                  # back from the first curve's start
+            i, r = chain[0]
+            q = partner(ends[i][1 if r else 0], i)
+            if q is None:
+                break
+            used[q[0]] = True
+            chain.insert(0, (q[0], not q[1]))
+        i0, r0 = chain[0]
+        i1, r1 = chain[-1]
+        closed = len(chain) > 1 and np.linalg.norm(ends[i0][1 if r0 else 0] - ends[i1][0 if r1 else 1]) <= tol
+        chains.append((chain, closed))
+    return chains
+
+
+def _meet(A, B, ua, ub, tol, iters=60):
+    """Parameters where curves A and B cross (Gauss-Newton from ua, ub), or None when they do not meet."""
+    sc = _sc()
+    a0, a1 = _domain(A)
+    b0, b1 = _domain(B)
+    r = None
+    for _ in range(iters):
+        pa, da = [np.array(x) for x in sc.curve_eval(A, ua, 1)[:2]]
+        pb, db = [np.array(x) for x in sc.curve_eval(B, ub, 1)[:2]]
+        r = pa - pb
+        J = np.stack([da, -db], axis=1)
+        step = np.linalg.lstsq(J, -r, rcond=None)[0]
+        ua = min(max(ua + float(step[0]), a0), a1)
+        ub = min(max(ub + float(step[1]), b0), b1)
+        if abs(step[0]) < 1e-14 * max(a1 - a0, 1.0) and abs(step[1]) < 1e-14 * max(b1 - b0, 1.0):
+            break
+    pa = np.array(sc.curve_eval(A, ua, 0)[0])
+    pb = np.array(sc.curve_eval(B, ub, 0)[0])
+    return (ua, ub) if np.linalg.norm(pa - pb) <= tol else None
+
+
+def _exact_offset_meet(CA, CB, u, v, d, nrm, iters=40):
+    """Parameters on the originals CA, CB where their exact offsets (by d, to the side n x t) cross."""
+    sc = _sc()
+    n = np.asarray(nrm, dtype=np.float64)
+    n = n / np.linalg.norm(n)
+    ca0, ca1 = _domain(CA)
+    cb0, cb1 = _domain(CB)
+
+    def op(c, t):
+        p, dt = [np.array(x) for x in sc.curve_eval(c, t, 1)[:2]]
+        return p + d * np.cross(n, dt / np.linalg.norm(dt))
+
+    for _ in range(iters):
+        r = op(CA, u) - op(CB, v)
+        ha, hb = 1e-7 * (ca1 - ca0), 1e-7 * (cb1 - cb0)
+        ja = (op(CA, min(u + ha, ca1)) - op(CA, max(u - ha, ca0))) / (min(u + ha, ca1) - max(u - ha, ca0))
+        jb = (op(CB, min(v + hb, cb1)) - op(CB, max(v - hb, cb0))) / (min(v + hb, cb1) - max(v - hb, cb0))
+        step = np.linalg.lstsq(np.stack([ja, -jb], axis=1), -r, rcond=None)[0]
+        u = min(max(u + float(step[0]), ca0), ca1)
+        v = min(max(v + float(step[1]), cb0), cb1)
+        if abs(step[0]) < 1e-13 * (ca1 - ca0) and abs(step[1]) < 1e-13 * (cb1 - cb0):
+            break
+    return u, v
+
+
+def offset_blend_g1(p0, t0, p3, t3):
+    """Alias' G1 blend between two offset ends (Curve & COS Offset, Blend G1): a cubic Bezier whose tangent lengths
+    are c (2 - cos a) / 3 at each end (c the chord, a the angle between the chord and that end's tangent; exact on
+    Alias 2027.1's blends at 10 .. 170 degrees and on a curved end, alias_check/offset_chain_2027.json)."""
+    p0, p3 = np.asarray(p0, dtype=np.float64), np.asarray(p3, dtype=np.float64)
+    t0 = np.asarray(t0, dtype=np.float64) / np.linalg.norm(t0)
+    t3 = np.asarray(t3, dtype=np.float64) / np.linalg.norm(t3)
+    ch = p3 - p0
+    c = float(np.linalg.norm(ch))
+    e = ch / c
+    a0 = c * (2.0 - float(np.dot(t0, e))) / 3.0
+    a1 = c * (2.0 - float(np.dot(t3, e))) / 3.0
+    P = [p0, p0 + a0 * t0, p3 - a1 * t3, p3]
+    return (3, [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0], [tuple(map(float, q)) for q in P], None)
+
+
+def _unit_tangent(c, at_end):
+    a, b = _domain(c)
+    d = np.array(_sc().curve_eval(c, b if at_end else a, 1)[1])
+    return d / np.linalg.norm(d)
+
+
+def _restore_joint(A, B, J, blend, tol, CA=None, CB=None, refit=None):
+    """A offset ending and B offset starting at the joint J of their originals CA, CB: trimmed where they cross
+    (inside corner: as Alias 2027.1 the original is cut where its offset meets the other and that piece offset
+    again by `refit`), else joined by Alias' G1 blend (Blend on) or both extended until they meet (Blend off).
+    Returns (A, B, blend curve or None)."""
+    sc = _sc()
+    a0, a1 = _domain(A)
+    b0, b1 = _domain(B)
+    pa = np.array(sc.curve_eval(A, a1, 0)[0])
+    pb = np.array(sc.curve_eval(B, b0, 0)[0])
+    if np.linalg.norm(pa - pb) <= tol:                # tangent joint: the offsets already meet
+        return A, B, None
+    tb = _unit_tangent(B, False)
+    if float(np.dot(pa - np.asarray(J), tb)) > 0.0:   # inside corner: the offsets overlap
+        hit = _meet(A, B, a1, b0, tol)
+        if hit is None:
+            return A, B, None
+        ua, ub = hit
+        X = sc.curve_eval(A, ua, 0)[0]
+        if refit is not None and CA is not None and CB is not None:
+            ca0, ca1 = _domain(CA)
+            cb0, cb1 = _domain(CB)
+            u = float(sc.curve_closest(CA, tuple(X))[0])
+            v = float(sc.curve_closest(CB, tuple(X))[0])
+            u, v = _exact_offset_meet(CA, CB, u, v, refit.distance, refit.normal)
+            if u < ca1 - 1e-12 * (ca1 - ca0):
+                A = refit(sc.curve_split(CA, _norm_param(CA, u))[0])
+            if v > cb0 + 1e-12 * (cb1 - cb0):
+                B = refit(sc.curve_split(CB, _norm_param(CB, v))[1])
+            return A, B, None
+        A = sc.curve_split(A, _norm_param(A, ua))[0] if ua < a1 - 1e-12 * (a1 - a0) else A
+        B = sc.curve_split(B, _norm_param(B, ub))[1] if ub > b0 + 1e-12 * (b1 - b0) else B
+        return A, B, None
+    ta = _unit_tangent(A, True)
+    if blend:
+        return A, B, offset_blend_g1(pa, ta, pb, tb)
+    # Blend off (Alias: both offsets carried on to a sharp corner)
+    M = np.stack([ta, -tb], axis=1)
+    s = np.linalg.lstsq(M, pb - pa, rcond=None)[0]
+    ext = 2.0 * max(float(abs(s[0])), float(abs(s[1])), float(np.linalg.norm(pb - pa)))
+    Ae = sc.curve_extend(A, True, ext)
+    Be = sc.curve_extend(B, False, ext)
+    hit = _meet(Ae, Be, a1, b0, tol)
+    if hit is None:
+        return A, B, offset_blend_g1(pa, ta, pb, tb)
+    ua, ub = hit
+    return sc.curve_split(Ae, _norm_param(Ae, ua))[0], sc.curve_split(Be, _norm_param(Be, ub))[1], None
+
+
+def offset_chain(curves, d, nrm, tol, restore=True, blend=True, attach=False, mode="AUTOMATIC", degree=3, spans=1,
+                 max_spans=False, conn_tol=None):
+    """Curve & COS Offset of several curves as Alias 2027.1: every curve offset by d (to the side n x t along each
+    chain), then at the joints of connected curves (Restore Connection) the offsets are trimmed where they cross or,
+    where they part, joined by a G1 blend (Blend) or extended to meet; Attach joins each chain's pieces into one curve.
+    Returns [(result curve, [input indices], kind)] with kind 'offset', 'blend' or 'attached'."""
+    sc = _sc()
+    conn_tol = tol if conn_tol is None else conn_tol
+    out = []
+    for chain, closed in offset_chains(curves, conn_tol):
+        Q, J, C = [], [], []
+
+        def refit(c):
+            return offset_curve(c, d, nrm, tol, mode, degree, spans, max_spans)[0]
+        refit.distance, refit.normal = d, nrm
+
+        for i, r in chain:
+            c = _reverse(curves[i]) if r else curves[i]
+            C.append(c)
+            Q.append(refit(c))
+            J.append(np.array(sc.curve_eval(c, _domain(c)[1], 0)[0]))
+        blends = [None] * len(Q)
+        if restore and len(Q) > 1:
+            joints = list(range(len(Q) if closed else len(Q) - 1))
+            for k in joints:
+                n = (k + 1) % len(Q)
+                Q[k], Q[n], blends[k] = _restore_joint(Q[k], Q[n], J[k], blend, max(tol * 1e-3, 1e-12), C[k], C[n],
+                                                       refit)
+        if attach and len(Q) > 1:
+            pieces = []
+            for k in range(len(Q)):
+                pieces.append(Q[k])
+                if blends[k] is not None:
+                    pieces.append(blends[k])
+            crv = pieces[0]
+            for p_ in pieces[1:]:
+                crv = sc.curve_join(crv, p_)[0]
+            out.append((_reverse(crv) if chain[0][1] else crv, [i for i, _r in chain], "attached"))
+            continue
+        for k, (i, r) in enumerate(chain):
+            out.append((_reverse(Q[k]) if r else Q[k], [i], "offset"))
+            if blends[k] is not None:
+                n = chain[(k + 1) % len(chain)][0]
+                out.append((blends[k], [i, n], "blend"))
+    return out
+
+
 class SURFCORE_OT_curve_offset(_Edit, bpy.types.Operator):
     """Curve & COS Offset (Alias): a new curve at a distance in the curve's plane, within the deviation
     tolerance with as few spans as the original allows"""
@@ -876,6 +1093,14 @@ class SURFCORE_OT_curve_offset(_Edit, bpy.types.Operator):
     both: BoolProperty(name="Both Sides", default=False)
     tolerance: FloatProperty(name="Deviation Tolerance", default=0.0001, min=1e-9, unit='LENGTH', precision=5,
                              description="Alias default 0.1 mm")
+    attach: BoolProperty(name="Attach", default=False,
+                         description="Join the offsets (and blends) of connected curves into one curve")
+    restore: BoolProperty(name="Restore Connection", default=True,
+                          description="Where picked curves meet, trim their offsets where they cross, or join them "
+                                      "(Blend) or extend them to meet where they part (Alias default)")
+    blend: BoolProperty(name="Blend", default=True,
+                        description="Restore Connection: a G1 blend curve across the gap between offsets that part "
+                                    "(Alias default); off: the offsets are extended to a sharp corner")
     history: BoolProperty(name="Create History", default=True,
                           description="The offset follows when the original curve changes (Alias default)")
     sc_view: VIEW_PROP
@@ -888,9 +1113,14 @@ class SURFCORE_OT_curve_offset(_Edit, bpy.types.Operator):
             return {'CANCELLED'}
         made, info = [], []
         d0 = -self.distance if self.flip else self.distance
+        plain = [o for o in cs if _cos_surface(o) is None]
+        if len(plain) > 1 and (self.restore or self.attach):
+            made += self._offset_connected(context, plain, d0)
         for o in cs:
             if _cos_surface(o) is not None:           # a curve on surface: offset along the surface
                 made += self._offset_cos(context, o, d0)
+                continue
+            if len(plain) > 1 and (self.restore or self.attach):
                 continue
             c = world(o)
             nrm = _plane_normal(c, context, self)
@@ -929,12 +1159,35 @@ class SURFCORE_OT_curve_offset(_Edit, bpy.types.Operator):
         col.active = self.mode in ("AUTOMATIC", "CV") or (self.mode == "EXPLICIT" and self.spans_type == "MAX")
         col.prop(self, "tolerance")
         lay.prop(self, "both")
+        lay.prop(self, "attach")
+        lay.prop(self, "restore")
+        col = lay.column()
+        col.active = self.restore
+        col.prop(self, "blend")
         lay.prop(self, "history")
 
     @staticmethod
     def _mm(context):
         from .units import mm_per_unit
         return mm_per_unit(context.scene)
+
+    def _offset_connected(self, context, objs, d0):
+        """Several picked curves: offset together, the connections restored at their joints (Alias' Restore
+        Connection / Blend / Attach). Curves that meet nothing come out as single offsets. No history here."""
+        crvs = [world(o) for o in objs]
+        allp = [p for c in crvs for p in c[2]]
+        nrm = _plane_normal((3, [], allp, None), context, self)
+        made = []
+        for d in ([d0, -d0] if self.both else [d0]):
+            try:
+                res = offset_chain(crvs, d, nrm, self.tolerance, self.restore, self.blend, self.attach, self.mode,
+                                   self.degree, self.spans, self.spans_type == "MAX")
+            except (ValueError, np.linalg.LinAlgError) as e:
+                self.report({'WARNING'}, f"Offset: {e}")
+                continue
+            for crv, idx, kind in res:
+                made.append(new_curve(context, "offset" if kind != "blend" else "offset blend", crv, objs[idx[0]]))
+        return made
 
     def _offset_cos(self, context, o, d0):
         """COS offset: new curves on the same surface at the offset distance from the curve, on the side n x t
