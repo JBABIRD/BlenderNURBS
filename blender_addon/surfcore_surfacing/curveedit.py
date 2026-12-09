@@ -1009,7 +1009,7 @@ def update_offset_chain_build(ob, spec):
     res = offset_chain(crvs, spec["distance"], tuple(map(float, n)), spec.get("tol", 1e-4), spec.get("restore", True),
                        spec.get("blend", True), spec.get("attach", False), spec.get("mode", "AUTOMATIC"),
                        spec.get("degree", 3), spec.get("spans", 1), spec.get("spans_type", "EXPLICIT") == "MAX",
-                       blend_g2=spec.get("g2", False))
+                       blend_g2=spec.get("g2", False), keep=spec.get("keep", False))
     for crv, idx, kind in res:
         if kind == spec["kind"] and list(idx) == list(spec["idx"]):
             replace_curve(ob, crv)
@@ -1221,8 +1221,41 @@ def _restore_joint(A, B, J, blend, tol, CA=None, CB=None, refit=None, g2=False):
     return sc.curve_split(Ae, _norm_param(Ae, ua))[0], sc.curve_split(Be, _norm_param(Be, ub))[1], None
 
 
+def _keep_joint(A, B, J, C, nrm, tol, max_angle=1.0):
+    """Keep Continuity at a tangent joint (Alias 2027.1, alias_check/OFFSET_2027.md): where the originals meet
+    tangent (within max_angle degrees) and their offsets A, B meet at one point, the CV before the joint on A and the
+    one after it on B move by the same amount along the joint's normal until the three CVs lie on a line (the offsets
+    are then tangent). Returns (A, B)."""
+    PA = np.asarray(A[2], dtype=np.float64)
+    PB = np.asarray(B[2], dtype=np.float64)
+    if len(PA) < 3 or len(PB) < 3 or float(np.linalg.norm(PA[-1] - PB[0])) > tol:
+        return A, B
+    sc = _sc()
+    ca, cb = C
+    ta = np.asarray(sc.curve_eval(ca, _domain(ca)[1], 1)[1], dtype=np.float64)
+    tb = np.asarray(sc.curve_eval(cb, _domain(cb)[0], 1)[1], dtype=np.float64)
+    ta, tb = ta / np.linalg.norm(ta), tb / np.linalg.norm(tb)
+    if float(np.degrees(np.arccos(np.clip(ta @ tb, -1.0, 1.0)))) > max_angle:
+        return A, B
+    N = np.asarray(nrm, dtype=np.float64)
+    N = N / np.linalg.norm(N)
+    t = ta + tb
+    nv = np.cross(N, t / np.linalg.norm(t))
+    a, b = PA[-1] - PA[-2], PB[1] - PB[0]
+    den = float(np.cross(a + b, nv) @ N)
+    if abs(den) < 1e-300:
+        return A, B
+    s = -float(np.cross(a, b) @ N) / den
+    PA = PA.copy()
+    PB = PB.copy()
+    PA[-2] += s * nv
+    PB[1] += s * nv
+    return ((A[0], A[1], [tuple(map(float, q)) for q in PA], A[3]),
+            (B[0], B[1], [tuple(map(float, q)) for q in PB], B[3]))
+
+
 def offset_chain(curves, d, nrm, tol, restore=True, blend=True, attach=False, mode="AUTOMATIC", degree=3, spans=1,
-                 max_spans=False, conn_tol=None, blend_g2=False):
+                 max_spans=False, conn_tol=None, blend_g2=False, keep=False):
     """Curve & COS Offset of several curves as Alias 2027.1: every curve offset by d (to the side n x t along each
     chain), then at the joints of connected curves (Restore Connection) the offsets are trimmed where they cross or,
     where they part, joined by a G1 blend (Blend) or extended to meet; Attach joins each chain's pieces into one curve.
@@ -1249,6 +1282,11 @@ def offset_chain(curves, d, nrm, tol, restore=True, blend=True, attach=False, mo
                 n = (k + 1) % len(Q)
                 Q[k], Q[n], blends[k] = _restore_joint(Q[k], Q[n], J[k], blend, max(tol * 1e-3, 1e-12), C[k], C[n],
                                                        refit, blend_g2)
+        if keep and len(Q) > 1:                 # Keep Continuity: tangent joints stay tangent
+            for k in range(len(Q) if closed else len(Q) - 1):
+                n = (k + 1) % len(Q)
+                if blends[k] is None:
+                    Q[k], Q[n] = _keep_joint(Q[k], Q[n], J[k], (C[k], C[n]), nrm, max(tol * 1e-2, 1e-12))
         if attach and len(Q) > 1:
             pieces = []
             for k in range(len(Q)):
@@ -1312,6 +1350,12 @@ class SURFCORE_OT_curve_offset(_Edit, bpy.types.Operator):
         ("G2", "G2", "A degree 5 blend, curvature continuous with both offsets")], default="G1")
     history: BoolProperty(name="Create History", default=True,
                           description="The offset follows when the original curve changes (Alias default)")
+    keep_continuity: BoolProperty(name="Keep Continuity", default=False,
+                                  description="Picked curves meeting tangent: their offsets are made tangent at the "
+                                              "joint (Alias: off)")
+    keep_level: EnumProperty(name="Keep", items=[
+        ("G1", "G1", "Tangent (Alias default)"),
+        ("G2", "G2", "Alias 2027.1 gave the G1 result on its test (G1 originals); built as G1")], default="G1")
     cut_loops: BoolProperty(name="Cut Curve Loops", default=False,
                             description="An offset larger than the curve's radius turns back in a loop: cut the "
                                         "pieces where they cross and leave the loop out (Alias: off; the offset is "
@@ -1381,6 +1425,10 @@ class SURFCORE_OT_curve_offset(_Edit, bpy.types.Operator):
         lay.prop(self, "attach")
         lay.prop(self, "restore")
         lay.prop(self, "cut_loops")
+        lay.prop(self, "keep_continuity")
+        row = lay.row()
+        row.active = self.keep_continuity
+        row.prop(self, "keep_level", expand=True)
         col = lay.column()
         col.active = self.restore
         col.prop(self, "blend")
@@ -1410,7 +1458,7 @@ class SURFCORE_OT_curve_offset(_Edit, bpy.types.Operator):
             try:
                 res = offset_chain(crvs, d, nrm, self.tolerance, self.restore, self.blend, self.attach, self.mode,
                                    self._deg(), self.spans, self.spans_type == "MAX",
-                                   blend_g2=self.blend_continuity == "G2")
+                                   blend_g2=self.blend_continuity == "G2", keep=self.keep_continuity)
             except (ValueError, np.linalg.LinAlgError) as e:
                 self.report({'WARNING'}, f"Offset: {e}")
                 continue
@@ -1424,7 +1472,7 @@ class SURFCORE_OT_curve_offset(_Edit, bpy.types.Operator):
                         "normal": list(nrm), "tol": self.tolerance, "mode": self.mode, "degree": self._deg(),
                         "spans": self.spans, "spans_type": self.spans_type, "restore": self.restore,
                         "blend": self.blend, "attach": self.attach, "g2": self.blend_continuity == "G2",
-                        "kind": kind, "idx": list(idx)})
+                        "keep": self.keep_continuity, "kind": kind, "idx": list(idx)})
                 made.append(ob)
         return made
 

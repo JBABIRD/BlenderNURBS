@@ -361,3 +361,22 @@ degrees, raised to Min). Explicit U 5 V 3 recorded too. Surfcore's fit (2 x degr
 and 5 x 3 CVs within 0.00005 mm (smoke test). Max UV not tried.
 
 Surfcore v0.235.0: Min UV in Surface Offset's Explicit mode.
+
+## Curve & COS Offset: Keep Continuity (Alias 2027.1, 2026-12-09)
+
+Two cubic one-span curves meeting tangent at (50, 15): kcc_a (0,0) (20,25) (40,20) (50,15) and kcc_b (50,15) (70,5)
+(85,20) (100,0); both picked (the second added while the tool waited), 5 mm, Restore Connection on (default). Off:
+offset#8 (-3.90434, 3.12348) (18.60691, 30.91669) (40.95419, 24.95611) (52.23607, 19.47214), offset#9 two spans
+(52.23607, 19.47214) (59.92007, 15.66638) (78.43086, 16.68464) (94.00926, 16.10727) (104, 3), knots chained (0 ..
+0.37478, 0.37478 .. 1.07262); the slopes at the joint differ (-0.486 / -0.495). Keep Continuity on (G1): only the CV
+before the joint on offset#8 and the one after it on offset#9 move, both by the same vector (0.01661, 0.0339) = 0.03775
+mm along the joint's normal; the three CVs are then on one line (slope -0.48981 both). Rule: s = -(a x b) / ((a + b) x
+n) with a, b the two end legs and n the normal: 0.03776. G2 gave the same CVs (the originals are only G1). Options
+restored (G1, off).
+
+Surfcore v0.236.0: Keep Continuity for connected picked curves (tangent within 1 degree); G2 builds G1; offsets of
+curves on surface not included. Applied to Alias' own offsets the rule gives Alias' CVs (smoke test). On this test
+Surfcore's own offset of kcc_b splits its two spans elsewhere than Alias (0.46 of the range against Alias' 0.37, the
+known Automatic split rule), so its first leg and the move differ from Alias'; Alias' knots chain along the curves
+(0 .. 0.37478 .. 1.07262: a third of Surfcore's 1.1243 on the one-span curve, two thirds on the two-span one; not
+understood, Surfcore's start at the original's parameters).
