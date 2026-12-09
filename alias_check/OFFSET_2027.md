@@ -332,3 +332,21 @@ each way). Options restored (G1, Keep Continuity off).
 Surfcore v0.233.0: Keep Continuity for picked surfaces that share an edge with the same CVs and knots and are tangent
 there (within 2 degrees, an assumption); G2 builds G1. Not compared: multi-span edges, trimmed surfaces, edges whose
 offsets get different spans (Surfcore then leaves them and reports it).
+
+## Curve & COS Offset, Explicit: Degree Min (Alias 2027.1, 2026-12-09)
+
+Explicit Control Options: Degree Explicit / Min (DefaultPrefs: degree_definition 1 = Explicit, fix_degree 3,
+min_degree 2), Spans Explicit / Max (span_definition 1 = Explicit, fix_spans 1, max_spans 1; the Max field had been left
+at 8 by an earlier session and was set back to 1). Tests with Spans Explicit 1, 5 mm:
+- a cubic 3-span curve (0,0) (20,30) (40,-20) (60,25) (80,-10) (100,0): Min 2 and Min 1 give degree 3 (CVs (-4.1603,
+  2.7735) (57.7214, 18.744) (42.9814, 6.1804) (97.7639, 4.4721), knots 0 .. 3.00158), Min 5 gives degree 5;
+- a degree-2 parabola (0,-40) (50,-10) (100,-40): Min 1 gives degree 2, Min 3 gives degree 3 ((-2.5725, -35.7125)
+  (32.4779, -14.7501) (67.5221, -14.7501) (102.5725, -35.7125), knots 0 .. 1.05141).
+Rule: the original's degree, raised to Min when lower. With Spans Max 8 the parabola stayed degree 2, one span (within
+the tolerance already), so whether Min also raises the degree before adding spans was not seen.
+
+Surfcore v0.234.0: Degree Explicit / Min in Explicit mode.
+
+Degree 5 (Min 5 on the cubic): Alias' CVs and knot range (0 .. 3.03758) come from 10 samples per span: the offset fit
+samples 2 x degree points per span (degree 3: 6). Surfcore used degree + 3 (8 for degree 5, 5.8 mm off); since v0.234.0
+2 x degree (degree 5 within 0.006 mm). Degrees 1, 2 keep 6 (not compared), degree 4 now 8 (not compared).

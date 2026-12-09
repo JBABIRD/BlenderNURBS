@@ -701,7 +701,7 @@ def offset_fit(crv, dist, normal, tol, nseg=6, mode="AUTOMATIC", degree=3, spans
         return p, p + dist * np.cross(n, t)
 
     def fit(breaks):
-        ns = max(nseg, rdeg + 3)        # degree 3: Alias' 6; higher explicit degrees need more samples than CVs
+        ns = max(nseg, 2 * rdeg)        # Alias 2027.1: 2 x degree samples per span (degree 3: 6, degree 5: 10)
         ts = [breaks[0]]
         for lo, hi in zip(breaks, breaks[1:]):
             ts += list(np.linspace(lo, hi, ns + 1)[1:])
@@ -936,8 +936,13 @@ def offset_cv_mode(crv, dist, normal, rel_tol=1e-4, max_iter=500):
 
 
 def offset_curve(c, d, nrm, tol, mode="AUTOMATIC", degree=3, spans=1, max_spans=False):
-    """(offset curve, report) of a world-space curve: the tolerance fit for clamped curves, else the core's."""
+    """(offset curve, report) of a world-space curve: the tolerance fit for clamped curves, else the core's.
+    Explicit mode: degree > 0 is Alias' Degree Explicit; degree < 0 is Degree Min -degree: the original's degree,
+    raised to -degree when lower (Alias 2027.1: Min 1 / 2 on a cubic gives 3, Min 5 gives 5; Min 1 on a degree-2
+    curve gives 2, Min 3 gives 3)."""
     from .curves import _clamped
+    if degree < 0:
+        degree = max(-int(degree), int(c[0]))
     if _clamped(c[0], c[1]) and mode == "CV":
         r, n, dev = offset_cv_mode(c, d, nrm)
         return r, f"{n} span(s), deviation {{mm}} mm|{dev}"
@@ -1275,7 +1280,12 @@ class SURFCORE_OT_curve_offset(_Edit, bpy.types.Operator):
                             "at each CV's Greville point (the tolerance is not used)"),
         ("EXPLICIT", "Explicit", "The degree and number of spans given below"),
         ("ORIGINAL", "Original", "The original's degree and spans; the tolerance is not used")], default="AUTOMATIC")
+    degree_type: EnumProperty(name="Degree Type", items=[
+        ("EXPLICIT", "Explicit", "Exactly this degree (Alias default)"),
+        ("MIN", "Min", "The original's degree, raised to this one when lower")], default="EXPLICIT")
     degree: IntProperty(name="Degree", default=3, min=1, max=9, description="Explicit mode (Alias default 3)")
+    min_degree: IntProperty(name="Min Degree", default=2, min=1, max=9,
+                            description="Explicit mode, Degree Min (Alias default 2)")
     spans: IntProperty(name="Spans", default=1, min=1, max=256, description="Explicit mode (Alias default 1)")
     spans_type: EnumProperty(name="Spans Type", items=[
         ("EXPLICIT", "Explicit", "Exactly this many spans, evenly spaced (Alias default)"),
@@ -1329,7 +1339,7 @@ class SURFCORE_OT_curve_offset(_Edit, bpy.types.Operator):
             nrm = _plane_normal(c, context, self)
             for d in ([d0, -d0] if self.both else [d0]):
                 try:
-                    res = offset_curve_pieces(c, d, nrm, self.tolerance, self.mode, self.degree, self.spans,
+                    res = offset_curve_pieces(c, d, nrm, self.tolerance, self.mode, self._deg(), self.spans,
                                               self.spans_type == "MAX", self.cut_loops)
                     for k, (r, note) in enumerate(res):
                         if note:
@@ -1338,7 +1348,7 @@ class SURFCORE_OT_curve_offset(_Edit, bpy.types.Operator):
                         if self.history:
                             ob[BUILD_KEY] = json.dumps({"tool": "OFFSET_CURVE", "curves": [o.name], "surfaces": [],
                                                         "distance": d, "normal": list(nrm), "tol": self.tolerance,
-                                                        "mode": self.mode, "degree": self.degree,
+                                                        "mode": self.mode, "degree": self._deg(),
                                                         "spans": self.spans, "spans_type": self.spans_type,
                                                         "cut_loops": self.cut_loops, "piece": k})
                         made.append(ob)
@@ -1360,7 +1370,8 @@ class SURFCORE_OT_curve_offset(_Edit, bpy.types.Operator):
         row.active = any(_cos_surface(o) is not None for o in context.selected_objects)
         row.prop(self, "measure")
         if self.mode == "EXPLICIT":
-            lay.prop(self, "degree")
+            lay.row().prop(self, "degree_type", expand=True)
+            lay.prop(self, "degree" if self.degree_type == "EXPLICIT" else "min_degree")
             lay.row().prop(self, "spans_type", expand=True)
             lay.prop(self, "spans")
         col = lay.column()
@@ -1378,6 +1389,10 @@ class SURFCORE_OT_curve_offset(_Edit, bpy.types.Operator):
         row.prop(self, "blend_continuity", expand=True)
         lay.prop(self, "history")
 
+    def _deg(self):
+        """The degree passed on: Explicit as given, Min as a negative number (offset_curve)."""
+        return self.degree if self.degree_type == "EXPLICIT" else -self.min_degree
+
     @staticmethod
     def _mm(context):
         from .units import mm_per_unit
@@ -1394,7 +1409,7 @@ class SURFCORE_OT_curve_offset(_Edit, bpy.types.Operator):
         for d in ([d0, -d0] if self.both else [d0]):
             try:
                 res = offset_chain(crvs, d, nrm, self.tolerance, self.restore, self.blend, self.attach, self.mode,
-                                   self.degree, self.spans, self.spans_type == "MAX",
+                                   self._deg(), self.spans, self.spans_type == "MAX",
                                    blend_g2=self.blend_continuity == "G2")
             except (ValueError, np.linalg.LinAlgError) as e:
                 self.report({'WARNING'}, f"Offset: {e}")
@@ -1406,7 +1421,7 @@ class SURFCORE_OT_curve_offset(_Edit, bpy.types.Operator):
                     from .surftools import BUILD_KEY
                     ob[BUILD_KEY] = json.dumps({
                         "tool": "OFFSET_CHAIN", "curves": [o.name for o in objs], "surfaces": [], "distance": d,
-                        "normal": list(nrm), "tol": self.tolerance, "mode": self.mode, "degree": self.degree,
+                        "normal": list(nrm), "tol": self.tolerance, "mode": self.mode, "degree": self._deg(),
                         "spans": self.spans, "spans_type": self.spans_type, "restore": self.restore,
                         "blend": self.blend, "attach": self.attach, "g2": self.blend_continuity == "G2",
                         "kind": kind, "idx": list(idx)})
