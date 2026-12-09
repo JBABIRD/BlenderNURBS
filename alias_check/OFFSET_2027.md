@@ -350,3 +350,14 @@ Surfcore v0.234.0: Degree Explicit / Min in Explicit mode.
 Degree 5 (Min 5 on the cubic): Alias' CVs and knot range (0 .. 3.03758) come from 10 samples per span: the offset fit
 samples 2 x degree points per span (degree 3: 6). Surfcore used degree + 3 (8 for degree 5, 5.8 mm off); since v0.234.0
 2 x degree (degree 5 within 0.006 mm). Degrees 1, 2 keep 6 (not compared), degree 4 now 8 (not compared).
+
+## Surface Offset, Explicit: Min UV (Alias 2027.1, 2026-12-09)
+
+Explicit Control Options: Explicit (U degree, V degree; DefaultPrefs fix_degree_u / _v 3; the U degree had been left at
+5 by an earlier session and was set back to 3) / Min UV (one Degree field, min_degree 2); spans Explicit (U spans, V
+spans 1) / Max UV (one Spans field, 1). Test: bicubic patch x 0 / 33.3 / 66.7 / 100, z 0 / 25 / 25 / 0 plus 8 on the two
+middle rows, y 0 / 20 / 40 / 60; 5 mm, spans 1 x 1. Min UV 2 gives 3 x 3, Min UV 5 gives 5 x 5 (the original's
+degrees, raised to Min). Explicit U 5 V 3 recorded too. Surfcore's fit (2 x degree samples per span) gives the 5 x 5
+and 5 x 3 CVs within 0.00005 mm (smoke test). Max UV not tried.
+
+Surfcore v0.235.0: Min UV in Surface Offset's Explicit mode.
