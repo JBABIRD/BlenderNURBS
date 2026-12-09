@@ -51,3 +51,26 @@ Surfcore v0.211.0 (surftools._profile_piece, history rule "ALIAS2027"): one-span
 paths of several spans keep surface_rail1; the surface is transposed so that U runs along the path as in Alias.
 Profiles built before keep their old shape and orientation. Not compared: non-planar paths, a profile away from the
 path's start, chains of several path curves, the other orientation / frame / transition options (not built).
+
+## Frame travel Parallel and a profile away from the path's start (Alias 2027.1, 2026-12-09)
+
+Path 2 above, x-z (0,0) (150,80) (450,-20) (600,30) in y = 0, profile (0,0,0) (0,100,100) (0,200,100) (0,300,0);
+`profile` read over the API, then the profile moved through history to (20,50,30) (20,150,130) (20,250,130)
+(20,350,30) (the plane x = 20, away from the path's start).
+- Frame travel Parallel, profile at the start: CV (i, j) = path CV i + profile CV j exactly (a translational
+  surface, 1 x 1 spans, U along the path).
+- Parallel, profile moved: row 0 is the profile translated by (-20, 0, -9.28424): the profile is attached at the path
+  point where the path crosses its plane (x = 20: t0 = 0.0426751, point (20, 0, 9.28424)), and the sweep still
+  covers the whole path: CV (i, j) = path CV i + profile CV j - path(t0), exact.
+- Frame travel Radial (default), profile moved: the same anchor; the sections are the profile carried on the path's
+  rotation-minimizing frame from t0 (in the plane: turned by the tangent's angle change since t0), so row 0 is the
+  profile turned back to the path's start ((-2.226155, 50, 20.595798) ...), exact; the inside rows within 0.006 mm
+  of the one-span 6-sample fit (the residual known above).
+Not the path point nearest the profile's start (t 0.0562), nor the nearest point between the curves.
+
+Surfcore v0.222.0 (history rule "ALIAS2027B"): option Frame travel Radial / Parallel; the profile is first moved to
+the path's start this way (`_profile_anchor`: the crossing with the profile's plane nearest the profile's start;
+a non-planar profile, or no crossing: the path point nearest the profile's start, not compared with Alias);
+Parallel builds the translational surface (non-rational inputs; rational ones take Radial). Profiles built before
+keep rule "ALIAS2027" and their shape. Not built: Profile orientation other than Natural, Transition types,
+Explicit control, Rebuild, Modify range.

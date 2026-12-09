@@ -20,3 +20,29 @@ own fitting rule is unknown; uniform knots on the first curve's parameter or on 
 Both curves lie within 0.01 mm of the exact curve.
 
 Not recorded: Automatic Direction off, curves of different extent along the shared axis.
+
+## Alias 2027.1 (2026-12-09): CVs read over the API
+
+The same two curves built over the API, Combine Curves from the palette (Curve Edit > Create > Combine Curves; plan
+curve first): `combine` (in `combine_group`), degree 3, 11 spans, knots 0 0.072073669 0.178828646 0.281876983
+0.438973163 0.569458141 0.764155135 0.843058077 0.937649252 1.000564732 1.064571657 1.107810327 (clamped), 14 CVs
+(0,3000,0) (4.3982033,3002.7720166,4.9917801) (16.520219,3008.9467162,16.711991) (39.5377987,3016.3632807,31.8772933)
+(74.1795223,3018.515873,45.2542979) (112.845798,3011.2882136,51.034877) (158.9764215,2997.2157912,50.1648724)
+(197.6472367,2985.8862921,43.6430191) (232.9422922,2982.0443349,33.4872818) (255.2476979,2983.2924745,25.2014604)
+(274.9165161,2988.0621059,16.0188827) (288.9343114,2993.8001671,8.1254556) (296.9254087,2998.1287063,2.3960328)
+(300,3000,0).
+
+Found:
+- Not a fit: the curve passes exactly through the exact combined curve at its 12 knots (within 5e-8 mm; between
+  them up to 0.044 mm away). It is a cubic interpolation of 12 points of the exact curve.
+- Its knots are the cumulative chord lengths between those points divided by 300 (the ratio is 300.0000 on every
+  span; 300 = the curves' common extent, also the end-to-end chord).
+- End derivatives have length exactly 300 (unit speed in the chord parameter); their directions are not the exact
+  tangents (0.0069 off) but almost the tangent of the parabola through the first (last) three points: a parabola
+  with the middle point at parameter ratio 0.405163 (start) / 0.403900 (end) matches to 5e-7, the chord ratio
+  0.403032 / 0.403174 gives 1.5e-3, arc length 0.402529 / 0.403075 too.
+Not found: which points Alias samples (x = 14.5723, 40.5336, 69.2629, 115.1939, 152.837, 208.751, 231.3842,
+257.9206, 274.6196, 290.3446; not dyadic in x, in the inputs' parameters or in the chord parameter; a simulation that
+bisects the worst span, at its middle or at its largest error, with exact or parabola end tangents, gives 13 to 16
+spans at other places), and the exact end-tangent rule. Surfcore's Combine Curves (uniform least-squares fit,
+within 0.01 mm of the exact curve) is unchanged.
