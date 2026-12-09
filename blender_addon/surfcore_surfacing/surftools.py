@@ -1083,7 +1083,7 @@ def _tube_flange_stations(sc, crv, surf, spec):
     flange, "side" from _tube_side, "flip" Alias' Tube Flip (the arc turns against the normal)."""
     from .fflange import _tol, tube_flange
     r = tube_flange(sc, surf, crv, spec["radius"], spec["sweep"], spec["length"], spec["length"] > 0,
-                    spec.get("flip", False), spec.get("side", 1.0), _tol())
+                    spec.get("flip", False), spec.get("side", 1.0), _tol(), spec.get("explicit"))
     S = r["fillet"] if spec.get("part") == "tube" else r["flange"]
     if S is None:
         raise ValueError("flange length is 0")
@@ -1694,6 +1694,24 @@ class SURFCORE_OT_tube_flange(_CurveTool, bpy.types.Operator):
     length: FloatProperty(name="Flange length", default=0.01, min=0.0, unit='LENGTH')
     flip: bpy.props.BoolProperty(name="Flip", default=False,
                                  description="The tube turns against the surface normal (Alias' Tube Flip)")
+    explicit_control: bpy.props.BoolProperty(name="Explicit Control", default=False,
+                                             description="Choose the degrees along and across and the most spans "
+                                                         "along (Alias option)")
+    u_degree: IntProperty(name="(Length) U Degree", default=5, min=1, max=9, description="Degree along the curve")
+    v_degree: IntProperty(name="(Section) V Degree", default=5, min=3, max=6,
+                          description="Degree of the sections (Alias: 3 to 6)")
+    max_spans: IntProperty(name="Max. Spans", default=100, min=1, max=1000,
+                           description="Most spans along: spans are halved until within tolerance or this many")
+
+    def draw(self, context):
+        lay = self.layout
+        for p in ("radius", "flip", "sweep", "flange", "length", "explicit_control"):
+            if p == "length" and not self.flange:
+                continue
+            lay.prop(self, p)
+        if self.explicit_control:
+            for p in ("u_degree", "v_degree", "max_spans"):
+                lay.prop(self, p)
 
     def execute(self, context):
         cs = _input_curves(context)
@@ -1708,7 +1726,11 @@ class SURFCORE_OT_tube_flange(_CurveTool, bpy.types.Operator):
         return self.run(context, lambda g: {"tool": "TFLANGE", "rule": "STATIONS", "curves": [g[0].name],
                                             "surfaces": [ss[0].name], "radius": self.radius, "sweep": self.sweep,
                                             "length": self.length if self.flange else 0.0,
-                                            "side": side[g[0].name], "flip": self.flip, "part": g[1]},
+                                            "side": side[g[0].name], "flip": self.flip, "part": g[1],
+                                            **({"explicit": {"explicit": True, "u_degree": self.u_degree,
+                                                             "v_degree": self.v_degree,
+                                                             "max_spans": self.max_spans}}
+                                               if self.explicit_control else {})},
                         "tube flange", [[c, p] for c in cs for p in parts])
 
 

@@ -440,13 +440,15 @@ def fillet_flange(sc, S, crv, opts, tol, stations=81):
             "spans": spans, "dev": max(errs), "split_log": log}
 
 
-def tube_flange(sc, S, crv, radius, sweep, length, flange, flip, side, tol):
+def tube_flange(sc, S, crv, radius, sweep, length, flange, flip, side, tol, explicit=None):
     """Tube Flange as Alias 2027.1 (alias_check/TUBE_FLANGE_2027.md): at every station across the curve Alias'
     degree-5 arc of `radius` starts on the curve along n x t (`side` -1: t x n), turns toward the surface normal
     (`flip`: against it) over `sweep` degrees, then the flange runs straight for `length`. Returns the
-    fillet_flange result (its "fillet" is the tube)."""
+    fillet_flange result (its "fillet" is the tube). explicit: Explicit Control as Fillet Flange's ({"explicit": True,
+    "u_degree", "v_degree", "max_spans"}; Alias 2027.1 gives the same breaks and cubic section)."""
     return fillet_flange(sc, S, crv, {"continuity": "G1_CIRCULAR", "radius": radius, "sweep": sweep, "length": length,
-                                      "flange": flange, "tube": True, "fillet_flip": side < 0, "wall_flip": flip}, tol)
+                                      "flange": flange, "tube": True, "fillet_flip": side < 0, "wall_flip": flip,
+                                      **(explicit or {})}, tol)
 
 
 def _tol():

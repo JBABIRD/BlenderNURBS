@@ -59,3 +59,20 @@ refits at once, so the response can be probed without the UI.
   initial parameters (same, chord, uniform) and 0..11 parameter corrections gets no closer than 57 mm on the
   original test.
 The rule stays open; Surfcore's Fit Curve is unchanged.
+
+## Fit study 2 (2026-12-09, fit_curve_2027.json: the original plus 40 smooth sources; helper agent, no rule)
+- End tangents are not kept: P1 - P0 is not parallel to the source's start tangent (sine typically 1e-2, up to 0.09).
+- The converged geometric least-squares fit (orthogonal distances from 201 source samples) equals Alias within 0.005
+  .. 0.03 mm in four cases and 0.1 mm in three more, elsewhere 1 .. 105 mm off; Alias' RMS deviation is up to 80 %
+  above the optimum's, its max deviation usually lower (not always). So not L2, Lp or minimax.
+- A tangential (reparameterising) perturbation of the source moves Alias' CVs by about 57 % of what a fixed-parameter
+  fit does (geometric fits: 0): the rule depends on the parameterisation.
+- Exact property: bumping source CVs 2 / 3 in y (across the chord, which lies along x) changes only the tangent
+  lengths, the end tangent directions stay the source's to 1e-6; bumping them in x turns the tangents (-2 mrad/mm).
+- Ruled out (response matrix error against Alias' about 5.5, or CV error): fixed-parameter least squares (4.3),
+  geometric (7.5), Rebuild's control-point rule (4.4), vertical distance (6.8), arc-length matching, alternating
+  fits (1..100 iterations, any start), mixed objectives (2.27), reparameterisation families, tangent-constrained
+  fits, fairing or parameter penalties (the weight would vary by case), |C'|^a weights, L4, minimax, damped
+  Gauss-Newton stopped early.- Rotation (2026-12-09): the original source rotated 30 deg about the origin gives the rotated fit exactly (CVs
+  rotated back equal the original fit to 1e-6 mm, max = 10.0114 again): the fit does not depend on the world axes, so
+  the x / y asymmetry above follows the source's own frame (its chord or CV hull), not x and y.

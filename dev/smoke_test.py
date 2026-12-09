@@ -4907,6 +4907,19 @@ def t_tube_flange_alias():
     AS = (5, 5, ku, [0.0] * 6 + [1.0] * 6, len(AC), 6, [tuple(p * k) for row in AC for p in row], None)
     P = sc.surface_eval(AS, [(u, v) for u in np.linspace(0, 1, 21) for v in np.linspace(0, 1, 5)])[0]
     dmax = max(sc.surface_closest(Fs, tuple(map(float, p)))[2] for p in P) / k
+    # Explicit Control (Alias 2027.1, 2026-12-09): U 3 / V 3 gives Alias' cubic section; Max Spans 3: breaks 1/4, 1/2
+    rx = ff.tube_flange(sc, S2, crv, 10 * k, 90.0, 10 * k, True, False, 1.0, 0.01 * k,
+                        {"explicit": True, "u_degree": 3, "v_degree": 3, "max_spans": 3})
+    Fx = rx["fillet"]
+    X0 = np.array(Fx[6]).reshape(Fx[4], Fx[5], 3)[0] / k
+    AX = np.array([[96.372205, 0.0, 13.482233], [91.079803, -1.566885, 13.289374], [86.745788, -3.238399, 17.591948], [86.691912, -3.733431, 23.092301]])
+    ka = 4.0 / 3.0 * math.tan(math.pi / 8) * 10
+    ex = float(np.abs(X0 - AX).max())
+    earm = max(abs(np.linalg.norm(X0[1] - X0[0]) - ka), abs(np.linalg.norm(X0[3] - X0[2]) - ka))
+    brk = sorted(set(round(x, 9) for x in Fx[2]))[1:-1]
+    check("Tube Flange Explicit Control as Alias: U 3 / V 3 cubic section (arms exact, first row within 0.005 mm), "
+          "Max Spans 3 breaks 1/4 and 1/2", Fx[:2] == (3, 3) and brk == [0.25, 0.5] and ex < 5e-3 and earm < 1e-6
+          and rx["flange"][0] == 3, (Fx[:2], brk, round(ex, 5), earm))
     rf = ff.tube_flange(sc, S2, crv, 10 * k, 90.0, 10 * k, True, True, 1.0, 0.01 * k)
     Cf = np.array(rf["fillet"][6]).reshape(rf["fillet"][4], 6, 3) / k
     ef = float(np.abs(Cf[0] - np.array([[96.37221, 0.0, 13.48223], [93.3617, -0.8913, 13.37253], [90.35639, -1.67404, 12.0339], [88.00788, -2.15457, 9.48154], [86.85637, -2.22235, 6.30256], [86.88701, -1.94076, 3.17376]])).max())
