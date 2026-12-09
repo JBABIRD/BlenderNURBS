@@ -21,7 +21,11 @@ surfaces. The reference point of a set of objects is the pivot of the first pick
 
 Placement:
     Array linear   Axis 1 x Axis 2 Number copies in the plane, Spacing apart, the original at the first corner
-                   (5 x 5: 24 copies); Offset: a gap after the original's row / column; Mirror: towards -axis
+                   (5 x 5: 24 copies). As Alias 2027.1 (alias_check/ARRAY_2027.md): Scale runs linearly from 1 to
+                   Scale over the Number (the two axes' factors multiply); Scale Position: each gap is Spacing x
+                   the mean of its two copies' scales; Offset shears: Axis 1's moves row j of Axis 2 by j x Offset
+                   along Axis 1 (Axis 2's likewise), with Stagger only the odd rows by Offset; Mirror: the same
+                   copies on the negative side too (not reflected)
     Array radial   rings Radial Spacing apart about the plane normal, each with Angular Number copies Angle apart
                    (Fit to Circle: 360 / Number). Center Original: the original is the centre and the rings go round
                    it (5 rings incl. the centre x 5: 20 copies); off: the original is on the first ring, the centre
@@ -177,21 +181,28 @@ def array_placements(o, pivot):
     out = []
     if o["mode"] == "LINEAR":
         n1, n2 = max(1, o["number_1"]), max(1, o["number_2"])
-        f1 = o["scale_1"] if o["scale_position"] else 1.0
-        f2 = o["scale_2"] if o["scale_position"] else 1.0
-        g1 = -1.0 if o["mirror_1"] else 1.0
-        g2 = -1.0 if o["mirror_2"] else 1.0
-        for i in range(n1):
-            for j in range(n2):
+
+        def lin(k, n, s):                 # Alias: the scale runs linearly from 1 to Scale over the Number
+            return 1.0 + (s - 1.0) * k / (n - 1) if n > 1 else 1.0
+
+        def dist(k, n, s, spacing):       # distance of copy k from the original along its axis
+            if not o["scale_position"]:
+                return spacing * k
+            return sum(spacing * 0.5 * (lin(m - 1, n, s) + lin(m, n, s)) for m in range(1, k + 1))
+
+        def shear(k, off, stagger):
+            return off * (k % 2 if stagger else k)
+        r1 = range(-(n1 - 1), n1) if o["mirror_1"] else range(n1)
+        r2 = range(-(n2 - 1), n2) if o["mirror_2"] else range(n2)
+        for j in r2:
+            for i in r1:
                 if i == 0 and j == 0:
                     continue
-                x = g1 * (o["spacing_1"] * _geo(i, f1) + (o["offset_1"] if i else 0.0))
-                y = g2 * (o["spacing_2"] * _geo(j, f2) + (o["offset_2"] if j else 0.0))
-                if o["stagger_1"] and j % 2:
-                    x += g1 * 0.5 * o["spacing_1"]
-                if o["stagger_2"] and i % 2:
-                    y += g2 * 0.5 * o["spacing_2"]
-                out.append(((i, j), at(p0 + x * a1 + y * a2, np.eye(3), o["scale_1"] ** i * o["scale_2"] ** j)))
+                a, b = abs(i), abs(j)
+                x = (1 if i >= 0 else -1) * dist(a, n1, o["scale_1"], o["spacing_1"]) + shear(b, o["offset_1"], o["stagger_1"])
+                y = (1 if j >= 0 else -1) * dist(b, n2, o["scale_2"], o["spacing_2"]) + shear(a, o["offset_2"], o["stagger_2"])
+                s = lin(a, n1, o["scale_1"]) * lin(b, n2, o["scale_2"])
+                out.append(((i, j), at(p0 + x * a1 + y * a2, np.eye(3), s)))
         return out
     # radial: rings (Radial) of copies around (Angular)
     fr = o["radial_scale"] if o["scale_position"] else 1.0
@@ -843,21 +854,23 @@ class SURFCORE_OT_array_tool(bpy.types.Operator):
     number_1: IntProperty(name="Number", default=5, min=1, max=1000, description="Copies along Axis 1 (with the original)")
     spacing_1: FloatProperty(name="Spacing", default=0.1, unit='LENGTH', description="Distance between copies")
     offset_1: FloatProperty(name="Offset", default=0.0, unit='LENGTH',
-                            description="Extra distance between the original's column and the next ones")
+                            description="Each row along Axis 2 shifted this much further along Axis 1 (with Stagger: "
+                                        "every other row by this much)")
     scale_1: FloatProperty(name="Scale", default=1.0, min=0.001, soft_max=10.0,
-                           description="Each step along the axis scales the copy by this factor")
+                           description="The last copy along the axis is scaled by this, the others in between linearly")
     stagger_1: BoolProperty(name="Stagger", default=False,
-                            description="Every other row shifted half a spacing along this axis")
-    mirror_1: BoolProperty(name="Mirror", default=False, description="The array grows towards the negative axis")
+                            description="Offset moves every other row instead of shearing them")
+    mirror_1: BoolProperty(name="Mirror", default=False, description="The copies also on the negative side")
     number_2: IntProperty(name="Number", default=5, min=1, max=1000, description="Copies along Axis 2 (with the original)")
     spacing_2: FloatProperty(name="Spacing", default=0.1, unit='LENGTH', description="Distance between copies")
     offset_2: FloatProperty(name="Offset", default=0.0, unit='LENGTH',
-                            description="Extra distance between the original's row and the next ones")
+                            description="Each column along Axis 1 shifted this much further along Axis 2 (with "
+                                        "Stagger: every other column by this much)")
     scale_2: FloatProperty(name="Scale", default=1.0, min=0.001, soft_max=10.0,
-                           description="Each step along the axis scales the copy by this factor")
+                           description="The last copy along the axis is scaled by this, the others in between linearly")
     stagger_2: BoolProperty(name="Stagger", default=False,
-                            description="Every other column shifted half a spacing along this axis")
-    mirror_2: BoolProperty(name="Mirror", default=False, description="The array grows towards the negative axis")
+                            description="Offset moves every other column instead of shearing them")
+    mirror_2: BoolProperty(name="Mirror", default=False, description="The copies also on the negative side")
     # Radial: Radial (rings) and Angular (around)
     radial_number: IntProperty(name="Number", default=5, min=1, max=1000,
                                description="Rings (Center Original: the original counts as the first)")
@@ -877,7 +890,8 @@ class SURFCORE_OT_array_tool(bpy.types.Operator):
     fit_to_circle: BoolProperty(name="Fit to Circle", default=False,
                                 description="The copies spread evenly over 360 degrees")
     # Control Options
-    scale_position: BoolProperty(name="Scale Position", default=False, description="The spacing scales with the copies")
+    scale_position: BoolProperty(name="Scale Position", default=False,
+                                 description="Each gap is Spacing times the mean scale of the two copies beside it")
     create_history: BoolProperty(name="Create History", default=True,
                                  description="The copies follow when the original changes")
     rotate_duplicates: BoolProperty(name="Rotate Duplicates", default=False,

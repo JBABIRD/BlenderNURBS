@@ -923,6 +923,17 @@ def t_curve_close_alias():
              (2, 2): (62.81191, 59.99216, 14.03918), (3, 1): (89.06176, 28.16177, 8.06471), (3, 2): (87.57169, 60.96427, 8.91067)}
     eA = max(float(np.abs(Ha[i, j] - w).max()) for (i, j), w in wantA.items())
     check("Planarize Hull Project Vector Adaptive as Alias: each CV along its hull leg nearest the plane's normal", eA < 2e-5, eA)
+    Hb = np.array(se.planarize_hull(Sph, "ALL_U", True, None, "BOUNDARY")[6]).reshape(5, 4, 3)
+    Hae = np.array(se.planarize_hull(Sph, "ALL_U", True, None, "ADAPTIVE")[6]).reshape(5, 4, 3)
+    wantB = {(1, 1): (30.610612, 31.200816, 9.602449), (1, 2): (30.293929, 58.206796, 11.638106),
+             (2, 1): (61.291059, 32.949817, 9.979927), (2, 2): (62.811915, 59.992163, 14.039184),
+             (3, 1): (88.973008, 27.867485, 8.198773), (3, 2): (87.57169, 60.964269, 8.910674)}
+    wantBE = {(0, 1): (-0.210525, 28.82996, 2.489879), (0, 2): (-0.322976, 61.917936, 5.143611),
+              (4, 1): (119.815378, 31.847146, 2.229282), (4, 2): (119.277198, 58.982675, 3.956688)}
+    eB = max(float(np.abs(Hb[i, j] - w).max()) for (i, j), w in list(wantB.items()) + list(wantBE.items()))
+    eAE = max(float(np.abs(Hae[i, j] - w).max()) for (i, j), w in list(wantA.items()) + list(wantBE.items()))
+    check("Planarize Hull Closest boundary and Adaptive with Include Edges as Alias (legs toward the boundary; edge rows inward)",
+          eB < 2e-5 and eAE < 2e-5, (eB, eAE))
     # Detach on a closed (periodic) curve as Alias: one open curve from the click point round to it, knots kept
     Pc = [(0, 0, 0), (40, -20, 0), (90, 0, 5), (100, 50, 0), (50, 80, -5), (0, 60, 0), (-10, 20, 0)]
     R = ce.detach_periodic(ce.close_curve((3, [0.0, 0, 0, 0, 1, 2, 3, 4, 4, 4, 4], Pc, None)), 1.48994)
@@ -7946,6 +7957,26 @@ def t_arrays():
               np.allclose(np.array(got2) - np.array(want), [[5.0, 0.0]] * 24, atol=1e-3), str(got2[:2]))
         src.location.x -= 5 * k
         ctx.view_layer.update()
+        drop(cps)
+        # Array linear with Alias 2027.1's other options (alias_check/ARRAY_2027.md): Axis 1 Number 3, Offset 30,
+        # Scale 1.5, Mirror; Axis 2 Number 3, Offset 20, Scale 2; Scale Position: Alias' 14 copies (x, y, scale)
+        sv = (src.matrix_world.translation.x, src.matrix_world.translation.y)
+        r, cps = run_tool(bpy.ops.surfcore.array_tool, [src], number_1=3, offset_1=30 * k, scale_1=1.5, mirror_1=True,
+                          number_2=3, offset_2=20 * k, scale_2=2.0, scale_position=True)
+        got = sorted((round(float(at(o)[0]) - sv[0] / k, 3), round(float(at(o)[1]) - sv[1] / k, 3),
+                      round(float(o.matrix_world.to_scale().x), 4)) for o in cps)
+        want = sorted([(-250.0, 40.0, 1.5), (-220.0, 165.0, 2.25), (-190.0, 340.0, 3.0), (-112.5, 20.0, 1.25),
+                       (-82.5, 145.0, 1.875), (-52.5, 320.0, 2.5), (30.0, 125.0, 1.5), (60.0, 300.0, 2.0),
+                       (112.5, 20.0, 1.25), (142.5, 145.0, 1.875), (172.5, 320.0, 2.5), (250.0, 40.0, 1.5),
+                       (280.0, 165.0, 2.25), (310.0, 340.0, 3.0)])
+        check("Array linear Offset / Scale / Mirror / Scale Position as Alias 2027.1 (14 copies, positions and scales)",
+              r == {'FINISHED'} and len(cps) == 14 and np.allclose(got, want, atol=2e-3), f"{len(cps)} {got[:3]}")
+        drop(cps)
+        r, cps = run_tool(bpy.ops.surfcore.array_tool, [src], number_1=3, offset_1=30 * k, scale_1=1.5, stagger_1=True)
+        got = sorted((round(float(at(o)[0]) - sv[0] / k, 3), round(float(at(o)[1]) - sv[1] / k, 3)) for o in cps)
+        want = sorted((100.0 * i + (30.0 if j % 2 else 0.0), 100.0 * j) for i in range(3) for j in range(5) if (i, j) != (0, 0))
+        check("Array Stagger as Alias 2027.1: Offset moves every other row", r == {'FINISHED'} and len(cps) == 14
+              and np.allclose(got, want, atol=2e-3), f"{got[:3]}")
         drop(cps)
         # Array, radial, Alias' defaults: Center Original, Radial Number 5 (the centre + 4 rings 100 mm apart),
         # Angular Number 5 at 72 deg: 20 copies

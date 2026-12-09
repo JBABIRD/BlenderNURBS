@@ -47,3 +47,20 @@ neighbour in the previous or the next row (same j), of the hull before the tool:
 0.079) = 2.618 / 33 x (33, 2, 1), the leg to (2,1). Legs of the moved rows would be about 1e-3 mm off, so Alias takes
 the original hull. Surfcore v0.223.0: Project Vector Adaptive (now the default, as Alias) / Closest point; a boundary
 row (Include Edges) has one leg only (not compared), a leg parallel to the plane falls back to the closest point.
+
+## Closest boundary, and Include Edges with Adaptive (Alias 2027.1 UI, 2026-12-09)
+
+Same test surface, All U, Best fit. (Clicks on the surface's top edge picked it without applying; the bottom edge
+near the origin applied at once. After resetting the CVs over the API, call update_draw_info, or the tool works on
+the old hull.)
+- Closest boundary, Include Edges off: (1,1) (30.610612, 31.200816, 9.602449) (1,2) (30.293929, 58.206796,
+  11.638106) (2,1) (61.291059, 32.949817, 9.979927) (2,2) (62.811915, 59.992163, 14.039184) (3,1) (88.973008,
+  27.867485, 8.198773) (3,2) (87.57169, 60.964269, 8.910674).
+- Closest boundary, Include Edges on: the same inner CVs, and (0,1) (-0.210525, 28.82996, 2.489879) (0,2)
+  (-0.322976, 61.917936, 5.143611) (4,1) (119.815378, 31.847146, 2.229282) (4,2) (119.277198, 58.982675, 3.956688).
+- Adaptive, Include Edges on: the inner CVs as Adaptive with edges off, the boundary rows as above.
+
+Rule (all within 5e-6 mm): Closest boundary moves each CV along its hull leg toward the nearer boundary row: row 1
+toward row 0, rows 2 (the middle of five) and 3 toward row 4. A boundary row (Include Edges) moves along its only,
+inward leg, with Adaptive and with Closest boundary. Surfcore v0.224.0: Project Vector Closest boundary; smoke test
+for both. The options were set back to Single, View based, Include Edges off, Adaptive.
