@@ -64,3 +64,5 @@ Rule (all within 5e-6 mm): Closest boundary moves each CV along its hull leg tow
 toward row 0, rows 2 (the middle of five) and 3 toward row 4. A boundary row (Include Edges) moves along its only,
 inward leg, with Adaptive and with Closest boundary. Surfcore v0.224.0: Project Vector Closest boundary; smoke test
 for both. The options were set back to Single, View based, Include Edges off, Adaptive.
+
+Surfcore v0.243.0: Type Single on the hull picked in Edit Mode (Pick > Hull), the row's rule as All U / All V (surfedit.planarize_one). Not compared with Alias' Single (Alias was not available; its prompt "Select a hull to planarize.").

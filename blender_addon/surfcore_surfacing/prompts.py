@@ -601,10 +601,14 @@ def _prepare(cls):
     doc = (cls.__doc__ or cls.bl_label or "").strip()
     cls.bl_description = f"{doc}\n\nInput: {n[4]}."
 
+    edit_ok = getattr(cls, "sc_edit_mode", False)     # the tool also works on CVs / hulls picked in Edit Mode
+
     def poll(c, context):
-        return context.mode == 'OBJECT'
+        return context.mode == 'OBJECT' or (edit_ok and context.mode == 'EDIT_MESH')
 
     def invoke(self, context, event):
+        if edit_ok and context.mode == 'EDIT_MESH':  # the CVs / hulls are picked already: no waiting
+            return self.execute(context)
         ok, _exact = satisfied(idn, context)
         if ok:                                  # the right objects are already picked
             return self.execute(context)

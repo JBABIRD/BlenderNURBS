@@ -934,6 +934,59 @@ def t_curve_close_alias():
     eAE = max(float(np.abs(Hae[i, j] - w).max()) for (i, j), w in list(wantA.items()) + list(wantBE.items()))
     check("Planarize Hull Closest boundary and Adaptive with Include Edges as Alias (legs toward the boundary; edge rows inward)",
           eB < 2e-5 and eAE < 2e-5, (eB, eAE))
+    # Type Single (Alias' default: one picked hull; the per-row rule of All U, not compared on its own): row 2 as in
+    # All U (Closest point / Adaptive), the other rows unchanged; a column (v index 1) through its end CVs
+    H1 = np.array(se.planarize_one(Sph, "U", 2, None, "CLOSEST")[6]).reshape(5, 4, 3)
+    H1a = np.array(se.planarize_one(Sph, "U", 2, None, "ADAPTIVE")[6]).reshape(5, 4, 3)
+    e1 = max(float(np.abs(H1[2, j] - wantN[(2, j)]).max()) for j in (1, 2))
+    e1a = max(float(np.abs(H1a[2, j] - wantA[(2, j)]).max()) for j in (1, 2))
+    rest = float(np.abs(np.delete(H1, 2, axis=0) - np.delete(G0, 2, axis=0)).max())
+    Hc = np.array(se.planarize_one(Sph, "V", 1, None, "CLOSEST")[6]).reshape(5, 4, 3)
+    col = Hc[:, 1]
+    nrm = np.cross(col[4] - col[0], col[2] - col[0])
+    flat = max(abs(float((q - col[0]) @ nrm)) / np.linalg.norm(nrm) for q in col)
+    ends = float(np.abs(col[[0, 4]] - G0[[0, 4], 1]).max())
+    # the operator in Edit Mode on a picked hull (row 2)
+    se_ob = root.create_cage("SMOKE_phull", (3, 3, Sph[2], Sph[3], 5, 4, [tuple(c * k for c in q) for q in Sph[6]], None),
+                             [ctx.collection])
+    root.rebuild_display(se_ob)
+    ops_ok, info = False, None
+    try:
+        pick([se_ob])
+        ctx.view_layer.objects.active = se_ob
+        win = ctx.window_manager.windows[0]
+        area = next(a for a in win.screen.areas if a.type == 'VIEW_3D')
+        region = next(r_ for r_ in area.regions if r_.type == 'WINDOW')
+        with ctx.temp_override(window=win, area=area, region=region):
+            bpy.ops.surfcore.controls(show=True)
+            root._busy = True               # no selection sync: the display child stays out of Edit Mode
+            try:
+                for o_ in list(ctx.selected_objects):
+                    if o_ is not se_ob:
+                        o_.select_set(False)
+                bpy.ops.object.mode_set(mode='EDIT')
+            finally:
+                root._busy = False
+            import bmesh
+            bm = bmesh.from_edit_mesh(se_ob.data)
+            bm.verts.ensure_lookup_table()
+            for v in bm.verts:
+                v.select = 8 <= v.index < 12
+            bmesh.update_edit_mesh(se_ob.data)
+            r = bpy.ops.surfcore.planarize_hull(project="CLOSEST", plane="BEST")
+            bpy.ops.object.mode_set(mode='OBJECT')
+        Hs = np.array(st.surface_world(se_ob.name)[6]).reshape(5, 4, 3) / k
+        info = (r, float(np.abs(Hs[2, 1:3] - [wantN[(2, 1)], wantN[(2, 2)]]).max()),
+                float(np.abs(np.delete(Hs, 2, axis=0) - np.delete(G0, 2, axis=0)).max()))
+        ops_ok = r == {'FINISHED'} and info[1] < 2e-4 and info[2] < 2e-4
+    except Exception as e:  # noqa: BLE001
+        info = repr(e)
+        if ctx.mode != 'OBJECT':
+            bpy.ops.object.mode_set(mode='OBJECT')
+    check("Planarize Hull Single: one hull row as All U (Closest point, Adaptive), the rest unchanged; a column planar "
+          "through its end CVs; the operator on a picked hull in Edit Mode",
+          e1 < 2e-5 and e1a < 2e-5 and rest == 0.0 and flat < 1e-9 and ends < 1e-9 and ops_ok,
+          (e1, e1a, rest, flat, ends, info))
     # Detach on a closed (periodic) curve as Alias: one open curve from the click point round to it, knots kept
     Pc = [(0, 0, 0), (40, -20, 0), (90, 0, 5), (100, 50, 0), (50, 80, -5), (0, 60, 0), (-10, 20, 0)]
     R = ce.detach_periodic(ce.close_curve((3, [0.0, 0, 0, 0, 1, 2, 3, 4, 4, 4, 4], Pc, None)), 1.48994)
