@@ -35,4 +35,15 @@ were set back to Single, View based, Include Edges off, Adaptive.
 
 Adaptive, tried offline (scratchpad): not the projection along the plane normal, the x axis (0.16 mm off), the line
 through the neighbouring rows' CVs (0.23), the row's old best-fit normal (0.50) or the hull's local normal; its moves
-have the closest-point move along the normal plus an in-plane part with no simple ratio. Open.
+have the closest-point move along the normal plus an in-plane part with no simple ratio. (Solved 2026-12-09, below.)
+
+## Project Vector Adaptive: the rule (found 2026-12-09 from the data above)
+
+Each CV moves onto the row's plane along one of its two hull legs across the rows, i.e. the line from the CV to its
+neighbour in the previous or the next row (same j), of the hull before the tool: the leg nearest the plane's normal
+(largest |cos| between leg and normal). All six inner CVs within 1e-5 mm (the precision of the recorded values):
+(1,1), (1,2) along the leg to row 2 (cos 0.9986 / 0.9973 against 0.9754 / 0.9729 to row 0), (2,1), (2,2) to row 3,
+(3,1) to row 2 (0.7540 against 0.6824), (3,2) to row 4 (0.7083 against 0.6750); e.g. (1,1) moves (2.618, 0.159,
+0.079) = 2.618 / 33 x (33, 2, 1), the leg to (2,1). Legs of the moved rows would be about 1e-3 mm off, so Alias takes
+the original hull. Surfcore v0.223.0: Project Vector Adaptive (now the default, as Alias) / Closest point; a boundary
+row (Include Edges) has one leg only (not compared), a leg parallel to the plane falls back to the closest point.

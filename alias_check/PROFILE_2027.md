@@ -74,3 +74,14 @@ a non-planar profile, or no crossing: the path point nearest the profile's start
 Parallel builds the translational surface (non-rational inputs; rational ones take Radial). Profiles built before
 keep rule "ALIAS2027" and their shape. Not built: Profile orientation other than Natural, Transition types,
 Explicit control, Rebuild, Modify range.
+
+### Two profiles on one path (Alias 2027.1, 2026-12-09)
+
+Path (0,0,0) (200,0,80) (400,0,80) (600,0,0); profile A (0,0,0) (0,100,100) (0,200,100) (0,300,0) at the start,
+profile B (600,0,0) (600,100,60) (600,200,60) (600,300,0) at the end, both picked as the profile set, Radial: Alias
+builds two surfaces ("2 picked surfaces"), no transition between them. `profile`: B attached at the path's end
+(where the path crosses B's plane) and carried back over the whole path: last row = B, first row (0,0,0)
+(-41.37931,100,43.448276) ... = B turned by the tangent change 43.6 deg (exact), as the anchor rule above.
+`profile#2`: A is its last row and the path is turned about A (first row (-434.482759,0,-413.793103) ..., 600 mm
+from A): not a sweep of A along the path; looks like a quirk of two profile sets. Surfcore joins the picked
+profiles into one chain (one profile set); separate profile sets are not built.

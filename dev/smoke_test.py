@@ -918,6 +918,11 @@ def t_curve_close_alias():
     same = float(np.abs(Hn[[0, 4]] - G0[[0, 4]]).max()) + float(np.abs(Hn[:, [0, 3]] - G0[:, [0, 3]]).max())
     check("Planarize Hull as Alias: All U rows through their end CVs, least-squares plane, closest point; edges off / on",
           eN < 2e-5 and eE < 2e-5 and same == 0.0, (eN, eE, same))
+    Ha = np.array(se.planarize_hull(Sph, "ALL_U", False, None, "ADAPTIVE")[6]).reshape(5, 4, 3)
+    wantA = {(1, 1): (30.61829, 31.15868, 9.07934), (1, 2): (30.29384, 57.88993, 11.88993), (2, 1): (61.29106, 32.94982, 9.97993),
+             (2, 2): (62.81191, 59.99216, 14.03918), (3, 1): (89.06176, 28.16177, 8.06471), (3, 2): (87.57169, 60.96427, 8.91067)}
+    eA = max(float(np.abs(Ha[i, j] - w).max()) for (i, j), w in wantA.items())
+    check("Planarize Hull Project Vector Adaptive as Alias: each CV along its hull leg nearest the plane's normal", eA < 2e-5, eA)
     # Detach on a closed (periodic) curve as Alias: one open curve from the click point round to it, knots kept
     Pc = [(0, 0, 0), (40, -20, 0), (90, 0, 5), (100, 50, 0), (50, 80, -5), (0, 60, 0), (-10, 20, 0)]
     R = ce.detach_periodic(ce.close_curve((3, [0.0, 0, 0, 0, 1, 2, 3, 4, 4, 4, 4], Pc, None)), 1.48994)
