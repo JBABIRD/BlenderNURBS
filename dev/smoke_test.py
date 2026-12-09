@@ -3869,7 +3869,7 @@ def t_cos_offset():
     ct = cos_on(cyl, [(u_top, 0.0), (u_top, 0.5), (u_top, 1.0)], "costop")
     before = {o.name for o in bpy.data.objects}
     pick([ct])
-    bpy.ops.surfcore.curve_offset('EXEC_DEFAULT', distance=10 * k, both=True, history=False)
+    bpy.ops.surfcore.curve_offset('EXEC_DEFAULT', distance=10 * k, both=True, history=False, measure="CHORD")
     res = new_cos(before)
     ok, info = len(res) >= 1, []
     for o in res:
@@ -3881,6 +3881,40 @@ def t_cos_offset():
             info.append((round(d_curve, 3), round(d_axis, 3)))
     check("COS Offset along a cylinder: the offset curve on surface lies on the cylinder 10 mm (chord) from the curve",
           ok, f"{len(res)} curves, (distance, radius) {info[:4]}")
+    # Offset Measure Arc Length (Alias default): 10 mm along the cylinder, an angle of 0.1 rad from the top
+    before = {o.name for o in bpy.data.objects}
+    pick([ct])
+    bpy.ops.surfcore.curve_offset('EXEC_DEFAULT', distance=10 * k, both=True, history=False)
+    res = new_cos(before)
+    angs = []
+    for o in res:
+        Q = np.array(cw(o)[2])
+        angs += [abs(_m.atan2(q[0] / k, q[2] / k)) * 100 for q in Q[[0, len(Q) // 2, -1]]]
+    check("COS Offset Arc Length (Alias default) along a cylinder: the curve 10 mm from the top along the surface "
+          "(the other side leaves the quarter cylinder)", len(res) == 1 and max(abs(a - 10) for a in angs) < 2e-3,
+          [round(a, 4) for a in angs])
+    # Alias 2027.1 (2026-12-09): bicubic bulge x 0 / 33.3 / 66.7 / 100, z 0 / 90 / 90 / 0, y 20 .. 80 mm, a curve on
+    # surface along V at u = 0.5: Arc Length 5 mm gives u 0.4505809 (along the surface 5, chord 4.9857), Chordal
+    # Length u 0.45044169 (chord 5)
+    bul = root.create_cage("SMOKE_cosbulge", (3, 3, [0, 0, 0, 0, 1, 1, 1, 1], [0, 0, 0, 0, 1, 1, 1, 1], 4, 4,
+                                              [(x * k, (y + Y + 600) * k, z * k)
+                                               for x, z in ((0, 0), (100 / 3, 90), (200 / 3, 90), (100, 0))
+                                               for y in (20, 40, 60, 80)], None), [ctx.collection])
+    root.rebuild_display(bul)
+    cb = cos_on(bul, [(0.5, 0.1), (0.5, 0.5), (0.5, 0.9)], "cosbulge")
+    us = {}
+    for meas in ("ARC", "CHORD"):
+        before = {o.name for o in bpy.data.objects}
+        pick([cb])
+        bpy.ops.surfcore.curve_offset('EXEC_DEFAULT', distance=5 * k, both=True, history=False, measure=meas)
+        r_ = new_cos(before)
+        Sb = sfe.sworld(bul)
+        us[meas] = sorted(round(abs(sc.surface_closest(Sb, tuple(p))[0] - 0.5), 7)
+                          for o in r_ for p in np.array(cw(o)[2])[[0, -1]])
+    check("COS Offset as Alias 2027.1 on a strongly curved surface: Arc Length u 0.5 - 0.4505809, Chordal Length "
+          "u 0.5 - 0.45044169 (1e-5)", len(us["ARC"]) == 4 and len(us["CHORD"]) == 4
+          and max(abs(x - 0.0494191) for x in us["ARC"]) < 1e-5
+          and max(abs(x - 0.04955831) for x in us["CHORD"]) < 1e-5, us)
     # history (Alias' Create History): the offset follows when the plane is moved
     before = {o.name for o in bpy.data.objects}
     pick([c])
@@ -7340,6 +7374,17 @@ def t_offset_chain_alias():
             counts.append(len([o for o in new if "sc_curve" in o]) if res == {'FINISHED'} else -1)
         check("Curve & COS Offset tool on two picked connected curves: two trimmed offsets on one side, two offsets "
               "and the blend on the other", sorted(counts) == [2, 3], counts)
+        # history (Alias' Create History): turn the second curve's far end, every piece follows
+        pieces = [o for o in made if "sc_curve" in o and json.loads(o.get("sc_build", "{}")).get("tool") == "OFFSET_CHAIN"]
+        before = {o.name: np.array(ce.world(o)[2]) / k for o in pieces}
+        b.location.x += 10 * k                          # the whole L moves: every piece moves 10 mm
+        a.location.x += 10 * k
+        ctx.view_layer.update()
+        st.update_builds_using(a.name)
+        st.update_builds_using(b.name)
+        moved = [np.abs(np.array(ce.world(o)[2]) / k - before[o.name] - [10, 0, 0]).max() for o in pieces]
+        check("Curve & COS Offset of connected curves keeps history: the originals move 10 mm, all 5 pieces follow",
+              len(pieces) == 5 and max(moved) < 1e-4, (len(pieces), max(moved) if moved else None))
     finally:
         for o in made:
             try:
