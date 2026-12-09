@@ -190,6 +190,19 @@ def t_blend():
     err = max((math.hypot(p.x - q[0], p.y - q[1]) for p, q in zip(pts, al)), default=1e9) if len(pts) == 6 else 1e9
     check("Blend Curve operator, Curve Degree 3: Alias' 3 spans, 6 CVs (Relaxed G2) within 1e-4 mm", deg3 and err < 1e-4,
           f"{len(pts)} CVs, {err}")
+    for dg, al in (("2", [(120, 100), (139.3373689, 100), (174.3449933, 120.0745138), (200, 146.0102354), (200, 160)]),
+                   ("1", [(120, 100), (200, 160)])):
+        pick([ca, cb])
+        seen = {o.name for o in bpy.data.objects}
+        r = bpy.ops.surfcore.blend_curve('EXEC_DEFAULT', degree=dg)
+        new = [o for o in bpy.data.objects if o.name not in seen and o.type == 'CURVE']
+        sp = new[0].data.splines[0] if len(new) == 1 else None
+        pts = [(new[0].matrix_world @ p.co.xyz) / k for p in sp.points] if sp else []
+        ok = sp is not None and sp.type == 'NURBS' and sp.order_u == int(dg) + 1
+        for o in new:
+            bpy.data.objects.remove(o)
+        err = max((math.hypot(p.x - q[0], p.y - q[1]) for p, q in zip(pts, al)), default=1e9) if len(pts) == len(al) else 1e9
+        check(f"Blend Curve operator, Curve Degree {dg}: Alias' {len(al)} CVs within 1e-4 mm", ok and err < 1e-4, f"{len(pts)} CVs, {err}")
 
 
 def t_extend():

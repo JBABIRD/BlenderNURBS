@@ -177,5 +177,15 @@ depends on which end was picked first. Fitted on 16 blends between lines, it giv
 the 12 from curved ends within 6e-7 mm. Not the minimum of the integral of |C'|^2, |C''|^2 or |C'''|^2, nor a
 least-squares fit of the degree-5 blend. Surfcore v0.220.0: Curve Degree 3 (`relaxed_g2_deg3`, Rust test
 `blend_curve_degree3_exact_alias`, 18 cases within 1e-4 mm); with other settings (Tight, G0 / G1, tangent scales)
-degree 3 gives the blend of the degree the continuities need (not compared with Alias). Curve Degree 1, 2 not
-built.
+degree 3 gives the blend of the degree the continuities need (not compared with Alias).
+
+### Degree 2 and 1 (2026-12-09, Surfcore v0.221.0)
+
+Curve Degree 2 (Relaxed, G2 chosen): 3 uniform spans, 5 CVs (Control Panel: Degree 2, Spans 3); P1 on the start
+tangent line, P3 on the end tangent line, P2 free: only tangent continuity (a quadratic span cannot also match
+curvature; the input's curvature has no effect). The CVs are the minimum of a fixed quadratic form of the 5 CVs, again
+not symmetric end for end; fitted on 10 of 20 blends ("degree2" in blend_curve_relaxed_2027.json: 8 from curved or
+straight ends, 12 between random lines, 6 of them spatial), it gives the other 10 within 2.1e-6 mm (all 20 fitted:
+3.2e-7 mm). Curve Degree 1: blend#3, 1 span, the straight line between the two blend points. Surfcore v0.221.0:
+Curve Degree 1 / 2 / 3 / 5 / 7 (`relaxed_g1_deg2`, Rust test `blend_curve_degree2_and_1_exact_alias`); degree 2
+with Tight or tangent scales other than 1 gives the blend of the degree the continuities need (not compared).
