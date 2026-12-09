@@ -288,3 +288,28 @@ Create Wall set back to off, the objects deleted (also the empty Offset_Group#7 
 
 Surfcore v0.231.0: Create Wall (untrimmed surfaces; walls for both offsets with Both Sides, not compared; trimmed
 surfaces get no walls).
+
+## Curve & COS Offset past the curve's radius: cusps and Cut Curve Loops (Alias 2027.1, 2026-12-09)
+
+Data: alias_check/offset_loops_2027.json. Curve A: one Bezier span, CVs (0,10) (10,-10) (15,-10) (25,10) mm (smallest
+radius 4.22 mm at the middle); curve B: (0,10) (8,-10) (16,-8) (25,12) (radius 5.04 mm). Offset to the inside (Alias'
+default side here), Automatic, tolerance 0.1.
+
+- Cut Curve Loops off (the Curve & COS Offset default; DefaultPrefs mo_curve_offset_loop_cutting 0): the offset is
+  split at its two cusps (1 - d k = 0) into three curves, each fitted with the usual rule (6 samples per span, chord
+  speed ratio, ends on the exact offset); the middle curve is the turned-back piece. The knots chain: each piece starts
+  where the previous one ends (A at 5 mm: 0 .. 0.31605, .. 0.3307, .. 0.64675). Surfcore's rule per piece gives the
+  knots to 1e-5 and the CVs within 0.0005 mm.
+- Cut Curve Loops on: the first and last piece are cut where the exact offsets cross (A at 6.5 / 7 / 8 mm: (12.5,
+  2.0131) / (12.5, 2.7508) / (12.5, 4.3435); B at 7.15: (11.6019, 3.543)) and the loop is left out: two curves, knots
+  chained across the gap (A 8 mm: 0 .. 0.19628 .. 0.39256).
+- Small loops are not cut: A cut from 6.4 mm (6.35 not), B from 7.12 (7.08 not); neither the deviation tolerance
+  (0.05 gave the same) nor the crossing angle (exact 89.5 / 90.2 deg on A, 88.4 / 89.0 on B; on the fitted pieces
+  88.5 / 89.2 and 87.5 / 88.0), the loop's length, area or the original's turning separate the two curves. The
+  original's parameter gap between crossing and cusp does: min 0.0969 / 0.0985 (A), 0.0965 / 0.0978 (B); Surfcore cuts
+  from 0.0974 (fitted, the rule is not known).
+- Options restored: tolerance 0.1, distance 5, Cut Curve Loops off; objects deleted (also the empty Offset_Group#7).
+
+Surfcore v0.232.0: Automatic offsets of clamped curves are split at the cusps; Cut Curve Loops option. Not compared:
+CV / Explicit / Original modes past the radius (not split), offsets of connected curves and curves on surface with
+cusps, closed curves.

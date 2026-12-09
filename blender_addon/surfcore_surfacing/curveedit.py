@@ -661,7 +661,7 @@ class SURFCORE_OT_curve_extend(_Edit, bpy.types.Operator):
         return {'FINISHED'}
 
 
-def offset_fit(crv, dist, normal, tol, nseg=6, mode="AUTOMATIC", degree=3, spans=1, max_spans=False):
+def offset_fit(crv, dist, normal, tol, nseg=6, mode="AUTOMATIC", degree=3, spans=1, max_spans=False, piece=None):
     """Planar offset as Alias' Curve & COS Offset (Automatic), alias_check/OFFSET_2027.md. Each span of the
     result covers a parameter interval of the original (its 'breaks', at first the original's knots); it is
     sampled at nseg equal steps of the original's parameter (Alias: 6), the samples being the exact offset
@@ -679,10 +679,17 @@ def offset_fit(crv, dist, normal, tol, nseg=6, mode="AUTOMATIC", degree=3, spans
     mode "ORIGINAL" (Alias' Offset Mode Original): the original's spans only, no splits and no tolerance (Alias'
     CVs within 0.002 mm on its 3-span test); mode "EXPLICIT": the given degree and number of spans, the breaks
     evenly spaced in the original's parameter (Alias' CVs within 0.01 mm on its test, degree 3, 2 spans).
+    piece (lo, hi, u0): fit only the original's interval lo .. hi (an offset piece between cusps, offset_pieces),
+    its parameters starting at u0 (Alias chains them: each piece starts where the previous one ends); the
+    deviation is then measured from the exact offset piece (a swallowtail lies closer than the distance to the
+    original).
     Returns (curve, spans, deviation)."""
     sc = _sc()
     deg = crv[0]
     a, b = _domain(crv)
+    u_start = a
+    if piece is not None:
+        a, b, u_start = (float(x) for x in piece)
     n = np.asarray(normal, dtype=np.float64)
     n = n / np.linalg.norm(n)
 
@@ -705,7 +712,7 @@ def offset_fit(crv, dist, normal, tol, nseg=6, mode="AUTOMATIC", degree=3, spans
         dc = np.linalg.norm(np.diff(C, axis=0), axis=1)
         do = np.linalg.norm(np.diff(O, axis=0), axis=1)
         ratio = np.where(dc > 1e-300, do / np.maximum(dc, 1e-300), 1.0)
-        us = a + np.concatenate([[0.0], np.cumsum(np.diff(ts) * ratio)])
+        us = u_start + np.concatenate([[0.0], np.cumsum(np.diff(ts) * ratio)])
         ku = list(us[::ns])
         knots = [ku[0]] * rdeg + ku + [ku[-1]] * rdeg
         A = basis_matrix(knots, rdeg, us)
@@ -719,8 +726,18 @@ def offset_fit(crv, dist, normal, tol, nseg=6, mode="AUTOMATIC", degree=3, spans
         devs = []
         for j in range(len(ku) - 1):
             worst = 0.0
+            if piece is not None:             # distance to the exact offset piece (a dense polyline)
+                lo, hi = breaks[j], breaks[j + 1]
+                mg = 0.05 * (hi - lo)
+                E = np.array([exact(u)[1] for u in np.linspace(max(a, lo - mg), min(b, hi + mg), 241)])
+                e0, ed = E[:-1], np.diff(E, axis=0)
+                ee = np.maximum(np.einsum("ij,ij->i", ed, ed), 1e-300)
             for u in np.linspace(ku[j], ku[j + 1], 25):
                 p = np.array(sc.curve_eval(res, float(u), 0)[0])
+                if piece is not None:
+                    tt = np.clip(np.einsum("ij,ij->i", p - e0, ed) / ee, 0.0, 1.0)
+                    worst = max(worst, float(np.min(np.linalg.norm(e0 + tt[:, None] * ed - p, axis=1))))
+                    continue
                 q = np.array(sc.curve_closest(crv, tuple(p))[1])
                 worst = max(worst, abs(float(np.linalg.norm(p - q)) - abs(dist)))
             devs.append(worst)
@@ -728,6 +745,9 @@ def offset_fit(crv, dist, normal, tol, nseg=6, mode="AUTOMATIC", degree=3, spans
 
     rdeg = deg
     breaks = sorted(set(float(x) for x in crv[1][deg:len(crv[1]) - deg]))
+    if piece is not None:
+        eps = 1e-9 * max(abs(b - a), 1e-300)
+        breaks = [a] + [x for x in breaks if a + eps < x < b - eps] + [b]
     cap = 256
     if mode == "EXPLICIT":
         rdeg = max(1, int(degree))
@@ -743,6 +763,109 @@ def offset_fit(crv, dist, normal, tol, nseg=6, mode="AUTOMATIC", degree=3, spans
             return res, len(breaks) - 1, dev
         for j in reversed(bad):            # one round: the worst span(s) split at the middle
             breaks.insert(j + 1, 0.5 * (breaks[j] + breaks[j + 1]))
+
+
+LOOP_MIN_PARAM = 0.0974     # Cut Curve Loops: smallest loop cut (fitted to Alias 2027.1, see offset_pieces)
+
+
+def offset_cusps(crv, dist, normal, per_span=96):
+    """Parameters where the exact offset of a planar curve has a cusp: 1 - dist * k = 0, k the signed curvature
+    (positive when the curve turns toward the offset side n x t)."""
+    sc = _sc()
+    n = np.asarray(normal, dtype=np.float64)
+    n = n / np.linalg.norm(n)
+    deg = crv[0]
+    ks = sorted(set(float(x) for x in crv[1][deg:len(crv[1]) - deg]))
+
+    def f(u):
+        _p, d1, d2 = (np.asarray(x, dtype=np.float64) for x in sc.curve_eval(crv, float(u), 2)[:3])
+        sp = float(np.linalg.norm(d1))
+        if sp < 1e-300:
+            return 1.0
+        return 1.0 - dist * float(np.dot(np.cross(d1, d2), n)) / sp ** 3
+
+    ts = np.unique(np.concatenate([np.linspace(lo, hi, per_span + 1) for lo, hi in zip(ks, ks[1:])]))
+    vs = [f(u) for u in ts]
+    out = []
+    for i in range(len(ts) - 1):
+        if (vs[i] > 0) != (vs[i + 1] > 0):
+            lo, hi, flo = float(ts[i]), float(ts[i + 1]), vs[i]
+            for _ in range(60):
+                mid = 0.5 * (lo + hi)
+                fm = f(mid)
+                if (fm > 0) == (flo > 0):
+                    lo, flo = mid, fm
+                else:
+                    hi = mid
+            out.append(0.5 * (lo + hi))
+    return out
+
+
+def _offset_crossing(crv, dist, normal, A, B, m=400):
+    """(s, u): where the exact offset over the original's interval A crosses the one over B (s in A, u in B), the
+    crossing nearest A's end; None if they do not cross."""
+    sc = _sc()
+    n = np.asarray(normal, dtype=np.float64)
+    n = n / np.linalg.norm(n)
+
+    def op(ts):
+        out = []
+        for u in ts:
+            p, d1 = (np.asarray(x, dtype=np.float64) for x in sc.curve_eval(crv, float(u), 1)[:2])
+            out.append(p + dist * np.cross(n, d1 / np.linalg.norm(d1)))
+        return np.array(out)
+
+    ta, tb = np.linspace(A[0], A[1], m + 1), np.linspace(B[0], B[1], m + 1)
+    PA, PB = op(ta), op(tb)
+    # 2D in the plane
+    e1 = PA[-1] - PA[0] if np.linalg.norm(PA[-1] - PA[0]) > 1e-12 else np.array([1.0, 0.0, 0.0])
+    e1 = e1 - np.dot(e1, n) * n
+    e1 = e1 / np.linalg.norm(e1)
+    e2 = np.cross(n, e1)
+    a2 = np.stack([PA @ e1, PA @ e2], axis=1)
+    b2 = np.stack([PB @ e1, PB @ e2], axis=1)
+    b0, bd = b2[:-1], np.diff(b2, axis=0)
+    for i in range(m - 1, -1, -1):
+        d1 = a2[i + 1] - a2[i]
+        den = d1[0] * bd[:, 1] - d1[1] * bd[:, 0]
+        ok = np.abs(den) > 1e-300
+        w = b0 - a2[i]
+        with np.errstate(divide="ignore", invalid="ignore"):
+            s = (w[:, 0] * bd[:, 1] - w[:, 1] * bd[:, 0]) / den
+            u = (w[:, 0] * d1[1] - w[:, 1] * d1[0]) / den
+        hit = np.where(ok & (s >= 0) & (s <= 1) & (u >= 0) & (u <= 1))[0]
+        if len(hit):
+            j = int(hit[-1])
+            s0 = float(ta[i] + s[j] * (ta[i + 1] - ta[i]))
+            u0 = float(tb[j] + u[j] * (tb[j + 1] - tb[j]))
+            s1, u1 = _exact_offset_meet(crv, crv, s0, u0, dist, n)
+            if A[0] <= s1 <= A[1] and B[0] <= u1 <= B[1]:
+                return s1, u1
+            return s0, u0
+    return None
+
+
+def offset_pieces(crv, dist, normal, cut_loops=False):
+    """The original's parameter intervals of the offset's pieces (Alias 2027.1, alias_check/OFFSET_2027.md): the
+    offset is split at its cusps (an offset larger than the curve's radius turns back), each piece one curve.
+    Cut Curve Loops: where the pieces before and after a turned-back piece cross, both are cut at the exact
+    crossing and the loop (the turned-back piece) is left out; Alias cuts only loops whose ends lie at least
+    ~0.0974 of the original's parameter range from the cusps (fitted on two curves: 0.0969 not cut, 0.0978 cut;
+    no geometric rule found)."""
+    a, b = _domain(crv)
+    cs = offset_cusps(crv, dist, normal)
+    br = [a] + cs + [b]
+    pieces = [[lo, hi] for lo, hi in zip(br, br[1:])]
+    if cut_loops:
+        i = 0
+        while i + 2 < len(pieces):
+            A, M, B = pieces[i], pieces[i + 1], pieces[i + 2]
+            x = _offset_crossing(crv, dist, normal, A, B)
+            if x is not None and min(M[0] - x[0], x[1] - M[1]) >= LOOP_MIN_PARAM * (b - a):
+                A[1], B[0] = x
+                del pieces[i + 1]
+            i += 1
+    return [tuple(pc) for pc in pieces]
 
 
 def offset_cv_mode(crv, dist, normal, rel_tol=1e-4, max_iter=500):
@@ -824,6 +947,23 @@ def offset_curve(c, d, nrm, tol, mode="AUTOMATIC", degree=3, spans=1, max_spans=
     return _sc().curve_offset(c, d, nrm), ""
 
 
+def offset_curve_pieces(c, d, nrm, tol, mode="AUTOMATIC", degree=3, spans=1, max_spans=False, cut_loops=False):
+    """[(curve, report)]: the offset as offset_curve, split at its cusps (Automatic mode, clamped curves; Alias
+    2027.1), with Cut Curve Loops the loops cut away."""
+    from .curves import _clamped
+    if mode != "AUTOMATIC" or not _clamped(c[0], c[1]):
+        return [offset_curve(c, d, nrm, tol, mode, degree, spans, max_spans)]
+    pieces = offset_pieces(c, d, nrm, cut_loops)
+    if len(pieces) == 1:
+        return [offset_curve(c, d, nrm, tol, mode, degree, spans, max_spans)]
+    out, u0 = [], _domain(c)[0]
+    for lo, hi in pieces:
+        r, n, dev = offset_fit(c, d, nrm, tol, piece=(lo, hi, u0))
+        u0 = float(r[1][-1])
+        out.append((r, f"{n} span(s), deviation {{mm}} mm|{dev}"))
+    return out
+
+
 def note_mm(note, mm_per_unit):
     return f"{float(note.split('|')[1]) * mm_per_unit:.4f}"
 
@@ -839,10 +979,13 @@ def update_offset_build(ob, spec):
     n = np.array(_plane_normal(c, None) if _is_planar(c) else n0, dtype=np.float64)
     if float(np.dot(n, n0)) < 0:
         n = -n
-    r, _note = offset_curve(c, spec["distance"], tuple(map(float, n)), spec.get("tol", 1e-4),
-                            spec.get("mode", "AUTOMATIC"), spec.get("degree", 3), spec.get("spans", 1),
-                            spec.get("spans_type", "EXPLICIT") == "MAX")
-    replace_curve(ob, r)
+    res = offset_curve_pieces(c, spec["distance"], tuple(map(float, n)), spec.get("tol", 1e-4),
+                              spec.get("mode", "AUTOMATIC"), spec.get("degree", 3), spec.get("spans", 1),
+                              spec.get("spans_type", "EXPLICIT") == "MAX", spec.get("cut_loops", False))
+    k = spec.get("piece", 0)
+    if k >= len(res):
+        raise ValueError(f"the offset has {len(res)} piece(s) now (this was number {k + 1})")
+    replace_curve(ob, res[k][0])
 
 
 def update_offset_chain_build(ob, spec):
@@ -1159,6 +1302,10 @@ class SURFCORE_OT_curve_offset(_Edit, bpy.types.Operator):
         ("G2", "G2", "A degree 5 blend, curvature continuous with both offsets")], default="G1")
     history: BoolProperty(name="Create History", default=True,
                           description="The offset follows when the original curve changes (Alias default)")
+    cut_loops: BoolProperty(name="Cut Curve Loops", default=False,
+                            description="An offset larger than the curve's radius turns back in a loop: cut the "
+                                        "pieces where they cross and leave the loop out (Alias: off; the offset is "
+                                        "split at its cusps either way)")
     sc_view: VIEW_PROP
 
     def execute(self, context):
@@ -1182,17 +1329,19 @@ class SURFCORE_OT_curve_offset(_Edit, bpy.types.Operator):
             nrm = _plane_normal(c, context, self)
             for d in ([d0, -d0] if self.both else [d0]):
                 try:
-                    r, note = offset_curve(c, d, nrm, self.tolerance, self.mode, self.degree, self.spans,
-                                           self.spans_type == "MAX")
-                    if note:
-                        info.append(note.replace("{mm}", f"{note_mm(note, self._mm(context))}"))
-                    ob = new_curve(context, "offset", r, o)
-                    if self.history:
-                        ob[BUILD_KEY] = json.dumps({"tool": "OFFSET_CURVE", "curves": [o.name], "surfaces": [],
-                                                    "distance": d, "normal": list(nrm), "tol": self.tolerance,
-                                                    "mode": self.mode, "degree": self.degree, "spans": self.spans,
-                                                    "spans_type": self.spans_type})
-                    made.append(ob)
+                    res = offset_curve_pieces(c, d, nrm, self.tolerance, self.mode, self.degree, self.spans,
+                                              self.spans_type == "MAX", self.cut_loops)
+                    for k, (r, note) in enumerate(res):
+                        if note:
+                            info.append(note.replace("{mm}", f"{note_mm(note, self._mm(context))}"))
+                        ob = new_curve(context, "offset", r, o)
+                        if self.history:
+                            ob[BUILD_KEY] = json.dumps({"tool": "OFFSET_CURVE", "curves": [o.name], "surfaces": [],
+                                                        "distance": d, "normal": list(nrm), "tol": self.tolerance,
+                                                        "mode": self.mode, "degree": self.degree,
+                                                        "spans": self.spans, "spans_type": self.spans_type,
+                                                        "cut_loops": self.cut_loops, "piece": k})
+                        made.append(ob)
                 except (ValueError, np.linalg.LinAlgError) as e:
                     self.report({'WARNING'}, f"{o.name}: {e}")
         _select(context, made)
@@ -1220,6 +1369,7 @@ class SURFCORE_OT_curve_offset(_Edit, bpy.types.Operator):
         lay.prop(self, "both")
         lay.prop(self, "attach")
         lay.prop(self, "restore")
+        lay.prop(self, "cut_loops")
         col = lay.column()
         col.active = self.restore
         col.prop(self, "blend")
