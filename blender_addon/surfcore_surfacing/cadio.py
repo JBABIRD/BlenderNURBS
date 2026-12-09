@@ -212,6 +212,12 @@ def _foreign_curve(ob):
 
 def _native_curves(ob):
     M, out = _M(ob), []
+    if "sc_blend_deg" in ob and "sc_cv" in ob:          # a blend above Blender's degree limit: its exact CVs
+        deg = int(ob["sc_blend_deg"])
+        pts = np.array(ob["sc_cv"], dtype=np.float64).reshape(-1, 3)
+        n = len(pts)
+        knots = [0.0] * (deg + 1) + [i / (n - deg) for i in range(1, n - deg)] + [1.0] * (deg + 1)
+        return [(deg, knots, _xform(M, pts), None)]
     for sp in ob.data.splines:
         if sp.type == 'NURBS' and len(sp.points) >= 2:
             crv = blender_nurbs.nurbs_curve([tuple(p.co) for p in sp.points], sp.order_u, sp.use_cyclic_u,
