@@ -313,3 +313,22 @@ default side here), Automatic, tolerance 0.1.
 Surfcore v0.232.0: Automatic offsets of clamped curves are split at the cusps; Cut Curve Loops option. Not compared:
 CV / Explicit / Original modes past the radius (not split), offsets of connected curves and curves on surface with
 cusps, closed curves.
+
+## Surface Offset: Keep Continuity (Alias 2027.1, 2026-12-09)
+
+Data: alias_check/offset_keep_continuity_2027.json. Two bicubic one-span patches kc_a (x 0 .. 50) and kc_b (x 50 ..
+100), tangent along x = 50 (the CVs at x 33.3 / 50 / 66.7 on one line in each row), rows y 0 / 20 / 40 / 60 scaled in z
+by 1.0 / 1.2 / 1.5 / 1.3. Both picked, Surface Offset 5 mm, Automatic: one-span offsets; their shared edges differ by up to
+0.1 mm (each fitted on its own) and they meet with a kink of about 0.75 degrees.
+
+Keep Continuity on (G1): only the rows next to the shared edge move (offset#9's third row, offset#8's second row,
+about 0.11 mm); the edge rows stay (the 0.1 mm gap remains); the kink drops to 0.01 .. 0.03 degrees. At the corner
+rows (where the edges meet) each CV moves along the normal and both sides turn by the same angle (the moves are in the
+ratio of the two rows' lengths): Surfcore's rule gives these to 1e-5 mm. Between the corners Alias' moves are 2 .. 3
+degrees off every normal tried (original, either offset, their mean); Surfcore sets the slopes at the Greville points
+(least squares on the evaluated rows) and is within 0.0056 mm there. G2: the same CVs as G1 on this test (one span
+each way). Options restored (G1, Keep Continuity off).
+
+Surfcore v0.233.0: Keep Continuity for picked surfaces that share an edge with the same CVs and knots and are tangent
+there (within 2 degrees, an assumption); G2 builds G1. Not compared: multi-span edges, trimmed surfaces, edges whose
+offsets get different spans (Surfcore then leaves them and reports it).

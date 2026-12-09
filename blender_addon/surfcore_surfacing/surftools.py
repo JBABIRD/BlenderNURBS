@@ -374,6 +374,112 @@ def offset_wall(sc, S, O, edge):
     return (a[0], 1, ku, [0.0, 0.0, L, L], len(PA), 2, pts, w)
 
 
+def _edge_rows(S, edge):
+    """(edge row, the row next to it, knots along the edge, degree along) of a surface's edge U0 / U1 / V0 / V1."""
+    du, dv, ku, kv, nu, nv, P, _W = S
+    P = np.asarray(P, dtype=np.float64).reshape(nu, nv, 3)
+    if edge == "U0":
+        return P[0], P[1], [float(x) for x in kv], dv
+    if edge == "U1":
+        return P[-1], P[-2], [float(x) for x in kv], dv
+    if edge == "V0":
+        return P[:, 0], P[:, 1], [float(x) for x in ku], du
+    return P[:, -1], P[:, -2], [float(x) for x in ku], du
+
+
+def _with_next_row(S, edge, row):
+    du, dv, ku, kv, nu, nv, P, W = S
+    P = np.asarray(P, dtype=np.float64).reshape(nu, nv, 3).copy()
+    if edge == "U0":
+        P[1] = row
+    elif edge == "U1":
+        P[-2] = row
+    elif edge == "V0":
+        P[:, 1] = row
+    else:
+        P[:, -2] = row
+    return (du, dv, ku, kv, nu, nv, [tuple(map(float, q)) for q in P.reshape(-1, 3)], W)
+
+
+def _unit_knots(k, d, rev=False):
+    lo, hi = k[d], k[len(k) - d - 1]
+    u = [(x - lo) / (hi - lo) for x in k]
+    return [1.0 - x for x in reversed(u)] if rev else u
+
+
+def shared_edges(SA, SB, tol, max_angle=2.0):
+    """[(edge of A, edge of B, reversed)]: edges where the surfaces A and B meet with the same CVs and knots (B's
+    edge reversed or not) and are tangent (the rows next to the edge within max_angle degrees) - the pairs Surface
+    Offset's Keep Continuity joins."""
+    out = []
+    for ea in ("U0", "U1", "V0", "V1"):
+        Ea, Ra, ka, da = _edge_rows(SA, ea)
+        for eb in ("U0", "U1", "V0", "V1"):
+            Eb, Rb, kb, db = _edge_rows(SB, eb)
+            if len(Ea) != len(Eb) or da != db:
+                continue
+            for rev in (False, True):
+                E2, L = (Eb[::-1], Rb[::-1]) if rev else (Eb, Rb)
+                if float(np.abs(Ea - E2).max()) > tol:
+                    continue
+                if max(abs(x - y) for x, y in zip(_unit_knots(ka, da), _unit_knots(kb, db, rev))) > 1e-6:
+                    continue
+                a, b = Ra - Ea, E2 - L
+                na, nb = np.linalg.norm(a, axis=1), np.linalg.norm(b, axis=1)
+                ok = (na > 1e-12) & (nb > 1e-12)
+                cos = np.einsum("ij,ij->i", a[ok], b[ok]) / (na[ok] * nb[ok])
+                if ok.any() and float(np.degrees(np.arccos(np.clip(cos.min(), -1, 1)))) <= max_angle:
+                    out.append((ea, eb, rev))
+    return out
+
+
+def keep_continuity(sc, S, edge, N, nedge, rev):
+    """Surface Offset's Keep Continuity G1 (Alias 2027.1, alias_check/OFFSET_2027.md): the offset S of a surface
+    tangent to its neighbour, whose offset is N, has the CVs next to the shared edge moved so that S and N are
+    tangent there. The edge rows stay (the fitted offsets' edges may differ slightly, as Alias'); each CV moves along
+    the normal at its Greville point; at those points the slopes of both sides (the normal component of the cross
+    derivative over its length) are set to their mean, i.e. both sides turn by the same angle. The neighbour moves
+    its own row the same way. Exact (1e-5 mm) at the corners of Alias' test, within 0.006 mm between them.
+    Returns S unchanged if the two edges are not compatible (same CV count and knots)."""
+    from .curveedit import basis_matrix
+    E, R, k, d = _edge_rows(S, edge)
+    E2, L, k2, d2 = _edge_rows(N, nedge)
+    if len(E) != len(E2) or d != d2 or max(abs(x - y) for x, y in zip(_unit_knots(k, d), _unit_knots(k2, d2, rev))) > 1e-6:
+        return S, False
+    if rev:
+        E2, L = E2[::-1], L[::-1]
+    m = len(E)
+    g = [sum(k[i + 1:i + d + 1]) / d for i in range(m)]
+    Bm = basis_matrix(k, d, g)
+    cE = (d, k, [tuple(map(float, q)) for q in E], None)
+    cE2 = (d, k, [tuple(map(float, q)) for q in E2], None)
+
+    def te(v):
+        return (np.asarray(sc.curve_eval(cE, float(v), 1)[1], dtype=np.float64)
+                + np.asarray(sc.curve_eval(cE2, float(v), 1)[1], dtype=np.float64))
+
+    def unit(x):
+        n = float(np.linalg.norm(x))
+        return x / n if n > 1e-300 else x
+
+    tes = [te(v) for v in g]
+    ns = np.array([unit(np.cross((R[j] - E[j]) + (E2[j] - L[j]), tes[j])) for j in range(m)])
+    A, rhs = [], []
+    for i, v in enumerate(g):
+        b = Bm[i]
+        e, r, e2, l = b @ E, b @ R, b @ E2, b @ L
+        n = unit(np.cross((r - e) + (e2 - l), tes[i]))
+        dR, dL = r - e, e2 - l
+        lR, lL = float(np.linalg.norm(dR)), float(np.linalg.norm(dL))
+        if lR < 1e-300 or lL < 1e-300:
+            return S, False
+        tg = 0.5 * (float(n @ dL) / lL + float(n @ dR) / lR)
+        A.append(b * (ns @ n))
+        rhs.append(tg * lR - float(n @ dR))
+    a = np.linalg.lstsq(np.array(A), np.array(rhs), rcond=None)[0]
+    return _with_next_row(S, edge, R + a[:, None] * ns), True
+
+
 def surface_offset_fit(S, dist, tol, per_span=6, max_spans=64, edge_accuracy=False, mode="AUTOMATIC", explicit=None):
     """Surface Offset as Alias 2027.1 (alias_check/OFFSET_2027.md; CVs within 0.002 mm on three surfaces): the
     exact offset sampled at `per_span` equal steps of the original's parameter per span (Alias: 6; a degree-1
@@ -576,8 +682,16 @@ def _compute(spec):
         s, (su, sv), dev = surface_offset_fit(surfs[0], spec["distance"], spec["tolerance"],
                                               edge_accuracy=spec.get("edge_accuracy", False),
                                               mode=spec.get("mode", "AUTOMATIC"), explicit=spec.get("explicit"))
-        return (s, (f"{su} x {sv} spans, deviation {dev:.3g}" if dev > spec["tolerance"] else ""),
-                offset_trim(spec, surfs[0], s))
+        notes = [f"{su} x {sv} spans, deviation {dev:.3g}"] if dev > spec["tolerance"] else []
+        for nb, ea, eb, rev in spec.get("keep", []):      # Keep Continuity with the neighbours' offsets
+            Nb = surfs[spec["surfaces"].index(nb)]
+            o = surface_offset_fit(Nb, spec["distance"], spec["tolerance"],
+                                   edge_accuracy=spec.get("edge_accuracy", False),
+                                   mode=spec.get("mode", "AUTOMATIC"), explicit=spec.get("explicit"))[0]
+            s, done = keep_continuity(sc, s, ea, o, eb, rev)
+            if not done:
+                notes.append(f"Keep Continuity: the offsets' edges with {nb} are not compatible")
+        return s, "; ".join(notes), offset_trim(spec, surfs[0], s)
     if tool == "FILLET":
         f, ua, ub = fillet_call(sc, surfs[0], surfs[1], spec, spec["side_a"], spec["side_b"])
         f, ua, ub = clip_to_trims(sc, f, ua, ub, input_loops(spec, 0), input_loops(spec, 1))
@@ -2544,6 +2658,12 @@ class SURFCORE_OT_surface_offset(_CurveTool, bpy.types.Operator):
     create_trim: bpy.props.BoolProperty(name="Create Trim", default=True,
                                         description="A trimmed surface's offset is trimmed the same way (Alias default)")
     both: bpy.props.BoolProperty(name="Both Sides", default=False, description="An offset on each side (Alias: off)")
+    keep_continuity: bpy.props.BoolProperty(name="Keep Continuity", default=False,
+                                            description="Picked surfaces tangent to each other: their offsets are "
+                                                        "made tangent along the shared edges (Alias: off)")
+    continuity: bpy.props.EnumProperty(name="Continuity", default='G1', items=[
+        ('G1', "G1", "Tangent (Alias default)"),
+        ('G2', "G2", "Alias 2027.1 gave the G1 result on its one-span test; built as G1")])
     create_wall: bpy.props.BoolProperty(name="Create Wall", default=False,
                                         description="Ruled surfaces from the original's edges to the offset's edges "
                                                     "(untrimmed surfaces; Alias: off)")
@@ -2575,6 +2695,10 @@ class SURFCORE_OT_surface_offset(_CurveTool, bpy.types.Operator):
         lay.prop(self, "create_trim")
         lay.prop(self, "both")
         lay.prop(self, "create_wall")
+        lay.prop(self, "keep_continuity")
+        row = lay.row()
+        row.active = self.keep_continuity
+        row.prop(self, "continuity", expand=True)
 
     def execute(self, context):
         from .importing import TRIM_KEY
@@ -2588,6 +2712,15 @@ class SURFCORE_OT_surface_offset(_CurveTool, bpy.types.Operator):
         if self.create_wall:                    # Alias: wall, wall#2 .. (untrimmed surfaces only here)
             groups += [[s, sg, e] for s in ss if not s.get(TRIM_KEY) for sg in signs for e in WALL_EDGES]
 
+        keep = {}
+        if self.keep_continuity and len(ss) > 1:      # Alias: offsets of tangent neighbours made tangent
+            from .units import mm_per_unit
+            tol = 1e-3 / mm_per_unit(context.scene)   # edges meeting within 0.001 mm
+            W = {s.name: surface_world(s.name) for s in ss}
+            for a in ss:
+                keep[a.name] = [[b.name, ea, eb, rev] for b in ss if b is not a
+                                for ea, eb, rev in shared_edges(W[a.name], W[b.name], tol)]
+
         def spec(g):
             sp = {"tool": "OFFSET" if len(g) == 2 else "OFFSETWALL", "curves": [], "surfaces": [g[0].name],
                   "distance": d * g[1], "tolerance": self.tolerance, "create_trim": self.create_trim,
@@ -2595,6 +2728,10 @@ class SURFCORE_OT_surface_offset(_CurveTool, bpy.types.Operator):
                   "explicit": [self.u_degree, self.v_degree, self.u_spans, self.v_spans]}
             if len(g) == 3:
                 sp["edge"] = g[2]
+            elif keep.get(g[0].name):
+                sp["keep"] = keep[g[0].name]
+                sp["continuity"] = self.continuity
+                sp["surfaces"] += sorted({k[0] for k in keep[g[0].name]})
             return sp
 
         return self.run(context, spec, lambda g: "offset" if len(g) == 2 else "wall", groups)
