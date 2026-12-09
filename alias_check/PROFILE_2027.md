@@ -85,3 +85,20 @@ builds two surfaces ("2 picked surfaces"), no transition between them. `profile`
 `profile#2`: A is its last row and the path is turned about A (first row (-434.482759,0,-413.793103) ..., 600 mm
 from A): not a sweep of A along the path; looks like a quirk of two profile sets. Surfcore joins the picked
 profiles into one chain (one profile set); separate profile sets are not built.
+
+## Explicit control (Alias 2027.1, 2026-12-09; data profile_explicit_2027.json)
+
+Explicit control on shows (Length) U degree 5, (Section) V degree 5, Maximum spans 1. Path 2, the profile at its start:
+- The profile is raised to V degree exactly (V 5: (0,60,60) (0,120,90) ...); V 2: one span, the middle CV where the
+  end tangents meet ((0,150,150)). The edge along the path is the path raised (or, with more spans, split) exactly.
+- Maximum spans 1: one span of U degree; the inner rows are a least-squares fit of the exact sections at U degree + 3
+  even steps of the path's parameter, end sections kept: U 5 (8 steps) within 0.00023 mm, U 7 (10 steps) within
+  7e-6 mm (other step counts 0.15 .. 0.68 mm off). The non-explicit one-span rule (6 steps for degree 3) is the same.
+- Maximum spans 2 / 3 / 4 (U 3): breaks 0.324898 / 0.313504 0.324898 / 0.313504 0.324898 0.397295: not halving,
+  uneven and close together like Curve Offset's splits (OFFSET_2027.md, rule not found).
+
+Surfcore v0.240.0: Explicit control with these options (surftools._profile_explicit): the profile's degree changed as
+above (one-span profiles; several spans: curve_change_degree), the U degree + 3 section fit; more spans by halving
+within the position tolerance (Alias' breaks not reproduced). Not compared: several path or profile curves, a
+profile away from the path's start with Explicit control, rational inputs (they keep the non-explicit build).
+

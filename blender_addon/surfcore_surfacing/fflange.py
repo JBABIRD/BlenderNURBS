@@ -135,6 +135,15 @@ def degree_change(P, n):
         P = Q
     if len(P) - 1 == n:
         return P
+    if n <= 1:
+        return np.array([P[0], P[-1]])
+    if n == 2:                                  # the end tangents' meeting point (Alias' Profile V degree 2)
+        d0, d1 = P[1] - P[0], P[-1] - P[-2]
+        M = np.column_stack([d0, d1])           # P0 + s d0 = Pn - u d1
+        st = np.linalg.lstsq(M, P[-1] - P[0], rcond=None)[0]
+        if np.linalg.matrix_rank(M) < 2 or st[0] <= 0.0 or st[1] <= 0.0:
+            return np.array([P[0], 0.5 * (P[0] + P[-1]), P[-1]])
+        return np.array([P[0], 0.5 * (P[0] + st[0] * d0 + P[-1] - st[1] * d1), P[-1]])
     ts = np.linspace(0.0, 1.0, 4 * len(P) + 1)
     target = np.array([_bezier(P, t) for t in ts])
     d0 = P[1] - P[0]
