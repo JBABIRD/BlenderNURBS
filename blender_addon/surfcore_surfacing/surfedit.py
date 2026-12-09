@@ -1433,7 +1433,16 @@ def planarize_hull(S, kind="ALL_U", include_edges=False, view=None, project="CLO
     """All U: every CV row at a fixed u (running along v) made planar, All V the rows at a fixed v, U And V both
     (U first; not compared). Include Edges off (Alias' default) leaves the boundary rows alone. Project "ADAPTIVE"
     (Alias' default): each CV moves along its hull leg to the neighbouring row's CV (of the hull before the tool)
-    that is nearest the plane's normal; "CLOSEST": straight onto the plane."""
+    that is nearest the plane's normal; "BOUNDARY" (Closest boundary): along the leg toward the nearer boundary row
+    (the middle row toward the last); a boundary row has its inward leg only; "CLOSEST": straight onto the plane."""
+
+    def legs_of(get, i, n, m_count):
+        if project == "BOUNDARY":
+            ms = [i + 1] if (i + 1 < n and 2 * i >= n - 1) or i == 0 else [i - 1]
+        else:
+            ms = [m for m in (i - 1, i + 1) if 0 <= m < n]
+        return [[get(m, k) - get(i, k) for m in ms] for k in range(m_count)]
+
     H = _hull(S)
     nu, nv = H.shape[0], H.shape[1]
     if kind in ("ALL_U", "U_AND_V"):
@@ -1441,16 +1450,16 @@ def planarize_hull(S, kind="ALL_U", include_edges=False, view=None, project="CLO
         for i in range(nu):
             if include_edges or 0 < i < nu - 1:
                 legs = None
-                if project == "ADAPTIVE":
-                    legs = [[H0[m, j] - H0[i, j] for m in (i - 1, i + 1) if 0 <= m < nu] for j in range(nv)]
+                if project in ("ADAPTIVE", "BOUNDARY"):
+                    legs = legs_of(lambda r, c: H0[r, c], i, nu, nv)
                 H[i] = planarize_row(H[i], view, legs)
     if kind in ("ALL_V", "U_AND_V"):
         H0 = H.copy()
         for j in range(nv):
             if include_edges or 0 < j < nv - 1:
                 legs = None
-                if project == "ADAPTIVE":
-                    legs = [[H0[i, m] - H0[i, j] for m in (j - 1, j + 1) if 0 <= m < nv] for i in range(nu)]
+                if project in ("ADAPTIVE", "BOUNDARY"):
+                    legs = legs_of(lambda r, c: H0[c, r], j, nv, nu)
                 H[:, j] = planarize_row(H[:, j], view, legs)
     return _with_hull(S, H)
 
@@ -1471,8 +1480,9 @@ class SURFCORE_OT_planarize_hull(_SEdit, bpy.types.Operator):
                                 description="The boundary rows too (Alias: off)")
     project: EnumProperty(name="Project Vector", items=[
         ("ADAPTIVE", "Adaptive", "Alias' default: each CV moves along its hull leg (to the neighbouring row) nearest the plane's normal"),
-        ("CLOSEST", "Closest point", "Each CV straight onto the plane (as Alias)")], default="ADAPTIVE",
-        description="Alias' Project Vector (Closest boundary not built)")
+        ("CLOSEST", "Closest point", "Each CV straight onto the plane (as Alias)"),
+        ("BOUNDARY", "Closest boundary", "Each CV along its hull leg toward the nearer boundary row (as Alias)")],
+        default="ADAPTIVE", description="Alias' Project Vector")
     sc_view: bpy.props.FloatVectorProperty(size=3, default=(0.0, 0.0, 0.0), options={'HIDDEN', 'SKIP_SAVE'})
 
     def execute(self, context):
