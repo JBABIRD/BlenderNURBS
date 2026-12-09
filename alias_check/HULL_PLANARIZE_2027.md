@@ -66,3 +66,5 @@ inward leg, with Adaptive and with Closest boundary. Surfcore v0.224.0: Project 
 for both. The options were set back to Single, View based, Include Edges off, Adaptive.
 
 Surfcore v0.243.0: Type Single on the hull picked in Edit Mode (Pick > Hull), the row's rule as All U / All V (surfedit.planarize_one). Not compared with Alias' Single (Alias was not available; its prompt "Select a hull to planarize.").
+
+Alias help (2012 "Enhancements to Planarize Hull", 2024 palette reference): with Type Single, Shift picks hull lines on several surfaces and all go onto the same plane; Iterations (only for U and V, default 1 = mo_hull_planarize_iterations) repeats U and V; Check Deviation shows the maximum deviation with the proxy; Proxy Display draws the original hull in green; User Defined is not described. Surfcore v0.244.0 builds the common plane through the first line's first and the last line's last CV (not compared) and Iterations.
