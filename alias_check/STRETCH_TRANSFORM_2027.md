@@ -40,5 +40,22 @@ switch them. Picking a curve puts handles at its ends.
    target point in this mode); not recorded further. Alias' help: Ctrl+Alt on a rail turns the
    curve about the first handle until the second handle meets the rail.
 
-Not recorded: Stretch Floating and the tangent manipulator; Transform Curve Rotate onto a rail in
+Not recorded: the tangent manipulator; Transform Curve Rotate onto a rail in
 Alias (Surfcore computes the circle / rail intersection exactly); rational and periodic curves.
+
+## Stretch, Parameter Floating (Alias 2027.1, 2026-12-09; rule not found)
+
+Curve str_a, degree 3, 3 spans, knots 0 1 2 3, CVs (0,0) (10,0) (20,10) (150,40) (300,20) (310,0), Perspective
+window, option Floating (restored to Locked afterwards).
+1. End handle typed to (310,-30,0): CVs moved -30 x (0, 1/9, 1/3, 2/3, 8/9, 1) in y: the same as Locked.
+2. Fresh curve, + Handles: the third handle is drawn at the parameter middle (t = 1.5, (89.375, 24.0625); the click
+   on it maps to t = 1.4998 over AlWindow.map_to_world_space). Typed (100,40,0): CVs (0,0) (40.1559,13.65836)
+   (90.36378,41.8695) (220.36378,71.8695) (330.1559,33.65836) (310,0).
+3. Fresh curve, + Handles, typed (89.375,44.0625,0) (20 mm straight above the handle): CVs (0,0)
+   (39.03864,17.38993) (87.75683,50.57651) (217.75683,80.57651) (329.03864,37.38993) (310,0).
+In both the change is exactly c s (1 - s) (s = t / 3; the CV moves are its blossom, ratio 3/7 as with Locked), and
+the new curve passes through the typed point, but at s = 0.335024 (test 2) and 0.306955 (test 3), not at the
+handle's s = 0.5; c = (T - C(s)) / (s (1 - s)). So with Floating the parameter at which the curve meets the target
+moves. Ruled out for that parameter: the handle's own, the point of the original nearest T (0.531), the least |c|
+(0.531), the same arc-length fraction on the new curve (0.29 against 0.303 / 0.275), tangent conditions at s.
+Surfcore builds Locked only.

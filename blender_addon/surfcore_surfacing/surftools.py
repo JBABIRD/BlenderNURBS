@@ -494,7 +494,9 @@ def surface_offset_fit(S, dist, tol, per_span=6, max_spans=64, edge_accuracy=Fal
     mode "CV": surface_cv_offset. mode "ORIGINAL" (Alias' Offset Mode Original): the original's degrees and knots, no splitting (Alias within
     0.0021 mm). mode "EXPLICIT" with explicit = (degree u, degree v, spans u, spans v): the breaks evenly spaced in
     the original's parameter, 2 x degree samples per span of the result, the same map and fit (Alias' 1 x 1,
-    2 x 1 and degree 5 x 3 results within 0.016 mm).
+    2 x 1 and degree 5 x 3 results within 0.016 mm). A negative spans value in explicit is Alias' Max UV: the
+    Automatic refinement with the explicit degrees, at most that many spans in each direction (Alias 2027.1,
+    alias_check/offset_maxuv_2027.json).
     Returns (SurfT, (spans u, spans v), deviation)."""
     from . import sc
     from .curveedit import basis_matrix
@@ -575,19 +577,35 @@ def surface_offset_fit(S, dist, tol, per_span=6, max_spans=64, edge_accuracy=Fal
         res = (pu, pv, ru, rv, Q.shape[0], Q.shape[1], [tuple(map(float, q)) for q in Q.reshape(-1, 3)], None)
         return res, (su, sv), float(E.max()), worst
 
+    def refine(fu, fv, fitf, pu, pv, cap):
+        return _refine_offset(fu, fv, fitf, pu, pv, cap, tol)
+
     if mode == "CV" and not isinstance(dist, (tuple, list)):
         return surface_cv_offset(S, dist), (len(set(ku[du:len(ku) - du])) - 1, len(set(kv[dv:len(kv) - dv])) - 1), 0.0
     if mode == "EXPLICIT" and explicit:
         # a negative degree is Alias' Min UV: the original's degree, raised to it when lower (Alias 2027.1)
         eu, ev = (max(-int(x), d) if int(x) < 0 else int(x) for x, d in zip(explicit[:2], (du, dv)))
+        if int(explicit[2]) < 0:                # Max UV: Automatic with these degrees, capped
+            pu, pv, cap = max(1, eu), max(1, ev), max(1, -int(explicit[2]))
+            bku = sorted(set(ku[du:len(ku) - du]))
+            bkv = sorted(set(kv[dv:len(kv) - dv]))
+            fu = [u0] * pu + bku + [u1] * pu
+            fv = [v0] * pv + bkv + [v1] * pv
+            nsu, nsv = (per_span if pu == du else 2 * pu), (per_span if pv == dv else 2 * pv)
+            return refine(fu, fv, lambda a, b: fit(a, b, pu, pv, nsu, nsv), pu, pv, cap)
         pu, pv, su, sv = (max(1, int(x)) for x in (eu, ev, explicit[2], explicit[3]))
         fu = [u0] * (pu + 1) + list(np.linspace(u0, u1, su + 1)[1:-1]) + [u1] * (pu + 1)
         fv = [v0] * (pv + 1) + list(np.linspace(v0, v1, sv + 1)[1:-1]) + [v1] * (pv + 1)
         return fit(fu, fv, pu, pv, 2 * pu, 2 * pv)[:3]
-    fu, fv = list(ku), list(kv)
-    best = fit(fu, fv)
     if mode == "ORIGINAL":
-        return best[:3]
+        return fit(list(ku), list(kv))[:3]
+    return refine(list(ku), list(kv), fit, du, dv, max_spans)
+
+
+def _refine_offset(fu, fv, fit, du, dv, max_spans, tol):
+    """Surface Offset's refinement: while the deviation is above tol, the spans of the worst sample are halved in u
+    and v (each direction at most max_spans)."""
+    best = fit(fu, fv)
     while best[2] > tol and (best[1][0] < max_spans or best[1][1] < max_spans):
         (iu, iv) = best[3]
         grown = False
@@ -2684,6 +2702,11 @@ class SURFCORE_OT_surface_offset(_CurveTool, bpy.types.Operator):
     v_degree: bpy.props.IntProperty(name="V Degree", default=3, min=1, max=9)
     u_spans: bpy.props.IntProperty(name="U Spans", default=1, min=1, max=64)
     v_spans: bpy.props.IntProperty(name="V Spans", default=1, min=1, max=64)
+    spans_type: bpy.props.EnumProperty(name="Spans Type", default='EXPLICIT', items=[
+        ('EXPLICIT', "Explicit", "U and V spans as given, the breaks evenly spaced (Alias default)"),
+        ('MAX', "Max UV", "Spans added where the tolerance needs them (as Automatic), at most Spans in each "
+                          "direction")])
+    max_spans: bpy.props.IntProperty(name="Spans", default=1, min=1, max=64, description="Max UV (Alias default 1)")
 
     def draw(self, context):
         lay = self.layout
@@ -2693,8 +2716,14 @@ class SURFCORE_OT_surface_offset(_CurveTool, bpy.types.Operator):
         if self.mode == 'EXPLICIT':
             lay.row().prop(self, "degree_type", expand=True)
             col = lay.column(align=True)
-            for n in (("u_degree", "v_degree") if self.degree_type == 'EXPLICIT' else ("min_degree",)) + ("u_spans", "v_spans"):
+            for n in ("u_degree", "v_degree") if self.degree_type == 'EXPLICIT' else ("min_degree",):
                 col.prop(self, n)
+            lay.row().prop(self, "spans_type", expand=True)
+            col = lay.column(align=True)
+            for n in ("u_spans", "v_spans") if self.spans_type == 'EXPLICIT' else ("max_spans",):
+                col.prop(self, n)
+            if self.spans_type == 'MAX':
+                lay.prop(self, "tolerance")
         else:
             if self.mode == 'AUTOMATIC':
                 lay.prop(self, "tolerance")
@@ -2733,7 +2762,9 @@ class SURFCORE_OT_surface_offset(_CurveTool, bpy.types.Operator):
                   "distance": d * g[1], "tolerance": self.tolerance, "create_trim": self.create_trim,
                   "edge_accuracy": self.edge_accuracy, "mode": self.mode,
                   "explicit": ([self.u_degree, self.v_degree] if self.degree_type == 'EXPLICIT'
-                               else [-self.min_degree, -self.min_degree]) + [self.u_spans, self.v_spans]}
+                               else [-self.min_degree, -self.min_degree])
+                              + ([self.u_spans, self.v_spans] if self.spans_type == 'EXPLICIT'
+                                 else [-self.max_spans, -self.max_spans])}
             if len(g) == 3:
                 sp["edge"] = g[2]
             elif keep.get(g[0].name):

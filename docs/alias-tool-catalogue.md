@@ -8,6 +8,8 @@ Status: [x] built and checked (against Alias where noted), [p] first working pro
 
 Packages (`surfcore_surfacing-<version>-windows-x64.zip`, with a `.sha256`) are saved in the project folder and copied to the maintainer's shared folder.
 
+**v0.237.0 (2026-12-09): Surface Offset Explicit Max UV as Alias 2027.1** (alias_check/OFFSET_2027.md): spans Explicit / Max UV; Max UV is the Automatic refinement capped at Max spans per direction (Alias' Max 2 result within 0.001 mm; Max 1, 3, 8 as Alias); smoke test. Recorded without a change: Stretch Floating (alias_check/STRETCH_TRANSFORM_2027.md, rule not found), 29 degree-6 arcs and 5 two-span arcs (alias_check/arc6_2027.json), Curve Offset span splits at four tolerances (alias_check/offset_split_2027.json).
+
 **v0.236.0 (2026-12-09): Curve & COS Offset Keep Continuity as Alias 2027.1** (alias_check/OFFSET_2027.md): at tangent joints of picked curves the offsets' CVs next to the joint move by the same amount along the normal until tangent (on Alias' own offsets Alias' CVs within 0.0003 mm; Surfcore's two-span offset there splits elsewhere than Alias', a known limit); smoke test.
 
 **v0.235.0 (2026-12-09): Surface Offset Explicit Min UV as Alias 2027.1** (alias_check/OFFSET_2027.md): the original's degrees, raised to Min; Alias' 5 x 5 and 5 x 3 CVs within 0.00005 mm; smoke test.
