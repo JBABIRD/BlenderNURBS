@@ -4,7 +4,7 @@
 //! surfaces. Every surface is built from cross sections that share one structure, joined
 //! along the path by a least-squares fit.
 
-use crate::arc::arc_three_points;
+use crate::arc::{bridge_arc, fillet_arc};
 use crate::curve::NurbsCurve;
 use crate::ops::{best_plane, fit_curve, intersect_surfaces, surface_offset};
 use crate::surface::NurbsSurface;
@@ -1091,7 +1091,7 @@ fn section_curve(section: &Section, a: &NurbsSurface, b: &NurbsSurface, c: Vec3,
     let c = &c;
     let mid_dir = ((fa - *c) + (fb - *c)).normalized(1e-300).unwrap_or_else(|| any_perp((fb - fa).normalized(1e-300).unwrap_or(Vec3::new(1.0, 0.0, 0.0))));
     let sec = match section {
-            Section::Circular => arc_three_points(fa, *c + mid_dir * radius, fb, 5, 1)?,
+            Section::Circular => fillet_arc(fa, *c + mid_dir * radius, fb)?,
             Section::Curvature { form, m, match_a, match_b } => {
                 let (ra, rb) = match ((fa - *c).normalized(1e-300), (fb - *c).normalized(1e-300)) {
                     (Some(x), Some(y)) => (x, y),
@@ -1540,7 +1540,7 @@ pub fn fillet_bridge(a: &NurbsSurface, b: &NurbsSurface, c: &NurbsSurface, side_
             rmin = rmin.min(r);
             rmax = rmax.max(r);
         }
-        let sec = arc_three_points(fa, fb, fc, 5, 1)?;
+        let sec = bridge_arc(fa, fb, fc)?;
         sections.push(sec.points.clone());
         proto = Some(sec);
         moved.push(x);

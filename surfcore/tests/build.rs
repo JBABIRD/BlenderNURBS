@@ -357,6 +357,7 @@ fn bridge_fillet_structure_matches_alias_2027() {
     let hi = |g: fn(&Vec3) -> f64| f.points.iter().map(g).fold(f64::MIN, f64::max);
     assert!(lo(|p| p.x).abs() < 0.01 && (hi(|p| p.x) - 13.9923).abs() < 0.02, "x {} .. {}", lo(|p| p.x), hi(|p| p.x));
     assert!((lo(|p| p.z) - 43.0028).abs() < 0.02, "z min {}", lo(|p| p.z));
+    assert!((hi(|p| p.z) - 52.0004).abs() < 0.01, "z max {}", hi(|p| p.z));
 }
 
 #[test]

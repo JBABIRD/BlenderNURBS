@@ -269,6 +269,81 @@ pub fn arc_three_points(a: Vec3, b: Vec3, c: Vec3, degree: usize, spans: usize) 
     NurbsCurve::new(degree, knots, pts, None)
 }
 
+/// Alias' fillet section (Surface Fillet, G1 Circular; measured in Alias 2027.1 between planes at
+/// 5 .. 175 degrees, alias_check/FILLET_ARC_2027.md): one degree-5 Bezier span from `a` through `b`
+/// to `c` with curvature 1/r at both ends (P2 off the tangent line by 5/4 a^2 / r), the middle of
+/// the curve on the circle, symmetric about the bisector, and the tangent leg a = r theta / 5
+/// (1 + theta^2/96 + ...): a series fitted to Alias' 35 sections (within 1.1e-8 r of them).
+/// Outside 0 .. 185 degrees (or for a degenerate input) the general fit `arc_three_points`.
+pub fn fillet_arc(a: Vec3, b: Vec3, c: Vec3) -> Result<NurbsCurve, Error> {
+    const K: [f64; 5] = [0.01041665354622463, 8.681204519259337e-05, 1.4218209987857017e-06, 1.4268188549960943e-09, 6.919645510067036e-10];
+    let (circle, th) = circle_through(a, b, c)?;
+    if !(th > 1e-6 && th < 185f64.to_radians()) {
+        return arc_three_points(a, b, c, 5, 1);
+    }
+    let t2 = th * th;
+    let mut g = 1.0;
+    let mut tp = 1.0;
+    for k in K {
+        tp *= t2;
+        g += k * tp;
+    }
+    let leg = th / 5.0 * g; // unit radius
+    let h = 1.25 * leg * leg;
+    let (ch, sh) = ((0.5 * th).cos(), (0.5 * th).sin());
+    // the middle of the curve on the circle: (2 P0 + 10 P1 + 20 P2) . m = 32 (m the bisector)
+    let s = (32.0 - 12.0 * ch - 10.0 * leg * sh - 20.0 * (1.0 - h) * ch) / (20.0 * sh);
+    let (ct, st) = (th.cos(), th.sin());
+    let unit = [(1.0, 0.0), (1.0, leg), (1.0 - h, s)];
+    let mirror = |p: (f64, f64)| (ct * p.0 + st * p.1, st * p.0 - ct * p.1);
+    let mut uv: Vec<(f64, f64)> = unit.to_vec();
+    uv.extend(unit.iter().rev().map(|&p| mirror(p)));
+    let pts: Vec<Vec3> = uv.iter().map(|&(x, y)| circle.center + (circle.e1 * x + circle.e2 * y) * circle.radius).collect();
+    let len = th * circle.radius;
+    let mut knots = vec![0.0; 6];
+    knots.extend([len; 6]);
+    NurbsCurve::new(5, knots, pts, None)
+}
+
+/// Alias' Bridge Fillet section (measured in Alias 2027.1 on ribs with tilted walls,
+/// alias_check/BRIDGE_FILLET_2027.md): one degree-5 Bezier span from `a` over `b` to `c`, the quintic
+/// Hermite interpolant of the circle parametrized by arc length (position and first derivative)
+/// at t = 0, at t = the arc fraction of `b` (the contact with the bridge surface) and at t = 1. The
+/// legs are r theta / 5. Matches Alias' sections within 1e-7 mm.
+pub fn bridge_arc(a: Vec3, b: Vec3, c: Vec3) -> Result<NurbsCurve, Error> {
+    let (circle, th) = circle_through(a, b, c)?;
+    let v = b - circle.center;
+    let mut ab = v.dot(circle.e2).atan2(v.dot(circle.e1));
+    if ab < 0.0 {
+        ab += 2.0 * std::f64::consts::PI;
+    }
+    let tb = ab / th;
+    if !(tb > 0.05 && tb < 0.95) {
+        return fillet_arc(a, b, c);
+    }
+    let n = 5;
+    let d = |t: f64| -> Vec<f64> {
+        // derivatives of the Bernstein polynomials of degree 5
+        let low = bernstein(n - 1, t);
+        (0..=n).map(|i| n as f64 * ((if i >= 1 { low[i - 1] } else { 0.0 }) - (if i < n { low[i] } else { 0.0 }))).collect()
+    };
+    let rows = vec![bernstein(n, 0.0), d(0.0), bernstein(n, tb), d(tb), bernstein(n, 1.0), d(1.0)];
+    let r = circle.radius;
+    let rhs: Vec<Vec3> = [0.0, tb, 1.0].iter().flat_map(|&t| [circle.at(th * t), circle.tangent(th * t) * (r * th)]).collect();
+    let cols: Vec<Vec<f64>> = (0..3)
+        .map(|k| {
+            let b: Vec<f64> = rhs.iter().map(|p| [p.x, p.y, p.z][k]).collect();
+            solve_small(rows.clone(), b)
+        })
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(|| Error::Invalid("bridge fillet section: singular interpolation".into()))?;
+    let pts: Vec<Vec3> = (0..=n).map(|i| Vec3::new(cols[0][i], cols[1][i], cols[2][i])).collect();
+    let len = th * r;
+    let mut knots = vec![0.0; 6];
+    knots.extend([len; 6]);
+    NurbsCurve::new(5, knots, pts, None)
+}
+
 /// Full circle as one open curve starting at `start` (Alias keypoint circle: degree 6, one span).
 pub fn circle_open(center: Vec3, start: Vec3, normal: Vec3, degree: usize, spans: usize) -> Result<NurbsCurve, Error> {
     let r = start.distance(center);
