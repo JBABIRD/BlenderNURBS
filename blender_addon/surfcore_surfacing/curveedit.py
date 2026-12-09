@@ -11,7 +11,7 @@ import math
 
 import bpy
 import numpy as np
-from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty
+from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty, StringProperty
 
 
 def _sc():
@@ -2091,6 +2091,9 @@ class SURFCORE_OT_curve_duplicate(bpy.types.Operator):
     spans: IntProperty(name="Number of Spans", default=3, min=1, max=500)
     change_degree: BoolProperty(name="Change Degree", default=False)
     degree: IntProperty(name="Degree", default=3, min=1, max=9)
+    chain_select: BoolProperty(name="Chain Select", default=False,
+                               description="Picking a curve also duplicates the curves joined to it tangentially "
+                                           "(Alias' Control Options; default off)")
 
     def draw(self, context):
         lay = self.layout
@@ -2109,6 +2112,7 @@ class SURFCORE_OT_curve_duplicate(bpy.types.Operator):
                 lay.prop(self, "degree")
         lay.prop(self, "fit_tol")
         lay.prop(self, "isoparm")
+        lay.prop(self, "chain_select")
 
     def _rebuild(self, crv, pts, ref):
         """The Duplicate Type applied to a duplicated curve; pts: the points it was fitted to (curves on surface,
@@ -2231,6 +2235,15 @@ class SURFCORE_OT_curve_duplicate(bpy.types.Operator):
                                          "they take")
                 return {'CANCELLED'}
             ref, curves = world(curves[-1]), curves[:-1]
+        if self.chain_select:                   # Alias: the curves tangent-continuous with a picked one come too
+            from .trimtool import chain_of
+            ref_ob = picked_curves(context)[-1] if ref is not None else None
+            out = []
+            for o in curves:
+                for c in [o] + chain_of(context, o):
+                    if c not in out and c is not ref_ob:
+                        out.append(c)
+            curves = out
 
         def add(name, crv, like, pts=None):
             crv, note = self._rebuild(crv, pts, ref)
@@ -2460,9 +2473,32 @@ class SURFCORE_OT_curve_trim(_Edit, bpy.types.Operator):
     bl_idname = "surfcore.curve_trim"
     bl_label = "Curve & COS Trim"
     need = 2
-    segment: BoolProperty(name="Segment", default=False, description="Split at the crossings and keep all pieces")
+    trim_type: EnumProperty(name="Trim Type", items=[
+        ("GEOMETRY", "Geometry", "Trim at the crossings with other curves, surfaces or the construction plane"),
+        ("RANGE", "Range", "Trim one curve to the range between Start and End")], default="GEOMETRY")
+    range_start: FloatProperty(name="Start", default=0.0, min=0.0, max=1.0, precision=4,
+                               description="Range: where the kept part starts, as a fraction of the curve's "
+                                           "parameter range (Alias' start manipulator)")
+    range_end: FloatProperty(name="End", default=1.0, min=0.0, max=1.0, precision=4,
+                             description="Range: where the kept part ends, as a fraction of the curve's parameter "
+                                         "range (Alias' end manipulator)")
+    segment: BoolProperty(name="Segment", default=False,
+                          description="Split at the crossings (Range: at Start and End) and keep all pieces")
+    project: BoolProperty(name="Project", default=False,
+                          description="Geometry: the cutting curves are projected onto the curve along the Vector "
+                                      "(crossings as seen along it, in any view)")
+    vector: EnumProperty(name="Vector", items=[
+        ("X", "X", "Project along X"), ("Y", "Y", "Project along Y"), ("Z", "Z", "Project along Z"),
+        ("VIEW", "View", "Along the view direction when the tool ran (Alias default)"),
+        ("PICKED", "Picked", "Along the Picked Vector (a construction vector)")], default="VIEW")
+    picked_vector: StringProperty(name="Picked Vector",
+                                  description="Name of a construction vector (Trim Surface's Retain Vector makes one)")
     keep_originals: BoolProperty(name="Keep Originals", default=True,
                                  description="Keep the old curve; the result is new (Alias default)")
+    display_original: EnumProperty(name="Display Original", items=[
+        ("VISIBLE", "Visible", "The original curves stay visible"),
+        ("INVISIBLE", "Invisible", "The original curves are hidden"),
+        ("TEMPLATE", "Template", "The original curves are templated")], default="VISIBLE")
     exact: BoolProperty(name="Exact 3D intersections", default=False,
                         description="Curves must meet in 3D (perspective views); off: crossings as seen in the "
                                     "view (orthographic views)")
@@ -2470,6 +2506,86 @@ class SURFCORE_OT_curve_trim(_Edit, bpy.types.Operator):
                           description="The trimmed curve follows when the curve or the cutters change (Alias default; "
                                       "one kept piece with Keep Originals on)")
     sc_view: VIEW_PROP
+
+    def draw(self, context):
+        lay = self.layout
+        lay.prop(self, "trim_type")
+        if self.trim_type == "RANGE":
+            col = lay.column(align=True)
+            col.prop(self, "range_start")
+            col.prop(self, "range_end")
+        lay.prop(self, "segment")
+        if self.trim_type == "GEOMETRY":
+            lay.prop(self, "project")
+            if self.project:
+                lay.prop(self, "vector")
+                if self.vector == "PICKED":
+                    lay.prop_search(self, "picked_vector", context.scene, "objects")
+            else:
+                lay.prop(self, "exact")
+        lay.prop(self, "keep_originals")
+        if self.keep_originals:
+            lay.prop(self, "display_original")
+        lay.prop(self, "history")
+
+    def _vector(self, context):
+        """The projection vector of Project (None: off)."""
+        if not self.project:
+            return None
+        if self.vector in ("X", "Y", "Z"):
+            return tuple(1.0 if a == self.vector else 0.0 for a in "XYZ")
+        if self.vector == "PICKED":
+            ob = bpy.data.objects.get(self.picked_vector)
+            if ob is None or ob.get("sc_construction") != "VECTOR":
+                raise ValueError("Project: Picked needs the name of a construction vector")
+            return tuple(map(float, ob.matrix_world.col[2][:3]))
+        return view_axis(self, context)
+
+    def _show_original(self, o):
+        if not self.keep_originals or COS_KEY_ in o:     # Alias: not for curves on surface
+            return
+        from .picking import set_template
+        if self.display_original == "INVISIBLE":
+            o.hide_set(True)
+            o.select_set(False)
+        elif self.display_original == "TEMPLATE":
+            set_template(o, True)
+            o.select_set(False)
+
+    def _range(self, context, o):
+        """Trim Type Range: the piece of one curve between Start and End (Segment: the curve cut there)."""
+        import json
+        from .surftools import BUILD_KEY
+        a, b = sorted((self.range_start, self.range_end))
+        if b - a < 1e-6:
+            self.report({'INFO'}, "Curve & COS Trim: Start and End are equal")
+            return {'CANCELLED'}
+        A = world(o)
+        lo, hi = _domain(A)
+        cuts = [lo + t * (hi - lo) for t in (a, b) if 1e-9 < t < 1 - 1e-9]
+        pieces = split_many(A, cuts) if cuts else [A]
+        bounds = [lo] + cuts + [hi]
+        ranges = list(zip(bounds, bounds[1:]))
+        if not self.segment:
+            k = _piece_at(ranges, lo + 0.5 * (a + b) * (hi - lo))
+            pieces, ranges = [pieces[k]], [ranges[k]]
+        made = []
+        for i, (pc, rg) in enumerate(zip(pieces, ranges)):
+            if i == 0 and not self.keep_originals:
+                replace_curve(o, pc)
+                ob = o
+            else:
+                ob = new_curve(context, "trim_curve", pc, o)
+            set_piece_cos(ob, o, rg)
+            made.append(ob)
+        history = self.history and not self.segment and self.keep_originals
+        if history:
+            made[0][BUILD_KEY] = json.dumps({"tool": "TRIM", "curves": [o.name], "surfaces": [], "source": o.name,
+                                             "cutters": [], "range": [a, b]})
+        self._show_original(o)
+        _select(context, made)
+        self.report({'INFO'}, f"Curve & COS Trim (Range {a:.4g} .. {b:.4g}): {len(made)} curve(s)")
+        return {'FINISHED'}
 
     def execute(self, context):
         import json
@@ -2479,6 +2595,11 @@ class SURFCORE_OT_curve_trim(_Edit, bpy.types.Operator):
         sel = [o for o in context.selected_objects if not o.get("sc_display") and (is_sc_curve(o) or is_surface(o))]
         order = {n: i for i, n in enumerate(_pick_order)}
         sel.sort(key=lambda o: order.get(o.name, -1))
+        if self.trim_type == "RANGE":
+            if not sel or not is_sc_curve(sel[0]):
+                self.report({'INFO'}, "Curve & COS Trim (Range): pick one curve")
+                return {'CANCELLED'}
+            return self._range(context, sel[0])
         from .evaluate import cplane
         plane = cplane(context.scene) if len(sel) == 1 else None
         if not sel or not is_sc_curve(sel[0]) or (len(sel) < 2 and plane is None):
@@ -2488,11 +2609,20 @@ class SURFCORE_OT_curve_trim(_Edit, bpy.types.Operator):
         rv3d = getattr(context, "region_data", None)
         if not any(tuple(self.sc_view)) and rv3d is not None:
             self.exact = bool(rv3d.is_perspective)
+        try:
+            vec = self._vector(context)
+        except ValueError as e:
+            self.report({'WARNING'}, str(e))
+            return {'CANCELLED'}
         view = view_axis(self, context)
+        if vec is not None:                     # Project: the cutters seen along the vector, whatever the view
+            view, exact = vec, False
+        else:
+            exact = self.exact
         tol = max(float(getattr(context.scene, "surfcore_tol_position", 1e-5)), 1e-9)
         o, cutters = sel[0], sel[1:]
         plane = None if plane is None else [list(map(float, plane[0])), list(map(float, plane[1]))]
-        us, pieces, ranges = trim_pieces(o, cutters, None if self.exact else view, tol, plane)
+        us, pieces, ranges = trim_pieces(o, cutters, None if exact else view, tol, plane)
         if not us:
             self.report({'INFO'}, "Curve & COS Trim: the curves do not cross")
             return {'CANCELLED'}
@@ -2522,7 +2652,8 @@ class SURFCORE_OT_curve_trim(_Edit, bpy.types.Operator):
                 "tool": "TRIM", "curves": [o.name] + [c.name for c in cutters if is_sc_curve(c)],
                 "surfaces": [c.name for c in cutters if is_surface(c)], "source": o.name,
                 "cutters": [c.name for c in cutters], "keep_param": keep_param, "plane": plane,
-                "view": None if self.exact else list(view), "tol": tol})
+                "view": None if exact else list(view), "tol": tol})
+        self._show_original(o)
         _select(context, made)
         cos = " (curve on surface)" if COS_KEY_ in o else ""
         self.report({'INFO'}, f"Curve & COS Trim: {len(us)} crossing(s), {len(made)} curve(s){cos}"
@@ -2670,6 +2801,18 @@ def update_trim_build(ob, spec):
     cutters = [bpy.data.objects.get(n) for n in spec["cutters"]]
     if src is None or any(c is None for c in cutters):
         raise ValueError("an input of the trim is missing")
+    if "range" in spec:                         # Trim Type Range: the same fractions of the parameter range
+        A = world(src)
+        lo, hi = _domain(A)
+        a, b = spec["range"]
+        cuts = [lo + t * (hi - lo) for t in (a, b) if 1e-9 < t < 1 - 1e-9]
+        pieces = split_many(A, cuts) if cuts else [A]
+        bounds = [lo] + cuts + [hi]
+        ranges = list(zip(bounds, bounds[1:]))
+        k = _piece_at(ranges, lo + 0.5 * (a + b) * (hi - lo))
+        replace_curve(ob, pieces[k])
+        set_piece_cos(ob, src, ranges[k])
+        return
     _us, pieces, ranges = trim_pieces(src, cutters, spec.get("view"), spec.get("tol", 1e-5), spec.get("plane"))
     if not pieces:
         raise ValueError("the curves no longer cross")
@@ -3004,16 +3147,21 @@ def _curve_normal(crv):
     return vt[2], vt[0]
 
 
-def combine_curves(a, b, tol):
+def combine_curves(a, b, tol, axes=None):
     """Combine Curves (Alias): the 3D curve whose views along the two curves' plane normals are
     the two planar curves (a plan and an elevation, for instance). The points are exact; the
     result is a degree 3 curve with uniform spans, as few as fit within the tolerance (on the
     recorded test Alias made 11 spans and so does this rule; Alias' CVs differ by up to 0.5 mm
     while both curves stay within the 0.01 mm tolerance of the exact curve, see
-    alias_check/COMBINE_2027.md). Returns (curve, largest deviation, note)."""
+    alias_check/COMBINE_2027.md). axes: the two projection directions (Automatic Direction off: the axes the
+    curves are seen along), else each curve's plane normal. Returns (curve, largest deviation, note)."""
     sc = _sc()
-    na, da = _curve_normal(a)
-    nb, db = _curve_normal(b)
+    if axes is not None:
+        na, nb = (np.array(v, dtype=np.float64) for v in axes)
+        da = db = None
+    else:
+        na, da = _curve_normal(a)
+        nb, db = _curve_normal(b)
     if na is None and nb is None:
         raise ValueError("both curves are straight lines: their planes are not defined")
     if na is None:                             # a straight curve lies in the plane square to the other view
@@ -3023,7 +3171,8 @@ def combine_curves(a, b, tol):
     na, nb = na / np.linalg.norm(na), nb / np.linalg.norm(nb)
     d = np.cross(na, nb)
     if np.linalg.norm(d) < 1e-6:
-        raise ValueError("the two curves lie in parallel planes (draw them in two different views)")
+        raise ValueError("the two curves lie in parallel planes (draw them in two different views)" if axes is None
+                         else "the two directions are the same axis")
     d /= np.linalg.norm(d)
 
     def rng(c):
@@ -3211,8 +3360,11 @@ def update_curve_build(ob, spec):
         cs = [bpy.data.objects.get(n) for n in spec["curves"]]
         if any(c is None for c in cs):
             raise ValueError("an input curve is missing")
-        crv, _dev, _note = combine_curves(world(cs[0]), world(cs[1]), spec["tolerance"])
+        crv, _dev, _note = combine_curves(world(cs[0]), world(cs[1]), spec["tolerance"], spec.get("axes"))
         replace_curve(ob, crv)
+
+
+AXES3 = [("X", "X", "Along X"), ("Y", "Y", "Along Y"), ("Z", "Z", "Along Z")]
 
 
 class SURFCORE_OT_combine_curves(_Edit, bpy.types.Operator):
@@ -3224,25 +3376,46 @@ class SURFCORE_OT_combine_curves(_Edit, bpy.types.Operator):
     tolerance: FloatProperty(name="Tolerance", default=0.00001, min=1e-9, unit='LENGTH', precision=5,
                              description="Largest distance from the exact curve (Alias' construction tolerance, "
                                          "0.01 mm)")
+    automatic_direction: BoolProperty(name="Automatic Direction", default=True,
+                                      description="Work out each curve's projection axis from its plane (Alias: "
+                                                  "leave it on unless it guesses wrong); off: the axes below")
+    direction_1: EnumProperty(name="Curve 1 Axis", default="Z", items=AXES3,
+                              description="Automatic Direction off: the axis the first curve is seen along")
+    direction_2: EnumProperty(name="Curve 2 Axis", default="Y", items=AXES3,
+                              description="Automatic Direction off: the axis the second curve is seen along")
     history: BoolProperty(name="Create History", default=True,
                           description="The curve follows when one of the two curves changes")
+
+    def draw(self, context):
+        lay = self.layout
+        lay.prop(self, "tolerance")
+        lay.prop(self, "automatic_direction")
+        if not self.automatic_direction:
+            col = lay.column(align=True)
+            col.prop(self, "direction_1")
+            col.prop(self, "direction_2")
+        lay.prop(self, "history")
 
     def execute(self, context):
         cs = self.curves(context)
         if not cs:
             return {'CANCELLED'}
         a, b = cs[0], cs[1]
+        axes = None
+        if not self.automatic_direction:
+            axes = [[1.0 if c == d else 0.0 for c in "XYZ"] for d in (self.direction_1, self.direction_2)]
         try:
-            crv, dev, note = combine_curves(world(a), world(b), self.tolerance)
+            crv, dev, note = combine_curves(world(a), world(b), self.tolerance, axes)
         except ValueError as e:
-            self.report({'WARNING'}, f"Combine Curves: {e}")
+            hint = "" if axes is not None else "; turn Automatic Direction off and set the axes"
+            self.report({'WARNING'}, f"Combine Curves: {e}{hint}")
             return {'CANCELLED'}
         ob = new_curve(context, "combine", crv, a)
         if self.history:
             import json
             from .surftools import BUILD_KEY
             ob[BUILD_KEY] = json.dumps({"tool": "COMBINE", "curves": [a.name, b.name], "surfaces": [],
-                                        "tolerance": self.tolerance})
+                                        "tolerance": self.tolerance, "axes": axes})
         _select(context, [ob])
         from .units import mm_per_unit
         spans = len(set(crv[1])) - 1

@@ -186,6 +186,11 @@ def satisfied(op, context):
     if n[0] is None:                       # any two objects
         total = c + s
         if op == "surfcore.curve_trim" and total == 1 and c == 1:
+            try:                               # Trim Type Range: one curve is all it takes
+                if context.window_manager.operator_properties_last(op).trim_type == "RANGE":
+                    return True, True
+            except (AttributeError, RuntimeError, TypeError):
+                pass
             from .evaluate import cplane       # one curve: the construction plane cuts it
             return cplane(context.scene) is not None, False
         return total >= n[1], total == n[1]
