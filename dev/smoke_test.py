@@ -1026,20 +1026,61 @@ def t_combine_surfaces_alias():
 
 
 def t_geometry_mapping():
-    pts = [(i * 0.1, j * 0.08, 0.04 if (i, j) in ((1, 1), (2, 2)) else 0.0) for i in range(4) for j in range(4)]
-    S = (3, 3, [0, 0, 0, 0, 1, 1, 1, 1], [0, 0, 0, 0, 1, 1, 1, 1], 4, 4, pts, None)
-    surf = root.create_cage("SMOKE_gs", S, [ctx.collection])
-    root.rebuild_display(surf)
-    sq = ce.new_curve(ctx, "SMOKE_sq", sc.curve_from_cvs([(1, 1, 0), (1.2, 1, 0), (1.2, 1.2, 0), (1, 1.2, 0), (1, 1, 0)], 1, "uniform"))
-    ci = ce.new_curve(ctx, "SMOKE_ci", sc.circle_open((1.1, 1.1, 0), (1.15, 1.1, 0), (0, 0, 1), 6, 1))
-    pick([sq, ci, surf])
-    seen = {o.name for o in bpy.data.objects}
-    r = bpy.ops.surfcore.geometry_mapping('EXEC_DEFAULT')
-    new = [o for o in bpy.data.objects if o.name not in seen and "sc_cos" in o]
-    off = max(sc.surface_closest(S, tuple(p))[2] for o in new for p in sc.curve_polyline(ce.world(o), 10)) if new else 1
-    check("Geometry Mapping: two curves on the surface, within 0.01 mm", r == {'FINISHED'} and len(new) == 2 and off < 0.01 * k,
-          f"{len(new)} curves, {off / k:.4f} mm")
+    """Geometry Mapping as Alias 2027.1 (alias_check/GEOMETRY_MAPPING_2027.md): a 10 x 6 mm plate with a bump
+    (CV x 0 / 1 / 4 / 10, y 0 / 2 / 4 / 6), a cubic curve with CVs (2, 1) ... (2, 5) mm; Alias' defaults Surface U X,
+    V Y, Map Min 0 / 0, Max 10 / 10 mm."""
+    made = []
 
+    def plate(name, xs, ku):
+        pts = [(x * k, y * k, (1.0 * k if (0 < i < len(xs) - 1 and j in (1, 2)) else 0.0))
+               for i, x in enumerate(xs) for j, y in enumerate((0, 2, 4, 6))]
+        S = (3, 3, ku, [0, 0, 0, 0, 1, 1, 1, 1], len(xs), 4, pts, None)
+        ob = root.create_cage("SMOKE_gm_" + name, S, [ctx.collection])
+        root.rebuild_display(ob)
+        made.append(ob)
+        return ob, S
+
+    def run(curve, surf, **kw):
+        pick([curve, surf])
+        seen = {o.name for o in bpy.data.objects}
+        r = bpy.ops.surfcore.geometry_mapping('EXEC_DEFAULT', **kw)
+        new = [o for o in bpy.data.objects if o.name not in seen and "sc_cos" in o]
+        made.extend(new)
+        uvs = [c for c in json.loads(new[0]["sc_cos"])["uv_curve"][2]] if new else []
+        return r, new, uvs
+
+    try:
+        srf, S = plate("srf", (0, 1, 4, 10), [0, 0, 0, 0, 1, 1, 1, 1])
+        crv = mk("gm_crv", [(2, 1, 0), (4, 1, 0), (6, 2, 0), (6, 4, 0), (4, 5, 0), (2, 5, 0)])
+        made.append(crv)
+        r, new, uvs = run(crv, srf)
+        off = max(sc.surface_closest(S, tuple(p))[2] for p in sc.curve_polyline(ce.world(new[0]), 10)) if new else 1
+        want = [(0.2, 0.1), (0.4, 0.1), (0.6, 0.2), (0.6, 0.4), (0.4, 0.5), (0.2, 0.5)]
+        check("Geometry Mapping Parameter Base as Alias 2027.1: each CV at (x / 10, y / 10) in (u, v), the curve's "
+              "degree and knots kept, on the surface", r == {'FINISHED'} and len(new) == 1 and off < 0.01 * k
+              and np.allclose(uvs, want, atol=1e-9), f"{uvs} {off / k:.4f}")
+        r, new, uvs = run(crv, srf, mapping_type="ARC_LENGTH")
+        alias = [(0.370493, 0.097279), (0.583037, 0.097062), (0.745336, 0.197513), (0.744394, 0.4),
+                 (0.579476, 0.5), (0.362962, 0.5)]
+        err = float(np.max(np.abs(np.array(uvs) - np.array(alias)))) if uvs else 1
+        check("Geometry Mapping Arc Length Base as Alias 2027.1: the CVs at their share of the isoparms' arc length "
+              "(Alias' (u, v) within 0.0015)", r == {'FINISHED'} and err < 0.0015, f"{err:.6f}")
+        srf2, S2 = plate("srf2", (0, 1, 4, 7, 10), [0, 0, 0, 0, 1, 2, 2, 2, 2])
+        r, new, uvs = run(crv, srf2)
+        check("Geometry Mapping on a 2-span surface as Alias 2027.1: the map range onto the whole parameter range "
+              "(u = x / 10 x 2)", r == {'FINISHED'} and np.allclose(uvs, [(2 * a, b) for a, b in want], atol=1e-9),
+              str(uvs))
+        far = mk("gm_far", [(15, 0, 0), (17, 0, 0), (19, 1, 0), (19, 3, 0), (17, 4, 0), (15, 4, 0)])
+        made.append(far)
+        r, new, uvs = run(far, srf)
+        check("Geometry Mapping: a curve outside the map range is not mapped (Alias builds nothing)",
+              r == {'CANCELLED'} and not new, str(r))
+    finally:
+        for o in made:
+            try:
+                bpy.data.objects.remove(o)
+            except ReferenceError:
+                pass
 
 
 def t_intersect():

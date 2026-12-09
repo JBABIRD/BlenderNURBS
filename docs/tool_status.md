@@ -1,6 +1,6 @@
 # Surfcore tool status
 
-Every tool of the Alias-style palette and the foundations, 238 in all, as of **v0.226.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
+Every tool of the Alias-style palette and the foundations, 238 in all, as of **v0.227.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
 
 ![status of all tools](status/summary.svg)
 
@@ -12,7 +12,7 @@ Every tool of the Alias-style palette and the foundations, 238 in all, as of **v
 | 🟧 | Partly built | 70 |
 | 🟥 | Not built | 1 |
 
-109 tools are compared with Alias 2027 (the reference data is in [alias_check](../alias_check)).
+110 tools are compared with Alias 2027 (the reference data is in [alias_check](../alias_check)).
 
 Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) · [Curves](#curves) · [Keypoint Curves](#keypoint-curves) · [Blend Curves](#blend-curves) · [Curve Edit](#curve-edit) · [Object Edit](#object-edit) · [Surfaces](#surfaces) · [Surface Edit](#surface-edit) · [Mesh](#mesh) · [Construction](#construction) · [Locators](#locators) · [Evaluate](#evaluate)
 
@@ -277,7 +277,7 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 |---|---|---|---|---|
 | 🟩 | Project | 0.67.0 | [PROJECT_2027.md](../alias_check/PROJECT_2027.md) | Project and Intersect (Alias' Project read over the API 2026-12-08, alias_check/PROJECT_2027.md: its curve on surface is cubic pieces broken at the surface's knot lines, parametrised by arc length; Curve3D output uses max_spans uniform spans; the UI tool (2026-12-08, Vector ... |
 | 🟩 | Intersect | 0.67.0 | [PROJECT_2027.md](../alias_check/PROJECT_2027.md) | Project and Intersect (Alias' Project read over the API 2026-12-08, alias_check/PROJECT_2027.md: its curve on surface is cubic pieces broken at the surface's knot lines, parametrised by arc length; Curve3D output uses max_spans uniform spans; the UI tool (2026-12-08, Vector ... |
-| 🟧 | Geometry Mapping | 0.44.0 |  | Geometry Mapping (v0.44.0): the picked curves' bounding rectangle (in their plane) is mapped onto the surface's parameter range (Margin, Flip U/V, Swap); the results are curves on surface. Not compared with Alias (its mapping options were not looked at). |
+| 🟧 | Geometry Mapping | 0.227.0 | [GEOMETRY_MAPPING_2027.md](../alias_check/GEOMETRY_MAPPING_2027.md) | Geometry Mapping (v0.44.0; as Alias 2027.1 since v0.227.0, alias_check/GEOMETRY_MAPPING_2027.md): Alias' options Surface U X / Y / Z (X), Surface V (Y), Mapping Type Parameter Base / Arc Length Base, Map Min Axis U / V 0, Map Max Axis U / V 10 mm; each CV's coordinates as a ... |
 | 🟢 | Trim Surface | 0.114.0 | [TRIM_2027.md](../alias_check/TRIM_2027.md) | Trim Surface (v0.108.0, rebuilt after Alias 2027, alias_check/TRIM_2027.md): the tool starts with nothing picked ("Select surfaces to trim.") and does its own picking, with Alias' prompts. With 3D Trimming off (default) only surfaces with free curves on surface can be picked, ... |
 | 🟩 | Untrim |  | [TRIM_2027.md](../alias_check/TRIM_2027.md) | Untrim (surfedit.py; Alias' options, alias_check/TRIM_2027.md): Untrim Stages Last (default: back to the trim before the last one) / All (natural boundary); Delete Curves on Surface Used in Trim / Not used in Trim (both off). Smoke tests (history: untrimming an original ... |
 | 🟢 | Trim Convert | 0.111.0 | [TRIM_CONVERT_2027.md](../alias_check/TRIM_CONVERT_2027.md) | Trim Convert (checked in Alias, alias_check/TRIM_CONVERT_2027.md): keeps the original's degrees and spans (exact sub-surface for isoparm regions, fitted otherwise) and reports the largest deviation; "Auto spans" refines, "Original structure" off uses 3 × 3 / 5 × 5. Originals ... |

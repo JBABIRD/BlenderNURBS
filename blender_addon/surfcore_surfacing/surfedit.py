@@ -2664,59 +2664,118 @@ class SURFCORE_OT_zero_transforms(bpy.types.Operator):
         return {'FINISHED'}
 
 
+GM_AXES = [("X", "X", ""), ("Y", "Y", ""), ("Z", "Z", "")]
+
+
+def _inverse_arc(S, along_u, fixed, frac, n=200):
+    """The parameter at which the isoparm through `fixed` has covered `frac` of its arc length."""
+    sc = _sc()
+    du, dv, ku, kv = S[0], S[1], S[2], S[3]
+    lo, hi = (ku[du], ku[-du - 1]) if along_u else (kv[dv], kv[-dv - 1])
+    ts = np.linspace(lo, hi, n + 1)
+    P = np.array(sc.surface_eval(S, [(float(t), fixed) if along_u else (fixed, float(t)) for t in ts])[0])
+    s = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(P, axis=0), axis=1))])
+    if s[-1] <= 1e-300:
+        return float(lo + frac * (hi - lo))
+    k = int(np.clip(np.searchsorted(s / s[-1], frac) - 1, 0, n - 1))
+    sub = np.linspace(ts[k], ts[k + 1], 65)            # a finer table inside the interval that holds the share
+    q = np.array(sc.surface_eval(S, [(float(t), fixed) if along_u else (fixed, float(t)) for t in sub])[0])
+    sl = s[k] + np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(q, axis=0), axis=1))])
+    return float(np.interp(frac * s[-1], sl, sub))
+
+
+def map_point(S, fx, fy, mode):
+    """(u, v) on S for the fractions (fx, fy) of the map range: Parameter Base: of the parameter range; Arc Length
+    Base: of the arc length along the U isoparm (at v) and the V isoparm (at u), solved together."""
+    du, dv, ku, kv = S[0], S[1], S[2], S[3]
+    u0, u1, v0, v1 = ku[du], ku[-du - 1], kv[dv], kv[-dv - 1]
+    u, v = u0 + fx * (u1 - u0), v0 + fy * (v1 - v0)
+    if mode != "ARC_LENGTH":
+        return u, v
+    for _ in range(12):
+        u_new = _inverse_arc(S, True, v, fx)
+        v_new = _inverse_arc(S, False, u_new, fy)
+        done = abs(u_new - u) + abs(v_new - v) < 1e-10 * max(u1 - u0, v1 - v0)
+        u, v = u_new, v_new
+        if done:
+            break
+    return u, v
+
+
 class SURFCORE_OT_geometry_mapping(bpy.types.Operator):
-    """Geometry Mapping (Alias): map the picked curves onto the picked surface like a texture: the curves'
-    bounding rectangle (in their plane) becomes the surface's parameter range; the results are curves on surface"""
+    """Geometry Mapping (Alias): curves onto a surface like a texture: each CV's coordinates along the chosen axes,
+    as a share of the Map Min .. Max range, become its place in the surface's parameter range (Parameter Base) or
+    along its isoparms' arc length (Arc Length Base); the results are curves on surface"""
     bl_idname = "surfcore.geometry_mapping"
     bl_label = "Geometry Mapping"
     bl_options = {'REGISTER', 'UNDO'}
-    margin: FloatProperty(name="Margin", default=0.0, min=0.0, max=0.45, subtype='FACTOR',
-                          description="Keep this share of the surface free at each side")
-    flip_u: bpy.props.BoolProperty(name="Flip U", default=False)
-    flip_v: bpy.props.BoolProperty(name="Flip V", default=False)
-    swap: bpy.props.BoolProperty(name="Swap U and V", default=False)
-    samples: IntProperty(name="Samples per span", default=64, min=4, max=400)
+    surface_u: EnumProperty(name="Surface U", items=GM_AXES, default="X",
+                            description="The world axis that runs along the surface's U")
+    surface_v: EnumProperty(name="Surface V", items=GM_AXES, default="Y",
+                            description="The world axis that runs along the surface's V")
+    mapping_type: EnumProperty(name="Mapping Type", items=[
+        ("PARAMETER", "Parameter Base", "The map range onto the surface's parameter range"),
+        ("ARC_LENGTH", "Arc Length Base", "The map range onto the arc length of the surface's isoparms")],
+        default="PARAMETER")
+    map_min_u: FloatProperty(name="Map Min Axis U", default=0.0, unit='LENGTH',
+                             description="This coordinate goes to the start of U")
+    map_min_v: FloatProperty(name="V", default=0.0, unit='LENGTH', description="This coordinate goes to the start of V")
+    map_max_u: FloatProperty(name="Map Max Axis U", default=0.01, unit='LENGTH',
+                             description="This coordinate goes to the end of U")
+    map_max_v: FloatProperty(name="V", default=0.01, unit='LENGTH', description="This coordinate goes to the end of V")
+    samples: IntProperty(name="Samples per span", default=64, min=4, max=400,
+                         description="Points per span of the (u, v) polyline kept for trimming")
+
+    def draw(self, context):
+        lay = self.layout
+        lay.row().prop(self, "surface_u", expand=True)
+        lay.row().prop(self, "surface_v", expand=True)
+        lay.prop(self, "mapping_type", expand=True)
+        row = lay.row(align=True)
+        row.prop(self, "map_min_u")
+        row.prop(self, "map_min_v")
+        row = lay.row(align=True)
+        row.prop(self, "map_max_u")
+        row.prop(self, "map_max_v")
+        lay.prop(self, "samples")
 
     def execute(self, context):
-        from .curveedit import picked_curves, world, _plane_normal
+        from .curveedit import picked_curves, world
         cs, ss = picked_curves(context), picked_surfaces(context)
         if not cs or len(ss) != 1:
-            self.report({'INFO'}, "Geometry Mapping: pick the curves, then one surface")
+            self.report({'INFO'}, "Geometry Mapping: pick the surface and the curves to map onto it")
             return {'CANCELLED'}
         sc = _sc()
         S = sworld(ss[0])
-        du, dv, ku, kv = S[0], S[1], S[2], S[3]
-        u0, u1, v0, v1 = ku[du], ku[-du - 1], kv[dv], kv[-dv - 1]
-        polys = [np.array(sc.curve_polyline(world(o), self.samples)) for o in cs]
-        allp = np.vstack(polys)
-        c = allp.mean(axis=0)
-        n = np.array(_plane_normal((3, [], [tuple(p) for p in allp[:: max(1, len(allp) // 200)]], None), context))
-        a = np.array([1.0, 0.0, 0.0]) if abs(n[0]) < 0.9 else np.array([0.0, 1.0, 0.0])
-        e1 = a - n * a.dot(n)
-        e1 /= np.linalg.norm(e1)
-        e2 = np.cross(n, e1)
-        xy_all = np.stack([(allp - c) @ e1, (allp - c) @ e2], axis=1)
-        lo, hi = xy_all.min(axis=0), xy_all.max(axis=0)
-        span = np.maximum(hi - lo, 1e-12)
-        m = self.margin
-        made = []
+        ax = {"X": 0, "Y": 1, "Z": 2}
+        iu, iv = ax[self.surface_u], ax[self.surface_v]
+        ru, rv = self.map_max_u - self.map_min_u, self.map_max_v - self.map_min_v
+        if abs(ru) < 1e-15 or abs(rv) < 1e-15:
+            self.report({'WARNING'}, "Geometry Mapping: Map Min and Max must differ")
+            return {'CANCELLED'}
+        made, outside = [], []
         from .surfedit import _make_cos
-        for o, P in zip(cs, polys):
-            xy = np.stack([((P - c) @ e1 - lo[0]) / span[0], ((P - c) @ e2 - lo[1]) / span[1]], axis=1)
-            if self.flip_u:
-                xy[:, 0] = 1 - xy[:, 0]
-            if self.flip_v:
-                xy[:, 1] = 1 - xy[:, 1]
-            if self.swap:
-                xy = xy[:, ::-1]
-            xy = m + (1 - 2 * m) * xy
-            uv = [(u0 + x * (u1 - u0), v0 + y * (v1 - v0)) for x, y in xy]
-            pts, _n = sc.surface_eval(S, uv)
-            if len(pts) < 4:
+        for o in cs:
+            deg, knots, cvs, w = world(o)
+            fr = [((float(c[iu]) - self.map_min_u) / ru, (float(c[iv]) - self.map_min_v) / rv) for c in cvs]
+            if any(not (-1e-9 <= a <= 1 + 1e-9 and -1e-9 <= b <= 1 + 1e-9) for a, b in fr):
+                outside.append(o.name)               # Alias builds nothing for a curve outside the map range
                 continue
-            made.append(_make_cos(context, f"{o.name} mapped", pts, uv, ss[0]))
+            uvc = [map_point(S, min(max(a, 0.0), 1.0), min(max(b, 0.0), 1.0), self.mapping_type) for a, b in fr]
+            crv_uv = (deg, list(knots), [(float(u), float(v), 0.0) for u, v in uvc], w)
+            poly = sc.curve_polyline(crv_uv, self.samples)
+            uv = [(float(q[0]), float(q[1])) for q in poly]
+            pts, _n = sc.surface_eval(S, uv)
+            ob = _make_cos(context, f"{o.name} mapped", pts, uv, ss[0])
+            st = json.loads(ob[COS_KEY])
+            st["uv_curve"] = [deg, list(knots), [list(c[:2]) for c in crv_uv[2]], list(w) if w else None]
+            ob[COS_KEY] = json.dumps(st)
+            made.append(ob)
         _select(context, made)
-        self.report({'INFO'}, f"Geometry Mapping: {len(made)} curve(s) on {ss[0].name}")
+        msg = f"Geometry Mapping: {len(made)} curve(s) on {ss[0].name}"
+        if outside:
+            msg += f"; outside the map range (not mapped): {', '.join(outside)}"
+        self.report({'INFO'} if made else {'WARNING'}, msg)
         return {'FINISHED'} if made else {'CANCELLED'}
 
 
