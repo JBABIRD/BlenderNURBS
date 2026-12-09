@@ -1,6 +1,6 @@
 # Surfcore tool status
 
-Every tool of the Alias-style palette and the foundations, 238 in all, as of **v0.225.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
+Every tool of the Alias-style palette and the foundations, 238 in all, as of **v0.226.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
 
 ![status of all tools](status/summary.svg)
 
@@ -108,9 +108,9 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟢 | Set Local Axes | 0.164.0 |  | Set Local Axes (v0.46.0; v0.164.0 Alias' Method Interactive (default: typed angles relative to the object's turned axes, "0 0 30" as Alias) / Object (the active object's axes to the others) / Reset (the world axes), plus View and the construction plane): the geometry stays ... |
 | 🟢 | Zero Transforms | 0.164.0 | [TRANSFORM_2027.md](../alias_check/TRANSFORM_2027.md) | Transform tools checked against Alias 2027.1 (v0.164.0, alias_check/TRANSFORM_2027.md; smoke test, 9 checks): **typed input** for Move / Rotate / Scale / Non-p Scale (Tab with the tool active, as Alias' prompt line): "x y z" ABS, "r x y z" REL; Move ABS puts each picked ... |
 | 🟧 | Place | 0.164.0 | [TRANSFORM_2027.md](../alias_check/TRANSFORM_2027.md) | Place (v0.45.0): pick objects, click 1-3 source points, Enter, the same number of target points: move (1 pair), move and turn the line (2); snapping. v0.164.0 (Alias' Place Tool Control, alias_check/TRANSFORM_2027.md): three pairs are Alias' From / To Origin, Vector, Plane ... |
-| 🟩 | Array | 0.225.0 | [ARRAY_2027.md](../alias_check/ARRAY_2027.md) | Array, Path Array, Surface Array (v0.164.0, arrays.py; Transform palette after Place, Alias ids ArrayTool / PathArray / SurfaceArray): option names, layout and defaults from Alias 2027.1's option boxes (alias_check/ARRAY_2027.md; the lengths in tool_option_defaults.json are ... |
-| 🟩 | Path Array | 0.225.0 | [ARRAY_2027.md](../alias_check/ARRAY_2027.md) | Array, Path Array, Surface Array (v0.164.0, arrays.py; Transform palette after Place, Alias ids ArrayTool / PathArray / SurfaceArray): option names, layout and defaults from Alias 2027.1's option boxes (alias_check/ARRAY_2027.md; the lengths in tool_option_defaults.json are ... |
-| 🟩 | Surface Array | 0.225.0 | [ARRAY_2027.md](../alias_check/ARRAY_2027.md) | Array, Path Array, Surface Array (v0.164.0, arrays.py; Transform palette after Place, Alias ids ArrayTool / PathArray / SurfaceArray): option names, layout and defaults from Alias 2027.1's option boxes (alias_check/ARRAY_2027.md; the lengths in tool_option_defaults.json are ... |
+| 🟩 | Array | 0.226.0 | [ARRAY_2027.md](../alias_check/ARRAY_2027.md) | Array, Path Array, Surface Array (v0.164.0, arrays.py; Transform palette after Place, Alias ids ArrayTool / PathArray / SurfaceArray): option names, layout and defaults from Alias 2027.1's option boxes (alias_check/ARRAY_2027.md; the lengths in tool_option_defaults.json are ... |
+| 🟩 | Path Array | 0.226.0 | [ARRAY_2027.md](../alias_check/ARRAY_2027.md) | Array, Path Array, Surface Array (v0.164.0, arrays.py; Transform palette after Place, Alias ids ArrayTool / PathArray / SurfaceArray): option names, layout and defaults from Alias 2027.1's option boxes (alias_check/ARRAY_2027.md; the lengths in tool_option_defaults.json are ... |
+| 🟩 | Surface Array | 0.226.0 | [ARRAY_2027.md](../alias_check/ARRAY_2027.md) | Array, Path Array, Surface Array (v0.164.0, arrays.py; Transform palette after Place, Alias ids ArrayTool / PathArray / SurfaceArray): option names, layout and defaults from Alias 2027.1's option boxes (alias_check/ARRAY_2027.md; the lengths in tool_option_defaults.json are ... |
 
 </details>
 

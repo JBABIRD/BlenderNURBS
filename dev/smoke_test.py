@@ -7907,8 +7907,8 @@ def t_new_cos_alias():
 
 
 def t_arrays():
-    """Transform > Array, Path Array, Surface Array (arrays.py; Alias' option boxes in alias_check/ARRAY_2027.md, the
-    results not compared with Alias): positions, orientation, copies as real Surfcore objects, history."""
+    """Transform > Array, Path Array, Surface Array (arrays.py; Alias' option boxes and results in
+    alias_check/ARRAY_2027.md): positions, orientation, scales, copies as real Surfcore objects, history."""
     made = []
 
     def plate(name, x0, x1, y0, y1, slope=0.0):
@@ -7918,9 +7918,9 @@ def t_arrays():
         made.append(ob)
         return ob
 
-    def run_tool(op, obs, **kw):
+    def run_tool(op, obs, where=None, **kw):
         seen = {o.name for o in bpy.data.objects}
-        pick(obs)
+        pick(obs, where)
         r = op('EXEC_DEFAULT', **kw)
         new = [o for o in bpy.data.objects if o.name not in seen and not o.get("sc_display")]
         made.extend(new)
@@ -8149,45 +8149,132 @@ def t_arrays():
               "(without: 3 on each line)", n_each == 6 and len(cps) == 5 and fx
               and np.allclose(xs, [0, 50, 100, 150, 200], atol=1e-3), f"{n_each} {xs} {fx}")
         drop(cps)
-        # Surface Array, Alias' defaults on a sloped plate (z = x / 2): the primary row of 3 along V through the
-        # middle of U, secondary rows along U, 3 per side to the edges: 3 x 7 = 21 copies, Z on the normal
-        tgt = plate("tgt", 0, 100, 0, 60, 0.5)
-        r, cps = run_tool(bpy.ops.surfcore.surface_array, [src, tgt])
-        P = sorted(tuple(round(float(x), 3) for x in at(o)) for o in cps)
-        want = sorted((x, y, x / 2) for x in (0.0, 50 / 3, 100 / 3, 50.0, 200 / 3, 250 / 3, 100.0)
-                      for y in (0.0, 30.0, 60.0))
-        n = np.array([-0.5, 0.0, 1.0]) / np.linalg.norm([-0.5, 0.0, 1.0])
-        nz = all(np.allclose(np.array(o.matrix_world.to_3x3().col[2]), n, atol=1e-6) for o in cps)
-        nx = all(np.allclose(np.array(o.matrix_world.to_3x3().col[0]), [0, 1, 0], atol=1e-6) for o in cps)
-        check("Surface Array (Alias defaults): primary 3 along V, secondary 3 per side along U to the edges: "
-              "21 copies at the points", r == {'FINISHED'} and len(cps) == 21 and np.allclose(P, want, atol=1e-3),
-              f"{len(cps)} {P[:3]}")
-        check("Surface Array, Orientation Normal: each copy's Z on the surface normal, X along the primary row",
+        # Surface Array as Alias 2027.1 (alias_check/ARRAY_2027.md): a 10 x 6 mm plate z = x / 2 (U along X), the
+        # edge y = 6 picked: the primary row along it, the secondary rows across the plate to y = 0
+        tgt = plate("tgt", 0, 10, 0, 6, 0.5)
+        nrm = np.array([-0.5, 0.0, 1.0]) / np.linalg.norm([-0.5, 0.0, 1.0])
+        xu = np.array([1.0, 0.0, 0.5]) / np.linalg.norm([1.0, 0.0, 0.5])
+
+        def sa(**kw):
+            kw.setdefault("edge", "V_END")
+            r, cps = run_tool(bpy.ops.surfcore.surface_array, [src, tgt], **kw)
+            P = sorted((round(float(at(o)[0]), 3), round(float(at(o)[1]), 3)) for o in cps)
+            return r, cps, P
+
+        def near(P, want, tol=2e-3):
+            return len(P) == len(want) and np.allclose(P, sorted(want), atol=tol)
+        x4 = (0.0, 10 / 3, 20 / 3, 10.0)
+        r, cps, P = sa()
+        zs = all(abs(float(at(o)[2]) - float(at(o)[0]) / 2) < 1e-3 for o in cps)
+        nz = all(np.allclose(np.array(o.matrix_world.to_3x3().normalized().col[2]), nrm, atol=1e-6) for o in cps)
+        nx = all(np.allclose(np.array(o.matrix_world.to_3x3().normalized().col[0]), xu, atol=1e-6) for o in cps)
+        check("Surface Array as Alias 2027.1 (defaults, edge y = 6 picked): 3 along the edge x 0 / 5 / 10, 3 rows "
+              "y 6 / 3 / 0 (Number Per Side counts the primary row)", r == {'FINISHED'} and zs
+              and near(P, [(x, y) for x in (0, 5, 10) for y in (0, 3, 6)]), f"{len(cps)} {P[:4]}")
+        check("Surface Array, Orientation Normal: X along the edge, Z on the surface normal (as Alias: Ry -26.565)",
               nz and nx)
         drop(cps)
-        # Direction Perpendicular on a slanted plate (U along X, V along (30, 60)): the primary row along U at
-        # v = 0.5 from 0.25 to 0.75, secondary rows straight along +-Y (not along V) to the edges
+        r, cps, P = sa(number_1=4, scale_1=2.0)
+        scl = sorted({(round(float(at(o)[0]), 3), round(float(o.matrix_world.to_scale().x), 4)) for o in cps})
+        check("Surface Array Scale as Alias 2027.1: linear along the primary row (1, 1.333, 1.667, 2), the rows "
+              "the same", near(P, [(x, y) for x in x4 for y in (0, 3, 6)])
+              and np.allclose([v for _x, v in scl], [1, 4 / 3, 5 / 3, 2], atol=1e-4), str(scl))
+        drop(cps)
+        r, cps, P = sa(number_1=4, offset_1=1 * k)
+        check("Surface Array primary Offset as Alias 2027.1: the secondary copies of copy i i mm back toward the edge",
+              near(P, [(x, 6) for x in x4] + [(x4[i], 3 + i) for i in range(4)] + [(x4[i], 0 + i) for i in range(4)]),
+              str(P))
+        drop(cps)
+        r, cps, P = sa(number_1=4, offset_2=1 * k)
+        d = 2 / np.sqrt(5)                                 # 1 mm along the sloped plate, in x
+        check("Surface Array secondary Offset as Alias 2027.1: row k k mm on along the edge, held at the plate's end",
+              near(P, [(x, 6) for x in x4] + [(min(x + d, 10), 3) for x in x4] + [(min(x + 2 * d, 10), 0) for x in x4]),
+              str(P))
+        drop(cps)
+        r, cps, P = sa(number_1=4, stagger_2=True)
+        h = 5 / 3
+        check("Surface Array secondary Stagger as Alias 2027.1: Offset half the primary gap (1.8634 mm), the rows "
+              "y 6 and 0 moved on", near(P, [(min(x + h, 10), y) for x in x4 for y in (0, 6)] + [(x, 3) for x in x4]),
+              str(P))
+        drop(cps)
+        r, cps, P = sa(number_1=4, stagger_1=True, offset_1=50 * k)
+        check("Surface Array primary Stagger as Alias 2027.1 (Offset 50 mm, Alias' half the secondary Spacing): the "
+              "rows of every other copy pulled back to the edge",
+              near(P, [(x, y) for x in (x4[0], x4[2]) for y in (0, 3, 6)] + [(x, 6) for x in (x4[1], x4[3]) for _ in "abc"]),
+              str(P))
+        drop(cps)
+        r, cps, P = sa(number_1=4, negative_end=0.5)
+        check("Surface Array Negative End 0.5 as Alias 2027.1: the rows to half way (y 6 / 4.5 / 3)",
+              near(P, [(x, y) for x in x4 for y in (3, 4.5, 6)]), str(P))
+        drop(cps)
+        got = []
+        for kw in ({"specify_2": "SPACING", "spacing_2": 2.5 * k}, {"specify_2": "SPACING", "spacing_2": 2.5 * k,
+                                                                     "range_fit_2": True},
+                   {"specify_2": "NUMBER_SPACING", "spacing_2": 2.5 * k, "number_2": 1},
+                   {"specify_2": "NUMBER_SPACING", "spacing_2": 2.5 * k, "number_2": 5}):
+            r, cps, P = sa(number_1=4, **kw)
+            got.append(sorted({y for _x, y in P}))
+            drop(cps)
+        check("Surface Array secondary Spacing / Range Fit / Number+Spacing (1, 5) as Alias 2027.1",
+              got == [[1.0, 3.5, 6.0], [0.0, 3.0, 6.0], [3.5, 6.0], [1.0, 3.5, 6.0]], str(got))
+        r, cps, P = sa(number_1=4, scale_2=2.0)
+        scl = sorted({(round(float(at(o)[1]), 3), round(float(o.matrix_world.to_scale().x), 4)) for o in cps})
+        check("Surface Array secondary Scale as Alias 2027.1: linear over the rows (y 6 / 3 / 0: 1, 1.5, 2)",
+              scl == [(0.0, 2.0), (3.0, 1.5), (6.0, 1.0)], str(scl))
+        drop(cps)
+        r, cps, P = sa(number_1=4, pos_n=1 * k, pos_u=1 * k, pos_v=1 * k, rot_z=30.0)
+        Rw = (np.array(mathutils.Matrix.Rotation(math.radians(-26.565051), 3, 'Y'))
+              @ np.array(mathutils.Matrix.Rotation(math.radians(30), 3, 'Z')))
+        rot_ok = all(np.allclose(np.array(o.matrix_world.to_3x3()), Rw, atol=1e-5) for o in cps)
+        zs = all(abs(float(at(o)[2]) - (float(at(o)[0]) - 0.4472136) / 2 - 1.3416408) < 1e-3 for o in cps)
+        check("Surface Array Position N / U / V 1 mm and Rotation Z 30 as Alias 2027.1 (surface frame, then the "
+              "copy's own axes)", rot_ok and zs and near(P, [(x + 0.4472136, y + 1) for x in x4 for y in (0, 3, 6)]),
+              f"{rot_ok} {zs} {P[:3]}")
+        drop(cps)
+        r, cps, P = sa(number_1=4, rotation_1=True, inc_z_1=10.0)
+        rot_ok = len(cps) == 12
+        for o in cps:
+            i = int(round(float(at(o)[0]) * 3 / 10))
+            Rw = (np.array(mathutils.Matrix.Rotation(math.radians(-26.565051), 3, 'Y'))
+                  @ np.array(mathutils.Matrix.Rotation(math.radians(10 * i), 3, 'Z')))
+            rot_ok &= bool(np.allclose(np.array(o.matrix_world.to_3x3()), Rw, atol=1e-5))
+        check("Surface Array primary Incremental Rotation Z 10 as Alias 2027.1: copy i and its rows turned 10 i "
+              "about their Z", rot_ok)
+        drop(cps)
+        r, cps, P = sa(direction="PERPENDICULAR")
+        check("Surface Array Direction Perpendicular (UV Space) as Alias 2027.1: the same rows as V on this plate",
+              near(P, [(x, y) for x in (0, 5, 10) for y in (0, 3, 6)]), str(P))
+        drop(cps)
+        # Perpendicular, 3D Space, on a slanted plate (U along X, V along (30, 60)): the primary row on the edge y = 0
+        # from 0.25 to 0.75, the rows straight along +Y (not along V) to the plate's edge
         pts = [(0, 0, 0), (30 * k, 60 * k, 0), (100 * k, 0, 0), (130 * k, 60 * k, 0)]
         skew = root.create_cage("SMOKE_arr_skew", (1, 1, [0, 0, 1, 1], [0, 0, 1, 1], 2, 2, pts, None), [ctx.collection])
         root.rebuild_display(skew)
         made.append(skew)
-        r, cps = run_tool(bpy.ops.surfcore.surface_array, [src, skew], direction="PERPENDICULAR", start_1=0.25,
-                          end_1=0.75)
+        r, cps = run_tool(bpy.ops.surfcore.surface_array, [src, skew], edge="V_START", direction="PERPENDICULAR",
+                          perp_space="3D", start_1=0.25, end_1=0.75)
         P = sorted(tuple(round(float(x), 3) for x in at(o)[:2]) for o in cps)
-        want = sorted((x, y) for x in (40.0, 65.0, 90.0) for y in (0.0, 10, 20, 30, 40, 50, 60))
-        check("Surface Array, Direction Perpendicular: secondary rows at right angles to the primary row in the "
-              "surface (x 40 / 65 / 90, y 0 ... 60)", len(cps) == 21 and np.allclose(P, want, atol=1e-3),
-              f"{len(cps)} {P[:4]}")
+        want = sorted([(25.0, 0.0), (25.0, 25.0), (25.0, 50.0)] + [(x, y) for x in (50.0, 75.0) for y in (0, 30, 60)])
+        check("Surface Array, Direction Perpendicular 3D Space: rows at right angles to the edge in the surface, to "
+              "its edge (x 25 / 50 / 75)", len(cps) == 9 and np.allclose(P, want, atol=1e-3), f"{len(cps)} {P[:4]}")
+        drop(cps)
+        # Picked: the edge nearest the pick point (here x = 0: the primary row along V, X on +V)
+        r, cps = run_tool(bpy.ops.surfcore.surface_array, [src, tgt],
+                          where={tgt.name: (0.2 * k, 3.0 * k, 0.1 * k)})
+        P = sorted((round(float(at(o)[0]), 3), round(float(at(o)[1]), 3)) for o in cps)
+        xv = all(np.allclose(np.array(o.matrix_world.to_3x3().normalized().col[0]), [0, 1, 0], atol=1e-6) for o in cps)
+        check("Surface Array picked near the edge x = 0: the primary row along it (y 0 / 3 / 6), rows x 0 / 5 / 10, "
+              "X along V", xv and near(P, [(x, y) for x in (0, 5, 10) for y in (0, 3, 6)]), f"{xv} {P[:3]}")
         drop(cps)
         # a hole trimmed out of the middle: no copy there unless Ignore Internal Trim
         tgt["sc_trim"] = json.dumps({"loops": [[[0, 0], [1, 0], [1, 1], [0, 1]],
                                                [[0.4, 0.4], [0.4, 0.6], [0.6, 0.6], [0.6, 0.4]]]})
-        r, cps = run_tool(bpy.ops.surfcore.surface_array, [src, tgt])
+        r, cps, P = sa()
         n1 = len(cps)
         drop(cps)
-        r, cps = run_tool(bpy.ops.surfcore.surface_array, [src, tgt], ignore_internal_trim=True)
-        check("Surface Array: no copy in a trimmed hole (20), all 21 with Ignore Internal Trim",
-              (n1, len(cps)) == (20, 21), f"{n1}, {len(cps)}")
+        r, cps, P = sa(ignore_internal_trim=True)
+        check("Surface Array: no copy in a trimmed hole (8), all 9 with Ignore Internal Trim",
+              (n1, len(cps)) == (8, 9), f"{n1}, {len(cps)}")
         drop(cps)
     finally:
         for o in made:
