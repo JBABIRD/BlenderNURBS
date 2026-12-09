@@ -1,6 +1,6 @@
 # Surfcore tool status
 
-Every tool of the Alias-style palette and the foundations, 238 in all, as of **v0.241.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
+Every tool of the Alias-style palette and the foundations, 238 in all, as of **v0.242.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
 
 ![status of all tools](status/summary.svg)
 
@@ -237,7 +237,7 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 |---|---|---|---|---|
 | 🟢 | Primitives |  |  | Primitives (checked in Alias): Sphere, Cylinder, Cone, Torus with degree 3 × 3 and 8 spans around (U). Caps are untrimmed disks; normals point outward. Plane and Cube are also there. |
 | 🟢 | Set Planar | 0.197.0 | [SET_PLANAR_2027.md](../alias_check/SET_PLANAR_2027.md) | Set Planar (v0.30.1, alias_check/SET_PLANAR_2027.md): a trimmed degree 1 x 1 plane on the curves' bounding rectangle, as Alias (checked on a circle). v0.197.0 (Alias 2027.1 over the MCP): the rectangle grown by 0.5 % on each side, v along world Y projected into the plane, the ... |
-| 🟢 | Bevel | 0.195.0 | [BEVEL_2027.md](../alias_check/BEVEL_2027.md) | Bevel (v0.53.0; as Alias 2027.1 since v0.194.0, alias_check/BEVEL_2027.md): Sides Double / Single, Corner Type Arc / Line, Front / Back Cap, Bevel Width 1 mm, Bevel Depth 1 mm, Bevel Extrusion Depth 10 mm. A front bevel from the curve out to the outline offset by the width, ... |
+| 🟢 | Bevel | 0.242.0 | [BEVEL_2027.md](../alias_check/BEVEL_2027.md) | Bevel (v0.53.0; as Alias 2027.1 since v0.194.0, alias_check/BEVEL_2027.md): Sides Double / Single, Corner Type Arc / Line, Front / Back Cap, Bevel Width 1 mm, Bevel Depth 1 mm, Bevel Extrusion Depth 10 mm. A front bevel from the curve out to the outline offset by the width, ... |
 | 🟢 | Revolve |  |  | Revolve (Alias defaults), |
 | 🟢 | Skin |  |  | Skin (checked in Alias): ruled surfaces between neighbouring curves by default; one smooth surface with "Multiple surfaces" off. |
 | 🟢 | Rail Surface | 0.107.0 | [RAIL_2027.md](../alias_check/RAIL_2027.md) | Rail Surface: one generation curve on one rail, or one or two between two rails. Checked in Alias (alias_check/RAIL_2027.md): one and two rails identical to 4 decimals. Alias' default is 2 rails; Surfcore takes the rail count from the picks. Rational rails (arcs) not checked. ... |

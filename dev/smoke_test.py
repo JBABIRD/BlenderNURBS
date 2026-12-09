@@ -1826,6 +1826,43 @@ def t_bevel():
           k5 == want5 and FB5[4] == 29 and 0 <= max(e5) < 2e-4, (len(k5), e5))
     check("Bevel D as Alias: a curve inside another is bevelled on its own (outward, along -z when clockwise), 10 surfaces",
           ok, (len(new), None if bh is None else (bh[0].round(3).tolist(), bh[1].round(3).tolist())))
+    # F: an open cubic (alias_check/BEVEL_2027.md): Alias closes it with the chord back to the start; the concave
+    # corner at the end (the offsets meet at (66.36222, 1)) fans, the convex corner at the start: two arcs
+    po = (3, [0.0, 0, 0, 0, 1, 1, 1, 1], [(x * k, y * k, 0.0) for x, y in ((0, 0), (30, -15), (60, 10), (90, 0))], None)
+    errF, info = (-1,), None
+    try:
+        pcsF, _f, _b = se.bevel_pieces(po, (0, 0, 1), 1 * k, 1 * k, 10 * k, True, "ARC", 1.0)
+        FF = dict(pcsF)["FrontBevel"]
+        GF = np.array(FF[6]).reshape(FF[4], FF[5], 3) / k
+        kF = [round(x, 9) for x in FF[2]]
+        triple = sorted(set(x for x in kF[4:-4] if kF.count(x) == 3))
+        info = (FF[4], len(triple))
+        if FF[4] == 22:
+            # the foot and the miter point within 0.12 mm (Alias' come from its approximate offset, nearly parallel
+            # to the chord's offset line there: 0.011 mm across it); the rest as Alias
+            r0 = [(0, 0), (22.08421, -11.0421), (44.16841, -0.40811), (66.25262, 1.98327)]
+            errF = (float(np.abs(GF[:4, 0, :2] - r0).max()) / 600, float(np.abs(GF[6, 0, :2] - (90, 0)).max()),
+                    float(np.abs(GF[9:13, 3, :2] - (66.36222, 1)).max()) / 600, float(np.abs(GF[15, 3, :2] - (0, 1)).max()),
+                    float(np.abs(GF[0, 3, :2] - (-0.44721, -0.89443)).max()),
+                    float(np.abs(GF[21, 3, :2] - (-0.44721, -0.89443)).max()), float(np.abs(GF[21, 0, :2]).max()),
+                    float(abs(GF[0, 3, 2] - 1)), 0.0 if len(triple) == 6 else 1.0)
+    except Exception as e:  # noqa: BLE001
+        info = repr(e)
+    check("Bevel F as Alias: an open cubic closed by the chord, 22 x 4 CVs in 7 pieces, the concave corner's fan to "
+          "(66.36222, 1), two arcs at the start", 0 <= max(errF) < 2e-4, (info, errF))
+    c2 = ce.new_curve(ctx, "SMOKE_bvopen", (3, [0.0, 0, 0, 0, 1, 1, 1, 1], [(x * k, y * k + 200 * k, 0.0) for x, y in
+                                              ((0, 0), (30, -15), (60, 10), (90, 0))], None))
+    c3 = ce.new_curve(ctx, "SMOKE_bvopen1", (1, [0.0, 0, 1, 2, 2], [(x * k, y * k - 200 * k, 0.0) for x, y in
+                                               ((0, 0), (60, 0), (60, 40))], None))
+    pick([c2, c3])
+    r, new = _new_surface(bpy.ops.surfcore.bevel, sc_view=(0, 0, 1))
+    ext = None
+    if len(new) == 10:
+        P_ = np.vstack([np.array(st.surface_world(o.name)[6]) / k for o in new if o.name.startswith("SMOKE_bvopen1")])
+        ext = (P_.min(axis=0).round(3).tolist(), P_.max(axis=0).round(3).tolist())
+    check("Bevel of open curves (operator): a cubic and a degree 1 polyline, each closed by a line, 5 surfaces each, "
+          "caps trimmed", r == {'FINISHED'} and len(new) == 10 and sum("sc_trim" in o for o in new) == 4
+          and ext is not None and abs(ext[1][0] - 61) < 1e-3 and abs(ext[0][1] + 201) < 1e-3, (r, len(new), ext))
 
 
 def t_variable_fillet():
