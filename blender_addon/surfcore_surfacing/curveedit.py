@@ -968,13 +968,37 @@ def offset_blend_g1(p0, t0, p3, t3):
     return (3, [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0], [tuple(map(float, q)) for q in P], None)
 
 
+def offset_blend_g2(p0, t0, k0, p5, t5, k5):
+    """Alias' G2 blend between two offset ends (Blend G2): degree 5, tangent lengths c (2 - cos a) / 5 at each end, the
+    third CV at twice that along the tangent and off it by 5/4 k a^2 (k the end's curvature vector; Alias 2027.1:
+    exact at 13 corner angles, a curved end within 0.0006 mm, alias_check/offset_chain_2027.json)."""
+    p0, p5 = np.asarray(p0, dtype=np.float64), np.asarray(p5, dtype=np.float64)
+    t0 = np.asarray(t0, dtype=np.float64) / np.linalg.norm(t0)
+    t5 = np.asarray(t5, dtype=np.float64) / np.linalg.norm(t5)
+    ch = p5 - p0
+    c = float(np.linalg.norm(ch))
+    e = ch / c
+    a0 = c * (2.0 - float(np.dot(t0, e))) / 5.0
+    a1 = c * (2.0 - float(np.dot(t5, e))) / 5.0
+    P = [p0, p0 + a0 * t0, p0 + 2 * a0 * t0 + 1.25 * np.asarray(k0) * a0 * a0,
+         p5 - 2 * a1 * t5 + 1.25 * np.asarray(k5) * a1 * a1, p5 - a1 * t5, p5]
+    return (5, [0.0] * 6 + [1.0] * 6, [tuple(map(float, q)) for q in P], None)
+
+
+def _curvature_vector(c, at_end):
+    a, b = _domain(c)
+    _p, d1, d2 = [np.array(x) for x in _sc().curve_eval(c, b if at_end else a, 2)[:3]]
+    t = d1 / np.linalg.norm(d1)
+    return (d2 - np.dot(d2, t) * t) / float(np.dot(d1, d1))
+
+
 def _unit_tangent(c, at_end):
     a, b = _domain(c)
     d = np.array(_sc().curve_eval(c, b if at_end else a, 1)[1])
     return d / np.linalg.norm(d)
 
 
-def _restore_joint(A, B, J, blend, tol, CA=None, CB=None, refit=None):
+def _restore_joint(A, B, J, blend, tol, CA=None, CB=None, refit=None, g2=False):
     """A offset ending and B offset starting at the joint J of their originals CA, CB: trimmed where they cross
     (inside corner: as Alias 2027.1 the original is cut where its offset meets the other and that piece offset
     again by `refit`), else joined by Alias' G1 blend (Blend on) or both extended until they meet (Blend off).
@@ -1008,6 +1032,8 @@ def _restore_joint(A, B, J, blend, tol, CA=None, CB=None, refit=None):
         B = sc.curve_split(B, _norm_param(B, ub))[1] if ub > b0 + 1e-12 * (b1 - b0) else B
         return A, B, None
     ta = _unit_tangent(A, True)
+    if blend and g2:
+        return A, B, offset_blend_g2(pa, ta, _curvature_vector(A, True), pb, tb, _curvature_vector(B, False))
     if blend:
         return A, B, offset_blend_g1(pa, ta, pb, tb)
     # Blend off (Alias: both offsets carried on to a sharp corner)
@@ -1024,7 +1050,7 @@ def _restore_joint(A, B, J, blend, tol, CA=None, CB=None, refit=None):
 
 
 def offset_chain(curves, d, nrm, tol, restore=True, blend=True, attach=False, mode="AUTOMATIC", degree=3, spans=1,
-                 max_spans=False, conn_tol=None):
+                 max_spans=False, conn_tol=None, blend_g2=False):
     """Curve & COS Offset of several curves as Alias 2027.1: every curve offset by d (to the side n x t along each
     chain), then at the joints of connected curves (Restore Connection) the offsets are trimmed where they cross or,
     where they part, joined by a G1 blend (Blend) or extended to meet; Attach joins each chain's pieces into one curve.
@@ -1050,7 +1076,7 @@ def offset_chain(curves, d, nrm, tol, restore=True, blend=True, attach=False, mo
             for k in joints:
                 n = (k + 1) % len(Q)
                 Q[k], Q[n], blends[k] = _restore_joint(Q[k], Q[n], J[k], blend, max(tol * 1e-3, 1e-12), C[k], C[n],
-                                                       refit)
+                                                       refit, blend_g2)
         if attach and len(Q) > 1:
             pieces = []
             for k in range(len(Q)):
@@ -1101,6 +1127,9 @@ class SURFCORE_OT_curve_offset(_Edit, bpy.types.Operator):
     blend: BoolProperty(name="Blend", default=True,
                         description="Restore Connection: a G1 blend curve across the gap between offsets that part "
                                     "(Alias default); off: the offsets are extended to a sharp corner")
+    blend_continuity: EnumProperty(name="Blend Continuity", items=[
+        ("G1", "G1", "A cubic blend, tangent to both offsets (Alias default)"),
+        ("G2", "G2", "A degree 5 blend, curvature continuous with both offsets")], default="G1")
     history: BoolProperty(name="Create History", default=True,
                           description="The offset follows when the original curve changes (Alias default)")
     sc_view: VIEW_PROP
@@ -1164,6 +1193,9 @@ class SURFCORE_OT_curve_offset(_Edit, bpy.types.Operator):
         col = lay.column()
         col.active = self.restore
         col.prop(self, "blend")
+        row = col.row()
+        row.active = self.restore and self.blend
+        row.prop(self, "blend_continuity", expand=True)
         lay.prop(self, "history")
 
     @staticmethod
@@ -1181,7 +1213,8 @@ class SURFCORE_OT_curve_offset(_Edit, bpy.types.Operator):
         for d in ([d0, -d0] if self.both else [d0]):
             try:
                 res = offset_chain(crvs, d, nrm, self.tolerance, self.restore, self.blend, self.attach, self.mode,
-                                   self.degree, self.spans, self.spans_type == "MAX")
+                                   self.degree, self.spans, self.spans_type == "MAX",
+                                   blend_g2=self.blend_continuity == "G2")
             except (ValueError, np.linalg.LinAlgError) as e:
                 self.report({'WARNING'}, f"Offset: {e}")
                 continue

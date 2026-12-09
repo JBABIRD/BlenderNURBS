@@ -245,7 +245,13 @@ offset_chain_2027.json. The option window had been left at CV Offset by an earli
   original's share of the chain's length, the blend 1.0).
 The options were set back to the defaults (Automatic, 5, Attach off, Blend on) and the test objects deleted.
 
+- Blend G2 (the radio under Blend; Keep Continuity has its own G1 / G2): a degree-5 blend, 1 span; over the same 13
+  angles the tangent lengths are c (2 - cos a) / 5 and the third CV sits at twice that along the tangent (lines);
+  from the curved A the third CV is off the tangent line by 5/4 k a^2 (k the fitted offset's end curvature vector,
+  as Blend Curve), Alias' CVs within 0.0006 mm (P1, P4, P5 exact). Set back to G1 afterwards. The window also has
+  an Offset Plane section (X / Y / Z ...), not looked at.
+
 Surfcore v0.228.0 builds Restore Connection, Blend (G1) and Attach (smoke test "Offset chain Alias" with these
-results). Not built: Blend G2, Cut Curve Loops, Attach's knot values (Surfcore joins with the pieces' own knots),
+results). v0.229.0: Blend G2 (smoke test). Not built: Cut Curve Loops, Attach's knot values (Surfcore joins with the pieces' own knots),
 history for connected curves (their offsets are made without history), extension of curved offsets with Blend off
 (Surfcore carries the end span's polynomial on; Alias was only seen on lines).
