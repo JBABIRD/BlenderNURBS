@@ -2042,18 +2042,222 @@ def bevel_offset_hull(crv, d, dist, tol):
     return c, off
 
 
+def _concat(segs):
+    """One cubic curve from consecutive segments [(deg 3, clamped knots, CVs, weights or None)], each given the
+    parameter length of its own size (the pieces meet with triple knots, as Alias' Bevel)."""
+    lens = [max(seg[4], 1e-9) for seg in segs]
+    scale = len(segs) / sum(lens)
+    K, P, W, acc = [], [], [], 0.0
+    for i, (deg, k, pts, w, _L) in enumerate(segs):
+        a, b = float(k[deg]), float(k[-deg - 1])
+        span = lens[i] * scale
+        kk = [acc + (float(x) - a) / (b - a) * span for x in k]
+        ww = [1.0] * len(pts) if w is None else [float(x) for x in w]
+        if i == 0:
+            K, P, W = kk[:-1], list(pts), ww
+        else:
+            K += kk[4:-1]
+            P += list(pts[1:])
+            W += ww[1:]
+        acc += span
+    K.append(acc)
+    rational = any(abs(x - 1.0) > 1e-12 for x in W)
+    return 3, K, [tuple(map(float, p)) for p in P], (W if rational else None)
+
+
+def bevel_open(crv, d, width, away=1.0, corner="ARC"):
+    """Alias' Bevel of an open curve (alias_check/BEVEL_2027.md, F): the curve closed by the straight chord from
+    its end back to its start, that outline bevelled: the curve's offset as for a closed curve (bevel_offset_hull),
+    the chord offset straight, each of the two corners convex (arcs of radius width, at most 90 degrees a piece; Line:
+    one straight piece) or concave (the offsets meet at the miter point; the curve and the chord are cut at its feet
+    and three pieces fan to it). Returns (outline, its offset), cubic with the same knots."""
+    from .units import mm_per_unit
+    sc = _sc()
+    d = np.asarray(d, dtype=np.float64)
+    deg, k, P, w = crv
+    if w is not None and any(abs(float(x) - 1.0) > 1e-12 for x in w):
+        raise ValueError("Bevel of an open rational curve is not built")
+    if deg != 3:
+        crv = sc.curve_change_degree(crv, 3)[0] if deg < 3 else crv
+        if crv[0] != 3:
+            raise ValueError("Bevel of an open curve: degree 3 or less")
+    deg, k, P, w = crv
+    u0, u1 = float(k[deg]), float(k[-deg - 1])
+    A0, A1 = np.asarray(P[0], dtype=np.float64), np.asarray(P[-1], dtype=np.float64)
+    if np.linalg.norm(A1 - A0) < 1e-12:
+        raise ValueError("the curve is closed")
+    tc = (A0 - A1) / np.linalg.norm(A0 - A1)
+    nc = away * np.cross(tc, d)
+    nc /= np.linalg.norm(nc)
+
+    def unit(v):
+        v = np.asarray(v, dtype=np.float64)
+        return v / max(np.linalg.norm(v), 1e-300)
+
+    def at(u):
+        C, D = sc.curve_eval(crv, u, 1)[:2]
+        n = unit(away * np.cross(unit(D), d))
+        return np.asarray(C, dtype=np.float64), n
+
+    _, n_end = at(u1)
+    _, n_start = at(u0)
+    t_end = unit(sc.curve_eval(crv, u1, 1)[1])
+    t_start = unit(sc.curve_eval(crv, u0, 1)[1])
+    convex_e = float(nc @ t_end) > 1e-9           # the curve's end into the chord
+    convex_s = float(n_start @ tc) > 1e-9         # the chord into the curve's start
+
+    def hp(v):
+        C, n = at(v)
+        return C + width * n
+
+    def crossings(base):
+        """The parameters where the curve's offset crosses the chord's offset line (base on it), in curve order."""
+        def g(u):
+            return float((hp(u) - base) @ nc)
+        N = 600
+        us = [u0 + (u1 - u0) * i / N for i in range(N + 1)]
+        gs = [g(u) for u in us]
+        out = []
+        for i in range(N):
+            if (gs[i] >= 0) != (gs[i + 1] >= 0):
+                lo, hi, glo = us[i], us[i + 1], gs[i]
+                for _ in range(80):
+                    m = 0.5 * (lo + hi)
+                    gm = g(m)
+                    if (gm >= 0) == (glo >= 0):
+                        lo, glo = m, gm
+                    else:
+                        hi = m
+                out.append(0.5 * (lo + hi))
+        if not out:
+            raise ValueError("the offset of the curve does not meet the offset of the closing line")
+        return out
+
+    # a concave corner: the offsets meet where the curve's exact offset first crosses the chord's offset line seen
+    # from the other end (Alias 2027.1, F: near x 66.36, not at the crossing 81.13 nearer the corner), so the offset
+    # outline does not cross itself. Alias' point (66.36222, 1) is 0.011 mm off the exact offset, which runs nearly
+    # parallel to the line there: Surfcore's lies 0.1 mm further along (66.4617, 1), the foot likewise.
+    v_e = u1 if convex_e else crossings(A1 + width * nc)[0]
+    v_s = u0 if convex_s else crossings(A0 + width * nc)[-1]
+    M_e, M_s = hp(v_e), hp(v_s)
+    s_e, s_s = v_e, v_s                     # the feet of the perpendiculars from the miter points
+    if s_s >= s_e:
+        raise ValueError("the curve is too short for the bevel width")
+
+    def bez_line(a, b):
+        return [tuple(map(float, a + (b - a) * j / 3)) for j in range(4)]
+
+    def seg(pts, w_=None, L=None):
+        pts = [tuple(map(float, p)) for p in pts]
+        if L is None:
+            L = float(np.linalg.norm(np.subtract(pts[-1], pts[0])))
+        return (3, [0.0] * 4 + [1.0] * 4, pts, w_, L)
+
+    def piece(c, a, b):
+        """The curve between the actual parameters a and b."""
+        from .curveedit import split_many
+        eps = 1e-9 * (u1 - u0)
+        ps = split_many(c, [x for x in (a, b) if u0 + eps < x < u1 - eps])
+        return ps[1] if a > u0 + eps else ps[0]
+
+    def plen(c):
+        return float(sum(np.linalg.norm(np.subtract(p, q)) for p, q in zip(c[2], c[2][1:])))
+
+    def corner_pieces(c, n0, n1):
+        """Convex corner at c from offset direction n0 to n1: (inner seg, offset seg) pairs."""
+        out = []
+        if width <= 0:
+            return out
+        if corner != "ARC":
+            a, b = c + width * n0, c + width * n1
+            return [(seg([c] * 4, None, 0.0), seg(bez_line(a, b)))]
+        ang = float(np.arccos(np.clip(n0 @ n1, -1.0, 1.0)))
+        kk = max(1, int(np.ceil(ang / (np.pi / 2) - 1e-9)))
+        axis = np.cross(n0, n1)
+        axis = axis / np.linalg.norm(axis) if np.linalg.norm(axis) > 1e-12 else d
+        prev = n0
+        for s_ in range(1, kk + 1):
+            phi = ang * s_ / kk
+            nx = n0 * np.cos(phi) + np.cross(axis, n0) * np.sin(phi) + axis * np.dot(axis, n0) * (1 - np.cos(phi))
+            p0, p2 = c + width * prev, c + width * nx
+            cos_t = float(np.clip(prev @ nx, -1.0, 1.0))
+            p1 = c + width * (prev + nx) / (1.0 + cos_t)
+            w1 = float(np.sqrt((1.0 + cos_t) / 2.0))
+            q1 = (p0 + 2 * w1 * p1) / (1 + 2 * w1)
+            q2 = (2 * w1 * p1 + p2) / (1 + 2 * w1)
+            wq = (1 + 2 * w1) / 3
+            ws = [1.0, wq, wq, 1.0]
+            L = float(np.linalg.norm(p2 - p0))
+            out.append((seg([c] * 4, ws, L), seg([p0, q1, q2, p2], ws, L)))
+            prev = nx
+        return out
+
+    inner, outer = [], []
+
+    def add(pairs):
+        for a, b in pairs:
+            L = max(a[4], b[4], 1e-3 * max(width, 1e-9))
+            inner.append(a[:4] + (L,))
+            outer.append(b[:4] + (L,))
+
+    # the curve (between the feet), its offset by the refined hull
+    # the curve between the feet, refined as a closed curve's (Alias: the piece itself, not the whole curve)
+    main, moff = bevel_offset_hull(piece(crv, s_s, s_e), d, away * width, 0.1 / mm_per_unit())
+    L = max(plen(main), plen(moff))
+    add([((3, main[1], main[2], None, L), (3, moff[1], moff[2], None, L))])
+    # the corner at the curve's end
+    if convex_e:
+        add(corner_pieces(A1, n_end, nc))
+        e_line, e_off = A1, A1 + width * nc
+    else:
+        M = M_e
+        foot = A1 + tc * float((M - A1) @ tc)
+        tail = piece(crv, s_e, u1)
+        add([((3, tail[1], tail[2], None, plen(tail)), (3, tail[1], [tuple(M)] * len(tail[2]), None, 0.0)),
+             (seg([A1] * 4, None, 0.0), seg([M] * 4, None, 0.0)),
+             (seg(bez_line(A1, foot)), seg([M] * 4, None, 0.0))])
+        e_line, e_off = foot, M
+    # the chord back to the start
+    if convex_s:
+        s_line, s_off = A0, A0 + width * nc
+    else:
+        s_line, s_off = A0 + tc * float((M_s - A0) @ tc), M_s
+    add([(seg(bez_line(e_line, s_line)), seg(bez_line(e_off, s_off)))])
+    # the corner at the curve's start
+    if convex_s:
+        add(corner_pieces(A0, nc, n_start))
+    else:
+        head = piece(crv, u0, s_s)
+        add([(seg(bez_line(s_line, A0)), seg([s_off] * 4, None, 0.0)),
+             (seg([A0] * 4, None, 0.0), seg([s_off] * 4, None, 0.0)),
+             ((3, head[1], head[2], None, plen(head)), (3, head[1], [tuple(s_off)] * len(head[2]), None, 0.0))])
+    # both curves on the same knots and weights: the weights come from the outer (arcs), the inner has the same
+    wts = [o[3] for o in outer]
+    inner = [(a[0], a[1], a[2], w_, a[4]) for a, w_ in zip(inner, wts)]
+    return _concat(inner), _concat(outer)
+
+
 def _ins(c, u, insert_knot):
     r = insert_knot(c, u)
     return (r[0], [float(x) for x in r[1]], [tuple(map(float, p)) for p in r[2]], r[3])
 
 
 def bevel_pieces(crv, d, width, depth, extrude, double=True, corner="ARC", away=1.0):
-    """Alias' Bevel for one closed curve: [(name, SurfT)] and the cap loops (front, back). The front bevel runs
+    """Alias' Bevel for one curve (an open one closed by the line back to its start, as Alias): [(name, SurfT)]
+    and the cap loops (front, back). The front bevel runs
     from the curve (at 0) out to the offset at the depth, the extrusion along d on the offset, the back bevel
     (Double) from the offset back to the curve; total depth 2 x depth + extrude (Alias: 1 + 10 + 1 mm)."""
+    from .curveedit import _is_periodic
     d = np.asarray(d, dtype=np.float64)
+    closed = _is_periodic(crv) or np.linalg.norm(np.subtract(crv[2][0], crv[2][-1])) < 1e-9
+    if not closed and crv[0] == 1:          # Alias closes an open curve with the line back to its start
+        n = len(crv[2])
+        crv = (1, [0.0] + [float(i) for i in range(n + 1)] + [float(n)], list(crv[2]) + [crv[2][0]], None)
+        closed = True
     line = crv[0] == 1 and corner == "LINE"
-    if line:
+    if not closed:
+        inner, off = bevel_open(crv, d, width, away, corner)
+    elif line:
         inner, off = crv, miter_loop(crv, d, width, away)       # Alias: degree 1 stays degree 1, corners mitred
     elif crv[0] == 1:
         V = [np.asarray(p, dtype=np.float64) for p in crv[2]]
@@ -2114,7 +2318,7 @@ class SURFCORE_OT_bevel(bpy.types.Operator):
         from .surftools import _planar
         cs = picked_curves(context)
         if not cs:
-            self.report({'INFO'}, "Bevel: pick closed planar curves")
+            self.report({'INFO'}, "Bevel: pick planar curves (an open curve is closed by a line, as Alias)")
             return {'CANCELLED'}
         crvs = [world(o) for o in cs]
         allp = np.vstack([np.array(sc.curve_polyline(c, 8)) for c in crvs])

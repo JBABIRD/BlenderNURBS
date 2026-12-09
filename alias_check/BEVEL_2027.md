@@ -83,7 +83,7 @@ whole curve, then everything is measured again); splitting every failing span pe
 Surfcore v0.207.0 splits one span at a time (v0.206.0 split every failing span per round, right at width 1 only):
 the 26 knots and the offset CVs at width 5 as Alias to 5e-6 mm (smoke test).
 
-## F: an open curve (2026-12-08, recorded, not built)
+## F: an open curve (2026-12-08; built in v0.242.0)
 
 One cubic Bezier span (0,0) (30,-15) (60,10) (90,0), open, Bevel with the defaults: Alias closes it with the straight
 chord from the end back to the start and bevels that closed outline: FrontBevel 22 x 4 CVs, open in u, knots with
@@ -91,4 +91,15 @@ triple knots at 1.47228, 2, 2.061323, 2.586607, 4.061323, 4.090834 (range 0 .. 4
 (refined at 1.47228: (0,0) (22.08421,-11.0421) (44.16841,-0.40811) (66.25262,1.98327) ...) to (90,0), the corner
 there (repeated point), back along the chord y = 0 to (0,0) and the corner at (0,0); the offset row (z 1) follows
 the offset outline with a mitred / arc corner at each end of the chord ((66.36222, 1) for the chord's offset end,
-an arc around (0,0) from (0,1) to (-0.44721,-0.89443)). Surfcore does not close open curves for Bevel.
+an arc around (0,0) from (0,1) to (-0.44721,-0.89443)).
+
+Analysis (2026-12-09): the pieces are the curve cut at the foot (de Casteljau at t = 0.73614: (22.08421, -11.0421)
+= 0.73614 x (30, -15)), the fan at (90, 0) (curve tail, the corner itself, the line to the chord's foot
+(66.36222, 0)), the chord, two arcs of 76.7 degrees at (0, 0). The curve's exact offset crosses the chord's offset
+line y = 1 twice, at x 66.4617 (t 0.73728) and 81.1323 (t 0.90291); Alias takes the first (the offset outline then
+does not cross itself). Alias' miter point is 0.98936 mm from the curve along the foot's normal, i.e. 0.011 mm off
+the exact offset, which runs at 6 degrees to the line there, so the crossing moves 0.1 mm along x: Alias intersects
+an approximate offset (not its moved control polygon: that crosses at 66.937). The whole curve's moved control
+polygon misses the exact offset by 0.206 mm, yet the piece up to the foot is not refined: the refinement runs on
+the cut piece. Surfcore v0.242.0 (surfedit.bevel_open): this rule, the exact crossing; smoke test (foot and miter
+point within 0.12 mm, the rest to 2e-4 mm).
