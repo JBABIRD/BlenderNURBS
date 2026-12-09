@@ -37,7 +37,7 @@ pub use continuity::{curve_joint, surface_edge, EdgeReport, End, JointReport, Le
 pub use curve::NurbsCurve;
 pub use fit::{cv_curve, interpolate, Spacing};
 pub use degree::{curve_with_degree, surface_with_degree};
-pub use arc::{arc_three_points, circle_open, circle_periodic, circle_through, ellipse_periodic};
+pub use arc::{arc_three_points, bridge_arc, fillet_arc, circle_open, circle_periodic, circle_through, ellipse_periodic};
 pub use surface::{Edge, NurbsSurface};
 pub use vec3::Vec3;
 

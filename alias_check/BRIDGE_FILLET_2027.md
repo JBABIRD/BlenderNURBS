@@ -22,3 +22,23 @@ Surfcore v0.65.0 (tolerance 0.01 mm, Alias' construction tolerance): spans 1 x 1
 z min 43.00 (Rust test bridge_fillet_structure_matches_alias_2027). Still different: the highest CV
 (Alias 52.0004, Surfcore 51.86): the degree-5 approximation of the circular section differs (Alias'
 rule unknown); the contacts and the extent agree.
+
+## The section rule (Alias 2027.1, 2026-12-09)
+
+Rib built over the Alias MCP (walls x = 0 and x = 10, y 0..100, z 0..60; top z = 50, x -10..25), Bridge
+Fillet through the UI with the defaults (primary = wall x = 0, secondary = wall x = 10, bridge = top;
+Alias set Fillet Flip itself), then both walls tilted through history (x = k_a (z - 45) and
+x = 10 + k_b (z - 45)) and the section at y = 100 read over the API (`fillet_arc_2027.json`):
+
+- parallel walls: degree 5 x 5, 1 x 1 span, the semicircle of radius 5 with CVs (0, 45), (0, 48.1416),
+  (15 - 4 pi, 51.4292), (4 pi - 5, 51.4292), (10, 48.1416), (10, 45): the legs are exactly
+  r theta / 5 = pi, P2.x = 15 - 4 pi;
+- the rule: the quintic Hermite interpolant of the circle parametrized by arc length, position and first
+  derivative at t = 0, at t = t_b (the arc fraction of the contact with the bridge surface) and at t = 1.
+  It matches all 7 sections (sweeps 146.6 .. 241.9 degrees, t_b 0.403 .. 0.551) within 8e-8 mm. Unlike
+  the Surface Fillet's section, the ends are not G2 to the circle (curvature 0.986 / r on the
+  semicircle).
+
+Surfcore v0.217.0 (`bridge_arc` in surfcore/src/arc.rs; Rust test `bridge_arc_matches_alias_2027_1`): on
+the tapered rib above the highest CV is now 52.0031 (Alias 52.0004; before 51.86). Still different:
+Alias' CVs along the rib reach y = 100.1118 (Surfcore 100.0).

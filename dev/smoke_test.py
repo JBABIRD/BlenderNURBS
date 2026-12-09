@@ -4127,6 +4127,9 @@ def t_bridge_fillet():
         ok = (F[0], F[1]) == (5, 5) and max(max(x) for x in rows) < 0.2 and "radius 5" in new[0].get("sc_report", "")
         info = f"deg {F[0]}x{F[1]} {[tuple(round(v, 3) for v in x) for x in rows]} {new[0].get('sc_report')}"
     check("Bridge Fillet: full round on a tapered rib (walls, top), radius 5 to 7 mm, degree 5 x 5", ok, info)
+    if r == {'FINISHED'} and len(new) == 1:
+        zmax = max(q[2] for q in st.surface_world(new[0].name)[6]) / k
+        check("Bridge Fillet: section as Alias 2027.1 (highest CV z 52.0004 on the tapered rib)", abs(zmax - 52.0004) < 0.01, f"{zmax:.4f}")
 
 
 def t_panel_gap():

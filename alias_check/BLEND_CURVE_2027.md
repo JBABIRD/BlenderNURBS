@@ -142,3 +142,13 @@ Held-out spatial cases within 0.000001 mm, near-parallel within 0.000005 mm; fro
 (580.536437,10) (599.00321,6.094951) (620,26.926237) (620,42.886302) (620,60). At 90 degrees the tangent CVs sit at
 0.34227 and 0.65005 of the way to the corner (Relaxed: 0.39988, 0.71941). Tight's near-parallel blends stay short
 (no backward tangents). Surfcore v0.216.0: Blend Curve's Shape Type option.
+
+## Curve Degree 7 and 3 (2026-12-09, not built)
+
+Relaxed, Curve Degree 7, G2: one span, 8 CVs (two on each tangent line, P3 and P4 free in space). 22 planar and 12
+spatial positions (data under "degree7" in blend_curve_relaxed_2027.json; between (60,100)-(120,100) and (200,160)-(200,220):
+(120,100) (142.850099,100) (162.298095,100) (178.677192,109.022864) (187.969514,115.992106) (200,128.276429)
+(200,142.862426) (200,160)) fit a fixed quadratic form of the 8 CVs as well (fitted on 28, the other 6 spatial
+ones within 0.000001 mm; the fit leaves several null directions, so cases far from these may need more data).
+Curve Degree 3 with G2 gave 3 spans (6 CVs), but the second pick missed the line: not conclusive. Surfcore's blend
+degree still follows the continuities (G2 / G2: 5); a Curve Degree option is not built.
