@@ -22,6 +22,19 @@ The rule (unit radius, start (1, 0), tangent (0, 1), symmetric about the bisecto
 Before (v0.216.0) Surfcore fitted the arc by Gauss-Newton on the radial error: closer to the circle, but
 the legs were 0.5 .. 4 % shorter than Alias' (CVs up to 0.08 mm apart at radius 10, 120 degrees).
 
+## Curve Fillet
+
+Two lines built over the Alias MCP, Curve Fillet through the UI with its defaults (option file:
+mo_curve_fillet_center_radius 0.5 cm, degree 5, spans 1, history on), then the second line turned through
+history (phi = 30 .. 170 degrees between the lines) and the fillet `fillet` read over the API.
+
+The rule: the Surface Fillet's section (above) on a circle whose radius is scaled so that the curve's
+radius of curvature at its middle is the Center Radius: at 90 degrees the contacts lie 5.0006226 mm from
+the corner (the middle curvature of the section is 1.0001245 / r), at 30 degrees 5.0152652 mm / tan 15.
+All six fillets within 6.4e-8 mm of this rule. Surfcore v0.218.0 builds it (`curve_fillet` in
+surfcore/src/ops.rs, Rust test `curve_fillet_matches_alias_2027_1`; the operator's Radius default is now
+Alias' 5 mm, before 50 mm).
+
 ## Bridge Fillet
 
 See BRIDGE_FILLET_2027.md: a different rule (quintic Hermite interpolation, exact).

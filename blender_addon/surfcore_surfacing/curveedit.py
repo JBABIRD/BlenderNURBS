@@ -1876,11 +1876,13 @@ def curvature_fit(pts, degree, tol, knots, most):
 
 
 class SURFCORE_OT_curve_fillet(_Edit, bpy.types.Operator):
-    """Curve Fillet: an arc of a radius tangent to two picked curves (optionally trimming them)"""
+    """Curve Fillet: an arc tangent to two picked curves (optionally trimming them); as Alias, degree 5, one span,
+    the radius is the Center Radius (the radius of curvature in the middle of the fillet)"""
     bl_idname = "surfcore.curve_fillet"
     bl_label = "Fillet Curves"
     need = 2
-    radius: FloatProperty(name="Radius", default=0.05, min=1e-6, unit='LENGTH')
+    radius: FloatProperty(name="Radius", default=0.005, min=1e-6, unit='LENGTH',
+                          description="Center Radius: the fillet's radius of curvature in its middle (Alias' default 5 mm)")
     trim: BoolProperty(name="Trim", default=False)        # Alias: originals are not trimmed
     sc_view: VIEW_PROP
 

@@ -6,7 +6,7 @@
 //! Exact where the operation allows it (split, join, extend by extrapolation keep the
 //! shape); fitted otherwise (rebuild, offset), with the deviation measurable by the caller.
 
-use crate::arc::arc_three_points;
+use crate::arc::fillet_arc;
 use crate::basis::{basis_derivatives, find_span};
 use crate::curve::NurbsCurve;
 use crate::degree::{curve_with_degree, surface_with_degree};
@@ -437,10 +437,32 @@ pub fn curve_closest(c: &NurbsCurve, p: Vec3) -> f64 {
     c.closest_param(p)
 }
 
-/// Fillet arc of radius `r` between two curves lying in a plane with normal `normal`
-/// (Alias Curve Fillet default: degree 5, 1 span).
-/// Returns (arc, parameter on a, parameter on b) of the contact points.
+/// Fillet arc between two curves lying in a plane with normal `normal`, as Alias' Curve Fillet
+/// (defaults: degree 5, 1 span, Center Radius): the section of Alias' Surface Fillet (`fillet_arc`) on a
+/// circle scaled so that the curve's radius of curvature at its middle is `r` (measured in Alias 2027.1,
+/// alias_check/FILLET_ARC_2027.md). Returns (arc, parameter on a, parameter on b) of the contacts.
 pub fn curve_fillet(a: &NurbsCurve, b: &NurbsCurve, r: f64, normal: Vec3) -> Result<(NurbsCurve, f64, f64), Error> {
+    let mut rc = r;
+    let mut out = curve_fillet_circle(a, b, rc, normal)?;
+    for _ in 0..6 {
+        let (u0, u1) = out.0.domain();
+        let d = out.0.derivatives(0.5 * (u0 + u1), 2);
+        let k = d[1].cross(d[2]).norm() / d[1].norm().powi(3);
+        if !(k > 0.0) {
+            break;
+        }
+        let next = rc * r * k; // scale the circle so that the middle radius 1/k becomes r
+        if (next - rc).abs() <= 1e-12 * r {
+            break;
+        }
+        rc = next;
+        out = curve_fillet_circle(a, b, rc, normal)?;
+    }
+    Ok(out)
+}
+
+/// The fillet on a circle of radius `r` tangent to both curves (contacts, arc through the middle).
+fn curve_fillet_circle(a: &NurbsCurve, b: &NurbsCurve, r: f64, normal: Vec3) -> Result<(NurbsCurve, f64, f64), Error> {
     let nrm = normal.normalized(1e-300).ok_or_else(|| Error::Invalid("fillet needs a plane".into()))?;
     let sample = |c: &NurbsCurve, side: f64| -> Vec<(Vec3, f64)> {
         let (u0, u1) = c.domain();
@@ -478,7 +500,7 @@ pub fn curve_fillet(a: &NurbsCurve, b: &NurbsCurve, r: f64, normal: Vec3) -> Res
     let pb = b.point(ub);
     let mid_dir = ((pa - center) + (pb - center)).normalized(1e-300).ok_or_else(|| Error::Invalid("fillet: half circle".into()))?;
     let mid = center + mid_dir * r;
-    let arc = arc_three_points(pa, mid, pb, 5, 1)?;
+    let arc = fillet_arc(pa, mid, pb)?;
     Ok((arc, ua, ub))
 }
 
