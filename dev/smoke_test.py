@@ -1007,6 +1007,18 @@ def t_curve_close_alias():
         return out
     it1 = worst_row(np.array(se.planarize_hull(Sph, "U_AND_V", False, None, "CLOSEST", 1)[6]).reshape(5, 4, 3))
     it8 = worst_row(np.array(se.planarize_hull(Sph, "U_AND_V", False, None, "CLOSEST", 8)[6]).reshape(5, 4, 3))
+    # Check Deviation (Alias: "Maximum deviation is ..."): the largest distance on the same parameters
+    Ssh = (*Sph[:6], [(x, y, z + 3.0) for x, y, z in Sph[6]], None)
+    Spl = se.planarize_hull(Sph, "ALL_U", False, None, "ADAPTIVE")
+    dv = (se.surface_deviation(Sph, Sph), se.surface_deviation(Sph, Ssh), se.surface_deviation(Sph, Spl))
+    maxcv = float(np.abs(np.array(Spl[6]) - np.array(Sph[6])).max())
+    se.set_proxy([G0])
+    nprox = len(se._proxy["lines"])
+    se.set_proxy([])
+    prox_ok = nprox == 2 * (5 * 3 + 4 * 4) and se._proxy["lines"] == []
+    check("Planarize Hull Proxy Display: the original hull's 31 lines drawn, cleared again", prox_ok, nprox)
+    check("Planarize Hull Check Deviation: 0 for the same surface, 3 mm for a 3 mm shift, above 0 and below the largest CV "
+          "move after planarizing", dv[0] == 0.0 and abs(dv[1] - 3.0) < 1e-9 and 0 < dv[2] < maxcv * 3 ** 0.5, (dv, maxcv))
     check("Planarize Hull Single with two hulls on two surfaces: one plane through the first and last end CV; hull lines "
           "from picked CVs; U And V Iterations converge",
           flat2 < 1e-9 and fixed2 < 1e-12 and lines == ([("U", 2)], [("V", 1)], [("U", 1), ("U", 2)], [])

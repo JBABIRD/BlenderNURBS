@@ -1474,6 +1474,63 @@ def hull_lines(sel, nu, nv):
     return []
 
 
+def _mm(d):
+    """A length in scene units as Alias writes it in its prompts: mm, three decimals."""
+    from .units import mm_per_unit
+    return f"{d * mm_per_unit():.3f} mm"
+
+
+_proxy = {"lines": [], "handle": None}
+
+
+def _draw_proxy():
+    if not _proxy["lines"]:
+        return
+    import gpu
+    from gpu_extras.batch import batch_for_shader
+    shader = gpu.shader.from_builtin('POLYLINE_UNIFORM_COLOR')
+    batch = batch_for_shader(shader, 'LINES', {"pos": _proxy["lines"]})
+    gpu.state.depth_test_set('NONE')
+    shader.uniform_float("viewportSize", gpu.state.viewport_get()[2:])
+    shader.uniform_float("lineWidth", 1.5)
+    shader.uniform_float("color", (0.2, 0.9, 0.2, 1.0))
+    batch.draw(shader)
+
+
+def set_proxy(hulls):
+    """Planarize Hull's Proxy Display (Alias: the original hull drawn in green after the operation): the hull lines
+    of the given world CV grids (nu x nv x 3), shown until the tool runs again; [] clears it."""
+    lines = []
+    for H in hulls:
+        H = np.asarray(H, dtype=np.float64)
+        for i in range(H.shape[0]):
+            for j in range(H.shape[1]):
+                if j + 1 < H.shape[1]:
+                    lines += [tuple(H[i, j]), tuple(H[i, j + 1])]
+                if i + 1 < H.shape[0]:
+                    lines += [tuple(H[i, j]), tuple(H[i + 1, j])]
+    _proxy["lines"] = lines
+    if lines and _proxy["handle"] is None:
+        _proxy["handle"] = bpy.types.SpaceView3D.draw_handler_add(_draw_proxy, (), 'WINDOW', 'POST_VIEW')
+    try:
+        for win in bpy.context.window_manager.windows:
+            for area in win.screen.areas:
+                if area.type == 'VIEW_3D':
+                    area.tag_redraw()
+    except AttributeError:
+        pass
+
+
+def surface_deviation(A, B, n=24):
+    """The largest distance between two surfaces on the same parameters (an n x n grid over A's domain, ends
+    included): Alias' Check Deviation of Planarize Hull ("Maximum deviation is ...")."""
+    (u0, u1), (v0, v1) = domain(A)
+    uv = [(float(u), float(v)) for u in np.linspace(u0, u1, n) for v in np.linspace(v0, v1, n)]
+    a = np.array(_sc().surface_eval(A, uv)[0], dtype=np.float64)
+    b = np.array(_sc().surface_eval(B, uv)[0], dtype=np.float64)
+    return float(np.linalg.norm(a - b, axis=1).max())
+
+
 def planarize_common(hulls, view=None, project="ADAPTIVE"):
     """Planarize Hull Single with several hulls (Alias: Shift picks hull lines on several surfaces, all go onto
     one plane; its rule for that plane is not documented): the hull lines taken as one row in pick order (through
@@ -1561,6 +1618,11 @@ class SURFCORE_OT_planarize_hull(_SEdit, bpy.types.Operator):
         ("CLOSEST", "Closest point", "Each CV straight onto the plane (as Alias)"),
         ("BOUNDARY", "Closest boundary", "Each CV along its hull leg toward the nearer boundary row (as Alias)")],
         default="ADAPTIVE", description="Alias' Project Vector")
+    proxy_display: BoolProperty(name="Proxy Display", default=False,
+                                description="Draw the original hull in green until the tool runs again (Alias: off)")
+    check_deviation: BoolProperty(name="Check Deviation", default=False,
+                                  description="Report the largest deviation between the surface before and after "
+                                              "(Alias: off)")
     iterations: IntProperty(name="Iterations", default=1, min=1, max=50,
                             description="U And V: planarize U then V this many times (Alias: 1); V moves CVs that "
                                         "U made planar, so more passes converge")
@@ -1579,7 +1641,9 @@ class SURFCORE_OT_planarize_hull(_SEdit, bpy.types.Operator):
             lay.prop(self, "iterations")
         if self.kind != "SINGLE" and context.mode != 'EDIT_MESH':
             lay.prop(self, "include_edges")
-        lay.prop(self, "project")                         # prompts._prepare: runs in Edit Mode on the picked hull (Single)
+        lay.prop(self, "project")
+        lay.prop(self, "check_deviation")
+        lay.prop(self, "proxy_display")                         # prompts._prepare: runs in Edit Mode on the picked hull (Single)
 
     def _single(self, context, view):
         """The hulls picked in Edit Mode: one hull made planar on its own plane; several (Alias: Shift picks hull
@@ -1608,6 +1672,8 @@ class SURFCORE_OT_planarize_hull(_SEdit, bpy.types.Operator):
             self.report({'INFO'}, "Planarize Hull Single: pick a hull (Pick > Hull, Controls ON)")
             return {'CANCELLED'}
         news = planarize_common([(H, line) for _ob, _bm, H, line in found], view, self.project)
+        before = {ob.name: sworld(ob) for ob, *_r in found} if self.check_deviation else {}
+        set_proxy(list({ob.name: H for ob, _bm, H, _l in found}.values()) if self.proxy_display else [])
         touched = {}
         for (ob, bm, H, (dirn, idx)), Q in zip(found, news):
             nv = H.shape[1]
@@ -1618,8 +1684,11 @@ class SURFCORE_OT_planarize_hull(_SEdit, bpy.types.Operator):
             touched[ob.name] = ob
         for ob in touched.values():
             bmesh.update_edit_mesh(ob.data, loop_triangles=True, destructive=False)
-        self.report({'INFO'}, f"Planarize Hull: {len(found)} hull(s) made planar"
-                              + (" on one plane" if len(found) > 1 else ""))
+        msg = f"Planarize Hull: {len(found)} hull(s) made planar" + (" on one plane" if len(found) > 1 else "")
+        if before:
+            dev = max(surface_deviation(S0, sworld(touched[name])) for name, S0 in before.items())
+            msg += f"; maximum deviation is {_mm(dev)}"
+        self.report({'INFO'}, msg)
         return {'FINISHED'}
 
     def execute(self, context):
@@ -1630,8 +1699,20 @@ class SURFCORE_OT_planarize_hull(_SEdit, bpy.types.Operator):
         if self.kind == "SINGLE":
             self.report({'INFO'}, "Planarize Hull Single: pick a hull (Pick > Hull, Controls ON)")
             return {'CANCELLED'}
-        return self.each(context, lambda o: replace_surface(o, planarize_hull(sworld(o), self.kind, self.include_edges, view,
-                                                                              self.project, self.iterations)))
+        devs, olds = [], []
+
+        def one(o):
+            S0 = sworld(o)
+            olds.append(_hull(S0))
+            S1 = planarize_hull(S0, self.kind, self.include_edges, view, self.project, self.iterations)
+            replace_surface(o, S1)
+            if self.check_deviation:
+                devs.append(surface_deviation(S0, S1))
+        r = self.each(context, one)
+        set_proxy(olds if self.proxy_display else [])
+        if devs:
+            self.report({'INFO'}, f"Planarize Hull: maximum deviation is {_mm(max(devs))}")
+        return r
 
 
 class SURFCORE_OT_smooth_hull(_SEdit, bpy.types.Operator):
@@ -3344,5 +3425,8 @@ def register():
 
 
 def unregister():
+    if _proxy["handle"] is not None:
+        bpy.types.SpaceView3D.draw_handler_remove(_proxy["handle"], 'WINDOW')
+        _proxy["handle"], _proxy["lines"] = None, []
     for c in reversed(CLASSES):
         bpy.utils.unregister_class(c)
