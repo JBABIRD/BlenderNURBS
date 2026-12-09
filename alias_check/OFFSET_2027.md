@@ -380,3 +380,30 @@ Surfcore's own offset of kcc_b splits its two spans elsewhere than Alias (0.46 o
 known Automatic split rule), so its first leg and the move differ from Alias'; Alias' knots chain along the curves
 (0 .. 0.37478 .. 1.07262: a third of Surfcore's 1.1243 on the one-span curve, two thirds on the two-span one; not
 understood, Surfcore's start at the original's parameters).
+
+## Automatic: where Alias splits a span (data, 2026-12-09; rule still not found)
+
+Two one-span cubics whose 5 mm offset needs two spans (tolerance 0.1). With Surfcore's fit (6 samples per span,
+chord-ratio parameters, ends exact) the split in the original's parameter that reproduces Alias' CVs is sharp:
+- kcc_b (50,15) (70,5) (85,20) (100,0) (offset to n x t): Alias' CVs (52.23607, 19.47214) (59.92007, 15.66638)
+  (78.43086, 16.68464) (94.00926, 16.10727) (104, 3); split t = 0.4259 reproduces them within 0.0002 mm (0.42: 0.12
+  mm, 0.5: 1.6 mm off). Inflection at 0.4179, arc-length middle 0.494.
+- spl_a (0,0) (5,45) (70,40) (100,0): Alias' CVs (-4.96942, 0.55216) (-2.20927, 24.12645) (33.4679, 48.79603)
+  (86.90125, 25.86814) (104, 3), knots 0 / 0.528095 / 1.097537; split t = 0.4658 within 0.002 mm. Its one-span
+  offset deviates 0.110 mm (just over the tolerance).
+Not the middle, the inflection, the arc-length or offset-arc-length middle, the middle of the chord-ratio parameter
+(0.558 / 0.485), the one-span result's middle projected back (0.559 / 0.486), the place of the largest deviation
+(0.14 / 0.16), nor the minimum of the largest deviation, of their sum or of the least-squares residual (0.40 .. 0.42
+on the first). Surfcore still halves.
+
+## Surface Offset, Explicit: Max UV (Alias 2027.1, 2026-12-09)
+
+Test mx_a: bicubic 1 x 1, CVs x 0 / 33.3333 / 66.6667 / 100, y 0 / 20 / 40 / 60, z = zx + zy with zx 0 / 70 / 70 / 0 and
+zy 0 / 30 / 30 / 0; 5 mm, tolerance 0.1 (data: offset_maxuv_2027.json). Automatic: 3 x 3, u knots 0 0.4999476
+0.6493392 1, v knots 0 0.4999521 0.759042 1. Explicit, degrees 3 / 3, spans Max UV: Max 1 gives 1 x 1, Max 2 gives
+2 x 2 (knots 0 0.5 1), Max 3 and Max 8 give the Automatic result. So Max UV is the Automatic refinement capped at
+Max spans per direction (as the curve offset's Spans Max). Options restored (spans Explicit, Max 1, Automatic).
+
+Surfcore v0.237.0: Max UV (Max 2 within 0.001 mm of Alias' 25 CVs; smoke test). Its Automatic on this patch splits
+the other half than Alias (the patch is symmetric, so both halves have the same worst deviation; Alias also does not
+split at the middle of the span: 0.649 / 0.759, Surfcore halves): 3 x 3 as Alias but other knots, not compared further.
