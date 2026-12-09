@@ -5080,6 +5080,37 @@ def t_profile_alias():
         ok = S[4] == 4 and S[0] == 3 and float(np.abs(G[1][1] - (248.304842, 100, 142.256365)).max()) < 6e-3
         info = (S[:2], S[4:6], G[1][1].round(4).tolist())
     check("Profile operator: Alias' surface (U along the path, CV (1, 1) within 0.006 mm)", ok, info)
+    # Alias 2027.1 (2026-12-09): a profile away from the path's start (plane x = 20) on path 2: attached where the
+    # path crosses its plane; Frame travel Parallel exact, Radial within the one-span fit's 0.006 mm
+    off = (3, [0, 0, 0, 0, 1, 1, 1, 1], [(20 * k, y * k, z * k) for y, z in ((50, 30), (150, 130), (250, 130), (350, 30))], None)
+    path2 = (3, [0, 0, 0, 0, 1, 1, 1, 1], [(x * k, 0.0, z * k) for x, z in ((0, 0), (150, 80), (450, -20), (600, 30))], None)
+    par = [[0, 50, 20.71576], [0, 150, 120.71576], [0, 250, 120.71576], [0, 350, 20.71576], [150, 50, 100.71576],
+           [150, 150, 200.71576], [150, 250, 200.71576], [150, 350, 100.71576], [450, 50, 0.71576], [450, 150, 100.71576],
+           [450, 250, 100.71576], [450, 350, 0.71576], [600, 50, 50.71576], [600, 150, 150.71576], [600, 250, 150.71576],
+           [600, 350, 50.71576]]
+    rad = [[-2.226155, 50.0, 20.595798], [-12.972346, 150.0, 120.016718], [-12.972346, 250.0, 120.016718],
+           [-2.226155, 350.0, 20.595798], [163.053707, 50.0, 99.174915], [226.06712, 150.0, 191.736888],
+           [226.06712, 250.0, 191.736888], [163.053707, 350.0, 99.174915], [463.086891, 50.0, -2.933293],
+           [526.260492, 150.0, 79.45185], [526.260492, 250.0, 79.45185], [463.086891, 350.0, -2.933293],
+           [601.253303, 50.0, 50.677812], [607.303302, 150.0, 150.494632], [607.303302, 250.0, 150.494632],
+           [601.253303, 350.0, 50.677812]]
+    res = []
+    for frame, want, tol in (("PARALLEL", par, 1e-4), ("RADIAL", rad, 7e-3)):
+        Sx = st._profile_piece(sc, [off, path2], {"profiles": 1, "rule": "ALIAS2027B", "frame": frame})
+        G = np.array(Sx[6], float) / k
+        e = float(np.abs(G - np.array(want, float)).max()) if G.shape == (16, 3) else 1e9
+        res.append((frame, Sx[4], Sx[5], round(e, 6), e < tol))
+    check("Profile as Alias: a profile away from the path's start, Frame travel Parallel (exact) and Radial (0.007 mm)",
+          all(x[4] for x in res), res)
+    pick([pr, pa])
+    r, new = _new_surface(bpy.ops.surfcore.profile, frame_travel="PARALLEL")
+    ok, info = r == {'FINISHED'} and len(new) == 1, (r, [o.name for o in new])
+    if ok:
+        S = st.surface_world(new[0].name)
+        G = np.array(S[6]).reshape(S[4], S[5], 3) / k
+        ok = S[4] == 4 and float(np.abs(G[1][1] - (200, 100, 150)).max()) < 1e-6
+        info = (S[4:6], G[1][1].round(4).tolist())
+    check("Profile operator, Frame travel Parallel: the profile translated along the path (CV (1, 1) = (200, 100, 150))", ok, info)
 
 
 def t_panel_gap_alias():

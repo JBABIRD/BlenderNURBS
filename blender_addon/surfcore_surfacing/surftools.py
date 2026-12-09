@@ -654,13 +654,123 @@ def _profile_piece(sc, curves, spec):
     n = spec.get("profiles", 1)
     prof, pj = _join_chain(sc, curves[:n])
     path, qj = _join_chain(sc, curves[n:])
+    if spec.get("rule") == "ALIAS2027B":        # v0.222.0: the profile placed where the path crosses its plane
+        prof = _profile_on_path_start(sc, prof, path, spec.get("frame", "RADIAL"))
+        if spec.get("frame") == "PARALLEL" and prof[3] is None and path[3] is None:
+            S = _profile_parallel(sc, prof, path)
+            i, j = spec.get("piece", (0, 0))
+            return _transposed(_piece_of(sc, _piece_of(sc, S, "u", pj, i), "v", qj, j))
     S = sc.surface_rail1(prof, path, 1.0)
-    alias = spec.get("rule") == "ALIAS2027"     # v0.211.0 (alias_check/PROFILE_2027.md); older builds unchanged
+    alias = spec.get("rule") in ("ALIAS2027", "ALIAS2027B")   # v0.211.0 (alias_check/PROFILE_2027.md); older builds unchanged
     if alias and len(set(path[1][path[0]:len(path[1]) - path[0]])) == 2:
         S = _profile_single_span(sc, prof, path, S)
     i, j = spec.get("piece", (0, 0))
     S = _piece_of(sc, _piece_of(sc, S, "u", pj, i), "v", qj, j)
     return _transposed(S) if alias else S       # Alias: U along the path
+
+
+def _path_frames(sc, path, ts):
+    """Points, unit tangents and rotation-minimizing frames (columns tangent, r, t x r) of `path` at the
+    parameters `ts` (in order, either direction), by double reflection (Wang et al.) from the first."""
+    X, Tg = [], []
+    for t in ts:
+        d = sc.curve_eval(path, float(t), 1)
+        X.append(np.array(d[0], float))
+        Tg.append(np.array(d[1], float) / np.linalg.norm(d[1]))
+    r = np.cross(Tg[0], (1.0, 0.0, 0.0) if abs(Tg[0][0]) < 0.9 else (0.0, 1.0, 0.0))
+    r /= np.linalg.norm(r)
+    frames = [np.column_stack([Tg[0], r, np.cross(Tg[0], r)])]
+    for k in range(len(ts) - 1):
+        v1 = X[k + 1] - X[k]
+        c1 = float(v1 @ v1)
+        if c1 < 1e-300:
+            frames.append(frames[-1])
+            continue
+        rl = r - (2.0 / c1) * float(v1 @ r) * v1
+        tl = Tg[k] - (2.0 / c1) * float(v1 @ Tg[k]) * v1
+        v2 = Tg[k + 1] - tl
+        c2 = float(v2 @ v2)
+        r = rl - (2.0 / c2) * float(v2 @ rl) * v2 if c2 > 1e-300 else rl
+        r = r - Tg[k + 1] * float(r @ Tg[k + 1])
+        r /= np.linalg.norm(r)
+        frames.append(np.column_stack([Tg[k + 1], r, np.cross(Tg[k + 1], r)]))
+    return X, Tg, frames
+
+
+def _profile_anchor(sc, prof, path):
+    """Alias 2027.1's Profile anchor (alias_check/PROFILE_2027.md, 2026-12-09): the path parameter where the path
+    crosses the plane of a planar profile (the crossing nearest the profile's start); otherwise the path's point
+    nearest the profile's start."""
+    deg, kn = path[0], path[1]
+    ta, tb = float(kn[deg]), float(kn[-deg - 1])
+    Q = np.array(prof[2], float)
+    q0 = Q[0]
+    ts = np.linspace(ta, tb, 801)
+    X = np.array([sc.curve_eval(path, float(t), 0)[0] for t in ts], float)
+    size = max(float(np.ptp(Q, axis=0).max()), float(np.ptp(X, axis=0).max()), 1e-300)
+    c = Q.mean(axis=0)
+    _u, s, vt = np.linalg.svd(Q - c)
+    nrm = vt[-1]
+    roots = []
+    if len(Q) >= 3 and float(np.abs((Q - c) @ nrm).max()) <= 1e-9 * size and s[1] > 1e-9 * size:
+        f = (X - c) @ nrm
+        for k in range(len(ts)):
+            if abs(f[k]) <= 1e-12 * size:
+                roots.append(float(ts[k]))
+            elif k + 1 < len(ts) and f[k] * f[k + 1] < 0 and abs(f[k + 1]) > 1e-12 * size:
+                a, b, fa = float(ts[k]), float(ts[k + 1]), float(f[k])
+                for _ in range(80):
+                    m = 0.5 * (a + b)
+                    fm = float((np.array(sc.curve_eval(path, m, 0)[0], float) - c) @ nrm)
+                    if fa * fm <= 0:
+                        b = m
+                    else:
+                        a, fa = m, fm
+                roots.append(0.5 * (a + b))
+    if roots:
+        return min(roots, key=lambda t: float(np.linalg.norm(np.array(sc.curve_eval(path, t, 0)[0], float) - q0)))
+    k = int(np.argmin(np.linalg.norm(X - q0, axis=1)))
+    a, b = float(ts[max(k - 1, 0)]), float(ts[min(k + 1, len(ts) - 1)])
+    dist = lambda t: float(np.linalg.norm(np.array(sc.curve_eval(path, t, 0)[0], float) - q0))
+    for _ in range(100):                        # golden section
+        m1, m2 = b - 0.618034 * (b - a), a + 0.618034 * (b - a)
+        if dist(m1) < dist(m2):
+            b = m2
+        else:
+            a = m1
+    return 0.5 * (a + b)
+
+
+def _profile_on_path_start(sc, prof, path, frame):
+    """The profile moved to where it would sit at the path's start: Alias attaches it at the anchor
+    (`_profile_anchor`) and sweeps the whole path; Radial carries it back on the rotation-minimizing frame,
+    Parallel only translates it. A profile through the path's start is unchanged."""
+    deg, kn = path[0], path[1]
+    ta = float(kn[deg])
+    t0 = _profile_anchor(sc, prof, path)
+    X0 = np.array(sc.curve_eval(path, ta, 0)[0], float)
+    Xa = np.array(sc.curve_eval(path, t0, 0)[0], float)
+    if abs(t0 - ta) <= 1e-12 * max(1.0, abs(float(kn[-deg - 1]) - ta)):
+        return prof
+    Q = np.array(prof[2], float) - Xa
+    if frame == "PARALLEL":
+        M = np.eye(3)
+    else:
+        _X, _T, F = _path_frames(sc, path, np.linspace(t0, ta, 1201))
+        M = F[-1] @ F[0].T
+    pts = [tuple(map(float, X0 + M @ q)) for q in Q]
+    return (prof[0], prof[1], pts, prof[3])
+
+
+def _profile_parallel(sc, prof, path):
+    """Profile with Frame travel Parallel (Alias 2027.1, exact): the profile translated along the path, CV
+    (j, i) = profile CV j + path CV i - path start (the profile already moved to the path's start). Layout as
+    surface_rail1 (U the profile, V the path)."""
+    Q = np.array(prof[2], float)
+    P = np.array(path[2], float)
+    X0 = np.array(sc.curve_eval(path, float(path[1][path[0]]), 0)[0], float)
+    pts = [tuple(map(float, q + p - X0)) for q in Q for p in P]
+    return (prof[0], path[0], list(prof[1]), list(path[1]), len(Q), len(P), pts, None)
 
 
 def _profile_single_span(sc, prof, path, S):
@@ -1294,6 +1404,10 @@ class SURFCORE_OT_profile(_CurveTool, bpy.types.Operator):
 
     profiles: IntProperty(name="Profile curves", default=1, min=1, max=32,
                           description="How many of the picked curves (the first ones) form the profile; the rest is the path")
+    frame_travel: EnumProperty(name="Frame travel", default="RADIAL",
+                               items=[("RADIAL", "Radial", "Alias' default: the profile turns with the path (rotation-minimizing frame)"),
+                                      ("PARALLEL", "Parallel", "The profile keeps its orientation: translated along the path")],
+                               description="Alias' Frame travel")
 
     def execute(self, context):
         cs = _input_curves(context)
@@ -1303,8 +1417,9 @@ class SURFCORE_OT_profile(_CurveTool, bpy.types.Operator):
         names = [o.name for o in cs]
         npath = len(cs) - self.profiles
         groups = [[cs[0], i, j] for i in range(self.profiles) for j in range(npath)]
-        return self.run(context, lambda g: {"tool": "PROFILE", "rule": "ALIAS2027", "curves": names,
-                                            "profiles": self.profiles, "piece": [g[1], g[2]]}, "profile", groups)
+        return self.run(context, lambda g: {"tool": "PROFILE", "rule": "ALIAS2027B", "curves": names,
+                                            "profiles": self.profiles, "frame": self.frame_travel,
+                                            "piece": [g[1], g[2]]}, "profile", groups)
 
 
 CONT_ITEMS = [("G0", "G0 Position", ""), ("G1", "G1 Tangent", ""), ("G2", "G2 Curvature", "")]
