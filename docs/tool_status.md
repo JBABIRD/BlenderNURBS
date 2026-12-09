@@ -1,6 +1,6 @@
 # Surfcore tool status
 
-Every tool of the Alias-style palette and the foundations, 238 in all, as of **v0.217.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
+Every tool of the Alias-style palette and the foundations, 238 in all, as of **v0.218.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
 
 ![status of all tools](status/summary.svg)
 
@@ -12,7 +12,7 @@ Every tool of the Alias-style palette and the foundations, 238 in all, as of **v
 | 🟧 | Partly built | 70 |
 | 🟥 | Not built | 1 |
 
-108 tools are compared with Alias 2027 (the reference data is in [alias_check](../alias_check)).
+109 tools are compared with Alias 2027 (the reference data is in [alias_check](../alias_check)).
 
 Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) · [Curves](#curves) · [Keypoint Curves](#keypoint-curves) · [Blend Curves](#blend-curves) · [Curve Edit](#curve-edit) · [Object Edit](#object-edit) · [Surfaces](#surfaces) · [Surface Edit](#surface-edit) · [Mesh](#mesh) · [Construction](#construction) · [Locators](#locators) · [Evaluate](#evaluate)
 
@@ -125,7 +125,7 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟢 | New CV Curve |  |  | New CV Curve and New Edit Point Curve (Alias defaults, checked against Alias to 4 decimals). |
 | 🟢 | New Edit Point Curve |  |  | New CV Curve and New Edit Point Curve (Alias defaults, checked against Alias to 4 decimals). |
 | 🟧 | New Sketch Curve | 0.26.0 |  | New Sketch Curve (v0.26.0): workspace tool, drag to draw on the construction plane; fitted with Alias' option defaults (Curve Degree 3, Tolerance 3 mm, Maximum Spans 2; pivot at the first CV): the fewest uniform spans within the tolerance. Alias gave degree 3, 2 spans for an ... |
-| 🟢 | Curve Fillet |  |  | Curve Fillet: degree 5, 1 span, curves not trimmed by default (checked in Alias); trimming is an option. |
+| 🟢 | Curve Fillet | 0.218.0 | [FILLET_ARC_2027.md](../alias_check/FILLET_ARC_2027.md) | Curve Fillet: degree 5, 1 span, curves not trimmed by default (checked in Alias); trimming is an option. Since v0.218.0 Alias' section and Center Radius (default 5 mm): CVs within 1e-4 mm of Alias' (alias_check/FILLET_ARC_2027.md). |
 | 🟢 | Freeform Curve Blend | 0.165.0 | [FREEFORM_CURVE_BLEND_2027.md](../alias_check/FREEFORM_CURVE_BLEND_2027.md) | Freeform Curve Blend (v0.34.0; v0.165.0 rebuilt after Alias 2027.1, alias_check/FREEFORM_CURVE_BLEND_2027.md): workspace tool: click the first curve, then the second; as in Alias the blend joins the middles of the two curves (parameter 0.5, wherever they are clicked; Blend ... |
 | 🟢 | Circle |  |  | Circle: periodic, degree 5, 12 spans; matches Alias' CVs. |
 | 🟢 | New Curve on Surface | 0.182.0 | [NEW_COS_2027.md](../alias_check/NEW_COS_2027.md) | New Curve on Surface (v0.27.0): workspace tool; click points on a surface, Backspace, Enter. Alias' options Curve Degree 3 (1), Knot Spacing Chord (Uniform). The curve is interpolated in the surface's (u, v), stored as an exact uv polyline plus a 3D curve within the position ... |

@@ -172,3 +172,29 @@ fn insert_knot_keeps_surface() {
     assert_eq!(k.count_v, s.count_v + 1);
     assert!(k.point(0.4, 0.6).distance(s.point(0.4, 0.6)) < 1e-12);
 }
+
+#[test]
+fn curve_fillet_matches_alias_2027_1() {
+    // Alias 2027.1 Curve Fillet with its defaults (Center Radius 5 mm, degree 5, 1 span) between the
+    // lines (100,0)-(0,0) and (0,0)-(100 cos phi, 100 sin phi), turned through history and read over
+    // the Alias API (alias_check/FILLET_ARC_2027.md): the fillet's six CVs (x, y) for each phi.
+    let alias: [(f64, [(f64, f64); 6]); 6] = [
+        (30.0, [(18.7172246, 0.0), (15.8918098, 0.0), (13.4394448, 1.9896678), (12.6337345, 4.9966196), (13.762711, 7.9459049), (16.209592, 9.3586123)]),
+        (60.0, [(8.6666581, 0.0), (6.4711893, 0.0), (4.4469699, 1.2041305), (3.2662925, 3.2491236), (3.2355946, 5.6042143), (4.3333291, 7.5055461)]),
+        (90.0, [(5.0006226, 0.0), (3.3883889, 0.0), (1.8428749, 0.6497435), (0.6497435, 1.8428749), (0.0, 3.3883889), (0.0, 5.0006226)]),
+        (120.0, [(2.8867818, 0.0), (1.8274995, 0.0), (0.7869375, 0.2805168), (-0.1505341, 0.8217662), (-0.9137497, 1.582661), (-1.4433909, 2.5000263)]),
+        (150.0, [(1.3397462, 0.0), (0.8146486, 0.0), (0.2918176, 0.0689319), (-0.2182556, 0.2056056), (-0.7055064, 0.4073243), (-1.1602542, 0.6698731)]),
+        (170.0, [(0.4374433, 0.0), (0.262855, 0.0), (0.0883498, 0.0076203), (-0.0856844, 0.0228463), (-0.2588616, 0.0456443), (-0.4307976, 0.0759612)]),
+    ];
+    for (phi, cvs) in alias {
+        let (c, s) = (phi.to_radians().cos(), phi.to_radians().sin());
+        let a = NurbsCurve::bezier(vec![v(100.0, 0.0, 0.0), v(0.0, 0.0, 0.0)]).unwrap();
+        let b = NurbsCurve::bezier(vec![v(0.0, 0.0, 0.0), v(100.0 * c, 100.0 * s, 0.0)]).unwrap();
+        let (arc, _, _) = curve_fillet(&a, &b, 5.0, v(0.0, 0.0, 1.0)).unwrap();
+        assert_eq!((arc.degree, arc.points.len()), (5, 6));
+        for (k, q) in cvs.iter().enumerate() {
+            let d = arc.points[k].distance(v(q.0, q.1, 0.0));
+            assert!(d < 1e-4, "phi {phi}, CV {k}: {d} mm from Alias");
+        }
+    }
+}
