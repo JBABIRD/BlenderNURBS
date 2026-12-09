@@ -268,7 +268,7 @@ def st_deploy(a, local):
     say(f"  {n} files copied to the extension folder")
     out = blender(RELOAD).strip()
     say("  " + out)
-    if not out.startswith("ENABLED"):
+    if not (out.splitlines() or [""])[-1].startswith("ENABLED"):     # a notice may come first
         raise Failed("add-on not reloaded (a Surfcore modal tool still running? finish it first)")
 
 
@@ -337,6 +337,14 @@ def st_github(a, local):
     if git("status", "--porcelain", cwd=clone).strip():
         raise Failed(f"the clone has uncommitted changes: {clone}")
     git("pull", "--ff-only", "origin", BRANCH, cwd=clone)
+
+    # the README's status line names the version being published (it stood at v0.120.0 for 120 releases)
+    rd = ROOT / "README.md"
+    rtext = rd.read_text(encoding="utf-8")
+    rnew = re.sub(r"^Status: v\d+\.\d+\.\d+", f"Status: v{v}", rtext, count=1, flags=re.M)
+    if rnew != rtext:
+        rd.write_text(rnew, encoding="utf-8", newline="\n")
+        say(f"  README.md: status line set to v{v}")
 
     changed, new = [], []
     for rel in publish_list():

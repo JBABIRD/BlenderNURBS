@@ -5,14 +5,31 @@ names, option defaults, picking and mouse behaviour, so that Class-A style model
 like in Alias. Alias is used only as a reference (results compared side by side); no Alias code or
 files are part of this project.
 
-Status: v0.120.0, Windows x64. Tools include curves (CV / EP, keypoints, sketch, curve on
-surface, edit, align G0–G3), surfaces (rail, skin, draft, extrude, revolve, square, multi blend,
-fillets, flange, tube, panel gap ...), surface edit (trim / untrim / trim convert as in Alias,
-intersect, project, offset, extend, rebuild), evaluation (continuity, curvature, zebra, gap check,
-deviation), IGES / STEP import, IGES export with structure, marking menus. The full list with status
-is in [docs/alias-tool-catalogue.md](docs/alias-tool-catalogue.md); the status of every tool as cards, green
-(built and checked against Alias) to red (not built), is in [docs/tool_status.md](docs/tool_status.md),
-regenerated for every release.
+Status: v0.241.0, Windows x64. Many tools are compared with Alias 2027.1 result by result (CVs,
+knots, degrees and spans read from both programs; the reference values are in `alias_check/`).
+
+- **Curves:** CV / EP, keypoint curves (lines, arcs, circles, rectangles ...), sketch, text, curve
+  on surface; blend curve (degree 1 to 7, G0–G3) and freeform curve blend; offset (connected curves,
+  blends, cusps, curves on surface); fillet, trim (Geometry / Range, projected cutters), section,
+  rebuild, fit, duplicate, project tangent, stretch, transform curve, edit points.
+- **Surfaces:** rail, skin, profile, draft, extrude, revolve, square, multi blend (3 to n sides),
+  surface fillet (constant and variable), bridge fillet, symmetric fillet, ball corner, fillet and
+  tube flange, freeform and profile blend, panel gap, tubular offset, stitch and seam.
+- **Surface and object edit:** trim surface as in Alias (projection, intersection, Keep / Discard /
+  Divide), untrim, trim convert, intersect, project, surface offset (walls, continuity, explicit
+  control), extend, rebuild, align, attach / detach, planarize hull, geometry mapping, arrays,
+  shell stitch and shell booleans, place, mirror.
+- **Evaluation:** continuity, deviation, curvature combs, zebra, isophotes, iso-angle, orientation,
+  curvature evaluation and draft angle shades, gap check, locators, mass properties.
+- **Mesh palette:** NURBS to mesh, cut, merge, project, collar, patch, bridge, edge
+  reconstruction, positioning, cloud to mesh.
+- **Exchange:** IGES / STEP import; IGES export with levels, groups, colours and shells as B-rep.
+- **Working like Alias:** the palette, marking menus, picking while a tool waits, mouse transforms,
+  snapping, Controls ON/OFF, status-bar prompts, a floating Tool Options window.
+
+The full list with status is in [docs/alias-tool-catalogue.md](docs/alias-tool-catalogue.md); the
+status of every tool as cards, green (built and checked against Alias) to red (not built), is in
+[docs/tool_status.md](docs/tool_status.md), regenerated for every release.
 
 [![tool status](docs/status/summary.svg)](docs/tool_status.md)
 
