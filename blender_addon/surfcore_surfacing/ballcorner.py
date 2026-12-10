@@ -510,6 +510,9 @@ class SURFCORE_OT_ball_corner(bpy.types.Operator):
                            description="Spans along the sides are added until the surface is tangent within 0.1 deg")
     trim: BoolProperty(name="Trim Primary", default=True,
                        description="Trim the primary and the two fillets at the new surface's edges (Alias: on)")
+    build_surface: BoolProperty(name="Build Surface", default=True,
+                                description="Off: the surface is not kept, only the hole is cut (the primary and "
+                                            "the fillets trimmed; Alias' Build Surface, default on)")
 
     @classmethod
     def poll(cls, context):
@@ -524,6 +527,7 @@ class SURFCORE_OT_ball_corner(bpy.types.Operator):
         row.prop(self, "end_ratio")
         lay.prop(self, "max_spans")
         lay.prop(self, "trim")
+        lay.prop(self, "build_surface")
 
     def execute(self, context):
         from . import create_cage, rebuild_display, remember_selection, sc
@@ -550,6 +554,13 @@ class SURFCORE_OT_ball_corner(bpy.types.Operator):
             retrim_inputs(ob, json.loads(ob[BUILD_KEY])["retrim"], contacts)
         for o in context.selected_objects:
             o.select_set(False)
+        if not self.build_surface:              # Alias: Build Surface off: only the hole (the trims stay, no history)
+            for ch in list(ob.children):
+                bpy.data.objects.remove(ch, do_unlink=True)
+            bpy.data.objects.remove(ob, do_unlink=True)
+            remember_selection(context.view_layer)
+            self.report({'INFO'}, "Ball Corner: the hole is cut, no surface built (Build Surface off)")
+            return {'FINISHED'}
         ob.select_set(True)
         context.view_layer.objects.active = ob
         remember_selection(context.view_layer)
