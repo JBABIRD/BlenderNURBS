@@ -813,12 +813,33 @@ def _sblends_using(name):
     return out
 
 
+def _crowned_g0_blend(A, ea, B, eb, crown):
+    """Freeform Blend with G0 on both sides and a crown (Alias 2027 help, Surface Tool Common Parameters: Crown
+    Options apply to Freeform Blend G0 on both sides): the ruled surface between the two edges (V0 on the first,
+    V1 on the second) with Skin's crown."""
+    import numpy as np
+    from .curveedit import _reverse_curve
+    from .edges import edge_curve
+    from .surftools import crown_surface
+    ca, cb = edge_curve(A, ea), edge_curve(B, eb)
+    pa = [np.array(sc.curve_eval(ca, t, 0)[0]) for t in (ca[1][ca[0]], ca[1][-ca[0] - 1])]
+    pb = [np.array(sc.curve_eval(cb, t, 0)[0]) for t in (cb[1][cb[0]], cb[1][-cb[0] - 1])]
+    if np.linalg.norm(pa[0] - pb[0]) + np.linalg.norm(pa[1] - pb[1]) > \
+            np.linalg.norm(pa[0] - pb[1]) + np.linalg.norm(pa[1] - pb[0]):
+        cb = _reverse_curve(cb)
+    return crown_surface(sc.surface_skin([ca, cb]), crown)
+
+
 def make_or_update_sblend(ob, link):
     a, b = bpy.data.objects.get(link["a"]), bpy.data.objects.get(link["b"])
     if not (is_surface(a) and is_surface(b)):
         raise ValueError("a source surface of this blend is missing")
-    res = sc.blend_surface(surface_tuple(a, True), link["edge_a"], surface_tuple(b, True), link["edge_b"],
-                           link["la"], link["lb"], link.get("ta", 1.0), link.get("tb", 1.0))
+    if link.get("crown") and link["la"] == link["lb"] == "G0":
+        res = _crowned_g0_blend(surface_tuple(a, True), link["edge_a"], surface_tuple(b, True), link["edge_b"],
+                                link["crown"])
+    else:
+        res = sc.blend_surface(surface_tuple(a, True), link["edge_a"], surface_tuple(b, True), link["edge_b"],
+                               link["la"], link["lb"], link.get("ta", 1.0), link.get("tb", 1.0))
     if ob is None:
         ob = create_cage("Blend Surface", res, a.users_collection)
     else:
@@ -1579,10 +1600,28 @@ class SURFCORE_OT_blend_surface(bpy.types.Operator):
     tangent_a: FloatProperty(name="Tangent scale first", default=1.0, min=0.05, max=20.0)
     tangent_b: FloatProperty(name="Tangent scale active", default=1.0, min=0.05, max=20.0)
     live: BoolProperty(name="Keep live (history)", default=True)
+    crown_mode: EnumProperty(name="Crown Mode", default="OFF", items=[
+        ("OFF", "Off", "No crown (Alias' default)"),
+        ("PROPORTIONAL", "Proportional", "G0 on both sides: crown height as a fraction of the width"),
+        ("ABSOLUTE", "Absolute", "G0 on both sides: crown height as a length")])
+    crown_proportional: FloatProperty(name="Crown Height", default=0.0, min=-1.0, max=1.0, precision=3,
+                                      description="Proportional: the crown height as a fraction of the width "
+                                                  "(Alias' default 0)")
+    crown_absolute: FloatProperty(name="Crown Height", default=0.0, unit='LENGTH',
+                                  description="Absolute: the crown height (Alias' default 0)")
+    crown_flip: BoolProperty(name="Crown Flip", default=False, description="The crown on the other side")
 
     @classmethod
     def poll(cls, context):
         return SURFCORE_OT_align.poll(context)
+
+    def draw(self, context):
+        lay = self.layout
+        for p in ("continuity_a", "continuity_b", "edge_a", "edge_b", "tangent_a", "tangent_b", "live"):
+            lay.prop(self, p)
+        if self.continuity_a == self.continuity_b == "G0":
+            from .surftools import draw_crown
+            draw_crown(self, lay)
 
     def execute(self, context):
         b = context.active_object
@@ -1595,6 +1634,11 @@ class SURFCORE_OT_blend_surface(bpy.types.Operator):
             eb = xb if eb == "AUTO" else eb
         link = {"a": a.name, "edge_a": ea, "b": b.name, "edge_b": eb, "la": self.continuity_a,
                 "lb": self.continuity_b, "ta": self.tangent_a, "tb": self.tangent_b}
+        if self.continuity_a == self.continuity_b == "G0":
+            from .surftools import crown_spec
+            cr = crown_spec(self)
+            if cr:
+                link["crown"] = cr
         global _busy
         _busy = True
         try:
