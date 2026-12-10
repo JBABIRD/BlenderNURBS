@@ -214,6 +214,10 @@ def build(face_loops, evaluate, tol, diag=None):
                 l2 = float(np.linalg.norm(d2))
                 if l2 <= eps0 or abs(float(dv @ d2)) / l2 < 0.8:
                     continue
+                raw = float((mid - a2) @ d2) / (l2 * l2)
+                if max(-raw, raw - 1.0) * l2 > 0.25 * ln:
+                    continue                      # beyond its end: two boundaries meeting end to end on one
+                                                  # line (adjacent surfaces' collinear edges) are not shared
                 d, _t = _seg_dist(mid, a2, b2)
                 if d <= bd:
                     best, bd = g2, d

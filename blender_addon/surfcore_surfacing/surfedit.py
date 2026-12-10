@@ -1396,19 +1396,25 @@ def _with_hull(s, H):
     return (*s[:6], [tuple(map(float, p)) for p in H.reshape(-1, 3)], s[7])
 
 
-def planarize_row(P, view=None, legs=None):
+def planarize_row(P, view=None, legs=None, plane=None):
     """Alias' Planarize Hull on one CV row (alias_check/HULL_PLANARIZE_2027.md): the end CVs stay; the plane holds
     them and is turned about their line to the least-squares fit of the inner CVs (Plane Best fit), or holds the view
     direction (View based, not compared); the CVs go onto it by the closest point (Project Vector Closest point), or,
     with `legs` (per CV the hull legs to its CVs in the neighbouring rows), along the leg nearest the plane's normal
-    (Project Vector Adaptive, as Alias 2027.1 within 1e-5 mm)."""
+    (Project Vector Adaptive, as Alias 2027.1 within 1e-5 mm).
+    plane (origin or None, normal): Plane User Defined (a construction plane): the row goes onto that plane, or with
+    origin None onto the plane of that normal through the middle of the end CVs (the end CVs then move too)."""
     P = np.asarray(P, dtype=np.float64)
     a, b = P[0], P[-1]
     L = np.linalg.norm(b - a)
-    if L < 1e-12 or len(P) < 3:
+    if (L < 1e-12 and plane is None) or len(P) < 2 or (len(P) < 3 and plane is None):
         return P.copy()
-    e = (b - a) / L
-    if view is not None and np.linalg.norm(np.cross(e, view)) > 1e-9:
+    e = (b - a) / max(L, 1e-300)
+    if plane is not None:
+        n = np.asarray(plane[1], dtype=np.float64)
+        n = n / np.linalg.norm(n)
+        a = np.asarray(plane[0], dtype=np.float64) if plane[0] is not None else (P[0] + P[-1]) / 2
+    elif view is not None and np.linalg.norm(np.cross(e, view)) > 1e-9:
         n = np.cross(e, np.asarray(view, dtype=np.float64))
         n /= np.linalg.norm(n)
     else:
@@ -1531,7 +1537,7 @@ def surface_deviation(A, B, n=24):
     return float(np.linalg.norm(a - b, axis=1).max())
 
 
-def planarize_common(hulls, view=None, project="ADAPTIVE"):
+def planarize_common(hulls, view=None, project="ADAPTIVE", plane=None):
     """Planarize Hull Single with several hulls (Alias: Shift picks hull lines on several surfaces, all go onto
     one plane; its rule for that plane is not documented): the hull lines taken as one row in pick order (through
     the first line's first CV and the last line's last CV, turned to the least-squares fit of the others, or holding
@@ -1549,7 +1555,7 @@ def planarize_common(hulls, view=None, project="ADAPTIVE"):
         P += [np.asarray(q, dtype=np.float64) for q in row]
         legs += lg
         sizes.append(len(row))
-    Q = planarize_row(np.array(P), view, None if project == "CLOSEST" else legs)
+    Q = planarize_row(np.array(P), view, None if project == "CLOSEST" else legs, plane)
     out, a = [], 0
     for n in sizes:
         out.append(Q[a:a + n])
@@ -1557,7 +1563,7 @@ def planarize_common(hulls, view=None, project="ADAPTIVE"):
     return out
 
 
-def planarize_hull(S, kind="ALL_U", include_edges=False, view=None, project="CLOSEST", iterations=1):
+def planarize_hull(S, kind="ALL_U", include_edges=False, view=None, project="CLOSEST", iterations=1, normal=None):
     """All U: every CV row at a fixed u (running along v) made planar, All V the rows at a fixed v, U And V both
     (U first; not compared). Include Edges off (Alias' default) leaves the boundary rows alone. Project "ADAPTIVE"
     (Alias' default): each CV moves along its hull leg to the neighbouring row's CV (of the hull before the tool)
@@ -1570,11 +1576,11 @@ def planarize_hull(S, kind="ALL_U", include_edges=False, view=None, project="CLO
     H = _hull(S)
     nu, nv = H.shape[0], H.shape[1]
     for _it in range(max(1, iterations) if kind == "U_AND_V" else 1):
-        H = _planarize_pass(H, kind, include_edges, view, project, nu, nv, legs_of)
+        H = _planarize_pass(H, kind, include_edges, view, project, nu, nv, legs_of, normal)
     return _with_hull(S, H)
 
 
-def _planarize_pass(H, kind, include_edges, view, project, nu, nv, legs_of):
+def _planarize_pass(H, kind, include_edges, view, project, nu, nv, legs_of, normal=None):
     """One pass of All U / All V / U And V (U first) over the hull H."""
     H = H.copy()
     if kind in ("ALL_U", "U_AND_V"):
@@ -1584,7 +1590,7 @@ def _planarize_pass(H, kind, include_edges, view, project, nu, nv, legs_of):
                 legs = None
                 if project in ("ADAPTIVE", "BOUNDARY"):
                     legs = legs_of(lambda r, c: H0[r, c], i, nu, nv)
-                H[i] = planarize_row(H[i], view, legs)
+                H[i] = planarize_row(H[i], view, legs, None if normal is None else (None, normal))
     if kind in ("ALL_V", "U_AND_V"):
         H0 = H.copy()
         for j in range(nv):
@@ -1592,7 +1598,7 @@ def _planarize_pass(H, kind, include_edges, view, project, nu, nv, legs_of):
                 legs = None
                 if project in ("ADAPTIVE", "BOUNDARY"):
                     legs = legs_of(lambda r, c: H0[c, r], j, nv, nu)
-                H[:, j] = planarize_row(H[:, j], view, legs)
+                H[:, j] = planarize_row(H[:, j], view, legs, None if normal is None else (None, normal))
     return H
 
 
@@ -1610,7 +1616,10 @@ class SURFCORE_OT_planarize_hull(_SEdit, bpy.types.Operator):
                     "; with hulls picked (Edit Mode) it is always Single")
     plane: EnumProperty(name="Plane", items=[
         ("BEST", "Best fit", "Through the end CVs, turned to the least-squares fit of the others (as Alias)"),
-        ("VIEW", "View based", "Through the end CVs and along the view direction")], default="BEST")
+        ("VIEW", "View based", "Through the end CVs and along the view direction"),
+        ("USER", "User Defined", "The construction plane (set it before the tool): Single puts the hull onto it, "
+                                 "All U / V each row onto a plane parallel to it through the middle of its end "
+                                 "CVs (Alias' rule for the rows not documented)")], default="BEST")
     include_edges: BoolProperty(name="Include Edges", default=False,
                                 description="The boundary rows too (Alias: off)")
     project: EnumProperty(name="Project Vector", items=[
@@ -1671,7 +1680,8 @@ class SURFCORE_OT_planarize_hull(_SEdit, bpy.types.Operator):
         if not found:
             self.report({'INFO'}, "Planarize Hull Single: pick a hull (Pick > Hull, Controls ON)")
             return {'CANCELLED'}
-        news = planarize_common([(H, line) for _ob, _bm, H, line in found], view, self.project)
+        news = planarize_common([(H, line) for _ob, _bm, H, line in found], view, self.project,
+                                self._user_plane(context))
         before = {ob.name: sworld(ob) for ob, *_r in found} if self.check_deviation else {}
         set_proxy(list({ob.name: H for ob, _bm, H, _l in found}.values()) if self.proxy_display else [])
         touched = {}
@@ -1691,9 +1701,24 @@ class SURFCORE_OT_planarize_hull(_SEdit, bpy.types.Operator):
         self.report({'INFO'}, msg)
         return {'FINISHED'}
 
+    def _user_plane(self, context):
+        """(origin, normal) of the construction plane for Plane User Defined, else None."""
+        if self.plane != "USER":
+            return None
+        from .evaluate import cplane
+        cp = cplane(context.scene)
+        if cp is None:
+            raise ValueError("Plane User Defined needs a construction plane (set it first)")
+        return cp
+
     def execute(self, context):
         from .curveedit import view_axis
         view = np.array(view_axis(self, context), dtype=np.float64) if self.plane == "VIEW" else None
+        try:
+            user = self._user_plane(context)
+        except ValueError as e:
+            self.report({'WARNING'}, f"Planarize Hull: {e}")
+            return {'CANCELLED'}
         if context.mode == 'EDIT_MESH':          # hulls picked (Pick > Hull): Type Single, as Alias' default
             return self._single(context, view)
         if self.kind == "SINGLE":
@@ -1704,7 +1729,8 @@ class SURFCORE_OT_planarize_hull(_SEdit, bpy.types.Operator):
         def one(o):
             S0 = sworld(o)
             olds.append(_hull(S0))
-            S1 = planarize_hull(S0, self.kind, self.include_edges, view, self.project, self.iterations)
+            S1 = planarize_hull(S0, self.kind, self.include_edges, view, self.project, self.iterations,
+                                None if user is None else user[1])
             replace_surface(o, S1)
             if self.check_deviation:
                 devs.append(surface_deviation(S0, S1))
@@ -1980,6 +2006,9 @@ class SURFCORE_OT_shell_stitch(_SEdit, bpy.types.Operator):
     bl_label = "Shell Stitch"
     gap: FloatProperty(name="Stitch Tolerance", default=0.0002, min=0.0, unit='LENGTH',
                        description="Edges closer than this are stitched (Alias: 0.2 mm)")
+    keep_originals: BoolProperty(name="Keep Originals", default=True,
+                                 description="The shells are made of copies and the picked surfaces stay as they are "
+                                             "(Alias default); off: the surfaces themselves go into the shells")
 
     def execute(self, context):
         from . import display_child
@@ -1987,6 +2016,20 @@ class SURFCORE_OT_shell_stitch(_SEdit, bpy.types.Operator):
         if not ss:
             self.report({'INFO'}, "Pick the surfaces of the shell")
             return {'CANCELLED'}
+        if self.keep_originals:
+            from .arrays import duplicate
+            from .surftools import BUILD_KEY
+            copies = []
+            for o in ss:
+                cp = duplicate(o)
+                cp.name = _alias_copy_name(o.name)
+                for key in (BUILD_KEY, "sc_shell"):     # a copy of its own: no history, not in the old shell
+                    if key in cp:
+                        del cp[key]
+                o.select_set(False)
+                copies.append(cp)
+            ss = copies
+            context.view_layer.update()             # the copies' world matrices
         geo = [sworld(o) for o in ss]
         faces = [[list(map(tuple, lp)) for lp in current_loops(o)] for o in ss]
         sets, topo = edge_sets(faces, lambda i, uv: _sc().surface_eval(geo[i], [tuple(map(float, p)) for p in uv]),
@@ -2010,7 +2053,17 @@ class SURFCORE_OT_shell_stitch(_SEdit, bpy.types.Operator):
                 if oc is not None and not oc.objects and not oc.children:
                     bpy.data.collections.remove(oc)
         shared = len(topo["edges"]) - topo["free"]
-        self.report({'INFO'}, f"Shell Stitch: {len(ss)} surface(s) in {len(names)} shell(s), {shared} shared edge(s)")
+        if self.keep_originals:                     # the shell's copies picked (cage and display together: the
+            from . import remember_selection        # copies were made picked, and the display sync would take a
+            for o in context.selected_objects:      # lone cage as the display just unpicked)
+                o.select_set(False)
+            for o in ss:
+                for ob in [o] + ([display_child(o)] if display_child(o) else []):
+                    ob.select_set(True)
+            context.view_layer.objects.active = ss[-1]
+            remember_selection(context.view_layer)
+        self.report({'INFO'}, f"Shell Stitch: {len(ss)} surface(s) in {len(names)} shell(s), {shared} shared edge(s)"
+                              + (" (copies; the originals are kept)" if self.keep_originals else ""))
         return {'FINISHED'}
 
 
@@ -3186,6 +3239,44 @@ def map_point(S, fx, fy, mode):
     return u, v
 
 
+def geometry_map(S, crv, opts):
+    """Geometry Mapping of one world-space curve onto the surface S: (points, (u, v) polyline, uv curve), or None
+    when a CV lies outside the map range (Alias builds nothing then). opts: iu / iv (world axes of U / V), min / max
+    (the map range on them), type PARAMETER / ARC_LENGTH, samples (per span)."""
+    sc = _sc()
+    deg, knots, cvs, w = crv
+    (mu, mv), (xu, xv) = opts["min"], opts["max"]
+    ru, rv = xu - mu, xv - mv
+    if abs(ru) < 1e-15 or abs(rv) < 1e-15:
+        raise ValueError("Map Min and Max must differ")
+    fr = [((float(c[opts["iu"]]) - mu) / ru, (float(c[opts["iv"]]) - mv) / rv) for c in cvs]
+    if any(not (-1e-9 <= a <= 1 + 1e-9 and -1e-9 <= b <= 1 + 1e-9) for a, b in fr):
+        return None
+    uvc = [map_point(S, min(max(a, 0.0), 1.0), min(max(b, 0.0), 1.0), opts["type"]) for a, b in fr]
+    crv_uv = (deg, list(knots), [(float(u), float(v), 0.0) for u, v in uvc], w)
+    poly = sc.curve_polyline(crv_uv, int(opts["samples"]))
+    uv = [(float(q[0]), float(q[1])) for q in poly]
+    pts, _n = sc.surface_eval(S, uv)
+    return pts, uv, [deg, list(knots), [list(c[:2]) for c in crv_uv[2]], list(w) if w else None]
+
+
+def update_geometry_map(ob, spec):
+    """History of Geometry Mapping: the curve mapped again onto the surface (both may have changed)."""
+    from .curveedit import replace_curve, world
+    src, surf = bpy.data.objects.get(spec["curves"][0]), bpy.data.objects.get(spec["surfaces"][0])
+    if src is None or surf is None:
+        raise ValueError("the mapped curve or the surface is missing")
+    res = geometry_map(sworld(surf), world(src), spec)
+    if res is None:
+        raise ValueError(f"{src.name} lies outside the map range now")
+    pts, uv, uv_curve = res
+    tol = max(float(getattr(bpy.context.scene, "surfcore_tol_position", 1e-5)), 1e-9)
+    replace_curve(ob, cos_fit(pts, tol))
+    st = json.loads(ob[COS_KEY]) if COS_KEY in ob else {"surface": surf.name}
+    st.update(surface=surf.name, uv=[list(p) for p in uv], uv_curve=uv_curve)
+    ob[COS_KEY] = json.dumps(st)
+
+
 class SURFCORE_OT_geometry_mapping(bpy.types.Operator):
     """Geometry Mapping (Alias): curves onto a surface like a texture: each CV's coordinates along the chosen axes,
     as a share of the Map Min .. Max range, become its place in the surface's parameter range (Parameter Base) or
@@ -3209,6 +3300,9 @@ class SURFCORE_OT_geometry_mapping(bpy.types.Operator):
     map_max_v: FloatProperty(name="V", default=0.01, unit='LENGTH', description="This coordinate goes to the end of V")
     samples: IntProperty(name="Samples per span", default=64, min=4, max=400,
                          description="Points per span of the (u, v) polyline kept for trimming")
+    history: BoolProperty(name="Create History", default=True,
+                          description="The mapped curves follow when the curves or the surface change (Alias' "
+                                      "Create History)")
 
     def draw(self, context):
         lay = self.layout
@@ -3222,6 +3316,7 @@ class SURFCORE_OT_geometry_mapping(bpy.types.Operator):
         row.prop(self, "map_max_u")
         row.prop(self, "map_max_v")
         lay.prop(self, "samples")
+        lay.prop(self, "history")
 
     def execute(self, context):
         from .curveedit import picked_curves, world
@@ -3238,22 +3333,21 @@ class SURFCORE_OT_geometry_mapping(bpy.types.Operator):
             self.report({'WARNING'}, "Geometry Mapping: Map Min and Max must differ")
             return {'CANCELLED'}
         made, outside = [], []
-        from .surfedit import _make_cos
+        opts = {"iu": iu, "iv": iv, "min": [self.map_min_u, self.map_min_v], "max": [self.map_max_u, self.map_max_v],
+                "type": self.mapping_type, "samples": self.samples}
         for o in cs:
-            deg, knots, cvs, w = world(o)
-            fr = [((float(c[iu]) - self.map_min_u) / ru, (float(c[iv]) - self.map_min_v) / rv) for c in cvs]
-            if any(not (-1e-9 <= a <= 1 + 1e-9 and -1e-9 <= b <= 1 + 1e-9) for a, b in fr):
+            res = geometry_map(S, world(o), opts)
+            if res is None:
                 outside.append(o.name)               # Alias builds nothing for a curve outside the map range
                 continue
-            uvc = [map_point(S, min(max(a, 0.0), 1.0), min(max(b, 0.0), 1.0), self.mapping_type) for a, b in fr]
-            crv_uv = (deg, list(knots), [(float(u), float(v), 0.0) for u, v in uvc], w)
-            poly = sc.curve_polyline(crv_uv, self.samples)
-            uv = [(float(q[0]), float(q[1])) for q in poly]
-            pts, _n = sc.surface_eval(S, uv)
+            pts, uv, uv_curve = res
             ob = _make_cos(context, f"{o.name} mapped", pts, uv, ss[0])
             st = json.loads(ob[COS_KEY])
-            st["uv_curve"] = [deg, list(knots), [list(c[:2]) for c in crv_uv[2]], list(w) if w else None]
+            st["uv_curve"] = uv_curve
             ob[COS_KEY] = json.dumps(st)
+            if self.history:
+                from .surftools import BUILD_KEY
+                ob[BUILD_KEY] = json.dumps(dict(opts, tool="GEOMAP", curves=[o.name], surfaces=[ss[0].name]))
             made.append(ob)
         _select(context, made)
         msg = f"Geometry Mapping: {len(made)} curve(s) on {ss[0].name}"
