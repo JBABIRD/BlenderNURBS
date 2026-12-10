@@ -388,6 +388,45 @@ def _(ic):
     ic.diamond(pts[20], 5.5, YEL)
 
 
+# simple stroke glyphs (cell 0..1 x 0..1, y down) for the Blend Curve Toolbox settings buttons
+GLYPHS = {
+    "0": [[(0, 0), (1, 0), (1, 1), (0, 1), (0, 0)]],
+    "1": [[(0.25, 0.2), (0.6, 0), (0.6, 1)]],
+    "2": [[(0, 0), (1, 0), (1, 0.5), (0, 0.5), (0, 1), (1, 1)]],
+    "3": [[(0, 0), (1, 0), (1, 1), (0, 1)], [(0.2, 0.5), (1, 0.5)]],
+    "5": [[(1, 0), (0, 0), (0, 0.5), (1, 0.5), (1, 1), (0, 1)]],
+    "7": [[(0, 0), (1, 0), (0.35, 1)]],
+    "G": [[(1, 0), (0, 0), (0, 1), (1, 1), (1, 0.5), (0.5, 0.5)]],
+    "R": [[(0, 1), (0, 0), (1, 0), (1, 0.5), (0, 0.5), (1, 1)]],
+    "T": [[(0, 0), (1, 0)], [(0.5, 0), (0.5, 1)]],
+}
+
+
+def glyphs(ic, text, x, y, h=18, col=YEL, w=3.6):
+    """Draw text (GLYPHS) from the top-left (x, y), each glyph h high and 0.6 h wide."""
+    gw = 0.6 * h
+    for ch in text:
+        for stroke in GLYPHS[ch]:
+            ic.line([(x + px * gw, y + py * h) for px, py in stroke], col, w)
+        x += gw + 0.35 * h
+
+
+def _blend_setting(ic, text):
+    pts = bez((6, 56), (26, 56), (30, 30), (50, 30))
+    ic.line(pts, CRV, 3.6)
+    ic.diamond(pts[0], 4, FG)
+    ic.diamond(pts[-1], 4, FG)
+    glyphs(ic, text, 8, 6)
+
+
+for _g in ("G0", "G1", "G2", "G3"):
+    icon("Blend Constraint " + _g)(lambda ic, _t=_g: _blend_setting(ic, _t))
+for _d in ("1", "2", "3", "5", "7"):
+    icon("Blend Curve Degree " + _d)(lambda ic, _t=_d: _blend_setting(ic, _t))
+icon("Blend Curve Shape Type Relaxed")(lambda ic: _blend_setting(ic, "R"))
+icon("Blend Curve Shape Type Tight")(lambda ic: _blend_setting(ic, "T"))
+
+
 @icon("Curve on Surface")
 def _(ic):
     ic.patch(PATCH, iso=0)

@@ -119,7 +119,13 @@ KEYPOINT = [
 BLEND_CURVE = [
     ("Blend Curve Create", "surfcore.blend_curve", {}),
     _t("Blend Curve Edit", "surfcore.blend_edit_tool"),
-]
+    ("-",),
+] + [(f"Blend Constraint {g}", "surfcore.blend_constraint_continuity", {"level": g})
+     for g in ("G0", "G1", "G2", "G3")] + [("-",)] + [
+    (f"Blend Curve Degree {d}", "surfcore.blend_curve_degree", {"degree": d}) for d in ("1", "2", "3", "5", "7")
+] + [("-",),
+     ("Blend Curve Shape Type Relaxed", "surfcore.blend_curve_shape", {"shape": "RELAXED"}),
+     ("Blend Curve Shape Type Tight", "surfcore.blend_curve_shape", {"shape": "TIGHT"})]
 
 CURVE_EDIT = [
     ("Duplicate Curve", "surfcore.curve_duplicate", {}),
@@ -323,6 +329,12 @@ ALIAS_IDS = {
 ALIAS_IDS["AddPoints"] = "Add Points"
 ALIAS_IDS["Bevel"] = "Bevel"
 ALIAS_IDS["BlendCurveEditTangent"] = "Blend Curve Edit"
+for _g in ("G0", "G1", "G2", "G3"):
+    ALIAS_IDS["BlendCurve" + _g] = "Blend Constraint " + _g
+for _d in ("1", "2", "3", "5", "7"):
+    ALIAS_IDS["BlendCurveDegree" + _d] = "Blend Curve Degree " + _d
+ALIAS_IDS["BlendCurveShapeTypeRelaxed"] = "Blend Curve Shape Type Relaxed"
+ALIAS_IDS["BlendCurveShapeTypeTight"] = "Blend Curve Shape Type Tight"
 ALIAS_IDS["BreakAtInflections"] = "Break Curve at Inflections"
 ALIAS_IDS["Circle"] = "Circle"
 ALIAS_IDS["CombineCurves"] = "Combine Curves"

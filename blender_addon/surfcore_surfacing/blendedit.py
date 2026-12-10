@@ -622,3 +622,120 @@ def unregister():
     for c in reversed(_reg_ff):
         bpy.utils.unregister_class(c)
     _orig_unregister()
+
+
+# --------------------------------------------------------------------------- Blend Curve Toolbox settings
+# Alias' BlendCrv Tools buttons that change picked blend curves (Alias 2027 help, Blend Curve Toolbox):
+# Curve Degree 1 / 2 / 3 / 5 / 7, Curve Shape Type Relaxed / Tight, Constraint Continuity G0 .. G3
+# (G4 not built). Pick the blend curves first, then the button (as Alias); without picks the blend
+# being edited in Blend Curve Edit is used, and the continuity then goes to its active blend point.
+
+def _blend_targets(context):
+    """The picked blend curves (Blend Curve Create's, not Freeform Curve Blend's), or the edited one."""
+    BLEND_KEY, _m, _sc = _root()
+    obs = [o for o in context.selected_objects if BLEND_KEY in o]
+    if obs:
+        return obs, False
+    ob = edited(context)
+    return ([ob] if ob is not None else []), ob is not None
+
+
+class _BlendSetting:
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def invoke(self, context, event):
+        return self.execute(context)
+
+    def change(self, link, from_edit, context):
+        raise NotImplementedError
+
+    def execute(self, context):
+        obs, from_edit = _blend_targets(context)
+        if not obs:
+            self.report({'INFO'}, f"{self.bl_label}: pick blend curves first (or edit one with Blend Curve Edit)")
+            return {'CANCELLED'}
+        done, skipped = [], []
+        for ob in obs:
+            link = _link(ob)
+            if link.get("kind") == "ffcurve":
+                skipped.append(ob.name)             # Freeform Curve Blend: its own options
+                continue
+            old = dict(link)
+            self.change(link, from_edit, context)
+            try:
+                _update(ob, link)
+            except ValueError as e:
+                _update(ob, old)
+                self.report({'WARNING'}, f"{self.bl_label}: {ob.name}: {e}")
+                continue
+            done.append(ob.name)
+        if not done:
+            if skipped:
+                self.report({'INFO'}, f"{self.bl_label}: Freeform Curve Blends keep their own options "
+                                      f"({', '.join(skipped)})")
+            return {'CANCELLED'}
+        self.report({'INFO'}, f"{self.bl_label}: {', '.join(done)}")
+        return {'FINISHED'}
+
+
+class SURFCORE_OT_blend_curve_degree(_BlendSetting, bpy.types.Operator):
+    """Blend Curve Degree (Alias): change the degree of the picked blend curves"""
+    bl_idname = "surfcore.blend_curve_degree"
+    bl_label = "Blend Curve Degree"
+    degree: EnumProperty(name="Curve Degree", items=[(d, d, f"Degree {d}") for d in ("1", "2", "3", "5", "7")],
+                         default="5")
+
+    def change(self, link, from_edit, context):
+        link["degree"] = int(self.degree)
+
+
+class SURFCORE_OT_blend_curve_shape(_BlendSetting, bpy.types.Operator):
+    """Blend Curve Shape Type (Alias): Relaxed (longer, looser; the default) or Tight (shorter, for sharp
+    direction changes) for the picked blend curves"""
+    bl_idname = "surfcore.blend_curve_shape"
+    bl_label = "Blend Curve Shape Type"
+    shape: EnumProperty(name="Shape Type", items=[("RELAXED", "Relaxed", "Alias' default"),
+                                                  ("TIGHT", "Tight", "Shorter, tighter curve")], default="RELAXED")
+
+    def change(self, link, from_edit, context):
+        link["shape"] = self.shape
+
+
+class SURFCORE_OT_blend_constraint_continuity(_BlendSetting, bpy.types.Operator):
+    """Blend Constraint Continuity (Alias): G0 position, G1 tangent, G2 curvature, G3 at the blend points
+    of the picked blend curves (both ends; in Blend Curve Edit the active blend point)"""
+    bl_idname = "surfcore.blend_constraint_continuity"
+    bl_label = "Blend Constraint Continuity"
+    level: EnumProperty(name="Continuity", items=[(g, g, "") for g in LEVELS], default="G2")
+    side: EnumProperty(name="Blend Point", items=[("BOTH", "Both", "Both blend points"),
+                                                  ("A", "Start", "The start blend point"),
+                                                  ("B", "End", "The end blend point"),
+                                                  ("ACTIVE", "Active", "Blend Curve Edit's active blend point")],
+                       default="BOTH", options={'SKIP_SAVE'})
+
+    def change(self, link, from_edit, context):
+        side = self.side
+        if from_edit and side == "BOTH":
+            side = "ACTIVE"
+        if side == "ACTIVE":
+            side = ("A", "B")[int(context.scene.get(ACTIVE_PROP, 1))]
+            self.side = side
+        for s in (("a", "b") if side == "BOTH" else (side.lower(),)):
+            link["l" + s] = self.level
+
+
+_reg_settings = (SURFCORE_OT_blend_curve_degree, SURFCORE_OT_blend_curve_shape,
+                 SURFCORE_OT_blend_constraint_continuity)
+_ff_register, _ff_unregister = register, unregister
+
+
+def register():
+    _ff_register()
+    for c in _reg_settings:
+        bpy.utils.register_class(c)
+
+
+def unregister():
+    for c in reversed(_reg_settings):
+        bpy.utils.unregister_class(c)
+    _ff_unregister()

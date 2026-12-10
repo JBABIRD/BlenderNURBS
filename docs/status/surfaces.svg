@@ -2,7 +2,7 @@
 <rect width='1216' height='326' rx='10' fill='#f6f8fa' stroke='#d0d7de'/>
 <text x='12' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='15' font-weight='600' fill='#1f2328'>Surfaces</text>
 <text x='202' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='12' fill='#59636e'>29 tools</text>
-<g transform='translate(904,12)'><rect x='0.0' y='0' width='144.8' height='12' fill='#1a9850'><title>Built and checked: 14</title></rect><rect x='144.8' y='0' width='20.7' height='12' fill='#fee08b'><title>Built, not in the catalogue: 2</title></rect><rect x='165.5' y='0' width='134.5' height='12' fill='#fc8d59'><title>Partly built: 13</title></rect></g>
+<g transform='translate(904,12)'><rect x='0.0' y='0' width='144.8' height='12' fill='#1a9850'><title>Built and checked: 14</title></rect><rect x='144.8' y='0' width='155.2' height='12' fill='#fc8d59'><title>Partly built: 15</title></rect></g>
 <g><title>Primitives: Built and checked</title><rect x='12' y='34' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='22' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Primitives</text>
 <text x='22' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked</text></g>
@@ -72,12 +72,12 @@
 <g><title>Combine Surfaces: Partly built, v0.184.0</title><rect x='492' y='226' width='232' height='40' rx='6' fill='#fc8d59'/>
 <text x='502' y='243' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a1400'>Combine Surfaces</text>
 <text x='502' y='258' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.184.0 · Alias</text></g>
-<g><title>Ball Corner: Built, not in the catalogue</title><rect x='732' y='226' width='232' height='40' rx='6' fill='#fee08b'/>
-<text x='742' y='243' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a2f00'>Ball Corner</text>
-<text x='742' y='258' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a2f00' opacity='0.85'>Built, not in the catalogue</text></g>
-<g><title>Corner Blend: Built, not in the catalogue</title><rect x='972' y='226' width='232' height='40' rx='6' fill='#fee08b'/>
-<text x='982' y='243' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a2f00'>Corner Blend</text>
-<text x='982' y='258' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a2f00' opacity='0.85'>Built, not in the catalogue</text></g>
+<g><title>Ball Corner: Partly built, v0.214.0</title><rect x='732' y='226' width='232' height='40' rx='6' fill='#fc8d59'/>
+<text x='742' y='243' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a1400'>Ball Corner</text>
+<text x='742' y='258' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.214.0 · Alias</text></g>
+<g><title>Corner Blend: Partly built</title><rect x='972' y='226' width='232' height='40' rx='6' fill='#fc8d59'/>
+<text x='982' y='243' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a1400'>Corner Blend</text>
+<text x='982' y='258' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · Alias</text></g>
 <g><title>Stitch And Seam: Partly built, v0.137.0</title><rect x='12' y='274' width='232' height='40' rx='6' fill='#fc8d59'/>
 <text x='22' y='291' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a1400'>Stitch And Seam</text>
 <text x='22' y='306' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.137.0 · Alias</text></g>
