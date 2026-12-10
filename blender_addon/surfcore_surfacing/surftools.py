@@ -813,6 +813,8 @@ def _compute(spec):
         return sc.surface_extrude(curves[0], tuple(spec["vector"])), ""
     if tool == "EXTRUDEPATH":                   # Alias' Extrude along a path (v0.253.0)
         return extrude_along_path(sc, curves[0], curves[1], spec.get("style", "TUBE"), spec["tol"]), ""
+    if tool == "REVOLVE" and spec.get("periodic"):
+        return _revolve_periodic(sc, curves[0], spec["origin"], spec["axis"], spec["sweep"], *spec["periodic"]), ""
     if tool == "REVOLVE":
         S = sc.surface_revolve(curves[0], tuple(spec["origin"]), tuple(spec["axis"]), spec["sweep"],
                                spec["degree"], spec["spans"])
@@ -1595,6 +1597,32 @@ AXES = [("X", "X", ""), ("Y", "Y", ""), ("Z", "Z", "")]
 VEC = {"X": (1.0, 0.0, 0.0), "Y": (0.0, 1.0, 0.0), "Z": (0.0, 0.0, 1.0)}
 
 
+def _revolve_periodic(sc, prof, origin, axis, sweep, deg, spans):
+    """Revolve with Periodic on (Alias 2027 help; prefs mo_revolve_periodic 0, degree 5, spans 12): a full turn as
+    Alias' periodic circle (`_unit_ring`: non-rational, smooth all round) of that degree and spans times the
+    profile's CVs; U along the profile (its knots normalized), V around, as the ordinary Revolve."""
+    rd, rk, rp = _unit_ring(sc, deg, spans)
+    pd, pk, pp, pw = prof
+    pk = [float(x) for x in pk]
+    k0, k1 = pk[0], pk[-1]
+    pk = [(x - k0) / ((k1 - k0) or 1.0) for x in pk]
+    o = np.asarray(origin, dtype=np.float64)
+    a = np.asarray(axis, dtype=np.float64)
+    a = a / (np.linalg.norm(a) or 1.0)
+    sgn = -1.0 if sweep < 0 else 1.0
+    pts, w = [], []
+    for i, q in enumerate(pp):
+        q = np.asarray(q, dtype=np.float64)
+        foot = o + a * float(np.dot(q - o, a))
+        rv = q - foot
+        e2 = np.cross(a, rv)
+        for cx, cy in rp:
+            pts.append(tuple(map(float, foot + rv * cx + e2 * (sgn * cy))))
+            if pw is not None:
+                w.append(float(pw[i]))
+    return (pd, rd, pk, list(rk), len(pp), len(rp), pts, w if pw is not None else None)
+
+
 def _revolve_segment(S, spec):
     """Revolve Segments / Pitch (Alias): the segment turned by its start angle about the axis and, with a pitch,
     lifted along the axis by pitch x angle / 360 (linear in the sweep parameter: exact at the Greville points)."""
@@ -1737,9 +1765,13 @@ class SURFCORE_OT_revolve(_CurveTool, bpy.types.Operator):
 
     axis_space: EnumProperty(name="Axis Options", items=[
         ("LOCAL", "Local", "The axis through the curve's pivot (Alias' default)"),
-        ("GLOBAL", "Global", "The axis through the origin (the construction plane's, when one is set)")],
+        ("GLOBAL", "Global", "The axis through the origin (the construction plane's, when one is set)"),
+        ("PICKED", "Picked Vector", "About a construction vector: its line is the axis (Alias' Picked vector)")],
         default="LOCAL")
     axis: EnumProperty(name="Axis", items=AXES, default="X")
+    picked_vector: bpy.props.StringProperty(name="Vector",
+                                            description="Picked Vector: the name of a construction vector (Trim "
+                                                        "Surface's Retain Vector makes one)")
     sweep: FloatProperty(name="Sweep Angle", default=360.0, min=-3600.0, max=3600.0,
                          description="The total angle (above 360 only with a Pitch: a spring)")
     segments: IntProperty(name="Segments", default=1, min=1, max=64,
@@ -1748,6 +1780,30 @@ class SURFCORE_OT_revolve(_CurveTool, bpy.types.Operator):
     spans: IntProperty(name="Spans", default=1, min=1, max=64, description="Spans per segment")
     pitch: FloatProperty(name="Pitch", default=0.0, unit='LENGTH',
                          description="Displacement along the axis per full revolution (a helix; Alias: 0)")
+    periodic: bpy.props.BoolProperty(name="Periodic", default=False,
+                                     description="A full turn as one periodic surface, smooth all round (Alias: off; "
+                                                 "only for 360 degrees, one segment, no pitch)")
+    periodic_degree: IntProperty(name="Periodic Degree", default=5, min=2, max=9,
+                                 description="Degree around the axis with Periodic (Alias default 5)")
+    periodic_spans: IntProperty(name="Periodic Spans", default=12, min=3, max=64,
+                                description="Spans around the axis with Periodic (Alias default 12)")
+
+    def draw(self, context):
+        col = self.layout.column()
+        col.prop(self, "axis_space")
+        if self.axis_space == "PICKED":
+            col.prop_search(self, "picked_vector", context.scene, "objects")
+        else:
+            col.prop(self, "axis")
+        for p in ("sweep", "segments", "periodic"):
+            col.prop(self, p)
+        if self.periodic:
+            col.prop(self, "periodic_degree")
+            col.prop(self, "periodic_spans")
+        else:
+            col.prop(self, "degree")
+            col.prop(self, "spans")
+        col.prop(self, "pitch")
 
     def execute(self, context):
         curves = _input_curves(context)
@@ -1768,14 +1824,29 @@ class SURFCORE_OT_revolve(_CurveTool, bpy.types.Operator):
                 origin0 = M[:3, 3]
                 axis = M[:3, :3] @ axis
                 axis /= np.linalg.norm(axis) or 1.0
+        elif self.axis_space == "PICKED":
+            vo = bpy.data.objects.get(self.picked_vector)
+            if vo is None or vo.get("sc_construction") != "VECTOR":
+                self.report({'INFO'}, "Revolve: Picked Vector needs the name of a construction vector")
+                return {'CANCELLED'}
+            origin0 = np.array(vo.matrix_world.translation, dtype=np.float64)
+            axis = np.array(vo.matrix_world.col[2][:3], dtype=np.float64)
+            axis /= np.linalg.norm(axis) or 1.0
 
         def spec_for(grp):
             o, k = grp[0], grp[1]
             org = list(o.matrix_world.translation) if self.axis_space == "LOCAL" else [float(x) for x in origin0]
             seg = self.sweep / n
-            return {"tool": "REVOLVE", "curves": [o.name], "origin": org, "axis": [float(x) for x in axis],
+            spec = {"tool": "REVOLVE", "curves": [o.name], "origin": org, "axis": [float(x) for x in axis],
                     "sweep": seg, "degree": self.degree, "spans": self.spans, "start": k * seg,
                     "pitch": self.pitch}
+            if periodic:
+                spec["periodic"] = [self.periodic_degree, self.periodic_spans]
+            return spec
+        periodic = self.periodic and n == 1 and abs(abs(self.sweep) - 360.0) < 1e-9 and not self.pitch
+        if self.periodic and not periodic:
+            self.report({'INFO'}, "Revolve: Periodic needs a full 360 degree turn in one segment without pitch; "
+                                  "built open")
         return self.run(context, spec_for, "revolve", [[c, k] for c in curves for k in range(n)])
 
 
@@ -3304,6 +3375,11 @@ class SURFCORE_OT_primitive(bpy.types.Operator):
     size: FloatProperty(name="Radius / size", default=1.0, min=1e-6, unit='LENGTH')
     height: FloatProperty(name="Height", default=2.0, min=1e-6, unit='LENGTH')
     minor: FloatProperty(name="Minor radius", default=0.25, min=1e-6, unit='LENGTH')
+    relative: bpy.props.BoolProperty(name="Relative Size", default=False,
+                                     description="Torus: the minor radius is Axis Ratio x the major radius (Alias: "
+                                                 "off, absolute radii)")
+    axis_ratio: FloatProperty(name="Axis Ratio", default=0.2, min=1e-3, max=10.0,
+                              description="Torus with Relative Size: minor / major radius (Alias default 0.2)")
     degree: IntProperty(name="Degree", default=3, min=1, max=7,
                         description="Sphere, Cylinder, Cone, Torus: degree both ways (Alias default 3)")
     sections: IntProperty(name="Sections", default=8, min=1, max=64,
@@ -3320,7 +3396,8 @@ class SURFCORE_OT_primitive(bpy.types.Operator):
         if self.kind in ("CYLINDER", "CONE"):
             lay.prop(self, "height")
         if self.kind == "TORUS":
-            lay.prop(self, "minor")
+            lay.prop(self, "relative")
+            lay.prop(self, "axis_ratio" if self.relative else "minor")
         if self.kind in ("SPHERE", "CYLINDER", "CONE", "TORUS"):
             for p in ("degree", "sections", "sweep"):
                 lay.prop(self, p)
@@ -3353,7 +3430,8 @@ class SURFCORE_OT_primitive(bpy.types.Operator):
             caps = [(0.0, False)][:self.caps]               # Alias: base cap
         elif self.kind == "TORUS":
             rd, rk, rp = _unit_ring(sc, deg, sec)           # the section stays a full circle
-            prof = (rd, rk, [(r + self.minor * x, 0.0, self.minor * y) for x, y in rp], None)
+            mr = self.axis_ratio * r if self.relative else self.minor
+            prof = (rd, rk, [(r + mr * x, 0.0, mr * y) for x, y in rp], None)
             surfs = [_around_z(prof, ring, c, deg=deg)]
         elif self.kind == "PLANE":
             surfs = [sc.bezier_surface(2, 2, [P(-r, -r, 0), P(-r, r, 0), P(r, -r, 0), P(r, r, 0)])]
