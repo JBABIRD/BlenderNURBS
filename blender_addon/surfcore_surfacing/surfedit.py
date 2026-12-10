@@ -2935,6 +2935,10 @@ class SURFCORE_OT_symmetry_align(_SEdit, bpy.types.Operator):
     bl_idname = "surfcore.symmetry_align"
     bl_label = "Symmetry Plane Align"
     plane: EnumProperty(name="Plane", items=PLANES, default="Y")
+    project_for_position: BoolProperty(
+        name="Project For Position", default=True,
+        description="The edge is put on the symmetry plane (position and tangent continuous with the mirror half, "
+                    "Alias' default); off: only the tangent is made continuous, the edge stays where it is")
 
     def execute(self, context):
         k = "XYZ".index(self.plane)
@@ -2945,7 +2949,8 @@ class SURFCORE_OT_symmetry_align(_SEdit, bpy.types.Operator):
             rows = {"U0": (H[0], H[1]), "U1": (H[-1], H[-2]), "V0": (H[:, 0], H[:, 1]), "V1": (H[:, -1], H[:, -2])}
             e = min(rows, key=lambda r: np.abs(rows[r][0][:, k]).mean())
             edge, nxt = rows[e]
-            edge[:, k] = 0.0
+            if self.project_for_position:
+                edge[:, k] = 0.0
             for i in (0, 1, 2):
                 if i != k:
                     nxt[:, i] = edge[:, i]              # tangent row straight across the plane
