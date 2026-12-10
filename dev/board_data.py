@@ -33,11 +33,11 @@ SHELL = "Planarize Hull, Reverse Surface Orientation"
 XFORM = "Transform tools checked against Alias"
 ALIAS = {
     "New Edit Point Curve": "New CV Curve and New Edit Point Curve", "New CV Curve": "New CV Curve and New Edit Point Curve",
-    "Text...": "Text", "Ball Corner": "Ball Corner / Corner Blend", "Corner Blend": "Ball Corner / Corner Blend",
+    "Text...": "Text",
     "Project": "Project and Intersect", "Intersect": "Project and Intersect",
     "Shell Subtract": "Shell Subtract / Intersect / Union", "Shell Intersect": "Shell Subtract / Intersect / Union",
     "Shell Union": "Shell Subtract / Intersect / Union",
-    "Reverse Visual Surface Orientation": SHELL, "Set Visual Surface Orientation": "Set Visual / Set Geometric Surface Orientation",
+    "Reverse Visual Surface Orientation": "Reverse Surface Orientation", "Set Visual Surface Orientation": "Set Visual / Set Geometric Surface Orientation",
     "Set Geometric Surface Orientation": "Set Visual / Set Geometric Surface Orientation", "Attach": "Attach for curves", "Extend": "Extend for curves",
     "Transform CV": "Query Edit, Transform CV", "Distance": LOC, "Angle": LOC, "Radius": LOC, "Closest Point": LOC,
     "Move Locator": LOC, "Annotate": LOC, "Curve to Curve": DEV, "Curve to Surface": DEV, "Surface to Surface": DEV,
@@ -49,6 +49,7 @@ ALIAS = {
     "Toggle Construction Plane": "Construction", "Grid Preset": "Construction", "Pick Chain": "Pick Chain with Position",
     "Grow Current Selection": "Pick Chain with Position", "Shrink Current Selection": "Pick Chain with Position",
     "Transform": "Move, Rotate, Scale, Non-p Scale", "Mesh Merge": "Mesh Cut", "Mesh Weld Vertices": "Mesh Cut", "Blend Point": "Blend Curve Edit",
+    **{n: "Blend Curve Toolbox settings" for n in ["Blend Constraint G0", "Blend Constraint G1", "Blend Constraint G2", "Blend Constraint G3", "Blend Curve Degree 1", "Blend Curve Degree 2", "Blend Curve Degree 3", "Blend Curve Degree 5", "Blend Curve Degree 7", "Blend Curve Shape Type Relaxed", "Blend Curve Shape Type Tight"]},
     "Pick Visible": "Pick Mask", "Soft Proportional Modification": XFORM, "Proportional Mod": XFORM,
     "Move CV Normal": XFORM, "Set Pivot": XFORM, "Center Pivot": XFORM, "Zero Transforms": XFORM,
 }

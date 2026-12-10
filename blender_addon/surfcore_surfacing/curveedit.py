@@ -2533,8 +2533,9 @@ class SURFCORE_OT_curve_fillet(_Edit, bpy.types.Operator):
 
 
 class SURFCORE_OT_curve_trim(_Edit, bpy.types.Operator):
-    """Curve & COS Trim (Alias): cut the first picked curve where the other picked curves or surfaces
-    cross it and keep the part where it was picked (Segment: keep all the pieces)"""
+    """Curve & COS Trim (Alias): cut the picked curves where the Ctrl-picked curves or surfaces cross
+    them (without Ctrl picks: the first picked curve by the others) and keep the part where each
+    was picked (Segment: keep all the pieces)"""
     bl_idname = "surfcore.curve_trim"
     bl_label = "Curve & COS Trim"
     need = 2
@@ -2570,6 +2571,9 @@ class SURFCORE_OT_curve_trim(_Edit, bpy.types.Operator):
     history: BoolProperty(name="Create History", default=True,
                           description="The trimmed curve follows when the curve or the cutters change (Alias default; "
                                       "one kept piece with Keep Originals on)")
+    cutters: StringProperty(default="", options={'HIDDEN', 'SKIP_SAVE'},
+                            description="JSON list of the cutting objects' names (Ctrl+click picks, as Alias); "
+                                        "empty: the first picked curve is trimmed by the others")
     sc_view: VIEW_PROP
 
     def draw(self, context):
@@ -2666,10 +2670,24 @@ class SURFCORE_OT_curve_trim(_Edit, bpy.types.Operator):
                 return {'CANCELLED'}
             return self._range(context, sel[0])
         from .evaluate import cplane
-        plane = cplane(context.scene) if len(sel) == 1 else None
-        if not sel or not is_sc_curve(sel[0]) or (len(sel) < 2 and plane is None):
-            self.report({'INFO'}, "Curve & COS Trim: pick the curve to trim, then the curves or surfaces that cut it "
-                                  "(or set a construction plane)")
+        from .prompts import ctrl_picked
+        if not self.cutters and any(o.name in ctrl_picked for o in sel):
+            self.cutters = json.dumps([o.name for o in sel if o.name in ctrl_picked])
+        ctrl_picked.clear()                     # used once; a re-run keeps self.cutters
+        if self.cutters:        # Alias: curves picked with a plain click are trimmed, Ctrl-picked objects cut
+            names = set(json.loads(self.cutters))
+            cutters = [o for o in sel if o.name in names]
+            targets = [o for o in sel if o.name not in names and is_sc_curve(o)]
+        else:                   # the first picked curve, cut by the other picks
+            targets, cutters = sel[:1], sel[1:]
+        plane = cplane(context.scene) if not cutters else None
+        if not targets or not is_sc_curve(targets[0]) or (not cutters and plane is None):
+            self.report({'INFO'}, "Curve & COS Trim: pick the curves to trim, then Ctrl+click the curves or surfaces "
+                                  "that cut them (or set a construction plane)")
+            return {'CANCELLED'}
+        if len({COS_KEY_ in o for o in targets}) > 1:
+            self.report({'INFO'}, "Curve & COS Trim: curves and curves on surface cannot be trimmed together "
+                                  "(as Alias)")
             return {'CANCELLED'}
         rv3d = getattr(context, "region_data", None)
         if not any(tuple(self.sc_view)) and rv3d is not None:
@@ -2685,43 +2703,51 @@ class SURFCORE_OT_curve_trim(_Edit, bpy.types.Operator):
         else:
             exact = self.exact
         tol = max(float(getattr(context.scene, "surfcore_tol_position", 1e-5)), 1e-9)
-        o, cutters = sel[0], sel[1:]
         plane = None if plane is None else [list(map(float, plane[0])), list(map(float, plane[1]))]
-        us, pieces, ranges = trim_pieces(o, cutters, None if exact else view, tol, plane)
-        if not us:
+        made, crossings, missed = [], 0, []
+        history = self.history and not self.segment and self.keep_originals
+        for o in targets:
+            us, pieces, ranges = trim_pieces(o, cutters, None if exact else view, tol, plane)
+            if not us:
+                missed.append(o.name)
+                continue
+            crossings += len(us)
+            keep_param = None
+            if not self.segment:
+                sc = _sc()
+                where = _pick_where.get(o.name)
+                if where is not None:
+                    keep_param = float(sc.curve_closest(world(o), tuple(where))[0])
+                    k = _piece_at(ranges, keep_param)
+                else:
+                    k = max(range(len(pieces)), key=lambda i: _length(pieces[i]))
+                    keep_param = 0.5 * (ranges[k][0] + ranges[k][1])
+                pieces, ranges = [pieces[k]], [ranges[k]]
+            mine = []
+            for i, (pc, rg) in enumerate(zip(pieces, ranges)):
+                if i == 0 and not self.keep_originals:
+                    replace_curve(o, pc)
+                    ob = o
+                else:
+                    ob = new_curve(context, "trim_curve", pc, o)      # Alias' name for a trimmed copy
+                set_piece_cos(ob, o, rg)
+                mine.append(ob)
+            if history:
+                mine[0][BUILD_KEY] = json.dumps({
+                    "tool": "TRIM", "curves": [o.name] + [c.name for c in cutters if is_sc_curve(c)],
+                    "surfaces": [c.name for c in cutters if is_surface(c)], "source": o.name,
+                    "cutters": [c.name for c in cutters], "keep_param": keep_param, "plane": plane,
+                    "view": None if exact else list(view), "tol": tol})
+            self._show_original(o)
+            made += mine
+        if not made:
             self.report({'INFO'}, "Curve & COS Trim: the curves do not cross")
             return {'CANCELLED'}
-        keep_param = None
-        if not self.segment:
-            sc = _sc()
-            where = _pick_where.get(o.name)
-            if where is not None:
-                keep_param = float(sc.curve_closest(world(o), tuple(where))[0])
-                k = _piece_at(ranges, keep_param)
-            else:
-                k = max(range(len(pieces)), key=lambda i: _length(pieces[i]))
-                keep_param = 0.5 * (ranges[k][0] + ranges[k][1])
-            pieces, ranges = [pieces[k]], [ranges[k]]
-        made = []
-        for i, (pc, rg) in enumerate(zip(pieces, ranges)):
-            if i == 0 and not self.keep_originals:
-                replace_curve(o, pc)
-                ob = o
-            else:
-                ob = new_curve(context, "trim_curve", pc, o)      # Alias' name for a trimmed copy
-            set_piece_cos(ob, o, rg)
-            made.append(ob)
-        history = self.history and not self.segment and self.keep_originals
-        if history:
-            made[0][BUILD_KEY] = json.dumps({
-                "tool": "TRIM", "curves": [o.name] + [c.name for c in cutters if is_sc_curve(c)],
-                "surfaces": [c.name for c in cutters if is_surface(c)], "source": o.name,
-                "cutters": [c.name for c in cutters], "keep_param": keep_param, "plane": plane,
-                "view": None if exact else list(view), "tol": tol})
-        self._show_original(o)
         _select(context, made)
-        cos = " (curve on surface)" if COS_KEY_ in o else ""
-        self.report({'INFO'}, f"Curve & COS Trim: {len(us)} crossing(s), {len(made)} curve(s){cos}"
+        cos = " (curve on surface)" if COS_KEY_ in targets[0] else ""
+        miss = f"; not crossed: {', '.join(missed)}" if missed else ""
+        self.report({'INFO'}, f"Curve & COS Trim: {len(targets) - len(missed)} curve(s) trimmed, {crossings} "
+                              f"crossing(s), {len(made)} result(s){cos}{miss}"
                               + ("" if history or not self.history else
                                  "; no history for Segment or with Keep Originals off"))
         return {'FINISHED'}

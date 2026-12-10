@@ -1,18 +1,18 @@
 # Surfcore tool status
 
-Every tool of the Alias-style palette and the foundations, 238 in all, as of **v0.247.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
+Every tool of the Alias-style palette and the foundations, 249 in all, as of **v0.248.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
 
 ![status of all tools](status/summary.svg)
 
 | Scale | Meaning | Tools |
 |---|---|---|
 | 🟢 | Built and checked | 95 |
-| 🟩 | Prototype, smoke-tested | 69 |
-| 🟨 | Built, not in the catalogue | 3 |
-| 🟧 | Partly built | 70 |
+| 🟩 | Prototype, smoke-tested | 70 |
+| 🟨 | Built, not in the catalogue | 0 |
+| 🟧 | Partly built | 83 |
 | 🟥 | Not built | 1 |
 
-110 tools are compared with Alias 2027 (the reference data is in [alias_check](../alias_check)).
+113 tools are compared with Alias 2027 (the reference data is in [alias_check](../alias_check)).
 
 Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) · [Curves](#curves) · [Keypoint Curves](#keypoint-curves) · [Blend Curves](#blend-curves) · [Curve Edit](#curve-edit) · [Object Edit](#object-edit) · [Surfaces](#surfaces) · [Surface Edit](#surface-edit) · [Mesh](#mesh) · [Construction](#construction) · [Locators](#locators) · [Evaluate](#evaluate)
 
@@ -173,6 +173,17 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 |---|---|---|---|---|
 | 🟧 | Blend Curve Create | 0.221.0 | [BLEND_CURVE_2027.md](../alias_check/BLEND_CURVE_2027.md) | Blend Curve Create (G0–G3, degree 3/5/7; Alias defaults Uniform, Relaxed, degree 5, G2). v0.28.0: the Relaxed start shape measured in Alias (alias_check/BLEND_CURVE_2027.md): tangent lengths within 0.3 mm of Alias on five blends between lines, other CVs within 2.5 mm; a blend ... |
 | 🟧 | Blend Curve Edit | 0.30.0 |  | Blend Curve Edit (v0.30.0): workspace tool; click a blend curve, drag its blend points along their curves (the blend leaves the curve there), Shift+drag for the shape (tangent scale), keys 0-3 for G0-G3 at the active point, Enter. Keeps history. Not compared with Alias' edit ... |
+| 🟧 | Blend Constraint G0 | 0.248.0 |  | Blend Curve Toolbox settings (v0.248.0, Alias 2027 help, Blend Curve Toolbox pages): Blend Constraint G0 / G1 / G2 / G3, Blend Curve Degree 1 / 2 / 3 / 5 / 7, Blend Curve Shape Type Relaxed / Tight as palette buttons: pick blend curves, then the button (as Alias); the blend ... |
+| 🟧 | Blend Constraint G1 | 0.248.0 |  | Blend Curve Toolbox settings (v0.248.0, Alias 2027 help, Blend Curve Toolbox pages): Blend Constraint G0 / G1 / G2 / G3, Blend Curve Degree 1 / 2 / 3 / 5 / 7, Blend Curve Shape Type Relaxed / Tight as palette buttons: pick blend curves, then the button (as Alias); the blend ... |
+| 🟧 | Blend Constraint G2 | 0.248.0 |  | Blend Curve Toolbox settings (v0.248.0, Alias 2027 help, Blend Curve Toolbox pages): Blend Constraint G0 / G1 / G2 / G3, Blend Curve Degree 1 / 2 / 3 / 5 / 7, Blend Curve Shape Type Relaxed / Tight as palette buttons: pick blend curves, then the button (as Alias); the blend ... |
+| 🟧 | Blend Constraint G3 | 0.248.0 |  | Blend Curve Toolbox settings (v0.248.0, Alias 2027 help, Blend Curve Toolbox pages): Blend Constraint G0 / G1 / G2 / G3, Blend Curve Degree 1 / 2 / 3 / 5 / 7, Blend Curve Shape Type Relaxed / Tight as palette buttons: pick blend curves, then the button (as Alias); the blend ... |
+| 🟧 | Blend Curve Degree 1 | 0.248.0 |  | Blend Curve Toolbox settings (v0.248.0, Alias 2027 help, Blend Curve Toolbox pages): Blend Constraint G0 / G1 / G2 / G3, Blend Curve Degree 1 / 2 / 3 / 5 / 7, Blend Curve Shape Type Relaxed / Tight as palette buttons: pick blend curves, then the button (as Alias); the blend ... |
+| 🟧 | Blend Curve Degree 2 | 0.248.0 |  | Blend Curve Toolbox settings (v0.248.0, Alias 2027 help, Blend Curve Toolbox pages): Blend Constraint G0 / G1 / G2 / G3, Blend Curve Degree 1 / 2 / 3 / 5 / 7, Blend Curve Shape Type Relaxed / Tight as palette buttons: pick blend curves, then the button (as Alias); the blend ... |
+| 🟧 | Blend Curve Degree 3 | 0.248.0 |  | Blend Curve Toolbox settings (v0.248.0, Alias 2027 help, Blend Curve Toolbox pages): Blend Constraint G0 / G1 / G2 / G3, Blend Curve Degree 1 / 2 / 3 / 5 / 7, Blend Curve Shape Type Relaxed / Tight as palette buttons: pick blend curves, then the button (as Alias); the blend ... |
+| 🟧 | Blend Curve Degree 5 | 0.248.0 |  | Blend Curve Toolbox settings (v0.248.0, Alias 2027 help, Blend Curve Toolbox pages): Blend Constraint G0 / G1 / G2 / G3, Blend Curve Degree 1 / 2 / 3 / 5 / 7, Blend Curve Shape Type Relaxed / Tight as palette buttons: pick blend curves, then the button (as Alias); the blend ... |
+| 🟧 | Blend Curve Degree 7 | 0.248.0 |  | Blend Curve Toolbox settings (v0.248.0, Alias 2027 help, Blend Curve Toolbox pages): Blend Constraint G0 / G1 / G2 / G3, Blend Curve Degree 1 / 2 / 3 / 5 / 7, Blend Curve Shape Type Relaxed / Tight as palette buttons: pick blend curves, then the button (as Alias); the blend ... |
+| 🟧 | Blend Curve Shape Type Relaxed | 0.248.0 |  | Blend Curve Toolbox settings (v0.248.0, Alias 2027 help, Blend Curve Toolbox pages): Blend Constraint G0 / G1 / G2 / G3, Blend Curve Degree 1 / 2 / 3 / 5 / 7, Blend Curve Shape Type Relaxed / Tight as palette buttons: pick blend curves, then the button (as Alias); the blend ... |
+| 🟧 | Blend Curve Shape Type Tight | 0.248.0 |  | Blend Curve Toolbox settings (v0.248.0, Alias 2027 help, Blend Curve Toolbox pages): Blend Constraint G0 / G1 / G2 / G3, Blend Curve Degree 1 / 2 / 3 / 5 / 7, Blend Curve Shape Type Relaxed / Tight as palette buttons: pick blend curves, then the button (as Alias); the blend ... |
 
 </details>
 
@@ -193,7 +204,7 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟧 | Rebuild Curve | 0.183.0 | [REBUILD_2027.md](../alias_check/REBUILD_2027.md) | Rebuild Curve (v0.23.0, alias_check/REBUILD_2027.md): Alias' options (Rebuild Type Reduce spans (default, tolerance 1 mm) / Del multi-knots / Uniform knots with Change Number of CVs and Change Degree; Keep Originals on makes a new "rebuildcurve"). Reduce spans keeps the test ... |
 | 🟩 | Project Tangent | 0.187.0 | [PROJECT_TANGENT_2027.md](../alias_check/PROJECT_TANGENT_2027.md) | Project Tangent (alias_check/PROJECT_TANGENT_2027.md): Surfcore projects the end tangent into the surface's tangent plane and keeps its length, moving the second CV from the end. Alias 2027.1 does exactly that with its default handles (flat plane, and a surface curved in one ... |
 | 🟢 | Curve Planarize | 0.24.0 | [PLANARIZE_2027.md](../alias_check/PLANARIZE_2027.md) | Curve Planarize (v0.24.0, alias_check/PLANARIZE_2027.md): Alias' options (Best / Axis / User Defined Plane / View, Lock Ends on, Principal Plane, Keep Originals on). Best + Lock Ends identical to Alias on two 3D curves (ends, tangent, arc length to 4 decimals). Curves near ... |
-| 🟧 | Curve & COS Trim | 0.241.0 | [CURVE_TRIM_2027.md](../alias_check/CURVE_TRIM_2027.md) | Curve & COS Trim (v0.25.0; v0.167.0 checked against Alias 2027.1, alias_check/CURVE_TRIM_2027.md: the kept piece has Alias' CVs exactly (split at the crossing), and the new curve is named trim_curve as in Alias; smoke test): Alias' control window options Segment, Keep ... |
+| 🟧 | Curve & COS Trim | 0.248.0 | [CURVE_TRIM_2027.md](../alias_check/CURVE_TRIM_2027.md) | Curve & COS Trim (v0.25.0; v0.167.0 checked against Alias 2027.1, alias_check/CURVE_TRIM_2027.md: the kept piece has Alias' CVs exactly (split at the crossing), and the new curve is named trim_curve as in Alias; smoke test): Alias' control window options Segment, Keep ... |
 | 🟧 | Curve Section | 0.169.0 | [CURVE_SECTION_2027.md](../alias_check/CURVE_SECTION_2027.md) | Curve Section (v0.22.0, alias_check/CURVE_SECTION_2027.md): Alias' option window (Trim / Segment / Slice; Create Curve / Insert Edit Points / Insert Points; Geometry / Parameter / Distance; defaults Trim, Geometry). Geometry: the last picked curve or surface, or the ... |
 | 🟩 | Fit Curve | 0.247.0 | [FIT_CURVE_2027.md](../alias_check/FIT_CURVE_2027.md) | Fit Curve (Alias defaults: degree 3, 1 span). Checked in Alias (alias_check/FIT_CURVE_2027.md): Alias refits a picked curve geometrically (deviation 9.77 mm on the test; Surfcore's chord fit gave 11.92, since v0.56.0 a geometric fit with parameter corrections gives 10.91); ... |
 | 🟧 | Sort Sections | 0.22.0 |  | Sort Sections (v0.22.0): picked curves go to the collections X_sections, Y_sections, Z_sections, Other_sections by their constant coordinate. In Alias the tool did nothing with ordinary curves (it probably needs section data), so not compared. |
@@ -258,8 +269,8 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟢 | Round | 0.19.7 | [ROUND_2027.md](../alias_check/ROUND_2027.md) | Round (v0.19.5, checked in Alias in v0.19.7, alias_check/ROUND_2027.md): click surface edges (yellow), Enter builds a G1 circular 10 mm fillet between each edge's surface and its neighbour; identical to Alias (3 x 5, U along). Natural (untrimmed) edges only; no corner blends; ... |
 | 🟧 | Multi-Surface Draft | 0.183.0 | [DRAFT_2027.md](../alias_check/DRAFT_2027.md) | Multi-Surface Draft: from curves (draft angle 0, length 10 mm as Alias), keeps the curve's degree and spans, linear across. Checked in Alias (alias_check/DRAFT_2027.md): angle 0 identical, angle 10 within 0.001. Also from surface edges picked with Pick > Edge (v0.19.8, tested ... |
 | 🟧 | Combine Surfaces | 0.184.0 | [COMBINE_SURFACES_2027.md](../alias_check/COMBINE_SURFACES_2027.md) | Combine Surfaces (v0.43.0): surfaces meeting edge to edge in a grid (any orientations) become one surface: each piece's own parameters are mapped into its cell (chord-length cell sizes) and fitted, as few spans as the tolerance (0.1 mm) allows; four pieces split from one ... |
-| 🟨 | Ball Corner |  |  | Built and on the palette; no entry in the tool catalogue yet. |
-| 🟨 | Corner Blend |  |  | Built and on the palette; no entry in the tool catalogue yet. |
+| 🟧 | Ball Corner | 0.214.0 | [BALL_CORNER_2027.md](../alias_check/BALL_CORNER_2027.md) | Ball Corner (v0.212.0 as Alias 2027.1, alias_check/BALL_CORNER_2027.md): three fillets meeting in a corner and the primary surface: one degree 5 x 5 surface (V 1 span), tangent to all four, the two fillets along the primary and the primary trimmed, Lock / Start / End Edge ... |
+| 🟧 | Corner Blend |  | [CORNER_BLEND_2027.md](../alias_check/CORNER_BLEND_2027.md) | Corner Blend: the Corner Fill tool (three degree-7 patches); not compared with Alias. Alias 2027.1's options and prompts recorded (alias_check/CORNER_BLEND_2027.md); on the Ball Corner test part Alias built nothing (trimmed and untrimmed fillets, ... |
 | 🟧 | Stitch And Seam | 0.137.0 | [STITCH_SEAM_2027.md](../alias_check/STITCH_SEAM_2027.md) | Stitch And Seam (v0.137.0, stitchseam.py; Alias' option defaults: French seam, Seam Offset 10 mm, Seam Depth 1 mm, Seam Shape 1, Gap 0, Flow Extend at both ends, Bulge A/B 1 mm, Groove A/B 2 mm, Stitches A/B diameter 1, length 10, spacing 1 mm, Tautness 0.5, Quick Stitch, ... |
 | 🟧 | Surface From Mesh | 0.38.0 |  | Surface From Mesh (v0.38.0): fits a degree 3 x 3 surface to a mesh (Edit Mode: the selected faces) by least squares over its best-fit plane, the fewest uniform spans within 0.1 mm (at most what the points carry), trimmed to the area's border; a 64-segment sphere cap gives 4 x ... |
 | 🟧 | Surface Offset | 0.235.0 | [OFFSET_2027.md](../alias_check/OFFSET_2027.md) | Surface Offset (v0.33.0): keeps the surface's degrees and knots and refines spans only while the deviation is above the tolerance (as Alias' curve offset; defaults 5 mm, 0.1 mm taken from the curve offset window); a 2 x 1-span test patch gives 4 x 1 spans within 0.02 mm (the ... |
@@ -292,7 +303,7 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟩 | Set Visual Surface Orientation | 0.148.0 |  | Set Visual / Set Geometric Surface Orientation (v0.148.0, orient.py, palette Surface Edit; Alias' tool clips: "Left-click the surface to orient the normal towards the camera. Middle-click the surface to orient it away from the camera"): a click tool that stays on (Esc / Enter ... |
 | 🟩 | Set Geometric Surface Orientation | 0.148.0 |  | Set Visual / Set Geometric Surface Orientation (v0.148.0, orient.py, palette Surface Edit; Alias' tool clips: "Left-click the surface to orient the normal towards the camera. Middle-click the surface to orient it away from the camera"): a click tool that stays on (Esc / Enter ... |
 | 🟢 | Unify Surface Orientation | 0.179.0 | [UNIFY_2027.md](../alias_check/UNIFY_2027.md) | Unify Surface Orientation (v0.179.0, checked against Alias 2027.1 over the API, alias_check/UNIFY_2027.md): sets of surfaces connected by shared edges (gap below 0.2 mm; a corner alone does not connect) follow the first picked surface of each set (not forced outward); ... |
-| 🟨 | Reverse Visual Surface Orientation |  |  | Built and on the palette; no entry in the tool catalogue yet. |
+| 🟩 | Reverse Visual Surface Orientation |  | [ORIENTATION_2027.md](../alias_check/ORIENTATION_2027.md) | Reverse Surface Orientation. Compared 2026-12-08 (alias_check/ORIENTATION_2027.md): Alias' Reverse Visual Surface Orientation only sets a per-surface visual flag (CVs and knots kept) and Reverse Surface UV reverses U and flips that flag back; Surfcore has no visual flag and ... |
 | 🟢 | NURBS to Bezier | 0.182.0 | [NURBS_TO_BEZIER_2027.md](../alias_check/NURBS_TO_BEZIER_2027.md) | NURBS to Bezier (v0.182.0, checked against Alias 2027.1 in its UI, alias_check/NURBS_TO_BEZIER_2027.md): one single-span surface per span, named surface, surface#2 ... in Alias' order (v outer, u inner), each keeping its span's knot range; options Surfaces Selected / Global, ... |
 
 </details>

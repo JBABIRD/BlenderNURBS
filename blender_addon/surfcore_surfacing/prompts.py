@@ -39,8 +39,9 @@ NEEDS = {
                                 "then the curve or surface to section with; Enter: run"),
     "surfcore.curve_trim": (None, 2, False, "cut a curve where other curves, surfaces or the construction plane cross it, "
                                          "keep the picked part",
-                            "pick the curve to trim (on the part to keep), then the cutting curves or surfaces "
-                            "(none: the construction plane); Enter: trim"),
+                            "pick the curves to trim (on the part to keep), Ctrl+click the cutting curves or "
+                            "surfaces (without Ctrl: the first pick is trimmed by the others; none: the "
+                            "construction plane); Enter: trim"),
     "surfcore.curve_fit": (1, 0, False, "one smooth curve through curves (or mesh vertices)", "pick the curves in order"),
     "surfcore.curve_reverse": (1, 0, False, "reverse the direction", "pick one or more curves"),
     "surfcore.curve_join": (2, 0, False, "join curves end to end", "pick the curves to join"),
@@ -226,6 +227,8 @@ def set_status(context, text):
 
 
 _session = {"id": 0}
+ctrl_picked = set()          # names picked with Ctrl+click while the current tool waits (Curve & COS Trim:
+                             # the cutters, as Alias' Ctrl-picked intersecting objects)
 
 
 class SURFCORE_OT_palette_tool(bpy.types.Operator):
@@ -415,8 +418,13 @@ def ctrl_click_adds(context, event):
             return False                            # empty space: a drag starts a box; the click is swallowed above
         if event.shift and ob.select_get():
             apply_pick(c, [ob], "REMOVE")
+            ctrl_picked.discard(ob.name)
         else:
             apply_pick(c, [ob], "ADD")
+            if event.ctrl:
+                ctrl_picked.add(ob.name)
+            else:
+                ctrl_picked.discard(ob.name)
             from .surftools import note_pick_point
             note_pick_point(c, ob, mouse)
     return True
@@ -609,6 +617,7 @@ def _prepare(cls):
     def invoke(self, context, event):
         if edit_ok and context.mode == 'EDIT_MESH':  # the CVs / hulls are picked already: no waiting
             return self.execute(context)
+        ctrl_picked.clear()                     # Ctrl picks count only while this tool waits
         ok, _exact = satisfied(idn, context)
         if ok:                                  # the right objects are already picked
             return self.execute(context)
