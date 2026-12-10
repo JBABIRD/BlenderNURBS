@@ -41,6 +41,7 @@ from . import usertexture
 from . import history
 from . import arrays
 from . import visualclip
+from . import borders
 from . import isoparms
 from . import groups
 from . import orient
@@ -1924,6 +1925,7 @@ def register():
     layersymm.register()
     history.register()
     visualclip.register()
+    borders.register()
     isoparms.register()
     groups.register()
     orient.register()
@@ -1982,6 +1984,7 @@ def unregister():
     orient.unregister()
     groups.unregister()
     isoparms.unregister()
+    borders.unregister()
     visualclip.unregister()
     history.unregister()
     layersymm.unregister()

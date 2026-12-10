@@ -14,6 +14,7 @@ a 3D curve fitted to it plus the exact (u, v) polyline (key sc_cos), so Trim can
 import json
 
 import bpy
+from .borders import scene_ray_cast      # also meets surfaces drawn as their border
 import numpy as np
 from bpy.props import EnumProperty
 from bpy_extras import view3d_utils
@@ -36,7 +37,7 @@ def surface_under_mouse(context, mouse, only=None):
     dg = context.evaluated_depsgraph_get()
     start = origin
     for _ in range(16):                      # skip hits on things that are not surfaces
-        hit, loc, _n, _i, ob, _m = context.scene.ray_cast(dg, start, direction)
+        hit, loc, _n, _i, ob, _m = scene_ray_cast(context, dg, start, direction)
         if not hit:
             return None
         owner = ob.parent if ob.get("sc_display") and ob.parent is not None else ob
