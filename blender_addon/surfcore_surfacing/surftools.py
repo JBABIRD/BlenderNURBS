@@ -788,7 +788,9 @@ def _compute(spec):
         if len(rails) == 1:
             S = sc.surface_rail1(profiles[0], rails[0], spec.get("end_scale", 1.0))
         else:
-            S = sc.surface_rail2(profiles, rails[0], rails[1])
+            ro = spec.get("rail_opts")
+            S = sc.surface_rail2_opts(profiles, rails[0], rails[1], float(ro[0]), bool(ro[1])) if ro else \
+                sc.surface_rail2(profiles, rails[0], rails[1])
         if spec.get("explicit"):                # Alias' Explicit Control: degree and spans per direction
             ex = spec["explicit"]
             S = explicit_rebuild(sc, S, along_dir(sc, S, profiles[0]), ex["deg_gen"], ex["deg_path"],
@@ -2257,10 +2259,20 @@ class SURFCORE_OT_rail(_CurveTool, bpy.types.Operator):
     deg_path: IntProperty(name="Rail Degree", default=3, min=1, max=9)
     spans_gen: IntProperty(name="Generation Spans", default=1, min=1, max=100)
     spans_path: IntProperty(name="Rail Spans", default=1, min=1, max=100)
+    transform_control: EnumProperty(name="Transform Control", default="SCALE", items=[
+        ("SCALE", "Scale", "Two rails: the generation curve scaled proportionally to stay on both rails (Alias' "
+                           "default)"),
+        ("NONPROP", "Non-Prop Scale", "Two rails: scaled only along the line joining the rails; across it the "
+                                      "generation curve keeps its size")])
+    gen_blend: FloatProperty(name="Gen. Blend Value", default=0.5, min=0.0, max=1.0,
+                             description="Two generation curves, two rails: where the blend between them is even "
+                                         "(0.5, Alias' default); toward 1 the first curve's shape holds longer, "
+                                         "toward 0 the second's")
 
     def draw(self, context):
         lay = self.layout
-        for p in ("profiles", "end_scale") + RAIL_BOUNDS + ("explicit_control",):
+        for p in ("profiles", "end_scale", "transform_control") + (("gen_blend",) if self.profiles == 2 else ()) \
+                + RAIL_BOUNDS + ("explicit_control",):
             lay.prop(self, p)
         if self.explicit_control:
             for p in ("deg_gen", "deg_path", "spans_gen", "spans_path"):
@@ -2282,6 +2294,8 @@ class SURFCORE_OT_rail(_CurveTool, bpy.types.Operator):
         spec = {"tool": "RAIL", "inputs": inputs, "curves": [it[1] for it in inputs if it[0] == "C"],
                 "surfaces": sorted({it[1] for it in inputs if it[0] == "E"} | {n[0] for n in neighbours.values()}),
                 "profiles": self.profiles, "end_scale": self.end_scale, "neighbours": neighbours}
+        if self.transform_control != "SCALE" or abs(self.gen_blend - 0.5) > 1e-9:
+            spec["rail_opts"] = [self.gen_blend, self.transform_control == "NONPROP"]
         for key in RAIL_BOUNDS:
             spec[key] = getattr(self, key)
         if self.explicit_control:

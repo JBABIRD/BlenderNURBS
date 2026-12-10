@@ -172,6 +172,14 @@ pub fn rail1_alias(profile: &NurbsCurve, rail: &NurbsCurve, end_scale: f64) -> R
 /// rail 2). Matches Alias' CV box to 4 decimals on the recorded test. Other rails fall back
 /// to [`rail2`].
 pub fn rail2_alias(profiles: &[NurbsCurve], rail_a: &NurbsCurve, rail_b: &NurbsCurve) -> Result<NurbsSurface, Error> {
+    rail2_alias_opts(profiles, rail_a, rail_b, 0.5, false)
+}
+
+/// rail2_alias with Alias' Rail options (2027 help): `blend` is Gen. Blend Value (two generation curves: 0.5 an even
+/// blend, toward 1 the first picked curve's shape holds longer, toward 0 the second's; clamped to 0.02..0.98 so the
+/// extremes still blend), `nonprop` Transform Control Non-Prop Scale (the generation curve scaled only along the
+/// line joining the rails; across it keeps its own size). Not used by the dense sweep (rails of different knots).
+pub fn rail2_alias_opts(profiles: &[NurbsCurve], rail_a: &NurbsCurve, rail_b: &NurbsCurve, blend: f64, nonprop: bool) -> Result<NurbsSurface, Error> {
     let (ra, rb) = (normalized(rail_a), normalized(rail_b));
     let same = ra.weights.is_none()
         && rb.weights.is_none()
@@ -209,12 +217,18 @@ pub fn rail2_alias(profiles: &[NurbsCurve], rail_a: &NurbsCurve, rail_b: &NurbsC
         let cvs = pr.points.iter().map(|&q| {
             let w = ((q - o).dot(f[0]) / len).clamp(0.0, 1.0);
             let (_, _, fw) = frame_at(u, w);
-            (w, local(&fw, q - o) / len)
+            let l = local(&fw, q - o);
+            (w, if nonprop { Vec3::new(l.x / len, l.y, l.z) } else { l / len })
         }).collect();
         locals.push(((u - a0) / (a1 - a0), cvs));
     }
+    // the second picked curve's weight at the fraction x from the first: x^gamma, 0.5^gamma = 1 - blend
+    let b = blend.clamp(0.02, 0.98);
+    let gamma = (1.0 - b).ln() / 0.5f64.ln();
+    let mut swapped = false;
     if locals.len() == 2 && locals[0].0 > locals[1].0 {
         locals.swap(0, 1);
+        swapped = true;
     }
     let nu = locals[0].1.len();
     let sections: Vec<Vec<Vec3>> = g
@@ -225,12 +239,13 @@ pub fn rail2_alias(profiles: &[NurbsCurve], rail_a: &NurbsCurve, rail_b: &NurbsC
                 locals[0].1.clone()
             } else {
                 let (ta, tb) = (locals[0].0, locals[1].0);
-                let s = if (tb - ta).abs() < 1e-12 { 0.0 } else { ((t - ta) / (tb - ta)).clamp(0.0, 1.0) };
+                let s0 = if (tb - ta).abs() < 1e-12 { 0.0 } else { ((t - ta) / (tb - ta)).clamp(0.0, 1.0) };
+                let s = if swapped { 1.0 - (1.0 - s0).powf(gamma) } else { s0.powf(gamma) };
                 locals[0].1.iter().zip(&locals[1].1).map(|(a, b)| (a.0 * (1.0 - s) + b.0 * s, a.1 * (1.0 - s) + b.1 * s)).collect()
             };
             l.iter().map(|&(w, q)| {
                 let (o, len, f) = frame_at(u, w);
-                o + apply(&f, q * len)
+                o + apply(&f, if nonprop { Vec3::new(q.x * len, q.y, q.z) } else { q * len })
             }).collect()
         })
         .collect();

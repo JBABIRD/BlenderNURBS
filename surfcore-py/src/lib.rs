@@ -683,6 +683,11 @@ fn surface_rail2(profiles: Vec<CurveT>, rail_a: CurveT, rail_b: CurveT) -> PyRes
     Ok(from_surface(&surfcore::build::rail2_alias(&p, &to_curve(rail_a)?, &to_curve(rail_b)?).map_err(err)?))
 }
 #[pyfunction]
+fn surface_rail2_opts(profiles: Vec<CurveT>, rail_a: CurveT, rail_b: CurveT, blend: f64, nonprop: bool) -> PyResult<SurfT> {
+    let p: Vec<NurbsCurve> = profiles.into_iter().map(to_curve).collect::<PyResult<_>>()?;
+    Ok(from_surface(&surfcore::build::rail2_alias_opts(&p, &to_curve(rail_a)?, &to_curve(rail_b)?, blend, nonprop).map_err(err)?))
+}
+#[pyfunction]
 fn surface_tube(path: CurveT, radius: f64) -> PyResult<SurfT> {
     Ok(from_surface(&surfcore::build::tube(&to_curve(path)?, radius).map_err(err)?))
 }
@@ -899,6 +904,7 @@ fn surfcore_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(read_step, m)?)?;
     m.add_function(wrap_pyfunction!(surface_rail1, m)?)?;
     m.add_function(wrap_pyfunction!(surface_rail2, m)?)?;
+    m.add_function(wrap_pyfunction!(surface_rail2_opts, m)?)?;
     m.add_function(wrap_pyfunction!(surface_tube, m)?)?;
     m.add_function(wrap_pyfunction!(surface_draft, m)?)?;
     m.add_function(wrap_pyfunction!(surface_flange, m)?)?;
