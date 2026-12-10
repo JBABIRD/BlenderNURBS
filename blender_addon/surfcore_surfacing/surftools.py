@@ -725,6 +725,62 @@ def draft_to_bound(sc, S, T):
     return (du, dv, list(ku), list(kv), P.shape[0], P.shape[1], [tuple(map(float, q)) for q in P.reshape(-1, 3)], w)
 
 
+def rail_twist(sc, S, rail, angle):
+    """Alias' Rail Rotate Xform (2027 help: one generation curve, the total rotation along the rail, default 0):
+    each section of the one-rail sweep S (U the profile, V the rail) turned about the rail's tangent at its point
+    by angle (degrees) times the fraction along; the CV columns refitted on the rail's knots, the end sections
+    exact, spans halved where the fit is off by more than the position tolerance (at most 64)."""
+    from .curveedit import basis_matrix
+    du, dv, ku, kv, nu, nv, pts, w = S
+    if w is not None:
+        raise ValueError("Rotate Xform: rational sweeps are not twisted")
+    P = np.asarray(pts, dtype=np.float64).reshape(nu, nv, 3)
+    t0, t1 = float(kv[dv]), float(kv[-dv - 1])
+    ts = np.linspace(t0, t1, max(8 * nv, 41))
+    N = basis_matrix(list(kv), dv, ts)
+    Q = np.einsum('kj,ijc->kic', N, P)                   # stations x profile CVs
+    r0, r1 = float(rail[1][rail[0]]), float(rail[1][-rail[0] - 1])
+
+    def twist(q, t):
+        f = (t - t0) / (t1 - t0)
+        d = sc.curve_eval(rail, r0 + f * (r1 - r0), 1)
+        o, a = np.array(d[0], dtype=np.float64), np.array(d[1], dtype=np.float64)
+        a /= np.linalg.norm(a) or 1.0
+        th = np.radians(angle) * f
+        c, s_ = np.cos(th), np.sin(th)
+        X = q - o
+        return o + X * c + np.cross(a, X) * s_ + np.outer(X @ a, a) * (1 - c)
+    out = np.empty_like(Q)
+    for k_, t in enumerate(ts):
+        out[k_] = twist(Q[k_], t)
+    from .fflange import _tol
+    tol = _tol()
+    Y = out.reshape(len(ts), -1)
+    inner = sorted(set(float(x) for x in kv[dv + 1:-dv - 1]))
+    while True:                                 # end sections exact; spans halved until within the tolerance
+        K = [t0] * (dv + 1) + inner + [t1] * (dv + 1)
+        A = basis_matrix(K, dv, ts)
+        n_ = A.shape[1]
+        R = Y - np.outer(A[:, 0], Y[0]) - np.outer(A[:, -1], Y[-1])
+        mid = np.linalg.lstsq(A[:, 1:-1], R, rcond=None)[0] if n_ > 2 else np.zeros((0, Y.shape[1]))
+        C = np.vstack([Y[0], mid, Y[-1]])
+        err = np.linalg.norm((A @ C - Y).reshape(len(ts), nu, 3), axis=2).max(axis=1)
+        bounds = [t0] + inner + [t1]
+        add = [0.5 * (b0 + b1) for b0, b1 in zip(bounds[:-1], bounds[1:])
+               if np.any(err[(ts >= b0) & (ts <= b1)] > tol)]
+        if not add or len(bounds) - 1 + len(add) > 64:
+            break
+        inner = sorted(inner + add)
+        ts = np.union1d(ts, np.linspace(t0, t1, 8 * (len(inner) + dv + 1) + 1))
+        Q = np.einsum('kj,ijc->kic', basis_matrix(list(kv), dv, ts), P)
+        out = np.empty_like(Q)
+        for k_, t in enumerate(ts):
+            out[k_] = twist(Q[k_], t)
+        Y = out.reshape(len(ts), -1)
+    C = C.reshape(n_, nu, 3).transpose(1, 0, 2)
+    return (du, dv, list(ku), K, nu, n_, [tuple(map(float, q)) for q in C.reshape(-1, 3)], None)
+
+
 def crown_surface(S, cr):
     """Alias' Crown Options (Surface Tool Common Parameters, 2027 help: Crown Shape 1 = one centre CV row, degree 2)
     on a ruled surface (degree 1 with two CV rows across): the middle row of a degree 2 section is lifted along the
@@ -787,6 +843,8 @@ def _compute(spec):
         profiles, rails = curves[:nprof], curves[nprof:]
         if len(rails) == 1:
             S = sc.surface_rail1(profiles[0], rails[0], spec.get("end_scale", 1.0))
+            if abs(spec.get("rotate", 0.0)) > 1e-12:
+                S = rail_twist(sc, S, rails[0], float(spec["rotate"]))
         else:
             ro = spec.get("rail_opts")
             S = sc.surface_rail2_opts(profiles, rails[0], rails[1], float(ro[0]), bool(ro[1])) if ro else \
@@ -2259,6 +2317,9 @@ class SURFCORE_OT_rail(_CurveTool, bpy.types.Operator):
     deg_path: IntProperty(name="Rail Degree", default=3, min=1, max=9)
     spans_gen: IntProperty(name="Generation Spans", default=1, min=1, max=100)
     spans_path: IntProperty(name="Rail Spans", default=1, min=1, max=100)
+    rotate_xform: FloatProperty(name="Rotate Xform (1 rail)", default=0.0, min=-3600.0, max=3600.0,
+                                description="One rail: the generation curve turns about the rail by this angle "
+                                            "(degrees) from start to end (Alias' default 0)")
     transform_control: EnumProperty(name="Transform Control", default="SCALE", items=[
         ("SCALE", "Scale", "Two rails: the generation curve scaled proportionally to stay on both rails (Alias' "
                            "default)"),
@@ -2271,7 +2332,7 @@ class SURFCORE_OT_rail(_CurveTool, bpy.types.Operator):
 
     def draw(self, context):
         lay = self.layout
-        for p in ("profiles", "end_scale", "transform_control") + (("gen_blend",) if self.profiles == 2 else ()) \
+        for p in ("profiles", "end_scale", "rotate_xform", "transform_control") + (("gen_blend",) if self.profiles == 2 else ()) \
                 + RAIL_BOUNDS + ("explicit_control",):
             lay.prop(self, p)
         if self.explicit_control:
@@ -2294,6 +2355,8 @@ class SURFCORE_OT_rail(_CurveTool, bpy.types.Operator):
         spec = {"tool": "RAIL", "inputs": inputs, "curves": [it[1] for it in inputs if it[0] == "C"],
                 "surfaces": sorted({it[1] for it in inputs if it[0] == "E"} | {n[0] for n in neighbours.values()}),
                 "profiles": self.profiles, "end_scale": self.end_scale, "neighbours": neighbours}
+        if abs(self.rotate_xform) > 1e-12:
+            spec["rotate"] = self.rotate_xform
         if self.transform_control != "SCALE" or abs(self.gen_blend - 0.5) > 1e-9:
             spec["rail_opts"] = [self.gen_blend, self.transform_control == "NONPROP"]
         for key in RAIL_BOUNDS:
