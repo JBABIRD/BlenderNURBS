@@ -19,6 +19,34 @@ from bpy.props import EnumProperty, FloatProperty, IntProperty
 BUILD_KEY = "sc_build"
 _pick_order = []          # object names in the order they were picked (for Skin)
 _pick_where = {}          # curve name -> world point where it was last picked (Trim keeps that part)
+_keep_extra = {}          # curve name -> [world points]: Curve & COS Trim's extra keep indicators (Shift+click)
+
+
+def toggle_keep_point(context, ob, mouse, radius_px=12.0):
+    """Curve & COS Trim (Alias: Shift+click on a picked curve drops another keep indicator, Shift+click on one
+    removes it): add the clicked point of the curve as a keep point, or remove the one near the click. True when the
+    click was on the curve."""
+    from bpy_extras import view3d_utils
+    from .curves import pick_curve
+    try:
+        hit = pick_curve(context, context.region, context.region_data, mouse)
+    except (AttributeError, ValueError, ReferenceError):
+        return False
+    if hit is None or hit[0] != ob:
+        return False
+    pts = _keep_extra.setdefault(ob.name, [])
+    for i, p in enumerate(list(pts) + ([_pick_where[ob.name]] if ob.name in _pick_where else [])):
+        s = view3d_utils.location_3d_to_region_2d(context.region, context.region_data, p)
+        if s is not None and (s - __import__("mathutils").Vector(mouse)).length <= radius_px:
+            if i < len(pts):
+                del pts[i]
+            elif pts:                       # the main indicator: the next extra one takes its place
+                _pick_where[ob.name] = pts.pop(0)
+            else:                           # the only indicator: Shift+click un-picks the curve
+                return False
+            return True
+    pts.append(tuple(hit[2]))
+    return True
 
 
 def note_pick_point(context, ob, mouse):

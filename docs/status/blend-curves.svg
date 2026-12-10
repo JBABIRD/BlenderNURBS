@@ -1,45 +1,57 @@
-<svg xmlns='http://www.w3.org/2000/svg' width='1216' height='182' viewBox='0 0 1216 182'>
-<rect width='1216' height='182' rx='10' fill='#f6f8fa' stroke='#d0d7de'/>
+<svg xmlns='http://www.w3.org/2000/svg' width='1216' height='230' viewBox='0 0 1216 230'>
+<rect width='1216' height='230' rx='10' fill='#f6f8fa' stroke='#d0d7de'/>
 <text x='12' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='15' font-weight='600' fill='#1f2328'>Blend Curves</text>
-<text x='202' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='12' fill='#59636e'>13 tools</text>
-<g transform='translate(904,12)'><rect x='0.0' y='0' width='300.0' height='12' fill='#fc8d59'><title>Partly built: 13</title></rect></g>
+<text x='202' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='12' fill='#59636e'>17 tools</text>
+<g transform='translate(904,12)'><rect x='0.0' y='0' width='300.0' height='12' fill='#fc8d59'><title>Partly built: 17</title></rect></g>
 <g><title>Blend Curve Create: Partly built, v0.221.0</title><rect x='12' y='34' width='232' height='40' rx='6' fill='#fc8d59'/>
 <text x='22' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a1400'>Blend Curve Create</text>
 <text x='22' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.221.0 · Alias</text></g>
 <g><title>Blend Curve Edit: Partly built, v0.30.0</title><rect x='252' y='34' width='232' height='40' rx='6' fill='#fc8d59'/>
 <text x='262' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a1400'>Blend Curve Edit</text>
 <text x='262' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.30.0</text></g>
-<g><title>Blend Constraint G0: Partly built, v0.248.0</title><rect x='492' y='34' width='232' height='40' rx='6' fill='#fc8d59'/>
+<g><title>Blend Constraint G0: Partly built, v0.250.0</title><rect x='492' y='34' width='232' height='40' rx='6' fill='#fc8d59'/>
 <text x='502' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a1400'>Blend Constraint G0</text>
-<text x='502' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.248.0</text></g>
-<g><title>Blend Constraint G1: Partly built, v0.248.0</title><rect x='732' y='34' width='232' height='40' rx='6' fill='#fc8d59'/>
+<text x='502' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.250.0</text></g>
+<g><title>Blend Constraint G1: Partly built, v0.250.0</title><rect x='732' y='34' width='232' height='40' rx='6' fill='#fc8d59'/>
 <text x='742' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a1400'>Blend Constraint G1</text>
-<text x='742' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.248.0</text></g>
-<g><title>Blend Constraint G2: Partly built, v0.248.0</title><rect x='972' y='34' width='232' height='40' rx='6' fill='#fc8d59'/>
+<text x='742' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.250.0</text></g>
+<g><title>Blend Constraint G2: Partly built, v0.250.0</title><rect x='972' y='34' width='232' height='40' rx='6' fill='#fc8d59'/>
 <text x='982' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a1400'>Blend Constraint G2</text>
-<text x='982' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.248.0</text></g>
-<g><title>Blend Constraint G3: Partly built, v0.248.0</title><rect x='12' y='82' width='232' height='40' rx='6' fill='#fc8d59'/>
+<text x='982' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.250.0</text></g>
+<g><title>Blend Constraint G3: Partly built, v0.250.0</title><rect x='12' y='82' width='232' height='40' rx='6' fill='#fc8d59'/>
 <text x='22' y='99' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a1400'>Blend Constraint G3</text>
-<text x='22' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.248.0</text></g>
-<g><title>Blend Curve Degree 1: Partly built, v0.248.0</title><rect x='252' y='82' width='232' height='40' rx='6' fill='#fc8d59'/>
+<text x='22' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.250.0</text></g>
+<g><title>Blend Curve Degree 1: Partly built, v0.250.0</title><rect x='252' y='82' width='232' height='40' rx='6' fill='#fc8d59'/>
 <text x='262' y='99' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a1400'>Blend Curve Degree 1</text>
-<text x='262' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.248.0</text></g>
-<g><title>Blend Curve Degree 2: Partly built, v0.248.0</title><rect x='492' y='82' width='232' height='40' rx='6' fill='#fc8d59'/>
+<text x='262' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.250.0</text></g>
+<g><title>Blend Curve Degree 2: Partly built, v0.250.0</title><rect x='492' y='82' width='232' height='40' rx='6' fill='#fc8d59'/>
 <text x='502' y='99' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a1400'>Blend Curve Degree 2</text>
-<text x='502' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.248.0</text></g>
-<g><title>Blend Curve Degree 3: Partly built, v0.248.0</title><rect x='732' y='82' width='232' height='40' rx='6' fill='#fc8d59'/>
+<text x='502' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.250.0</text></g>
+<g><title>Blend Curve Degree 3: Partly built, v0.250.0</title><rect x='732' y='82' width='232' height='40' rx='6' fill='#fc8d59'/>
 <text x='742' y='99' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a1400'>Blend Curve Degree 3</text>
-<text x='742' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.248.0</text></g>
-<g><title>Blend Curve Degree 5: Partly built, v0.248.0</title><rect x='972' y='82' width='232' height='40' rx='6' fill='#fc8d59'/>
+<text x='742' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.250.0</text></g>
+<g><title>Blend Curve Degree 5: Partly built, v0.250.0</title><rect x='972' y='82' width='232' height='40' rx='6' fill='#fc8d59'/>
 <text x='982' y='99' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a1400'>Blend Curve Degree 5</text>
-<text x='982' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.248.0</text></g>
-<g><title>Blend Curve Degree 7: Partly built, v0.248.0</title><rect x='12' y='130' width='232' height='40' rx='6' fill='#fc8d59'/>
+<text x='982' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.250.0</text></g>
+<g><title>Blend Curve Degree 7: Partly built, v0.250.0</title><rect x='12' y='130' width='232' height='40' rx='6' fill='#fc8d59'/>
 <text x='22' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a1400'>Blend Curve Degree 7</text>
-<text x='22' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.248.0</text></g>
-<g><title>Blend Curve Shape Type Relaxed: Partly built, v0.248.0</title><rect x='252' y='130' width='232' height='40' rx='6' fill='#fc8d59'/>
+<text x='22' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.250.0</text></g>
+<g><title>Blend Curve Shape Type Relaxed: Partly built, v0.250.0</title><rect x='252' y='130' width='232' height='40' rx='6' fill='#fc8d59'/>
 <text x='262' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a1400'>Blend Curve Shape Type Rel…</text>
-<text x='262' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.248.0</text></g>
-<g><title>Blend Curve Shape Type Tight: Partly built, v0.248.0</title><rect x='492' y='130' width='232' height='40' rx='6' fill='#fc8d59'/>
+<text x='262' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.250.0</text></g>
+<g><title>Blend Curve Shape Type Tight: Partly built, v0.250.0</title><rect x='492' y='130' width='232' height='40' rx='6' fill='#fc8d59'/>
 <text x='502' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a1400'>Blend Curve Shape Type Tig…</text>
-<text x='502' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.248.0</text></g>
+<text x='502' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.250.0</text></g>
+<g><title>Blend Curve Chord: Partly built, v0.250.0</title><rect x='732' y='130' width='232' height='40' rx='6' fill='#fc8d59'/>
+<text x='742' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a1400'>Blend Curve Chord</text>
+<text x='742' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.250.0</text></g>
+<g><title>Blend Curve Uniform: Partly built, v0.250.0</title><rect x='972' y='130' width='232' height='40' rx='6' fill='#fc8d59'/>
+<text x='982' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a1400'>Blend Curve Uniform</text>
+<text x='982' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.250.0</text></g>
+<g><title>Blend Constraint Dissociate: Partly built, v0.250.0</title><rect x='12' y='178' width='232' height='40' rx='6' fill='#fc8d59'/>
+<text x='22' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a1400'>Blend Constraint Dissociate</text>
+<text x='22' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.250.0</text></g>
+<g><title>Blend Curve Planarize: Partly built, v0.250.0</title><rect x='252' y='178' width='232' height='40' rx='6' fill='#fc8d59'/>
+<text x='262' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a1400'>Blend Curve Planarize</text>
+<text x='262' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.250.0</text></g>
 </svg>

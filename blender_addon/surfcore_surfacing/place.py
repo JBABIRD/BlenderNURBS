@@ -17,7 +17,7 @@ import json
 
 import bpy
 import numpy as np
-from bpy.props import BoolProperty, EnumProperty
+from bpy.props import BoolProperty, EnumProperty, FloatVectorProperty, IntProperty, StringProperty
 from mathutils import Matrix
 
 STATE = "surfcore_place"           # scene: {"src": [...], "dst": [...], "phase": "src" | "dst", "objects": [...]}
@@ -108,6 +108,61 @@ class SURFCORE_OT_place_click(bpy.types.Operator):
     set_local_axis: BoolProperty(name="Set Local Axis of From Object", default=True,
                                  description="With three point pairs, the placed object's local axes become the "
                                              "target frame (Origin, Vector, Plane); the geometry stays")
+    # Alias' Place Tool Control fields: the clicked points, editable afterwards in the options window
+    pairs: IntProperty(default=0, options={'HIDDEN', 'SKIP_SAVE'})
+    objects: StringProperty(default="", options={'HIDDEN', 'SKIP_SAVE'})
+    from_origin: FloatVectorProperty(name="From Origin", size=3, subtype='TRANSLATION', unit='LENGTH',
+                                     options={'SKIP_SAVE'})
+    from_vector: FloatVectorProperty(name="From Vector", size=3, subtype='TRANSLATION', unit='LENGTH',
+                                     options={'SKIP_SAVE'})
+    from_plane: FloatVectorProperty(name="From Plane", size=3, subtype='TRANSLATION', unit='LENGTH',
+                                    options={'SKIP_SAVE'})
+    to_origin: FloatVectorProperty(name="To Origin", size=3, subtype='TRANSLATION', unit='LENGTH',
+                                   options={'SKIP_SAVE'})
+    to_vector: FloatVectorProperty(name="To Vector", size=3, subtype='TRANSLATION', unit='LENGTH',
+                                   options={'SKIP_SAVE'})
+    to_plane: FloatVectorProperty(name="To Plane", size=3, subtype='TRANSLATION', unit='LENGTH',
+                                  options={'SKIP_SAVE'})
+
+    FROM = ("from_origin", "from_vector", "from_plane")
+    TO = ("to_origin", "to_vector", "to_plane")
+
+    def draw(self, context):
+        lay = self.layout
+        lay.prop(self, "keep_original")
+        lay.prop(self, "set_local_axis")
+        for names in (self.FROM, self.TO):
+            col = lay.column(align=True)
+            for n in names[:max(self.pairs, 0)]:
+                col.prop(self, n)
+
+    def execute(self, context):
+        """Place the objects with the point pairs in the From / To fields (the clicks fill them; the options
+        window changes them, as Alias' typed fields)."""
+        n = max(0, min(3, self.pairs))
+        names = json.loads(self.objects) if self.objects else []
+        if n == 0 or not names:
+            self.report({'INFO'}, "Place: click the source and target points with the Place tool")
+            return {'CANCELLED'}
+        src = [list(getattr(self, f)) for f in self.FROM[:n]]
+        dst = [list(getattr(self, f)) for f in self.TO[:n]]
+        context.view_layer.update()
+        M = Matrix(rigid(src, dst).tolist())
+        Fd = frame(dst) if n >= 3 else None
+        moved = 0
+        for nm in names:
+            o = bpy.data.objects.get(nm)
+            if o is None or (o.parent is not None and o.parent.name in names):
+                continue
+            if self.keep_original:
+                from .arrays import duplicate
+                o = duplicate(o)
+            o.matrix_world = M @ o.matrix_world
+            if self.set_local_axis and Fd is not None:
+                set_axes(o, Matrix(Fd.tolist()))
+            moved += 1
+        self.report({'INFO'}, f"Place: {moved} object(s) placed with {n} point pair(s)")
+        return {'FINISHED'}
 
     def invoke(self, context, event):
         from .curves import snap
@@ -133,23 +188,14 @@ class SURFCORE_OT_place_click(bpy.types.Operator):
             context.scene[STATE] = json.dumps(st)
             self.report({'INFO'}, f"Place: target point {len(st['dst'])} of {len(st['src'])}")
             return {'FINISHED'}
-        M = Matrix(rigid(st["src"], st["dst"]).tolist())
-        Fd = frame(st["dst"]) if len(st["dst"]) >= 3 else None
-        moved = 0
-        for n in st["objects"]:
-            o = bpy.data.objects.get(n)
-            if o is None or (o.parent is not None and o.parent.name in st["objects"]):
-                continue
-            if self.keep_original:
-                from .arrays import duplicate
-                o = duplicate(o)
-            o.matrix_world = M @ o.matrix_world
-            if self.set_local_axis and Fd is not None:
-                set_axes(o, Matrix(Fd.tolist()))
-            moved += 1
+        self.pairs = len(st["src"])
+        self.objects = json.dumps(st["objects"])
+        for f, p in zip(self.FROM, st["src"]):
+            setattr(self, f, p)
+        for f, p in zip(self.TO, st["dst"]):
+            setattr(self, f, p)
         context.scene[STATE] = ""
-        self.report({'INFO'}, f"Place: {moved} object(s) placed with {len(st['src'])} point pair(s)")
-        return {'FINISHED'}
+        return self.execute(context)
 
 
 class SURFCORE_OT_place_key(bpy.types.Operator):

@@ -117,6 +117,7 @@ curves_mod = curves
 SURF_KEY = "sc_surface"
 CV_KEY = "sc_cv"          # control points as doubles (mesh vertices are only float32)
 BLEND_KEY = "sc_blend"
+BLEND_KNOTS_KEY = "sc_blend_knots"   # a blend's knots when not uniform 0 .. 1 (Curve Knot Spacing Chord)
 BLEND_DEG_KEY = "sc_blend_deg"   # a blend's degree when above Blender's NURBS limit (5): the spline is then a polyline
 SBLEND_KEY = "sc_sblend"  # live Blend Surface link
 CORNER_KEY = "sc_corner"  # live corner fill link
@@ -622,6 +623,11 @@ def curve_segments_world(ob):
     if BLEND_KEY in ob and CV_KEY in ob:
         flat = list(ob[CV_KEY])
         pts = to_world(ob, [tuple(flat[k:k + 3]) for k in range(0, len(flat), 3)])
+        if BLEND_KNOTS_KEY in ob:          # Curve Knot Spacing Chord: the blend's own parameterization
+            kn = [float(x) for x in ob[BLEND_KNOTS_KEY]]
+            deg = len(kn) - len(pts) - 1
+            if deg >= 1:
+                return [(deg, kn, pts, None)]
         if BLEND_DEG_KEY in ob:            # degree above Blender's limit: exact CVs, the spline only shows it
             deg = int(ob[BLEND_DEG_KEY])
             return [(deg, _clamped_knots(deg, len(pts)), pts, None)]
@@ -653,10 +659,21 @@ def is_curve(ob):
     return ob is not None and ob.type == 'CURVE' and len(ob.data.splines) > 0
 
 
-def blend_input(ob, end, frac):
+def blend_end_tuple(link, side):
+    """The end segment of a blend's input curve on `side` ("a" / "b"): the curve's own, or the frozen copy of a
+    blend point freed by Blend Constraint Dissociate (it no longer follows the curve)."""
+    fx = link.get("fixed_" + side)
+    if fx:
+        return (int(fx[0]), [float(x) for x in fx[1]], [tuple(map(float, p)) for p in fx[2]],
+                None if fx[3] is None else [float(w) for w in fx[3]])
+    return curve_end_tuple(bpy.data.objects.get(link[side]), link["end_" + side])
+
+
+def blend_input(ob, end, frac, t=None):
     """The curve piece a blend leaves from: the end segment, cut at `frac` (0..1 along it) when the blend
     point was moved along the curve (Blend Curve Edit); `end` says which side the blend leaves from."""
-    t = curve_end_tuple(ob, end)
+    if t is None:
+        t = curve_end_tuple(ob, end)
     if frac is None or not 1e-9 < frac < 1 - 1e-9:
         return t
     left, right = sc.curve_split(t, float(frac))
@@ -669,10 +686,13 @@ def make_or_update_blend(blend, link):
         from .blendedit import ffcurve_build
         deg, knots, pts, ta, tb = ffcurve_build(link)
     else:
-        ta, tb = blend_input(a, link["end_a"], link.get("pa")), blend_input(b, link["end_b"], link.get("pb"))
+        ta = blend_input(a, link["end_a"], link.get("pa"), blend_end_tuple(link, "a"))
+        tb = blend_input(b, link["end_b"], link.get("pb"), blend_end_tuple(link, "b"))
         deg, knots, pts, _ = sc.blend_curve(ta, link["end_a"], tb, link["end_b"], link["la"], link["lb"],
                                             link.get("ta", 1.0), link.get("tb", 1.0), tight=link.get("shape") == "TIGHT",
                                             degree=0 if link.get("degree", 5) == 5 else int(link.get("degree")))
+        knots = _knot_spacing(knots, pts, link)
+    pts = _planarized(pts, link)
     if blend is None:
         cu = bpy.data.curves.new("Blend", 'CURVE')
         cu.dimensions = '3D'
@@ -697,6 +717,10 @@ def make_or_update_blend(blend, link):
             blend[BLEND_DEG_KEY] = deg
     elif BLEND_DEG_KEY in blend:
         del blend[BLEND_DEG_KEY]
+    if link.get("knots") == "CHORD":
+        blend[BLEND_KNOTS_KEY] = [float(x) for x in knots]
+    elif BLEND_KNOTS_KEY in blend:
+        del blend[BLEND_KNOTS_KEY]
     local = to_local(blend, pts)
     old = blend.get(CV_KEY)
     flat = [c for p in local for c in p]
@@ -717,8 +741,40 @@ def make_or_update_blend(blend, link):
 
 
 def _blends_using(name):
-    return [o for o in bpy.data.objects if BLEND_KEY in o
-            and name in (json.loads(o[BLEND_KEY])["a"], json.loads(o[BLEND_KEY])["b"])]
+    out = []
+    for o in bpy.data.objects:
+        if BLEND_KEY in o:
+            link = json.loads(o[BLEND_KEY])
+            if name in (link["a"], link["b"], link.get("plane")):    # plane: Blend Curve Planarize
+                out.append(o)
+    return out
+
+
+def _knot_spacing(knots, pts, link):
+    """Curve Knot Spacing (Alias): Uniform (the default) keeps the parameter range 0 .. 1 between the two blend
+    points; Chord scales it to the chord length between them in millimetres (Alias: 'current units')."""
+    if link.get("knots") != "CHORD":
+        return knots
+    k0, k1 = float(knots[0]), float(knots[-1])
+    L = float(np.linalg.norm(np.subtract(pts[-1], pts[0]))) * mm_per_unit(bpy.context.scene)
+    if k1 - k0 < 1e-15 or L < 1e-12:
+        return knots
+    return [(float(x) - k0) / (k1 - k0) * L for x in knots]
+
+
+def _planarized(pts, link):
+    """Blend Curve Planarize (Alias): the blend's CVs projected onto its reference plane (a construction plane
+    object, its local Z the normal); unchanged when it has none."""
+    pl = bpy.data.objects.get(link.get("plane") or "")
+    if pl is None:
+        return pts
+    M = pl.matrix_world
+    o = np.array(M.translation, dtype=np.float64)
+    R = np.array(M.to_3x3(), dtype=np.float64)
+    n = np.cross(R[:, 0], R[:, 1])          # X x Y: the plane's Z axis is scaled thin, too inexact in float32
+    n /= np.linalg.norm(n) or 1.0
+    P = np.asarray(pts, dtype=np.float64)
+    return [tuple(q) for q in (P - np.outer((P - o) @ n, n))]
 
 
 
@@ -1254,6 +1310,15 @@ def on_depsgraph_update(scene, depsgraph):
             measure.update_locators(bpy.context, [o.name for o in changed + curves] + others)
         except Exception as e:
             print(f"surfcore: locator update failed: {e!r}")
+    planes = [n for n in others if (bpy.data.objects.get(n) or {}).get("sc_construction") == "PLANE"]
+    if planes and not history.suspended(scene):      # Blend Curve Planarize: the locked blends follow the plane
+        _busy = True
+        try:
+            update_blends_from(planes)
+        except Exception as e:
+            print(f"surfcore: blend plane update failed: {e!r}")
+        finally:
+            _busy = False
     if not changed and not curves:
         return
     _busy = True

@@ -399,6 +399,8 @@ GLYPHS = {
     "G": [[(1, 0), (0, 0), (0, 1), (1, 1), (1, 0.5), (0.5, 0.5)]],
     "R": [[(0, 1), (0, 0), (1, 0), (1, 0.5), (0, 0.5), (1, 1)]],
     "T": [[(0, 0), (1, 0)], [(0.5, 0), (0.5, 1)]],
+    "C": [[(1, 0), (0, 0), (0, 1), (1, 1)]],
+    "U": [[(0, 0), (0, 1), (1, 1), (1, 0)]],
 }
 
 
@@ -425,6 +427,29 @@ for _d in ("1", "2", "3", "5", "7"):
     icon("Blend Curve Degree " + _d)(lambda ic, _t=_d: _blend_setting(ic, _t))
 icon("Blend Curve Shape Type Relaxed")(lambda ic: _blend_setting(ic, "R"))
 icon("Blend Curve Shape Type Tight")(lambda ic: _blend_setting(ic, "T"))
+
+
+icon("Blend Curve Chord")(lambda ic: _blend_setting(ic, "C"))
+icon("Blend Curve Uniform")(lambda ic: _blend_setting(ic, "U"))
+
+
+@icon("Blend Constraint Dissociate")
+def _blend_dissociate(ic):
+    ic.line([(4, 50), (22, 50)], DIM, 3.6)                                     # the curve it was attached to
+    pts = bez((30, 50), (44, 50), (46, 28), (58, 14))
+    ic.line(pts, CRV, 3.6)
+    ic.diamond(pts[0], 4.5, FG)
+    ic.line([(24, 40), (28, 46)], FG, 2.4)                                     # the break
+    ic.line([(24, 56), (28, 60)], FG, 2.4)
+
+
+@icon("Blend Curve Planarize")
+def _blend_planarize(ic):
+    ic.line([(4, 44), (20, 30), (60, 30), (44, 44), (4, 44)], DIM, 2.4)       # the reference plane, in perspective
+    pts = bez((10, 40), (24, 40), (34, 22), (52, 34))
+    ic.line(pts, CRV, 3.6)
+    ic.diamond(pts[0], 4, FG)
+    ic.diamond(pts[-1], 4, FG)
 
 
 @icon("Curve on Surface")
