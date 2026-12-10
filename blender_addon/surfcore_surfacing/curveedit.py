@@ -1006,7 +1006,8 @@ def update_offset_build(ob, spec):
         raise ValueError("the original curve is missing")
     c = world(src)
     n0 = np.array(spec["normal"], dtype=np.float64)
-    n = np.array(_plane_normal(c, None) if _is_planar(c) else n0, dtype=np.float64)
+    fixed = spec.get("plane", "AUTO") != "AUTO"          # Offset Plane X / Y / Z / View: the first run's normal
+    n = np.array(_plane_normal(c, None) if _is_planar(c) and not fixed else n0, dtype=np.float64)
     if float(np.dot(n, n0)) < 0:
         n = -n
     with min_span_length(spec.get("min_span", 0.0)):
@@ -1029,7 +1030,8 @@ def update_offset_chain_build(ob, spec):
     allp = [p for c in crvs for p in c[2]]
     n0 = np.array(spec["normal"], dtype=np.float64)
     pc = (3, [], allp, None)
-    n = np.array(_plane_normal(pc, None) if _is_planar(pc) else n0, dtype=np.float64)
+    fixed = spec.get("plane", "AUTO") != "AUTO"
+    n = np.array(_plane_normal(pc, None) if _is_planar(pc) and not fixed else n0, dtype=np.float64)
     if float(np.dot(n, n0)) < 0:
         n = -n
     with min_span_length(spec.get("min_span", 0.0)):
@@ -1363,6 +1365,11 @@ class SURFCORE_OT_curve_offset(_Edit, bpy.types.Operator):
         ("ARC", "Arc Length", "Curves on surface: the distance measured along the surface (Alias default)"),
         ("CHORD", "Chordal Length", "Curves on surface: the straight distance from the curve")], default="ARC")
     both: BoolProperty(name="Both Sides", default=False)
+    plane: EnumProperty(name="Offset Plane", items=[
+        ("AUTO", "Auto", "The curve's own plane (the view for a straight or twisted curve)"),
+        ("X", "X", "Perpendicular to X"), ("Y", "Y", "Perpendicular to Y"), ("Z", "Z", "Perpendicular to Z"),
+        ("VIEW", "View", "Perpendicular to the view direction")], default="AUTO",
+        description="Alias' Offset Plane: the curve is offset within planes perpendicular to this direction")
     tolerance: FloatProperty(name="Deviation Tolerance", default=0.0001, min=1e-9, unit='LENGTH', precision=5,
                              description="Alias default 0.1 mm")
     min_span: FloatProperty(name="Min. Spans Length", default=0.0001, min=0.0, unit='LENGTH', precision=5,
@@ -1415,7 +1422,7 @@ class SURFCORE_OT_curve_offset(_Edit, bpy.types.Operator):
             if len(plain) > 1 and (self.restore or self.attach):
                 continue
             c = world(o)
-            nrm = _plane_normal(c, context, self)
+            nrm = self._normal(c, context)
             for d in ([d0, -d0] if self.both else [d0]):
                 try:
                     res = offset_curve_pieces(c, d, nrm, self.tolerance, self.mode, self._deg(), self.spans,
@@ -1429,7 +1436,8 @@ class SURFCORE_OT_curve_offset(_Edit, bpy.types.Operator):
                                                         "distance": d, "normal": list(nrm), "tol": self.tolerance,
                                                         "mode": self.mode, "degree": self._deg(),
                                                         "spans": self.spans, "spans_type": self.spans_type,
-                                                        "cut_loops": self.cut_loops, "piece": k, "min_span": self.min_span})
+                                                        "cut_loops": self.cut_loops, "piece": k, "min_span": self.min_span,
+                                                        "plane": self.plane})
                         made.append(ob)
                 except (ValueError, np.linalg.LinAlgError) as e:
                     self.report({'WARNING'}, f"{o.name}: {e}")
@@ -1458,6 +1466,7 @@ class SURFCORE_OT_curve_offset(_Edit, bpy.types.Operator):
         col.prop(self, "tolerance")
         col.prop(self, "min_span")
         lay.prop(self, "both")
+        lay.prop(self, "plane")
         lay.prop(self, "attach")
         lay.prop(self, "restore")
         lay.prop(self, "cut_loops")
@@ -1482,13 +1491,21 @@ class SURFCORE_OT_curve_offset(_Edit, bpy.types.Operator):
         from .units import mm_per_unit
         return mm_per_unit(context.scene)
 
+    def _normal(self, crv, context):
+        """The offset plane's normal: Auto (the curve's plane), a world axis, or the view direction."""
+        if self.plane in ("X", "Y", "Z"):
+            return {"X": (1.0, 0.0, 0.0), "Y": (0.0, 1.0, 0.0), "Z": (0.0, 0.0, 1.0)}[self.plane]
+        if self.plane == "VIEW":
+            return tuple(map(float, view_axis(self, context)))
+        return _plane_normal(crv, context, self)
+
     def _offset_connected(self, context, objs, d0):
         """Several picked curves: offset together, the connections restored at their joints (Alias' Restore
         Connection / Blend / Attach). Curves that meet nothing come out as single offsets. With Create History each
         piece follows its originals (the whole chain is offset again)."""
         crvs = [world(o) for o in objs]
         allp = [p for c in crvs for p in c[2]]
-        nrm = _plane_normal((3, [], allp, None), context, self)
+        nrm = self._normal((3, [], allp, None), context)
         made = []
         for d in ([d0, -d0] if self.both else [d0]):
             try:
@@ -1508,7 +1525,8 @@ class SURFCORE_OT_curve_offset(_Edit, bpy.types.Operator):
                         "normal": list(nrm), "tol": self.tolerance, "mode": self.mode, "degree": self._deg(),
                         "spans": self.spans, "spans_type": self.spans_type, "restore": self.restore,
                         "blend": self.blend, "attach": self.attach, "g2": self.blend_continuity == "G2",
-                        "keep": self.keep_continuity, "kind": kind, "idx": list(idx), "min_span": self.min_span})
+                        "keep": self.keep_continuity, "kind": kind, "idx": list(idx), "min_span": self.min_span,
+                        "plane": self.plane})
                 made.append(ob)
         return made
 
@@ -2540,8 +2558,15 @@ class SURFCORE_OT_curve_fillet(_Edit, bpy.types.Operator):
     bl_idname = "surfcore.curve_fillet"
     bl_label = "Fillet Curves"
     need = 2
+    section: EnumProperty(name="Section Type", items=[
+        ("CHAMFER", "G0 Chamfer", "A straight line between the contacts of the circle of the radius (not compared "
+                                  "with Alias)"),
+        ("CIRCULAR", "G1 Circular", "Alias' circular section on the circle of the radius (as Surface Fillet's)"),
+        ("TANGENT", "G1 Tangent", "Alias' default: the radius is the Center Radius (the radius of curvature in "
+                                  "the middle of the fillet)")], default="TANGENT")
     radius: FloatProperty(name="Radius", default=0.005, min=1e-6, unit='LENGTH',
-                          description="Center Radius: the fillet's radius of curvature in its middle (Alias' default 5 mm)")
+                          description="G1 Tangent: the Center Radius, the fillet's radius of curvature in its middle; "
+                                      "G1 Circular / G0 Chamfer: the circle's radius (Alias' default 5 mm)")
     trim: BoolProperty(name="Trim", default=False)        # Alias: originals are not trimmed
     sc_view: VIEW_PROP
 
@@ -2552,10 +2577,12 @@ class SURFCORE_OT_curve_fillet(_Edit, bpy.types.Operator):
         a, b = world(cs[0]), world(cs[1])
         nrm = _plane_normal((1, [], list(a[2]) + list(b[2]), None), context, self)
         try:
-            arc, ua, ub = _sc().curve_fillet(a, b, self.radius, nrm)
+            arc, ua, ub = _sc().curve_fillet(a, b, self.radius, nrm, self.section != "TANGENT")
         except ValueError as e:
             self.report({'WARNING'}, str(e))
             return {'CANCELLED'}
+        if self.section == "CHAMFER":
+            arc = (1, [0.0, 0.0, 1.0, 1.0], [tuple(arc[2][0]), tuple(arc[2][-1])], None)
         made = [new_curve(context, "fillet", arc, cs[0])]
         if self.trim:
             corner_t = closest_between(a, b)

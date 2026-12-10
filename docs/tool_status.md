@@ -1,6 +1,6 @@
 # Surfcore tool status
 
-Every tool of the Alias-style palette and the foundations, 253 in all, as of **v0.250.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
+Every tool of the Alias-style palette and the foundations, 253 in all, as of **v0.251.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
 
 ![status of all tools](status/summary.svg)
 
@@ -125,12 +125,12 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟢 | New CV Curve |  |  | New CV Curve and New Edit Point Curve (Alias defaults, checked against Alias to 4 decimals). |
 | 🟢 | New Edit Point Curve |  |  | New CV Curve and New Edit Point Curve (Alias defaults, checked against Alias to 4 decimals). |
 | 🟧 | New Sketch Curve | 0.26.0 |  | New Sketch Curve (v0.26.0): workspace tool, drag to draw on the construction plane; fitted with Alias' option defaults (Curve Degree 3, Tolerance 3 mm, Maximum Spans 2; pivot at the first CV): the fewest uniform spans within the tolerance. Alias gave degree 3, 2 spans for an ... |
-| 🟢 | Curve Fillet | 0.218.0 | [FILLET_ARC_2027.md](../alias_check/FILLET_ARC_2027.md) | Curve Fillet: degree 5, 1 span, curves not trimmed by default (checked in Alias); trimming is an option. Since v0.218.0 Alias' section and Center Radius (default 5 mm): CVs within 1e-4 mm of Alias' (alias_check/FILLET_ARC_2027.md). |
-| 🟢 | Freeform Curve Blend | 0.165.0 | [FREEFORM_CURVE_BLEND_2027.md](../alias_check/FREEFORM_CURVE_BLEND_2027.md) | Freeform Curve Blend (v0.34.0; v0.165.0 rebuilt after Alias 2027.1, alias_check/FREEFORM_CURVE_BLEND_2027.md): workspace tool: click the first curve, then the second; as in Alias the blend joins the middles of the two curves (parameter 0.5, wherever they are clicked; Blend ... |
+| 🟢 | Curve Fillet | 0.251.0 | [FILLET_ARC_2027.md](../alias_check/FILLET_ARC_2027.md) | Curve Fillet: degree 5, 1 span, curves not trimmed by default (checked in Alias); trimming is an option. Since v0.218.0 Alias' section and Center Radius (default 5 mm): CVs within 1e-4 mm of Alias' (alias_check/FILLET_ARC_2027.md). v0.251.0 (Alias 2027 help): Section Type G1 ... |
+| 🟢 | Freeform Curve Blend | 0.251.0 | [FREEFORM_CURVE_BLEND_2027.md](../alias_check/FREEFORM_CURVE_BLEND_2027.md) | Freeform Curve Blend (v0.34.0; v0.165.0 rebuilt after Alias 2027.1, alias_check/FREEFORM_CURVE_BLEND_2027.md): workspace tool: click the first curve, then the second; as in Alias the blend joins the middles of the two curves (parameter 0.5, wherever they are clicked; Blend ... |
 | 🟢 | Circle |  |  | Circle: periodic, degree 5, 12 spans; matches Alias' CVs. |
-| 🟢 | New Curve on Surface | 0.182.0 | [NEW_COS_2027.md](../alias_check/NEW_COS_2027.md) | New Curve on Surface (v0.27.0): workspace tool; click points on a surface, Backspace, Enter. Alias' options Curve Degree 3 (1), Knot Spacing Chord (Uniform). The curve is interpolated in the surface's (u, v), stored as an exact uv polyline plus a 3D curve within the position ... |
+| 🟢 | New Curve on Surface | 0.251.0 | [NEW_COS_2027.md](../alias_check/NEW_COS_2027.md) | New Curve on Surface (v0.27.0): workspace tool; click points on a surface, Backspace, Enter. v0.251.0 (Alias 2027 help): middle click = the next point with the last point's U, right click = with its V (smoke test with the ray hit stubbed; the real mouse buttons not tested). ... |
 | 🟧 | Text... | 0.247.0 |  | Text (v0.54.0): the outlines of a text (Blender's default font) as closed cubic curves, exact from the font's Bezier outlines, at the 3D cursor; height and letter spacing options. Font choice: v0.247.0, installed fonts or Blender's own; not compared with Alias. |
-| 🟧 | Curve & COS Offset | 0.249.0 | [OFFSET_2027.md](../alias_check/OFFSET_2027.md) | Curve & COS Offset (v0.29.0, alias_check/OFFSET_2027.md): Alias' options Offset Distance 5 mm, Flip, Both Sides, Deviation Tolerance 0.1 mm; same degree and spans as Alias on two tests (1 and 6 spans), CVs within 0.2 mm on the 1-span test. v0.130.0: COS offset: a curve on ... |
+| 🟧 | Curve & COS Offset | 0.251.0 | [OFFSET_2027.md](../alias_check/OFFSET_2027.md) | Curve & COS Offset (v0.29.0, alias_check/OFFSET_2027.md): Alias' options Offset Distance 5 mm, Flip, Both Sides, Deviation Tolerance 0.1 mm; same degree and spans as Alias on two tests (1 and 6 spans), CVs within 0.2 mm on the 1-span test. v0.130.0: COS offset: a curve on ... |
 
 </details>
 

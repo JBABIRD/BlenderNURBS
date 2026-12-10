@@ -461,6 +461,12 @@ pub fn curve_fillet(a: &NurbsCurve, b: &NurbsCurve, r: f64, normal: Vec3) -> Res
     Ok(out)
 }
 
+/// Curve Fillet's Section Type G1 Circular (Alias): the Surface Fillet's circular section (`fillet_arc`) on the
+/// circle of radius `r` tangent to both curves, without the Center Radius scaling of `curve_fillet`.
+pub fn curve_fillet_circular(a: &NurbsCurve, b: &NurbsCurve, r: f64, normal: Vec3) -> Result<(NurbsCurve, f64, f64), Error> {
+    curve_fillet_circle(a, b, r, normal)
+}
+
 /// The fillet on a circle of radius `r` tangent to both curves (contacts, arc through the middle).
 fn curve_fillet_circle(a: &NurbsCurve, b: &NurbsCurve, r: f64, normal: Vec3) -> Result<(NurbsCurve, f64, f64), Error> {
     let nrm = normal.normalized(1e-300).ok_or_else(|| Error::Invalid("fillet needs a plane".into()))?;

@@ -422,6 +422,38 @@ def _at(crv, f, nd=2):
     return [np.array(v, dtype=np.float64) for v in d]
 
 
+def _aligned(d, sg, align, chord):
+    """Freeform Curve Blend's Side Alignment (Alias 2027 help): (point, first, second derivative) the blend leaves
+    with. FLOW (Curve Flow, the default): along the curve (sg: the way facing the other side). PERPENDICULAR:
+    across the curve, in the plane of its tangent and the chord, toward the other side. CONNECT: straight toward
+    the other blend point. The curve's curvature only holds along its flow (else none)."""
+    p, d1, d2 = d[0], sg * d[1], d[2]
+    if align == "FLOW":
+        return p, d1, d2
+    m = float(np.linalg.norm(d1)) or 1.0
+    t = d1 / m
+    c = np.asarray(chord, dtype=np.float64)
+    if align == "PERPENDICULAR":
+        v = c - (c @ t) * t
+        if np.linalg.norm(v) < 1e-12 * max(1.0, np.linalg.norm(c)):
+            return p, d1, d2                              # the chord runs along the curve: no perpendicular
+        v = v / np.linalg.norm(v)
+    else:
+        v = c / (np.linalg.norm(c) or 1.0)
+    return p, m * v, np.zeros(3)
+
+
+def _planar_from_a(P, da, chord):
+    """Alias' Planar: the blend's CVs projected onto the plane through side 1's blend point holding its tangent
+    and the chord (unchanged when they are parallel)."""
+    n = np.cross(np.asarray(da[1], dtype=np.float64), np.asarray(chord, dtype=np.float64))
+    if np.linalg.norm(n) < 1e-12 * max(1.0, float(np.linalg.norm(da[1]) * np.linalg.norm(chord))):
+        return P
+    n /= np.linalg.norm(n)
+    P = np.asarray(P, dtype=np.float64)
+    return P - np.outer((P - np.asarray(da[0], dtype=np.float64)) @ n, n)
+
+
 def ffcurve_build(link):
     """(degree, knots, CVs, side-1 piece, side-2 piece) of an Alias Freeform Curve Blend link."""
     _B, _m, sc = _root()
@@ -436,11 +468,16 @@ def ffcurve_build(link):
         sga = -sga
     if link.get("flip_b"):
         sgb = -sgb
+    sa_, sb_ = sga, sgb
+    da, db = _aligned(da, sga, link.get("align_a", "FLOW"), chord), _aligned(db, sgb, link.get("align_b", "FLOW"), chord)
+    sga = sgb = 1.0                                       # _aligned turned the derivatives already
     lv = {"G0": 0, "G1": 1, "G2": 2, "G3": 3}
     sa = float(link.get("ta", 1.0))
     sb = sa if link.get("lock", True) else float(link.get("tb", 1.0))
     P = ffcurve_cvs((da[0], sga * da[1], da[2]), (db[0], sgb * db[1], db[2]), lv[link["la"]], lv[link["lb"]],
                     sa, sb, link.get("form_factor") if link.get("control") == "FORM_FACTOR" else None)
+    if link.get("planar"):          # Alias' Planar: built from side 1's blend point, every CV on one plane
+        P = _planar_from_a(P, da, chord)
     n = len(P) - 1
     knots = [0.0] * (n + 1) + [1.0] * (n + 1)
 
@@ -451,10 +488,10 @@ def ffcurve_build(link):
             return crv if keep_left else None
         left, right = sc.curve_split(crv, f)
         return left if keep_left else right
-    pa_ = piece(ca, fa, sga > 0) or ca
-    pb_ = piece(cb, fb, sgb < 0) or cb
-    link["end_a"] = "end" if sga > 0 else "start"
-    link["end_b"] = "start" if sgb > 0 else "end"
+    pa_ = piece(ca, fa, sa_ > 0) or ca
+    pb_ = piece(cb, fb, sb_ < 0) or cb
+    link["end_a"] = "end" if sa_ > 0 else "start"
+    link["end_b"] = "start" if sb_ > 0 else "end"
     return n, knots, [tuple(map(float, p)) for p in P], pa_, pb_
 
 
@@ -479,6 +516,11 @@ def ffblend_link(a, fa, b, fb, la="G1", lb="G1"):
             "ta": 1.0, "tb": 1.0, "pa": float(fa), "pb": float(fb)}
 
 
+_ALIGN = [("FLOW", "Curve Flow", "Along the curve at the blend point (Alias' default)"),
+          ("PERPENDICULAR", "Perpendicular", "Across the curve at the blend point"),
+          ("CONNECT", "Connect", "Toward the other blend point")]
+
+
 class SURFCORE_OT_ffblend_click(bpy.types.Operator):
     """Freeform Curve Blend (Alias): click the first curve, then the second; the blend joins their middles
     (parameter 0.5, as Alias; Closest Point: side 2 at the point nearest side 1's); Blend Curve Edit moves them"""
@@ -489,6 +531,11 @@ class SURFCORE_OT_ffblend_click(bpy.types.Operator):
     flip_a: BoolProperty(name="Flip 1", default=False, description="Leave side 1 the other way")
     continuity_b: EnumProperty(name="Side 2 Continuity", items=[(l, l, "") for l in LEVELS], default="G1")
     flip_b: BoolProperty(name="Flip 2", default=False, description="Arrive at side 2 the other way")
+    align_a: EnumProperty(name="Side 1 Alignment", items=_ALIGN, default="FLOW")
+    align_b: EnumProperty(name="Side 2 Alignment", items=_ALIGN, default="FLOW")
+    planar: BoolProperty(name="Planar", default=False,
+                         description="The blend is built from side 1's blend point with all its CVs on one plane "
+                                     "(side 1's tangent and the chord)")
     closest_point: BoolProperty(name="Closest Point", default=False,
                                 description="Side 2's point is the point of its curve nearest to side 1's point")
     control: EnumProperty(name="Blend Control", items=[("FORM_FACTOR", "Form Factor", ""), ("SHAPE", "Shape", "")],
@@ -506,10 +553,13 @@ class SURFCORE_OT_ffblend_click(bpy.types.Operator):
     def draw(self, context):
         lay = self.layout
         lay.prop(self, "continuity_a")
+        lay.prop(self, "align_a")
         lay.prop(self, "flip_a", toggle=True)
         lay.separator()
         lay.prop(self, "continuity_b")
+        lay.prop(self, "align_b")
         lay.prop(self, "flip_b", toggle=True)
+        lay.prop(self, "planar")
         lay.prop(self, "closest_point")
         if self.continuity_a == "G0" and self.continuity_b == "G0":
             return
@@ -560,6 +610,7 @@ class SURFCORE_OT_ffblend_click(bpy.types.Operator):
             lo, hi = float(k[cb[0]]), float(k[len(k) - cb[0] - 1])
             fb = (u - lo) / (hi - lo) if hi > lo else 0.0
         link = ffblend_link(a, self.fa, b, fb, self.continuity_a, self.continuity_b)
+        link.update({"align_a": self.align_a, "align_b": self.align_b, "planar": self.planar})
         link.update({"flip_a": self.flip_a, "flip_b": self.flip_b, "control": self.control, "lock": self.lock,
                      "ta": self.shape_a, "tb": self.shape_b, "form_factor": self.form_factor})
         import sys
