@@ -331,8 +331,27 @@ class SURFCORE_OT_project(bpy.types.Operator):
     bl_label = "Project"
     bl_options = {'REGISTER', 'UNDO'}
     direction: EnumProperty(name="Direction", items=DIRS, default="VIEW")
+    create: EnumProperty(name="Create", items=[("COS", "Curves on Surface", "Alias' default"),
+                                               ("CURVES", "Curves", "Free curves fitted to the projection")],
+                         default="COS")
+    curve_method: EnumProperty(name="Curve", items=[
+        ("MATCH", "Match Original", "The source curve's degree and number of spans (Alias' default)"),
+        ("FIT", "Curve Fit", "The Degree and Spans below")], default="MATCH")
+    degree: IntProperty(name="Degree", default=3, min=1, max=9, description="Curve Fit (Alias' default 3)")
+    spans: IntProperty(name="Spans", default=1, min=1, max=128, description="Curve Fit (Alias' default 1)")
     samples: IntProperty(name="Samples", default=120, min=8, max=2000)
     sc_view: bpy.props.FloatVectorProperty(size=3, default=(0.0, 0.0, 0.0), options={'HIDDEN', 'SKIP_SAVE'})
+
+    def draw(self, context):
+        lay = self.layout
+        lay.prop(self, "direction")
+        lay.prop(self, "create")
+        if self.create == "CURVES":
+            lay.prop(self, "curve_method")
+            if self.curve_method == "FIT":
+                lay.prop(self, "degree")
+                lay.prop(self, "spans")
+        lay.prop(self, "samples")
 
     def execute(self, context):
         from .curveedit import picked_curves, world
@@ -349,12 +368,24 @@ class SURFCORE_OT_project(bpy.types.Operator):
         made = []
         for c in cs:
             for s in ss:
-                uv, pts = _sc().project_curve(world(c), sworld(s), d, self.samples)
+                src = world(c)
+                uv, pts = _sc().project_curve(src, sworld(s), d, self.samples)
                 if len(pts) < 4:
                     continue
-                made.append(_make_cos(context, f"{c.name} on {s.name}", pts, uv, s))
+                if self.create == "COS":
+                    made.append(_make_cos(context, f"{c.name} on {s.name}", pts, uv, s))
+                    continue
+                from .curveedit import new_curve
+                if self.curve_method == "MATCH":    # Alias: about the source's spans (its rule not compared)
+                    deg = src[0]
+                    spans = max(1, len(set(src[1][deg:len(src[1]) - deg])) - 1)
+                else:
+                    deg, spans = self.degree, self.spans
+                spans = max(1, min(spans, (len(pts) - deg - 1) // 2))
+                crv = _sc().curve_fit([tuple(map(float, q)) for q in pts], deg, spans)
+                made.append(new_curve(context, f"{c.name} proj", crv))
         _select(context, made)
-        self.report({'INFO'}, f"Project: {len(made)} curve(s) on surface")
+        self.report({'INFO'}, f"Project: {len(made)} " + ("curve(s) on surface" if self.create == "COS" else "curve(s)"))
         return {'FINISHED'} if made else {'CANCELLED'}
 
 
@@ -364,6 +395,10 @@ class SURFCORE_OT_intersect(bpy.types.Operator):
     bl_label = "Intersect"
     bl_options = {'REGISTER', 'UNDO'}
     steps: IntProperty(name="Search grid", default=32, min=4, max=200)
+    on: EnumProperty(name="Create Curves on Surface", items=[
+        ("BOTH", "On Both Surfaces", "A curve on surface on each of the two"),
+        ("FIRST", "On First Surface", "Only on the first picked surface (Alias: the surfaces picked first)")],
+        default="BOTH")
 
     def execute(self, context):
         ss = picked_surfaces(context)
@@ -371,14 +406,16 @@ class SURFCORE_OT_intersect(bpy.types.Operator):
             self.report({'INFO'}, "Pick two or more surfaces")
             return {'CANCELLED'}
         made = []
-        for i in range(len(ss)):
+        for i in range(1 if self.on == "FIRST" else len(ss)):
             for j in range(i + 1, len(ss)):
                 for ch in _sc().intersect_surfaces(sworld(ss[i]), sworld(ss[j]), self.steps):
                     pts = [p for p, _a, _b in ch]
                     if len(pts) < 4:
                         continue
                     made.append(_make_cos(context, f"{ss[i].name} x {ss[j].name}", pts, [a for _p, a, _b in ch], ss[i]))
-                    made.append(_make_cos(context, f"{ss[j].name} x {ss[i].name}", pts, [b for _p, _a, b in ch], ss[j]))
+                    if self.on == "BOTH":
+                        made.append(_make_cos(context, f"{ss[j].name} x {ss[i].name}", pts, [b for _p, _a, b in ch],
+                                              ss[j]))
         _select(context, made)
         self.report({'INFO'}, f"Intersect: {len(made)} curve(s) on surface")
         return {'FINISHED'} if made else {'CANCELLED'}
@@ -2072,6 +2109,9 @@ class SURFCORE_OT_shell_unstitch(_SEdit, bpy.types.Operator):
     collection, back into the scene's active collection)"""
     bl_idname = "surfcore.shell_unstitch"
     bl_label = "Shell Unstitch"
+    keep_originals: BoolProperty(name="Keep Originals", default=False,
+                                 description="The shell stays; its surfaces come out as copies (Alias option; its "
+                                             "default is not in the prefs, off here)")
 
     def execute(self, context):
         from . import display_child, is_surface
@@ -2082,20 +2122,45 @@ class SURFCORE_OT_shell_unstitch(_SEdit, bpy.types.Operator):
             return {'CANCELLED'}
         target = context.view_layer.active_layer_collection.collection
         n = 0
+        copies = []
         for name in shells:
             coll = bpy.data.collections.get(name)
             members = [o for o in bpy.data.objects if o.get("sc_shell") == name]
+            if self.keep_originals:
+                from .arrays import duplicate
+                from .surftools import BUILD_KEY
+                dup = []
+                for o in members:
+                    cp = duplicate(o)
+                    cp.name = _alias_copy_name(o.name)
+                    if BUILD_KEY in cp:
+                        del cp[BUILD_KEY]
+                    o.select_set(False)
+                    dup.append(cp)
+                members = dup
+                copies += dup
             for o in members:
                 for ob in [o] + ([display_child(o)] if display_child(o) else []):
                     if coll is not None and ob.name in coll.objects:
                         coll.objects.unlink(ob)
                     if ob.name not in target.objects:
                         target.objects.link(ob)
-                del o["sc_shell"]
+                if "sc_shell" in o:
+                    del o["sc_shell"]
                 n += 1
             if coll is not None and not coll.objects and not coll.children:
                 bpy.data.collections.remove(coll)
-        self.report({'INFO'}, f"Shell Unstitch: {n} surface(s) from {len(shells)} shell(s)")
+        if copies:
+            from . import remember_selection
+            for o in context.selected_objects:
+                o.select_set(False)
+            for o in copies:
+                for ob in [o] + ([display_child(o)] if display_child(o) else []):
+                    ob.select_set(True)
+            context.view_layer.objects.active = copies[-1]
+            remember_selection(context.view_layer)
+        self.report({'INFO'}, f"Shell Unstitch: {n} surface(s) from {len(shells)} shell(s)"
+                              + (" (copies; the shells are kept)" if copies else ""))
         return {'FINISHED'}
 
 
