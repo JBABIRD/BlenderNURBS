@@ -650,6 +650,71 @@ def _refine_offset(fu, fv, fit, du, dv, max_spans, tol):
     return best[:3]
 
 
+CROWN_MODES = [("OFF", "Off", "Ruled: degree 1 across (Alias' default)"),
+               ("PROPORTIONAL", "Proportional", "Crown height as a fraction of the width (Alias' slider 0 .. 0.1)"),
+               ("ABSOLUTE", "Absolute", "Crown height as a length")]
+
+
+def crown_spec(op):
+    """The crown of Skin / Multi-Surface Draft from the operator's options (None when off)."""
+    if op.crown_mode == "OFF":
+        return None
+    return {"mode": op.crown_mode, "value": op.crown_proportional if op.crown_mode == "PROPORTIONAL"
+            else op.crown_absolute, "flip": bool(op.crown_flip)}
+
+
+def draw_crown(op, layout):
+    layout.prop(op, "crown_mode")
+    if op.crown_mode != "OFF":
+        layout.prop(op, "crown_proportional" if op.crown_mode == "PROPORTIONAL" else "crown_absolute")
+        layout.prop(op, "crown_flip")
+
+
+def crown_surface(S, cr):
+    """Alias' Crown Options (Surface Tool Common Parameters, 2027 help: Crown Shape 1 = one centre CV row, degree 2)
+    on a ruled surface (degree 1 with two CV rows across): the middle row of a degree 2 section is lifted along the
+    ruled surface's normal so the surface's middle is the crown height off the ruling (Proportional: height = value x
+    the ruling's length; Flip: the other side). Crown Shape other than 1, Crown Position and Crown Type are not built;
+    how Alias measures the height is not compared."""
+    du, dv, ku, kv, nu, nv, pts, w = S
+    P = np.asarray(pts, dtype=np.float64).reshape(nu, nv, 3)
+    W = None if w is None else np.asarray(w, dtype=np.float64).reshape(nu, nv)
+    if dv == 1 and nv == 2:
+        tr = False
+    elif du == 1 and nu == 2:
+        tr = True
+        P = P.transpose(1, 0, 2)
+        W = None if W is None else W.T
+        du, dv, ku, kv = dv, du, kv, ku
+    else:
+        return S                                # not ruled: left as it is
+    A, B = P[:, 0], P[:, 1]
+    n_ = len(A)
+    mid = 0.5 * (A + B)
+    out = np.empty((n_, 3, 3))
+    for i in range(n_):
+        i0, i1 = max(i - 1, 0), min(i + 1, n_ - 1)
+        t = (A[i1] - A[i0]) + (B[i1] - B[i0])
+        across = B[i] - A[i]
+        nrm = np.cross(t, across)
+        ln = np.linalg.norm(nrm)
+        nrm = nrm / ln if ln > 1e-300 else np.zeros(3)
+        width = float(np.linalg.norm(across))
+        h = cr["value"] * width if cr["mode"] == "PROPORTIONAL" else cr["value"]
+        if cr.get("flip"):
+            h = -h
+        out[i] = [A[i], mid[i] + nrm * (2.0 * h), B[i]]    # a degree 2 Bezier's middle is half its middle CV's lift
+    QW = None if W is None else np.stack([W[:, 0], 0.5 * (W[:, 0] + W[:, 1]), W[:, 1]], axis=1)
+    kv2 = [kv[0]] * 3 + [kv[-1]] * 3
+    if tr:
+        out = out.transpose(1, 0, 2)
+        QW = None if QW is None else QW.T
+        return (2, du, kv2, list(ku), out.shape[0], out.shape[1], [tuple(map(float, q)) for q in out.reshape(-1, 3)],
+                None if QW is None else [float(x) for x in QW.reshape(-1)])
+    return (du, 2, list(ku), kv2, out.shape[0], out.shape[1], [tuple(map(float, q)) for q in out.reshape(-1, 3)],
+            None if QW is None else [float(x) for x in QW.reshape(-1)])
+
+
 def _compute(spec):
     from . import sc
     curves = []
@@ -710,11 +775,14 @@ def _compute(spec):
         S = one(spec["pull"])
         if spec.get("single"):                  # Double Sided + Single Surface: one surface through both sides
             S = _draft_single(S, one([-c for c in spec["pull"]]))
+        note = ""
         if spec.get("explicit"):                # Alias' Explicit Control: degree along / across, fewest spans
             ex = spec["explicit"]
-            return fewest_spans(sc, S, along_dir(sc, S, crv), ex["degree"], ex["v_degree"], ex["max_spans"],
-                                ex["tol"])
-        return S, ""
+            S, note = fewest_spans(sc, S, along_dir(sc, S, crv), ex["degree"], ex["v_degree"], ex["max_spans"],
+                                   ex["tol"])
+        if spec.get("crown"):
+            S = crown_surface(S, spec["crown"])
+        return S, note
     if tool == "FLANGE":
         if "edge" in spec:                      # Multi-Surface Draft Type Normal from a surface edge
             from .edges import edge_curve
@@ -822,7 +890,10 @@ def _compute(spec):
             S = _revolve_segment(S, spec)
         return S, ""
     if tool == "SKIN":
-        return sc.surface_skin(curves), ""
+        S = sc.surface_skin(curves)
+        if spec.get("crown"):
+            S = crown_surface(S, spec["crown"])
+        return S, ""
     if tool == "SQUARE":
         s, gap = sc.surface_square(curves, spec.get("min_degree", 3))
         return s, (f"corner gap {gap:.3g}" if gap > 1e-9 else "")
@@ -1683,7 +1754,12 @@ class SURFCORE_OT_extrude(_CurveTool, bpy.types.Operator):
     bl_label = "Extrude"
 
     direction: EnumProperty(name="Direction", items=[("NORMAL", "Curve normal", "Perpendicular to the curve's plane"),
-                                                    ("X", "X", ""), ("Y", "Y", ""), ("Z", "Z", "")], default="NORMAL")
+                                                    ("X", "X", ""), ("Y", "Y", ""), ("Z", "Z", ""),
+                                                    ("PICKED", "Picked Vector", "Along a construction vector "
+                                                                                "(Alias' Picked vector)")],
+                          default="NORMAL")
+    picked_vector: bpy.props.StringProperty(name="Vector",
+                                            description="Direction Picked Vector: the name of a construction vector")
     distance: FloatProperty(name="Distance", default=0.0,
                             description="Height along the direction (0 = the length of the curve's bounding box); "
                                         "with an angle the end curve is shifted sideways by Distance * tan(Angle)")
@@ -1706,12 +1782,23 @@ class SURFCORE_OT_extrude(_CurveTool, bpy.types.Operator):
         if self.along == "PATH":
             lay.prop(self, "style")
             return
-        for p in ("direction", "distance", "angle", "tilt_toward", "flip"):
+        lay.prop(self, "direction")
+        if self.direction == "PICKED":
+            lay.prop_search(self, "picked_vector", context.scene, "objects")
+        for p in ("distance", "angle", "tilt_toward", "flip"):
             lay.prop(self, p)
 
     def execute(self, context):
         import numpy as np
         curves = _input_curves(context)
+        pv = None
+        if self.along == "DIRECTION" and self.direction == "PICKED":
+            vo = bpy.data.objects.get(self.picked_vector)
+            if vo is None or vo.get("sc_construction") != "VECTOR":
+                self.report({'INFO'}, "Extrude: Picked Vector needs the name of a construction vector")
+                return {'CANCELLED'}
+            pv = np.array(vo.matrix_world.col[2][:3], dtype=np.float64)
+            pv /= np.linalg.norm(pv) or 1.0
         if not curves:
             self.report({'INFO'}, "Pick one or more curves first")
             return {'CANCELLED'}
@@ -1737,6 +1824,8 @@ class SURFCORE_OT_extrude(_CurveTool, bpy.types.Operator):
                     n = np.array([0.0, 0.0, 1.0]) if abs(vt[0][2]) < 0.9 else np.array([0.0, 1.0, 0.0])
                 else:
                     n = vt[2]
+            elif self.direction == "PICKED":
+                n = pv
             else:
                 n = np.array(VEC[self.direction])
             d = self.distance or size
@@ -1861,6 +1950,19 @@ class SURFCORE_OT_skin(_CurveTool, bpy.types.Operator):
     structure: EnumProperty(name="Surface Structure", items=[
         ("OPEN", "Open", "From the first curve to the last (Alias' default)"),
         ("CLOSED", "Closed", "Also from the last curve back to the first (three or more curves)")], default="OPEN")
+    crown_mode: EnumProperty(name="Crown Mode", items=CROWN_MODES, default="OFF")
+    crown_proportional: FloatProperty(name="Crown Height", default=0.0, min=-1.0, max=1.0, precision=3,
+                                      description="Proportional: the crown height as a fraction of the width "
+                                                  "(Alias' default 0)")
+    crown_absolute: FloatProperty(name="Crown Height", default=0.0, unit='LENGTH',
+                                  description="Absolute: the crown height (Alias' default 0)")
+    crown_flip: bpy.props.BoolProperty(name="Crown Flip", default=False, description="The crown on the other side")
+
+    def draw(self, context):
+        lay = self.layout
+        lay.prop(self, "multiple")
+        lay.prop(self, "structure")
+        draw_crown(self, lay)
 
     def execute(self, context):
         curves = _input_curves(context)
@@ -1873,13 +1975,17 @@ class SURFCORE_OT_skin(_CurveTool, bpy.types.Operator):
             self.report({'INFO'}, "Skin: Closed is built with Multiple surfaces (one smooth periodic skin is not "
                                   "built)")
             return {'CANCELLED'}
+        cr = crown_spec(self)
+        ext = {"crown": cr} if cr else {}
         if not self.multiple or len(curves) < 3:
-            return self.run(context, lambda g: {"tool": "SKIN", "curves": names}, "skin", [curves])
+            if cr and len(curves) > 2:
+                self.report({'INFO'}, "Skin: the crown is built on ruled skins (Multiple surfaces)")
+            return self.run(context, lambda g: {"tool": "SKIN", "curves": names, **ext}, "skin", [curves])
         # Alias: one surface between each pair of neighbouring curves, ruled across (degree 1)
         pairs = [[curves[k], curves[k + 1]] for k in range(len(curves) - 1)]
         if closed:
             pairs.append([curves[-1], curves[0]])
-        return self.run(context, lambda g: {"tool": "SKIN", "curves": [o.name for o in g]}, "skin", pairs)
+        return self.run(context, lambda g: {"tool": "SKIN", "curves": [o.name for o in g], **ext}, "skin", pairs)
 
 
 class SURFCORE_OT_square(_CurveTool, bpy.types.Operator):
@@ -2198,6 +2304,13 @@ class SURFCORE_OT_draft(_CurveTool, bpy.types.Operator):
     u_degree: IntProperty(name="U Degree", default=5, min=1, max=9, description="Along the curve (Alias default 5)")
     v_degree: IntProperty(name="V Degree", default=1, min=1, max=9, description="Across (Alias default 1)")
     max_spans: IntProperty(name="Max Spans", default=100, min=1, max=100)
+    crown_mode: EnumProperty(name="Crown Mode", items=CROWN_MODES, default="OFF")
+    crown_proportional: FloatProperty(name="Crown Height", default=0.0, min=-1.0, max=1.0, precision=3,
+                                      description="Proportional: the crown height as a fraction of the width "
+                                                  "(Alias' default 0)")
+    crown_absolute: FloatProperty(name="Crown Height", default=0.0, unit='LENGTH',
+                                  description="Absolute: the crown height (Alias' default 0)")
+    crown_flip: bpy.props.BoolProperty(name="Crown Flip", default=False, description="The crown on the other side")
     sc_view: bpy.props.FloatVectorProperty(size=3, default=(0.0, 0.0, 0.0), options={'HIDDEN', 'SKIP_SAVE'})
 
     def draw(self, context):
@@ -2212,6 +2325,8 @@ class SURFCORE_OT_draft(_CurveTool, bpy.types.Operator):
         if self.explicit_control:
             for p in ("u_degree", "v_degree", "max_spans"):
                 lay.prop(self, p)
+        if self.draft_type == "DRAFT":
+            draw_crown(self, lay)
 
     def execute(self, context):
         from .edges import picked
@@ -2254,9 +2369,11 @@ class SURFCORE_OT_draft(_CurveTool, bpy.types.Operator):
         single = self.double_sided and self.single_surface
         signs = (1.0, -1.0) if self.double_sided and not single else (1.0,)
         groups = [[c, sg] for c in cs for sg in signs] + [[bpy.data.objects[n], e, sg] for n, e in edges for sg in signs]
-        sp = spec_for
+        cr = crown_spec(self)
+        sp0 = (lambda g: {**spec_for(g), "crown": cr}) if cr else spec_for
+        sp = sp0
         if single:
-            sp = lambda g: {**spec_for(g), "single": True}
+            sp = lambda g: {**sp0(g), "single": True}
         if self.explicit_control:
             ex = {"degree": self.u_degree, "v_degree": self.v_degree, "max_spans": self.max_spans,
                   "tol": max(float(getattr(context.scene, "surfcore_tol_position", 1e-5)), 1e-9)}
