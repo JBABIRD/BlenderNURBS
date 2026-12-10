@@ -2584,13 +2584,56 @@ class SURFCORE_OT_bevel(bpy.types.Operator):
         return {'FINISHED'} if made else {'CANCELLED'}
 
 
+_FONT_ITEMS = []        # the font enum's items (kept alive: Blender needs the list to outlive the callback)
+
+
+def font_dirs():
+    """Folders with the fonts installed on this computer."""
+    import os
+    import sys
+    out = []
+    if sys.platform.startswith("win"):
+        out += [os.path.join(os.environ.get("WINDIR", "C:\\Windows"), "Fonts"),
+                os.path.join(os.environ.get("LOCALAPPDATA", ""), "Microsoft", "Windows", "Fonts")]
+    elif sys.platform == "darwin":
+        out += ["/System/Library/Fonts", "/Library/Fonts", os.path.expanduser("~/Library/Fonts")]
+    else:
+        out += ["/usr/share/fonts", "/usr/local/share/fonts", os.path.expanduser("~/.local/share/fonts"),
+                os.path.expanduser("~/.fonts")]
+    return [d for d in out if d and os.path.isdir(d)]
+
+
+def font_path(name):
+    """The file of an installed font (its file name), or None."""
+    import os
+    for d in font_dirs():
+        for root, _dirs, files in os.walk(d):
+            if name in files:
+                return os.path.join(root, name)
+    return None
+
+
+def _font_items(self, context):
+    if not _FONT_ITEMS:
+        import os
+        names = set()
+        for d in font_dirs():
+            for _root, _dirs, files in os.walk(d):
+                names.update(f for f in files if f.lower().endswith((".ttf", ".otf", ".pfb")))
+        _FONT_ITEMS[:] = [("BUILTIN", "Blender default", "Blender's own font")] + \
+            [(f, os.path.splitext(f)[0], f) for f in sorted(names, key=str.lower)]
+    return _FONT_ITEMS
+
+
 class SURFCORE_OT_text(bpy.types.Operator):
     """Text (Alias Curves palette): the outlines of a text as curves (cubic, exact from the font's Bezier outlines),
-    on the construction plane at the 3D cursor"""
+    on the construction plane at the 3D cursor, in Blender's font or one installed on this computer"""
     bl_idname = "surfcore.text"
     bl_label = "Text"
     bl_options = {'REGISTER', 'UNDO'}
     text: bpy.props.StringProperty(name="Text", default="Text")
+    font: EnumProperty(name="Font", items=_font_items,
+                       description="An installed font (its file: e.g. arialbd for Arial Bold) or Blender's own")
     size: FloatProperty(name="Height", default=0.01, min=1e-6, unit='LENGTH', description="Character height")
     spacing: FloatProperty(name="Letter spacing", default=1.0, min=0.1, max=5.0)
 
@@ -2602,7 +2645,20 @@ class SURFCORE_OT_text(bpy.types.Operator):
         from .curveedit import _select, new_curve
         if not self.text.strip():
             return {'CANCELLED'}
+        vf = None
+        if self.font and self.font != "BUILTIN":
+            path = font_path(self.font)
+            if path is None:
+                self.report({'WARNING'}, f"Text: font {self.font} not found")
+                return {'CANCELLED'}
+            try:
+                vf = bpy.data.fonts.load(path, check_existing=True)
+            except RuntimeError as e:
+                self.report({'WARNING'}, f"Text: {self.font} cannot be read ({e})")
+                return {'CANCELLED'}
         cu = bpy.data.curves.new("sc_text_tmp", 'FONT')
+        if vf is not None:
+            cu.font = vf
         cu.body = self.text
         cu.size = self.size
         cu.space_character = self.spacing

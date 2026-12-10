@@ -1,6 +1,6 @@
 # Surfcore tool status
 
-Every tool of the Alias-style palette and the foundations, 238 in all, as of **v0.246.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
+Every tool of the Alias-style palette and the foundations, 238 in all, as of **v0.247.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
 
 ![status of all tools](status/summary.svg)
 
@@ -129,7 +129,7 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟢 | Freeform Curve Blend | 0.165.0 | [FREEFORM_CURVE_BLEND_2027.md](../alias_check/FREEFORM_CURVE_BLEND_2027.md) | Freeform Curve Blend (v0.34.0; v0.165.0 rebuilt after Alias 2027.1, alias_check/FREEFORM_CURVE_BLEND_2027.md): workspace tool: click the first curve, then the second; as in Alias the blend joins the middles of the two curves (parameter 0.5, wherever they are clicked; Blend ... |
 | 🟢 | Circle |  |  | Circle: periodic, degree 5, 12 spans; matches Alias' CVs. |
 | 🟢 | New Curve on Surface | 0.182.0 | [NEW_COS_2027.md](../alias_check/NEW_COS_2027.md) | New Curve on Surface (v0.27.0): workspace tool; click points on a surface, Backspace, Enter. Alias' options Curve Degree 3 (1), Knot Spacing Chord (Uniform). The curve is interpolated in the surface's (u, v), stored as an exact uv polyline plus a 3D curve within the position ... |
-| 🟧 | Text... | 0.54.0 |  | Text (v0.54.0): the outlines of a text (Blender's default font) as closed cubic curves, exact from the font's Bezier outlines, at the 3D cursor; height and letter spacing options. Font choice is not offered; not compared with Alias. |
+| 🟧 | Text... | 0.247.0 |  | Text (v0.54.0): the outlines of a text (Blender's default font) as closed cubic curves, exact from the font's Bezier outlines, at the 3D cursor; height and letter spacing options. Font choice: v0.247.0, installed fonts or Blender's own; not compared with Alias. |
 | 🟧 | Curve & COS Offset | 0.236.0 | [OFFSET_2027.md](../alias_check/OFFSET_2027.md) | Curve & COS Offset (v0.29.0, alias_check/OFFSET_2027.md): Alias' options Offset Distance 5 mm, Flip, Both Sides, Deviation Tolerance 0.1 mm; same degree and spans as Alias on two tests (1 and 6 spans), CVs within 0.2 mm on the 1-span test. v0.130.0: COS offset: a curve on ... |
 
 </details>
@@ -195,7 +195,7 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟢 | Curve Planarize | 0.24.0 | [PLANARIZE_2027.md](../alias_check/PLANARIZE_2027.md) | Curve Planarize (v0.24.0, alias_check/PLANARIZE_2027.md): Alias' options (Best / Axis / User Defined Plane / View, Lock Ends on, Principal Plane, Keep Originals on). Best + Lock Ends identical to Alias on two 3D curves (ends, tangent, arc length to 4 decimals). Curves near ... |
 | 🟧 | Curve & COS Trim | 0.241.0 | [CURVE_TRIM_2027.md](../alias_check/CURVE_TRIM_2027.md) | Curve & COS Trim (v0.25.0; v0.167.0 checked against Alias 2027.1, alias_check/CURVE_TRIM_2027.md: the kept piece has Alias' CVs exactly (split at the crossing), and the new curve is named trim_curve as in Alias; smoke test): Alias' control window options Segment, Keep ... |
 | 🟧 | Curve Section | 0.169.0 | [CURVE_SECTION_2027.md](../alias_check/CURVE_SECTION_2027.md) | Curve Section (v0.22.0, alias_check/CURVE_SECTION_2027.md): Alias' option window (Trim / Segment / Slice; Create Curve / Insert Edit Points / Insert Points; Geometry / Parameter / Distance; defaults Trim, Geometry). Geometry: the last picked curve or surface, or the ... |
-| 🟩 | Fit Curve | 0.169.0 | [FIT_CURVE_2027.md](../alias_check/FIT_CURVE_2027.md) | Fit Curve (Alias defaults: degree 3, 1 span). Checked in Alias (alias_check/FIT_CURVE_2027.md): Alias refits a picked curve geometrically (deviation 9.77 mm on the test; Surfcore's chord fit gave 11.92, since v0.56.0 a geometric fit with parameter corrections gives 10.91); ... |
+| 🟩 | Fit Curve | 0.247.0 | [FIT_CURVE_2027.md](../alias_check/FIT_CURVE_2027.md) | Fit Curve (Alias defaults: degree 3, 1 span). Checked in Alias (alias_check/FIT_CURVE_2027.md): Alias refits a picked curve geometrically (deviation 9.77 mm on the test; Surfcore's chord fit gave 11.92, since v0.56.0 a geometric fit with parameter corrections gives 10.91); ... |
 | 🟧 | Sort Sections | 0.22.0 |  | Sort Sections (v0.22.0): picked curves go to the collections X_sections, Y_sections, Z_sections, Other_sections by their constant coordinate. In Alias the tool did nothing with ordinary curves (it probably needs section data), so not compared. |
 | 🟢 | Reverse Curve |  | [REVERSE_CURVE_2027.md](../alias_check/REVERSE_CURVE_2027.md) | Reverse Curve (checked in Alias 2027.1, alias_check/REVERSE_CURVE_2027.md): the same result as Alias (CVs reversed, knots mirrored about the domain, the curve changed in place, name kept). Alias' tool waits with Reverse Active / Reverse All buttons; Surfcore reverses the ... |
 
