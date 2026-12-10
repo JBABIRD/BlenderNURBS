@@ -61,6 +61,15 @@ LOCATOR_GROUP = {"DISTANCE": "measurement", "ANGLE": "measurement", "RADIUS": "m
                  "CLOSEST": "measurement", "DEVIATION": "deviation"}       # the rest: Others
 TEMPLATE_KEY = "sc_template"
 PICK_RADIUS_PX = 12.0
+HIDDEN_PICK_RADIUS_PX = 6.0      # a surface border behind the surface under the cursor (no X-ray)
+
+
+def see_through(context):
+    """The 3D view shows what lies behind surfaces (X-ray, or wireframe shading with its X-ray)."""
+    sh = getattr(getattr(context, "space_data", None), "shading", None)
+    if sh is None:
+        return False
+    return bool(sh.show_xray_wireframe if sh.type == 'WIREFRAME' else sh.show_xray)
 
 
 def _api():
@@ -136,10 +145,13 @@ def reference_set(context, ob, level):
 
 def set_template(ob, on):
     """Template an object (wireframe, picked by Pick Template only) or make it normal again."""
+    from .borders import sync
     ob[TEMPLATE_KEY] = bool(on)
     for o in _with_display([ob]):
         o.display_type = 'WIRE' if on else ('WIRE' if o is ob and o.type == 'MESH' and "sc_surface" in o
                                             else 'TEXTURED')
+        if o.get("sc_display") and o.type == 'MESH':
+            sync(o)                         # a templated surface is drawn by its border (Alias)
 
 
 def on_reference_layer(ob):
@@ -347,6 +359,15 @@ def pick_object_at(context, mouse, mode):
                         best, best_d, best_at = target, (p - mpos).length, mw @ me.vertices[i].co
         finally:
             ev.to_mesh_clear()
+    # 2b. surface borders: as Alias, a surface is picked by its drawn border, also behind another surface or when
+    #     drawn as wireframe; a border hidden behind the surface under the cursor needs a closer click unless the
+    #     view is see-through (X-ray)
+    from .borders import border_hits, choose_border
+    edge = choose_border(border_hits(context, mouse, lambda o: matches(o, mode), PICK_RADIUS_PX),
+                         shaded, loc if shaded is not None else None, origin, direction, see_through(context),
+                         HIDDEN_PICK_RADIUS_PX)
+    if edge is not None and (best is None or edge[0] < best_d):
+        return edge[1]
     if shaded is not None:
         if best is not None and best_at is not None:
             depth, wall = (best_at - origin).dot(direction), (loc - origin).dot(direction)
@@ -1070,7 +1091,8 @@ class SURFCORE_OT_toggle_template(bpy.types.Operator):
 
 
 class SURFCORE_OT_toggle_shade(bpy.types.Operator):
-    """Toggle shaded display of the selected surfaces (or of all surfaces when nothing is selected)"""
+    """Hardware Shade (Alias): toggle shaded display of the selected surfaces (or of all surfaces when nothing is
+    selected); unshaded, a surface is drawn by its border (natural edges or trim boundary) only"""
     bl_idname = "surfcore.toggle_shade"
     bl_label = "Toggle Shade"
     bl_options = {'REGISTER', 'UNDO'}
@@ -1082,8 +1104,9 @@ class SURFCORE_OT_toggle_shade(bpy.types.Operator):
         from . import display_child
         disp = [d for d in map(display_child, obs) if d is not None]
         shade = any(d.display_type == 'WIRE' for d in disp)
+        from .borders import set_wire
         for d in disp:
-            d.display_type = 'TEXTURED' if shade else 'WIRE'
+            set_wire(d, not shade)
         return {'FINISHED'}
 
 

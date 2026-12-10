@@ -1303,18 +1303,35 @@ class SURFCORE_OT_trim(bpy.types.Operator):
         dg = context.evaluated_depsgraph_get()
         best = None
         obs = [bpy.data.objects.get(n) for n in only] if only is not None else _surface_objects(context)
+        from .borders import border_hits, choose_border, has_border_modifier, ray_cast_display
         for ob in obs:
             disp = display_child(ob) if ob is not None else None
             if disp is None:
                 continue
-            ev = disp.evaluated_get(dg)
-            Mi = ev.matrix_world.inverted()
-            ok, loc, _n, _i = ev.ray_cast(Mi @ o, Mi.to_3x3() @ d)
+            if has_border_modifier(disp):           # drawn as its border: the faces are in its mesh data
+                h = ray_cast_display(disp, o, d)
+                ok, w = h is not None, (h[0] if h is not None else None)
+            else:
+                ev = disp.evaluated_get(dg)
+                Mi = ev.matrix_world.inverted()
+                ok, loc, _n, _i = ev.ray_cast(Mi @ o, Mi.to_3x3() @ d)
+                w = ev.matrix_world @ loc if ok else None
             if ok:
-                w = ev.matrix_world @ loc
                 dist = (w - o).length
                 if best is None or dist < best[0]:
                     best = (dist, ob, w)
+        if only is None:
+            # picking a surface: by its border too, also behind another surface (Alias)
+            from .picking import HIDDEN_PICK_RADIUS_PX, PICK_RADIUS_PX, see_through
+            names = {x.name for x in obs if x is not None}
+            scale = _ui_scale(context)
+            with context.temp_override(area=self.area, region=region):
+                see = see_through(bpy.context)
+            hits = border_hits(context, mouse, lambda x: x.name in names, PICK_RADIUS_PX * scale, region, self._rv3d())
+            e = choose_border(hits, best[1] if best else None, best[2] if best else None, o, d, see,
+                              HIDDEN_PICK_RADIUS_PX * scale)
+            if e is not None and (best is None or e[1] != best[1]):
+                best = (0.0, e[1], e[2])
         if best is None:
             return None
         from .surfedit import sworld

@@ -20,6 +20,7 @@ import math
 
 import blf
 import bpy
+from .borders import scene_ray_cast      # also meets surfaces drawn as their border
 import gpu
 import numpy as np
 from bpy.props import EnumProperty
@@ -238,7 +239,7 @@ def _surface_hit(context, mouse):
     region, rv3d = context.region, context.region_data
     origin = view3d_utils.region_2d_to_origin_3d(region, rv3d, mouse)
     direction = view3d_utils.region_2d_to_vector_3d(region, rv3d, mouse)
-    hit, loc, _n, _i, ob, _m = context.scene.ray_cast(context.evaluated_depsgraph_get(), origin, direction)
+    hit, loc, _n, _i, ob, _m = scene_ray_cast(context, context.evaluated_depsgraph_get(), origin, direction)
     if not hit:
         return None
     owner = ob.parent if ob.get("sc_display") and ob.parent is not None else ob

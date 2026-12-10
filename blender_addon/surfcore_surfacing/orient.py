@@ -11,6 +11,7 @@ Orientation, U reversed, trims kept) when its normal at the clicked point faces 
 otherwise. The tool stays on for more clicks until Esc, Enter or a right click.
 """
 import bpy
+from .borders import scene_ray_cast      # also meets surfaces drawn as their border
 import numpy as np
 from bpy.props import EnumProperty
 from bpy_extras import view3d_utils
@@ -41,7 +42,7 @@ def _hit(context, mouse, view=None):
     region, rv3d = view if view is not None else (context.region, context.region_data)
     origin = view3d_utils.region_2d_to_origin_3d(region, rv3d, mouse)
     direction = view3d_utils.region_2d_to_vector_3d(region, rv3d, mouse)
-    hit, loc, _n, _i, ob, _m = context.scene.ray_cast(context.evaluated_depsgraph_get(), origin, direction)
+    hit, loc, _n, _i, ob, _m = scene_ray_cast(context, context.evaluated_depsgraph_get(), origin, direction)
     if not hit:
         return None
     ob = ob.original if hasattr(ob, "original") else ob

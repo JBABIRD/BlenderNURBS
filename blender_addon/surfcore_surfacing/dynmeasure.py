@@ -9,6 +9,7 @@ dragging and stays until the next drag. Nothing is added to the scene (use the D
 measurement). Esc, Enter or a right click ends the tool.
 """
 import bpy
+from .borders import scene_ray_cast      # also meets surfaces drawn as their border
 from bpy_extras import view3d_utils
 from mathutils import Vector
 
@@ -27,7 +28,7 @@ def point_at(context, mouse, plane_point=None, view=None):
     region, rv3d = view if view is not None else (context.region, context.region_data)
     origin = view3d_utils.region_2d_to_origin_3d(region, rv3d, mouse)
     direction = view3d_utils.region_2d_to_vector_3d(region, rv3d, mouse)
-    hit, loc, _n, _i, _ob, _m = context.scene.ray_cast(context.evaluated_depsgraph_get(), origin, direction)
+    hit, loc, _n, _i, _ob, _m = scene_ray_cast(context, context.evaluated_depsgraph_get(), origin, direction)
     if hit:
         return Vector(loc)
     if plane_point is not None:

@@ -576,27 +576,25 @@ class SURFCORE_MT_palette_enum(bpy.types.Menu):
 
 
 class _Tab:
-    bl_space_type = 'VIEW_3D'
-    bl_region_type = 'UI'
-    bl_category = "Surfacing"
-    bl_parent_id = "SURFCORE_PT_panel"
-    bl_options = {'DEFAULT_CLOSED'}
+    """A tab of the palette: a collapsible group drawn by SURFCORE_PT_palette (a layout panel, so that opening one
+    tab can close the others, which Blender's registered panels do not allow)."""
     entries = ()
     tab = ""
+    bl_label = ""
+    open_default = False
+    children = ()                       # tool boxes inside the tab (Curves: Keypoint, Blend Curve)
 
-    def draw_header(self, context):
-        from .icons import icon
-        if self.tab:
-            self.layout.label(text="", icon_value=icon("tab_" + self.tab))
+    def __init__(self, layout):
+        self.layout = layout
 
     def draw(self, context):
         draw_entries(self.layout, context, self.entries)
 
 
-class SURFCORE_PT_pick(_Tab, bpy.types.Panel):
+class TabPick(_Tab):
     bl_label = "Pick"
     tab = "pick"
-    bl_options = set()
+    open_default = True
     entries = PICK
 
     def draw(self, context):
@@ -608,39 +606,37 @@ class SURFCORE_PT_pick(_Tab, bpy.types.Panel):
             importing.draw_chain_settings(self.layout, sc_)
 
 
-class SURFCORE_PT_transform(_Tab, bpy.types.Panel):
+class TabTransform(_Tab):
     bl_label = "Transform"
     tab = "transform"
     entries = TRANSFORM
 
 
-class SURFCORE_PT_curves(_Tab, bpy.types.Panel):
+class TabCurves(_Tab):
     bl_label = "Curves"
     tab = "curves"
     entries = CURVES
 
 
-class SURFCORE_PT_keypoint(_Tab, bpy.types.Panel):
+class TabKeypoint(_Tab):
     bl_label = "Keypoint Curve Toolbox"
     tab = "keypoint"
-    bl_parent_id = "SURFCORE_PT_curves"
     entries = KEYPOINT
 
 
-class SURFCORE_PT_blend_curve(_Tab, bpy.types.Panel):
+class TabBlendCurve(_Tab):
     bl_label = "Blend Curve Toolbox"
     tab = "blend_curve"
-    bl_parent_id = "SURFCORE_PT_curves"
     entries = BLEND_CURVE
 
 
-class SURFCORE_PT_curve_edit(_Tab, bpy.types.Panel):
+class TabCurveEdit(_Tab):
     bl_label = "Curve Edit"
     tab = "curve_edit"
     entries = CURVE_EDIT
 
 
-class SURFCORE_PT_object_edit(_Tab, bpy.types.Panel):
+class TabObjectEdit(_Tab):
     bl_label = "Object Edit"
     tab = "object_edit"
     entries = OBJECT_EDIT
@@ -654,37 +650,37 @@ class SURFCORE_PT_object_edit(_Tab, bpy.types.Panel):
         _groups_box(self.layout, context)
 
 
-class SURFCORE_PT_surfaces(_Tab, bpy.types.Panel):
+class TabSurfaces(_Tab):
     bl_label = "Surfaces"
     tab = "surfaces"
     entries = SURFACES
 
 
-class SURFCORE_PT_surface_edit(_Tab, bpy.types.Panel):
+class TabSurfaceEdit(_Tab):
     bl_label = "Surface Edit"
     tab = "surface_edit"
     entries = SURFACE_EDIT
 
 
-class SURFCORE_PT_mesh(_Tab, bpy.types.Panel):
+class TabMesh(_Tab):
     bl_label = "Mesh"
     tab = "mesh"
     entries = MESH
 
 
-class SURFCORE_PT_construction(_Tab, bpy.types.Panel):
+class TabConstruction(_Tab):
     bl_label = "Construction"
     tab = "construction"
     entries = CONSTRUCTION
 
 
-class SURFCORE_PT_locators(_Tab, bpy.types.Panel):
+class TabLocators(_Tab):
     bl_label = "Locators"
     tab = "locators"
     entries = LOCATORS
 
 
-class SURFCORE_PT_evaluate(_Tab, bpy.types.Panel):
+class TabEvaluate(_Tab):
     bl_label = "Evaluate"
     tab = "evaluate"
     entries = EVALUATE
@@ -821,7 +817,7 @@ class SURFCORE_PT_evaluate(_Tab, bpy.types.Panel):
             _vclip_box(self.layout, context)
 
 
-class SURFCORE_PT_settings(_Tab, bpy.types.Panel):
+class TabSettings(_Tab):
     bl_label = "Settings"
     tab = "settings"
 
@@ -854,18 +850,92 @@ class SURFCORE_PT_settings(_Tab, bpy.types.Panel):
 ALL_TABLES = (PICK, TRANSFORM, CURVES, KEYPOINT, BLEND_CURVE, CURVE_EDIT, OBJECT_EDIT, SURFACES, SURFACE_EDIT,
               MESH, CONSTRUCTION, LOCATORS, EVALUATE)
 
+TabCurves.children = (TabKeypoint, TabBlendCurve)
+
 # Alias' palette order
-CLASSES = (SURFCORE_OT_alias_dispatch, SURFCORE_MT_palette_enum, SURFCORE_PT_pick, SURFCORE_PT_transform, SURFCORE_PT_curves, SURFCORE_PT_keypoint, SURFCORE_PT_blend_curve,
-           SURFCORE_PT_curve_edit, SURFCORE_PT_object_edit, SURFCORE_PT_surfaces, SURFCORE_PT_surface_edit,
-           SURFCORE_PT_mesh, SURFCORE_PT_construction, SURFCORE_PT_locators, SURFCORE_PT_evaluate,
-           SURFCORE_PT_settings)
+TABS = (TabPick, TabTransform, TabCurves, TabCurveEdit, TabObjectEdit, TabSurfaces, TabSurfaceEdit, TabMesh,
+        TabConstruction, TabLocators, TabEvaluate, TabSettings)
+_ALL_TABS = TABS + (TabKeypoint, TabBlendCurve)
+_TOP = tuple(t.tab for t in TABS)
+
+
+def _close_others(tab):
+    """One tab open at a time (user request 2026-12-10): opening a tab closes the others."""
+    pg = bpy.context.window_manager.surfcore_palette
+    for t in _TOP:
+        if t != tab and getattr(pg, t):
+            setattr(pg, t, False)
+    _last_open[:] = [tab]
+    for w in bpy.context.window_manager.windows:
+        for a in w.screen.areas:
+            if a.type == 'VIEW_3D':
+                a.tag_redraw()
+
+
+def _on_toggle(tab):
+    def update(self, context):
+        if tab in _TOP and getattr(self, tab):
+            _close_others(tab)
+    return update
+
+
+_last_open = []
+
+
+class SURFCORE_PG_palette(bpy.types.PropertyGroup):
+    """Which palette tabs are open"""
+
+
+SURFCORE_PG_palette.__annotations__ = {
+    t.tab: bpy.props.BoolProperty(name=t.bl_label, default=t.open_default, update=_on_toggle(t.tab))
+    for t in _ALL_TABS}
+
+
+class SURFCORE_PT_palette(bpy.types.Panel):
+    """Alias' palette: its tabs as collapsible groups, one open at a time"""
+    bl_label = "Palette"
+    bl_space_type = 'VIEW_3D'
+    bl_region_type = 'UI'
+    bl_category = "Surfacing"
+    bl_parent_id = "SURFCORE_PT_panel"
+    bl_options = {'HIDE_HEADER'}
+
+    def draw(self, context):
+        from .icons import icon
+        pg = context.window_manager.surfcore_palette
+        opened = [t for t in _TOP if getattr(pg, t)]
+        if len(opened) > 1:
+            # Blender may set the open state without calling the property's update (e.g. a drag over several
+            # headers): keep the newest and close the others after this redraw (no writes while drawing)
+            new = [t for t in opened if t not in _last_open]
+            keep = new[-1] if new else opened[0]
+            bpy.app.timers.register(lambda: _close_others(keep), first_interval=0.0)
+        elif opened:
+            _last_open[:] = opened
+        for t in TABS:
+            self._tab(context, self.layout, pg, t, icon)
+
+    def _tab(self, context, layout, pg, t, icon):
+        header, body = layout.panel_prop(pg, t.tab)
+        header.label(text=t.bl_label, icon_value=icon("tab_" + t.tab))
+        if body is None:
+            return
+        t(body).draw(context)
+        for c in t.children:
+            self._tab(context, body, pg, c, icon)
+
+
+CLASSES = (SURFCORE_OT_alias_dispatch, SURFCORE_MT_palette_enum, SURFCORE_PG_palette, SURFCORE_PT_palette)
 
 
 def register():
     for c in CLASSES:
         bpy.utils.register_class(c)
+    bpy.types.WindowManager.surfcore_palette = bpy.props.PointerProperty(type=SURFCORE_PG_palette)
 
 
 def unregister():
+    if hasattr(bpy.types.WindowManager, "surfcore_palette"):
+        del bpy.types.WindowManager.surfcore_palette
     for c in reversed(CLASSES):
         bpy.utils.unregister_class(c)

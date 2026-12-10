@@ -12,6 +12,7 @@ import json
 import math
 
 import bpy
+from .borders import scene_ray_cast      # also meets surfaces drawn as their border
 import numpy as np
 from bpy.props import EnumProperty, FloatProperty, IntProperty
 
@@ -33,7 +34,7 @@ def note_pick_point(context, ob, mouse):
             region, rv3d = context.region, context.region_data
             org = view3d_utils.region_2d_to_origin_3d(region, rv3d, mouse)
             vec = view3d_utils.region_2d_to_vector_3d(region, rv3d, mouse)
-            hit, loc, _n, _i, hob, _m = context.scene.ray_cast(context.evaluated_depsgraph_get(), org, vec)
+            hit, loc, _n, _i, hob, _m = scene_ray_cast(context, context.evaluated_depsgraph_get(), org, vec)
         except (AttributeError, ValueError, ReferenceError, TypeError):
             return
         if hit and owner(hob.original if hasattr(hob, "original") else hob) == ob:
