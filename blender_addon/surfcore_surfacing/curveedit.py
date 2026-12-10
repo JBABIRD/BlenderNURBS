@@ -2552,6 +2552,62 @@ def curvature_fit(pts, degree, tol, knots, most):
         inner.sort()
 
 
+def curve_fillet_g2(a, b, r, nrm, form=1.0):
+    """Curve Fillet Section Type G2 Curvature (Alias 2027 help; Surfcore's construction, not compared in Alias): a
+    degree 5 Bezier whose CVs are Surface Fillet's G2 section (`fillet_section_shape`, two CVs after each contact on
+    its tangent line, Form Factor the arm ratio) between the contacts of a tangent circle, the second CV after each
+    contact moved off the tangent line so the fillet takes that curve's curvature there; the circle is scaled until
+    the fillet's radius of curvature in its middle is r (the Center Radius, as G1 Tangent).
+    Returns (arc, parameter on a, parameter on b)."""
+    sc = _sc()
+    n = np.asarray(nrm, dtype=np.float64)
+    n = n / (np.linalg.norm(n) or 1.0)
+
+    def build(rc):
+        _c, ua, ub = sc.curve_fillet(a, b, rc, tuple(n), True)
+        da, db = sc.curve_eval(a, ua, 2), sc.curve_eval(b, ub, 2)
+        pa, pb = np.array(da[0]), np.array(db[0])
+        ta, tb = np.array(da[1]), np.array(db[1])
+        # the corner: where the two tangent lines meet (in the plane)
+        A = np.stack([ta, -tb], axis=1)
+        st = np.linalg.lstsq(A, pb - pa, rcond=None)[0]
+        c = pa + ta * st[0]
+        e1, e2 = pa - c, pb - c
+        if np.linalg.norm(e1) < 1e-12 or np.linalg.norm(e2) < 1e-12:
+            raise ValueError("the curves' tangent lines meet at a contact point")
+        cosang = float(np.dot(e1, e2) / (np.linalg.norm(e1) * np.linalg.norm(e2)))
+        theta = float(np.arccos(np.clip(cosang, -1.0, 1.0)))
+        if theta < 1e-3 or theta > np.pi - 1e-3:
+            raise ValueError("the curves are parallel at the contacts")
+        P = [c + x * e1 + y * e2 for x, y in sc.fillet_section_shape("G2_CURVATURE", form, theta)]
+        deg = len(P) - 1
+        for i0, i1, i2, d in ((0, 1, 2, da), (deg, deg - 1, deg - 2, db)):
+            d1, d2 = np.array(d[1]), np.array(d[2])
+            sp = float(np.dot(d1, d1))
+            if sp < 1e-300:
+                continue
+            kvec = (d2 - d1 * (np.dot(d1, d2) / sp)) / sp          # the curve's curvature vector there
+            arm = float(np.linalg.norm(P[i1] - P[i0]))
+            P[i2] = P[i2] + kvec * (deg / (deg - 1)) * arm * arm
+        arc = (deg, [0.0] * (deg + 1) + [1.0] * (deg + 1), [tuple(map(float, q)) for q in P], None)
+        return arc, ua, ub
+
+    rc = r
+    out = build(rc)
+    for _ in range(8):
+        dd = sc.curve_eval(out[0], 0.5, 2)
+        d1, d2 = np.array(dd[1]), np.array(dd[2])
+        k = float(np.linalg.norm(np.cross(d1, d2)) / np.linalg.norm(d1) ** 3)
+        if not k > 0.0:
+            break
+        nxt = rc * r * k
+        if abs(nxt - rc) <= 1e-12 * r:
+            break
+        rc = nxt
+        out = build(rc)
+    return out
+
+
 class SURFCORE_OT_curve_fillet(_Edit, bpy.types.Operator):
     """Curve Fillet: an arc tangent to two picked curves (optionally trimming them); as Alias, degree 5, one span,
     the radius is the Center Radius (the radius of curvature in the middle of the fillet)"""
@@ -2563,7 +2619,17 @@ class SURFCORE_OT_curve_fillet(_Edit, bpy.types.Operator):
                                   "with Alias)"),
         ("CIRCULAR", "G1 Circular", "Alias' circular section on the circle of the radius (as Surface Fillet's)"),
         ("TANGENT", "G1 Tangent", "Alias' default: the radius is the Center Radius (the radius of curvature in "
-                                  "the middle of the fillet)")], default="TANGENT")
+                                  "the middle of the fillet)"),
+        ("G2", "G2 Curvature", "Curvature continuous with both curves, degree 5; the radius is the Center Radius "
+                               "(not compared with Alias)")], default="TANGENT")
+    form: FloatProperty(name="Form Factor", default=1.0, min=0.1, max=2.0,
+                        description="G2 Curvature: the ratio of the inner to the outer CV arms (Alias' default 1.0)")
+    construction: EnumProperty(name="Construction Type", items=[
+        ("RADIUS", "Radius", "The fillet is set by its radius (Alias' default)"),
+        ("CHORD", "Chord", "The fillet is set by the distance between its contacts (Chord Length)")], default="RADIUS")
+    chord: FloatProperty(name="Chord Length", default=0.01, min=1e-6, unit='LENGTH',
+                         description="Construction Type Chord: the straight distance between the two contacts "
+                                     "(Alias' default 10 mm)")
     radius: FloatProperty(name="Radius", default=0.005, min=1e-6, unit='LENGTH',
                           description="G1 Tangent: the Center Radius, the fillet's radius of curvature in its middle; "
                                       "G1 Circular / G0 Chamfer: the circle's radius (Alias' default 5 mm)")
@@ -2576,8 +2642,23 @@ class SURFCORE_OT_curve_fillet(_Edit, bpy.types.Operator):
             return {'CANCELLED'}
         a, b = world(cs[0]), world(cs[1])
         nrm = _plane_normal((1, [], list(a[2]) + list(b[2]), None), context, self)
+        def build(r):
+            if self.section == "G2":
+                return curve_fillet_g2(a, b, r, nrm, self.form)
+            return _sc().curve_fillet(a, b, r, nrm, self.section != "TANGENT")
         try:
-            arc, ua, ub = _sc().curve_fillet(a, b, self.radius, nrm, self.section != "TANGENT")
+            if self.construction == "CHORD":     # the radius scaled until the contacts are Chord Length apart
+                r = self.chord
+                out = build(r)
+                for _ in range(30):
+                    got = float(np.linalg.norm(np.array(out[0][2][0]) - np.array(out[0][2][-1])))
+                    if got < 1e-12 or abs(got - self.chord) <= 1e-9 * self.chord:
+                        break
+                    r *= self.chord / got
+                    out = build(r)
+                arc, ua, ub = out
+            else:
+                arc, ua, ub = build(self.radius)
         except ValueError as e:
             self.report({'WARNING'}, str(e))
             return {'CANCELLED'}

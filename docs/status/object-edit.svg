@@ -24,9 +24,9 @@
 <g><title>Align: Built and checked</title><rect x='252' y='82' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='262' y='99' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Align</text>
 <text x='262' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked</text></g>
-<g><title>Symmetry Plane Align: Prototype, smoke-tested</title><rect x='492' y='82' width='232' height='40' rx='6' fill='#91cf60'/>
+<g><title>Symmetry Plane Align: Prototype, smoke-tested, v0.258.0</title><rect x='492' y='82' width='232' height='40' rx='6' fill='#91cf60'/>
 <text x='502' y='99' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Symmetry Plane Align</text>
-<text x='502' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested</text></g>
+<text x='502' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.258.0</text></g>
 <g><title>Offset: Prototype, smoke-tested, v0.257.0</title><rect x='732' y='82' width='232' height='40' rx='6' fill='#91cf60'/>
 <text x='742' y='99' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Offset</text>
 <text x='742' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.257.0 · Al…</text></g>

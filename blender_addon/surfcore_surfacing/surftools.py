@@ -2860,7 +2860,16 @@ def make_fillet(self, context, ss, section, r, form, flip_a, flip_b, trim, extra
             spec["side_a"], spec["side_b"] = sa, sb
             break
         res = self.run(context, lambda g: spec, "fillet", [ss])
-        if res == {'FINISHED'} and trim and found is not None:
+        if res == {'FINISHED'} and trim == "COS" and found is not None:   # Round's Trim Type Curves on Surface
+            from .surfedit import _make_cos
+            fil = context.view_layer.objects.active
+            _f, ua, ub = found
+            for o, uv in ((ss[0], ua), (ss[1], ub)):
+                S = surface_world(o.name)
+                uv = [tuple(map(float, q)) for q in uv]
+                _make_cos(context, f"{o.name} round contact", sc.surface_eval(S, uv)[0], uv, o)
+            context.view_layer.objects.active = fil
+        elif res == {'FINISHED'} and trim and found is not None:
             from .surfedit import trim_with_uv
             _f, ua, ub = found
             fil = context.view_layer.objects.active
@@ -3044,20 +3053,26 @@ class SURFCORE_OT_round(_CurveTool, bpy.types.Operator):
     radius: FloatProperty(name="Radius", default=0.01, min=1e-6, unit='LENGTH')   # metres; Alias 10 mm
     section: EnumProperty(name="Section Type", items=[
         ("G1_CIRCULAR", "G1 Circular", "Circular section of constant radius"),
-        ("G1_TANGENT", "G1 Tangent", "Radius is the radius of curvature in the middle; Form Factor the shape")],
+        ("G1_TANGENT", "G1 Tangent", "Radius is the radius of curvature in the middle; Form Factor the shape"),
+        ("G2_CURVATURE", "G2 Curvature", "Curvature continuous with both surfaces (Surface Fillet's G2 section; "
+                                         "Radius is the center radius)")],
         default="G1_CIRCULAR")
     form: FloatProperty(name="Form Factor", default=0.5, min=0.1, max=2.0,
                         description="Shape of the section (Alias: 0.5; Alias takes 0.1 .. 2.0)")
     trim: bpy.props.BoolProperty(name="Trim", default=True)
+    trim_type: EnumProperty(name="Trim Type", items=[
+        ("AUTOMATIC", "Automatic", "The surfaces trimmed to the fillets (Alias' default)"),
+        ("COS", "Curves on Surface", "Curves on the surfaces along the contact lines, not trimmed"),
+        ("OFF", "Off", "Neither")], default="AUTOMATIC")
     edges_json: bpy.props.StringProperty(default="", options={'HIDDEN', 'SKIP_SAVE'})
 
     def draw(self, context):
         col = self.layout.column()
         col.prop(self, "section")
-        col.prop(self, "radius", text="Center Radius" if self.section == "G1_TANGENT" else "Radius")
-        if self.section == "G1_TANGENT":
+        col.prop(self, "radius", text="Radius" if self.section == "G1_CIRCULAR" else "Center Radius")
+        if self.section != "G1_CIRCULAR":
             col.prop(self, "form")
-        col.prop(self, "trim")
+        col.prop(self, "trim_type")
 
     def invoke(self, context, event):
         from .edges import picked
@@ -3122,7 +3137,9 @@ class SURFCORE_OT_round(_CurveTool, bpy.types.Operator):
             from .edges import edge_curve
             deg = edge_curve(surface_world(name), e)[0]
             extra = {"along_degree": deg, "tol": context.scene.surfcore_tol_position}
-            if make_fillet(self, context, ss, self.section, self.radius, self.form, False, False, self.trim, extra) == {'FINISHED'}:
+            trim = "OFF" if not self.trim else self.trim_type
+            trim = {"AUTOMATIC": True, "OFF": False}.get(trim, trim)
+            if make_fillet(self, context, ss, self.section, self.radius, self.form, False, False, trim, extra) == {'FINISHED'}:
                 made += 1
         set_picked(context.scene, [])
         self.report({'INFO'} if made else {'WARNING'}, f"Round: {made} fillet(s)"
