@@ -2552,7 +2552,7 @@ def curvature_fit(pts, degree, tol, knots, most):
         inner.sort()
 
 
-def curve_fillet_g2(a, b, r, nrm, form=1.0):
+def curve_fillet_g2(a, b, r, nrm, form=1.0, match=(True, True)):
     """Curve Fillet Section Type G2 Curvature (Alias 2027 help; Surfcore's construction, not compared in Alias): a
     degree 5 Bezier whose CVs are Surface Fillet's G2 section (`fillet_section_shape`, two CVs after each contact on
     its tangent line, Form Factor the arm ratio) between the contacts of a tangent circle, the second CV after each
@@ -2581,7 +2581,9 @@ def curve_fillet_g2(a, b, r, nrm, form=1.0):
             raise ValueError("the curves are parallel at the contacts")
         P = [c + x * e1 + y * e2 for x, y in sc.fillet_section_shape("G2_CURVATURE", form, theta)]
         deg = len(P) - 1
-        for i0, i1, i2, d in ((0, 1, 2, da), (deg, deg - 1, deg - 2, db)):
+        for i0, i1, i2, d, on in ((0, 1, 2, da, match[0]), (deg, deg - 1, deg - 2, db, match[1])):
+            if not on:                          # Curvature Side: this side keeps its CVs on the tangent line
+                continue
             d1, d2 = np.array(d[1]), np.array(d[2])
             sp = float(np.dot(d1, d1))
             if sp < 1e-300:
@@ -2624,6 +2626,10 @@ class SURFCORE_OT_curve_fillet(_Edit, bpy.types.Operator):
                                "(not compared with Alias)")], default="TANGENT")
     form: FloatProperty(name="Form Factor", default=1.0, min=0.1, max=2.0,
                         description="G2 Curvature: the ratio of the inner to the outer CV arms (Alias' default 1.0)")
+    curvature_side: EnumProperty(name="Curvature Side", items=[
+        ("BOTH", "Both", "G2 Curvature takes the curvature of both curves (Alias' default)"),
+        ("SIDE1", "Side 1", "Only the first curve's curvature; at the second the fillet's curvature is 0"),
+        ("SIDE2", "Side 2", "Only the second curve's curvature")], default="BOTH")
     construction: EnumProperty(name="Construction Type", items=[
         ("RADIUS", "Radius", "The fillet is set by its radius (Alias' default)"),
         ("CHORD", "Chord", "The fillet is set by the distance between its contacts (Chord Length)")], default="RADIUS")
@@ -2644,7 +2650,8 @@ class SURFCORE_OT_curve_fillet(_Edit, bpy.types.Operator):
         nrm = _plane_normal((1, [], list(a[2]) + list(b[2]), None), context, self)
         def build(r):
             if self.section == "G2":
-                return curve_fillet_g2(a, b, r, nrm, self.form)
+                return curve_fillet_g2(a, b, r, nrm, self.form,
+                                       (self.curvature_side != "SIDE2", self.curvature_side != "SIDE1"))
             return _sc().curve_fillet(a, b, r, nrm, self.section != "TANGENT")
         try:
             if self.construction == "CHORD":     # the radius scaled until the contacts are Chord Length apart
