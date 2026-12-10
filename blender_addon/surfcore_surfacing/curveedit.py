@@ -2294,34 +2294,66 @@ class SURFCORE_OT_curve_duplicate(bpy.types.Operator):
 
 
 class SURFCORE_OT_curve_fit(bpy.types.Operator):
-    """Fit Curve: one smooth curve through picked curves or the vertices of a picked mesh (least squares)"""
+    """Fit Curve: one smooth curve through picked curves or the vertices of a picked mesh (least squares). As Alias'
+    control window: Curve Name, Curvature (a curvature comb locator on the new curve, off), Deviation (a locator at
+    the largest distance from the source, on), Degree 3, Spans 1, Create History (on); Start / End fit a part of a
+    single picked curve (Alias drags arrow manipulators at the fit's ends; run the tool again for the next part)"""
     bl_idname = "surfcore.curve_fit"
     bl_label = "Fit Curve"
     bl_options = {'REGISTER', 'UNDO'}
+    curve_name: bpy.props.StringProperty(name="Curve Name", default="fit_curve")
+    curvature: BoolProperty(name="Curvature", default=False,
+                            description="Show a curvature comb locator on the new curve (Alias: off)")
+    deviation: BoolProperty(name="Deviation", default=True,
+                            description="Show a locator at the largest distance between the new curve and the source "
+                                        "(Alias: on)")
     degree: IntProperty(name="Degree", default=3, min=1, max=9)
     spans: IntProperty(name="Spans", default=1, min=1, max=200)  # Alias: degree 3, 1 span
-    iterations: IntProperty(name="Parameter corrections", default=20, min=0, max=200,
-                            description="Passes that move the fit's parameters to the closest points (0: chord fit)")
     history: BoolProperty(name="Create History", default=True,
                           description="The fit follows when the picked curves change (Alias default; not for meshes)")
+    start: FloatProperty(name="Start", default=0.0, min=0.0, max=1.0, precision=4, subtype='FACTOR',
+                         description="Fit from here on a single picked curve (fraction of its parameter range)")
+    end: FloatProperty(name="End", default=1.0, min=0.0, max=1.0, precision=4, subtype='FACTOR',
+                       description="Fit up to here on a single picked curve (fraction of its parameter range)")
+    iterations: IntProperty(name="Parameter corrections", default=20, min=0, max=200,
+                            description="Passes that move the fit's parameters to the closest points (0: chord fit)")
+
+    def draw(self, context):
+        L = self.layout
+        L.prop(self, "curve_name")
+        L.prop(self, "curvature")
+        L.prop(self, "deviation")
+        L.prop(self, "degree")
+        L.prop(self, "spans")
+        L.prop(self, "history")
+        col = L.column(align=True)
+        col.prop(self, "start")
+        col.prop(self, "end")
+        L.prop(self, "iterations")
 
     def execute(self, context):
         import json
         from .surftools import BUILD_KEY
+        from .units import mm_per_unit
         pts = []
         cs = picked_curves(context)
+        name = self.curve_name.strip() or "fit_curve"
         if cs:
+            t0, t1 = sorted((self.start, self.end))
+            if len(cs) == 1 and t1 - t0 < 1e-6:
+                self.report({'INFO'}, "Fit Curve: Start and End are the same")
+                return {'CANCELLED'}
             try:
-                c, dev = fit_from_curves(cs, self.degree, self.spans, self.iterations)
+                c, dev = fit_from_curves(cs, self.degree, self.spans, self.iterations, (t0, t1))
             except (ValueError, np.linalg.LinAlgError) as e:
                 self.report({'WARNING'}, str(e))
                 return {'CANCELLED'}
-            ob = new_curve(context, "fit_curve", c)
+            ob = new_curve(context, name, c)
             if self.history:
                 ob[BUILD_KEY] = json.dumps({"tool": "FIT", "curves": [o.name for o in cs], "degree": self.degree,
-                                            "spans": self.spans, "iterations": self.iterations})
+                                            "spans": self.spans, "iterations": self.iterations, "range": [t0, t1]})
+            fit_locators(context, ob, cs, (t0, t1) if len(cs) == 1 else (0.0, 1.0), self.deviation, self.curvature)
             _select(context, [ob])
-            from .units import mm_per_unit
             self.report({'INFO'}, f"Fit Curve: degree {self.degree}, {self.spans} span(s), "
                                   f"max={dev * mm_per_unit(context.scene):.4f} mm" + (", history" if self.history else ""))
             return {'FINISHED'}
@@ -2339,19 +2371,50 @@ class SURFCORE_OT_curve_fit(bpy.types.Operator):
             self.report({'WARNING'}, str(e))
             return {'CANCELLED'}
         dev = max(float(np.linalg.norm(np.array(_sc().curve_closest(c, tuple(p))[1]) - np.array(p))) for p in pts)
-        _select(context, [new_curve(context, "fit_curve", c)])
-        from .units import mm_per_unit
+        ob = new_curve(context, name, c)
+        fit_locators(context, ob, [], (0.0, 1.0), False, self.curvature)
+        _select(context, [ob])
         self.report({'INFO'}, f"Fit Curve: degree {self.degree}, {self.spans} span(s), max={dev * mm_per_unit(context.scene):.4f} mm")
         return {'FINISHED'}
 
 
-def fit_from_curves(cs, degree, spans, iterations=20):
+def fit_locators(context, fit, sources, rng, deviation, curvature):
+    """Alias' Fit Curve locators: Deviation (the largest distance from the source, over the fitted range, to the new
+    curve; a live locator that follows both) and Curvature (a comb on the new curve)."""
+    from .diagnose import make_deviation
+    if deviation:
+        for src in sources:
+            make_deviation(context, f"{fit.name}_deviation",
+                           {"tool": "CC", "inputs": [src.name, fit.name], "length": "TRUE",
+                            "opts": {"min": False, "max": True, "mean": False, "comb": False},
+                            "t0": float(rng[0]), "t1": float(rng[1])})
+    if curvature:
+        make_deviation(context, f"{fit.name}_curvature",
+                       {"tool": "CURV", "inputs": [fit.name],
+                        "opts": {"display": "CURVATURE", "scale": 1.0, "samples": 50, "modify_range": False,
+                                 "start": 0.0, "end": 1.0, "threshold": False, "min_radius": 0.0003,
+                                 "max_radius": 10.0}}, kind="CURVATURE")
+
+
+def _range_points(crv, t0, t1, per_span=30):
+    """Points of a curve between the fractions t0 .. t1 of its parameter range, about per_span per span."""
+    a, b = _domain(crv)
+    d, kn = crv[0], crv[1]
+    inside = [x for x in kn[d:len(kn) - d] if a + (b - a) * t0 < x < a + (b - a) * t1]
+    n = max(2 * per_span, per_span * (len(set(inside)) + 1))
+    sc = _sc()
+    return [tuple(sc.curve_eval(crv, a + (b - a) * (t0 + (t1 - t0) * i / n), 0)[0]) for i in range(n + 1)]
+
+
+def fit_from_curves(cs, degree, spans, iterations=20, rng=(0.0, 1.0)):
     """Fit Curve on curves: one fit through the curves' points (joined end to end in pick order). With one
-    curve the fit gets that curve's parameter range (Alias: fit_curve's knots 0 .. 3 for a 3-span source).
+    curve the fit gets that curve's parameter range (Alias: fit_curve's knots 0 .. 3 for a 3-span source), or the
+    part Start .. End of it (`rng`, fractions; the fit's knots then span that part's parameters).
     Returns (curve, largest distance of the points from it)."""
     pts = []
+    partial = len(cs) == 1 and (rng[0] > 0.0 or rng[1] < 1.0)
     for o in cs:
-        p = _sc().curve_polyline(world(o), 30)
+        p = _range_points(world(o), *rng) if partial else _sc().curve_polyline(world(o), 30)
         if pts and np.linalg.norm(np.array(p[0]) - np.array(pts[-1])) > np.linalg.norm(np.array(p[-1]) - np.array(pts[-1])):
             p = list(reversed(p))
         pts += [tuple(q) for q in (p if not pts else p[1:])]
@@ -2360,7 +2423,8 @@ def fit_from_curves(cs, degree, spans, iterations=20):
     c = geometric_fit(pts, degree, spans, iterations)
     dev = max(float(np.linalg.norm(np.array(_sc().curve_closest(c, tuple(p))[1]) - np.array(p))) for p in pts)
     if len(cs) == 1:
-        c = _map_knots(c, *_domain(world(cs[0])))
+        a, b = _domain(world(cs[0]))
+        c = _map_knots(c, a + (b - a) * rng[0], a + (b - a) * rng[1])
     return c, dev
 
 
@@ -2368,7 +2432,8 @@ def update_fit_build(ob, spec):
     cs = [bpy.data.objects.get(n) for n in spec["curves"]]
     if any(c is None for c in cs):
         raise ValueError("an input curve is missing")
-    c, _dev = fit_from_curves(cs, spec["degree"], spec["spans"], spec.get("iterations", 20))
+    c, _dev = fit_from_curves(cs, spec["degree"], spec["spans"], spec.get("iterations", 20),
+                              tuple(spec.get("range", (0.0, 1.0))))
     replace_curve(ob, c)
 
 
