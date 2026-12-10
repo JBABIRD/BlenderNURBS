@@ -700,11 +700,16 @@ def _compute(spec):
             crv = edge_curve(surfs[0], spec["edge"])
         else:
             crv = curves[0]
-        S = None
-        if spec.get("fit") == "ALIAS":          # drafts made before v0.183.0 keep the old build
-            S = draft_alias(sc, crv, spec["pull"], spec["angle"], spec["length"], spec["side"])
-        if S is None:
-            S = sc.surface_draft(crv, tuple(spec["pull"]), spec["angle"], spec["length"], spec["side"])
+        def one(pull):
+            S_ = None
+            if spec.get("fit") == "ALIAS":      # drafts made before v0.183.0 keep the old build
+                S_ = draft_alias(sc, crv, pull, spec["angle"], spec["length"], spec["side"])
+            if S_ is None:
+                S_ = sc.surface_draft(crv, tuple(pull), spec["angle"], spec["length"], spec["side"])
+            return S_
+        S = one(spec["pull"])
+        if spec.get("single"):                  # Double Sided + Single Surface: one surface through both sides
+            S = _draft_single(S, one([-c for c in spec["pull"]]))
         if spec.get("explicit"):                # Alias' Explicit Control: degree along / across, fewest spans
             ex = spec["explicit"]
             return fewest_spans(sc, S, along_dir(sc, S, crv), ex["degree"], ex["v_degree"], ex["max_spans"],
@@ -772,7 +777,7 @@ def _compute(spec):
         uv, _pts = sc.project_curve(curves[0], surfs[0], None, 200)
         pieces, cuts, _worst = panel_gap(sc, surfs[0], uv, spec["gap"], spec["center_radius"], spec["form"], spec["length"],
                                          spec.get("down", 1.0), center=spec.get("center", False),
-                                         flip_gap=spec.get("flip_gap", False))
+                                         flip_gap=spec.get("flip_gap", False), closeout=spec.get("closeout", False))
         contacts = None
         if spec.get("retrim"):
             sides = spec.get("retrim_sides", {})
@@ -2024,6 +2029,9 @@ class SURFCORE_OT_draft(_CurveTool, bpy.types.Operator):
         ("DEFAULT", "Default", "The surface is built to Length (Alias' default)"),
         ("PROJECTED", "Projected", "Length is the offset from the curve along the pull direction; with a draft "
                                    "angle the surface is longer (Length / cos angle)")], default="DEFAULT")
+    single_surface: bpy.props.BoolProperty(name="Single Surface", default=False,
+                                           description="Double Sided: one surface through both sides (Alias option, "
+                                                       "off: two surfaces)")
     double_sided: bpy.props.BoolProperty(name="Double Sided", default=False,
                                          description="A second draft along the opposite pull direction (Alias option)")
     explicit_control: bpy.props.BoolProperty(name="Explicit Control", default=False,
@@ -2037,8 +2045,8 @@ class SURFCORE_OT_draft(_CurveTool, bpy.types.Operator):
     def draw(self, context):
         lay = self.layout
         for p in ("pull", "pull_vector", "angle", "flip_angle", "length", "length_mode", "flip", "double_sided",
-                  "explicit_control"):
-            if p == "pull_vector" and self.pull != "VECTOR":
+                  "single_surface", "explicit_control"):
+            if p == "pull_vector" and self.pull != "VECTOR" or p == "single_surface" and not self.double_sided:
                 continue
             lay.prop(self, p)
         if self.explicit_control:
@@ -2081,13 +2089,36 @@ class SURFCORE_OT_draft(_CurveTool, bpy.types.Operator):
             return {"tool": "DRAFT", "curves": [], "surfaces": [g[0].name], "edge": g[1], "pull": pl,
                     "angle": ang, "length": length,
                     "side": _edge_draft_side(g[0], g[1], pull) * flip, "fit": "ALIAS"}
-        signs = (1.0, -1.0) if self.double_sided else (1.0,)
+        single = self.double_sided and self.single_surface
+        signs = (1.0, -1.0) if self.double_sided and not single else (1.0,)
         groups = [[c, sg] for c in cs for sg in signs] + [[bpy.data.objects[n], e, sg] for n, e in edges for sg in signs]
+        sp = spec_for
+        if single:
+            sp = lambda g: {**spec_for(g), "single": True}
         if self.explicit_control:
             ex = {"degree": self.u_degree, "v_degree": self.v_degree, "max_spans": self.max_spans,
                   "tol": max(float(getattr(context.scene, "surfcore_tol_position", 1e-5)), 1e-9)}
-            return self.run(context, lambda g: {**spec_for(g), "explicit": ex}, "draft", groups)
-        return self.run(context, spec_for, "draft", groups)
+            return self.run(context, lambda g: {**sp(g), "explicit": ex}, "draft", groups)
+        return self.run(context, sp, "draft", groups)
+
+
+def _draft_single(Sa, Sb):
+    """Multi-Surface Draft, Double Sided with Single Surface (Alias 2027 help, not compared in Alias): the two drafts
+    share the curve and their rulings lie on one line, so one surface runs from the far edge of the second to the
+    far edge of the first, degree 1 across."""
+    du, dv, ku, kv, nu, nv, pa, wa = Sa
+    pb = Sb[6]
+    if Sb[:6] != Sa[:6] or wa is not None or Sb[7] is not None:
+        raise ValueError("Single Surface: the two sides do not match (build them as two surfaces)")
+    A = np.array(pa, float).reshape(nu, nv, 3)
+    B = np.array(pb, float).reshape(nu, nv, 3)
+    if nv == 2 and dv == 1 and np.allclose(A[:, 0], B[:, 0], atol=1e-9 * (1 + np.abs(A).max())):
+        P = np.stack([B[:, 1], A[:, 1]], axis=1)
+        return (du, 1, list(ku), [0.0, 0.0, 1.0, 1.0], nu, 2, [tuple(map(float, q)) for q in P.reshape(-1, 3)], None)
+    if nu == 2 and du == 1 and np.allclose(A[0], B[0], atol=1e-9 * (1 + np.abs(A).max())):
+        P = np.stack([B[1], A[1]], axis=0)
+        return (1, dv, [0.0, 0.0, 1.0, 1.0], list(kv), 2, nv, [tuple(map(float, q)) for q in P.reshape(-1, 3)], None)
+    raise ValueError("Single Surface: the drafts are not ruled from the curve")
 
 
 def _edge_draft_side(ob, edge, pull):

@@ -87,14 +87,16 @@ def _fit(sc, rows, tol, dv, sv):
     return best
 
 
-def panel_gap(sc, S, uv, gap, center_radius, form, length, down=1.0, stations=41, center=False, flip_gap=False):
+def panel_gap(sc, S, uv, gap, center_radius, form, length, down=1.0, stations=41, center=False, flip_gap=False,
+              closeout=False):
     """The two fillet + flange pairs of a panel gap along the uv polyline `uv` on surface S.
     down = +1 (Alias): the flanges go along the surface normal, -1 against it. As Alias (Center Gap
     off), one wall lies on the curve and the other `gap` to the side of n x t (flip_gap: the other
     side); center=True puts the walls gap / 2 either side. As Alias, each side runs exactly to the
     panel's edges (the centre line is extended past its ends and each side cut where its contact
-    leaves the panel). Returns ([(name, surface)], {side: uv polyline of the cut on S}, largest fit
-    deviation)."""
+    leaves the panel). closeout (Alias' Closeout Flanges): a ruled surface joining the two flanges' far
+    edges is added as the fifth piece. Returns ([(name, surface)], {side: uv polyline of the cut on S},
+    largest fit deviation)."""
     shape = g1_tangent_shape(form)
     dd = contact_distance(center_radius, shape)
     tol = 1e-3 * center_radius
@@ -195,6 +197,9 @@ def panel_gap(sc, S, uv, gap, center_radius, form, length, down=1.0, stations=41
         out += [(f"fillet {tag}", F), (f"flange {tag}", G)]
         cuts[side] = cut
     del scale
+    if closeout and length > 0.0:               # Alias: the far edges of the two flanges joined by a ruled surface
+        from .edges import edge_curve
+        out.append(("closeout", sc.surface_skin([edge_curve(out[1][1], "V1"), edge_curve(out[3][1], "V1")])))
     return out, cuts, worst
 
 
@@ -216,6 +221,13 @@ class SURFCORE_OT_panel_gap(bpy.types.Operator):
     flip_gap: BoolProperty(name="Gap Flip", default=False, description="The gap on the other side of the curve")
     flip: BoolProperty(name="Flip", default=False, description="Flanges against the surface normal (Alias: along it)")
     trim: BoolProperty(name="Trim", default=True, description="Cut the surface at the fillets (Alias: on)")
+    flange_a: BoolProperty(name="Create Flange A", default=True,
+                           description="The flange on the first side (Alias: Create flange, on)")
+    flange_b: BoolProperty(name="Create Flange B", default=True,
+                           description="The flange on the second side (Alias: Create flange, on)")
+    closeout: BoolProperty(name="Closeout Flanges", default=False,
+                           description="A ruled surface joining the bottom edges of the two flanges (Alias option, "
+                                       "off; needs both flanges)")
 
     @classmethod
     def poll(cls, context):
@@ -242,21 +254,28 @@ class SURFCORE_OT_panel_gap(bpy.types.Operator):
         S = sworld(so)
         uv = cos_uv(crv, so)
         try:
+            closeout = self.closeout and self.flange_a and self.flange_b
             pieces, cuts, worst = panel_gap(sc, S, uv, self.gap, self.center_radius, self.form, self.length,
-                                            -1.0 if self.flip else 1.0, center=self.center, flip_gap=self.flip_gap)
+                                            -1.0 if self.flip else 1.0, center=self.center, flip_gap=self.flip_gap,
+                                            closeout=closeout)
         except (ValueError, ZeroDivisionError, FloatingPointError) as e:
             self.report({'WARNING'}, f"Panel Gap: {e}")
             return {'CANCELLED'}
         made = []
         from .surftools import BUILD_KEY
+        skip = {1} if not self.flange_a else set()
+        if not self.flange_b:
+            skip.add(3)
         for i, (name, F) in enumerate(pieces):
+            if i in skip:
+                continue
             ob = create_cage(f"{so.name} {name}", F, list(so.users_collection))
             rebuild_display(ob)
             # history (Alias: Create History on): each piece follows the curve and the panel
             ob[BUILD_KEY] = json.dumps({"tool": "PANELGAP", "curves": [crv.name], "surfaces": [so.name], "piece": i,
                                         "gap": self.gap, "center_radius": self.center_radius, "form": self.form,
                                         "length": self.length, "down": -1.0 if self.flip else 1.0,
-                                        "center": self.center, "flip_gap": self.flip_gap})
+                                        "center": self.center, "flip_gap": self.flip_gap, "closeout": closeout})
             made.append(ob)
         if self.trim:
             mid = tuple(map(float, uv[len(uv) // 2]))
@@ -284,7 +303,8 @@ class SURFCORE_OT_panel_gap(bpy.types.Operator):
         context.view_layer.objects.active = made[0]
         from . import remember_selection
         remember_selection(context.view_layer)
-        self.report({'INFO'}, f"Panel Gap: 2 fillets, 2 flanges (fit within {worst * 1000 * context.scene.unit_settings.scale_length:.3g} mm)")
+        nfl = 2 - len(skip)
+        self.report({'INFO'}, f"Panel Gap: 2 fillets, {nfl} flange(s)" + (", closeout" if closeout else "") + f" (fit within {worst * 1000 * context.scene.unit_settings.scale_length:.3g} mm)")
         return {'FINISHED'}
 
 

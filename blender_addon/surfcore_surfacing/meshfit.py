@@ -446,6 +446,32 @@ def combine_surfaces(surfs, tol, deg=3, max_spans=24, per_span=12, smoothing=1e-
         su, sv = min(su * 2, cap), min(sv * 2, cap)
 
 
+COMBINE_EDGES = (("V0", "ext_1"), ("U1", "ext_2"), ("V1", "ext_3"), ("U0", "ext_4"))   # Alias' Edge 1 .. 4
+
+
+def extend_edge(sc, S, edge, d):
+    """Alias' Extend on one edge: d > 0 continues the surface past the edge by d; d < 0 cuts it back by |d|,
+    measured along the middle isoparm across that edge."""
+    if abs(d) < 1e-15:
+        return S
+    if d > 0.0:
+        return sc.surface_extend(S, edge, d)
+    du, dv, ku, kv = S[0], S[1], S[2], S[3]
+    across_u = edge in ("U0", "U1")
+    a, b = (ku[du], ku[-du - 1]) if across_u else (kv[dv], kv[-dv - 1])
+    m = 0.5 * ((kv[dv] + kv[-dv - 1]) if across_u else (ku[du] + ku[-du - 1]))
+    ts = np.linspace(a, b, 401)
+    P = np.array(sc.surface_eval(S, [(t, m) if across_u else (m, t) for t in ts])[0])
+    sl = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(P, axis=0), axis=1))])
+    L = float(sl[-1])
+    if -d >= L:
+        raise ValueError("an extension cuts the whole surface away")
+    at = -d if edge in ("U0", "V0") else L + d
+    t = float(np.interp(at, sl, ts))
+    lo, hi = sc.surface_split(S, "U" if across_u else "V", t)
+    return hi if edge in ("U0", "V0") else lo
+
+
 class SURFCORE_OT_combine_surfaces(bpy.types.Operator):
     """Combine Surfaces (Alias): one surface for several surfaces that meet edge to edge and whose outer border
     has exactly four sides (for example the faces of a subdivision cage)"""
@@ -463,6 +489,14 @@ class SURFCORE_OT_combine_surfaces(bpy.types.Operator):
     tolerance: FloatProperty(name="Tolerance", default=0.0001, min=1e-9, unit='LENGTH', precision=5,
                              description="Largest distance from the input surfaces (0.1 mm)")
     keep_originals: BoolProperty(name="Keep Originals", default=True)
+    ext_1: FloatProperty(name="Extend U Edge 1", default=0.0, unit='LENGTH',
+                         description="Edge 1 (v = 0): positive outward, negative inward (Alias option, 0)")
+    ext_3: FloatProperty(name="Edge 3", default=0.0, unit='LENGTH', description="Edge 3 (v = 1)")
+    lock_u: BoolProperty(name="Lock U", default=False, description="Edge 3 extended by Edge 1's value")
+    ext_2: FloatProperty(name="Extend V Edge 2", default=0.0, unit='LENGTH',
+                         description="Edge 2 (u = 1): positive outward, negative inward (Alias option, 0)")
+    ext_4: FloatProperty(name="Edge 4", default=0.0, unit='LENGTH', description="Edge 4 (u = 0)")
+    lock_v: BoolProperty(name="Lock V", default=False, description="Edge 4 extended by Edge 2's value")
 
     def draw(self, context):
         lay = self.layout
@@ -474,6 +508,16 @@ class SURFCORE_OT_combine_surfaces(bpy.types.Operator):
             lay.prop(self, "degree")
             lay.prop(self, "tolerance")
         lay.prop(self, "keep_originals")
+        col = lay.column(align=True)
+        col.prop(self, "ext_1")
+        if not self.lock_u:
+            col.prop(self, "ext_3")
+        col.prop(self, "lock_u")
+        col = lay.column(align=True)
+        col.prop(self, "ext_2")
+        if not self.lock_v:
+            col.prop(self, "ext_4")
+        col.prop(self, "lock_v")
 
     def execute(self, context):
         from . import create_cage, is_surface, rebuild_display, surface_tuple
@@ -486,6 +530,10 @@ class SURFCORE_OT_combine_surfaces(bpy.types.Operator):
                   else None)
             S, (su, sv), dev = combine_surfaces([surface_tuple(o, world=True) for o in obs], self.tolerance,
                                                 self.degree, explicit=ex)
+            amount = {"ext_1": self.ext_1, "ext_2": self.ext_2, "ext_3": self.ext_1 if self.lock_u else self.ext_3,
+                      "ext_4": self.ext_2 if self.lock_v else self.ext_4}
+            for edge, key in COMBINE_EDGES:
+                S = extend_edge(_sc(), S, edge, amount[key])
         except (ValueError, np.linalg.LinAlgError) as e:
             self.report({'WARNING'}, f"Combine Surfaces: {e}")
             return {'CANCELLED'}
