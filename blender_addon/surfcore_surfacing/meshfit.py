@@ -77,7 +77,9 @@ def plane_frame(P):
 
 def fit_patch(P, uv, deg, su, sv, smooth, corners=None):
     """Least-squares tensor B-spline through points P at parameters uv (both in [0,1]), with a small
-    second-difference penalty. `deg`: one degree or (u degree, v degree). Returns the control net (nu, nv, 3)."""
+    second-difference penalty. `deg`: one degree or (u degree, v degree). `smooth`: the penalty's weight, or
+    (u weight, v weight) for the second differences along U and along V (Combine Surfaces' U / V Smooth).
+    Returns the control net (nu, nv, 3)."""
     du, dv = deg if isinstance(deg, (tuple, list)) else (deg, deg)
     ku, kv = _knots(du, su), _knots(dv, sv)
     Bu, Bv = _basis(ku, du, uv[:, 0]), _basis(kv, dv, uv[:, 1])
@@ -96,8 +98,17 @@ def fit_patch(P, uv, deg, su, sv, smooth, corners=None):
                 r[i * nv + j - 1], r[i * nv + j], r[i * nv + j + 1] = 1, -2, 1
                 D.append(r)
     R = np.array(D) if D else np.zeros((1, nu * nv))
-    lam = smooth * np.trace(AtA) / max(np.trace(R.T @ R), 1e-300)
-    M = AtA + lam * (R.T @ R) + 1e-12 * np.eye(nu * nv)
+    wu, wv = smooth if isinstance(smooth, (tuple, list)) else (smooth, smooth)
+    if wu == wv:
+        lam = wu * np.trace(AtA) / max(np.trace(R.T @ R), 1e-300)
+        RR = lam * (R.T @ R)
+    else:                                   # rows along U (i) and along V (j) weighted apart
+        isu = np.array([bool(np.flatnonzero(r).size) and (np.flatnonzero(r)[-1] - np.flatnonzero(r)[0]) == 2 * nv
+                        for r in R]) if D else np.zeros(1, dtype=bool)
+        Ru, Rv = R[isu], R[~isu]
+        base = np.trace(AtA) / max(np.trace(R.T @ R), 1e-300)
+        RR = wu * base * (Ru.T @ Ru) + wv * base * (Rv.T @ Rv)
+    M = AtA + RR + 1e-12 * np.eye(nu * nv)
     if corners is None:
         Q = np.linalg.solve(M, A.T @ P)
     else:                                   # the four corner CVs fixed (corners: (00, 0n, n0, nn) points)
@@ -446,6 +457,12 @@ def combine_surfaces(surfs, tol, deg=3, max_spans=24, per_span=12, smoothing=1e-
         su, sv = min(su * 2, cap), min(sv * 2, cap)
 
 
+def smooth_weight(x):
+    """Combine Surfaces' U / V Smooth (0 most accurate .. 1 smoothest) as the fit's fairness weight: 1e-6 (the plain
+    fit's) at 0, rising tenfold per sixth up to 1 at 1 (Surfcore's scale; Alias' is not documented)."""
+    return 1e-6 * 10.0 ** (6.0 * float(x))
+
+
 COMBINE_EDGES = (("V0", "ext_1"), ("U1", "ext_2"), ("V1", "ext_3"), ("U0", "ext_4"))   # Alias' Edge 1 .. 4
 
 
@@ -497,6 +514,17 @@ class SURFCORE_OT_combine_surfaces(bpy.types.Operator):
                          description="Edge 2 (u = 1): positive outward, negative inward (Alias option, 0)")
     ext_4: FloatProperty(name="Edge 4", default=0.0, unit='LENGTH', description="Edge 4 (u = 0)")
     lock_v: BoolProperty(name="Lock V", default=False, description="Edge 4 extended by Edge 2's value")
+    u_smooth: FloatProperty(name="U Smooth", default=0.0, min=0.0, max=1.0,
+                            description="0 most accurate .. 1 smoothest (Alias' default 0); ignored with Auto Smooth U")
+    v_smooth: FloatProperty(name="V Smooth", default=0.0, min=0.0, max=1.0,
+                            description="0 most accurate .. 1 smoothest (Alias' default 0); ignored with Auto Smooth V")
+    auto_u: BoolProperty(name="Auto Smooth U", default=False,
+                         description="The smoothest U Smooth within Max Smoothing Deviation (Alias option)")
+    auto_v: BoolProperty(name="Auto Smooth V", default=False,
+                         description="The smoothest V Smooth within Max Smoothing Deviation (Alias option)")
+    max_smooth_dev: FloatProperty(name="Max Smoothing Deviation", default=0.0001, min=1e-9, unit='LENGTH',
+                                  precision=5, description="Auto Smooth: the deviation allowed (Surfcore's default "
+                                                           "0.1 mm; Alias does not state its default)")
 
     def draw(self, context):
         lay = self.layout
@@ -508,6 +536,13 @@ class SURFCORE_OT_combine_surfaces(bpy.types.Operator):
             lay.prop(self, "degree")
             lay.prop(self, "tolerance")
         lay.prop(self, "keep_originals")
+        col = lay.column(align=True)
+        for a_, sm in (("auto_u", "u_smooth"), ("auto_v", "v_smooth")):
+            row = col.row(align=True)
+            row.prop(self, sm)
+            row.prop(self, a_, text="Auto")
+        if self.auto_u or self.auto_v:
+            col.prop(self, "max_smooth_dev")
         col = lay.column(align=True)
         col.prop(self, "ext_1")
         if not self.lock_u:
@@ -528,8 +563,26 @@ class SURFCORE_OT_combine_surfaces(bpy.types.Operator):
         try:
             ex = ((self.u_degree, self.v_degree, self.u_spans, self.v_spans) if self.spans_mode == "EXPLICIT"
                   else None)
-            S, (su, sv), dev = combine_surfaces([surface_tuple(o, world=True) for o in obs], self.tolerance,
-                                                self.degree, explicit=ex)
+            inputs = [surface_tuple(o, world=True) for o in obs]
+            sm = (smooth_weight(self.u_smooth), smooth_weight(self.v_smooth))
+            S, (su, sv), dev = combine_surfaces(inputs, self.tolerance, self.degree, explicit=ex, smoothing=sm)
+            if self.auto_u or self.auto_v:      # Alias' Auto Smooth: the smoothest value within the deviation
+                ex2 = (S[0], S[1], su, sv)
+                lo, hi, best = 0.0, 1.0, None
+                for _ in range(14):
+                    x = 0.5 * (lo + hi)
+                    w = (smooth_weight(x) if self.auto_u else sm[0], smooth_weight(x) if self.auto_v else sm[1])
+                    R = combine_surfaces(inputs, self.tolerance, explicit=ex2, smoothing=w)
+                    if R[2] <= self.max_smooth_dev:
+                        lo, best = x, (R, x)
+                    else:
+                        hi = x
+                if best is not None:
+                    (S, (su, sv), dev), x = best
+                    if self.auto_u:
+                        self.u_smooth = round(x, 4)        # Alias copies the found value into the slider
+                    if self.auto_v:
+                        self.v_smooth = round(x, 4)
             amount = {"ext_1": self.ext_1, "ext_2": self.ext_2, "ext_3": self.ext_1 if self.lock_u else self.ext_3,
                       "ext_4": self.ext_2 if self.lock_v else self.ext_4}
             for edge, key in COMBINE_EDGES:
