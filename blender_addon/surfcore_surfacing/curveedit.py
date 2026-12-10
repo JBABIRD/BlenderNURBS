@@ -759,10 +759,35 @@ def offset_fit(crv, dist, normal, tol, nseg=6, mode="AUTOMATIC", degree=3, spans
         res, devs = fit(breaks)
         dev = max(devs)
         bad = [j for j, v in enumerate(devs) if v > tol and v >= dev * (1.0 - 1e-3)]
+        if MIN_SPAN[0] > 0.0:               # Alias' Min. Spans Length: no split into spans shorter than it
+            bad = [j for j in bad if 0.5 * _offset_length(exact, breaks[j], breaks[j + 1]) >= MIN_SPAN[0]]
         if mode == "ORIGINAL" or (mode == "EXPLICIT" and not max_spans) or not bad                 or len(breaks) - 1 + len(bad) > cap:
             return res, len(breaks) - 1, dev
         for j in reversed(bad):            # one round: the worst span(s) split at the middle
             breaks.insert(j + 1, 0.5 * (breaks[j] + breaks[j + 1]))
+
+
+def _offset_length(exact, lo, hi, n=16):
+    """Length of the exact offset between the original's parameters lo and hi (a polyline of n steps)."""
+    P = np.array([exact(u)[1] for u in np.linspace(lo, hi, n + 1)])
+    return float(np.sum(np.linalg.norm(np.diff(P, axis=0), axis=1)))
+
+
+MIN_SPAN = [0.0]    # Alias' Min. Spans Length (scene units) for offset_fit, set around a run (min_span_length)
+
+
+class min_span_length:
+    """with min_span_length(v): offset_fit splits no span into halves shorter than v."""
+    def __init__(self, v):
+        self.v = float(v or 0.0)
+
+    def __enter__(self):
+        self.old = MIN_SPAN[0]
+        MIN_SPAN[0] = self.v
+
+    def __exit__(self, *exc):
+        MIN_SPAN[0] = self.old
+        return False
 
 
 LOOP_MIN_PARAM = 0.0974     # Cut Curve Loops: smallest loop cut (fitted to Alias 2027.1, see offset_pieces)
@@ -984,9 +1009,10 @@ def update_offset_build(ob, spec):
     n = np.array(_plane_normal(c, None) if _is_planar(c) else n0, dtype=np.float64)
     if float(np.dot(n, n0)) < 0:
         n = -n
-    res = offset_curve_pieces(c, spec["distance"], tuple(map(float, n)), spec.get("tol", 1e-4),
-                              spec.get("mode", "AUTOMATIC"), spec.get("degree", 3), spec.get("spans", 1),
-                              spec.get("spans_type", "EXPLICIT") == "MAX", spec.get("cut_loops", False))
+    with min_span_length(spec.get("min_span", 0.0)):
+        res = offset_curve_pieces(c, spec["distance"], tuple(map(float, n)), spec.get("tol", 1e-4),
+                                  spec.get("mode", "AUTOMATIC"), spec.get("degree", 3), spec.get("spans", 1),
+                                  spec.get("spans_type", "EXPLICIT") == "MAX", spec.get("cut_loops", False))
     k = spec.get("piece", 0)
     if k >= len(res):
         raise ValueError(f"the offset has {len(res)} piece(s) now (this was number {k + 1})")
@@ -1006,10 +1032,12 @@ def update_offset_chain_build(ob, spec):
     n = np.array(_plane_normal(pc, None) if _is_planar(pc) else n0, dtype=np.float64)
     if float(np.dot(n, n0)) < 0:
         n = -n
-    res = offset_chain(crvs, spec["distance"], tuple(map(float, n)), spec.get("tol", 1e-4), spec.get("restore", True),
-                       spec.get("blend", True), spec.get("attach", False), spec.get("mode", "AUTOMATIC"),
-                       spec.get("degree", 3), spec.get("spans", 1), spec.get("spans_type", "EXPLICIT") == "MAX",
-                       blend_g2=spec.get("g2", False), keep=spec.get("keep", False))
+    with min_span_length(spec.get("min_span", 0.0)):
+        res = offset_chain(crvs, spec["distance"], tuple(map(float, n)), spec.get("tol", 1e-4),
+                           spec.get("restore", True), spec.get("blend", True), spec.get("attach", False),
+                           spec.get("mode", "AUTOMATIC"), spec.get("degree", 3), spec.get("spans", 1),
+                           spec.get("spans_type", "EXPLICIT") == "MAX", blend_g2=spec.get("g2", False),
+                           keep=spec.get("keep", False))
     for crv, idx, kind in res:
         if kind == spec["kind"] and list(idx) == list(spec["idx"]):
             replace_curve(ob, crv)
@@ -1337,6 +1365,9 @@ class SURFCORE_OT_curve_offset(_Edit, bpy.types.Operator):
     both: BoolProperty(name="Both Sides", default=False)
     tolerance: FloatProperty(name="Deviation Tolerance", default=0.0001, min=1e-9, unit='LENGTH', precision=5,
                              description="Alias default 0.1 mm")
+    min_span: FloatProperty(name="Min. Spans Length", default=0.0001, min=0.0, unit='LENGTH', precision=5,
+                            description="Automatic (and Explicit Max): spans are not split into pieces shorter than "
+                                        "this (Alias default 0.1 mm)")
     attach: BoolProperty(name="Attach", default=False,
                          description="Join the offsets (and blends) of connected curves into one curve")
     restore: BoolProperty(name="Restore Connection", default=True,
@@ -1363,6 +1394,10 @@ class SURFCORE_OT_curve_offset(_Edit, bpy.types.Operator):
     sc_view: VIEW_PROP
 
     def execute(self, context):
+        with min_span_length(self.min_span):
+            return self._execute(context)
+
+    def _execute(self, context):
         import json
         from .surftools import BUILD_KEY
         cs = self.curves(context)
@@ -1394,7 +1429,7 @@ class SURFCORE_OT_curve_offset(_Edit, bpy.types.Operator):
                                                         "distance": d, "normal": list(nrm), "tol": self.tolerance,
                                                         "mode": self.mode, "degree": self._deg(),
                                                         "spans": self.spans, "spans_type": self.spans_type,
-                                                        "cut_loops": self.cut_loops, "piece": k})
+                                                        "cut_loops": self.cut_loops, "piece": k, "min_span": self.min_span})
                         made.append(ob)
                 except (ValueError, np.linalg.LinAlgError) as e:
                     self.report({'WARNING'}, f"{o.name}: {e}")
@@ -1421,6 +1456,7 @@ class SURFCORE_OT_curve_offset(_Edit, bpy.types.Operator):
         col = lay.column()
         col.active = self.mode in ("AUTOMATIC", "CV") or (self.mode == "EXPLICIT" and self.spans_type == "MAX")
         col.prop(self, "tolerance")
+        col.prop(self, "min_span")
         lay.prop(self, "both")
         lay.prop(self, "attach")
         lay.prop(self, "restore")
@@ -1472,7 +1508,7 @@ class SURFCORE_OT_curve_offset(_Edit, bpy.types.Operator):
                         "normal": list(nrm), "tol": self.tolerance, "mode": self.mode, "degree": self._deg(),
                         "spans": self.spans, "spans_type": self.spans_type, "restore": self.restore,
                         "blend": self.blend, "attach": self.attach, "g2": self.blend_continuity == "G2",
-                        "keep": self.keep_continuity, "kind": kind, "idx": list(idx)})
+                        "keep": self.keep_continuity, "kind": kind, "idx": list(idx), "min_span": self.min_span})
                 made.append(ob)
         return made
 
@@ -3429,6 +3465,10 @@ def update_curve_build(ob, spec):
         return
     if spec["tool"] == "OFFSET_CHAIN":           # offsets of connected curves (Restore Connection)
         update_offset_chain_build(ob, spec)
+        return
+    if spec["tool"] == "GEOMAP":               # Geometry Mapping with Create History
+        from .surfedit import update_geometry_map
+        update_geometry_map(ob, spec)
         return
     if spec["tool"] == "FIT":                  # Fit Curve with Create History (Alias default)
         update_fit_build(ob, spec)

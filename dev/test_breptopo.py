@@ -135,6 +135,16 @@ def main():
           [f["flip"] for f in topo["faces"]] == [False, True, False]
           and normals_out(topo, evs, np.array([0.0, 0, h / 2])),
           str([f["flip"] for f in topo["faces"]]))
+    # two coplanar 100 mm squares side by side (metres), Alias' stitch tolerance 0.2 mm: their bottom and top edges
+    # meet end to end on one line, which must not count as shared (it moved the corner vertices 0.2 mm apart)
+    for tol in (0.00005, 0.0002, 0.001):
+        evs = [plane((0, 0, 0), (0.1, 0, 0), (0, 0.1, 0)), plane((0.1, 0, 0), (0.1, 0, 0), (0, 0.1, 0))]
+        topo = breptopo.build([[SQUARE], [SQUARE]], lambda f, uv: evs[f](uv), tol)
+        us = uses_of(topo)
+        shared = [e for e, u in us.items() if len(u) == 2 and u[0][0] != u[1][0]]
+        check(f"two squares side by side, tolerance {tol * 1000:g} mm: one shared edge, 2 vertices, 3 edges",
+              len(shared) == 1 and len(topo["vertices"]) == 2 and len(topo["edges"]) == 3,
+              f"{len(shared)} shared, {len(topo['vertices'])} vertices, {len(topo['edges'])} edges")
     print(f"{len(FAILED)} failed")
     return 1 if FAILED else 0
 

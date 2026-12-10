@@ -9,9 +9,9 @@
 <g><title>Intersect: Prototype, smoke-tested, v0.67.0</title><rect x='252' y='34' width='232' height='40' rx='6' fill='#91cf60'/>
 <text x='262' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Intersect</text>
 <text x='262' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.67.0 · Ali…</text></g>
-<g><title>Geometry Mapping: Partly built, v0.227.0</title><rect x='492' y='34' width='232' height='40' rx='6' fill='#fc8d59'/>
+<g><title>Geometry Mapping: Partly built, v0.249.0</title><rect x='492' y='34' width='232' height='40' rx='6' fill='#fc8d59'/>
 <text x='502' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a1400'>Geometry Mapping</text>
-<text x='502' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.227.0 · Alias</text></g>
+<text x='502' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.249.0 · Alias</text></g>
 <g><title>Trim Surface: Built and checked, v0.114.0</title><rect x='732' y='34' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='742' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Trim Surface</text>
 <text x='742' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.114.0 · Alias</text></g>
@@ -21,9 +21,9 @@
 <g><title>Trim Convert: Built and checked, v0.111.0</title><rect x='12' y='82' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='22' y='99' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Trim Convert</text>
 <text x='22' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.111.0 · Alias</text></g>
-<g><title>Shell Stitch: Built and checked, v0.180.0</title><rect x='252' y='82' width='232' height='40' rx='6' fill='#1a9850'/>
+<g><title>Shell Stitch: Built and checked, v0.249.0</title><rect x='252' y='82' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='262' y='99' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Shell Stitch</text>
-<text x='262' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.180.0 · Alias</text></g>
+<text x='262' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.249.0 · Alias</text></g>
 <g><title>Shell Unstitch: Partly built, v0.49.0</title><rect x='492' y='82' width='232' height='40' rx='6' fill='#fc8d59'/>
 <text x='502' y='99' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a1400'>Shell Unstitch</text>
 <text x='502' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.49.0</text></g>
@@ -36,9 +36,9 @@
 <g><title>Shell Union: Partly built, v0.67.0</title><rect x='12' y='130' width='232' height='40' rx='6' fill='#fc8d59'/>
 <text x='22' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a1400'>Shell Union</text>
 <text x='22' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.67.0</text></g>
-<g><title>Planarize Hull: Partly built, v0.245.0</title><rect x='252' y='130' width='232' height='40' rx='6' fill='#fc8d59'/>
+<g><title>Planarize Hull: Partly built, v0.249.0</title><rect x='252' y='130' width='232' height='40' rx='6' fill='#fc8d59'/>
 <text x='262' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a1400'>Planarize Hull</text>
-<text x='262' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.245.0 · Alias</text></g>
+<text x='262' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.249.0 · Alias</text></g>
 <g><title>Rebuild Surface: Built and checked, v0.163.0</title><rect x='492' y='130' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='502' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Rebuild Surface</text>
 <text x='502' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.163.0 · Alias</text></g>
