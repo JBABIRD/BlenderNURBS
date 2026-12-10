@@ -670,6 +670,61 @@ def draw_crown(op, layout):
         layout.prop(op, "crown_flip")
 
 
+def _ray_surface(sc, T, a, d, s):
+    """The point a + s d on surface T (Newton along the ray from the guess s, through T's closest points)."""
+    for _ in range(60):
+        q = a + d * s
+        u, v, _dd = sc.surface_closest(T, tuple(map(float, q)))
+        c, n = (np.array(x[0]) for x in sc.surface_eval(T, [(u, v)]))
+        den = float(d @ n)
+        if abs(den) < 1e-9:
+            raise ValueError("the draft runs along the bounding surface")
+        step = float((c - q) @ n) / den
+        s += step
+        if abs(step) <= 1e-12 * (1.0 + abs(s)):
+            break
+    return s
+
+
+def draft_to_bound(sc, S, T):
+    """Multi-Surface Draft To Surface (Alias 2027 help: the length comes from a bounding surface): the far edge of
+    the (long) ruled draft S moved onto surface T: at stations along the curve each ruling is cut where it meets T,
+    and the far CV row is fitted through those points (the curve's knots kept)."""
+    from .curveedit import basis_matrix
+    du, dv, ku, kv, nu, nv, pts, w = S
+    P = np.asarray(pts, dtype=np.float64).reshape(nu, nv, 3)
+    tr = False
+    if not (dv == 1 and nv == 2):
+        if du == 1 and nu == 2:
+            tr = True
+            P = P.transpose(1, 0, 2)
+            du, dv, ku, kv = dv, du, kv, ku
+        else:
+            raise ValueError("To Surface needs a ruled draft")
+    n_ = P.shape[0]
+    ts = np.linspace(ku[du], ku[-du - 1], max(8 * n_, 41))
+    k_tr = (lambda t, v: (v, t)) if tr else (lambda t, v: (t, v))
+    E, guess = [], None
+    for t in ts:
+        a, b = (np.array(x) for x in sc.surface_eval(S, [k_tr(t, kv[0]), k_tr(t, kv[-1])])[0])
+        L = float(np.linalg.norm(b - a))
+        d = (b - a) / L
+        if guess is None:
+            guess = float(np.linalg.norm(np.array(sc.surface_eval(T, [sc.surface_closest(T, tuple(map(float, a)))[:2]])[0][0]) - a))
+        guess = _ray_surface(sc, T, a, d, guess)
+        if guess <= 0.0:
+            raise ValueError("the bounding surface is behind the curve")
+        E.append(a + d * guess)
+    N = basis_matrix(list(ku), du, ts)
+    B = np.linalg.lstsq(N, np.array(E), rcond=None)[0]
+    P = P.copy()
+    P[:, 1] = B
+    if tr:
+        P = P.transpose(1, 0, 2)
+        du, dv, ku, kv = dv, du, kv, ku
+    return (du, dv, list(ku), list(kv), P.shape[0], P.shape[1], [tuple(map(float, q)) for q in P.reshape(-1, 3)], w)
+
+
 def crown_surface(S, cr):
     """Alias' Crown Options (Surface Tool Common Parameters, 2027 help: Crown Shape 1 = one centre CV row, degree 2)
     on a ruled surface (degree 1 with two CV rows across): the middle row of a degree 2 section is lifted along the
@@ -765,12 +820,23 @@ def _compute(spec):
             crv = edge_curve(surfs[0], spec["edge"])
         else:
             crv = curves[0]
+        bound = surface_world(spec["bound"]) if spec.get("bound") else None
+        length = spec["length"]
+        if bound is not None:                   # To Surface: built long, then cut back to the bounding surface
+            cp = np.array(crv[2], dtype=np.float64)
+            tp = np.array(bound[6], dtype=np.float64)
+            length = 3.0 * (float(np.linalg.norm(tp.max(axis=0) - tp.min(axis=0)))
+                            + float(np.linalg.norm(tp.mean(axis=0) - cp.mean(axis=0)))
+                            + float(np.linalg.norm(cp.max(axis=0) - cp.min(axis=0))))
+
         def one(pull):
             S_ = None
             if spec.get("fit") == "ALIAS":      # drafts made before v0.183.0 keep the old build
-                S_ = draft_alias(sc, crv, pull, spec["angle"], spec["length"], spec["side"])
+                S_ = draft_alias(sc, crv, pull, spec["angle"], length, spec["side"])
             if S_ is None:
-                S_ = sc.surface_draft(crv, tuple(pull), spec["angle"], spec["length"], spec["side"])
+                S_ = sc.surface_draft(crv, tuple(pull), spec["angle"], length, spec["side"])
+            if bound is not None:
+                S_ = draft_to_bound(sc, S_, bound)
             return S_
         S = one(spec["pull"])
         if spec.get("single"):                  # Double Sided + Single Surface: one surface through both sides
@@ -832,7 +898,10 @@ def _compute(spec):
         k = spec["piece"]
         if k >= len(res):
             raise ValueError(f"the fillet has {len(res)} surfaces now (this was number {k + 1})")
-        return _transposed(res[k][0]), "", None, set_contacts(spec, res, k)
+        piece = _transposed(res[k][0])
+        if spec.get("crown"):                   # Crown Options (G0 Chamfer): a ruled chamfer gets its crown
+            piece = crown_surface(piece, spec["crown"])
+        return piece, "", None, set_contacts(spec, res, k)
     if tool == "COPYSURF":
         return surfs[0], ""
     if tool == "BALLCORNER":                    # Ball Corner (ballcorner.py)
@@ -1625,7 +1694,7 @@ def builds_using(name):
     for o in bpy.data.objects:
         if BUILD_KEY in o:
             sp = json.loads(o[BUILD_KEY])
-            if name in sp["curves"] or name in sp.get("surfaces", []):
+            if name in sp["curves"] or name in sp.get("surfaces", []) or name == sp.get("bound"):
                 out.append(o)
     return out
 
@@ -2293,6 +2362,11 @@ class SURFCORE_OT_draft(_CurveTool, bpy.types.Operator):
         ("DEFAULT", "Default", "The surface is built to Length (Alias' default)"),
         ("PROJECTED", "Projected", "Length is the offset from the curve along the pull direction; with a draft "
                                    "angle the surface is longer (Length / cos angle)")], default="DEFAULT")
+    to_surface: bpy.props.BoolProperty(name="To Surface", default=False,
+                                       description="The length comes from a bounding surface (the picked surface, or "
+                                                   "Bound): each ruling ends on it (Alias option)")
+    bound: bpy.props.StringProperty(name="Bound", description="To Surface: the bounding surface's name",
+                                    options={'SKIP_SAVE'})
     single_surface: bpy.props.BoolProperty(name="Single Surface", default=False,
                                            description="Double Sided: one surface through both sides (Alias option, "
                                                        "off: two surfaces)")
@@ -2315,13 +2389,18 @@ class SURFCORE_OT_draft(_CurveTool, bpy.types.Operator):
 
     def draw(self, context):
         lay = self.layout
-        for p in ("draft_type", "pull", "pull_vector", "angle", "flip_angle", "length", "length_mode", "flip",
+        for p in ("draft_type", "pull", "pull_vector", "angle", "flip_angle", "to_surface", "length", "length_mode", "flip",
                   "double_sided", "single_surface", "explicit_control"):
             if p == "pull_vector" and self.pull != "VECTOR" or p == "single_surface" and not self.double_sided:
                 continue
-            if self.draft_type == "NORMAL" and p in ("pull", "pull_vector", "single_surface", "explicit_control"):
+            if self.draft_type == "NORMAL" and p in ("pull", "pull_vector", "single_surface", "explicit_control",
+                                                     "to_surface"):
+                continue
+            if self.to_surface and p in ("length", "length_mode"):
                 continue
             lay.prop(self, p)
+            if p == "to_surface" and self.to_surface:
+                lay.prop_search(self, "bound", context.scene, "objects")
         if self.explicit_control:
             for p in ("u_degree", "v_degree", "max_spans"):
                 lay.prop(self, p)
@@ -2371,6 +2450,18 @@ class SURFCORE_OT_draft(_CurveTool, bpy.types.Operator):
         groups = [[c, sg] for c in cs for sg in signs] + [[bpy.data.objects[n], e, sg] for n, e in edges for sg in signs]
         cr = crown_spec(self)
         sp0 = (lambda g: {**spec_for(g), "crown": cr}) if cr else spec_for
+        if self.to_surface:                     # Alias: To Surface takes the length from a bounding surface
+            from . import is_surface
+            owners = {n for n, _e in edges}
+            if not bpy.data.objects.get(self.bound):
+                cand = [o for o in context.selected_objects if is_surface(o) and not o.get("sc_display")
+                        and o.name not in owners]
+                if not cand:
+                    self.report({'INFO'}, "Draft To Surface: pick the bounding surface too (or name it in Bound)")
+                    return {'CANCELLED'}
+                self.bound = cand[-1].name
+            sp1 = sp0
+            sp0 = lambda g: {**sp1(g), "bound": self.bound}
         sp = sp0
         if single:
             sp = lambda g: {**sp0(g), "single": True}
@@ -2613,6 +2704,13 @@ class SURFCORE_OT_surface_fillet(_CurveTool, bpy.types.Operator):
                                     description="A fixed number of spans along each surface instead of the fewest within tolerance")
     spans: IntProperty(name="Spans", default=1, min=1, max=100)
     max_spans: IntProperty(name="Maximum Spans", default=100, min=1, max=100)
+    crown_mode: EnumProperty(name="Crown Mode", items=CROWN_MODES, default="OFF")
+    crown_proportional: FloatProperty(name="Crown Height", default=0.0, min=-1.0, max=1.0, precision=3,
+                                      description="Proportional: the crown height as a fraction of the width "
+                                                  "(Alias' default 0)")
+    crown_absolute: FloatProperty(name="Crown Height", default=0.0, unit='LENGTH',
+                                  description="Absolute: the crown height (Alias' default 0)")
+    crown_flip: bpy.props.BoolProperty(name="Crown Flip", default=False, description="The crown on the other side")
     flip_a: bpy.props.BoolProperty(name="Flip side A", default=False)
     flip_b: bpy.props.BoolProperty(name="Flip side B", default=False)
     trim: bpy.props.BoolProperty(name="Trim", default=True, description="Trim the surfaces at the contact lines (Alias default: on)")
@@ -2665,6 +2763,8 @@ class SURFCORE_OT_surface_fillet(_CurveTool, bpy.types.Operator):
                 col.prop(self, "knee_ratio")
             elif self.section not in ("G1_CIRCULAR", "G0_CHAMFER"):
                 col.prop(self, "form")
+            if self.section == "G0_CHAMFER":    # Alias: Crown Options for the G0 Chamfer only
+                draw_crown(self, col)
             col.prop(self, "surface_type")
             col.prop(self, "explicit_control")
             if self.explicit_control:
@@ -2823,6 +2923,9 @@ class SURFCORE_OT_surface_fillet(_CurveTool, bpy.types.Operator):
                 "degree_along": self.u_degree if ex else 5, "degree_across": self.v_degree if ex else 0,
                 "spans_along": self.spans if ex and self.uniform else 0,
                 "max_spans": self.max_spans if ex else 24}
+        cr = crown_spec(self) if self.section == "G0_CHAMFER" else None
+        if cr:
+            opts["crown"] = cr
         return make_fillet_sets(self, context, A, B, opts, self.flip_a, self.flip_b, self.trim)
 
 
