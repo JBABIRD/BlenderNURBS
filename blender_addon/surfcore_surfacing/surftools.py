@@ -802,6 +802,8 @@ def _compute(spec):
         return _planar(sc, curves)
     if tool == "EXTRUDE":
         return sc.surface_extrude(curves[0], tuple(spec["vector"])), ""
+    if tool == "EXTRUDEPATH":                   # Alias' Extrude along a path (v0.253.0)
+        return extrude_along_path(sc, curves[0], curves[1], spec.get("style", "TUBE"), spec["tol"]), ""
     if tool == "REVOLVE":
         S = sc.surface_revolve(curves[0], tuple(spec["origin"]), tuple(spec["axis"]), spec["sweep"],
                                spec["degree"], spec["spans"])
@@ -1001,6 +1003,70 @@ def _profile_on_path_start(sc, prof, path, frame):
     return (prof[0], prof[1], pts, prof[3])
 
 
+def _reversed_curve(c):
+    deg, kn, pts, w = c
+    return (deg, [kn[-1] + kn[0] - k for k in reversed(kn)], list(reversed(pts)), None if w is None else list(reversed(w)))
+
+
+def extrude_along_path(sc, prof, path, style, tol):
+    """Alias' Extrude (2027 help, not compared in Alias): the profile swept along the path from where it lies,
+    starting at the path's end nearest the profile (Extrude Pivot Closest). Flat: the profile translated (exact: CV
+    (i, j) = path CV i + profile CV j - path start). Tube: the profile carried on the path's rotation-minimizing
+    frame, keeping its angle to the path; every CV track fitted in the path's degree (at least 3), spans halved
+    until within 5 x tol. U along the path, V the profile."""
+    from .fflange import _fit_tracks, halving_spans
+    Q = np.array(prof[2], float)
+    deg, kn = path[0], path[1]
+    ends = [np.array(sc.curve_eval(path, float(t), 0)[0], float) for t in (kn[deg], kn[-deg - 1])]
+    c = 0.5 * (Q.min(axis=0) + Q.max(axis=0))
+    if np.linalg.norm(ends[1] - c) < np.linalg.norm(ends[0] - c):
+        path = _reversed_curve(path)
+        deg, kn = path[0], path[1]
+    ta, tb = float(kn[deg]), float(kn[-deg - 1])
+    X0 = np.array(sc.curve_eval(path, ta, 0)[0], float)
+    if style == "FLAT":
+        if path[3] is not None:
+            raise ValueError("a rational path: use Tube")
+        P = np.array(path[2], float)
+        pts = [tuple(map(float, p + q - X0)) for p in P for q in Q]
+        return (deg, prof[0], list(kn), list(prof[1]), len(P), len(Q), pts, prof[3] and [
+            1.0 * wq for _p in P for wq in prof[3]])
+    if prof[3] is not None:
+        raise ValueError("a rational profile: use Flat")
+    table = {}
+
+    def rows_at(xs):
+        new = [x for x in (round(float(v), 12) for v in xs) if x not in table]
+        if not new:
+            return
+        allx = sorted(set(table) | set(new))
+        X, _T, F = _path_frames(sc, path, [ta + (tb - ta) * x for x in allx])
+        L0 = F[0].T @ (Q - X0).T                  # the profile in the start frame
+        for x, Xk, Fk in zip(allx, X, F):
+            table[x] = (Fk @ L0).T + Xk
+
+    du = max(deg, 3)
+    rows_at(np.linspace(0.0, 1.0, 41))
+
+    def fit(inner):
+        b = [0.0] + list(inner) + [1.0]
+        for b0, b1 in zip(b[:-1], b[1:]):
+            rows_at(np.linspace(b0, b1, du + 4))
+        ps = sorted(table)
+        T = np.array([table[x] for x in ps])
+        knots, C = _fit_tracks(np.array(ps), T, inner, du)
+        from .fflange import _basis
+        A = _basis(knots, du, ps)
+        dev = np.max(np.linalg.norm(np.einsum('ij,jkl->ikl', A, C) - T, axis=2), axis=1)
+        idx = np.clip(np.searchsorted(b, ps, side="right") - 1, 0, len(b) - 2)
+        return knots, C, [float(dev[idx == i].max()) if np.any(idx == i) else 0.0 for i in range(len(b) - 1)]
+
+    inner, _log = halving_spans(lambda inn: fit(inn)[2], 5.0 * tol, 128)
+    knots, C, _e = fit(inner)
+    return (du, prof[0], list(knots), list(prof[1]), len(C), len(Q), [tuple(map(float, q)) for row in C for q in row],
+            None)
+
+
 def _profile_parallel(sc, prof, path):
     """Profile with Frame travel Parallel (Alias 2027.1, exact): the profile translated along the path, CV
     (j, i) = profile CV j + path CV i - path start (the profile already moved to the path's start). Layout as
@@ -1197,14 +1263,26 @@ def _unit_ring(sc, deg, spans):
     return dv, list(kv), [(pts[j][0], pts[j][1]) for j in range(nv)]
 
 
-def _around_z(prof, ring, centre, flip=False, u_around=True):
+def _arc_ring(sc, deg, spans, sweep):
+    """A ring about Z from angle 0 over `sweep` degrees: Alias' periodic circle at 360, else a non-rational arc of
+    the degree and spans fitted to the arc (smooth across its knots; not compared in Alias), as (degree, knots,
+    [(x, y)])."""
+    if sweep >= 360.0 - 1e-9:
+        return _unit_ring(sc, deg, spans)
+    a = math.radians(sweep)
+    arc = sc.curve_fit([(math.cos(t), math.sin(t), 0.0) for t in np.linspace(0.0, a, 40 * spans + 1)], deg, spans)
+    return arc[0], list(arc[1]), [(p[0], p[1]) for p in arc[2]]
+
+
+def _around_z(prof, ring, centre, flip=False, u_around=True, deg=3):
     """Surface of revolution about Z through `centre`: profile CVs (x = radius, z = height) times the ring.
-    As in Alias, U runs around the axis and V along the profile; a straight profile is raised to degree 3."""
+    As in Alias, U runs around the axis and V along the profile; a straight profile is raised to the primitive's
+    degree (Alias' default 3)."""
     pd, pk, pp, _w = prof
-    if pd == 1 and len(pp) == 2:            # Alias primitives are degree 3 along the height too (exact)
+    if pd == 1 and len(pp) == 2 and deg > 1:    # Alias primitives have the degree along the height too (exact)
         a, b = np.array(pp[0], dtype=float), np.array(pp[1], dtype=float)
-        pp = [tuple(a + (b - a) * t) for t in (0.0, 1 / 3, 2 / 3, 1.0)]
-        pd, pk = 3, [0.0] * 4 + [1.0] * 4
+        pp = [tuple(a + (b - a) * t) for t in np.linspace(0.0, 1.0, deg + 1)]
+        pd, pk = deg, [0.0] * (deg + 1) + [1.0] * (deg + 1)
     if flip:                                # normals outward, as in Alias
         pp = list(reversed(pp))
         pk = [pk[-1] + pk[0] - k for k in reversed(pk)]
@@ -1511,6 +1589,22 @@ class SURFCORE_OT_extrude(_CurveTool, bpy.types.Operator):
     tilt_toward: EnumProperty(name="Tilt Toward", items=AXES, default="X",
                               description="Axis the extrusion tilts toward")
     flip: bpy.props.BoolProperty(name="Flip", default=False)
+    along: EnumProperty(name="Along", items=[
+        ("DIRECTION", "Direction", "Each curve moved along a direction (Surfcore)"),
+        ("PATH", "Path", "Alias' Extrude: the profile curves swept along the path curve picked last")],
+        default="DIRECTION")
+    style: EnumProperty(name="Style", items=[
+        ("TUBE", "Tube", "The profile turns with the path, keeping its angle to it"),
+        ("FLAT", "Flat", "The profile keeps its orientation (exact)")], default="TUBE")
+
+    def draw(self, context):
+        lay = self.layout
+        lay.prop(self, "along")
+        if self.along == "PATH":
+            lay.prop(self, "style")
+            return
+        for p in ("direction", "distance", "angle", "tilt_toward", "flip"):
+            lay.prop(self, p)
 
     def execute(self, context):
         import numpy as np
@@ -1518,6 +1612,16 @@ class SURFCORE_OT_extrude(_CurveTool, bpy.types.Operator):
         if not curves:
             self.report({'INFO'}, "Pick one or more curves first")
             return {'CANCELLED'}
+        if self.along == "PATH":
+            if len(curves) < 2:
+                self.report({'INFO'}, "Extrude along a path: pick the profile curve(s), then the path curve")
+                return {'CANCELLED'}
+            sc_ = context.scene
+            tol = max(float(getattr(sc_, "surfcore_tol_position", 1e-5)), 1e-9) / sc_.unit_settings.scale_length
+            path = curves[-1]
+            return self.run(context, lambda g: {"tool": "EXTRUDEPATH", "curves": [g[0].name, path.name],
+                                                "style": self.style, "tol": tol}, "extrude",
+                            [[c] for c in curves[:-1]])
 
         def spec_for(grp):
             pts = np.array(curve_world(grp[0])[2], dtype=np.float64)
@@ -1914,6 +2018,12 @@ class SURFCORE_OT_draft(_CurveTool, bpy.types.Operator):
     angle: FloatProperty(name="Draft angle", default=0.0, min=-89.0, max=89.0)   # Alias default 0
     length: FloatProperty(name="Length", default=0.01, unit='LENGTH')   # Alias default 10 mm
     flip: bpy.props.BoolProperty(name="Flip side", default=False)
+    flip_angle: bpy.props.BoolProperty(name="Flip Angle", default=False,
+                                       description="Switches positive and negative draft angles (Alias option)")
+    length_mode: EnumProperty(name="Length Mode", items=[
+        ("DEFAULT", "Default", "The surface is built to Length (Alias' default)"),
+        ("PROJECTED", "Projected", "Length is the offset from the curve along the pull direction; with a draft "
+                                   "angle the surface is longer (Length / cos angle)")], default="DEFAULT")
     double_sided: bpy.props.BoolProperty(name="Double Sided", default=False,
                                          description="A second draft along the opposite pull direction (Alias option)")
     explicit_control: bpy.props.BoolProperty(name="Explicit Control", default=False,
@@ -1926,7 +2036,8 @@ class SURFCORE_OT_draft(_CurveTool, bpy.types.Operator):
 
     def draw(self, context):
         lay = self.layout
-        for p in ("pull", "pull_vector", "angle", "length", "flip", "double_sided", "explicit_control"):
+        for p in ("pull", "pull_vector", "angle", "flip_angle", "length", "length_mode", "flip", "double_sided",
+                  "explicit_control"):
             if p == "pull_vector" and self.pull != "VECTOR":
                 continue
             lay.prop(self, p)
@@ -1954,16 +2065,21 @@ class SURFCORE_OT_draft(_CurveTool, bpy.types.Operator):
         else:
             pull = list(VEC[self.pull])
 
+        ang = -self.angle if self.flip_angle else self.angle
+        length = self.length
+        if self.length_mode == "PROJECTED":     # Alias: Length is the offset along the pull direction
+            length = self.length / max(math.cos(math.radians(ang)), 1e-6)
+
         def spec_for(g):
             # Double Sided: the second draft goes along -pull with every ruling the first one's reversed
             # (one straight surface through the curve), as Alias 2027.1 (alias_check/DRAFT_2027.md)
             sgn = g[-1]
             pl = [c * sgn for c in pull]
             if len(g) == 2:
-                return {"tool": "DRAFT", "curves": [g[0].name], "pull": pl, "angle": self.angle,
-                        "length": self.length, "side": flip, "fit": "ALIAS"}
+                return {"tool": "DRAFT", "curves": [g[0].name], "pull": pl, "angle": ang,
+                        "length": length, "side": flip, "fit": "ALIAS"}
             return {"tool": "DRAFT", "curves": [], "surfaces": [g[0].name], "edge": g[1], "pull": pl,
-                    "angle": self.angle, "length": self.length,
+                    "angle": ang, "length": length,
                     "side": _edge_draft_side(g[0], g[1], pull) * flip, "fit": "ALIAS"}
         signs = (1.0, -1.0) if self.double_sided else (1.0,)
         groups = [[c, sg] for c in cs for sg in signs] + [[bpy.data.objects[n], e, sg] for n, e in edges for sg in signs]
@@ -3013,6 +3129,28 @@ class SURFCORE_OT_primitive(bpy.types.Operator):
     size: FloatProperty(name="Radius / size", default=1.0, min=1e-6, unit='LENGTH')
     height: FloatProperty(name="Height", default=2.0, min=1e-6, unit='LENGTH')
     minor: FloatProperty(name="Minor radius", default=0.25, min=1e-6, unit='LENGTH')
+    degree: IntProperty(name="Degree", default=3, min=1, max=7,
+                        description="Sphere, Cylinder, Cone, Torus: degree both ways (Alias default 3)")
+    sections: IntProperty(name="Sections", default=8, min=1, max=64,
+                          description="Spans around the axis (Alias default 8; the sphere has half as many along)")
+    sweep: FloatProperty(name="Sweep", default=360.0, min=1.0, max=360.0,
+                         description="Degrees around the axis (Alias default 360: periodic; 180: half)")
+    caps: IntProperty(name="Caps", default=2, min=0, max=2,
+                      description="Cylinder: 0 none, 1 bottom, 2 both (Alias default 2); Cone: 0 or 1 (base)")
+
+    def draw(self, context):
+        lay = self.layout
+        lay.prop(self, "kind")
+        lay.prop(self, "size")
+        if self.kind in ("CYLINDER", "CONE"):
+            lay.prop(self, "height")
+        if self.kind == "TORUS":
+            lay.prop(self, "minor")
+        if self.kind in ("SPHERE", "CYLINDER", "CONE", "TORUS"):
+            for p in ("degree", "sections", "sweep"):
+                lay.prop(self, p)
+        if self.kind in ("CYLINDER", "CONE"):
+            lay.prop(self, "caps")
 
     def execute(self, context):
         from . import create_cage, rebuild_display, sc
@@ -3021,23 +3159,27 @@ class SURFCORE_OT_primitive(bpy.types.Operator):
         r, h = self.size, self.height
         z = (0.0, 0.0, 1.0)
         surfs = []
-        deg, sec = 3, 8                     # Alias: degree 3, 8 sections, 360 degrees, smooth all round
+        deg, sec = self.degree, self.sections   # Alias: degree 3, 8 sections, 360 degrees, smooth all round
         caps = []
-        ring = _unit_ring(sc, deg, sec)
+        try:
+            ring = _arc_ring(sc, deg, sec, self.sweep)
+        except ValueError as e:
+            self.report({'WARNING'}, f"Primitive: {e}")
+            return {'CANCELLED'}
         if self.kind == "SPHERE":
             half = [(r * math.sin(a), 0.0, -r * math.cos(a)) for a in np.linspace(0.0, math.pi, 81)]
-            prof = sc.curve_fit(half, deg, 4)
-            surfs = [_around_z(prof, ring, c, flip=True)]
+            prof = sc.curve_fit(half, deg, max(sec // 2, 1))
+            surfs = [_around_z(prof, ring, c, flip=True, deg=deg)]
         elif self.kind == "CYLINDER":
-            surfs = [_around_z((1, [0.0, 0.0, 1.0, 1.0], [(r, 0, 0), (r, 0, h)], None), ring, c, flip=True)]
-            caps = [(0.0, False), (h, True)]             # Alias: caps on both ends
+            surfs = [_around_z((1, [0.0, 0.0, 1.0, 1.0], [(r, 0, 0), (r, 0, h)], None), ring, c, flip=True, deg=deg)]
+            caps = [(0.0, False), (h, True)][:self.caps]   # Alias: caps on both ends (2), the bottom (1)
         elif self.kind == "CONE":
-            surfs = [_around_z((1, [0.0, 0.0, 1.0, 1.0], [(r, 0, 0), (0, 0, h)], None), ring, c, flip=True)]
-            caps = [(0.0, False)]                         # Alias: base cap
+            surfs = [_around_z((1, [0.0, 0.0, 1.0, 1.0], [(r, 0, 0), (0, 0, h)], None), ring, c, flip=True, deg=deg)]
+            caps = [(0.0, False)][:self.caps]               # Alias: base cap
         elif self.kind == "TORUS":
-            rd, rk, rp = ring
+            rd, rk, rp = _unit_ring(sc, deg, sec)           # the section stays a full circle
             prof = (rd, rk, [(r + self.minor * x, 0.0, self.minor * y) for x, y in rp], None)
-            surfs = [_around_z(prof, ring, c)]
+            surfs = [_around_z(prof, ring, c, deg=deg)]
         elif self.kind == "PLANE":
             surfs = [sc.bezier_surface(2, 2, [P(-r, -r, 0), P(-r, r, 0), P(r, -r, 0), P(r, r, 0)])]
         else:
@@ -3052,7 +3194,7 @@ class SURFCORE_OT_primitive(bpy.types.Operator):
                     surfs.append(sc.bezier_surface(2, 2, pts))
         for zc, top in caps:                # Alias: untrimmed disks, degree 3, 1 span radial x 8 around
             disk = _around_z((1, [0.0, 0.0, 1.0, 1.0], [(r, 0, zc), (0, 0, zc)], None), ring, c,
-                             flip=not top, u_around=False)
+                             flip=not top, u_around=False, deg=deg)
             surfs.append(disk)
         made = []
         for s in surfs:

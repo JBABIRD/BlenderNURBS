@@ -64,7 +64,8 @@ NEEDS = {
     "surfcore.skin": (2, 0, False, "surfaces through curves", "pick 2 or more curves in order"),
     "surfcore.rail": (2, 0, False, "generation curve(s) swept along one or two rails",
                       "pick the generation curve, then one or two rails"),
-    "surfcore.extrude": (1, 0, False, "the curve moved along a direction", "pick one or more curves"),
+    "surfcore.extrude": (1, 0, False, "the curve moved along a direction (Along Path: swept along the curve picked "
+                                      "last)", "pick one or more curves (Along Path: the profiles, then the path)"),
     "surfcore.profile": (2, 0, False, "profile curve(s) swept along a chain of path curves",
                          "pick the profile curve(s), then the path curve(s)"),
     "surfcore.square": (4, 0, True, "a surface from four boundary curves", "pick the four boundary curves"),
