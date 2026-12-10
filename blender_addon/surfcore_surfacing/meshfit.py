@@ -549,49 +549,159 @@ def fit_surface_to_points(S, P, smoothing=1e-4, iterations=2, keep_edges=False):
     return cur, float(dev)
 
 
+def _scan_points(meshes, max_points):
+    P = []
+    for m in meshes:
+        Mw = np.array(m.matrix_world)
+        V = np.array([v.co[:] for v in m.data.vertices])
+        P.append(V @ Mw[:3, :3].T + Mw[:3, 3])
+    P = np.vstack(P)
+    if len(P) > max_points:
+        P = P[np.linspace(0, len(P) - 1, max_points).astype(int)]
+    return P
+
+
+def _points_over(sc, S, P, proximity=0.0):
+    """The scan points that lie over the surface (not past its edges) and, with a proximity limit, within it."""
+    du, dv, ku, kv = S[0], S[1], S[2], S[3]
+    cl = np.array([sc.surface_closest(S, tuple(p)) for p in P])
+    eps = 1e-6
+    keep = ((cl[:, 0] > ku[du] + eps) & (cl[:, 0] < ku[-du - 1] - eps)
+            & (cl[:, 1] > kv[dv] + eps) & (cl[:, 1] < kv[-dv - 1] - eps))
+    if proximity > 0.0:
+        keep &= cl[:, 2] <= proximity
+    return P[keep]
+
+
+def _scan_inputs(context):
+    from . import is_surface
+    surfs = [o for o in context.selected_objects if is_surface(o) and not o.get("sc_display")]
+    meshes = [o for o in context.selected_objects if o.type == 'MESH' and not o.get("sc_display")
+              and "sc_surface" not in o and "sc_curve" not in o]
+    return surfs, meshes
+
+
+def _store_fit(context, ob, F, keep_originals, suffix):
+    """The fitted surface: a new surface next to the original (Keep Originals), else the original changed."""
+    from . import create_cage, rebuild_display
+    from .surfedit import replace_surface
+    if not keep_originals:
+        replace_surface(ob, F)
+        return ob
+    new = create_cage(ob.name + suffix, F, list(ob.users_collection))
+    rebuild_display(new)
+    return new
+
+
 class SURFCORE_OT_fit_scan(bpy.types.Operator):
     """Fit Scan (Alias Surface Edit): fit the picked surface to the picked scan mesh (or point cloud mesh): the
-    surface keeps its degrees and knots, its CVs move to the scan by least squares (a little fairness)"""
+    surface keeps its degrees and knots (Match Surface), its CVs move to the scan by least squares (a little
+    fairness)"""
     bl_idname = "surfcore.fit_scan"
     bl_label = "Fit Scan"
     bl_options = {'REGISTER', 'UNDO'}
+    proximity: FloatProperty(name="Proximity limit", default=0.0, min=0.0, unit='LENGTH',
+                             description="Scan points farther than this from the surface are ignored (0: all, Alias' "
+                                         "default)")
+    match_surface: BoolProperty(name="Match Surface", default=True,
+                                description="Keep the surface's degrees, spans and knots (Alias' default); off: the "
+                                            "degrees and spans below")
+    u_degree: IntProperty(name="U Degree", default=5, min=1, max=9, description="Alias' default 5")
+    v_degree: IntProperty(name="V Degree", default=5, min=1, max=9, description="Alias' default 5")
+    u_spans: IntProperty(name="U Spans", default=1, min=1, max=64, description="Alias' default 1")
+    v_spans: IntProperty(name="V Spans", default=1, min=1, max=64, description="Alias' default 1")
+    keep_originals: BoolProperty(name="Keep Originals", default=True,
+                                 description="The fit is a new surface, the original stays (Alias' default)")
     smoothing: FloatProperty(name="Fairness", default=1e-4, min=0.0, max=1.0, precision=5)
     keep_edges: BoolProperty(name="Keep Edges", default=False, description="The edge CVs stay (for neighbours)")
     max_points: IntProperty(name="Points used (at most)", default=4000, min=100, max=100000)
 
+    def draw(self, context):
+        lay = self.layout
+        lay.prop(self, "proximity")
+        lay.prop(self, "match_surface")
+        if not self.match_surface:
+            for p in ("u_degree", "v_degree", "u_spans", "v_spans"):
+                lay.prop(self, p)
+        for p in ("keep_originals", "smoothing", "keep_edges", "max_points"):
+            lay.prop(self, p)
+
     def execute(self, context):
-        from . import is_surface, surface_tuple
-        from .surfedit import replace_surface
-        surfs = [o for o in context.selected_objects if is_surface(o) and not o.get("sc_display")]
-        meshes = [o for o in context.selected_objects if o.type == 'MESH' and not o.get("sc_display")
-                  and "sc_surface" not in o and "sc_curve" not in o]
+        from . import remember_selection, surface_tuple
+        surfs, meshes = _scan_inputs(context)
         if len(surfs) != 1 or not meshes:
             self.report({'INFO'}, "Fit Scan: pick one surface and the scan mesh")
             return {'CANCELLED'}
-        P = []
-        for m in meshes:
-            Mw = np.array(m.matrix_world)
-            V = np.array([v.co[:] for v in m.data.vertices])
-            P.append(V @ Mw[:3, :3].T + Mw[:3, 3])
-        P = np.vstack(P)
-        if len(P) > self.max_points:
-            P = P[np.linspace(0, len(P) - 1, self.max_points).astype(int)]
-        S = surface_tuple(surfs[0], world=True)
-        # use only the scan points that lie over the surface (not past its edges)
         sc = _sc()
-        du, dv, ku, kv = S[0], S[1], S[2], S[3]
-        uvs = np.array([sc.surface_closest(S, tuple(p))[:2] for p in P])
-        eps = 1e-6
-        inside = ((uvs[:, 0] > ku[du] + eps) & (uvs[:, 0] < ku[-du - 1] - eps)
-                  & (uvs[:, 1] > kv[dv] + eps) & (uvs[:, 1] < kv[-dv - 1] - eps))
-        P = P[inside]
+        S = surface_tuple(surfs[0], world=True)
+        if not self.match_surface:
+            S = sc.surface_rebuild(S, self.u_degree, self.v_degree, self.u_spans, self.v_spans)
+        P = _points_over(sc, S, _scan_points(meshes, self.max_points), self.proximity)
         if len(P) < S[4] * S[5]:
             self.report({'WARNING'}, "Fit Scan: too few scan points over the surface")
             return {'CANCELLED'}
         F, dev = fit_surface_to_points(S, P, self.smoothing, 2, self.keep_edges)
-        replace_surface(surfs[0], F)
+        ob = _store_fit(context, surfs[0], F, self.keep_originals, "_fit")
+        if ob is not surfs[0]:
+            for o in context.selected_objects:
+                o.select_set(False)
+            ob.select_set(True)
+            context.view_layer.objects.active = ob
+            remember_selection(context.view_layer)
         from .units import mm_per_unit
         self.report({'INFO'}, f"Fit Scan: {len(P)} points, largest distance {dev * mm_per_unit(context.scene):.4f} mm")
+        return {'FINISHED'}
+
+
+class SURFCORE_OT_refit_surfaces(bpy.types.Operator):
+    """Refit Surfaces (Alias Surface Edit): the picked surfaces refitted to the picked scan mesh, keeping their
+    degrees (raised to Minimum Degree), spans and parameterisation"""
+    bl_idname = "surfcore.refit_surfaces"
+    bl_label = "Refit Surfaces"
+    bl_options = {'REGISTER', 'UNDO'}
+    min_degree: IntProperty(name="Minimum Degree", default=1, min=1, max=9,
+                            description="A lower degree is raised to this first (exactly; Alias' default 1)")
+    smooth: BoolProperty(name="Smooth", default=False, description="Smooth the result with the Smooth Factor")
+    smooth_factor: FloatProperty(name="Smooth Factor", default=0.2, min=0.0, max=1.0,
+                                 description="Alias' default 0.2; smaller moves the CVs less (Surfcore: fairness "
+                                             "weight factor x 0.01)")
+    keep_originals: BoolProperty(name="Keep Originals", default=False, description="Alias' default off")
+    max_points: IntProperty(name="Points used (at most)", default=4000, min=100, max=100000)
+
+    def execute(self, context):
+        from . import remember_selection, surface_tuple
+        surfs, meshes = _scan_inputs(context)
+        if not surfs or not meshes:
+            self.report({'INFO'}, "Refit Surfaces: pick the surfaces and the scan mesh")
+            return {'CANCELLED'}
+        sc = _sc()
+        Pall = _scan_points(meshes, self.max_points)
+        fair = self.smooth_factor * 1e-2 if self.smooth else 1e-6
+        out, notes, worst = [], [], 0.0
+        for so in surfs:
+            S = surface_tuple(so, world=True)
+            for d, idx in (("u", 0), ("v", 1)):
+                if S[idx] < self.min_degree:
+                    S = sc.surface_change_degree(S, d, self.min_degree)[0]
+            P = _points_over(sc, S, Pall)
+            if len(P) < S[4] * S[5]:
+                notes.append(f"{so.name}: too few scan points over it")
+                continue
+            F, dev = fit_surface_to_points(S, P, fair, 2, False)
+            worst = max(worst, dev)
+            out.append(_store_fit(context, so, F, self.keep_originals, "_refit"))
+        if not out:
+            self.report({'WARNING'}, "Refit Surfaces: " + "; ".join(notes))
+            return {'CANCELLED'}
+        for o in context.selected_objects:
+            o.select_set(False)
+        for o in out:
+            o.select_set(True)
+        context.view_layer.objects.active = out[0]
+        remember_selection(context.view_layer)
+        from .units import mm_per_unit
+        self.report({'INFO'}, f"Refit Surfaces: {len(out)} surface(s), largest distance "
+                              f"{worst * mm_per_unit(context.scene):.4f} mm" + (f" ({'; '.join(notes)})" if notes else ""))
         return {'FINISHED'}
 
 
@@ -602,9 +712,11 @@ def register():
     _orig_reg()
     bpy.utils.register_class(SURFCORE_OT_combine_surfaces)
     bpy.utils.register_class(SURFCORE_OT_fit_scan)
+    bpy.utils.register_class(SURFCORE_OT_refit_surfaces)
 
 
 def unregister():
+    bpy.utils.unregister_class(SURFCORE_OT_refit_surfaces)
     bpy.utils.unregister_class(SURFCORE_OT_fit_scan)
     bpy.utils.unregister_class(SURFCORE_OT_combine_surfaces)
     _orig_unreg()

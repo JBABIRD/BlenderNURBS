@@ -226,6 +226,7 @@ SURFACE_EDIT = [
     ("Planarize Hull", "surfcore.planarize_hull", {}),
     ("Rebuild Surface", "surfcore.surface_rebuild", {}),
     ("Fit Scan", "surfcore.fit_scan", {}),
+    ("Refit Surfaces", "surfcore.refit_surfaces", {}),
     ("-",),
     ("Set Visual Surface Orientation", "surfcore.orient_normals", {"kind": "VISUAL"}),
     ("Set Geometric Surface Orientation", "surfcore.orient_normals", {"kind": "GEOMETRIC"}),
@@ -414,6 +415,7 @@ ALIAS_IDS["MeshSubset"] = "Mesh Subset"
 ALIAS_IDS["MinMaxCurvature"] = "Min/Max Curvature"
 ALIAS_IDS["MinMaxDeviation"] = "Curve to Curve"
 ALIAS_IDS["NewFitScan"] = "Fit Scan"
+ALIAS_IDS["RefitSurfaces"] = "Refit Surfaces"
 ALIAS_IDS["NurbsToMesh"] = "NURBS to Mesh"
 ALIAS_IDS["PickVisible"] = "Pick Visible"
 ALIAS_IDS["PlaceTool"] = "Place"

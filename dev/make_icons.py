@@ -1486,6 +1486,15 @@ def _(ic):
     ic.line(bez((4, 46), (24, 20), (40, 52), (60, 26)), SRF, W)
 
 
+@icon("Refit Surfaces")
+def _(ic):
+    for x in range(8, 60, 10):
+        for y in range(30, 56, 10):
+            ic.dot((x + (y % 20) / 4, y + (x % 30) / 8), 2.2, FG)
+    ic.line(bez((4, 40), (24, 26), (40, 50), (60, 30)), SRF, W)
+    ic.line(bez((4, 18), (24, 4), (40, 26), (60, 8)), DIM, 2.0)
+
+
 @icon("Unify Surface Orientation")
 def _(ic):
     ic.patch([(2, 56), (30, 56), (30, 34), (2, 34)], iso=0)
