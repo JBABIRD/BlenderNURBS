@@ -2610,6 +2610,9 @@ class SURFCORE_OT_curve_trim(_Edit, bpy.types.Operator):
     cutters: StringProperty(default="", options={'HIDDEN', 'SKIP_SAVE'},
                             description="JSON list of the cutting objects' names (Ctrl+click picks, as Alias); "
                                         "empty: the first picked curve is trimmed by the others")
+    keeps: StringProperty(default="", options={'HIDDEN', 'SKIP_SAVE'},
+                          description="JSON {curve name: [world points]}: extra keep indicators (Shift+click on a "
+                                      "picked curve, as Alias); each keeps the piece it lies on")
     sc_view: VIEW_PROP
 
     def draw(self, context):
@@ -2740,7 +2743,12 @@ class SURFCORE_OT_curve_trim(_Edit, bpy.types.Operator):
             exact = self.exact
         tol = max(float(getattr(context.scene, "surfcore_tol_position", 1e-5)), 1e-9)
         plane = None if plane is None else [list(map(float, plane[0])), list(map(float, plane[1]))]
-        made, crossings, missed = [], 0, []
+        made, crossings, missed, several = [], 0, [], 0
+        from .surftools import _keep_extra
+        if not self.keeps and _keep_extra:
+            self.keeps = json.dumps({n: [list(map(float, q)) for q in v] for n, v in _keep_extra.items() if v})
+        _keep_extra.clear()                     # used once; a re-run keeps self.keeps
+        extra = json.loads(self.keeps) if self.keeps else {}
         history = self.history and not self.segment and self.keep_originals
         for o in targets:
             us, pieces, ranges = trim_pieces(o, cutters, None if exact else view, tol, plane)
@@ -2758,7 +2766,14 @@ class SURFCORE_OT_curve_trim(_Edit, bpy.types.Operator):
                 else:
                     k = max(range(len(pieces)), key=lambda i: _length(pieces[i]))
                     keep_param = 0.5 * (ranges[k][0] + ranges[k][1])
-                pieces, ranges = [pieces[k]], [ranges[k]]
+                ks = [k]                # Alias: Shift+click drops more keep indicators, each keeps its piece
+                for q in extra.get(o.name, []):
+                    kq = _piece_at(ranges, float(sc.curve_closest(world(o), tuple(q))[0]))
+                    if kq not in ks:
+                        ks.append(kq)
+                if len(ks) > 1:
+                    several += 1
+                pieces, ranges = [pieces[i] for i in ks], [ranges[i] for i in ks]
             mine = []
             for i, (pc, rg) in enumerate(zip(pieces, ranges)):
                 if i == 0 and not self.keep_originals:
@@ -2768,7 +2783,7 @@ class SURFCORE_OT_curve_trim(_Edit, bpy.types.Operator):
                     ob = new_curve(context, "trim_curve", pc, o)      # Alias' name for a trimmed copy
                 set_piece_cos(ob, o, rg)
                 mine.append(ob)
-            if history:
+            if history and len(mine) == 1:
                 mine[0][BUILD_KEY] = json.dumps({
                     "tool": "TRIM", "curves": [o.name] + [c.name for c in cutters if is_sc_curve(c)],
                     "surfaces": [c.name for c in cutters if is_surface(c)], "source": o.name,
@@ -2785,7 +2800,8 @@ class SURFCORE_OT_curve_trim(_Edit, bpy.types.Operator):
         self.report({'INFO'}, f"Curve & COS Trim: {len(targets) - len(missed)} curve(s) trimmed, {crossings} "
                               f"crossing(s), {len(made)} result(s){cos}{miss}"
                               + ("" if history or not self.history else
-                                 "; no history for Segment or with Keep Originals off"))
+                                 "; no history for Segment or with Keep Originals off")
+                              + (f"; {several} curve(s) kept in several pieces (no history)" if several else ""))
         return {'FINISHED'}
 
 

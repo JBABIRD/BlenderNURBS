@@ -125,7 +125,13 @@ BLEND_CURVE = [
     (f"Blend Curve Degree {d}", "surfcore.blend_curve_degree", {"degree": d}) for d in ("1", "2", "3", "5", "7")
 ] + [("-",),
      ("Blend Curve Shape Type Relaxed", "surfcore.blend_curve_shape", {"shape": "RELAXED"}),
-     ("Blend Curve Shape Type Tight", "surfcore.blend_curve_shape", {"shape": "TIGHT"})]
+     ("Blend Curve Shape Type Tight", "surfcore.blend_curve_shape", {"shape": "TIGHT"}),
+     ("-",),
+     ("Blend Curve Chord", "surfcore.blend_curve_knot_spacing", {"spacing": "CHORD"}),
+     ("Blend Curve Uniform", "surfcore.blend_curve_knot_spacing", {"spacing": "UNIFORM"}),
+     ("-",),
+     ("Blend Constraint Dissociate", "surfcore.blend_constraint_dissociate", {}),
+     ("Blend Curve Planarize", "surfcore.blend_curve_planarize", {})]
 
 CURVE_EDIT = [
     ("Duplicate Curve", "surfcore.curve_duplicate", {}),
@@ -335,6 +341,10 @@ for _d in ("1", "2", "3", "5", "7"):
     ALIAS_IDS["BlendCurveDegree" + _d] = "Blend Curve Degree " + _d
 ALIAS_IDS["BlendCurveShapeTypeRelaxed"] = "Blend Curve Shape Type Relaxed"
 ALIAS_IDS["BlendCurveShapeTypeTight"] = "Blend Curve Shape Type Tight"
+ALIAS_IDS["BlendCurvePlanarize"] = "Blend Curve Planarize"
+ALIAS_IDS["BlendCurveChord"] = "Blend Curve Chord"
+ALIAS_IDS["BlendCurveUniform"] = "Blend Curve Uniform"
+ALIAS_IDS["BlendCurvePtDissociate"] = "Blend Constraint Dissociate"
 ALIAS_IDS["BreakAtInflections"] = "Break Curve at Inflections"
 ALIAS_IDS["Circle"] = "Circle"
 ALIAS_IDS["CombineCurves"] = "Combine Curves"

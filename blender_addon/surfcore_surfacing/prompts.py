@@ -227,6 +227,7 @@ def set_status(context, text):
 
 
 _session = {"id": 0}
+waiting = {"tool": None}     # bl_idname of the tool waiting for picks (None when none waits)
 ctrl_picked = set()          # names picked with Ctrl+click while the current tool waits (Curve & COS Trim:
                              # the cutters, as Alias' Ctrl-picked intersecting objects)
 
@@ -371,6 +372,18 @@ def view_under_mouse(context, event):
     _win, area, region = vp
     return (region, area.spaces.active.region_3d), (event.mouse_x - region.x, event.mouse_y - region.y)
 
+def _keep_extra_drop(name):
+    from .surftools import _keep_extra
+    _keep_extra.pop(name, None)
+
+
+def _redraw_views(context):
+    for win in context.window_manager.windows:
+        for area in win.screen.areas:
+            if area.type == 'VIEW_3D':
+                area.tag_redraw()
+
+
 def ctrl_click_adds(context, event):
     """While a tool waits for picks, clicks pick its inputs the Alias way, whatever Blender tool is
     active: a click (or Ctrl+click) on an object adds it as the next input, Shift+click toggles it,
@@ -416,7 +429,15 @@ def ctrl_click_adds(context, event):
         ob = pick_object_at(c, mouse, c.scene.surfcore_pick_mode if c.scene.surfcore_pick_mode != "CHAIN" else "OBJECT")
         if ob is None:
             return False                            # empty space: a drag starts a box; the click is swallowed above
-        if event.shift and ob.select_get():
+        if event.shift and ob.select_get() and waiting["tool"] == "surfcore.curve_trim" \
+                and ob.name not in ctrl_picked and not event.ctrl:
+            from .surftools import toggle_keep_point          # Alias: Shift+click drops another keep indicator
+            if toggle_keep_point(c, ob, mouse):
+                _redraw_views(c)
+                return True
+            apply_pick(c, [ob], "REMOVE")
+            _keep_extra_drop(ob.name)
+        elif event.shift and ob.select_get():
             apply_pick(c, [ob], "REMOVE")
             ctrl_picked.discard(ob.name)
         else:
@@ -618,16 +639,26 @@ def _prepare(cls):
         if edit_ok and context.mode == 'EDIT_MESH':  # the CVs / hulls are picked already: no waiting
             return self.execute(context)
         ctrl_picked.clear()                     # Ctrl picks count only while this tool waits
+        from .surftools import _keep_extra
+        _keep_extra.clear()
         ok, _exact = satisfied(idn, context)
         if ok:                                  # the right objects are already picked
             return self.execute(context)
         _session["id"] += 1
         self._sc_sid = _session["id"]
+        waiting["tool"] = idn
         set_status(context, prompt_text(self.bl_label, idn, context))
         context.window_manager.modal_handler_add(self)
         return {'RUNNING_MODAL'}
 
     def modal(self, context, event):
+        r = _modal(self, context, event)
+        if 'RUNNING_MODAL' not in r and 'PASS_THROUGH' not in r and waiting["tool"] == idn:
+            waiting["tool"] = None
+            _redraw_views(context)
+        return r
+
+    def _modal(self, context, event):
         if getattr(self, "_sc_sid", None) != _session["id"]:    # another tool was started
             return {'CANCELLED'}
         if event.type == 'ESC' and event.value == 'PRESS':
@@ -635,6 +666,7 @@ def _prepare(cls):
             return {'CANCELLED'}
         if ctrl_click_adds(context, event):
             set_status(context, prompt_text(self.bl_label, idn, context))
+            _redraw_views(context)
             return {'RUNNING_MODAL'}
         ok, exact = satisfied(idn, context)
         released = event.value == 'RELEASE' or (_box_pick[0] and event.type == 'MOUSEMOVE')
@@ -799,13 +831,53 @@ def _update_status():
     return 0.25
 
 
+def _draw_keep_points():
+    """Curve & COS Trim while it waits: a small diamond at each keep indicator of the picked curves (the main one
+    white, the Shift+click ones green)."""
+    if waiting["tool"] != "surfcore.curve_trim":
+        return
+    try:
+        import gpu
+        from bpy_extras import view3d_utils
+        from gpu_extras.batch import batch_for_shader
+        from .surftools import _keep_extra, _pick_where
+        context = bpy.context
+        region, rv3d = context.region, context.region_data
+        if region is None or rv3d is None:
+            return
+        shader = gpu.shader.from_builtin('UNIFORM_COLOR')
+        gpu.state.line_width_set(2.0)
+        for o in context.selected_objects:
+            pts = ([(_pick_where[o.name], (1.0, 1.0, 1.0, 1.0))] if o.name in _pick_where else []) + \
+                  [(q, (0.3, 0.9, 0.6, 1.0)) for q in _keep_extra.get(o.name, [])]
+            for q, col in pts:
+                s = view3d_utils.location_3d_to_region_2d(region, rv3d, q)
+                if s is None:
+                    continue
+                r = 6.0
+                d = [(s.x - r, s.y), (s.x, s.y + r), (s.x, s.y + r), (s.x + r, s.y), (s.x + r, s.y), (s.x, s.y - r),
+                     (s.x, s.y - r), (s.x - r, s.y)]
+                shader.uniform_float("color", col)
+                batch_for_shader(shader, 'LINES', {"pos": d}).draw(shader)
+        gpu.state.line_width_set(1.0)
+    except (AttributeError, ReferenceError, RuntimeError, KeyError):
+        pass
+
+
+_keep_handle = [None]
+
+
 def register():
     bpy.utils.register_class(SURFCORE_OT_palette_tool)
+    _keep_handle[0] = bpy.types.SpaceView3D.draw_handler_add(_draw_keep_points, (), 'WINDOW', 'POST_PIXEL')
     if not bpy.app.timers.is_registered(_update_status):
         bpy.app.timers.register(_update_status, first_interval=0.5, persistent=True)
 
 
 def unregister():
+    if _keep_handle[0] is not None:
+        bpy.types.SpaceView3D.draw_handler_remove(_keep_handle[0], 'WINDOW')
+        _keep_handle[0] = None
     if bpy.app.timers.is_registered(_update_status):
         bpy.app.timers.unregister(_update_status)
     bpy.utils.unregister_class(SURFCORE_OT_palette_tool)

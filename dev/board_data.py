@@ -49,7 +49,7 @@ ALIAS = {
     "Toggle Construction Plane": "Construction", "Grid Preset": "Construction", "Pick Chain": "Pick Chain with Position",
     "Grow Current Selection": "Pick Chain with Position", "Shrink Current Selection": "Pick Chain with Position",
     "Transform": "Move, Rotate, Scale, Non-p Scale", "Mesh Merge": "Mesh Cut", "Mesh Weld Vertices": "Mesh Cut", "Blend Point": "Blend Curve Edit",
-    **{n: "Blend Curve Toolbox settings" for n in ["Blend Constraint G0", "Blend Constraint G1", "Blend Constraint G2", "Blend Constraint G3", "Blend Curve Degree 1", "Blend Curve Degree 2", "Blend Curve Degree 3", "Blend Curve Degree 5", "Blend Curve Degree 7", "Blend Curve Shape Type Relaxed", "Blend Curve Shape Type Tight"]},
+    **{n: "Blend Curve Toolbox settings" for n in ["Blend Constraint G0", "Blend Constraint G1", "Blend Constraint G2", "Blend Constraint G3", "Blend Curve Degree 1", "Blend Curve Degree 2", "Blend Curve Degree 3", "Blend Curve Degree 5", "Blend Curve Degree 7", "Blend Curve Shape Type Relaxed", "Blend Curve Shape Type Tight", "Blend Curve Planarize", "Blend Curve Chord", "Blend Curve Uniform", "Blend Constraint Dissociate"]},
     "Pick Visible": "Pick Mask", "Soft Proportional Modification": XFORM, "Proportional Mod": XFORM,
     "Move CV Normal": XFORM, "Set Pivot": XFORM, "Center Pivot": XFORM, "Zero Transforms": XFORM,
 }

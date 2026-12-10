@@ -55,14 +55,14 @@ def _update(ob, link):
 
 def blend_points(ob):
     """World points of the two blend points (side a, side b)."""
-    from . import curve_end_tuple
+    from . import blend_end_tuple
     _B, _m, sc = _root()
     link = _link(ob)
     out = []
     for side in ("a", "b"):
         src = bpy.data.objects.get(link[side])
         end = link["end_" + side]
-        t = _whole_curve(src) if link.get("kind") == "ffcurve" else curve_end_tuple(src, end)
+        t = _whole_curve(src) if link.get("kind") == "ffcurve" else blend_end_tuple(link, side)
         frac = link.get("p" + side)
         if frac is None:
             frac = 1.0 if end == "end" else 0.0
@@ -73,11 +73,11 @@ def blend_points(ob):
 
 
 def _side_curve(ob, side):
-    from . import curve_end_tuple
+    from . import blend_end_tuple
     link = _link(ob)
     if link.get("kind") == "ffcurve":                  # Freeform Curve Blend: positions along the whole curve
         return _whole_curve(bpy.data.objects.get(link[side]))
-    return curve_end_tuple(bpy.data.objects.get(link[side]), link["end_" + side])
+    return blend_end_tuple(link, side)
 
 
 def _frac_under_mouse(context, crv, mouse):
@@ -661,7 +661,12 @@ class _BlendSetting:
                 skipped.append(ob.name)             # Freeform Curve Blend: its own options
                 continue
             old = dict(link)
-            self.change(link, from_edit, context)
+            self._ob = ob
+            try:
+                self.change(link, from_edit, context)
+            except ValueError as e:
+                self.report({'WARNING'}, f"{self.bl_label}: {ob.name}: {e}")
+                continue
             try:
                 _update(ob, link)
             except ValueError as e:
@@ -724,8 +729,107 @@ class SURFCORE_OT_blend_constraint_continuity(_BlendSetting, bpy.types.Operator)
             link["l" + s] = self.level
 
 
+class SURFCORE_OT_blend_curve_planarize(_BlendSetting, bpy.types.Operator):
+    """Blend Curve Planarize (Alias): lock the picked blend curves to a reference plane (a picked construction
+    plane, or a new one through the blend points holding the view direction); moving the plane moves the curve.
+    Choose it again on a locked curve to unlock it"""
+    bl_idname = "surfcore.blend_curve_planarize"
+    bl_label = "Blend Curve Planarize"
+    sc_view: bpy.props.FloatVectorProperty(size=3, options={'HIDDEN', 'SKIP_SAVE'})
+
+    def invoke(self, context, event):
+        rv3d = getattr(context, "region_data", None)
+        if rv3d is not None:
+            self.sc_view = tuple(rv3d.view_rotation @ __import__("mathutils").Vector((0.0, 0.0, -1.0)))
+        return self.execute(context)
+
+    def change(self, link, from_edit, context):
+        if link.get("plane"):                       # Alias: the tool again on a locked curve unlocks it
+            link.pop("plane")
+            return
+        picked = [o for o in context.selected_objects if o.get("sc_construction") == "PLANE"]
+        if picked:
+            link["plane"] = picked[0].name
+            return
+        link["plane"] = self._new_plane(context, link).name
+
+    def _new_plane(self, context, link):
+        """A construction plane through the two blend points holding the view direction (Alias: attached at
+        both ends)."""
+        from mathutils import Matrix, Vector
+        ob = self._ob
+        a, b = (np.array(p, dtype=np.float64) for p in blend_points(ob))
+        view = np.array(self.sc_view if any(self.sc_view) else (0.0, 0.0, -1.0), dtype=np.float64)
+        x = b - a
+        L = float(np.linalg.norm(x))
+        if L < 1e-12:
+            raise ValueError("the blend points coincide")
+        x /= L
+        n = np.cross(x, view)
+        if np.linalg.norm(n) < 1e-9:                # looking along the blend points' line: any plane through it
+            n = np.cross(x, [0.0, 0.0, 1.0] if abs(x[2]) < 0.9 else [1.0, 0.0, 0.0])
+        n /= np.linalg.norm(n)
+        y = np.cross(n, x)
+        M = Matrix([[x[0], y[0], n[0], 0.0], [x[1], y[1], n[1], 0.0], [x[2], y[2], n[2], 0.0], [0, 0, 0, 1.0]])
+        M.translation = Vector(((a + b) / 2).tolist())
+        pl = bpy.data.objects.new("blend plane", None)
+        pl.empty_display_type = 'CUBE'
+        pl.empty_display_size = 0.6 * L
+        pl.matrix_world = M
+        pl.scale = (1.0, 1.0, 0.001)
+        pl["sc_construction"] = "PLANE"
+        for coll in ob.users_collection:
+            coll.objects.link(pl)
+        return pl
+
+
+
+class SURFCORE_OT_blend_curve_knot_spacing(_BlendSetting, bpy.types.Operator):
+    """Curve Knot Spacing (Alias): the parameterization of the picked blend curves: Uniform (parameters 0 .. 1
+    between the blend points, Alias' default) or Chord (the chord length between them, in millimetres)"""
+    bl_idname = "surfcore.blend_curve_knot_spacing"
+    bl_label = "Curve Knot Spacing"
+    spacing: EnumProperty(name="Knot Spacing", items=[("UNIFORM", "Uniform", "Parameters 0, 1 at the blend points"),
+                                                      ("CHORD", "Chord", "The chord length between the blend points")],
+                          default="UNIFORM")
+
+    def change(self, link, from_edit, context):
+        link["knots"] = self.spacing
+
+
+class SURFCORE_OT_blend_constraint_dissociate(_BlendSetting, bpy.types.Operator):
+    """Blend Constraint Dissociate (Alias' Blend Constraint Detach): free the blend points of the picked blend
+    curves from the curves they are attached to; the blend keeps its shape and no longer follows them"""
+    bl_idname = "surfcore.blend_constraint_dissociate"
+    bl_label = "Blend Constraint Dissociate"
+    side: EnumProperty(name="Blend Point", items=[("BOTH", "Both", "Both blend points"),
+                                                  ("A", "Start", "The start blend point"),
+                                                  ("B", "End", "The end blend point"),
+                                                  ("ACTIVE", "Active", "Blend Curve Edit's active blend point")],
+                       default="BOTH", options={'SKIP_SAVE'})
+
+    def change(self, link, from_edit, context):
+        from . import curve_end_tuple
+        side = self.side
+        if from_edit and side == "BOTH":
+            side = "ACTIVE"
+        if side == "ACTIVE":
+            side = ("A", "B")[int(context.scene.get(ACTIVE_PROP, 1))]
+            self.side = side
+        for s in (("a", "b") if side == "BOTH" else (side.lower(),)):
+            if link.get("fixed_" + s):
+                continue
+            src = bpy.data.objects.get(link[s])
+            if src is None:
+                raise ValueError(f"the curve of blend point {s.upper()} is missing")
+            t = curve_end_tuple(src, link["end_" + s])
+            link["fixed_" + s] = [int(t[0]), [float(x) for x in t[1]], [list(map(float, p)) for p in t[2]],
+                                  None if t[3] is None else [float(w) for w in t[3]]]
+
+
 _reg_settings = (SURFCORE_OT_blend_curve_degree, SURFCORE_OT_blend_curve_shape,
-                 SURFCORE_OT_blend_constraint_continuity)
+                 SURFCORE_OT_blend_constraint_continuity, SURFCORE_OT_blend_curve_planarize,
+                 SURFCORE_OT_blend_curve_knot_spacing, SURFCORE_OT_blend_constraint_dissociate)
 _ff_register, _ff_unregister = register, unregister
 
 
