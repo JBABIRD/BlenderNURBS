@@ -69,9 +69,9 @@
 <g><title>Multi-Surface Draft: Partly built, v0.256.0</title><rect x='252' y='226' width='232' height='40' rx='6' fill='#fc8d59'/>
 <text x='262' y='243' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a1400'>Multi-Surface Draft</text>
 <text x='262' y='258' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.256.0 · Alias</text></g>
-<g><title>Combine Surfaces: Partly built, v0.255.0</title><rect x='492' y='226' width='232' height='40' rx='6' fill='#fc8d59'/>
+<g><title>Combine Surfaces: Partly built, v0.257.0</title><rect x='492' y='226' width='232' height='40' rx='6' fill='#fc8d59'/>
 <text x='502' y='243' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a1400'>Combine Surfaces</text>
-<text x='502' y='258' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.255.0 · Alias</text></g>
+<text x='502' y='258' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.257.0 · Alias</text></g>
 <g><title>Ball Corner: Partly built, v0.214.0</title><rect x='732' y='226' width='232' height='40' rx='6' fill='#fc8d59'/>
 <text x='742' y='243' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a1400'>Ball Corner</text>
 <text x='742' y='258' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.214.0 · Alias</text></g>
@@ -90,7 +90,7 @@
 <g><title>Variable Surface Offset: Partly built, v0.42.0</title><rect x='732' y='274' width='232' height='40' rx='6' fill='#fc8d59'/>
 <text x='742' y='291' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a1400'>Variable Surface Offset</text>
 <text x='742' y='306' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.42.0</text></g>
-<g><title>Accelerated Surface: Prototype, smoke-tested, v0.252.0</title><rect x='972' y='274' width='232' height='40' rx='6' fill='#91cf60'/>
+<g><title>Accelerated Surface: Prototype, smoke-tested, v0.257.0</title><rect x='972' y='274' width='232' height='40' rx='6' fill='#91cf60'/>
 <text x='982' y='291' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Accelerated Surface</text>
-<text x='982' y='306' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.252.0</text></g>
+<text x='982' y='306' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.257.0</text></g>
 </svg>

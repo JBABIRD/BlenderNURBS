@@ -467,7 +467,7 @@ def extend_edge(sc, S, edge, d):
     if -d >= L:
         raise ValueError("an extension cuts the whole surface away")
     at = -d if edge in ("U0", "V0") else L + d
-    t = float(np.interp(at, sl, ts))
+    t = (float(np.interp(at, sl, ts)) - a) / (b - a)     # surface_split takes the normalized parameter
     lo, hi = sc.surface_split(S, "U" if across_u else "V", t)
     return hi if edge in ("U0", "V0") else lo
 

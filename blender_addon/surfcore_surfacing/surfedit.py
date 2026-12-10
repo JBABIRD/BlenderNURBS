@@ -1191,13 +1191,31 @@ class SURFCORE_OT_surface_insert(_SEdit, bpy.types.Operator):
     direction: EnumProperty(name="Direction", items=[("U", "U", ""), ("V", "V", "")], default="U")
     at: FloatProperty(name="At (0..1)", default=0.5, min=0.001, max=0.999,
                       description="Where, as a fraction of the surface's parameter range in that direction")
+    insert_type: EnumProperty(name="Type", items=[
+        ("SPAN", "Span", "One more isoparm and span, the shape kept (Alias' default)"),
+        ("COS", "Curve on surface", "A curve on surface along the isoparm; the surface stays as it is")],
+        default="SPAN")
 
     def execute(self, context):
+        made = []
+
         def fn(o):
             S = sworld(o)
             lo, hi = _range(S[2], S[0]) if self.direction == "U" else _range(S[3], S[1])
-            replace_surface(o, surface_insert(S, self.direction, lo + self.at * (hi - lo)))
-        return self.each(context, fn)
+            t = lo + self.at * (hi - lo)
+            if self.insert_type == "SPAN":
+                replace_surface(o, surface_insert(S, self.direction, t))
+                return
+            # Alias' Insert Type Curve on surface: the isoparm as a curve on surface (exact uv line)
+            a, b = _range(S[3], S[1]) if self.direction == "U" else _range(S[2], S[0])
+            uv = [(t, a + (b - a) * x) if self.direction == "U" else (a + (b - a) * x, t)
+                  for x in np.linspace(0.0, 1.0, 101)]
+            pts = _sc().surface_eval(S, uv)[0]
+            made.append(_make_cos(context, f"{o.name} isoparm", pts, uv, o))
+        r = self.each(context, fn)
+        if made:
+            _select(context, made)
+        return r
 
 
 EDGES = [("U0", "U start", ""), ("U1", "U end", ""), ("V0", "V start", ""), ("V1", "V end", "")]
@@ -1245,18 +1263,49 @@ class SURFCORE_OT_surface_extend(_SEdit, bpy.types.Operator):
         ("EXTRAPOLATE", "Extrapolate", "Carry the surface on (Alias' default)"),
         ("LINEAR", "Linear", "A new straight span along the tangents at the edge")], default="EXTRAPOLATE")
     length: FloatProperty(name="Length", default=0.05, min=0.0, unit='LENGTH')
+    merge: BoolProperty(name="Merge", default=True,
+                        description="The extension is part of the surface (Alias' default); off: a surface of its own "
+                                    "and the original unchanged")
 
     def execute(self, context):
+        made = []
+
         def fn(o):
             S = sworld(o)
             try:
                 R = (surface_extend_linear(S, self.edge, self.length) if self.extend_type == "LINEAR"
                      else _sc().surface_extend(S, self.edge, self.length))
+                if not self.merge:
+                    R = extension_piece(S, R, self.edge)
             except ValueError as e:
                 self.report({'INFO'}, f"{o.name}: {e}")
                 return
-            replace_surface(o, R)
+            if self.merge:
+                replace_surface(o, R)
+            else:
+                made.append(new_surface(context, o.name + " extension", R, o))
         return self.each(context, fn)
+
+
+def extension_piece(S, R, edge):
+    """Extend with Merge off (Alias 2027 help): only the part of the extended surface R past the original S's edge,
+    split where S's edge lies on R (found from the edge's middle point)."""
+    sc = _sc()
+    du, dv, ku, kv = S[0], S[1], S[2], S[3]
+    mid = {"U0": (ku[du], 0.5 * (kv[dv] + kv[-dv - 1])), "U1": (ku[-du - 1], 0.5 * (kv[dv] + kv[-dv - 1])),
+           "V0": (0.5 * (ku[du] + ku[-du - 1]), kv[dv]), "V1": (0.5 * (ku[du] + ku[-du - 1]), kv[-dv - 1])}[edge]
+    p = sc.surface_eval(S, [mid])[0][0]
+    ru, rv, _d = sc.surface_closest(R, tuple(map(float, p)))
+    rdu, rdv, rku, rkv = R[0], R[1], R[2], R[3]
+    if edge in ("U0", "U1"):
+        a, b, t, dirn = rku[rdu], rku[-rdu - 1], ru, "U"
+    else:
+        a, b, t, dirn = rkv[rdv], rkv[-rdv - 1], rv, "V"
+    x = (t - a) / (b - a)
+    if not 1e-9 < x < 1.0 - 1e-9:
+        raise ValueError("the extension is too short to split off")
+    lo, hi = sc.surface_split(R, dirn, x)
+    return lo if edge in ("U0", "V0") else hi
 
 
 def surface_detach_periodic(S, direction, u):

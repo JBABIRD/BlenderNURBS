@@ -91,7 +91,7 @@ def accelerated_surface(sc, S, crv, opts, tol, stations=41):
              for k in range(g + 1)]
         P.append(E)
         cu, cv, _d = sc.surface_closest(S, tuple(map(float, p)))
-        return np.array(P), (cu, cv), p
+        return np.array(P), (cu, cv), p, o
 
     table = {}
 
@@ -123,6 +123,8 @@ def accelerated_surface(sc, S, crv, opts, tol, stations=41):
     F = (du, m, list(knots), [0.0] * (m + 1) + [1.0] * (m + 1), nu, m + 1,
          [tuple(map(float, q)) for row in C for q in row], None)
     ps = sorted(table)
+    if opts.get("offset_points") is not None:   # the offset boundary on the surface (Length away)
+        opts["offset_points"][:] = [tuple(map(float, table[q][3])) for q in ps]
     return F, [table[q][1] for q in ps], [tuple(map(float, table[q][2])) for q in ps]
 
 
@@ -153,6 +155,9 @@ class SURFCORE_OT_accelerated_surface(bpy.types.Operator):
                         description="How far the continuity CVs spread toward the far edge (small: the surface leaves "
                                     "the base steeply; default from Alias' pref, not verified)")
     flip: BoolProperty(name="Flip", default=False, description="The other side of the curve")
+    offset_cos: BoolProperty(name="Offset Curve on Surface", default=False,
+                             description="A curve on the surface at the offset boundary, Length from the curve (Alias "
+                                         "help: optional, for continuity)")
     history: BoolProperty(name="Create History", default=True)
 
     @classmethod
@@ -183,8 +188,10 @@ class SURFCORE_OT_accelerated_surface(bpy.types.Operator):
             if so is None:
                 notes.append(f"{crv.name}: not a curve on surface (pick its surface too)")
                 continue
+            offs = [] if self.offset_cos else None
             try:
-                F, _uv, _p = accelerated_surface(sc, sworld(so), curve_world(crv), opts, _tol())
+                F, _uv, _p = accelerated_surface(sc, sworld(so), curve_world(crv), {**opts, "offset_points": offs},
+                                                 _tol())
             except (ValueError, ZeroDivisionError, FloatingPointError, np.linalg.LinAlgError) as e:
                 notes.append(f"{crv.name}: {e}")
                 continue
@@ -193,6 +200,16 @@ class SURFCORE_OT_accelerated_surface(bpy.types.Operator):
             if self.history:
                 ob[BUILD_KEY] = json.dumps({"tool": TOOL, "curves": [crv.name], "surfaces": [so.name], **opts})
             made.append(ob)
+            if offs:
+                from .surfedit import _make_cos
+                S = sworld(so)
+                uvs = [sc.surface_closest(S, q)[:2] for q in offs]
+                pts = sc.surface_eval(S, uvs)[0]
+                inside = [k for k, (u, v) in enumerate(uvs) if S[2][S[0]] <= u <= S[2][-S[0] - 1]
+                          and S[3][S[1]] <= v <= S[3][-S[1] - 1]]
+                if len(inside) >= 4:
+                    made.append(_make_cos(context, f"{so.name} accelerated offset", [pts[k] for k in inside],
+                                          [uvs[k] for k in inside], so))
         if not made:
             self.report({'WARNING'}, "Accelerated Surface: " + ("; ".join(notes) or "nothing built"))
             return {'CANCELLED'}
