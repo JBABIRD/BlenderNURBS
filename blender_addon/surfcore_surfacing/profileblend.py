@@ -63,11 +63,37 @@ def _into_plane(p0, p1, n):
     return p0 + d * (L / m) if m > 1e-12 * max(L, 1e-300) else p1
 
 
+def _g2_cv(sc, S, cv, knots, deg, n_s):
+    """G2 on the start of a section (CVs cv, clamped knots): the third CV moved along the surface normal n_s so the
+    section's normal curvature at the start is the surface's in the section's direction (`section_curvature`, the
+    plane through the normal and the section's tangent); the first two CVs (position, G1) stay."""
+    p0, p1 = cv[0], cv[1]
+    t = p1 - p0
+    if np.linalg.norm(t) < 1e-300:
+        return cv
+    u, v, _d = sc.surface_closest(S, tuple(map(float, p0)))
+    kvec = np.array(sc.section_curvature(S, [(u, v)], tuple(map(float, np.cross(n_s, t))))[0][1])
+    kn = float(kvec @ n_s)
+    k = knots
+    a1 = deg / (k[deg + 1] - k[1])
+    bp = a1 * (p1 - p0)                         # B'(0)
+    c2 = deg * (deg - 1) / (k[deg + 1] - k[2])
+    # N.B''(0) = c2 * N.(P2 - P1) / (k[p+2] - k[2])  (P1 - P0 lies in the tangent plane)
+    want = float(n_s @ p1) + kn * float(bp @ bp) * (k[deg + 2] - k[2]) / c2
+    cv = cv.copy()
+    cv[2] = cv[2] + n_s * (want - float(n_s @ cv[2]))
+    return cv
+
+
 def profile_blend(sc, SA, ea, SB, eb, prof, cont_a="G1", cont_b="G1", tol=1e-5, stations=31):
     """prof: one profile curve or a list of them (same degree and number of CVs; the shape is
     interpolated between them along the edges). Returns (surface, along spans, largest CV fit
     deviation)."""
     profs = prof if isinstance(prof, list) else [prof]
+    # Alias 2027 help: the degree across is raised so the surface has enough CVs: G2 on one side 4, on both 5
+    g2 = (cont_a == "G2") + (cont_b == "G2")
+    need = {0: 1, 1: 4, 2: 5}[g2]
+    profs = [sc.curve_change_degree(q, need)[0] if q[0] < need else q for q in profs]
     ts = np.linspace(0.0, 1.0, stations)
     PA, TA, NA, OA = _edge_dirs(sc, SA, ea, ts)
     PB, TB, NB, OB = _edge_dirs(sc, SB, eb, ts)
@@ -125,10 +151,15 @@ def profile_blend(sc, SA, ea, SB, eb, prof, cont_a="G1", cont_b="G1", tol=1e-5, 
     for i in range(stations):
         L, f1, f2, f3 = _frame(PA[i], PB[i], TA[i], TB[i])
         cv = np.array([PA[i] + L * (x * f1 + y * f2 + z * f3) for x, y, z in loc_at(float(ts[i]))])
-        if cont_a == "G1" and len(cv) > 2:      # second CV turned into A's tangent plane
+        if cont_a in ("G1", "G2") and len(cv) > 2:      # second CV turned into A's tangent plane
             cv[1] = _into_plane(cv[0], cv[1], NA[i])
-        if cont_b == "G1" and len(cv) > 2:
+        if cont_b in ("G1", "G2") and len(cv) > 2:
             cv[-2] = _into_plane(cv[-1], cv[-2], NB[i])
+        if cont_a == "G2" and len(cv) > 4:
+            cv = _g2_cv(sc, SA, cv, knots, deg, NA[i])
+        if cont_b == "G2" and len(cv) > 4:
+            rk = [knots[0] + knots[-1] - x for x in reversed(knots)]
+            cv = _g2_cv(sc, SB, cv[::-1], rk, deg, NB[i])[::-1]
         grid.append(cv)
     grid = np.array(grid)                       # stations x CVs
     ncv = grid.shape[1]
@@ -151,7 +182,9 @@ def profile_blend(sc, SA, ea, SB, eb, prof, cont_a="G1", cont_b="G1", tol=1e-5, 
     return best
 
 
-LEVELS = [("G0", "G0", "Position only: the profile as it is"), ("G1", "G1", "Tangent (Alias default)")]
+LEVELS = [("G0", "G0", "Position only: the profile as it is"), ("G1", "G1", "Tangent (Alias default)"),
+          ("G2", "G2", "Curvature: the degree across is raised to 4 (5 with G2 on both sides), the third CV takes "
+                       "the surface's normal curvature (Alias 2027 help; not compared in Alias)")]
 
 
 class SURFCORE_OT_profile_blend(bpy.types.Operator):
