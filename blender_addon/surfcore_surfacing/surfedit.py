@@ -1840,13 +1840,15 @@ class SURFCORE_OT_smooth_hull(_SEdit, bpy.types.Operator):
     """Smooth Hull: relax the interior CVs (the boundary stays)"""
     bl_idname = "surfcore.smooth_hull"
     bl_label = "Smooth Hull"
-    factor: FloatProperty(name="Factor", default=0.5, min=0.0, max=1.0)
+    factor: FloatProperty(name="Smoothing Factor", default=0.2, min=0.0, max=1.0,
+                          description="How far each CV moves toward its neighbours' mean per iteration (Alias' "
+                                      "pref mo_vsrsmooth_smoothing_factor 0.2)")
     iterations: IntProperty(name="Iterations", default=1, min=1, max=100)
     smooth_u: BoolProperty(name="Smooth U", default=True, description="Relax the CVs along U (Alias option)")
     smooth_v: BoolProperty(name="Smooth V", default=True, description="Relax the CVs along V (Alias option)")
-    fixed_edges: BoolProperty(name="Fixed Edges", default=True,
-                              description="The boundary CVs stay; off: they are relaxed along the edge (the corners "
-                                          "stay)")
+    fixed_edges: BoolProperty(name="Fixed Edges", default=False,
+                              description="On: the boundary CVs stay; off (Alias' pref mo_vsrsmooth_fixed_edges 0): "
+                                          "they are relaxed along the edge, the corners stay")
     keep_originals: BoolProperty(name="Keep Originals", default=False,
                                  description="The smoothed surface is a new one; the original stays (Alias option)")
 

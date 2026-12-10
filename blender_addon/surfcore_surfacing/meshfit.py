@@ -392,7 +392,7 @@ def _grid_params(surfs, layout, size, per_span):
     return np.array(P, dtype=np.float64), np.array(UV, dtype=np.float64)
 
 
-def combine_surfaces(surfs, tol, deg=3, max_spans=24, per_span=12, smoothing=1e-6, explicit=None):
+def combine_surfaces(surfs, tol, deg=3, max_spans=24, per_span=12, smoothing=1e-6, explicit=None, gap=None):
     """One surface for several surfaces with a four-sided outer border. Returns (SurfT, (su, sv), deviation).
     explicit = (u degree, v degree, u spans, v spans): Alias' Explicit Control (one fit with these); None: degree
     `deg`, the fewest spans within `tol`."""
@@ -404,7 +404,8 @@ def combine_surfaces(surfs, tol, deg=3, max_spans=24, per_span=12, smoothing=1e-
 
     def done(su, sv, at_cap):
         return explicit is not None or at_cap         # explicit: one fit
-    lay = grid_layout(surfs, max(tol * 10, 1e-6))
+    gap = max(tol * 10, 1e-6) if gap is None else max(float(gap), 1e-9)   # Alias' Maximum Gap G0
+    lay = grid_layout(surfs, gap)
     if lay is not None:                       # pieces in a grid: their own parameters, mapped into their cells
         layout, (ncols, nrows) = lay
         P, uv = _grid_params(surfs, layout, (ncols, nrows), per_span)
@@ -423,7 +424,7 @@ def combine_surfaces(surfs, tol, deg=3, max_spans=24, per_span=12, smoothing=1e-
             if dev <= tol or done(su, sv, su >= cap and sv >= cap):
                 return S, (su, sv), dev
             su, sv = min(su * 2, cap), min(sv * 2, cap)
-    sides = outer_sides(surfs, max(tol * 10, 1e-6))
+    sides = outer_sides(surfs, gap)
     base, _gap = sc.surface_square(sides, 3)
     bdu, bdv, bku, bkv = base[0], base[1], base[2], base[3]
     bu0, bu1, bv0, bv1 = bku[bdu], bku[-bdu - 1], bkv[bdv], bkv[-bdv - 1]
@@ -522,6 +523,13 @@ class SURFCORE_OT_combine_surfaces(bpy.types.Operator):
                          description="The smoothest U Smooth within Max Smoothing Deviation (Alias option)")
     auto_v: BoolProperty(name="Auto Smooth V", default=False,
                          description="The smoothest V Smooth within Max Smoothing Deviation (Alias option)")
+    use_construction: BoolProperty(name="Use Construction Options", default=True,
+                                   description="Edges join within ten times the Tolerance; off: within Maximum Gap "
+                                               "G0 (Alias option)")
+    max_gap: FloatProperty(name="Maximum Gap G0", default=0.0001, min=1e-9, unit='LENGTH', precision=5,
+                           description="The largest gap between input edges that still join (Surfcore's default "
+                                       "0.1 mm; Alias does not state its default). Raise it when surfaces do not "
+                                       "combine")
     max_smooth_dev: FloatProperty(name="Max Smoothing Deviation", default=0.0001, min=1e-9, unit='LENGTH',
                                   precision=5, description="Auto Smooth: the deviation allowed (Surfcore's default "
                                                            "0.1 mm; Alias does not state its default)")
@@ -536,6 +544,9 @@ class SURFCORE_OT_combine_surfaces(bpy.types.Operator):
             lay.prop(self, "degree")
             lay.prop(self, "tolerance")
         lay.prop(self, "keep_originals")
+        lay.prop(self, "use_construction")
+        if not self.use_construction:
+            lay.prop(self, "max_gap")
         col = lay.column(align=True)
         for a_, sm in (("auto_u", "u_smooth"), ("auto_v", "v_smooth")):
             row = col.row(align=True)
@@ -565,14 +576,16 @@ class SURFCORE_OT_combine_surfaces(bpy.types.Operator):
                   else None)
             inputs = [surface_tuple(o, world=True) for o in obs]
             sm = (smooth_weight(self.u_smooth), smooth_weight(self.v_smooth))
-            S, (su, sv), dev = combine_surfaces(inputs, self.tolerance, self.degree, explicit=ex, smoothing=sm)
+            gap = None if self.use_construction else self.max_gap
+            S, (su, sv), dev = combine_surfaces(inputs, self.tolerance, self.degree, explicit=ex, smoothing=sm,
+                                                gap=gap)
             if self.auto_u or self.auto_v:      # Alias' Auto Smooth: the smoothest value within the deviation
                 ex2 = (S[0], S[1], su, sv)
                 lo, hi, best = 0.0, 1.0, None
                 for _ in range(14):
                     x = 0.5 * (lo + hi)
                     w = (smooth_weight(x) if self.auto_u else sm[0], smooth_weight(x) if self.auto_v else sm[1])
-                    R = combine_surfaces(inputs, self.tolerance, explicit=ex2, smoothing=w)
+                    R = combine_surfaces(inputs, self.tolerance, explicit=ex2, smoothing=w, gap=gap)
                     if R[2] <= self.max_smooth_dev:
                         lo, best = x, (R, x)
                     else:

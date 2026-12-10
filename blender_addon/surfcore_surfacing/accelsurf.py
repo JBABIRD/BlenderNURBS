@@ -18,7 +18,7 @@ import json
 
 import bpy
 import numpy as np
-from bpy.props import BoolProperty, EnumProperty, FloatProperty
+from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty
 
 TOOL = "ACCEL"
 
@@ -102,7 +102,8 @@ def accelerated_surface(sc, S, crv, opts, tol, stations=41):
                 table[q] = station(q)
 
     rows_at(np.linspace(0.0, 1.0, stations))
-    du = 5
+    explicit = opts.get("explicit")             # Alias' Explicit Control: (U degree, U spans) along the curve
+    du = int(explicit[0]) if explicit else 5
 
     def fit(inner):
         bounds = [0.0] + list(inner) + [1.0]
@@ -117,7 +118,10 @@ def accelerated_surface(sc, S, crv, opts, tol, stations=41):
         errs = [float(dev[idx == i].max()) if np.any(idx == i) else 0.0 for i in range(len(bounds) - 1)]
         return knots, C, errs
 
-    inner, _log = halving_spans(lambda inn: fit(inn)[2], 5.0 * tol, 64)
+    if explicit:                                # uniform spans as given, one fit
+        inner = [i / int(explicit[1]) for i in range(1, int(explicit[1]))]
+    else:
+        inner, _log = halving_spans(lambda inn: fit(inn)[2], 5.0 * tol, 64)
     knots, C, _errs = fit(inner)
     nu = len(inner) + 1 + du
     F = (du, m, list(knots), [0.0] * (m + 1) + [1.0] * (m + 1), nu, m + 1,
@@ -158,6 +162,11 @@ class SURFCORE_OT_accelerated_surface(bpy.types.Operator):
     offset_cos: BoolProperty(name="Offset Curve on Surface", default=False,
                              description="A curve on the surface at the offset boundary, Length from the curve (Alias "
                                          "help: optional, for continuity)")
+    explicit: BoolProperty(name="Explicit Control", default=False,
+                           description="U degree and spans along the curve as given (Alias' Explicit Control); off: "
+                                       "degree 5, spans halved until within the tolerance")
+    u_degree: IntProperty(name="U Degree", default=5, min=1, max=9)
+    u_spans: IntProperty(name="U Spans", default=1, min=1, max=100)
     history: BoolProperty(name="Create History", default=True)
 
     @classmethod
@@ -178,6 +187,8 @@ class SURFCORE_OT_accelerated_surface(bpy.types.Operator):
             return {'CANCELLED'}
         opts = {"length": self.length, "normal_distance": self.normal_distance, "continuity": self.continuity,
                 "form": self.form, "flip": self.flip}
+        if self.explicit:
+            opts["explicit"] = [self.u_degree, self.u_spans]
         made, notes = [], []
         for crv in curves:
             so = None
