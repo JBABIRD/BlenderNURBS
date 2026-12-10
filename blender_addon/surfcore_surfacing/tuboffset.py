@@ -140,15 +140,29 @@ def _knots(deg, spans):
     return [0.0] * (deg + 1) + [i / spans for i in range(1, spans)] + [1.0] * (deg + 1)
 
 
-def _section_tracks(fr, radius, kind, toff, noff):
+def periodic_section(sc, deg, spans, seam_deg):
+    """Alias 2027's Surface Structure Periodic (Tube only; prefs mo_tubular_offset_periodic_vdegree 5,
+    _vspans 8, _angle 0): the section as a smooth closed circle of the degree and spans (Alias' periodic circle,
+    stored clamped), the seam where Alias' single-span tube has it (on the diagonal between the side and minus
+    the normal) turned by the Seam Angle, running the same way. Returns (CVs in (side, normal) of radius 1,
+    degree, knots). Not compared in Alias."""
+    from .surftools import _unit_ring
+    dv, kv, ring = _unit_ring(sc, deg, spans)
+    a0 = math.radians(-45.0 + seam_deg)
+    c0, s0 = math.cos(a0), math.sin(a0)
+    cvs = [(c0 * c + s0 * q, s0 * c - c0 * q) for c, q in ring]   # from angle a0, turning clockwise
+    return cvs, dv, list(kv)
+
+
+def _section_tracks(fr, radius, kind, toff, noff, tmpl=None):
     """The section CVs at every station: array (stations, CVs across, 3)."""
     _ss, C, _T, Sd, Nn = fr
-    tmpl = np.array(TUBE_CVS if kind == "TUBE" else GROOVE_CVS)
+    tmpl = np.array(tmpl if tmpl is not None else (TUBE_CVS if kind == "TUBE" else GROOVE_CVS))
     O = C + toff * Sd + noff * Nn
     return O[:, None, :] + radius * (tmpl[None, :, 0, None] * Sd[:, None, :] + tmpl[None, :, 1, None] * Nn[:, None, :])
 
 
-def fit_along(fr, tracks, tol, deg=5, max_spans=64):
+def fit_along(fr, tracks, tol, deg=5, max_spans=64, across=None):
     """Degree 5 along with the fewest uniform spans so that the surface is within tol of the exact sweep
     (the residuals of the section CV tracks, combined by the Bezier basis across). The end sections are
     exact. (knots, CVs, spans, dev)."""
@@ -158,7 +172,10 @@ def fit_along(fr, tracks, tol, deg=5, max_spans=64):
     N = len(ts)
     m, flat = tracks.shape[1], tracks.reshape(N, -1)
     vs = np.linspace(0.0, 1.0, 4 * m)
-    Bv = np.array([[math.comb(m - 1, j) * v ** j * (1 - v) ** (m - 1 - j) for j in range(m)] for v in vs])
+    if across is None:                  # one Bezier span across
+        Bv = np.array([[math.comb(m - 1, j) * v ** j * (1 - v) ** (m - 1 - j) for j in range(m)] for v in vs])
+    else:                               # (degree, knots) across, e.g. the periodic section
+        Bv = basis_matrix(across[1], across[0], vs)
     top = max(1, min(max_spans, (N - 2 - deg) // 2))
     cache = {}
 
@@ -189,8 +206,17 @@ def fit_along(fr, tracks, tol, deg=5, max_spans=64):
     return fit(hi)
 
 
-def tube_surface(fr, radius, kind, toff, noff, tol):
-    """The tube (kind TUBE) or groove (GROOVE) as a surface tuple: U along, V around. (surface, spans, dev)"""
+def tube_surface(fr, radius, kind, toff, noff, tol, periodic=None):
+    """The tube (kind TUBE) or groove (GROOVE) as a surface tuple: U along, V around. periodic = (V degree,
+    V spans, seam angle) for Alias' Periodic surface structure (Tube only). (surface, spans, dev)"""
+    if periodic and kind == "TUBE":
+        from . import sc
+        cvs, dv, kv = periodic_section(sc, int(periodic[0]), int(periodic[1]), float(periodic[2]))
+        tracks = _section_tracks(fr, radius, kind, toff, noff, cvs)
+        ku, Q, spans, dev = fit_along(fr, tracks, tol, across=(dv, kv))
+        surf = (5, dv, list(ku), kv, Q.shape[0], Q.shape[1], [tuple(map(float, q)) for q in Q.reshape(-1, 3)],
+                None)
+        return surf, spans, dev
     tracks = _section_tracks(fr, radius, kind, toff, noff)
     ku, Q, spans, dev = fit_along(fr, tracks, tol)
     dv = 7 if kind == "TUBE" else 5
@@ -443,7 +469,7 @@ def compute_build(sc, crv, S, spec):
     if S is not None:
         crv = on_surface(sc, crv, S, spec["tol"])
     fr = frames_free(sc, crv, spec["ext"]) if S is None else frames_on_surface(sc, S, crv, spec["ext"])
-    surf, spans, dev = tube_surface(fr, spec["radius"], spec["kind"], toff, noff, spec["tol"])
+    surf, spans, dev = tube_surface(fr, spec["radius"], spec["kind"], toff, noff, spec["tol"], spec.get("periodic"))
     contacts = None
     if spec.get("retrim") and S is not None:
         lines = offset_lines(sc, S, offset_frames(sc, S, crv, spec["ext"], spec["radius"], toff), spec["radius"],
@@ -499,6 +525,25 @@ class SURFCORE_OT_tube(bpy.types.Operator):
                                  description="Moves the tube along the surface normal")
     trim_type: EnumProperty(name="Trim Type", items=TRIM_TYPES, default="COS")
     history: BoolProperty(name="Create History", default=True)
+    periodic: BoolProperty(name="Periodic", default=False,
+                           description="Surface Structure (Tube): the section a smooth closed circle of the V degree "
+                                       "and spans, no seam kink (Alias 2027 option, off)")
+    seam_angle: FloatProperty(name="Seam Angle", default=0.0, min=-360.0, max=360.0,
+                              description="Turns the seam of the periodic section (the shape stays; Alias: 0)")
+    v_degree: bpy.props.IntProperty(name="V Degree", default=5, min=2, max=9,
+                                    description="Degree around the periodic section (Alias: 5)")
+    v_spans: bpy.props.IntProperty(name="V Spans", default=8, min=3, max=64,
+                                   description="Spans around the periodic section (Alias: 8)")
+
+    def draw(self, context):
+        lay = self.layout
+        for p in ("surface", "radius", "tangent_offset", "normal_offset", "trim_type", "history"):
+            lay.prop(self, p)
+        if self.surface == "TUBE":
+            lay.prop(self, "periodic")
+            if self.periodic:
+                for p in ("seam_angle", "v_degree", "v_spans"):
+                    lay.prop(self, p)
 
     @classmethod
     def poll(cls, context):
@@ -537,13 +582,15 @@ class SURFCORE_OT_tube(bpy.types.Operator):
                         "toff": self.tangent_offset, "noff": self.normal_offset, "ext": ext, "tol": tol}
                 tube_ob = None
                 if self.surface != "NONE":
+                    per = ([self.v_degree, self.v_spans, self.seam_angle]
+                           if self.periodic and self.surface == "TUBE" else None)
                     surf, spans, dev = tube_surface(fr, self.radius, self.surface, self.tangent_offset,
-                                                    self.normal_offset, tol)
+                                                    self.normal_offset, tol, per)
                     colls = list(so.users_collection) if so else list(crv.users_collection)
                     tube_ob = create_cage("Tube_srf", surf, colls)
                     rebuild_display(tube_ob)
                     if self.history:
-                        tube_ob[BUILD_KEY] = json.dumps(dict(spec, tool="TUBOFF", kind=self.surface))
+                        tube_ob[BUILD_KEY] = json.dumps(dict(spec, tool="TUBOFF", kind=self.surface, periodic=per))
                     made.append(tube_ob)
                     if dev > tol:
                         notes.append(f"along {spans} spans, deviation {dev:.3g}")
