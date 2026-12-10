@@ -582,8 +582,15 @@ fn smooth_points(points: Vec<P3>, factor: f64, iterations: usize) -> Vec<P3> {
     pts_out(&surfcore::ops::smooth_points(&pts_in(points), factor, iterations))
 }
 #[pyfunction]
-fn curve_fillet(a: CurveT, b: CurveT, radius: f64, normal: P3) -> PyResult<(CurveT, f64, f64)> {
-    let (c, ua, ub) = surfcore::ops::curve_fillet(&to_curve(a)?, &to_curve(b)?, radius, v3(normal)).map_err(err)?;
+#[pyo3(signature = (a, b, radius, normal, circular=false))]
+fn curve_fillet(a: CurveT, b: CurveT, radius: f64, normal: P3, circular: bool) -> PyResult<(CurveT, f64, f64)> {
+    let (ca, cb) = (to_curve(a)?, to_curve(b)?);
+    let (c, ua, ub) = if circular {
+        surfcore::ops::curve_fillet_circular(&ca, &cb, radius, v3(normal))
+    } else {
+        surfcore::ops::curve_fillet(&ca, &cb, radius, v3(normal))
+    }
+    .map_err(err)?;
     Ok((from_curve(&c), ua, ub))
 }
 #[pyfunction]

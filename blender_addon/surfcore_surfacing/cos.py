@@ -4,6 +4,7 @@ them in the surface's parameter space, so it lies exactly on the surface.
 
     click a surface        the first point (the surface becomes the one to draw on)
     click again            the next points (on the same surface)
+    middle / right click   the next point with the same U / the same V as the last one (Alias)
     Backspace              remove the last point
     Enter                  finish (the next click starts a new curve)
 
@@ -123,8 +124,9 @@ def rebuild(context, ob):
     ob[COS_KEY] = json.dumps({"surface": surf.name, "uv": [list(p) for p in uv]})
 
 
-def add_point(context, mouse):
-    """Click: a new point on the surface (a new curve when none is being drawn). Returns a message."""
+def add_point(context, mouse, axis="FREE"):
+    """Click: a new point on the surface (a new curve when none is being drawn). axis SAME_U / SAME_V (Alias: middle
+    / right click): the new point keeps the last point's U / V. Returns a message."""
     from .curveedit import new_curve
     from .surfedit import COS_KEY, sworld
     ob = building(context)
@@ -144,7 +146,12 @@ def add_point(context, mouse):
         for o in context.selected_objects:
             o.select_set(False)
         return None
-    ob[UV_KEY] = list(ob[UV_KEY]) + [u, v]
+    flat = list(ob[UV_KEY])
+    if axis == "SAME_U":
+        u = flat[-2]
+    elif axis == "SAME_V":
+        v = flat[-1]
+    ob[UV_KEY] = flat + [u, v]
     rebuild(context, ob)
     return None
 
@@ -167,13 +174,17 @@ class SURFCORE_OT_cos_point(bpy.types.Operator):
     bl_idname = "surfcore.cos_point"
     bl_label = "Curve on Surface Point"
     bl_options = {'REGISTER', 'UNDO'}
+    axis: EnumProperty(items=[("FREE", "Free", "The clicked point"),
+                              ("SAME_U", "Same U", "Alias' middle click: the last point's U"),
+                              ("SAME_V", "Same V", "Alias' right click: the last point's V")],
+                       default="FREE", options={'HIDDEN', 'SKIP_SAVE'})
 
     def invoke(self, context, event):
         if context.area is None or context.area.type != 'VIEW_3D':
             return {'PASS_THROUGH'}
         if context.mode != 'OBJECT':
             bpy.ops.object.mode_set(mode='OBJECT')
-        msg = add_point(context, (event.mouse_region_x, event.mouse_region_y))
+        msg = add_point(context, (event.mouse_region_x, event.mouse_region_y), self.axis)
         if msg:
             self.report({'WARNING'}, msg)
             return {'CANCELLED'}
@@ -216,7 +227,8 @@ class SURFCORE_TL_cos(bpy.types.WorkSpaceTool):
     bl_context_mode = 'OBJECT'
     bl_idname = "surfcore.cos_tool"
     bl_label = "New Curve on Surface"
-    bl_description = "Click points on a surface: the curve lies on it. Backspace: remove last. Enter: finish"
+    bl_description = ("Click points on a surface: the curve lies on it. Middle / right click: the same U / V as the "
+                      "last point. Backspace: remove last. Enter: finish")
     bl_icon = "ops.curve.draw"
     bl_widget = None
     bl_keymap = (
@@ -224,8 +236,8 @@ class SURFCORE_TL_cos(bpy.types.WorkSpaceTool):
         ("surfcore.cos_key", {"type": 'BACK_SPACE', "value": 'PRESS'}, {"properties": [("action", 'BACK')]}),
         ("surfcore.cos_key", {"type": 'RET', "value": 'PRESS'}, {"properties": [("action", 'NEXT')]}),
         ("surfcore.cos_key", {"type": 'NUMPAD_ENTER', "value": 'PRESS'}, {"properties": [("action", 'NEXT')]}),
-        ("surfcore.noop", {"type": 'MIDDLEMOUSE', "value": 'PRESS'}, None),
-        ("surfcore.noop", {"type": 'RIGHTMOUSE', "value": 'PRESS'}, None),
+        ("surfcore.cos_point", {"type": 'MIDDLEMOUSE', "value": 'PRESS'}, {"properties": [("axis", 'SAME_U')]}),
+        ("surfcore.cos_point", {"type": 'RIGHTMOUSE', "value": 'PRESS'}, {"properties": [("axis", 'SAME_V')]}),
     )
 
     def draw_settings(context, layout, tool):
@@ -241,7 +253,7 @@ def prompt(context):
     from .surfedit import COS_KEY
     n = len(ob[UV_KEY]) // 2
     return (f"New Curve on Surface ({json.loads(ob[COS_KEY])['surface']}): click point {n + 1}   "
-            "Enter: finish   Backspace: remove last")
+            "Middle / right click: same U / V   Enter: finish   Backspace: remove last")
 
 
 CLASSES = (SurfcoreCosSettings, SURFCORE_OT_cos_point, SURFCORE_OT_cos_key)

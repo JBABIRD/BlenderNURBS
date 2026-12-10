@@ -198,3 +198,16 @@ fn curve_fillet_matches_alias_2027_1() {
         }
     }
 }
+
+#[test]
+fn curve_fillet_circular_on_the_circle() {
+    // Section Type G1 Circular: the contacts where the circle of the radius touches the lines, the middle on it
+    let a = NurbsCurve::bezier(vec![v(100.0, 0.0, 0.0), v(0.0, 0.0, 0.0)]).unwrap();
+    let b = NurbsCurve::bezier(vec![v(0.0, 0.0, 0.0), v(0.0, 100.0, 0.0)]).unwrap();
+    let (arc, _, _) = surfcore::ops::curve_fillet_circular(&a, &b, 5.0, v(0.0, 0.0, 1.0)).unwrap();
+    assert!(arc.points[0].distance(v(5.0, 0.0, 0.0)) < 1e-6, "{:?}", arc.points[0]);
+    assert!(arc.points[5].distance(v(0.0, 5.0, 0.0)) < 1e-6);
+    let (u0, u1) = arc.domain();
+    let m = arc.point(0.5 * (u0 + u1));
+    assert!((m.distance(v(5.0, 5.0, 0.0)) - 5.0).abs() < 1e-9, "{m:?}");
+}
