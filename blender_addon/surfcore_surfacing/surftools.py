@@ -678,7 +678,7 @@ def _compute(spec):
             note = "; ".join(x for x in (note, "one rail: only the first generation curve is used") if x)
         return S, note
     if tool == "PROFILE":
-        return _profile_piece(sc, curves, spec), ""
+        return _profile_piece(sc, curves, spec, surfs), ""
     if tool == "MIRROR":                        # Symmetric Modeling with history (surfedit.py)
         from .importing import TRIM_KEY
         from .surfedit import mirror_surface
@@ -716,6 +716,10 @@ def _compute(spec):
                                 ex["tol"])
         return S, ""
     if tool == "FLANGE":
+        if "edge" in spec:                      # Multi-Surface Draft Type Normal from a surface edge
+            from .edges import edge_curve
+            return sc.surface_flange(edge_curve(surfs[0], spec["edge"]), surfs[0], spec["angle"], spec["length"],
+                                     spec["side"]), ""
         return sc.surface_flange(curves[0], surfs[0], spec["angle"], spec["length"], spec["side"]), ""
     if tool == "FFLANGE":
         return _fillet_flange(sc, curves[0], surfs[0], spec), ""
@@ -887,13 +891,18 @@ def _piece_of(sc, S, direction, joints, k):
     return S
 
 
-def _profile_piece(sc, curves, spec):
+def _profile_piece(sc, curves, spec, surfs=None):
     """Alias Profile: the profile set swept along the path chain (Natural orientation: the
     profile rides on the path's rotation-minimizing frame), one surface per profile curve and
     path curve (Alias: Multiple surfaces)."""
     n = spec.get("profiles", 1)
     prof, pj = _join_chain(sc, curves[:n])
     path, qj = _join_chain(sc, curves[n:])
+    if spec.get("orientation") == "SURFACE_NORMAL" and surfs:
+        prof = _profile_on_path_start(sc, prof, path, "RADIAL")
+        S = _profile_surface_normal(sc, prof, path, surfs[0], spec.get("tol", 1e-5))
+        i, j = spec.get("piece", (0, 0))
+        return _transposed(_piece_of(sc, _piece_of(sc, S, "u", pj, i), "v", qj, j))
     if spec.get("rule") == "ALIAS2027B":        # v0.222.0: the profile placed where the path crosses its plane
         prof = _profile_on_path_start(sc, prof, path, spec.get("frame", "RADIAL"))
         if spec.get("frame") == "PARALLEL" and prof[3] is None and path[3] is None:
@@ -985,6 +994,67 @@ def _profile_anchor(sc, prof, path):
         else:
             a = m1
     return 0.5 * (a + b)
+
+
+def _profile_surface_normal(sc, prof, path, S, tol):
+    """Profile with Profile Orientation Surface Normal (Alias 2027 help, not compared in Alias): the profile's
+    frame follows the normal of the surface S at the path's closest point (tangent, the normal made square to it,
+    their cross product), the profile held in that frame as it is at the path's start; every CV track fitted in the
+    path's degree (at least 3), spans halved until within 5 x tol. Laid out as surface_rail1's (U the profile,
+    V the path)."""
+    from .fflange import _basis, _fit_tracks, halving_spans
+    if prof[3] is not None:
+        raise ValueError("Surface Normal: a rational profile is not supported")
+    Q = np.array(prof[2], float)
+    deg, kn = path[0], path[1]
+    ta, tb = float(kn[deg]), float(kn[-deg - 1])
+
+    def frame(t):
+        d = sc.curve_eval(path, t, 1)
+        X = np.array(d[0], float)
+        T = np.array(d[1], float)
+        T /= np.linalg.norm(T)
+        cu, cv, _d = sc.surface_closest(S, tuple(map(float, X)))
+        nrm = np.array(sc.surface_eval(S, [(cu, cv)])[1][0], float)
+        r = nrm - T * float(T @ nrm)
+        if np.linalg.norm(r) < 1e-12:
+            raise ValueError("Surface Normal: the path runs along the surface normal")
+        r /= np.linalg.norm(r)
+        return X, np.column_stack([T, r, np.cross(T, r)])
+
+    X0, F0 = frame(ta)
+    L0 = F0.T @ (Q - X0).T                      # the profile in the start frame
+    table = {}
+
+    def rows_at(xs):
+        for x in xs:
+            x = round(float(x), 12)
+            if x not in table:
+                Xk, Fk = frame(ta + (tb - ta) * x)
+                table[x] = (Fk @ L0).T + Xk
+
+    du = max(deg, 3)
+    rows_at(np.linspace(0.0, 1.0, 41))
+
+    def fit(inner):
+        b = [0.0] + list(inner) + [1.0]
+        for b0, b1 in zip(b[:-1], b[1:]):
+            rows_at(np.linspace(b0, b1, du + 4))
+        ps = sorted(table)
+        T = np.array([table[x] for x in ps])
+        knots, C = _fit_tracks(np.array(ps), T, inner, du)
+        A = _basis(knots, du, ps)
+        dev = np.max(np.linalg.norm(np.einsum('ij,jkl->ikl', A, C) - T, axis=2), axis=1)
+        idx = np.clip(np.searchsorted(b, ps, side="right") - 1, 0, len(b) - 2)
+        return knots, C, [float(dev[idx == i].max()) if np.any(idx == i) else 0.0 for i in range(len(b) - 1)]
+
+    inner, _log = halving_spans(lambda inn: fit(inn)[2], 5.0 * tol, 128)
+    knots, C, _e = fit(inner)
+    # the domain of the path, so that the path's joints split the pieces where they are
+    kn_path = [ta + (tb - ta) * float(k) for k in knots]
+    along = (du, prof[0], kn_path, list(prof[1]), len(C), len(Q), [tuple(map(float, q)) for row in C for q in row],
+             None)
+    return _transposed(along)
 
 
 def _profile_on_path_start(sc, prof, path, frame):
@@ -1859,6 +1929,10 @@ class SURFCORE_OT_profile(_CurveTool, bpy.types.Operator):
 
     profiles: IntProperty(name="Profile curves", default=1, min=1, max=32,
                           description="How many of the picked curves (the first ones) form the profile; the rest is the path")
+    orientation: EnumProperty(name="Profile Orientation", default="NATURAL", items=[
+        ("NATURAL", "Natural", "The frame set only by Frame Travel (Alias 2027's default)"),
+        ("SURFACE_NORMAL", "Surface Normal", "The frame follows the normal of the picked surface at the path's "
+                                             "closest point (pick the surface too)")])
     frame_travel: EnumProperty(name="Frame travel", default="RADIAL",
                                items=[("RADIAL", "Radial", "Alias' default: the profile turns with the path (rotation-minimizing frame)"),
                                       ("PARALLEL", "Parallel", "The profile keeps its orientation: translated along the path")],
@@ -1873,7 +1947,7 @@ class SURFCORE_OT_profile(_CurveTool, bpy.types.Operator):
 
     def draw(self, context):
         lay = self.layout
-        for p in ("profiles", "frame_travel", "explicit_control"):
+        for p in ("profiles", "orientation", "frame_travel", "explicit_control"):
             lay.prop(self, p)
         if self.explicit_control:
             for p in ("u_degree", "v_degree", "max_spans"):
@@ -1893,7 +1967,16 @@ class SURFCORE_OT_profile(_CurveTool, bpy.types.Operator):
             ex = {"explicit": {"u_degree": self.u_degree, "v_degree": self.v_degree, "max_spans": self.max_spans,
                                "tol": tol}}
         groups = [[cs[0], i, j] for i in range(self.profiles) for j in range(npath)]
-        return self.run(context, lambda g: {"tool": "PROFILE", "rule": "ALIAS2027B", "curves": names,
+        extra = {}
+        if self.orientation == "SURFACE_NORMAL":
+            ss = _input_surfaces(context)
+            if not ss:
+                self.report({'INFO'}, "Profile Orientation Surface Normal: pick the surface too")
+                return {'CANCELLED'}
+            sc_ = context.scene
+            extra = {"orientation": "SURFACE_NORMAL", "surfaces": [ss[0].name],
+                     "tol": max(float(getattr(sc_, "surfcore_tol_position", 1e-5)), 1e-9) / sc_.unit_settings.scale_length}
+        return self.run(context, lambda g: {**extra, "tool": "PROFILE", "rule": "ALIAS2027B", "curves": names,
                                             "profiles": self.profiles, "frame": self.frame_travel,
                                             "piece": [g[1], g[2]], **ex}, "profile", groups)
 
@@ -2016,6 +2099,10 @@ class SURFCORE_OT_draft(_CurveTool, bpy.types.Operator):
     """Draft: a surface leaving each picked curve at a draft angle to the pull direction"""
     bl_idname = "surfcore.draft"
     bl_label = "Draft"
+    draft_type: EnumProperty(name="Type", items=[
+        ("DRAFT", "Draft", "Along the pull direction (Alias' default)"),
+        ("NORMAL", "Normal", "Along the normal of the surface under a curve on surface or a picked surface edge; "
+                             "the angle tilts it")], default="DRAFT")
     pull: EnumProperty(name="Pull direction", items=AXES + [
         ("VIEW", "View", "Toward the viewer, as the view was when the tool started"),
         ("VECTOR", "Vector", "The vector below (Alias' pull vector, default 0 0 1)")], default="Z")
@@ -2044,9 +2131,11 @@ class SURFCORE_OT_draft(_CurveTool, bpy.types.Operator):
 
     def draw(self, context):
         lay = self.layout
-        for p in ("pull", "pull_vector", "angle", "flip_angle", "length", "length_mode", "flip", "double_sided",
-                  "single_surface", "explicit_control"):
+        for p in ("draft_type", "pull", "pull_vector", "angle", "flip_angle", "length", "length_mode", "flip",
+                  "double_sided", "single_surface", "explicit_control"):
             if p == "pull_vector" and self.pull != "VECTOR" or p == "single_surface" and not self.double_sided:
+                continue
+            if self.draft_type == "NORMAL" and p in ("pull", "pull_vector", "single_surface", "explicit_control"):
                 continue
             lay.prop(self, p)
         if self.explicit_control:
@@ -2061,6 +2150,8 @@ class SURFCORE_OT_draft(_CurveTool, bpy.types.Operator):
             self.report({'INFO'}, "Pick curves, or surface edges (Pick > Edge or the Round tool)")
             return {'CANCELLED'}
         flip = -1.0 if self.flip else 1.0
+        if self.draft_type == "NORMAL":
+            return self._normal(context, cs, edges, flip)
         if self.pull == "VIEW":
             from .curveedit import view_axis
             pull = list(view_axis(self, context))
@@ -2102,6 +2193,39 @@ class SURFCORE_OT_draft(_CurveTool, bpy.types.Operator):
         return self.run(context, sp, "draft", groups)
 
 
+def _draft_normal(self, context, cs, edges, flip):
+    """Multi-Surface Draft Type Normal (Alias 2027 help, not compared in Alias): the core's flange along the surface
+    normal under a curve on surface or a picked edge, the draft angle tilting it (flange angle 90 - angle); Double
+    Sided adds the one against the normal. Free curves are refused (Alias: Flange from Curve off)."""
+    from .surfedit import COS_KEY
+    ang = -self.angle if self.flip_angle else self.angle
+    length = self.length
+    if self.length_mode == "PROJECTED":
+        length = self.length / max(math.cos(math.radians(ang)), 1e-6)
+    signs = (1.0, -1.0) if self.double_sided else (1.0,)
+    groups, free = [], []
+    for c in cs:
+        so = bpy.data.objects.get(json.loads(c[COS_KEY]).get("surface", "")) if COS_KEY in c else None
+        if so is None:
+            free.append(c.name)
+            continue
+        groups += [[c, so, sg] for sg in signs]
+    groups += [[bpy.data.objects[n], e, sg] for n, e in edges for sg in signs]
+    if not groups:
+        self.report({'INFO'}, "Draft Type Normal: pick curves on surface or surface edges (free curves: Type Draft)")
+        return {'CANCELLED'}
+
+    def spec_for(g):
+        sp = {"tool": "FLANGE", "angle": g[-1] * (90.0 - ang), "length": length, "side": flip}
+        if isinstance(g[1], str):
+            return {**sp, "curves": [], "surfaces": [g[0].name], "edge": g[1]}
+        return {**sp, "curves": [g[0].name], "surfaces": [g[1].name]}
+    r = self.run(context, spec_for, "draft", groups)
+    if free:
+        self.report({'INFO'}, f"Draft Type Normal: free curves skipped ({', '.join(free)})")
+    return r
+
+
 def _draft_single(Sa, Sb):
     """Multi-Surface Draft, Double Sided with Single Surface (Alias 2027 help, not compared in Alias): the two drafts
     share the curve and their rulings lie on one line, so one surface runs from the far edge of the second to the
@@ -2119,6 +2243,9 @@ def _draft_single(Sa, Sb):
         P = np.stack([B[1], A[1]], axis=0)
         return (1, dv, [0.0, 0.0, 1.0, 1.0], list(kv), 2, nv, [tuple(map(float, q)) for q in P.reshape(-1, 3)], None)
     raise ValueError("Single Surface: the drafts are not ruled from the curve")
+
+
+SURFCORE_OT_draft._normal = _draft_normal
 
 
 def _edge_draft_side(ob, edge, pull):

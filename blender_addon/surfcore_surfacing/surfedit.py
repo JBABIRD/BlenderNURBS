@@ -1285,6 +1285,8 @@ class SURFCORE_OT_surface_detach(_SEdit, bpy.types.Operator):
     bl_label = "Detach"
     direction: EnumProperty(name="Direction", items=[("U", "U", ""), ("V", "V", "")], default="U")
     at: FloatProperty(name="At (0..1)", default=0.5, min=0.001, max=0.999)
+    keep_originals: BoolProperty(name="Keep Originals", default=False,
+                                 description="The original stays and both pieces are new surfaces (Alias: off)")
 
     def execute(self, context):
         made = []
@@ -1295,10 +1297,17 @@ class SURFCORE_OT_surface_detach(_SEdit, bpy.types.Operator):
             deg, k = (S[0], S[2]) if self.direction == "U" else (S[1], S[3])
             if _is_periodic((deg, k, None, None)):
                 lo, hi = _range(k, deg)
-                replace_surface(o, surface_detach_periodic(S, self.direction, lo + self.at * (hi - lo)))
+                opened = surface_detach_periodic(S, self.direction, lo + self.at * (hi - lo))
+                if self.keep_originals:
+                    made.append(new_surface(context, o.name + " part", opened, o))
+                else:
+                    replace_surface(o, opened)
                 return
             a, b = surface_detach(S, self.direction, self.at)
-            replace_surface(o, a)
+            if self.keep_originals:             # Alias option (off): the original stays, both pieces are new
+                made.append(new_surface(context, o.name + " part", a, o))
+            else:
+                replace_surface(o, a)
             made.append(new_surface(context, o.name + " part", b, o))
         r = self.each(context, fn)
         return r
@@ -1784,16 +1793,53 @@ class SURFCORE_OT_smooth_hull(_SEdit, bpy.types.Operator):
     bl_label = "Smooth Hull"
     factor: FloatProperty(name="Factor", default=0.5, min=0.0, max=1.0)
     iterations: IntProperty(name="Iterations", default=1, min=1, max=100)
+    smooth_u: BoolProperty(name="Smooth U", default=True, description="Relax the CVs along U (Alias option)")
+    smooth_v: BoolProperty(name="Smooth V", default=True, description="Relax the CVs along V (Alias option)")
+    fixed_edges: BoolProperty(name="Fixed Edges", default=True,
+                              description="The boundary CVs stay; off: they are relaxed along the edge (the corners "
+                                          "stay)")
+    keep_originals: BoolProperty(name="Keep Originals", default=False,
+                                 description="The smoothed surface is a new one; the original stays (Alias option)")
 
     def execute(self, context):
+        made = []
+        if not (self.smooth_u or self.smooth_v):
+            self.report({'INFO'}, "Smooth: switch on Smooth U or Smooth V")
+            return {'CANCELLED'}
+
+        def relax(H):
+            avg, n = np.zeros_like(H), 0
+            if self.smooth_u:                   # neighbours along U (the first index)
+                avg[1:-1] += (H[:-2] + H[2:]) / 2
+                n += 1
+            if self.smooth_v:
+                avg[:, 1:-1] += (H[:, :-2] + H[:, 2:]) / 2
+                n += 1
+            out = H.copy()
+            if self.smooth_u and self.smooth_v:
+                out[1:-1, 1:-1] = avg[1:-1, 1:-1] / 2
+            elif self.smooth_u:
+                out[1:-1, :] = avg[1:-1, :]
+            else:
+                out[:, 1:-1] = avg[:, 1:-1]
+            if self.fixed_edges:                # the boundary rows / columns stay
+                out[0], out[-1], out[:, 0], out[:, -1] = H[0], H[-1], H[:, 0], H[:, -1]
+            else:                               # relaxed along the edge only, the corners stay
+                for e in (0, -1):
+                    out[e, 1:-1] = (H[e, :-2] + H[e, 2:]) / 2 if self.smooth_v else H[e, 1:-1]
+                    out[1:-1, e] = (H[:-2, e] + H[2:, e]) / 2 if self.smooth_u else H[1:-1, e]
+                    out[e, 0], out[e, -1] = H[e, 0], H[e, -1]
+            return out
+
         def fn(o):
             s = sworld(o)
             H = _hull(s)
             for _ in range(self.iterations):
-                avg = H.copy()
-                avg[1:-1, 1:-1] = (H[:-2, 1:-1] + H[2:, 1:-1] + H[1:-1, :-2] + H[1:-1, 2:]) / 4
-                H = H + (avg - H) * self.factor
-            replace_surface(o, _with_hull(s, H))
+                H = H + (relax(H) - H) * self.factor
+            if self.keep_originals:
+                made.append(new_surface(context, o.name + "_smooth", _with_hull(s, H), o))
+            else:
+                replace_surface(o, _with_hull(s, H))
         return self.each(context, fn)
 
 
