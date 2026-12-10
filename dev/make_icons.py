@@ -443,6 +443,14 @@ def _blend_dissociate(ic):
     ic.line([(24, 56), (28, 60)], FG, 2.4)
 
 
+@icon("Accelerated Surface")
+def _accel(ic):
+    ic.poly([(4, 52), (34, 52), (34, 40), (4, 40)], DIM, 2.0, fill=SRF)            # the base surface
+    pts = bez((34, 46), (46, 46), (54, 34), (58, 10))
+    ic.line(pts, CRV, 3.6)                                                         # the section leaving it
+    ic.line([(34, 40), (34, 52)], FG, 3.0)                                        # the curve on surface
+
+
 @icon("Blend Curve Planarize")
 def _blend_planarize(ic):
     ic.line([(4, 44), (20, 30), (60, 30), (44, 44), (4, 44)], DIM, 2.4)       # the reference plane, in perspective

@@ -1,13 +1,13 @@
 # Surfcore tool status
 
-Every tool of the Alias-style palette and the foundations, 253 in all, as of **v0.251.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
+Every tool of the Alias-style palette and the foundations, 254 in all, as of **v0.252.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
 
 ![status of all tools](status/summary.svg)
 
 | Scale | Meaning | Tools |
 |---|---|---|
 | 🟢 | Built and checked | 95 |
-| 🟩 | Prototype, smoke-tested | 70 |
+| 🟩 | Prototype, smoke-tested | 71 |
 | 🟨 | Built, not in the catalogue | 0 |
 | 🟧 | Partly built | 87 |
 | 🟥 | Not built | 1 |
@@ -254,11 +254,11 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟢 | Set Planar | 0.197.0 | [SET_PLANAR_2027.md](../alias_check/SET_PLANAR_2027.md) | Set Planar (v0.30.1, alias_check/SET_PLANAR_2027.md): a trimmed degree 1 x 1 plane on the curves' bounding rectangle, as Alias (checked on a circle). v0.197.0 (Alias 2027.1 over the MCP): the rectangle grown by 0.5 % on each side, v along world Y projected into the plane, the ... |
 | 🟢 | Bevel | 0.242.0 | [BEVEL_2027.md](../alias_check/BEVEL_2027.md) | Bevel (v0.53.0; as Alias 2027.1 since v0.194.0, alias_check/BEVEL_2027.md): Sides Double / Single, Corner Type Arc / Line, Front / Back Cap, Bevel Width 1 mm, Bevel Depth 1 mm, Bevel Extrusion Depth 10 mm. A front bevel from the curve out to the outline offset by the width, ... |
 | 🟢 | Revolve |  |  | Revolve (Alias defaults), |
-| 🟢 | Skin |  |  | Skin (checked in Alias): ruled surfaces between neighbouring curves by default; one smooth surface with "Multiple surfaces" off. |
+| 🟢 | Skin | 0.252.0 |  | Skin (checked in Alias): ruled surfaces between neighbouring curves by default; one smooth surface with "Multiple surfaces" off. v0.252.0 (Alias 2027 help): Surface Structure Open (default) / Closed (three or more curves: also a skin from the last curve back to the first; ... |
 | 🟢 | Rail Surface | 0.107.0 | [RAIL_2027.md](../alias_check/RAIL_2027.md) | Rail Surface: one generation curve on one rail, or one or two between two rails. Checked in Alias (alias_check/RAIL_2027.md): one and two rails identical to 4 decimals. Alias' default is 2 rails; Surfcore takes the rail count from the picks. Rational rails (arcs) not checked. ... |
 | 🟢 | Extrude |  |  | Extrude, |
 | 🟧 | Profile | 0.240.0 | [PROFILE_2027.md](../alias_check/PROFILE_2027.md) | Profile (v0.19.3; v0.211.0 as Alias 2027.1, alias_check/PROFILE_2027.md): profile curves swept along a path chain, one surface per profile and path curve, inputs' degrees and spans as Alias, U along the path. Five planar paths compared CV by CV: 2 and 3 spans exact ... |
-| 🟢 | Square | 0.89.0 |  | Square. Extrude (v0.89.0, user request, not in Alias): Angle and Tilt Toward tilt the extrusion away from the direction (a sheared extrusion; the height along the direction stays the Distance, the end shifts by Distance x tan(Angle)); Angle 0 = Alias. |
+| 🟢 | Square | 0.252.0 |  | Square. Revolve v0.252.0 (Alias 2027 help): Axis Options Local (default, the curve's pivot) / Global (the origin, or the construction plane's origin and axes), Segments (the sweep in surfaces of equal angle, Alias default 1), Pitch (a helix: each CV row lifted along the axis ... |
 | 🟢 | 4 Point Surface | 0.91.0 |  | 4 Point Surface (v0.91.0, user request, not an Alias tool; palette Surfaces after Square): click four corners with LMB (snapping as the curve tools: Ctrl points, Ctrl+Alt curves, Alt grid; Backspace removes the last, Esc cancels); the bilinear patch through them, 1 x 1 spans, ... |
 | 🟧 | Multi Blend | 0.86.0 | [MULTI_BLEND_2027.md](../alias_check/MULTI_BLEND_2027.md) | Multi Blend (Alias' defaults: degree 3 x 3, G1 tolerance 0.1 degree, Chain Select on). Four sides (v0.60.0): pick the four surfaces around the hole (the edges facing it are used) or four edges with Pick > Edge; the Square surface through the edges is the start, all inner CVs ... |
 | 🟢 | Surface Fillet | 0.158.0 | [FILLET_2027.md](../alias_check/FILLET_2027.md) | Surface Fillet: Alias' default G1 Tangent section (Center Radius 5 mm, Form Factor 0.5; shape table measured in Alias; since v0.152.0 the section shape follows each section's corner angle, from 805 sections read over the Alias API, form factor 0.1 .. 2.0) and G1 Circular ... |
@@ -279,6 +279,7 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟧 | Surface From Mesh | 0.38.0 |  | Surface From Mesh (v0.38.0): fits a degree 3 x 3 surface to a mesh (Edit Mode: the selected faces) by least squares over its best-fit plane, the fewest uniform spans within 0.1 mm (at most what the points carry), trimmed to the area's border; a 64-segment sphere cap gives 4 x ... |
 | 🟧 | Surface Offset | 0.235.0 | [OFFSET_2027.md](../alias_check/OFFSET_2027.md) | Surface Offset (v0.33.0): keeps the surface's degrees and knots and refines spans only while the deviation is above the tolerance (as Alias' curve offset; defaults 5 mm, 0.1 mm taken from the curve offset window); a 2 x 1-span test patch gives 4 x 1 spans within 0.02 mm (the ... |
 | 🟧 | Variable Surface Offset | 0.42.0 |  | Variable Surface Offset (v0.42.0): a distance per corner (options window), bilinear between them, with the surface offset's fit (degrees and knots kept, spans as the tolerance needs); history. Alias sets the corners with manipulators; not compared. |
+| 🟩 | Accelerated Surface | 0.252.0 |  | Accelerated Surface (v0.252.0, accelsurf.py, palette Surfaces after Variable Surface Offset; built from the Alias 2027 help page, not compared in Alias): pick a curve on surface; the surface leaves it G1 / G2 (default) / G3 continuous with the surface (degree 2 / 3 / 4 ... |
 
 </details>
 

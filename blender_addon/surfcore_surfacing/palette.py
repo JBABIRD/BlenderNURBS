@@ -206,6 +206,7 @@ SURFACES = [
     ("-",),
     ("Surface Offset", "surfcore.surface_offset", {}),
     ("Variable Surface Offset", "surfcore.variable_offset", {}),
+    ("Accelerated Surface", "surfcore.accelerated_surface", {}),
 ]
 
 SURFACE_EDIT = [
@@ -318,7 +319,7 @@ ALIAS_IDS = {
     "Insert": "Insert", "ObjectSymmetric": "Symmetric Modeling", "Align": "Align",
     "SymAlign": "Symmetry Plane Align", "OffsetHistory": "Offset", "Close": "Close", "SmoothTool": "Smooth",
     "SetFace": "Set Planar", "Birail_I": "Rail Surface", "SurfaceFillet": "Surface Fillet",
-    "FreeformBlend": "Freeform Blend", "FilletFlange": "Fillet Flange", "TubeFlange": "Tube Flange",
+    "AcceleratedSurface": "Accelerated Surface", "FreeformBlend": "Freeform Blend", "FilletFlange": "Fillet Flange", "TubeFlange": "Tube Flange",
     "TubularOffset": "Tubular Offset", "Round": "Round", "MSDraft": "Multi-Surface Draft",
     "BallCorner": "Ball Corner", "CornerBlend": "Corner Blend", "SurfaceOffsetTool": "Surface Offset",
     "ShellStitch": "Shell Stitch", "HullPlanarize": "Planarize Hull", "RebuildSurface": "Rebuild Surface",
