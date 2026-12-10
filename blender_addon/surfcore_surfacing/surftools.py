@@ -761,6 +761,9 @@ def _compute(spec):
     if tool == "BALLCORNER":                    # Ball Corner (ballcorner.py)
         from .ballcorner import compute_build as ball_corner_build
         return ball_corner_build(sc, surfs, spec)
+    if tool == "ACCEL":                         # Accelerated Surface (accelsurf.py)
+        from .accelsurf import compute_build as accel_build
+        return accel_build(sc, curves, surfs, spec)
     if tool == "FILLETFLANGE":
         from .fflange import compute_build as fillet_flange_build
         return fillet_flange_build(sc, curves, surfs, spec)
@@ -800,8 +803,11 @@ def _compute(spec):
     if tool == "EXTRUDE":
         return sc.surface_extrude(curves[0], tuple(spec["vector"])), ""
     if tool == "REVOLVE":
-        return sc.surface_revolve(curves[0], tuple(spec["origin"]), tuple(spec["axis"]), spec["sweep"],
-                                  spec["degree"], spec["spans"]), ""
+        S = sc.surface_revolve(curves[0], tuple(spec["origin"]), tuple(spec["axis"]), spec["sweep"],
+                               spec["degree"], spec["spans"])
+        if spec.get("start", 0.0) or spec.get("pitch", 0.0):
+            S = _revolve_segment(S, spec)
+        return S, ""
     if tool == "SKIN":
         return sc.surface_skin(curves), ""
     if tool == "SQUARE":
@@ -1436,6 +1442,28 @@ AXES = [("X", "X", ""), ("Y", "Y", ""), ("Z", "Z", "")]
 VEC = {"X": (1.0, 0.0, 0.0), "Y": (0.0, 1.0, 0.0), "Z": (0.0, 0.0, 1.0)}
 
 
+def _revolve_segment(S, spec):
+    """Revolve Segments / Pitch (Alias): the segment turned by its start angle about the axis and, with a pitch,
+    lifted along the axis by pitch x angle / 360 (linear in the sweep parameter: exact at the Greville points)."""
+    du, dv, ku, kv, nu, nv, pts, w = S
+    o = np.array(spec["origin"], dtype=np.float64)
+    a = np.array(spec["axis"], dtype=np.float64)
+    a /= np.linalg.norm(a) or 1.0
+    th = np.radians(spec.get("start", 0.0))
+    K = np.array([[0, -a[2], a[1]], [a[2], 0, -a[0]], [-a[1], a[0], 0]])
+    R = np.eye(3) + np.sin(th) * K + (1 - np.cos(th)) * (K @ K)
+    P = (np.asarray(pts, dtype=np.float64) - o) @ R.T + o
+    pitch = float(spec.get("pitch", 0.0))
+    if pitch:
+        kv_ = [float(x) for x in kv]
+        g = np.array([sum(kv_[j + 1:j + dv + 1]) / dv for j in range(nv)])
+        g = (g - kv_[0]) / ((kv_[-1] - kv_[0]) or 1.0)
+        ang = spec.get("start", 0.0) + g * spec["sweep"]
+        lift = pitch * ang / 360.0
+        P = P + np.tile(lift, nu)[:, None] * a[None, :]
+    return (du, dv, ku, kv, nu, nv, [tuple(map(float, p)) for p in P], w)
+
+
 class _CurveTool:
     bl_options = {'REGISTER', 'UNDO'}
     need = 1
@@ -1528,22 +1556,48 @@ class SURFCORE_OT_revolve(_CurveTool, bpy.types.Operator):
     bl_idname = "surfcore.revolve"
     bl_label = "Revolve"
 
+    axis_space: EnumProperty(name="Axis Options", items=[
+        ("LOCAL", "Local", "The axis through the curve's pivot (Alias' default)"),
+        ("GLOBAL", "Global", "The axis through the origin (the construction plane's, when one is set)")],
+        default="LOCAL")
     axis: EnumProperty(name="Axis", items=AXES, default="X")
-    sweep: FloatProperty(name="Sweep Angle", default=360.0, min=-360.0, max=360.0)
+    sweep: FloatProperty(name="Sweep Angle", default=360.0, min=-3600.0, max=3600.0,
+                         description="The total angle (above 360 only with a Pitch: a spring)")
+    segments: IntProperty(name="Segments", default=1, min=1, max=64,
+                          description="Surfaces the sweep is divided into, each the same angle (Alias: 1)")
     degree: IntProperty(name="Degree", default=5, min=1, max=9)
-    spans: IntProperty(name="Spans", default=1, min=1, max=64)
+    spans: IntProperty(name="Spans", default=1, min=1, max=64, description="Spans per segment")
+    pitch: FloatProperty(name="Pitch", default=0.0, unit='LENGTH',
+                         description="Displacement along the axis per full revolution (a helix; Alias: 0)")
 
     def execute(self, context):
         curves = _input_curves(context)
         if not curves:
             self.report({'INFO'}, "Pick one or more curves first")
             return {'CANCELLED'}
+        if abs(self.sweep) > 360.0 + 1e-9 and not self.pitch:
+            self.report({'INFO'}, "Revolve: a sweep above 360 degrees needs a Pitch (Alias)")
+            return {'CANCELLED'}
+        n = max(1, self.segments, int(np.ceil(abs(self.sweep) / 360.0 - 1e-9)))   # a segment turns 360 at most
+        axis = np.array(VEC[self.axis], dtype=np.float64)
+        origin0 = np.zeros(3)
+        if self.axis_space == "GLOBAL":
+            from .evaluate import cplane
+            cp = cplane(context.scene)
+            if cp is not None:                  # Alias: the construction plane's origin and axes
+                M = np.array(list(context.scene["sc_cplane"]), dtype=np.float64).reshape(4, 4)
+                origin0 = M[:3, 3]
+                axis = M[:3, :3] @ axis
+                axis /= np.linalg.norm(axis) or 1.0
 
         def spec_for(grp):
-            o = grp[0]
-            return {"tool": "REVOLVE", "curves": [o.name], "origin": list(o.matrix_world.translation),
-                    "axis": list(VEC[self.axis]), "sweep": self.sweep, "degree": self.degree, "spans": self.spans}
-        return self.run(context, spec_for, "revolve", [[c] for c in curves])
+            o, k = grp[0], grp[1]
+            org = list(o.matrix_world.translation) if self.axis_space == "LOCAL" else [float(x) for x in origin0]
+            seg = self.sweep / n
+            return {"tool": "REVOLVE", "curves": [o.name], "origin": org, "axis": [float(x) for x in axis],
+                    "sweep": seg, "degree": self.degree, "spans": self.spans, "start": k * seg,
+                    "pitch": self.pitch}
+        return self.run(context, spec_for, "revolve", [[c, k] for c in curves for k in range(n)])
 
 
 class SURFCORE_OT_skin(_CurveTool, bpy.types.Operator):
@@ -1554,6 +1608,9 @@ class SURFCORE_OT_skin(_CurveTool, bpy.types.Operator):
     multiple: bpy.props.BoolProperty(name="Multiple surfaces", default=True,
                                      description="One ruled surface between each pair of neighbouring curves (Alias "
                                                  "default); off: one smooth surface through all curves")
+    structure: EnumProperty(name="Surface Structure", items=[
+        ("OPEN", "Open", "From the first curve to the last (Alias' default)"),
+        ("CLOSED", "Closed", "Also from the last curve back to the first (three or more curves)")], default="OPEN")
 
     def execute(self, context):
         curves = _input_curves(context)
@@ -1561,11 +1618,18 @@ class SURFCORE_OT_skin(_CurveTool, bpy.types.Operator):
             self.report({'INFO'}, "Pick two or more curves (in order)")
             return {'CANCELLED'}
         names = [o.name for o in curves]
+        closed = self.structure == "CLOSED" and len(curves) >= 3
+        if closed and not self.multiple:
+            self.report({'INFO'}, "Skin: Closed is built with Multiple surfaces (one smooth periodic skin is not "
+                                  "built)")
+            return {'CANCELLED'}
         if not self.multiple or len(curves) < 3:
             return self.run(context, lambda g: {"tool": "SKIN", "curves": names}, "skin", [curves])
         # Alias: one surface between each pair of neighbouring curves, ruled across (degree 1)
-        return self.run(context, lambda g: {"tool": "SKIN", "curves": [o.name for o in g]}, "skin",
-                        [[curves[k], curves[k + 1]] for k in range(len(curves) - 1)])
+        pairs = [[curves[k], curves[k + 1]] for k in range(len(curves) - 1)]
+        if closed:
+            pairs.append([curves[-1], curves[0]])
+        return self.run(context, lambda g: {"tool": "SKIN", "curves": [o.name for o in g]}, "skin", pairs)
 
 
 class SURFCORE_OT_square(_CurveTool, bpy.types.Operator):
