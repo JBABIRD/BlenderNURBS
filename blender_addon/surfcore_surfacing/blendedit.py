@@ -422,12 +422,51 @@ def _at(crv, f, nd=2):
     return [np.array(v, dtype=np.float64) for v in d]
 
 
-def _aligned(d, sg, align, chord):
+def _surface_of(ob):
+    """The world surface a curve on surface lies on (None for a free curve)."""
+    import json
+    if ob is None or "sc_cos" not in ob:
+        return None
+    name = json.loads(ob["sc_cos"]).get("surface", "")
+    if name not in bpy.data.objects:
+        return None
+    from .surftools import surface_world
+    return surface_world(name)
+
+
+def _surface_flow(d, sg, surf, chord):
+    """Alias' Surface Flow alignment (2027 help: the blend aligned to the isoparm least parallel to the curve on
+    surface at the blend point): the surface's U or V direction there, whichever is further from the curve's
+    tangent, turned toward the other side; the curve's speed kept, no curvature. None without a surface."""
+    if surf is None:
+        return None
+    _B, _m, sc = _root()
+    p = d[0]
+    u, v = sc.surface_closest(surf, tuple(map(float, p)))[:2]
+    D = sc.surface_derivs(surf, float(u), float(v), 1)
+    su, sv = np.array(D[1][0], dtype=np.float64), np.array(D[0][1], dtype=np.float64)
+    t = sg * d[1]
+    m = float(np.linalg.norm(t)) or 1.0
+
+    def cosang(w):
+        n = float(np.linalg.norm(w))
+        return abs(float(w @ t)) / (n * m) if n > 0 else 2.0
+    w = su if cosang(su) <= cosang(sv) else sv
+    w = w / (np.linalg.norm(w) or 1.0)
+    if w @ np.asarray(chord, dtype=np.float64) < 0:
+        w = -w
+    return p, m * w, np.zeros(3)
+
+
+def _aligned(d, sg, align, chord, surf=None):
     """Freeform Curve Blend's Side Alignment (Alias 2027 help): (point, first, second derivative) the blend leaves
     with. FLOW (Curve Flow, the default): along the curve (sg: the way facing the other side). PERPENDICULAR:
     across the curve, in the plane of its tangent and the chord, toward the other side. CONNECT: straight toward
     the other blend point. The curve's curvature only holds along its flow (else none)."""
     p, d1, d2 = d[0], sg * d[1], d[2]
+    if align == "SURFACE":
+        r = _surface_flow(d, sg, surf, chord)
+        return r if r is not None else (p, d1, d2)          # a free curve: Curve Flow
     if align == "FLOW":
         return p, d1, d2
     m = float(np.linalg.norm(d1)) or 1.0
@@ -469,7 +508,10 @@ def ffcurve_build(link):
     if link.get("flip_b"):
         sgb = -sgb
     sa_, sb_ = sga, sgb
-    da, db = _aligned(da, sga, link.get("align_a", "FLOW"), chord), _aligned(db, sgb, link.get("align_b", "FLOW"), chord)
+    da = _aligned(da, sga, link.get("align_a", "FLOW"), chord, _surface_of(bpy.data.objects.get(link["a"]))
+                  if link.get("align_a") == "SURFACE" else None)
+    db = _aligned(db, sgb, link.get("align_b", "FLOW"), chord, _surface_of(bpy.data.objects.get(link["b"]))
+                  if link.get("align_b") == "SURFACE" else None)
     sga = sgb = 1.0                                       # _aligned turned the derivatives already
     lv = {"G0": 0, "G1": 1, "G2": 2, "G3": 3}
     sa = float(link.get("ta", 1.0))
@@ -518,6 +560,8 @@ def ffblend_link(a, fa, b, fb, la="G1", lb="G1"):
 
 _ALIGN = [("FLOW", "Curve Flow", "Along the curve at the blend point (Alias' default)"),
           ("PERPENDICULAR", "Perpendicular", "Across the curve at the blend point"),
+          ("SURFACE", "Surface Flow", "Along the surface's isoparm least parallel to the curve on surface at the "
+                                      "blend point (a free curve: Curve Flow)"),
           ("CONNECT", "Connect", "Toward the other blend point")]
 
 
