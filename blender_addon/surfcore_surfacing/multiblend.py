@@ -149,6 +149,135 @@ def _solve(sc, Q, masters, sides, w_g1=1e2, w_keep=1.0, w_fair=0.1, fade=0.1):
     return (du, dv, list(ku), list(kv), nu, nv, [tuple(map(float, q)) for q in P.reshape(-1, 3)], w)
 
 
+def normal_curvature(sc, S, uv, d):
+    """Normal curvature of S at (u, v) in the tangent direction d (3D, projected on the tangent plane)."""
+    D = sc.surface_derivs(S, float(uv[0]), float(uv[1]), 2)
+    Su, Sv = np.array(D[1][0]), np.array(D[0][1])
+    Suu, Suv, Svv = np.array(D[2][0]), np.array(D[1][1]), np.array(D[0][2])
+    n = np.cross(Su, Sv)
+    n /= max(np.linalg.norm(n), 1e-300)
+    a, b = np.linalg.lstsq(np.stack([Su, Sv], 1), np.asarray(d, dtype=np.float64), rcond=None)[0]
+    den = float(np.dot(a * Su + b * Sv, a * Su + b * Sv))
+    return float(np.dot(n, a * a * Suu + 2 * a * b * Suv + b * b * Svv)) / max(den, 1e-300), n
+
+
+def _cross_rows(e, ku, kv, du, dv, nu, nv):
+    """For side e: (along knots, along degree, cross knots seen from the side, cross degree, rows r0 r1 r2,
+    cv index function)."""
+    along_u = e in ("V0", "V1")
+    kn, p = (ku, du) if along_u else (kv, dv)
+    kc, q, n = (kv, dv, nv) if along_u else (ku, du, nu)
+    start = e in ("U0", "V0")
+    rows = (0, 1, 2) if start else (n - 1, n - 2, n - 3)
+    if not start:
+        kc = [kc[0] + kc[-1] - x for x in reversed(kc)]
+    cp = (lambda a, r: (a, r)) if along_u else (lambda a, r: (r, a))
+    return list(kn), p, [float(x) for x in kc], q, rows, cp
+
+
+def _solve_g2(sc, Q, masters, sides, w_g1=1e4, w_g2=1e2, w_keep=1.0, w_fair=0.01, fade=0.1, passes=2):
+    """G1 and G2 together (Alias' Curvature continuity): all inner CVs free; along each side the next row
+    keeps the tangent plane (n . (P1 - P0) = 0) and the third row makes the normal curvature across the side
+    equal the master's in that direction: n . S_ww = k_M(S_w) |S_w|^2, linear once |S_w| and k_M are taken
+    from the previous pass. Corners, where two sides' rows meet, are faded out (fade)."""
+    du, dv, ku, kv, nu, nv, pts, w = Q
+    if min(du, dv) < 2:
+        return Q
+    fixed = np.zeros((nu, nv), bool)
+    fixed[0, :] = fixed[-1, :] = fixed[:, 0] = fixed[:, -1] = True
+    free = np.argwhere(~fixed)
+    nf = len(free)
+    if nf == 0:
+        return Q
+    idx = -np.ones((nu, nv), int)
+    for m, (i, j) in enumerate(free):
+        idx[i, j] = m
+    spans = max(len(set(ku)) - 1, len(set(kv)) - 1)
+    samples = 12 * spans + 30
+    P0 = np.array(pts, dtype=np.float64).reshape(nu, nv, 3)
+    Pk = P0.copy()
+    for _pass in range(passes):
+        A, b = [], []
+
+        def add(coeffs, rhs, wgt):
+            row = np.zeros(3 * nf)
+            c0 = 0.0
+            for (i, j), vec in coeffs:
+                if fixed[i, j]:
+                    c0 += vec @ P0[i, j]
+                else:
+                    row[3 * idx[i, j]:3 * idx[i, j] + 3] += vec
+            A.append(row * wgt)
+            b.append((rhs - c0) * wgt)
+        for (Sm, _em), e in zip(masters, sides):
+            kn, p, U, q, (r0, r1, r2), cp = _cross_rows(e, ku, kv, du, dv, nu, nv)
+            c1 = q / (U[q + 1] - U[1])
+            c2 = q * (q - 1) / (U[q + 1] - U[2])
+            e1, e2 = 1.0 / (U[q + 1] - U[1]), 1.0 / (U[q + 2] - U[2])
+            for t in np.linspace(kn[p], kn[-p - 1], samples):
+                N = basis(kn, p, t)
+                act = [a for a in range(len(N)) if N[a]]
+                X0 = sum(N[a] * P0[cp(a, r0)] for a in act)
+                X1 = sum(N[a] * Pk[cp(a, r1)] for a in act)
+                Sw = c1 * (X1 - X0)
+                uu, vv, _d = sc.surface_closest(Sm, tuple(map(float, X0)))
+                k, nM = normal_curvature(sc, Sm, (uu, vv), Sw)
+                tt = (t - kn[p]) / (kn[-p - 1] - kn[p])
+                f = min(1.0, min(tt, 1.0 - tt) / fade) if fade > 0 else 1.0
+                # G1: n . (X1 - X0) = 0
+                add([(cp(a, r1), N[a] * nM) for a in act] + [(cp(a, r0), -N[a] * nM) for a in act], 0.0, w_g1 * f)
+                # G2 (divided by c2 e2): n . X2 - (1 + e1 / e2) n . X1 + (e1 / e2) n . X0 = k |Sw|^2 / (c2 e2)
+                g = e1 / e2
+                add([(cp(a, r2), N[a] * nM) for a in act] + [(cp(a, r1), -(1.0 + g) * N[a] * nM) for a in act]
+                    + [(cp(a, r0), g * N[a] * nM) for a in act], k * float(Sw @ Sw) / (c2 * e2), w_g2 * f)
+        for (i, j) in free:                 # stay near the start surface
+            for c in range(3):
+                row = np.zeros(3 * nf)
+                row[3 * idx[i, j] + c] = w_keep
+                A.append(row)
+                b.append(w_keep * P0[i, j, c])
+        eye = np.eye(3)
+        for i in range(nu):                 # fair: small second differences of the net
+            for j in range(nv):
+                for di, dj in ((1, 0), (0, 1)):
+                    if not (0 < i < nu - 1 if di else 0 < j < nv - 1):
+                        continue
+                    nb = [((i - di, j - dj), 1.0), ((i, j), -2.0), ((i + di, j + dj), 1.0)]
+                    if all(fixed[x] for x, _ in nb):
+                        continue
+                    for c in range(3):
+                        add([(x, sgn * eye[c]) for x, sgn in nb], 0.0, w_fair)
+        X = np.linalg.lstsq(np.array(A), np.array(b), rcond=None)[0].reshape(nf, 3)
+        Pk = P0.copy()
+        for m, (i, j) in enumerate(free):
+            Pk[i, j] = X[m]
+    return (du, dv, list(ku), list(kv), nu, nv, [tuple(map(float, x)) for x in Pk.reshape(-1, 3)], w)
+
+
+def side_curvatures(sc, F, masters, sides, n=41, skip=0.1):
+    """Largest normal-curvature difference across each side (away from the corners), relative to the
+    largest curvature found on either side of any edge (a flat master is judged against the others)."""
+    du, dv, ku, kv = F[:4]
+    pairs = []
+    for (Sm, _em), e in zip(masters, sides):
+        row = []
+        for t in np.linspace(skip, 1.0 - skip, n):
+            if e in ("V0", "V1"):
+                uv = (ku[du] + (ku[-du - 1] - ku[du]) * t, kv[dv] if e == "V0" else kv[-dv - 1])
+                D = sc.surface_derivs(F, uv[0], uv[1], 1)[0][1]
+            else:
+                uv = (ku[du] if e == "U0" else ku[-du - 1], kv[dv] + (kv[-dv - 1] - kv[dv]) * t)
+                D = sc.surface_derivs(F, uv[0], uv[1], 1)[1][0]
+            kS, nS = normal_curvature(sc, F, uv, D)
+            p = sc.surface_eval(F, [uv])[0][0]
+            uu, vv, _d = sc.surface_closest(Sm, tuple(p))
+            kM, nM = normal_curvature(sc, Sm, (uu, vv), D)
+            row.append((kS, -kM if float(np.dot(nS, nM)) < 0 else kM))
+        pairs.append(row)
+    kref = max([abs(x) for row in pairs for pr in row for x in pr] + [1e-300])
+    return [max(abs(a - b) / max(abs(a), abs(b), kref) for a, b in row) for row in pairs]
+
+
 def side_angles(sc, F, masters, sides, n=41, skip=0.03):
     """Largest tangent-plane angle (degrees) along each side, away from the corners (skip), and at
     the corners themselves."""

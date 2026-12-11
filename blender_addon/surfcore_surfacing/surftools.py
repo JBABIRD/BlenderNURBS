@@ -142,14 +142,18 @@ def rail_continuity(sc, S, curves, spec):
             continue
         k = roles[key]
         n = nb.get(str(k))
-        if not n:
+        if not n and level != "IMPLIED":
             notes.append(f"{key[5:].replace('_', ' ')}: {level} needs a surface edge as input (Pick > Edge)")
             continue
         se = edge_along(sc, S, curves[k])
         try:
-            S, _b, _far = sc.align_surface(surface_world(n[0]), n[1], S, se, level, 1.0)
+            if level == "IMPLIED":
+                m, me = implied_master(sc, curves[k], S, se)
+                S = snap_knots(sc.align_surface(m, me, S, se, "G1", 1.0)[0])
+            else:
+                S, _b, _far = sc.align_surface(surface_world(n[0]), n[1], S, se, level, 1.0)
         except ValueError as e:
-            notes.append(f"{key[5:].replace('_', ' ')}: {e}")
+            notes.append(f"{key[5:].replace('_', ' ')}: " + ("Implied Tangent: " if level == "IMPLIED" else "") + str(e))
     return S, "; ".join(notes)
 
 
@@ -165,7 +169,38 @@ def edge_along(sc, S, crv):
     return min(EDGES, key=gap)
 
 
-CONT_ITEMS = [("G0", "G0 Position", ""), ("G1", "G1 Tangent", ""), ("G2", "G2 Curvature", "")]
+CONT_ITEMS = [("G0", "G0 Position", ""), ("G1", "G1 Tangent", ""), ("G2", "G2 Curvature", ""),
+              ("IMPLIED", "Implied Tangent", "Tangent to the plane at right angles to the boundary curve's own "
+                                             "plane (Alias: for a centre line on a symmetry plane, the mirrored "
+                                             "half then joins smoothly); the curve must be planar")]
+PLANAR_TOL_MM = 0.01            # Alias' position tolerance: how far a boundary may leave its plane
+
+
+def implied_master(sc, crv, S, se):
+    """Alias' Implied Tangent: a virtual master for Align, the boundary curve extruded at right angles to its
+    own plane, on the side away from S (so S continues it). Returns (master SurfT, master edge "U0");
+    ValueError when the curve is straight or not planar."""
+    from .units import mm_per_unit
+    deg, kn, cps, w = crv
+    P = np.asarray(cps, dtype=np.float64)
+    c = P.mean(axis=0)
+    _u, sv, vt = np.linalg.svd(P - c)
+    size = float(np.linalg.norm(P.max(axis=0) - P.min(axis=0)))
+    if len(P) < 3 or sv[1] <= 1e-9 * max(size, 1e-300) * len(P) ** 0.5:
+        raise ValueError("a straight boundary has no plane of its own")
+    n = vt[2]
+    dev = float(np.max(np.abs((P - c) @ n)))
+    if dev * mm_per_unit() > PLANAR_TOL_MM:
+        raise ValueError(f"the boundary is not planar ({dev * mm_per_unit():.3g} mm off its plane)")
+    # S's interior side at that edge: its second CV row against the edge row
+    du, dv, _ku, _kv, nu, nv, sp, _sw = S
+    G = np.asarray(sp, dtype=np.float64).reshape(nu, nv, 3)
+    inner = {"U0": G[1] - G[0], "U1": G[-2] - G[-1], "V0": G[:, 1] - G[:, 0], "V1": G[:, -2] - G[:, -1]}[se]
+    side = 1.0 if float(np.sum(inner @ n)) >= 0.0 else -1.0
+    off = P - side * n * max(size, 1e-9)
+    pts = [tuple(map(float, q)) for q in np.vstack([P, off])]
+    ww = None if w is None else [float(x) for x in w] * 2
+    return (1, deg, [0.0, 0.0, 1.0, 1.0], [float(x) for x in kn], 2, len(P), pts, ww), "U0"
 
 
 SQUARE_BOUNDS = ("cont_b1", "cont_b2", "cont_b3", "cont_b4")
@@ -217,14 +252,26 @@ def square_continuity(sc, S0, curves, spec):
         level = spec.get(key, "G0")
         if level == "G0" or k >= len(curves):
             continue
-        if not nb.get(str(k)):
+        if level != "IMPLIED" and not nb.get(str(k)):
             notes.append(f"boundary {k + 1}: {level} needs a surface edge as input (Pick > Edge)")
             continue
         want[k] = level
     if not want:
         return S0, notes
-    masters = {k: snap_knots(surface_world(nb[str(k)][0])) for k in want}
     sides = {k: edge_along(sc, S0, curves[k]) for k in want}
+    masters, medges = {}, {}
+    for k in list(want):
+        try:
+            if want[k] == "IMPLIED":
+                masters[k], medges[k] = implied_master(sc, curves[k], S0, sides[k])
+                want[k] = "G1"
+            else:
+                masters[k], medges[k] = snap_knots(surface_world(nb[str(k)][0])), nb[str(k)][1]
+        except ValueError as e:
+            notes.append(f"boundary {k + 1}: Implied Tangent: {e}")
+            del want[k]
+    if not want:
+        return S0, notes
     max_new = int(spec.get("max_new_spans", 10))
     added = {k: 0 for k in want}
     extra = {"u": [], "v": []}
@@ -235,7 +282,7 @@ def square_continuity(sc, S0, curves, spec):
                 S = sc.surface_insert_knot(S, d, t)
         for k, level in want.items():
             try:
-                S = snap_knots(sc.align_surface(masters[k], nb[str(k)][1], S, sides[k], level, 1.0)[0])
+                S = snap_knots(sc.align_surface(masters[k], medges[k], S, sides[k], level, 1.0)[0])
             except ValueError as e:
                 notes.append(f"boundary {k + 1}: {e}")
                 return S, notes
