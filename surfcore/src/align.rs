@@ -641,6 +641,12 @@ pub fn blend_curve_degree(
             }
         }
     }
+    if degree == 5 && !tight && tangent_scale_a == 1.0 && tangent_scale_b == 1.0 && !(level_a == Level::G2 && level_b == Level::G2) {
+        // Alias' default blend (Relaxed, degree 5): the measured rule of each constraint pair
+        if let Some(c) = relaxed_alias_blend(a, end_a, b, end_b, level_a, level_b) {
+            return Ok(c);
+        }
+    }
     if degree > 0 {
         let natural = (check_order(level_a)? + check_order(level_b)? + 1).max(3);
         if (degree == 7 || degree == 3) && natural == 5 && level_a == Level::G2 && level_b == Level::G2 && !tight && tangent_scale_a == 1.0 && tangent_scale_b == 1.0 {
@@ -670,6 +676,143 @@ pub fn blend_curve_degree(
         return Ok(base);
     }
     blend_curve_shaped_auto(a, end_a, b, end_b, level_a, level_b, tangent_scale_a, tangent_scale_b, tight)
+}
+
+/// One side of an Alias Relaxed blend: the blend point, the direction from it into the blend, the input
+/// curve's curvature vector there and that vector's derivative by arc length, moving along the input in the
+/// direction `t` (the blend continues the input that way at the start side, and runs back along it at the end side).
+struct BlendSide {
+    p: Vec3,
+    t: Vec3,
+    k: Vec3,
+    j: Vec3,
+}
+
+fn blend_side(c: &NurbsCurve, e: End) -> Option<BlendSide> {
+    let u = if e == End::End { c.domain().1 } else { c.domain().0 };
+    let d = c.derivatives(u, 3);
+    let (a, b, cc) = (d[1], d[2], d[3]);
+    let q = a.norm2();
+    if !(q > 1e-300) {
+        return None;
+    }
+    // the direction from the blend point into the blend: out of a's end at the start side, back along b at the
+    // end side; both are +a' at an End and -a' at a Start
+    let s = if e == End::End { 1.0 } else { -1.0 };
+    let speed = q.sqrt();
+    let ab = a.dot(b);
+    let k = b * (1.0 / q) - a * (ab / (q * q));
+    let dk = cc * (1.0 / q) - b * (2.0 * ab / (q * q)) - (a * (b.norm2() + a.dot(cc)) + b * ab) * (1.0 / (q * q))
+        + a * (4.0 * ab * ab / (q * q * q));
+    Some(BlendSide { p: c.point(u), t: a * (s / speed), k, j: dk * (s / speed) })
+}
+
+/// Alias 2027.1's Relaxed blend (Curve Degree 5, Uniform) for the constraint pair of `form` (src/blend_forms.rs):
+/// the CVs minimise the form's quadratic sum over the free positions, the first `ga` CVs after the start on the
+/// start's tangent line and the last `gb` before the end on the end's, P2 (G2) and P3 (G3) off those lines by
+/// the input's curvature and its change (the blend's second and third derivatives there match the input's
+/// normal parts); found by iteration as for `relaxed_g2`. Uniform integer knots, n - 5 spans.
+fn relaxed_form(form: &crate::blend_forms::BlendForm, sa: &BlendSide, sb: &BlendSide) -> Option<Vec<Vec3>> {
+    let n = form.n;
+    let g = |i: usize, j: usize| form.g[i * n + j];
+    let knots = relaxed_form_knots(n);
+    let dd = crate::basis::basis_derivatives(&knots, 5, 5, 0.0, 3);
+    let scale = sa.p.distance(sb.p).max(1e-300);
+    let mut offs = vec![Vec3::ZERO; n];
+    for _ in 0..500 {
+        let mut base = vec![Vec3::ZERO; n];
+        base[0] = sa.p;
+        base[n - 1] = sb.p;
+        let mut unknowns: Vec<(usize, Vec3)> = Vec::new();
+        for i in 1..n - 1 {
+            if i <= form.ga {
+                base[i] = sa.p + offs[i];
+                unknowns.push((i, sa.t));
+            } else if n - 1 - i <= form.gb {
+                base[i] = sb.p + offs[i];
+                unknowns.push((i, sb.t));
+            } else {
+                for axis in [Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.0, 0.0, 1.0)] {
+                    unknowns.push((i, axis));
+                }
+            }
+        }
+        let m = unknowns.len();
+        let mut am = vec![vec![0.0; m]; m];
+        let mut rb = vec![vec![0.0]; m];
+        for (pi, &(i, di)) in unknowns.iter().enumerate() {
+            for (qi, &(j, dj)) in unknowns.iter().enumerate() {
+                am[pi][qi] = g(i, j) * di.dot(dj);
+            }
+            rb[pi][0] = -(0..n).map(|j| g(i, j) * base[j].dot(di)).sum::<f64>();
+        }
+        let x = crate::ops::solve_dense(am, rb).ok()?;
+        let mut pts = base.clone();
+        for (pi, &(i, di)) in unknowns.iter().enumerate() {
+            if !x[pi][0].is_finite() {
+                return None;
+            }
+            pts[i] = pts[i] + di * x[pi][0];
+        }
+        let mut new = vec![Vec3::ZERO; n];
+        for (side, level) in [(sa, form.ga), (sb, form.gb)] {
+            if level < 2 {
+                continue;
+            }
+            let at_start = std::ptr::eq(side, sa);
+            let idx = |i: usize| if at_start { i } else { n - 1 - i };
+            let q: Vec<Vec3> = (0..=5).map(|i| pts[idx(i)]).collect();
+            let comb = |k: usize, q: &[Vec3]| (0..=5).fold(Vec3::ZERO, |acc, r| acc + q[r] * dd[k][r]);
+            let t = side.t;
+            let v = comb(1, &q).dot(t);
+            let c2 = comb(2, &q);
+            let vp = c2.dot(t);
+            let normal = |w: Vec3| w - t * w.dot(t);
+            let o2 = (side.k * (v * v) - normal(c2)) * (1.0 / dd[2][2]);
+            new[idx(2)] = offs[idx(2)] + o2;
+            if level >= 3 {
+                let mut qn = q.clone();
+                qn[2] = qn[2] + o2;
+                let want3 = side.k * (3.0 * v * vp) + side.j * (v * v * v);
+                new[idx(3)] = offs[idx(3)] + (normal(want3) - normal(comb(3, &qn))) * (1.0 / dd[3][3]);
+            }
+        }
+        let moved: f64 = new.iter().zip(&offs).map(|(a, b)| a.distance(*b)).sum();
+        offs = new;
+        if moved <= 1e-12 * scale {
+            return Some(pts);
+        }
+        if !(moved < 1e6 * scale) {
+            return None;
+        }
+    }
+    None
+}
+
+fn relaxed_form_knots(n: usize) -> Vec<f64> {
+    let spans = n - 5;
+    let mut k = vec![0.0; 6];
+    k.extend((1..spans).map(|i| i as f64));
+    k.extend(std::iter::repeat(spans as f64).take(6));
+    k
+}
+
+/// Alias 2027.1's Relaxed degree-5 blend for any pair of G0..G3 other than G2 / G2 (that one: `relaxed_g2`):
+/// 1 span (6 CVs) up to G2 / G2, 2 spans when one side is G3, 3 when both are. None when there is no form for the
+/// pair or the ends are degenerate.
+fn relaxed_alias_blend(a: &NurbsCurve, end_a: End, b: &NurbsCurve, end_b: End, level_a: Level, level_b: Level) -> Option<NurbsCurve> {
+    let (ga, gb) = (level_a.order()?, level_b.order()?);
+    let (sa, sb) = (blend_side(a, end_a)?, blend_side(b, end_b)?);
+    if sa.p.distance(sb.p) < 1e-12 {
+        return None;
+    }
+    let (lo, hi, flip) = if ga <= gb { (ga, gb, false) } else { (gb, ga, true) };
+    let form = crate::blend_forms::RELAXED_FORMS.iter().find(|f| f.ga == lo && f.gb == hi)?;
+    let mut pts = if flip { relaxed_form(form, &sb, &sa)? } else { relaxed_form(form, &sa, &sb)? };
+    if flip {
+        pts.reverse();
+    }
+    NurbsCurve::new(5, relaxed_form_knots(form.n), pts, None).ok()
 }
 
 /// Curvature vector of a curve at one end (the same whichever way the curve runs).

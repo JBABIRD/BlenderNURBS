@@ -18,6 +18,7 @@ pub mod align_face;
 pub mod arc;
 pub mod build;
 pub mod basis;
+mod blend_forms;
 pub mod continuity;
 pub mod curve;
 pub mod diagnose;

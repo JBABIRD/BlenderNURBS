@@ -48,12 +48,12 @@
 <g><title>Line-arc: Built and checked, v0.166.0</title><rect x='972' y='130' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='982' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Line-arc</text>
 <text x='982' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.166.0 · Alias</text></g>
-<g><title>Break Curve at Keypoint: Prototype, smoke-tested</title><rect x='12' y='178' width='232' height='40' rx='6' fill='#91cf60'/>
+<g><title>Break Curve at Keypoint: Prototype, smoke-tested, v0.285.0</title><rect x='12' y='178' width='232' height='40' rx='6' fill='#91cf60'/>
 <text x='22' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Break Curve at Keypoint</text>
-<text x='22' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested</text></g>
-<g><title>Join Curves: Prototype, smoke-tested</title><rect x='252' y='178' width='232' height='40' rx='6' fill='#91cf60'/>
+<text x='22' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.285.0</text></g>
+<g><title>Join Curves: Prototype, smoke-tested, v0.285.0</title><rect x='252' y='178' width='232' height='40' rx='6' fill='#91cf60'/>
 <text x='262' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Join Curves</text>
-<text x='262' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested</text></g>
+<text x='262' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.285.0</text></g>
 <g><title>Drag Keypoints: Partly built, v0.32.0</title><rect x='492' y='178' width='232' height='40' rx='6' fill='#fc8d59'/>
 <text x='502' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a1400'>Drag Keypoints</text>
 <text x='502' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.32.0</text></g>

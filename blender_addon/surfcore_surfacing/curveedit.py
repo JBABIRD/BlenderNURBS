@@ -1907,6 +1907,127 @@ class SURFCORE_OT_curve_join(_Edit, bpy.types.Operator):
         return {'FINISHED'}
 
 
+def _clicked_at(ob):
+    """The world point where the curve was clicked while the tool waited for it, or None."""
+    from .surftools import _pick_where
+    w = _pick_where.get(ob.name)
+    return None if w is None else np.array(w, dtype=np.float64)
+
+
+def keypoint_params(ob, c):
+    """Interior parameters of a curve's keypoints (Alias' Keypoint Curve Toolbox > Break): the points a keypoint
+    curve was drawn with that lie on it, else its edit points (interior knots)."""
+    from .keypoints import KEYPOINT_KINDS
+    from .curves import INPUT_KEY, curve_def
+    sc = _sc()
+    deg, knots = c[0], c[1]
+    k0, k1 = float(knots[deg]), float(knots[-deg - 1])
+    eps = 1e-9 * max(k1 - k0, 1.0)
+    out = []
+    if INPUT_KEY in ob and curve_def(ob).get("kind") in KEYPOINT_KINDS:
+        flat = list(ob[INPUT_KEY])
+        size = float(np.ptp(np.array(c[2], dtype=np.float64), axis=0).max()) or 1.0
+        for k in range(0, len(flat) - 2, 3):
+            u, q = sc.curve_closest(c, tuple(flat[k:k + 3]))
+            if np.linalg.norm(np.array(q) - np.array(flat[k:k + 3])) < 1e-7 * size and k0 + eps < u < k1 - eps:
+                out.append(float(u))
+    if not out:
+        out = [float(x) for x in sorted(set(float(x) for x in knots[deg + 1:len(knots) - deg - 1])) if k0 + eps < x < k1 - eps]
+    return sorted(set(out))
+
+
+class SURFCORE_OT_curve_break_keypoint(_Edit, bpy.types.Operator):
+    """Break Curve at Keypoint (Alias' Keypoint Curve Toolbox): click a curve at a keypoint (or an edit point of a
+    regular curve): the curve is split there in two"""
+    bl_idname = "surfcore.curve_break_keypoint"
+    bl_label = "Break Curve at Keypoint"
+
+    def execute(self, context):
+        cs = self.curves(context)
+        if not cs:
+            return {'CANCELLED'}
+        o = cs[0]
+        c = world(o)
+        deg, knots = c[0], c[1]
+        k0, k1 = float(knots[deg]), float(knots[-deg - 1])
+        us = keypoint_params(o, c)
+        if _is_periodic(c):
+            us = us or [float(x) for x in sorted(set(float(x) for x in knots[deg:len(knots) - deg]))[:-1]]
+        if not us:
+            self.report({'WARNING'}, f"{o.name} has no keypoint to break at")
+            return {'CANCELLED'}
+        at = _clicked_at(o)
+        sc = _sc()
+        if at is None:                                   # picked before the tool: the keypoint nearest the middle
+            u = min(us, key=lambda x: abs(x - 0.5 * (k0 + k1)))
+        else:
+            u = min(us, key=lambda x: float(np.linalg.norm(np.array(sc.curve_eval(c, x, 0)[0]) - at)))
+        if _is_periodic(c):
+            replace_curve(o, detach_periodic(c, u))
+            _select(context, [o])
+            return {'FINISHED'}
+        try:
+            a, b = alias_pieces(c, *sc.curve_split(c, (u - k0) / (k1 - k0)))
+        except ValueError as e:
+            self.report({'WARNING'}, str(e))
+            return {'CANCELLED'}
+        replace_curve(o, a)
+        nb = new_curve(context, o.name + " part", b, o)
+        _select(context, [o, nb])
+        return {'FINISHED'}
+
+
+class SURFCORE_OT_curve_join_keypoint(_Edit, bpy.types.Operator):
+    """Join Curves (Alias' Keypoint Curve Toolbox): click the keypoint or edit point where two curves end at the
+    same place: they become one curve"""
+    bl_idname = "surfcore.curve_join_keypoint"
+    bl_label = "Join Curves"
+    tolerance: FloatProperty(name="Tolerance", default=0.0001, min=0.0, unit='LENGTH',
+                             description="How close the two ends must be (Alias: coincident)")
+
+    def execute(self, context):
+        from .curves import is_sc_curve
+        cs = self.curves(context)
+        if not cs:
+            return {'CANCELLED'}
+        o = cs[0]
+        c = world(o)
+        ends = [np.array(c[2][0], dtype=np.float64), np.array(c[2][-1], dtype=np.float64)]
+        at = _clicked_at(o)
+        order = [0, 1] if at is None else sorted((0, 1), key=lambda i: float(np.linalg.norm(ends[i] - at)))
+        tol = max(self.tolerance, 1e-9)
+        others = cs[1:] or [ob for ob in context.visible_objects
+                            if ob is not o and is_sc_curve(ob) and not ob.get("sc_display")]
+        partner = None
+        for i in order:
+            for ob in others:
+                oc = world(ob)
+                if min(np.linalg.norm(np.array(oc[2][0]) - ends[i]), np.linalg.norm(np.array(oc[2][-1]) - ends[i])) <= tol:
+                    partner = ob
+                    break
+            if partner is not None:
+                break
+        if partner is None:
+            self.report({'WARNING'}, "Join Curves: no other curve ends at that point")
+            return {'CANCELLED'}
+        try:
+            crv, _g = _sc().curve_join(c, world(partner))
+        except ValueError as e:
+            self.report({'WARNING'}, str(e))
+            return {'CANCELLED'}
+        name = o.name
+        ob = new_curve(context, name + " joined", crv, o)
+        from .curves import _display_child
+        for x in (o, partner):
+            d = _display_child(x)
+            if d:
+                bpy.data.objects.remove(d)
+            bpy.data.objects.remove(x)
+        ob.name = name                                   # keeps the clicked curve's name (Alias' naming not compared)
+        _select(context, [ob])
+        return {'FINISHED'}
+
+
 def _reverse_curve(crv):
     deg, k, P, w = crv
     k = [float(x) for x in k]
@@ -4384,7 +4505,8 @@ class SURFCORE_OT_sort_sections(_Edit, bpy.types.Operator):
 
 
 CLASSES = (SURFCORE_OT_sort_sections, SURFCORE_OT_curve_section, SURFCORE_OT_combine_curves, SURFCORE_OT_add_points, SURFCORE_OT_break_inflections,SURFCORE_OT_curve_rebuild, SURFCORE_OT_curve_reverse, SURFCORE_OT_curve_extend, SURFCORE_OT_curve_offset,
-           SURFCORE_OT_curve_planarize, SURFCORE_OT_curve_smooth, SURFCORE_OT_curve_break, SURFCORE_OT_curve_join, SURFCORE_OT_curve_attach,
+           SURFCORE_OT_curve_planarize, SURFCORE_OT_curve_smooth, SURFCORE_OT_curve_break, SURFCORE_OT_curve_join, SURFCORE_OT_curve_break_keypoint,
+           SURFCORE_OT_curve_join_keypoint, SURFCORE_OT_curve_attach,
            SURFCORE_OT_curve_duplicate, SURFCORE_OT_curve_fit, SURFCORE_OT_curve_fillet, SURFCORE_OT_curve_trim,
            SURFCORE_OT_curve_insert, SURFCORE_OT_curve_close, SURFCORE_OT_curve_project_tangent,
            SURFCORE_OT_curve_align)
