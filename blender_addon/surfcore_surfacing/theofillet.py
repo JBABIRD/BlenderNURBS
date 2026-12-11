@@ -14,7 +14,7 @@ import math
 
 import numpy as np
 
-SECTIONS = ("G1_TANGENT",)       # G2 would need the surfaces' curvature at the contacts: not built
+SECTIONS = {"G1_TANGENT": "G1_TANGENT_ARC", "G1_CIRCULAR": "G1_CIRCULAR_ARC"}   # the shapes Arc (Chord) draws
 
 
 def _extended(sc, S, reach):
@@ -84,7 +84,7 @@ def fillet_theoretical(sc, A, B, spec, sa, sb):
     section = spec.get("section", "G1_TANGENT")
     form = float(spec.get("form", 0.5))
     if section not in SECTIONS:
-        raise ValueError("Build Theoretical is built for the G1 Tangent section")
+        raise ValueError("Build Theoretical is built for the G1 Tangent and G1 Circular sections")
     if not length > 0.0:
         raise ValueError("the length must be positive")
     size = float(np.linalg.norm(np.ptp(np.array(A[6]), axis=0)) + np.linalg.norm(np.ptp(np.array(B[6]), axis=0)))
@@ -143,7 +143,7 @@ def fillet_theoretical(sc, A, B, spec, sa, sb):
         Kt = 0.5 * ((ca + al * tan_a) + (cb + be * tan_b))
         la, lb = ca - Kt, cb - Kt
         theta = math.acos(float(np.clip((la @ lb) / max(np.linalg.norm(la) * np.linalg.norm(lb), 1e-300), -1.0, 1.0)))
-        shape = sc.fillet_section_shape(section, form, theta)
+        shape = sc.fillet_section_shape(SECTIONS[section], form, theta)   # as Arc (Chord) (FILLET_THEO_2027.md)
         cvs = np.array([Kt + x * la + y * lb for x, y in shape])
         if np.linalg.norm(cvs[0] - ca) > np.linalg.norm(cvs[-1] - ca):
             cvs = cvs[::-1]

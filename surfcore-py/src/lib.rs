@@ -378,6 +378,8 @@ fn surface_change_degree(surface: SurfT, direction: &str, degree: usize) -> PyRe
 fn fillet_section_shape(kind: &str, form: f64, theta: f64) -> PyResult<Vec<(f64, f64)>> {
     match kind {
         "G1_TANGENT" => Ok(surfcore::build::g1_tangent_shape(form, theta)),
+        "G1_TANGENT_ARC" => Ok(surfcore::build::arc_g1_shape(form, theta)),
+        "G1_CIRCULAR_ARC" => Ok(surfcore::build::arc_circular_shape(theta)),
         "G2_CURVATURE" => Ok(surfcore::build::curvature_shape(form, 2, theta)),
         _ => Err(pyo3::exceptions::PyValueError::new_err(format!("unknown section kind {kind}"))),
     }
@@ -745,6 +747,9 @@ fn section_of(name: &str, form: f64) -> surfcore::build::Section {
     use surfcore::build::Section;
     match name {
         "G1_TANGENT" => Section::G1Tangent { form },
+        // under Construction Type Arc (Chord) / Build Theoretical
+        "G1_TANGENT_ARC" => Section::ArcG1 { form },
+        "G1_CIRCULAR_ARC" => Section::ArcCircular,
         "G2_CURVATURE" => Section::Curvature { form: form.clamp(0.1, 2.0), m: 2, match_a: true, match_b: true },
         "G3_CURVATURE" => Section::Curvature { form: form.clamp(0.1, 2.0), m: 3, match_a: true, match_b: true },
         // Alias' Curvature Side 1 / Side 2: only the first / second set's curvature

@@ -825,6 +825,10 @@ pub enum Section {
     Fixed(Vec<(f64, f64)>),
     /// Alias' G1 Tangent section: [`g1_tangent_shape`] for each section's own corner angle.
     G1Tangent { form: f64 },
+    /// Alias' G1 Tangent section under Construction Type Arc (Chord) / Build Theoretical, see [`arc_g1_shape`].
+    ArcG1 { form: f64 },
+    /// Alias' G1 Circular section under Construction Type Arc (Chord) / Build Theoretical, see [`arc_circular_shape`].
+    ArcCircular,
     /// Alias' G2 (m = 2, degree 5) or G3 (m = 3, degree 7) Curvature section, see [`curvature_shape`];
     /// on curved surfaces the inner CVs leave the tangent lines so that the section is curvature
     /// (G2) or curvature-derivative (G3) continuous with each surface.
@@ -842,7 +846,7 @@ impl Section {
         match self {
             Section::Circular => 5,
             Section::Fixed(v) => v.len() - 1,
-            Section::G1Tangent { .. } => 5,
+            Section::G1Tangent { .. } | Section::ArcG1 { .. } | Section::ArcCircular => 5,
             Section::Curvature { m, .. } => 2 * m + 1,
             Section::Lead { .. } => 3,
         }
@@ -854,10 +858,62 @@ impl Section {
             Section::Circular => None,
             Section::Fixed(v) => Some(v.clone()),
             Section::G1Tangent { form } => Some(g1_tangent_shape(*form, theta)),
+            Section::ArcG1 { form } => Some(arc_g1_shape(*form, theta)),
+            Section::ArcCircular => Some(arc_circular_shape(theta)),
             Section::Curvature { form, m, .. } => Some(curvature_shape(*form, *m, theta)),
             Section::Lead { knee } => Some(lead_shape(*knee, theta)),
         }
     }
+}
+
+/// The circular section under Construction Type Arc (Chord) and Build Theoretical (Alias 2027.1, 2026-12-11,
+/// alias_check/FILLET_THEO_2027.md) in the oblique frame of the tangent lines (corner at 0, contacts at (1, 0) and
+/// (0, 1), angle `theta` between them): the cubic circle approximation (legs 4/3 tan(sweep / 4) r, sweep = pi -
+/// theta, r = tan(theta / 2)) raised to degree 5. (Under Construction Type Radius the G1 Circular section is
+/// [`fillet_arc`], a different quintic.)
+pub fn arc_circular_shape(theta: f64) -> Vec<(f64, f64)> {
+    let r = (0.5 * theta).tan();
+    let l = 4.0 / 3.0 * (0.25 * (std::f64::consts::PI - theta)).tan() * r;
+    let q = [(1.0, 0.0), (1.0 - l, 0.0), (0.0, 1.0 - l), (0.0, 1.0)];
+    // degree elevation 3 -> 5: P_i = sum_j C(3, j) C(2, i - j) / C(5, i) Q_j
+    let c = |n: usize, k: usize| -> f64 { (0..k).fold(1.0, |acc, i| acc * (n - i) as f64 / (i + 1) as f64) };
+    (0..=5usize).map(|i| {
+        let (mut x, mut y) = (0.0, 0.0);
+        for (j, qj) in q.iter().enumerate() {
+            if i >= j && i - j <= 2 {
+                let w = c(3, j) * c(2, i - j) / c(5, i);
+                x += w * qj.0;
+                y += w * qj.1;
+            }
+        }
+        (x, y)
+    }).collect()
+}
+
+/// Alias' G1 Tangent section under Construction Type Arc (Chord) and Build Theoretical (Alias 2027.1 over the
+/// MCP, 2026-12-11, alias_check/FILLET_THEO_2027.md: corners of 60, 90 and 120 degrees, Form Factor 0.3 .. 1.5, a
+/// curved floor) as Bezier CVs in the oblique frame of the two tangent lines (corner at 0, contacts at (1, 0) and
+/// (0, 1), angle `theta` between them): the CV polygon of [`arc_circular_shape`] keeps its edge directions, its
+/// five arms become a x (1, (1 + form) / 2, form, (1 + form) / 2, 1), and `a` closes it from contact to contact.
+/// (Under Construction Type Radius the G1 Tangent section is [`g1_tangent_shape`].)
+pub fn arc_g1_shape(form: f64, theta: f64) -> Vec<(f64, f64)> {
+    let (ct, st) = (theta.cos(), theta.sin().max(1e-12));
+    let to_xy = |p: (f64, f64)| Vec3::new(p.0 + p.1 * ct, p.1 * st, 0.0);
+    let circ: Vec<Vec3> = arc_circular_shape(theta).into_iter().map(to_xy).collect();
+    let (e1, e2) = (circ[0], circ[5]);
+    let fac = [1.0, 0.5 * (1.0 + form), form, 0.5 * (1.0 + form), 1.0];
+    let dirs: Vec<Vec3> = (0..5).map(|i| (circ[i + 1] - circ[i]).normalized(1e-300).unwrap_or(e2 - e1)).collect();
+    let sum = (0..5).fold(Vec3::new(0.0, 0.0, 0.0), |acc, i| acc + dirs[i] * fac[i]);
+    let a = (e2 - e1).norm() / sum.norm().max(1e-300);
+    let mut p = e1;
+    let mut out = vec![(1.0, 0.0)];
+    for i in 0..4 {
+        p = p + dirs[i] * (a * fac[i]);
+        let y = p.y / st; // p = x e1 + y e2
+        out.push((p.x - y * ct, y));
+    }
+    out.push((0.0, 1.0));
+    out
 }
 
 /// Alias' Lead section (measured over the Alias 2027.1 API, 2026-12-06, alias_check/FILLET_2027.md) as
@@ -1138,7 +1194,7 @@ fn section_curve(section: &Section, a: &NurbsSurface, b: &NurbsSurface, c: Vec3,
                     NurbsCurve::bezier(out)?
                 }
             }
-            Section::Fixed(_) | Section::G1Tangent { .. } | Section::Lead { .. } => {
+            Section::Fixed(_) | Section::G1Tangent { .. } | Section::ArcG1 { .. } | Section::ArcCircular | Section::Lead { .. } => {
                 // corner of the two tangent lines: on the bisector, radius / cos(phi / 2) from the centre
                 let (ra, rb) = ((fa - *c).normalized(1e-300), (fb - *c).normalized(1e-300));
                 let (ra, rb) = match (ra, rb) { (Some(x), Some(y)) => (x, y), _ => return Err(Error::Invalid("degenerate fillet section".into())) };
