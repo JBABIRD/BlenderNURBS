@@ -397,9 +397,12 @@ V_SPANS_G2 = 6                  # most spans across with Continuity Curvature
 
 
 def ball_corner(sc, T, P, start_ratio=0.7, end_ratio=0.7, tol_deg=0.1, max_spans=10, continuity="TANGENT",
-                tol_curv=0.05):
+                tol_curv=0.05, explicit=None):
     """T: the three transitional surfaces (SurfT, pick order), P: the primary. Returns a dict: surface, the
-    uv polylines of the cuts on the two fillets and the primary, which fillet is which, spans, angles."""
+    uv polylines of the cuts on the two fillets and the primary, which fillet is which, spans, angles.
+    explicit: Alias' Explicit Control, (degree sides, degree pivot, spans sides, spans pivot): the surface is
+    refitted to them (U = along the sides, from the top edge to the primary; V = about the pivot, from side to
+    side) and solved for continuity without adding spans."""
     from .multiblend import _solve, _solve_g2, side_curvatures
     size = max(_size(sc, S) for S in list(T) + [P])
     tol = 1e-4 * size
@@ -427,7 +430,8 @@ def ball_corner(sc, T, P, start_ratio=0.7, end_ratio=0.7, tol_deg=0.1, max_spans
         uvt, ptop, awt = top_curve(sc, F3, e3, A_a, A_b)
         top_spans = _fit(sc, ptop, tol, max_spans)[1]
     best = None
-    for spans in range(1, max_spans + 1):
+    span_range = range(explicit[2], explicit[2] + 1) if explicit else range(1, max_spans + 1)
+    for spans in span_range:
         ca = sc.curve_fit([tuple(map(float, p)) for p in pa], 5, spans)
         cb = sc.curve_fit([tuple(map(float, p)) for p in pb], 5, spans)
         cp, _sp, _dev = _fit(sc, pp, tol, 4)
@@ -447,7 +451,9 @@ def ball_corner(sc, T, P, start_ratio=0.7, end_ratio=0.7, tol_deg=0.1, max_spans
         if _edge_of(sc, Q, pa) != "V0":
             Q = _reverse(Q, "v")
         masters, sides = [F3, Fa, P, Fb], ["U0", "V0", "U1", "V1"]
-        if continuity == "CURVATURE":          # room across for the top / bottom rows (G2): spans grow along
+        if explicit:                            # Alias' Explicit Control: the degrees and spans as set
+            Q = sc.surface_rebuild(Q, int(explicit[0]), int(explicit[1]), int(explicit[2]), int(explicit[3]))
+        elif continuity == "CURVATURE":          # room across for the top / bottom rows (G2): spans grow along
             nvs = min(V_SPANS_G2, max(2, 1 + spans // 2))
             for t in range(1, nvs):
                 Q = sc.surface_insert_knot(Q, "v", Q[3][0] + (Q[3][-1] - Q[3][0]) * t / nvs)
@@ -463,7 +469,7 @@ def ball_corner(sc, T, P, start_ratio=0.7, end_ratio=0.7, tol_deg=0.1, max_spans
         if max(worst) <= tol_deg and dev <= tol and curv <= tol_curv:
             break
     R, spans, worst, corner, gap, dev, curv = best
-    return {"surface": R, "spans": spans, "angle": worst, "corner_angle": corner, "gap": gap, "dev": dev,
+    return {"surface": R, "spans": spans, "angle": worst, "explicit": explicit, "corner_angle": corner, "gap": gap, "dev": dev,
             "curvature": curv if continuity == "CURVATURE" else None,
             "order": (ia, ib, i3), "cuts": (uva, uvb, _extend_out(sc, P, uvp, Ba, Bb, Ca, Cb, foota, footb, da, db), uvt),
             "setbacks": (da, db), "away": (awa, awb, awp, awt), "ref_length": Lref}
@@ -484,7 +490,8 @@ def compute_build(sc, surfs, spec):
     """History (surftools._compute, tool BALLCORNER): (surface, note, None, contacts)."""
     names = spec["surfaces"]
     res = ball_corner(sc, surfs[:3], surfs[3], spec.get("start_ratio", 0.7), spec.get("end_ratio", 0.7),
-                      max_spans=spec.get("max_spans", 10), continuity=spec.get("continuity", "TANGENT"))
+                      max_spans=spec.get("max_spans", 10), continuity=spec.get("continuity", "TANGENT"),
+                      explicit=spec.get("explicit"))
     ia, ib, i3 = res["order"]
     uva, uvb, uvp, uvt = res["cuts"]
     awa, awb, awp, awt = res["away"]
@@ -499,7 +506,10 @@ def compute_build(sc, surfs, spec):
 
 
 def _note(res):
-    return (f"{res['spans']} span(s) along the sides, tangent within {res['angle']:.3g} deg"
+    ex = res.get("explicit")
+    head = (f"Explicit Control: degree {ex[0]} x {ex[1]}, {ex[2]} x {ex[3]} spans, " if ex else
+            f"{res['spans']} span(s) along the sides, ")
+    return (head + f"tangent within {res['angle']:.3g} deg"
             + (f", curvature within {res['curvature'] * 100:.2g}%" if res.get("curvature") is not None else "")
             + (f" (corners {res['corner_angle']:.2g} deg)" if res["corner_angle"] > 0.5 else ""))
 
@@ -531,6 +541,16 @@ class SURFCORE_OT_ball_corner(bpy.types.Operator):
     build_surface: BoolProperty(name="Build Surface", default=True,
                                 description="Off: the surface is not kept, only the hole is cut (the primary and "
                                             "the fillets trimmed; Alias' Build Surface, default on)")
+    explicit_control: BoolProperty(name="Explicit Control", default=False,
+                                   description="Set the degree and spans of the surface (Alias option, default off; "
+                                               "no spans are then added for continuity)")
+    deg_sides: IntProperty(name="Sides Degree", default=3, min=1, max=9,
+                           description="Degree along the sides, from the top edge to the primary (Alias: 3)")
+    spans_sides: IntProperty(name="Sides Spans", default=1, min=1, max=30, description="Spans along the sides (Alias: 1)")
+    deg_pivot: IntProperty(name="Pivot Degree", default=3, min=1, max=9,
+                           description="Degree from side to side (Alias: 3)")
+    spans_pivot: IntProperty(name="Pivot Spans", default=1, min=1, max=30,
+                             description="Spans from side to side (Alias: 1)")
 
     @classmethod
     def poll(cls, context):
@@ -544,9 +564,14 @@ class SURFCORE_OT_ball_corner(bpy.types.Operator):
         row.enabled = not self.lock
         row.prop(self, "end_ratio")
         lay.prop(self, "continuity")
-        lay.prop(self, "max_spans")
+        if not self.explicit_control:
+            lay.prop(self, "max_spans")
         lay.prop(self, "trim")
         lay.prop(self, "build_surface")
+        lay.prop(self, "explicit_control")
+        if self.explicit_control:
+            for p in ("deg_sides", "spans_sides", "deg_pivot", "spans_pivot"):
+                lay.prop(self, p)
 
     def execute(self, context):
         from . import create_cage, rebuild_display, remember_selection, sc
@@ -561,6 +586,8 @@ class SURFCORE_OT_ball_corner(bpy.types.Operator):
                 "end_ratio": end, "max_spans": self.max_spans, "trim": self.trim}
         if self.continuity != "TANGENT":
             spec["continuity"] = self.continuity
+        if self.explicit_control:
+            spec["explicit"] = [self.deg_sides, self.deg_pivot, self.spans_sides, self.spans_pivot]
         try:
             S, note, _loops, contacts = compute_build(sc, [surface_world(o.name) for o in ss], spec)
         except (ValueError, ZeroDivisionError, RuntimeError) as e:
