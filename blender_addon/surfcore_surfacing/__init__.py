@@ -760,11 +760,13 @@ def _blends_using(name):
 
 def _knot_spacing(knots, pts, link):
     """Curve Knot Spacing (Alias): Uniform (the default) keeps the parameter range 0 .. 1 between the two blend
-    points; Chord scales it to the chord length between them in millimetres (Alias: 'current units')."""
+    points; Chord scales it to the square root of the chord between them in cm (Alias 2027.1, read over its MCP:
+    3.2688 for a 106.85 mm chord, doubling for a 4 times larger blend). Alias' Chord blend also has slightly
+    different CVs (0.14 mm on that blend; the rule is not known), not built: the CVs stay Uniform's."""
     if link.get("knots") != "CHORD":
         return knots
     k0, k1 = float(knots[0]), float(knots[-1])
-    L = float(np.linalg.norm(np.subtract(pts[-1], pts[0]))) * mm_per_unit(bpy.context.scene)
+    L = math.sqrt(float(np.linalg.norm(np.subtract(pts[-1], pts[0]))) * mm_per_unit(bpy.context.scene) / 10.0)
     if k1 - k0 < 1e-15 or L < 1e-12:
         return knots
     return [(float(x) - k0) / (k1 - k0) * L for x in knots]

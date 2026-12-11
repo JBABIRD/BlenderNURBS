@@ -1,15 +1,15 @@
 # Surfcore tool status
 
-Every tool of the Alias-style palette and the foundations, 255 in all, as of **v0.285.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
+Every tool of the Alias-style palette and the foundations, 255 in all, as of **v0.286.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
 
 ![status of all tools](status/summary.svg)
 
 | Scale | Meaning | Tools |
 |---|---|---|
-| 🟢 | Built and checked | 106 |
+| 🟢 | Built and checked | 115 |
 | 🟩 | Prototype, smoke-tested | 72 |
 | 🟨 | Built, not in the catalogue | 0 |
-| 🟧 | Partly built | 76 |
+| 🟧 | Partly built | 67 |
 | 🟥 | Not built | 1 |
 
 118 tools are compared with Alias 2027 (the reference data is in [alias_check](../alias_check)).
@@ -177,17 +177,17 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟢 | Blend Constraint G1 | 0.285.0 |  | Blend Constraint G0 / G1 / G2 / G3 (v0.248.0; v0.285.0 compared with Alias 2027.1 over the MCP): sets the continuity of the picked blend curves' blend points (with nothing picked: the active blend point in Blend Curve Edit, Surfcore's Pick > Blend Point) and rebuilds the ... |
 | 🟢 | Blend Constraint G2 | 0.285.0 |  | Blend Constraint G0 / G1 / G2 / G3 (v0.248.0; v0.285.0 compared with Alias 2027.1 over the MCP): sets the continuity of the picked blend curves' blend points (with nothing picked: the active blend point in Blend Curve Edit, Surfcore's Pick > Blend Point) and rebuilds the ... |
 | 🟢 | Blend Constraint G3 | 0.285.0 |  | Blend Constraint G0 / G1 / G2 / G3 (v0.248.0; v0.285.0 compared with Alias 2027.1 over the MCP): sets the continuity of the picked blend curves' blend points (with nothing picked: the active blend point in Blend Curve Edit, Surfcore's Pick > Blend Point) and rebuilds the ... |
-| 🟧 | Blend Curve Degree 1 | 0.250.0 |  | Blend Curve Toolbox settings (v0.248.0, Alias 2027 help, Blend Curve Toolbox pages): Blend Constraint G0 / G1 / G2 / G3, Blend Curve Degree 1 / 2 / 3 / 5 / 7, Blend Curve Shape Type Relaxed / Tight as palette buttons: pick blend curves, then the button (as Alias); the blend ... |
-| 🟧 | Blend Curve Degree 2 | 0.250.0 |  | Blend Curve Toolbox settings (v0.248.0, Alias 2027 help, Blend Curve Toolbox pages): Blend Constraint G0 / G1 / G2 / G3, Blend Curve Degree 1 / 2 / 3 / 5 / 7, Blend Curve Shape Type Relaxed / Tight as palette buttons: pick blend curves, then the button (as Alias); the blend ... |
-| 🟧 | Blend Curve Degree 3 | 0.250.0 |  | Blend Curve Toolbox settings (v0.248.0, Alias 2027 help, Blend Curve Toolbox pages): Blend Constraint G0 / G1 / G2 / G3, Blend Curve Degree 1 / 2 / 3 / 5 / 7, Blend Curve Shape Type Relaxed / Tight as palette buttons: pick blend curves, then the button (as Alias); the blend ... |
-| 🟧 | Blend Curve Degree 5 | 0.250.0 |  | Blend Curve Toolbox settings (v0.248.0, Alias 2027 help, Blend Curve Toolbox pages): Blend Constraint G0 / G1 / G2 / G3, Blend Curve Degree 1 / 2 / 3 / 5 / 7, Blend Curve Shape Type Relaxed / Tight as palette buttons: pick blend curves, then the button (as Alias); the blend ... |
-| 🟧 | Blend Curve Degree 7 | 0.250.0 |  | Blend Curve Toolbox settings (v0.248.0, Alias 2027 help, Blend Curve Toolbox pages): Blend Constraint G0 / G1 / G2 / G3, Blend Curve Degree 1 / 2 / 3 / 5 / 7, Blend Curve Shape Type Relaxed / Tight as palette buttons: pick blend curves, then the button (as Alias); the blend ... |
-| 🟧 | Blend Curve Shape Type Relaxed | 0.250.0 |  | Blend Curve Toolbox settings (v0.248.0, Alias 2027 help, Blend Curve Toolbox pages): Blend Constraint G0 / G1 / G2 / G3, Blend Curve Degree 1 / 2 / 3 / 5 / 7, Blend Curve Shape Type Relaxed / Tight as palette buttons: pick blend curves, then the button (as Alias); the blend ... |
-| 🟧 | Blend Curve Shape Type Tight | 0.250.0 |  | Blend Curve Toolbox settings (v0.248.0, Alias 2027 help, Blend Curve Toolbox pages): Blend Constraint G0 / G1 / G2 / G3, Blend Curve Degree 1 / 2 / 3 / 5 / 7, Blend Curve Shape Type Relaxed / Tight as palette buttons: pick blend curves, then the button (as Alias); the blend ... |
-| 🟧 | Blend Curve Chord | 0.250.0 |  | Blend Curve Toolbox settings (v0.248.0, Alias 2027 help, Blend Curve Toolbox pages): Blend Constraint G0 / G1 / G2 / G3, Blend Curve Degree 1 / 2 / 3 / 5 / 7, Blend Curve Shape Type Relaxed / Tight as palette buttons: pick blend curves, then the button (as Alias); the blend ... |
-| 🟧 | Blend Curve Uniform | 0.250.0 |  | Blend Curve Toolbox settings (v0.248.0, Alias 2027 help, Blend Curve Toolbox pages): Blend Constraint G0 / G1 / G2 / G3, Blend Curve Degree 1 / 2 / 3 / 5 / 7, Blend Curve Shape Type Relaxed / Tight as palette buttons: pick blend curves, then the button (as Alias); the blend ... |
-| 🟧 | Blend Constraint Dissociate | 0.250.0 |  | Blend Curve Toolbox settings (v0.248.0, Alias 2027 help, Blend Curve Toolbox pages): Blend Constraint G0 / G1 / G2 / G3, Blend Curve Degree 1 / 2 / 3 / 5 / 7, Blend Curve Shape Type Relaxed / Tight as palette buttons: pick blend curves, then the button (as Alias); the blend ... |
-| 🟧 | Blend Curve Planarize | 0.250.0 |  | Blend Curve Toolbox settings (v0.248.0, Alias 2027 help, Blend Curve Toolbox pages): Blend Constraint G0 / G1 / G2 / G3, Blend Curve Degree 1 / 2 / 3 / 5 / 7, Blend Curve Shape Type Relaxed / Tight as palette buttons: pick blend curves, then the button (as Alias); the blend ... |
+| 🟢 | Blend Curve Degree 1 | 0.286.0 |  | Blend Curve Degree 1 / 2 / 3 / 5 / 7, Blend Curve Shape Type Relaxed / Tight, Blend Curve Uniform (v0.248.0; v0.286.0 compared with Alias 2027.1 over the MCP): pick blend curves, then the button (as Alias: its buttons act on the picked blend curve); the blend is rebuilt with ... |
+| 🟢 | Blend Curve Degree 2 | 0.286.0 |  | Blend Curve Degree 1 / 2 / 3 / 5 / 7, Blend Curve Shape Type Relaxed / Tight, Blend Curve Uniform (v0.248.0; v0.286.0 compared with Alias 2027.1 over the MCP): pick blend curves, then the button (as Alias: its buttons act on the picked blend curve); the blend is rebuilt with ... |
+| 🟢 | Blend Curve Degree 3 | 0.286.0 |  | Blend Curve Degree 1 / 2 / 3 / 5 / 7, Blend Curve Shape Type Relaxed / Tight, Blend Curve Uniform (v0.248.0; v0.286.0 compared with Alias 2027.1 over the MCP): pick blend curves, then the button (as Alias: its buttons act on the picked blend curve); the blend is rebuilt with ... |
+| 🟢 | Blend Curve Degree 5 | 0.286.0 |  | Blend Curve Degree 1 / 2 / 3 / 5 / 7, Blend Curve Shape Type Relaxed / Tight, Blend Curve Uniform (v0.248.0; v0.286.0 compared with Alias 2027.1 over the MCP): pick blend curves, then the button (as Alias: its buttons act on the picked blend curve); the blend is rebuilt with ... |
+| 🟢 | Blend Curve Degree 7 | 0.286.0 |  | Blend Curve Degree 1 / 2 / 3 / 5 / 7, Blend Curve Shape Type Relaxed / Tight, Blend Curve Uniform (v0.248.0; v0.286.0 compared with Alias 2027.1 over the MCP): pick blend curves, then the button (as Alias: its buttons act on the picked blend curve); the blend is rebuilt with ... |
+| 🟢 | Blend Curve Shape Type Relaxed | 0.286.0 |  | Blend Curve Degree 1 / 2 / 3 / 5 / 7, Blend Curve Shape Type Relaxed / Tight, Blend Curve Uniform (v0.248.0; v0.286.0 compared with Alias 2027.1 over the MCP): pick blend curves, then the button (as Alias: its buttons act on the picked blend curve); the blend is rebuilt with ... |
+| 🟢 | Blend Curve Shape Type Tight | 0.286.0 |  | Blend Curve Degree 1 / 2 / 3 / 5 / 7, Blend Curve Shape Type Relaxed / Tight, Blend Curve Uniform (v0.248.0; v0.286.0 compared with Alias 2027.1 over the MCP): pick blend curves, then the button (as Alias: its buttons act on the picked blend curve); the blend is rebuilt with ... |
+| 🟧 | Blend Curve Chord | 0.286.0 |  | Blend Curve Toolbox settings (v0.248.0, Alias 2027 help, Blend Curve Toolbox pages): Blend Constraint G0 / G1 / G2 / G3, Blend Curve Degree 1 / 2 / 3 / 5 / 7, Blend Curve Shape Type Relaxed / Tight as palette buttons: pick blend curves, then the button (as Alias); the blend ... |
+| 🟢 | Blend Curve Uniform | 0.286.0 |  | Blend Curve Degree 1 / 2 / 3 / 5 / 7, Blend Curve Shape Type Relaxed / Tight, Blend Curve Uniform (v0.248.0; v0.286.0 compared with Alias 2027.1 over the MCP): pick blend curves, then the button (as Alias: its buttons act on the picked blend curve); the blend is rebuilt with ... |
+| 🟢 | Blend Constraint Dissociate | 0.286.0 |  | Blend Constraint Dissociate (v0.250.0; v0.286.0 compared with Alias 2027.1 over the MCP): frees the picked blend point (with a blend curve picked: both; in Blend Curve Edit: the active one) from its curve. As Alias: the point stays where it is and becomes a G0 point, the ... |
+| 🟧 | Blend Curve Planarize | 0.286.0 |  | Blend Curve Toolbox settings (v0.248.0, Alias 2027 help, Blend Curve Toolbox pages): Blend Constraint G0 / G1 / G2 / G3, Blend Curve Degree 1 / 2 / 3 / 5 / 7, Blend Curve Shape Type Relaxed / Tight as palette buttons: pick blend curves, then the button (as Alias); the blend ... |
 
 </details>
 

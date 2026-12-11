@@ -6623,22 +6623,28 @@ def t_blend_toolbox():
               err < 1e-4 and r2 == {'FINISHED'} and "plane" not in json.loads(bl["sc_blend"]),
               (err, r2, max((p - q).length for p, q in zip(cvs(), P0)), [tuple(round(c, 5) for c in p) for p in P],
                [tuple(round(c, 5) for c in p) for p in P0], [round(x, 6) for x in pl.matrix_world.col[2]]))
-        # Curve Knot Spacing (Alias 2027 help): Chord = the chord length between the blend points (100 mm here),
-        # Uniform = 0 .. 1; tools reading the blend get those knots
+        # Curve Knot Spacing as Alias 2027.1 (read over its MCP): Chord = the square root of the chord between the blend
+        # points in cm (100 mm here: sqrt(10)), Uniform = 0 .. 1; tools reading the blend get those knots
         pick([bl])
         r = bpy.ops.surfcore.blend_curve_knot_spacing('EXEC_DEFAULT', spacing="CHORD")
         kc = root.curve_segments_world(bl)[0][1]
         r2 = bpy.ops.surfcore.blend_curve_knot_spacing('EXEC_DEFAULT', spacing="UNIFORM")
         ku = root.curve_segments_world(bl)[0][1]
-        check("Curve Knot Spacing: Chord gives the parameter range 0 .. 100 (mm between the blend points), Uniform 0 .. 1",
-              r == r2 == {'FINISHED'} and abs(kc[0]) < 1e-12 and abs(kc[-1] - 100.0) < 1e-4 and abs(ku[-1] - 1.0) < 1e-12,
+        check("Curve Knot Spacing: Chord gives the parameter range 0 .. sqrt(10) (Alias: the root of the 10 cm chord), Uniform 0 .. 1",
+              r == r2 == {'FINISHED'} and abs(kc[0]) < 1e-12 and abs(kc[-1] - math.sqrt(10.0)) < 1e-6 and abs(ku[-1] - 1.0) < 1e-12,
               (r, r2, kc[-1], ku[-1]))
-        # Blend Constraint Dissociate (Alias' Blend Constraint Detach): the blend keeps its shape and no longer
-        # follows the curve it was attached to
-        P1 = cvs()
+        # Blend Constraint Dissociate (Alias' Blend Constraint Detach, read over the Alias 2027.1 MCP): the point
+        # becomes a G0 point where it is, the blend is rebuilt with Alias' G0 rule and no longer follows that curve
         pick([bl])
         r = bpy.ops.surfcore.blend_constraint_dissociate('EXEC_DEFAULT', side="A")
         link = json.loads(bl["sc_blend"])
+        P1 = cvs()
+        _, _, Q0, _ = sc.blend_curve(sc.curve_from_cvs([(60 * k, 100 * k, 0), (120 * k, 100 * k, 0)], 1, "uniform"), "end",
+                                     sc.curve_from_cvs([(200 * k, 160 * k, 0), (200 * k, 220 * k, 0)], 1, "uniform"), "start",
+                                     "G0", link.get("lb", "G2"), 1.0, 1.0, tight=link.get("shape") == "TIGHT", degree=int(link.get("degree", 5)))
+        dev = lambda R: max(math.dist(p, [c / k for c in q]) for p, q in zip(P1, R))
+        check("Blend Constraint Dissociate (start): the start becomes G0, the blend rebuilt with Alias' G0 rule (as Alias 2027.1)",
+              link.get("la") == "G0" and len(P1) == len(Q0) and min(dev(Q0), dev(Q0[::-1])) < 1e-4, (link.get("la"), len(P1)))
         ca.location.y += 10 * k
         ctx.view_layer.update()
         P2 = cvs()
@@ -6649,8 +6655,7 @@ def t_blend_toolbox():
         cb.location.y -= 10 * k
         ctx.view_layer.update()
         e2 = max((p - q).length for p, q in zip(P2, P1)) if len(P2) == len(P1) else 1e9
-        check("Blend Constraint Dissociate (start): the blend keeps its shape when that curve moves, still follows "
-              "the end curve",
+        check("Blend Constraint Dissociate (start): the blend stays when that curve moves, still follows the end curve",
               r == {'FINISHED'} and "fixed_a" in link and "fixed_b" not in link and e2 < 1e-6
               and abs((P3[-1] - P1[-1]).y - 10) < 1e-4, (r, e2, (P3[-1] - P1[-1]).y))
     finally:
@@ -12106,6 +12111,20 @@ def t_blend_continuity_alias():
                 worst = 1e9
     check("Blend Curve G0/G1, G1/G3, G3/G3, G3/G0, G0/G0 as Alias 2027.1 (curved, planar and spatial ends): degree 5, "
           "Alias' spans, CVs within 1e-4 mm", all(shapes) and worst < 1e-4, f"{worst:.2e} mm")
+    # Alias' Blend Curve Toolbox buttons on its G2 / G2 blend (read over the MCP): Degree 7 / 3 / 2, Shape Type Tight
+    TBX = (
+        (7, False, [(114.621151, 100.0), (139.00759, 100.0), (159.763184, 100.0), (177.243539, 109.661654), (187.160637, 117.124296), (200.0, 130.278308), (200.0, 145.896946), (200.0, 164.247805)]),
+        (3, False, [(114.621151, 100.0), (133.508951, 100.0), (168.583352, 100.0), (200.0, 123.786767), (200.0, 150.035259), (200.0, 164.247805)]),
+        (2, False, [(114.621151, 100.0), (135.258679, 100.0), (172.620063, 121.495724), (200.0, 149.267611), (200.0, 164.247805)]),
+        (5, True, [(114.621151, 100.0), (143.844107, 100.0), (170.121971, 100.0), (200.0, 122.483295), (200.0, 142.257455), (200.0, 164.247805)]),
+    )
+    A = sc.curve_from_cvs([(60 * k, 100 * k, 0), (114.621151 * k, 100 * k, 0)], 1, "uniform")
+    B = sc.curve_from_cvs([(200 * k, 164.247805 * k, 0), (200 * k, 220 * k, 0)], 1, "uniform")
+    worst = 0.0
+    for dg, tight, want in TBX:
+        d, kn, P, w = sc.blend_curve(A, "end", B, "start", "G2", "G2", 1.0, 1.0, tight=tight, degree=dg)
+        worst = max([worst] + [math.dist((p[0] / k, p[1] / k), q) for p, q in zip(P, want)]) if len(P) == len(want) else 1e9
+    check("Blend Curve Toolbox Degree 7 / 3 / 2 and Shape Type Tight as Alias 2027.1's buttons: within 1e-5 mm", worst < 1e-5, f"{worst:.2e} mm")
     # the operator's continuity options reach the rule: G0 / G1 between the first case's curves
     ca = ce.new_curve(ctx, "SMOKE_bc_a", cu(CASES[0][0]))
     cb = ce.new_curve(ctx, "SMOKE_bc_b", cu(CASES[0][1]))
