@@ -36,6 +36,81 @@ GROOVE_CVS = ((-0.999861101465, 0.016666666667), (-1.011131045754, -0.6594360679
               (-0.449923729179, -1.271946764795), (0.449923729179, -1.271946764795),
               (1.011131045754, -0.659436067957), (0.999861101465, 0.016666666667))
 
+GROOVE_RANGE = (0.042347, 0.957653)       # Alias' V range of the groove without Normal Offset
+
+
+def _bez5(P, t):
+    from math import comb
+    t = np.atleast_1d(np.asarray(t, dtype=np.float64))
+    B = np.array([[comb(5, i) * x ** i * (1 - x) ** (5 - i) for i in range(6)] for x in t])
+    return B @ P
+
+
+_GROOVE_CACHE = {}
+
+
+def groove_section(noff_r):
+    """Alias' groove section (alias_check/TUBULAR_OFFSET_2027.md, Normal Offset -3 .. 5 on radius 10, 2026-12-11)
+    for the Normal Offset `noff_r` (in radii): the degree-5 arc fitted (least squares, radially) to the circle from
+    10 degrees above where it meets the surface on one side to 10 degrees above on the other, cut 0.0045 in its
+    parameter before those intersections; Alias keeps that parameter range as the groove's V range. Returns (CVs in
+    (side, normal) of radius 1 about the offset centre, (v0, v1)). Without offset: Alias' measured section. Within
+    0.008 mm of Alias' at radius 10."""
+    key = round(float(noff_r), 9)
+    if abs(key) < 1e-9:
+        return [tuple(q) for q in GROOVE_CVS], GROOVE_RANGE
+    if key in _GROOVE_CACHE:
+        return _GROOVE_CACHE[key]
+    if abs(key) >= 0.95:            # the circle hardly meets the surface: the no-offset section, lifted
+        return [tuple(q) for q in GROOVE_CVS], GROOVE_RANGE
+    ia = -math.asin(key)                                    # where the circle meets the surface (x = -side, y = normal)
+    a0, a1 = ia + math.radians(10.0), -math.pi - ia - math.radians(10.0)
+    P0 = np.array([math.cos(a0), math.sin(a0)])
+    P5 = np.array([math.cos(a1), math.sin(a1)])
+    t0 = np.array([math.sin(a0), -math.cos(a0)])
+    u = np.array([math.cos(0.5 * (a0 + a1)), math.sin(0.5 * (a0 + a1))])
+    mir = lambda p: 2.0 * (p @ u) * u - p
+    ts = np.linspace(0.0, 1.0, 401)
+
+    def build(v):
+        P1 = P0 + v[0] * t0
+        P2 = np.array([v[1], v[2]])
+        return np.array([P0, P1, P2, mir(P2), mir(P1), P5])
+
+    def resid(v):
+        q = _bez5(build(v), ts)
+        return np.hypot(q[:, 0], q[:, 1]) - 1.0
+    L = 4.0 / 3.0 * math.tan(abs(a1 - a0) / 4.0)            # start: the cubic circle raised to degree 5
+    Q1, Q2 = P0 + L * t0, mir(P0 + L * t0)
+    g = 0.1 * P0 + 0.6 * Q1 + 0.3 * Q2
+    v = np.array([0.6 * L, g[0], g[1]])
+    for _ in range(60):                                     # Gauss-Newton
+        r = resid(v)
+        J = np.column_stack([(resid(v + e) - r) / 1e-7 for e in np.eye(3) * 1e-7])
+        step = np.linalg.lstsq(J, -r, rcond=None)[0]
+        v = v + step
+        if np.abs(step).max() < 1e-13:
+            break
+    P = build(v)
+    lo, hi = 0.0, 0.5                                       # the parameter of the intersection
+    for _ in range(80):
+        m = 0.5 * (lo + hi)
+        q = _bez5(P, m)[0]
+        if math.atan2(q[1], q[0]) > ia:
+            lo = m
+        else:
+            hi = m
+    a = 0.5 * (lo + hi) - 0.0045
+    T = np.linspace(0.0, 1.0, 6)
+    pts = _bez5(P, a + (1.0 - 2.0 * a) * T)
+    from math import comb
+    Bm = np.array([[comb(5, i) * x ** i * (1 - x) ** (5 - i) for i in range(6)] for x in T])
+    S = np.linalg.solve(Bm, pts)
+    out = ([(-float(q[0]), float(q[1])) for q in S], (a, 1.0 - a))   # (side, normal) = (-x, y)
+    _GROOVE_CACHE[key] = out
+    return out
+
+
 SURFACE_KINDS = [("NONE", "None", "No surface: only the offset curves on surface or the trimmed gap"),
                  ("GROOVE", "Groove", "A half tube below the surface"),
                  ("TUBE", "Tube", "A full circular tube (Alias' default)")]
@@ -217,10 +292,11 @@ def tube_surface(fr, radius, kind, toff, noff, tol, periodic=None):
         surf = (5, dv, list(ku), kv, Q.shape[0], Q.shape[1], [tuple(map(float, q)) for q in Q.reshape(-1, 3)],
                 None)
         return surf, spans, dev
-    tracks = _section_tracks(fr, radius, kind, toff, noff)
+    tmpl, (v0, v1) = (None, (0.0, 1.0)) if kind == "TUBE" else groove_section(noff / radius)
+    tracks = _section_tracks(fr, radius, kind, toff, noff, tmpl)
     ku, Q, spans, dev = fit_along(fr, tracks, tol)
     dv = 7 if kind == "TUBE" else 5
-    kv = [0.0] * (dv + 1) + [1.0] * (dv + 1)
+    kv = [v0] * (dv + 1) + [v1] * (dv + 1)          # the groove keeps Alias' V range (a part of its arc)
     surf = (5, dv, list(ku), kv, Q.shape[0], Q.shape[1], [tuple(map(float, q)) for q in Q.reshape(-1, 3)], None)
     return surf, spans, dev
 

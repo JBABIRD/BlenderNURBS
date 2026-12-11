@@ -71,3 +71,49 @@ reproduced in Surfcore (it fits the extended rail with the fewest spans).
 Surfcore v0.280.0: the periodic tube starts on minus the normal turned by the Seam Angle (it started at -45 degrees,
 where the single-span tube's seam is), runs the curve's length, degree 5 x 8 spans around, on the radius at the
 knots (stored clamped, not periodic). Smoke test "Tube periodic Alias".
+
+## Tangent / Normal Offset (Alias 2027.1 over the MCP, 2026-12-11)
+
+Same plate and isoparam rail (x 11100, +y; side -x, normal +z), radius 10, Tangent Offset 5, Normal Offset 3,
+Trim Off:
+- Tube (API run periodic with the API's default V degree 3 / 3 spans, so only the centre counts): centre at
+  x 11095, z 3, i.e. 5 along the side and 3 along the normal.
+- Groove: degree 5 x 5, 3 x 1 spans, V open; section at y -1 (x, z): (11104.578, 0.1259) (11103.0468, -4.9758)
+  (11098.2176, -8.7251) (11091.7824, -8.7251) (11086.9532, -4.9758) (11085.422, 0.1259). Centre (11095, 3): the ends
+  at (+-9.578, -2.8741) from it, 0.755 degrees past where the offset circle meets the plate (17.458 degrees below the
+  centre), against 0.955 degrees (ends at +r/60) without offset. P1 lies on the circle's tangent at P0, 5.3265 from it.
+
+Surfcore v0.280.0: Tangent Offset as Alias (centre 5 toward the side). Groove with Normal Offset: Surfcore lifted its
+fixed no-offset section (GROOVE_CVS) by the offset, so the ends stayed +r/60 above the centre (here 3.17 above the
+plate) where Alias reshapes the arc to end at the plate.
+
+Partial analysis (2026-12-11): the no-offset groove equals the least-squares degree-5 fit of the arc (ends and end
+tangents fixed, symmetric) to 1e-4, and is also the part 0.0424 .. 0.9576 of such a fit over 200 degrees (10 past the
+plate on each side), matching Alias' V range 0.0423 .. 0.9577. The offset groove (Normal Offset 3) is neither the
+least-squares fit between its ends (0.016 mm off, Alias' radial error 0.00028 against 0.00007), nor the cut at
+0.0423 of a 10-degrees-past parent (0.33 mm off; its ends lie at 0.054 there).
+
+## The groove section (found 2026-12-11, Surfcore v0.281.0)
+
+Groove, radius 10, Normal Offset n (Alias 2027.1, isoparam rail as above): V range [a, 1 - a] and the first three
+section CVs relative to the offset centre (x = minus the side, z = the normal; the rest symmetric):
+
+n | a | CVs
+--- | --- | ---
+-3 | 0.034255 | (9.47601, 3.19451) (12.11955, -4.64921) (6.22118, -13.99651)
+0 | 0.042347 | (9.99855, 0.16698) (10.11079, -6.5853) (4.5076, -12.72505)
+1 | 0.045608 | (9.96415, -0.84546) (9.43311, -7.09882) (4.04212, -12.36687)
+3 | 0.053638 | (9.57804, -2.87405) (8.04683, -7.97581) (3.21765, -11.72513)
+5 | 0.064975 | (8.71357, -4.90642) (6.57709, -8.70032) (2.47211, -11.15946)
+
+(Without offset this differs from the 2027.0.1 section of the first test, on a curve on surface, by 0.009 mm.)
+
+The rule (within 0.005 .. 0.010 mm of these): a degree-5 arc, symmetric, ends and end tangents on the circle 10
+degrees past where the offset circle meets the surface on each side, its inner CVs fitted radially (least squares);
+the groove is its part [a, 1 - a] with a = the parameter of the intersection - 0.0045 (Alias' a within 1e-4), and keeps
+that range as its V range. Other parents tried: 9 or 11 degrees past (0.15 mm off), a minimax radial fit (the same),
+a position fit at uniform angles (0.15 .. 1.8 mm), Alias' circular fillet section `fillet_arc` (0.09 .. 1.7 mm), a fit
+with the end curvature 1/r. The 0.0045 is constant to +-0.0001 for n -3 .. 5 (not a constant angle or arc length).
+
+Surfcore v0.281.0 (tuboffset.groove_section): this rule for any Normal Offset (the measured section without one);
+smoke test "Tube groove offset Alias" (n -3, 3, 5 within 0.015 mm, V range within 2e-4).
