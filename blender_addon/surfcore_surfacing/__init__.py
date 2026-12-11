@@ -1610,6 +1610,12 @@ class SURFCORE_OT_blend_surface(bpy.types.Operator):
     crown_absolute: FloatProperty(name="Crown Height", default=0.0, unit='LENGTH',
                                   description="Absolute: the crown height (Alias' default 0)")
     crown_flip: BoolProperty(name="Crown Flip", default=False, description="The crown on the other side")
+    crown_shape: FloatProperty(name="Crown Shape", default=1.0, min=0.05, max=20.0,
+                               description="1: one centre CV row (degree 2, Alias' default); otherwise degree 3 with "
+                                           "two centre rows, closer to the edges below 1, closer to the centre above")
+    crown_position: FloatProperty(name="Crown Position", default=0.0, min=-0.95, max=0.95,
+                                  description="Moves the crown from the middle (0, Alias' default) toward either edge "
+                                              "(a fraction of the half width; the section becomes degree 3)")
 
     @classmethod
     def poll(cls, context):

@@ -952,6 +952,8 @@ def crown_spec(op):
     cr = {"mode": op.crown_mode, "value": op.crown_proportional if op.crown_mode == "PROPORTIONAL"
           else op.crown_absolute, "flip": bool(op.crown_flip)}
     shape, pos = getattr(op, "crown_shape", 1.0), getattr(op, "crown_position", 0.0)   # tools without them: 1, 0
+    if getattr(op, "crown_type", "CENTRAL") == "END":
+        cr["type"] = "END"
     if abs(shape - 1.0) > 1e-9:
         cr["shape"] = round(float(shape), 6)
     if abs(pos) > 1e-9:
@@ -967,6 +969,8 @@ def draw_crown(op, layout):
         if hasattr(op, "crown_shape"):
             layout.prop(op, "crown_shape")
             layout.prop(op, "crown_position")
+        if hasattr(op, "crown_type"):
+            layout.prop(op, "crown_type", expand=True)
 
 
 def _ray_surface(sc, T, a, d, s):
@@ -1100,7 +1104,7 @@ def rail_twist(sc, S, rail, angle):
     return (du, dv, list(ku), K, nu, n_, [tuple(map(float, q)) for q in C.reshape(-1, 3)], None)
 
 
-def crown_surface(S, cr):
+def crown_surface(S, cr, near=None):
     """Alias' Crown Options (Surface Tool Common Parameters, 2027 help: Crown Shape 1 = one centre CV row, degree 2)
     on a ruled surface (degree 1 with two CV rows across): the middle row of a degree 2 section is lifted along the
     ruled surface's normal so the surface's middle is the crown height off the ruling (Proportional: height = value x
@@ -1109,7 +1113,10 @@ def crown_surface(S, cr):
     along the ruling (1/3, 2/3 at s = 1: the degree 2 section raised), lifted 4/3 of the height so the middle stays
     at the crown height. Crown Position p (-0.95 .. 0.95, 0 the middle): the rows' places scaled so the middle of the
     section moves to (1 + p) / 2 of the ruling (degree 3 even at shape 1). Crown Type is not built; how Alias
-    measures the height and spaces the rows is not compared."""
+    measures the height and spaces the rows is not compared. Crown Type End (Multi-Surface Draft, Alias 2023 help:
+    "The first CV follows the draft angle, and the height of the crown is measured from the last CV relative to the
+    draft angle"): the section's CVs stay on the ruling except the last, set the crown height off it (near: a point
+    on the curve's side, to tell the rows apart)."""
     du, dv, ku, kv, nu, nv, pts, w = S
     P = np.asarray(pts, dtype=np.float64).reshape(nu, nv, 3)
     W = None if w is None else np.asarray(w, dtype=np.float64).reshape(nu, nv)
@@ -1123,6 +1130,11 @@ def crown_surface(S, cr):
     else:
         return S                                # not ruled: left as it is
     A, B = P[:, 0], P[:, 1]
+    end = cr.get("type") == "END"
+    swap = (end and near is not None
+            and np.linalg.norm(B[0] - np.asarray(near)) < np.linalg.norm(A[0] - np.asarray(near)))
+    if swap:                                    # the curve's row first
+        A, B = B, A
     n_ = len(A)
     mid = 0.5 * (A + B)
     shape, pos = float(cr.get("shape", 1.0)), float(cr.get("position", 0.0))
@@ -1143,11 +1155,16 @@ def crown_surface(S, cr):
         h = cr["value"] * width if cr["mode"] == "PROPORTIONAL" else cr["value"]
         if cr.get("flip"):
             h = -h
-        if cubic:                               # a cubic Bezier's middle is 3/4 of its centre CVs' lift
+        if end:                                 # Crown Type End: only the last CV off the ruling, by the height
+            inner = ([A[i] + across * x1, A[i] + across * x2] if cubic else [mid[i]])
+            out[i] = [A[i]] + inner + [B[i] + nrm * h]
+        elif cubic:                             # a cubic Bezier's middle is 3/4 of its centre CVs' lift
             out[i] = [A[i], A[i] + across * x1 + nrm * (4.0 * h / 3.0), A[i] + across * x2 + nrm * (4.0 * h / 3.0),
                       B[i]]
         else:
             out[i] = [A[i], mid[i] + nrm * (2.0 * h), B[i]]    # a degree 2 Bezier's middle is half its middle CV's lift
+    if swap:                                    # back to the surface's own row order
+        out = out[:, ::-1]
     if cubic:
         QW = None if W is None else np.stack([W[:, 0], (2 * W[:, 0] + W[:, 1]) / 3, (W[:, 0] + 2 * W[:, 1]) / 3,
                                               W[:, 1]], axis=1)
@@ -1249,7 +1266,7 @@ def _compute(spec):
             S, note = fewest_spans(sc, S, along_dir(sc, S, crv), ex["degree"], ex["v_degree"], ex["max_spans"],
                                    ex["tol"])
         if spec.get("crown"):
-            S = crown_surface(S, spec["crown"])
+            S = crown_surface(S, spec["crown"], near=crv[2][0])
         return S, note
     if tool == "FLANGE":
         if "edge" in spec:                      # Multi-Surface Draft Type Normal from a surface edge
@@ -2922,6 +2939,10 @@ class SURFCORE_OT_draft(_CurveTool, bpy.types.Operator):
     crown_position: FloatProperty(name="Crown Position", default=0.0, min=-0.95, max=0.95,
                                   description="Moves the crown from the middle (0, Alias' default) toward either edge "
                                               "(a fraction of the half width; the section becomes degree 3)")
+    crown_type: EnumProperty(name="Crown Type", default="CENTRAL", items=[
+        ("CENTRAL", "Central", "Both edges follow the draft angle, the crown is in the middle"),
+        ("END", "End", "The edge on the curve follows the draft angle; the crown height is measured at the far "
+                       "edge from the draft line")])
     sc_view: bpy.props.FloatVectorProperty(size=3, default=(0.0, 0.0, 0.0), options={'HIDDEN', 'SKIP_SAVE'})
 
     def draw(self, context):
