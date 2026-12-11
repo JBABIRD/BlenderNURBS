@@ -183,6 +183,76 @@ def deviation_locator(context, name, P, Q, d, opts, extent, transient=False, liv
     return new_locator(context, "DEVIATION", name, data, transient), summary
 
 
+_GOLD = (5 ** 0.5 - 1) / 2
+
+
+def _golden(f, lo, hi, it=60):
+    """Minimum of f on [lo, hi] (golden section)."""
+    a, b = lo, hi
+    c, e = b - _GOLD * (b - a), a + _GOLD * (b - a)
+    fc, fe = f(c), f(e)
+    for _ in range(it):
+        if fc < fe:
+            b, e, fe = e, c, fc
+            c = b - _GOLD * (b - a)
+            fc = f(c)
+        else:
+            a, c, fc = c, e, fe
+            e = a + _GOLD * (b - a)
+            fe = f(e)
+    return (c, fc) if fc < fe else (e, fe)
+
+
+def _refine_extremes(d, P, Q, params, at, box):
+    """Alias measures the exact min and max (its Min/Max locators); the samples only find where they are. Refines
+    the smallest and the largest sampled distance by a local search in the first input's parameter(s) (params: (n,)
+    for a curve, (n, 2) for a surface; at(param) -> (p, q, distance) or None outside the trim; box(i) -> the
+    search interval(s) around sample i) and writes the result into d, P, Q."""
+    for i, sign in ((int(np.argmin(d)), 1.0), (int(np.argmax(d)), -1.0)):
+        def f(x):
+            r = at(x)
+            return np.inf if r is None else sign * r[2]
+        lo, hi = box(i)
+        if np.ndim(params) == 1:
+            x, fx = _golden(f, lo, hi)
+        else:                                       # pattern search in (u, v)
+            x = np.array(params[i], dtype=float)
+            fx = f(x)
+            step = 0.5 * (np.asarray(hi) - np.asarray(lo))
+            while step.max() > 1e-10:
+                moved = False
+                for ax in (0, 1):
+                    for sg in (1.0, -1.0):
+                        y = x.copy()
+                        y[ax] = min(max(y[ax] + sg * step[ax], lo[ax]), hi[ax])
+                        fy = f(y)
+                        if fy < fx:
+                            x, fx, moved = y, fy, True
+                if not moved:
+                    step = step * 0.5
+        if np.isfinite(fx) and fx < sign * d[i]:          # f = sign * distance: smaller is better
+            p, q, dd = at(x)
+            P[i], Q[i], d[i] = p, q, dd
+
+
+def _curve_box(u, lo, hi):
+    return lambda i: (u[max(i - 1, 0)] if i > 0 else lo, u[min(i + 1, len(u) - 1)] if i < len(u) - 1 else hi)
+
+
+def _surface_box(S, uv):
+    from .surfedit import domain
+    (u0, u1), (v0, v1) = domain(S)
+    gu = np.unique(uv[:, 0])
+    gv = np.unique(uv[:, 1])
+    du = (gu[1] - gu[0]) if len(gu) > 1 else (u1 - u0)
+    dv = (gv[1] - gv[0]) if len(gv) > 1 else (v1 - v0)
+
+    def box(i):
+        u, v = uv[i]
+        return (max(u - du, u0), max(v - dv, v0)), (min(u + du, u1), min(v + dv, v1))
+    return box
+
+
 def measure(context, live):
     """A deviation from its spec: (P, Q, d, opts, extent) or a reason (str). live = {"tool": "CC" / "CS" / "SS",
     "inputs": [names], "opts": {...}, and for CC "length", "t0", "t1", "view"}."""
@@ -194,18 +264,32 @@ def measure(context, live):
     sc = _sc()
     if tool == "CC":
         a, b = world(obs[0]), world(obs[1])
-        _u, P = curve_samples(a, live.get("t0", 0.0), live.get("t1", 1.0))
+        u, P = curve_samples(a, live.get("t0", 0.0), live.get("t1", 1.0))
+        ext = _length(P)
         if live.get("length") == "PROJECTED":
             view = tuple(live["view"])
             bp = (b[0], b[1], [tuple(map(float, p)) for p in _project(b[2], view)], b[3])
             res = sc.curve_closest_many(bp, [tuple(map(float, p)) for p in _project(P, view)])
             Q = np.array([sc.curve_eval(b, float(r[0]), 0)[0] for r in res])
             d = np.linalg.norm(_project(Q, view) - _project(P, view), axis=1)
+
+            def at(t):
+                p = np.array(sc.curve_eval(a, float(t), 0)[0])
+                tb = sc.curve_closest(bp, tuple(map(float, _project([p], view)[0])))[0]
+                q = np.array(sc.curve_eval(b, float(tb), 0)[0])
+                return p, q, float(np.linalg.norm(_project([q], view)[0] - _project([p], view)[0]))
         else:
             res = sc.curve_closest_many(b, [tuple(map(float, p)) for p in P])
             Q = np.array([r[1] for r in res])
             d = np.linalg.norm(Q - P, axis=1)
-        return P, Q, d, opts, _length(P)
+
+            def at(t):
+                p = np.array(sc.curve_eval(a, float(t), 0)[0])
+                q = np.array(sc.curve_closest(b, tuple(map(float, p)))[1])
+                return p, q, float(np.linalg.norm(q - p))
+        u = np.asarray(u, dtype=float)
+        _refine_extremes(d, P, Q, u, at, _curve_box(u, u[0], u[-1]))
+        return P, Q, d, opts, ext
     if tool == "MS":                                 # Mesh to Surface: the mesh's vertices to the trimmed surface
         P, _kind = object_samples(obs[0])
         if len(P) > live.get("most", 20000):         # thin a dense scan evenly
@@ -218,19 +302,37 @@ def measure(context, live):
         d = np.array([r[3] for r in res])
         return P, Q, d, opts, float(np.linalg.norm(P.max(axis=0) - P.min(axis=0)))
     if tool == "CS":
-        _u, P = curve_samples(world(obs[0]))
+        a = world(obs[0])
+        u, P = curve_samples(a)
         S, loops = face_of(obs[1])
         res = sc.face_closest_many(S, loops, [tuple(map(float, p)) for p in P])
-        return P, np.array([r[2] for r in res]), np.array([r[3] for r in res]), opts, _length(P)
+        Q, d, ext = np.array([r[2] for r in res]), np.array([r[3] for r in res]), _length(P)
+
+        def at(t):
+            p = np.array(sc.curve_eval(a, float(t), 0)[0])
+            r = sc.face_closest_many(S, loops, [tuple(map(float, p))])[0]
+            return p, np.array(r[2]), float(r[3])
+        u = np.asarray(u, dtype=float)
+        _refine_extremes(d, P, Q, u, at, _curve_box(u, u[0], u[-1]))
+        return P, Q, d, opts, ext
     Sa, la = face_of(obs[0])
-    _uv, P = surface_samples(Sa, la)
+    uv, P = surface_samples(Sa, la)
     if not len(P):
         return f"no points inside the trim of {obs[0].name}"
     Sb, lb = face_of(obs[1])
     res = sc.face_closest_many(Sb, lb, [tuple(map(float, p)) for p in P])
     Q = np.array([r[2] for r in res])
     d = np.array([r[3] for r in res])
-    return P, Q, d, opts, float(np.linalg.norm(P.max(axis=0) - P.min(axis=0)))
+    ext = float(np.linalg.norm(P.max(axis=0) - P.min(axis=0)))
+
+    def at(x):
+        if not inside(la, [x])[0]:
+            return None
+        p = np.array(sc.surface_eval(Sa, [(float(x[0]), float(x[1]))])[0][0])
+        r = sc.face_closest_many(Sb, lb, [tuple(map(float, p))])[0]
+        return p, np.array(r[2]), float(r[3])
+    _refine_extremes(d, P, Q, uv, at, _surface_box(Sa, uv))
+    return P, Q, d, opts, ext
 
 
 def _surface_comb(data, P, Q, d, ext):
