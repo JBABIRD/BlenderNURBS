@@ -1120,14 +1120,15 @@ def _compute(spec):
                 notes.append(f"Keep Continuity: the offsets' edges with {nb} are not compatible")
         return s, "; ".join(notes), offset_trim(spec, surfs[0], s)
     if tool == "FILLET":
-        f, ua, ub = fillet_call(sc, surfs[0], surfs[1], spec, spec["side_a"], spec["side_b"])
+        fnotes = []
+        f, ua, ub = fillet_call(sc, surfs[0], surfs[1], spec, spec["side_a"], spec["side_b"], fnotes)
         f, ua, ub = clip_to_trims(sc, f, ua, ub, input_loops(spec, 0), input_loops(spec, 1))
         f = _transposed(f)                      # as Alias: U along the fillet, V across
         if spec.get("along_degree") and spec["along_degree"] < f[0]:
             g, dev = sc.surface_change_degree(f, "u", spec["along_degree"])   # Round: the edge's degree
             if dev <= spec.get("tol", 0.0):
                 f = g
-        return f, "", None, {spec["surfaces"][0]: ua, spec["surfaces"][1]: ub}
+        return f, "; ".join(fnotes), None, {spec["surfaces"][0]: ua, spec["surfaces"][1]: ub}
     if tool == "FILLETSET":
         res = _fillet_sets_cached(sc, spec, surfs)
         k = spec["piece"]
@@ -2966,6 +2967,10 @@ class SURFCORE_OT_surface_fillet(_CurveTool, bpy.types.Operator):
         ("CHORD", "Chordal length", "The straight distance between the two contact lines (Alias default)")],
         default="CHORD")
     chord_distance: FloatProperty(name="Length", default=0.01, min=1e-6, unit='LENGTH')   # metres; Alias 10 mm
+    use_min_radius: bpy.props.BoolProperty(name="Use Minimum Radius", default=False,
+                                           description="Arc (Chord): the section never drops below Minimum Radius; "
+                                                       "the Form Factor is raised where needed (up to 2; Alias, off)")
+    min_radius: FloatProperty(name="Minimum Radius", default=0.00314, min=1e-6, unit='LENGTH')   # Alias 3.14 mm
     section: EnumProperty(name="Section Type", items=SECTIONS, default="G1_TANGENT")
     specify: EnumProperty(name="Specify", items=[
         ("CENTER", "Center Radius", "The radius of curvature in the middle of the section (Alias default)"),
@@ -3050,6 +3055,10 @@ class SURFCORE_OT_surface_fillet(_CurveTool, bpy.types.Operator):
                 col.prop(self, "chordal_type")
                 col.prop(self, "chord_distance",
                          text="Chordal Length" if self.chordal_type == "CHORD" else "Tangent Length")
+                if self.section in FORM_SECTIONS:
+                    col.prop(self, "use_min_radius")
+                    if self.use_min_radius:
+                        col.prop(self, "min_radius")
             else:
                 if self.section not in ("G1_CIRCULAR", "G0_CHAMFER", "LEAD"):
                     col.prop(self, "specify")
@@ -3210,8 +3219,11 @@ class SURFCORE_OT_surface_fillet(_CurveTool, bpy.types.Operator):
             if not one_each:
                 self.report({'WARNING'}, "Surface Fillet: Arc (Chord) needs one surface per side")
                 return {'CANCELLED'}
+            extra = {"width": self.chordal_type}
+            if self.use_min_radius and self.section in FORM_SECTIONS:
+                extra["min_radius"] = self.min_radius
             return make_fillet(self, context, [A[0], B[0]], self._section(), self.chord_distance, self._shape(), self.flip_a,
-                               self.flip_b, self.trim, {"width": self.chordal_type})
+                               self.flip_b, self.trim, extra)
         classic = self.section == "G1_CIRCULAR" or (self.section == "G1_TANGENT" and self.specify == "CENTER")
         if one_each and classic and not self.explicit_control and self.surface_type != "BEZIER":
             # the fillet checked in Alias (alias_check/FILLET_2027.md)
@@ -3337,15 +3349,71 @@ def make_fillet_sets(self, context, A, B, opts, flip_a, flip_b, trim):
     return ret
 
 
-def fillet_call(sc, A, B, spec, sa, sb):
+FORM_SECTIONS = ("G1_TANGENT", "G2_CURVATURE", "G3_CURVATURE")
+
+
+def section_min_radius(sc, f):
+    """Smallest radius of curvature across a fillet (raw core result: transposed so that V runs across)."""
+    F = _transposed(f)
+    ku, kv = F[2], F[3]
+    uvs = [(u, v) for u in np.linspace(ku[F[0]], ku[-F[0] - 1], 9) for v in np.linspace(kv[F[1]], kv[-F[1] - 1], 81)]
+    return 1.0 / max(max(abs(x) for x in sc.surface_curvature(F, uvs, "V")), 1e-300)
+
+
+def min_radius_form(sc, build, form, rmin, step=0.05):
+    """Alias' Use Minimum Radius: the smallest Form Factor from `form` up to 2 whose section stays at or
+    above rmin (bisected); if none does, the form in that range with the largest smallest radius.
+    build(form) -> (fillet, ...). Returns (result, form used, smallest radius, reached)."""
+    res = build(form)
+    r = section_min_radius(sc, res[0])
+    if r >= rmin:
+        return res, form, r, True
+    best = (r, form, res)
+    lo = form
+    for fm in [float(x) for x in np.arange(form + step, 2.0, step)] + [2.0]:
+        res = build(fm)
+        r = section_min_radius(sc, res[0])
+        if r >= rmin:
+            hi, hres, hr = fm, res, r
+            for _i in range(6):
+                mid = 0.5 * (lo + hi)
+                mres = build(mid)
+                mr = section_min_radius(sc, mres[0])
+                if mr >= rmin:
+                    hi, hres, hr = mid, mres, mr
+                else:
+                    lo = mid
+            return hres, hi, hr, True
+        if r > best[0]:
+            best = (r, fm, res)
+        lo = fm
+    return best[2], best[1], best[0], False
+
+
+def fillet_call(sc, A, B, spec, sa, sb, notes=None):
     """The fillet for a FILLET spec: constant (G1 Tangent / G1 Circular) or, with "end_radius",
     variable from "radius" at the start edge to "end_radius" at the end (circular sections); with
     "width" ("CHORD" / "TANGENT", Alias' Construction Type Arc (Chord)) "radius" is the width and the
-    radius follows at every station."""
+    radius follows at every station; there "min_radius" (Alias' Use Minimum Radius) raises the Form Factor
+    until the section keeps that radius (notes gets a line when it does or cannot)."""
     if spec.get("width"):
-        f, ua, ub, _r0, _r1 = sc.surface_fillet_width(A, B, spec["radius"], spec["width"], sa, sb,
-                                                       spec.get("section", "G1_CIRCULAR"), spec.get("form", 0.5))
-        return f, ua, ub
+        sec = spec.get("section", "G1_CIRCULAR")
+
+        def build(fm):
+            return sc.surface_fillet_width(A, B, spec["radius"], spec["width"], sa, sb, sec, fm)
+        form = spec.get("form", 0.5)
+        if spec.get("min_radius") and sec.startswith(FORM_SECTIONS):
+            from .units import mm_per_unit
+            res, used, r, reached = min_radius_form(sc, build, form, spec["min_radius"])
+            if notes is not None and (abs(used - form) > 1e-9 or not reached):
+                mm = mm_per_unit()
+                notes.append(f"Required Form Factor {used:.3f} (set {form:.3g}) for the Minimum Radius "
+                             f"{spec['min_radius'] * mm:.3g} mm" if reached else
+                             f"Minimum Radius {spec['min_radius'] * mm:.3g} mm not reached with Form Factor up to 2: "
+                             f"smallest radius {r * mm:.3g} mm (Form Factor {used:.3g}); a larger width helps")
+        else:
+            res = build(form)
+        return res[0], res[1], res[2]
     if spec.get("end_radius"):
         mids = [tuple(m) for m in spec.get("mids", [])]
         return sc.surface_fillet_variable(A, B, spec["radius"], spec["end_radius"], sa, sb, mids)
@@ -3445,7 +3513,7 @@ def make_fillet(self, context, ss, section, r, form, flip_a, flip_b, trim, extra
         for sa, sb in ((spec["side_a"], spec["side_b"]), (-spec["side_a"], spec["side_b"]),
                        (spec["side_a"], -spec["side_b"]), (-spec["side_a"], -spec["side_b"])):
             try:
-                found = fillet_call(sc, A, B, spec, sa, sb)
+                found = fillet_call(sc, A, B, {**spec, "min_radius": 0}, sa, sb)    # the sides only: no search
                 found = clip_to_trims(sc, *found, input_loops(spec, 0), input_loops(spec, 1))
             except ValueError:
                 continue
