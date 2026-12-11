@@ -3059,19 +3059,7 @@ def trim_pieces(src, cutters, view, tol, plane=None):
         if is_surface(c):
             if c.name == own:
                 continue
-            S = surface_tuple(c, world=True)
-            hits = curve_surface_hits(A, S, tol)
-            if "sc_trim" in c:
-                from .importing import _inside
-                loops = json.loads(c["sc_trim"])["loops"]
-                sc = _sc()
-                keep = []
-                for u in hits:
-                    su, sv, _d = sc.surface_closest(S, tuple(sc.curve_eval(A, float(u), 0)[0]))
-                    if _inside((su, sv), [[tuple(p[:2]) for p in lp] for lp in loops]):
-                        keep.append(u)
-                hits = keep
-            us += hits
+            us += trimmed_surface_hits(A, c, tol)
         else:
             uvh = cos_cos_hits(src, c, A)
             us += uvh if uvh is not None else curve_curve_hits(A, world(c), view, tol)
@@ -4068,6 +4056,26 @@ def curve_surface_hits(A, S, tol=1e-5):
     return hits
 
 
+def trimmed_surface_hits(A, ob, tol=1e-5):
+    """Parameters on curve A where it passes through the surface object ob; a trimmed surface counts only
+    inside its trim (crossings in the trimmed-away region are dropped)."""
+    import json
+    from . import surface_tuple
+    S = surface_tuple(ob, world=True)
+    hits = curve_surface_hits(A, S, tol)
+    if "sc_trim" not in ob or not hits:
+        return hits
+    from .importing import _inside
+    loops = [[tuple(p[:2]) for p in lp] for lp in json.loads(ob["sc_trim"])["loops"]]
+    sc = _sc()
+    keep = []
+    for u in hits:
+        su, sv, _d = sc.surface_closest(S, tuple(sc.curve_eval(A, float(u), 0)[0]))
+        if _inside((su, sv), loops):
+            keep.append(u)
+    return keep
+
+
 def curve_plane_hits(A, origin, normal):
     sc = _sc()
     o, n = np.asarray(origin, dtype=np.float64), np.asarray(normal, dtype=np.float64)
@@ -4252,8 +4260,8 @@ class SURFCORE_OT_curve_section(_Edit, bpy.types.Operator):
             elif tool is None:
                 o_, n_ = cplane(context.scene)
                 us = curve_plane_hits(A, o_, n_)
-            elif is_surface(tool):
-                us = curve_surface_hits(A, surface_tuple(tool, world=True), tol)
+            elif is_surface(tool):                      # a trimmed surface cuts only inside its trim
+                us = trimmed_surface_hits(A, tool, tol)
             else:
                 us = curve_curve_hits(A, world(tool), None if self.exact else view, tol)
             cuts[o.name] = (A, us)

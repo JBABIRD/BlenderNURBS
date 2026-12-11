@@ -4237,6 +4237,76 @@ class SURFCORE_OT_set_planar(_CurveTool, bpy.types.Operator):
         return self.run(context, lambda g: {"tool": "PLANAR", "curves": [o.name for o in g]}, "planar", [cs])
 
 
+def _bernstein(n, t):
+    from math import comb
+    t = np.asarray(t, dtype=np.float64)[:, None]
+    i = np.arange(n + 1)[None, :]
+    return np.array([[comb(n, k) for k in range(n + 1)]], dtype=np.float64) * t ** i * (1.0 - t) ** (n - i)
+
+
+def _cube_edge(A, B, D=4, m=81):
+    """A cube edge pushed onto the unit sphere (the great arc between the normalized corners, equal angles), as a
+    degree-D Bezier fitted by least squares with the corners kept. Computed in one direction for both faces, so
+    neighbouring patches share their edge CVs exactly."""
+    key = (tuple(A), tuple(B))
+    if key[0] > key[1]:
+        return _cube_edge(B, A, D, m)[::-1]
+    a0, b0 = np.asarray(A, dtype=np.float64), np.asarray(B, dtype=np.float64)
+    a0, b0 = a0 / np.linalg.norm(a0), b0 / np.linalg.norm(b0)
+    om = math.acos(float(np.clip(a0 @ b0, -1.0, 1.0)))
+    t = np.linspace(0.0, 1.0, m)
+    P = (np.sin((1 - t) * om)[:, None] * a0 + np.sin(t * om)[:, None] * b0) / math.sin(om)
+    M = _bernstein(D, t)
+    X = np.linalg.lstsq(M[:, 1:D], P - np.outer(M[:, 0], a0) - np.outer(M[:, D], b0), rcond=None)[0]
+    return np.vstack([a0, X, b0])
+
+
+def inflated_cube(r, c, D=4, m=41):
+    """Alias' Sphere Type Self Inflated Cube (2024 help: "six quartic single span NURBS surfaces stitched into a
+    shell"): each face of a cube pushed onto the sphere (equal angles across the face), a degree-4 Bezier patch
+    fitted by least squares with its edges (shared with the neighbours) fixed; normals outward. Within 0.19 % of
+    the radius (Alias' own fit is not known). Returns six SurfT."""
+    t = np.linspace(0.0, 1.0, m)
+    a = np.tan(math.pi / 4.0 * (2.0 * t - 1.0))
+    Mu = _bernstein(D, t)
+    K = np.einsum('ai,bj->abij', Mu, Mu).reshape(m * m, -1)
+    out = []
+    for ax in range(3):
+        for sgn in (-1.0, 1.0):
+            def fmap(x, y):
+                v = np.zeros(np.shape(x) + (3,))
+                v[..., ax], v[..., (ax + 1) % 3], v[..., (ax + 2) % 3] = sgn, x, y
+                return v
+            corner = lambda i, j: tuple(map(float, fmap(-1.0 + 2 * i, -1.0 + 2 * j)))
+            G = np.zeros((D + 1, D + 1, 3))
+            fixed = np.zeros((D + 1, D + 1), dtype=bool)
+            for (i0, j0, i1, j1, sl) in ((0, 0, 0, 1, (0, slice(None))), (1, 0, 1, 1, (D, slice(None))),
+                                         (0, 0, 1, 0, (slice(None), 0)), (0, 1, 1, 1, (slice(None), D))):
+                G[sl] = _cube_edge(corner(i0, j0), corner(i1, j1), D)
+                fixed[sl] = True
+            Aa, Bb = np.meshgrid(a, a, indexing='ij')
+            F = fmap(Aa, Bb).reshape(-1, 3)
+            F /= np.linalg.norm(F, axis=1, keepdims=True)
+            fx, Gf = fixed.reshape(-1), G.reshape(-1, 3)
+            Gf[~fx] = np.linalg.lstsq(K[:, ~fx], F - K[:, fx] @ Gf[fx], rcond=None)[0]
+            G = Gf.reshape(D + 1, D + 1, 3)
+            if sgn < 0:                         # u x v along +axis: transposed on the negative faces (outward)
+                G = G.transpose(1, 0, 2)
+            kn = [0.0] * (D + 1) + [1.0] * (D + 1)
+            out.append((D, D, kn, list(kn), D + 1, D + 1,
+                        [tuple(map(float, np.asarray(c) + r * q)) for q in G.reshape(-1, 3)], None))
+    return out
+
+
+def _flat_patch(sc, P00, P01, P10, P11, deg):
+    """A bilinear patch at degree 1 or raised to degree deg (one span, the CVs evenly spaced: the same plane)."""
+    n = deg + 1
+    P00, P01, P10, P11 = (np.asarray(x, dtype=np.float64) for x in (P00, P01, P10, P11))
+    pts = [tuple(map(float, (1 - i / deg) * ((1 - j / deg) * P00 + j / deg * P01)
+                     + i / deg * ((1 - j / deg) * P10 + j / deg * P11))) for i in range(n) for j in range(n)]
+    return sc.bezier_surface(n, n, pts)
+
+
 class SURFCORE_OT_primitive(bpy.types.Operator):
     """NURBS primitives: sphere, cylinder, cone, torus, plane, cube (at the 3D cursor)"""
     bl_idname = "surfcore.primitive"
@@ -4261,19 +4331,31 @@ class SURFCORE_OT_primitive(bpy.types.Operator):
                          description="Degrees around the axis (Alias default 360: periodic; 180: half)")
     caps: IntProperty(name="Caps", default=2, min=0, max=2,
                       description="Cylinder: 0 none, 1 bottom, 2 both (Alias default 2); Cone: 0 or 1 (base)")
+    sphere_type: EnumProperty(name="Sphere Type", default="SURFACE", items=[
+        ("SURFACE", "Surface", "One surface around the axis (Degree, Sections, Sweep)"),
+        ("CUBE", "Self Inflated Cube", "Six quartic single-span surfaces, a cube pushed onto the sphere, stitched "
+                                       "into a shell (Alias 2024)")])
+    object_degree: EnumProperty(name="Object Degree", default="1", items=[
+        ("1", "1 (Linear)", "Plane / Cube: bilinear faces"),
+        ("3", "3 (Cubic)", "Plane / Cube: bicubic faces, one span (the same flat faces)")])
 
     def draw(self, context):
         lay = self.layout
         lay.prop(self, "kind")
+        if self.kind == "SPHERE":
+            lay.prop(self, "sphere_type")
         lay.prop(self, "size")
         if self.kind in ("CYLINDER", "CONE"):
             lay.prop(self, "height")
         if self.kind == "TORUS":
             lay.prop(self, "relative")
             lay.prop(self, "axis_ratio" if self.relative else "minor")
-        if self.kind in ("SPHERE", "CYLINDER", "CONE", "TORUS"):
+        if self.kind in ("SPHERE", "CYLINDER", "CONE", "TORUS") and not (self.kind == "SPHERE"
+                                                                         and self.sphere_type == "CUBE"):
             for p in ("degree", "sections", "sweep"):
                 lay.prop(self, p)
+        if self.kind in ("PLANE", "CUBE"):
+            lay.prop(self, "object_degree")
         if self.kind in ("CYLINDER", "CONE"):
             lay.prop(self, "caps")
 
@@ -4291,7 +4373,10 @@ class SURFCORE_OT_primitive(bpy.types.Operator):
         except ValueError as e:
             self.report({'WARNING'}, f"Primitive: {e}")
             return {'CANCELLED'}
-        if self.kind == "SPHERE":
+        shell = False
+        if self.kind == "SPHERE" and self.sphere_type == "CUBE":
+            surfs, shell = inflated_cube(r, c), True
+        elif self.kind == "SPHERE":
             half = [(r * math.sin(a), 0.0, -r * math.cos(a)) for a in np.linspace(0.0, math.pi, 81)]
             prof = sc.curve_fit(half, deg, max(sec // 2, 1))
             surfs = [_around_z(prof, ring, c, flip=True, deg=deg)]
@@ -4307,7 +4392,7 @@ class SURFCORE_OT_primitive(bpy.types.Operator):
             prof = (rd, rk, [(r + mr * x, 0.0, mr * y) for x, y in rp], None)
             surfs = [_around_z(prof, ring, c, deg=deg)]
         elif self.kind == "PLANE":
-            surfs = [sc.bezier_surface(2, 2, [P(-r, -r, 0), P(-r, r, 0), P(r, -r, 0), P(r, r, 0)])]
+            surfs = [_flat_patch(sc, P(-r, -r, 0), P(-r, r, 0), P(r, -r, 0), P(r, r, 0), int(self.object_degree))]
         else:
             q = [(-r, -r), (-r, r), (r, -r), (r, r)]
             for ax in range(3):
@@ -4317,14 +4402,20 @@ class SURFCORE_OT_primitive(bpy.types.Operator):
                         v = [0.0, 0.0, 0.0]
                         v[ax], v[(ax + 1) % 3], v[(ax + 2) % 3] = s, a, b
                         pts.append(P(*v))
-                    surfs.append(sc.bezier_surface(2, 2, pts))
+                    surfs.append(_flat_patch(sc, *pts, int(self.object_degree)))
         for zc, top in caps:                # Alias: untrimmed disks, degree 3, 1 span radial x 8 around
             disk = _around_z((1, [0.0, 0.0, 1.0, 1.0], [(r, 0, zc), (0, 0, zc)], None), ring, c,
                              flip=not top, u_around=False, deg=deg)
             surfs.append(disk)
         made = []
+        coll = context.collection
+        if shell:                                   # stitched into a shell (as Shell Stitch makes one)
+            coll = bpy.data.collections.new("shell")
+            context.scene.collection.children.link(coll)
         for s in surfs:
-            ob = create_cage(self.kind.lower(), s, [context.collection])
+            ob = create_cage(self.kind.lower(), s, [coll])
+            if shell:
+                ob["sc_shell"] = coll.name
             rebuild_display(ob)
             made.append(ob)
         for o in context.selected_objects:
