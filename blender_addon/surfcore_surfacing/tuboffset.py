@@ -143,14 +143,14 @@ def _knots(deg, spans):
 def periodic_section(sc, deg, spans, seam_deg):
     """Alias 2027's Surface Structure Periodic (Tube only; prefs mo_tubular_offset_periodic_vdegree 5,
     _vspans 8, _angle 0): the section as a smooth closed circle of the degree and spans (Alias' periodic circle,
-    stored clamped), the seam where Alias' single-span tube has it (on the diagonal between the side and minus
-    the normal) turned by the Seam Angle, running the same way. Returns (CVs in (side, normal) of radius 1,
-    degree, knots). Not compared in Alias."""
+    on the radius at its knots; Alias stores it periodic, Surfcore clamped), starting on minus the normal turned
+    by the Seam Angle toward the normal and running toward +side (Alias 2027.1, alias_check/TUBULAR_OFFSET_2027.md).
+    Returns (CVs in (side, normal) of radius 1, degree, knots)."""
     from .surftools import _unit_ring
     dv, kv, ring = _unit_ring(sc, deg, spans)
-    a0 = math.radians(-45.0 + seam_deg)
+    a0 = math.radians(-90.0 + seam_deg)
     c0, s0 = math.cos(a0), math.sin(a0)
-    cvs = [(c0 * c + s0 * q, s0 * c - c0 * q) for c, q in ring]   # from angle a0, turning clockwise
+    cvs = [(c0 * c + s0 * q, s0 * c - c0 * q) for c, q in ring]   # from angle a0 toward +side (the ring runs clockwise)
     return cvs, dv, list(kv)
 
 
@@ -468,7 +468,8 @@ def compute_build(sc, crv, S, spec):
     toff, noff = spec.get("toff", 0.0), spec.get("noff", 0.0)
     if S is not None:
         crv = on_surface(sc, crv, S, spec["tol"])
-    fr = frames_free(sc, crv, spec["ext"]) if S is None else frames_on_surface(sc, S, crv, spec["ext"])
+    ext_t = 0.0 if spec.get("periodic") and spec.get("kind") == "TUBE" else spec["ext"]   # periodic: no extension
+    fr = frames_free(sc, crv, ext_t) if S is None else frames_on_surface(sc, S, crv, ext_t)
     surf, spans, dev = tube_surface(fr, spec["radius"], spec["kind"], toff, noff, spec["tol"], spec.get("periodic"))
     contacts = None
     if spec.get("retrim") and S is not None:
@@ -571,19 +572,20 @@ class SURFCORE_OT_tube(bpy.types.Operator):
                 so = bpy.data.objects.get(json.loads(crv[COS_KEY]).get("surface", ""))
             try:
                 cw = curve_world(crv)
+                per = ([self.v_degree, self.v_spans, self.seam_angle]
+                       if self.periodic and self.surface == "TUBE" else None)
+                ext_t = 0.0 if per else ext     # Alias: the periodic tube runs the curve's length, no 1 mm on
                 if so is not None:
                     S = sworld(so)
                     cw = on_surface(sc, cw, S, tol)
-                    fr = frames_on_surface(sc, S, cw, ext)
+                    fr = frames_on_surface(sc, S, cw, ext_t)
                 else:
                     S = None
-                    fr = frames_free(sc, cw, ext)
+                    fr = frames_free(sc, cw, ext_t)
                 spec = {"curves": [crv.name], "surfaces": [so.name] if so else [], "radius": self.radius,
                         "toff": self.tangent_offset, "noff": self.normal_offset, "ext": ext, "tol": tol}
                 tube_ob = None
                 if self.surface != "NONE":
-                    per = ([self.v_degree, self.v_spans, self.seam_angle]
-                           if self.periodic and self.surface == "TUBE" else None)
                     surf, spans, dev = tube_surface(fr, self.radius, self.surface, self.tangent_offset,
                                                     self.normal_offset, tol, per)
                     colls = list(so.users_collection) if so else list(crv.users_collection)

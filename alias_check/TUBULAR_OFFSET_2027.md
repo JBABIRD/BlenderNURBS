@@ -36,7 +36,7 @@ line (1600,-1520,5)-(1600,-1280,5) projected along Z onto it: curve on surface x
    the strip x 1580 .. 1620 is cut out; the plate stays ONE surface with two trimmed regions (picking one
    side highlights both).
 
-Not checked: Tangent / Normal Offset, Periodic, Bezier, Surface Type single, curved or chained curves,
+Not checked: Tangent / Normal Offset, Bezier, Surface Type single, curved or chained curves,
 the tube's normal direction, the exact seam CV.
 
 ## Surfcore (v0.87.0)
@@ -46,3 +46,28 @@ at x 90 / 110 (plate at the origin). Groove (test 3): degree 5 x 5, 1 x 1, box x
 z -25.4389 .. 0.3333 (Alias 79.7785 .. 120.2216, -25.4501 .. 0.3340). Automatic: one surface, two regions,
 area 32000 mm^2 (smoke tests "Tubular Offset as Alias", "... groove + Automatic"). Exported to IGES as
 two trimmed surfaces (roundtrip/tubgap.igs); Alias reads them back as the two pieces with the gap.
+
+## Periodic (Alias 2027.1 over the MCP, 2026-12-11)
+
+AlToolTubularOffset, Tube, radius 10, Trim Off, history off; rail: the U = 0.5 isoparam of a flat plate (x 11000 ..
+11200, y 0 .. 200, z 0, normal +z), i.e. x = 11100 running +y; side = n x t = -x, normal = +z.
+- Periodic off: degree 5 x 7, 3 x 1 spans (!), U open, V closed, 8 x 8 CVs; ring at the first station (y -1, the
+  1 mm extension): (11092.9289, -7.0711) (11085.8959, -0.038) (11087.8525, 14.3325) (11106.0275, 21.7532)
+  (11121.7532, 6.0275) (11114.3325, -12.1475) (11099.962, -14.1041) (11092.9289, -7.0711) (x, z).
+- Periodic on (V Degree 5, V Spans 8, Seam Angle 0): degree 5 x 5, 1 x 8 spans, V form PERIODIC, 6 x 8 CVs, knots
+  -0.5 .. 1.5 step 0.125 (Alias' 17); U: 1 span, knots 0 .. 20 (cm), the rail's length: no 1 mm extension; ring (x, z):
+  (11111.6766, 0) (11108.2566, -8.2566) (11100, -11.6766) (11091.7434, -8.2566) (11088.3234, 0) (11091.7434, 8.2566)
+  (11100, 11.6766) (11108.2566, 8.2566): a regular octagon of radius 11.6766 = 10 / 0.85642 (the quintic's knot
+  points, weights 1 26 66 26 1 / 120, lie on the circle at the CV angles). V = 0 is the knot point of CV2: minus the
+  normal; V grows toward +side (CV3).
+- Seam Angle 30: the octagon turned by 30 degrees (side toward normal): ring (11110.1122, -5.8383) (11103.0221,
+  -11.2787) (11094.1617, -10.1122) (11088.7213, -3.0221) (11089.8878, 5.8383) (11096.9779, 11.2787)
+  (11105.8383, 10.1122) (11111.2787, 3.0221): V = 0 at -60 degrees.
+
+The single-span (non-periodic) tube on this isoparam has 3 spans along: the 1 mm extensions are spans of their own
+(knots -0.1, 0, 20, 20.1); on the curve on surface of the first test it was 1 span over -0.1 .. 20.1. Not
+reproduced in Surfcore (it fits the extended rail with the fewest spans).
+
+Surfcore v0.280.0: the periodic tube starts on minus the normal turned by the Seam Angle (it started at -45 degrees,
+where the single-span tube's seam is), runs the curve's length, degree 5 x 8 spans around, on the radius at the
+knots (stored clamped, not periodic). Smoke test "Tube periodic Alias".
