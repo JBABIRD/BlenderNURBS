@@ -894,7 +894,9 @@ class SURFCORE_OT_blend_curve_knot_spacing(_BlendSetting, bpy.types.Operator):
 
 class SURFCORE_OT_blend_constraint_dissociate(_BlendSetting, bpy.types.Operator):
     """Blend Constraint Dissociate (Alias' Blend Constraint Detach): free the blend points of the picked blend
-    curves from the curves they are attached to; the blend keeps its shape and no longer follows them"""
+    curves from the curves they are attached to. As Alias 2027.1 (read over its MCP): the point stays where it is
+    and becomes a G0 point (position only), the blend is rebuilt at once with the G0 rule and no longer follows
+    that curve"""
     bl_idname = "surfcore.blend_constraint_dissociate"
     bl_label = "Blend Constraint Dissociate"
     side: EnumProperty(name="Blend Point", items=[("BOTH", "Both", "Both blend points"),
@@ -920,6 +922,7 @@ class SURFCORE_OT_blend_constraint_dissociate(_BlendSetting, bpy.types.Operator)
             t = curve_end_tuple(src, link["end_" + s])
             link["fixed_" + s] = [int(t[0]), [float(x) for x in t[1]], [list(map(float, p)) for p in t[2]],
                                   None if t[3] is None else [float(w) for w in t[3]]]
+            link["l" + s] = "G0"        # Alias: a dissociated blend point keeps only its position
 
 
 _reg_settings = (SURFCORE_OT_blend_curve_degree, SURFCORE_OT_blend_curve_shape,

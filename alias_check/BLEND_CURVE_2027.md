@@ -233,3 +233,26 @@ fitted by null space from the measured optimality conditions; they reproduce eve
 1.2e-4 mm (G0-sided pairs) and 4e-5 mm (others), held-out cases alike. Constants in `surfcore/src/blend_forms.rs`.
 
 Not measured: Tight, Curve Degree 1/2/3/7 and Chord with pairs other than G2 / G2; tangent scales other than 1.
+
+## Blend Curve Toolbox buttons and Chord (2026-12-11, Surfcore v0.286.0)
+
+blend#2 at G2 / G2 (blend points (114.621151,100) and (200,164.247805), the input lines as above), picked with
+`alias_api.pick_nodes([blend])`, then `alias_api.execute(...)` of the toolbox buttons, CVs read after each:
+BlendCurveDegree7 / 3 / 2 / 1 / 5, BlendCurveShapeTypeTight / Relaxed, BlendCurveUniform give the same CVs as
+Blend Curve Create with that option (Surfcore's within 8e-7 mm of each).
+
+BlendCurveChord (degree 5): knots 0 .. 3.2688209 = sqrt(10.6852 cm), the chord between the blend points in cm;
+48 Chord blends with the whole layout scaled by 0.25, 1, 4, 16 (3 start points x 4 directions): the range is
+always sqrt(chord / cm) (scaling by 4 doubles it). The CVs differ from Uniform's: P1 (148.623735,100) instead of
+(148.762223,100) at 1x, about 80 mm at 16x (1.7 m blend): the form depends on the range. Fits tried: the form as a
+weighted sum of the derivative energies integral |C^(k)|^2 over the range (does not even give Uniform's form:
+29 % residual), and as G0 + L^-2 G1 + L^-4 G2 (held-out within 1.8 mm only; more terms not determined by
+these line cases). Not built: Surfcore's Chord blend has Uniform's CVs and Alias' parameter range.
+
+### Blend Constraint Dissociate (2026-12-11, Surfcore v0.286.0)
+
+The start blend point of the G2 / G2 blend above picked (Pick > Blend Point, click), then
+`execute("BlendCurvePtDissociate")`: the blend changes at once to (114.621151,100) (155.144911,112.849666)
+(182.555926,125.699205) (200,138.5486) (200,151.398139) (200,164.247805), i.e. the G0 / G2 blend (Surfcore's
+rule within 1.1e-5 mm): the point keeps its position only. Moving a afterwards: no change; moving b 15 mm in x:
+the end follows ((215,164.247805), P1 (162.264431,112.849666), again the G0 / G2 blend within 1.1e-5 mm).
