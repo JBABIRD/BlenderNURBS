@@ -12153,7 +12153,7 @@ def t_break_join_keypoint():
     a.name = "SMOKE_kp_poly"
     pick([a], {a.name: (100 * k, 3090 * k, 0.0)})        # clicked near the corner (100, 3100)
     bpy.ops.surfcore.curve_break_keypoint('EXEC_DEFAULT')
-    b = bpy.data.objects.get(a.name + " part")
+    b = bpy.data.objects.get(a.name + "#2")              # Alias 2027.1 names the second piece name#2
     ca = ce.world(a)
     ok = b is not None and len(ca[2]) == 3 and np.allclose(np.array(ca[2][-1]) / k, (100, 3100, 0), atol=1e-9)
     ok = ok and np.allclose(np.array(ce.world(b)[2][0]) / k, (100, 3100, 0), atol=1e-9) and len(ce.world(b)[2]) == 2
@@ -12162,16 +12162,33 @@ def t_break_join_keypoint():
     bpy.ops.surfcore.curve_join_keypoint('EXEC_DEFAULT')
     j = bpy.data.objects.get("SMOKE_kp_poly")
     cj = ce.world(j) if j else None
-    check("Join Curves: clicking the shared point joins the two pieces into one",
-          cj is not None and len(cj[2]) == 4 and "SMOKE_kp_poly part" not in bpy.data.objects
-          and np.allclose(np.array(cj[2]) / k, np.array(pts, dtype=float), atol=1e-9))
+    check("Join Curves: clicking the shared point joins the two pieces into one (degree 3, the corners kept)",
+          cj is not None and cj[0] == 3 and len(cj[2]) == 10 and "SMOKE_kp_poly#2" not in bpy.data.objects
+          and np.allclose(np.array(cj[2][::3]) / k, np.array(pts, dtype=float), atol=1e-9))
+    # Alias 2027.1 (alias_check/KEYPOINT_JOIN_2027.md): two lines joined at their shared point, the second one picked:
+    # degree 3, starts at the picked line's free end, each line one span (knots 0 1 2), C0 at the joint
+    J = (114.621151 * k, 100 * k, 0.0)
+    la = (1, [0.0, 0.0, 1.0, 1.0], [(60 * k, 100 * k, 0.0), J], None)
+    lb = (1, [0.0, 0.0, 1.0, 1.0], [J, (150 * k, 130 * k, 0.0)], None)
+    d_, kn_, P_, w_ = ce.keypoint_join(lb, la, J)
+    al = [(150, 130), (138.20705, 120), (126.414101, 110), (114.621151, 100), (96.414101, 100), (78.20705, 100), (60, 100)]
+    check("Join Curves as Alias 2027.1: degree 3, Alias' 7 CVs and knots 0 1 2 (full at the joint)",
+          d_ == 3 and len(P_) == 7 and np.allclose([kn_[i] for i in range(len(kn_))], [0, 0, 0, 0, 1, 1, 1, 2, 2, 2, 2])
+          and max(math.dist((p[0] / k, p[1] / k), q) for p, q in zip(P_, al)) < 1e-5, (d_, kn_, len(P_)))
+    # Alias 2027.1: that joined curve broken at the joint: two cubic lines, each with knots 0 .. 1
+    pa_, pb_ = ce.alias_pieces((d_, kn_, P_, w_), *sc.curve_split((d_, kn_, P_, w_), 0.5))
+    al_a = [(150, 130), (138.20705, 120), (126.414101, 110), (114.621151, 100)]
+    al_b = [(114.621151, 100), (96.414101, 100), (78.20705, 100), (60, 100)]
+    ok = all(abs(x[1][0]) < 1e-12 and abs(x[1][-1] - 1) < 1e-12 and len(x[2]) == 4 for x in (pa_, pb_))
+    ok = ok and max(math.dist((p[0] / k, p[1] / k), q) for x, al_ in ((pa_, al_a), (pb_, al_b)) for p, q in zip(x[2], al_)) < 1e-5
+    check("Break Curve at Keypoint as Alias 2027.1: two pieces with Alias' CVs, each with parameters 0 .. 1", ok)
     r = mk("kp_reg", [(0, 3200, 0), (50, 3260, 0), (100, 3200, 0), (150, 3260, 0), (200, 3200, 0)])
     knots = ce.world(r)[1]
     want = sc.curve_eval(ce.world(r), float(knots[4]), 0)[0]        # the edit point at the 2nd interior knot
     pick([r], {r.name: tuple(np.array(want) + np.array((0, 2 * k, 0)))})
     bpy.ops.surfcore.curve_break_keypoint('EXEC_DEFAULT')
     check("Break Curve at Keypoint: a regular curve splits at the clicked edit point",
-          np.allclose(ce.world(r)[2][-1], want, atol=1e-9 * k + 1e-12) and (r.name + " part") in bpy.data.objects)
+          np.allclose(ce.world(r)[2][-1], want, atol=1e-9 * k + 1e-12) and (r.name + "#2") in bpy.data.objects)
 
 
 def t_new_cos_alias():
