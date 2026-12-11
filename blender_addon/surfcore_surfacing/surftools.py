@@ -127,7 +127,6 @@ def rail_continuity(sc, S, curves, spec):
     """Boundaries of a rail surface made G1 / G2 to the surfaces whose natural edges they lie on (Alias'
     continuity at the generation and rail boundaries; G0 = position, the default). The rail surface's
     edge for each input is found by distance; the Align core does the rows."""
-    from .edges import EDGES, edge_curve
     nb = spec.get("neighbours") or {}
     notes = []
     nprof = spec.get("profiles", 1)
@@ -146,19 +145,125 @@ def rail_continuity(sc, S, curves, spec):
         if not n:
             notes.append(f"{key[5:].replace('_', ' ')}: {level} needs a surface edge as input (Pick > Edge)")
             continue
-        crv = curves[k]
-        a, b = crv[1][crv[0]], crv[1][-crv[0] - 1]
-        pts = [np.array(sc.curve_eval(crv, a + (b - a) * t / 6.0, 0)[0]) for t in range(7)]
-
-        def gap(e):
-            ec = edge_curve(S, e)
-            return max(float(np.linalg.norm(np.array(sc.curve_closest(ec, tuple(p))[1]) - p)) for p in pts)
-        se = min(EDGES, key=gap)
+        se = edge_along(sc, S, curves[k])
         try:
             S, _b, _far = sc.align_surface(surface_world(n[0]), n[1], S, se, level, 1.0)
         except ValueError as e:
             notes.append(f"{key[5:].replace('_', ' ')}: {e}")
     return S, "; ".join(notes)
+
+
+def edge_along(sc, S, crv):
+    """The natural edge of S that runs along the curve crv (by distance)."""
+    from .edges import EDGES, edge_curve
+    a, b = crv[1][crv[0]], crv[1][-crv[0] - 1]
+    pts = [np.array(sc.curve_eval(crv, a + (b - a) * t / 6.0, 0)[0]) for t in range(7)]
+
+    def gap(e):
+        ec = edge_curve(S, e)
+        return max(float(np.linalg.norm(np.array(sc.curve_closest(ec, tuple(p))[1]) - p)) for p in pts)
+    return min(EDGES, key=gap)
+
+
+CONT_ITEMS = [("G0", "G0 Position", ""), ("G1", "G1 Tangent", ""), ("G2", "G2 Curvature", "")]
+
+
+SQUARE_BOUNDS = ("cont_b1", "cont_b2", "cont_b3", "cont_b4")
+SQUARE_G1_TOL = 0.1             # degrees (Alias' construction tolerance, angle)
+SQUARE_G2_TOL = 0.005           # relative curvature difference
+
+
+def _edge_angles(sc, S, se, M, n=33):
+    """(parameter along the edge, angle in degrees between the normals of S and M) at n points of S's edge."""
+    du, dv, ku, kv = S[:4]
+    if se in ("U0", "U1"):
+        u = ku[du] if se == "U0" else ku[-du - 1]
+        ts = np.linspace(kv[dv], kv[-dv - 1], n)
+        uvs = [(float(u), float(t)) for t in ts]
+    else:
+        v = kv[dv] if se == "V0" else kv[-dv - 1]
+        ts = np.linspace(ku[du], ku[-du - 1], n)
+        uvs = [(float(t), float(v)) for t in ts]
+    P, N = sc.surface_eval(S, uvs)
+    mu = [sc.surface_closest(M, tuple(p))[:2] for p in P]
+    _q, NM = sc.surface_eval(M, [(float(a), float(b)) for a, b in mu])
+    ang = [math.degrees(math.acos(min(1.0, abs(float(np.dot(a, b)))))) for a, b in zip(N, NM)]
+    return ts, ang
+
+
+def snap_knots(S, rel=1e-9):
+    """S with knots closer than rel * the domain length made equal (Align's reparametrization leaves ends
+    such as 1.0, 1.0000000000000002 that the next Align takes for an unclamped joint)."""
+    out = list(S)
+    for i in (2, 3):
+        kn = [float(x) for x in S[i]]
+        tol = rel * max(abs(kn[-1] - kn[0]), 1e-300)
+        for j in range(1, len(kn)):
+            if abs(kn[j] - kn[j - 1]) <= tol:
+                kn[j] = kn[j - 1]
+        out[i] = kn
+    return tuple(out)
+
+
+def square_continuity(sc, S0, curves, spec):
+    """Square's boundary continuity (Alias: per boundary, G1 / G2 to the surface whose edge it is). Every
+    boundary is aligned in turn (the Align core); where two aligned boundaries meet they share CVs, so the
+    result is checked along each and, as Alias' Insert at Midpoint, a knot goes into the middle of the span
+    with the largest deviation and the alignment is redone, up to Max. New Spans per edge. Returns
+    (surface, notes)."""
+    nb = spec.get("neighbours") or {}
+    want, notes = {}, []
+    for k, key in enumerate(SQUARE_BOUNDS):
+        level = spec.get(key, "G0")
+        if level == "G0" or k >= len(curves):
+            continue
+        if not nb.get(str(k)):
+            notes.append(f"boundary {k + 1}: {level} needs a surface edge as input (Pick > Edge)")
+            continue
+        want[k] = level
+    if not want:
+        return S0, notes
+    masters = {k: snap_knots(surface_world(nb[str(k)][0])) for k in want}
+    sides = {k: edge_along(sc, S0, curves[k]) for k in want}
+    max_new = int(spec.get("max_new_spans", 10))
+    added = {k: 0 for k in want}
+    extra = {"u": [], "v": []}
+    while True:
+        S = S0
+        for d in ("u", "v"):
+            for t in extra[d]:
+                S = sc.surface_insert_knot(S, d, t)
+        for k, level in want.items():
+            try:
+                S = snap_knots(sc.align_surface(masters[k], nb[str(k)][1], S, sides[k], level, 1.0)[0])
+            except ValueError as e:
+                notes.append(f"boundary {k + 1}: {e}")
+                return S, notes
+        bad = []
+        for k, level in want.items():
+            _gap, ang, crel = sc.face_edge_continuity(S, sides[k], masters[k], 40)
+            if ang > SQUARE_G1_TOL or (level == "G2" and crel > SQUARE_G2_TOL):
+                bad.append((k, ang, crel))
+        if not bad or all(added[k] >= max_new for k, _a, _c in bad):
+            for k, ang, crel in bad:
+                notes.append(f"boundary {k + 1}: {want[k]} not reached in {max_new} new spans "
+                             f"({ang:.3g} deg" + (f", curvature {crel * 100:.2g}%" if want[k] == "G2" else "") + ")")
+            return S, notes
+        for k, _a, _c in bad:
+            if added[k] >= max_new:
+                continue
+            d = "v" if sides[k] in ("U0", "U1") else "u"
+            deg = S[1] if d == "v" else S[0]
+            kn = list(S[3] if d == "v" else S[2])
+            brk = sorted(set(float(x) for x in kn[deg:len(kn) - deg]))
+            ts, ang = _edge_angles(sc, S, sides[k], masters[k])
+            t = float(ts[int(np.argmax(ang))])
+            j = max(i for i in range(len(brk) - 1) if brk[i] <= t or i == 0)
+            j = min(j, len(brk) - 2)
+            mid = 0.5 * (brk[j] + brk[j + 1])
+            if not any(abs(mid - x) < 1e-12 for x in extra[d]):
+                extra[d].append(mid)
+            added[k] += 1
 
 
 DRAFT_ANGLE_TOL = 0.1           # degrees: Alias' tangent tolerance, used by Multi-Surface Draft's fit
@@ -725,6 +830,26 @@ def draft_to_bound(sc, S, T):
     return (du, dv, list(ku), list(kv), P.shape[0], P.shape[1], [tuple(map(float, q)) for q in P.reshape(-1, 3)], w)
 
 
+def rail_parallel(sc, prof, rail, end_scale=1.0):
+    """Alias' Rail Sweep Mode Parallel (2027 help: one rail, the generation curve keeps its original orientation):
+    S(u, v) = R(v) + (C(u) - R(t*)) * s(v), t* the rail point nearest the profile's start, s from 1 to End Scale
+    linear in v; exact (the rail's knots, the profile's knots and weights). U the profile, V the rail."""
+    pd, pk, pp, pw = prof
+    rd, rk, rp, rw = rail
+    if rw is not None:
+        raise ValueError("Sweep Mode Parallel: a rational rail is not supported")
+    C = np.asarray(pp, dtype=np.float64)
+    R = np.asarray(rp, dtype=np.float64)
+    o = np.array(sc.curve_closest(rail, tuple(map(float, C[0])))[1], dtype=np.float64)
+    nr = len(rp)
+    t0, t1 = float(rk[rd]), float(rk[-rd - 1])
+    g = np.array([sum(rk[j + 1:j + rd + 1]) / rd for j in range(nr)]) if rd > 0 else np.linspace(t0, t1, nr)
+    sig = 1.0 + (float(end_scale) - 1.0) * (g - t0) / (t1 - t0)
+    P = R[None, :, :] + (C - o)[:, None, :] * sig[None, :, None]
+    w = None if pw is None else [float(pw[i]) for i in range(len(pp)) for _j in range(nr)]
+    return (pd, rd, list(pk), list(rk), len(pp), nr, [tuple(map(float, q)) for q in P.reshape(-1, 3)], w)
+
+
 def rail_twist(sc, S, rail, angle):
     """Alias' Rail Rotate Xform (2027 help: one generation curve, the total rotation along the rail, default 0):
     each section of the one-rail sweep S (U the profile, V the rail) turned about the rail's tangent at its point
@@ -842,7 +967,10 @@ def _compute(spec):
             curves = [rail_input_curve(it) for it in spec["inputs"]]
         profiles, rails = curves[:nprof], curves[nprof:]
         if len(rails) == 1:
-            S = sc.surface_rail1(profiles[0], rails[0], spec.get("end_scale", 1.0))
+            if spec.get("sweep_mode") == "PARALLEL" and rails[0][3] is None:
+                S = rail_parallel(sc, profiles[0], rails[0], spec.get("end_scale", 1.0))
+            else:
+                S = sc.surface_rail1(profiles[0], rails[0], spec.get("end_scale", 1.0))
             if abs(spec.get("rotate", 0.0)) > 1e-12:
                 S = rail_twist(sc, S, rails[0], float(spec["rotate"]))
         else:
@@ -1024,8 +1152,13 @@ def _compute(spec):
             S = crown_surface(S, spec["crown"])
         return S, ""
     if tool == "SQUARE":
+        if "inputs" in spec:                    # curves and surface edges in pick order (v0.266.0)
+            curves = [rail_input_curve(it) for it in spec["inputs"]]
         s, gap = sc.surface_square(curves, spec.get("min_degree", 3))
-        return s, (f"corner gap {gap:.3g}" if gap > 1e-9 else "")
+        s, notes = square_continuity(sc, s, curves, spec)
+        if gap > 1e-9:
+            notes.insert(0, f"corner gap {gap:.3g}")
+        return s, "; ".join(notes)
     if tool == "MULTIBLEND3":
         from .multiblend_n import multi_blend_n
         patches, _star = multi_blend_n(sc, list(zip(surfs, spec["edges"])))
@@ -2118,19 +2251,51 @@ class SURFCORE_OT_skin(_CurveTool, bpy.types.Operator):
 
 
 class SURFCORE_OT_square(_CurveTool, bpy.types.Operator):
-    """Square: the surface bounded by four picked curves that meet at their ends"""
+    """Square: the surface bounded by four picked curves or surface edges that meet at their ends"""
     bl_idname = "surfcore.square"
     bl_label = "Square"
 
     min_degree: IntProperty(name="Degree", default=3, min=1, max=9, description="Surface degree (Alias: 3)")
+    cont_b1: EnumProperty(name="Boundary 1", items=CONT_ITEMS, default="G0",
+                          description="Continuity to the surface whose edge the first boundary is (Pick > Edge)")
+    cont_b2: EnumProperty(name="Boundary 2", items=CONT_ITEMS, default="G0",
+                          description="Continuity to the surface whose edge the second boundary is")
+    cont_b3: EnumProperty(name="Boundary 3", items=CONT_ITEMS, default="G0",
+                          description="Continuity to the surface whose edge the third boundary is")
+    cont_b4: EnumProperty(name="Boundary 4", items=CONT_ITEMS, default="G0",
+                          description="Continuity to the surface whose edge the fourth boundary is")
+    max_new_spans: IntProperty(name="Max. New Spans", default=10, min=0, max=50,
+                               description="Most spans inserted on each edge to reach its continuity (Alias "
+                                           "Continuity Options; knots go into the middle of the worst span)")
+
+    def draw(self, context):
+        lay = self.layout
+        for p in ("min_degree",) + SQUARE_BOUNDS + ("max_new_spans",):
+            lay.prop(self, p)
 
     def execute(self, context):
-        curves = _input_curves(context)
-        if len(curves) != 4:
-            self.report({'INFO'}, "Pick exactly four boundary curves")
+        from .edges import edge_key, picked
+        items = [(o.name, ["C", o.name]) for o in _input_curves(context)]
+        items += [(edge_key(e), ["E", e[0], e[1]]) for e in picked(context.scene)]
+        order = {n: i for i, n in enumerate(_pick_order)}
+        items.sort(key=lambda it: order.get(it[0], -1))
+        inputs = [it[1] for it in items]
+        if len(inputs) != 4:
+            self.report({'INFO'}, "Pick exactly four boundary curves (or surface edges with Pick > Edge)")
             return {'CANCELLED'}
-        return self.run(context, lambda g: {"tool": "SQUARE", "curves": [o.name for o in g],
-                                            "min_degree": self.min_degree}, "square", [curves])
+        if all(it[0] == "C" for it in inputs):          # plain curves: the spec as before (v0.265.0)
+            spec = {"tool": "SQUARE", "curves": [it[1] for it in inputs], "min_degree": self.min_degree}
+        else:
+            neighbours = {str(k): [it[1], it[2]] for k, it in enumerate(inputs) if it[0] == "E"}
+            spec = {"tool": "SQUARE", "inputs": inputs, "curves": [it[1] for it in inputs if it[0] == "C"],
+                    "surfaces": sorted({n[0] for n in neighbours.values()}), "neighbours": neighbours,
+                    "min_degree": self.min_degree}
+        for key in SQUARE_BOUNDS:
+            if getattr(self, key) != "G0":
+                spec[key] = getattr(self, key)
+        if self.max_new_spans != 10:
+            spec["max_new_spans"] = self.max_new_spans
+        return self.run(context, lambda g: spec, "square", [[_first_input_object(inputs)]])
 
 
 class SURFCORE_OT_multi_blend(_CurveTool, bpy.types.Operator):
@@ -2287,9 +2452,6 @@ class SURFCORE_OT_profile(_CurveTool, bpy.types.Operator):
                                             "piece": [g[1], g[2]], **ex}, "profile", groups)
 
 
-CONT_ITEMS = [("G0", "G0 Position", ""), ("G1", "G1 Tangent", ""), ("G2", "G2 Curvature", "")]
-
-
 def _first_input_object(inputs):
     it = inputs[0]
     return bpy.data.objects.get(it[1])
@@ -2317,6 +2479,9 @@ class SURFCORE_OT_rail(_CurveTool, bpy.types.Operator):
     deg_path: IntProperty(name="Rail Degree", default=3, min=1, max=9)
     spans_gen: IntProperty(name="Generation Spans", default=1, min=1, max=100)
     spans_path: IntProperty(name="Rail Spans", default=1, min=1, max=100)
+    sweep_mode: EnumProperty(name="Sweep Mode (1 rail)", default="NATURAL", items=[
+        ("NATURAL", "Natural", "The generation curve turns with the rail, keeping its angle to it (Alias)"),
+        ("PARALLEL", "Parallel", "The generation curve keeps its original orientation (Alias)")])
     rotate_xform: FloatProperty(name="Rotate Xform (1 rail)", default=0.0, min=-3600.0, max=3600.0,
                                 description="One rail: the generation curve turns about the rail by this angle "
                                             "(degrees) from start to end (Alias' default 0)")
@@ -2332,7 +2497,7 @@ class SURFCORE_OT_rail(_CurveTool, bpy.types.Operator):
 
     def draw(self, context):
         lay = self.layout
-        for p in ("profiles", "end_scale", "rotate_xform", "transform_control") + (("gen_blend",) if self.profiles == 2 else ()) \
+        for p in ("profiles", "sweep_mode", "end_scale", "rotate_xform", "transform_control") + (("gen_blend",) if self.profiles == 2 else ()) \
                 + RAIL_BOUNDS + ("explicit_control",):
             lay.prop(self, p)
         if self.explicit_control:
@@ -2357,6 +2522,8 @@ class SURFCORE_OT_rail(_CurveTool, bpy.types.Operator):
                 "profiles": self.profiles, "end_scale": self.end_scale, "neighbours": neighbours}
         if abs(self.rotate_xform) > 1e-12:
             spec["rotate"] = self.rotate_xform
+        if self.sweep_mode != "NATURAL":
+            spec["sweep_mode"] = self.sweep_mode
         if self.transform_control != "SCALE" or abs(self.gen_blend - 0.5) > 1e-9:
             spec["rail_opts"] = [self.gen_blend, self.transform_control == "NONPROP"]
         for key in RAIL_BOUNDS:
