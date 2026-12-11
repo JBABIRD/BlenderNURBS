@@ -240,6 +240,125 @@ def snap_knots(S, rel=1e-9):
     return tuple(out)
 
 
+SQUARE_BLEND_RANGE = (0.17, 0.83)       # Alias: the Boundary Blend values effectively range over these
+
+
+def _hermite(x):
+    """Cubic Hermite basis at x: (value at 0, value at 1, tangent at 0, tangent at 1)."""
+    x = np.asarray(x, dtype=np.float64)
+    x2, x3 = x * x, x * x * x
+    return np.array([2 * x3 - 3 * x2 + 1, -2 * x3 + 3 * x2, x3 - 2 * x2 + x, x3 - x2])
+
+
+def _blend_map(b):
+    """The blend parameter for a Boundary Blend value b: f(0) = 0, f(1) = 1, f(b) = 1/2 (the point of equal
+    influence of the two opposite boundaries). Returns (f, f'(0), f'(1))."""
+    b = min(max(float(b), SQUARE_BLEND_RANGE[0]), SQUARE_BLEND_RANGE[1])
+    c = (2.0 * b - 1.0) / (1.0 - b)
+    return (lambda t: t / (c * (1.0 - t) + 1.0)), 1.0 / (c + 1.0), c + 1.0
+
+
+def _greville01(kn, p, n):
+    kn = np.asarray(kn, dtype=np.float64)
+    g = np.array([kn[i + 1:i + p + 1].mean() for i in range(n)])
+    return (g - kn[p]) / max(kn[-p - 1] - kn[p], 1e-300)
+
+
+def square_blend(sc, S, curves, spec, masters):
+    """Square's Blend Type (Alias 2027 help): the interior CVs from the four boundaries by a Coons patch
+    (the Boolean sum of the lofts between opposite boundaries) on the Greville points. Linear: straight
+    lofts, from the boundary curves only. Cubic: Hermite lofts that leave each boundary with a continuity
+    (masters: {boundary index: (master, master edge)}) along the master's surface, at right angles to the
+    boundary, with the chord across as length (free boundaries: the chord, so Cubic = Linear there). The
+    1-3 / 2-4 Boundary Blend values move the point of equal influence of opposite boundaries (0.5: the
+    middle); the 1-3 / 2-4 Influence values (Cubic only) weight the loft between those boundaries (2-4 at 0:
+    the surface blends between 1 and 3). The boundary CVs are kept. Not compared in Alias."""
+    cubic = spec.get("blend_type", "LINEAR") == "CUBIC"
+    b13, b24 = spec.get("blend_13", 0.5), spec.get("blend_24", 0.5)
+    i13, i24 = (spec.get("influence_13", 1.0), spec.get("influence_24", 1.0)) if cubic else (1.0, 1.0)
+    if b13 == 0.5 and b24 == 0.5 and i13 == 1.0 and i24 == 1.0 and not (cubic and masters):
+        return S
+    du, dv, ku, kv, nu, nv, sp, sw = S
+    if sw is not None and any(abs(x - 1.0) > 1e-12 for x in sw):
+        return S
+    if nu < 3 or nv < 3 or len(curves) != 4:
+        return S
+    sides = {k: edge_along(sc, S, curves[k]) for k in range(4)}
+    e1 = sides[0]
+    other = sorted(k for k in range(1, 4) if sides[k][0] != e1[0])
+    if len(other) != 2:
+        return S
+    e2 = sides[other[0]]
+    # (blend value, influence) per direction s (along u: between U0 and U1) and t (between V0 and V1)
+    bu, iu = (b13, i13) if e1[0] == "U" else (b24, i24)
+    bv, iv = (b24, i24) if e1[0] == "U" else (b13, i13)
+    first_u = e1 if e1[0] == "U" else e2            # the boundary the blend value is measured from
+    first_v = e1 if e1[0] == "V" else e2
+    if first_u == "U1":
+        bu = 1.0 - bu
+    if first_v == "V1":
+        bv = 1.0 - bv
+    fu, fu0, fu1 = _blend_map(bu)
+    fv, fv0, fv1 = _blend_map(bv)
+    G = np.asarray(sp, dtype=np.float64).reshape(nu, nv, 3)
+    gu, gv = _greville01(ku, du, nu), _greville01(kv, dv, nv)
+    B, T, L, R = G[:, 0], G[:, -1], G[0, :], G[-1, :]
+    Bx, Tx = T - B, T - B                       # d/dt at the bottom / top, in the blend parameter
+    Lx, Rx = R - L, R - L
+    if cubic:
+        u0, u1, v0, v1 = ku[du], ku[-du - 1], kv[dv], kv[-dv - 1]
+        for k, (M, me) in masters.items():
+            se = sides[k]
+            if se[0] == "U":
+                uvs = [(u0 if se == "U0" else u1, v0 + (v1 - v0) * t) for t in gv]
+                chord = np.linalg.norm(R - L, axis=1)
+            else:
+                uvs = [(u0 + (u1 - u0) * s, v0 if se == "V0" else v1) for s in gu]
+                chord = np.linalg.norm(T - B, axis=1)
+            P = sc.surface_eval(S, [(float(a), float(b)) for a, b in uvs])[0]
+            tans = []
+            for idx, p in enumerate(P):
+                mu, mv, _d = sc.surface_closest(M, tuple(p))
+                D = sc.surface_derivs(M, mu, mv, 1)
+                su, sv = np.array(D[1][0]), np.array(D[0][1])
+                out = {"U0": -su, "U1": su, "V0": -sv, "V1": sv}[me]
+                nrm = np.cross(su, sv)
+                # our boundary's direction there, from the neighbouring CVs of that edge row
+                row = G[0 if se == "U0" else -1, :] if se[0] == "U" else G[:, 0 if se == "V0" else -1]
+                a, b = max(idx - 1, 0), min(idx + 1, len(row) - 1)
+                tb = row[b] - row[a]
+                d = np.cross(nrm, tb)
+                if np.linalg.norm(d) < 1e-300 or np.linalg.norm(nrm) < 1e-300:
+                    d = out
+                if np.dot(d, out) < 0:
+                    d = -d
+                tans.append(d / max(np.linalg.norm(d), 1e-300) * chord[idx])
+            tans = np.array(tans)
+            if se == "V0":
+                Bx = tans / fv0
+            elif se == "V1":
+                Tx = -tans / fv1
+            elif se == "U0":
+                Lx = tans / fu0
+            else:
+                Rx = -tans / fu1
+    hs = _hermite([fu(s) for s in gu])          # (4, nu)
+    ht = _hermite([fv(t) for t in gv])          # (4, nv)
+    Pv = np.einsum("bj,bid->ijd", ht, np.stack([B, T, Bx, Tx]))
+    Pu = np.einsum("ai,ajd->ijd", hs, np.stack([L, R, Lx, Rx]))
+    tw = [[0.5 * ((Bx[-1] - Bx[0]) + (Lx[-1] - Lx[0])), 0.5 * ((Tx[-1] - Tx[0]) + (Lx[-1] - Lx[0]))],
+          [0.5 * ((Bx[-1] - Bx[0]) + (Rx[-1] - Rx[0])), 0.5 * ((Tx[-1] - Tx[0]) + (Rx[-1] - Rx[0]))]]
+    Q = np.array([[G[0, 0], G[0, -1], Bx[0], Tx[0]],
+                  [G[-1, 0], G[-1, -1], Bx[-1], Tx[-1]],
+                  [Lx[0], Lx[-1], tw[0][0], tw[0][1]],
+                  [Rx[0], Rx[-1], tw[1][0], tw[1][1]]])
+    Puv = np.einsum("ai,bj,abd->ijd", hs, ht, Q)
+    X = Puv + iv * (Pv - Puv) + iu * (Pu - Puv)
+    G2 = G.copy()
+    G2[1:-1, 1:-1] = X[1:-1, 1:-1]
+    return (du, dv, ku, kv, nu, nv, [tuple(map(float, q)) for q in G2.reshape(-1, 3)], sw)
+
+
 def square_continuity(sc, S0, curves, spec):
     """Square's boundary continuity (Alias: per boundary, G1 / G2 to the surface whose edge it is). Every
     boundary is aligned in turn (the Align core); where two aligned boundaries meet they share CVs, so the
@@ -257,7 +376,7 @@ def square_continuity(sc, S0, curves, spec):
             continue
         want[k] = level
     if not want:
-        return S0, notes
+        return square_blend(sc, S0, curves, spec, {}), notes
     sides = {k: edge_along(sc, S0, curves[k]) for k in want}
     masters, medges = {}, {}
     for k in list(want):
@@ -270,6 +389,7 @@ def square_continuity(sc, S0, curves, spec):
         except ValueError as e:
             notes.append(f"boundary {k + 1}: Implied Tangent: {e}")
             del want[k]
+    S0 = square_blend(sc, S0, curves, spec, {k: (masters[k], medges[k]) for k in want})
     if not want:
         return S0, notes
     max_new = int(spec.get("max_new_spans", 10))
@@ -2315,14 +2435,35 @@ class SURFCORE_OT_square(_CurveTool, bpy.types.Operator):
                           description="Continuity to the surface whose edge the third boundary is")
     cont_b4: EnumProperty(name="Boundary 4", items=CONT_ITEMS, default="G0",
                           description="Continuity to the surface whose edge the fourth boundary is")
+    blend_type: EnumProperty(name="Blend Type", default="CUBIC", items=[
+        ("LINEAR", "Linear", "The interior from the boundary curves only"),
+        ("CUBIC", "Cubic", "The interior also leaves each boundary with a continuity along the surface it meets "
+                           "(the same as Linear where every boundary is G0)")])
+    blend_13: FloatProperty(name="1-3 Boundary Blend", default=0.5, min=SQUARE_BLEND_RANGE[0],
+                            max=SQUARE_BLEND_RANGE[1],
+                            description="Point of equal influence of boundaries 1 and 3, from boundary 1 (0.5: the "
+                                        "middle)")
+    blend_24: FloatProperty(name="2-4 Boundary Blend", default=0.5, min=SQUARE_BLEND_RANGE[0],
+                            max=SQUARE_BLEND_RANGE[1],
+                            description="Point of equal influence of boundaries 2 and 4, from boundary 2")
+    influence_13: FloatProperty(name="1-3 Influence", default=1.0, min=0.0, max=1.0,
+                                description="How much boundaries 1 and 3 shape the surface (Cubic; at 0 it "
+                                            "blends mostly between 2 and 4)")
+    influence_24: FloatProperty(name="2-4 Influence", default=1.0, min=0.0, max=1.0,
+                                description="How much boundaries 2 and 4 shape the surface (Cubic; at 0 it "
+                                            "blends mostly between 1 and 3)")
     max_new_spans: IntProperty(name="Max. New Spans", default=10, min=0, max=50,
                                description="Most spans inserted on each edge to reach its continuity (Alias "
                                            "Continuity Options; knots go into the middle of the worst span)")
 
     def draw(self, context):
         lay = self.layout
-        for p in ("min_degree",) + SQUARE_BOUNDS + ("max_new_spans",):
+        for p in ("min_degree",) + SQUARE_BOUNDS + ("blend_type", "blend_13", "blend_24"):
             lay.prop(self, p)
+        if self.blend_type == "CUBIC":
+            lay.prop(self, "influence_13")
+            lay.prop(self, "influence_24")
+        lay.prop(self, "max_new_spans")
 
     def execute(self, context):
         from .edges import edge_key, picked
@@ -2346,6 +2487,11 @@ class SURFCORE_OT_square(_CurveTool, bpy.types.Operator):
                 spec[key] = getattr(self, key)
         if self.max_new_spans != 10:
             spec["max_new_spans"] = self.max_new_spans
+        spec["blend_type"] = self.blend_type        # older specs (no key) were built Linear
+        for p in ("blend_13", "blend_24", "influence_13", "influence_24"):
+            dflt = 0.5 if p.startswith("blend") else 1.0
+            if abs(getattr(self, p) - dflt) > 1e-9:
+                spec[p] = round(getattr(self, p), 6)
         return self.run(context, lambda g: spec, "square", [[_first_input_object(inputs)]])
 
 
