@@ -1,6 +1,6 @@
 # Surfcore tool status
 
-Every tool of the Alias-style palette and the foundations, 255 in all, as of **v0.269.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
+Every tool of the Alias-style palette and the foundations, 255 in all, as of **v0.270.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
 
 ![status of all tools](status/summary.svg)
 
@@ -258,7 +258,7 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟢 | Rail Surface | 0.267.0 | [RAIL_2027.md](../alias_check/RAIL_2027.md) | Rail Surface: one generation curve on one rail, or one or two between two rails. Checked in Alias (alias_check/RAIL_2027.md): one and two rails identical to 4 decimals. Alias' default is 2 rails; Surfcore takes the rail count from the picks. Rational rails (arcs) not checked. ... |
 | 🟢 | Extrude |  |  | Extrude, |
 | 🟧 | Profile | 0.256.0 | [PROFILE_2027.md](../alias_check/PROFILE_2027.md) | Profile (v0.19.3; v0.211.0 as Alias 2027.1, alias_check/PROFILE_2027.md): profile curves swept along a path chain, one surface per profile and path curve, inputs' degrees and spans as Alias, U along the path. Five planar paths compared CV by CV: 2 and 3 spans exact ... |
-| 🟢 | Square | 0.267.0 |  | Square. Square v0.266.0 (Alias 2027 help): boundaries may be surface edges (Pick > Edge, mixed with curves in pick order), each with its continuity Boundary 1-4 G0 (default) / G1 / G2 to the surface whose edge it is (a plain curve gets a note); the boundaries are aligned in ... |
+| 🟢 | Square | 0.270.0 |  | Square. Square v0.266.0 (Alias 2027 help): boundaries may be surface edges (Pick > Edge, mixed with curves in pick order), each with its continuity Boundary 1-4 G0 (default) / G1 / G2 to the surface whose edge it is (a plain curve gets a note); the boundaries are aligned in ... |
 | 🟢 | 4 Point Surface | 0.91.0 |  | 4 Point Surface (v0.91.0, user request, not an Alias tool; palette Surfaces after Square): click four corners with LMB (snapping as the curve tools: Ctrl points, Ctrl+Alt curves, Alt grid; Backspace removes the last, Esc cancels); the bilinear patch through them, 1 x 1 spans, ... |
 | 🟧 | Multi Blend | 0.268.0 | [MULTI_BLEND_2027.md](../alias_check/MULTI_BLEND_2027.md) | Multi Blend (Alias' defaults: degree 3 x 3, G1 tolerance 0.1 degree, Chain Select on). Four sides (v0.60.0): pick the four surfaces around the hole (the edges facing it are used) or four edges with Pick > Edge; the Square surface through the edges is the start, all inner CVs ... |
 | 🟢 | Surface Fillet | 0.269.0 | [FILLET_2027.md](../alias_check/FILLET_2027.md) | Surface Fillet: Alias' default G1 Tangent section (Center Radius 5 mm, Form Factor 0.5; shape table measured in Alias; since v0.152.0 the section shape follows each section's corner angle, from 805 sections read over the Alias API, form factor 0.1 .. 2.0) and G1 Circular ... |
