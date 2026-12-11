@@ -1,18 +1,18 @@
 # Surfcore tool status
 
-Every tool of the Alias-style palette and the foundations, 255 in all, as of **v0.286.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
+Every tool of the Alias-style palette and the foundations, 255 in all, as of **v0.287.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
 
 ![status of all tools](status/summary.svg)
 
 | Scale | Meaning | Tools |
 |---|---|---|
-| 🟢 | Built and checked | 115 |
-| 🟩 | Prototype, smoke-tested | 72 |
+| 🟢 | Built and checked | 117 |
+| 🟩 | Prototype, smoke-tested | 70 |
 | 🟨 | Built, not in the catalogue | 0 |
 | 🟧 | Partly built | 67 |
 | 🟥 | Not built | 1 |
 
-118 tools are compared with Alias 2027 (the reference data is in [alias_check](../alias_check)).
+120 tools are compared with Alias 2027 (the reference data is in [alias_check](../alias_check)).
 
 Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) · [Curves](#curves) · [Keypoint Curves](#keypoint-curves) · [Blend Curves](#blend-curves) · [Curve Edit](#curve-edit) · [Object Edit](#object-edit) · [Surfaces](#surfaces) · [Surface Edit](#surface-edit) · [Mesh](#mesh) · [Construction](#construction) · [Locators](#locators) · [Evaluate](#evaluate)
 
@@ -157,8 +157,8 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟩 | Line Tangent From/to Curve |  |  | Line Tangent From/to Curve. (Alias' tangent-line tools accept only keypoint arcs and circles; Surfcore any curve.) |
 | 🟢 | Line Perpendicular |  | [KEYPOINT_LINES_2027.md](../alias_check/KEYPOINT_LINES_2027.md) | Circular Arc, Ellipse, Rectangle, Arc (three Point), Arc (two Point), Arc Tangent to Curve, Line, Polyline, Parallel Line, Line Tangent to Curve, Line Perpendicular. (2026-12-07: Alias' degree-6 Arc (three Point) lies on the same circle, but its inner CVs differ from ... |
 | 🟢 | Line-arc | 0.166.0 | [KEYPOINT_LINES_2027.md](../alias_check/KEYPOINT_LINES_2027.md) | Line-arc (v0.166.0, alias_check/KEYPOINT_LINES_2027.md): rebuilt as Alias: the start, then the ends of a line, a tangent arc, a line ... in turn (Enter to finish); one degree-5 curve, lines of parameter width 1, each arc 8 C2 quintic pieces over its angle, multiplicity 5 ... |
-| 🟩 | Break Curve at Keypoint | 0.285.0 |  | Break Curve at Keypoint and Join Curves (v0.285.0, Alias 2027 help, Break & Join page): Break: click a curve at a keypoint (a keypoint curve's points that lie on it, e.g. a polyline's corners; a regular curve's edit points): it is split there in two (the nearest keypoint to ... |
-| 🟩 | Join Curves | 0.285.0 |  | Break Curve at Keypoint and Join Curves (v0.285.0, Alias 2027 help, Break & Join page): Break: click a curve at a keypoint (a keypoint curve's points that lie on it, e.g. a polyline's corners; a regular curve's edit points): it is split there in two (the nearest keypoint to ... |
+| 🟢 | Break Curve at Keypoint | 0.287.0 | [KEYPOINT_JOIN_2027.md](../alias_check/KEYPOINT_JOIN_2027.md) | Break Curve at Keypoint and Join Curves (v0.285.0, Alias 2027 help, Break & Join page): Break: click a curve at a keypoint (a keypoint curve's points that lie on it, e.g. a polyline's corners; a regular curve's edit points): it is split there in two (the nearest keypoint to ... |
+| 🟢 | Join Curves | 0.287.0 | [KEYPOINT_JOIN_2027.md](../alias_check/KEYPOINT_JOIN_2027.md) | Break Curve at Keypoint and Join Curves (v0.285.0, Alias 2027 help, Break & Join page): Break: click a curve at a keypoint (a keypoint curve's points that lie on it, e.g. a polyline's corners; a regular curve's edit points): it is split there in two (the nearest keypoint to ... |
 | 🟧 | Drag Keypoints | 0.32.0 |  | Drag Keypoints (v0.32.0): workspace tool; drag the keypoints (circles) of lines, polylines, arcs, circles, ellipses, rectangles ...; the curve is rebuilt from them (an arc stays an arc), with snapping and history. Points picked on other curves stay; a curve edited after ... |
 
 </details>

@@ -256,3 +256,13 @@ The start blend point of the G2 / G2 blend above picked (Pick > Blend Point, cli
 (182.555926,125.699205) (200,138.5486) (200,151.398139) (200,164.247805), i.e. the G0 / G2 blend (Surfcore's
 rule within 1.1e-5 mm): the point keeps its position only. Moving a afterwards: no change; moving b 15 mm in x:
 the end follows ((215,164.247805), P1 (162.264431,112.849666), again the G0 / G2 blend within 1.1e-5 mm).
+
+### Blend Curve Planarize (2026-12-11, not built as Alias)
+
+blend#2 with its start dissociated (G0 at (114.621151,100,0)) and the end G2 on line b tilted out of the plane
+(b's CVs (200, 160 + 20 i, 15 i)); blend picked (`pick_nodes`), `execute("BlendCurvePlanarize")` from the
+Persp view: Alias shows a modal Confirm "The blend curve blend#2 cannot be planarized. Cannot satisfy
+attachment of blend point blend#2.p2." and leaves the blend unchanged (the execute call only returned after
+OK was clicked). A plane through both blend points containing b's tangent exists here, so Alias' plane is not
+chosen to satisfy the attachments (probably the view-based plane; not measured). Surfcore's Planarize projects
+the CVs onto its plane and does not refuse.

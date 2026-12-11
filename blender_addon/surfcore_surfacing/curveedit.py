@@ -1972,9 +1972,39 @@ class SURFCORE_OT_curve_break_keypoint(_Edit, bpy.types.Operator):
             self.report({'WARNING'}, str(e))
             return {'CANCELLED'}
         replace_curve(o, a)
-        nb = new_curve(context, o.name + " part", b, o)
+        from .surfedit import _alias_copy_name
+        nb = new_curve(context, _alias_copy_name(o.name), b, o)     # Alias 2027.1: the second piece is name#2
         _select(context, [o, nb])
         return {'FINISHED'}
+
+
+def keypoint_join(c, p, joint):
+    """Alias 2027.1's Join Curves (alias_check/KEYPOINT_JOIN_2027.md, read over its MCP): the picked curve `c` and
+    the curve `p` ending at the same point `joint` become one curve that starts at c's free end; degree at least 3
+    (degree-1 pieces are raised exactly), each piece keeps its parameter range (p's follows c's), a full knot
+    (C0) at the joint."""
+    sc = _sc()
+    J = np.asarray(joint, dtype=np.float64)
+    dist = lambda q: float(np.linalg.norm(np.asarray(q, dtype=np.float64) - J))
+    if dist(c[2][0]) < dist(c[2][-1]):
+        c = _reverse_curve(c)
+    if dist(p[2][-1]) < dist(p[2][0]):
+        p = _reverse_curve(p)
+    D = max(3, int(c[0]), int(p[0]))
+    if c[0] < D:
+        c = sc.curve_change_degree(c, D)[0]
+    if p[0] < D:
+        p = sc.curve_change_degree(p, D)[0]
+    if (c[3] is None) != (p[3] is None) or (c[3] is not None and abs(float(c[3][-1]) - float(p[3][0])) > 1e-12):
+        return sc.curve_join(c, p)[0]                    # rational pieces with different joint weights
+    kc = [float(x) for x in c[1]]
+    kp = [float(x) for x in p[1]]
+    shift = kc[-1] - kp[0]
+    knots = kc[:-1] + [x + shift for x in kp[D + 1:]]
+    jp = (np.asarray(c[2][-1], dtype=np.float64) + np.asarray(p[2][0], dtype=np.float64)) / 2
+    pts = [tuple(map(float, q)) for q in c[2][:-1]] + [tuple(jp)] + [tuple(map(float, q)) for q in p[2][1:]]
+    w = None if c[3] is None else [float(x) for x in c[3]] + [float(x) for x in p[3][1:]]
+    return D, knots, pts, w
 
 
 class SURFCORE_OT_curve_join_keypoint(_Edit, bpy.types.Operator):
@@ -2011,7 +2041,7 @@ class SURFCORE_OT_curve_join_keypoint(_Edit, bpy.types.Operator):
             self.report({'WARNING'}, "Join Curves: no other curve ends at that point")
             return {'CANCELLED'}
         try:
-            crv, _g = _sc().curve_join(c, world(partner))
+            crv = keypoint_join(c, world(partner), ends[order[0]])
         except ValueError as e:
             self.report({'WARNING'}, str(e))
             return {'CANCELLED'}
@@ -2023,7 +2053,7 @@ class SURFCORE_OT_curve_join_keypoint(_Edit, bpy.types.Operator):
             if d:
                 bpy.data.objects.remove(d)
             bpy.data.objects.remove(x)
-        ob.name = name                                   # keeps the clicked curve's name (Alias' naming not compared)
+        ob.name = name                                   # Alias: the result keeps the picked curve's name
         _select(context, [ob])
         return {'FINISHED'}
 
