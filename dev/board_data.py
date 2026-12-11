@@ -30,6 +30,8 @@ LEVEL = {"x": "checked", "p": "tested", "~": "partial", " ": "missing"}
 LOC = "Locators Distance, Angle, Radius, Closest Point"
 DEV = "Curve to Curve / Curve to Surface / Surface to Surface deviation"
 SHELL = "Planarize Hull, Reverse Surface Orientation"
+DEVX = "Deviation locators Curve to Curve"
+LOCX = "Locator values Distance, Angle, Radius"
 XFORM = "Transform tools checked against Alias"
 ALIAS = {
     "New Edit Point Curve": "New CV Curve and New Edit Point Curve", "New CV Curve": "New CV Curve and New Edit Point Curve",
@@ -39,8 +41,8 @@ ALIAS = {
     "Shell Union": "Shell Subtract / Intersect / Union",
     "Reverse Visual Surface Orientation": "Reverse Surface Orientation", "Set Visual Surface Orientation": "Set Visual / Set Geometric Surface Orientation",
     "Set Geometric Surface Orientation": "Set Visual / Set Geometric Surface Orientation", "Attach": "Attach for curves", "Extend": "Extend for curves",
-    "Transform CV": "Query Edit, Transform CV", "Distance": LOC, "Angle": LOC, "Radius": LOC, "Closest Point": LOC,
-    "Move Locator": LOC, "Annotate": LOC, "Curve to Curve": DEV, "Curve to Surface": DEV, "Surface to Surface": DEV,
+    "Transform CV": "Query Edit, Transform CV", "Distance": LOCX, "Angle": LOCX, "Radius": LOCX, "Closest Point": LOC,
+    "Move Locator": LOC, "Annotate": LOC, "Curve to Curve": DEVX, "Curve to Surface": DEVX, "Surface to Surface": DEVX,
     "Surface Continuity": DEV, "Curve Continuity": DEV,
     "Highlights": "Surface and Curve Continuity, Highlights", "Curvature": "Surface and Curve Continuity, Highlights",
     "Gap Check": "Surface and Curve Continuity, Highlights", "Curve Curvature": "Surface and Curve Continuity, Highlights",

@@ -1,0 +1,35 @@
+# Locators and deviation: compared with Alias 2027.1 (over the MCP, 2026-12-11)
+
+Geometry (mm; Alias API in cm):
+- A: cubic, CVs (9000,0,0) (9080,50,0) (9160,-30,20) (9240,40,10) (9300,0,0), knots 0 1 2 (2 spans, parameter 0..2).
+- B: cubic Bezier, CVs (9000,20,10) (9120,80,5) (9220,10,30) (9300,30,-10), parameter 0..1.
+- S1: degree 2 x 1, rows x 9000 / 9150 / 9300 at z -40 / 20 / -40, y -50 .. 350.
+- S2: bilinear, corners (9000,-50,60) (9000,350,80) (9300,-50,100) (9300,350,90).
+
+Alias (AlRadialLocator, AlMinmaxLocator, AlDeviationLocator, AlDistanceLocator / AlAngleLocator on AlCurvePoints,
+AlCurve.length(world, 1e-5)):
+
+measure | Alias | Surfcore v0.283 | v0.284
+--- | --- | --- | ---
+Radius A at 0.4 | 112.022632, centre (9074.72125, -86.03964, 18.05473) | same | same
+Radius A at 1.3 | 404.394296, centre (9150.41418, 139.056, -368.4549) | same | same
+Radius B at 0.55 | 581.186099, centre (9130.11104, -235.80575, -497.25944) | same | same
+Min/Max A, B (Curve to Curve) | min 8.145823, max 33.123511 | 8.14823 / 33.1196 | 8.145823 / 33.123511
+Min/Max B, A | 8.145823 / 33.123511 | 8.14862 / 33.12345 | same as Alias
+Min/Max A, S1 (Curve to Surface) | 19.043565 / 37.359604 | 19.04441 / 37.3596 | 19.043565 / 37.359604
+Min/Max S1, S2 (Surface to Surface) | 85.906418 / 138.743464 | 86.03859 / 138.74346 | 85.90643 / 138.743464
+Min/Max S2, S1 | 85.906418 / 132.300015 | 85.9084 / 132.30002 | 85.906418 / 132.300015
+Deviation A at 0.7 to B | 28.179299 (B at 0.367997) | same | same
+Length A / B | 313.765702 / 308.832391 | 313.683 / 308.738 (polyline) | 313.7658 / 308.8323
+Distance A(0.25) - B(0.8) | 196.597812 | same | same
+Angle A(0.25) - B(0.8) - A(1.6) (at the middle point) | 31.058315 degrees | same | same
+
+Findings: Alias' Min/Max locator gives the exact one-sided minimum and maximum (from the first object to the second; the
+minimum is the same both ways, the maximum is not: S1 -> S2 138.74, S2 -> S1 132.30). A and B happen to have the same
+maximum both ways (a double normal: exact one-sided maxima 33.12351 at A 0.954 and B 0.480). Surfcore's deviation tools
+took the min / max of their samples (50 per curve span, a 10-per-span grid on surfaces: up to 0.13 mm off); since
+v0.284.0 they refine both by a local search (golden section along a curve, a pattern search in (u, v), the trim
+respected). Mass Properties' length was a sampled polyline (0.08 mm short); now Gauss-Legendre per span.
+
+Not compared: Closest Point (no API locator), Move Locator, Annotate (UI), surface area / volume / centroid of Mass
+Properties, Min/Max Curvature (no API), Surface / Curve Continuity.
