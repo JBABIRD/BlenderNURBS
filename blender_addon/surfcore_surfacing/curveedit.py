@@ -998,6 +998,27 @@ def note_mm(note, mm_per_unit):
     return f"{float(note.split('|')[1]) * mm_per_unit:.4f}"
 
 
+def picked_vector_axis(name):
+    """The direction of a construction vector object (its arrow, local Z); ValueError when there is none."""
+    ob = bpy.data.objects.get(name or "")
+    if ob is None or ob.get("sc_construction") != "VECTOR":
+        raise ValueError("Offset Plane Picked needs the name of a construction vector")
+    return tuple(map(float, ob.matrix_world.col[2][:3]))
+
+
+def _history_normal(spec):
+    """The offset plane's normal for history: the first run's, or with Offset Plane Picked the construction
+    vector's present direction (same side as the first run's) while it exists."""
+    n0 = np.array(spec["normal"], dtype=np.float64)
+    if spec.get("plane") == "PICKED":
+        try:
+            n = np.array(picked_vector_axis(spec.get("vector")), dtype=np.float64)
+            return n if float(np.dot(n, n0)) >= 0 else -n
+        except ValueError:
+            pass
+    return n0
+
+
 def update_offset_build(ob, spec):
     """History of Curve & COS Offset: offset the original again; the plane's normal keeps the side of the
     first run (a best-fit normal's sign is arbitrary)."""
@@ -1005,7 +1026,7 @@ def update_offset_build(ob, spec):
     if src is None:
         raise ValueError("the original curve is missing")
     c = world(src)
-    n0 = np.array(spec["normal"], dtype=np.float64)
+    n0 = _history_normal(spec)
     fixed = spec.get("plane", "AUTO") != "AUTO"          # Offset Plane X / Y / Z / View: the first run's normal
     n = np.array(_plane_normal(c, None) if _is_planar(c) and not fixed else n0, dtype=np.float64)
     if float(np.dot(n, n0)) < 0:
@@ -1028,7 +1049,7 @@ def update_offset_chain_build(ob, spec):
         raise ValueError("an original curve is missing")
     crvs = [world(s) for s in srcs]
     allp = [p for c in crvs for p in c[2]]
-    n0 = np.array(spec["normal"], dtype=np.float64)
+    n0 = _history_normal(spec)
     pc = (3, [], allp, None)
     fixed = spec.get("plane", "AUTO") != "AUTO"
     n = np.array(_plane_normal(pc, None) if _is_planar(pc) and not fixed else n0, dtype=np.float64)
@@ -1368,8 +1389,12 @@ class SURFCORE_OT_curve_offset(_Edit, bpy.types.Operator):
     plane: EnumProperty(name="Offset Plane", items=[
         ("AUTO", "Auto", "The curve's own plane (the view for a straight or twisted curve)"),
         ("X", "X", "Perpendicular to X"), ("Y", "Y", "Perpendicular to Y"), ("Z", "Z", "Perpendicular to Z"),
-        ("VIEW", "View", "Perpendicular to the view direction")], default="AUTO",
+        ("VIEW", "View", "Perpendicular to the view direction"),
+        ("PICKED", "Picked", "Perpendicular to a construction vector (Picked Vector)")], default="AUTO",
         description="Alias' Offset Plane: the curve is offset within planes perpendicular to this direction")
+    picked_vector: StringProperty(name="Picked Vector",
+                                  description="Offset Plane Picked: the name of a construction vector (Trim's Retain "
+                                              "Vector or Curve Trim's Create Vector make one)")
     tolerance: FloatProperty(name="Deviation Tolerance", default=0.0001, min=1e-9, unit='LENGTH', precision=5,
                              description="Alias default 0.1 mm")
     min_span: FloatProperty(name="Min. Spans Length", default=0.0001, min=0.0, unit='LENGTH', precision=5,
@@ -1410,6 +1435,12 @@ class SURFCORE_OT_curve_offset(_Edit, bpy.types.Operator):
         cs = self.curves(context)
         if not cs:
             return {'CANCELLED'}
+        if self.plane == "PICKED":
+            try:
+                picked_vector_axis(self.picked_vector)
+            except ValueError as e:
+                self.report({'WARNING'}, f"Curve & COS Offset: {e}")
+                return {'CANCELLED'}
         made, info = [], []
         d0 = -self.distance if self.flip else self.distance
         plain = [o for o in cs if _cos_surface(o) is None]
@@ -1437,7 +1468,7 @@ class SURFCORE_OT_curve_offset(_Edit, bpy.types.Operator):
                                                         "mode": self.mode, "degree": self._deg(),
                                                         "spans": self.spans, "spans_type": self.spans_type,
                                                         "cut_loops": self.cut_loops, "piece": k, "min_span": self.min_span,
-                                                        "plane": self.plane})
+                                                        "plane": self.plane, "vector": self.picked_vector})
                         made.append(ob)
                 except (ValueError, np.linalg.LinAlgError) as e:
                     self.report({'WARNING'}, f"{o.name}: {e}")
@@ -1467,6 +1498,8 @@ class SURFCORE_OT_curve_offset(_Edit, bpy.types.Operator):
         col.prop(self, "min_span")
         lay.prop(self, "both")
         lay.prop(self, "plane")
+        if self.plane == "PICKED":
+            lay.prop_search(self, "picked_vector", context.scene, "objects")
         lay.prop(self, "attach")
         lay.prop(self, "restore")
         lay.prop(self, "cut_loops")
@@ -1497,6 +1530,8 @@ class SURFCORE_OT_curve_offset(_Edit, bpy.types.Operator):
             return {"X": (1.0, 0.0, 0.0), "Y": (0.0, 1.0, 0.0), "Z": (0.0, 0.0, 1.0)}[self.plane]
         if self.plane == "VIEW":
             return tuple(map(float, view_axis(self, context)))
+        if self.plane == "PICKED":
+            return picked_vector_axis(self.picked_vector)
         return _plane_normal(crv, context, self)
 
     def _offset_connected(self, context, objs, d0):
@@ -1526,7 +1561,7 @@ class SURFCORE_OT_curve_offset(_Edit, bpy.types.Operator):
                         "spans": self.spans, "spans_type": self.spans_type, "restore": self.restore,
                         "blend": self.blend, "attach": self.attach, "g2": self.blend_continuity == "G2",
                         "keep": self.keep_continuity, "kind": kind, "idx": list(idx), "min_span": self.min_span,
-                        "plane": self.plane})
+                        "plane": self.plane, "vector": self.picked_vector})
                 made.append(ob)
         return made
 
@@ -2793,6 +2828,9 @@ class SURFCORE_OT_curve_trim(_Edit, bpy.types.Operator):
     history: BoolProperty(name="Create History", default=True,
                           description="The trimmed curve follows when the curve or the cutters change (Alias default; "
                                       "one kept piece with Keep Originals on)")
+    create_vector: BoolProperty(name="Create Vector", default=False,
+                                description="Project: also keep the projection vector as a construction vector (at "
+                                            "the 3D cursor; Alias' Retain / Create Vector), usable later as Picked")
     cutters: StringProperty(default="", options={'HIDDEN', 'SKIP_SAVE'},
                             description="JSON list of the cutting objects' names (Ctrl+click picks, as Alias); "
                                         "empty: the first picked curve is trimmed by the others")
@@ -2815,6 +2853,8 @@ class SURFCORE_OT_curve_trim(_Edit, bpy.types.Operator):
                 lay.prop(self, "vector")
                 if self.vector == "PICKED":
                     lay.prop_search(self, "picked_vector", context.scene, "objects")
+                else:
+                    lay.prop(self, "create_vector")
             else:
                 lay.prop(self, "exact")
         lay.prop(self, "keep_originals")
@@ -2925,6 +2965,10 @@ class SURFCORE_OT_curve_trim(_Edit, bpy.types.Operator):
         view = view_axis(self, context)
         if vec is not None:                     # Project: the cutters seen along the vector, whatever the view
             view, exact = vec, False
+            if self.create_vector and self.vector != "PICKED":
+                from .trimtool import construction_vector
+                cv = construction_vector(context, vec)
+                self.report({'INFO'}, f"Curve & COS Trim: construction vector {cv.name} kept")
         else:
             exact = self.exact
         tol = max(float(getattr(context.scene, "surfcore_tol_position", 1e-5)), 1e-9)
@@ -3349,8 +3393,36 @@ class SURFCORE_OT_curve_close(_Edit, bpy.types.Operator):
         return {'FINISHED'}
 
 
+def crossing_plane(a, b):
+    """Project Tangent's tangent plane from two intersecting curves (Alias' alternative input): a flat bilinear
+    surface through their crossing, U along the first curve's tangent there, V along the second's (both as the
+    curves run). ValueError when they do not cross or are parallel there."""
+    sc = _sc()
+    ta, tb, dist = closest_between(a, b)
+    ua, qa = sc.curve_closest(a, tuple(sc.curve_eval(b, _denorm(b, tb), 0)[0]))
+    ub, qb = sc.curve_closest(b, tuple(qa))
+    size = max(float(np.ptp(np.asarray(a[2], dtype=float), axis=0).max()),
+               float(np.ptp(np.asarray(b[2], dtype=float), axis=0).max()), 1e-9)
+    if float(np.linalg.norm(np.array(qa) - np.array(qb))) > 1e-4 * size:
+        raise ValueError("the two curves do not intersect")
+    da, db = np.array(sc.curve_eval(a, ua, 1)[1]), np.array(sc.curve_eval(b, ub, 1)[1])
+    da, db = da / max(np.linalg.norm(da), 1e-300), db / max(np.linalg.norm(db), 1e-300)
+    if np.linalg.norm(np.cross(da, db)) < 1e-6:
+        raise ValueError("the two curves are tangent where they cross: they span no plane")
+    c = 0.5 * (np.array(qa) + np.array(qb))
+    L = 100.0 * size
+    pts = [tuple(map(float, c + (2 * i - 1) * L * da + (2 * j - 1) * L * db)) for i in range(2) for j in range(2)]
+    return (1, 1, [0.0, 0.0, 1.0, 1.0], [0.0, 0.0, 1.0, 1.0], 2, 2, pts, None)
+
+
+def _denorm(c, t):
+    a, b = _domain(c)
+    return a + (b - a) * t
+
+
 class SURFCORE_OT_curve_project_tangent(bpy.types.Operator):
-    """Project Tangent: make the curve's end tangent lie in the tangent plane of a picked surface"""
+    """Project Tangent: make the curve's end tangent lie in the tangent plane of a picked surface, or of the plane
+    of two curves that intersect at its end (pick the curve, then the two intersecting curves)"""
     bl_idname = "surfcore.curve_project_tangent"
     bl_label = "Project Tangent"
     bl_options = {'REGISTER', 'UNDO'}
@@ -3391,10 +3463,18 @@ class SURFCORE_OT_curve_project_tangent(bpy.types.Operator):
         from . import is_surface, surface_tuple
         cs = picked_curves(context)
         ss = [o for o in context.selected_objects if is_surface(o)]
-        if not cs or not ss:
-            self.report({'INFO'}, "Pick a curve and the surface it ends on")
+        if cs and not ss and len(cs) >= 3:      # Alias: two intersecting curves give the tangent plane
+            try:
+                S = crossing_plane(world(cs[-2]), world(cs[-1]))
+            except ValueError as e:
+                self.report({'WARNING'}, f"Project Tangent: {e}")
+                return {'CANCELLED'}
+            cs = cs[:-2]
+        elif not cs or not ss:
+            self.report({'INFO'}, "Pick a curve and the surface it ends on (or two curves intersecting at its end)")
             return {'CANCELLED'}
-        S = surface_tuple(ss[0], world=True)
+        else:
+            S = surface_tuple(ss[0], world=True)
         sc = _sc()
         for o in cs:
             d, k, p, w = world(o)

@@ -298,10 +298,15 @@ def chain_of(context, cob, angle=1.0):
 
 def retain_vector(context, session, rv3d=None):
     """Retain Vector: a construction vector object (at the 3D cursor) along the current projection vector."""
-    from mathutils import Matrix
     if session.opt(context, "vector") == "NORMAL":
         return None
     d = session._direction(context, {"dir": _view_dir(context, rv3d)})
+    return construction_vector(context, d)
+
+
+def construction_vector(context, d):
+    """A construction vector object (Alias' Retain / Create Vector) along d, at the 3D cursor."""
+    from mathutils import Matrix
     z = Vector(d).normalized()
     x = Vector((1.0, 0.0, 0.0)) if abs(z.x) < 0.9 else Vector((0.0, 1.0, 0.0))
     x = (x - z * x.dot(z)).normalized()
