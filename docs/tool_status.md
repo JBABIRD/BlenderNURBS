@@ -1,6 +1,6 @@
 # Surfcore tool status
 
-Every tool of the Alias-style palette and the foundations, 255 in all, as of **v0.276.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
+Every tool of the Alias-style palette and the foundations, 255 in all, as of **v0.277.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
 
 ![status of all tools](status/summary.svg)
 
@@ -209,7 +209,7 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟩 | Project Tangent | 0.274.0 | [PROJECT_TANGENT_2027.md](../alias_check/PROJECT_TANGENT_2027.md) | Project Tangent (alias_check/PROJECT_TANGENT_2027.md): Surfcore projects the end tangent into the surface's tangent plane and keeps its length, moving the second CV from the end. Alias 2027.1 does exactly that with its default handles (flat plane, and a surface curved in one ... |
 | 🟢 | Curve Planarize | 0.24.0 | [PLANARIZE_2027.md](../alias_check/PLANARIZE_2027.md) | Curve Planarize (v0.24.0, alias_check/PLANARIZE_2027.md): Alias' options (Best / Axis / User Defined Plane / View, Lock Ends on, Principal Plane, Keep Originals on). Best + Lock Ends identical to Alias on two 3D curves (ends, tangent, arc length to 4 decimals). Curves near ... |
 | 🟧 | Curve & COS Trim | 0.274.0 | [CURVE_TRIM_2027.md](../alias_check/CURVE_TRIM_2027.md) | Curve & COS Trim (v0.25.0; v0.167.0 checked against Alias 2027.1, alias_check/CURVE_TRIM_2027.md: the kept piece has Alias' CVs exactly (split at the crossing), and the new curve is named trim_curve as in Alias; smoke test): Alias' control window options Segment, Keep ... |
-| 🟧 | Curve Section | 0.169.0 | [CURVE_SECTION_2027.md](../alias_check/CURVE_SECTION_2027.md) | Curve Section (v0.22.0, alias_check/CURVE_SECTION_2027.md): Alias' option window (Trim / Segment / Slice; Create Curve / Insert Edit Points / Insert Points; Geometry / Parameter / Distance; defaults Trim, Geometry). Geometry: the last picked curve or surface, or the ... |
+| 🟧 | Curve Section | 0.277.0 | [CURVE_SECTION_2027.md](../alias_check/CURVE_SECTION_2027.md) | Curve Section (v0.22.0, alias_check/CURVE_SECTION_2027.md): Alias' option window (Trim / Segment / Slice; Create Curve / Insert Edit Points / Insert Points; Geometry / Parameter / Distance; defaults Trim, Geometry). Geometry: the last picked curve or surface, or the ... |
 | 🟩 | Fit Curve | 0.247.0 | [FIT_CURVE_2027.md](../alias_check/FIT_CURVE_2027.md) | Fit Curve (Alias defaults: degree 3, 1 span). Checked in Alias (alias_check/FIT_CURVE_2027.md): Alias refits a picked curve geometrically (deviation 9.77 mm on the test; Surfcore's chord fit gave 11.92, since v0.56.0 a geometric fit with parameter corrections gives 10.91); ... |
 | 🟧 | Sort Sections | 0.22.0 |  | Sort Sections (v0.22.0): picked curves go to the collections X_sections, Y_sections, Z_sections, Other_sections by their constant coordinate. In Alias the tool did nothing with ordinary curves (it probably needs section data), so not compared. |
 | 🟢 | Reverse Curve |  | [REVERSE_CURVE_2027.md](../alias_check/REVERSE_CURVE_2027.md) | Reverse Curve (checked in Alias 2027.1, alias_check/REVERSE_CURVE_2027.md): the same result as Alias (CVs reversed, knots mirrored about the domain, the curve changed in place, name kept). Alias' tool waits with Reverse Active / Reverse All buttons; Surfcore reverses the ... |
@@ -250,7 +250,7 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 
 | | Tool | Version | Alias | Note |
 |---|---|---|---|---|
-| 🟢 | Primitives | 0.259.0 |  | Primitives (checked in Alias): Sphere, Cylinder, Cone, Torus with degree 3 × 3 and 8 spans around (U). Caps are untrimmed disks; normals point outward. Plane and Cube are also there. v0.253.0 (Alias 2027 help, prefs mo_cylinder_* / mo_cone_* / mo_sphere_*): Degree (1-7, ... |
+| 🟢 | Primitives | 0.277.0 |  | Primitives (checked in Alias): Sphere, Cylinder, Cone, Torus with degree 3 × 3 and 8 spans around (U). Caps are untrimmed disks; normals point outward. Plane and Cube are also there. v0.253.0 (Alias 2027 help, prefs mo_cylinder_* / mo_cone_* / mo_sphere_*): Degree (1-7, ... |
 | 🟢 | Set Planar | 0.197.0 | [SET_PLANAR_2027.md](../alias_check/SET_PLANAR_2027.md) | Set Planar (v0.30.1, alias_check/SET_PLANAR_2027.md): a trimmed degree 1 x 1 plane on the curves' bounding rectangle, as Alias (checked on a circle). v0.197.0 (Alias 2027.1 over the MCP): the rectangle grown by 0.5 % on each side, v along world Y projected into the plane, the ... |
 | 🟢 | Bevel | 0.242.0 | [BEVEL_2027.md](../alias_check/BEVEL_2027.md) | Bevel (v0.53.0; as Alias 2027.1 since v0.194.0, alias_check/BEVEL_2027.md): Sides Double / Single, Corner Type Arc / Line, Front / Back Cap, Bevel Width 1 mm, Bevel Depth 1 mm, Bevel Extrusion Depth 10 mm. A front bevel from the curve out to the outline offset by the width, ... |
 | 🟢 | Revolve |  |  | Revolve (Alias defaults), |
