@@ -1,15 +1,15 @@
 # Surfcore tool status
 
-Every tool of the Alias-style palette and the foundations, 255 in all, as of **v0.284.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
+Every tool of the Alias-style palette and the foundations, 255 in all, as of **v0.285.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
 
 ![status of all tools](status/summary.svg)
 
 | Scale | Meaning | Tools |
 |---|---|---|
-| 🟢 | Built and checked | 101 |
+| 🟢 | Built and checked | 106 |
 | 🟩 | Prototype, smoke-tested | 72 |
 | 🟨 | Built, not in the catalogue | 0 |
-| 🟧 | Partly built | 81 |
+| 🟧 | Partly built | 76 |
 | 🟥 | Not built | 1 |
 
 118 tools are compared with Alias 2027 (the reference data is in [alias_check](../alias_check)).
@@ -157,8 +157,8 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟩 | Line Tangent From/to Curve |  |  | Line Tangent From/to Curve. (Alias' tangent-line tools accept only keypoint arcs and circles; Surfcore any curve.) |
 | 🟢 | Line Perpendicular |  | [KEYPOINT_LINES_2027.md](../alias_check/KEYPOINT_LINES_2027.md) | Circular Arc, Ellipse, Rectangle, Arc (three Point), Arc (two Point), Arc Tangent to Curve, Line, Polyline, Parallel Line, Line Tangent to Curve, Line Perpendicular. (2026-12-07: Alias' degree-6 Arc (three Point) lies on the same circle, but its inner CVs differ from ... |
 | 🟢 | Line-arc | 0.166.0 | [KEYPOINT_LINES_2027.md](../alias_check/KEYPOINT_LINES_2027.md) | Line-arc (v0.166.0, alias_check/KEYPOINT_LINES_2027.md): rebuilt as Alias: the start, then the ends of a line, a tangent arc, a line ... in turn (Enter to finish); one degree-5 curve, lines of parameter width 1, each arc 8 C2 quintic pieces over its angle, multiplicity 5 ... |
-| 🟩 | Break Curve at Keypoint |  |  | Break Curve at Keypoint and Join Curves: use the curve Break/Join tools. |
-| 🟩 | Join Curves |  |  | Break Curve at Keypoint and Join Curves: use the curve Break/Join tools. |
+| 🟩 | Break Curve at Keypoint | 0.285.0 |  | Break Curve at Keypoint and Join Curves (v0.285.0, Alias 2027 help, Break & Join page): Break: click a curve at a keypoint (a keypoint curve's points that lie on it, e.g. a polyline's corners; a regular curve's edit points): it is split there in two (the nearest keypoint to ... |
+| 🟩 | Join Curves | 0.285.0 |  | Break Curve at Keypoint and Join Curves (v0.285.0, Alias 2027 help, Break & Join page): Break: click a curve at a keypoint (a keypoint curve's points that lie on it, e.g. a polyline's corners; a regular curve's edit points): it is split there in two (the nearest keypoint to ... |
 | 🟧 | Drag Keypoints | 0.32.0 |  | Drag Keypoints (v0.32.0): workspace tool; drag the keypoints (circles) of lines, polylines, arcs, circles, ellipses, rectangles ...; the curve is rebuilt from them (an arc stays an arc), with snapping and history. Points picked on other curves stay; a curve edited after ... |
 
 </details>
@@ -171,12 +171,12 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 
 | | Tool | Version | Alias | Note |
 |---|---|---|---|---|
-| 🟧 | Blend Curve Create | 0.221.0 | [BLEND_CURVE_2027.md](../alias_check/BLEND_CURVE_2027.md) | Blend Curve Create (G0–G3, degree 3/5/7; Alias defaults Uniform, Relaxed, degree 5, G2). v0.28.0: the Relaxed start shape measured in Alias (alias_check/BLEND_CURVE_2027.md): tangent lengths within 0.3 mm of Alias on five blends between lines, other CVs within 2.5 mm; a blend ... |
+| 🟢 | Blend Curve Create | 0.285.0 | [BLEND_CURVE_2027.md](../alias_check/BLEND_CURVE_2027.md) | Blend Curve Create (G0–G3, degree 3/5/7; Alias defaults Uniform, Relaxed, degree 5, G2). v0.28.0: the Relaxed start shape measured in Alias (alias_check/BLEND_CURVE_2027.md): tangent lengths within 0.3 mm of Alias on five blends between lines, other CVs within 2.5 mm; a blend ... |
 | 🟧 | Blend Curve Edit | 0.30.0 |  | Blend Curve Edit (v0.30.0): workspace tool; click a blend curve, drag its blend points along their curves (the blend leaves the curve there), Shift+drag for the shape (tangent scale), keys 0-3 for G0-G3 at the active point, Enter. Keeps history. Not compared with Alias' edit ... |
-| 🟧 | Blend Constraint G0 | 0.250.0 |  | Blend Curve Toolbox settings (v0.248.0, Alias 2027 help, Blend Curve Toolbox pages): Blend Constraint G0 / G1 / G2 / G3, Blend Curve Degree 1 / 2 / 3 / 5 / 7, Blend Curve Shape Type Relaxed / Tight as palette buttons: pick blend curves, then the button (as Alias); the blend ... |
-| 🟧 | Blend Constraint G1 | 0.250.0 |  | Blend Curve Toolbox settings (v0.248.0, Alias 2027 help, Blend Curve Toolbox pages): Blend Constraint G0 / G1 / G2 / G3, Blend Curve Degree 1 / 2 / 3 / 5 / 7, Blend Curve Shape Type Relaxed / Tight as palette buttons: pick blend curves, then the button (as Alias); the blend ... |
-| 🟧 | Blend Constraint G2 | 0.250.0 |  | Blend Curve Toolbox settings (v0.248.0, Alias 2027 help, Blend Curve Toolbox pages): Blend Constraint G0 / G1 / G2 / G3, Blend Curve Degree 1 / 2 / 3 / 5 / 7, Blend Curve Shape Type Relaxed / Tight as palette buttons: pick blend curves, then the button (as Alias); the blend ... |
-| 🟧 | Blend Constraint G3 | 0.250.0 |  | Blend Curve Toolbox settings (v0.248.0, Alias 2027 help, Blend Curve Toolbox pages): Blend Constraint G0 / G1 / G2 / G3, Blend Curve Degree 1 / 2 / 3 / 5 / 7, Blend Curve Shape Type Relaxed / Tight as palette buttons: pick blend curves, then the button (as Alias); the blend ... |
+| 🟢 | Blend Constraint G0 | 0.285.0 |  | Blend Constraint G0 / G1 / G2 / G3 (v0.248.0; v0.285.0 compared with Alias 2027.1 over the MCP): sets the continuity of the picked blend curves' blend points (with nothing picked: the active blend point in Blend Curve Edit, Surfcore's Pick > Blend Point) and rebuilds the ... |
+| 🟢 | Blend Constraint G1 | 0.285.0 |  | Blend Constraint G0 / G1 / G2 / G3 (v0.248.0; v0.285.0 compared with Alias 2027.1 over the MCP): sets the continuity of the picked blend curves' blend points (with nothing picked: the active blend point in Blend Curve Edit, Surfcore's Pick > Blend Point) and rebuilds the ... |
+| 🟢 | Blend Constraint G2 | 0.285.0 |  | Blend Constraint G0 / G1 / G2 / G3 (v0.248.0; v0.285.0 compared with Alias 2027.1 over the MCP): sets the continuity of the picked blend curves' blend points (with nothing picked: the active blend point in Blend Curve Edit, Surfcore's Pick > Blend Point) and rebuilds the ... |
+| 🟢 | Blend Constraint G3 | 0.285.0 |  | Blend Constraint G0 / G1 / G2 / G3 (v0.248.0; v0.285.0 compared with Alias 2027.1 over the MCP): sets the continuity of the picked blend curves' blend points (with nothing picked: the active blend point in Blend Curve Edit, Surfcore's Pick > Blend Point) and rebuilds the ... |
 | 🟧 | Blend Curve Degree 1 | 0.250.0 |  | Blend Curve Toolbox settings (v0.248.0, Alias 2027 help, Blend Curve Toolbox pages): Blend Constraint G0 / G1 / G2 / G3, Blend Curve Degree 1 / 2 / 3 / 5 / 7, Blend Curve Shape Type Relaxed / Tight as palette buttons: pick blend curves, then the button (as Alias); the blend ... |
 | 🟧 | Blend Curve Degree 2 | 0.250.0 |  | Blend Curve Toolbox settings (v0.248.0, Alias 2027 help, Blend Curve Toolbox pages): Blend Constraint G0 / G1 / G2 / G3, Blend Curve Degree 1 / 2 / 3 / 5 / 7, Blend Curve Shape Type Relaxed / Tight as palette buttons: pick blend curves, then the button (as Alias); the blend ... |
 | 🟧 | Blend Curve Degree 3 | 0.250.0 |  | Blend Curve Toolbox settings (v0.248.0, Alias 2027 help, Blend Curve Toolbox pages): Blend Constraint G0 / G1 / G2 / G3, Blend Curve Degree 1 / 2 / 3 / 5 / 7, Blend Curve Shape Type Relaxed / Tight as palette buttons: pick blend curves, then the button (as Alias); the blend ... |

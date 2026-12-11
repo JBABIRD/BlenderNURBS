@@ -698,7 +698,7 @@ def make_or_update_blend(blend, link):
         tb = blend_input(b, link["end_b"], link.get("pb"), blend_end_tuple(link, "b"))
         deg, knots, pts, _ = sc.blend_curve(ta, link["end_a"], tb, link["end_b"], link["la"], link["lb"],
                                             link.get("ta", 1.0), link.get("tb", 1.0), tight=link.get("shape") == "TIGHT",
-                                            degree=0 if link.get("degree", 5) == 5 else int(link.get("degree")))
+                                            degree=int(link.get("degree", 5)))
         knots = _knot_spacing(knots, pts, link)
     pts = _planarized(pts, link)
     if blend is None:

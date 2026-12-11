@@ -111,8 +111,8 @@ KEYPOINT = [
     _t("Line Perpendicular", "surfcore.lperp_tool"),
     ("-",),
     _t("Line-arc", "surfcore.linearc_tool"),
-    ("Break Curve at Keypoint", "surfcore.curve_break", {}),
-    ("Join Curves", "surfcore.curve_join", {}),
+    ("Break Curve at Keypoint", "surfcore.curve_break_keypoint", {}),
+    ("Join Curves", "surfcore.curve_join_keypoint", {}),
     _t("Drag Keypoints", "surfcore.drag_keypoints_tool"),
 ]
 

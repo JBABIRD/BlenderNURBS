@@ -202,3 +202,34 @@ Same lines (end of a: (120,100), start of b: (200,160)), Alias 2027.1 read over 
   point to blend point with evenly spaced CVs (136.0001313,112.0000985) (152.0001032,124.0000774)
   (167.9998968,135.9999226) (183.9998687,147.9999015), within 1.3e-4 mm of exact fifths. Surfcore's G0 / G0 blend
   keeps its own degree (not changed, so that existing blends keep their shape).
+
+## Every pair of blend constraints (2026-12-11, Surfcore v0.285.0)
+
+Alias 2027.1 over the MCP, Relaxed, Curve Degree 5, Uniform. One blend made in the UI between two lines
+(sc_bl_a, sc_bl_b); its blend points were then switched G0..G3 with Pick > Blend Point (click on the point)
+and the palette's Blend Constraint buttons (`alias_api.execute("BlendCurveG0".."G3")` acts only on blend
+points picked in the UI; on a picked blend curve it does nothing), and the input curves were moved through
+`set_cvs_unaffected_position` + `do_updates(True)` (the blend follows by history). About 400 blends: lines in
+30 planar and spatial positions for 10 pairs, and 8 curved (cubic) planar and spatial input pairs for 13 pairs
+(the curved ones are in `blend_continuity_2027.json`, with the inputs cut at the blend points).
+
+The blend is always degree 5 (the Curve Degree option), with uniform integer knots:
+
+| start / end | CVs | spans |
+|---|---|---|
+| any pair of G0, G1, G2 | 6 | 1 |
+| one side G3 | 7 | 2 |
+| G3 / G3 | 8 | 3 |
+
+(Before, Surfcore made degree G_a + G_b + 1: G0 / G2 came out degree 3, G3 / G3 degree 7.)
+
+Rule, the same as the G2 / G2 one above: the CVs minimise a fixed quadratic form sum G[i][j] P_i . P_j of the
+CVs, P1..P_ga on the start's tangent line, the last gb before the end on the end's, the rest free; P2 (G2) moved
+off the line so that the blend's second derivative there has the input's curvature as normal part, P3 (G3) so
+that its third derivative's normal part is 3 v v' k + v^3 dk/ds (v the speed, k the curvature vector, dk/ds its
+derivative by arc length along the input); the offsets found by iteration with the energy minimised for them.
+The forms (one per pair; the mirror pairs, e.g. G1 / G0, are the same reversed, checked on curved inputs) were
+fitted by null space from the measured optimality conditions; they reproduce every measured blend within
+1.2e-4 mm (G0-sided pairs) and 4e-5 mm (others), held-out cases alike. Constants in `surfcore/src/blend_forms.rs`.
+
+Not measured: Tight, Curve Degree 1/2/3/7 and Chord with pairs other than G2 / G2; tangent scales other than 1.
