@@ -302,8 +302,12 @@ def side_angles(sc, F, masters, sides, n=41, skip=0.03):
     return out, corner
 
 
-def multi_blend(sc, masters, degree=3, tol_deg=0.1, max_spans=8):
-    """masters: four (SurfT, edge). Returns (surface, spans, worst side angle, corner angle, gap)."""
+G2_TOL = 0.05                   # Edge Continuity G2: curvature difference relative to the largest met
+
+
+def multi_blend(sc, masters, degree=3, tol_deg=0.1, max_spans=8, continuity="G1"):
+    """masters: four (SurfT, edge). Returns (surface, spans, worst side angle, corner angle, gap, sides,
+    worst curvature difference or None). Edge Continuity G2 solves G1 and G2 together (_solve_g2)."""
     from .edges import edge_curve
     curves = [edge_curve(S, e) for S, e in masters]
     Q0, gap = sc.surface_square(curves, min(degree, 3))
@@ -314,9 +318,14 @@ def multi_blend(sc, masters, degree=3, tol_deg=0.1, max_spans=8):
             if (Q[0] if d == "u" else Q[1]) < degree:
                 Q, _dev = sc.surface_change_degree(Q, d, degree)
         sides = match_sides(sc, Q, masters)
-        R = _solve(sc, Q, masters, sides)
+        curv = None
+        if continuity == "G2":
+            R = _solve_g2(sc, Q, masters, sides)
+            curv = max(side_curvatures(sc, R, masters, sides))
+        else:
+            R = _solve(sc, Q, masters, sides)
         worst, corner = side_angles(sc, R, masters, sides)
-        best = (R, spans, max(worst), corner, gap, sides)
-        if max(worst) <= tol_deg:
+        best = (R, spans, max(worst), corner, gap, sides, curv)
+        if max(worst) <= tol_deg and (curv is None or curv <= G2_TOL):
             break
     return best

@@ -1212,9 +1212,12 @@ def _compute(spec):
         return patches[spec["piece"]], ""
     if tool == "MULTIBLEND":
         from .multiblend import multi_blend
-        R, spans, worst, corner, gap, _sides = multi_blend(sc, list(zip(surfs, spec["edges"])), spec.get("degree", 3),
-                                                           spec.get("tol", 0.1), spec.get("max_spans", 8))
+        R, spans, worst, corner, gap, _sides, curv = multi_blend(
+            sc, list(zip(surfs, spec["edges"])), spec.get("degree", 3), spec.get("tol", 0.1),
+            spec.get("max_spans", 8), spec.get("continuity", "G1"))
         note = f"{len(set(R[2])) - 1} x {len(set(R[3])) - 1} spans, tangent within {worst:.3g} deg"
+        if curv is not None:
+            note += f", curvature within {curv * 100:.2g}%"
         if corner > max(worst, spec.get("tol", 0.1)) + 1e-6:
             note += f", {corner:.3g} deg at a corner (the surfaces are not tangent to each other there)"
         if gap > 1e-6:
@@ -2355,6 +2358,10 @@ class SURFCORE_OT_multi_blend(_CurveTool, bpy.types.Operator):
     tol: FloatProperty(name="G1 Tolerance", default=0.1, min=0.001, max=10.0,
                        description="Tangent angle (degrees) the sides must reach; spans are added until they do (Alias: 0.1)")
     max_spans: IntProperty(name="Max Spans", default=8, min=1, max=20)
+    edge_continuity: EnumProperty(name="Edge Continuity", default="G1", items=[
+        ("G1", "G1 Tangent", "Tangent to the four surfaces (Alias' default)"),
+        ("G2", "G2 Curvature", "Also the curvature across each side matches the surface it meets (within 5 % of "
+                               "the largest curvature met, away from the corners); four sides only")])
     sc_sides: IntProperty(default=4, options={'HIDDEN', 'SKIP_SAVE'})
 
     def draw(self, context):
@@ -2363,6 +2370,7 @@ class SURFCORE_OT_multi_blend(_CurveTool, bpy.types.Operator):
             col.prop(self, "degree")
             col.prop(self, "tol")
             col.prop(self, "max_spans")
+            col.prop(self, "edge_continuity")
         else:
             col.label(text=f"{self.sc_sides} sides: patches around a star point, degree 4")
 
@@ -2386,7 +2394,9 @@ class SURFCORE_OT_multi_blend(_CurveTool, bpy.types.Operator):
             return self._three_sided(context, obs, eds)
         return self.run(context, lambda g: {"tool": "MULTIBLEND", "curves": [], "surfaces": [o.name for o in g],
                                             "edges": eds, "degree": self.degree, "tol": self.tol,
-                                            "max_spans": self.max_spans}, "multiblend", [obs])
+                                            "max_spans": self.max_spans,
+                                            **({"continuity": "G2"} if self.edge_continuity == "G2" else {})},
+                        "multiblend", [obs])
 
 
 def _multi_blend_three(self, context, obs, eds):
