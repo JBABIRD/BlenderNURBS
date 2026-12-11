@@ -245,10 +245,28 @@ def transform_curve(crv, hp, active, mode, target, normal, rail=None):
 
 # --------------------------------------------------------------------------- applying a move
 
+def floating_param(base, t, i, target):
+    """Stretch Parameter Floating (Alias: handles slide along the curve while dragged, which changes the curve least;
+    the first and last stay locked): the inner handle i takes the parameter of the original curve's point closest to
+    the target, kept between its neighbours. Returns the new parameter."""
+    if i <= 0 or i >= len(t) - 1:
+        return t[i]
+    u, _p = _sc().curve_closest(base, tuple(map(float, target)))
+    a, b = _domain(base)
+    eps = 1e-6 * (b - a)
+    return min(max(float(u), t[i - 1] + eps), t[i + 1] - eps)
+
+
 def apply_move(context, ob, base, hp, st, target, normal, rail=None):
     """The curve (from base) with the active handle moved to target; written into ob."""
     from .curveedit import replace_curve
     if st["tool"] == "STRETCH":
+        i = st["active"]
+        if getattr(context.scene, "surfcore_stretch_param", "LOCKED") == "FLOATING" and 0 < i < len(st["t"]) - 1:
+            st["t"][i] = floating_param(base, st["t"], i, target)     # Esc restores the parameters (st0)
+            hp = list(hp)
+            hp[i] = tuple(_sc().curve_eval(base, st["t"][i], 0)[0])
+            set_state(ob, st)
         d = [(0.0, 0.0, 0.0)] * len(st["t"])
         d[st["active"]] = tuple(np.asarray(target, dtype=np.float64) - np.asarray(hp[st["active"]]))
         crv = stretch(base, st["t"], d)
@@ -532,6 +550,7 @@ class SURFCORE_TL_stretch(bpy.types.WorkSpaceTool):
     bl_keymap = _handle_keymap("STRETCH")
 
     def draw_settings(context, layout, tool):
+        layout.prop(context.scene, "surfcore_stretch_param", expand=True)
         layout.prop(context.scene.surfcore_curve, "grid_spacing")
 
 
@@ -636,6 +655,11 @@ def register():
         bpy.utils.register_class(c)
     bpy.types.Scene.surfcore_xform_type = EnumProperty(name="Transform type", items=XFORM_TYPES, default="TRANSLATE",
                                                        description="Transform Curve mode (Alias default: Translate)")
+    bpy.types.Scene.surfcore_stretch_param = EnumProperty(
+        name="Parameter", default="LOCKED", description="Stretch: how the handles sit on the curve (Alias' Parameter)",
+        items=[("LOCKED", "Locked", "The handles keep their parameter on the curve (Alias' default)"),
+               ("FLOATING", "Floating", "A dragged inner handle slides along the curve to the point nearest its "
+                                        "new place, so the curve changes least (the first and last stay locked)")])
     for t in TOOLS:
         bpy.utils.register_tool(t, separator=False, group=False)
     global _handle
@@ -654,5 +678,7 @@ def unregister():
             pass
     if hasattr(bpy.types.Scene, "surfcore_xform_type"):
         del bpy.types.Scene.surfcore_xform_type
+    if hasattr(bpy.types.Scene, "surfcore_stretch_param"):
+        del bpy.types.Scene.surfcore_stretch_param
     for c in reversed(CLASSES):
         bpy.utils.unregister_class(c)
