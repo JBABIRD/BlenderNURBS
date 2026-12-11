@@ -68,7 +68,7 @@ NEEDS = {
                                       "last)", "pick one or more curves (Along Path: the profiles, then the path)"),
     "surfcore.profile": (2, 0, False, "profile curve(s) swept along a chain of path curves",
                          "pick the profile curve(s), then the path curve(s)"),
-    "surfcore.square": (4, 0, True, "a surface from four boundary curves", "pick the four boundary curves"),
+    "surfcore.square": (4, 0, True, "a surface from four boundary curves", "pick the four boundary curves (or surface edges with Pick > Edge)"),
     "surfcore.multi_blend": (None, 3, False, "surfaces filling a hole (3 or more sides), tangent to the surfaces around it",
                              "pick the surfaces around the hole (or their edges with Pick > Edge), Enter"),
     "surfcore.profile_blend": (1, 2, False, "a blend between two surfaces shaped by profile curves",
@@ -177,7 +177,7 @@ def need_of(op):
     return None
 
 
-EDGE_TOOLS = {"surfcore.draft", "surfcore.multi_blend", "surfcore.rail", "surfcore.curve_duplicate"}          # tools that also take picked surface edges as curves
+EDGE_TOOLS = {"surfcore.draft", "surfcore.multi_blend", "surfcore.rail", "surfcore.curve_duplicate", "surfcore.square"}          # tools that also take picked surface edges as curves
 
 
 def satisfied(op, context):
