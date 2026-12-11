@@ -30,7 +30,7 @@ import math
 
 import bpy
 import numpy as np
-from bpy.props import BoolProperty, FloatProperty, IntProperty
+from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty
 
 EDGES = ("U0", "U1", "V0", "V1")
 OPPOSITE = {"U0": "U1", "U1": "U0", "V0": "V1", "V1": "V0"}
@@ -393,10 +393,14 @@ def _angles(sc, S, masters, sides, n=41, skip=0.05):
     return side_angles(sc, S, [(m, None) for m in masters], sides, n, skip)
 
 
-def ball_corner(sc, T, P, start_ratio=0.7, end_ratio=0.7, tol_deg=0.1, max_spans=10):
+V_SPANS_G2 = 6                  # most spans across with Continuity Curvature
+
+
+def ball_corner(sc, T, P, start_ratio=0.7, end_ratio=0.7, tol_deg=0.1, max_spans=10, continuity="TANGENT",
+                tol_curv=0.05):
     """T: the three transitional surfaces (SurfT, pick order), P: the primary. Returns a dict: surface, the
     uv polylines of the cuts on the two fillets and the primary, which fillet is which, spans, angles."""
-    from .multiblend import _solve
+    from .multiblend import _solve, _solve_g2, side_curvatures
     size = max(_size(sc, S) for S in list(T) + [P])
     tol = 1e-4 * size
     edges = [contact_edge(sc, F, P, 1e-3 * size) for F in T]
@@ -443,15 +447,24 @@ def ball_corner(sc, T, P, start_ratio=0.7, end_ratio=0.7, tol_deg=0.1, max_spans
         if _edge_of(sc, Q, pa) != "V0":
             Q = _reverse(Q, "v")
         masters, sides = [F3, Fa, P, Fb], ["U0", "V0", "U1", "V1"]
+        if continuity == "CURVATURE":          # room across for the top / bottom rows (G2): spans grow along
+            nvs = min(V_SPANS_G2, max(2, 1 + spans // 2))
+            for t in range(1, nvs):
+                Q = sc.surface_insert_knot(Q, "v", Q[3][0] + (Q[3][-1] - Q[3][0]) * t / nvs)
         R = _solve(sc, Q, [(m, None) for m in masters], sides)
+        curv = 0.0
+        if continuity == "CURVATURE":           # Alias' Continuity Curvature: the third rows solved for G2
+            R = _solve_g2(sc, R, [(m, None) for m in masters], sides)
+            curv = max(side_curvatures(sc, R, [(m, None) for m in masters], sides))
         worst, corner = _angles(sc, R, masters, sides)
         dev = max(max(float(np.linalg.norm(np.array(sc.curve_closest(c, tuple(map(float, p)))[1]) - p)) for p in q)
                   for c, q in ((ca, pa), (cb, pb)))
-        best = (R, spans, max(worst), corner, gap, dev)
-        if max(worst) <= tol_deg and dev <= tol:
+        best = (R, spans, max(worst), corner, gap, dev, curv)
+        if max(worst) <= tol_deg and dev <= tol and curv <= tol_curv:
             break
-    R, spans, worst, corner, gap, dev = best
+    R, spans, worst, corner, gap, dev, curv = best
     return {"surface": R, "spans": spans, "angle": worst, "corner_angle": corner, "gap": gap, "dev": dev,
+            "curvature": curv if continuity == "CURVATURE" else None,
             "order": (ia, ib, i3), "cuts": (uva, uvb, _extend_out(sc, P, uvp, Ba, Bb, Ca, Cb, foota, footb, da, db), uvt),
             "setbacks": (da, db), "away": (awa, awb, awp, awt), "ref_length": Lref}
 
@@ -471,7 +484,7 @@ def compute_build(sc, surfs, spec):
     """History (surftools._compute, tool BALLCORNER): (surface, note, None, contacts)."""
     names = spec["surfaces"]
     res = ball_corner(sc, surfs[:3], surfs[3], spec.get("start_ratio", 0.7), spec.get("end_ratio", 0.7),
-                      max_spans=spec.get("max_spans", 10))
+                      max_spans=spec.get("max_spans", 10), continuity=spec.get("continuity", "TANGENT"))
     ia, ib, i3 = res["order"]
     uva, uvb, uvp, uvt = res["cuts"]
     awa, awb, awp, awt = res["away"]
@@ -487,6 +500,7 @@ def compute_build(sc, surfs, spec):
 
 def _note(res):
     return (f"{res['spans']} span(s) along the sides, tangent within {res['angle']:.3g} deg"
+            + (f", curvature within {res['curvature'] * 100:.2g}%" if res.get("curvature") is not None else "")
             + (f" (corners {res['corner_angle']:.2g} deg)" if res["corner_angle"] > 0.5 else ""))
 
 
@@ -506,6 +520,10 @@ class SURFCORE_OT_ball_corner(bpy.types.Operator):
                                            "(Alias: 0.7; with fillets of different radii Alias' reference length)")
     end_ratio: FloatProperty(name="End Edge Ratio", default=0.7, min=0.05, max=5.0,
                              description="The same on the second fillet")
+    continuity: EnumProperty(name="Continuity", default="TANGENT", items=[
+        ("TANGENT", "Tangent", "G1 to the three fillets and the primary (Alias' default)"),
+        ("CURVATURE", "Curvature", "G2: also the curvature across each edge matches the surface it meets "
+                                   "(away from the corners, where the edges' rows meet)")])
     max_spans: IntProperty(name="Max. New Spans", default=10, min=1, max=30,
                            description="Spans along the sides are added until the surface is tangent within 0.1 deg")
     trim: BoolProperty(name="Trim Primary", default=True,
@@ -525,6 +543,7 @@ class SURFCORE_OT_ball_corner(bpy.types.Operator):
         row = lay.row()
         row.enabled = not self.lock
         row.prop(self, "end_ratio")
+        lay.prop(self, "continuity")
         lay.prop(self, "max_spans")
         lay.prop(self, "trim")
         lay.prop(self, "build_surface")
@@ -540,6 +559,8 @@ class SURFCORE_OT_ball_corner(bpy.types.Operator):
         end = self.start_ratio if self.lock else self.end_ratio
         spec = {"tool": "BALLCORNER", "curves": [], "surfaces": [o.name for o in ss], "start_ratio": self.start_ratio,
                 "end_ratio": end, "max_spans": self.max_spans, "trim": self.trim}
+        if self.continuity != "TANGENT":
+            spec["continuity"] = self.continuity
         try:
             S, note, _loops, contacts = compute_build(sc, [surface_world(o.name) for o in ss], spec)
         except (ValueError, ZeroDivisionError, RuntimeError) as e:
