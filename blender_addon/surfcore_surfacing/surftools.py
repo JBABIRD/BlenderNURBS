@@ -359,6 +359,18 @@ def square_blend(sc, S, curves, spec, masters):
     return (du, dv, ku, kv, nu, nv, [tuple(map(float, q)) for q in G2.reshape(-1, 3)], sw)
 
 
+def _edge_uv_line(M, me, n=65):
+    """The master's natural edge me as a (u, v) polyline (for Align to a curve on it)."""
+    du, dv, ku, kv = M[:4]
+    u0, u1, v0, v1 = ku[du], ku[-du - 1], kv[dv], kv[-dv - 1]
+    ts = np.linspace(0.0, 1.0, n)
+    if me[0] == "U":
+        u = u0 if me == "U0" else u1
+        return [(float(u), float(v0 + (v1 - v0) * t)) for t in ts]
+    v = v0 if me == "V0" else v1
+    return [(float(u0 + (u1 - u0) * t), float(v)) for t in ts]
+
+
 def square_continuity(sc, S0, curves, spec):
     """Square's boundary continuity (Alias: per boundary, G1 / G2 to the surface whose edge it is). Every
     boundary is aligned in turn (the Align core); where two aligned boundaries meet they share CVs, so the
@@ -402,6 +414,11 @@ def square_continuity(sc, S0, curves, spec):
                 S = sc.surface_insert_knot(S, d, t)
         for k, level in want.items():
             try:
+                if spec.get("explicit"):        # keep the spans as set: align to the master's edge as a curve on it
+                    S = snap_knots(sc.align_surface_face(masters[k], "TRIM", S, sides[k], level, 1.0,
+                                                         _edge_uv_line(masters[k], medges[k]), [0.0, 0.0, -1.0],
+                                                         [], 0.0)[0])
+                    continue
                 S = snap_knots(sc.align_surface(masters[k], medges[k], S, sides[k], level, 1.0)[0])
             except ValueError as e:
                 notes.append(f"boundary {k + 1}: {e}")
@@ -413,8 +430,9 @@ def square_continuity(sc, S0, curves, spec):
                 bad.append((k, ang, crel))
         if not bad or all(added[k] >= max_new for k, _a, _c in bad):
             for k, ang, crel in bad:
-                notes.append(f"boundary {k + 1}: {want[k]} not reached in {max_new} new spans "
-                             f"({ang:.3g} deg" + (f", curvature {crel * 100:.2g}%" if want[k] == "G2" else "") + ")")
+                notes.append(f"boundary {k + 1}: {want[k]} not reached "
+                             + (f"in {max_new} new spans " if max_new else "with these spans ")
+                             + f"({ang:.3g} deg" + (f", curvature {crel * 100:.2g}%" if want[k] == "G2" else "") + ")")
             return S, notes
         for k, _a, _c in bad:
             if added[k] >= max_new:
@@ -1323,7 +1341,22 @@ def _compute(spec):
         if "inputs" in spec:                    # curves and surface edges in pick order (v0.266.0)
             curves = [rail_input_curve(it) for it in spec["inputs"]]
         s, gap = sc.surface_square(curves, spec.get("min_degree", 3))
+        if spec.get("explicit"):                # Alias' Explicit Control: U (along boundary 1) / V degree, spans
+            ex = spec["explicit"]
+            s = snap_knots(explicit_rebuild(sc, s, along_dir(sc, s, curves[0]), ex["deg_u"], ex["deg_v"],
+                                            ex["spans_u"], ex["spans_v"]))
+            spec = {**spec, "max_new_spans": 0}  # Alias: the Continuity Options only without Explicit Control
         s, notes = square_continuity(sc, s, curves, spec)
+        if spec.get("explicit"):
+            from .units import mm_per_unit
+            dev = 0.0
+            for c in curves:
+                a, b = c[1][c[0]], c[1][-c[0] - 1]
+                for t in range(9):
+                    q = sc.curve_eval(c, a + (b - a) * t / 8.0, 0)[0]
+                    dev = max(dev, sc.surface_closest(s, tuple(q))[2])
+            if dev * mm_per_unit() > 0.01:
+                notes.append(f"the boundaries are met within {dev * mm_per_unit():.3g} mm (Explicit Control)")
         if gap > 1e-9:
             notes.insert(0, f"corner gap {gap:.3g}")
         return s, "; ".join(notes)
@@ -2455,6 +2488,13 @@ class SURFCORE_OT_square(_CurveTool, bpy.types.Operator):
     max_new_spans: IntProperty(name="Max. New Spans", default=10, min=0, max=50,
                                description="Most spans inserted on each edge to reach its continuity (Alias "
                                            "Continuity Options; knots go into the middle of the worst span)")
+    explicit_control: bpy.props.BoolProperty(name="Explicit Control", default=False,
+                                             description="Set the degree and spans of the result (Alias option; "
+                                                         "no spans are then added for continuity)")
+    deg_u: IntProperty(name="U Degree", default=3, min=1, max=9, description="Degree along boundary 1 (Alias: 3)")
+    deg_v: IntProperty(name="V Degree", default=3, min=1, max=9, description="Degree across (Alias: 3)")
+    spans_u: IntProperty(name="U Spans", default=1, min=1, max=100, description="Spans along boundary 1 (Alias: 1)")
+    spans_v: IntProperty(name="V Spans", default=1, min=1, max=100, description="Spans across (Alias: 1)")
 
     def draw(self, context):
         lay = self.layout
@@ -2463,7 +2503,12 @@ class SURFCORE_OT_square(_CurveTool, bpy.types.Operator):
         if self.blend_type == "CUBIC":
             lay.prop(self, "influence_13")
             lay.prop(self, "influence_24")
-        lay.prop(self, "max_new_spans")
+        if not self.explicit_control:
+            lay.prop(self, "max_new_spans")
+        lay.prop(self, "explicit_control")
+        if self.explicit_control:
+            for p in ("deg_u", "spans_u", "deg_v", "spans_v"):
+                lay.prop(self, p)
 
     def execute(self, context):
         from .edges import edge_key, picked
@@ -2488,6 +2533,9 @@ class SURFCORE_OT_square(_CurveTool, bpy.types.Operator):
         if self.max_new_spans != 10:
             spec["max_new_spans"] = self.max_new_spans
         spec["blend_type"] = self.blend_type        # older specs (no key) were built Linear
+        if self.explicit_control:
+            spec["explicit"] = {"deg_u": self.deg_u, "deg_v": self.deg_v, "spans_u": self.spans_u,
+                                "spans_v": self.spans_v}
         for p in ("blend_13", "blend_24", "influence_13", "influence_24"):
             dflt = 0.5 if p.startswith("blend") else 1.0
             if abs(getattr(self, p) - dflt) > 1e-9:
