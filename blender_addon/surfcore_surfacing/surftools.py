@@ -1104,19 +1104,38 @@ def rail_twist(sc, S, rail, angle):
     return (du, dv, list(ku), K, nu, n_, [tuple(map(float, q)) for q in C.reshape(-1, 3)], None)
 
 
-def crown_surface(S, cr, near=None):
+def _ball_side(sc, piece, surfs, sides):
+    """For a fillet piece (U along, V across): the direction toward the rolling ball at the middle of its first
+    contact row (the nearest input surface's normal times its side), or None."""
+    du, dv, ku, kv, nu, nv, pts, _w = piece
+    q = tuple(map(float, np.asarray(pts, dtype=np.float64).reshape(nu, nv, 3)[nu // 2, 0]))
+    best = None
+    for S, sd in zip(surfs, sides):
+        try:
+            u, v, d = sc.surface_closest(S, q)
+            n = np.asarray(sc.surface_eval(S, [(u, v)])[1][0], dtype=np.float64)
+        except ValueError:
+            continue
+        if best is None or d < best[0]:
+            best = (d, float(sd) * n)
+    return None if best is None else best[1]
+
+
+def crown_surface(S, cr, near=None, inside=None):
     """Alias' Crown Options (Surface Tool Common Parameters, 2027 help: Crown Shape 1 = one centre CV row, degree 2)
     on a ruled surface (degree 1 with two CV rows across): the middle row of a degree 2 section is lifted along the
     ruled surface's normal so the surface's middle is the crown height off the ruling (Proportional: height = value x
     the ruling's length; Flip: the other side). Crown Shape s other than 1 (Alias 2023 help: "two central rows of
-    CVs", closer to the edges below 1, to the centre above): degree 3, the two rows at s / (2 s + 1) and its mirror
-    along the ruling (1/3, 2/3 at s = 1: the degree 2 section raised), lifted 4/3 of the height so the middle stays
-    at the crown height. Crown Position p (-0.95 .. 0.95, 0 the middle): the rows' places scaled so the middle of the
-    section moves to (1 + p) / 2 of the ruling (degree 3 even at shape 1). Crown Type is not built; how Alias
-    measures the height and spaces the rows is not compared. Crown Type End (Multi-Surface Draft, Alias 2023 help:
+    CVs", closer to the edges below 1, to the centre above): degree 3, the two rows at min(s / 3, 1/2) and its mirror
+    along the ruling (1/3, 2/3 at s = 1: the degree 2 section raised; both in the middle from s = 1.5), lifted 4/3
+    of the height so the middle stays at the crown height. Crown Position p (-1 .. 1, 0 the middle): c = (1 + p) / 2;
+    the rows at 2 f c and c + (1 - 2 f)(1 - c) (f the row place at p = 0); at shape 1 the section stays degree 2
+    with its middle CV at c. All as Alias 2027.1 builds the G0 Chamfer fillet's crown (alias_check/CROWN_2027.md:
+    the CVs equal to 1e-4 mm over shapes 0.1 .. 6 and positions -0.5 .. 1). Crown Type End (Multi-Surface Draft, Alias 2023 help:
     "The first CV follows the draft angle, and the height of the crown is measured from the last CV relative to the
     draft angle"): the section's CVs stay on the ruling except the last, set the crown height off it (near: a point
-    on the curve's side, to tell the rows apart)."""
+    on the curve's side, to tell the rows apart). inside: for a fillet's chamfer, the direction toward the rolling
+    ball at the middle row; Alias lifts the crown away from it, toward the corner (Flip: toward the ball)."""
     du, dv, ku, kv, nu, nv, pts, w = S
     P = np.asarray(pts, dtype=np.float64).reshape(nu, nv, 3)
     W = None if w is None else np.asarray(w, dtype=np.float64).reshape(nu, nv)
@@ -1138,31 +1157,34 @@ def crown_surface(S, cr, near=None):
     n_ = len(A)
     mid = 0.5 * (A + B)
     shape, pos = float(cr.get("shape", 1.0)), float(cr.get("position", 0.0))
-    cubic = abs(shape - 1.0) > 1e-9 or abs(pos) > 1e-9
-    if cubic:                                   # the two centre rows' places along the ruling
-        f = max(shape, 1e-6) / (2.0 * max(shape, 1e-6) + 1.0)
-        c = 0.5 * (1.0 + min(max(pos, -0.95), 0.95))
+    cubic = abs(shape - 1.0) > 1e-9
+    c = 0.5 * (1.0 + min(max(pos, -1.0), 1.0))  # Alias: the section's middle at (1 + p) / 2 of the ruling
+    if cubic:                                   # the two centre rows' places along the ruling (Alias 2027.1)
+        f = min(max(shape, 0.0) / 3.0, 0.5)
         x1, x2 = 2.0 * f * c, c + (1.0 - 2.0 * f) * (1.0 - c)
     out = np.empty((n_, 4 if cubic else 3, 3))
-    for i in range(n_):
+
+    def normal_at(i):
         i0, i1 = max(i - 1, 0), min(i + 1, n_ - 1)
-        t = (A[i1] - A[i0]) + (B[i1] - B[i0])
-        across = B[i] - A[i]
-        nrm = np.cross(t, across)
+        nrm = np.cross((A[i1] - A[i0]) + (B[i1] - B[i0]), B[i] - A[i])
         ln = np.linalg.norm(nrm)
-        nrm = nrm / ln if ln > 1e-300 else np.zeros(3)
+        return nrm / ln if ln > 1e-300 else np.zeros(3)
+    sgn = -1.0 if inside is not None and float(normal_at(n_ // 2) @ np.asarray(inside, dtype=np.float64)) > 0 else 1.0
+    for i in range(n_):
+        across = B[i] - A[i]
+        nrm = sgn * normal_at(i)
         width = float(np.linalg.norm(across))
         h = cr["value"] * width if cr["mode"] == "PROPORTIONAL" else cr["value"]
         if cr.get("flip"):
             h = -h
         if end:                                 # Crown Type End: only the last CV off the ruling, by the height
-            inner = ([A[i] + across * x1, A[i] + across * x2] if cubic else [mid[i]])
+            inner = ([A[i] + across * x1, A[i] + across * x2] if cubic else [A[i] + across * c])
             out[i] = [A[i]] + inner + [B[i] + nrm * h]
         elif cubic:                             # a cubic Bezier's middle is 3/4 of its centre CVs' lift
             out[i] = [A[i], A[i] + across * x1 + nrm * (4.0 * h / 3.0), A[i] + across * x2 + nrm * (4.0 * h / 3.0),
                       B[i]]
         else:
-            out[i] = [A[i], mid[i] + nrm * (2.0 * h), B[i]]    # a degree 2 Bezier's middle is half its middle CV's lift
+            out[i] = [A[i], A[i] + across * c + nrm * (2.0 * h), B[i]]   # a degree 2 Bezier's middle: half the lift
     if swap:                                    # back to the surface's own row order
         out = out[:, ::-1]
     if cubic:
@@ -1319,8 +1341,9 @@ def _compute(spec):
         if k >= len(res):
             raise ValueError(f"the fillet has {len(res)} surfaces now (this was number {k + 1})")
         piece = _transposed(res[k][0])
-        if spec.get("crown"):                   # Crown Options (G0 Chamfer): a ruled chamfer gets its crown
-            piece = crown_surface(piece, spec["crown"])
+        if spec.get("crown"):                   # Crown Options (G0 Chamfer): a ruled chamfer gets its crown,
+            sides = list(spec.get("sides_a", [])) + list(spec.get("sides_b", []))     # toward the corner (Alias)
+            piece = crown_surface(piece, spec["crown"], inside=_ball_side(sc, piece, surfs, sides))
         return piece, "", None, set_contacts(spec, res, k)
     if tool == "COPYSURF":
         return surfs[0], ""
@@ -2471,10 +2494,10 @@ class SURFCORE_OT_skin(_CurveTool, bpy.types.Operator):
     crown_flip: bpy.props.BoolProperty(name="Crown Flip", default=False, description="The crown on the other side")
     crown_shape: FloatProperty(name="Crown Shape", default=1.0, min=0.05, max=20.0,
                                description="1: one centre CV row (degree 2, Alias' default); otherwise degree 3 with "
-                                           "two centre rows, closer to the edges below 1, closer to the centre above")
-    crown_position: FloatProperty(name="Crown Position", default=0.0, min=-0.95, max=0.95,
+                                           "two centre rows at Shape / 3 of the width from each edge (both in the middle from 1.5; Alias)")
+    crown_position: FloatProperty(name="Crown Position", default=0.0, min=-1.0, max=1.0,
                                   description="Moves the crown from the middle (0, Alias' default) toward either edge "
-                                              "(a fraction of the half width; the section becomes degree 3)")
+                                              "(-1 .. 1: the middle at (1 + Position) / 2 of the width; Alias)")
 
     def draw(self, context):
         lay = self.layout
@@ -2942,10 +2965,10 @@ class SURFCORE_OT_draft(_CurveTool, bpy.types.Operator):
     crown_flip: bpy.props.BoolProperty(name="Crown Flip", default=False, description="The crown on the other side")
     crown_shape: FloatProperty(name="Crown Shape", default=1.0, min=0.05, max=20.0,
                                description="1: one centre CV row (degree 2, Alias' default); otherwise degree 3 with "
-                                           "two centre rows, closer to the edges below 1, closer to the centre above")
-    crown_position: FloatProperty(name="Crown Position", default=0.0, min=-0.95, max=0.95,
+                                           "two centre rows at Shape / 3 of the width from each edge (both in the middle from 1.5; Alias)")
+    crown_position: FloatProperty(name="Crown Position", default=0.0, min=-1.0, max=1.0,
                                   description="Moves the crown from the middle (0, Alias' default) toward either edge "
-                                              "(a fraction of the half width; the section becomes degree 3)")
+                                              "(-1 .. 1: the middle at (1 + Position) / 2 of the width; Alias)")
     crown_type: EnumProperty(name="Crown Type", default="CENTRAL", items=[
         ("CENTRAL", "Central", "Both edges follow the draft angle, the crown is in the middle"),
         ("END", "End", "The edge on the curve follows the draft angle; the crown height is measured at the far "
@@ -3237,7 +3260,10 @@ class SURFCORE_OT_surface_fillet(_CurveTool, bpy.types.Operator):
     construction: EnumProperty(name="Construction Type", items=[
         ("RADIUS", "Radius", "The section is set by a radius (or center radius); the contact lines follow (Alias default)"),
         ("ARC_CHORD", "Arc (Chord)", "The contact lines are set by a width (Chord Length or Tangent Length); the radius "
-                                     "follows at every station, so the width stays where the corner angle changes")],
+                                     "follows at every station, so the width stays where the corner angle changes"),
+        ("BUILD_THEO", "Build Theoretical", "The contact lines are measured from the surfaces' intersection (the "
+                                            "theoretical edge): both the same straight distance from it, the Tangent "
+                                            "Length, or the Chordal Length apart (G1 Tangent section)")],
         default="RADIUS")
     chordal_type: EnumProperty(name="Specify", items=[
         ("TANGENT", "Tangent length", "The distance from each contact line along the surface tangent to the corner "
@@ -3297,10 +3323,10 @@ class SURFCORE_OT_surface_fillet(_CurveTool, bpy.types.Operator):
     crown_flip: bpy.props.BoolProperty(name="Crown Flip", default=False, description="The crown on the other side")
     crown_shape: FloatProperty(name="Crown Shape", default=1.0, min=0.05, max=20.0,
                                description="1: one centre CV row (degree 2, Alias' default); otherwise degree 3 with "
-                                           "two centre rows, closer to the edges below 1, closer to the centre above")
-    crown_position: FloatProperty(name="Crown Position", default=0.0, min=-0.95, max=0.95,
+                                           "two centre rows at Shape / 3 of the width from each edge (both in the middle from 1.5; Alias)")
+    crown_position: FloatProperty(name="Crown Position", default=0.0, min=-1.0, max=1.0,
                                   description="Moves the crown from the middle (0, Alias' default) toward either edge "
-                                              "(a fraction of the half width; the section becomes degree 3)")
+                                              "(-1 .. 1: the middle at (1 + Position) / 2 of the width; Alias)")
     flip_a: bpy.props.BoolProperty(name="Flip side A", default=False)
     flip_b: bpy.props.BoolProperty(name="Flip side B", default=False)
     trim: bpy.props.BoolProperty(name="Trim", default=True, description="Trim the surfaces at the contact lines (Alias default: on)")
@@ -3334,12 +3360,12 @@ class SURFCORE_OT_surface_fillet(_CurveTool, bpy.types.Operator):
         else:
             col.prop(self, "construction")
             col.prop(self, "section")
-            width = self.construction == "ARC_CHORD"
+            width = self.construction in ("ARC_CHORD", "BUILD_THEO")
             if width:
                 col.prop(self, "chordal_type")
                 col.prop(self, "chord_distance",
                          text="Chordal Length" if self.chordal_type == "CHORD" else "Tangent Length")
-                if self.section in FORM_SECTIONS:
+                if self.section in FORM_SECTIONS and self.construction == "ARC_CHORD":
                     col.prop(self, "use_min_radius")
                     if self.use_min_radius:
                         col.prop(self, "min_radius")
@@ -3499,12 +3525,16 @@ class SURFCORE_OT_surface_fillet(_CurveTool, bpy.types.Operator):
                 from .filletradius import start_later      # Alias: the radius manipulators along the fillet
                 start_later(fil.name)
             return res
-        if self.construction == "ARC_CHORD":
+        if self.construction in ("ARC_CHORD", "BUILD_THEO"):
+            what = "Arc (Chord)" if self.construction == "ARC_CHORD" else "Build Theoretical"
             if not one_each:
-                self.report({'WARNING'}, "Surface Fillet: Arc (Chord) needs one surface per side")
+                self.report({'WARNING'}, f"Surface Fillet: {what} needs one surface per side")
                 return {'CANCELLED'}
-            extra = {"width": self.chordal_type}
-            if self.use_min_radius and self.section in FORM_SECTIONS:
+            if self.construction == "BUILD_THEO" and self.section != "G1_TANGENT":
+                self.report({'WARNING'}, "Surface Fillet: Build Theoretical is built for the G1 Tangent section")
+                return {'CANCELLED'}
+            extra = {"width": self.chordal_type} if self.construction == "ARC_CHORD" else {"theoretical": self.chordal_type}
+            if self.use_min_radius and self.section in FORM_SECTIONS and self.construction == "ARC_CHORD":
                 extra["min_radius"] = self.min_radius
             return make_fillet(self, context, [A[0], B[0]], self._section(), self.chord_distance, self._shape(), self.flip_a,
                                self.flip_b, self.trim, extra)
@@ -3679,7 +3709,12 @@ def fillet_call(sc, A, B, spec, sa, sb, notes=None):
     variable from "radius" at the start edge to "end_radius" at the end (circular sections); with
     "width" ("CHORD" / "TANGENT", Alias' Construction Type Arc (Chord)) "radius" is the width and the
     radius follows at every station; there "min_radius" (Alias' Use Minimum Radius) raises the Form Factor
-    until the section keeps that radius (notes gets a line when it does or cannot)."""
+    until the section keeps that radius (notes gets a line when it does or cannot). With "theoretical"
+    ("CHORD" / "TANGENT", Alias' Build Theoretical) the contacts are measured from the surfaces' intersection
+    (theofillet.py)."""
+    if spec.get("theoretical"):
+        from .theofillet import fillet_theoretical
+        return fillet_theoretical(sc, A, B, spec, sa, sb)
     if spec.get("width"):
         sec = spec.get("section", "G1_CIRCULAR")
 

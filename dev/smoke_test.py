@@ -7853,8 +7853,8 @@ def t_crown_shape_position():
     """Crown Shape / Crown Position (Alias 2023 help, Skin: Shape other than 1 gives degree 3 with two centre CV rows,
     closer to the edges below 1, closer to the centre above; Position moves the crown from the middle toward an
     edge; prefs mo_vsrskin_crown_shape 1.0, crown_bias 0; not compared in Alias): two lines 40 mm apart, Absolute
-    4 mm. Shape 1: degree 2; shape 0.5 / 3: degree 3, centre rows at 1/4 and 3/7 of the width, middle still 4 mm;
-    Position 0.5: degree 3, the highest point off the middle."""
+    4 mm. Shape 1: degree 2; shape 0.5 / 3: degree 3, centre rows at 1/6 and 1/2 of the width, middle still 4 mm;
+    Position 0.5: degree 2, the middle CV at 3/4 of the width (as Alias 2027.1's chamfer crown)."""
     A = mk("crs_a", [(0, 8800, 0), (60, 8800, 0)], 1)
     B = mk("crs_b", [(0, 8840, 0), (60, 8840, 0)], 1)
     made, res = [], {}
@@ -7884,11 +7884,12 @@ def t_crown_shape_position():
         ok = len(res) == 4
         if ok:
             s1, s05, s3, p05 = res["s1"], res["s05"], res["s3"], res["p05"]
-            ok = (s1[0] == 2 and abs(s1[2] - 4) < 1e-3 and s05[0] == 3 and abs(min(s05[1][1], 1 - s05[1][1]) - 0.25) < 1e-3
-                  and abs(s05[2] - 4) < 1e-3 and s3[0] == 3 and abs(min(s3[1][1], 1 - s3[1][1]) - 3 / 7) < 1e-3 and abs(s3[2] - 4) < 1e-3
-                  and p05[0] == 3 and abs(p05[3] - 0.5) > 0.1 and s05[4].get("shape") == 0.5 and "shape" not in s1[4])
-        check("Crown Shape / Position: shape 1 degree 2, 0.5 / 3 degree 3 with centre rows at 1/4 / 3/7 (middle "
-              "4 mm), Position 0.5 moves the crown off the middle", ok, res)
+            ok = (s1[0] == 2 and abs(s1[2] - 4) < 1e-3 and s05[0] == 3 and abs(min(s05[1][1], 1 - s05[1][1]) - 1 / 6) < 1e-3
+                  and abs(s05[2] - 4) < 1e-3 and s3[0] == 3 and abs(min(s3[1][1], 1 - s3[1][1]) - 0.5) < 1e-3 and abs(s3[2] - 4) < 1e-3
+                  and p05[0] == 2 and abs(min(p05[1][1], 1 - p05[1][1]) - 0.25) < 1e-3 and s05[4].get("shape") == 0.5
+                  and "shape" not in s1[4])
+        check("Crown Shape / Position (Alias 2027.1's rule, alias_check/CROWN_2027.md): shape 1 degree 2, 0.5 / 3 degree "
+              "3 with centre rows at 1/6 / 1/2 (middle 4 mm), Position 0.5: degree 2, middle CV at 3/4", ok, res)
     finally:
         for o in made + [A, B]:
             if o.name in bpy.data.objects:
@@ -8084,6 +8085,122 @@ def t_combine_smooth():
                 for ch in list(o.children):
                     bpy.data.objects.remove(ch)
                 bpy.data.objects.remove(o)
+
+
+def t_chamfer_crown_alias():
+    """Surface Fillet G0 Chamfer Crown as Alias 2027.1 (alias_check/CROWN_2027.md): corner C (floor z 0, wall x 3700),
+    Tangent Offset 10; every CV in the chord frame (fraction along the chamfer from the floor contact, distance toward
+    the corner) equal to Alias' section, for Proportional / Absolute / Flip, Shape 0.5 / 1.2 / 3 and Position."""
+    def plate(name, pts):
+        ob = root.create_cage(name, (1, 1, [0, 0, 1, 1], [0, 0, 1, 1], 2, 2, [tuple(c * k for c in q) for q in pts],
+                                     None), [ctx.collection])
+        root.rebuild_display(ob)
+        return ob
+    want = {"prop0.1": [(0, 0), (0.5, 2.8284), (1, 0)], "abs3": [(0, 0), (0.5, 6), (1, 0)],
+            "flip": [(0, 0), (0.5, -6), (1, 0)], "s0.5": [(0, 0), (0.16667, 4), (0.83333, 4), (1, 0)],
+            "s1.2": [(0, 0), (0.4, 4), (0.6, 4), (1, 0)], "s3": [(0, 0), (0.5, 4), (1, 0)],
+            "p0.5": [(0, 0), (0.75, 6), (1, 0)], "p-0.5": [(0, 0), (0.25, 6), (1, 0)],
+            "s0.5p0.5": [(0, 0), (0.25, 4), (0.91667, 4), (1, 0)]}
+    opts = {"prop0.1": dict(crown_mode="PROPORTIONAL", crown_proportional=0.1),
+            "abs3": dict(crown_mode="ABSOLUTE", crown_absolute=3 * k),
+            "flip": dict(crown_mode="ABSOLUTE", crown_absolute=3 * k, crown_flip=True),
+            "s0.5": dict(crown_mode="ABSOLUTE", crown_absolute=3 * k, crown_shape=0.5),
+            "s1.2": dict(crown_mode="ABSOLUTE", crown_absolute=3 * k, crown_shape=1.2),
+            "s3": dict(crown_mode="ABSOLUTE", crown_absolute=3 * k, crown_shape=3.0),
+            "p0.5": dict(crown_mode="ABSOLUTE", crown_absolute=3 * k, crown_position=0.5),
+            "p-0.5": dict(crown_mode="ABSOLUTE", crown_absolute=3 * k, crown_position=-0.5),
+            "s0.5p0.5": dict(crown_mode="ABSOLUTE", crown_absolute=3 * k, crown_shape=0.5, crown_position=0.5)}
+    L = 10 * math.sqrt(2)
+    worst, res = 0.0, {}
+    for key, kw in opts.items():
+        F = plate("SMOKE_cca_floor", [(3500, 0, 0), (3500, 300, 0), (3800, 0, 0), (3800, 300, 0)])
+        W = plate("SMOKE_cca_wall", [(3700, 0, -50), (3700, 300, -50), (3700, 0, 100), (3700, 300, 100)])
+        ctx.view_layer.update()
+        new = []
+        try:
+            pick([F, W])
+            r, new = _new_surface(bpy.ops.surfcore.surface_fillet, section="G0_CHAMFER", radius=10 * k, trim=False,
+                                  **kw)
+            if r == {'FINISHED'} and len(new) == 1:
+                S = st.surface_world(new[0].name)
+                Q = np.array(S[6]) / k
+                x, z = Q[:, 0] - 3690.0, Q[:, 2]
+                got = sorted({(round(float((a + b) / math.sqrt(2) / L), 5), round(float((a - b) / math.sqrt(2)), 4))
+                              for a, b in zip(x, z)})
+                ref = sorted((float(a), float(b)) for a, b in want[key])
+                err = (max(max(abs(g[0] - w[0]), abs(g[1] - w[1])) for g, w in zip(got, ref))
+                       if len(got) == len(ref) else 1e9)
+                res[key] = (min(S[0], S[1]), round(err, 5))
+                worst = max(worst, err)
+            else:
+                res[key] = (r, len(new))
+                worst = 1e9
+        finally:
+            for o in new + [F, W]:
+                if o.name in bpy.data.objects:
+                    for ch in list(o.children):
+                        bpy.data.objects.remove(ch)
+                    bpy.data.objects.remove(o)
+    check("Surface Fillet G0 Chamfer Crown as Alias 2027.1: sections for Proportional, Absolute, Flip, Shape, Position "
+          "within 1e-4 (along, fraction) / 1e-4 mm", worst < 1.5e-4, res)
+
+
+def t_fillet_build_theoretical_alias():
+    """Surface Fillet Construction Type Build Theoretical as Alias 2027.1 (alias_check/FILLET_THEO_2027.md): a
+    curved floor (degree 2 across x, z up to 30) and a wall at x 5700; the theoretical edge at z 26.6667. G1 Tangent,
+    Form 0.5: Tangent Length 10 puts both contacts 10 mm (straight) from it, Chordal Length 10 both equally far and
+    10 apart. Section CVs at y = 0 against Alias': the contacts exact; the inner CVs differ by up to 0.12 mm (Alias'
+    G1 Tangent section on curved faces does not follow the planar-corner table, also under Arc (Chord))."""
+    def surf(name, pts, du):
+        ku = [0.0] * (du + 1) + [1.0] * (du + 1)
+        ob = root.create_cage(name, (du, 1, ku, [0, 0, 1, 1], du + 1, 2, [tuple(c * k for c in q) for q in pts], None),
+                              [ctx.collection])
+        root.rebuild_display(ob)
+        return ob
+    want = {"TANGENT": [(5690.0713, 27.859), (5694.161, 27.422), (5697.0698, 28.4488), (5698.6276, 29.7912),
+                        (5700.0, 32.5538), (5700.0, 36.6667)],
+            "CHORD": [(5692.5086, 27.5907), (5695.593, 27.2411), (5697.7903, 28.0103), (5698.964, 29.0258),
+                      (5700.0, 31.1107), (5700.0, 34.2148)]}
+    res, worst = {}, 0.0
+    for mode in ("TANGENT", "CHORD"):
+        F = surf("SMOKE_fbt_floor", [(5500, 0, 0), (5500, 300, 0), (5650, 0, 60), (5650, 300, 60), (5800, 0, 0),
+                                     (5800, 300, 0)], 2)
+        W = surf("SMOKE_fbt_wall", [(5700, 0, -50), (5700, 300, -50), (5700, 0, 150), (5700, 300, 150)], 1)
+        ctx.view_layer.update()
+        new = []
+        try:
+            pick([F, W])
+            r, new = _new_surface(bpy.ops.surfcore.surface_fillet, construction="BUILD_THEO", section="G1_TANGENT",
+                                  chordal_type=mode, chord_distance=10 * k, form=0.5, trim=False)
+            if r == {'FINISHED'} and len(new) == 1:
+                S = st.surface_world(new[0].name)
+                du, dv, ku, kv, nu, nv = S[:6]
+                G = np.array(S[6]).reshape(nu, nv, 3) / k
+                row = G[0] if abs(G[0][0][1] - G[0][-1][1]) < 1e-6 else G[:, 0]   # the section at one end
+                if row[0][1] > 150:
+                    row = (G[-1] if abs(G[0][0][1] - G[0][-1][1]) < 1e-6 else G[:, -1])
+                sec = [(float(q[0]), float(q[2])) for q in row]
+                if abs(sec[0][0] - 5700) < 1e-6:
+                    sec = sec[::-1]
+                if len(sec) == 6:
+                    e = [max(abs(a[0] - b[0]), abs(a[1] - b[1])) for a, b in zip(sec, want[mode])]
+                    ce, ie = max(e[0], e[-1]), max(e[1:-1])
+                else:
+                    ce = ie = 1e9
+                res[mode] = (S[0], S[1], round(ce, 5), round(ie, 4))
+                worst = max(worst, ce, ie / 75.0)        # contacts within 0.002 mm, inner CVs within 0.15 mm
+            else:
+                res[mode] = (r, len(new))
+                worst = 1e9
+        finally:
+            for o in new + [F, W]:
+                if o.name in bpy.data.objects:
+                    for ch in list(o.children):
+                        bpy.data.objects.remove(ch)
+                    bpy.data.objects.remove(o)
+    check("Surface Fillet Build Theoretical as Alias 2027.1 (curved floor): Tangent / Chordal Length 10, contacts within "
+          "0.002 mm, inner section CVs within 0.15 mm (Alias' section on curved faces is not the planar table)",
+          worst < 2e-3, res)
 
 
 def t_chamfer_crown():
@@ -12085,7 +12202,7 @@ for _p in _user_settings:
         pass
 for name, fn in (("Add Points", t_add_points), ("Combine", t_combine), ("Stretch/Transform", t_stretch_transform),
                  ("Section/Sort", t_section_sort), ("Curve section trimmed", t_curve_section_trimmed), ("Rebuild/Planarize/Offset", t_rebuild_planarize_offset),
-                 ("Blend", t_blend), ("Extend", t_extend), ("Attach", t_attach), ("Sketch", t_sketch), ("Surfaces", t_surfaces), ("Extrude tilt", t_extrude_tilt), ("History rebuilds", t_history_rebuilds),("Rail/Draft", t_rail_draft), ("Skin/Revolve/Square", t_skin_revolve_square), ("Surface offset", t_surface_offset), ("Surface offset Alias", t_surface_offset_alias), ("Surface offset modes", t_surface_offset_modes), ("Symmetric fillet", t_symmetric_fillet), ("Symmetric fillet line", t_symmetric_fillet_line), ("Symmetric fillet G3", t_symmetric_fillet_g3), ("Symmetric fillet Alias CVs", t_symmetric_fillet_alias_cvs), ("Symmetric fillet curvature sides", t_symmetric_fillet_curvature_sides),("Measure", t_measure), ("Pick modes", t_pick_modes), ("Surface from mesh", t_surface_from_mesh), ("Edit point", t_edit_point), ("Curve close Alias", t_curve_close_alias), ("Variable offset", t_variable_offset), ("Combine surfaces", t_combine_surfaces), ("Combine surfaces Alias", t_combine_surfaces_alias), ("Geometry mapping", t_geometry_mapping), ("Intersect", t_intersect), ("Place", t_place), ("Mesh tools", t_mesh_tools), ("Bevel", t_bevel), ("Variable fillet", t_variable_fillet), ("Fillet retrim", t_fillet_retrim), ("Variable fillet mid", t_variable_fillet_mid), ("Variable fillet points", t_variable_fillet_points), ("Rotational scale", t_rotational_scale), ("Multi blend", t_multi_blend), ("Multi blend G2", t_multi_blend_g2), ("Multi blend three", t_multi_blend_three), ("Multi blend five", t_multi_blend_five), ("Bridge fillet", t_bridge_fillet), ("Panel gap", t_panel_gap), ("Panel gap Alias", t_panel_gap_alias), ("Fillet Flange Alias", t_fillet_flange_alias), ("Fillet Flange Explicit Alias", t_fillet_flange_explicit_alias), ("Tube Flange Alias", t_tube_flange_alias), ("Profile Alias", t_profile_alias), ("Profile Explicit Alias", t_profile_explicit_alias), ("Ball Corner Alias", t_ball_corner_alias), ("Ball Corner mixed Alias", t_ball_corner_mixed_alias), ("Ball Corner 105 Alias", t_ball_corner_105_alias), ("Tubular offset Alias", t_tubular_offset_alias), ("Tubular offset groove", t_tubular_offset_groove), ("Stitch And Seam Alias", t_stitch_seam_alias), ("Pick COS over surface", t_pick_cos_over_surface), ("Palette borders pick", t_palette_borders_pick), ("Variable fillet manipulators", t_variable_fillet_manipulators), ("Profile blend", t_profile_blend), ("Profile blend two", t_profile_blend_two), ("Freeform blend Alias", t_freeform_blend_alias), ("Duplicate curve Alias", t_duplicate_curve_alias), ("Duplicate curve trim edge", t_duplicate_curve_trim_edge), ("Duplicate curve types", t_duplicate_curve_types), ("Fillet curved Alias", t_fillet_curved_alias), ("Shell boolean", t_shell_boolean), ("Shell boolean pole", t_shell_boolean_pole), ("Alias ids", t_alias_ids), ("Structured IGES", t_structured_iges), ("Fillet sets", t_fillet_sets), ("4 Point Surface", t_four_point_surface), ("Diagnostics", t_diagnostics), ("Curve align", t_curve_align), ("CAD exchange", t_cad_exchange), ("Curve trim", t_curve_trim), ("Curve trim several", t_curve_trim_several), ("Blend toolbox", t_blend_toolbox), ("Offset min span", t_offset_min_span), ("Planarize hull user", t_planarize_hull_user), ("Curve trim keep points", t_curve_trim_keep_points), ("Freeform blend align", t_freeform_curve_blend_align), ("COS same UV", t_cos_same_uv), ("Offset plane", t_offset_plane), ("Revolve options", t_revolve_options), ("Accelerated surface", t_accelerated_surface), ("Rail sweep parallel", t_rail_sweep_parallel), ("Rail rotate xform", t_rail_rotate_xform), ("Freeform blend surface flow", t_freeform_curve_blend_surface_flow), ("Rail transform blend", t_rail_transform_blend), ("Freeform blend crown", t_freeform_blend_crown), ("Combine gap", t_combine_gap), ("Accelerated explicit", t_accelerated_explicit), ("Draft to surface", t_draft_to_surface), ("Chamfer crown", t_chamfer_crown), ("Combine smooth", t_combine_smooth), ("Profile blend G2", t_profile_blend_g2), ("Ball corner build off", t_ball_corner_build_off), ("Crown options", t_crown_options), ("Crown shape position", t_crown_shape_position), ("Draft crown type", t_draft_crown_type), ("Draft picked vector", t_draft_picked_vector), ("Extrude picked vector", t_extrude_picked_vector), ("Revolve periodic", t_revolve_periodic), ("Curve fillet G2", t_curve_fillet_g2), ("Curve fillet G3", t_curve_fillet_g3), ("Curve fillet tangent offset", t_curve_fillet_tangent_offset), ("Symmetry align project", t_symmetry_align_project), ("Round options", t_round_options), ("Insert COS", t_insert_cos), ("Extend merge off", t_extend_merge_off), ("Smooth detach options", t_smooth_detach_options), ("Draft type normal", t_draft_type_normal), ("Profile surface normal", t_profile_surface_normal), ("Tube periodic", t_tube_periodic), ("Project curves intersect first", t_project_curves_intersect_first), ("Fit scan refit", t_fit_scan_refit), ("Extrude path", t_extrude_path), ("Primitive options", t_primitive_options), ("Primitive sphere cube", t_primitive_sphere_cube), ("Draft length mode", t_draft_length_mode), ("Offset history", t_offset_history), ("Offset trim", t_offset_trim), ("Trim and offset batch", t_batch_trim_offset), ("Align compatible", t_align_compatible), ("Rail continuity", t_rail_continuity), ("Square continuity", t_square_continuity), ("Square blend", t_square_blend), ("Square explicit", t_square_explicit), ("Implied tangent", t_implied_tangent), ("Ball corner curvature", t_ball_corner_curvature), ("Ball corner explicit", t_ball_corner_explicit), ("Fillet min radius", t_fillet_min_radius), ("Trim types", t_trim_types), ("Trim convert", t_trim_convert), ("Draft options", t_draft_options), ("Draft Alias fit", t_draft_alias_fit), ("Rebuild Curvature Alias", t_rebuild_curvature_alias), ("Fillet trimmed input", t_fillet_trimmed_input), ("Evaluate trims", t_evaluate_trims), ("Rail three generations", t_rail_three_generations), ("Trim Alias", t_trim_alias), ("Trim Convert Alias", t_trim_convert_alias), ("Fillet width", t_fillet_width), ("Inside fast", t_inside_fast), ("Align face", t_align_face), ("Curvature eval", t_curvature_eval), ("Draft eval", t_draft_eval), ("Palette UI", t_palette_ui), ("Isophotes", t_isophotes), ("Pick tools", t_pick_tools), ("Iso Angle", t_iso_angle), ("Zebra", t_zebra), ("Orientation", t_orientation), ("Locators follow", t_locators_follow), ("COS offset", t_cos_offset), ("Rebuild match", t_rebuild_match), ("Rebuild uniform Alias", t_rebuild_uniform_alias), ("Rebuild surface Alias", t_rebuild_surface_alias), ("Reduce spans Alias", t_reduce_spans_alias), ("Multi knots Alias", t_multi_knots_alias), ("Rebuild surface types Alias", t_rebuild_surface_types_alias), ("Clay", t_clay), ("Light tunnel", t_light_tunnel), ("User texture box mode", t_user_texture_box_mode), ("Pick reference", t_pick_reference), ("Symmetric modeling", t_symmetric_modeling), ("Layer symmetry", t_layer_symmetry), ("Layers", t_layers), ("Subdiv picks", t_subdiv_picks), ("Evaluation curves", t_eval_curves), ("Shade transparency", t_shade_transparency), ("Curve curvature", t_curve_curvature), ("Visual clip", t_visual_clip), ("Patch precision", t_patch_precision), ("Groups", t_groups), ("Object to plane", t_object_to_plane), ("Orient normals", t_orient_normals), ("Dynamic measurement", t_dynamic_measurement), ("Mesh to surface deviation", t_mesh_surface_deviation), ("Rigs", t_rigs), ("Personal marking menus", t_personal_marking_menus), ("Extend Free", t_extend_free), ("Extend Free picking", t_extend_free_view), ("Mesh cut", t_mesh_cut), ("Shell IGES B-rep", t_shell_iges_brep), ("Pick CV box", t_cv_box), ("Arrays", t_arrays), ("Transform Alias", t_transform_alias), ("Prop Mod Alias", t_prop_mod_alias), ("Freeform Curve Blend Alias", t_freeform_curve_blend_alias), ("Line at Angle Alias", t_line_at_angle_alias), ("Concentric Arc Alias", t_concentric_arc_alias), ("Line-arc Alias", t_line_arc_alias), ("Project Tangent Alias", t_project_tangent_alias), ("Reverse Curve Alias", t_reverse_curve_alias), ("Curve Trim Alias", t_curve_trim_alias), ("Curve Trim Range Project", t_curve_trim_range_project), ("Duplicate chain, Combine axes", t_duplicate_chain_combine_axes), ("Curve Fillet Alias", t_curve_fillet_alias), ("Curve Slice Alias", t_curve_slice_alias), ("Curve Section modes Alias", t_curve_section_modes_alias), ("Project Tangent crossing", t_project_tangent_crossing), ("Curve trim create vector", t_curve_trim_create_vector), ("Project Tangent options", t_project_tangent_options), ("Project Tangent Alias options", t_project_tangent_alias_options), ("Fit Curve history", t_fit_curve_history), ("Fit Curve options", t_fit_curve_options), ("Text font", t_text_font), ("Offset Alias exact", t_offset_alias_exact), ("Offset chain Alias", t_offset_chain_alias), ("Surface offset wall Alias", t_surface_offset_wall_alias), ("Offset keep curves Alias", t_offset_keep_curves_alias), ("Surface offset Max UV Alias", t_surface_offset_max_uv_alias), ("Surface offset min UV Alias", t_surface_offset_min_uv_alias), ("Offset min degree Alias", t_offset_min_degree_alias), ("Surface offset keep Alias", t_surface_offset_keep_alias), ("Offset loops Alias", t_offset_loops_alias), ("COS COS trim", t_cos_cos_trim), ("Pick Chain far part", t_pick_chain_far_part), ("Unify Alias", t_unify_alias), ("Shell Stitch Alias", t_shell_stitch_alias), ("Duplicate Mirror Alias", t_duplicate_mirror_alias), ("NURBS to Bezier Alias", t_nurbs_to_bezier_alias), ("New COS Alias", t_new_cos_alias)):
+                 ("Blend", t_blend), ("Extend", t_extend), ("Attach", t_attach), ("Sketch", t_sketch), ("Surfaces", t_surfaces), ("Extrude tilt", t_extrude_tilt), ("History rebuilds", t_history_rebuilds),("Rail/Draft", t_rail_draft), ("Skin/Revolve/Square", t_skin_revolve_square), ("Surface offset", t_surface_offset), ("Surface offset Alias", t_surface_offset_alias), ("Surface offset modes", t_surface_offset_modes), ("Symmetric fillet", t_symmetric_fillet), ("Symmetric fillet line", t_symmetric_fillet_line), ("Symmetric fillet G3", t_symmetric_fillet_g3), ("Symmetric fillet Alias CVs", t_symmetric_fillet_alias_cvs), ("Symmetric fillet curvature sides", t_symmetric_fillet_curvature_sides),("Measure", t_measure), ("Pick modes", t_pick_modes), ("Surface from mesh", t_surface_from_mesh), ("Edit point", t_edit_point), ("Curve close Alias", t_curve_close_alias), ("Variable offset", t_variable_offset), ("Combine surfaces", t_combine_surfaces), ("Combine surfaces Alias", t_combine_surfaces_alias), ("Geometry mapping", t_geometry_mapping), ("Intersect", t_intersect), ("Place", t_place), ("Mesh tools", t_mesh_tools), ("Bevel", t_bevel), ("Variable fillet", t_variable_fillet), ("Fillet retrim", t_fillet_retrim), ("Variable fillet mid", t_variable_fillet_mid), ("Variable fillet points", t_variable_fillet_points), ("Rotational scale", t_rotational_scale), ("Multi blend", t_multi_blend), ("Multi blend G2", t_multi_blend_g2), ("Multi blend three", t_multi_blend_three), ("Multi blend five", t_multi_blend_five), ("Bridge fillet", t_bridge_fillet), ("Panel gap", t_panel_gap), ("Panel gap Alias", t_panel_gap_alias), ("Fillet Flange Alias", t_fillet_flange_alias), ("Fillet Flange Explicit Alias", t_fillet_flange_explicit_alias), ("Tube Flange Alias", t_tube_flange_alias), ("Profile Alias", t_profile_alias), ("Profile Explicit Alias", t_profile_explicit_alias), ("Ball Corner Alias", t_ball_corner_alias), ("Ball Corner mixed Alias", t_ball_corner_mixed_alias), ("Ball Corner 105 Alias", t_ball_corner_105_alias), ("Tubular offset Alias", t_tubular_offset_alias), ("Tubular offset groove", t_tubular_offset_groove), ("Stitch And Seam Alias", t_stitch_seam_alias), ("Pick COS over surface", t_pick_cos_over_surface), ("Palette borders pick", t_palette_borders_pick), ("Variable fillet manipulators", t_variable_fillet_manipulators), ("Profile blend", t_profile_blend), ("Profile blend two", t_profile_blend_two), ("Freeform blend Alias", t_freeform_blend_alias), ("Duplicate curve Alias", t_duplicate_curve_alias), ("Duplicate curve trim edge", t_duplicate_curve_trim_edge), ("Duplicate curve types", t_duplicate_curve_types), ("Fillet curved Alias", t_fillet_curved_alias), ("Shell boolean", t_shell_boolean), ("Shell boolean pole", t_shell_boolean_pole), ("Alias ids", t_alias_ids), ("Structured IGES", t_structured_iges), ("Fillet sets", t_fillet_sets), ("4 Point Surface", t_four_point_surface), ("Diagnostics", t_diagnostics), ("Curve align", t_curve_align), ("CAD exchange", t_cad_exchange), ("Curve trim", t_curve_trim), ("Curve trim several", t_curve_trim_several), ("Blend toolbox", t_blend_toolbox), ("Offset min span", t_offset_min_span), ("Planarize hull user", t_planarize_hull_user), ("Curve trim keep points", t_curve_trim_keep_points), ("Freeform blend align", t_freeform_curve_blend_align), ("COS same UV", t_cos_same_uv), ("Offset plane", t_offset_plane), ("Revolve options", t_revolve_options), ("Accelerated surface", t_accelerated_surface), ("Rail sweep parallel", t_rail_sweep_parallel), ("Rail rotate xform", t_rail_rotate_xform), ("Freeform blend surface flow", t_freeform_curve_blend_surface_flow), ("Rail transform blend", t_rail_transform_blend), ("Freeform blend crown", t_freeform_blend_crown), ("Combine gap", t_combine_gap), ("Accelerated explicit", t_accelerated_explicit), ("Draft to surface", t_draft_to_surface), ("Chamfer crown", t_chamfer_crown), ("Chamfer crown Alias", t_chamfer_crown_alias), ("Fillet Build Theoretical Alias", t_fillet_build_theoretical_alias), ("Combine smooth", t_combine_smooth), ("Profile blend G2", t_profile_blend_g2), ("Ball corner build off", t_ball_corner_build_off), ("Crown options", t_crown_options), ("Crown shape position", t_crown_shape_position), ("Draft crown type", t_draft_crown_type), ("Draft picked vector", t_draft_picked_vector), ("Extrude picked vector", t_extrude_picked_vector), ("Revolve periodic", t_revolve_periodic), ("Curve fillet G2", t_curve_fillet_g2), ("Curve fillet G3", t_curve_fillet_g3), ("Curve fillet tangent offset", t_curve_fillet_tangent_offset), ("Symmetry align project", t_symmetry_align_project), ("Round options", t_round_options), ("Insert COS", t_insert_cos), ("Extend merge off", t_extend_merge_off), ("Smooth detach options", t_smooth_detach_options), ("Draft type normal", t_draft_type_normal), ("Profile surface normal", t_profile_surface_normal), ("Tube periodic", t_tube_periodic), ("Project curves intersect first", t_project_curves_intersect_first), ("Fit scan refit", t_fit_scan_refit), ("Extrude path", t_extrude_path), ("Primitive options", t_primitive_options), ("Primitive sphere cube", t_primitive_sphere_cube), ("Draft length mode", t_draft_length_mode), ("Offset history", t_offset_history), ("Offset trim", t_offset_trim), ("Trim and offset batch", t_batch_trim_offset), ("Align compatible", t_align_compatible), ("Rail continuity", t_rail_continuity), ("Square continuity", t_square_continuity), ("Square blend", t_square_blend), ("Square explicit", t_square_explicit), ("Implied tangent", t_implied_tangent), ("Ball corner curvature", t_ball_corner_curvature), ("Ball corner explicit", t_ball_corner_explicit), ("Fillet min radius", t_fillet_min_radius), ("Trim types", t_trim_types), ("Trim convert", t_trim_convert), ("Draft options", t_draft_options), ("Draft Alias fit", t_draft_alias_fit), ("Rebuild Curvature Alias", t_rebuild_curvature_alias), ("Fillet trimmed input", t_fillet_trimmed_input), ("Evaluate trims", t_evaluate_trims), ("Rail three generations", t_rail_three_generations), ("Trim Alias", t_trim_alias), ("Trim Convert Alias", t_trim_convert_alias), ("Fillet width", t_fillet_width), ("Inside fast", t_inside_fast), ("Align face", t_align_face), ("Curvature eval", t_curvature_eval), ("Draft eval", t_draft_eval), ("Palette UI", t_palette_ui), ("Isophotes", t_isophotes), ("Pick tools", t_pick_tools), ("Iso Angle", t_iso_angle), ("Zebra", t_zebra), ("Orientation", t_orientation), ("Locators follow", t_locators_follow), ("COS offset", t_cos_offset), ("Rebuild match", t_rebuild_match), ("Rebuild uniform Alias", t_rebuild_uniform_alias), ("Rebuild surface Alias", t_rebuild_surface_alias), ("Reduce spans Alias", t_reduce_spans_alias), ("Multi knots Alias", t_multi_knots_alias), ("Rebuild surface types Alias", t_rebuild_surface_types_alias), ("Clay", t_clay), ("Light tunnel", t_light_tunnel), ("User texture box mode", t_user_texture_box_mode), ("Pick reference", t_pick_reference), ("Symmetric modeling", t_symmetric_modeling), ("Layer symmetry", t_layer_symmetry), ("Layers", t_layers), ("Subdiv picks", t_subdiv_picks), ("Evaluation curves", t_eval_curves), ("Shade transparency", t_shade_transparency), ("Curve curvature", t_curve_curvature), ("Visual clip", t_visual_clip), ("Patch precision", t_patch_precision), ("Groups", t_groups), ("Object to plane", t_object_to_plane), ("Orient normals", t_orient_normals), ("Dynamic measurement", t_dynamic_measurement), ("Mesh to surface deviation", t_mesh_surface_deviation), ("Rigs", t_rigs), ("Personal marking menus", t_personal_marking_menus), ("Extend Free", t_extend_free), ("Extend Free picking", t_extend_free_view), ("Mesh cut", t_mesh_cut), ("Shell IGES B-rep", t_shell_iges_brep), ("Pick CV box", t_cv_box), ("Arrays", t_arrays), ("Transform Alias", t_transform_alias), ("Prop Mod Alias", t_prop_mod_alias), ("Freeform Curve Blend Alias", t_freeform_curve_blend_alias), ("Line at Angle Alias", t_line_at_angle_alias), ("Concentric Arc Alias", t_concentric_arc_alias), ("Line-arc Alias", t_line_arc_alias), ("Project Tangent Alias", t_project_tangent_alias), ("Reverse Curve Alias", t_reverse_curve_alias), ("Curve Trim Alias", t_curve_trim_alias), ("Curve Trim Range Project", t_curve_trim_range_project), ("Duplicate chain, Combine axes", t_duplicate_chain_combine_axes), ("Curve Fillet Alias", t_curve_fillet_alias), ("Curve Slice Alias", t_curve_slice_alias), ("Curve Section modes Alias", t_curve_section_modes_alias), ("Project Tangent crossing", t_project_tangent_crossing), ("Curve trim create vector", t_curve_trim_create_vector), ("Project Tangent options", t_project_tangent_options), ("Project Tangent Alias options", t_project_tangent_alias_options), ("Fit Curve history", t_fit_curve_history), ("Fit Curve options", t_fit_curve_options), ("Text font", t_text_font), ("Offset Alias exact", t_offset_alias_exact), ("Offset chain Alias", t_offset_chain_alias), ("Surface offset wall Alias", t_surface_offset_wall_alias), ("Offset keep curves Alias", t_offset_keep_curves_alias), ("Surface offset Max UV Alias", t_surface_offset_max_uv_alias), ("Surface offset min UV Alias", t_surface_offset_min_uv_alias), ("Offset min degree Alias", t_offset_min_degree_alias), ("Surface offset keep Alias", t_surface_offset_keep_alias), ("Offset loops Alias", t_offset_loops_alias), ("COS COS trim", t_cos_cos_trim), ("Pick Chain far part", t_pick_chain_far_part), ("Unify Alias", t_unify_alias), ("Shell Stitch Alias", t_shell_stitch_alias), ("Duplicate Mirror Alias", t_duplicate_mirror_alias), ("NURBS to Bezier Alias", t_nurbs_to_bezier_alias), ("New COS Alias", t_new_cos_alias)):
     if SMOKE_ONLY and name not in SMOKE_ONLY:      # a runner may pass SMOKE_ONLY = [names] to run some checks
         continue
     run(name, fn)

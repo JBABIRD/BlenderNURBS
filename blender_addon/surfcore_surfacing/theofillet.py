@@ -1,0 +1,206 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Surface Fillet, Construction Type Build Theoretical, as Alias 2027.1 builds it (alias_check/FILLET_THEO_2027.md).
+
+The fillet's contacts are measured from the theoretical edge: the intersection of the two surfaces (extended when
+they only meet at an edge). At every station along it, in the plane square to the intersection, each contact lies
+on its surface at the same straight distance d from the intersection point: Tangent Length: d = the length; Chordal
+Length: d such that the two contacts are the length apart. Between the contacts the section of the Section Type is
+drawn in the frame of the two tangent lines (the surfaces' directions in that plane at the contacts), as Arc (Chord)
+does. On planar faces this is Arc (Chord) exactly (both measure from the same corner); on curved faces Arc measures
+from the tangent lines' corner, Build Theoretical from the surfaces' own intersection.
+"""
+
+import math
+
+import numpy as np
+
+SECTIONS = ("G1_TANGENT",)       # G2 would need the surfaces' curvature at the contacts: not built
+
+
+def _extended(sc, S, reach):
+    for e in ("U0", "U1", "V0", "V1"):
+        try:
+            S = sc.surface_extend(S, e, reach)
+        except ValueError:
+            pass
+    return S
+
+
+def _point_normal(sc, S, u, v):
+    p, n = sc.surface_eval(S, [(float(u), float(v))])
+    return np.array(p[0], dtype=np.float64), np.array(n[0], dtype=np.float64)
+
+
+def _on_both(sc, A, B, q, tol):
+    """The intersection point of A and B nearest q (alternating projections)."""
+    q = np.asarray(q, dtype=np.float64)
+    for _ in range(200):
+        ua, va, _d = sc.surface_closest(A, tuple(map(float, q)))
+        pa = _point_normal(sc, A, ua, va)[0]
+        ub, vb, _d = sc.surface_closest(B, tuple(map(float, pa)))
+        pb = _point_normal(sc, B, ub, vb)[0]
+        step = float(np.linalg.norm(pb - q))
+        q = pb
+        if step < tol and float(np.linalg.norm(pa - pb)) < tol:
+            break
+    return q
+
+
+def _contact(sc, S, K, T, d, guess_dir, tol):
+    """The point of S in the plane through K square to T at the straight distance d from K, near K + d guess_dir:
+    (point, (u, v))."""
+    u, v, _d = sc.surface_closest(S, tuple(map(float, K + d * guess_dir)))
+    for _ in range(40):
+        D = sc.surface_derivs(S, float(u), float(v), 1)
+        X = np.array(D[0][0], dtype=np.float64)
+        Xu, Xv = np.array(D[1][0], dtype=np.float64), np.array(D[0][1], dtype=np.float64)
+        r = X - K
+        dist = float(np.linalg.norm(r))
+        f = np.array([float(T @ r), dist - d])
+        if abs(f[0]) < tol and abs(f[1]) < tol:
+            break
+        J = np.array([[T @ Xu, T @ Xv], [r @ Xu / max(dist, 1e-300), r @ Xv / max(dist, 1e-300)]])
+        try:
+            du_, dv_ = np.linalg.solve(J, -f)
+        except np.linalg.LinAlgError:
+            break
+        u, v = u + du_, v + dv_
+    return _point_normal(sc, S, u, v)[0], (float(u), float(v))
+
+
+def _tangent_toward(n, T, toward):
+    t = np.cross(T, n)
+    t /= max(np.linalg.norm(t), 1e-300)
+    return t if float(t @ toward) >= 0.0 else -t
+
+
+def fillet_theoretical(sc, A, B, spec, sa, sb):
+    """Build Theoretical between surfaces A and B (world SurfT), ball sides sa / sb (the normals times them point
+    into the corner the fillet fills). spec: "theoretical" ("TANGENT" / "CHORD"), "radius" (the length), "section",
+    "form". Returns (fillet SurfT with U across and V along, contact uv on A, contact uv on B)."""
+    from .fflange import _fit_tracks, halving_spans, _tol
+    mode = spec.get("theoretical", "CHORD")
+    length = float(spec["radius"])
+    section = spec.get("section", "G1_TANGENT")
+    form = float(spec.get("form", 0.5))
+    if section not in SECTIONS:
+        raise ValueError("Build Theoretical is built for the G1 Tangent section")
+    if not length > 0.0:
+        raise ValueError("the length must be positive")
+    size = float(np.linalg.norm(np.ptp(np.array(A[6]), axis=0)) + np.linalg.norm(np.ptp(np.array(B[6]), axis=0)))
+    tol = 1e-9 * (1.0 + size)
+    reach = 4.0 * length
+    Ae, Be = _extended(sc, A, reach), _extended(sc, B, reach)
+    chains = sc.intersect_surfaces(Ae, Be, 60)
+    if not chains:
+        raise ValueError("the surfaces do not meet: there is no theoretical edge")
+    P = np.array([c[0] for c in max(chains, key=len)], dtype=np.float64)
+    sl = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(P, axis=0), axis=1))])
+    Ltot = float(sl[-1])
+    if Ltot <= 0.0:
+        raise ValueError("the theoretical edge has no length")
+    span_dir = (P[-1] - P[0]) / max(np.linalg.norm(P[-1] - P[0]), 1e-300)
+
+    def station(s):
+        """At arc length s along the theoretical edge: (section CVs from the A contact to the B contact, A contact
+        and its uv, B contact and its uv, inside both originals)."""
+        q = np.array([np.interp(s, sl, P[:, i]) for i in range(3)])
+        K = _on_both(sc, Ae, Be, q, tol)
+        ua, va, _d = sc.surface_closest(Ae, tuple(map(float, K)))
+        ub, vb, _d = sc.surface_closest(Be, tuple(map(float, K)))
+        na = _point_normal(sc, Ae, ua, va)[1] * sa
+        nb = _point_normal(sc, Be, ub, vb)[1] * sb
+        T = np.cross(na, nb)
+        T /= max(np.linalg.norm(T), 1e-300)
+        if float(T @ span_dir) < 0.0:
+            T = -T
+        ta, tb = _tangent_toward(na, T, nb), _tangent_toward(nb, T, na)   # A's contact on B's ball side, and back
+
+        def contacts(d):
+            ca, uva = _contact(sc, Ae, K, T, d, ta, tol)
+            cb, uvb = _contact(sc, Be, K, T, d, tb, tol)
+            return ca, uva, cb, uvb
+        if mode == "TANGENT":
+            d = length
+        else:                                   # Chordal Length: the contacts that far apart, equally far from K
+            phi = math.acos(float(np.clip(ta @ tb, -1.0, 1.0)))
+            d0 = length / max(2.0 * math.sin(0.5 * phi), 1e-6)
+            g = lambda x: float(np.linalg.norm(contacts(x)[0] - contacts(x)[2])) - length
+            d1 = d0 * 1.01
+            g0, g1 = g(d0), g(d1)
+            for _ in range(30):
+                if abs(g1) < tol or abs(g1 - g0) < 1e-300:
+                    break
+                d0, d1, g0 = d1, d1 - g1 * (d1 - d0) / (g1 - g0), g1
+                g1 = g(d1)
+            d = d1
+        ca, uva, cb, uvb = contacts(d)
+        tan_a = _tangent_toward(_point_normal(sc, Ae, *uva)[1], T, K - ca)
+        tan_b = _tangent_toward(_point_normal(sc, Be, *uvb)[1], T, K - cb)
+        # the tangent lines' corner (least squares: they lie in one plane up to the surfaces' twist)
+        M = np.column_stack([tan_a, -tan_b])
+        (al, be), *_ = np.linalg.lstsq(M, cb - ca, rcond=None)
+        Kt = 0.5 * ((ca + al * tan_a) + (cb + be * tan_b))
+        la, lb = ca - Kt, cb - Kt
+        theta = math.acos(float(np.clip((la @ lb) / max(np.linalg.norm(la) * np.linalg.norm(lb), 1e-300), -1.0, 1.0)))
+        shape = sc.fillet_section_shape(section, form, theta)
+        cvs = np.array([Kt + x * la + y * lb for x, y in shape])
+        if np.linalg.norm(cvs[0] - ca) > np.linalg.norm(cvs[-1] - ca):
+            cvs = cvs[::-1]
+        da = sc.surface_closest(A, tuple(map(float, ca)))
+        db = sc.surface_closest(B, tuple(map(float, cb)))
+        inside = da[2] < 1e-6 * (1.0 + size) and db[2] < 1e-6 * (1.0 + size)
+        return cvs, (da[0], da[1]), (db[0], db[1]), inside
+
+    probe = np.linspace(0.0, Ltot, 41)
+    flags = [station(float(s))[3] for s in probe]
+    ins = [k for k, f in enumerate(flags) if f]
+    if not ins:
+        raise ValueError("the fillet's contacts do not lie on the surfaces")
+
+    def crossing(s_in, s_out):
+        for _ in range(40):
+            m = 0.5 * (s_in + s_out)
+            if station(m)[3]:
+                s_in = m
+            else:
+                s_out = m
+        return s_in
+    k0, k1 = ins[0], ins[-1]
+    s0 = crossing(float(probe[k0]), float(probe[k0 - 1])) if k0 > 0 else 0.0
+    s1 = crossing(float(probe[k1]), float(probe[k1 + 1])) if k1 < len(probe) - 1 else Ltot
+    span = max(s1 - s0, 1e-300)
+    table = {}
+
+    def rows_at(ps):
+        for q in ps:
+            q = round(float(q), 12)
+            if q not in table:
+                table[q] = station(s0 + q * span)
+    rows_at(np.linspace(0.0, 1.0, 41))
+    du = 5
+
+    def fit(inner):
+        bounds = [0.0] + list(inner) + [1.0]
+        for b0, b1 in zip(bounds[:-1], bounds[1:]):
+            rows_at(np.linspace(b0, b1, du + 4))
+        ps = np.array(sorted(table))
+        tr = np.array([table[q][0] for q in ps])
+        knots, C = _fit_tracks(ps, tr, inner, du)
+        from .fflange import _basis
+        got = np.einsum('ij,jkl->ikl', _basis(knots, du, ps), C)
+        dev = np.max(np.linalg.norm(got - tr, axis=2), axis=1)
+        idx = np.clip(np.searchsorted(bounds, ps, side="right") - 1, 0, len(bounds) - 2)
+        errs = [float(dev[idx == i].max()) if np.any(idx == i) else 0.0 for i in range(len(bounds) - 1)]
+        return knots, C, errs
+    inner, _log = halving_spans(lambda inn: fit(inn)[2], 5.0 * _tol(), 100)
+    knots, C, _errs = fit(inner)
+    ps = sorted(table)
+    ua = [tuple(map(float, table[q][1])) for q in ps]
+    ub = [tuple(map(float, table[q][2])) for q in ps]
+    nsec = C.shape[1]
+    dsec = nsec - 1
+    ksec = [0.0] * nsec + [1.0] * nsec
+    G = C.transpose(1, 0, 2)                    # U across (the section), V along
+    f = (dsec, du, ksec, list(knots), nsec, C.shape[0], [tuple(map(float, q)) for q in G.reshape(-1, 3)], None)
+    return f, ua, ub
