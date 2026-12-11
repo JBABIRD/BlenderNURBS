@@ -205,8 +205,9 @@ Both 0.025 mm, floor unmatched 0.06 mm (the 0.5037 arms). Rust test
 ## Curved floor, Radius construction (Alias 2027.1 over the MCP, 2026-12-11)
 
 Floor / wall of alias_check/FILLET_THEO_2027.md (floor degree 2, z = 120 t (1 - t); wall x 5700). Form 0.5, flows
-Auto, sections at y 0 (x, z), all 5 x 5, 1 x 1. Over the API Center Radius keeps Alias' default 5 mm (the `radius`
-field sets only the Tangent Offset / circular radius).
+Auto, sections at y 0 (x, z), all 5 x 5, 1 x 1. Over the API the Center Radius is `radius` x Form
+Factor (radius 10 mm, Form 0.5: Center Radius 5; checked with radius 20: Center Radius 10, the same section as Surfcore's
+Center Radius 10; corrected 2026-12-11, first read as "keeps the default 5 mm").
 
 case | section
 --- | ---
@@ -215,8 +216,29 @@ G1 Circular, radius 10 | (5688.9665,27.9755) (5692.3968,27.619) (5695.818,28.758
 G1 Tangent, Tangent Offset 10 | (5688.9665,27.9755) (5693.4409,27.5105) (5696.7877,28.6251) (5698.5455,30.2097) (5700,33.4234) (5700,37.9219)
 G2 Curvature, Center Radius 5 | (5685.5385,28.316) (5692.3871,27.667) (5697.5144,27.0247) (5700,29.4251) (5700,34.5925) (5700,41.4718)
 
-Surfcore v0.278.0: the three G1 cases equal Alias' (all CVs within 1e-4 mm). G2 Curvature: 0.04 mm off (ball
+Surfcore v0.278.0: the three G1 cases equal Alias' (all CVs within 1e-4 mm); smoke test "Fillet curved radius
+Alias" since v0.282.0, with G2 Curvature at Tangent Offset 10 (equal to Alias, below). G2 Curvature, Center Radius 5: 0.04 mm off (ball
 13.249 against Alias' 13.215). Both sections have their smallest radius 5.0000 and the floor's curvature at the
 contact (0.00263), and both lift the floor's second CV by 5/4 |k| arm^2; but Alias' arms (contact arm, second arm,
 arm across the corner) are 1 : 0.7512 : 0.5023 (still evenly stepped, 0.2488) where Surfcore keeps the planar
 1 : 0.75 : 0.5 (exact on planar corners and on the earlier curved cases). Open: what sets Alias' step here.
+
+G2 Curvature on the curved floor, more cases (Alias 2027.1, 2026-12-11), sections at y 0 (x, z):
+
+case | section
+--- | ---
+Center Radius 5, Form 0.5 | (5685.53847,28.31602) (5692.38712,27.66698) (5697.51443,27.02472) (5700,29.42512) (5700,34.5925) (5700,41.47185)
+Center Radius 10, Form 1.0 | (5680.89129,28.72764) (5687.89108,28.15102) (5694.88877,27.41125) (5700,32.26677) (5700,39.30346) (5700,46.32696)
+Center Radius 3, Form 0.3 | (5688.62834,28.01047) (5694.73266,27.38167) (5698.68714,26.85011) (5700,28.14425) (5700,32.1343) (5700,38.27091)
+Tangent Offset 10, Form 0.5 | (5688.96646,27.97549) (5694.18664,27.43305) (5698.09141,26.93647) (5700,28.73742) (5700,32.67364) (5700,37.92193)
+
+(API radius 10 mm, so Center Radius = 10 x Form.) Also Center Radius 10, Form 0.5 (API radius 20): (5671.83783,29.36415)
+(5685.27429,28.58168) (5695.33501,27.39401) (5700,32.34422) (5700,42.47481) (5700,55.93402).
+
+With Tangent Offset (the ball radius given) the arms are exactly 1 : 0.75 : 0.5 and Surfcore's section equals Alias'
+(1e-5 mm: the floor's second CV lifted by 5/4 k a^2). With Center Radius Alias' smallest radius is exactly the Center
+Radius (5.0000 / 10.0000 / 3.0000), but its arms are evenly stepped at a slightly larger Form Factor: 0.50229 (set 0.5),
+1.00376 (1.0), 0.30041 (0.3), so the ball differs from Surfcore's (which keeps the Form Factor and solves the ball):
+contacts 0.04 (CR 5), 0.04 (CR 10, Form 1), 0.007 (CR 3, Form 0.3), 0.18 mm (CR 10, Form 0.5) off. Not found: the
+planar relation centre radius -> ball at some corner angle (the angles that would give Alias' balls, 79.4 .. 81.7
+degrees, are not a fixed angle of the inputs). Rule open.
