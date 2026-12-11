@@ -949,8 +949,14 @@ def crown_spec(op):
     """The crown of Skin / Multi-Surface Draft from the operator's options (None when off)."""
     if op.crown_mode == "OFF":
         return None
-    return {"mode": op.crown_mode, "value": op.crown_proportional if op.crown_mode == "PROPORTIONAL"
-            else op.crown_absolute, "flip": bool(op.crown_flip)}
+    cr = {"mode": op.crown_mode, "value": op.crown_proportional if op.crown_mode == "PROPORTIONAL"
+          else op.crown_absolute, "flip": bool(op.crown_flip)}
+    shape, pos = getattr(op, "crown_shape", 1.0), getattr(op, "crown_position", 0.0)   # tools without them: 1, 0
+    if abs(shape - 1.0) > 1e-9:
+        cr["shape"] = round(float(shape), 6)
+    if abs(pos) > 1e-9:
+        cr["position"] = round(float(pos), 6)
+    return cr
 
 
 def draw_crown(op, layout):
@@ -958,6 +964,9 @@ def draw_crown(op, layout):
     if op.crown_mode != "OFF":
         layout.prop(op, "crown_proportional" if op.crown_mode == "PROPORTIONAL" else "crown_absolute")
         layout.prop(op, "crown_flip")
+        if hasattr(op, "crown_shape"):
+            layout.prop(op, "crown_shape")
+            layout.prop(op, "crown_position")
 
 
 def _ray_surface(sc, T, a, d, s):
@@ -1095,8 +1104,12 @@ def crown_surface(S, cr):
     """Alias' Crown Options (Surface Tool Common Parameters, 2027 help: Crown Shape 1 = one centre CV row, degree 2)
     on a ruled surface (degree 1 with two CV rows across): the middle row of a degree 2 section is lifted along the
     ruled surface's normal so the surface's middle is the crown height off the ruling (Proportional: height = value x
-    the ruling's length; Flip: the other side). Crown Shape other than 1, Crown Position and Crown Type are not built;
-    how Alias measures the height is not compared."""
+    the ruling's length; Flip: the other side). Crown Shape s other than 1 (Alias 2023 help: "two central rows of
+    CVs", closer to the edges below 1, to the centre above): degree 3, the two rows at s / (2 s + 1) and its mirror
+    along the ruling (1/3, 2/3 at s = 1: the degree 2 section raised), lifted 4/3 of the height so the middle stays
+    at the crown height. Crown Position p (-0.95 .. 0.95, 0 the middle): the rows' places scaled so the middle of the
+    section moves to (1 + p) / 2 of the ruling (degree 3 even at shape 1). Crown Type is not built; how Alias
+    measures the height and spaces the rows is not compared."""
     du, dv, ku, kv, nu, nv, pts, w = S
     P = np.asarray(pts, dtype=np.float64).reshape(nu, nv, 3)
     W = None if w is None else np.asarray(w, dtype=np.float64).reshape(nu, nv)
@@ -1112,7 +1125,13 @@ def crown_surface(S, cr):
     A, B = P[:, 0], P[:, 1]
     n_ = len(A)
     mid = 0.5 * (A + B)
-    out = np.empty((n_, 3, 3))
+    shape, pos = float(cr.get("shape", 1.0)), float(cr.get("position", 0.0))
+    cubic = abs(shape - 1.0) > 1e-9 or abs(pos) > 1e-9
+    if cubic:                                   # the two centre rows' places along the ruling
+        f = max(shape, 1e-6) / (2.0 * max(shape, 1e-6) + 1.0)
+        c = 0.5 * (1.0 + min(max(pos, -0.95), 0.95))
+        x1, x2 = 2.0 * f * c, c + (1.0 - 2.0 * f) * (1.0 - c)
+    out = np.empty((n_, 4 if cubic else 3, 3))
     for i in range(n_):
         i0, i1 = max(i - 1, 0), min(i + 1, n_ - 1)
         t = (A[i1] - A[i0]) + (B[i1] - B[i0])
@@ -1124,15 +1143,25 @@ def crown_surface(S, cr):
         h = cr["value"] * width if cr["mode"] == "PROPORTIONAL" else cr["value"]
         if cr.get("flip"):
             h = -h
-        out[i] = [A[i], mid[i] + nrm * (2.0 * h), B[i]]    # a degree 2 Bezier's middle is half its middle CV's lift
-    QW = None if W is None else np.stack([W[:, 0], 0.5 * (W[:, 0] + W[:, 1]), W[:, 1]], axis=1)
-    kv2 = [kv[0]] * 3 + [kv[-1]] * 3
+        if cubic:                               # a cubic Bezier's middle is 3/4 of its centre CVs' lift
+            out[i] = [A[i], A[i] + across * x1 + nrm * (4.0 * h / 3.0), A[i] + across * x2 + nrm * (4.0 * h / 3.0),
+                      B[i]]
+        else:
+            out[i] = [A[i], mid[i] + nrm * (2.0 * h), B[i]]    # a degree 2 Bezier's middle is half its middle CV's lift
+    if cubic:
+        QW = None if W is None else np.stack([W[:, 0], (2 * W[:, 0] + W[:, 1]) / 3, (W[:, 0] + 2 * W[:, 1]) / 3,
+                                              W[:, 1]], axis=1)
+        dc = 3
+    else:
+        QW = None if W is None else np.stack([W[:, 0], 0.5 * (W[:, 0] + W[:, 1]), W[:, 1]], axis=1)
+        dc = 2
+    kv2 = [kv[0]] * (dc + 1) + [kv[-1]] * (dc + 1)
     if tr:
         out = out.transpose(1, 0, 2)
         QW = None if QW is None else QW.T
-        return (2, du, kv2, list(ku), out.shape[0], out.shape[1], [tuple(map(float, q)) for q in out.reshape(-1, 3)],
+        return (dc, du, kv2, list(ku), out.shape[0], out.shape[1], [tuple(map(float, q)) for q in out.reshape(-1, 3)],
                 None if QW is None else [float(x) for x in QW.reshape(-1)])
-    return (du, 2, list(ku), kv2, out.shape[0], out.shape[1], [tuple(map(float, q)) for q in out.reshape(-1, 3)],
+    return (du, dc, list(ku), kv2, out.shape[0], out.shape[1], [tuple(map(float, q)) for q in out.reshape(-1, 3)],
             None if QW is None else [float(x) for x in QW.reshape(-1)])
 
 
@@ -2423,6 +2452,12 @@ class SURFCORE_OT_skin(_CurveTool, bpy.types.Operator):
     crown_absolute: FloatProperty(name="Crown Height", default=0.0, unit='LENGTH',
                                   description="Absolute: the crown height (Alias' default 0)")
     crown_flip: bpy.props.BoolProperty(name="Crown Flip", default=False, description="The crown on the other side")
+    crown_shape: FloatProperty(name="Crown Shape", default=1.0, min=0.05, max=20.0,
+                               description="1: one centre CV row (degree 2, Alias' default); otherwise degree 3 with "
+                                           "two centre rows, closer to the edges below 1, closer to the centre above")
+    crown_position: FloatProperty(name="Crown Position", default=0.0, min=-0.95, max=0.95,
+                                  description="Moves the crown from the middle (0, Alias' default) toward either edge "
+                                              "(a fraction of the half width; the section becomes degree 3)")
 
     def draw(self, context):
         lay = self.layout
@@ -2881,6 +2916,12 @@ class SURFCORE_OT_draft(_CurveTool, bpy.types.Operator):
     crown_absolute: FloatProperty(name="Crown Height", default=0.0, unit='LENGTH',
                                   description="Absolute: the crown height (Alias' default 0)")
     crown_flip: bpy.props.BoolProperty(name="Crown Flip", default=False, description="The crown on the other side")
+    crown_shape: FloatProperty(name="Crown Shape", default=1.0, min=0.05, max=20.0,
+                               description="1: one centre CV row (degree 2, Alias' default); otherwise degree 3 with "
+                                           "two centre rows, closer to the edges below 1, closer to the centre above")
+    crown_position: FloatProperty(name="Crown Position", default=0.0, min=-0.95, max=0.95,
+                                  description="Moves the crown from the middle (0, Alias' default) toward either edge "
+                                              "(a fraction of the half width; the section becomes degree 3)")
     sc_view: bpy.props.FloatVectorProperty(size=3, default=(0.0, 0.0, 0.0), options={'HIDDEN', 'SKIP_SAVE'})
 
     def draw(self, context):
@@ -3211,6 +3252,12 @@ class SURFCORE_OT_surface_fillet(_CurveTool, bpy.types.Operator):
     crown_absolute: FloatProperty(name="Crown Height", default=0.0, unit='LENGTH',
                                   description="Absolute: the crown height (Alias' default 0)")
     crown_flip: bpy.props.BoolProperty(name="Crown Flip", default=False, description="The crown on the other side")
+    crown_shape: FloatProperty(name="Crown Shape", default=1.0, min=0.05, max=20.0,
+                               description="1: one centre CV row (degree 2, Alias' default); otherwise degree 3 with "
+                                           "two centre rows, closer to the edges below 1, closer to the centre above")
+    crown_position: FloatProperty(name="Crown Position", default=0.0, min=-0.95, max=0.95,
+                                  description="Moves the crown from the middle (0, Alias' default) toward either edge "
+                                              "(a fraction of the half width; the section becomes degree 3)")
     flip_a: bpy.props.BoolProperty(name="Flip side A", default=False)
     flip_b: bpy.props.BoolProperty(name="Flip side B", default=False)
     trim: bpy.props.BoolProperty(name="Trim", default=True, description="Trim the surfaces at the contact lines (Alias default: on)")
