@@ -481,7 +481,9 @@ ALIGN_TYPES = [("EDGE", "Edge", "Align to the master's edge: a natural boundary 
                                       "there (the master stays untrimmed; a curve on surface marks the line)")]
 ALIGN_VECTORS = [("X", "X", ""), ("Y", "Y", ""), ("Z", "Z", ""),
                  ("VIEW", "View", "Along the view direction when the tool ran (Alias default)"),
-                 ("NORMAL", "Normal", "Along the master's normals (the closest points)")]
+                 ("NORMAL", "Normal", "Along the master's normals (the closest points)"),
+                 ("PICKED", "Picked", "Along a construction vector (Picked Vector; Trim's Retain Vector or Curve "
+                                      "Trim's Create Vector make one)")]
 MASTER_EDGES = EDGES + [("TRIM", "Trim edge", "The master's trimmed edge nearest the slave")]
 
 
@@ -575,6 +577,12 @@ def do_align_face(slave, master, spec):
         kind, data = "TRIM", [(float(q[0]), float(q[1])) for q in json.loads(c["sc_cos"])["uv"]]
     else:
         kind, data = ("NORMAL" if spec.get("vector") == "NORMAL" else "PROJECT"), []
+        if spec.get("vector") == "PICKED":      # history: the construction vector's present direction
+            from .curveedit import picked_vector_axis
+            try:
+                spec = dict(spec, dir=list(picked_vector_axis(spec.get("picked_vector"))))
+            except ValueError:
+                pass
     new, betas, far, contact, gap = sc.align_surface_face(
         M, kind, S, spec["slave_edge"], spec["level"], spec.get("tangent_scale", 1.0), data,
         list(spec.get("dir", (0.0, 0.0, -1.0))), loops, spec.get("refine_tol", 0.0))
@@ -1701,6 +1709,8 @@ class SURFCORE_OT_align(bpy.types.Operator):
     continuity: EnumProperty(name="Continuity", items=LEVELS, default="G0")   # Alias 2027 Align default
     alignment_type: EnumProperty(name="Alignment Type", items=ALIGN_TYPES, default="EDGE")
     vector: EnumProperty(name="Vector", items=ALIGN_VECTORS, default="VIEW")
+    picked_vector: bpy.props.StringProperty(name="Picked Vector",
+                                  description="Vector Picked: the name of a construction vector")
     no_cos: BoolProperty(name="No COS", default=False,
                          description="Project without creating a curve on surface on the master (Alias: off)")
     explicit_control: BoolProperty(name="Explicit Control", default=True,
@@ -1726,6 +1736,8 @@ class SURFCORE_OT_align(bpy.types.Operator):
             lay.prop(self, "alignment_type")
             if self.alignment_type == "PROJECT":
                 lay.prop(self, "vector")
+                if self.vector == "PICKED":
+                    lay.prop_search(self, "picked_vector", context.scene, "objects")
                 lay.prop(self, "no_cos")
         lay.prop(self, "tangent_scale")
         lay.prop(self, "live")
@@ -1820,12 +1832,27 @@ class SURFCORE_OT_align(bpy.types.Operator):
         P = np.array(sc.surface_eval(M, _dense_loop(uv, 200))[0])
         return min(("U0", "U1", "V0", "V1"), key=lambda e: _mean_dist(_edge_points(S, e), P))
 
+    def _vector_dir(self):
+        """The projection direction: X / Y / Z, the view's, or a picked construction vector's (ValueError if none)."""
+        if self.vector == "PICKED":
+            from .curveedit import picked_vector_axis
+            return picked_vector_axis(self.picked_vector)
+        return align_vector(self.vector, self.sc_view if any(self.sc_view) else (0.0, 0.0, -1.0))
+
     def _run_face(self, context, master, slave, face, cos=""):
+        if face[0] == "PROJECT" and self.vector == "PICKED":
+            from .curveedit import picked_vector_axis
+            try:
+                picked_vector_axis(self.picked_vector)
+            except ValueError as e:
+                self.report({'WARNING'}, f"Align: {e}")
+                return {'CANCELLED'}
         mode, loop, se = face
         tol = float(getattr(context.scene, "surfcore_tol_position", 1e-5))
         spec = {"master": master.name, "mode": mode, "loop": loop, "slave_edge": se, "master_edge": mode, "cos": cos,
                 "level": self.continuity, "tangent_scale": self.tangent_scale, "vector": self.vector,
-                "dir": list(align_vector(self.vector, self.sc_view if any(self.sc_view) else (0.0, 0.0, -1.0))),
+                "dir": list(self._vector_dir() if mode == "PROJECT" or self.vector != "PICKED" else (0.0, 0.0, -1.0)),
+                "picked_vector": self.picked_vector,
                 "refine_tol": 0.0 if self.explicit_control else tol}
         global _busy
         _busy = True

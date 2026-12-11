@@ -1002,7 +1002,7 @@ def picked_vector_axis(name):
     """The direction of a construction vector object (its arrow, local Z); ValueError when there is none."""
     ob = bpy.data.objects.get(name or "")
     if ob is None or ob.get("sc_construction") != "VECTOR":
-        raise ValueError("Offset Plane Picked needs the name of a construction vector")
+        raise ValueError("Picked Vector: give the name of a construction vector")
     return tuple(map(float, ob.matrix_world.col[2][:3]))
 
 

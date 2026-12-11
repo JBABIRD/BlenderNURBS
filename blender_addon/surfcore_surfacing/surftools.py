@@ -2899,8 +2899,15 @@ class SURFCORE_OT_draft(_CurveTool, bpy.types.Operator):
                              "the angle tilts it")], default="DRAFT")
     pull: EnumProperty(name="Pull direction", items=AXES + [
         ("VIEW", "View", "Toward the viewer, as the view was when the tool started"),
-        ("VECTOR", "Vector", "The vector below (Alias' pull vector, default 0 0 1)")], default="Z")
+        ("VECTOR", "Vector", "The vector below (Alias' pull vector, default 0 0 1)"),
+        ("PICKED", "Picked", "A construction vector (Picked Vector; Retain Vector here or in Trim makes one)")],
+        default="Z")
     pull_vector: bpy.props.FloatVectorProperty(name="Pull vector", size=3, default=(0.0, 0.0, 1.0))
+    picked_vector: bpy.props.StringProperty(name="Picked Vector",
+                                            description="Pull direction Picked: the name of a construction vector")
+    retain_vector: bpy.props.BoolProperty(name="Retain Vector", default=False, options={'SKIP_SAVE'},
+                                          description="Keep the pull direction as a construction vector at the 3D "
+                                                      "cursor (Alias' Retain Vector)")
     angle: FloatProperty(name="Draft angle", default=0.0, min=-89.0, max=89.0)   # Alias default 0
     length: FloatProperty(name="Length", default=0.01, unit='LENGTH')   # Alias default 10 mm
     flip: bpy.props.BoolProperty(name="Flip side", default=False)
@@ -2959,6 +2966,11 @@ class SURFCORE_OT_draft(_CurveTool, bpy.types.Operator):
             lay.prop(self, p)
             if p == "to_surface" and self.to_surface:
                 lay.prop_search(self, "bound", context.scene, "objects")
+            if p == "pull" and self.draft_type == "DRAFT":
+                if self.pull == "PICKED":
+                    lay.prop_search(self, "picked_vector", context.scene, "objects")
+                else:
+                    lay.prop(self, "retain_vector")
         if self.explicit_control:
             for p in ("u_degree", "v_degree", "max_spans"):
                 lay.prop(self, p)
@@ -2984,8 +2996,18 @@ class SURFCORE_OT_draft(_CurveTool, bpy.types.Operator):
                 self.report({'INFO'}, "Draft: the pull vector is zero")
                 return {'CANCELLED'}
             pull = list(map(float, v / np.linalg.norm(v)))
+        elif self.pull == "PICKED":
+            from .curveedit import picked_vector_axis
+            try:
+                pull = list(picked_vector_axis(self.picked_vector))
+            except ValueError as e:
+                self.report({'WARNING'}, f"Draft: {e}")
+                return {'CANCELLED'}
         else:
             pull = list(VEC[self.pull])
+        if self.retain_vector and self.pull != "PICKED":
+            from .trimtool import construction_vector
+            construction_vector(context, pull)
 
         ang = -self.angle if self.flip_angle else self.angle
         length = self.length
