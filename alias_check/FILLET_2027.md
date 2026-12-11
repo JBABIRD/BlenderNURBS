@@ -201,3 +201,22 @@ Center Radius solves the ball radius so that the actual section's smallest radiu
 Radius (`ball_radius_for_center`). Against Alias: Tangent Offset 0.0001 mm (both cases), Center Radius
 Both 0.025 mm, floor unmatched 0.06 mm (the 0.5037 arms). Rust test
 `curvature_sides_on_a_curved_floor_as_alias`, smoke test. G3 with sides: the old lift, not measured.
+
+## Curved floor, Radius construction (Alias 2027.1 over the MCP, 2026-12-11)
+
+Floor / wall of alias_check/FILLET_THEO_2027.md (floor degree 2, z = 120 t (1 - t); wall x 5700). Form 0.5, flows
+Auto, sections at y 0 (x, z), all 5 x 5, 1 x 1. Over the API Center Radius keeps Alias' default 5 mm (the `radius`
+field sets only the Tangent Offset / circular radius).
+
+case | section
+--- | ---
+G1 Tangent, Center Radius 5 | (5691.742,27.6768) (5695.0831,27.3049) (5697.5896,28.1246) (5698.908,29.3044) (5700,31.7048) (5700,35.0666)
+G1 Circular, radius 10 | (5688.9665,27.9755) (5692.3968,27.619) (5695.818,28.7584) (5698.5132,31.188) (5700,34.4731) (5700,37.9219)
+G1 Tangent, Tangent Offset 10 | (5688.9665,27.9755) (5693.4409,27.5105) (5696.7877,28.6251) (5698.5455,30.2097) (5700,33.4234) (5700,37.9219)
+G2 Curvature, Center Radius 5 | (5685.5385,28.316) (5692.3871,27.667) (5697.5144,27.0247) (5700,29.4251) (5700,34.5925) (5700,41.4718)
+
+Surfcore v0.278.0: the three G1 cases equal Alias' (all CVs within 1e-4 mm). G2 Curvature: 0.04 mm off (ball
+13.249 against Alias' 13.215). Both sections have their smallest radius 5.0000 and the floor's curvature at the
+contact (0.00263), and both lift the floor's second CV by 5/4 |k| arm^2; but Alias' arms (contact arm, second arm,
+arm across the corner) are 1 : 0.7512 : 0.5023 (still evenly stepped, 0.2488) where Surfcore keeps the planar
+1 : 0.75 : 0.5 (exact on planar corners and on the earlier curved cases). Open: what sets Alias' step here.

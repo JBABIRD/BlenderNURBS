@@ -8146,51 +8146,76 @@ def t_chamfer_crown_alias():
 
 
 def t_fillet_build_theoretical_alias():
-    """Surface Fillet Construction Type Build Theoretical as Alias 2027.1 (alias_check/FILLET_THEO_2027.md): a
-    curved floor (degree 2 across x, z up to 30) and a wall at x 5700; the theoretical edge at z 26.6667. G1 Tangent,
-    Form 0.5: Tangent Length 10 puts both contacts 10 mm (straight) from it, Chordal Length 10 both equally far and
-    10 apart. Section CVs at y = 0 against Alias': the contacts exact; the inner CVs differ by up to 0.12 mm (Alias'
-    G1 Tangent section on curved faces does not follow the planar-corner table, also under Arc (Chord))."""
+    """Surface Fillet Construction Type Arc (Chord) and Build Theoretical as Alias 2027.1
+    (alias_check/FILLET_THEO_2027.md). Curved floor (degree 2 across x, z up to 30) and a wall at x 5700, the
+    theoretical edge at z 26.6667: Build Theoretical's contacts both 10 mm (straight) from it (Tangent Length) or
+    equally far and 10 apart (Chordal Length); Arc (Chord) measures from the tangent lines' corner. A planar 60 degree
+    corner (floor z 0, wall through x 7700 leaning over it). G1 Tangent (Form 0.5) and G1 Circular: under these
+    construction types Alias draws the cubic circle raised to degree 5, for G1 Tangent with its arms set by the
+    Form Factor (core arc_g1_shape). Section CVs at y = 0 against Alias': within 0.002 mm, except Build
+    Theoretical's inner CVs (its tangent legs differ, 9.985 / 9.869, and Alias keeps equal arms by a rule not found:
+    within 0.05 mm, 0.033 found)."""
     def surf(name, pts, du):
         ku = [0.0] * (du + 1) + [1.0] * (du + 1)
         ob = root.create_cage(name, (du, 1, ku, [0, 0, 1, 1], du + 1, 2, [tuple(c * k for c in q) for q in pts], None),
                               [ctx.collection])
         root.rebuild_display(ob)
         return ob
-    want = {"TANGENT": [(5690.0713, 27.859), (5694.161, 27.422), (5697.0698, 28.4488), (5698.6276, 29.7912),
-                        (5700.0, 32.5538), (5700.0, 36.6667)],
-            "CHORD": [(5692.5086, 27.5907), (5695.593, 27.2411), (5697.7903, 28.0103), (5698.964, 29.0258),
-                      (5700.0, 31.1107), (5700.0, 34.2148)]}
+    curved = ([(5500, 0, 0), (5500, 300, 0), (5650, 0, 60), (5650, 300, 60), (5800, 0, 0), (5800, 300, 0)], 2,
+              [(5700, 0, -50), (5700, 300, -50), (5700, 0, 150), (5700, 300, 150)], 5700)
+    planar60 = ([(7500, 0, 0), (7500, 300, 0), (7800, 0, 0), (7800, 300, 0)], 1,
+                [(7725, 0, -43.30127), (7725, 300, -43.30127), (7625, 0, 129.90381), (7625, 300, 129.90381)], None)
+    cases = [
+        ("theo TL", curved, "BUILD_THEO", "G1_TANGENT", "TANGENT",
+         [(5690.0713, 27.859), (5694.161, 27.422), (5697.0698, 28.4488), (5698.6276, 29.7912), (5700.0, 32.5538),
+          (5700.0, 36.6667)]),
+        ("theo CD", curved, "BUILD_THEO", "G1_TANGENT", "CHORD",
+         [(5692.5086, 27.5907), (5695.593, 27.2411), (5697.7903, 28.0103), (5698.964, 29.0258), (5700.0, 31.1107),
+          (5700.0, 34.2148)]),
+        ("arc TL", curved, "ARC_CHORD", "G1_TANGENT", "TANGENT",
+         [(5690.0566, 27.8606), (5694.1762, 27.4206), (5697.0983, 28.4773), (5698.6389, 29.8621), (5700.0, 32.6554),
+          (5700.0, 36.7985)]),
+        ("arc CD", curved, "ARC_CHORD", "G1_TANGENT", "CHORD",
+         [(5692.541, 27.587), (5695.6254, 27.2371), (5697.8183, 28.0189), (5698.976, 29.0527), (5700.0, 31.1435),
+          (5700.0, 34.2476)]),
+        ("arc TL 60", planar60, "ARC_CHORD", "G1_TANGENT", "TANGENT",
+         [(7690.0, 0.0), (7693.5157, 0.0), (7695.7101, 1.4619), (7696.589, 2.9842), (7696.7578, 5.6156),
+          (7695.0, 8.6603)]),
+        ("arc TL 60 circular", planar60, "ARC_CHORD", "G1_CIRCULAR", "TANGENT",
+         [(7690.0, 0.0), (7692.66667, 0.0), (7694.83333, 1.44338), (7696.16667, 3.75278), (7696.33333, 6.35085),
+          (7695.0, 8.66025)]),
+    ]
     res, worst = {}, 0.0
-    for mode in ("TANGENT", "CHORD"):
-        F = surf("SMOKE_fbt_floor", [(5500, 0, 0), (5500, 300, 0), (5650, 0, 60), (5650, 300, 60), (5800, 0, 0),
-                                     (5800, 300, 0)], 2)
-        W = surf("SMOKE_fbt_wall", [(5700, 0, -50), (5700, 300, -50), (5700, 0, 150), (5700, 300, 150)], 1)
+    for tag, (fpts, fdeg, wpts, wall_x), construction, section, mode, want in cases:
+        F = surf("SMOKE_fbt_floor", fpts, fdeg)
+        W = surf("SMOKE_fbt_wall", wpts, 1)
         ctx.view_layer.update()
         new = []
         try:
             pick([F, W])
-            r, new = _new_surface(bpy.ops.surfcore.surface_fillet, construction="BUILD_THEO", section="G1_TANGENT",
+            r, new = _new_surface(bpy.ops.surfcore.surface_fillet, construction=construction, section=section,
                                   chordal_type=mode, chord_distance=10 * k, form=0.5, trim=False)
             if r == {'FINISHED'} and len(new) == 1:
                 S = st.surface_world(new[0].name)
-                du, dv, ku, kv, nu, nv = S[:6]
+                nu, nv = S[4], S[5]
                 G = np.array(S[6]).reshape(nu, nv, 3) / k
-                row = G[0] if abs(G[0][0][1] - G[0][-1][1]) < 1e-6 else G[:, 0]   # the section at one end
+                across_u = abs(G[0][0][1] - G[0][-1][1]) < 1e-6
+                row = G[0] if across_u else G[:, 0]                 # the section at one end
                 if row[0][1] > 150:
-                    row = (G[-1] if abs(G[0][0][1] - G[0][-1][1]) < 1e-6 else G[:, -1])
+                    row = G[-1] if across_u else G[:, -1]
                 sec = [(float(q[0]), float(q[2])) for q in row]
-                if abs(sec[0][0] - 5700) < 1e-6:
+                if abs(sec[0][1]) > abs(sec[-1][1]):                # start on the floor
                     sec = sec[::-1]
                 if len(sec) == 6:
-                    e = [max(abs(a[0] - b[0]), abs(a[1] - b[1])) for a, b in zip(sec, want[mode])]
+                    e = [max(abs(a[0] - b[0]), abs(a[1] - b[1])) for a, b in zip(sec, want)]
                     ce, ie = max(e[0], e[-1]), max(e[1:-1])
                 else:
                     ce = ie = 1e9
-                res[mode] = (S[0], S[1], round(ce, 5), round(ie, 4))
-                worst = max(worst, ce, ie / 75.0)        # contacts within 0.002 mm, inner CVs within 0.15 mm
+                res[tag] = (S[0], S[1], round(ce, 5), round(ie, 5))
+                # Build Theoretical's unequal legs: Alias' inner CVs follow a rule not found (0.033 mm off)
+                worst = max(worst, ce, ie / 25.0 if tag.startswith("theo") else ie)
             else:
-                res[mode] = (r, len(new))
+                res[tag] = (r, len(new))
                 worst = 1e9
         finally:
             for o in new + [F, W]:
@@ -8198,9 +8223,8 @@ def t_fillet_build_theoretical_alias():
                     for ch in list(o.children):
                         bpy.data.objects.remove(ch)
                     bpy.data.objects.remove(o)
-    check("Surface Fillet Build Theoretical as Alias 2027.1 (curved floor): Tangent / Chordal Length 10, contacts within "
-          "0.002 mm, inner section CVs within 0.15 mm (Alias' section on curved faces is not the planar table)",
-          worst < 2e-3, res)
+    check("Surface Fillet Arc (Chord) / Build Theoretical as Alias 2027.1 (curved floor, planar 60 degrees; G1 Tangent "
+          "and Circular): section CVs within 0.002 mm (Build Theoretical's inner CVs 0.05 mm)", worst < 2e-3, res)
 
 
 def t_chamfer_crown():

@@ -3263,7 +3263,7 @@ class SURFCORE_OT_surface_fillet(_CurveTool, bpy.types.Operator):
                                      "follows at every station, so the width stays where the corner angle changes"),
         ("BUILD_THEO", "Build Theoretical", "The contact lines are measured from the surfaces' intersection (the "
                                             "theoretical edge): both the same straight distance from it, the Tangent "
-                                            "Length, or the Chordal Length apart (G1 Tangent section)")],
+                                            "Length, or the Chordal Length apart (G1 Tangent / G1 Circular)")],
         default="RADIUS")
     chordal_type: EnumProperty(name="Specify", items=[
         ("TANGENT", "Tangent length", "The distance from each contact line along the surface tangent to the corner "
@@ -3530,8 +3530,8 @@ class SURFCORE_OT_surface_fillet(_CurveTool, bpy.types.Operator):
             if not one_each:
                 self.report({'WARNING'}, f"Surface Fillet: {what} needs one surface per side")
                 return {'CANCELLED'}
-            if self.construction == "BUILD_THEO" and self.section != "G1_TANGENT":
-                self.report({'WARNING'}, "Surface Fillet: Build Theoretical is built for the G1 Tangent section")
+            if self.construction == "BUILD_THEO" and self.section not in ("G1_TANGENT", "G1_CIRCULAR"):
+                self.report({'WARNING'}, "Surface Fillet: Build Theoretical is built for the G1 Tangent and G1 Circular sections")
                 return {'CANCELLED'}
             extra = {"width": self.chordal_type} if self.construction == "ARC_CHORD" else {"theoretical": self.chordal_type}
             if self.use_min_radius and self.section in FORM_SECTIONS and self.construction == "ARC_CHORD":
@@ -3717,6 +3717,9 @@ def fillet_call(sc, A, B, spec, sa, sb, notes=None):
         return fillet_theoretical(sc, A, B, spec, sa, sb)
     if spec.get("width"):
         sec = spec.get("section", "G1_CIRCULAR")
+        # Alias' G1 sections under Arc (Chord) (alias_check/FILLET_THEO_2027.md): the cubic circle raised to degree 5
+        # (Circular), its polygon with the arms set by the Form Factor (Tangent)
+        sec = {"G1_TANGENT": "G1_TANGENT_ARC", "G1_CIRCULAR": "G1_CIRCULAR_ARC"}.get(sec, sec)
 
         def build(fm):
             return sc.surface_fillet_width(A, B, spec["radius"], spec["width"], sa, sb, sec, fm)

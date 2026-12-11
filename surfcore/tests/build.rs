@@ -522,3 +522,36 @@ fn chord_fillet_keeps_its_width_where_the_corner_opens() {
     assert!(worst < 0.01, "chord off by {worst}");
     assert!(r.0 < 7.2 && r.1 > 9.0, "radii {r:?}");
 }
+
+/// Alias 2027.1 (2026-12-11, alias_check/FILLET_THEO_2027.md): the G1 Tangent section under Arc (Chord), Tangent
+/// Length 10, planar corners of 90, 60 and 120 degrees; inner CVs in the oblique frame of the tangent lines.
+#[test]
+fn arc_g1_shape_matches_alias() {
+    let cases: [(f64, f64, [(f64, f64); 2]); 6] = [
+        (90.0, 0.5, [(0.57348, 0.0), (0.28151, 0.13072)]),
+        (90.0, 1.0, [(0.669797, 0.0), (0.36842, 0.134931)]),
+        (90.0, 0.3, [(0.517141, 0.0), (0.230682, 0.128252)]),
+        (60.0, 0.5, [(0.64843, 0.0), (0.34459, 0.16881)]),
+        (120.0, 0.5, [(0.529878, 0.0), (0.244499, 0.108785)]),
+        (120.0, 1.0, [(0.628978, 0.0), (0.328682, 0.114472)]),
+    ];
+    for (deg, form, want) in cases {
+        let sh = surfcore::build::arc_g1_shape(form, deg.to_radians());
+        assert_eq!(sh.len(), 6);
+        for (k, w) in want.iter().enumerate() {
+            let g = sh[k + 1];
+            assert!((g.0 - w.0).abs() < 3e-5 && (g.1 - w.1).abs() < 3e-5, "{deg} {form} cv {}: {:?} vs {:?}", k + 1, g, w);
+            let m = sh[4 - k];  // symmetric
+            assert!((m.0 - g.1).abs() < 1e-9 && (m.1 - g.0).abs() < 1e-9);
+        }
+    }
+}
+
+/// Alias 2027.1 (alias_check/FILLET_THEO_2027.md): the G1 Circular section under Build Theoretical, 90 degrees.
+#[test]
+fn arc_circular_shape_matches_alias() {
+    let sh = surfcore::build::arc_circular_shape(90f64.to_radians());
+    for (g, w) in sh.iter().zip([(1.0, 0.0), (0.66863, 0.0), (0.36863, 0.13431), (0.13431, 0.36863), (0.0, 0.66863), (0.0, 1.0)]) {
+        assert!((g.0 - w.0).abs() < 1e-5 && (g.1 - w.1).abs() < 1e-5, "{:?} vs {:?}", g, w);
+    }
+}
