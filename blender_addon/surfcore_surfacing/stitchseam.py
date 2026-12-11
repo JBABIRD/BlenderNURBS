@@ -276,7 +276,7 @@ def stitch_surface(sc, SX, frame, base_height, spec, angle, tol, K=25):
         tt /= np.linalg.norm(tt)
         sd = np.cross(nz, tt)
         o = p + up * hc * nq
-        tracks.append([o + a * cs * sd + b * cn * nz for cs, cn in TUBE_CVS])
+        tracks.append([o + a * cs * sd + b * cn * nz for cs, cn in reversed(TUBE_CVS)])   # normals outward
     ku, Q, _spans, _dev = fit_along((xs,), np.array(tracks), tol)
     kv = [0.0] * 8 + [1.0] * 8
     return (5, 7, list(ku), kv, Q.shape[0], Q.shape[1], [tuple(map(float, q)) for q in Q.reshape(-1, 3)], None)

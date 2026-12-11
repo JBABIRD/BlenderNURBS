@@ -6,9 +6,10 @@ trimming a gap ... The tube surface can be a full circular tube, a half-tube cre
 at all."  Observed in Alias 2027 (alias_check/TUBULAR_OFFSET_2027.md):
 
 - Surface Tube (default): ONE surface, degree 5 along (1 span on a straight curve) x degree 7 around,
-  1 span, closed, non-rational, running 1 mm past both ends of the curve. Its section CVs are scale-free;
-  TUBE_CVS below are Alias' own CVs divided by the radius (in the frame side = n x t, normal n of the
-  surface), the seam on the diagonal between the side and minus the normal.
+  1 span, closed, non-rational, running past both ends of the curve by 0.5 % of its length (1 mm on a 200 mm
+  curve; Alias 2027.1). Its section CVs are scale-free; TUBE_CVS below are Alias' own CVs divided by the
+  radius (in the frame side = n x t, normal n of the surface), the seam on the diagonal between the side and
+  minus the normal, V running up the side first (the normals toward the axis, as Alias').
 - Surface Groove: the half below the surface (against its normal), degree 5 x 5, 1 x 1 spans; its arc
   ends R / 60 above the surface on both sides (Alias' box: z up to 0.167 at radius 10, 0.334 at 20).
 - Trim Type Curves On Surface (default): two curves on the surface where the tube meets it (at the radius
@@ -25,10 +26,17 @@ from bpy.props import BoolProperty, EnumProperty, FloatProperty
 
 # Alias' tube section (radius 1), seam first, in (side, normal); v7 = v0 closes it. Read in Alias 2027 on a
 # radius 10 tube (v1..v3, the rest by its symmetry about the seam's diagonal). Radial error 2.7e-5 R.
-# The order is reversed from Alias' (whose V runs up the side first) so that the normals point outward.
+# V runs up the side first, as Alias' (whose tube normals point toward the axis; until v0.282 reversed here).
 _ALIAS_TUBE = ((0.70710678, -0.70710678), (1.41041, -0.00380), (1.21475, 1.43325), (-0.60276, 2.17532),
                (-2.17532, 0.60276), (-1.43325, -1.21475), (0.00380, -1.41041), (0.70710678, -0.70710678))
-TUBE_CVS = tuple(reversed(_ALIAS_TUBE))
+TUBE_CVS = _ALIAS_TUBE
+EXT_FRACTION = 0.005        # Alias 2027.1: the tube / groove runs past both curve ends by 0.5 % of its length
+
+
+def rail_ext(sc, crv):
+    """Alias' end extension of the tube and the groove: 0.5 % of the curve's arc length (0.5 / 1 / 2 mm on
+    100 / 200 / 400 mm lines, 2.2 mm on a 443.7 mm arc; alias_check/TUBULAR_OFFSET_2027.md)."""
+    return EXT_FRACTION * float(_sample_curve(sc, crv)[2][-1])
 # The groove (radius 1): a degree 5 Bezier half circle below the surface, the ends R / 60 above it,
 # tangent to the circle there (radial error 2e-6 R); from the -side end to the +side end (normals toward
 # the centre, i.e. out of the groove like the surface's).
@@ -544,7 +552,7 @@ def compute_build(sc, crv, S, spec):
     toff, noff = spec.get("toff", 0.0), spec.get("noff", 0.0)
     if S is not None:
         crv = on_surface(sc, crv, S, spec["tol"])
-    ext_t = 0.0 if spec.get("periodic") and spec.get("kind") == "TUBE" else spec["ext"]   # periodic: no extension
+    ext_t = 0.0 if spec.get("periodic") and spec.get("kind") == "TUBE" else rail_ext(sc, crv)   # periodic: none
     fr = frames_free(sc, crv, ext_t) if S is None else frames_on_surface(sc, S, crv, ext_t)
     surf, spans, dev = tube_surface(fr, spec["radius"], spec["kind"], toff, noff, spec["tol"], spec.get("periodic"))
     contacts = None
@@ -640,7 +648,7 @@ class SURFCORE_OT_tube(bpy.types.Operator):
             self.report({'INFO'}, "Tubular Offset: pick a curve on a surface (or a curve)")
             return {'CANCELLED'}
         tol = max(float(getattr(context.scene, "surfcore_tol_position", 1e-5)), 1e-9)
-        ext = to_units(0.001, context.scene)                 # Alias: 1 mm past both ends
+        ext = to_units(0.001, context.scene)                 # the offset lines' frames past the ends
         made, n_cos, notes = [], 0, []
         for crv in crvs:
             so = surfs[0] if surfs else None
@@ -650,14 +658,13 @@ class SURFCORE_OT_tube(bpy.types.Operator):
                 cw = curve_world(crv)
                 per = ([self.v_degree, self.v_spans, self.seam_angle]
                        if self.periodic and self.surface == "TUBE" else None)
-                ext_t = 0.0 if per else ext     # Alias: the periodic tube runs the curve's length, no 1 mm on
                 if so is not None:
                     S = sworld(so)
                     cw = on_surface(sc, cw, S, tol)
-                    fr = frames_on_surface(sc, S, cw, ext_t)
                 else:
                     S = None
-                    fr = frames_free(sc, cw, ext_t)
+                ext_t = 0.0 if per else rail_ext(sc, cw)    # Alias: 0.5 % of the curve; periodic: none
+                fr = frames_free(sc, cw, ext_t) if S is None else frames_on_surface(sc, S, cw, ext_t)
                 spec = {"curves": [crv.name], "surfaces": [so.name] if so else [], "radius": self.radius,
                         "toff": self.tangent_offset, "noff": self.normal_offset, "ext": ext, "tol": tol}
                 tube_ob = None

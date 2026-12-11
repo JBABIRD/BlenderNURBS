@@ -117,3 +117,33 @@ with the end curvature 1/r. The 0.0045 is constant to +-0.0001 for n -3 .. 5 (no
 
 Surfcore v0.281.0 (tuboffset.groove_section): this rule for any Normal Offset (the measured section without one);
 smoke test "Tube groove offset Alias" (n -3, 3, 5 within 0.015 mm, V range within 2e-4).
+
+## End extension, direction, curved rails (Alias 2027.1 over the MCP, 2026-12-11)
+
+AlToolTubularOffset, radius 10, Trim Off, history off, rails = isoparams (AlContact.create_isoparam_u/v; a real curve on
+surface could not be made over the API: AlToolProject and the project recipe returned no curve on surface).
+- End extension = 0.5 % of the rail's arc length: flat plates 100 / 200 / 400 mm long: U knots -0.05 / 0 .. 10 / 10.05,
+  -0.1 .. 20.1, -0.2 .. 40.2 (cm), CVs y -0.5 .. 100.5, -1 .. 201, -2 .. 402. (The 1 mm of the 2027.0.1 test was 0.5 % of
+  its 200 mm curve.) Curved floor below (307.8 mm): the end rings' centres about 1.54 mm before the start; bump floor
+  (z = 600 t (1 - t), x 7000 .. 7300, 443.7 mm): 2.18 (tube) / 2.23 mm (groove) (0.5 %: 2.22). The extension spans'
+  knot intervals are not the length (0.1504 / 0.151 / 0.1499 on the floor, 0.163 / 0.220 on the bump).
+- On an isoparam rail the extensions are separate spans (3 spans on a straight rail, 8 / 10 on the bump).
+- Curved floor: degree 2 in x (CVs (5500, 0), (5650, 60), (5800, 0) in (x, z), y 0 .. 300), rail the V = 0.5 isoparam
+  (y 150, running +x; side n x t = +y). Tube: degree 5 x 7, 3 x 1 spans; first section CVs (5501.1842, 157.0685, -7.0598)
+  (5498.5499, 164.1041, -0.5405) (5493.1658, 162.1475, 12.7852): V runs from the seam up the side (as the 2027.0.1
+  section). du x dv at CV (3, 4) (5683.351, 128.247, 42.823): (-1.1949, 44.7791, -10.6547), toward the axis; the
+  surface's orientation flag is not flipped (get_surface_orientation (0, 0)): Alias' tube normals point inward.
+  Groove: degree 5 x 5, 3 x 1; first CVs (5498.4721, 140.0008, -0.3455) (5501.0024, 139.8875, -6.6081)
+  (5503.3037, 145.4912, -12.3035); du x dv (1.9895, -7.6958, 17.7942) at (5681.419, 154.509, 23.723): up, out of the
+  groove (as Surfcore's).
+- Bezier Surfaces on: the same tube (one span along anyway).
+- AlTubularOffsetParams.flip (pref mo_tubular_offset_flip, not in the 2027.0.1 control window) on a groove: the groove
+  turned 180 degrees about the rail (above the surface): first CVs (5498.6264, 159.9964, -0.7251) (5496.0838, 160.1594,
+  5.568) (5493.759, 154.5419, 11.3218). Not built in Surfcore.
+
+Surfcore v0.283.0: the tube and the groove run 0.5 % of the curve's length past its ends; the tube's V runs up the side
+first as Alias' (normals toward the axis; Surfcore had reversed it for outward normals; Stitch And Seam's tubes keep
+outward normals, not compared). On the curved floor (a curve on surface along the same isoparam) the first section CVs
+are within 0.071 (tube) / 0.081 mm (groove) of Alias', both off along the surface normal (Alias' separate extension
+spans, presumably); the tube's du x dv at the middle CV equals Alias' direction (smoke test "Tube curved Alias").
+
