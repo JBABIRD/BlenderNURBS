@@ -2552,12 +2552,53 @@ def curvature_fit(pts, degree, tol, knots, most):
         inner.sort()
 
 
-def curve_fillet_g2(a, b, r, nrm, form=1.0, match=(True, True)):
+def _curvature_shape(form, m, theta):
+    """Alias' G2 / G3 Curvature section in the oblique frame of the two tangent lines (corner 0, contacts (1, 0) and
+    (0, 1)): m CVs after each contact on its tangent line (as surfcore::build::curvature_shape)."""
+    fac = [1.0 + (form - 1.0) * i / m for i in range(m + 1)]
+    g = max(2.0 * math.sin(0.5 * theta), 1e-9)
+    a = 1.0 / (sum(fac[:m]) + fac[m] / g)
+    xs, acc = [], 0.0
+    for f in fac[:m]:
+        acc += f * a
+        xs.append(acc)
+    return [(1.0, 0.0)] + [(1.0 - x, 0.0) for x in xs] + [(0.0, 1.0 - x) for x in reversed(xs)] + [(0.0, 1.0)]
+
+
+def _match_jet(P, idx, d, order):
+    """Move the CVs P[idx[2]] (and P[idx[3]] for order 3) of a Bezier so that at its end P[idx[0]] it has the
+    curve's curvature (and curvature derivative): its derivatives those of the curve reparameterized
+    (f1 = b1 d1, f2 = b1^2 d2 + b2 d1, f3 = b1^3 d3 + 3 b1 b2 d2 + b3 d1), b2 and b3 keeping the Bezier's own
+    components along the tangent. d = the curve's (point, d1, d2, d3) at the contact."""
+    n = len(P) - 1
+    i0, i1, i2, i3 = idx
+    d1, d2, d3 = (np.array(x, dtype=np.float64) for x in d[1:4])
+    l1 = float(np.linalg.norm(d1))
+    if l1 < 1e-300:
+        return
+    t = d1 / l1
+    f1 = n * (P[i1] - P[i0])
+    b1 = float(np.dot(f1, d1)) / (l1 * l1)
+    f2 = n * (n - 1) * (P[i2] - 2 * P[i1] + P[i0])
+    b2 = (float(np.dot(f2, t)) - b1 * b1 * float(np.dot(d2, t))) / l1
+    f2 = b1 * b1 * d2 + b2 * d1
+    P[i2] = f2 / (n * (n - 1)) + 2 * P[i1] - P[i0]
+    if order < 3:
+        return
+    f3 = n * (n - 1) * (n - 2) * (P[i3] - 3 * P[i2] + 3 * P[i1] - P[i0])
+    base = b1 ** 3 * d3 + 3 * b1 * b2 * d2
+    b3 = (float(np.dot(f3, t)) - float(np.dot(base, t))) / l1
+    P[i3] = (base + b3 * d1) / (n * (n - 1) * (n - 2)) + 3 * P[i2] - 3 * P[i1] + P[i0]
+
+
+def curve_fillet_g2(a, b, r, nrm, form=1.0, match=(True, True), order=2):
     """Curve Fillet Section Type G2 Curvature (Alias 2027 help; Surfcore's construction, not compared in Alias): a
     degree 5 Bezier whose CVs are Surface Fillet's G2 section (`fillet_section_shape`, two CVs after each contact on
     its tangent line, Form Factor the arm ratio) between the contacts of a tangent circle, the second CV after each
     contact moved off the tangent line so the fillet takes that curve's curvature there; the circle is scaled until
-    the fillet's radius of curvature in its middle is r (the Center Radius, as G1 Tangent).
+    the fillet's radius of curvature in its middle is r (the Center Radius, as G1 Tangent). order 3 (G3 Curvature):
+    degree 7, three CVs after each contact (Alias' G3 section of the Symmetric Fillet), the second and third moved so
+    the fillet also takes the curve's curvature derivative (the reparameterized 3-jet).
     Returns (arc, parameter on a, parameter on b)."""
     sc = _sc()
     n = np.asarray(nrm, dtype=np.float64)
@@ -2579,6 +2620,15 @@ def curve_fillet_g2(a, b, r, nrm, form=1.0, match=(True, True)):
         theta = float(np.arccos(np.clip(cosang, -1.0, 1.0)))
         if theta < 1e-3 or theta > np.pi - 1e-3:
             raise ValueError("the curves are parallel at the contacts")
+        if order >= 3:
+            P = [c + x * e1 + y * e2 for x, y in _curvature_shape(form, 3, theta)]
+            deg = len(P) - 1
+            da3, db3 = sc.curve_eval(a, ua, 3), sc.curve_eval(b, ub, 3)
+            for idx, d, on in (((0, 1, 2, 3), da3, match[0]), ((deg, deg - 1, deg - 2, deg - 3), db3, match[1])):
+                if on:                          # Curvature Side: the other side stays on its tangent line
+                    _match_jet(P, idx, d, 3)
+            arc = (deg, [0.0] * (deg + 1) + [1.0] * (deg + 1), [tuple(map(float, q)) for q in P], None)
+            return arc, ua, ub
         P = [c + x * e1 + y * e2 for x, y in sc.fillet_section_shape("G2_CURVATURE", form, theta)]
         deg = len(P) - 1
         for i0, i1, i2, d, on in ((0, 1, 2, da, match[0]), (deg, deg - 1, deg - 2, db, match[1])):
@@ -2610,6 +2660,18 @@ def curve_fillet_g2(a, b, r, nrm, form=1.0, match=(True, True)):
     return out
 
 
+def _tangent_offset(a, b, out):
+    """Curve Fillet Specify Tangent Offset: the mean distance of the two contacts from the corner where the curves'
+    tangent lines at the contacts meet (closest points of the two lines)."""
+    sc = _sc()
+    _arc, ua, ub = out
+    da, db = sc.curve_eval(a, ua, 1), sc.curve_eval(b, ub, 1)
+    pa, pb, ta, tb = (np.array(x, dtype=np.float64) for x in (da[0], db[0], da[1], db[1]))
+    st = np.linalg.lstsq(np.stack([ta, -tb], axis=1), pb - pa, rcond=None)[0]
+    ca, cb = pa + ta * st[0], pb + tb * st[1]
+    return 0.5 * (float(np.linalg.norm(ca - pa)) + float(np.linalg.norm(cb - pb)))
+
+
 class SURFCORE_OT_curve_fillet(_Edit, bpy.types.Operator):
     """Curve Fillet: an arc tangent to two picked curves (optionally trimming them); as Alias, degree 5, one span,
     the radius is the Center Radius (the radius of curvature in the middle of the fillet)"""
@@ -2623,7 +2685,9 @@ class SURFCORE_OT_curve_fillet(_Edit, bpy.types.Operator):
         ("TANGENT", "G1 Tangent", "Alias' default: the radius is the Center Radius (the radius of curvature in "
                                   "the middle of the fillet)"),
         ("G2", "G2 Curvature", "Curvature continuous with both curves, degree 5; the radius is the Center Radius "
-                               "(not compared with Alias)")], default="TANGENT")
+                               "(not compared with Alias)"),
+        ("G3", "G3 Curvature", "Also the curvature derivative continuous with both curves, degree 7; the radius is "
+                               "the Center Radius (not compared with Alias)")], default="TANGENT")
     form: FloatProperty(name="Form Factor", default=1.0, min=0.1, max=2.0,
                         description="G2 Curvature: the ratio of the inner to the outer CV arms (Alias' default 1.0)")
     curvature_side: EnumProperty(name="Curvature Side", items=[
@@ -2634,8 +2698,13 @@ class SURFCORE_OT_curve_fillet(_Edit, bpy.types.Operator):
         ("RADIUS", "Radius", "The fillet is set by its radius (Alias' default)"),
         ("CHORD", "Chord", "The fillet is set by the distance between its contacts (Chord Length)")], default="RADIUS")
     chord: FloatProperty(name="Chord Length", default=0.01, min=1e-6, unit='LENGTH',
-                         description="Construction Type Chord: the straight distance between the two contacts "
-                                     "(Alias' default 10 mm)")
+                         description="Construction Type Chord: the straight distance between the two contacts, or "
+                                     "with Specify Tangent Offset the distance of each contact from the corner of "
+                                     "the tangent lines (Alias' default 10 mm)")
+    specify: EnumProperty(name="Specify", items=[
+        ("CHORDAL", "Chordal Length", "The straight distance between the contacts (Alias' default)"),
+        ("TANGENT_OFFSET", "Tangent Offset", "The distance from the corner where the tangent lines at the contacts "
+                                             "meet to each contact (the mean of the two)")], default="CHORDAL")
     radius: FloatProperty(name="Radius", default=0.005, min=1e-6, unit='LENGTH',
                           description="G1 Tangent: the Center Radius, the fillet's radius of curvature in its middle; "
                                       "G1 Circular / G0 Chamfer: the circle's radius (Alias' default 5 mm)")
@@ -2649,16 +2718,18 @@ class SURFCORE_OT_curve_fillet(_Edit, bpy.types.Operator):
         a, b = world(cs[0]), world(cs[1])
         nrm = _plane_normal((1, [], list(a[2]) + list(b[2]), None), context, self)
         def build(r):
-            if self.section == "G2":
+            if self.section in ("G2", "G3"):
                 return curve_fillet_g2(a, b, r, nrm, self.form,
-                                       (self.curvature_side != "SIDE2", self.curvature_side != "SIDE1"))
+                                       (self.curvature_side != "SIDE2", self.curvature_side != "SIDE1"),
+                                       3 if self.section == "G3" else 2)
             return _sc().curve_fillet(a, b, r, nrm, self.section != "TANGENT")
         try:
             if self.construction == "CHORD":     # the radius scaled until the contacts are Chord Length apart
                 r = self.chord
                 out = build(r)
                 for _ in range(30):
-                    got = float(np.linalg.norm(np.array(out[0][2][0]) - np.array(out[0][2][-1])))
+                    got = (_tangent_offset(a, b, out) if self.specify == "TANGENT_OFFSET" else
+                           float(np.linalg.norm(np.array(out[0][2][0]) - np.array(out[0][2][-1]))))
                     if got < 1e-12 or abs(got - self.chord) <= 1e-9 * self.chord:
                         break
                     r *= self.chord / got
