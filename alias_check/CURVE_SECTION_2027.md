@@ -89,6 +89,35 @@ Alias, a length cuts at that arc length from the start (in place of dragging Ali
 parameter and follow the curve when it moves or changes. Surfcore's split pieces keep the knot ratios but not Alias'
 absolute knot values (Alias: the original spacing shifted to 0).
 
+## Surfaces as section geometry (Alias 2027.1, 2026-12-12, Top window made over the API)
+
+Test objects built over the API (mm): csS_A degree 3, knots 0 1 2 3, CVs (0,0,0) (30,40,10) (60,-20,20) (90,30,30)
+(120,0,10) (150,10,0) (a space curve); csS_P1 a bilinear plane x = 75 + 0.5 z, corners (65,-50,-20) (65,60,-20)
+(105,-50,60) (105,60,60) (in Top it covers x 65 .. 105); csS_P2 a vertical plane x = 40, y -50 .. 60, z 100 .. 200
+(above the curve: crossed only as seen from Top). The curve pierces P1 in 3D at u = 1.8546 (87.191, 12.920, 24.382).
+
+Trim (default options), Top window: palette Curve Section, click csS_A at u = 0.3, Go, then P1 clicked ON ITS EDGE
+x = 105 (the z = 60 edge, at y -28.8): csS_A kept 0 .. u = 2.3052228 (knots [0 0 0 1 2 2.3052228 x3], end CV
+(105, 11.6657, 18.6075)): cut where the curve crosses x = 105 as seen from Top, NOT at the 3D intersection (u 1.8546),
+and not at the other edge x = 65.
+
+Continued the same day (same tool, still waiting for the section geometry):
+- P1 clicked on its x = 65 edge (z = -20): csS_A cut again, now at u = 1.2074144 (end CV (65, 1.847, 21.5997)):
+  where the curve crosses x = 65 as seen from Top.
+- P2 (above the curve, no contact in 3D) clicked: Alias opened a chooser "csS_P2.U=1 / csS_P2.U=0" (the surface's
+  edge isoparms under the click); U=0 chosen: cut at u = 0.5899452 (40, 16.8694, 13.3333), the crossing as seen.
+- csS_P3 (rebuilt curve; a plane z = -30, x 100 .. 140, y -40 .. 40, degree 1 with an interior isoparm at x = 120):
+  clicked on the interior isoparm: cut at u = 2.5933110 (120, 7.4574, 11.7522), although the curve crosses the
+  x = 100 edge first.
+- Perspective window (AlWindow Perspective made over the API, rebuilt curve, P1 clicked on its edge): cut at
+  u = 1.8546140 (87.1912, 12.9196, 24.3824) = the 3D intersection with the surface (computed 1.8546140216).
+
+Rule: in an orthographic window the picked surface stands for the isoparm (or edge) under the click (Alias' pick
+returns `surface.U=..` / `.V=..` isoparms, a chooser when several are under the cursor), and the curve is cut
+where it crosses that isoparm as seen in the view; in a perspective window the curve is cut at its 3D
+intersections with the surface. Test objects deleted; the Top#2 and Persp#2 windows made for the test were left
+open (no API to find windows again).
+
 ## Sort Sections
 
 Two ordinary curves picked (curve#5 in the XY plane, the line curve#4): the tool ran without a
