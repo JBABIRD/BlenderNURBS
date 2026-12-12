@@ -16,7 +16,7 @@ import json
 
 import bpy
 import numpy as np
-from bpy.props import EnumProperty
+from bpy.props import BoolProperty, EnumProperty
 from mathutils import Vector
 from mathutils.bvhtree import BVHTree
 
@@ -255,6 +255,33 @@ def shell_boolean(context, A, B, op):
     return result
 
 
+def _copies(context, obs):
+    """Copies of a shell's surfaces (no history, not in the shell), for Keep Originals."""
+    from .arrays import duplicate
+    from .surfedit import _alias_copy_name
+    from .surftools import BUILD_KEY
+    out = []
+    for o in obs:
+        cp = duplicate(o)
+        cp.name = _alias_copy_name(o.name)
+        for key in (BUILD_KEY, "sc_shell"):
+            if key in cp:
+                del cp[key]
+        o.select_set(False)
+        out.append(cp)
+    context.view_layer.update()
+    return out
+
+
+def _copy_coll_name(name):
+    """Alias' name for a copy of a shell: name#2, name#3 ... (the first free collection name)."""
+    base = name.split("#")[0] if "#" in name and name.rsplit("#", 1)[1].isdigit() else name
+    k = 2
+    while bpy.data.collections.get(f"{base}#{k}") is not None:
+        k += 1
+    return f"{base}#{k}"
+
+
 class SURFCORE_OT_shell_boolean(bpy.types.Operator):
     """Shell Subtract / Intersect / Union (Alias): booleans of two closed shells (pick a surface of each shell;
     the first picked shell is the one subtracted from)"""
@@ -262,6 +289,9 @@ class SURFCORE_OT_shell_boolean(bpy.types.Operator):
     bl_label = "Shell Boolean"
     bl_options = {'REGISTER', 'UNDO'}
     op: EnumProperty(name="Operation", items=OPS, default="UNION")
+    keep_originals: BoolProperty(name="Keep Originals", default=True,
+                                 description="The two shells stay as they are; the result is a new shell named as a "
+                                             "copy of the first (Alias default: sh_*_keep_orig 1)")
 
     @classmethod
     def poll(cls, context):
@@ -284,11 +314,19 @@ class SURFCORE_OT_shell_boolean(bpy.types.Operator):
             return {'CANCELLED'}
         A = [o for o in bpy.data.objects if o.get("sc_shell") == names[0] and not o.get("sc_display")]
         B = [o for o in bpy.data.objects if o.get("sc_shell") == names[1] and not o.get("sc_display")]
+        if self.keep_originals:                     # Alias 2027.1: the operation runs on a copy of the first shell
+            A, B = _copies(context, A), _copies(context, B)
         res = shell_boolean(context, A, B, self.op)
         if not res:
+            for o in (A + B) if self.keep_originals else []:
+                d = display_child(o)
+                if d:
+                    bpy.data.objects.remove(d)
+                bpy.data.objects.remove(o)
             self.report({'WARNING'}, "Shell boolean: nothing is left")
             return {'CANCELLED'}
-        coll = bpy.data.collections.new(f"shell {self.op.lower()}")
+        # Alias names the result shell as a copy of the first one (cubeA -> cubeA#2, alias_check/SHELL_BOOLEAN_2027.md)
+        coll = bpy.data.collections.new(_copy_coll_name(names[0]))
         context.scene.collection.children.link(coll)
         for o in res:
             for c in list(o.users_collection):
@@ -310,6 +348,10 @@ class SURFCORE_OT_shell_boolean(bpy.types.Operator):
             c = bpy.data.collections.get(n)
             if c is not None and not c.objects:
                 bpy.data.collections.remove(c)
+        if not self.keep_originals and bpy.data.collections.get(names[0]) is None:
+            coll.name = names[0]                    # the first shell itself became the result
+            for o in res:
+                o["sc_shell"] = coll.name
         for o in context.selected_objects:
             o.select_set(False)
         for o in res:

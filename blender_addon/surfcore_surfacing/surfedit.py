@@ -2173,7 +2173,7 @@ class SURFCORE_OT_shell_stitch(_SEdit, bpy.types.Operator):
             groups.setdefault(r, []).append(ss[i])
         names = []
         for r in sorted(groups):
-            coll = bpy.data.collections.new("shell")
+            coll = bpy.data.collections.new(_alias_coll_name("shell"))     # Alias: shell, shell#2 ...
             context.scene.collection.children.link(coll)
             names.append(coll.name)
             for o in groups[r]:
@@ -3038,6 +3038,16 @@ class SURFCORE_OT_mirror(_SEdit, bpy.types.Operator):
 MIRROR_PLANES = [("YZ", "YZ", "Across the YZ plane (x = 0)"), ("XZ", "XZ", "Across the XZ plane (y = 0, Alias' default)"),
                  ("XY", "XY", "Across the XY plane (z = 0)")]
 MIRROR_REVERSE = [("NONE", "None", "Keep the parametrisation (Alias' default)")] + FLIP_OPS
+
+
+def _alias_coll_name(name):
+    """Alias' name for a new node held as a collection (a shell): name, else name#2, name#3 ... (the first free)."""
+    if bpy.data.collections.get(name) is None:
+        return name
+    k = 2
+    while bpy.data.collections.get(f"{name}#{k}") is not None:
+        k += 1
+    return f"{name}#{k}"
 
 
 def _alias_copy_name(name):
