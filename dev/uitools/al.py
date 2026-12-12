@@ -17,10 +17,30 @@ u32 = ui.u32
 STATE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "al_state.json")
 
 
+def _exe(hwnd):
+    """The file name of the process owning a window (lower case), or ""."""
+    pid = W.DWORD()
+    u32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    k32 = ctypes.windll.kernel32
+    h = k32.OpenProcess(0x1000, False, pid.value)          # PROCESS_QUERY_LIMITED_INFORMATION
+    if not h:
+        return ""
+    try:
+        buf = ctypes.create_unicode_buffer(1024)
+        n = W.DWORD(1024)
+        if not k32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(n)):
+            return ""
+        return os.path.basename(buf.value).lower()
+    finally:
+        k32.CloseHandle(h)
+
+
 def alias_window():
-    """Alias' main window: the largest window titled with "Alias" that is not a terminal (a terminal tab
-    named after the Alias connection matched once, 2026-12-06: never drive that)."""
-    ws = [w for w in ui.windows("Alias") if "claude" not in w[1].lower() and not w[1].lstrip().startswith(("◐", "◑"))]
+    """Alias' main window: the largest window titled with "Alias" that belongs to the Alias process (not a
+    terminal tab named after the Alias connection, 2026-12-06, nor a browser page whose title mentions Alias,
+    2026-12-12: both matched by title alone; never drive those)."""
+    ws = [w for w in ui.windows("Alias") if "claude" not in w[1].lower() and not w[1].lstrip().startswith(("◐", "◑"))
+          and _exe(w[0]) == "alias.exe"]
     ws.sort(key=lambda w: -(w[2][2] - w[2][0]) * (w[2][3] - w[2][1]))
     return ws[0] if ws else None
 

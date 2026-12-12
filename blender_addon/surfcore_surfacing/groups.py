@@ -31,13 +31,24 @@ def _roots(obs):
     return out
 
 
+def alias_name(name):
+    """Alias' name for a new node: the name, else name#2, name#3 ... (the first free one)."""
+    if bpy.data.objects.get(name) is None:
+        return name
+    k = 2
+    while bpy.data.objects.get(f"{name}#{k}") is not None:
+        k += 1
+    return f"{name}#{k}"
+
+
 def group(context, obs, name="node"):
-    """A new group holding `obs` (their outermost groups). Returns the group empty."""
+    """A new group holding `obs` (their outermost groups), named as Alias (node, node#2 ...). Returns the group
+    empty."""
     from .importing import new_group
     roots = _roots(obs)
     if not roots:
         return None
-    g = new_group(context, name)
+    g = new_group(context, alias_name(name))
     for c in list(g.users_collection):
         c.objects.unlink(g)
     for c in roots[0].users_collection:
@@ -127,13 +138,20 @@ class SURFCORE_OT_group(bpy.types.Operator):
 
     def execute(self, context):
         from . import remember_selection
-        g = group(context, _picked(context))
+        picked = _picked(context)
+        single = len(_roots(picked)) == 1
+        g = group(context, picked)
         if g is None:
             self.report({'INFO'}, "Group: pick objects")
             return {'CANCELLED'}
-        for o in g.children_recursive:
-            if not o.get("sc_display"):
-                o.select_set(True)
+        # Alias 2027.1 (alias_check/GROUP_2027.md): afterwards nothing is picked, except the new group when it was
+        # made from one object
+        for o in context.selected_objects:
+            o.select_set(False)
+        if single:
+            for o in g.children_recursive:
+                if not o.get("sc_display"):
+                    o.select_set(True)
         remember_selection(context.view_layer)
         self.report({'INFO'}, f"Group: {g.name} with {len(g.children)} member(s)")
         return {'FINISHED'}
@@ -156,8 +174,12 @@ class SURFCORE_OT_ungroup(bpy.types.Operator):
         if not gs:
             self.report({'INFO'}, "Ungroup: pick objects of a group")
             return {'CANCELLED'}
+        from . import remember_selection
         n = len(gs)
         moved = ungroup(gs)
+        for o in context.selected_objects:          # Alias 2027.1: nothing picked afterwards
+            o.select_set(False)
+        remember_selection(context.view_layer)
         self.report({'INFO'}, f"Ungroup: {n} group(s), {len(moved)} member(s) separated")
         return {'FINISHED'}
 
@@ -187,10 +209,15 @@ class SURFCORE_OT_expand_instances(bpy.types.Operator):
 
 
 class SURFCORE_OT_delete_null_nodes(bpy.types.Operator):
-    """Delete Null Nodes (Alias: Delete): remove groups that hold nothing"""
+    """Delete Null Nodes (Alias: Delete): remove every group in the scene that holds nothing"""
     bl_idname = "surfcore.delete_null_nodes"
     bl_label = "Delete Null Nodes"
     bl_options = {'REGISTER', 'UNDO'}
+
+    def invoke(self, context, event):
+        # Alias 2027.1 asks first (Confirm: "Delete null nodes?", Yes / No)
+        return context.window_manager.invoke_confirm(self, event, title="Confirm", message="Delete null nodes?",
+                                                     confirm_text="Yes")
 
     def execute(self, context):
         n = delete_null_nodes(context.scene)
