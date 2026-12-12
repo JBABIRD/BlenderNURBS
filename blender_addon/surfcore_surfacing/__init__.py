@@ -259,6 +259,10 @@ def set_cage_points(ob, pts_local):
 # cages made by create_cage whose display is not built yet, with their collections ((name, pointer): never
 # matches another file's object); every name lookup in bpy.data is a linear search
 _no_display_yet = {}
+_no_display_ptr = {}        # pointer -> the name its _no_display_yet entry is under (no scan of all entries)
+
+
+from .nametable import objects_by_name, object_named as _object_named, block_memo as _name_table_memo
 
 
 def display_child(ob):
@@ -266,10 +270,17 @@ def display_child(ob):
     ob.children scans every object of the file, which made imports and tools quadratic in the scene size."""
     if (ob.name, ob.as_pointer()) in _no_display_yet or (SURF_KEY not in ob and "sc_curve" not in ob):
         return None                             # only surfaces and curves have one
-    for suffix in (" surface", " curve"):        # surfaces' and curves' display names
-        c = bpy.data.objects.get(ob.name + suffix)
+    for suffix in (" surface", " curve") if SURF_KEY in ob else (" curve", " surface"):     # their display names
+        c = _object_named(ob.name + suffix)
         if c is not None and c.parent == ob and c.get(DISPLAY_KEY):
             return c
+    memo = _name_table_memo()
+    if memo is not None:                        # a renamed cage keeps its display's old name: one pass over the
+        by_parent = memo.get("displays")        # objects per block finds every display by its parent
+        if by_parent is None:
+            by_parent = memo["displays"] = {c.parent.as_pointer(): c for c in bpy.data.objects
+                                            if c.parent is not None and c.get(DISPLAY_KEY)}
+        return by_parent.get(ob.as_pointer())
     for c in ob.children:
         if c.get(DISPLAY_KEY):
             return c
@@ -281,8 +292,9 @@ def new_cage_collections(ob):
     cage has been moved since: the caller then asks collections_of)."""
     ptr0 = ob.as_pointer()
     entries = _no_display_yet.pop((ob.name, ptr0), None)
-    for key in [k for k in _no_display_yet if k[1] == ptr0]:      # entries under an old name (renamed cage)
-        del _no_display_yet[key]
+    old = _no_display_ptr.pop(ptr0, None)
+    if old is not None and old != ob.name:      # an entry under an old name (renamed cage)
+        _no_display_yet.pop((old, ptr0), None)
     if entries is None:
         return None
     out = []
@@ -290,8 +302,10 @@ def new_cage_collections(ob):
         c = bpy.data.collections.get(name)
         if c is None or c.as_pointer() != ptr:
             c = next((sc.collection for sc in bpy.data.scenes if sc.collection.as_pointer() == ptr), None)
-        if c is None or c.objects.get(ob.name) != ob:      # gone, or the cage was moved to another layer
+        if c is None:                           # gone
             return None
+        # (not checked whether the cage still lies in it: c.objects.get is a search through the whole collection,
+        # which made importing quadratic; the display is built right after the cage, in the same step)
         out.append(c)
     return out
 
@@ -300,6 +314,14 @@ def new_cage_collections(ob):
 def _clear_display_cache(_dummy=None):
     """A loaded file can reuse names and addresses: forget the cages of the file before."""
     _no_display_yet.clear()
+    _no_display_ptr.clear()
+    borders.invalidate()
+    borders.reset_warm()
+
+
+@persistent
+def _after_undo(*_args):
+    borders.invalidate()                    # undo and redo can put meshes back at the same addresses
 
 
 def with_display(ob):
@@ -807,9 +829,15 @@ def create_cage(name, surf_world, collections):
     ob[CV_KEY] = [c for p in pts for c in p]
     ob.show_in_front = True
     set_controls(ob, False)          # Alias default: surface CVs and hulls are off
-    if len(_no_display_yet) > 10000:            # cages never displayed (temporary ones): do not keep them forever
+    if len(_no_display_yet) > 200000:           # cages never displayed (temporary ones): do not keep them forever
         _no_display_yet.clear()
-    _no_display_yet[(ob.name, ob.as_pointer())] = [(c.name, c.as_pointer()) for c in collections]
+        _no_display_ptr.clear()
+    ptr = ob.as_pointer()
+    old = _no_display_ptr.get(ptr)
+    if old is not None:                         # an earlier object at the same address
+        _no_display_yet.pop((old, ptr), None)
+    _no_display_yet[(ob.name, ptr)] = [(c.name, c.as_pointer()) for c in collections]
+    _no_display_ptr[ptr] = ob.name
     return ob
 
 
@@ -993,11 +1021,13 @@ def sync_display_selection(view_layer):
     Whichever of the two changed since the last look decides the state of both."""
     if bpy.context.mode != 'OBJECT':
         return
+    n_disp = 0
     for disp in view_layer.objects:
         if disp is None:              # a just-deleted object, until Blender updates the view layer
             continue
         if not disp.get(DISPLAY_KEY) or disp.parent is None:
             continue
+        n_disp += 1
         cage = disp.parent
         if disp.hide_select:
             disp.hide_select = False
@@ -1018,7 +1048,7 @@ def sync_display_selection(view_layer):
         if state and view_layer.objects.active is disp:
             view_layer.objects.active = cage
         _sel_state[key] = (state, state)
-    if len(_sel_state) > 4096:                           # forget objects that are gone
+    if len(_sel_state) > 2 * n_disp + 4096:              # forget objects that are gone (not on every update)
         live = {_sel_key(o, o.parent) for o in view_layer.objects if o.get(DISPLAY_KEY) and o.parent is not None}
         for k in [k for k in _sel_state if k not in live]:
             del _sel_state[k]
@@ -1034,8 +1064,8 @@ def filter_area_pick(scene, view_layer):
     the surface behind is picked too). Blender's box / circle / lasso select knows nothing of the pick
     mode, so right after one ran, drop what it added that the mode does not pick (single clicks are
     filtered by picking.pick_object_at already)."""
-    def picked():
-        return {o.session_uid for o in view_layer.objects if o.select_get(view_layer=view_layer)}
+    def picked():                     # the picked objects only (a pass over every object cost 0.06 s at 10000)
+        return {o.session_uid for o in view_layer.objects.selected if o is not None}
     sel = picked()
     try:
         ops = bpy.context.window_manager.operators
@@ -1289,6 +1319,20 @@ fresh_displays = set()
 @persistent
 def on_depsgraph_update(scene, depsgraph):
     global _busy, _fix_pending
+    moved, refill = [], []                   # their cached world borders (picking by the border) are out of date
+    for upd in depsgraph.updates:
+        if (upd.is_updated_geometry or upd.is_updated_transform) and isinstance(upd.id, bpy.types.Object):
+            ob = upd.id.original
+            moved.append(ob.as_pointer())
+            if SURF_KEY in ob:
+                refill.append(ob.name)
+            elif ob.parent is not None:      # a display changed: its surface's entry
+                moved.append(ob.parent.as_pointer())
+                if ob.get(DISPLAY_KEY) and SURF_KEY in ob.parent:
+                    refill.append(ob.parent.name)
+    if moved:
+        borders.invalidate(moved)
+        borders.schedule_warm(refill)
     if _busy:
         return
     try:
@@ -2096,7 +2140,12 @@ def register():
         bpy.app.handlers.depsgraph_update_post.append(on_depsgraph_update)
     if _clear_display_cache not in bpy.app.handlers.load_post:
         bpy.app.handlers.load_post.append(_clear_display_cache)
+    for hl in (bpy.app.handlers.undo_post, bpy.app.handlers.redo_post):
+        for h in [h for h in hl if getattr(h, "__name__", "") == "_after_undo"]:
+            hl.remove(h)
+        hl.append(_after_undo)
     _draw_handle = bpy.types.SpaceView3D.draw_handler_add(draw_combs, (), 'WINDOW', 'POST_VIEW')
+    borders.reset_warm()                    # a timer: bpy.data cannot be read in register()
 
 
 def unregister():
@@ -2110,6 +2159,9 @@ def unregister():
         bpy.app.handlers.depsgraph_update_post.remove(on_depsgraph_update)
     for h in [h for h in bpy.app.handlers.load_post if getattr(h, "__name__", "") == "_clear_display_cache"]:
         bpy.app.handlers.load_post.remove(h)
+    for hl in (bpy.app.handlers.undo_post, bpy.app.handlers.redo_post):
+        for h in [h for h in hl if getattr(h, "__name__", "") == "_after_undo"]:
+            hl.remove(h)
     bpy.types.VIEW3D_MT_surface_add.remove(menu_add)
     mmenus.unregister()
     prompts.unregister()

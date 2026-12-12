@@ -23,6 +23,8 @@ from bpy.props import BoolProperty, EnumProperty, FloatVectorProperty, StringPro
 from bpy_extras import view3d_utils
 from mathutils import Vector
 
+from .nametable import block_memo, objects_by_name
+
 PICK_MODES = [
     ("OBJECT", "Object", "Pick whole objects of any type"),
     ("CURVES", "Curves", "Pick curve objects only"),
@@ -72,12 +74,19 @@ def see_through(context):
     return bool(sh.show_xray_wireframe if sh.type == 'WIREFRAME' else sh.show_xray)
 
 
+_api_cache = []
+
+
 def _api():
+    """The package's helpers (imported late: the package imports this module); made once (called per object)."""
+    if _api_cache:
+        return _api_cache[0]
     from . import (CV_KEY, DISPLAY_KEY, SURF_KEY, cage_points, controls_on, is_surface, set_cage_points,
                    set_controls, surf_def)
-    return dict(CV_KEY=CV_KEY, DISPLAY_KEY=DISPLAY_KEY, SURF_KEY=SURF_KEY, cage_points=cage_points,
+    _api_cache.append(dict(CV_KEY=CV_KEY, DISPLAY_KEY=DISPLAY_KEY, SURF_KEY=SURF_KEY, cage_points=cage_points,
                 controls_on=controls_on, is_surface=is_surface, set_cage_points=set_cage_points,
-                set_controls=set_controls, surf_def=surf_def)
+                set_controls=set_controls, surf_def=surf_def))
+    return _api_cache[0]
 
 
 def owner(ob):
@@ -156,7 +165,16 @@ def set_template(ob, on):
 
 def on_reference_layer(ob):
     """On a layer set to Reference (Alias: visible, snapped to, not pickable): a collection that cannot be picked,
-    itself or through a parent collection (a Reference layer folder)."""
+    itself or through a parent collection (a Reference layer folder). Inside an objects_by_name block (a click asks
+    for every visible object; ob.users_collection scans all collections of the file, 0.35 ms each at 10000 objects)
+    the objects on such layers are gathered once."""
+    memo = block_memo()
+    if memo is not None:
+        blocked = memo.get("unpickable")
+        if blocked is None:
+            blocked = memo["unpickable"] = frozenset(
+                o.as_pointer() for c in unselectable_collections() for o in c.all_objects)
+        return ob.as_pointer() in blocked
     cols = ob.users_collection
     if any(c.hide_select for c in cols):
         return True
@@ -296,6 +314,7 @@ def _seg_dist(p, a, b):
     return (a + ab * t - p).length
 
 
+@objects_by_name()
 def pick_object_at(context, mouse, mode):
     """Closest pickable object under the mouse, or None."""
     region, rv3d = context.region, context.region_data
@@ -404,11 +423,13 @@ def _cloud_points(ob, cap=5000):
 
 
 def apply_pick(context, obs, how):
-    _apply_pick(context, obs, how)
+    from . import sync_display_selection
+    from .nametable import objects_by_name
+    with objects_by_name():                     # one name table for all the display lookups (large models)
+        _apply_pick(context, obs, how)
     if how != "REMOVE":
         from .surftools import note_picked
         note_picked(obs)
-    from . import sync_display_selection
     sync_display_selection(context.view_layer)
 
 

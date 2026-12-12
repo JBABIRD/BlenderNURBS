@@ -12,6 +12,7 @@
 """
 import json
 
+from .nametable import objects_by_name
 import bpy
 
 # operator -> (curves needed, surfaces needed, exact?, what the tool does, what to pick)
@@ -474,6 +475,7 @@ def _picked_inputs(context):
     return obs
 
 
+@objects_by_name()
 def _repick(context, obs):
     from . import remember_selection
     from .surftools import note_picked

@@ -39,6 +39,7 @@ import json
 import math
 
 import bmesh
+from .nametable import objects_by_name
 import bpy
 import gpu
 import numpy as np
@@ -635,6 +636,7 @@ def _snap_points(context, exclude):
     return out
 
 
+@objects_by_name()
 def _snap_curves(context, exclude):
     """Polylines to snap onto: Surfcore curves and the boundaries of displayed surfaces (world space)."""
     from . import display_child, is_surface

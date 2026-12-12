@@ -478,7 +478,7 @@ impl Reader {
         let mut uv: Vec<(f64, f64)> = Vec::new();
         if bptr != 0 && self.dirs.contains_key(&bptr) {
             for c in self.curve_pieces(bptr, false, 0)? {
-                for q in c.polyline(24) {
+                for q in c.polyline(uv_samples(&c)) {
                     push_unique(&mut uv, (q.x, q.y));
                 }
             }
@@ -542,7 +542,7 @@ impl Reader {
             if !psc.is_empty() {
                 for c in psc {
                     for piece in self.curve_pieces(c, false, 0)? {
-                        pts.extend(piece.polyline(24).into_iter().map(|q| (q.x, q.y)));
+                        pts.extend(piece.polyline(uv_samples(&piece)).into_iter().map(|q| (q.x, q.y)));
                     }
                 }
             } else {
@@ -1040,6 +1040,12 @@ pub(crate) fn sanitize(m: &mut IgesModel) {
 }
 
 /// Natural boundary of a surface as a closed (u, v) polyline.
+/// Samples per span of a parameter-space trim curve: a polyline (degree 1) is its corners (24 points per span
+/// only added points along straight lines: a 96-point loop came in with 2300 and made importing slow).
+fn uv_samples(c: &NurbsCurve) -> usize {
+    if c.degree == 1 { 1 } else { 24 }
+}
+
 pub fn natural_loop(s: &NurbsSurface) -> Vec<(f64, f64)> {
     let (u0, u1) = s.domain_u();
     let (v0, v1) = s.domain_v();

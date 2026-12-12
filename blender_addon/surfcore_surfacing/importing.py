@@ -192,6 +192,61 @@ def _thin(lp, most=DISPLAY_LOOP_POINTS):
     return [lp[i] for i in idx]
 
 
+DISPLAY_LOOP_TOL = 5e-5      # display only: how far the drawn trim edge may leave the file's trim polyline, in the
+                             # surface's parameter range scaled to 0..1 (finer than the 32-step display grid)
+
+
+def _simplify(lp, tol=DISPLAY_LOOP_TOL):
+    """A closed trim loop thinned for the display: files carry thousands of points per loop, most of them on
+    straight or gently curved stretches, and each one cost time in every step of the display (inside tests,
+    triangulation, evaluation). Passes over the whole loop at once (numpy): every other point lying within tol / 3
+    of the line between its neighbours goes, until none does (the loop then stays within tol of the original)."""
+    P = np.asarray(lp, dtype=np.float64)
+    n = len(P)
+    if n <= 8:
+        return lp
+    idx = np.arange(n)
+    t2 = (tol / 3.0) ** 2
+    idle = 0
+    for k in range(64):
+        m = len(idx)
+        if m <= 8:
+            break
+        C = P[idx]
+        A, B = np.roll(C, 1, axis=0), np.roll(C, -1, axis=0)
+        d = B - A
+        L = (d * d).sum(1)
+        tt = np.clip(np.where(L > 0, ((C - A) * d).sum(1) / np.where(L > 0, L, 1.0), 0.0), 0.0, 1.0)
+        dist = ((C - (A + tt[:, None] * d)) ** 2).sum(1)
+        rem = (dist <= t2) & (np.arange(m) % 2 == k % 2)
+        rem[0] = False
+        if not rem.any():
+            idle += 1
+            if idle >= 2:                       # neither parity drops anything more
+                break
+            continue
+        idle = 0
+        idx = idx[~rem]
+    return [lp[i] for i in idx]
+
+
+def _densify(lp, h):
+    """A closed loop with points added so that no edge is longer than `h` (in 0..1 parameter units): a straight
+    trim edge in u, v is mostly curved on the surface, and the display must follow it as closely as the grid
+    inside does (the thinning and the reader's corners-only polylines leave long edges)."""
+    P = np.asarray(lp, dtype=np.float64)
+    if len(P) < 2:
+        return lp
+    Q = np.roll(P, -1, axis=0)
+    n = np.maximum(1, np.ceil(np.hypot(*(Q - P).T) / h).astype(np.int64))
+    if int(n.max()) == 1:
+        return lp
+    seg = np.repeat(np.arange(len(P)), n)
+    f = (np.arange(int(n.sum())) - np.repeat(np.cumsum(n) - n, n)) / np.repeat(n, n)
+    out = P[seg] + (Q[seg] - P[seg]) * f[:, None]
+    return [tuple(q) for q in out.tolist()]
+
+
 def trimmed_mesh(surf, loops, steps=32):
     """(verts, normals, triangles) of the surface cut to its trim loops."""
     sc = _core()
@@ -200,7 +255,7 @@ def trimmed_mesh(surf, loops, steps=32):
     v0, v1 = kv[dv], kv[len(kv) - dv - 1]
     su, sv = (u1 - u0) or 1.0, (v1 - v0) or 1.0
     norm = lambda p: ((p[0] - u0) / su, (p[1] - v0) / sv)
-    nl = [[norm(p) for p in _thin(lp)] for lp in loops if len(lp) >= 3]
+    nl = [_densify(_thin(_simplify([norm(p) for p in lp])), 1.0 / steps) for lp in loops if len(lp) >= 3]
     verts2d, edges = [], []
     for lp in nl:
         base = len(verts2d)
@@ -208,17 +263,29 @@ def trimmed_mesh(surf, loops, steps=32):
         verts2d += pts
         n = len(pts)
         edges += [(base + k, base + (k + 1) % n) for k in range(n)]
+    # inner points in rows along u, every other row shifted half a step (a square grid has four points on a
+    # circle in every cell: the triangulation then depends on the order of the points, and a mirrored surface's
+    # display came out different; this lattice has no such ties, and is symmetric in u and in v)
     g = np.linspace(0.0, 1.0, steps + 1)
-    grid = np.stack(np.meshgrid(g, g, indexing="ij"), -1).reshape(-1, 2)      # (a, b) for a in g for b in g
+    mid = 0.5 * (g[:-1] + g[1:])
+    grid = np.concatenate([np.stack([g if j % 2 == 0 else mid, np.full(len(g) - j % 2, b)], 1)
+                           for j, b in enumerate(g)])
     verts2d += [tuple(q) for q in grid[_inside_many(grid, nl)].tolist()]
     out = geometry.delaunay_2d_cdt(verts2d, edges, [], 0, 1e-9)
-    vco, _e, faces = out[0], out[1], out[2]
+    vco, _e, faces, orig = out[0], out[1], out[2], out[3]
     # the triangles inside the trim and their vertices, renumbered (numpy: the Python loops here were half
     # of a trimmed surface's display time)
     V = np.array([tuple(v) for v in vco], dtype=np.float64).reshape(-1, 2)
+    src = np.array([o[0] if len(o) else -1 for o in orig], dtype=np.int64)
+    if len(src) == len(V) and (src >= 0).any():    # the CDT's coordinates are float32: back to the input's
+        W = np.asarray(verts2d, dtype=np.float64).reshape(-1, 2)
+        V[src >= 0] = W[src[src >= 0]]
     F = np.array([f for f in faces if len(f) == 3], dtype=np.int64).reshape(-1, 3)
     if len(F):
         F = F[_inside_many(V[F].mean(axis=1), nl)]
+        e1, e2 = V[F[:, 1]] - V[F[:, 0]], V[F[:, 2]] - V[F[:, 0]]
+        F = F[np.abs(e1[:, 0] * e2[:, 1] - e1[:, 1] * e2[:, 0]) > 1e-14]     # flat ones along a straight trim
+        # edge (its points in a row, float32 in the CDT) cover nothing and came and went with rounding
     used, inv = np.unique(F, return_inverse=True)
     tris = [tuple(t) for t in inv.reshape(-1, 3).tolist()]
     uvs = [tuple(p) for p in np.stack([u0 + V[used, 0] * su, v0 + V[used, 1] * sv], 1).tolist()]

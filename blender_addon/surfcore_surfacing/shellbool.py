@@ -14,6 +14,7 @@ copy per region. The result is one new shell (collection).
 
 import json
 
+from .nametable import objects_by_name
 import bpy
 import numpy as np
 from bpy.props import BoolProperty, EnumProperty
@@ -24,6 +25,7 @@ OPS = [("UNION", "Union", "Combine the volumes"), ("INTERSECT", "Intersect", "Ke
        ("SUBTRACT", "Subtract", "The first shell minus the second")]
 
 
+@objects_by_name()
 def _shell_bvh(obs):
     """BVH tree of the shell's display meshes in world space."""
     from . import display_child

@@ -16,6 +16,7 @@ import json
 import math
 
 import blf
+from .nametable import objects_by_name
 import bpy
 import gpu
 import numpy as np
@@ -1302,6 +1303,7 @@ class SURFCORE_OT_trim(bpy.types.Operator):
         d = view3d_utils.region_2d_to_vector_3d(region, rv3d, mouse)
         return o, d
 
+    @objects_by_name()
     def _hit_surface(self, context, region, mouse, only=None):
         from . import display_child
         o, d = self._ray(region, mouse)

@@ -12,7 +12,7 @@ Picking: a click near a surface's border picks that surface, also when the borde
 
 import bpy
 import numpy as np
-from mathutils import Vector
+from mathutils import Matrix, Vector
 
 GROUP = "Surfcore Borders"
 MOD = "Surfcore Borders"
@@ -117,7 +117,7 @@ def border_segments(me):
     pairs = ev.reshape(-1, 2)[cnt == 1] if nl else ev.reshape(-1, 2)
     used, inv = np.unique(pairs, return_inverse=True)
     out = (used, inv.reshape(-1, 2))
-    if len(_pairs_cache) > 4096:
+    if len(_pairs_cache) > 400000:             # every display of a large model (a few kB each)
         _pairs_cache.clear()
     _pairs_cache[key] = (nv, ne, nl) + out
     return out
@@ -138,43 +138,148 @@ def _to_screen(region, rv3d, mw, co):
 def border_hits(context, mouse, accept, radius, region=None, rv3d=None):
     """[(pixel distance, surface, world point)] of the surfaces whose border passes within `radius` pixels of
     the mouse, nearest first; `accept(surface)` filters them. Hidden behind other surfaces or not."""
+    from .nametable import objects_by_name
+    with objects_by_name():          # every visible surface's display: one name table, not a search each
+        return _border_hits(context, mouse, accept, radius, region, rv3d)
+
+
+_world_borders = {}         # surface pointer -> (generation, display pointer, mesh pointer, vertex count, points, pairs)
+_generation = [0]           # bumped by undo and file load (__init__.py): every cached border is rebuilt
+
+
+def invalidate(pointers=None):
+    """Forget the cached world borders of the objects `pointers` (as_pointer() of surfaces or their displays,
+    from the depsgraph's geometry / transform updates), or all of them."""
+    if pointers is None:
+        _generation[0] += 1
+        _world_borders.clear()
+        return
+    for p in pointers:
+        _world_borders.pop(p, None)
+
+
+def _world_border(ob, disp):
+    """(world points, segment pairs) of a surface's border, cached until the next change in the scene."""
+    me = disp.data
+    key = (_generation[0], disp.as_pointer(), me.as_pointer(), len(me.vertices))
+    c = _world_borders.get(ob.as_pointer())
+    if c is not None and c[0] == key:
+        return c[1], c[2]
+    used, pairs = border_segments(me)
+    if len(pairs):
+        co = np.empty(len(me.vertices) * 3, np.float32)
+        me.vertices.foreach_get("co", co)
+        co = co.reshape(-1, 3)[used].astype(np.float64)
+        M = np.array(disp.matrix_world, dtype=np.float64)
+        co = co @ M[:3, :3].T + M[:3, 3]
+    else:
+        co = np.zeros((0, 3))
+    if len(_world_borders) > 400000:
+        _world_borders.clear()
+    _world_borders[ob.as_pointer()] = (key, co, pairs)
+    return co, pairs
+
+
+_warm = {"names": set(), "all": False, "scheduled": False}
+
+
+def schedule_warm(names=None):
+    """Fill the border cache in the background (40 ms slices) for the surfaces `names`, or all visible surfaces
+    (after a file load, an import): the first click after them then finds every border ready."""
+    if names is None:
+        _warm["all"] = True
+    else:
+        _warm["names"].update(names)
+    if not _warm["scheduled"] and (_warm["all"] or _warm["names"]):
+        _warm["scheduled"] = True
+        bpy.app.timers.register(_warm_step, first_interval=0.5)
+
+
+def reset_warm():
+    """A file was loaded: its timers are gone (load_post)."""
+    _warm["names"].clear()
+    _warm["scheduled"] = False
+    schedule_warm(None)
+
+
+def _warm_step():
+    import time
+    from . import display_child, is_surface
+    from .nametable import object_named, objects_by_name
+    t0 = time.perf_counter()
+    try:
+        if _warm["all"]:
+            _warm["all"] = False
+            vl = bpy.context.view_layer
+            if vl is not None:
+                _warm["names"].update(o.name for o in vl.objects if o is not None and is_surface(o))
+        with objects_by_name():
+            while _warm["names"] and time.perf_counter() - t0 < 0.04:
+                ob = object_named(_warm["names"].pop())
+                if ob is None or not is_surface(ob) or not ob.visible_get():
+                    continue
+                disp = display_child(ob)
+                if disp is not None and disp.type == 'MESH' and disp.visible_get():
+                    _world_border(ob, disp)
+    except Exception as e:                   # never let a background fill disturb the user's work
+        print(f"surfcore: border cache fill stopped: {e!r}")
+        _warm["names"].clear()
+    if _warm["names"] or _warm["all"]:
+        return 0.05
+    _warm["scheduled"] = False
+    return None
+
+
+def _border_hits(context, mouse, accept, radius, region, rv3d):
+    """All surfaces' borders at once: one projection and one distance pass over every border segment (a click on
+    a model of 20000 faces used to cost about a minute: one name search, one numpy pass per surface)."""
     from . import display_child, is_surface
     region = region or context.region
     rv3d = rv3d or context.region_data
     m = np.array(mouse, dtype=np.float64)
-    out = []
+    obs, pts, segs, owner_of = [], [], [], []
+    base = 0
     for ob in context.visible_objects:
         if not is_surface(ob) or not accept(ob):
             continue
         disp = display_child(ob)
         if disp is None or not disp.visible_get() or disp.type != 'MESH':
             continue
-        me = disp.data
-        used, pairs = border_segments(me)
+        co, pairs = _world_border(ob, disp)
         if not len(pairs):
             continue
-        co = np.empty(len(me.vertices) * 3, np.float32)
-        me.vertices.foreach_get("co", co)
-        co = co.reshape(-1, 3)[used].astype(np.float64)
-        mw = disp.matrix_world
-        xy = _to_screen(region, rv3d, mw, co)
-        if not np.isfinite(xy).any():
-            continue                                   # all behind the viewer
-        lo, hi = np.nanmin(xy, 0), np.nanmax(xy, 0)
-        if (m < lo - radius).any() or (m > hi + radius).any():
-            continue                                   # quick reject: the border's screen box is far away
-        a, b = xy[pairs[:, 0]], xy[pairs[:, 1]]
-        ab = b - a
-        L = (ab * ab).sum(1)
-        t = np.clip(np.where(L > 0, ((m - a) * ab).sum(1) / np.where(L > 0, L, 1.0), 0.0), 0.0, 1.0)
-        d = np.linalg.norm(a + ab * t[:, None] - m, axis=1)
-        d = np.where(np.isfinite(d), d, np.inf)
-        k = int(np.argmin(d))
-        if d[k] <= radius:
-            p = co[pairs[k, 0]] * (1.0 - t[k]) + co[pairs[k, 1]] * t[k]
-            out.append((float(d[k]), ob, mw @ Vector(p)))
-    out.sort(key=lambda h: h[0])
-    return out
+        pts.append(co)
+        segs.append(pairs + base)
+        owner_of.append(np.full(len(pairs), len(obs), np.int32))
+        obs.append(ob)
+        base += len(co)
+    if not obs:
+        return []
+    P = np.concatenate(pts)
+    S = np.concatenate(segs)
+    own = np.concatenate(owner_of)
+    xy = _to_screen(region, rv3d, Matrix.Identity(4), P)
+    a, b = xy[S[:, 0]], xy[S[:, 1]]
+    # quick reject: segments whose screen box is farther than `radius` from the mouse
+    near = ~((np.minimum(a, b) > m + radius).any(1) | (np.maximum(a, b) < m - radius).any(1))
+    idx = np.nonzero(near)[0]
+    if not len(idx):
+        return []
+    a, b = a[idx], b[idx]
+    ab = b - a
+    L = (ab * ab).sum(1)
+    t = np.clip(np.where(L > 0, ((m - a) * ab).sum(1) / np.where(L > 0, L, 1.0), 0.0), 0.0, 1.0)
+    d = np.linalg.norm(a + ab * t[:, None] - m, axis=1)
+    d = np.where(np.isfinite(d), d, np.inf)
+    out = {}
+    for j in np.nonzero(d <= radius)[0]:
+        k = int(own[idx[j]])
+        if k not in out or d[j] < out[k][0]:
+            s = S[idx[j]]
+            out[k] = (float(d[j]), P[s[0]] * (1.0 - t[j]) + P[s[1]] * t[j])
+    hits = [(dist, obs[k], Vector(p)) for k, (dist, p) in out.items()]
+    hits.sort(key=lambda h: h[0])
+    return hits
 
 
 def choose_border(hits, front, front_at, origin, direction, see_through, hidden_radius):
@@ -271,6 +376,9 @@ def register():
 
 
 def unregister():
+    if bpy.app.timers.is_registered(_warm_step):
+        bpy.app.timers.unregister(_warm_step)
+    _warm["scheduled"] = False
     for h in [h for h in bpy.app.handlers.load_post if getattr(h, "__module__", "") == __name__
               and getattr(h, "__name__", "") == "_on_load"]:
         bpy.app.handlers.load_post.remove(h)

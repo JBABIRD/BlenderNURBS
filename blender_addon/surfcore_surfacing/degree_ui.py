@@ -13,6 +13,7 @@ does with it.
 """
 import json
 
+from .nametable import objects_by_name
 import bpy
 from bpy.props import IntProperty
 from bpy_extras import view3d_utils
@@ -44,6 +45,7 @@ def _polyline_dist(m, pts):
     return best
 
 
+@objects_by_name()
 def thing_under_mouse(context, mouse):
     """("curve", ob, None) or ("surface", ob, "u"/"v") for the nearest curve or hull with
     displayed controls, within the radius; None otherwise."""

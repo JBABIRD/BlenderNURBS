@@ -749,14 +749,41 @@ def draw_locators():
 
 
 class SURFCORE_OT_delete_locators(bpy.types.Operator):
-    """Delete Locators (Alias Delete menu): remove every locator (distance, angle, radius, closest point,
-    annotation, min/max curvature) of the scene"""
+    """Delete Locators (Alias Delete menu): remove the locators (distance, angle, radius, closest point,
+    annotation, min/max curvature ...) of the scene; as Alias, hidden ones and those on Reference layers stay"""
     bl_idname = "surfcore.delete_locators"
     bl_label = "Delete Locators"
     bl_options = {'REGISTER', 'UNDO'}
 
+    # Alias' option box (Delete Locators Options; defaults from its prefs: mo_dellocators_*)
+    active: bpy.props.BoolProperty(
+        name="Delete Active Locators", default=False,
+        description="Only the picked visible locators (the two Exclude options then do not apply, as in Alias)")
+    no_invisible: bpy.props.BoolProperty(name="Exclude Invisible Locators", default=True,
+                                         description="Hidden locators stay")
+    no_reference: bpy.props.BoolProperty(name="Exclude Layer Reference States", default=True,
+                                         description="Locators on layers set to Reference stay")
+
+    def draw(self, context):
+        col = self.layout.column()
+        col.prop(self, "active")
+        sub = col.column()
+        sub.enabled = not self.active                # greyed out in Alias while Delete Active Locators is on
+        sub.prop(self, "no_invisible")
+        sub.prop(self, "no_reference")
+
     def execute(self, context):
+        from .picking import on_reference_layer
+        vl = context.view_layer
         obs = [o for o in context.scene.objects if LOC_KEY in o]
+        if self.active:
+            # (Alias 2027.1: a picked hidden locator stays, unpicked)
+            obs = [o for o in obs if o.select_get(view_layer=vl) and o.visible_get(view_layer=vl)]
+        else:
+            if self.no_invisible:
+                obs = [o for o in obs if o.visible_get(view_layer=vl)]
+            if self.no_reference:
+                obs = [o for o in obs if not on_reference_layer(o)]
         for o in obs:
             for ch in list(o.children):
                 bpy.data.objects.remove(ch)

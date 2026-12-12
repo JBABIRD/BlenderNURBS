@@ -84,6 +84,7 @@ def note_picked(obs):
 
 
 def note_keys(keys):
+    keys = list(dict.fromkeys(reversed(list(keys))))[:64][::-1]    # only the last 64 count (whole groups picked)
     for k in keys:
         if k in _pick_order:
             _pick_order.remove(k)

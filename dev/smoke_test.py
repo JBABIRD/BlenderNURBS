@@ -547,10 +547,33 @@ def t_measure():
     a = me.make_angle(ctx, (1 * k, 0, 0), (0, 0, 0), (0, 2 * k, 0))
     check("Locators: distance 3-4-5, right angle", json.loads(d[me.LOC_KEY])["label"].startswith("5.0000 mm")
           and json.loads(a[me.LOC_KEY])["label"] == "90.0000 deg")
-    others = [o.name for o in ctx.scene.objects if me.LOC_KEY in o and o not in (d, a)]
+    hid = me.make_distance(ctx, (0, 9 * k, 0), (3 * k, 9 * k, 0))
+    hid.hide_set(True)
+    hidden_name = hid.name
+    before_hidden = {o.name for o in ctx.scene.objects if me.LOC_KEY in o and not o.visible_get()}
     r = bpy.ops.surfcore.delete_locators('EXEC_DEFAULT')
-    left = [o.name for o in ctx.scene.objects if me.LOC_KEY in o]
-    check("Delete Locators removes every locator", r == {'FINISHED'} and not left, f"{left} (others before: {others})")
+    left = [o.name for o in ctx.scene.objects if me.LOC_KEY in o and o.visible_get()]
+    kept = {o.name for o in ctx.scene.objects if me.LOC_KEY in o and not o.visible_get()}
+    check("Delete Locators as Alias 2027.1 (defaults): the visible locators go, hidden ones stay",
+          r == {'FINISHED'} and not left and hidden_name in kept and before_hidden <= kept, f"{left} {kept}")
+    p1 = me.make_distance(ctx, (0, 0, 0), (1 * k, 0, 0))
+    u1 = me.make_distance(ctx, (0, 3 * k, 0), (1 * k, 3 * k, 0))
+    for o in ctx.view_layer.objects.selected:
+        o.select_set(False)
+    p1.select_set(True)
+    hid.hide_set(False)
+    hid.select_set(True)
+    hid.hide_set(True)                           # picked but hidden: stays (Alias 2027.1)
+    names = (p1.name, u1.name, hid.name)
+    r = bpy.ops.surfcore.delete_locators('EXEC_DEFAULT', active=True)
+    there = [n for n in names if bpy.data.objects.get(n) is not None]
+    check("Delete Locators, Delete Active Locators as Alias: only the picked visible locators go",
+          there == [names[1], names[2]], f"{there}")
+    for n in there:
+        o = bpy.data.objects.get(n)
+        for ch in list(o.children):
+            bpy.data.objects.remove(ch)
+        bpy.data.objects.remove(o)
     S = (1, 1, [0, 0, 1, 1], [0, 0, 1, 1], 2, 2, [(0, 0, 0), (0, 50 * k, 0), (100 * k, 0, 0), (100 * k, 50 * k, 0)], None)
     pl = root.create_cage("SMOKE_plane2", S, [ctx.collection])
     root.rebuild_display(pl)
@@ -5082,7 +5105,8 @@ def t_shell_iges_brep():
         vols = sorted(round(vol(v), 3) for n, v in shells.items() if n)
         want = sorted([round(abs(va), 3), round(abs(vb), 3)])
         check("IGES import of the B-rep: two shells of six surfaces, faces outwards (volumes as before)",
-              r2 == {'FINISHED'} and sizes == [6, 6] and vols == want and None not in shells,
+              r2 == {'FINISHED'} and sizes == [6, 6] and len(vols) == 2       # display meshes: 1e-4 apart
+              and all(abs(a - b) <= 1e-4 * abs(b) for a, b in zip(vols, want)) and None not in shells,
               f"{r2} shells {sizes}, volumes {vols} (want {want})")
     finally:
         if os.path.exists(out):
