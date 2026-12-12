@@ -147,12 +147,12 @@ def _comb(P, Q, d, length):
     return segs
 
 
-def deviation_data(context, P, Q, d, opts, extent):
+def deviation_data(context, P, Q, d, opts, extent, mean=None):
     """The locator data of a deviation: min / max / mean marks (lines from the measured point to its closest point),
-    the comb, the summary."""
+    the comb, the summary. `mean`: the tool's own mean (else the samples' mean)."""
     mm = _mm(context.scene)
     i_max, i_min = int(np.argmax(d)), int(np.argmin(d))
-    mean = float(np.mean(d))
+    mean = float(np.mean(d)) if mean is None else float(mean)
     marks, tags, segs = [], [], []
     items = []
     if opts.get("max", True):
@@ -426,6 +426,67 @@ def object_samples(ob):
     return np.zeros((0, 3)), "GRID"
 
 
+PLANE_MEAN_POINTS = 11      # Alias' Object to Plane mean: 11 points evenly in each parameter (alias_check/
+                            # OBJECT_TO_PLANE_2027.md: a line z -5 .. 15 gives 6.6364, not the length mean 6.25)
+
+
+def _plane_mean(ob, o, n):
+    """Alias' mean distance to the plane: curves at 11 parameters evenly over the curve, surfaces on the 11 x 11
+    parameter grid inside the trim; meshes (not compared with Alias) over their vertices. None = the samples' mean."""
+    from . import is_surface
+    from .curveedit import world
+    from .curves import is_sc_curve
+    if is_sc_curve(ob):
+        crv = world(ob)
+        k = crv[1]
+        t = np.linspace(k[crv[0]], k[len(k) - crv[0] - 1], PLANE_MEAN_POINTS)
+        P = np.array([_sc().curve_eval(crv, float(x), 0)[0] for x in t])
+    elif is_surface(ob):
+        S, loops = face_of(ob)
+        P = surface_samples(S, loops, per_span=PLANE_MEAN_POINTS - 1, cap=PLANE_MEAN_POINTS - 1)[1]
+    else:
+        return None
+    return float(np.mean(np.abs((P - o) @ n))) if len(P) else None
+
+
+def _plane_curve_extremes(ob, P, sd, o, n):
+    """The exact min and max of a curve's distance to the plane (Alias: 0 where the curve crosses it), put in place
+    of the nearest samples."""
+    from .curveedit import world
+    crv = world(ob)
+    U = curve_samples(crv)[0]
+    if len(U) != len(P) or len(P) < 2:
+        return P, sd
+    P, sd = P.copy(), sd.copy()
+    f = lambda t: float((np.array(_sc().curve_eval(crv, float(t), 0)[0]) - o) @ n)
+    cross = np.nonzero(sd[:-1] * sd[1:] <= 0.0)[0]
+    if len(cross):                              # crosses the plane: bisect the first crossing to 0
+        i = int(cross[0])
+        a, b, fa = U[i], U[i + 1], sd[i]
+        for _ in range(60):
+            m = 0.5 * (a + b)
+            fm = f(m)
+            if (fm <= 0.0) == (fa <= 0.0):
+                a, fa = m, fm
+            else:
+                b = m
+        t = 0.5 * (a + b)
+        j = i if abs(sd[i]) <= abs(sd[i + 1]) else i + 1
+        P[j], sd[j] = np.array(_sc().curve_eval(crv, float(t), 0)[0]), f(t)
+    idx =[(int(np.argmax(np.abs(sd))), -1.0)]
+    if not len(cross):
+        idx.append((int(np.argmin(np.abs(sd))), 1.0))
+    for i, sign in idx:
+        lo, hi = U[max(i - 1, 0)], U[min(i + 1, len(U) - 1)]
+        t, _v = _golden(lambda x: sign * abs(f(x)), lo, hi)
+        for cand in (lo, hi):                   # the ends of the range (a curve end is often the extreme)
+            if sign * abs(f(cand)) < sign * abs(f(t)):
+                t = cand
+        if sign * abs(f(t)) < sign * abs(sd[i]):
+            P[i], sd[i] = np.array(_sc().curve_eval(crv, float(t), 0)[0]), f(t)
+    return P, sd
+
+
 def to_plane_data(context, live):
     """Object to Plane: distances of the object's samples to the plane, min / max / mean, comb."""
     ob = bpy.data.objects.get(live["inputs"][0])
@@ -436,6 +497,9 @@ def to_plane_data(context, live):
         return f"nothing to measure on {ob.name}"
     o, n, label = plane_of(context, live.get("plane"))
     sd = (P - o) @ n
+    mean = _plane_mean(ob, o, n)
+    if comb_kind == "CURVE":
+        P, sd = _plane_curve_extremes(ob, P, sd, o, n)
     Q = P - np.outer(sd, n)
     d = np.abs(sd)
     opts = dict(live["opts"])
@@ -443,7 +507,7 @@ def to_plane_data(context, live):
     comb = opts.get("comb", True)
     if comb_kind == "GRID":
         opts["comb"] = False
-    data, summary = deviation_data(context, P, Q, d, opts, _length(P) if comb_kind == "CURVE" else ext)
+    data, summary = deviation_data(context, P, Q, d, opts, _length(P) if comb_kind == "CURVE" else ext, mean=mean)
     if comb_kind == "GRID" and comb:
         _surface_comb(data, P, Q, d, ext)
     data["summary"] = summary = f"{summary} (to the {label})"
@@ -1037,6 +1101,9 @@ class SURFCORE_OT_object_to_plane(_DeviationShow, bpy.types.Operator):
     bl_label = "Object to Plane"
     bl_options = {'REGISTER', 'UNDO'}
     show_mean: BoolProperty(name="Show Mean", default=True, description="Alias: on")
+    pick: bpy.props.EnumProperty(name="Pick", default="ALL", description="Which picked objects are measured (Alias)",
+                                 items=[("ALL", "All", ""), ("CURVES", "Curves", ""), ("SURFACES", "Surfaces", ""),
+                                        ("MESHES", "Meshes", "")])
 
     def execute(self, context):
         from . import is_surface
@@ -1044,8 +1111,11 @@ class SURFCORE_OT_object_to_plane(_DeviationShow, bpy.types.Operator):
         from .prompts import _picked_inputs
         picked = _picked_inputs(context)
         planes = [o for o in picked if o.get("sc_construction") == "PLANE"]
+        kinds = {"CURVES": (True, False, False), "SURFACES": (False, True, False), "MESHES": (False, False, True)}
+        want_c, want_s, want_m = kinds.get(self.pick, (True, True, True))
         obs = [o for o in picked if o.get("sc_construction") is None and not o.get("sc_display")
-               and (is_sc_curve(o) or is_surface(o) or o.type == 'MESH')]
+               and ((want_c and is_sc_curve(o)) or (want_s and is_surface(o))
+                    or (want_m and o.type == 'MESH' and not is_sc_curve(o) and not is_surface(o)))]
         if not obs:
             self.report({'INFO'}, "Object to Plane: pick curves, surfaces or meshes (and a construction plane)")
             return {'CANCELLED'}

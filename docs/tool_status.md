@@ -1,18 +1,18 @@
 # Surfcore tool status
 
-Every tool of the Alias-style palette and the foundations, 255 in all, as of **v0.299.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
+Every tool of the Alias-style palette and the foundations, 255 in all, as of **v0.300.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
 
 ![status of all tools](status/summary.svg)
 
 | Scale | Meaning | Tools |
 |---|---|---|
-| 🟢 | Built and checked | 128 |
-| 🟩 | Prototype, smoke-tested | 67 |
+| 🟢 | Built and checked | 129 |
+| 🟩 | Prototype, smoke-tested | 66 |
 | 🟨 | Built, not in the catalogue | 0 |
 | 🟧 | Partly built | 59 |
 | 🟥 | Not built | 1 |
 
-138 tools are compared with Alias 2027 (the reference data is in [alias_check](../alias_check)).
+143 tools are compared with Alias 2027 (the reference data is in [alias_check](../alias_check)).
 
 Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) · [Curves](#curves) · [Keypoint Curves](#keypoint-curves) · [Blend Curves](#blend-curves) · [Curve Edit](#curve-edit) · [Object Edit](#object-edit) · [Surfaces](#surfaces) · [Surface Edit](#surface-edit) · [Mesh](#mesh) · [Construction](#construction) · [Locators](#locators) · [Evaluate](#evaluate)
 
@@ -386,9 +386,9 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟢 | Surface to Surface | 0.284.0 | [LOCATORS_2027.md](../alias_check/LOCATORS_2027.md) | Deviation locators Curve to Curve, Curve to Surface, Surface to Surface: compared with Alias 2027.1 in v0.284.0 (alias_check/LOCATORS_2027.md: Alias' Min/Max locators over the MCP on two cubic curves, a degree-2 bump and a bilinear surface): min and max equal Alias' to 1e-6 ... |
 | 🟢 | Curve to Surface | 0.284.0 | [LOCATORS_2027.md](../alias_check/LOCATORS_2027.md) | Deviation locators Curve to Curve, Curve to Surface, Surface to Surface: compared with Alias 2027.1 in v0.284.0 (alias_check/LOCATORS_2027.md: Alias' Min/Max locators over the MCP on two cubic curves, a degree-2 bump and a bilinear surface): min and max equal Alias' to 1e-6 ... |
 | 🟩 | Mesh to Surface | 0.149.0 |  | Mesh to Surface deviation (v0.149.0, diagnose.py, palette Locators after Curve to Surface): deviation from the picked mesh's vertices (a scan; thinned evenly above 20 000) to the picked surface, its trim respected; min / max / mean marks and whiskers at the vertices; a live ... |
-| 🟩 | Object to Plane | 0.147.0 |  | Object to Plane (v0.147.0, diagnose.py, palette Locators after Curve to Surface; Alias' tool clip: "Adds a measurement showing the minimum and maximum deviation between a construction plane and a curve, surface, or mesh ... labeling the minimum, maximum, and mean ... a ... |
-| 🟧 | Curve Curvature | 0.105.0 |  | Surface and Curve Continuity, Highlights (zebra), Curvature (combs), Gap Check. Zebra: see Diagnostic Shade > Horizontal/Vertical. Gap Check v0.105.0 (Alias 2025+: "uses a guide curve to measure the gap between surfaces, and then displays the maximum and minimum gap values on ... |
-| 🟧 | Gap Check | 0.105.0 |  | Surface and Curve Continuity, Highlights (zebra), Curvature (combs), Gap Check. Zebra: see Diagnostic Shade > Horizontal/Vertical. Gap Check v0.105.0 (Alias 2025+: "uses a guide curve to measure the gap between surfaces, and then displays the maximum and minimum gap values on ... |
+| 🟢 | Object to Plane | 0.300.0 | [OBJECT_TO_PLANE_2027.md](../alias_check/OBJECT_TO_PLANE_2027.md) | Object to Plane (v0.147.0, diagnose.py, palette Locators after Curve to Surface; Alias' tool clip: "Adds a measurement showing the minimum and maximum deviation between a construction plane and a curve, surface, or mesh ... labeling the minimum, maximum, and mean ... a ... |
+| 🟧 | Curve Curvature | 0.105.0 | [GAP_CHECK_2027.md](../alias_check/GAP_CHECK_2027.md) | Surface and Curve Continuity, Highlights (zebra), Curvature (combs), Gap Check. Zebra: see Diagnostic Shade > Horizontal/Vertical. Gap Check v0.105.0 (Alias 2025+: "uses a guide curve to measure the gap between surfaces, and then displays the maximum and minimum gap values on ... |
+| 🟧 | Gap Check | 0.105.0 | [GAP_CHECK_2027.md](../alias_check/GAP_CHECK_2027.md) | Surface and Curve Continuity, Highlights (zebra), Curvature (combs), Gap Check. Zebra: see Diagnostic Shade > Horizontal/Vertical. Gap Check v0.105.0 (Alias 2025+: "uses a guide curve to measure the gap between surfaces, and then displays the maximum and minimum gap values on ... |
 
 </details>
 
@@ -402,8 +402,8 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 |---|---|---|---|---|
 | 🟧 | Surface Continuity | 0.145.0 | [DIAGNOSTICS_2027.md](../alias_check/DIAGNOSTICS_2027.md) | Curve to Curve / Curve to Surface / Surface to Surface deviation and Surface / Curve Continuity (v0.92.0, diagnose.py; option names and defaults read in Alias, alias_check/DIAGNOSTICS_2027.md): deviation locators with min / max / mean labels (Show Min. / Max. on, Mean off) ... |
 | 🟧 | Curve Continuity | 0.145.0 | [DIAGNOSTICS_2027.md](../alias_check/DIAGNOSTICS_2027.md) | Curve to Curve / Curve to Surface / Surface to Surface deviation and Surface / Curve Continuity (v0.92.0, diagnose.py; option names and defaults read in Alias, alias_check/DIAGNOSTICS_2027.md): deviation locators with min / max / mean labels (Show Min. / Max. on, Mean off) ... |
-| 🟧 | Highlights | 0.105.0 |  | Surface and Curve Continuity, Highlights (zebra), Curvature (combs), Gap Check. Zebra: see Diagnostic Shade > Horizontal/Vertical. Gap Check v0.105.0 (Alias 2025+: "uses a guide curve to measure the gap between surfaces, and then displays the maximum and minimum gap values on ... |
-| 🟧 | Curvature | 0.105.0 |  | Surface and Curve Continuity, Highlights (zebra), Curvature (combs), Gap Check. Zebra: see Diagnostic Shade > Horizontal/Vertical. Gap Check v0.105.0 (Alias 2025+: "uses a guide curve to measure the gap between surfaces, and then displays the maximum and minimum gap values on ... |
+| 🟧 | Highlights | 0.105.0 | [GAP_CHECK_2027.md](../alias_check/GAP_CHECK_2027.md) | Surface and Curve Continuity, Highlights (zebra), Curvature (combs), Gap Check. Zebra: see Diagnostic Shade > Horizontal/Vertical. Gap Check v0.105.0 (Alias 2025+: "uses a guide curve to measure the gap between surfaces, and then displays the maximum and minimum gap values on ... |
+| 🟧 | Curvature | 0.105.0 | [GAP_CHECK_2027.md](../alias_check/GAP_CHECK_2027.md) | Surface and Curve Continuity, Highlights (zebra), Curvature (combs), Gap Check. Zebra: see Diagnostic Shade > Horizontal/Vertical. Gap Check v0.105.0 (Alias 2025+: "uses a guide curve to measure the gap between surfaces, and then displays the maximum and minimum gap values on ... |
 | 🟩 | Dynamic Section | 0.104.0 |  | Deviation, Dynamic Section, Check Model, Deviation Map. v0.104.0: they respect trims. Dynamic Section keeps only the parts of each section on the trimmed surface (the ends found on the trim boundary); Deviation and Deviation Map sample the measured surface inside its trim and ... |
 | 🟧 | Min/Max Curvature | 0.284.0 | [LOCATORS_2027.md](../alias_check/LOCATORS_2027.md) | Min/Max Curvature and Mass Properties (v0.36.0): curvature extremes of curves and surfaces (principal curvatures on a grid) with locators there; length, trimmed area, centroid and enclosed volume (text 'Surfcore Mass Properties'). v0.284.0: the curve length is exact ... |
 | 🟧 | Mass Properties | 0.284.0 | [LOCATORS_2027.md](../alias_check/LOCATORS_2027.md) | Min/Max Curvature and Mass Properties (v0.36.0): curvature extremes of curves and surfaces (principal curvatures on a grid) with locators there; length, trimmed area, centroid and enclosed volume (text 'Surfcore Mass Properties'). v0.284.0: the curve length is exact ... |

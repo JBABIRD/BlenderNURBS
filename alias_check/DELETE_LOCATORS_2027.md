@@ -20,6 +20,7 @@ invisible over the API.
    and the invisible picked one stayed too, unpicked.
    (The same option run through `alias_api.execute` deleted nothing and unpicked everything: the command
    started from the API apparently drops the picks first. Use the menu for this test.)
+3. Exclude Invisible Locators off (Delete Active Locators off): the hidden locators were deleted too.
 
 Not tested: locators on a layer set to Reference (Exclude Layer Reference States).
 
