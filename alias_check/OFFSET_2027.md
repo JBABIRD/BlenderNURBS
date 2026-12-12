@@ -430,3 +430,28 @@ once, the tolerance changed in its window; restored to 0.1). Offline study (help
   tolerance, or knots are removed later.
 - Close break pairs keep a constant gap in t per curve (curve 6: 0.000945 twice, curve 7: 0.000887).
 Surfcore's halving gets 19 of the 32 span counts (the agent's first-failing bisection 20): unchanged.
+
+## Offset Plane on a non-planar curve (Alias 2027.1, 2026-12-12; UI in a Top window, results over the MCP)
+
+Curve `ofn`: cubic, real knots 0 1 2 3, CVs (60,-30,0) (80,-10,15) (105,-60,-10) (130,0,20) (150,-40,5)
+(160,-20,-15) mm; Curve & COS Offset defaults (Automatic, 5 mm, tolerance 0.1 mm, Min. Span Length 0.1) and the
+Offset Plane section of the control window: X / Y / Z / View / Picked / Auto (Auto selected by default) with the
+buttons Refresh Vector and Retain Vector. The result "offset" in "Offset_Group" is updated live when the plane
+changes (Auto Update on).
+- Z: 15 spans, knots 0 .. 3.0483641; start CV (56.464466,-26.464466,0), end (155.527864,-17.763932,-15): the ends
+  moved exactly 5 mm within the horizontal plane (z kept).
+- Y: 11 spans, knots 0 .. 2.8335065; start (63,-30,-4), end (155.527864,-20,-17.236068): 5 mm within the XZ plane.
+- X: the curve folds back as seen along X: five pieces split at the cusps (offset .. offset#5).
+- Auto: 14 spans, start (63.378977,-30.65951,-3.625957), end (156.189714,-21.129127,-18.03427): 5 mm, but the
+  plane is not fixed (the normal t x d is (-0.391,0.770,-0.505) at the start, (-0.556,0.710,0.433) at the end);
+  not the principal normal; rule not found.
+(All CVs: dev data in the smoke test "Offset plane 3D Alias".)
+
+Surfcore before v0.292.0 offset along n x t without making it a unit vector, so the offset was shorter than 5 mm
+where the curve rises out of the plane (start 4.4 mm away, curve up to 2 mm from Alias'), and the tolerance was
+measured as the 3D distance to the original (wrong for a plane offset: up to 28 spans). v0.292.0: the unit
+in-plane direction, and the deviation measured from the exact offset when the curve leaves the plane: Z and Y start
+and end exactly as Alias, the curves within 0.11 / 0.06 mm of Alias' (16 / 12 spans against Alias' 15 / 11: the
+split positions, see above). Auto on a twisted curve still differs (Surfcore: the curve's best plane).
+
+Test objects deleted; Offset Plane set back to Auto; Pick > Object active.

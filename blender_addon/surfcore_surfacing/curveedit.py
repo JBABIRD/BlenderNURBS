@@ -690,6 +690,23 @@ class SURFCORE_OT_curve_extend(_Edit, bpy.types.Operator):
         return {'FINISHED'}
 
 
+def _side(n, t):
+    """The offset direction at a point: n x t made a unit vector, so the offset is the full distance within the plane
+    square to n also where the curve leaves that plane (Offset Plane X / Y / Z / View / Picked on a 3D curve; Alias
+    2027.1: 5 mm in the plane, alias_check/OFFSET_2027.md). For a curve lying in that plane n x t is a unit vector
+    already."""
+    w = np.cross(n, t)
+    L = float(np.linalg.norm(w))
+    return w / L if L > 1e-300 else w
+
+
+def _tangent(crv, u):
+    """Unit tangent of a curve at u."""
+    t = np.asarray(_sc().curve_eval(crv, float(u), 1)[1], dtype=np.float64)
+    L = float(np.linalg.norm(t))
+    return t / L if L > 1e-300 else t
+
+
 def offset_fit(crv, dist, normal, tol, nseg=6, mode="AUTOMATIC", degree=3, spans=1, max_spans=False, piece=None):
     """Planar offset as Alias' Curve & COS Offset (Automatic), alias_check/OFFSET_2027.md. Each span of the
     result covers a parameter interval of the original (its 'breaks', at first the original's knots); it is
@@ -727,7 +744,7 @@ def offset_fit(crv, dist, normal, tol, nseg=6, mode="AUTOMATIC", degree=3, spans
         t = np.asarray(d1, dtype=np.float64)
         t = t / np.linalg.norm(t)
         p = np.asarray(p, dtype=np.float64)
-        return p, p + dist * np.cross(n, t)
+        return p, p + dist * _side(n, t)
 
     def fit(breaks):
         ns = max(nseg, 2 * rdeg)        # Alias 2027.1: 2 x degree samples per span (degree 3: 6, degree 5: 10)
@@ -755,7 +772,7 @@ def offset_fit(crv, dist, normal, tol, nseg=6, mode="AUTOMATIC", degree=3, spans
         devs = []
         for j in range(len(ku) - 1):
             worst = 0.0
-            if piece is not None:             # distance to the exact offset piece (a dense polyline)
+            if poly:                          # distance to the exact offset (a dense polyline)
                 lo, hi = breaks[j], breaks[j + 1]
                 mg = 0.05 * (hi - lo)
                 E = np.array([exact(u)[1] for u in np.linspace(max(a, lo - mg), min(b, hi + mg), 241)])
@@ -763,7 +780,7 @@ def offset_fit(crv, dist, normal, tol, nseg=6, mode="AUTOMATIC", degree=3, spans
                 ee = np.maximum(np.einsum("ij,ij->i", ed, ed), 1e-300)
             for u in np.linspace(ku[j], ku[j + 1], 25):
                 p = np.array(sc.curve_eval(res, float(u), 0)[0])
-                if piece is not None:
+                if poly:
                     tt = np.clip(np.einsum("ij,ij->i", p - e0, ed) / ee, 0.0, 1.0)
                     worst = max(worst, float(np.min(np.linalg.norm(e0 + tt[:, None] * ed - p, axis=1))))
                     continue
@@ -772,6 +789,9 @@ def offset_fit(crv, dist, normal, tol, nseg=6, mode="AUTOMATIC", degree=3, spans
             devs.append(worst)
         return res, devs
 
+    # a curve leaving the offset plane (Offset Plane X / Y / Z ... on a 3D curve): the offset is not at the distance from
+    # the original in 3D, so the fit is measured from the exact offset, as for a piece between cusps
+    poly = piece is not None or max(abs(float(np.dot(_tangent(crv, u), n))) for u in np.linspace(a, b, 64)) > 1e-7
     rdeg = deg
     breaks = sorted(set(float(x) for x in crv[1][deg:len(crv[1]) - deg]))
     if piece is not None:
@@ -866,7 +886,7 @@ def _offset_crossing(crv, dist, normal, A, B, m=400):
         out = []
         for u in ts:
             p, d1 = (np.asarray(x, dtype=np.float64) for x in sc.curve_eval(crv, float(u), 1)[:2])
-            out.append(p + dist * np.cross(n, d1 / np.linalg.norm(d1)))
+            out.append(p + dist * _side(n, d1))
         return np.array(out)
 
     ta, tb = np.linspace(A[0], A[1], m + 1), np.linspace(B[0], B[1], m + 1)
@@ -944,7 +964,7 @@ def offset_cv_mode(crv, dist, normal, rel_tol=1e-4, max_iter=500):
         p, d1 = sc.curve_eval(crv, float(u), 1)[:2]
         t = np.asarray(d1, dtype=np.float64)
         t = t / np.linalg.norm(t)
-        return np.asarray(p, dtype=np.float64), t, np.cross(n, t)
+        return np.asarray(p, dtype=np.float64), t, _side(n, t)
 
     Q = P0.copy()
     for i in range(m):
@@ -1189,7 +1209,7 @@ def _exact_offset_meet(CA, CB, u, v, d, nrm, iters=40):
 
     def op(c, t):
         p, dt = [np.array(x) for x in sc.curve_eval(c, t, 1)[:2]]
-        return p + d * np.cross(n, dt / np.linalg.norm(dt))
+        return p + d * _side(n, dt)
 
     for _ in range(iters):
         r = op(CA, u) - op(CB, v)
