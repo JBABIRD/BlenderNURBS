@@ -3055,6 +3055,7 @@ class SURFCORE_OT_curve_trim(_Edit, bpy.types.Operator):
             k = _piece_at(ranges, lo + 0.5 * (a + b) * (hi - lo))
             pieces, ranges = [pieces[k]], [ranges[k]]
         made = []
+        pieces = [_map_knots(pc, *rg) for pc, rg in zip(pieces, ranges)]     # Alias: the original parameters
         for i, (pc, rg) in enumerate(zip(pieces, ranges)):
             if i == 0 and not self.keep_originals:
                 replace_curve(o, pc)
@@ -3156,6 +3157,9 @@ class SURFCORE_OT_curve_trim(_Edit, bpy.types.Operator):
                     several += 1
                 pieces, ranges = [pieces[i] for i in ks], [ranges[i] for i in ks]
             mine = []
+            # Alias 2027.1 (alias_check/CURVE_TRIM_2027.md): each piece keeps the original parameters (u0 .. u1 of
+            # the source), unlike Curve Section's pieces, which start at 0
+            pieces = [_map_knots(pc, *rg) for pc, rg in zip(pieces, ranges)]
             for i, (pc, rg) in enumerate(zip(pieces, ranges)):
                 if i == 0 and not self.keep_originals:
                     replace_curve(o, pc)
@@ -3322,14 +3326,14 @@ def update_trim_build(ob, spec):
         bounds = [lo] + cuts + [hi]
         ranges = list(zip(bounds, bounds[1:]))
         k = _piece_at(ranges, lo + 0.5 * (a + b) * (hi - lo))
-        replace_curve(ob, pieces[k])
+        replace_curve(ob, _map_knots(pieces[k], *ranges[k]))
         set_piece_cos(ob, src, ranges[k])
         return
     _us, pieces, ranges = trim_pieces(src, cutters, spec.get("view"), spec.get("tol", 1e-5), spec.get("plane"))
     if not pieces:
         raise ValueError("the curves no longer cross")
     k = _piece_at(ranges, spec["keep_param"])
-    replace_curve(ob, pieces[k])
+    replace_curve(ob, _map_knots(pieces[k], *ranges[k]))
     set_piece_cos(ob, src, ranges[k])
 
 

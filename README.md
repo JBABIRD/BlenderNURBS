@@ -5,7 +5,7 @@ names, option defaults, picking and mouse behaviour, so that Class-A style model
 like in Alias. Alias is used only as a reference (results compared side by side); no Alias code or
 files are part of this project.
 
-Status: v0.289.0, Windows x64. Many tools are compared with Alias 2027.1 result by result (CVs,
+Status: v0.290.0, Windows x64. Many tools are compared with Alias 2027.1 result by result (CVs,
 knots, degrees and spans read from both programs; the reference values are in `alias_check/`).
 
 - **Curves:** CV / EP, keypoint curves (lines, arcs, circles, rectangles ...), sketch, text, curve
