@@ -180,6 +180,32 @@ def _world_border(ob, disp):
     return co, pairs
 
 
+def _border_ready(ob, disp):
+    """Is the surface's world border cached and current?"""
+    c = _world_borders.get(ob.as_pointer())
+    if c is None:
+        return False
+    me = disp.data
+    return c[0] == (_generation[0], disp.as_pointer(), me.as_pointer(), len(me.vertices))
+
+
+def _near_on_screen(items, region, rv3d, m, radius):
+    """The (surface, display) pairs whose display's bounding box, projected, reaches within `radius` pixels of the
+    mouse `m` (a box partly behind the viewer counts as near)."""
+    if not items:
+        return []
+    C = np.empty((len(items), 8, 3))
+    for i, (_ob, disp) in enumerate(items):
+        M = np.array(disp.matrix_world, dtype=np.float64)
+        C[i] = np.array(disp.bound_box, dtype=np.float64) @ M[:3, :3].T + M[:3, 3]
+    xy = _to_screen(region, rv3d, Matrix.Identity(4), C.reshape(-1, 3)).reshape(len(items), 8, 2)
+    behind = np.isnan(xy).any(axis=(1, 2))
+    lo = np.nanmin(np.where(np.isnan(xy), np.inf, xy), axis=1)
+    hi = np.nanmax(np.where(np.isnan(xy), -np.inf, xy), axis=1)
+    near = behind | ((lo <= m + radius).all(1) & (hi >= m - radius).all(1))
+    return [items[i] for i in np.nonzero(near)[0]]
+
+
 _warm = {"names": set(), "all": False, "scheduled": False}
 
 
@@ -239,12 +265,27 @@ def _border_hits(context, mouse, accept, radius, region, rv3d):
     m = np.array(mouse, dtype=np.float64)
     obs, pts, segs, owner_of = [], [], [], []
     base = 0
+    pending = []
     for ob in context.visible_objects:
         if not is_surface(ob) or not accept(ob):
             continue
         disp = display_child(ob)
         if disp is None or not disp.visible_get() or disp.type != 'MESH':
             continue
+        if not _border_ready(ob, disp):
+            pending.append((ob, disp))
+            continue
+        co, pairs = _world_border(ob, disp)
+        if not len(pairs):
+            continue
+        pts.append(co)
+        segs.append(pairs + base)
+        owner_of.append(np.full(len(pairs), len(obs), np.int32))
+        obs.append(ob)
+        base += len(co)
+    # borders not made yet (the first click after a load or an import, before the background fill is done): only
+    # the surfaces whose display box reaches the mouse on screen (a click on 40000 faces cost 9 s otherwise)
+    for ob, disp in _near_on_screen(pending, region, rv3d, m, radius):
         co, pairs = _world_border(ob, disp)
         if not len(pairs):
             continue
