@@ -447,8 +447,12 @@ class SURFCORE_OT_curve_rebuild(_Edit, bpy.types.Operator):
         ("REDUCE", "Reduce spans", "Remove knots while the curve stays within the tolerance"),
         ("DEL_MULTI", "Del multi-knots", "Repeated interior knots become simple"),
         ("UNIFORM", "Uniform knots", "Even knot spacing (and optionally new spans and degree)"),
-        ("MATCH", "Match knots", "The degree and knot spacing of the last picked curve (the others are rebuilt)")],
+        ("MATCH", "Match knots", "The degree and knot values of a reference curve: pick the curves, Enter, then "
+                                 "the reference (as Alias); with no reference named the last picked curve is it")],
         default="REDUCE")
+    reference: StringProperty(default="", options={'HIDDEN', 'SKIP_SAVE'},
+                              description="Match knots: name of the curve whose knots the others take (Alias' "
+                                          "second pick, after Go)")
     tolerance: FloatProperty(name="Tolerance", default=0.001, min=0.0, unit='LENGTH', precision=4,
                              description="Largest change of the curve (Alias default 1 mm)")
     change_cvs: BoolProperty(name="Change Number of CVs", default=False)
@@ -461,6 +465,21 @@ class SURFCORE_OT_curve_rebuild(_Edit, bpy.types.Operator):
         ("RELATIVE", "Relative", "At most Max Spans Factor times the curve's spans"),
         ("ABSOLUTE", "Absolute", "At most Max Spans Factor spans")])
     max_spans_factor: FloatProperty(name="Max Spans Factor", default=5.0, min=1.0, max=1000.0)
+
+    def sc_then_pick(self, context):
+        """The pick wait's second step (prompts._prepare): after Enter, Match knots waits for the reference curve and
+        runs when it is picked, as Alias 2027.1 ("Select a curve from which to get the knots/parameterization for
+        rebuild."). None: no second step."""
+        if self.rebuild_type == "MATCH" and not self.reference:
+            return "pick the curve from which to get the knots / parameterization for the rebuild"
+        return None
+
+    def sc_second_picked(self, context, ob):
+        from .curves import is_sc_curve
+        if is_sc_curve(ob):
+            self.reference = ob.name
+            return True
+        return False
 
     def draw(self, context):
         lay = self.layout
@@ -486,10 +505,20 @@ class SURFCORE_OT_curve_rebuild(_Edit, bpy.types.Operator):
             return {'CANCELLED'}
         ref = None
         if self.rebuild_type == "MATCH":
-            if len(cs) < 2:
-                self.report({'WARNING'}, "Match knots: pick the curves to rebuild, then the curve whose knots they take")
+            rob = bpy.data.objects.get(self.reference) if self.reference else None
+            if rob is not None:          # Alias 2027.1: the curves, Go, then the reference (alias_check/REBUILD_2027.md)
+                cs = [o for o in cs if o != rob]
+                if not cs:
+                    self.report({'WARNING'}, "Match knots: pick the curves to rebuild, Enter, then the curve whose "
+                                             "knots they take")
+                    return {'CANCELLED'}
+                ref = world(rob)
+            elif len(cs) < 2:
+                self.report({'WARNING'}, "Match knots: pick the curves to rebuild, Enter, then the curve whose knots "
+                                         "they take")
                 return {'CANCELLED'}
-            ref, cs = world(cs[-1]), cs[:-1]
+            else:
+                ref, cs = world(cs[-1]), cs[:-1]
         made, msgs = [], []
         for o in cs:
             c = world(o)

@@ -168,3 +168,28 @@ of 7) and returned an open 13-span curve that did not even close (from (0,0,0) t
 counted 13 too. v0.204.0: curveedit.uniform_rebuild_periodic (periodic result, integer knots, Alias' anchor, the
 dense least-squares fit: 0.41 / 0.16 mm from Alias' CVs, 7 spans gives the curve back) and periodic_spans (the
 period's spans) for the default and for Curvature's limit. Smoke test.
+
+## Non-planar curve, Curvature and Match knots (Alias 2027.1, 2026-12-12; UI in a Top window, results over the MCP)
+
+Curve `rbn`: cubic, real knots 0 1 2 3, CVs (60,-30,0) (80,-10,15) (105,-60,-10) (130,0,20) (150,-40,5) (160,-20,-15) mm.
+
+Curvature (Max Spans Relative, factor 5):
+- tol 1: 8 spans, knots 0 .525765 .9414722 1.2465675 1.5619019 1.8904761 2.1334168 2.4735724 3
+- tol 0.5: 11 spans, knots 0 .3170449 .5276063 .9404996 1.2435298 1.5567297 1.7325176 1.8839864 2.0037104
+  2.1392825 2.4771357 3
+Surfcore: the same knots and CVs (5e-7 mm): the rule found on the planar curve holds in 3D.
+
+Match knots: the picking order is: pick the curves to rebuild ("Select/deselect curve(s) to rebuild or GO button."),
+Go, then "Select a curve from which to get the knots/parameterization for rebuild."; picking the reference curve
+runs the rebuild at once ("\"Match knots\" rebuild completed. Recalculate or choose next curve."). Reference `rbr`:
+cubic, real knots 0 .5 2 5, planar CVs (60,-90) (75,-70) (100,-100) (125,-75) (145,-95) (160,-80). Result
+rebuildCurve: knots 0 .5 2 5 (the reference's values, not mapped onto rbn's 0 .. 3), CVs (60,-30,0)
+(65.971052,-22.351657,4.95987) (87.514214,-28.397738,9.196959) (118.728456,-32.054336,-7.58121)
+(140.85191,-19.096211,28.12993) (160,-20,-15). Surfcore's match_knots: the same (4e-7 mm).
+
+Surfcore v0.291.0: Match knots waits for the reference after Enter as Alias (a second pick step in the pick wait,
+prompts._second_step; the picked reference runs the tool); scripts name it in the hidden `reference` option or pick
+it last as before. Tested in the live Blender (invoke with one curve picked, the reference picked, timer events:
+the rebuild ran with Alias' result); the real mouse click not tested. Smoke test "Rebuild 3D Alias".
+
+Test objects deleted; Rebuild Type set back to Reduce spans, Tolerance 1; Pick > Object active.

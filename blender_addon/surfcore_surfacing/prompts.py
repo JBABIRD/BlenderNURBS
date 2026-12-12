@@ -27,7 +27,8 @@ NEEDS = {
     "surfcore.combine_curves": (2, 0, True, "one 3D curve from two planar curves drawn in two views",
                                 "pick the two curves (plan and elevation, for instance)"),
     "surfcore.curve_rebuild": (1, 0, False, "fewer spans within the tolerance, or even knots (Alias Rebuild Curve)",
-                              "pick one or more curves; Enter: rebuild"),
+                              "pick one or more curves; Enter: rebuild (Match knots: then pick the curve whose "
+                              "knots they take)"),
     "surfcore.curve_project_tangent": (1, 1, True, "the curve end tangent into the surface's tangent plane",
                                        "pick the curve, then the surface it ends on"),
     "surfcore.curve_planarize": (1, 0, False, "the CVs onto a plane (Lock Ends: the ends stay)",
@@ -617,6 +618,20 @@ def _options_box(cls):
     return cls
 
 
+def _second_step(op, context):
+    """Start a tool's second pick step when it has one (op.sc_then_pick returns its prompt; Alias asks for one more
+    input after Go, e.g. Rebuild Curve > Match knots' reference curve): the objects picked so far are the first
+    input, the next picked object (op.sc_second_picked accepts it) runs the tool. False: no second step."""
+    then = getattr(op, "sc_then_pick", None)
+    text = then(context) if then is not None else None
+    if not text:
+        return False
+    op._sc_first = {((o.parent or o) if o.get("sc_display") else o).name for o in context.selected_objects}
+    op._sc_then = text
+    set_status(context, f"{op.bl_label}: {text}.   Esc: cancel")
+    return True
+
+
 def _prepare(cls):
     """Give a tool the Alias start: show what it needs in the status bar and wait for the picks.
 
@@ -646,12 +661,15 @@ def _prepare(cls):
         from .surftools import _keep_extra
         _keep_extra.clear()
         ok, _exact = satisfied(idn, context)
+        self._sc_first = None
         if ok:                                  # the right objects are already picked
-            return self.execute(context)
+            if not _second_step(self, context):
+                return self.execute(context)
         _session["id"] += 1
         self._sc_sid = _session["id"]
         waiting["tool"] = idn
-        set_status(context, prompt_text(self.bl_label, idn, context))
+        if self._sc_first is None:
+            set_status(context, prompt_text(self.bl_label, idn, context))
         context.window_manager.modal_handler_add(self)
         return {'RUNNING_MODAL'}
 
@@ -668,6 +686,19 @@ def _prepare(cls):
         if event.type == 'ESC' and event.value == 'PRESS':
             set_status(context, None)
             return {'CANCELLED'}
+        first = getattr(self, "_sc_first", None)
+        if first is not None:                   # the second step: the next picked object completes the input
+            if ctrl_click_adds(context, event):
+                _redraw_views(context)
+            for o in context.selected_objects:
+                o = (o.parent or o) if o.get("sc_display") else o
+                if o.name not in first and self.sc_second_picked(context, o):
+                    set_status(context, None)
+                    return self.execute(context)
+            if event.type in {'RET', 'NUMPAD_ENTER', 'SPACE'} and event.value == 'PRESS':
+                self.report({'INFO'}, f"{self.bl_label}: {self._sc_then}")
+                return {'RUNNING_MODAL'}
+            return {'PASS_THROUGH'}
         if ctrl_click_adds(context, event):
             set_status(context, prompt_text(self.bl_label, idn, context))
             _redraw_views(context)
@@ -681,6 +712,8 @@ def _prepare(cls):
         if ready:
             if not ok:
                 self.report({'INFO'}, prompt_text(self.bl_label, idn, context).split("   Esc")[0])
+                return {'RUNNING_MODAL'}
+            if _second_step(self, context):     # Alias: after Go the tool asks for one more input
                 return {'RUNNING_MODAL'}
             set_status(context, None)
             return self.execute(context)
