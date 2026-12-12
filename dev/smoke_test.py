@@ -3549,11 +3549,30 @@ def t_groups():
     grouped = g is not None and pk.top_group(b) is g and g.get("sc_group") and len(g.children) == 2
     members = {o.name for o in pk.group_members(g)} if g else set()
     gname = g.name if g else ""
+    sel1 = [a.select_get(), b.select_get()]
     pick([a])
     r2 = bpy.ops.surfcore.ungroup()
     ctx.view_layer.update()
+    sel2 = [a.select_get(), b.select_get()]
     apart = a.parent is None and b.parent is None and bpy.data.objects.get(gname) is None
     still = np.allclose(np.array(a.matrix_world), np.array(wa)) and np.allclose(np.array(b.matrix_world), np.array(wb))
+    # Alias 2027.1 (alias_check/GROUP_2027.md): names node, node#2 ...; after Group of several objects and after
+    # Ungroup nothing is picked; a group made from one object stays picked
+    pick([a])
+    r4 = bpy.ops.surfcore.group()
+    g1 = a.parent
+    s4 = a.select_get()
+    pick([b])
+    r5 = bpy.ops.surfcore.group()
+    g2 = b.parent
+    names = [g1.name if g1 else None, g2.name if g2 else None]
+    alias_names = (None not in names and "." not in names[0] + names[1]
+                   and names[1] == (names[0] if "#" not in names[0] else names[0].split("#")[0]) + "#"
+                   + str(int(names[0].split("#")[1]) + 1 if "#" in names[0] else 2))
+    gm.ungroup([x for x in (g1, g2) if x is not None])
+    check("Group / Ungroup picks and names as Alias: nothing picked after grouping two or after Ungroup, a one-object "
+          "group picked, names node / node#2", r4 == r5 == {'FINISHED'} and sel1 == [False, False]
+          and sel2 == [False, False] and s4 and alias_names, f"{sel1} {sel2} {s4} {names}")
     imp = sys.modules[M + ".importing"]
     outer = imp.new_group(ctx, "SMOKE_null_outer")
     inner = imp.new_group(ctx, "SMOKE_null_inner", outer)
