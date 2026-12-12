@@ -2,7 +2,7 @@
 <rect width='1216' height='278' rx='10' fill='#f6f8fa' stroke='#d0d7de'/>
 <text x='12' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='15' font-weight='600' fill='#1f2328'>Mesh</text>
 <text x='202' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='12' fill='#59636e'>25 tools</text>
-<g transform='translate(904,12)'><rect x='0.0' y='0' width='156.0' height='12' fill='#91cf60'><title>Prototype, smoke-tested: 13</title></rect><rect x='156.0' y='0' width='144.0' height='12' fill='#fc8d59'><title>Partly built: 12</title></rect></g>
+<g transform='translate(904,12)'><rect x='0.0' y='0' width='24.0' height='12' fill='#1a9850'><title>Built and checked: 2</title></rect><rect x='24.0' y='0' width='132.0' height='12' fill='#91cf60'><title>Prototype, smoke-tested: 11</title></rect><rect x='156.0' y='0' width='144.0' height='12' fill='#fc8d59'><title>Partly built: 12</title></rect></g>
 <g><title>NURBS to Mesh: Partly built, v0.47.0</title><rect x='12' y='34' width='232' height='40' rx='6' fill='#fc8d59'/>
 <text x='22' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a1400'>NURBS to Mesh</text>
 <text x='22' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.47.0</text></g>
@@ -18,9 +18,9 @@
 <g><title>Mesh Subset: Partly built, v0.47.0</title><rect x='972' y='34' width='232' height='40' rx='6' fill='#fc8d59'/>
 <text x='982' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a1400'>Mesh Subset</text>
 <text x='982' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.47.0</text></g>
-<g><title>Mesh Merge: Prototype, smoke-tested, v0.134.0</title><rect x='12' y='82' width='232' height='40' rx='6' fill='#91cf60'/>
-<text x='22' y='99' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Mesh Merge</text>
-<text x='22' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.134.0</text></g>
+<g><title>Mesh Merge: Built and checked, v0.297.0</title><rect x='12' y='82' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='22' y='99' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Mesh Merge</text>
+<text x='22' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.297.0 · Alias</text></g>
 <g><title>Mesh Cut: Prototype, smoke-tested, v0.134.0</title><rect x='252' y='82' width='232' height='40' rx='6' fill='#91cf60'/>
 <text x='262' y='99' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Mesh Cut</text>
 <text x='262' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.134.0</text></g>
@@ -51,9 +51,9 @@
 <g><title>Mesh Bridge: Prototype, smoke-tested, v0.141.0</title><rect x='12' y='178' width='232' height='40' rx='6' fill='#91cf60'/>
 <text x='22' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Mesh Bridge</text>
 <text x='22' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.141.0</text></g>
-<g><title>Mesh Weld Vertices: Prototype, smoke-tested, v0.134.0</title><rect x='252' y='178' width='232' height='40' rx='6' fill='#91cf60'/>
-<text x='262' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Mesh Weld Vertices</text>
-<text x='262' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.134.0</text></g>
+<g><title>Mesh Weld Vertices: Built and checked, v0.297.0</title><rect x='252' y='178' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='262' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Mesh Weld Vertices</text>
+<text x='262' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.297.0 · Alias</text></g>
 <g><title>Mesh Repair: Partly built, v0.47.0</title><rect x='492' y='178' width='232' height='40' rx='6' fill='#fc8d59'/>
 <text x='502' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a1400'>Mesh Repair</text>
 <text x='502' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.47.0</text></g>

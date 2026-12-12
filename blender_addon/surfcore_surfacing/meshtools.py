@@ -2500,6 +2500,10 @@ class SURFCORE_OT_mesh_weld_vertices(_MeshOp, bpy.types.Operator):
                 except RuntimeError:
                     pass
             total += n
+        for ob in ms:                           # Alias 2027.1: the meshes are no longer picked afterwards
+            ob.select_set(False)
+        from . import remember_selection
+        remember_selection(context.view_layer)
         self.report({'INFO'}, f"Mesh Weld Vertices: {total} vertices merged")
         return {'FINISHED'}
 

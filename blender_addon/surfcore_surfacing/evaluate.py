@@ -445,6 +445,7 @@ class SURFCORE_OT_mesh_merge(bpy.types.Operator):
         n = len(meshes)
         bpy.ops.object.join()
         ob = context.view_layer.objects.active
+        ob.select_set(False)                    # Alias 2027.1: nothing is picked afterwards
         from . import remember_selection
         remember_selection(context.view_layer)
         self.report({'INFO'}, f"Mesh Merge: {n} meshes in {ob.name}")
