@@ -1,6 +1,6 @@
 # Surfcore tool status
 
-Every tool of the Alias-style palette and the foundations, 255 in all, as of **v0.291.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
+Every tool of the Alias-style palette and the foundations, 255 in all, as of **v0.292.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
 
 ![status of all tools](status/summary.svg)
 
@@ -130,7 +130,7 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟢 | Circle |  |  | Circle: periodic, degree 5, 12 spans; matches Alias' CVs. |
 | 🟢 | New Curve on Surface | 0.251.0 | [NEW_COS_2027.md](../alias_check/NEW_COS_2027.md) | New Curve on Surface (v0.27.0): workspace tool; click points on a surface, Backspace, Enter. v0.251.0 (Alias 2027 help): middle click = the next point with the last point's U, right click = with its V (smoke test with the ray hit stubbed; the real mouse buttons not tested). ... |
 | 🟧 | Text... | 0.247.0 |  | Text (v0.54.0): the outlines of a text (Blender's default font) as closed cubic curves, exact from the font's Bezier outlines, at the 3D cursor; height and letter spacing options. Font choice: v0.247.0, installed fonts or Blender's own; not compared with Alias. |
-| 🟧 | Curve & COS Offset | 0.274.0 | [OFFSET_2027.md](../alias_check/OFFSET_2027.md) | Curve & COS Offset (v0.29.0, alias_check/OFFSET_2027.md): Alias' options Offset Distance 5 mm, Flip, Both Sides, Deviation Tolerance 0.1 mm; same degree and spans as Alias on two tests (1 and 6 spans), CVs within 0.2 mm on the 1-span test. v0.130.0: COS offset: a curve on ... |
+| 🟧 | Curve & COS Offset | 0.292.0 | [OFFSET_2027.md](../alias_check/OFFSET_2027.md) | Curve & COS Offset (v0.29.0, alias_check/OFFSET_2027.md): Alias' options Offset Distance 5 mm, Flip, Both Sides, Deviation Tolerance 0.1 mm; same degree and spans as Alias on two tests (1 and 6 spans), CVs within 0.2 mm on the 1-span test. v0.130.0: COS offset: a curve on ... |
 
 </details>
 

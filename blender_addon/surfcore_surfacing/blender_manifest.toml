@@ -1,7 +1,7 @@
 schema_version = "1.0.0"
 
 id = "surfcore_surfacing"
-version = "0.291.0"
+version = "0.292.0"
 name = "Surfcore Surfacing"
 tagline = "Class-A style NURBS surfacing: pick tools, marking menus, Align, blends, zebra, combs"
 maintainer = "surfcore contributors"
