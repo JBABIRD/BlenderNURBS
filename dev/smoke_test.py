@@ -3552,40 +3552,85 @@ def t_eval_curves():
 
 
 def t_curve_curvature():
-    """Curve Curvature locator (Alias: Locators): the comb of a circle arc R 50 mm, its smallest radius; it follows
-    the curve (scaled 2x: R 100); a line is straight; the radius threshold marks the samples outside it."""
-    arc = ce.new_curve(ctx, "SMOKE_cc_arc", sc.arc_three_points((50 * k, 0, 0), (50 * k * 0.7071067811865476,
-                                                                                50 * k * 0.7071067811865476, 0),
-                                                                (0, 50 * k, 0), 5, 2))
-    line = mk("cc_line", [(0, -20, 0), (100, -20, 0)], 1)
-    pick([arc, line])
-    seen = {o.name for o in bpy.data.objects}
-    r = bpy.ops.surfcore.curve_curvature('EXEC_DEFAULT')
-    locs = {json.loads(o["sc_locator"])["live"]["inputs"][0]: o for o in bpy.data.objects
-            if o.name not in seen and "sc_locator" in o}
-    da = json.loads(locs[arc.name]["sc_locator"]) if arc.name in locs else None
-    dl = json.loads(locs[line.name]["sc_locator"]) if line.name in locs else None
-    r0 = da and da["value"]["min_radius"]
+    """Curve Curvature locator (Alias: Locators), as measured in Alias 2027.1 (alias_check/CURVE_CURVATURE_2027.md):
+    21 samples even in parameter; Auto Scale: the longest tooth of a lone curve a quarter of its CV box (R 50 arc
+    12.5 mm, wave 24.84 mm at t 0.15, 2-span curve 30.0 mm at t 0.5, CV box 220 mm: 49.88 mm at t 0.15); curves
+    picked together share the smallest scale, a line counting 100 mm^2 (R 50 arc next to a line: 2.0 mm); Radius
+    16.0 mm and Unit Normal 15.625 mm on a lone R 25 arc; the locator follows the curve (R 50 -> 100); the radius
+    limit marks every sample outside; min R / max R labels; one inflection point on the wave."""
+    w = 0.7071067811865476
+    fmt = sys.modules[M + ".diagnose"]._fmt_r
+
+    def arc(name, R, x0=0.0):        # degree 5 (Surfcore keeps curves non-rational; Alias' arc is exact)
+        return ce.new_curve(ctx, "SMOKE_" + name, sc.arc_three_points(((x0 + R) * k, 0, 0), ((x0 + R * w) * k, R * w * k, 0),
+                                                                      (x0 * k, R * k, 0), 5, 2))
+
+    def run(obs, **kw):
+        pick(obs)
+        seen = {o.name for o in bpy.data.objects}
+        r = bpy.ops.surfcore.curve_curvature('EXEC_DEFAULT', **kw)
+        return r, {json.loads(o["sc_locator"])["live"]["inputs"][0]: json.loads(o["sc_locator"])
+                   for o in bpy.data.objects if o.name not in seen and "sc_locator" in o}
+
+    a50 = arc("cc_a50", 50)
+    a25 = arc("cc_a25", 25, 200)
+    line = mk("cc_line", [(0, -20, 0), (10, -20, 0)], 1)
+    wave = mk("cc_wave", [(80, 0, 0), (110, 40, 0), (150, -20, 0), (180, 20, 0)], 3)
+    two = mk("cc_two", [(0, -40, 0), (30, -10, 0), (60, -70, 0), (90, -20, 0), (120, -45, 0)], 3)
+    cvb = mk("cc_cvb", [(60, 300, 0), (0, 340, 0), (220, 340, 0), (160, 300, 0)], 3)
+    r, d = run([a50])
+    t_a50 = d[a50.name]["value"]["teeth"] if a50.name in d else []
+    _, d = run([wave])
+    t_wave = d[wave.name]["value"]["teeth"] if wave.name in d else []
+    _, d = run([two])
+    t_two = d[two.name]["value"]["teeth"] if two.name in d else []
+    _, d = run([cvb])
+    t_cvb = d[cvb.name]["value"]["teeth"] if cvb.name in d else []
+    _, d = run([a50, line])
+    t_pair = d[a50.name]["value"]["teeth"] if a50.name in d else []
+    _, d = run([a25], plot="RADIUS")
+    t_rad = d[a25.name]["value"]["teeth"] if a25.name in d else []
+    _, d = run([a25], plot="NORMAL")
+    t_nrm = d[a25.name]["value"]["teeth"] if a25.name in d else []
+    _, d = run([wave], show_min_radius=True, show_max_radius=True, inflection=True)
+    dw = d.get(wave.name, {})
+    tags = [t[1] for t in dw.get("tags", [])]
+    _, d = run([a50], show_min_radius=True, show_max_radius=True)
+    tags50 = [t[1] for t in d.get(a50.name, {}).get("tags", [])]
+    alias = (len(t_a50) == 21 and all(abs(x - 12.5) < 0.02 for x in t_a50) and len(t_wave) == 21
+             and abs(t_wave[3] - 24.84) < 0.1 and abs(t_two[10] - 30.0) < 0.05 and abs(t_cvb[3] - 49.88) < 0.15
+             and t_pair and all(abs(x - 2.0) < 0.005 for x in t_pair) and t_rad and abs(t_rad[0] - 16.0) < 0.02
+             and t_nrm and abs(t_nrm[0] - 15.625) < 0.02 and dw.get("value", {}).get("inflections") == 1
+             and any(t.startswith("min R = 28.3") for t in tags)
+             and "max R = infinite" in tags and len(dw.get("dots", [])) == 1 and "Start" in tags50 and "End" in tags50
+             and [abs(float(t.split("= ")[1]) - 50) < 0.05 for t in tags50 if " R = " in t] == [True, True]
+             and fmt(25.0) == "25.0" and fmt(8.49941) == "8.499")
     # live: the arc scaled 2x about the origin (its first CV is the object's origin, so move it too)
-    arc.scale = (2.0, 2.0, 2.0)
-    arc.location = arc.location * 2.0
-    ctx.view_layer.update()
-    sys.modules[M + ".measure"].update_locators(ctx, [arc.name])
-    r1 = json.loads(locs[arc.name]["sc_locator"])["value"]["min_radius"] if arc.name in locs else None
-    # threshold 60 .. 200 mm on the R 100 arc: nothing outside; 120 .. 200: everything outside
-    pick([arc])
+    pick([a50])
     seen = {o.name for o in bpy.data.objects}
-    bpy.ops.surfcore.curve_curvature('EXEC_DEFAULT', threshold=True, min_radius=120.0 * k, max_radius=200.0 * k)
-    t = [json.loads(o["sc_locator"]) for o in bpy.data.objects if o.name not in seen and "sc_locator" in o]
-    n_out = len(t[0].get("dots", [])) if t else -1
-    n_all = t[0]["value"]["samples"] if t else 0
-    ok = (r == {'FINISHED'} and r0 is not None and abs(r0 - 50) < 0.05 and r1 is not None and abs(r1 - 100) < 0.1
-          and dl is not None and dl["value"]["min_radius"] is None and len(da["segs"]) > 50 and n_out == n_all > 0)
+    bpy.ops.surfcore.curve_curvature('EXEC_DEFAULT')
+    loc = [o for o in bpy.data.objects if o.name not in seen and "sc_locator" in o][0]
+    r0 = json.loads(loc["sc_locator"])["value"]["min_radius"]
+    a50.scale = (2.0, 2.0, 2.0)
+    a50.location = a50.location * 2.0
+    ctx.view_layer.update()
+    sys.modules[M + ".measure"].update_locators(ctx, [a50.name])
+    r1 = json.loads(loc["sc_locator"])["value"]["min_radius"]
+    # radius limit 120 .. 200 mm on the R 100 arc: every sample outside, drawn magenta
+    _, d = run([a50], threshold=True, min_radius=120.0 * k, max_radius=200.0 * k)
+    dt = d.get(a50.name, {})
+    n_out, n_all = dt.get("value", {}).get("outside", -1), dt.get("value", {}).get("samples", 0)
+    _, d = run([line])
+    dl = d.get(line.name)
+    ok = (r == {'FINISHED'} and alias and abs(r0 - 50) < 0.05 and abs(r1 - 100) < 0.1 and dl is not None
+          and dl["value"]["min_radius"] is None and n_out == n_all == 21 and not dt.get("segs"))
     for o in [o for o in bpy.data.objects if "sc_locator" in o and json.loads(o["sc_locator"]).get("kind") == "CURVATURE"]:
         bpy.data.objects.remove(o)
-    check("Curve Curvature: comb locator, min radius 50 mm on an R 50 arc, 100 mm after scaling it 2x (follows), a "
-          "line straight; threshold 120 .. 200 mm marks every sample of the R 100 arc",
-          ok, f"{r} R {r0} -> {r1}, line {dl and dl['value']}, {da and len(da['segs'])} segs, threshold {n_out}/{n_all}")
+    check("Curve Curvature as Alias: 21 samples, Auto Scale (R 50 arc 12.5 mm teeth, wave 24.84, 2-span 30.0, CV box "
+          "49.88, with a line 2.0), Radius 16.0 / Unit Normal 15.625 on R 25, min/max R labels, inflection, follows "
+          "R 50 -> 100, radius limit marks all", ok,
+          f"{r} a50 {t_a50[:1]} wave {t_wave[3:4]} two {t_two[10:11]} cvb {t_cvb[3:4]} pair {t_pair[:1]} rad "
+          f"{t_rad[:1]} nrm {t_nrm[:1]} tags {tags} {tags50} R {r0} -> {r1} limit {n_out}/{n_all} line {dl and dl['value']['min_radius']}")
 
 
 def t_visual_clip():

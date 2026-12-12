@@ -678,6 +678,10 @@ def _draw_diagnostic(region, rv3d, d, flat, labels):
     sc = tuple(d.get("seg_color", (0.35, 0.75, 1.0))) + (0.9,)
     for a, b in d.get("segs", ()):
         seg(a, b, sc)
+    for c, segs in d.get("seg_sets", ()):                 # further segments in their own colour
+        c4 = tuple(c) + (0.9,)
+        for a, b in segs:
+            seg(a, b, c4)
     mc = (1.0, 0.8, 0.3, 1.0)
     for a, b in d.get("marks", ()):
         seg(a, b, mc)
