@@ -418,7 +418,8 @@ def _construct(ob, kind, local, d, settings, sc):
         if crv is None or len(P) < 3:
             return None
         s_w, e_w = to_world(ob, [tuple(P[1]), tuple(P[2])])
-        arc = _concentric_arc(sc, crv, np.array(s_w), np.array(e_w))
+        arc = _concentric_arc(sc, crv, np.array(s_w), np.array(e_w), getattr(settings, "concentric_degree", 6),
+                              getattr(settings, "concentric_spans", 1))
         if arc is None:
             ob["sc_report"] = "Concentric Arc: pick an arc"
             return None
@@ -436,9 +437,9 @@ def _construct(ob, kind, local, d, settings, sc):
     return None
 
 
-def _concentric_arc(sc, crv, start, end):
+def _concentric_arc(sc, crv, start, end, degree=6, spans=1):
     """If crv is a circular arc: the arc with the same centre from `start` (its radius) to the direction of `end`,
-    turning the same way as crv (Alias' Concentric arc: degree 6, 1 span)."""
+    turning the same way as crv (Alias' Concentric arc; its options Degree 6, Spans 1)."""
     k = crv[1]
     a, b = k[crv[0]], k[len(k) - crv[0] - 1]
     pts = [np.array(sc.curve_eval(crv, a + (b - a) * t, 0)[0]) for t in (0.0, 0.25, 0.5, 0.75, 1.0)]
@@ -467,10 +468,10 @@ def _concentric_arc(sc, crv, start, end):
     if phi <= 1e-9:
         phi += 2 * math.pi
     if phi > 2 * math.pi - 1e-9:
-        return sc.circle_open(tuple(c), tuple(s_), tuple(n), 6, 1)
+        return sc.circle_open(tuple(c), tuple(s_), tuple(n), degree, spans)
     mid = c + r * (math.cos(phi / 2) * x + math.sin(phi / 2) * y)
     q1 = c + r * (math.cos(phi) * x + math.sin(phi) * y)
-    return sc.arc_three_points(tuple(s_), tuple(mid), tuple(q1), 6, 1)
+    return sc.arc_three_points(tuple(s_), tuple(mid), tuple(q1), degree, spans)
 
 
 def _plane_axes(nrm):
@@ -570,6 +571,7 @@ def pick_curve(context, region, rv3d, mouse, exclude=()):
 
 
 CURVE_STEPS = {"ARCTAN": {0}, "LTAN": {1}, "LPERP": {1}, "LPAR": {0}, "LANGLE": {0}, "LTAN2": {0, 1}, "OFFPT": {0}}
+ORTHO_ONLY = {"OFFPT": "Concentric Arc"}     # tools Alias refuses in a perspective window
 
 
 # --------------------------------------------------------------------------- snapping
@@ -719,6 +721,10 @@ class SurfcoreCurveSettings(bpy.types.PropertyGroup):
                                           description="Spacing for grid snapping (Alt)")
     arc_degree: IntProperty(name="Degree", default=6, min=2, max=9, description="Degree of keypoint arcs (Alias: 6)")
     arc_spans: IntProperty(name="Spans", default=1, min=1, max=16, description="Spans of keypoint arcs (Alias: 1)")
+    concentric_degree: IntProperty(name="Degree", default=6, min=2, max=9,
+                                   description="Degree of concentric arcs (Alias' Concentric Arc Options: 6)")
+    concentric_spans: IntProperty(name="Spans", default=1, min=1, max=16,
+                                  description="Spans of concentric arcs (Alias' Concentric Arc Options: 1)")
     ellipse_ratio: bpy.props.FloatProperty(name="Axis length ratio", default=0.5, min=1e-3, max=1.0,
                                            description="Minor / major axis (Alias: 0.5)")
     kcirc_degree: IntProperty(name="Degree", default=6, min=2, max=9, description="Keypoint circle degree (Alias: 6)")
@@ -739,6 +745,7 @@ class _Opts:
         self.progressive = s.progressive
         self.arc_degree = s.arc_degree
         self.arc_spans = s.arc_spans
+        self.concentric_degree, self.concentric_spans = s.concentric_degree, s.concentric_spans
         self.kcirc_degree, self.kcirc_spans = s.kcirc_degree, s.kcirc_spans
         self.ellipse_ratio = s.ellipse_ratio
         self.circle_degree, self.circle_spans = s.circle_degree, s.circle_spans
@@ -976,6 +983,11 @@ class SURFCORE_OT_place_point(bpy.types.Operator):
             self.report({'INFO'}, f"Add Points: {hit[0].name}; click the new CVs (they continue the nearer end), "
                                   "Enter: done")
             return {'FINISHED'}
+        if self.kind in ORTHO_ONLY and context.region_data is not None and context.region_data.is_perspective:
+            # Alias 2027.1 (alias_check/KEYPOINT_LINES_2027.md): "You cannot use the PERSP window."
+            self.report({'WARNING'}, f"{ORTHO_ONLY[self.kind]}: you cannot use the perspective window "
+                                     "(use an orthographic view: Top, Front, Side)")
+            return {'CANCELLED'}
         self.index = self._next_index(context)
         p, what, ref = self._point(context, event, self.index)
         if p is None:
@@ -1222,7 +1234,8 @@ SURFCORE_TL_langle = _keypoint_tool("surfcore.langle_tool", "Line at Angle", "LA
 SURFCORE_TL_ltan2 = _keypoint_tool("surfcore.ltan2_tool", "Line Tangent From/to Curve", "LTAN2",
                                    "ops.gpencil.primitive_line", "Click the first curve, then the second curve")
 SURFCORE_TL_offpt = _keypoint_tool("surfcore.offpt_tool", "Concentric Arc", "OFFPT", "ops.gpencil.primitive_arc",
-                                   "Click an arc, then the start point (the radius), then the end point")
+                                   "Click an arc, then the start point (the radius), then the end point "
+                                   "(an orthographic view, as Alias)", ("concentric_degree", "concentric_spans"))
 SURFCORE_TL_linearc = _keypoint_tool("surfcore.linearc_tool", "Line-Arc", "LINEARC", "ops.gpencil.primitive_polyline",
                                      "Click the start, then the end of a line, the end of a tangent arc, the end of "
                                      "the next line ... (Enter to finish)")

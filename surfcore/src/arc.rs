@@ -245,13 +245,151 @@ fn solve_small(mut a: Vec<Vec<f64>>, mut b: Vec<f64>) -> Option<Vec<f64>> {
     Some(x)
 }
 
-/// Arc from a through b to c as a polynomial NURBS curve: `spans` Bezier pieces of `degree`,
-/// joined with tangent continuity (knot multiplicity = degree). Parameter = arc length.
+/// Several spans of Alias' keypoint arcs (Arc (3 Point) with Spans 2, alias_check/arc6_2027.json): ONE
+/// B-spline of `degree` with simple interior knots (C(degree-1)) at equal angles, knots in radians
+/// (0, sweep / spans, ..., sweep). Ends and end tangent directions exact, the other CVs by Gauss-Newton on
+/// the radial distance (Alias' own fit is not known: its 2-span arcs are within 0.03 .. 0.35 mm of this one
+/// up to 180 degrees, r 100).
+fn arc_bspline(c: &Circle, sweep: f64, degree: usize, spans: usize) -> Result<NurbsCurve, Error> {
+    let p = degree;
+    let n = p + spans; // control points
+    let mut knots = vec![0.0; p + 1];
+    knots.extend((1..spans).map(|s| sweep * s as f64 / spans as f64));
+    knots.extend(std::iter::repeat(sweep).take(p + 1));
+    let p0 = c.at(0.0);
+    let pn = c.at(sweep);
+    let t0 = c.tangent(0.0);
+    let to2 = |v: Vec3| [(v - c.center).dot(c.e1), (v - c.center).dot(c.e2)];
+    let from2 = |x: f64, y: f64| c.center + c.e1 * x + c.e2 * y;
+    // start: least squares on the circle at the knots' angles (ends fixed)
+    let m = 16 * n + 16;
+    let us: Vec<f64> = (0..=m).map(|k| sweep * k as f64 / m as f64).collect();
+    let rows: Vec<Vec<f64>> = us.iter().map(|&u| crate::fit::basis_row(&knots, p, n, u, 0)).collect();
+    let free = n - 2;
+    let mut ata = vec![vec![0.0; free]; free];
+    let mut atb = vec![[0.0f64; 2]; free];
+    for (row, &u) in rows.iter().zip(&us) {
+        let q = to2(c.at(u));
+        let q = [q[0] - row[0] * to2(p0)[0] - row[n - 1] * to2(pn)[0], q[1] - row[0] * to2(p0)[1] - row[n - 1] * to2(pn)[1]];
+        for i in 0..free {
+            for j in 0..free {
+                ata[i][j] += row[i + 1] * row[j + 1];
+            }
+            atb[i][0] += row[i + 1] * q[0];
+            atb[i][1] += row[i + 1] * q[1];
+        }
+    }
+    let cx = solve_small(ata.clone(), atb.iter().map(|r| r[0]).collect()).ok_or_else(|| Error::Invalid("arc fit is singular".into()))?;
+    let cy = solve_small(ata, atb.iter().map(|r| r[1]).collect()).ok_or_else(|| Error::Invalid("arc fit is singular".into()))?;
+    let start: Vec<Vec3> = (0..free).map(|i| from2(cx[i], cy[i])).collect();
+    // Symmetric about the bisector of the arc (as Alias' arcs): unknowns are the end arm (along the exact
+    // tangent), the 2D positions of P2 .. P(half-1) and, for an odd count, the height of the middle CV.
+    let mid = 0.5 * sweep;
+    let bis = c.e1 * mid.cos() + c.e2 * mid.sin();
+    let reflect = |q: Vec3| {
+        let v = q - c.center;
+        c.center + bis * (2.0 * v.dot(bis)) - v
+    };
+    let half = n / 2; // P0 .. P(half-1) mirror onto P(n-1) .. P(n-half)
+    let odd = n % 2 == 1;
+    let mut x = vec![(start[0] - p0).dot(t0).abs().max(1e-9 * c.radius)];
+    for q in start.iter().take(half - 1).skip(1) {
+        // start[i] is P(i+1)
+        let v = to2(*q);
+        x.push(v[0]);
+        x.push(v[1]);
+    }
+    if odd {
+        x.push((start[half - 1] - c.center).dot(bis));
+    }
+    let build = |x: &[f64]| -> Vec<Vec3> {
+        let mut first = vec![p0, p0 + t0 * x[0]];
+        for i in 0..half.saturating_sub(2) {
+            first.push(from2(x[1 + 2 * i], x[2 + 2 * i]));
+        }
+        first.truncate(half);
+        let mut out = first.clone();
+        if odd {
+            out.push(c.center + bis * x[x.len() - 1]);
+        }
+        out.extend(first.iter().rev().map(|q| reflect(*q)));
+        out
+    };
+    let samples: Vec<Vec<f64>> = (1..16 * n).map(|k| crate::fit::basis_row(&knots, p, n, sweep * k as f64 / (16 * n) as f64, 0)).collect();
+    let resid = |x: &[f64]| -> Vec<f64> {
+        let pts = build(x);
+        samples
+            .iter()
+            .map(|row| {
+                let q = pts.iter().zip(row).fold(Vec3::ZERO, |acc, (pp, bb)| acc + *pp * *bb);
+                (q - c.center).norm() - c.radius
+            })
+            .collect()
+    };
+    // Levenberg-Marquardt with a numerical Jacobian
+    let mut lambda = 1e-3;
+    let mut r0 = resid(&x);
+    let mut e0: f64 = r0.iter().map(|v| v * v).sum();
+    for _ in 0..200 {
+        let mm = x.len();
+        let mut jac = vec![vec![0.0; mm]; r0.len()];
+        for j in 0..mm {
+            let h = 1e-7 * c.radius.max(1e-9);
+            let mut xp = x.clone();
+            xp[j] += h;
+            for (i, v) in resid(&xp).iter().enumerate() {
+                jac[i][j] = (v - r0[i]) / h;
+            }
+        }
+        let mut a = vec![vec![0.0; mm]; mm];
+        let mut g = vec![0.0; mm];
+        for (i, row) in jac.iter().enumerate() {
+            for pp in 0..mm {
+                g[pp] += row[pp] * r0[i];
+                for qq in 0..mm {
+                    a[pp][qq] += row[pp] * row[qq];
+                }
+            }
+        }
+        let mut accepted = false;
+        while lambda < 1e12 {
+            let mut ad = a.clone();
+            for pp in 0..mm {
+                ad[pp][pp] += lambda * a[pp][pp].max(1e-300);
+            }
+            let Some(dx) = solve_small(ad, g.clone()) else { break };
+            let xn: Vec<f64> = x.iter().zip(&dx).map(|(v, d)| v - d).collect();
+            let rn = resid(&xn);
+            let en: f64 = rn.iter().map(|v| v * v).sum();
+            if en < e0 {
+                let small = e0 - en < 1e-14 * e0;
+                x = xn;
+                r0 = rn;
+                e0 = en;
+                lambda = (lambda * 0.3).max(1e-12);
+                accepted = !small;
+                break;
+            }
+            lambda *= 10.0;
+        }
+        if !accepted || e0 < 1e-30 * c.radius * c.radius {
+            break;
+        }
+    }
+    NurbsCurve::new(p, knots, build(&x), None)
+}
+
+/// Arc from a through b to c as a polynomial NURBS curve of `degree` (Alias' keypoint arcs). One span:
+/// a Bezier curve, parameter = arc length. Several spans (degree 2 and more): one B-spline with simple
+/// interior knots, knots in radians, as Alias (`arc_bspline`); degree 1: a polyline.
 pub fn arc_three_points(a: Vec3, b: Vec3, c: Vec3, degree: usize, spans: usize) -> Result<NurbsCurve, Error> {
     if degree == 0 || spans == 0 {
         return Err(Error::Invalid("degree and spans must be at least 1".into()));
     }
     let (circle, sweep) = circle_through(a, b, c)?;
+    if spans > 1 && degree > 1 {
+        return arc_bspline(&circle, sweep, degree, spans);
+    }
     let len = sweep * circle.radius;
     let mut pts: Vec<Vec3> = Vec::new();
     let mut knots = vec![0.0; degree + 1];
@@ -344,8 +482,29 @@ pub fn bridge_arc(a: Vec3, b: Vec3, c: Vec3) -> Result<NurbsCurve, Error> {
     NurbsCurve::new(5, knots, pts, None)
 }
 
-/// Full circle as one open curve starting at `start` (Alias keypoint circle: degree 6, one span).
+/// Full circle as one open curve starting at `start` (Alias keypoint circle: degree 6, one span). Several
+/// spans: one B-spline with simple interior knots as the keypoint arcs (`arc_bspline`; for the circle by
+/// analogy, not measured in Alias).
 pub fn circle_open(center: Vec3, start: Vec3, normal: Vec3, degree: usize, spans: usize) -> Result<NurbsCurve, Error> {
+    if spans > 1 && degree > 1 {
+        let r = start.distance(center);
+        if r <= 0.0 {
+            return Err(Error::Invalid("the circle needs a radius".into()));
+        }
+        let e1 = (start - center) / r;
+        let nn = normal - e1 * normal.dot(e1);
+        if nn.norm() < 1e-12 {
+            return Err(Error::Invalid("the radius lies along the view direction".into()));
+        }
+        let e2 = (nn / nn.norm()).cross(e1);
+        return arc_bspline(&Circle { center, radius: r, e1, e2 }, 2.0 * std::f64::consts::PI, degree, spans);
+    }
+    circle_pieces(center, start, normal, degree, spans)
+}
+
+/// Full circle as `spans` Bezier pieces of `degree` joined with tangent continuity (knot multiplicity =
+/// degree), parameter = arc length (the tube's section).
+pub fn circle_pieces(center: Vec3, start: Vec3, normal: Vec3, degree: usize, spans: usize) -> Result<NurbsCurve, Error> {
     let r = start.distance(center);
     if r <= 0.0 {
         return Err(Error::Invalid("the circle needs a radius".into()));

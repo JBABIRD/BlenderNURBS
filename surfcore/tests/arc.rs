@@ -35,7 +35,8 @@ fn arcs_in_space_and_more_spans() {
     let a = Vec3::new(10.0, 0.0, 5.0);
     let b = Vec3::new(0.0, 10.0, 5.0);
     let c = Vec3::new(-10.0, 0.0, 5.0);
-    for (deg, spans, tol) in [(3, 2, 3e-3), (5, 1, 1e-3), (6, 1, 1e-4), (7, 1, 1e-6), (6, 2, 1e-7)] {
+    // (3, 2): one C2 cubic with simple knot (as Alias' spans), 1.5e-3 r is its best radial error
+    for (deg, spans, tol) in [(3, 2, 2e-2), (5, 1, 1e-3), (6, 1, 1e-4), (7, 1, 1e-6), (6, 2, 1e-7)] {
         let arc = arc_three_points(a, b, c, deg, spans).unwrap();
         let err = radial_error(&arc, Vec3::new(0.0, 0.0, 5.0), 10.0);
         assert!(err < tol, "degree {deg}, {spans} spans: radial error {err}");
@@ -153,5 +154,34 @@ fn bridge_arc_matches_alias_2027_1() {
             let d = f.points[k].distance(p(*q));
             assert!(d < 1e-5, "k {name}, CV {k}: {d} mm from Alias");
         }
+    }
+}
+
+/// Alias 2027.1 Arc (3 Point) with Spans 2 (alias_check/arc6_2027.json; r 100, centre at the origin): one
+/// degree-6 B-spline, 8 CVs, a simple interior knot, knots in radians (0, sweep / 2, sweep). Alias' own fit
+/// is not known: the CVs are compared with a tolerance per sweep (0.03 .. 0.35 mm up to 180 deg).
+#[test]
+fn arc_two_spans_as_alias_2027_1() {
+    let alias: [(f64, &[(f64, f64)]); 5] = [
+        (45.0, &[(100.0, 0.0), (100.0, 6.560039), (98.967181, 19.66197), (95.87944, 32.533625), (90.801749, 44.792255), (83.883477, 56.077253), (75.349326, 66.07203), (70.710678, 70.710678)]),
+        (90.0, &[(100.0, 0.0), (100.0, 13.209289), (95.812352, 39.482081), (83.422738, 63.883286), (63.883286, 83.422738), (39.482081, 95.812352), (13.209289, 100.0), (0.0, 100.0)]),
+        (135.0, &[(100.0, 0.0), (100.0, 20.041998), (90.359562, 59.617559), (62.356639, 92.684602), (21.445108, 109.630712), (-21.737879, 106.049839), (-56.538845, 84.882511), (-70.710678, 70.710678)]),
+        (180.0, &[(100.0, 0.0), (100.0, 27.0703), (82.412547, 80.072806), (32.430432, 117.256639), (-32.430432, 117.256639), (-82.412547, 80.072806), (-100.0, 27.0703), (-100.0, 0.0)]),
+        (270.0, &[(100.0, 0.0), (100.0, 41.894988), (57.866749, 122.206744), (-55.108995, 144.806707), (-144.806707, 55.108995), (-122.206744, -57.866749), (-41.894988, -100.0), (0.0, -100.0)]),
+    ];
+    for (deg, cvs) in alias {
+        let s = deg.to_radians();
+        let at = |a: f64| Vec3::new(100.0 * a.cos(), 100.0 * a.sin(), 0.0);
+        let arc = arc_three_points(at(0.0), at(s / 2.0), at(s), 6, 2).unwrap();
+        assert_eq!((arc.degree, arc.points.len()), (6, 8), "{deg} deg");
+        let inner: Vec<f64> = arc.knots[7..arc.knots.len() - 7].to_vec();
+        assert_eq!(inner.len(), 1);
+        assert!((inner[0] - s / 2.0).abs() < 1e-12 && (arc.knots[arc.knots.len() - 1] - s).abs() < 1e-12, "knots in radians");
+        let worst = cvs.iter().enumerate().map(|(k, q)| arc.points[k].distance(Vec3::new(q.0, q.1, 0.0))).fold(0.0, f64::max);
+        let tol = if deg <= 180.0 { 0.4 } else { 4.0 };
+        println!("{deg} deg, 2 spans: CVs within {worst:.4} mm of Alias'");
+        assert!(worst < tol, "{deg} deg: {worst} mm from Alias");
+        let err = radial_error(&arc, Vec3::ZERO, 100.0);
+        assert!(err < 1e-4, "{deg} deg: radial error {err}");
     }
 }

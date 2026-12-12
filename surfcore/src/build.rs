@@ -352,7 +352,7 @@ pub fn tube(path: &NurbsCurve, radius: f64) -> Result<NurbsSurface, Error> {
     let p0 = path.point(path.domain().0);
     let t0 = path.derivatives(path.domain().0, 1)[1].normalized(1e-300).ok_or_else(|| Error::Invalid("degenerate path".into()))?;
     let n = any_perp(t0);
-    let circle = crate::arc::circle_open(p0, p0 + n * radius, t0, 6, 4)?;
+    let circle = crate::arc::circle_pieces(p0, p0 + n * radius, t0, 6, 4)?;
     rail1(&circle, path, 1.0)
 }
 
