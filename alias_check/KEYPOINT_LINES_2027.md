@@ -74,6 +74,12 @@ parameterisations, parameter corrections, energy minima (|C^(k)|^2, k 1..6), clo
 (scratchpad, not built): 7e-7 mm at 15 / 30 deg, 1e-4 at 120, 0.02 at 155, 0.2..0.6 at 210..240, 0.6..5.4 mm for
 families B and C. Data that might help: one sweep at several positions and radii, 1-deg steps 100..110.
 
+Spans 2 (arc6_2027.json, 2026-12-12 study): Alias' 2-span arcs are ONE degree-6 B-spline (8 CVs, simple interior
+knot, knots in radians), symmetric, near-uniform in angle (angle - u up to 0.01 rad at 180 deg). A symmetric fit of
+the radial distance (ends and end tangents exact) comes within 0.03 / 0.15 / 0.05 / 0.34 / 2.5 mm of Alias' CVs at
+45 / 90 / 135 / 180 / 270 deg; adding any weight on angle - u makes it worse (0.2 .. 8 mm); plain least squares at
+uniform angles 0.03 .. 9.4 mm. Built that way in Surfcore v0.288.0 (Alias' exact rule still not known).
+
 Concentric arc: needs an orthographic window ("You cannot use the PERSP window.", tested in a Top window made
 over the API, deleted afterwards). Prompts: "Select arc to make arc concentric to." (a curve that is not an
 arc: "No arc was picked."), "Use mouse or enter start point of concentric arc (x, y, z): (ABS):", "Use mouse or

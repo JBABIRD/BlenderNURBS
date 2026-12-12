@@ -11756,6 +11756,42 @@ def t_concentric_arc_alias():
     check("Concentric Arc as Alias: radius from the start, end angle, the arc's turning sense (225 deg too)",
           worst < 2e-3 and rad < 0.02 and degs == [6, 6, 6],
           f"ends/middle {worst:.1e} mm, radius {rad:.1e} mm, degrees {degs} (CVs differ: base {e0:.2f} mm)")
+    # Alias' Concentric Arc Options (Degree 6, Spans 1 by default) act like Arc (3 Point)'s
+    r = cv._concentric_arc(root.sc, base, np.array(K((-1640, -800, 0))), np.array(K(cases[0][0] + (0,))), 5, 2)
+    inner = sorted(set(r[1][r[0] + 1:len(r[1]) - r[0] - 1])) if r else []
+    rad2 = max(abs(np.linalg.norm(ev(r, t) - (-1500, -800)) - 140) for t in np.linspace(0, 1, 41)) if r else 1e9
+    end2 = float(np.abs(ev(r, 1.0) - np.array(cases[0][0])).max()) if r else 1e9
+    s = bpy.context.scene.surfcore_curve
+    check("Concentric Arc options Degree / Spans (Alias' option box; defaults 6 / 1)",
+          r is not None and r[0] == 5 and len(inner) == 1 and rad2 < 0.05 and end2 < 1e-3
+          and (s.bl_rna.properties["concentric_degree"].default, s.bl_rna.properties["concentric_spans"].default) == (6, 1),
+          f"degree {r[0] if r else None}, inner knots {len(inner)}, radius {rad2:.1e} mm, end {end2:.1e} mm")
+
+    # Arc (3 Point) with Spans 2 as Alias 2027.1 (alias_check/arc6_2027.json, 135 deg, r 100): ONE degree-6
+    # B-spline, 8 CVs, a simple interior knot, knots in radians; Alias' fit not known (CVs within 0.4 mm)
+    want = [(100.0, 0.0), (100.0, 20.041998), (90.359562, 59.617559), (62.356639, 92.684602),
+            (21.445108, 109.630712), (-21.737879, 106.049839), (-56.538845, 84.882511), (-70.710678, 70.710678)]
+    at = lambda a: (100 * k * math.cos(math.radians(a)), 100 * k * math.sin(math.radians(a)), 0.0)
+    a2 = root.sc.arc_three_points(at(0), at(67.5), at(135), 6, 2)
+    d2 = float(np.abs(np.array(a2[2])[:, :2] / k - np.array(want)).max()) if len(a2[2]) == 8 else 1e9
+    knots_ok = len(a2[1]) == 15 and abs(a2[1][7] - a2[1][14] / 2) < 1e-12 and abs(a2[1][14] - math.radians(135)) < 1e-9
+    check("Arc (3 Point) Spans 2 as Alias: one degree-6 B-spline, 8 CVs, simple knot in radians",
+          a2[0] == 6 and knots_ok and d2 < 0.4, f"{len(a2[2])} CVs, knots ok {knots_ok}, CVs within {d2:.3f} mm of Alias'")
+
+    # Alias refuses Concentric Arc in a perspective window ("You cannot use the PERSP window.")
+    class _Fake:
+        kind = "OFFPT"
+        msgs = []
+        def report(self, lvl, msg):
+            self.msgs.append(msg)
+    class _NS:
+        def __init__(self, **kw):
+            self.__dict__.update(kw)
+    fake = _Fake()
+    ctx = _NS(area=_NS(type='VIEW_3D'), mode='OBJECT', region_data=_NS(is_perspective=True))
+    res = cv.SURFCORE_OT_place_point.invoke(fake, ctx, _NS(mouse_region_x=0, mouse_region_y=0))
+    check("Concentric Arc refused in a perspective view (as Alias)",
+          res == {'CANCELLED'} and fake.msgs and "perspective" in fake.msgs[0], f"{res} {fake.msgs}")
 
 
 def t_line_at_angle_alias():
