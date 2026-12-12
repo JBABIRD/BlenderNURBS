@@ -116,6 +116,11 @@ if __name__ == "__main__":
     a = sys.argv[1:]
     c = a[0]
     if c == "shot":
+        if not fg_is_alias():
+            # the grab takes the screen area, not the window: with another window in front it would capture the
+            # user's screen (happened twice). Never save it.
+            print("ABORT: Alias is not in front; no screenshot taken")
+            sys.exit(2)
         w = alias_window()
         l, t, r, b = w[2]
         l, t = max(l, 0), max(t, 0)

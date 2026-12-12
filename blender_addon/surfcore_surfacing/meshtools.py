@@ -7,7 +7,8 @@
     Subdiv to Mesh       meshes with a Subdivision Surface modifier (Blender's subdivision objects) as a mesh
                          subdivided Subdivisions times (Alias: 3)
     Mesh Subset          the faces selected in Edit Mode as a new mesh
-    Mesh Project Curve   picked curves projected onto the picked mesh along the view: curves on the mesh
+    Mesh Project Curve   picked curves projected onto the picked mesh along the view: degree 1 curves on the mesh
+                         (a vertex at every crossed triangle edge, ends clipped at the border; Alias 2027.1)
     Mesh Project Normal  picked curves projected perpendicular onto the picked meshes: degree 1 curves on the mesh
                          (vertices at the closest points and at every crossed triangle edge), with history
     Mesh Boundaries      the open borders of the picked meshes as curves
@@ -32,7 +33,8 @@
     Mesh Intersect       curves where two meshes cross, or meshes and surfaces (triangle pairs from a BVH tree,
                          segments chained)
     Mesh Cut             splits a mesh into components along curves on it (Alias: "components ... do not
-                         constitute separate meshes")
+                         constitute separate meshes"); the curves are used up; then Keep / Discard / Divide the
+                         clicked components (Alias 2027.1)
     Mesh Weld Vertices   merges coincident vertices (Alias: "normals are averaged at the merged vertices")
 """
 import json
@@ -488,18 +490,112 @@ class SURFCORE_OT_mesh_boundaries(_MeshOp, bpy.types.Operator):
         return {'FINISHED'}
 
 
+def project_view(bm, tree, samples, d, keep=None):
+    """Alias' Mesh Project Curve: the samples (world points) projected onto the mesh along direction d (the view);
+    each run of samples that hits the mesh becomes a polyline on it: its ends clipped at the mesh's border, the
+    path between two samples followed across the triangles (a vertex at every crossed edge). Returns the polylines."""
+    from mathutils import Vector
+    if not bm.verts:
+        return []
+    lo = [min(v.co[k] for v in bm.verts) for k in range(3)]
+    hi = [max(v.co[k] for v in bm.verts) for k in range(3)]
+    size = max(h - l for h, l in zip(hi, lo)) or 1.0
+    d = Vector(d).normalized()
+    centre = Vector([(h + l) * 0.5 for h, l in zip(hi, lo)])
+
+    def hit(p):
+        # from just outside the mesh's box (a far start loses float precision: 0.008 mm at 1000 sizes)
+        p = Vector(p)
+        back = (p - centre).dot(d) + size
+        return tree.ray_cast(p - d * back, d)[0]
+
+    def border(a, b):
+        """Between input points a (hits) and b (misses): the last point that hits, by bisection."""
+        a, b = Vector(a), Vector(b)
+        best = hit(a)
+        for _ in range(48):
+            m = (a + b) * 0.5
+            q = hit(m)
+            if q is not None:
+                a, best = m, q
+            else:
+                b = m
+        return best
+    keep = [True] * len(samples) if keep is None else keep
+    runs, cur = [], []                           # runs of (point on the mesh, kept)
+    prev = None
+    for p, kp in zip(samples, keep):
+        q = hit(p)
+        if q is not None and prev is not None and prev[1] is None:
+            cur = [(border(p, prev[0]), True)]   # entering the mesh
+        if q is not None:
+            cur.append((q, kp))
+        elif prev is not None and prev[1] is not None:
+            cur.append((border(prev[0], p), True))   # leaving it
+            runs.append(cur)
+            cur = []
+        prev = (p, q)
+    if cur:
+        runs.append(cur)
+    out = []
+    tol = 1e-6 * size
+    for on in runs:
+        on = [x for i, x in enumerate(on) if i == 0 or (x[0] - on[i - 1][0]).length > tol]
+        if len(on) < 2:
+            continue
+        pl = [on[0]]
+        for (a, _ka), (b, kb) in zip(on[:-1], on[1:]):
+            cr, lost = _trace(bm, tree, [a, b], 3.7e-9 * size)
+            if not lost:
+                pl += [(x.verts[0].co.lerp(x.verts[1].co, fac), True) for x, fac in cr]
+            pl.append((b, kb))
+        pl[-1] = (pl[-1][0], True)
+        pts = _drop_spikes([x[0] for x in pl if x[1]], tol)
+        if len(pts) >= 2:
+            out.append([tuple(map(float, q)) for q in pts])
+    return out
+
+
+def mesh_view_curves(context, crv_world, meshes, d, samples, evaluated=True):
+    """The degree-1 curves of Mesh Project Curve for one curve (a degree 1 curve is projected through its CVs)."""
+    from mathutils.bvhtree import BVHTree
+    from . import sc
+    from mathutils import Vector
+    deg, _k, P, _w = crv_world
+    keep = None
+    if deg == 1:          # samples along each leg find the mesh; only the CVs, border ends and crossings stay
+        P = [Vector(tuple(map(float, q))) for q in P]
+        pts = [tuple(a.lerp(b, j / samples)) for a, b in zip(P[:-1], P[1:]) for j in range(samples)] + [tuple(P[-1])]
+        keep = [j == 0 for _a in P[:-1] for j in range(samples)] + [True]
+    else:
+        pts = sc.curve_polyline(crv_world, samples)
+    bm = _world_bmesh(context, meshes, evaluated)
+    try:
+        tree = BVHTree.FromBMesh(bm)
+        pls = project_view(bm, tree, pts, d, keep)
+    finally:
+        bm.free()
+    return [sc.curve_from_cvs(pl, 1, "chord") for pl in pls]
+
+
 class SURFCORE_OT_mesh_project_curve(bpy.types.Operator):
-    """Mesh Project Curve: project the picked curves onto the picked mesh along the view direction"""
+    """Mesh Project Curve (Alias): project the picked curves onto the picked meshes along the view; the result is
+    a degree 1 curve on the mesh (a vertex at every crossed triangle edge, ends clipped at the mesh's border)"""
     bl_idname = "surfcore.mesh_project_curve"
     bl_label = "Mesh Project Curve"
     bl_options = {'REGISTER', 'UNDO'}
-    samples: IntProperty(name="Samples per span", default=32, min=4, max=400)
+    samples: IntProperty(name="Samples per span", default=32, min=4, max=400,
+                         description="Points taken on each span of a curved input before projecting (Surfcore "
+                                     "option; a degree 1 curve is projected through its CVs; the crossings with the "
+                                     "mesh's edges are added)")
     sc_view: bpy.props.FloatVectorProperty(size=3, default=(0.0, 0.0, 0.0), options={'HIDDEN', 'SKIP_SAVE'})
+
+    @classmethod
+    def poll(cls, context):
+        return context.mode == 'OBJECT'
 
     def execute(self, context):
         from mathutils import Vector
-        from mathutils.bvhtree import BVHTree
-        from . import sc
         from .curveedit import _select, new_curve, picked_curves, view_axis, world
         cs, ms = picked_curves(context), _meshes(context)
         if not cs or not ms:
@@ -507,27 +603,14 @@ class SURFCORE_OT_mesh_project_curve(bpy.types.Operator):
             return {'CANCELLED'}
         d = -Vector(view_axis(self, context))
         made = []
-        dg = context.evaluated_depsgraph_get()
-        for m in ms:
-            tree = BVHTree.FromObject(m, dg)
-            Mi = m.matrix_world.inverted()
-            dl = (Mi.to_3x3() @ d).normalized()
-            for c in cs:
-                pts = []
-                for p in sc.curve_polyline(world(c), self.samples):
-                    o = Mi @ Vector(p)
-                    # from far in front of the mesh along the view: the first hit is the face seen in the view
-                    loc, _n, _i, _dist = tree.ray_cast(o - dl * 1e4, dl)
-                    if loc is not None:
-                        pts.append(tuple(m.matrix_world @ loc))
-                if len(pts) >= 4:
-                    made.append(new_curve(context, f"{c.name} on {m.name}",
-                                          sc.curve_fit(pts, 3, max(2, min(64, len(pts) // 6))), c))
+        for c in cs:
+            for j, crv in enumerate(mesh_view_curves(context, world(c), ms, d, self.samples)):
+                made.append(new_curve(context, f"{c.name} on {ms[0].name}" + (f" {j + 1}" if j else ""), crv, c))
         if not made:
             self.report({'INFO'}, "Mesh Project Curve: the curves miss the mesh along the view")
             return {'CANCELLED'}
         _select(context, made)
-        self.report({'INFO'}, f"Mesh Project Curve: {len(made)} curve(s)")
+        self.report({'INFO'}, f"Mesh Project Curve: {len(made)} degree 1 curve(s) on the mesh")
         return {'FINISHED'}
 
 
@@ -2399,7 +2482,7 @@ def mesh_cut(ob, polylines):
     Mi = ob.matrix_world.inverted()
     n0 = islands(bm)
     size = max((max(v.co[k] for v in bm.verts) - min(v.co[k] for v in bm.verts)) for k in range(3)) if bm.verts else 1.0
-    all_cut, missed = [], 0
+    all_cut, missed, nudged = [], 0, []
     for pl in polylines:
         pts = [Mi @ Vector(p) for p in pl]
         if len(pts) < 2:
@@ -2418,12 +2501,28 @@ def mesh_cut(ob, polylines):
             if loc is None:
                 moved.append(p)
                 continue
-            moved.append(loc.lerp(bm.faces[i].calc_center_median(), 1e-5))
+            q = loc.lerp(bm.faces[i].calc_center_median(), 1e-5)
+            moved.append(q)
+            if (q - p).length > 0.0:
+                nudged.append((q, p.copy()))
         pts = moved
         cr, lost = _trace(bm, tree, pts, 3.7e-9 * size)
         cut, miss = _cut_in(bm, cr, closed)
         all_cut += cut
         missed += miss + lost
+    # the vertices made at the nudged points go back onto the curve's own points (Alias: exactly on the curve)
+    if nudged:
+        from mathutils.kdtree import KDTree
+        bm.verts.index_update()
+        bm.verts.ensure_lookup_table()
+        kd = KDTree(len(bm.verts))
+        for v in bm.verts:
+            kd.insert(v.co, v.index)
+        kd.balance()
+        for q, p in nudged:
+            _co, i, dist = kd.find(q)
+            if i is not None and dist <= 4.0 * (q - p).length:
+                bm.verts[i].co = p
     touched = {f for e in all_cut if e.is_valid for v in e.verts for f in v.link_faces if len(f.verts) > 3}
     if touched:
         bmesh.ops.triangulate(bm, faces=list(touched))
@@ -2464,14 +2563,358 @@ class SURFCORE_OT_mesh_cut(bpy.types.Operator):
             self.report({'INFO'}, "Mesh Cut: pick the mesh and the curves on it")
             return {'CANCELLED'}
         lines = [curve_points(world(c)) for c in cs]
-        out, bad = [], 0
+        out, bad, split = [], 0, []
         for m in ms:
             n0, n1, ne, missed = mesh_cut(m, lines)
             bad += missed
             out.append(f"{m.name}: {n0} -> {n1} components")
+            if n1 > 1:
+                split.append(m.name)
+        # Alias 2027.1: the curves on the mesh are used up (deleted with their group); nothing stays picked
+        _delete_curves(cs)
+        for o in context.selected_objects:
+            o.select_set(False)
+        from . import remember_selection
+        remember_selection(context.view_layer)
         self.report({'WARNING'} if bad else {'INFO'}, "Mesh Cut: " + "; ".join(out)
                     + (f" ({bad} pieces of the curves are not on the mesh)" if bad else ""))
+        # then, as Alias: "There are N components. Select components to subset the mesh." (Keep / Discard /
+        # Divide); only when run from the UI, not on redo or from scripts
+        if split and self.options.is_invoke and not self.options.is_repeat:
+            _start_components_step(context, split[0])
         return {'FINISHED'}
+
+
+def _delete_curves(cs):
+    from .curves import _display_child
+    for c in cs:
+        try:
+            d = _display_child(c)
+        except ReferenceError:
+            continue
+        for o in ([d] if d is not None else []) + [c]:
+            data = o.data
+            bpy.data.objects.remove(o)
+            if data is not None and data.users == 0 and isinstance(data, bpy.types.Mesh):
+                bpy.data.meshes.remove(data)
+
+
+# --------------------------------------------------------------------------- Mesh Cut: the components step
+
+def face_components(me):
+    """Each polygon's component (connected through shared vertices) as 0 .. n-1, and n."""
+    parent = list(range(len(me.vertices)))
+
+    def find(a):
+        while parent[a] != a:
+            parent[a] = parent[parent[a]]
+            a = parent[a]
+        return a
+    for p in me.polygons:
+        vs = p.vertices
+        r0 = find(vs[0])
+        for v in vs[1:]:
+            r = find(v)
+            if r != r0:
+                parent[r] = r0
+    ids, out = {}, []
+    for p in me.polygons:
+        out.append(ids.setdefault(find(p.vertices[0]), len(ids)))
+    return out, len(ids)
+
+
+def components_at(ob, points):
+    """The components of mesh object `ob` under the world points (the nearest face of each)."""
+    from mathutils import Vector
+    from mathutils.bvhtree import BVHTree
+    me = ob.data
+    labels, _n = face_components(me)
+    tree = BVHTree.FromPolygons([v.co[:] for v in me.vertices], [list(p.vertices) for p in me.polygons])
+    Mi = ob.matrix_world.inverted()
+    picked = set()
+    for p in points:
+        _loc, _nrm, i, _d = tree.find_nearest(Mi @ Vector(p))
+        if i is not None:
+            picked.add(labels[i])
+    return picked, labels
+
+
+def mesh_subset_components(context, ob, points, action):
+    """Alias' Mesh Cut, after the cut: the components under the world points are kept (KEEP: the rest deleted),
+    deleted (DISCARD) or moved into a new mesh "subset" (DIVIDE). Returns (components picked, components, the new
+    object or None)."""
+    picked, labels = components_at(ob, points)
+    if not picked:
+        raise ValueError("no component picked")
+    n = len(set(labels))
+    inside = [i for i, c in enumerate(labels) if c in picked]
+    outside = [i for i, c in enumerate(labels) if c not in picked]
+
+    def drop(mesh, faces):
+        bm = bmesh.new()
+        bm.from_mesh(mesh)
+        bm.faces.ensure_lookup_table()
+        bmesh.ops.delete(bm, geom=[bm.faces[i] for i in faces], context='FACES')
+        bm.to_mesh(mesh)
+        bm.free()
+        mesh.update()
+    new = None
+    if action == "DIVIDE":
+        from .groups import alias_name
+        me2 = ob.data.copy()
+        drop(me2, outside)
+        new = bpy.data.objects.new(alias_name("subset"), me2)
+        me2.name = new.name
+        for c in ob.users_collection:
+            c.objects.link(new)
+        new.matrix_world = ob.matrix_world.copy()
+        drop(ob.data, inside)
+    elif action == "KEEP":
+        drop(ob.data, outside)
+    else:
+        drop(ob.data, inside)
+    return len(picked), n, new
+
+
+SUBSET_ACTIONS = [("KEEP", "Keep", "Keep the picked components, delete the rest"),
+                  ("DISCARD", "Discard", "Delete the picked components"),
+                  ("DIVIDE", "Divide", "The picked components become a new mesh (Alias: \"subset\")")]
+CUTSTEP = {"op": None}
+
+
+def _start_components_step(context, name):
+    win = context.window
+    area = context.area if context.area is not None and context.area.type == 'VIEW_3D' else \
+        next((a for a in win.screen.areas if a.type == 'VIEW_3D'), None) if win else None
+    if area is None:
+        return
+
+    def run():
+        region = next((r for r in area.regions if r.type == 'WINDOW'), None)
+        try:
+            with bpy.context.temp_override(window=win, area=area, region=region):
+                bpy.ops.surfcore.mesh_cut_components('INVOKE_DEFAULT', mesh=name)
+        except (RuntimeError, ReferenceError, TypeError):
+            pass
+        return None
+    bpy.app.timers.register(run, first_interval=0.05)
+
+
+def _step_buttons(context, region, area):
+    """[(label, action, x, y, w, h)] at the bottom right of the view (as Trim's)."""
+    s = context.preferences.system.ui_scale
+    w, h, gap = int(64 * s), int(24 * s), int(6 * s)
+    right = region.width - int(12 * s)
+    for r in area.regions:
+        if r.type == 'UI' and r.width > 1 and area.spaces.active.show_region_ui:
+            right -= r.width
+    x = right - 3 * (w + gap) + gap
+    out = []
+    for act, label, _d in SUBSET_ACTIONS:
+        out.append((label, act, x, int(14 * s), w, h))
+        x += w + gap
+    return out
+
+
+def _draw_step_view():
+    op = CUTSTEP["op"]
+    if op is None:
+        return
+    try:
+        tris = op.picked_tris()
+    except ReferenceError:
+        return
+    if not tris:
+        return
+    import gpu
+    from gpu_extras.batch import batch_for_shader
+    gpu.state.depth_test_set('NONE')
+    gpu.state.blend_set('ALPHA')
+    sh = gpu.shader.from_builtin('UNIFORM_COLOR')
+    b = batch_for_shader(sh, 'TRIS', {"pos": tris})
+    sh.uniform_float("color", (1.0, 0.9, 0.1, 0.4))
+    b.draw(sh)
+    gpu.state.blend_set('NONE')
+
+
+def _draw_step_pixel():
+    op = CUTSTEP["op"]
+    context = bpy.context
+    if op is None or context.area != op.area or context.region is None:
+        return
+    import blf
+    import gpu
+    from gpu_extras.batch import batch_for_shader
+    scale = context.preferences.system.ui_scale
+    sh = gpu.shader.from_builtin('UNIFORM_COLOR')
+    gpu.state.blend_set('ALPHA')
+    blf.size(0, 11 * scale)
+    en = bool(op.picks)
+    for label, act, x, y, w, h in _step_buttons(context, context.region, op.area):
+        hi = en and act == "KEEP"
+        col = (0.26, 0.6, 0.86, 1.0) if hi else ((0.88, 0.88, 0.88, 1.0) if en else (0.62, 0.62, 0.62, 1.0))
+        b = batch_for_shader(sh, 'TRIS', {"pos": [(x, y), (x + w, y), (x + w, y + h), (x, y), (x + w, y + h), (x, y + h)]})
+        sh.uniform_float("color", col)
+        b.draw(sh)
+        tw, th = blf.dimensions(0, label)
+        blf.position(0, x + (w - tw) / 2, y + (h - th) / 2 + 1, 0)
+        blf.color(0, *((1, 1, 1, 1) if hi else ((0.1, 0.1, 0.1, 1) if en else (0.4, 0.4, 0.4, 1))))
+        blf.draw(0, label)
+    gpu.state.blend_set('NONE')
+
+
+_step_handles = []
+
+
+def _step_overlay(on):
+    global _step_handles
+    if on and not _step_handles:
+        _step_handles = [bpy.types.SpaceView3D.draw_handler_add(_draw_step_view, (), 'WINDOW', 'POST_VIEW'),
+                         bpy.types.SpaceView3D.draw_handler_add(_draw_step_pixel, (), 'WINDOW', 'POST_PIXEL')]
+    elif not on and _step_handles:
+        bpy.types.SpaceView3D.draw_handler_remove(_step_handles[0], 'WINDOW')
+        bpy.types.SpaceView3D.draw_handler_remove(_step_handles[1], 'WINDOW')
+        _step_handles = []
+
+
+class SURFCORE_OT_mesh_cut_components(bpy.types.Operator):
+    """Mesh Cut, after the cut (Alias): click the components, then Keep / Discard / Divide (Enter: Keep;
+    Shift+click un-picks; Esc or right-click: leave them as they are)"""
+    bl_idname = "surfcore.mesh_cut_components"
+    bl_label = "Mesh Cut Components"
+    bl_options = {'REGISTER', 'UNDO'}
+    mesh: bpy.props.StringProperty(name="Mesh", options={'HIDDEN', 'SKIP_SAVE'})
+    points: bpy.props.StringProperty(name="Points", options={'HIDDEN', 'SKIP_SAVE'},
+                                     description="The clicked world points (JSON)")
+    action: bpy.props.EnumProperty(name="Action", items=SUBSET_ACTIONS, default="KEEP")
+
+    @classmethod
+    def poll(cls, context):
+        return context.mode == 'OBJECT'
+
+    def execute(self, context):
+        ob = bpy.data.objects.get(self.mesh)
+        try:
+            pts = json.loads(self.points or "[]")
+        except ValueError:
+            pts = []
+        if ob is None or ob.type != 'MESH' or not pts:
+            self.report({'INFO'}, "Mesh Cut: click the components to keep, discard or divide")
+            return {'CANCELLED'}
+        try:
+            k, n, new = mesh_subset_components(context, ob, pts, self.action)
+        except ValueError as e:
+            self.report({'WARNING'}, f"Mesh Cut: {e}")
+            return {'CANCELLED'}
+        for o in context.selected_objects:          # Alias: nothing is picked afterwards
+            o.select_set(False)
+        from . import remember_selection
+        remember_selection(context.view_layer)
+        what = {"KEEP": "kept", "DISCARD": "discarded", "DIVIDE": f"divided into {new.name}" if new else "divided"}
+        self.report({'INFO'}, f"Mesh Cut: {k} of {n} components {what[self.action]}")
+        return {'FINISHED'}
+
+    # ---- the click step
+    def picked_tris(self):
+        ob = bpy.data.objects.get(self.mesh)
+        if ob is None or not self.picks:
+            return []
+        if self._tris is None:
+            M = ob.matrix_world
+            me = ob.data
+            V = [M @ v.co for v in me.vertices]
+            out = []
+            for p, c in zip(me.polygons, self.labels):
+                if c in self.picks:
+                    vs = p.vertices
+                    for j in range(1, len(vs) - 1):
+                        out += [V[vs[0]][:], V[vs[j]][:], V[vs[j + 1]][:]]
+            self._tris = out
+        return self._tris
+
+    def invoke(self, context, event):
+        ob = bpy.data.objects.get(self.mesh)
+        if ob is None or ob.type != 'MESH' or CUTSTEP["op"] is not None or context.area is None:
+            return {'CANCELLED'}
+        self.labels, self.n = face_components(ob.data)
+        if self.n < 2:
+            return {'CANCELLED'}
+        self.picks, self.pts, self._tris, self.area = {}, [], None, context.area
+        CUTSTEP["op"] = self
+        _step_overlay(True)
+        self._prompt(context)
+        context.window_manager.modal_handler_add(self)
+        context.area.tag_redraw()
+        return {'RUNNING_MODAL'}
+
+    def _prompt(self, context):
+        context.workspace.status_text_set(
+            f"Mesh Cut: there are {self.n} components. Select components to subset the mesh "
+            "(click picks, Shift+click un-picks), then Keep / Discard / Divide (Enter: Keep; Esc: leave them)")
+
+    def _end(self, context):
+        CUTSTEP["op"] = None
+        _step_overlay(False)
+        context.workspace.status_text_set(None)
+        if self.area is not None:
+            self.area.tag_redraw()
+
+    def modal(self, context, event):
+        if context.area is not None:
+            context.area.tag_redraw()
+        if CUTSTEP["op"] is not self:            # ended elsewhere (another start, a reload)
+            return {'CANCELLED'}
+        if bpy.data.objects.get(self.mesh) is None:
+            self._end(context)
+            return {'CANCELLED'}
+        if event.type in {'ESC', 'RIGHTMOUSE'} and event.value == 'PRESS':
+            self._end(context)
+            return {'CANCELLED'}
+        if event.type in {'RET', 'NUMPAD_ENTER'} and event.value == 'PRESS' and self.picks:
+            return self._apply(context, "KEEP")
+        if event.type == 'LEFTMOUSE' and event.value == 'PRESS' and context.area == self.area:
+            region = next((r for r in self.area.regions if r.type == 'WINDOW'), None)
+            if region is None:
+                return {'PASS_THROUGH'}
+            mx, my = event.mouse_x - region.x, event.mouse_y - region.y
+            if not (0 <= mx < region.width and 0 <= my < region.height):
+                return {'PASS_THROUGH'}
+            for label, act, x, y, w, h in _step_buttons(context, region, self.area):
+                if x <= mx <= x + w and y <= my <= y + h:
+                    return self._apply(context, act) if self.picks else {'RUNNING_MODAL'}
+            hit = self._hit(context, region, (mx, my))
+            if hit is not None:
+                c, p = hit
+                if event.shift:
+                    self.picks.pop(c, None)
+                else:
+                    self.picks[c] = p
+                self._tris = None
+            return {'RUNNING_MODAL'}
+        return {'PASS_THROUGH'}
+
+    def _hit(self, context, region, mouse):
+        """(component, world point) of the mesh under the mouse, or None."""
+        from bpy_extras import view3d_utils
+        ob = bpy.data.objects.get(self.mesh)
+        rv3d = self.area.spaces.active.region_3d
+        origin = view3d_utils.region_2d_to_origin_3d(region, rv3d, mouse)
+        direction = view3d_utils.region_2d_to_vector_3d(region, rv3d, mouse)
+        Mi = ob.matrix_world.inverted()
+        o, d = Mi @ origin, (Mi.to_3x3() @ direction).normalized()
+        from mathutils.bvhtree import BVHTree
+        me = ob.data
+        tree = BVHTree.FromPolygons([v.co[:] for v in me.vertices], [list(p.vertices) for p in me.polygons])
+        loc, _n, i, _dist = tree.ray_cast(o, d)
+        if i is None:
+            return None
+        return self.labels[i], tuple(ob.matrix_world @ loc)
+
+    def _apply(self, context, act):
+        self._end(context)
+        self.action = act
+        self.points = json.dumps([list(p) for p in self.picks.values()])
+        return self.execute(context)
 
 
 class SURFCORE_OT_mesh_weld_vertices(_MeshOp, bpy.types.Operator):
@@ -2508,7 +2951,7 @@ class SURFCORE_OT_mesh_weld_vertices(_MeshOp, bpy.types.Operator):
         return {'FINISHED'}
 
 
-CLASSES = (SURFCORE_OT_mesh_intersect, SURFCORE_OT_mesh_cut, SURFCORE_OT_mesh_weld_vertices, SURFCORE_OT_nurbs_to_mesh, SURFCORE_OT_subdiv_to_mesh, SURFCORE_OT_disp_map_to_mesh, SURFCORE_OT_mesh_subset, SURFCORE_OT_mesh_boundaries,
+CLASSES = (SURFCORE_OT_mesh_intersect, SURFCORE_OT_mesh_cut, SURFCORE_OT_mesh_cut_components, SURFCORE_OT_mesh_weld_vertices, SURFCORE_OT_nurbs_to_mesh, SURFCORE_OT_subdiv_to_mesh, SURFCORE_OT_disp_map_to_mesh, SURFCORE_OT_mesh_subset, SURFCORE_OT_mesh_boundaries,
            SURFCORE_OT_mesh_project_curve, SURFCORE_OT_mesh_project_normal, SURFCORE_OT_cloud_to_mesh,
            SURFCORE_OT_mesh_smooth, SURFCORE_OT_mesh_reduce,
            SURFCORE_OT_mesh_hole_fill, SURFCORE_OT_mesh_patch, SURFCORE_OT_mesh_collar, SURFCORE_OT_mesh_positioning, SURFCORE_OT_mesh_theoretical,
