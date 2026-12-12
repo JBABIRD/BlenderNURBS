@@ -2207,22 +2207,42 @@ class SURFCORE_OT_shell_unstitch(_SEdit, bpy.types.Operator):
     bl_idname = "surfcore.shell_unstitch"
     bl_label = "Shell Unstitch"
     keep_originals: BoolProperty(name="Keep Originals", default=False,
-                                 description="The shell stays; its surfaces come out as copies (Alias option; its "
-                                             "default is not in the prefs, off here)")
+                                 description="The shell stays; its surfaces come out as copies (Alias option, off by "
+                                             "default: sh_unstitch_keep_orig 0)")
 
     def execute(self, context):
         from . import display_child, is_surface
         ss = [o for o in context.selected_objects if is_surface(o) and not o.get("sc_display")]
-        shells = {o.get("sc_shell") for o in ss if o.get("sc_shell")}
+        shells = sorted({o.get("sc_shell") for o in ss if o.get("sc_shell")})
         if not shells:
             self.report({'INFO'}, "Shell Unstitch: pick a surface of a shell")
             return {'CANCELLED'}
         target = context.view_layer.active_layer_collection.collection
         n = 0
         copies = []
+        made = []
         for name in shells:
             coll = bpy.data.collections.get(name)
             members = [o for o in bpy.data.objects if o.get("sc_shell") == name]
+            if coll is not None:                    # the shell's own order (as stitched), as Alias names them
+                order = {o.name: k for k, o in enumerate(coll.objects)}
+                members.sort(key=lambda o: order.get(o.name, len(order)))
+            if not self.keep_originals:
+                # Alias 2027.1 (alias_check/SHELL_UNSTITCH_2027.md): the shell goes; its surfaces come out in a new
+                # group named as the shell's copy (shell#2), picked, named <shell>_xshell, <shell>_xshell#2 ...
+                from .importing import new_group, _parent
+                g = new_group(context, _alias_copy_name(name))
+                for c in list(g.users_collection):
+                    c.objects.unlink(g)
+                target.objects.link(g)
+                base = f"{name}_xshell"
+                for o in members:
+                    d = display_child(o)
+                    o.name = base if bpy.data.objects.get(base) in (None, o) else _alias_copy_name(base)
+                    if d is not None:
+                        d.name = o.name + " surface"
+                    _parent(o, g)
+                made.append((g, members))
             if self.keep_originals:
                 from .arrays import duplicate
                 from .surftools import BUILD_KEY
@@ -2256,8 +2276,21 @@ class SURFCORE_OT_shell_unstitch(_SEdit, bpy.types.Operator):
                     ob.select_set(True)
             context.view_layer.objects.active = copies[-1]
             remember_selection(context.view_layer)
+        if made:                                    # Alias: the new groups picked
+            from . import remember_selection
+            context.view_layer.update()
+            for o in context.selected_objects:
+                o.select_set(False)
+            for g, members in made:
+                g.select_set(True)
+                for o in members:
+                    for ob in [o] + ([display_child(o)] if display_child(o) else []):
+                        ob.select_set(True)
+            context.view_layer.objects.active = made[-1][1][-1] if made[-1][1] else made[-1][0]
+            remember_selection(context.view_layer)
         self.report({'INFO'}, f"Shell Unstitch: {n} surface(s) from {len(shells)} shell(s)"
-                              + (" (copies; the shells are kept)" if copies else ""))
+                              + (" (copies; the shells are kept)" if copies else
+                                 ", in group(s) " + ", ".join(g.name for g, _ in made)))
         return {'FINISHED'}
 
 

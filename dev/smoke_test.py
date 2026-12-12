@@ -12256,6 +12256,25 @@ def t_shell_stitch_alias():
               and all(sname not in [c_.name for c_ in o.users_collection] for o in out))
         check("Shell Unstitch Keep Originals: the shell kept, two copies out of it", ok,
               (r, [o.name for o in out], [o.get("sc_shell") for o in new]))
+        # Shell Unstitch as Alias 2027.1 (alias_check/SHELL_UNSTITCH_2027.md, Keep Originals off): the shell goes, its
+        # surfaces come out in a new group <shell>#2 (picked), named <shell>_xshell, <shell>_xshell#2 in shell order
+        sa = sh[0]
+        order = [o for o in bpy.data.collections[sa].objects if o.get("sc_shell") == sa]
+        cv0 = [tuple(round(x, 9) for row in o.matrix_world for x in row) for o in (a1, a2)]
+        pick([a1])
+        r = bpy.ops.surfcore.shell_unstitch()
+        g = bpy.data.objects.get(sa + "#2")
+        if g is not None:
+            obs.append(g)
+        ctx.view_layer.update()
+        cv1 = [tuple(round(x, 9) for row in o.matrix_world for x in row) for o in (a1, a2)]
+        ok = (r == {'FINISHED'} and g is not None and g.get("sc_group") and sa not in bpy.data.collections
+              and [o.name for o in order] == [sa + "_xshell", sa + "_xshell#2"]
+              and all(o.parent == g and "sc_shell" not in o and o.select_get() for o in (a1, a2))
+              and g.select_get() and cv0 == cv1)
+        check("Shell Unstitch as Alias: shell gone, group shell#2 picked, surfaces shell_xshell / shell_xshell#2",
+              ok, (r, g and g.name, [o.name for o in order], [o.parent and o.parent.name for o in (a1, a2)],
+                   sa in bpy.data.collections, cv0 == cv1))
     finally:
         for ob in obs:
             for ch in list(ob.children):
