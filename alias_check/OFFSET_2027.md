@@ -442,9 +442,12 @@ changes (Auto Update on).
   moved exactly 5 mm within the horizontal plane (z kept).
 - Y: 11 spans, knots 0 .. 2.8335065; start (63,-30,-4), end (155.527864,-20,-17.236068): 5 mm within the XZ plane.
 - X: the curve folds back as seen along X: five pieces split at the cusps (offset .. offset#5).
-- Auto: 14 spans, start (63.378977,-30.65951,-3.625957), end (156.189714,-21.129127,-18.03427): 5 mm, but the
-  plane is not fixed (the normal t x d is (-0.391,0.770,-0.505) at the start, (-0.556,0.710,0.433) at the end);
-  not the principal normal; rule not found.
+- Auto: 14 spans, start (63.378977,-30.65951,-3.625957), end (156.189714,-21.129127,-18.03427): one fixed plane
+  normal n = (-0.08381, 0.96373, -0.25339) (from the two end offset directions: n ~ d0 x d1) gives both ends to
+  1e-4 mm as 5 mm along unit(n x t), so Auto is a fixed plane as X / Y / Z, not a varying one (corrected the same
+  day; the first reading compared t x d, which varies because n is not square to t). Where n comes from is not
+  found: not the CVs' best plane (48 deg off, Surfcore's choice), nor the curve points' (31 deg), nor any plane of
+  three CVs or edit points (nearest: the edit points' least-variance axis, 6.5 deg).
 (All CVs: dev data in the smoke test "Offset plane 3D Alias".)
 
 Surfcore before v0.292.0 offset along n x t without making it a unit vector, so the offset was shorter than 5 mm
@@ -452,6 +455,23 @@ where the curve rises out of the plane (start 4.4 mm away, curve up to 2 mm from
 measured as the 3D distance to the original (wrong for a plane offset: up to 28 spans). v0.292.0: the unit
 in-plane direction, and the deviation measured from the exact offset when the curve leaves the plane: Z and Y start
 and end exactly as Alias, the curves within 0.11 / 0.06 mm of Alias' (16 / 12 spans against Alias' 15 / 11: the
-split positions, see above). Auto on a twisted curve still differs (Surfcore: the curve's best plane).
+split positions, see above). Auto on a twisted curve still differs (Surfcore: the CVs' best plane; Alias: another
+fixed plane, see above).
 
 Test objects deleted; Offset Plane set back to Auto; Pick > Object active.
+
+## Min. Span Length (Alias 2027.1, 2026-12-12; UI, results over the MCP)
+
+Planar curve `opl`: cubic, real knots 0 1 2 3, CVs (60,-30) (80,-10) (105,-60) (130,0) (150,-40) (160,-20) mm, z = 0;
+Automatic, 5 mm, tolerance 0.1 mm, offset to the left of the curve's direction (the default side). Knots (no end
+piles) as Min. Span Length changes (live update):
+- 0.1 (default): 15 spans, 0 .2248678 .7895323 1.0771458 1.0950595 1.1728153 1.2866692 2.0088524 2.0478134
+  2.3073978 2.3601004 2.3997574 2.4316534 2.4530351 2.841267 2.9067985
+- 5: 12 spans, 0 .714616 .9744176 1.0763731 1.134222 1.230882 1.7027717 2.0483143 2.4125043 2.6115606 2.7361628
+  2.795774 2.9040744
+- 10: 9 spans, 0 .7223824 .9339695 1.0763815 1.230937 1.5026984 2.048208 2.5844041 2.7358884 2.904031
+
+Surfcore v0.292.0 on the same curve: 11 / 11 / 7 spans (0.1 / 5 / 10 mm); at 10 mm its deviation stays 0.33 mm
+(the split it needs is refused), and at the default it needs fewer spans than Alias (Alias' split positions differ:
+see "Automatic: facts found on the split positions"). Not fixed; Min. Span Length stays "not compared exactly".
+Test objects deleted; Min. Span Length set back to 0.1; Pick > Object active.
