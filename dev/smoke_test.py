@@ -1397,6 +1397,8 @@ def t_mesh_cut():
     check("Mesh Cut on a curved mesh along a projected curve: the cap comes off (2 components)",
           r6 == {'FINISHED'} and r7 == {'FINISHED'} and len(pc) == 1 and nb == 2, f"{r6} {r7} {len(pc)} curves, {nb}")
     _smoke_mesh_merge_alias(ctx, k, pick)
+    _smoke_mesh_cut_alias(ctx, k, pick)
+    _smoke_mesh_project_curve_alias(ctx, k, pick)
     _smoke_mesh_project_normal(ctx, k, pick)
     _smoke_cloud_to_mesh(ctx, k, pick)
     _smoke_mesh_bridge(ctx, k)
@@ -1456,6 +1458,74 @@ def _smoke_mesh_merge_alias(ctx, k, pick):
           "nothing picked after either",
           r1 == r0 == r2 == {'FINISHED'} and n1 == (8, 4) and zs == [0.0, 5.0] and n2 == (6, 4) and sel1 == sel2 == 0,
           f"{r1} {r2} {n1} {zs} {n2} picked {sel1} {sel2}")
+
+
+def _smoke_mesh_cut_alias(ctx, k, pick):
+    """Mesh Cut as Alias 2027.1 (alias_check/MESH_CUT_2027.md): a 40 x 20 mm plate of two triangles (diagonal
+    (0,0)-(40,20)) cut along a line at x = 20 mm: 10 vertices, 6 triangles, 2 components, the curve deleted, nothing
+    picked; then the left component Kept (5 / 3, x 0..20), Discarded (x 20..40) or Divided (a new mesh "subset" with
+    x 0..20, the rest x 20..40)."""
+    import bmesh
+
+    def plate(tag):
+        me = bpy.data.meshes.new(f"SMOKE_mc{tag}")
+        me.from_pydata([(0, 0, 0), (40 * k, 0, 0), (40 * k, 20 * k, 0), (0, 20 * k, 0)], [], [(0, 1, 2), (2, 3, 0)])
+        ob = bpy.data.objects.new(f"SMOKE_mc{tag}", me)
+        ctx.collection.objects.link(ob)
+        crv = ce.new_curve(ctx, f"SMOKE_mcline{tag}", sc.curve_from_cvs([(20 * k, 0, 0), (20 * k, 10 * k, 0),
+                                                                          (20 * k, 20 * k, 0)], 1, "chord"))
+        ctx.view_layer.update()
+        cname = crv.name
+        pick([ob, crv])
+        r = bpy.ops.surfcore.mesh_cut('EXEC_DEFAULT')
+        return ob, r, cname
+
+    def xs(ob):
+        return sorted({round((ob.matrix_world @ v.co).x / k, 4) for v in ob.data.vertices})
+    ob, r0, cname = plate("a")
+    n0 = (len(ob.data.vertices), len(ob.data.polygons))
+    gone = cname not in bpy.data.objects
+    sel0 = len(ctx.selected_objects)
+    left = json.dumps([[10 * k, 5 * k, 0]])
+    got = {}
+    for act in ("KEEP", "DISCARD", "DIVIDE"):
+        o, r, _c = (ob, r0, cname) if act == "KEEP" else plate(act[:2])
+        before = set(bpy.data.objects.keys())
+        r2 = bpy.ops.surfcore.mesh_cut_components('EXEC_DEFAULT', mesh=o.name, points=left, action=act)
+        new = [bpy.data.objects[n] for n in set(bpy.data.objects.keys()) - before]
+        got[act] = (r == r2 == {'FINISHED'}, len(o.data.vertices), len(o.data.polygons), xs(o),
+                    [(n.name.split("#")[0], xs(n)) for n in new], len(ctx.selected_objects))
+    ok = (r0 == {'FINISHED'} and n0 == (10, 6) and gone and sel0 == 0
+          and got["KEEP"] == (True, 5, 3, [0.0, 20.0], [], 0)
+          and got["DISCARD"] == (True, 5, 3, [20.0, 40.0], [], 0)
+          and got["DIVIDE"] == (True, 5, 3, [20.0, 40.0], [("subset", [0.0, 20.0])], 0))
+    for n in [n for n in bpy.data.objects.keys() if n.startswith("subset")]:
+        o = bpy.data.objects[n]
+        o.name = "SMOKE_" + n                    # the cleanup removes SMOKE_* objects
+    check("Mesh Cut as Alias: 10 vertices 6 triangles, the curve deleted, nothing picked; Keep / Discard / Divide "
+          "the left component (Divide: a new mesh \"subset\")", ok, f"{r0} {n0} curve gone {gone} picked {sel0} {got}")
+
+
+def _smoke_mesh_project_curve_alias(ctx, k, pick):
+    """Mesh Project Curve as Alias 2027.1 (alias_check/MESH_CUT_2027.md): a line from (20,-5,10) to (20,25,10) mm
+    projected down onto a 40 x 20 mm plate of two triangles: degree 1, CVs (20,0,0) (20,10,0) (20,20,0): clipped
+    at the border, a vertex where it crosses the diagonal."""
+    me = bpy.data.meshes.new("SMOKE_mpc")
+    me.from_pydata([(0, 0, 0), (40 * k, 0, 0), (40 * k, 20 * k, 0), (0, 20 * k, 0)], [], [(0, 1, 2), (2, 3, 0)])
+    ob = bpy.data.objects.new("SMOKE_mpc", me)
+    ctx.collection.objects.link(ob)
+    line = ce.new_curve(ctx, "SMOKE_mpcline", sc.curve_from_cvs([(20 * k, -5 * k, 10 * k), (20 * k, 25 * k, 10 * k)],
+                                                                 1, "chord"))
+    ctx.view_layer.update()
+    pick([ob, line])
+    r = bpy.ops.surfcore.mesh_project_curve('EXEC_DEFAULT', sc_view=(0, 0, 1))
+    pc = [o for o in ctx.selected_objects if "sc_curve" in o]
+    cv = [tuple(round(float(x) / k, 4) + 0.0 for x in q) for q in ce.world(pc[0])[2]] if len(pc) == 1 else None
+    deg = ce.world(pc[0])[0] if len(pc) == 1 else None
+    ok = r == {'FINISHED'} and deg == 1 and cv is not None and sorted(cv) == [(20.0, 0.0, 0.0), (20.0, 10.0, 0.0),
+                                                                               (20.0, 20.0, 0.0)]
+    check("Mesh Project Curve as Alias: degree 1, clipped at the mesh border, a vertex at the crossed diagonal",
+          ok, f"{r} degree {deg} CVs {cv}")
 
 
 def _smoke_mesh_project_normal(ctx, k, pick):
