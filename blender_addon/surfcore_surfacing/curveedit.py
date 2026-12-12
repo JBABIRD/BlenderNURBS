@@ -4116,9 +4116,9 @@ def _clamp(crv, u):
     return min(max(u, a), b)
 
 
-def curve_curve_hits(A, B, view=None, tol=1e-5):
+def curve_curve_hits(A, B, view=None, tol=1e-5, both=False):
     """Actual parameters on curve A where curve B crosses it: seen along the view direction
-    (an orthographic view, Alias' 'visual' intersection), or in 3D when view is None."""
+    (an orthographic view, Alias' 'visual' intersection), or in 3D when view is None. both: (s on A, t on B) pairs."""
     sc = _sc()
     ua, pa = _samples(A)
     ub, pb = _samples(B)
@@ -4168,9 +4168,50 @@ def curve_curve_hits(A, B, view=None, tol=1e-5):
             if np.linalg.norm(step) < 1e-14 * (1 + abs(s) + abs(t)):
                 break
         r = E @ (np.array(sc.curve_eval(A, float(s), 0)[0]) - np.array(sc.curve_eval(B, float(t), 0)[0]))
-        if np.linalg.norm(r) <= tol and not any(abs(s - h) < 1e-7 * (1 + abs(h)) for h in hits):
-            hits.append(float(s))
-    return sorted(hits)
+        if np.linalg.norm(r) <= tol and not any(abs(s - h[0]) < 1e-7 * (1 + abs(h[0])) for h in hits):
+            hits.append((float(s), float(t)))
+    hits.sort()
+    return hits if both else [h[0] for h in hits]
+
+
+def picked_isoparm(ob, at):
+    """The drawn isoparm (or edge) of surface object ob nearest to the world point `at` where it was clicked:
+    (curve, "U" / "V", value). Alias' pick of a surface as section geometry gives such an isoparm (its chooser
+    lists e.g. 'surface.U=0' / 'surface.U=1'; alias_check/CURVE_SECTION_2027.md)."""
+    from . import surface_tuple
+    from .isoparms import iso_values, precision_of
+    sc = _sc()
+    S = surface_tuple(ob, world=True)
+    du, dv, ku, kv = S[0], S[1], S[2], S[3]
+    q = np.asarray(at, dtype=np.float64)
+    prec = precision_of(ob)
+    best = None
+    for const, vals in (("U", iso_values(ku, du, prec)), ("V", iso_values(kv, dv, prec))):
+        for x in vals:
+            iso = isoparm_curve(S, const, float(x))
+            _t, p = sc.curve_closest(iso, tuple(map(float, q)))
+            d = float(np.linalg.norm(np.array(p) - q))
+            if best is None or d < best[0]:
+                best = (d, iso, const, float(x))
+    return best[1:] if best else None
+
+
+def surface_isoparm_hits(A, ob, at, view, tol=1e-5):
+    """Curve Section with a surface in an orthographic view, as Alias 2027.1 (alias_check/CURVE_SECTION_2027.md):
+    the parameters on curve A where it crosses, as seen along `view`, the surface's drawn isoparm or edge nearest the
+    click `at` (not the 3D intersection with the surface: Alias cuts there only in perspective views). On a trimmed
+    surface only the isoparm's part inside the trim counts."""
+    found = picked_isoparm(ob, at)
+    if found is None:
+        return []
+    iso, const, x = found
+    pairs = curve_curve_hits(A, iso, view, tol, both=True)
+    if "sc_trim" not in ob or not pairs:
+        return [s for s, _t in pairs]
+    from .isocurves import _inside_trim
+    uv = [((x, t) if const == "U" else (t, x)) for _s, t in pairs]
+    inside = _inside_trim(ob, uv)
+    return [s for (s, _t), ok in zip(pairs, inside) if ok]
 
 
 def curve_surface_hits(A, S, tol=1e-5):
@@ -4345,8 +4386,9 @@ class SURFCORE_OT_curve_section(_Edit, bpy.types.Operator):
                             description="Arc length from the start of each curve; 0: the middle of the parameter "
                                         "range (Alias 2027.1's Distance cuts there unless its marker is dragged)")
     exact: BoolProperty(name="Exact 3D intersections", default=False,
-                        description="Curves must meet in 3D (Alias: perspective views); off: crossings as seen "
-                                    "in the view (Alias: orthographic views)")
+                        description="Curves must meet in 3D, a surface cuts where the curve passes through it "
+                                    "(Alias: perspective views); off: crossings as seen in the view, a surface by "
+                                    "the isoparm or edge clicked on it (Alias: orthographic views)")
     sc_view: VIEW_PROP
 
     def draw(self, context):
@@ -4411,8 +4453,13 @@ class SURFCORE_OT_curve_section(_Edit, bpy.types.Operator):
             elif tool is None:
                 o_, n_ = cplane(context.scene)
                 us = curve_plane_hits(A, o_, n_)
-            elif is_surface(tool):                      # a trimmed surface cuts only inside its trim
-                us = trimmed_surface_hits(A, tool, tol)
+            elif is_surface(tool):
+                at = _pick_where.get(tool.name)
+                if not self.exact and at is not None:
+                    # Alias (orthographic views): the isoparm or edge clicked on the surface, crossed as seen
+                    us = surface_isoparm_hits(A, tool, at, view, tol)
+                else:                                   # perspective: the 3D intersection, inside the trim
+                    us = trimmed_surface_hits(A, tool, tol)
             else:
                 us = curve_curve_hits(A, world(tool), None if self.exact else view, tol)
             cuts[o.name] = (A, us)
