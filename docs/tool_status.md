@@ -1,18 +1,18 @@
 # Surfcore tool status
 
-Every tool of the Alias-style palette and the foundations, 255 in all, as of **v0.295.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
+Every tool of the Alias-style palette and the foundations, 255 in all, as of **v0.296.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
 
 ![status of all tools](status/summary.svg)
 
 | Scale | Meaning | Tools |
 |---|---|---|
-| 🟢 | Built and checked | 122 |
+| 🟢 | Built and checked | 125 |
 | 🟩 | Prototype, smoke-tested | 70 |
 | 🟨 | Built, not in the catalogue | 0 |
-| 🟧 | Partly built | 62 |
+| 🟧 | Partly built | 59 |
 | 🟥 | Not built | 1 |
 
-121 tools are compared with Alias 2027 (the reference data is in [alias_check](../alias_check)).
+124 tools are compared with Alias 2027 (the reference data is in [alias_check](../alias_check)).
 
 Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) · [Curves](#curves) · [Keypoint Curves](#keypoint-curves) · [Blend Curves](#blend-curves) · [Curve Edit](#curve-edit) · [Object Edit](#object-edit) · [Surfaces](#surfaces) · [Surface Edit](#surface-edit) · [Mesh](#mesh) · [Construction](#construction) · [Locators](#locators) · [Evaluate](#evaluate)
 
@@ -299,9 +299,9 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟢 | Trim Convert | 0.111.0 | [TRIM_CONVERT_2027.md](../alias_check/TRIM_CONVERT_2027.md) | Trim Convert (checked in Alias, alias_check/TRIM_CONVERT_2027.md): keeps the original's degrees and spans (exact sub-surface for isoparm regions, fitted otherwise) and reports the largest deviation; "Auto spans" refines, "Original structure" off uses 3 × 3 / 5 × 5. Originals ... |
 | 🟢 | Shell Stitch | 0.249.0 | [SHELL_STITCH_2027.md](../alias_check/SHELL_STITCH_2027.md) | Shell Stitch (v0.180.0, checked against Alias 2027.1 over the API, alias_check/SHELL_STITCH_2027.md): one shell per set of surfaces connected along edges within the Stitch Tolerance (0.2 mm as Alias), a lone surface its own shell. v0.249.0: Keep Originals (Alias default on, ... |
 | 🟢 | Shell Unstitch | 0.294.0 | [SHELL_UNSTITCH_2027.md](../alias_check/SHELL_UNSTITCH_2027.md) | Shell Unstitch (v0.49.0): the picked shells' surfaces back to separate surfaces (out of the shell collection). v0.254.0 (Alias 2027 help): Keep Originals (keeps the shell, its surfaces come out as copies name#2; off by default, as Alias' sh_unstitch_keep_orig 0); smoke test, ... |
-| 🟧 | Shell Subtract | 0.67.0 |  | Shell Subtract / Intersect / Union (v0.64.0): pick a surface of each of two closed shells (Shell Stitch); every surface of one shell is intersected with every surface of the other, the chains joined per surface split its trimmed region, and each region is kept by a ray-parity ... |
-| 🟧 | Shell Intersect | 0.67.0 |  | Shell Subtract / Intersect / Union (v0.64.0): pick a surface of each of two closed shells (Shell Stitch); every surface of one shell is intersected with every surface of the other, the chains joined per surface split its trimmed region, and each region is kept by a ray-parity ... |
-| 🟧 | Shell Union | 0.67.0 |  | Shell Subtract / Intersect / Union (v0.64.0): pick a surface of each of two closed shells (Shell Stitch); every surface of one shell is intersected with every surface of the other, the chains joined per surface split its trimmed region, and each region is kept by a ray-parity ... |
+| 🟢 | Shell Subtract | 0.296.0 | [SHELL_BOOLEAN_2027.md](../alias_check/SHELL_BOOLEAN_2027.md) | Shell Subtract / Intersect / Union (v0.64.0): pick a surface of each of two closed shells (Shell Stitch); every surface of one shell is intersected with every surface of the other, the chains joined per surface split its trimmed region, and each region is kept by a ray-parity ... |
+| 🟢 | Shell Intersect | 0.296.0 | [SHELL_BOOLEAN_2027.md](../alias_check/SHELL_BOOLEAN_2027.md) | Shell Subtract / Intersect / Union (v0.64.0): pick a surface of each of two closed shells (Shell Stitch); every surface of one shell is intersected with every surface of the other, the chains joined per surface split its trimmed region, and each region is kept by a ray-parity ... |
+| 🟢 | Shell Union | 0.296.0 | [SHELL_BOOLEAN_2027.md](../alias_check/SHELL_BOOLEAN_2027.md) | Shell Subtract / Intersect / Union (v0.64.0): pick a surface of each of two closed shells (Shell Stitch); every surface of one shell is intersected with every surface of the other, the chains joined per surface split its trimmed region, and each region is kept by a ray-parity ... |
 | 🟧 | Planarize Hull | 0.249.0 | [HULL_PLANARIZE_2027.md](../alias_check/HULL_PLANARIZE_2027.md) | Planarize Hull (v0.208.0, alias_check/HULL_PLANARIZE_2027.md): Alias' rule exact for Type All U / All V, Plane Best fit, Project Vector Closest point, Include Edges (every CV row through its end CVs on the least-squares plane about their line); v0.223.0: Project Vector ... |
 | 🟢 | Rebuild Surface | 0.163.0 | [REBUILD_SURFACE_2027.md](../alias_check/REBUILD_SURFACE_2027.md) | Rebuild Surface (v0.160.0, alias_check/REBUILD_SURFACE_2027.md): Alias' option box; Uniform rebuild exactly as Alias (U and V, U Only, V Only, degree change); Reduce spans exactly as Alias since v0.161.0 (U and V); Del multi-knots and Match knots exactly as Alias since ... |
 | 🟧 | Fit Scan | 0.254.0 |  | Fit Scan (v0.52.0): the picked surface keeps its degrees and knots, its CVs move onto the picked scan mesh (closest-point parameters, least squares with fairness, two passes; Keep Edges option); a flat patch over a sphere-cap scan ends within 0.24 mm of the true sphere. Not ... |
