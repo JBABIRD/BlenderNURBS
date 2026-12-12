@@ -1,18 +1,18 @@
 # Surfcore tool status
 
-Every tool of the Alias-style palette and the foundations, 255 in all, as of **v0.296.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
+Every tool of the Alias-style palette and the foundations, 255 in all, as of **v0.297.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
 
 ![status of all tools](status/summary.svg)
 
 | Scale | Meaning | Tools |
 |---|---|---|
-| 🟢 | Built and checked | 125 |
-| 🟩 | Prototype, smoke-tested | 70 |
+| 🟢 | Built and checked | 127 |
+| 🟩 | Prototype, smoke-tested | 68 |
 | 🟨 | Built, not in the catalogue | 0 |
 | 🟧 | Partly built | 59 |
 | 🟥 | Not built | 1 |
 
-124 tools are compared with Alias 2027 (the reference data is in [alias_check](../alias_check)).
+126 tools are compared with Alias 2027 (the reference data is in [alias_check](../alias_check)).
 
 Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) · [Curves](#curves) · [Keypoint Curves](#keypoint-curves) · [Blend Curves](#blend-curves) · [Curve Edit](#curve-edit) · [Object Edit](#object-edit) · [Surfaces](#surfaces) · [Surface Edit](#surface-edit) · [Mesh](#mesh) · [Construction](#construction) · [Locators](#locators) · [Evaluate](#evaluate)
 
@@ -327,8 +327,8 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟩 | Displacement Map to Mesh | 0.142.0 |  | Displacement Map to Mesh (v0.142.0, meshtools.py surfcore.disp_map_to_mesh; Alias' tool clip: "Converts a displacement map on a NURBS surface into mesh geometry"; options from Alias' prefs: Displacement Detail 40, Tolerance 0.05 mm): Blender's displacement map is the surface ... |
 | 🟩 | Subdiv to Mesh | 0.142.0 |  | Subdiv to Mesh (v0.142.0, meshtools.py; Alias' tool clip: "Converts subdivision objects to mesh objects"; option from Alias' prefs: Subdivisions 3): Blender's subdivision objects are meshes with a Subdivision Surface modifier; each picked one becomes a new mesh '<name> mesh', ... |
 | 🟧 | Mesh Subset | 0.47.0 |  | Mesh tools (v0.47.0, Blender's mesh functions under Alias' names and defaults): NURBS to Mesh (trimmed tessellation, shared edges welded), Mesh Subset, Mesh Project Curve (along the view), Mesh Boundaries (borders as curves), Mesh Smooth (4 iterations, borders fixed), Mesh ... |
-| 🟩 | Mesh Merge | 0.134.0 |  | Mesh Cut, Mesh Merge, Mesh Weld Vertices (v0.134.0, meshtools.py / evaluate.py; Alias' tool clips: Mesh Cut "splits a mesh into components ... along degree 1 curves-on-mesh ... components ... do not constitute separate meshes", Mesh Merge "combines smaller meshes into one ... |
-| 🟩 | Mesh Cut | 0.134.0 |  | Mesh Cut, Mesh Merge, Mesh Weld Vertices (v0.134.0, meshtools.py / evaluate.py; Alias' tool clips: Mesh Cut "splits a mesh into components ... along degree 1 curves-on-mesh ... components ... do not constitute separate meshes", Mesh Merge "combines smaller meshes into one ... |
+| 🟢 | Mesh Merge | 0.297.0 | [MESH_MERGE_2027.md](../alias_check/MESH_MERGE_2027.md) | Mesh Merge, Mesh Weld Vertices (v0.134.0, evaluate.py / meshtools.py; Alias' tool clips: Mesh Merge "combines smaller meshes into one large mesh ... the normals are preserved", Mesh Weld Vertices "merges all coincident vertices ... normals are averaged"). Mesh Merge joins ... |
+| 🟩 | Mesh Cut | 0.134.0 |  | Mesh Cut (v0.134.0, meshtools.py; Alias' tool clips: Mesh Cut "splits a mesh into components ... along degree 1 curves-on-mesh ... components ... do not constitute separate meshes"). Mesh Cut: pick the mesh and curves on it (from Mesh Project Curve or Mesh Intersect); each ... |
 | 🟧 | Mesh Project Curve | 0.47.0 |  | Mesh tools (v0.47.0, Blender's mesh functions under Alias' names and defaults): NURBS to Mesh (trimmed tessellation, shared edges welded), Mesh Subset, Mesh Project Curve (along the view), Mesh Boundaries (borders as curves), Mesh Smooth (4 iterations, borders fixed), Mesh ... |
 | 🟩 | Mesh Project Normal | 0.140.0 |  | Mesh Project Normal (v0.140.0, meshtools.py; Alias' tool clip: "Projects a curve normal (perpendicular) to one or more meshes. The result of the projection is a degree 1 NURBS curve on the mesh. Construction history is supported so that if the input curve is modified, the ... |
 | 🟧 | Mesh Intersect | 0.134.0 |  | Mesh Intersect (v0.48.0): curves where two meshes cross (triangle pairs from Blender's BVH tree, the segments chained): two spheres give one closed curve. v0.134.0: as Alias ("two sets of meshes, or one set of meshes and one set of NURBS surfaces") meshes and surfaces too (a ... |
@@ -338,7 +338,7 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟧 | Mesh Reduce | 0.47.0 |  | Mesh tools (v0.47.0, Blender's mesh functions under Alias' names and defaults): NURBS to Mesh (trimmed tessellation, shared edges welded), Mesh Subset, Mesh Project Curve (along the view), Mesh Boundaries (borders as curves), Mesh Smooth (4 iterations, borders fixed), Mesh ... |
 | 🟧 | Mesh Hole Fill | 0.47.0 |  | Mesh tools (v0.47.0, Blender's mesh functions under Alias' names and defaults): NURBS to Mesh (trimmed tessellation, shared edges welded), Mesh Subset, Mesh Project Curve (along the view), Mesh Boundaries (borders as curves), Mesh Smooth (4 iterations, borders fixed), Mesh ... |
 | 🟩 | Mesh Bridge | 0.141.0 |  | Mesh Bridge (v0.141.0, meshtools.py; Alias' tool clip: "Builds small 'bridges' across gaps within a mesh. Use this tool to [build] two or more bridges across a gap so you can patch the remaining holes using Mesh Hole Fill"; Alias has no options for it): a click tool (palette ... |
-| 🟩 | Mesh Weld Vertices | 0.134.0 |  | Mesh Cut, Mesh Merge, Mesh Weld Vertices (v0.134.0, meshtools.py / evaluate.py; Alias' tool clips: Mesh Cut "splits a mesh into components ... along degree 1 curves-on-mesh ... components ... do not constitute separate meshes", Mesh Merge "combines smaller meshes into one ... |
+| 🟢 | Mesh Weld Vertices | 0.297.0 | [MESH_MERGE_2027.md](../alias_check/MESH_MERGE_2027.md) | Mesh Merge, Mesh Weld Vertices (v0.134.0, evaluate.py / meshtools.py; Alias' tool clips: Mesh Merge "combines smaller meshes into one large mesh ... the normals are preserved", Mesh Weld Vertices "merges all coincident vertices ... normals are averaged"). Mesh Merge joins ... |
 | 🟧 | Mesh Repair | 0.47.0 |  | Mesh tools (v0.47.0, Blender's mesh functions under Alias' names and defaults): NURBS to Mesh (trimmed tessellation, shared edges welded), Mesh Subset, Mesh Project Curve (along the view), Mesh Boundaries (borders as curves), Mesh Smooth (4 iterations, borders fixed), Mesh ... |
 | 🟩 | Mesh Collar | 0.142.0 |  | Mesh Collar (v0.142.0, meshtools.py; Alias' tool clip: "Creates a collar NURBS surface along any boundary of a mesh, or curve on mesh. The collar surface is fitted to the mesh along the selected curve (edge or otherwise) and provides continuity information along that curve, ... |
 | 🟧 | Mesh Offset | 0.47.0 |  | Mesh tools (v0.47.0, Blender's mesh functions under Alias' names and defaults): NURBS to Mesh (trimmed tessellation, shared edges welded), Mesh Subset, Mesh Project Curve (along the view), Mesh Boundaries (borders as curves), Mesh Smooth (4 iterations, borders fixed), Mesh ... |

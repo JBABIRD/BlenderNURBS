@@ -50,7 +50,7 @@ ALIAS = {
     "Point": "Construction", "Vector": "Construction", "Plane": "Construction", "Set Construction Plane": "Construction",
     "Toggle Construction Plane": "Construction", "Grid Preset": "Construction", "Pick Chain": "Pick Chain with Position",
     "Grow Current Selection": "Pick Chain with Position", "Shrink Current Selection": "Pick Chain with Position",
-    "Transform": "Move, Rotate, Scale, Non-p Scale", "Mesh Merge": "Mesh Cut", "Mesh Weld Vertices": "Mesh Cut", "Blend Point": "Blend Curve Edit",
+    "Transform": "Move, Rotate, Scale, Non-p Scale", "Mesh Merge": "Mesh Merge, Mesh Weld Vertices", "Mesh Weld Vertices": "Mesh Merge, Mesh Weld Vertices", "Blend Point": "Blend Curve Edit",
     **{f"Blend Constraint G{g}": "Blend Constraint G0 / G1 / G2 / G3" for g in range(4)},
     **{n: "Blend Curve Degree 1 / 2 / 3 / 5 / 7" for n in ["Blend Curve Degree 1", "Blend Curve Degree 2", "Blend Curve Degree 3", "Blend Curve Degree 5", "Blend Curve Degree 7", "Blend Curve Shape Type Relaxed", "Blend Curve Shape Type Tight", "Blend Curve Uniform"]},
     **{n: "Blend Curve Toolbox settings" for n in ["Blend Curve Planarize", "Blend Curve Chord"]},

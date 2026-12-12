@@ -1396,6 +1396,7 @@ def t_mesh_cut():
     nb = len(_components(ball))
     check("Mesh Cut on a curved mesh along a projected curve: the cap comes off (2 components)",
           r6 == {'FINISHED'} and r7 == {'FINISHED'} and len(pc) == 1 and nb == 2, f"{r6} {r7} {len(pc)} curves, {nb}")
+    _smoke_mesh_merge_alias(ctx, k, pick)
     _smoke_mesh_project_normal(ctx, k, pick)
     _smoke_cloud_to_mesh(ctx, k, pick)
     _smoke_mesh_bridge(ctx, k)
@@ -1419,6 +1420,42 @@ def t_mesh_cut():
     check("Mesh Merge keeps every vertex, Mesh Weld Vertices merges the coincident ones (cut seams and the shared "
           "border)", r4 == {'FINISHED'} and r5 == {'FINISHED'} and merged == nv and welded < merged and n3 == 1,
           f"{nv} -> {merged} -> {welded}, components {n3}")
+
+
+def _smoke_mesh_merge_alias(ctx, k, pick):
+    """Mesh Merge / Weld Vertices as Alias 2027.1 (alias_check/MESH_MERGE_2027.md): two 10 mm plates of two
+    triangles side by side, the second moved 5 mm up: Merge gives 8 vertices and 4 triangles (nothing welded, the
+    survivor keeps its transform); two plates sharing an edge, merged: Weld Vertices gives 6; nothing is picked
+    after either."""
+    def plates(tag, dz):
+        obs = []
+        for i, z in ((0, 0), (1, dz)):
+            x0 = 10 * i * k
+            me = bpy.data.meshes.new(f"SMOKE_mm{tag}{i}")
+            me.from_pydata([(x0, 0, 0), (x0 + 10 * k, 0, 0), (x0 + 10 * k, 10 * k, 0), (x0, 10 * k, 0)], [],
+                           [(0, 1, 2), (0, 2, 3)])
+            ob = bpy.data.objects.new(f"SMOKE_mm{tag}{i}", me)
+            ctx.collection.objects.link(ob)
+            ob.location = (0, 0, z * k)
+            obs.append(ob)
+        ctx.view_layer.update()
+        names = [o.name for o in obs]
+        pick(obs)
+        r = bpy.ops.surfcore.mesh_merge('EXEC_DEFAULT')
+        left = [bpy.data.objects[n] for n in names if n in bpy.data.objects]
+        return r, (left[0] if len(left) == 1 else None), len(ctx.selected_objects)
+    r1, m, sel1 = plates("a", 5)
+    zs = sorted({round((m.matrix_world @ v.co).z / k, 6) for v in m.data.vertices}) if m else None
+    n1 = (len(m.data.vertices), len(m.data.polygons)) if m else None
+    r0, w, _ = plates("b", 0)
+    pick([w] if w else [])
+    r2 = bpy.ops.surfcore.mesh_weld_vertices('EXEC_DEFAULT')
+    n2 = (len(w.data.vertices), len(w.data.polygons)) if w else None
+    sel2 = len(ctx.selected_objects)
+    check("Mesh Merge / Weld Vertices as Alias: 8 vertices 4 triangles (the shared border doubled), welded 6; "
+          "nothing picked after either",
+          r1 == r0 == r2 == {'FINISHED'} and n1 == (8, 4) and zs == [0.0, 5.0] and n2 == (6, 4) and sel1 == sel2 == 0,
+          f"{r1} {r2} {n1} {zs} {n2} picked {sel1} {sel2}")
 
 
 def _smoke_mesh_project_normal(ctx, k, pick):
