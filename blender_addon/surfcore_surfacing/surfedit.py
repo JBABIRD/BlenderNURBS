@@ -3666,10 +3666,66 @@ def rotational_scale_points(P, pivot, axis, ref, s):
     return np.asarray(pivot) + np.outer(h, a) + np.outer(r * np.cos(th), e1) + np.outer(r * np.sin(th), e2)
 
 
+def _span_samples(k, deg, n):
+    br = sorted(set(float(x) for x in k[deg:len(k) - deg]))
+    out = [br[0]]
+    for lo, hi in zip(br, br[1:]):
+        out += list(np.linspace(lo, hi, n + 1)[1:])
+    return np.array(out)
+
+
+def _fit_ends(B, Q):
+    """Least-squares CVs for the samples Q (basis rows B), the end CVs on the end samples."""
+    n = B.shape[1]
+    c = np.zeros((n, Q.shape[1]))
+    c[0], c[-1] = Q[0], Q[-1]
+    if n > 2:
+        rhs = Q - np.outer(B[:, 0], c[0]) - np.outer(B[:, -1], c[-1])
+        c[1:-1] = np.linalg.lstsq(B[:, 1:-1], rhs, rcond=None)[0]
+    return c
+
+
+def _clamped(k, deg):
+    return len(k) > 2 * deg + 1 and k[0] == k[deg] and k[-1] == k[-deg - 1]
+
+
+def _plain(w):
+    return w is None or all(abs(float(x) - 1.0) < 1e-12 for x in w)
+
+
+def refit_curve_transformed(deg, k, P, fn, per_span=20):
+    """As Alias' Rotational Scale (alias_check/ROTATIONAL_SCALE_2027.md): the curve's points transformed and the
+    curve fitted to them again on its own knots, the ends kept (CVs moved one by one bend it differently)."""
+    from .curveedit import basis_matrix
+    P = np.asarray(P, dtype=np.float64)
+    if not _clamped(list(k), deg) or len(P) <= deg:
+        return fn(P)
+    B = basis_matrix(list(k), deg, _span_samples(list(k), deg, per_span))
+    return _fit_ends(B, fn(B @ P))
+
+
+def refit_surface_transformed(S, fn, per_span=20):
+    """The same for a surface: the transformed sample grid fitted along U on every V sample, then along V, the
+    edges' ends kept."""
+    from .curveedit import basis_matrix
+    du, dv, ku, kv, nu, nv = S[:6]
+    P = np.asarray(S[6], dtype=np.float64).reshape(nu, nv, 3)
+    if not (_clamped(list(ku), du) and _clamped(list(kv), dv)):
+        return fn(P.reshape(-1, 3))
+    Bu = basis_matrix(list(ku), du, _span_samples(list(ku), du, per_span))
+    Bv = basis_matrix(list(kv), dv, _span_samples(list(kv), dv, per_span))
+    G = np.einsum("ia,abk,jb->ijk", Bu, P, Bv)
+    G = fn(G.reshape(-1, 3)).reshape(G.shape)
+    T = np.array([_fit_ends(Bu, G[:, j]) for j in range(G.shape[1])])      # (v samples, nu, 3)
+    Q = np.array([_fit_ends(Bv, T[:, i]) for i in range(nu)])               # (nu, nv, 3)
+    return Q.reshape(-1, 3)
+
+
 class SURFCORE_OT_rotational_scale(bpy.types.Operator):
     """Rotational Scale (Alias Transform palette): scale the picked curves and surfaces rotationally about an axis
-    through the pivot: each CV's angle from the reference direction is multiplied by Scale (or by the
-    ratio of Number of Divisions, e.g. a 5-spoke sector into a 6-spoke one); heights and radii stay"""
+    through the pivot: each point's angle from the reference direction is multiplied by Scale (or by the
+    ratio of Number of Divisions, e.g. a 5-spoke sector into a 6-spoke one), heights and radii stay; the curve or
+    surface is fitted to the moved points on its own knots (as Alias)"""
     bl_idname = "surfcore.rotational_scale"
     bl_label = "Rotational Scale"
     bl_options = {'REGISTER', 'UNDO'}
@@ -3737,13 +3793,14 @@ class SURFCORE_OT_rotational_scale(bpy.types.Operator):
             ref = np.vstack([np.array(world(o)[2] if _c(o) else sworld(o)[6]) for o in obs]).mean(axis=0)
         try:
             for o in obs:
+                fn = lambda X: rotational_scale_points(X, self.pivot, axis, ref, s)  # noqa: E731
                 if is_sc_curve(o):
                     deg, k, P, w = world(o)
-                    Q = rotational_scale_points(P, self.pivot, axis, ref, s)
+                    Q = refit_curve_transformed(deg, k, P, fn) if _plain(w) else fn(P)
                     replace_curve(o, (deg, k, [tuple(map(float, q)) for q in Q], w))
                 else:
                     S = sworld(o)
-                    Q = rotational_scale_points(S[6], self.pivot, axis, ref, s)
+                    Q = refit_surface_transformed(S, fn) if _plain(S[7]) else fn(S[6])
                     replace_surface(o, (*S[:6], [tuple(map(float, q)) for q in Q], S[7]))
         except ValueError as e:
             self.report({'WARNING'}, f"Rotational Scale: {e}")

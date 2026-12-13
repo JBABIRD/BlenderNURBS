@@ -4325,10 +4325,11 @@ class SURFCORE_OT_variable_offset(_CurveTool, bpy.types.Operator):
     them), the original's degrees and knots, more spans only where the tolerance needs them (with history)"""
     bl_idname = "surfcore.variable_offset"
     bl_label = "Variable Surface Offset"
-    d00: FloatProperty(name="Corner U0 V0", default=0.005, unit='LENGTH')
-    d10: FloatProperty(name="Corner U1 V0", default=0.005, unit='LENGTH')
-    d01: FloatProperty(name="Corner U0 V1", default=0.005, unit='LENGTH')
-    d11: FloatProperty(name="Corner U1 V1", default=0.005, unit='LENGTH')
+    # Alias' Corner 1..4 (5 mm each): U0 V0, U1 V0, U1 V1, U0 V1 (alias_check/OFFSET_2027.md)
+    d00: FloatProperty(name="Corner 1", default=0.005, unit='LENGTH', description="Offset at the corner U0 V0")
+    d10: FloatProperty(name="Corner 2", default=0.005, unit='LENGTH', description="Offset at the corner U1 V0")
+    d11: FloatProperty(name="Corner 3", default=0.005, unit='LENGTH', description="Offset at the corner U1 V1")
+    d01: FloatProperty(name="Corner 4", default=0.005, unit='LENGTH', description="Offset at the corner U0 V1")
     tolerance: FloatProperty(name="Deviation Tolerance", default=0.0001, min=1e-9, unit='LENGTH', precision=5)
 
     def execute(self, context):

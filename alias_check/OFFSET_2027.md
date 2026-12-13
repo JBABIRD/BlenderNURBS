@@ -475,3 +475,28 @@ Surfcore v0.292.0 on the same curve: 11 / 11 / 7 spans (0.1 / 5 / 10 mm); at 10 
 (the split it needs is refused), and at the default it needs fewer spans than Alias (Alias' split positions differ:
 see "Automatic: facts found on the split positions"). Not fixed; Min. Span Length stays "not compared exactly".
 Test objects deleted; Min. Span Length set back to 0.1; Pick > Object active.
+
+## Variable Surface Offset (Alias 2027.1, 2026-12-13)
+
+Surfaces palette > Offset Surfaces > Variable Surface Offset (prompt "Select untrimmed surface(s) to offset.");
+option window Variable Surface Offset Control: Offset Distances Corner 1 .. Corner 4 (5.0 each), Control Options
+Auto Update, Create History, Create Metadata (all on). The corners are drawn with numbered manipulators: 1 = U0 V0,
+2 = U1 V0, 3 = U1 V1, 4 = U0 V1. Test plate: bicubic Bezier, CVs (1400 + 40 i, -460 + 80/3 j, 2 (i in 1, 2) +
+1 (j in 1, 2)) mm. Result `varoff`: degree 3 x 3, 1 x 1 span (the plate's).
+
+All corners 5: CVs (rows i = 0..3)
+    (1399.75049, -460.18713, 4.99026) (1399.75025, -433.39577, 5.99493) (1399.75025, -406.60423, 5.99493) (1399.75049, -379.81287, 4.99026)
+    (1439.91669, -460.18745, 6.99856) (1439.91661, -433.39587, 8.00325) (1439.91661, -406.60413, 8.00325) (1439.91669, -379.81255, 6.99856)
+    (1480.08331, -460.18745, 6.99856) (1480.08339, -433.39587, 8.00325) (1480.08339, -406.60413, 8.00325) (1480.08331, -379.81255, 6.99856)
+    (1520.24951, -460.18713, 4.99026) (1520.24975, -433.39577, 5.99493) (1520.24975, -406.60423, 5.99493) (1520.24951, -379.81287, 4.99026)
+Corners 5 / 10 / 15 / 2:
+    (1399.75049, -460.18713, 4.99026) (1399.80011, -433.38329, 4.99687) (1399.85015, -406.62919, 3.9979) (1399.90019, -379.92515, 1.99611)
+    (1439.88888, -460.24991, 8.66708) (1439.8906, -433.41538, 9.56388) (1439.89238, -406.58595, 9.45714) (1439.89421, -379.76225, 8.34721)
+    (1480.13889, -460.3126, 10.3332) (1480.15203, -433.44735, 12.12157) (1480.16507, -406.54286, 12.90425) (1480.17798, -379.59927, 12.67889)
+    (1520.49903, -460.37427, 9.98053) (1520.58279, -433.47905, 12.65743) (1520.66619, -406.50014, 14.32234) (1520.74854, -379.4386, 14.97079)
+
+Found: each corner is the plate's corner + its distance along the normal; the distance between them is linear
+(smoothstep or quintic blends are millimetres off). Surfcore (Surface Offset's fit with a bilinear distance in
+u, v): all 5 within 0.00015 mm; 5 / 10 / 15 / 2 corners exact, inside within 0.094 mm (edge CVs 0.056 with plain
+u, 0.006 / 0.061 with chord parameters; offsetting each CV by the distance at its Greville point gives 0.021 at
+most, but Alias' uniform result is the fit, not that). Rule for the inside not found.

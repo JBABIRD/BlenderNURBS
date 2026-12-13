@@ -1,0 +1,28 @@
+# Rotational Scale: recorded in Alias 2027.1 (2026-12-13)
+
+Units mm. Transform palette > Rotational Scale (pref mo_rot_scale_input 1). Prompts: "Position the initial pivot
+location for rotational scale.", "Position the second point to determine base axis for rotational scale.", then
+"Current scale: 1.0000  Adjust scale factor OR move a pivot point (ABS): [left - rotate] [shift - select
+geometry]" (a typed number sets the scale). In a perspective window Alias refuses: "Rotational scale must be
+performed in an orthographic window." Run in a Top window, points typed in the prompt line: pivot (1600, -420, 0),
+second point (1600, -390, 0), scale 2.
+
+Curve rs_c: cubic, knots 0 1 2 3, CVs (1600 + 30 cos a, -420 + 30 sin a, 0.2 k), a = 60 + 12 k degrees ->
+(1625.98076, -405, 0) (1618.54085, -394.79871, 0.2) (1606.04005, -389.95097, 0.4) (1593.95995, -389.95097, 0.6)
+(1581.45915, -394.79871, 0.8) (1574.01924, -405, 1). Ends exactly at 30 / 150 degrees, radius 30; the inner CVs at
+radius 31.287 / 30.650 (not 30): Alias does not move the CVs one by one (that is 1.3 mm off). A least-squares fit of
+the curve's moved points on its own knots, ends kept, gives Alias' CVs within 0.012 mm (dense samples; tangent-
+constrained or parameter-corrected fits 0.5-0.7 mm, Greville interpolation 0.086).
+
+Surface rs_s: bicubic, CVs (1600 + r cos a, -420 + r sin a, j), a = 60 + 20 i, r = 40 + 10 j ->
+    (1634.64102, -400, 0) (1643.29559, -395.1037, 1) (1651.94773, -390.25069, 2) (1660.62178, -385, 3)
+    (1619.11259, -375.99471, 0) (1623.88464, -364.93336, 1) (1628.65037, -353.8497, 2) (1633.44885, -342.98943, 3)
+    (1580.88741, -375.99471, 0) (1576.11536, -364.93336, 1) (1571.34963, -353.8497, 2) (1566.55115, -342.98943, 3)
+    (1565.35898, -400, 0) (1556.70441, -395.1037, 1) (1548.05227, -390.25069, 2) (1539.37822, -385, 3)
+The corners exact; CVs one by one are 14.7 mm off; the moved sample grid fitted along U then V with the edges'
+ends kept (or V then U, or edges first) 0.25 mm. Alias' radial edges (straight, exactly representable) have their
+inner CVs 0.10 / 0.25 mm off the ray, so Alias' fit is not exact there; rule not found.
+
+Surfcore v0.307.0 (surfedit.refit_curve_transformed / refit_surface_transformed, 20 samples per span): curve within
+0.012 mm, surface within 0.25 mm of Alias' (smoke test). Rational curves and surfaces still move their CVs one by
+one (not compared). Not built: the pivot and second point picked in the view, the scale dragged with the mouse.

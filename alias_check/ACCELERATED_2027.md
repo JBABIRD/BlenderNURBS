@@ -53,3 +53,19 @@ the flat cases with f >= 1 exact (1e-6), the curved plate's 16 CVs within 0.0057
 tangent: Alias 19.99358, Surfcore D = 19.99931; rule not found). Not matched: Form Factor below 1. Not built: Flow
 Control, Bezier, Surface Type, Short Edge Tolerance; Surfcore needs a curve (an edge is picked as a duplicated
 curve).
+
+## Form Factor below 1 (2026-12-13, more runs on the flat plate, G2, f 0.5, Length 20)
+
+The CVs on the line keep the ratio 1 + sqrt 2 (X2 / X1 = 2.41421 in every run) but the whole set is scaled by s
+(X_g = s L; the CV before the last one is then (1 - s) L short of the curve):
+
+| Normal Distance | X1 (from O) | X2      | s        |
+|-----------------|-------------|---------|----------|
+| 2               | 4.580876    | 11.059212 | 0.552961 |
+| 5               | 4.845583    | 11.698272 | 0.584914 |
+| 10              | 5.818729    | 14.047654 | 0.702383 |
+| 15              | 7.55192     | 18.231949 | 0.911597 |
+| 20              | 8.284271    | 20        | 1        |
+
+(G3 f 0.5 h 10: s = 0.964282.) Not the rule: monotone curvature, the smallest curvature maximum over s, a
+geometric progression continued into the last leg.
