@@ -3622,7 +3622,7 @@ class SURFCORE_OT_curve_project_tangent(bpy.types.Operator):
     # (Tangent, Normal, Scale 1, Rotation 0, Tangent Angle 0) projects the end tangent into the tangent plane, length
     # kept; Scale multiplies the tangent, Rotation turns it about the normal Su x Sv (right-handed), Tangent Angle
     # turns it about the surface's U direction (right-handed), Align U / V give the end tangent +U / -V whatever the
-    # curve's direction (two cases). Not matched: Normal / Reverse (Alias then lays the tangent along the normal),
+    # curve's direction (two cases; with two curves: U with the old tangent's sense along the first, V along the second as it runs). Not matched: Normal / Reverse (Alias then lays the tangent along the normal),
     # Curvature (Alias 5 % more curvature), Alias' approximate frame at the end (0.5 - 3 deg off).
     control: EnumProperty(name="Transform Control", items=[
         ("TANGENT", "Tangent", "Move the second CV from the end: the end tangent lies in the surface's tangent plane"),
@@ -3655,7 +3655,9 @@ class SURFCORE_OT_curve_project_tangent(bpy.types.Operator):
         from . import is_surface, surface_tuple
         cs = picked_curves(context)
         ss = [o for o in context.selected_objects if is_surface(o)]
+        crossing = False
         if cs and not ss and len(cs) >= 3:      # Alias: two intersecting curves give the tangent plane
+            crossing = True
             try:
                 S = crossing_plane(world(cs[-2]), world(cs[-1]))
             except ValueError as e:
@@ -3687,6 +3689,13 @@ class SURFCORE_OT_curve_project_tangent(bpy.types.Operator):
             length = float(np.linalg.norm(t))
             if self.align == "NORMAL":
                 tp = t - n * np.dot(t, n)
+            elif crossing:                          # two curves, as Alias 2027.1 (2026-12-13, three cases): Align U
+                e = (su if self.align == "U" else sv)  # along the first curve with the old tangent's sense, Align V
+                e = e / max(np.linalg.norm(e), 1e-300)  # the end tangent along the second curve as it runs
+                if self.align == "U":
+                    tp = e if np.dot(t, e) > 0 else -e
+                else:
+                    tp = -e
             else:                                   # as Alias (two cases): the curve leaves along +U or -V
                 tp = -su if self.align == "U" else sv  # (tp points from the end into the curve)
             if np.linalg.norm(tp) < 1e-300:

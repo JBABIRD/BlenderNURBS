@@ -96,3 +96,22 @@ length kept. Transform Control Curvature: the second CV moves from (0, 10, 69.2)
 curvature at the end is -0.00390360 / mm, the surface's -0.00390360 (ratio 1.0000). So Curvature = G2 normal
 curvature, as Surfcore; the small sideways part (geodesic curvature 0.00139 -> 0.00054) is not explained. The 5 %
 of the doubly curved case comes from Alias' approximate frame there. Switching back to Tangent restores the CV.
+
+## Two intersecting curves (2026-12-13, Alias 2027.1)
+
+Curves made over the API (mm): cubic (20,-400,30) (30,-380,30) (45,-365,15) (60,-350,0); line L1 (30,-350,0) -
+(90,-350,0), line L2 (60,-390,0) - (60,-310,0). Curve Edit > Project Tangent: the curve near its end, L1 ("Select
+first intersecting curve which defines tangent plane or intersecting surface."), L2 ("Select second intersecting
+curve which completes tangent plane definition."). Third CV read over the API (the others stay):
+
+| case | Normal | Align U | Align V |
+|---|---|---|---|
+| L1 +x, L2 +y | (41.62883, -368.37117, 0) | (34.01924, -350, 0) | (60, -375.98076, 0) |
+| L1 -x, L2 -y (lines reversed) | - | (34.01924, -350, 0) | (60, -324.01924, 0) |
+| same, L1 / L2 picked on their other halves | - | same | same |
+| mirrored curve (100,-400,30) (90,-380,30) (75,-365,15) (60,-350,0), lines reversed | (78.37117, -368.37117, 0) | (85.98076, -350, 0) | (60, -324.01924, 0) |
+
+Normal: the end tangent (15, 15, -15) projected into z = 0, length kept (25.98 mm). Align U: along L1 with the
+sense of the old tangent (not L1's direction, not the pick point). Align V: the end tangent along L2 as it runs.
+The tool window opened with ProjectTangent/option after the picks; Tangent Align set back to Normal.
+

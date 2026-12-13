@@ -7,7 +7,9 @@ descriptive isoparametric curves drawn on the picked surface."
 
 Here: Show Isoparms (scene switch, palette Settings) draws the isoparms of every visible surface over the shaded
 display (picked surfaces brighter). Each surface keeps its own precision in `sc_patch_precision` (isoparms per span:
-1 draws the span boundaries only; default 1). Patch Precision sets it on the picked surfaces. Trimmed surfaces show
+1 draws the span boundaries only; default 2, as Alias 2027.1: a new surface shows a mid-span line, and the
+prompt "Enter number of curves per patch" with 4 gave 4 lines per span). Patch Precision sets it on the picked
+surfaces. Trimmed surfaces show
 only the parts of the isoparms inside their trim.
 """
 import json
@@ -29,11 +31,14 @@ def _sc():
     return sys.modules[__package__].sc
 
 
+DEFAULT = 2                         # Alias 2027.1's precision of a new surface (AlSurfaceNode.patch_precision)
+
+
 def precision_of(ob):
     try:
-        return max(1, int(ob.get(KEY, 1)))
+        return max(1, int(ob.get(KEY, DEFAULT)))
     except (TypeError, ValueError):
-        return 1
+        return DEFAULT
 
 
 def iso_values(knots, deg, precision):
@@ -140,8 +145,9 @@ class SURFCORE_OT_patch_precision(bpy.types.Operator):
     bl_idname = "surfcore.patch_precision"
     bl_label = "Patch Precision"
     bl_options = {'REGISTER', 'UNDO'}
-    precision: IntProperty(name="Isoparms Per Span", default=1, min=1, max=32,
-                           description="1: the span boundaries only")
+    precision: IntProperty(name="Curves Per Patch", default=2, min=1, max=32,
+                           description="Alias' \"number of curves per patch\": 1 draws the span boundaries only, "
+                                       "2 (Alias' default) adds a mid-span line")
 
     def invoke(self, context, event):
         from . import is_surface
