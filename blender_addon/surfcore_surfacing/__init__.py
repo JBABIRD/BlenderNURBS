@@ -49,6 +49,7 @@ from . import dynmeasure
 from . import rigs
 from . import mmedit
 from . import extendfree
+from . import navigate
 from . import zebra as zebra_shade
 from . import accelsurf, ballcorner, blendedit, cos, curveedit, diagnose, edges, editpoints, evaluate, fflange, fourpoint, handles, keypoints, measure, meshfit, meshtools, palette, panelgap, place, profileblend, prompts, shellbool, sketch, stitchseam, filletradius, surfedit, symfillet, trimtool, tuboffset, units
 
@@ -2030,6 +2031,13 @@ class SURFCORE_AP_prefs(bpy.types.AddonPreferences):
         name="Floating Tool Options", default=True,
         description="Show the options of the last Surfcore tool in a window of its own that floats over "
                     "Blender (as Alias' option windows) instead of the Adjust Last Operation panel")
+    navigate: bpy.props.EnumProperty(
+        name="Navigate", default="AZIMUTH_TWIST",
+        items=[("AZIMUTH_TWIST", "Azimuth/Twist", "Alias' Mouse Button Mapping Azimuth/Twist: Shift+Alt+left turns "
+                "about the view's own up axis, Shift+Alt+right twists (horizontal) and dollies (vertical)"),
+               ("TUMBLE_ZOOM", "Tumble/Zoom", "Alias' Mouse Button Mapping Tumble/Zoom: Shift+Alt+left turns about "
+                "world Z (the up axis stays up), Shift+Alt+right dollies both ways")],
+        description="Mouse Button Mapping (Alias' Preferences > Navigation): what Shift+Alt+left and +right do")
     palette_columns: bpy.props.IntProperty(
         name="Palette columns", default=2, min=1, max=4,
         description="Tool buttons per row in the Surfacing palette (1 shows the full names)")
@@ -2042,6 +2050,7 @@ class SURFCORE_AP_prefs(bpy.types.AddonPreferences):
         self.layout.prop(self, "mm_set")
         self.layout.prop(self, "float_options")
         self.layout.prop(self, "palette_columns")
+        self.layout.prop(self, "navigate")
         self.layout.operator("surfcore.mm_reload")
         mmedit.draw_editor(self.layout, context)
 
@@ -2137,6 +2146,7 @@ def register():
     palette.register()
     floatopts.register()
     prompts.register()
+    navigate.register()
     mmenus.register()
     bpy.types.VIEW3D_MT_surface_add.append(menu_add)
     if on_depsgraph_update not in bpy.app.handlers.depsgraph_update_post:
@@ -2167,6 +2177,7 @@ def unregister():
             hl.remove(h)
     bpy.types.VIEW3D_MT_surface_add.remove(menu_add)
     mmenus.unregister()
+    navigate.unregister()
     prompts.unregister()
     floatopts.unregister()
     palette.unregister()

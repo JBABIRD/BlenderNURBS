@@ -294,8 +294,10 @@ def register():
             kmi = km.keymap_items.new("wm.call_menu_pie", button, 'PRESS', shift=True, ctrl=True)
             kmi.properties.name = f"SURFCORE_MT_mm_{key}"
             _keymaps.append((km, kmi))
-        # camera: Shift+Alt + left tumble, middle track, right dolly
-        for button, op in (('LEFTMOUSE', "view3d.rotate"), ('MIDDLEMOUSE', "view3d.move"), ('RIGHTMOUSE', "view3d.zoom")):
+        # camera: Shift+Alt + left tumble, middle track, right dolly (navigate.py: Alias' Mouse Button Mapping,
+        # Azimuth/Twist or Tumble/Zoom, in the add-on preferences / palette Settings)
+        for button, op in (('LEFTMOUSE', "surfcore.view_tumble"), ('MIDDLEMOUSE', "view3d.move"),
+                           ('RIGHTMOUSE', "surfcore.view_dolly")):
             kmi = km.keymap_items.new(op, button, 'PRESS', shift=True, alt=True)
             _keymaps.append((km, kmi))
 
