@@ -33,3 +33,21 @@ respected). Mass Properties' length was a sampled polyline (0.08 mm short); now 
 
 Not compared: Closest Point (no API locator), Move Locator, Annotate (UI), surface area / volume / centroid of Mass
 Properties, Min/Max Curvature (no API), Surface / Curve Continuity.
+
+## Min/Max locators against a trimmed or smaller surface (2026-12-13, Alias 2027.1, over the MCP)
+
+Reference R: plate x 10..90, y -410..-300, z 0 (degree 1), trimmed in Trim Surface (3D Trimming, projected line
+x = 50) to x 50..90. AlMinmaxLocator (values in cm):
+- untrimmed R, plate M (x 10..90, z 5): min 0.5, max 0.5.
+- trimmed R, M (x 10..90, z 5), either order: min 0.5, max 0.5 (the closest-point distance from M's points over the
+  trimmed-away part would reach 4.031).
+- trimmed R, M only over x 10..40 (z 5): min 1e7, max -1e7 (no result).
+- trimmed R, a line x 10..90 at y -350, z 5: 0.5 / 0.5.
+- untrimmed plate x 50..90, M (x 10..90, z 5): 0.5 / 0.5; the line: 0.5 / 0.5.
+So only points with a perpendicular foot on the face (inside its trim and natural edges) are measured: the
+maximum one-sided (first to second), the minimum over both directions (it is the same both ways, S1 / S2 above:
+85.906418, found from S2's points; the one-sided feet minimum from S1 is 85.939). Surfcore v0.321.0 does this. Alias'
+Surface to Surface tool (MinMaxDevSrfSrf) prompts "Select a surface to measure from OR an existing MinMax measure."
+then "Select a surface to measure to."; M (made over the API after the trim) did not take a click there, so the UI
+run was not finished.
+

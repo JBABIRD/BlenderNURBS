@@ -149,12 +149,19 @@ def _comb(P, Q, d, length):
     return segs
 
 
-def deviation_data(context, P, Q, d, opts, extent, mean=None):
+def deviation_data(context, P, Q, d, opts, extent, mean=None, minpair=None):
     """The locator data of a deviation: min / max / mean marks (lines from the measured point to its closest point),
-    the comb, the summary. `mean`: the tool's own mean (else the samples' mean)."""
+    the comb, the summary. `mean`: the tool's own mean (else the samples' mean); `minpair`: (point on the first
+    input, point on the second, distance), a smaller minimum found from the second input (Alias' minimum is the same
+    both ways)."""
     mm = _mm(context.scene)
     i_max, i_min = int(np.argmax(d)), int(np.argmin(d))
     mean = float(np.mean(d)) if mean is None else float(mean)
+    if minpair is not None and minpair[2] < d[i_min]:
+        P = np.vstack([np.asarray(P, dtype=float), np.asarray(minpair[0], dtype=float)[None]])
+        Q = np.vstack([np.asarray(Q, dtype=float), np.asarray(minpair[1], dtype=float)[None]])
+        i_min = len(d)
+        d = np.append(np.asarray(d, dtype=float), float(minpair[2]))
     marks, tags, segs = [], [], []
     items = []
     if opts.get("max", True):
@@ -168,7 +175,8 @@ def deviation_data(context, P, Q, d, opts, extent, mean=None):
         i_mean = int(np.argmin(np.abs(d - mean)))
         tags.append([_r(P[i_mean]), f"Mean {mean * mm:.4f}"])
     if opts.get("comb", True):
-        segs = _comb(P, Q, d, extent)
+        n = len(d) - (1 if minpair is not None and i_min == len(d) - 1 else 0)
+        segs = _comb(P[:n], Q[:n], d[:n], extent)
     summary = f"max {d[i_max] * mm:.4f} mm, min {d[i_min] * mm:.4f} mm, mean {mean * mm:.4f} mm"
     data = {"pts": [_r(P[i_max])], "label": "", "summary": summary,
             "segs": segs, "seg_color": list(COMB), "marks": marks, "tags": tags,
@@ -205,12 +213,13 @@ def _golden(f, lo, hi, it=60):
     return (c, fc) if fc < fe else (e, fe)
 
 
-def _refine_extremes(d, P, Q, params, at, box):
+def _refine_extremes(d, P, Q, params, at, box, only_min=False):
     """Alias measures the exact min and max (its Min/Max locators); the samples only find where they are. Refines
     the smallest and the largest sampled distance by a local search in the first input's parameter(s) (params: (n,)
     for a curve, (n, 2) for a surface; at(param) -> (p, q, distance) or None outside the trim; box(i) -> the
     search interval(s) around sample i) and writes the result into d, P, Q."""
-    for i, sign in ((int(np.argmin(d)), 1.0), (int(np.argmax(d)), -1.0)):
+    todo = [(int(np.argmin(d)), 1.0)] + ([] if only_min else [(int(np.argmax(d)), -1.0)])
+    for i, sign in todo:
         def f(x):
             r = at(x)
             return np.inf if r is None else sign * r[2]
@@ -305,6 +314,81 @@ def _cc_mean(sc, a, b, t0, t1, n=CC_MEAN_POINTS):
     return float(np.mean(np.linalg.norm(np.array([r[1] for r in res]) - np.array(Pq), axis=1)))
 
 
+def _feet(P, res):
+    """Which closest points are perpendicular feet (the distance along the face normal there): Alias 2027.1's Min/Max
+    locators (Curve to Surface, Surface to Surface; 2026-12-13 over the MCP) measure only those. A point beyond the
+    face's trim or natural edge, whose closest point lies on that edge off the normal, is left out (a plate 5 mm above
+    a reference trimmed or cut to part of it gave 5 / 5 where the closest-point distance reaches 40.3 mm; a plate only
+    over the trimmed-away part gave no result)."""
+    P = np.asarray(P, dtype=float)
+    Q = np.array([r[2] for r in res], dtype=float)
+    N = np.array([r[4] for r in res], dtype=float)
+    d = np.array([r[3] for r in res], dtype=float)
+    R = P - Q
+    nn = np.linalg.norm(N, axis=1)
+    nn[nn == 0.0] = 1.0
+    N = N / nn[:, None]
+    tang = np.linalg.norm(R - N * np.sum(R * N, axis=1)[:, None], axis=1)
+    size = float(np.ptp(P, axis=0).max()) if len(P) > 1 else 1.0
+    return tang <= 1e-7 * max(size, 1e-9) + 1e-5 * d
+
+
+def _curve_feet(sc, a, P, res):
+    """Which closest points on curve a are perpendicular feet (the line to the point is normal to the curve)."""
+    ok = []
+    for p, r in zip(P, res):
+        der = sc.curve_eval(a, float(r[0]), 1)
+        q, t = np.array(der[0]), np.array(der[1])
+        v = np.asarray(p, dtype=float) - q
+        nt, nv = float(np.linalg.norm(t)), float(np.linalg.norm(v))
+        ok.append(nt == 0.0 or nv == 0.0 or abs(float(np.dot(v, t))) / nt <= 1e-5 * nv + 1e-9)
+    return np.array(ok, dtype=bool)
+
+
+def _reverse_min(sc, first, Sb, lb):
+    """Alias' Min/Max minimum is the same both ways (alias_check/LOCATORS_2027.md: S1 -> S2 and S2 -> S1 both
+    85.906418): the second face's points with a perpendicular foot on the first object count too. first = ("S", S,
+    loops) or ("C", curve). Returns (point on the first, point on the face, distance) of the smallest, or None."""
+    uv, P = surface_samples(Sb, lb)
+    if not len(P):
+        return None
+    P = np.asarray(P, dtype=float)
+
+    def closest(pts):
+        pts = [tuple(map(float, q)) for q in pts]
+        if first[0] == "S":
+            res = sc.face_closest_many(first[1], first[2], pts)
+            return res, _feet(pts, res), [r[2] for r in res], [r[3] for r in res]
+        res = sc.curve_closest_many(first[1], pts)
+        Q = [r[1] for r in res]
+        return res, _curve_feet(sc, first[1], pts, res), Q, [float(np.linalg.norm(np.array(q) - np.array(x)))
+                                                             for q, x in zip(Q, pts)]
+    _res, ok, Q, d = closest(P)
+    if not ok.any():
+        return None
+    P, uv = P[ok], np.asarray(uv)[ok]
+    Q = np.array(Q, dtype=float)[ok]
+    d = np.array(d, dtype=float)[ok]
+
+    def at(x):
+        if not inside(lb, [x])[0]:
+            return None
+        p = np.array(sc.surface_eval(Sb, [(float(x[0]), float(x[1]))])[0][0])
+        _r, o, q, dd = closest([p])
+        if not o[0]:
+            return None
+        return p, np.array(q[0]), float(dd[0])
+    _refine_extremes(d, P, Q, uv, at, _surface_box(Sb, uv), only_min=True)
+    i = int(np.argmin(d))
+    return Q[i], P[i], float(d[i])
+
+
+def _set_min(opts, d, mp):
+    """Keep the reverse minimum (point on the first input, point on the second, distance) when it is smaller."""
+    if mp is not None and mp[2] < float(np.min(d)) - 1e-12:
+        opts["_min"] = [[float(x) for x in mp[0]], [float(x) for x in mp[1]], float(mp[2])]
+
+
 def measure(context, live):
     """A deviation from its spec: (P, Q, d, opts, extent) or a reason (str). live = {"tool": "CC" / "CS" / "SS",
     "inputs": [names], "opts": {...}, and for CC "length", "t0", "t1", "view"}."""
@@ -364,14 +448,24 @@ def measure(context, live):
         u, P = curve_samples(a)
         S, loops = face_of(obs[1])
         res = sc.face_closest_many(S, loops, [tuple(map(float, p)) for p in P])
-        Q, d, ext = np.array([r[2] for r in res]), np.array([r[3] for r in res]), _length(P)
+        ext = _length(P)
+        ok = _feet(P, res)                            # as Alias: only points with a perpendicular foot on the face
+        if not ok.any():
+            return f"no point of {obs[0].name} lies over {obs[1].name} (no perpendicular foot)"
+        u_all, idx = np.asarray(u, dtype=float), np.nonzero(ok)[0]
+        P, u = np.asarray(P, dtype=float)[ok], u_all[ok]
+        res = [r for r, o in zip(res, ok) if o]
+        Q, d = np.array([r[2] for r in res]), np.array([r[3] for r in res])
 
         def at(t):
             p = np.array(sc.curve_eval(a, float(t), 0)[0])
             r = sc.face_closest_many(S, loops, [tuple(map(float, p))])[0]
+            if not _feet([p], [r])[0]:
+                return None
             return p, np.array(r[2]), float(r[3])
-        u = np.asarray(u, dtype=float)
-        _refine_extremes(d, P, Q, u, at, _curve_box(u, u[0], u[-1]))
+        box_all = _curve_box(u_all, u_all[0], u_all[-1])   # the search may go past the last sample with a foot
+        _refine_extremes(d, P, Q, u, at, lambda i: box_all(int(idx[i])))
+        _set_min(opts, d, _reverse_min(sc, ("C", a), S, loops))
         return P, Q, d, opts, ext
     Sa, la = face_of(obs[0])
     uv, P = surface_samples(Sa, la)
@@ -379,17 +473,25 @@ def measure(context, live):
         return f"no points inside the trim of {obs[0].name}"
     Sb, lb = face_of(obs[1])
     res = sc.face_closest_many(Sb, lb, [tuple(map(float, p)) for p in P])
+    ext = float(np.linalg.norm(P.max(axis=0) - P.min(axis=0)))
+    ok = _feet(P, res)                                # as Alias: only points with a perpendicular foot on the face
+    if not ok.any():
+        return f"no point of {obs[0].name} lies over {obs[1].name} (no perpendicular foot)"
+    P, uv = np.asarray(P, dtype=float)[ok], np.asarray(uv)[ok]
+    res = [r for r, o in zip(res, ok) if o]
     Q = np.array([r[2] for r in res])
     d = np.array([r[3] for r in res])
-    ext = float(np.linalg.norm(P.max(axis=0) - P.min(axis=0)))
 
     def at(x):
         if not inside(la, [x])[0]:
             return None
         p = np.array(sc.surface_eval(Sa, [(float(x[0]), float(x[1]))])[0][0])
         r = sc.face_closest_many(Sb, lb, [tuple(map(float, p))])[0]
+        if not _feet([p], [r])[0]:
+            return None
         return p, np.array(r[2]), float(r[3])
     _refine_extremes(d, P, Q, uv, at, _surface_box(Sa, uv))
+    _set_min(opts, d, _reverse_min(sc, ("S", Sa, la), Sb, lb))
     return P, Q, d, opts, ext
 
 
@@ -718,11 +820,11 @@ def measured(context, live):
     if isinstance(res, str):
         return res
     P, Q, d, opts, ext = res
-    mean, rng = opts.pop("_mean", None), opts.pop("_range", None)
+    mean, rng, mp = opts.pop("_mean", None), opts.pop("_range", None), opts.pop("_min", None)
     comb = opts.get("comb", True)
     if live["tool"] in ("SS", "MS"):
         opts["comb"] = False
-    data, summary = deviation_data(context, P, Q, d, opts, ext, mean=mean)
+    data, summary = deviation_data(context, P, Q, d, opts, ext, mean=mean, minpair=mp)
     if rng is not None:
         data["range"] = [round(float(x), 6) for x in rng]
     if live["tool"] in ("SS", "MS") and comb:
