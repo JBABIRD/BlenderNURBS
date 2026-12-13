@@ -1,0 +1,55 @@
+# Accelerated Surface: recorded in Alias 2027.1 (2026-12-13)
+
+Units mm. Surfaces palette > Accelerated Surface (prompt "Select Surface Edge(s) or Curve on Surface(s)."), the
+plate's edge at x = const picked; option window Accelerated Surface Control: Length 20, Normal Distance 5,
+Continuity G2 Curvature, Form Factor 5, Explicit Control off; Flow Control Start / Interior / End Default; Surface
+Type Multiple Surfaces, Bezier off, Short Edge Tolerance 0.1 (prefs mo_accelerated_surface_shift 2.0 cm,
+offset 0.5 cm, conti 2, shape 5.0). The surface updates live when an option changes (history).
+
+## Flat plate (bicubic Bezier, CVs (1250 + 40 i, -460 + 80/3 j, 0), the edge x = 1250 picked)
+
+Result `accelerated#2` (in `Accelerated_Group#2`): degree 3 along the edge with 1 span (the edge's own), across
+degree continuity + 1, 1 span. CVs across (each row the same at y = -460, -433.33, -406.67, -380), as (x, z):
+
+| options                    | CVs across                                                                     |
+|----------------------------|--------------------------------------------------------------------------------|
+| G2, f 5, h 5 (defaults)    | (1270, 0) (1256.18034, 0) (1250, 0) (1250, 5)                                   |
+| G2, f 5, h 10              | (1270, 0) (1256.18034, 0) (1250, 0) (1250, 10)                                  |
+| G2, f 2, h 10              | (1270, 0) (1258.28427, 0) (1250, 0) (1250, 10)                                  |
+| G1, f 2, h 10              | (1270, 0) (1250, 0) (1250, 10)  (degree 2)                                      |
+| G3, f 2, h 10              | (1270, 0) (1261.748021, 0) (1255.198421, 0) (1250, 0) (1250, 10)  (degree 4)    |
+| G3, f 1, h 10              | (1270, 0) (1263.333333, 0) (1256.666667, 0) (1250, 0) (1250, 10)                |
+| G3, f 0.5, h 10            | (1270, 0) (1264.987258, 0) (1258.671599, 0) (1250.714368, 0) (1250, 10)         |
+| G2, f 0.5, h 10            | (1270, 0) (1264.181271, 0) (1255.952346, 0) (1250, 10)                          |
+| G2, f 0.5, h 5             | (1270, 0) (1265.154417, 0) (1258.301728, 0) (1250, 5)                           |
+
+Found:
+- The surface leaves the plate at O, Length (20) across from the picked curve, and ends Normal Distance above
+  the curve (last CV p + h n); the CV before the last one is p itself (the end tangent is the normal).
+- CVs 0..g (g = 1, 2, 3 for G1 / G2 / G3) lie on the line O -> p with gaps in the ratio f^(-1/g) (f = Form
+  Factor): fractions (1 - r^k) / (1 - r^g), r = f^(-1/g). G2 f 5: 1 - 1/(1 + sqrt 5) = 0.690983; G2 f 2:
+  2 - sqrt 2; G3 f 2: gaps 2^(-1/3) apart; f 1: even.
+- Form Factor below 1: the gaps keep the ratio f^(-1/g), but CV g stops short of p by a factor that depends on
+  the Normal Distance (G2 f 0.5: 0.702377 of the f >= 1 places with h 10, 0.584914 with h 5; G3 f 0.5:
+  0.964282 with h 10). Rule not found.
+
+## Curved plate (CVs (1100 + 40 i, -460 + 80/3 j, 2 (i in 1, 2) + 1 (j in 1, 2)), the edge x = 1100, defaults)
+
+Result `accelerated`: degree 3 x 3, 1 x 1 span, CVs (rows along the edge):
+
+    (1119.98268, -460, 0.83276) (1106.17192, -459.98267, 0.37285) (1100.00808, -459.96601, -0.0705) (1099.75049, -460.15583, 4.99144)
+    (1119.98265, -433.33333, 1.83275) (1106.17171, -433.32761, 1.37197) (1100.00779, -433.32207, 0.92778) (1099.75025, -433.38545, 5.99454)
+    (1119.98265, -406.66667, 1.83275) (1106.17171, -406.67239, 1.37197) (1100.00779, -406.67793, 0.92778) (1099.75025, -406.61455, 5.99454)
+    (1119.98268, -380, 0.83276) (1106.17192, -380.01733, 0.37285) (1100.00808, -380.03399, -0.0705) (1099.75049, -379.84417, 4.99144)
+
+In the frame at O (the surface's tangent toward the curve, its normal): CV 1 on the tangent 13.8184 from O
+(0.690983 x D), CV 2 lifted by exactly 1.5 kappa a^2 (G2 with the plate's normal curvature at O), the last CV
+p + 5 n. The first and last rows start where the offset line meets the plate's edge (y = -460 exactly), 0.031 mm
+along the curve from the section through the curve's end.
+
+Surfcore v0.306.0 (accelsurf.py, the same rule: geometric spacing, curvature lift at O, last CV p + h n, the
+edge's degree and knots along, end stations slid until O is on the surface, the side into the surface on an edge):
+the flat cases with f >= 1 exact (1e-6), the curved plate's 16 CVs within 0.0057 mm (CV 2's place along the
+tangent: Alias 19.99358, Surfcore D = 19.99931; rule not found). Not matched: Form Factor below 1. Not built: Flow
+Control, Bezier, Surface Type, Short Edge Tolerance; Surfcore needs a curve (an edge is picked as a duplicated
+curve).

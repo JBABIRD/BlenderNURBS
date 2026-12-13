@@ -103,3 +103,18 @@ one locator with the value of the first level that fails. `cc_ka` (780,-440,30) 
 pink: G1 fails; exact 0.2857). The same first curve with (840,-424,30) (860,-423,30) (880,-424,30) (900,-428,30)
 (tangent, curvature 1 : 2): label 0.333 = |k1 - k2| / (|k1| + |k2|) (G2 fails). Surfcore gives the same numbers
 (its label "0.2857 deg" / "curvature 33.333 %" shows all three measures); smoke test "Surface Continuity Alias".
+
+## Mesh to Surface: values (Alias 2027.1, UI + API, 2026-12-13): rule open
+
+Mesh `mm_grid` made over the API (AlMesh.create): 5 x 5 vertices x 635 + 12.5 i, y -435 + 7.5 j,
+z 45 + 3 sin(0.9 i + 0.4 j) + 0.5 i j (mm), two triangles per quad (i,j)(i+1,j)(i+1,j+1) / (i,j)(i+1,j+1)(i,j+1).
+Surface `sc_s1`: bicubic Bezier, x 630 + 20 i, y -440 / -427 / -413 / -400, z rows 20 / 25 / 28.5 / 30 plus
+0 / 2 / 1 / 0 per y row. Locators > Mesh to Surface, the mesh picked first, then the surface: an AlMinmaxLocator
+(MinMax_Deviation#4), min 14.5158699, max 25.5540397 mm, whiskers at many points inside the triangles (not at the
+vertices), the min / max arrows about 1.2 mm / 2.5 mm inside the mesh corners nearest / farthest from the surface.
+
+Rules tried (min / max, mm): vertices to the closest surface point 13.3567 / 25.6731 (Surfcore's rule); along z
+13.4656 / 26.4052; along the vertex normals 13.9940 / 26.1279; surface samples to the closest mesh point 13.3763 /
+28.8778; surface-normal rays to the mesh 13.4144 / 25.5806; triangle centroids 14.7733 / 24.8202; edge midpoints
+13.6209 / 25.3387; one inset from the corners does not give both (max needs 0.045 of the quad, min 0.275); the
+mesh points under Alias' arrows give 13.757 / 25.246. Not matched; Surfcore unchanged (vertices, closest point).

@@ -1,18 +1,17 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Accelerated Surface (Alias Surfaces palette; built from the Alias 2027 help page, not compared in Alias):
-a surface that leaves a surface along a line on it (a curve on surface, or a curve with its surface picked),
-tangent (G1), curvature (G2) or G3 continuous with it, and runs out to a Length across the surface and a Normal
-Distance above it.
+"""Accelerated Surface (Alias Surfaces palette): a surface that leaves a surface tangent (G1), curvature (G2) or
+G3 continuous at a Length across a curve on it, and ends above the curve at a Normal Distance (compared in Alias
+2027.1, alias_check/ACCELERATED_2027.md).
 
-Per station along the curve: p on the surface, n its normal, w the direction across (n x t, Flip: the other
-way); O the point of the surface at the chordal distance Length from p in the plane across the curve, E = O +
-Normal Distance x the normal at O. The section is a Bezier curve of degree continuity + 1: its first CVs follow
-the surface's normal section through p along w (G1: P1 on the tangent plane; G2 / G3: the next ones on the
-osculating parabola, so the curvature matches), spread over Form Factor x the distance to E; the last CV is E.
-The sections are fitted along the curve (degree 5, spans halved until within 5 x the position tolerance, as
-Fillet Flange). Alias' defaults from its prefs (mo_accelerated_surface_*): Length 5 mm (offset 0.5 cm), G2
-(degree 3), Normal Distance 20 mm (shift 2.0 cm) and Form Factor 0.5 (reparam value) -- the meaning of the last
-two pref names is a guess.
+Per station along the curve: p on the curve, n the surface normal there, w the direction across (n x t, Flip: the
+other way; on a surface edge the side into the surface); O the point of the surface at the chordal distance Length
+from p in the plane across the curve, t0 the surface's tangent at O toward p, D = (p - O) . t0. The section is a
+Bezier curve of degree continuity + 1 (g + 1): CVs 0..g at O + X_k t0 with gaps in the ratio f^(-1/g) (f = Form
+Factor), X_g = D, the continuity CVs lifted off the tangent line to follow the surface's curvature at O; the last
+CV is p + Normal Distance x n. Along the curve the surface keeps the curve's degree and knots (Alias: degree 3,
+1 span from a 1-span edge). Alias' defaults (prefs mo_accelerated_surface_*): Length 20 mm (shift 2.0 cm), Normal
+Distance 5 mm (offset 0.5 cm), G2, Form Factor 5 (shape 5.0). Not matched: Form Factor below 1 (Alias then
+shortens the CVs by a factor that depends on the Normal Distance).
 """
 import json
 
@@ -29,14 +28,27 @@ def _unit(v):
     return v / n if n > 1e-300 else v
 
 
+def section_spacing(g, f):
+    """Alias' CV places along the tangent at O, as fractions of D (0 at O, 1 at the curve): gaps in the ratio
+    f^(-1/g) (f = Form Factor; 1: even). Recorded on a flat plate: G2 f 5 -> 0.690983 (1 - 1/(1+sqrt 5)), G3 f 2 ->
+    0.412599, 0.740079, G1 -> 1."""
+    f = max(float(f), 1e-6)
+    if g <= 1:
+        return [0.0, 1.0]
+    r = f ** (-1.0 / g)
+    if abs(r - 1.0) < 1e-12:
+        return [k / g for k in range(g + 1)]
+    return [(1.0 - r ** k) / (1.0 - r ** g) for k in range(g + 1)]
+
+
 def accelerated_surface(sc, S, crv, opts, tol, stations=41):
-    """(SurfT, contact (u, v) list, contact points) of the Accelerated Surface along `crv` on S."""
-    from .fflange import _fit_tracks, _basis, halving_spans
+    """(SurfT, contact (u, v) list, contact points O) of the Accelerated Surface along `crv` on S."""
+    from .fflange import _fit_tracks, _basis
     g = {"G1": 1, "G2": 2, "G3": 3}[opts.get("continuity", "G2")]
     m = g + 1
-    L = float(opts.get("length", 5.0))
-    h = float(opts.get("normal_distance", 20.0))
-    ff = float(opts.get("form", 0.5))
+    L = float(opts.get("length", 20.0))
+    h = float(opts.get("normal_distance", 5.0))
+    fr = section_spacing(g, opts.get("form", 5.0))
     side = -1.0 if opts.get("flip") else 1.0
     if L < 0.0:
         side, L = -side, -L
@@ -50,18 +62,14 @@ def accelerated_surface(sc, S, crv, opts, tol, stations=41):
             pass
     deg, kn = crv[0], crv[1]
     ta, tb = float(kn[deg]), float(kn[-deg - 1])
+    (u0, u1), (v0, v1) = (S[2][S[0]], S[2][-S[0] - 1]), (S[3][S[1]], S[3][-S[1] - 1])
 
     def on_surface(q):
         cu, cv, _d = sc.surface_closest(X, tuple(map(float, q)))
         p, n = (np.array(a[0], dtype=np.float64) for a in sc.surface_eval(X, [(cu, cv)]))
         return p, _unit(n)
 
-    def station(x):
-        d = sc.curve_eval(crv, ta + (tb - ta) * float(x), 1)
-        p, n = on_surface(d[0])
-        t = np.asarray(d[1], dtype=np.float64)
-        t = _unit(t - n * float(t @ n))
-        w = _unit(np.cross(n, t)) * side
+    def offset_point(p, t, w):
         q = p + L * w                            # O: on the surface, L from p, in the plane across t
         for _ in range(30):
             o, _no = on_surface(q)
@@ -74,24 +82,77 @@ def accelerated_surface(sc, S, crv, opts, tol, stations=41):
                 q = q_new
                 break
             q = q_new
-        o, no = on_surface(q)
+        return on_surface(q)
+
+    def frame(x):
+        d = sc.curve_eval(crv, ta + (tb - ta) * float(x), 1)
+        p, n = on_surface(d[0])
+        t = np.asarray(d[1], dtype=np.float64)
+        t = _unit(t - n * float(t @ n))
+        return np.asarray(d[0], dtype=np.float64), p, n, t
+
+    # on a surface edge Alias runs into the surface: take the side whose O lies on S
+    _c, p_m, n_m, t_m = frame(0.5)
+    w_m = _unit(np.cross(n_m, t_m))
+    span = max(u1 - u0, v1 - v0, 1e-12)
+
+    def inside(o):
+        cu, cv, _d = sc.surface_closest(S, tuple(map(float, o)))
+        e = 1e-6 * span
+        return u0 + e < cu < u1 - e and v0 + e < cv < v1 - e and _d < 1e-6 * (1.0 + L)
+    if not inside(offset_point(p_m, t_m, w_m)[0]) and inside(offset_point(p_m, t_m, -w_m)[0]):
+        side = -side
+
+    def off_surface(x):                         # how far O lies off S (past its edge) at curve fraction x
+        _c, p, n, t = frame(x)
+        o, _no = offset_point(p, t, _unit(np.cross(n, t)) * side)
+        return sc.surface_closest(S, tuple(map(float, o)))[2]
+
+    # Alias starts and ends the surface where the offset line meets the surface's edge
+    lim = 1e-7 * (1.0 + L)
+    xa, xb = 0.0, 1.0
+    for end in (0, 1):
+        x0 = float(end)
+        if off_surface(x0) <= lim:
+            continue
+        x1 = 0.5 * (x0 + 0.5)
+        if off_surface(x1) > lim:
+            continue                             # far off: keep the curve's end
+        for _ in range(48):
+            xm = 0.5 * (x0 + x1)
+            if off_surface(xm) > lim:
+                x0 = xm
+            else:
+                x1 = xm
+        if end == 0:
+            xa = x1
+        else:
+            xb = x1
+
+    def station(s):
+        _c, p, n, t = frame(xa + (xb - xa) * s)
+        w = _unit(np.cross(n, t)) * side
+        o, no = offset_point(p, t, w)
         if float(no @ n) < 0.0:
             no = -no
-        E = o + h * no
-        ww = E - p
-        ww = _unit(ww - n * float(ww @ n))       # across the curve in the tangent plane, toward E
-        D = float((E - p) @ ww)
-        a = max(ff, 1e-3) * D / g if g else D / m
-        # the surface's normal curvature along ww at p (from a nearby point on it)
+        t0 = p - o
+        t0 = _unit(t0 - no * float(t0 @ no))     # the surface's tangent at O toward the curve
+        D = float((p - o) @ t0)
+        Xk = [D * a for a in fr]
+        # the surface's normal curvature along t0 at O (from a nearby point on it)
         eps = 0.05 * max(D, 1e-9)
-        q1, _n1 = on_surface(p + eps * ww)
-        dq = q1 - p
-        kap = 2.0 * float(dq @ n) / max(float(dq @ dq), 1e-300)
-        P = [p + k * a * ww + (kap * m * a * a * k * (k - 1) / (2.0 * (m - 1)) if m > 1 else 0.0) * n
-             for k in range(g + 1)]
-        P.append(E)
-        cu, cv, _d = sc.surface_closest(S, tuple(map(float, p)))
-        return np.array(P), (cu, cv), p, o
+        q1, _n1 = on_surface(o + eps * t0)
+        dq = q1 - o
+        kap = 2.0 * float(dq @ no) / max(float(dq @ dq), 1e-300)
+        dk = [0.0] * (g + 1)
+        if g >= 2:                               # Bezier curvature at O = kap: d2 = kap m X1^2 / (m - 1)
+            dk[2] = kap * m * Xk[1] ** 2 / (m - 1)
+        if g >= 3:                               # y = kap/2 x^2 to third order along the Bezier's x(t)
+            dk[3] = 3.0 * dk[2] + 3.0 * kap * m * Xk[1] * (Xk[2] - 2.0 * Xk[1]) / (m - 2)
+        P = [o + Xk[k] * t0 + dk[k] * no for k in range(g + 1)]
+        P.append(p + h * n)
+        cu, cv, _d = sc.surface_closest(S, tuple(map(float, o)))
+        return np.array(P), (cu, cv), o
 
     table = {}
 
@@ -103,32 +164,22 @@ def accelerated_surface(sc, S, crv, opts, tol, stations=41):
 
     rows_at(np.linspace(0.0, 1.0, stations))
     explicit = opts.get("explicit")             # Alias' Explicit Control: (U degree, U spans) along the curve
-    du = int(explicit[0]) if explicit else 5
-
-    def fit(inner):
-        bounds = [0.0] + list(inner) + [1.0]
-        for b0, b1 in zip(bounds[:-1], bounds[1:]):
-            rows_at(np.linspace(b0, b1, du + 4))
-        ps = sorted(table)
-        T = np.array([table[q][0] for q in ps])
-        knots, C = _fit_tracks(np.array(ps), T, inner, du)
-        A = _basis(knots, du, ps)
-        dev = np.max(np.linalg.norm(np.einsum('ij,jkl->ikl', A, C) - T, axis=2), axis=1)
-        idx = np.clip(np.searchsorted(bounds, ps, side="right") - 1, 0, len(bounds) - 2)
-        errs = [float(dev[idx == i].max()) if np.any(idx == i) else 0.0 for i in range(len(bounds) - 1)]
-        return knots, C, errs
-
-    if explicit:                                # uniform spans as given, one fit
+    if explicit:                                # uniform spans as given
+        du = int(explicit[0])
         inner = [i / int(explicit[1]) for i in range(1, int(explicit[1]))]
-    else:
-        inner, _log = halving_spans(lambda inn: fit(inn)[2], 5.0 * tol, 64)
-    knots, C, _errs = fit(inner)
+    else:                                       # the curve's own degree and knots
+        du = int(deg)
+        inner = [(float(x) - ta) / (tb - ta) for x in kn[deg + 1:len(kn) - deg - 1]]
+    bounds = sorted(set([0.0] + list(inner) + [1.0]))
+    for b0, b1 in zip(bounds[:-1], bounds[1:]):
+        rows_at(np.linspace(b0, b1, du + 4))
+    ps = sorted(table)
+    knots, C = _fit_tracks(np.array(ps), np.array([table[q][0] for q in ps]), inner, du)
     nu = len(inner) + 1 + du
     F = (du, m, list(knots), [0.0] * (m + 1) + [1.0] * (m + 1), nu, m + 1,
          [tuple(map(float, q)) for row in C for q in row], None)
-    ps = sorted(table)
     if opts.get("offset_points") is not None:   # the offset boundary on the surface (Length away)
-        opts["offset_points"][:] = [tuple(map(float, table[q][3])) for q in ps]
+        opts["offset_points"][:] = [tuple(map(float, table[q][2])) for q in ps]
     return F, [table[q][1] for q in ps], [tuple(map(float, table[q][2])) for q in ps]
 
 
@@ -140,31 +191,31 @@ def compute_build(sc, curves, surfs, spec):
 
 
 class SURFCORE_OT_accelerated_surface(bpy.types.Operator):
-    """Accelerated Surface (Alias): a surface leaving the picked curve on surface tangent / curvature continuous with
-    its surface, out to a Length across it and a Normal Distance above it"""
+    """Accelerated Surface (Alias): a surface leaving the picked curve's surface tangent / curvature continuous a
+    Length across from the curve and ending a Normal Distance above the curve"""
     bl_idname = "surfcore.accelerated_surface"
     bl_label = "Accelerated Surface"
     bl_options = {'REGISTER', 'UNDO'}
 
-    length: FloatProperty(name="Length", default=0.005, unit='LENGTH',
-                          description="Distance across the surface from the curve (Alias' pref: 5 mm; negative: the "
-                                      "other side)")
-    normal_distance: FloatProperty(name="Normal Distance", default=0.02, unit='LENGTH',
-                                   description="Height above the surface along its normal at the far end (negative: "
-                                               "below); default from Alias' pref 'shift' 2 cm, not verified")
+    length: FloatProperty(name="Length", default=0.02, unit='LENGTH',
+                          description="Distance across the surface from the curve to where the surface leaves it "
+                                      "(Alias: 20 mm; negative: the other side)")
+    normal_distance: FloatProperty(name="Normal Distance", default=0.005, unit='LENGTH',
+                                   description="Height of the surface's end above the curve, along the surface "
+                                               "normal (Alias: 5 mm; negative: below)")
     continuity: EnumProperty(name="Continuity", items=[("G1", "G1 Tangent", "Degree 2 across"),
                                                        ("G2", "G2 Curvature", "Degree 3 across (Alias' pref)"),
                                                        ("G3", "G3 Curvature", "Degree 4 across")], default="G2")
-    form: FloatProperty(name="Form Factor", default=0.5, min=0.05, max=1.0,
-                        description="How far the continuity CVs spread toward the far edge (small: the surface leaves "
-                                    "the base steeply; default from Alias' pref, not verified)")
+    form: FloatProperty(name="Form Factor", default=5.0, min=0.1, soft_max=10.0,
+                        description="Spacing of the CVs from where the surface leaves toward the curve: the gaps "
+                                    "shrink by Form Factor^(-1/g) (1: even; Alias: 5)")
     flip: BoolProperty(name="Flip", default=False, description="The other side of the curve")
     offset_cos: BoolProperty(name="Offset Curve on Surface", default=False,
                              description="A curve on the surface at the offset boundary, Length from the curve (Alias "
                                          "help: optional, for continuity)")
     explicit: BoolProperty(name="Explicit Control", default=False,
                            description="U degree and spans along the curve as given (Alias' Explicit Control); off: "
-                                       "degree 5, spans halved until within the tolerance")
+                                       "the curve's degree and knots (as Alias)")
     u_degree: IntProperty(name="U Degree", default=5, min=1, max=9)
     u_spans: IntProperty(name="U Spans", default=1, min=1, max=100)
     history: BoolProperty(name="Create History", default=True)
