@@ -135,7 +135,8 @@ NEEDS = {
     "surfcore.surface_array": (None, 2, False, "copies in rows on surfaces, standing on the normal",
                                "pick the objects to copy, then the surface(s)"),
     # Evaluate / Locators
-    "surfcore.deviation_map": (0, 2, True, "colours by distance to a reference", "pick the surface, then the reference"),
+    "surfcore.deviation_map": (0, 1, False, "the distance to meshes or surfaces as a colour map on the surfaces",
+                               "pick the surfaces to colour, Enter (Accept); then the meshes or surfaces to measure to, Enter (Go)"),
     "surfcore.dev_curve_curve": (2, 0, True, "min / max deviation between two curves",
                                  "pick the curve to measure from, then the other curve"),
     "surfcore.dev_curve_surface": (1, 1, True, "min / max deviation from a curve to a surface",
@@ -691,12 +692,23 @@ def _prepare(cls):
         if first is not None:                   # the second step: the next picked object completes the input
             if ctrl_click_adds(context, event):
                 _redraw_views(context)
-            for o in context.selected_objects:
-                o = (o.parent or o) if o.get("sc_display") else o
-                if o.name not in first and self.sc_second_picked(context, o):
-                    set_status(context, None)
-                    return self.execute(context)
+            take = getattr(self, "sc_second_take", None)     # a second set (Alias: Accept, the set, Go)
+            if take is None:
+                for o in context.selected_objects:
+                    o = (o.parent or o) if o.get("sc_display") else o
+                    if o.name not in first and self.sc_second_picked(context, o):
+                        set_status(context, None)
+                        return self.execute(context)
             if event.type in {'RET', 'NUMPAD_ENTER', 'SPACE'} and event.value == 'PRESS':
+                if take is not None:
+                    obs = []
+                    for o in context.selected_objects:
+                        o = (o.parent or o) if o.get("sc_display") else o
+                        if o.name not in first and o not in obs:
+                            obs.append(o)
+                    if take(context, obs):
+                        set_status(context, None)
+                        return self.execute(context)
                 self.report({'INFO'}, f"{self.bl_label}: {self._sc_then}")
                 return {'RUNNING_MODAL'}
             return {'PASS_THROUGH'}

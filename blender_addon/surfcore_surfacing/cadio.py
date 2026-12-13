@@ -32,7 +32,8 @@ FILE_KEY = "sc_iges_file"               # on the group empty made for an importe
 LEVEL_KEY = "sc_iges_level"             # on layer collections: the IGES level they came from
 SURFCORE_MATERIALS = ("Surfcore Surface", "Surfcore Zebra", "Surfcore Isophotes", "Surfcore Iso Angle",
                       "Surfcore Light Tunnel", "Surfcore User Texture",
-                      "Surfcore Curvature", "Surfcore Orientation", "Surfcore Random Color")   # display and diagnostic-shade materials
+                      "Surfcore Curvature", "Surfcore Orientation", "Surfcore Random Color",
+                      "Surfcore Deviation")   # display and diagnostic-shade materials
 
 # keys of the Surfcore IGES add-on
 FOREIGN_SURF, FOREIGN_CURVE, FOREIGN_CV, FOREIGN_TRIM = "sc_iges", "sc_iges_curve", "sc_iges_cv", "sc_iges_trim"
@@ -144,7 +145,7 @@ def apply_color(ob, rgb, name="", material=True, cache=None):
 
 
 DIAG_SHADE_PROPS = ("surfcore_zebra", "surfcore_iso_eval", "surfcore_isoang_eval", "surfcore_tunnel",
-                    "surfcore_usertex", "surfcore_orient", "surfcore_random_color")
+                    "surfcore_usertex", "surfcore_orient", "surfcore_random_color", "surfcore_devmap")
 
 
 def diagnostic_shade_on(scene):

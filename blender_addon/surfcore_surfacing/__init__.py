@@ -44,6 +44,7 @@ from . import arrays
 from . import visualclip
 from . import dynsection
 from . import checkmodel
+from . import devmap
 from . import borders
 from . import isoparms
 from . import groups
@@ -1457,6 +1458,10 @@ def on_depsgraph_update(scene, depsgraph):
             measure.update_locators(bpy.context, [o.name for o in changed + curves] + others)
         except Exception as e:
             print(f"surfcore: locator update failed: {e!r}")
+        try:
+            devmap.changed([o.name for o in changed] + others)       # the deviation map follows its sets
+        except Exception as e:
+            print(f"surfcore: deviation map update failed: {e!r}")
     planes = [n for n in others if (bpy.data.objects.get(n) or {}).get("sc_construction") == "PLANE"]
     if planes and not history.suspended(scene):      # Blend Curve Planarize: the locked blends follow the plane
         _busy = True
@@ -1588,7 +1593,7 @@ def _invalidate_combs(self, context):
 # cadio.SURFCORE_MATERIALS.
 DIAG_SHADES = ("surfcore_zebra", "surfcore_curv_eval", "surfcore_draft_eval", "surfcore_iso_eval",
                "surfcore_isoang_eval", "surfcore_tunnel", "surfcore_usertex", "surfcore_boxmode",
-               "surfcore_orient", "surfcore_random_color", "surfcore_clay")
+               "surfcore_orient", "surfcore_random_color", "surfcore_clay", "surfcore_devmap")
 
 
 def shades_off(scene, keep):
@@ -2061,6 +2066,7 @@ class SURFCORE_PT_panel(bpy.types.Panel):
             trimtool.draw_control(lay, context)      # the running tool's option window first (Alias)
             dynsection.draw_control(lay, context)
             checkmodel.draw_control(lay, context)
+            devmap.draw_control(lay, context)
         lay.label(text="Alias palette (tabs below)")
         ob = context.active_object
         if ob is not None and BLEND_KEY in ob:
@@ -2201,6 +2207,7 @@ def register():
     visualclip.register()
     dynsection.register()
     checkmodel.register()
+    devmap.register()
     borders.register()
     isoparms.register()
     groups.register()
@@ -2272,6 +2279,7 @@ def unregister():
     isoparms.unregister()
     borders.unregister()
     visualclip.unregister()
+    devmap.unregister()
     checkmodel.unregister()
     dynsection.unregister()
     history.unregister()

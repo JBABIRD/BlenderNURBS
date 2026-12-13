@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Evaluate, construction and mesh tools.
 
-Evaluate (Alias Evaluate palette): Dynamic Section, Deviation (report), Deviation Map
-(colours on the surface); Check Model is in checkmodel.py.
+Evaluate (Alias Evaluate palette): Deviation (report); Dynamic Section, Check Model and Deviation Map
+have their own modules (dynsection.py, checkmodel.py, devmap.py).
 Construction: construction point, vector and plane objects; Set Construction Plane (the
 curve tools then place points on it in perspective views).
 Mesh (last priority, prototypes on Blender's own mesh tools): Mesh Trim (cut a mesh with a
@@ -145,45 +145,6 @@ class SURFCORE_OT_deviation(bpy.types.Operator):
         context.scene.cursor.location = tuple(pts[k])
         self.report({'INFO'}, f"Deviation {obs[0].name} -> {obs[1].name}: max {d.max():.4g} (cursor placed there), "
                     f"mean {d.mean():.4g}")
-        return {'FINISHED'}
-
-
-class SURFCORE_OT_deviation_map(bpy.types.Operator):
-    """Deviation Map: colour the first picked surface by its distance to the second, trimmed (green within tolerance, red above)"""
-    bl_idname = "surfcore.deviation_map"
-    bl_label = "Deviation Map"
-    bl_options = {'REGISTER', 'UNDO'}
-    tolerance: FloatProperty(name="Tolerance", default=0.001, min=0.0, unit='LENGTH')
-
-    def execute(self, context):
-        from . import display_child, is_surface
-        from .surftools import _pick_order
-        order = {n: i for i, n in enumerate(_pick_order)}
-        obs = sorted([o for o in context.selected_objects if is_surface(o)], key=lambda o: order.get(o.name, -1))
-        if len(obs) != 2:
-            self.report({'INFO'}, "Pick the surface to colour, then the reference surface")
-            return {'CANCELLED'}
-        disp = display_child(obs[0])
-        if disp is None:
-            return {'CANCELLED'}
-        me = disp.data
-        M = np.array(disp.matrix_world)
-        co = np.array([tuple(v.co) for v in me.vertices])
-        world = co @ M[:3, :3].T + M[:3, 3]
-        d = _distances(world, obs[1])
-        attr = me.color_attributes.get("deviation") or me.color_attributes.new("deviation", 'FLOAT_COLOR', 'POINT')
-        tol = self.tolerance or 1e-12
-        f = np.clip(d / (3 * tol), 0, 1)
-        cols = np.stack([np.where(d <= tol, 0.1, 0.4 + 0.6 * f), np.where(d <= tol, 0.8, 0.8 * (1 - f)),
-                         np.full_like(d, 0.1), np.ones_like(d)], axis=1)
-        attr.data.foreach_set("color", cols.reshape(-1).tolist())
-        me.color_attributes.active_color = attr
-        for area in context.screen.areas:
-            if area.type == 'VIEW_3D':
-                for sp in area.spaces:
-                    if sp.type == 'VIEW_3D':
-                        sp.shading.color_type = 'VERTEX'
-        self.report({'INFO'}, f"Deviation map: max {d.max():.4g}, {int((d > tol).sum())} of {len(d)} points above tolerance")
         return {'FINISHED'}
 
 
@@ -368,7 +329,7 @@ class SURFCORE_OT_mesh_merge(bpy.types.Operator):
         return {'FINISHED'}
 
 
-CLASSES = (SURFCORE_OT_deviation, SURFCORE_OT_deviation_map,
+CLASSES = (SURFCORE_OT_deviation,
            SURFCORE_OT_construction, SURFCORE_OT_set_cplane, SURFCORE_OT_toggle_cplane, SURFCORE_OT_grid_preset,
            SURFCORE_OT_mesh_trim, SURFCORE_OT_mesh_merge)
 
