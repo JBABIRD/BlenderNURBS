@@ -31,6 +31,8 @@ GREEN, YELLOW, ORANGE, RED = (0.2, 0.9, 0.3), (1.0, 0.9, 0.2), (1.0, 0.55, 0.1),
 COMB = (0.35, 0.75, 1.0)
 MARK = (1.0, 0.8, 0.3)
 PER_SPAN = 20          # samples per span (Alias' default 'Number Per Span' of the edge diagnostics)
+SURF_CHECKS = 6        # Surface Continuity: Alias 2027.1 checks 5 points inside each span plus its ends
+                       # (Construction Options' check points, prefs mo_tol_checkpoints 5)
 
 
 def _sc():
@@ -990,7 +992,7 @@ class SURFCORE_OT_surface_continuity(bpy.types.Operator):
                 for x, y in ((a, b), (b, a)):
                     Sx, lx = faces[x.name]
                     runs = []
-                    for uvs in boundary_uv(Sx, lx, self.spacing):
+                    for uvs in boundary_uv(Sx, lx, self.spacing, SURF_CHECKS):
                         runs += match_runs(Sx, uvs, faces[y.name], near)
                     n = sum(len(r) for r in runs)
                     if runs and (best is None or n > best[0]):

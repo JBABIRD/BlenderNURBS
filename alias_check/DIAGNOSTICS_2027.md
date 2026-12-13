@@ -54,3 +54,52 @@ is only on the label.
 Surfcore v0.304.0: Curve to Curve with Modify Range on clamps Start / End to the feet range and takes the mean over
 41 points by arc length (smoke test "Curve to Curve Alias": min 9.0972 / mean 12.0736 against Alias' 9.1034 /
 12.0752, max 13.0498 exact).
+
+## Curve to Surface / Surface to Surface: values (Alias 2027.1, UI + API, 2026-12-13)
+
+- Curve to Surface: `cs_c` (175,-222,10) (215,-212,14) (255,-228,8) (295,-218,12) over the bicubic `dv_srf`
+  (x 170 / 213 / 257 / 300, y -230 / -203 / -177 / -150, z rows -6 -4 -5 -7 / -3 4 2 -5 / -5 3 6 -2 / -8 -4 -3 -6):
+  min 13.448919875, max 17.656962187 mm (AlMinmaxLocator). Surfcore's closest-point extremes agree (1e-14 / 3e-7).
+- Surface to Surface: `ss_top` (x 175 / 215 / 255 / 295, y -225 / -200 / -180 / -155, z rows 12 15 14 11 /
+  16 22 19 13 / 14 20 23 16 / 10 13 15 12) picked first, then `dv_srf`: min 16.463492732, max 17.943300384 mm.
+  Surfcore: min 16.4634682 (2.5e-5 off: its sampling of the measured surface), max 17.9433004 (exact).
+- Smoke test "Curve to Curve Alias" checks both (min 1e-4, max 1e-5).
+
+## Surface Continuity: values (Alias 2027.1, UI + API, 2026-12-13)
+
+Locators made by clicking the shared edge of two bicubic patches with Surface Continuity (default options); the
+values read with `AlContinuityCheckerSurface(node).calculate()` and its boundaries' points (gap in cm, angle in
+radians, kappa in 1/cm). The checker finds a boundary only after the UI made a locator on it.
+
+- Points: 5 check points inside each span plus the ends (7 on a one-span edge), evenly in the edge's parameter
+  (Construction Options' check points, prefs `mo_tol_checkpoints` 5; the option box has no count). With a gap the
+  points of both surfaces are measured (13).
+- Tolerances (the boundary's get_gap_tol / get_norm_tol / get_g2_tol): 0.01 mm, 0.1 deg (0.0017453 rad), 0.1;
+  prefs `mo_tol_continuity_gap` 0.01, `mo_tol_continuity_angle` 0.1, `mo_tol_curvature` 0.1.
+- G2 deviation = |k1 - k2| / (|k1| + |k2|) (normal curvatures across the edge; checked at 13 points, both signs).
+  A pair with 0.0499 everywhere is marked G2 (green "C"), one with 0.1011 G1 (yellow "C"): the curvature tolerance
+  is that ratio 0.1.
+- The curvature across the edge is the normal curvature normal to the exact edge tangent on each surface
+  (reproduced to 1e-6 relative; with the chord of neighbouring samples as tangent Surfcore was 0.14 % off at a
+  corner).
+- Gap: the distance to the closest point on the other surface (0.0014950 mm at v 1/6 on the gap pair: equal).
+  Angle between the normals: equal within 2e-9 rad.
+
+Test pairs (mm; y -440 / -427 / -413 / -400 with z + 0 / 2 / 1 / 0 per row, x steps 20): first surface from
+x 480, z rows 20 / 25 / 28.5 / 30; second from x 540: gap pair z 30 + 0.003 j / 32 + 0.3 j / 31 - 0.6 j / 27
+(G0: "T" yellow, max gap 0.009 mm, angle 0.0685 rad, G2 0.5255); G2 pair z 30 / 31.5 / 30.79 / 28 (G2 0.0499);
+G1 pair z 30 / 31.5 / 30.55 / 28 (G2 0.1011).
+
+Surfcore v0.305.0: Surface Continuity checks 7 points per span (was 20); the edge's tangent is the surface
+derivative along the edge; the scene's Tangent / Curvature tolerances default to Alias' 0.1 deg / 10 % (were
+0.01 deg / 0.5 %; they also decide the continuity reported by other tools). Smoke test "Surface Continuity Alias".
+Not compared: Arc Length spacing, Check Interior, the labels' text.
+
+## Curve Continuity: values (Alias 2027.1, UI, 2026-12-13)
+
+Clicking where two curves meet (where surface edges meet there too Alias asks for the first and second curve):
+one locator with the value of the first level that fails. `cc_ka` (780,-440,30) (800,-430,30) (820,-425,30)
+(840,-424,30) with `cc_kb` (840,-424,30) (860,-422.9,30) (880,-424,30) (900,-428,30): label 0.286 (degrees,
+pink: G1 fails; exact 0.2857). The same first curve with (840,-424,30) (860,-423,30) (880,-424,30) (900,-428,30)
+(tangent, curvature 1 : 2): label 0.333 = |k1 - k2| / (|k1| + |k2|) (G2 fails). Surfcore gives the same numbers
+(its label "0.2857 deg" / "curvature 33.333 %" shows all three measures); smoke test "Surface Continuity Alias".

@@ -219,7 +219,7 @@ pub struct MatchSample {
 }
 
 /// Matching diagnosis: surface a at the (u, v) samples `uvs_a` along an edge (in order) against
-/// face b. The cross direction is a's normal x the edge tangent (from the neighbouring samples).
+/// face b. The cross direction is a's normal x the edge tangent (a's derivative along the samples' uv direction).
 pub fn edge_match(a: &NurbsSurface, uvs_a: &[(f64, f64)], b: &Face) -> Vec<MatchSample> {
     let fa: Vec<_> = uvs_a.iter().map(|&(u, v)| a.frame(u, v)).collect();
     let pts: Vec<Vec3> = fa.iter().map(|f| f.point).collect();
@@ -228,8 +228,14 @@ pub fn edge_match(a: &NurbsSurface, uvs_a: &[(f64, f64)], b: &Face) -> Vec<Match
     (0..n)
         .map(|i| {
             let (p, q) = (if i > 0 { i - 1 } else { i }, if i + 1 < n { i + 1 } else { i });
-            let t = (pts[q] - pts[p]).normalized(1e-300).unwrap_or(Vec3::ZERO);
             let f = &fa[i];
+            // the edge's tangent: the surface derivative along the samples' uv direction (exact on an
+            // isoparametric edge, as Alias 2027.1 measures); the chord of the neighbours as a fallback
+            let (du, dv) = (uvs_a[q].0 - uvs_a[p].0, uvs_a[q].1 - uvs_a[p].1);
+            let t = (f.su * du + f.sv * dv)
+                .normalized(1e-300)
+                .or_else(|| (pts[q] - pts[p]).normalized(1e-300))
+                .unwrap_or(Vec3::ZERO);
             let across = f.normal.cross(t).normalized(1e-300).unwrap_or(Vec3::ZERO);
             let c = cb[i];
             let fb = b.surface.frame(c.u, c.v);

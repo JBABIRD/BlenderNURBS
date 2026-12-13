@@ -135,3 +135,45 @@ fn curve_samples_per_span_and_range() {
     let (mn, mx) = d.iter().fold((f64::MAX, 0.0f64), |(a, b), &x| (a.min(x), b.max(x)));
     assert!(mx / mn < 1.01, "{mn} {mx}");
 }
+
+/// Two bicubic patches meeting at a G0 edge with a 0.009 mm gap at one end (Alias 2027.1's Surface
+/// Continuity, values read with AlContinuityCheckerSurface, 2026-12-13): the curvature across the edge is
+/// taken normal to the exact edge tangent, also at the corners (Alias' kappa in 1/cm here in 1/mm).
+#[test]
+fn edge_match_curvature_across_as_alias() {
+    let kv = vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
+    let ys = [-440.0, -427.0, -413.0, -400.0];
+    let c = [0.0, 2.0, 1.0, 0.0];
+    let z1 = [20.0, 25.0, 28.5, 30.0];
+    let mut p1 = Vec::new();
+    let mut p2 = Vec::new();
+    for i in 0..4 {
+        for j in 0..4 {
+            let jf = j as f64;
+            p1.push(Vec3::new(480.0 + 20.0 * i as f64, ys[j], z1[i] + c[j]));
+            let z2 = [30.0 + 0.003 * jf, 32.0 + 0.3 * jf, 31.0 - 0.6 * jf, 27.0][i];
+            p2.push(Vec3::new(540.0 + 20.0 * i as f64, ys[j], z2 + c[j]));
+        }
+    }
+    let a = NurbsSurface::new(3, 3, kv.clone(), kv.clone(), 4, 4, p1, None).unwrap();
+    let b = NurbsSurface::new(3, 3, kv.clone(), kv, 4, 4, p2, None).unwrap();
+    let none: Loops = Vec::new();
+    let fb = Face::new(&b, &none);
+    let uvs: Vec<(f64, f64)> = (0..=6).map(|i| (1.0, i as f64 / 6.0)).collect();
+    let m = edge_match(&a, &uvs, &fb);
+    // (index, Alias kappa0, kappa1 in 1/cm, gap in cm, angle in rad, g2_dev)
+    let alias = [
+        (0, -0.03269156468581416, -0.04906391280254442, 0.0, 0.024522287604271966, 0.2002599534576943),
+        (1, -0.032949930962533985, -0.058959768742972825, 0.00014950046118224075, 0.03204873064966312,
+            0.2829933931214928),
+        (6, -0.03295841212495123, -0.10595831243613502, 0.0009000000000001229, 0.06850127631303339,
+            0.525493964400833),
+    ];
+    for &(i, k0, k1, gap, ang, g2) in &alias {
+        let s = &m[i];
+        assert!((s.ka - k0 / 10.0).abs() < 2e-8 && (s.kb - k1 / 10.0).abs() < 2e-7, "{i}: ka {} kb {}", s.ka, s.kb);
+        assert!((s.gap - gap * 10.0).abs() < 1e-7, "{i}: gap {}", s.gap);
+        assert!((s.angle_deg.to_radians() - ang).abs() < 1e-7, "{i}: angle {}", s.angle_deg);
+        assert!((s.d2 - g2).abs() < 2e-5, "{i}: d2 {}", s.d2);
+    }
+}

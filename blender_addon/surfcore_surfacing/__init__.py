@@ -2067,8 +2067,11 @@ def register():
     from .units import real_length_property
     S.surfcore_tol_position = real_length_property("surfcore_tol_position_m", 1e-5, name="Position", min=0.0, precision=5,
                                                    description="Position tolerance (Alias default 0.01 mm)")
-    S.surfcore_tol_angle = FloatProperty(name="Tangent (deg)", default=0.01, min=0.0, precision=4)
-    S.surfcore_tol_curv = FloatProperty(name="Curvature (%)", default=0.5, min=0.0, precision=3)
+    S.surfcore_tol_angle = FloatProperty(name="Tangent (deg)", default=0.1, min=0.0, precision=4,
+                                         description="Tangent tolerance: angle between the normals (Alias default 0.1 deg)")
+    S.surfcore_tol_curv = FloatProperty(name="Curvature (%)", default=10.0, min=0.0, precision=3,
+                                        description="Curvature tolerance: |k1 - k2| / (|k1| + |k2|) across an edge "
+                                                    "(Alias default 0.1, here 10 %)")
     for c in CLASSES:
         bpy.utils.register_class(prompts.prepare(c))
     bpy.utils.register_class(SURFCORE_AP_prefs)
