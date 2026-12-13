@@ -443,7 +443,8 @@ type Meta = (usize, i64, bool, Option<[f64; 3]>, String);
 /// IGES structure as Alias reads it, next to the same faces and curves as read_iges:
 /// (faces, curves, unit_mm, warnings, (face_meta, curve_meta, groups, level_names, shells)).
 /// meta = (DE number, level, hidden, colour, colour name); groups = [(name, [DE numbers])], nested ones flattened;
-/// shells = [(name, [DE numbers of their faces])].
+/// shells = [(name, [DE numbers of their faces])]; group_parents = per group the index of the group it is in, or -1
+/// (subfigure instances nest).
 #[pyfunction]
 #[allow(clippy::type_complexity)]
 fn read_iges_structured(
@@ -453,7 +454,7 @@ fn read_iges_structured(
     Vec<(String, CurveT)>,
     f64,
     Vec<String>,
-    (Vec<Meta>, Vec<Meta>, Vec<(String, Vec<usize>)>, Vec<(i64, String)>, Vec<(String, Vec<usize>)>),
+    (Vec<Meta>, Vec<Meta>, Vec<(String, Vec<usize>)>, Vec<(i64, String)>, Vec<(String, Vec<usize>)>, Vec<i64>),
 )> {
     let bytes = std::fs::read(path).map_err(|e| PyValueError::new_err(e.to_string()))?;
     let text = String::from_utf8_lossy(&bytes);
@@ -465,7 +466,8 @@ fn read_iges_structured(
     let curves = m.curves.iter().map(|c| (c.label.clone(), from_curve(&c.curve))).collect();
     let fm = m.faces.iter().map(|f| meta(&f.meta)).collect();
     let cm = m.curves.iter().map(|c| meta(&c.meta)).collect();
-    Ok((faces, curves, m.unit_mm, m.warnings, (fm, cm, m.groups, m.level_names, m.shells)))
+    let gp: Vec<i64> = m.group_parents.iter().map(|p| p.map_or(-1, |i| i as i64)).collect();
+    Ok((faces, curves, m.unit_mm, m.warnings, (fm, cm, m.groups, m.level_names, m.shells, gp)))
 }
 
 /// Points and unit normals of a surface at the given (u, v).

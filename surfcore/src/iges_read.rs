@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! IGES import: rational B-spline surfaces (128), surfaces of revolution (120) and tabulated
-//! cylinders (122, both turned into exact NURBS), curves (126), trimmed surfaces (144)
+//! cylinders (122, both turned into exact NURBS), curves (126), trimmed surfaces (144), bounded surfaces (143, boundaries 141)
 //! with their curves on surface (142), composite curves (102), lines (110), circular arcs
 //! (100) and transformation matrices (124). This is what engineering models from
 //! CATIA, NX, Creo and Alias are made of when they are written as IGES.
@@ -38,6 +38,7 @@ pub struct EntityMeta {
 }
 
 /// One imported face.
+#[derive(Clone)]
 pub struct ImportedFace {
     pub label: String,
     pub surface: NurbsSurface,
@@ -50,6 +51,7 @@ pub struct ImportedFace {
 }
 
 /// Free-standing curves (126, 110, 100, 102 not used as trims).
+#[derive(Clone)]
 pub struct ImportedCurve {
     pub label: String,
     pub curve: NurbsCurve,
@@ -65,6 +67,8 @@ pub struct IgesModel {
     /// Groups (402 forms 1, 7, 14, 15) as Alias reads them: name and member DE numbers (faces and
     /// curves); nested groups are flattened into the outermost one.
     pub groups: Vec<(String, Vec<usize>)>,
+    /// Per group, the group it is in (subfigure instances nest; 402 groups are flattened: None).
+    pub group_parents: Vec<Option<usize>>,
     /// Level names (406 form 3 on that level).
     pub level_names: Vec<(i64, String)>,
     /// B-rep shells (514, named by the 186 solid around them or by themselves): name and the DE
@@ -267,6 +271,8 @@ impl Reader {
                 12 + k + m + 2 + (k + 1) * 4
             }
             144 => 5 + n(3),
+            143 => 4 + n(3),
+            408 => 6,
             510 => 4 + n(2),
             514 => 2 + n(1).checked_mul(2)?,
             186 => 4 + n(3).checked_mul(2)?,
@@ -333,6 +339,20 @@ impl Reader {
         let color = self.color(de);
         let color_name = if color.is_some() { self.color_name(de) } else { String::new() };
         EntityMeta { de, level: d.level, hidden: d.status.starts_with("01"), color, color_name }
+    }
+
+    /// Subfigure definitions (308): their member DE numbers.
+    fn subfigures(&self) -> HashMap<usize, Vec<usize>> {
+        let mut out = HashMap::new();
+        for (&de, d) in &self.dirs {
+            if d.etype != 308 {
+                continue;
+            }
+            let Some(p) = self.p(de) else { continue };
+            let n = cnt(pget(p, 3)).min(p.len());
+            out.insert(de, (0..n).map(|k| cnt(pget(p, 4 + k))).filter(|&m| m > 0 && m != de).collect());
+        }
+        out
     }
 
     /// Members of a 402 group, nested groups flattened (depth-limited, as Alias flattens them).
@@ -505,6 +525,9 @@ impl Reader {
     /// A trim loop in the file's parameter space (the 142's parameter-space curve), None when the 142 has
     /// only a model-space curve.
     fn loop_file(&self, de142: usize) -> Result<Option<Vec<(f64, f64)>>, Error> {
+        if self.etype(de142) == 141 {
+            return self.boundary_file(de142);
+        }
         let p = self.p(de142).ok_or_else(|| Error::Invalid("trim curve missing".into()))?;
         if self.etype(de142) != 142 {
             return Err(Error::Invalid("trim boundary is not a curve on surface (142)".into()));
@@ -525,6 +548,9 @@ impl Reader {
     /// A loop from `loop_file` (`raw`, file parameters) in the NURBS' parameters, or the 142's model-space
     /// curve projected onto the surface when it has no parameter-space curve.
     fn loop_uv(&self, de142: usize, raw: Option<Vec<(f64, f64)>>, surf: &NurbsSurface, map: &UvMap) -> Result<Vec<(f64, f64)>, Error> {
+        if raw.is_none() && self.etype(de142) == 141 {
+            return self.boundary_projected(de142, surf);
+        }
         if let Some(raw) = raw {
             if map.is_identity() {
                 return Ok(raw);
@@ -556,6 +582,80 @@ impl Reader {
 }
 
 impl Reader {
+    /// The curves of a boundary (141) in order: (model-space curve, reversed, parameter-space curves).
+    /// Parameters: type, preferred representation, surface, N, then per curve: model curve, sense (2: reversed),
+    /// K and K parameter-space curves.
+    fn boundary_curves(&self, de: usize) -> Result<Vec<(usize, bool, Vec<usize>)>, Error> {
+        let p = self.p(de).ok_or_else(|| Error::Invalid("boundary missing".into()))?;
+        let n = cnt(pget(p, 4)).min(p.len());
+        let mut out = Vec::with_capacity(n);
+        let mut i = 5;
+        for _ in 0..n {
+            if i + 3 > p.len() + 1 {
+                return Err(bad_params());
+            }
+            let crv = cnt(pget(p, i));
+            let reversed = int(pget(p, i + 1)) == 2;
+            let k = cnt(pget(p, i + 2)).min(p.len());
+            let psc: Vec<usize> = (0..k).map(|j| cnt(pget(p, i + 3 + j))).filter(|&c| c != 0).collect();
+            i += 3 + k;
+            out.push((crv, reversed, psc));
+        }
+        if out.is_empty() {
+            return Err(Error::Invalid("boundary without curves".into()));
+        }
+        Ok(out)
+    }
+
+    /// A boundary (141) in the file's parameter space when every curve has its parameter-space curve, else None
+    /// (then projected, see boundary_projected).
+    fn boundary_file(&self, de: usize) -> Result<Option<Vec<(f64, f64)>>, Error> {
+        let mut raw: Vec<(f64, f64)> = Vec::new();
+        for (_, reversed, psc) in self.boundary_curves(de)? {
+            if psc.is_empty() || psc.iter().any(|c| !self.dirs.contains_key(c)) {
+                return Ok(None);
+            }
+            let mut pts: Vec<(f64, f64)> = Vec::new();
+            for c in psc {
+                for piece in self.curve_pieces(c, false, 0)? {
+                    pts.extend(piece.polyline(uv_samples(&piece)).into_iter().map(|q| (q.x, q.y)));
+                }
+            }
+            if reversed {
+                pts.reverse();
+            }
+            for q in pts {
+                push_unique(&mut raw, q);
+            }
+        }
+        Ok(Some(raw))
+    }
+
+    /// A boundary (141) from its model-space curves projected onto the surface, in order.
+    fn boundary_projected(&self, de: usize, surf: &NurbsSurface) -> Result<Vec<(f64, f64)>, Error> {
+        let proj = Projector::new(surf);
+        let mut guess = None;
+        let mut uv: Vec<(f64, f64)> = Vec::new();
+        for (crv, reversed, _) in self.boundary_curves(de)? {
+            if crv == 0 {
+                return Err(Error::Invalid("boundary curve without geometry".into()));
+            }
+            let mut xyz: Vec<Vec3> = Vec::new();
+            for piece in self.curve_pieces(crv, true, 0)? {
+                xyz.extend(piece.polyline(24));
+            }
+            if reversed {
+                xyz.reverse();
+            }
+            for q in xyz {
+                let (u, v) = proj.project(q, guess);
+                guess = Some((u, v));
+                push_unique(&mut uv, (u, v));
+            }
+        }
+        Ok(uv)
+    }
+
     /// Model-space curve of edge `ndx` (1-based) of an edge list (504).
     fn edge_curve(&self, list: usize, ndx: usize) -> Result<usize, Error> {
         let p = self.p(list).ok_or_else(|| Error::Invalid("edge list missing".into()))?;
@@ -850,7 +950,7 @@ impl Reader {
         let (a, b) = (ax.points[0], ax.points[1]);
         let dir = (b - a).normalized(1e-300).ok_or_else(|| Error::Invalid(format!("surface of revolution {de}: zero axis")))?;
         let (g, gmap, grange) = self.exact_curve(cnt(pget(p, 2)))?;
-        let (sa, ta) = (num(pget(p, 3)), num(pget(p, 4)));
+        let (sa, ta) = revolution_angles(num(pget(p, 3)), num(pget(p, 4)));
         if !(ta > sa) || !(ta - sa).is_finite() || ta - sa > 2.0 * std::f64::consts::PI + 1e-6 {
             return Err(Error::Invalid(format!("surface of revolution {de}: angles {sa} to {ta}")));
         }
@@ -889,11 +989,24 @@ impl Reader {
     /// partial one over SA..TA widened to the trims, as long as that stays within a turn.
     fn revolution_window(&self, de: usize, raws: &mut [Result<Option<Vec<(f64, f64)>>, Error>], natural: bool) -> Option<(f64, f64)> {
         let p = self.p(de)?;
-        let (sa, ta) = (num(pget(p, 3)), num(pget(p, 4)));
+        let (sa, ta) = revolution_angles(num(pget(p, 3)), num(pget(p, 4)));
         let turn = 2.0 * std::f64::consts::PI;
         let range = |l: &Vec<(f64, f64)>| {
             l.iter().fold((f64::MAX, f64::MIN), |(a, b), q| (a.min(q.1), b.max(q.1)))
         };
+        // all trims together: a trim winding round the axis more than once (a thread on a cylinder) needs the
+        // surface built over its whole angle range (it then overlaps itself; the trimmed face does not)
+        let (mut a_all, mut b_all) = (f64::MAX, f64::MIN);
+        for r in raws.iter() {
+            if let Ok(Some(l)) = r {
+                let (x, y) = range(l);
+                a_all = a_all.min(x);
+                b_all = b_all.max(y);
+            }
+        }
+        if b_all - a_all > turn + 1e-6 && b_all - a_all <= MAX_TURNS * turn {
+            return Some((a_all, b_all));
+        }
         if ta - sa >= turn - 1e-6 {
             let outer = if natural { None } else { raws.first().and_then(|r| r.as_ref().ok()).and_then(|r| r.as_ref()) };
             let w0 = match outer.map(range) {
@@ -1172,26 +1285,53 @@ pub fn read_iges(text: &str) -> Result<IgesModel, Error> {
     keys.sort();
     for &de in &keys {
         let d = &rd.dirs[&de];
-        if d.etype == 144 {
+        if d.etype == 144 || d.etype == 143 {
+            let bounded = d.etype == 143;
             let p = rd.p(de).cloned().unwrap_or_default();
-            let pts = cnt(pget(&p, 1));
-            let n1 = int(pget(&p, 2));
-            let n2 = cnt(pget(&p, 3)).min(p.len());
-            let pto = cnt(pget(&p, 4));
-            used.insert(pts);
-            let natural = n1 == 0;
-            // the trim curves in the file's parameters first (a surface of revolution is built over their angles)
             let mut curves142: Vec<usize> = Vec::new();
-            if !natural {
-                curves142.push(pto);
-                used.insert(pto);
+            let (pts, natural);
+            if bounded {
+                // bounded surface (143): type, surface, N boundaries (141); none marked as the outer one
+                pts = cnt(pget(&p, 2));
+                let n = cnt(pget(&p, 3)).min(p.len());
+                curves142.extend((0..n).map(|k| cnt(pget(&p, 4 + k))).filter(|&c| c != 0));
+                natural = curves142.is_empty();
+                for &b in &curves142 {
+                    used.insert(b);
+                    for (crv, _, psc) in rd.boundary_curves(b).unwrap_or_default() {
+                        used.insert(crv);
+                        used.extend(psc);
+                    }
+                }
+            } else {
+                pts = cnt(pget(&p, 1));
+                let n1 = int(pget(&p, 2));
+                let n2 = cnt(pget(&p, 3)).min(p.len());
+                let pto = cnt(pget(&p, 4));
+                natural = n1 == 0;
+                // the trim curves in the file's parameters first (a surface of revolution is built over their angles)
+                if !natural {
+                    curves142.push(pto);
+                    used.insert(pto);
+                }
+                for k in 0..n2 {
+                    let pti = cnt(pget(&p, 5 + k));
+                    used.insert(pti);
+                    curves142.push(pti);
+                }
             }
-            for k in 0..n2 {
-                let pti = cnt(pget(&p, 5 + k));
-                used.insert(pti);
-                curves142.push(pti);
-            }
+            used.insert(pts);
             let mut raws: Vec<Result<Option<Vec<(f64, f64)>>, Error>> = curves142.iter().map(|&c| rd.loop_file(c)).collect();
+            if bounded && raws.len() > 1 {
+                // the widest boundary in the file's parameters is the outer one
+                let size = |r: &Result<Option<Vec<(f64, f64)>>, Error>| match r {
+                    Ok(Some(l)) => uv_box_area(l),
+                    _ => -1.0,
+                };
+                let best = (0..raws.len()).max_by(|&a, &b| size(&raws[a]).total_cmp(&size(&raws[b]))).unwrap_or(0);
+                raws.swap(0, best);
+                curves142.swap(0, best);
+            }
             let built = if rd.etype(pts) == 120 {
                 let window = rd.revolution_window(pts, &mut raws, natural);
                 rd.revolution(pts, window)
@@ -1209,16 +1349,22 @@ pub fn read_iges(text: &str) -> Result<IgesModel, Error> {
             if natural {
                 loops.push(natural_loop(&surf));
             }
+            let what = if bounded { "bounded surface" } else { "trimmed surface" };
             for (k, (c, raw)) in curves142.iter().zip(raws).enumerate() {
                 let outer = !natural && k == 0;
                 match raw.and_then(|r| rd.loop_uv(*c, r, &surf, &map)) {
                     Ok(l) => loops.push(l),
                     Err(e) if outer => {
-                        rd.warnings.push(format!("trimmed surface {de}: {e}; using the natural boundary"));
+                        rd.warnings.push(format!("{what} {de}: {e}; using the natural boundary"));
                         loops.push(natural_loop(&surf));
                     }
-                    Err(e) => rd.warnings.push(format!("trimmed surface {de}, hole {}: {e}", if natural { k } else { k - 1 })),
+                    Err(e) => rd.warnings.push(format!("{what} {de}, hole {}: {e}", if natural { k } else { k - 1 })),
                 }
+            }
+            if bounded && loops.len() > 1 {
+                // projected boundaries: the widest in the surface's parameters is the outer one
+                let best = (0..loops.len()).max_by(|&a, &b| uv_box_area(&loops[a]).total_cmp(&uv_box_area(&loops[b]))).unwrap_or(0);
+                loops.swap(0, best);
             }
             let label = rd
                 .name_prop(de)
@@ -1328,6 +1474,7 @@ pub fn read_iges(text: &str) -> Result<IgesModel, Error> {
         }
     }
     let mut shells = Vec::new();
+    let mut shell_ents: Vec<(usize, Option<usize>)> = Vec::new(); // per shell: its 514 and the 186 around it
     let mut shell_of: HashMap<usize, Vec<usize>> = HashMap::new(); // 514 / 186 DE -> its faces
     for &de in &keys {
         if rd.etype(de) != 514 {
@@ -1350,13 +1497,16 @@ pub fn read_iges(text: &str) -> Result<IgesModel, Error> {
         if let Some(s) = solid {
             shell_of.entry(s).or_default().extend(members.iter().copied());
         }
+        shell_ents.push((de, solid));
         shells.push((name, members));
     }
-    // untrimmed surfaces not used by a 144, and independent (status: not subordinate)
+    // untrimmed surfaces not used by a 144, and independent (status: not subordinate) or in a subfigure
+    let subfigs = rd.subfigures();
+    let in_subfig: std::collections::HashSet<usize> = subfigs.values().flatten().copied().collect();
     let mut curves = Vec::new();
     for &de in &keys {
         let d = &rd.dirs[&de];
-        let dependent = d.status.len() == 8 && &d.status[2..4] != "00";
+        let dependent = d.status.len() == 8 && &d.status[2..4] != "00" && !in_subfig.contains(&de);
         if used.contains(&de) || dependent {
             continue;
         }
@@ -1413,9 +1563,247 @@ pub fn read_iges(text: &str) -> Result<IgesModel, Error> {
             }
         }
     }
-    let mut m = IgesModel { faces, curves, unit_mm, warnings: rd.warnings, groups, level_names, shells };
+    let mut group_parents: Vec<Option<usize>> = Vec::new();
+    if !subfigs.is_empty() {
+        let inst = Instancer { rd: &rd, subfigs: &subfigs, shell_of: &shell_of, shell_ents: &shell_ents };
+        let (f, c, s, g, gp, w) = inst.expand(faces, curves, shells, &keys);
+        faces = f;
+        curves = c;
+        shells = s;
+        let base = groups.len();
+        group_parents.resize(base, None);
+        group_parents.extend(gp.into_iter().map(|p| p.map(|i| i + base)));
+        groups.extend(g);
+        rd.warnings.extend(w);
+    }
+    group_parents.resize(groups.len(), None);
+    let mut m = IgesModel { faces, curves, unit_mm, warnings: rd.warnings, groups, group_parents, level_names, shells };
     sanitize(&mut m);
     Ok(m)
+}
+
+/// Subfigure instances (408) of subfigure definitions (308), as CAD systems export assemblies: every part is a
+/// definition in its own coordinates (its faces subordinate to it), placed once or more by instances (scale,
+/// then translation, then the instance's matrix; instances inside definitions nest). The definitions' items are
+/// replaced by one transformed copy per placement; each copy gets a DE number of its own (above the file's),
+/// so its colour, layer and shell stay apart. Each top-level instance becomes a group named by its definition.
+struct Instancer<'a> {
+    rd: &'a Reader,
+    subfigs: &'a HashMap<usize, Vec<usize>>,
+    shell_of: &'a HashMap<usize, Vec<usize>>,
+    shell_ents: &'a [(usize, Option<usize>)],
+}
+
+type Expanded = (Vec<ImportedFace>, Vec<ImportedCurve>, Vec<(String, Vec<usize>)>, Vec<(String, Vec<usize>)>, Vec<Option<usize>>, Vec<String>);
+
+impl Instancer<'_> {
+    /// The faces, curves and shells a definition owns (directly, or through its solids, shells and groups),
+    /// and the instances in it.
+    fn owned(&self, def: usize, faces_of: &HashMap<usize, Vec<usize>>, curves_of: &HashMap<usize, Vec<usize>>)
+        -> (Vec<usize>, Vec<usize>, Vec<usize>, Vec<usize>) {
+        let (mut f, mut c, mut s, mut i) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        // in the file's order (the stack takes the last first)
+        let mut stack: Vec<usize> = self.subfigs.get(&def).cloned().unwrap_or_default();
+        stack.reverse();
+        let mut seen = std::collections::HashSet::new();
+        while let Some(m) = stack.pop() {
+            if !seen.insert(m) || seen.len() > 1_000_000 {
+                continue;
+            }
+            match self.rd.etype(m) {
+                408 => i.push(m),
+                186 | 514 => {
+                    for (k, (sh, solid)) in self.shell_ents.iter().enumerate() {
+                        if *sh == m || *solid == Some(m) {
+                            s.push(k);
+                        }
+                    }
+                    for fd in self.shell_of.get(&m).into_iter().flatten() {
+                        f.extend(faces_of.get(fd).into_iter().flatten().copied());
+                    }
+                }
+                402 => {
+                    let mut g = Vec::new();
+                    self.rd.group_members(m, 0, &mut g);
+                    stack.extend(g.into_iter().rev());
+                }
+                _ => {
+                    f.extend(faces_of.get(&m).into_iter().flatten().copied());
+                    c.extend(curves_of.get(&m).into_iter().flatten().copied());
+                }
+            }
+        }
+        f.sort_unstable();
+        f.dedup();
+        s.sort_unstable();
+        s.dedup();
+        (f, c, s, i)
+    }
+
+    /// An instance's placement in its definition's parent coordinates.
+    fn placement(&self, inst: usize) -> (usize, Xf) {
+        let p = self.rd.p(inst).cloned().unwrap_or_default();
+        let def = cnt(pget(&p, 1));
+        let t = [num(pget(&p, 2)), num(pget(&p, 3)), num(pget(&p, 4))];
+        let sv = pget(&p, 5).trim();
+        let sc = if sv.is_empty() { 1.0 } else { num(sv) };
+        let sc = if sc.is_finite() && sc != 0.0 { sc } else { 1.0 };
+        let local = Xf { r: [[sc, 0.0, 0.0], [0.0, sc, 0.0], [0.0, 0.0, sc]], t };
+        (def, local.then(&self.rd.transform(inst, 0)))
+    }
+
+    fn expand(&self, faces: Vec<ImportedFace>, curves: Vec<ImportedCurve>, shells: Vec<(String, Vec<usize>)>, keys: &[usize]) -> Expanded {
+        let mut warnings = Vec::new();
+        let mut faces_of: HashMap<usize, Vec<usize>> = HashMap::new();
+        for (k, f) in faces.iter().enumerate() {
+            faces_of.entry(f.meta.de).or_default().push(k);
+        }
+        let mut curves_of: HashMap<usize, Vec<usize>> = HashMap::new();
+        for (k, c) in curves.iter().enumerate() {
+            curves_of.entry(c.meta.de).or_default().push(k);
+        }
+        let owned: HashMap<usize, (Vec<usize>, Vec<usize>, Vec<usize>, Vec<usize>)> =
+            self.subfigs.keys().map(|&d| (d, self.owned(d, &faces_of, &curves_of))).collect();
+        let (mut in_def_f, mut in_def_c, mut in_def_s) = (vec![false; faces.len()], vec![false; curves.len()], vec![false; shells.len()]);
+        let mut nested = std::collections::HashSet::new();
+        for (f, c, s, i) in owned.values() {
+            f.iter().for_each(|&k| in_def_f[k] = true);
+            c.iter().for_each(|&k| in_def_c[k] = true);
+            s.iter().for_each(|&k| in_def_s[k] = true);
+            nested.extend(i.iter().copied());
+        }
+        let mut next_de = keys.last().copied().unwrap_or(0) + 1;
+        let (mut of, mut oc, mut os, mut groups) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        // what no definition owns stays as it is
+        for (k, f) in faces.iter().enumerate() {
+            if !in_def_f[k] {
+                of.push(f.clone());
+            }
+        }
+        for (k, c) in curves.iter().enumerate() {
+            if !in_def_c[k] {
+                oc.push(c.clone());
+            }
+        }
+        for (k, s) in shells.iter().enumerate() {
+            if !in_def_s[k] {
+                os.push(s.clone());
+            }
+        }
+        let mut budget = 50_000_000usize; // copied CVs, against instance bombs in malformed files
+        let mut name_count: HashMap<String, usize> = HashMap::new();
+        // one group per instance, named by its definition, inside the group of the instance around it (as Alias
+        // 2027.1, which shares a nested part's subtree between copies; here every copy gets its own groups)
+        let mut parents: Vec<Option<usize>> = Vec::new();
+        let tops: Vec<usize> = keys.iter().copied().filter(|&d| self.rd.etype(d) == 408 && !nested.contains(&d)).collect();
+        let mut work: Vec<(usize, Xf, usize, Option<usize>, EntityMeta)> =
+            tops.iter().rev().map(|&t| (t, Xf::ident(), 0usize, None, EntityMeta::default())).collect();
+        while let Some((inst, outer, depth, parent, outer_meta)) = work.pop() {
+            if budget == 0 {
+                warnings.push("subfigure instances: too many copies, the rest left out".into());
+                break;
+            }
+            let (def, local) = self.placement(inst);
+            let Some((fs, cs, ss, is)) = owned.get(&def) else {
+                warnings.push(format!("subfigure instance {inst}: no definition {def}"));
+                continue;
+            };
+            if depth > 16 {
+                warnings.push(format!("subfigure instance {inst}: nested too deep"));
+                continue;
+            }
+            let mut inst_meta = self.rd.meta(inst);
+            instance_meta(&mut inst_meta, &outer_meta);
+            let m = local.then(&outer);
+            let mut members = Vec::new();
+            let mut renum: HashMap<usize, usize> = HashMap::new();
+            for &k in fs {
+                let src = &faces[k];
+                budget = budget.saturating_sub(src.surface.points.len());
+                if budget == 0 {
+                    break;
+                }
+                let mut f = src.clone();
+                f.surface.points.iter_mut().for_each(|p| *p = m.apply(*p));
+                let de = *renum.entry(src.meta.de).or_insert_with(|| {
+                    next_de += 2;
+                    next_de
+                });
+                f.meta.de = de;
+                instance_meta(&mut f.meta, &inst_meta);
+                f.color = f.meta.color;
+                members.push(de);
+                of.push(f);
+            }
+            for &k in cs {
+                let mut c = curves[k].clone();
+                c.curve.points.iter_mut().for_each(|p| *p = m.apply(*p));
+                next_de += 2;
+                c.meta.de = next_de;
+                instance_meta(&mut c.meta, &inst_meta);
+                members.push(next_de);
+                oc.push(c);
+            }
+            for &k in ss {
+                let (name, fds) = &shells[k];
+                os.push((name.clone(), fds.iter().filter_map(|d| renum.get(d).copied()).collect()));
+            }
+            // as Alias 2027.1 names them: the instance's own name (406 name property, else its entity label, e.g.
+            // 'E19534-1'), else the definition's; characters other than letters, digits and _ become _, repeated
+            // names are numbered Motor, Motor#2, Motor#3 in the file's order (checked on two files)
+            let name = self.rd.name(inst).filter(|t| !t.trim().is_empty())
+                .or_else(|| self.rd.p(def).and_then(|p| p.get(2).map(|v| str_param(v))).filter(|t| !t.is_empty()))
+                .unwrap_or_else(|| format!("subfigure{def}"));
+            let name = name.trim();
+            let base: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }).collect();
+            let n = name_count.entry(base.clone()).or_insert(0usize);
+            *n += 1;
+            let name = if *n == 1 { base } else { format!("{base}#{n}") };
+            let me = groups.len();
+            groups.push((name, members));
+            parents.push(parent);
+            // nested instances next, in the file's order (the stack takes the last first)
+            work.extend(is.iter().rev().map(|&i| (i, m, depth + 1, Some(me), inst_meta.clone())));
+        }
+        (of, oc, os, groups, parents, warnings)
+    }
+}
+
+/// The area of a (u, v) polyline's bounding box.
+fn uv_box_area(l: &[(f64, f64)]) -> f64 {
+    let (mut a, mut b) = ((f64::MAX, f64::MAX), (f64::MIN, f64::MIN));
+    for &(u, v) in l {
+        a = (a.0.min(u), a.1.min(v));
+        b = (b.0.max(u), b.1.max(v));
+    }
+    if l.is_empty() { 0.0 } else { (b.0 - a.0) * (b.1 - a.1) }
+}
+
+/// Most turns a surface of revolution is built over (trims winding round its axis; a guard against bad files).
+const MAX_TURNS: f64 = 64.0;
+
+/// A surface of revolution's start and terminate angles; more than a full turn (CAD exports write -0.0055 .. 2pi,
+/// or several turns such as -6pi .. 9pi: the surface overlaps itself) is one full turn, unless its trims need more
+/// (see revolution_window).
+fn revolution_angles(sa: f64, ta: f64) -> (f64, f64) {
+    let turn = 2.0 * std::f64::consts::PI;
+    if ta - sa > turn && (ta - sa).is_finite() {
+        (sa, sa + turn)
+    } else {
+        (sa, ta)
+    }
+}
+
+/// A copy in an instance: the instance's level, colour and blanking where the item has none of its own.
+fn instance_meta(m: &mut EntityMeta, inst: &EntityMeta) {
+    if m.level == 0 {
+        m.level = inst.level;
+    }
+    if m.color.is_none() {
+        m.color = inst.color;
+        m.color_name = inst.color_name.clone();
+    }
+    m.hidden |= inst.hidden;
 }
 
 /// Largest coordinate (in file units) taken from a file: 1e9 (1000 km in mm) is far beyond any part, and

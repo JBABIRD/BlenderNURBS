@@ -10,6 +10,9 @@ IGES structure as Alias reads it (alias_check/STRUCTURED_IGES_2027.md): the file
 flattened; every level but 0 becomes an Alias layer, here a collection shared by all imports, named
 after the level's 406/3 name or "LEVEL<n>" and coloured like a coloured entity on it; objects are
 named by their 406/15 name or DE label; blanked entities are hidden.
+Subfigure instances (408 of a 308 definition, nested ones too) are copied into place, each copy a group
+named like Alias names it (the instance's name or label, repeats numbered Motor, Motor#2 ...), nested
+instances as groups inside it.
 
 Pick Chain (pick mode "Chain", as Alias' Pick > Pick Chain): clicking one surface picks
 every surface reachable over shared edges whose gap is within the G0 tolerance and, with
@@ -53,6 +56,15 @@ def layer_collection(context, name, color=None):
         coll["sc_layer_color"] = list(color)
         coll.color_tag = _color_tag(color)
     return coll
+
+
+def warning_summary(warnings):
+    """(the commonest reason among the import's warnings, how often), without the file name and the entity
+    ("<file>: trimmed surface 12: surface type 114 is not supported" -> "surface type 114 is not supported"),
+    shown in the report, so a file whose surfaces are skipped says why."""
+    from collections import Counter
+    count = Counter(w.split(": ", 1)[-1].split(": ", 1)[-1] for w in warnings)
+    return count.most_common(1)[0] if count else ("", 0)
 
 
 def new_group(context, name, parent=None):
@@ -474,8 +486,10 @@ class _ImportCAD:
             if structure is not None:
                 fmeta, cmeta, groups, level_names = structure[:4]
                 shells = list(structure[4]) if len(structure) > 4 else []
+                group_parents = list(structure[5]) if len(structure) > 5 else []
             else:
                 fmeta, cmeta, groups, level_names = [None] * len(faces), [None] * len(curves), [], []
+            group_parents = group_parents if structure is not None else []
             if not self.curves:
                 curves, cmeta = [], []
             use_structure = structure is not None and self.structure
@@ -500,10 +514,17 @@ class _ImportCAD:
                                              layer_col[lv][0] if lv in layer_col else None)
                         c[cadio.LEVEL_KEY] = int(lv)
                         layers[lv] = c
-                file_group = new_group(context, name)
+                # Alias names the file's group with characters other than letters, digits and _ as _
+                # (a file "X-Part+1+.igs" gives X_Part_1_, Alias 2027.1)
+                file_group = new_group(context, "".join(c if c.isascii() and (c.isalnum() or c == "_") else "_"
+                                                        for c in name))
                 file_group[cadio.FILE_KEY] = True
-                for gname, members in groups:
-                    g = new_group(context, gname, file_group)
+                # subfigure instances nest (group_parents: the index of the group around each, parents first)
+                made = []
+                for k, (gname, members) in enumerate(groups):
+                    up = group_parents[k] if k < len(group_parents) else -1
+                    g = new_group(context, gname, made[up] if 0 <= up < k else file_group)
+                    made.append(g)
                     for de in members:
                         group_of.setdefault(de, g)
             hidden = []
@@ -630,7 +651,8 @@ class _ImportCAD:
         if mats:
             msg += f", {len({m.name for m in mats.values()})} colours"
         if all_warn:
-            msg += f" ({len(all_warn)} warnings, see the system console)"
+            reason, n = warning_summary(all_warn)
+            msg += f" ({len(all_warn)} warnings, {n} x {reason}; all in the system console)"
         self.report({'WARNING' if all_warn else 'INFO'}, msg)
         return {'FINISHED'}
 

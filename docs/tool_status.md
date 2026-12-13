@@ -1,6 +1,6 @@
 # Surfcore tool status
 
-Every tool of the Alias-style palette and the foundations, 255 in all, as of **v0.309.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
+Every tool of the Alias-style palette and the foundations, 255 in all, as of **v0.310.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
 
 ![status of all tools](status/summary.svg)
 
@@ -31,7 +31,7 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟢 | Option boxes | 0.89.0 |  | Option boxes (v0.89.0, user request): every palette tool with options has an empty circle to the right of its name, as Alias' option box. It opens the tool's options before the tool starts; Go keeps them for later starts in this session (length options in units.py's memory in ... |
 | 🟢 | Controls ON/OFF |  |  | Controls ON/OFF for curves and surfaces. |
 | 🟢 | Box pick follows the pick mode | 0.89.1 |  | Box pick follows the pick mode (v0.89.1, user report). Alias 2027, checked: with Pick Component set to Curves only, a box over a line lying on a surface picks only the line; with Pick Object (or Component with every type on) the surface behind is picked too, even when the box ... |
-| 🟧 | IGES import | 0.309.0 |  | IGES import, in v0.12.0. Tested on a generated test part; a real engineering file is still needed. v0.309.0 (2026-12-13, user request: real files exported from Rhino, CATIA and other systems, 24 IGES files of 0.1 - 248 MB, kept local): the reader now reads surfaces of ... |
+| 🟧 | IGES import | 0.310.0 |  | IGES import, in v0.12.0. Tested on a generated test part; a real engineering file is still needed. v0.309.0 (2026-12-13, user request: real files exported from Rhino, CATIA and other systems, 24 IGES files of 0.1 - 248 MB, kept local): the reader now reads surfaces of ... |
 | 🟢 | Structured IGES import | 0.90.0 | [STRUCTURED_IGES_2027.md](../alias_check/STRUCTURED_IGES_2027.md) | Structured IGES import (v0.90.0; checked in Alias, alias_check/STRUCTURED_IGES_2027.md). The structure follows Alias: |
 | 🟢 | Parity with the IGES add-on | 0.95.0 |  | Import / export on a par with the separate Surfcore IGES add-on (v0.95.0, user request; cadio.py, iges_write.py, iges_info.py, blender_nurbs.py taken from that add-on): |
 | 🟥 | Direct .wire import |  |  | Direct .wire import: not built. Alias ships Autodesk's OpenModel SDK (ODS/Common/include, libalias_api), which can read .wire files. The Learning Edition stamps its files "LearningEdition" and limits export to .wire. Wait for the user to check the licence before building ... |
