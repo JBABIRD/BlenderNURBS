@@ -3912,13 +3912,22 @@ def t_orient_normals():
 
 
 def t_dynamic_measurement():
-    """Dynamic Measurement (Alias: Evaluate): the label of two points 30 / 40 mm apart in x / y reads 50 mm."""
+    """Dynamic Measurement as Alias 2027.1 (crosshair, then a ruler): the ruler between points 30 / 40 mm apart reads
+    "50.00 mm"; the graduation is a power of ten mm at least 50 px apart (100 mm at 2.8 and 1.52 px/mm, as Alias);
+    the middle button keeps the first point's screen height, the right button its x."""
     dm = sys.modules[M + ".dynmeasure"]
     from mathutils import Vector as V
     mm = 1.0 / k
-    t = dm.label(V((0, 0, 0)), V((30 * k, 40 * k, 0)), mm)
-    check("Dynamic Measurement: 30 / 40 mm apart reads 50 mm, dx 30, dy 40", t.startswith("50.0000 mm")
-          and "dx 30.0000" in t and "dy 40.0000" in t and hasattr(bpy.ops.surfcore, "dynamic_measurement"), t)
+    t = dm.ruler_label(V((0, 0, 0)), V((30 * k, 40 * k, 0)), mm)
+    s = dm.label(V((0, 0, 0)), V((30 * k, 40 * k, 0)), mm)
+    steps = (dm.step_mm(2.8), dm.step_mm(1.52), dm.step_mm(0.2), dm.step_mm(30.0))
+    c = (dm.constrained((10, 20), (50, 70), 'LEFTMOUSE'), dm.constrained((10, 20), (50, 70), 'MIDDLEMOUSE'),
+         dm.constrained((10, 20), (50, 70), 'RIGHTMOUSE'))
+    check("Dynamic Measurement as Alias: ruler 30 / 40 mm reads 50.00 mm, graduation 100 mm at 2.8 / 1.52 px/mm, "
+          "middle button horizontal, right vertical",
+          t == "50.00 mm" and "dx 30.00" in s and steps == (100.0, 100.0, 1000.0, 10.0)
+          and c == ((50, 70), (50, 20), (10, 70)) and hasattr(bpy.ops.surfcore, "dynamic_measurement"),
+          f"{t} | {s} | {steps} | {c}")
 
 
 def t_mesh_surface_deviation():

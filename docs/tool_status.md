@@ -1,18 +1,18 @@
 # Surfcore tool status
 
-Every tool of the Alias-style palette and the foundations, 255 in all, as of **v0.302.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
+Every tool of the Alias-style palette and the foundations, 255 in all, as of **v0.303.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
 
 ![status of all tools](status/summary.svg)
 
 | Scale | Meaning | Tools |
 |---|---|---|
-| 🟢 | Built and checked | 129 |
-| 🟩 | Prototype, smoke-tested | 66 |
+| 🟢 | Built and checked | 130 |
+| 🟩 | Prototype, smoke-tested | 65 |
 | 🟨 | Built, not in the catalogue | 0 |
 | 🟧 | Partly built | 59 |
 | 🟥 | Not built | 1 |
 
-143 tools are compared with Alias 2027 (the reference data is in [alias_check](../alias_check)).
+144 tools are compared with Alias 2027 (the reference data is in [alias_check](../alias_check)).
 
 Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) · [Curves](#curves) · [Keypoint Curves](#keypoint-curves) · [Blend Curves](#blend-curves) · [Curve Edit](#curve-edit) · [Object Edit](#object-edit) · [Surfaces](#surfaces) · [Surface Edit](#surface-edit) · [Mesh](#mesh) · [Construction](#construction) · [Locators](#locators) · [Evaluate](#evaluate)
 
@@ -387,7 +387,7 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟢 | Curve to Surface | 0.284.0 | [LOCATORS_2027.md](../alias_check/LOCATORS_2027.md) | Deviation locators Curve to Curve, Curve to Surface, Surface to Surface: compared with Alias 2027.1 in v0.284.0 (alias_check/LOCATORS_2027.md: Alias' Min/Max locators over the MCP on two cubic curves, a degree-2 bump and a bilinear surface): min and max equal Alias' to 1e-6 ... |
 | 🟩 | Mesh to Surface | 0.149.0 |  | Mesh to Surface deviation (v0.149.0, diagnose.py, palette Locators after Curve to Surface): deviation from the picked mesh's vertices (a scan; thinned evenly above 20 000) to the picked surface, its trim respected; min / max / mean marks and whiskers at the vertices; a live ... |
 | 🟢 | Object to Plane | 0.300.0 | [OBJECT_TO_PLANE_2027.md](../alias_check/OBJECT_TO_PLANE_2027.md) | Object to Plane (v0.147.0, diagnose.py, palette Locators after Curve to Surface; Alias' tool clip: "Adds a measurement showing the minimum and maximum deviation between a construction plane and a curve, surface, or mesh ... labeling the minimum, maximum, and mean ... a ... |
-| 🟧 | Curve Curvature | 0.105.0 | [GAP_CHECK_2027.md](../alias_check/GAP_CHECK_2027.md) | Surface and Curve Continuity, Highlights (zebra), Curvature (combs), Gap Check. Zebra: see Diagnostic Shade > Horizontal/Vertical. Gap Check v0.105.0 (Alias 2025+: "uses a guide curve to measure the gap between surfaces, and then displays the maximum and minimum gap values on ... |
+| 🟢 | Curve Curvature | 0.302.0 | [CURVE_CURVATURE_2027.md](../alias_check/CURVE_CURVATURE_2027.md) | Curve Curvature (v0.146.0, diagnose.py; v0.302.0 rebuilt after Alias 2027.1, alias_check/CURVE_CURVATURE_2027.md): one locator per picked curve, measured again when the curve changes. As in Alias: Samples 20 = intervals over the curve (or the range), even in parameter; teeth ... |
 | 🟧 | Gap Check | 0.105.0 | [GAP_CHECK_2027.md](../alias_check/GAP_CHECK_2027.md) | Surface and Curve Continuity, Highlights (zebra), Curvature (combs), Gap Check. Zebra: see Diagnostic Shade > Horizontal/Vertical. Gap Check v0.105.0 (Alias 2025+: "uses a guide curve to measure the gap between surfaces, and then displays the maximum and minimum gap values on ... |
 
 </details>
@@ -409,7 +409,7 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟧 | Mass Properties | 0.284.0 | [LOCATORS_2027.md](../alias_check/LOCATORS_2027.md) | Min/Max Curvature and Mass Properties (v0.36.0): curvature extremes of curves and surfaces (principal curvatures on a grid) with locators there; length, trimmed area, centroid and enclosed volume (text 'Surfcore Mass Properties'). v0.284.0: the curve length is exact ... |
 | 🟩 | Check Model | 0.104.0 |  | Deviation, Dynamic Section, Check Model, Deviation Map. v0.104.0: they respect trims. Dynamic Section keeps only the parts of each section on the trimmed surface (the ends found on the trim boundary); Deviation and Deviation Map sample the measured surface inside its trim and ... |
 | 🟩 | Deviation Map | 0.104.0 |  | Deviation, Dynamic Section, Check Model, Deviation Map. v0.104.0: they respect trims. Dynamic Section keeps only the parts of each section on the trimmed surface (the ends found on the trim boundary); Deviation and Deviation Map sample the measured surface inside its trim and ... |
-| 🟩 | Dynamic Measurement | 0.148.0 |  | Dynamic Measurement (v0.148.0, dynmeasure.py, palette Evaluate; Alias' tool clip: "Quickly measures distances. It is especially useful on shaded models during design reviews"): press on the model and drag; the distance and its X / Y / Z parts (mm) are drawn and shown in the ... |
+| 🟧 | Dynamic Measurement | 0.303.0 | [DYNAMIC_MEASUREMENT_2027.md](../alias_check/DYNAMIC_MEASUREMENT_2027.md) | Dynamic Measurement (v0.148.0, dynmeasure.py, palette Evaluate; v0.303.0 rebuilt after Alias 2027.1, alias_check/DYNAMIC_MEASUREMENT_2027.md; Alias' tool clip: "Quickly measures distances. It is especially useful on shaded models during design reviews"): as in Alias, a click ... |
 | 🟩 | Visual Clip | 0.146.0 |  | Visual Clip (v0.146.0, visualclip.py, palette Evaluate; Alias' tool clip: "Lets you visually clip the wireframe and shaded model, leaving the sections visible"; Alias' defaults: Visual Clip off, Flip off, Clip Offset off / 10 mm, Capping on): every 3D view is clipped at a ... |
 | 🟩 | Random Color | 0.128.0 | [MULTI_COLOR_2027.md](../alias_check/MULTI_COLOR_2027.md) | Diagnostic Shade > Random Color (v0.128.0, alias_check/MULTI_COLOR_2027.md; palette Evaluate > Random Color): every surface in a colour of its own, Color Saturation 0.8 as Alias; the colours come from the surface names (stable), not Alias' random sequence. Smoke test. |
 | 🟩 | Light Tunnel | 0.145.0 |  | Diagnostic Shade > Light Tunnel (v0.142.0, lighttunnel.py; palette Evaluate > Light Tunnel; Alias' tool clip: "Creates linear reflections on the model by surrounding it in a cylindrical tunnel of long lights"; settings from Alias' prefs: Number of Bands 10, Band Width 0.2, ... |

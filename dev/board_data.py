@@ -45,7 +45,7 @@ ALIAS = {
     "Move Locator": LOC, "Annotate": LOC, "Curve to Curve": DEVX, "Curve to Surface": DEVX, "Surface to Surface": DEVX,
     "Surface Continuity": DEV, "Curve Continuity": DEV,
     "Highlights": "Surface and Curve Continuity, Highlights", "Curvature": "Surface and Curve Continuity, Highlights",
-    "Gap Check": "Surface and Curve Continuity, Highlights", "Curve Curvature": "Surface and Curve Continuity, Highlights",
+    "Gap Check": "Surface and Curve Continuity, Highlights",
     "Min/Max Curvature": "Min/Max Curvature and Mass Properties", "Mass Properties": "Min/Max Curvature and Mass Properties",
     "Point": "Construction", "Vector": "Construction", "Plane": "Construction", "Set Construction Plane": "Construction",
     "Toggle Construction Plane": "Construction", "Grid Preset": "Construction", "Pick Chain": "Pick Chain with Position",
