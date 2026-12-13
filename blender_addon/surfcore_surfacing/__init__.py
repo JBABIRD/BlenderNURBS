@@ -43,6 +43,7 @@ from . import history
 from . import arrays
 from . import visualclip
 from . import dynsection
+from . import checkmodel
 from . import borders
 from . import isoparms
 from . import groups
@@ -2059,6 +2060,7 @@ class SURFCORE_PT_panel(bpy.types.Panel):
         if not floatopts.shown(context):
             trimtool.draw_control(lay, context)      # the running tool's option window first (Alias)
             dynsection.draw_control(lay, context)
+            checkmodel.draw_control(lay, context)
         lay.label(text="Alias palette (tabs below)")
         ob = context.active_object
         if ob is not None and BLEND_KEY in ob:
@@ -2198,6 +2200,7 @@ def register():
     history.register()
     visualclip.register()
     dynsection.register()
+    checkmodel.register()
     borders.register()
     isoparms.register()
     groups.register()
@@ -2269,6 +2272,7 @@ def unregister():
     isoparms.unregister()
     borders.unregister()
     visualclip.unregister()
+    checkmodel.unregister()
     dynsection.unregister()
     history.unregister()
     layersymm.unregister()

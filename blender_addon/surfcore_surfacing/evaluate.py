@@ -2,7 +2,7 @@
 """Evaluate, construction and mesh tools.
 
 Evaluate (Alias Evaluate palette): Dynamic Section, Deviation (report), Deviation Map
-(colours on the surface), Check Model.
+(colours on the surface); Check Model is in checkmodel.py.
 Construction: construction point, vector and plane objects; Set Construction Plane (the
 curve tools then place points on it in perspective views).
 Mesh (last priority, prototypes on Blender's own mesh tools): Mesh Trim (cut a mesh with a
@@ -187,49 +187,6 @@ class SURFCORE_OT_deviation_map(bpy.types.Operator):
         return {'FINISHED'}
 
 
-class SURFCORE_OT_check_model(bpy.types.Operator):
-    """Check Model: list surfaces with problems (degenerate edges, high degree, tiny size, gaps to neighbours)"""
-    bl_idname = "surfcore.check_model"
-    bl_label = "Check Model"
-    bl_options = {'REGISTER', 'UNDO'}
-    gap: FloatProperty(name="Gap tolerance", default=0.001, min=0.0, unit='LENGTH')
-
-    def execute(self, context):
-        from . import is_surface
-        from .surfedit import current_loops, sworld
-        obs = [o for o in (context.selected_objects or context.scene.objects) if is_surface(o)]
-        if not obs:
-            obs = [o for o in context.scene.objects if is_surface(o)]
-        lines = []
-        faces = []
-        for o in obs:
-            s = sworld(o)
-            H = np.array(s[6]).reshape(s[4], s[5], 3)
-            size = float(np.linalg.norm(np.ptp(H.reshape(-1, 3), axis=0)))
-            if s[0] > 9 or s[1] > 9:
-                lines.append(f"{o.name}: degree {s[0]} x {s[1]} (above 9, many systems refuse it)")
-            if size < 10 * self.gap:
-                lines.append(f"{o.name}: tiny surface ({size:.3g})")
-            for name, row in (("U start", H[0]), ("U end", H[-1]), ("V start", H[:, 0]), ("V end", H[:, -1])):
-                if np.linalg.norm(np.ptp(row, axis=0)) < self.gap:
-                    lines.append(f"{o.name}: degenerate edge at {name}")
-            faces.append((s, current_loops(o)))
-        if len(faces) > 1:
-            for a, b, gap, ang, length in _sc().face_contacts(faces, max(self.gap * 20, 1e-6)):
-                if gap > self.gap:
-                    lines.append(f"{obs[a].name} / {obs[b].name}: gap {gap:.3g}")
-                if ang > 1.0:
-                    lines.append(f"{obs[a].name} / {obs[b].name}: tangent break {ang:.2f} deg")
-        txt = bpy.data.texts.get("Surfcore Check Model") or bpy.data.texts.new("Surfcore Check Model")
-        txt.clear()
-        txt.write(f"Check Model: {len(obs)} surfaces, {len(lines)} findings\n\n" + "\n".join(lines) + "\n")
-        self.report({'WARNING' if lines else 'INFO'},
-                    f"Check Model: {len(lines)} findings (text 'Surfcore Check Model')" if lines else "Check Model: no problems found")
-        return {'FINISHED'}
-
-
-# --------------------------------------------------------------------------- construction
-
 class SURFCORE_OT_construction(bpy.types.Operator):
     """Construction objects: point, vector, plane (at the 3D cursor, facing the view)"""
     bl_idname = "surfcore.construction"
@@ -411,7 +368,7 @@ class SURFCORE_OT_mesh_merge(bpy.types.Operator):
         return {'FINISHED'}
 
 
-CLASSES = (SURFCORE_OT_deviation, SURFCORE_OT_deviation_map, SURFCORE_OT_check_model,
+CLASSES = (SURFCORE_OT_deviation, SURFCORE_OT_deviation_map,
            SURFCORE_OT_construction, SURFCORE_OT_set_cplane, SURFCORE_OT_toggle_cplane, SURFCORE_OT_grid_preset,
            SURFCORE_OT_mesh_trim, SURFCORE_OT_mesh_merge)
 
