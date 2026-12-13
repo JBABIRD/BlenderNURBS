@@ -33,9 +33,10 @@ Placement:
     Path Array     copies along each curve, the reference pivot on the curve (as Alias 2027.1): Spacing steps that
                    arc length from Start, Number spreads them from Start to End (ends included); Start / End are
                    curve parameters; Scale runs linearly from 1 to Scale over the copies; Orientation Normal: X
-                   along the tangent, Y against the up vector (the plane normal of a planar curve, else world Z
-                   made perpendicular, carried on the rotation-minimising frame; on a curve on surface the surface
-                   normal), Z across; Tangent: turned with the tangent since the path's start; None: only moved;
+                   along the tangent, Y against the up vector (the plane normal of a planar curve; on a non-planar
+                   curve the binormal of its Frenet frame, signed to point up (+Z), as Alias 2027.1; where that is
+                   undefined world Z made perpendicular, carried on the rotation-minimising frame; on a curve on
+                   surface the surface normal), Z across; Tangent: turned with the tangent since the path's start; None: only moved;
                    Position in that frame; Rotation + k x Incremental Rotation in the copy's own axes;
                    Chain Select: the curves as one path
     Surface Array  a Primary row of Number copies from Start to End along one direction of the surface (V for
@@ -154,7 +155,7 @@ def stations(length, a, b, specify, number, spacing, fit, closed):
     if d <= 1e-15:
         return [s0]
     if fit:
-        n = max(1, int(round(span / d)))
+        n = max(1, int(np.floor(span / d * (1 + 1e-9))))   # Alias 2027.1: floor (Spacing 30 on 108.2 mm: 3 gaps)
         out = [s0 + k * span / n for k in range(n if full else n + 1)]
     else:
         out = []
@@ -329,6 +330,27 @@ class _CurveTable:
             r.append(_reflect(self.P[i], self.T[i], r[-1], self.P[i + 1], self.T[i + 1]))
         self.R = np.array(r)
 
+    def planar(self):
+        """True for a planar (or straight) curve: its table points lie in a plane."""
+        if not hasattr(self, "_planar"):
+            sv = np.linalg.svd(self.P - self.P.mean(axis=0), compute_uv=False)
+            self._planar = bool(len(sv) < 3 or sv[2] <= 1e-7 * max(float(sv[0]), 1e-300))
+        return self._planar
+
+    def frenet_up(self, s, fallback):
+        """Alias 2027.1's up vector for Path Array Normal on a non-planar path (2026-12-13, a cubic path, 11 copies
+        within 1e-5 mm / 1e-6): the binormal at arc length s, signed to point up (+Z), so the copies' Y (against it)
+        points down and Z = X x Y is the principal normal or its opposite; the fallback where the curvature vanishes
+        or the binormal is horizontal."""
+        u, _i = self.param_at(s)
+        d = _sc().curve_eval(self.crv, u, 2)
+        d1, d2 = np.array(d[1], dtype=np.float64), np.array(d[2], dtype=np.float64)
+        b = np.cross(d1, d2)
+        nb = float(np.linalg.norm(b))
+        if nb <= 1e-9 * float(np.linalg.norm(d1)) * max(float(np.linalg.norm(d2)), 1e-300) or abs(b[2]) <= 1e-9 * nb:
+            return fallback
+        return b / nb if b[2] > 0 else -b / nb
+
     def at(self, s):
         """(point, unit tangent, up) at arc length s."""
         u, i = self.param_at(s)
@@ -379,6 +401,54 @@ def _x_to(t):
     return _axis_angle(v, math.degrees(math.atan2(s, c)))
 
 
+def _chain_order(obs):
+    """Alias' Chain Select (2027.1, 2026-12-13: one picked curve of two joined tangent-continuous cubics gave one
+    path over both): the picked curves and those joined to them end to end with the same tangent (trimtool.chain_of),
+    in chain order from the end behind the first picked curve's start; picked curves not joined to that chain follow
+    in pick order (as before)."""
+    from .curveedit import world
+    from .trimtool import chain_of
+    if not obs:
+        return obs
+    pool = list(obs)
+    for ob in obs:
+        for o in chain_of(bpy.context, ob):
+            if o not in pool:
+                pool.append(o)
+    ends = {}
+    size = 1e-12
+    for o in pool:
+        P = np.array(world(o)[2], dtype=np.float64)
+        ends[o.name] = (P[0], P[-1])
+        size = max(size, float(np.linalg.norm(P[-1] - P[0])), float(np.ptp(P, axis=0).max()))
+    tol = 1e-4 * size
+
+    def walk(pt, used):
+        out = []
+        while True:
+            nxt = None
+            for o in pool:
+                if o.name in used:
+                    continue
+                a, b = ends[o.name]
+                if np.linalg.norm(a - pt) <= tol:
+                    nxt, pt = o, b
+                elif np.linalg.norm(b - pt) <= tol:
+                    nxt, pt = o, a
+                if nxt is not None:
+                    break
+            if nxt is None:
+                return out
+            used.add(nxt.name)
+            out.append(nxt)
+    first = obs[0]
+    used = {first.name}
+    back = walk(ends[first.name][0], used)
+    fwd = walk(ends[first.name][1], used)
+    order = back[::-1] + [first] + fwd
+    return order + [o for o in obs if o not in order]
+
+
 def _chains(o, path_names):
     """Lists of (curve object, table): one per curve, or one chain of all curves (Chain Select; each next curve
     turned to start where the previous ends, its frame going on from there)."""
@@ -395,9 +465,15 @@ def _chains(o, path_names):
             t.frames()
             out.append([(ob, t)])
         return out
+    obs = _chain_order(obs)
     chain, last = [], None
-    for ob in obs:
+    for i, ob in enumerate(obs):
         crv = _path_curve(ob)
+        if last is None and len(obs) > 1:                 # the first curve runs toward the second
+            P, Q = np.array(crv[2]), np.array(_path_curve(obs[1])[2])
+            if min(np.linalg.norm(P[0] - Q[0]), np.linalg.norm(P[0] - Q[-1])) < \
+                    min(np.linalg.norm(P[-1] - Q[0]), np.linalg.norm(P[-1] - Q[-1])):
+                crv = _reversed(crv)
         if last is not None:
             P = np.array(crv[2])
             if np.linalg.norm(P[-1] - last.P[-1]) < np.linalg.norm(P[0] - last.P[-1]):
@@ -438,6 +514,8 @@ def path_placements(o, pivot, path_names):
                 i += 1
             ob, tab = chain[i]
             p, t, up = tab.at(s_i)
+            if o["orientation"] == "NORMAL" and not ob.get("sc_cos") and not tab.planar():
+                up = tab.frenet_up(s_i, up)
             if o["orientation"] == "NORMAL" and ob.get("sc_cos"):
                 if ob.name not in surfs:
                     try:

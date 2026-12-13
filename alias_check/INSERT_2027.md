@@ -32,3 +32,11 @@ the seam (2.5 gives Alias' CVs), but near the seam (u = 0.3) the wrapped CVs no 
 curve was no longer closed there). v0.201.0: curveedit.insert_knot_periodic (the curve unrolled over three periods,
 the knot in each, one period taken) for curves and for surfaces closed in that direction; smoke tests (Alias' CVs at
 2.5; at 0.3 the shape kept and the wrap CVs equal).
+
+
+## Type Curve On Surface (2026-12-13)
+
+The surface above (moved to x 10 .. 130, y -410 .. -320), Insert option Type Curve On Surface, a click on the
+u = 0 edge, U 2 typed (ABS), Go: "Insertion complete"; the surface unchanged (u knots 0 0 0 1 3 3 3, 5 x 4 CVs), one
+curve on surface: degree 1, 1 span, knots 0 1, control points (u 2, v 0) (u 2, v 1), not in a trim. The option was
+set back to Span and the surface deleted.

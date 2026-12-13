@@ -145,3 +145,22 @@ Surfcore v0.226.0 places surface arrays so (smoke tests with these results): a p
 point stands for Alias' picked surface curve (option Edge to choose another). Not measured: curves on surface and
 isoparms as the primary curve, Side with Direction along the edge (Surfcore: Positive = +parameter), the secondary
 Rotation, Chain Select, Ignore Internal Trim.
+
+
+## Path Array on a non-planar path, Range Fit (Alias 2027.1, 2026-12-13, read over the API)
+
+Object `pa_obj` (a small curve, pivot at the origin), path `pa_path4`: cubic, CVs (0, -395, 0) (25, -370, 12.5)
+(62.5, -407.5, -7.5) (100, -382.5, 20), 108.198 mm long (picked in the view; a lister click or a typed name is
+not taken at "Select target curves.").
+- Spacing 10, Orientation Normal: 11 copies at arc length 0, 10 ... 100 (within 2e-5 mm). Each copy's axes (rows
+  of its global matrix): X the unit tangent, Y the Frenet binormal T x N signed so that Y.z < 0, Z = X x Y;
+  all 11 within 1e-6. Copy 0: X (2, 2, 1) / 3, Y (-0.0148, 0.459, -0.8883), Z (-0.7452, 0.5873, 0.3159) (= -N);
+  copy 10: Z = +N. Between copies 4 and 5 (curvature 0.005 / mm) the frame turns by about 80 degrees.
+- Spacing 30: copies at 0, 30, 60, 90. Range Fit on: 4 copies at 0, 1/3, 2/3, 1 of the length; Spacing 40 with
+  Range Fit: 3 copies (0, 1/2, 1): floor(length / Spacing) gaps, not rounded.
+- Chain Select on, Spacing 30, only `pa_ca` picked ((0, -395, 0) (15, -380, 0) (35, -410, 0) (50, -395, 0); `pa_cb`
+  (50, -395, 0) (65, -380, 0) (85, -410, 0) (100, -395, 0) joins it with the same tangent): "2 curves involved",
+  4 copies at chain arc length 0, 30, 60, 90 (the joint at 53.848): (0, -395) (27.8322, -396.2003) (55.0642,
+  -391.5847) (83.6097, -398.3059), X on the tangent. With a second curve leaving the joint at another tangent
+  ((50, -395, 0) (60, -410, 0) (85, -380, 0) (100, -395, 0)) only the picked curve is used.
+The options were set back to the defaults (Spacing 100, Range Fit and Chain Select off) and the objects deleted.
