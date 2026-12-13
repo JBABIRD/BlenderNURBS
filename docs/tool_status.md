@@ -1,6 +1,6 @@
 # Surfcore tool status
 
-Every tool of the Alias-style palette and the foundations, 255 in all, as of **v0.322.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
+Every tool of the Alias-style palette and the foundations, 255 in all, as of **v0.323.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
 
 ![status of all tools](status/summary.svg)
 
@@ -358,12 +358,12 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 
 | | Tool | Version | Alias | Note |
 |---|---|---|---|---|
-| 🟩 | Point | 0.39.0 |  | Construction (v0.14.0): Point, Vector, Plane, and Set Construction Plane. Toggle Construction Plane (set plane <-> ground) and Grid Preset (1 to 1000 mm for Alt snapping and the view grid) in v0.39.0. |
-| 🟩 | Vector | 0.39.0 |  | Construction (v0.14.0): Point, Vector, Plane, and Set Construction Plane. Toggle Construction Plane (set plane <-> ground) and Grid Preset (1 to 1000 mm for Alt snapping and the view grid) in v0.39.0. |
-| 🟩 | Plane | 0.39.0 |  | Construction (v0.14.0): Point, Vector, Plane, and Set Construction Plane. Toggle Construction Plane (set plane <-> ground) and Grid Preset (1 to 1000 mm for Alt snapping and the view grid) in v0.39.0. |
-| 🟩 | Set Construction Plane | 0.39.0 |  | Construction (v0.14.0): Point, Vector, Plane, and Set Construction Plane. Toggle Construction Plane (set plane <-> ground) and Grid Preset (1 to 1000 mm for Alt snapping and the view grid) in v0.39.0. |
-| 🟩 | Toggle Construction Plane | 0.39.0 |  | Construction (v0.14.0): Point, Vector, Plane, and Set Construction Plane. Toggle Construction Plane (set plane <-> ground) and Grid Preset (1 to 1000 mm for Alt snapping and the view grid) in v0.39.0. |
-| 🟩 | Grid Preset | 0.39.0 |  | Construction (v0.14.0): Point, Vector, Plane, and Set Construction Plane. Toggle Construction Plane (set plane <-> ground) and Grid Preset (1 to 1000 mm for Alt snapping and the view grid) in v0.39.0. |
+| 🟩 | Point | 0.323.0 |  | Construction (v0.14.0): Point, Vector, Plane, and Set Construction Plane. Toggle Construction Plane (set plane <-> ground) and Grid Preset (1 to 1000 mm for Alt snapping and the view grid) in v0.39.0. v0.323.0 compared with Alias 2027.1 (2026-12-14, construct.py): Point, ... |
+| 🟩 | Vector | 0.323.0 |  | Construction (v0.14.0): Point, Vector, Plane, and Set Construction Plane. Toggle Construction Plane (set plane <-> ground) and Grid Preset (1 to 1000 mm for Alt snapping and the view grid) in v0.39.0. v0.323.0 compared with Alias 2027.1 (2026-12-14, construct.py): Point, ... |
+| 🟩 | Plane | 0.323.0 |  | Construction (v0.14.0): Point, Vector, Plane, and Set Construction Plane. Toggle Construction Plane (set plane <-> ground) and Grid Preset (1 to 1000 mm for Alt snapping and the view grid) in v0.39.0. v0.323.0 compared with Alias 2027.1 (2026-12-14, construct.py): Point, ... |
+| 🟩 | Set Construction Plane | 0.323.0 |  | Construction (v0.14.0): Point, Vector, Plane, and Set Construction Plane. Toggle Construction Plane (set plane <-> ground) and Grid Preset (1 to 1000 mm for Alt snapping and the view grid) in v0.39.0. v0.323.0 compared with Alias 2027.1 (2026-12-14, construct.py): Point, ... |
+| 🟩 | Toggle Construction Plane | 0.323.0 |  | Construction (v0.14.0): Point, Vector, Plane, and Set Construction Plane. Toggle Construction Plane (set plane <-> ground) and Grid Preset (1 to 1000 mm for Alt snapping and the view grid) in v0.39.0. v0.323.0 compared with Alias 2027.1 (2026-12-14, construct.py): Point, ... |
+| 🟩 | Grid Preset | 0.323.0 |  | Construction (v0.14.0): Point, Vector, Plane, and Set Construction Plane. Toggle Construction Plane (set plane <-> ground) and Grid Preset (1 to 1000 mm for Alt snapping and the view grid) in v0.39.0. v0.323.0 compared with Alias 2027.1 (2026-12-14, construct.py): Point, ... |
 
 </details>
 

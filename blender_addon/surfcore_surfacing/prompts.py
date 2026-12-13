@@ -855,6 +855,10 @@ def _update_status():
                     from . import measure
                     with bpy.context.temp_override(window=win):
                         text = measure.prompt(bpy.context, idname)
+                elif idname.startswith("surfcore.cons_"):
+                    from . import construct
+                    with bpy.context.temp_override(window=win):
+                        text = construct.prompt(bpy.context, idname)
                 elif idname == "surfcore.place_tool":
                     from . import place
                     with bpy.context.temp_override(window=win):

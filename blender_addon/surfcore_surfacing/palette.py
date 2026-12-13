@@ -265,9 +265,9 @@ MESH = [
 ]
 
 CONSTRUCTION = [
-    ("Point", "surfcore.construction", {"kind": "POINT"}),
-    ("Vector", "surfcore.construction", {"kind": "VECTOR"}),
-    ("Plane", "surfcore.construction", {"kind": "PLANE"}),
+    _t("Point", "surfcore.cons_point_tool"),             # Alias 2027.1: click tools waiting for the points
+    _t("Vector", "surfcore.cons_vector_tool"),
+    _t("Plane", "surfcore.cons_plane_tool"),
     ("Set Construction Plane", "surfcore.set_cplane", {}),
     ("Toggle Construction Plane", "surfcore.toggle_cplane", {}),
     ("Grid Preset", "surfcore.grid_preset", {}),

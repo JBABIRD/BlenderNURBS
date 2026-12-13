@@ -50,6 +50,7 @@ from . import isoparms
 from . import groups
 from . import orient
 from . import dynmeasure
+from . import construct
 from . import rigs
 from . import mmedit
 from . import extendfree
@@ -2213,6 +2214,7 @@ def register():
     groups.register()
     orient.register()
     dynmeasure.register()
+    construct.register()
     rigs.register()
     mmedit.register()
     extendfree.register()
@@ -2273,6 +2275,7 @@ def unregister():
     extendfree.unregister()
     mmedit.unregister()
     rigs.unregister()
+    construct.unregister()
     dynmeasure.unregister()
     orient.unregister()
     groups.unregister()
