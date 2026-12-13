@@ -31,6 +31,7 @@ pub mod ops;
 pub mod step_read;
 pub mod surface;
 pub mod surfaces;
+pub mod trimmesh;
 pub mod vec3;
 
 pub use align::{align_curve, align_surface, blend_curve, blend_curve_degree, blend_curve_shaped, blend_surface, AlignOptions, AlignResult};

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! IGES import: rational B-spline surfaces (128) and curves (126), trimmed surfaces (144)
+//! IGES import: rational B-spline surfaces (128), surfaces of revolution (120) and tabulated
+//! cylinders (122, both turned into exact NURBS), curves (126), trimmed surfaces (144)
 //! with their curves on surface (142), composite curves (102), lines (110), circular arcs
 //! (100) and transformation matrices (124). This is what engineering models from
 //! CATIA, NX, Creo and Alias are made of when they are written as IGES.
@@ -31,6 +32,9 @@ pub struct EntityMeta {
     pub hidden: bool,
     /// Entity colour (314 definition or standard colour 1-8).
     pub color: Option<[f64; 3]>,
+    /// The colour's name: the 314 definition's name, or the standard colour's ("Red"); empty when the colour has
+    /// none or comes from a B-rep face's surface.
+    pub color_name: String,
 }
 
 /// One imported face.
@@ -226,6 +230,8 @@ fn str_param(v: &str) -> String {
 }
 
 /// IGES standard colour numbers 1-8 (black, red, green, blue, yellow, magenta, cyan, white).
+const STANDARD_COLOR_NAMES: [&str; 8] = ["Black", "Red", "Green", "Blue", "Yellow", "Magenta", "Cyan", "White"];
+
 fn standard_color(c: i64) -> Option<[f64; 3]> {
     Some(match c {
         1 => [0.0, 0.0, 0.0],
@@ -267,6 +273,7 @@ impl Reader {
             402 | 102 => 2 + n(1),
             110 => 7,
             100 => 8,
+            120 | 122 => 5,
             _ => return None,
         };
         (len <= p.len()).then_some(len)
@@ -308,9 +315,24 @@ impl Reader {
         }
     }
 
+    /// The name of an entity's own colour (see EntityMeta::color_name).
+    fn color_name(&self, de: usize) -> String {
+        let Some(d) = self.dirs.get(&de) else { return String::new() };
+        if d.color < 0 {
+            match self.p(d.color.unsigned_abs() as usize) {
+                Some(p) => pget(p, 4).strip_prefix('\u{0}').unwrap_or("").to_string(),
+                None => String::new(),
+            }
+        } else {
+            STANDARD_COLOR_NAMES.get((d.color - 1).max(0) as usize).filter(|_| (1..=8).contains(&d.color)).unwrap_or(&"").to_string()
+        }
+    }
+
     fn meta(&self, de: usize) -> EntityMeta {
         let d = &self.dirs[&de];
-        EntityMeta { de, level: d.level, hidden: d.status.starts_with("01"), color: self.color(de) }
+        let color = self.color(de);
+        let color_name = if color.is_some() { self.color_name(de) } else { String::new() };
+        EntityMeta { de, level: d.level, hidden: d.status.starts_with("01"), color, color_name }
     }
 
     /// Members of a 402 group, nested groups flattened (depth-limited, as Alias flattens them).
@@ -351,10 +373,22 @@ impl Reader {
     }
 
     fn surface(&self, de: usize) -> Result<NurbsSurface, Error> {
-        let p = self.p(de).ok_or_else(|| Error::Invalid(format!("entity {de} missing")))?;
-        if self.etype(de) != 128 {
-            return Err(Error::Invalid(format!("surface type {} is not supported (only 128)", self.etype(de))));
+        Ok(self.surface_mapped(de)?.0)
+    }
+
+    /// A surface as NURBS with the map from the file's parameters (those of its trim curves) to the NURBS'
+    /// own: 128 as it is, 120 / 122 as exact NURBS.
+    fn surface_mapped(&self, de: usize) -> Result<(NurbsSurface, UvMap), Error> {
+        match self.etype(de) {
+            128 => Ok((self.surface128(de)?, UvMap::default())),
+            120 => self.revolution(de, None),
+            122 => self.tabulated(de),
+            t => Err(Error::Invalid(format!("surface type {t} is not supported (only 128, 120, 122)"))),
         }
+    }
+
+    fn surface128(&self, de: usize) -> Result<NurbsSurface, Error> {
+        let p = self.p(de).ok_or_else(|| Error::Invalid(format!("entity {de} missing")))?;
         let (k1, k2, m1, m2) = (cnt(pget(p, 1)), cnt(pget(p, 2)), cnt(pget(p, 3)), cnt(pget(p, 4)));
         let nu = k1.checked_add(1).ok_or_else(bad_params)?;
         let nv = k2.checked_add(1).ok_or_else(bad_params)?;
@@ -468,25 +502,48 @@ impl Reader {
     }
 
     /// Trim loop in (u, v) from a 142 curve on surface.
-    fn loop_uv(&self, de142: usize, surf: &NurbsSurface) -> Result<Vec<(f64, f64)>, Error> {
+    /// A trim loop in the file's parameter space (the 142's parameter-space curve), None when the 142 has
+    /// only a model-space curve.
+    fn loop_file(&self, de142: usize) -> Result<Option<Vec<(f64, f64)>>, Error> {
         let p = self.p(de142).ok_or_else(|| Error::Invalid("trim curve missing".into()))?;
         if self.etype(de142) != 142 {
             return Err(Error::Invalid("trim boundary is not a curve on surface (142)".into()));
         }
         let bptr = cnt(pget(p, 3));
+        if bptr == 0 || !self.dirs.contains_key(&bptr) {
+            return Ok(None);
+        }
+        let mut raw: Vec<(f64, f64)> = Vec::new();
+        for c in self.curve_pieces(bptr, false, 0)? {
+            for q in c.polyline(uv_samples(&c)) {
+                push_unique(&mut raw, (q.x, q.y));
+            }
+        }
+        Ok(Some(raw))
+    }
+
+    /// A loop from `loop_file` (`raw`, file parameters) in the NURBS' parameters, or the 142's model-space
+    /// curve projected onto the surface when it has no parameter-space curve.
+    fn loop_uv(&self, de142: usize, raw: Option<Vec<(f64, f64)>>, surf: &NurbsSurface, map: &UvMap) -> Result<Vec<(f64, f64)>, Error> {
+        if let Some(raw) = raw {
+            if map.is_identity() {
+                return Ok(raw);
+            }
+            let mut uv = Vec::with_capacity(raw.len());
+            for q in map.dense(&raw) {
+                push_unique(&mut uv, map.apply(q));
+            }
+            return Ok(uv);
+        }
+        let p = self.p(de142).ok_or_else(|| Error::Invalid("trim curve missing".into()))?;
         let cptr = cnt(pget(p, 4));
         let mut uv: Vec<(f64, f64)> = Vec::new();
-        if bptr != 0 && self.dirs.contains_key(&bptr) {
-            for c in self.curve_pieces(bptr, false, 0)? {
-                for q in c.polyline(uv_samples(&c)) {
-                    push_unique(&mut uv, (q.x, q.y));
-                }
-            }
-        } else if cptr != 0 {
+        if cptr != 0 {
+            let proj = Projector::new(surf);
             let mut guess = None;
             for c in self.curve_pieces(cptr, true, 0)? {
                 for q in c.polyline(24) {
-                    let (u, v) = project_uv(surf, q, guess);
+                    let (u, v) = proj.project(q, guess);
                     guess = Some((u, v));
                     push_unique(&mut uv, (u, v));
                 }
@@ -523,6 +580,8 @@ impl Reader {
         let n = cnt(pget(p, 1)).min(p.len());
         let mut idx = 2;
         let mut out: Vec<(f64, f64)> = Vec::new();
+        let proj = Projector::new(surf);
+        let mut guess: Option<(f64, f64)> = None;
         for _ in 0..n {
             if idx + 5 > p.len() {
                 return Err(bad_params());
@@ -539,25 +598,32 @@ impl Reader {
                 continue; // a vertex use (a pole) adds no boundary unless it has a (u, v) curve
             }
             let mut pts: Vec<(f64, f64)> = Vec::new();
-            if !psc.is_empty() {
+            let psc_used = !psc.is_empty();
+            if psc_used {
                 for c in psc {
                     for piece in self.curve_pieces(c, false, 0)? {
                         pts.extend(piece.polyline(uv_samples(&piece)).into_iter().map(|q| (q.x, q.y)));
                     }
                 }
             } else {
+                // projected in the loop's order, each from the previous point (the loop runs on: one grid search
+                // per face instead of one per edge use, which took most of a B-rep file's reading time)
                 let curv = self.edge_curve(edge, ndx)?;
-                let mut guess = None;
+                let mut xyz: Vec<Vec3> = Vec::new();
                 for piece in self.curve_pieces(curv, true, 0)? {
-                    for q in piece.polyline(24) {
-                        let uv = project_uv(surf, q, guess);
-                        guess = Some(uv);
-                        pts.push(uv);
-                    }
+                    xyz.extend(piece.polyline(24));
+                }
+                if !forward {
+                    xyz.reverse();
+                }
+                for q in xyz {
+                    let uv = proj.project(q, guess);
+                    guess = Some(uv);
+                    pts.push(uv);
                 }
             }
-            if !forward {
-                pts.reverse();
+            if !forward && psc_used {
+                pts.reverse(); // the projected points are in the loop's order already
             }
             for q in pts {
                 push_unique(&mut out, q);
@@ -574,7 +640,10 @@ impl Reader {
         let sptr = cnt(pget(p, 1));
         let n = cnt(pget(p, 2)).min(p.len());
         let has_outer = int(pget(p, 3)) != 0;
-        let surf = self.surface(sptr)?;
+        let (surf, map) = self.surface_mapped(sptr)?;
+        if !map.is_identity() {
+            return Err(Error::Invalid(format!("B-rep face on surface type {} is not supported", self.etype(sptr))));
+        }
         let mut loops = Vec::new();
         if !has_outer {
             loops.push(natural_loop(&surf));
@@ -590,6 +659,297 @@ impl Reader {
         }
         let natural = !has_outer && loops.len() == 1;
         Ok((sptr, surf, loops, natural))
+    }
+}
+
+/// One direction's map from a file parameter to a NURBS parameter: first linear (a..b onto c..d), then, for
+/// circles made of rational quadratic segments (knots at the segment angles a0 + k seg), from the angle to the
+/// segment's parameter: tan((beta - seg / 2) / 2) / tan(seg / 4) = 2 s - 1 (equal end weights).
+#[derive(Clone, Debug)]
+struct PMap {
+    lin: Option<(f64, f64, f64, f64)>,
+    arc: Option<(f64, f64, usize)>,
+}
+
+impl PMap {
+    fn ident() -> PMap {
+        PMap { lin: None, arc: None }
+    }
+    fn is_identity(&self) -> bool {
+        self.lin.is_none() && self.arc.is_none()
+    }
+    fn apply(&self, x: f64) -> f64 {
+        let mut t = x;
+        if let Some((a, b, c, d)) = self.lin {
+            if (b - a).abs() > 1e-300 {
+                t = c + (t - a) / (b - a) * (d - c);
+            }
+        }
+        if let Some((a0, seg, n)) = self.arc {
+            let end = a0 + seg * n as f64;
+            let th = t.clamp(a0.min(end), a0.max(end));
+            let k = (((th - a0) / seg).floor().max(0.0) as usize).min(n - 1);
+            let start = a0 + seg * k as f64;
+            let beta = th - start;
+            let q = (seg / 4.0).tan();
+            let s = if q.abs() < 1e-300 { beta / seg } else { (((beta - seg / 2.0) / 2.0).tan() / q + 1.0) / 2.0 };
+            t = start + s.clamp(0.0, 1.0) * seg;
+        }
+        t
+    }
+}
+
+/// The map of both directions (identity for 128 surfaces).
+#[derive(Clone, Debug)]
+struct UvMap {
+    u: PMap,
+    v: PMap,
+    /// file parameter ranges, to decide how finely a slanted trim segment is cut before mapping
+    range: (f64, f64),
+}
+
+impl Default for UvMap {
+    fn default() -> Self {
+        UvMap { u: PMap::ident(), v: PMap::ident(), range: (1.0, 1.0) }
+    }
+}
+
+impl UvMap {
+    fn is_identity(&self) -> bool {
+        self.u.is_identity() && self.v.is_identity()
+    }
+    fn apply(&self, q: (f64, f64)) -> (f64, f64) {
+        (self.u.apply(q.0), self.v.apply(q.1))
+    }
+    /// Segments running across both directions cut into pieces (a straight trim line in the file's
+    /// parameters is a curve in the NURBS' parameters); lines along one direction stay as they are.
+    fn dense(&self, pts: &[(f64, f64)]) -> Vec<(f64, f64)> {
+        let mut out = Vec::with_capacity(pts.len());
+        for (k, &q) in pts.iter().enumerate() {
+            if k > 0 {
+                let p = pts[k - 1];
+                let (du, dv) = ((q.0 - p.0).abs() / self.range.0.max(1e-300), (q.1 - p.1).abs() / self.range.1.max(1e-300));
+                if du > 1e-9 && dv > 1e-9 {
+                    let n = ((du.max(dv) * 48.0).ceil() as usize).clamp(1, 96);
+                    for j in 1..n {
+                        let f = j as f64 / n as f64;
+                        out.push((p.0 + (q.0 - p.0) * f, p.1 + (q.1 - p.1) * f));
+                    }
+                }
+            }
+            out.push(q);
+        }
+        out
+    }
+}
+
+/// Rational quadratic circle segments: angles a0..a1 in n segments of at most 90 degrees.
+fn arc_segments(a0: f64, a1: f64) -> (usize, f64) {
+    let sweep = a1 - a0;
+    let n = ((sweep.abs() / std::f64::consts::FRAC_PI_2 - 1e-9).ceil() as usize).max(1);
+    (n, sweep / n as f64)
+}
+
+/// Knots of n circle segments of seg each from a0 (degree 2, double inner knots at the segment angles).
+fn arc_knots(a0: f64, seg: f64, n: usize) -> Vec<f64> {
+    let mut k = vec![a0; 3];
+    for i in 1..n {
+        let a = a0 + seg * i as f64;
+        k.push(a);
+        k.push(a);
+    }
+    k.extend([a0 + seg * n as f64; 3]);
+    k
+}
+
+/// Control points and weights of a circle (centre o, unit axes e1, e2, radius r) from angle a0 in n
+/// segments of seg; CVs in Cartesian form.
+fn arc_cvs(o: Vec3, e1: Vec3, e2: Vec3, r: f64, a0: f64, seg: f64, n: usize) -> (Vec<Vec3>, Vec<f64>) {
+    let c = (seg / 2.0).cos();
+    let mut pts = Vec::with_capacity(2 * n + 1);
+    let mut w = Vec::with_capacity(2 * n + 1);
+    for j in 0..=2 * n {
+        let a = a0 + seg * j as f64 / 2.0;
+        let (rr, ww) = if j % 2 == 1 { (r / c, c) } else { (r, 1.0) };
+        pts.push(o + (e1 * a.cos() + e2 * a.sin()) * rr);
+        w.push(ww);
+    }
+    (pts, w)
+}
+
+impl Reader {
+    /// A curve as one exact NURBS in its entity's model space, with the map from its IGES parameter to the
+    /// NURBS parameter and its IGES parameter range: lines (110), circular arcs (100: the angle) and
+    /// B-splines (126, the whole curve).
+    fn exact_curve(&self, de: usize) -> Result<(NurbsCurve, PMap, (f64, f64)), Error> {
+        let p = self.p(de).ok_or_else(|| Error::Invalid(format!("entity {de} missing")))?;
+        let xf = self.transform(de, 0);
+        match self.etype(de) {
+            110 => {
+                let a = xf.apply(Vec3::new(num(pget(p, 1)), num(pget(p, 2)), num(pget(p, 3))));
+                let b = xf.apply(Vec3::new(num(pget(p, 4)), num(pget(p, 5)), num(pget(p, 6))));
+                Ok((NurbsCurve::new(1, vec![0.0, 0.0, 1.0, 1.0], vec![a, b], None)?, PMap::ident(), (0.0, 1.0)))
+            }
+            100 => {
+                let zt = num(pget(p, 1));
+                let (cx, cy) = (num(pget(p, 2)), num(pget(p, 3)));
+                let (sx, sy) = (num(pget(p, 4)), num(pget(p, 5)));
+                let (ex, ey) = (num(pget(p, 6)), num(pget(p, 7)));
+                let r = ((sx - cx).powi(2) + (sy - cy).powi(2)).sqrt();
+                if !(r > 0.0) {
+                    return Err(Error::Invalid(format!("arc {de} has no radius")));
+                }
+                let a0 = (sy - cy).atan2(sx - cx);
+                let mut a1 = (ey - cy).atan2(ex - cx);
+                if a1 <= a0 + 1e-12 {
+                    a1 += 2.0 * std::f64::consts::PI;
+                }
+                let (n, seg) = arc_segments(a0, a1);
+                let (pts, w) = arc_cvs(Vec3::new(cx, cy, zt), Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0), r, a0, seg, n);
+                let pts = pts.into_iter().map(|q| xf.apply(q)).collect();
+                let map = PMap { lin: None, arc: Some((a0, seg, n)) };
+                Ok((NurbsCurve::new(2, arc_knots(a0, seg, n), pts, Some(w))?, map, (a0, a1)))
+            }
+            126 => {
+                let k = cnt(pget(p, 1));
+                let m = cnt(pget(p, 2));
+                let n = k.checked_add(1).ok_or_else(bad_params)?;
+                let total = n.checked_mul(5).and_then(|x| x.checked_add(m)).and_then(|x| x.checked_add(10)).ok_or_else(bad_params)?;
+                if total > p.len() {
+                    return Err(bad_params());
+                }
+                let mut i = 7;
+                let knots: Vec<f64> = (0..n + m + 1).map(|j| num(&p[i + j])).collect();
+                i += n + m + 1;
+                let w: Vec<f64> = (0..n).map(|j| num(&p[i + j])).collect();
+                i += n;
+                let pts: Vec<Vec3> =
+                    (0..n).map(|j| xf.apply(Vec3::new(num(&p[i + 3 * j]), num(&p[i + 3 * j + 1]), num(&p[i + 3 * j + 2])))).collect();
+                i += 3 * n;
+                let (v0, v1) = (num(&p[i]), num(&p[i + 1]));
+                let rational = w.iter().any(|x| (x - w[0]).abs() > 1e-12 * w[0].abs());
+                let c = NurbsCurve::new(m, knots, pts, if rational { Some(w) } else { None })?;
+                let range = if v1 > v0 { (v0, v1) } else { c.domain() };
+                Ok((c, PMap::ident(), range))
+            }
+            t => Err(Error::Invalid(format!("curve type {t} is not supported here (110, 100, 126)"))),
+        }
+    }
+
+    /// Surface of revolution (120): the generatrix turned about the axis line from the start to the terminate
+    /// angle (right-handed about the line's direction). IGES parameters (generatrix parameter, angle); the
+    /// NURBS has the generatrix along u and rational quadratic circles along v with knots at their angles.
+    /// `window`: the angles to build (the trims' own range, see `revolution_window`), else SA..TA.
+    fn revolution(&self, de: usize, window: Option<(f64, f64)>) -> Result<(NurbsSurface, UvMap), Error> {
+        let p = self.p(de).ok_or_else(|| Error::Invalid(format!("entity {de} missing")))?;
+        let axis = cnt(pget(p, 1));
+        if self.etype(axis) != 110 {
+            return Err(Error::Invalid(format!("surface of revolution {de}: the axis is not a line")));
+        }
+        let (ax, _, _) = self.exact_curve(axis)?;
+        let (a, b) = (ax.points[0], ax.points[1]);
+        let dir = (b - a).normalized(1e-300).ok_or_else(|| Error::Invalid(format!("surface of revolution {de}: zero axis")))?;
+        let (g, gmap, grange) = self.exact_curve(cnt(pget(p, 2)))?;
+        let (sa, ta) = (num(pget(p, 3)), num(pget(p, 4)));
+        if !(ta > sa) || !(ta - sa).is_finite() || ta - sa > 2.0 * std::f64::consts::PI + 1e-6 {
+            return Err(Error::Invalid(format!("surface of revolution {de}: angles {sa} to {ta}")));
+        }
+        let (sa, ta) = window.unwrap_or((sa, ta));
+        let (n, seg) = arc_segments(sa, ta);
+        let nv = 2 * n + 1;
+        let nu = g.points.len();
+        let xf = self.transform(de, 0);
+        let mut pts = Vec::with_capacity(nu * nv);
+        let mut ww = Vec::with_capacity(nu * nv);
+        for (i, &q) in g.points.iter().enumerate() {
+            let gw = g.weights.as_ref().map_or(1.0, |w| w[i]);
+            let o = a + dir * (q - a).dot(dir);
+            let rv = q - o;
+            let r = rv.norm();
+            let (cv, cw) = match rv.normalized(1e-12 * (1.0 + q.norm())) {
+                Some(e1) => arc_cvs(o, e1, dir.cross(e1), r, sa, seg, n),
+                None => {
+                    let (_, w) = arc_cvs(o, Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0), 0.0, sa, seg, n);
+                    (vec![q; nv], w)
+                }
+            };
+            for j in 0..nv {
+                pts.push(xf.apply(cv[j]));
+                ww.push(gw * cw[j]);
+            }
+        }
+        let s = NurbsSurface::new(g.degree, 2, g.knots.clone(), arc_knots(sa, seg, n), nu, nv, pts, Some(ww))?;
+        let map = UvMap { u: gmap, v: PMap { lin: None, arc: Some((sa, seg, n)) }, range: (grange.1 - grange.0, ta - sa) };
+        Ok((s, map))
+    }
+
+    /// The angles to build a trimmed surface of revolution over: its trims may cross the seam of a full turn
+    /// (angles -pi..pi on a 0..2pi surface, or a hole a turn further on) or overshoot SA / TA a little. A full
+    /// turn is built from where its outer loop starts (other loops moved by whole turns into that window); a
+    /// partial one over SA..TA widened to the trims, as long as that stays within a turn.
+    fn revolution_window(&self, de: usize, raws: &mut [Result<Option<Vec<(f64, f64)>>, Error>], natural: bool) -> Option<(f64, f64)> {
+        let p = self.p(de)?;
+        let (sa, ta) = (num(pget(p, 3)), num(pget(p, 4)));
+        let turn = 2.0 * std::f64::consts::PI;
+        let range = |l: &Vec<(f64, f64)>| {
+            l.iter().fold((f64::MAX, f64::MIN), |(a, b), q| (a.min(q.1), b.max(q.1)))
+        };
+        if ta - sa >= turn - 1e-6 {
+            let outer = if natural { None } else { raws.first().and_then(|r| r.as_ref().ok()).and_then(|r| r.as_ref()) };
+            let w0 = match outer.map(range) {
+                Some((a, b)) if (a < sa - 1e-9 || b > ta + 1e-9) && b - a <= turn + 1e-6 => a,
+                _ => sa,
+            };
+            let w1 = w0 + turn;
+            for r in raws.iter_mut() {
+                if let Ok(Some(l)) = r {
+                    let (a, b) = range(l);
+                    if a < w0 - 1e-6 || b > w1 + 1e-6 {
+                        let k = (((w0 + w1) / 2.0 - (a + b) / 2.0) / turn).round();
+                        if k != 0.0 {
+                            for q in l.iter_mut() {
+                                q.1 += k * turn;
+                            }
+                        }
+                    }
+                }
+            }
+            Some((w0, w1))
+        } else {
+            let (mut a, mut b) = (sa, ta);
+            for r in raws.iter() {
+                if let Ok(Some(l)) = r {
+                    let (x, y) = range(l);
+                    a = a.min(x);
+                    b = b.max(y);
+                }
+            }
+            (b - a <= turn + 1e-6).then_some((a, b))
+        }
+    }
+
+    /// Tabulated cylinder (122): the directrix swept along the line from its start point to the terminate
+    /// point L. IGES parameters: u in 0..1 along the directrix's parameter range, v in 0..1 along the line.
+    fn tabulated(&self, de: usize) -> Result<(NurbsSurface, UvMap), Error> {
+        let p = self.p(de).ok_or_else(|| Error::Invalid(format!("entity {de} missing")))?;
+        let (c, cmap, crange) = self.exact_curve(cnt(pget(p, 1)))?;
+        let l = Vec3::new(num(pget(p, 2)), num(pget(p, 3)), num(pget(p, 4)));
+        let start = c.point(cmap.apply(crange.0));
+        let d = l - start;
+        let xf = self.transform(de, 0);
+        let nu = c.points.len();
+        let mut pts = Vec::with_capacity(nu * 2);
+        let mut ww = Vec::with_capacity(nu * 2);
+        for (i, &q) in c.points.iter().enumerate() {
+            let w = c.weights.as_ref().map_or(1.0, |w| w[i]);
+            pts.push(xf.apply(q));
+            pts.push(xf.apply(q + d));
+            ww.extend([w, w]);
+        }
+        let rational = ww.iter().any(|w| (w - ww[0]).abs() > 1e-12 * ww[0].abs());
+        let s = NurbsSurface::new(c.degree, 1, c.knots.clone(), vec![0.0, 0.0, 1.0, 1.0], nu, 2, pts, if rational { Some(ww) } else { None })?;
+        let u = PMap { lin: Some((0.0, 1.0, crange.0, crange.1)), arc: cmap.arc };
+        Ok((s, UvMap { u, v: PMap::ident(), range: (1.0, 1.0) }))
     }
 }
 
@@ -619,6 +979,59 @@ fn trim_curve_domain(c: &NurbsCurve, v0: f64, v1: f64) -> NurbsCurve {
     c.clone()
 }
 
+/// Points projected onto one surface in a row: each from the previous one's (u, v), and from the nearest
+/// point of a 25 x 25 grid (computed once) for the first one or when Newton ends away from the point.
+struct Projector<'a> {
+    s: &'a NurbsSurface,
+    grid: std::cell::OnceCell<Vec<(f64, f64, Vec3)>>,
+    tol: f64,
+}
+
+impl<'a> Projector<'a> {
+    fn new(s: &'a NurbsSurface) -> Self {
+        let (lo, hi) = s.points.iter().fold((Vec3::new(f64::MAX, f64::MAX, f64::MAX), Vec3::new(f64::MIN, f64::MIN, f64::MIN)), |(a, b), p| {
+            (Vec3::new(a.x.min(p.x), a.y.min(p.y), a.z.min(p.z)), Vec3::new(b.x.max(p.x), b.y.max(p.y), b.z.max(p.z)))
+        });
+        let diag = if s.points.is_empty() { 1.0 } else { (hi - lo).norm() };
+        Projector { s, grid: std::cell::OnceCell::new(), tol: 1e-4 * diag.max(1e-300) }
+    }
+    fn nearest(&self, q: Vec3) -> (f64, f64) {
+        let g = self.grid.get_or_init(|| {
+            let (u0, u1) = self.s.domain_u();
+            let (v0, v1) = self.s.domain_v();
+            let mut g = Vec::with_capacity(625);
+            for i in 0..=24 {
+                for j in 0..=24 {
+                    let uu = u0 + (u1 - u0) * i as f64 / 24.0;
+                    let vv = v0 + (v1 - v0) * j as f64 / 24.0;
+                    g.push((uu, vv, self.s.point(uu, vv)));
+                }
+            }
+            g
+        });
+        let mut best = (g[0].0, g[0].1, f64::MAX);
+        for &(u, v, p) in g {
+            let d = p.distance(q);
+            if d < best.2 {
+                best = (u, v, d);
+            }
+        }
+        (best.0, best.1)
+    }
+    fn project(&self, q: Vec3, guess: Option<(f64, f64)>) -> (f64, f64) {
+        if let Some(g) = guess {
+            let uv = project_uv(self.s, q, Some(g));
+            if self.s.point(uv.0, uv.1).distance(q) <= self.tol {
+                return uv;
+            }
+            // a jump (or a closer part of the surface): from the grid as well, the nearer of the two
+            let uv2 = project_uv(self.s, q, Some(self.nearest(q)));
+            return if self.s.point(uv2.0, uv2.1).distance(q) < self.s.point(uv.0, uv.1).distance(q) { uv2 } else { uv };
+        }
+        project_uv(self.s, q, Some(self.nearest(q)))
+    }
+}
+
 /// (u, v) of the point on the surface closest to q (Newton, from a grid or the previous guess).
 pub fn project_uv(s: &NurbsSurface, q: Vec3, guess: Option<(f64, f64)>) -> (f64, f64) {
     let (u0, u1) = s.domain_u();
@@ -641,7 +1054,7 @@ pub fn project_uv(s: &NurbsSurface, q: Vec3, guess: Option<(f64, f64)>) -> (f64,
         }
     };
     for _ in 0..30 {
-        let d = s.derivatives(u, v, 2);
+        let d = s.derivs2(u, v, 2);
         let r = d[0][0] - q;
         let (su, sv) = (d[1][0], d[0][1]);
         let (suu, suv, svv) = (d[2][0], d[1][1], d[0][2]);
@@ -656,9 +1069,13 @@ pub fn project_uv(s: &NurbsSurface, q: Vec3, guess: Option<(f64, f64)>) -> (f64,
         }
         let du = (c * f - b * g) / det;
         let dv = (a * g - b * f) / det;
-        u = (u - du).clamp(u0, u1);
-        v = (v - dv).clamp(v0, v1);
-        if du.abs() < 1e-14 * (u1 - u0) && dv.abs() < 1e-14 * (v1 - v0) {
+        let (nu, nv) = ((u - du).clamp(u0, u1), (v - dv).clamp(v0, v1));
+        // the step actually taken: on a boundary the clamped step stops moving while du does not shrink (it
+        // ran all 30 iterations for every point of an edge on the boundary: 230 s for a 90 MB B-rep file)
+        let done = (nu - u).abs() <= 1e-14 * (u1 - u0) && (nv - v).abs() <= 1e-14 * (v1 - v0);
+        u = nu;
+        v = nv;
+        if done {
             break;
         }
     }
@@ -762,7 +1179,26 @@ pub fn read_iges(text: &str) -> Result<IgesModel, Error> {
             let n2 = cnt(pget(&p, 3)).min(p.len());
             let pto = cnt(pget(&p, 4));
             used.insert(pts);
-            let surf = match rd.surface(pts) {
+            let natural = n1 == 0;
+            // the trim curves in the file's parameters first (a surface of revolution is built over their angles)
+            let mut curves142: Vec<usize> = Vec::new();
+            if !natural {
+                curves142.push(pto);
+                used.insert(pto);
+            }
+            for k in 0..n2 {
+                let pti = cnt(pget(&p, 5 + k));
+                used.insert(pti);
+                curves142.push(pti);
+            }
+            let mut raws: Vec<Result<Option<Vec<(f64, f64)>>, Error>> = curves142.iter().map(|&c| rd.loop_file(c)).collect();
+            let built = if rd.etype(pts) == 120 {
+                let window = rd.revolution_window(pts, &mut raws, natural);
+                rd.revolution(pts, window)
+            } else {
+                rd.surface_mapped(pts)
+            };
+            let (surf, map) = match built {
                 Ok(s) => s,
                 Err(e) => {
                     rd.warnings.push(format!("trimmed surface {de}: {e}"));
@@ -770,25 +1206,18 @@ pub fn read_iges(text: &str) -> Result<IgesModel, Error> {
                 }
             };
             let mut loops = Vec::new();
-            let natural = n1 == 0;
             if natural {
                 loops.push(natural_loop(&surf));
-            } else {
-                match rd.loop_uv(pto, &surf) {
+            }
+            for (k, (c, raw)) in curves142.iter().zip(raws).enumerate() {
+                let outer = !natural && k == 0;
+                match raw.and_then(|r| rd.loop_uv(*c, r, &surf, &map)) {
                     Ok(l) => loops.push(l),
-                    Err(e) => {
+                    Err(e) if outer => {
                         rd.warnings.push(format!("trimmed surface {de}: {e}; using the natural boundary"));
                         loops.push(natural_loop(&surf));
                     }
-                }
-                used.insert(pto);
-            }
-            for k in 0..n2 {
-                let pti = cnt(pget(&p, 5 + k));
-                used.insert(pti);
-                match rd.loop_uv(pti, &surf) {
-                    Ok(l) => loops.push(l),
-                    Err(e) => rd.warnings.push(format!("trimmed surface {de}, hole {k}: {e}")),
+                    Err(e) => rd.warnings.push(format!("trimmed surface {de}, hole {}: {e}", if natural { k } else { k - 1 })),
                 }
             }
             let label = rd
@@ -801,7 +1230,10 @@ pub fn read_iges(text: &str) -> Result<IgesModel, Error> {
             if meta.level == 0 {
                 meta.level = rd.dirs.get(&pts).map_or(0, |b| b.level);
             }
-            meta.color = meta.color.or_else(|| rd.color(pts));
+            if meta.color.is_none() {
+                meta.color = rd.color(pts);
+                meta.color_name = if meta.color.is_some() { rd.color_name(pts) } else { String::new() };
+            }
             base_of.insert(pts, de);
             faces.push(ImportedFace { label, surface: surf, loops, natural, color: meta.color, meta });
         }
@@ -928,7 +1360,7 @@ pub fn read_iges(text: &str) -> Result<IgesModel, Error> {
         if used.contains(&de) || dependent {
             continue;
         }
-        if d.etype == 128 {
+        if matches!(d.etype, 128 | 120 | 122) {
             match rd.surface(de) {
                 Ok(s) => {
                     let label = rd.name(de).unwrap_or_else(|| format!("srf{de}"));

@@ -72,6 +72,20 @@ def clip_chain(S, loops, ch):
     return [r for r in runs if len(r) >= 2]
 
 
+def _distinct(pts):
+    """The points without consecutive repeats: a chain clipped at a trim edge can end on a point it already has
+    (a chord-length fit rejects a zero-length step)."""
+    P = np.asarray(pts, dtype=np.float64).reshape(-1, 3)
+    if len(P) < 2:
+        return [tuple(p) for p in P]
+    tol = 1e-9 * max(float(np.ptp(P, axis=0).max()), 1e-300)
+    keep = [0]
+    for i in range(1, len(P)):
+        if np.linalg.norm(P[i] - P[keep[-1]]) > tol:
+            keep.append(i)
+    return [tuple(P[i]) for i in keep]
+
+
 class SURFCORE_OT_dynamic_section(bpy.types.Operator):
     """Dynamic Section: cut the picked surfaces with evenly spaced planes (the section curves are kept in 'Sections';
     only the parts on the trimmed surfaces)"""
@@ -108,6 +122,7 @@ class SURFCORE_OT_dynamic_section(bpy.types.Operator):
             for o in ss:
                 S, loops = faces[o.name]
                 for pts in (r for ch in sc.intersect_surfaces(S, plane, self.steps) for r in clip_chain(S, loops, ch)):
+                    pts = _distinct(pts)
                     if len(pts) < 2:
                         continue
                     crv = sc.curve_from_cvs([tuple(p) for p in pts], 1, "chord")

@@ -143,18 +143,28 @@ def apply_color(ob, rgb, name="", material=True, cache=None):
     set_display_material(ob, mat)
 
 
+DIAG_SHADE_PROPS = ("surfcore_zebra", "surfcore_iso_eval", "surfcore_isoang_eval", "surfcore_tunnel",
+                    "surfcore_usertex", "surfcore_orient", "surfcore_random_color")
+
+
+def diagnostic_shade_on(scene):
+    """A shade that replaces the displays' colour materials is on (Zebra, Isophotes ...)."""
+    return any(getattr(scene, p, False) for p in DIAG_SHADE_PROPS)
+
+
 def set_display_material(ob, mat):
     from . import display_child
     ob[COLOR_MAT_KEY] = mat.name
     disp = display_child(ob)
     if disp is None:
         return
-    if any(getattr(bpy.context.scene, p, False) for p in ("surfcore_zebra", "surfcore_iso_eval", "surfcore_isoang_eval",
-                                                          "surfcore_tunnel", "surfcore_usertex",
-                                                          "surfcore_orient", "surfcore_random_color")):
+    if diagnostic_shade_on(bpy.context.scene):
         return                                  # Zebra / Isophotes on: it shows when they are switched off
-    disp.data.materials.clear()
-    disp.data.materials.append(mat)
+    mats = disp.data.materials
+    if len(mats) == 1 and mats[0] == mat:       # already (an import builds the display with it): changing a
+        return                                  # mesh's materials walks every object of the file
+    mats.clear()
+    mats.append(mat)
 
 
 def display_material_for(disp, zebra):

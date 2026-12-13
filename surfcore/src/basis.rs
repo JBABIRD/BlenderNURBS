@@ -257,3 +257,75 @@ mod tests {
         assert!((d[0][p] - 1.0).abs() < 1e-14);
     }
 }
+
+/// Largest degree of the allocation-free evaluation (`ders_basis_small`); higher degrees use `basis_derivatives`.
+pub const SMALL_DEGREE: usize = 16;
+
+/// Basis functions N_{span-p..span, p}(u) and their first `n` (at most 2) derivatives into `out[k][r]`, without
+/// allocating (Piegl & Tiller, The NURBS Book, A2.3; zero knot differences give zero terms, as in
+/// `basis_derivatives`). Needs `degree <= SMALL_DEGREE`.
+pub fn ders_basis_small(knots: &[f64], degree: usize, span: usize, u: f64, n: usize, out: &mut [[f64; SMALL_DEGREE + 1]; 3]) {
+    let p = degree;
+    let div = |a: f64, b: f64| if b != 0.0 { a / b } else { 0.0 };
+    let mut ndu = [[0.0f64; SMALL_DEGREE + 1]; SMALL_DEGREE + 1];
+    let mut left = [0.0f64; SMALL_DEGREE + 1];
+    let mut right = [0.0f64; SMALL_DEGREE + 1];
+    ndu[0][0] = 1.0;
+    for j in 1..=p {
+        left[j] = u - knots[span + 1 - j];
+        right[j] = knots[span + j] - u;
+        let mut saved = 0.0;
+        for r in 0..j {
+            ndu[j][r] = right[r + 1] + left[j - r];
+            let temp = div(ndu[r][j - 1], ndu[j][r]);
+            ndu[r][j] = saved + right[r + 1] * temp;
+            saved = left[j - r] * temp;
+        }
+        ndu[j][j] = saved;
+    }
+    for k in 0..3 {
+        for r in 0..=p {
+            out[k][r] = 0.0;
+        }
+    }
+    for j in 0..=p {
+        out[0][j] = ndu[j][p];
+    }
+    let n = n.min(2).min(p);
+    let mut a = [[0.0f64; 3]; 2];
+    for r in 0..=p {
+        let (mut s1, mut s2) = (0usize, 1usize);
+        a[0][0] = 1.0;
+        for k in 1..=n {
+            let mut d = 0.0;
+            let rk = r as isize - k as isize;
+            let pk = p - k;
+            if rk >= 0 {
+                a[s2][0] = div(a[s1][0], ndu[pk + 1][rk as usize]);
+                d = a[s2][0] * ndu[rk as usize][pk];
+            }
+            let j1: usize = if rk >= -1 { 1 } else { (-rk) as usize };
+            let j2: usize = if r as isize - 1 <= pk as isize { k - 1 } else { p - r };
+            let mut j = j1;
+            while j <= j2 {
+                let idx = (rk + j as isize) as usize;
+                a[s2][j] = div(a[s1][j] - a[s1][j - 1], ndu[pk + 1][idx]);
+                d += a[s2][j] * ndu[idx][pk];
+                j += 1;
+            }
+            if r <= pk {
+                a[s2][k] = div(-a[s1][k - 1], ndu[pk + 1][r]);
+                d += a[s2][k] * ndu[r][pk];
+            }
+            out[k][r] = d;
+            std::mem::swap(&mut s1, &mut s2);
+        }
+    }
+    let mut f = p as f64;
+    for k in 1..=n {
+        for j in 0..=p {
+            out[k][j] *= f;
+        }
+        f *= (p - k) as f64;
+    }
+}

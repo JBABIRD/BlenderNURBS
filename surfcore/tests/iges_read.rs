@@ -166,3 +166,120 @@ fn reads_brep_shells() {
         assert!(!f.natural && f.loops.len() == 1 && f.loops[0].len() >= 48, "{name}: {}", f.loops[0].len());
     }
 }
+
+/// An IGES file of several entities: (type, parameters without the type, transform DE or 0); DE numbers 1, 3, 5 ...
+fn iges_entities(ents: &[(i64, &str, usize)]) -> String {
+    let mut t = String::new();
+    t.push_str(&iges_line("S", 'S', 1));
+    t.push_str(&iges_line("1H,,1H;,4Hx.ig,4Hx.ig,1H,1H,1H,1H,1H,1H,1H,1H,1H,1H,2,2HMM,1,0.1;", 'G', 1));
+    let mut pl = Vec::new();
+    let mut d = String::new();
+    for (k, (etype, params, xf)) in ents.iter().enumerate() {
+        let de = 2 * k + 1;
+        let body = format!("{etype},{params};");
+        let start = pl.len() + 1;
+        for chunk in body.as_bytes().chunks(64) {
+            pl.push((std::str::from_utf8(chunk).unwrap().to_string(), de));
+        }
+        let n = pl.len() + 1 - start;
+        let d1 = format!("{:>8}{:>8}{:>8}{:>8}{:>8}{:>8}{:>8}{:>8}{:>8}", etype, start, 0, 0, 0, 0, xf, 0, "00000000");
+        let d2 = format!("{:>8}{:>8}{:>8}{:>8}{:>8}{:>8}{:>8}{:>8}", etype, 0, 0, n, 0, "", "", "");
+        d.push_str(&iges_line(&d1, 'D', de));
+        d.push_str(&iges_line(&d2, 'D', de + 1));
+    }
+    t.push_str(&d);
+    for (k, (c, de)) in pl.iter().enumerate() {
+        t.push_str(&format!("{:<64}{:>8}P{:>7}\n", c, de, k + 1));
+    }
+    t
+}
+
+/// Surfaces of revolution (120) and tabulated cylinders (122) as exact NURBS, their trims mapped from the
+/// file's parameters (generatrix parameter, angle): a cylinder whose trim crosses the seam (angles -1..1 on a
+/// 0..2pi surface), a torus piece from an arc generatrix, a tabulated cylinder.
+#[test]
+fn reads_revolutions_and_tabulated_cylinders() {
+    let rect = |u0: f64, u1: f64, v0: f64, v1: f64| -> Vec<(i64, String, usize)> {
+        let c = [(u0, v0), (u1, v0), (u1, v1), (u0, v1), (u0, v0)];
+        (0..4).map(|k| (110, format!("{},{},0,{},{},0", c[k].0, c[k].1, c[k + 1].0, c[k + 1].1), 0)).collect()
+    };
+    // DE: 1 axis, 3 generatrix, 5 surface, 7..13 four lines, 15 composite, 17 142, 19 144
+    let mut owned: Vec<(i64, String, usize)> = vec![
+        (110, "0,0,0,0,0,10".into(), 0),
+        (110, "5,0,0,5,0,10".into(), 0),
+        (120, "1,3,0,6.283185307179586".into(), 0),
+    ];
+    owned.extend(rect(0.2, 0.8, -1.0, 1.0));
+    owned.push((102, "4,7,9,11,13".into(), 0));
+    owned.push((142, "1,5,15,0,1".into(), 0));
+    owned.push((144, "5,1,0,17".into(), 0));
+    let ents: Vec<(i64, &str, usize)> = owned.iter().map(|(t, p, x)| (*t, p.as_str(), *x)).collect();
+    let m = read_iges(&iges_entities(&ents)).unwrap();
+    assert!(m.warnings.is_empty(), "{:?}", m.warnings);
+    assert_eq!(m.faces.len(), 1);
+    let f = &m.faces[0];
+    let (mut amin, mut amax) = (f64::MAX, f64::MIN);
+    for &(u, v) in &f.loops[0] {
+        let p = f.surface.point(u, v);
+        assert!(((p.x * p.x + p.y * p.y).sqrt() - 5.0).abs() < 1e-9 && p.z > 2.0 - 1e-9 && p.z < 8.0 + 1e-9, "{p:?}");
+        let a = p.y.atan2(p.x);
+        amin = amin.min(a);
+        amax = amax.max(a);
+    }
+    assert!((amin + 1.0).abs() < 1e-9 && (amax - 1.0).abs() < 1e-9, "seam crossing: {amin} {amax}");
+
+    // torus piece: arc (centre 10, 0, radius 2, 0..pi) about the Y axis, 0..pi/2; trim t 0.5..2.5, angle 0.2..1.2
+    let mut owned: Vec<(i64, String, usize)> = vec![
+        (110, "0,0,0,0,1,0".into(), 0),
+        (100, "0,10,0,12,0,8,0".into(), 0),
+        (120, "1,3,0,1.5707963267948966".into(), 0),
+    ];
+    owned.extend(rect(0.5, 2.5, 0.2, 1.2));
+    owned.push((102, "4,7,9,11,13".into(), 0));
+    owned.push((142, "1,5,15,0,1".into(), 0));
+    owned.push((144, "5,1,0,17".into(), 0));
+    let ents: Vec<(i64, &str, usize)> = owned.iter().map(|(t, p, x)| (*t, p.as_str(), *x)).collect();
+    let m = read_iges(&iges_entities(&ents)).unwrap();
+    assert!(m.warnings.is_empty(), "{:?}", m.warnings);
+    let f = &m.faces[0];
+    // IGES: the generatrix point at angle t turned by theta about +Y (right-handed)
+    let formula = |t: f64, th: f64| {
+        let (x, y) = (10.0 + 2.0 * t.cos(), 2.0 * t.sin());
+        (x * th.cos(), y, -x * th.sin())
+    };
+    for &(u, v) in &f.loops[0] {
+        let p = f.surface.point(u, v);
+        let rho = (p.x * p.x + p.z * p.z).sqrt();
+        assert!(((rho - 10.0).powi(2) + p.y * p.y - 4.0).abs() < 1e-9, "on the torus: {p:?}");
+    }
+    for (t, th) in [(0.5, 0.2), (2.5, 0.2), (2.5, 1.2), (0.5, 1.2)] {
+        let w = formula(t, th);
+        let best = f.loops[0].iter().map(|&(u, v)| {
+            let p = f.surface.point(u, v);
+            ((p.x - w.0).powi(2) + (p.y - w.1).powi(2) + (p.z - w.2).powi(2)).sqrt()
+        }).fold(f64::MAX, f64::min);
+        assert!(best < 1e-9, "corner ({t}, {th}) is {best} away");
+    }
+
+    // tabulated cylinder: the line (0,0,0)-(10,0,0) swept to (0,0,5); trim u 0.1..0.9, v 0.2..0.6
+    let mut owned: Vec<(i64, String, usize)> = vec![
+        (110, "0,0,0,10,0,0".into(), 0),
+        (122, "1,0,0,5".into(), 0),
+    ];
+    owned.extend(rect(0.1, 0.9, 0.2, 0.6));
+    owned.push((102, "4,5,7,9,11".into(), 0));
+    owned.push((142, "1,3,13,0,1".into(), 0));
+    owned.push((144, "3,1,0,15".into(), 0));
+    let ents: Vec<(i64, &str, usize)> = owned.iter().map(|(t, p, x)| (*t, p.as_str(), *x)).collect();
+    let m = read_iges(&iges_entities(&ents)).unwrap();
+    assert!(m.warnings.is_empty(), "{:?}", m.warnings);
+    let f = &m.faces[0];
+    let (mut lo, mut hi) = ((f64::MAX, f64::MAX), (f64::MIN, f64::MIN));
+    for &(u, v) in &f.loops[0] {
+        let p = f.surface.point(u, v);
+        assert!(p.y.abs() < 1e-12);
+        lo = (lo.0.min(p.x), lo.1.min(p.z));
+        hi = (hi.0.max(p.x), hi.1.max(p.z));
+    }
+    assert!((lo.0 - 1.0).abs() < 1e-9 && (hi.0 - 9.0).abs() < 1e-9 && (lo.1 - 1.0).abs() < 1e-9 && (hi.1 - 3.0).abs() < 1e-9, "{lo:?} {hi:?}");
+}

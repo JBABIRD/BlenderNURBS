@@ -18,6 +18,7 @@ are solved again, so continuity holds while you keep modelling.
 The exact maths runs in the Rust core (``surfcore_py``); this file is UI only.
 """
 
+import contextlib
 import json
 import math
 import os
@@ -266,9 +267,75 @@ _no_display_ptr = {}        # pointer -> the name its _no_display_yet entry is u
 from .nametable import objects_by_name, object_named as _object_named, block_memo as _name_table_memo
 
 
+_made_displays = None        # {cage pointer: display} inside displays_made_here(), else None
+_display_templates = {}      # {material names: template mesh} inside displays_made_here()
+
+
+@contextlib.contextmanager
+def displays_made_here():
+    """Inside (one operator's execute: no undo, no object removed in between) the displays that rebuild_display
+    makes are remembered by their cage, so display_child finds them without a name search (bpy.data.objects.get
+    is linear: an import of 2614 faces spent 3 s in it)."""
+    global _made_displays
+    outer = _made_displays
+    if outer is None:
+        _made_displays = {}
+    try:
+        yield
+    finally:
+        if outer is None:
+            _made_displays = None
+            for tpl in list(_display_templates.values()):
+                try:
+                    bpy.data.meshes.remove(tpl)
+                except ReferenceError:
+                    pass
+            _display_templates.clear()
+
+
+def new_display_mesh(name, mats):
+    """A new display mesh with these materials. Inside displays_made_here() (an import) it is a copy of a
+    template mesh that has them: adding a material to a mesh walks every object of the file, and so does a
+    rename (Blender 5.2: 2.4 ms per call at 36 000 objects, an import of 18 000 surfaces spent minutes in it).
+    The copy therefore keeps the template's name ("Surfcore display.001" ...); the surface's next rebuild names
+    its display mesh after it again."""
+    if _made_displays is None or not mats:
+        me = bpy.data.meshes.new(name)
+        for m in mats:
+            me.materials.append(m)
+        return me
+    key = tuple(m.name for m in mats)
+    tpl = _display_templates.get(key)
+    if tpl is None:
+        tpl = _display_templates[key] = bpy.data.meshes.new("Surfcore display")
+        for m in mats:
+            tpl.materials.append(m)
+    return tpl.copy()
+
+
+def display_material_at_creation(material=None):
+    """The material a new display gets: the colour material it will carry (`material`, an import's colour),
+    unless a diagnostic shade is on; else the plain surface or Zebra material."""
+    from . import cadio
+    scene = bpy.context.scene
+    zebra = scene.surfcore_zebra if hasattr(scene, "surfcore_zebra") else False
+    if material is not None and not cadio.diagnostic_shade_on(scene):
+        return material
+    return surface_material(zebra)
+
+
+def remember_display(ob, disp):
+    if _made_displays is not None and disp is not None:
+        _made_displays[ob.as_pointer()] = disp
+
+
 def display_child(ob):
     """The display mesh of a surface or curve. Found by its name ("<surface> surface", "<curve> curve"); Blender's
     ob.children scans every object of the file, which made imports and tools quadratic in the scene size."""
+    if _made_displays is not None:
+        c = _made_displays.get(ob.as_pointer())
+        if c is not None:
+            return c
     if (ob.name, ob.as_pointer()) in _no_display_yet or (SURF_KEY not in ob and "sc_curve" not in ob):
         return None                             # only surfaces and curves have one
     for suffix in (" surface", " curve") if SURF_KEY in ob else (" curve", " surface"):     # their display names
@@ -397,10 +464,11 @@ def _grid_mesh(me, verts, n):
     me.update(calc_edges=True)
 
 
-def rebuild_display(ob):
-    """Re-tessellate the display child from the cage."""
+def rebuild_display(ob, loops=None, material=None):
+    """Re-tessellate the display child from the cage (`loops`: its trim loops when the caller has them;
+    `material`: the colour material a new display is to carry, see display_material_at_creation)."""
     if importing.TRIM_KEY in ob:
-        importing.rebuild_trimmed_display(ob)
+        importing.rebuild_trimmed_display(ob, loops, material)
         _comb_cache.pop(ob.name, None)
         return
     surf = surface_tuple(ob)
@@ -408,7 +476,8 @@ def rebuild_display(ob):
     disp = display_child(ob)
     r = TESS_STEPS + 1
     if disp is None or len(disp.data.vertices) != len(verts):
-        me = bpy.data.meshes.new(ob.name + " surface")
+        me = (new_display_mesh(ob.name + " surface", [display_material_at_creation(material)]) if disp is None
+              else bpy.data.meshes.new(ob.name + " surface"))
         _grid_mesh(me, verts, TESS_STEPS)
         if disp is None:
             disp = bpy.data.objects.new(ob.name + " surface", me)
@@ -419,8 +488,6 @@ def rebuild_display(ob):
             disp.matrix_parent_inverse = Matrix.Identity(4)
             disp[DISPLAY_KEY] = True
             disp.hide_select = False    # selected together with its cage: it carries the pick highlight
-            zebra = bpy.context.scene.surfcore_zebra if hasattr(bpy.context.scene, "surfcore_zebra") else False
-            me.materials.append(surface_material(zebra))
         else:
             old = disp.data
             for m in old.materials:
@@ -431,7 +498,8 @@ def rebuild_display(ob):
         disp.data.vertices.foreach_set("co", np.asarray(verts, dtype=np.float32).reshape(-1))
     if disp.name != ob.name + " surface":
         disp.name = ob.name + " surface"
-    disp.data.normals_split_custom_set_from_vertices(normals)
+    remember_display(ob, disp)
+    importing.set_point_normals(disp.data, normals)
     du_, dv_, ku_, kv_ = surf[0], surf[1], surf[2], surf[3]
     u0_, u1_, v0_, v1_ = ku_[du_], ku_[len(ku_) - du_ - 1], kv_[dv_], kv_[len(kv_) - dv_ - 1]
     gu, gv = np.meshgrid(np.linspace(u0_, u1_, r), np.linspace(v0_, v1_, r), indexing="ij")

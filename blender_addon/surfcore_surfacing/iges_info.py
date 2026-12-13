@@ -71,25 +71,38 @@ def colour_names(path):
         rest = g[4:] if len(g) > 3 and g[3] == pd else g[3:]
         if rest.startswith("1H") and len(rest) > 2:
             rd = rest[2]
-    dirs = {}
-    D = sec["D"]
-    for k in range(0, len(D) - 1, 2):
-        a, b = D[k], D[k + 1]
-        f = lambda ln, i: ln[8 * i:8 * i + 8]
-        de = k + 1
-        dirs[de] = {"type": _int(f(a, 0)), "pstart": _int(f(a, 1)), "color": _int(f(b, 2)),
-                    "pcount": _int(f(b, 3))}
-    P = {}
-    for ln in sec["P"]:
-        de = _int(ln[64:72])
-        P.setdefault(de, []).append(ln[:64])
-    params = lambda de: _tokens("".join(P.get(de, [])), pd, rd)
+    # the directory entries read lazily: a file of 200 000 entries spent seconds in parsing fields no one needs
+    D, Plines = sec["D"], sec["P"]
+    WANT = {"126", "128", "144", "143", "510", "100", "110"}
+
+    def entry(de):
+        k = de - 1
+        if de < 1 or k + 1 >= len(D) or k % 2:
+            return None
+        return D[k], D[k + 1]
+
+    P = None                                     # {DE: lines}, only if a pointer into P does not hold
+
+    def params(de):
+        nonlocal P
+        e = entry(de)
+        if e is not None:
+            a, b = e
+            st, cnt = _int(a[8:16]), _int(b[24:32])
+            lines = Plines[st - 1:st - 1 + cnt] if st > 0 and cnt > 0 else []
+            if lines and all(_int(ln[64:72]) == de for ln in lines):
+                return _tokens("".join(ln[:64] for ln in lines), pd, rd)
+        if P is None:
+            P = {}
+            for ln in Plines:
+                P.setdefault(_int(ln[64:72]), []).append(ln[:64])
+        return _tokens("".join(P.get(de, [])), pd, rd)
 
     def colour(de):
-        d = dirs.get(de)
-        if d is None:
+        e = entry(de)
+        if e is None:
             return None
-        c = d["color"]
+        c = _int(e[1][16:24])
         if c < 0:
             p = params(-c)
             try:
@@ -101,13 +114,16 @@ def colour_names(path):
         return STANDARD.get(c)
 
     out = {}
-    for de, d in dirs.items():
-        if d["type"] in (126, 128, 144, 143, 510, 100, 110):
-            c = colour(de)
-            if c is None and d["type"] == 144:
-                p = params(de)
-                if len(p) > 1:
-                    c = colour(_int(p[1]))
-            if c is not None:
-                out[de] = c
+    for k in range(0, len(D) - 1, 2):
+        t = D[k][:8].strip()
+        if t not in WANT:
+            continue
+        de = k + 1
+        c = colour(de)
+        if c is None and t == "144":
+            p = params(de)
+            if len(p) > 1:
+                c = colour(_int(p[1]))
+        if c is not None:
+            out[de] = c
     return out

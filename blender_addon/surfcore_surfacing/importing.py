@@ -247,8 +247,46 @@ def _densify(lp, h):
     return [tuple(q) for q in out.tolist()]
 
 
+def trimmed_mesh_arrays(surf, loops, steps=32):
+    """The trimmed display as numpy arrays: points (n, 3), unit normals (n, 3), triangles (t, 3) int32, uvs (n, 2).
+    The steps around Blender's constrained triangulation run in the Rust core (surfcore/src/trimmesh.rs, a port of
+    `_trimmed_mesh_py` below): in Python they were most of an IGES import's time (42 of 66 s for 2614 faces)."""
+    sc = _core()
+    if not hasattr(sc, "trim_mesh_prepare"):
+        pts, nrm, tris, uvs = _trimmed_mesh_py(surf, loops, steps)
+        return (np.asarray(pts, dtype=np.float64).reshape(-1, 3), np.asarray(nrm, dtype=np.float64).reshape(-1, 3),
+                np.asarray(tris, dtype=np.int32).reshape(-1, 3), np.asarray(uvs, dtype=np.float64).reshape(-1, 2))
+    du, dv, ku, kv = surf[0], surf[1], surf[2], surf[3]
+    dom = (ku[du], ku[len(ku) - du - 1], kv[dv], kv[len(kv) - dv - 1])
+    verts2d, edges = sc.trim_mesh_prepare(dom, loops, steps)
+    out = geometry.delaunay_2d_cdt(verts2d, edges, [], 0, 1e-9)
+    p, n, t, uv = sc.trim_mesh_finish(surf, dom, loops, steps, verts2d, out[0], out[3], out[2])
+    return (np.frombuffer(p, dtype=np.float64).reshape(-1, 3), np.frombuffer(n, dtype=np.float64).reshape(-1, 3),
+            np.frombuffer(t, dtype=np.uint32).astype(np.int32).reshape(-1, 3), np.frombuffer(uv, dtype=np.float64).reshape(-1, 2))
+
+
 def trimmed_mesh(surf, loops, steps=32):
-    """(verts, normals, triangles) of the surface cut to its trim loops."""
+    """(verts, normals, triangles, uvs) of the surface cut to its trim loops, as lists."""
+    P, N, T, UV = trimmed_mesh_arrays(surf, loops, steps)
+    return P.tolist(), N.tolist(), [tuple(t) for t in T.tolist()], [tuple(q) for q in UV.tolist()]
+
+
+def fill_triangles(me, P, T):
+    """An empty mesh filled with points P (n, 3) and triangles T (t, 3) through raw arrays (Mesh.from_pydata
+    flattens Python tuples: a third of a trimmed display's time)."""
+    nt = len(T)
+    me.vertices.add(len(P))
+    me.vertices.foreach_set("co", np.ascontiguousarray(P, dtype=np.float32).reshape(-1))
+    me.loops.add(3 * nt)
+    me.polygons.add(nt)
+    me.polygons.foreach_set("loop_start", np.arange(0, 3 * nt, 3, dtype=np.int32))
+    me.polygons.foreach_set("vertices", np.ascontiguousarray(T, dtype=np.int32).reshape(-1))
+    if nt:
+        me.update(calc_edges=True)
+
+
+def _trimmed_mesh_py(surf, loops, steps=32):
+    """(verts, normals, triangles, uvs) of the surface cut to its trim loops (Python; the reference for the Rust path)."""
     sc = _core()
     du, dv, ku, kv = surf[0], surf[1], surf[2], surf[3]
     u0, u1 = ku[du], ku[len(ku) - du - 1]
@@ -293,15 +331,39 @@ def trimmed_mesh(surf, loops, steps=32):
     return pts, nrm, tris, uvs
 
 
-def rebuild_trimmed_display(ob):
-    """Display mesh for a trimmed surface (called by rebuild_display)."""
-    from . import DISPLAY_KEY, display_child, surface_material, surface_tuple, collections_of, new_cage_collections
+def set_point_normals(me, N):
+    """The display's normals per point, as Blender 5's float custom normal attribute (written from a buffer:
+    normals_split_custom_set_from_vertices took 0.9 ms per surface). Points without a surface normal (zero
+    vector, e.g. a degenerate corner) take the mesh's own vertex normal, as that call did."""
+    N = np.ascontiguousarray(N, dtype=np.float32).reshape(-1, 3)
+    if len(N) != len(me.vertices):
+        return
+    zero = (N * N).sum(1) < 0.25
+    if zero.any():
+        auto = np.zeros(3 * len(N), np.float32)
+        me.vertices.foreach_get("normal", auto)
+        N = N.copy()
+        N[zero] = auto.reshape(-1, 3)[zero]
+    a = me.attributes.get("custom_normal")
+    if a is not None:
+        me.attributes.remove(a)
+    a = me.attributes.new("custom_normal", 'FLOAT_VECTOR', 'POINT')
+    a.data.foreach_set("vector", N.reshape(-1))
+
+
+def rebuild_trimmed_display(ob, loops=None, material=None):
+    """Display mesh for a trimmed surface (called by rebuild_display). `loops`: the trim loops when the caller
+    has them (the import: no reading back of the JSON just stored); `material`: see rebuild_display."""
+    from . import DISPLAY_KEY, display_child, surface_tuple, collections_of, new_cage_collections
+    from . import new_display_mesh, display_material_at_creation
     from mathutils import Matrix
-    trim = json.loads(ob[TRIM_KEY])
-    pts, nrm, tris, uvs = trimmed_mesh(surface_tuple(ob), trim["loops"])
+    if loops is None:
+        loops = json.loads(ob[TRIM_KEY])["loops"]
+    pts, nrm, tris, uvs = trimmed_mesh_arrays(surface_tuple(ob), loops)
     disp = display_child(ob)
-    me = bpy.data.meshes.new(ob.name + " surface")
-    me.from_pydata(pts, [], tris, shade_flat=False)   # smooth (shade_flat loops over every face in Python)
+    me = (new_display_mesh(ob.name + " surface", [display_material_at_creation(material)]) if disp is None
+          else bpy.data.meshes.new(ob.name + " surface"))
+    fill_triangles(me, pts, tris)      # smooth (no sharp_face attribute)
     if disp is None:
         disp = bpy.data.objects.new(ob.name + " surface", me)
         colls = new_cage_collections(ob)
@@ -310,8 +372,6 @@ def rebuild_trimmed_display(ob):
         disp.parent = ob
         disp.matrix_parent_inverse = Matrix.Identity(4)
         disp[DISPLAY_KEY] = True
-        zebra = bpy.context.scene.surfcore_zebra if hasattr(bpy.context.scene, "surfcore_zebra") else False
-        me.materials.append(surface_material(zebra))
     else:
         old = disp.data
         for m in old.materials:
@@ -320,7 +380,9 @@ def rebuild_trimmed_display(ob):
         bpy.data.meshes.remove(old)
     if disp.name != ob.name + " surface":      # a renamed surface: keep the display findable by name (fast lookup)
         disp.name = ob.name + " surface"
-    me.normals_split_custom_set_from_vertices(nrm)
+    from . import remember_display
+    remember_display(ob, disp)
+    set_point_normals(me, nrm)
     from .curveval import store_uv
     store_uv(me, uvs)
     me.update()
@@ -369,6 +431,20 @@ class _ImportCAD:
         return [self.filepath] if self.filepath else []
 
     def execute(self, context):
+        # Python's cyclic garbage collector paused: an import makes millions of small lists and tuples (none in
+        # cycles), and its collections, each walking all live objects, took 4 of 38 s on 2614 faces
+        import gc
+        from . import displays_made_here
+        was = gc.isenabled()
+        gc.disable()
+        try:
+            with displays_made_here():
+                return self._execute(context)
+        finally:
+            if was:
+                gc.enable()
+
+    def _execute(self, context):
         from . import REPORT_KEY, collections_of, create_cage, mm_per_unit, rebuild_display, to_local
         from . import cadio, iges_info
         from . import curves as crv_mod
@@ -383,7 +459,11 @@ class _ImportCAD:
                     cnames = {}
                 else:
                     faces, curves, unit_mm, warnings, structure = sc.read_iges_structured(path)
-                    cnames = iges_info.colour_names(path)
+                    metas0 = [m for m in list(structure[0]) + list(structure[1]) if m is not None]
+                    if metas0 and len(metas0[0]) > 4:     # the core names the colours (a second pass over the
+                        cnames = {m[0]: (tuple(m[3]), m[4]) for m in metas0 if m[3] is not None}    # file took seconds)
+                    else:
+                        cnames = iges_info.colour_names(path)
             except Exception as e:  # malformed files must never end in a traceback
                 self.report({'ERROR'}, f"{os.path.basename(path)}: cannot read the file ({e})")
                 continue
@@ -428,19 +508,24 @@ class _ImportCAD:
                         group_of.setdefault(de, g)
             hidden = []
 
-            def place(ob, m, own_rgb):
-                """Colour (own, else its layer's), layer, group and visibility from the file."""
-                col = None
+            moved = set()        # pointers of objects moved from the import collection to a layer
+
+            def colour_of(m, own_rgb):
+                """(rgb, name) from the file: the entity's own colour, else its layer's; or None."""
                 if m is not None:
                     de, lv = m[0], m[1]
                     if de in cnames:
-                        col = cnames[de]
-                    elif m[3] is not None:
-                        col = (tuple(m[3]), "")
-                    elif lv > 0 and lv in layer_col:
-                        col = layer_col[lv]
-                elif own_rgb is not None:
-                    col = (tuple(own_rgb), "")
+                        return cnames[de]
+                    if m[3] is not None:
+                        return (tuple(m[3]), "")
+                    if lv > 0 and lv in layer_col:
+                        return layer_col[lv]
+                    return None
+                return (tuple(own_rgb), "") if own_rgb is not None else None
+
+            def place(ob, m, own_rgb):
+                """Colour (own, else its layer's), layer, group and visibility from the file."""
+                col = colour_of(m, own_rgb)
                 if col is not None:
                     cadio.apply_color(ob, col[0], col[1], self.materials, mats)
                 if m is None:
@@ -456,6 +541,7 @@ class _ImportCAD:
                                 for c in collections_of(o):
                                     c.objects.unlink(o)
                             layers[lv].objects.link(o)
+                            moved.add(o.as_pointer())
                     _parent(ob, group_of.get(de, file_group))
                 if hide:
                     hidden.append(ob)
@@ -466,9 +552,12 @@ class _ImportCAD:
                     surf = (*surf[:6], [tuple(c * scale for c in p) for p in surf[6]], surf[7])
                 ob = create_cage(label or f"{name} {k + 1}", surf, [coll])
                 if not natural:
-                    ob[TRIM_KEY] = json.dumps({"loops": [[list(p) for p in lp] for lp in loops]})
-                try:
-                    rebuild_display(ob)
+                    ob[TRIM_KEY] = (sc.loops_json(loops) if hasattr(sc, "loops_json")      # json.dumps: seconds
+                                    else json.dumps({"loops": loops}))
+                col = colour_of(fmeta[k], color)      # the display is made with its colour material (changing
+                mat = cadio.color_material(col[0], col[1], mats) if col is not None and self.materials else None
+                try:                                  # a mesh's materials afterwards walks every object)
+                    rebuild_display(ob, None if natural else loops, mat)
                 except Exception as e:      # one surface must not stop the import (it stays, without display)
                     ob[REPORT_KEY] = f"Display failed: {e}"
                     warnings.append(f"{label}: display failed ({e})")
@@ -478,19 +567,24 @@ class _ImportCAD:
             # B-rep shells: their faces in a shell collection (as Shell Stitch); faces on a layer stay
             # on it and are linked into the shell too
             obj_of = {fmeta[k][0]: made[k] for k in range(len(faces)) if fmeta[k] is not None}
+            in_shell_any = set()
             for sname, members in shells:
                 obs = [obj_of[d] for d in members if d in obj_of]
                 if not obs:
                     continue
                 scoll = bpy.data.collections.new(sname)
                 context.scene.collection.children.link(scoll)
+                in_shell = set()     # (collections_of and a name test on a collection search: 108 s on 18 000 faces)
                 for o in obs:
                     o["sc_shell"] = scoll.name
                     for o2 in _with_display(o):
-                        if collections_of(o2) == [coll]:
+                        p2 = o2.as_pointer()
+                        if p2 not in moved and p2 not in in_shell_any:     # still only in the import collection
                             coll.objects.unlink(o2)
-                        if o2.name not in scoll.objects:
+                        if p2 not in in_shell:
                             scoll.objects.link(o2)
+                            in_shell.add(p2)
+                            in_shell_any.add(p2)
             for k, (label, c) in enumerate(curves):
                 deg, knots, pts, w = c
                 pts = [tuple(x * scale for x in p) for p in pts]

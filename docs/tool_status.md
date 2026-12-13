@@ -1,6 +1,6 @@
 # Surfcore tool status
 
-Every tool of the Alias-style palette and the foundations, 255 in all, as of **v0.308.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
+Every tool of the Alias-style palette and the foundations, 255 in all, as of **v0.309.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
 
 ![status of all tools](status/summary.svg)
 
@@ -31,14 +31,14 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟢 | Option boxes | 0.89.0 |  | Option boxes (v0.89.0, user request): every palette tool with options has an empty circle to the right of its name, as Alias' option box. It opens the tool's options before the tool starts; Go keeps them for later starts in this session (length options in units.py's memory in ... |
 | 🟢 | Controls ON/OFF |  |  | Controls ON/OFF for curves and surfaces. |
 | 🟢 | Box pick follows the pick mode | 0.89.1 |  | Box pick follows the pick mode (v0.89.1, user report). Alias 2027, checked: with Pick Component set to Curves only, a box over a line lying on a surface picks only the line; with Pick Object (or Component with every type on) the surface behind is picked too, even when the box ... |
-| 🟧 | IGES import | 0.12.0 |  | IGES import, in v0.12.0. Tested on a generated test part; a real engineering file is still needed. |
+| 🟧 | IGES import | 0.309.0 |  | IGES import, in v0.12.0. Tested on a generated test part; a real engineering file is still needed. v0.309.0 (2026-12-13, user request: real files exported from Rhino, CATIA and other systems, 24 IGES files of 0.1 - 248 MB, kept local): the reader now reads surfaces of ... |
 | 🟢 | Structured IGES import | 0.90.0 | [STRUCTURED_IGES_2027.md](../alias_check/STRUCTURED_IGES_2027.md) | Structured IGES import (v0.90.0; checked in Alias, alias_check/STRUCTURED_IGES_2027.md). The structure follows Alias: |
 | 🟢 | Parity with the IGES add-on | 0.95.0 |  | Import / export on a par with the separate Surfcore IGES add-on (v0.95.0, user request; cadio.py, iges_write.py, iges_info.py, blender_nurbs.py taken from that add-on): |
 | 🟥 | Direct .wire import |  |  | Direct .wire import: not built. Alias ships Autodesk's OpenModel SDK (ODS/Common/include, libalias_api), which can read .wire files. The Learning Edition stamps its files "LearningEdition" and limits export to .wire. Wait for the user to check the licence before building ... |
 | 🟩 | STEP import | 0.14.0 |  | STEP import (v0.14.0): B-spline, plane, cylinder and cone faces with edge loops. Spheres, tori and swept surfaces are skipped; colours are not read. |
 | 🟢 | Trimmed IGES export | 0.19.2 |  | Trimmed surfaces in our own IGES export (v0.19.2): IGES 144 with parameter-space trim curves; Alias 2027 reads them trimmed (alias_check/roundtrip). |
 | 🟢 | Units | 0.18.7 |  | Units (v0.18.6): files are in mm like Alias. Export writes mm using the scene's Unit Scale (1 Blender unit = 1000 x Unit Scale mm: 1000 mm in a default scene, 1 mm with Unit Scale 0.001). Import converts the file's unit (IGES flags 1-11 and named units, STEP SI prefixes, ... |
-| 🟧 | Speed on large models | 0.301.0 |  | Speed on large models: 14 faces take 0.2 s. v0.299.0 (2026-12-12, user report: a 110 MB IGES took 12 minutes to import and every pick froze Blender for about a minute): measured on synthetic scenes in a separate Blender. Picking: each click looked every visible surface's ... |
+| 🟧 | Speed on large models | 0.309.0 |  | Speed on large models: 14 faces take 0.2 s. v0.309.0 (2026-12-13, user request, measured on the user's example IGES files in a background Blender 5.2): reading a 91 MB B-rep file (18299 faces) 230 s -> 21 s (the trim-curve projection onto the surfaces: Newton steps now start ... |
 | 🟢 | Degree under the mouse |  |  | Degree under the mouse: keys 1–9. |
 | 🟢 | Security | 0.89.0 |  | Security (v0.89.0): malformed STEP/IGES files give an error instead of crashing Blender (depth limits for entity references and nesting, counts checked before allocating, no panics on short records or non-ASCII bytes, panics caught in the bridge); the native module is loaded ... |
 | 🟩 | Floating Tool Options | 0.122.0 |  | The options of the last Surfcore tool float in a compact window of their own; changing one re-runs the tool; Trim Control shows there while Trim Surface runs. UI-tested on Surface Offset, Align, Rebuild Surface and Trim Surface. |

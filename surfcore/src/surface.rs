@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Tensor-product NURBS surfaces.
 
-use crate::basis::{basis_derivatives, bezier_knots, binomial, find_span, validate_knots};
+use crate::basis::{basis_derivatives, bezier_knots, binomial, ders_basis_small, find_span, validate_knots, SMALL_DEGREE};
 use crate::curve::NurbsCurve;
 use crate::{Error, Vec3};
 
@@ -189,6 +189,10 @@ impl NurbsSurface {
 
     /// Mixed partial derivatives: `out[k][l]` = d^(k+l) S / du^k dv^l for k + l <= d.
     pub fn derivatives(&self, u: f64, v: f64, d: usize) -> Vec<Vec<Vec3>> {
+        if d <= 2 && self.degree_u <= SMALL_DEGREE && self.degree_v <= SMALL_DEGREE {
+            let s = self.derivs2(u, v, d);
+            return (0..=d).map(|k| (0..=d).map(|l| if k + l <= d { s[k][l] } else { Vec3::ZERO }).collect()).collect();
+        }
         let (p, q) = (self.degree_u, self.degree_v);
         let su = find_span(&self.knots_u, p, self.count_u, u);
         let sv = find_span(&self.knots_v, q, self.count_v, v);
@@ -236,7 +240,75 @@ impl NurbsSurface {
     }
 
     pub fn point(&self, u: f64, v: f64) -> Vec3 {
+        if self.degree_u <= SMALL_DEGREE && self.degree_v <= SMALL_DEGREE {
+            return self.derivs2(u, v, 0)[0][0];
+        }
         self.derivatives(u, v, 0)[0][0]
+    }
+
+    /// Point and partial derivatives up to order `d` (at most 2), `s[k][l]` = d^(k+l) S / du^k dv^l for
+    /// k + l <= d, without allocating (degrees up to SMALL_DEGREE; importing projects millions of points).
+    pub fn derivs2(&self, u: f64, v: f64, d: usize) -> [[Vec3; 3]; 3] {
+        let d = d.min(2);
+        let (p, q) = (self.degree_u, self.degree_v);
+        let su = find_span(&self.knots_u, p, self.count_u, u);
+        let sv = find_span(&self.knots_v, q, self.count_v, v);
+        let mut nu = [[0.0; SMALL_DEGREE + 1]; 3];
+        let mut nv = [[0.0; SMALL_DEGREE + 1]; 3];
+        ders_basis_small(&self.knots_u, p, su, u, d, &mut nu);
+        ders_basis_small(&self.knots_v, q, sv, v, d, &mut nv);
+        let mut a = [[Vec3::ZERO; 3]; 3];
+        let mut w = [[0.0f64; 3]; 3];
+        let rational = self.weights.is_some();
+        for r in 0..=p {
+            let i = su - p + r;
+            for s_ in 0..=q {
+                let j = sv - q + s_;
+                let wij = if rational { self.weight(i, j) } else { 1.0 };
+                let pw = self.cp(i, j) * wij;
+                for k in 0..=d {
+                    let bu = nu[k][r];
+                    if bu == 0.0 {
+                        continue;
+                    }
+                    for l in 0..=(d - k) {
+                        let b = bu * nv[l][s_];
+                        if b == 0.0 {
+                            continue;
+                        }
+                        a[k][l] += pw * b;
+                        w[k][l] += b * wij;
+                    }
+                }
+            }
+        }
+        let mut s = [[Vec3::ZERO; 3]; 3];
+        if !rational {
+            for k in 0..=d {
+                for l in 0..=(d - k) {
+                    s[k][l] = a[k][l];
+                }
+            }
+            return s;
+        }
+        for k in 0..=d {
+            for l in 0..=(d - k) {
+                let mut val = a[k][l];
+                for j in 1..=l {
+                    val -= s[k][l - j] * (binomial(l, j) * w[0][j]);
+                }
+                for i in 1..=k {
+                    val -= s[k - i][l] * (binomial(k, i) * w[i][0]);
+                    let mut inner = Vec3::ZERO;
+                    for j in 1..=l {
+                        inner += s[k - i][l - j] * (binomial(l, j) * w[i][j]);
+                    }
+                    val -= inner * binomial(k, i);
+                }
+                s[k][l] = val / w[0][0];
+            }
+        }
+        s
     }
 
     pub fn frame(&self, u: f64, v: f64) -> SurfaceFrame {

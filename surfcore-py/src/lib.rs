@@ -438,11 +438,11 @@ fn read_iges(path: &str) -> PyResult<(Vec<(String, SurfT, Loops, bool, Option<[f
     Ok((faces, curves, m.unit_mm, m.warnings))
 }
 
-type Meta = (usize, i64, bool, Option<[f64; 3]>);
+type Meta = (usize, i64, bool, Option<[f64; 3]>, String);
 
 /// IGES structure as Alias reads it, next to the same faces and curves as read_iges:
 /// (faces, curves, unit_mm, warnings, (face_meta, curve_meta, groups, level_names, shells)).
-/// meta = (DE number, level, hidden, colour); groups = [(name, [DE numbers])], nested ones flattened;
+/// meta = (DE number, level, hidden, colour, colour name); groups = [(name, [DE numbers])], nested ones flattened;
 /// shells = [(name, [DE numbers of their faces])].
 #[pyfunction]
 #[allow(clippy::type_complexity)]
@@ -460,7 +460,7 @@ fn read_iges_structured(
     let m = std::panic::catch_unwind(|| surfcore::iges_read::read_iges(&text))
         .map_err(|_| PyValueError::new_err("the file is malformed (reader failed internally)"))?
         .map_err(err)?;
-    let meta = |x: &surfcore::iges_read::EntityMeta| (x.de, x.level, x.hidden, x.color);
+    let meta = |x: &surfcore::iges_read::EntityMeta| (x.de, x.level, x.hidden, x.color, x.color_name.clone());
     let faces = m.faces.iter().map(|f| (f.label.clone(), from_surface(&f.surface), f.loops.clone(), f.natural, f.color)).collect();
     let curves = m.curves.iter().map(|c| (c.label.clone(), from_curve(&c.curve))).collect();
     let fm = m.faces.iter().map(|f| meta(&f.meta)).collect();
@@ -480,6 +480,106 @@ fn surface_eval(surface: SurfT, uvs: Vec<(f64, f64)>) -> PyResult<(Vec<P3>, Vec<
         nrm.push(d[1][0].cross(d[0][1]).normalized(1e-300).unwrap_or(Vec3::ZERO).to_array());
     }
     Ok((pts, nrm))
+}
+
+/// Trimmed display, first half: the points and edges for Blender's constrained triangulation (the trim loops in
+/// 0..1, thinned and densified, and the inner lattice points inside them). `domain` = (u0, u1, v0, v1); the loop
+/// points may be tuples or lists.
+#[pyfunction]
+fn trim_mesh_prepare(domain: (f64, f64, f64, f64), loops: Vec<Vec<[f64; 2]>>, steps: usize) -> (Vec<(f64, f64)>, Vec<(usize, usize)>) {
+    let loops: Vec<Vec<(f64, f64)>> = loops.into_iter().map(|l| l.into_iter().map(|p| (p[0], p[1])).collect()).collect();
+    surfcore::trimmesh::prepare(domain, &loops, steps.max(1))
+}
+
+/// The bytes of a slice of plain numbers (for numpy.frombuffer on the Python side: no list of Python floats).
+fn raw_bytes<'py, T: Copy>(py: Python<'py>, v: &[T]) -> Bound<'py, pyo3::types::PyBytes> {
+    // SAFETY: T is f64 or u32 here (no padding, any bit pattern valid); the byte view lives only for the copy
+    let b = unsafe { std::slice::from_raw_parts(v.as_ptr() as *const u8, std::mem::size_of_val(v)) };
+    pyo3::types::PyBytes::new(py, b)
+}
+
+/// Trimmed display, second half: from Blender's triangulation output (`vco` its points, `orig` the input points
+/// each came from, `faces`) the mesh inside the trim on the surface, as raw little-endian buffers:
+/// (points f64 xyz, unit normals f64 xyz, triangles u32 abc, uvs f64). A point that came from an input point
+/// takes its exact coordinates (the triangulation's are float32). The triangulation's lists are read item by
+/// item here: a conversion to nested Vecs took longer than the rest.
+#[pyfunction]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn trim_mesh_finish<'py>(
+    py: Python<'py>,
+    surface: SurfT,
+    domain: (f64, f64, f64, f64),
+    loops: Vec<Vec<[f64; 2]>>,
+    steps: usize,
+    verts2d: Vec<(f64, f64)>,
+    vco: Bound<'py, PyAny>,
+    orig: Bound<'py, PyAny>,
+    faces: Bound<'py, PyAny>,
+) -> PyResult<(Bound<'py, pyo3::types::PyBytes>, Bound<'py, pyo3::types::PyBytes>, Bound<'py, pyo3::types::PyBytes>, Bound<'py, pyo3::types::PyBytes>)> {
+    let s = to_surface(surface)?;
+    let loops: Vec<Vec<(f64, f64)>> = loops.into_iter().map(|l| l.into_iter().map(|p| (p[0], p[1])).collect()).collect();
+    let n = vco.len()?;
+    let no = orig.len()?;
+    let mut v = Vec::with_capacity(n);
+    for i in 0..n {
+        let from = if i < no {
+            let o = orig.get_item(i)?;
+            if o.len()? > 0 { Some(o.get_item(0)?.extract::<usize>()?) } else { None }
+        } else {
+            None
+        };
+        v.push(match from {
+            Some(k) if k < verts2d.len() => verts2d[k],
+            _ => {
+                let q = vco.get_item(i)?;
+                (q.get_item(0)?.extract::<f64>()?, q.get_item(1)?.extract::<f64>()?)
+            }
+        });
+    }
+    let nf = faces.len()?;
+    let mut tris: Vec<[usize; 3]> = Vec::with_capacity(nf);
+    for i in 0..nf {
+        let f = faces.get_item(i)?;
+        if f.len()? == 3 {
+            tris.push([f.get_item(0)?.extract()?, f.get_item(1)?.extract()?, f.get_item(2)?.extract()?]);
+        }
+    }
+    let (pts, nrm, t, uvs) = surfcore::trimmesh::finish(&s, domain, &loops, steps.max(1), &v, &tris);
+    let pf: Vec<f64> = pts.iter().flat_map(|p| p.to_array()).collect();
+    let nf: Vec<f64> = nrm.iter().flat_map(|p| p.to_array()).collect();
+    let tf: Vec<u32> = t.iter().flat_map(|t| [t[0] as u32, t[1] as u32, t[2] as u32]).collect();
+    let uf: Vec<f64> = uvs.iter().flat_map(|q| [q.0, q.1]).collect();
+    Ok((raw_bytes(py, &pf), raw_bytes(py, &nf), raw_bytes(py, &tf), raw_bytes(py, &uf)))
+}
+
+/// The trim loops as the JSON the add-on stores (`{"loops": [[[u, v], ...], ...]}`), written here: Python's json
+/// took seconds on an import. Every number in the shortest form that reads back exactly; a value that is not
+/// finite is written as Python's json writes it (NaN, Infinity).
+#[pyfunction]
+fn loops_json(loops: Vec<Vec<[f64; 2]>>) -> String {
+    use std::fmt::Write;
+    let num = |out: &mut String, x: f64| {
+        if x.is_finite() {
+            let _ = write!(out, "{x:?}");
+        } else {
+            out.push_str(if x.is_nan() { "NaN" } else if x > 0.0 { "Infinity" } else { "-Infinity" });
+        }
+    };
+    let mut out = String::with_capacity(16 + 40 * loops.iter().map(|l| l.len()).sum::<usize>());
+    out.push_str("{\"loops\": [");
+    for (i, lp) in loops.iter().enumerate() {
+        out.push_str(if i > 0 { ", [" } else { "[" });
+        for (j, p) in lp.iter().enumerate() {
+            out.push_str(if j > 0 { ", [" } else { "[" });
+            num(&mut out, p[0]);
+            out.push_str(", ");
+            num(&mut out, p[1]);
+            out.push(']');
+        }
+        out.push(']');
+    }
+    out.push_str("]}");
+    out
 }
 
 /// Partial derivatives of a surface at (u, v): result[i][j] = d^(i+j) S / du^i dv^j for i + j <= order.
@@ -928,6 +1028,9 @@ fn surfcore_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(read_iges, m)?)?;
     m.add_function(wrap_pyfunction!(read_iges_structured, m)?)?;
     m.add_function(wrap_pyfunction!(surface_eval, m)?)?;
+    m.add_function(wrap_pyfunction!(trim_mesh_prepare, m)?)?;
+    m.add_function(wrap_pyfunction!(loops_json, m)?)?;
+    m.add_function(wrap_pyfunction!(trim_mesh_finish, m)?)?;
     m.add_function(wrap_pyfunction!(surface_derivs, m)?)?;
     m.add_function(wrap_pyfunction!(face_contacts, m)?)?;
     m.add_function(wrap_pyfunction!(ellipse_periodic, m)?)?;

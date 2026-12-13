@@ -96,7 +96,8 @@ fn measure(s: &NurbsSurface, m: &NurbsSurface) -> (f64, f64, f64) {
         let dm = m.derivatives(mu, mv, 2);
         let nm = dm[1][0].cross(dm[0][1]).normalized(1e-300).unwrap();
         let ns = d[1][0].cross(d[0][1]).normalized(1e-300).unwrap();
-        ang = ang.max(ns.dot(nm).abs().clamp(-1.0, 1.0).acos().to_degrees());
+        // atan2 of |cross| and |dot|: acos of a dot product near 1 cannot resolve less than ~1e-6 degrees
+        ang = ang.max(ns.cross(nm).norm().atan2(ns.dot(nm).abs()).to_degrees());
         // normal curvature in the slave's cross direction, on both
         let t = d[1][0];
         let ks = d[2][0].dot(ns) / t.norm2();
