@@ -6,29 +6,29 @@ with Shading Off or another diagnostic shade).
 Alias' workflow: pick the surfaces, Accept (Enter), pick the meshes or surfaces to measure to, Go (Enter).
 Options as Alias 2027 (help page; prefs DeviationMap, lengths there in cm): Acceptable Distance 1 mm (green
 within it), Ramp Distance 10 mm (the ramp's end; farther is a solid colour), Absolute Value Ramp off (signed:
-the side of the reference's normal is positive), Use Bands off (blended colours). The ramp: green within the
-Acceptable Distance, over yellow and orange to red on the positive side, over cyan and blue to purple on the
-negative side; the legend is drawn at the left of the view.
+the side of the reference's normal is positive), Use Bands off (blended colours). Colours measured in Alias
+2027.1 (2026-12-13): green within the Acceptable Distance; beyond it yellow (255, 255, 0) to red on the positive
+side, blue (0, 0, 255) to magenta on the negative side, linear up to the Ramp Distance and the end colour beyond;
+Absolute Value Ramp: yellow to red for both sides; Use Bands: three bands per side (yellow / orange (255, 127, 0)
+/ red, blue / violet (127, 0, 255) / magenta). Alias draws no legend; the sidebar box shows min and max.
 Not built: meshes as the coloured set (Alias' Mesh button: mesh to mesh).
 """
 import json
-import math
 
-import blf
 import bpy
-import gpu
 import numpy as np
-from bpy.props import BoolProperty, EnumProperty, StringProperty
-from gpu_extras.batch import batch_for_shader
+from bpy.props import BoolProperty, StringProperty
 
 COLOR_ATTR = "sc_deviation"
 MAT_NAME = "Surfcore Deviation"
 VIEW_KEY = "sc_devmap_view"
-BANDS = 5                                  # bands per side with Use Bands
-# sRGB 0..255 from the centre (acceptable) outwards
-POS = [(0, 255, 0), (255, 255, 0), (255, 128, 0), (255, 0, 0)]
-NEG = [(0, 255, 0), (0, 255, 255), (0, 0, 255), (160, 0, 255)]
-STATE = {"timer": False, "handle": None, "stats": None}
+BANDS = 3                                  # bands per side with Use Bands (Alias 2027: three)
+# sRGB 0..255, measured in Alias 2027: green within the Acceptable Distance; beyond it a linear ramp from the
+# first colour (just past Acceptable) to the second (at Ramp Distance and beyond)
+GREEN = (0, 255, 0)
+POS = [(255, 255, 0), (255, 0, 0)]         # the reference's normal side: yellow .. red
+NEG = [(0, 0, 255), (255, 0, 255)]         # the other side: blue .. magenta
+STATE = {"timer": False, "stats": None}
 
 
 def _sc():
@@ -50,19 +50,21 @@ def _ramp(stops, t, linear=True):
 
 
 def colours(d, acceptable, ramp, absolute=False, bands=False, linear=True):
-    """Colours of signed distances d (scene units)."""
+    """Colours of signed distances d (scene units), as Alias 2027 draws them: green up to the Acceptable Distance;
+    then t = (|d| - acceptable) / (ramp - acceptable) clipped to 0..1 on the ramp yellow -> red (positive: the
+    reference's normal side) or blue -> magenta (negative); Absolute Value Ramp: the positive ramp for both; Use
+    Bands: three solid bands per side (the ramp's colours at t = 0, 1/2, 1)."""
     d = np.asarray(d, dtype=float)
     a = np.abs(d)
     span = max(ramp - acceptable, 1e-30)
     t = np.clip((a - acceptable) / span, 0.0, 1.0)
     if bands:
-        t = np.where(a <= acceptable, 0.0, np.minimum(np.floor(t * BANDS) + 1, BANDS) / BANDS)
-    t = np.where(a <= acceptable, 0.0, np.maximum(t, 1e-6))
+        t = np.minimum(np.floor(t * BANDS), BANDS - 1) / (BANDS - 1)
     pos = _ramp(POS, t, linear)
-    if absolute:
-        return pos
-    neg = _ramp(NEG, t, linear)
-    return np.where((d < 0)[:, None], neg, pos)
+    neg = pos if absolute else _ramp(NEG, t, linear)
+    out = np.where((d < 0)[:, None], neg, pos)
+    green = _lin(np.array([GREEN]))[0] if linear else np.array(GREEN, dtype=float) / 255.0
+    return np.where((a <= acceptable)[:, None], green[None, :], out)
 
 
 # --------------------------------------------------------------------------- settings and sets
@@ -417,68 +419,11 @@ def draw_control(layout, context):
     box.prop(scene, "surfcore_devmap_bands")
     colour, reference = sets(scene)
     box.label(text=f"{len(colour)} surface(s) to {len(reference)} reference(s)")
-
-
-# --------------------------------------------------------------------------- the ramp in the view
-
-def ramp_labels(scene):
-    from .units import mm_per_unit
-    mm = mm_per_unit(scene)
-    r, a = scene.surfcore_devmap_ramp * mm, scene.surfcore_devmap_acceptable * mm
-    if scene.surfcore_devmap_absolute:
-        return [(0.0, f"{r:.4g}"), (1 - a / r if r else 1.0, f"{a:.4g}"), (1.0, "0")]
-    return [(0.0, f"{r:.4g}"), (0.5 - 0.5 * a / r if r else 0.5, f"{a:.4g}"), (0.5, "0"),
-            (0.5 + 0.5 * a / r if r else 0.5, f"-{a:.4g}"), (1.0, f"-{r:.4g}")]
-
-
-def draw_ramp():
-    ctx = bpy.context
-    scene = ctx.scene
-    if not getattr(scene, "surfcore_devmap", False):
-        return
-    region = ctx.region
-    ui = ctx.preferences.system.ui_scale
-    tools = next((r for r in ctx.area.regions if r.type == 'TOOLS'), None)
-    left = (tools.width if tools is not None and tools.width > 1 else 0) + 10 * ui
-    x0, w = left + 4 * ui, 22 * ui
-    top, bottom = region.height - 130 * ui, 50 * ui
-    if top - bottom < 120 * ui:
-        return
-    from .units import mm_per_unit
-    mm = mm_per_unit(scene)
-    r = scene.surfcore_devmap_ramp
-    n = 96
-    verts, cols, idx = [], [], []
-    for k in range(n + 1):
-        s = k / n                                            # 0 top .. 1 bottom
-        d = r * (1 - s) if scene.surfcore_devmap_absolute else r * (1 - 2 * s)
-        c = colours([d * 1.0000001 if abs(d) > 0 else 0.0], scene.surfcore_devmap_acceptable, r,
-                    scene.surfcore_devmap_absolute, scene.surfcore_devmap_bands, linear=False)[0]
-        y = top - (top - bottom) * s
-        verts += [(x0, y), (x0 + w, y)]
-        cols += [(*c, 1.0), (*c, 1.0)]
-        if k:
-            a = 2 * (k - 1)
-            idx += [(a, a + 1, a + 3), (a, a + 3, a + 2)]
-    sh = gpu.shader.from_builtin('SMOOTH_COLOR')
-    gpu.state.blend_set('ALPHA')
-    batch_for_shader(sh, 'TRIS', {"pos": verts, "color": cols}, indices=idx).draw(sh)
-    gpu.state.blend_set('NONE')
-    font = 0
-    blf.size(font, 11 * ui)
-    blf.color(font, 0.92, 0.92, 0.92, 1.0)
-    blf.position(font, left, top + 26 * ui, 0)
-    blf.draw(font, "Deviation Map")
-    blf.position(font, left, top + 12 * ui, 0)
-    blf.draw(font, "Distance [mm]")
-    for s, text in ramp_labels(scene):
-        y = top - (top - bottom) * s
-        blf.position(font, x0 + w + 6 * ui, y - 4 * ui, 0)
-        blf.draw(font, text)
     st = STATE["stats"]
     if st is not None:
-        blf.position(font, left, bottom - 16 * ui, 0)
-        blf.draw(font, f"min {st[0] * mm:.4g}  max {st[1] * mm:.4g}")
+        from .units import mm_per_unit
+        mm = mm_per_unit(scene)
+        box.label(text=f"min {st[0] * mm:.4g} mm, max {st[1] * mm:.4g} mm")
 
 
 def register():
@@ -499,13 +444,9 @@ def register():
                                               description="Ignore the direction: show only the size of the deviation")
     S.surfcore_devmap_bands = BoolProperty(name="Use Bands", default=False, update=on_settings,
                                            description="Solid bands of colour instead of a blend")
-    STATE["handle"] = bpy.types.SpaceView3D.draw_handler_add(draw_ramp, (), 'WINDOW', 'POST_PIXEL')
 
 
 def unregister():
-    if STATE["handle"] is not None:
-        bpy.types.SpaceView3D.draw_handler_remove(STATE["handle"], 'WINDOW')
-        STATE["handle"] = None
     for p in ("surfcore_devmap", "surfcore_devmap_sets", "surfcore_devmap_acceptable", "surfcore_devmap_ramp",
               "surfcore_devmap_absolute", "surfcore_devmap_bands"):
         if hasattr(bpy.types.Scene, p):

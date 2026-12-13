@@ -690,8 +690,11 @@ def _prepare(cls):
             return {'CANCELLED'}
         first = getattr(self, "_sc_first", None)
         if first is not None:                   # the second step: the next picked object completes the input
-            if ctrl_click_adds(context, event):
-                _redraw_views(context)
+            handled = ctrl_click_adds(context, event)
+            if handled:                         # the pick is made: Blender's own select must not run too
+                _redraw_views(context)          # (it replaced the selection with the display child, 2026-12-13)
+            if _box_pick[0] and (event.value == 'RELEASE' or event.type == 'MOUSEMOVE'):
+                _box_done(context)              # a box drag adds its objects, as in the first step
             take = getattr(self, "sc_second_take", None)     # a second set (Alias: Accept, the set, Go)
             if take is None:
                 for o in context.selected_objects:
@@ -711,7 +714,7 @@ def _prepare(cls):
                         return self.execute(context)
                 self.report({'INFO'}, f"{self.bl_label}: {self._sc_then}")
                 return {'RUNNING_MODAL'}
-            return {'PASS_THROUGH'}
+            return {'RUNNING_MODAL'} if handled else {'PASS_THROUGH'}
         if ctrl_click_adds(context, event):
             set_status(context, prompt_text(self.bl_label, idn, context))
             _redraw_views(context)

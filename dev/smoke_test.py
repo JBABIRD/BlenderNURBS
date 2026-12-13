@@ -8473,7 +8473,12 @@ def t_check_model():
     Tangent Discontinuity, Short Edges 0.1 mm; Report Errors) on picked test surfaces: the exact copy, a double knot,
     a triple knot with a 30 deg fold, a 0.05 mm patch with 4 short edges; Report All lists every object (the original
     marked); G0 / G1 between surfaces 0.05 mm apart / meeting at 10 deg (P / T marks), a reversed neighbour flagged
-    Flipped Normal; Duplicates Within Tolerance; curves: Non-Planar and Maximum Degree; Pick Copies; Export Text."""
+    Flipped Normal; Duplicates Within Tolerance; curves: Non-Planar and Maximum Degree; Pick Copies; Export Text.
+    Compared in Alias 2027.1 (2026-12-13) on the same surfaces: default rows b Copies X, c / d Multiple Knots
+    'u=1, v=0', d Int Tan Discont X, e Short Edges 4; 9 topologies; G1 without custom tolerances: only h / i (the
+    0.05 mm gap stays two topologies with the 0.01 mm construction tolerance); Use Custom Tolerances (Topology
+    Distance 0.2 mm): f / g G0, h / i G1, 8 topologies. Alias flagged no flipped surface in any test (pairs, a 3 x 3
+    grid, a box, a stitched shell); Surfcore keeps flagging the reversed neighbour."""
     cm = sys.modules[M + ".checkmodel"]
     wm = ctx.window_manager
     obs, res, bad = [], {}, []
@@ -8493,7 +8498,16 @@ def t_check_model():
         return surf(name, 4, 4, K4, K4, f)
 
     def rows():
-        return {r.obj[len("SMOKE_cm_"):]: json.loads(r.vals) for r in wm.surfcore_check_rows}
+        out = {}
+        for r in wm.surfcore_check_rows:
+            v = json.loads(r.vals)
+            v.pop(cm.TOPO, None)
+            out[r.obj[len("SMOKE_cm_"):]] = v
+        return out
+
+    def topologies():
+        m = re.search(r"(\d+) topologies found", wm.surfcore_check_summary)
+        return int(m.group(1)) if m else None
 
     def run(**kw):
         pick(surfs if kw.get("check_type", "SURFACES") != "CURVES" else crvs)
@@ -8525,17 +8539,22 @@ def t_check_model():
 
         got = run()
         res["default"] = got
-        want = {"b": {"copies": "copy of SMOKE_cm_a"}, "c": {"multiknot": "1"},
-                "d": {"multiknot": "1", "tandisc": "1"}, "e": {"short": "4"}}
+        want = {"b": {"copies": "X"}, "c": {"multiknot": "u=1, v=0"},
+                "d": {"multiknot": "u=1, v=0", "tandisc": "X"}, "e": {"short": "4"}}
         if got != want:
             bad.append("default rows")
+        res["topologies"] = topologies()
+        names = [r.obj for r in wm.surfcore_check_rows]
+        shown = [cm.shown_name(r.obj, json.loads(r.vals)) for r in wm.surfcore_check_rows]
+        if res["topologies"] != 9 or not all(t.endswith(": " + n) for t, n in zip(shown, names)):
+            bad.append("topologies")
         cols = json.loads(wm.surfcore_check_cols)
         res["cols"] = cols
         if cols != ["copies", "short", "multiknot", "tandisc"]:
             bad.append("default columns")
         head = cm.results_text(wm).splitlines()[0]
         res["export"] = head
-        if head != "Object|Copies|Short Edges|Multiple Knots|Tangent Discontinuity":
+        if head != "Name|Copies|Short Edges 0.1000 mm|Multiple Knots|Int Tan Discont":
             bad.append("export header")
         bpy.ops.surfcore.check_model_pick(what="COPIES")
         res["pick copies"] = sorted(o.name for o in ctx.selected_objects if not o.get("sc_display"))
@@ -8550,13 +8569,18 @@ def t_check_model():
         got = run(g1=True, geometric_normals=True, duplicates="OFF", multi_knots=False, tangent_discont=False,
                   short_edges=False)
         res["continuity"] = got
-        res["letters"] = sorted({l for _p, l in cm.STATE["labels"]})
         flip = [n for n, v in got.items() if v.get("flipped")]
-        if got.get("f", {}).get("g0") != "X" or got.get("g", {}).get("g0") != "X" or \
-                got.get("h", {}).get("g1") != "X" or got.get("i", {}).get("g1") != "X" or flip != ["k"] or \
-                res["letters"] != ["P", "T"] or len(cm.STATE["arrows"]) != 1 or \
-                set(got) != {"f", "g", "h", "i", "k"}:
+        if got.get("h", {}).get("g1") != "X" or got.get("i", {}).get("g1") != "X" or flip != ["k"] or \
+                len(cm.STATE["arrows"]) != 1 or set(got) != {"h", "i", "k"}:
             bad.append("continuity / normals")
+
+        got = run(g0=True, g1=True, g2=True, custom_tol=True, duplicates="OFF", multi_knots=False,
+                  tangent_discont=False, short_edges=False)
+        res["custom"] = (got, topologies())
+        res["letters"] = sorted({l for _p, l in cm.STATE["labels"]})
+        if got != {"f": {"g0": "X"}, "g": {"g0": "X"}, "h": {"g1": "X"}, "i": {"g1": "X"}} or \
+                res["letters"] != ["P", "T"] or topologies() != 8:
+            bad.append("custom tolerances")
 
         got = run(duplicates="TOLERANCE", multi_knots=False, tangent_discont=False, short_edges=False)
         res["tolerance"] = got
@@ -8694,9 +8718,25 @@ def t_deviation_map():
         if not np.allclose(dm.colours([-30.0, 30.0], 1, 10), [end, dm.colours([30.0], 1, 10)[0]]) or \
                 np.allclose(end, dm.colours([30.0], 1, 10)[0]):
             bad.append("ramp ends")
-        bands = dm.colours([5.5], 1, 10, bands=True)[0]
-        if not np.allclose(bands, dm.colours([1 + 0.6 * 9], 1, 10)[0], atol=1e-6):
+        def srgb(d, **kw):
+            return [tuple(int(round(v * 255)) for v in c) for c in dm.colours(d, 1, 10, linear=False, **kw)]
+        # pixels read in Alias 2027.1 (2026-12-13) on the same plates (tilt 0.1 / -0.3): blue (R rises) to magenta
+        # below the reference, yellow (G falls) to red above, solid ends beyond 10 mm
+        alias = {-1.493: (14, 0, 255), -4.975: (112, 0, 255), -9.851: (250, 0, 255), 1.437: (255, 242, 0),
+                 5.747: (255, 120, 0), 8.62: (255, 39, 0), 14.367: (255, 0, 0), -20.0: (255, 0, 255),
+                 0.575: (0, 255, 0), -0.9: (0, 255, 0)}
+        got = dict(zip(alias, srgb(list(alias))))
+        res["alias colours"] = {k: v for k, v in got.items() if max(abs(a - b) for a, b in zip(v, alias[k])) > 1}
+        if res["alias colours"]:
+            bad.append("alias colours")
+        bands = srgb([3.0, 5.5, 8.0, -3.0, -5.5, -8.0, 0.5], bands=True)
+        res["bands"] = bands
+        if bands != [(255, 255, 0), (255, 128, 0), (255, 0, 0), (0, 0, 255), (128, 0, 255), (255, 0, 255),
+                     (0, 255, 0)]:
             bad.append("bands")
+        absw = [(255, 142, 0), (255, 198, 0)]                 # Alias, Absolute Value Ramp (d = -4.975, -2.985)
+        if any(max(abs(a - b) for a, b in zip(g, w)) > 1 for g, w in zip(srgb([-4.975, -2.985], absolute=True), absw)):
+            bad.append("absolute colours")
         scene.surfcore_devmap_absolute = True
         st = dm.STATE["stats"]
         res["absolute"] = tuple(round(v / k, 3) for v in st[:2])

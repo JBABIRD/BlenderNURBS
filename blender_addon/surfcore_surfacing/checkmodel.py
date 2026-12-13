@@ -31,7 +31,8 @@ import numpy as np
 from bpy.props import (BoolProperty, CollectionProperty, EnumProperty, FloatProperty, IntProperty,
                        StringProperty)
 
-STATE = {"lines": [], "labels": [], "arrows": [], "hl": [], "h_view": None, "h_pixel": None}
+STATE = {"lines": [], "labels": [], "arrows": [], "hl": [], "h_view": None, "h_pixel": None, "sub": {}}
+TOPO = "_topo"                # row value key: the object's topology group (shown before its name, as Alias)
 
 # (key, Alias' column title)
 COLS = [("copies", "Copies"), ("embedded", "Embedded In"), ("toldup", "Tolerance Duplicates"),
@@ -40,7 +41,7 @@ COLS = [("copies", "Copies"), ("embedded", "Embedded In"), ("toldup", "Tolerance
         ("degree", "Degree"), ("selfx", "Self-Intersecting"), ("trimx", "Trim Bndy Intersect"),
         ("nonplanar", "Non-Planar Curve"), ("flipped", "Flipped Normal"), ("rational", "Rational"),
         ("periodic", "Periodic"), ("multitrim", "Multiple Trim Regions"), ("multiknot", "Multiple Knots"),
-        ("tandisc", "Tangent Discontinuity"), ("degenerate", "Degenerate")]
+        ("tandisc", "Int Tan Discont"), ("degenerate", "Degenerate")]
 TITLE = dict(COLS)
 MARK = "X"
 YELLOW = (1.0, 0.9, 0.1, 1.0)
@@ -628,13 +629,18 @@ class SURFCORE_OT_check_model(bpy.types.Operator):
         elif self.duplicates == "TOLERANCE":
             self._tolerance_duplicates(geo, res)
         g0 = self.g0 or self.g1 or self.g2
+        contacts, topo = self._topology(scene, geo)
         if g0 or self.visual_normals or self.geometric_normals:
-            self._contacts(scene, geo, res, g0, lines, labels, arrows)
+            self._contacts(scene, geo, res, g0, lines, labels, arrows, contacts)
 
         failed = {n for n, r in res.items() if any(not is_original(v) for v in r.values())}
+        for n, k in topo.items():
+            res[n][TOPO] = k
         rows = [(n, r) for n, r in res.items() if n in failed or self.report_mode == "ALL"]
+        groups = len(set(topo.values()))
+        STATE["sub"] = self._subtitles(scene)
         fill_results(context, rows, self._active_cols(), f"{len(geo)} objects checked, "
-                     f"{len(failed)} with problems")
+                     f"{len(failed)} with problems" + (f", {groups} topologies found" if topo else ""))
         STATE["lines"], STATE["labels"], STATE["arrows"], STATE["hl"] = lines, labels, arrows, []
         _redraw(context)
         bad = len(failed)
@@ -669,13 +675,11 @@ class SURFCORE_OT_check_model(bpy.types.Operator):
             if self.multi_trim and loops and sum(1 for d in loops_depth(loops) if d % 2 == 0) > 1:
                 r["multitrim"] = MARK
             if self.multi_knots:
-                n = sum(1 for k, d in dirs for _v, m in knot_groups(k, d, multi_tol) if m >= 2)
-                if n:
-                    r["multiknot"] = str(n)
-            if self.tangent_discont:
-                n = tangent_breaks_surface(S, multi_tol, ang_tol)
-                if n:
-                    r["tandisc"] = str(n)
+                nu, nv = (sum(1 for _v, m in knot_groups(k, d, multi_tol) if m >= 2) for k, d in dirs)
+                if nu or nv:
+                    r["multiknot"] = f"u={nu}, v={nv}"
+            if self.tangent_discont and tangent_breaks_surface(S, multi_tol, ang_tol):
+                r["tandisc"] = MARK
             if self.max_degree_on and max(S[0], S[1]) > self.max_degree:
                 r["degree"] = f"{S[0]} x {S[1]}"
             if self.max_spans_on:
@@ -733,10 +737,8 @@ class SURFCORE_OT_check_model(bpy.types.Operator):
                 n = sum(1 for _v, m in knot_groups(knots, deg, multi_tol) if m >= 2)
                 if n:
                     r["multiknot"] = str(n)
-            if self.tangent_discont:
-                n = tangent_breaks_curve(crv, multi_tol, ang_tol)
-                if n:
-                    r["tandisc"] = str(n)
+            if self.tangent_discont and tangent_breaks_curve(crv, multi_tol, ang_tol):
+                r["tandisc"] = MARK
             if self.max_degree_on and deg > self.max_degree:
                 r["degree"] = str(deg)
             if self.max_spans_on and len(_span_bounds(knots, deg)) - 1 > self.max_spans:
@@ -799,7 +801,7 @@ class SURFCORE_OT_check_model(bpy.types.Operator):
             if self.report_mode == "ALL":
                 res[names[0]]["copies"] = "Original"
             for n in names[1:]:
-                res[n]["copies"] = f"copy of {names[0]}"
+                res[n]["copies"] = MARK
 
     def _tolerance_duplicates(self, geo, res):
         from .diagnose import surface_samples
@@ -863,23 +865,71 @@ class SURFCORE_OT_check_model(bpy.types.Operator):
             if self.report_mode == "ALL":
                 res[grp[0]]["toldup"] = f"{k}: original"
 
-    # ---- continuity and normals between adjacent surfaces
+    # ---- topology, continuity and normals between adjacent surfaces
 
-    def _contacts(self, scene, geo, res, g0, lines, labels, arrows):
+    def _near(self, scene):
+        """Edges closer than this are joined into one topology: the construction tolerance (Position), or the
+        Topology Distance with Use Custom Tolerances (Alias 2027.1: 0.05 / 0.1 mm gaps stay apart with the 0.01 mm
+        construction tolerance, and are joined and reported as G0 with custom tolerances and 0.2 mm)."""
+        tol0 = self.tol_g0 if self.custom_tol else scene.surfcore_tol_position
+        return max(self.topology, tol0) if self.custom_tol else tol0
+
+    def _topology(self, scene, geo):
+        """The surfaces' contacts (sc.face_contacts) and topology group numbers (connected surfaces; Alias shows
+        them as 'N: name' and reports 'N topologies found')."""
+        names = [n for n in sorted(geo) if geo[n][0] == "S"]
+        if not names:
+            return [], {}
+        contacts = []
+        if len(names) > 1:
+            from .surfedit import natural_loop
+            faces = [(geo[n][1], geo[n][2] or [natural_loop(geo[n][1])]) for n in names]   # untrimmed: natural loop
+            contacts = [(names[a], names[b]) for a, b, *_r in _sc().face_contacts(faces, self._near(scene))]
+        up = {n: n for n in names}
+
+        def root(n):
+            while up[n] != n:
+                up[n] = up[up[n]]
+                n = up[n]
+            return n
+        for x, y in contacts:
+            rx, ry = root(x), root(y)
+            if rx != ry:
+                up[max(rx, ry)] = min(rx, ry)
+        first = {}
+        for n in names:
+            first.setdefault(root(n), len(first))
+        return contacts, {n: first[root(n)] for n in names}
+
+    def _subtitles(self, scene):
+        """Alias' column headers show the tolerance under the title."""
+        from .units import mm_per_unit
+        mm = mm_per_unit(scene)
+        sub = {}
+        if self.g0 or self.g1 or self.g2:
+            sub["g0"] = f"{(self.tol_g0 if self.custom_tol else scene.surfcore_tol_position) * mm:.4f} mm"
+            sub["g1"] = f"{self.tol_g1 if self.custom_tol else scene.surfcore_tol_angle:.4f} deg"
+            sub["g2"] = f"{self.tol_g2 if self.custom_tol else scene.surfcore_tol_curv / 100.0:.4f}"
+        for key, on, v in (("short", self.short_edges, self.short_tol), ("tiny", self.tiny_spans, self.tiny_tol),
+                           ("minr", self.min_radius, self.min_radius_tol),
+                           ("trimx", self.trim_intersect, self.trim_intersect_tol),
+                           ("toldup", self.duplicates == "TOLERANCE", self.dup_tol)):
+            if on:
+                sub[key] = f"{v * mm:.4f} mm"
+        return sub
+
+    def _contacts(self, scene, geo, res, g0, lines, labels, arrows, contacts):
         from .diagnose import boundary_uv, match_runs, SURF_CHECKS
         sc = _sc()
         names = [n for n in sorted(geo) if geo[n][0] == "S"]
         if len(names) < 2:
             return
-        from .surfedit import natural_loop
-        faces = [(geo[n][1], geo[n][2] or [natural_loop(geo[n][1])]) for n in names]   # untrimmed: its natural loop
         tol0 = self.tol_g0 if self.custom_tol else scene.surfcore_tol_position
         tol1 = self.tol_g1 if self.custom_tol else scene.surfcore_tol_angle
         tol2 = self.tol_g2 if self.custom_tol else scene.surfcore_tol_curv / 100.0
-        near = max(self.topology, tol0)
+        near = self._near(scene)
         links = {n: [] for n in names}            # neighbour, same orientation
-        for a, b, _gap, _ang, _len in sc.face_contacts(faces, near):
-            x, y = names[a], names[b]
+        for x, y in contacts:
             best = None
             for p, q in ((x, y), (y, x)):
                 Sp, lp = geo[p][1], geo[p][2]
@@ -952,10 +1002,16 @@ def _sort_items(_self, context):
     return _SORT_ITEMS
 
 
+def shown_name(name, vals):
+    """The row's name as Alias shows it: 'topology group: name' for surfaces."""
+    k = vals.get(TOPO)
+    return name if k is None else f"{k}: {name}"
+
+
 def _sort_key(col):
     def key(item):
         if col == "NAME":
-            return (0, 0.0, item[0])
+            return (0, 0.0, shown_name(item[0], item[1]))
         v = item[1].get(col.lower(), "")
         if v == "":
             return (2, 0.0, item[0])
@@ -1042,8 +1098,9 @@ class SURFCORE_UL_check_rows(bpy.types.UIList):
         row = layout.row(align=True)
         row.prop(item, "sel", text="", emboss=False,
                  icon='CHECKBOX_HLT' if item.sel else 'CHECKBOX_DEHLT')
-        row.label(text=item.obj)
-        row.label(text=row_text(json.loads(item.vals or "{}"), cols))
+        vals = json.loads(item.vals or "{}")
+        row.label(text=shown_name(item.obj, vals))
+        row.label(text=row_text(vals, cols))
 
 
 class SURFCORE_OT_check_model_pick(bpy.types.Operator):
@@ -1108,10 +1165,11 @@ class SURFCORE_OT_check_model_export(bpy.types.Operator):
 
 def results_text(wm):
     cols = json.loads(wm.surfcore_check_cols or "[]")
-    out = ["|".join(["Object"] + [TITLE[k] for k in cols])]
+    sub = STATE["sub"]
+    out = ["|".join(["Name"] + [f"{TITLE[k]} {sub[k]}" if k in sub else TITLE[k] for k in cols])]
     for r in wm.surfcore_check_rows:
         v = json.loads(r.vals or "{}")
-        out.append("|".join([r.obj] + [v.get(k, "") for k in cols]))
+        out.append("|".join([shown_name(r.obj, v)] + [v.get(k, "") for k in cols]))
     return "\n".join(out) + "\n"
 
 
@@ -1144,6 +1202,10 @@ def draw_control(layout, context):
     head.label(text="Check Model Results", icon='VIEWZOOM')
     head.operator("surfcore.check_model_close", text="", icon='X', emboss=False)
     box.label(text=wm.surfcore_check_summary)
+    sub = STATE["sub"]
+    tols = [f"{TITLE[k]} {sub[k]}" for k in json.loads(wm.surfcore_check_cols or "[]") if k in sub]
+    if tols:
+        box.label(text=", ".join(tols))
     row = box.row(align=True)
     row.prop(wm, "surfcore_check_sort", text="Sort")
     row.prop(wm, "surfcore_check_reverse", text="", icon='SORT_DESC' if wm.surfcore_check_reverse else 'SORT_ASC')
