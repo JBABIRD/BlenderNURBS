@@ -312,7 +312,20 @@ def _redraw():
 
 def _changed(self, context):
     invalidate()
+    _clip(context)
     _redraw()
+
+
+def _clip(context=None):
+    """The Visual Clip group: the views follow the section plane (visualclip.apply)."""
+    try:
+        from . import visualclip
+        scene = (context or bpy.context).scene
+        if scene.surfcore_dynsec.vclip or any(rv.use_clip_planes and visualclip.ours(rv)
+                                              for _a, rv in visualclip._views()):
+            visualclip.apply(scene)
+    except (AttributeError, ReferenceError) as e:
+        print(f"surfcore: dynamic section visual clip: {e!r}")
 
 
 def _comb_lines(ds, secs):
@@ -442,6 +455,7 @@ class SURFCORE_OT_dynamic_section(bpy.types.Operator):
         self.drag = None
         STATE["op"] = self
         invalidate()
+        _clip(context)
         context.window_manager.modal_handler_add(self)
         if context.workspace is not None:
             context.workspace.status_text_set(PROMPT)
@@ -466,6 +480,7 @@ class SURFCORE_OT_dynamic_section(bpy.types.Operator):
             STATE["op"] = None
             if not ds.persistent:
                 ds.shown = False
+            _clip(context)                           # the clip goes with the tool unless Persistent Visual Clip
         if context.workspace is not None:
             context.workspace.status_text_set(None)
         _redraw()
@@ -611,13 +626,17 @@ def draw_control(layout, context):
     """The Dynamic Section Control (Alias' control window), at the top of the Surfacing sidebar while the tool runs or
     persistent sections are shown. True when drawn."""
     ds = getattr(context.scene, "surfcore_dynsec", None)
-    if ds is None or not (STATE["op"] is not None or ds.shown):
+    clip_left = ds is not None and ds.vclip and ds.vclip_persistent
+    if ds is None or not (STATE["op"] is not None or ds.shown or clip_left):
         return False
     L = layout.box()
     L.label(text="Dynamic Section Control", icon='SETTINGS')
     if STATE["op"] is None:
-        L.label(text="Persistent sections shown")
-        L.operator("surfcore.dynamic_section_action", text="Clear").action = "CLEAR"
+        if ds.shown:
+            L.label(text="Persistent sections shown")
+            L.operator("surfcore.dynamic_section_action", text="Clear").action = "CLEAR"
+        if clip_left:
+            L.prop(ds, "vclip", text="Persistent Visual Clip (uncheck: off)")
         return True
     col = L.column(align=True)
     col.label(text="Sections")
@@ -627,6 +646,17 @@ def draw_control(layout, context):
     col.prop(ds, "curv_samples")
     col.prop(ds, "persistent")
     col.prop(ds, "picked_plane")
+    col = L.column(align=True)                     # Alias' Visual Clip group
+    col.label(text="Visual Clip")
+    col.prop(ds, "vclip")
+    sub = col.column(align=True)
+    sub.active = ds.vclip
+    sub.prop(ds, "vclip_flip")
+    sub.prop(ds, "vclip_use_offset")
+    r = sub.row(align=True)
+    r.active = ds.vclip and ds.vclip_use_offset
+    r.prop(ds, "vclip_offset")
+    sub.prop(ds, "vclip_persistent")
     col = L.column(align=True)                     # one value per row, as Alias' control window
     col.label(text="Section Origin")
     col.prop(ds, "tx", text="Translate X")
@@ -666,6 +696,17 @@ class SurfcoreDynSection(bpy.types.PropertyGroup):
     rotate: FloatVectorProperty(name="Rotate", size=3, subtype='EULER', unit='ROTATION', update=_changed,
                                 description="Alias: 0 0 0 (a horizontal plane); X first, then Y, then Z")
     curvature: BoolProperty(name="Curvature", default=False, update=_changed)
+    vclip: BoolProperty(name="Visual Clip", default=False, update=_changed,
+                        description="Alias: off. Clip the views at the section plane: the side the normal points to "
+                                    "stays")
+    vclip_flip: BoolProperty(name="Flip", default=False, update=_changed,
+                             description="Alias: off. Keep the other side of the plane")
+    vclip_use_offset: BoolProperty(name="Clip Offset", default=False, update=_changed,
+                                   description="Alias: off. Show only a slab Clip Offset thick")
+    vclip_offset: _rl("sc_dsec_vclip_offset", 0.1, name="Clip Offset", min=0.0, update=_changed,
+                      description="Alias: 100 mm. The slab's thickness")
+    vclip_persistent: BoolProperty(name="Persistent Visual Clip", default=False, update=_changed,
+                                   description="Alias: off. The clip stays after the tool ends")
     started: BoolProperty(default=False, options={'HIDDEN'})
     shown: BoolProperty(default=False, options={'HIDDEN'}, update=_changed)
     del _rl

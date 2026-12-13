@@ -50,6 +50,13 @@ def _fmt_len(scene, v):
     return f"{v * mm_per_unit(scene):.4f} mm"
 
 
+def closest_label(scene, dist, projected=False):
+    """Alias' Closest Point label: T (True length) or P (Projected) and the distance in mm, 4 decimals
+    (Alias 2027.1: "T52.1345", "P36.0555")."""
+    from .units import mm_per_unit
+    return f"{'P' if projected else 'T'}{dist * mm_per_unit(scene):.4f}"
+
+
 def _new_locator(context, kind, data, label):
     ob = bpy.data.objects.new(f"{TITLE[kind].lower().replace(' ', '_')}_locator", None)
     ob.empty_display_type = 'PLAIN_AXES'
@@ -201,7 +208,7 @@ def make_closest(context, target, q, length="TRUE"):
     p, dist = closest_on(target, q)
     return _new_locator(context, "CLOSEST", {"pts": [list(p), [float(x) for x in q]], "on": target.name,
                                              "length": length},
-                        f"{_fmt_len(context.scene, dist)} to {target.name}")
+                        closest_label(context.scene, dist))
 
 
 def deviation_at(base, u, target):
@@ -968,7 +975,7 @@ def relabel(context, d):
         except (ValueError, RuntimeError):
             return d
         d["pts"][0] = list(p)
-        d["label"] = f"{_fmt_len(context.scene, dist)} to {tgt.name}"
+        d["label"] = closest_label(context.scene, dist)
     elif d["kind"] == "DEVPT" and bpy.data.objects.get(d.get("on", "")) is not None:
         ref = (d.get("refs") or [None])[0]
         base = bpy.data.objects.get(ref["obj"]) if ref else None
@@ -1177,7 +1184,7 @@ def _projected(ob, d, rv3d, scene):
         if len(_proj_cache) > 200:
             _proj_cache.clear()
         hit = _proj_cache[key] = ({**d, "pts": [list(p), d["pts"][1]]},
-                                  f"{_fmt_len(scene, dist)} to {tgt.name} (projected)")
+                                  closest_label(scene, dist, projected=True))
     return hit
 
 

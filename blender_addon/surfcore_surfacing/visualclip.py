@@ -1,19 +1,22 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Evaluate > Visual Clip, after Alias 2027.
 
-Alias' tool clip: "Lets you visually clip the wireframe and shaded model, leaving the sections visible." Its options
-(Dynamic Section Control, alias_check/DIAGNOSTICS_2027.md; defaults from tool_option_defaults.json): Visual Clip off,
-Flip off, Clip Offset off / 10 mm, Capping on; the section plane from Section Origin (Translate, Rotate).
+Alias' tool clip: "Lets you visually clip the wireframe and shaded model, leaving the sections visible." In Alias
+2027.1 it is a group of the Dynamic Section Control (Visual Clip off, Flip off, Clip Offset off / 100 mm (prefs
+mo_dyn_xsec_clip_offset 10 cm), Persistent Visual Clip off; Capping on in the prefs, no switch), cutting at the
+section plane. Compared in Alias 2027.1 (2026-12-13, a plate z = x cut by the horizontal section plane at z = 50):
+the side the plane's normal points to stays, the other side is cut away; Flip keeps the other side; Clip Offset
+keeps only a slab that thick on the kept side (offset 20: 50 < z < 70, flipped 30 < z < 50).
 
-Blender: every 3D view clips at a plane perpendicular to X, Y or Z through Position (RegionView3D clip planes, as
-Alt+B's clipping region, in world space): the side beyond the plane (larger coordinate) is cut away, Flip keeps that
-side instead. With Clip Offset on the cut lies Clip Offset further on, so a band behind the plane stays visible.
-The sections of the visible surfaces at the cut are drawn on top (Capping; trims respected), so the cut outline stays
-visible. Only the view changes, never the geometry.
+Blender: every 3D view clips at the plane (RegionView3D clip planes, as Alt+B's clipping region, in world space; a
+second plane for the slab). Two sources: the Dynamic Section Control's group (its section plane; while the tool runs,
+or after it with Persistent Visual Clip), else Surfcore's own Visual Clip (palette Evaluate: a plane perpendicular
+to X, Y or Z through Position, normal along +axis). The sections of the visible surfaces at the cut are drawn on top
+for the latter (Capping; trims respected; Dynamic Section draws its own sections). Only the view changes.
 """
 import bpy
 import numpy as np
-from bpy.props import BoolProperty, EnumProperty, FloatProperty
+from bpy.props import BoolProperty, EnumProperty
 
 OUTSIDE = (0.0, 0.0, 0.0, 1.0)          # a plane every point is inside of (Blender keeps the side with a positive
                                         # plane value: a x + b y + c z + d > 0)
@@ -21,22 +24,57 @@ SECTION_COLOR = (1.0, 0.85, 0.1, 1.0)
 _draw = {"handle": None, "lines": None, "key": None}
 
 
+def clip_planes(origin, normal, flip=False, offset=None):
+    """The clip planes (a, b, c, d) in world space, kept where a x + b y + c z + d > 0 for every plane: as Alias the
+    side the normal points to (Flip: the other side), with Clip Offset only a slab that thick on that side.
+    origin and offset in scene units; offset None: no clip offset."""
+    n = np.asarray(normal, dtype=float)
+    n = n / max(float(np.linalg.norm(n)), 1e-30)
+    m = -n if flip else n
+    o = np.asarray(origin, dtype=float)
+    out = [(float(m[0]), float(m[1]), float(m[2]), -float(m @ o))]
+    if offset is not None:
+        out.append((-float(m[0]), -float(m[1]), -float(m[2]), float(m @ o) + float(offset)))
+    return out
+
+
 def clip_plane(axis, position, flip=False, offset=None):
-    """(a, b, c, d) of the clip plane in world space: kept where a x + b y + c z + d > 0.
-    position and offset in scene units; offset None: no clip offset."""
-    k = "XYZ".index(axis)
-    at = position + (offset or 0.0) * (-1.0 if flip else 1.0)
+    """Surfcore's own Visual Clip: the planes at Position across X, Y or Z (normal along +axis)."""
     n = [0.0, 0.0, 0.0]
-    n[k] = 1.0 if flip else -1.0          # default: keep the side with the smaller coordinate
-    return (n[0], n[1], n[2], -n[k] * at)
+    n["XYZ".index(axis)] = 1.0
+    return clip_planes([c * position for c in n], n, flip, offset)
 
 
 def ours(rv3d):
-    return all(abs(a - b) < 1e-9 for a, b in zip(rv3d.clip_planes[1], OUTSIDE))
+    return all(abs(a - b) < 1e-9 for a, b in zip(rv3d.clip_planes[5], OUTSIDE))
 
 
-def keeps(plane, p):
-    return plane[0] * p[0] + plane[1] * p[1] + plane[2] * p[2] + plane[3] > 0.0
+def keeps(planes, p):
+    if planes and not isinstance(planes[0], (tuple, list)):
+        planes = [planes]
+    return all(pl[0] * p[0] + pl[1] * p[1] + pl[2] * p[2] + pl[3] > 0.0 for pl in planes)
+
+
+def _dynsection_clip(scene):
+    """The Dynamic Section Control's Visual Clip when it applies: (origin, normal, flip, offset) or None."""
+    ds = getattr(scene, "surfcore_dynsec", None)
+    if ds is None or not ds.vclip:
+        return None
+    from . import dynsection
+    if dynsection.STATE["op"] is None and not ds.vclip_persistent:
+        return None
+    o, R = dynsection.frame(ds)
+    return o, R.col[2], ds.vclip_flip, ds.vclip_offset if ds.vclip_use_offset else None
+
+
+def current_planes(scene):
+    """The clip planes now in force, or None (no Visual Clip)."""
+    d = _dynsection_clip(scene)
+    if d is not None:
+        return clip_planes(*d)
+    if getattr(scene, "surfcore_vclip", False):
+        return _plane_of_scene(scene)
+    return None
 
 
 def _plane_of_scene(scene):
@@ -57,12 +95,12 @@ def _views():
 def apply(scene):
     """Put the clip planes into every 3D view (or take them away). Returns how many views."""
     n = 0
-    on = bool(scene.surfcore_vclip)
-    plane = _plane_of_scene(scene)
+    planes = current_planes(scene)
+    on = planes is not None
     for area, rv3d in _views():
         if on:
             rv3d.use_clip_planes = True
-            rv3d.clip_planes = [plane] + [OUTSIDE] * 5
+            rv3d.clip_planes = list(planes) + [OUTSIDE] * (6 - len(planes))
         elif rv3d.use_clip_planes and ours(rv3d):  # Alt+B clipping regions of the user stay
             rv3d.use_clip_planes = False
         area.tag_redraw()
@@ -80,7 +118,7 @@ def section_lines(scene, plane=None, obs=None):
     sc = sys_sc()
     axis = scene.surfcore_vclip_axis
     k = "XYZ".index(axis)
-    plane = plane or _plane_of_scene(scene)
+    plane = plane or _plane_of_scene(scene)[0]
     at = -plane[3] / plane[k]
     out = []
     for o in (scene.objects if obs is None else obs):
@@ -108,9 +146,10 @@ def sys_sc():
 
 def _draw_sections():
     scene = bpy.context.scene
-    if not getattr(scene, "surfcore_vclip", False) or not scene.surfcore_vclip_capping:
+    if not getattr(scene, "surfcore_vclip", False) or not scene.surfcore_vclip_capping or \
+            _dynsection_clip(scene) is not None:
         return
-    key = tuple(_plane_of_scene(scene))
+    key = tuple(_plane_of_scene(scene)[0])
     if _draw["lines"] is None or _draw["key"] != key:
         try:
             lines = section_lines(scene)
@@ -201,9 +240,9 @@ def register():
     S.surfcore_vclip_flip = BoolProperty(name="Flip", default=False, update=on_change,
                                          description="Alias: off. Keep the other side of the plane")
     S.surfcore_vclip_use_offset = BoolProperty(name="Use Clip Offset", default=False, update=on_change,
-                                               description="Alias: off. Cut Clip Offset beyond the plane")
-    S.surfcore_vclip_offset = real_length_property("sc_vclip_offset", 0.01, name="Clip Offset", update=on_change,
-                                                   description="Alias: 10 mm")
+                                               description="Alias: off. Show only a slab Clip Offset thick")
+    S.surfcore_vclip_offset = real_length_property("sc_vclip_offset", 0.1, name="Clip Offset", update=on_change,
+                                                   description="Alias: 100 mm. The slab's thickness")
     S.surfcore_vclip_capping = BoolProperty(name="Capping", default=True, update=on_change,
                                             description="Alias: on. Draw the sections at the cut")
     _draw["handle"] = bpy.types.SpaceView3D.draw_handler_add(_draw_sections, (), 'WINDOW', 'POST_VIEW')
