@@ -33,3 +33,24 @@ Prompt: "Select surfaces or meshes to examine."
 - Sections: Number of Planes 1, Step Size 10.0000 (mm), Curvature Scale 1.0000, Curvature Samples 50, Persistent Sections off, Picked Plane None
 - Visual Clip: Visual Clip off, Flip off, Clip Offset off / 100.0000, Persistent Visual Clip off
 - Section Origin: Translate 0 0 0 (mm), Rotate 0 0 0 (deg)
+
+## Curve to Curve Deviation: values (Alias 2027.1, UI + API, 2026-12-13)
+
+Curves `dv_a` (180,-200,0) (210,-170,0) (250,-210,0) (290,-180,0) and `dv_b` (180,-190,5) (215,-160,8) (245,-195,2)
+(290,-170,6), both cubic Bezier (knots 0 1), picked dv_a first (the curve measured from), then dv_b. The locator is an
+`AlMinmaxLocator` ("MinMax_Deviation"); `minimum_distance()` / `maximum_distance()` give its values (cm), the mean
+is only on the label.
+
+- Alias set Modify Range Start to 0.0571 by itself (End 1). Typing 0 brought it back to 0.0571.
+- After that: min 9.10343324 mm (the distance at dv_a t = 0.057124), max 13.04980504 (the common normal, exact
+  13.04980506 at t 0.70248 / 0.71160), mean 12.0752.
+- The first display (before Start was typed) showed min 9.05583532 (the distance of dv_b's start to dv_a) and mean
+  12.1209. Not explained (no direction / range / sample count gives 12.1209).
+- Rule found: the range is where the closest point on the other curve is inside it. The foot leaves dv_b's start at
+  t = 0.056602; Alias' 0.057124 is a little further in (rule not found). The mean is over 41 points evenly by arc
+  length over the range: 12.07527 with Alias' start, 12.07356 with 0.056602 (parameter-even points or other counts
+  do not give 12.0752).
+
+Surfcore v0.304.0: Curve to Curve with Modify Range on clamps Start / End to the feet range and takes the mean over
+41 points by arc length (smoke test "Curve to Curve Alias": min 9.0972 / mean 12.0736 against Alias' 9.1034 /
+12.0752, max 13.0498 exact).

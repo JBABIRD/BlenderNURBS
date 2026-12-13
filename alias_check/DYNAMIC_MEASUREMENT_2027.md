@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Dynamic Measurement (Evaluate) in Alias 2027.1
 
 Recorded 2026-12-13 in a Top view over a 200 x 400 mm plane at z 0 (view scale 1.4 px/mm in a half-size

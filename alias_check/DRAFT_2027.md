@@ -67,3 +67,42 @@ span gives Alias' 27 here but 6 instead of 7 spans on the one-span curve at 31 d
 100..8000) or end conditions (exact end derivatives 0.011, tangent directions 0.0017); splitting only the worst span
 per round, or the spans within 0.1 % of the worst, gives 27 here but 6 instead of 7 at 31 deg; all at once stays the
 rule that fits the one-span results.
+
+## Alias 2027.1: Explicit Control, Flip Angle, 2D Rotation, Single Surface, Crown, To Surface (UI + API, 2026-12-13)
+
+The same curve `dr_crv` (planar cubic, one span, CVs (180,-60,0) (210,-20,0) (250,-70,0) (290,-30,0)), pull Z. The
+Explicit Control Options: U Degree 5, V Degree 1, Uniform Spans Explicit (default) / Maximum / Maximum Spans/Deg,
+Spans 1, Segmentation option NURBS, Fitting method Surface UV (greyed). Length Mode stayed greyed (Default) with
+3D and 2D Rotation.
+
+| setting | result |
+|---|---|
+| -10 deg (Flip Angle from 10), length 10 | 3 x 1, 4 spans: the far row equals the 10-deg Double Sided "down" row with z +9.84808 |
+| Angle Calculation 2D Rotation, 10 deg | the same CVs as 3D Rotation (the curve lies in the plane normal to the pull) |
+| Explicit, -10 deg, Spans 1 | 5 x 1, 1 span; far row (181.389185,-61.041889) (198.907038,-38.029762) (217.786858,-40.736443) (241.395589,-52.595704) (266.623452,-56.011626) (291.227878,-31.227878), z 9.848078 |
+| Explicit, -10 deg, Spans 3 | 5 x 1, knots 0 1/3 2/3 1; near row (180,-60) (186,-52) (198.666664,-42.000128) (219.444469,-40.999834) (242.222198,-49.000166) (266.000016,-47.999872) (282,-38) (290,-30); far row (181.389185,-61.041889) (187.269874,-53.248163) (199.160349,-43.927414) (218.848693,-42.61683) (241.819621,-50.707456) (266.405195,-49.846694) (283.080968,-39.400966) (291.227878,-31.227878) |
+| Maximum, Spans 1 | 1 span (as Explicit 1) |
+| Maximum, Spans 4, -10 deg | 5 x 1, 2 spans (knot 0.5) |
+| Maximum Spans/Deg, Spans 4 | the same 2 spans (no difference found) |
+| Maximum, Spans 100, 40 deg, length 50 | 5 x 1, 4 spans (0.25 0.5 0.75); far row (154.288496,-40.716372) (161.109029,-31.859228) (177.350766,-14.581879) (212.753434,-6.434359) (237.96237,-16.097243) (256.483918,-14.786083) (258.200363,-13.807636) (263.885764,-10.790395) (267.274026,-7.274026), z 38.302222 |
+| Double Sided + Single Surface, 10 deg | one surface 3 x 1, 4 spans, v knots -1 1: row 0 the "down" far edge (z -9.84808), row 1 the "up" one |
+| Crown Proportional 0.2, 10 deg | 3 x 2, 4 spans; middle row (182.45679,-61.84259,5.61863) (189.33931,-52.40526,5.62274) (204.38937,-44.20477,5.61879) (230.62692,-48.07996,5.6155) (260.50287,-51.73451,5.62084) (281.60013,-42.59286,5.62) (292.17152,-32.17152,5.61863); Crown Type shows Central (so mo_draft_crown_type 1 = Central); Double Sided greyed while a crown is on |
+| To Surface, 10 deg, plane z = 6 + 0.04 (x - 180) + 0.02 (y + 40) | 3 x 1, 4 spans; far row on the plane: (179.212831,-59.409623,5.580321) (186.728462,-49.173255,6.085672) (203.61233,-39.933283,6.945822) (231.281672,-43.666331,7.977941) (259.901448,-47.063708,9.054792) (278.991617,-38.480234,9.990063) (288.681658,-28.681658,10.573633) |
+
+Rules found:
+- Explicit Control fits the exact draft edges (the near one is the curve) with U Degree and uniform spans in the
+  curve's parameter, the least-squares fit with the ends fixed as in the default draft: Spans 1 and 3 within 3e-5 mm.
+- Maximum: start with 1 span and halve every span while a span's rulings are more than 0.1 deg off (1 span 0.237 deg,
+  2 spans 0.081 at -10 deg: 2 spans; at 40 deg 1 -> 2 -> 4, 4 spans 0.091 deg). Spans is the cap. The 40-deg far row
+  is 0.075 mm (alternating) from the plain fit; no sampling or two-stage refit explained it (a degree-3 draft
+  refitted: 0.23 mm). It is within Alias' own 0.1 deg (0.086 deg over the 50 mm ruling).
+- Single Surface: the two drafts as one surface, parameter across -1 .. 1 (the curve at 0).
+- Crown (degree 2): each middle CV is the middle of its CV ruling plus 2 x height (height = 0.2 x that ruling's
+  length) along the ruled surface's normal Su x Sv at the closest point of the near CV on the near edge curve (within
+  4e-4 mm; Surfcore's CV-polygon normal was 0.25 mm off; the exact draft's normal at the Greville parameters 0.07).
+- To Surface: the spans of the draft, the far row the fit of the rulings cut by the surface: the exact rulings, ends
+  fixed: 0.005 mm; Surfcore's build (the fitted long draft's rulings, ends free) about 0.006 mm.
+
+Surfcore v0.304.0 builds Explicit Control (Explicit / Maximum, Maximum Spans/Deg as Maximum), the Single Surface
+parameter and the crown's normal this way. Smoke test "Draft Explicit Alias". Not compared: Radial, Intersect Flanges,
+Flip Surface, Type Normal, Crown Absolute / Shape / Position / End, a curve not normal to the pull (2D Rotation).

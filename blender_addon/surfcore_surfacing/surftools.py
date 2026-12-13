@@ -455,17 +455,29 @@ def square_continuity(sc, S0, curves, spec):
 DRAFT_ANGLE_TOL = 0.1           # degrees: Alias' tangent tolerance, used by Multi-Surface Draft's fit
 
 
-def draft_alias(sc, crv, pull, angle, length, side, ang_tol=DRAFT_ANGLE_TOL, max_spans=256, per_span=40):
+def draft_alias(sc, crv, pull, angle, length, side, ang_tol=DRAFT_ANGLE_TOL, max_spans=256, per_span=40,
+                degree=None, spans=None, refine=True, v_degree=1, rot3d=False):
     """Multi-Surface Draft as Alias 2027.1 (alias_check/DRAFT_2027.md): degree of the curve along, 1 across.
     The far edge is a least-squares fit (ends fixed) of the exact tilted edge on the curve's knots; every
     span whose rulings leave the exact draft direction by more than `ang_tol` degrees is bisected (in the
-    curve's parameter) and the fit repeated. None for rational curves (the caller keeps the old build)."""
+    curve's parameter) and the fit repeated. None for rational curves (the caller keeps the old build).
+    Explicit Control (Alias 2027.1, measured): `degree` along and `spans` uniform spans in the curve's
+    parameter instead of the curve's knots; refine False (Uniform Spans Explicit) keeps them, refine True
+    (Maximum) halves every span while any span is off by more than `ang_tol`, at most `max_spans`; `v_degree`
+    across (the straight rulings with evenly spaced CV rows).
+    Angle Calculation (Alias 2027.1, measured on a curve rising along the pull): 2D Rotation (rot3d False, the
+    build before v0.304.0) tilts the pull by the angle in the plane normal to the curve's projected tangent; 3D
+    Rotation (Alias' default) makes the surface's draft the angle: the tangent plane through the tangent whose normal
+    is at the angle to the plane normal to the pull, the ruling its steepest direction (also at the angle to the
+    pull). Both are the same for a curve in a plane normal to the pull."""
     from .curveedit import basis_matrix
-    p, kn, cps, w = crv
+    pc, kn, cps, w = crv
     if w is not None and any(abs(x - 1.0) > 1e-12 for x in w):
         return None
     kn = [float(x) for x in kn]
-    a, b = kn[p], kn[-p - 1]
+    a, b = kn[pc], kn[-pc - 1]
+    p = int(degree) if degree else pc
+    uniform = spans is not None
     d = np.array(pull, dtype=np.float64)
     d /= np.linalg.norm(d)
     ca, sa = math.cos(math.radians(angle)), math.sin(math.radians(angle))
@@ -477,11 +489,25 @@ def draft_alias(sc, crv, pull, angle, length, side, ang_tol=DRAFT_ANGLE_TOL, max
     def ruling(t):
         r = sc.curve_eval(crv, float(t), 1)
         tg = np.array(r[1])
+        nt = float(np.linalg.norm(tg))
+        if rot3d and nt > 1e-12:                # 3D Rotation: the surface's draft is the angle
+            T = tg / nt
+            m = d - float(d @ T) * T
+            ce = float(np.linalg.norm(m))
+            bn = np.cross(T, d)
+            sb = sa * side / ce if ce > 1e-9 else 2.0
+            if abs(sb) <= 1.0 and np.linalg.norm(bn) > 1e-12:
+                nrm = math.sqrt(1.0 - sb * sb) * bn / np.linalg.norm(bn) + sb * m / ce
+                q = d - float(d @ nrm) * nrm
+                return np.array(r[0]), q / np.linalg.norm(q)
         o = np.cross(d, tg)
         o = o / np.linalg.norm(o) if np.linalg.norm(o) > 1e-12 else perp
         return np.array(r[0]), d * ca + o * sa * side
 
-    inner = kn[p + 1:-p - 1]                              # the curve's own interior knots (multiplicities kept)
+    if uniform:                                           # Explicit Control: uniform spans in the curve's parameter
+        inner = [a + (b - a) * i / max(1, int(spans)) for i in range(1, max(1, int(spans)))]
+    else:
+        inner = kn[pc + 1:-pc - 1]                        # the curve's own interior knots (multiplicities kept)
     extra = []
     while True:
         brk = sorted(set([a, b] + inner + extra))
@@ -514,9 +540,13 @@ def draft_alias(sc, crv, pull, angle, length, side, ang_tol=DRAFT_ANGLE_TOL, max
         cosang = np.einsum("ij,ij->i", R, dirs) / np.maximum(np.linalg.norm(R, axis=1), 1e-300)
         err = np.degrees(np.arccos(np.clip(cosang, -1.0, 1.0)))
         bad = [j for j in range(len(brk) - 1) if err[span_of == j].max() > ang_tol]
-        if not bad or len(brk) - 1 + len(bad) > max_spans:
-            pts = [tuple(map(float, rows[i][c])) for c in range(n) for i in (0, 1)]
-            return (p, 1, K, [0.0, 0.0, 1.0, 1.0], n, 2, pts, None)
+        if uniform and bad:                     # Alias' Uniform Spans Maximum: every span halved
+            bad = list(range(len(brk) - 1))
+        if not refine or not bad or len(brk) - 1 + len(bad) > max_spans:
+            vd = max(1, int(v_degree))
+            pts = [tuple(map(float, rows[0][c] + (rows[1][c] - rows[0][c]) * (k / vd)))
+                   for c in range(n) for k in range(vd + 1)]
+            return (p, vd, K, [0.0] * (vd + 1) + [1.0] * (vd + 1), n, vd + 1, pts, None)
         extra += [0.5 * (brk[j] + brk[j + 1]) for j in bad]
 
 
@@ -1122,7 +1152,7 @@ def _ball_side(sc, piece, surfs, sides):
     return None if best is None else best[1]
 
 
-def crown_surface(S, cr, near=None, inside=None):
+def crown_surface(S, cr, near=None, inside=None, sc=None):
     """Alias' Crown Options (Surface Tool Common Parameters, 2027 help: Crown Shape 1 = one centre CV row, degree 2)
     on a ruled surface (degree 1 with two CV rows across): the middle row of a degree 2 section is lifted along the
     ruled surface's normal so the surface's middle is the crown height off the ruling (Proportional: height = value x
@@ -1136,7 +1166,10 @@ def crown_surface(S, cr, near=None, inside=None):
     "The first CV follows the draft angle, and the height of the crown is measured from the last CV relative to the
     draft angle"): the section's CVs stay on the ruling except the last, set the crown height off it (near: a point
     on the curve's side, to tell the rows apart). inside: for a fillet's chamfer, the direction toward the rolling
-    ball at the middle row; Alias lifts the crown away from it, toward the corner (Flip: toward the ball)."""
+    ball at the middle row; Alias lifts the crown away from it, toward the corner (Flip: toward the ball).
+    sc given (Multi-Surface Draft, as Alias 2027.1, alias_check/DRAFT_2027.md): each CV's lift is along the ruled
+    surface's normal (Su x Sv) at the closest point of the first row's CV on that row's curve (within 4e-4 mm of
+    Alias; the CV polygon's normal was 0.25 mm off)."""
     du, dv, ku, kv, nu, nv, pts, w = S
     P = np.asarray(pts, dtype=np.float64).reshape(nu, nv, 3)
     W = None if w is None else np.asarray(w, dtype=np.float64).reshape(nu, nv)
@@ -1170,6 +1203,22 @@ def crown_surface(S, cr, near=None, inside=None):
         nrm = np.cross((A[i1] - A[i0]) + (B[i1] - B[i0]), B[i] - A[i])
         ln = np.linalg.norm(nrm)
         return nrm / ln if ln > 1e-300 else np.zeros(3)
+    if sc is not None and W is None:            # Alias' draft crown: the surface normal at the CV's closest point
+        ca, cb = (du, list(ku), [tuple(map(float, q)) for q in A], None), (du, list(ku), [tuple(map(float, q)) for q in B], None)
+        _exact = {}
+        for i in range(n_):
+            u = float(sc.curve_closest(ca, tuple(map(float, A[i])))[0])
+            da = np.array(sc.curve_eval(ca, u, 1)[1])
+            sv = np.array(sc.curve_eval(cb, u, 0)[0]) - np.array(sc.curve_eval(ca, u, 0)[0])
+            nn = np.cross(da, sv)
+            if np.linalg.norm(nn) > 1e-300 and float(nn @ normal_at(i)) > 0:
+                _exact[i] = nn / np.linalg.norm(nn)
+            elif np.linalg.norm(nn) > 1e-300:
+                _exact[i] = -nn / np.linalg.norm(nn)
+        _poly = normal_at
+
+        def normal_at(i):                       # noqa: F811 (the draft's rule replaces the polygon normal)
+            return _exact.get(i, _poly(i))
     sgn = -1.0 if inside is not None and float(normal_at(n_ // 2) @ np.asarray(inside, dtype=np.float64)) > 0 else 1.0
     for i in range(n_):
         across = B[i] - A[i]
@@ -1271,10 +1320,21 @@ def _compute(spec):
                             + float(np.linalg.norm(tp.mean(axis=0) - cp.mean(axis=0)))
                             + float(np.linalg.norm(cp.max(axis=0) - cp.min(axis=0))))
 
+        ex = spec.get("explicit") or {}
+        ex_alias = "span_mode" in ex            # Explicit Control as Alias 2027.1 (v0.304.0): in the fit itself
+        rot3d = spec.get("rot") == "3D"         # drafts made before v0.304.0: 2D Rotation (their old build)
+
         def one(pull):
             S_ = None
             if spec.get("fit") == "ALIAS":      # drafts made before v0.183.0 keep the old build
-                S_ = draft_alias(sc, crv, pull, spec["angle"], length, spec["side"])
+                if ex_alias:
+                    mx = ex["span_mode"] != "EXPLICIT"
+                    S_ = draft_alias(sc, crv, pull, spec["angle"], length, spec["side"],
+                                     max_spans=int(ex["max_spans"]) if mx else 256, degree=ex["degree"],
+                                     spans=1 if mx else int(ex["spans"]), refine=mx, v_degree=ex["v_degree"],
+                                     rot3d=rot3d)
+                else:
+                    S_ = draft_alias(sc, crv, pull, spec["angle"], length, spec["side"], rot3d=rot3d)
             if S_ is None:
                 S_ = sc.surface_draft(crv, tuple(pull), spec["angle"], length, spec["side"])
             if bound is not None:
@@ -1284,12 +1344,15 @@ def _compute(spec):
         if spec.get("single"):                  # Double Sided + Single Surface: one surface through both sides
             S = _draft_single(S, one([-c for c in spec["pull"]]))
         note = ""
-        if spec.get("explicit"):                # Alias' Explicit Control: degree along / across, fewest spans
-            ex = spec["explicit"]
+        rational = crv[3] is not None and any(abs(float(x) - 1.0) > 1e-12 for x in crv[3])
+        done = ex_alias and spec.get("fit") == "ALIAS" and not rational     # draft_alias made it
+        if ex_alias and not done and ex["span_mode"] == "EXPLICIT":   # rational curves: refit to the spans
+            S = explicit_rebuild(sc, S, along_dir(sc, S, crv), ex["degree"], ex["v_degree"], int(ex["spans"]), 1)
+        elif spec.get("explicit") and not done:  # Explicit Control (Maximum, older drafts): fewest spans within tol
             S, note = fewest_spans(sc, S, along_dir(sc, S, crv), ex["degree"], ex["v_degree"], ex["max_spans"],
                                    ex["tol"])
         if spec.get("crown"):
-            S = crown_surface(S, spec["crown"], near=crv[2][0])
+            S = crown_surface(S, spec["crown"], near=crv[2][0], sc=sc)
         return S, note
     if tool == "FLANGE":
         if "edge" in spec:                      # Multi-Surface Draft Type Normal from a surface edge
@@ -2937,6 +3000,11 @@ class SURFCORE_OT_draft(_CurveTool, bpy.types.Operator):
     flip: bpy.props.BoolProperty(name="Flip side", default=False)
     flip_angle: bpy.props.BoolProperty(name="Flip Angle", default=False,
                                        description="Switches positive and negative draft angles (Alias option)")
+    angle_calc: EnumProperty(name="Angle Calculation", default="ROT3D", items=[
+        ("ROT3D", "3D Rotation", "The surface's draft is the angle (its normal at the angle to the plane normal to "
+                                 "the pull); Alias' default"),
+        ("ROT2D", "2D Rotation", "The pull tilted by the angle in the plane normal to the curve's projected tangent "
+                                 "(the same for a curve in a plane normal to the pull)")])
     length_mode: EnumProperty(name="Length Mode", items=[
         ("DEFAULT", "Default", "The surface is built to Length (Alias' default)"),
         ("PROJECTED", "Projected", "Length is the offset from the curve along the pull direction; with a draft "
@@ -2952,11 +3020,19 @@ class SURFCORE_OT_draft(_CurveTool, bpy.types.Operator):
     double_sided: bpy.props.BoolProperty(name="Double Sided", default=False,
                                          description="A second draft along the opposite pull direction (Alias option)")
     explicit_control: bpy.props.BoolProperty(name="Explicit Control", default=False,
-                                             description="Set the degrees; the fewest spans along within the "
-                                                         "tolerance (Alias option)")
+                                             description="Set the degree and spans along the curve (Alias option): "
+                                                         "the exact draft edge fitted with them")
+    span_mode: EnumProperty(name="Uniform Spans", default="EXPLICIT", items=[
+        ("EXPLICIT", "Explicit", "Spans uniform spans (Alias' default)"),
+        ("MAXIMUM", "Maximum", "Halve every span until the rulings are within 0.1 deg of the draft direction, at "
+                               "most Spans spans"),
+        ("MAX_PER_DEG", "Maximum Spans/Deg", "As Maximum (Alias' option; no difference found in Alias 2027.1)")])
+    spans: IntProperty(name="Spans", default=1, min=1, max=100, description="Explicit: the spans along (Alias "
+                                                                              "default 1)")
     u_degree: IntProperty(name="U Degree", default=5, min=1, max=9, description="Along the curve (Alias default 5)")
     v_degree: IntProperty(name="V Degree", default=1, min=1, max=9, description="Across (Alias default 1)")
-    max_spans: IntProperty(name="Max Spans", default=100, min=1, max=100)
+    max_spans: IntProperty(name="Spans", default=100, min=1, max=100,
+                           description="Maximum: at most this many spans (Alias default 100)")
     crown_mode: EnumProperty(name="Crown Mode", items=CROWN_MODES, default="OFF")
     crown_proportional: FloatProperty(name="Crown Height", default=0.0, min=-1.0, max=1.0, precision=3,
                                       description="Proportional: the crown height as a fraction of the width "
@@ -2978,12 +3054,12 @@ class SURFCORE_OT_draft(_CurveTool, bpy.types.Operator):
 
     def draw(self, context):
         lay = self.layout
-        for p in ("draft_type", "pull", "pull_vector", "angle", "flip_angle", "to_surface", "length", "length_mode", "flip",
-                  "double_sided", "single_surface", "explicit_control"):
+        for p in ("draft_type", "pull", "pull_vector", "angle", "flip_angle", "angle_calc", "to_surface", "length",
+                  "length_mode", "flip", "double_sided", "single_surface", "explicit_control"):
             if p == "pull_vector" and self.pull != "VECTOR" or p == "single_surface" and not self.double_sided:
                 continue
             if self.draft_type == "NORMAL" and p in ("pull", "pull_vector", "single_surface", "explicit_control",
-                                                     "to_surface"):
+                                                     "to_surface", "angle_calc"):
                 continue
             if self.to_surface and p in ("length", "length_mode"):
                 continue
@@ -2996,8 +3072,9 @@ class SURFCORE_OT_draft(_CurveTool, bpy.types.Operator):
                 else:
                     lay.prop(self, "retain_vector")
         if self.explicit_control:
-            for p in ("u_degree", "v_degree", "max_spans"):
+            for p in ("u_degree", "v_degree", "span_mode"):
                 lay.prop(self, p)
+            lay.prop(self, "spans" if self.span_mode == "EXPLICIT" else "max_spans")
         if self.draft_type == "DRAFT":
             draw_crown(self, lay)
 
@@ -3043,12 +3120,13 @@ class SURFCORE_OT_draft(_CurveTool, bpy.types.Operator):
             # (one straight surface through the curve), as Alias 2027.1 (alias_check/DRAFT_2027.md)
             sgn = g[-1]
             pl = [c * sgn for c in pull]
+            rot = "3D" if self.angle_calc == "ROT3D" else "2D"
             if len(g) == 2:
                 return {"tool": "DRAFT", "curves": [g[0].name], "pull": pl, "angle": ang,
-                        "length": length, "side": flip, "fit": "ALIAS"}
+                        "length": length, "side": flip, "fit": "ALIAS", "rot": rot}
             return {"tool": "DRAFT", "curves": [], "surfaces": [g[0].name], "edge": g[1], "pull": pl,
                     "angle": ang, "length": length,
-                    "side": _edge_draft_side(g[0], g[1], pull) * flip, "fit": "ALIAS"}
+                    "side": _edge_draft_side(g[0], g[1], pull) * flip, "fit": "ALIAS", "rot": rot}
         single = self.double_sided and self.single_surface
         signs = (1.0, -1.0) if self.double_sided and not single else (1.0,)
         groups = [[c, sg] for c in cs for sg in signs] + [[bpy.data.objects[n], e, sg] for n, e in edges for sg in signs]
@@ -3071,6 +3149,7 @@ class SURFCORE_OT_draft(_CurveTool, bpy.types.Operator):
             sp = lambda g: {**sp0(g), "single": True}
         if self.explicit_control:
             ex = {"degree": self.u_degree, "v_degree": self.v_degree, "max_spans": self.max_spans,
+                  "span_mode": self.span_mode, "spans": self.spans,
                   "tol": max(float(getattr(context.scene, "surfcore_tol_position", 1e-5)), 1e-9)}
             return self.run(context, lambda g: {**sp(g), "explicit": ex}, "draft", groups)
         return self.run(context, sp, "draft", groups)
@@ -3110,9 +3189,9 @@ def _draft_normal(self, context, cs, edges, flip):
 
 
 def _draft_single(Sa, Sb):
-    """Multi-Surface Draft, Double Sided with Single Surface (Alias 2027 help, not compared in Alias): the two drafts
-    share the curve and their rulings lie on one line, so one surface runs from the far edge of the second to the
-    far edge of the first, degree 1 across."""
+    """Multi-Surface Draft, Double Sided with Single Surface (as Alias 2027.1, alias_check/DRAFT_2027.md): the two
+    drafts share the curve and their rulings lie on one line, so one surface runs from the far edge of the second to
+    the far edge of the first, degree 1 across, the parameter across -1 .. 1 (the curve at 0, as Alias)."""
     du, dv, ku, kv, nu, nv, pa, wa = Sa
     pb = Sb[6]
     if Sb[:6] != Sa[:6] or wa is not None or Sb[7] is not None:
@@ -3121,10 +3200,10 @@ def _draft_single(Sa, Sb):
     B = np.array(pb, float).reshape(nu, nv, 3)
     if nv == 2 and dv == 1 and np.allclose(A[:, 0], B[:, 0], atol=1e-9 * (1 + np.abs(A).max())):
         P = np.stack([B[:, 1], A[:, 1]], axis=1)
-        return (du, 1, list(ku), [0.0, 0.0, 1.0, 1.0], nu, 2, [tuple(map(float, q)) for q in P.reshape(-1, 3)], None)
+        return (du, 1, list(ku), [-1.0, -1.0, 1.0, 1.0], nu, 2, [tuple(map(float, q)) for q in P.reshape(-1, 3)], None)
     if nu == 2 and du == 1 and np.allclose(A[0], B[0], atol=1e-9 * (1 + np.abs(A).max())):
         P = np.stack([B[1], A[1]], axis=0)
-        return (1, dv, [0.0, 0.0, 1.0, 1.0], list(kv), 2, nv, [tuple(map(float, q)) for q in P.reshape(-1, 3)], None)
+        return (1, dv, [-1.0, -1.0, 1.0, 1.0], list(kv), 2, nv, [tuple(map(float, q)) for q in P.reshape(-1, 3)], None)
     raise ValueError("Single Surface: the drafts are not ruled from the curve")
 
 

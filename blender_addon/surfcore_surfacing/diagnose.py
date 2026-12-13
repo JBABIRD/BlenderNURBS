@@ -253,6 +253,56 @@ def _surface_box(S, uv):
     return box
 
 
+CC_MEAN_POINTS = 41     # Alias' Curve to Curve mean: 41 points evenly by arc length over the range (alias_check/
+                        # DIAGNOSTICS_2027.md: 12.0752 mm on a 116 mm curve, 41 points 12.07519)
+
+
+def _cc_range(sc, a, b, t0, t1):
+    """Alias' Curve to Curve range (2027.1): Start / End (fractions of the measured curve's domain) moved in to where
+    the closest point on the other curve leaves that curve's ends, so every measured point has a perpendicular foot
+    (Alias set Start 0.0571 itself and kept it when 0 was typed; the foot leaves the end at 0.0566 there)."""
+    lo, hi = float(a[1][a[0]]), float(a[1][-a[0] - 1])
+    blo, bhi = float(b[1][b[0]]), float(b[1][-b[0] - 1])
+    eps = 1e-7 * (bhi - blo)
+
+    def inner(tn):
+        p = sc.curve_eval(a, lo + (hi - lo) * float(tn), 0)[0]
+        f = float(sc.curve_closest(b, tuple(map(float, p)))[0])
+        return blo + eps < f < bhi - eps
+    ts = np.linspace(t0, t1, 201)
+    ok = [inner(t) for t in ts]
+    if not any(ok) or all(ok):
+        return t0, t1
+
+    def edge(x_out, x_in):
+        for _ in range(50):
+            m = 0.5 * (x_out + x_in)
+            if inner(m):
+                x_in = m
+            else:
+                x_out = m
+        return x_in
+    i0 = ok.index(True)
+    i1 = len(ok) - 1 - ok[::-1].index(True)
+    s0 = float(ts[i0]) if i0 == 0 else edge(ts[i0 - 1], ts[i0])
+    s1 = float(ts[i1]) if i1 == len(ts) - 1 else edge(ts[i1 + 1], ts[i1])
+    return s0, s1
+
+
+def _cc_mean(sc, a, b, t0, t1, n=CC_MEAN_POINTS):
+    """Alias' Curve to Curve mean: the distances at n points evenly by arc length over [t0, t1] of curve a."""
+    lo, hi = float(a[1][a[0]]), float(a[1][-a[0] - 1])
+    us = np.linspace(lo + (hi - lo) * t0, lo + (hi - lo) * t1, 2001)
+    pts = np.array([sc.curve_eval(a, float(u), 0)[0] for u in us])
+    acc = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(pts, axis=0), axis=1))])
+    if acc[-1] <= 0.0:
+        return None
+    uq = np.interp(np.linspace(0.0, acc[-1], n), acc, us)
+    Pq = [tuple(map(float, sc.curve_eval(a, float(u), 0)[0])) for u in uq]
+    res = sc.curve_closest_many(b, Pq)
+    return float(np.mean(np.linalg.norm(np.array([r[1] for r in res]) - np.array(Pq), axis=1)))
+
+
 def measure(context, live):
     """A deviation from its spec: (P, Q, d, opts, extent) or a reason (str). live = {"tool": "CC" / "CS" / "SS",
     "inputs": [names], "opts": {...}, and for CC "length", "t0", "t1", "view"}."""
@@ -264,7 +314,11 @@ def measure(context, live):
     sc = _sc()
     if tool == "CC":
         a, b = world(obs[0]), world(obs[1])
-        u, P = curve_samples(a, live.get("t0", 0.0), live.get("t1", 1.0))
+        t0, t1 = live.get("t0", 0.0), live.get("t1", 1.0)
+        if live.get("length") != "PROJECTED" and live.get("feet", False):
+            t0, t1 = _cc_range(sc, a, b, t0, t1)  # Alias: only where the foot on the other curve is inside it
+            opts["_range"] = [t0, t1]
+        u, P = curve_samples(a, t0, t1)
         ext = _length(P)
         if live.get("length") == "PROJECTED":
             view = tuple(live["view"])
@@ -287,6 +341,8 @@ def measure(context, live):
                 p = np.array(sc.curve_eval(a, float(t), 0)[0])
                 q = np.array(sc.curve_closest(b, tuple(map(float, p)))[1])
                 return p, q, float(np.linalg.norm(q - p))
+            if live.get("feet", False):
+                opts["_mean"] = _cc_mean(sc, a, b, t0, t1)
         u = np.asarray(u, dtype=float)
         _refine_extremes(d, P, Q, u, at, _curve_box(u, u[0], u[-1]))
         return P, Q, d, opts, ext
@@ -660,10 +716,13 @@ def measured(context, live):
     if isinstance(res, str):
         return res
     P, Q, d, opts, ext = res
+    mean, rng = opts.pop("_mean", None), opts.pop("_range", None)
     comb = opts.get("comb", True)
     if live["tool"] in ("SS", "MS"):
         opts["comb"] = False
-    data, summary = deviation_data(context, P, Q, d, opts, ext)
+    data, summary = deviation_data(context, P, Q, d, opts, ext, mean=mean)
+    if rng is not None:
+        data["range"] = [round(float(x), 6) for x in rng]
     if live["tool"] in ("SS", "MS") and comb:
         _surface_comb(data, P, Q, d, ext)
     data["live"] = live
@@ -771,7 +830,7 @@ class SURFCORE_OT_dev_curve_curve(_DeviationShow, bpy.types.Operator):
             self.report({'INFO'}, "Curve to Curve: Start and End are the same")
             return {'CANCELLED'}
         live = {"tool": "CC", "inputs": [obs[0].name, obs[1].name], "opts": self._opts(), "length": self.length,
-                "t0": t0, "t1": t1}
+                "t0": t0, "t1": t1, "feet": bool(self.modify_range)}
         if self.length == "PROJECTED":
             live["view"] = [float(x) for x in view_axis(self, context)]
         _ob, summary = make_deviation(context, "curve_curve_deviation", live)

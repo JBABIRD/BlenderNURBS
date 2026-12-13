@@ -442,44 +442,228 @@ def surface_curvatures(S, n=41):
     return out
 
 
+MINMAX_KINDS = (("MEAN", "Mean", "Mean curvature (k1 + k2) / 2"),
+                ("GAUSSIAN", "Gaussian", "Gaussian curvature k1 k2"),
+                ("PRINC_MIN", "Princ. Min", "The principal curvature of the smaller size"),
+                ("PRINC_MAX", "Princ. Max", "The principal curvature of the larger size"))
+MINMAX_TAG = "sc_minmax"
+
+
+def _curvatures(Su, Sv, Suu, Suv, Svv):
+    """Mean, Gaussian, principal min and principal max curvature (arrays) as Alias' Min/Max Curvature: signs
+    from the normal S_u x S_v (a dome bulging along it is negative), Principal Min / Max the principal
+    curvatures of the smaller / larger size (Alias 2027.1: a saddle with +0.002 and -0.01 has Min 0.002,
+    Max -0.01)."""
+    n = np.cross(Su, Sv)
+    ln = np.linalg.norm(n, axis=-1, keepdims=True)
+    n = n / np.where(ln > 1e-300, ln, 1.0)
+    E, F, G = (Su * Su).sum(-1), (Su * Sv).sum(-1), (Sv * Sv).sum(-1)
+    L, M_, N = (Suu * n).sum(-1), (Suv * n).sum(-1), (Svv * n).sum(-1)
+    den = E * G - F * F
+    ok = (den > 0) & (ln[..., 0] > 1e-300)
+    den = np.where(ok, den, 1.0)
+    K = (L * N - M_ * M_) / den
+    H = (E * N - 2 * F * M_ + G * L) / (2 * den)
+    disc = np.sqrt(np.maximum(H * H - K, 0.0))
+    k1, k2 = H + disc, H - disc
+    small = np.abs(k1) < np.abs(k2)
+    # equal sizes (a saddle's umbilic-like point, e.g. a Bezier dome's corner): Alias 2027.1 gave Principal Min
+    # the sign of the normal curvature along S_u + S_v (seen at two corners of opposite twist)
+    tie = np.abs(np.abs(k1) - np.abs(k2)) <= 1e-9 * np.maximum(np.abs(k1), np.abs(k2))
+    kd = (L + 2 * M_ + N) / np.where(np.abs(E + 2 * F + G) > 1e-300, E + 2 * F + G, 1.0)
+    small = np.where(tie, kd >= 0, small)
+    return ok, np.stack([H, K, np.where(small, k1, k2), np.where(small, k2, k1)], -1)
+
+
+def _exact_curvatures_many(S, uv):
+    """Curvatures and points at many (u, v) from the surface's own derivatives."""
+    sc = _sc()
+    D = np.asarray([sc.surface_derivs(S, float(u), float(v), 2) for u, v in np.asarray(uv, float).tolist()],
+                   dtype=object)
+    g = lambda i, j: np.array([d[i][j] for d in D], float).reshape(-1, 3)
+    return _curvatures(g(1, 0), g(0, 1), g(2, 0), g(1, 1), g(0, 2)), g(0, 0)
+
+
+def exact_curvatures(S, u, v):
+    """(mean, gaussian, principal min, principal max), point at (u, v) from the surface's own derivatives."""
+    d = _sc().surface_derivs(S, float(u), float(v), 2)
+    a = lambda i, j: np.asarray(d[i][j], float)
+    ok, c = _curvatures(a(1, 0), a(0, 1), a(2, 0), a(1, 1), a(0, 2))
+    return (tuple(float(x) for x in c) if ok else None), tuple(float(x) for x in d[0][0])
+
+
+class _Grid:
+    """A surface's domain, trim test and curvature sampler (min/max search)."""
+
+    def __init__(self, S, loops, per_span=12):
+        self.S = S
+        du, dv, ku, kv = S[0], S[1], S[2], S[3]
+        self.u0, self.u1, self.v0, self.v1 = ku[du], ku[len(ku) - du - 1], kv[dv], kv[len(kv) - dv - 1]
+
+        def axis(deg, kn):
+            br = sorted(set(kn[deg:len(kn) - deg]))
+            return np.unique(np.concatenate([np.linspace(a, b, per_span + 1)
+                                             for a, b in zip(br[:-1], br[1:]) if b > a]))
+        us, vs = axis(du, ku), axis(dv, kv)
+        self.step = np.array([np.diff(us).min() if len(us) > 1 else 0.0, np.diff(vs).min() if len(vs) > 1 else 0.0])
+        U, V = np.meshgrid(us, vs, indexing="ij")
+        self.uv = np.stack([U.ravel(), V.ravel()], 1)
+        self.inside = None
+        if loops:
+            from .importing import _inside_many
+            self.inside = lambda q: _inside_many(q, loops)
+            self.uv = self.uv[self.inside(self.uv)]
+
+    def values(self, uv):
+        """(ok, curvatures) at the (u, v)."""
+        (ok, C), _P = _exact_curvatures_many(self.S, uv)
+        return ok, C
+
+    def refine(self, kind, sgn, start, val, rounds=24):
+        """Shrinking pattern search from start for the least sgn * curvature[kind]."""
+        best, step = np.array(start, float), self.step.copy()
+        moves = np.array([(a, b) for a in (-1, 0, 1) for b in (-1, 0, 1) if a or b], float)
+        for _ in range(rounds):
+            cand = best + moves * step
+            cand[:, 0] = np.clip(cand[:, 0], self.u0, self.u1)
+            cand[:, 1] = np.clip(cand[:, 1], self.v0, self.v1)
+            if self.inside is not None:
+                cand = cand[self.inside(cand)]
+            if len(cand):
+                ok, C = self.values(cand)
+                f = np.where(ok, sgn * C[:, kind], np.inf)
+                j = int(np.argmin(f))
+                if f[j] < val - 1e-12 * (abs(val) + 1e-300):
+                    best, val = cand[j].copy(), f[j]
+                    continue
+            step = step / 2
+        return best
+
+
+def minmax_table(items, kind, keep=3):
+    """Alias' Min/Max Curvature over surfaces [(name, world surface tuple, trim loops or None)] for one kind
+    (index 0..3: mean, gaussian, principal min, principal max): {"min": (name, u, v, curvatures, point), "max":
+    ...} with curvatures (mean, gaussian, principal min, principal max) in 1 / scene units (gaussian 1 / units^2).
+    Every surface is sampled on a grid (12 steps per span); the best few samples are refined and evaluated
+    from the surface's own derivatives."""
+    grids, cands = [], {1.0: [], -1.0: []}
+    for name, S, loops in items:
+        g = _Grid(S, loops)
+        if not len(g.uv):
+            continue
+        ok, C = g.values(g.uv)
+        if not ok.any():
+            continue
+        gi = len(grids)
+        grids.append((name, g))
+        for sgn in (1.0, -1.0):
+            f = np.where(ok, sgn * C[:, kind], np.inf)
+            for j in np.argsort(f)[:keep]:
+                if np.isfinite(f[j]):
+                    cands[sgn].append((float(f[j]), gi, g.uv[j].copy()))
+    best = {}
+    for tag, sgn in (("min", 1.0), ("max", -1.0)):
+        best[tag] = None
+        for val, gi, uv in sorted(cands[sgn], key=lambda t: t[0])[:keep]:
+            name, g = grids[gi]
+            u, v = g.refine(kind, sgn, uv, val)
+            c, p = exact_curvatures(g.S, u, v)
+            if c is None:
+                continue
+            if best[tag] is None or sgn * c[kind] < sgn * best[tag][3][kind]:
+                best[tag] = (name, float(u), float(v), c, p)
+    return best
+
+
+def _fmt_k(k_mm):
+    """A curvature and its radius as Alias' table (6 decimals; radius 'infinity' at 0)."""
+    r = "infinity" if abs(k_mm) < 1e-15 else f"{1.0 / k_mm:.6f}"
+    return f"{k_mm:.6f}", r
+
+
 class SURFCORE_OT_minmax_curvature(bpy.types.Operator):
-    """Min/Max Curvature: where the picked curves and surfaces bend most and least (locators there)"""
+    """Min/Max Curvature (Alias: Evaluate): where the surfaces' mean, Gaussian or principal curvature is least
+    and greatest, MIN / MAX locators there and the table in the text 'Surfcore Min/Max Curvature'; picked
+    curves: their largest and smallest radius"""
     bl_idname = "surfcore.minmax_curvature"
     bl_label = "Min/Max Curvature"
     bl_options = {'REGISTER', 'UNDO'}
+
+    mode: bpy.props.EnumProperty(
+        name="Mode", default="ALL",
+        items=(("ACTIVE", "Active", "The picked surfaces"),
+               ("ALL", "All", "Every visible surface (Alias' default)")))
+    kind: bpy.props.EnumProperty(name="Curvature", default="MEAN", items=[(k, l, d) for k, l, d in MINMAX_KINDS],
+                                 description="The curvature searched (Alias: the window's tabs)")
+
+    def draw(self, context):
+        col = self.layout.column()
+        col.row().prop(self, "mode", expand=True)
+        col.row().prop(self, "kind", expand=True)
 
     def execute(self, context):
         from . import is_surface, surface_tuple
         from .curves import is_sc_curve
         from .curveedit import world
+        from .importing import TRIM_KEY
         from .units import mm_per_unit
         mpu = mm_per_unit(context.scene)
-        obs = [o for o in context.selected_objects if not o.get("sc_display") and (is_sc_curve(o) or is_surface(o))]
-        if not obs:
-            self.report({'INFO'}, "Min/Max Curvature: pick curves or surfaces")
+        picked = [o for o in context.selected_objects if not o.get("sc_display") and (is_sc_curve(o) or is_surface(o))]
+        if self.mode == 'ALL':
+            surfs = [o for o in context.view_layer.objects
+                     if is_surface(o) and not o.get("sc_display") and o.visible_get()]
+        else:
+            surfs = [o for o in picked if is_surface(o)]
+        curves = [o for o in picked if is_sc_curve(o)]
+        if not surfs and not curves:
+            self.report({'INFO'}, "Min/Max Curvature: no surfaces" + (" picked" if self.mode == 'ACTIVE' else ""))
             return {'CANCELLED'}
+        for o in [o for o in context.scene.objects if o.get(MINMAX_TAG)]:      # Alias keeps one MIN / MAX pair
+            bpy.data.objects.remove(o)
         lines = []
-        for o in obs:
-            if is_sc_curve(o):
-                crv = world(o)
-                (kmax, umax), (kmin, umin) = curve_minmax(crv)
-                for k, u, tag in ((kmax, umax, "max"), (kmin, umin, "min")):
-                    _k, p, c = curvature_at(crv, u)
-                    lab = f"{o.name} {tag}: " + (f"R = {1.0 / k * mpu:.4f} mm" if k > 1e-12 else "straight")
-                    _new_locator(context, "RADIUS", {"pts": [list(p)] + ([list(c)] if c is not None else [])}, lab)
-                    lines.append(lab)
-            else:
-                ks = surface_curvatures(surface_tuple(o, world=True))
-                if not ks:
+        for o in curves:
+            crv = world(o)
+            (kmax, umax), (kmin, umin) = curve_minmax(crv)
+            for k, u, tag in ((kmax, umax, "max"), (kmin, umin, "min")):
+                _k, p, c = curvature_at(crv, u)
+                lab = f"{o.name} {tag}: " + (f"R = {1.0 / k * mpu:.4f} mm" if k > 1e-12 else "straight")
+                loc = _new_locator(context, "RADIUS", {"pts": [list(p)] + ([list(c)] if c is not None else [])}, lab)
+                loc[MINMAX_TAG] = True
+                lines.append(lab)
+        if surfs:
+            items = []
+            for o in surfs:
+                loops = None
+                if o.get(TRIM_KEY):
+                    try:
+                        loops = json.loads(o[TRIM_KEY]).get("loops") or None
+                    except ValueError:
+                        loops = None
+                items.append((o.name, surface_tuple(o, world=True), loops))
+            ki = [k for k, _l, _d in MINMAX_KINDS].index(self.kind)
+            best = minmax_table(items, ki)
+            per_mm = (1.0 / mpu, 1.0 / mpu ** 2, 1.0 / mpu, 1.0 / mpu)
+            label = dict((k, l) for k, l, _d in MINMAX_KINDS)[self.kind]
+            rows = [f"Min/Max Curvature ({label}, {'All' if self.mode == 'ALL' else 'Active'})", ""]
+            for tag, title in (("min", "Minimum Curvature"), ("max", "Maximum Curvature")):
+                b = best.get(tag)
+                if b is None:
                     continue
-                big = max(ks, key=lambda t: max(abs(t[0]), abs(t[1])))
-                small = min(ks, key=lambda t: max(abs(t[0]), abs(t[1])))
-                for t, tag in ((big, "max"), (small, "min")):
-                    kk = max(abs(t[0]), abs(t[1]))
-                    lab = f"{o.name} {tag}: " + (f"R = {1.0 / kk * mpu:.4f} mm" if kk > 1e-12 else "flat")
-                    _new_locator(context, "RADIUS", {"pts": [list(t[2])]}, lab)
-                    lines.append(lab)
-        self.report({'INFO'}, "; ".join(lines))
+                name, u, v, c, p = b
+                rows += [title, f"  {name}   U {u:.6f}   V {v:.6f}", "                 Curvature        Radius"]
+                for (_k, nm, _d), val, f in zip(MINMAX_KINDS, c, per_mm):
+                    nm = {"Princ. Min": "Principal Min", "Princ. Max": "Principal Max"}.get(nm, nm)
+                    kv, rv = _fmt_k(val * f)
+                    rows.append(f"  {nm:<14} {kv:>14}   {rv:>16}")
+                rows.append("")
+                loc = _new_locator(context, "RADIUS", {"pts": [list(p)]}, tag.upper())
+                loc[MINMAX_TAG] = True
+                kv, _rv = _fmt_k(c[ki] * per_mm[ki])
+                lines.append(f"{tag.upper()} {label} {kv} on {name} ({u:.6f}, {v:.6f})")
+            txt = bpy.data.texts.get("Surfcore Min/Max Curvature") or bpy.data.texts.new("Surfcore Min/Max Curvature")
+            txt.clear()
+            txt.write("\n".join(rows) + "\n")
+        self.report({'INFO'}, "; ".join(lines) if lines else "Min/Max Curvature: nothing found")
         return {'FINISHED'}
 
 
@@ -500,14 +684,105 @@ def _mesh_area_volume(ob):
     return area, vol, (cen / area if area > 0 else cen)
 
 
+# Dunavant's 7-point rule on a triangle (exact to degree 5): barycentric points and weights (summing to 1)
+_TRI7_A, _TRI7_B, _TRI7_C, _TRI7_D = 0.059715871789770, 0.470142064105115, 0.797426985353087, 0.101286507323456
+_TRI7_P = np.array([(1 / 3, 1 / 3, 1 / 3), (_TRI7_A, _TRI7_B, _TRI7_B), (_TRI7_B, _TRI7_A, _TRI7_B),
+                    (_TRI7_B, _TRI7_B, _TRI7_A), (_TRI7_C, _TRI7_D, _TRI7_D), (_TRI7_D, _TRI7_C, _TRI7_D),
+                    (_TRI7_D, _TRI7_D, _TRI7_C)])
+_TRI7_W = np.array([0.225] + [0.132394152788506] * 3 + [0.125939180544827] * 3)
+
+
+def _quadrature(S, loops, gauss=8, steps=64):
+    """(uv points, weights) over a surface's domain: Gauss-Legendre per span, or over its trim loops the 7-point
+    rule on the triangles of its trimmed tessellation (in uv)."""
+    du, dv, ku, kv = S[0], S[1], S[2], S[3]
+    if loops:
+        from .importing import trimmed_mesh
+        _p, _n, tris, uvs = trimmed_mesh(S, loops, steps)
+        UV, T = np.asarray(uvs, float), np.asarray(tris, int).reshape(-1, 3)
+        A, B, C = UV[T[:, 0]], UV[T[:, 1]], UV[T[:, 2]]
+        jac = 0.5 * np.abs((B - A)[:, 0] * (C - A)[:, 1] - (B - A)[:, 1] * (C - A)[:, 0])
+        pts = (_TRI7_P[:, 0, None, None] * A[None] + _TRI7_P[:, 1, None, None] * B[None]
+               + _TRI7_P[:, 2, None, None] * C[None])
+        return pts.reshape(-1, 2), (_TRI7_W[:, None] * jac[None, :]).reshape(-1)
+    g, gw = np.polynomial.legendre.leggauss(gauss)
+
+    def axis(deg, kn):
+        br = sorted(set(kn[deg:len(kn) - deg]))
+        p = np.concatenate([(a + b) / 2 + (b - a) / 2 * g for a, b in zip(br[:-1], br[1:]) if b > a])
+        w = np.concatenate([(b - a) / 2 * gw for a, b in zip(br[:-1], br[1:]) if b > a])
+        return p, w
+    pu, wu = axis(du, ku)
+    pv, wv = axis(dv, kv)
+    U, V = np.meshgrid(pu, pv, indexing="ij")
+    return np.stack([U.ravel(), V.ravel()], 1), np.outer(wu, wv).ravel()
+
+
+def surface_moments(S, loops, c):
+    """Integrals over a world-space surface (its trim loops, if any) about the point c: area, int (S-c).N,
+    int (S-c)((S-c).N) and int S dA (N = S_u x S_v, so dA = |N| du dv)."""
+    sc = _sc()
+    uv, w = _quadrature(S, loops)
+    du, dv, ku, kv = S[0], S[1], S[2], S[3]
+    hu = 1e-6 * ((ku[len(ku) - du - 1] - ku[du]) or 1.0)
+    hv = 1e-6 * ((kv[len(kv) - dv - 1] - kv[dv]) or 1.0)
+    n = len(uv)
+    q = np.concatenate([uv, uv + (hu, 0), uv - (hu, 0), uv + (0, hv), uv - (0, hv)])
+    P = np.asarray(sc.surface_eval(S, [tuple(x) for x in q.tolist()])[0], float)
+    X, Su, Sv = P[:n], (P[n:2 * n] - P[2 * n:3 * n]) / (2 * hu), (P[3 * n:4 * n] - P[4 * n:]) / (2 * hv)
+    N = np.cross(Su, Sv)
+    dA = np.linalg.norm(N, axis=1)
+    Q = X - np.asarray(c, float)
+    QN = (Q * N).sum(1)
+    return float(w @ dA), float(w @ QN), (w * QN) @ Q, (w * dA) @ X
+
+
+def mass_properties(obs):
+    """Mass Properties of surfaces as Alias 2027.1 (alias_check/MASS_PROPERTIES_2027.md): the area (trimmed), the
+    volume (1/3) int (S - c).N dA and the centroid c + int (S - c)((S - c).N) dA / (4 V): the cones from c, the
+    centre of the picked surfaces' CV bounding box, to the surfaces (for a closed shell its volume and centroid,
+    wherever c is). World space, scene units. A flat set (no volume) gives the area centroid."""
+    from . import surface_tuple
+    from .importing import TRIM_KEY
+    items = []
+    for o in obs:
+        S = surface_tuple(o, world=True)
+        loops = None
+        if o.get(TRIM_KEY):
+            try:
+                loops = json.loads(o[TRIM_KEY]).get("loops") or None
+            except ValueError:
+                loops = None
+        items.append((o.name, S, loops))
+    cv = np.concatenate([np.asarray(S[6], float).reshape(-1, 3) for _n, S, _l in items])
+    c = (cv.min(0) + cv.max(0)) / 2
+    area, vol3, mom, first, per = 0.0, 0.0, np.zeros(3), np.zeros(3), []
+    for name, S, loops in items:
+        a, v3, m, f1 = surface_moments(S, loops, c)
+        area += a
+        vol3 += v3
+        mom += m
+        first += f1
+        per.append((name, a))
+    vol = vol3 / 3.0
+    size = float(np.linalg.norm(cv.max(0) - cv.min(0))) or 1.0
+    if abs(vol) > 1e-9 * max(area, 1e-300) * size:
+        cen = c + mom / (4.0 * vol)
+    else:
+        cen = first / area if area > 0 else c
+    return {"area": area, "volume": vol, "centroid": tuple(float(x) for x in cen), "surfaces": per,
+            "origin": tuple(float(x) for x in c)}
+
+
 class SURFCORE_OT_mass_properties(bpy.types.Operator):
-    """Mass Properties: length of picked curves, area of picked surfaces (trimmed), volume when they close"""
+    """Mass Properties (Alias: Evaluate): length of picked curves; area (trimmed), volume and centroid of the
+    picked surfaces as Alias (a closed shell: its volume and centroid)"""
     bl_idname = "surfcore.mass_properties"
     bl_label = "Mass Properties"
     bl_options = {'REGISTER'}
 
     def execute(self, context):
-        from . import display_child, is_surface
+        from . import is_surface
         from .curves import is_sc_curve
         from .curveedit import world
         from .units import mm_per_unit
@@ -516,26 +791,23 @@ class SURFCORE_OT_mass_properties(bpy.types.Operator):
         if not obs:
             self.report({'INFO'}, "Mass Properties: pick curves or surfaces")
             return {'CANCELLED'}
-        lines, total_a, total_v = [], 0.0, 0.0
+        lines = []
         for o in obs:
             if is_sc_curve(o):
                 lines.append(f"{o.name}: length {arc_length(world(o)) * mpu:.4f} mm")
-                continue
-            d = display_child(o)
-            if d is None:
-                continue
-            a, v, c = _mesh_area_volume(d)
-            total_a += a
-            total_v += v
-            lines.append(f"{o.name}: area {a * mpu * mpu:.4f} mm^2, centroid "
-                         f"({c[0] * mpu:.3f}, {c[1] * mpu:.3f}, {c[2] * mpu:.3f}) mm")
-        if total_a:
-            lines.append(f"total area {total_a * mpu * mpu:.4f} mm^2; enclosed volume (if the surfaces close) "
-                         f"{abs(total_v) * mpu ** 3:.4f} mm^3")
+        surfs = [o for o in obs if is_surface(o)]
+        if surfs:
+            r = mass_properties(surfs)
+            for name, a in r["surfaces"]:
+                lines.append(f"{name}: area {a * mpu * mpu:.4f} mm^2")
+            c = r["centroid"]
+            lines.append(f"Area {r['area'] * mpu * mpu:.4f} mm^2; Volume {r['volume'] * mpu ** 3:.4f} mm^3; "
+                         f"Centroid ({c[0] * mpu:.4f}, {c[1] * mpu:.4f}, {c[2] * mpu:.4f}) mm")
         txt = bpy.data.texts.get("Surfcore Mass Properties") or bpy.data.texts.new("Surfcore Mass Properties")
         txt.clear()
         txt.write("\n".join(lines) + "\n")
-        self.report({'INFO'}, "; ".join(lines[:3]) + (" ... (text 'Surfcore Mass Properties')" if len(lines) > 3 else ""))
+        head = [ln for ln in lines if ln.startswith("Area ")] + [ln for ln in lines if not ln.startswith("Area ")]
+        self.report({'INFO'}, "; ".join(head[:3]) + (" ... (text 'Surfcore Mass Properties')" if len(head) > 3 else ""))
         return {'FINISHED'}
 
 

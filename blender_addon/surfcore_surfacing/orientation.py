@@ -2,8 +2,10 @@
 """Diagnostic Shade > Multi Color > Show Orientation and Random Color, as in Alias 2027
 (alias_check/MULTI_COLOR_2027.md).
 
-Random Color: every surface in a colour of its own, saturation 0.8 (Alias' Color Saturation default); the hue is
-taken from the surface's name, so it stays the same between sessions (Alias' own random colours are not reproduced).
+Random Color: every surface in a colour of its own, saturation 0.8 (Alias' Color Saturation default). As Alias 2027.1
+(checked 2026-12-13): the colours stay while the shade is on (displays rebuilt keep theirs) and are new each time it
+is switched on: the hue comes from the surface's name and a seed drawn at switch-on (Alias' own random sequence is
+not reproduced).
 
 Alias shades every surface in its own colour and, with Show Orientation Geometric (or Visual), shows the side of a
 surface that faces away from its normal in dark red: measured on Alias' grey surfaces, the back is the front's
@@ -25,13 +27,14 @@ MODES = [("GEOMETRIC", "Geometric", "The back of every surface (against its norm
 
 
 RANDOM_MAT = "Surfcore Random Color"
+SEED_KEY = "sc_random_seed"            # drawn each time Random Color is switched on (Alias: new colours)
 
 
-def random_colour(name, saturation=0.8):
-    """A stable colour for a surface name: hue from a hash of the name, the given saturation, full value (linear)."""
+def random_colour(name, saturation=0.8, seed=0):
+    """A colour for a surface name: hue from a hash of the name and the seed, the given saturation (linear)."""
     import colorsys
     import zlib
-    h = (zlib.crc32(name.encode("utf-8")) % 1000) / 1000.0
+    h = (zlib.crc32(name.encode("utf-8"), int(seed) & 0xFFFFFFFF) % 1000) / 1000.0
     r, g, b = colorsys.hsv_to_rgb(h, saturation, 0.9)
     lin = [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in (r, g, b)]
     return (*lin, 1.0)
@@ -108,7 +111,8 @@ def _front_colour(disp):
 def _put(disp, mat):
     if mat.name == RANDOM_MAT:
         owner = disp.parent if disp.parent is not None else disp
-        disp.color = random_colour(owner.name, bpy.context.scene.surfcore_random_saturation)
+        sce = bpy.context.scene
+        disp.color = random_colour(owner.name, sce.surfcore_random_saturation, sce.get(SEED_KEY, 0))
     else:
         disp.color = _front_colour(disp)
     if len(disp.data.materials) != 1 or disp.data.materials[0] is not mat:
@@ -195,6 +199,9 @@ def on_orient(self, context):
 
 
 def on_random(self, context):
+    if getattr(context.scene, "surfcore_random_color", False):
+        import random
+        context.scene[SEED_KEY] = random.randrange(1, 2 ** 31)   # nosec B311: colours, not security
     _toggle(context.scene, "surfcore_random_color")
 
 

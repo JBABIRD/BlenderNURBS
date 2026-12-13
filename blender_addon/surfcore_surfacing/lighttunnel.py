@@ -2,7 +2,8 @@
 """Diagnostic Shade > Light Tunnel, after Alias 2027 (settings read in Alias: alias_check/MULTI_COLOR_2027.md).
 
 Alias' tool clip: "Creates linear reflections on the model by surrounding it in a cylindrical tunnel of long lights."
-The tunnel is a cylinder (Alias' preferences: radius 100 mm, length 1000 mm, along world X at the origin; Center
+The tunnel is a cylinder (Alias' preferences: radius 100, length 1000 in cm, Alias' internal unit: 1 m and 10 m,
+fitted to Alias 2027.1's bands in alias_check/LIGHT_TUNNEL_2027.md; along world X at the origin; Center
 Tunnel moves it to the picked objects' centre) lined with Number of Bands long lights running its length, evenly
 spaced round it (light k centred at the angle 360 k / N from the top: +Z, or +X for a tunnel along Z), each Band Width
 of the spacing wide with a soft edge Band Fringe of the spacing, in Band Color x Intensity. The eye ray reflected at a
@@ -377,10 +378,10 @@ def register():
     S.surfcore_tunnel_centre = bpy.props.FloatVectorProperty(
         name="Centre", size=3, subtype='TRANSLATION', unit='LENGTH', default=(0.0, 0.0, 0.0), update=on_settings,
         description="The tunnel's centre (Alias: the origin; Center Tunnel moves it to the picked objects)")
-    S.surfcore_tunnel_radius = _length_prop("sc_tunnel_radius", 0.1, name="Radius", min=1e-6,
-                                            description="The tunnel's radius (Alias: 100 mm)")
-    S.surfcore_tunnel_length = _length_prop("sc_tunnel_length", 1.0, name="Length", min=1e-6,
-                                            description="The tunnel's length (Alias: 1000 mm)")
+    S.surfcore_tunnel_radius = _length_prop("sc_tunnel_radius", 1.0, name="Radius", min=1e-6,
+                                            description="The tunnel's radius (Alias: 1000 mm)")
+    S.surfcore_tunnel_length = _length_prop("sc_tunnel_length", 10.0, name="Length", min=1e-6,
+                                            description="The tunnel's length (Alias: 10 m)")
     S.surfcore_tunnel_bands = bpy.props.IntProperty(name="Number of Bands", default=10, min=1, max=1000,
                                                     update=on_settings, description="Alias: 10")
     S.surfcore_tunnel_width = bpy.props.FloatProperty(
