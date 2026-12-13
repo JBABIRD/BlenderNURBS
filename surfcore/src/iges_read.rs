@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! IGES import: rational B-spline surfaces (128), surfaces of revolution (120) and tabulated
 //! cylinders (122, both turned into exact NURBS), curves (126), trimmed surfaces (144), bounded surfaces (143, boundaries 141)
-//! with their curves on surface (142), composite curves (102), lines (110), circular arcs
+//! with their curves on surface (142), composite curves (102), lines (110), conic arcs (104), circular arcs
 //! (100) and transformation matrices (124). This is what engineering models from
 //! CATIA, NX, Creo and Alias are made of when they are written as IGES.
 //!
@@ -279,6 +279,7 @@ impl Reader {
             402 | 102 => 2 + n(1),
             110 => 7,
             100 => 8,
+            104 => 12,
             120 | 122 => 5,
             _ => return None,
         };
@@ -505,6 +506,7 @@ impl Reader {
                 knots.extend([n as f64, n as f64]);
                 Ok(vec![NurbsCurve::new(1, knots, pts, None)?])
             }
+            104 => Ok(vec![self.conic(de, xf)?.0]),
             102 => {
                 let n = cnt(pget(p, 1));
                 if n > p.len() {
@@ -878,6 +880,112 @@ fn arc_cvs(o: Vec3, e1: Vec3, e2: Vec3, r: f64, a0: f64, seg: f64, n: usize) -> 
 }
 
 impl Reader {
+    /// A conic arc (104) as an exact rational quadratic NURBS, with `xf` applied. IGES parameters A, B, C, D, E, F
+    /// (A x^2 + B xy + C y^2 + D x + E y + F = 0), plane z = ZT, start (X1, Y1), end (X2, Y2); the conic in
+    /// standard position (IGES: centred on the origin, axes along x and y; a parabola's vertex at the origin),
+    /// placed by its transform. Ellipses run counter-clockwise from start to end (the same point: the whole
+    /// ellipse) and are built like circles scaled by their semi-axes, so their NURBS parameter is the IGES angle t
+    /// (x = a cos t, y = b sin t; returned as (a0, segment, count) like an arc's). Hyperbolas and parabolas are
+    /// one piece from start to end: the middle CV is where the end tangents meet, its weight set by the curve
+    /// point half way (where the tangent is parallel to the chord), which makes it exact. Checked in Alias
+    /// 2027.1: the same ellipses (quarter pieces, knots at the angles) and hyperbola (one piece, same weight);
+    /// Alias leaves parabolas out.
+    fn conic(&self, de: usize, xf: Xf) -> Result<(NurbsCurve, Option<(f64, f64, usize)>), Error> {
+        let p = self.p(de).ok_or_else(|| Error::Invalid(format!("entity {de} missing")))?;
+        let [a, b, c, d, e, f, zt, x1, y1, x2, y2]: [f64; 11] = std::array::from_fn(|i| num(pget(p, i + 1)));
+        let bad = |why: &str| Error::Invalid(format!("conic {de}: {why}"));
+        if ![a, b, c, d, e, f, x1, y1, x2, y2, zt].iter().all(|v| v.is_finite()) {
+            return Err(bad_params());
+        }
+        let scale = [a, b, c, d, e, f].iter().fold(0.0f64, |m, v| m.max(v.abs()));
+        if scale == 0.0 {
+            return Err(bad("no coefficients"));
+        }
+        let tiny = |v: f64| v.abs() <= 1e-12 * scale;
+        let place = |x: f64, y: f64| xf.apply(Vec3::new(x, y, zt));
+        let disc = b * b - 4.0 * a * c;
+        if !tiny(b) || !tiny(d) && !tiny(a) || !tiny(e) && !tiny(c) {
+            return Err(bad("not in standard position (IGES: centred on the origin, axes along x and y)"));
+        }
+        if disc < 0.0 && tiny(d) && tiny(e) {
+            // ellipse x^2/a^2 + y^2/b^2 = 1
+            let (ra, rb) = ((-f / a).sqrt(), (-f / c).sqrt());
+            if !(ra > 0.0 && rb > 0.0) {
+                return Err(bad("an ellipse without real points"));
+            }
+            let t0 = (y1 / rb).atan2(x1 / ra);
+            let mut t1 = (y2 / rb).atan2(x2 / ra);
+            if t1 <= t0 + 1e-12 {
+                t1 += 2.0 * std::f64::consts::PI;
+            }
+            let (n, seg) = arc_segments(t0, t1);
+            let (pts, w) = arc_cvs(Vec3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0), 1.0, t0, seg, n);
+            let pts = pts.into_iter().map(|q| place(q.x * ra, q.y * rb)).collect();
+            return Ok((NurbsCurve::new(2, arc_knots(t0, seg, n), pts, Some(w))?, Some((t0, seg, n))));
+        }
+        // hyperbola or parabola: (point, tangent) at parameter t, and the parameters of start and end
+        type Eval = Box<dyn Fn(f64) -> ((f64, f64), (f64, f64))>;
+        let (curve, ta, tb): (Eval, f64, f64) = if disc > 0.0 && tiny(d) && tiny(e) && !tiny(f) {
+            if -f / a > 0.0 {
+                // x^2/ra^2 - y^2/rb^2 = 1: x = s ra cosh t, y = rb sinh t
+                let (ra, rb, s) = ((-f / a).sqrt(), (f / c).sqrt(), x1.signum());
+                (Box::new(move |t: f64| ((s * ra * t.cosh(), rb * t.sinh()), (s * ra * t.sinh(), rb * t.cosh()))), (y1 / rb).asinh(), (y2 / rb).asinh())
+            } else {
+                let (ra, rb, s) = ((f / a).sqrt(), (-f / c).sqrt(), y1.signum());
+                (Box::new(move |t: f64| ((ra * t.sinh(), s * rb * t.cosh()), (ra * t.cosh(), s * rb * t.sinh()))), (x1 / ra).asinh(), (x2 / ra).asinh())
+            }
+        } else if tiny(disc) && tiny(f) && tiny(c) && !tiny(a) && !tiny(e) {
+            // A x^2 + E y = 0: y = k x^2
+            let k = -a / e;
+            (Box::new(move |t: f64| ((t, k * t * t), (1.0, 2.0 * k * t))), x1, x2)
+        } else if tiny(disc) && tiny(f) && tiny(a) && !tiny(c) && !tiny(d) {
+            // C y^2 + D x = 0: x = k y^2
+            let k = -c / d;
+            (Box::new(move |t: f64| ((k * t * t, t), (2.0 * k * t, 1.0))), y1, y2)
+        } else {
+            return Err(bad("not an ellipse, hyperbola or parabola in standard position"));
+        };
+        if !(ta - tb).is_normal() {
+            return Err(bad("start and end are the same point"));
+        }
+        // one piece, as Alias 2027.1 builds a hyperbola (any arc of a branch is one rational quadratic; a parabola's
+        // is polynomial)
+        let n = 1;
+        let mut pts = vec![];
+        let mut w = vec![];
+        let mut knots = vec![0.0; 3];
+        for i in 0..n {
+            let (t0, t1) = (ta + (tb - ta) * i as f64 / n as f64, ta + (tb - ta) * (i + 1) as f64 / n as f64);
+            let ((p0, d0), (p2, d2)) = (curve(t0), curve(t1));
+            let (m, _) = curve((t0 + t1) / 2.0);
+            // where the tangents meet: p0 + s d0 = p2 + r d2
+            let det = d0.0 * (-d2.1) - d0.1 * (-d2.0);
+            if det.abs() < 1e-300 {
+                return Err(bad("degenerate piece"));
+            }
+            let (rx, ry) = (p2.0 - p0.0, p2.1 - p0.1);
+            let sp = (rx * (-d2.1) - ry * (-d2.0)) / det;
+            let p1 = (p0.0 + sp * d0.0, p0.1 + sp * d0.1);
+            let q = ((p0.0 + p2.0) / 2.0, (p0.1 + p2.1) / 2.0);
+            let wm = ((m.0 - q.0).hypot(m.1 - q.1)) / ((p1.0 - m.0).hypot(p1.1 - m.1));
+            if !(wm.is_finite() && wm > 0.0) {
+                return Err(bad("degenerate piece"));
+            }
+            if i == 0 {
+                pts.push(place(p0.0, p0.1));
+                w.push(1.0);
+            }
+            pts.push(place(p1.0, p1.1));
+            w.push(wm);
+            pts.push(place(p2.0, p2.1));
+            w.push(1.0);
+            let kv = (i + 1) as f64;
+            knots.extend(if i + 1 == n { vec![kv; 3] } else { vec![kv; 2] });
+        }
+        let rational = w.iter().any(|x| (x - 1.0).abs() > 1e-12);
+        Ok((NurbsCurve::new(2, knots, pts, if rational { Some(w) } else { None })?, None))
+    }
+
     /// A curve as one exact NURBS in its entity's model space, with the map from its IGES parameter to the
     /// NURBS parameter and its IGES parameter range: lines (110), circular arcs (100: the angle) and
     /// B-splines (126, the whole curve).
@@ -932,7 +1040,14 @@ impl Reader {
                 let range = if v1 > v0 { (v0, v1) } else { c.domain() };
                 Ok((c, PMap::ident(), range))
             }
-            t => Err(Error::Invalid(format!("curve type {t} is not supported here (110, 100, 126)"))),
+            104 => {
+                // an ellipse's NURBS parameter is the IGES angle (as an arc's); hyperbolas and parabolas have none
+                let (c, map) = self.conic(de, xf)?;
+                let map = map.ok_or_else(|| Error::Invalid(format!("conic {de}: only an ellipse can be used here")))?;
+                let (a0, seg, n) = map;
+                Ok((c, PMap { lin: None, arc: Some(map) }, (a0, a0 + seg * n as f64)))
+            }
+            t => Err(Error::Invalid(format!("curve type {t} is not supported here (110, 100, 104, 126)"))),
         }
     }
 
@@ -1519,6 +1634,15 @@ pub fn read_iges(text: &str) -> Result<IgesModel, Error> {
                     faces.push(ImportedFace { label, surface: s, loops: vec![lp], natural: true, color: meta.color, meta });
                 }
                 Err(e) => rd.warnings.push(format!("surface {de}: {e}")),
+            }
+        } else if matches!(d.etype, 100 | 104) {
+            // circular and conic arcs: exact rational curves (Alias reads them as degree 2 curves)
+            match rd.exact_curve(de).map(|r| r.0).or_else(|e| if d.etype == 104 { rd.conic(de, rd.transform(de, 0)).map(|r| r.0) } else { Err(e) }) {
+                Ok(c) => {
+                    let label = rd.name(de).unwrap_or_else(|| format!("crv{de}"));
+                    curves.push(ImportedCurve { label, curve: c, meta: rd.meta(de) });
+                }
+                Err(e) => rd.warnings.push(format!("curve {de}: {e}")),
             }
         } else if d.etype == 126 || d.etype == 110 {
             if let Ok(mut pcs) = rd.curve_pieces(de, true, 0) {

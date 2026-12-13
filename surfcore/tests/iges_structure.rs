@@ -3,6 +3,7 @@
 //! (406/15 before the DE label), levels and level names (406/3), colours, blanked entities and
 //! groups (402, nested groups flattened).
 use surfcore::iges_read::read_iges;
+use surfcore::vec3::Vec3;
 
 fn load(name: &str) -> surfcore::iges_read::IgesModel {
     let p = format!("{}/tests/{name}", env!("CARGO_MANIFEST_DIR"));
@@ -88,4 +89,38 @@ fn bounded_surface_takes_the_widest_boundary_as_outer() {
     let hole = &f.loops[1];
     assert!(hole.iter().all(|&(u, v)| (0.3 - 1e-6..=0.7 + 1e-6).contains(&u) && (0.3 - 1e-6..=0.7 + 1e-6).contains(&v)));
     assert!(hole.iter().any(|&(u, v)| (u - 0.7).abs() < 1e-6 && (v - 0.7).abs() < 1e-6));
+}
+
+#[test]
+fn conic_arcs_are_exact_and_match_alias() {
+    // data_conic.igs (IGES 104 parameters A, B, C, D, E, F, ZT, X1, Y1, X2, Y2): a half ellipse placed at z = 5,
+    // a hyperbola, a parabola, a full ellipse, a circular arc (100), and a plane trimmed to an ellipse that has
+    // only its model-space curve. Alias 2027.1 builds the same ellipses and the same one-piece hyperbola.
+    let m = load("data_conic.igs");
+    assert!(m.warnings.is_empty(), "{:?}", m.warnings);
+    let names: Vec<&str> = m.curves.iter().map(|c| c.label.as_str()).collect();
+    assert_eq!(names, ["ELLIPSE", "HYPERBOL", "PARABOLA", "ELLFULL", "ARC"]);
+    let eqs: [fn(Vec3) -> f64; 5] = [
+        |p| (p.x * p.x / 25.0 + p.y * p.y / 4.0 - 1.0).abs() + (p.z - 5.0).abs(),
+        |p| (p.x * p.x / 4.0 - p.y * p.y / 9.0 - 1.0).abs() + p.z.abs(),
+        |p| (p.y - 0.5 * p.x * p.x).abs() + p.z.abs(),
+        |p| (p.x * p.x / 9.0 + p.y * p.y - 1.0).abs() + (p.z + 2.0).abs(),
+        |p| (((p.x - 10.0).powi(2) + p.y * p.y).sqrt() - 3.0).abs() + (p.z - 1.0).abs(),
+    ];
+    for (c, eq) in m.curves.iter().zip(eqs) {
+        let (a, b) = c.curve.domain();
+        for k in 0..=100 {
+            let p = c.curve.point(a + (b - a) * k as f64 / 100.0);
+            assert!(eq(p) < 1e-12, "{} off at {k}: {p:?}", c.label);
+        }
+        assert_eq!(c.curve.degree, 2);
+    }
+    let cvs = |i: usize| m.curves[i].curve.points.len();
+    assert_eq!([cvs(0), cvs(1), cvs(2), cvs(3), cvs(4)], [5, 3, 3, 9, 3]);
+    let h = &m.curves[1].curve;
+    assert!((h.weights.as_ref().unwrap()[1] - 1.888424).abs() < 1e-6, "Alias' hyperbola weight");
+    assert!((h.points[1].x - 1.0924).abs() < 1e-4 && (h.points[1].y - 0.4013).abs() < 1e-4);
+    assert_eq!(m.faces.len(), 1);
+    let lp = &m.faces[0].loops[0];
+    assert!(lp.iter().all(|&(u, v)| (((u - 0.5) / 0.4).powi(2) + ((v - 0.5) / 0.2).powi(2) - 1.0).abs() < 1e-9));
 }
