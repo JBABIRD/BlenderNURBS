@@ -135,7 +135,6 @@ NEEDS = {
     "surfcore.surface_array": (None, 2, False, "copies in rows on surfaces, standing on the normal",
                                "pick the objects to copy, then the surface(s)"),
     # Evaluate / Locators
-    "surfcore.dynamic_section": (0, 1, False, "sections through surfaces", "pick the surfaces"),
     "surfcore.deviation_map": (0, 2, True, "colours by distance to a reference", "pick the surface, then the reference"),
     "surfcore.dev_curve_curve": (2, 0, True, "min / max deviation between two curves",
                                  "pick the curve to measure from, then the other curve"),

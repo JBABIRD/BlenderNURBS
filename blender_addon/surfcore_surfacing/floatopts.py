@@ -91,8 +91,9 @@ def _values(op):
 
 
 def _trim_active():
-    from . import trimtool
-    return trimtool.ACTIVE.get("op") is not None
+    """A modal tool with its own control window runs (Trim Surface, Dynamic Section): shown, never redone."""
+    from . import dynsection, trimtool
+    return trimtool.ACTIVE.get("op") is not None or dynsection.STATE.get("op") is not None
 
 
 # ---------------------------------------------------------------------------- drawing
@@ -215,6 +216,11 @@ def _draw_options(layout, context, cnt):
     if trimtool.ACTIVE.get("op") is not None:
         _st["title"] = "Trim Control"
         trimtool.draw_control(_Layout(layout, None, cnt), context)
+        return
+    from . import dynsection
+    if dynsection.STATE.get("op") is not None:
+        _st["title"] = "Dynamic Section Control"
+        dynsection.draw_control(_Layout(layout, None, cnt), context)
         return
     op, live = current(context.window_manager)
     if op is None:

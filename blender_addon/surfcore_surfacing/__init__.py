@@ -42,6 +42,7 @@ from . import usertexture
 from . import history
 from . import arrays
 from . import visualclip
+from . import dynsection
 from . import borders
 from . import isoparms
 from . import groups
@@ -1448,6 +1449,7 @@ def on_depsgraph_update(scene, depsgraph):
     if changed:
         importing.invalidate_contacts()
         visualclip.invalidate()
+        dynsection.invalidate()
         isoparms.invalidate([o.name for o in changed])
     if changed or curves or others:           # locators belong to their geometry (Alias)
         try:
@@ -2056,6 +2058,7 @@ class SURFCORE_PT_panel(bpy.types.Panel):
         lay = self.layout
         if not floatopts.shown(context):
             trimtool.draw_control(lay, context)      # the running tool's option window first (Alias)
+            dynsection.draw_control(lay, context)
         lay.label(text="Alias palette (tabs below)")
         ob = context.active_object
         if ob is not None and BLEND_KEY in ob:
@@ -2194,6 +2197,7 @@ def register():
     layersymm.register()
     history.register()
     visualclip.register()
+    dynsection.register()
     borders.register()
     isoparms.register()
     groups.register()
@@ -2265,6 +2269,7 @@ def unregister():
     isoparms.unregister()
     borders.unregister()
     visualclip.unregister()
+    dynsection.unregister()
     history.unregister()
     layersymm.unregister()
     boxmode.unregister()

@@ -86,62 +86,6 @@ def _distinct(pts):
     return [tuple(P[i]) for i in keep]
 
 
-class SURFCORE_OT_dynamic_section(bpy.types.Operator):
-    """Dynamic Section: cut the picked surfaces with evenly spaced planes (the section curves are kept in 'Sections';
-    only the parts on the trimmed surfaces)"""
-    bl_idname = "surfcore.dynamic_section"
-    bl_label = "Dynamic Section"
-    bl_options = {'REGISTER', 'UNDO'}
-    axis: EnumProperty(name="Axis", items=[("X", "X", ""), ("Y", "Y", ""), ("Z", "Z", "")], default="X")
-    count: IntProperty(name="Sections", default=10, min=1, max=200)
-    steps: IntProperty(name="Search grid", default=24, min=4, max=100)
-
-    def execute(self, context):
-        from .curves import new_curve_object, rebuild_display, write_curve
-        from .surfedit import picked_surfaces, sworld
-        ss = picked_surfaces(context)
-        if not ss:
-            self.report({'INFO'}, "Pick surfaces to section")
-            return {'CANCELLED'}
-        coll = bpy.data.collections.get("Sections")
-        if coll is None:
-            coll = bpy.data.collections.new("Sections")
-            context.scene.collection.children.link(coll)
-        for o in list(coll.objects):
-            bpy.data.objects.remove(o)
-        k = "XYZ".index(self.axis)
-        allp = np.vstack([np.array(sworld(o)[6]) for o in ss])
-        lo, hi = allp.min(axis=0), allp.max(axis=0)
-        n = 0
-        sc = _sc()
-        from .diagnose import face_of
-        faces = {o.name: face_of(o) for o in ss}
-        for c in range(self.count):
-            val = lo[k] + (hi[k] - lo[k]) * (c + 0.5) / self.count
-            plane = _big_plane(k, val, lo, hi)
-            for o in ss:
-                S, loops = faces[o.name]
-                for pts in (r for ch in sc.intersect_surfaces(S, plane, self.steps) for r in clip_chain(S, loops, ch)):
-                    pts = _distinct(pts)
-                    if len(pts) < 2:
-                        continue
-                    crv = sc.curve_from_cvs([tuple(p) for p in pts], 1, "chord")
-                    ob = new_curve_object(context, f"section {self.axis}{c}", "SECTION", pts[0])
-                    for col in list(ob.users_collection):
-                        col.objects.unlink(ob)
-                    coll.objects.link(ob)
-                    from . import to_local
-                    write_curve(ob, (crv[0], crv[1], to_local(ob, crv[2]), None), controls=False)
-                    disp = rebuild_display(ob)
-                    for col in list(disp.users_collection):
-                        col.objects.unlink(disp)
-                    coll.objects.link(disp)
-                    ob.hide_select = True
-                    n += 1
-        self.report({'INFO'}, f"Dynamic section: {n} section curves")
-        return {'FINISHED'}
-
-
 def _samples(ob, n=30):
     """World sample points of a curve or surface object."""
     from . import is_surface
@@ -467,7 +411,7 @@ class SURFCORE_OT_mesh_merge(bpy.types.Operator):
         return {'FINISHED'}
 
 
-CLASSES = (SURFCORE_OT_dynamic_section, SURFCORE_OT_deviation, SURFCORE_OT_deviation_map, SURFCORE_OT_check_model,
+CLASSES = (SURFCORE_OT_deviation, SURFCORE_OT_deviation_map, SURFCORE_OT_check_model,
            SURFCORE_OT_construction, SURFCORE_OT_set_cplane, SURFCORE_OT_toggle_cplane, SURFCORE_OT_grid_preset,
            SURFCORE_OT_mesh_trim, SURFCORE_OT_mesh_merge)
 
