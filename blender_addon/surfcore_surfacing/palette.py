@@ -280,7 +280,7 @@ LOCATORS = [
     _t("Angle", "surfcore.loc_angle_tool"),
     _t("Radius", "surfcore.loc_radius_tool"),
     _t("Closest Point", "surfcore.loc_closest_tool"),
-    ("Deviation", "surfcore.deviation", {}),
+    _t("Deviation", "surfcore.loc_deviation_tool"),
     ("Curve to Curve", "surfcore.dev_curve_curve", {}),
     ("Surface to Surface", "surfcore.dev_surface_surface", {}),
     ("Curve to Surface", "surfcore.dev_curve_surface", {}),

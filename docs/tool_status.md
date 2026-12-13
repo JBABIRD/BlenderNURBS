@@ -1,6 +1,6 @@
 # Surfcore tool status
 
-Every tool of the Alias-style palette and the foundations, 255 in all, as of **v0.311.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
+Every tool of the Alias-style palette and the foundations, 255 in all, as of **v0.312.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
 
 ![status of all tools](status/summary.svg)
 
@@ -375,12 +375,12 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 
 | | Tool | Version | Alias | Note |
 |---|---|---|---|---|
-| 🟧 | Move Locator | 0.129.0 |  | Locators Distance, Angle, Radius, Closest Point (v0.36.0): click tools with snapping; the locator stays as an object and shows its value (mm) in the view. v0.129.0: they belong to the geometry as in Alias (checked: Alias' Distance locator, put on two surfaces, moved with ... |
-| 🟧 | Annotate | 0.129.0 |  | Locators Distance, Angle, Radius, Closest Point (v0.36.0): click tools with snapping; the locator stays as an object and shows its value (mm) in the view. v0.129.0: they belong to the geometry as in Alias (checked: Alias' Distance locator, put on two surfaces, moved with ... |
+| 🟧 | Move Locator | 0.312.0 |  | Locators Distance, Angle, Radius, Closest Point (v0.36.0): click tools with snapping; the locator stays as an object and shows its value (mm) in the view. v0.129.0: they belong to the geometry as in Alias (checked: Alias' Distance locator, put on two surfaces, moved with ... |
+| 🟧 | Annotate | 0.312.0 |  | Locators Distance, Angle, Radius, Closest Point (v0.36.0): click tools with snapping; the locator stays as an object and shows its value (mm) in the view. v0.129.0: they belong to the geometry as in Alias (checked: Alias' Distance locator, put on two surfaces, moved with ... |
 | 🟢 | Distance | 0.284.0 | [LOCATORS_2027.md](../alias_check/LOCATORS_2027.md) | Locator values Distance, Angle, Radius: compared with Alias 2027.1 in v0.284.0 (alias_check/LOCATORS_2027.md: AlDistanceLocator / AlAngleLocator on curve points, AlRadialLocator at three curve parameters): distance, the angle at the middle point, the curvature radius and its ... |
 | 🟢 | Angle | 0.284.0 | [LOCATORS_2027.md](../alias_check/LOCATORS_2027.md) | Locator values Distance, Angle, Radius: compared with Alias 2027.1 in v0.284.0 (alias_check/LOCATORS_2027.md: AlDistanceLocator / AlAngleLocator on curve points, AlRadialLocator at three curve parameters): distance, the angle at the middle point, the curvature radius and its ... |
 | 🟢 | Radius | 0.284.0 | [LOCATORS_2027.md](../alias_check/LOCATORS_2027.md) | Locator values Distance, Angle, Radius: compared with Alias 2027.1 in v0.284.0 (alias_check/LOCATORS_2027.md: AlDistanceLocator / AlAngleLocator on curve points, AlRadialLocator at three curve parameters): distance, the angle at the middle point, the curvature radius and its ... |
-| 🟧 | Closest Point | 0.129.0 |  | Locators Distance, Angle, Radius, Closest Point (v0.36.0): click tools with snapping; the locator stays as an object and shows its value (mm) in the view. v0.129.0: they belong to the geometry as in Alias (checked: Alias' Distance locator, put on two surfaces, moved with ... |
+| 🟧 | Closest Point | 0.312.0 |  | Locators Distance, Angle, Radius, Closest Point (v0.36.0): click tools with snapping; the locator stays as an object and shows its value (mm) in the view. v0.129.0: they belong to the geometry as in Alias (checked: Alias' Distance locator, put on two surfaces, moved with ... |
 | 🟩 | Deviation | 0.104.0 |  | Deviation, Dynamic Section, Check Model, Deviation Map. v0.104.0: they respect trims. Dynamic Section keeps only the parts of each section on the trimmed surface (the ends found on the trim boundary); Deviation and Deviation Map sample the measured surface inside its trim and ... |
 | 🟢 | Curve to Curve | 0.284.0 | [LOCATORS_2027.md](../alias_check/LOCATORS_2027.md) | Deviation locators Curve to Curve, Curve to Surface, Surface to Surface: compared with Alias 2027.1 in v0.284.0 (alias_check/LOCATORS_2027.md: Alias' Min/Max locators over the MCP on two cubic curves, a degree-2 bump and a bilinear surface): min and max equal Alias' to 1e-6 ... |
 | 🟢 | Surface to Surface | 0.284.0 | [LOCATORS_2027.md](../alias_check/LOCATORS_2027.md) | Deviation locators Curve to Curve, Curve to Surface, Surface to Surface: compared with Alias 2027.1 in v0.284.0 (alias_check/LOCATORS_2027.md: Alias' Min/Max locators over the MCP on two cubic curves, a degree-2 bump and a bilinear surface): min and max equal Alias' to 1e-6 ... |

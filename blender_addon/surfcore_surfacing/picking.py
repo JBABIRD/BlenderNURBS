@@ -60,7 +60,7 @@ COMPONENT_TYPES = (("curves", "Curves"), ("construction", "Construction Objects"
 KIND_OPTION = {"CURVE": "curves", "CONSTRUCTION": "construction", "SHELL": "shells", "SURFACE": "surfaces",
                "MESH": "meshes", "LIGHT": "lights", "SECTION": "sections", "LOCATOR": "others", "OTHER": "others"}
 LOCATOR_GROUP = {"DISTANCE": "measurement", "ANGLE": "measurement", "RADIUS": "measurement",
-                 "CLOSEST": "measurement", "DEVIATION": "deviation"}       # the rest: Others
+                 "CLOSEST": "measurement", "DEVIATION": "deviation", "DEVPT": "deviation"}       # the rest: Others
 TEMPLATE_KEY = "sc_template"
 PICK_RADIUS_PX = 12.0
 HIDDEN_PICK_RADIUS_PX = 6.0      # a surface border behind the surface under the cursor (no X-ray)

@@ -92,7 +92,7 @@ def alias_table():
         "DE_LineTangentTo": _cmd("Line Tangent to Curve", "surfcore.use_tool", tool="surfcore.ltan_tool"),
         "DE_LinePerpendicular": _cmd("Line Perpendicular", "surfcore.use_tool", tool="surfcore.lperp_tool"),
         "DE_LineParallel": _cmd("Parallel Line", "surfcore.use_tool", tool="surfcore.lpar_tool"),
-        "MinMaxDeviation": _cmd("Deviation", "surfcore.deviation"),
+        "MinMaxDeviation": _cmd("Deviation", "surfcore.dev_curve_curve"),   # Alias: Curve to Curve
         "LocatorDeleteAll": _cmd("Delete Locators", "surfcore.delete_locators"),
         "AzimInc": _later("Azimuth/Elevation"),
         "TglOne2One": _later("Toggle 1:1"),

@@ -10,7 +10,11 @@ measured again when that object moves or changes (update_locators, from the deps
     Distance        click two points (Alt grid, Ctrl point, Ctrl+Alt curve snap): distance and dx dy dz
     Angle           click three points, the corner second: the angle there
     Radius          click a curve: radius of curvature there, with the centre
-    Closest Point   click a curve or surface, then a point: the closest point on it and the distance
+    Closest Point   click a point (snapping as Distance), then a curve, surface or mesh: the closest point on it
+                    and the distance (as Alias; Length True, or Projected: in orthographic views the distance to
+                    the object's projection in the view plane)
+    Deviation       click the first curve at a point, then the second curve: the distance from that point to the
+                    closest point on the second (Alias' deviation locator); Move Locator slides it along the first
 
     Min/Max Curvature   picked curves and surfaces: where the curvature is largest and smallest
     Mass Properties     picked curves (length), surfaces (area, trimmed) and closed shells (volume)
@@ -31,9 +35,9 @@ from mathutils import Vector
 LOC_KEY = "sc_locator"
 CURVE_POINT_KEY = "sc_curve_point"       # Alias' curve point: {"obj": curve, "u": parameter}, follows the curve
 PENDING = "surfcore_locator_pending"     # scene: points clicked so far for the current locator
-NEED = {"DISTANCE": 2, "ANGLE": 3, "RADIUS": 1, "CLOSEST": 2, "ANNOTATE": 1}
+NEED = {"DISTANCE": 2, "ANGLE": 3, "RADIUS": 1, "CLOSEST": 2, "ANNOTATE": 1, "DEVPT": 2}
 TITLE = {"DISTANCE": "Distance", "ANGLE": "Angle", "RADIUS": "Radius", "CLOSEST": "Closest Point",
-         "ANNOTATE": "Annotate"}
+         "ANNOTATE": "Annotate", "DEVPT": "Deviation"}
 
 
 def _sc():
@@ -121,19 +125,101 @@ def make_radius(context, crv, u, curve_name=None):
     return _new_locator(context, "RADIUS", {"pts": [list(p), list(c)]}, f"R = {_fmt_len(context.scene, 1.0 / k)}")
 
 
-def make_closest(context, target, q):
-    """Closest point on a curve or surface object to the point q."""
-    from . import is_surface, surface_tuple
+def _flatten(P, view):
+    """Points moved along the unit vector view into the plane through the origin normal to it."""
+    P = np.asarray(P, dtype=float).reshape(-1, 3)
+    v = np.asarray(view, dtype=float)
+    return P - np.outer(P @ v, v)
+
+
+def measurable(ob):
+    """The object a Closest Point locator can measure to (a curve, a surface or a plain mesh), or None."""
+    from . import is_surface
+    from .curves import is_sc_curve
+    if ob is None:
+        return None
+    if ob.get("sc_display") and ob.parent is not None:
+        ob = ob.parent
+    if is_sc_curve(ob) or is_surface(ob):
+        return ob
+    if ob.type == 'MESH' and LOC_KEY not in ob and len(ob.data.polygons):
+        return ob
+    return None
+
+
+def closest_on(target, q, view=None):
+    """(point on target, distance) closest to q on a curve, a surface (inside its trim) or a mesh. With view
+    (a unit direction, Alias' Projected length in an orthographic window) the closest point of the object's
+    projection along view: the distance is measured in the view plane, the point is the one on the object."""
+    from mathutils.bvhtree import BVHTree
+    from mathutils.geometry import barycentric_transform
+    from . import is_surface
+    from .curves import is_sc_curve
+    from .curveedit import world
+    from .diagnose import face_of
+    sc = _sc()
+    q = np.asarray(q, dtype=float)
+
+    def flat(P):
+        return np.asarray(P, dtype=float).reshape(-1, 3) if view is None else _flatten(P, view)
+
+    def tup(P):
+        return [tuple(map(float, p)) for p in flat(P)]
+
+    qf = tup([q])[0]
+    if is_sc_curve(target):
+        c = world(target)
+        u, _p = sc.curve_closest(c if view is None else (c[0], c[1], tup(c[2]), c[3]), qf)
+        p = np.array(sc.curve_eval(c, float(u), 0)[0], dtype=float)
+    elif is_surface(target):
+        S, loops = face_of(target)
+        Sf = S if view is None else tuple(S[:6]) + (tup(S[6]), S[7])
+        r = sc.face_closest_many(Sf, loops, [qf])[0]
+        p = np.array(sc.surface_eval(S, [(r[0], r[1])])[0][0], dtype=float)
+    elif target.type == 'MESH':
+        me = target.data
+        me.calc_loop_triangles()
+        mw = target.matrix_world
+        V = np.array([tuple(mw @ v.co) for v in me.vertices], dtype=float)
+        tris = [tuple(t.vertices) for t in me.loop_triangles]
+        if not tris:
+            raise ValueError(f"{target.name} has no faces")
+        Vf = flat(V)
+        hit = BVHTree.FromPolygons([Vector(v) for v in Vf], tris).find_nearest(Vector(qf))
+        if hit[0] is None:
+            raise ValueError(f"no closest point on {target.name}")
+        a, b, c3 = tris[hit[2]]
+        p = np.array(barycentric_transform(hit[0], Vector(Vf[a]), Vector(Vf[b]), Vector(Vf[c3]),
+                                           Vector(V[a]), Vector(V[b]), Vector(V[c3])), dtype=float)
+    else:
+        raise ValueError(f"{target.name} is not a curve, surface or mesh")
+    return p, float(np.linalg.norm(flat([p])[0] - flat([q])[0]))
+
+
+def make_closest(context, target, q, length="TRUE"):
+    """Closest Point locator: from the point q to the closest point on a curve, surface or mesh object."""
+    p, dist = closest_on(target, q)
+    return _new_locator(context, "CLOSEST", {"pts": [list(p), [float(x) for x in q]], "on": target.name,
+                                             "length": length},
+                        f"{_fmt_len(context.scene, dist)} to {target.name}")
+
+
+def deviation_at(base, u, target):
+    """(point on base at u, closest point on target, distance): Alias' deviation locator."""
     from .curveedit import world
     sc = _sc()
-    if is_surface(target):
-        u, v, _d = sc.surface_closest(surface_tuple(target, world=True), tuple(q))
-        p = sc.surface_eval(surface_tuple(target, world=True), [(u, v)])[0][0]
-    else:
-        _u, p = sc.curve_closest(world(target), tuple(q))
-    p, q = np.array(p, dtype=float), np.array(q, dtype=float)
-    return _new_locator(context, "CLOSEST", {"pts": [list(p), list(q)], "on": target.name},
-                        f"{_fmt_len(context.scene, np.linalg.norm(q - p))} to {target.name}")
+    p = np.array(sc.curve_eval(world(base), float(u), 0)[0], dtype=float)
+    _t, q = sc.curve_closest(world(target), tuple(map(float, p)))
+    q = np.array(q, dtype=float)
+    return p, q, float(np.linalg.norm(q - p))
+
+
+def make_devpt(context, base, u, target):
+    """Deviation locator from the first curve at parameter u to the closest point on the second curve."""
+    p, q, dist = deviation_at(base, u, target)
+    return _new_locator(context, "DEVPT", {"pts": [list(p), list(q)], "on": target.name,
+                                           "refs": [{"obj": base.name, "u": float(u)}, None]},
+                        f"Deviation {_fmt_len(context.scene, dist)}")
 
 
 # --------------------------------------------------------------------------- belonging to the geometry
@@ -266,6 +352,22 @@ def _surface_hit(context, mouse):
     return (owner, tuple(loc)) if is_surface(owner) else None
 
 
+def _mesh_hit(context, mouse):
+    """The plain mesh under the mouse (not a Surfcore surface or curve), or None."""
+    from . import is_surface
+    from .curves import is_sc_curve
+    region, rv3d = context.region, context.region_data
+    origin = view3d_utils.region_2d_to_origin_3d(region, rv3d, mouse)
+    direction = view3d_utils.region_2d_to_vector_3d(region, rv3d, mouse)
+    hit, _loc, _n, _i, ob, _m = context.scene.ray_cast(context.evaluated_depsgraph_get(), origin, direction)
+    if not hit or ob is None:
+        return None
+    owner = ob.parent if ob.get("sc_display") and ob.parent is not None else ob
+    if is_surface(owner) or is_sc_curve(owner):
+        return None
+    return measurable(owner)
+
+
 class SURFCORE_OT_locator_click(bpy.types.Operator):
     """Locators: click the points of a distance, angle, radius or closest-point locator"""
     bl_idname = "surfcore.locator_click"
@@ -311,27 +413,54 @@ class SURFCORE_OT_locator_click(bpy.types.Operator):
                 self.report({'INFO'}, f"Radius: {json.loads(ob[LOC_KEY])['label']}")
                 _set_pending(context, None)
                 return {'FINISHED'}
-            if self.kind == "CLOSEST" and not pend["pts"]:
+            if self.kind == "DEVPT":
+                hit = pick_curve(context, region, rv3d, mouse,
+                                 exclude=() if not pend.get("base") else (pend["base"],))
+                if hit is None:
+                    self.report({'INFO'}, "Deviation: click on a curve")
+                    return {'CANCELLED'}
+                if not pend.get("base"):
+                    _set_pending(context, {"kind": "DEVPT", "pts": [list(hit[2])], "base": hit[0].name,
+                                           "u": float(hit[1])})
+                    self.report({'INFO'}, f"Deviation: from {hit[0].name}; click the second curve")
+                    return {'FINISHED'}
+                base = bpy.data.objects.get(pend["base"])
+                _set_pending(context, None)
+                if base is None or hit[0] == base:
+                    return {'CANCELLED'}
+                ob = make_devpt(context, base, pend["u"], hit[0])
+                self.report({'INFO'}, f"Deviation {base.name} -> {hit[0].name}: {json.loads(ob[LOC_KEY])['label']}")
+                return {'FINISHED'}
+            if self.kind == "CLOSEST" and pend["pts"]:         # the point is there: now the object
                 hit = pick_curve(context, region, rv3d, mouse)
-                target = hit[0].name if hit is not None else None
+                target = hit[0] if hit is not None else None
                 if target is None:
                     sh = _surface_hit(context, mouse)
-                    target = sh[0].name if sh else None
+                    target = sh[0] if sh else None
                 if target is None:
-                    self.report({'INFO'}, "Closest Point: click a curve or a surface first")
-                    return {'CANCELLED'}
-                _set_pending(context, {"kind": "CLOSEST", "pts": [], "on": target})
-                self.report({'INFO'}, f"Closest Point: on {target}; click the point")
+                    target = _mesh_hit(context, mouse)
+                if target is None:
+                    self.report({'INFO'}, "Closest Point: click a curve, surface or mesh")
+                    return {'FINISHED'}
+                _set_pending(context, None)
+                ob = make_closest(context, target, pend["pts"][0], context.scene.surfcore_closest_length)
+                ref = (pend.get("refs") or [None])[0]
+                if ref:                                       # the reference point stays on its object
+                    dd = json.loads(ob[LOC_KEY])
+                    dd["refs"] = [None, ref]
+                    ob[LOC_KEY] = json.dumps(dd)
+                self.report({'INFO'}, f"Closest Point: {json.loads(ob[LOC_KEY])['label']}")
                 return {'FINISHED'}
             p, what = snap(context, region, rv3d, mouse, event.alt, event.ctrl,
                            spacing=context.scene.surfcore_curve.grid_spacing)
             ref, p = point_ref(context, region, rv3d, mouse, p, what)
             pend["pts"].append(list(p))
             pend.setdefault("refs", []).append(ref)
-            if len(pend["pts"]) < NEED[self.kind] - (1 if self.kind == "CLOSEST" else 0):
+            if len(pend["pts"]) < NEED[self.kind] - (1 if self.kind == "CLOSEST" else 0) or self.kind == "CLOSEST":
                 _set_pending(context, pend)
+                nxt = "click the curve, surface or mesh" if self.kind == "CLOSEST" else "click the next"
                 self.report({'INFO'}, f"{TITLE[self.kind]}: point {len(pend['pts'])}{' (' + what + ')' if what else ''}; "
-                                      "click the next")
+                                      f"{nxt}")
                 return {'FINISHED'}
             _set_pending(context, None)
             refs = pend.get("refs") or [None] * len(pend["pts"])
@@ -342,11 +471,7 @@ class SURFCORE_OT_locator_click(bpy.types.Operator):
                 ob = make_angle(context, *pend["pts"])
                 stored = [refs[1], refs[0], refs[2]]          # the corner is stored first
             else:
-                tgt = bpy.data.objects.get(pend.get("on", ""))
-                if tgt is None:
-                    return {'CANCELLED'}
-                ob = make_closest(context, tgt, pend["pts"][0])
-                stored = [None, refs[0]]                      # the closest point follows the target
+                return {'CANCELLED'}
             if any(stored):
                 dd = json.loads(ob[LOC_KEY])
                 dd["refs"] = stored
@@ -364,19 +489,25 @@ def _locator_tool(kind, idname, desc):
                for m in ({}, {"alt": True}, {"ctrl": True}, {"ctrl": True, "alt": True})) + (
         ("surfcore.noop", {"type": 'MIDDLEMOUSE', "value": 'PRESS'}, None),
         ("surfcore.noop", {"type": 'RIGHTMOUSE', "value": 'PRESS'}, None))
-    return type("SURFCORE_TL_loc_" + kind.lower(), (bpy.types.WorkSpaceTool,), {
-        "bl_space_type": 'VIEW_3D', "bl_context_mode": 'OBJECT', "bl_idname": idname, "bl_label": TITLE[kind],
-        "bl_description": desc, "bl_icon": "ops.view3d.ruler", "bl_widget": None, "bl_keymap": km})
+    attrs = {"bl_space_type": 'VIEW_3D', "bl_context_mode": 'OBJECT', "bl_idname": idname, "bl_label": TITLE[kind],
+             "bl_description": desc, "bl_icon": "ops.view3d.ruler", "bl_widget": None, "bl_keymap": km}
+    if kind == "CLOSEST":
+        attrs["draw_settings"] = staticmethod(
+            lambda context, layout, tool: layout.prop(context.scene, "surfcore_closest_length", expand=True))
+    return type("SURFCORE_TL_loc_" + kind.lower(), (bpy.types.WorkSpaceTool,), attrs)
 
 
 TOOLS = (
     _locator_tool("DISTANCE", "surfcore.loc_distance_tool", "Click two points: the distance (Ctrl: point snap, Ctrl+Alt: curve)"),
     _locator_tool("ANGLE", "surfcore.loc_angle_tool", "Click three points, the corner second: the angle"),
     _locator_tool("RADIUS", "surfcore.loc_radius_tool", "Click a curve: its radius of curvature there"),
-    _locator_tool("CLOSEST", "surfcore.loc_closest_tool", "Click a curve or surface, then a point: the closest point"),
+    _locator_tool("CLOSEST", "surfcore.loc_closest_tool",
+                  "Click a point, then a curve, surface or mesh: the closest point on it and the distance"),
     _locator_tool("ANNOTATE", "surfcore.loc_annotate_tool", "Click a point and type a note: it stays there in the view"),
+    _locator_tool("DEVPT", "surfcore.loc_deviation_tool",
+                  "Click the first curve at a point, then the second curve: the distance to its closest point"),
 )
-TOOL_KIND = {t.bl_idname: k for t, k in zip(TOOLS, ("DISTANCE", "ANGLE", "RADIUS", "CLOSEST", "ANNOTATE"))}
+TOOL_KIND = {t.bl_idname: k for t, k in zip(TOOLS, ("DISTANCE", "ANGLE", "RADIUS", "CLOSEST", "ANNOTATE", "DEVPT"))}
 
 
 def prompt(context, idname):
@@ -386,11 +517,19 @@ def prompt(context, idname):
     pend = _pending(context)
     n = len(pend.get("pts", [])) if pend.get("kind") == kind else 0
     steps = {"DISTANCE": ["the first point", "the second point"], "ANGLE": ["the first point", "the corner", "the third point"],
-             "RADIUS": ["a point on a curve"], "CLOSEST": ["a curve or surface", "the point"],
-             "ANNOTATE": ["the point to note"]}[kind]
-    if kind == "CLOSEST" and pend.get("kind") == "CLOSEST" and pend.get("on"):
-        n = 1
+             "RADIUS": ["a point on a curve"], "CLOSEST": ["the point to measure from", "a curve, surface or mesh"],
+             "ANNOTATE": ["the point to note"],
+             "DEVPT": ["the first curve at the point to measure from", "the second curve"]}[kind]
+    if kind == "DEVPT":
+        n = 1 if pend.get("kind") == "DEVPT" and pend.get("base") else 0
+        return f"Deviation: click {steps[n]}"
+    if kind == "CLOSEST" and n == 1:
+        return f"Closest Point: click {steps[1]} (Length: {_length_name(context)})"
     return f"{TITLE[kind]}: click {steps[min(n, len(steps) - 1)]}   Alt: grid  Ctrl: point  Ctrl+Alt: curve"
+
+
+def _length_name(context):
+    return "Projected" if getattr(context.scene, "surfcore_closest_length", "TRUE") == "PROJECTED" else "True"
 
 
 # --------------------------------------------------------------------------- evaluate
@@ -824,19 +963,50 @@ def relabel(context, d):
             d["label"] = f"{math.degrees(math.atan2(np.linalg.norm(np.cross(u, w)), float(np.dot(u, w)))):.4f} deg"
     elif d["kind"] == "CLOSEST" and bpy.data.objects.get(d.get("on", "")) is not None:
         tgt = bpy.data.objects[d["on"]]
-        from . import is_surface, surface_tuple
-        from .curveedit import world
-        sc = _sc()
-        q = pts[1]
-        if is_surface(tgt):
-            S = surface_tuple(tgt, world=True)
-            u, v, _dd = sc.surface_closest(S, tuple(q))
-            p = np.array(sc.surface_eval(S, [(u, v)])[0][0])
-        else:
-            p = np.array(sc.curve_closest(world(tgt), tuple(q))[1])
+        try:
+            p, dist = closest_on(tgt, pts[1])
+        except (ValueError, RuntimeError):
+            return d
         d["pts"][0] = list(p)
-        d["label"] = f"{_fmt_len(context.scene, np.linalg.norm(q - p))} to {tgt.name}"
+        d["label"] = f"{_fmt_len(context.scene, dist)} to {tgt.name}"
+    elif d["kind"] == "DEVPT" and bpy.data.objects.get(d.get("on", "")) is not None:
+        ref = (d.get("refs") or [None])[0]
+        base = bpy.data.objects.get(ref["obj"]) if ref else None
+        if base is None:
+            return d
+        try:
+            p, q, dist = deviation_at(base, ref["u"], bpy.data.objects[d["on"]])
+        except (ValueError, RuntimeError):
+            return d
+        d["pts"] = [list(p), list(q)]
+        d["label"] = f"Deviation {_fmt_len(context.scene, dist)}"
     return d
+
+
+def _curve_param_under(context, crv, mouse):
+    """Parameter of the point of curve crv nearest to the mouse on the screen, or None."""
+    from .curveedit import world
+    region, rv3d = context.region, context.region_data
+    c = world(crv)
+    sc = _sc()
+    res = sc.curve_samples(c, 64, 0.0, 1.0, False)
+    m = Vector(mouse)
+    best, bd = None, None
+    prev = None
+    for u, p, _t in res:
+        s = view3d_utils.location_3d_to_region_2d(region, rv3d, Vector(p))
+        if s is None:
+            prev = None
+            continue
+        if prev is not None:
+            (u0, s0), ab = prev, s - prev[1]
+            L2 = ab.length_squared
+            f = 0.0 if L2 == 0 else max(0.0, min(1.0, (m - s0).dot(ab) / L2))
+            dd = (s0 + ab * f - m).length
+            if bd is None or dd < bd:
+                best, bd = u0 + (u - u0) * f, dd
+        prev = (u, s)
+    return None if best is None else float(best)
 
 
 class SURFCORE_OT_locator_drag(bpy.types.Operator):
@@ -859,13 +1029,14 @@ class SURFCORE_OT_locator_drag(bpy.types.Operator):
             if d["kind"] in ("RADIUS", "DEVIATION", "CONTINUITY", "CURVATURE"):
                 continue                                  # these belong to their geometry
             for i, p in enumerate(d["pts"]):
-                if d["kind"] == "CLOSEST" and i == 0:
-                    continue                              # the closest point follows the free point
+                if (d["kind"] == "CLOSEST" and i == 0) or (d["kind"] == "DEVPT" and i == 1):
+                    continue                              # the closest point follows the measured point
                 s = view3d_utils.location_3d_to_region_2d(region, rv3d, Vector(p))
                 if s is not None and (s - mouse).length < bd:
                     best, bd = (ob, i), (s - mouse).length
         if best is None:
-            self.report({'INFO'}, "Move Locator: drag a point of a distance, angle, closest-point or note locator")
+            self.report({'INFO'}, "Move Locator: drag a point of a distance, angle, closest-point, deviation "
+                                  "or note locator")
             return {'CANCELLED'}
         self.ob, self.i = best
         self.d0 = json.loads(self.ob[LOC_KEY])
@@ -886,9 +1057,19 @@ class SURFCORE_OT_locator_drag(bpy.types.Operator):
                 w = view3d_utils.region_2d_to_location_3d(region, rv3d, mouse, self.p0)
                 p = tuple(self.p0 + (w - self.w0))
             d = json.loads(json.dumps(self.d0))
-            d["pts"][self.i] = [float(p[0]), float(p[1]), float(p[2])]
-            if d.get("refs") and self.i < len(d["refs"]):
-                d["refs"][self.i] = None                      # dragged off: a free point now
+            if d["kind"] == "DEVPT":                          # Alias: the arrowhead slides along the first curve
+                ref = (d.get("refs") or [None])[0]
+                base = bpy.data.objects.get(ref["obj"]) if ref else None
+                if base is None:
+                    return {'RUNNING_MODAL'}
+                u = _curve_param_under(context, base, mouse)
+                if u is None:
+                    return {'RUNNING_MODAL'}
+                ref["u"] = u
+            else:
+                d["pts"][self.i] = [float(p[0]), float(p[1]), float(p[2])]
+                if d.get("refs") and self.i < len(d["refs"]):
+                    d["refs"][self.i] = None                  # dragged off: a free point now
             d = relabel(context, d)
             self.ob[LOC_KEY] = json.dumps(d)
             self.ob.location = d["pts"][0]
@@ -976,6 +1157,30 @@ def _draw_diagnostic(region, rv3d, d, flat, labels):
             labels.append((p, text))
 
 
+_proj_cache = {}
+
+
+def _projected(ob, d, rv3d, scene):
+    """A Projected Closest Point locator as an orthographic view shows it (Alias: the distance to the closest
+    point on the planar version of the object): (data with that point, label); measured once per view."""
+    v = tuple(round(float(x), 6) for x in rv3d.view_rotation.to_matrix().col[2])
+    key = (ob.name, ob[LOC_KEY], v)
+    hit = _proj_cache.get(key)
+    if hit is None:
+        tgt = bpy.data.objects.get(d.get("on", ""))
+        if tgt is None:
+            return d, d.get("label", "")
+        try:
+            p, dist = closest_on(tgt, d["pts"][1], view=np.array(v) / max(np.linalg.norm(v), 1e-12))
+        except (ValueError, RuntimeError):
+            return d, d.get("label", "")
+        if len(_proj_cache) > 200:
+            _proj_cache.clear()
+        hit = _proj_cache[key] = ({**d, "pts": [list(p), d["pts"][1]]},
+                                  f"{_fmt_len(scene, dist)} to {tgt.name} (projected)")
+    return hit
+
+
 def draw_locators():
     ctx = bpy.context
     region, rv3d = ctx.region, ctx.region_data
@@ -990,10 +1195,13 @@ def draw_locators():
             if d["kind"] in ("DEVIATION", "CONTINUITY", "CURVATURE"):
                 _draw_diagnostic(region, rv3d, d, flat, labels)
                 continue
+            label = d.get("label", "")
+            if d["kind"] == "CLOSEST" and d.get("length") == "PROJECTED" and not rv3d.is_perspective:
+                d, label = _projected(ob, d, rv3d, ctx.scene)
             pts = [view3d_utils.location_3d_to_region_2d(region, rv3d, Vector(p)) for p in d["pts"]]
             if any(p is None for p in pts):
                 continue
-            if d["kind"] in ("DISTANCE", "CLOSEST", "RADIUS") and len(pts) == 2:
+            if d["kind"] in ("DISTANCE", "CLOSEST", "RADIUS", "DEVPT") and len(pts) == 2:
                 lines += [tuple(pts[0]), tuple(pts[1])]
             elif d["kind"] == "ANGLE":
                 lines += [tuple(pts[0]), tuple(pts[1]), tuple(pts[0]), tuple(pts[2])]
@@ -1001,7 +1209,7 @@ def draw_locators():
                 r = 4.0
                 lines += [(p.x - r, p.y), (p.x + r, p.y), (p.x, p.y - r), (p.x, p.y + r)]
             anchor = pts[0] if len(pts) == 1 or d["kind"] == "ANGLE" else (pts[0] + pts[1]) * 0.5
-            labels.append((anchor, d.get("label", "")))
+            labels.append((anchor, label))
     except (ReferenceError, ValueError, KeyError):
         return
     if flat[0]:
@@ -1072,6 +1280,12 @@ _handle = None
 
 
 def register():
+    bpy.types.Scene.surfcore_closest_length = EnumProperty(
+        name="Length", default="TRUE",
+        items=[("TRUE", "True", "Closest Point shows the true distance in every view"),
+               ("PROJECTED", "Projected", "True in perspective views; in an orthographic view the distance to the "
+                                          "closest point of the object's projection in the view plane")],
+        description="Closest Point: Alias' Length option")
     for c in CLASSES:
         bpy.utils.register_class(c)
     for t in TOOLS:
@@ -1093,3 +1307,5 @@ def unregister():
             pass
     for c in reversed(CLASSES):
         bpy.utils.unregister_class(c)
+    if hasattr(bpy.types.Scene, "surfcore_closest_length"):
+        del bpy.types.Scene.surfcore_closest_length
