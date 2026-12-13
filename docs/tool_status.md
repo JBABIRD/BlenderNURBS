@@ -1,6 +1,6 @@
 # Surfcore tool status
 
-Every tool of the Alias-style palette and the foundations, 255 in all, as of **v0.321.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
+Every tool of the Alias-style palette and the foundations, 255 in all, as of **v0.322.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
 
 ![status of all tools](status/summary.svg)
 
@@ -12,7 +12,7 @@ Every tool of the Alias-style palette and the foundations, 255 in all, as of **v
 | 🟧 | Partly built | 50 |
 | 🟥 | Not built | 1 |
 
-150 tools are compared with Alias 2027 (the reference data is in [alias_check](../alias_check)).
+151 tools are compared with Alias 2027 (the reference data is in [alias_check](../alias_check)).
 
 Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) · [Curves](#curves) · [Keypoint Curves](#keypoint-curves) · [Blend Curves](#blend-curves) · [Curve Edit](#curve-edit) · [Object Edit](#object-edit) · [Surfaces](#surfaces) · [Surface Edit](#surface-edit) · [Mesh](#mesh) · [Construction](#construction) · [Locators](#locators) · [Evaluate](#evaluate)
 
@@ -59,7 +59,7 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟢 | Component | 0.124.0 | [PICK_2027.md](../alias_check/PICK_2027.md) | Pick Mask (v0.124.0, alias_check/PICK_2027.md): Pick Component with Alias' option box (types, Surface Types Multi Span / Single Span / Trimmed / All; defaults all on and All), Pick Locator (Measurement / Deviation / Others), Face, Cloud, All Objects/Lights, Pick by Shader, ... |
 | 🟢 | Template | 0.124.0 | [PICK_2027.md](../alias_check/PICK_2027.md) | Pick Mask (v0.124.0, alias_check/PICK_2027.md): Pick Component with Alias' option box (types, Surface Types Multi Span / Single Span / Trimmed / All; defaults all on and All), Pick Locator (Measurement / Deviation / Others), Face, Cloud, All Objects/Lights, Pick by Shader, ... |
 | 🟢 | Selection Set | 0.319.0 |  | Selection Set (v0.49.0; v0.319.0 as Alias 2027.1): Edit > Create Selection Set (Surfacing palette, Group box; marking menus) makes a set of the picked objects named set, set#2, set#3 ..., Members Multiple (default) or Exclusive (an object already in another set is left out, ... |
-| 🟩 | Pick Reference | 0.143.0 |  | Pick Reference (v0.142.0, options v0.143.0, picking.py; Alias' tool clip: "pick or unpick entities that are part of a reference file. Reference objects cannot be selected ... using any other Pick tool"; option box from Alias' prefs: Curves, Surfaces, Shells, Meshes, all on, ... |
+| 🟩 | Pick Reference | 0.322.0 |  | Pick Reference (v0.142.0, options v0.143.0, picking.py; Alias' tool clip: "pick or unpick entities that are part of a reference file. Reference objects cannot be selected ... using any other Pick tool"; option box from Alias' prefs: Curves, Surfaces, Shells, Meshes, all on, ... |
 | 🟧 | Edit Point | 0.188.0 | [EDIT_POINT_2027.md](../alias_check/EDIT_POINT_2027.md) | Edit Point (v0.41.0): a tool that drags the edit points of curves; the curve passes through the new point, the other edit points and the knots stay. v0.188.0 (alias_check/EDIT_POINT_2027.md): cubic curves with simple knots as Alias (edit points interpolated again, circle end ... |
 | 🟢 | CV | 0.124.0 | [PICK_2027.md](../alias_check/PICK_2027.md) | Pick Mask (v0.124.0, alias_check/PICK_2027.md): Pick Component with Alias' option box (types, Surface Types Multi Span / Single Span / Trimmed / All; defaults all on and All), Pick Locator (Measurement / Deviation / Others), Face, Cloud, All Objects/Lights, Pick by Shader, ... |
 | 🟢 | Hull | 0.124.0 | [PICK_2027.md](../alias_check/PICK_2027.md) | Pick Mask (v0.124.0, alias_check/PICK_2027.md): Pick Component with Alias' option box (types, Surface Types Multi Span / Single Span / Trimmed / All; defaults all on and All), Pick Locator (Measurement / Deviation / Others), Face, Cloud, All Objects/Lights, Pick by Shader, ... |
@@ -129,7 +129,7 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟢 | Freeform Curve Blend | 0.265.0 | [FREEFORM_CURVE_BLEND_2027.md](../alias_check/FREEFORM_CURVE_BLEND_2027.md) | Freeform Curve Blend (v0.34.0; v0.165.0 rebuilt after Alias 2027.1, alias_check/FREEFORM_CURVE_BLEND_2027.md): workspace tool: click the first curve, then the second; as in Alias the blend joins the middles of the two curves (parameter 0.5, wherever they are clicked; Blend ... |
 | 🟢 | Circle |  |  | Circle: periodic, degree 5, 12 spans; matches Alias' CVs. |
 | 🟢 | New Curve on Surface | 0.251.0 | [NEW_COS_2027.md](../alias_check/NEW_COS_2027.md) | New Curve on Surface (v0.27.0): workspace tool; click points on a surface, Backspace, Enter. v0.251.0 (Alias 2027 help): middle click = the next point with the last point's U, right click = with its V (smoke test with the ray hit stubbed; the real mouse buttons not tested). ... |
-| 🟧 | Text... | 0.247.0 |  | Text (v0.54.0): the outlines of a text (Blender's default font) as closed cubic curves, exact from the font's Bezier outlines, at the 3D cursor; height and letter spacing options. Font choice: v0.247.0, installed fonts or Blender's own; not compared with Alias. |
+| 🟧 | Text... | 0.247.0 | [TEXT_2027.md](../alias_check/TEXT_2027.md) | Text (v0.54.0): the outlines of a text (Blender's default font) as closed cubic curves, exact from the font's Bezier outlines, at the 3D cursor; height and letter spacing options. Font choice: v0.247.0, installed fonts or Blender's own; not compared with Alias. 2026-12-14 ... |
 | 🟧 | Curve & COS Offset | 0.292.0 | [OFFSET_2027.md](../alias_check/OFFSET_2027.md) | Curve & COS Offset (v0.29.0, alias_check/OFFSET_2027.md): Alias' options Offset Distance 5 mm, Flip, Both Sides, Deviation Tolerance 0.1 mm; same degree and spans as Alias on two tests (1 and 6 spans), CVs within 0.2 mm on the 1-span test. v0.130.0: COS offset: a curve on ... |
 
 </details>

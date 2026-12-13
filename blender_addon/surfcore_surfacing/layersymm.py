@@ -111,11 +111,11 @@ def create_geometry(context, coll):
         if is_surface(o):
             loops = json.loads(o[TRIM_KEY])["loops"] if TRIM_KEY in o else None
             S, loops = mirror_surface(sworld(o), plane, loops)
-            made.append(new_surface(context, o.name + " symmetry", S, o, loops))
+            made.append(new_surface(context, o.name + "_symmetric", S, o, loops))   # Alias 2027.1's name
         elif is_sc_curve(o):
             deg, knots, pts, w = curve_tuple(o, world=True)
             pts = [tuple(-c if i == k else c for i, c in enumerate(p)) for p in pts]
-            made.append(new_curve(context, o.name + " symmetry", (deg, knots, pts, w), o))
+            made.append(new_curve(context, o.name + "_symmetric", (deg, knots, pts, w), o))
         else:
             skipped += 1
     symmetry_off(coll)

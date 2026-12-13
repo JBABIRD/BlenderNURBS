@@ -9,7 +9,9 @@ Object picks a group as a whole. Group puts the picked objects (for objects alre
 group) into a new group "node" at the origin; Ungroup dissolves the picked objects' outermost groups one level (their
 members move up to the group's parent, staying where they are); Delete Null Nodes removes groups with nothing in them.
 Expand Instances ("Creates real geometry in place of instanced objects"): an instance is an empty instancing a
-collection; its objects are copied where it shows them (one level) and the instance goes.
+collection; its objects are copied where it shows them (one level) and, as in Alias 2027.1, the instance stays as a
+plain group holding the copies (Alias: the instance group node is no longer an instance and holds copies of its
+children, named #2).
 """
 import bpy
 
@@ -100,8 +102,8 @@ def is_instance(ob):
 
 
 def expand_instance(inst):
-    """Real copies of everything the instance shows (one level), where it shows them; the instance goes. Returns the
-    copies."""
+    """Real copies of everything the instance shows (one level), where it shows them; the instance becomes a plain
+    group (Alias 2027.1) holding them. Returns the copies."""
     from mathutils import Matrix
     coll = inst.instance_collection
     T = inst.matrix_world @ Matrix.Translation(-coll.instance_offset)
@@ -122,7 +124,12 @@ def expand_instance(inst):
         else:
             c.parent = None
             c.matrix_world = T @ o.matrix_world
-    bpy.data.objects.remove(inst)
+    inst.instance_type = 'NONE'                     # Alias: the instance node stays, as a group of the copies
+    inst.instance_collection = None
+    inst[GROUP_KEY] = True
+    for o, c in made.items():
+        if o.parent not in made:
+            _parent(c, inst)
     return list(made.values())
 
 

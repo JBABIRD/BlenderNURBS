@@ -121,6 +121,17 @@ def _layer_collection(view_layer, coll):
     return find(view_layer.layer_collection)
 
 
+def alias_layer_name(folder=False):
+    """Alias 2027.1's name for a new layer / folder: L<number> / F<number>, the layer number being the lowest free
+    one (layers and folders share the numbers; the DefaultLayer is 0). Blender collections have no number: the lowest
+    n >= 1 with neither L<n> nor F<n> in the file."""
+    have = {c.name for c in bpy.data.collections}
+    n = 1
+    while f"L{n}" in have or f"F{n}" in have:
+        n += 1
+    return ("F" if folder else "L") + str(n)
+
+
 def new_layer(scene, name="Layer", parent=None, folder=False):
     c = bpy.data.collections.new(name)
     if folder:
@@ -332,22 +343,22 @@ class SURFCORE_OT_layer_new(bpy.types.Operator):
     def execute(self, context):
         sc_ = context.scene
         if self.kind == "LAYER":
-            c = new_layer(sc_, self.name or "Layer")
+            c = new_layer(sc_, self.name or alias_layer_name())
         elif self.kind == "FOLDER":
-            c = new_layer(sc_, self.name or "Folder", folder=True)
+            c = new_layer(sc_, self.name or alias_layer_name(True), folder=True)
         elif self.kind == "FROM_OBJECTS":
             obs = _picked(context)
             if not obs:
                 self.report({'INFO'}, "New Layer from Selected Objects: pick the objects first")
                 return {'CANCELLED'}
-            c = new_layer(sc_, self.name or "Layer")
+            c = new_layer(sc_, self.name or alias_layer_name())
             move_to_layer(obs, c)
         else:
             lays = [x for x in selected_layers(context) if x is not sc_.collection]
             if not lays:
                 self.report({'INFO'}, "New Folder from Selected Layers: select layers first")
                 return {'CANCELLED'}
-            c = new_layer(sc_, self.name or "Folder", folder=True)
+            c = new_layer(sc_, self.name or alias_layer_name(True), folder=True)
             for x in lays:
                 _parent_of(sc_, x).children.unlink(x)
                 c.children.link(x)

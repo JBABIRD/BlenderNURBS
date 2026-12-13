@@ -126,10 +126,16 @@ def is_reference(ob):
 
 
 REFERENCE_TYPES = {"CURVE": "ref_curves", "SURFACE": "ref_surfaces", "SHELL": "ref_shells", "MESH": "ref_meshes"}
-REFERENCE_LEVELS = [("OBJECT", "Object", "The clicked object"),
-                    ("GROUP", "Group", "The clicked object's top-level group"),
+# Alias 2027.1's Pick Reference Options, Pick Level (2026-12-14): Alternative, File, Layer, Object, Component (default
+# Component). The ids are Surfcore's earlier ones (scenes keep their value): OBJECT = Alias' Component (the clicked
+# object), GROUP = Alias' Object (the top-level group). Blender has no reference alternatives: Alternative picks the
+# objects of every reference file.
+REFERENCE_LEVELS = [("ALTERNATIVE", "Alternative", "Every object of every reference file (Blender has no reference "
+                     "alternatives: all linked files count as one)"),
+                    ("FILE", "File", "Every object of the clicked object's reference file"),
                     ("LAYER", "Layer", "Every object of the reference on the clicked object's layer (collection)"),
-                    ("FILE", "Reference File", "Every object of the clicked object's reference file")]
+                    ("GROUP", "Object", "The clicked object's top-level group (Alias' object)"),
+                    ("OBJECT", "Component", "The clicked object (Alias' default)")]
 
 
 def reference_allowed(ob, scene):
@@ -144,8 +150,8 @@ def reference_set(context, ob, level):
         g = top_group(ob)
         return group_members(g) if g is not None else [ob]
     lib = reference_library(ob)
-    obs = [o for o in context.visible_objects if reference_library(o) == lib and kind_of(o) is not None
-           and reference_allowed(o, context.scene)]
+    obs = [o for o in context.visible_objects if kind_of(o) is not None and reference_allowed(o, context.scene)
+           and ((reference_library(o) is not None) if level == "ALTERNATIVE" else reference_library(o) == lib)]
     if level == "LAYER":
         lay = layer_of(ob)
         obs = [o for o in obs if layer_of(o) == lay]
