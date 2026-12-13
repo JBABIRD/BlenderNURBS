@@ -231,6 +231,7 @@ def draw_box(layout, context):
     row.operator("surfcore.ungroup")
     row.operator("surfcore.delete_null_nodes", text="Null Nodes", icon='X')
     layout.operator("surfcore.expand_instances")
+    layout.operator("surfcore.create_selection_set")
     layout.operator("surfcore.duplicate_mirror", text="Duplicate > Mirror")
 
 

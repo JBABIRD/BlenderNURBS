@@ -538,7 +538,9 @@ class SURFCORE_OT_untrim(bpy.types.Operator):
                         bpy.data.objects.remove(d)
                 rebuild_display(ob)
                 trim_followers(ob.name)
-            # curves on surface: the ones a trim used are free again, or deleted as asked
+            # curves on surface: the ones the undone stages used are free again, or deleted as asked (Alias 2027.1,
+            # 2026-12-13: Untrim Last with Used in Trim deleted only the last stage's curve; the first stage's stayed
+            # in the trim)
             for cname in [o.name for o in bpy.data.objects if COS_KEY in o]:
                 c = bpy.data.objects.get(cname)
                 if c is None:
@@ -549,11 +551,12 @@ class SURFCORE_OT_untrim(bpy.types.Operator):
                 except ValueError:
                     continue
                 used = bool(c.get(USED_KEY))
-                if (used and self.delete_used) or (not used and self.delete_free):
+                undone = used and (self.stages == "ALL" or TRIM_KEY not in ob or c.name in freed)
+                if (undone and self.delete_used) or (not used and self.delete_free):
                     for d in list(c.children):
                         bpy.data.objects.remove(d)
                     bpy.data.objects.remove(c)
-                elif used and (self.stages == "ALL" or TRIM_KEY not in ob or c.name in freed):
+                elif undone:
                     del c[USED_KEY]
         return {'FINISHED'}
 

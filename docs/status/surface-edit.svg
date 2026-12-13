@@ -2,7 +2,7 @@
 <rect width='1216' height='230' rx='10' fill='#f6f8fa' stroke='#d0d7de'/>
 <text x='12' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='15' font-weight='600' fill='#1f2328'>Surface Edit</text>
 <text x='202' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='12' fill='#59636e'>20 tools</text>
-<g transform='translate(904,12)'><rect x='0.0' y='0' width='150.0' height='12' fill='#1a9850'><title>Built and checked: 10</title></rect><rect x='150.0' y='0' width='105.0' height='12' fill='#91cf60'><title>Prototype, smoke-tested: 7</title></rect><rect x='255.0' y='0' width='45.0' height='12' fill='#fc8d59'><title>Partly built: 3</title></rect></g>
+<g transform='translate(904,12)'><rect x='0.0' y='0' width='165.0' height='12' fill='#1a9850'><title>Built and checked: 11</title></rect><rect x='165.0' y='0' width='90.0' height='12' fill='#91cf60'><title>Prototype, smoke-tested: 6</title></rect><rect x='255.0' y='0' width='45.0' height='12' fill='#fc8d59'><title>Partly built: 3</title></rect></g>
 <g><title>Project: Prototype, smoke-tested, v0.254.0</title><rect x='12' y='34' width='232' height='40' rx='6' fill='#91cf60'/>
 <text x='22' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Project</text>
 <text x='22' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.254.0 · Al…</text></g>
@@ -15,9 +15,9 @@
 <g><title>Trim Surface: Built and checked, v0.114.0</title><rect x='732' y='34' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='742' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Trim Surface</text>
 <text x='742' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.114.0 · Alias</text></g>
-<g><title>Untrim: Prototype, smoke-tested</title><rect x='972' y='34' width='232' height='40' rx='6' fill='#91cf60'/>
-<text x='982' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Untrim</text>
-<text x='982' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · Alias</text></g>
+<g><title>Untrim: Built and checked, v0.319.0</title><rect x='972' y='34' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='982' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Untrim</text>
+<text x='982' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.319.0 · Alias</text></g>
 <g><title>Trim Convert: Built and checked, v0.111.0</title><rect x='12' y='82' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='22' y='99' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Trim Convert</text>
 <text x='22' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.111.0 · Alias</text></g>

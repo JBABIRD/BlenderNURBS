@@ -1,13 +1,13 @@
 # Surfcore tool status
 
-Every tool of the Alias-style palette and the foundations, 255 in all, as of **v0.318.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
+Every tool of the Alias-style palette and the foundations, 255 in all, as of **v0.319.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
 
 ![status of all tools](status/summary.svg)
 
 | Scale | Meaning | Tools |
 |---|---|---|
-| 🟢 | Built and checked | 144 |
-| 🟩 | Prototype, smoke-tested | 60 |
+| 🟢 | Built and checked | 146 |
+| 🟩 | Prototype, smoke-tested | 58 |
 | 🟨 | Built, not in the catalogue | 0 |
 | 🟧 | Partly built | 50 |
 | 🟥 | Not built | 1 |
@@ -58,7 +58,7 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟢 | Object | 0.124.0 | [PICK_2027.md](../alias_check/PICK_2027.md) | Pick Mask (v0.124.0, alias_check/PICK_2027.md): Pick Component with Alias' option box (types, Surface Types Multi Span / Single Span / Trimmed / All; defaults all on and All), Pick Locator (Measurement / Deviation / Others), Face, Cloud, All Objects/Lights, Pick by Shader, ... |
 | 🟢 | Component | 0.124.0 | [PICK_2027.md](../alias_check/PICK_2027.md) | Pick Mask (v0.124.0, alias_check/PICK_2027.md): Pick Component with Alias' option box (types, Surface Types Multi Span / Single Span / Trimmed / All; defaults all on and All), Pick Locator (Measurement / Deviation / Others), Face, Cloud, All Objects/Lights, Pick by Shader, ... |
 | 🟢 | Template | 0.124.0 | [PICK_2027.md](../alias_check/PICK_2027.md) | Pick Mask (v0.124.0, alias_check/PICK_2027.md): Pick Component with Alias' option box (types, Surface Types Multi Span / Single Span / Trimmed / All; defaults all on and All), Pick Locator (Measurement / Deviation / Others), Face, Cloud, All Objects/Lights, Pick by Shader, ... |
-| 🟩 | Selection Set | 0.49.0 |  | Selection Set (v0.49.0): save the pick under a name, pick / add / delete saved sets. Not compared with Alias. |
+| 🟢 | Selection Set | 0.319.0 |  | Selection Set (v0.49.0; v0.319.0 as Alias 2027.1): Edit > Create Selection Set (Surfacing palette, Group box; marking menus) makes a set of the picked objects named set, set#2, set#3 ..., Members Multiple (default) or Exclusive (an object already in another set is left out, ... |
 | 🟩 | Pick Reference | 0.143.0 |  | Pick Reference (v0.142.0, options v0.143.0, picking.py; Alias' tool clip: "pick or unpick entities that are part of a reference file. Reference objects cannot be selected ... using any other Pick tool"; option box from Alias' prefs: Curves, Surfaces, Shells, Meshes, all on, ... |
 | 🟧 | Edit Point | 0.188.0 | [EDIT_POINT_2027.md](../alias_check/EDIT_POINT_2027.md) | Edit Point (v0.41.0): a tool that drags the edit points of curves; the curve passes through the new point, the other edit points and the knots stay. v0.188.0 (alias_check/EDIT_POINT_2027.md): cubic curves with simple knots as Alias (edit points interpolated again, circle end ... |
 | 🟢 | CV | 0.124.0 | [PICK_2027.md](../alias_check/PICK_2027.md) | Pick Mask (v0.124.0, alias_check/PICK_2027.md): Pick Component with Alias' option box (types, Surface Types Multi Span / Single Span / Trimmed / All; defaults all on and All), Pick Locator (Measurement / Deviation / Others), Face, Cloud, All Objects/Lights, Pick by Shader, ... |
@@ -295,7 +295,7 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟩 | Intersect | 0.254.0 | [PROJECT_2027.md](../alias_check/PROJECT_2027.md) | Project and Intersect (Alias' Project read over the API 2026-12-08, alias_check/PROJECT_2027.md: its curve on surface is cubic pieces broken at the surface's knot lines, parametrised by arc length; Curve3D output uses max_spans uniform spans; the UI tool (2026-12-08, Vector ... |
 | 🟧 | Geometry Mapping | 0.249.0 | [GEOMETRY_MAPPING_2027.md](../alias_check/GEOMETRY_MAPPING_2027.md) | Geometry Mapping (v0.44.0; as Alias 2027.1 since v0.227.0, alias_check/GEOMETRY_MAPPING_2027.md): Alias' options Surface U X / Y / Z (X), Surface V (Y), Mapping Type Parameter Base / Arc Length Base, Map Min Axis U / V 0, Map Max Axis U / V 10 mm; each CV's coordinates as a ... |
 | 🟢 | Trim Surface | 0.114.0 | [TRIM_2027.md](../alias_check/TRIM_2027.md) | Trim Surface (v0.108.0, rebuilt after Alias 2027, alias_check/TRIM_2027.md): the tool starts with nothing picked ("Select surfaces to trim.") and does its own picking, with Alias' prompts. With 3D Trimming off (default) only surfaces with free curves on surface can be picked, ... |
-| 🟩 | Untrim |  | [TRIM_2027.md](../alias_check/TRIM_2027.md) | Untrim (surfedit.py; Alias' options, alias_check/TRIM_2027.md): Untrim Stages Last (default: back to the trim before the last one) / All (natural boundary); Delete Curves on Surface Used in Trim / Not used in Trim (both off). Smoke tests (history: untrimming an original ... |
+| 🟢 | Untrim | 0.319.0 | [TRIM_2027.md](../alias_check/TRIM_2027.md) | Untrim (surfedit.py; Alias' options, alias_check/TRIM_2027.md): Untrim Stages Last (default: back to the trim before the last one) / All (natural boundary); Delete Curves on Surface Used in Trim / Not used in Trim (both off). Smoke tests (history: untrimming an original ... |
 | 🟢 | Trim Convert | 0.111.0 | [TRIM_CONVERT_2027.md](../alias_check/TRIM_CONVERT_2027.md) | Trim Convert (checked in Alias, alias_check/TRIM_CONVERT_2027.md): keeps the original's degrees and spans (exact sub-surface for isoparm regions, fitted otherwise) and reports the largest deviation; "Auto spans" refines, "Original structure" off uses 3 × 3 / 5 × 5. Originals ... |
 | 🟢 | Shell Stitch | 0.249.0 | [SHELL_STITCH_2027.md](../alias_check/SHELL_STITCH_2027.md) | Shell Stitch (v0.180.0, checked against Alias 2027.1 over the API, alias_check/SHELL_STITCH_2027.md): one shell per set of surfaces connected along edges within the Stitch Tolerance (0.2 mm as Alias), a lone surface its own shell. v0.249.0: Keep Originals (Alias default on, ... |
 | 🟢 | Shell Unstitch | 0.294.0 | [SHELL_UNSTITCH_2027.md](../alias_check/SHELL_UNSTITCH_2027.md) | Shell Unstitch (v0.49.0): the picked shells' surfaces back to separate surfaces (out of the shell collection). v0.254.0 (Alias 2027 help): Keep Originals (keeps the shell, its surfaces come out as copies name#2; off by default, as Alias' sh_unstitch_keep_orig 0); smoke test, ... |

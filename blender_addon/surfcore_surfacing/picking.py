@@ -787,6 +787,7 @@ class SURFCORE_OT_pick_click(bpy.types.Operator):
 
 
 SELSET_KEY = "sc_selection_sets"          # scene: {name: [object names]}
+SELSET_EXCL = "sc_selection_sets_exclusive"     # scene: [names of the Exclusive sets]
 
 
 def _sets(scene):
@@ -797,58 +798,128 @@ def _sets(scene):
         return {}
 
 
+def _exclusive(scene):
+    import json as _json
+    try:
+        return set(_json.loads(scene.get(SELSET_EXCL, "") or "[]"))
+    except ValueError:
+        return set()
+
+
+def _store_sets(scene, sets, excl):
+    import json as _json
+    scene[SELSET_KEY] = _json.dumps(sets)
+    scene[SELSET_EXCL] = _json.dumps(sorted(n for n in excl if n in sets))
+
+
 def _set_items(self, context):
     names = sorted(_sets(context.scene)) if context else []
     return [(n, n, "") for n in names] or [("", "(none saved)", "")]
 
 
+def next_set_name(sets):
+    """Alias' name for a new set: "set", then "set#2", "set#3" ... (2027.1)."""
+    if "set" not in sets:
+        return "set"
+    i = 2
+    while f"set#{i}" in sets:
+        i += 1
+    return f"set#{i}"
+
+
+def create_selection_set(scene, names, exclusive=False):
+    """Edit > Create Selection Set (Alias 2027.1, 2026-12-13): a new set named set, set#2 ... from the picked objects;
+    Members Multiple (default): objects may be in other sets too; Exclusive: an object already in another set is not
+    added ("Some item(s) were not added as they are exclusive to another set"), and no object of an Exclusive set is
+    added to a later set. Alias makes the set even when nothing is added. Returns (set name, members, left out)."""
+    sets, excl = _sets(scene), _exclusive(scene)
+    name = next_set_name(sets)
+    taken_any = {n for v in sets.values() for n in v}
+    taken_excl = {n for k in excl if k in sets for n in sets[k]}
+    keep = [n for n in names if n not in (taken_any if exclusive else taken_excl)]
+    sets[name] = keep
+    if exclusive:
+        excl.add(name)
+    _store_sets(scene, sets, excl)
+    return name, keep, len(names) - len(keep)
+
+
+class SURFCORE_OT_create_selection_set(bpy.types.Operator):
+    """Create Selection Set (Alias: Edit): a set from the picked objects, named set, set#2 ...; Pick > Selection Set
+    picks it again by name"""
+    bl_idname = "surfcore.create_selection_set"
+    bl_label = "Create Selection Set"
+    bl_options = {'REGISTER', 'UNDO'}
+    members: EnumProperty(name="Members", items=[("EXCLUSIVE", "Exclusive", "An object can be in this set only"),
+                                                  ("MULTIPLE", "Multiple", "Objects can be in several sets")],
+                          default="MULTIPLE")
+
+    def execute(self, context):
+        names = [o.name for o in context.selected_objects if not o.get("sc_display")]
+        if not names:
+            self.report({'WARNING'}, "Pick list is empty. Please make a selection.")
+            return {'CANCELLED'}
+        name, keep, left = create_selection_set(context.scene, names, self.members == "EXCLUSIVE")
+        note = "; some item(s) were not added as they are exclusive to another set" if left else ""
+        self.report({'INFO'}, f"Selection Set '{name}': {len(keep)} object(s){note}")
+        return {'FINISHED'}
+
+
 class SURFCORE_OT_selection_set(bpy.types.Operator):
-    """Selection Set: save the current pick under a name, or pick a saved set again"""
+    """Pick > Selection Set (Alias: "Use mouse or enter name of Selection Set to pick / unpick: [Left Toggle]
+    [Middle Add] [Right Unpick]"): a named set's objects are toggled (Alias 2027.1: typing the name picked the set,
+    typing it again unpicked it), added or unpicked; Create Selection Set (Edit) makes the sets"""
     bl_idname = "surfcore.selection_set"
     bl_label = "Selection Set"
     bl_options = {'REGISTER', 'UNDO'}
-    action: EnumProperty(name="Action", items=[("SAVE", "Save the pick", ""), ("PICK", "Pick a saved set", ""),
-                                               ("ADD", "Add a saved set to the pick", ""),
-                                               ("DELETE", "Delete a saved set", "")], default="SAVE")
-    name: bpy.props.StringProperty(name="Name", default="set")
+    action: EnumProperty(name="Action", items=[("TOGGLE", "Toggle", "Pick the set's objects, or unpick them (left)"),
+                                               ("ADD", "Add", "Add the set's objects to the pick (middle)"),
+                                               ("UNPICK", "Unpick", "Unpick the set's objects (right)"),
+                                               ("SAVE", "Create from the pick", "Create Selection Set"),
+                                               ("DELETE", "Delete the set", "")], default="TOGGLE")
+    name: bpy.props.StringProperty(name="Name", default="", description="The set's name, as typed on Alias' prompt line")
     saved: EnumProperty(name="Saved set", items=_set_items)
 
     def invoke(self, context, event):
-        n = len(_sets(context.scene)) + 1
-        self.name = f"set {n}"
+        self.name = ""
+        sets = _sets(context.scene)
+        if not sets:
+            self.action = "SAVE"
+        elif self.action == "SAVE":
+            self.action = "TOGGLE"
         return context.window_manager.invoke_props_dialog(self)
 
     def draw(self, context):
         lay = self.layout
         lay.prop(self, "action")
-        if self.action == "SAVE":
-            lay.prop(self, "name")
-        else:
+        if self.action != "SAVE":
             lay.prop(self, "saved")
 
     def execute(self, context):
-        import json as _json
         sets = _sets(context.scene)
         if self.action == "SAVE":
             names = [o.name for o in context.selected_objects if not o.get("sc_display")]
             if not names:
-                self.report({'INFO'}, "Selection Set: nothing is picked")
+                self.report({'WARNING'}, "Pick list is empty. Please make a selection.")
                 return {'CANCELLED'}
-            sets[self.name] = names
-            context.scene[SELSET_KEY] = _json.dumps(sets)
-            self.report({'INFO'}, f"Selection Set '{self.name}': {len(names)} object(s)")
+            name, keep, left = create_selection_set(context.scene, names)
+            self.report({'INFO'}, f"Selection Set '{name}': {len(keep)} object(s)")
             return {'FINISHED'}
-        if self.saved not in sets:
+        key = self.name if self.name in sets else self.saved
+        if key not in sets:
             self.report({'INFO'}, "Selection Set: no such set")
             return {'CANCELLED'}
         if self.action == "DELETE":
-            del sets[self.saved]
-            context.scene[SELSET_KEY] = _json.dumps(sets)
+            del sets[key]
+            _store_sets(context.scene, sets, _exclusive(context.scene))
             return {'FINISHED'}
-        obs = [bpy.data.objects[n] for n in sets[self.saved] if n in bpy.data.objects]
-        from .picking import apply_pick
-        apply_pick(context, obs, "REPLACE" if self.action == "PICK" else "ADD")
-        self.report({'INFO'}, f"Selection Set '{self.saved}': {len(obs)} object(s) picked")
+        obs = [bpy.data.objects[n] for n in sets[key] if n in bpy.data.objects]
+        if self.action == "TOGGLE":                  # the set as one item: picked when any member is not
+            how = "REMOVE" if obs and all(o.select_get() for o in obs) else "ADD"
+        else:
+            how = "ADD" if self.action == "ADD" else "REMOVE"
+        apply_pick(context, obs, how)
+        self.report({'INFO'}, f"Selection Set '{key}': {len(obs)} object(s) {'unpicked' if how == 'REMOVE' else 'picked'}")
         return {'FINISHED'}
 
 
@@ -1396,8 +1467,9 @@ def objects_named(context, text):
 
 
 class SURFCORE_OT_pick_by_name(bpy.types.Operator):
-    """Pick by name, as on Alias' prompt line ("Use mouse or enter name of item to pick"): the named objects are
-    added to the picks; * and ? are wildcards, several names separated by spaces"""
+    """Pick by name, as on Alias' prompt line ("Use mouse or enter name of item to pick"): each named object is
+    toggled, as a left click in Pick Object (Alias 2027.1, 2026-12-13: a typed name adds an unpicked object and unpicks
+    a picked one, a wildcard toggles each match); * and ? are wildcards, several names separated by spaces"""
     bl_idname = "surfcore.pick_by_name"
     bl_label = "Enter Name to Pick"
     bl_options = {'REGISTER', 'UNDO'}
@@ -1419,11 +1491,11 @@ class SURFCORE_OT_pick_by_name(bpy.types.Operator):
         if not obs:
             self.report({'INFO'}, f"No pickable object named {self.text!r}{note}")
             return {'CANCELLED'}
-        apply_pick(context, obs, "ADD")
-        context.view_layer.objects.active = obs[-1]
+        apply_pick(context, obs, "TOGGLE")
         from . import remember_selection
         remember_selection(context.view_layer)
-        self.report({'INFO'}, f"Picked {len(obs)} object(s) by name{note}")
+        on = sum(1 for o in obs if o.select_get())
+        self.report({'INFO'}, f"By name: {on} picked, {len(obs) - on} unpicked{note}")
         return {'FINISHED'}
 
 
@@ -1984,7 +2056,7 @@ class SURFCORE_OT_use_tool(bpy.types.Operator):
 
 CLASSES = (SurfcorePickOptions, SURFCORE_OT_pick_component, SURFCORE_OT_pick_locator, SURFCORE_OT_pick_reference,
            SURFCORE_OT_pick_all,
-           SURFCORE_OT_mouse, SURFCORE_OT_use_tool, SURFCORE_OT_pick_click, SURFCORE_OT_pick_visible, SURFCORE_OT_selection_set, SURFCORE_OT_pick_nothing, SURFCORE_OT_pick_by_name, SURFCORE_OT_pick_mode, SURFCORE_OT_toggle_template,
+           SURFCORE_OT_mouse, SURFCORE_OT_use_tool, SURFCORE_OT_pick_click, SURFCORE_OT_pick_visible, SURFCORE_OT_selection_set, SURFCORE_OT_create_selection_set, SURFCORE_OT_pick_nothing, SURFCORE_OT_pick_by_name, SURFCORE_OT_pick_mode, SURFCORE_OT_toggle_template,
            SURFCORE_OT_toggle_shade, SURFCORE_OT_controls, SURFCORE_OT_visibility, SURFCORE_OT_center_pivot,
            SURFCORE_OT_query_edit, SURFCORE_OT_transform_cv, SURFCORE_OT_move_pivot, SURFCORE_OT_type_transform)
 
