@@ -1439,12 +1439,15 @@ def _compute(spec):
         uv, _pts = sc.project_curve(curves[0], surfs[0], None, 200)
         pieces, cuts, _worst = panel_gap(sc, surfs[0], uv, spec["gap"], spec["center_radius"], spec["form"], spec["length"],
                                          spec.get("down", 1.0), center=spec.get("center", False),
-                                         flip_gap=spec.get("flip_gap", False), closeout=spec.get("closeout", False))
+                                         flip_gap=spec.get("flip_gap", False), closeout=spec.get("closeout", False),
+                                         sides=spec.get("sides"))
         contacts = None
         if spec.get("retrim"):
             sides = spec.get("retrim_sides", {})
             contacts = {name: cuts[sides.get(name, 1.0)] for name in spec["retrim"]}
             contacts["_keep_away"] = tuple(map(float, sc.surface_eval(surfs[0], [tuple(uv[len(uv) // 2])])[0][0]))
+        if pieces[spec["piece"]][1] is None:
+            raise ValueError("the flange's length is 0")
         return pieces[spec["piece"]][1], "", None, contacts
     if tool == "SYMFILLETLINE":
         from .symfillet import symmetric_fillet_line

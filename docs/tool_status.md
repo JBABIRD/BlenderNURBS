@@ -1,15 +1,15 @@
 # Surfcore tool status
 
-Every tool of the Alias-style palette and the foundations, 257 in all, as of **v0.332.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
+Every tool of the Alias-style palette and the foundations, 257 in all, as of **v0.333.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
 
 ![status of all tools](status/summary.svg)
 
 | Scale | Meaning | Tools |
 |---|---|---|
-| 🟢 | Built and checked | 159 |
+| 🟢 | Built and checked | 160 |
 | 🟩 | Prototype, smoke-tested | 53 |
 | 🟨 | Built, not in the catalogue | 0 |
-| 🟧 | Partly built | 44 |
+| 🟧 | Partly built | 43 |
 | 🟥 | Not built | 1 |
 
 162 tools are compared with Alias 2027 (the reference data is in [alias_check](../alias_check)).
@@ -269,7 +269,7 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟢 | Fillet Flange | 0.331.0 | [FILLET_FLANGE_2027.md](../alias_check/FILLET_FLANGE_2027.md) | Fillet Flange (v0.209.0, fflange.py, alias_check/FILLET_FLANGE_2027.md): Alias' options Shift Method (Off / Fillet Only / Flange+Fillet), Wall Flip, Continuity G1 Circular (Radius) / G1 Tangent / G2 Curvature (Center radius, Form factor), Fillet Flip, Sweep Angle, Create ... |
 | 🟢 | Tube Flange | 0.332.0 | [TUBE_FLANGE_2027.md](../alias_check/TUBE_FLANGE_2027.md) | Tube Flange (v0.210.0): Alias' degree-5 arc sections at stations along the curve (the plane across it, the surface normal there), tube and flange as two surfaces, Tube Flip as Alias (turns against the normal). Checked in Alias 2027.1 (alias_check/TUBE_FLANGE_2027.md): flat ... |
 | 🟢 | Tubular Offset | 0.283.0 | [TUBULAR_OFFSET_2027.md](../alias_check/TUBULAR_OFFSET_2027.md) | Tubular Offset (v0.87.0, tuboffset.py; checked in Alias, alias_check/TUBULAR_OFFSET_2027.md): pick a curve on surface (or a curve and the surface); Alias' control window (Surface None / Groove / Tube, Radius 10 mm, Tangent / Normal Offset, Trim Type Off / Curves On Surface / ... |
-| 🟧 | Panel Gap | 0.255.0 | [PANEL_GAP_2027.md](../alias_check/PANEL_GAP_2027.md) | Panel Gap (v0.62.0, Alias' option defaults: gap 5 mm, G1 Tangent section with center radius 5 mm and form factor 0.5, 90 degrees, flange 10 mm, degree 5 x 5, trim): pick a curve on a surface; on both sides a G1 Tangent fillet turns from the surface into a flange wall, the ... |
+| 🟢 | Panel Gap | 0.333.0 | [PANEL_GAP_2027.md](../alias_check/PANEL_GAP_2027.md) | Panel Gap (v0.62.0, Alias' option defaults: gap 5 mm, G1 Tangent section with center radius 5 mm and form factor 0.5, 90 degrees, flange 10 mm, degree 5 x 5, trim): pick a curve on a surface; on both sides a G1 Tangent fillet turns from the surface into a flange wall, the ... |
 | 🟢 | Round | 0.258.0 | [ROUND_2027.md](../alias_check/ROUND_2027.md) | Round (v0.19.5, checked in Alias in v0.19.7, alias_check/ROUND_2027.md): click surface edges (yellow), Enter builds a G1 circular 10 mm fillet between each edge's surface and its neighbour; identical to Alias (3 x 5, U along). Natural (untrimmed) edges only; no corner blends; ... |
 | 🟢 | Multi-Surface Draft | 0.304.0 | [DRAFT_2027.md](../alias_check/DRAFT_2027.md) | Multi-Surface Draft: from curves (draft angle 0, length 10 mm as Alias), keeps the curve's degree and spans, linear across. Checked in Alias (alias_check/DRAFT_2027.md): angle 0 identical, angle 10 within 0.001. Also from surface edges picked with Pick > Edge (v0.19.8, tested ... |
 | 🟧 | Combine Surfaces | 0.263.0 | [COMBINE_SURFACES_2027.md](../alias_check/COMBINE_SURFACES_2027.md) | Combine Surfaces (v0.43.0): surfaces meeting edge to edge in a grid (any orientations) become one surface: each piece's own parameters are mapped into its cell (chord-length cell sizes) and fitted, as few spans as the tolerance (0.1 mm) allows; four pieces split from one ... |
