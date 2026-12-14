@@ -1729,11 +1729,12 @@ def _profile_piece(sc, curves, spec, surfs=None):
         return _transposed(_profile_transition(sc, list(curves[:m]), path, spec.get("transition", "LOCAL"),
                                                spec.get("frame", "RADIAL")))
     prof, pj = _join_chain(sc, curves[:n])
-    if spec.get("orientation") in ("GUIDE", "RAIL2"):   # the last picked curve is the guide / 2nd rail
+    if spec.get("orientation") in ("GUIDE", "RAIL2", "TARGET"):   # the last picked curve: guide / 2nd rail / target
         path, qj = _join_chain(sc, curves[n:-1])
         prof = _profile_on_path_start(sc, prof, path, "RADIAL")
         S = _profile_surface_normal(sc, prof, path, None, spec.get("tol", 1e-5), guide=curves[-1],
-                                    rail2=spec["orientation"] == "RAIL2", scaling=spec.get("scaling", "NONE"))
+                                    rail2=spec["orientation"] == "RAIL2", scaling=spec.get("scaling", "NONE"),
+                                    target=spec["orientation"] == "TARGET", profile_point=spec.get("profile_point"))
         i, j = spec.get("piece", (0, 0))
         return _transposed(_piece_of(sc, _piece_of(sc, S, "u", pj, i), "v", qj, j))
     path, qj = _join_chain(sc, curves[n:])
@@ -1839,7 +1840,33 @@ def _profile_anchor(sc, prof, path):
     return 0.5 * (a + b)
 
 
-def _profile_surface_normal(sc, prof, path, S, tol, guide=None, rail2=False, scaling="NONE"):
+def _plane_hit(sc, crv, X, T, samples=201):
+    """The point of `crv` in the plane through X square to T (nearest such crossing), or None."""
+    d, k = crv[0], crv[1]
+    a, b = float(k[d]), float(k[-d - 1])
+    ss = np.linspace(a, b, samples)
+    P = np.array([sc.curve_eval(crv, float(s), 0)[0] for s in ss], dtype=np.float64)
+    f = (P - X) @ T
+    best = None
+    for i in range(samples - 1):
+        if f[i] * f[i + 1] <= 0:              # a crossing (or the curve's end in the plane)
+            lo, hi, flo = ss[i], ss[i + 1], f[i]
+            for _ in range(40):                 # bisection
+                mid = 0.5 * (lo + hi)
+                fm = float((np.array(sc.curve_eval(crv, float(mid), 0)[0]) - X) @ T)
+                if (fm < 0) == (flo < 0):
+                    lo, flo = mid, fm
+                else:
+                    hi = mid
+            q = np.array(sc.curve_eval(crv, float(0.5 * (lo + hi)), 0)[0], dtype=np.float64)
+            dd = float(np.linalg.norm(q - X))
+            if best is None or dd < best[0]:
+                best = (dd, q)
+    return None if best is None else best[1]
+
+
+def _profile_surface_normal(sc, prof, path, S, tol, guide=None, rail2=False, scaling="NONE", target=False,
+                            profile_point=None):
     """Profile with Profile Orientation Surface Normal (Alias 2027 help, not compared in Alias): the profile's
     frame follows the normal of the surface S at the path's closest point (tangent, the normal made square to it,
     their cross product), the profile held in that frame as it is at the path's start; every CV track fitted in the
@@ -1848,7 +1875,12 @@ def _profile_surface_normal(sc, prof, path, S, tol, guide=None, rail2=False, sca
     guide (S None): Profile Orientation Guide Curve (the direction to the guide curve's closest point) or 2nd Rail
     (rail2: to the second rail's point at the same share of its parameter range) instead of the normal; scaling
     (Alias' Profile Scaling, by the distance to that curve against the start's): "NONE", "NONPROP" (only along
-    the direction to the curve), "PROP" (both directions of the profile's plane)."""
+    the direction to the curve), "PROP" (both directions of the profile's plane).
+    target (with guide, Alias' Rotate to Target, a curve target): the profile turns about the path (from the
+    path's rotation-minimizing frame) until it touches the target where the target crosses the path's normal
+    plane: the profile point as far from the path as that crossing (Use Profile Point: the point at that share of
+    the profile's parameter range) is turned onto it; Profile Scaling then scales by that distance against the
+    point's own."""
     from .fflange import _basis, _fit_tracks, halving_spans
     if prof[3] is not None:
         raise ValueError("Surface Normal: a rational profile is not supported")
@@ -1859,8 +1891,49 @@ def _profile_surface_normal(sc, prof, path, S, tol, guide=None, rail2=False, sca
     if guide is not None:
         gd, gk = guide[0], guide[1]
         ga, gb = float(gk[gd]), float(gk[-gd - 1])
+    if target:
+        grid = np.linspace(ta, tb, 801)
+        _Xg, _Tg, Fg = _path_frames(sc, path, grid)
+        X0_ = np.array(sc.curve_eval(path, ta, 0)[0], float)
+        pk = prof[1]
+        us = np.linspace(pk[prof[0]], pk[-prof[0] - 1], 401)
+        Pp = np.array([sc.curve_eval(prof, float(u), 0)[0] for u in us], float) - X0_
+        Lp = Pp @ Fg[0]                         # the profile in the start frame (along, r, n)
+        if profile_point is not None:
+            Lp = Lp[[int(round(min(max(profile_point, 0.0), 1.0) * (len(us) - 1)))]]
+
+    def target_frame(t):
+        i = int(round((t - ta) / (tb - ta) * (len(grid) - 1))) if tb > ta else 0
+        F = Fg[min(max(i, 0), len(grid) - 1)]
+        d = sc.curve_eval(path, t, 1)
+        X = np.array(d[0], float)
+        T = np.array(d[1], float)
+        T /= np.linalg.norm(T)
+        r = F[:, 1] - T * float(T @ F[:, 1])
+        r /= np.linalg.norm(r)
+        n = np.cross(T, r)
+        G = _plane_hit(sc, guide, X, T)
+        if G is None:
+            raise ValueError("Rotate to Target: the target curve does not cross the path's normal plane there")
+        g = G - X
+        dG = float(np.hypot(g @ r, g @ n))
+        rho = np.hypot(Lp[:, 1], Lp[:, 2])
+        j = int(np.argmin(np.abs(rho - dG) - 1e-9 * rho))
+        Lj, rj = Lp[j], rho[j]
+        for jj in (j - 1, j):                   # between the samples: the point exactly dG out
+            if 0 <= jj < len(rho) - 1 and (rho[jj] - dG) * (rho[jj + 1] - dG) <= 0 and rho[jj + 1] != rho[jj]:
+                w = (dG - rho[jj]) / (rho[jj + 1] - rho[jj])
+                Lj = Lp[jj] + w * (Lp[jj + 1] - Lp[jj])
+                rj = float(np.hypot(Lj[1], Lj[2]))
+                break
+        phi = np.arctan2(g @ n, g @ r) - np.arctan2(Lj[2], Lj[1])
+        c, s_ = np.cos(phi), np.sin(phi)
+        r2, n2 = c * r + s_ * n, -s_ * r + c * n
+        return X, np.column_stack([T, r2, n2]), (dG / rj if rj > 1e-12 else 1.0)
 
     def frame(t):
+        if target:
+            return target_frame(t)
         d = sc.curve_eval(path, t, 1)
         X = np.array(d[0], float)
         T = np.array(d[1], float)
@@ -1882,6 +1955,8 @@ def _profile_surface_normal(sc, prof, path, S, tol, guide=None, rail2=False, sca
 
     X0, F0, d0 = frame(ta)
     L0 = F0.T @ (Q - X0).T                      # the profile in the start frame
+    if target:                                  # Rotate to Target: held in the path's own frame, turned per station
+        L0 = Fg[0].T @ (Q - X0).T
     table = {}
 
     def rows_at(xs):
@@ -3066,7 +3141,16 @@ class SURFCORE_OT_profile(_CurveTool, bpy.types.Operator):
         ("GUIDE", "Guide Curve", "The frame turns toward a guide curve (pick it last): the direction to its closest "
                                  "point"),
         ("RAIL2", "2nd Rail", "The frame turns toward a second rail (pick it last): the direction to its point at "
-                              "the same share of its length's parameter")])
+                              "the same share of its length's parameter"),
+        ("TARGET", "Rotate to Target", "The profile turns about the path until it touches a target curve (pick it "
+                                       "last) where the target crosses the path's normal plane")])
+    use_profile_point: bpy.props.BoolProperty(name="Use Profile Point", default=False,
+                                              description="Rotate to Target: this point of the profile is the one "
+                                                          "that touches the target (Alias' pref mo_profile_use_point: "
+                                                          "off)")
+    profile_point: FloatProperty(name="Profile Point", default=1.0, min=0.0, max=1.0,
+                                 description="Use Profile Point: where on the profile, as a share of its parameter "
+                                             "range (Alias picks it on the profile)")
     scaling: EnumProperty(name="Profile Scaling", default="NONE", items=[
         ("NONE", "No Scaling", "The profile keeps its size"),
         ("NONPROP", "Non-proportional", "Scaled in one direction: toward the guide curve / 2nd rail, by its distance "
@@ -3101,8 +3185,12 @@ class SURFCORE_OT_profile(_CurveTool, bpy.types.Operator):
             return
         for p in ("profiles", "orientation", "frame_travel", "explicit_control"):
             lay.prop(self, p)
-            if p == "orientation" and self.orientation in ("GUIDE", "RAIL2"):
+            if p == "orientation" and self.orientation in ("GUIDE", "RAIL2", "TARGET"):
                 lay.prop(self, "scaling")
+                if self.orientation == "TARGET":
+                    lay.prop(self, "use_profile_point")
+                    if self.use_profile_point:
+                        lay.prop(self, "profile_point")
         if self.explicit_control:
             for p in ("u_degree", "v_degree", "max_spans"):
                 lay.prop(self, p)
@@ -3124,7 +3212,7 @@ class SURFCORE_OT_profile(_CurveTool, bpy.types.Operator):
                                                 "profiles": 1, "sets": self.profile_sets,
                                                 "transition": self.transition, "frame": self.frame_travel,
                                                 "piece": [0, 0]}, "profile", [[cs[0], 0, 0]])
-        guided = self.orientation in ("GUIDE", "RAIL2")
+        guided = self.orientation in ("GUIDE", "RAIL2", "TARGET")
         if len(cs) < self.profiles + 1 + guided:
             self.report({'INFO'}, "Pick the profile curve(s), then the path curve(s)"
                         + (", then the guide curve / 2nd rail" if guided else ""))
@@ -3151,11 +3239,13 @@ class SURFCORE_OT_profile(_CurveTool, bpy.types.Operator):
                 return {'CANCELLED'}
             sc_ = context.scene
             extra = {"orientation": "SURFACE_NORMAL", "surfaces": [ss[0].name],
-                     "tol": max(float(getattr(sc_, "surfcore_tol_position", 1e-5)), 1e-9) / sc_.unit_settings.scale_length}
+                     "tol": max(float(getattr(sc_, "surfcore_tol_position", 1e-5)), 1e-9)}   # scene units already
         elif guided:
             sc_ = context.scene
             extra = {"orientation": self.orientation, "scaling": self.scaling,
-                     "tol": max(float(getattr(sc_, "surfcore_tol_position", 1e-5)), 1e-9) / sc_.unit_settings.scale_length}
+                     "tol": max(float(getattr(sc_, "surfcore_tol_position", 1e-5)), 1e-9)}   # scene units already
+            if self.orientation == "TARGET" and self.use_profile_point:
+                extra["profile_point"] = self.profile_point
         return self.run(context, lambda g: {**extra, "tool": "PROFILE", "rule": "ALIAS2027B", "curves": names,
                                             "profiles": self.profiles, "frame": self.frame_travel,
                                             "piece": [g[1], g[2]], **ex}, "profile", groups)
