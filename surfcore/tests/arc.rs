@@ -185,3 +185,22 @@ fn arc_two_spans_as_alias_2027_1() {
         assert!(err < 1e-4, "{deg} deg: radial error {err}");
     }
 }
+
+#[test]
+fn bridge_arc_degree_matches_alias_2027_1() {
+    // Alias 2027.1 Bridge Fillet, Explicit Control (Section) V Degree 6 / 7 (2026-12-14): parallel walls 10 mm
+    // apart, the top 5 mm above the walls' contacts: a semicircle of radius 5 from (0, 0) over (5, 5) to (10, 0)
+    use surfcore::bridge_arc_degree;
+    let p = |x: f64, y: f64| Vec3::new(x, y, 0.0);
+    let cases: [(usize, Vec<(f64, f64)>); 2] = [
+        (6, vec![(0.0, 0.0), (0.0, 2.617994), (1.628197, 5.232626), (5.0, 6.580265), (8.371803, 5.232626), (10.0, 2.617994), (10.0, 0.0)]),
+        (7, vec![(0.0, 0.0), (0.0, 2.243995), (1.175379, 4.485588), (3.522751, 6.002705), (6.477249, 6.002705), (8.824621, 4.485588), (10.0, 2.243995), (10.0, 0.0)]),
+    ];
+    for (deg, cvs) in cases {
+        let f = bridge_arc_degree(p(0.0, 0.0), p(5.0, 5.0), p(10.0, 0.0), deg).unwrap();
+        assert_eq!(f.degree, deg);
+        for (q, w) in f.points.iter().zip(cvs.iter()) {
+            assert!((q.x - w.0).abs() < 2e-6 && (q.y - w.1).abs() < 2e-6, "degree {deg}: {q:?} vs {w:?}");
+        }
+    }
+}

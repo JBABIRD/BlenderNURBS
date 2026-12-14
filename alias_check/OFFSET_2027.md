@@ -525,3 +525,14 @@ most, but Alias' uniform result is the fit, not that). Rule for the inside not f
   an inner CV next to the V1 edge 0.163). Surfcore v0.325.0 builds Variable Surface Offset this way. The edge rule
   for variable distances is open.
 
+## Explicit Max UV below the original's spans (Alias 2027.1, 2026-12-14)
+
+Bicubic surface 4 x 2 spans (knots u 0 1 2 3 4, v 0 1 2; CVs x = 80 i / 6, y = -310 - 20 j, z = 5 (i - 3)^2 / 9 +
+3 (j - 2)^2 / 4 mm, plus 1.5 mm at CV (2, 1)), Surface Offset 5 mm, Explicit, degrees 3 / 3, Max UV, Deviation
+Tolerance 0.01 mm. The window: Explicit / Min UV (U degree, V degree), Explicit / Max UV (Explicit: U spans and V
+spans; Max UV: one Spans field).
+- Spans 1: 1 x 1. Spans 3: 3 x 2, u knots 0 0 0 0.99652 3.00349 4 4 4, v knots 0 0 0 0.99848 2 2 2 (the breaks moved
+  by the fit). Spans 6: 4 x 2.
+Options restored (Automatic); the test objects deleted (Variable Surface Offset, started by the palette entry with
+the surface still picked, made one more offset, deleted too).
+

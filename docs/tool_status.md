@@ -1,15 +1,15 @@
 # Surfcore tool status
 
-Every tool of the Alias-style palette and the foundations, 257 in all, as of **v0.335.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
+Every tool of the Alias-style palette and the foundations, 257 in all, as of **v0.336.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
 
 ![status of all tools](status/summary.svg)
 
 | Scale | Meaning | Tools |
 |---|---|---|
-| 🟢 | Built and checked | 161 |
+| 🟢 | Built and checked | 162 |
 | 🟩 | Prototype, smoke-tested | 53 |
 | 🟨 | Built, not in the catalogue | 0 |
-| 🟧 | Partly built | 42 |
+| 🟧 | Partly built | 41 |
 | 🟥 | Not built | 1 |
 
 162 tools are compared with Alias 2027 (the reference data is in [alias_check](../alias_check)).
@@ -263,7 +263,7 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟧 | Multi Blend | 0.268.0 | [MULTI_BLEND_2027.md](../alias_check/MULTI_BLEND_2027.md) | Multi Blend (Alias' defaults: degree 3 x 3, G1 tolerance 0.1 degree, Chain Select on). Four sides (v0.60.0): pick the four surfaces around the hole (the edges facing it are used) or four edges with Pick > Edge; the Square surface through the edges is the start, all inner CVs ... |
 | 🟢 | Surface Fillet | 0.279.0 | [FILLET_2027.md](../alias_check/FILLET_2027.md) | Surface Fillet: Alias' default G1 Tangent section (Center Radius 5 mm, Form Factor 0.5; shape table measured in Alias; since v0.152.0 the section shape follows each section's corner angle, from 805 sections read over the Alias API, form factor 0.1 .. 2.0) and G1 Circular ... |
 | 🟢 | Symmetric Fillet | 0.335.0 | [SYMMETRIC_FILLET_2027.md](../alias_check/SYMMETRIC_FILLET_2027.md) | Symmetric Fillet (v0.73.0, as Alias: alias_check/SYMMETRIC_FILLET_2027.md): pick a tangent line (curve on surface) on the first surface and the second surface; the fillet touches the first surface exactly along the line and the second where the circle tangent to both meets it ... |
-| 🟧 | Bridge Fillet | 0.217.0 | [BRIDGE_FILLET_2027.md](../alias_check/BRIDGE_FILLET_2027.md) | Bridge Fillet (v0.61.0; Alias: "a circular fillet between three surfaces ... tangent to all three; the size is determined by the geometry"): pick the first wall, the top, the other wall; at every station the ball touching all three is solved (centre and radius), circular ... |
+| 🟢 | Bridge Fillet | 0.336.0 | [BRIDGE_FILLET_2027.md](../alias_check/BRIDGE_FILLET_2027.md) | Bridge Fillet (v0.61.0; Alias: "a circular fillet between three surfaces ... tangent to all three; the size is determined by the geometry"): pick the first wall, the top, the other wall; at every station the ball touching all three is solved (centre and radius), circular ... |
 | 🟢 | Freeform Blend | 0.275.0 | [FREEFORM_BLEND_2027.md](../alias_check/FREEFORM_BLEND_2027.md) | Freeform Blend (Blend Surface tool). Compared with Alias 2027.1 on 2026-12-06 (alias_check/FREEFORM_BLEND_2027.md: a straight and a bulging degree-3 edge against a slanted step) and matched in v0.150.0, both to 1e-6 mm: default continuity G1 / G1 as Alias (was G2); the edges ... |
 | 🟢 | Profile Blend | 0.261.0 | [PROFILE_BLEND_2027.md](../alias_check/PROFILE_BLEND_2027.md) | Profile Blend (v0.63.0; as Alias since v0.150.0): pick two surfaces and a profile curve running from one to the other; the blend between their facing edges carries the profile's CVs along (in the frame of the chord between the edges, scaled by its length); with G1 (default) ... |
 | 🟢 | Fillet Flange | 0.331.0 | [FILLET_FLANGE_2027.md](../alias_check/FILLET_FLANGE_2027.md) | Fillet Flange (v0.209.0, fflange.py, alias_check/FILLET_FLANGE_2027.md): Alias' options Shift Method (Off / Fillet Only / Flange+Fillet), Wall Flip, Continuity G1 Circular (Radius) / G1 Tangent / G2 Curvature (Center radius, Form factor), Fillet Flip, Sweep Angle, Create ... |
@@ -277,7 +277,7 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟧 | Corner Blend |  | [CORNER_BLEND_2027.md](../alias_check/CORNER_BLEND_2027.md) | Corner Blend: the Corner Fill tool (three degree-7 patches); not compared with Alias. Alias 2027.1's options and prompts recorded (alias_check/CORNER_BLEND_2027.md); on the Ball Corner test part Alias built nothing (trimmed and untrimmed fillets, ... |
 | 🟧 | Stitch And Seam | 0.137.0 | [STITCH_SEAM_2027.md](../alias_check/STITCH_SEAM_2027.md) | Stitch And Seam (v0.137.0, stitchseam.py; Alias' option defaults: French seam, Seam Offset 10 mm, Seam Depth 1 mm, Seam Shape 1, Gap 0, Flow Extend at both ends, Bulge A/B 1 mm, Groove A/B 2 mm, Stitches A/B diameter 1, length 10, spacing 1 mm, Tautness 0.5, Quick Stitch, ... |
 | 🟧 | Surface From Mesh | 0.38.0 |  | Surface From Mesh (v0.38.0): fits a degree 3 x 3 surface to a mesh (Edit Mode: the selected faces) by least squares over its best-fit plane, the fewest uniform spans within 0.1 mm (at most what the points carry), trimmed to the area's border; a 64-segment sphere cap gives 4 x ... |
-| 🟧 | Surface Offset | 0.235.0 | [OFFSET_2027.md](../alias_check/OFFSET_2027.md) | Surface Offset (v0.33.0): keeps the surface's degrees and knots and refines spans only while the deviation is above the tolerance (as Alias' curve offset; defaults 5 mm, 0.1 mm taken from the curve offset window); a 2 x 1-span test patch gives 4 x 1 spans within 0.02 mm (the ... |
+| 🟧 | Surface Offset | 0.336.0 | [OFFSET_2027.md](../alias_check/OFFSET_2027.md) | Surface Offset (v0.33.0): keeps the surface's degrees and knots and refines spans only while the deviation is above the tolerance (as Alias' curve offset; defaults 5 mm, 0.1 mm taken from the curve offset window); a 2 x 1-span test patch gives 4 x 1 spans within 0.02 mm (the ... |
 | 🟩 | Variable Surface Offset | 0.327.0 | [OFFSET_2027.md](../alias_check/OFFSET_2027.md) | Variable Surface Offset (v0.42.0): a distance per corner (options window), bilinear between them, with the surface offset's fit (degrees and knots kept, spans as the tolerance needs); history. Alias sets the corners with manipulators. v0.307.0: compared in Alias 2027.1 ... |
 | 🟢 | Accelerated Surface | 0.306.0 | [ACCELERATED_2027.md](../alias_check/ACCELERATED_2027.md) | Accelerated Surface (v0.252.0, accelsurf.py, palette Surfaces after Variable Surface Offset; built from the Alias 2027 help page, not compared in Alias): pick a curve on surface; the surface leaves it G1 / G2 (default) / G3 continuous with the surface (degree 2 / 3 / 4 ... |
 

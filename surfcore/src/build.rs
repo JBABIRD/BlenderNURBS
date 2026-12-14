@@ -4,7 +4,7 @@
 //! surfaces. Every surface is built from cross sections that share one structure, joined
 //! along the path by a least-squares fit.
 
-use crate::arc::{bridge_arc, fillet_arc};
+use crate::arc::{bridge_arc_degree, fillet_arc};
 use crate::curve::NurbsCurve;
 use crate::ops::{best_plane, fit_curve, intersect_surfaces, surface_offset};
 use crate::surface::NurbsSurface;
@@ -1532,6 +1532,13 @@ pub(crate) fn solve4(mut m: [[f64; 4]; 4], mut r: [f64; 4]) -> Option<[f64; 4]> 
 /// thousandth of the smallest radius).
 #[allow(clippy::type_complexity)]
 pub fn fillet_bridge(a: &NurbsSurface, b: &NurbsSurface, c: &NurbsSurface, side_a: f64, side_b: f64, side_c: f64, tol: f64) -> Result<(NurbsSurface, Vec<(f64, f64)>, Vec<(f64, f64)>, f64, f64), Error> {
+    fillet_bridge_explicit(a, b, c, side_a, side_b, side_c, tol, 5, 5, 24)
+}
+
+/// `fillet_bridge` with Alias' Explicit Control: degree `du` along (with at most `max_spans` spans) and the
+/// section degree `dv` (`bridge_arc_degree`).
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
+pub fn fillet_bridge_explicit(a: &NurbsSurface, b: &NurbsSurface, c: &NurbsSurface, side_a: f64, side_b: f64, side_c: f64, tol: f64, du: usize, dv: usize, max_spans: usize) -> Result<(NurbsSurface, Vec<(f64, f64)>, Vec<(f64, f64)>, f64, f64), Error> {
     // the starting radius: half the distance between a and c at the middle of b
     let (bu0, bu1) = b.domain_u();
     let (bv0, bv1) = b.domain_v();
@@ -1611,7 +1618,7 @@ pub fn fillet_bridge(a: &NurbsSurface, b: &NurbsSurface, c: &NurbsSurface, side_
             rmin = rmin.min(r);
             rmax = rmax.max(r);
         }
-        let sec = bridge_arc(fa, fb, fc)?;
+        let sec = bridge_arc_degree(fa, fb, fc, dv.max(5))?;
         sections.push(sec.points.clone());
         proto = Some(sec);
         moved.push(x);
@@ -1621,8 +1628,8 @@ pub fn fillet_bridge(a: &NurbsSurface, b: &NurbsSurface, c: &NurbsSurface, side_
     }
     let proto = proto.unwrap();
     let tm = crate::ops::chord_params(&moved);
-    let deg = 5.min(n - 1);
-    let max_spans = (n - deg).clamp(1, 24);
+    let deg = du.clamp(1, 9).min(n - 1);
+    let max_spans = (n - deg).clamp(1, 24).min(max_spans.max(1));
     // the fit tolerance: given (Alias: the construction tolerance, 0.01 mm), else relative to the radius
     let tol = if tol > 0.0 { tol } else { FILLET_TOL_PER_RADIUS * rmin };
     let samples: Vec<f64> = (0..=8).map(|i| i as f64 / 8.0).collect();

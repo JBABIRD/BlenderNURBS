@@ -953,6 +953,13 @@ def surface_offset_fit(S, dist, tol, per_span=6, max_spans=64, edge_accuracy=Fal
             pu, pv, cap = max(1, eu), max(1, ev), max(1, -int(explicit[2]))
             bku = sorted(set(ku[du:len(ku) - du]))
             bkv = sorted(set(kv[dv:len(kv) - dv]))
+
+            def thin(b):
+                # more spans than allowed: Alias 2027.1 (2026-12-14) keeps breaks spread over the original's (4 spans,
+                # Spans 3: breaks 0.9965 and 3.0035 of 0 .. 4); here every (n / cap)-th break, then the fit
+                n = len(b) - 1
+                return b if n <= cap else [b[int(round(i * n / cap))] for i in range(cap + 1)]
+            bku, bkv = thin(bku), thin(bkv)
             fu = [u0] * pu + bku + [u1] * pu
             fv = [v0] * pv + bkv + [v1] * pv
             nsu, nsv = (per_span if pu == du else 2 * pu), (per_span if pv == dv else 2 * pv)
@@ -1463,8 +1470,13 @@ def _compute(spec):
                                     spec.get("ca", "G1"), spec.get("cb", "G1"), spec.get("tol", 1e-5))
         return S, f"{su} span(s) along, " + continuity_note(sc, surfs[0], spec["edge_a"], surfs[1], spec["edge_b"], S)
     if tool == "BRIDGEFILLET":
-        f, _ua, _uc, r0, r1 = sc.surface_fillet_bridge(surfs[0], surfs[1], surfs[2], *spec["sides"], spec.get("tol", 0.0))
-        return _transposed(f), f"radius {r0 * 1000 * _unit_m():.4g} .. {r1 * 1000 * _unit_m():.4g} mm"
+        ex = spec.get("explicit") or (5, 5, 24)
+        f, _ua, _uc, r0, r1 = sc.surface_fillet_bridge(surfs[0], surfs[1], surfs[2], *spec["sides"], spec.get("tol", 0.0),
+                                                       int(ex[0]), int(ex[1]), int(ex[2]))
+        F = _transposed(f)
+        if spec.get("range"):
+            F = clip_along_u(sc, F, *spec["range"])
+        return F, f"radius {r0 * 1000 * _unit_m():.4g} .. {r1 * 1000 * _unit_m():.4g} mm"
     if tool == "SYMFILLET":
         half, _ua = symmetric_fillet(sc, surfs[0], spec["plane"], spec["radius"], spec["side"], spec["side_m"],
                                      spec.get("section", "G1_TANGENT"), spec.get("form", 0.5))
@@ -2010,6 +2022,27 @@ def _tube_flange_stations(sc, crv, surf, spec):
     S = r["fillet"] if spec.get("part") == "tube" else r["flange"]
     if S is None:
         raise ValueError("flange length is 0")
+    return S
+
+
+def clip_along_u(sc, S, f0, f1):
+    """S cut to the fractions f0 .. f1 of its length along U, measured on its V-start edge (Alias' Modify range of
+    the fillet tools: Start / End as fractions of the fillet's length)."""
+    if f0 <= 0.0 and f1 >= 1.0:
+        return S
+    if f1 - f0 <= 1e-9:
+        raise ValueError("the range is empty")
+    def at(S, f):
+        """surface_split's (normalized) U at the fraction f of S's length (its V-start edge)."""
+        u0, u1, v0 = S[2][0], S[2][-1], S[3][0]
+        us = np.linspace(u0, u1, 401)
+        P = np.array(sc.surface_eval(S, [(float(u), v0) for u in us])[0])
+        sl = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(P, axis=0), axis=1))])
+        return (float(np.interp(f * sl[-1], sl, us)) - u0) / (u1 - u0)
+    if f1 < 1.0:
+        S = sc.surface_split(S, "U", at(S, f1))[0]      # the pieces are parameterized anew: measure again
+    if f0 > 0.0:
+        S = sc.surface_split(S, "U", at(S, f0 / f1))[1]
     return S
 
 
@@ -4007,10 +4040,38 @@ class SURFCORE_OT_bridge_fillet(_CurveTool, bpy.types.Operator):
     flip_c: bpy.props.BoolProperty(name="Flip side 3", default=False)
     trim: bpy.props.BoolProperty(name="Trim", default=False,
                                  description="Trim the first and third surfaces at the contact lines")
+    explicit: bpy.props.BoolProperty(name="Explicit Control", default=False,
+                                     description="Set the fillet's degrees and the most spans along (Alias: off)")
+    u_degree: bpy.props.IntProperty(name="(Length) U Degree", default=5, min=1, max=9)
+    v_degree: bpy.props.IntProperty(name="(Section) V Degree", default=5, min=5, max=9)
+    max_spans: bpy.props.IntProperty(name="Maximum Spans", default=100, min=1, max=100)
+    modify_range: bpy.props.BoolProperty(name="Modify range", default=False,
+                                         description="Build the fillet over part of its length only (Alias: off)")
+    range_start: bpy.props.FloatProperty(name="Start", default=0.0, min=0.0, max=1.0,
+                                         description="Fraction of the fillet's length")
+    range_end: bpy.props.FloatProperty(name="End", default=1.0, min=0.0, max=1.0,
+                                       description="Fraction of the fillet's length")
 
     @classmethod
     def poll(cls, context):
         return context.mode == 'OBJECT'
+
+    def draw(self, context):
+        col = self.layout.column()
+        for p in ("flip_a", "flip_b", "flip_c", "explicit"):
+            col.prop(self, p)
+        if self.explicit:
+            box = col.box()
+            box.label(text="Explicit Control Options")
+            for p in ("u_degree", "v_degree", "max_spans"):
+                box.prop(self, p)
+        box = col.box()
+        box.label(text="Flow Control")
+        box.prop(self, "modify_range")
+        if self.modify_range:
+            box.prop(self, "range_start")
+            box.prop(self, "range_end")
+        col.prop(self, "trim")
 
     def execute(self, context):
         from . import sc
@@ -4035,7 +4096,9 @@ class SURFCORE_OT_bridge_fillet(_CurveTool, bpy.types.Operator):
             self.report({'WARNING'}, "Bridge Fillet: no ball touches all three surfaces")
             return {'CANCELLED'}
         spec = {"tool": "BRIDGEFILLET", "curves": [], "surfaces": [o.name for o in ss], "sides": sides,
-                "tol": 1e-5 / _unit_m()}
+                "tol": 1e-5 / _unit_m(),
+                "range": [self.range_start, self.range_end] if self.modify_range else None,
+                "explicit": [self.u_degree, self.v_degree, min(self.max_spans, 24)] if self.explicit else None}
         res = self.run(context, lambda g: spec, "bridgefillet", [ss])
         if res == {'FINISHED'} and self.trim:
             from .surfedit import trim_with_uv

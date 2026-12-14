@@ -482,6 +482,79 @@ pub fn bridge_arc(a: Vec3, b: Vec3, c: Vec3) -> Result<NurbsCurve, Error> {
     NurbsCurve::new(5, knots, pts, None)
 }
 
+/// The bridge fillet's section of degree `deg` (Alias' Explicit Control (Section) V Degree, 2027.1, measured
+/// 2026-12-14 on a semicircle, t_b = 0.5): the circle by arc length is interpolated with position and tangent at
+/// both ends; an odd degree adds position and tangent at the bridge contact t_b, an even one its position only;
+/// the remaining conditions are positions spread evenly over each half (0 .. t_b, t_b .. 1): degree 6 at t_b / 2,
+/// t_b, (1 + t_b) / 2, degree 7 the tangent at t_b too. Degrees 5, 6, 7 match Alias within 4e-7 mm (the spread
+/// for t_b other than 0.5 and degrees 8, 9 not compared). Degree 5 is `bridge_arc`.
+pub fn bridge_arc_degree(a: Vec3, b: Vec3, c: Vec3, deg: usize) -> Result<NurbsCurve, Error> {
+    if deg <= 5 {
+        return bridge_arc(a, b, c);
+    }
+    let (circle, th) = circle_through(a, b, c)?;
+    let v = b - circle.center;
+    let mut ab = v.dot(circle.e2).atan2(v.dot(circle.e1));
+    if ab < 0.0 {
+        ab += 2.0 * std::f64::consts::PI;
+    }
+    let tb = ab / th;
+    let n = deg;
+    let r = circle.radius;
+    let len = th * r;
+    if !(tb > 0.05 && tb < 0.95) {
+        let f = fillet_arc(a, b, c)?;
+        return elevate_bezier(&f, n);
+    }
+    let d = |t: f64| -> Vec<f64> {
+        let low = bernstein(n - 1, t);
+        (0..=n).map(|i| n as f64 * ((if i >= 1 { low[i - 1] } else { 0.0 }) - (if i < n { low[i] } else { 0.0 }))).collect()
+    };
+    let mut rows = vec![bernstein(n, 0.0), d(0.0), bernstein(n, 1.0), d(1.0), bernstein(n, tb)];
+    let mut rhs = vec![circle.at(0.0), circle.tangent(0.0) * len, circle.at(th), circle.tangent(th) * len, circle.at(th * tb)];
+    if n % 2 == 1 {
+        rows.push(d(tb));
+        rhs.push(circle.tangent(th * tb) * len);
+    }
+    let k = (n + 1 - rows.len()) / 2;
+    for j in 1..=k {
+        for t in [tb * j as f64 / (k + 1) as f64, tb + (1.0 - tb) * j as f64 / (k + 1) as f64] {
+            rows.push(bernstein(n, t));
+            rhs.push(circle.at(th * t));
+        }
+    }
+    let cols: Vec<Vec<f64>> = (0..3)
+        .map(|q| {
+            let bb: Vec<f64> = rhs.iter().map(|p| [p.x, p.y, p.z][q]).collect();
+            solve_small(rows.clone(), bb)
+        })
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(|| Error::Invalid("bridge fillet section: singular interpolation".into()))?;
+    let pts: Vec<Vec3> = (0..=n).map(|i| Vec3::new(cols[0][i], cols[1][i], cols[2][i])).collect();
+    let mut knots = vec![0.0; n + 1];
+    knots.extend(vec![len; n + 1]);
+    NurbsCurve::new(n, knots, pts, None)
+}
+
+/// A single-span (Bezier) curve raised to degree `to` (same shape).
+fn elevate_bezier(f: &NurbsCurve, to: usize) -> Result<NurbsCurve, Error> {
+    let mut p: Vec<Vec3> = f.points.clone();
+    while p.len() - 1 < to {
+        let m = p.len() - 1;
+        let mut q = vec![p[0]];
+        for i in 1..=m {
+            let a = i as f64 / (m + 1) as f64;
+            q.push(p[i - 1] * a + p[i] * (1.0 - a));
+        }
+        q.push(p[m]);
+        p = q;
+    }
+    let (k0, k1) = (f.knots[0], f.knots[f.knots.len() - 1]);
+    let mut knots = vec![k0; to + 1];
+    knots.extend(vec![k1; to + 1]);
+    NurbsCurve::new(to, knots, p, None)
+}
+
 /// Full circle as one open curve starting at `start` (Alias keypoint circle: degree 6, one span). Several
 /// spans: one B-spline with simple interior knots as the keypoint arcs (`arc_bspline`; for the circle by
 /// analogy, not measured in Alias).

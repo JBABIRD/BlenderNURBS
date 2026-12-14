@@ -42,3 +42,29 @@ x = 10 + k_b (z - 45)) and the section at y = 100 read over the API (`fillet_arc
 Surfcore v0.217.0 (`bridge_arc` in surfcore/src/arc.rs; Rust test `bridge_arc_matches_alias_2027_1`): on
 the tapered rib above the highest CV is now 52.0031 (Alias 52.0004; before 51.86). Still different:
 Alias' CVs along the rib reach y = 100.1118 (Surfcore 100.0).
+
+## Modify range and Explicit Control (Alias 2027.1, 2026-12-14)
+
+Rib along z (so that all three surfaces are edge-on and pickable in the top view): walls x = 20 and x = 30
+(y -390 .. -330), top y = -340 (x 10 .. 45), z -10 .. 70; primary = wall x = 20, secondary = wall x = 30, bridge =
+top, defaults. Window: Fillet Flip, Explicit Control, Flow Control (Start / End Default, Modify range), Surface
+Structure (Multiple surfaces, Bezier Surfaces, Short Edge Tolerance 0.01), Control Options (Trim Type Off, Bridge
+Treatment None, Bridge Curve, Auto Update, Continuity Check). Result: degree 5 x 5, 1 x 1, the section (20, -345)
+(20, -341.858407) (22.433629, -338.570796) (27.566371, -338.570796) (30, -341.858407) (30, -345) (the semicircle
+rule above).
+
+- Modify range 0.2 .. 0.7: CV rows z 6 .. 46 (of -10 .. 70): fractions of the fillet's length; section unchanged.
+- Explicit Control ((Length) U Degree 5, (Section) V Degree 5, Uniform Spans Off, Maximum Spans 100):
+  - V Degree 7: (20, -345) (20, -342.756005) (21.175379, -340.514412) (23.522751, -338.997295) (26.477249,
+    -338.997295) (28.824621, -340.514412) (30, -342.756005) (30, -345): end arm r theta / 7; the circle by arc length
+    interpolated with position + tangent at t = 0, 0.5 (the bridge contact), 1 and position at t = 0.25, 0.75
+    (within 4e-7 mm; Hermite at 0, 1/3, 2/3, 1 is 1.3e-4 off, G2 ends 2.4e-3 off).
+  - V Degree 6: (20, -345) (20, -342.382006) (21.628197, -339.767374) (25, -338.419735) (28.371803, -339.767374)
+    (30, -342.382006) (30, -345): position + tangent at the ends, position at 0.25, 0.5, 0.75 (within 4e-7 mm; with
+    the tangent at 0.5 as well, least squares, 6e-3 off).
+Options restored (degree 5, Explicit Control off, range off 0 .. 1); the test objects deleted, the Multi-Surface
+Fillet group shows Surface Fillet again.
+
+Surfcore v0.336.0: arc::bridge_arc_degree, build::fillet_bridge_explicit, surftools.clip_along_u; Rust test
+bridge_arc_degree_matches_alias_2027_1, smoke test "Bridge fillet range Alias".
+

@@ -913,11 +913,12 @@ fn surface_fillet_sets(a: Vec<SurfT>, b: Vec<SurfT>, sides_a: Vec<f64>, sides_b:
 
 /// Bridge fillet: circular, tangent to a, b and c; returns (fillet, contacts on a, contacts on c, r min, r max).
 #[pyfunction]
-#[pyo3(signature = (a, b, c, side_a, side_b, side_c, tol = 0.0))]
 #[allow(clippy::type_complexity)]
-fn surface_fillet_bridge(a: SurfT, b: SurfT, c: SurfT, side_a: f64, side_b: f64, side_c: f64, tol: f64) -> PyResult<(SurfT, Vec<(f64, f64)>, Vec<(f64, f64)>, f64, f64)> {
+#[pyo3(signature = (a, b, c, side_a, side_b, side_c, tol = 0.0, du=5, dv=5, max_spans=24))]
+#[allow(clippy::too_many_arguments)]
+fn surface_fillet_bridge(a: SurfT, b: SurfT, c: SurfT, side_a: f64, side_b: f64, side_c: f64, tol: f64, du: usize, dv: usize, max_spans: usize) -> PyResult<(SurfT, Vec<(f64, f64)>, Vec<(f64, f64)>, f64, f64)> {
     let (a, b, c) = (to_surface(a)?, to_surface(b)?, to_surface(c)?);
-    let (s, ua, uc, r0, r1) = surfcore::build::fillet_bridge(&a, &b, &c, side_a, side_b, side_c, tol).map_err(err)?;
+    let (s, ua, uc, r0, r1) = surfcore::build::fillet_bridge_explicit(&a, &b, &c, side_a, side_b, side_c, tol, du, dv, max_spans).map_err(err)?;
     Ok((from_surface(&s), ua, uc, r0, r1))
 }
 
