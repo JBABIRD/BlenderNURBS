@@ -52,11 +52,13 @@ def _split_half(sc, crv, first, split="PARAMETER"):
 
 
 def multi_blend_n(sc, masters, w_g1=1e2, w_eq=1e4, w_c1=1.0, w_keep=0.01, w_fair=0.001, samples=80, iterations=6,
-                  split="PARAMETER", star_height=0.0):
+                  split="PARAMETER", star_height=0.0, star_shift=(0.0, 0.0)):
     """masters: [(SurfT, edge)] in loop order (side i ends where side i+1 starts). Returns the
     patches (SurfT list) and the star point. split: Alias' Edge Split Type (PARAMETER / ARC_LENGTH);
     star_height: Alias' Star Point Modification Normal (the automatic star point moved this far along its normal,
-    toward the side the surrounding surfaces' normals face; 0 = Automatic)."""
+    toward the side the surrounding surfaces' normals face; 0 = Automatic); star_shift: Star Point Modification
+    Planar (the star point moved within its tangent plane: along the direction to the first side's middle, and
+    square to it (normal x that direction))."""
     from .edges import edge_curve
     n = len(masters)
     # put the sides in loop order (each starts where the previous one ends, either direction)
@@ -232,7 +234,7 @@ def multi_blend_n(sc, masters, w_g1=1e2, w_eq=1e4, w_c1=1.0, w_keep=0.01, w_fair
     Ps = P0
     for _it in range(iterations):
         Ps = solve(seam_normals(Ps), star_normal(Ps))
-    if abs(star_height) > 0:
+    if abs(star_height) > 0 or any(abs(float(x)) > 0 for x in star_shift):
         nrm = star_normal(Ps)
         up = np.zeros(3)                        # the side the surrounding surfaces' normals face
         for (S, _e), m in zip(masters, M):
@@ -241,6 +243,11 @@ def multi_blend_n(sc, masters, w_g1=1e2, w_eq=1e4, w_c1=1.0, w_keep=0.01, w_fair
         if float(nrm @ up) < 0:
             nrm = -nrm
         star_target[0] = Ps[0][DEG, DEG] + star_height * nrm
+        e1 = np.asarray(M[0], dtype=np.float64) - Ps[0][DEG, DEG]
+        e1 = e1 - nrm * float(e1 @ nrm)
+        if np.linalg.norm(e1) > 1e-15 and any(abs(float(x)) > 0 for x in star_shift):
+            e1 /= np.linalg.norm(e1)
+            star_target[0] = star_target[0] + float(star_shift[0]) * e1 + float(star_shift[1]) * np.cross(nrm, e1)
         for _it in range(iterations):
             Ps = solve(seam_normals(Ps), star_normal(Ps))
     out = []

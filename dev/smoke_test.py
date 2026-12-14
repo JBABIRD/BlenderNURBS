@@ -7617,6 +7617,14 @@ def t_multi_blend_star_options():
           "seams G1 within 0.1 deg; Arc Length split also G1", abs(np.linalg.norm(mv) - 10) < 0.05
           and float(mv @ up) > 0 and max(inner) < 0.1 and max(inner2) < 0.1,
           (round(float(np.linalg.norm(mv)), 4), [round(x, 4) for x in inner], [round(x, 4) for x in inner2]))
+    P3, s3 = mbn.multi_blend_n(sc, masters, star_shift=(10 * k, 5 * k))
+    sh = (np.array(s3) - np.array(s0)) / k
+    nrm = mv / np.linalg.norm(mv)
+    inner3 = [sc.surface_continuity(P3[i], "U1", P3[(i + 1) % 3], "V1", 40)[2] for i in range(3)]
+    check("Multi Blend Star Point Planar: the star point moved (10, 5) mm within its tangent plane (11.18 mm, square "
+          "to the normal), seams G1 within 0.1 deg", abs(np.linalg.norm(sh) - 11.1803) < 0.05
+          and abs(float(sh @ nrm)) < 0.05 and max(inner3) < 0.1,
+          (round(float(np.linalg.norm(sh)), 4), round(float(sh @ nrm), 4), [round(x, 4) for x in inner3]))
 
 
 

@@ -1541,7 +1541,8 @@ def _compute(spec):
     if tool == "MULTIBLEND3":
         from .multiblend_n import multi_blend_n
         patches, _star = multi_blend_n(sc, list(zip(surfs, spec["edges"])), split=spec.get("split", "PARAMETER"),
-                                       star_height=spec.get("star_height", 0.0))
+                                       star_height=spec.get("star_height", 0.0),
+                                       star_shift=tuple(spec.get("star_shift", (0.0, 0.0))))
         return patches[spec["piece"]], ""
     if tool == "MULTIBLEND":
         from .multiblend import multi_blend
@@ -3017,8 +3018,15 @@ class SURFCORE_OT_multi_blend(_CurveTool, bpy.types.Operator):
         description="3 or 5+ sides: where the seams to the star point start (Alias' pref mo_multiblend_split_type)")
     star_point: EnumProperty(name="Star Point", default="AUTOMATIC", items=[
         ("AUTOMATIC", "Automatic", "The star point as solved (Alias' default)"),
+        ("PLANAR", "Planar", "The solved star point moved within its tangent plane (Star Shift A along the "
+                             "direction to the first side's middle, B square to it); its normal kept"),
         ("NORMAL", "Normal", "The solved star point moved along its normal by Star Height")],
-        description="3 or 5+ sides: Alias' Star Point Modification (Planar / View not built)")
+        description="3 or 5+ sides: Alias' Star Point Modification (View not built)")
+    star_shift_a: FloatProperty(name="Star Shift A", default=0.0, unit='LENGTH',
+                                description="Star Point Planar: toward the first side's middle (Alias drags the "
+                                            "circle manipulator)")
+    star_shift_b: FloatProperty(name="Star Shift B", default=0.0, unit='LENGTH',
+                                description="Star Point Planar: square to that, within the tangent plane")
     star_height: FloatProperty(name="Star Height", default=0.0, unit='LENGTH',
                                description="Star Point Normal: how far the star point moves along its normal "
                                            "(toward the side the surrounding surfaces face; Alias drags it)")
@@ -3037,6 +3045,9 @@ class SURFCORE_OT_multi_blend(_CurveTool, bpy.types.Operator):
             col.prop(self, "star_point")
             if self.star_point == "NORMAL":
                 col.prop(self, "star_height")
+            elif self.star_point == "PLANAR":
+                col.prop(self, "star_shift_a")
+                col.prop(self, "star_shift_b")
 
     def execute(self, context):
         from .edges import picked
@@ -3068,9 +3079,10 @@ def _multi_blend_three(self, context, obs, eds):
     from . import create_cage, rebuild_display, remember_selection, sc
     from .multiblend_n import multi_blend_n
     h = self.star_height if self.star_point == "NORMAL" else 0.0
+    sh = [self.star_shift_a, self.star_shift_b] if self.star_point == "PLANAR" else [0.0, 0.0]
     try:
         patches, _star = multi_blend_n(sc, [(surface_world(o.name), e) for o, e in zip(obs, eds)],
-                                       split=self.split_type, star_height=h)
+                                       split=self.split_type, star_height=h, star_shift=sh)
     except (ValueError, np.linalg.LinAlgError) as e:
         self.report({'WARNING'}, f"Multi Blend: {e}")
         return {'CANCELLED'}
@@ -3080,7 +3092,8 @@ def _multi_blend_three(self, context, obs, eds):
         rebuild_display(ob)
         # history: each patch follows the three surfaces
         ob[BUILD_KEY] = json.dumps({"tool": "MULTIBLEND3", "curves": [], "surfaces": [o.name for o in obs],
-                                    "edges": list(eds), "piece": k, "split": self.split_type, "star_height": h})
+                                    "edges": list(eds), "piece": k, "split": self.split_type, "star_height": h,
+                                    **({"star_shift": sh} if any(sh) else {})})
         made.append(ob)
     for o in context.selected_objects:
         o.select_set(False)
