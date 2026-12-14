@@ -1107,7 +1107,96 @@ class SURFCORE_OT_blend_curve_add_points(bpy.types.Operator):
         return {'FINISHED'}
 
 
-_reg_settings = (SURFCORE_OT_blend_constraint_type, SURFCORE_OT_blend_curve_add_points,
+def attach_end(ob, side, target):
+    """Blend Pt Make Master: blend point `side` ("a" / "b") of blend `ob` attached to curve `target` at the curve
+    point nearest to it; the end of the curve it leaves from is the one that keeps the blend's direction there."""
+    from . import blend_world, curve_end_tuple
+    _B, _m, sc = _root()
+    link = _link(ob)
+    crv = blend_world(link)[0]
+    k = crv[1]
+    lo, hi = float(k[crv[0]]), float(k[len(k) - crv[0] - 1])
+    at = lo if side == "a" else hi
+    r = sc.curve_eval(crv, at, 1)
+    P = np.array(r[0], dtype=np.float64)
+    D = np.array(r[1], dtype=np.float64) * (1.0 if side == "a" else -1.0)       # into the blend
+    best = None
+    for end in ("start", "end"):
+        t = curve_end_tuple(target, end)
+        u, q = sc.curve_closest(t, tuple(P))
+        d = float(np.linalg.norm(np.subtract(q, P)))
+        if best is None or d < best[0] - 1e-12:
+            best = (d, end, t, u)
+    d, end, t, u = best
+    tk = t[1]
+    tlo, thi = float(tk[t[0]]), float(tk[len(tk) - t[0] - 1])
+    Tc = np.array(sc.curve_eval(t, u, 1)[1], dtype=np.float64)
+    end = "end" if float(np.dot(Tc, D)) >= 0 else "start"     # the blend continues the curve's direction
+    t = curve_end_tuple(target, end)
+    u = sc.curve_closest(t, tuple(P))[0]
+    tk = t[1]
+    tlo, thi = float(tk[t[0]]), float(tk[len(tk) - t[0] - 1])
+    link[side] = target.name
+    link["end_" + side] = end
+    link["p" + side] = (u - tlo) / (thi - tlo) if thi > tlo else 0.0
+    link.pop("fixed_" + side, None)
+    _update(ob, link)
+    return d
+
+
+class SURFCORE_OT_blend_pt_make_master(bpy.types.Operator):
+    """Blend Pt Make Master (Alias): attach a blend point to a curve (Alias: snap it onto the curve with Move): pick
+    the blend curve and the curve (the blend point nearer to the curve is attached), or in Blend Curve Edit pick
+    the curve for the active blend point. It then follows that curve; a point freed by Dissociate is attached again"""
+    bl_idname = "surfcore.blend_pt_make_master"
+    bl_label = "Blend Pt Make Master"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def execute(self, context):
+        from . import is_curve
+        BLEND_KEY, _m, sc = _root()
+        sel = [o for o in context.selected_objects if not o.get("sc_display")]
+        blends = [o for o in sel if BLEND_KEY in o]
+        ob = edited(context)
+        from_edit = ob is not None and not blends
+        if not from_edit:
+            ob = blends[0] if blends else None
+        targets = [o for o in sel if o is not ob and is_curve(o) and BLEND_KEY not in o] or             [o for o in sel if o is not ob and is_curve(o)]
+        if ob is None or not targets:
+            self.report({'INFO'}, f"{self.bl_label}: pick the blend curve and the curve to attach its blend point to")
+            return {'CANCELLED'}
+        if _link(ob).get("kind") == "ffcurve":
+            self.report({'INFO'}, f"{self.bl_label}: a Freeform Curve Blend keeps its own points")
+            return {'CANCELLED'}
+        target = targets[0]
+        if from_edit:
+            try:
+                side = active_end(context)
+            except ValueError as e:
+                self.report({'WARNING'}, f"{self.bl_label}: {e}")
+                return {'CANCELLED'}
+        else:
+            from . import curve_segments_world
+            segs = curve_segments_world(target)
+            pts = blend_points(ob)[:2]
+            dist = [min(float(np.linalg.norm(np.subtract(sc.curve_closest(s, tuple(p))[1], p))) for s in segs)
+                    for p in pts]
+            side = "a" if dist[0] <= dist[1] else "b"
+        old = _link(ob)
+        try:
+            d = attach_end(ob, side, target)
+        except ValueError as e:
+            _update(ob, old)
+            self.report({'WARNING'}, f"{self.bl_label}: {e}")
+            return {'CANCELLED'}
+        from .surfedit import _mm
+        self.report({'INFO'}, f"{self.bl_label}: blend point {side.upper()} of {ob.name} on {target.name} "
+                              f"(moved {_mm(d)})")
+        return {'FINISHED'}
+
+
+_reg_settings = (SURFCORE_OT_blend_pt_make_master, SURFCORE_OT_blend_constraint_type,
+                 SURFCORE_OT_blend_curve_add_points,
                  SURFCORE_OT_blend_curve_degree, SURFCORE_OT_blend_curve_shape,
                  SURFCORE_OT_blend_constraint_continuity, SURFCORE_OT_blend_curve_planarize,
                  SURFCORE_OT_blend_curve_knot_spacing, SURFCORE_OT_blend_constraint_dissociate)

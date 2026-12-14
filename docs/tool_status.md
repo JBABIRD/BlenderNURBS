@@ -1,6 +1,6 @@
 # Surfcore tool status
 
-Every tool of the Alias-style palette and the foundations, 261 in all, as of **v0.356.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
+Every tool of the Alias-style palette and the foundations, 262 in all, as of **v0.357.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
 
 ![status of all tools](status/summary.svg)
 
@@ -8,8 +8,8 @@ Every tool of the Alias-style palette and the foundations, 261 in all, as of **v
 |---|---|---|
 | 🟢 | Built and checked | 163 |
 | 🟩 | Prototype, smoke-tested | 55 |
-| 🟨 | Built, not in the catalogue | 4 |
-| 🟧 | Partly built | 38 |
+| 🟨 | Built, not in the catalogue | 0 |
+| 🟧 | Partly built | 43 |
 | 🟥 | Not built | 1 |
 
 162 tools are compared with Alias 2027 (the reference data is in [alias_check](../alias_check)).
@@ -184,14 +184,15 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟢 | Blend Curve Degree 7 | 0.343.0 |  | Blend Curve Degree 1 / 2 / 3 / 5 / 7, Blend Curve Shape Type Relaxed / Tight, Blend Curve Uniform (v0.248.0; v0.286.0 compared with Alias 2027.1 over the MCP): pick blend curves, then the button (as Alias: its buttons act on the picked blend curve); the blend is rebuilt with ... |
 | 🟢 | Blend Curve Shape Type Relaxed | 0.343.0 |  | Blend Curve Degree 1 / 2 / 3 / 5 / 7, Blend Curve Shape Type Relaxed / Tight, Blend Curve Uniform (v0.248.0; v0.286.0 compared with Alias 2027.1 over the MCP): pick blend curves, then the button (as Alias: its buttons act on the picked blend curve); the blend is rebuilt with ... |
 | 🟢 | Blend Curve Shape Type Tight | 0.343.0 |  | Blend Curve Degree 1 / 2 / 3 / 5 / 7, Blend Curve Shape Type Relaxed / Tight, Blend Curve Uniform (v0.248.0; v0.286.0 compared with Alias 2027.1 over the MCP): pick blend curves, then the button (as Alias: its buttons act on the picked blend curve); the blend is rebuilt with ... |
-| 🟧 | Blend Curve Chord | 0.356.0 |  | Blend Curve Toolbox settings (v0.248.0, Alias 2027 help, Blend Curve Toolbox pages): Blend Constraint G0 / G1 / G2 / G3, Blend Curve Degree 1 / 2 / 3 / 5 / 7, Blend Curve Shape Type Relaxed / Tight as palette buttons: pick blend curves, then the button (as Alias); the blend ... |
+| 🟧 | Blend Curve Chord | 0.357.0 |  | Blend Curve Toolbox settings (v0.248.0, Alias 2027 help, Blend Curve Toolbox pages): Blend Constraint G0 / G1 / G2 / G3, Blend Curve Degree 1 / 2 / 3 / 5 / 7, Blend Curve Shape Type Relaxed / Tight as palette buttons: pick blend curves, then the button (as Alias); the blend ... |
 | 🟢 | Blend Curve Uniform | 0.343.0 |  | Blend Curve Degree 1 / 2 / 3 / 5 / 7, Blend Curve Shape Type Relaxed / Tight, Blend Curve Uniform (v0.248.0; v0.286.0 compared with Alias 2027.1 over the MCP): pick blend curves, then the button (as Alias: its buttons act on the picked blend curve); the blend is rebuilt with ... |
 | 🟢 | Blend Constraint Dissociate | 0.286.0 |  | Blend Constraint Dissociate (v0.250.0; v0.286.0 compared with Alias 2027.1 over the MCP): frees the picked blend point (with a blend curve picked: both; in Blend Curve Edit: the active one) from its curve. As Alias: the point stays where it is and becomes a G0 point, the ... |
-| 🟨 | Blend Curve Add Points |  |  | Built and on the palette; no entry in the tool catalogue yet. |
-| 🟨 | Blend Constraint Interp Location |  |  | Built and on the palette; no entry in the tool catalogue yet. |
-| 🟨 | Blend Constraint Directed |  |  | Built and on the palette; no entry in the tool catalogue yet. |
-| 🟨 | Blend Constraint Parallel |  |  | Built and on the palette; no entry in the tool catalogue yet. |
-| 🟧 | Blend Curve Planarize | 0.356.0 |  | Blend Curve Toolbox settings (v0.248.0, Alias 2027 help, Blend Curve Toolbox pages): Blend Constraint G0 / G1 / G2 / G3, Blend Curve Degree 1 / 2 / 3 / 5 / 7, Blend Curve Shape Type Relaxed / Tight as palette buttons: pick blend curves, then the button (as Alias); the blend ... |
+| 🟧 | Blend Pt Make Master | 0.357.0 |  | Blend Curve Toolbox settings (v0.248.0, Alias 2027 help, Blend Curve Toolbox pages): Blend Constraint G0 / G1 / G2 / G3, Blend Curve Degree 1 / 2 / 3 / 5 / 7, Blend Curve Shape Type Relaxed / Tight as palette buttons: pick blend curves, then the button (as Alias); the blend ... |
+| 🟧 | Blend Curve Add Points | 0.357.0 |  | Blend Curve Toolbox settings (v0.248.0, Alias 2027 help, Blend Curve Toolbox pages): Blend Constraint G0 / G1 / G2 / G3, Blend Curve Degree 1 / 2 / 3 / 5 / 7, Blend Curve Shape Type Relaxed / Tight as palette buttons: pick blend curves, then the button (as Alias); the blend ... |
+| 🟧 | Blend Constraint Interp Location | 0.357.0 |  | Blend Curve Toolbox settings (v0.248.0, Alias 2027 help, Blend Curve Toolbox pages): Blend Constraint G0 / G1 / G2 / G3, Blend Curve Degree 1 / 2 / 3 / 5 / 7, Blend Curve Shape Type Relaxed / Tight as palette buttons: pick blend curves, then the button (as Alias); the blend ... |
+| 🟧 | Blend Constraint Directed | 0.357.0 |  | Blend Curve Toolbox settings (v0.248.0, Alias 2027 help, Blend Curve Toolbox pages): Blend Constraint G0 / G1 / G2 / G3, Blend Curve Degree 1 / 2 / 3 / 5 / 7, Blend Curve Shape Type Relaxed / Tight as palette buttons: pick blend curves, then the button (as Alias); the blend ... |
+| 🟧 | Blend Constraint Parallel | 0.357.0 |  | Blend Curve Toolbox settings (v0.248.0, Alias 2027 help, Blend Curve Toolbox pages): Blend Constraint G0 / G1 / G2 / G3, Blend Curve Degree 1 / 2 / 3 / 5 / 7, Blend Curve Shape Type Relaxed / Tight as palette buttons: pick blend curves, then the button (as Alias); the blend ... |
+| 🟧 | Blend Curve Planarize | 0.357.0 |  | Blend Curve Toolbox settings (v0.248.0, Alias 2027 help, Blend Curve Toolbox pages): Blend Constraint G0 / G1 / G2 / G3, Blend Curve Degree 1 / 2 / 3 / 5 / 7, Blend Curve Shape Type Relaxed / Tight as palette buttons: pick blend curves, then the button (as Alias); the blend ... |
 
 </details>
 
@@ -264,7 +265,7 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟧 | Profile | 0.349.0 | [PROFILE_2027.md](../alias_check/PROFILE_2027.md) | Profile (v0.19.3; v0.211.0 as Alias 2027.1, alias_check/PROFILE_2027.md): profile curves swept along a path chain, one surface per profile and path curve, inputs' degrees and spans as Alias, U along the path. Five planar paths compared CV by CV: 2 and 3 spans exact ... |
 | 🟢 | Square | 0.271.0 |  | Square. Square v0.266.0 (Alias 2027 help): boundaries may be surface edges (Pick > Edge, mixed with curves in pick order), each with its continuity Boundary 1-4 G0 (default) / G1 / G2 to the surface whose edge it is (a plain curve gets a note); the boundaries are aligned in ... |
 | 🟢 | 4 Point Surface | 0.91.0 |  | 4 Point Surface (v0.91.0, user request, not an Alias tool; palette Surfaces after Square): click four corners with LMB (snapping as the curve tools: Ctrl points, Ctrl+Alt curves, Alt grid; Backspace removes the last, Esc cancels); the bilinear patch through them, 1 x 1 spans, ... |
-| 🟧 | Multi Blend | 0.268.0 | [MULTI_BLEND_2027.md](../alias_check/MULTI_BLEND_2027.md) | Multi Blend (Alias' defaults: degree 3 x 3, G1 tolerance 0.1 degree, Chain Select on). Four sides (v0.60.0): pick the four surfaces around the hole (the edges facing it are used) or four edges with Pick > Edge; the Square surface through the edges is the start, all inner CVs ... |
+| 🟧 | Multi Blend | 0.357.0 | [MULTI_BLEND_2027.md](../alias_check/MULTI_BLEND_2027.md) | Multi Blend (Alias' defaults: degree 3 x 3, G1 tolerance 0.1 degree, Chain Select on). Four sides (v0.60.0): pick the four surfaces around the hole (the edges facing it are used) or four edges with Pick > Edge; the Square surface through the edges is the start, all inner CVs ... |
 | 🟢 | Surface Fillet | 0.279.0 | [FILLET_2027.md](../alias_check/FILLET_2027.md) | Surface Fillet: Alias' default G1 Tangent section (Center Radius 5 mm, Form Factor 0.5; shape table measured in Alias; since v0.152.0 the section shape follows each section's corner angle, from 805 sections read over the Alias API, form factor 0.1 .. 2.0) and G1 Circular ... |
 | 🟢 | Symmetric Fillet | 0.335.0 | [SYMMETRIC_FILLET_2027.md](../alias_check/SYMMETRIC_FILLET_2027.md) | Symmetric Fillet (v0.73.0, as Alias: alias_check/SYMMETRIC_FILLET_2027.md): pick a tangent line (curve on surface) on the first surface and the second surface; the fillet touches the first surface exactly along the line and the second where the circle tangent to both meets it ... |
 | 🟢 | Bridge Fillet | 0.336.0 | [BRIDGE_FILLET_2027.md](../alias_check/BRIDGE_FILLET_2027.md) | Bridge Fillet (v0.61.0; Alias: "a circular fillet between three surfaces ... tangent to all three; the size is determined by the geometry"): pick the first wall, the top, the other wall; at every station the ball touching all three is solved (centre and radius), circular ... |

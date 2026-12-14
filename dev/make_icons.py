@@ -439,6 +439,14 @@ icon("Blend Constraint Directed")(lambda ic: _blend_setting(ic, "D"))
 icon("Blend Constraint Parallel")(lambda ic: _blend_setting(ic, "P"))
 
 
+@icon("Blend Pt Make Master")
+def _blend_make_master(ic):
+    ic.line([(4, 50), (40, 50)], DIM, 3.6)                                     # the curve it is attached to
+    pts = bez((22, 50), (36, 50), (44, 28), (58, 14))
+    ic.line(pts, CRV, 3.6)
+    ic.diamond(pts[0], 5, YEL)                                                 # the attached blend point
+
+
 @icon("Blend Curve Add Points")
 def _blend_add_points(ic):
     pts = bez((6, 56), (26, 56), (30, 30), (50, 30))

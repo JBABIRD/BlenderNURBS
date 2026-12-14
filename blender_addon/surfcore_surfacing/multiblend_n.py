@@ -18,11 +18,23 @@ DEG = 4
 N = DEG + 1
 
 
-def _split_half(sc, crv, first):
-    """The first or second half (by parameter) of a curve, as degree-DEG Bezier CVs."""
+def split_param(sc, crv, split="PARAMETER"):
+    """Where a side is halved (Alias' Edge Split Type): the middle of its parameter range (Parameter, Alias'
+    default) or of its arc length (Arc Length)."""
     d, k = crv[0], crv[1]
-    a, b = k[d], k[-d - 1]
-    lo, hi = sc.curve_split(crv, 0.5 * (a + b)) if hasattr(sc, "curve_split") else (None, None)
+    a, b = float(k[d]), float(k[-d - 1])
+    if split != "ARC_LENGTH":
+        return 0.5 * (a + b)
+    ts = np.linspace(a, b, 401)
+    P = np.array([sc.curve_eval(crv, float(t), 0)[0] for t in ts], dtype=np.float64)
+    s = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(P, axis=0), axis=1))])
+    return float(np.interp(0.5 * s[-1], s, ts))
+
+
+def _split_half(sc, crv, first, split="PARAMETER"):
+    """The first or second half (Edge Split Type: by parameter or arc length) of a curve, as degree-DEG Bezier
+    CVs."""
+    lo, hi = sc.curve_split(crv, split_param(sc, crv, split)) if hasattr(sc, "curve_split") else (None, None)
     half = lo if first else hi
     if half[0] < DEG:
         half, _dev = sc.curve_change_degree(half, DEG)
@@ -39,9 +51,12 @@ def _split_half(sc, crv, first):
     return P
 
 
-def multi_blend_n(sc, masters, w_g1=1e2, w_eq=1e4, w_c1=1.0, w_keep=0.01, w_fair=0.001, samples=80, iterations=6):
+def multi_blend_n(sc, masters, w_g1=1e2, w_eq=1e4, w_c1=1.0, w_keep=0.01, w_fair=0.001, samples=80, iterations=6,
+                  split="PARAMETER", star_height=0.0):
     """masters: [(SurfT, edge)] in loop order (side i ends where side i+1 starts). Returns the
-    patches (SurfT list) and the star point."""
+    patches (SurfT list) and the star point. split: Alias' Edge Split Type (PARAMETER / ARC_LENGTH);
+    star_height: Alias' Star Point Modification Normal (the automatic star point moved this far along its normal,
+    toward the side the surrounding surfaces' normals face; 0 = Automatic)."""
     from .edges import edge_curve
     n = len(masters)
     # put the sides in loop order (each starts where the previous one ends, either direction)
@@ -70,8 +85,8 @@ def multi_blend_n(sc, masters, w_g1=1e2, w_eq=1e4, w_c1=1.0, w_keep=0.01, w_fair
         a, b = ends(sides[i])
         if np.linalg.norm(b - prev_end) < np.linalg.norm(a - prev_end):
             sides[i] = rev(sides[i])
-    first = [_split_half(sc, c, True) for c in sides]     # C_i -> M_i
-    second = [_split_half(sc, c, False) for c in sides]   # M_i -> C_(i+1)
+    first = [_split_half(sc, c, True, split) for c in sides]     # C_i -> M_i
+    second = [_split_half(sc, c, False, split) for c in sides]   # M_i -> C_(i+1)
     M = [f[-1] for f in first]
     # star point: the corner average, lifted by the mean bulge of the sides (start shape)
     C = [f[0] for f in first]
@@ -165,6 +180,9 @@ def multi_blend_n(sc, masters, w_g1=1e2, w_eq=1e4, w_c1=1.0, w_keep=0.01, w_fair
             # all patches share the star point
             for c in range(3):
                 add([((i, DEG, DEG), eye[c]), ((j, DEG, DEG), -eye[c])], 0.0, w_eq)
+        if star_target[0] is not None:          # Star Point Modification Normal: the star point held there
+            for c in range(3):
+                add([((0, DEG, DEG), eye[c])], -float(star_target[0][c]), w_eq)
         for (i, a, b), m in idx.items():
             for c in range(3):
                 row = np.zeros(3 * nf)
@@ -210,9 +228,21 @@ def multi_blend_n(sc, masters, w_g1=1e2, w_eq=1e4, w_c1=1.0, w_keep=0.01, w_fair
             out.append(row)
         return out
 
+    star_target = [None]
     Ps = P0
     for _it in range(iterations):
         Ps = solve(seam_normals(Ps), star_normal(Ps))
+    if abs(star_height) > 0:
+        nrm = star_normal(Ps)
+        up = np.zeros(3)                        # the side the surrounding surfaces' normals face
+        for (S, _e), m in zip(masters, M):
+            uu, vv, _d = sc.surface_closest(S, tuple(map(float, m)))
+            up += np.array(sc.surface_eval(S, [(uu, vv)])[1][0])
+        if float(nrm @ up) < 0:
+            nrm = -nrm
+        star_target[0] = Ps[0][DEG, DEG] + star_height * nrm
+        for _it in range(iterations):
+            Ps = solve(seam_normals(Ps), star_normal(Ps))
     out = []
     for i in range(n):
         G = Ps[i]

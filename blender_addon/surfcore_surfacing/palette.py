@@ -131,6 +131,7 @@ BLEND_CURVE = [
      ("Blend Curve Uniform", "surfcore.blend_curve_knot_spacing", {"spacing": "UNIFORM"}),
      ("-",),
      ("Blend Constraint Dissociate", "surfcore.blend_constraint_dissociate", {}),
+     ("Blend Pt Make Master", "surfcore.blend_pt_make_master", {}),
      ("Blend Curve Add Points", "surfcore.blend_curve_add_points", {}),
      ("Blend Constraint Interp Location", "surfcore.blend_constraint_type", {"kind": "LOCATION"}),
      ("Blend Constraint Directed", "surfcore.blend_constraint_type", {"kind": "DIRECTED"}),

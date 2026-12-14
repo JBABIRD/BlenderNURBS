@@ -1540,7 +1540,8 @@ def _compute(spec):
         return s, "; ".join(notes)
     if tool == "MULTIBLEND3":
         from .multiblend_n import multi_blend_n
-        patches, _star = multi_blend_n(sc, list(zip(surfs, spec["edges"])))
+        patches, _star = multi_blend_n(sc, list(zip(surfs, spec["edges"])), split=spec.get("split", "PARAMETER"),
+                                       star_height=spec.get("star_height", 0.0))
         return patches[spec["piece"]], ""
     if tool == "MULTIBLEND":
         from .multiblend import multi_blend
@@ -2821,6 +2822,17 @@ class SURFCORE_OT_multi_blend(_CurveTool, bpy.types.Operator):
         ("G1", "G1 Tangent", "Tangent to the four surfaces (Alias' default)"),
         ("G2", "G2 Curvature", "Also the curvature across each side matches the surface it meets (within 5 % of "
                                "the largest curvature met, away from the corners); four sides only")])
+    split_type: EnumProperty(name="Edge Split Type", default="PARAMETER", items=[
+        ("PARAMETER", "Parameter", "The seams start in the middle of each side's parameter range (Alias' default)"),
+        ("ARC_LENGTH", "Arc Length", "The seams start in the middle of each side's arc length")],
+        description="3 or 5+ sides: where the seams to the star point start (Alias' pref mo_multiblend_split_type)")
+    star_point: EnumProperty(name="Star Point", default="AUTOMATIC", items=[
+        ("AUTOMATIC", "Automatic", "The star point as solved (Alias' default)"),
+        ("NORMAL", "Normal", "The solved star point moved along its normal by Star Height")],
+        description="3 or 5+ sides: Alias' Star Point Modification (Planar / View not built)")
+    star_height: FloatProperty(name="Star Height", default=0.0, unit='LENGTH',
+                               description="Star Point Normal: how far the star point moves along its normal "
+                                           "(toward the side the surrounding surfaces face; Alias drags it)")
     sc_sides: IntProperty(default=4, options={'HIDDEN', 'SKIP_SAVE'})
 
     def draw(self, context):
@@ -2832,6 +2844,10 @@ class SURFCORE_OT_multi_blend(_CurveTool, bpy.types.Operator):
             col.prop(self, "edge_continuity")
         else:
             col.label(text=f"{self.sc_sides} sides: patches around a star point, degree 4")
+            col.prop(self, "split_type")
+            col.prop(self, "star_point")
+            if self.star_point == "NORMAL":
+                col.prop(self, "star_height")
 
     def execute(self, context):
         from .edges import picked
@@ -2862,8 +2878,10 @@ def _multi_blend_three(self, context, obs, eds):
     """Holes with 3 or 5+ sides: one patch per corner around a star point (multiblend_n)."""
     from . import create_cage, rebuild_display, remember_selection, sc
     from .multiblend_n import multi_blend_n
+    h = self.star_height if self.star_point == "NORMAL" else 0.0
     try:
-        patches, _star = multi_blend_n(sc, [(surface_world(o.name), e) for o, e in zip(obs, eds)])
+        patches, _star = multi_blend_n(sc, [(surface_world(o.name), e) for o, e in zip(obs, eds)],
+                                       split=self.split_type, star_height=h)
     except (ValueError, np.linalg.LinAlgError) as e:
         self.report({'WARNING'}, f"Multi Blend: {e}")
         return {'CANCELLED'}
@@ -2873,7 +2891,7 @@ def _multi_blend_three(self, context, obs, eds):
         rebuild_display(ob)
         # history: each patch follows the three surfaces
         ob[BUILD_KEY] = json.dumps({"tool": "MULTIBLEND3", "curves": [], "surfaces": [o.name for o in obs],
-                                    "edges": list(eds), "piece": k})
+                                    "edges": list(eds), "piece": k, "split": self.split_type, "star_height": h})
         made.append(ob)
     for o in context.selected_objects:
         o.select_set(False)
