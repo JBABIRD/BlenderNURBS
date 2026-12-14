@@ -26,7 +26,7 @@ import math
 
 import bpy
 import numpy as np
-from bpy.props import BoolProperty, EnumProperty, FloatProperty
+from bpy.props import BoolProperty, EnumProperty, FloatProperty, StringProperty
 
 from .tuboffset import TRIM_TYPES, TUBE_CVS, _continue, _extended, _knots, _sample_curve, cut_strip, fit_along
 
@@ -282,6 +282,134 @@ def stitch_surface(sc, SX, frame, base_height, spec, angle, tol, K=25):
     return (5, 7, list(ku), kv, Q.shape[0], Q.shape[1], [tuple(map(float, q)) for q in Q.reshape(-1, 3)], None)
 
 
+def _bilinear(H, a, b):
+    """H sampled on the unit square's grid, interpolated at (a, b) (arrays)."""
+    nu, nv = H.shape
+    x = np.clip(a, 0.0, 1.0) * (nu - 1)
+    y = np.clip(b, 0.0, 1.0) * (nv - 1)
+    i = np.minimum(x.astype(int), nu - 2)
+    j = np.minimum(y.astype(int), nv - 2)
+    fx, fy = x - i, y - j
+    return (H[i, j] * (1 - fx) * (1 - fy) + H[i + 1, j] * fx * (1 - fy) + H[i, j + 1] * (1 - fx) * fy
+            + H[i + 1, j + 1] * fx * fy)
+
+
+def visible_cap(sc, T, seams, n_up, nu=41, nv=29, rays=96):
+    """Alias' Trim Stitches / Trim Seams: the part of the stitch T above its seam surface(s), seen along n_up (the
+    seam side's normal). Returns (loop in T's uv, {seam index: loop in that seam's uv, or None where the boundary
+    leaves it}) or None when T lies wholly above or wholly below. The region is found from its middle along rays
+    in T's (normalised) uv: the seam surfaces meet T where the height above them changes sign."""
+    n_up = np.asarray(n_up, dtype=float)
+    n_up = n_up / np.linalg.norm(n_up)
+    du, dv, ku, kv = T[0], T[1], T[2], T[3]
+    u0, u1, v0, v1 = ku[du], ku[-du - 1], kv[dv], kv[-dv - 1]
+
+    mid = sc.surface_eval(T, [(0.5 * (u0 + u1), 0.5 * (v0 + v1))])[0][0]
+    seeds = []                                   # every ray starts from the seam's point under T's middle
+    for Sm in seams:
+        g = sc.surface_ray_many(Sm, [tuple(map(float, mid))], tuple(map(float, n_up)))[0]
+        seeds.append((g[0], g[1]) if g is not None else tuple(sc.surface_closest(Sm, tuple(map(float, mid)))[:2]))
+
+    shift = [0.0]                                # T is closed in v: b counted from its most hidden row
+
+    def height(ab):
+        uv = [(u0 + (u1 - u0) * a, v0 + (v1 - v0) * ((b + shift[0]) % 1.0)) for a, b in ab]
+        P = np.array(sc.surface_eval(T, uv)[0])
+        h = np.full(len(P), np.inf)
+        hit = [None] * len(P)
+        pts = [tuple(map(float, q)) for q in P]
+        for k, Sm in enumerate(seams):
+            r = sc.surface_ray_many(Sm, pts, tuple(map(float, n_up)), [seeds[k]] * len(pts))
+            ok = [i for i, x in enumerate(r) if x is not None]
+            if not ok:
+                continue
+            Q = np.array(sc.surface_eval(Sm, [r[i][:2] for i in ok])[0])
+            hh = (P[ok] - Q) @ n_up
+            for j, i in enumerate(ok):
+                if hh[j] < h[i]:
+                    h[i], hit[i] = hh[j], (k, (float(r[i][0]), float(r[i][1])))
+        return h, hit
+
+    A, B = np.meshgrid(np.linspace(0, 1, nu), np.linspace(0, 1, nv), indexing="ij")
+    H, _ = height(np.stack([A.ravel(), B.ravel()], axis=1))
+    H = H.reshape(nu, nv)
+    if not np.isfinite(H).any() or (H > 0).all() or (H <= 0).all():
+        return None
+    big = 10.0 * float(np.abs(H[np.isfinite(H)]).max())
+    H = np.where(np.isfinite(H), H, big)
+    js = int(np.argmin(H[:, :-1].max(axis=0)))
+    shift[0] = js / (nv - 1)
+    Hc = np.roll(H[:, :-1], -js, axis=1)
+    H = np.concatenate([Hc, Hc[:, :1]], axis=1)
+    pos = H > 0
+    c = np.array([A[pos].mean(), B[pos].mean()])
+    if _bilinear(H, np.array([c[0]]), np.array([c[1]]))[0] <= 0:
+        i, j = np.unravel_index(int(np.argmax(H)), H.shape)
+        c = np.array([A[i, j], B[i, j]])
+    th = np.linspace(0.0, 2 * np.pi, rays, endpoint=False)
+    D = np.stack([np.cos(th), np.sin(th)], axis=1)
+    with np.errstate(divide="ignore"):
+        lim = np.min(np.where(D > 0, (1.0 - c) / np.where(D > 0, D, 1), np.where(D < 0, -c / np.where(D < 0, D, 1),
+                                                                                    np.inf)), axis=1)
+    ts = np.linspace(0.0, 1.0, 201)
+    lo, hi, edge = np.zeros(rays), lim.copy(), np.ones(rays, bool)
+    for r in range(rays):
+        t = ts * lim[r]
+        hv = _bilinear(H, c[0] + t * D[r, 0], c[1] + t * D[r, 1])
+        neg = np.nonzero(hv <= 0)[0]
+        if len(neg):
+            k = int(neg[0])
+            lo[r], hi[r], edge[r] = t[max(k - 1, 0)], t[k], False
+    act = ~edge
+    if act.any():                                # the crossing refined on the surfaces themselves
+        lo2, hi2 = np.maximum(lo[act] - 0.02 * lim[act], 0.0), np.minimum(hi[act] + 0.02 * lim[act], lim[act])
+        for _ in range(16):
+            m = 0.5 * (lo2 + hi2)
+            h, _ = height(c + m[:, None] * D[act])
+            up = h > 0
+            lo2, hi2 = np.where(up, m, lo2), np.where(up, hi2, m)
+        tt = lim.copy()
+        tt[act] = 0.5 * (lo2 + hi2)
+    else:
+        tt = lim.copy()
+    ab = c + tt[:, None] * D
+    _h, hits = height(ab)
+    cut = 1.0 - shift[0]                         # where b + shift passes T's own seam (v1 -> v0)
+    pieces = [(ab, 0.0)]                         # (polygon, offset): v at b + shift + offset
+    if shift[0] > 0.0 and (ab[:, 1] > cut).any() and (ab[:, 1] < cut).any():
+        pieces = [(_clip_b(ab, cut, below=True), 0.0), (_clip_b(ab, cut, below=False), -1.0)]
+    elif shift[0] > 0.0 and (ab[:, 1] >= cut).all():
+        pieces = [(ab, -1.0)]
+    loops = []
+    for pc, off in pieces:
+        if len(pc) < 3:
+            continue
+        b = np.clip(pc[:, 1] + shift[0] + off, 0.0, 1.0)
+        loops.append([(u0 + (u1 - u0) * a, v0 + (v1 - v0) * bb) for a, bb in zip(pc[:, 0], b)])
+    seam_loops = {}
+    for k in range(len(seams)):
+        if all(x is not None and x[0] == k for x in hits):
+            seam_loops[k] = [x[1] for x in hits]
+        else:
+            seam_loops[k] = None
+    return loops, seam_loops
+
+
+def _clip_b(P, cut, below):
+    """The polygon P (n x 2) clipped to b <= cut (below) or b >= cut (Sutherland-Hodgman, one line)."""
+    out = []
+    n = len(P)
+    keep = (lambda q: q[1] <= cut) if below else (lambda q: q[1] >= cut)
+    for i in range(n):
+        p, q = P[i], P[(i + 1) % n]
+        if keep(p):
+            out.append(p)
+        if keep(p) != keep(q):
+            t = (cut - p[1]) / (q[1] - p[1])
+            out.append(p + t * (q - p))
+    return np.array(out)
+
+
 # --------------------------------------------------------------------------- the whole build
 
 def side_specs(spec):
@@ -355,13 +483,15 @@ def compute(sc, crv, S, spec):
                 if spec["stitch_" + tag]]
     elif st == "NONE" and (spec["stitch_a"] or spec["stitch_b"]):
         rows = [(1.0, 0.0)]
+    ups = {}
     for sig, off in rows:
-        made = []
+        made, ups[sig] = [], []
         for i, s0 in enumerate(centres):
             c, t, sd, nn = _frame_at(fr, ss[0] + s0)
             p, nq = _foot(sc, SX, c + off * sd, nn)
             hfun = seam_height(sides.get(sig) if st == "FRENCH" else None, c, sd)
             made.append(stitch_surface(sc, SX, (p, t, sd, nq), hfun, sspec, angle(i), stol))
+            ups[sig].append(up * np.asarray(nq, dtype=float))
         out["stitches"][sig] = made
     if st == "BASEBALL" and (spec["stitch_a"] or spec["stitch_b"]):
         made = []
@@ -371,7 +501,29 @@ def compute(sc, crv, S, spec):
             hb = max(float(profile([0.5 * Ls], e)[0]) for e in ends) if ends else 0.0
             made.append(stitch_surface(sc, SX, (c, t, sd, nn), lambda p, hb=hb: hb, sspec,
                                        angle(i, math.pi / 2.0), stol))
+            ups.setdefault(1.0, []).append(up * np.asarray(nn, dtype=float))
         out["stitches"][1.0] = made
+    trim_st, trim_se = spec.get("trim_stitch", True), spec.get("trim_seam", False)
+    seam_of = dict(out["seams"])
+    if (trim_st or trim_se) and seam_of:        # Alias' Trim Stitches / Trim Seams
+        out["stitch_trims"], out["seam_holes"] = {}, {g: [] for g in seam_of}
+        skipped = 0
+        for sig, lst in out["stitches"].items():
+            sgs = [sig] if st == "FRENCH" else list(seam_of)
+            sgs = [g for g in sgs if g in seam_of]
+            trims = []
+            for T, n_up in zip(lst, ups.get(sig, [])):
+                cap = visible_cap(sc, T, [seam_of[g] for g in sgs], n_up) if sgs else None
+                trims.append(cap[0] if cap and trim_st else None)   # loops
+                if cap and trim_se:
+                    for k, lp in cap[1].items():
+                        if lp is not None:
+                            out["seam_holes"][sgs[k]].append(lp)
+                        elif len(sgs) == 1:
+                            skipped += 1
+            out["stitch_trims"][sig] = trims
+        if skipped:
+            out["notes"].append(f"Trim Seams: {skipped} stitch(es) reach past the seam surface; not cut out")
     return out
 
 
@@ -420,8 +572,14 @@ def realize(context, spec, crv_ob, so, group=None):
         made.append(ob)
         return ob
     names = {1.0: ("seam", "stitch"), -1.0: ("seam#2", "stitch#2")}
+    holes = res.get("seam_holes", {})
     for sig, surf in res["seams"]:
-        add(create_cage(names[sig][0], surf, colls))
+        ob = create_cage(names[sig][0], surf, colls)
+        if holes.get(sig):                       # Trim Seams: the seam cut where the stitches pass through it
+            from .surfedit import current_loops
+            ob[TRIM_KEY] = json.dumps({"loops": [[list(map(float, p)) for p in lp]
+                                                 for lp in current_loops(ob) + holes[sig]]})
+        add(ob)
     shells = []
     for sig, surfs in res["stitches"].items():
         if not surfs:
@@ -429,8 +587,12 @@ def realize(context, spec, crv_ob, so, group=None):
         coll = bpy.data.collections.new(names[sig][1])
         colls[0].children.link(coll)
         shells.append(coll.name)
-        for surf in surfs:
-            ob = add(create_cage(names[sig][1], surf, [coll]))
+        trims = res.get("stitch_trims", {}).get(sig) or [None] * len(surfs)
+        for surf, cap in zip(surfs, trims):
+            ob = create_cage(names[sig][1], surf, [coll])
+            if cap:                              # Trim Stitches: only the part above the seam surface
+                ob[TRIM_KEY] = json.dumps({"loops": [[list(map(float, p)) for p in lp] for lp in cap]})
+            ob = add(ob)
             ob["sc_shell"] = coll.name
     # the surface under the strip
     if spec["seam_type"] != "NONE" and 1.0 in res["lines"] and -1.0 in res["lines"]:
@@ -549,6 +711,19 @@ class SURFCORE_OT_stitch_seam(bpy.types.Operator):
                                  description="How much the stitch angles vary (degrees)")
     # Control options
     trim_type: EnumProperty(name="Trim Type", items=TRIM_TYPES, default="AUTOMATIC")
+    trim_stitch: BoolProperty(name="Trim Stitches", default=True,
+                              description="The stitches trimmed where they meet the seam surfaces (only the part "
+                                          "above shows; Alias' pref mo_auto_stitch_trim_stitch: on; off updates "
+                                          "faster)")
+    trim_seam: BoolProperty(name="Trim Seams", default=False,
+                            description="The seam surfaces trimmed where the stitches pass through them (Alias' pref "
+                                        "mo_auto_stitch_trim_seam: off)")
+    auto_update: BoolProperty(name="Auto Update", default=False,
+                              description="Changed options rebuild at once; off: only when Update is pressed (Alias' "
+                                          "pref mo_auto_stitch_auto_update: off)")
+    update: BoolProperty(name="Update", default=False, options={'SKIP_SAVE'},
+                         description="Apply the changed options (with Auto Update off)")
+    sc_applied: StringProperty(options={'HIDDEN', 'SKIP_SAVE'})
     history: BoolProperty(name="Create History", default=True)
 
     @classmethod
@@ -599,9 +774,17 @@ class SURFCORE_OT_stitch_seam(bpy.types.Operator):
             if self.add_jitter:
                 b.prop(self, "stitch_jitter")
         b = L.box()
+        b.label(text="Trim")
+        b.prop(self, "trim_stitch")
+        b.prop(self, "trim_seam")
+        b = L.box()
         b.label(text="Control options")
         b.prop(self, "trim_type")
         b.prop(self, "history")
+        r = b.row()
+        r.prop(self, "auto_update")
+        if not self.auto_update:
+            r.prop(self, "update", toggle=True)
 
     def spec(self, context):
         from .units import to_units
@@ -609,13 +792,44 @@ class SURFCORE_OT_stitch_seam(bpy.types.Operator):
                 "flip_seam_side", "flow_start", "flow_end", "modify_range", "range_start", "range_end", "bulge_a",
                 "bulge_b", "bulge_size", "groove_a", "groove_b", "groove_size", "stitch_a", "stitch_b",
                 "stitch_diameter", "stitch_length", "stitch_spacing", "stitch_angle", "tautness", "quick_stitch",
-                "add_jitter", "stitch_jitter", "trim_type", "history")
+                "add_jitter", "stitch_jitter", "trim_type", "history", "trim_stitch", "trim_seam")
         sp = {k: getattr(self, k) for k in keys}
         sp["no_bulge"] = to_units(NO_BULGE, context.scene)
         sp["tol"] = max(float(getattr(context.scene, "surfcore_tol_position", 1e-5)), 1e-9)
         return sp
 
+    OPTIONS = ("seam_type", "seam_offset", "seam_depth", "seam_shape", "seam_gap", "flip_surface_side",
+               "flip_seam_side", "flow_start", "flow_end", "modify_range", "range_start", "range_end", "bulge_a",
+               "bulge_b", "bulge_size", "groove_a", "groove_b", "groove_size", "stitch_a", "stitch_b",
+               "stitch_diameter", "stitch_length", "stitch_spacing", "stitch_angle", "tautness", "quick_stitch",
+               "add_jitter", "stitch_jitter", "trim_type", "history", "trim_stitch", "trim_seam")
+
     def execute(self, context):
+        now = {k: getattr(self, k) for k in self.OPTIONS}
+        hold = None
+        if not self.auto_update and not self.update and self.sc_applied:
+            try:
+                hold = json.loads(self.sc_applied)
+            except ValueError:
+                hold = None
+        if hold:
+            for k, v in hold.items():
+                if k in now:
+                    setattr(self, k, v)
+        try:
+            res = self._execute(context)
+        finally:
+            if hold:
+                for k, v in now.items():
+                    setattr(self, k, v)
+        if not hold:
+            self.sc_applied = json.dumps({k: getattr(self, k) for k in self.OPTIONS})
+        self.update = False
+        if hold:
+            self.report({'INFO'}, "Stitch And Seam: options changed; press Update to apply them (Auto Update off)")
+        return res
+
+    def _execute(self, context):
         from . import is_surface, remember_selection
         from .curves import is_sc_curve
         from .surfedit import COS_KEY
