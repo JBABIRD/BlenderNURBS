@@ -2383,6 +2383,27 @@ class SURFCORE_OT_curve_duplicate(bpy.types.Operator):
     chain_select: BoolProperty(name="Chain Select", default=False,
                                description="Picking a curve also duplicates the curves joined to it tangentially "
                                            "(Alias' Control Options; default off)")
+    interactive: BoolProperty(name="Interactive", default=False,
+                              description="Alias: any isoparm, not only a drawn one. The click on the surface picks it "
+                                          "(Parameter starts there); drag the Parameter slider to move it (Alias' "
+                                          "pref mo_dupl_interactive: off)")
+    auto_update: BoolProperty(name="Auto Update", default=True,
+                              description="Changed options rebuild the duplicate at once; off: only when Update is "
+                                          "pressed (Alias' Auto Update / Update buttons)")
+    update: BoolProperty(name="Update", default=False, options={'SKIP_SAVE'},
+                         description="Apply the changed options (with Auto Update off)")
+    minmax_display: BoolProperty(name="MinMax Display", default=False,
+                                 description="A min / max deviation comb locator between the original and the "
+                                             "duplicate (Alias: MinMax Display)")
+    smoothing: BoolProperty(name="Smoothing", default=False,
+                            description="After duplicating, the Smooth tool starts on the new curves (Alias: "
+                                        "Smoothing switches to the Smooth tool)")
+    sc_applied: StringProperty(options={'HIDDEN', 'SKIP_SAVE'})
+    sc_param_clicked: BoolProperty(options={'HIDDEN', 'SKIP_SAVE'})
+    sc_const: StringProperty(options={'HIDDEN', 'SKIP_SAVE'})
+
+    OPTIONS = ("fit_tol", "isoparm", "parameter", "duplicate_type", "tolerance", "max_spans_type", "max_spans_factor",
+               "spans", "change_degree", "degree", "chain_select", "interactive", "minmax_display", "smoothing")
 
     def draw(self, context):
         lay = self.layout
@@ -2401,7 +2422,16 @@ class SURFCORE_OT_curve_duplicate(bpy.types.Operator):
                 lay.prop(self, "degree")
         lay.prop(self, "fit_tol")
         lay.prop(self, "isoparm")
+        lay.prop(self, "interactive")
+        if self.interactive:
+            lay.prop(self, "parameter", slider=True)
         lay.prop(self, "chain_select")
+        lay.prop(self, "minmax_display")
+        lay.prop(self, "smoothing")
+        row = lay.row()
+        row.prop(self, "auto_update")
+        if not self.auto_update:
+            row.prop(self, "update", toggle=True)
 
     def _rebuild(self, crv, pts, ref):
         """The Duplicate Type applied to a duplicated curve; pts: the points it was fitted to (curves on surface,
@@ -2455,7 +2485,9 @@ class SURFCORE_OT_curve_duplicate(bpy.types.Operator):
             u, v = u0 + (u1 - u0) * self.parameter, v0 + (v1 - v0) * self.parameter
         const = self.isoparm
         if const == "AUTO":
-            if at is None:
+            if at is None and self.interactive and self.sc_param_clicked:
+                const = self.sc_const or "U"
+            elif at is None:
                 const = "U"
             else:
                 # 3D distance from the click to the nearest drawn isoparm of each direction
@@ -2467,6 +2499,18 @@ class SURFCORE_OT_curve_duplicate(bpy.types.Operator):
                 dist_u = min(abs(u - x) for x in iso_values(ku, du, prec)) * su
                 dist_v = min(abs(v - x) for x in iso_values(kv, dv, prec)) * sv
                 const = "U" if dist_u <= dist_v else "V"
+        if self.interactive:
+            lo, hi = (u0, u1) if const == "U" else (v0, v1)
+            if not self.sc_param_clicked and at is not None:
+                # the click picks the isoparm; from then on the Parameter (the slider: Alias' drag) places it
+                self.parameter = min(max(((u if const == "U" else v) - lo) / ((hi - lo) or 1.0), 0.0), 1.0)
+                self.sc_param_clicked = True
+            self.sc_const = const
+            t = lo + (hi - lo) * self.parameter
+            if const == "U":
+                u = t
+            else:
+                v = t
         return isoparm_curve(S, const, u if const == "U" else v), const, (u if const == "U" else v)
 
     @staticmethod
@@ -2512,10 +2556,36 @@ class SURFCORE_OT_curve_duplicate(bpy.types.Operator):
         return best
 
     def execute(self, context):
+        now = {k: getattr(self, k) for k in self.OPTIONS}
+        hold = None
+        if not self.auto_update and not self.update and self.sc_applied:
+            try:
+                hold = json.loads(self.sc_applied)
+            except ValueError:
+                hold = None
+        if hold:
+            for k, v in hold.items():
+                if k in now:
+                    setattr(self, k, v)
+        try:
+            res = self._execute(context)
+        finally:
+            if hold:
+                for k, v in now.items():
+                    setattr(self, k, v)
+        if not hold:
+            self.sc_applied = json.dumps({k: getattr(self, k) for k in self.OPTIONS})
+        self.update = False
+        if hold:
+            self.report({'INFO'}, "Duplicate Curve: options changed; press Update to apply them (Auto Update off)")
+        return res
+
+    def _execute(self, context):
         from . import is_surface, mm_per_unit, surface_tuple
         from .edges import edge_curve, picked
         from .surfedit import COS_KEY, sworld
         made, notes = [], []
+        sources = []                    # (new curve, what it was made from: a curve or a surface) for MinMax Display
         curves = picked_curves(context)
         ref = None
         if self.duplicate_type == "MATCH":
@@ -2539,6 +2609,7 @@ class SURFCORE_OT_curve_duplicate(bpy.types.Operator):
             if note:
                 notes.append(f"{name}: {note}")
             made.append(new_curve(context, name, crv, like))
+            sources.append((made[-1], like))
 
         for o in curves:
             crv = world(o)
@@ -2577,9 +2648,63 @@ class SURFCORE_OT_curve_duplicate(bpy.types.Operator):
             self.report({'INFO'}, "Duplicate Curve: pick curves, curves on surface, surfaces (the isoparm where "
                                   "clicked) or surface edges (Pick > Edge)")
             return {'CANCELLED'}
+        if self.minmax_display:
+            for new, src in sources:
+                minmax_locator(context, new, src, notes)
         _select(context, made)
+        if self.smoothing:
+            start_smooth_later([o.name for o in made])
         self.report({'INFO'}, f"Duplicate Curve: {len(made)} curve(s)" + (f" ({'; '.join(notes)})" if notes else ""))
         return {'FINISHED'}
+
+
+def minmax_locator(context, new, src, notes):
+    """Duplicate Curve's MinMax Display (Alias): a live min / max deviation comb locator from the duplicate to what it
+    was made from (a curve or curve on surface: curve to curve; an isoparm, edge or trim edge: curve to surface)."""
+    from . import is_surface
+    from .diagnose import make_deviation
+    opts = {"min": True, "max": True, "mean": False, "comb": True}
+    if is_surface(src):
+        live = {"tool": "CS", "inputs": [new.name, src.name], "opts": opts}
+    else:
+        live = {"tool": "CC", "inputs": [new.name, src.name], "length": "TRUE", "opts": opts, "t0": 0.0, "t1": 1.0}
+    ob, summary = make_deviation(context, f"{new.name}_minmax", live)
+    if ob is None:
+        notes.append(f"{new.name}: no MinMax Display ({summary})")
+
+
+def start_smooth_later(names):
+    """Duplicate Curve's Smoothing (Alias: switches to the Smooth tool): the Smooth tool on the new curves, started from
+    a timer after Duplicate Curve returned (in a 3D view, so its options window shows)."""
+    def run():
+        obs = [bpy.data.objects.get(n) for n in names]
+        obs = [o for o in obs if o is not None]
+        if not obs:
+            return None
+        ctx = bpy.context
+        for win in ctx.window_manager.windows:
+            for area in win.screen.areas:
+                if area.type != 'VIEW_3D':
+                    continue
+                region = next((r for r in area.regions if r.type == 'WINDOW'), None)
+                if region is None:
+                    continue
+                with ctx.temp_override(window=win, area=area, region=region):
+                    try:
+                        from . import remember_selection
+                        vl = bpy.context.view_layer
+                        for o in bpy.context.selected_objects:
+                            o.select_set(False)
+                        for o in obs:
+                            o.select_set(True)
+                        vl.objects.active = obs[-1]
+                        remember_selection(vl)  # else the display / cage sync takes the change back
+                        bpy.ops.surfcore.curve_smooth('INVOKE_DEFAULT')
+                    except RuntimeError as e:
+                        print(f"surfcore: Duplicate Curve Smoothing: {e}")
+                return None
+        return None
+    bpy.app.timers.register(run, first_interval=0.05)
 
 
 class SURFCORE_OT_curve_fit(bpy.types.Operator):
