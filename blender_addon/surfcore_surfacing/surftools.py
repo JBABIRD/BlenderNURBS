@@ -613,7 +613,11 @@ def surface_cv_offset(S, dist):
     25 CVs within 1e-5 mm, a bicubic patch within 0.028): the original's degrees and knots; every CV first moved by
     dist along the normal at its Greville point, then one step by (q - p) / sqrt(N_i(g_i) N_j(g_j)): p the start
     surface's point at the CV's Greville parameters, q the closest point to p on the exact offset (for a boundary
-    CV: on the exact offset of that edge), N_i, N_j its basis functions."""
+    CV: on the exact offset of that edge), N_i, N_j its basis functions.
+    dist may be four corner distances (u0 v0, u1 v0, u0 v1, u1 v1): the exact offset then has the bilinear
+    distance between them (Alias 2027.1's Variable Surface Offset, alias_check/OFFSET_2027.md: the original's
+    knots kept, the inner CVs moved along their Greville normals; CVs within 0.010 mm of Alias' on a bicubic
+    plate and 0.163 mm on a 2 x 1-span surface, where its edge CVs differ by up to 0.05 mm)."""
     from . import sc
     from .curveedit import basis_matrix
     du, dv, ku, kv, nu, nv, P, W = S
@@ -622,10 +626,15 @@ def surface_cv_offset(S, dist):
     gu = [sum(ku[i + 1:i + du + 1]) / du for i in range(nu)]
     gv = [sum(kv[j + 1:j + dv + 1]) / dv for j in range(nv)]
 
+    cn = tuple(float(x) for x in dist) if isinstance(dist, (tuple, list)) else (float(dist),) * 4
+
     def offp(uv):
         pts, nrm = sc.surface_eval(S, [(float(u), float(v)) for u, v in uv])
         pts, nrm = np.asarray(pts, dtype=np.float64), np.asarray(nrm, dtype=np.float64)
-        return pts + dist * nrm / np.maximum(np.linalg.norm(nrm, axis=1, keepdims=True), 1e-300)
+        w = np.asarray(uv, dtype=np.float64).reshape(-1, 2)
+        s_, t_ = (w[:, 0] - a) / ((b - a) or 1.0), (w[:, 1] - c) / ((e - c) or 1.0)
+        d = cn[0] * (1 - s_) * (1 - t_) + cn[1] * s_ * (1 - t_) + cn[2] * (1 - s_) * t_ + cn[3] * s_ * t_
+        return pts + d[:, None] * nrm / np.maximum(np.linalg.norm(nrm, axis=1, keepdims=True), 1e-300)
 
     G = np.asarray(P, dtype=np.float64).reshape(nu, nv, 3)
     grev = [(u, v) for u in gu for v in gv]
@@ -930,8 +939,13 @@ def surface_offset_fit(S, dist, tol, per_span=6, max_spans=64, edge_accuracy=Fal
     def refine(fu, fv, fitf, pu, pv, cap):
         return _refine_offset(fu, fv, fitf, pu, pv, cap, tol)
 
+    spans0 = (len(set(ku[du:len(ku) - du])) - 1, len(set(kv[dv:len(kv) - dv])) - 1)
     if mode == "CV" and not isinstance(dist, (tuple, list)):
-        return surface_cv_offset(S, dist), (len(set(ku[du:len(ku) - du])) - 1, len(set(kv[dv:len(kv) - dv])) - 1), 0.0
+        return surface_cv_offset(S, dist), spans0, 0.0
+    if mode == "AUTOMATIC" and max(corners) - min(corners) > 1e-12:
+        # Variable Surface Offset with different corners: Alias 2027.1 keeps the original's knots and offsets the
+        # CVs as its CV Offset does (2026-12-14, two surfaces; the plain fit here was 0.094 / 0.456 mm off)
+        return surface_cv_offset(S, corners), spans0, 0.0
     if mode == "EXPLICIT" and explicit:
         # a negative degree is Alias' Min UV: the original's degree, raised to it when lower (Alias 2027.1)
         eu, ev = (max(-int(x), d) if int(x) < 0 else int(x) for x, d in zip(explicit[:2], (du, dv)))

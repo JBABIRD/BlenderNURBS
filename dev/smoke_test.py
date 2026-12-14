@@ -1112,7 +1112,9 @@ def t_curve_close_alias():
 def t_variable_offset_alias():
     """Variable Surface Offset as Alias 2027.1 (alias_check/OFFSET_2027.md): Corner 1..4 = U0 V0, U1 V0, U1 V1,
     U0 V1 (5 mm each by default); on a bicubic plate all 5 mm gives Alias' 16 CVs within 0.001 mm; 5 / 10 / 15 / 2
-    gives 1 x 1 span as Alias, the corners exact, the inside within 0.1 mm (Alias' rule there not found)."""
+    gives 1 x 1 span as Alias, the corners exact, the inside within 0.011 mm (Alias' CV Offset rule with the bilinear
+    distance; before 0.094). Alias 2027.1, 2026-12-14: a flat plate gets exactly the bilinear distances at the
+    Greville points; a 2 x 1-span surface keeps its knots (0 1 2), CVs within 0.17 mm (before 0.456)."""
     import importlib
     stm = importlib.import_module(root.__name__ + ".surftools")
     names = [stm.SURFCORE_OT_variable_offset.__annotations__[n].keywords["name"] for n in ("d00", "d10", "d11", "d01")]
@@ -1141,7 +1143,7 @@ def t_variable_offset_alias():
           (1520.74854, -379.4386, 14.97079)]]
     made = []
     try:
-        for label, ds, A, tol_in in (("all 5 mm", (5, 5, 5, 5), U, 0.001), ("5 / 10 / 15 / 2", (5, 10, 15, 2), V, 0.1)):
+        for label, ds, A, tol_in in (("all 5 mm", (5, 5, 5, 5), U, 0.001), ("5 / 10 / 15 / 2", (5, 10, 15, 2), V, 0.011)):
             seen = {o.name for o in bpy.data.objects}
             pick([ob])
             r = bpy.ops.surfcore.variable_offset('EXEC_DEFAULT', d00=ds[0] * k, d10=ds[1] * k, d11=ds[2] * k,
@@ -1161,6 +1163,38 @@ def t_variable_offset_alias():
                     ok = corner < 1e-3 and D.max() < tol_in
             check(f"Variable Surface Offset as Alias ({label}): 1 x 1 span, corners exact, CVs within {tol_in} mm",
                   ok, info)
+        # Alias 2027.1 on a flat bicubic plate (40 mm x 80/3 mm CV steps), corners 5 / 10 / 15 / 2: every CV at
+        # the bilinear distance of its Greville point, along the normal (z)
+        flat = [[(40 * i, 80 / 3 * j, 0) for j in range(4)] for i in range(4)]
+        Sf = (3, 3, [0, 0, 0, 0, 1, 1, 1, 1], [0, 0, 0, 0, 1, 1, 1, 1], 4, 4,
+              [tuple(x * k for x in q) for row in flat for q in row], None)
+        rf, _spf, _df = st.surface_offset_fit(Sf, tuple(x * k for x in (5, 10, 2, 15)), 0.1 * k)
+        Hf = np.array(rf[6]).reshape(rf[4], rf[5], 3) / k
+        want = [[5.0, 4.0, 3.0, 2.0], [6.66667, 6.55556, 6.44444, 6.33333], [8.33333, 9.11111, 9.88889, 10.66667],
+                [10.0, 11.66667, 13.33333, 15.0]]
+        dz = float(np.abs(np.abs(Hf[:, :, 2]) - np.array(want)).max()) if Hf.shape == (4, 4, 3) else None
+        check("Variable Surface Offset as Alias (flat plate 5 / 10 / 15 / 2): the bilinear distance at each CV's "
+              "Greville point", dz is not None and dz < 1e-4, (rf[4], rf[5], dz))
+        # Alias 2027.1 on a 2 x 1-span bicubic (u knots 0 1 2; CVs 30 mm x 80/3 mm steps, z table), same corners
+        Z2 = [[0, 1, 1, 0], [2, 4, 3, 1], [3, 5, 6, 2], [1, 3, 4, 2], [0, 1, 2, 0]]
+        S2 = (3, 3, [0, 0, 0, 0, 1, 2, 2, 2, 2], [0, 0, 0, 0, 1, 1, 1, 1], 5, 4,
+              [tuple(x * k for x in (2000 + 30 * i, -460 + 80 / 3 * j, Z2[i][j])) for i in range(5) for j in range(4)], None)
+        A2 = [[(1999.66764, -460.18695, 4.98544), (1999.5832, -433.3831, 4.98151), (1999.84788, -406.62917, 3.99959),
+               (1999.93342, -379.92509, 1.99749)],
+              [(2029.70898, -460.42011, 7.82042), (2029.66335, -433.40279, 9.29492), (2029.71898, -406.51214, 7.72326),
+               (2029.86675, -379.812, 5.1573)],
+              [(2060.12462, -460.56013, 10.47697), (2060.06274, -433.56138, 12.81876), (2059.93376, -406.39141, 14.25789),
+               (2059.85881, -378.70273, 10.47173)],
+              [(2090.38634, -460.70239, 10.13166), (2090.5744, -433.70028, 13.38363), (2090.62732, -406.50199, 15.59902),
+               (2090.50817, -378.97154, 14.7861)],
+              [(2120.33291, -460.37453, 9.98744), (2120.73478, -433.62461, 12.6511), (2120.90223, -406.49987, 15.34318),
+               (2120.995, -378.88062, 14.92504)]]
+        r2, _sp2, _d2 = st.surface_offset_fit(S2, tuple(x * k for x in (5, 10, 2, 15)), 0.1 * k)
+        H2 = np.array(r2[6]).reshape(r2[4], r2[5], 3) / k
+        e2 = float(np.linalg.norm(H2 - np.array(A2), axis=2).max()) if H2.shape == (5, 4, 3) else None
+        check("Variable Surface Offset as Alias (2 x 1 spans): the original's knots, CVs within 0.17 mm of Alias' "
+              "(before 0.456)", e2 is not None and e2 < 0.17 and [round(x, 9) for x in r2[2]] == [0, 0, 0, 0, 1, 2, 2, 2, 2],
+              (round(e2, 5) if e2 is not None else None, r2[2]))
     finally:
         for n in made + [ob.name]:
             o = bpy.data.objects.get(n)

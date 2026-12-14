@@ -500,3 +500,28 @@ Found: each corner is the plate's corner + its distance along the normal; the di
 u, v): all 5 within 0.00015 mm; 5 / 10 / 15 / 2 corners exact, inside within 0.094 mm (edge CVs 0.056 with plain
 u, 0.006 / 0.061 with chord parameters; offsetting each CV by the distance at its Greville point gives 0.021 at
 most, but Alias' uniform result is the fit, not that). Rule for the inside not found.
+
+### 2026-12-14: Variable Surface Offset follows the CV Offset rule (Alias 2027.1)
+
+- Flat bicubic plate (CVs (1700 + 40 i, -460 + 80/3 j, 0)), corners 5 / 10 / 15 / 2: every CV at exactly the
+  bilinear distance of its Greville point along z (rows i: 5 4 3 2 / 6.66667 6.55556 6.44444 6.33333 / 8.33333
+  9.11111 9.88889 10.66667 / 10 11.66667 13.33333 15).
+- 2 x 1-span bicubic `vf_two` (u knots 0 0 0 0 1 2 2 2 2; CVs (2000 + 30 i, -460 + 80/3 j, z), z rows 0 1 1 0 /
+  2 4 3 1 / 3 5 6 2 / 1 3 4 2 / 0 1 2 0), same corners: the result keeps the knots 0 1 2 (no chord map); CVs (mm):
+      (1999.66764, -460.18695, 4.98544) (1999.5832, -433.3831, 4.98151) (1999.84788, -406.62917, 3.99959) (1999.93342, -379.92509, 1.99749)
+      (2029.70898, -460.42011, 7.82042) (2029.66335, -433.40279, 9.29492) (2029.71898, -406.51214, 7.72326) (2029.86675, -379.812, 5.1573)
+      (2060.12462, -460.56013, 10.47697) (2060.06274, -433.56138, 12.81876) (2059.93376, -406.39141, 14.25789) (2059.85881, -378.70273, 10.47173)
+      (2090.38634, -460.70239, 10.13166) (2090.5744, -433.70028, 13.38363) (2090.62732, -406.50199, 15.59902) (2090.50817, -378.97154, 14.7861)
+      (2120.33291, -460.37453, 9.98744) (2120.73478, -433.62461, 12.6511) (2120.90223, -406.49987, 15.34318) (2120.995, -378.88062, 14.92504)
+  Its inner CVs lie exactly on the surface normal at their Greville point (residual 0.000 mm), at about the
+  bilinear distance there (8.263 for 8.167 at most); the edge CVs leave that normal by up to 0.34 mm.
+- Tried (max CV error, curved plate / vf_two): the Automatic fit with the bilinear distance (Surfcore before,
+  0.094 / 0.456); each CV the uniform fit's CV at its own distance, or a blend of the four corner offsets
+  (0.0157 / 0.449); CVs moved along their Greville normals until the result's point at the Greville parameter is
+  at the distance (0.0157 on the plate); interpolation or least squares of the bilinear offset at any point set
+  (0.146 on the plate); maps of the chord ratio from uniform offsets (0.145).
+- Best: Alias' CV Offset rule (Greville normals, then one step towards the exact offset, boundary CVs on their
+  edge's offset) with the bilinear distance in the exact offset: 0.010 / 0.163 mm (vf_two's edge CVs up to 0.05,
+  an inner CV next to the V1 edge 0.163). Surfcore v0.325.0 builds Variable Surface Offset this way. The edge rule
+  for variable distances is open.
+

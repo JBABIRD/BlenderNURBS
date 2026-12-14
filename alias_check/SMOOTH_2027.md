@@ -35,3 +35,6 @@ Not matching (best max error in mm): least squares closeness + lambda * integral
 3: 3.6 / 2.8 / 1.8), the same with CV closeness (2.3), (I + a L)^N with uniform or Greville-weighted CV Laplacians
 (1.7); against the whole matrix the best of these is 0.13 off per entry, and (W + lambda K)^-1 W with W = I
 or the L2 Gram matrix gives an asymmetric K, so it is none of them. Surfcore's Smooth (factor 0.5, iterations) is unchanged.
+
+2026-12-14: also not matching: sample the curve (8 .. 128 uniform parameters), smooth the points with an umbrella
+Laplacian (factor 0.2 .. 1, 1 .. 120 times), refit on the same knots with the ends kept (best 0.155 per entry).
