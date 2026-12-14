@@ -1609,11 +1609,125 @@ def _piece_of(sc, S, direction, joints, k):
     return S
 
 
+def _transition_values(tk, V, t, kind):
+    """Values V (m x ...) given at the parameters tk (increasing) interpolated at t, as Alias' Transition type:
+    LINEAR straight between neighbours, LOCAL Catmull-Rom (tangents from the neighbours), GLOBAL a natural cubic
+    spline through all, LIMITED monotone (Fritsch-Carlson: no overshoot past the neighbours). Held past the ends."""
+    tk = np.asarray(tk, dtype=np.float64)
+    V = np.asarray(V, dtype=np.float64)
+    m = len(tk)
+    if t <= tk[0]:
+        return V[0]
+    if t >= tk[-1]:
+        return V[-1]
+    i = int(np.searchsorted(tk, t) - 1)
+    i = min(max(i, 0), m - 2)
+    h = tk[i + 1] - tk[i]
+    s = (t - tk[i]) / h
+    if kind == "LINEAR" or m == 2:
+        return V[i] * (1 - s) + V[i + 1] * s
+    delta = [(V[j + 1] - V[j]) / (tk[j + 1] - tk[j]) for j in range(m - 1)]
+    if kind == "GLOBAL":                        # natural cubic spline: second derivatives from a tridiagonal system
+        A_ = np.zeros((m, m))
+        rhs = np.zeros((m,) + V.shape[1:])
+        A_[0, 0] = A_[-1, -1] = 1.0
+        for j in range(1, m - 1):
+            A_[j, j - 1] = tk[j] - tk[j - 1]
+            A_[j, j] = 2 * (tk[j + 1] - tk[j - 1])
+            A_[j, j + 1] = tk[j + 1] - tk[j]
+            rhs[j] = 6 * (delta[j] - delta[j - 1])
+        Mv = np.linalg.solve(A_, rhs.reshape(m, -1)).reshape(rhs.shape)
+        a, b = 1 - s, s
+        return a * V[i] + b * V[i + 1] + ((a ** 3 - a) * Mv[i] + (b ** 3 - b) * Mv[i + 1]) * h * h / 6.0
+    D = []                                      # tangents at the profiles
+    for j in range(m):
+        if j == 0:
+            d = delta[0]
+        elif j == m - 1:
+            d = delta[-1]
+        elif kind == "LIMITED":                 # Fritsch-Carlson: zero where the neighbours' slopes disagree
+            d0, d1 = delta[j - 1], delta[j]
+            w0, w1 = 2 * (tk[j + 1] - tk[j]) + (tk[j] - tk[j - 1]), (tk[j + 1] - tk[j]) + 2 * (tk[j] - tk[j - 1])
+            with np.errstate(divide='ignore', invalid='ignore'):
+                hm = (w0 + w1) / (w0 / d0 + w1 / d1)
+            d = np.where(d0 * d1 > 0, np.nan_to_num(hm), 0.0)
+        else:                                   # LOCAL: Catmull-Rom on the parameters
+            d = (V[j + 1] - V[j - 1]) / (tk[j + 1] - tk[j - 1])
+        D.append(d)
+    h00, h10, h01, h11 = 2 * s ** 3 - 3 * s ** 2 + 1, s ** 3 - 2 * s ** 2 + s, -2 * s ** 3 + 3 * s ** 2, s ** 3 - s ** 2
+    return h00 * V[i] + h10 * h * D[i] + h01 * V[i + 1] + h11 * h * D[i + 1]
+
+
+def _compatible_profiles(sc, profs):
+    """The profiles with one degree and knot vector (Alias: profiles of similar segmentation): unchanged when they
+    already match, else each refitted with the most spans among them (degree the highest)."""
+    same = all(p[0] == profs[0][0] and len(p[1]) == len(profs[0][1]) and
+               np.allclose(np.array(p[1]) - p[1][0], np.array(profs[0][1]) - profs[0][1][0]) for p in profs)
+    if same and all(p[3] is None for p in profs):
+        return [(p[0], list(profs[0][1]), [tuple(map(float, q)) for q in p[2]], None) for p in profs]
+    deg = max(p[0] for p in profs)
+    spans = max(len(set(p[1][p[0]:len(p[1]) - p[0]])) - 1 for p in profs)
+    out = []
+    for p in profs:
+        k = p[1]
+        ts = np.linspace(k[p[0]], k[-p[0] - 1], 12 * spans + 1)
+        pts = [tuple(map(float, sc.curve_eval(p, float(t), 0)[0])) for t in ts]
+        out.append(sc.curve_fit(pts, deg, spans))
+    return out
+
+
+def _profile_transition(sc, profs, path, kind="LOCAL", frame="RADIAL"):
+    """Profile with several profile sets (Alias: each set Accepted, then the rail): every profile sits where it
+    comes nearest the rail; it is held in the rail's frame there (Frame Travel Radial: the rotation-minimizing
+    frame; Parallel: fixed axes) and its CVs are interpolated between the profiles along the rail with the
+    Transition type; the surface is skinned through the sections (U the profile, V the path, as surface_rail1)."""
+    d, k = path[0], path[1]
+    lo, hi = float(k[d]), float(k[-d - 1])
+    tk = []
+    for P in profs:
+        pk = P[1]
+        best = None
+        for t in np.linspace(pk[P[0]], pk[-P[0] - 1], 41):
+            q = sc.curve_eval(P, float(t), 0)[0]
+            u, r = sc.curve_closest(path, tuple(q))
+            dd = float(np.linalg.norm(np.subtract(r, q)))
+            if best is None or dd < best[0]:
+                best = (dd, float(u))
+        tk.append(best[1])
+    order = np.argsort(tk)
+    profs = [profs[i] for i in order]
+    tk = [tk[i] for i in order]
+    profs = _compatible_profiles(sc, profs)
+    ts = sorted(set(np.round(np.linspace(lo, hi, max(17, 8 * len(profs) + 1)), 12)) | set(tk))
+    X, _Tg, Fr = _path_frames(sc, path, ts)
+    if frame == "PARALLEL":
+        Fr = [Fr[0]] * len(ts)
+    at = {t: i for i, t in enumerate(ts)}
+    L = []
+    for P, t in zip(profs, tk):
+        i = at[t]
+        L.append((np.array(P[2], dtype=np.float64) - X[i]) @ Fr[i])          # local coordinates
+    sections = []
+    for i, t in enumerate(ts):
+        Li = _transition_values(tk, L, t, kind)
+        W = X[i] + Li @ Fr[i].T
+        sections.append((profs[0][0], list(profs[0][1]), [tuple(map(float, q)) for q in W], None))
+    S = sc.surface_skin(sections)
+    if S[4] == len(sections):                   # skin: U across the sections -> U the profile, V the path
+        S = _transposed(S)
+    return S
+
+
 def _profile_piece(sc, curves, spec, surfs=None):
     """Alias Profile: the profile set swept along the path chain (Natural orientation: the
     profile rides on the path's rotation-minimizing frame), one surface per profile curve and
     path curve (Alias: Multiple surfaces)."""
     n = spec.get("profiles", 1)
+    if spec.get("sets", 1) > 1:                 # several profile sets along the rail (Transition type)
+        m = spec["sets"]
+        path, _qj = _join_chain(sc, curves[m:])
+        return _transposed(_profile_transition(sc, list(curves[:m]), path, spec.get("transition", "LOCAL"),
+                                               spec.get("frame", "RADIAL")))
     prof, pj = _join_chain(sc, curves[:n])
     if spec.get("orientation") in ("GUIDE", "RAIL2"):   # the last picked curve is the guide / 2nd rail
         path, qj = _join_chain(sc, curves[n:-1])
@@ -2934,6 +3048,17 @@ class SURFCORE_OT_profile(_CurveTool, bpy.types.Operator):
 
     profiles: IntProperty(name="Profile curves", default=1, min=1, max=32,
                           description="How many of the picked curves (the first ones) form the profile; the rest is the path")
+    profile_sets: IntProperty(name="Profile Sets", default=1, min=1, max=32,
+                              description="Several profiles along the rail (Alias: Accept after each profile set): "
+                                          "the first this many picked curves are separate profiles, one surface "
+                                          "through all, blended by Transition; the rest is the path")
+    transition: EnumProperty(name="Transition", default="LOCAL", items=[
+        ("GLOBAL", "Global", "A smooth shape through all profiles (can undulate)"),
+        ("LOCAL", "Local", "Smooth around each profile (from its neighbours)"),
+        ("LIMITED", "Limited", "Smooth, kept within the neighbouring profiles' range (no overshoot)"),
+        ("LINEAR", "Linear", "Straight between neighbouring profiles")],
+        description="How several profile sets blend along the rail (Alias' Transition type; pref "
+                    "mo_profile_transition_type 1)")
     orientation: EnumProperty(name="Profile Orientation", default="NATURAL", items=[
         ("NATURAL", "Natural", "The frame set only by Frame Travel (Alias 2027's default)"),
         ("SURFACE_NORMAL", "Surface Normal", "The frame follows the normal of the picked surface at the path's "
@@ -2969,6 +3094,11 @@ class SURFCORE_OT_profile(_CurveTool, bpy.types.Operator):
 
     def draw(self, context):
         lay = self.layout
+        lay.prop(self, "profile_sets")
+        if self.profile_sets > 1:
+            lay.prop(self, "transition")
+            lay.prop(self, "frame_travel")
+            return
         for p in ("profiles", "orientation", "frame_travel", "explicit_control"):
             lay.prop(self, p)
             if p == "orientation" and self.orientation in ("GUIDE", "RAIL2"):
@@ -2985,6 +3115,15 @@ class SURFCORE_OT_profile(_CurveTool, bpy.types.Operator):
 
     def execute(self, context):
         cs = _input_curves(context)
+        if self.profile_sets > 1:               # several profile sets: one surface along the rail (Natural)
+            if len(cs) < self.profile_sets + 1:
+                self.report({'INFO'}, f"Pick the {self.profile_sets} profile curves, then the path curve(s)")
+                return {'CANCELLED'}
+            names = [o.name for o in cs]
+            return self.run(context, lambda g: {"tool": "PROFILE", "rule": "ALIAS2027B", "curves": names,
+                                                "profiles": 1, "sets": self.profile_sets,
+                                                "transition": self.transition, "frame": self.frame_travel,
+                                                "piece": [0, 0]}, "profile", [[cs[0], 0, 0]])
         guided = self.orientation in ("GUIDE", "RAIL2")
         if len(cs) < self.profiles + 1 + guided:
             self.report({'INFO'}, "Pick the profile curve(s), then the path curve(s)"
