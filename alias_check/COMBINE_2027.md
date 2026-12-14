@@ -46,3 +46,19 @@ Not found: which points Alias samples (x = 14.5723, 40.5336, 69.2629, 115.1939, 
 bisects the worst span, at its middle or at its largest error, with exact or parabola end tangents, gives 13 to 16
 spans at other places), and the exact end-tangent rule. Surfcore's Combine Curves (uniform least-squares fit,
 within 0.01 mm of the exact curve) is unchanged.
+
+## Construction found (2026-12-14, offline from the data above)
+
+Given Alias' 12 points Q_i (the exact combined curve at the x values above), its curve is reproduced to 3e-5 mm in
+every CV (the x values are rounded to 4 decimals) and its knots to 2e-7:
+- knots: the cumulative chord lengths |Q_i Q_i+1| divided by 300 (no extra points), clamped cubic, 14 CVs;
+- interpolation through the 12 points plus two end-derivative conditions;
+- end derivative: 300 x the unit tangent at Q0 of the parabola through Q0, Q1, Q2 with parameters 0, r, 1 where
+  r = |Q0 Q1| / |Q0 Q2| (0.405163 at the start, 0.403903 at the end: the recorded ratios); likewise at the end.
+Still open: which points Alias takes. Ruled out with this construction (tolerance 0.01 mm): bisection in x of every
+segment over the tolerance (20 / 22 spans from 2 / 3 starting spans) or of the worst only (18 / 20); insertion at the
+largest error, in every segment (21) or the worst (18). Alias' curve is up to 0.044 mm from the exact one between its
+points, so its point rule does not hold the tolerance in between; insertion at the largest error with 0.044 gives 11
+or 12 spans but at other places. Step length against curvature: neither c^2 k (sagitta) nor c k (turning angle) is
+constant along Alias' points. Surfcore's Combine Curves (fewest uniform spans within 0.01 mm: 11 as Alias) unchanged.
+

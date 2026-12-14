@@ -3647,6 +3647,8 @@ class SURFCORE_OT_curve_project_tangent(bpy.types.Operator):
                                  description="Turn the tangent out of the tangent plane about the surface's U "
                                              "direction (degrees, as Alias)")
     keep_length: BoolProperty(name="Keep tangent length", default=True)
+    stats: StringProperty(default="", options={'HIDDEN', 'SKIP_SAVE'},
+                          description="Alias' Tangent Stats of the last curve: end position and end derivative (mm)")
 
     def draw(self, context):
         lay = self.layout
@@ -3655,6 +3657,11 @@ class SURFCORE_OT_curve_project_tangent(bpy.types.Operator):
         lay.prop(self, "reverse")
         for p in ("scale", "rotation", "tangent_angle", "keep_length"):
             lay.prop(self, p)
+        if self.stats:                              # Alias' Tangent Stats (Position, Vector), in mm as Alias
+            box = lay.box()
+            box.label(text="Tangent Stats")
+            for line in self.stats.split("\n"):
+                box.label(text=line)
 
     def execute(self, context):
         from . import is_surface, surface_tuple
@@ -3723,7 +3730,17 @@ class SURFCORE_OT_curve_project_tangent(bpy.types.Operator):
             p[i1] = p[i0] + tp * ln * self.scale
             if self.control == "CURVATURE" and d >= 2 and len(p) >= 3 and i2 not in (i0, i1):
                 p = _match_normal_curvature(d, k, p, w, i0, i2, D, n)
-            replace_curve(o, (d, k, [tuple(map(float, q)) for q in p], w))
+            new = (d, k, [tuple(map(float, q)) for q in p], w)
+            replace_curve(o, new)
+            try:                                    # Tangent Stats as Alias: the end point and the derivative C'(t) there
+                from .units import mm_per_unit
+                mm = mm_per_unit(context.scene)
+                ta, tb = _domain(new)
+                pos, der = sc.curve_eval(new, float(ta if i0 == 0 else tb), 1)
+                self.stats = ("Position  %s\nVector  %s" % (" ".join("%.4f" % (x * mm) for x in pos),
+                                                            " ".join("%.4f" % (x * mm) for x in der)))
+            except Exception:
+                self.stats = ""
         return {'FINISHED'}
 
 
