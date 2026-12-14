@@ -74,6 +74,27 @@ def twist_points(P, axis, lo, hi, a0, a1):
     return out
 
 
+def twist_about_curve(P, crv, a0, a1):
+    """Points turned about the axis curve crv: each about the tangent at its closest curve point, by a0 .. a1
+    (radians) along the curve's length."""
+    L, C, T = _curve_frames(crv)
+    out = np.empty_like(P)
+    for m, p in enumerate(P):
+        d = C[:-1] - p
+        seg = C[1:] - C[:-1]
+        ln2 = (seg * seg).sum(1)
+        f = np.clip(-(d * seg).sum(1) / np.where(ln2 > 0, ln2, 1.0), 0.0, 1.0)
+        foot = C[:-1] + seg * f[:, None]
+        q = int(np.argmin(((foot - p) ** 2).sum(1)))
+        t_ = T[q] + (T[q + 1] - T[q]) * f[q]
+        t_ /= np.linalg.norm(t_)
+        sv = L[q] + (L[q + 1] - L[q]) * f[q]
+        a = a0 + (a1 - a0) * (sv / L[-1] if L[-1] > 0 else 0.0)
+        r = p - foot[q]
+        out[m] = foot[q] + r * math.cos(a) + np.cross(t_, r) * math.sin(a) + t_ * (t_ @ r) * (1 - math.cos(a))
+    return out
+
+
 def _curve_frames(crv, n=400):
     """Arc-length table of a world curve: lengths, points, tangents, and a rotation-minimising normal / binormal."""
     import sys
@@ -145,17 +166,36 @@ class SURFCORE_OT_twist_rig(_Rig, bpy.types.Operator):
     bl_options = {'REGISTER', 'UNDO'}
     start_angle: FloatProperty(name="Start Angle", default=0.0, subtype='ANGLE')
     end_angle: FloatProperty(name="End Angle", default=math.radians(45.0), subtype='ANGLE')
+    axis_curve: BoolProperty(name="Axis Curve", default=False,
+                             description="Alias' twist axis curve: twist about the curve picked last (each point "
+                                         "about the tangent at its closest curve point, the angle along its length) "
+                                         "instead of the X / Y / Z axis")
 
     def execute(self, context):
         from .prompts import _picked_inputs
         obs = _targets(_picked_inputs(context))
+        about = None
+        if self.axis_curve:
+            from .curves import is_sc_curve
+            from .curveedit import world
+            curves = [o for o in obs if is_sc_curve(o)]
+            if not curves or len(obs) < 2:
+                self.report({'INFO'}, "Twist Rig: pick the surfaces and curves to twist, then the axis curve")
+                return {'CANCELLED'}
+            about = curves[-1]
+            obs = [o for o in obs if o is not about]
+            crv = world(about)
         if not obs:
             self.report({'INFO'}, "Twist Rig: pick the surfaces and curves to twist")
             return {'CANCELLED'}
         lo, hi = bbox(obs)
         for o in obs:
-            _write(o, twist_points(_world_points(o), self.axis, lo, hi, self.start_angle, self.end_angle))
-        self.report({'INFO'}, f"Twist Rig: {len(obs)} object(s) twisted about {self.axis}, "
+            if about is not None:
+                _write(o, twist_about_curve(_world_points(o), crv, self.start_angle, self.end_angle))
+            else:
+                _write(o, twist_points(_world_points(o), self.axis, lo, hi, self.start_angle, self.end_angle))
+        self.report({'INFO'}, f"Twist Rig: {len(obs)} object(s) twisted about "
+                              f"{about.name if about is not None else self.axis}, "
                               f"{math.degrees(self.start_angle):g} .. {math.degrees(self.end_angle):g} deg")
         return {'FINISHED'}
 

@@ -43,6 +43,8 @@ def _need(context, kind):
         return 2
     if kind == "PLANE" and context.scene.surfcore_plane_mode == "THREE_POINT":
         return 3
+    if kind == "PLANE" and context.scene.surfcore_plane_mode == "SLICE":
+        return 2
     return 1
 
 
@@ -81,6 +83,50 @@ def _frame(z, x_hint=None):
     return Matrix((x, y, z)).transposed()
 
 
+def geom_normal(context, p, tol_mm=1.0):
+    """Plane Geom: the normal at p of the geometry p lies on: a surface's normal (its tangent plane), else a curve's
+    tangent (its normal plane). Raises ValueError when p is on neither (within tol_mm)."""
+    import numpy as np
+    from . import sc
+    from .units import mm_per_unit
+    tol = tol_mm / mm_per_unit(context.scene)
+    best = None
+    q = tuple(map(float, p))
+    for ob in context.view_layer.objects:
+        if ob.get("sc_display") or not ob.visible_get():
+            continue
+        try:
+            if "sc_surface" in ob:
+                from .surftools import surface_world
+                S = surface_world(ob.name)
+                u, v, d = sc.surface_closest(S, q)
+                if best is None or d < best[0]:
+                    best = (float(d), np.array(sc.surface_eval(S, [(u, v)])[1][0], dtype=np.float64))
+            elif "sc_curve" in ob:
+                from .curveedit import world
+                C = world(ob)
+                t, c = sc.curve_closest(C, q)
+                d = float(np.linalg.norm(np.subtract(c, q)))
+                if best is None or d < best[0] - 1e-12:
+                    best = (d, np.array(sc.curve_eval(C, float(t), 1)[1], dtype=np.float64))
+        except (ValueError, KeyError, RuntimeError):
+            continue
+    if best is None or best[0] > tol or np.linalg.norm(best[1]) < 1e-15:
+        raise ValueError("Geom: pick a point on a surface or a curve (Ctrl: point snap, Ctrl+Alt: curve snap)")
+    return Vector(tuple(best[1] / np.linalg.norm(best[1])))
+
+
+def world_normal(view_rot):
+    """Plane World: the world axis the view looks along most (top view: Z)."""
+    if view_rot is None:
+        return Vector((0.0, 0.0, 1.0))
+    d = view_rot.to_matrix().col[2]
+    i = max(range(3), key=lambda k: abs(d[k]))
+    n = Vector((0.0, 0.0, 0.0))
+    n[i] = 1.0
+    return n
+
+
 def build(context, kind, pts, view_rot=None):
     """The construction object from its points (scene units): Point (one), Vector (origin, end), Plane (View: the
     centre, facing the view rotation view_rot (a quaternion; None = world XY); 3 Pt: three points). Raises
@@ -95,11 +141,22 @@ def build(context, kind, pts, view_rot=None):
         M = _frame(d).to_4x4()
         M.translation = P[0]
         return _new(context, kind, M, d.length)
+    mode = context.scene.surfcore_plane_mode
     if len(P) == 3:
         n = (P[1] - P[0]).cross(P[2] - P[0])
         if n.length < 1e-12:
             raise ValueError("the three points lie on a line")
         M = _frame(n, P[1] - P[0]).to_4x4()
+    elif len(P) == 2:                             # Slice: through the two points, along the view direction
+        vd = view_rot.to_matrix().col[2] if view_rot is not None else Vector((0.0, 0.0, 1.0))
+        n = (P[1] - P[0]).cross(vd)
+        if n.length < 1e-12:
+            raise ValueError("Slice: the two points lie along the view direction")
+        M = _frame(n, P[1] - P[0]).to_4x4()
+    elif mode == "WORLD":
+        M = _frame(world_normal(view_rot)).to_4x4()
+    elif mode == "GEOM":
+        M = _frame(geom_normal(context, P[0])).to_4x4()
     else:
         M = view_rot.to_matrix().to_4x4() if view_rot is not None else Matrix.Identity(4)
     M.translation = P[0]
@@ -184,8 +241,15 @@ def prompt_line(context, kind):
     if kind == "VECTOR":
         return ("Vector: set the origin: pick a point or enter its position (x y z)" if n == 0 else
                 "Vector: pick or enter the end position (x y z)")
-    if context.scene.surfcore_plane_mode == "THREE_POINT":
+    mode = context.scene.surfcore_plane_mode
+    if mode == "THREE_POINT":
         return f"Plane (3 Pt): pick or enter point {n + 1} of 3 (x y z)"
+    if mode == "SLICE":
+        return f"Plane (Slice): pick or enter point {n + 1} of 2 (the plane runs through both along the view)"
+    if mode == "WORLD":
+        return "Plane (World): enter the center position or pick a point (x y z); the world plane facing the view"
+    if mode == "GEOM":
+        return "Plane (Geom): pick a point on a surface (tangent plane) or a curve (normal plane) (Ctrl: point snap)"
     return "Plane (View): enter the center position or pick a point (x y z)"
 
 
@@ -229,8 +293,11 @@ def register():
     bpy.types.Scene.surfcore_plane_mode = EnumProperty(
         name="Plane", default="VIEW",
         items=[("VIEW", "View", "The plane through the centre, facing the view (Alias' default)"),
-               ("THREE_POINT", "3 Pt", "The plane through three points (origin at the first, X towards the second)")],
-        description="Construction > Plane: Alias' plane modes (Slice, Geom and World are not built)")
+               ("THREE_POINT", "3 Pt", "The plane through three points (origin at the first, X towards the second)"),
+               ("SLICE", "Slice", "The plane through two points along the view direction (a cut seen edge-on)"),
+               ("GEOM", "Geom", "At a point on a surface (its tangent plane) or a curve (its normal plane)"),
+               ("WORLD", "World", "The world plane (XY, YZ or ZX) facing the view most, through the point")],
+        description="Construction > Plane: Alias' plane modes")
     for c in CLASSES:
         bpy.utils.register_class(c)
     for t in TOOLS:

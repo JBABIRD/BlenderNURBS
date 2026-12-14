@@ -856,6 +856,22 @@ def _scan_inputs(context):
     return surfs, meshes
 
 
+def corner_surface(sc, corners, du, dv, su, sv):
+    """Fit Scan's start surface from four corners (any pick order: sorted around their centre in their plane): the
+    bilinear patch through them, rebuilt to degrees du x dv and su x sv spans."""
+    P = np.array(corners, dtype=np.float64)
+    c = P.mean(0)
+    _u, _s, vt = np.linalg.svd(P - c)
+    e1, e2 = vt[0], vt[1]
+    ang = np.arctan2((P - c) @ e2, (P - c) @ e1)
+    a, b, cc, d = P[np.argsort(ang)]
+    if np.linalg.norm(np.cross(b - a, d - a)) < 1e-12:
+        raise ValueError("the four corners lie on a line")
+    S0 = (1, 1, [0.0, 0.0, 1.0, 1.0], [0.0, 0.0, 1.0, 1.0], 2, 2,
+          [tuple(map(float, q)) for q in (a, d, b, cc)], None)
+    return sc.surface_rebuild(S0, du, dv, su, sv)
+
+
 def _store_fit(context, ob, F, keep_originals, suffix):
     """The fitted surface: a new surface next to the original (Keep Originals), else the original changed."""
     from . import create_cage, rebuild_display
@@ -977,12 +993,25 @@ class SURFCORE_OT_fit_scan(bpy.types.Operator):
     def _execute(self, context):
         from . import remember_selection, surface_tuple
         surfs, meshes = _scan_inputs(context)
-        if len(surfs) != 1 or not meshes:
-            self.report({'INFO'}, "Fit Scan: pick one surface and the scan mesh")
-            return {'CANCELLED'}
+        corners = [o for o in context.selected_objects if o.get("sc_construction") == "POINT"]
         sc = _sc()
+        from_corners = not surfs and meshes and len(corners) == 4
+        if from_corners:                        # Alias' Build: the surface from four corners on the scan
+            try:
+                C = corner_surface(sc, [tuple(o.matrix_world.translation) for o in corners],
+                                   self.u_degree, self.v_degree, self.u_spans, self.v_spans)
+            except ValueError as e:
+                self.report({'WARNING'}, f"Fit Scan: {e}")
+                return {'CANCELLED'}
+            from . import create_cage, rebuild_display
+            surfs = [create_cage("fit_scan", C, list(meshes[0].users_collection))]
+            rebuild_display(surfs[0])
+        if len(surfs) != 1 or not meshes:
+            self.report({'INFO'}, "Fit Scan: pick one surface and the scan mesh (or four construction points on the "
+                                  "scan, its corners, and the mesh)")
+            return {'CANCELLED'}
         S = surface_tuple(surfs[0], world=True)
-        if not self.match_surface:
+        if not self.match_surface and not from_corners:
             S = sc.surface_rebuild(S, self.u_degree, self.v_degree, self.u_spans, self.v_spans)
         d = self._direction(context)
         P = _points_over(sc, S, _scan_points(meshes, self.max_points), self.proximity, d)
@@ -990,7 +1019,7 @@ class SURFCORE_OT_fit_scan(bpy.types.Operator):
             self.report({'WARNING'}, "Fit Scan: too few scan points over the surface")
             return {'CANCELLED'}
         F, dev = fit_surface_to_points(S, P, self.smoothing, 2, self.keep_edges, d)
-        ob = _store_fit(context, surfs[0], F, self.keep_originals, "_fit")
+        ob = _store_fit(context, surfs[0], F, self.keep_originals and not from_corners, "_fit")
         if ob is not surfs[0] and self.create_metadata:
             from .surftools import BUILD_KEY
             ob[BUILD_KEY] = json.dumps({

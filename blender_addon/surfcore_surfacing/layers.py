@@ -25,7 +25,7 @@ import re
 import zlib
 
 import bpy
-from bpy.props import EnumProperty, StringProperty
+from bpy.props import EnumProperty, IntProperty, StringProperty
 
 FOLDER_KEY = "sc_folder"
 STATE_KEY = "sc_layer_state"
@@ -471,6 +471,105 @@ class SURFCORE_OT_layer_cleanup(bpy.types.Operator):
         return {'FINISHED'}
 
 
+def bar_layers(context):
+    """The layers the Layer Bar shows: all, the picked objects' layers, or a range of them (positions in the layer
+    list, from 1), without the empty ones when unused layers are toggled off."""
+    scene = context.scene
+    layers = all_layers(scene)
+    mode = scene.surfcore_layerbar_mode
+    if mode == "PICKED":
+        from .picking import layer_of
+        mine = []
+        for o in _picked(context):
+            c = layer_of(o)
+            if c is not None and c not in mine:
+                mine.append(c)
+        layers = [c for c in layers if c in mine]
+    elif mode == "RANGE":
+        a, b = sorted((scene.surfcore_layerbar_from, scene.surfcore_layerbar_to))
+        layers = layers[max(a, 1) - 1:b]
+    if scene.surfcore_layerbar_hide_unused:
+        layers = [c for c in layers if any(not o.get("sc_display") for o in c.objects)]
+    return layers
+
+
+class SURFCORE_OT_layer_bar_view(bpy.types.Operator):
+    """Alias' layer bar views: All Layers, Layers by Picked Objects (only the layers of the picked objects), Layer
+    Range (the layers from / to a position in the list), Toggle Unused Layers in Layer Bar (empty layers hidden or
+    shown); Surfcore's layer bar is the Layer Bar panel in the Surfacing sidebar"""
+    bl_idname = "surfcore.layer_bar_view"
+    bl_label = "Layer Bar View"
+    bl_options = {'REGISTER', 'UNDO'}
+    view: EnumProperty(name="View", items=[("ALL", "All Layers", "Every layer in the layer bar"),
+                                           ("PICKED", "Layers by Picked Objects", "Only the picked objects' layers"),
+                                           ("RANGE", "Layer Range", "The layers From .. To (positions in the list)"),
+                                           ("UNUSED", "Toggle Unused Layers in Layer Bar", "Hide / show empty layers")],
+                       default="ALL")
+    first: IntProperty(name="From", default=1, min=1)
+    last: IntProperty(name="To", default=10, min=1)
+
+    def invoke(self, context, event):
+        if self.view == "RANGE":
+            sce = context.scene
+            self.first, self.last = sce.surfcore_layerbar_from, sce.surfcore_layerbar_to
+            return context.window_manager.invoke_props_dialog(self)
+        return self.execute(context)
+
+    def draw(self, context):
+        if self.view == "RANGE":
+            self.layout.prop(self, "first")
+            self.layout.prop(self, "last")
+
+    def execute(self, context):
+        sce = context.scene
+        if self.view == "UNUSED":
+            sce.surfcore_layerbar_hide_unused = not sce.surfcore_layerbar_hide_unused
+        else:
+            sce.surfcore_layerbar_mode = self.view
+            if self.view == "RANGE":
+                sce.surfcore_layerbar_from, sce.surfcore_layerbar_to = self.first, self.last
+        n = len(bar_layers(context))
+        self.report({'INFO'}, f"Layer bar: {n} layer{'s' if n != 1 else ''} shown"
+                    + (" (unused hidden)" if sce.surfcore_layerbar_hide_unused else ""))
+        for area in context.screen.areas if context.screen else []:
+            area.tag_redraw()
+        return {'FINISHED'}
+
+
+class SURFCORE_PT_layer_bar(bpy.types.Panel):
+    """Alias' layer bar: the layers (as its view options pick them), their visibility and state"""
+    bl_label = "Layer Bar"
+    bl_idname = "SURFCORE_PT_layer_bar"
+    bl_space_type = 'VIEW_3D'
+    bl_region_type = 'UI'
+    bl_category = "Surfacing"
+    bl_options = {'DEFAULT_CLOSED'}
+    bl_order = 100
+
+    def draw(self, context):
+        lay = self.layout
+        sce = context.scene
+        row = lay.row(align=True)
+        row.prop(sce, "surfcore_layerbar_mode", text="")
+        row.prop(sce, "surfcore_layerbar_hide_unused", text="", icon='HIDE_ON' if sce.surfcore_layerbar_hide_unused
+                 else 'HIDE_OFF')
+        if sce.surfcore_layerbar_mode == "RANGE":
+            row = lay.row(align=True)
+            row.prop(sce, "surfcore_layerbar_from")
+            row.prop(sce, "surfcore_layerbar_to")
+        col = lay.column(align=True)
+        layers = bar_layers(context)
+        for c in layers[:200]:
+            lc = _layer_collection(context.view_layer, c)
+            r = col.row(align=True)
+            if lc is not None:
+                r.prop(lc, "hide_viewport", text="", emboss=False)
+            st = layer_state(c)
+            r.label(text=c.name + ("" if st == "PICKABLE" else f"  ({st.title()})"))
+        if not layers:
+            col.label(text="No layers to show")
+
+
 class SURFCORE_MT_layers(bpy.types.Menu):
     """Alias' Layers menu"""
     bl_label = "Layers"
@@ -497,6 +596,10 @@ class SURFCORE_MT_layers(bpy.types.Menu):
         for action, text in (("MERGE", "Merge Duplicate Layers"), ("UNUSED", "Delete Unused Layers and Folders"),
                              ("DELETE", "Delete"), ("CONTENTS", "Delete Layer/Folder and content")):
             lay.operator("surfcore.layer_cleanup", text=text).action = action
+        lay.separator()                         # Alias' layer bar views (the Layer Bar panel in the sidebar)
+        for view, text in (("PICKED", "Layers by Picked Objects"), ("ALL", "All Layers"), ("RANGE", "Layer Range"),
+                           ("UNUSED", "Toggle Unused Layers in Layer Bar")):
+            lay.operator("surfcore.layer_bar_view", text=text).view = view
 
 
 def _header_menu(self, context):
@@ -511,10 +614,20 @@ def _outliner_menu(self, context):
 
 CLASSES = (SURFCORE_OT_layer_assign, SURFCORE_OT_layer_pick, SURFCORE_OT_layer_new, SURFCORE_OT_layer_duplicate,
            SURFCORE_OT_layer_visibility, SURFCORE_OT_layer_state, SURFCORE_OT_layer_colors, SURFCORE_OT_layer_cleanup,
-           SURFCORE_MT_layers)
+           SURFCORE_OT_layer_bar_view, SURFCORE_PT_layer_bar, SURFCORE_MT_layers)
+BAR_PROPS = ("surfcore_layerbar_mode", "surfcore_layerbar_from", "surfcore_layerbar_to", "surfcore_layerbar_hide_unused")
 
 
 def register():
+    S = bpy.types.Scene
+    S.surfcore_layerbar_mode = EnumProperty(name="Layer Bar", default="ALL", items=[
+        ("ALL", "All Layers", "Every layer"), ("PICKED", "Layers by Picked Objects", "The picked objects' layers"),
+        ("RANGE", "Layer Range", "The layers From .. To")], description="Which layers the layer bar shows (Alias)")
+    S.surfcore_layerbar_from = IntProperty(name="From", default=1, min=1)
+    S.surfcore_layerbar_to = IntProperty(name="To", default=10, min=1)
+    S.surfcore_layerbar_hide_unused = bpy.props.BoolProperty(
+        name="Hide Unused Layers", default=False, description="Alias' Toggle Unused Layers in Layer Bar: empty layers "
+                                                              "left out of the layer bar")
     for c in CLASSES:
         bpy.utils.register_class(c)
     bpy.types.VIEW3D_MT_editor_menus.append(_header_menu)
@@ -526,3 +639,6 @@ def unregister():
     bpy.types.VIEW3D_MT_editor_menus.remove(_header_menu)
     for c in reversed(CLASSES):
         bpy.utils.unregister_class(c)
+    for p_ in BAR_PROPS:
+        if hasattr(bpy.types.Scene, p_):
+            delattr(bpy.types.Scene, p_)
