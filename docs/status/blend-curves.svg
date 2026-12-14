@@ -1,8 +1,8 @@
-<svg xmlns='http://www.w3.org/2000/svg' width='1216' height='230' viewBox='0 0 1216 230'>
-<rect width='1216' height='230' rx='10' fill='#f6f8fa' stroke='#d0d7de'/>
+<svg xmlns='http://www.w3.org/2000/svg' width='1216' height='278' viewBox='0 0 1216 278'>
+<rect width='1216' height='278' rx='10' fill='#f6f8fa' stroke='#d0d7de'/>
 <text x='12' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='15' font-weight='600' fill='#1f2328'>Blend Curves</text>
-<text x='202' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='12' fill='#59636e'>17 tools</text>
-<g transform='translate(904,12)'><rect x='0.0' y='0' width='247.1' height='12' fill='#1a9850'><title>Built and checked: 14</title></rect><rect x='247.1' y='0' width='52.9' height='12' fill='#fc8d59'><title>Partly built: 3</title></rect></g>
+<text x='202' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='12' fill='#59636e'>21 tools</text>
+<g transform='translate(904,12)'><rect x='0.0' y='0' width='200.0' height='12' fill='#1a9850'><title>Built and checked: 14</title></rect><rect x='200.0' y='0' width='57.1' height='12' fill='#fee08b'><title>Built, not in the catalogue: 4</title></rect><rect x='257.1' y='0' width='42.9' height='12' fill='#fc8d59'><title>Partly built: 3</title></rect></g>
 <g><title>Blend Curve Create: Built and checked, v0.285.0</title><rect x='12' y='34' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='22' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Blend Curve Create</text>
 <text x='22' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.285.0 · Alias</text></g>
@@ -42,16 +42,28 @@
 <g><title>Blend Curve Shape Type Tight: Built and checked, v0.343.0</title><rect x='492' y='130' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='502' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Blend Curve Shape Type Tig…</text>
 <text x='502' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.343.0</text></g>
-<g><title>Blend Curve Chord: Partly built, v0.286.0</title><rect x='732' y='130' width='232' height='40' rx='6' fill='#fc8d59'/>
+<g><title>Blend Curve Chord: Partly built, v0.356.0</title><rect x='732' y='130' width='232' height='40' rx='6' fill='#fc8d59'/>
 <text x='742' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a1400'>Blend Curve Chord</text>
-<text x='742' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.286.0</text></g>
+<text x='742' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.356.0</text></g>
 <g><title>Blend Curve Uniform: Built and checked, v0.343.0</title><rect x='972' y='130' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='982' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Blend Curve Uniform</text>
 <text x='982' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.343.0</text></g>
 <g><title>Blend Constraint Dissociate: Built and checked, v0.286.0</title><rect x='12' y='178' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='22' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Blend Constraint Dissociate</text>
 <text x='22' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.286.0</text></g>
-<g><title>Blend Curve Planarize: Partly built, v0.286.0</title><rect x='252' y='178' width='232' height='40' rx='6' fill='#fc8d59'/>
-<text x='262' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a1400'>Blend Curve Planarize</text>
-<text x='262' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.286.0</text></g>
+<g><title>Blend Curve Add Points: Built, not in the catalogue</title><rect x='252' y='178' width='232' height='40' rx='6' fill='#fee08b'/>
+<text x='262' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a2f00'>Blend Curve Add Points</text>
+<text x='262' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a2f00' opacity='0.85'>Built, not in the catalogue</text></g>
+<g><title>Blend Constraint Interp Location: Built, not in the catalogue</title><rect x='492' y='178' width='232' height='40' rx='6' fill='#fee08b'/>
+<text x='502' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a2f00'>Blend Constraint Interp Lo…</text>
+<text x='502' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a2f00' opacity='0.85'>Built, not in the catalogue</text></g>
+<g><title>Blend Constraint Directed: Built, not in the catalogue</title><rect x='732' y='178' width='232' height='40' rx='6' fill='#fee08b'/>
+<text x='742' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a2f00'>Blend Constraint Directed</text>
+<text x='742' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a2f00' opacity='0.85'>Built, not in the catalogue</text></g>
+<g><title>Blend Constraint Parallel: Built, not in the catalogue</title><rect x='972' y='178' width='232' height='40' rx='6' fill='#fee08b'/>
+<text x='982' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a2f00'>Blend Constraint Parallel</text>
+<text x='982' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a2f00' opacity='0.85'>Built, not in the catalogue</text></g>
+<g><title>Blend Curve Planarize: Partly built, v0.356.0</title><rect x='12' y='226' width='232' height='40' rx='6' fill='#fc8d59'/>
+<text x='22' y='243' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a1400'>Blend Curve Planarize</text>
+<text x='22' y='258' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.356.0</text></g>
 </svg>

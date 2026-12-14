@@ -5,6 +5,8 @@
     drag a blend point        it slides along its curve; the blend follows
     Shift+drag a blend point  the shape at that end: up = fuller, down = flatter (tangent scale)
     0 / 1 / 2 / 3             continuity of the active blend point: G0 / G1 / G2 / G3
+    inner blend points        (Blend Curve Add Points) drag in the view plane, Shift+drag turns the direction,
+                              Delete / X removes the active one
     Enter                     done
 
 The blend keeps its links (history): moving the input curves still updates it.
@@ -15,13 +17,14 @@ import math
 import bpy
 import gpu
 import numpy as np
-from bpy.props import BoolProperty, EnumProperty, FloatProperty
+from bpy.props import BoolProperty, EnumProperty, FloatProperty, FloatVectorProperty, StringProperty
 from bpy_extras import view3d_utils
 from gpu_extras.batch import batch_for_shader
 from mathutils import Vector
 
 EDIT_PROP = "surfcore_blend_edit"         # scene: the blend being edited
-ACTIVE_PROP = "surfcore_blend_edit_end"   # scene: 0 = side a, 1 = side b
+ACTIVE_PROP = "surfcore_blend_edit_end"   # scene: 0 = side a, 1 = side b, 2.. the inner blend points
+ADD_PROP = "surfcore_blend_add"           # scene: Blend Curve Add Points is on (clicks on blend curves add points)
 LEVELS = ("G0", "G1", "G2", "G3")
 
 
@@ -53,8 +56,21 @@ def _update(ob, link):
         mod._busy = False
 
 
+def active_index(context):
+    """Blend Curve Edit's active blend point: 0 / 1 the start / end blend point, 2.. the inner ones."""
+    return int(context.scene.get(ACTIVE_PROP, 1))
+
+
+def active_end(context):
+    """"a" / "b" for the active end blend point; ValueError when an inner one is active."""
+    i = active_index(context)
+    if i > 1:
+        raise ValueError("the active blend point is an inner one (Blend Curve Add Points): it is always G1")
+    return ("a", "b")[i]
+
+
 def blend_points(ob):
-    """World points of the two blend points (side a, side b)."""
+    """World points of the blend points: the two end blend points (side a, side b), then the inner ones."""
     from . import blend_end_tuple
     _B, _m, sc = _root()
     link = _link(ob)
@@ -69,7 +85,34 @@ def blend_points(ob):
         k = t[1]
         lo, hi = float(k[t[0]]), float(k[len(k) - t[0] - 1])
         out.append(tuple(map(float, sc.curve_eval(t, lo + (hi - lo) * frac, 0)[0])))
-    return out
+    return out + [tuple(map(float, q["p"])) for q in link.get("inner") or []]
+
+
+def add_inner_point(ob, location):
+    """Blend Curve Add Points: a new inner blend point (Interp Location) on the blend at the curve point nearest
+    to `location`, kept in order along the curve. Returns its index among the blend points (2..)."""
+    from . import blend_world
+    _B, _m, sc = _root()
+    link = _link(ob)
+    if link.get("kind") == "ffcurve":
+        raise ValueError("a Freeform Curve Blend has no blend points to add")
+    crv = blend_world(link)[0]
+    u, q = sc.curve_closest(crv, tuple(map(float, location)))
+    inner = list(link.get("inner") or [])
+    us = [sc.curve_closest(crv, tuple(p["p"]))[0] for p in inner]
+    i = sum(1 for x in us if x < u)
+    inner.insert(i, {"p": [float(x) for x in q], "type": "LOCATION"})
+    link["inner"] = inner
+    _update(ob, link)
+    return 2 + i
+
+
+def _tangent_at(ob, i):
+    """The current unit tangent at inner blend point i (0-based among the inner points)."""
+    from . import inner_tangents
+    pts = blend_points(ob)
+    link = _link(ob)
+    return inner_tangents(pts[0], pts[1], link.get("inner") or [])[1][i]
 
 
 def _side_curve(ob, side):
@@ -105,6 +148,19 @@ def _frac_under_mouse(context, crv, mouse):
     lo, hi = float(k[crv[0]]), float(k[len(k) - crv[0] - 1])
     return (u - lo) / (hi - lo) if hi > lo else 0.0
 
+
+
+def _closest_on_screen(context, ob, mouse):
+    """The point of blend `ob` nearest to the mouse on screen (world), or None."""
+    from . import blend_world
+    crv = blend_world(_link(ob))[0]
+    f = _frac_under_mouse(context, crv, mouse)
+    if f is None:
+        return None
+    _B, _m, sc = _root()
+    k = crv[1]
+    lo, hi = float(k[crv[0]]), float(k[len(k) - crv[0] - 1])
+    return tuple(map(float, sc.curve_eval(crv, lo + (hi - lo) * f, 0)[0]))
 
 def _blend_under_mouse(context, mouse):
     BLEND_KEY, _m, sc = _root()
@@ -165,6 +221,17 @@ class SURFCORE_OT_blend_edit_click(bpy.types.Operator):
             if hit is None:
                 self.report({'INFO'}, "Blend Curve Edit: click a blend curve")
                 return {'CANCELLED'}
+            if context.scene.get(ADD_PROP):     # Blend Curve Add Points: the click adds a blend point there
+                loc = view3d_utils.region_2d_to_location_3d(region, rv3d, mouse, Vector(blend_points(hit)[0]))
+                try:
+                    near_q = _closest_on_screen(context, hit, mouse)
+                    idx = add_inner_point(hit, near_q if near_q is not None else loc)
+                except ValueError as e:
+                    self.report({'WARNING'}, f"Blend Curve Add Points: {e}")
+                    return {'CANCELLED'}
+                context.scene[EDIT_PROP] = hit.name
+                context.scene[ACTIVE_PROP] = idx
+                return {'FINISHED'}
             context.scene[EDIT_PROP] = hit.name
             context.scene[ACTIVE_PROP] = 1
             for o in context.selected_objects:
@@ -173,8 +240,16 @@ class SURFCORE_OT_blend_edit_click(bpy.types.Operator):
             context.view_layer.objects.active = hit
             return {'FINISHED'}
         context.scene[ACTIVE_PROP] = near
-        self.ob, self.side = ob, ("a", "b")[near]
         self.link0 = _link(ob)
+        self.ob, self.inner = ob, (near - 2 if near > 1 else None)
+        if self.inner is not None:              # an inner blend point: drag it in the view plane (Shift: turn it)
+            self.p0 = Vector(self.link0["inner"][self.inner]["p"])
+            self.d0 = Vector(_tangent_at(ob, self.inner))
+            self.shape = bool(event.shift)
+            self.x0 = event.mouse_region_x
+            context.window_manager.modal_handler_add(self)
+            return {'RUNNING_MODAL'}
+        self.side = ("a", "b")[near]
         self.crv = _side_curve(ob, self.side)
         self.shape = bool(event.shift)
         self.y0 = event.mouse_region_y
@@ -182,7 +257,33 @@ class SURFCORE_OT_blend_edit_click(bpy.types.Operator):
         context.window_manager.modal_handler_add(self)
         return {'RUNNING_MODAL'}
 
+    def _apply_inner(self, context, event):
+        import copy
+        link = copy.deepcopy(self.link0)
+        q = link["inner"][self.inner]
+        region, rv3d = context.region, context.region_data
+        if self.shape:                          # turn the direction about the view axis (it becomes Directed)
+            from mathutils import Quaternion
+            axis = rv3d.view_rotation @ Vector((0.0, 0.0, -1.0))
+            d = Quaternion(axis, (event.mouse_region_x - self.x0) / 100.0) @ self.d0
+            q["d"] = list(d)
+            if q.get("type", "LOCATION") == "LOCATION":
+                q["type"] = "DIRECTED"
+        else:
+            p = view3d_utils.region_2d_to_location_3d(region, rv3d, (event.mouse_region_x, event.mouse_region_y),
+                                                      self.p0)
+            q["p"] = list(p)
+        try:
+            _update(self.ob, link)
+        except ValueError as e:
+            context.area.header_text_set(f"Blend Curve Edit: {e}")
+            return
+        context.area.header_text_set(f"Blend Curve Edit: inner blend point {self.inner + 1} "
+                                     f"({q.get('type', 'LOCATION').title()})   Esc / right button: cancel")
+
     def _apply(self, context, event):
+        if self.inner is not None:
+            return self._apply_inner(context, event)
         link = dict(self.link0)
         if self.shape:
             link["t" + self.side] = max(0.05, min(20.0, self.t0 * math.exp((event.mouse_region_y - self.y0) / 150.0)))
@@ -221,17 +322,31 @@ class SURFCORE_OT_blend_edit_key(bpy.types.Operator):
     bl_label = "Blend Point Continuity"
     bl_options = {'REGISTER', 'UNDO'}
     action: EnumProperty(items=[("G0", "G0", ""), ("G1", "G1", ""), ("G2", "G2", ""), ("G3", "G3", ""),
+                                ("DELETE", "Delete", "Delete the active inner blend point"),
                                 ("DONE", "Done", "")], default="DONE")
 
     def execute(self, context):
         if self.action == "DONE":
             context.scene[EDIT_PROP] = ""
+            context.scene[ADD_PROP] = False
             return {'FINISHED'}
         ob = edited(context)
         if ob is None:
             return {'CANCELLED'}
-        side = ("a", "b")[int(context.scene.get(ACTIVE_PROP, 1))]
         link = _link(ob)
+        i = active_index(context)
+        if self.action == "DELETE":             # Alias: Delete removes the picked (inner) blend point
+            if i < 2:
+                self.report({'INFO'}, "Blend Curve Edit: the end blend points cannot be deleted")
+                return {'CANCELLED'}
+            link["inner"] = [q for j, q in enumerate(link.get("inner") or []) if j != i - 2]
+            _update(ob, link)
+            context.scene[ACTIVE_PROP] = 1
+            return {'FINISHED'}
+        if i > 1:
+            self.report({'INFO'}, "Blend Curve Edit: an inner blend point is always G1")
+            return {'CANCELLED'}
+        side = ("a", "b")[i]
         old = link["l" + side]
         link["l" + side] = self.action
         try:
@@ -257,6 +372,8 @@ class SURFCORE_TL_blend_edit(bpy.types.WorkSpaceTool):
         [("surfcore.blend_edit_click", {"type": 'LEFTMOUSE', "value": 'PRESS'}, None),
          ("surfcore.blend_edit_click", {"type": 'LEFTMOUSE', "value": 'PRESS', "shift": True}, None),
          ("surfcore.blend_edit_key", {"type": 'RET', "value": 'PRESS'}, {"properties": [("action", 'DONE')]}),
+         ("surfcore.blend_edit_key", {"type": 'DEL', "value": 'PRESS'}, {"properties": [("action", 'DELETE')]}),
+         ("surfcore.blend_edit_key", {"type": 'X', "value": 'PRESS'}, {"properties": [("action", 'DELETE')]}),
          ("surfcore.noop", {"type": 'MIDDLEMOUSE', "value": 'PRESS'}, None),
          ("surfcore.noop", {"type": 'RIGHTMOUSE', "value": 'PRESS'}, None)]
         + [("surfcore.blend_edit_key", {"type": key, "value": 'PRESS'}, {"properties": [("action", lvl)]})
@@ -269,9 +386,13 @@ def prompt(context):
     if ob is None:
         return "Blend Curve Edit: click a blend curve"
     link = _link(ob)
-    act = ("a", "b")[int(context.scene.get(ACTIVE_PROP, 1))]
-    return (f"Blend Curve Edit ({ob.name}): A {link['la']} on {link['a']}, B {link['lb']} on {link['b']}; "
-            f"active {act.upper()}   drag a blend point   Shift+drag: shape   0-3: G0-G3   Enter: done")
+    i = active_index(context)
+    act = ("A", "B")[i] if i < 2 else f"inner {i - 1}"
+    add = "   click the blend curve: add a blend point" if context.scene.get(ADD_PROP) else ""
+    n = len(link.get("inner") or [])
+    return (f"Blend Curve Edit ({ob.name}): A {link['la']} on {link['a']}, B {link['lb']} on {link['b']}"
+            f"{f', {n} inner' if n else ''}; active {act}   drag a blend point   Shift+drag: shape / direction   "
+            f"0-3: G0-G3   Delete: inner point{add}   Enter: done")
 
 
 def draw_points():
@@ -818,7 +939,7 @@ class SURFCORE_OT_blend_constraint_continuity(_BlendSetting, bpy.types.Operator)
         if from_edit and side == "BOTH":
             side = "ACTIVE"
         if side == "ACTIVE":
-            side = ("A", "B")[int(context.scene.get(ACTIVE_PROP, 1))]
+            side = active_end(context).upper()
             self.side = side
         for s in (("a", "b") if side == "BOTH" else (side.lower(),)):
             link["l" + s] = self.level
@@ -911,7 +1032,7 @@ class SURFCORE_OT_blend_constraint_dissociate(_BlendSetting, bpy.types.Operator)
         if from_edit and side == "BOTH":
             side = "ACTIVE"
         if side == "ACTIVE":
-            side = ("A", "B")[int(context.scene.get(ACTIVE_PROP, 1))]
+            side = active_end(context).upper()
             self.side = side
         for s in (("a", "b") if side == "BOTH" else (side.lower(),)):
             if link.get("fixed_" + s):
@@ -925,7 +1046,69 @@ class SURFCORE_OT_blend_constraint_dissociate(_BlendSetting, bpy.types.Operator)
             link["l" + s] = "G0"        # Alias: a dissociated blend point keeps only its position
 
 
-_reg_settings = (SURFCORE_OT_blend_curve_degree, SURFCORE_OT_blend_curve_shape,
+class SURFCORE_OT_blend_constraint_type(_BlendSetting, bpy.types.Operator):
+    """Inner blend point constraints (Alias 2027 help, Constraint Interpolation / Constraint Direction Type): Interp
+    Location (the curve passes through the point, its direction from the neighbouring blend points), Directed (and
+    in the given direction; Alias' Interp Direction), Parallel (along the given line, either way). Blend Curve Edit's
+    active inner blend point, else every inner blend point of the picked blend curves; Directed / Parallel keep the
+    current tangent until Shift+drag in Blend Curve Edit turns it"""
+    bl_idname = "surfcore.blend_constraint_type"
+    bl_label = "Blend Constraint Type"
+    kind: EnumProperty(name="Constraint", items=[("LOCATION", "Interp Location", "Through the point"),
+                                                 ("DIRECTED", "Directed", "Through the point in a direction"),
+                                                 ("PARALLEL", "Parallel", "Through the point along a line")],
+                       default="LOCATION")
+
+    def change(self, link, from_edit, context):
+        inner = link.get("inner") or []
+        if not inner:
+            raise ValueError("no inner blend points (Blend Curve Add Points)")
+        idx = range(len(inner))
+        if from_edit:
+            i = active_index(context)
+            if i < 2:
+                raise ValueError("pick an inner blend point in Blend Curve Edit")
+            idx = [i - 2]
+        for i in idx:
+            q = inner[i]
+            if self.kind != "LOCATION" and not q.get("d"):
+                q["d"] = [float(x) for x in _tangent_at(self._ob, i)]
+            q["type"] = self.kind
+        link["inner"] = inner
+
+
+class SURFCORE_OT_blend_curve_add_points(bpy.types.Operator):
+    """Blend Curve Add Points (Alias): click a blend curve to add a blend point the curve passes through (Interp
+    Location); Blend Curve Edit then drags it, Shift+drag turns its direction, Delete removes it"""
+    bl_idname = "surfcore.blend_curve_add_points"
+    bl_label = "Blend Curve Add Points"
+    bl_options = {'REGISTER', 'UNDO'}
+    blend: StringProperty(name="Blend", options={'SKIP_SAVE'}, description="Scripts: the blend curve")
+    location: FloatVectorProperty(name="Location", size=3, subtype='XYZ', options={'SKIP_SAVE'},
+                                  description="Scripts: the point the new blend point goes nearest to")
+
+    def execute(self, context):
+        ob = bpy.data.objects.get(self.blend) if self.blend else None
+        if ob is not None:                      # from a script: add the point at once
+            try:
+                idx = add_inner_point(ob, tuple(self.location))
+            except ValueError as e:
+                self.report({'WARNING'}, f"{self.bl_label}: {e}")
+                return {'CANCELLED'}
+            context.scene[EDIT_PROP] = ob.name
+            context.scene[ACTIVE_PROP] = idx
+            return {'FINISHED'}
+        context.scene[ADD_PROP] = True          # Alias: the tool waits for clicks on blend curves
+        try:
+            bpy.ops.wm.tool_set_by_id(name="surfcore.blend_edit_tool")
+        except RuntimeError:
+            pass
+        self.report({'INFO'}, "Blend Curve Add Points: click a blend curve where the new blend point goes")
+        return {'FINISHED'}
+
+
+_reg_settings = (SURFCORE_OT_blend_constraint_type, SURFCORE_OT_blend_curve_add_points,
+                 SURFCORE_OT_blend_curve_degree, SURFCORE_OT_blend_curve_shape,
                  SURFCORE_OT_blend_constraint_continuity, SURFCORE_OT_blend_curve_planarize,
                  SURFCORE_OT_blend_curve_knot_spacing, SURFCORE_OT_blend_constraint_dissociate)
 _ff_register, _ff_unregister = register, unregister

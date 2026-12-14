@@ -391,6 +391,10 @@ def _(ic):
 # simple stroke glyphs (cell 0..1 x 0..1, y down) for the Blend Curve Toolbox settings buttons
 GLYPHS = {
     "0": [[(0, 0), (1, 0), (1, 1), (0, 1), (0, 0)]],
+    "L": [[(0, 0), (0, 1), (1, 1)]],
+    "D": [[(0, 0), (0, 1), (0.6, 1), (1, 0.7), (1, 0.3), (0.6, 0), (0, 0)]],
+    "P": [[(0, 1), (0, 0), (1, 0), (1, 0.5), (0, 0.5)]],
+    "+": [[(0.5, 0.1), (0.5, 0.9)], [(0.1, 0.5), (0.9, 0.5)]],
     "1": [[(0.25, 0.2), (0.6, 0), (0.6, 1)]],
     "2": [[(0, 0), (1, 0), (1, 0.5), (0, 0.5), (0, 1), (1, 1)]],
     "3": [[(0, 0), (1, 0), (1, 1), (0, 1)], [(0.2, 0.5), (1, 0.5)]],
@@ -430,6 +434,19 @@ icon("Blend Curve Shape Type Tight")(lambda ic: _blend_setting(ic, "T"))
 
 
 icon("Blend Curve Chord")(lambda ic: _blend_setting(ic, "C"))
+icon("Blend Constraint Interp Location")(lambda ic: _blend_setting(ic, "L"))
+icon("Blend Constraint Directed")(lambda ic: _blend_setting(ic, "D"))
+icon("Blend Constraint Parallel")(lambda ic: _blend_setting(ic, "P"))
+
+
+@icon("Blend Curve Add Points")
+def _blend_add_points(ic):
+    pts = bez((6, 56), (26, 56), (30, 30), (50, 30))
+    ic.line(pts, CRV, 3.6)
+    ic.diamond(pts[0], 4, FG)
+    ic.diamond(pts[-1], 4, FG)
+    ic.diamond(pts[len(pts) // 2], 4.5, YEL)                                  # the added blend point
+    glyphs(ic, "+", 8, 6)
 icon("Blend Curve Uniform")(lambda ic: _blend_setting(ic, "U"))
 
 

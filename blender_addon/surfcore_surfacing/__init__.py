@@ -783,7 +783,65 @@ def blend_input(ob, end, frac, t=None):
     return left if end == "end" else right
 
 
-def make_or_update_blend(blend, link):
+def _end_point(t, end):
+    """The end point of a clamped curve tuple at `end` ("start" / "end")."""
+    return np.array(t[2][-1] if end == "end" else t[2][0], dtype=np.float64)
+
+
+def inner_tangents(P0, P1, inner):
+    """Unit tangents at a blend's inner blend points (Alias' Blend Curve Add Points): Directed keeps its direction,
+    Parallel its line (the sign that follows the neighbours), Interp Location takes the direction from the
+    neighbouring blend points (P0 / P1 are the end blend points)."""
+    pts = [np.asarray(P0, dtype=np.float64)] + [np.asarray(q["p"], dtype=np.float64) for q in inner] + \
+        [np.asarray(P1, dtype=np.float64)]
+    out = []
+    for i, q in enumerate(inner, start=1):
+        c = pts[i + 1] - pts[i - 1]
+        c = c / (np.linalg.norm(c) or 1.0)
+        d = q.get("d")
+        if q.get("type") in ("DIRECTED", "PARALLEL") and d and np.linalg.norm(d) > 1e-12:
+            d = np.asarray(d, dtype=np.float64)
+            d = d / np.linalg.norm(d)
+            if q["type"] == "PARALLEL" and float(np.dot(d, c)) < 0:
+                d = -d
+            out.append(d)
+        else:
+            out.append(c)
+    return pts, out
+
+
+def _blend_solve(ta, tb, link):
+    """The blend's (degree, knots, CVs): Blend Curve Create's rule between the two end blend points; with inner
+    blend points (Blend Curve Add Points) one blend piece between each pair of neighbouring points, tangent (G1) to
+    the inner points' directions, joined into one curve that passes through them."""
+    tight, deg = link.get("shape") == "TIGHT", int(link.get("degree", 5))
+    inner = link.get("inner") or []
+    if not inner:
+        d, k, p, _ = sc.blend_curve(ta, link["end_a"], tb, link["end_b"], link["la"], link["lb"],
+                                    link.get("ta", 1.0), link.get("tb", 1.0), tight=tight, degree=deg)
+        return d, k, p
+    pts, T = inner_tangents(_end_point(ta, link["end_a"]), _end_point(tb, link["end_b"]), inner)
+    cur = None
+    for j in range(len(pts) - 1):
+        L = float(np.linalg.norm(pts[j + 1] - pts[j])) or 1.0
+        if j == 0:
+            A, ea, la, sa = ta, link["end_a"], link["la"], link.get("ta", 1.0)
+        else:
+            A, ea, la, sa = (1, [0.0, 0.0, 1.0, 1.0], [tuple(pts[j] - T[j - 1] * L / 3), tuple(pts[j])], None), \
+                "end", "G1", float(inner[j - 1].get("t", 1.0))
+        if j == len(pts) - 2:
+            B, eb, lb, sb = tb, link["end_b"], link["lb"], link.get("tb", 1.0)
+        else:
+            B, eb, lb, sb = (1, [0.0, 0.0, 1.0, 1.0], [tuple(pts[j + 1]), tuple(pts[j + 1] + T[j] * L / 3)], None), \
+                "start", "G1", float(inner[j].get("t", 1.0))
+        d, k, p, _ = sc.blend_curve(A, ea, B, eb, la, lb, sa, sb, tight=tight, degree=deg)
+        piece = (d, [float(x) for x in k], [tuple(map(float, q)) for q in p], None)
+        cur = piece if cur is None else sc.curve_join(cur, piece)[0]
+    return cur[0], [float(x) for x in cur[1]], [tuple(map(float, q)) for q in cur[2]]
+
+
+def blend_world(link):
+    """(the blend's curve tuple in world space, the start input, the end input) for a link."""
     a, b = bpy.data.objects.get(link["a"]), bpy.data.objects.get(link["b"])
     if link.get("kind") == "ffcurve":               # Alias' Freeform Curve Blend (blendedit.ffcurve_cvs)
         from .blendedit import ffcurve_build
@@ -791,18 +849,24 @@ def make_or_update_blend(blend, link):
     else:
         ta = blend_input(a, link["end_a"], link.get("pa"), blend_end_tuple(link, "a"))
         tb = blend_input(b, link["end_b"], link.get("pb"), blend_end_tuple(link, "b"))
-        deg, knots, pts, _ = sc.blend_curve(ta, link["end_a"], tb, link["end_b"], link["la"], link["lb"],
-                                            link.get("ta", 1.0), link.get("tb", 1.0), tight=link.get("shape") == "TIGHT",
-                                            degree=int(link.get("degree", 5)))
+        deg, knots, pts = _blend_solve(ta, tb, link)
         knots = _knot_spacing(knots, pts, link)
     pts = _planarized(pts, link)
+    return (deg, knots, pts, None), ta, tb
+
+
+def make_or_update_blend(blend, link):
+    a = bpy.data.objects.get(link["a"])
+    (deg, knots, pts, _w), ta, tb = blend_world(link)
     if blend is None:
         cu = bpy.data.curves.new("Blend", 'CURVE')
         cu.dimensions = '3D'
         blend = bpy.data.objects.new("Blend", cu)
         for coll in a.users_collection:
             coll.objects.link(blend)
-    high = deg > 5                          # Blender's NURBS splines stop at order 6: show a polyline then
+    # Blender's NURBS splines stop at order 6 and have uniform knots: show a polyline for higher degrees and for
+    # blends with inner blend points (pieces joined at multiple knots)
+    high = deg > 5 or bool(link.get("inner"))
     shown = [tuple(p) for p in sc.curve_polyline((deg, knots, pts, None), 64)] if high else pts
     sp = blend.data.splines[0] if len(blend.data.splines) else None
     want_type = 'POLY' if high else 'NURBS'
@@ -820,7 +884,7 @@ def make_or_update_blend(blend, link):
             blend[BLEND_DEG_KEY] = deg
     elif BLEND_DEG_KEY in blend:
         del blend[BLEND_DEG_KEY]
-    if link.get("knots") == "CHORD":
+    if link.get("knots") == "CHORD" or link.get("inner"):
         blend[BLEND_KNOTS_KEY] = [float(x) for x in knots]
     elif BLEND_KNOTS_KEY in blend:
         del blend[BLEND_KNOTS_KEY]

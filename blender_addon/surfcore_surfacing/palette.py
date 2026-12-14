@@ -131,6 +131,10 @@ BLEND_CURVE = [
      ("Blend Curve Uniform", "surfcore.blend_curve_knot_spacing", {"spacing": "UNIFORM"}),
      ("-",),
      ("Blend Constraint Dissociate", "surfcore.blend_constraint_dissociate", {}),
+     ("Blend Curve Add Points", "surfcore.blend_curve_add_points", {}),
+     ("Blend Constraint Interp Location", "surfcore.blend_constraint_type", {"kind": "LOCATION"}),
+     ("Blend Constraint Directed", "surfcore.blend_constraint_type", {"kind": "DIRECTED"}),
+     ("Blend Constraint Parallel", "surfcore.blend_constraint_type", {"kind": "PARALLEL"}),
      ("Blend Curve Planarize", "surfcore.blend_curve_planarize", {})]
 
 CURVE_EDIT = [
