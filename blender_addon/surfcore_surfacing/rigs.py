@@ -167,6 +167,42 @@ def bend_points(P, axis, lo, hi, crv, fit_length=True):
     return out
 
 
+def bend_path(context, bend):
+    """The bend curve with the curves joined end to end and tangent with it (Alias' sequence of bend curves), as one
+    world curve running in the picked curve's direction; and how many curves it holds."""
+    import sys
+    from .curveedit import world
+    from .curves import reverse_curve
+    from .trimtool import chain_of
+    sc = sys.modules[__package__].sc
+    cur = world(bend)
+    rest = [world(o) for o in chain_of(context, bend)]
+    n = 1
+
+    def ends(c):
+        a, b = c[1][c[0]], c[1][-c[0] - 1]
+        return np.array(sc.curve_eval(c, a, 0)[0]), np.array(sc.curve_eval(c, b, 0)[0])
+    while rest:
+        e0, e1 = ends(cur)
+        size = float(np.linalg.norm(e1 - e0)) or 1.0
+        for i, c in enumerate(rest):
+            f0, f1 = ends(c)
+            if min(np.linalg.norm(x - y) for x in (e0, e1) for y in (f0, f1)) <= 1e-4 * size:
+                cur = sc.curve_join(cur, c)[0]
+                rest.pop(i)
+                n += 1
+                break
+        else:
+            break
+    if n > 1:                                   # keep the picked curve's direction
+        b0, b1 = ends(world(bend))
+        t0 = sc.curve_closest(cur, tuple(map(float, b0)))[0]
+        t1 = sc.curve_closest(cur, tuple(map(float, b1)))[0]
+        if t0 > t1:
+            cur = reverse_curve(cur)
+    return cur, n
+
+
 def _rotate_between(a, b, v):
     """v turned by the rotation that takes the unit vector a to the unit vector b (about a x b)."""
     a, b = a / np.linalg.norm(a), b / np.linalg.norm(b)
@@ -177,6 +213,11 @@ def _rotate_between(a, b, v):
     ax /= s
     ang = math.atan2(s, cth)
     return v * math.cos(ang) + np.cross(ax, v) * math.sin(ang) + ax * (ax @ v) * (1 - math.cos(ang))
+
+
+def _chain_set(context, bend):
+    from .trimtool import chain_of
+    return set(chain_of(context, bend))
 
 
 class _Rig:
@@ -243,6 +284,9 @@ class SURFCORE_OT_bend_rig(_Rig, bpy.types.Operator):
     bl_options = {'REGISTER', 'UNDO'}
     fit_length: BoolProperty(name="Fit Length", default=True,
                              description="Spread the targets' length over the whole bend curve (off: keep lengths)")
+    sequence: BoolProperty(name="Bend Curve Sequence", default=False,
+                           description="Alias' sequence of bend curves: the curves joined end to end and tangent "
+                                       "with the bend curve continue it (one path)")
 
     def execute(self, context):
         from .curves import is_sc_curve
@@ -256,10 +300,12 @@ class SURFCORE_OT_bend_rig(_Rig, bpy.types.Operator):
         bend = curves[-1]
         obs = [o for o in picked if o is not bend]
         lo, hi = bbox(obs)
-        crv = world(bend)
+        crv, n_bend = bend_path(context, bend) if self.sequence else (world(bend), 1)
+        obs = [o for o in obs if not (self.sequence and is_sc_curve(o) and o in _chain_set(context, bend))]
         for o in obs:
             _write(o, bend_points(_world_points(o), self.axis, lo, hi, crv, self.fit_length))
-        self.report({'INFO'}, f"Bend Rig: {len(obs)} object(s) bent onto {bend.name}")
+        self.report({'INFO'}, f"Bend Rig: {len(obs)} object(s) bent onto {bend.name}"
+                              + (f" and {n_bend - 1} curve(s) joined to it" if n_bend > 1 else ""))
         return {'FINISHED'}
 
 
