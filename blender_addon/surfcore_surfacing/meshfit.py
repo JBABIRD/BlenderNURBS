@@ -1184,8 +1184,10 @@ _orig_reg, _orig_unreg = register, unregister
 
 def register():
     _orig_reg()
-    bpy.utils.register_class(SURFCORE_OT_combine_surfaces)
-    bpy.utils.register_class(SURFCORE_OT_fit_scan)
+    from . import metadata
+    from .prompts import _options_box
+    for c in (SURFCORE_OT_combine_surfaces, SURFCORE_OT_fit_scan):     # Create Metadata: written and loaded
+        bpy.utils.register_class(_options_box(metadata.wrap(c)))
     bpy.utils.register_class(SURFCORE_OT_refit_surfaces)
 
 

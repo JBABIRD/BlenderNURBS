@@ -7810,23 +7810,43 @@ def t_stitch_seam_metadata_chain():
           "Query Edit lists them", ok1 and lines and "Stitch And Seam" in lines[0],
           (r, [m is not None for m in metas], metas[0]["options"].get("stitch_spacing") if metas[0] else None))
     _stitch_run(stitch_spacing=1 * k, trim_stitch=False)       # the last typed spacing back to 1 mm
-    so2, c2 = _tubular_plate()
-    pick([seams[0], c2])
+    r, so3, c3, seams3, sts3, grp3 = _stitch_run(stitch_spacing=3 * k, trim_stitch=False, history=False)
     area, region = _view3d()
-    seen = {o.name for o in bpy.data.objects}
-    with ctx.temp_override(window=ctx.window, area=area, region=region):
-        r2 = bpy.ops.surfcore.stitch_seam('INVOKE_DEFAULT', trim_stitch=False)
-    if pr.waiting.get("tool"):                  # it waited for picks: end it
-        pr._session["id"] += 1
-        pr.waiting["tool"] = None
-    new = [o for o in bpy.data.objects if o.name not in seen and not o.get("sc_display")]
-    sts2 = [o for o in new if o.get("sc_shell")]
-    grp2 = [o for o in new if o.get("sc_stitch")]
-    rows = sorted(len(v) for v in _stitch_rows(sts2).values())
-    inputs = json.loads(grp2[0]["sc_stitch"]).get("curves") if grp2 else None
-    check("Stitch And Seam Create Metadata: a picked seam lends its settings at the start (14 stitches per side with "
-          "its 3 mm spacing) and is not an input", r2 == {'FINISHED'} and rows == [14, 14] and len(grp2) == 1,
-          (r2, rows, len(grp2), inputs))
+    res = {}
+    for key, src in (("history", seams[0]), ("none", seams3[0] if seams3 else None)):
+        if src is None:
+            continue
+        md._last_loaded.clear()
+        pick([src])
+        with ctx.temp_override(window=ctx.window, area=area, region=region):
+            r2 = bpy.ops.surfcore.stitch_seam('INVOKE_DEFAULT', trim_stitch=False)
+        if pr.waiting.get("tool"):              # it waits for the curves: end it (a timer event ends its modal)
+            pr._session["id"] += 1
+            pr.waiting["tool"] = None
+            pr.set_status(ctx, None)
+            wm = ctx.window_manager
+            tm = wm.event_timer_add(0.05, window=ctx.window)
+            bpy.app.timers.register(lambda: wm.event_timer_remove(tm), first_interval=0.5)
+        res[key] = (sorted(r2), md._last_loaded.get("surfcore.stitch_seam", {}).get("stitch_spacing"),
+                    src.select_get())
+    ok = (len(res) == 2 and res["history"][1] is None and res["none"][0] == ['RUNNING_MODAL']
+          and abs((res["none"][1] or 0.0) - 0.003) < 1e-9 and not res["none"][2])
+    check("Stitch And Seam Create Metadata: a seam without history picked alone lends its settings at the start "
+          "(Stitch Spacing 3 mm), is un-picked and the tool waits for curves; one with history lends nothing", ok, res)
+    pts = [(0.0, 9700 * k, 0.0), (0.0, 9710 * k, 0.0), (10 * k, 9700 * k, 0.0), (10 * k, 9710 * k, 0.0)]
+    pl = root.create_cage("SMOKE_mdoff", (1, 1, [0, 0, 1, 1], [0, 0, 1, 1], 2, 2, pts, None), [ctx.collection])
+    root.rebuild_display(pl)
+    pick([pl])
+    seen = {x.name for x in bpy.data.objects}
+    r4 = bpy.ops.surfcore.surface_offset('EXEC_DEFAULT', distance=2 * k)
+    new = [x for x in bpy.data.objects if x.name not in seen and root.is_surface(x)]
+    m = md.read(new[0]) if len(new) == 1 else None
+    missing = [i for i in md.TOOLS
+               if "create_metadata" not in getattr(bpy.ops.surfcore, i.split(".")[1]).get_rna_type().properties]
+    check("Create Metadata: every tool with Alias' option has it; Surface Offset's result keeps Distance 2 mm",
+          not missing and r4 == {'FINISHED'} and m is not None and abs(m["options"].get("distance", 0) - 0.002) < 1e-9,
+          (missing, r4, len(new), m and m["options"].get("distance")))
+    so2, c2 = _tubular_plate()
     S = root.surface_tuple(so2, world=True)
     uva = [(0.25, t) for t in np.linspace(0, 0.5, 11)]
     uvb = [(0.25, t) for t in np.linspace(0.5, 1, 11)]
