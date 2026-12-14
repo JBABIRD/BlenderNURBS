@@ -392,10 +392,46 @@ def _grid_params(surfs, layout, size, per_span):
     return np.array(P, dtype=np.float64), np.array(UV, dtype=np.float64)
 
 
-def combine_surfaces(surfs, tol, deg=3, max_spans=24, per_span=12, smoothing=1e-6, explicit=None, gap=None):
+def guide_params(sc, S, uv, edge):
+    """Alias' CV Guide Edge: the fit parameters across the guide edge's direction remapped so that on the guide edge
+    they follow its arc length (the CV columns then spread as along that edge: straighter hulls). edge: "V0" (Edge 1),
+    "U1" (Edge 2), "V1" (Edge 3), "U0" (Edge 4)."""
+    du, dv, ku, kv = S[0], S[1], S[2], S[3]
+    along_u = edge in ("V0", "V1")              # Edges 1 and 3 run along u, 2 and 4 along v
+    a, b = (ku[du], ku[-du - 1]) if along_u else (kv[dv], kv[-dv - 1])
+    fixed = (kv[dv] if edge == "V0" else kv[-dv - 1]) if along_u else (ku[du] if edge == "U0" else ku[-du - 1])
+    ts = np.linspace(a, b, 801)
+    P = np.array(sc.surface_eval(S, [(t, fixed) if along_u else (fixed, t) for t in ts])[0])
+    sl = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(P, axis=0), axis=1))])
+    if sl[-1] <= 1e-300:
+        return uv
+    f = sl / sl[-1]
+    out = np.array(uv, dtype=np.float64).copy()
+    k = 0 if along_u else 1
+    out[:, k] = np.interp(a + (b - a) * out[:, k], ts, f)
+    return out
+
+
+def combine_surfaces(surfs, tol, deg=3, max_spans=24, per_span=12, smoothing=1e-6, explicit=None, gap=None,
+                     guide=None):
     """One surface for several surfaces with a four-sided outer border. Returns (SurfT, (su, sv), deviation).
     explicit = (u degree, v degree, u spans, v spans): Alias' Explicit Control (one fit with these); None: degree
-    `deg`, the fewest spans within `tol`."""
+    `deg`, the fewest spans within `tol`. guide: Alias' CV Guide Edge ("V0" / "U1" / "V1" / "U0", None: none)."""
+    S, spans, dev = _combine_fit(surfs, tol, deg, max_spans, per_span, smoothing, explicit, gap)
+    if guide is None:
+        return S, spans, dev
+    P, uv, corners = _combine_last["P"], _combine_last["uv"], _combine_last["corners"]
+    dd = (S[0], S[1])
+    uv2 = guide_params(_sc(), S, uv, guide)
+    Q, ku, kv, dev = fit_patch(P, uv2, dd, spans[0], spans[1], smoothing, corners)
+    return (dd[0], dd[1], ku, kv, Q.shape[0], Q.shape[1], [tuple(map(float, x)) for x in Q.reshape(-1, 3)], None), \
+        spans, dev
+
+
+_combine_last = {}
+
+
+def _combine_fit(surfs, tol, deg=3, max_spans=24, per_span=12, smoothing=1e-6, explicit=None, gap=None):
     sc = _sc()
     if explicit is not None:
         deg = (int(explicit[0]), int(explicit[1]))
@@ -422,6 +458,7 @@ def combine_surfaces(surfs, tol, deg=3, max_spans=24, per_span=12, smoothing=1e-
             Q, ku, kv, dev = fit_patch(P, uv, dd, su, sv, smoothing, corners)
             S = (dd[0], dd[1], ku, kv, Q.shape[0], Q.shape[1], [tuple(map(float, x)) for x in Q.reshape(-1, 3)], None)
             if dev <= tol or done(su, sv, su >= cap and sv >= cap):
+                _combine_last.update(P=P, uv=uv, corners=corners)
                 return S, (su, sv), dev
             su, sv = min(su * 2, cap), min(sv * 2, cap)
     sides = outer_sides(surfs, gap)
@@ -454,6 +491,7 @@ def combine_surfaces(surfs, tol, deg=3, max_spans=24, per_span=12, smoothing=1e-
         Q, ku, kv, dev = fit_patch(P, uv, dd, su, sv, smoothing)
         S = (dd[0], dd[1], ku, kv, Q.shape[0], Q.shape[1], [tuple(map(float, x)) for x in Q.reshape(-1, 3)], None)
         if dev <= tol or done(su, sv, su >= cap and sv >= cap):
+            _combine_last.update(P=P, uv=uv, corners=None)
             return S, (su, sv), dev
         su, sv = min(su * 2, cap), min(sv * 2, cap)
 
@@ -530,6 +568,24 @@ class SURFCORE_OT_combine_surfaces(bpy.types.Operator):
                            description="The largest gap between input edges that still join (Surfcore's default "
                                        "0.1 mm; Alias does not state its default). Raise it when surfaces do not "
                                        "combine")
+    guide_edge: EnumProperty(name="CV Guide Edge", default="NONE", items=[
+        ("V0", "Edge 1", "The CV columns spread as along Edge 1 (v = 0)"),
+        ("U1", "Edge 2", "The CV rows spread as along Edge 2 (u = 1)"),
+        ("V1", "Edge 3", "The CV columns spread as along Edge 3 (v = 1)"),
+        ("U0", "Edge 4", "The CV rows spread as along Edge 4 (u = 0)"),
+        ("NONE", "None", "The tool chooses the CV layout (Alias: None)")])
+    show_deviation: BoolProperty(name="Show Deviation", default=True,
+                                 description="A locator at the largest deviation of each original from the result, "
+                                             "with its value (Alias' pref mo_combine_surfaces_show_deviation: on)")
+    create_history: BoolProperty(name="Create History", default=True,
+                                 description="With Keep Originals: the result is made again when an original changes "
+                                             "(Alias' pref mo_combine_surfaces_create_history: on)")
+    auto_update: BoolProperty(name="Auto Update", default=True,
+                              description="Changed options rebuild at once; off: only when Update is pressed (Alias' "
+                                          "pref mo_combine_surfaces_auto_update: on)")
+    update: BoolProperty(name="Update", default=False, options={'SKIP_SAVE'},
+                         description="Apply the changed options (with Auto Update off)")
+    sc_applied: StringProperty(options={'HIDDEN', 'SKIP_SAVE'})
     max_smooth_dev: FloatProperty(name="Max Smoothing Deviation", default=0.0001, min=1e-9, unit='LENGTH',
                                   precision=5, description="Auto Smooth: the deviation allowed (Surfcore's default "
                                                            "0.1 mm; Alias does not state its default)")
@@ -543,7 +599,15 @@ class SURFCORE_OT_combine_surfaces(bpy.types.Operator):
         else:
             lay.prop(self, "degree")
             lay.prop(self, "tolerance")
+        lay.prop(self, "guide_edge")
         lay.prop(self, "keep_originals")
+        if self.keep_originals:
+            lay.prop(self, "create_history")
+        lay.prop(self, "show_deviation")
+        row = lay.row()
+        row.prop(self, "auto_update")
+        if not self.auto_update:
+            row.prop(self, "update", toggle=True)
         lay.prop(self, "use_construction")
         if not self.use_construction:
             lay.prop(self, "max_gap")
@@ -565,51 +629,67 @@ class SURFCORE_OT_combine_surfaces(bpy.types.Operator):
             col.prop(self, "ext_4")
         col.prop(self, "lock_v")
 
+    OPTIONS = ("spans_mode", "u_degree", "v_degree", "u_spans", "v_spans", "degree", "tolerance", "keep_originals",
+               "ext_1", "ext_2", "ext_3", "ext_4", "lock_u", "lock_v", "u_smooth", "v_smooth", "auto_u", "auto_v",
+               "use_construction", "max_gap", "max_smooth_dev", "guide_edge", "show_deviation", "create_history")
+
     def execute(self, context):
+        now = {k: getattr(self, k) for k in self.OPTIONS}
+        hold = None
+        if not self.auto_update and not self.update and self.sc_applied:
+            try:
+                hold = json.loads(self.sc_applied)
+            except ValueError:
+                hold = None
+        if hold:
+            for k, v in hold.items():
+                if k in now:
+                    setattr(self, k, v)
+        try:
+            res = self._execute(context)
+        finally:
+            if hold:
+                for k, v in now.items():
+                    if k not in ("u_smooth", "v_smooth") or not (now.get("auto_u") or now.get("auto_v")):
+                        setattr(self, k, v)
+        if not hold:
+            self.sc_applied = json.dumps({k: getattr(self, k) for k in self.OPTIONS})
+        self.update = False
+        if hold:
+            self.report({'INFO'}, "Combine Surfaces: options changed; press Update to apply them (Auto Update off)")
+        return res
+
+    def _execute(self, context):
         from . import create_cage, is_surface, rebuild_display, surface_tuple
         obs = [o for o in context.selected_objects if is_surface(o) and not o.get("sc_display")]
         if len(obs) < 2:
             self.report({'INFO'}, "Combine Surfaces: pick two or more surfaces that meet edge to edge")
             return {'CANCELLED'}
+        opts = {k: getattr(self, k) for k in self.OPTIONS}
         try:
-            ex = ((self.u_degree, self.v_degree, self.u_spans, self.v_spans) if self.spans_mode == "EXPLICIT"
-                  else None)
-            inputs = [surface_tuple(o, world=True) for o in obs]
-            sm = (smooth_weight(self.u_smooth), smooth_weight(self.v_smooth))
-            gap = None if self.use_construction else self.max_gap
-            S, (su, sv), dev = combine_surfaces(inputs, self.tolerance, self.degree, explicit=ex, smoothing=sm,
-                                                gap=gap)
-            if self.auto_u or self.auto_v:      # Alias' Auto Smooth: the smoothest value within the deviation
-                ex2 = (S[0], S[1], su, sv)
-                lo, hi, best = 0.0, 1.0, None
-                for _ in range(14):
-                    x = 0.5 * (lo + hi)
-                    w = (smooth_weight(x) if self.auto_u else sm[0], smooth_weight(x) if self.auto_v else sm[1])
-                    R = combine_surfaces(inputs, self.tolerance, explicit=ex2, smoothing=w, gap=gap)
-                    if R[2] <= self.max_smooth_dev:
-                        lo, best = x, (R, x)
-                    else:
-                        hi = x
-                if best is not None:
-                    (S, (su, sv), dev), x = best
-                    if self.auto_u:
-                        self.u_smooth = round(x, 4)        # Alias copies the found value into the slider
-                    if self.auto_v:
-                        self.v_smooth = round(x, 4)
-            amount = {"ext_1": self.ext_1, "ext_2": self.ext_2, "ext_3": self.ext_1 if self.lock_u else self.ext_3,
-                      "ext_4": self.ext_2 if self.lock_v else self.ext_4}
-            for edge, key in COMBINE_EDGES:
-                S = extend_edge(_sc(), S, edge, amount[key])
+            S, (su, sv), dev, found = combine_compute([surface_tuple(o, world=True) for o in obs], opts)
         except (ValueError, np.linalg.LinAlgError) as e:
             self.report({'WARNING'}, f"Combine Surfaces: {e}")
             return {'CANCELLED'}
+        for k, v in found.items():              # Alias copies the found Auto Smooth value into the slider
+            setattr(self, k, v)
         ob = create_cage("combined", S, list(obs[0].users_collection))
         rebuild_display(ob)
+        if self.keep_originals and self.create_history:
+            from .surftools import BUILD_KEY
+            ob[BUILD_KEY] = json.dumps({"tool": "COMBINE", "curves": [], "surfaces": [o.name for o in obs],
+                                        "opts": {k: getattr(self, k) for k in self.OPTIONS}})
         if not self.keep_originals:
             for o in obs:
                 for ch in list(o.children):
                     bpy.data.objects.remove(ch)
                 bpy.data.objects.remove(o)
+        elif self.show_deviation:               # Alias: arrows at the largest deviations, with the value
+            from .diagnose import make_deviation
+            for o in obs:
+                make_deviation(context, f"{ob.name}_deviation",
+                               {"tool": "SS", "inputs": [o.name, ob.name],
+                                "opts": {"min": False, "max": True, "mean": False, "comb": False}})
         for o in context.selected_objects:
             o.select_set(False)
         ob.select_set(True)
@@ -619,6 +699,48 @@ class SURFCORE_OT_combine_surfaces(bpy.types.Operator):
                     f"Combine Surfaces: degree {S[0]} x {S[1]}, {su} x {sv} spans, deviation "
                     f"{dev * mm_per_unit(context.scene):.4f} mm")
         return {'FINISHED'}
+
+
+def combine_compute(inputs, o):
+    """Combine Surfaces from its options (dict of the operator's): (surface, (su, sv), deviation, the Auto Smooth
+    values found)."""
+    ex = ((o["u_degree"], o["v_degree"], o["u_spans"], o["v_spans"]) if o["spans_mode"] == "EXPLICIT" else None)
+    sm = (smooth_weight(o["u_smooth"]), smooth_weight(o["v_smooth"]))
+    gap = None if o["use_construction"] else o["max_gap"]
+    guide = None if o.get("guide_edge", "NONE") == "NONE" else o["guide_edge"]
+    S, (su, sv), dev = combine_surfaces(inputs, o["tolerance"], o["degree"], explicit=ex, smoothing=sm, gap=gap,
+                                        guide=guide)
+    found = {}
+    if o["auto_u"] or o["auto_v"]:              # Alias' Auto Smooth: the smoothest value within the deviation
+        ex2 = (S[0], S[1], su, sv)
+        lo, hi, best = 0.0, 1.0, None
+        for _ in range(14):
+            x = 0.5 * (lo + hi)
+            w = (smooth_weight(x) if o["auto_u"] else sm[0], smooth_weight(x) if o["auto_v"] else sm[1])
+            R = combine_surfaces(inputs, o["tolerance"], explicit=ex2, smoothing=w, gap=gap, guide=guide)
+            if R[2] <= o["max_smooth_dev"]:
+                lo, best = x, (R, x)
+            else:
+                hi = x
+        if best is not None:
+            (S, (su, sv), dev), x = best
+            if o["auto_u"]:
+                found["u_smooth"] = round(x, 4)
+            if o["auto_v"]:
+                found["v_smooth"] = round(x, 4)
+    amount = {"ext_1": o["ext_1"], "ext_2": o["ext_2"], "ext_3": o["ext_1"] if o["lock_u"] else o["ext_3"],
+              "ext_4": o["ext_2"] if o["lock_v"] else o["ext_4"]}
+    for edge, key in COMBINE_EDGES:
+        S = extend_edge(_sc(), S, edge, amount[key])
+    return S, (su, sv), dev, found
+
+
+def combine_build(spec, surfs):
+    """Combine Surfaces' history: the result made again from its originals with the stored options."""
+    if len(surfs) < 2:
+        raise ValueError("Combine Surfaces: an original is missing")
+    S, (su, sv), dev, _found = combine_compute(surfs, spec["opts"])
+    return S, f"Combine Surfaces: degree {S[0]} x {S[1]}, {su} x {sv} spans, deviation {dev:.6g}"
 
 
 # --------------------------------------------------------------------------- Fit Scan

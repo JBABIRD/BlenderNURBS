@@ -1324,6 +1324,9 @@ def _compute(spec):
         loops = json.loads(src[TRIM_KEY])["loops"] if TRIM_KEY in src else None
         S, loops = mirror_surface(surfs[0], spec.get("plane", "Y"), loops)
         return S, "", loops if loops else UNTRIM
+    if tool == "COMBINE":                       # Combine Surfaces with Create History (meshfit.py)
+        from .meshfit import combine_build
+        return combine_build(spec, surfs)
     if tool == "FITSCAN":                       # Fit Scan with Create Metadata (meshfit.py)
         from .meshfit import fitscan_build
         return fitscan_build(spec, surfs)
