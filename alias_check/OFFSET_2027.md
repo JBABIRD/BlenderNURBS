@@ -539,4 +539,6 @@ Rule (v0.339.0, from both Max UV records): Max UV is the Automatic result capped
 not refined past Automatic's span count (here Automatic 4 x 2: Spans 3 -> 3 x 2, Spans 6 -> 4 x 2; mx_a: Automatic
 3 x 3, Max 2 -> 2 x 2, Max 3 / 8 -> 3 x 3). Surfcore v0.339.0 builds this (each cap the smaller of Spans and its own
 Automatic count); the split positions stay Surfcore's.
+Confirmed the same night (about 05:10): Automatic on that surface gives 4 x 2, u knots 0 0.9965 1.99447 3.00351 4, v knots
+0 0.99848 2; Max UV Spans 3's breaks (0.99652, 3.00349) are Automatic's with the middle one dropped.
 

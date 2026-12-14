@@ -3622,18 +3622,23 @@ class SURFCORE_OT_curve_project_tangent(bpy.types.Operator):
     # (Tangent, Normal, Scale 1, Rotation 0, Tangent Angle 0) projects the end tangent into the tangent plane, length
     # kept; Scale multiplies the tangent, Rotation turns it about the normal Su x Sv (right-handed), Tangent Angle
     # turns it about the surface's U direction (right-handed), Align U / V give the end tangent +U / -V whatever the
-    # curve's direction (two cases; with two curves: U with the old tangent's sense along the first, V along the second as it runs). Not matched: Normal / Reverse (Alias then lays the tangent along the normal),
-    # Curvature (Alias 5 % more curvature), Alias' approximate frame at the end (0.5 - 3 deg off).
+    # curve's direction (two cases; with two curves: U with the old tangent's sense along the first, V along the second as it runs). Normal chosen again in Alias' list lays the tangent along the surface normal, Reverse
+    # turns that round and leaves Align U / V as they are (Normal along, v0.340.0). Not matched: Curvature on a doubly
+    # curved surface (Alias 5 % more curvature), Alias' approximate frame at the end (0.5 - 3 deg off).
     control: EnumProperty(name="Transform Control", items=[
         ("TANGENT", "Tangent", "Move the second CV from the end: the end tangent lies in the surface's tangent plane"),
         ("CURVATURE", "Curvature", "Also move the third CV: the curve's curvature across the surface equals the "
                                    "surface's normal curvature in the tangent's direction (G2)")], default="TANGENT")
     align: EnumProperty(name="Tangent Align", items=[
-        ("NORMAL", "Normal", "The tangent projected into the tangent plane (square to the surface normal)"),
+        ("NORMAL", "Normal", "The tangent projected into the tangent plane (square to the surface normal; Alias' "
+                             "starting state)"),
+        ("ALONG_NORMAL", "Normal (along)", "The tangent along the surface normal, as Alias' Normal chosen again in "
+                                           "its list"),
         ("U", "U", "The end tangent along the surface's +U direction (as Alias)"),
         ("V", "V", "The end tangent along the surface's -V direction (as Alias)")], default="NORMAL")
-    reverse: BoolProperty(name="Reverse", default=False, description="Turn the tangent round (the other way along "
-                                                                      "the tangent plane)")
+    reverse: BoolProperty(name="Reverse", default=False, description="Turn the tangent round (Normal (along): the "
+                                                                      "other side of the surface, as Alias; no effect "
+                                                                      "on Align U / V, as Alias)")
     scale: FloatProperty(name="Scale", default=1.0, min=0.0, soft_max=10.0,
                          description="Tangent length: this times the original length")
     rotation: FloatProperty(name="Rotation", default=0.0, soft_min=-180.0, soft_max=180.0,
@@ -3689,6 +3694,8 @@ class SURFCORE_OT_curve_project_tangent(bpy.types.Operator):
             length = float(np.linalg.norm(t))
             if self.align == "NORMAL":
                 tp = t - n * np.dot(t, n)
+            elif self.align == "ALONG_NORMAL":          # Alias 2027.1: the forward tangent along +(Su x Sv)
+                tp = -n
             elif crossing:                          # two curves, as Alias 2027.1 (2026-12-13, three cases): Align U
                 e = (su if self.align == "U" else sv)  # along the first curve with the old tangent's sense, Align V
                 e = e / max(np.linalg.norm(e), 1e-300)  # the end tangent along the second curve as it runs
@@ -3701,7 +3708,7 @@ class SURFCORE_OT_curve_project_tangent(bpy.types.Operator):
             if np.linalg.norm(tp) < 1e-300:
                 continue                            # the tangent is along the normal: no direction in the plane
             tp = tp / np.linalg.norm(tp)
-            if self.reverse:
+            if self.reverse and self.align not in ("U", "V"):  # Alias: Reverse leaves Align U / V
                 tp = -tp
             if abs(self.rotation) > 0:
                 a = math.radians(self.rotation)

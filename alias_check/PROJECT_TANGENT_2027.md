@@ -115,3 +115,7 @@ Normal: the end tangent (15, 15, -15) projected into z = 0, length kept (25.98 m
 sense of the old tangent (not L1's direction, not the pick point). Align V: the end tangent along L2 as it runs.
 The tool window opened with ProjectTangent/option after the picks; Tangent Align set back to Normal.
 
+Surfcore v0.340.0: Tangent Align Normal (along) = Alias' Normal chosen again (the forward tangent along +Su x Sv,
+length kept), Reverse turns it round and leaves Align U / V (as measured above in case 1); the starting state stays
+the in-plane projection (Alias' list shows Normal there too). Smoke test "Project Tangent Alias options": Alias' third
+CVs within 0.004 deg (Normal, Normal + Reverse) and Align V + Reverse equal to Align V.
