@@ -1999,8 +1999,10 @@ def _tube_flange_stations(sc, crv, surf, spec):
     """Tube Flange from Alias' sections at stations along the curve (fflange.tube_flange); spec "part" tube /
     flange, "side" from _tube_side, "flip" Alias' Tube Flip (the arc turns against the normal)."""
     from .fflange import _tol, tube_flange
+    extra = {k: spec[k] for k in ("flange_type", "parting_angle", "pull_vector", "range", "range_start", "range_end")
+             if k in spec}
     r = tube_flange(sc, surf, crv, spec["radius"], spec["sweep"], spec["length"], spec["length"] > 0,
-                    spec.get("flip", False), spec.get("side", 1.0), _tol(), spec.get("explicit"))
+                    spec.get("flip", False), spec.get("side", 1.0), _tol(), spec.get("explicit"), extra)
     S = r["fillet"] if spec.get("part") == "tube" else r["flange"]
     if S is None:
         raise ValueError("flange length is 0")
@@ -2945,8 +2947,21 @@ class SURFCORE_OT_tube_flange(_CurveTool, bpy.types.Operator):
     bl_idname = "surfcore.tube_flange"
     bl_label = "Tube Flange"
     radius: FloatProperty(name="Radius", default=0.01, min=1e-6, unit='LENGTH')
+    flange_type: EnumProperty(name="Type", items=[
+        ("SWEEP", "Sweep angle", "The tube turns over the Sweep Angle"),
+        ("PARTING", "Parting line", "The flange runs along the pull vector tilted by the Draft Angle (Alias)")],
+        default="SWEEP")
+    parting_angle: FloatProperty(name="Draft Angle", default=0.0, min=-89.0, max=89.0,
+                                 description="Parting line: tilt of the flange from the pull vector (degrees)")
+    pull_vector: EnumProperty(name="Parting Line Vector", items=[("X", "X", ""), ("Y", "Y", ""), ("Z", "Z", "")],
+                              default="Z", description="Parting line pull direction (Alias' default Z)")
     sweep: FloatProperty(name="Sweep angle", default=90.0, min=1.0, max=180.0)      # Alias default 90
     flange: bpy.props.BoolProperty(name="Create flange", default=True)                  # Alias default on
+    modify_range: bpy.props.BoolProperty(name="Modify range", default=False,
+                                         description="Build along only part of the curve (Alias' Tube Flange Range)")
+    range_start: FloatProperty(name="Start", default=0.0, min=0.0, max=1.0,
+                               description="Fraction of the curve's length")
+    range_end: FloatProperty(name="End", default=1.0, min=0.0, max=1.0, description="Fraction of the curve's length")
     length: FloatProperty(name="Flange length", default=0.01, min=0.0, unit='LENGTH')
     flip: bpy.props.BoolProperty(name="Flip", default=False,
                                  description="The tube turns against the surface normal (Alias' Tube Flip)")
@@ -2961,10 +2976,17 @@ class SURFCORE_OT_tube_flange(_CurveTool, bpy.types.Operator):
 
     def draw(self, context):
         lay = self.layout
-        for p in ("radius", "flip", "sweep", "flange", "length", "explicit_control"):
+        for p in ("radius", "flip", "flange_type", "sweep", "flange", "length", "modify_range", "explicit_control"):
             if p == "length" and not self.flange:
                 continue
+            if p == "sweep" and self.flange_type == "PARTING":
+                lay.prop(self, "parting_angle")
+                lay.row().prop(self, "pull_vector", expand=True)
+                continue
             lay.prop(self, p)
+            if p == "modify_range" and self.modify_range:
+                lay.prop(self, "range_start")
+                lay.prop(self, "range_end")
         if self.explicit_control:
             for p in ("u_degree", "v_degree", "max_spans"):
                 lay.prop(self, p)
@@ -2983,6 +3005,10 @@ class SURFCORE_OT_tube_flange(_CurveTool, bpy.types.Operator):
                                             "surfaces": [ss[0].name], "radius": self.radius, "sweep": self.sweep,
                                             "length": self.length if self.flange else 0.0,
                                             "side": side[g[0].name], "flip": self.flip, "part": g[1],
+                                            "flange_type": self.flange_type, "parting_angle": self.parting_angle,
+                                            "pull_vector": self.pull_vector,
+                                            **({"range": True, "range_start": self.range_start,
+                                                "range_end": self.range_end} if self.modify_range else {}),
                                             **({"explicit": {"explicit": True, "u_degree": self.u_degree,
                                                              "v_degree": self.v_degree,
                                                              "max_spans": self.max_spans}}

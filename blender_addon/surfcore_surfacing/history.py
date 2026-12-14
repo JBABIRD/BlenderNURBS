@@ -100,7 +100,7 @@ ANGLE_KEYS = ("angle", "sweep", "wall_angle", "draft_angle", "parting_angle")
 INT_KEYS = ("degree", "spans", "max_spans", "min_degree", "along_degree", "degree_along", "degree_across",
             "spans_along", "max_new_spans")
 BOOL_KEYS = ("flip", "edge_accuracy", "theoretical", "create_trim", "single", "periodic")
-FLOAT_KEYS = ("end_scale", "influence_13", "influence_24")
+FLOAT_KEYS = ("end_scale", "influence_13", "influence_24", "range_start", "range_end")
 
 
 def editable_options(spec):

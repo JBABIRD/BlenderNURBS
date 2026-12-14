@@ -51,3 +51,23 @@ the same span difference as Fillet Flange). Side: n x t on a curve on surface; o
 Alias). Tube Flip now keeps the side and turns the arc against the normal (before it also swapped the side).
 Builds made before keep their old rule. Not built: Flange Type Parting line, Explicit Control, Tube Flange Range,
 Continuity other than G1 Circular (Alias' Continuity list was not opened).
+
+## Parting line and Range (Alias 2027.1, 2026-12-14)
+
+Option window "Tube Flange Control": Tube (Continuity G1 Circular, Radius 10, Flip), Flange (Type Sweep angle /
+Parting line, Sweep Angle 90 or Draft Angle 0, Flip, Create Flange, Length 10, Explicit Control), Parting Line
+Vector Options (X / Y / Z (default) / View, shown with Parting line), Tube Flange Range (Modify range off; Start 0,
+End 1), Surface Structure, Control Options (Variable Radius, Auto Update, Continuity Check).
+
+Plate tilted 20 degrees about the curve: bicubic, x 0 .. 80, y -310 .. -390, z = (x - 40) tan 20 (normal
+(sin 20, 0, -cos 20)); curve on surface u = 0.5 (x = 40) running -y. Tube start (40, 0); tube end, flange end (x, z):
+- Sweep angle 90: (34.023275, -12.817128), (37.443477, -22.214054): the tube turns 90 degrees to the normal.
+- Parting line, Draft 0: (33.420201, -9.396927), (33.420202, -19.396927): the flange along -z, the tube's sweep 70.
+- Parting line, Draft 10: (33.572124, -7.660445), (31.835642, -17.508522): the flange along -z tilted 10 degrees
+  toward the tube's start direction, sweep 60.
+- Sweep angle 90 with Modify range, Start 0.25, End 0.6: the same sections, rows from y = -330 to -358 (knots 20 and
+  48 mm along the curve), i.e. fractions of the curve (its length here; the line is evenly parameterised).
+
+Surfcore v0.332.0: these rules (fflange.tube_flange with flange_type / parting_angle / pull_vector / range); the four
+cases within 1e-5 mm (smoke test).
+

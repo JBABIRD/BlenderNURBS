@@ -24,7 +24,9 @@ shift methods then put the 90-degree section touching that wall (Off), the fille
 flange's end on it (Flange+Fillet); a section that would cross the wall falls back to Off (as Alias: sweep 120, or a
 tilted wall with sweep 90). The section's shape does not change with the wall.
 Flange Type Parting line (Alias 2027.1): the flange runs along the pull vector (X / Y / Z; Alias with no vector
-picked: Z) tilted by the Draft Angle toward the wall; the sweep at each station is the angle from the surface to it.
+picked: Z) tilted by the Draft Angle toward the wall; the sweep at each station is the angle from the surface to it
+(Tube Flange likewise: the angle from the tube's start direction). Modify range (Alias' Tube Flange Range): only the
+part of the curve from Start to End (fractions of its length).
 """
 
 import json
@@ -324,7 +326,7 @@ def fillet_flange(sc, S, crv, opts, tol, stations=81):
         draft_vec = np.array({"X": (1.0, 0.0, 0.0), "Y": (0.0, 1.0, 0.0)}.get(opts.get("draft_vector", "Z"),
                                                                              (0.0, 0.0, 1.0)))
     pull_vec = None                             # Flange Type Parting line: pull vector and draft angle
-    if opts.get("flange_type", "SWEEP") == "PARTING" and not opts.get("tube"):
+    if opts.get("flange_type", "SWEEP") == "PARTING":
         pull_vec = np.array({"X": (1.0, 0.0, 0.0), "Y": (0.0, 1.0, 0.0)}.get(opts.get("pull_vector", "Z"),
                                                                             (0.0, 0.0, 1.0)))
     part_draft = math.radians(float(opts.get("parting_angle", 0.0)))
@@ -440,25 +442,32 @@ def fillet_flange(sc, S, crv, opts, tol, stations=81):
                 alpha += math.atan2(-float(w0 @ sd), float(w0 @ up))
         return alpha, sd * math.cos(alpha) + up * math.sin(alpha)
 
+    def sweep_at(t, n, sd):
+        """The sweep at a station: Parting line, the angle from the section's start direction (-sd) to the pull
+        vector tilted by the draft; else the Sweep Angle."""
+        if pull_vec is None:
+            return theta
+        up = n * upsign
+        d0 = pull_vec - t * float(pull_vec @ t)
+        if np.linalg.norm(d0) <= 1e-9:
+            return theta
+        if float(d0 @ up) < 0.0:
+            d0 = -d0
+        return min(max(math.atan2(float(d0 @ up), -float(d0 @ sd)) - part_draft, 1e-3), math.pi - 1e-3)
+
     def station(s):
         p, t, n, sd = frame(s)
         if tube:
             up = n * upsign
             tau = -sd
-            cv = sec.cvs(p, tau, up, theta)
+            th = sweep_at(t, n, sd)
+            cv = sec.cvs(p, tau, up, th)
             e = cv[-1]
-            d2 = math.cos(theta) * tau + math.sin(theta) * up
+            d2 = math.cos(th) * tau + math.sin(th) * up
             u0, v0, _dS = sc.surface_closest(S, tuple(map(float, p)))
-            return sec.out(cv, p, tau, up, theta, dv), (e, e + d2 * L), (u0, v0), p, True
+            return sec.out(cv, p, tau, up, th, dv), (e, e + d2 * L), (u0, v0), p, True
         alpha, m = wall(t, n, sd)
-        th = theta
-        if pull_vec is not None:               # Parting line: the flange along the pull vector tilted by the draft
-            up = n * upsign
-            d0 = pull_vec - t * float(pull_vec @ t)
-            if np.linalg.norm(d0) > 1e-9:
-                if float(d0 @ up) < 0.0:
-                    d0 = -d0
-                th = min(max(math.atan2(float(d0 @ up), -float(d0 @ sd)) - part_draft, 1e-3), math.pi - 1e-3)
+        th = sweep_at(t, n, sd)
         dl = delta if (draft_vec is None and th == theta) else shift_delta(alpha, th)
         s0, s1 = d90, d90 * 1.01 + eps
         f0, f1 = touch(p, t, n, sd, s0, m), touch(p, t, n, sd, s1, m)
@@ -492,6 +501,12 @@ def fillet_flange(sc, S, crv, opts, tol, stations=81):
     k0, k1 = inside[0], inside[-1]
     sa = crossing(float(probe[k0]), float(probe[k0 - 1])) if k0 > 0 else 0.0
     sb = crossing(float(probe[k1]), float(probe[k1 + 1])) if k1 < len(probe) - 1 else Lc
+    if opts.get("range"):                       # Modify range: Start .. End as fractions of the curve's length
+        r0, r1 = sorted(min(max(float(opts.get(key, dflt)), 0.0), 1.0)
+                        for key, dflt in (("range_start", 0.0), ("range_end", 1.0)))
+        sa, sb = max(sa, r0 * Lc), min(sb, r1 * Lc)
+        if sb - sa <= eps:
+            raise ValueError("the range is empty")
     span = max(sb - sa, 1e-300)
     table = {}                                  # station parameter (0..1) -> row
 
@@ -544,7 +559,7 @@ def fillet_flange(sc, S, crv, opts, tol, stations=81):
             "spans": spans, "dev": max(errs), "split_log": log}
 
 
-def tube_flange(sc, S, crv, radius, sweep, length, flange, flip, side, tol, explicit=None):
+def tube_flange(sc, S, crv, radius, sweep, length, flange, flip, side, tol, explicit=None, extra=None):
     """Tube Flange as Alias 2027.1 (alias_check/TUBE_FLANGE_2027.md): at every station across the curve Alias'
     degree-5 arc of `radius` starts on the curve along n x t (`side` -1: t x n), turns toward the surface normal
     (`flip`: against it) over `sweep` degrees, then the flange runs straight for `length`. Returns the
@@ -552,7 +567,7 @@ def tube_flange(sc, S, crv, radius, sweep, length, flange, flip, side, tol, expl
     "u_degree", "v_degree", "max_spans"}; Alias 2027.1 gives the same breaks and cubic section)."""
     return fillet_flange(sc, S, crv, {"continuity": "G1_CIRCULAR", "radius": radius, "sweep": sweep, "length": length,
                                       "flange": flange, "tube": True, "fillet_flip": side < 0, "wall_flip": flip,
-                                      **(explicit or {})}, tol)
+                                      **(explicit or {}), **(extra or {})}, tol)
 
 
 def _tol():
@@ -564,7 +579,7 @@ def opts_of(spec):
     return {k: spec[k] for k in ("continuity", "radius", "center_radius", "form", "sweep", "length", "flange", "shift",
                                  "fillet_flip", "wall_flip", "explicit", "u_degree", "v_degree", "max_spans",
                                  "wall_type", "wall_angle", "draft_angle", "draft_vector", "flange_type",
-                                 "parting_angle", "pull_vector")
+                                 "parting_angle", "pull_vector", "range", "range_start", "range_end")
             if k in spec}
 
 
@@ -622,6 +637,10 @@ class SURFCORE_OT_fillet_flange(bpy.types.Operator):
     length: FloatProperty(name="Length", default=0.01, min=0.0, unit='LENGTH', description="Alias: 10 mm")
     explicit: BoolProperty(name="Explicit Control", default=False,
                            description="Choose the degrees along and across and the most spans along (Alias option)")
+    modify_range: BoolProperty(name="Modify range", default=False,
+                               description="Build along only part of the curve (Alias' Range)")
+    range_start: FloatProperty(name="Start", default=0.0, min=0.0, max=1.0, description="Fraction of the curve's length")
+    range_end: FloatProperty(name="End", default=1.0, min=0.0, max=1.0, description="Fraction of the curve's length")
     u_degree: IntProperty(name="(Length) U Degree", default=5, min=1, max=9, description="Degree along the curve")
     v_degree: IntProperty(name="(Section) V Degree", default=5, min=3, max=6,
                           description="Degree of the sections (Alias: 3 to 6)")
@@ -661,6 +680,10 @@ class SURFCORE_OT_fillet_flange(bpy.types.Operator):
         col.prop(self, "flange")
         if self.flange:
             col.prop(self, "length")
+        col.prop(self, "modify_range")
+        if self.modify_range:
+            col.prop(self, "range_start")
+            col.prop(self, "range_end")
         col.prop(self, "explicit")
         if self.explicit:
             col.prop(self, "u_degree")
@@ -684,6 +707,8 @@ class SURFCORE_OT_fillet_flange(bpy.types.Operator):
                 "wall_type": self.wall_type, "wall_angle": self.wall_angle, "draft_angle": self.draft_angle,
                 "draft_vector": self.draft_vector, "flange_type": self.flange_type,
                 "parting_angle": self.parting_angle, "pull_vector": self.pull_vector}
+        if self.modify_range:
+            opts.update(range=True, range_start=self.range_start, range_end=self.range_end)
         if self.explicit:
             opts.update(explicit=True, u_degree=self.u_degree, v_degree=self.v_degree, max_spans=self.max_spans)
         made, notes = [], []
