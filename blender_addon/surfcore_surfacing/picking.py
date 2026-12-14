@@ -1435,6 +1435,9 @@ class SURFCORE_OT_query_edit(bpy.types.Operator):
             col.prop(self, "position", text="")
         else:
             col.label(text="Pick exactly one control point to edit its position")
+        from .metadata import info_lines
+        for line in info_lines(ob):         # Alias' Information window, Metadata tab
+            col.label(text=line)
 
     def execute(self, context):
         api = _api()

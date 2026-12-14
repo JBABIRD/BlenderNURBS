@@ -15,6 +15,8 @@ import json
 from .nametable import objects_by_name
 import bpy
 
+from . import metadata
+
 # operator -> (curves needed, surfaces needed, exact?, what the tool does, what to pick)
 #   exact: the tool runs as soon as the numbers are reached (Alias continues by itself);
 #   otherwise Enter/Space runs it.
@@ -525,7 +527,7 @@ def prepare(cls):
     """Prepare a tool for registration: the Alias start (_prepare), then real-length defaults
     for its length options (units.real_lengths, which must wrap the final invoke/execute)."""
     from .units import real_lengths
-    return _options_box(real_lengths(_prepare(cls)))
+    return _options_box(real_lengths(_prepare(metadata.wrap(cls))))
 
 
 # ---------------------------------------------------------------------------- option box (palette circle)
@@ -604,6 +606,8 @@ def _options_box(cls):
             if idn == idname and not self.properties.is_property_set(name):
                 setattr(self, name, v)
                 del _skip_saved[(idn, name)]
+        if idname in metadata.TOOLS:        # Create Metadata: a picked object made by this tool lends its settings
+            metadata.load(self, context, idname)
         if orig_invoke is not None:
             return orig_invoke(self, context, event)
         return self.execute(context)

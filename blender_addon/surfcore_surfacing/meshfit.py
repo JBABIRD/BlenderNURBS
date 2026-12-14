@@ -901,9 +901,9 @@ class SURFCORE_OT_fit_scan(bpy.types.Operator):
                                   description="A locator at the largest distance between the scan and the fitted "
                                               "surface (Alias' pref mo_fit_scan_deviations: off)")
     create_metadata: BoolProperty(name="Create Metadata", default=True,
-                                  description="Construction history (with Keep Originals): the fit is made again "
-                                              "when the original surface changes (Alias' pref "
-                                              "mo_fit_scan_create_metadata: on)")
+                                  description="The fit keeps the settings (picking it and starting Fit Scan again "
+                                              "loads them) and, with Keep Originals, is made again when the original "
+                                              "surface changes (Alias' pref mo_fit_scan_create_metadata: on)")
     show_original: BoolProperty(name="Show Original", default=True,
                                 description="The original surface stays visible next to the fit (with Keep "
                                             "Originals); off: it is hidden")

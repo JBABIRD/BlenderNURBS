@@ -725,6 +725,14 @@ class SURFCORE_OT_stitch_seam(bpy.types.Operator):
                          description="Apply the changed options (with Auto Update off)")
     sc_applied: StringProperty(options={'HIDDEN', 'SKIP_SAVE'})
     history: BoolProperty(name="Create History", default=True)
+    chain_select: BoolProperty(name="Chain Select", default=False,
+                               description="A picked curve on surface brings the curves on surface joined to it "
+                                           "tangent-continuously; each gets its seam (Alias' pref "
+                                           "mo_auto_stitch_pick_chain: off)")
+    create_metadata: BoolProperty(name="Create Metadata", default=True,
+                                  description="The seams and stitches keep the settings; picking one and starting "
+                                              "Stitch And Seam again loads them (Alias' pref "
+                                              "mo_auto_stitch_create_metadata: on)")
 
     @classmethod
     def poll(cls, context):
@@ -780,7 +788,9 @@ class SURFCORE_OT_stitch_seam(bpy.types.Operator):
         b = L.box()
         b.label(text="Control options")
         b.prop(self, "trim_type")
+        b.prop(self, "chain_select")
         b.prop(self, "history")
+        b.prop(self, "create_metadata")
         r = b.row()
         r.prop(self, "auto_update")
         if not self.auto_update:
@@ -839,6 +849,14 @@ class SURFCORE_OT_stitch_seam(bpy.types.Operator):
         if not crvs:
             self.report({'INFO'}, "Stitch And Seam: pick the curve(s) on surface")
             return {'CANCELLED'}
+        if self.chain_select:                   # Alias: the tangent-continuous curves on surface come too
+            from .trimtool import chain_of
+            out = []
+            for o in crvs:
+                for c in [o] + [c for c in chain_of(context, o) if COS_KEY in c]:
+                    if c not in out:
+                        out.append(c)
+            crvs = out
         made, groups, notes = [], [], []
         for crv in crvs:
             so = surfs[0] if surfs else None
