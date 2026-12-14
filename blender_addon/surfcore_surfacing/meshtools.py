@@ -1268,7 +1268,28 @@ def _near_border(bm, tree_pts, tol):
     return hits / max(len(tree_pts), 1)
 
 
-def mesh_collar(crv, meshes, width, spans=1):
+def _periodic_grid_fit(G, spans_u, spans_v, p=3):
+    """A surface periodic in u fitted to the closed grid G (n rows along u, the last equal to the first, m points
+    across; even in u and in v): uniform periodic knots in u (spans_u spans), clamped uniform knots across."""
+    from .curveedit import basis_matrix
+    n, m = G.shape[0] - 1, G.shape[1]
+    S = max(int(spans_u), p + 1)
+    ku = [float(j) for j in range(-p, S + p + 1)]
+    ss = np.arange(n) * S / n
+    A = basis_matrix(ku, p, ss)
+    F = A[:, :S].copy()
+    F[:, :p] += A[:, S:S + p]                        # the wrapped CVs are the first p again
+    sv = max(int(spans_v), 1)
+    kv = [0.0] * (p + 1) + [j / sv for j in range(1, sv)] + [1.0] * (p + 1)
+    B = basis_matrix(kv, p, np.linspace(0.0, 1.0, m))
+    Q = np.linalg.lstsq(F, G[:n].reshape(n, -1), rcond=None)[0].reshape(S, m, 3)     # along u, each column
+    R = np.stack([np.linalg.lstsq(B, Q[i], rcond=None)[0] for i in range(S)])         # across, each row
+    R = np.concatenate([R, R[:p]], axis=0)
+    nv = R.shape[1]
+    return (p, p, ku, kv, S + p, nv, [tuple(map(float, q)) for row in R for q in row], None)
+
+
+def mesh_collar(crv, meshes, width, spans=1, periodic=False):
     """Alias' Mesh Collar: a NURBS strip fitted to the meshes along the curve `crv` (world CurveT, a curve on the
     mesh or its border). From a border it runs `width` into the mesh; along an inner curve it is centred on it.
     u runs along the curve (degree 3, the curve's spans), v across (degree 3, `spans`); v = 0 is the curve for a
@@ -1344,8 +1365,11 @@ def mesh_collar(crv, meshes, width, spans=1):
         dv_ = G[i, j + 1] - G[i, j - 1]
         if np.cross(du_, dv_) @ N0[i] < 0:
             G = G[::-1]
-        pts = [tuple(map(float, q)) for row in G for q in row]
-        S = sc.surface_fit_grid(pts, n_along, m, 3, 3, su, spans)
+        if periodic and closed:                        # Alias' Periodic: smooth across the seam
+            S = _periodic_grid_fit(G, su, spans)
+        else:
+            pts = [tuple(map(float, q)) for row in G for q in row]
+            S = sc.surface_fit_grid(pts, n_along, m, 3, 3, su, spans)
         # how far the surface is from the meshes
         ku, kv = S[2], S[3]
         uvs = [(ku[3] + (ku[-4] - ku[3]) * a, kv[3] + (kv[-4] - kv[3]) * b)
@@ -1362,7 +1386,7 @@ def collar_build(spec, curves):
     meshes = [bpy.data.objects.get(n) for n in spec.get("meshes", [])]
     if not meshes or any(m is None for m in meshes):
         raise ValueError("a mesh of the collar is missing")
-    S, dev, kind = mesh_collar(curves[0], meshes, spec["width"], spec.get("spans", 1))
+    S, dev, kind = mesh_collar(curves[0], meshes, spec["width"], spec.get("spans", 1), spec.get("periodic", False))
     from .units import mm_per_unit
     k = mm_per_unit(bpy.context.scene)
     return S, f"Mesh Collar ({kind}): {dev * k:.4f} mm from the mesh at most"
@@ -1377,6 +1401,9 @@ class SURFCORE_OT_mesh_collar(bpy.types.Operator):
     width: FloatProperty(name="Width", default=0.0025, min=1e-7, unit='LENGTH', precision=4,
                          description="The collar's width across the curve (Alias: 2.5 mm)")
     spans: IntProperty(name="Spans", default=1, min=1, max=50, description="Spans across the collar (Alias: 1)")
+    periodic: BoolProperty(name="Periodic", default=False,
+                           description="Alias' Periodic (off): a closed curve gives a periodic collar, smooth across "
+                                       "its seam (off: open with the seam's edges meeting)")
     create_history: BoolProperty(name="Create History", default=True)
 
     @classmethod
@@ -1396,7 +1423,7 @@ class SURFCORE_OT_mesh_collar(bpy.types.Operator):
         made = []
         for c in curves:
             spec = {"tool": "MESHCOLLAR", "curves": [c.name], "surfaces": [], "meshes": [m.name for m in meshes],
-                    "width": self.width, "spans": self.spans}
+                    "width": self.width, "spans": self.spans, **({"periodic": True} if self.periodic else {})}
             try:
                 ob = make_or_update(None, spec, c.name + " collar", c.users_collection)
             except ValueError as e:

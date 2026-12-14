@@ -2161,6 +2161,34 @@ def _smoke_mesh_collar(ctx, k):
         ok3, info3 = False, ""
     check("Mesh Collar along a closed border (open cylinder): down the side 2.5 mm, on the cylinder, closed, facing "
           "like the mesh", r3 == {'FINISHED'} and ok3, f"{r3} {info3}")
+    # Periodic (Alias pref mo_mesh_collar_periodic, off): the same ring gives a periodic collar, smooth at its seam
+    pick([circ, cyl])
+    r4 = bpy.ops.surfcore.mesh_collar('EXEC_DEFAULT', periodic=True)
+    ob4 = ctx.view_layer.objects.active
+    info4, ok4 = "", False
+    if r4 == {'FINISHED'} and ob4 is not None and "sc_surface" in ob4 and ob4 is not c3:
+        S = root.surface_tuple(ob4, world=True)
+        ku, kv = S[2], S[3]
+        a_, b_ = ku[3], ku[-4]
+        Q = np.array(sc.surface_eval(S, [(a_ + (b_ - a_) * t, kv[3] + (kv[-4] - kv[3]) * v)
+                                         for t in np.linspace(0, 1, 41) for v in (0.0, 1.0)])[0]) / k
+        Q = Q.reshape(41, 2, 3) - off - (200, 0, 0)
+        rad = np.hypot(Q[:, :, 0], Q[:, :, 1])
+        h = 1e-7 * (b_ - a_)                         # (a chord's own turn: 3.6e-5 deg)
+        d0 = np.array(sc.surface_eval(S, [(a_ + h, kv[3])])[0][0]) - np.array(sc.surface_eval(S, [(a_, kv[3])])[0][0])
+        d1 = np.array(sc.surface_eval(S, [(b_, kv[3])])[0][0]) - np.array(sc.surface_eval(S, [(b_ - h, kv[3])])[0][0])
+        ang = math.degrees(math.acos(max(-1.0, min(1.0, float(d0 @ d1) / (np.linalg.norm(d0) * np.linalg.norm(d1))))))
+        clamped = all(abs(ku[i] - ku[0]) < 1e-12 for i in range(4))
+        ok4 = (not clamped and np.abs(rad - 30).max() < 0.02 and np.abs(Q[:, 0, 2] - 30).max() < 0.01
+               and np.abs(Q[:, 1, 2] - 27.5).max() < 0.02 and ang < 0.01)
+        info4 = (f"clamped {clamped}, r {rad.min():.4f}..{rad.max():.4f}, far z {Q[:, 1, 2].min():.4f}.."
+                 f"{Q[:, 1, 2].max():.4f}, seam angle {ang:.5f} deg")
+    check("Mesh Collar Periodic: the closed border gives a periodic collar (unclamped knots), on the cylinder, "
+          "2.5 mm down, tangent across its seam", ok4, f"{r4} {info4}")
+    if ob4 is not None and ob4 is not c3 and bpy.data.objects.get(ob4.name) is not None:
+        for ch in list(ob4.children):
+            bpy.data.objects.remove(ch)
+        bpy.data.objects.remove(ob4)
 
 
 def _smoke_mesh_positioning(ctx, k):
