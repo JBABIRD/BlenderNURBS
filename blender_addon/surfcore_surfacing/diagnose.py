@@ -176,7 +176,7 @@ def deviation_data(context, P, Q, d, opts, extent, mean=None, minpair=None):
         tags.append([_r(P[i_mean]), f"Mean {mean * mm:.4f}"])
     if opts.get("comb", True):
         n = len(d) - (1 if minpair is not None and i_min == len(d) - 1 else 0)
-        segs = _comb(P[:n], Q[:n], d[:n], extent)
+        segs = _comb(P[:n], Q[:n], d[:n], extent * float(opts.get("comb_scale", 1.0)))
     summary = f"max {d[i_max] * mm:.4f} mm, min {d[i_min] * mm:.4f} mm, mean {mean * mm:.4f} mm"
     data = {"pts": [_r(P[i_max])], "label": "", "summary": summary,
             "segs": segs, "seg_color": list(COMB), "marks": marks, "tags": tags,
@@ -828,7 +828,7 @@ def measured(context, live):
     if rng is not None:
         data["range"] = [round(float(x), 6) for x in rng]
     if live["tool"] in ("SS", "MS") and comb:
-        _surface_comb(data, P, Q, d, ext)
+        _surface_comb(data, P, Q, d, ext * float(opts.get("comb_scale", 1.0)))
     data["live"] = live
     return data, summary
 

@@ -1327,6 +1327,9 @@ def _compute(spec):
     if tool == "COMBINE":                       # Combine Surfaces with Create History (meshfit.py)
         from .meshfit import combine_build
         return combine_build(spec, surfs)
+    if tool == "REFIT":                         # Refit Surfaces with Create History (meshfit.py)
+        from .meshfit import refit_build
+        return refit_build(spec, surfs)
     if tool == "FITSCAN":                       # Fit Scan with Create Metadata (meshfit.py)
         from .meshfit import fitscan_build
         return fitscan_build(spec, surfs)

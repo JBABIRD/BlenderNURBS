@@ -1019,6 +1019,35 @@ class SURFCORE_OT_fit_scan(bpy.types.Operator):
         return {'FINISHED'}
 
 
+REFIT_DIRS = {"Z": (0.0, 0.0, 1.0), "Y": (0.0, 1.0, 0.0), "X": (1.0, 0.0, 0.0)}
+
+
+def refit_one(sc, S, Pall, min_degree, fair, direction):
+    """Refit Surfaces for one surface (world SurfT): its degrees raised to min_degree, its CVs fitted to the scan
+    points over it (along direction, None: closest points). (fit, largest distance) or None (too few points)."""
+    for d, idx in (("u", 0), ("v", 1)):
+        if S[idx] < min_degree:
+            S = sc.surface_change_degree(S, d, min_degree)[0]
+    P = _points_over(sc, S, Pall, 0.0, direction)
+    if len(P) < S[4] * S[5]:
+        return None
+    return fit_surface_to_points(S, P, fair, 2, False, direction)
+
+
+def refit_build(spec, surfs):
+    """Refit Surfaces' history (Keep Originals on): the refit made again from the original and the scan meshes."""
+    meshes = [bpy.data.objects.get(n) for n in spec.get("meshes", [])]
+    if not surfs or not meshes or any(m is None for m in meshes):
+        raise ValueError("Refit Surfaces: an input is missing")
+    sc = _sc()
+    d = REFIT_DIRS.get(spec.get("direction", "NORMAL"))
+    r = refit_one(sc, surfs[0], _scan_points(meshes, spec.get("max_points", 4000)), spec.get("min_degree", 1),
+                  spec.get("fair", 1e-6), d)
+    if r is None:
+        raise ValueError("Refit Surfaces: too few scan points over the surface")
+    return r[0], f"Refit Surfaces: largest distance {r[1]:.6g}"
+
+
 class SURFCORE_OT_refit_surfaces(bpy.types.Operator):
     """Refit Surfaces (Alias Surface Edit): the picked surfaces refitted to the picked scan mesh, keeping their
     degrees (raised to Minimum Degree), spans and parameterisation"""
@@ -1033,8 +1062,76 @@ class SURFCORE_OT_refit_surfaces(bpy.types.Operator):
                                              "weight factor x 0.01)")
     keep_originals: BoolProperty(name="Keep Originals", default=False, description="Alias' default off")
     max_points: IntProperty(name="Points used (at most)", default=4000, min=100, max=100000)
+    direction: EnumProperty(name="Refit Direction", default="NORMAL", items=[
+        ("Z", "Z Axis", "The scan points projected onto the surface along Z"),
+        ("Y", "Y Axis", "Along Y"),
+        ("X", "X Axis", "Along X"),
+        ("NORMAL", "Surface Normal", "Along the surface's normal: its closest points (Alias' help: works in most "
+                                     "cases)")],
+        description="The projection direction for the refit (Alias 2027 help; the axes may not work where they run "
+                    "nearly along the surface)")
+    deviation_check: BoolProperty(name="Deviation Check", default=False,
+                                  description="A locator with the largest deviation between each refit surface and "
+                                              "the mesh, with its comb")
+    deviation_scale: FloatProperty(name="Deviation Scale", default=1.0, min=0.0, max=100.0,
+                                   description="The scale of the deviation comb (Alias' pref "
+                                               "mo_refitsrfs_deviationscale 1)")
+    history: BoolProperty(name="Create History", default=True,
+                          description="With Keep Originals: the refit follows the original surface (Alias' pref "
+                                      "mo_refitsrfs_history: on)")
+    auto_update: BoolProperty(name="Auto Update", default=False,
+                              description="Changed options rebuild at once; off: only when Update is pressed (Alias' "
+                                          "pref mo_refitsrfs_autoupdate: off)")
+    update: BoolProperty(name="Update", default=False, options={'SKIP_SAVE'},
+                         description="Apply the changed options (with Auto Update off)")
+    sc_applied: StringProperty(options={'HIDDEN', 'SKIP_SAVE'})
+    OPTIONS = ("min_degree", "smooth", "smooth_factor", "keep_originals", "max_points", "direction",
+               "deviation_check", "deviation_scale", "history")
+
+    def draw(self, context):
+        lay = self.layout
+        for p in ("direction", "min_degree", "smooth"):
+            lay.prop(self, p)
+        if self.smooth:
+            lay.prop(self, "smooth_factor")
+        lay.prop(self, "deviation_check")
+        if self.deviation_check:
+            lay.prop(self, "deviation_scale")
+        lay.prop(self, "keep_originals")
+        if self.keep_originals:
+            lay.prop(self, "history")
+        lay.prop(self, "max_points")
+        row = lay.row()
+        row.prop(self, "auto_update")
+        if not self.auto_update:
+            row.prop(self, "update", toggle=True)
 
     def execute(self, context):
+        now = {k: getattr(self, k) for k in self.OPTIONS}
+        hold = None
+        if not self.auto_update and not self.update and self.sc_applied:
+            try:
+                hold = json.loads(self.sc_applied)
+            except ValueError:
+                hold = None
+        if hold:
+            for k, v in hold.items():
+                if k in now:
+                    setattr(self, k, v)
+        try:
+            res = self._execute(context)
+        finally:
+            if hold:
+                for k, v in now.items():
+                    setattr(self, k, v)
+        if not hold:
+            self.sc_applied = json.dumps({k: getattr(self, k) for k in self.OPTIONS})
+        self.update = False
+        if hold:
+            self.report({'INFO'}, "Refit Surfaces: options changed; press Update to apply them (Auto Update off)")
+        return res
+
+    def _execute(self, context):
         from . import remember_selection, surface_tuple
         surfs, meshes = _scan_inputs(context)
         if not surfs or not meshes:
@@ -1043,19 +1140,30 @@ class SURFCORE_OT_refit_surfaces(bpy.types.Operator):
         sc = _sc()
         Pall = _scan_points(meshes, self.max_points)
         fair = self.smooth_factor * 1e-2 if self.smooth else 1e-6
+        dvec = REFIT_DIRS.get(self.direction)
         out, notes, worst = [], [], 0.0
         for so in surfs:
-            S = surface_tuple(so, world=True)
-            for d, idx in (("u", 0), ("v", 1)):
-                if S[idx] < self.min_degree:
-                    S = sc.surface_change_degree(S, d, self.min_degree)[0]
-            P = _points_over(sc, S, Pall)
-            if len(P) < S[4] * S[5]:
+            r = refit_one(sc, surface_tuple(so, world=True), Pall, self.min_degree, fair, dvec)
+            if r is None:
                 notes.append(f"{so.name}: too few scan points over it")
                 continue
-            F, dev = fit_surface_to_points(S, P, fair, 2, False)
+            F, dev = r
             worst = max(worst, dev)
-            out.append(_store_fit(context, so, F, self.keep_originals, "_refit"))
+            ob = _store_fit(context, so, F, self.keep_originals, "_refit")
+            if ob is not so and self.history:
+                from .surftools import BUILD_KEY
+                ob[BUILD_KEY] = json.dumps({"tool": "REFIT", "curves": [], "surfaces": [so.name],
+                                            "meshes": [m.name for m in meshes], "direction": self.direction,
+                                            "min_degree": self.min_degree, "fair": fair,
+                                            "max_points": self.max_points})
+            if self.deviation_check:
+                from .diagnose import make_deviation
+                for m in meshes:
+                    make_deviation(context, f"{ob.name}_deviation",
+                                   {"tool": "MS", "inputs": [m.name, ob.name],
+                                    "opts": {"min": False, "max": True, "mean": False, "comb": True,
+                                             "comb_scale": self.deviation_scale}})
+            out.append(ob)
         if not out:
             self.report({'WARNING'}, "Refit Surfaces: " + "; ".join(notes))
             return {'CANCELLED'}
