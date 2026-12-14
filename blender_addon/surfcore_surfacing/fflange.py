@@ -18,6 +18,13 @@ of the curve (default: the side t x n, t the curve's direction, n the surface no
 Shift Method places the profile: Off: where a 90-degree section would touch the wall (the plane through the curve
 along the normal; G1 Circular: the ball touches it); Fillet Only: the fillet's end over the curve; Flange+Fillet
 (Alias' default): the flange's end over the curve (both from Off, shifted by the flat profile's width).
+Wall (Alias 2027.1, alias_check/FILLET_FLANGE_2027.md): Type Normal, the wall along the normal tilted by Angle away
+from the fillet; Type Draft, the wall along the Draft Vector (X / Y / Z, either sense) tilted by Draft Angle. The
+shift methods then put the 90-degree section touching that wall (Off), the fillet's end on it (Fillet Only) or the
+flange's end on it (Flange+Fillet); a section that would cross the wall falls back to Off (as Alias: sweep 120, or a
+tilted wall with sweep 90). The section's shape does not change with the wall.
+Flange Type Parting line (Alias 2027.1): the flange runs along the pull vector (X / Y / Z; Alias with no vector
+picked: Z) tilted by the Draft Angle toward the wall; the sweep at each station is the angle from the surface to it.
 """
 
 import json
@@ -171,6 +178,27 @@ def degree_change(P, n):
     return Q
 
 
+def _bez_max(cv, f, n=41):
+    """Largest f(point) over a Bezier curve: sampled, then refined by golden section around the best sample."""
+    ts = np.linspace(0.0, 1.0, n)
+    vals = [f(_bezier(cv, x)) for x in ts]
+    i = int(np.argmax(vals))
+    a, b = ts[max(i - 1, 0)], ts[min(i + 1, n - 1)]
+    g = 0.5 * (math.sqrt(5.0) - 1.0)
+    c, d = b - g * (b - a), a + g * (b - a)
+    fc, fd = f(_bezier(cv, c)), f(_bezier(cv, d))
+    for _ in range(60):
+        if fc > fd:
+            b, d, fd = d, c, fc
+            c = b - g * (b - a)
+            fc = f(_bezier(cv, c))
+        else:
+            a, c, fc = c, d, fd
+            d = a + g * (b - a)
+            fd = f(_bezier(cv, d))
+    return max(vals[i], fc, fd)
+
+
 def _mid_radius(shape, corner):
     e1, e2 = np.array([1.0, 0.0]), np.array([math.cos(corner), math.sin(corner)])
     P = np.array([x * e1 + y * e2 for x, y in shape])
@@ -289,17 +317,60 @@ def fillet_flange(sc, S, crv, opts, tol, stations=81):
     side = -1.0 if opts.get("fillet_flip") else 1.0
     upsign = -1.0 if opts.get("wall_flip") else 1.0
     shift = opts.get("shift", "FLANGE_FILLET")
+    wall_type = opts.get("wall_type", "NORMAL")
+    wall_angle = math.radians(float(opts.get("draft_angle" if wall_type == "DRAFT" else "wall_angle", 0.0)))
+    draft_vec = None
+    if wall_type == "DRAFT":
+        draft_vec = np.array({"X": (1.0, 0.0, 0.0), "Y": (0.0, 1.0, 0.0)}.get(opts.get("draft_vector", "Z"),
+                                                                             (0.0, 0.0, 1.0)))
+    pull_vec = None                             # Flange Type Parting line: pull vector and draft angle
+    if opts.get("flange_type", "SWEEP") == "PARTING" and not opts.get("tube"):
+        pull_vec = np.array({"X": (1.0, 0.0, 0.0), "Y": (0.0, 1.0, 0.0)}.get(opts.get("pull_vector", "Z"),
+                                                                            (0.0, 0.0, 1.0)))
+    part_draft = math.radians(float(opts.get("parting_angle", 0.0)))
     tube = bool(opts.get("tube"))
     explicit = bool(opts.get("explicit"))       # Explicit Control: degrees along (U) and across (V), Max Spans
     du = int(opts.get("u_degree", 5)) if explicit else 5
     dv = int(opts.get("v_degree", 5)) if explicit else 5
     max_spans = int(opts.get("max_spans", 100)) if explicit else 100               # Tube Flange: the section starts on the curve, toward n x t
     d90 = sec.distance(0.5 * math.pi)
-    delta = 0.0
-    if shift == "FILLET":
-        delta = sec.width(theta) - d90
-    elif shift == "FLANGE_FILLET":
-        delta = sec.width(theta) + L * math.cos(theta) - d90
+
+    def flat(th):
+        """The flat section from its contact: points (across toward the wall, up) and its end."""
+        cv = sec.cvs(np.zeros(3), np.array([1.0, 0.0, 0.0]), np.array([0.0, 0.0, 1.0]), th)
+        P = np.array([(q[0], q[2]) for q in (_bezier(cv, x) for x in np.linspace(0.0, 1.0, 81))])
+        return P, P[-1]
+
+    CV90 = sec.cvs(np.zeros(3), np.array([1.0, 0.0, 0.0]), np.array([0.0, 0.0, 1.0]), 0.5 * math.pi)
+    flats = {}
+
+    def flat_th(th):
+        key = round(th, 12)
+        if key not in flats:
+            P, E = flat(th)
+            flats[key] = (P, E, E + L * np.array([math.cos(th), math.sin(th)]))
+        return flats[key]
+
+    def shift_delta(alpha, th=theta):
+        """The contact's shift from the Off position for a wall tilted by alpha away from the fillet (flat
+        profile: a point (x, z) clears the wall when contact distance >= x - z tan(alpha))."""
+        if shift == "OFF":
+            return 0.0
+        Pth, Eth, FEth = flat_th(th)
+        ta = math.tan(alpha)
+        clear = lambda P: float((P[:, 0] - P[:, 1] * ta).max())
+        if kind == "G1_CIRCULAR":                # the ball touching the wall (as touch())
+            off = sec.r * (1.0 - math.sin(alpha)) / math.cos(alpha)
+        else:
+            off = _bez_max(CV90, lambda q: float(q[0] - q[2] * ta))
+        end = Eth if shift == "FILLET" else FEth
+        target = float(end[0] - end[1] * ta)
+        body = Pth if shift == "FILLET" else np.vstack([Pth, FEth[None]])
+        if target < clear(body) - 1e-9 * (1.0 + abs(target)):
+            return 0.0                          # the section would cross the wall: Off
+        return target - off
+
+    delta = shift_delta(wall_angle)
     reach = 4.0 * (d90 + abs(delta) + L + sec.distance(theta))
     X = S                                       # contacts are solved on the surface extended past its edges
     for e in ("U0", "U1", "V0", "V1"):
@@ -348,12 +419,26 @@ def fillet_flange(sc, S, crv, opts, tol, stations=81):
             tau = -tau
         return c, tau, nu, sec.cvs(c, tau, nu, th)
 
-    def touch(p, t, n, sd, sigma):
-        """Signed gap between the 90-degree section and the wall (the plane through the curve across sd)."""
+    def touch(p, t, n, sd, sigma, m):
+        """Signed gap between the 90-degree section and the wall (the plane through the curve with unit normal m,
+        m = sd for an untilted wall)."""
         c, tau, nu, cv = profile_at(p, t, n, sd, sigma, 0.5 * math.pi)
         if kind == "G1_CIRCULAR":
-            return float((c + sec.r * nu - p) @ sd) - sec.r
-        return min(float((_bezier(cv, x) - p) @ sd) for x in np.linspace(0.0, 1.0, 41))
+            return float((c + sec.r * nu - p) @ m) - sec.r
+        return -_bez_max(cv, lambda q: -float((q - p) @ m))
+
+    def wall(t, n, sd):
+        """The wall's tilt away from the fillet (radians) and its unit normal toward the fillet's side."""
+        up = n * upsign
+        alpha = wall_angle
+        if draft_vec is not None:
+            w0 = draft_vec - t * float(draft_vec @ t)
+            if np.linalg.norm(w0) > 1e-9:
+                w0 = w0 / np.linalg.norm(w0)
+                if float(w0 @ up) < 0.0:
+                    w0 = -w0
+                alpha += math.atan2(-float(w0 @ sd), float(w0 @ up))
+        return alpha, sd * math.cos(alpha) + up * math.sin(alpha)
 
     def station(s):
         p, t, n, sd = frame(s)
@@ -365,20 +450,30 @@ def fillet_flange(sc, S, crv, opts, tol, stations=81):
             d2 = math.cos(theta) * tau + math.sin(theta) * up
             u0, v0, _dS = sc.surface_closest(S, tuple(map(float, p)))
             return sec.out(cv, p, tau, up, theta, dv), (e, e + d2 * L), (u0, v0), p, True
+        alpha, m = wall(t, n, sd)
+        th = theta
+        if pull_vec is not None:               # Parting line: the flange along the pull vector tilted by the draft
+            up = n * upsign
+            d0 = pull_vec - t * float(pull_vec @ t)
+            if np.linalg.norm(d0) > 1e-9:
+                if float(d0 @ up) < 0.0:
+                    d0 = -d0
+                th = min(max(math.atan2(float(d0 @ up), -float(d0 @ sd)) - part_draft, 1e-3), math.pi - 1e-3)
+        dl = delta if (draft_vec is None and th == theta) else shift_delta(alpha, th)
         s0, s1 = d90, d90 * 1.01 + eps
-        f0, f1 = touch(p, t, n, sd, s0), touch(p, t, n, sd, s1)
+        f0, f1 = touch(p, t, n, sd, s0, m), touch(p, t, n, sd, s1, m)
         for _ in range(40):                    # secant: the section touching the wall
             if abs(f1 - f0) < 1e-300:
                 break
             s0, s1, f0 = s1, s1 - f1 * (s1 - s0) / (f1 - f0), f1
-            f1 = touch(p, t, n, sd, s1)
+            f1 = touch(p, t, n, sd, s1, m)
             if abs(f1) < eps:
                 break
-        c, tau, nu, cv = profile_at(p, t, n, sd, s1 + delta, theta)
+        c, tau, nu, cv = profile_at(p, t, n, sd, s1 + dl, th)
         e = cv[-1]
-        d2 = math.cos(theta) * tau + math.sin(theta) * nu
+        d2 = math.cos(th) * tau + math.sin(th) * nu
         u0, v0, dS = sc.surface_closest(S, tuple(map(float, c)))
-        return sec.out(cv, c, tau, nu, theta, dv), (e, e + d2 * L), (u0, v0), c, dS < 1e-6 * (1.0 + Lc)
+        return sec.out(cv, c, tau, nu, th, dv), (e, e + d2 * L), (u0, v0), c, dS < 1e-6 * (1.0 + Lc)
 
     def crossing(s_in, s_out):
         for _ in range(40):
@@ -467,7 +562,9 @@ def _tol():
 
 def opts_of(spec):
     return {k: spec[k] for k in ("continuity", "radius", "center_radius", "form", "sweep", "length", "flange", "shift",
-                                 "fillet_flip", "wall_flip", "explicit", "u_degree", "v_degree", "max_spans")
+                                 "fillet_flip", "wall_flip", "explicit", "u_degree", "v_degree", "max_spans",
+                                 "wall_type", "wall_angle", "draft_angle", "draft_vector", "flange_type",
+                                 "parting_angle", "pull_vector")
             if k in spec}
 
 
@@ -486,6 +583,16 @@ class SURFCORE_OT_fillet_flange(bpy.types.Operator):
     bl_idname = "surfcore.fillet_flange"
     bl_label = "Fillet Flange"
     bl_options = {'REGISTER', 'UNDO'}
+    wall_type: EnumProperty(name="Type", items=[
+        ("NORMAL", "Normal", "The wall runs along the surface normal through the curve, tilted by Angle"),
+        ("DRAFT", "Draft", "The wall runs along the Draft Vector through the curve, tilted by Draft Angle")],
+        default="NORMAL")
+    wall_angle: FloatProperty(name="Angle", default=0.0, min=-89.0, max=89.0,
+                              description="Tilt of the wall away from the fillet (degrees; Alias: 0)")
+    draft_angle: FloatProperty(name="Draft Angle", default=0.0, min=-89.0, max=89.0,
+                               description="Tilt of the wall from the draft vector, away from the fillet (degrees)")
+    draft_vector: EnumProperty(name="Draft Vector", items=[("X", "X", ""), ("Y", "Y", ""), ("Z", "Z", "")],
+                               default="Z")
     shift: EnumProperty(name="Shift Method", items=[
         ("OFF", "Off", "The fillet where a 90-degree one would touch the wall along the normal through the curve"),
         ("FILLET", "Fillet Only", "The fillet's end over the curve"),
@@ -501,6 +608,15 @@ class SURFCORE_OT_fillet_flange(bpy.types.Operator):
                                  description="Radius of curvature in the middle of the section (Alias: 5 mm)")
     form: FloatProperty(name="Form factor", default=0.5, min=0.1, max=2.0)
     fillet_flip: BoolProperty(name="Fillet Flip", default=False, description="The other side of the curve")
+    flange_type: EnumProperty(name="Type", items=[
+        ("SWEEP", "Sweep angle", "The flange leaves the surface at the Sweep Angle"),
+        ("PARTING", "Parting line", "The flange runs along the pull vector tilted by the Draft Angle")],
+        default="SWEEP")
+    parting_angle: FloatProperty(name="Draft Angle", default=0.0, min=-89.0, max=89.0,
+                                 description="Parting line: tilt of the flange from the pull vector toward the wall "
+                                             "(degrees)")
+    pull_vector: EnumProperty(name="Pull Vector", items=[("X", "X", ""), ("Y", "Y", ""), ("Z", "Z", "")], default="Z",
+                              description="Parting line pull direction (Alias without a picked vector: Z)")
     sweep: FloatProperty(name="Sweep Angle", default=90.0, min=1.0, max=179.0)
     flange: BoolProperty(name="Create Flange", default=True)
     length: FloatProperty(name="Length", default=0.01, min=0.0, unit='LENGTH', description="Alias: 10 mm")
@@ -519,6 +635,12 @@ class SURFCORE_OT_fillet_flange(bpy.types.Operator):
     def draw(self, context):
         col = self.layout.column()
         col.label(text="Wall")
+        col.prop(self, "wall_type")
+        if self.wall_type == "DRAFT":
+            col.prop(self, "draft_angle")
+            col.row().prop(self, "draft_vector", expand=True)
+        else:
+            col.prop(self, "wall_angle")
         col.prop(self, "shift")
         col.prop(self, "wall_flip", text="Flip")
         col.label(text="Fillet")
@@ -530,7 +652,12 @@ class SURFCORE_OT_fillet_flange(bpy.types.Operator):
             col.prop(self, "form")
         col.prop(self, "fillet_flip", text="Flip")
         col.label(text="Flange")
-        col.prop(self, "sweep")
+        col.prop(self, "flange_type")
+        if self.flange_type == "PARTING":
+            col.prop(self, "parting_angle")
+            col.row().prop(self, "pull_vector", expand=True)
+        else:
+            col.prop(self, "sweep")
         col.prop(self, "flange")
         if self.flange:
             col.prop(self, "length")
@@ -553,7 +680,10 @@ class SURFCORE_OT_fillet_flange(bpy.types.Operator):
             return {'CANCELLED'}
         opts = {"continuity": self.continuity, "radius": self.radius, "center_radius": self.center_radius,
                 "form": self.form, "sweep": self.sweep, "length": self.length, "flange": self.flange,
-                "shift": self.shift, "fillet_flip": self.fillet_flip, "wall_flip": self.wall_flip}
+                "shift": self.shift, "fillet_flip": self.fillet_flip, "wall_flip": self.wall_flip,
+                "wall_type": self.wall_type, "wall_angle": self.wall_angle, "draft_angle": self.draft_angle,
+                "draft_vector": self.draft_vector, "flange_type": self.flange_type,
+                "parting_angle": self.parting_angle, "pull_vector": self.pull_vector}
         if self.explicit:
             opts.update(explicit=True, u_degree=self.u_degree, v_degree=self.v_degree, max_spans=self.max_spans)
         made, notes = [], []

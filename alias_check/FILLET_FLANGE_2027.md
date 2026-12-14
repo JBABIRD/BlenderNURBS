@@ -78,3 +78,43 @@ middle CVs by least squares of the radial error (within 0.0008 mm of Alias' CVs)
 Alias); G1 Tangent / G2 Curvature sections of other degrees: degree raised exactly or lowered by least squares (not
 compared). Along: Alias' halving with 5 x the position tolerance (0.05 mm): Alias' counts for U 4 and U 5 (also with
 Explicit Control off: 2 spans, before 4), not for U 2 / 3 / 6.
+
+## Wall Angle, Wall Type Draft, shift fallback (Alias 2027.1, 2026-12-14)
+
+Flat bicubic plate 80 x 80 mm (x 0 .. 80, y -310 .. -390, z 0; its normal along -z), curve on surface u = 0.5
+(x = 40, running +y), G1 Circular r 10, Flange+Fillet unless noted. The profile starts on the -x side (t x n) and
+turns toward -z. First CV, fillet end and flange end (x, z):
+- Normal, Angle 0, sweep 90, length 10: (30, 0) (40, -10) (40, -20).
+- Angle 20: (32.997925, 0) (42.997925, -10) (42.997925, -20); Angle 40: (35.336923, 0) (45.336923, -10)
+  (45.336923, -20). The section's shape is unchanged; the ball (centre contact + r n) touches the wall tilted by
+  the angle away from the fillet: contact r (1 - sin a) / cos a from the curve (7.0021, 4.6631).
+- Angle 20, sweep 60, length 20: (29.463747, 0) (38.124001, -5) (48.124001, -22.320508): the flange's end lies on
+  the tilted wall (40 + 22.3205 tan 20). Fillet Only: (33.159597, 0) (41.819851, -5) (51.819851, -22.320508): the
+  fillet's end on the wall. Angle -20: (13.215745, 0) (21.875999, -5) (31.875999, -22.320508).
+- Angle 0, sweep 60, length 1: (30.839746, 0) (39.5, -5) (40, -5.866025): no clamp, the flange's end over the curve.
+- Angle 0, sweep 120, length 10: (30, 0) (38.660254, -15) (33.660254, -23.660254): the Off position (ball touching);
+  the flange's end over the curve would put the arc past the wall. Likewise Angle 20 with sweep 90 (the flange's
+  end on the tilted wall would need 2.72 mm; Alias gives the ball touching, 7.0021).
+- Wall Type Draft (Draft Angle, Draft Vector X / Y / Z (default) / View / Picked): Draft Z, Angle 0 equals Normal 0;
+  Draft Z, Angle 20, sweep 60, length 20 equals Normal 20 exactly (the vector's sense does not matter).
+
+Surfcore v0.331.0: these rules (the wall's normal turned by the angle; the shift from the flat profile, the ball for
+G1 Circular; the fallback to Off when the shifted section crosses the wall); all eight cases within 1e-5 mm (smoke
+test). Not compared: Draft on curved surfaces or with X / Y vectors, Wall Flip with an angle, G1 Tangent / G2
+sections with an angle.
+
+## Flange Type Parting line (Alias 2027.1, 2026-12-14)
+
+Options: Draft Angle 0 (replaces Sweep Angle), Create Flange, Length; prompt "Pick input surface curves and parting
+line pull direction vector/plane." Built without picking a vector:
+- Flat plate as above (normal -z), Draft 0: the sweep-90 result (within 1e-6 mm). Draft 10: (28.415442, 0)
+  (38.263519, -8.263519) (40, -18.111597) = sweep 80, the flange's end over the curve.
+- Plate tilted 20 degrees about the curve (z = (x - 40) tan 20, the curve now running -y, the profile on the +x
+  side): first CV (52.83644, 4.672082), fillet end (46.408564, -2.988363), flange end (44.672082, -12.83644). The
+  flange runs along -z tilted 10 degrees toward the wall (not along the normal), i.e. sweep 60 from the plate; the
+  contact 13.660 mm from the curve = sweep-60 Flange+Fillet; the flange's end on the wall along the normal.
+So with no vector picked the pull direction is Z (the view here was a top view, so View cannot be ruled out).
+
+Surfcore v0.331.0: Flange Type Parting line, pull vector X / Y / Z (default Z): per station the sweep is the angle
+from the surface to the pull vector tilted by the draft; both cases within 1e-5 mm (smoke test).
+

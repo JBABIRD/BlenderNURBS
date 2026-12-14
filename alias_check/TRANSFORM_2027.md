@@ -77,6 +77,15 @@ API after each drag.
   (+0.914). So Scale's middle / right buttons scale one view direction, as Non-p Scale's.
 - Non-p Scale: left, diagonal (+100, -100 px): x +1.189 and y +0.808 (both view directions).
 
-Not compared: a perspective projection (the window's projection was not switched), the vertical rate (0.914 and
+Not compared: the vertical rate (0.914 and
 0.808 per 100 px in two drags, against 1.189 horizontally).
+
+Perspective (the same day): a second Perspective window made over the API (`AlWindow().create(AlViewType.Perspective)`,
+camera `Camera#2`, an `AlPerspectiveCamera`; deleted afterwards with `delete_object()`), a line at the origin picked,
+100 px drags:
+- Move: left (diagonal) x +168.554 mm only; middle y only (-140.151); right z only (+139.589): X / Y / Z.
+- Scale: middle and right, 100 px to the right: x, y and z all 1 -> 4.8458 -> 8.6916 (uniform with every button;
+  the rate in this view +3.85 per 100 px).
+- Non-p Scale: left x only, middle y only, right z only.
+- Rotate: left, 100 px: X 10.0 degrees.
 

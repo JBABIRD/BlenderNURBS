@@ -96,7 +96,7 @@ class SURFCORE_OT_history_rebuilds(bpy.types.Operator):
 
 LENGTH_KEYS = ("radius", "length", "distance", "tolerance", "tol", "width", "gap", "pitch", "min_radius",
                "end_radius", "center_radius")
-ANGLE_KEYS = ("angle", "sweep")
+ANGLE_KEYS = ("angle", "sweep", "wall_angle", "draft_angle", "parting_angle")
 INT_KEYS = ("degree", "spans", "max_spans", "min_degree", "along_degree", "degree_along", "degree_across",
             "spans_along", "max_new_spans")
 BOOL_KEYS = ("flip", "edge_accuracy", "theoretical", "create_trim", "single", "periodic")
