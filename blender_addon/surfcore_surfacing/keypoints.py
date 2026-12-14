@@ -4,6 +4,8 @@ with (line ends, polyline corners, arc points, circle centre, rectangle corners 
 rebuilt from them, so a line stays a line and an arc stays an arc.
 
     drag a keypoint        it follows the mouse in the view plane
+    click a keypoint, Tab  type its new position (x y z, or r dx dy dz relative to it); as Alias, the
+                           picked keypoint stays picked, so the next typed position moves it again
     Alt / Ctrl / Ctrl+Alt  grid / point / curve snap while dragging
     Esc / right button     cancel
 
@@ -23,6 +25,35 @@ from mathutils import Vector
 
 KEYPOINT_KINDS = {"LINE", "POLY", "ARC3", "RECT", "KCIRC", "CIRCLE", "ELLIPSE", "ARC2", "ARCTAN", "LTAN", "LPERP",
                   "LPAR", "LANGLE", "LTAN2", "OFFPT", "LINEARC"}
+
+
+ACTIVE_KEY = "sc_keypoint_active"         # scene: [curve name, keypoint index] of the picked keypoint
+
+
+def active_keypoint(context):
+    """(curve, index) of the keypoint picked last, if it still exists."""
+    try:
+        name, i = json.loads(context.scene.get(ACTIVE_KEY) or "null") or (None, None)
+    except (ValueError, TypeError):
+        return None, None
+    ob = bpy.data.objects.get(name) if name else None
+    if ob is None or _cu().INPUT_KEY not in ob or not 0 <= i < len(ob[_cu().INPUT_KEY]) // 3:
+        return None, None
+    return ob, i
+
+
+def set_keypoint(context, ob, i, p):
+    """Move keypoint i of ob to p (world) and rebuild the curve and what uses it."""
+    cu = _cu()
+    flat = list(ob[cu.INPUT_KEY])
+    flat[3 * i: 3 * i + 3] = [float(p[0]), float(p[1]), float(p[2])]
+    ob[cu.INPUT_KEY] = flat
+    cu.rebuild_from_input(ob, cu._Opts(context.scene.surfcore_curve, cu.curve_def(ob).get("kind")))
+    try:
+        from .surftools import update_builds_using
+        update_builds_using(ob.name)
+    except Exception as e:                # history must never break an edit
+        print("Surfcore history:", e)
 
 
 def _cu():
@@ -111,6 +142,7 @@ class SURFCORE_OT_drag_keypoint(bpy.types.Operator):
                                      "its keypoints no longer define it")
             return {'CANCELLED'}
         self.ob, self.i = ob, i
+        context.scene[ACTIVE_KEY] = json.dumps([ob.name, i])       # Alias: the picked keypoint takes typed input
         self.kind = cu.curve_def(ob).get("kind")
         self.input0 = list(ob[cu.INPUT_KEY])
         self.p0 = Vector(keypoints(ob)[i])
@@ -133,15 +165,8 @@ class SURFCORE_OT_drag_keypoint(bpy.types.Operator):
         else:
             w = view3d_utils.region_2d_to_location_3d(region, rv3d, mouse, self.p0)
             p = tuple(self.p0 + (w - self.w0))
-        flat = list(self.input0)
-        flat[3 * self.i: 3 * self.i + 3] = [float(p[0]), float(p[1]), float(p[2])]
-        self.ob[cu.INPUT_KEY] = flat
-        cu.rebuild_from_input(self.ob, cu._Opts(context.scene.surfcore_curve, self.kind))
-        try:
-            from .surftools import update_builds_using
-            update_builds_using(self.ob.name)
-        except Exception as e:                # history must never break an edit
-            print("Surfcore history:", e)
+        self.ob[cu.INPUT_KEY] = list(self.input0)
+        set_keypoint(context, self.ob, self.i, p)
         snap = f"  [{what} snap]" if what else ""
         context.area.header_text_set(f"Drag Keypoints: {self.ob.name} point {self.i + 1} at "
                                      f"{p[0]:.4f} {p[1]:.4f} {p[2]:.4f}{snap}   Esc / right button: cancel")
@@ -162,6 +187,42 @@ class SURFCORE_OT_drag_keypoint(bpy.types.Operator):
         return {'RUNNING_MODAL'}
 
 
+class SURFCORE_OT_keypoint_type(bpy.types.Operator):
+    """Drag Keypoints: type the new position of the picked keypoint (x y z, or r dx dy dz relative to it)"""
+    bl_idname = "surfcore.keypoint_type"
+    bl_label = "Keypoint Position"
+    bl_options = {'UNDO'}
+    text: bpy.props.StringProperty(name="x y z", description="x y z, or r dx dy dz relative to the keypoint")
+
+    def invoke(self, context, event):
+        ob, i = active_keypoint(context)
+        if ob is None:
+            self.report({'INFO'}, "Drag Keypoints: pick a keypoint first, then type its position")
+            return {'CANCELLED'}
+        self.text = ""
+        return context.window_manager.invoke_props_dialog(
+            self, title=f"Drag Keypoints: enter the position of {ob.name} point {i + 1} (x y z)")
+
+    def execute(self, context):
+        from .curves import _parse_point
+        ob, i = active_keypoint(context)
+        if ob is None:
+            self.report({'WARNING'}, "Drag Keypoints: pick a keypoint first")
+            return {'CANCELLED'}
+        if not follows_keypoints(context, ob):
+            self.report({'WARNING'}, f"Drag Keypoints: {ob.name} was changed after it was drawn; "
+                                     "its keypoints no longer define it")
+            return {'CANCELLED'}
+        try:
+            p = _parse_point(self.text, keypoints(ob)[i])
+        except ValueError as e:
+            self.report({'WARNING'}, str(e))
+            return {'CANCELLED'}
+        set_keypoint(context, ob, i, p)
+        self.report({'INFO'}, f"Drag Keypoints: {ob.name} point {i + 1} at {p[0]:.4f} {p[1]:.4f} {p[2]:.4f}")
+        return {'FINISHED'}
+
+
 class SURFCORE_TL_drag_keypoints(bpy.types.WorkSpaceTool):
     bl_space_type = 'VIEW_3D'
     bl_context_mode = 'OBJECT'
@@ -174,14 +235,16 @@ class SURFCORE_TL_drag_keypoints(bpy.types.WorkSpaceTool):
     bl_keymap = tuple(
         [("surfcore.drag_keypoint", {"type": 'LEFTMOUSE', "value": 'PRESS', **m}, None)
          for m in ({}, {"alt": True}, {"ctrl": True}, {"ctrl": True, "alt": True})]
-        + [("surfcore.noop", {"type": 'MIDDLEMOUSE', "value": 'PRESS'}, None),
+        + [("surfcore.keypoint_type", {"type": 'TAB', "value": 'PRESS'}, None),
+           ("surfcore.noop", {"type": 'MIDDLEMOUSE', "value": 'PRESS'}, None),
            ("surfcore.noop", {"type": 'RIGHTMOUSE', "value": 'PRESS'}, None)])
 
     def draw_settings(context, layout, tool):
         layout.prop(context.scene.surfcore_curve, "grid_spacing")
 
 
-PROMPT = "Drag Keypoints: drag a keypoint (circles) of a line, arc, circle or rectangle   Alt: grid  Ctrl: point  Ctrl+Alt: curve"
+PROMPT = ("Drag Keypoints: pick and drag a keypoint (circles), or pick one and Tab to enter its position   "
+          "Alt: grid  Ctrl: point  Ctrl+Alt: curve")
 
 
 def draw_keypoints():
@@ -194,7 +257,8 @@ def draw_keypoints():
         if tool is None or tool.idname != "surfcore.drag_keypoints_tool":
             return
         cu = _cu()
-        rings = []
+        rings, picked = [], []
+        aob, ai = active_keypoint(ctx)
         for ob in keypoint_curves(ctx):
             fixed = _fixed(ob, cu.curve_def(ob).get("kind"))
             for i, p in enumerate(keypoints(ob)):
@@ -204,19 +268,22 @@ def draw_keypoints():
                 if s is None:
                     continue
                 r = 5.0
+                out = picked if (ob == aob and i == ai) else rings
                 for k in range(12):
                     a0, a1 = 2 * math.pi * k / 12, 2 * math.pi * (k + 1) / 12
-                    rings += [(s.x + r * math.cos(a0), s.y + r * math.sin(a0)),
+                    out += [(s.x + r * math.cos(a0), s.y + r * math.sin(a0)),
                               (s.x + r * math.cos(a1), s.y + r * math.sin(a1))]
     except (ReferenceError, ValueError, KeyError, AttributeError):
         return
-    if not rings:
+    if not rings and not picked:
         return
     shader = gpu.shader.from_builtin('UNIFORM_COLOR')
     gpu.state.blend_set('ALPHA')
     gpu.state.line_width_set(2.0)
-    shader.uniform_float("color", (0.4, 0.85, 1.0, 1.0))
-    batch_for_shader(shader, 'LINES', {"pos": rings}).draw(shader)
+    for pts, col in ((rings, (0.4, 0.85, 1.0, 1.0)), (picked, (1.0, 1.0, 1.0, 1.0))):   # Alias: picked = white
+        if pts:
+            shader.uniform_float("color", col)
+            batch_for_shader(shader, 'LINES', {"pos": pts}).draw(shader)
     gpu.state.line_width_set(1.0)
     gpu.state.blend_set('NONE')
 
@@ -226,6 +293,7 @@ _handle = None
 
 def register():
     bpy.utils.register_class(SURFCORE_OT_drag_keypoint)
+    bpy.utils.register_class(SURFCORE_OT_keypoint_type)
     bpy.utils.register_tool(SURFCORE_TL_drag_keypoints, after={"surfcore.blend_edit_tool"}, separator=False, group=False)
     global _handle
     _handle = bpy.types.SpaceView3D.draw_handler_add(draw_keypoints, (), 'WINDOW', 'POST_PIXEL')
@@ -240,4 +308,5 @@ def unregister():
         bpy.utils.unregister_tool(SURFCORE_TL_drag_keypoints)
     except (RuntimeError, ValueError):
         pass
+    bpy.utils.unregister_class(SURFCORE_OT_keypoint_type)
     bpy.utils.unregister_class(SURFCORE_OT_drag_keypoint)

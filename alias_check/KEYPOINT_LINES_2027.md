@@ -109,3 +109,27 @@ Typed points (mm): (0,0) (100,0) (150,50) (150,150) (100,200) (0,250) (-44.72136
 125 CVs. Full CVs and knots: alias_check/LINEARC_2027.json.
 
 Test objects deleted, camera restored, Top window deleted, toolbox closed, Pick > Object active.
+
+## Drag Keypoints (drag) (recorded 2026-12-14, Alias 2027.1)
+
+Prompt "Use mouse to select and drag a keypoint or enter position (x, y, z) (REL):"; after a click on a keypoint
+it reads "... (ABS):" and a typed position moves that keypoint there. The keypoint stays picked: the next typed
+position moves it again (no new click needed). The curve is rebuilt from its keypoints with the tool's options.
+
+Arc (three Point) (0,-400) (40,-370) (80,-400) mm, the middle keypoint typed to (40,-360), then (40,-350)
+(Construction Options > Rational Flags > Curves & Surfaces OFF, Alias' default):
+
+| keypoints | knots | CVs (mm) |
+|---|---|---|
+| (0,-400) (40,-370) (80,-400), 147.4 deg | 0 x7, 2.574 x7 | (0,-400) (5.1248,-382.4291) (19.3612,-368.0759) (40,-362.4287) ... symmetric |
+| (0,-400) (40,-360) (80,-400), 180 deg | 0 x7, 3.1416 x7 | (0,-400) (0,-378.3043) (14.1215,-357.5731) (40,-348.6577) ... |
+| (0,-400) (40,-350) (80,-400), 205.4 deg | 0 x7, 3.5842 x7 | (0,-400) (-5.6271,-374.9907) (7.8384,-347.2123) (40,-334.187) ... |
+
+Degree 6, 1 span, non-rational, the ends kept; the knots run over the sweep in RADIANS also with one span.
+Surfcore (v0.324.0): the same keypoints and knots; inner CVs within 0.16 mm (180 deg) and 0.31 mm (205 deg), the
+known gap of the degree-6 circle fit (section above).
+
+With Rational Flags > Curves & Surfaces ON (the user's preset "User Defined#2" on 2026-12-14) Arc (three Point)
+makes RATIONAL arcs instead: degree 6, 2 spans for 147 and 180 deg, 3 spans for 205 deg, interior knots of
+multiplicity 6 (Bezier pieces), weights 1 / 0.933 / 0.893 / 0.88 ... (13 CVs for 2 spans), and its option box shows
+only Degree (no Spans). The flag was switched off for the table above and back on afterwards.

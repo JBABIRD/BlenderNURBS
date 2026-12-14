@@ -230,7 +230,7 @@ def rebuild_from_input(ob, settings):
             if len(local) == 2:
                 crv = sc.curve_from_cvs(local, 1, "chord")          # preview until the third point
             else:
-                crv = sc.arc_three_points(local[0], local[1], local[2], settings.arc_degree, settings.arc_spans)
+                crv = arc3(sc, local[0], local[1], local[2], settings.arc_degree, settings.arc_spans)
         elif kind == "ELLIPSE":
             crv = sc.ellipse_periodic(local[0], local[1], tuple(d.get("normal", [0.0, 0.0, 1.0])),
                                       settings.ellipse_ratio, 3, 36)
@@ -324,6 +324,23 @@ def _tangent_point(sc, crv, start, nrm, u_click):
     return np.array(sc.curve_eval(crv, u, 0)[0])
 
 
+def arc3(sc, a, b, c, degree, spans):
+    """Keypoint arc from a through b to c. Alias 2027.1 (Drag Keypoints / Arc (three Point), 2026-12-14):
+    the knots run over the sweep in radians, also with one span (the core gives the arc length there)."""
+    deg, knots, pts, w = sc.arc_three_points(tuple(a), tuple(b), tuple(c), degree, spans)
+    if spans == 1 and degree > 1 and knots and knots[-1] > 0.0:
+        A, B, C = (np.asarray(v, float) for v in (a, b, c))
+        ab, ac = B - A, C - A
+        cr = np.cross(ab, ac)
+        den = 2.0 * float(np.dot(cr, cr))
+        if den > 1e-30:
+            ctr = A + (np.cross(cr, ab) * float(np.dot(ac, ac)) + np.cross(ac, cr) * float(np.dot(ab, ab))) / den
+            r = float(np.linalg.norm(A - ctr))
+            if r > 0.0:
+                knots = [k / r for k in knots]
+    return deg, knots, pts, w
+
+
 def _construct(ob, kind, local, d, settings, sc):
     """Keypoint constructions that need a third point or a reference curve. Local space."""
     from . import to_local, to_world
@@ -341,7 +358,7 @@ def _construct(ob, kind, local, d, settings, sc):
         if np.linalg.norm(v) < 1e-12 * max(r, 1e-12):
             v = -w
         mid = c + _unit(v) * r
-        return sc.arc_three_points(tuple(s_), tuple(mid), tuple(e_), settings.arc_degree, settings.arc_spans)
+        return arc3(sc, s_, mid, e_, settings.arc_degree, settings.arc_spans)
     if kind == "ARCTAN":
         crv, u = _ref_curve(ob, 0)
         if crv is None or len(P) < 2:
@@ -361,7 +378,7 @@ def _construct(ob, kind, local, d, settings, sc):
         if ang < 0:
             ang += 2 * math.pi
         mid = c + abs(rho) * (math.cos(ang / 2) * u1 + math.sin(ang / 2) * t_dir)
-        return sc.arc_three_points(tuple(s_), tuple(mid), tuple(e_), settings.arc_degree, settings.arc_spans)
+        return arc3(sc, s_, mid, e_, settings.arc_degree, settings.arc_spans)
     if kind in ("LTAN", "LPERP"):
         crv, u = _ref_curve(ob, 1)
         if crv is None or len(P) < 2:
@@ -472,7 +489,7 @@ def _concentric_arc(sc, crv, start, end, degree=6, spans=1):
         return sc.circle_open(tuple(c), tuple(s_), tuple(n), degree, spans)
     mid = c + r * (math.cos(phi / 2) * x + math.sin(phi / 2) * y)
     q1 = c + r * (math.cos(phi) * x + math.sin(phi) * y)
-    return sc.arc_three_points(tuple(s_), tuple(mid), tuple(q1), degree, spans)
+    return arc3(sc, s_, mid, q1, degree, spans)
 
 
 def _plane_axes(nrm):

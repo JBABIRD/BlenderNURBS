@@ -771,8 +771,8 @@ SNAP_HINT = "   Alt: grid  Ctrl: point  Ctrl+Alt: curve  Tab: type"
 OTHER_TOOLS = {
     "surfcore.edit_point_tool": "Edit Point: drag an edit point (square) of a curve; the other edit points stay   "
                                 "Alt: grid  Ctrl: point  Ctrl+Alt: curve",
-    "surfcore.drag_keypoints_tool": "Drag Keypoints: drag a keypoint (circles) of a line, arc, circle or "
-                                    "rectangle   Alt: grid  Ctrl: point  Ctrl+Alt: curve",
+    "surfcore.drag_keypoints_tool": "Drag Keypoints: pick and drag a keypoint (circles), or pick one and type "
+                                    "its position (Tab)   Alt: grid  Ctrl: point  Ctrl+Alt: curve",
     "surfcore.sketch_tool": "New Sketch Curve: drag to draw a curve; on release it is fitted "
                             "(tool settings: degree, tolerance, maximum spans)",
     "surfcore.pick_tool": "Pick: click picks, Ctrl+click adds, drag a box; Alt+Shift+C / O: controls on / off",
