@@ -7708,9 +7708,10 @@ def t_tool_continuity_check():
         mod, name = idn.split(".")
         op = getattr(getattr(bpy.ops, mod), name, None)
         props = op.get_rna_type().properties if op is not None else {}
-        if "continuity_check" not in props or props["continuity_check"].default:
+        if "continuity_check" not in props or props["continuity_check"].default != (idn in chk.DEFAULT_ON):
             missing.append(idn)
-    check("Continuity Check option on the %d surface tools, off by default" % len(chk.TOOLS), not missing, missing)
+    check("Continuity Check option on the %d surface tools, off by default (Revolve on, as Alias)" % len(chk.TOOLS),
+          not missing and "surfcore.revolve" in chk.DEFAULT_ON, missing)
 
     def plate(name, f):
         pts = [tuple(c * k for c in f(i / 3, j / 3)) for i in range(4) for j in range(4)]

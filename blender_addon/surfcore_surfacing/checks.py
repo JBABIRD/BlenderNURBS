@@ -6,7 +6,7 @@ import json
 
 import bpy
 
-# operator -> Alias' pref (all off by default; Revolve's mo_revolve_cont_check is on and is not wrapped here)
+# operator -> Alias' pref (off by default, except the tools of DEFAULT_ON)
 TOOLS = {
     "surfcore.bridge_fillet": "mo_bridge_fillet_continuity_check",
     "surfcore.draft": "mo_draft_continuity_check",
@@ -19,7 +19,9 @@ TOOLS = {
     "surfcore.square": "mo_square_continuity_check",
     "surfcore.symmetric_fillet_line": "mo_symmetric_fillet_continuity_check",
     "surfcore.tube_flange": "mo_tube_continuity_check",
+    "surfcore.revolve": "mo_revolve_cont_check",
 }
+DEFAULT_ON = {"surfcore.revolve"}             # Alias' pref on: reported only where the result meets an input surface
 _CONT_PROPS = ("continuity", "continuity_a", "continuity_b", "edge_continuity", "section", "continuity_type",
                "cont_a", "cont_b", "start_continuity", "end_continuity")
 MAX_NEW = 8
@@ -93,10 +95,12 @@ def wrap(cls):
     ann = dict(cls.__dict__.get("__annotations__", {}))
     if "continuity_check" in ann:
         return cls
+    on = idname in DEFAULT_ON
     ann["continuity_check"] = bpy.props.BoolProperty(
-        name="Continuity Check", default=False,
-        description=f"After building, a continuity locator along the new surfaces' edges where they meet other "
-                    f"surfaces (G2 when the tool asks for curvature, else G1; Alias' pref {TOOLS[idname]}: off)")
+        name="Continuity Check", default=on,
+        description=f"After building, a continuity locator along the new surfaces' edges where they meet the tool's "
+                    f"input surfaces (G2 when the tool asks for curvature, else G1; Alias' pref {TOOLS[idname]}: "
+                    f"{'on' if on else 'off'})")
     cls.__annotations__ = ann
     own_draw = cls.__dict__.get("draw")
     if own_draw is not None:
@@ -116,8 +120,9 @@ def wrap(cls):
             new = [o for o in bpy.data.objects if o.name not in before and "sc_surface" in o
                    and not o.get("sc_display")]
             sums = run(self, context, new)
-            self.report({'INFO'}, "Continuity Check: " + ("; ".join(sums) if sums else
-                                                           "the new surfaces meet no other surface"))
+            if sums or not on:
+                self.report({'INFO'}, "Continuity Check: " + ("; ".join(sums) if sums else
+                                                               "the new surfaces meet no input surface"))
         return r
 
     execute.__doc__ = orig.__doc__
