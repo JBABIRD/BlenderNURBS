@@ -335,6 +335,36 @@ def halving_spans(fit_err, tol, max_spans):
         inner = sorted(new)
 
 
+def _opt_vector(opts, dir_key, axis_key):
+    """A draft / pull vector of the options: an explicit direction (View or Picked, resolved by the operator), else
+    the axis X / Y / Z (Z by default)."""
+    d = opts.get(dir_key)
+    if d is not None:
+        v = np.asarray(d, dtype=np.float64)
+        n = float(np.linalg.norm(v))
+        if n > 1e-12:
+            return v / n
+    return np.array({"X": (1.0, 0.0, 0.0), "Y": (0.0, 1.0, 0.0)}.get(opts.get(axis_key, "Z"), (0.0, 0.0, 1.0)))
+
+
+VECTOR_ITEMS = [("X", "X", ""), ("Y", "Y", ""), ("Z", "Z", ""),
+                ("VIEW", "View", "The view direction when the tool ran (toward the eye)"),
+                ("PICKED", "Picked", "A construction vector (its name in Picked Vector)")]
+
+
+def resolve_vector(op, context, choice):
+    """The direction of a View / Picked vector option (None for X / Y / Z). Raises ValueError for a missing vector."""
+    if choice == "VIEW":
+        from .curveedit import view_axis
+        return [float(x) for x in view_axis(op, context)]
+    if choice == "PICKED":
+        vo = bpy.data.objects.get(op.picked_vector)
+        if vo is None or vo.get("sc_construction") != "VECTOR":
+            raise ValueError("Picked: type the name of a construction vector in Picked Vector")
+        return [float(x) for x in vo.matrix_world.col[2][:3]]
+    return None
+
+
 def fillet_flange(sc, S, crv, opts, tol, stations=81):
     """Fillet Flange along the curve `crv` (CurveT, lying on surface S). opts: continuity (G1_CIRCULAR /
     G1_TANGENT / G2_CURVATURE), radius, center_radius, form, sweep (degrees), length, flange (bool), shift (OFF /
@@ -351,12 +381,10 @@ def fillet_flange(sc, S, crv, opts, tol, stations=81):
     wall_angle = math.radians(float(opts.get("draft_angle" if wall_type == "DRAFT" else "wall_angle", 0.0)))
     draft_vec = None
     if wall_type == "DRAFT":
-        draft_vec = np.array({"X": (1.0, 0.0, 0.0), "Y": (0.0, 1.0, 0.0)}.get(opts.get("draft_vector", "Z"),
-                                                                             (0.0, 0.0, 1.0)))
+        draft_vec = _opt_vector(opts, "draft_dir", "draft_vector")
     pull_vec = None                             # Flange Type Parting line: pull vector and draft angle
     if opts.get("flange_type", "SWEEP") == "PARTING":
-        pull_vec = np.array({"X": (1.0, 0.0, 0.0), "Y": (0.0, 1.0, 0.0)}.get(opts.get("pull_vector", "Z"),
-                                                                            (0.0, 0.0, 1.0)))
+        pull_vec = _opt_vector(opts, "pull_dir", "pull_vector")
     part_draft = math.radians(float(opts.get("parting_angle", 0.0)))
     tube = bool(opts.get("tube"))
     explicit = bool(opts.get("explicit"))       # Explicit Control: degrees along (U) and across (V), Max Spans
@@ -634,8 +662,10 @@ class SURFCORE_OT_fillet_flange(bpy.types.Operator):
                               description="Tilt of the wall away from the fillet (degrees; Alias: 0)")
     draft_angle: FloatProperty(name="Draft Angle", default=0.0, min=-89.0, max=89.0,
                                description="Tilt of the wall from the draft vector, away from the fillet (degrees)")
-    draft_vector: EnumProperty(name="Draft Vector", items=[("X", "X", ""), ("Y", "Y", ""), ("Z", "Z", "")],
-                               default="Z")
+    draft_vector: EnumProperty(name="Draft Vector", items=VECTOR_ITEMS, default="Z")
+    picked_vector: bpy.props.StringProperty(name="Picked Vector",
+                                            description="Draft / Pull Vector Picked: the name of a construction vector")
+    sc_view: bpy.props.FloatVectorProperty(size=3, default=(0.0, 0.0, 0.0), options={'HIDDEN', 'SKIP_SAVE'})
     shift: EnumProperty(name="Shift Method", items=[
         ("OFF", "Off", "The fillet where a 90-degree one would touch the wall along the normal through the curve"),
         ("FILLET", "Fillet Only", "The fillet's end over the curve"),
@@ -658,7 +688,7 @@ class SURFCORE_OT_fillet_flange(bpy.types.Operator):
     parting_angle: FloatProperty(name="Draft Angle", default=0.0, min=-89.0, max=89.0,
                                  description="Parting line: tilt of the flange from the pull vector toward the wall "
                                              "(degrees)")
-    pull_vector: EnumProperty(name="Pull Vector", items=[("X", "X", ""), ("Y", "Y", ""), ("Z", "Z", "")], default="Z",
+    pull_vector: EnumProperty(name="Pull Vector", items=VECTOR_ITEMS, default="Z",
                               description="Parting line pull direction (Alias without a picked vector: Z)")
     sweep: FloatProperty(name="Sweep Angle", default=90.0, min=1.0, max=179.0)
     flange: BoolProperty(name="Create Flange", default=True)
@@ -686,6 +716,8 @@ class SURFCORE_OT_fillet_flange(bpy.types.Operator):
         if self.wall_type == "DRAFT":
             col.prop(self, "draft_angle")
             col.row().prop(self, "draft_vector", expand=True)
+            if self.draft_vector == "PICKED":
+                col.prop_search(self, "picked_vector", context.scene, "objects")
         else:
             col.prop(self, "wall_angle")
         col.prop(self, "shift")
@@ -703,6 +735,8 @@ class SURFCORE_OT_fillet_flange(bpy.types.Operator):
         if self.flange_type == "PARTING":
             col.prop(self, "parting_angle")
             col.row().prop(self, "pull_vector", expand=True)
+            if self.pull_vector == "PICKED":
+                col.prop_search(self, "picked_vector", context.scene, "objects")
         else:
             col.prop(self, "sweep")
         col.prop(self, "flange")
@@ -735,6 +769,15 @@ class SURFCORE_OT_fillet_flange(bpy.types.Operator):
                 "wall_type": self.wall_type, "wall_angle": self.wall_angle, "draft_angle": self.draft_angle,
                 "draft_vector": self.draft_vector, "flange_type": self.flange_type,
                 "parting_angle": self.parting_angle, "pull_vector": self.pull_vector}
+        try:
+            for key, choice, used in (("draft_dir", self.draft_vector, self.wall_type == "DRAFT"),
+                                      ("pull_dir", self.pull_vector, self.flange_type == "PARTING")):
+                v = resolve_vector(self, context, choice) if used else None
+                if v is not None:
+                    opts[key] = v
+        except ValueError as e:
+            self.report({'WARNING'}, f"Fillet Flange: {e}")
+            return {'CANCELLED'}
         if self.modify_range:
             opts.update(range=True, range_start=self.range_start, range_end=self.range_end)
         if self.explicit:
