@@ -1406,6 +1406,63 @@ def offset_chain(curves, d, nrm, tol, restore=True, blend=True, attach=False, mo
     return out
 
 
+def curve_offset_deviation(context, ob, samples=200):
+    """Show Deviation of Curve Offset: for the offset curve `ob` (history OFFSET_CURVE / OFFSET_CHAIN, not a blend
+    piece) the distance of its points from the original, both projected into the offset plane (square to the
+    history's normal), against the offset distance; a deviation locator at the largest difference. Returns the
+    largest difference as text, or None."""
+    import json
+    from .diagnose import deviation_locator
+    from .surfedit import _mm
+    from .surftools import BUILD_KEY
+    sc = _sc()
+    try:
+        spec = json.loads(ob.get(BUILD_KEY, "{}"))
+    except (TypeError, ValueError):
+        return None
+    if spec.get("tool") not in ("OFFSET_CURVE", "OFFSET_CHAIN") or spec.get("kind") == "blend":
+        return None
+    names = spec.get("curves", [])
+    if spec["tool"] == "OFFSET_CHAIN":
+        idx = spec.get("idx") or [0]
+        names = [names[i] for i in idx if 0 <= i < len(names)]
+    srcs = [bpy.data.objects.get(n) for n in names]
+    if not srcs or any(o is None for o in srcs):
+        return None
+    n = np.array(spec.get("normal", (0.0, 0.0, 1.0)), dtype=np.float64)
+    n /= np.linalg.norm(n) or 1.0
+
+    def flat(c):
+        P = np.array(c[2], dtype=np.float64)
+        P = P - np.outer(P @ n, n)
+        return (c[0], list(c[1]), [tuple(map(float, q)) for q in P], c[3])
+    origs = [flat(world(o)) for o in srcs]
+    C = world(ob)
+    k = C[1]
+    ts = np.linspace(float(k[C[0]]), float(k[-C[0] - 1]), samples)
+    Q = np.array([sc.curve_eval(C, float(t), 0)[0] for t in ts], dtype=np.float64)
+    Qf = Q - np.outer(Q @ n, n)
+    d = abs(float(spec.get("distance", 0.0)))
+    dev, near = [], []
+    for q, qf in zip(Q, Qf):
+        best = None
+        for O in origs:
+            _u, c = sc.curve_closest(O, tuple(map(float, qf)))
+            dd = float(np.linalg.norm(np.subtract(c, qf)))
+            if best is None or dd < best[0]:
+                best = (dd, np.array(c, dtype=np.float64))
+        dev.append(abs(best[0] - d))
+        # the mark: from the point to where the exact offset would put it (along the in-plane direction)
+        v = qf - best[1]
+        L = np.linalg.norm(v)
+        near.append(q + (v / L * (d - best[0]) if L > 0 else 0.0))
+    dev = np.array(dev)
+    ext = float(np.linalg.norm(Q.max(0) - Q.min(0)))
+    deviation_locator(context, ob.name + "_deviation", Q, np.array(near), dev, {"max": True, "min": False,
+                                                                             "comb": True}, ext)
+    return f"{ob.name} {_mm(float(dev.max()))}"
+
+
 class SURFCORE_OT_curve_offset(_Edit, bpy.types.Operator):
     """Curve & COS Offset (Alias): a new curve at a distance in the curve's plane, within the deviation
     tolerance with as few spans as the original allows"""
@@ -1472,11 +1529,24 @@ class SURFCORE_OT_curve_offset(_Edit, bpy.types.Operator):
                             description="An offset larger than the curve's radius turns back in a loop: cut the "
                                         "pieces where they cross and leave the loop out (Alias: off; the offset is "
                                         "split at its cusps either way)")
+    show_deviation: BoolProperty(name="Show Deviation", default=False,
+                                 description="After building, a deviation locator on each offset curve: how far its "
+                                             "distance from the original (within the offset plane) differs from the "
+                                             "offset distance (Alias' pref mo_curve_offset_show_deviation: off)")
     sc_view: VIEW_PROP
 
     def execute(self, context):
+        before = set(bpy.data.objects.keys())
         with min_span_length(self.min_span):
-            return self._execute(context)
+            r = self._execute(context)
+        if 'FINISHED' in r and self.show_deviation:
+            out = [txt for ob in bpy.data.objects if ob.name not in before
+                   for txt in [curve_offset_deviation(context, ob)] if txt]
+            if out:
+                self.report({'INFO'}, "Show Deviation: largest " + ", ".join(out))
+            else:
+                self.report({'INFO'}, "Show Deviation: needs Create History (and not on curves on surface)")
+        return r
 
     def _execute(self, context):
         import json
@@ -1563,6 +1633,7 @@ class SURFCORE_OT_curve_offset(_Edit, bpy.types.Operator):
         row.active = self.restore and self.blend
         row.prop(self, "blend_continuity", expand=True)
         lay.prop(self, "history")
+        lay.prop(self, "show_deviation")
 
     def _deg(self):
         """The degree passed on: Explicit as given, Min as a negative number (offset_curve)."""
