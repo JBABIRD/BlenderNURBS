@@ -30,7 +30,7 @@ import math
 
 import bpy
 import numpy as np
-from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty
+from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty, StringProperty
 
 EDGES = ("U0", "U1", "V0", "V1")
 OPPOSITE = {"U0": "U1", "U1": "U0", "V0": "V1", "V1": "V0"}
@@ -549,6 +549,18 @@ class SURFCORE_OT_ball_corner(bpy.types.Operator):
     spans_sides: IntProperty(name="Sides Spans", default=1, min=1, max=30, description="Spans along the sides (Alias: 1)")
     deg_pivot: IntProperty(name="Pivot Degree", default=3, min=1, max=9,
                            description="Degree from side to side (Alias: 3)")
+    continuity_check: BoolProperty(name="Continuity Check", default=False,
+                                   description="Continuity locators along the edges between the inputs and the corner "
+                                               "surface (Alias' pref mo_ballcorner_continuity_check: off)")
+    show_helpers: BoolProperty(name="Show Helper Curves", default=False,
+                               description="The curves the corner is built from: its four edges (Alias' pref "
+                                           "mo_ballcorner_show_helpers: off)")
+    auto_update: BoolProperty(name="Auto Update", default=True,
+                              description="Changed options rebuild at once; off: only when Update is pressed (Alias' "
+                                          "pref mo_ballcorner_auto_recalc: on)")
+    update: BoolProperty(name="Update", default=False, options={'SKIP_SAVE'},
+                         description="Apply the changed options (with Auto Update off)")
+    sc_applied: StringProperty(options={'HIDDEN', 'SKIP_SAVE'})
     spans_pivot: IntProperty(name="Pivot Spans", default=1, min=1, max=30,
                              description="Spans from side to side (Alias: 1)")
 
@@ -568,12 +580,47 @@ class SURFCORE_OT_ball_corner(bpy.types.Operator):
             lay.prop(self, "max_spans")
         lay.prop(self, "trim")
         lay.prop(self, "build_surface")
+        lay.prop(self, "continuity_check")
+        lay.prop(self, "show_helpers")
+        row = lay.row()
+        row.prop(self, "auto_update")
+        if not self.auto_update:
+            row.prop(self, "update", toggle=True)
         lay.prop(self, "explicit_control")
         if self.explicit_control:
             for p in ("deg_sides", "spans_sides", "deg_pivot", "spans_pivot"):
                 lay.prop(self, p)
 
+    OPTIONS = ("lock", "start_ratio", "end_ratio", "continuity", "max_spans", "trim", "build_surface",
+               "explicit_control", "deg_sides", "spans_sides", "deg_pivot", "spans_pivot", "continuity_check",
+               "show_helpers")
+
     def execute(self, context):
+        now = {k: getattr(self, k) for k in self.OPTIONS}
+        hold = None
+        if not self.auto_update and not self.update and self.sc_applied:
+            try:
+                hold = json.loads(self.sc_applied)
+            except ValueError:
+                hold = None
+        if hold:
+            for k, v in hold.items():
+                if k in now:
+                    setattr(self, k, v)
+        try:
+            res = self._execute(context)
+        finally:
+            if hold:
+                for k, v in now.items():
+                    setattr(self, k, v)
+        if not hold:
+            self.sc_applied = json.dumps({k: getattr(self, k) for k in self.OPTIONS})
+        self.update = False
+        if hold:
+            self.report({'INFO'}, "Ball Corner: options changed; press Update to apply them (Auto Update off)")
+        return res
+
+    def _execute(self, context):
         from . import create_cage, rebuild_display, remember_selection, sc
         from .surftools import BUILD_KEY, _input_surfaces, record_retrim, retrim_inputs, surface_world
         context.view_layer.update()
@@ -609,10 +656,27 @@ class SURFCORE_OT_ball_corner(bpy.types.Operator):
             remember_selection(context.view_layer)
             self.report({'INFO'}, "Ball Corner: the hole is cut, no surface built (Build Surface off)")
             return {'FINISHED'}
+        extra = []
+        if self.show_helpers:                   # Alias' Show Helper Curves: the four edges the corner is built from
+            from .curveedit import new_curve
+            from .edges import edge_curve
+            W = surface_world(ob.name)
+            for e in ("U0", "V0", "U1", "V1"):
+                c = new_curve(context, f"{ob.name}_helper", edge_curve(W, e))
+                c["sc_helper"] = ob.name
+                extra.append(c)
+        if self.continuity_check:               # Alias' Continuity Check: locators along the corner's edges
+            from .diagnose import continuity_locator
+            summary = continuity_locator(context, [ob] + list(ss), "G2" if self.continuity == "CURVATURE" else "G1",
+                                         only=ob.name)
+            if summary:
+                note += f"; continuity: {summary}"
+        for o in context.selected_objects:
+            o.select_set(False)
         ob.select_set(True)
         context.view_layer.objects.active = ob
         remember_selection(context.view_layer)
-        self.report({'INFO'}, f"Ball Corner: {note}")
+        self.report({'INFO'}, f"Ball Corner: {note}" + (f"; {len(extra)} helper curves" if extra else ""))
         return {'FINISHED'}
 
 

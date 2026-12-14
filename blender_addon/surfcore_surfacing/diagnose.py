@@ -1077,66 +1077,82 @@ class SURFCORE_OT_surface_continuity(bpy.types.Operator):
     def execute(self, context):
         from . import is_surface
         from .prompts import _picked_inputs
-        scene = context.scene
         obs = [o for o in _picked_inputs(context) if is_surface(o)]
         if len(obs) < 2:
             self.report({'INFO'}, "Surface Continuity: pick the surfaces that meet (2 or more)")
             return {'CANCELLED'}
-        faces = {o.name: face_of(o) for o in obs}
-        near = max(50 * scene.surfcore_tol_position, 0.5 / _mm(scene))
-        want = LEVELS.index(self.find) + 1
-        mm = _mm(scene)
-        dots, tags, segs, seg_cols = [], [], [], []
-        edges, worst = 0, 3
-        for i, a in enumerate(obs):
-            for b in obs[i + 1:]:
-                best = None
-                for x, y in ((a, b), (b, a)):
-                    Sx, lx = faces[x.name]
-                    runs = []
-                    for uvs in boundary_uv(Sx, lx, self.spacing, SURF_CHECKS):
-                        runs += match_runs(Sx, uvs, faces[y.name], near)
-                    n = sum(len(r) for r in runs)
-                    if runs and (best is None or n > best[0]):
-                        best = (n, x, y, runs)
-                if best is None:
-                    continue
-                _n, x, y, runs = best
-                for run in runs:
-                    edges += 1
-                    lv = [_level(r[2], r[3], r[6], scene) for r in run]
-                    for r, l in zip(run, lv):
-                        dots.append([_r(r[0]), list(_colour(l, want))])
-                    elev = min(lv)
-                    worst = min(worst, elev)
-                    P = np.array([r[0] for r in run])
-                    mid = run[len(run) // 2][0]
-                    if self.edge_labels:
-                        tags.append([_r(mid), ("gap" if elev == 0 else LEVELS[elev - 1]) + f"  {x.name} / {y.name}"])
-                    q = {"G0": 2, "G1": 3, "G2": 6}[self.find]
-                    vals = np.array([r[q] for r in run])
-                    k = int(np.argmax(vals))
-                    if self.max_labels:
-                        txt = {"G0": f"{vals[k] * mm:.4f} mm", "G1": f"{vals[k]:.4f} deg",
-                               "G2": f"{vals[k] * 100:.3f} %"}[self.find]
-                        tags.append([_r(run[k][0]), f"max {txt}"])
-                    if self.comb and vals.max() > 0:
-                        sc_ = 0.1 * _length(P) / vals.max()
-                        tips = [np.array(r[0]) + np.array(r[7]) * v * sc_ for r, v in zip(run, vals)]
-                        segs += [[_r(r[0]), _r(t)] for r, t in zip(run, tips)]
-                        segs += [[_r(t0), _r(t1)] for t0, t1 in zip(tips[:-1], tips[1:])]
-        if not edges:
+        summary = continuity_locator(context, obs, self.find, self.spacing, self.persistence, self.max_labels,
+                                     self.edge_labels, self.comb)
+        if summary is None:
             self.report({'INFO'}, "Surface Continuity: the picked surfaces do not meet")
             return {'CANCELLED'}
-        anchor = dots[0][0]
-        res = "gap" if worst == 0 else LEVELS[worst - 1]
-        summary = f"{edges} edge{'s' if edges != 1 else ''}, lowest {res} (asked {self.find})"
-        new_locator(context, "CONTINUITY", "surface_continuity",
-                    {"pts": [anchor], "label": "", "summary": summary, "dots": dots, "tags": tags,
-                     "segs": segs, "seg_color": list(COMB), "find": self.find, "lowest": res},
-                    transient=not self.persistence)
         self.report({'INFO'}, f"Surface Continuity: {summary}")
         return {'FINISHED'}
+
+
+def continuity_locator(context, obs, find="G2", spacing="SPAN", persistence=True, max_labels=False,
+                       edge_labels=False, comb=False, only=None):
+    """Surface Continuity's locator for the surfaces obs (only: just the pairs with this one, as a tool's
+    Continuity Check). Returns its summary, or None where no two meet."""
+    scene = context.scene
+    faces = {o.name: face_of(o) for o in obs}
+    near = max(50 * scene.surfcore_tol_position, 0.5 / _mm(scene))
+    want = LEVELS.index(find) + 1
+    mm = _mm(scene)
+    dots, tags, segs, seg_cols = [], [], [], []
+    edges, worst = 0, 3
+    for i, a in enumerate(obs):
+        for b in obs[i + 1:]:
+            if only is not None and only not in (a.name, b.name):
+                continue
+            best = None
+            order = ((a, b), (b, a)) if only is None else (((a, b),) if a.name == only else ((b, a),))
+            for x, y in order:                  # a tool's check: along the new surface's own edges
+                Sx, lx = faces[x.name]
+                runs = []
+                for uvs in boundary_uv(Sx, lx, spacing, SURF_CHECKS):
+                    runs += match_runs(Sx, uvs, faces[y.name], near)
+                if only is not None:            # the end of a neighbouring edge passing close by is no shared edge
+                    runs = [r for r in runs if len(r) >= 3]
+                n = sum(len(r) for r in runs)
+                if runs and (best is None or n > best[0]):
+                    best = (n, x, y, runs)
+            if best is None:
+                continue
+            _n, x, y, runs = best
+            for run in runs:
+                edges += 1
+                lv = [_level(r[2], r[3], r[6], scene) for r in run]
+                for r, l in zip(run, lv):
+                    dots.append([_r(r[0]), list(_colour(l, want))])
+                elev = min(lv)
+                worst = min(worst, elev)
+                P = np.array([r[0] for r in run])
+                mid = run[len(run) // 2][0]
+                if edge_labels:
+                    tags.append([_r(mid), ("gap" if elev == 0 else LEVELS[elev - 1]) + f"  {x.name} / {y.name}"])
+                q = {"G0": 2, "G1": 3, "G2": 6}[find]
+                vals = np.array([r[q] for r in run])
+                k = int(np.argmax(vals))
+                if max_labels:
+                    txt = {"G0": f"{vals[k] * mm:.4f} mm", "G1": f"{vals[k]:.4f} deg",
+                           "G2": f"{vals[k] * 100:.3f} %"}[find]
+                    tags.append([_r(run[k][0]), f"max {txt}"])
+                if comb and vals.max() > 0:
+                    sc_ = 0.1 * _length(P) / vals.max()
+                    tips = [np.array(r[0]) + np.array(r[7]) * v * sc_ for r, v in zip(run, vals)]
+                    segs += [[_r(r[0]), _r(t)] for r, t in zip(run, tips)]
+                    segs += [[_r(t0), _r(t1)] for t0, t1 in zip(tips[:-1], tips[1:])]
+    if not edges:
+        return None
+    anchor = dots[0][0]
+    res = "gap" if worst == 0 else LEVELS[worst - 1]
+    summary = f"{edges} edge{'s' if edges != 1 else ''}, lowest {res} (asked {find})"
+    new_locator(context, "CONTINUITY", "surface_continuity",
+                {"pts": [anchor], "label": "", "summary": summary, "dots": dots, "tags": tags,
+                 "segs": segs, "seg_color": list(COMB), "find": find, "lowest": res},
+                transient=not persistence)
+    return summary
 
 
 def _end_frame(crv, end):
