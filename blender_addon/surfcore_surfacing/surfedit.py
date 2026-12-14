@@ -1897,9 +1897,32 @@ class SURFCORE_OT_smooth_hull(_SEdit, bpy.types.Operator):
                                           "they are relaxed along the edge, the corners stay")
     keep_originals: BoolProperty(name="Keep Originals", default=False,
                                  description="The smoothed surface is a new one; the original stays (Alias option)")
+    edge_influence: FloatProperty(name="Edge Influence", default=0.0, min=0.0, max=1.0,
+                                  description="With Fixed Edges: 0 smooths only the inside; 1 gives the surface made "
+                                              "from the four edges alone (as Square on the original's edges); between, "
+                                              "a blend (Alias' pref mo_vsrsmooth_edge_influence 0)")
+    undo: FloatProperty(name="Undo", default=1.0, min=0.0, max=1.0,
+                        description="Blend between the result (1) and the original (0) (Alias' pref "
+                                    "mo_vsrsmooth_partial_undo 1)")
+    check_deviation: BoolProperty(name="Check Deviation", default=True,
+                                  description="Report the largest deviation between the original and the result "
+                                              "(Alias' pref mo_vsrsmooth_deviation: on)")
+    proxy_display: BoolProperty(name="Proxy Display", default=True,
+                                description="The original hull drawn in green (Alias' pref mo_vsrsmooth_proxy_display: "
+                                            "on)")
+
+    def draw(self, context):
+        lay = self.layout
+        for p in ("factor", "iterations", "undo", "smooth_u", "smooth_v", "fixed_edges"):
+            lay.prop(self, p)
+        row = lay.row()
+        row.enabled = self.fixed_edges
+        row.prop(self, "edge_influence")
+        for p in ("check_deviation", "proxy_display", "keep_originals"):
+            lay.prop(self, p)
 
     def execute(self, context):
-        made = []
+        made, olds, devs = [], [], []
         if not (self.smooth_u or self.smooth_v):
             self.report({'INFO'}, "Smooth: switch on Smooth U or Smooth V")
             return {'CANCELLED'}
@@ -1930,14 +1953,44 @@ class SURFCORE_OT_smooth_hull(_SEdit, bpy.types.Operator):
 
         def fn(o):
             s = sworld(o)
-            H = _hull(s)
+            H0 = _hull(s)
+            H = H0
             for _ in range(self.iterations):
                 H = H + (relax(H) - H) * self.factor
+            if self.fixed_edges and self.edge_influence > 0.0:     # toward the surface from the four edges
+                H = H + (edge_patch(s, H0) - H) * self.edge_influence
+            H = H0 + (H - H0) * self.undo                          # Alias' Undo slider
+            S1 = _with_hull(s, H)
+            olds.append(H0)
+            if self.check_deviation:
+                devs.append(surface_deviation(s, S1))
             if self.keep_originals:
-                made.append(new_surface(context, o.name + "_smooth", _with_hull(s, H), o))
+                made.append(new_surface(context, o.name + "_smooth", S1, o))
             else:
-                replace_surface(o, _with_hull(s, H))
-        return self.each(context, fn)
+                replace_surface(o, S1)
+            if devs:
+                (made[-1] if self.keep_originals else o)["sc_report"] = f"Smooth: maximum deviation is {_mm(devs[-1])}"
+        r = self.each(context, fn)
+        set_proxy(olds if self.proxy_display else [])
+        if devs:
+            self.report({'INFO'}, f"Smooth: maximum deviation is {_mm(max(devs))}")
+        return r
+
+
+def edge_patch(s, H):
+    """The CVs of the surface made from the four edge rows of the hull H alone (a discrete Coons patch at the
+    Greville abscissae: as Square on the edges, for the same structure)."""
+    du, dv, ku, kv, nu, nv = s[:6]
+
+    def grev(k, d, n):
+        g = np.array([sum(k[i + 1:i + d + 1]) / d if d > 0 else k[i] for i in range(n)], dtype=np.float64)
+        return (g - g[0]) / ((g[-1] - g[0]) or 1.0)
+    a = grev(ku, du, nu)[:, None, None]
+    b = grev(kv, dv, nv)[None, :, None]
+    H = np.asarray(H, dtype=np.float64)
+    C = ((1 - a) * H[0][None] + a * H[-1][None] + (1 - b) * H[:, 0][:, None] + b * H[:, -1][:, None]
+         - ((1 - a) * (1 - b) * H[0, 0] + a * (1 - b) * H[-1, 0] + (1 - a) * b * H[0, -1] + a * b * H[-1, -1]))
+    return C
 
 
 def reverse_u(s):
