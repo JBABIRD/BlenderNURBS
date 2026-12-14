@@ -1,15 +1,15 @@
 # Surfcore tool status
 
-Every tool of the Alias-style palette and the foundations, 257 in all, as of **v0.327.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
+Every tool of the Alias-style palette and the foundations, 257 in all, as of **v0.328.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
 
 ![status of all tools](status/summary.svg)
 
 | Scale | Meaning | Tools |
 |---|---|---|
 | 🟢 | Built and checked | 149 |
-| 🟩 | Prototype, smoke-tested | 59 |
+| 🟩 | Prototype, smoke-tested | 61 |
 | 🟨 | Built, not in the catalogue | 0 |
-| 🟧 | Partly built | 48 |
+| 🟧 | Partly built | 46 |
 | 🟥 | Not built | 1 |
 
 157 tools are compared with Alias 2027 (the reference data is in [alias_check](../alias_check)).
@@ -98,7 +98,7 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟩 | Scale |  |  | Move, Rotate, Scale, Non-p Scale (Transform palette; workspace tools since v0.5): the mouse buttons pick the axis as Alias: Move and Non-p Scale in a perspective view left = X, middle = Y, right = Z, in an orthographic view left = free in the view plane, middle = horizontal, ... |
 | 🟩 | Non-p Scale |  |  | Move, Rotate, Scale, Non-p Scale (Transform palette; workspace tools since v0.5): the mouse buttons pick the axis as Alias: Move and Non-p Scale in a perspective view left = X, middle = Y, right = Z, in an orthographic view left = free in the view plane, middle = horizontal, ... |
 | 🟩 | Transform |  |  | Move, Rotate, Scale, Non-p Scale (Transform palette; workspace tools since v0.5): the mouse buttons pick the axis as Alias: Move and Non-p Scale in a perspective view left = X, middle = Y, right = Z, in an orthographic view left = free in the view plane, middle = horizontal, ... |
-| 🟧 | Transform CV |  |  | Query Edit, Transform CV. 2026-12-13, Alias 2027.1: Object Edit > Query Edit (QueryGeometry) prompts "Use [LEFT MOUSE] to edit construction history or [RIGHT MOUSE] to query.": a construction-history tool (left click reopens the tool that built the object, right click queries ... |
+| 🟩 | Transform CV | 0.328.0 |  | Query Edit, Transform CV. 2026-12-13, Alias 2027.1: Object Edit > Query Edit (QueryGeometry) prompts "Use [LEFT MOUSE] to edit construction history or [RIGHT MOUSE] to query.": a construction-history tool (left click reopens the tool that built the object, right click queries ... |
 | 🟢 | Soft Proportional Modification | 0.164.0 | [TRANSFORM_2027.md](../alias_check/TRANSFORM_2027.md) | Transform tools checked against Alias 2027.1 (v0.164.0, alias_check/TRANSFORM_2027.md; smoke test, 9 checks): **typed input** for Move / Rotate / Scale / Non-p Scale (Tab with the tool active, as Alias' prompt line): "x y z" ABS, "r x y z" REL; Move ABS puts each picked ... |
 | 🟢 | Proportional Mod | 0.164.0 | [TRANSFORM_2027.md](../alias_check/TRANSFORM_2027.md) | Transform tools checked against Alias 2027.1 (v0.164.0, alias_check/TRANSFORM_2027.md; smoke test, 9 checks): **typed input** for Move / Rotate / Scale / Non-p Scale (Tab with the tool active, as Alias' prompt line): "x y z" ABS, "r x y z" REL; Move ABS puts each picked ... |
 | 🟢 | Move CV Normal | 0.164.0 | [TRANSFORM_2027.md](../alias_check/TRANSFORM_2027.md) | Transform tools checked against Alias 2027.1 (v0.164.0, alias_check/TRANSFORM_2027.md; smoke test, 9 checks): **typed input** for Move / Rotate / Scale / Non-p Scale (Tab with the tool active, as Alias' prompt line): "x y z" ABS, "r x y z" REL; Move ABS puts each picked ... |
@@ -234,7 +234,7 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟩 | Symmetry Plane Align | 0.258.0 |  | Symmetry Plane Align. v0.258.0 (Alias 2027 help): Project For Position (on, Alias pref mo_symalign_project_bndy 1: the edge nearest the plane put on it and made tangent; off: only the tangent, the edge stays); smoke test, not compared in Alias. |
 | 🟩 | Offset | 0.318.0 | [CLOSE_2027.md](../alias_check/CLOSE_2027.md) | Detach, Insert, Offset, Close, Smooth: each for curves and surfaces. Close for curves compared with Alias 2027.1 in v0.189.0 (alias_check/CLOSE_2027.md): default and Open exact; Preserve Shape exact except the closing span length (rule not found, closing CVs within 2.1 mm). ... |
 | 🟩 | Close | 0.318.0 | [CLOSE_2027.md](../alias_check/CLOSE_2027.md) | Detach, Insert, Offset, Close, Smooth: each for curves and surfaces. Close for curves compared with Alias 2027.1 in v0.189.0 (alias_check/CLOSE_2027.md): default and Open exact; Preserve Shape exact except the closing span length (rule not found, closing CVs within 2.1 mm). ... |
-| 🟧 | Query Edit |  |  | Query Edit, Transform CV. 2026-12-13, Alias 2027.1: Object Edit > Query Edit (QueryGeometry) prompts "Use [LEFT MOUSE] to edit construction history or [RIGHT MOUSE] to query.": a construction-history tool (left click reopens the tool that built the object, right click queries ... |
+| 🟩 | Query Edit | 0.328.0 |  | Query Edit, Transform CV. 2026-12-13, Alias 2027.1: Object Edit > Query Edit (QueryGeometry) prompts "Use [LEFT MOUSE] to edit construction history or [RIGHT MOUSE] to query.": a construction-history tool (left click reopens the tool that built the object, right click queries ... |
 | 🟩 | Smooth | 0.318.0 | [CLOSE_2027.md](../alias_check/CLOSE_2027.md) | Detach, Insert, Offset, Close, Smooth: each for curves and surfaces. Close for curves compared with Alias 2027.1 in v0.189.0 (alias_check/CLOSE_2027.md): default and Open exact; Preserve Shape exact except the closing span length (rule not found, closing CVs within 2.1 mm). ... |
 | 🟩 | Patch Precision | 0.320.0 |  | Isoparm display and Patch Precision (v0.147.0, isoparms.py; palette Settings > Show Isoparms, Object Edit > Patch Precision; Alias' tool clip: "Increases or decreases the number of descriptive isoparametric curves drawn on the picked surface"): with Show Isoparms on, every ... |
 | 🟩 | Twist Rig | 0.149.0 |  | Twist Rig / Bend Rig (v0.149.0, rigs.py, palette Object Edit; Alias' tool clips: "Twists a surface or collection of surfaces about a single axis curve", "Bends selected geometry to conform to a curve that you create", the axis "the X, Y, or Z axis through the middle of the ... |

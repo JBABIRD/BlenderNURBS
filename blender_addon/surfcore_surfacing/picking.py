@@ -1334,7 +1334,9 @@ class SURFCORE_OT_center_pivot(bpy.types.Operator):
 
 
 class SURFCORE_OT_query_edit(bpy.types.Operator):
-    """Query and edit: show a surface's degree, spans and control points; edit one picked control point exactly"""
+    """Query Edit (Alias): an object with construction history opens the tool it was built with (its options, or
+    the manipulators of Variable Surface Offset and variable Surface Fillet) and is rebuilt when they change; other
+    surfaces show their degree, spans and control points (edit one picked control point exactly)"""
     bl_idname = "surfcore.query_edit"
     bl_label = "Query Edit"
     bl_options = {'REGISTER', 'UNDO'}
@@ -1354,6 +1356,11 @@ class SURFCORE_OT_query_edit(bpy.types.Operator):
         return ob, idx
 
     def invoke(self, context, event):
+        from .history import history_spec
+        act = context.active_object
+        if act is not None and act.mode == 'OBJECT' and history_spec(act) is not None:
+            # Alias: a left click on an object with history edits its construction history
+            return bpy.ops.surfcore.history_edit('INVOKE_DEFAULT', target=act.name)
         ob, idx = self._target(context)
         if ob is None:
             self.report({'WARNING'}, "Pick a surface (or one of its control points) first")
