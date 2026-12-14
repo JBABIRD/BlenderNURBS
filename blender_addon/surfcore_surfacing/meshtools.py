@@ -1405,6 +1405,9 @@ class SURFCORE_OT_mesh_collar(bpy.types.Operator):
                            description="Alias' Periodic (off): a closed curve gives a periodic collar, smooth across "
                                        "its seam (off: open with the seam's edges meeting)")
     create_history: BoolProperty(name="Create History", default=True)
+    auto_update: BoolProperty(name="Auto Update", default=True,
+                              description="Alias' Auto Update (on): with history the collar is fitted again when its "
+                                          "mesh changes (moved, or edited: on leaving Edit Mode)")
 
     @classmethod
     def poll(cls, context):
@@ -1423,7 +1426,8 @@ class SURFCORE_OT_mesh_collar(bpy.types.Operator):
         made = []
         for c in curves:
             spec = {"tool": "MESHCOLLAR", "curves": [c.name], "surfaces": [], "meshes": [m.name for m in meshes],
-                    "width": self.width, "spans": self.spans, **({"periodic": True} if self.periodic else {})}
+                    "width": self.width, "spans": self.spans, **({"periodic": True} if self.periodic else {}),
+                    **({} if self.auto_update else {"auto_update": False})}
             try:
                 ob = make_or_update(None, spec, c.name + " collar", c.users_collection)
             except ValueError as e:

@@ -2546,7 +2546,26 @@ def builds_using(name):
             sp = json.loads(o[BUILD_KEY])
             if name in sp["curves"] or name in sp.get("surfaces", []) or name == sp.get("bound"):
                 out.append(o)
+            elif name in sp.get("meshes", []) and sp.get("auto_update", True):
+                out.append(o)              # Mesh Collar (Auto Update) / Fit Scan: they follow their meshes
     return out
+
+
+def mesh_inputs_used(names):
+    """The names among `names` that are mesh inputs of builds with history (one pass over the objects)."""
+    names = set(names)
+    used = set()
+    if not names:
+        return used
+    for o in bpy.data.objects:
+        if BUILD_KEY in o and '"meshes"' in o[BUILD_KEY]:
+            try:
+                sp = json.loads(o[BUILD_KEY])
+            except ValueError:
+                continue
+            if sp.get("auto_update", True):
+                used |= names & set(sp.get("meshes", []))
+    return used
 
 
 def update_builds_using(name, force=False):

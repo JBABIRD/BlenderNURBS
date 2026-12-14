@@ -232,6 +232,71 @@ def make_arclen(context, crv, u, curve_name=None):
     return make_on_curve(context, "ARCLEN", crv, u, curve_name)
 
 
+def param_at_length(crv, length):
+    """The parameter where the arc length from the curve's start is `length` (clamped to the curve)."""
+    p, kn = crv[0], crv[1]
+    a, b = float(kn[p]), float(kn[len(kn) - p - 1])
+    total = arc_length(crv)
+    if length <= 0.0:
+        return a
+    if length >= total:
+        return b
+    lo, hi = a, b
+    for _ in range(60):                             # bisection: the length grows with the parameter
+        mid = 0.5 * (lo + hi)
+        if arc_length(crv, a, mid) < length:
+            lo = mid
+        else:
+            hi = mid
+    return 0.5 * (lo + hi)
+
+
+class SURFCORE_OT_locator_arclen_set(bpy.types.Operator):
+    """Arc Length at a typed value (Alias' Arc Length window: Parameter / Arc Length typed): a picked Arc Length
+    locator moves there; a picked curve gets a new Arc Length locator there"""
+    bl_idname = "surfcore.locator_arclen_set"
+    bl_label = "Arc Length at Value"
+    bl_options = {'REGISTER', 'UNDO'}
+    by: EnumProperty(name="By", items=[("PARAMETER", "Parameter", "The curve parameter"),
+                                       ("LENGTH", "Arc Length", "The length from the curve's start")],
+                     default="PARAMETER")
+    parameter: bpy.props.FloatProperty(name="Parameter", default=0.0, precision=4)
+    length: bpy.props.FloatProperty(name="Arc Length", default=0.0, min=0.0, unit='LENGTH', precision=4)
+
+    def execute(self, context):
+        from .curves import is_sc_curve
+        from .curveedit import world
+        jobs = []
+        for o in context.selected_objects:
+            d = json.loads(o[LOC_KEY]) if LOC_KEY in o else None
+            if d and d.get("kind") == "ARCLEN" and d.get("refs") and d["refs"][0]:
+                c = bpy.data.objects.get(d["refs"][0].get("obj", ""))
+                if c is not None:
+                    jobs.append((o, c, d))
+            elif is_sc_curve(o):
+                jobs.append((None, o, None))
+        if not jobs:
+            self.report({'INFO'}, "Arc Length: pick an Arc Length locator or a curve")
+            return {'CANCELLED'}
+        made = []
+        for loc, c, d in jobs:
+            crv = world(c)
+            p_, kn = crv[0], crv[1]
+            a, b = float(kn[p_]), float(kn[len(kn) - p_ - 1])
+            u = (min(max(self.parameter, a), b) if self.by == "PARAMETER" else param_at_length(crv, self.length))
+            if loc is None:
+                made.append(make_arclen(context, crv, u, c.name))
+            else:
+                d["refs"][0]["u"] = float(u)
+                d["pts"], d["label"] = on_curve_data(context.scene, "ARCLEN", crv, u)
+                d["refs"] = d["refs"][:1] + [None] * (len(d["pts"]) - 1)
+                loc[LOC_KEY] = json.dumps(d)
+                loc.location = d["pts"][0]
+                made.append(loc)
+        self.report({'INFO'}, "; ".join(json.loads(o[LOC_KEY])["label"] for o in made))
+        return {'FINISHED'}
+
+
 def _flatten(P, view):
     """Points moved along the unit vector view into the plane through the origin normal to it."""
     P = np.asarray(P, dtype=float).reshape(-1, 3)
@@ -606,6 +671,9 @@ def _locator_tool(kind, idname, desc):
     if kind == "CLOSEST":
         attrs["draw_settings"] = staticmethod(
             lambda context, layout, tool: layout.prop(context.scene, "surfcore_closest_length", expand=True))
+    elif kind == "ARCLEN":
+        attrs["draw_settings"] = staticmethod(
+            lambda context, layout, tool: layout.operator("surfcore.locator_arclen_set", text="Type Parameter / Length"))
     return type("SURFCORE_TL_loc_" + kind.lower(), (bpy.types.WorkSpaceTool,), attrs)
 
 
@@ -1428,7 +1496,8 @@ class SURFCORE_OT_delete_locators(bpy.types.Operator):
         self.report({'INFO'}, f"Delete Locators: {len(obs)} removed")
         return {'FINISHED'}
 
-CLASSES = (SURFCORE_OT_delete_locators, SURFCORE_OT_locator_click, SURFCORE_OT_locator_drag, SURFCORE_OT_minmax_curvature, SURFCORE_OT_mass_properties)
+CLASSES = (SURFCORE_OT_delete_locators, SURFCORE_OT_locator_click, SURFCORE_OT_locator_drag, SURFCORE_OT_minmax_curvature,
+           SURFCORE_OT_mass_properties, SURFCORE_OT_locator_arclen_set)
 _handle = None
 
 

@@ -1536,6 +1536,22 @@ def on_depsgraph_update(scene, depsgraph):
             print(f"surfcore: blend plane update failed: {e!r}")
         finally:
             _busy = False
+    if others and bpy.context.mode != 'EDIT_MESH' and not history.suspended(scene):
+        try:                                  # Mesh Collar / Fit Scan follow their meshes (history)
+            used = surftools.mesh_inputs_used(others)
+        except Exception as e:
+            used = ()
+            print(f"surfcore: mesh input lookup failed: {e!r}")
+        if used:
+            _busy = True
+            try:
+                for n in sorted(used):
+                    try:
+                        surftools.update_builds_using(n)
+                    except Exception as e:
+                        print(f"surfcore: update of the builds using {n!r} failed: {e!r}")
+            finally:
+                _busy = False
     if not changed and not curves:
         return
     _busy = True
