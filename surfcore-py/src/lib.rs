@@ -723,6 +723,22 @@ fn surface_rebuild(surface: SurfT, du: usize, dv: usize, su: usize, sv: usize) -
 fn surface_to_bezier(surface: SurfT) -> PyResult<Vec<SurfT>> {
     Ok(surfcore::ops::surface_to_bezier(&to_surface(surface)?).map_err(err)?.iter().map(from_surface).collect())
 }
+/// Points projected onto a surface along a direction (both ways): (u, v, distance along the line) or None where the
+/// line misses the surface. `guesses`: start parameters (e.g. the closest points), one per point.
+#[pyfunction]
+#[pyo3(signature = (surface, points, direction, guesses=None))]
+fn surface_ray_many(surface: SurfT, points: Vec<P3>, direction: P3, guesses: Option<Vec<(f64, f64)>>) -> PyResult<Vec<Option<(f64, f64, f64)>>> {
+    let s = to_surface(surface)?;
+    let d = v3(direction);
+    Ok(points
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let g = guesses.as_ref().and_then(|g| g.get(i).copied());
+            surfcore::ops::ray_surface(&s, v3(*p), d, g).map(|(u, v, q)| (u, v, q.distance(v3(*p))))
+        })
+        .collect())
+}
 #[pyfunction]
 fn surface_closest(surface: SurfT, point: P3) -> PyResult<(f64, f64, f64)> {
     Ok(surfcore::ops::surface_closest(&to_surface(surface)?, v3(point)))
@@ -1006,6 +1022,7 @@ fn surfcore_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(surface_rebuild, m)?)?;
     m.add_function(wrap_pyfunction!(surface_to_bezier, m)?)?;
     m.add_function(wrap_pyfunction!(surface_closest, m)?)?;
+    m.add_function(wrap_pyfunction!(surface_ray_many, m)?)?;
     m.add_function(wrap_pyfunction!(surface_fillet_variable_stations, m)?)?;
     m.add_function(wrap_pyfunction!(project_curve, m)?)?;
     m.add_function(wrap_pyfunction!(intersect_surfaces, m)?)?;

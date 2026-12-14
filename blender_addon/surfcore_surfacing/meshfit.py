@@ -13,7 +13,7 @@ import json
 import bmesh
 import bpy
 import numpy as np
-from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty
+from bpy.props import BoolProperty, EnumProperty, FloatProperty, FloatVectorProperty, IntProperty, StringProperty
 
 
 def _basis(k, p, ts):
@@ -623,16 +623,33 @@ class SURFCORE_OT_combine_surfaces(bpy.types.Operator):
 
 # --------------------------------------------------------------------------- Fit Scan
 
-def fit_surface_to_points(S, P, smoothing=1e-4, iterations=2, keep_edges=False):
-    """S refitted to the points P (same degrees and knots): parameters from the closest points on S,
-    least squares with a small fairness term; returns (SurfT, largest distance of the points)."""
+def _params_along(sc, S, P, direction):
+    """(u, v, distance) of the points P projected onto S along `direction` (None: the closest points, Alias'
+    Surface Normal); rows of NaN where the line misses the surface."""
+    cl = [sc.surface_closest(S, tuple(map(float, p))) for p in P]
+    if direction is None:
+        return np.array(cl, dtype=np.float64)
+    hits = sc.surface_ray_many(S, [tuple(map(float, p)) for p in P], tuple(map(float, direction)),
+                               [(float(c[0]), float(c[1])) for c in cl])
+    return np.array([h if h is not None else (np.nan, np.nan, np.nan) for h in hits], dtype=np.float64)
+
+
+def fit_surface_to_points(S, P, smoothing=1e-4, iterations=2, keep_edges=False, direction=None):
+    """S refitted to the points P (same degrees and knots): parameters from the closest points on S (or the points
+    projected along `direction`, Alias' Projection Direction), least squares with a small fairness term; returns
+    (SurfT, largest distance of the points, measured the same way)."""
     from .curveedit import basis_matrix
     sc = _sc()
     du, dv, ku, kv, nu, nv, pts, w = S
     Q0 = np.asarray(pts, dtype=np.float64).reshape(nu, nv, 3)
     cur = S
+    P = np.asarray(P, dtype=np.float64)
     for _ in range(iterations):
-        uv = np.array([sc.surface_closest(cur, tuple(p))[:2] for p in P])
+        prm = _params_along(sc, cur, P, direction)
+        ok = ~np.isnan(prm[:, 0])
+        if ok.sum() < nu * nv:
+            break
+        P, uv = P[ok], prm[ok, :2]
         Bu, Bv = basis_matrix(ku, du, uv[:, 0]), basis_matrix(kv, dv, uv[:, 1])
         A = (Bu[:, :, None] * Bv[:, None, :]).reshape(len(P), nu * nv)
         AtA = A.T @ A
@@ -659,8 +676,26 @@ def fit_surface_to_points(S, P, smoothing=1e-4, iterations=2, keep_edges=False):
         else:
             X = np.linalg.solve(M, rhs)
         cur = (du, dv, ku, kv, nu, nv, [tuple(map(float, q)) for q in X], None)
-    dev = max(sc.surface_closest(cur, tuple(p))[2] for p in P)
+    prm = _params_along(sc, cur, P, direction)
+    dev = np.nanmax(prm[:, 2]) if (~np.isnan(prm[:, 2])).any() else 0.0
     return cur, float(dev)
+
+
+def fitscan_build(spec, surfs):
+    """Fit Scan's history (Create Metadata): the fit made again from the original surface and the scan meshes."""
+    sc = _sc()
+    meshes = [bpy.data.objects.get(n) for n in spec.get("meshes", [])]
+    if not surfs or not meshes or any(m is None for m in meshes):
+        raise ValueError("Fit Scan: an input is missing")
+    S = surfs[0]
+    if not spec.get("match", True):
+        S = sc.surface_rebuild(S, *spec["degrees"], *spec["spans"])
+    d = tuple(spec["direction"]) if spec.get("direction") else None
+    P = _points_over(sc, S, _scan_points(meshes, spec.get("max_points", 4000)), spec.get("proximity", 0.0), d)
+    if len(P) < S[4] * S[5]:
+        raise ValueError("Fit Scan: too few scan points over the surface")
+    F, dev = fit_surface_to_points(S, P, spec.get("smoothing", 1e-4), 2, spec.get("keep_edges", False), d)
+    return F, f"Fit Scan: {len(P)} points, largest distance {dev:.6g}"
 
 
 def _scan_points(meshes, max_points):
@@ -675,10 +710,14 @@ def _scan_points(meshes, max_points):
     return P
 
 
-def _points_over(sc, S, P, proximity=0.0):
-    """The scan points that lie over the surface (not past its edges) and, with a proximity limit, within it."""
+def _points_over(sc, S, P, proximity=0.0, direction=None):
+    """The scan points that lie over the surface (not past its edges; along `direction` if given) and, with a
+    proximity limit, within it."""
     du, dv, ku, kv = S[0], S[1], S[2], S[3]
-    cl = np.array([sc.surface_closest(S, tuple(p)) for p in P])
+    cl = _params_along(sc, S, P, direction)
+    if direction is not None:
+        hit = ~np.isnan(cl[:, 0])
+        P, cl = P[hit], cl[hit]
     eps = 1e-6
     keep = ((cl[:, 0] > ku[du] + eps) & (cl[:, 0] < ku[-du - 1] - eps)
             & (cl[:, 1] > kv[dv] + eps) & (cl[:, 1] < kv[-dv - 1] - eps))
@@ -729,18 +768,91 @@ class SURFCORE_OT_fit_scan(bpy.types.Operator):
     smoothing: FloatProperty(name="Fairness", default=1e-4, min=0.0, max=1.0, precision=5)
     keep_edges: BoolProperty(name="Keep Edges", default=False, description="The edge CVs stay (for neighbours)")
     max_points: IntProperty(name="Points used (at most)", default=4000, min=100, max=100000)
+    projection: EnumProperty(name="Projection Direction", default="WINDOW", items=[
+        ("Z", "Z Axis", "Scan points fitted along the world Z axis"),
+        ("Y", "Y Axis", "Scan points fitted along the world Y axis"),
+        ("X", "X Axis", "Scan points fitted along the world X axis"),
+        ("NORMAL", "Surface Normal", "Scan points fitted along the surface normal (their closest points)"),
+        ("WINDOW", "Window Normal", "Scan points fitted along the view direction (Alias' default, pref "
+                                    "mo_fit_scan_direction 4); without a view: Surface Normal")])
+    deviation_check: BoolProperty(name="Deviation Check", default=False,
+                                  description="A locator at the largest distance between the scan and the fitted "
+                                              "surface (Alias' pref mo_fit_scan_deviations: off)")
+    create_metadata: BoolProperty(name="Create Metadata", default=True,
+                                  description="Construction history (with Keep Originals): the fit is made again "
+                                              "when the original surface changes (Alias' pref "
+                                              "mo_fit_scan_create_metadata: on)")
+    show_original: BoolProperty(name="Show Original", default=True,
+                                description="The original surface stays visible next to the fit (with Keep "
+                                            "Originals); off: it is hidden")
+    auto_update: BoolProperty(name="Auto Update", default=False,
+                              description="Changed options refit at once; off: only when Update is pressed (Alias' "
+                                          "pref mo_fit_scan_auto_recalc: off)")
+    update: BoolProperty(name="Update", default=False, options={'SKIP_SAVE'},
+                         description="Apply the changed options (with Auto Update off)")
+    sc_applied: StringProperty(options={'HIDDEN', 'SKIP_SAVE'})
+    sc_view: FloatVectorProperty(size=3, options={'HIDDEN', 'SKIP_SAVE'})
+
+    OPTIONS = ("proximity", "match_surface", "u_degree", "v_degree", "u_spans", "v_spans", "keep_originals",
+               "smoothing", "keep_edges", "max_points", "projection", "deviation_check", "show_original",
+               "create_metadata")
 
     def draw(self, context):
         lay = self.layout
+        lay.prop(self, "projection")
         lay.prop(self, "proximity")
         lay.prop(self, "match_surface")
         if not self.match_surface:
             for p in ("u_degree", "v_degree", "u_spans", "v_spans"):
                 lay.prop(self, p)
-        for p in ("keep_originals", "smoothing", "keep_edges", "max_points"):
+        for p in ("keep_originals", "create_metadata", "show_original", "smoothing", "keep_edges", "max_points",
+                  "deviation_check"):
             lay.prop(self, p)
+        row = lay.row()
+        row.prop(self, "auto_update")
+        if not self.auto_update:
+            row.prop(self, "update", toggle=True)
+
+    def _direction(self, context):
+        """The projection direction (None: closest points); Window Normal: the view direction at the first run."""
+        if self.projection in ("X", "Y", "Z"):
+            return {"X": (1.0, 0.0, 0.0), "Y": (0.0, 1.0, 0.0), "Z": (0.0, 0.0, 1.0)}[self.projection]
+        if self.projection == "WINDOW":
+            rv3d = getattr(context, "region_data", None)
+            if rv3d is not None and getattr(rv3d, "view_rotation", None) is not None and not any(self.sc_view):
+                from mathutils import Vector
+                self.sc_view = tuple(rv3d.view_rotation @ Vector((0.0, 0.0, -1.0)))
+            if any(self.sc_view):
+                return tuple(self.sc_view)
+        return None
 
     def execute(self, context):
+        now = {k: getattr(self, k) for k in self.OPTIONS}
+        hold = None
+        if not self.auto_update and not self.update and self.sc_applied:
+            try:
+                hold = json.loads(self.sc_applied)
+            except ValueError:
+                hold = None
+        if hold:
+            for k, v in hold.items():
+                if k in now:
+                    setattr(self, k, v)
+        try:
+            res = self._execute(context)
+        finally:
+            if hold:
+                for k, v in now.items():
+                    setattr(self, k, v)
+        if not hold:
+            self.sc_applied = json.dumps({k: (list(v) if not isinstance(v, (int, float, str, bool)) else v)
+                                          for k, v in ((k, getattr(self, k)) for k in self.OPTIONS)})
+        self.update = False
+        if hold:
+            self.report({'INFO'}, "Fit Scan: options changed; press Update to apply them (Auto Update off)")
+        return res
+
+    def _execute(self, context):
         from . import remember_selection, surface_tuple
         surfs, meshes = _scan_inputs(context)
         if len(surfs) != 1 or not meshes:
@@ -750,12 +862,30 @@ class SURFCORE_OT_fit_scan(bpy.types.Operator):
         S = surface_tuple(surfs[0], world=True)
         if not self.match_surface:
             S = sc.surface_rebuild(S, self.u_degree, self.v_degree, self.u_spans, self.v_spans)
-        P = _points_over(sc, S, _scan_points(meshes, self.max_points), self.proximity)
+        d = self._direction(context)
+        P = _points_over(sc, S, _scan_points(meshes, self.max_points), self.proximity, d)
         if len(P) < S[4] * S[5]:
             self.report({'WARNING'}, "Fit Scan: too few scan points over the surface")
             return {'CANCELLED'}
-        F, dev = fit_surface_to_points(S, P, self.smoothing, 2, self.keep_edges)
+        F, dev = fit_surface_to_points(S, P, self.smoothing, 2, self.keep_edges, d)
         ob = _store_fit(context, surfs[0], F, self.keep_originals, "_fit")
+        if ob is not surfs[0] and self.create_metadata:
+            from .surftools import BUILD_KEY
+            ob[BUILD_KEY] = json.dumps({
+                "tool": "FITSCAN", "curves": [], "surfaces": [surfs[0].name], "meshes": [m.name for m in meshes],
+                "direction": list(d) if d is not None else None, "proximity": self.proximity,
+                "match": self.match_surface, "degrees": [self.u_degree, self.v_degree],
+                "spans": [self.u_spans, self.v_spans], "smoothing": self.smoothing, "keep_edges": self.keep_edges,
+                "max_points": self.max_points})
+        if ob is not surfs[0] and not self.show_original:
+            for o in [surfs[0]] + list(surfs[0].children):
+                o.hide_set(True)
+        if self.deviation_check:
+            from .diagnose import make_deviation
+            for m in meshes:
+                make_deviation(context, f"{ob.name}_deviation",
+                               {"tool": "MS", "inputs": [m.name, ob.name],
+                                "opts": {"min": False, "max": True, "mean": False, "comb": False}})
         if ob is not surfs[0]:
             for o in context.selected_objects:
                 o.select_set(False)
