@@ -527,7 +527,8 @@ def prepare(cls):
     """Prepare a tool for registration: the Alias start (_prepare), then real-length defaults
     for its length options (units.real_lengths, which must wrap the final invoke/execute)."""
     from .units import real_lengths
-    return _options_box(real_lengths(_prepare(metadata.wrap(cls))))
+    from . import checks
+    return _options_box(real_lengths(_prepare(checks.wrap(metadata.wrap(cls)))))
 
 
 # ---------------------------------------------------------------------------- option box (palette circle)
