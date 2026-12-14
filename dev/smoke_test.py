@@ -7713,6 +7713,31 @@ def t_tool_continuity_check():
     check("Continuity Check option on the %d surface tools, off by default (Revolve on, as Alias)" % len(chk.TOOLS),
           not missing and "surfcore.revolve" in chk.DEFAULT_ON, missing)
 
+    miss = []
+    for idn in chk.INTER:
+        mod, name = idn.split(".")
+        op = getattr(getattr(bpy.ops, mod), name, None)
+        props = op.get_rna_type().properties if op is not None else {}
+        if "inter_continuity_check" not in props or props["inter_continuity_check"].default:
+            miss.append(idn)
+    L = mk("tcc_line", [(0, 9500, 0), (100 / 3, 9500, 0), (200 / 3, 9500, 0), (100, 9500, 0)])
+    seen = {o.name for o in bpy.data.objects}
+    pick([L])
+    r = bpy.ops.surfcore.draft('EXEC_DEFAULT', length=10 * k, angle=10.0, double_sided=True,
+                               inter_continuity_check=True)
+    newd = [o for o in bpy.data.objects if o.name not in seen and not o.get("sc_display")]
+    locs = [o for o in newd if "sc_locator" in o]
+    summ = json.loads(locs[0]["sc_locator"]).get("summary", "") if locs else ""
+    check("Inter Continuity Check on the %d tools (off by default); Double Sided Draft: one locator where its two "
+          "pieces meet (the rulings in line: G1)" % len(chk.INTER), not miss and r == {'FINISHED'} and len(locs) == 1
+          and ("lowest G1" in summ or "lowest G2" in summ), (miss, r, summ))
+    for n in [o.name for o in newd]:
+        o = bpy.data.objects.get(n)
+        if o is not None:
+            for ch in list(o.children):
+                bpy.data.objects.remove(ch)
+            bpy.data.objects.remove(o)
+
     def plate(name, f):
         pts = [tuple(c * k for c in f(i / 3, j / 3)) for i in range(4) for j in range(4)]
         S = (3, 3, [0, 0, 0, 0, 1, 1, 1, 1], [0, 0, 0, 0, 1, 1, 1, 1], 4, 4, pts, None)
