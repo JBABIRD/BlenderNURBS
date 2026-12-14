@@ -403,11 +403,15 @@ def _select_only(context, obs):
     remember_selection(context.view_layer)
 
 
-def convert_locators(context, orig, loop, new_ob):
-    """Show Surface Deviation / Show Edge Deviations (Trim Convert Settings): deviation locators."""
+def convert_locators(context, orig, loop, new_ob, surface=None, edge=None):
+    """Show Surface Deviation / Show Edge Deviations (Trim Convert Settings, or the flags given): deviation
+    locators. Returns their summaries."""
     st = settings(context)
-    if not (st.cv_show_surface_dev or st.cv_show_edge_dev):
-        return
+    surface = st.cv_show_surface_dev if surface is None else surface
+    edge = st.cv_show_edge_dev if edge is None else edge
+    out = []
+    if not (surface or edge):
+        return out
     from . import surface_tuple
     from .diagnose import deviation_locator
     from .surfedit import sworld
@@ -416,25 +420,57 @@ def convert_locators(context, orig, loop, new_ob):
     (u0, u1), (v0, v1) = (N[2][N[0]], N[2][-N[0] - 1]), (N[3][N[1]], N[3][-N[1] - 1])
     lp = [tuple(p[:2]) for p in loop]
     opts = {"max": True, "min": False, "mean": False, "comb": False}
-    if st.cv_show_surface_dev:
+    if surface:
         g = np.linspace(0.0, 1.0, 15)
         P = np.array(sc.surface_eval(N, [(u0 + (u1 - u0) * a, v0 + (v1 - v0) * b) for a in g for b in g])[0])
         res = sc.face_closest_many(S, [lp], [tuple(map(float, q)) for q in P])
         Q, d = np.array([r[2] for r in res]), np.array([r[3] for r in res])
         deviation_locator(context, "trim_convert_surface_deviation", P, Q, d, opts,
                           float(np.linalg.norm(P.max(0) - P.min(0))))
-    if st.cv_show_edge_dev:
-        B = np.array(sc.surface_eval(S, lp + [lp[0]])[0])
-        dense = np.concatenate([np.linspace(a, b, 8, endpoint=False) for a, b in zip(B, B[1:])])
+        out.append(f"surface deviation {float(d.max()) * _mm_per(context):.4g} mm")
+    if edge:
+        worst = 0.0
+        ring = np.array(lp + [lp[0]], dtype=np.float64)        # the boundary densified in uv, then on the surface
+        uvd = np.concatenate([np.linspace(a, b, 64, endpoint=False) for a, b in zip(ring, ring[1:])] + [ring[-1:]])
+        dense = np.array(sc.surface_eval(S, [tuple(map(float, q)) for q in uvd])[0])
+        A_, D_ = dense[:-1], np.diff(dense, axis=0)
+        L2 = np.maximum((D_ * D_).sum(1), 1e-300)
+
+        def foot(q):                                          # closest point on the boundary (on the surface)
+            w = np.clip(((q - A_) * D_).sum(1) / L2, 0.0, 1.0)
+            F = A_ + D_ * w[:, None]
+            i = int(np.argmin(np.linalg.norm(F - q, axis=1)))
+            lo, hi = max(i - 1, 0), min(i + 2, len(uvd) - 1)  # refined over the neighbouring uv segments
+            a0, b0 = float(lo), float(hi)
+
+            def at(x):
+                j = min(int(x), len(uvd) - 2)
+                f = x - j
+                uv_ = uvd[j] * (1 - f) + uvd[j + 1] * f
+                return np.array(sc.surface_eval(S, [tuple(map(float, uv_))])[0][0])
+            for _ in range(40):
+                m1, m2 = a0 + (b0 - a0) / 3, b0 - (b0 - a0) / 3
+                if np.linalg.norm(at(m1) - q) <= np.linalg.norm(at(m2) - q):
+                    b0 = m2
+                else:
+                    a0 = m1
+            return at(0.5 * (a0 + b0))
         t = np.linspace(0.0, 1.0, 25)
         for name, uvs in (("U0", [(u0, v0 + (v1 - v0) * x) for x in t]), ("U1", [(u1, v0 + (v1 - v0) * x) for x in t]),
                           ("V0", [(u0 + (u1 - u0) * x, v0) for x in t]), ("V1", [(u0 + (u1 - u0) * x, v1) for x in t])):
             P = np.array(sc.surface_eval(N, uvs)[0])
-            idx = [int(np.argmin(np.linalg.norm(dense - q, axis=1))) for q in P]
-            Q = dense[idx]
+            Q = np.array([foot(q) for q in P])
             d = np.linalg.norm(P - Q, axis=1)
             deviation_locator(context, f"trim_convert_edge_deviation_{name}", P, Q, d, opts,
                               float(np.linalg.norm(P.max(0) - P.min(0))) or 1.0)
+            worst = max(worst, float(d.max()))
+        out.append(f"edge deviation {worst * _mm_per(context):.4g} mm")
+    return out
+
+
+def _mm_per(context):
+    from .units import mm_per_unit
+    return mm_per_unit(context.scene)
 
 
 # --------------------------------------------------------------------------- the session

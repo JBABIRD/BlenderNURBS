@@ -806,6 +806,14 @@ class SURFCORE_OT_trim_convert(bpy.types.Operator):
     sv: IntProperty(name="Spans V", default=5, min=1, max=100)
     switch_uv: BoolProperty(name="Switch U/V", default=False, description="Swap the new surface's U and V (Alias option)")
     keep: BoolProperty(name="Keep originals", default=True)
+    edge_deviations: BoolProperty(name="Edge Deviations", default=False,
+                                  description="A deviation locator along each converted surface's edges: how far "
+                                              "they lie from the original's trim boundary (Alias' pref "
+                                              "mo_trim_convert_edge_deviations: off)")
+    surface_deviation: BoolProperty(name="Surface Deviation", default=False,
+                                    description="A deviation locator over each converted surface: how far it lies "
+                                                "from the original surface (Alias' pref "
+                                                "mo_trim_convert_surface_deviation: off)")
     shrink: BoolProperty(name="Shrink other regions", default=False,
                          description="Regions without four edges (or with holes): shrink the surface to the region, "
                                      "still trimmed. Off as Alias: those regions are left alone and reported")
@@ -819,7 +827,7 @@ class SURFCORE_OT_trim_convert(bpy.types.Operator):
     def execute(self, context):
         from . import display_child
         from .importing import TRIM_KEY
-        made, shrunk, devs, failed = [], 0, [], []
+        made, shrunk, devs, failed, shown = [], 0, [], [], []
         for ob in picked_surfaces(context):
             if TRIM_KEY not in ob:
                 continue
@@ -829,7 +837,7 @@ class SURFCORE_OT_trim_convert(bpy.types.Operator):
             # gap, Divide) converts each four-sided piece; a region with holes has more than four edges
             from .importing import trim_regions
             regions = trim_regions(loops) if len(loops) > 1 else [(loops[0], [])] if loops else []
-            news = []
+            news, outs = [], []
             for outer, holes in regions:
                 if holes:
                     continue
@@ -838,6 +846,7 @@ class SURFCORE_OT_trim_convert(bpy.types.Operator):
                                              tol=context.scene.surfcore_tol_position if self.auto_spans else None)
                     if r is not None:
                         news.append(r[0])
+                        outs.append(outer)
                         devs.append(r[1])
                 except ValueError as e:
                     self.report({'WARNING'}, f"{ob.name}: {e}")
@@ -850,11 +859,15 @@ class SURFCORE_OT_trim_convert(bpy.types.Operator):
                 continue
             if len(news) < len(regions):
                 failed.append(f"{ob.name} ({len(regions) - len(news)} of {len(regions)} regions)")
-            for new in news:
+            for new, outer in zip(news, outs):
                 if self.switch_uv:
                     from .surftools import _transposed
                     new = _transposed(new)
                 made.append(new_surface(context, ob.name + " converted", new, ob))
+                if self.edge_deviations or self.surface_deviation:
+                    from .trimtool import convert_locators
+                    shown += convert_locators(context, ob, outer, made[-1], surface=self.surface_deviation,
+                                              edge=self.edge_deviations)
             if not self.keep and len(news) == len(regions):
                 d = display_child(ob)
                 if d:
@@ -869,7 +882,8 @@ class SURFCORE_OT_trim_convert(bpy.types.Operator):
             return {'CANCELLED'}
         self.report({'WARNING'} if failed else {'INFO'}, f"Trim Convert: {len(made)} converted{dev_txt}"
                     + (f", {shrunk} not four-sided (shrunk to the trimmed region, still trimmed)" if shrunk else "")
-                    + (f"; not four-sided, not converted: {', '.join(failed)}" if failed else ""))
+                    + (f"; not four-sided, not converted: {', '.join(failed)}" if failed else "")
+                    + (f"; {'; '.join(shown)}" if shown else ""))
         return {'FINISHED'}
 
     def _shrink(self, ob, S, loops):
