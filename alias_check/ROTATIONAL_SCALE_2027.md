@@ -26,3 +26,13 @@ inner CVs 0.10 / 0.25 mm off the ray, so Alias' fit is not exact there; rule not
 Surfcore v0.307.0 (surfedit.refit_curve_transformed / refit_surface_transformed, 20 samples per span): curve within
 0.012 mm, surface within 0.25 mm of Alias' (smoke test). Rational curves and surfaces still move their CVs one by
 one (not compared). Not built: the pivot and second point picked in the view, the scale dragged with the mouse.
+
+## The curve rule found (2026-12-15)
+Fitted against the recorded result: 4 points per span at the middles of its quarters (t = span start + (j + 1/2)
+/ 4 of the span, j = 0..3), transformed, least squares on the curve's own knots with the end CVs on the transformed
+ends: Alias' CVs within 6e-6 mm (the 5 decimals recorded). Other counts / spacings: 5 mid 0.0078, 6 mid 0.0108,
+20 per span with the span ends (Surfcore v0.307) 0.012, Gauss points or ends included worse.
+The surface: not found. Tensor least squares over a grid (2..12 points each way, middles / ends included / Gauss,
+corners fixed or not, edges fitted first with the curve rule), and fits along U then V (or V then U): best 0.058
+mm. Alias' radial edges (straight after the transform) have their inner CVs off the ray only in world y (-0.1037 /
+-0.2507 mm at radius 50 / 60, mirrored on the other edge), so its surface fit couples the edges with the inside.

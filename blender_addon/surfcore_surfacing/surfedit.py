@@ -3806,15 +3806,28 @@ def _plain(w):
     return w is None or all(abs(float(x) - 1.0) < 1e-12 for x in w)
 
 
-def refit_curve_transformed(deg, k, P, fn, per_span=20):
+def refit_curve_transformed(deg, k, P, fn, per_span=None):
     """As Alias' Rotational Scale (alias_check/ROTATIONAL_SCALE_2027.md): the curve's points transformed and the
-    curve fitted to them again on its own knots, the ends kept (CVs moved one by one bend it differently)."""
+    curve fitted to them again on its own knots, the ends kept (CVs moved one by one bend it differently). Alias'
+    rule, exact (2026-12-15: its CVs within 6e-6 mm on the 3-span cubic): 4 points per span at the middles of four
+    equal parts of the span ((j + 1/2) / 4), least squares with the end CVs on the transformed ends. Higher
+    degrees take degree + 1 points per span (one span would otherwise have more unknowns than points)."""
     from .curveedit import basis_matrix
     P = np.asarray(P, dtype=np.float64)
     if not _clamped(list(k), deg) or len(P) <= deg:
         return fn(P)
-    B = basis_matrix(list(k), deg, _span_samples(list(k), deg, per_span))
-    return _fit_ends(B, fn(B @ P))
+    n = per_span or max(4, deg + 1)
+    br = sorted(set(float(x) for x in k[deg:len(k) - deg]))
+    t = np.concatenate([lo + (hi - lo) * (np.arange(n) + 0.5) / n for lo, hi in zip(br, br[1:])])
+    B = basis_matrix(list(k), deg, t)
+    ends = fn(P[[0, -1]])
+    Q = fn(B @ P)
+    c = np.zeros_like(P)
+    c[0], c[-1] = ends[0], ends[1]
+    if len(P) > 2:
+        rhs = Q - np.outer(B[:, 0], c[0]) - np.outer(B[:, -1], c[-1])
+        c[1:-1] = np.linalg.lstsq(B[:, 1:-1], rhs, rcond=None)[0]
+    return c
 
 
 def refit_surface_transformed(S, fn, per_span=20):

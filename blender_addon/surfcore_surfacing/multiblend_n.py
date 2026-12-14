@@ -51,7 +51,7 @@ def _split_half(sc, crv, first, split="PARAMETER"):
     return P
 
 
-def multi_blend_n(sc, masters, w_g1=1e2, w_eq=1e4, w_c1=1.0, w_keep=0.01, w_fair=0.001, samples=80, iterations=6,
+def multi_blend_n(sc, masters, w_g1=1e2, w_eq=1e4, w_c1=1.0, w_keep=0.01, w_fair=None, samples=80, iterations=6,
                   split="PARAMETER", star_height=0.0, star_shift=(0.0, 0.0), star_view=None):
     """masters: [(SurfT, edge)] in loop order (side i ends where side i+1 starts). Returns the
     patches (SurfT list) and the star point. split: Alias' Edge Split Type (PARAMETER / ARC_LENGTH);
@@ -62,6 +62,8 @@ def multi_blend_n(sc, masters, w_g1=1e2, w_eq=1e4, w_c1=1.0, w_keep=0.01, w_fair
     then moves it along the view's horizontal and vertical instead)."""
     from .edges import edge_curve
     n = len(masters)
+    if w_fair is None:      # four sides: opposite seams run straight through the star point and leave the cross
+        w_fair = 0.1 if n == 4 else 0.001     # CVs a free zig-zag (14 deg off G1 with 0.001); more fairing there
     # put the sides in loop order (each starts where the previous one ends, either direction)
     curves = [edge_curve(S, e) for S, e in masters]
     endp = [(np.array(c[2][0]), np.array(c[2][-1])) for c in curves]

@@ -3058,11 +3058,16 @@ class SURFCORE_OT_square(_CurveTool, bpy.types.Operator):
 
 
 class SURFCORE_OT_multi_blend(_CurveTool, bpy.types.Operator):
-    """Multi Blend (Alias, four-sided): the surface filling a hole bounded by four surface edges, tangent (G1)
-    to all four surfaces; pick the four surfaces (the edges facing the hole are used) or their edges
-    (Pick > Edge)"""
+    """Multi Blend (Alias): the surfaces filling a hole bounded by three or more surface edges, tangent (G1) to
+    the surfaces around it: patches around a star point, or with Single Surface one surface for four sides; pick
+    the surfaces (the edges facing the hole are used) or their edges (Pick > Edge)"""
     bl_idname = "surfcore.multi_blend"
     bl_label = "Multi Blend"
+    single_surface: bpy.props.BoolProperty(
+        name="Single Surface", default=False,
+        description="Four sides: one surface filling the hole; off (Alias' default, mo_multiblend_single_surface 0) "
+                    "one patch per corner around a star point. Three sides always make three patches (Alias: a "
+                    "triangular surface must be split into three rectangular ones)")
     degree: IntProperty(name="Degree", default=3, min=3, max=9, description="U and V degree (Alias: 3)")
     tol: FloatProperty(name="G1 Tolerance", default=0.1, min=0.001, max=10.0,
                        description="Tangent angle (degrees) the sides must reach; spans are added until they do (Alias: 0.1)")
@@ -3097,6 +3102,8 @@ class SURFCORE_OT_multi_blend(_CurveTool, bpy.types.Operator):
     def draw(self, context):
         col = self.layout.column()
         if self.sc_sides == 4:
+            col.prop(self, "single_surface")
+        if self.sc_sides == 4 and self.single_surface:
             col.prop(self, "degree")
             col.prop(self, "tol")
             col.prop(self, "max_spans")
@@ -3127,7 +3134,7 @@ class SURFCORE_OT_multi_blend(_CurveTool, bpy.types.Operator):
                 return {'CANCELLED'}
             eds = _hole_edges(obs)
         self.sc_sides = len(obs)
-        if len(obs) != 4:
+        if len(obs) != 4 or not self.single_surface:
             return self._three_sided(context, obs, eds)
         return self.run(context, lambda g: {"tool": "MULTIBLEND", "curves": [], "surfaces": [o.name for o in g],
                                             "edges": eds, "degree": self.degree, "tol": self.tol,

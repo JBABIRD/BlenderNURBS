@@ -6,7 +6,10 @@ edit point stays where it was. Cubic curves with simple knots as Alias 2027.1 (a
 the edit points are interpolated again, the end tangents along the circle through the first / last three edit
 points, as long as the end chord was before the move divided by the knot step (exact on Alias' results); when
 an end edit point moves, the length at that end is the new chord (Alias' rule there is not known: 1 - 1.5 %
-longer or shorter). Other curves: the CVs change as little as possible (least squares).
+longer or shorter). Quintic curves with simple knots (Alias 2027.1, 2026-12-15): interpolated again too,
+the end tangents along the circles with the chords after the move, no second derivative at the ends
+(Alias' own end condition is not known: its CVs within 0.4 mm). Other curves: the CVs change as little as
+possible (least squares).
 
     drag an edit point     it follows the mouse in the view plane
     Alt / Ctrl / Ctrl+Alt  grid / point / curve snap
@@ -42,9 +45,26 @@ def _circle_tangent(a, b, c):
     return t if np.dot(t, ab) >= 0 else -t
 
 
+def _end_rows(k, deg, m, order):
+    """Rows giving the first (order 1) or second (order 2) derivative at the start and at the end of a clamped
+    curve with m CVs, from its CVs."""
+    p, k = deg, [float(x) for x in k]
+    R = np.zeros((2, m))
+    a, b = p / (k[p + 1] - k[1]), p / (k[m + p - 1] - k[m - 1])
+    if order == 1:
+        R[0, 0], R[0, 1] = -a, a
+        R[1, m - 2], R[1, m - 1] = -b, b
+        return R
+    a1, b1 = p / (k[p + 2] - k[2]), p / (k[m + p - 2] - k[m - 2])
+    s, e = (p - 1) / (k[p + 1] - k[2]), (p - 1) / (k[m + p - 2] - k[m - 1])
+    R[0, 0], R[0, 1], R[0, 2] = s * a, -s * (a + a1), s * a1                  # (p-1)(Q1 - Q0) / (k[p+1] - k[2])
+    R[1, m - 3], R[1, m - 2], R[1, m - 1] = e * b1, -e * (b + b1), e * b      # (p-1)(Q[m-2] - Q[m-3]) / ...
+    return R
+
+
 def move_edit_point(crv, index, target):
-    """The curve with edit point `index` at `target`, the other edit points kept: Alias' rule for cubic curves
-    with simple knots (see the module text), otherwise the least CV change."""
+    """The curve with edit point `index` at `target`, the other edit points kept: Alias' rule for cubic and
+    quintic curves with simple knots (see the module text), otherwise the least CV change."""
     from .curveedit import basis_matrix
     deg, k, P, w = crv
     if w is not None and any(abs(x - 1.0) > 1e-12 for x in w):
@@ -53,20 +73,22 @@ def move_edit_point(crv, index, target):
     B = basis_matrix(k, deg, us)                     # rows: edit points, columns: CVs
     P = np.asarray(P, dtype=np.float64)
     cur = B @ P
-    n = len(us)
-    if deg == 3 and n >= 3 and len(P) == n + 2:      # as Alias: interpolate again with circle end tangents
+    n, m = len(us), len(P)
+    if deg in (3, 5) and n >= 3 and m == n + deg - 1:   # as Alias: interpolate again with circle end tangents
         new = cur.copy()
         new[index] = np.asarray(target, dtype=np.float64)
-        old0 = np.linalg.norm(cur[1] - cur[0]) if index != 0 else np.linalg.norm(new[1] - new[0])
-        old1 = np.linalg.norm(cur[-1] - cur[-2]) if index != n - 1 else np.linalg.norm(new[-1] - new[-2])
-        t0 = _circle_tangent(new[0], new[1], new[2]) * old0 / (us[1] - us[0])
-        t1 = -_circle_tangent(new[-1], new[-2], new[-3]) * old1 / (us[-1] - us[-2])
-        kk, m = [float(x) for x in k], len(P)
-        D1 = np.zeros((2, m))                        # C'(start) = 3 (P1 - P0) / (k4 - k1), likewise at the end
-        D1[0, 0], D1[0, 1] = -3.0 / (kk[4] - kk[1]), 3.0 / (kk[4] - kk[1])
-        D1[1, m - 2], D1[1, m - 1] = -3.0 / (kk[m + 2] - kk[m - 1]), 3.0 / (kk[m + 2] - kk[m - 1])
-        A = np.vstack([B, D1])
-        Q = np.linalg.solve(A, np.vstack([new, t0, t1]))
+        if deg == 3:                                 # the chord before the move (after it at a moved end)
+            len0 = np.linalg.norm(cur[1] - cur[0]) if index != 0 else np.linalg.norm(new[1] - new[0])
+            len1 = np.linalg.norm(cur[-1] - cur[-2]) if index != n - 1 else np.linalg.norm(new[-1] - new[-2])
+        else:                                        # degree 5: the chord after the move
+            len0, len1 = np.linalg.norm(new[1] - new[0]), np.linalg.norm(new[-1] - new[-2])
+        t0 = _circle_tangent(new[0], new[1], new[2]) * len0 / (us[1] - us[0])
+        t1 = -_circle_tangent(new[-1], new[-2], new[-3]) * len1 / (us[-1] - us[-2])
+        rows, rhs = [B, _end_rows(k, deg, m, 1)], [new, np.vstack([t0, t1])]
+        if deg == 5:                                 # no second derivative at the ends (Alias: 0.4 mm off)
+            rows.append(_end_rows(k, deg, m, 2))
+            rhs.append(np.zeros((2, 3)))
+        Q = np.linalg.solve(np.vstack(rows), np.vstack(rhs))
         return deg, list(k), [tuple(map(float, q)) for q in Q], None
     D = np.zeros_like(cur)
     D[index] = np.asarray(target, dtype=np.float64) - cur[index]

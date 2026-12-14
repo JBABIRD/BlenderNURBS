@@ -37,3 +37,21 @@ Surfcore (v0.188.0) takes the new chord there: CVs within 0.19 / 0.29 mm of Alia
 
 Not measured: other degrees, multiple knots, curves with one or two spans, rational curves (Surfcore keeps the
 least-change solution for those).
+
+## Quintic curve (Alias 2027.1, 2026-12-15)
+A degree 5 curve with 2 spans, knots [0 x6, 1, 2 x6], CVs (0,0,0) (25,20,5) (50,-10,0) (75,30,-5) (100,0,0)
+(125,20,0) (150,0,0) (edit points (0,0,0), (75, 11.25, -1.5625), (150,0,0)), built over the API, viewed from
+above (Persp camera set over the API), Pick > Edit Point on the middle edit point, Move Rel typed:
+| move | CVs after (mm) |
+|---|---|
+| 1. by (0, 0, 10) | (0,0,0) (14.224771, 4.422925, 3.317194) (42.826704, 12.994114, 9.745586) (75, 11.200206, 8.400155) (107.173296, 12.994114, 9.745586) (135.775229, 4.422925, 3.317194) (150,0,0) |
+| 2. then by (20, 0, -10) | (0,0,0) (18.147966, 6.00956, -0.834661) (54.603176, 17.644428, -2.450615) (112.03889, 9.739705, -1.352737) (117.964635, 10.361746, -1.439131) (139.347451, 3.52751, -0.489932) (150,0,0) |
+Knots stay. After move 1 the curve is planar and symmetric: it depends only on the three edit points (the
+original CVs were not symmetric), so Alias interpolates the edit points again for degree 5 too. End tangents:
+along the circle through the three edit points (2e-8), length the chord after the move (76.30697 = |D1|; move 2:
+95.67656 and 56.16052, exact) - the cubic rule used the chord before the move.
+The remaining two conditions are not found: the second derivative at the ends is small but not zero
+((1.52, -2.75, -2.06) on move 1); not the third or fourth derivative zero, not the circle's curvature, not a least
+∫|Dk|² (k = 1..5) or mixes, not a fit to the cubic edit point curve, not mixed end conditions (best 0.23 mm).
+Surfcore v0.378.0: second derivative zero at the ends (the rule of New Edit Point Curve degree 5): CVs within
+0.37 / 0.40 mm (least CV change before: 23 / 9.6 mm).
