@@ -86,3 +86,13 @@ Cubic `lc_crv` (0, -400, 0) (30, -300, 0) (70, -400, 0) (100, -320, 0) mm, Top v
   their objects (Transform). Surfcore's Move Locator drags the measured points: different, not changed yet.
 
 Surfcore v0.326.0 labels its locators this way and adds Diameter and Arc Length (smoke test "Locator labels Alias").
+
+## Distance locator offset (Alias 2027.1 API + Top view, 2026-12-14)
+
+`AlDistanceLocator.create(a, b, 1)` between two space points has `offset()` 30 (the default); `set_offset(f)` moves
+the dimension line. Points 60 mm apart along x in the Top view (11.53 px per mm in the screenshot): factor 5 / 30 /
+60 drew the line 7 / 41 / 81 px = 0.61 / 3.56 / 7.03 mm below the points; a 30 mm locator with factor 30: 46 px =
+3.99 mm. Zooming out kept the distance in model space (roughly: 24 -> 21 and 47 -> 40 half-scale px for a 0.895
+zoom). So about 0.1176 mm per unit of the factor, slightly more on the shorter locator (rule not found). The line is
+below a left-to-right locator (to the right of the direction from the first point to the second).
+

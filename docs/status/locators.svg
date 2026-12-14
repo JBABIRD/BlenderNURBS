@@ -2,13 +2,13 @@
 <rect width='1216' height='230' rx='10' fill='#f6f8fa' stroke='#d0d7de'/>
 <text x='12' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='15' font-weight='600' fill='#1f2328'>Locators</text>
 <text x='202' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='12' fill='#59636e'>16 tools</text>
-<g transform='translate(904,12)'><rect x='0.0' y='0' width='187.5' height='12' fill='#1a9850'><title>Built and checked: 10</title></rect><rect x='187.5' y='0' width='93.8' height='12' fill='#91cf60'><title>Prototype, smoke-tested: 5</title></rect><rect x='281.2' y='0' width='18.8' height='12' fill='#fc8d59'><title>Partly built: 1</title></rect></g>
-<g><title>Move Locator: Prototype, smoke-tested, v0.326.0</title><rect x='12' y='34' width='232' height='40' rx='6' fill='#91cf60'/>
-<text x='22' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Move Locator</text>
-<text x='22' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.326.0 · Al…</text></g>
-<g><title>Annotate: Prototype, smoke-tested, v0.326.0</title><rect x='252' y='34' width='232' height='40' rx='6' fill='#91cf60'/>
-<text x='262' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Annotate</text>
-<text x='262' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.326.0 · Al…</text></g>
+<g transform='translate(904,12)'><rect x='0.0' y='0' width='243.8' height='12' fill='#1a9850'><title>Built and checked: 13</title></rect><rect x='243.8' y='0' width='37.5' height='12' fill='#91cf60'><title>Prototype, smoke-tested: 2</title></rect><rect x='281.2' y='0' width='18.8' height='12' fill='#fc8d59'><title>Partly built: 1</title></rect></g>
+<g><title>Move Locator: Built and checked, v0.330.0</title><rect x='12' y='34' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='22' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Move Locator</text>
+<text x='22' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.330.0 · Alias</text></g>
+<g><title>Annotate: Built and checked, v0.330.0</title><rect x='252' y='34' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='262' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Annotate</text>
+<text x='262' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.330.0 · Alias</text></g>
 <g><title>Distance: Built and checked, v0.326.0</title><rect x='492' y='34' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='502' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Distance</text>
 <text x='502' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.326.0 · Alias</text></g>
@@ -24,9 +24,9 @@
 <g><title>Arc Length: Built and checked, v0.326.0</title><rect x='252' y='82' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='262' y='99' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Arc Length</text>
 <text x='262' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.326.0 · Alias</text></g>
-<g><title>Closest Point: Prototype, smoke-tested, v0.326.0</title><rect x='492' y='82' width='232' height='40' rx='6' fill='#91cf60'/>
-<text x='502' y='99' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Closest Point</text>
-<text x='502' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.326.0 · Al…</text></g>
+<g><title>Closest Point: Built and checked, v0.330.0</title><rect x='492' y='82' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='502' y='99' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Closest Point</text>
+<text x='502' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.330.0 · Alias</text></g>
 <g><title>Deviation: Prototype, smoke-tested, v0.104.0</title><rect x='732' y='82' width='232' height='40' rx='6' fill='#91cf60'/>
 <text x='742' y='99' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Deviation</text>
 <text x='742' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.104.0</text></g>

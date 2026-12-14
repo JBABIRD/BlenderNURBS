@@ -92,9 +92,61 @@ def _new_locator(context, kind, data, label):
     return ob
 
 
+# Alias 2027.1 (alias_check/LOCATORS_2027.md): a distance locator's dimension line lies beside its points, an
+# "offset factor" away (AlDistanceLocator.offset(), default 30); Move Locator changes the factor, the points stay.
+# Measured in the Top view: factor 5 / 30 / 60 drew the line 0.61 / 3.56 / 7.03 mm from a 60 mm locator's points
+# (3.99 mm for factor 30 on a 30 mm one): about 0.1176 mm per unit.
+DIM_DEFAULT = 30.0
+DIM_MM_PER_FACTOR = 0.1176
+
+
+def dimension_offset(scene, factor):
+    """The distance (scene units) of a distance locator's dimension line from its points."""
+    from .units import mm_per_unit
+    return float(factor) * DIM_MM_PER_FACTOR / mm_per_unit(scene)
+
+
+def offset_factor(scene, length):
+    """The offset factor that puts the dimension line `length` (scene units) from the points."""
+    from .units import mm_per_unit
+    return float(length) * mm_per_unit(scene) / DIM_MM_PER_FACTOR
+
+
 def make_distance(context, a, b):
     a, b = np.array(a, dtype=float), np.array(b, dtype=float)
-    return _new_locator(context, "DISTANCE", {"pts": [list(a), list(b)]}, distance_label(context.scene, b - a))
+    return _new_locator(context, "DISTANCE", {"pts": [list(a), list(b)], "offset": DIM_DEFAULT},
+                        distance_label(context.scene, b - a))
+
+
+def _world_per_pixel(region, rv3d, p):
+    s = view3d_utils.location_3d_to_region_2d(region, rv3d, Vector(p))
+    if s is None:
+        return None
+    w = view3d_utils.region_2d_to_location_3d(region, rv3d, s + Vector((1.0, 0.0)), Vector(p))
+    return (w - Vector(p)).length or None
+
+
+def dimension_px(region, rv3d, d, scene):
+    """Screen geometry of a distance locator: (a, b, a', b', t, n, world per pixel); a', b' are the ends of the
+    dimension line, n the screen direction it is offset to (right of a -> b, as Alias' line below a left-to-right
+    locator in the Top view). None when the points are not on screen."""
+    pa, pb = (view3d_utils.location_3d_to_region_2d(region, rv3d, Vector(p)) for p in d["pts"][:2])
+    if pa is None or pb is None or (pb - pa).length < 1.0:
+        return None
+    mid = (Vector(d["pts"][0]) + Vector(d["pts"][1])) * 0.5
+    px = _world_per_pixel(region, rv3d, mid)
+    if px is None:
+        return None
+    t = (pb - pa).normalized()
+    n = Vector((t.y, -t.x))
+    off = dimension_offset(scene, d.get("offset", 0.0)) / px
+    return pa, pb, pa + n * off, pb + n * off, t, n, px
+
+
+def _seg_dist(p, a, b):
+    ab = b - a
+    s = max(0.0, min(1.0, (p - a).dot(ab) / (ab.dot(ab) or 1.0)))
+    return (p - (a + ab * s)).length
 
 
 def make_angle(context, a, c, b):
@@ -1076,7 +1128,8 @@ def _curve_param_under(context, crv, mouse):
 
 
 class SURFCORE_OT_locator_drag(bpy.types.Operator):
-    """Move Locator: drag a point of a locator; its value is measured again"""
+    """Move Locator: drag a point of a locator, its value is measured again; a distance locator's dimension line
+    moves beside its points (Alias' offset factor), the points stay"""
     bl_idname = "surfcore.locator_drag"
     bl_label = "Move Locator"
     bl_options = {'REGISTER', 'UNDO', 'BLOCKING'}
@@ -1094,6 +1147,15 @@ class SURFCORE_OT_locator_drag(bpy.types.Operator):
             d = json.loads(ob[LOC_KEY])
             if d["kind"] in ON_CURVE + ("DEVIATION", "CONTINUITY", "CURVATURE"):
                 continue                                  # these belong to their geometry
+            if d["kind"] == "DISTANCE" and len(d["pts"]) == 2:
+                # Alias: Move Locator places the dimension line (its offset factor); the measured points stay
+                dim = dimension_px(region, rv3d, d, context.scene)
+                if dim is not None:
+                    pa, pb, qa, qb = dim[:4]
+                    dd = min(_seg_dist(mouse, qa, qb), _seg_dist(mouse, pa, pb))
+                    if dd < bd:
+                        best, bd = (ob, "OFFSET"), dd
+                continue
             for i, p in enumerate(d["pts"]):
                 if (d["kind"] in ("CLOSEST", "ANNOTATE") and i == 0 and len(d["pts"]) > 1) or (d["kind"] == "DEVPT" and i == 1):
                     continue                              # the closest point follows the measured point
@@ -1106,6 +1168,10 @@ class SURFCORE_OT_locator_drag(bpy.types.Operator):
             return {'CANCELLED'}
         self.ob, self.i = best
         self.d0 = json.loads(self.ob[LOC_KEY])
+        if self.i == "OFFSET":
+            self.dim = dimension_px(region, rv3d, self.d0, context.scene)
+            context.window_manager.modal_handler_add(self)
+            return {'RUNNING_MODAL'}
         self.p0 = Vector(self.d0["pts"][self.i])
         self.w0 = view3d_utils.region_2d_to_location_3d(region, rv3d, mouse, self.p0)
         context.window_manager.modal_handler_add(self)
@@ -1116,6 +1182,15 @@ class SURFCORE_OT_locator_drag(bpy.types.Operator):
         if event.type == 'MOUSEMOVE':
             region, rv3d = context.region, context.region_data
             mouse = (event.mouse_region_x, event.mouse_region_y)
+            if self.i == "OFFSET":
+                pa, pb, _qa, _qb, _t, n, px = self.dim
+                off = (Vector(mouse) - (pa + pb) * 0.5).dot(n) * px
+                d = json.loads(json.dumps(self.d0))
+                d["offset"] = round(offset_factor(context.scene, off), 4)
+                self.ob[LOC_KEY] = json.dumps(d)
+                context.area.header_text_set(f"Move Locator: offset factor {d['offset']:.4f}")
+                context.area.tag_redraw()
+                return {'RUNNING_MODAL'}
             if event.ctrl or event.alt:
                 p, _w = snap(context, region, rv3d, mouse, event.alt, event.ctrl,
                              spacing=context.scene.surfcore_curve.grid_spacing)
@@ -1142,9 +1217,11 @@ class SURFCORE_OT_locator_drag(bpy.types.Operator):
             context.area.tag_redraw()
             return {'RUNNING_MODAL'}
         if event.type == 'LEFTMOUSE' and event.value == 'RELEASE':
+            context.area.header_text_set(None)
             return {'FINISHED'}
         if event.type in {'ESC', 'RIGHTMOUSE'} and event.value == 'PRESS':
             self.ob[LOC_KEY] = json.dumps(self.d0)
+            context.area.header_text_set(None)
             context.area.tag_redraw()
             return {'CANCELLED'}
         return {'RUNNING_MODAL'}
@@ -1267,11 +1344,20 @@ def draw_locators():
             pts = [view3d_utils.location_3d_to_region_2d(region, rv3d, Vector(p)) for p in d["pts"]]
             if any(p is None for p in pts):
                 continue
-            if d["kind"] in ("DISTANCE", "CLOSEST", "RADIUS", "DIAMETER", "DEVPT", "ANNOTATE") and len(pts) == 2:
+            dim = (dimension_px(region, rv3d, d, ctx.scene) if d["kind"] == "DISTANCE" and len(pts) == 2
+                   and d.get("offset") else None)
+            if dim is not None:                           # Alias: the dimension line beside the points
+                pa, pb, qa, qb, t, n, _px = dim
+                s = 1.0 if (qa - pa).dot(n) >= 0 else -1.0
+                lines += [tuple(pa), tuple(qa + n * s * 4), tuple(pb), tuple(qb + n * s * 4), tuple(qa), tuple(qb)]
+                for q, u in ((qa, t), (qb, -t)):          # arrowheads pointing out to the witness lines
+                    lines += [tuple(q), tuple(q + u * 8 + n * 3), tuple(q), tuple(q + u * 8 - n * 3)]
+                pts = [qa, qb] + pts[2:]
+            elif d["kind"] in ("DISTANCE", "CLOSEST", "RADIUS", "DIAMETER", "DEVPT", "ANNOTATE") and len(pts) == 2:
                 lines += [tuple(pts[0]), tuple(pts[1])]
             elif d["kind"] == "ANGLE":
                 lines += [tuple(pts[0]), tuple(pts[1]), tuple(pts[0]), tuple(pts[2])]
-            for p in pts[:1]:
+            for p in (dim[:2] if dim is not None else pts[:1]):
                 r = 4.0
                 lines += [(p.x - r, p.y), (p.x + r, p.y), (p.x, p.y - r), (p.x, p.y + r)]
             anchor = (pts[0] if len(pts) == 1 or d["kind"] == "ANGLE" else pts[1] if d["kind"] == "ANNOTATE"
