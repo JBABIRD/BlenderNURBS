@@ -1611,6 +1611,13 @@ def _profile_piece(sc, curves, spec, surfs=None):
     path curve (Alias: Multiple surfaces)."""
     n = spec.get("profiles", 1)
     prof, pj = _join_chain(sc, curves[:n])
+    if spec.get("orientation") in ("GUIDE", "RAIL2"):   # the last picked curve is the guide / 2nd rail
+        path, qj = _join_chain(sc, curves[n:-1])
+        prof = _profile_on_path_start(sc, prof, path, "RADIAL")
+        S = _profile_surface_normal(sc, prof, path, None, spec.get("tol", 1e-5), guide=curves[-1],
+                                    rail2=spec["orientation"] == "RAIL2", scaling=spec.get("scaling", "NONE"))
+        i, j = spec.get("piece", (0, 0))
+        return _transposed(_piece_of(sc, _piece_of(sc, S, "u", pj, i), "v", qj, j))
     path, qj = _join_chain(sc, curves[n:])
     if spec.get("orientation") == "SURFACE_NORMAL" and surfs:
         prof = _profile_on_path_start(sc, prof, path, "RADIAL")
@@ -1714,12 +1721,16 @@ def _profile_anchor(sc, prof, path):
     return 0.5 * (a + b)
 
 
-def _profile_surface_normal(sc, prof, path, S, tol):
+def _profile_surface_normal(sc, prof, path, S, tol, guide=None, rail2=False, scaling="NONE"):
     """Profile with Profile Orientation Surface Normal (Alias 2027 help, not compared in Alias): the profile's
     frame follows the normal of the surface S at the path's closest point (tangent, the normal made square to it,
     their cross product), the profile held in that frame as it is at the path's start; every CV track fitted in the
     path's degree (at least 3), spans halved until within 5 x tol. Laid out as surface_rail1's (U the profile,
-    V the path)."""
+    V the path).
+    guide (S None): Profile Orientation Guide Curve (the direction to the guide curve's closest point) or 2nd Rail
+    (rail2: to the second rail's point at the same share of its parameter range) instead of the normal; scaling
+    (Alias' Profile Scaling, by the distance to that curve against the start's): "NONE", "NONPROP" (only along
+    the direction to the curve), "PROP" (both directions of the profile's plane)."""
     from .fflange import _basis, _fit_tracks, halving_spans
     if prof[3] is not None:
         raise ValueError("Surface Normal: a rational profile is not supported")
@@ -1727,20 +1738,31 @@ def _profile_surface_normal(sc, prof, path, S, tol):
     deg, kn = path[0], path[1]
     ta, tb = float(kn[deg]), float(kn[-deg - 1])
 
+    if guide is not None:
+        gd, gk = guide[0], guide[1]
+        ga, gb = float(gk[gd]), float(gk[-gd - 1])
+
     def frame(t):
         d = sc.curve_eval(path, t, 1)
         X = np.array(d[0], float)
         T = np.array(d[1], float)
         T /= np.linalg.norm(T)
-        cu, cv, _d = sc.surface_closest(S, tuple(map(float, X)))
-        nrm = np.array(sc.surface_eval(S, [(cu, cv)])[1][0], float)
+        if guide is None:
+            cu, cv, _d = sc.surface_closest(S, tuple(map(float, X)))
+            nrm = np.array(sc.surface_eval(S, [(cu, cv)])[1][0], float)
+        elif rail2:
+            g = sc.curve_eval(guide, ga + (gb - ga) * (t - ta) / (tb - ta), 0)[0]
+            nrm = np.array(g, float) - X
+        else:
+            nrm = np.array(sc.curve_closest(guide, tuple(map(float, X)))[1], float) - X
         r = nrm - T * float(T @ nrm)
-        if np.linalg.norm(r) < 1e-12:
-            raise ValueError("Surface Normal: the path runs along the surface normal")
-        r /= np.linalg.norm(r)
-        return X, np.column_stack([T, r, np.cross(T, r)])
+        dist = float(np.linalg.norm(r))
+        if dist < 1e-12:
+            raise ValueError("Profile: the path runs along the orientation direction (or touches the guide curve)")
+        r /= dist
+        return X, np.column_stack([T, r, np.cross(T, r)]), dist
 
-    X0, F0 = frame(ta)
+    X0, F0, d0 = frame(ta)
     L0 = F0.T @ (Q - X0).T                      # the profile in the start frame
     table = {}
 
@@ -1748,8 +1770,10 @@ def _profile_surface_normal(sc, prof, path, S, tol):
         for x in xs:
             x = round(float(x), 12)
             if x not in table:
-                Xk, Fk = frame(ta + (tb - ta) * x)
-                table[x] = (Fk @ L0).T + Xk
+                Xk, Fk, dk = frame(ta + (tb - ta) * x)
+                f = dk / d0 if scaling in ("NONPROP", "PROP") else 1.0
+                L = L0 * np.array([[1.0], [f], [f if scaling == "PROP" else 1.0]])
+                table[x] = (Fk @ L).T + Xk
 
     du = max(deg, 3)
     rows_at(np.linspace(0.0, 1.0, 41))
@@ -2892,7 +2916,18 @@ class SURFCORE_OT_profile(_CurveTool, bpy.types.Operator):
     orientation: EnumProperty(name="Profile Orientation", default="NATURAL", items=[
         ("NATURAL", "Natural", "The frame set only by Frame Travel (Alias 2027's default)"),
         ("SURFACE_NORMAL", "Surface Normal", "The frame follows the normal of the picked surface at the path's "
-                                             "closest point (pick the surface too)")])
+                                             "closest point (pick the surface too)"),
+        ("GUIDE", "Guide Curve", "The frame turns toward a guide curve (pick it last): the direction to its closest "
+                                 "point"),
+        ("RAIL2", "2nd Rail", "The frame turns toward a second rail (pick it last): the direction to its point at "
+                              "the same share of its length's parameter")])
+    scaling: EnumProperty(name="Profile Scaling", default="NONE", items=[
+        ("NONE", "No Scaling", "The profile keeps its size"),
+        ("NONPROP", "Non-proportional", "Scaled in one direction: toward the guide curve / 2nd rail, by its distance "
+                                        "against the start's"),
+        ("PROP", "Proportional", "Scaled in both directions of the profile's plane by that ratio")],
+        description="Guide Curve / 2nd Rail: the profile scaled with the distance to that curve (Alias' Profile "
+                    "Scaling; pref mo_profile_scaling 0)")
     frame_travel: EnumProperty(name="Frame travel", default="RADIAL",
                                items=[("RADIAL", "Radial", "Alias' default: the profile turns with the path (rotation-minimizing frame)"),
                                       ("PARALLEL", "Parallel", "The profile keeps its orientation: translated along the path")],
@@ -2915,6 +2950,8 @@ class SURFCORE_OT_profile(_CurveTool, bpy.types.Operator):
         lay = self.layout
         for p in ("profiles", "orientation", "frame_travel", "explicit_control"):
             lay.prop(self, p)
+            if p == "orientation" and self.orientation in ("GUIDE", "RAIL2"):
+                lay.prop(self, "scaling")
         if self.explicit_control:
             for p in ("u_degree", "v_degree", "max_spans"):
                 lay.prop(self, p)
@@ -2927,18 +2964,20 @@ class SURFCORE_OT_profile(_CurveTool, bpy.types.Operator):
 
     def execute(self, context):
         cs = _input_curves(context)
-        if len(cs) < self.profiles + 1:
-            self.report({'INFO'}, "Pick the profile curve(s), then the path curve(s)")
+        guided = self.orientation in ("GUIDE", "RAIL2")
+        if len(cs) < self.profiles + 1 + guided:
+            self.report({'INFO'}, "Pick the profile curve(s), then the path curve(s)"
+                        + (", then the guide curve / 2nd rail" if guided else ""))
             return {'CANCELLED'}
         names = [o.name for o in cs]
-        npath = len(cs) - self.profiles
+        npath = len(cs) - self.profiles - guided
         ex = {}
         if self.explicit_control:
             sc_ = context.scene
             tol = max(float(getattr(sc_, "surfcore_tol_position", 1e-5)), 1e-9) / sc_.unit_settings.scale_length
             ex = {"explicit": {"u_degree": self.u_degree, "v_degree": self.v_degree, "max_spans": self.max_spans,
                                "tol": tol}}
-        rng = self.modify_range and self.orientation != "SURFACE_NORMAL" \
+        rng = self.modify_range and self.orientation == "NATURAL" \
             and (self.range_start > 1e-9 or self.range_end < 1.0 - 1e-9)
         if rng:                                 # one piece along the clipped path (chains: not compared with Alias)
             npath = 1
@@ -2952,6 +2991,10 @@ class SURFCORE_OT_profile(_CurveTool, bpy.types.Operator):
                 return {'CANCELLED'}
             sc_ = context.scene
             extra = {"orientation": "SURFACE_NORMAL", "surfaces": [ss[0].name],
+                     "tol": max(float(getattr(sc_, "surfcore_tol_position", 1e-5)), 1e-9) / sc_.unit_settings.scale_length}
+        elif guided:
+            sc_ = context.scene
+            extra = {"orientation": self.orientation, "scaling": self.scaling,
                      "tol": max(float(getattr(sc_, "surfcore_tol_position", 1e-5)), 1e-9) / sc_.unit_settings.scale_length}
         return self.run(context, lambda g: {**extra, "tool": "PROFILE", "rule": "ALIAS2027B", "curves": names,
                                             "profiles": self.profiles, "frame": self.frame_travel,
