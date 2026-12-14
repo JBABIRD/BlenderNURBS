@@ -4352,9 +4352,14 @@ class SURFCORE_OT_variable_offset(_CurveTool, bpy.types.Operator):
             self.report({'INFO'}, "Pick one or more surfaces")
             return {'CANCELLED'}
         corners = [self.d00, self.d10, self.d01, self.d11]
-        return self.run(context, lambda g: {"tool": "VAROFFSET", "curves": [], "surfaces": [g[0].name],
-                                            "corners": corners, "tolerance": self.tolerance}, "varoffset",
-                        [[s] for s in ss])
+        res = self.run(context, lambda g: {"tool": "VAROFFSET", "curves": [], "surfaces": [g[0].name],
+                                           "corners": corners, "tolerance": self.tolerance}, "varoffset",
+                       [[s] for s in ss])
+        made = context.view_layer.objects.active
+        if res == {'FINISHED'} and made is not None and (self.options.is_invoke or self.options.is_repeat):
+            from .varoffman import start_later           # Alias: the corner manipulators
+            start_later(made.name)
+        return res
 
 
 class SURFCORE_OT_set_planar(_CurveTool, bpy.types.Operator):
