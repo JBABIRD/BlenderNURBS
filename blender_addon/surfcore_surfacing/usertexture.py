@@ -61,7 +61,8 @@ def material(scene):
     vt = nt.nodes.new("ShaderNodeVectorTransform")       # the reflection in eye coordinates
     vt.vector_type = 'VECTOR'
     vt.convert_from = 'WORLD'
-    vt.convert_to = 'CAMERA'
+    # Lock Texture (Alias: off): the texture fixed on the part (object space) instead of reflected from the eye
+    vt.convert_to = 'OBJECT' if getattr(scene, "surfcore_usertex_lock", False) else 'CAMERA'
     nt.links.new(tc.outputs["Reflection"], vt.inputs[0])
     sep = nt.nodes.new("ShaderNodeSeparateXYZ")
     nt.links.new(vt.outputs[0], sep.inputs[0])
@@ -73,18 +74,25 @@ def material(scene):
     m = _math(nt, 'MAXIMUM', m, 1e-9)
     s = _math(nt, 'ADD', _math(nt, 'DIVIDE', rx, m), 0.5)
     t = _math(nt, 'ADD', _math(nt, 'DIVIDE', ry, m), 0.5)
+    rep = float(getattr(scene, "surfcore_usertex_repeats", 1.0))   # Repeats (Alias: 1.0): the texture tiled
+    if abs(rep - 1.0) > 1e-9:
+        s = _math(nt, 'MULTIPLY', s, rep)
+        t = _math(nt, 'MULTIPLY', t, rep)
     st = nt.nodes.new("ShaderNodeCombineXYZ")
     nt.links.new(s, st.inputs[0])
     nt.links.new(t, st.inputs[1])
     tex = nt.nodes.new("ShaderNodeTexImage")
     tex.image = _image(scene)
-    tex.extension = 'EXTEND'
+    tex.extension = 'EXTEND' if abs(rep - 1.0) <= 1e-9 else 'REPEAT'
     nt.links.new(st.outputs[0], tex.inputs["Vector"])
     geo = nt.nodes.new("ShaderNodeNewGeometry")
     dot = nt.nodes.new("ShaderNodeVectorMath")
     dot.operation = 'DOT_PRODUCT'
     nt.links.new(geo.outputs["Normal"], dot.inputs[0])
-    nt.links.new(geo.outputs["Incoming"], dot.inputs[1])
+    if getattr(scene, "surfcore_usertex_link_light", True):     # Link Light to Camera (Alias: on): light at the eye
+        nt.links.new(geo.outputs["Incoming"], dot.inputs[1])
+    else:                                                       # off: the light stays where it was (scene fixed)
+        dot.inputs[1].default_value = tuple(getattr(scene, "surfcore_usertex_light_dir", (0.0, 0.0, 1.0)))
     light = _math(nt, 'MULTIPLY_ADD', _math(nt, 'MAXIMUM', dot.outputs["Value"], 0.0), scene.surfcore_usertex_diffuse)
     light.node.inputs[2].default_value = scene.surfcore_usertex_ambient
     lit = nt.nodes.new("ShaderNodeVectorMath")
@@ -229,8 +237,29 @@ def on_settings(self, context):
         apply(context.scene)
 
 
+def on_link_light(self, context):
+    """Link Light to Camera off: the light keeps the direction it had (toward the eye of the 3D view)."""
+    scene = context.scene
+    if not scene.surfcore_usertex_link_light:
+        rv3d = getattr(context, "region_data", None)
+        if rv3d is None:
+            for win in context.window_manager.windows:
+                for area in win.screen.areas:
+                    if area.type == 'VIEW_3D':
+                        rv3d = area.spaces.active.region_3d
+                        break
+                if rv3d is not None:
+                    break
+        if rv3d is not None:
+            from mathutils import Vector
+            d = rv3d.view_rotation @ Vector((0.0, 0.0, 1.0))        # from the surface toward the eye
+            scene.surfcore_usertex_light_dir = tuple(d.normalized())
+    on_settings(self, context)
+
+
 PROPS = ("surfcore_usertex_transp", "surfcore_usertex", "surfcore_usertex_source", "surfcore_usertex_image", "surfcore_usertex_ambient",
-         "surfcore_usertex_diffuse")
+         "surfcore_usertex_diffuse", "surfcore_usertex_repeats", "surfcore_usertex_lock", "surfcore_usertex_link_light",
+         "surfcore_usertex_light_dir")
 
 
 def register():
@@ -248,6 +277,18 @@ def register():
                                                          update=on_settings)
     S.surfcore_usertex_diffuse = bpy.props.FloatProperty(name="Diffuse Light", default=0.5, min=0.0, max=1.0,
                                                          update=on_settings)
+    S.surfcore_usertex_repeats = bpy.props.FloatProperty(name="Repeats", default=1.0, min=0.01, soft_max=20.0,
+                                                         update=on_settings,
+                                                         description="How often the texture repeats (Alias: 1.0)")
+    S.surfcore_usertex_lock = bpy.props.BoolProperty(name="Lock Texture", default=False, update=on_settings,
+                                                     description="The texture stays fixed on the surfaces when the "
+                                                                 "view turns, instead of a reflection (Alias: off)")
+    S.surfcore_usertex_link_light = bpy.props.BoolProperty(
+        name="Link Light to Camera", default=True, update=on_link_light,
+        description="The diffuse light sits at the eye and moves with the view (Alias: on); off: it stays where it "
+                    "was when unlinked")
+    S.surfcore_usertex_light_dir = bpy.props.FloatVectorProperty(size=3, default=(0.0, 0.0, 1.0),
+                                                                 options={'HIDDEN'})
 
 
 def unregister():

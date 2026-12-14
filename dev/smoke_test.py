@@ -3687,6 +3687,28 @@ def t_user_texture_box_mode():
     sce.surfcore_usertex_source = "IMAGE"           # no image of one's own yet: the colour grid
     fallback = next(n for n in bpy.data.materials[ut.MAT_NAME].node_tree.nodes if n.type == 'TEX_IMAGE').image == tex
     sce.surfcore_usertex_source = "COLOR_GRID"
+    # Repeats / Lock Texture / Link Light to Camera (Alias 2027.1 defaults 1.0 / off / on)
+    nodes = lambda: bpy.data.materials[ut.MAT_NAME].node_tree.nodes
+    vtn = lambda: next(n for n in nodes() if n.type == 'VECT_TRANSFORM')
+    teximg = lambda: next(n for n in nodes() if n.type == 'TEX_IMAGE')
+    d0 = (sce.surfcore_usertex_repeats == 1.0 and not sce.surfcore_usertex_lock and sce.surfcore_usertex_link_light
+          and vtn().convert_to == 'CAMERA' and teximg().extension == 'EXTEND')
+    sce.surfcore_usertex_repeats = 3.0
+    rep = teximg().extension == 'REPEAT' and any(n.type == 'MATH' and n.operation == 'MULTIPLY'
+                                                 and abs(n.inputs[1].default_value - 3.0) < 1e-6 for n in nodes())
+    sce.surfcore_usertex_lock = True
+    lock = vtn().convert_to == 'OBJECT'
+    sce.surfcore_usertex_light_dir = (0.0, 0.6, 0.8)
+    sce.surfcore_usertex_link_light = False
+    dotn = next(n for n in nodes() if n.type == 'VECT_MATH' and n.operation == 'DOT_PRODUCT')
+    unl = not dotn.inputs[1].is_linked
+    for p_, v_ in (("surfcore_usertex_repeats", 1.0), ("surfcore_usertex_lock", False),
+                   ("surfcore_usertex_link_light", True)):
+        setattr(sce, p_, v_)
+    relinked = next(n for n in nodes() if n.type == 'VECT_MATH' and n.operation == 'DOT_PRODUCT').inputs[1].is_linked
+    check("User Defined Texture Repeats / Lock Texture / Link Light to Camera: defaults 1 / off / on; Repeats 3 tiles "
+          "the texture, Lock Texture takes the reflection on the part (object space), Link Light off fixes the light",
+          d0 and rep and lock and unl and relinked, (d0, rep, lock, unl, relinked))
     std = sce.view_settings.view_transform == "Standard"
     sce.surfcore_isoang_eval = True                 # another shade switches it off
     off = not sce.surfcore_usertex

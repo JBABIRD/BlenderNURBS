@@ -819,6 +819,9 @@ class TabEvaluate(_Tab):
             box.prop(sc_, "surfcore_usertex_ambient")
             box.prop(sc_, "surfcore_usertex_diffuse")
             box.prop(sc_, "surfcore_usertex_transp")
+            box.prop(sc_, "surfcore_usertex_repeats")
+            box.prop(sc_, "surfcore_usertex_lock")
+            box.prop(sc_, "surfcore_usertex_link_light")
         col.prop(sc_, "surfcore_boxmode", icon_value=icon("Box Mode"))
         if sc_.surfcore_boxmode:
             box = col.box()
