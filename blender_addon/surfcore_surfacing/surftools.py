@@ -1454,7 +1454,8 @@ def _compute(spec):
         uv, _pts = sc.project_curve(curves[0], surfs[0], None, 200)
         F, uvb, uva, (r0, r1) = symmetric_fillet_line(sc, surfs[0], uv, surfs[1], spec.get("section", "G2_CURVATURE"),
                                                        spec.get("form", 0.5), spec.get("flip", False),
-                                                       curvature=spec.get("curvature", "BOTH"))
+                                                       curvature=spec.get("curvature", "BOTH"),
+                                                       rng=spec.get("range"), explicit=spec.get("explicit"))
         return F, "", None, {spec["surfaces"][0]: uva, spec["surfaces"][1]: uvb}
     if tool == "PROFILEBLEND":
         from .profileblend import continuity_note, profile_blend

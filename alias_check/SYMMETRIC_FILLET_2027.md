@@ -123,3 +123,23 @@ Options restored (G2 curvature, Both sides, Form Factor 0.5); the test objects d
 Surfcore v0.334.0: symfillet.g1_circular_cvs (these rules, the end arm from the fitted polynomial); the seven sections
 within 1e-6 mm (smoke test). Before, Surfcore fitted the exact arc and ignored the Form Factor for G1 Circular.
 
+## Modify range and Explicit Control (Alias 2027.1, 2026-12-14)
+
+Floor x 0 .. 80, y -310 .. -390 (normal -z), vertical wall x = 60, tangent line x = 53 (curve on surface), G2
+curvature, Form Factor 0.5. The fillet: degree 5 x 5, 1 x 1 spans, section CVs (x, z) (53, 0) (56.327703, 0)
+(58.823479, 0) (60, -1.176521) (60, -3.672297) (60, -7), rows y -310 .. -390.
+
+- Flow Control > Modify range, Start 0.2, End 0.7: the same section, rows y -326 .. -366 (fractions of the line's
+  length).
+- Explicit Control: (Length) U Degree 5, (Section) V Degree 5, Maximum Spans 100 (defaults).
+  - V Degree 7: (53, 0) (55.289131, 0) (57.196741, 0) (58.606662, -0.584008) (59.415992, -1.393338) (60, -2.803259)
+    (60, -4.710869) (60, -7): arms 1, 5/6, 2/3, 1/2, 2/3, 5/6, 1 (times a), the inner arms at 22.5, 45, 67.5 degrees.
+  - V Degree 6: (53, 0) (55.875744, 0) (58.032552, 0) (59.273229, -0.726771) (60, -1.967448) (60, -4.124256)
+    (60, -7): arms 1, 3/4, 1/2, 1/2, 3/4, 1, the inner arms at 30.36 and 59.64 degrees (not 30 / 60; rule not found).
+  - V Degree 4: the field goes back to 5 (G2's least degree).
+Rule (degrees 5 and 7 exact): arm k = a (1 + (f - 1) min(k, n - 1 - k) / floor((n - 1) / 2)); two arms on each
+tangent line, the others turning by equal angles; a closes the polygon.
+Options restored (Explicit Control off, degree 5, Modify range off 0 .. 1); the test objects deleted.
+
+Surfcore v0.335.0: symfillet.section_cvs_n, symmetric_fillet_line(rng=, explicit=); smoke tests.
+

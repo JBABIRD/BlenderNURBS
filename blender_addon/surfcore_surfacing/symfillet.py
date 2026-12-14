@@ -28,7 +28,7 @@ import bpy
 import math
 
 import numpy as np
-from bpy.props import BoolProperty, EnumProperty, FloatProperty
+from bpy.props import IntProperty, BoolProperty, EnumProperty, FloatProperty
 
 
 def _closest(sc, S, p):
@@ -99,7 +99,46 @@ def normal_curvature(sc, S, uv, e):
     return N * float(N @ second) / tt
 
 
-def section_points(pa, pb, c, r, section, form, n=11, ka=None, kb=None):
+def section_cvs_n(pa, pb, ea, eb, form, deg, on_line):
+    """Alias' G2 / G3 section of any degree (Explicit Control, Alias 2027.1, 2026-12-14): deg arms; the first and
+    last on_line - 1 arms on the tangent lines (G2: 2, G3: 3 CVs on each line, the contact included), the arms
+    between them turning by equal angles (exact against Alias at degree 5 and 7; at degree 6 Alias' inner turn is
+    30.36 degrees where this gives 30: CVs 0.0075 mm off); arm lengths a * (1 + (form - 1) * min(k, deg - 1 - k) /
+    floor((deg - 1) / 2)) (exact at 5, 6, 7), a closing the polygon from pa to pb."""
+    pa, pb = np.asarray(pa, dtype=np.float64), np.asarray(pb, dtype=np.float64)
+    u0, u1 = np.asarray(ea, dtype=np.float64), -np.asarray(eb, dtype=np.float64)
+    T = float(np.arccos(np.clip(u0 @ u1, -1.0, 1.0)))
+    w = u1 - u0 * float(u1 @ u0)
+    nw = float(np.linalg.norm(w))
+    w = w / nw if nw > 1e-12 else np.zeros(len(pa))
+    k_line = on_line - 1
+    inner = deg - 2 * k_line                   # arms between the tangent lines
+    half = (deg - 1) // 2
+    dirs, fac = [], []
+    for k in range(deg):
+        if k < k_line:
+            ang = 0.0
+        elif k >= deg - k_line:
+            ang = T
+        else:
+            ang = T * (k - k_line + 1) / (inner + 1)
+        dirs.append(math.cos(ang) * u0 + math.sin(ang) * w)
+        fac.append(1.0 + (form - 1.0) * min(k, deg - 1 - k) / half)
+    dirs, fac = np.array(dirs), np.array(fac)
+    chord = pb - pa
+    a = float(chord @ chord) / float((dirs * fac[:, None]).sum(axis=0) @ chord)
+    return [pa] + list(pa + np.cumsum(dirs * (fac * a)[:, None], axis=0))
+
+
+def _elevate(P, to):
+    P = np.asarray(P, dtype=np.float64)
+    while len(P) - 1 < to:
+        n = len(P) - 1
+        P = np.vstack([P[0]] + [i / (n + 1) * P[i - 1] + (1 - i / (n + 1)) * P[i] for i in range(1, n + 1)] + [P[-1]])
+    return P
+
+
+def section_points(pa, pb, c, r, section, form, n=11, ka=None, kb=None, deg=None):
     """Points of one fillet section from pa (first surface) to pb (second surface). ka / kb: curvature
     vectors of the surfaces at the contacts along the section (Curvature Side 1 / Side 2), or None."""
     ra, rb = (pa - c) / r, (pb - c) / r
@@ -111,12 +150,18 @@ def section_points(pa, pb, c, r, section, form, n=11, ka=None, kb=None):
     half = 0.5 * np.arccos(np.clip(ra @ rb, -1.0, 1.0))
     if section == "G1_CIRCULAR":
         P = np.array(g1_circular_cvs(pa, pb, c, r, form))
+        if deg is not None and deg > 5:
+            P = _elevate(P, deg)
         return [_bezier(P, t) for t in np.linspace(0.0, 1.0, n)]
     K = c + mid * (r / np.cos(half))           # the corner of the two tangent lines
     d = r * np.tan(half)                       # contact distance from the corner (equal on both sides)
     ea, eb = (K - pa) / d, (K - pb) / d        # unit, from the contacts toward the corner
-    if section == "G3_CURVATURE":
+    if section == "G3_CURVATURE" and deg is not None and deg != 7:
+        P = np.array(section_cvs_n(pa, pb, ea, eb, form, max(deg, 7), 4))
+    elif section == "G3_CURVATURE":
         P = np.array(section_cvs(pa, pb, ea, eb, d, form, 3))
+    elif deg is not None and deg != 5:
+        P = np.array(section_cvs_n(pa, pb, ea, eb, form, deg, 3))
     else:
         P = np.array(section_cvs(pa, pb, ea, eb, d, form, 2, ka, kb))
     return [_bezier(P, t) for t in np.linspace(0.0, 1.0, n)]
@@ -223,11 +268,25 @@ def section_cvs(pa, pb, ea, eb, d, form, m, ka=None, kb=None):
 
 
 def symmetric_fillet_line(sc, A, uv_line, B, section="G2_CURVATURE", form=0.5, flip=False, stations=31,
-                          curvature="BOTH"):
+                          curvature="BOTH", rng=None, explicit=None):
     """The fillet along the tangent line uv_line on surface A, matching B. curvature: BOTH / SIDE1 / SIDE2
-    (Alias' Curvature: which surfaces' curvature the G2 section takes). Returns (surface, contact uv
-    polyline on B, uv polyline on A, (r min, r max))."""
+    (Alias' Curvature: which surfaces' curvature the G2 section takes). rng: (start, end) fractions of the
+    line's length (Alias' Flow Control > Modify range). explicit: (length degree, section degree, max spans)
+    (Alias' Explicit Control; the section degree at least 5, G3 7; Curvature matching only at degree 5).
+    Returns (surface, contact uv polyline on B, uv polyline on A, (r min, r max))."""
     from .panelgap import _fit, _resample
+    if rng is not None and (rng[0] > 0.0 or rng[1] < 1.0):
+        uvl = np.asarray(uv_line, dtype=np.float64)
+        Pl = np.array(sc.surface_eval(A, [tuple(map(float, q)) for q in uvl])[0])
+        sl = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(Pl, axis=0), axis=1))])
+        t0, t1 = float(rng[0]) * sl[-1], float(rng[1]) * sl[-1]
+        if t1 - t0 <= 1e-9 * sl[-1]:
+            raise ValueError("the range is empty")
+        ts = np.concatenate([[t0], sl[(sl > t0) & (sl < t1)], [t1]])
+        uv_line = np.column_stack([np.interp(ts, sl, uvl[:, 0]), np.interp(ts, sl, uvl[:, 1])])
+    du, dv_sec, max_su = (5, None, None) if explicit is None else (int(explicit[0]), int(explicit[1]), int(explicit[2]))
+    if dv_sec is not None:
+        dv_sec = max(dv_sec, 7 if section == "G3_CURVATURE" else 5)
     uvc, P = _resample(sc, A, uv_line, stations)
     N = np.array(sc.surface_eval(A, [tuple(map(float, p)) for p in uvc])[1])
     # Alias: the fillet lies on the side of A's normal (its blue arrow), Flip Fillet the other side;
@@ -237,8 +296,9 @@ def symmetric_fillet_line(sc, A, uv_line, B, section="G2_CURVATURE", form=0.5, f
     size = float(np.linalg.norm(np.array(B[6]).max(axis=0) - np.array(B[6]).min(axis=0))
                  + np.linalg.norm(np.array(A[6]).max(axis=0) - np.array(A[6]).min(axis=0)))
     rows, uvb, radii = [], [], []
-    match_a = section == "G2_CURVATURE" and curvature in ("BOTH", "SIDE1")
-    match_b = section == "G2_CURVATURE" and curvature in ("BOTH", "SIDE2")
+    plain = dv_sec is None or dv_sec == 5
+    match_a = section == "G2_CURVATURE" and curvature in ("BOTH", "SIDE1") and plain
+    match_b = section == "G2_CURVATURE" and curvature in ("BOTH", "SIDE2") and plain
     for p, n, uva in zip(P, N, uvc):
         res = _ball(sc, B, p, n, side, size)
         if res is None:
@@ -255,11 +315,13 @@ def symmetric_fillet_line(sc, A, uv_line, B, section="G2_CURVATURE", form=0.5, f
                     ka = normal_curvature(sc, A, tuple(map(float, uva)), (K - p) / np.linalg.norm(K - p))
                 if match_b:
                     kb = normal_curvature(sc, B, tuple(map(float, ub)), (K - pb) / np.linalg.norm(K - pb))
-        rows.append(section_points(p, pb, c, r, section, form, 15 if section == "G3_CURVATURE" else 11, ka, kb))
+        deg_v = dv_sec if dv_sec is not None else (7 if section == "G3_CURVATURE" else 5)
+        rows.append(section_points(p, pb, c, r, section, form, max(11, 2 * deg_v + 1), ka, kb, dv_sec))
         uvb.append(ub)
         radii.append(r)
     tol = 1e-3 * min(radii)
-    F, _dev = _fit(sc, rows, tol, 7 if section == "G3_CURVATURE" else 5, 1)
+    F, _dev = _fit(sc, rows, tol, dv_sec if dv_sec is not None else (7 if section == "G3_CURVATURE" else 5), 1,
+                   du=du, max_su=max_su)
     return F, uvb, [tuple(map(float, x)) for x in uvc], (min(radii), max(radii))
 
 
@@ -283,6 +345,42 @@ class SURFCORE_OT_symmetric_fillet_line(bpy.types.Operator):
     flip: BoolProperty(name="Flip Fillet", default=False,
                        description="Build the fillet on the other side of the first surface (default: along its normal, as Alias)")
     trim: BoolProperty(name="Trim", default=True, description="Trim both surfaces at the contact lines (Alias: automatic)")
+    explicit: BoolProperty(name="Explicit Control", default=False,
+                           description="Set the fillet's degrees and the most spans along (Alias: off)")
+    u_degree: IntProperty(name="(Length) U Degree", default=5, min=1, max=9)
+    v_degree: IntProperty(name="(Section) V Degree", default=5, min=5, max=9,
+                          description="Degree across (G2 at least 5, G3 at least 7, as Alias)")
+    max_spans: IntProperty(name="Maximum Spans", default=100, min=1, max=100)
+    modify_range: BoolProperty(name="Modify range", default=False,
+                               description="Build the fillet over part of the tangent line only (Alias: off)")
+    range_start: FloatProperty(name="Start", default=0.0, min=0.0, max=1.0, description="Fraction of the line's length")
+    range_end: FloatProperty(name="End", default=1.0, min=0.0, max=1.0, description="Fraction of the line's length")
+
+    def draw(self, context):
+        col = self.layout.column()
+        col.prop(self, "section")
+        if self.section == "G2_CURVATURE":
+            col.prop(self, "curvature")
+        col.prop(self, "form")
+        col.prop(self, "flip")
+        col.prop(self, "explicit")
+        if self.explicit:
+            box = col.box()
+            box.label(text="Explicit Control Options")
+            for k in ("u_degree", "v_degree", "max_spans"):
+                box.prop(self, k)
+        box = col.box()
+        box.label(text="Flow Control")
+        box.prop(self, "modify_range")
+        if self.modify_range:
+            box.prop(self, "range_start")
+            box.prop(self, "range_end")
+        col.prop(self, "trim")
+
+    def _flow(self):
+        rng = (self.range_start, self.range_end) if self.modify_range else None
+        ex = (self.u_degree, self.v_degree, self.max_spans) if self.explicit else None
+        return rng, ex
 
     @classmethod
     def poll(cls, context):
@@ -315,8 +413,9 @@ class SURFCORE_OT_symmetric_fillet_line(bpy.types.Operator):
         SA, SB = sworld(A), sworld(Bo)
         uv = cos_uv(crv, A)
         try:
+            rng, ex = self._flow()
             F, uvb, uva, (r0, r1) = symmetric_fillet_line(sc, SA, uv, SB, self.section, self.form, self.flip,
-                                                          curvature=self.curvature)
+                                                          curvature=self.curvature, rng=rng, explicit=ex)
         except (ValueError, ZeroDivisionError) as e:
             self.report({'WARNING'}, f"Symmetric Fillet: {e}")
             return {'CANCELLED'}
@@ -326,7 +425,8 @@ class SURFCORE_OT_symmetric_fillet_line(bpy.types.Operator):
         # history (Alias: Create History on): the fillet follows the line and the surfaces
         ob[BUILD_KEY] = json.dumps({"tool": "SYMFILLETLINE", "curves": [crv.name], "surfaces": [A.name, Bo.name],
                                     "section": self.section, "form": self.form, "flip": self.flip,
-                                    "curvature": self.curvature})
+                                    "curvature": self.curvature, "range": list(rng) if rng else None,
+                                    "explicit": list(ex) if ex else None})
         if self.trim:
             from .surftools import record_retrim
             record_retrim(ob, [A, Bo])

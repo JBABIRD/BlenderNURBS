@@ -68,3 +68,32 @@ All options were set back to the defaults (the default build read again) and the
 Surfcore v0.333.0: these rules (panelgap.panel_gap with per-side sections from fflange.Section, clearance()); the
 twelve cases within 2e-6 mm, eight in the smoke test.
 
+## Specify and Fillet-Flange Range (Alias 2027.1, 2026-12-14)
+
+Plate x 0 .. 80, y -310 .. -390, z 0 (as above), curve x = 40, gap 5, Primary Side, both sides 90 degrees, flanges
+10 mm. Section CVs (x, z) of each fillet at y = -310:
+
+case | primary fillet | secondary fillet
+--- | --- | ---
+primary Specify Tangent offset 10 (G1 Tangent, form 0.5) | (50, 0) (45.818075, 0) (42.811427, -1.264013) (41.264013, -2.811427) (40, -5.818075) (40, -10) | (27.564058, 0) (30.673713, 0) (32.909439, -0.939913) (34.060087, -2.090561) (35, -4.326287) (35, -7.435942)
+primary Both, offset 10, center radius 5 | (50, 0) (45.146717, 0) (42.198942, -1.239263) (41.239263, -2.198942) (40, -5.146717) (40, -10) | as above
+primary Both 8 / 3 | (48, 0) (43.630035, 0) (41.31455, -0.973444) (40.973444, -1.31455) (40, -3.630035) (40, -8) | as above
+primary G2 Curvature, Both 8 / 3 | (48, 0) (44.098486, 0) (41.25811, 0) (40, -1.25811) (40, -4.098486) (40, -8) | as above
++ secondary Both 6 / 4 | as above | (29, 0) (31.521165, 0) (33.3241, -0.757965) (34.242035, -1.6759) (35, -3.478835) (35, -6)
+primary default, Modify primary range 0.2 .. 0.7 | (47.435942, 0) .. (40, -7.435942), rows y -326 .. -366 | y -310 .. -390
+
+Rules: Specify Tangent offset scales the form factor's section to the given contact distance (Tangent offset 10 is
+the Center radius 5 section times 10 / 7.435942). Both fixes the contact distance and solves the form factor so that
+the radius in the middle of the section is the Center radius (Form factor disappears from the window). The Radius
+(G1 Circular) and Tangent offset fields are one value (prefs primary_radius / secondary_radius, 1.0 cm). The
+secondary is still placed by the clearance (with walls parallel the flanges set it: its wall stays at x = 35).
+Modify range: start / end are fractions of the curve's length (as Tube Flange); the other side keeps its full length.
+The fields appear under Fillet-Flange Range (Modify primary range, Primary start / end, Modify secondary range, ...).
+
+Options restored afterwards (Specify Center radius, Radius / Tangent offset 10, Center radius 5, ranges 0 .. 1 and
+off; Trim Type, which a mouse-wheel scroll over the window had changed to Curves on Surface, back to Automatic);
+the test objects deleted.
+
+Surfcore v0.335.0: fflange.Section(specify=...), panelgap sides' specify and range; the six cases within 1e-5 mm
+(smoke test).
+

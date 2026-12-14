@@ -69,14 +69,18 @@ def _resample(sc, S, uv, n):
     return uvn, np.array(sc.surface_eval(S, [tuple(map(float, p)) for p in uvn])[0])
 
 
-def _fit(sc, rows, tol, dv, sv):
+def _fit(sc, rows, tol, dv, sv, du=5, max_su=None):
     """Surface through a grid of section points (rows: stations along, each a list of points across):
-    degree 5 along with the fewest spans within tol."""
+    degree du along (5) with the fewest spans within tol (at most max_su)."""
     N, M = len(rows), len(rows[0])
     pts = [tuple(map(float, p)) for row in rows for p in row]
     best = None
-    for su in range(1, max(1, (N - 5) // 2) + 1):
-        F = sc.surface_fit_grid(pts, N, M, min(5, N - 1), dv, su, sv)
+    du = min(du, N - 1)
+    top = max(1, (N - du) // 2)
+    if max_su is not None:
+        top = max(1, min(top, int(max_su)))
+    for su in range(1, top + 1):
+        F = sc.surface_fit_grid(pts, N, M, du, dv, su, sv)
         uv = [(i / (N - 1), j / (M - 1)) for i in range(N) for j in range(M)]
         q = np.array(sc.surface_eval(F, [(F[2][0] + (F[2][-1] - F[2][0]) * a, F[3][0] + (F[3][-1] - F[3][0]) * b)
                                           for a, b in uv])[0])
@@ -93,6 +97,9 @@ SECTION_ITEMS = [("G1_CIRCULAR", "G1 Circular", "A circular arc of the Radius"),
 FLANGE_ITEMS = [("SWEEP", "Sweep angle", "The section turns over the Sweep angle (Alias' default)"),
                 ("PARTING", "Parting line", "The flange runs along the pull vector tilted by the Draft Angle")]
 AXIS_ITEMS = [("X", "X", ""), ("Y", "Y", ""), ("Z", "Z", "")]
+SPECIFY_ITEMS = [("TANGENT_OFFSET", "Tangent offset", "The contact distance from the corner is given"),
+                 ("CENTER_RADIUS", "Center radius", "The radius in the middle of the fillet is given (Alias default)"),
+                 ("BOTH", "Both", "Both given; the form factor follows")]
 SAMPLES = (0.0, 0.1, 0.3, 0.5, 0.7, 0.9, 1.0)     # Alias' clearance samples on each fillet (fitted, see below)
 
 
@@ -181,7 +188,9 @@ def panel_gap(sc, S, uv, gap, center_radius, form, length, down=1.0, stations=41
     """The two fillet + flange pairs of a panel gap along the uv polyline `uv` on surface S, as Alias 2027.1
     (alias_check/PANEL_GAP_2027.md). sides: {"primary": ..., "secondary": ...}, each with kind (G1_CIRCULAR /
     G1_TANGENT / G2_CURVATURE, Fillet Flange's sections), radius, center_radius, form, sweep (degrees), length,
-    flange_type (SWEEP / PARTING), parting_angle, pull_vector; None: both G1 Tangent, 90 degrees (old builds).
+    flange_type (SWEEP / PARTING), parting_angle, pull_vector, specify (TANGENT_OFFSET: radius is the contact
+    distance / CENTER_RADIUS / BOTH), range ([start, end] fractions of the curve's length, Alias' Modify range);
+    None: both G1 Tangent, 90 degrees (old builds).
     down = +1 (Alias): the flanges go along the surface normal, -1 against it.
     Placement (Alias, Gap Position Primary Side): the primary lies on the side away from n x t (flip_gap: toward
     it) with its contact where a 90-degree section's corner would be on the curve, whatever its sweep; the
@@ -197,7 +206,8 @@ def panel_gap(sc, S, uv, gap, center_radius, form, length, down=1.0, stations=41
     p_side = 1.0 if flip_gap else -1.0
     role = {p_side: sides["primary"], -p_side: sides["secondary"]}
     sec = {sd: Section(sc, o.get("kind", "G1_TANGENT"), o.get("radius", center_radius),
-                       o.get("center_radius", center_radius), o.get("form", form)) for sd, o in role.items()}
+                       o.get("center_radius", center_radius), o.get("form", form),
+                       o.get("specify", "CENTER_RADIUS")) for sd, o in role.items()}
     d90 = {sd: sec[sd].distance(0.5 * math.pi) for sd in role}
     lens = {sd: float(o.get("length", length)) for sd, o in role.items()}
     big = max(d90.values()) + max(lens.values())
@@ -269,7 +279,7 @@ def panel_gap(sc, S, uv, gap, center_radius, form, length, down=1.0, stations=41
             e = np.asarray(cvs[-1], dtype=np.float64)
             fl = (e, e + (math.cos(th) * w + math.sin(th) * e2) * Ls)
         u0, v0, dS = sc.surface_closest(S, tuple(map(float, q)))
-        return (u0, v0), dS < 1e-6 * (1.0 + L), _Geo(cvs, fl)
+        return (u0, v0), dS < 1e-7 * L, _Geo(cvs, fl)
 
     hint = [None]                               # the last station's secondary offset (warm start)
 
@@ -352,6 +362,14 @@ def panel_gap(sc, S, uv, gap, center_radius, form, length, down=1.0, stations=41
         k0, k1 = inside[0], inside[-1]
         sa = crossing(side, float(probe[k0]), float(probe[k0 - 1])) if k0 > 0 else float(probe[0])
         sb = crossing(side, float(probe[k1]), float(probe[k1 + 1])) if k1 < len(probe) - 1 else float(probe[-1])
+        rg = (sides["primary"] if side == p_side else sides["secondary"]).get("range")
+        if rg is not None:                      # Modify range: fractions of the curve's length (Alias)
+            if rg[0] > 0.0:
+                sa = max(sa, float(rg[0]) * L)
+            if rg[1] < 1.0:
+                sb = min(sb, float(rg[1]) * L)
+            if sb <= sa:
+                raise ValueError("the range is empty")
         fil_rows, fl_rows, cut = [], [], []
         for s in np.linspace(sa, sb, stations):
             uvq, _ok, g = station(float(s))[side]
@@ -376,7 +394,16 @@ def _side_props(prefix, label):
     return {
         f"{prefix}_type": EnumProperty(name=f"{label} Section Type", items=SECTION_ITEMS, default="G1_TANGENT"),
         f"{prefix}_radius": FloatProperty(name="Radius", default=0.01, min=1e-6, unit='LENGTH',
-                                          description="G1 Circular: the arc's radius (Alias: 10 mm)"),
+                                          description="G1 Circular: the arc's radius; Specify Tangent offset / Both: "
+                                                      "the contact distance from the corner (Alias: one field, "
+                                                      "10 mm)"),
+        f"{prefix}_specify": EnumProperty(name="Specify", items=SPECIFY_ITEMS, default="CENTER_RADIUS"),
+        f"{prefix}_modify_range": BoolProperty(name=f"Modify {label.lower()} range", default=False,
+                                               description="Build this side only over part of the curve"),
+        f"{prefix}_range_start": FloatProperty(name=f"{label} start", default=0.0, min=0.0, max=1.0,
+                                               description="Fraction of the curve's length"),
+        f"{prefix}_range_end": FloatProperty(name=f"{label} end", default=1.0, min=0.0, max=1.0,
+                                             description="Fraction of the curve's length"),
         f"{prefix}_flange_type": EnumProperty(name="Type", items=FLANGE_ITEMS, default="SWEEP"),
         f"{prefix}_sweep": FloatProperty(name="Sweep angle", default=90.0, min=1.0, max=179.0),
         f"{prefix}_parting_angle": FloatProperty(name="Draft Angle", default=0.0, min=-89.0, max=89.0,
@@ -438,8 +465,14 @@ class SURFCORE_OT_panel_gap(bpy.types.Operator):
             if getattr(self, f"{prefix}_type") == "G1_CIRCULAR":
                 box.prop(self, f"{prefix}_radius")
             else:
-                box.prop(self, cr)
-                box.prop(self, fm)
+                spec = getattr(self, f"{prefix}_specify")
+                box.prop(self, f"{prefix}_specify")
+                if spec != "CENTER_RADIUS":
+                    box.prop(self, f"{prefix}_radius", text="Tangent offset")
+                if spec != "TANGENT_OFFSET":
+                    box.prop(self, cr)
+                if spec != "BOTH":
+                    box.prop(self, fm)
             box.label(text=f"{prefix.title()} Flange")
             box.prop(self, f"{prefix}_flange_type")
             if getattr(self, f"{prefix}_flange_type") == "PARTING":
@@ -450,6 +483,13 @@ class SURFCORE_OT_panel_gap(bpy.types.Operator):
             box.prop(self, fl)
             if getattr(self, fl):
                 box.prop(self, ln)
+        box = lay.box()
+        box.label(text="Fillet-Flange Range")
+        for prefix in ("primary", "secondary"):
+            box.prop(self, f"{prefix}_modify_range")
+            if getattr(self, f"{prefix}_modify_range"):
+                box.prop(self, f"{prefix}_range_start")
+                box.prop(self, f"{prefix}_range_end")
 
     def sides(self):
         out = {}
@@ -462,7 +502,10 @@ class SURFCORE_OT_panel_gap(bpy.types.Operator):
                            "length": getattr(self, ln) if getattr(self, fl) else 0.0,
                            "flange_type": getattr(self, f"{prefix}_flange_type"),
                            "parting_angle": getattr(self, f"{prefix}_parting_angle"),
-                           "pull_vector": getattr(self, f"{prefix}_pull_vector")}
+                           "pull_vector": getattr(self, f"{prefix}_pull_vector"),
+                           "specify": getattr(self, f"{prefix}_specify"),
+                           "range": ([getattr(self, f"{prefix}_range_start"), getattr(self, f"{prefix}_range_end")]
+                                     if getattr(self, f"{prefix}_modify_range") else None)}
         return out
 
     def execute(self, context):

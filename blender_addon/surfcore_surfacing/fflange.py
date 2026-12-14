@@ -211,17 +211,45 @@ def _mid_radius(shape, corner):
 class Section:
     """The flat profile of one continuity: contact distance and CVs for a sweep angle."""
 
-    def __init__(self, sc, kind, radius, center_radius, form):
+    def __init__(self, sc, kind, radius, center_radius, form, specify="CENTER_RADIUS"):
         self.sc, self.kind, self.r, self.cr, self.form = sc, kind, radius, center_radius, form
+        self.specify = specify
         self._cache = {}
 
     def shape(self, theta):
+        """(shape, contact distance). Specify (Alias' Panel Gap, 2026-12-14): CENTER_RADIUS: the form factor's
+        shape scaled to the center radius; TANGENT_OFFSET: scaled to the contact distance r (the radius field
+        holds the tangent offset, as in Alias); BOTH: contact distance r and the form factor solved so that the
+        middle radius is the center radius (Alias then hides Form factor)."""
         key = round(theta, 12)
         if key not in self._cache:
             corner = math.pi - theta
-            sh = self.sc.fillet_section_shape(self.kind, self.form, corner)
-            self._cache[key] = (sh, self.cr / _mid_radius(sh, corner))
+            if self.specify == "BOTH":
+                self._cache[key] = (self._form_for(corner), self.r)
+            else:
+                sh = self.sc.fillet_section_shape(self.kind, self.form, corner)
+                D = self.r if self.specify == "TANGENT_OFFSET" else self.cr / _mid_radius(sh, corner)
+                self._cache[key] = (sh, D)
         return self._cache[key]
+
+    def _form_for(self, corner):
+        """The shape whose middle radius is cr at contact distance r (Specify Both)."""
+        want = self.cr / self.r
+        g = lambda f: _mid_radius(self.sc.fillet_section_shape(self.kind, f, corner), corner) - want
+        fs = [0.02 * 1.25 ** i for i in range(30)]
+        vals = [g(f) for f in fs]
+        for i in range(len(fs) - 1):
+            if (vals[i] < 0.0) != (vals[i + 1] < 0.0):
+                lo, hi, glo = fs[i], fs[i + 1], vals[i]
+                for _ in range(80):
+                    m = 0.5 * (lo + hi)
+                    gm = g(m)
+                    if (gm < 0.0) == (glo < 0.0):
+                        lo, glo = m, gm
+                    else:
+                        hi = m
+                return self.sc.fillet_section_shape(self.kind, 0.5 * (lo + hi), corner)
+        raise ValueError("Specify Both: no form factor gives this center radius at this tangent offset")
 
     def distance(self, theta):
         """Contact distance from the corner of the two tangent lines."""
