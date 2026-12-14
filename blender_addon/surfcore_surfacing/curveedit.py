@@ -1765,16 +1765,53 @@ class SURFCORE_OT_curve_smooth(_Edit, bpy.types.Operator):
     """Smooth: relax the interior CVs (ends stay)"""
     bl_idname = "surfcore.curve_smooth"
     bl_label = "Smooth Curve"
-    factor: FloatProperty(name="Factor", default=0.5, min=0.0, max=1.0)
-    iterations: IntProperty(name="Iterations", default=1, min=1, max=100)
+    factor: FloatProperty(name="Smoothing Factor", default=0.2, min=0.0, max=1.0,
+                          description="How far each CV moves per step; smaller moves less (Alias' pref "
+                                      "mo_vsrsmooth_smoothing_factor 0.2, shared with surfaces)")
+    iterations: IntProperty(name="Iterations", default=1, min=1, max=100,
+                            description="Smoothing steps (Alias: one per click of Smooth)")
+    undo: FloatProperty(name="Undo", default=1.0, min=0.0, max=1.0,
+                        description="Blend between the result (1) and the original (0) (Alias' pref "
+                                    "mo_vsrsmooth_partial_undo 1)")
+    check_deviation: BoolProperty(name="Check Deviation", default=True,
+                                  description="Report the largest deviation between the original and the result "
+                                              "(Alias' pref mo_vsrsmooth_deviation: on)")
+    proxy_display: BoolProperty(name="Proxy Display", default=True,
+                                description="The original hull drawn in green (Alias' pref mo_vsrsmooth_proxy_display: "
+                                            "on)")
+    keep_originals: BoolProperty(name="Keep Originals", default=False,
+                                 description="The smoothed curve is a new one; the original stays (Alias' pref "
+                                             "mo_vsrsmooth_keep_originals: off)")
 
     def execute(self, context):
+        from .surfedit import _mm, set_proxy
         cs = self.curves(context)
         if not cs:
             return {'CANCELLED'}
+        olds, devs, made = [], [], []
         for o in cs:
             d, k, p, w = world(o)
-            replace_curve(o, (d, k, _sc().smooth_points(p, self.factor, self.iterations), w))
+            P0 = np.asarray(p, dtype=np.float64)
+            P1 = np.asarray(_sc().smooth_points(p, self.factor, self.iterations), dtype=np.float64)
+            P1 = P0 + (P1 - P0) * self.undo     # Alias' Undo slider
+            new = (d, k, [tuple(map(float, q)) for q in P1], w)
+            olds.append(P0[:, None, :])
+            if self.check_deviation:
+                ts = np.linspace(k[d], k[-d - 1], 201)
+                A = np.array([_sc().curve_eval((d, k, p, w), float(t), 0)[0] for t in ts])
+                B = np.array([_sc().curve_eval(new, float(t), 0)[0] for t in ts])
+                devs.append(float(np.linalg.norm(A - B, axis=1).max()))
+            if self.keep_originals:
+                made.append(new_curve(context, o.name + "_smooth", new, like=o))
+            else:
+                replace_curve(o, new)
+            if devs:
+                (made[-1] if self.keep_originals else o)["sc_report"] = f"Smooth: maximum deviation is {_mm(devs[-1])}"
+        set_proxy(olds if self.proxy_display else [])
+        if made:
+            _select(context, made)
+        if devs:
+            self.report({'INFO'}, f"Smooth: maximum deviation is {_mm(max(devs))}")
         return {'FINISHED'}
 
 
