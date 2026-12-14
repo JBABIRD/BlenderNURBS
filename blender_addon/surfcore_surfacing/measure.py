@@ -232,6 +232,13 @@ def make_arclen(context, crv, u, curve_name=None):
     return make_on_curve(context, "ARCLEN", crv, u, curve_name)
 
 
+def iso_curve(name, iso):
+    """The world isoparm [const, value] of the surface `name` as a CurveT."""
+    from .curveedit import isoparm_curve
+    from .surftools import surface_world
+    return isoparm_curve(surface_world(name), iso[0], float(iso[1]))
+
+
 def param_at_length(crv, length):
     """The parameter where the arc length from the curve's start is `length` (clamped to the curve)."""
     p, kn = crv[0], crv[1]
@@ -262,30 +269,56 @@ class SURFCORE_OT_locator_arclen_set(bpy.types.Operator):
                      default="PARAMETER")
     parameter: bpy.props.FloatProperty(name="Parameter", default=0.0, precision=4)
     length: bpy.props.FloatProperty(name="Arc Length", default=0.0, min=0.0, unit='LENGTH', precision=4)
+    iso: EnumProperty(name="Isoparm", items=[("U", "U", "A picked surface: the isoparm at constant u (running in v)"),
+                                             ("V", "V", "A picked surface: the isoparm at constant v (running in u)")],
+                      default="U")
+    iso_at: bpy.props.FloatProperty(name="At", default=0.5, min=0.0, max=1.0, precision=4, subtype='FACTOR',
+                                    description="A picked surface: where the isoparm lies, as a fraction of the "
+                                                "surface's parameter range")
 
     def execute(self, context):
+        from . import is_surface
         from .curves import is_sc_curve
         from .curveedit import world
         jobs = []
         for o in context.selected_objects:
+            if o.get("sc_display") and o.parent is not None:
+                o = o.parent
             d = json.loads(o[LOC_KEY]) if LOC_KEY in o else None
             if d and d.get("kind") == "ARCLEN" and d.get("refs") and d["refs"][0]:
                 c = bpy.data.objects.get(d["refs"][0].get("obj", ""))
                 if c is not None:
                     jobs.append((o, c, d))
-            elif is_sc_curve(o):
-                jobs.append((None, o, None))
+            elif is_sc_curve(o) or is_surface(o):
+                if not any(j[1] is o for j in jobs):
+                    jobs.append((None, o, None))
         if not jobs:
-            self.report({'INFO'}, "Arc Length: pick an Arc Length locator or a curve")
+            self.report({'INFO'}, "Arc Length: pick an Arc Length locator, a curve or a surface")
             return {'CANCELLED'}
         made = []
         for loc, c, d in jobs:
-            crv = world(c)
+            iso = None
+            if is_surface(c):                  # an isoparm of the surface (Alias' Arc Length on isoparms)
+                if d is not None and d["refs"][0].get("iso"):
+                    iso = d["refs"][0]["iso"]
+                else:
+                    from .surftools import surface_world
+                    S = surface_world(c.name)
+                    ks, dg = (S[2], S[0]) if self.iso == "U" else (S[3], S[1])
+                    lo, hi = float(ks[dg]), float(ks[len(ks) - dg - 1])
+                    iso = [self.iso, lo + (hi - lo) * self.iso_at]
+                crv = iso_curve(c.name, iso)
+            else:
+                crv = world(c)
             p_, kn = crv[0], crv[1]
             a, b = float(kn[p_]), float(kn[len(kn) - p_ - 1])
             u = (min(max(self.parameter, a), b) if self.by == "PARAMETER" else param_at_length(crv, self.length))
             if loc is None:
                 made.append(make_arclen(context, crv, u, c.name))
+                if iso is not None:
+                    dd = json.loads(made[-1][LOC_KEY])
+                    dd["refs"][0]["iso"] = iso
+                    made[-1][LOC_KEY] = json.dumps(dd)
             else:
                 d["refs"][0]["u"] = float(u)
                 d["pts"], d["label"] = on_curve_data(context.scene, "ARCLEN", crv, u)
@@ -441,6 +474,8 @@ def ref_point(ref):
         return None
     sc = _sc()
     try:
+        if "u" in ref and ref.get("iso"):          # an Arc Length locator on a surface isoparm
+            return list(map(float, sc.curve_eval(iso_curve(ob.name, ref["iso"]), float(ref["u"]), 0)[0]))
         if "u" in ref:
             return list(map(float, sc.curve_eval(world(ob), float(ref["u"]), 0)[0]))
         if "uv" in ref and is_surface(ob):
@@ -489,7 +524,8 @@ def update_locators(context, names):
         if d["kind"] in ON_CURVE and refs and refs[0] and "u" in refs[0]:
             crv = bpy.data.objects.get(refs[0]["obj"])
             if crv is not None:
-                d["pts"], d["label"] = on_curve_data(context.scene, d["kind"], world(crv), refs[0]["u"])
+                cw = iso_curve(crv.name, refs[0]["iso"]) if refs[0].get("iso") else world(crv)
+                d["pts"], d["label"] = on_curve_data(context.scene, d["kind"], cw, refs[0]["u"])
                 d["refs"] = refs[:1] + [None] * (len(d["pts"]) - 1)
         else:
             d = relabel(context, d)

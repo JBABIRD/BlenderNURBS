@@ -38,3 +38,9 @@ or the L2 Gram matrix gives an asymmetric K, so it is none of them. Surfcore's S
 
 2026-12-14: also not matching: sample the curve (8 .. 128 uniform parameters), smooth the points with an umbrella
 Laplacian (factor 0.2 .. 1, 1 .. 120 times), refit on the same knots with the ends kept (best 0.155 per entry).
+
+2026-12-14 (later): also not matching: (1) a symmetric energy with diagonal weights, (W + lambda K)^-1 W with W
+diagonal: the interior block's inverse can not be made symmetric by any diagonal W (residual 0.125 against entries
+of about 10); (2) the six edit points (u = 0 .. 5) smoothed with an umbrella Laplacian (factor 0.05 .. 1, 1 .. 5
+times), the cubic re-interpolated on the same knots with the end derivatives kept (best 0.61 per entry: Alias moves
+CV 1 strongly toward CV 0, row 1 = 0.342 CV0 + 0.391 CV1 + ..., so the end tangent is not kept).

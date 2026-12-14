@@ -58,15 +58,41 @@ def bbox(obs):
     return P.min(axis=0), P.max(axis=0)
 
 
-def twist_points(P, axis, lo, hi, a0, a1):
-    """Points turned about the axis line (through the box middle) by a0 .. a1 (radians) along it."""
+def parse_handles(text):
+    """Twist handles typed as 'position:angle' pairs (position 0 .. 1 along the axis, angle in degrees), separated by
+    commas or spaces: a sorted list of (position, radians). Raises ValueError on a malformed entry."""
+    out = []
+    for item in text.replace(";", ",").replace(" ", ",").split(","):
+        item = item.strip()
+        if not item:
+            continue
+        a, sep, b = item.partition(":")
+        if not sep:
+            raise ValueError(f"twist handle {item!r}: write position:angle (e.g. 0.5:90)")
+        t = float(a)
+        if not 0.0 <= t <= 1.0:
+            raise ValueError(f"twist handle {item!r}: the position lies in 0 .. 1")
+        out.append((t, math.radians(float(b))))
+    return sorted(out)
+
+
+def angle_profile(t, a0, a1, handles=()):
+    """The twist angle at the positions t (0 .. 1): linear from Start through the handles to End."""
+    xs = [0.0] + [h[0] for h in handles] + [1.0]
+    ys = [a0] + [h[1] for h in handles] + [a1]
+    return np.interp(t, xs, ys)
+
+
+def twist_points(P, axis, lo, hi, a0, a1, handles=()):
+    """Points turned about the axis line (through the box middle) by a0 .. a1 (radians) along it (through the
+    twist handles between)."""
     k = "XYZ".index(axis)
     i, j = [(1, 2), (2, 0), (0, 1)][k]               # right-handed about the axis
     c = (lo + hi) / 2
     span = (hi[k] - lo[k]) or 1.0
     out = P.copy()
     t = np.clip((P[:, k] - lo[k]) / span, 0.0, 1.0)
-    a = a0 + (a1 - a0) * t
+    a = angle_profile(t, a0, a1, handles)
     ca, sa = np.cos(a), np.sin(a)
     di, dj = P[:, i] - c[i], P[:, j] - c[j]
     out[:, i] = c[i] + ca * di - sa * dj
@@ -74,7 +100,7 @@ def twist_points(P, axis, lo, hi, a0, a1):
     return out
 
 
-def twist_about_curve(P, crv, a0, a1):
+def twist_about_curve(P, crv, a0, a1, handles=()):
     """Points turned about the axis curve crv: each about the tangent at its closest curve point, by a0 .. a1
     (radians) along the curve's length."""
     L, C, T = _curve_frames(crv)
@@ -89,7 +115,7 @@ def twist_about_curve(P, crv, a0, a1):
         t_ = T[q] + (T[q + 1] - T[q]) * f[q]
         t_ /= np.linalg.norm(t_)
         sv = L[q] + (L[q + 1] - L[q]) * f[q]
-        a = a0 + (a1 - a0) * (sv / L[-1] if L[-1] > 0 else 0.0)
+        a = float(angle_profile(sv / L[-1] if L[-1] > 0 else 0.0, a0, a1, handles))
         r = p - foot[q]
         out[m] = foot[q] + r * math.cos(a) + np.cross(t_, r) * math.sin(a) + t_ * (t_ @ r) * (1 - math.cos(a))
     return out
@@ -170,6 +196,10 @@ class SURFCORE_OT_twist_rig(_Rig, bpy.types.Operator):
                              description="Alias' twist axis curve: twist about the curve picked last (each point "
                                          "about the tangent at its closest curve point, the angle along its length) "
                                          "instead of the X / Y / Z axis")
+    handles: bpy.props.StringProperty(name="Twist Handles", default="",
+                                      description="Alias' twist handles between start and end: position:angle pairs "
+                                                  "(position 0 .. 1 along the axis, angle in degrees), e.g. "
+                                                  "'0.5:90' or '0.3:20, 0.7:-20'; the angle runs linearly between")
 
     def execute(self, context):
         from .prompts import _picked_inputs
@@ -188,12 +218,17 @@ class SURFCORE_OT_twist_rig(_Rig, bpy.types.Operator):
         if not obs:
             self.report({'INFO'}, "Twist Rig: pick the surfaces and curves to twist")
             return {'CANCELLED'}
+        try:
+            hd = parse_handles(self.handles)
+        except ValueError as e:
+            self.report({'WARNING'}, f"Twist Rig: {e}")
+            return {'CANCELLED'}
         lo, hi = bbox(obs)
         for o in obs:
             if about is not None:
-                _write(o, twist_about_curve(_world_points(o), crv, self.start_angle, self.end_angle))
+                _write(o, twist_about_curve(_world_points(o), crv, self.start_angle, self.end_angle, hd))
             else:
-                _write(o, twist_points(_world_points(o), self.axis, lo, hi, self.start_angle, self.end_angle))
+                _write(o, twist_points(_world_points(o), self.axis, lo, hi, self.start_angle, self.end_angle, hd))
         self.report({'INFO'}, f"Twist Rig: {len(obs)} object(s) twisted about "
                               f"{about.name if about is not None else self.axis}, "
                               f"{math.degrees(self.start_angle):g} .. {math.degrees(self.end_angle):g} deg")
