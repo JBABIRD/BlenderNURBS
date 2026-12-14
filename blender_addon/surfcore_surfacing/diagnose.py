@@ -218,7 +218,14 @@ def _refine_extremes(d, P, Q, params, at, box, only_min=False):
     the smallest and the largest sampled distance by a local search in the first input's parameter(s) (params: (n,)
     for a curve, (n, 2) for a surface; at(param) -> (p, q, distance) or None outside the trim; box(i) -> the
     search interval(s) around sample i) and writes the result into d, P, Q."""
-    todo = [(int(np.argmin(d)), 1.0)] + ([] if only_min else [(int(np.argmax(d)), -1.0)])
+    # Several starts (2026-12-15, alias_check/LOCATORS_2027.md, trimmed reference): the best sample can lie near
+    # another trim corner than the extreme (a plate over a bump trimmed to a quadrilateral: 47.38 found, 47.80 exact,
+    # Alias 47.81); up to STARTS samples at least a search box apart are refined and the best result kept.
+    pr = np.asarray(params, dtype=float)
+    todo = [(j, 1.0) for j in _starts(d, pr, box, 1.0)]
+    if not only_min:
+        todo += [(j, -1.0) for j in _starts(d, pr, box, -1.0)]
+    best = {}
     for i, sign in todo:
         def f(x):
             r = at(x)
@@ -226,24 +233,76 @@ def _refine_extremes(d, P, Q, params, at, box, only_min=False):
         lo, hi = box(i)
         if np.ndim(params) == 1:
             x, fx = _golden(f, lo, hi)
-        else:                                       # pattern search in (u, v)
-            x = np.array(params[i], dtype=float)
-            fx = f(x)
-            step = 0.5 * (np.asarray(hi) - np.asarray(lo))
-            while step.max() > 1e-10:
-                moved = False
-                for ax in (0, 1):
-                    for sg in (1.0, -1.0):
-                        y = x.copy()
-                        y[ax] = min(max(y[ax] + sg * step[ax], lo[ax]), hi[ax])
-                        fy = f(y)
-                        if fy < fx:
-                            x, fx, moved = y, fy, True
-                if not moved:
-                    step = step * 0.5
-        if np.isfinite(fx) and fx < sign * d[i]:          # f = sign * distance: smaller is better
+        else:
+            x, fx = _pattern(f, pr[i], np.asarray(lo, dtype=float), np.asarray(hi, dtype=float))
+        if np.isfinite(fx) and (sign not in best or fx < best[sign][0]):
+            best[sign] = (fx, x)
+    for sign, (fx, x) in best.items():
+        i = int(np.argmin(d)) if sign > 0 else int(np.argmax(d))
+        if fx < sign * d[i]:                        # f = sign * distance: smaller is better
             p, q, dd = at(x)
             P[i], Q[i], d[i] = p, q, dd
+
+
+STARTS = 3
+_DIRS = np.stack([np.cos(np.linspace(0, 2 * np.pi, 16, endpoint=False)),
+                  np.sin(np.linspace(0, 2 * np.pi, 16, endpoint=False))], axis=1)
+
+
+def _starts(d, params, box, sign):
+    """Indices of up to STARTS best samples (smallest sign * d), each outside the search box of those before."""
+    out = []
+    for j in np.argsort(sign * np.asarray(d, dtype=float)):
+        j = int(j)
+        x = params[j]
+        if any(np.all(np.asarray(box(k)[0]) <= x) and np.all(x <= np.asarray(box(k)[1])) for k in out):
+            continue
+        out.append(j)
+        if len(out) == STARTS:
+            break
+    return out
+
+
+def _pattern(f, x, lo, hi):
+    """Minimum of f in the box [lo, hi] from x: a pattern search along the axes; if it met the edge of the region
+    where f is finite (off the trim, no perpendicular foot), a second search in 16 directions whose steps past that
+    edge are cut back to it (bisection), so it slides along a slanted edge, where the extremes of a trimmed face
+    often lie."""
+    x = np.array(x, dtype=float)
+    fx = f(x)
+    x, fx, hit = _search(f, x, fx, lo, hi, _AXES, 0.5 * (hi - lo), slide=False)
+    if hit:                                     # it met an edge: slide along it in 16 directions
+        x, fx, _hit = _search(f, x, fx, lo, hi, _DIRS, 0.25 * (hi - lo), slide=True)
+    return x, fx
+
+
+_AXES = np.array([(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)])
+
+
+def _search(f, x, fx, lo, hi, dirs, step, slide):
+    hit = False
+    while step.max() > (1e-9 if slide else 1e-10):
+        moved = False
+        for dv in dirs:
+            y = np.minimum(np.maximum(x + step * dv, lo), hi)
+            fy = f(y)
+            if not np.isfinite(fy) and np.isfinite(fx):
+                hit = True
+            if slide and not np.isfinite(fy) and np.isfinite(fx):
+                a, b, fa = x, y, fx
+                for _ in range(10):
+                    m = 0.5 * (a + b)
+                    fm = f(m)
+                    if np.isfinite(fm):
+                        a, fa = m, fm
+                    else:
+                        b = m
+                y, fy = a, fa
+            if fy < fx:
+                x, fx, moved = y, fy, True
+        if not moved:
+            step = step * 0.5
+    return x, fx, hit
 
 
 def _curve_box(u, lo, hi):

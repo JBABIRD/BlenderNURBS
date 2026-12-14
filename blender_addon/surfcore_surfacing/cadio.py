@@ -361,6 +361,35 @@ def groups_of(objects):
 
 # --------------------------------------------------------------------------- export
 
+def dense_loop(sc, srf, loop, tol=0.001, depth=12):
+    """A trim loop's (u, v) points with every straight uv segment subdivided until the 3D polyline through their
+    surface points stays within tol (file units, mm) of the surface's image of the segment. Alias builds the trim
+    from the 3D curve: a 3D chord between two loop points made its trim edge bulge (0.0166 in uv on a 100 mm bump,
+    2026-12-15), so the deviation of a trimmed surface came out 0.04 mm off."""
+    pts = [tuple(map(float, p[:2])) for p in loop]
+    if len(pts) < 2:
+        return pts
+
+    def ev(uv):
+        return sc.surface_eval(srf, [uv])[0][0]
+    out = [pts[0]]
+    for a, b in zip(pts, pts[1:]):
+        stack = [(a, b, ev(a), ev(b), 0)]
+        seg = []
+        while stack:
+            p, q, P, Q, lvl = stack.pop()
+            m = (0.5 * (p[0] + q[0]), 0.5 * (p[1] + q[1]))
+            Mp = ev(m)
+            err = sum((Mp[i] - 0.5 * (P[i] + Q[i])) ** 2 for i in range(3)) ** 0.5
+            if err > tol and lvl < depth:
+                stack.append((m, q, Mp, Q, lvl + 1))      # popped second: keeps the order
+                stack.append((p, m, P, Mp, lvl + 1))
+            else:
+                seg.append(q)
+        out += seg
+    return out
+
+
 class SURFCORE_OT_export_iges(bpy.types.Operator):
     """Export IGES: NURBS surfaces (trimmed included) and curves, with layers, groups, names and colours"""
     bl_idname = "surfcore.export_iges"
@@ -433,6 +462,7 @@ class SURFCORE_OT_export_iges(bpy.types.Operator):
                                   else (*g[:6], [tuple(c * s for c in p) for p in g[6]], g[7]))
             if it["kind"] == "trimmed" and self.trim_3d:
                 try:
+                    it["loops"] = [dense_loop(sc, g, lp) for lp in it["loops"]]
                     it["loops3d"] = [sc.surface_eval(g, [tuple(p[:2]) for p in lp])[0] for lp in it["loops"]]
                 except Exception:
                     it["loops3d"] = None

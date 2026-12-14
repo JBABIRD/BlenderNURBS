@@ -1,18 +1,18 @@
 # Surfcore tool status
 
-Every tool of the Alias-style palette and the foundations, 262 in all, as of **v0.376.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
+Every tool of the Alias-style palette and the foundations, 262 in all, as of **v0.377.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
 
 ![status of all tools](status/summary.svg)
 
 | Scale | Meaning | Tools |
 |---|---|---|
-| 🟢 | Built and checked | 163 |
-| 🟩 | Prototype, smoke-tested | 55 |
+| 🟢 | Built and checked | 164 |
+| 🟩 | Prototype, smoke-tested | 54 |
 | 🟨 | Built, not in the catalogue | 0 |
 | 🟧 | Partly built | 43 |
 | 🟥 | Not built | 1 |
 
-162 tools are compared with Alias 2027 (the reference data is in [alias_check](../alias_check)).
+164 tools are compared with Alias 2027 (the reference data is in [alias_check](../alias_check)).
 
 Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) · [Curves](#curves) · [Keypoint Curves](#keypoint-curves) · [Blend Curves](#blend-curves) · [Curve Edit](#curve-edit) · [Object Edit](#object-edit) · [Surfaces](#surfaces) · [Surface Edit](#surface-edit) · [Mesh](#mesh) · [Construction](#construction) · [Locators](#locators) · [Evaluate](#evaluate)
 
@@ -36,7 +36,7 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟢 | Parity with the IGES add-on | 0.95.0 |  | Import / export on a par with the separate Surfcore IGES add-on (v0.95.0, user request; cadio.py, iges_write.py, iges_info.py, blender_nurbs.py taken from that add-on): |
 | 🟥 | Direct .wire import |  |  | Direct .wire import: not built. Alias ships Autodesk's OpenModel SDK (ODS/Common/include, libalias_api), which can read .wire files. The Learning Edition stamps its files "LearningEdition" and limits export to .wire. Wait for the user to check the licence before building ... |
 | 🟩 | STEP import | 0.14.0 |  | STEP import (v0.14.0): B-spline, plane, cylinder and cone faces with edge loops. Spheres, tori and swept surfaces are skipped; colours are not read. |
-| 🟢 | Trimmed IGES export | 0.19.2 |  | Trimmed surfaces in our own IGES export (v0.19.2): IGES 144 with parameter-space trim curves; Alias 2027 reads them trimmed (alias_check/roundtrip). |
+| 🟢 | Trimmed IGES export | 0.377.0 | [LOCATORS_2027.md](../alias_check/LOCATORS_2027.md) | Trimmed surfaces in our own IGES export (v0.19.2): IGES 144 with parameter-space trim curves; Alias 2027 reads them trimmed (alias_check/roundtrip). v0.377.0 (2026-12-15, alias_check/LOCATORS_2027.md): Alias builds the trim from the 3D trim curve, which went only through the ... |
 | 🟢 | Units | 0.18.7 |  | Units (v0.18.6): files are in mm like Alias. Export writes mm using the scene's Unit Scale (1 Blender unit = 1000 x Unit Scale mm: 1000 mm in a default scene, 1 mm with Unit Scale 0.001). Import converts the file's unit (IGES flags 1-11 and named units, STEP SI prefixes, ... |
 | 🟧 | Speed on large models | 0.310.0 |  | Speed on large models: 14 faces take 0.2 s. v0.309.0 (2026-12-13, user request, measured on the user's example IGES files in a background Blender 5.2): reading a 91 MB B-rep file (18299 faces) 230 s -> 21 s (the trim-curve projection onto the surfaces: Newton steps now start ... |
 | 🟢 | Degree under the mouse |  |  | Degree under the mouse: keys 1–9. |
@@ -388,7 +388,7 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟢 | Diameter | 0.373.0 | [LOCATORS_2027.md](../alias_check/LOCATORS_2027.md) | Locator values Distance, Angle, Radius: compared with Alias 2027.1 in v0.284.0 (alias_check/LOCATORS_2027.md: AlDistanceLocator / AlAngleLocator on curve points, AlRadialLocator at three curve parameters): distance, the angle at the middle point, the curvature radius and its ... |
 | 🟢 | Arc Length | 0.373.0 | [LOCATORS_2027.md](../alias_check/LOCATORS_2027.md) | Locator values Distance, Angle, Radius: compared with Alias 2027.1 in v0.284.0 (alias_check/LOCATORS_2027.md: AlDistanceLocator / AlAngleLocator on curve points, AlRadialLocator at three curve parameters): distance, the angle at the middle point, the curvature radius and its ... |
 | 🟢 | Closest Point | 0.330.0 | [LOCATORS_2027.md](../alias_check/LOCATORS_2027.md) | Locators Distance, Angle, Radius, Closest Point (v0.36.0): click tools with snapping; the locator stays as an object and shows its value (mm) in the view. v0.129.0: they belong to the geometry as in Alias (checked: Alias' Distance locator, put on two surfaces, moved with ... |
-| 🟩 | Deviation | 0.104.0 |  | Deviation: v0.104.0: it respects trims. Deviation and Deviation Map sample the measured surface inside its trim and measure to the closest point on the reference's trimmed face. Smoke test: a plane trimmed to x 0..50 of 100 gives one section x 0..50; a plate 5 above a ... |
+| 🟢 | Deviation | 0.377.0 | [LOCATORS_2027.md](../alias_check/LOCATORS_2027.md) | Deviation: v0.104.0: it respects trims. Deviation and Deviation Map sample the measured surface inside its trim and measure to the closest point on the reference's trimmed face. Smoke test: a plane trimmed to x 0..50 of 100 gives one section x 0..50; a plate 5 above a ... |
 | 🟢 | Curve to Curve | 0.321.0 | [LOCATORS_2027.md](../alias_check/LOCATORS_2027.md) | Deviation locators Curve to Curve, Curve to Surface, Surface to Surface: compared with Alias 2027.1 in v0.284.0 (alias_check/LOCATORS_2027.md: Alias' Min/Max locators over the MCP on two cubic curves, a degree-2 bump and a bilinear surface): min and max equal Alias' to 1e-6 ... |
 | 🟢 | Surface to Surface | 0.321.0 | [LOCATORS_2027.md](../alias_check/LOCATORS_2027.md) | Deviation locators Curve to Curve, Curve to Surface, Surface to Surface: compared with Alias 2027.1 in v0.284.0 (alias_check/LOCATORS_2027.md: Alias' Min/Max locators over the MCP on two cubic curves, a degree-2 bump and a bilinear surface): min and max equal Alias' to 1e-6 ... |
 | 🟢 | Curve to Surface | 0.321.0 | [LOCATORS_2027.md](../alias_check/LOCATORS_2027.md) | Deviation locators Curve to Curve, Curve to Surface, Surface to Surface: compared with Alias 2027.1 in v0.284.0 (alias_check/LOCATORS_2027.md: Alias' Min/Max locators over the MCP on two cubic curves, a degree-2 bump and a bilinear surface): min and max equal Alias' to 1e-6 ... |

@@ -96,3 +96,40 @@ the dimension line. Points 60 mm apart along x in the Top view (11.53 px per mm 
 zoom). So about 0.1176 mm per unit of the factor, slightly more on the shorter locator (rule not found). The line is
 below a left-to-right locator (to the right of the direction from the first point to the second).
 
+
+## Min/Max locators with a curved, trimmed face (2026-12-15, Alias 2027.1, over the MCP)
+
+Geometry (mm), written by Surfcore's IGES export and read with `alias_api.retrieve`:
+- R: degree 2 x 2 bump, CVs x 1000 / 1050 / 1100, y 0 / 50 / 100, z 0 20 0 / 20 40 20 / 0 20 0 (rows along y),
+  trimmed in uv to the quadrilateral (0.1, 0.1) (0.9, 0.25) (0.7, 0.85) (0.2, 0.7). Rfull: the same, untrimmed.
+- M: bilinear plate (990, -10, 50) (990, 110, 52) (1110, -10, 55) (1110, 110, 60) (u along x).
+- C: cubic Bezier (1000, 10, 45) (1030, 60, 70) (1070, 30, 60) (1100, 90, 50).
+
+Exact values (scipy, independent of Surfcore): M -> R max 47.795669 (the foot at the trim vertex (0.9, 0.25)),
+R -> M max 44.295755 (R's point at that vertex), C -> R min 37.757037 (R's point on the trim edge, its foot on C).
+
+measure | Alias, 1st export | Alias, trim edges subdivided | exact | Surfcore v0.376 | v0.377
+--- | --- | --- | --- | --- | ---
+M -> Rfull | 33.957245 / 59.800240 | same | | same | same
+C -> Rfull | 37.707759 / 42.358580 | same | | same | same
+Rfull -> M | 33.957245 / 58.770936 | same | | same | same
+M -> R | 33.957245 / 47.809756 | 33.957245 / 45.844488 | max 47.795669 | 47.383782 | 47.795898
+R -> M | 33.957245 / 42.778106 | 33.957245 / 42.778106 | max 44.295755 | 42.896058 | 44.295755
+C -> R | 37.718284 / 40.945117 | 37.792521 / 40.945117 | min 37.757037 | 37.757891 | 37.757891
+
+Findings:
+- Untrimmed: Alias and Surfcore agree to 1e-6 mm (as before).
+- The first export wrote each trim loop's 3D curve through the uv loop's points only, so a straight uv edge became
+  a 3D chord; Alias built its trim from it and the edges bulged in uv (`AlSurface.is_point_active` along the
+  edges: 0.0166 out at the middle of the long edge, 0 at the vertices). Since v0.377.0 the export subdivides the
+  uv edges until the 3D polyline is within 0.001 mm of the surface; Alias' trim edges are then straight in uv
+  (0 at 0.1 / 0.5 / 0.9 of every edge) and its corners sharp.
+- With the trim as in Surfcore, Alias' trimmed extremes are not the exact ones: they stop short of the trim edges
+  (M -> R 45.84 where the exact is 47.80; R -> M 42.78 where the exact is 44.30 at a trim vertex; C -> R 37.793
+  where 37.757 lies on a trim edge). No uv sampling grid (4..128 per side, with or without half offsets)
+  reproduces 42.778106; Alias probably measures on its tessellation of the trimmed face. Surfcore keeps the exact
+  values.
+- Surfcore v0.376 refined only the best sample by an axis pattern search: on the trimmed face the best sample lay
+  near another trim corner (R -> M stayed at the local maximum 42.896 at the vertex (0.7, 0.85)) and the search
+  stalled on a slanted edge (M -> R 47.384). v0.377.0 refines up to three samples at least a search box apart
+  and, when the search meets the edge of the trim or of the perpendicular feet, slides along it in 16 directions.
