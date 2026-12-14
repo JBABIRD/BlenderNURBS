@@ -279,6 +279,8 @@ LOCATORS = [
     _t("Distance", "surfcore.loc_distance_tool"),
     _t("Angle", "surfcore.loc_angle_tool"),
     _t("Radius", "surfcore.loc_radius_tool"),
+    _t("Diameter", "surfcore.loc_diameter_tool"),
+    _t("Arc Length", "surfcore.loc_arclen_tool"),
     _t("Closest Point", "surfcore.loc_closest_tool"),
     _t("Deviation", "surfcore.loc_deviation_tool"),
     ("Curve to Curve", "surfcore.dev_curve_curve", {}),
@@ -377,6 +379,8 @@ ALIAS_IDS["LocatorClosestPoint"] = "Closest Point"
 ALIAS_IDS["LocatorDist"] = "Distance"
 ALIAS_IDS["LocatorMove"] = "Move Locator"
 ALIAS_IDS["LocatorRadius"] = "Radius"
+ALIAS_IDS["LocatorDiameter"] = "Diameter"
+ALIAS_IDS["ArcLength"] = "Arc Length"
 ALIAS_IDS["MassProperties14"] = "Mass Properties"
 ALIAS_IDS["MeshBoundaries"] = "Mesh Boundaries"
 ALIAS_IDS["MeshBridge"] = "Mesh Bridge"

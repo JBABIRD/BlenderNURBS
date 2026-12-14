@@ -51,3 +51,38 @@ Surface to Surface tool (MinMaxDevSrfSrf) prompts "Select a surface to measure f
 then "Select a surface to measure to."; M (made over the API after the trim) did not take a click there, so the UI
 run was not finished.
 
+## Labels, Diameter, Arc Length (Alias 2027.1 UI, 2026-12-14)
+
+Cubic `lc_crv` (0, -400, 0) (30, -300, 0) (70, -400, 0) (100, -320, 0) mm, Top view, points typed on the prompt line.
+- Distance (LocatorDist; prompts "Select the object / position to measure from or enter (x,y,z) (ABS):", then "... to
+  end measure ..."): (0, -400, 0) to (100, -320, 0) "128.0625"; (5, -395, 0) to (85, -335, 0) "100.0". The length
+  only, in the middle of the line, no unit, no dx / dy / dz.
+- Angle (LocatorAngle; "Select the first object / position to start angle measure or enter (x,y,z) (ABS):"):
+  (0, -400, 0), (30, -300, 0), (70, -400, 0): "38.5007" at the corner (exact 38.500654 deg).
+- Radius (LocatorRadius; "Select curve to get radius of curvature OR existing radius(Shift + middle btn toggles
+  display)"): a click on the cubic: "r269.1512" at the centre end of the leader. AlRadialLocator.radius at u 0.25 /
+  0.5 / 0.8: 2.878614 / 18.940360 / 2.774670 cm (the exact radii 28.786139 / 189.403602 / 27.746700 mm).
+- Diameter (LocatorDiameter; "Select circle to get diameter OR an existing diameter ..."): circles of radius 10 and
+  6.1234 mm (AlCurve.create_arc, degree 2): "D20.0", "D12.2468", a dimension across the circle with arrows.
+  AlRadialLocator.diameter_create on an arc: radius() 3.0 cm (the radius, not the diameter).
+- Number format: 4 decimals, trailing zeros dropped, one decimal kept ("100.0", "D20.0").
+- Arc Length (ArcLength; "Select a curve or a surface isoparm.", then "Use mouse or enter curve parameter (ABS):"):
+  a click on the cubic makes a curve point (CurvePoint#3) and opens a window "Arc Length" with Parameter 0.5075 and
+  Arc Length 78.2607 (the length from the curve's start: 78.2619 at exactly 0.5075, 78.2607 at 0.50749; the shown
+  parameter is rounded). The typed parameter did not take (the prompt kept 0.51).
+- Not looked at: Arc Length on a surface isoparm; the Shift + middle button display toggle; what Radius shows on a line.
+
+- Annotate (LocatorAnnotate): "Select the object / position to start leader from or enter (x,y,z) (ABS):" (typed
+  (40, -350, 0) made a construction point), "Select the position to place the leader or enter (x,y,z) (ABS):"
+  ((70, -320, 0)), "Enter text string for leader:" ("Note A"): a leader from the point to the second position, the
+  text at its end; then the tool starts again.
+- Move Locator (LocatorMove): "Select and / or move locator(s).", then "Use mouse or enter the leader position (x,y,z)
+  (ABS):": it moves the picked annotation's leader end (the text); the point stays. A typed position acted as an
+  offset from the leader's start (typed (20, -300, 0) put the text 300 mm below the point), despite "(ABS)".
+
+- Move Locator on a distance locator ((0, -380, 0) to (60, -380, 0), "60.0"): "Use mouse or enter the offset factor
+  (ABS):"; 20 moved the dimension line (and its label) further from the measured points; the points (construction
+  points) stay. Alias' Move Locator only places a locator's label / dimension line; the measured points move with
+  their objects (Transform). Surfcore's Move Locator drags the measured points: different, not changed yet.
+
+Surfcore v0.326.0 labels its locators this way and adds Diameter and Arc Length (smoke test "Locator labels Alias").

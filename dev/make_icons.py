@@ -1808,6 +1808,22 @@ def _(ic):
     ic.dot((26, 38), 3, FG)
 
 
+@icon("Diameter")
+def _(ic):
+    ic.line(arcpts((32, 34), 22, 0, 360, 50), FG, W)
+    ic.arrow((32, 34), (10, 34), EVL, 3.4, 9)
+    ic.arrow((32, 34), (54, 34), EVL, 3.4, 9)
+    ic.dot((32, 34), 3, FG)
+
+
+@icon("Arc Length")
+def _(ic):
+    c = bez((6, 52), (18, 14), (44, 14), (58, 48))
+    ic.line(c, FG, W)
+    ic.line(c[:int(len(c) * 0.6)], EVL, 4.2)
+    ic.dot(c[int(len(c) * 0.6)], 4.2, YEL)
+
+
 @icon("Closest Point")
 def _(ic):
     ic.line(FLAT, FG)

@@ -10,6 +10,8 @@ measured again when that object moves or changes (update_locators, from the deps
     Distance        click two points (Alt grid, Ctrl point, Ctrl+Alt curve snap): distance and dx dy dz
     Angle           click three points, the corner second: the angle there
     Radius          click a curve: radius of curvature there, with the centre
+    Diameter        click a circle or arc: its diameter (twice the radius of curvature there), across the circle
+    Arc Length      click a curve: the parameter there and the length of the curve up to that point
     Closest Point   click a point (snapping as Distance), then a curve, surface or mesh: the closest point on it
                     and the distance (as Alias; Length True, or Projected: in orthographic views the distance to
                     the object's projection in the view plane)
@@ -35,8 +37,10 @@ from mathutils import Vector
 LOC_KEY = "sc_locator"
 CURVE_POINT_KEY = "sc_curve_point"       # Alias' curve point: {"obj": curve, "u": parameter}, follows the curve
 PENDING = "surfcore_locator_pending"     # scene: points clicked so far for the current locator
-NEED = {"DISTANCE": 2, "ANGLE": 3, "RADIUS": 1, "CLOSEST": 2, "ANNOTATE": 1, "DEVPT": 2}
-TITLE = {"DISTANCE": "Distance", "ANGLE": "Angle", "RADIUS": "Radius", "CLOSEST": "Closest Point",
+NEED = {"DISTANCE": 2, "ANGLE": 3, "RADIUS": 1, "CLOSEST": 2, "ANNOTATE": 2, "DEVPT": 2, "DIAMETER": 1, "ARCLEN": 1}
+ON_CURVE = ("RADIUS", "DIAMETER", "ARCLEN")      # one click on a curve; they follow it
+TITLE = {"DISTANCE": "Distance", "ANGLE": "Angle", "RADIUS": "Radius", "DIAMETER": "Diameter", "ARCLEN": "Arc Length",
+         "CLOSEST": "Closest Point",
          "ANNOTATE": "Annotate", "DEVPT": "Deviation"}
 
 
@@ -50,11 +54,32 @@ def _fmt_len(scene, v):
     return f"{v * mm_per_unit(scene):.4f} mm"
 
 
-def closest_label(scene, dist, projected=False):
-    """Alias' Closest Point label: T (True length) or P (Projected) and the distance in mm, 4 decimals
-    (Alias 2027.1: "T52.1345", "P36.0555")."""
+def alias_num(v):
+    """A locator value as Alias 2027.1 writes it: 4 decimals, trailing zeros dropped but one decimal kept
+    ("128.0625", "100.0", "D20.0", "D12.2468")."""
+    s = f"{v:.4f}".rstrip("0")
+    return s + "0" if s.endswith(".") else s
+
+
+def _mm(scene, v):
     from .units import mm_per_unit
-    return f"{'P' if projected else 'T'}{dist * mm_per_unit(scene):.4f}"
+    return alias_num(v * mm_per_unit(scene))
+
+
+def closest_label(scene, dist, projected=False):
+    """Alias' Closest Point label: T (True length) or P (Projected) and the distance in mm
+    (Alias 2027.1: "T52.1345", "P36.0555")."""
+    return f"{'P' if projected else 'T'}{_mm(scene, dist)}"
+
+
+def distance_label(scene, v):
+    """Alias' distance locator shows the length only, in mm ("128.0625", "100.0")."""
+    return _mm(scene, float(np.linalg.norm(v)))
+
+
+def angle_label(u, v):
+    """Alias' angle locator: the angle in degrees, no unit ("38.5007")."""
+    return alias_num(math.degrees(math.atan2(np.linalg.norm(np.cross(u, v)), float(np.dot(u, v)))))
 
 
 def _new_locator(context, kind, data, label):
@@ -69,10 +94,7 @@ def _new_locator(context, kind, data, label):
 
 def make_distance(context, a, b):
     a, b = np.array(a, dtype=float), np.array(b, dtype=float)
-    d = b - a
-    lab = (f"{_fmt_len(context.scene, np.linalg.norm(d))}  (dx {_fmt_len(context.scene, d[0])}, "
-           f"dy {_fmt_len(context.scene, d[1])}, dz {_fmt_len(context.scene, d[2])})")
-    return _new_locator(context, "DISTANCE", {"pts": [list(a), list(b)]}, lab)
+    return _new_locator(context, "DISTANCE", {"pts": [list(a), list(b)]}, distance_label(context.scene, b - a))
 
 
 def make_angle(context, a, c, b):
@@ -80,8 +102,7 @@ def make_angle(context, a, c, b):
     u, v = a - c, b - c
     if np.linalg.norm(u) < 1e-15 or np.linalg.norm(v) < 1e-15:
         raise ValueError("the points coincide")
-    ang = math.degrees(math.atan2(np.linalg.norm(np.cross(u, v)), float(np.dot(u, v))))
-    return _new_locator(context, "ANGLE", {"pts": [list(c), list(a), list(b)]}, f"{ang:.4f} deg")
+    return _new_locator(context, "ANGLE", {"pts": [list(c), list(a), list(b)]}, angle_label(u, v))
 
 
 def curvature_at(crv, u):
@@ -119,17 +140,44 @@ def arc_length(crv, t0=None, t1=None):
     return total
 
 
-def make_radius(context, crv, u, curve_name=None):
+def on_curve_data(scene, kind, crv, u):
+    """Points and label of a Radius, Diameter or Arc Length locator at parameter u of the (world) curve crv, as
+    Alias 2027.1 labels them: "r269.1512" (radius), "D12.2468" (diameter, drawn across the circle), Arc Length the
+    parameter and the length from the curve's start (Alias' Arc Length window: Parameter 0.5075, Arc Length 78.2607)."""
+    if kind == "ARCLEN":
+        p = np.array(_sc().curve_eval(crv, float(u), 0)[0], dtype=float)
+        return [list(p)], f"Parameter {alias_num(float(u))}  Arc Length {_mm(scene, arc_length(crv, None, float(u)))}"
     k, p, c = curvature_at(crv, u)
-    if curve_name:
-        refs = [{"obj": curve_name, "u": float(u)}]
-        if c is None:
-            return _new_locator(context, "RADIUS", {"pts": [list(p)], "refs": refs}, "R = infinite (straight)")
-        return _new_locator(context, "RADIUS", {"pts": [list(p), list(c)], "refs": refs + [None]},
-                            f"R = {_fmt_len(context.scene, 1.0 / k)}")
     if c is None:
-        return _new_locator(context, "RADIUS", {"pts": [list(p)]}, "R = infinite (straight)")
-    return _new_locator(context, "RADIUS", {"pts": [list(p), list(c)]}, f"R = {_fmt_len(context.scene, 1.0 / k)}")
+        return [list(p)], ("r" if kind == "RADIUS" else "D") + " infinite (straight)"
+    if kind == "DIAMETER":
+        return [list(p), list(2.0 * c - p)], f"D{_mm(scene, 2.0 / k)}"
+    return [list(p), list(c)], f"r{_mm(scene, 1.0 / k)}"
+
+
+def make_on_curve(context, kind, crv, u, curve_name=None):
+    pts, label = on_curve_data(context.scene, kind, crv, u)
+    data = {"pts": pts}
+    if curve_name:
+        data["refs"] = [{"obj": curve_name, "u": float(u)}] + [None] * (len(pts) - 1)
+    return _new_locator(context, kind, data, label)
+
+
+def make_annotation(context, point, note_at, text):
+    """Alias' annotation: a leader from the point to the note's position, the text at its end."""
+    return _new_locator(context, "ANNOTATE", {"pts": [list(point), list(note_at)]}, text)
+
+
+def make_radius(context, crv, u, curve_name=None):
+    return make_on_curve(context, "RADIUS", crv, u, curve_name)
+
+
+def make_diameter(context, crv, u, curve_name=None):
+    return make_on_curve(context, "DIAMETER", crv, u, curve_name)
+
+
+def make_arclen(context, crv, u, curve_name=None):
+    return make_on_curve(context, "ARCLEN", crv, u, curve_name)
 
 
 def _flatten(P, view):
@@ -321,13 +369,11 @@ def update_locators(context, names):
                 p = ref_point(r)
                 if p is not None:
                     d["pts"][i] = p
-        if d["kind"] == "RADIUS" and refs and refs[0] and "u" in refs[0]:
+        if d["kind"] in ON_CURVE and refs and refs[0] and "u" in refs[0]:
             crv = bpy.data.objects.get(refs[0]["obj"])
             if crv is not None:
-                k, p, c = curvature_at(world(crv), refs[0]["u"])
-                d["pts"] = [list(p)] + ([list(c)] if c is not None else [])
-                d["label"] = "R = infinite (straight)" if c is None else f"R = {_fmt_len(context.scene, 1.0 / k)}"
-                d["refs"] = refs[:1] + ([None] if c is not None else [])
+                d["pts"], d["label"] = on_curve_data(context.scene, d["kind"], world(crv), refs[0]["u"])
+                d["refs"] = refs[:1] + [None] * (len(d["pts"]) - 1)
         else:
             d = relabel(context, d)
         ob[LOC_KEY] = json.dumps(d)
@@ -383,11 +429,12 @@ class SURFCORE_OT_locator_click(bpy.types.Operator):
     kind: EnumProperty(items=[(k, TITLE[k], "") for k in NEED], default="DISTANCE")
     text: bpy.props.StringProperty(name="Note", default="", description="Annotate: the text of the note")
     point: bpy.props.FloatVectorProperty(size=3, options={'HIDDEN', 'SKIP_SAVE'})
+    note_at: bpy.props.FloatVectorProperty(size=3, options={'HIDDEN', 'SKIP_SAVE'})
 
     def execute(self, context):                    # Annotate: after the text was typed
         if self.kind != "ANNOTATE" or not self.text.strip():
             return {'CANCELLED'}
-        _new_locator(context, "ANNOTATE", {"pts": [list(self.point)]}, self.text.strip())
+        make_annotation(context, self.point, self.note_at, self.text.strip())
         return {'FINISHED'}
 
     def draw(self, context):
@@ -405,19 +452,25 @@ class SURFCORE_OT_locator_click(bpy.types.Operator):
         if pend.get("kind") != self.kind:
             pend = {"kind": self.kind, "pts": []}
         try:
-            if self.kind == "ANNOTATE":
+            if self.kind == "ANNOTATE":                      # Alias: the point, the note's position, the text
                 p, _what = snap(context, region, rv3d, mouse, event.alt, event.ctrl,
                                 spacing=context.scene.surfcore_curve.grid_spacing)
-                self.point = p
+                if not pend["pts"]:
+                    _set_pending(context, {"kind": "ANNOTATE", "pts": [list(p)]})
+                    self.report({'INFO'}, "Annotate: click the position of the note")
+                    return {'FINISHED'}
+                _set_pending(context, None)
+                self.point = pend["pts"][0]
+                self.note_at = p
                 self.text = ""
                 return context.window_manager.invoke_props_dialog(self, title="Annotate: the note")
-            if self.kind == "RADIUS":
+            if self.kind in ON_CURVE:
                 hit = pick_curve(context, region, rv3d, mouse)
                 if hit is None:
-                    self.report({'INFO'}, "Radius: click on a curve")
+                    self.report({'INFO'}, f"{TITLE[self.kind]}: click on a curve")
                     return {'CANCELLED'}
-                ob = make_radius(context, world(hit[0]), hit[1], hit[0].name)
-                self.report({'INFO'}, f"Radius: {json.loads(ob[LOC_KEY])['label']}")
+                ob = make_on_curve(context, self.kind, world(hit[0]), hit[1], hit[0].name)
+                self.report({'INFO'}, f"{TITLE[self.kind]}: {json.loads(ob[LOC_KEY])['label']}")
                 _set_pending(context, None)
                 return {'FINISHED'}
             if self.kind == "DEVPT":
@@ -508,13 +561,18 @@ TOOLS = (
     _locator_tool("DISTANCE", "surfcore.loc_distance_tool", "Click two points: the distance (Ctrl: point snap, Ctrl+Alt: curve)"),
     _locator_tool("ANGLE", "surfcore.loc_angle_tool", "Click three points, the corner second: the angle"),
     _locator_tool("RADIUS", "surfcore.loc_radius_tool", "Click a curve: its radius of curvature there"),
+    _locator_tool("DIAMETER", "surfcore.loc_diameter_tool", "Click a circle or arc: its diameter"),
+    _locator_tool("ARCLEN", "surfcore.loc_arclen_tool",
+                  "Click a curve: the parameter there and the arc length from the curve's start"),
     _locator_tool("CLOSEST", "surfcore.loc_closest_tool",
                   "Click a point, then a curve, surface or mesh: the closest point on it and the distance"),
-    _locator_tool("ANNOTATE", "surfcore.loc_annotate_tool", "Click a point and type a note: it stays there in the view"),
+    _locator_tool("ANNOTATE", "surfcore.loc_annotate_tool",
+                  "Click a point, then the position of the note, and type the note: a leader to the text"),
     _locator_tool("DEVPT", "surfcore.loc_deviation_tool",
                   "Click the first curve at a point, then the second curve: the distance to its closest point"),
 )
-TOOL_KIND = {t.bl_idname: k for t, k in zip(TOOLS, ("DISTANCE", "ANGLE", "RADIUS", "CLOSEST", "ANNOTATE", "DEVPT"))}
+TOOL_KIND = {t.bl_idname: k for t, k in zip(TOOLS, ("DISTANCE", "ANGLE", "RADIUS", "DIAMETER", "ARCLEN", "CLOSEST",
+                                                     "ANNOTATE", "DEVPT"))}
 
 
 def prompt(context, idname):
@@ -524,14 +582,17 @@ def prompt(context, idname):
     pend = _pending(context)
     n = len(pend.get("pts", [])) if pend.get("kind") == kind else 0
     steps = {"DISTANCE": ["the first point", "the second point"], "ANGLE": ["the first point", "the corner", "the third point"],
-             "RADIUS": ["a point on a curve"], "CLOSEST": ["the point to measure from", "a curve, surface or mesh"],
-             "ANNOTATE": ["the point to note"],
+             "RADIUS": ["a point on a curve"], "DIAMETER": ["a circle or arc"],
+             "ARCLEN": ["a curve at the point to measure to"], "CLOSEST": ["the point to measure from", "a curve, surface or mesh"],
+             "ANNOTATE": ["the point to note", "the position of the note"],
              "DEVPT": ["the first curve at the point to measure from", "the second curve"]}[kind]
     if kind == "DEVPT":
         n = 1 if pend.get("kind") == "DEVPT" and pend.get("base") else 0
         return f"Deviation: click {steps[n]}"
     if kind == "CLOSEST" and n == 1:
         return f"Closest Point: click {steps[1]} (Length: {_length_name(context)})"
+    if kind in ON_CURVE:
+        return f"{TITLE[kind]}: click {steps[0]}"
     return f"{TITLE[kind]}: click {steps[min(n, len(steps) - 1)]}   Alt: grid  Ctrl: point  Ctrl+Alt: curve"
 
 
@@ -961,13 +1022,11 @@ def relabel(context, d):
     """The locator's value again after its points moved."""
     pts = [np.array(p, dtype=float) for p in d["pts"]]
     if d["kind"] == "DISTANCE":
-        v = pts[1] - pts[0]
-        d["label"] = (f"{_fmt_len(context.scene, np.linalg.norm(v))}  (dx {_fmt_len(context.scene, v[0])}, "
-                      f"dy {_fmt_len(context.scene, v[1])}, dz {_fmt_len(context.scene, v[2])})")
+        d["label"] = distance_label(context.scene, pts[1] - pts[0])
     elif d["kind"] == "ANGLE":
         u, w = pts[1] - pts[0], pts[2] - pts[0]
         if np.linalg.norm(u) > 0 and np.linalg.norm(w) > 0:
-            d["label"] = f"{math.degrees(math.atan2(np.linalg.norm(np.cross(u, w)), float(np.dot(u, w)))):.4f} deg"
+            d["label"] = angle_label(u, w)
     elif d["kind"] == "CLOSEST" and bpy.data.objects.get(d.get("on", "")) is not None:
         tgt = bpy.data.objects[d["on"]]
         try:
@@ -1033,10 +1092,10 @@ class SURFCORE_OT_locator_drag(bpy.types.Operator):
             if LOC_KEY not in ob:
                 continue
             d = json.loads(ob[LOC_KEY])
-            if d["kind"] in ("RADIUS", "DEVIATION", "CONTINUITY", "CURVATURE"):
+            if d["kind"] in ON_CURVE + ("DEVIATION", "CONTINUITY", "CURVATURE"):
                 continue                                  # these belong to their geometry
             for i, p in enumerate(d["pts"]):
-                if (d["kind"] == "CLOSEST" and i == 0) or (d["kind"] == "DEVPT" and i == 1):
+                if (d["kind"] in ("CLOSEST", "ANNOTATE") and i == 0 and len(d["pts"]) > 1) or (d["kind"] == "DEVPT" and i == 1):
                     continue                              # the closest point follows the measured point
                 s = view3d_utils.location_3d_to_region_2d(region, rv3d, Vector(p))
                 if s is not None and (s - mouse).length < bd:
@@ -1208,14 +1267,15 @@ def draw_locators():
             pts = [view3d_utils.location_3d_to_region_2d(region, rv3d, Vector(p)) for p in d["pts"]]
             if any(p is None for p in pts):
                 continue
-            if d["kind"] in ("DISTANCE", "CLOSEST", "RADIUS", "DEVPT") and len(pts) == 2:
+            if d["kind"] in ("DISTANCE", "CLOSEST", "RADIUS", "DIAMETER", "DEVPT", "ANNOTATE") and len(pts) == 2:
                 lines += [tuple(pts[0]), tuple(pts[1])]
             elif d["kind"] == "ANGLE":
                 lines += [tuple(pts[0]), tuple(pts[1]), tuple(pts[0]), tuple(pts[2])]
             for p in pts[:1]:
                 r = 4.0
                 lines += [(p.x - r, p.y), (p.x + r, p.y), (p.x, p.y - r), (p.x, p.y + r)]
-            anchor = pts[0] if len(pts) == 1 or d["kind"] == "ANGLE" else (pts[0] + pts[1]) * 0.5
+            anchor = (pts[0] if len(pts) == 1 or d["kind"] == "ANGLE" else pts[1] if d["kind"] == "ANNOTATE"
+                      else (pts[0] + pts[1]) * 0.5)
             labels.append((anchor, label))
     except (ReferenceError, ValueError, KeyError):
         return

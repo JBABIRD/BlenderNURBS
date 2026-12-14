@@ -41,7 +41,7 @@ ALIAS = {
     "Shell Union": "Shell Subtract / Intersect / Union",
     "Reverse Visual Surface Orientation": "Reverse Surface Orientation", "Set Visual Surface Orientation": "Set Visual / Set Geometric Surface Orientation",
     "Set Geometric Surface Orientation": "Set Visual / Set Geometric Surface Orientation", "Attach": "Attach for curves", "Extend": "Extend for curves",
-    "Transform CV": "Query Edit, Transform CV", "Distance": LOCX, "Angle": LOCX, "Radius": LOCX, "Closest Point": LOC,
+    "Transform CV": "Query Edit, Transform CV", "Distance": LOCX, "Angle": LOCX, "Radius": LOCX, "Diameter": LOCX, "Arc Length": LOCX, "Closest Point": LOC,
     "Move Locator": LOC, "Annotate": LOC, "Curve to Curve": DEVX, "Curve to Surface": DEVX, "Surface to Surface": DEVX,
     "Surface Continuity": DEV, "Curve Continuity": DEV,
     "Highlights": "Surface and Curve Continuity, Highlights", "Curvature": "Surface and Curve Continuity, Highlights",
