@@ -13857,7 +13857,7 @@ SOFF_MAXUV = {"surface_cvs":[[[0,0,0],[0,20,30],[0,40,30],[0,60,0]],[[33.3333,0,
 def t_surface_offset_max_uv_fewer_alias():
     """Surface Offset Explicit Max UV below the original's spans, as Alias 2027.1 (alias_check/OFFSET_2027.md,
     2026-12-14): a bicubic 4 x 2-span surface, 5 mm, tolerance 0.01 mm: Spans 1 gives 1 x 1, 3 gives 3 x 2 (U breaks
-    near 1 and 3 of 0 .. 4: Alias 0.99652, 3.00349), 6 gives 4 x 2."""
+    near 1 and 3 of 0 .. 4: Alias 0.99652, 3.00349; V not refined past Automatic's 2), 6 gives 4 x 2."""
     ku = [0, 0, 0, 0, 1, 2, 3, 4, 4, 4, 4]
     kv = [0, 0, 0, 0, 1, 2, 2, 2, 2]
     P = [((i * 80 / 6) * k, (-310 - j * 20) * k,
@@ -13868,10 +13868,10 @@ def t_surface_offset_max_uv_fewer_alias():
         r, sp, _dev = st.surface_offset_fit(S, 5 * k, 0.01 * k, mode="EXPLICIT", explicit=(3, 3, -cap, -cap))
         out.append((cap, sp, [round(x, 3) for x in sorted(set(r[2][3:-3]))]))
     inner = [x for x in out[1][2] if 0.0 < x < 4.0]
-    ok = out[0][1] == (1, 1) and out[2][1] == (4, 2) and out[1][1][0] == 3 and len(inner) == 2 \
+    ok = [o[1] for o in out] == [(1, 1), (3, 2), (4, 2)] and len(inner) == 2 \
         and abs(inner[0] - 0.99652) < 0.005 and abs(inner[1] - 3.00349) < 0.005
-    check("Surface Offset Max UV below the original's spans as Alias: Spans 1 / 6 give 1 x 1 / 4 x 2, Spans 3 three U "
-          "spans with Alias' breaks within 0.005 (V: Surfcore 3, Alias 2)", ok, out)
+    check("Surface Offset Max UV below the original's spans as Alias: Spans 1 / 3 / 6 give 1 x 1 / 3 x 2 / 4 x 2, "
+          "the U breaks within 0.005 of Alias'", ok, out)
 
 
 def t_surface_offset_max_uv_alias():

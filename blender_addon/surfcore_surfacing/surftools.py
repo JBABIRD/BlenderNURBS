@@ -951,19 +951,24 @@ def surface_offset_fit(S, dist, tol, per_span=6, max_spans=64, edge_accuracy=Fal
         eu, ev = (max(-int(x), d) if int(x) < 0 else int(x) for x, d in zip(explicit[:2], (du, dv)))
         if int(explicit[2]) < 0:                # Max UV: Automatic with these degrees, capped
             pu, pv, cap = max(1, eu), max(1, ev), max(1, -int(explicit[2]))
-            bku = sorted(set(ku[du:len(ku) - du]))
-            bkv = sorted(set(kv[dv:len(kv) - dv]))
-
-            def thin(b):
-                # more spans than allowed: Alias 2027.1 (2026-12-14) keeps breaks spread over the original's (4 spans,
-                # Spans 3: breaks 0.9965 and 3.0035 of 0 .. 4); here every (n / cap)-th break, then the fit
-                n = len(b) - 1
-                return b if n <= cap else [b[int(round(i * n / cap))] for i in range(cap + 1)]
-            bku, bkv = thin(bku), thin(bkv)
-            fu = [u0] * pu + bku + [u1] * pu
-            fv = [v0] * pv + bkv + [v1] * pv
+            bku0 = sorted(set(ku[du:len(ku) - du]))
+            bkv0 = sorted(set(kv[dv:len(kv) - dv]))
             nsu, nsv = (per_span if pu == du else 2 * pu), (per_span if pv == dv else 2 * pv)
-            return refine(fu, fv, lambda a, b: fit(a, b, pu, pv, nsu, nsv), pu, pv, cap)
+            fitp = (lambda a, b: fit(a, b, pu, pv, nsu, nsv))
+
+            def thin(b, c):
+                # more spans than allowed: Alias 2027.1 (2026-12-14) keeps breaks spread over the original's (4 spans,
+                # Spans 3: breaks 0.9965 and 3.0035 of 0 .. 4); here every (n / c)-th break, then the fit
+                n = len(b) - 1
+                return b if n <= c else [b[int(round(i * n / c))] for i in range(c + 1)]
+
+            def capped(cu, cv):
+                bu, bv = thin(bku0, cu), thin(bkv0, cv)
+                return refine([u0] * pu + bu + [u1] * pu, [v0] * pv + bv + [v1] * pv, fitp, pu, pv, (cu, cv))
+            # Alias 2027.1 (2026-12-14): Max UV is the Automatic result capped in each direction; a direction is not
+            # refined past Automatic's count (a 4 x 2-span surface, Spans 3: 3 x 2, Automatic 4 x 2)
+            _r, (au, av), _e = capped(max(cap, len(bku0) - 1, 64), max(cap, len(bkv0) - 1, 64))
+            return capped(min(cap, au), min(cap, av))
         pu, pv, su, sv = (max(1, int(x)) for x in (eu, ev, explicit[2], explicit[3]))
         fu = [u0] * (pu + 1) + list(np.linspace(u0, u1, su + 1)[1:-1]) + [u1] * (pu + 1)
         fv = [v0] * (pv + 1) + list(np.linspace(v0, v1, sv + 1)[1:-1]) + [v1] * (pv + 1)
@@ -976,13 +981,14 @@ def surface_offset_fit(S, dist, tol, per_span=6, max_spans=64, edge_accuracy=Fal
 def _refine_offset(fu, fv, fit, du, dv, max_spans, tol):
     """Surface Offset's refinement: while the deviation is above tol, the spans of the worst sample are halved in u
     and v (each direction at most max_spans)."""
+    mu, mv = max_spans if isinstance(max_spans, tuple) else (max_spans, max_spans)   # a cap per direction
     best = fit(fu, fv)
-    while best[2] > tol and (best[1][0] < max_spans or best[1][1] < max_spans):
+    while best[2] > tol and (best[1][0] < mu or best[1][1] < mv):
         (iu, iv) = best[3]
         grown = False
-        for k_, d_, i_, n_ in ((fu, du, iu, best[1][0]), (fv, dv, iv, best[1][1])):
+        for k_, d_, i_, n_, m_ in ((fu, du, iu, best[1][0], mu), (fv, dv, iv, best[1][1], mv)):
             ks = sorted(set(k_[d_:len(k_) - d_]))
-            if n_ < max_spans and 0 <= i_ < len(ks) - 1:
+            if n_ < m_ and 0 <= i_ < len(ks) - 1:
                 k_.append(0.5 * (ks[i_] + ks[i_ + 1]))
                 k_.sort()
                 grown = True

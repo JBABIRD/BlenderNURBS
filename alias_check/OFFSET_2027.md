@@ -535,4 +535,8 @@ spans; Max UV: one Spans field).
   by the fit). Spans 6: 4 x 2.
 Options restored (Automatic); the test objects deleted (Variable Surface Offset, started by the palette entry with
 the surface still picked, made one more offset, deleted too).
+Rule (v0.339.0, from both Max UV records): Max UV is the Automatic result capped in each direction; a direction is
+not refined past Automatic's span count (here Automatic 4 x 2: Spans 3 -> 3 x 2, Spans 6 -> 4 x 2; mx_a: Automatic
+3 x 3, Max 2 -> 2 x 2, Max 3 / 8 -> 3 x 3). Surfcore v0.339.0 builds this (each cap the smaller of Spans and its own
+Automatic count); the split positions stay Surfcore's.
 
