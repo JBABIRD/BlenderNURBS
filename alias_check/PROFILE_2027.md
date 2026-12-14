@@ -102,3 +102,25 @@ above (one-span profiles; several spans: curve_change_degree), the U degree + 3 
 within the position tolerance (Alias' breaks not reproduced). Not compared: several path or profile curves, a
 profile away from the path's start with Explicit control, rational inputs (they keep the non-explicit build).
 
+## Modify range (Alias 2027.1, 2026-12-14)
+
+Options: Modify Range > Modify range (off), Profile start 0, Profile end 1 (shown when on; blue arrow pairs on the
+path mark them). Profile (5,-360,0) (5,-350,10) (5,-340,10) (5,-330,0) mm at the start of a path in y = -360,
+Frame travel Radial, range 0.2 .. 0.7.
+1. One-span path, x-z (5,0) (22.5,9.333333) (57.5,-2.333333) (75,3.5) (path 2 above scaled by 70/600, moved 5 in x):
+   `profile` degree 3 x 3, 1 x 1 spans, u knots 0.2 .. 0.7. Rows (profile CVs 0 and 1, x z):
+   (17.32, 3.388) (21.059765, 12.662382); (28.87, 4.624667) (34.395821, 13.101434); (43.045, 2.536333)
+   (48.708212, 10.736904); (55.47, 1.9355) (60.59657, 10.521435). Row 0 is the path's point at t = 0.2 and the
+   profile turned with the path's tangent; the path row is the path's piece 0.2 .. 0.7 (exact). The full sweep
+   (range off) clipped at 0.2 / 0.7 is 0.48 mm away from these rows: Alias sweeps the piece anew.
+2. Two-span path (5,0) (19,7) (40,-4.666667) (61,8.166667) (75,0) (path 4 scaled the same way, knots 0 1 2):
+   2 x 1 spans, u knots 0.4 0.4 0.4 1 1.4 1.4 1.4 (so the range is a fraction of the parameter domain). Rows:
+   (20.344, 3.453333) (24.992687, 12.30713); (27.4, 3.313333) (33.806483, 11.013522); (37.9, -0.07)
+   (43.387573, 8.647883); (48.4, 2.671667) (50.430933, 12.521331); (52.824, 3.423) (55.735431, 12.989795).
+Options restored (Modify range off, 0 / 1); the curves and surfaces deleted; the Swept Surfaces group shows Rail
+Surface again (clicking its entry started Rail Surface; Pick > Object after).
+
+Surfcore v0.337.0: `_profile_range` (the profile carried to the start on the rotation-minimizing frame, the path
+split at the fractions), then the usual rules (one span: the 6-sample fit; several: interpolation at the Greville
+points); smoke test "Profile range Alias".
+

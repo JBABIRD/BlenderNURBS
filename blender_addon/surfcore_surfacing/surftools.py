@@ -1607,6 +1607,10 @@ def _profile_piece(sc, curves, spec, surfs=None):
         return _transposed(_piece_of(sc, _piece_of(sc, S, "u", pj, i), "v", qj, j))
     if spec.get("rule") == "ALIAS2027B":        # v0.222.0: the profile placed where the path crosses its plane
         prof = _profile_on_path_start(sc, prof, path, spec.get("frame", "RADIAL"))
+        rng = spec.get("range")
+        if rng and (float(rng[0]) > 1e-9 or float(rng[1]) < 1.0 - 1e-9):
+            prof, path = _profile_range(sc, prof, path, float(rng[0]), float(rng[1]), spec.get("frame", "RADIAL"))
+            qj = []                             # the clipped path is one piece
         if spec.get("frame") == "PARALLEL" and prof[3] is None and path[3] is None:
             S = _profile_parallel(sc, prof, path)
             i, j = spec.get("piece", (0, 0))
@@ -1757,6 +1761,35 @@ def _profile_surface_normal(sc, prof, path, S, tol):
     along = (du, prof[0], kn_path, list(prof[1]), len(C), len(Q), [tuple(map(float, q)) for row in C for q in row],
              None)
     return _transposed(along)
+
+
+def _profile_range(sc, prof, path, f0, f1, frame):
+    """Alias 2027.1's Profile Modify range (alias_check/PROFILE_2027.md, 2026-12-14): Profile start / end are
+    fractions of the path's parameter domain (a 2-span path 0 .. 2, range 0.2 .. 0.7: knots 0.4 .. 1.4); the profile
+    is carried to the range's start (Radial: on the rotation-minimizing frame; Parallel: translated) and swept over
+    the path's piece, which keeps its spans (not the full sweep clipped: that is 0.48 mm off on a one-span path)."""
+    f0, f1 = sorted((min(max(f0, 0.0), 1.0), min(max(f1, 0.0), 1.0)))
+    if f1 - f0 < 1e-6:
+        f1 = min(1.0, f0 + 1e-6)
+    deg, kn = path[0], path[1]
+    ta, tb = float(kn[deg]), float(kn[-deg - 1])
+    t0 = ta + f0 * (tb - ta)
+    if t0 > ta:
+        X0 = np.array(sc.curve_eval(path, ta, 0)[0], float)
+        if frame == "PARALLEL":
+            X1, M = np.array(sc.curve_eval(path, t0, 0)[0], float), np.eye(3)
+        else:
+            X, _T, F = _path_frames(sc, path, np.linspace(ta, t0, 1201))
+            X1, M = X[-1], F[-1] @ F[0].T
+        Q = np.array(prof[2], float) - X0
+        prof = (prof[0], prof[1], [tuple(map(float, X1 + M @ q)) for q in Q], prof[3])
+    if f1 < 1.0:
+        path = sc.curve_split(path, f1)[0]
+    if f0 > 0.0:
+        path = sc.curve_split(path, f0 / f1)[1]
+    kn = [float(k) for k in path[1]]            # the piece on 0 .. 1 (the one-span fit samples the surface's range)
+    path = (path[0], [(k - kn[0]) / (kn[-1] - kn[0]) for k in kn], path[2], path[3])
+    return prof, path
 
 
 def _profile_on_path_start(sc, prof, path, frame):
@@ -2859,6 +2892,12 @@ class SURFCORE_OT_profile(_CurveTool, bpy.types.Operator):
     v_degree: IntProperty(name="(Section) V degree", default=5, min=1, max=9, description="Degree of the profile")
     max_spans: IntProperty(name="Maximum spans", default=1, min=1, max=100,
                            description="Most spans along the path (Alias default 1)")
+    modify_range: bpy.props.BoolProperty(name="Modify range", default=False,
+                                         description="Sweep only part of the path (Alias option)")
+    range_start: FloatProperty(name="Profile start", default=0.0, min=0.0, max=1.0,
+                               description="Where the surface starts, as a fraction of the path's parameter range")
+    range_end: FloatProperty(name="Profile end", default=1.0, min=0.0, max=1.0,
+                             description="Where the surface ends, as a fraction of the path's parameter range")
 
     def draw(self, context):
         lay = self.layout
@@ -2867,6 +2906,12 @@ class SURFCORE_OT_profile(_CurveTool, bpy.types.Operator):
         if self.explicit_control:
             for p in ("u_degree", "v_degree", "max_spans"):
                 lay.prop(self, p)
+        box = lay.box()
+        box.label(text="Modify Range")
+        box.prop(self, "modify_range")
+        if self.modify_range:
+            box.prop(self, "range_start")
+            box.prop(self, "range_end")
 
     def execute(self, context):
         cs = _input_curves(context)
@@ -2881,6 +2926,11 @@ class SURFCORE_OT_profile(_CurveTool, bpy.types.Operator):
             tol = max(float(getattr(sc_, "surfcore_tol_position", 1e-5)), 1e-9) / sc_.unit_settings.scale_length
             ex = {"explicit": {"u_degree": self.u_degree, "v_degree": self.v_degree, "max_spans": self.max_spans,
                                "tol": tol}}
+        rng = self.modify_range and self.orientation != "SURFACE_NORMAL" \
+            and (self.range_start > 1e-9 or self.range_end < 1.0 - 1e-9)
+        if rng:                                 # one piece along the clipped path (chains: not compared with Alias)
+            npath = 1
+            ex = {**ex, "range": [self.range_start, self.range_end]}
         groups = [[cs[0], i, j] for i in range(self.profiles) for j in range(npath)]
         extra = {}
         if self.orientation == "SURFACE_NORMAL":
