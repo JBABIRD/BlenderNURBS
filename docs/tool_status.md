@@ -1,6 +1,6 @@
 # Surfcore tool status
 
-Every tool of the Alias-style palette and the foundations, 257 in all, as of **v0.328.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
+Every tool of the Alias-style palette and the foundations, 257 in all, as of **v0.329.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
 
 ![status of all tools](status/summary.svg)
 
@@ -12,7 +12,7 @@ Every tool of the Alias-style palette and the foundations, 257 in all, as of **v
 | 🟧 | Partly built | 46 |
 | 🟥 | Not built | 1 |
 
-157 tools are compared with Alias 2027 (the reference data is in [alias_check](../alias_check)).
+162 tools are compared with Alias 2027 (the reference data is in [alias_check](../alias_check)).
 
 Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) · [Curves](#curves) · [Keypoint Curves](#keypoint-curves) · [Blend Curves](#blend-curves) · [Curve Edit](#curve-edit) · [Object Edit](#object-edit) · [Surfaces](#surfaces) · [Surface Edit](#surface-edit) · [Mesh](#mesh) · [Construction](#construction) · [Locators](#locators) · [Evaluate](#evaluate)
 
@@ -93,11 +93,11 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 
 | | Tool | Version | Alias | Note |
 |---|---|---|---|---|
-| 🟩 | Move |  |  | Move, Rotate, Scale, Non-p Scale (Transform palette; workspace tools since v0.5): the mouse buttons pick the axis as Alias: Move and Non-p Scale in a perspective view left = X, middle = Y, right = Z, in an orthographic view left = free in the view plane, middle = horizontal, ... |
-| 🟩 | Rotate |  |  | Move, Rotate, Scale, Non-p Scale (Transform palette; workspace tools since v0.5): the mouse buttons pick the axis as Alias: Move and Non-p Scale in a perspective view left = X, middle = Y, right = Z, in an orthographic view left = free in the view plane, middle = horizontal, ... |
-| 🟩 | Scale |  |  | Move, Rotate, Scale, Non-p Scale (Transform palette; workspace tools since v0.5): the mouse buttons pick the axis as Alias: Move and Non-p Scale in a perspective view left = X, middle = Y, right = Z, in an orthographic view left = free in the view plane, middle = horizontal, ... |
-| 🟩 | Non-p Scale |  |  | Move, Rotate, Scale, Non-p Scale (Transform palette; workspace tools since v0.5): the mouse buttons pick the axis as Alias: Move and Non-p Scale in a perspective view left = X, middle = Y, right = Z, in an orthographic view left = free in the view plane, middle = horizontal, ... |
-| 🟩 | Transform |  |  | Move, Rotate, Scale, Non-p Scale (Transform palette; workspace tools since v0.5): the mouse buttons pick the axis as Alias: Move and Non-p Scale in a perspective view left = X, middle = Y, right = Z, in an orthographic view left = free in the view plane, middle = horizontal, ... |
+| 🟩 | Move | 0.329.0 | [TRANSFORM_2027.md](../alias_check/TRANSFORM_2027.md) | Move, Rotate, Scale, Non-p Scale (Transform palette; workspace tools since v0.5): the mouse buttons pick the axis as Alias: Move and Non-p Scale in a perspective view left = X, middle = Y, right = Z, in an orthographic view left = free in the view plane, middle = horizontal, ... |
+| 🟩 | Rotate | 0.329.0 | [TRANSFORM_2027.md](../alias_check/TRANSFORM_2027.md) | Move, Rotate, Scale, Non-p Scale (Transform palette; workspace tools since v0.5): the mouse buttons pick the axis as Alias: Move and Non-p Scale in a perspective view left = X, middle = Y, right = Z, in an orthographic view left = free in the view plane, middle = horizontal, ... |
+| 🟩 | Scale | 0.329.0 | [TRANSFORM_2027.md](../alias_check/TRANSFORM_2027.md) | Move, Rotate, Scale, Non-p Scale (Transform palette; workspace tools since v0.5): the mouse buttons pick the axis as Alias: Move and Non-p Scale in a perspective view left = X, middle = Y, right = Z, in an orthographic view left = free in the view plane, middle = horizontal, ... |
+| 🟩 | Non-p Scale | 0.329.0 | [TRANSFORM_2027.md](../alias_check/TRANSFORM_2027.md) | Move, Rotate, Scale, Non-p Scale (Transform palette; workspace tools since v0.5): the mouse buttons pick the axis as Alias: Move and Non-p Scale in a perspective view left = X, middle = Y, right = Z, in an orthographic view left = free in the view plane, middle = horizontal, ... |
+| 🟩 | Transform | 0.329.0 | [TRANSFORM_2027.md](../alias_check/TRANSFORM_2027.md) | Move, Rotate, Scale, Non-p Scale (Transform palette; workspace tools since v0.5): the mouse buttons pick the axis as Alias: Move and Non-p Scale in a perspective view left = X, middle = Y, right = Z, in an orthographic view left = free in the view plane, middle = horizontal, ... |
 | 🟩 | Transform CV | 0.328.0 |  | Query Edit, Transform CV. 2026-12-13, Alias 2027.1: Object Edit > Query Edit (QueryGeometry) prompts "Use [LEFT MOUSE] to edit construction history or [RIGHT MOUSE] to query.": a construction-history tool (left click reopens the tool that built the object, right click queries ... |
 | 🟢 | Soft Proportional Modification | 0.164.0 | [TRANSFORM_2027.md](../alias_check/TRANSFORM_2027.md) | Transform tools checked against Alias 2027.1 (v0.164.0, alias_check/TRANSFORM_2027.md; smoke test, 9 checks): **typed input** for Move / Rotate / Scale / Non-p Scale (Tab with the tool active, as Alias' prompt line): "x y z" ABS, "r x y z" REL; Move ABS puts each picked ... |
 | 🟢 | Proportional Mod | 0.164.0 | [TRANSFORM_2027.md](../alias_check/TRANSFORM_2027.md) | Transform tools checked against Alias 2027.1 (v0.164.0, alias_check/TRANSFORM_2027.md; smoke test, 9 checks): **typed input** for Move / Rotate / Scale / Non-p Scale (Tab with the tool active, as Alias' prompt line): "x y z" ABS, "r x y z" REL; Move ABS puts each picked ... |

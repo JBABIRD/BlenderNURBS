@@ -61,3 +61,22 @@ The Abs/Rel switch was set back to Abs afterwards.
   To Vector, To Plane (x y z each, mm, greyed until an object is picked; defaults 0 0 1 cm in the prefs);
   Delete points when finished (on), Set Local Axis of From Object (on; label cut off after "From"), Keep original
   (off). Not run.
+
+## Mouse buttons of Move / Rotate / Scale / Non-p Scale (Alias 2027.1 UI, 2026-12-14)
+
+A test curve (a line, `AlCurve.create_line`) picked in the Perspective window, which had an orthographic camera
+looking down (the window's camera `AlOrthographicCamera`; Alias applies the orthographic rules there), then real
+drags of 100 px (full screen pixels) with each button; the dag node's translation / rotation / scale read over the
+API after each drag.
+
+- Move: left, a diagonal drag (+100, -100 px): x and y both +7.628 mm (free in the view plane); middle: x only;
+  right: y only. As Surfcore.
+- Rotate: left / middle / right turned X / Y / Z, 10.0 degrees per 100 px (6.0 for 60 px): 0.1 degree per pixel.
+- Scale: left, 100 px to the right: x, y and z 1 -> 2.1891 (uniform); middle, 100 px to the right: x only
+  (2.1891 -> 3.3782 -> 4.5672 for two drags: +1.1891 each, added, not multiplied); right, 100 px up: y only
+  (+0.914). So Scale's middle / right buttons scale one view direction, as Non-p Scale's.
+- Non-p Scale: left, diagonal (+100, -100 px): x +1.189 and y +0.808 (both view directions).
+
+Not compared: a perspective projection (the window's projection was not switched), the vertical rate (0.914 and
+0.808 per 100 px in two drags, against 1.189 horizontally).
+

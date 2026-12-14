@@ -1583,8 +1583,9 @@ class SURFCORE_TL_pick_edit(SURFCORE_TL_pick):
 #   Move, Non-proportional Scale   perspective view: left = X, middle = Y, right = Z (world)
 #                                  orthographic view: left = free in the view plane,
 #                                  middle = horizontal, right = vertical
-#   Rotate                         left = X, middle = Y, right = Z in every view
-#   Scale                          uniform, any button
+#   Rotate                         left = X, middle = Y, right = Z in every view, 0.1 degree per pixel
+#   Scale                          left = uniform; orthographic view: middle = horizontal, right = vertical
+#                                  (as Non-p Scale; Alias 2027.1, 2026-12-14); perspective view: uniform
 # Camera stays on Shift+Alt + left/middle/right (set up in mmenus.py).
 
 BUTTONS = ('LEFTMOUSE', 'MIDDLEMOUSE', 'RIGHTMOUSE')
@@ -1846,7 +1847,7 @@ class SURFCORE_OT_mouse(bpy.types.Operator):
             self.targets = [(o, o.matrix_world.copy()) for o in obs]
             self.pivot = np.mean([_np(o.matrix_world.translation) for o in obs], axis=0)
             self.pivot_only = self.kind == "MOVE" and context.scene.tool_settings.use_transform_data_origin
-            if self.kind == "SCALE_NP" and self.ortho:
+            if self.kind in ("SCALE_NP", "SCALE") and self.ortho:
                 # Alias keeps a non-proportional scale in each object's own axes: the view's horizontal and
                 # vertical directions scale the local axes closest to them
                 self.np_axes = []
@@ -1908,7 +1909,7 @@ class SURFCORE_OT_mouse(bpy.types.Operator):
             A[:3, 3] = t
             info += "Move  dx %.4f  dy %.4f  dz %.4f" % tuple(t)
         elif self.kind == "ROTATE":
-            ang = d[0] * 0.01
+            ang = np.radians(d[0] * 0.1)          # Alias 2027.1: 0.1 degree per pixel (100 px = 10 degrees)
             c, s_ = np.cos(ang), np.sin(ang)
             i, j = [(1, 2), (2, 0), (0, 1)][k]
             R = np.eye(3)
@@ -1918,7 +1919,7 @@ class SURFCORE_OT_mouse(bpy.types.Operator):
             info = "Rotate %s  %.3f deg" % ("XYZ"[k], np.degrees(ang))
         else:
             f = lambda v: max(1e-6, 1.0 + v * 0.005)
-            if self.kind == "SCALE":
+            if self.kind == "SCALE" and (not self.ortho or self.button == 'LEFTMOUSE'):
                 S = np.eye(3) * f(d[0])
             elif self.ortho:
                 hx = np.outer(self.view_x, self.view_x)
@@ -1949,7 +1950,7 @@ class SURFCORE_OT_mouse(bpy.types.Operator):
                 bmesh.update_edit_mesh(ob.data, loop_triangles=True, destructive=False)
         else:
             for i, (ob, M0) in enumerate(self.targets):
-                if self.kind == "SCALE_NP":
+                if self.kind == "SCALE_NP" or (self.kind == "SCALE" and self.ortho and self.button != 'LEFTMOUSE'):
                     # Alias (alias_check/TRANSFORM_2027.md): the scale is kept in the object's own axes,
                     # about its pivot (the origin): the button / view direction picks the local axis
                     s = np.ones(3)
@@ -2034,8 +2035,8 @@ class SURFCORE_TL_scale(bpy.types.WorkSpaceTool):
     bl_space_type = 'VIEW_3D'
     bl_context_mode = 'OBJECT'
     bl_idname = "surfcore.scale_tool"
-    bl_label = "Scale (proportional, any button)"
-    bl_description = "Drag with any mouse button to scale proportionally"
+    bl_label = "Scale (left uniform; ortho: middle horizontal, right vertical)"
+    bl_description = "Drag to scale: left = uniform; in an orthographic view middle = horizontal, right = vertical (Alias)"
     bl_icon = "ops.transform.resize"
     bl_widget = None
     bl_keymap = _mouse_keymap("SCALE")

@@ -779,7 +779,7 @@ OTHER_TOOLS = {
     "surfcore.move_tool": "Move: drag with LMB (X) / MMB (Y) / RMB (Z); ortho views: LMB free, MMB horizontal, "
                           "RMB vertical   Alt: grid  Ctrl: point  Ctrl+Alt: curve snap",
     "surfcore.rotate_tool": "Rotate: drag with LMB (X) / MMB (Y) / RMB (Z) around the pivot",
-    "surfcore.scale_tool": "Scale: drag to scale uniformly about the pivot",
+    "surfcore.scale_tool": "Scale: drag left = uniform about the pivot; in an orthographic view middle = horizontal, right = vertical",
     "surfcore.scale_np_tool": "Non-p Scale: drag with LMB (X) / MMB (Y) / RMB (Z)",
 }
 
