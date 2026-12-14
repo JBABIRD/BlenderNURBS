@@ -232,7 +232,37 @@ The forms (one per pair; the mirror pairs, e.g. G1 / G0, are the same reversed, 
 fitted by null space from the measured optimality conditions; they reproduce every measured blend within
 1.2e-4 mm (G0-sided pairs) and 4e-5 mm (others), held-out cases alike. Constants in `surfcore/src/blend_forms.rs`.
 
-Not measured: Tight, Curve Degree 1/2/3/7 and Chord with pairs other than G2 / G2; tangent scales other than 1.
+Not measured: Tight and Chord with pairs other than G2 / G2; tangent scales other than 1. (Curve Degree 2 / 3 / 7:
+see the next section.)
+
+## Every constraint pair at Curve Degree 2, 3 and 7 (2026-12-14, Surfcore v0.343.0)
+
+Alias 2027.1 over the MCP, Relaxed, Uniform; one blend from the end of curve a to the start of curve b, its
+blend points switched with Pick > Blend Point + the Blend Constraint buttons, the degree with
+`execute("BlendCurveDegree2/3/7")` on the picked blend, the inputs moved by `set_cvs_unaffected_position`.
+
+- The degree caps the continuity: at degree 2 every level acts as G1 (G0 stays G0), at degree 3 G3 acts as G2;
+  degree 7 builds up to G3. G0 / G0 is the straight line with evenly spaced CVs (deg + 1 of them, one span).
+- CVs and knots: degree 7 always one span (8 CVs). Degree 3: G0 / G1, G1 / G0, G1 / G1 one span (4 CVs); pairs
+  with one G2 side 2 spans (5 CVs, knots 0000 1 2222); G2 / G2 3 spans (as before). Degree 2: G0 / G1 and
+  G1 / G0 2 spans (4 CVs, knots 000 1 222), G1 / G1 3 spans (as before).
+- Rule: as degree 5 (a fixed quadratic form per ordered pair, P1..P_ga on the start tangent line, the last gb
+  on the end's, P2 / P3 off them by the input's curvature and its change). The forms are not mirror-symmetric:
+  each ordered pair has its own (start = the first blend point).
+- Fitting on straight-line inputs gave degenerate forms (G2 / G0 at degree 3 then came out 2.6 mm off on a curved
+  input); the forms were refitted from blends between random curved cubics at both ends.
+- Three degree-7 pairs are solved by Alias in two steps: G2 / G1 takes P1 and P6 from the G2 / G2 blend
+  (`relaxed_g2_deg7`) and solves the rest with its own form; G3 / G1 takes P1, P2, P6 from that G2 / G1 blend;
+  G3 / G2 takes P1, P2, P5, P6 from the G2 / G2 blend. A single form does not fit them (G3 / G1 blew up).
+  The G3 / G2 cascade fits within 5.5e-6 mm on one random set and 7.8e-4 mm on another: some configurations
+  still differ (not resolved).
+- Accuracy on held-out blends (curved inputs at both ends): degree 2 and 3 within 1e-6 mm, degree 7 within
+  2e-6 mm except the two-step pairs (G2 / G1 1.4e-5, G3 / G1 7.5e-5, G3 / G2 1.7e-5 mm).
+- Forms: `blend_forms_deg.json` (deg, ga, gb, knots, fixed, base, rows 1..n-2 of the form), generated into
+  `surfcore/src/blend_forms_deg.rs`; reference blends (both inputs curved, and b a line) in
+  `blend_deg_curved_ref.json`. Rust test `blend_curve_degree_2_3_7_all_pairs_alias` (42 blends), smoke test.
+
+Not measured: Tight and Chord at these degrees with pairs other than G2 / G2.
 
 ## Blend Curve Toolbox buttons and Chord (2026-12-11, Surfcore v0.286.0)
 

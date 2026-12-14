@@ -19,6 +19,7 @@ pub mod arc;
 pub mod build;
 pub mod basis;
 mod blend_forms;
+mod blend_forms_deg;
 pub mod continuity;
 pub mod curve;
 pub mod diagnose;

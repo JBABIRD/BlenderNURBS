@@ -601,12 +601,11 @@ pub fn blend_curve_shaped(
     blend_curve_degree(a, end_a, b, end_b, level_a, level_b, tangent_scale_a, tangent_scale_b, tight, 0)
 }
 
-/// `blend_curve_shaped` with Alias' Curve Degree (0 = from the continuities, as before). Degree 7 or 3 with G2 at
-/// both ends, Relaxed, tangent scales 1: Alias' degree-7 blend (`relaxed_g2_deg7`, one span) or degree-3 blend
-/// (`relaxed_g2_deg3`, 3 uniform spans). Degree 2 with G1 or more at both ends, Relaxed, tangent scales 1:
-/// Alias' degree-2 blend (`relaxed_g1_deg2`, 3 uniform spans, tangent only). Degree 1: the straight line between
-/// the blend points. Any other degree above the one the
-/// continuities need: the blend of that lower degree, raised exactly (not compared with Alias).
+/// `blend_curve_shaped` with Alias' Curve Degree (0 = from the continuities, as before). Degree 2, 3 or 7, Relaxed,
+/// tangent scales 1: Alias' blend of that degree for any constraint pair (`relaxed_deg_blend`; the degree caps the
+/// continuities: 2 to G1, 3 to G2). Degree 5, Relaxed, tangent scales 1: Alias' default blend (`relaxed_alias_blend`,
+/// `relaxed_g2` for G2 / G2). Degree 1: the straight line between the blend points. Any other degree above the one
+/// the continuities need: the blend of that lower degree, raised exactly (not compared with Alias).
 #[allow(clippy::too_many_arguments)]
 pub fn blend_curve_degree(
     a: &NurbsCurve,
@@ -625,6 +624,12 @@ pub fn blend_curve_degree(
         let pa = a.point(if end_a == End::End { a.domain().1 } else { a.domain().0 });
         let pb = b.point(if end_b == End::End { b.domain().1 } else { b.domain().0 });
         return NurbsCurve::new(1, vec![0.0, 0.0, 1.0, 1.0], vec![pa, pb], None);
+    }
+    if matches!(degree, 2 | 3 | 7) && !tight && tangent_scale_a == 1.0 && tangent_scale_b == 1.0 {
+        // Alias' Relaxed blend at Curve Degree 2, 3 or 7: the measured form of the (capped) constraint pair
+        if let Some(c) = relaxed_deg_blend(a, end_a, b, end_b, level_a, level_b, degree) {
+            return Ok(c);
+        }
     }
     if degree == 2 && level_a != Level::G0 && level_b != Level::G0 && !tight && tangent_scale_a == 1.0 && tangent_scale_b == 1.0 {
         let pa = a.point(if end_a == End::End { a.domain().1 } else { a.domain().0 });
@@ -707,16 +712,35 @@ fn blend_side(c: &NurbsCurve, e: End) -> Option<BlendSide> {
     Some(BlendSide { p: c.point(u), t: a * (s / speed), k, j: dk * (s / speed) })
 }
 
-/// Alias 2027.1's Relaxed blend (Curve Degree 5, Uniform) for the constraint pair of `form` (src/blend_forms.rs):
-/// the CVs minimise the form's quadratic sum over the free positions, the first `ga` CVs after the start on the
-/// start's tangent line and the last `gb` before the end on the end's, P2 (G2) and P3 (G3) off those lines by
-/// the input's curvature and its change (the blend's second and third derivatives there match the input's
-/// normal parts); found by iteration as for `relaxed_g2`. Uniform integer knots, n - 5 spans.
+/// Alias 2027.1's Relaxed blend (Curve Degree 5, Uniform) for the constraint pair of `form` (src/blend_forms.rs),
+/// solved by `relaxed_solve`. Uniform integer knots, n - 5 spans.
 fn relaxed_form(form: &crate::blend_forms::BlendForm, sa: &BlendSide, sb: &BlendSide) -> Option<Vec<Vec3>> {
     let n = form.n;
-    let g = |i: usize, j: usize| form.g[i * n + j];
-    let knots = relaxed_form_knots(n);
-    let dd = crate::basis::basis_derivatives(&knots, 5, 5, 0.0, 3);
+    relaxed_solve(5, &relaxed_form_knots(n), &|i, j| form.g[i * n + j], form.ga, form.gb, sa, sb, &[])
+}
+
+/// The minimum of a Relaxed blend form (Alias 2027.1): the CVs minimise the form's quadratic sum `g(i, j)` over
+/// the free positions, the first `ga` CVs after the start on the start's tangent line and the last `gb` before the
+/// end on the end's, P2 (G2) and P3 (G3) off those lines by the input's curvature and its change (the blend's
+/// second and third derivatives there match the input's normal parts); found by iteration as for `relaxed_g2`.
+/// `fixed` CVs are kept where given. Any degree and clamped knots (n = knots - degree - 1 CVs).
+#[allow(clippy::too_many_arguments)]
+fn relaxed_solve(
+    deg: usize,
+    knots: &[f64],
+    g: &dyn Fn(usize, usize) -> f64,
+    ga: usize,
+    gb: usize,
+    sa: &BlendSide,
+    sb: &BlendSide,
+    fixed: &[(usize, Vec3)],
+) -> Option<Vec<Vec3>> {
+    let n = knots.len().checked_sub(deg + 1)?;
+    if n < deg + 1 || (ga >= 2 && deg < 2) || (gb >= 2 && deg < 2) {
+        return None;
+    }
+    let fixed_at = |i: usize| fixed.iter().find(|f| f.0 == i).map(|f| f.1);
+    let dd = crate::basis::basis_derivatives(knots, deg, deg, knots[deg], deg.min(3));
     let scale = sa.p.distance(sb.p).max(1e-300);
     let mut offs = vec![Vec3::ZERO; n];
     for _ in 0..500 {
@@ -725,10 +749,12 @@ fn relaxed_form(form: &crate::blend_forms::BlendForm, sa: &BlendSide, sb: &Blend
         base[n - 1] = sb.p;
         let mut unknowns: Vec<(usize, Vec3)> = Vec::new();
         for i in 1..n - 1 {
-            if i <= form.ga {
+            if let Some(p) = fixed_at(i) {
+                base[i] = p;
+            } else if i <= ga {
                 base[i] = sa.p + offs[i];
                 unknowns.push((i, sa.t));
-            } else if n - 1 - i <= form.gb {
+            } else if n - 1 - i <= gb {
                 base[i] = sb.p + offs[i];
                 unknowns.push((i, sb.t));
             } else {
@@ -737,42 +763,48 @@ fn relaxed_form(form: &crate::blend_forms::BlendForm, sa: &BlendSide, sb: &Blend
                 }
             }
         }
-        let m = unknowns.len();
-        let mut am = vec![vec![0.0; m]; m];
-        let mut rb = vec![vec![0.0]; m];
-        for (pi, &(i, di)) in unknowns.iter().enumerate() {
-            for (qi, &(j, dj)) in unknowns.iter().enumerate() {
-                am[pi][qi] = g(i, j) * di.dot(dj);
-            }
-            rb[pi][0] = -(0..n).map(|j| g(i, j) * base[j].dot(di)).sum::<f64>();
-        }
-        let x = crate::ops::solve_dense(am, rb).ok()?;
         let mut pts = base.clone();
-        for (pi, &(i, di)) in unknowns.iter().enumerate() {
-            if !x[pi][0].is_finite() {
-                return None;
+        if !unknowns.is_empty() {
+            let m = unknowns.len();
+            let mut am = vec![vec![0.0; m]; m];
+            let mut rb = vec![vec![0.0]; m];
+            for (pi, &(i, di)) in unknowns.iter().enumerate() {
+                for (qi, &(j, dj)) in unknowns.iter().enumerate() {
+                    am[pi][qi] = g(i, j) * di.dot(dj);
+                }
+                rb[pi][0] = -(0..n).map(|j| g(i, j) * base[j].dot(di)).sum::<f64>();
             }
-            pts[i] = pts[i] + di * x[pi][0];
+            let x = crate::ops::solve_dense(am, rb).ok()?;
+            for (pi, &(i, di)) in unknowns.iter().enumerate() {
+                if !x[pi][0].is_finite() {
+                    return None;
+                }
+                pts[i] = pts[i] + di * x[pi][0];
+            }
         }
         let mut new = vec![Vec3::ZERO; n];
-        for (side, level) in [(sa, form.ga), (sb, form.gb)] {
+        for (side, level, at_start) in [(sa, ga, true), (sb, gb, false)] {
             if level < 2 {
                 continue;
             }
-            let at_start = std::ptr::eq(side, sa);
             let idx = |i: usize| if at_start { i } else { n - 1 - i };
-            let q: Vec<Vec3> = (0..=5).map(|i| pts[idx(i)]).collect();
-            let comb = |k: usize, q: &[Vec3]| (0..=5).fold(Vec3::ZERO, |acc, r| acc + q[r] * dd[k][r]);
+            let q: Vec<Vec3> = (0..=deg).map(|i| pts[idx(i)]).collect();
+            let comb = |k: usize, q: &[Vec3]| (0..=deg).fold(Vec3::ZERO, |acc, r| acc + q[r] * dd[k][r]);
             let t = side.t;
             let v = comb(1, &q).dot(t);
             let c2 = comb(2, &q);
             let vp = c2.dot(t);
             let normal = |w: Vec3| w - t * w.dot(t);
             let o2 = (side.k * (v * v) - normal(c2)) * (1.0 / dd[2][2]);
-            new[idx(2)] = offs[idx(2)] + o2;
-            if level >= 3 {
+            let free2 = fixed_at(idx(2)).is_none();
+            if free2 {
+                new[idx(2)] = offs[idx(2)] + o2;
+            }
+            if level >= 3 && deg >= 3 && fixed_at(idx(3)).is_none() {
                 let mut qn = q.clone();
-                qn[2] = qn[2] + o2;
+                if free2 {
+                    qn[2] = qn[2] + o2;
+                }
                 let want3 = side.k * (3.0 * v * vp) + side.j * (v * v * v);
                 new[idx(3)] = offs[idx(3)] + (normal(want3) - normal(comb(3, &qn))) * (1.0 / dd[3][3]);
             }
@@ -787,6 +819,60 @@ fn relaxed_form(form: &crate::blend_forms::BlendForm, sa: &BlendSide, sb: &Blend
         }
     }
     None
+}
+
+/// The CVs of the degree 2 / 3 / 7 blend of `form` (src/blend_forms_deg.rs): its fixed CVs from the blend of its
+/// base form (Alias solves those pairs in two steps), the rest from its own form.
+fn deg_form_points(form: &crate::blend_forms_deg::DegForm, sa: &BlendSide, sb: &BlendSide) -> Option<Vec<Vec3>> {
+    let n = form.knots.len() - form.deg - 1;
+    let mut fixed = Vec::new();
+    if let Some(b) = form.base {
+        let bp = if b == "S22" {
+            relaxed_g2_deg7(sa.p, sa.t, sa.k, sb.p, -sb.t, sb.k)?
+        } else {
+            deg_form_points(crate::blend_forms_deg::DEG_FORMS.iter().find(|f| f.key == b)?, sa, sb)?
+        };
+        fixed = form.fixed.iter().map(|&i| (i, bp[i])).collect();
+    }
+    let g = |i: usize, j: usize| if i == 0 || i + 1 >= n { 0.0 } else { form.g[(i - 1) * n + j] };
+    relaxed_solve(form.deg, form.knots, &g, form.ga, form.gb, sa, sb, &fixed)
+}
+
+/// Alias 2027.1's Relaxed blend at Curve Degree 2, 3 or 7 for any pair of continuities: the degree caps them (2:
+/// G1, 3: G2, 7: G3; Alias builds the lower continuity silently). G0 / G0: the straight line (one span); G1 / G1
+/// at degree 2 and G2 / G2 at degrees 3 and 7: their own functions; every other pair: its measured form
+/// (src/blend_forms_deg.rs, start = curve `a`, not symmetric end for end). None when the ends are degenerate.
+fn relaxed_deg_blend(a: &NurbsCurve, end_a: End, b: &NurbsCurve, end_b: End, level_a: Level, level_b: Level, degree: usize) -> Option<NurbsCurve> {
+    let cap = match degree {
+        2 => 1,
+        3 => 2,
+        7 => 3,
+        _ => return None,
+    };
+    let (ga, gb) = (level_a.order()?.min(cap), level_b.order()?.min(cap));
+    let (sa, sb) = (blend_side(a, end_a)?, blend_side(b, end_b)?);
+    if sa.p.distance(sb.p) < 1e-12 {
+        return None;
+    }
+    if ga == 0 && gb == 0 {
+        let pts = (0..=degree).map(|i| sa.p + (sb.p - sa.p) * (i as f64 / degree as f64)).collect();
+        return NurbsCurve::bezier(pts).ok();
+    }
+    match (degree, ga, gb) {
+        (2, 1, 1) => {
+            let pts = relaxed_g1_deg2(sa.p, sa.t, sb.p, -sb.t)?;
+            return NurbsCurve::new(2, vec![0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 3.0, 3.0], pts, None).ok();
+        }
+        (3, 2, 2) => {
+            let pts = relaxed_g2_deg3(sa.p, sa.t, sa.k, sb.p, -sb.t, sb.k)?;
+            return NurbsCurve::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 3.0, 3.0, 3.0], pts, None).ok();
+        }
+        (7, 2, 2) => return NurbsCurve::bezier(relaxed_g2_deg7(sa.p, sa.t, sa.k, sb.p, -sb.t, sb.k)?).ok(),
+        _ => {}
+    }
+    let form = crate::blend_forms_deg::DEG_FORMS.iter().find(|f| f.deg == degree && f.ga == ga && f.gb == gb)?;
+    let pts = deg_form_points(form, &sa, &sb)?;
+    NurbsCurve::new(degree, form.knots.to_vec(), pts, None).ok()
 }
 
 fn relaxed_form_knots(n: usize) -> Vec<f64> {

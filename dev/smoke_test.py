@@ -228,6 +228,34 @@ def t_blend():
             bpy.data.objects.remove(o)
         err = max((math.hypot(p.x - q[0], p.y - q[1]) for p, q in zip(pts, al)), default=1e9) if len(pts) == len(al) else 1e9
         check(f"Blend Curve operator, Curve Degree {dg}: Alias' {len(al)} CVs within 1e-4 mm", ok and err < 1e-4, f"{len(pts)} CVs, {err}")
+    # Alias 2027.1 (2026-12-14, alias_check/blend_deg_curved_ref.json): other constraint pairs at degree 3 and 7,
+    # from the end of a spatial cubic to the start of a line (G2 / G0) or of a spatial cubic (G0 / G2)
+    cc = ce.new_curve(ctx, "SMOKE_bdeg_a", sc.curve_from_cvs([(10 * k, -420 * k, 10 * k), (20 * k, -380 * k, 5 * k),
+                                                             (30 * k, -410 * k, -5 * k), (40 * k, -390 * k, 0)], 3, "uniform"))
+    cl = ce.new_curve(ctx, "SMOKE_bdeg_l", sc.curve_from_cvs([(90 * k, -350 * k, 0), (90 * k, -320 * k, 0)], 1, "uniform"))
+    cq = ce.new_curve(ctx, "SMOKE_bdeg_b", sc.curve_from_cvs([(90 * k, -350 * k, 0), (90 * k, -338 * k, 4 * k),
+                                                             (84 * k, -326 * k, 6 * k), (76 * k, -318 * k, 10 * k)], 3, "uniform"))
+    for other, la, lb, dg, al in (
+            (cl, "G2", "G0", "3", [(40, -390, 0), (44.127145, -381.745709, 2.063573), (45.40539, -362.15589, 7.812694),
+                                   (70.377023, -352.121655, 4.397567), (90, -350, 0)]),
+            (cq, "G0", "G2", "7", [(40, -390, 0), (55.363979, -383.518463, -2.301613), (67.851428, -377.317438, -3.761801),
+                                   (77.520476, -371.386474, -4.41194), (83.518638, -365.879779, -3.789301),
+                                   (89.142843, -360.20005, -3.685736), (90, -355.142899, -1.7143), (90, -350, 0)])):
+        pick([cc, other])
+        seen = {o.name for o in bpy.data.objects}
+        r = bpy.ops.surfcore.blend_curve('EXEC_DEFAULT', continuity_a=la, continuity_b=lb, degree=dg)
+        new = [o for o in bpy.data.objects if o.name not in seen and o.type == 'CURVE']
+        pts = []
+        if len(new) == 1 and dg == "7":
+            flat = list(new[0].get("sc_cv", []))
+            pts = [(new[0].matrix_world @ mathutils.Vector(flat[i:i + 3])) / k for i in range(0, len(flat), 3)]
+        elif len(new) == 1:
+            pts = [(new[0].matrix_world @ p.co.xyz) / k for p in new[0].data.splines[0].points]
+        for o in new:
+            bpy.data.objects.remove(o)
+        err = max(((p - mathutils.Vector(q)).length for p, q in zip(pts, al)), default=1e9) if len(pts) == len(al) else 1e9
+        check(f"Blend Curve operator, {la} / {lb} at Curve Degree {dg} between curved inputs: Alias' {len(al)} CVs within 1e-4 mm",
+              err < 1e-4, f"{len(pts)} CVs, {err}")
 
 
 def t_extend():
