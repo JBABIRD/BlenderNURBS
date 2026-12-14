@@ -89,3 +89,37 @@ Side 1 within 0.0003 mm, corner B Side 2 within 0.0004 mm (smoke test "Symmetric
 Alias"). Not measured: Both sides and Side 1 on corner B, Side 2 on corner A (Surfcore: the unmatched side
 keeps its CVs on the tangent line), G3 with curvature (Surfcore leaves G3 as before).
 
+## G1 Circular (Alias 2027.1, 2026-12-14)
+
+Test: floor x 0 .. 80, y -310 .. -390, z 0 (normal +z); tangent line x = 53 (curve on surface, projected); wall
+through x = 60, z = 0, at 120 degrees to the floor (leg (0.5, 0, 0.866)), at 90 degrees (vertical; picked edge-on in
+the top view) and at 60 degrees (leaning over the floor, leg (-0.5, 0, 0.866)), i.e. turns of 60, 90 and 120
+degrees; contacts 7 mm from the corner. Symmetric Fillet with Section Type G1 circular (the Curvature option goes,
+Form Factor stays). One surface, degree 5 x 5, 1 x 1 spans. Section CVs (x, z) at y = -310:
+
+turn, Form Factor | CVs
+--- | ---
+60, 1.0 | (53, 0) (55.568596, 0) (58.091798, 0.68021) (60.365022, 1.992656) (62.215702, 3.837708) (63.5, 6.062178)
+60, 0.5 | (53, 0) (56.261249, 0) (58.663959, 0.647727) (60.107072, 1.480909) (61.869376, 3.237854) (63.5, 6.062178)
+60, 0.25 | (53, 0) (56.769493, 0) (59.083791, 0.623893) (59.917797, 1.105407) (61.615253, 2.797701) (63.5, 6.062178)
+60, 1.5 | (53, 0) (55.118624, 0) (57.720102, 0.701312) (60.532595, 2.325105) (62.440688, 4.227396) (63.5, 6.062178)
+90, 1.0 | (53, 0) (55.256846, 0) (57.420296, 0.909528) (59.090472, 2.579704) (60, 4.743154) (60, 7)
+120, 1.0 | (53, 0) (54.773265, 0) (56.408213, 0.972568) (57.361838, 2.624295) (57.386633, 4.526485) (56.5, 6.062178)
+120, 0.5 | (53, 0) (55.379535, 0) (57.024982, 0.978813) (57.664814, 2.087035) (57.689768, 4.00144) (56.5, 6.062178)
+
+Rules found:
+- Form Factor 1 is a degree-5 circle: curvature exactly 1/r at both ends (the third CV 5/4 a^2 / r off the tangent
+  line), the middle point on the circle (all three turns within 4e-7 mm once the end arm a is taken from Alias). It is
+  neither Fillet Flange's arc (end arm r T / 5), nor the minimax fit (radial or curvature), nor a least-squares fit at
+  equal angles, nor a raised quartic or the rational quadratic with its weights dropped. a / (r T / 5) = 1.011529 /
+  1.026252 / 1.047485 at T = 60 / 90 / 120 degrees; 1 + c2 T^2 + c4 T^4 + c6 T^6 through them gives c2 = 0.0104168
+  (= 1/96 to 2e-7), c4 = 8.66e-5, c6 = 1.47e-6 (close to (T/4) / sin(T/4), which is 0.0002 mm off at 90 degrees).
+- Another Form Factor f keeps the f = 1 control polygon's directions and scales its arms by 1, (1 + f) / 2, f,
+  (1 + f) / 2, 1 (the G2 section's factors), the polygon then scaled to close: within 9e-7 mm at f 0.25, 0.5, 1.5 (60
+  degrees) and 0.5 (120 degrees, not used for the fit). So f = 0.5 (the default) is not circular (0.30 mm off the
+  circle at 60 degrees).
+Options restored (G2 curvature, Both sides, Form Factor 0.5); the test objects deleted.
+
+Surfcore v0.334.0: symfillet.g1_circular_cvs (these rules, the end arm from the fitted polynomial); the seven sections
+within 1e-6 mm (smoke test). Before, Surfcore fitted the exact arc and ignored the Form Factor for G1 Circular.
+

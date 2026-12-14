@@ -9,7 +9,7 @@ the first surface at that point and to the second surface gives the contact on t
 the corner of the two tangent lines, which lies at the same distance from both contacts (symmetric).
 Section types (Alias' option defaults: G2 Curvature, Curvature Both sides, Form Factor 0.5, degree
 5 x 5, trim automatic):
-  G1 Circular  the arc of that circle
+  G1 Circular  Alias' degree-5 circle (g1_circular_cvs; Form Factor shapes it too)
   G2 Curvature a degree 5 Bezier section, its second and third CVs on each tangent line (zero
                curvature at the ends: curvature continuous with flat surfaces; on curved surfaces only
                approximately); G3 Curvature degree 7, three CVs on each tangent line. The CV spacing
@@ -25,6 +25,8 @@ every choice. G3 sections are left as they were (not compared).
 import json
 
 import bpy
+import math
+
 import numpy as np
 from bpy.props import BoolProperty, EnumProperty, FloatProperty
 
@@ -108,11 +110,8 @@ def section_points(pa, pb, c, r, section, form, n=11, ka=None, kb=None):
     mid /= nm
     half = 0.5 * np.arccos(np.clip(ra @ rb, -1.0, 1.0))
     if section == "G1_CIRCULAR":
-        # the arc, by angle
-        axis = np.cross(ra, rb)
-        axis /= np.linalg.norm(axis)
-        ang = 2.0 * half
-        return [c + r * (ra * np.cos(a) + np.cross(axis, ra) * np.sin(a)) for a in np.linspace(0.0, ang, n)]
+        P = np.array(g1_circular_cvs(pa, pb, c, r, form))
+        return [_bezier(P, t) for t in np.linspace(0.0, 1.0, n)]
     K = c + mid * (r / np.cos(half))           # the corner of the two tangent lines
     d = r * np.tan(half)                       # contact distance from the corner (equal on both sides)
     ea, eb = (K - pa) / d, (K - pb) / d        # unit, from the contacts toward the corner
@@ -121,6 +120,57 @@ def section_points(pa, pb, c, r, section, form, n=11, ka=None, kb=None):
     else:
         P = np.array(section_cvs(pa, pb, ea, eb, d, form, 2, ka, kb))
     return [_bezier(P, t) for t in np.linspace(0.0, 1.0, n)]
+
+
+# Alias' G1 Circular end arm a = r T / 5 * (1 + C2 T^2 + C4 T^4 + C6 T^6) (T: the turn angle); fitted through
+# Alias 2027.1's results at T = 60, 90 and 120 degrees (alias_check/SYMMETRIC_FILLET_2027.md); C2 is 1/96.
+_G1C_ARM = (0.010416799225545942, 8.66325395953304e-05, 1.4741257885198114e-06)
+
+
+def g1_circular_cvs(pa, pb, c, r, form):
+    """Alias' Symmetric Fillet G1 Circular section (Alias 2027.1, 2026-12-14): six CVs from pa to pb on the circle
+    of centre c, radius r. At Form Factor 1 a degree-5 circle: curvature 1/r at both ends, the middle point on the
+    circle, end arm r T / 5 times a factor fitted through Alias' results (_G1C_ARM; within 1e-6 mm at the three
+    measured turns). Another Form Factor f keeps that control polygon's directions and scales its arms by 1,
+    (1 + f) / 2, f, (1 + f) / 2, 1 (the G2 section's factors), the whole polygon scaled to close from pa to pb
+    (exact against Alias at f 0.25, 0.5, 1.5)."""
+    pa, pb, c = (np.asarray(x, dtype=np.float64) for x in (pa, pb, c))
+    ra, rb = (pa - c) / r, (pb - c) / r
+    T = float(np.arccos(np.clip(ra @ rb, -1.0, 1.0)))
+    ey = -ra                                   # toward the centre
+    ex = (pb - pa) - ey * float((pb - pa) @ ey)
+    ex /= np.linalg.norm(ex)                   # the start tangent, toward pb
+    a = r * T / 5.0 * (1.0 + sum(k * T ** (2 * i + 2) for i, k in enumerate(_G1C_ARM)))
+    C = np.array([0.0, r])
+    E = C + r * np.array([math.sin(T), -math.cos(T)])
+    t1 = np.array([math.cos(T), math.sin(T)])
+    n1 = (C - E) / r
+    h = 1.25 * a * a / r
+
+    def poly(b):
+        return np.array([[0.0, 0.0], [a, 0.0], [a + b, h], E - (a + b) * t1 + h * n1, E - a * t1, E])
+
+    def g(b):
+        return float(np.linalg.norm(_bezier(poly(b), 0.5) - C)) - r
+    lo, hi = 0.05 * a, 4.0 * a
+    glo = g(lo)
+    for _ in range(100):
+        m = 0.5 * (lo + hi)
+        gm = g(m)
+        if (gm < 0.0) == (glo < 0.0):
+            lo, glo = m, gm
+        else:
+            hi = m
+    P = poly(0.5 * (lo + hi))
+    if abs(form - 1.0) > 1e-12:
+        arms = np.diff(P, axis=0)
+        L = np.linalg.norm(arms, axis=1)
+        U = arms / L[:, None]
+        s = L * np.array([1.0, 0.5 * (1.0 + form), form, 0.5 * (1.0 + form), 1.0])
+        chord = P[-1] - P[0]
+        scale = float(chord @ chord) / float((U * s[:, None]).sum(axis=0) @ chord)
+        P = np.vstack([P[0], P[0] + np.cumsum(U * (s * scale)[:, None], axis=0)])
+    return [pa + ex * x + ey * y for x, y in P]
 
 
 def section_cvs(pa, pb, ea, eb, d, form, m, ka=None, kb=None):
