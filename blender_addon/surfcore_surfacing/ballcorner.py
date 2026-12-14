@@ -538,6 +538,10 @@ class SURFCORE_OT_ball_corner(bpy.types.Operator):
                            description="Spans along the sides are added until the surface is tangent within 0.1 deg")
     trim: BoolProperty(name="Trim Primary", default=True,
                        description="Trim the primary and the two fillets at the new surface's edges (Alias: on)")
+    trim_type: EnumProperty(name="Trim Type", default="AUTOMATIC", items=[
+        ("AUTOMATIC", "Automatic", "The fillets and the primary are trimmed at the corner's edges (Alias' default)"),
+        ("COS", "Curves On Surface", "Curves on surface where the corner's edges lie, nothing trimmed")],
+        description="With Trim Primary: trim, or only mark the cut lines (Alias' pref mo_ballcorner_trim_type)")
     build_surface: BoolProperty(name="Build Surface", default=True,
                                 description="Off: the surface is not kept, only the hole is cut (the primary and "
                                             "the fillets trimmed; Alias' Build Surface, default on)")
@@ -579,6 +583,8 @@ class SURFCORE_OT_ball_corner(bpy.types.Operator):
         if not self.explicit_control:
             lay.prop(self, "max_spans")
         lay.prop(self, "trim")
+        if self.trim:
+            lay.prop(self, "trim_type")
         lay.prop(self, "build_surface")
         lay.prop(self, "continuity_check")
         lay.prop(self, "show_helpers")
@@ -591,7 +597,7 @@ class SURFCORE_OT_ball_corner(bpy.types.Operator):
             for p in ("deg_sides", "spans_sides", "deg_pivot", "spans_pivot"):
                 lay.prop(self, p)
 
-    OPTIONS = ("lock", "start_ratio", "end_ratio", "continuity", "max_spans", "trim", "build_surface",
+    OPTIONS = ("lock", "start_ratio", "end_ratio", "continuity", "max_spans", "trim", "trim_type", "build_surface",
                "explicit_control", "deg_sides", "spans_sides", "deg_pivot", "spans_pivot", "continuity_check",
                "show_helpers")
 
@@ -631,6 +637,7 @@ class SURFCORE_OT_ball_corner(bpy.types.Operator):
         end = self.start_ratio if self.lock else self.end_ratio
         spec = {"tool": "BALLCORNER", "curves": [], "surfaces": [o.name for o in ss], "start_ratio": self.start_ratio,
                 "end_ratio": end, "max_spans": self.max_spans, "trim": self.trim}
+        cos = self.trim and self.trim_type == "COS"
         if self.continuity != "TANGENT":
             spec["continuity"] = self.continuity
         if self.explicit_control:
@@ -641,6 +648,19 @@ class SURFCORE_OT_ball_corner(bpy.types.Operator):
             self.report({'WARNING'}, f"Ball Corner: {e}")
             return {'CANCELLED'}
         ob = create_cage("ball_corner", S, list(ss[3].users_collection))
+        cos_made = []
+        if cos and contacts:                    # Trim Type Curves On Surface: the cut lines as curves, no trim
+            from .surfedit import _make_cos
+            for n, uv in contacts.items():
+                if n.startswith("_") or len(uv) < 2:
+                    continue
+                so = bpy.data.objects[n]
+                Sw = surface_world(n)
+                uv = [tuple(map(float, q)) for q in uv]
+                c = _make_cos(context, f"{ob.name}_{n}_cos", sc.surface_eval(Sw, uv)[0], uv, so)
+                cos_made.append(c)
+            contacts = None
+            spec["trim"] = False                # history: the corner only (the curves stay as made)
         ob[BUILD_KEY] = json.dumps(spec)
         ob["sc_report"] = note
         rebuild_display(ob)
@@ -676,7 +696,8 @@ class SURFCORE_OT_ball_corner(bpy.types.Operator):
         ob.select_set(True)
         context.view_layer.objects.active = ob
         remember_selection(context.view_layer)
-        self.report({'INFO'}, f"Ball Corner: {note}" + (f"; {len(extra)} helper curves" if extra else ""))
+        self.report({'INFO'}, f"Ball Corner: {note}" + (f"; {len(extra)} helper curves" if extra else "")
+                    + (f"; {len(cos_made)} curves on surface (Trim Type Curves On Surface)" if cos_made else ""))
         return {'FINISHED'}
 
 

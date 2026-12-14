@@ -11447,6 +11447,20 @@ def t_ball_corner_options():
             got.append(json.loads(cs[0]["sc_build"]).get("start_ratio") if cs else None)
         check("Ball Corner Auto Update off: Start Edge Ratio 1.2 typed keeps 0.7 until Update",
               None not in got and abs(got[0] - 0.7) < 1e-6 and abs(got[1] - 1.2) < 1e-6, got)
+        # Trim Type Curves On Surface (Alias 2027 help; pref mo_ballcorner_trim_type 2 = Automatic): nothing trimmed,
+        # the cut lines as curves on surface on the fillets and the primary
+        before = {o.name: o.get("sc_trim") for o in F + [floor]}
+        pick([F[1], F[0], F[2], floor])
+        seen = {o.name for o in bpy.data.objects}
+        r = bpy.ops.surfcore.ball_corner('EXEC_DEFAULT', trim=True, trim_type="COS")
+        new = [o for o in bpy.data.objects if o.name not in seen and not o.get("sc_display")]
+        made += new
+        coss = [o for o in new if "sc_cos" in o]
+        on = sorted({json.loads(o["sc_cos"]).get("surface") for o in coss})
+        same = all(o.get("sc_trim") == before[o.name] for o in F + [floor])
+        check("Ball Corner Trim Type Curves On Surface: the fillets and the primary untrimmed, curves on surface on "
+              "two fillets and the primary", r == {'FINISHED'} and same and len(coss) >= 3
+              and floor.name in on and sum(f.name in on for f in F) >= 2, (r, same, len(coss), on))
     finally:
         names = [o.name for o in made + F + [floor, wa, wb]]
         for n in names:
