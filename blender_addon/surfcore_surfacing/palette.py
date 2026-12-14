@@ -26,7 +26,7 @@ def _t(label, tool):
 
 PICK = [
     ("Nothing", "surfcore.pick_nothing", {}),
-    ("Object", "surfcore.pick_mode", {"mode": "OBJECT"}),
+    ("Object", "surfcore.pick_object", {}),
     ("Component", "surfcore.pick_component", {}),
     ("Template", "surfcore.pick_mode", {"mode": "TEMPLATE"}),
     ("Selection Set", "surfcore.selection_set", {}),
@@ -42,7 +42,7 @@ PICK = [
     ("Subdiv", "surfcore.pick_mode", {"mode": "SUBDIV"}),
     ("Subdiv Edge Loop", "surfcore.subdiv_edge_loop", {}),
     ("Subdiv Loop From Edge", "surfcore.subdiv_loop_from_edge", {}),
-    ("Curve on Surface", "surfcore.pick_mode", {"mode": "COS"}),
+    ("Curve on Surface", "surfcore.pick_cos", {}),
     ("Cloud", "surfcore.pick_mode", {"mode": "CLOUD"}),
     ("All Objects/Lights", "surfcore.pick_all", {}),
     ("Pick by Shader", "surfcore.pick_mode", {"mode": "SHADER"}),

@@ -107,8 +107,27 @@ def top_group(ob):
 
 
 def group_members(g):
-    """A group and everything in it that can be picked (display children follow their owners)."""
-    return [c for c in g.children_recursive if not c.get("sc_display") and c.visible_get()] + [g]
+    """A group and everything in it that can be picked (display children follow their owners). With Pick Object's
+    Filter Unpickable Layers (Alias: Filter Enabled) the members on Reference and Inactive layers stay out (hidden
+    ones always: Blender cannot pick them)."""
+    filt = bool(getattr(getattr(bpy.context.scene, "surfcore_pick_opts", None), "filter_unpickable", False))
+    out = []
+    for c in g.children_recursive:
+        if c.get("sc_display") or not c.visible_get():
+            continue
+        if filt and (on_reference_layer(c) or _on_inactive_layer(c)):
+            continue
+        out.append(c)
+    return out + [g]
+
+
+def _on_inactive_layer(ob):
+    """On a layer set to Inactive (Alias' Inactive layer state)."""
+    try:
+        from .layers import layer_state
+    except ImportError:
+        return False
+    return any(layer_state(c) == "INACTIVE" for c in ob.users_collection)
 
 
 def reference_library(ob):
@@ -213,7 +232,10 @@ def matches(ob, mode):
         return api["is_surface"](ob)
     if mode == "COS":
         from .curves import is_sc_curve
-        return is_sc_curve(ob) and "sc_cos" in ob
+        if not (is_sc_curve(ob) and "sc_cos" in ob):
+            return False
+        o = bpy.context.scene.surfcore_pick_opts         # Alias' Pick Curve on Surface options
+        return o.cos_visual if ob.get("sc_visual") else o.cos_geometry
     if mode == "LOCATOR":
         return "sc_locator" in ob and locator_allowed(ob, bpy.context.scene)
     if mode == "COMPONENT":
@@ -1054,6 +1076,11 @@ class SurfcorePickOptions(bpy.types.PropertyGroup):
     ref_shells: _bool("Shells", "Shells of reference files")
     ref_meshes: _bool("Meshes", "Meshes of reference files")
     ref_level: EnumProperty(name="Level", items=REFERENCE_LEVELS, default="OBJECT")
+    filter_unpickable: BoolProperty(name="Filter Unpickable Layers", default=False,
+                                    description="Picking a group leaves out its members on Reference and Inactive "
+                                                "layers (Alias: Filter Enabled; pref mo_pick_layered_object 0: off)")
+    cos_visual: _bool("Visual", "Visual curves on surface (display-only results; Surfcore makes none of these yet)")
+    cos_geometry: _bool("Geometry", "Geometry curves on surface (real curves on surface)")
 
 
 class _OptionsOp:
@@ -1123,6 +1150,31 @@ class SURFCORE_OT_pick_locator(_OptionsOp, bpy.types.Operator):
     measurement: _bool("Measurement", "Distance, angle, radius and closest-point locators")
     deviation: _bool("Deviation", "Deviation locators (Curve to Curve ..., Gap Check)")
     loc_others: _bool("Others", "The other locators (annotations, continuity)")
+
+
+class SURFCORE_OT_pick_object(_OptionsOp, bpy.types.Operator):
+    """Pick Object: pick objects (a click on a group member picks the whole top-level group)"""
+    bl_idname = "surfcore.pick_object"
+    bl_label = "Pick Object"
+    bl_options = {'REGISTER', 'UNDO'}
+    MODE = "OBJECT"
+    NAMES = ("filter_unpickable",)
+
+    filter_unpickable: BoolProperty(name="Filter Unpickable Layers", default=False,
+                                    description="Picking a group leaves out its members on Reference and Inactive "
+                                                "layers (Alias: Filter Enabled; default Filter Off)")
+
+
+class SURFCORE_OT_pick_cos(_OptionsOp, bpy.types.Operator):
+    """Pick Curve on Surface: pick curves on surface of the kinds set in the option box"""
+    bl_idname = "surfcore.pick_cos"
+    bl_label = "Pick Curve on Surface"
+    bl_options = {'REGISTER', 'UNDO'}
+    MODE = "COS"
+    NAMES = ("cos_visual", "cos_geometry")
+
+    cos_visual: _bool("Visual", "Visual curves on surface (display-only results, Alias pref mo_pick_cos_visual 1)")
+    cos_geometry: _bool("Geometry", "Geometry curves on surface (Alias pref mo_pick_cos_geometry 1)")
 
 
 class SURFCORE_OT_pick_reference(_OptionsOp, bpy.types.Operator):
@@ -2069,6 +2121,7 @@ class SURFCORE_OT_use_tool(bpy.types.Operator):
 
 
 CLASSES = (SurfcorePickOptions, SURFCORE_OT_pick_component, SURFCORE_OT_pick_locator, SURFCORE_OT_pick_reference,
+           SURFCORE_OT_pick_object, SURFCORE_OT_pick_cos,
            SURFCORE_OT_pick_all,
            SURFCORE_OT_mouse, SURFCORE_OT_use_tool, SURFCORE_OT_pick_click, SURFCORE_OT_pick_visible, SURFCORE_OT_selection_set, SURFCORE_OT_create_selection_set, SURFCORE_OT_pick_nothing, SURFCORE_OT_pick_by_name, SURFCORE_OT_pick_mode, SURFCORE_OT_toggle_template,
            SURFCORE_OT_toggle_shade, SURFCORE_OT_controls, SURFCORE_OT_visibility, SURFCORE_OT_center_pivot,
@@ -2079,7 +2132,8 @@ def register():
     bpy.types.Scene.surfcore_pick_mode = EnumProperty(name="Pick mode", items=PICK_MODES, default="OBJECT")
     from .prompts import _options_box
     for c in CLASSES:
-        if c in (SURFCORE_OT_pick_component, SURFCORE_OT_pick_locator, SURFCORE_OT_pick_reference):
+        if c in (SURFCORE_OT_pick_component, SURFCORE_OT_pick_locator, SURFCORE_OT_pick_reference,
+                 SURFCORE_OT_pick_object, SURFCORE_OT_pick_cos):
             _options_box(c)                     # the palette circle opens their options (Alias' option box)
         bpy.utils.register_class(c)
     bpy.types.Scene.surfcore_pick_opts = bpy.props.PointerProperty(type=SurfcorePickOptions)
