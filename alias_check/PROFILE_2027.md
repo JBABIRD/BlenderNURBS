@@ -124,3 +124,15 @@ Surfcore v0.337.0: `_profile_range` (the profile carried to the start on the rot
 split at the fractions), then the usual rules (one span: the 6-sample fit; several: interpolation at the Greville
 points); smoke test "Profile range Alias".
 
+## Rebuild (Alias 2027.1, 2026-12-14; recorded, not built)
+
+Rebuild has no further fields. The one-span path of Modify range case 1 (full range, Radial): `profile` degree 3 x 3,
+7 x 1 spans, u knots 0 0.116623 0.316024 0.326529 0.394262 0.70393 0.722266 1 (uneven: a fit within a tolerance, not
+the path's knots). Rows (profile CVs 0 and 1, x z; CVs 2 and 3 mirror them in y):
+(5, 0) (5, 10); (7.040903, 1.088482) (8.096193, 11.087289); (13.216303, 3.264072) (16.551056, 12.830816);
+(20.981611, 3.808292) (25.336701, 12.809613); (27.959518, 3.756255) (32.879016, 12.466206); (37.893022, 3.42775)
+(43.388052, 11.783949); (48.579786, 2.223251) (54.097123, 10.581365); (63.519435, 1.591813) (68.165136, 10.425993);
+(70.139655, 1.879885) (73.978667, 11.304555); (75, 3.5) (76.674147, 13.358866).
+The end rows equal the default build's (the profile and the profile turned at the path's end). The knot rule is
+not found. Option restored (Rebuild off); objects deleted.
+

@@ -325,6 +325,45 @@ DIRS = [("VIEW", "View", "Along the view direction"), ("NORMAL", "Surface normal
         ("X", "X", ""), ("Y", "Y", ""), ("Z", "Z", "")]
 
 
+def project_match_original(sc, src, S, d, per_span=13):
+    """Project > Create Curves > Match Original as Alias 2027.1 (alias_check/PROJECT_2027.md, 2026-12-14): the
+    source's degree and knots kept; the projection sampled at per_span + 1 even steps of the source's parameter in
+    each span, the ends exact, the inner CVs by least squares (Alias' CVs within 0.015 mm on a 2-span curve with
+    knots 0 1 3; Alias' exact rule not found). None when a sample misses the surface or the source is rational."""
+    if src[3] is not None:
+        return None
+    from .fflange import _basis
+    deg, kn = int(src[0]), [float(k) for k in src[1]]
+    brk = sorted(set(kn[deg:len(kn) - deg]))
+    a0, a1 = brk[0], brk[-1]
+    ts, Q = [], []
+    for i in range(len(brk) - 1):
+        a, b = brk[i], brk[i + 1]
+        piece = src
+        lo, hi = (a - a0) / (a1 - a0), (b - a0) / (a1 - a0)
+        if hi < 1.0 - 1e-12:
+            piece = sc.curve_split(piece, hi)[0]
+        if lo > 1e-12:
+            piece = sc.curve_split(piece, lo / hi)[1]
+        _uv, pts = sc.project_curve(piece, S, d, per_span + 1)
+        if len(pts) != per_span + 1:
+            return None
+        for j, (t, q) in enumerate(zip(np.linspace(a, b, per_span + 1), pts)):
+            if i and j == 0:
+                continue
+            ts.append(float(t))
+            Q.append(q)
+    Q = np.array(Q, float)
+    M = _basis(kn, deg, ts)
+    n = M.shape[1]
+    X = np.zeros((n, 3))
+    X[0], X[-1] = Q[0], Q[-1]
+    if n > 2:
+        R = Q - np.outer(M[:, 0], X[0]) - np.outer(M[:, -1], X[-1])
+        X[1:-1] = np.linalg.lstsq(M[:, 1:-1], R, rcond=None)[0]
+    return (deg, kn, [tuple(map(float, x)) for x in X], None)
+
+
 class SURFCORE_OT_project(bpy.types.Operator):
     """Project: curves onto surfaces, creating curves on surface (pick curves and surfaces)"""
     bl_idname = "surfcore.project"
@@ -335,7 +374,7 @@ class SURFCORE_OT_project(bpy.types.Operator):
                                                ("CURVES", "Curves", "Free curves fitted to the projection")],
                          default="COS")
     curve_method: EnumProperty(name="Curve", items=[
-        ("MATCH", "Match Original", "The source curve's degree and number of spans (Alias' default)"),
+        ("MATCH", "Match Original", "The source curve's degree and knots (Alias' default)"),
         ("FIT", "Curve Fit", "The Degree and Spans below")], default="MATCH")
     degree: IntProperty(name="Degree", default=3, min=1, max=9, description="Curve Fit (Alias' default 3)")
     spans: IntProperty(name="Spans", default=1, min=1, max=128, description="Curve Fit (Alias' default 1)")
@@ -376,7 +415,11 @@ class SURFCORE_OT_project(bpy.types.Operator):
                     made.append(_make_cos(context, f"{c.name} on {s.name}", pts, uv, s))
                     continue
                 from .curveedit import new_curve
-                if self.curve_method == "MATCH":    # Alias: about the source's spans (its rule not compared)
+                if self.curve_method == "MATCH":    # Alias 2027.1: the source's degree and knots
+                    crv = project_match_original(_sc(), src, sworld(s), d)
+                    if crv is not None:
+                        made.append(new_curve(context, f"{c.name} proj", crv))
+                        continue
                     deg = src[0]
                     spans = max(1, len(set(src[1][deg:len(src[1]) - deg])) - 1)
                 else:

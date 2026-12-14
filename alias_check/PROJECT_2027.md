@@ -85,3 +85,21 @@ Data: scratchpad record of the four Curve Fit results (1 to 4 spans) and Match O
   6.9 / 86 mm for 2 / 1 span (Alias stops at a different state).
 - Alias' "max=" figures (1.1112, 0.0671, 1.2202) are not the distances to the projection (1.51, 0.152, 1.236).
 Next: probe the linear response to small moves of the original's CVs (as for Fit Curve). Surfcore unchanged.
+
+## Create Curves > Match Original (Alias 2027.1, 2026-12-14)
+
+Project Control: Create Curves On Surfaces (default) / Curves; with Curves: Curve Fit (shown selected: Explicit
+Control Settings Degree 3, Spans 1) / Match Original; Vector View (Top window: (0, 0, -1)). Pick the surface, Go,
+the curve, Project: `projected_curve`.
+
+Surface: bicubic, CV (i, j) = (80 i / 3, -310 - 80 j / 3, 4 (i - 1.5)^2 + 2.5 (j - 1.5)^2 (+ 3 at (1, 2))) mm. Curve:
+cubic, knots 0 0 0 0 1 3 3 3 3, CVs (10,-320) (25,-340) (40,-315) (55,-370) (70,-350) at z 30.
+Match Original: degree 3, 2 spans, knots 0 1 3 (the source's), CVs (10,-320,10.394703) (25,-340,5.827179)
+(40,-315,6.083231) (55,-370,4.778845) (70,-350,8.296143): x, y kept, the ends on the surface.
+Not found: the surface's height at each CV (2.1 mm off), interpolation at the Greville points (0.30), the edit points
+with the projected end tangents, least squares with even samples over the whole range (0.23 with 120). Closest:
+ends kept, equal samples per span, least squares (0.0145 mm with 13 steps per span; it stays there with more).
+Options restored (Curve Fit, then Curves On Surfaces); objects deleted.
+
+Surfcore v0.338.0: `surfedit.project_match_original` (that closest rule); smoke test "Project Match Original Alias".
+
