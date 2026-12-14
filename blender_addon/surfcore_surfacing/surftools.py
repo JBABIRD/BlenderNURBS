@@ -2282,7 +2282,8 @@ def _tube_flange_stations(sc, crv, surf, spec):
     """Tube Flange from Alias' sections at stations along the curve (fflange.tube_flange); spec "part" tube /
     flange, "side" from _tube_side, "flip" Alias' Tube Flip (the arc turns against the normal)."""
     from .fflange import _tol, tube_flange
-    extra = {k: spec[k] for k in ("flange_type", "parting_angle", "pull_vector", "range", "range_start", "range_end")
+    extra = {k: spec[k] for k in ("flange_type", "parting_angle", "pull_vector", "pull_dir", "range", "range_start",
+                                  "range_end")
              if k in spec}
     r = tube_flange(sc, surf, crv, spec["radius"], spec["sweep"], spec["length"], spec["length"] > 0,
                     spec.get("flip", False), spec.get("side", 1.0), _tol(), spec.get("explicit"), extra)
@@ -3424,8 +3425,14 @@ class SURFCORE_OT_tube_flange(_CurveTool, bpy.types.Operator):
         default="SWEEP")
     parting_angle: FloatProperty(name="Draft Angle", default=0.0, min=-89.0, max=89.0,
                                  description="Parting line: tilt of the flange from the pull vector (degrees)")
-    pull_vector: EnumProperty(name="Parting Line Vector", items=[("X", "X", ""), ("Y", "Y", ""), ("Z", "Z", "")],
+    pull_vector: EnumProperty(name="Parting Line Vector", items=[
+        ("X", "X", ""), ("Y", "Y", ""), ("Z", "Z", ""),
+        ("VIEW", "View", "The view direction when the tool ran (toward the eye)"),
+        ("PICKED", "Picked", "A construction vector (its name in Picked Vector)")],
                               default="Z", description="Parting line pull direction (Alias' default Z)")
+    picked_vector: bpy.props.StringProperty(name="Picked Vector",
+                                            description="Parting Line Vector Picked: the name of a construction vector")
+    sc_view: bpy.props.FloatVectorProperty(size=3, default=(0.0, 0.0, 0.0), options={'HIDDEN', 'SKIP_SAVE'})
     sweep: FloatProperty(name="Sweep angle", default=90.0, min=1.0, max=180.0)      # Alias default 90
     flange: bpy.props.BoolProperty(name="Create flange", default=True)                  # Alias default on
     modify_range: bpy.props.BoolProperty(name="Modify range", default=False,
@@ -3453,6 +3460,8 @@ class SURFCORE_OT_tube_flange(_CurveTool, bpy.types.Operator):
             if p == "sweep" and self.flange_type == "PARTING":
                 lay.prop(self, "parting_angle")
                 lay.row().prop(self, "pull_vector", expand=True)
+                if self.pull_vector == "PICKED":
+                    lay.prop_search(self, "picked_vector", context.scene, "objects")
                 continue
             lay.prop(self, p)
             if p == "modify_range" and self.modify_range:
@@ -3470,6 +3479,14 @@ class SURFCORE_OT_tube_flange(_CurveTool, bpy.types.Operator):
             return {'CANCELLED'}
         # as Alias: the tube and the flange are two surfaces
         parts = ["tube", "flange"] if self.flange and self.length > 0 else ["tube"]
+        pdir = None
+        if self.flange_type == "PARTING":
+            from .fflange import resolve_vector
+            try:
+                pdir = resolve_vector(self, context, self.pull_vector)
+            except ValueError as e:
+                self.report({'WARNING'}, f"Tube Flange: {e}")
+                return {'CANCELLED'}
         from . import sc
         side = {c.name: _tube_side(sc, curve_world(c), surface_world(ss[0].name)) for c in cs}
         return self.run(context, lambda g: {"tool": "TFLANGE", "rule": "STATIONS", "curves": [g[0].name],
@@ -3478,6 +3495,7 @@ class SURFCORE_OT_tube_flange(_CurveTool, bpy.types.Operator):
                                             "side": side[g[0].name], "flip": self.flip, "part": g[1],
                                             "flange_type": self.flange_type, "parting_angle": self.parting_angle,
                                             "pull_vector": self.pull_vector,
+                                            **({"pull_dir": pdir} if pdir is not None else {}),
                                             **({"range": True, "range_start": self.range_start,
                                                 "range_end": self.range_end} if self.modify_range else {}),
                                             **({"explicit": {"explicit": True, "u_degree": self.u_degree,

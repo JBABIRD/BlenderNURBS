@@ -635,7 +635,8 @@ def opts_of(spec):
     return {k: spec[k] for k in ("continuity", "radius", "center_radius", "form", "sweep", "length", "flange", "shift",
                                  "fillet_flip", "wall_flip", "explicit", "u_degree", "v_degree", "max_spans",
                                  "wall_type", "wall_angle", "draft_angle", "draft_vector", "flange_type",
-                                 "parting_angle", "pull_vector", "range", "range_start", "range_end")
+                                 "parting_angle", "pull_vector", "range", "range_start", "range_end",
+                                 "draft_dir", "pull_dir")
             if k in spec}
 
 
