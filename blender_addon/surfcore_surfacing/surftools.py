@@ -1497,6 +1497,9 @@ def _compute(spec):
                                      spec.get("section", "G1_TANGENT"), spec.get("form", 0.5))
         return half, ""
     if tool == "PLANAR":
+        if spec.get("offset"):                  # Extrude's end cap: the profile moved by the extrusion vector
+            v = tuple(map(float, spec["offset"]))
+            curves = [(c[0], c[1], [tuple(p[i] + v[i] for i in range(3)) for p in c[2]], c[3]) for c in curves]
         return _planar(sc, curves)
     if tool == "EXTRUDE":
         return sc.surface_extrude(curves[0], tuple(spec["vector"])), ""
@@ -2691,9 +2694,13 @@ class SURFCORE_OT_extrude(_CurveTool, bpy.types.Operator):
     style: EnumProperty(name="Style", items=[
         ("TUBE", "Tube", "The profile turns with the path, keeping its angle to it"),
         ("FLAT", "Flat", "The profile keeps its orientation (exact)")], default="TUBE")
+    caps: bpy.props.BoolProperty(name="Create caps", default=False,
+                                 description="Alias' Extrude option (off): closed planar profiles get a planar cap "
+                                             "(Set Planar) at both ends")
 
     def draw(self, context):
         lay = self.layout
+        lay.prop(self, "caps")
         lay.prop(self, "along")
         if self.along == "PATH":
             lay.prop(self, "style")
@@ -2760,7 +2767,38 @@ class SURFCORE_OT_extrude(_CurveTool, bpy.types.Operator):
                 v = v + t * d * np.tan(np.radians(self.angle))
             v = v * (-1 if self.flip else 1)
             return {"tool": "EXTRUDE", "curves": [grp[0].name], "vector": [float(x) for x in v]}
-        return self.run(context, spec_for, "extrude", [[c] for c in curves])
+        res = self.run(context, spec_for, "extrude", [[c] for c in curves])
+        if self.caps and res == {'FINISHED'}:
+            vec = {}
+            for o in context.selected_objects:
+                sp = json.loads(o[BUILD_KEY]) if BUILD_KEY in o else {}
+                if sp.get("tool") == "EXTRUDE":
+                    vec[sp["curves"][0]] = sp["vector"]
+            self._caps(context, [c for c in curves if c.name in vec], [vec[c.name] for c in curves if c.name in vec])
+        return res
+
+    def _caps(self, context, curves, vectors):
+        """Planar caps (with history) at both ends of each closed planar profile's extrusion."""
+        made, skipped = [], 0
+        for c, v in zip(curves, vectors):
+            crv = curve_world(c)
+            P = np.array(crv[2], dtype=np.float64)
+            if np.linalg.norm(P[0] - P[-1]) > 1e-6 * max(float(np.ptp(P, axis=0).max()), 1e-12):
+                skipped += 1
+                continue
+            for spec in ({"tool": "PLANAR", "curves": [c.name]},
+                         {"tool": "PLANAR", "curves": [c.name], "offset": [float(x) for x in v]}):
+                try:
+                    made.append(make_or_update(None, spec, "cap", c.users_collection))
+                except ValueError:
+                    skipped += 1
+        for o in made:
+            o.select_set(True)
+        from . import sync_display_selection
+        sync_display_selection(context.view_layer)
+        if made or skipped:
+            self.report({'INFO'}, f"Extrude: {len(made)} cap(s)" + (f", {skipped} profile(s) not closed or not "
+                                                                    "planar (no cap)" if skipped else ""))
 
 
 class SURFCORE_OT_revolve(_CurveTool, bpy.types.Operator):

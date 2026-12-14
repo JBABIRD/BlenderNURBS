@@ -595,6 +595,21 @@ def _fmt_r(v):
     return s + "0" if s.endswith(".") else s
 
 
+def torsion_at(crv, u):
+    """(torsion, point, unit binormal) of a world curve at parameter u; torsion 0 and binormal None where the curve
+    is straight."""
+    import sys
+    sc = sys.modules[__package__].sc
+    d = [np.array(x, dtype=float) for x in sc.curve_eval(crv, float(u), 3)]
+    while len(d) < 4:
+        d.append(np.zeros(3))
+    c = np.cross(d[1], d[2])
+    n2 = float(c @ c)
+    if n2 < 1e-24 * max(float(d[1] @ d[1]), 1e-300) ** 3:
+        return 0.0, d[0], None
+    return float(c @ d[3]) / n2, d[0], c / np.sqrt(n2)
+
+
 def curvature_data(context, live):
     """Curve Curvature locator data, as Alias 2027.1 draws it: Samples intervals evenly in the curve's parameter
     (over the range when Modify Range is on), teeth on the convex side (Invert Comb: the other) as long as
@@ -628,12 +643,24 @@ def curvature_data(context, live):
         P.append(p)
         dirs.append(None if c is None else (p - c) / np.linalg.norm(p - c))
     ks, P = np.array(ks), np.array(P)
+    taus = None
+    if plot == "TORSION":                 # teeth along the binormal, as long as the torsion (signed)
+        tb = [torsion_at(crv, ui) for ui in u]
+        taus = np.array([t[0] for t in tb])
+        dirs = [t[2] for t in tb]
+        if o.get("auto", True):
+            ext = float(np.ptp(np.array(crv[2], dtype=float), axis=0).max())
+            tm = float(np.abs(taus).max())
+            S = 0.25 * ext / tm if tm > 1e-12 else 0.0
+        ks = np.abs(taus)
     valid = [i for i, d in enumerate(dirs) if d is not None]
     for i, d in enumerate(dirs):                          # straight samples take the nearest curved one's side
         if d is None:
             dirs[i] = dirs[min(valid, key=lambda j: abs(j - i))] if valid else np.zeros(3)
     sgn = -1.0 if o.get("invert", False) else 1.0
-    if plot == "RADIUS":
+    if plot == "TORSION":
+        L = taus * S                       # signed: negative torsion points the tooth the other way
+    elif plot == "RADIUS":
         R = np.where(ks > 1e-12, 1.0 / np.maximum(ks, 1e-300), np.inf)
         L = LINE_SCALE_MM2 * np.minimum(R, RADIUS_CAP_MM / mm) / (S * mm ** 2)
     elif plot == "NORMAL":
@@ -677,13 +704,16 @@ def curvature_data(context, live):
         summary = f"min radius {rmin:.4f} mm, max curvature {kmax / mm:.6f} 1/mm"
     else:
         summary = "straight (curvature 0)"
+    if taus is not None:
+        summary += f", max torsion {float(np.abs(taus).max()) / mm:.6f} 1/mm"
     if infl:
         summary += f", {len(infl)} inflection point(s)"
     if o.get("threshold", False):
         summary += f", {len(out)} sample(s) outside {lo:g} .. {hi:g} mm"
     data["summary"] = summary
     data["value"] = {"min_radius": rmin, "samples": len(P), "outside": len(out), "scale_mm2": S * mm ** 2,
-                     "inflections": len(infl), "teeth": [float(x) * mm for x in L]}
+                     "inflections": len(infl), "teeth": [float(x) * mm for x in L],
+                     **({"torsion": [float(x) / mm for x in taus]} if taus is not None else {})}
     data["live"] = live
     return data, summary
 
@@ -1319,7 +1349,9 @@ class SURFCORE_OT_curve_curvature(bpy.types.Operator):
     bl_options = {'REGISTER', 'UNDO'}
     plot: EnumProperty(name="Plot Value", items=[("CURVATURE", "Curvature", "teeth as long as the curvature"),
                                                  ("RADIUS", "Radius", "teeth as long as the radius"),
-                                                 ("NORMAL", "Unit Normal", "teeth of one length along the normal")],
+                                                 ("NORMAL", "Unit Normal", "teeth of one length along the normal"),
+                                                 ("TORSION", "Torsion", "teeth along the binormal as long as the "
+                                                                        "torsion (a planar curve has none)")],
                        default="CURVATURE")
     auto_scale: BoolProperty(name="Auto Scale", default=True,
                              description="Alias: on. The curves picked together share one scale: the longest tooth "

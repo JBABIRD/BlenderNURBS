@@ -738,6 +738,8 @@ class TabEvaluate(_Tab):
             box.prop(sc_, "surfcore_zebra_ambient")
             box.prop(sc_, "surfcore_zebra_diffuse")
             box.prop(sc_, "surfcore_zebra_transp")
+            box.prop(sc_, "surfcore_zebra_lock")
+            box.prop(sc_, "surfcore_zebra_link_light")
         col.prop(sc_, "surfcore_curv_eval", icon_value=icon("Curvature Evaluation"))
         if sc_.surfcore_curv_eval:
             box = col.box()

@@ -81,13 +81,25 @@ def material(scene=None, rebuild=True):
     kind = getattr(scene, "surfcore_zebra_type", "BW_HORZ")
     rep = getattr(scene, "surfcore_zebra_repeats", 1.0)
     tc = nt.nodes.new("ShaderNodeTexCoord")
-    vt = nt.nodes.new("ShaderNodeVectorTransform")       # the reflection in eye coordinates
-    vt.vector_type = 'VECTOR'
-    vt.convert_from = 'WORLD'
-    vt.convert_to = 'CAMERA'
-    nt.links.new(tc.outputs["Reflection"], vt.inputs[0])
     sep = nt.nodes.new("ShaderNodeSeparateXYZ")
-    nt.links.new(vt.outputs[0], sep.inputs[0])
+    locked = getattr(scene, "surfcore_zebra_lock", False)
+    if locked:                         # Lock Texture: the eye frame kept from when it was locked (stripes fixed)
+        V = list(getattr(scene, "surfcore_zebra_view", (1, 0, 0, 0, 1, 0, 0, 0, 1)))
+        comb = nt.nodes.new("ShaderNodeCombineXYZ")
+        for i in range(3):
+            d = nt.nodes.new("ShaderNodeVectorMath")
+            d.operation = 'DOT_PRODUCT'
+            nt.links.new(tc.outputs["Reflection"], d.inputs[0])
+            d.inputs[1].default_value = tuple(V[3 * i:3 * i + 3])
+            nt.links.new(d.outputs["Value"], comb.inputs[i])
+        nt.links.new(comb.outputs[0], sep.inputs[0])
+    else:
+        vt = nt.nodes.new("ShaderNodeVectorTransform")   # the reflection in eye coordinates
+        vt.vector_type = 'VECTOR'
+        vt.convert_from = 'WORLD'
+        vt.convert_to = 'CAMERA'
+        nt.links.new(tc.outputs["Reflection"], vt.inputs[0])
+        nt.links.new(vt.outputs[0], sep.inputs[0])
     rx, ry, rz = sep.outputs[0], sep.outputs[1], sep.outputs[2]
     zz = _math(nt, 'SUBTRACT', 1.0, rz)                 # Blender's camera z points into the view: eye z = -z
     m = _math(nt, 'MULTIPLY', _math(nt, 'SQRT', _math(nt, 'ADD', _math(nt, 'ADD', _math(nt, 'MULTIPLY', rx, rx),
@@ -126,7 +138,11 @@ def material(scene=None, rebuild=True):
     dot = nt.nodes.new("ShaderNodeVectorMath")
     dot.operation = 'DOT_PRODUCT'
     nt.links.new(geo.outputs["Normal"], dot.inputs[0])
-    nt.links.new(geo.outputs["Incoming"], dot.inputs[1])
+    if getattr(scene, "surfcore_zebra_link_light", True):       # Link Light to Camera (Alias: on)
+        nt.links.new(geo.outputs["Incoming"], dot.inputs[1])
+    else:                                                       # off: the light keeps its direction
+        V = list(getattr(scene, "surfcore_zebra_view", (1, 0, 0, 0, 1, 0, 0, 0, 1)))
+        dot.inputs[1].default_value = tuple(V[6:9])
     light = _math(nt, 'MULTIPLY_ADD', _math(nt, 'MAXIMUM', dot.outputs["Value"], 0.0),
                   scene.surfcore_zebra_diffuse)
     light.node.inputs[2].default_value = scene.surfcore_zebra_ambient    # (light is the MULTIPLY_ADD's output)
@@ -198,8 +214,36 @@ def on_settings(self, context):
         material(context.scene)
 
 
+def view_frame(context):
+    """The 3D view's eye frame in world coordinates (its x, y and z axes; z toward the eye), or None."""
+    rv3d = getattr(context, "region_data", None)
+    if rv3d is None:
+        for win in context.window_manager.windows:
+            for area in win.screen.areas:
+                if area.type == 'VIEW_3D':
+                    rv3d = area.spaces.active.region_3d
+                    break
+            if rv3d is not None:
+                break
+    if rv3d is None:
+        return None
+    m = rv3d.view_rotation.to_matrix()
+    return [float(m.col[i][j]) for i in range(3) for j in range(3)]
+
+
+def on_lock(self, context):
+    """Lock Texture on / Link Light to Camera off: the eye frame of the view at that moment is kept."""
+    sce = context.scene
+    if sce.surfcore_zebra_lock or not sce.surfcore_zebra_link_light:
+        f = view_frame(context)
+        if f is not None:
+            sce.surfcore_zebra_view = f
+    on_settings(self, context)
+
+
 PROPS = ("surfcore_zebra_type", "surfcore_zebra_color1", "surfcore_zebra_color2", "surfcore_zebra_thickness",
-         "surfcore_zebra_repeats", "surfcore_zebra_ambient", "surfcore_zebra_diffuse", "surfcore_zebra_transp")
+         "surfcore_zebra_repeats", "surfcore_zebra_ambient", "surfcore_zebra_diffuse", "surfcore_zebra_transp",
+         "surfcore_zebra_lock", "surfcore_zebra_link_light", "surfcore_zebra_view")
 
 
 def register():
@@ -221,6 +265,15 @@ def register():
                                                        update=on_settings)
     S.surfcore_zebra_transp = bpy.props.FloatProperty(name="Transparency", default=0.0, min=0.0, max=1.0,
                                                       update=on_settings, description="Alias: 0")
+    S.surfcore_zebra_lock = bpy.props.BoolProperty(
+        name="Lock Texture", default=False, update=on_lock,
+        description="Alias' Lock Texture: the stripes stay fixed on the parts as the view turns (the eye frame of the "
+                    "view when it was switched on)")
+    S.surfcore_zebra_link_light = bpy.props.BoolProperty(
+        name="Link Light to Camera", default=True, update=on_lock,
+        description="Alias' Link Light to Camera (on): the light sits at the eye; off: it keeps its direction")
+    S.surfcore_zebra_view = bpy.props.FloatVectorProperty(size=9, default=(1, 0, 0, 0, 1, 0, 0, 0, 1),
+                                                          options={'HIDDEN'})
 
 
 def unregister():
