@@ -4684,6 +4684,44 @@ class SURFCORE_OT_round(_CurveTool, bpy.types.Operator):
         return {'FINISHED'} if made else {'CANCELLED'}
 
 
+def offset_deviation(context, ob, per_span=6):
+    """Show Deviation of Surface Offset: the offset surface `ob` (history tool OFFSET) against the exact offset of
+    its original (point + distance x unit normal) on a grid over the original; a deviation locator at the largest
+    distance. Returns the largest distance as text, or None."""
+    from . import sc
+    from .diagnose import deviation_locator
+    from .surfedit import _mm
+    try:
+        spec = json.loads(ob.get(BUILD_KEY, "{}"))
+    except (TypeError, ValueError):
+        return None
+    if spec.get("tool") != "OFFSET" or not spec.get("surfaces"):
+        return None
+    A = surface_world(spec["surfaces"][0])
+    B = surface_world(ob.name)
+    d = float(spec.get("distance", 0.0))
+    du, dv, ku, kv = A[0], A[1], A[2], A[3]
+    nu = per_span * max(len(set(ku[du:len(ku) - du])) - 1, 1) + 1
+    nv = per_span * max(len(set(kv[dv:len(kv) - dv])) - 1, 1) + 1
+    uv = [(float(u), float(v)) for u in np.linspace(ku[du], ku[-du - 1], nu)
+          for v in np.linspace(kv[dv], kv[-dv - 1], nv)]
+    ev = sc.surface_eval(A, uv)
+    P = np.array(ev[0], dtype=np.float64)
+    N = np.array(ev[1], dtype=np.float64)
+    N /= np.maximum(np.linalg.norm(N, axis=1), 1e-300)[:, None]
+    X = P + d * N
+    Q, dist = [], []
+    for x in X:
+        u, v, dd = sc.surface_closest(B, tuple(map(float, x)))
+        Q.append(sc.surface_eval(B, [(u, v)])[0][0])
+        dist.append(float(dd))
+    Q = np.array(Q, dtype=np.float64)
+    ext = float(np.linalg.norm(X.max(0) - X.min(0)))
+    deviation_locator(context, ob.name + "_deviation", X, Q, np.array(dist), {"max": True, "min": False,
+                                                                           "comb": True}, ext)
+    return f"{ob.name} {_mm(max(dist))}"
+
+
 class SURFCORE_OT_surface_offset(_CurveTool, bpy.types.Operator):
     """Surface Offset (Alias Object Edit > Offset): a new surface at a distance along the normals, with the
     original's degrees and knots, more spans only where the deviation tolerance needs them (with history)"""
@@ -4694,6 +4732,10 @@ class SURFCORE_OT_surface_offset(_CurveTool, bpy.types.Operator):
     flip: bpy.props.BoolProperty(name="Flip Offset", default=False)
     tolerance: FloatProperty(name="Deviation Tolerance", default=0.0001, min=1e-9, unit='LENGTH', precision=5,
                              description="As Alias' curve offset window: 0.1 mm")
+    show_deviation: bpy.props.BoolProperty(
+        name="Show Deviation", default=False,
+        description="After building, a deviation locator with the largest distance of each offset from the exact "
+                    "offset of the original (Alias' pref mo_surface_offset_show_deviation: off)")
     create_trim: bpy.props.BoolProperty(name="Create Trim", default=True,
                                         description="A trimmed surface's offset is trimmed the same way (Alias default)")
     both: bpy.props.BoolProperty(name="Both Sides", default=False, description="An offset on each side (Alias: off)")
@@ -4754,6 +4796,7 @@ class SURFCORE_OT_surface_offset(_CurveTool, bpy.types.Operator):
         row = lay.row()
         row.active = self.keep_continuity
         row.prop(self, "continuity", expand=True)
+        lay.prop(self, "show_deviation")
 
     def execute(self, context):
         from .importing import TRIM_KEY
@@ -4792,7 +4835,17 @@ class SURFCORE_OT_surface_offset(_CurveTool, bpy.types.Operator):
                 sp["surfaces"] += sorted({k[0] for k in keep[g[0].name]})
             return sp
 
-        return self.run(context, spec, lambda g: "offset" if len(g) == 2 else "wall", groups)
+        before = set(bpy.data.objects.keys())
+        r = self.run(context, spec, lambda g: "offset" if len(g) == 2 else "wall", groups)
+        if 'FINISHED' in r and self.show_deviation:     # Alias: the offsets' deviation from the exact offset
+            worst = []
+            for ob in [o for o in bpy.data.objects if o.name not in before and BUILD_KEY in o]:
+                res = offset_deviation(context, ob)
+                if res is not None:
+                    worst.append(res)
+            if worst:
+                self.report({'INFO'}, "Show Deviation: largest " + ", ".join(worst))
+        return r
 
 
 class SURFCORE_OT_variable_offset(_CurveTool, bpy.types.Operator):
