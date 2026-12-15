@@ -367,9 +367,9 @@ fn step_rings_split_off_the_seam() {
     let m = surfcore::step_read::read_step(include_str!("data_ring.stp")).unwrap();
     assert!(m.warnings.is_empty(), "{:?}", m.warnings);
     // BAND: the rings as two full-turn loops, paired into one band loop
-    assert_eq!(m.faces.len(), 3);
+    assert_eq!(m.faces.len(), 4);
     assert_eq!(m.faces[2].loops.len(), 1);
-    for f in &m.faces {
+    for f in &m.faces[..3] {
         let l = &f.loops[0];
         let mut a = 0.0;
         for k in 0..l.len() {
@@ -379,4 +379,10 @@ fn step_rings_split_off_the_seam() {
         // the whole band: u 0..4, v 0..1
         assert!((a.abs() / 2.0 - 4.0).abs() < 1e-6, "{}: loop area {}", f.label, a / 2.0);
     }
+    // FLAT: an open edge curve whose last sample rounds past its end parameter: it stays at the end (the whole patch)
+    let f = &m.faces[3];
+    assert_eq!(f.label, "FLAT");
+    let l = &f.loops[0];
+    let a: f64 = (0..l.len()).map(|k| { let (p, q) = (l[k], l[(k + 1) % l.len()]); p.0 * q.1 - q.0 * p.1 }).sum::<f64>() / 2.0;
+    assert!((a - 1.0).abs() < 1e-9, "FLAT: loop area {a} {l:?}");
 }

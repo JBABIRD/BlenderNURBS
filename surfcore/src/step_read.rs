@@ -447,8 +447,13 @@ impl Model {
                 // a closed curve (a ring split into edges at vertices off its seam): the edge runs from its start in
                 // the curve's direction (against it when same_sense is false), through the seam where needed
                 let ring = c.point(d0).distance(c.point(d1)) <= 1e-6 * (1.0 + c.point(d0).norm());
-                let ua = c.closest_param(pa);
-                let mut ub = if closed { ua } else { c.closest_param(pb) };
+                // a vertex on an end of the curve (the usual case) takes that end's parameter: the closest-point search
+                // over a long curve was most of a big file's edge time (58 of 152 s on a 38476-face file)
+                let (e0, e1) = (c.point(d0), c.point(d1));
+                let tol = 1e-7 * (1.0 + e0.norm().max(e1.norm()));
+                let param = |p: Vec3| if p.distance(e0) <= tol { d0 } else if p.distance(e1) <= tol { d1 } else { c.closest_param(p) };
+                let ua = param(pa);
+                let mut ub = if closed { ua } else { param(pb) };
                 let period = d1 - d0;
                 if ring && period > 0.0 {
                     if same_sense && ub <= ua + 1e-12 * period.max(1.0) {
@@ -457,8 +462,10 @@ impl Model {
                         ub -= period;
                     }
                 }
-                let wrap = |u: f64| if u > d1 { u - period } else if u < d0 { u + period } else { u };
-                (0..=n).map(|k| c.point(wrap(ua + (ub - ua) * k as f64 / n as f64))).collect()
+                // through the seam only on a ring (elsewhere a rounding step past an end stays at that end); the last
+                // sample exactly at the end parameter
+                let wrap = |u: f64| if !ring { u.clamp(d0, d1) } else if u > d1 { u - period } else if u < d0 { u + period } else { u };
+                (0..=n).map(|k| c.point(wrap(if k == n { ub } else { ua + (ub - ua) * k as f64 / n as f64 }))).collect()
             }
         }
     }

@@ -3074,7 +3074,8 @@ def t_iges_analytic_import():
         # v0.403.0: closed B-spline rings split into edges off their seam (RING, RINGREV) and as full-turn loops (BAND):
         # each face the whole band (a rounded square of the circle's 9 CVs, not rational, 10 high); the trimmed display's
         # staggered lattice on this band is 1 % larger than the surface (a Schwarz lantern: the same with a plain
-        # rectangle trim), so 1.5 % against the exact area and the three faces alike
+        # rectangle trim), so 1.5 % against the exact area and the three faces alike; FLAT (10 x 10): an open edge
+        # curve whose last sample rounds past its end (v0.404.0: v0.403.0 drew it back to the start)
         seen3 = {o.name for o in bpy.data.objects}
         rr = bpy.ops.surfcore.import_step('EXEC_DEFAULT', filepath=os.path.join(base, "data_ring.stp"))
         t = np.linspace(0.0, 1.0, 4001)[:, None]
@@ -3085,8 +3086,10 @@ def t_iges_analytic_import():
             d = root.display_child(o)
             areas[o.name.split(".")[0]] = round(sum(pg.area for pg in d.data.polygons) * (d.matrix_world.to_scale()[0] ** 2) / (k * k), 2)
         check("STEP closed B-spline rings split off their seam, and full-turn loops on a B-spline band: the whole band",
-              rr == {'FINISHED'} and sorted(areas) == ["BAND", "RING", "RINGREV"] and all(abs(a - band) < 0.015 * band for a in areas.values())
-              and max(areas.values()) - min(areas.values()) < 0.001 * band,
+              rr == {'FINISHED'} and sorted(areas) == ["BAND", "FLAT", "RING", "RINGREV"]
+              and all(abs(areas[n] - band) < 0.015 * band for n in ("BAND", "RING", "RINGREV"))
+              and max(areas[n] for n in ("BAND", "RING", "RINGREV")) - min(areas[n] for n in ("BAND", "RING", "RINGREV")) < 0.001 * band
+              and abs(areas["FLAT"] - 100.0) < 0.01,
               (rr, areas, round(band, 2)))
         # IGES 104 conics not in standard position (turned and moved) and a 112 parametric spline: exact end points
         seen4 = {o.name for o in bpy.data.objects}
