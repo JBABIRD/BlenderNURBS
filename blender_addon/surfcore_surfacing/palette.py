@@ -173,6 +173,12 @@ OBJECT_EDIT = [
     ("Smooth", {"CURVE": ("surfcore.curve_smooth", {}), "SURFACE": ("surfcore.smooth_hull", {})}),
     ("Patch Precision", "surfcore.patch_precision", {}),
     ("-",),
+    ("Lattice Rig", "surfcore.lattice_rig", {}),
+    ("Toggle Lattice Engage State", "surfcore.lattice_engage", {}),
+    ("Split Lattice Edge", "surfcore.lattice_split", {}),
+    ("Delete Lattice Edge", "surfcore.lattice_delete_edge", {}),
+    ("Revert Lattice Rig", "surfcore.lattice_revert", {}),
+    ("Commit Lattice Rig", "surfcore.lattice_commit", {}),
     ("Twist Rig", "surfcore.twist_rig", {}),
     ("Bend Rig", "surfcore.bend_rig", {}),
 ]
@@ -410,6 +416,12 @@ ALIAS_IDS["MeshRepair"] = "Mesh Repair"
 ALIAS_IDS["MeshReverseNormals"] = "Reverse Mesh Orientation"
 ALIAS_IDS["MeasureToPlane"] = "Object to Plane"
 ALIAS_IDS["TwistRig"] = "Twist Rig"
+ALIAS_IDS["LatticeRig"] = "Lattice Rig"
+ALIAS_IDS["LatticeRigToggleEngage"] = "Toggle Lattice Engage State"
+ALIAS_IDS["LatticeRigSplitEdge"] = "Split Lattice Edge"
+ALIAS_IDS["LatticeRigSimplify"] = "Delete Lattice Edge"
+ALIAS_IDS["LatticeRigRevert"] = "Revert Lattice Rig"
+ALIAS_IDS["LatticeRigCommit"] = "Commit Lattice Rig"
 ALIAS_IDS["BendRig"] = "Bend Rig"
 ALIAS_IDS["MinMaxDevMeshSrf"] = "Mesh to Surface"
 ALIAS_IDS["VisualClip"] = "Visual Clip"

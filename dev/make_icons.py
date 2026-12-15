@@ -2002,6 +2002,57 @@ def _(ic):
     ic.poly([(30, 58), (36, 54), (36, 62)], FG, 1, fill=FG)
 
 
+def _lattice_box(ic, col=FG, dash=(4, 3), bulge=0):
+    f = [(10, 22), (40, 22), (40, 54), (10, 54)]
+    b = [(24, 10), (54, 10 - bulge), (54, 42), (24, 42)]
+    for q in (f, b):
+        ic.poly(q, col, 2.2, dash=dash)
+    for p, r in zip(f, b):
+        ic.line([p, r], col, 2.2, dash=dash)
+    return f, b
+
+
+@icon("Lattice Rig")
+def _(ic):
+    ic.line(bez((14, 44), (24, 30), (34, 46), (48, 30)), SRF, 4)
+    f, b = _lattice_box(ic)
+    for p in f + b:
+        ic.dot(p, 3.4, EDT)
+
+
+@icon("Toggle Lattice Engage State")
+def _(ic):
+    ic.line(bez((14, 44), (24, 30), (34, 46), (48, 30)), SRF, 4)
+    _lattice_box(ic, EDT, dash=None)
+    ic.dot((54, 10), 5, YEL)
+
+
+@icon("Split Lattice Edge")
+def _(ic):
+    f, b = _lattice_box(ic)
+    ic.poly([(25, 22), (39, 10), (39, 42), (25, 54)], EDT, 3)
+
+
+@icon("Delete Lattice Edge")
+def _(ic):
+    f, b = _lattice_box(ic)
+    ic.poly([(25, 22), (39, 10), (39, 42), (25, 54)], RED, 3, dash=(3, 3))
+    ic.line([(46, 48), (60, 62)], RED, 3)
+    ic.line([(60, 48), (46, 62)], RED, 3)
+
+
+@icon("Revert Lattice Rig")
+def _(ic):
+    _lattice_box(ic)
+    ic.curve_arrow(bez((50, 58), (36, 64), (20, 60), (12, 50)), YEL, 3, 8)
+
+
+@icon("Commit Lattice Rig")
+def _(ic):
+    _lattice_box(ic)
+    ic.line([(30, 44), (40, 56), (60, 30)], EDT, 4)
+
+
 @icon("Twist Rig")
 def _(ic):
     ic.line([(6, 32), (58, 32)], FG, 2.4, dash=(4, 4))

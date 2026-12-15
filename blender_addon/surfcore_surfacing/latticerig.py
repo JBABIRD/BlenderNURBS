@@ -1,0 +1,611 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Object Edit > Lattice Rig, after Alias 2027 (its toolbox: Lattice Rig, Toggle Lattice Engage State, Split Lattice
+Edge, Delete Lattice Edge, Revert, Commit).
+
+Alias' help: the lattice is "initialized as a bounding box enclosing the selected geometry" ("a simple box slightly
+larger than the target geometry") and always starts disengaged (dashed lines: changing the lattice does not change the
+targets). Splitting adds segments "like a belt wrapped around the lattice box" (only while disengaged); Delete Lattice
+Edge removes them. Engaged (solid lines), moving lattice points changes the enclosed targets: "everything that is
+inside the lattice is modified", "everything that is outside the lattice remains unchanged"; lattice parts that meet
+the targets are locked (red). Warp Control > Scale Tangent "scales the length of the tangency where targets cross from
+outside to inside the lattice"; zero gives tangent continuity. Revert restores the original geometry, Commit keeps the
+new one and ends the rig.
+
+Here the lattice is a mesh object ("Lattice Rig", key sc_lattice): its vertices are the lattice points, moved with
+Blender's tools in Edit Mode (G, the Surfcore Move tool, typed values). The deformation (engaged):
+
+    the lattice as it was when engaged (the rest lattice) is a piecewise trilinear map of lattice coordinates (s, t, u);
+    every target CV inside it gets its coordinates (Newton); its displacement is the lattice points' displacements
+    interpolated with cubic Hermite (Catmull-Rom) weights along s, t and u, the end tangents scaled by Scale Tangent;
+    locked points (on a boundary face next to where a target crosses it) do not move.
+
+The targets' CVs move (as Twist / Bend Rig); Alias refits the surfaces instead (NURBS Control: Fitting Objective,
+Effort, Minimum Degree / Spans; not built), Mesh Output, Show Original / All Geometry, Auto Update (always on here),
+Center Lattice Pivot / Clear Selection (Blender's pivot and Alt+A do that) and alignment to a construction plane are not
+built.
+"""
+import json
+
+import bpy
+import gpu
+import numpy as np
+from bpy.props import EnumProperty, FloatProperty
+from gpu_extras.batch import batch_for_shader
+
+KEY = "sc_lattice"
+PAD = 0.05                    # "slightly larger": 5 % of the box diagonal on every side
+DIRS = [("U", "U", "the lattice's first direction (along X when made)"),
+        ("V", "V", "the lattice's second direction (along Y when made)"),
+        ("W", "W", "the lattice's third direction (along Z when made)")]
+LOCK_RGBA = (1.0, 0.15, 0.1, 1.0)
+LINE_RGBA = (0.95, 0.75, 0.2, 1.0)
+
+
+def is_lattice(ob):
+    return ob is not None and ob.type == 'MESH' and KEY in ob
+
+
+def data(ob):
+    return json.loads(ob[KEY])
+
+
+def _save(ob, d):
+    ob[KEY] = json.dumps(d)
+
+
+def current(context):
+    """The lattice the toolbox acts on: the active object if it is one, else the only / newest lattice."""
+    ob = context.view_layer.objects.active
+    if is_lattice(ob):
+        return ob
+    ls = [o for o in context.scene.objects if is_lattice(o)]
+    return ls[-1] if ls else None
+
+
+# --------------------------------------------------------------------------- the lattice mesh
+
+def grid_edges(dims):
+    nx, ny, nz = dims
+    idx = lambda i, j, k: i + nx * (j + ny * k)
+    E = []
+    for k in range(nz):
+        for j in range(ny):
+            for i in range(nx):
+                if i + 1 < nx:
+                    E.append((idx(i, j, k), idx(i + 1, j, k)))
+                if j + 1 < ny:
+                    E.append((idx(i, j, k), idx(i, j + 1, k)))
+                if k + 1 < nz:
+                    E.append((idx(i, j, k), idx(i, j, k + 1)))
+    return E
+
+
+def box_points(lo, hi, dims):
+    xs = [np.linspace(lo[a], hi[a], dims[a]) for a in range(3)]
+    return np.array([(xs[0][i], xs[1][j], xs[2][k])
+                     for k in range(dims[2]) for j in range(dims[1]) for i in range(dims[0])], dtype=float)
+
+
+def points(ob):
+    """World positions of the lattice points (from the edit mesh while in Edit Mode)."""
+    mw = np.array(ob.matrix_world, dtype=float)
+    if ob.mode == 'EDIT':
+        import bmesh
+        bm = bmesh.from_edit_mesh(ob.data)
+        bm.verts.ensure_lookup_table()
+        co = np.array([tuple(v.co) for v in bm.verts], dtype=float)
+    else:
+        co = np.empty(len(ob.data.vertices) * 3)
+        ob.data.vertices.foreach_get("co", co)
+        co = co.reshape(-1, 3)
+    return co @ mw[:3, :3].T + mw[:3, 3]
+
+
+def set_mesh(ob, P, dims):
+    """Replace the lattice mesh (object at identity) by points P on a dims grid."""
+    me = ob.data
+    if ob.mode == 'EDIT':
+        bpy.ops.object.mode_set(mode='OBJECT')
+    me.clear_geometry()
+    me.from_pydata([tuple(map(float, p)) for p in P], grid_edges(dims), [])
+    me.update()
+    ob.matrix_world = ((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1))
+
+
+# --------------------------------------------------------------------------- the deformation
+
+def _trilinear(R, dims, s):
+    """Points and Jacobians of the piecewise trilinear lattice map at lattice coordinates s (m x 3); extrapolated
+    beyond the ends from the end cells."""
+    nx, ny, nz = dims
+    G = R.reshape(nz, ny, nx, 3)
+    n = np.array([nx, ny, nz])
+    c = np.clip(np.floor(s), 0, n - 2).astype(int)
+    f = s - c
+    P = np.zeros((len(s), 3))
+    J = np.zeros((len(s), 3, 3))
+    for dk in (0, 1):
+        for dj in (0, 1):
+            for di in (0, 1):
+                g = G[c[:, 2] + dk, c[:, 1] + dj, c[:, 0] + di]
+                wx = f[:, 0] if di else 1 - f[:, 0]
+                wy = f[:, 1] if dj else 1 - f[:, 1]
+                wz = f[:, 2] if dk else 1 - f[:, 2]
+                P += (wx * wy * wz)[:, None] * g
+                J[:, :, 0] += ((1 if di else -1) * wy * wz)[:, None] * g
+                J[:, :, 1] += (wx * (1 if dj else -1) * wz)[:, None] * g
+                J[:, :, 2] += (wx * wy * (1 if dk else -1))[:, None] * g
+    return P, J
+
+
+def coords(R, dims, X, iters=40):
+    """Lattice coordinates (s, t, u) of the points X in the rest lattice R (Newton on the trilinear map)."""
+    lo, hi = R.min(0), R.max(0)
+    n = np.array(dims, dtype=float)
+    s = (X - lo) / np.where(hi - lo > 0, hi - lo, 1.0) * (n - 1)
+    for _ in range(iters):
+        P, J = _trilinear(R, dims, s)
+        r = X - P
+        try:
+            ds = np.linalg.solve(J, r[:, :, None])[:, :, 0]
+        except np.linalg.LinAlgError:
+            ds = np.einsum("mij,mj->mi", np.linalg.pinv(J), r)
+        s = s + np.clip(ds, -1.0, 1.0)
+        if float(np.abs(ds).max(initial=0.0)) < 1e-12:
+            break
+    return s
+
+
+def hermite_weights(x, n, tangent):
+    """Weights (m x n) of the n node values at positions x (0 .. n-1) for Catmull-Rom interpolation, the end tangents
+    tangent x the end differences."""
+    m = len(x)
+    W = np.zeros((m, n))
+    if n == 1:
+        W[:, 0] = 1.0
+        return W
+    T = np.zeros((n, n))                  # node tangents as combinations of the node values
+    for i in range(n):
+        if i == 0:
+            T[0, 0], T[0, 1] = -tangent, tangent
+        elif i == n - 1:
+            T[i, i - 1], T[i, i] = -tangent, tangent
+        else:
+            T[i, i - 1], T[i, i + 1] = -0.5, 0.5
+    c = np.clip(np.floor(x), 0, n - 2).astype(int)
+    f = np.clip(x - c, 0.0, 1.0)
+    h00 = 2 * f ** 3 - 3 * f ** 2 + 1
+    h10 = f ** 3 - 2 * f ** 2 + f
+    h01 = -2 * f ** 3 + 3 * f ** 2
+    h11 = f ** 3 - f ** 2
+    rows = np.arange(m)
+    W[rows, c] += h00
+    W[rows, c + 1] += h01
+    W += h10[:, None] * T[c] + h11[:, None] * T[c + 1]
+    return W
+
+
+def locked_nodes(R, dims, targets_pts, eps=1e-9):
+    """Lattice points that stay: on a boundary face, next to where a target crosses that face (a target with CVs
+    inside the lattice and beyond the face)."""
+    n = np.array(dims)
+    lock = np.zeros(int(np.prod(n)), dtype=bool)
+    G = lock.reshape(dims[2], dims[1], dims[0])
+    for X in targets_pts:
+        s = coords(R, dims, X)
+        inside = np.all((s >= -eps) & (s <= n - 1 + eps), axis=1)
+        if not inside.any() or inside.all():
+            continue
+        for a in range(3):
+            o = [b for b in range(3) if b != a]
+            for side, beyond in ((0, s[:, a] < -eps), (dims[a] - 1, s[:, a] > n[a] - 1 + eps)):
+                for p in s[beyond]:
+                    q = [p[o[0]], p[o[1]]]
+                    if not all(-1.0 <= q[m] <= n[o[m]] for m in range(2)):
+                        continue
+                    lo_ = [int(np.clip(np.floor(q[m]), 0, n[o[m]] - 1)) for m in range(2)]
+                    hi_ = [int(np.clip(np.ceil(q[m]), 0, n[o[m]] - 1)) for m in range(2)]
+                    for i0 in range(lo_[0], hi_[0] + 1):
+                        for i1 in range(lo_[1], hi_[1] + 1):
+                            ijk = [0, 0, 0]
+                            ijk[a], ijk[o[0]], ijk[o[1]] = side, i0, i1
+                            G[ijk[2], ijk[1], ijk[0]] = True
+    return lock
+
+
+def deform(R, Pnow, dims, X, tangent=0.0, locked=None, eps=1e-9):
+    """The points X moved by the lattice going from R (rest) to Pnow; points outside the rest lattice stay."""
+    D = np.array(Pnow, dtype=float) - np.array(R, dtype=float)
+    if locked is not None:
+        D[np.asarray(locked, dtype=bool)] = 0.0
+    if len(X) == 0:
+        return np.array(X, dtype=float)
+    s = coords(np.array(R, dtype=float), dims, np.array(X, dtype=float))
+    n = np.array(dims)
+    inside = np.all((s >= -eps) & (s <= n - 1 + eps), axis=1)
+    out = np.array(X, dtype=float).copy()
+    if not inside.any():
+        return out
+    si = np.clip(s[inside], 0, n - 1)
+    Wx = hermite_weights(si[:, 0], dims[0], tangent)
+    Wy = hermite_weights(si[:, 1], dims[1], tangent)
+    Wz = hermite_weights(si[:, 2], dims[2], tangent)
+    Dg = D.reshape(dims[2], dims[1], dims[0], 3)
+    out[inside] += np.einsum("pi,pj,pk,kjic->pc", Wx, Wy, Wz, Dg)
+    return out
+
+
+# --------------------------------------------------------------------------- updating the targets
+
+def apply(ob):
+    """Engaged: move the targets' CVs after the lattice. The number of targets changed."""
+    from .rigs import _write
+    d = data(ob)
+    if not d.get("engaged"):
+        return 0
+    P = points(ob)
+    R = np.array(d["rest"], dtype=float)
+    if P.shape != R.shape:
+        return 0
+    n = 0
+    for name, X in d["start"].items():
+        t = bpy.data.objects.get(name)
+        if t is None:
+            continue
+        _write(t, deform(R, P, d["dims"], np.array(X, dtype=float), d.get("tangent", 0.0), d.get("locked")))
+        n += 1
+    return n
+
+
+def on_lattice_changed(names):
+    """Called from the depsgraph handler with the names of changed plain meshes."""
+    for name in names:
+        ob = bpy.data.objects.get(name)
+        if is_lattice(ob):
+            try:
+                apply(ob)
+            except Exception as e:
+                print(f"surfcore: lattice rig update failed: {e!r}")
+
+
+# --------------------------------------------------------------------------- drawing (locked points, engaged)
+
+_draw = {"handler": None}
+
+
+def _draw_view():
+    try:
+        obs = [o for o in bpy.context.scene.objects if is_lattice(o) and o.visible_get()]
+    except (AttributeError, ReferenceError):
+        return
+    if not obs:
+        return
+    gpu.state.depth_test_set('NONE')
+    gpu.state.blend_set('ALPHA')
+    for ob in obs:
+        d = data(ob)
+        P = points(ob)
+        if d.get("engaged"):                      # Alias: solid lines when engaged (disengaged: Blender's wire)
+            sh = gpu.shader.from_builtin('POLYLINE_UNIFORM_COLOR')
+            vp = gpu.state.viewport_get()
+            sh.uniform_float("viewportSize", (vp[2], vp[3]))
+            sh.uniform_float("lineWidth", 2.0)
+            sh.uniform_float("color", LINE_RGBA)
+            pos = [tuple(map(float, P[i])) for e in grid_edges(d["dims"]) for i in e]
+            batch_for_shader(sh, 'LINES', {"pos": pos}).draw(sh)
+        lk = d.get("locked") or []
+        pts = [tuple(map(float, P[i])) for i, f in enumerate(lk) if f and i < len(P)]
+        if pts:
+            sh = gpu.shader.from_builtin('POINT_UNIFORM_COLOR')
+            gpu.state.point_size_set(9.0)
+            sh.uniform_float("color", LOCK_RGBA)
+            batch_for_shader(sh, 'POINTS', {"pos": pts}).draw(sh)
+            gpu.state.point_size_set(1.0)
+    gpu.state.blend_set('NONE')
+
+
+def _redraw(context):
+    for area in context.window.screen.areas if context.window else ():
+        if area.type == 'VIEW_3D':
+            area.tag_redraw()
+
+
+# --------------------------------------------------------------------------- the toolbox
+
+def make_lattice(context, targets, tangent=0.0, name="Lattice Rig"):
+    from .rigs import _world_points, bbox
+    lo, hi = bbox(targets)
+    pad = PAD * float(np.linalg.norm(hi - lo)) or 1e-3
+    lo, hi = lo - pad, hi + pad
+    dims = [2, 2, 2]
+    me = bpy.data.meshes.new(name)
+    ob = bpy.data.objects.new(name, me)
+    context.scene.collection.objects.link(ob) if context.collection is None else context.collection.objects.link(ob)
+    set_mesh(ob, box_points(lo, hi, dims), dims)
+    ob.display_type = 'WIRE'
+    ob.show_in_front = True
+    orig = {t.name: [list(map(float, p)) for p in _world_points(t)] for t in targets}
+    _save(ob, {"targets": [t.name for t in targets], "dims": dims, "engaged": False, "tangent": float(tangent),
+               "orig": orig, "start": orig, "rest": None, "locked": None})
+    return ob
+
+
+class _Pick:
+    def _lattice(self, context):
+        ob = current(context)
+        if ob is None:
+            self.report({'INFO'}, f"{self.bl_label}: make a lattice first (Lattice Rig)")
+        return ob
+
+
+class SURFCORE_OT_lattice_rig(bpy.types.Operator):
+    """Lattice Rig (Alias: Object Edit): a lattice box around the picked surfaces and curves; shape it while
+    disengaged (Edit Mode, Split Lattice Edge), then Toggle Lattice Engage State and move its points: the targets
+    inside follow"""
+    bl_idname = "surfcore.lattice_rig"
+    bl_label = "Lattice Rig"
+    bl_options = {'REGISTER', 'UNDO'}
+    scale_tangent: FloatProperty(name="Scale Tangent", default=0.0, min=0.0, soft_max=3.0,
+                                 description="Alias' Warp Control: the length of the tangent where targets cross from "
+                                             "outside to inside the lattice (0: tangent continuous)")
+
+    def execute(self, context):
+        from .prompts import _picked_inputs
+        from .rigs import _targets
+        obs = _targets(_picked_inputs(context))
+        if not obs:
+            self.report({'INFO'}, "Lattice Rig: pick the surfaces and curves to deform")
+            return {'CANCELLED'}
+        ob = make_lattice(context, obs, self.scale_tangent)
+        for o in context.selected_objects:
+            o.select_set(False)
+        ob.select_set(True)
+        context.view_layer.objects.active = ob
+        from . import remember_selection
+        remember_selection(context.view_layer)
+        self.report({'INFO'}, f"Lattice Rig: {len(obs)} target(s), lattice disengaged: shape it (Edit Mode, Split "
+                              "Lattice Edge), then Toggle Lattice Engage State")
+        return {'FINISHED'}
+
+
+class SURFCORE_OT_lattice_engage(_Pick, bpy.types.Operator):
+    """Toggle Lattice Engage State (Alias): engaged, moving lattice points deforms the targets inside; disengaged, the
+    lattice can be reshaped and split without changing them"""
+    bl_idname = "surfcore.lattice_engage"
+    bl_label = "Toggle Lattice Engage State"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def execute(self, context):
+        from .rigs import _world_points
+        ob = self._lattice(context)
+        if ob is None:
+            return {'CANCELLED'}
+        d = data(ob)
+        if d.get("engaged"):
+            d.update(engaged=False, rest=None, locked=None)
+            state = "disengaged: reshape or split it; the targets keep their shape"
+        else:
+            R = points(ob)
+            start = {}
+            for n in d["targets"]:
+                t = bpy.data.objects.get(n)
+                if t is not None:
+                    start[n] = [list(map(float, p)) for p in _world_points(t)]
+            lk = locked_nodes(R, d["dims"], [np.array(v, dtype=float) for v in start.values()])
+            d.update(engaged=True, rest=[list(map(float, p)) for p in R], start=start, locked=[bool(x) for x in lk])
+            state = f"engaged: move its points ({int(lk.sum())} locked, red)"
+        _save(ob, d)
+        _redraw(context)
+        self.report({'INFO'}, f"Lattice Rig {state}")
+        return {'FINISHED'}
+
+
+def _axis_index(direction):
+    return "UVW".index(direction)
+
+
+def split(ob, axis, at):
+    """Insert a belt across direction axis at at (0 .. 1 of the lattice along it); its points interpolated."""
+    d = data(ob)
+    dims = list(d["dims"])
+    P = points(ob).reshape(dims[2], dims[1], dims[0], 3)
+    G = np.moveaxis(P, 2 - axis, 0)              # the split direction first
+    n = dims[axis]
+    x = float(np.clip(at, 0.0, 1.0)) * (n - 1)
+    c = int(np.clip(np.floor(x), 0, n - 2))
+    f = x - c
+    if f < 1e-6 or f > 1 - 1e-6:
+        raise ValueError("a belt is there already")
+    new = G[c] * (1 - f) + G[c + 1] * f
+    G = np.concatenate([G[:c + 1], new[None], G[c + 1:]], axis=0)
+    dims[axis] += 1
+    P = np.moveaxis(G, 0, 2 - axis).reshape(-1, 3)
+    set_mesh(ob, P, dims)
+    d["dims"] = dims
+    _save(ob, d)
+    return dims
+
+
+def delete_belt(ob, axis, at):
+    """Remove the inner belt across direction axis nearest to at (0 .. 1)."""
+    d = data(ob)
+    dims = list(d["dims"])
+    n = dims[axis]
+    if n <= 2:
+        raise ValueError("no belt in that direction")
+    P = points(ob).reshape(dims[2], dims[1], dims[0], 3)
+    G = np.moveaxis(P, 2 - axis, 0)
+    i = int(np.clip(round(float(at) * (n - 1)), 1, n - 2))
+    G = np.delete(G, i, axis=0)
+    dims[axis] -= 1
+    set_mesh(ob, np.moveaxis(G, 0, 2 - axis).reshape(-1, 3), dims)
+    d["dims"] = dims
+    _save(ob, d)
+    return dims
+
+
+def _edge_from_edit(ob, d):
+    """(direction, its 0 .. 1 range of the picked edge) when two neighbouring lattice points are selected in Edit
+    Mode, else None."""
+    if ob.mode != 'EDIT':
+        return None
+    import bmesh
+    bm = bmesh.from_edit_mesh(ob.data)
+    sel = [v.index for v in bm.verts if v.select]
+    if len(sel) != 2:
+        return None
+    nx, ny, nz = d["dims"]
+    ijk = [(i % nx, (i // nx) % ny, i // (nx * ny)) for i in sel]
+    diff = [abs(a - b) for a, b in zip(*ijk)]
+    if sorted(diff) != [0, 0, 1]:
+        return None
+    a = diff.index(1)
+    lo = min(ijk[0][a], ijk[1][a])
+    return a, lo / (d["dims"][a] - 1), (lo + 1) / (d["dims"][a] - 1)
+
+
+class SURFCORE_OT_lattice_split(_Pick, bpy.types.Operator):
+    """Split Lattice Edge (Alias): a belt of new lattice points around the lattice, across a lattice edge (in Edit
+    Mode: the two picked neighbouring points' edge); only while disengaged"""
+    bl_idname = "surfcore.lattice_split"
+    bl_label = "Split Lattice Edge"
+    bl_options = {'REGISTER', 'UNDO'}
+    direction: EnumProperty(name="Direction", items=DIRS, default="U",
+                            description="The lattice direction split (Object Mode; in Edit Mode the picked edge's)")
+    position: FloatProperty(name="Position", default=0.5, min=0.0, max=1.0, subtype='FACTOR',
+                            description="Where the belt goes: along the picked edge (Edit Mode; Alias: Ctrl splits "
+                                        "midway, 0.5) or along the whole lattice (Object Mode)")
+
+    def execute(self, context):
+        ob = self._lattice(context)
+        if ob is None:
+            return {'CANCELLED'}
+        d = data(ob)
+        if d.get("engaged"):
+            self.report({'INFO'}, "Split Lattice Edge: only while the lattice is disengaged (Alias)")
+            return {'CANCELLED'}
+        e = _edge_from_edit(ob, d)
+        if e is not None:
+            a, t0, t1 = e
+            at = t0 + (t1 - t0) * self.position
+        else:
+            a, at = _axis_index(self.direction), self.position
+        mode = ob.mode
+        try:
+            dims = split(ob, a, at)
+        except ValueError as err:
+            self.report({'INFO'}, f"Split Lattice Edge: {err}")
+            return {'CANCELLED'}
+        if mode == 'EDIT':
+            bpy.ops.object.mode_set(mode='EDIT')
+        self.report({'INFO'}, f"Split Lattice Edge: lattice {dims[0]} x {dims[1]} x {dims[2]} points")
+        return {'FINISHED'}
+
+
+class SURFCORE_OT_lattice_delete_edge(_Pick, bpy.types.Operator):
+    """Delete Lattice Edge (Alias): removes a belt added by Split Lattice Edge (in Edit Mode: the belt through the
+    picked point); only while disengaged"""
+    bl_idname = "surfcore.lattice_delete_edge"
+    bl_label = "Delete Lattice Edge"
+    bl_options = {'REGISTER', 'UNDO'}
+    direction: EnumProperty(name="Direction", items=DIRS, default="U")
+    position: FloatProperty(name="Position", default=0.5, min=0.0, max=1.0, subtype='FACTOR',
+                            description="The belt nearest this place along the lattice (Object Mode)")
+
+    def execute(self, context):
+        ob = self._lattice(context)
+        if ob is None:
+            return {'CANCELLED'}
+        d = data(ob)
+        if d.get("engaged"):
+            self.report({'INFO'}, "Delete Lattice Edge: only while the lattice is disengaged")
+            return {'CANCELLED'}
+        a, at = _axis_index(self.direction), self.position
+        mode = ob.mode
+        if mode == 'EDIT':                       # the belt through the picked point, in the chosen direction
+            import bmesh
+            bm = bmesh.from_edit_mesh(ob.data)
+            sel = [v.index for v in bm.verts if v.select]
+            if len(sel) >= 1:
+                nx, ny, _nz = d["dims"]
+                i = sel[0]
+                ijk = (i % nx, (i // nx) % ny, i // (nx * ny))
+                at = ijk[a] / (d["dims"][a] - 1)
+        try:
+            dims = delete_belt(ob, a, at)
+        except ValueError as err:
+            self.report({'INFO'}, f"Delete Lattice Edge: {err}")
+            return {'CANCELLED'}
+        if mode == 'EDIT':
+            bpy.ops.object.mode_set(mode='EDIT')
+        self.report({'INFO'}, f"Delete Lattice Edge: lattice {dims[0]} x {dims[1]} x {dims[2]} points")
+        return {'FINISHED'}
+
+
+def _end(context, ob):
+    if ob.mode == 'EDIT':
+        bpy.ops.object.mode_set(mode='OBJECT')
+    me = ob.data
+    bpy.data.objects.remove(ob)
+    if me.users == 0:
+        bpy.data.meshes.remove(me)
+    _redraw(context)
+
+
+class SURFCORE_OT_lattice_revert(_Pick, bpy.types.Operator):
+    """Revert (Alias' Lattice Rig): the targets as they were before the Lattice Rig; the lattice is deleted"""
+    bl_idname = "surfcore.lattice_revert"
+    bl_label = "Revert Lattice Rig"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def execute(self, context):
+        from .rigs import _write
+        ob = self._lattice(context)
+        if ob is None:
+            return {'CANCELLED'}
+        d = data(ob)
+        _end(context, ob)
+        for n, X in d["orig"].items():
+            t = bpy.data.objects.get(n)
+            if t is not None:
+                _write(t, np.array(X, dtype=float))
+        self.report({'INFO'}, f"Lattice Rig reverted: {len(d['orig'])} target(s) restored")
+        return {'FINISHED'}
+
+
+class SURFCORE_OT_lattice_commit(_Pick, bpy.types.Operator):
+    """Commit (Alias' Lattice Rig): keep the deformed targets and end the rig (the lattice is deleted)"""
+    bl_idname = "surfcore.lattice_commit"
+    bl_label = "Commit Lattice Rig"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def execute(self, context):
+        ob = self._lattice(context)
+        if ob is None:
+            return {'CANCELLED'}
+        n = len(data(ob)["targets"])
+        _end(context, ob)
+        self.report({'INFO'}, f"Lattice Rig committed: {n} target(s)")
+        return {'FINISHED'}
+
+
+CLASSES = (SURFCORE_OT_lattice_rig, SURFCORE_OT_lattice_engage, SURFCORE_OT_lattice_split,
+           SURFCORE_OT_lattice_delete_edge, SURFCORE_OT_lattice_revert, SURFCORE_OT_lattice_commit)
+
+
+def register():
+    for c in CLASSES:
+        bpy.utils.register_class(c)
+    if _draw["handler"] is None:
+        _draw["handler"] = bpy.types.SpaceView3D.draw_handler_add(_draw_view, (), 'WINDOW', 'POST_VIEW')
+
+
+def unregister():
+    if _draw["handler"] is not None:
+        try:
+            bpy.types.SpaceView3D.draw_handler_remove(_draw["handler"], 'WINDOW')
+        except ValueError:
+            pass
+        _draw["handler"] = None
+    for c in reversed(CLASSES):
+        bpy.utils.unregister_class(c)

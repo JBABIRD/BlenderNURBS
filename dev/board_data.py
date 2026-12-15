@@ -56,6 +56,8 @@ ALIAS = {
     **{n: "Blend Curve Toolbox settings" for n in ["Blend Curve Planarize", "Blend Curve Chord", "Blend Curve Add Points",
                                                         "Blend Constraint Interp Location", "Blend Constraint Directed",
                                                         "Blend Constraint Parallel", "Blend Pt Make Master"]},
+    **{n: "Twist Rig / Bend Rig" for n in ["Lattice Rig", "Toggle Lattice Engage State", "Split Lattice Edge",
+                                              "Delete Lattice Edge", "Revert Lattice Rig", "Commit Lattice Rig"]},
     "Pick Visible": "Pick Mask", "Soft Proportional Modification": XFORM, "Proportional Mod": XFORM,
     "Move CV Normal": XFORM, "Set Pivot": XFORM, "Center Pivot": XFORM, "Zero Transforms": XFORM,
 }

@@ -56,7 +56,7 @@ from . import mmedit
 from . import extendfree
 from . import navigate
 from . import zebra as zebra_shade
-from . import accelsurf, ballcorner, blendedit, cos, curveedit, diagnose, edges, editpoints, evaluate, fflange, fourpoint, handles, keypoints, measure, meshfit, meshtools, palette, panelgap, place, profileblend, prompts, shellbool, sketch, stitchseam, filletradius, varoffman, twistman, surfedit, symfillet, trimtool, tuboffset, units
+from . import accelsurf, ballcorner, blendedit, cos, curveedit, diagnose, edges, editpoints, evaluate, fflange, fourpoint, handles, keypoints, measure, meshfit, meshtools, palette, panelgap, place, profileblend, prompts, shellbool, sketch, stitchseam, filletradius, varoffman, twistman, latticerig, surfedit, symfillet, trimtool, tuboffset, units
 
 
 def _load_native():
@@ -1527,6 +1527,13 @@ def on_depsgraph_update(scene, depsgraph):
             devmap.changed([o.name for o in changed] + others)       # the deviation map follows its sets
         except Exception as e:
             print(f"surfcore: deviation map update failed: {e!r}")
+    lattices = [n for n in others if "sc_lattice" in (bpy.data.objects.get(n) or {})]
+    if lattices and not history.suspended(scene):      # Lattice Rig (engaged): the targets follow the lattice
+        _busy = True
+        try:
+            latticerig.on_lattice_changed(lattices)
+        finally:
+            _busy = False
     planes = [n for n in others if (bpy.data.objects.get(n) or {}).get("sc_construction") == "PLANE"]
     if planes and not history.suspended(scene):      # Blend Curve Planarize: the locked blends follow the plane
         _busy = True
@@ -2265,6 +2272,7 @@ def register():
     filletradius.register()
     varoffman.register()
     twistman.register()
+    latticerig.register()
     profileblend.register()
     shellbool.register()
     symfillet.register()
@@ -2391,6 +2399,7 @@ def unregister():
     symfillet.unregister()
     shellbool.unregister()
     profileblend.unregister()
+    latticerig.unregister()
     twistman.unregister()
     varoffman.unregister()
     filletradius.unregister()
