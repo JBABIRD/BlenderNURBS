@@ -17570,9 +17570,10 @@ def t_conform_rig():
     tall = mk("conf_tall", [(0, 0, 0), (0, 0, 5), (60, 0, 0)], 1)
     cmod = importlib.import_module(M + ".curves")
     pick([feat, dest])
-    r = bpy.ops.surfcore.conform_rig(parallel=0.0)
+    exact = dict(min_degree_u=1, min_degree_v=1, min_spans_u=1, min_spans_v=1)   # the CVs themselves
+    r = bpy.ops.surfcore.conform_rig(parallel=0.0, **exact)
     pick([tall, dest])
-    bpy.ops.surfcore.conform_rig(parallel=0.0)
+    bpy.ops.surfcore.conform_rig(parallel=0.0, **exact)
     F = np.array(cmod.curve_tuple(feat, world=True)[2], dtype=float) / k
     T = np.array(cmod.curve_tuple(tall, world=True)[2], dtype=float) / k
 
@@ -17588,21 +17589,31 @@ def t_conform_rig():
     e_edge = on_circle(T[2], 0.0, a0 + 30 / R, R)      # 30 mm: still on the surface
     tall2 = mk("conf_tall2", [(0, 0, 0), (0, 0, 5), (60, 0, 0)], 1)
     pick([tall2, dest])
-    bpy.ops.surfcore.conform_rig(contact_u=0.75, parallel=0.0)   # the end 30 mm on: past the edge
+    bpy.ops.surfcore.conform_rig(contact_u=0.75, parallel=0.0, **exact)   # the end 30 mm on: past the edge
     T2 = np.array(cmod.curve_tuple(tall2, world=True)[2], dtype=float) / k
     pc = np.array(root.sc.surface_eval(S, [(0.75, 0.5)])[0][0]) / k   # u 0.75 of a rational quarter: not 67.5 deg
     ac = math.atan2(pc[1], pc[2])
     left = 30 - R * (math.pi / 2 - ac)                 # the length left past the edge
     e_tan = float(np.linalg.norm(T2[2] - np.array([0.0, R, -left])))
-    for o in (feat, tall, tall2, dest):
+    plate = root.create_cage("SMOKE_conf_plate", (1, 1, [0, 0, 1, 1], [0, 0, 1, 1], 2, 2,
+                                                   [(x * k, y * k, 0.0) for x in (-30, 30) for y in (-20, 20)], None),
+                             [ctx.collection])
+    root.rebuild_display(plate)
+    pick([plate, dest])
+    bpy.ops.surfcore.conform_rig(parallel=0.0)
+    Q = root.surface_tuple(plate, world=True)
+    G = np.array(sc.surface_eval(Q, [(a, b) for a in np.linspace(0, 1, 9) for b in np.linspace(0, 1, 9)])[0]) / k
+    hug = float(np.abs(np.hypot(G[:, 1], G[:, 2]) - R).max())        # the plate's points off the cylinder
+    plate_ok = Q[0] == 3 and Q[1] == 3 and Q[4] == 7 and Q[5] == 7 and hug < 0.05
+    for o in (feat, tall, tall2, dest, plate):
         for c in list(o.children):
             bpy.data.objects.remove(c)
         bpy.data.objects.remove(o)
     errs = [round(e, 5) for e in errs]
     check("Conform Rig: onto a quarter cylinder R 50 the feature's X wraps round it (arc length), Y runs along the "
-          "axis, a point 5 mm up lies at R 55 (local normals), the part past the edge goes on along the tangent",
-          r == {'FINISHED'} and max(errs) < 0.01 and e_h < 0.01 and e_edge < 0.01 and e_tan < 0.01,
-          (errs, round(e_h, 5), round(e_edge, 5), round(e_tan, 5)))
+          "axis, a point 5 mm up lies at R 55 (local normals), the part past the edge goes on along the tangent; a 1-span plate (Minimum Degree 3, Spans 4: 7 x 7 CVs) hugs it",
+          r == {'FINISHED'} and max(errs) < 0.01 and e_h < 0.01 and e_edge < 0.01 and e_tan < 0.01 and plate_ok,
+          (errs, round(e_h, 5), round(e_edge, 5), round(e_tan, 5), round(hug, 4), Q[:2], Q[4:6]))
 
 
 def t_bend_sequence():

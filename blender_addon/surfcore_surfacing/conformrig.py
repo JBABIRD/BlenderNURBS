@@ -10,8 +10,10 @@ the target's centre everywhere; translate (along the surface), rotate about the 
 elevate, Flip (the other side).
 
 Here it is a tool with those as options (the contact place on the destination as Contact U / V, 0 .. 1 of its
-domain), the CVs of the targets moved (Alias refits them with Minimum Degree / Spans: not built, neither are Mesh
-Output, Change Contact Point's manipulator, a curve or point as destination, live history). The mapping:
+domain), the CVs of the targets moved after they are raised to Minimum Degree and split to Minimum Spans (Alias'
+NURBS Control; its defaults are not known, here 3 and 4), then refitted as Alias does: the target's points at
+the Greville parameters conformed and interpolated (rational targets: their CVs conformed). Not built: Mesh Output, Change Contact
+Point's manipulator, a curve or point as destination, live history. The mapping:
 
     a target point at (x, y) from the contact point on the reference plane and at height z over it goes to the end of
     the geodesic leaving the destination's contact point in the direction of (x, y) (the destination's U direction is
@@ -24,7 +26,7 @@ import math
 
 import bpy
 import numpy as np
-from bpy.props import BoolProperty, FloatProperty
+from bpy.props import BoolProperty, FloatProperty, IntProperty
 
 STEPS = 32
 
@@ -165,6 +167,97 @@ def conform_points(sc, S, X, base, contact_uv=(0.5, 0.5), rotate=0.0, scale=1.0,
     return P + n * h[:, None]
 
 
+def _spans(knots, deg):
+    k = np.asarray(knots, dtype=float)
+    inner = k[deg:len(k) - deg]
+    return int((np.diff(inner) > 1e-12).sum())
+
+
+def _widest_mid(knots, deg):
+    k = np.asarray(knots, dtype=float)
+    inner = k[deg:len(k) - deg]
+    i = int(np.argmax(np.diff(inner)))
+    return (inner[i] + inner[i + 1]) / 2, inner[0], inner[-1]
+
+
+def basis_matrix(knots, deg, params):
+    """B-spline basis values (len(params) x number of CVs), Cox-de Boor; the domain's end belongs to the last span."""
+    k = np.asarray(knots, dtype=float)
+    n = len(k) - deg - 1
+    out = np.zeros((len(params), n))
+    for r, t in enumerate(params):
+        t = float(np.clip(t, k[deg], k[n]))
+        i = int(np.searchsorted(k, t, side="right") - 1)
+        i = min(max(i, deg), n - 1)
+        N = np.zeros(deg + 1)
+        N[0] = 1.0
+        left, right = np.zeros(deg + 1), np.zeros(deg + 1)
+        for j in range(1, deg + 1):
+            left[j], right[j] = t - k[i + 1 - j], k[i + j] - t
+            saved = 0.0
+            for q in range(j):
+                den = right[q + 1] + left[j - q]
+                tmp = N[q] / den if den != 0 else 0.0
+                N[q] = saved + right[q + 1] * tmp
+                saved = left[j - q] * tmp
+            N[j] = saved
+        out[r, i - deg:i + 1] = N
+    return out
+
+
+def greville(knots, deg):
+    k = np.asarray(knots, dtype=float)
+    n = len(k) - deg - 1
+    return np.array([k[i + 1:i + deg + 1].mean() for i in range(n)])
+
+
+def refine_curve(sc, C, min_degree=1, min_spans=1):
+    """The curve raised to min_degree (exact) and split at its widest spans until it has min_spans."""
+    if C[0] < min_degree:
+        C = sc.curve_change_degree(C, int(min_degree))[0]
+    for _ in range(256):
+        if _spans(C[1], C[0]) >= min_spans:
+            break
+        mid, a, b = _widest_mid(C[1], C[0])
+        C = sc.curve_insert_knot(C, float((mid - a) / (b - a)))      # it works on the [0, 1] domain
+    return C
+
+
+def refine_surface(sc, S, min_degree=(1, 1), min_spans=(1, 1)):
+    """The surface raised to the minimum degrees (exact) and split at its widest spans to the minimum spans."""
+    for d, q in (("u", 0), ("v", 1)):
+        if S[q] < min_degree[q]:
+            S = sc.surface_change_degree(S, d, int(min_degree[q]))[0]
+        for _ in range(256):
+            if _spans(S[2 + q], S[q]) >= min_spans[q]:
+                break
+            S = sc.surface_insert_knot(S, d, float(_widest_mid(S[2 + q], S[q])[0]))
+    return S
+
+
+def conform_curve(sc, S, C, *args):
+    """New CVs of curve C: its points at the Greville parameters conformed, interpolated (rational: the CVs mapped)."""
+    if C[3] is not None and any(abs(w - 1.0) > 1e-12 for w in C[3]):
+        return conform_points(sc, S, np.array(C[2], dtype=float), *args)
+    g = greville(C[1], C[0])
+    X = np.array([sc.curve_eval(C, float(t), 0)[0] for t in g], dtype=float)
+    Y = conform_points(sc, S, X, *args)
+    return np.linalg.solve(basis_matrix(C[1], C[0], g), Y)
+
+
+def conform_surface(sc, S, T, *args):
+    """New CVs of surface T: its points at the Greville grid conformed, interpolated (rational: the CVs mapped)."""
+    if T[7] is not None and any(abs(w - 1.0) > 1e-12 for w in T[7]):
+        return conform_points(sc, S, np.array(T[6], dtype=float), *args)
+    gu, gv = greville(T[2], T[0]), greville(T[3], T[1])
+    X = np.array(sc.surface_eval(T, [(float(a), float(b)) for a in gu for b in gv])[0], dtype=float)
+    Y = conform_points(sc, S, X, *args).reshape(len(gu), len(gv), 3)
+    Bu, Bv = basis_matrix(T[2], T[0], gu), basis_matrix(T[3], T[1], gv)
+    C = np.linalg.solve(Bu, Y.reshape(len(gu), -1)).reshape(len(gu), len(gv), 3)
+    C = np.einsum("ij,ajc->aic", np.linalg.inv(Bv), C)
+    return C.reshape(-1, 3)
+
+
 class SURFCORE_OT_conform_rig(bpy.types.Operator):
     """Conform Rig (Alias: Object Edit): lay the picked surfaces and curves (a flat feature on the X-Y plane) onto the
     destination surface picked last, like a thick stamp: sizes and shape kept along the surface, heights along its
@@ -183,6 +276,14 @@ class SURFCORE_OT_conform_rig(bpy.types.Operator):
     elevate: FloatProperty(name="Elevate", default=0.0, unit='LENGTH',
                            description="Alias' elevate: the targets lifted along the normal")
     flip: BoolProperty(name="Flip", default=False, description="Alias' Flip: the other side of the destination")
+    min_degree_u: IntProperty(name="Minimum Degree U", default=3, min=1, max=9,
+                              description="Alias' NURBS Control: targets of lower degree are raised to it (exact) so "
+                                          "they can take the destination's shape (Alias' default is not known)")
+    min_degree_v: IntProperty(name="Minimum Degree V", default=3, min=1, max=9)
+    min_spans_u: IntProperty(name="Minimum Spans U", default=4, min=1, max=64,
+                             description="Alias' NURBS Control: existing spans are split (at the widest) until there "
+                                         "are this many (Alias' default is not known)")
+    min_spans_v: IntProperty(name="Minimum Spans V", default=4, min=1, max=64)
     parallel: FloatProperty(name="Parallel Normals", default=1.0, min=0.0, max=1.0,
                             description="Alias' Conform Control: 0 uses the destination's local normal for the "
                                         "heights, 1 (default) the normal at the contact point everywhere")
@@ -191,7 +292,7 @@ class SURFCORE_OT_conform_rig(bpy.types.Operator):
         import sys
         from . import is_surface
         from .prompts import _picked_inputs
-        from .rigs import _targets, _world_points, _write, bbox
+        from .rigs import _targets, bbox
         from .surfedit import sworld
         obs = _targets(_picked_inputs(context))
         if len(obs) < 2 or not is_surface(obs[-1]):
@@ -203,9 +304,23 @@ class SURFCORE_OT_conform_rig(bpy.types.Operator):
         lo, hi = bbox(obs)
         base = np.array([(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, lo[2]])
         sc = sys.modules[__package__].sc
+        from .curveedit import replace_curve, world
+        from .surfedit import replace_surface
         for o in obs:
-            _write(o, conform_points(sc, S, _world_points(o), base, (self.contact_u, self.contact_v), self.rotate,
-                                     self.scale, self.elevate, self.flip, self.parallel))
+            args = (base, (self.contact_u, self.contact_v), self.rotate, self.scale, self.elevate, self.flip,
+                    self.parallel)
+            if is_surface(o):
+                T = refine_surface(sc, sworld(o), (self.min_degree_u, self.min_degree_v),
+                                   (self.min_spans_u, self.min_spans_v))
+                P = conform_surface(sc, S, T, *args)
+            else:
+                T = refine_curve(sc, world(o), self.min_degree_u, self.min_spans_u)
+                P = conform_curve(sc, S, T, *args)
+            P = [tuple(map(float, p)) for p in P]
+            if is_surface(o):
+                replace_surface(o, (*T[:6], P, T[7]))
+            else:
+                replace_curve(o, (T[0], T[1], P, T[3]))
         self.report({'INFO'}, f"Conform Rig: {len(obs)} object(s) conformed onto {dest.name}")
         return {'FINISHED'}
 
