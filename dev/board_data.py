@@ -57,7 +57,8 @@ ALIAS = {
                                                         "Blend Constraint Interp Location", "Blend Constraint Directed",
                                                         "Blend Constraint Parallel", "Blend Pt Make Master"]},
     **{n: "Twist Rig / Bend Rig" for n in ["Lattice Rig", "Toggle Lattice Engage State", "Split Lattice Edge",
-                                              "Delete Lattice Edge", "Revert Lattice Rig", "Commit Lattice Rig"]},
+                                              "Delete Lattice Edge", "Revert Lattice Rig", "Commit Lattice Rig",
+                                              "Conform Rig"]},
     "Pick Visible": "Pick Mask", "Soft Proportional Modification": XFORM, "Proportional Mod": XFORM,
     "Move CV Normal": XFORM, "Set Pivot": XFORM, "Center Pivot": XFORM, "Zero Transforms": XFORM,
 }

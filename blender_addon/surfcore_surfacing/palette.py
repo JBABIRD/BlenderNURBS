@@ -181,6 +181,7 @@ OBJECT_EDIT = [
     ("Commit Lattice Rig", "surfcore.lattice_commit", {}),
     ("Twist Rig", "surfcore.twist_rig", {}),
     ("Bend Rig", "surfcore.bend_rig", {}),
+    ("Conform Rig", "surfcore.conform_rig", {}),
 ]
 
 SURFACES = [
@@ -423,6 +424,7 @@ ALIAS_IDS["LatticeRigSimplify"] = "Delete Lattice Edge"
 ALIAS_IDS["LatticeRigRevert"] = "Revert Lattice Rig"
 ALIAS_IDS["LatticeRigCommit"] = "Commit Lattice Rig"
 ALIAS_IDS["BendRig"] = "Bend Rig"
+ALIAS_IDS["ConformRig"] = "Conform Rig"
 ALIAS_IDS["MinMaxDevMeshSrf"] = "Mesh to Surface"
 ALIAS_IDS["VisualClip"] = "Visual Clip"
 ALIAS_IDS["PatchPrecision"] = "Patch Precision"
