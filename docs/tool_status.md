@@ -1,18 +1,18 @@
 # Surfcore tool status
 
-Every tool of the Alias-style palette and the foundations, 269 in all, as of **v0.407.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
+Every tool of the Alias-style palette and the foundations, 269 in all, as of **v0.408.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
 
 ![status of all tools](status/summary.svg)
 
 | Scale | Meaning | Tools |
 |---|---|---|
-| 🟢 | Built and checked | 172 |
-| 🟩 | Prototype, smoke-tested | 56 |
+| 🟢 | Built and checked | 173 |
+| 🟩 | Prototype, smoke-tested | 55 |
 | 🟨 | Built, not in the catalogue | 0 |
 | 🟧 | Partly built | 40 |
 | 🟥 | Not built | 1 |
 
-182 tools are compared with Alias 2027 (the reference data is in [alias_check](../alias_check)).
+183 tools are compared with Alias 2027 (the reference data is in [alias_check](../alias_check)).
 
 Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) · [Curves](#curves) · [Keypoint Curves](#keypoint-curves) · [Blend Curves](#blend-curves) · [Curve Edit](#curve-edit) · [Object Edit](#object-edit) · [Surfaces](#surfaces) · [Surface Edit](#surface-edit) · [Mesh](#mesh) · [Construction](#construction) · [Locators](#locators) · [Evaluate](#evaluate)
 
@@ -241,7 +241,7 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟩 | Close | 0.399.0 | [CLOSE_2027.md](../alias_check/CLOSE_2027.md) | Detach, Insert, Offset, Close, Smooth: each for curves and surfaces. Close for curves compared with Alias 2027.1 in v0.189.0 (alias_check/CLOSE_2027.md): default and Open exact; Preserve Shape exact except the closing span length (rule not found, closing CVs within 2.1 mm). ... |
 | 🟩 | Query Edit | 0.328.0 |  | Query Edit, Transform CV. 2026-12-13, Alias 2027.1: Object Edit > Query Edit (QueryGeometry) prompts "Use [LEFT MOUSE] to edit construction history or [RIGHT MOUSE] to query.": a construction-history tool (left click reopens the tool that built the object, right click queries ... |
 | 🟩 | Smooth | 0.399.0 | [CLOSE_2027.md](../alias_check/CLOSE_2027.md) | Detach, Insert, Offset, Close, Smooth: each for curves and surfaces. Close for curves compared with Alias 2027.1 in v0.189.0 (alias_check/CLOSE_2027.md): default and Open exact; Preserve Shape exact except the closing span length (rule not found, closing CVs within 2.1 mm). ... |
-| 🟩 | Patch Precision | 0.320.0 |  | Isoparm display and Patch Precision (v0.147.0, isoparms.py; palette Settings > Show Isoparms, Object Edit > Patch Precision; Alias' tool clip: "Increases or decreases the number of descriptive isoparametric curves drawn on the picked surface"): with Show Isoparms on, every ... |
+| 🟢 | Patch Precision | 0.408.0 | [ISOPARMS_2027.md](../alias_check/ISOPARMS_2027.md) | Isoparm display and Patch Precision (v0.147.0, isoparms.py; palette Settings > Show Isoparms, Object Edit > Patch Precision; Alias' tool clip: "Increases or decreases the number of descriptive isoparametric curves drawn on the picked surface"): with Show Isoparms on, every ... |
 | 🟩 | Lattice Rig | 0.393.0 | [CONFORM_RIG_2027.md](../alias_check/CONFORM_RIG_2027.md) | Twist Rig / Bend Rig / Lattice Rig / Conform Rig (v0.149.0, rigs.py, palette Object Edit; Alias' tool clips: "Twists a surface or collection of surfaces about a single axis curve", "Bends selected geometry to conform to a curve that you create", the axis "the X, Y, or Z axis ... |
 | 🟩 | Toggle Lattice Engage State | 0.393.0 | [CONFORM_RIG_2027.md](../alias_check/CONFORM_RIG_2027.md) | Twist Rig / Bend Rig / Lattice Rig / Conform Rig (v0.149.0, rigs.py, palette Object Edit; Alias' tool clips: "Twists a surface or collection of surfaces about a single axis curve", "Bends selected geometry to conform to a curve that you create", the axis "the X, Y, or Z axis ... |
 | 🟩 | Split Lattice Edge | 0.393.0 | [CONFORM_RIG_2027.md](../alias_check/CONFORM_RIG_2027.md) | Twist Rig / Bend Rig / Lattice Rig / Conform Rig (v0.149.0, rigs.py, palette Object Edit; Alias' tool clips: "Twists a surface or collection of surfaces about a single axis curve", "Bends selected geometry to conform to a curve that you create", the axis "the X, Y, or Z axis ... |

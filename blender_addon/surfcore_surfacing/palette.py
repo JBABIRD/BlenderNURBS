@@ -898,6 +898,8 @@ class TabSettings(_Tab):
         draw_editor(self.layout, context)
         col.operator("surfcore.unlink", icon='UNLINKED')
         self.layout.prop(sc_, "surfcore_isoparms")
+        from .isoparms import draw_display_row
+        draw_display_row(self.layout, context)
         from .history import draw_box as _history_box
         _history_box(self.layout, context)
         col.operator("surfcore.add_patch", icon='SURFACE_NSURFACE')

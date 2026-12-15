@@ -4571,8 +4571,9 @@ def t_visual_clip():
 
 
 def t_patch_precision():
-    """Isoparms (Alias' surface display) and Patch Precision: a 2 x 3 span surface shows 3 + 4 span lines, with
-    Patch Precision 2 also the mid-span lines (5 + 7); trimmed, only the parts inside are drawn."""
+    """Isoparms (Alias' surface display) and Patch Precision as Alias 2027.1 (curves per patch, the span's two
+    boundaries counted): a 2 x 3 span surface shows 3 + 4 span lines at precision 1 and 2, at 3 also the
+    mid-span lines (5 + 7), dotted; trimmed, only the parts inside are drawn."""
     ip = sys.modules[M + ".isoparms"]
     ku = [0.0] * 4 + [0.5] + [1.0] * 4
     kv = [0.0] * 4 + [1 / 3, 2 / 3] + [1.0] * 4
@@ -4584,24 +4585,42 @@ def t_patch_precision():
         S = root.surface_tuple(ob, world=True)
         n1 = len(ip.iso_uv_lines(S, None, 1))
         new_prec = ip.precision_of(ob)
+        n0 = len(ip.iso_uv_lines(S, None, new_prec))
+        kinds0 = {k: len(v) for k, v in ip.world_lines(ob, kinds=True).items()}
         pick([ob])
-        r = bpy.ops.surfcore.patch_precision(precision=2)
+        r = bpy.ops.surfcore.patch_precision(precision=3)
         n2 = len(ip.iso_uv_lines(S, None, ip.precision_of(ob)))
+        kl = ip.iso_uv_lines(S, None, 3, kinds=True)
+        mids = sorted(round(ln[0][0], 6) for k, ln in kl if k == "mid" and abs(ln[0][0] - ln[-1][0]) < 1e-12)
+        w = ip.world_lines(ob, kinds=True)
+        dotted = len(w["mid"]) > 0 and len(w["mid"]) * 2 < sum(len(v) for v in w.values())
         on = ctx.scene.surfcore_isoparms
         box = [[[0.1, 0.1], [0.6, 0.1], [0.6, 0.6], [0.1, 0.6]]]
         tl = ip.iso_uv_lines(S, box, 1)
         inside = all(0.1 - 1e-9 <= u <= 0.6 + 1e-9 and 0.1 - 1e-9 <= v <= 0.6 + 1e-9 for ln in tl for u, v in ln)
         segs = len(ip.world_lines(ob)) // 2
+        r_u = bpy.ops.surfcore.isoparm_display(direction='U')
+        n_uoff = len(ip.iso_uv_lines(S, None, 3, show=ip.shown(ob)))
+        w_uoff = len(ip.world_lines(ob)) // 2
+        bpy.ops.surfcore.isoparm_display(direction='U')
+        n_uon = len(ip.iso_uv_lines(S, None, 3, show=ip.shown(ob)))
     finally:
         ctx.scene.surfcore_isoparms = old
         for ch in list(ob.children):
             bpy.data.objects.remove(ch)
         bpy.data.objects.remove(ob)
     check("Patch Precision of a new surface is 2 as Alias 2027.1", new_prec == 2, new_prec)
-    check("Isoparms / Patch Precision: 3 + 4 span lines, precision 2: 5 + 7, Show Isoparms on; trimmed "
+    check("Isoparms / Patch Precision as Alias 2027.1: 3 + 4 span lines at precision 1 and 2 (no mid lines), "
+          "precision 3: 5 + 7 (u 0.25 / 0.75 between), the mid lines dotted, Show Isoparms on; trimmed "
           "(0.1 .. 0.6) only the inside parts of the u = 0.5 and v = 1/3 lines",
-          n1 == 7 and r == {'FINISHED'} and n2 == 12 and on and len(tl) == 2 and inside and segs > 0,
-          f"{n1} / {r} {n2} on {on} / trimmed {len(tl)} inside {inside}, {segs} world segments")
+          n1 == 7 and n0 == 7 and kinds0["mid"] == 0 and r == {'FINISHED'} and n2 == 12
+          and mids == [0.25, 0.75] and dotted and on and len(tl) == 2 and inside and segs > 0,
+          f"{n1} / {n0} mid {kinds0['mid']} / {r} {n2} mids {mids} dotted {dotted} on {on} / trimmed {len(tl)} "
+          f"inside {inside}, {segs} world segments")
+    check("Isoparm Display U off (Alias' Control Panel button): the constant-u isoparms hidden, the two u edges and "
+          "the v lines stay (2 + 7 of 5 + 7), on again 12",
+          r_u == {'FINISHED'} and n_uoff == 9 and w_uoff < segs and n_uon == 12,
+          f"{r_u} {n_uoff} ({w_uoff} of {segs} segments) / {n_uon}")
 
 
 def t_groups():
