@@ -1341,6 +1341,9 @@ class SURFCORE_OT_surface_extend(_SEdit, bpy.types.Operator):
                 self.report({'INFO'}, f"{o.name}: {e}")
                 return
             if self.merge:
+                snap = trim_snapshot(o)                 # trim loops, stages, curves on surface: new parameters
+                if snap["trim"] or snap["cos"]:         # (before v0.398.0 they kept the old ones and slid)
+                    trims_after_edge_move(o, snap, S, R, self.edge, True, False)
                 replace_surface(o, R)
             else:
                 made.append(new_surface(context, o.name + " extension", R, o))
@@ -2032,6 +2035,186 @@ def reverse_surface(o):
         o[TRIM_KEY] = json.dumps({"loops": loops})
         from . import rebuild_display
         rebuild_display(o)
+
+
+# --------------------------------------------------------------------------- trims after an edge moved
+
+def _across_param(S, along_u, w, p, lo, hi):
+    """The parameter across the edge (u if along_u) where S's isoparm at the other parameter w comes nearest p."""
+    sc = _sc()
+
+    def at(t):
+        return (float(t), w) if along_u else (w, float(t))
+    ts = np.linspace(lo, hi, 201)
+    P = np.array(sc.surface_eval(S, [at(t) for t in ts])[0], dtype=np.float64)
+    i = int(np.argmin(np.linalg.norm(P - p, axis=1)))
+    a, b = float(ts[max(i - 1, 0)]), float(ts[min(i + 1, len(ts) - 1)])
+
+    def f(t):
+        return float(np.linalg.norm(np.array(sc.surface_eval(S, [at(t)])[0][0]) - p))
+    g = (np.sqrt(5.0) - 1.0) / 2.0
+    c, d = b - g * (b - a), a + g * (b - a)
+    fc, fd = f(c), f(d)
+    for _ in range(90):                             # golden section down to ~1e-19 of the step
+        if fc < fd:
+            b, d, fd = d, c, fc
+            c = b - g * (b - a)
+            fc = f(c)
+        else:
+            a, c, fc = c, d, fd
+            d = a + g * (b - a)
+            fd = f(d)
+    return 0.5 * (a + b)
+
+
+def edge_reparam(S_old, S_new, edge, longer=True):
+    """After `edge` was moved out (longer: Extend, Extend Free) or in (shorter: the core's split): (old uv -> new uv,
+    the old edge's parameter on the new surface (longer) / the new edge's parameter on the old one (shorter)).
+    Across the edge the parameter maps affinely, the far edge to the far edge and the moved edge to where it lies on
+    the other surface (the core's Extend continues every line by one parameter step and renormalizes, Linear keeps
+    the knots, the split renormalizes); the other parameter domain to domain."""
+    sc = _sc()
+    (ou, ov), (nu, nv) = domain(S_old), domain(S_new)
+    along_u, at_end = edge[0] == "U", edge[1] == "1"
+    (o_lo, o_hi), (n_lo, n_hi) = (ou, nu) if along_u else (ov, nv)
+    (w0, w1), (x0, x1) = (ov, nv) if along_u else (ou, nu)
+    w_old, w_new = 0.5 * (w0 + w1), 0.5 * (x0 + x1)
+    if longer:
+        e_old = o_hi if at_end else o_lo
+        p = np.array(sc.surface_eval(S_old, [(e_old, w_old) if along_u else (w_old, e_old)])[0][0], dtype=np.float64)
+        t_e = _across_param(S_new, along_u, w_new, p, n_lo, n_hi)
+        a_old, a_new = e_old, t_e
+    else:
+        e_new = n_hi if at_end else n_lo
+        p = np.array(sc.surface_eval(S_new, [(e_new, w_new) if along_u else (w_new, e_new)])[0][0], dtype=np.float64)
+        t_e = _across_param(S_old, along_u, w_old, p, o_lo, o_hi)
+        a_old, a_new = t_e, e_new
+    far_old, far_new = (o_lo, n_lo) if at_end else (o_hi, n_hi)
+    s = (a_new - far_new) / (a_old - far_old)
+    r = (x1 - x0) / (w1 - w0)
+
+    def f(q):
+        a, b = far_new + (q[0 if along_u else 1] - far_old) * s, x0 + (q[1 if along_u else 0] - w0) * r
+        return (float(a), float(b)) if along_u else (float(b), float(a))
+    return f, t_e
+
+
+def grow_loops(loops, along_u, t_e, t_new, tol):
+    """Trim loops (new parameters) with every run along the old edge (parameter t_e across it) carried out to the
+    new edge t_new: the trimmed face grows by the strip over that run; loops that only touch the edge stay."""
+    k = 0 if along_u else 1
+    out = []
+    for lp in loops:
+        lp = [tuple(p) for p in lp]
+        on = [abs(p[k] - t_e) <= tol for p in lp]
+        if all(on) or not any(on):
+            out.append(lp)
+            continue
+        s = on.index(False)
+        R, ON = lp[s:] + lp[:s], on[s:] + on[:s]
+        new, i, n = [], 0, len(R)
+        while i < n:
+            if not ON[i]:
+                new.append(R[i])
+                i += 1
+                continue
+            j = i
+            while j + 1 < n and ON[j + 1]:
+                j += 1
+            if j > i:                               # a run along the edge (two or more points)
+                moved = [(t_new, p[1]) if along_u else (p[0], t_new) for p in R[i:j + 1]]
+                new += [R[i]] + moved + [R[j]]
+            else:
+                new.append(R[i])
+            i = j + 1
+        out.append(new)
+    return out
+
+
+def cut_loops(loops, dom, along_u, t_c, keep_low):
+    """The trimmed region (loops, parameters of `dom`) cut along the isoparm t_c across the edge: the part below
+    (keep_low) or above it, holes and several regions included (trimregions)."""
+    from .trimregions import Regions
+    (u0, u1), (v0, v1) = dom
+    if along_u:
+        line = [(t_c, v0 - 0.5 * (v1 - v0)), (t_c, v1 + 0.5 * (v1 - v0))]
+    else:
+        line = [(u0 - 0.5 * (u1 - u0), t_c), (u1 + 0.5 * (u1 - u0), t_c)]
+    R = Regions(loops, [line], dom)
+    k = 0 if along_u else 1
+    keep = [f for f in R.faces() if (R.sample_uv(f)[k] < t_c) == keep_low]
+    if not keep:
+        raise ValueError("that would leave nothing of the trimmed surface")
+    return [[tuple(map(float, p)) for p in lp] for lp in R.boundary(keep)]
+
+
+def trim_snapshot(ob):
+    """The surface's trim data that lives in its parameters: trim loops, earlier trim stages, its curves on surface."""
+    from .importing import TRIM_KEY
+    cos = {}
+    for c in bpy.data.objects:
+        if COS_KEY in c:
+            try:
+                d = json.loads(c[COS_KEY])
+            except ValueError:
+                continue
+            if d.get("surface") == ob.name:
+                cos[c.name] = c[COS_KEY]
+    return {"trim": ob.get(TRIM_KEY), "stages": ob.get(STAGES_KEY), "cos": cos}
+
+
+def trim_restore(ob, snap):
+    from .importing import TRIM_KEY
+    for key, val in ((TRIM_KEY, snap["trim"]), (STAGES_KEY, snap["stages"])):
+        if val is None:
+            if key in ob:
+                del ob[key]
+        else:
+            ob[key] = val
+    for name, val in snap["cos"].items():
+        c = bpy.data.objects.get(name)
+        if c is not None:
+            c[COS_KEY] = val
+
+
+def trims_after_edge_move(ob, snap, S_old, S_new, edge, longer, grow):
+    """Set the surface's trim data (from `snap`, in S_old's parameters) for S_new, the surface with `edge` moved:
+    out (longer: the parameters mapped, with `grow` the trimmed face carried out with the edge where its boundary
+    runs along it) or in (shorter: the trimmed region cut at the new edge, then mapped).
+    Call before the surface is replaced, so its display is built once."""
+    from .importing import TRIM_KEY
+    along_u, at_end = edge[0] == "U", edge[1] == "1"
+    (ou, ov), (nu, nv) = domain(S_old), domain(S_new)
+    n_lo, n_hi = nu if along_u else nv
+    f, t_e = edge_reparam(S_old, S_new, edge, longer)
+    if longer:
+        t_new = n_hi if at_end else n_lo
+        tol = 1e-6 * (n_hi - n_lo)
+
+        def conv(loops):
+            L = [[f(p) for p in lp] for lp in loops]
+            return grow_loops(L, along_u, t_e, t_new, tol) if grow else L
+    else:
+        def conv(loops):
+            return [[f(p) for p in lp] for lp in cut_loops(loops, (ou, ov), along_u, t_e, at_end)]
+
+    def conv_json(s):
+        if not s:
+            return s
+        return json.dumps({"loops": [[list(p) for p in lp] for lp in conv(json.loads(s)["loops"])]})
+    if snap["trim"]:
+        ob[TRIM_KEY] = conv_json(snap["trim"])
+    if snap["stages"]:
+        try:
+            ob[STAGES_KEY] = json.dumps([conv_json(s) for s in json.loads(snap["stages"])])
+        except ValueError:                          # an earlier stage the cut empties: Untrim Last can't go there
+            ob[STAGES_KEY] = "[]"
+    for name, val in snap["cos"].items():           # (shorter: points past the cut stay off the surface)
+        c = bpy.data.objects.get(name)
+        if c is not None:
+            d = json.loads(val)
+            d["uv"] = [list(f(p)) for p in d["uv"]]
+            c[COS_KEY] = json.dumps(d)
 
 
 class SURFCORE_OT_surface_reverse(_SEdit, bpy.types.Operator):

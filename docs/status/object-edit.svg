@@ -2,7 +2,7 @@
 <rect width='1216' height='278' rx='10' fill='#f6f8fa' stroke='#d0d7de'/>
 <text x='12' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='15' font-weight='600' fill='#1f2328'>Object Edit</text>
 <text x='202' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='12' fill='#59636e'>22 tools</text>
-<g transform='translate(904,12)'><rect x='0.0' y='0' width='68.2' height='12' fill='#1a9850'><title>Built and checked: 5</title></rect><rect x='68.2' y='0' width='231.8' height='12' fill='#91cf60'><title>Prototype, smoke-tested: 17</title></rect></g>
+<g transform='translate(904,12)'><rect x='0.0' y='0' width='81.8' height='12' fill='#1a9850'><title>Built and checked: 6</title></rect><rect x='81.8' y='0' width='218.2' height='12' fill='#91cf60'><title>Prototype, smoke-tested: 16</title></rect></g>
 <g><title>Attach: Built and checked, v0.192.0</title><rect x='12' y='34' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='22' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Attach</text>
 <text x='22' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.192.0 · Alias</text></g>
@@ -12,12 +12,12 @@
 <g><title>Insert: Prototype, smoke-tested, v0.352.0</title><rect x='492' y='34' width='232' height='40' rx='6' fill='#91cf60'/>
 <text x='502' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Insert</text>
 <text x='502' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.352.0 · Al…</text></g>
-<g><title>Extend: Built and checked, v0.257.0</title><rect x='732' y='34' width='232' height='40' rx='6' fill='#1a9850'/>
+<g><title>Extend: Built and checked, v0.398.0</title><rect x='732' y='34' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='742' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Extend</text>
-<text x='742' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.257.0 · Alias</text></g>
-<g><title>Extend Free: Prototype, smoke-tested, v0.382.0</title><rect x='972' y='34' width='232' height='40' rx='6' fill='#91cf60'/>
-<text x='982' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Extend Free</text>
-<text x='982' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.382.0</text></g>
+<text x='742' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.398.0 · Alias</text></g>
+<g><title>Extend Free: Built and checked, v0.398.0</title><rect x='972' y='34' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='982' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Extend Free</text>
+<text x='982' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.398.0</text></g>
 <g><title>Symmetric Modeling: Prototype, smoke-tested, v0.276.0</title><rect x='12' y='82' width='232' height='40' rx='6' fill='#91cf60'/>
 <text x='22' y='99' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Symmetric Modeling</text>
 <text x='22' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.276.0 · Al…</text></g>

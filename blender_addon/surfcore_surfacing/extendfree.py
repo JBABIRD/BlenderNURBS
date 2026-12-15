@@ -8,7 +8,9 @@ core's Extend, as Alias' Extend: the last span continued); shorter: it is cut wh
 amount (curve: along the curve; surface: along its middle isoparm across that edge). While dragging, type a number
 (mm, e.g. -15) for an exact change, Enter keeps it; Ctrl rounds to whole millimetres. Release keeps the result (one
 undo step); Esc or right click during the drag puts it back. Esc, Enter or right click otherwise ends the tool.
-Untrimmed surfaces only (a trimmed one: Untrim first).
+Trimmed surfaces (v0.398.0): longer, the trim loops (and earlier trim stages, curves on surface) follow the new
+parameters and where the trimmed face's boundary runs along the dragged edge it goes out with the edge; shorter, the
+trimmed region is cut at the new edge.
 """
 import bpy
 import numpy as np
@@ -133,7 +135,31 @@ def surface_change(S, edge, d):
     if abs(d) < 1e-12:
         return S
     if d > 0:
-        return sc.surface_extend(S, edge, float(d))
+        # the core's Extend takes one parameter step from the corners' speeds, exact only on even surfaces: the
+        # requested length set again until the middle isoparm grows by d (v0.398.0; a curved test plate got
+        # 22.08 mm for 20)
+        L0 = surface_across_length(S, edge)
+        d = float(d)
+        lo, glo, hi, ghi = 0.0, 0.0, None, None
+        ask, best = d, None
+        for it in range(60):                        # the growth rises with the length asked: bracket, then secant
+            X = sc.surface_extend(S, edge, ask)
+            got = surface_across_length(X, edge) - L0
+            if best is None or abs(got - d) < best[0]:
+                best = (abs(got - d), X)
+            if abs(got - d) <= 1e-9 * d:
+                break
+            if got < d:
+                lo, glo = ask, got
+            else:
+                hi, ghi = ask, got
+            if hi is None:
+                ask = ask * min(max(d / got, 1.1), 4.0) if got > 0 else ask * 2.0
+            else:
+                ask = lo + (d - glo) * (hi - lo) / (ghi - glo) if ghi > glo else 0.5 * (lo + hi)
+                if it % 3 == 2 or not lo < ask < hi:
+                    ask = 0.5 * (lo + hi)
+        return best[1]
     ts, L = _across_table(S, edge)
     if -d >= L[-1] * 0.995:
         raise ValueError("that would leave nothing of the surface")
@@ -296,9 +322,6 @@ class SURFCORE_OT_extend_free(bpy.types.Operator):
         if target is None:
             return False
         kind, ob, where = target
-        if kind == "SURFACE" and "sc_trim" in ob:
-            self.report({'WARNING'}, f"Extend Free: {ob.name} is trimmed (Untrim it first)")
-            return False
         orig = world(ob) if kind == "CURVE" else sworld(ob)
         if kind == "CURVE":
             p, out = curve_end_frame(orig, where)
@@ -309,11 +332,15 @@ class SURFCORE_OT_extend_free(bpy.types.Operator):
         self.drag = {"kind": kind, "ob": ob, "where": where, "orig": orig, "p": p, "dir": out, "old": old,
                      "press": mouse, "view": view, "area": area, "typed": "", "d": 0.0,
                      "mm": mm_per_unit(context.scene)}
+        if kind == "SURFACE":
+            from .surfedit import trim_snapshot
+            snap = trim_snapshot(ob)
+            self.drag["snap"] = snap if (snap["trim"] or snap["cos"]) else None
         return True
 
     def _apply(self, context, d, mouse):
         from .curveedit import replace_curve
-        from .surfedit import replace_surface
+        from .surfedit import replace_surface, trim_restore, trims_after_edge_move
         g = self.drag
         try:
             if g["kind"] == "CURVE":
@@ -324,6 +351,11 @@ class SURFCORE_OT_extend_free(bpy.types.Operator):
                 what = "length"
             else:
                 new = surface_change(g["orig"], g["where"], d)
+                if g.get("snap") is not None:       # trims in the new parameters, before the display is built
+                    if abs(d) < 1e-12:
+                        trim_restore(g["ob"], g["snap"])
+                    else:
+                        trims_after_edge_move(g["ob"], g["snap"], g["orig"], new, g["where"], d > 0, True)
                 replace_surface(g["ob"], new)
                 newlen = surface_across_length(new, g["where"])
                 end = surface_edge_frame(new, g["where"])[0]
@@ -340,8 +372,10 @@ class SURFCORE_OT_extend_free(bpy.types.Operator):
 
     def _cancel_drag(self, context):
         from .curveedit import replace_curve
-        from .surfedit import replace_surface
+        from .surfedit import replace_surface, trim_restore
         g = self.drag
+        if g.get("snap") is not None:
+            trim_restore(g["ob"], g["snap"])
         (replace_curve if g["kind"] == "CURVE" else replace_surface)(g["ob"], g["orig"])
         self.drag = None
         _state["info"] = None
