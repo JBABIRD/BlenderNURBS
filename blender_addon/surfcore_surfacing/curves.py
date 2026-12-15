@@ -684,8 +684,78 @@ def _snap_curves(context, exclude):
     return lines
 
 
+SNAP_MARK_SECONDS = 0.6
+_snap_mark = {"p": None, "what": "", "t": 0.0, "timer": False}
+
+
 def snap(context, region, rv3d, mouse, alt, ctrl, exclude=(), spacing=0.1):
-    """World point for a click, with Alias snapping. Returns (point, what)."""
+    """World point for a click, with Alias snapping. Returns (point, what). The snapped point is marked in the view
+    (a square on a point, a diamond on a curve, a plus on the grid) while snapping goes on."""
+    p, what = _snap(context, region, rv3d, mouse, alt, ctrl, exclude, spacing)
+    import time
+    _snap_mark.update(p=tuple(p) if what else None, what=what, t=time.monotonic())
+    if what and not _snap_mark["timer"]:
+        _snap_mark["timer"] = True
+        bpy.app.timers.register(_snap_mark_expire, first_interval=SNAP_MARK_SECONDS + 0.05)
+    return p, what
+
+
+def _snap_mark_expire():
+    """Redraw once the marker has gone stale (no snap for SNAP_MARK_SECONDS), so it does not stay drawn."""
+    import time
+    left = _snap_mark["t"] + SNAP_MARK_SECONDS - time.monotonic()
+    if _snap_mark["p"] is not None and left > 0:
+        return left + 0.05
+    _snap_mark.update(p=None, timer=False)
+    try:
+        for win in bpy.context.window_manager.windows:
+            for area in win.screen.areas:
+                if area.type == 'VIEW_3D':
+                    area.tag_redraw()
+    except (AttributeError, ReferenceError):
+        pass
+    return None
+
+
+def snap_marker_shape(what, c, size=7.0):
+    """Line pairs (region px) of the snap marker centred at c: square (point), diamond (curve), plus (grid)."""
+    x, y = c
+    s = size
+    if what == "point":
+        q = [(x - s, y - s), (x + s, y - s), (x + s, y + s), (x - s, y + s)]
+    elif what == "curve":
+        q = [(x, y - s * 1.3), (x + s * 1.3, y), (x, y + s * 1.3), (x - s * 1.3, y)]
+    elif what == "grid":
+        return [(x - s, y), (x + s, y), (x, y - s), (x, y + s)]
+    else:
+        return []
+    out = []
+    for i in range(4):
+        out += [q[i], q[(i + 1) % 4]]
+    return out
+
+
+def _draw_snap_mark(region, rv3d):
+    import time
+    m = _snap_mark
+    if m["p"] is None or time.monotonic() - m["t"] > SNAP_MARK_SECONDS:
+        return
+    c = _region_point(region, rv3d, Vector(m["p"]))
+    if c is None:
+        return
+    lines = snap_marker_shape(m["what"], (c.x, c.y))
+    if not lines:
+        return
+    sh = gpu.shader.from_builtin('POLYLINE_UNIFORM_COLOR')
+    sh.uniform_float("viewportSize", (region.width, region.height))
+    sh.uniform_float("lineWidth", 2.0)
+    sh.uniform_float("color", (1.0, 0.9, 0.1, 1.0))
+    gpu.state.blend_set('ALPHA')
+    batch_for_shader(sh, 'LINES', {"pos": [(a, b, 0.0) for a, b in lines]}).draw(sh)
+    gpu.state.blend_set('NONE')
+
+
+def _snap(context, region, rv3d, mouse, alt, ctrl, exclude=(), spacing=0.1):
     m = Vector(mouse)
     radius = _snap_radius()
     if ctrl and not alt:
@@ -1276,6 +1346,10 @@ def draw_cv_overlay():
     region, rv3d = ctx.region, ctx.region_data
     if rv3d is None:
         return
+    try:
+        _draw_snap_mark(region, rv3d)
+    except (ReferenceError, ValueError, TypeError):
+        pass
     from . import cage_points, controls_on, to_world
     hull, marks = [], []
     for ob in ctx.visible_objects:
