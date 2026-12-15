@@ -75,7 +75,13 @@ z    9.617    8.6702   6.5252   1.7823   0.26224
   on its scale, 16 samples per span): Alias' values at 0.2 and 0.5 come back.
 - Not checked: Smooth on other shapes, with more CVs free.
 
+## Minimum Degree (Z Axis, 2026-12-15)
+
+A bilinear plate `rd_plate` (1 x 1 span, corners x -30 / 30, y -20 / 20, z 0) refit along Z Axis with Minimum Degree 3:
+bicubic 4 x 4, knots [0,0,0,1,1,1]; boundary CVs at the raised plate's places (x -30 / -10 / 10 / 30, y -20 / -6.66667
+/ 6.66667 / 20); inner CVs 9.65972 / 9.57509 / 9.57509 / 9.65972, the bicubic plate's Z Axis result to the digit: the
+surface is raised exactly to the minimum degree, then refit. Surfcore does the same (smoke test).
+
 ## Not compared
 
-Refit Direction X / Y, Smooth on other shapes, Minimum Degree above the surface's degree, several surfaces at once, trimmed
-surfaces. The option box opened by its command (`RefitSurfacesControlBox`) drew blank.
+Refit Direction X / Y, Smooth on other shapes, several surfaces at once, trimmed surfaces. The option box opened by its command (`RefitSurfacesControlBox`) drew blank.

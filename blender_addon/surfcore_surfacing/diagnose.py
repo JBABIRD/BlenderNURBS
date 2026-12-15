@@ -1310,15 +1310,44 @@ class SURFCORE_OT_curve_continuity(bpy.types.Operator):
 
 # --------------------------------------------------------------------------- gap check
 
-def gap_sections(guide, faces, n, t0=0.0, t1=1.0):
+def gap_sections(guide, faces, n, t0=0.0, t1=1.0, radius=0.0):
     """Gap Check at n sections evenly by arc length along the guide curve (between t0 and t1 of its
     parameter range): at each, the closest points of the two faces nearest the guide point. Returns
     (guide points, points on the first, points on the second, gaps, angles between the normals in degrees,
-    (index of the first face, of the second) per section)."""
+    (index of the first face, of the second) per section).
+    radius > 0 (Alias' Check Radius, 10 mm): the sections are spread only over the part of the guide where two
+    faces lie within it of the guide (Alias 2027.1, alias_check/GAP_CHECK_2027.md); None when there is none."""
     sc = _sc()
     _u, D = curve_samples(guide, t0, t1, per_span=200)
     L = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(D, axis=0), axis=1))])
-    want = np.linspace(0.0, L[-1], max(n, 2)) if n >= 2 else np.array([0.5 * L[-1]])
+    a0, a1 = 0.0, L[-1]
+    if radius > 0.0 and len(faces) >= 2:
+        idx = np.unique(np.linspace(0, len(D) - 1, min(len(D), 400)).round().astype(int))
+        pts = [tuple(map(float, D[i])) for i in idx]
+        dist = np.array([[r[3] for r in sc.face_closest_many(S, loops, pts)] for S, loops in faces])
+        inside = np.flatnonzero(np.sort(dist, axis=0)[1] <= radius)
+        if not len(inside):
+            return None
+        lo, hi = int(inside[0]), int(inside[-1])
+        # the ends between the last sample inside and the first outside, by bisection on the arc length
+        def second(w):
+            g = tuple(float(np.interp(w, L, D[:, j])) for j in range(3))
+            return sorted(sc.face_closest_many(S, loops, [g])[0][3] for S, loops in faces)[1]
+        a0, a1 = L[idx[lo]], L[idx[hi]]
+        for end, out in ((0, lo - 1), (1, hi + 1)):
+            if 0 <= out < len(idx):
+                win, wout = (a0, L[idx[out]]) if end == 0 else (a1, L[idx[out]])
+                for _ in range(30):
+                    m = 0.5 * (win + wout)
+                    if second(m) <= radius:
+                        win = m
+                    else:
+                        wout = m
+                if end == 0:
+                    a0 = win
+                else:
+                    a1 = win
+    want = np.linspace(a0, a1, max(n, 2)) if n >= 2 else np.array([0.5 * (a0 + a1)])
     G = np.array([[np.interp(w, L, D[:, j]) for j in range(3)] for w in want])
     near = [sc.face_closest_many(S, loops, [tuple(map(float, g)) for g in G]) for S, loops in faces]
     P, Q, gaps, angs, pairs = [], [], [], [], []
@@ -1344,6 +1373,9 @@ class SURFCORE_OT_gap_check(bpy.types.Operator):
     bl_label = "Gap Check"
     bl_options = {'REGISTER', 'UNDO'}
     num_sections: bpy.props.IntProperty(name="Number of Sections", default=10, min=1, max=1000)
+    check_radius: FloatProperty(name="Check Radius", default=0.01, min=0.0, unit='LENGTH', precision=3,
+                                description="Alias: 10 mm. The sections are spread only over the part of the guide "
+                                            "where the surfaces on both sides lie within it (0: the whole guide)")
     tol_g0: FloatProperty(name="G0 Tolerance", default=0.00001, min=0.0, unit='LENGTH', precision=4,
                           description="Gaps above it are reported (Alias default 0.01 mm)")
     tol_g1: FloatProperty(name="G1 Tolerance", default=0.001745, min=0.0, subtype='ANGLE', precision=2,
@@ -1357,7 +1389,7 @@ class SURFCORE_OT_gap_check(bpy.types.Operator):
 
     def draw(self, context):
         L = self.layout
-        for p in ("num_sections", "tol_g0", "tol_g1", "show_min", "show_max", "show_comb", "clip"):
+        for p in ("num_sections", "check_radius", "tol_g0", "tol_g1", "show_min", "show_max", "show_comb", "clip"):
             L.prop(self, p)
         col = L.column()
         col.enabled = self.clip
@@ -1379,8 +1411,13 @@ class SURFCORE_OT_gap_check(bpy.types.Operator):
         if abs(t1 - t0) < 1e-9:
             self.report({'INFO'}, "Gap Check: Start and End are the same")
             return {'CANCELLED'}
-        G, P, Q, d, ang, _pairs = gap_sections(world(guides[0]), [face_of(o) for o in surfs], self.num_sections,
-                                               min(t0, t1), max(t0, t1))
+        res = gap_sections(world(guides[0]), [face_of(o) for o in surfs], self.num_sections, min(t0, t1),
+                           max(t0, t1), self.check_radius)
+        if res is None:
+            self.report({'INFO'}, f"Gap Check: no part of the guide has surfaces on both sides within the Check "
+                                  f"Radius ({self.check_radius * _mm(context.scene):.4g} mm)")
+            return {'CANCELLED'}
+        G, P, Q, d, ang, _pairs = res
         opts = {"min": self.show_min, "max": self.show_max, "mean": False, "comb": self.show_comb}
         ob, summary = deviation_locator(context, "gap_check", P, Q, d, opts, _length(G))
         data = json.loads(ob[LOC_KEY])

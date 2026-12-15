@@ -1295,8 +1295,18 @@ pub fn project_uv(s: &NurbsSurface, q: Vec3, guess: Option<(f64, f64)>) -> (f64,
         if det.abs() < 1e-300 {
             break;
         }
-        let du = (c * f - b * g) / det;
-        let dv = (a * g - b * f) / det;
+        let mut du = (c * f - b * g) / det;
+        let mut dv = (a * g - b * f) / det;
+        // a step that leaves the domain in one parameter only: that parameter stays on its bound and the other
+        // takes the 1-D Newton step along the boundary (the coupled step's other half assumed the first would move
+        // and stopped short of the edge's own closest point: a gap check's plate edge came out 5 mm too far)
+        let u_out = u - du < u0 || u - du > u1;
+        let v_out = v - dv < v0 || v - dv > v1;
+        if u_out && !v_out && c > 1e-300 {
+            dv = g / c;
+        } else if v_out && !u_out && a > 1e-300 {
+            du = f / a;
+        }
         let (nu, nv) = ((u - du).clamp(u0, u1), (v - dv).clamp(v0, v1));
         // the step actually taken: on a boundary the clamped step stops moving while du does not shrink (it
         // ran all 30 iterations for every point of an edge on the boundary: 230 s for a 90 MB B-rep file)

@@ -68,3 +68,41 @@ for both. The options were set back to Single, View based, Include Edges off, Ad
 Surfcore v0.243.0: Type Single on the hull picked in Edit Mode (Pick > Hull), the row's rule as All U / All V (surfedit.planarize_one). Not compared with Alias' Single (Alias was not available; its prompt "Select a hull to planarize.").
 
 Alias help (2012 "Enhancements to Planarize Hull", 2024 palette reference): with Type Single, Shift picks hull lines on several surfaces and all go onto the same plane; Iterations (only for U and V, default 1 = mo_hull_planarize_iterations) repeats U and V; Check Deviation shows the maximum deviation with the proxy; Proxy Display draws the original hull in green; User Defined is not described. Surfcore v0.244.0 builds the common plane through the first line's first and the last line's last CV (not compared) and Iterations.
+
+## Type Single, Plane View based, Project Vector Adaptive: Alias' defaults (Alias 2027.1 UI, 2026-12-15)
+
+The test surface built again (`hp_srf`, CVs and hulls shown), perspective camera eye (60, -140, 160), view point
+(60, 45, 8), up along z (mm). The option window (HullPlanarizeControlBox) showed Single / View based / Adaptive, Check
+Deviation and Proxy Display off. A click on the hull segment between the CVs (1, 2) and (2, 2) picked the row at v
+index 2 (Information Window: CVs hp_srf.u1v2 ... u3v2, "5 picked cvs") and planarized it at once; on screen the row
+then lies on one straight line. Result (the other CVs and the row's end CVs unchanged):
+(1, 2) (31.262216, 53.019957, 11.446662), (2, 2) (62.298464, 50.529269, 12.596929), (3, 2) (87.612192, 54.265888,
+8.795936).
+
+Rule (exact, 0 within the 1e-6 mm printed): the plane holds the row's two end CVs and the camera's view direction
+(eye to view point; not the line to the eye: through the eye it misses by 0.3 mm), and Adaptive moves each CV along
+its hull leg to the neighbouring row nearest the plane's normal (here the leg to v index 1 for all three: |cos| 0.71
+/ 0.74 / 0.65 against 0.49 / 0.42 / 0.48). Surfcore's planarize_row did so already; v0.397.0 makes View based the
+Plane default (it was Best fit) and adds a smoke check. Surfcore's view direction is the 3D view's axis (Blender's
+perspective views look along it as Alias' camera does).
+
+## Plane User Defined (Alias 2027.1 UI, 2026-12-15)
+
+A construction plane made over the API from three space points (0, 0, 10), (100, 0, 20), (0, 100, 40) mm
+(AlConstructionPlane.create: the first two give its x axis, z = x cross (third - first)), set with Set Construction
+Plane (`SetConstPlane`: the plane picked first, then the command; a click on the plane's square in the view, the
+Object Lister does not take it; the lower left then reads "Construction Plane: InfinitePlane"). While it is set, the
+API's world positions read in the construction plane's frame (the CVs were set in world coordinates and converted
+back). Hull Planarize, Type Single, Plane User Defined, Adaptive (prompt "Select a hull to planarize or a
+construction plane."): a click on the hull at v index 2 picked it, a click on the plane's square applied it. Result
+in world coordinates (end CVs kept, the other rows unchanged): (1, 2) (31.00759, 75.367175, 9.02277), (2, 2)
+(60.505426, 77.462017, 9.634496), (3, 2) (88.136327, 69.806533, 7.295509).
+
+Rule (exact: the five CVs coplanar within 5e-7 mm): the plane holds the row's end CVs and its normal is the
+construction plane's normal made perpendicular to the end CVs' line (the plane through them nearest to parallel to
+the construction plane); Adaptive as before (here each CV along its leg to v index 3: e.g. (1, 2) moved 0.496 of
+(-2, 35, -6)). Surfcore before v0.397.0 put Single's hull onto the construction plane itself and All U / V rows onto
+parallel planes through the middle of their end CVs (both moved the end CVs); v0.397.0 uses Alias' rule for both
+(smoke checks). All U with User Defined did not apply in this session (the surface and the plane were picked, in
+both orders, and the CVs stayed), so All U / V are not compared; they use the same per-row rule.
+

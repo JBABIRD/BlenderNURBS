@@ -71,4 +71,27 @@ end: section planes across the guide, A then B, B then A.
 Surfcore v0.299 gives 0.5 / 9.966 (case 2) and 0.5 / 9.68 (case 3). That is within 0.02 mm at the start and 0.06 mm
 at the end. Case 4: Surfcore measures the whole guide, and Alias leaves most of it out.
 
-Not tested: the Gap Check Control tool, Check Range, the angle (G1) display, trimmed faces.
+## Check Radius (2026-12-15)
+
+Case 4 built again (plane x 0..100, y 500..700; plate edge (100.5, 500)-(200.5, 700), the far edge at x + 99.5,
+rising 9.95; guide a cubic line (100.25, 500)-(150.25, 700)), Gap Check with the defaults, then the Gap Check
+Control window (it opens with the locator: Check Radius 10, Samples 10, Flow Control: Modify Range off, Chain Select:
+Surfaces on / Guide Curve off, Control Options: Show Min Gap / Show Max Gap on):
+- Check Radius 10: Max gap = 18.9 (as on 2026-12-12); 20: Max gap = 37.7; 500 (typed 20 at first, the field
+  then showed 500.0000: its upper limit, it seems): the sections cover the whole guide, Max gap = 92.1 at End.
+- Samples 20 with Check Radius 10: Max gap 18.9 again (Samples is the number of sections; it does not move the
+  cut).
+
+So the pref `mo_gap_check_check_range` 1.0 is this Check Radius in cm (10 mm): the sections are spread only over the
+part of the guide where the surfaces lie within the radius of the guide; the rest is left out. Along this guide the
+plane's distance grows as 0.25 + 50 t and the plate's as 0.894 of that; the gap reaches 18.9 at t = 0.200 and 37.7 at
+t = 0.404 (the distance to the plane 10.25 / 20.45), where "both within the radius" ends at t = 0.195 / 0.395 (gap
+18.44 / 36.88). Alias' cut lies about 2 % further out; its exact rule (and the end inset found before) is not found.
+Surfcore v0.397.0: Check Radius option (10 mm), the sections over the part within it; 18.44 / 36.88 / 92.68 (smoke
+test).
+The check also found a core bug: the closest point on the plate stopped near its corner (200.38, 699.75) where the
+foot lies on the u = 0 edge (190.45, 679.90): a clamped Newton step in both parameters. v0.397.0's project_uv takes
+the 1-D step along the edge once one parameter is clamped (Rust test project_uv_edge); every closest-point query on
+untrimmed surfaces (Gap Check, deviation locators, trims, fillets) goes through it.
+
+Not tested: Modify Range, Chain Select, the angle (G1) display, trimmed faces.

@@ -1554,21 +1554,26 @@ def _with_hull(s, H):
 def planarize_row(P, view=None, legs=None, plane=None):
     """Alias' Planarize Hull on one CV row (alias_check/HULL_PLANARIZE_2027.md): the end CVs stay; the plane holds
     them and is turned about their line to the least-squares fit of the inner CVs (Plane Best fit), or holds the view
-    direction (View based, not compared); the CVs go onto it by the closest point (Project Vector Closest point), or,
+    direction (View based: as Alias 2027.1, the camera's eye-to-view-point direction, not the line to the eye); the CVs go onto it by the closest point (Project Vector Closest point), or,
     with `legs` (per CV the hull legs to its CVs in the neighbouring rows), along the leg nearest the plane's normal
     (Project Vector Adaptive, as Alias 2027.1 within 1e-5 mm).
-    plane (origin or None, normal): Plane User Defined (a construction plane): the row goes onto that plane, or with
-    origin None onto the plane of that normal through the middle of the end CVs (the end CVs then move too)."""
+    plane (origin, normal): Plane User Defined (the construction plane's normal; the origin is not used): as Alias
+    2027.1 (alias_check/HULL_PLANARIZE_2027.md), the plane holds the end CVs (they stay) and its normal is the
+    construction plane's normal made perpendicular to their line (the plane nearest to parallel to the construction
+    plane)."""
     P = np.asarray(P, dtype=np.float64)
     a, b = P[0], P[-1]
     L = np.linalg.norm(b - a)
-    if (L < 1e-12 and plane is None) or len(P) < 2 or (len(P) < 3 and plane is None):
+    if L < 1e-12 or len(P) < 3:
         return P.copy()
     e = (b - a) / max(L, 1e-300)
+    pn = None
     if plane is not None:
-        n = np.asarray(plane[1], dtype=np.float64)
-        n = n / np.linalg.norm(n)
-        a = np.asarray(plane[0], dtype=np.float64) if plane[0] is not None else (P[0] + P[-1]) / 2
+        pn = np.asarray(plane[1], dtype=np.float64)
+        pn = pn - (pn @ e) * e
+        pn = pn / np.linalg.norm(pn) if np.linalg.norm(pn) > 1e-9 * max(np.linalg.norm(plane[1]), 1e-300) else None
+    if pn is not None:
+        n = pn
     elif view is not None and np.linalg.norm(np.cross(e, view)) > 1e-9:
         n = np.cross(e, np.asarray(view, dtype=np.float64))
         n /= np.linalg.norm(n)
@@ -1771,10 +1776,11 @@ class SURFCORE_OT_planarize_hull(_SEdit, bpy.types.Operator):
                     "; with hulls picked (Edit Mode) it is always Single")
     plane: EnumProperty(name="Plane", items=[
         ("BEST", "Best fit", "Through the end CVs, turned to the least-squares fit of the others (as Alias)"),
-        ("VIEW", "View based", "Through the end CVs and along the view direction"),
-        ("USER", "User Defined", "The construction plane (set it before the tool): Single puts the hull onto it, "
-                                 "All U / V each row onto a plane parallel to it through the middle of its end "
-                                 "CVs (Alias' rule for the rows not documented)")], default="BEST")
+        ("VIEW", "View based", "Alias' default: through the end CVs and along the view direction (as Alias)"),
+        ("USER", "User Defined", "The construction plane (set it before the tool): each row on the plane through "
+                                 "its end CVs nearest to parallel to the construction plane (as Alias)")],
+        default="VIEW",
+        description="Alias' Plane (default View based)")
     include_edges: BoolProperty(name="Include Edges", default=False,
                                 description="The boundary rows too (Alias: off)")
     project: EnumProperty(name="Project Vector", items=[
