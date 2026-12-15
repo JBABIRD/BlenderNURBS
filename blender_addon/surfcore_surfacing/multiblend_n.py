@@ -18,23 +18,25 @@ DEG = 4
 N = DEG + 1
 
 
-def split_param(sc, crv, split="PARAMETER"):
-    """Where a side is halved (Alias' Edge Split Type): the middle of its parameter range (Parameter, Alias'
-    default) or of its arc length (Arc Length)."""
+def split_param(sc, crv, split="PARAMETER", at=0.5):
+    """Where a side is split (Alias' Edge Split Type): the middle of its parameter range (Parameter, Alias'
+    default), the middle of its arc length (Arc Length), or the fraction `at` of its arc length (User Defined:
+    Alias drags a handle on the edge)."""
     d, k = crv[0], crv[1]
     a, b = float(k[d]), float(k[-d - 1])
-    if split != "ARC_LENGTH":
+    if split not in ("ARC_LENGTH", "USER"):
         return 0.5 * (a + b)
+    frac = 0.5 if split == "ARC_LENGTH" else min(0.95, max(0.05, float(at)))
     ts = np.linspace(a, b, 401)
     P = np.array([sc.curve_eval(crv, float(t), 0)[0] for t in ts], dtype=np.float64)
     s = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(P, axis=0), axis=1))])
-    return float(np.interp(0.5 * s[-1], s, ts))
+    return float(np.interp(frac * s[-1], s, ts))
 
 
-def _split_half(sc, crv, first, split="PARAMETER"):
-    """The first or second half (Edge Split Type: by parameter or arc length) of a curve, as degree-DEG Bezier
-    CVs."""
-    lo, hi = sc.curve_split(crv, split_param(sc, crv, split)) if hasattr(sc, "curve_split") else (None, None)
+def _split_half(sc, crv, first, split="PARAMETER", at=0.5):
+    """The first or second part (Edge Split Type: by parameter, arc length or a fraction of it) of a curve, as
+    degree-DEG Bezier CVs."""
+    lo, hi = sc.curve_split(crv, split_param(sc, crv, split, at)) if hasattr(sc, "curve_split") else (None, None)
     half = lo if first else hi
     if half[0] < DEG:
         half, _dev = sc.curve_change_degree(half, DEG)
@@ -52,14 +54,15 @@ def _split_half(sc, crv, first, split="PARAMETER"):
 
 
 def multi_blend_n(sc, masters, w_g1=1e2, w_eq=1e4, w_c1=1.0, w_keep=0.01, w_fair=None, samples=80, iterations=6,
-                  split="PARAMETER", star_height=0.0, star_shift=(0.0, 0.0), star_view=None):
+                  split="PARAMETER", star_height=0.0, star_shift=(0.0, 0.0), star_view=None, split_at=None):
     """masters: [(SurfT, edge)] in loop order (side i ends where side i+1 starts). Returns the
     patches (SurfT list) and the star point. split: Alias' Edge Split Type (PARAMETER / ARC_LENGTH);
     star_height: Alias' Star Point Modification Normal (the automatic star point moved this far along its normal,
     toward the side the surrounding surfaces' normals face; 0 = Automatic); star_shift: Star Point Modification
     Planar (the star point moved within its tangent plane: along the direction to the first side's middle, and
     square to it (normal x that direction)); star_view: Star Point Modification View (a view direction: star_shift
-    then moves it along the view's horizontal and vertical instead)."""
+    then moves it along the view's horizontal and vertical instead); split_at: Edge Split Type User Defined, the
+    seam's place on each side (in the order given) as a fraction of its arc length from where it starts."""
     from .edges import edge_curve
     n = len(masters)
     if w_fair is None:      # four sides: opposite seams run straight through the star point and leave the cross
@@ -77,6 +80,7 @@ def multi_blend_n(sc, masters, w_g1=1e2, w_eq=1e4, w_c1=1.0, w_keep=0.01, w_fair
         order.append(k)
     masters = [masters[k] for k in order]
     sides = [curves[k] for k in order]
+    at = [float(split_at[k]) if split_at is not None and k < len(split_at) else 0.5 for k in order]
     # orient the sides as a loop
     ends = lambda c: (np.array(c[2][0]), np.array(c[2][-1]))
     rev = lambda c: (c[0], [c[1][0] + c[1][-1] - x for x in reversed(c[1])], list(reversed(c[2])),
@@ -85,13 +89,15 @@ def multi_blend_n(sc, masters, w_g1=1e2, w_eq=1e4, w_c1=1.0, w_keep=0.01, w_fair
     a1, b1 = ends(sides[1])
     if min(np.linalg.norm(a0 - a1), np.linalg.norm(a0 - b1)) < min(np.linalg.norm(b0 - a1), np.linalg.norm(b0 - b1)):
         sides[0] = rev(sides[0])
+        at[0] = 1.0 - at[0]
     for i in range(1, n):
         prev_end = ends(sides[i - 1])[1]
         a, b = ends(sides[i])
         if np.linalg.norm(b - prev_end) < np.linalg.norm(a - prev_end):
             sides[i] = rev(sides[i])
-    first = [_split_half(sc, c, True, split) for c in sides]     # C_i -> M_i
-    second = [_split_half(sc, c, False, split) for c in sides]   # M_i -> C_(i+1)
+            at[i] = 1.0 - at[i]
+    first = [_split_half(sc, c, True, split, f) for c, f in zip(sides, at)]     # C_i -> M_i
+    second = [_split_half(sc, c, False, split, f) for c, f in zip(sides, at)]   # M_i -> C_(i+1)
     M = [f[-1] for f in first]
     # star point: the corner average, lifted by the mean bulge of the sides (start shape)
     C = [f[0] for f in first]

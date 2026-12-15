@@ -1546,7 +1546,7 @@ def _compute(spec):
         patches, _star = multi_blend_n(sc, list(zip(surfs, spec["edges"])), split=spec.get("split", "PARAMETER"),
                                        star_height=spec.get("star_height", 0.0),
                                        star_shift=tuple(spec.get("star_shift", (0.0, 0.0))),
-                                       star_view=spec.get("star_view"))
+                                       star_view=spec.get("star_view"), split_at=spec.get("split_at"))
         return patches[spec["piece"]], ""
     if tool == "MULTIBLEND":
         from .multiblend import multi_blend
@@ -3078,8 +3078,15 @@ class SURFCORE_OT_multi_blend(_CurveTool, bpy.types.Operator):
                                "the largest curvature met, away from the corners); four sides only")])
     split_type: EnumProperty(name="Edge Split Type", default="PARAMETER", items=[
         ("PARAMETER", "Parameter", "The seams start in the middle of each side's parameter range (Alias' default)"),
-        ("ARC_LENGTH", "Arc Length", "The seams start in the middle of each side's arc length")],
-        description="3 or 5+ sides: where the seams to the star point start (Alias' pref mo_multiblend_split_type)")
+        ("ARC_LENGTH", "Arc Length", "The seams start in the middle of each side's arc length"),
+        ("USER", "User Defined", "The seams start where Split At puts them on each side (Alias drags a handle on "
+                                 "each edge)")],
+        description="Patches around a star point: where the seams to the star point start (Alias' pref "
+                    "mo_multiblend_split_type)")
+    split_at: bpy.props.FloatVectorProperty(
+        name="Split At", size=8, default=(0.5,) * 8, min=0.05, max=0.95,
+        description="Edge Split Type User Defined: where the seam starts on each side, as a fraction of its arc "
+                    "length from the side's start (sides in the order picked)")
     star_point: EnumProperty(name="Star Point", default="AUTOMATIC", items=[
         ("AUTOMATIC", "Automatic", "The star point as solved (Alias' default)"),
         ("PLANAR", "Planar", "The solved star point moved within its tangent plane (Star Shift A along the "
@@ -3111,6 +3118,9 @@ class SURFCORE_OT_multi_blend(_CurveTool, bpy.types.Operator):
         else:
             col.label(text=f"{self.sc_sides} sides: patches around a star point, degree 4")
             col.prop(self, "split_type")
+            if self.split_type == "USER":
+                for q in range(min(self.sc_sides, 8)):
+                    col.prop(self, "split_at", index=q, text=f"Split At, side {q + 1}")
             col.prop(self, "star_point")
             if self.star_point == "NORMAL":
                 col.prop(self, "star_height")
@@ -3149,13 +3159,15 @@ def _multi_blend_three(self, context, obs, eds):
     from .multiblend_n import multi_blend_n
     h = self.star_height if self.star_point == "NORMAL" else 0.0
     sh = [self.star_shift_a, self.star_shift_b] if self.star_point in ("PLANAR", "VIEW") else [0.0, 0.0]
+    at = [float(x) for x in self.split_at[:len(obs)]] if self.split_type == "USER" else None
     vd = None
     if self.star_point == "VIEW":
         from .curveedit import view_axis
         vd = [float(x) for x in view_axis(self, context)]
     try:
         patches, _star = multi_blend_n(sc, [(surface_world(o.name), e) for o, e in zip(obs, eds)],
-                                       split=self.split_type, star_height=h, star_shift=sh, star_view=vd)
+                                       split=self.split_type, star_height=h, star_shift=sh, star_view=vd,
+                                       split_at=at)
     except (ValueError, np.linalg.LinAlgError) as e:
         self.report({'WARNING'}, f"Multi Blend: {e}")
         return {'CANCELLED'}
@@ -3167,7 +3179,8 @@ def _multi_blend_three(self, context, obs, eds):
         ob[BUILD_KEY] = json.dumps({"tool": "MULTIBLEND3", "curves": [], "surfaces": [o.name for o in obs],
                                     "edges": list(eds), "piece": k, "split": self.split_type, "star_height": h,
                                     **({"star_shift": sh} if any(sh) else {}),
-                                    **({"star_view": vd} if vd is not None and any(sh) else {})})
+                                    **({"star_view": vd} if vd is not None and any(sh) else {}),
+                                    **({"split_at": at} if at is not None else {})})
         made.append(ob)
     for o in context.selected_objects:
         o.select_set(False)

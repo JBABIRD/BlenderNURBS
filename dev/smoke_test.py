@@ -7770,6 +7770,25 @@ def t_multi_blend_star_options():
           "and 5 mm along its vertical (y), seams G1 within 0.1 deg",
           np.allclose(sv, (10.0, 5.0, 0.0), atol=0.05) and max(inner4) < 0.1,
           ([round(float(x), 4) for x in sv], [round(x, 4) for x in inner4]))
+    # Edge Split Type User Defined (Alias 2027 help: the seam positions dragged on the edges; here typed as a
+    # fraction of each side's arc length from its start, sides in the order given)
+    edge_curve = importlib.import_module(M + ".edges").edge_curve
+    fr = (0.3, 0.5, 0.7)
+    P5, s5 = mbn.multi_blend_n(sc, masters, split="USER", split_at=fr)
+    corners = [np.array(G[6][4 * 5]) for G in P5] + [np.array(G[6][4]) for G in P5]   # (4, 0) and (0, 4) CVs
+    off = []
+    for (S, e), f_ in zip(masters, fr):
+        crv = edge_curve(S, e)
+        ts = np.linspace(crv[1][crv[0]], crv[1][-crv[0] - 1], 2001)
+        Q = np.array([sc.curve_eval(crv, float(t), 0)[0] for t in ts])
+        L = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(Q, axis=0), axis=1))])
+        want = Q[int(np.searchsorted(L, f_ * L[-1]))]
+        off.append(min(float(np.linalg.norm(c - want)) for c in corners) / k)
+    inner5 = [sc.surface_continuity(P5[i], "U1", P5[(i + 1) % 3], "V1", 40)[2] for i in range(3)]
+    check("Multi Blend Edge Split Type User Defined: the seams start at 30 / 50 / 70 % of the sides' arc lengths "
+          "(within 0.5 mm), seams G1 within 1 deg (0.25 - 0.6 on these skewed patches; 0.04 split in the middles)",
+          max(off) < 0.5 and max(inner5) < 1.0,
+          ([round(x, 3) for x in off], [round(x, 4) for x in inner5]))
 
 
 
