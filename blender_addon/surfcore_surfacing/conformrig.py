@@ -352,10 +352,10 @@ class SURFCORE_OT_conform_rig(bpy.types.Operator):
                               description="Alias' NURBS Control: targets of lower degree are raised to it (exact) so "
                                           "they can take the destination's shape (Alias' default is not known)")
     min_degree_v: IntProperty(name="Minimum Degree V", default=3, min=1, max=9)
-    min_spans_u: IntProperty(name="Minimum Spans U", default=4, min=1, max=64,
-                             description="Alias' NURBS Control: existing spans are split (at the widest) until there "
-                                         "are this many (Alias' default is not known)")
-    min_spans_v: IntProperty(name="Minimum Spans V", default=4, min=1, max=64)
+    min_spans_u: IntProperty(name="Minimum Spans U", default=1, min=1, max=64,
+                             description="Alias' NURBS Control: every span is split evenly into the fewest equal parts "
+                                         "giving at least this many (Alias 2027.1 keeps a 1 x 1-span plate: 1)")
+    min_spans_v: IntProperty(name="Minimum Spans V", default=1, min=1, max=64)
     parallel: FloatProperty(name="Parallel Normals", default=1.0, min=0.0, max=1.0,
                             description="Alias' Conform Control: 0 uses the destination's local normal for the "
                                         "heights, 1 (default) the normal at the contact point everywhere")

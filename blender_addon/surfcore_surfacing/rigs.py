@@ -12,9 +12,11 @@ Shift+click the axis to add one, Delete to remove one). Both move the CVs of the
 CV deformation):
 
     Twist Rig   every CV turns about the axis by an angle going from Start Angle to End Angle along it
-    Bend Rig    the targets' axis is laid onto the picked bend curve (the last picked curve): a CV at length s along
-                the axis and offset (a, b) across it goes to the curve's point at length s (Fit Length: the axis'
-                length spread over the whole curve) plus (a, b) in the curve's rotation-minimising frame there
+    Bend Rig    the targets' axis is laid onto the picked bend curve (the last picked curve), as Alias 2027.1: a CV
+                at length s from the targets' middle along the axis and offset (a, b) across it goes to the curve's
+                point at length Slide + s (Fit Length: the axis' length spread over the whole curve instead) plus
+                a along the binormal, b against the normal of the curve's rotation-minimising frame that starts as
+                its Frenet frame (a straight start: the normal T x Z)
 """
 import math
 
@@ -155,15 +157,33 @@ def _curve_frames(crv, n=400):
     return L, P, T
 
 
-def bend_points(P, axis, lo, hi, crv, fit_length=True):
-    """Points of targets laid along `axis` bent onto the world curve `crv` (see the module docstring)."""
+def _start_binormal(crv, t0):
+    """The Frenet binormal at the curve's start (T x N); where the curve starts straight, T x (T x Z) (Alias 2027.1:
+    a straight bend axis along X stands a strip in X-Y up with its +Y side at -Z); Y in place of Z for a vertical
+    start."""
+    import sys
+    sc = sys.modules[__package__].sc
+    k0 = crv[1][crv[0]]
+    d = [np.array(v, dtype=float) for v in sc.curve_eval(crv, float(k0), 2)]
+    t = t0 / np.linalg.norm(t0)
+    n = d[2] - (d[2] @ t) * t
+    if np.linalg.norm(n) <= 1e-9 * max(1e-300, float(d[1] @ d[1])):
+        up = np.array([0.0, 0.0, 1.0]) if abs(t[2]) < 0.999 else np.array([0.0, 1.0, 0.0])
+        n = np.cross(t, up)
+    n /= np.linalg.norm(n)
+    return np.cross(t, n)
+
+
+def bend_points(P, axis, lo, hi, crv, fit_length=False, slide=0.0):
+    """Points of targets laid along `axis` bent onto the world curve `crv` (see the module docstring); `slide`: where
+    the targets' middle goes along the curve (its length from the start; Fit Length off)."""
     k = "XYZ".index(axis)
     i, j = [(1, 2), (2, 0), (0, 1)][k]
     c = (lo + hi) / 2
-    L, C, T = _curve_frames(crv)
-    # the frame at the start: the axis' cross directions turned onto the curve's start tangent (minimal rotation)
-    ex, ei, ej = np.eye(3)[k], np.eye(3)[i], np.eye(3)[j]
-    N = [_rotate_between(ex, T[0], ei)]
+    L, C, T = _curve_frames(crv, 4000)                # fine: the lengths along it within ~1e-4 mm
+    # the frame at the start, as Alias 2027.1's Bend Rig: the first cross direction along the curve's Frenet binormal
+    # there (a straight start: along T x (T x Z)), the second against its normal; then carried rotation-minimising
+    N = [_start_binormal(crv, T[0])]
     for a, b in zip(T[:-1], T[1:]):                  # parallel transport (double reflection would do the same)
         N.append(_rotate_between(a, b, N[-1]))
     N = np.array(N)
@@ -171,8 +191,10 @@ def bend_points(P, axis, lo, hi, crv, fit_length=True):
     N /= np.linalg.norm(N, axis=1, keepdims=True)
     B = np.cross(T, N)
     length = (hi[k] - lo[k]) or 1.0
-    scale = L[-1] / length if fit_length else 1.0
-    s = (P[:, k] - lo[k]) * scale
+    if fit_length:
+        s = (P[:, k] - lo[k]) * (L[-1] / length)
+    else:
+        s = float(slide) + (P[:, k] - c[k])
     out = np.empty_like(P)
     for m, (sv, p) in enumerate(zip(s, P)):
         q = int(np.clip(np.searchsorted(L, sv) - 1, 0, len(L) - 2))
@@ -358,8 +380,18 @@ class SURFCORE_OT_bend_rig(_Rig, bpy.types.Operator):
     bl_idname = "surfcore.bend_rig"
     bl_label = "Bend Rig"
     bl_options = {'REGISTER', 'UNDO'}
-    fit_length: BoolProperty(name="Fit Length", default=True,
-                             description="Spread the targets' length over the whole bend curve (off: keep lengths)")
+    fit_length: BoolProperty(name="Fit Length", default=False,
+                             description="Spread the targets' length over the whole bend curve (off, as Alias: "
+                                         "lengths kept, the middle at Slide)")
+    slide: FloatProperty(name="Slide", default=0.0, unit='LENGTH',
+                         description="Alias' translation along the curve: the targets' middle this far along the bend "
+                                     "curve from its start (Alias' default 0: half of them before the start, straight "
+                                     "on along its tangent)")
+    min_spans_u: IntProperty(name="Minimum Spans U", default=1, min=1, max=64,
+                             description="Alias' NURBS Control: every span of the targets is split evenly into the "
+                                         "fewest equal parts giving at least this many (Alias 2027.1's Bend Rig "
+                                         "keeps a 2 x 1-span strip: 1)")
+    min_spans_v: IntProperty(name="Minimum Spans V", default=1, min=1, max=64)
     sequence: BoolProperty(name="Bend Curve Sequence", default=False,
                            description="Alias' sequence of bend curves: the curves joined end to end and tangent "
                                        "with the bend curve continue it (one path)")
@@ -382,7 +414,7 @@ class SURFCORE_OT_bend_rig(_Rig, bpy.types.Operator):
             return {'CANCELLED'}
         lo, hi = bbox(obs)                        # the targets' box (not the picked bend sequence)
         fit = self._fit()
-        move_targets(obs, lambda X: bend_points(X, self.axis, lo, hi, crv, self.fit_length),
+        move_targets(obs, lambda X: bend_points(X, self.axis, lo, hi, crv, self.fit_length, self.slide),
                      refined(obs, fit) if fit else None)
         self.report({'INFO'}, f"Bend Rig: {len(obs)} object(s) bent onto {bend.name}"
                               + (f" and {n_bend - 1} curve(s) joined to it" if n_bend > 1 else ""))
