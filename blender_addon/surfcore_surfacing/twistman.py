@@ -56,9 +56,10 @@ def setup(targets, orig, axis, lo, hi, crv, a0, a1, handles, fits=None):
 
 def stations():
     """[(label, position 0..1, angle)] for Start, the handles and End."""
-    out = [("Start", 0.0, _state["a0"])]
+    from .rigs import TWIST_END, TWIST_START
+    out = [("Start", TWIST_START, _state["a0"])]
     out += [(f"{t:.2f}", t, a) for t, a in _state["handles"]]
-    out.append(("End", 1.0, _state["a1"]))
+    out.append(("End", TWIST_END, _state["a1"]))
     return out
 
 
@@ -206,9 +207,10 @@ def set_angle(i, ang):
 
 
 def add_handle(t):
-    """A twist handle at t with the angle the twist has there (the shape does not change); its station index."""
-    from .rigs import angle_profile
-    t = float(np.clip(t, 0.001, 0.999))
+    """A twist handle at t with the angle the twist has there (that angle stays; the easing on either side is now
+    its own); its station index."""
+    from .rigs import TWIST_END, TWIST_START, angle_profile
+    t = float(np.clip(t, TWIST_START + 0.001, TWIST_END - 0.001))
     a = float(angle_profile(t, _state["a0"], _state["a1"], _state["handles"]))
     hs = sorted(_state["handles"] + [(t, a)])
     _state["handles"] = hs

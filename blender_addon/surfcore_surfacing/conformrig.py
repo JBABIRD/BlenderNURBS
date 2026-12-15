@@ -232,8 +232,8 @@ def _to_domain(knots, deg, a, b):
 
 
 def refine_curve(sc, C, min_degree=1, min_spans=1):
-    """The curve raised to min_degree (exact) and split at its widest spans until it has min_spans; its parameter
-    range kept."""
+    """The curve raised to min_degree (exact), every span split evenly until it has min_spans; its parameter range
+    kept."""
     d0 = C[0]
     if _unclamped(C[1], d0):                     # periodic: kept as it is (its CVs are mapped)
         return C
@@ -242,20 +242,33 @@ def refine_curve(sc, C, min_degree=1, min_spans=1):
     return (C[0], _to_domain(C[1], C[0], a, b), C[2], C[3])
 
 
+def _even_splits(knots, deg, min_spans):
+    """Where to insert knots (fractions of the domain) so that every span is divided into the same number of equal
+    parts, the fewest giving at least min_spans spans (Alias 2027.1's Twist Rig: 2 spans -> 4 for 3, 1 -> 3)."""
+    k = np.asarray(knots, dtype=float)
+    a, b = k[deg], k[len(k) - deg - 1]
+    br = sorted(set(float(x) for x in k[deg:len(k) - deg]))
+    n = len(br) - 1
+    if n < 1 or n >= min_spans or b - a <= 0:
+        return []
+    m = -(-int(min_spans) // n)
+    out = []
+    for x0, x1 in zip(br[:-1], br[1:]):
+        out += [(x0 + (x1 - x0) * q / m - a) / (b - a) for q in range(1, m)]
+    return out
+
+
 def _refine_curve(sc, C, min_degree, min_spans):
     if C[0] < min_degree:
         C = sc.curve_change_degree(C, int(min_degree))[0]
-    for _ in range(256):
-        if _spans(C[1], C[0]) >= min_spans:
-            break
-        mid, a, b = _widest_mid(C[1], C[0])
-        C = sc.curve_insert_knot(C, float((mid - a) / (b - a)))      # it works on the [0, 1] domain
+    for f in _even_splits(C[1], C[0], min_spans):
+        C = sc.curve_insert_knot(C, float(f))                       # it works on the [0, 1] domain
     return C
 
 
 def refine_surface(sc, S, min_degree=(1, 1), min_spans=(1, 1)):
-    """The surface raised to the minimum degrees (exact) and split at its widest spans to the minimum spans; its
-    parameter ranges kept (trim loops and curves on it stay valid)."""
+    """The surface raised to the minimum degrees (exact), every span split evenly to the minimum spans (as Alias'
+    Twist Rig); its parameter ranges kept (trim loops and curves on it stay valid)."""
     if _unclamped(S[2], S[0]) or _unclamped(S[3], S[1]):     # periodic: kept as it is (its CVs are mapped)
         return S
     dom = [(S[2][S[0]], S[2][len(S[2]) - S[0] - 1]), (S[3][S[1]], S[3][len(S[3]) - S[1] - 1])]
@@ -269,11 +282,8 @@ def _refine_surface(sc, S, min_degree, min_spans):
     for d, q in (("u", 0), ("v", 1)):
         if S[q] < min_degree[q]:
             S = sc.surface_change_degree(S, d, int(min_degree[q]))[0]
-        for _ in range(256):
-            if _spans(S[2 + q], S[q]) >= min_spans[q]:
-                break
-            mid, a, b = _widest_mid(S[2 + q], S[q])
-            S = sc.surface_insert_knot(S, d, float((mid - a) / (b - a)))     # it works on the [0, 1] domain
+        for f in _even_splits(S[2 + q], S[q], min_spans[q]):
+            S = sc.surface_insert_knot(S, d, float(f))              # it works on the [0, 1] domain
     return S
 
 

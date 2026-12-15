@@ -77,11 +77,31 @@ def parse_handles(text):
     return sorted(out)
 
 
-def angle_profile(t, a0, a1, handles=()):
-    """The twist angle at the positions t (0 .. 1): linear from Start through the handles to End."""
-    xs = [0.0] + [h[0] for h in handles] + [1.0]
+TWIST_START, TWIST_END = 0.1, 0.9       # Alias 2027.1: the Start / End handles at 10 % / 90 % of the axis
+
+
+def _smootherstep(f):
+    f = np.clip(f, 0.0, 1.0)
+    return f * f * f * (f * (6.0 * f - 15.0) + 10.0)
+
+
+def angle_profile(t, a0, a1, handles=(), start=TWIST_START, end=TWIST_END):
+    """The twist angle at the positions t (0 .. 1 along the axis), as Alias 2027.1's Twist Rig: Start's angle up to
+    its handle (10 % of the axis), End's from its handle (90 %), between the handles (Start, the twist handles, End)
+    eased by smootherstep (6f^5 - 15f^4 + 10f^3: no change of slope at a handle). Measured on a 10-span strip turned
+    0 .. 90 deg: Alias' surface within 0.015 deg of this law."""
+    xs = [start] + [h[0] for h in handles] + [end]
     ys = [a0] + [h[1] for h in handles] + [a1]
-    return np.interp(t, xs, ys)
+    t = np.asarray(t, dtype=float)
+    out = np.full(t.shape, float(ys[0]))
+    out = np.where(t >= xs[-1], float(ys[-1]), out)
+    for k in range(len(xs) - 1):
+        x0, x1 = xs[k], xs[k + 1]
+        if x1 - x0 <= 1e-12:
+            continue
+        inside = (t >= x0) & (t < x1)
+        out = np.where(inside, ys[k] + (ys[k + 1] - ys[k]) * _smootherstep((t - x0) / (x1 - x0)), out)
+    return out if out.ndim else float(out)
 
 
 def twist_points(P, axis, lo, hi, a0, a1, handles=()):
@@ -229,10 +249,10 @@ class _Rig:
                                           "refitted through their moved points; all four minimums 1: only the CVs "
                                           "move (Alias' default is not known)")
     min_degree_v: IntProperty(name="Minimum Degree V", default=3, min=1, max=9)
-    min_spans_u: IntProperty(name="Minimum Spans U", default=4, min=1, max=64,
-                             description="Alias' NURBS Control: the targets' spans are split (at the widest) until "
-                                         "there are this many (Alias' default is not known)")
-    min_spans_v: IntProperty(name="Minimum Spans V", default=4, min=1, max=64)
+    min_spans_u: IntProperty(name="Minimum Spans U", default=3, min=1, max=64,
+                             description="Alias' NURBS Control: every span of the targets is split evenly into the "
+                                         "fewest equal parts giving at least this many (Alias 2027.1's Twist Rig: 3)")
+    min_spans_v: IntProperty(name="Minimum Spans V", default=3, min=1, max=64)
 
     def _fit(self):
         """(min degree, min spans), or None for the CVs-only mode (all four 1)."""
@@ -278,7 +298,9 @@ class SURFCORE_OT_twist_rig(_Rig, bpy.types.Operator):
     bl_label = "Twist Rig"
     bl_options = {'REGISTER', 'UNDO'}
     start_angle: FloatProperty(name="Start Angle", default=0.0, subtype='ANGLE')
-    end_angle: FloatProperty(name="End Angle", default=math.radians(45.0), subtype='ANGLE')
+    end_angle: FloatProperty(name="End Angle", default=math.radians(90.0), subtype='ANGLE',
+                             description="The angle from the End handle (90 % along the axis) on (Alias 2027.1: "
+                                         "90 deg)")
     axis_curve: BoolProperty(name="Axis Curve", default=False,
                              description="Alias' twist axis curve: twist about the curve picked last (each point "
                                          "about the tangent at its closest curve point, the angle along its length) "
