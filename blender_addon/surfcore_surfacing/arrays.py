@@ -637,6 +637,77 @@ def _edge_iso(S, code, n=400):
     return (True, (v0, v1)[e]) if k == 1 else (False, (u0, u1)[e])
 
 
+ISOS = ("ISO_U", "ISO_V")
+ROWS = tuple(EDGES) + ISOS
+
+
+def _cos_of(ob):
+    """(surface name, uv polyline) of a curve on surface (Surfcore curve with sc_cos), else None."""
+    if ob is None:
+        return None
+    raw = ob.get("sc_cos")
+    if not raw:
+        return None
+    try:
+        d = json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+    if not d.get("surface") or bpy.data.objects.get(d["surface"]) is None or len(d.get("uv") or []) < 2:
+        return None
+    return d["surface"], d["uv"]
+
+
+def primary_row(S, code, iso_value=0.5, cos_uv=None):
+    """The primary row of Surface Array (Alias: a surface edge, an isoparm or a curve on surface):
+    {"uv": (m, 2) points, "s": their arc lengths, "closed", "dir": "U" / "V" (the isoparm direction; None for a
+    curve on surface), "inward": +1 / -1 into the surface from an edge (None inside it), "frac": Start / End -> arc
+    length fraction (an isoparm's parameter fraction; a curve on surface's arc length fraction)}."""
+    sc = _sc()
+    (u0, u1), (v0, v1) = _domain(S)
+    if code == "COS":
+        uv = np.array(cos_uv, dtype=float)[:, :2]
+        seg = [a_ + (b_ - a_) * np.linspace(0.0, 1.0, 9)[:-1, None] for a_, b_ in zip(uv[:-1], uv[1:])]
+        uv = np.vstack(seg + [uv[-1:]])
+        P = np.array(sc.surface_eval(S, [tuple(map(float, q)) for q in uv])[0])
+        s = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(P, axis=0), axis=1))])
+        closed = float(np.linalg.norm(P[0] - P[-1])) <= 1e-9 * max(float(s[-1]), 1e-12)
+        return {"uv": uv, "s": s, "closed": closed, "dir": None, "inward": None,
+                "frac": lambda f: min(max(float(f), 0.0), 1.0)}
+    if code in ISOS:
+        along_u = code == "ISO_V"                    # ISO_V: v fixed, running along U
+        lo2, hi2 = (v0, v1) if along_u else (u0, u1)
+        fixed = lo2 + min(max(float(iso_value), 0.0), 1.0) * (hi2 - lo2)
+        inward = None
+    else:
+        along_u, fixed = _edge_iso(S, code)
+        inward = 1 if EDGES[code][1] == 0 else -1    # from the start edge the way in is +parameter
+    ts, s, closed = _iso_table(S, along_u, fixed)
+    uv = np.array([(float(t), fixed) if along_u else (fixed, float(t)) for t in ts])
+    lo, hi = (u0, u1) if along_u else (v0, v1)
+    L = float(s[-1])
+
+    def frac(f):                                     # an isoparm parameter fraction -> arc length fraction
+        t = lo + min(max(float(f), 0.0), 1.0) * (hi - lo)
+        return float(np.interp(t, ts, s)) / L if L > 1e-15 else 0.0
+    return {"uv": uv, "s": s, "closed": closed, "dir": "U" if along_u else "V", "inward": inward, "frac": frac}
+
+
+def _uv_line(S, sc, dom, uv, d):
+    """A straight line in uv from uv along d to the domain's edge: (uv points, arc lengths)."""
+    (u0, u1), (v0, v1) = dom
+    tmax = math.inf
+    for k, (lo, hi) in enumerate(((u0, u1), (v0, v1))):
+        if d[k] > 1e-300:
+            tmax = min(tmax, (hi - uv[k]) / d[k])
+        elif d[k] < -1e-300:
+            tmax = min(tmax, (lo - uv[k]) / d[k])
+    tmax = 0.0 if not math.isfinite(tmax) else max(tmax, 0.0)
+    uvs = np.array(uv, dtype=float)[None, :] + np.linspace(0.0, tmax, 201)[:, None] * np.asarray(d, dtype=float)
+    P = np.array(sc.surface_eval(S, [tuple(map(float, q)) for q in uvs])[0])
+    sl = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(P, axis=0), axis=1))])
+    return uvs, sl
+
+
 def nearest_edge(S, w):
     """The surface edge nearest the world point w (Alias picks the surface curve under the cursor)."""
     sc = _sc()
@@ -674,46 +745,55 @@ def surface_placements(o, pivot, surface_names):
     p0 = np.asarray(pivot, dtype=np.float64)
     out = []
     for si, name in enumerate(surface_names):
-        S = surface_world(name)
-        ob = bpy.data.objects.get(name)
+        cos = _cos_of(bpy.data.objects.get(name))
+        sname = cos[0] if cos else name
+        S = surface_world(sname)
+        ob = bpy.data.objects.get(sname)
         loops = json.loads(ob[TRIM_KEY])["loops"] if TRIM_KEY in ob else None
         dom = _domain(S)
         (u0, u1), (v0, v1) = dom
         size = float(np.linalg.norm(np.ptp(np.array(S[6], dtype=float), axis=0))) or 1.0
-        code = (o.get("edges") or {}).get(name) or (o.get("edge") if o.get("edge") in EDGES else "V_START")
-        along_u, fixed = _edge_iso(S, code)
-        inward = 1 if EDGES[code][1] == 0 else -1          # from the start edge the way in is +parameter
-        ts, sl, closed = _iso_table(S, along_u, fixed)
+        code = "COS" if cos else ((o.get("edges") or {}).get(name)
+                                  or (o.get("edge") if o.get("edge") in ROWS else "V_START"))
+        row = primary_row(S, code, o.get("iso_value", 0.5), cos[1] if cos else None)
+        uvr, sl, closed, prim_dir, inward = row["uv"], row["s"], row["closed"], row["dir"], row["inward"]
         L = float(sl[-1])
-        lo, hi = (u0, u1) if along_u else (v0, v1)
-
-        def frac_s(f):                     # an edge parameter fraction (Start / End) -> arc length fraction
-            t = lo + min(max(float(f), 0.0), 1.0) * (hi - lo)
-            return float(np.interp(t, ts, sl)) / L if L > 1e-15 else 0.0
+        frac_s = row["frac"]
         st = stations(L, frac_s(o["start_1"]), frac_s(o["end_1"]), o["specify_1"], o["number_1"], o["spacing_1"],
                       o["specify_1"] == "NUMBER", closed)
         n1 = len(st)
-        cross = "V" if along_u else "U"
-        prim_dir = "U" if along_u else "V"
+        cross = None if prim_dir is None else ("V" if prim_dir == "U" else "U")
         dirn = o["direction"]
         if dirn == "PERPENDICULAR" and o.get("perp_space", "UV") == "UV":
-            dirn = cross                                   # on an edge, perpendicular in uv is the other isoparm
-        if dirn == prim_dir:
-            sides = {"POSITIVE": (1,), "NEGATIVE": (-1,), "BOTH": (1, -1)}[o["side"]]
-        else:
+            dirn = cross or "UVPERP"                       # an isoparm row: the other isoparm; a curve: in uv
+        if inward is not None and dirn != prim_dir:
             sides = (inward,)                              # across an edge: only into the surface
+        else:
+            sides = {"POSITIVE": (1,), "NEGATIVE": (-1,), "BOTH": (1, -1)}[o["side"]]
 
         def base(s):
-            t = float(np.interp(min(max(s, 0.0), L), sl, ts)) if L > 1e-15 else float(ts[0])
-            return (t, fixed) if along_u else (fixed, t)
+            s = min(max(s, 0.0), L)
+            if L <= 1e-15:
+                return float(uvr[0, 0]), float(uvr[0, 1])
+            return float(np.interp(s, sl, uvr[:, 0])), float(np.interp(s, sl, uvr[:, 1]))
 
-        def place(key, uv, i, k, scale):
+        def row_tangent(s):
+            """The primary row's unit 3D tangent at arc length s (a curve on surface: by its points)."""
+            h = max(L * 1e-4, 1e-12)
+            a_, b_ = max(s - h, 0.0), min(s + h, L)
+            P = np.array(sc.surface_eval(S, [base(a_), base(b_)])[0])
+            return _unit(P[1] - P[0])
+
+        def place(key, uv, i, k, scale, t_row=None):
             uu, vv = min(max(uv[0], u0), u1), min(max(uv[1], v0), v1)
             if loops and not o["ignore_internal_trim"] and \
                     not _inside(loops, uu, vv, 1e-9 * max(u1 - u0, v1 - v0)):
                 return
             p, n, tu, tv, _su, _sv = _local(S, sc, uu, vv, dom)
-            t = tu if prim_dir == "U" else tv
+            if prim_dir is not None:
+                t = tu if prim_dir == "U" else tv
+            else:                                          # a curve on surface: its tangent, in the tangent plane
+                t = _unit(t_row - float(t_row @ n) * n)
             R = {"NONE": np.eye(3), "TANGENT": _x_to(t)}.get(o["orientation"], None)
             if R is None:
                 R = _frame(t, n)
@@ -729,12 +809,21 @@ def surface_placements(o, pivot, surface_names):
             if key not in paths:
                 uvb = base(s)
                 _p, n0, tu0, tv0, _a, _b = _local(S, sc, uvb[0], uvb[1], dom)
-                t0 = tu0 if prim_dir == "U" else tv0
+                t0 = (tu0 if prim_dir == "U" else tv0) if prim_dir is not None else row_tangent(s)
                 sgn = sign
-                if dirn == "PERPENDICULAR":                # 3D: march at right angles to the edge, into the surface
+                if dirn == "PERPENDICULAR" and prim_dir is not None:   # 3D: positive toward + the other parameter
                     tc = tv0 if prim_dir == "U" else tu0
                     sgn = sign * (1 if float(np.cross(n0, t0) @ tc) >= 0 else -1)
-                paths[key] = _side_path(S, sc, dom, uvb, dirn, sgn, t0, size)
+                if dirn == "UVPERP":                       # at right angles to the curve in (normalised) uv
+                    h = max(L * 1e-4, 1e-12)
+                    g = np.subtract(base(min(s + h, L)), base(max(s - h, 0.0)))
+                    span = np.array([u1 - u0, v1 - v0])
+                    gn = g / span
+                    ln = float(np.linalg.norm(gn))
+                    d = np.array([-gn[1], gn[0]]) / (ln or 1.0) * span * sign
+                    paths[key] = _uv_line(S, sc, dom, uvb, d)
+                else:
+                    paths[key] = _side_path(S, sc, dom, uvb, dirn, sgn, t0, size)
             return paths[key]
 
         def shift_2(k):                                    # secondary Offset: along the edge
@@ -749,7 +838,9 @@ def surface_placements(o, pivot, surface_names):
 
         for i, s in enumerate(st):
             sc1 = _lin(i, n1, o["scale_1"])
-            place((si, i, 0, 0), base(min(max(s + shift_2(0), 0.0), L)), i, 0, sc1)
+            s0 = min(max(s + shift_2(0), 0.0), L)
+            t_i = row_tangent(s0) if prim_dir is None else None
+            place((si, i, 0, 0), base(s0), i, 0, sc1, t_i)
             for sign in sides:
                 frac = o["positive_end"] if sign > 0 else o["negative_end"]
                 uvs, sp = path(s, sign)
@@ -773,7 +864,7 @@ def surface_placements(o, pivot, surface_names):
                     uvs_k, sp_k = path(min(max(s + shift_2(k), 0.0), L), sign)
                     dk = min(max(dist - pull_1(i), 0.0), float(sp_k[-1]))
                     uv2 = (float(np.interp(dk, sp_k, uvs_k[:, 0])), float(np.interp(dk, sp_k, uvs_k[:, 1])))
-                    place((si, i, sign, k), uv2, i, k, sc1 * _lin(k, rows, o["scale_2"]))
+                    place((si, i, sign, k), uv2, i, k, sc1 * _lin(k, rows, o["scale_2"]), t_i)
                     if len(out) > MAX_COPIES:
                         return out[:MAX_COPIES]
     return out[:MAX_COPIES]
@@ -968,7 +1059,8 @@ def make_copies(context, op, kind, originals, inputs, opts, history):
             _transform_input_points(cp, M)
             if history and _is_geometry(src):
                 from . import is_surface
-                names = list(dict.fromkeys([src.name, ref.name] + [o.name for o in inputs]))
+                names = list(dict.fromkeys([src.name, ref.name] + [o.name for o in inputs]
+                                           + [c[0] for c in map(_cos_of, inputs) if c]))
                 cur = [n for n in names if not is_surface(bpy.data.objects[n])]
                 srf = [n for n in names if is_surface(bpy.data.objects[n])]
                 cp[BUILD_KEY] = json.dumps({"tool": TOOL, "kind": kind, "source": src.name, "ref": ref.name,
@@ -1224,7 +1316,7 @@ SURF_NAMES = ("pos_n", "pos_u", "pos_v", "rot_x", "rot_y", "rot_z", "specify_1",
               "end_1", "scale_1", "offset_1", "stagger_1", "rotation_1", "inc_x_1", "inc_y_1", "inc_z_1", "direction",
               "perp_space", "side", "specify_2", "number_2", "spacing_2", "range_fit_2", "positive_end",
               "negative_end", "scale_2", "offset_2", "stagger_2", "rotation_2", "inc_x_2", "inc_y_2", "inc_z_2",
-              "orientation", "ignore_internal_trim", "edge")
+              "orientation", "ignore_internal_trim", "edge", "iso_value")
 SPECIFY_N = [("NUMBER", "Number", "A set number of copies"), ("SPACING", "Spacing", "Copies a set distance apart")]
 SPECIFY_2 = [("SPACING", "Spacing", "Rows a set distance apart, to the End"),
              ("NUMBER", "Number", "Rows from the primary row to the End, the primary row counted"),
@@ -1297,8 +1389,13 @@ class SURFCORE_OT_surface_array(bpy.types.Operator):
                                            ("U_START", "U Start", "The edge at the start of U (running along V)"),
                                            ("U_END", "U End", "The edge at the end of U (running along V)"),
                                            ("V_START", "V Start", "The edge at the start of V (running along U)"),
-                                           ("V_END", "V End", "The edge at the end of V (running along U)")],
-                       default="AUTO", description="The edge the primary row runs along")
+                                           ("V_END", "V End", "The edge at the end of V (running along U)"),
+                                           ("ISO_U", "U Isoparm", "The isoparm at U = Isoparm (running along V)"),
+                                           ("ISO_V", "V Isoparm", "The isoparm at V = Isoparm (running along U)")],
+                       default="AUTO", description="The edge or isoparm the primary row runs along (a curve on "
+                                                   "surface picked last instead of the surface is the row itself)")
+    iso_value: FloatProperty(name="Isoparm", default=0.5, min=0.0, max=1.0,
+                             description="Where the isoparm is, as a fraction of the surface's parameter range")
     direction: EnumProperty(name="Direction", items=[("U", "U", "Secondary rows along U"),
                                                      ("V", "V", "Secondary rows along V"),
                                                      ("PERPENDICULAR", "Perpendicular",
@@ -1361,6 +1458,8 @@ class SURFCORE_OT_surface_array(bpy.types.Operator):
             col = _section(lay, sec)
             if sfx == "1":
                 col.prop(self, "edge")
+                if self.edge in ISOS:
+                    col.prop(self, "iso_value")
             else:
                 col.prop(self, "direction")
                 if self.direction == "PERPENDICULAR":
@@ -1398,33 +1497,39 @@ class SURFCORE_OT_surface_array(bpy.types.Operator):
         from . import is_surface
         obs = _inputs(context)
         from .surftools import _pick_where, surface_world
-        originals, targets = _split(obs, is_surface)
-        if not originals or not targets or not is_surface(targets[-1]):
+        originals, targets = _split(obs, lambda o: is_surface(o) or _cos_of(o) is not None)
+        if not originals or not targets or not (is_surface(targets[-1]) or _cos_of(targets[-1])):
             self.report({'INFO'}, "Surface Array: pick the objects to copy, then the surface(s) near the edge to "
-                                  "follow")
+                                  "follow (or a curve on surface)")
             return {'CANCELLED'}
         opts = _opts(self, SURF_NAMES)
         edges = {}
         for t in targets:
+            if _cos_of(t):                                # a curve on surface: the row itself
+                continue
             code = self.edge
             if code == "AUTO":
                 w = _pick_where.get(t.name)
                 code = nearest_edge(surface_world(t.name), w) if w is not None else "V_START"
             edges[t.name] = code
         opts["edges"] = edges
-        first = edges[targets[0].name]
+        first = edges.get(targets[0].name, "COS")
         if not self.direction_set:                        # Alias: Direction goes across the picked edge
-            self.direction = "V" if EDGES[first][0] == 1 else "U"
+            if first == "COS":
+                self.direction = "PERPENDICULAR"
+            elif first in ISOS:
+                self.direction = "U" if first == "ISO_U" else "V"
+            else:
+                self.direction = "V" if EDGES[first][0] == 1 else "U"
             opts["direction"] = self.direction
         if self.half_gap_2:                               # Alias: Stagger sets Offset to half the primary gap
-            S = surface_world(targets[0].name)
-            along_u, fixed = _edge_iso(S, first)
-            ts, sl, closed = _iso_table(S, along_u, fixed)
-            L = float(sl[-1])
-            lo, hi = _domain(S)[0] if along_u else _domain(S)[1]
-            fa, fb = [float(np.interp(lo + f * (hi - lo), ts, sl)) / L for f in (self.start_1, self.end_1)]
+            cos0 = _cos_of(targets[0])
+            S = surface_world(cos0[0] if cos0 else targets[0].name)
+            row = primary_row(S, first, self.iso_value, cos0[1] if cos0 else None)
+            L = float(row["s"][-1])
+            fa, fb = [row["frac"](f) for f in (self.start_1, self.end_1)]
             st = stations(L, fa, fb, self.specify_1, self.number_1, self.spacing_1, self.specify_1 == "NUMBER",
-                          closed)
+                          row["closed"])
             if len(st) > 1:
                 self.offset_2 = 0.5 * (st[1] - st[0])
             self.half_gap_2 = False

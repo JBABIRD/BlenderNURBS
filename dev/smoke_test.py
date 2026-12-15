@@ -17029,6 +17029,30 @@ def t_arrays():
         check("Surface Array: no copy in a trimmed hole (8), all 9 with Ignore Internal Trim",
               (n1, len(cps)) == (8, 9), f"{n1}, {len(cps)}")
         drop(cps)
+        del tgt["sc_trim"]
+        root.rebuild_display(tgt)
+        # an isoparm as the primary row (Alias: an isoparm picked): V = 0.5 (y = 3), rows both ways to the edges
+        r, cps, P = sa(edge="ISO_V", iso_value=0.5)
+        ys = (0.0, 1.5, 3.0, 4.5, 6.0)
+        iso_ok = r == {'FINISHED'} and near(P, [(x, y) for x in (0, 5, 10) for y in ys])
+        nx_iso = all(np.allclose(np.array(o.matrix_world.to_3x3().normalized().col[0]), xu, atol=1e-6) for o in cps)
+        drop(cps)
+        # a curve on surface as the primary row (picked last instead of the surface): the same row as a curve,
+        # Direction Perpendicular (UV) by default: the same 15 copies, X along the curve
+        import importlib as _il
+        _ce = _il.import_module(M + ".curveedit")
+        cosc = _ce.new_curve(ctx, "SMOKE_arr_cos", (1, [0.0, 0.0, 1.0, 1.0], [(0.0, 3 * k, 0.0), (10 * k, 3 * k, 5 * k)],
+                                                     None))
+        cosc["sc_cos"] = json.dumps({"surface": tgt.name, "uv": [[0.0, 0.5], [1.0, 0.5]]})
+        made.append(cosc)
+        r, cps = run_tool(bpy.ops.surfcore.surface_array, [src, cosc])
+        Pc = sorted((round(float(at(o)[0]), 3), round(float(at(o)[1]), 3)) for o in cps)
+        nx_cos = all(np.allclose(np.array(o.matrix_world.to_3x3().normalized().col[0]), xu, atol=1e-4) for o in cps)
+        cos_ok = r == {'FINISHED'} and near(Pc, [(x, y) for x in (0, 5, 10) for y in ys])
+        drop(cps)
+        check("Surface Array primary row on an isoparm (V 0.5: rows both ways, 15 copies) and on a curve on surface "
+              "(the same 15, Perpendicular in UV; X along the row)", iso_ok and cos_ok and nx_iso and nx_cos,
+              f"{iso_ok} {cos_ok} {nx_iso} {nx_cos} {P[:3]} {Pc[:3]}")
     finally:
         for o in made:
             try:
