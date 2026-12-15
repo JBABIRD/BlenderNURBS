@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 
 use crate::curve::NurbsCurve;
-use crate::iges_read::{project_uv, IgesModel, ImportedCurve, ImportedFace};
+use crate::iges_read::{IgesModel, ImportedCurve, ImportedFace};
 use crate::surface::NurbsSurface;
 use crate::vec3::Vec3;
 use crate::Error;
@@ -444,11 +444,21 @@ impl Model {
                     return vec![pa, pb];
                 };
                 let (d0, d1) = c.domain();
-                let (mut ua, mut ub) = if closed { (d0, d1) } else { (c.closest_param(pa), c.closest_param(pb)) };
-                if closed && !same_sense {
-                    std::mem::swap(&mut ua, &mut ub);
+                // a closed curve (a ring split into edges at vertices off its seam): the edge runs from its start in
+                // the curve's direction (against it when same_sense is false), through the seam where needed
+                let ring = c.point(d0).distance(c.point(d1)) <= 1e-6 * (1.0 + c.point(d0).norm());
+                let ua = c.closest_param(pa);
+                let mut ub = if closed { ua } else { c.closest_param(pb) };
+                let period = d1 - d0;
+                if ring && period > 0.0 {
+                    if same_sense && ub <= ua + 1e-12 * period.max(1.0) {
+                        ub += period;
+                    } else if !same_sense && ub >= ua - 1e-12 * period.max(1.0) {
+                        ub -= period;
+                    }
                 }
-                (0..=n).map(|k| c.point(ua + (ub - ua) * k as f64 / n as f64)).collect()
+                let wrap = |u: f64| if u > d1 { u - period } else if u < d0 { u + period } else { u };
+                (0..=n).map(|k| c.point(wrap(ua + (ub - ua) * k as f64 / n as f64))).collect()
             }
         }
     }
@@ -1208,11 +1218,12 @@ pub fn read_step(text: &str) -> Result<IgesModel, Error> {
             }
         };
         let mut loops: Vec<(bool, Vec<(f64, f64)>)> = Vec::new();
+        let proj = crate::iges_read::Projector::new(&surface);
         for (outer, l) in loops3 {
             let mut uv = Vec::with_capacity(l.len());
             let mut g = None;
             for p in &l {
-                let q = project_uv(&surface, *p, g);
+                let q = proj.project(*p, g);
                 g = Some(q);
                 uv.push(q);
             }
@@ -1233,7 +1244,8 @@ pub fn read_step(text: &str) -> Result<IgesModel, Error> {
         let outer = loops.remove(k).1;
         let mut ordered = vec![outer];
         ordered.extend(loops.into_iter().map(|l| l.1));
-        let ordered = if is_bspline { ordered } else { crate::analytic::seam_loops(&surface, ordered) };
+        // closed surfaces (B-spline tubes as well): loops unwrapped across the seam, full-turn loops paired into bands
+        let ordered = crate::analytic::seam_loops(&surface, ordered);
         let color = colours.get(&id).copied();
         face_ids.push(id);
         faces.push(ImportedFace { label, surface, loops: ordered, natural: false, color, meta: Default::default() });

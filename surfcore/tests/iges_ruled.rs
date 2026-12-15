@@ -304,3 +304,79 @@ fn step_assembly_placements() {
     // an open shell (a surface model) is not a shell
     assert!(m.shells.is_empty());
 }
+
+#[test]
+fn iges_conics_general_and_spline112() {
+    // data_spline.igs (dev/make_iges_spline.py): conics turned and moved out of IGES' standard position, a 112
+    let p = format!("{}/tests/data_spline.igs", env!("CARGO_MANIFEST_DIR"));
+    let m = read_iges(&std::fs::read_to_string(p).unwrap()).unwrap();
+    assert!(m.warnings.is_empty(), "{:?}", m.warnings);
+    let mut names: Vec<&str> = m.curves.iter().map(|c| c.label.as_str()).collect();
+    names.sort();
+    assert_eq!(names, ["ELLROT", "HYPROT", "PARAROT", "SPL112"]);
+    assert_eq!(m.curves.len(), 4);
+    let curve = |n: &str| &m.curves.iter().find(|c| c.label == n).unwrap().curve;
+    // in the conic's own frame: (x', y') = R(-th) (p - centre)
+    let local = |p: Vec3, th: f64, cx: f64, cy: f64| {
+        let (c, s) = (th.to_radians().cos(), th.to_radians().sin());
+        let (x, y) = (p.x - cx, p.y - cy);
+        (c * x + s * y, -s * x + c * y)
+    };
+    let check = |n: &str, f: &dyn Fn(Vec3) -> f64, a: Vec3, b: Vec3| {
+        let c = curve(n);
+        let (t0, t1) = c.domain();
+        for k in 0..=100 {
+            let q = c.point(t0 + (t1 - t0) * k as f64 / 100.0);
+            assert!(f(q) < 1e-9, "{n} off at {k}: {q:?} {}", f(q));
+        }
+        assert!(c.point(t0).distance(a) < 1e-9 && c.point(t1).distance(b) < 1e-9, "{n} ends {:?} {:?}", c.point(t0), c.point(t1));
+    };
+    let fr = |xp: f64, yp: f64, th: f64, cx: f64, cy: f64, z: f64| {
+        let (c, s) = (th.to_radians().cos(), th.to_radians().sin());
+        Vec3::new(cx + c * xp - s * yp, cy + s * xp + c * yp, z)
+    };
+    check("ELLROT", &|q| { let (x, y) = local(q, 30.0, 3.0, 4.0); (x * x / 25.0 + y * y / 4.0 - 1.0).abs() * 5.0 + (q.z - 2.0).abs() },
+          fr(5.0, 0.0, 30.0, 3.0, 4.0, 2.0), fr(0.0, 2.0, 30.0, 3.0, 4.0, 2.0));
+    check("PARAROT", &|q| { let (x, y) = local(q, -40.0, 10.0, -5.0); (y - x * x / 4.0).abs() + q.z.abs() },
+          fr(-2.0, 1.0, -40.0, 10.0, -5.0, 0.0), fr(3.0, 2.25, -40.0, 10.0, -5.0, 0.0));
+    let hx = |y: f64| 2.0 * (1.0 + y * y / 9.0).sqrt();
+    check("HYPROT", &|q| { let (x, y) = local(q, 15.0, -20.0, 0.0); (x * x / 4.0 - y * y / 9.0 - 1.0).abs() + q.z.abs() + if x > 0.0 { 0.0 } else { 1.0 } },
+          fr(hx(-3.0), -3.0, 15.0, -20.0, 0.0, 0.0), fr(hx(6.0), 6.0, 15.0, -20.0, 0.0, 0.0));
+    // the 112: its polynomials at the file's parameter
+    let c = curve("SPL112");
+    assert_eq!(c.domain(), (0.0, 5.0));
+    let seg = |u: f64| {
+        if u <= 2.0 {
+            Vec3::new(1.0 + u, u * u, 0.5 * u * u * u)
+        } else {
+            let s = u - 2.0;
+            Vec3::new(3.0 + s + 0.1 * s * s * s, 4.0 + 4.0 * s + s * s, 4.0 + 6.0 * s + 3.0 * s * s - 0.2 * s * s * s)
+        }
+    };
+    for k in 0..=50 {
+        let u = 5.0 * k as f64 / 50.0;
+        assert!(c.point(u).distance(seg(u)) < 1e-12, "112 at {u}: {:?} {:?}", c.point(u), seg(u));
+    }
+}
+
+#[test]
+fn step_rings_split_off_the_seam() {
+    // data_ring.stp: closed B-spline rings split into two edges at a vertex off their parameter seam (as in a real
+    // car file: the edges came out as the short way back, and the face's loop had no area); one face runs them with
+    // the curve, one against it
+    let m = surfcore::step_read::read_step(include_str!("data_ring.stp")).unwrap();
+    assert!(m.warnings.is_empty(), "{:?}", m.warnings);
+    // BAND: the rings as two full-turn loops, paired into one band loop
+    assert_eq!(m.faces.len(), 3);
+    assert_eq!(m.faces[2].loops.len(), 1);
+    for f in &m.faces {
+        let l = &f.loops[0];
+        let mut a = 0.0;
+        for k in 0..l.len() {
+            let (p, q) = (l[k], l[(k + 1) % l.len()]);
+            a += p.0 * q.1 - q.0 * p.1;
+        }
+        // the whole band: u 0..4, v 0..1
+        assert!((a.abs() / 2.0 - 4.0).abs() < 1e-6, "{}: loop area {}", f.label, a / 2.0);
+    }
+}

@@ -277,6 +277,7 @@ impl Reader {
             514 => 2 + n(1).checked_mul(2)?,
             186 => 4 + n(3).checked_mul(2)?,
             402 | 102 => 2 + n(1),
+            112 => n(4).checked_mul(13)?.checked_add(18)?,
             110 => 7,
             100 => 8,
             104 => 12,
@@ -459,6 +460,7 @@ impl Reader {
         let p = self.p(de).ok_or_else(|| Error::Invalid(format!("entity {de} missing")))?;
         let xf = if model_space { self.transform(de, 0) } else { Xf::ident() };
         match self.etype(de) {
+            112 => Ok(vec![spline112(p, &xf)?]),
             126 => {
                 let k = cnt(pget(p, 1));
                 let m = cnt(pget(p, 2));
@@ -899,20 +901,70 @@ impl Reader {
     fn conic(&self, de: usize, xf: Xf) -> Result<(NurbsCurve, Option<(f64, f64, usize)>), Error> {
         let p = self.p(de).ok_or_else(|| Error::Invalid(format!("entity {de} missing")))?;
         let [a, b, c, d, e, f, zt, x1, y1, x2, y2]: [f64; 11] = std::array::from_fn(|i| num(pget(p, i + 1)));
-        let bad = |why: &str| Error::Invalid(format!("conic {de}: {why}"));
         if ![a, b, c, d, e, f, x1, y1, x2, y2, zt].iter().all(|v| v.is_finite()) {
             return Err(bad_params());
         }
         let scale = [a, b, c, d, e, f].iter().fold(0.0f64, |m, v| m.max(v.abs()));
         if scale == 0.0 {
-            return Err(bad("no coefficients"));
+            return Err(Error::Invalid(format!("conic {de}: no coefficients")));
         }
         let tiny = |v: f64| v.abs() <= 1e-12 * scale;
-        let place = |x: f64, y: f64| xf.apply(Vec3::new(x, y, zt));
-        let disc = b * b - 4.0 * a * c;
-        if !tiny(b) || !tiny(d) && !tiny(a) || !tiny(e) && !tiny(c) {
-            return Err(bad("not in standard position (IGES: centred on the origin, axes along x and y)"));
+        if tiny(b) && (tiny(d) || tiny(a)) && (tiny(e) || tiny(c)) {
+            return conic_std(de, [a, b, c, d, e, f], (x1, y1), (x2, y2), &|x: f64, y: f64| xf.apply(Vec3::new(x, y, zt)));
         }
+        // not in standard position (IGES asks for it; some writers do not): turned by theta so that B is 0, then
+        // moved so that D and E are 0 where A and C are not (a parabola keeps the one of its axis); the curve is
+        // built there and placed back
+        let th = 0.5 * b.atan2(a - c);
+        let (cs, sn) = (th.cos(), th.sin());
+        let a1 = a * cs * cs + b * cs * sn + c * sn * sn;
+        let c1 = a * sn * sn - b * cs * sn + c * cs * cs;
+        let d1 = d * cs + e * sn;
+        let e1 = -d * sn + e * cs;
+        let tiny1 = |v: f64| v.abs() <= 1e-12 * scale;
+        let (mut tx, mut ty, mut f1) = (0.0, 0.0, f);
+        if !tiny1(a1) {
+            tx = -d1 / (2.0 * a1);
+            f1 -= d1 * d1 / (4.0 * a1);
+        }
+        if !tiny1(c1) {
+            ty = -e1 / (2.0 * c1);
+            f1 -= e1 * e1 / (4.0 * c1);
+        }
+        let (mut d2, mut e2) = (if tiny1(a1) { d1 } else { 0.0 }, if tiny1(c1) { e1 } else { 0.0 });
+        // a parabola: its vertex at the origin (the constant moved along the axis)
+        if tiny1(a1) && !tiny1(d2) && !tiny1(f1) {
+            tx = -f1 / d2;
+            f1 = 0.0;
+        } else if tiny1(c1) && !tiny1(e2) && !tiny1(f1) {
+            ty = -f1 / e2;
+            f1 = 0.0;
+        }
+        if tiny1(d2) {
+            d2 = 0.0;
+        }
+        if tiny1(e2) {
+            e2 = 0.0;
+        }
+        // file (x, y) -> standard (x'', y''): turned back by theta, then moved by -(tx, ty)
+        let to_std = |x: f64, y: f64| (cs * x + sn * y - tx, -sn * x + cs * y - ty);
+        let place = move |x: f64, y: f64| {
+            let (u, v) = (x + tx, y + ty);
+            xf.apply(Vec3::new(cs * u - sn * v, sn * u + cs * v, zt))
+        };
+        conic_std(de, [a1, 0.0, c1, d2, e2, f1], to_std(x1, y1), to_std(x2, y2), &place)
+    }
+}
+
+/// A conic in IGES' standard position (see Reader::conic), placed by `place` (standard x, y -> model space).
+fn conic_std(de: usize, coef: [f64; 6], s: (f64, f64), t: (f64, f64), place: &dyn Fn(f64, f64) -> Vec3) -> Result<(NurbsCurve, Option<(f64, f64, usize)>), Error> {
+    let [a, b, c, d, e, f] = coef;
+    let ((x1, y1), (x2, y2)) = (s, t);
+    let bad = |why: &str| Error::Invalid(format!("conic {de}: {why}"));
+    let scale = [a, b, c, d, e, f].iter().fold(0.0f64, |m, v| m.max(v.abs()));
+    let tiny = |v: f64| v.abs() <= 1e-12 * scale;
+    let disc = b * b - 4.0 * a * c;
+    {
         if disc < 0.0 && tiny(d) && tiny(e) {
             // ellipse x^2/a^2 + y^2/b^2 = 1
             let (ra, rb) = ((-f / a).sqrt(), (-f / c).sqrt());
@@ -991,6 +1043,9 @@ impl Reader {
         let rational = w.iter().any(|x| (x - 1.0).abs() > 1e-12);
         Ok((NurbsCurve::new(2, knots, pts, if rational { Some(w) } else { None })?, None))
     }
+}
+
+impl Reader {
 
     /// A curve as one exact NURBS in its entity's model space, with the map from its IGES parameter to the
     /// NURBS parameter and its IGES parameter range: lines (110), circular arcs (100: the angle) and
@@ -1435,6 +1490,41 @@ impl Reader {
     }
 }
 
+/// IGES 112 parametric spline curve: N cubic polynomial segments on breakpoints T(1) .. T(N+1); segment i is
+/// X(u) = AX + BX s + CX s^2 + DX s^3 with s = u - T(i) (Y and Z alike; the 12 coefficients per segment in the order
+/// AX BX CX DX AY .. DZ). Exact as a degree 3 NURBS of Bezier pieces (knots at the breakpoints, the file's
+/// parameter kept).
+fn spline112(p: &[String], xf: &Xf) -> Result<NurbsCurve, Error> {
+    let n = cnt(pget(p, 4));
+    if n == 0 || n > 1_000_000 || p.len() < 6 + n + 12 * n {
+        return Err(bad_params());
+    }
+    let t: Vec<f64> = (0..=n).map(|j| num(pget(p, 5 + j))).collect();
+    let base = 6 + n;
+    let mut pts = Vec::with_capacity(3 * n + 1);
+    let mut knots = vec![t[0]; 4];
+    for i in 0..n {
+        let h = t[i + 1] - t[i];
+        if !(h > 0.0 && h.is_finite()) {
+            return Err(Error::Invalid("parametric spline with breakpoints not increasing".into()));
+        }
+        let co = |k: usize| num(pget(p, base + 12 * i + k));
+        // power basis in t = s / h on 0..1 to Bezier
+        let bez = |o: usize| {
+            let (a, b, c, d) = (co(o), co(o + 1) * h, co(o + 2) * h * h, co(o + 3) * h * h * h);
+            [a, a + b / 3.0, a + 2.0 * b / 3.0 + c / 3.0, a + b + c + d]
+        };
+        let (bx, by, bz) = (bez(0), bez(4), bez(8));
+        let q: Vec<Vec3> = (0..4).map(|k| xf.apply(Vec3::new(bx[k], by[k], bz[k]))).collect();
+        if i == 0 {
+            pts.push(q[0]);
+        }
+        pts.extend_from_slice(&q[1..]);
+        knots.extend(if i + 1 == n { vec![t[n]; 4] } else { vec![t[i + 1]; 3] });
+    }
+    NurbsCurve::new(3, knots, pts, None)
+}
+
 fn push_unique(v: &mut Vec<(f64, f64)>, p: (f64, f64)) {
     if let Some(l) = v.last() {
         if (l.0 - p.0).abs() < 1e-14 && (l.1 - p.1).abs() < 1e-14 {
@@ -1463,14 +1553,14 @@ fn trim_curve_domain(c: &NurbsCurve, v0: f64, v1: f64) -> NurbsCurve {
 
 /// Points projected onto one surface in a row: each from the previous one's (u, v), and from the nearest
 /// point of a 25 x 25 grid (computed once) for the first one or when Newton ends away from the point.
-struct Projector<'a> {
+pub(crate) struct Projector<'a> {
     s: &'a NurbsSurface,
     grid: std::cell::OnceCell<Vec<(f64, f64, Vec3)>>,
     tol: f64,
 }
 
 impl<'a> Projector<'a> {
-    fn new(s: &'a NurbsSurface) -> Self {
+    pub(crate) fn new(s: &'a NurbsSurface) -> Self {
         let (lo, hi) = s.points.iter().fold((Vec3::new(f64::MAX, f64::MAX, f64::MAX), Vec3::new(f64::MIN, f64::MIN, f64::MIN)), |(a, b), p| {
             (Vec3::new(a.x.min(p.x), a.y.min(p.y), a.z.min(p.z)), Vec3::new(b.x.max(p.x), b.y.max(p.y), b.z.max(p.z)))
         });
@@ -1481,11 +1571,14 @@ impl<'a> Projector<'a> {
         let g = self.grid.get_or_init(|| {
             let (u0, u1) = self.s.domain_u();
             let (v0, v1) = self.s.domain_v();
-            let mut g = Vec::with_capacity(625);
-            for i in 0..=24 {
-                for j in 0..=24 {
-                    let uu = u0 + (u1 - u0) * i as f64 / 24.0;
-                    let vv = v0 + (v1 - v0) * j as f64 / 24.0;
+            // at least 24 steps, and two per CV (long strips of many spans: a coarse grid let Newton end on an
+            // edge, and a whole STEP face loop with it)
+            let (nu, nv) = ((2 * self.s.count_u).clamp(24, 400), (2 * self.s.count_v).clamp(24, 400));
+            let mut g = Vec::with_capacity((nu + 1) * (nv + 1));
+            for i in 0..=nu {
+                for j in 0..=nv {
+                    let uu = u0 + (u1 - u0) * i as f64 / nu as f64;
+                    let vv = v0 + (v1 - v0) * j as f64 / nv as f64;
                     g.push((uu, vv, self.s.point(uu, vv)));
                 }
             }
@@ -1500,7 +1593,7 @@ impl<'a> Projector<'a> {
         }
         (best.0, best.1)
     }
-    fn project(&self, q: Vec3, guess: Option<(f64, f64)>) -> (f64, f64) {
+    pub(crate) fn project(&self, q: Vec3, guess: Option<(f64, f64)>) -> (f64, f64) {
         if let Some(g) = guess {
             let uv = project_uv(self.s, q, Some(g));
             if self.s.point(uv.0, uv.1).distance(q) <= self.tol {
@@ -1943,12 +2036,16 @@ pub fn read_iges(text: &str) -> Result<IgesModel, Error> {
                 }
                 Err(e) => rd.warnings.push(format!("curve {de}: {e}")),
             }
-        } else if d.etype == 126 || d.etype == 110 {
-            if let Ok(mut pcs) = rd.curve_pieces(de, true, 0) {
-                if let Some(c) = pcs.pop() {
-                    let label = rd.name(de).unwrap_or_else(|| format!("crv{de}"));
-                    curves.push(ImportedCurve { label, curve: c, meta: rd.meta(de) });
+        } else if matches!(d.etype, 126 | 110 | 112) {
+            match rd.curve_pieces(de, true, 0) {
+                Ok(mut pcs) => {
+                    if let Some(c) = pcs.pop() {
+                        let label = rd.name(de).unwrap_or_else(|| format!("crv{de}"));
+                        curves.push(ImportedCurve { label, curve: c, meta: rd.meta(de) });
+                    }
                 }
+                Err(e) if d.etype == 112 => rd.warnings.push(format!("curve {de}: {e}")),
+                Err(_) => {}
             }
         }
     }
