@@ -32,11 +32,11 @@ _state = {"targets": None, "orig": None, "axis": None, "lo": None, "hi": None, "
           "running": False, "note": "", "radius": 1.0}
 
 
-def setup(targets, orig, axis, lo, hi, crv, a0, a1, handles):
+def setup(targets, orig, axis, lo, hi, crv, a0, a1, handles, fits=None):
     """Remember a Twist Rig run: target names, their world points before it, the axis (X / Y / Z with the bounding
     box, or the world axis curve), the angles (radians) and the handles [(position, radians)]."""
     from .rigs import _curve_frames
-    _state.update(targets=list(targets), orig=[np.array(p, dtype=float) for p in orig], axis=axis,
+    _state.update(targets=list(targets), orig=[np.array(p, dtype=float) for p in orig], axis=axis, fits=fits,
                   lo=np.array(lo, dtype=float), hi=np.array(hi, dtype=float), crv=crv,
                   frames=_curve_frames(crv) if crv is not None else None,
                   a0=float(a0), a1=float(a1), handles=[(float(t), float(a)) for t, a in handles], sel=None,
@@ -133,13 +133,17 @@ def axis_position(region, rv3d, mouse):
 
 # --------------------------------------------------------------------------- applying a change
 
-def twisted(i):
-    """Target i's points twisted with the current angles and handles."""
+def twist_fn(X):
+    """Points X twisted with the current angles and handles."""
     from .rigs import twist_about_curve, twist_points
     if _state["crv"] is not None:
-        return twist_about_curve(_state["orig"][i], _state["crv"], _state["a0"], _state["a1"], _state["handles"])
-    return twist_points(_state["orig"][i], _state["axis"], _state["lo"], _state["hi"], _state["a0"], _state["a1"],
-                        _state["handles"])
+        return twist_about_curve(X, _state["crv"], _state["a0"], _state["a1"], _state["handles"])
+    return twist_points(X, _state["axis"], _state["lo"], _state["hi"], _state["a0"], _state["a1"], _state["handles"])
+
+
+def twisted(i):
+    """Target i's points twisted with the current angles and handles."""
+    return twist_fn(_state["orig"][i])
 
 
 def handles_text():
@@ -148,11 +152,16 @@ def handles_text():
 
 def apply(context, write_options=True):
     """Twist the targets again with the current angles; write the operator's options."""
-    from .rigs import _write
-    for i, name in enumerate(_state["targets"]):
-        ob = bpy.data.objects.get(name)
-        if ob is not None:
-            _write(ob, twisted(i))
+    from .rigs import move_targets
+    obs = [bpy.data.objects.get(n) for n in _state["targets"]]
+    keep = [i for i, o in enumerate(obs) if o is not None]
+    fits = _state.get("fits")
+    if fits is None:                         # the CVs only: from their points before the Twist Rig
+        for i in keep:
+            from .rigs import _write
+            _write(obs[i], twisted(i))
+    else:                                    # refitted from the refined targets before the Twist Rig
+        move_targets([obs[i] for i in keep], twist_fn, [fits[i] for i in keep])
     if write_options:
         ops = context.window_manager.operators
         if ops and ops[-1].bl_idname == "SURFCORE_OT_twist_rig":

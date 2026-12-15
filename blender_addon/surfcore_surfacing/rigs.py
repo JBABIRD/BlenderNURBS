@@ -20,7 +20,7 @@ import math
 
 import bpy
 import numpy as np
-from bpy.props import BoolProperty, EnumProperty, FloatProperty
+from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty
 
 AXES = [("X", "X", ""), ("Y", "Y", ""), ("Z", "Z", "")]
 
@@ -224,6 +224,51 @@ def _chain_set(context, bend):
 class _Rig:
     axis: EnumProperty(name="Axis", items=AXES, default="X",
                        description="Alias: the X, Y or Z axis through the middle of the targets' bounding box")
+    min_degree_u: IntProperty(name="Minimum Degree U", default=3, min=1, max=9,
+                              description="Alias' NURBS Control: targets of lower degree are raised to it (exact) and "
+                                          "refitted through their moved points; all four minimums 1: only the CVs "
+                                          "move (Alias' default is not known)")
+    min_degree_v: IntProperty(name="Minimum Degree V", default=3, min=1, max=9)
+    min_spans_u: IntProperty(name="Minimum Spans U", default=4, min=1, max=64,
+                             description="Alias' NURBS Control: the targets' spans are split (at the widest) until "
+                                         "there are this many (Alias' default is not known)")
+    min_spans_v: IntProperty(name="Minimum Spans V", default=4, min=1, max=64)
+
+    def _fit(self):
+        """(min degree, min spans), or None for the CVs-only mode (all four 1)."""
+        md, ms = (self.min_degree_u, self.min_degree_v), (self.min_spans_u, self.min_spans_v)
+        return None if md == (1, 1) and ms == (1, 1) else (md, ms)
+
+
+def refined(obs, fit):
+    """[(kind, world tuple)] of the targets raised and split to the minimums (written back: the shapes stay)."""
+    import sys
+    from .conformrig import refine_curve, refine_surface
+    from .latticerig import _tuple_of, _write_tuple
+    sc = sys.modules[__package__].sc
+    out = []
+    for o in obs:
+        kind, T = _tuple_of(o)
+        T = refine_surface(sc, tuple(T), *fit) if kind == "S" else refine_curve(sc, tuple(T), fit[0][0], fit[1][0])
+        _write_tuple(o, kind, T)
+        out.append((kind, T))
+    return out
+
+
+def move_targets(obs, fn, fits=None):
+    """Move the targets by the point map fn: their CVs (fits None), or refitted through their moved Greville points
+    (fits: their refined (kind, tuple) from refined())."""
+    if fits is None:
+        for o in obs:
+            _write(o, fn(_world_points(o)))
+        return
+    import sys
+    from .conformrig import mapped_curve, mapped_surface
+    from .latticerig import _write_tuple
+    sc = sys.modules[__package__].sc
+    for o, (kind, T) in zip(obs, fits):
+        C = mapped_surface(sc, T, fn) if kind == "S" else mapped_curve(sc, T, fn)
+        _write_tuple(o, kind, T, C)
 
 
 class SURFCORE_OT_twist_rig(_Rig, bpy.types.Operator):
@@ -266,16 +311,18 @@ class SURFCORE_OT_twist_rig(_Rig, bpy.types.Operator):
             self.report({'WARNING'}, f"Twist Rig: {e}")
             return {'CANCELLED'}
         lo, hi = bbox(obs)
+        fit = self._fit()
+        fits = refined(obs, fit) if fit else None
         orig = [_world_points(o) for o in obs]
-        for o in obs:
-            if about is not None:
-                _write(o, twist_about_curve(_world_points(o), crv, self.start_angle, self.end_angle, hd))
-            else:
-                _write(o, twist_points(_world_points(o), self.axis, lo, hi, self.start_angle, self.end_angle, hd))
+        if about is not None:
+            fn = lambda X: twist_about_curve(X, crv, self.start_angle, self.end_angle, hd)
+        else:
+            fn = lambda X: twist_points(X, self.axis, lo, hi, self.start_angle, self.end_angle, hd)
+        move_targets(obs, fn, fits)
         if self.options.is_invoke or self.options.is_repeat:     # Alias: the twist handles in the view
             from . import twistman
             twistman.setup([o.name for o in obs], orig, self.axis, lo, hi, crv if about is not None else None,
-                           self.start_angle, self.end_angle, hd)
+                           self.start_angle, self.end_angle, hd, fits=fits)
             twistman.start_later()
         self.report({'INFO'}, f"Twist Rig: {len(obs)} object(s) twisted about "
                               f"{about.name if about is not None else self.axis}, "
@@ -309,8 +356,9 @@ class SURFCORE_OT_bend_rig(_Rig, bpy.types.Operator):
         lo, hi = bbox(obs)
         crv, n_bend = bend_path(context, bend) if self.sequence else (world(bend), 1)
         obs = [o for o in obs if not (self.sequence and is_sc_curve(o) and o in _chain_set(context, bend))]
-        for o in obs:
-            _write(o, bend_points(_world_points(o), self.axis, lo, hi, crv, self.fit_length))
+        fit = self._fit()
+        move_targets(obs, lambda X: bend_points(X, self.axis, lo, hi, crv, self.fit_length),
+                     refined(obs, fit) if fit else None)
         self.report({'INFO'}, f"Bend Rig: {len(obs)} object(s) bent onto {bend.name}"
                               + (f" and {n_bend - 1} curve(s) joined to it" if n_bend > 1 else ""))
         return {'FINISHED'}
