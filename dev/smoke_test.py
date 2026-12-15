@@ -4879,21 +4879,22 @@ def t_drag_keypoints_alias():
 
 def t_dynamic_measurement():
     """Dynamic Measurement as Alias 2027.1 (crosshair, then a ruler): the ruler between points 30 / 40 mm apart reads
-    "50.00 mm"; the graduation is a power of ten mm at least 50 px apart (100 mm at 2.8 and 1.52 px/mm, as Alias);
+    "50.000 mm" (five significant digits as Alias' 29.485 / 142.84 mm); the graduation is a power of ten mm at least 50 px apart (100 mm at 2.8 and 1.52 px/mm, as Alias);
     the middle button keeps the first point's screen height, the right button its x."""
     dm = sys.modules[M + ".dynmeasure"]
     from mathutils import Vector as V
     mm = 1.0 / k
     t = dm.ruler_label(V((0, 0, 0)), V((30 * k, 40 * k, 0)), mm)
+    t2 = (dm.ruler_label(V((0, 0, 0)), V((142.8449 * k, 0, 0)), mm), dm.ruler_label(V((0, 0, 0)), V((12.8051 * k, 0, 0)), mm))
     s = dm.label(V((0, 0, 0)), V((30 * k, 40 * k, 0)), mm)
     steps = (dm.step_mm(2.8), dm.step_mm(1.52), dm.step_mm(0.2), dm.step_mm(30.0))
     c = (dm.constrained((10, 20), (50, 70), 'LEFTMOUSE'), dm.constrained((10, 20), (50, 70), 'MIDDLEMOUSE'),
          dm.constrained((10, 20), (50, 70), 'RIGHTMOUSE'))
-    check("Dynamic Measurement as Alias: ruler 30 / 40 mm reads 50.00 mm, graduation 100 mm at 2.8 / 1.52 px/mm, "
+    check("Dynamic Measurement as Alias: ruler 30 / 40 mm reads 50.000 mm (142.84 / 12.805: five digits), graduation 100 mm at 2.8 / 1.52 px/mm, "
           "middle button horizontal, right vertical",
-          t == "50.00 mm" and "dx 30.00" in s and steps == (100.0, 100.0, 1000.0, 10.0)
+          t == "50.000 mm" and t2 == ("142.84 mm", "12.805 mm") and "dx 30.00" in s and steps == (100.0, 100.0, 1000.0, 10.0)
           and c == ((50, 70), (50, 20), (10, 70)) and hasattr(bpy.ops.surfcore, "dynamic_measurement"),
-          f"{t} | {s} | {steps} | {c}")
+          f"{t} {t2} | {s} | {steps} | {c}")
 
 
 def t_mesh_surface_deviation():
@@ -9673,7 +9674,7 @@ def t_refit_surfaces_options():
 
 def t_fit_scan_options():
     """Fit Scan's Projection Direction, Deviation Check, Show Original and Auto Update (Alias 2027 help, Fit Scan
-    page; prefs mo_fit_scan_direction 4 = Window Normal, deviations / auto_recalc off): a flat bicubic patch and scan
+    page; prefs mo_fit_scan_direction 4 = Surface Normal, deviations / auto_recalc off): a flat bicubic patch and scan
     points on the dome z = 20 - ((x-50)^2 + (y-50)^2) / 250 (mm) above it. Along Z every point projects onto the
     patch and the fit follows the dome; along X the lines run parallel to the patch and miss it (nothing to fit)."""
     n = 4
@@ -17339,7 +17340,7 @@ def t_refit_surfaces_alias():
     (60 x 40 mm) under Alias' own mesh of a cosine bump (NURBS to Mesh of a 12 x 8-span surface: a 48 x 32 grid of
     surface points, quads split along the b-d diagonal). Defaults (Surface Normal, Minimum Degree 1, Smooth off, Keep
     Originals off): the boundary CVs stay where they were, the four inner CVs match Alias' within 0.15 mm (measured
-    0.112: Alias' sampling not found exactly)."""
+    0.112: Alias' sampling not found exactly). Refit Direction Z Axis: only z changes, inner CVs within 0.06 mm (0.049)."""
     def kvec(n):
         return [0.0] * 3 + [float(t) for t in range(n + 1)] + [float(n)] * 3
 
@@ -17383,6 +17384,37 @@ def t_refit_surfaces_alias():
         check("Refit Surfaces as Alias: boundary CVs kept, inner CVs within 0.15 mm of Alias' (one pass, surface "
               "samples to their closest mesh points)", r == {'FINISHED'} and W[:2] == (3, 3) and W[4:6] == (4, 4)
               and edge < 1e-4 and mid < 0.15, (r, W[:2], W[4:6], edge, mid))
+        B = root.create_cage("SMOKE_rfa_platez", (3, 3, kn, kn, 4, 4, pts, None), [ctx.collection])
+        root.rebuild_display(B)
+        try:
+            pick([B, scan])
+            rz = bpy.ops.surfcore.refit_surfaces('EXEC_DEFAULT', direction="Z")
+            Pz = np.array(root.surface_tuple(B, world=True)[6]) / k - np.array([0.0, oy, 0.0])
+            plate = np.array(pts) / k - np.array([0.0, oy, 0.0])
+            xy = float(np.abs(Pz[:, :2] - plate[:, :2]).max())
+            zb = float(np.abs(np.delete(Pz[:, 2], inner)).max())
+            zi = float(np.abs(Pz[inner, 2] - np.array([9.65972, 9.57509, 9.57509, 9.65972])).max())
+            check("Refit Surfaces Z Axis as Alias: CVs move only in z, boundary kept, inner within 0.06 mm of Alias' "
+                  "(9.660 / 9.575)", rz == {'FINISHED'} and xy < 1e-6 and zb < 1e-6 and zi < 0.06, (rz, xy, zb, zi))
+        finally:
+            for o in list(B.children):
+                bpy.data.objects.remove(o)
+            bpy.data.objects.remove(B)
+        got = []
+        for f, want in ((0.2, 6.52520), (0.5, 1.78233)):
+            C = root.create_cage("SMOKE_rfa_plates", (3, 3, kn, kn, 4, 4, pts, None), [ctx.collection])
+            root.rebuild_display(C)
+            try:
+                pick([C, scan])
+                bpy.ops.surfcore.refit_surfaces('EXEC_DEFAULT', direction="Z", smooth=True, smooth_factor=f)
+                Pc = np.array(root.surface_tuple(C, world=True)[6]) / k
+                got.append((f, float(Pc[inner, 2].mean()), want))
+            finally:
+                for o in list(C.children):
+                    bpy.data.objects.remove(o)
+                bpy.data.objects.remove(C)
+        check("Refit Surfaces Smooth as Alias (Z Axis): Smooth Factor 0.2 / 0.5 give Alias' inner CVs within 0.05 mm "
+              "(6.525 / 1.782)", all(abs(g - w) < 0.05 for _f, g, w in got), got)
     finally:
         for o in list(A.children):
             bpy.data.objects.remove(o)

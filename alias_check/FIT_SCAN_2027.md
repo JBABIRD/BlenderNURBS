@@ -1,0 +1,51 @@
+# Fit Scan in Alias 2027.1 (looked at 2026-12-15, rule not found)
+
+Tool: Surface Edit > Fit Scan (command `NewFitScan`), default options (prefs `mo_fit_scan_*`: direction 4 = Surface
+Normal, match_surface 1, keep_originals 1, create_metadata 1, smoothness 0, proximity 0, auto_recalc 0). Prompts:
+"Select surface to fit, or enter a position on scan data using a snap mode." (Accept), "Select scan data for
+reference.", Build, then Update.
+
+## The option window (opened with its command, painted once the mouse moved over it)
+
+- Projection direction: X Axis, Y Axis, Z Axis, Window Normal, Surface Normal. After Reset it shows Surface
+  Normal, so the pref value 4 counts from 0 and the default is Surface Normal, not Window Normal (Surfcore had
+  Window Normal from 0.345.0 to 0.393.0).
+- Proximity limit 0. Match Surface off after Reset (the prefs file says 1). Explicit Control Options U / V degree
+  5, U / V spans 1, but picking a surface copies its degrees and spans into them (3, 3, 1, 1 for the plate).
+- Control Options: Auto Update off, Deviation Check off, Create Metadata off after Reset (the prefs file says 1),
+  Show original on. No Keep Originals: the fit is always a new surface (`fitscan`, `fitscan#2`).
+- Buttons: Reset (asks first: it exits the tool, clears the picks and restarts it), Update, Undo All, Next.
+
+## Set-up (mm)
+
+As in REFIT_SURFACES_2027.md:
+- Plate `fs_plate`: flat bicubic 1 x 1 span, CVs x = -30, -10, 10, 30 / y = -20, -20/3, 20/3, 20, z = 0.
+- Mesh `rf_scan`: Alias' own tessellation of the cosine bump z = 6 cos(pi x / 60) cos(pi y / 40), 49 x 33 vertices.
+- Perspective camera: eye (0, -90, 70), view point (0, 0, 0).
+
+## Alias' result (Surface Normal, explicit 3 x 3 / 1 x 1): a new surface `fitscan`, 3 x 3 degrees, 1 x 1 span
+
+z of the CVs (x, y stay within 0.0005 mm of the plate's):
+
+```
+row 0: -0.14909  0.11898 -0.08806 -0.05190
+row 1:  0.01756  9.83740  9.15492 -0.16929
+row 2: -0.08908  9.28406  9.86196  0.05677
+row 3: -0.06033 -0.04513  0.08804 -0.14809
+```
+
+- Every CV moves, the boundary ones included, but only along the original surface's normal (here z). Surfcore
+  moves CVs in 3D.
+- The result is nearly symmetric under a 180 degree turn and not under a mirror. (1,1) and (2,2) are about 9.85,
+  (1,2) and (2,1) about 9.2, the corners -0.15 / -0.05.
+- The run used Surface Normal (the window shows the settings of that session). A second run on a fresh plate
+  (`fitscan#2`) gave the same CVs to the last digit, so the result is deterministic.
+
+## Tried, none matches (largest CV difference)
+
+- z-only least squares over all vertices, parameters straight down: 0.89 mm, symmetric. Alias' result is lower
+  (inner about 9.5 against 10.05) and uneven.
+- Triangle centroids, with and without area weights: 0.95 mm.
+- Every n-th vertex in Alias' own order (n = 1 ... 40): best 0.77 mm (n = 3).
+
+An iterative solver stopped early, or some other subsampling, would explain the unevenness; not pursued.

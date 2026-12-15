@@ -41,7 +41,41 @@ Degrees and spans kept (3, 3, 1 x 1). Largest mesh-to-surface distance 0.674 mm.
 - Sample count: not found exactly. 7 ... 64 samples per side give 0.09 ... 0.24 mm CV differences, with no clear
   optimum. Surfcore uses 16 per span: 0.112 mm.
 
+## Refit Direction Z Axis
+
+The option window shows Refit Direction Surface Normal / X Axis / Y Axis / Z Axis, default Surface Normal. Opened
+by its command (`RefitSurfacesControlBox`) it draws blank until the mouse moves over it. A fresh flat plate
+`rz_plate` refit along Z Axis:
+
+```
+inner CVs (x, y unchanged): (1,1) 9.65972  (1,2) 9.57509  (2,1) 9.57509  (2,2) 9.65972
+boundary CVs unchanged
+```
+
+The rule is the same as for Surface Normal, with each sample paired with the mesh point straight above it.
+- 16 samples per span (Surfcore): all four inner CVs 9.6236, within 0.049 mm. 48 samples: 9.6166, which is
+  Alias' mean.
+- Alias' 0.085 mm spread between the diagonals comes from samples inside the triangles (b-d diagonals). Counts
+  that put every sample on a mesh vertex give equal CVs.
+
+## Smooth (Z Axis, fresh flat plates)
+
+Smooth on, Smooth Factor f; inner CVs (x, y unchanged, boundary kept), mean of the four:
+
+```
+f    0 (off)  0.1      0.2      0.5      1.0
+z    9.617    8.6702   6.5252   1.7823   0.26224
+```
+
+- The diagonal spread (0.085 mm without Smooth) shrinks to 0.005 mm at 0.1 and 4e-4 at 0.2.
+- Changing the factor while the result is shown re-runs the refit from the original (same CVs as a fresh run).
+- With four free CVs that move together, every fairness form acts on the same single mode, so the form of Alias'
+  term is not found. The implied weight is not a power law, not an exponential and not f / (1 - f).
+- Surfcore interpolates its second-difference weight in log-log through these points (0.433, 1.871, 17.33, 140.7
+  on its scale, 16 samples per span): Alias' values at 0.2 and 0.5 come back.
+- Not checked: Smooth on other shapes, with more CVs free.
+
 ## Not compared
 
-Refit Direction X / Y / Z, Smooth, Minimum Degree above the surface's degree, several surfaces at once, trimmed
+Refit Direction X / Y, Smooth on other shapes, Minimum Degree above the surface's degree, several surfaces at once, trimmed
 surfaces. The option box opened by its command (`RefitSurfacesControlBox`) drew blank.

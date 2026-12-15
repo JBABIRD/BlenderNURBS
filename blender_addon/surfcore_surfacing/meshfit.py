@@ -915,13 +915,13 @@ class SURFCORE_OT_fit_scan(bpy.types.Operator):
     smoothing: FloatProperty(name="Fairness", default=1e-4, min=0.0, max=1.0, precision=5)
     keep_edges: BoolProperty(name="Keep Edges", default=False, description="The edge CVs stay (for neighbours)")
     max_points: IntProperty(name="Points used (at most)", default=4000, min=100, max=100000)
-    projection: EnumProperty(name="Projection Direction", default="WINDOW", items=[
-        ("Z", "Z Axis", "Scan points fitted along the world Z axis"),
-        ("Y", "Y Axis", "Scan points fitted along the world Y axis"),
+    projection: EnumProperty(name="Projection Direction", default="NORMAL", items=[
         ("X", "X Axis", "Scan points fitted along the world X axis"),
-        ("NORMAL", "Surface Normal", "Scan points fitted along the surface normal (their closest points)"),
-        ("WINDOW", "Window Normal", "Scan points fitted along the view direction (Alias' default, pref "
-                                    "mo_fit_scan_direction 4); without a view: Surface Normal")])
+        ("Y", "Y Axis", "Scan points fitted along the world Y axis"),
+        ("Z", "Z Axis", "Scan points fitted along the world Z axis"),
+        ("WINDOW", "Window Normal", "Scan points fitted along the view direction; without a view: Surface Normal"),
+        ("NORMAL", "Surface Normal", "Scan points fitted along the surface normal (their closest points; Alias' "
+                                     "default: pref mo_fit_scan_direction 4, the fifth item of its list)")])
     deviation_check: BoolProperty(name="Deviation Check", default=False,
                                   description="A locator at the largest distance between the scan and the fitted "
                                               "surface (Alias' pref mo_fit_scan_deviations: off)")
@@ -1061,6 +1061,22 @@ REFIT_DIRS = {"Z": (0.0, 0.0, 1.0), "Y": (0.0, 1.0, 0.0), "X": (1.0, 0.0, 0.0)}
 
 
 REFIT_SAMPLES = 16      # surface samples per span and direction (Alias' rule, compared 2026-12-15)
+# Smooth Factor -> fairness weight, fitted to Alias 2027.1's refits with Smooth on (alias_check/REFIT_SURFACES_2027.md:
+# a flat plate refit along Z under a cosine bump; its inner CVs 8.670 / 6.525 / 1.782 / 0.262 mm at 0.1 / 0.2 / 0.5 / 1)
+REFIT_SMOOTH = ((0.1, 0.433271), (0.2, 1.87095), (0.5, 17.3347), (1.0, 140.654))
+
+
+def refit_fairness(factor):
+    """Surfcore's fairness weight (refit_to_mesh's second-difference term) for Alias' Smooth Factor: the measured
+    points interpolated in log-log, below 0.1 along the first segment's slope."""
+    if factor <= 0.0:
+        return 0.0
+    xs = np.log([q[0] for q in REFIT_SMOOTH])
+    ys = np.log([q[1] for q in REFIT_SMOOTH])
+    lf = np.log(min(factor, 1.0))
+    if lf < xs[0]:
+        return float(np.exp(ys[0] + (ys[1] - ys[0]) / (xs[1] - xs[0]) * (lf - xs[0])))
+    return float(np.exp(np.interp(lf, xs, ys)))
 
 
 def scan_bvh(meshes):
@@ -1105,6 +1121,10 @@ def refit_to_mesh(sc, S, bvh, fair, direction):
             d = Vector(direction)
             hits = [h for h in (bvh.ray_cast(p, d), bvh.ray_cast(p, -d)) if h[0] is not None]
             co = min(hits, key=lambda h: h[3])[0] if hits else None
+            if co is not None:          # the sample moved along the axis only (the BVH's hit is single precision)
+                dn = np.asarray(d, dtype=np.float64) / (np.linalg.norm(np.asarray(d, dtype=np.float64)) or 1.0)
+                Q[n] = X[n] + float(np.dot(np.asarray(co[:], dtype=np.float64) - X[n], dn)) * dn
+                continue
         if co is not None:
             Q[n] = co[:]
     ok = ~np.isnan(Q[:, 0])
@@ -1136,15 +1156,16 @@ def refit_to_mesh(sc, S, bvh, fair, direction):
     return (du, dv, ku, kv, nu, nv, [tuple(map(float, q)) for q in Xs], None)
 
 
-def refit_one(sc, S, Pall, min_degree, fair, direction, bvh=None):
+def refit_one(sc, S, Pall, min_degree, fair, direction, bvh=None, smooth=None):
     """Refit Surfaces for one surface (world SurfT): its degrees raised to min_degree, its CVs fitted to the scan
     (a mesh with faces: Alias' rule, refit_to_mesh; points only: least squares to the points over it, along
-    direction, None: closest points). (fit, largest distance of the scan points over it) or None (too few)."""
+    direction, None: closest points; fair: that fit's fairness). smooth: Alias' Smooth Factor for the mesh rule (None:
+    Smooth off). (fit, largest distance of the scan points over it) or None (too few)."""
     for d, idx in (("u", 0), ("v", 1)):
         if S[idx] < min_degree:
             S = sc.surface_change_degree(S, d, min_degree)[0]
     if bvh is not None:
-        F = refit_to_mesh(sc, S, bvh, fair, direction)
+        F = refit_to_mesh(sc, S, bvh, refit_fairness(smooth) if smooth else 1e-6, direction)
         if F is None:
             return None
         P = _points_over(sc, F, Pall, 0.0, direction)
@@ -1165,7 +1186,7 @@ def refit_build(spec, surfs):
     sc = _sc()
     d = REFIT_DIRS.get(spec.get("direction", "NORMAL"))
     r = refit_one(sc, surfs[0], _scan_points(meshes, spec.get("max_points", 4000)), spec.get("min_degree", 1),
-                  spec.get("fair", 1e-6), d, scan_bvh(meshes))
+                  spec.get("fair", 1e-6), d, scan_bvh(meshes), spec.get("smooth"))
     if r is None:
         raise ValueError("Refit Surfaces: too few scan points over the surface")
     return r[0], f"Refit Surfaces: largest distance {r[1]:.6g}"
@@ -1267,7 +1288,8 @@ class SURFCORE_OT_refit_surfaces(bpy.types.Operator):
         bvh = scan_bvh(meshes)
         out, notes, worst = [], [], 0.0
         for so in surfs:
-            r = refit_one(sc, surface_tuple(so, world=True), Pall, self.min_degree, fair, dvec, bvh)
+            r = refit_one(sc, surface_tuple(so, world=True), Pall, self.min_degree, fair, dvec, bvh,
+                          self.smooth_factor if self.smooth else None)
             if r is None:
                 notes.append(f"{so.name}: too few scan points over it")
                 continue
@@ -1279,6 +1301,7 @@ class SURFCORE_OT_refit_surfaces(bpy.types.Operator):
                 ob[BUILD_KEY] = json.dumps({"tool": "REFIT", "curves": [], "surfaces": [so.name],
                                             "meshes": [m.name for m in meshes], "direction": self.direction,
                                             "min_degree": self.min_degree, "fair": fair,
+                                            "smooth": self.smooth_factor if self.smooth else None,
                                             "max_points": self.max_points})
             if self.deviation_check:
                 from .diagnose import make_deviation

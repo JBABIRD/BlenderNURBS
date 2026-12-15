@@ -25,8 +25,11 @@ MIN_STEP_PX = 50.0
 
 
 def ruler_label(a, b, mm):
-    """The ruler's length label ('142.84 mm') of the points a, b (scene units)."""
-    return f"{(Vector(b) - Vector(a)).length * mm:.2f} mm"
+    """The ruler's length label of the points a, b (scene units): five significant digits as Alias 2027.1 (its
+    rulers read 12.805, 29.485, 142.84, 292.04 mm)."""
+    d = (Vector(b) - Vector(a)).length * mm
+    places = max(0, 4 - int(math.floor(math.log10(d)))) if d > 0 else 2
+    return f"{d:.{places}f} mm"
 
 
 def label(a, b, mm):
