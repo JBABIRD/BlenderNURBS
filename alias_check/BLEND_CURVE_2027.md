@@ -296,3 +296,47 @@ attachment of blend point blend#2.p2." and leaves the blend unchanged (the execu
 OK was clicked). A plane through both blend points containing b's tangent exists here, so Alias' plane is not
 chosen to satisfy the attachments (probably the view-based plane; not measured). Surfcore's Planarize projects
 the CVs onto its plane and does not refuse.
+
+## Blend Curve Add Points: two modes (2026-12-15/16, Alias 2027.1)
+
+Two pairs of cubic lines (mm): bap_a (0, 300, 0)-(100, 300, 0) / bap_b (200, 400, 0)-(200, 500, 0), and the same
+400 mm higher (bap_c / bap_d). Blend Curve (execute("BlendCurve")), Ctrl+click near the first line's end and the
+second's start: degree 5, 1 span, G2 / G2, e.g. blend#3 (100,700) (139.98774,700) (171.940837,700) (200,728.059163)
+(200,760.01226) (200,800). A camera looking straight down did not draw in Alias (blank view); a tilted Persp camera
+did, the click positions found from `map_to_world_space` rays.
+
+execute("BlendCurveAddPoints"):
+- Blend not picked (Pick > Nothing first): prompt "Insert a constraint by clicking on a blend curve."; a click on the
+  blend inserts a blend point there (blend#4, G4 / G4, 5 spans -> 6 spans, the new curve within 0.06 mm of the
+  clicked point, at knot 3 of 0 .. 6). Surfcore's Add Points did this already (v0.356.0).
+- Blend picked (as right after Blend Curve Create): prompt "Add a new constraint using the mouse OR entering an xyz
+  location."; a click on the blend (exactly on it, or a drag from it) does nothing; a click on empty space appends a
+  free blend point after the last one: the blend runs first line's end -> second line's start -> new point. Its x is
+  where the click ray meets the z = 0 plane, its y the last blend point's: ray hit (150.579, 761.328) -> point
+  (150.578757, 800, 0); first test hit about (172, 318) -> (171.976, 400, 0); z 0. Both fit "the construction-plane
+  point moved onto the plane through the last blend point normal to the blend's end tangent" (+y in both; other
+  directions not tried). Typed "150 350 0" appended exactly (150, 350, 0).
+- The blend stays one curve, degree 5, simple inner knots: one appended point gives knots 0 x6, 1, 2, 3, 4 x6 (9 CVs),
+  blend#3 (100,700) (121.354118,700) (160.508732,700) (215.289868,737.903438) (187.680642,816.519856)
+  (209.348847,838.729125) (190.213836,830.667573) (165.890576,812.289198) (150.578757,800); two (first test):
+  knots 0 x6, 1 .. 4, 5 x6 (10 CVs) (100,300) (122.037363,300) (161.852092,300) (214.702285,342.133039)
+  (188.212161,420.168838) (214.038701,431.236955) (175.370574,411.814995) (159.456459,384.683252)
+  (152.458274,362.339792) (150,350). At the former end blend point (t = 2) the curve passes (200, 400) with
+  tangent (0, 5.13): it goes on into b's direction and loops back to the new points.
+Not measured: the rule of these multi-point CVs (one form over the chain?).
+
+Surfcore v0.412.0: Add Points with a blend picked appends as Alias (the click rule above; Ctrl / Alt snapping takes
+the snapped point as it is), a click on the picked blend does nothing; the curve goes on from the end blend point
+along its end tangent through the appended points (cubic Hermite pieces raised to degree 5, forward tangents a third
+of the chord, the last a free natural end: not Alias' CVs). Blend Curve Edit drags and deletes appended points.
+
+### Blend Constraint G4 (2026-12-16, a first look)
+
+Curved inputs g4_e (0,1000) (40,1010) (70,1030) (100,1060) and g4_f (200,1100) (205,1140) (220,1170) (240,1200)
+(cubic, 1 span); blend#4 between e's end and f's start (G2 / G2: (100,1060) (143.344506,1103.344506)
+(164.745345,1142.141144) (209.064152,1137.548132) (203.413946,1127.31157) (200,1100)). Pick > Blend Point on the
+start (two objects then picked: both blend points act), BlendCurveG3: 3 spans, 8 CVs (as G3 / G3 before);
+BlendCurveG4: degree 5, 5 spans, knots 0 x6, 1 .. 4, 5 x6, 10 CVs (100,1060) (107.60009,1067.60009)
+(121.528397,1082.598052) (139.58387,1103.941296) (161.742653,1131.467291) (205.223506,1128.395148)
+(203.199274,1119.210845) (201.565309,1111.038027) (200.4974,1103.979203) (200,1100). Not built in Surfcore (a G4
+form study like the pairs above would be needed).

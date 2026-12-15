@@ -17,3 +17,5 @@ World, a centre typed each time:
 
 So World is the world XY plane (local axes the world axes) whatever the view; it is not the world plane facing the
 view. Surfcore v0.411.0: World gives the XY plane in every view (was: the one facing the view most).
+
+Surfcore v0.412.0: starting the Plane tool sets the mode back to View, as Alias shows View at each start (smoke test).

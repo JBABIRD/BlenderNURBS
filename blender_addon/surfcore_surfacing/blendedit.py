@@ -25,6 +25,7 @@ from mathutils import Vector
 EDIT_PROP = "surfcore_blend_edit"         # scene: the blend being edited
 ACTIVE_PROP = "surfcore_blend_edit_end"   # scene: 0 = side a, 1 = side b, 2.. the inner blend points
 ADD_PROP = "surfcore_blend_add"           # scene: Blend Curve Add Points is on (clicks on blend curves add points)
+APPEND_PROP = "surfcore_blend_append"     # scene: the blend picked at Add Points' start: clicks append points after it
 LEVELS = ("G0", "G1", "G2", "G3")
 
 
@@ -70,7 +71,8 @@ def active_end(context):
 
 
 def blend_points(ob):
-    """World points of the blend points: the two end blend points (side a, side b), then the inner ones."""
+    """World points of the blend points: the two end blend points (side a, side b), then the inner ones, then the
+    ones appended after the end blend point."""
     from . import blend_end_tuple
     _B, _m, sc = _root()
     link = _link(ob)
@@ -85,7 +87,43 @@ def blend_points(ob):
         k = t[1]
         lo, hi = float(k[t[0]]), float(k[len(k) - t[0] - 1])
         out.append(tuple(map(float, sc.curve_eval(t, lo + (hi - lo) * frac, 0)[0])))
-    return out + [tuple(map(float, q["p"])) for q in link.get("inner") or []]
+    return out + [tuple(map(float, q["p"])) for q in link.get("inner") or []] + \
+        [tuple(map(float, q["p"])) for q in link.get("after") or []]
+
+
+def point_list(link, i):
+    """("inner" | "after", index in that list) for blend point i (2..), or (None, None) for the end blend points."""
+    if i < 2:
+        return None, None
+    n = len(link.get("inner") or [])
+    return ("inner", i - 2) if i - 2 < n else ("after", i - 2 - n)
+
+
+def append_location(ob, location):
+    """Where Alias 2027.1 puts a blend point appended by a click (Blend Curve Add Points with the blend picked): the
+    click's point on the construction plane moved onto the plane through the last blend point normal to the blend's
+    end tangent (two Alias tests, alias_check/BLEND_CURVE_2027.md)."""
+    from . import blend_world
+    _B, _m, sc = _root()
+    crv = blend_world(_link(ob))[0]
+    r = sc.curve_eval(crv, crv[1][-1], 1)
+    last, T = np.asarray(r[0], dtype=np.float64), np.asarray(r[1], dtype=np.float64)
+    T = T / (np.linalg.norm(T) or 1.0)
+    P = np.asarray(location, dtype=np.float64)
+    return tuple(map(float, P - T * float(np.dot(P - last, T))))
+
+
+def append_point(ob, location):
+    """Blend Curve Add Points with the blend picked (Alias 2027.1): a free blend point appended after the last one;
+    the blend goes on through the end blend point to it. Returns its index among the blend points."""
+    link = _link(ob)
+    if link.get("kind") == "ffcurve":
+        raise ValueError("a Freeform Curve Blend has no blend points to add")
+    after = list(link.get("after") or [])
+    after.append({"p": [float(x) for x in location], "type": "LOCATION"})
+    link["after"] = after
+    _update(ob, link)
+    return 2 + len(link.get("inner") or []) + len(after) - 1
 
 
 def add_inner_point(ob, location):
@@ -98,6 +136,14 @@ def add_inner_point(ob, location):
         raise ValueError("a Freeform Curve Blend has no blend points to add")
     crv = blend_world(link)[0]
     u, q = sc.curve_closest(crv, tuple(map(float, location)))
+    after = list(link.get("after") or [])
+    if after and u > sc.curve_closest(crv, blend_points(ob)[1])[0]:    # past the end blend point: among the
+        us = [sc.curve_closest(crv, tuple(p["p"]))[0] for p in after]  # appended ones
+        i = sum(1 for x in us if x < u)
+        after.insert(i, {"p": [float(x) for x in q], "type": "LOCATION"})
+        link["after"] = after
+        _update(ob, link)
+        return 2 + len(link.get("inner") or []) + i
     inner = list(link.get("inner") or [])
     us = [sc.curve_closest(crv, tuple(p["p"]))[0] for p in inner]
     i = sum(1 for x in us if x < u)
@@ -216,6 +262,24 @@ class SURFCORE_OT_blend_edit_click(bpy.types.Operator):
                 s = view3d_utils.location_3d_to_region_2d(region, rv3d, Vector(p))
                 if s is not None and (s - mouse).length < best:
                     near, best = i, (s - mouse).length
+        if near is None and ob is not None and context.scene.get(APPEND_PROP) == ob.name:
+            # Alias: with the blend picked, Add Points appends a free blend point where the click is; a click on the
+            # blend itself does nothing
+            if _blend_under_mouse(context, mouse) is ob:
+                self.report({'INFO'}, "Blend Curve Add Points: click off the blend curve to add a blend point after "
+                                      "its end")
+                return {'CANCELLED'}
+            from .curves import construction_point, snap
+            p, what = snap(context, region, rv3d, mouse, event.alt, event.ctrl, exclude=(ob,))
+            if not what:
+                p = append_location(ob, construction_point(region, rv3d, mouse))
+            try:
+                idx = append_point(ob, tuple(p))
+            except ValueError as e:
+                self.report({'WARNING'}, f"Blend Curve Add Points: {e}")
+                return {'CANCELLED'}
+            context.scene[ACTIVE_PROP] = idx
+            return {'FINISHED'}
         if near is None:
             hit = _blend_under_mouse(context, mouse)
             if hit is None:
@@ -241,11 +305,12 @@ class SURFCORE_OT_blend_edit_click(bpy.types.Operator):
             return {'FINISHED'}
         context.scene[ACTIVE_PROP] = near
         self.link0 = _link(ob)
-        self.ob, self.inner = ob, (near - 2 if near > 1 else None)
+        self.lst, self.inner = point_list(self.link0, near)
+        self.ob = ob
         if self.inner is not None:              # an inner blend point: drag it in the view plane (Shift: turn it)
-            self.p0 = Vector(self.link0["inner"][self.inner]["p"])
-            self.d0 = Vector(_tangent_at(ob, self.inner))
-            self.shape = bool(event.shift)
+            self.p0 = Vector(self.link0[self.lst][self.inner]["p"])
+            self.d0 = Vector(_tangent_at(ob, self.inner)) if self.lst == "inner" else None
+            self.shape = bool(event.shift) and self.lst == "inner"  # appended points have no direction
             self.x0 = event.mouse_region_x
             context.window_manager.modal_handler_add(self)
             return {'RUNNING_MODAL'}
@@ -260,7 +325,7 @@ class SURFCORE_OT_blend_edit_click(bpy.types.Operator):
     def _apply_inner(self, context, event):
         import copy
         link = copy.deepcopy(self.link0)
-        q = link["inner"][self.inner]
+        q = link[self.lst][self.inner]
         region, rv3d = context.region, context.region_data
         if self.shape:                          # turn the direction about the view axis (it becomes Directed)
             from mathutils import Quaternion
@@ -278,7 +343,8 @@ class SURFCORE_OT_blend_edit_click(bpy.types.Operator):
         except ValueError as e:
             context.area.header_text_set(f"Blend Curve Edit: {e}")
             return
-        context.area.header_text_set(f"Blend Curve Edit: inner blend point {self.inner + 1} "
+        what = "inner" if self.lst == "inner" else "appended"
+        context.area.header_text_set(f"Blend Curve Edit: {what} blend point {self.inner + 1} "
                                      f"({q.get('type', 'LOCATION').title()})   Esc / right button: cancel")
 
     def _apply(self, context, event):
@@ -329,6 +395,7 @@ class SURFCORE_OT_blend_edit_key(bpy.types.Operator):
         if self.action == "DONE":
             context.scene[EDIT_PROP] = ""
             context.scene[ADD_PROP] = False
+            context.scene[APPEND_PROP] = ""
             return {'FINISHED'}
         ob = edited(context)
         if ob is None:
@@ -339,7 +406,8 @@ class SURFCORE_OT_blend_edit_key(bpy.types.Operator):
             if i < 2:
                 self.report({'INFO'}, "Blend Curve Edit: the end blend points cannot be deleted")
                 return {'CANCELLED'}
-            link["inner"] = [q for j, q in enumerate(link.get("inner") or []) if j != i - 2]
+            lst, j0 = point_list(link, i)
+            link[lst] = [q for j, q in enumerate(link.get(lst) or []) if j != j0]
             _update(ob, link)
             context.scene[ACTIVE_PROP] = 1
             return {'FINISHED'}
@@ -387,11 +455,16 @@ def prompt(context):
         return "Blend Curve Edit: click a blend curve"
     link = _link(ob)
     i = active_index(context)
-    act = ("A", "B")[i] if i < 2 else f"inner {i - 1}"
+    lst, j = point_list(link, i)
+    act = ("A", "B")[i] if i < 2 else f"{lst} {j + 1}"
     add = "   click the blend curve: add a blend point" if context.scene.get(ADD_PROP) else ""
+    if context.scene.get(APPEND_PROP) == ob.name:
+        add = "   click (off the blend): add a blend point after the end"
     n = len(link.get("inner") or [])
+    na = len(link.get("after") or [])
     return (f"Blend Curve Edit ({ob.name}): A {link['la']} on {link['a']}, B {link['lb']} on {link['b']}"
-            f"{f', {n} inner' if n else ''}; active {act}   drag a blend point   Shift+drag: shape / direction   "
+            f"{f', {n} inner' if n else ''}{f', {na} appended' if na else ''}; active {act}   drag a blend point   "
+            f"Shift+drag: shape / direction   "
             f"0-3: G0-G3   Delete: inner point{add}   Enter: done")
 
 
@@ -1066,8 +1139,8 @@ class SURFCORE_OT_blend_constraint_type(_BlendSetting, bpy.types.Operator):
         idx = range(len(inner))
         if from_edit:
             i = active_index(context)
-            if i < 2:
-                raise ValueError("pick an inner blend point in Blend Curve Edit")
+            if i < 2 or point_list(link, i)[0] != "inner":
+                raise ValueError("pick an inner blend point in Blend Curve Edit (appended ones have no direction)")
             idx = [i - 2]
         for i in idx:
             q = inner[i]
@@ -1079,19 +1152,23 @@ class SURFCORE_OT_blend_constraint_type(_BlendSetting, bpy.types.Operator):
 
 class SURFCORE_OT_blend_curve_add_points(bpy.types.Operator):
     """Blend Curve Add Points (Alias): click a blend curve to add a blend point the curve passes through (Interp
-    Location); Blend Curve Edit then drags it, Shift+drag turns its direction, Delete removes it"""
+    Location); Blend Curve Edit then drags it, Shift+drag turns its direction, Delete removes it. With a blend
+    curve picked (as Alias 2027.1) clicks off it append free blend points after its end blend point instead"""
     bl_idname = "surfcore.blend_curve_add_points"
     bl_label = "Blend Curve Add Points"
     bl_options = {'REGISTER', 'UNDO'}
     blend: StringProperty(name="Blend", options={'SKIP_SAVE'}, description="Scripts: the blend curve")
     location: FloatVectorProperty(name="Location", size=3, subtype='XYZ', options={'SKIP_SAVE'},
                                   description="Scripts: the point the new blend point goes nearest to")
+    append: BoolProperty(name="Append", options={'SKIP_SAVE'},
+                         description="Scripts: append the point after the end blend point (at Location exactly)")
 
     def execute(self, context):
+        BLEND_KEY = _root()[0]
         ob = bpy.data.objects.get(self.blend) if self.blend else None
         if ob is not None:                      # from a script: add the point at once
             try:
-                idx = add_inner_point(ob, tuple(self.location))
+                idx = (append_point if self.append else add_inner_point)(ob, tuple(self.location))
             except ValueError as e:
                 self.report({'WARNING'}, f"{self.bl_label}: {e}")
                 return {'CANCELLED'}
@@ -1099,10 +1176,20 @@ class SURFCORE_OT_blend_curve_add_points(bpy.types.Operator):
             context.scene[ACTIVE_PROP] = idx
             return {'FINISHED'}
         context.scene[ADD_PROP] = True          # Alias: the tool waits for clicks on blend curves
+        picked = [o for o in context.selected_objects if BLEND_KEY in o and o.type == 'CURVE'
+                  and _link(o).get("kind") != "ffcurve"]
         try:
             bpy.ops.wm.tool_set_by_id(name="surfcore.blend_edit_tool")
         except RuntimeError:
             pass
+        if picked:                              # Alias 2027.1: with the blend picked, points go after its end
+            ob = context.view_layer.objects.active if context.view_layer.objects.active in picked else picked[0]
+            context.scene[EDIT_PROP] = ob.name
+            context.scene[APPEND_PROP] = ob.name
+            self.report({'INFO'}, "Blend Curve Add Points: click where the next blend point goes (after the end of "
+                                  f"{ob.name})")
+            return {'FINISHED'}
+        context.scene[APPEND_PROP] = ""
         self.report({'INFO'}, "Blend Curve Add Points: click a blend curve where the new blend point goes")
         return {'FINISHED'}
 

@@ -844,6 +844,12 @@ def _update_status():
                 continue
             tool = ws.tools.from_space_view3d_mode(bpy.context.mode if bpy.context.mode else 'OBJECT', create=False)
             idname = tool.idname if tool else ""
+            seen = _shown.setdefault("tools", {})
+            prev = seen.get(win.as_pointer())
+            if idname != prev:
+                seen[win.as_pointer()] = idname
+                if prev is not None and idname == "surfcore.cons_plane_tool":
+                    win.scene.surfcore_plane_mode = "VIEW"      # Alias: each start of Plane shows View again
             text = None
             kind = _tool_kind(idname) if idname.startswith("surfcore.") else None
             if kind:

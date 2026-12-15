@@ -813,7 +813,45 @@ def inner_tangents(P0, P1, inner):
 def _blend_solve(ta, tb, link):
     """The blend's (degree, knots, CVs): Blend Curve Create's rule between the two end blend points; with inner
     blend points (Blend Curve Add Points) one blend piece between each pair of neighbouring points, tangent (G1) to
-    the inner points' directions, joined into one curve that passes through them."""
+    the inner points' directions, joined into one curve that passes through them. Points appended after the end
+    blend point (Blend Curve Add Points with the blend picked, as Alias 2027.1) continue the curve from there: it
+    leaves the end blend point along its own end tangent (into the curve it is attached to), G1 pieces through the
+    appended points, the last one a free end (G0). The appended pieces are cubic Hermite pieces (tangents a third of
+    the chord, forward; a natural free end) raised to the blend's degree: Alias' Relaxed G1 / G0 rule would run
+    backwards when the next point lies behind (Alias' own multi-point blend leaves forward and loops; its rule is
+    not measured)."""
+    d, k, p = _blend_solve_main(ta, tb, link)
+    after = link.get("after") or []
+    if not after:
+        return d, k, p
+    cur = (d, [float(x) for x in k], [tuple(map(float, q)) for q in p], None)
+    D = np.asarray(sc.curve_eval(cur, cur[1][-1], 1)[1], dtype=np.float64)
+    D = D / (np.linalg.norm(D) or 1.0)
+    pts = [np.asarray(cur[2][-1], dtype=np.float64)] + [np.asarray(q["p"], dtype=np.float64) for q in after]
+    for j in range(len(pts) - 1):
+        L = float(np.linalg.norm(pts[j + 1] - pts[j])) or 1.0
+        if j == 0:
+            T = D
+        else:
+            T = pts[j + 1] - pts[j - 1]
+            T = T / (np.linalg.norm(T) or 1.0)
+        C1 = pts[j] + T * L / 3
+        if j == len(pts) - 2:               # the free end (G0): natural, no second derivative there
+            C2 = (C1 + pts[j + 1]) / 2
+        else:
+            Tn = pts[j + 2] - pts[j]
+            C2 = pts[j + 1] - Tn / (np.linalg.norm(Tn) or 1.0) * L / 3
+        P = [pts[j], C1, C2, pts[j + 1]]
+        for n in range(3, max(3, cur[0])):  # degree elevation to the blend's degree
+            P = [P[0]] + [(i / (n + 1)) * P[i - 1] + (1 - i / (n + 1)) * P[i] for i in range(1, n + 1)] + [P[-1]]
+        dd = len(P) - 1
+        piece = (dd, [0.0] * (dd + 1) + [1.0] * (dd + 1), [tuple(map(float, q)) for q in P], None)
+        cur = sc.curve_join(cur, piece)[0]
+    return cur[0], [float(x) for x in cur[1]], [tuple(map(float, q)) for q in cur[2]]
+
+
+def _blend_solve_main(ta, tb, link):
+    """_blend_solve between the start and the end blend point (inner points included)."""
     tight, deg = link.get("shape") == "TIGHT", int(link.get("degree", 5))
     inner = link.get("inner") or []
     if not inner:
@@ -866,7 +904,7 @@ def make_or_update_blend(blend, link):
             coll.objects.link(blend)
     # Blender's NURBS splines stop at order 6 and have uniform knots: show a polyline for higher degrees and for
     # blends with inner blend points (pieces joined at multiple knots)
-    high = deg > 5 or bool(link.get("inner"))
+    high = deg > 5 or bool(link.get("inner")) or bool(link.get("after"))
     shown = [tuple(p) for p in sc.curve_polyline((deg, knots, pts, None), 64)] if high else pts
     sp = blend.data.splines[0] if len(blend.data.splines) else None
     want_type = 'POLY' if high else 'NURBS'
@@ -884,7 +922,7 @@ def make_or_update_blend(blend, link):
             blend[BLEND_DEG_KEY] = deg
     elif BLEND_DEG_KEY in blend:
         del blend[BLEND_DEG_KEY]
-    if link.get("knots") == "CHORD" or link.get("inner"):
+    if link.get("knots") == "CHORD" or link.get("inner") or link.get("after"):
         blend[BLEND_KNOTS_KEY] = [float(x) for x in knots]
     elif BLEND_KNOTS_KEY in blend:
         del blend[BLEND_KNOTS_KEY]
