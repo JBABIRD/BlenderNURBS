@@ -1129,6 +1129,92 @@ fn polygon_area(l: &[(f64, f64)]) -> f64 {
 }
 
 /// Read a STEP file's faces and free curves.
+/// One ADVANCED_FACE: its loops in model space, its surface (B-spline, analytic, swept or offset), the loops projected
+/// onto it (None for faces that cannot be read; the reason in `warnings`). The 3D curves of its edges go to
+/// `used_curves`. Run on several threads by read_step: it only reads the model.
+fn step_face(m: &Model, id: usize, colours: &HashMap<usize, [f64; 3]>, warnings: &mut Vec<String>, used_curves: &mut Vec<usize>) -> Option<ImportedFace> {
+    let Some(("ADVANCED_FACE", a)) = m.simple(id) else { return None };
+    let label = match a.first() {
+        Some(Val::Str(s)) if !s.is_empty() => s.clone(),
+        _ => format!("face{id}"),
+    };
+    let Some(sid) = a.get(2).and_then(|v| v.r()) else { return None };
+    // loops in model space
+    let mut loops3: Vec<(bool, Vec<Vec3>)> = Vec::new();
+    for b in a.get(1).map(|v| v.list()).unwrap_or(&[]) {
+        let Some(b) = b.r() else { continue };
+        let Some((bk, ba)) = m.simple(b) else { continue };
+        let Some(lp) = ba.get(1).and_then(|v| v.r()) else { continue };
+        if let Some(("EDGE_LOOP", la)) = m.simple(lp) {
+            for oe in la.get(1).map(|v| v.list()).unwrap_or(&[]) {
+                if let Some(oe) = oe.r() {
+                    if let Some(("ORIENTED_EDGE", oa)) = m.simple(oe) {
+                        if let Some(ec) = oa.get(3).and_then(|v| v.r()) {
+                            if let Some(("EDGE_CURVE", ea)) = m.simple(ec) {
+                                if let Some(g) = ea.get(3).and_then(|v| v.r()) {
+                                    used_curves.push(m.curve3d(g));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let mut pts = m.loop_points(lp, warnings);
+        // in the surface's own sense: the bound's orientation and the face's sense
+        if !ba.get(2).map_or(true, |v| v.flag()) ^ !a.get(3).map_or(true, |v| v.flag()) {
+            pts.reverse();
+        }
+        if pts.len() >= 3 {
+            loops3.push((bk == "FACE_OUTER_BOUND", pts));
+        }
+    }
+    let is_bspline = m.get(sid).map_or(false, |r| r.iter().any(|(n, _)| n.starts_with("B_SPLINE_SURFACE")));
+    let surface = if is_bspline {
+        match m.bspline_surface(sid) {
+            Ok(s) => s,
+            Err(e) => {
+                warnings.push(format!("face #{id}: {e}"));
+                return None;
+            }
+        }
+    } else {
+        match analytic(m, sid, &loops3, warnings) {
+            Some(s) => s,
+            None => return None,
+        }
+    };
+    let mut loops: Vec<(bool, Vec<(f64, f64)>)> = Vec::new();
+    let proj = crate::iges_read::Projector::new(&surface);
+    for (outer, l) in loops3 {
+        let mut uv = Vec::with_capacity(l.len());
+        let mut g = None;
+        for p in &l {
+            let q = proj.project(*p, g);
+            g = Some(q);
+            uv.push(q);
+        }
+        if uv.len() > 1 && uv[0] == *uv.last().unwrap() {
+            uv.pop();
+        }
+        loops.push((outer, uv));
+    }
+    if loops.is_empty() {
+        return Some(ImportedFace { label, loops: vec![crate::iges_read::natural_loop(&surface)], surface, natural: true, color: None, meta: Default::default() });
+    }
+    // outer loop first (flagged, else largest)
+    let k = loops.iter().position(|l| l.0).unwrap_or_else(|| {
+        (0..loops.len()).max_by(|&a, &b| polygon_area(&loops[a].1).abs().partial_cmp(&polygon_area(&loops[b].1).abs()).unwrap_or(std::cmp::Ordering::Equal)).unwrap()
+    });
+    let outer = loops.remove(k).1;
+    let mut ordered = vec![outer];
+    ordered.extend(loops.into_iter().map(|l| l.1));
+    // closed surfaces (B-spline tubes as well): loops unwrapped across the seam, full-turn loops paired into bands
+    let ordered = crate::analytic::seam_loops(&surface, ordered);
+    let color = colours.get(&id).copied();
+    Some(ImportedFace { label, surface, loops: ordered, natural: false, color, meta: Default::default() })
+}
+
 pub fn read_step(text: &str) -> Result<IgesModel, Error> {
     let rec = parse(text)?;
     if rec.is_empty() {
@@ -1172,90 +1258,41 @@ pub fn read_step(text: &str) -> Result<IgesModel, Error> {
     let mut faces = Vec::new();
     let mut face_ids: Vec<usize> = Vec::new();
     let mut used_curves = std::collections::HashSet::new();
-    for &id in &ids {
-        let Some(("ADVANCED_FACE", a)) = m.simple(id) else { continue };
-        let label = match a.first() {
-            Some(Val::Str(s)) if !s.is_empty() => s.clone(),
-            _ => format!("face{id}"),
-        };
-        let Some(sid) = a.get(2).and_then(|v| v.r()) else { continue };
-        // loops in model space
-        let mut loops3: Vec<(bool, Vec<Vec3>)> = Vec::new();
-        for b in a.get(1).map(|v| v.list()).unwrap_or(&[]) {
-            let Some(b) = b.r() else { continue };
-            let Some((bk, ba)) = m.simple(b) else { continue };
-            let Some(lp) = ba.get(1).and_then(|v| v.r()) else { continue };
-            if let Some(("EDGE_LOOP", la)) = m.simple(lp) {
-                for oe in la.get(1).map(|v| v.list()).unwrap_or(&[]) {
-                    if let Some(oe) = oe.r() {
-                        if let Some(("ORIENTED_EDGE", oa)) = m.simple(oe) {
-                            if let Some(ec) = oa.get(3).and_then(|v| v.r()) {
-                                if let Some(("EDGE_CURVE", ea)) = m.simple(ec) {
-                                    if let Some(g) = ea.get(3).and_then(|v| v.r()) {
-                                        used_curves.insert(m.curve3d(g));
-                                    }
-                                }
-                            }
-                        }
-                    }
+    // the faces are independent: read on all cores, in chunks handed out in turn, put back in the file's order
+    let face_list: Vec<usize> = ids.iter().copied().filter(|&id| matches!(m.simple(id), Some(("ADVANCED_FACE", _)))).collect();
+    const CHUNK: usize = 64;
+    let n_chunks = face_list.len().div_ceil(CHUNK);
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, 16).min(n_chunks.max(1));
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    type Part = (usize, Vec<(usize, Option<ImportedFace>, Vec<String>, Vec<usize>)>);
+    let mut parts: Vec<Part> = std::thread::scope(|sc| {
+        let work = || {
+            let mut got: Vec<Part> = Vec::new();
+            loop {
+                let k = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if k >= n_chunks {
+                    break;
                 }
+                let ch = &face_list[k * CHUNK..((k + 1) * CHUNK).min(face_list.len())];
+                got.push((k, ch.iter().map(|&id| {
+                    let (mut w, mut u) = (Vec::new(), Vec::new());
+                    let f = step_face(&m, id, &colours, &mut w, &mut u);
+                    (id, f, w, u)
+                }).collect()));
             }
-            let mut pts = m.loop_points(lp, &mut warnings);
-            // in the surface's own sense: the bound's orientation and the face's sense
-            if !ba.get(2).map_or(true, |v| v.flag()) ^ !a.get(3).map_or(true, |v| v.flag()) {
-                pts.reverse();
-            }
-            if pts.len() >= 3 {
-                loops3.push((bk == "FACE_OUTER_BOUND", pts));
-            }
-        }
-        let is_bspline = m.get(sid).map_or(false, |r| r.iter().any(|(n, _)| n.starts_with("B_SPLINE_SURFACE")));
-        let surface = if is_bspline {
-            match m.bspline_surface(sid) {
-                Ok(s) => s,
-                Err(e) => {
-                    warnings.push(format!("face #{id}: {e}"));
-                    continue;
-                }
-            }
-        } else {
-            match analytic(&m, sid, &loops3, &mut warnings) {
-                Some(s) => s,
-                None => continue,
-            }
+            got
         };
-        let mut loops: Vec<(bool, Vec<(f64, f64)>)> = Vec::new();
-        let proj = crate::iges_read::Projector::new(&surface);
-        for (outer, l) in loops3 {
-            let mut uv = Vec::with_capacity(l.len());
-            let mut g = None;
-            for p in &l {
-                let q = proj.project(*p, g);
-                g = Some(q);
-                uv.push(q);
-            }
-            if uv.len() > 1 && uv[0] == *uv.last().unwrap() {
-                uv.pop();
-            }
-            loops.push((outer, uv));
-        }
-        if loops.is_empty() {
+        let hs: Vec<_> = (0..threads).map(|_| sc.spawn(work)).collect();
+        hs.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect()
+    });
+    parts.sort_by_key(|p| p.0);
+    for (id, f, w, u) in parts.into_iter().flat_map(|p| p.1) {
+        warnings.extend(w);
+        used_curves.extend(u);
+        if let Some(f) = f {
             face_ids.push(id);
-            faces.push(ImportedFace { label, loops: vec![crate::iges_read::natural_loop(&surface)], surface, natural: true, color: None, meta: Default::default() });
-            continue;
+            faces.push(f);
         }
-        // outer loop first (flagged, else largest)
-        let k = loops.iter().position(|l| l.0).unwrap_or_else(|| {
-            (0..loops.len()).max_by(|&a, &b| polygon_area(&loops[a].1).abs().partial_cmp(&polygon_area(&loops[b].1).abs()).unwrap_or(std::cmp::Ordering::Equal)).unwrap()
-        });
-        let outer = loops.remove(k).1;
-        let mut ordered = vec![outer];
-        ordered.extend(loops.into_iter().map(|l| l.1));
-        // closed surfaces (B-spline tubes as well): loops unwrapped across the seam, full-turn loops paired into bands
-        let ordered = crate::analytic::seam_loops(&surface, ordered);
-        let color = colours.get(&id).copied();
-        face_ids.push(id);
-        faces.push(ImportedFace { label, surface, loops: ordered, natural: false, color, meta: Default::default() });
     }
     // free curves: B-splines not used by any edge, and not part of surfaces' pcurves
     let mut curves = Vec::new();
