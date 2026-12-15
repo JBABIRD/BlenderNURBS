@@ -19,8 +19,9 @@ Blender's tools in Edit Mode (G, the Surfcore Move tool, typed values). The defo
     interpolated with cubic Hermite (Catmull-Rom) weights along s, t and u, the end tangents scaled by Scale Tangent;
     locked points (on a boundary face next to where a target crosses it) do not move.
 
-The targets' CVs move (as Twist / Bend Rig); Alias refits the surfaces instead (NURBS Control: Fitting Objective,
-Effort, Minimum Degree / Spans; not built), Mesh Output, Show Original / All Geometry, Auto Update (always on here),
+When engaged the targets are raised to Minimum Degree and split to Minimum Spans (Alias' NURBS Control; its
+defaults are not known, here 3 and 4) and then refitted after every change: their points at the Greville parameters
+deformed and interpolated (rational targets: their CVs deformed). Not built: Fitting Objective / Effort, Mesh Output, Show Original / All Geometry, Auto Update (always on here),
 Center Lattice Pivot / Clear Selection (Blender's pivot and Alt+A do that) and alignment to a construction plane are not
 built.
 """
@@ -29,7 +30,7 @@ import json
 import bpy
 import gpu
 import numpy as np
-from bpy.props import EnumProperty, FloatProperty
+from bpy.props import EnumProperty, FloatProperty, IntProperty
 from gpu_extras.batch import batch_for_shader
 
 KEY = "sc_lattice"
@@ -237,9 +238,38 @@ def deform(R, Pnow, dims, X, tangent=0.0, locked=None, eps=1e-9):
 
 # --------------------------------------------------------------------------- updating the targets
 
+def _tuple_of(t):
+    """("S", world surface) or ("C", world curve) of a target."""
+    from . import is_surface
+    from .curveedit import world
+    from .surfedit import sworld
+    return ("S", list(sworld(t))) if is_surface(t) else ("C", list(world(t)))
+
+
+def _as_tuple(kind, T):
+    """A stored (JSON) target tuple as the bridge takes it: points as tuples."""
+    T = list(T)
+    i = 6 if kind == "S" else 2
+    T[i] = [tuple(map(float, p)) for p in T[i]]
+    return tuple(T)
+
+
+def _write_tuple(t, kind, T, P=None):
+    from .curveedit import replace_curve
+    from .surfedit import replace_surface
+    if kind == "S":
+        pts = T[6] if P is None else [tuple(map(float, p)) for p in P]
+        replace_surface(t, (T[0], T[1], list(T[2]), list(T[3]), T[4], T[5], [tuple(p) for p in pts], T[7]))
+    else:
+        pts = T[2] if P is None else [tuple(map(float, p)) for p in P]
+        replace_curve(t, (T[0], list(T[1]), [tuple(p) for p in pts], T[3]))
+
+
 def apply(ob):
-    """Engaged: move the targets' CVs after the lattice. The number of targets changed."""
-    from .rigs import _write
+    """Engaged: refit the targets after the lattice. The number of targets changed."""
+    import sys
+    from .conformrig import mapped_curve, mapped_surface
+    sc = sys.modules[__package__].sc
     d = data(ob)
     if not d.get("engaged"):
         return 0
@@ -248,11 +278,14 @@ def apply(ob):
     if P.shape != R.shape:
         return 0
     n = 0
-    for name, X in d["start"].items():
+    fn = lambda X: deform(R, P, d["dims"], X, d.get("tangent", 0.0), d.get("locked"))
+    for name, (kind, T) in d["start"].items():
         t = bpy.data.objects.get(name)
         if t is None:
             continue
-        _write(t, deform(R, P, d["dims"], np.array(X, dtype=float), d.get("tangent", 0.0), d.get("locked")))
+        T = _as_tuple(kind, T)
+        C = mapped_surface(sc, T, fn) if kind == "S" else mapped_curve(sc, T, fn)
+        _write_tuple(t, kind, T, C)
         n += 1
     return n
 
@@ -312,7 +345,7 @@ def _redraw(context):
 
 # --------------------------------------------------------------------------- the toolbox
 
-def make_lattice(context, targets, tangent=0.0, name="Lattice Rig"):
+def make_lattice(context, targets, tangent=0.0, name="Lattice Rig", min_degree=(3, 3), min_spans=(4, 4)):
     from .rigs import _world_points, bbox
     lo, hi = bbox(targets)
     pad = PAD * float(np.linalg.norm(hi - lo)) or 1e-3
@@ -324,9 +357,10 @@ def make_lattice(context, targets, tangent=0.0, name="Lattice Rig"):
     set_mesh(ob, box_points(lo, hi, dims), dims)
     ob.display_type = 'WIRE'
     ob.show_in_front = True
-    orig = {t.name: [list(map(float, p)) for p in _world_points(t)] for t in targets}
+    orig = {t.name: _tuple_of(t) for t in targets}
     _save(ob, {"targets": [t.name for t in targets], "dims": dims, "engaged": False, "tangent": float(tangent),
-               "orig": orig, "start": orig, "rest": None, "locked": None})
+               "orig": orig, "start": None, "rest": None, "locked": None, "min_degree": list(min_degree),
+               "min_spans": list(min_spans)})
     return ob
 
 
@@ -348,6 +382,14 @@ class SURFCORE_OT_lattice_rig(bpy.types.Operator):
     scale_tangent: FloatProperty(name="Scale Tangent", default=0.0, min=0.0, soft_max=3.0,
                                  description="Alias' Warp Control: the length of the tangent where targets cross from "
                                              "outside to inside the lattice (0: tangent continuous)")
+    min_degree_u: IntProperty(name="Minimum Degree U", default=3, min=1, max=9,
+                              description="Alias' NURBS Control: when engaged, targets of lower degree are raised to "
+                                          "it (exact) so they can follow the lattice (Alias' default is not known)")
+    min_degree_v: IntProperty(name="Minimum Degree V", default=3, min=1, max=9)
+    min_spans_u: IntProperty(name="Minimum Spans U", default=4, min=1, max=64,
+                             description="Alias' NURBS Control: when engaged, the targets' spans are split (at the "
+                                         "widest) until there are this many (Alias' default is not known)")
+    min_spans_v: IntProperty(name="Minimum Spans V", default=4, min=1, max=64)
 
     def execute(self, context):
         from .prompts import _picked_inputs
@@ -356,7 +398,8 @@ class SURFCORE_OT_lattice_rig(bpy.types.Operator):
         if not obs:
             self.report({'INFO'}, "Lattice Rig: pick the surfaces and curves to deform")
             return {'CANCELLED'}
-        ob = make_lattice(context, obs, self.scale_tangent)
+        ob = make_lattice(context, obs, self.scale_tangent, min_degree=(self.min_degree_u, self.min_degree_v),
+                          min_spans=(self.min_spans_u, self.min_spans_v))
         for o in context.selected_objects:
             o.select_set(False)
         ob.select_set(True)
@@ -376,7 +419,9 @@ class SURFCORE_OT_lattice_engage(_Pick, bpy.types.Operator):
     bl_options = {'REGISTER', 'UNDO'}
 
     def execute(self, context):
-        from .rigs import _world_points
+        import sys
+        from .conformrig import refine_curve, refine_surface
+        sc = sys.modules[__package__].sc
         ob = self._lattice(context)
         if ob is None:
             return {'CANCELLED'}
@@ -387,11 +432,17 @@ class SURFCORE_OT_lattice_engage(_Pick, bpy.types.Operator):
         else:
             R = points(ob)
             start = {}
+            md, ms = d.get("min_degree", [1, 1]), d.get("min_spans", [1, 1])
             for n in d["targets"]:
                 t = bpy.data.objects.get(n)
-                if t is not None:
-                    start[n] = [list(map(float, p)) for p in _world_points(t)]
-            lk = locked_nodes(R, d["dims"], [np.array(v, dtype=float) for v in start.values()])
+                if t is None:
+                    continue
+                kind, T = _tuple_of(t)                  # raised and split: the shape stays, it can follow better
+                T = list(refine_surface(sc, tuple(T), md, ms) if kind == "S" else refine_curve(sc, tuple(T), md[0], ms[0]))
+                _write_tuple(t, kind, T)
+                start[n] = (kind, [list(x) if isinstance(x, (list, tuple)) else x for x in T])
+            pts_of = lambda kind, T: np.array(T[6] if kind == "S" else T[2], dtype=float)
+            lk = locked_nodes(R, d["dims"], [pts_of(k_, T_) for k_, T_ in start.values()])
             d.update(engaged=True, rest=[list(map(float, p)) for p in R], start=start, locked=[bool(x) for x in lk])
             state = f"engaged: move its points ({int(lk.sum())} locked, red)"
         _save(ob, d)
@@ -559,16 +610,15 @@ class SURFCORE_OT_lattice_revert(_Pick, bpy.types.Operator):
     bl_options = {'REGISTER', 'UNDO'}
 
     def execute(self, context):
-        from .rigs import _write
         ob = self._lattice(context)
         if ob is None:
             return {'CANCELLED'}
         d = data(ob)
         _end(context, ob)
-        for n, X in d["orig"].items():
+        for n, (kind, T) in d["orig"].items():
             t = bpy.data.objects.get(n)
             if t is not None:
-                _write(t, np.array(X, dtype=float))
+                _write_tuple(t, kind, T)
         self.report({'INFO'}, f"Lattice Rig reverted: {len(d['orig'])} target(s) restored")
         return {'FINISHED'}
 

@@ -231,31 +231,45 @@ def refine_surface(sc, S, min_degree=(1, 1), min_spans=(1, 1)):
         for _ in range(256):
             if _spans(S[2 + q], S[q]) >= min_spans[q]:
                 break
-            S = sc.surface_insert_knot(S, d, float(_widest_mid(S[2 + q], S[q])[0]))
+            mid, a, b = _widest_mid(S[2 + q], S[q])
+            S = sc.surface_insert_knot(S, d, float((mid - a) / (b - a)))     # it works on the [0, 1] domain
     return S
 
 
-def conform_curve(sc, S, C, *args):
-    """New CVs of curve C: its points at the Greville parameters conformed, interpolated (rational: the CVs mapped)."""
-    if C[3] is not None and any(abs(w - 1.0) > 1e-12 for w in C[3]):
-        return conform_points(sc, S, np.array(C[2], dtype=float), *args)
+def _rational(w):
+    return w is not None and any(abs(x - 1.0) > 1e-12 for x in w)
+
+
+def mapped_curve(sc, C, fn):
+    """New CVs of curve C after the point map fn: its points at the Greville parameters mapped and interpolated
+    (rational curves: the CVs mapped)."""
+    if _rational(C[3]):
+        return fn(np.array(C[2], dtype=float))
     g = greville(C[1], C[0])
     X = np.array([sc.curve_eval(C, float(t), 0)[0] for t in g], dtype=float)
-    Y = conform_points(sc, S, X, *args)
-    return np.linalg.solve(basis_matrix(C[1], C[0], g), Y)
+    return np.linalg.solve(basis_matrix(C[1], C[0], g), fn(X))
 
 
-def conform_surface(sc, S, T, *args):
-    """New CVs of surface T: its points at the Greville grid conformed, interpolated (rational: the CVs mapped)."""
-    if T[7] is not None and any(abs(w - 1.0) > 1e-12 for w in T[7]):
-        return conform_points(sc, S, np.array(T[6], dtype=float), *args)
+def mapped_surface(sc, T, fn):
+    """New CVs of surface T after the point map fn: its points at the Greville grid mapped and interpolated (rational
+    surfaces: the CVs mapped)."""
+    if _rational(T[7]):
+        return fn(np.array(T[6], dtype=float))
     gu, gv = greville(T[2], T[0]), greville(T[3], T[1])
     X = np.array(sc.surface_eval(T, [(float(a), float(b)) for a in gu for b in gv])[0], dtype=float)
-    Y = conform_points(sc, S, X, *args).reshape(len(gu), len(gv), 3)
+    Y = fn(X).reshape(len(gu), len(gv), 3)
     Bu, Bv = basis_matrix(T[2], T[0], gu), basis_matrix(T[3], T[1], gv)
     C = np.linalg.solve(Bu, Y.reshape(len(gu), -1)).reshape(len(gu), len(gv), 3)
     C = np.einsum("ij,ajc->aic", np.linalg.inv(Bv), C)
     return C.reshape(-1, 3)
+
+
+def conform_curve(sc, S, C, *args):
+    return mapped_curve(sc, C, lambda X: conform_points(sc, S, X, *args))
+
+
+def conform_surface(sc, S, T, *args):
+    return mapped_surface(sc, T, lambda X: conform_points(sc, S, X, *args))
 
 
 class SURFCORE_OT_conform_rig(bpy.types.Operator):

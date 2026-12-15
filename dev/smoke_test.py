@@ -17477,8 +17477,9 @@ def t_lattice_rig():
     ob = root.create_cage("SMOKE_lat", S, [ctx.collection])
     root.rebuild_display(ob)
     P0 = np.array(root.surface_tuple(ob, world=True)[6], dtype=float)
+    cr = importlib.import_module(M + ".conformrig")
     pick([ob])
-    r = bpy.ops.surfcore.lattice_rig()
+    r = bpy.ops.surfcore.lattice_rig(min_degree_u=1, min_degree_v=1, min_spans_u=1, min_spans_v=1)
     lat = ctx.view_layer.objects.active
     made = r == {'FINISHED'} and lr.is_lattice(lat) and lr.data(lat)["dims"] == [2, 2, 2]
     r2 = bpy.ops.surfcore.lattice_split(direction="U", position=0.5)
@@ -17490,6 +17491,7 @@ def t_lattice_rig():
     still = float(np.abs(np.array(root.surface_tuple(ob, world=True)[6]) - P0).max()) / k
     lat.data.vertices[top_mid[0]].co.z -= 3 * k
     ctx.view_layer.update()
+    S0w = root.surface_tuple(ob, world=True)
     r3 = bpy.ops.surfcore.lattice_engage()
     engaged = r3 == {'FINISHED'} and lr.data(lat)["engaged"] and not any(lr.data(lat)["locked"])
     for i in top_mid:
@@ -17497,14 +17499,28 @@ def t_lattice_rig():
     lat.data.update()
     ctx.view_layer.update()
     P1 = np.array(root.surface_tuple(ob, world=True)[6], dtype=float)
-    want = lr.deform(L0, lr.points(lat), [3, 2, 2], P0, 0.0, None)
-    exact = float(np.abs(P1 - want).max()) / k
-    lift = (P1 - P0)[:, 2] / k
-    shape_ok = (abs(lift[4] - 5) < 1e-6 and abs(lift[5] - 5) < 1e-6 and 0 <= lift[0] < 0.5   # the ends just inside the box
-                and np.allclose(lift, lift[::-1], atol=1e-9) and lift[0] < lift[2] < lift[4])
+    want = cr.mapped_surface(sc, S0w, lambda X: lr.deform(L0, lr.points(lat), [3, 2, 2], X, 0.0, None))
+    exact = float(np.abs(P1 - want).max()) / k                # refitted through the deformed Greville points
+    Q1 = root.surface_tuple(ob, world=True)
+    G = np.array(sc.surface_eval(Q1, [(u, 0.5) for u in (0.0, 0.5, 1.0, 1.5, 2.0)])[0]) / k   # u 1: x 50
+    lift = G[:, 2]
+    shape_ok = (abs(lift[2] - 5) < 1e-6 and 0 <= lift[0] < 0.5   # the middle 5 mm up, the ends (inside the box) barely
+                and np.allclose(lift, lift[::-1], atol=1e-9) and lift[0] < lift[1] < lift[2])
     r4 = bpy.ops.surfcore.lattice_revert()
     back = float(np.abs(np.array(root.surface_tuple(ob, world=True)[6]) - P0).max()) / k
     reverted = r4 == {'FINISHED'} and lr.current(ctx) is None
+    # the defaults (Minimum Degree 3, Spans 4): the strip (3 x 1, 2 x 1 spans) is refined when engaged, Revert
+    # gives its own structure back
+    S_before = root.surface_tuple(ob, world=True)
+    pick([ob])
+    bpy.ops.surfcore.lattice_rig()
+    bpy.ops.surfcore.lattice_engage()
+    Sr = root.surface_tuple(ob, world=True)
+    refined = (Sr[0], Sr[1], Sr[4], Sr[5]) == (3, 3, 7, 7)
+    bpy.ops.surfcore.lattice_revert()
+    Sb = root.surface_tuple(ob, world=True)
+    restored = (Sb[0], Sb[1], Sb[4], Sb[5]) == (S_before[0], S_before[1], S_before[4], S_before[5]) and float(
+        np.abs(np.array(Sb[6]) - np.array(S_before[6])).max()) < 1e-12
     # a curve crossing the box's -X face (moved in while disengaged): that face locked, the outside CV kept
     cmod = importlib.import_module(M + ".curves")
     crv = mk("lat_crv", [(-40, 0, 0), (-10, 0, 0), (20, 0, 0), (50, 0, 0)], 3)
@@ -17524,10 +17540,10 @@ def t_lattice_rig():
     lat.data.update()
     ctx.view_layer.update()
     C1 = np.array(cmod.curve_tuple(crv, world=True)[2], dtype=float)
-    out_kept = float(np.abs(C1[0] - C0[0]).max()) < 1e-12 and float(np.abs(C1[3] - C0[3]).max()) > 1.0 * k
+    out_kept = float(np.abs(C1[0] - C0[0]).max()) < 1e-12 and float(np.abs(C1[-1] - C0[-1]).max()) > 1.0 * k
     lock_ok = [i for i, f in enumerate(locked) if f] == [0, 2, 4, 6]
     r5 = bpy.ops.surfcore.lattice_commit()
-    kept = float(np.abs(np.array(root.surface_tuple(ob, world=True)[6]) - P0).max()) / k
+    kept = float(np.abs(np.array(root.surface_tuple(ob, world=True)[6])[:, 2]).max()) / k   # it was flat (z 0); now refined
     committed = r5 == {'FINISHED'} and lr.current(ctx) is None and kept > 1.0
     # Delete Lattice Edge
     pick([ob])
@@ -17546,9 +17562,9 @@ def t_lattice_rig():
           "5 mm with the ends kept (CVs = the lattice deformation), Revert restores, a crossing curve locks its face "
           "and keeps its outside CV, Commit keeps, Delete Lattice Edge removes the belt",
           made and split_ok and still < 1e-12 and engaged and exact < 1e-9 and shape_ok and back < 1e-12 and reverted
-          and lock_ok and out_kept and committed and d1 == [2, 3, 2] and d2 == [2, 2, 2],
+          and lock_ok and out_kept and committed and d1 == [2, 3, 2] and d2 == [2, 2, 2] and refined and restored,
           (made, split_ok, still, engaged, round(exact, 12), np.round(lift, 4).tolist(), back, reverted, sum(locked),
-           out_kept, round(kept, 3), committed, d1, d2))
+           out_kept, round(kept, 3), committed, d1, d2, refined, restored))
 
 
 def t_conform_rig():
