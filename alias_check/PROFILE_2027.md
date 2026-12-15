@@ -162,3 +162,88 @@ where the target's crossing with that plane lies on it (here: on the line along 
 within 5e-5 mm). The sections fitted as Profile's one-span rule: 6 even stations, least squares with the end sections
 kept: max 0.0000 mm against Alias (interpolation at the 4 Greville stations: 0.0016 mm). Not compared: a surface
 target, Use profile point, a path of several spans (Surfcore: interpolation at the Greville points, as Profile).
+
+Surface target (Profile target Surface, the default), same profile, path and curved plate, the target a wall
+y = 80 + (x - 3000) / 20 (bilinear, x 2900..3700, z -50..200); picks profile, path, plate, wall ("Select target
+surfaces"). Alias' surface "profile#3", bicubic 4 x 4:
+   (3000 80.0000 6.4000) (3000 75.2603 36.0232) (3000 70.5206 65.6464) (3000 65.7809 95.2697)
+   (3200 90.0000 8.0000) (3200 84.6826 37.5308) (3200 79.3652 67.0616) (3200 74.0478 96.5924)
+   (3400 100.0000 9.9000) (3400 94.1131 39.3223) (3400 88.2261 68.7446) (3400 82.3392 98.1669)
+   (3600 110.0000 12.1000) (3600 103.5541 41.3993) (3600 97.1083 70.6987) (3600 90.6624 99.9980)
+The profile leans back on the plate, so its foot is the first point to touch the wall: the foot row lies on the wall.
+Surfcore (the profile slid from its place at the previous station to the first contact): within 0.00012 mm.
+
+## Profile Orientation Rotate to Target, a curve target (Alias 2027.1, 2026-12-15)
+Options: Profile orientation Rotate to Target also shows Profile target (Surface default / Curve) and Use profile
+point. Picks: profile (Accept), path (Accept), "Select target curves" (Build); no sliding surface.
+Same profile and path (no plate), target rt_target (3000,0,90) (3200,30,80) (3400,60,60) (3600,80,40). Alias'
+surface "profile#4", bicubic 4 x 4, knots [0,0,0,1,1,1] both ways:
+   (3000 0 0) (3000 0 30) (3000 0 60) (3000 0 90)
+   (3200 0 0) (3200 10.2193 30.8671) (3200 20.4386 61.7342) (3200 30.6579 92.6012)
+   (3400 0 0) (3400 23.5925 21.9039) (3400 47.1849 43.8077) (3400 70.7774 65.7116)
+   (3600 0 0) (3600 26.8328 13.4164) (3600 53.6656 26.8328) (3600 80.4984 40.2492)
+Rule: each section is the profile turned about the path until its line meets the target's crossing with the
+normal plane (the end row: (80, 40) scaled to the profile's 90 mm); fitted on the path's one span as Profile's
+sections (6 even stations, least squares, ends kept): max 0.0006 mm (4 stations 0.31, 5: 0.069, 7: 0.026, 8: 0.038).
+Surfcore before (v0.360.0) fitted the tracks to the tolerance (16 spans): same shape, not Alias' layout.
+
+## Profile Orientation Surface Normal, Guide Curve, 2nd Rail (Alias 2027.1, 2026-12-15)
+Option windows: Surface Normal shows Frame travel and Transition type (Global); Guide Curve shows Profile scaling
+(No Scaling), Frame travel, Transition type; 2nd Rail shows neither scaling nor frame travel. Picks: profile, path,
+then "Select surfaces for profile orientation" / "Select target curves" (the guide) / "Select curves for second
+rail". Same vertical 90 mm profile at x 3000. All results bicubic 4 x 4, one span as the path.
+1. Surface Normal: path sn_path (3000,0,0) (3200,100,0) (3400,200,30) (3600,300,90) lying on the curved plate
+   st2_slide (z = y^2 / 1000). Alias "profile#5":
+   (3000 0 0) (3000 0 30) (3000 0 60) (3000 0 90)
+   (3200 100 0) (3200 93.9195 30.0406) (3200 87.8391 60.0811) (3200 81.7586 90.1217)
+   (3400 200 30) (3400 188.2652 58.0031) (3400 176.5305 86.0062) (3400 164.7957 114.0093)
+   (3600 300 90) (3600 284.5651 115.7248) (3600 269.1303 141.4496) (3600 253.6954 167.1744)
+   Rule: the frame (path tangent, surface normal made square to it) at each station, the profile held in it as at
+   the start; sections fitted as Profile's: max 0.0001 mm (Surfcore's tolerance fit before: 11 spans).
+2. Guide Curve: path st_path (straight along x), guide gc_guide (3000,0,100) (3200,40,100) (3400,80,80)
+   (3600,100,50). Alias "profile#6":
+   (3000 0 0) (3000 0 30) (3000 0 60) (3000 0 90)
+   (3200 0 0) (3200 12.3668 30.1584) (3200 24.7335 60.3168) (3200 37.1003 90.4752)
+   (3400 0 0) (3400 22.9284 21.9218) (3400 45.8568 43.8435) (3400 68.7853 65.7653)
+   (3600 0 0) (3600 26.8328 13.4164) (3600 53.6656 26.8328) (3600 80.4984 40.2492)
+   Rule: the profile turned toward the guide's crossing with the path's normal plane (the end row points at the
+   guide's end (100, 50)); Surfcore's closest point on the guide was 0.32 mm off at the end. Fitted as Profile's:
+   max 0.00036 mm.
+3. 2nd Rail: path st_path, second rail r2_rail (3000,0,90) (3100,20,90) (3300,50,80) (3600,80,60) (CVs uneven in
+   x). Alias "profile#7":
+   (3000 0 0) (3000 0 30) (3000 0 60) (3000 0 90)
+   (3200 0 0) (3166.6667 6.6667 30) (3133.3333 13.3333 60) (3100 20 90)
+   (3400 0 0) (3366.6667 16.6667 26.6667) (3333.3333 33.3333 53.3333) (3300 50 80)
+   (3600 0 0) (3600 26.6667 20) (3600 53.3333 40) (3600 80 60)
+   Every CV row is the straight line between the path's and the rail's CVs: the profile is carried between the two
+   rails at the same parameter, not held in the path's normal plane. Surfcore's two-rail Rail Surface
+   (surface_rail2) gives exactly this (within the printed rounding).
+4. Profile scaling (Guide Curve, same path and guide; the guide starts 100 mm from the path):
+   Proportional Scaling, the straight profile ("profile#8"): every row is 0.9 x the guide's CV (the profile's tip
+   on 90/100 of the way to the guide): (3200 0 0) (3200 12 30) (3200 24 60) (3200 36 90); (3400 .. 72 72);
+   (3600 0 0) (3600 30 15) (3600 60 30) (3600 90 45). Surfcore exact.
+   Nonproportional Scaling, a bowed profile np_prof (3000,0,0) (3000,30,30) (3000,30,60) (3000,0,90) ("profile#9"):
+   (3000 0 0) (3000 30 30) (3000 30 60) (3000 0 90)
+   (3200 0 0) (3200 42.1584 17.6332) (3200 54.1584 47.6332) (3200 36 90)
+   (3400 0 0) (3400 45.9218 1.0716) (3400 69.9218 25.0716) (3400 72 72)
+   (3600 0 0) (3600 43.4164 -11.8328) (3600 73.4164 3.1672) (3600 90 45)
+   Scaled only toward the guide (the bow keeps its 30 mm): Surfcore within 0.00015 mm (Proportional would be 3.2 mm
+   off here).
+
+## Several profile sets, Transition type (Alias 2027.1, 2026-12-15)
+Natural orientation; Accept after each profile set (Accept and Done buttons), Done, then the rail path, Build.
+Transition type list: Global, Local, Limited, Linear; the window showed Global before it was ever changed, so Alias'
+default is Global (pref mo_profile_transition_type 1 is then 1-based, as mo_profile_target 1 = Surface, the first
+item). Path st_path (straight, cubic, one span, x 3000..3600). Every result bicubic 4 x 4, one span:
+1. Profiles st_prof (90 mm at x 3000), tr_p2 (3300,0,0) (3300,10,15) (3300,10,30) (3300,0,40), tr_p3 (90 mm at
+   x 3600), Global ("profile#10"): rows 2 and 3 equal: (3200 0 0) (3200 13.3333 10) (3200 13.3333 20)
+   (3200 0 23.3333), (3400 ...) the same; ends the end profiles. Local (changed, Update): the same CVs.
+2. tr_p2b the same bowed profile at x 3200, Global ("profile#11"): rows 2 and 3 (.. 0 0) (.. 15 7.5) (.. 15 15)
+   (.. 0 15).
+3. tr_p2b, and tr_p3b (3600,0,0)..(3600,0,60) at the end, Global ("profile#12"):
+   (3200 0 0) (3200 15 9.1667) (3200 15 18.3333) (3200 0 20)
+   (3400 0 0) (3400 15 5.8333) (3400 15 11.6667) (3400 0 10)
+Rule (exact in all three): every CV is the quadratic in the path's parameter through the three profiles' CVs at
+their places (t 0, 1/3 or 1/2, 1), raised to the cubic span (P1 = (Q0 + 2 Q1) / 3, P2 = (2 Q1 + Q2) / 3). With up to
+degree + 1 profile sets on a one-span path the transition types cannot differ. Not compared: more sets than that, a
+path of several spans (where Global / Local / Limited / Linear should matter), a curved path.

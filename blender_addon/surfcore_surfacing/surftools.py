@@ -1724,6 +1724,28 @@ def _profile_transition(sc, profs, path, kind="LOCAL", frame="RADIAL"):
     profs = [profs[i] for i in order]
     tk = [tk[i] for i in order]
     profs = _compatible_profiles(sc, profs)
+    if (path[3] is None and d >= 3 and len(path[2]) == d + 1 and len(set(k[d:len(k) - d])) == 2
+            and len(profs) <= d + 1 and len(set(np.round(tk, 9))) == len(tk)):
+        # Alias 2027.1 (alias_check/PROFILE_2027.md, 2026-12-15): on a one-span path the profile sets are joined by
+        # the polynomial of the lowest degree through them at their places (three sets: a quadratic), each CV in
+        # the frame there; the sections are then fitted on the path's knots (exact on a straight path; Transition
+        # type made no difference there)
+        st_ = list(np.linspace(lo, hi, d + 3))
+        grid = sorted(set(np.round(np.linspace(lo, hi, 801), 12)) | set(np.round(tk, 12)) | set(np.round(st_, 12)))
+        Xg, _Tg, Fg = _path_frames(sc, path, grid)
+        at = {t: i for i, t in enumerate(grid)}
+        Ls = []
+        for P, t in zip(profs, tk):
+            i = at[round(float(t), 12)]
+            Ls.append((np.array(P[2], dtype=np.float64) - Xg[i]) @ Fg[i])
+        if frame == "PARALLEL":
+            Fg = [Fg[0]] * len(grid)
+
+        def section(t):
+            i = at[round(float(t), 12)]
+            Lt = sum(Li * np.prod([(t - tj) / (ti - tj) for tj in tk if tj != ti]) for Li, ti in zip(Ls, tk))
+            return Xg[i] + Lt @ Fg[i].T
+        return _transposed(_alias_section_fit(path, profs[0], section))   # U the profile, as below
     ts = sorted(set(np.round(np.linspace(lo, hi, max(17, 8 * len(profs) + 1)), 12)) | set(tk))
     X, _Tg, Fr = _path_frames(sc, path, ts)
     if frame == "PARALLEL":
@@ -1752,7 +1774,7 @@ def _profile_piece(sc, curves, spec, surfs=None):
     if spec.get("sets", 1) > 1:                 # several profile sets along the rail (Transition type)
         m = spec["sets"]
         path, _qj = _join_chain(sc, curves[m:])
-        return _transposed(_profile_transition(sc, list(curves[:m]), path, spec.get("transition", "LOCAL"),
+        return _transposed(_profile_transition(sc, list(curves[:m]), path, spec.get("transition", "GLOBAL"),
                                                spec.get("frame", "RADIAL")))
     prof, pj = _join_chain(sc, curves[:n])
     if spec.get("orientation") == "SLIDE" and surfs:   # the sliding surface, then the target (curve or surface)
@@ -1764,6 +1786,10 @@ def _profile_piece(sc, curves, spec, surfs=None):
         return _transposed(_piece_of(sc, _piece_of(sc, S, "u", pj, i), "v", qj, j))
     if spec.get("orientation") in ("GUIDE", "RAIL2", "TARGET"):   # the last picked curve: guide / 2nd rail / target
         path, qj = _join_chain(sc, curves[n:-1])
+        if spec["orientation"] == "RAIL2":      # Alias 2027.1 (2026-12-15): the profile carried between the two rails
+            S = sc.surface_rail2([prof], path, curves[-1])   # as Rail Surface's 2 rails (U the profile)
+            i, j = spec.get("piece", (0, 0))
+            return _transposed(_piece_of(sc, _piece_of(sc, S, "u", pj, i), "v", qj, j))
         prof = _profile_on_path_start(sc, prof, path, "RADIAL")
         S = _profile_surface_normal(sc, prof, path, None, spec.get("tol", 1e-5), guide=curves[-1],
                                     rail2=spec["orientation"] == "RAIL2", scaling=spec.get("scaling", "NONE"),
@@ -1901,6 +1927,34 @@ def _plane_hit(sc, crv, X, T, samples=201):
     return None if best is None else best[1]
 
 
+
+def _alias_section_fit(path, prof, section):
+    """Alias 2027.1's fit of Profile's sections along the path (alias_check/PROFILE_2027.md): the path's degree and
+    knots; a one-span path: the sections at degree + 3 even steps of its parameter, least squares with the end
+    sections kept (Slide to Target exact, Rotate to Target within 0.0006 mm, Natural within 0.005 mm); several
+    spans: interpolation at the path's Greville points. section(t): the profile's CVs (n x 3) at the path's
+    parameter t. Returns the surface laid out with U along the path (deg, prof deg, ...)."""
+    from .fflange import _basis
+    deg, kn = path[0], [float(x) for x in path[1]]
+    ta, tb = kn[deg], kn[-deg - 1]
+    ncv = len(path[2])
+    if len(set(kn[deg:len(kn) - deg])) == 2 and ncv == deg + 1:
+        ts = list(np.linspace(ta, tb, deg + 3))
+    else:
+        ts = [sum(kn[i + 1:i + deg + 1]) / deg for i in range(ncv)]
+    Sx = np.array([section(t) for t in ts])     # stations x profile CVs x 3
+    m = Sx.shape[1]
+    M = _basis(kn, deg, ts)
+    if len(ts) == ncv:
+        C = np.linalg.solve(M, Sx.reshape(ncv, -1)).reshape(ncv, m, 3)
+    else:                                       # least squares, the end sections kept
+        C = np.zeros((ncv, m, 3))
+        C[0], C[-1] = Sx[0], Sx[-1]
+        R = Sx.reshape(len(ts), -1) - np.outer(M[:, 0], C[0].ravel()) - np.outer(M[:, -1], C[-1].ravel())
+        C[1:-1] = np.linalg.lstsq(M[:, 1:-1], R, rcond=None)[0].reshape(ncv - 2, m, 3)
+    return (deg, prof[0], kn, [float(x) for x in prof[1]], ncv, m,
+            [tuple(map(float, q)) for row in C for q in row], None)
+
 def _profile_slide(sc, prof, path, slide, target_crv=None, target_srf=None, profile_point=None):
     """Alias 2027.1's Profile Orientation Slide to Target (alias_check/PROFILE_2027.md, 2026-12-15): at every
     station of the path the profile is held in the sliding surface's frame (the path's tangent, the surface's
@@ -1914,6 +1968,8 @@ def _profile_slide(sc, prof, path, slide, target_crv=None, target_srf=None, prof
     from .fflange import _basis
     if prof[3] is not None or path[3] is not None:
         raise ValueError("Slide to Target: rational curves are not supported")
+    if path[0] < 3:                             # the sections are fitted in the path's degree: at least cubic
+        path = sc.curve_change_degree(path, 3)[0]
     deg, kn = path[0], [float(x) for x in path[1]]
     ta, tb = kn[deg], kn[-deg - 1]
     Q = np.array(prof[2], float)
@@ -2061,32 +2117,17 @@ def _profile_slide(sc, prof, path, slide, target_crv=None, target_srf=None, prof
         state.update(s=xs, A=A, n=n)
         return place(A, n, T, Lq)
 
-    one_span = len(set(kn[deg:len(kn) - deg])) == 2
-    ncv = len(path[2])
-    if one_span and ncv == deg + 1:
-        ts = list(np.linspace(ta, tb, deg + 3))
-    else:
-        ts = [sum(kn[i + 1:i + deg + 1]) / deg for i in range(ncv)]
-    Sx = np.array([section(t) for t in ts])     # stations x profile CVs x 3
-    M = _basis(kn, deg, ts)
-    if len(ts) == ncv:
-        C = np.linalg.solve(M, Sx.reshape(ncv, -1)).reshape(ncv, len(Q), 3)
-    else:                                       # least squares, the end sections kept
-        C = np.zeros((ncv, len(Q), 3))
-        C[0], C[-1] = Sx[0], Sx[-1]
-        R = Sx.reshape(len(ts), -1) - np.outer(M[:, 0], C[0].ravel()) - np.outer(M[:, -1], C[-1].ravel())
-        C[1:-1] = np.linalg.lstsq(M[:, 1:-1], R, rcond=None)[0].reshape(ncv - 2, len(Q), 3)
-    along = (deg, prof[0], kn, [float(x) for x in prof[1]], ncv, len(Q),
-             [tuple(map(float, q)) for row in C for q in row], None)
-    return _transposed(along)
+    return _transposed(_alias_section_fit(path, prof, section))
 
 
 def _profile_surface_normal(sc, prof, path, S, tol, guide=None, rail2=False, scaling="NONE", target=False,
                             profile_point=None):
     """Profile with Profile Orientation Surface Normal (Alias 2027 help, not compared in Alias): the profile's
     frame follows the normal of the surface S at the path's closest point (tangent, the normal made square to it,
-    their cross product), the profile held in that frame as it is at the path's start; every CV track fitted in the
-    path's degree (at least 3), spans halved until within 5 x tol. Laid out as surface_rail1's (U the profile,
+    their cross product), the profile held in that frame as it is at the path's start; on a path of degree 3
+    or more the sections are fitted on the path's knots as Alias 2027.1 (_alias_section_fit; Surface Normal, Guide
+    Curve, Rotate to Target compared 2026-12-15 within 0.0006 mm), else every CV track is fitted in the path's
+    degree (at least 3), spans halved until within 5 x tol. Laid out as surface_rail1's (U the profile,
     V the path).
     guide (S None): Profile Orientation Guide Curve (the direction to the guide curve's closest point) or 2nd Rail
     (rail2: to the second rail's point at the same share of its parameter range) instead of the normal; scaling
@@ -2096,7 +2137,8 @@ def _profile_surface_normal(sc, prof, path, S, tol, guide=None, rail2=False, sca
     path's rotation-minimizing frame) until it touches the target where the target crosses the path's normal
     plane: the profile point as far from the path as that crossing (Use Profile Point: the point at that share of
     the profile's parameter range) is turned onto it; Profile Scaling then scales by that distance against the
-    point's own."""
+    point's own. The sections are fitted on the path's knots as Alias 2027.1 (_alias_section_fit; compared
+    2026-12-15 within 0.0006 mm)."""
     from .fflange import _basis, _fit_tracks, halving_spans
     if prof[3] is not None:
         raise ValueError("Surface Normal: a rational profile is not supported")
@@ -2160,8 +2202,9 @@ def _profile_surface_normal(sc, prof, path, S, tol, guide=None, rail2=False, sca
         elif rail2:
             g = sc.curve_eval(guide, ga + (gb - ga) * (t - ta) / (tb - ta), 0)[0]
             nrm = np.array(g, float) - X
-        else:
-            nrm = np.array(sc.curve_closest(guide, tuple(map(float, X)))[1], float) - X
+        else:                                   # Alias 2027.1: the guide's crossing with the normal plane
+            G = _plane_hit(sc, guide, X, T)
+            nrm = (G if G is not None else np.array(sc.curve_closest(guide, tuple(map(float, X)))[1], float)) - X
         r = nrm - T * float(T @ nrm)
         dist = float(np.linalg.norm(r))
         if dist < 1e-12:
@@ -2184,6 +2227,13 @@ def _profile_surface_normal(sc, prof, path, S, tol, guide=None, rail2=False, sca
                 L = L0 * np.array([[1.0], [f], [f if scaling == "PROP" else 1.0]])
                 table[x] = (Fk @ L).T + Xk
 
+    if path[3] is None and deg >= 3:            # Alias 2027.1 (2026-12-15): sections fitted on the path's knots
+
+        def section(t):
+            x = (t - ta) / (tb - ta) if tb > ta else 0.0
+            rows_at([x])
+            return table[round(float(x), 12)]
+        return _transposed(_alias_section_fit(path, prof, section))
     du = max(deg, 3)
     rows_at(np.linspace(0.0, 1.0, 41))
 
@@ -3438,7 +3488,7 @@ class SURFCORE_OT_profile(_CurveTool, bpy.types.Operator):
                               description="Several profiles along the rail (Alias: Accept after each profile set): "
                                           "the first this many picked curves are separate profiles, one surface "
                                           "through all, blended by Transition; the rest is the path")
-    transition: EnumProperty(name="Transition", default="LOCAL", items=[
+    transition: EnumProperty(name="Transition", default="GLOBAL", items=[
         ("GLOBAL", "Global", "A smooth shape through all profiles (can undulate)"),
         ("LOCAL", "Local", "Smooth around each profile (from its neighbours)"),
         ("LIMITED", "Limited", "Smooth, kept within the neighbouring profiles' range (no overshoot)"),
@@ -3449,10 +3499,10 @@ class SURFCORE_OT_profile(_CurveTool, bpy.types.Operator):
         ("NATURAL", "Natural", "The frame set only by Frame Travel (Alias 2027's default)"),
         ("SURFACE_NORMAL", "Surface Normal", "The frame follows the normal of the picked surface at the path's "
                                              "closest point (pick the surface too)"),
-        ("GUIDE", "Guide Curve", "The frame turns toward a guide curve (pick it last): the direction to its closest "
-                                 "point"),
-        ("RAIL2", "2nd Rail", "The frame turns toward a second rail (pick it last): the direction to its point at "
-                              "the same share of its length's parameter"),
+        ("GUIDE", "Guide Curve", "The frame turns toward a guide curve (pick it last): the direction to where it "
+                                 "crosses the path's normal plane"),
+        ("RAIL2", "2nd Rail", "The profile is carried between the path and a second rail (pick it last), turned and "
+                              "scaled to keep its place between them, as Rail Surface with two rails"),
         ("TARGET", "Rotate to Target", "The profile turns about the path until it touches a target curve (pick it "
                                        "last) where the target crosses the path's normal plane"),
         ("SLIDE", "Slide to Target", "The profile slides along a surface until it touches the target, its frame "
@@ -3508,7 +3558,7 @@ class SURFCORE_OT_profile(_CurveTool, bpy.types.Operator):
                 lay.prop(self, "use_profile_point")
                 if self.use_profile_point:
                     lay.prop(self, "profile_point")
-            if p == "orientation" and self.orientation in ("GUIDE", "RAIL2", "TARGET"):
+            if p == "orientation" and self.orientation in ("GUIDE", "TARGET"):   # Alias: none for 2nd Rail
                 lay.prop(self, "scaling")
                 if self.orientation == "TARGET":
                     lay.prop(self, "use_profile_point")
