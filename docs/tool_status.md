@@ -1,15 +1,15 @@
 # Surfcore tool status
 
-Every tool of the Alias-style palette and the foundations, 269 in all, as of **v0.394.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
+Every tool of the Alias-style palette and the foundations, 269 in all, as of **v0.395.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
 
 ![status of all tools](status/summary.svg)
 
 | Scale | Meaning | Tools |
 |---|---|---|
-| 🟢 | Built and checked | 167 |
+| 🟢 | Built and checked | 168 |
 | 🟩 | Prototype, smoke-tested | 58 |
 | 🟨 | Built, not in the catalogue | 0 |
-| 🟧 | Partly built | 43 |
+| 🟧 | Partly built | 42 |
 | 🟥 | Not built | 1 |
 
 175 tools are compared with Alias 2027 (the reference data is in [alias_check](../alias_check)).
@@ -269,7 +269,7 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟢 | Skin | 0.273.0 |  | Skin (checked in Alias): ruled surfaces between neighbouring curves by default; one smooth surface with "Multiple surfaces" off. v0.252.0 (Alias 2027 help): Surface Structure Open (default) / Closed (three or more curves: also a skin from the last curve back to the first; ... |
 | 🟢 | Rail Surface | 0.267.0 | [RAIL_2027.md](../alias_check/RAIL_2027.md) | Rail Surface: one generation curve on one rail, or one or two between two rails. Checked in Alias (alias_check/RAIL_2027.md): one and two rails identical to 4 decimals. Alias' default is 2 rails; Surfcore takes the rail count from the picks. Rational rails (arcs) not checked. ... |
 | 🟢 | Extrude |  |  | Extrude, |
-| 🟧 | Profile | 0.360.0 | [PROFILE_2027.md](../alias_check/PROFILE_2027.md) | Profile (v0.19.3; v0.211.0 as Alias 2027.1, alias_check/PROFILE_2027.md): profile curves swept along a path chain, one surface per profile and path curve, inputs' degrees and spans as Alias, U along the path. Five planar paths compared CV by CV: 2 and 3 spans exact ... |
+| 🟧 | Profile | 0.395.0 | [PROFILE_2027.md](../alias_check/PROFILE_2027.md) | Profile (v0.19.3; v0.211.0 as Alias 2027.1, alias_check/PROFILE_2027.md): profile curves swept along a path chain, one surface per profile and path curve, inputs' degrees and spans as Alias, U along the path. Five planar paths compared CV by CV: 2 and 3 spans exact ... |
 | 🟢 | Square | 0.370.0 |  | Square. Square v0.266.0 (Alias 2027 help): boundaries may be surface edges (Pick > Edge, mixed with curves in pick order), each with its continuity Boundary 1-4 G0 (default) / G1 / G2 to the surface whose edge it is (a plain curve gets a note); the boundaries are aligned in ... |
 | 🟢 | 4 Point Surface | 0.91.0 |  | 4 Point Surface (v0.91.0, user request, not an Alias tool; palette Surfaces after Square): click four corners with LMB (snapping as the curve tools: Ctrl points, Ctrl+Alt curves, Alt grid; Backspace removes the last, Esc cancels); the bilinear patch through them, 1 x 1 spans, ... |
 | 🟧 | Multi Blend | 0.379.0 | [MULTI_BLEND_2027.md](../alias_check/MULTI_BLEND_2027.md) | Multi Blend (Alias' defaults: degree 3 x 3, G1 tolerance 0.1 degree, Chain Select on). Four sides (v0.60.0): pick the four surfaces around the hole (the edges facing it are used) or four edges with Pick > Edge; the Square surface through the edges is the start, all inner CVs ... |
@@ -290,7 +290,7 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟧 | Stitch And Seam | 0.355.0 | [STITCH_SEAM_2027.md](../alias_check/STITCH_SEAM_2027.md) | Stitch And Seam (v0.137.0, stitchseam.py; Alias' option defaults: French seam, Seam Offset 10 mm, Seam Depth 1 mm, Seam Shape 1, Gap 0, Flow Extend at both ends, Bulge A/B 1 mm, Groove A/B 2 mm, Stitches A/B diameter 1, length 10, spacing 1 mm, Tautness 0.5, Quick Stitch, ... |
 | 🟧 | Surface From Mesh | 0.38.0 |  | Surface From Mesh (v0.38.0): fits a degree 3 x 3 surface to a mesh (Edit Mode: the selected faces) by least squares over its best-fit plane, the fewest uniform spans within 0.1 mm (at most what the points carry), trimmed to the area's border; a 64-segment sphere cap gives 4 x ... |
 | 🟧 | Surface Offset | 0.365.0 | [OFFSET_2027.md](../alias_check/OFFSET_2027.md) | Surface Offset (v0.33.0): keeps the surface's degrees and knots and refines spans only while the deviation is above the tolerance (as Alias' curve offset; defaults 5 mm, 0.1 mm taken from the curve offset window); a 2 x 1-span test patch gives 4 x 1 spans within 0.02 mm (the ... |
-| 🟩 | Variable Surface Offset | 0.327.0 | [OFFSET_2027.md](../alias_check/OFFSET_2027.md) | Variable Surface Offset (v0.42.0): a distance per corner (options window), bilinear between them, with the surface offset's fit (degrees and knots kept, spans as the tolerance needs); history. Alias sets the corners with manipulators. v0.307.0: compared in Alias 2027.1 ... |
+| 🟢 | Variable Surface Offset | 0.395.0 | [OFFSET_2027.md](../alias_check/OFFSET_2027.md) | Variable Surface Offset (v0.42.0): a distance per corner (options window), bilinear between them, with the surface offset's fit (degrees and knots kept, spans as the tolerance needs); history. Alias sets the corners with manipulators. v0.307.0: compared in Alias 2027.1 ... |
 | 🟢 | Accelerated Surface | 0.306.0 | [ACCELERATED_2027.md](../alias_check/ACCELERATED_2027.md) | Accelerated Surface (v0.252.0, accelsurf.py, palette Surfaces after Variable Surface Offset; built from the Alias 2027 help page, not compared in Alias): pick a curve on surface; the surface leaves it G1 / G2 (default) / G3 continuous with the surface (degree 2 / 3 / 4 ... |
 
 </details>
@@ -423,7 +423,7 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟢 | Mass Properties | 0.304.0 | [MINMAX_CURVATURE_2027.md](../alias_check/MINMAX_CURVATURE_2027.md) | Min/Max Curvature and Mass Properties (v0.36.0; v0.304.0 as Alias 2027.1, alias_check/MINMAX_CURVATURE_2027.md, MASS_PROPERTIES_2027.md; test surfaces a Bezier dome, a base plane closing it and a saddle). Mass Properties: Area (trimmed), Volume and Centroid as Alias' Mass ... |
 | 🟢 | Check Model | 0.316.0 |  | Check Model: v0.314.0 (2026-12-13, checkmodel.py; rebuilt from Alias 2027's help page and its saved defaults, prefs ModelCheckCmd, lengths there in cm); v0.316.0 compared in Alias 2027.1's UI (2026-12-13, the smoke test's surfaces built in Alias over its API, Check Model run ... |
 | 🟢 | Deviation Map | 0.316.0 |  | Deviation Map: v0.315.0 (2026-12-13, devmap.py; rebuilt from Alias 2027's help page and saved defaults, prefs DeviationMap, lengths there in cm); v0.316.0 compared in Alias 2027.1's UI (2026-12-13: plates built over the API, Deviation Map run with its Accept / Surfaces / Go ... |
-| 🟧 | Dynamic Measurement | 0.394.0 | [DYNAMIC_MEASUREMENT_2027.md](../alias_check/DYNAMIC_MEASUREMENT_2027.md) | Dynamic Measurement (v0.148.0, dynmeasure.py, palette Evaluate; v0.303.0 rebuilt after Alias 2027.1, alias_check/DYNAMIC_MEASUREMENT_2027.md; Alias' tool clip: "Quickly measures distances. It is especially useful on shaded models during design reviews"): as in Alias, a click ... |
+| 🟩 | Dynamic Measurement | 0.395.0 | [DYNAMIC_MEASUREMENT_2027.md](../alias_check/DYNAMIC_MEASUREMENT_2027.md) | Dynamic Measurement (v0.148.0, dynmeasure.py, palette Evaluate; v0.303.0 rebuilt after Alias 2027.1, alias_check/DYNAMIC_MEASUREMENT_2027.md; Alias' tool clip: "Quickly measures distances. It is especially useful on shaded models during design reviews"): as in Alias, a click ... |
 | 🟢 | Visual Clip | 0.317.0 |  | Visual Clip (v0.146.0, visualclip.py, palette Evaluate; Alias' tool clip: "Lets you visually clip the wireframe and shaded model, leaving the sections visible"). v0.317.0 compared in Alias 2027.1 (2026-12-13): Visual Clip is a group of Alias' Dynamic Section Control (Visual ... |
 | 🟢 | Random Color | 0.304.0 | [MULTI_COLOR_2027.md](../alias_check/MULTI_COLOR_2027.md) | Diagnostic Shade > Random Color (v0.128.0, alias_check/MULTI_COLOR_2027.md; palette Evaluate > Random Color): every surface in a colour of its own, Color Saturation 0.8 as Alias. v0.304.0, checked in Alias 2027.1 (2026-12-13, three surfaces): every surface's saturation ... |
 | 🟢 | Light Tunnel | 0.304.0 | [LIGHT_TUNNEL_2027.md](../alias_check/LIGHT_TUNNEL_2027.md) | Diagnostic Shade > Light Tunnel (v0.142.0, lighttunnel.py; palette Evaluate > Light Tunnel; Alias' tool clip: "Creates linear reflections on the model by surrounding it in a cylindrical tunnel of long lights"; settings from Alias' prefs: Number of Bands 10, Band Width 0.2, ... |

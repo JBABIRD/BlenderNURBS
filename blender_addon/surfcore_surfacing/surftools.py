@@ -608,16 +608,23 @@ def surface_world(name):
     return surface_tuple(o, world=True)
 
 
+CV_OFFSET_STEPS = 100      # surface_cv_offset's steps at most (converges in a few on Alias' test surfaces)
+
+
 def surface_cv_offset(S, dist):
     """Surface Offset, Offset Mode CV Offset, as Alias 2027.1 (alias_check/OFFSET_2027.md: a 2 x 2-span surface's
     25 CVs within 1e-5 mm, a bicubic patch within 0.028): the original's degrees and knots; every CV first moved by
-    dist along the normal at its Greville point, then one step by (q - p) / sqrt(N_i(g_i) N_j(g_j)): p the start
-    surface's point at the CV's Greville parameters, q the closest point to p on the exact offset (for a boundary
-    CV: on the exact offset of that edge), N_i, N_j its basis functions.
+    dist along the normal at its Greville point, then steps by (q - p) / sqrt(N_i(g_i) N_j(g_j)): p the surface's
+    point at the CV's Greville parameters, q the closest point to p on the exact offset (for a boundary CV: on the
+    exact offset of that edge), N_i, N_j its basis functions. With different corner distances (Variable Surface
+    Offset) the step is repeated until the largest one is below 1e-4 of the distance (as Alias' curve CV Offset,
+    alias_check/OFFSET_2027.md: Alias 2027.1's results are converged, each result point at a Greville parameter on
+    the exact offset), an inner CV moving only along its Greville normal (the step's part along it). A constant
+    distance takes the single step (Alias' result within 1e-5 mm; converged 1.27 mm off).
     dist may be four corner distances (u0 v0, u1 v0, u0 v1, u1 v1): the exact offset then has the bilinear
     distance between them (Alias 2027.1's Variable Surface Offset, alias_check/OFFSET_2027.md: the original's
-    knots kept, the inner CVs moved along their Greville normals; CVs within 0.010 mm of Alias' on a bicubic
-    plate and 0.163 mm on a 2 x 1-span surface, where its edge CVs differ by up to 0.05 mm)."""
+    knots kept, the inner CVs moved along their Greville normals; CVs within 0.0023 mm of Alias' on a bicubic plate
+    (all corners equal: 1e-5) and 0.0092 mm on a 2 x 1-span surface; one step only was 0.010 / 0.163)."""
     from . import sc
     from .curveedit import basis_matrix
     du, dv, ku, kv, nu, nv, P, W = S
@@ -665,12 +672,26 @@ def surface_cv_offset(S, dist):
                 break
         return offp([(u, v)])[0]
 
-    Q = Q0.copy()
-    for i in range(nu):
-        for j in range(nv):
-            bi, bj = i in (0, nu - 1), j in (0, nv - 1)
-            q = offp([(gu[i], gv[j])])[0] if (bi and bj) else closest(F0[i, j], gu[i], gv[j], not bi, not bj)
-            Q[i, j] = Q0[i, j] + (q - F0[i, j]) / np.sqrt(max(Nu[i] * Nv[j], 1e-12))
+    ng = np.asarray(sc.surface_eval(S, grev)[1], dtype=np.float64).reshape(nu, nv, 3)
+    ng = ng / np.maximum(np.linalg.norm(ng, axis=2, keepdims=True), 1e-300)
+    stop = 1e-4 * (max(abs(x) for x in cn) or 1.0)
+    variable = max(cn) - min(cn) > 1e-12      # a constant offset takes Alias' single step (a 2 x 2-span surface
+    Q, F = Q0.copy(), F0                       # within 1e-5 mm; run to convergence it is 1.27 mm off)
+    for _step in range(CV_OFFSET_STEPS if variable else 1):
+        emax = 0.0
+        for i in range(nu):
+            for j in range(nv):
+                bi, bj = i in (0, nu - 1), j in (0, nv - 1)
+                q = offp([(gu[i], gv[j])])[0] if (bi and bj) else closest(F[i, j], gu[i], gv[j], not bi, not bj)
+                E = q - F[i, j]
+                emax = max(emax, float(np.linalg.norm(E)))
+                if variable and not (bi or bj):
+                    E = float(E @ ng[i, j]) * ng[i, j]
+                Q[i, j] = Q[i, j] + E / np.sqrt(max(Nu[i] * Nv[j], 1e-12))
+        if emax < stop:
+            break
+        cur = (du, dv, ku, kv, nu, nv, [tuple(map(float, q)) for q in Q.reshape(-1, 3)], W)
+        F = np.asarray(sc.surface_eval(cur, grev)[0], dtype=np.float64).reshape(nu, nv, 3)
     return (du, dv, ku, kv, nu, nv, [tuple(map(float, q)) for q in Q.reshape(-1, 3)], W)
 
 
@@ -1734,6 +1755,13 @@ def _profile_piece(sc, curves, spec, surfs=None):
         return _transposed(_profile_transition(sc, list(curves[:m]), path, spec.get("transition", "LOCAL"),
                                                spec.get("frame", "RADIAL")))
     prof, pj = _join_chain(sc, curves[:n])
+    if spec.get("orientation") == "SLIDE" and surfs:   # the sliding surface, then the target (curve or surface)
+        on_curve = spec.get("target_kind", "CURVE") == "CURVE"
+        path, qj = _join_chain(sc, curves[n:-1] if on_curve else curves[n:])
+        S = _profile_slide(sc, prof, path, surfs[0], target_crv=curves[-1] if on_curve else None,
+                           target_srf=None if on_curve else surfs[1], profile_point=spec.get("profile_point"))
+        i, j = spec.get("piece", (0, 0))
+        return _transposed(_piece_of(sc, _piece_of(sc, S, "u", pj, i), "v", qj, j))
     if spec.get("orientation") in ("GUIDE", "RAIL2", "TARGET"):   # the last picked curve: guide / 2nd rail / target
         path, qj = _join_chain(sc, curves[n:-1])
         prof = _profile_on_path_start(sc, prof, path, "RADIAL")
@@ -1855,19 +1883,202 @@ def _plane_hit(sc, crv, X, T, samples=201):
     best = None
     for i in range(samples - 1):
         if f[i] * f[i + 1] <= 0:              # a crossing (or the curve's end in the plane)
-            lo, hi, flo = ss[i], ss[i + 1], f[i]
-            for _ in range(40):                 # bisection
-                mid = 0.5 * (lo + hi)
-                fm = float((np.array(sc.curve_eval(crv, float(mid), 0)[0]) - X) @ T)
-                if (fm < 0) == (flo < 0):
-                    lo, flo = mid, fm
-                else:
-                    hi = mid
-            q = np.array(sc.curve_eval(crv, float(0.5 * (lo + hi)), 0)[0], dtype=np.float64)
+            if f[i] == 0.0 or f[i + 1] == 0.0:  # a sample in the plane (the bisection would leave it)
+                q = P[i] if f[i] == 0.0 else P[i + 1]
+            else:
+                lo, hi, flo = ss[i], ss[i + 1], f[i]
+                for _ in range(40):             # bisection
+                    mid = 0.5 * (lo + hi)
+                    fm = float((np.array(sc.curve_eval(crv, float(mid), 0)[0]) - X) @ T)
+                    if (fm < 0) == (flo < 0):
+                        lo, flo = mid, fm
+                    else:
+                        hi = mid
+                q = np.array(sc.curve_eval(crv, float(0.5 * (lo + hi)), 0)[0], dtype=np.float64)
             dd = float(np.linalg.norm(q - X))
             if best is None or dd < best[0]:
                 best = (dd, q)
     return None if best is None else best[1]
+
+
+def _profile_slide(sc, prof, path, slide, target_crv=None, target_srf=None, profile_point=None):
+    """Alias 2027.1's Profile Orientation Slide to Target (alias_check/PROFILE_2027.md, 2026-12-15): at every
+    station of the path the profile is held in the sliding surface's frame (the path's tangent, the surface's
+    tangent in the path's normal plane, the surface's normal; as it stands at the path's start, attached at its end
+    nearer the surface) and slid along the surface's section in the normal plane until it touches the target: a
+    curve where it crosses the normal plane (Alias' CVs within 1e-4 mm on a flat and a curved sliding surface), or a
+    surface (the first contact from the previous station's place; not compared in Alias). profile_point: the share
+    of the profile's parameter range of the point that must touch (Use Profile Point). The sections are fitted as
+    Profile's (one-span path: 6 even sections, least squares with the end sections kept; else interpolation at the
+    path's Greville points). Laid out as surface_rail1's (U the profile, V the path)."""
+    from .fflange import _basis
+    if prof[3] is not None or path[3] is not None:
+        raise ValueError("Slide to Target: rational curves are not supported")
+    deg, kn = path[0], [float(x) for x in path[1]]
+    ta, tb = kn[deg], kn[-deg - 1]
+    Q = np.array(prof[2], float)
+    pk = prof[1]
+    us = np.linspace(float(pk[prof[0]]), float(pk[-prof[0] - 1]), 401)
+    Pp = np.array([sc.curve_eval(prof, float(u), 0)[0] for u in us], float)
+    size = float(np.linalg.norm(Pp.max(axis=0) - Pp.min(axis=0))) or 1.0
+    W = np.array(slide[6], float)
+    reach = float(np.linalg.norm(W.max(axis=0) - W.min(axis=0)))   # the sliding surface's size: how far to march
+
+    def foot(p):                                # the sliding surface's point nearest p and its unit normal
+        u, v, _d = sc.surface_closest(slide, tuple(map(float, p)))
+        pts, nr = sc.surface_eval(slide, [(u, v)])
+        n = np.array(nr[0], float)
+        return np.array(pts[0], float), n / (np.linalg.norm(n) or 1.0)
+
+    def on_section(p, X, T):                    # on the surface and in the plane through X square to T, near p
+        q, n = foot(p)
+        for _ in range(40):
+            off = float((q - X) @ T)
+            if abs(off) < 1e-11 * size:
+                break
+            dT = T - n * float(T @ n)           # the way across the plane within the tangent plane
+            dd = float(dT @ T)
+            if dd < 1e-9:
+                break
+            q, n = foot(q - dT * (off / dd))
+        return q, n
+
+    # the attachment: the profile's end nearer the sliding surface, the frame there
+    X0 = np.array(sc.curve_eval(path, ta, 1)[0], float)
+    T0 = np.array(sc.curve_eval(path, ta, 1)[1], float)
+    T0 /= np.linalg.norm(T0)
+    ends = [foot(Pp[0]), foot(Pp[-1])]
+    e = 0 if np.linalg.norm(ends[0][0] - Pp[0]) <= np.linalg.norm(ends[1][0] - Pp[-1]) else 1
+    A0, n0 = ends[e]
+    sgn = 1.0 if float((Pp.mean(axis=0) - A0) @ n0) >= 0.0 else -1.0     # the normal toward the profile
+    n0 = sgn * (n0 - T0 * float(T0 @ n0))
+    n0 /= np.linalg.norm(n0)
+    F0 = np.column_stack([T0, np.cross(n0, T0), n0])
+    Ls = (Pp - A0) @ F0                         # the profile's samples and CVs in the attachment frame
+    Lq = (Q - A0) @ F0
+    if profile_point is not None:
+        Ls = Ls[[int(round(min(max(float(profile_point), 0.0), 1.0) * (len(us) - 1)))]]
+
+    def place(A, n, T, L):
+        n = n - T * float(T @ n)
+        n = n / (np.linalg.norm(n) or 1.0)
+        return A + L @ np.vstack([T, np.cross(n, T), n])
+
+    def seg_dist(P, G):                         # distance from G to the polyline P (one point: to it)
+        if len(P) == 1:
+            return float(np.linalg.norm(P[0] - G))
+        a, b = P[:-1], P[1:]
+        ab = b - a
+        w = np.clip(np.einsum('ij,ij->i', G - a, ab) / np.maximum(np.einsum('ij,ij->i', ab, ab), 1e-300), 0, 1)
+        return float(np.min(np.linalg.norm(a + w[:, None] * ab - G, axis=1)))
+
+    def srf_touch(P):                           # does the profile reach the target surface (touch or cross)?
+        step = max(1, len(P) // 100)
+        side, near = set(), np.inf
+        for p in P[::step]:
+            u, v, d = sc.surface_closest(target_srf, tuple(map(float, p)))
+            near = min(near, d)
+            c, nr = sc.surface_eval(target_srf, [(u, v)])
+            side.add(float((p - np.array(c[0], float)) @ np.array(nr[0], float)) > 0.0)
+        return len(side) == 2 or near <= 1e-6 * size
+
+    state = {"s": None}
+
+    def section(t):
+        d = sc.curve_eval(path, float(t), 1)
+        X, T = np.array(d[0], float), np.array(d[1], float)
+        T /= np.linalg.norm(T)
+        B, nB = on_section(A0 if state["s"] is None else state["A"], X, T)
+        if float(nB @ (state["n"] if state["s"] is not None else n0)) < 0.0:
+            nB = -nB
+        # the section of the sliding surface, marched both ways from B
+        h, N = max(size, reach) / 100.0, 220
+        nodes = {0: (B, nB)}
+        for sgn_ in (1, -1):
+            A, n = B, nB
+            for k in range(1, N + 1):
+                w = np.cross(n, T)
+                A2, n2 = on_section(A + sgn_ * h * w, X, T)
+                if float(n2 @ n) < 0.0:
+                    n2 = -n2
+                if np.linalg.norm(A2 - A) < 0.2 * h:                 # the surface ends here
+                    break
+                A, n = A2, n2
+                nodes[sgn_ * k] = (A, n)
+        ks = sorted(nodes)
+        G = _plane_hit(sc, target_crv, X, T) if target_crv is not None else None
+        if target_crv is not None and G is None:
+            raise ValueError("Slide to Target: the target curve does not cross the path's normal plane there")
+
+        def gap(A, n):
+            P = place(A, n, T, Ls)
+            return seg_dist(P, G)
+
+        def at(x):                              # the section point x node steps along (between nodes: projected)
+            i0 = int(np.floor(x))
+            i0 = min(max(i0, ks[0]), ks[-1] - 1)
+            f = x - i0
+            A = nodes[i0][0] * (1 - f) + nodes[i0 + 1][0] * f
+            A2, n2 = on_section(A, X, T)
+            if float(n2 @ nodes[i0][1]) < 0.0:
+                n2 = -n2
+            return A2, n2
+
+        if G is not None:                       # a curve target: the place nearest the crossing
+            g = [gap(*nodes[k]) for k in ks]
+            kbest = ks[int(np.argmin(g))]
+            lo, hi = max(kbest - 1, ks[0]), min(kbest + 1, ks[-1])
+            gr = 0.5 * (np.sqrt(5.0) - 1.0)
+            a_, b_ = float(lo), float(hi)
+            c_, d_ = b_ - gr * (b_ - a_), a_ + gr * (b_ - a_)
+            fc, fd = gap(*at(c_)), gap(*at(d_))
+            for _ in range(60):
+                if fc < fd:
+                    b_, d_, fd = d_, c_, fc
+                    c_ = b_ - gr * (b_ - a_)
+                    fc = gap(*at(c_))
+                else:
+                    a_, c_, fc = c_, d_, fd
+                    d_ = a_ + gr * (b_ - a_)
+                    fd = gap(*at(d_))
+            xs = 0.5 * (a_ + b_)
+        else:                                   # a surface target: the first contact from the previous place
+            hit = {k: srf_touch(place(*nodes[k], T, Ls)) for k in ks}
+            bounds = [k for k in ks[:-1] if hit[k] != hit[k + 1]]
+            if not bounds:
+                raise ValueError("Slide to Target: the profile does not reach the target surface there")
+            k0 = min(bounds, key=lambda k: abs(k + 0.5))     # node 0: the previous place carried into this plane
+            a_, b_ = float(k0), float(k0 + 1)  # bisection on touching / not touching
+            ina = hit[k0]
+            for _ in range(40):
+                m = 0.5 * (a_ + b_)
+                if srf_touch(place(*at(m), T, Ls)) == ina:
+                    a_ = m
+                else:
+                    b_ = m
+            xs = b_ if not ina else a_       # the touching side
+        A, n = at(xs)
+        state.update(s=xs, A=A, n=n)
+        return place(A, n, T, Lq)
+
+    one_span = len(set(kn[deg:len(kn) - deg])) == 2
+    ncv = len(path[2])
+    if one_span and ncv == deg + 1:
+        ts = list(np.linspace(ta, tb, deg + 3))
+    else:
+        ts = [sum(kn[i + 1:i + deg + 1]) / deg for i in range(ncv)]
+    Sx = np.array([section(t) for t in ts])     # stations x profile CVs x 3
+    M = _basis(kn, deg, ts)
+    if len(ts) == ncv:
+        C = np.linalg.solve(M, Sx.reshape(ncv, -1)).reshape(ncv, len(Q), 3)
+    else:                                       # least squares, the end sections kept
+        C = np.zeros((ncv, len(Q), 3))
+        C[0], C[-1] = Sx[0], Sx[-1]
+        R = Sx.reshape(len(ts), -1) - np.outer(M[:, 0], C[0].ravel()) - np.outer(M[:, -1], C[-1].ravel())
+        C[1:-1] = np.linalg.lstsq(M[:, 1:-1], R, rcond=None)[0].reshape(ncv - 2, len(Q), 3)
+    along = (deg, prof[0], kn, [float(x) for x in prof[1]], ncv, len(Q),
+             [tuple(map(float, q)) for row in C for q in row], None)
+    return _transposed(along)
 
 
 def _profile_surface_normal(sc, prof, path, S, tol, guide=None, rail2=False, scaling="NONE", target=False,
@@ -3243,7 +3454,14 @@ class SURFCORE_OT_profile(_CurveTool, bpy.types.Operator):
         ("RAIL2", "2nd Rail", "The frame turns toward a second rail (pick it last): the direction to its point at "
                               "the same share of its length's parameter"),
         ("TARGET", "Rotate to Target", "The profile turns about the path until it touches a target curve (pick it "
-                                       "last) where the target crosses the path's normal plane")])
+                                       "last) where the target crosses the path's normal plane"),
+        ("SLIDE", "Slide to Target", "The profile slides along a surface until it touches the target, its frame "
+                                     "tangent to that surface (pick the profile(s), the path, the surface it slides "
+                                     "on, then the target)")])
+    profile_target: EnumProperty(name="Profile target", default="SURFACE", items=[
+        ("SURFACE", "Surface", "Slide to Target: the target is a surface (picked after the sliding surface)"),
+        ("CURVE", "Curve", "Slide to Target: the target is a curve (picked last)")],
+        description="Slide to Target: what the profile slides to (Alias' pref mo_profile_target 1: Surface)")
     use_profile_point: bpy.props.BoolProperty(name="Use Profile Point", default=False,
                                               description="Rotate to Target: this point of the profile is the one "
                                                           "that touches the target (Alias' pref mo_profile_use_point: "
@@ -3285,6 +3503,11 @@ class SURFCORE_OT_profile(_CurveTool, bpy.types.Operator):
             return
         for p in ("profiles", "orientation", "frame_travel", "explicit_control"):
             lay.prop(self, p)
+            if p == "orientation" and self.orientation == "SLIDE":
+                lay.prop(self, "profile_target")
+                lay.prop(self, "use_profile_point")
+                if self.use_profile_point:
+                    lay.prop(self, "profile_point")
             if p == "orientation" and self.orientation in ("GUIDE", "RAIL2", "TARGET"):
                 lay.prop(self, "scaling")
                 if self.orientation == "TARGET":
@@ -3312,6 +3535,23 @@ class SURFCORE_OT_profile(_CurveTool, bpy.types.Operator):
                                                 "profiles": 1, "sets": self.profile_sets,
                                                 "transition": self.transition, "frame": self.frame_travel,
                                                 "piece": [0, 0]}, "profile", [[cs[0], 0, 0]])
+        if self.orientation == "SLIDE":
+            ss = _input_surfaces(context)
+            on_curve = self.profile_target == "CURVE"
+            if len(cs) < self.profiles + 1 + on_curve or len(ss) < 2 - on_curve:
+                self.report({'INFO'}, "Slide to Target: pick the profile curve(s), the path curve(s), the surface to "
+                            "slide on, then the target " + ("curve" if on_curve else "surface"))
+                return {'CANCELLED'}
+            names = [o.name for o in cs]
+            npath = len(cs) - self.profiles - on_curve
+            extra = {"orientation": "SLIDE", "target_kind": self.profile_target,
+                     "surfaces": [o.name for o in ss[:2 - on_curve]]}
+            if self.use_profile_point:
+                extra["profile_point"] = self.profile_point
+            groups = [[cs[0], i, j] for i in range(self.profiles) for j in range(npath)]
+            return self.run(context, lambda g: {**extra, "tool": "PROFILE", "rule": "ALIAS2027B", "curves": names,
+                                                "profiles": self.profiles, "frame": self.frame_travel,
+                                                "piece": [g[1], g[2]]}, "profile", groups)
         guided = self.orientation in ("GUIDE", "RAIL2", "TARGET")
         if len(cs) < self.profiles + 1 + guided:
             self.report({'INFO'}, "Pick the profile curve(s), then the path curve(s)"

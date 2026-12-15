@@ -136,3 +136,29 @@ the path's knots). Rows (profile CVs 0 and 1, x z; CVs 2 and 3 mirror them in y)
 The end rows equal the default build's (the profile and the profile turned at the path's end). The knot rule is
 not found. Option restored (Rebuild off); objects deleted.
 
+## Profile Orientation Slide to Target, a curve target (Alias 2027.1, 2026-12-15)
+Alias' help (Profile Sweep): "The profile slides along an attached surface until it touches the selected Profile
+Target. The profile rotates so that the profile frame remains tangent to the sliding surface." Options after choosing
+Slide to Target: Profile target Surface (default, pref mo_profile_target 1) / Curve, Use profile point (off), Touch
+line type None. Picks: profile set (Accept), rail path (Accept), "Select surfaces for profile orientation" (the
+surface it slides on; Accept), "Select target curves" (Build).
+
+Setup (mm): profile st_prof cubic (3000,0,0)..(3000,0,90) (CVs at z 0/30/60/90); path st_path cubic (3000,0,0) ..
+(3600,0,0) (x uniform).
+1. Flat plate z = 0 (x 2950..3650, y -100..300), target (3000,40,50) (3200,60,50) (3400,90,50) (3600,100,50):
+   surface "profile", bicubic 4 x 4, knots [0,0,0,1,1,1] both ways; rows (x 3000/3200/3400/3600) at y 40/60/90/100,
+   z 0/30/60/90: the profile translated in y so it meets the target at z 50 (the rows are the target's CVs, since
+   the target's x is linear in its parameter).
+2. Curved plate (rows y 0/100/200/300, z 0/0/30/90, i.e. z = y^2 / 1000), target (3000,60,60) (3200,90,70)
+   (3400,120,80) (3600,150,90): bicubic 4 x 4:
+   (3000 67.4834 4.5540) (3000 63.4707 34.2844) (3000 59.4581 64.0149) (3000 55.4455 93.7453)
+   (3200 102.0534 9.1875) (3200 96.0195 38.6476) (3200 89.9856 68.1077) (3200 83.9516 97.5678)
+   (3400 137.2197 17.6703) (3400 129.2266 46.6445) (3400 121.2334 75.6187) (3400 113.2402 104.5928)
+   (3600 170.7785 29.1653) (3600 161.0818 57.5550) (3600 151.3851 85.9447) (3600 141.6884 114.3344)
+
+Rule (exact): at a path station the profile, held in the frame (path tangent, surface tangent in the normal plane,
+surface normal) it has at the start, stands on the sliding surface's section in the path's normal plane at the place
+where the target's crossing with that plane lies on it (here: on the line along the surface normal; the end rows
+within 5e-5 mm). The sections fitted as Profile's one-span rule: 6 even stations, least squares with the end sections
+kept: max 0.0000 mm against Alias (interpolation at the 4 Greville stations: 0.0016 mm). Not compared: a surface
+target, Use profile point, a path of several spans (Surfcore: interpolation at the Greville points, as Profile).

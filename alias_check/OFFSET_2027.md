@@ -525,6 +525,24 @@ most, but Alias' uniform result is the fit, not that). Rule for the inside not f
   an inner CV next to the V1 edge 0.163). Surfcore v0.325.0 builds Variable Surface Offset this way. The edge rule
   for variable distances is open.
 
+### 2026-12-15: the CV Offset steps run to convergence
+
+Alias' results are converged: at every CV's Greville parameter the result's point lies on the exact variable offset
+(its distance from the original equals the bilinear distance at its foot point, to 1e-4 mm on all 20 CVs of
+`vf_two`). So the CV Offset step is repeated, as in Alias' curve CV Offset (stop: the largest step below 1e-4 of the
+distance), and an inner CV moves only along its Greville normal (the record above: Alias' inner CVs lie on it). Edge
+CVs take the whole step towards the edge's exact offset (moving them only along the normal gave 0.34 mm).
+A constant distance (Surface Offset's CV Offset) is not converged in Alias: the smoke test's 2 x 2-span surface
+matches one full step within 1e-5 mm, while converging gives 1.27 mm (and one step along the normals 0.0003).
+
+| case | one step (v0.325.0) | converged (v0.395.0) |
+|---|---|---|
+| curved plate, all corners 5 (the rule tried on Alias' uniform result; Surfcore keeps its Automatic fit there) | 0.0022 | 0.00001 |
+| curved plate, 5 / 10 / 15 / 2 | 0.0100 | 0.0023 |
+| `vf_two` (2 x 1 spans), 5 / 10 / 15 / 2 | 0.163 | 0.0092 (inner CVs 0.0008) |
+
+Three steps reach the stop on the plate. The remaining 0.009 mm is on one edge CV of `vf_two` (the V1 edge's middle).
+
 ## Explicit Max UV below the original's spans (Alias 2027.1, 2026-12-14)
 
 Bicubic surface 4 x 2 spans (knots u 0 1 2 3 4, v 0 1 2; CVs x = 80 i / 6, y = -310 - 20 j, z = 5 (i - 3)^2 / 9 +
