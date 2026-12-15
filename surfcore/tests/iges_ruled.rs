@@ -1,0 +1,204 @@
+// SPDX-License-Identifier: Apache-2.0
+//! IGES 118 (ruled surface) and 108 (plane) read as exact NURBS (data_ruled.igs, written by dev/make_iges_ruled.py).
+
+use surfcore::iges_read::read_iges;
+use surfcore::vec3::Vec3;
+
+fn load() -> surfcore::iges_read::IgesModel {
+    let p = format!("{}/tests/data_ruled.igs", env!("CARGO_MANIFEST_DIR"));
+    read_iges(&std::fs::read_to_string(p).unwrap()).unwrap()
+}
+
+fn lerp(a: Vec3, b: Vec3, t: f64) -> Vec3 {
+    a * (1.0 - t) + b * t
+}
+
+#[test]
+fn ruled_and_planes() {
+    let m = load();
+    assert!(m.warnings.is_empty(), "{:?}", m.warnings);
+    let names: Vec<&str> = m.faces.iter().map(|f| f.label.as_str()).collect();
+    assert_eq!(names, ["PLANET", "RULED1", "RULED2", "RULEDARC", "PLANEB"]);
+    assert!(m.curves.is_empty(), "the rails and boundaries are dependent: {:?}", m.curves.len());
+    let face = |n: &str| m.faces.iter().find(|f| f.label == n).unwrap();
+    // RULED1: (1 - v) L1(u) + v L2(u), u, v in 0..1 (the file's parameters)
+    let (p0, p1) = (Vec3::new(0.0, 0.0, 0.0), Vec3::new(100.0, 0.0, 0.0));
+    let (q0, q1) = (Vec3::new(0.0, 50.0, 20.0), Vec3::new(100.0, 50.0, 0.0));
+    let s = &face("RULED1").surface;
+    assert_eq!((s.domain_u(), s.domain_v()), ((0.0, 1.0), (0.0, 1.0)));
+    for &(u, v) in &[(0.0, 0.0), (0.3, 0.7), (1.0, 1.0), (0.5, 0.25)] {
+        let want = lerp(lerp(p0, p1, u), lerp(q0, q1, u), v);
+        assert!(s.point(u, v).distance(want) < 1e-12, "RULED1 at {u} {v}");
+    }
+    // RULED2: DIRFLG 1, L1's start joined to L3's end
+    let (r0, r1) = (Vec3::new(100.0, -50.0, 0.0), Vec3::new(0.0, -50.0, 10.0));
+    let s = &face("RULED2").surface;
+    for &(u, v) in &[(0.0, 1.0), (0.4, 0.6), (1.0, 1.0)] {
+        let want = lerp(lerp(p0, p1, u), lerp(r1, r0, u), v);
+        assert!(s.point(u, v).distance(want) < 1e-12, "RULED2 at {u} {v}");
+    }
+    // RULEDARC: a quarter cylinder r 30, z 0..40, exact (no arc length warning: the arcs match)
+    let s = &face("RULEDARC").surface;
+    for k in 0..=20 {
+        for j in 0..=4 {
+            let p = s.point(k as f64 / 20.0, j as f64 / 4.0);
+            assert!(((p.x * p.x + p.y * p.y).sqrt() - 30.0).abs() < 1e-9 && p.x > -1e-9 && p.y > -1e-9);
+            assert!((p.z - 40.0 * j as f64 / 4.0).abs() < 1e-9);
+        }
+    }
+    // PLANEB: z = 5, trimmed to the circle r 10 about (200, 0)
+    let f = face("PLANEB");
+    assert_eq!(f.loops.len(), 1);
+    for &(u, v) in &f.loops[0] {
+        let p = f.surface.point(u, v);
+        assert!((p.z - 5.0).abs() < 1e-9 && (((p.x - 200.0).powi(2) + p.y * p.y).sqrt() - 10.0).abs() < 1e-6, "{p:?}");
+    }
+    assert!(f.loops[0].len() > 20);
+    // PLANET: x = 300, trimmed to the 20 mm square of four lines (a 102 as the 142's model curve)
+    let f = face("PLANET");
+    assert!(!f.natural);
+    let corners = [(0.0, 0.0), (20.0, 0.0), (20.0, 20.0), (0.0, 20.0)];
+    let pts: Vec<Vec3> = f.loops[0].iter().map(|&(u, v)| f.surface.point(u, v)).collect();
+    assert!(pts.iter().all(|p| (p.x - 300.0).abs() < 1e-9 && p.y > -1e-9 && p.y < 20.0 + 1e-9 && p.z > -1e-9 && p.z < 20.0 + 1e-9));
+    for (y, z) in corners {
+        assert!(pts.iter().any(|p| (p.y - y).abs() < 1e-9 && (p.z - z).abs() < 1e-9), "corner {y} {z}");
+    }
+}
+
+#[test]
+fn analytic_brep_faces() {
+    // data_analytic.igs (dev/make_iges_analytic.py): B-rep faces on 196, 192, 194, 198, 190
+    let p = format!("{}/tests/data_analytic.igs", env!("CARGO_MANIFEST_DIR"));
+    let m = read_iges(&std::fs::read_to_string(p).unwrap()).unwrap();
+    assert!(m.warnings.is_empty(), "{:?}", m.warnings);
+    assert_eq!(m.faces.len(), 5);
+    assert_eq!(m.shells.len(), 1);
+    assert!(m.curves.is_empty());
+    let eqs: [(&str, fn(Vec3) -> f64); 5] = [
+        ("SPHERE", |p| (p.norm2().sqrt() - 10.0).abs()),
+        ("CYL", |p| (((p.x - 50.0).powi(2) + p.y * p.y).sqrt() - 10.0).abs()),
+        ("CONE", |p| (((p.x - 150.0).powi(2) + p.y * p.y).sqrt() - (10.0 + p.z * 20f64.to_radians().tan())).abs()),
+        ("TORUS", |p| ((((p.x - 100.0).powi(2) + p.y * p.y).sqrt() - 20.0).hypot(p.z) - 5.0).abs()),
+        ("PLANE", |p| p.z.abs()),
+    ];
+    for (f, (name, eq)) in m.faces.iter().zip(eqs) {
+        assert!(!f.natural, "{name}");
+        let s = &f.surface;
+        let ((u0, u1), (v0, v1)) = (s.domain_u(), s.domain_v());
+        for i in 0..=12 {
+            for j in 0..=12 {
+                let q = s.point(u0 + (u1 - u0) * i as f64 / 12.0, v0 + (v1 - v0) * j as f64 / 12.0);
+                assert!(eq(q) < 1e-9, "{name} off its surface: {q:?}");
+            }
+        }
+        // the loop runs on the edges: the loop's points lie on the surface where the edges are
+        for &(u, v) in &f.loops[0] {
+            assert!(u >= u0 - 1e-9 && u <= u1 + 1e-9 && v >= v0 - 1e-9 && v <= v1 + 1e-9, "{name} loop outside");
+        }
+        assert!(f.loops[0].len() >= 8, "{name}: {}", f.loops[0].len());
+    }
+    let face = |n: &str| m.faces.iter().find(|f| f.label == n).unwrap();
+    // the sphere face is the north cap: up to the pole, down to (about) latitude 45
+    let s = &face("SPHERE").surface;
+    let (v0, v1) = s.domain_v();
+    let (u0, u1) = s.domain_u();
+    let top = s.point((u0 + u1) / 2.0, v1);
+    let bot = s.point((u0 + u1) / 2.0, v0);
+    assert!((top.z - 10.0).abs() < 1e-9, "{top:?}");
+    assert!(bot.z > 6.5 && bot.z < 7.08, "{bot:?}");
+    // the loop: the circle at latitude 45 across the patch, closed along the pole edge (counter-clockwise)
+    cap_loop(s, &face("SPHERE").loops[0], 50f64.sqrt(), true);
+    // the half cylinder's patch spans about 180 degrees, not the full turn
+    let c = &face("CYL").surface;
+    let (a, b) = (c.point(c.domain_u().0, 0.0), c.point(c.domain_u().1, 0.0));
+    assert!(a.y < 0.0 && b.y < 0.0 && a.y > -1.5 && b.y > -1.5, "{a:?} {b:?}");
+}
+
+#[test]
+fn step_spheres_and_tori() {
+    // data_sphere.stp: a north cap, a south cap (its loop turned round) and a torus quarter patch
+    let m = surfcore::step_read::read_step(include_str!("data_sphere.stp")).unwrap();
+    assert!(m.warnings.is_empty(), "{:?}", m.warnings);
+    assert_eq!(m.faces.len(), 5);
+    let face = |n: &str| m.faces.iter().find(|f| f.label == n).unwrap_or_else(|| panic!("{n} missing"));
+    let check = |n: &str, eq: &dyn Fn(Vec3) -> f64| {
+        let s = &face(n).surface;
+        let ((u0, u1), (v0, v1)) = (s.domain_u(), s.domain_v());
+        for i in 0..=12 {
+            for j in 0..=12 {
+                let q = s.point(u0 + (u1 - u0) * i as f64 / 12.0, v0 + (v1 - v0) * j as f64 / 12.0);
+                assert!(eq(q) < 1e-9, "{n} off: {q:?}");
+            }
+        }
+    };
+    check("NORTH", &|p| (p.norm2().sqrt() - 10.0).abs());
+    check("SOUTH", &|p| ((p - Vec3::new(30.0, 0.0, 0.0)).norm2().sqrt() - 10.0).abs());
+    check("TORUS", &|p| ((((p.x - 100.0).powi(2) + p.y * p.y).sqrt() - 20.0).hypot(p.z) - 5.0).abs());
+    let zs = |n: &str| {
+        let s = &face(n).surface;
+        let (u0, u1) = s.domain_u();
+        let (v0, v1) = s.domain_v();
+        (s.point((u0 + u1) / 2.0, v0).z, s.point((u0 + u1) / 2.0, v1).z)
+    };
+    let (a, b) = zs("NORTH");
+    assert!(a > 6.5 && a < 7.08 && (b - 10.0).abs() < 1e-9, "north cap {a} {b}");
+    let (a, b) = zs("SOUTH");
+    assert!((a + 10.0).abs() < 1e-9 && b < -6.5 && b > -7.08, "south cap {a} {b}");
+    // the cap loops: latitude +-45 degrees across the patch, closed along the pole edge
+    cap_loop(&face("NORTH").surface, &face("NORTH").loops[0], 50f64.sqrt(), true);
+    cap_loop(&face("SOUTH").surface, &face("SOUTH").loops[0], -(50f64.sqrt()), false);
+    // full cylinders: one loop round the whole patch between z 0 and 20 (the band's two circles joined along the
+    // seam, the seam edge's sides on either end), counter-clockwise
+    for (n, cx) in [("BAND", 60.0), ("SEAMCYL", 90.0)] {
+        let f = face(n);
+        assert_eq!(f.loops.len(), 1, "{n}");
+        let s = &f.surface;
+        let ((u0, u1), _) = (s.domain_u(), s.domain_v());
+        let mut a = 0.0;
+        let l = &f.loops[0];
+        for k in 0..l.len() {
+            let (p, q) = (l[k], l[(k + 1) % l.len()]);
+            a += p.0 * q.1 - q.0 * p.1;
+            let m = s.point(p.0, p.1);
+            assert!(((m.x - cx).hypot(m.y) - 10.0).abs() < 1e-9 && m.z > -1e-6 && m.z < 20.0 + 1e-6);
+        }
+        a /= 2.0;
+        // v of z 0 and z 20 on the patch
+        let (z0, z1) = (s.point(u0, s.domain_v().0).z, s.point(u0, s.domain_v().1).z);
+        let (va, vb) = ((0.0 - z0) / (z1 - z0), (20.0 - z0) / (z1 - z0));
+        let band = (u1 - u0) * (vb - va) * (s.domain_v().1 - s.domain_v().0);
+        assert!((a - band).abs() < 1e-3 * band, "{n}: loop area {a}, band {band}");
+    }
+    // the torus patch: about a quarter in both angles
+    let t = face("TORUS");
+    for &(u, v) in &t.loops[0] {
+        let p = t.surface.point(u, v);
+        assert!(p.x > 99.9 && p.y > -0.1 && p.z > -0.1, "{p:?}");
+    }
+}
+
+/// A sphere cap's trim loop: points on the circle at height z (relative to the centre) or on the pole edge of the
+/// patch, counter-clockwise in (u, v), enclosing the whole band between the circle and the pole.
+fn cap_loop(s: &surfcore::surface::NurbsSurface, l: &[(f64, f64)], z: f64, north: bool) {
+    let ((u0, u1), (v0, v1)) = (s.domain_u(), s.domain_v());
+    let pole = if north { v1 } else { v0 };
+    let c = s.point((u0 + u1) / 2.0, pole) - Vec3::new(0.0, 0.0, if north { 10.0 } else { -10.0 });
+    let mut on_circle = 0;
+    for &(u, v) in l {
+        let p = s.point(u, v);
+        if (v - pole).abs() > 1e-12 {
+            assert!((p.z - c.z - z).abs() < 1e-6, "{p:?}");
+            on_circle += 1;
+        }
+    }
+    assert!(on_circle >= 8);
+    let mut a = 0.0;
+    for k in 0..l.len() {
+        let (p, q) = (l[k], l[(k + 1) % l.len()]);
+        a += p.0 * q.1 - q.0 * p.1;
+    }
+    a /= 2.0;
+    let vc = l.iter().map(|p| p.1).filter(|v| (v - pole).abs() > 1e-12).sum::<f64>() / on_circle as f64;
+    let band = (u1 - u0) * (pole - vc).abs();
+    assert!((a - band).abs() < 1e-3 * band, "loop area {a}, band {band}");
+}

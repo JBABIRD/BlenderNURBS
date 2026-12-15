@@ -487,94 +487,31 @@ impl Model {
     }
 }
 
-fn rational_arc(theta0: f64, theta1: f64) -> (Vec<f64>, Vec<(f64, f64)>, Vec<f64>) {
-    // unit-circle rational quadratic arc in (cos, sin) with knots; pieces <= 90 degrees
-    let sweep = theta1 - theta0;
-    let pieces = ((sweep.abs() / std::f64::consts::FRAC_PI_2).ceil() as usize).max(1);
-    let d = sweep / pieces as f64;
-    let wm = (d / 2.0).cos();
-    let mut pts = Vec::new();
-    let mut w = Vec::new();
-    let mut knots = vec![0.0; 3];
-    for k in 0..pieces {
-        let a = theta0 + d * k as f64;
-        let b = a + d;
-        let m = (a + b) / 2.0;
-        if k == 0 {
-            pts.push((a.cos(), a.sin()));
-            w.push(1.0);
-        }
-        pts.push((m.cos() / wm, m.sin() / wm));
-        w.push(wm);
-        pts.push((b.cos(), b.sin()));
-        w.push(1.0);
-        if k + 1 < pieces {
-            let t = (k + 1) as f64 / pieces as f64;
-            knots.push(t);
-            knots.push(t);
-        }
-    }
-    knots.extend([1.0, 1.0, 1.0]);
-    (knots, pts, w)
-}
-
-/// Angle range covering the given angles (the complement of the largest gap).
-fn angle_range(angles: &[f64]) -> (f64, f64) {
-    let mut a: Vec<f64> = angles.iter().map(|x| x.rem_euclid(std::f64::consts::TAU)).collect();
-    a.sort_by(|x, y| x.total_cmp(y));
-    if a.is_empty() {
-        return (0.0, std::f64::consts::TAU);
-    }
-    let mut gap = (a[0] + std::f64::consts::TAU - a[a.len() - 1], a[a.len() - 1]);
-    for k in 1..a.len() {
-        if a[k] - a[k - 1] > gap.0 {
-            gap = (a[k] - a[k - 1], a[k - 1]);
-        }
-    }
-    if gap.0 < 0.35 {
-        return (0.0, std::f64::consts::TAU);
-    }
-    let start = gap.1 + gap.0;
-    let span = std::f64::consts::TAU - gap.0;
-    (start, start + span)
-}
-
-fn analytic(m: &Model, sid: usize, pts: &[Vec3], warnings: &mut Vec<String>) -> Option<NurbsSurface> {
+/// Plane, cylinder, cone, sphere and torus faces as NURBS patches bounded by their loops (crate::analytic).
+fn analytic(m: &Model, sid: usize, loops3: &[(bool, Vec<Vec3>)], warnings: &mut Vec<String>) -> Option<NurbsSurface> {
+    use crate::analytic::{bounded, Analytic};
     let (kind, a) = m.simple(sid)?;
     let (o, x, y, z) = m.frame(a.get(1)?.r()?);
-    let margin = |lo: f64, hi: f64| { let d = (hi - lo).max(1e-6) * 0.02; (lo - d, hi + d) };
-    match kind {
-        "PLANE" => {
-            let xs: Vec<f64> = pts.iter().map(|p| (*p - o).dot(x)).collect();
-            let ys: Vec<f64> = pts.iter().map(|p| (*p - o).dot(y)).collect();
-            let (x0, x1) = margin(xs.iter().cloned().fold(f64::MAX, f64::min), xs.iter().cloned().fold(f64::MIN, f64::max));
-            let (y0, y1) = margin(ys.iter().cloned().fold(f64::MAX, f64::min), ys.iter().cloned().fold(f64::MIN, f64::max));
-            let c = |u: f64, v: f64| o + x * u + y * v;
-            NurbsSurface::bezier(2, 2, vec![c(x0, y0), c(x0, y1), c(x1, y0), c(x1, y1)]).ok()
-        }
-        "CYLINDRICAL_SURFACE" | "CONICAL_SURFACE" => {
-            let r = a.get(2)?.num();
-            let semi = if kind == "CONICAL_SURFACE" { a.get(3).map_or(0.0, |v| v.num()) } else { 0.0 };
-            // semi angle may be in degrees in files with degree plane-angle units
-            let semi = if semi.abs() > std::f64::consts::FRAC_PI_2 { semi.to_radians() } else { semi };
-            let angles: Vec<f64> = pts.iter().map(|p| ((*p - o).dot(y)).atan2((*p - o).dot(x))).collect();
-            let hs: Vec<f64> = pts.iter().map(|p| (*p - o).dot(z)).collect();
-            let (t0, t1) = angle_range(&angles);
-            let (h0, h1) = margin(hs.iter().cloned().fold(f64::MAX, f64::min), hs.iter().cloned().fold(f64::MIN, f64::max));
-            let (ku, cs, w) = rational_arc(t0, t1);
-            let mut net = Vec::new();
-            let mut ww = Vec::new();
-            for (k, &(c, s)) in cs.iter().enumerate() {
-                for h in [h0, h1] {
-                    let rr = r + h * semi.tan();
-                    net.push(o + x * (rr * c) + y * (rr * s) + z * h);
-                    ww.push(w[k]);
-                }
-            }
-            NurbsSurface::new(2, 1, ku, vec![0.0, 0.0, 1.0, 1.0], cs.len(), 2, net, Some(ww)).ok()
-        }
+    // semi-angles may be in degrees in files with degree plane-angle units
+    let rad = |v: f64| if v.abs() > std::f64::consts::FRAC_PI_2 { v.to_radians() } else { v };
+    let surf = match kind {
+        "PLANE" => Analytic::Plane { o, x, y, z },
+        "CYLINDRICAL_SURFACE" => Analytic::Cone { o, x, y, z, r: a.get(2)?.num(), semi: 0.0 },
+        "CONICAL_SURFACE" => Analytic::Cone { o, x, y, z, r: a.get(2)?.num(), semi: rad(a.get(3).map_or(0.0, |v| v.num())) },
+        "SPHERICAL_SURFACE" => Analytic::Sphere { o, x, y, z, r: a.get(2)?.num() },
+        "TOROIDAL_SURFACE" => Analytic::Torus { o, x, y, z, major: a.get(2)?.num(), minor: a.get(3)?.num() },
         other => {
             warnings.push(format!("surface type {other} (#{sid}) not supported yet"));
+            return None;
+        }
+    };
+    // the outer loop first
+    let mut loops: Vec<Vec<Vec3>> = loops3.iter().filter(|l| l.0).map(|l| l.1.clone()).collect();
+    loops.extend(loops3.iter().filter(|l| !l.0).map(|l| l.1.clone()));
+    match bounded(&surf, &loops) {
+        Ok(s) => Some(s),
+        Err(e) => {
+            warnings.push(format!("surface #{sid}: {e}"));
             None
         }
     }
@@ -664,7 +601,6 @@ pub fn read_step(text: &str) -> Result<IgesModel, Error> {
                 loops3.push((bk == "FACE_OUTER_BOUND", pts));
             }
         }
-        let all: Vec<Vec3> = loops3.iter().flat_map(|l| l.1.iter().copied()).collect();
         let is_bspline = m.get(sid).map_or(false, |r| r.iter().any(|(n, _)| n.starts_with("B_SPLINE_SURFACE")));
         let surface = if is_bspline {
             match m.bspline_surface(sid) {
@@ -675,7 +611,7 @@ pub fn read_step(text: &str) -> Result<IgesModel, Error> {
                 }
             }
         } else {
-            match analytic(&m, sid, &all, &mut warnings) {
+            match analytic(&m, sid, &loops3, &mut warnings) {
                 Some(s) => s,
                 None => continue,
             }
@@ -705,6 +641,7 @@ pub fn read_step(text: &str) -> Result<IgesModel, Error> {
         let outer = loops.remove(k).1;
         let mut ordered = vec![outer];
         ordered.extend(loops.into_iter().map(|l| l.1));
+        let ordered = if is_bspline { ordered } else { crate::analytic::seam_loops(&surface, ordered) };
         faces.push(ImportedFace { label, surface, loops: ordered, natural: false, color: None, meta: Default::default() });
     }
     // free curves: B-splines not used by any edge, and not part of surfaces' pcurves

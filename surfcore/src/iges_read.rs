@@ -280,7 +280,8 @@ impl Reader {
             110 => 7,
             100 => 8,
             104 => 12,
-            120 | 122 => 5,
+            120 | 122 | 118 => 5,
+            108 => 10,
             _ => return None,
         };
         (len <= p.len()).then_some(len)
@@ -404,7 +405,9 @@ impl Reader {
             128 => Ok((self.surface128(de)?, UvMap::default())),
             120 => self.revolution(de, None),
             122 => self.tabulated(de),
-            t => Err(Error::Invalid(format!("surface type {t} is not supported (only 128, 120, 122)"))),
+            118 => Ok((self.ruled(de)?, UvMap::default())),
+            108 => Err(Error::Invalid("a plane (108) is bounded by its trim curves only".into())),
+            t => Err(Error::Invalid(format!("surface type {t} is not supported (only 128, 120, 122, 118, 108)"))),
         }
     }
 
@@ -742,6 +745,9 @@ impl Reader {
         let sptr = cnt(pget(p, 1));
         let n = cnt(pget(p, 2)).min(p.len());
         let has_outer = int(pget(p, 3)) != 0;
+        if (190..=198).contains(&self.etype(sptr)) {
+            return self.analytic_face(p, sptr, n, has_outer);
+        }
         let (surf, map) = self.surface_mapped(sptr)?;
         if !map.is_identity() {
             return Err(Error::Invalid(format!("B-rep face on surface type {} is not supported", self.etype(sptr))));
@@ -1179,6 +1185,254 @@ impl Reader {
         let u = PMap { lin: Some((0.0, 1.0, crange.0, crange.1)), arc: cmap.arc };
         Ok((s, UvMap { u, v: PMap::ident(), range: (1.0, 1.0) }))
     }
+
+    /// A curve entity as one NURBS curve (composite pieces joined), in model space.
+    fn joined_curve(&self, de: usize) -> Result<NurbsCurve, Error> {
+        if matches!(self.etype(de), 100 | 104 | 110) {
+            // exact (rational arcs and conics; curve_pieces samples them)
+            if let Ok((c, _, _)) = self.exact_curve(de) {
+                return Ok(c);
+            }
+            if self.etype(de) == 104 {
+                if let Ok(r) = self.conic(de, self.transform(de, 0)) {
+                    return Ok(r.0);
+                }
+            }
+        }
+        let mut pcs = self.curve_pieces(de, true, 0)?.into_iter();
+        let mut c = pcs.next().ok_or_else(|| Error::Invalid(format!("curve {de} is empty")))?;
+        for q in pcs {
+            c = crate::ops::curve_join(&c, &q)?.0;
+        }
+        Ok(c)
+    }
+
+    /// Ruled surface (118): S(u, v) = (1 - v) C1(u) + v C2(u), u and v in 0..1 (the file's parameters); DIRFLG 1
+    /// joins C1's start to C2's end. Both curves on 0..1, made compatible (degree, knots), and the CV rows ruled:
+    /// exact for DEVFLG 1 (equal relative parameter). DEVFLG 0 (equal relative arc length) is read the same way,
+    /// exact where the relative parameter follows the arc length (lines, matching arcs), else a warning.
+    fn ruled(&self, de: usize) -> Result<NurbsSurface, Error> {
+        let cs = self.ruled_rails(de)?;
+        let (a, b) = (&cs[0], &cs[1]);
+        let xf = self.transform(de, 0);
+        let n = a.points.len();
+        let mut pts = Vec::with_capacity(2 * n);
+        let mut ww = Vec::with_capacity(2 * n);
+        for i in 0..n {
+            pts.push(xf.apply(a.points[i]));
+            pts.push(xf.apply(b.points[i]));
+            ww.push(a.weights.as_ref().map_or(1.0, |w| w[i]));
+            ww.push(b.weights.as_ref().map_or(1.0, |w| w[i]));
+        }
+        let rational = ww.iter().any(|w| (w - 1.0).abs() > 1e-12);
+        NurbsSurface::new(a.degree, 1, a.knots.clone(), vec![0.0, 0.0, 1.0, 1.0], n, 2, pts, if rational { Some(ww) } else { None })
+    }
+
+    /// The two curves of a ruled surface (118) on 0..1, compatible, the second turned round for DIRFLG 1.
+    fn ruled_rails(&self, de: usize) -> Result<Vec<NurbsCurve>, Error> {
+        let p = self.p(de).ok_or_else(|| Error::Invalid(format!("entity {de} missing")))?;
+        let c1 = self.joined_curve(cnt(pget(p, 1)))?;
+        let mut c2 = self.joined_curve(cnt(pget(p, 2)))?;
+        if int(pget(p, 3)) == 1 {
+            c2 = c2.reversed();
+        }
+        crate::surfaces::make_compatible(&[c1, c2], 1)
+    }
+
+    /// A ruled surface asking for equal arc length rulings (DEVFLG 0) whose curves' relative parameter does not
+    /// follow their relative arc length (read as equal parameter rulings).
+    fn ruled_arc_mismatch(&self, de: usize) -> bool {
+        if self.p(de).map_or(true, |p| int(pget(p, 4)) != 0) {
+            return false;
+        }
+        let Ok(cs) = self.ruled_rails(de) else { return false };
+        let rel = |c: &NurbsCurve| -> Vec<f64> {
+            let n = 64;
+            let q: Vec<Vec3> = (0..=n).map(|k| c.point(k as f64 / n as f64)).collect();
+            let mut l = vec![0.0];
+            for k in 1..q.len() {
+                l.push(l[k - 1] + q[k].distance(q[k - 1]));
+            }
+            let t = l[n].max(1e-300);
+            l.into_iter().map(|x| x / t).collect()
+        };
+        rel(&cs[0]).iter().zip(rel(&cs[1])).any(|(x, y)| (x - y).abs() > 1e-3)
+    }
+
+    /// Plane (108) as a flat patch covering `pts` (model space; the trim curves that bound it) with a 2 % margin,
+    /// its normal (A, B, C) after the entity's transform.
+    fn plane108(&self, de: usize, pts: &[Vec3]) -> Result<NurbsSurface, Error> {
+        let p = self.p(de).ok_or_else(|| Error::Invalid(format!("entity {de} missing")))?;
+        let n = Vec3::new(num(pget(p, 1)), num(pget(p, 2)), num(pget(p, 3)));
+        let nn = n.norm2();
+        if !(nn > 1e-300) || pts.len() < 3 {
+            return Err(Error::Invalid(format!("plane {de}: no normal or no bounding curve")));
+        }
+        let o = n * (num(pget(p, 4)) / nn);
+        let xf = self.transform(de, 0);
+        let om = xf.apply(o);
+        let z = (xf.apply(o + n * (1.0 / nn.sqrt())) - om).normalized(1e-300).ok_or_else(bad_params)?;
+        let seed = if z.x.abs() < 0.9 { Vec3::new(1.0, 0.0, 0.0) } else { Vec3::new(0.0, 1.0, 0.0) };
+        let x = (seed - z * seed.dot(z)).normalized(1e-300).ok_or_else(bad_params)?;
+        let y = z.cross(x);
+        let xs: Vec<f64> = pts.iter().map(|q| (*q - om).dot(x)).collect();
+        let ys: Vec<f64> = pts.iter().map(|q| (*q - om).dot(y)).collect();
+        let span = |v: &[f64]| {
+            let (lo, hi) = (v.iter().cloned().fold(f64::MAX, f64::min), v.iter().cloned().fold(f64::MIN, f64::max));
+            let d = (hi - lo).max(1e-9) * 0.02;
+            (lo - d, hi + d)
+        };
+        let ((x0, x1), (y0, y1)) = (span(&xs), span(&ys));
+        let c = |u: f64, v: f64| om + x * u + y * v;
+        NurbsSurface::bezier(2, 2, vec![c(x0, y0), c(x0, y1), c(x1, y0), c(x1, y1)])
+    }
+
+    /// A point (116) in model space.
+    fn point116(&self, de: usize) -> Result<Vec3, Error> {
+        let p = self.p(de).filter(|_| self.etype(de) == 116).ok_or_else(|| Error::Invalid(format!("point {de} missing")))?;
+        Ok(self.transform(de, 0).apply(Vec3::new(num(pget(p, 1)), num(pget(p, 2)), num(pget(p, 3)))))
+    }
+
+    /// A direction (123) in model space (its transform's rotation only).
+    fn direction123(&self, de: usize) -> Result<Vec3, Error> {
+        let p = self.p(de).filter(|_| self.etype(de) == 123).ok_or_else(|| Error::Invalid(format!("direction {de} missing")))?;
+        let xf = self.transform(de, 0);
+        Ok(xf.apply(Vec3::new(num(pget(p, 1)), num(pget(p, 2)), num(pget(p, 3)))) - xf.apply(Vec3::ZERO))
+    }
+
+    /// The analytic surfaces of IGES 5.3 B-rep faces: 190 plane (location, normal, form 1: reference direction),
+    /// 192 cylinder (location, axis, radius, ref.), 194 cone (location, axis, radius, semi-angle in degrees, ref.),
+    /// 196 sphere (centre, radius, form 1: axis, ref.), 198 torus (centre, axis, major, minor radius, ref.).
+    fn analytic_surface(&self, de: usize) -> Result<crate::analytic::Analytic, Error> {
+        use crate::analytic::{frame, Analytic};
+        let p = self.p(de).ok_or_else(|| Error::Invalid(format!("entity {de} missing")))?;
+        let form = self.dirs.get(&de).map_or(0, |d| d.form);
+        let xf = self.transform(de, 0);
+        let pt = |k: usize| self.point116(cnt(pget(p, k))).map(|q| xf.apply(q));
+        let dir = |k: usize| self.direction123(cnt(pget(p, k))).map(|d| xf.apply(d) - xf.apply(Vec3::ZERO));
+        let opt_dir = |k: usize| if form == 1 { dir(k).ok() } else { None };
+        let bad = || Error::Invalid(format!("surface {de}: no axis"));
+        Ok(match self.etype(de) {
+            190 => {
+                let (x, y, z) = frame(dir(2)?, opt_dir(3)).ok_or_else(bad)?;
+                Analytic::Plane { o: pt(1)?, x, y, z }
+            }
+            192 | 194 => {
+                let ref_k = if self.etype(de) == 192 { 4 } else { 5 };
+                let (x, y, z) = frame(dir(2)?, opt_dir(ref_k)).ok_or_else(bad)?;
+                let semi = if self.etype(de) == 194 { num(pget(p, 4)).to_radians() } else { 0.0 };
+                Analytic::Cone { o: pt(1)?, x, y, z, r: num(pget(p, 3)), semi }
+            }
+            196 => {
+                let axis = if form == 1 { dir(3)? } else { Vec3::new(0.0, 0.0, 1.0) };
+                let (x, y, z) = frame(axis, opt_dir(4)).ok_or_else(bad)?;
+                Analytic::Sphere { o: pt(1)?, x, y, z, r: num(pget(p, 2)) }
+            }
+            198 => {
+                let (x, y, z) = frame(dir(2)?, opt_dir(5)).ok_or_else(bad)?;
+                Analytic::Torus { o: pt(1)?, x, y, z, major: num(pget(p, 3)), minor: num(pget(p, 4)) }
+            }
+            t => return Err(Error::Invalid(format!("surface type {t} is not supported"))),
+        })
+    }
+
+    /// A B-rep loop (508) as model-space points along its edge uses, in order.
+    fn brep_loop_points(&self, de: usize) -> Result<Vec<Vec3>, Error> {
+        let p = self.p(de).ok_or_else(|| Error::Invalid("loop missing".into()))?;
+        if self.etype(de) != 508 {
+            return Err(Error::Invalid("face boundary is not a loop (508)".into()));
+        }
+        let n = cnt(pget(p, 1)).min(p.len());
+        let mut idx = 2;
+        let mut out: Vec<Vec3> = Vec::new();
+        for _ in 0..n {
+            if idx + 5 > p.len() {
+                return Err(bad_params());
+            }
+            let typ = int(pget(p, idx));
+            let edge = cnt(pget(p, idx + 1));
+            let ndx = cnt(pget(p, idx + 2));
+            let forward = int(pget(p, idx + 3)) != 0;
+            let k = cnt(pget(p, idx + 4)).min(p.len());
+            idx += 5 + 2 * k;
+            if typ != 0 {
+                continue; // a vertex use (a pole)
+            }
+            let curv = self.edge_curve(edge, ndx)?;
+            let mut xyz = self.boundary_points(curv);
+            if !forward {
+                xyz.reverse();
+            }
+            for q in xyz {
+                if out.last().map_or(true, |l| l.distance(q) > 1e-12) {
+                    out.push(q);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// A B-rep face on an analytic surface (190 - 198): the surface bounded by the face's edges, the loops projected
+    /// onto it (their parameter-space curves are in the file's own parametrization of the surface, not read).
+    #[allow(clippy::type_complexity)]
+    fn analytic_face(&self, p: &[String], sptr: usize, n: usize, has_outer: bool) -> Result<(usize, NurbsSurface, Vec<Vec<(f64, f64)>>, bool), Error> {
+        let a = self.analytic_surface(sptr)?;
+        let mut loops3 = Vec::new();
+        for k in 0..n {
+            let l = self.brep_loop_points(cnt(pget(p, 4 + k)))?;
+            if l.len() >= 3 {
+                loops3.push(l);
+            }
+        }
+        let surf = crate::analytic::bounded(&a, if has_outer { &loops3 } else { &[] })
+            .or_else(|_| crate::analytic::bounded(&a, &loops3))?;
+        let proj = Projector::new(&surf);
+        let mut loops = Vec::new();
+        if !has_outer {
+            loops.push(natural_loop(&surf));
+        }
+        for l in &loops3 {
+            let mut uv: Vec<(f64, f64)> = Vec::new();
+            let mut guess = None;
+            for q in l {
+                let x = proj.project(*q, guess);
+                guess = Some(x);
+                push_unique(&mut uv, x);
+            }
+            if uv.len() > 1 && uv[0] == *uv.last().unwrap() {
+                uv.pop();
+            }
+            loops.push(uv);
+        }
+        let loops = crate::analytic::seam_loops(&surf, loops);
+        let natural = !has_outer && loops.len() == 1;
+        Ok((sptr, surf, loops, natural))
+    }
+
+    /// Model-space points along a trim boundary (142's model curve, or 141's curves), for bounding a plane.
+    fn boundary_points(&self, de: usize) -> Vec<Vec3> {
+        let mut out = Vec::new();
+        let crvs: Vec<usize> = match self.etype(de) {
+            141 => self.boundary_curves(de).map(|v| v.into_iter().map(|c| c.0).collect()).unwrap_or_default(),
+            142 => self.p(de).map(|p| vec![cnt(pget(p, 4))]).unwrap_or_default(),
+            _ => vec![de],
+        };
+        for c in crvs {
+            if c == 0 {
+                continue;
+            }
+            if matches!(self.etype(c), 100 | 104) {
+                if let Ok(e) = self.joined_curve(c) {
+                    out.extend(e.polyline(96));
+                    continue;
+                }
+            }
+            for piece in self.curve_pieces(c, true, 0).unwrap_or_default() {
+                out.extend(piece.polyline(24));
+            }
+        }
+        out
+    }
 }
 
 fn push_unique(v: &mut Vec<(f64, f64)>, p: (f64, f64)) {
@@ -1409,6 +1663,11 @@ pub fn read_iges(text: &str) -> Result<IgesModel, Error> {
     let mut keys: Vec<usize> = rd.dirs.keys().copied().collect();
     keys.sort();
     for &de in &keys {
+        if rd.etype(de) == 118 && rd.ruled_arc_mismatch(de) {
+            rd.warnings.push(format!("ruled surface {de}: equal arc length rulings read as equal parameter rulings"));
+        }
+    }
+    for &de in &keys {
         let d = &rd.dirs[&de];
         if d.etype == 144 || d.etype == 143 {
             let bounded = d.etype == 143;
@@ -1457,7 +1716,17 @@ pub fn read_iges(text: &str) -> Result<IgesModel, Error> {
                 raws.swap(0, best);
                 curves142.swap(0, best);
             }
-            let built = if rd.etype(pts) == 120 {
+            let built = if rd.etype(pts) == 108 {
+                // a plane has no parameters of its own: bounded by its trim curves (model space), projected onto it
+                let mut p3 = Vec::new();
+                for &c in &curves142 {
+                    p3.extend(rd.boundary_points(c));
+                }
+                for r in raws.iter_mut() {
+                    *r = Ok(None);
+                }
+                rd.plane108(pts, &p3).map(|s| (s, UvMap::default()))
+            } else if rd.etype(pts) == 120 {
                 let window = rd.revolution_window(pts, &mut raws, natural);
                 rd.revolution(pts, window)
             } else {
@@ -1635,7 +1904,27 @@ pub fn read_iges(text: &str) -> Result<IgesModel, Error> {
         if used.contains(&de) || dependent {
             continue;
         }
-        if matches!(d.etype, 128 | 120 | 122) {
+        if d.etype == 108 && d.form == 1 {
+            // a bounded plane: trimmed by its closed curve
+            let ptr = rd.p(de).map_or(0, |p| cnt(pget(p, 5)));
+            let p3 = if ptr != 0 { rd.boundary_points(ptr) } else { Vec::new() };
+            match rd.plane108(de, &p3) {
+                Ok(s) => {
+                    let proj = Projector::new(&s);
+                    let mut lp: Vec<(f64, f64)> = Vec::new();
+                    let mut guess = None;
+                    for q in &p3 {
+                        let uv = proj.project(*q, guess);
+                        guess = Some(uv);
+                        push_unique(&mut lp, uv);
+                    }
+                    let label = rd.name(de).unwrap_or_else(|| format!("srf{de}"));
+                    let meta = rd.meta(de);
+                    faces.push(ImportedFace { label, surface: s, loops: vec![lp], natural: false, color: meta.color, meta });
+                }
+                Err(e) => rd.warnings.push(format!("plane {de}: {e}")),
+            }
+        } else if matches!(d.etype, 128 | 120 | 122 | 118) {
             match rd.surface(de) {
                 Ok(s) => {
                     let label = rd.name(de).unwrap_or_else(|| format!("srf{de}"));
