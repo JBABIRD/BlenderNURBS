@@ -55,3 +55,17 @@ The remaining two conditions are not found: the second derivative at the ends is
 ∫|Dk|² (k = 1..5) or mixes, not a fit to the cubic edit point curve, not mixed end conditions (best 0.23 mm).
 Surfcore v0.378.0: second derivative zero at the ends (the rule of New Edit Point Curve degree 5): CVs within
 0.37 / 0.40 mm (least CV change before: 23 / 9.6 mm).
+
+## The end edit point from the original curve (Alias 2027.1, 2026-12-15)
+The same curve built again over the API (`ep_a`, moved by (0, 3150, 0) mm), Pick > Edit Point started with
+`alias_api.execute("EditPoint")`, the start edit point clicked, `execute("Move")`, Rel, "5 -5 8" typed (move 3's vector,
+but from the original curve instead of from move 2's):
+(5,-5,8) (21.802457,-3.590693,5.100397) (65.291754,3.881006,-0.393006) (83.775175,16.802518,-3.775073)
+(130.996755,21.540121,-2.596158) (150,20,0).
+The edit points before and after are the same as move 3's (move 2 had restored them), the far end is the same (chord rule),
+the start tangent along the circle (exact), but its length is 51.3269 where move 3 gave 54.4111: the moved end's length
+depends on the curve before the move, not only on its edit points (the original's start derivative is (90, 60, 15),
+move 2's (58.27, -4.64, 3.91)). Not matching any of the three results: the old derivative's length or its component along the
+new tangent, scaled by the chord ratio; the length keeping the old end curvature, |C'| or |C''| at u = 0.5 .. 2, the first
+span's arc length or the whole length; least change of the CVs, the curve, its first or second derivative; the distance
+from the moved end to a fixed parameter of the old curve. Still open.

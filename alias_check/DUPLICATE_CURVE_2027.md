@@ -70,3 +70,48 @@ Surfcore v0.159.0 (Duplicate Type): No rebuild 2, Reduce spans 1, Curvature 2 / 
 knots a geometric fit on uniform knots to the edge points: 0.0095 mm from Alias' curve (a rebuild of the 2-span
 duplicate was 0.047 mm). Del multi-knots keeps the duplicate (its knots are simple). Match knots: the last
 picked curve gives the knots (not compared). The option box was restored to No rebuild, Tolerance 1.0.
+
+## Names, and the Curvature rule searched (Alias 2027.1, 2026-12-15, over the MCP)
+
+A picked free curve `dup_a` (cubic, real knots 0 1 2 3, CVs (0,3150,0) (30,3170,5) (60,3140,0) (90,3180,-5)
+(120,3150,0) (150,3170,0) mm), `alias_api.execute("DuplicateCurve")` with the defaults: a new top-level curve
+`rebuilddup_a`, an exact copy (degree, knots and CVs). So Alias names a duplicated curve "rebuild<name>"; the
+duplicates of a curve on surface, an edge, an isoparm and a trim edge (no names of their own) are "rebuildCurve".
+Surfcore v0.407.0: the same names (Blender adds .001 to repeats); `sc_duplicate` on the new curve keeps the source
+and its kind (curve, curve on surface, edge, isoparm, trim edge).
+
+Curvature on the trim edge above, Rebuild Curve's exact Curvature rule (REBUILD_2027.md) tried on three curves; none
+gives Alias' 2 / 4 / 11 spans and knots:
+- the true trim edge in the trim curve's parameter (reversed): 2 / 6 / 12 spans, knot -10.547944 at 1 mm, middle
+  CV z 16.583 (Alias -10.549992, z 16.95783);
+- Alias' No-rebuild duplicate: 2 / 2 / 2 spans, knot -10.545968, middle CV z 16.95845;
+- the true edge at the No-rebuild duplicate's parameters: 2 / 6 / 12 spans.
+Alias' 1 mm result is near the rebuilt duplicate, its 0.01 mm knots (fractions .2667 .5333 .7666) are not bisections.
+
+## Duplicate Types on picked curves (Alias 2027.1, 2026-12-15, option box in the UI, results over the MCP)
+
+Curves built over the API: `rbn` (Rebuild Curve's 3D test curve: cubic, real knots 0 1 2 3, CVs (60,-30,0) (80,-10,15)
+(105,-60,-10) (130,0,20) (150,-40,5) (160,-20,-15)), `dmk` (cubic, real knots 0 1 1 2 3, CVs (60,40,0) (80,60,10)
+(100,20,0) (120,50,-10) (140,30,5) (150,55,0) (165,40,-5)), `rbr` (Rebuild's Match reference: knots 0 .5 2 5).
+Duplicate Curve, a type chosen, the curve picked, Go (the next type with Update, or Next and a new pick):
+- Curvature, 1 mm (factor 5 Relative): 8 spans, knots 0 .525765 .9414722 1.2465675 1.5619019 1.8904761 2.1334168
+  2.4735724 3, the CVs of Rebuild Curve > Curvature (REBUILD_2027.md) to the printed digits.
+- Reduce spans, 1 mm: rbn unchanged (3 spans, the same CVs).
+- Uniform knots, 5 spans: knots 0 1 2 3 4 5 (numbered 0 .. spans, not the curve's 0 .. 3), CVs (60,-30,0)
+  (72.005307,-17.846109,9.093651) (90.560726,-27.538797,6.506981) (109.458893,-44.692662,-2.229146)
+  (125.263994,-14.999874,12.104779) (141.947973,-26.170765,12.072168) (154.007031,-32.139086,-3.009752)
+  (160,-20,-15): Rebuild's Uniform rule (cv_space_fit) to 7e-7 mm.
+- Del multi-knots on dmk: knots 0 1 2 3, CVs (60,40,0) (81.333333,49.333333,11) (113.333333,33.333333,-15)
+  (139.333333,35.333333,4.5) (150,55,0) (165,40,-5): Rebuild's Del multi-knots to 5e-7 mm.
+- Match knots: rbn picked, Go, then "Select a curve from which to get the knots/parameterization for duplicate."
+  (the second pick runs it). Reference rbr: knots 0 .5 2 5 and exactly Rebuild's Match result. Reference dmk (a
+  double knot): knots 0 1 1 1 2 3 (8 CVs: rbn with the knot 1 inserted twice, shape unchanged); Surfcore's
+  match_knots gives 0 1 1 2 3 (the same shape, one knot fewer): not explained.
+- Names: every rebuilt duplicate was `rebuildCurve` (`#2`, `#3` for repeats); only No rebuild gives "rebuild<name>".
+- A click on overlapping curves opens a chooser with their names.
+
+Surfcore v0.407.0: a picked curve's Curvature, Reduce spans and Uniform knots use Rebuild Curve's exact functions
+(before: fits to sample points); Uniform knots (also of fitted duplicates) are numbered 0 .. spans; names as above.
+Smoke test "Duplicate Curve types on a picked curve as Alias". Not compared: which isoparm a click takes with
+Isoparm Auto, dragging the isoparm (Interactive). The option box was set back to No rebuild (Uniform 3 spans); test
+curves deleted, Pick > Object active.

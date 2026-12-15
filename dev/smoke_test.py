@@ -5772,7 +5772,7 @@ def t_rebuild_match():
     seen = {o.name for o in bpy.data.objects}
     pick([A, B])
     r = bpy.ops.surfcore.curve_rebuild('EXEC_DEFAULT', rebuild_type="MATCH")
-    new = [o for o in bpy.data.objects if o.name not in seen and o.name.startswith("rebuildcurve") and not o.get("sc_display") and not o.name.endswith(" curve")]
+    new = [o for o in bpy.data.objects if o.name not in seen and o.name.startswith("rebuildCurve") and not o.get("sc_display") and not o.name.endswith(" curve")]
     ok, info = r == {'FINISHED'} and len(new) == 1, ""
     if ok:
         c = ce.world(new[0])
@@ -5796,7 +5796,7 @@ def t_rebuild_uniform_alias():
     seen = {o.name for o in bpy.data.objects}
     pick([A])
     r = bpy.ops.surfcore.curve_rebuild('EXEC_DEFAULT', rebuild_type="UNIFORM", change_cvs=True, spans=2)
-    new = [o for o in bpy.data.objects if o.name not in seen and o.name.startswith("rebuildcurve") and not o.get("sc_display") and not o.name.endswith(" curve")]
+    new = [o for o in bpy.data.objects if o.name not in seen and o.name.startswith("rebuildCurve") and not o.get("sc_display") and not o.name.endswith(" curve")]
     ok, info = r == {'FINISHED'} and len(new) == 1, f"{r} {len(new)}"
     if ok:
         c = ce.world(new[0])
@@ -6500,7 +6500,9 @@ def t_duplicate_curve_trim_edge():
         seen = {o.name for o in bpy.data.objects}
         r = bpy.ops.surfcore.curve_duplicate('EXEC_DEFAULT')
         new = [o for o in bpy.data.objects if o.name not in seen and "sc_curve" in o]
-        return (ce.world(new[0]), new[0].name) if r == {'FINISHED'} and len(new) == 1 else (None, f"{r} {len(new)}")
+        if r != {'FINISHED'} or len(new) != 1:
+            return None, f"{r} {len(new)}"
+        return ce.world(new[0]), f"{new[0].name} ({json.loads(new[0].get('sc_duplicate', '{}')).get('kind')})"
 
     c, name = run((0.82, 0.19))
     ok, info = c is not None, name
@@ -6519,7 +6521,7 @@ def t_duplicate_curve_trim_edge():
     ok = c is not None and "trim edge" in name and np.linalg.norm(np.subtract(c[2][0], c[2][-1])) / k < 1e-3
     check("Duplicate Curve of a round trim hole: one closed curve", ok, name)
     c, name = run((0.5, 0.3))
-    check("Duplicate Curve on a trimmed surface away from its trim edges: the isoparm", c is not None and " iso " in name, name)
+    check("Duplicate Curve on a trimmed surface away from its trim edges: the isoparm", c is not None and "(isoparm " in name, name)
 
 
 
@@ -6612,7 +6614,7 @@ def t_duplicate_curve_types():
         seen = {o.name for o in bpy.data.objects}
         r = bpy.ops.surfcore.curve_duplicate('EXEC_DEFAULT', **kw)
         new = [o for o in bpy.data.objects if o.name not in seen and "sc_curve" in o]
-        if r != {'FINISHED'} or len(new) != 1 or "trim edge" not in new[0].name:
+        if r != {'FINISHED'} or len(new) != 1 or "trim edge" not in new[0].get("sc_duplicate", ""):
             return None, f"{r} {[o.name for o in new]}"
         c = ce.world(new[0])
         return c, len(set(c[1])) - 1
@@ -6628,6 +6630,45 @@ def t_duplicate_curve_types():
     d = ce.curve_deviation(alias_u, c, 60) / k if c is not None else None
     check("Duplicate Curve > Uniform knots (3 spans): within 0.03 mm of Alias' curve",
           c is not None and n == 3 and d < 0.03, f"{n} spans, {d if d is None else round(d, 4)} mm")
+
+    # Alias 2027.1 (2026-12-15, option box + MCP): on picked curves the Duplicate Types give Rebuild Curve's results;
+    # Uniform knots are numbered 0 .. spans; a rebuilt duplicate is named "rebuildCurve"
+    P = [(60, -30, 0), (80, -10, 15), (105, -60, -10), (130, 0, 20), (150, -40, 5), (160, -20, -15)]
+    D = [(60, 40, 0), (80, 60, 10), (100, 20, 0), (120, 50, -10), (140, 30, 5), (150, 55, 0), (165, 40, -5)]
+    R = [(60, -90, 0), (75, -70, 0), (100, -100, 0), (125, -75, 0), (145, -95, 0), (160, -80, 0)]
+    mk = lambda nm, kn, Q: ce.new_curve(ctx, nm, (3, [kn[0]] * 3 + kn + [kn[-1]] * 3,
+                                                  [(x * k, y * k, z * k) for x, y, z in Q], None))
+    rbn, dmk, rbr = mk("SMOKE_dtf_rbn", [0, 1, 2, 3], P), mk("SMOKE_dtf_dmk", [0, 1, 1, 2, 3], D), \
+        mk("SMOKE_dtf_rbr", [0, 0.5, 2, 5], R)
+    runs = [
+        ([rbn], dict(duplicate_type="CURVATURE", tolerance=1.0 * k),
+         [0, 0.525765, 0.9414722, 1.2465675, 1.5619019, 1.8904761, 2.1334168, 2.4735724, 3],
+         [(60.0, -30.0, -0.0), (64.397058, -25.602942, 3.297793), (79.829813, -18.582569, 9.918526), (92.509025, -31.814722, 4.112079), (107.347207, -40.531667, -0.305566), (117.967049, -29.667668, 5.335303), (125.162675, -18.758662, 10.927719), (140.14501, -22.742745, 11.572728), (150.751469, -33.013028, 1.22432), (157.662024, -24.675953, -10.324047), (160.0, -20.0, -15.0)]),
+        ([rbn], dict(duplicate_type="REDUCE", tolerance=1.0 * k), [0, 1, 2, 3], P),
+        ([rbn], dict(duplicate_type="UNIFORM", spans=5), [0, 1, 2, 3, 4, 5],
+         [(60.0, -30.0, 0.0), (72.005307, -17.846109, 9.093651), (90.560726, -27.538797, 6.506981), (109.458893, -44.692662, -2.229146), (125.263994, -14.999874, 12.104779), (141.947973, -26.170765, 12.072168), (154.007031, -32.139086, -3.009752), (160.0, -20.0, -15.0)]),
+        ([dmk], dict(duplicate_type="DEL_MULTI"), [0, 1, 2, 3],
+         [(60.0, 40.0, 0.0), (81.333333, 49.333333, 11.0), (113.333333, 33.333333, -15.0), (139.333333, 35.333333, 4.5), (150.0, 55.0, 0.0), (165.0, 40.0, -5.0)]),
+        ([rbn, rbr], dict(duplicate_type="MATCH"), [0, 0.5, 2, 5],
+         [(60.0, -30.0, 0.0), (65.971052, -22.351657, 4.95987), (87.514214, -28.397738, 9.196959), (118.728456, -32.054336, -7.58121), (140.85191, -19.096211, 28.12993), (160.0, -20.0, -15.0)]),
+    ]
+    out = []
+    for obs, kw, kn, Q in runs:
+        pick(obs)
+        seen = {o.name for o in bpy.data.objects}
+        r = bpy.ops.surfcore.curve_duplicate('EXEC_DEFAULT', **kw)
+        new = [o for o in bpy.data.objects if o.name not in seen and "sc_curve" in o]
+        if r != {'FINISHED'} or len(new) != 1:
+            out.append((kw["duplicate_type"], False, f"{r} {len(new)}"))
+            continue
+        c = ce.world(new[0])
+        knots = sorted(set(round(float(x), 6) for x in c[1]))
+        dk = max(abs(a - b) for a, b in zip(knots, kn)) if len(knots) == len(kn) else 1e9
+        dp = max(np.linalg.norm(np.array(a) / k - np.array(b)) for a, b in zip(c[2], Q)) if len(c[2]) == len(Q) else 1e9
+        out.append((kw["duplicate_type"], dk < 1e-6 and dp < 1e-4 and new[0].name.startswith("rebuildCurve"),
+                    f"knots {dk:.1e}, CVs {dp:.1e} mm, {new[0].name}"))
+    check("Duplicate Curve types on a picked curve as Alias (Curvature, Reduce spans, Uniform knots 0..5, Del "
+          "multi-knots, Match knots: knots and CVs)", all(x[1] for x in out), out)
 
 
 def t_duplicate_curve_alias():
@@ -6686,6 +6727,17 @@ def t_duplicate_curve_alias():
     ed.set_picked(ctx.scene, [])
     ok, info = cvs_match(new, [(0, 100, 0), (66.666667, 100, 10), (133.333333, 100, 10), (200, 100, 0)])
     check("Duplicate Curve of a surface edge (Pick > Edge) as Alias: the exact edge (Alias' CVs)", ok, info)
+    # Alias 2027.1 (2026-12-15, over the MCP): a picked curve gives a copy named "rebuild<name>" (same degree, knots
+    # and CVs); the duplicates of curves on surface, edges and isoparms are named "rebuildCurve"
+    ok, info = len(new) == 1 and new[0].name.startswith("rebuildCurve"), [o.name for o in new]
+    if ok:
+        src = new[0]
+        r, new = run([src])
+        a, b = ce.world(src), ce.world(new[0]) if len(new) == 1 else None
+        ok = b is not None and new[0].name.startswith("rebuild" + src.name) and a[0] == b[0] \
+            and list(a[1]) == list(b[1]) and np.allclose(a[2], b[2], atol=1e-9 * k)
+        info = f"{src.name} -> {[o.name for o in new]}"
+    check("Duplicate Curve names as Alias: rebuildCurve (edge), rebuild<name> for a curve (an exact copy)", ok, info)
 
 
 def _sb_shells():

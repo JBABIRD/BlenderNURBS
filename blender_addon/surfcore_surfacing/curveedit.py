@@ -544,7 +544,7 @@ class SURFCORE_OT_curve_rebuild(_Edit, bpy.types.Operator):
                 continue
             msgs.append(f"{o.name}: degree {r[0]}, {periodic_spans(r)} spans (was {periodic_spans(c)})")
             if self.keep_originals:
-                made.append(new_curve(context, "rebuildcurve", r, o))
+                made.append(new_curve(context, "rebuildCurve", r, o))       # Alias' name
             else:
                 replace_curve(o, r)
                 made.append(o)
@@ -2548,11 +2548,25 @@ class SURFCORE_OT_curve_duplicate(bpy.types.Operator):
         if t == "NONE":
             return crv, ""
         fitted = pts is not None
+        spans0 = max(len(set(crv[1])) - 1, 1)
+        deg = self.degree if self.change_degree else crv[0]
+        if not fitted and t in ("CURVATURE", "REDUCE", "UNIFORM"):
+            # a picked curve: Rebuild Curve's exact rules (Alias 2027.1 gives the same knots and CVs, 2026-12-15:
+            # alias_check/DUPLICATE_CURVE_2027.md); Uniform knots are numbered 0 .. spans as Alias does
+            if t == "CURVATURE":
+                most = int(math.floor(self.max_spans_factor * (periodic_spans(crv) if self.max_spans_type == "RELATIVE"
+                                                               else 1) + 1e-9))
+                c = curvature_rebuild(crv, self.tolerance, max(most, 1))
+                return c, f"Curvature: {periodic_spans(c)} span(s)"
+            if t == "REDUCE":
+                c = reduce_spans(crv, self.tolerance)
+                return c, f"Reduce spans: {periodic_spans(c)} span(s)"
+            c = (uniform_rebuild_periodic(crv, deg, self.spans) if _is_periodic(crv)
+                 else uniform_rebuild(crv, deg, self.spans))
+            return _integer_knots(c), f"Uniform knots: {self.spans} span(s)"
         if pts is None:
             pts = _sc().curve_polyline(crv, 40)
         P = np.asarray(pts, dtype=np.float64)
-        spans0 = max(len(set(crv[1])) - 1, 1)
-        deg = self.degree if self.change_degree else crv[0]
         if t == "CURVATURE":
             most = self.max_spans_factor * (spans0 if self.max_spans_type == "RELATIVE" else 1)
             k = [float(x) for x in crv[1]]
@@ -2567,9 +2581,7 @@ class SURFCORE_OT_curve_duplicate(bpy.types.Operator):
         if t == "DEL_MULTI":
             return delete_multi_knots(crv), "Del multi-knots"
         if t == "UNIFORM":
-            if fitted:
-                return geometric_fit(P, deg, self.spans), f"Uniform knots: {self.spans} span(s)"
-            return uniform_rebuild(crv, deg, self.spans), f"Uniform knots: {self.spans} span(s)"
+            return _integer_knots(geometric_fit(P, deg, self.spans)), f"Uniform knots: {self.spans} span(s)"
         if ref is not None:
             return match_knots(crv, ref), "Match knots"
         return crv, ""
@@ -2712,11 +2724,18 @@ class SURFCORE_OT_curve_duplicate(bpy.types.Operator):
                         out.append(c)
             curves = out
 
-        def add(name, crv, like, pts=None):
-            crv, note = self._rebuild(crv, pts, ref)
+        def add(name, crv, like, pts=None, kind="curve"):
+            # Alias 2027.1 names a duplicated curve "rebuild<name>" and every other duplicate (curve on surface,
+            # edge, isoparm, trim edge) "rebuildCurve"; sc_duplicate keeps what it was made from
+            try:
+                crv, note = self._rebuild(crv, pts, ref)
+            except (ValueError, np.linalg.LinAlgError) as e:   # e.g. "Curvature rebuild failed" (Alias' message)
+                note = f"{e}; not rebuilt"
             if note:
                 notes.append(f"{name}: {note}")
-            made.append(new_curve(context, name, crv, like))
+            plain = kind == "curve" and self.duplicate_type == "NONE"      # a rebuilt one is "rebuildCurve" too
+            made.append(new_curve(context, f"rebuild{like.name}" if plain else "rebuildCurve", crv, like))
+            made[-1]["sc_duplicate"] = json.dumps({"from": like.name, "kind": kind})
             sources.append((made[-1], like))
 
         for o in curves:
@@ -2730,11 +2749,11 @@ class SURFCORE_OT_curve_duplicate(bpy.types.Operator):
                 if fit is not None:
                     crv = fit[0]
                     notes.append(f"{o.name}: {fit[1]} span(s), within {fit[2] * mm_per_unit(context.scene):.3g} mm")
-            add(o.name, crv, o, pts)
+            add(o.name, crv, o, pts, "curve on surface" if st else "curve")
         edges = [e for e in picked(context.scene) if e[0] in bpy.data.objects]
         for name, e in edges:
             ob = bpy.data.objects[name]
-            add(f"{name} {e}", edge_curve(surface_tuple(ob, world=True), e), ob)
+            add(f"{name} {e}", edge_curve(surface_tuple(ob, world=True), e), ob, kind=f"edge {e}")
         edged = {name for name, _e in edges}
         for ob in context.selected_objects:
             if is_surface(ob) and not ob.get("sc_display") and ob.name not in edged:
@@ -2748,9 +2767,9 @@ class SURFCORE_OT_curve_duplicate(bpy.types.Operator):
                     if fit is not None:
                         notes.append(f"{ob.name}: trim edge, {fit[1]} span(s), within "
                                      f"{fit[2] * mm_per_unit(context.scene):.3g} mm")
-                        add(f"{ob.name} trim edge", fit[0], ob, pts)
+                        add(f"{ob.name} trim edge", fit[0], ob, pts, "trim edge")
                         continue
-                add(f"{ob.name} iso {const.lower()}", crv, ob)
+                add(f"{ob.name} iso {const.lower()}", crv, ob, kind=f"isoparm {const}")
                 notes.append(f"{ob.name}: isoparm {const} = {t:.4g}")
         if not made:
             self.report({'INFO'}, "Duplicate Curve: pick curves, curves on surface, surfaces (the isoparm where "
@@ -2764,6 +2783,14 @@ class SURFCORE_OT_curve_duplicate(bpy.types.Operator):
             start_smooth_later([o.name for o in made])
         self.report({'INFO'}, f"Duplicate Curve: {len(made)} curve(s)" + (f" ({'; '.join(notes)})" if notes else ""))
         return {'FINISHED'}
+
+
+def _integer_knots(crv):
+    """The same curve with uniform knots renumbered 0, 1, .. spans (Alias' Duplicate Curve > Uniform knots)."""
+    d, k, P, w = crv
+    a, b = float(k[d]), float(k[-d - 1])
+    n = max(len(set(k[d:len(k) - d])) - 1, 1)
+    return (d, [(float(x) - a) * n / ((b - a) or 1.0) for x in k], P, w)
 
 
 def minmax_locator(context, new, src, notes):
