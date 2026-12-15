@@ -796,6 +796,312 @@ fn styled_colours(m: &Model, ids: &[usize]) -> HashMap<usize, [f64; 3]> {
     out
 }
 
+/// A rigid placement: p -> o + x p.x + y p.y + z p.z.
+#[derive(Clone, Copy, Debug)]
+struct Place {
+    o: Vec3,
+    x: Vec3,
+    y: Vec3,
+    z: Vec3,
+}
+
+impl Place {
+    const IDENT: Place = Place { o: Vec3::ZERO, x: Vec3 { x: 1.0, y: 0.0, z: 0.0 }, y: Vec3 { x: 0.0, y: 1.0, z: 0.0 }, z: Vec3 { x: 0.0, y: 0.0, z: 1.0 } };
+    fn apply(&self, p: Vec3) -> Vec3 {
+        self.o + self.x * p.x + self.y * p.y + self.z * p.z
+    }
+    fn dir(&self, d: Vec3) -> Vec3 {
+        self.x * d.x + self.y * d.y + self.z * d.z
+    }
+    /// The inverse of an orthonormal placement.
+    fn inverse(&self) -> Place {
+        let t = |v: Vec3| Vec3::new(self.x.dot(v), self.y.dot(v), self.z.dot(v));
+        let (x, y, z) = (Vec3::new(self.x.x, self.y.x, self.z.x), Vec3::new(self.x.y, self.y.y, self.z.y), Vec3::new(self.x.z, self.y.z, self.z.z));
+        let o = t(self.o) * -1.0;
+        Place { o, x, y, z }
+    }
+    /// self after other: p -> self(other(p)).
+    fn after(&self, other: &Place) -> Place {
+        Place { o: self.apply(other.o), x: self.dir(other.x), y: self.dir(other.y), z: self.dir(other.z) }
+    }
+    fn is_ident(&self) -> bool {
+        let i = Place::IDENT;
+        self.o.norm2() < 1e-18 && self.x.distance(i.x) < 1e-12 && self.y.distance(i.y) < 1e-12 && self.z.distance(i.z) < 1e-12
+    }
+}
+
+/// The assembly's groups and the B-rep shells of the placed faces.
+type Placed = (Vec<ImportedFace>, Vec<(String, Vec<usize>)>, Vec<Option<usize>>, Vec<(String, Vec<usize>)>);
+
+/// Assembly placements: the faces of each part representation placed into the root's coordinates, one copy per
+/// instance. Representations joined by a SHAPE_REPRESENTATION_RELATIONSHIP without a transformation share their
+/// coordinates; one with REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION (ITEM_DEFINED_TRANSFORMATION) places rep_1
+/// (the component) in rep_2: the component's placement item onto the assembly's (which item is in which
+/// representation is looked up; CATIA writes the assembly's first). A MAPPED_ITEM places its representation map's
+/// representation (origin onto target) in the representation that lists it. Every face gets a number of its own
+/// (meta.de); each instance becomes a group (nested as the assembly), named by its NEXT_ASSEMBLY_USAGE_OCCURRENCE (id,
+/// else name) or its representation, as the IGES reader names subfigure instances; closed shells list their faces'
+/// numbers.
+fn place_instances(m: &Model, ids: &[usize], faces: Vec<ImportedFace>, face_ids: &[usize], warnings: &mut Vec<String>) -> Placed {
+    // representations and their items
+    let mut rep_items: HashMap<usize, Vec<usize>> = HashMap::new();
+    for &id in ids {
+        let Some(rec) = m.get(id) else { continue };
+        for (name, a) in rec.iter() {
+            if name.ends_with("SHAPE_REPRESENTATION") || name == "REPRESENTATION" {
+                let items: Vec<usize> = a.get(1).map(|v| v.list()).unwrap_or(&[]).iter().filter_map(|v| v.r()).collect();
+                rep_items.entry(id).or_default().extend(items);
+            }
+        }
+    }
+    let str_arg = |id: usize, part: &str, k: usize| -> Option<String> {
+        let a = m.part(id, part)?;
+        match a.get(k) {
+            Some(Val::Str(t)) if !t.trim().is_empty() => Some(t.trim().to_string()),
+            _ => None,
+        }
+    };
+    // clusters of representations sharing coordinates (union-find)
+    let mut parent: HashMap<usize, usize> = rep_items.keys().map(|&r| (r, r)).collect();
+    fn root(p: &mut HashMap<usize, usize>, mut r: usize) -> usize {
+        let mut path = Vec::new();
+        while let Some(&q) = p.get(&r) {
+            if q == r {
+                break;
+            }
+            path.push(r);
+            r = q;
+        }
+        for x in path {
+            p.insert(x, r);
+        }
+        r
+    }
+    let frame = |id: usize| -> Option<Place> {
+        let (kind, _) = m.simple(id)?;
+        if kind != "AXIS2_PLACEMENT_3D" {
+            return None;
+        }
+        let (o, x, y, z) = m.frame(id);
+        Some(Place { o, x, y, z })
+    };
+    // the instance names of relationships: CONTEXT_DEPENDENT_SHAPE_REPRESENTATION -> PRODUCT_DEFINITION_SHAPE -> NAUO
+    let mut rel_name: HashMap<usize, String> = HashMap::new();
+    for &id in ids {
+        if let Some(("CONTEXT_DEPENDENT_SHAPE_REPRESENTATION", a)) = m.simple(id) {
+            let (Some(rr), Some(pds)) = (at(a, 0).r(), at(a, 1).r()) else { continue };
+            let Some(("PRODUCT_DEFINITION_SHAPE", pa)) = m.simple(pds) else { continue };
+            let Some(nauo) = at(pa, 2).r() else { continue };
+            if let Some(n) = str_arg(nauo, "NEXT_ASSEMBLY_USAGE_OCCURRENCE", 0).or_else(|| str_arg(nauo, "NEXT_ASSEMBLY_USAGE_OCCURRENCE", 1)) {
+                rel_name.insert(rr, n);
+            }
+        }
+    }
+    let rep_name = |r: usize| -> Option<String> {
+        m.get(r)?.iter().find_map(|(n, a)| {
+            if n.ends_with("SHAPE_REPRESENTATION") || n == "REPRESENTATION" {
+                match a.first() {
+                    Some(Val::Str(t)) if !t.trim().is_empty() => Some(t.trim().to_string()),
+                    _ => None,
+                }
+            } else {
+                None
+            }
+        })
+    };
+    // (child rep, parent rep, placement of child coordinates in the parent's, instance name)
+    let mut links: Vec<(usize, usize, Place, String)> = Vec::new();
+    for &id in ids {
+        let Some(rec) = m.get(id) else { continue };
+        let rr = rec.iter().find(|(n, _)| n == "REPRESENTATION_RELATIONSHIP" || n == "SHAPE_REPRESENTATION_RELATIONSHIP").map(|x| &x.1);
+        let rrwt = rec.iter().find(|(n, _)| n == "REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION").map(|x| &x.1);
+        if let Some(a) = rr {
+            let (Some(r1), Some(r2)) = (at(a, 2).r(), at(a, 3).r()) else { continue };
+            if !rep_items.contains_key(&r1) || !rep_items.contains_key(&r2) {
+                continue;
+            }
+            match rrwt.and_then(|t| at(t, 0).r()).and_then(|t| m.simple(t)) {
+                Some(("ITEM_DEFINED_TRANSFORMATION", t)) => {
+                    let (Some(i1), Some(i2)) = (at(t, 2).r(), at(t, 3).r()) else { continue };
+                    let (Some(f1), Some(f2)) = (frame(i1), frame(i2)) else { continue };
+                    // the component's item is the one listed in rep_1; else CATIA's order (item 2)
+                    let child_has_1 = rep_items[&r1].contains(&i1) && !rep_items[&r1].contains(&i2);
+                    let (fc, fp) = if child_has_1 { (f1, f2) } else { (f2, f1) };
+                    let name = rel_name.get(&id).cloned().or_else(|| rep_name(r1)).unwrap_or_else(|| format!("part{r1}"));
+                    links.push((r1, r2, fp.after(&fc.inverse()), name));
+                }
+                Some(_) => warnings.push(format!("assembly placement #{id}: transformation not supported")),
+                None => {
+                    let (a1, a2) = (root(&mut parent, r1), root(&mut parent, r2));
+                    if a1 != a2 {
+                        parent.insert(a1, a2);
+                    }
+                }
+            }
+        }
+    }
+    // mapped items
+    let mut reps: Vec<usize> = rep_items.keys().copied().collect();
+    reps.sort();
+    for &rep in &reps {
+        for &it in &rep_items[&rep] {
+            if let Some(("MAPPED_ITEM", a)) = m.simple(it) {
+                let Some(("REPRESENTATION_MAP", rm)) = at(a, 1).r().and_then(|r| m.simple(r)) else { continue };
+                let (Some(org), Some(mrep), Some(tgt)) = (at(rm, 0).r(), at(rm, 1).r(), at(a, 2).r()) else { continue };
+                let (Some(fo), Some(ft)) = (frame(org), frame(tgt)) else { continue };
+                if rep_items.contains_key(&mrep) {
+                    let name = str_arg(it, "MAPPED_ITEM", 0).or_else(|| rep_name(mrep)).unwrap_or_else(|| format!("part{mrep}"));
+                    links.push((mrep, rep, ft.after(&fo.inverse()), name));
+                }
+            }
+        }
+    }
+    // links between clusters
+    let mut up: HashMap<usize, Vec<(usize, usize)>> = HashMap::new();
+    for (k, (c, p, _, _)) in links.iter().enumerate() {
+        let (c, p) = (root(&mut parent, *c), root(&mut parent, *p));
+        if c != p {
+            up.entry(c).or_default().push((p, k));
+        }
+    }
+    // each cluster's placements into the root(s): every path up (its links, from the part up), composed
+    type Paths = Vec<(Place, Vec<usize>)>;
+    fn paths(c: usize, up: &HashMap<usize, Vec<(usize, usize)>>, links: &[(usize, usize, Place, String)], memo: &mut HashMap<usize, Paths>, depth: usize) -> Paths {
+        if let Some(v) = memo.get(&c) {
+            return v.clone();
+        }
+        let out = match up.get(&c) {
+            None => vec![(Place::IDENT, Vec::new())],
+            Some(_) if depth > 32 => vec![(Place::IDENT, Vec::new())],
+            Some(ps) => {
+                let mut v = Vec::new();
+                for &(p, k) in ps {
+                    for (q, chain) in paths(p, up, links, memo, depth + 1) {
+                        if v.len() < 10_000 {
+                            let mut ch = vec![k];
+                            ch.extend(chain);
+                            v.push((q.after(&links[k].2), ch));
+                        }
+                    }
+                }
+                v
+            }
+        };
+        memo.insert(c, out.clone());
+        out
+    }
+    let mut memo: HashMap<usize, Paths> = HashMap::new();
+    // faces -> shells -> solids / surface models -> representations
+    let mut owner: HashMap<usize, usize> = HashMap::new();
+    for &id in ids {
+        let Some((kind, a)) = m.simple(id) else { continue };
+        let subs: Vec<usize> = match kind {
+            "CLOSED_SHELL" | "OPEN_SHELL" | "SHELL_BASED_SURFACE_MODEL" => a.get(1).map(|v| v.list()).unwrap_or(&[]).iter().filter_map(|v| v.r()).collect(),
+            "MANIFOLD_SOLID_BREP" => a.get(1).and_then(|v| v.r()).into_iter().collect(),
+            "BREP_WITH_VOIDS" => a.get(1).and_then(|v| v.r()).into_iter().chain(a.get(2).map(|v| v.list()).unwrap_or(&[]).iter().filter_map(|v| v.r())).collect(),
+            _ => continue,
+        };
+        for s in subs {
+            owner.entry(s).or_insert(id);
+        }
+    }
+    let mut item_rep: HashMap<usize, usize> = HashMap::new();
+    for &rep in &reps {
+        for &it in &rep_items[&rep] {
+            item_rep.entry(it).or_insert(rep);
+        }
+    }
+    let rep_of = |mut f: usize| -> Option<usize> {
+        for _ in 0..8 {
+            if let Some(&r) = item_rep.get(&f) {
+                return Some(r);
+            }
+            f = *owner.get(&f)?;
+        }
+        None
+    };
+    let shell_name = |sh: usize| -> String {
+        let own = m.simple(sh).and_then(|(_, a)| match a.first() {
+            Some(Val::Str(t)) if !t.trim().is_empty() => Some(t.trim().to_string()),
+            _ => None,
+        });
+        own.or_else(|| owner.get(&sh).and_then(|&o| m.simple(o)).and_then(|(_, a)| match a.first() {
+            Some(Val::Str(t)) if !t.trim().is_empty() => Some(t.trim().to_string()),
+            _ => None,
+        }))
+        .unwrap_or_else(|| format!("shell{sh}"))
+    };
+    let mut out = Vec::with_capacity(faces.len());
+    let mut groups: Vec<(String, Vec<usize>)> = Vec::new();
+    let mut gparents: Vec<Option<usize>> = Vec::new();
+    let mut group_of: HashMap<Vec<usize>, usize> = HashMap::new();
+    let mut name_count: HashMap<String, usize> = HashMap::new();
+    let mut shell_of: HashMap<(usize, Vec<usize>), usize> = HashMap::new();
+    let mut shells: Vec<(String, Vec<usize>)> = Vec::new();
+    let mut budget = 50_000_000usize;
+    let mut de = 1usize;
+    for (f, &fid) in faces.into_iter().zip(face_ids) {
+        let places = match rep_of(fid) {
+            Some(r) if !links.is_empty() => {
+                let c = root(&mut parent, r);
+                paths(c, &up, &links, &mut memo, 0)
+            }
+            _ => vec![(Place::IDENT, Vec::new())],
+        };
+        // closed shells (solids) only: CATIA writes every surface body as an open shell of a surface model
+        let shell = owner.get(&fid).copied().filter(|&s| matches!(m.simple(s), Some(("CLOSED_SHELL", _))));
+        for (t, chain) in places {
+            if budget == 0 {
+                break;
+            }
+            budget = budget.saturating_sub(f.surface.points.len());
+            let mut g = f.clone();
+            if !t.is_ident() {
+                g.surface.points.iter_mut().for_each(|p| *p = t.apply(*p));
+            }
+            g.meta.de = de;
+            g.meta.color = g.color;
+            // the groups from the root down to this instance
+            let top_down: Vec<usize> = chain.iter().rev().copied().collect();
+            let mut up_group = None;
+            for d in 1..=top_down.len() {
+                let key = top_down[..d].to_vec();
+                let gi = match group_of.get(&key) {
+                    Some(&gi) => gi,
+                    None => {
+                        let raw = &links[top_down[d - 1]].3;
+                        let base: String = raw.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }).collect();
+                        let n = name_count.entry(base.clone()).or_insert(0);
+                        *n += 1;
+                        let name = if *n == 1 { base } else { format!("{base}#{n}") };
+                        groups.push((name, Vec::new()));
+                        gparents.push(up_group);
+                        group_of.insert(key, groups.len() - 1);
+                        groups.len() - 1
+                    }
+                };
+                up_group = Some(gi);
+            }
+            if let Some(gi) = up_group {
+                groups[gi].1.push(de);
+            }
+            if let Some(sh) = shell {
+                let si = *shell_of.entry((sh, chain.clone())).or_insert_with(|| {
+                    shells.push((shell_name(sh), Vec::new()));
+                    shells.len() - 1
+                });
+                shells[si].1.push(de);
+            }
+            out.push(g);
+            de += 2;
+        }
+    }
+    if budget == 0 {
+        warnings.push("assembly: too many copies, the rest left out".into());
+    }
+    (out, groups, gparents, shells)
+}
+
 fn polygon_area(l: &[(f64, f64)]) -> f64 {
     let mut a = 0.0;
     for k in 0..l.len() {
@@ -847,6 +1153,7 @@ pub fn read_step(text: &str) -> Result<IgesModel, Error> {
     ids.sort();
     let colours = styled_colours(&m, &ids);
     let mut faces = Vec::new();
+    let mut face_ids: Vec<usize> = Vec::new();
     let mut used_curves = std::collections::HashSet::new();
     for &id in &ids {
         let Some(("ADVANCED_FACE", a)) = m.simple(id) else { continue };
@@ -915,6 +1222,7 @@ pub fn read_step(text: &str) -> Result<IgesModel, Error> {
             loops.push((outer, uv));
         }
         if loops.is_empty() {
+            face_ids.push(id);
             faces.push(ImportedFace { label, loops: vec![crate::iges_read::natural_loop(&surface)], surface, natural: true, color: None, meta: Default::default() });
             continue;
         }
@@ -927,6 +1235,7 @@ pub fn read_step(text: &str) -> Result<IgesModel, Error> {
         ordered.extend(loops.into_iter().map(|l| l.1));
         let ordered = if is_bspline { ordered } else { crate::analytic::seam_loops(&surface, ordered) };
         let color = colours.get(&id).copied();
+        face_ids.push(id);
         faces.push(ImportedFace { label, surface, loops: ordered, natural: false, color, meta: Default::default() });
     }
     // free curves: B-splines not used by any edge, and not part of surfaces' pcurves
@@ -959,7 +1268,8 @@ pub fn read_step(text: &str) -> Result<IgesModel, Error> {
             }
         }
     }
-    let mut m = IgesModel { faces, curves, unit_mm, warnings, groups: Vec::new(), group_parents: Vec::new(), level_names: Vec::new(), shells: Vec::new() };
+    let (faces, groups, group_parents, shells) = place_instances(&m, &ids, faces, &face_ids, &mut warnings);
+    let mut m = IgesModel { faces, curves, unit_mm, warnings, groups, group_parents, level_names: Vec::new(), shells };
     crate::iges_read::sanitize(&mut m);
     Ok(m)
 }

@@ -267,3 +267,40 @@ fn step_swept_and_colours() {
     assert_eq!(face("FRUSTUM").color, Some([0.0, 0.0, 1.0]));
     assert_eq!(face("EXTCIRC").color, Some([0.0, 0.0, 1.0]));
 }
+
+#[test]
+fn step_assembly_placements() {
+    // data_assembly.stp: one part (a 10 x 10 square) placed by two ITEM_DEFINED_TRANSFORMATIONs (items in either
+    // order) and a MAPPED_ITEM: x + 100; turned 90 degrees about z at (0, 200, 0); z + 50
+    let m = surfcore::step_read::read_step(include_str!("data_assembly.stp")).unwrap();
+    assert!(m.warnings.is_empty(), "{:?}", m.warnings);
+    assert_eq!(m.faces.len(), 3);
+    let mut boxes: Vec<[f64; 6]> = m
+        .faces
+        .iter()
+        .map(|f| {
+            let pts: Vec<Vec3> = f.loops[0].iter().map(|&(u, v)| f.surface.point(u, v)).collect();
+            let r = |g: fn(&Vec3) -> f64, lo: bool| {
+                let it = pts.iter().map(g);
+                let v = if lo { it.fold(f64::MAX, f64::min) } else { it.fold(f64::MIN, f64::max) };
+                (v * 1e6).round() / 1e6
+            };
+            [r(|p| p.x, true), r(|p| p.x, false), r(|p| p.y, true), r(|p| p.y, false), r(|p| p.z, true), r(|p| p.z, false)]
+        })
+        .collect();
+    boxes.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    assert_eq!(
+        boxes,
+        vec![[-10.0, 0.0, 200.0, 210.0, 0.0, 0.0], [0.0, 10.0, 0.0, 10.0, 50.0, 50.0], [100.0, 110.0, 0.0, 10.0, 0.0, 0.0]]
+    );
+    // one group per instance: the usage's id ('Panel-1' as Panel_1), else the part representation's name
+    let mut names: Vec<&str> = m.groups.iter().map(|g| g.0.as_str()).collect();
+    names.sort();
+    assert_eq!(names, ["Panel_1", "part", "part#2"]);
+    assert!(m.groups.iter().all(|g| g.1.len() == 1) && m.group_parents.iter().all(|p| p.is_none()));
+    let des: std::collections::HashSet<usize> = m.faces.iter().map(|f| f.meta.de).collect();
+    assert_eq!(des.len(), 3);
+    assert!(m.groups.iter().all(|g| des.contains(&g.1[0])));
+    // an open shell (a surface model) is not a shell
+    assert!(m.shells.is_empty());
+}

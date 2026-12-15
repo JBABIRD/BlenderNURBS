@@ -470,6 +470,33 @@ fn read_iges_structured(
     Ok((faces, curves, m.unit_mm, m.warnings, (fm, cm, m.groups, m.level_names, m.shells, gp)))
 }
 
+/// Read a STEP file with its structure: same result shape as read_iges_structured (assembly instances as groups,
+/// B-rep shells; no levels).
+#[pyfunction]
+#[allow(clippy::type_complexity)]
+fn read_step_structured(
+    path: &str,
+) -> PyResult<(
+    Vec<(String, SurfT, Loops, bool, Option<[f64; 3]>)>,
+    Vec<(String, CurveT)>,
+    f64,
+    Vec<String>,
+    (Vec<Meta>, Vec<Meta>, Vec<(String, Vec<usize>)>, Vec<(i64, String)>, Vec<(String, Vec<usize>)>, Vec<i64>),
+)> {
+    let bytes = std::fs::read(path).map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let text = String::from_utf8_lossy(&bytes);
+    let m = std::panic::catch_unwind(|| surfcore::step_read::read_step(&text))
+        .map_err(|_| PyValueError::new_err("the file is malformed (reader failed internally)"))?
+        .map_err(err)?;
+    let meta = |x: &surfcore::iges_read::EntityMeta| (x.de, x.level, x.hidden, x.color, x.color_name.clone());
+    let faces = m.faces.iter().map(|f| (f.label.clone(), from_surface(&f.surface), f.loops.clone(), f.natural, f.color)).collect();
+    let curves = m.curves.iter().map(|c| (c.label.clone(), from_curve(&c.curve))).collect();
+    let fm = m.faces.iter().map(|f| meta(&f.meta)).collect();
+    let cm = m.curves.iter().map(|c| meta(&c.meta)).collect();
+    let gp: Vec<i64> = m.group_parents.iter().map(|p| p.map_or(-1, |i| i as i64)).collect();
+    Ok((faces, curves, m.unit_mm, m.warnings, (fm, cm, m.groups, m.level_names, m.shells, gp)))
+}
+
 /// Points and unit normals of a surface at the given (u, v).
 #[pyfunction]
 fn surface_eval(surface: SurfT, uvs: Vec<(f64, f64)>) -> PyResult<(Vec<P3>, Vec<P3>)> {
@@ -1047,6 +1074,7 @@ fn surfcore_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(surface_square, m)?)?;
     m.add_function(wrap_pyfunction!(read_iges, m)?)?;
     m.add_function(wrap_pyfunction!(read_iges_structured, m)?)?;
+    m.add_function(wrap_pyfunction!(read_step_structured, m)?)?;
     m.add_function(wrap_pyfunction!(surface_eval, m)?)?;
     m.add_function(wrap_pyfunction!(trim_mesh_prepare, m)?)?;
     m.add_function(wrap_pyfunction!(loops_json, m)?)?;

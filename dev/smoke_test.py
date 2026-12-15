@@ -3008,7 +3008,8 @@ def t_iges_conic_import():
 
 def t_iges_analytic_import():
     """IGES 118 ruled surfaces, 108 planes, IGES 5.3 B-rep faces on analytic surfaces (190 - 198) and STEP spheres
-    and tori are imported as exact NURBS (v0.400.0); STEP swept and offset surfaces and colours (v0.401.0).
+    and tori are imported as exact NURBS (v0.400.0); STEP swept and offset surfaces and colours (v0.401.0), assembly
+    placements (v0.402.0).
     surfcore/tests/data_ruled.igs, data_analytic.igs (written by dev/make_iges_ruled.py / make_iges_analytic.py),
     data_sphere.stp and data_swept.stp; each face's displayed area against the exact one (caps and full cylinders:
     their loops closed across the seam)."""
@@ -3043,6 +3044,23 @@ def t_iges_analytic_import():
             if n in ("REVLINE", "FRUSTUM", "EXTCIRC"):
                 ms = [m for m in root.display_child(o).data.materials if m]
                 cols[n] = tuple(round(x, 3) for x in ms[0].diffuse_color[:3]) if ms else None
+        # assembly placements: one 10 x 10 square placed three times (x + 100; turned 90 degrees at y 200; z + 50)
+        seen2 = {o.name for o in bpy.data.objects}
+        ra = bpy.ops.surfcore.import_step('EXEC_DEFAULT', filepath=os.path.join(base, "data_assembly.stp"))
+        boxes = []
+        for o in [o for o in bpy.data.objects if o.name not in seen2 and "sc_surface" in o]:
+            d = root.display_child(o)
+            P = np.array([d.matrix_world @ v.co for v in d.data.vertices]) / k
+            boxes.append(tuple(round(float(x), 3) + 0.0 for x in (*P.min(axis=0), *P.max(axis=0))))
+        boxes.sort()
+        grp = sorted((o.parent.name.split(".")[0] if o.parent else None,
+                      o.parent.parent.name.split(".")[0] if o.parent and o.parent.parent else None)
+                     for o in bpy.data.objects if o.name not in seen2 and "sc_surface" in o)
+        check("STEP assembly: each instance a group (the usage's id, else the part's name) in the file's group",
+              grp == [("Panel_1", "data_assembly"), ("part", "data_assembly"), ("part#2", "data_assembly")], grp)
+        check("STEP assembly: a part placed by two ITEM_DEFINED_TRANSFORMATIONs and a MAPPED_ITEM",
+              ra == {'FINISHED'} and boxes == [(-10.0, 200.0, 0.0, 0.0, 210.0, 0.0), (0.0, 0.0, 50.0, 10.0, 10.0, 50.0),
+                                               (100.0, 0.0, 0.0, 110.0, 10.0, 0.0)], boxes)
         check("STEP colours (STYLED_ITEM on a face, and on a surface model through its shell)",
               cols == {"REVLINE": (1.0, 0.0, 0.0), "FRUSTUM": (0.0, 0.0, 1.0), "EXTCIRC": (0.0, 0.0, 1.0)}, cols)
         # the ruled surface between lines: (1 - v) L1(u) + v L2(u), its corner (100, 50, 0)

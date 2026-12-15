@@ -466,7 +466,11 @@ class _ImportCAD:
             is_step = path.lower().endswith((".stp", ".step"))
             structure = None
             try:
-                if is_step:
+                if is_step and hasattr(sc, "read_step_structured"):
+                    # assembly instances as groups, solids as shells (v0.402.0)
+                    faces, curves, unit_mm, warnings, structure = sc.read_step_structured(path)
+                    cnames = {m[0]: (tuple(m[3]), m[4]) for m in structure[0] if m is not None and m[3] is not None}
+                elif is_step:
                     faces, curves, unit_mm, warnings = sc.read_step(path)
                     cnames = {}
                 else:
