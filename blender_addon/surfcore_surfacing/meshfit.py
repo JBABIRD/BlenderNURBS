@@ -586,6 +586,9 @@ class SURFCORE_OT_combine_surfaces(bpy.types.Operator):
     update: BoolProperty(name="Update", default=False, options={'SKIP_SAVE'},
                          description="Apply the changed options (with Auto Update off)")
     sc_applied: StringProperty(options={'HIDDEN', 'SKIP_SAVE'})
+    flip_normal: BoolProperty(name="Flip Normal", default=False,
+                              description="Alias: a click on the result's normal arrow turns it round (U reversed: "
+                                          "Edge 2 and Edge 4 swap)")
     max_smooth_dev: FloatProperty(name="Max Smoothing Deviation", default=0.0001, min=1e-9, unit='LENGTH',
                                   precision=5, description="Auto Smooth: the deviation allowed (Surfcore's default "
                                                            "0.1 mm; Alias does not state its default)")
@@ -600,6 +603,7 @@ class SURFCORE_OT_combine_surfaces(bpy.types.Operator):
             lay.prop(self, "degree")
             lay.prop(self, "tolerance")
         lay.prop(self, "guide_edge")
+        lay.prop(self, "flip_normal")
         lay.prop(self, "keep_originals")
         if self.keep_originals:
             lay.prop(self, "create_history")
@@ -631,7 +635,8 @@ class SURFCORE_OT_combine_surfaces(bpy.types.Operator):
 
     OPTIONS = ("spans_mode", "u_degree", "v_degree", "u_spans", "v_spans", "degree", "tolerance", "keep_originals",
                "ext_1", "ext_2", "ext_3", "ext_4", "lock_u", "lock_v", "u_smooth", "v_smooth", "auto_u", "auto_v",
-               "use_construction", "max_gap", "max_smooth_dev", "guide_edge", "show_deviation", "create_history")
+               "use_construction", "max_gap", "max_smooth_dev", "guide_edge", "show_deviation", "create_history",
+               "flip_normal")
 
     def execute(self, context):
         now = {k: getattr(self, k) for k in self.OPTIONS}
@@ -675,6 +680,7 @@ class SURFCORE_OT_combine_surfaces(bpy.types.Operator):
             setattr(self, k, v)
         ob = create_cage("combined", S, list(obs[0].users_collection))
         rebuild_display(ob)
+        _labels["ob"] = ob.name                   # Alias: the edge labels and the normal arrow while the options live
         if self.keep_originals and self.create_history:
             from .surftools import BUILD_KEY
             ob[BUILD_KEY] = json.dumps({"tool": "COMBINE", "curves": [], "surfaces": [o.name for o in obs],
@@ -732,6 +738,9 @@ def combine_compute(inputs, o):
               "ext_4": o["ext_2"] if o["lock_v"] else o["ext_4"]}
     for edge, key in COMBINE_EDGES:
         S = extend_edge(_sc(), S, edge, amount[key])
+    if o.get("flip_normal"):                    # Alias' normal arrow: the result turned round
+        from .surfedit import reverse_u
+        S = reverse_u(S)
     return S, (su, sv), dev, found
 
 
@@ -1211,8 +1220,93 @@ class SURFCORE_OT_refit_surfaces(bpy.types.Operator):
 _orig_reg, _orig_unreg = register, unregister
 
 
+# --------------------------------------------------------------------------- Combine Surfaces' edge labels
+
+_labels = {"ob": None, "handler": None}
+
+
+def edge_labels(S):
+    """[(text, point)] for Alias' Edge 1 .. 4 (COMBINE_EDGES) at the edges' middles a little outside, and the normal
+    arrow ("N", centre, centre + normal x size)."""
+    from .extendfree import edge_points
+    names = {e: f"Edge {i + 1}" for i, (e, _x) in enumerate(COMBINE_EDGES)}
+    mids = {e: edge_points(S, e, 8)[4] for e in names}
+    c = np.mean(list(mids.values()), axis=0)
+    size = max(float(np.linalg.norm(mids["U0"] - mids["U1"])), float(np.linalg.norm(mids["V0"] - mids["V1"])))
+    out = [(names[e], m + (m - c) * 0.12) for e, m in mids.items()]
+    (u0, u1), (v0, v1) = (S[2][S[0]], S[2][-S[0] - 1]), (S[3][S[1]], S[3][-S[1] - 1])
+    P, N = _sc().surface_eval(S, [((u0 + u1) / 2, (v0 + v1) / 2)])
+    p, n = np.array(P[0]), np.array(N[0])
+    n = n / (np.linalg.norm(n) or 1.0)
+    return out, (p, p + n * size * 0.15)
+
+
+def _labels_live(context):
+    ob = bpy.data.objects.get(_labels["ob"] or "")
+    if ob is None:
+        return None
+    ops = context.window_manager.operators
+    if not ops or ops[-1].bl_idname != "SURFCORE_OT_combine_surfaces":
+        return None
+    act = context.view_layer.objects.active
+    if act is not ob and not (act is not None and act.parent is ob):
+        return None
+    return ob
+
+
+def _draw_labels():
+    import blf
+    import gpu
+    from bpy_extras.view3d_utils import location_3d_to_region_2d
+    from gpu_extras.batch import batch_for_shader
+    from mathutils import Vector
+    ctx = bpy.context
+    try:
+        ob = _labels_live(ctx)
+    except (AttributeError, ReferenceError):
+        return
+    if ob is None or ctx.region is None or ctx.region_data is None:
+        return
+    from . import surface_tuple
+    try:
+        labels, (a, b) = edge_labels(surface_tuple(ob, world=True))
+    except (ValueError, RuntimeError, KeyError, IndexError):
+        return
+    region, rv3d = ctx.region, ctx.region_data
+    blf.size(0, 14)
+    blf.color(0, 1.0, 0.85, 0.2, 1.0)
+    for text, p in labels:
+        q = location_3d_to_region_2d(region, rv3d, Vector(tuple(map(float, p))))
+        if q is not None:
+            w, _h = blf.dimensions(0, text)
+            blf.position(0, q.x - w / 2, q.y - 6, 0)
+            blf.draw(0, text)
+    qa = location_3d_to_region_2d(region, rv3d, Vector(tuple(map(float, a))))
+    qb = location_3d_to_region_2d(region, rv3d, Vector(tuple(map(float, b))))
+    if qa is None or qb is None:
+        return
+    sh = gpu.shader.from_builtin('UNIFORM_COLOR')
+    gpu.state.blend_set('ALPHA')
+    sh.uniform_float("color", (0.3, 0.6, 1.0, 1.0))
+    d = np.array((qb.x - qa.x, qb.y - qa.y))
+    ln = float(np.linalg.norm(d))
+    if ln > 1e-6:
+        d /= ln
+        s = np.array((-d[1], d[0]))
+        tip = np.array((qb.x, qb.y))
+        w2 = 1.5
+        quad = [tuple(np.array((qa.x, qa.y)) + s * w2), tuple(np.array((qa.x, qa.y)) - s * w2),
+                tuple(tip - d * 10 - s * w2), tuple(tip - d * 10 + s * w2)]
+        batch_for_shader(sh, 'TRIS', {"pos": [quad[0], quad[1], quad[2], quad[0], quad[2], quad[3]]}).draw(sh)
+        tri = [tuple(tip), tuple(tip - d * 12 + s * 6), tuple(tip - d * 12 - s * 6)]
+        batch_for_shader(sh, 'TRIS', {"pos": tri}).draw(sh)
+    gpu.state.blend_set('NONE')
+
+
 def register():
     _orig_reg()
+    if _labels["handler"] is None:
+        _labels["handler"] = bpy.types.SpaceView3D.draw_handler_add(_draw_labels, (), 'WINDOW', 'POST_PIXEL')
     from . import metadata
     from .prompts import _options_box
     for c in (SURFCORE_OT_combine_surfaces, SURFCORE_OT_fit_scan):     # Create Metadata: written and loaded
@@ -1222,6 +1316,12 @@ def register():
 
 def unregister():
     bpy.utils.unregister_class(SURFCORE_OT_refit_surfaces)
+    if _labels.get("handler") is not None:
+        try:
+            bpy.types.SpaceView3D.draw_handler_remove(_labels["handler"], 'WINDOW')
+        except ValueError:
+            pass
+        _labels["handler"] = None
     bpy.utils.unregister_class(SURFCORE_OT_fit_scan)
     bpy.utils.unregister_class(SURFCORE_OT_combine_surfaces)
     _orig_unreg()
