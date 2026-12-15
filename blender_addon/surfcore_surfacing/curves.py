@@ -690,7 +690,8 @@ _snap_mark = {"p": None, "what": "", "t": 0.0, "timer": False}
 
 def snap(context, region, rv3d, mouse, alt, ctrl, exclude=(), spacing=0.1):
     """World point for a click, with Alias snapping. Returns (point, what). The snapped point is marked in the view
-    (a square on a point, a diamond on a curve, a plus on the grid) while snapping goes on."""
+    (a filled green square on a point, as Alias 2027.1; a diamond on a curve, a plus on the grid) while snapping
+    goes on."""
     p, what = _snap(context, region, rv3d, mouse, alt, ctrl, exclude, spacing)
     import time
     _snap_mark.update(p=tuple(p) if what else None, what=what, t=time.monotonic())
@@ -735,6 +736,17 @@ def snap_marker_shape(what, c, size=7.0):
     return out
 
 
+SNAP_POINT_COLOR = (67 / 255, 1.0, 163 / 255, 1.0)   # Alias 2027.1: a filled green square, 7 x 7 px
+SNAP_POINT_HALF = 3.5
+
+
+def snap_point_fill(c, half=SNAP_POINT_HALF):
+    """Two triangles (region px) of Alias' point-snap marker centred at c (alias_check/SNAP_2027.md)."""
+    x, y = c
+    a, b, d, e = (x - half, y - half), (x + half, y - half), (x + half, y + half), (x - half, y + half)
+    return [a, b, d, a, d, e]
+
+
 def _draw_snap_mark(region, rv3d):
     import time
     m = _snap_mark
@@ -742,6 +754,11 @@ def _draw_snap_mark(region, rv3d):
         return
     c = _region_point(region, rv3d, Vector(m["p"]))
     if c is None:
+        return
+    if m["what"] == "point":
+        sh = gpu.shader.from_builtin('UNIFORM_COLOR')
+        sh.uniform_float("color", SNAP_POINT_COLOR)
+        batch_for_shader(sh, 'TRIS', {"pos": [(a, b, 0.0) for a, b in snap_point_fill((c.x, c.y))]}).draw(sh)
         return
     lines = snap_marker_shape(m["what"], (c.x, c.y))
     if not lines:

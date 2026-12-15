@@ -6015,22 +6015,32 @@ def t_rebuild_surface_alias():
 
 
 def t_clay():
-    """Diagnostic Shade > Clay w/ AO: Solid shading in the clay colour with cavity, the views' own settings back."""
+    """Diagnostic Shade > Clay w/ AO: Solid shading in the clay colour, a headlight matcap (cos ^ 1.5, fitted to Alias
+    2027.1's tones), cavity valleys only, switched off by another shade, the views' own settings back."""
+    cs = sys.modules[M + ".clayshade"]
     sce = ctx.scene
     views = [a.spaces.active for a in ctx.window.screen.areas if a.type == 'VIEW_3D']
     if not views:
         check("Clay w/ AO (no 3D view open)", False)
         return
     sh = views[0].shading
-    before = (sh.type, sh.color_type, sh.show_cavity)
+    before = (sh.type, sh.color_type, sh.show_cavity, sh.light)
     sce.surfcore_clay = True
-    on = sh.type == 'SOLID' and sh.color_type == 'SINGLE' and sh.show_cavity and         abs(sh.single_color[0] - ((126 / 255 + 0.055) / 1.055) ** 2.4) < 1e-3
+    on = sh.type == 'SOLID' and sh.color_type == 'SINGLE' and sh.show_cavity and \
+        abs(sh.single_color[0] - ((126 / 255 + 0.055) / 1.055) ** 2.4) < 1e-3
+    lit = (sh.light, sh.studio_light, round(sh.cavity_ridge_factor, 6), round(sh.curvature_ridge_factor, 6))
+    rows = cs.headlight_values(256)
+    tones = (rows[128][128], rows[128][238], rows[128][2], rows[2][2])
     sce.surfcore_zebra = True                       # another shade takes over
     off = not sce.surfcore_clay
     sce.surfcore_zebra = False
-    back = (sh.type, sh.color_type, sh.show_cavity) == before
+    back = (sh.type, sh.color_type, sh.show_cavity, sh.light) == before
     check("Clay w/ AO: Solid shading in Alias' clay colour with cavity, switched off by another shade, the view's "
           "own shading back", on and off and back, f"on {on}, off {off}, back {back}")
+    check("Clay w/ AO lit as Alias 2027.1: a headlight matcap, cos ^ 1.5 (255 facing the eye, 159 at 60 deg, 84 at "
+          "78 deg), no ridge brightening",
+          lit == ('MATCAP', cs.HEADLIGHT, 0.0, 0.0) and tones[0] == 255 and abs(tones[1] - 159) <= 3
+          and 75 < tones[2] < 95 and tones[3] == 0, f"{lit} {tones}")
 
 
 def t_rotational_scale():
@@ -18673,13 +18683,17 @@ def t_snap_marker():
             p, what = cu.snap(bpy.context, region, rv3d, mouse, alt, ctrl)
             got[key] = (what, cu._snap_mark["what"], cu._snap_mark["p"] is not None)
     shapes = [len(cu.snap_marker_shape(w, (0, 0))) for w in ("point", "curve", "grid", "")]
+    fill = cu.snap_point_fill((10, 20))
+    green = cu.SNAP_POINT_COLOR
     for c in list(ob.children):
         bpy.data.objects.remove(c)
     bpy.data.objects.remove(ob)
     ok = (got["point"] == ("point", "point", True) and got["curve"] == ("curve", "curve", True)
-          and got["grid"] == ("grid", "grid", True) and got[""] == ("", "", False) and shapes == [8, 8, 4, 0])
+          and got["grid"] == ("grid", "grid", True) and got[""] == ("", "", False) and shapes == [8, 8, 4, 0]
+          and len(fill) == 6 and min(f[0] for f in fill) == 6.5 and max(f[1] for f in fill) == 23.5
+          and tuple(round(c * 255) for c in green) == (67, 255, 163, 255))
     check("Snap markers: the snapped point and its kind recorded for the view (Ctrl point, Ctrl+Alt curve, Alt grid; "
-          "none without a key); square / diamond / plus", ok, (got, shapes))
+          "none without a key); a filled green square as Alias 2027.1 (7 px, 67 255 163) / diamond / plus", ok, (got, shapes))
 
 
 def t_combine_flip_labels():

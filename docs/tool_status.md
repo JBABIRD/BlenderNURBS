@@ -1,6 +1,6 @@
 # Surfcore tool status
 
-Every tool of the Alias-style palette and the foundations, 269 in all, as of **v0.408.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
+Every tool of the Alias-style palette and the foundations, 269 in all, as of **v0.409.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
 
 ![status of all tools](status/summary.svg)
 
@@ -12,7 +12,7 @@ Every tool of the Alias-style palette and the foundations, 269 in all, as of **v
 | 🟧 | Partly built | 40 |
 | 🟥 | Not built | 1 |
 
-183 tools are compared with Alias 2027 (the reference data is in [alias_check](../alias_check)).
+184 tools are compared with Alias 2027 (the reference data is in [alias_check](../alias_check)).
 
 Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) · [Curves](#curves) · [Keypoint Curves](#keypoint-curves) · [Blend Curves](#blend-curves) · [Curve Edit](#curve-edit) · [Object Edit](#object-edit) · [Surfaces](#surfaces) · [Surface Edit](#surface-edit) · [Mesh](#mesh) · [Construction](#construction) · [Locators](#locators) · [Evaluate](#evaluate)
 
@@ -427,7 +427,7 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟢 | Visual Clip | 0.317.0 |  | Visual Clip (v0.146.0, visualclip.py, palette Evaluate; Alias' tool clip: "Lets you visually clip the wireframe and shaded model, leaving the sections visible"). v0.317.0 compared in Alias 2027.1 (2026-12-13): Visual Clip is a group of Alias' Dynamic Section Control (Visual ... |
 | 🟢 | Random Color | 0.304.0 | [MULTI_COLOR_2027.md](../alias_check/MULTI_COLOR_2027.md) | Diagnostic Shade > Random Color (v0.128.0, alias_check/MULTI_COLOR_2027.md; palette Evaluate > Random Color): every surface in a colour of its own, Color Saturation 0.8 as Alias. v0.304.0, checked in Alias 2027.1 (2026-12-13, three surfaces): every surface's saturation ... |
 | 🟢 | Light Tunnel | 0.304.0 | [LIGHT_TUNNEL_2027.md](../alias_check/LIGHT_TUNNEL_2027.md) | Diagnostic Shade > Light Tunnel (v0.142.0, lighttunnel.py; palette Evaluate > Light Tunnel; Alias' tool clip: "Creates linear reflections on the model by surrounding it in a cylindrical tunnel of long lights"; settings from Alias' prefs: Number of Bands 10, Band Width 0.2, ... |
-| 🟩 | Clay w/ AO | 0.133.0 |  | Diagnostic Shade > Clay w/ AO (v0.133.0, clayshade.py; palette Evaluate > Clay w/ AO): the model in Alias' clay colour (126, 97, 75) with occlusion, using Blender's Solid shading with cavity (Concentration 0.3, Contrast 1.0 as Alias' defaults, mapped onto the cavity ... |
+| 🟩 | Clay w/ AO | 0.409.0 | [CLAY_2027.md](../alias_check/CLAY_2027.md) | Diagnostic Shade > Clay w/ AO (v0.133.0, clayshade.py; palette Evaluate > Clay w/ AO): the model in Alias' clay colour (126, 97, 75) with occlusion, using Blender's Solid shading with cavity (Concentration 0.3, Contrast 1.0 as Alias' defaults, mapped onto the cavity ... |
 | 🟩 | User Defined Texture | 0.368.0 |  | Diagnostic Shade > User Defined Texture (v0.142.0, usertexture.py; palette Evaluate; Alias' tool clip: "Displays a user-defined texture reflected on the selected surfaces. Use one of the default textures or load one of your own in the Shader Settings"): the texture reflected ... |
 | 🟩 | Box Mode | 0.142.0 |  | Diagnostic Shade > Box Mode (v0.142.0, boxmode.py; palette Evaluate; Alias' tool clip: "Shades the subdivision control cage in a flat default material ... for detecting surface quality problems such as odd-sized faces, zigzagging edge loops"; settings from Alias' prefs: Color ... |
 | 🟢 | Show Orientation | 0.127.0 | [MULTI_COLOR_2027.md](../alias_check/MULTI_COLOR_2027.md) | Diagnostic Shade > Multi Color > Show Orientation (v0.127.0, alias_check/MULTI_COLOR_2027.md; palette Evaluate > Show Orientation): every surface in its own colour, the side against its normals dark red as Alias (Geometric; Visual is the same in Surfcore); checked on Alias' ... |
