@@ -30,3 +30,15 @@ points) gives the same CVs within 0.00087 mm.
 Alias' plate is about 3 % larger than the plate with lengths kept (its corner at x -15.44, y -10.30, on the dome;
 Surfcore -14.92, -9.94: geodesic distance 18.03 from the contact). Not explained: not geodesic polar
 coordinates, not a walk along the isoparms, not a linear map of the parameters at the contact point.
+
+## Two curve targets on the dome (finding the rule)
+`conf_lineX` (a straight cubic x -15 .. 15, y 0) and `conf_lineD` (x -15 .. 15, y -10 .. 10), conformed together
+onto `conf_dome`: lengths 30 -> 31.1894 and 36.0555 -> 37.4826, both x 1.0396, in every direction (on the hump of
+test 1: x 1.0). Their middle lands at (0.294, 0.196), not on the top (the plate's corners were point-symmetric
+about the top: the offset shows only with the curves).
+
+A model that explains the stretch: the destination is flattened conformally as a whole (least-squares conformal
+map, free boundary) and scaled to keep its total area; the targets are placed in the flat map and mapped back.
+On the dome this stretches lengths at the top by 1.0384 (tessellation 65 x 65; Alias 1.0396), on the developable
+hump by 1.0 exactly. Normalising by the boundary length instead gives 1.071. Not built: the match is close but not
+exact, and other conformal flattenings give other scales at the middle.

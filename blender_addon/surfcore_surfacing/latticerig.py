@@ -399,10 +399,11 @@ class SURFCORE_OT_lattice_rig(bpy.types.Operator):
                               description="Alias' NURBS Control: when engaged, targets of lower degree are raised to "
                                           "it (exact) so they can follow the lattice (Alias' default is not known)")
     min_degree_v: IntProperty(name="Minimum Degree V", default=3, min=1, max=9)
-    min_spans_u: IntProperty(name="Minimum Spans U", default=4, min=1, max=64,
-                             description="Alias' NURBS Control: when engaged, the targets' spans are split (at the "
-                                         "widest) until there are this many (Alias' default is not known)")
-    min_spans_v: IntProperty(name="Minimum Spans V", default=4, min=1, max=64)
+    min_spans_u: IntProperty(name="Minimum Spans U", default=1, min=1, max=64,
+                             description="Alias' NURBS Control: when engaged, every span of the targets is split evenly "
+                                         "into the fewest equal parts giving at least this many (Alias 2027.1 keeps a "
+                                         "2 x 1-span strip when engaged: 1)")
+    min_spans_v: IntProperty(name="Minimum Spans V", default=1, min=1, max=64)
 
     def execute(self, context):
         from .prompts import _picked_inputs

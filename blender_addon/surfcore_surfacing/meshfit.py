@@ -1060,12 +1060,97 @@ class SURFCORE_OT_fit_scan(bpy.types.Operator):
 REFIT_DIRS = {"Z": (0.0, 0.0, 1.0), "Y": (0.0, 1.0, 0.0), "X": (1.0, 0.0, 0.0)}
 
 
-def refit_one(sc, S, Pall, min_degree, fair, direction):
+REFIT_SAMPLES = 16      # surface samples per span and direction (Alias' rule, compared 2026-12-15)
+
+
+def scan_bvh(meshes):
+    """A BVH tree of the scan meshes' triangles in world space, or None when they have no faces (point scans)."""
+    from mathutils.bvhtree import BVHTree
+    V, F = [], []
+    for m in meshes:
+        if not m.data.polygons:
+            continue
+        Mw = m.matrix_world
+        off = len(V)
+        V += [tuple(Mw @ v.co) for v in m.data.vertices]
+        m.data.calc_loop_triangles()
+        F += [tuple(off + i for i in t.vertices) for t in m.data.loop_triangles]
+    return BVHTree.FromPolygons(V, F) if F else None
+
+
+def refit_to_mesh(sc, S, bvh, fair, direction):
+    """Refit Surfaces as Alias 2027.1 does it (alias_check/REFIT_SURFACES_2027.md): the surface sampled on a grid
+    (REFIT_SAMPLES per span), each sample paired with its closest point on the mesh triangles (or the mesh hit along
+    the Refit Direction axis, either way), the boundary CVs kept and the other CVs solved once by least squares
+    (with the Smooth fairness term). The new SurfT, or None when too few samples meet the mesh."""
+    from mathutils import Vector
+    from .curveedit import basis_matrix
+    du, dv, ku, kv, nu, nv, pts, w = S
+
+    def samples(k, deg):
+        br = sorted(set(k[deg:len(k) - deg]))
+        out = []
+        for a, b in zip(br[:-1], br[1:]):
+            out += list(np.linspace(a, b, REFIT_SAMPLES + 1)[:-1])
+        return np.array(out + [br[-1]])
+    us, vs = samples(ku, du), samples(kv, dv)
+    uv = np.array([(u, v) for u in us for v in vs])
+    X = np.asarray(sc.surface_eval(S, [tuple(q) for q in uv])[0], dtype=np.float64)
+    Q = np.full_like(X, np.nan)
+    for n, p in enumerate(X):
+        p = Vector(p)
+        if direction is None:
+            co = bvh.find_nearest(p)[0]
+        else:
+            d = Vector(direction)
+            hits = [h for h in (bvh.ray_cast(p, d), bvh.ray_cast(p, -d)) if h[0] is not None]
+            co = min(hits, key=lambda h: h[3])[0] if hits else None
+        if co is not None:
+            Q[n] = co[:]
+    ok = ~np.isnan(Q[:, 0])
+    fixed = np.zeros((nu, nv), bool)
+    fixed[0, :] = fixed[-1, :] = fixed[:, 0] = fixed[:, -1] = True
+    fi = fixed.ravel()
+    free = ~fi
+    if ok.sum() < max(free.sum(), 1):
+        return None
+    uv, Q = uv[ok], Q[ok]
+    Bu, Bv = basis_matrix(ku, du, uv[:, 0]), basis_matrix(kv, dv, uv[:, 1])
+    A = (Bu[:, :, None] * Bv[:, None, :]).reshape(len(Q), nu * nv)
+    x0 = np.asarray(pts, dtype=np.float64)
+    AtA = A.T @ A
+    D = []
+    for i in range(nu):
+        for j in range(nv):
+            if 0 < i < nu - 1:
+                r = np.zeros(nu * nv); r[(i - 1) * nv + j], r[i * nv + j], r[(i + 1) * nv + j] = 1, -2, 1; D.append(r)
+            if 0 < j < nv - 1:
+                r = np.zeros(nu * nv); r[i * nv + j - 1], r[i * nv + j], r[i * nv + j + 1] = 1, -2, 1; D.append(r)
+    R = np.array(D) if D else np.zeros((1, nu * nv))
+    lam = fair * np.trace(AtA) / max(np.trace(R.T @ R), 1e-300)
+    M = AtA + lam * (R.T @ R) + 1e-12 * np.eye(nu * nv)
+    rhs = A.T @ Q + lam * (R.T @ (R @ x0))
+    Xs = x0.copy()
+    if free.any():
+        Xs[free] = np.linalg.solve(M[np.ix_(free, free)], rhs[free] - M[np.ix_(free, fi)] @ x0[fi])
+    return (du, dv, ku, kv, nu, nv, [tuple(map(float, q)) for q in Xs], None)
+
+
+def refit_one(sc, S, Pall, min_degree, fair, direction, bvh=None):
     """Refit Surfaces for one surface (world SurfT): its degrees raised to min_degree, its CVs fitted to the scan
-    points over it (along direction, None: closest points). (fit, largest distance) or None (too few points)."""
+    (a mesh with faces: Alias' rule, refit_to_mesh; points only: least squares to the points over it, along
+    direction, None: closest points). (fit, largest distance of the scan points over it) or None (too few)."""
     for d, idx in (("u", 0), ("v", 1)):
         if S[idx] < min_degree:
             S = sc.surface_change_degree(S, d, min_degree)[0]
+    if bvh is not None:
+        F = refit_to_mesh(sc, S, bvh, fair, direction)
+        if F is None:
+            return None
+        P = _points_over(sc, F, Pall, 0.0, direction)
+        prm = _params_along(sc, F, P, direction) if len(P) else np.zeros((0, 3))
+        ok = ~np.isnan(prm[:, 2]) if len(prm) else np.zeros(0, bool)
+        return F, float(prm[ok, 2].max()) if ok.any() else 0.0
     P = _points_over(sc, S, Pall, 0.0, direction)
     if len(P) < S[4] * S[5]:
         return None
@@ -1080,7 +1165,7 @@ def refit_build(spec, surfs):
     sc = _sc()
     d = REFIT_DIRS.get(spec.get("direction", "NORMAL"))
     r = refit_one(sc, surfs[0], _scan_points(meshes, spec.get("max_points", 4000)), spec.get("min_degree", 1),
-                  spec.get("fair", 1e-6), d)
+                  spec.get("fair", 1e-6), d, scan_bvh(meshes))
     if r is None:
         raise ValueError("Refit Surfaces: too few scan points over the surface")
     return r[0], f"Refit Surfaces: largest distance {r[1]:.6g}"
@@ -1179,9 +1264,10 @@ class SURFCORE_OT_refit_surfaces(bpy.types.Operator):
         Pall = _scan_points(meshes, self.max_points)
         fair = self.smooth_factor * 1e-2 if self.smooth else 1e-6
         dvec = REFIT_DIRS.get(self.direction)
+        bvh = scan_bvh(meshes)
         out, notes, worst = [], [], 0.0
         for so in surfs:
-            r = refit_one(sc, surface_tuple(so, world=True), Pall, self.min_degree, fair, dvec)
+            r = refit_one(sc, surface_tuple(so, world=True), Pall, self.min_degree, fair, dvec, bvh)
             if r is None:
                 notes.append(f"{so.name}: too few scan points over it")
                 continue
