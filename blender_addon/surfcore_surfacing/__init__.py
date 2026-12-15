@@ -56,7 +56,7 @@ from . import mmedit
 from . import extendfree
 from . import navigate
 from . import zebra as zebra_shade
-from . import accelsurf, ballcorner, blendedit, cos, curveedit, diagnose, edges, editpoints, evaluate, fflange, fourpoint, handles, keypoints, measure, meshfit, meshtools, palette, panelgap, place, profileblend, prompts, shellbool, sketch, stitchseam, filletradius, varoffman, surfedit, symfillet, trimtool, tuboffset, units
+from . import accelsurf, ballcorner, blendedit, cos, curveedit, diagnose, edges, editpoints, evaluate, fflange, fourpoint, handles, keypoints, measure, meshfit, meshtools, palette, panelgap, place, profileblend, prompts, shellbool, sketch, stitchseam, filletradius, varoffman, twistman, surfedit, symfillet, trimtool, tuboffset, units
 
 
 def _load_native():
@@ -2264,6 +2264,7 @@ def register():
     stitchseam.register()
     filletradius.register()
     varoffman.register()
+    twistman.register()
     profileblend.register()
     shellbool.register()
     symfillet.register()
@@ -2390,6 +2391,7 @@ def unregister():
     symfillet.unregister()
     shellbool.unregister()
     profileblend.unregister()
+    twistman.unregister()
     varoffman.unregister()
     filletradius.unregister()
     stitchseam.unregister()

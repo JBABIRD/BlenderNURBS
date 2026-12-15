@@ -7,7 +7,8 @@ X, Y, or Z axis through the middle of the bounding box of the input targets."
 
 Alias' rigs are interactive (twist handles, a bend axis, Commit / Revert of duplicated targets). Here they are tools
 with options in the options window, the axis X / Y / Z through the middle of the targets' bounding box; undo plays the
-part of Revert. Both move the CVs of the picked surfaces and curves (the shapes follow as their CVs do, as in any
+part of Revert. After a Twist Rig from the palette its handles stand in the view (twistman.py: drag or type the angles,
+Shift+click the axis to add one, Delete to remove one). Both move the CVs of the picked surfaces and curves (the shapes follow as their CVs do, as in any
 CV deformation):
 
     Twist Rig   every CV turns about the axis by an angle going from Start Angle to End Angle along it
@@ -265,11 +266,17 @@ class SURFCORE_OT_twist_rig(_Rig, bpy.types.Operator):
             self.report({'WARNING'}, f"Twist Rig: {e}")
             return {'CANCELLED'}
         lo, hi = bbox(obs)
+        orig = [_world_points(o) for o in obs]
         for o in obs:
             if about is not None:
                 _write(o, twist_about_curve(_world_points(o), crv, self.start_angle, self.end_angle, hd))
             else:
                 _write(o, twist_points(_world_points(o), self.axis, lo, hi, self.start_angle, self.end_angle, hd))
+        if self.options.is_invoke or self.options.is_repeat:     # Alias: the twist handles in the view
+            from . import twistman
+            twistman.setup([o.name for o in obs], orig, self.axis, lo, hi, crv if about is not None else None,
+                           self.start_angle, self.end_angle, hd)
+            twistman.start_later()
         self.report({'INFO'}, f"Twist Rig: {len(obs)} object(s) twisted about "
                               f"{about.name if about is not None else self.axis}, "
                               f"{math.degrees(self.start_angle):g} .. {math.degrees(self.end_angle):g} deg")

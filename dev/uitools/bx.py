@@ -25,9 +25,35 @@ def fg_title():
     return b.value
 
 
+def _exe_of(hwnd):
+    """The executable name (lower case) of the process owning window hwnd."""
+    pid = W.DWORD()
+    u32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    k32 = ctypes.windll.kernel32
+    h = k32.OpenProcess(0x1000, False, pid.value)          # PROCESS_QUERY_LIMITED_INFORMATION
+    if not h:
+        return ""
+    try:
+        buf = ctypes.create_unicode_buffer(1024)
+        n = W.DWORD(1024)
+        if not k32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(n)):
+            return ""
+        return os.path.basename(buf.value).lower()
+    finally:
+        k32.CloseHandle(h)
+
+
+def blender_window():
+    """The biggest visible window of blender.exe (a browser tab titled 'Blender...' must not count: 2026-12-15 a
+    Chrome tab 'BlenderNURBS ...' was taken for Blender)."""
+    ws = [w for w in ui.windows("") if _exe_of(w[0]) == "blender.exe"]
+    ws.sort(key=lambda w: -(w[2][2] - w[2][0]) * (w[2][3] - w[2][1]))
+    return ws[0] if ws else None
+
+
 def fg_is_alias():
-    """The foreground window belongs to the Alias process (main window or one of its dialogs)."""
-    w = ui.biggest("Blender")
+    """The foreground window belongs to the Blender process (main window or one of its dialogs)."""
+    w = blender_window()
     if w is None:
         return False
     pa, pf = W.DWORD(), W.DWORD()
@@ -88,7 +114,10 @@ if __name__ == "__main__":
     a = sys.argv[1:]
     c = a[0]
     if c == "shot":
-        w = ui.biggest("Blender")
+        if not fg_is_alias():               # never capture another window
+            print("ABORT: Blender is not in front; no screenshot taken")
+            sys.exit(2)
+        w = blender_window()
         l, t, r, b = w[2]
         l, t = max(l, 0), max(t, 0)
         s = float(a[2]) if len(a) > 2 else 0.5
@@ -104,11 +133,11 @@ if __name__ == "__main__":
         sys.exit(0)
     if c == "front":
         guard(need_alias=False)
-        w = ui.biggest("Blender")
+        w = blender_window()
         ui._send(ui._key(0xA4))
         ui._send(ui._key(0xA4, True))
         u32.BringWindowToTop(w[0])
-        print(u32.SetForegroundWindow(w[0]), "Blender" in fg_title())
+        print(u32.SetForegroundWindow(w[0]), fg_is_alias())
         done()
         sys.exit(0)
     guard()
