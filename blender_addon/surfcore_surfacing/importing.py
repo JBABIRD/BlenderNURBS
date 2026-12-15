@@ -703,6 +703,15 @@ def invalidate_contacts():
     _contacts["key"] = None
 
 
+def _fingerprint(o):
+    """What the contacts depend on: a script can make new surfaces under old names before the depsgraph handler
+    clears the cache (2026-12-15: the smoke test's Gap Check chained a stale neighbour)."""
+    me = getattr(o, "data", None)
+    nv = len(me.vertices) if me is not None and hasattr(me, "vertices") else 0
+    return (o.name, tuple(round(v, 9) for row in o.matrix_world for v in row), hash(str(o.get("sc_cv", ""))),
+            hash(str(o.get("sc_surface", ""))), hash(str(o.get(TRIM_KEY, ""))), nv)
+
+
 def _faces(context):
     from . import is_surface
     from .picking import is_templated
@@ -735,7 +744,7 @@ def contacts(context, gap):
     from . import surface_tuple
     obs = _faces(context)
     search = max(gap * 10.0, 1e-9)
-    key = (tuple(o.name for o in obs), round(search, 12))
+    key = (tuple(_fingerprint(o) for o in obs), round(search, 12))
     if _contacts["key"] == key:
         return _contacts["names"], _contacts["list"]
     data = [(surface_tuple(o, world=True), _loops_of(o)) for o in obs]

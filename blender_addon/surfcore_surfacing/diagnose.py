@@ -1310,6 +1310,24 @@ class SURFCORE_OT_curve_continuity(bpy.types.Operator):
 
 # --------------------------------------------------------------------------- gap check
 
+def chain_samples(curves, per_span=200):
+    """One polyline along curves joined end to end (in chain order; each turned to follow on from the last)."""
+    out = None
+    for c in curves:
+        _u, D = curve_samples(c, 0.0, 1.0, per_span=per_span)
+        if out is None:
+            if len(curves) > 1:
+                _u2, N = curve_samples(curves[1], 0.0, 1.0, per_span=2)
+                if min(np.linalg.norm(N[[0, -1]] - D[0], axis=1)) < min(np.linalg.norm(N[[0, -1]] - D[-1], axis=1)):
+                    D = D[::-1]
+            out = D
+            continue
+        if np.linalg.norm(D[-1] - out[-1]) < np.linalg.norm(D[0] - out[-1]):
+            D = D[::-1]
+        out = np.vstack([out, D[1:]])
+    return out
+
+
 def gap_sections(guide, faces, n, t0=0.0, t1=1.0, radius=0.0):
     """Gap Check at n sections evenly by arc length along the guide curve (between t0 and t1 of its
     parameter range): at each, the closest points of the two faces nearest the guide point. Returns
@@ -1318,7 +1336,14 @@ def gap_sections(guide, faces, n, t0=0.0, t1=1.0, radius=0.0):
     radius > 0 (Alias' Check Radius, 10 mm): the sections are spread only over the part of the guide where two
     faces lie within it of the guide (Alias 2027.1, alias_check/GAP_CHECK_2027.md); None when there is none."""
     sc = _sc()
-    _u, D = curve_samples(guide, t0, t1, per_span=200)
+    if isinstance(guide, list):              # Chain Select Guide Curve: the chain as one guide (t0 / t1 by length)
+        D = chain_samples(guide)
+        L = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(D, axis=0), axis=1))])
+        if t0 > 0.0 or t1 < 1.0:
+            keep = np.linspace(t0 * L[-1], t1 * L[-1], max(2, int(len(D) * (t1 - t0)) + 1))
+            D = np.column_stack([np.interp(keep, L, D[:, j]) for j in range(3)])
+    else:
+        _u, D = curve_samples(guide, t0, t1, per_span=200)
     L = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(D, axis=0), axis=1))])
     a0, a1 = 0.0, L[-1]
     if radius > 0.0 and len(faces) >= 2:
@@ -1386,6 +1411,12 @@ class SURFCORE_OT_gap_check(bpy.types.Operator):
     clip: BoolProperty(name="Clip", default=False, description="Check only a part of the guide curve")
     clip_start: FloatProperty(name="Start", default=0.0, min=0.0, max=1.0, precision=4, subtype='FACTOR')
     clip_end: FloatProperty(name="End", default=1.0, min=0.0, max=1.0, precision=4, subtype='FACTOR')
+    chain_surfaces: BoolProperty(name="Surfaces", default=True,
+                                 description="Chain Select (Alias: on): the surfaces joined to the picked ones "
+                                             "(Pick Chain's tolerances) count too")
+    chain_guide: BoolProperty(name="Guide Curve", default=False,
+                              description="Chain Select (Alias: off): the curves joined end to end with the guide, "
+                                          "tangent, are one guide")
 
     def draw(self, context):
         L = self.layout
@@ -1395,6 +1426,10 @@ class SURFCORE_OT_gap_check(bpy.types.Operator):
         col.enabled = self.clip
         col.prop(self, "clip_start")
         col.prop(self, "clip_end")
+        L.label(text="Chain Select")
+        row = L.row(align=True)
+        row.prop(self, "chain_surfaces", toggle=True)
+        row.prop(self, "chain_guide", toggle=True)
 
     def execute(self, context):
         from . import is_surface
@@ -1411,7 +1446,21 @@ class SURFCORE_OT_gap_check(bpy.types.Operator):
         if abs(t1 - t0) < 1e-9:
             self.report({'INFO'}, "Gap Check: Start and End are the same")
             return {'CANCELLED'}
-        res = gap_sections(world(guides[0]), [face_of(o) for o in surfs], self.num_sections, min(t0, t1),
+        if self.chain_surfaces:
+            from .importing import chain_from
+            for o in list(surfs):
+                for m in chain_from(context, o)[0]:
+                    if m not in surfs and m not in guides:
+                        surfs.append(m)
+        guide = world(guides[0])
+        if self.chain_guide:
+            from .arrays import _chain_order
+            from .trimtool import chain_of
+            members = set(chain_of(context, guides[0])) | {guides[0]}
+            chain = [o for o in _chain_order([guides[0]]) if o in members]
+            if len(chain) > 1:
+                guide = [world(o) for o in chain]
+        res = gap_sections(guide, [face_of(o) for o in surfs], self.num_sections, min(t0, t1),
                            max(t0, t1), self.check_radius)
         if res is None:
             self.report({'INFO'}, f"Gap Check: no part of the guide has surfaces on both sides within the Check "

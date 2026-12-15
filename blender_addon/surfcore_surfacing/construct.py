@@ -116,15 +116,11 @@ def geom_normal(context, p, tol_mm=1.0):
     return Vector(tuple(best[1] / np.linalg.norm(best[1])))
 
 
-def world_normal(view_rot):
-    """Plane World: the world axis the view looks along most (top view: Z)."""
-    if view_rot is None:
-        return Vector((0.0, 0.0, 1.0))
-    d = view_rot.to_matrix().col[2]
-    i = max(range(3), key=lambda k: abs(d[k]))
-    n = Vector((0.0, 0.0, 0.0))
-    n[i] = 1.0
-    return n
+def world_normal(view_rot=None):
+    """Plane World: the world XY plane, its axes the world axes, whatever the view (Alias 2027.1, 2026-12-15: from a
+    perspective view 38 degrees above the horizon, from a level one looking along +Y and from the orthographic Front
+    view looking along +X; alias_check/CONSTRUCTION_2027.md)."""
+    return Vector((0.0, 0.0, 1.0))
 
 
 def build(context, kind, pts, view_rot=None):
@@ -296,7 +292,7 @@ def register():
                ("THREE_POINT", "3 Pt", "The plane through three points (origin at the first, X towards the second)"),
                ("SLICE", "Slice", "The plane through two points along the view direction (a cut seen edge-on)"),
                ("GEOM", "Geom", "At a point on a surface (its tangent plane) or a curve (its normal plane)"),
-               ("WORLD", "World", "The world plane (XY, YZ or ZX) facing the view most, through the point")],
+               ("WORLD", "World", "The world XY plane through the point, whatever the view (as Alias)")],
         description="Construction > Plane: Alias' plane modes")
     for c in CLASSES:
         bpy.utils.register_class(c)

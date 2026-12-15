@@ -4201,7 +4201,8 @@ class SURFCORE_OT_rotational_scale(bpy.types.Operator):
 
     PROMPTS = ("Position the initial pivot location for rotational scale.",
                "Position the second point to determine base axis for rotational scale.",
-               "Current scale: {:.4f}  Adjust scale factor (drag with the left button or type it) - Enter: done")
+               "Current scale: {:.4f}  Adjust scale factor (drag with the left button or type it) OR move the pivot "
+               "point (type x y z) - Enter: done")
 
     def _status(self, context):
         from .prompts import set_status
@@ -4316,8 +4317,17 @@ class SURFCORE_OT_rotational_scale(bpy.types.Operator):
                     if self._stage < 2:
                         last = self.pivot if self._stage == 1 else None
                         self._point(context, _parse_point(text, last))
-                    else:
+                    elif len(text.replace(",", " ").split()) == 1 and not text.strip().lower().startswith("r"):
                         self.scale = float(text.replace(",", "."))
+                        self._live(context)
+                        self._status(context)
+                    else:                       # Alias: "... OR move a pivot point (ABS)": a typed point moves it
+                        p = _parse_point(text, self.pivot)
+                        d = np.array(self.reference) - np.array(p)
+                        a = np.array(self.sc_view, dtype=float)
+                        if np.linalg.norm(d - a * (d @ a)) < 1e-9:
+                            raise ValueError("the pivot must not lie on the second point")
+                        self.pivot = tuple(p)
                         self._live(context)
                         self._status(context)
                 except ValueError as e:

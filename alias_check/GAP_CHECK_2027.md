@@ -95,3 +95,19 @@ the 1-D step along the edge once one parameter is clamped (Rust test project_uv_
 untrimmed surfaces (Gap Check, deviation locators, trims, fillets) goes through it.
 
 Not tested: Modify Range, Chain Select, the angle (G1) display, trimmed faces.
+
+## Chain Select (2026-12-15, late)
+
+Built over the API (mm): plane x 0..100, y 0..100; plate in two bilinear pieces joined at y 50 (gch_plate1 edge
+x 100.5 for y 0..50, gch_plate2 edge from (100.5, 50) to (101.5, 100)); guide two cubic lines gch_g1 (100.25, 0..50)
+and gch_g2 (100.25, 50..100). Gap Check started with alias_api.execute("GapCheck"), top view, clicks:
+- Defaults (Gap Check Control: Chain Select Surfaces on, Guide Curve off): a click on the plane (Side A, magenta),
+  one click on gch_plate1 drew both plate pieces yellow (Side B: the joined surface chained); the guide click
+  offered a list (gch_plate1.U=0, gch_g1, gch_plane.U=1), gch_g1 chosen: Start / End on gch_g1's ends only.
+- Guide Curve on (ticked in the Gap Check Control opened by the palette's option box): the same picks put End at
+  gch_g2's far end: the guide runs over both joined curves.
+No Min / Max gap labels were drawn in the custom top camera view (constant 0.5 mm on the first piece; only a few
+short teeth seen when zoomed in). In Alias' Top / Front views the labels showed: defaults Max gap = 0.5 (Min 0.5),
+Guide Curve on Max gap = 1.5 / Min gap = 0.5, the same values as Surfcore's.
+Surfcore v0.411.0: options Chain Select Surfaces (on; Pick Chain's tolerances) and Guide Curve (off; the curves joined
+end to end with the same tangent) as Alias; smoke test (max 0.5 / 1.5 / not 1.5 with Surfaces off).
