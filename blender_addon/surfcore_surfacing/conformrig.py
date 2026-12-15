@@ -76,6 +76,8 @@ def _accel(sc, S, u, v, du, dv):
     E, F, G = Su @ Su, Su @ Sv, Sv @ Sv
     b1, b2 = acc @ Su, acc @ Sv
     det = E * G - F * F
+    if not abs(det) > 1e-300:
+        raise ValueError("degenerate surface point")
     return -(G * b1 - F * b2) / det, -(E * b2 - F * b1) / det, Su, Sv
 
 
@@ -100,19 +102,27 @@ def geodesic(sc, S, u, v, t, length, du_, dv_, steps=STEPS):
             yy = y + c * hh * ks[-1]
             if not inside(yy):
                 return None, k1
-            ks.append(f(yy))
+            try:
+                ks.append(f(yy))
+            except ValueError:                   # a degenerate point (a pole): treated as an edge
+                return None, k1
         yn = y + hh / 6 * (ks[0] + 2 * ks[1] + 2 * ks[2] + ks[3])
         return (yn if inside(yn) else None), k1
 
     left = length
     tiny = max(length, 1e-300) * 1e-9
-    for _ in range(steps + 200):
+    h0 = h
+    for _ in range(4 * steps + 400):
         if left <= tiny:
             break
         hh = min(h, left)
-        yn, k1 = rk4(y, hh)
+        try:
+            yn, k1 = rk4(y, hh)
+        except ValueError:                       # degenerate where it stands: straight on from here
+            break
         if yn is not None:
             y, left = yn, left - hh
+            h = min(h * 2, h0)                   # back to the full step after one near an edge
             continue
         if hh > length * 1e-6:                   # the edge is near: smaller steps up to it
             h = hh / 2
@@ -129,9 +139,10 @@ def geodesic(sc, S, u, v, t, length, du_, dv_, steps=STEPS):
         left -= fr * hh
         break
     P, _n = sc.surface_eval(S, [(float(y[0]), float(y[1]))])
-    _a, _b, Su, Sv = _accel(sc, S, y[0], y[1], 0.0, 0.0)
-    tv = Su * y[2] + Sv * y[3]
-    tv = tv / np.linalg.norm(tv)
+    d = sc.surface_derivs(S, float(y[0]), float(y[1]), 1)
+    tv = np.array(d[1][0]) * y[2] + np.array(d[0][1]) * y[3]
+    ln = float(np.linalg.norm(tv))
+    tv = tv / ln if ln > 1e-300 else np.asarray(t, dtype=float)
     return y[0], y[1], np.array(P[0]) + tv * max(left, 0.0), tv
 
 
@@ -211,8 +222,27 @@ def greville(knots, deg):
     return np.array([k[i + 1:i + deg + 1].mean() for i in range(n)])
 
 
+def _to_domain(knots, deg, a, b):
+    """Knots mapped linearly so that their domain is a .. b again."""
+    k = np.asarray(knots, dtype=float)
+    k0, k1 = k[deg], k[len(k) - deg - 1]
+    if abs(k1 - k0) < 1e-300 or (abs(k0 - a) < 1e-15 and abs(k1 - b) < 1e-15):
+        return list(map(float, k))
+    return list(map(float, a + (k - k0) * (b - a) / (k1 - k0)))
+
+
 def refine_curve(sc, C, min_degree=1, min_spans=1):
-    """The curve raised to min_degree (exact) and split at its widest spans until it has min_spans."""
+    """The curve raised to min_degree (exact) and split at its widest spans until it has min_spans; its parameter
+    range kept."""
+    d0 = C[0]
+    if _unclamped(C[1], d0):                     # periodic: kept as it is (its CVs are mapped)
+        return C
+    a, b = C[1][d0], C[1][len(C[1]) - d0 - 1]
+    C = _refine_curve(sc, C, min_degree, min_spans)
+    return (C[0], _to_domain(C[1], C[0], a, b), C[2], C[3])
+
+
+def _refine_curve(sc, C, min_degree, min_spans):
     if C[0] < min_degree:
         C = sc.curve_change_degree(C, int(min_degree))[0]
     for _ in range(256):
@@ -224,7 +254,18 @@ def refine_curve(sc, C, min_degree=1, min_spans=1):
 
 
 def refine_surface(sc, S, min_degree=(1, 1), min_spans=(1, 1)):
-    """The surface raised to the minimum degrees (exact) and split at its widest spans to the minimum spans."""
+    """The surface raised to the minimum degrees (exact) and split at its widest spans to the minimum spans; its
+    parameter ranges kept (trim loops and curves on it stay valid)."""
+    if _unclamped(S[2], S[0]) or _unclamped(S[3], S[1]):     # periodic: kept as it is (its CVs are mapped)
+        return S
+    dom = [(S[2][S[0]], S[2][len(S[2]) - S[0] - 1]), (S[3][S[1]], S[3][len(S[3]) - S[1] - 1])]
+    S = _refine_surface(sc, S, min_degree, min_spans)
+    ku = _to_domain(S[2], S[0], *dom[0])
+    kv = _to_domain(S[3], S[1], *dom[1])
+    return (S[0], S[1], ku, kv, S[4], S[5], S[6], S[7])
+
+
+def _refine_surface(sc, S, min_degree, min_spans):
     for d, q in (("u", 0), ("v", 1)):
         if S[q] < min_degree[q]:
             S = sc.surface_change_degree(S, d, int(min_degree[q]))[0]
@@ -240,10 +281,17 @@ def _rational(w):
     return w is not None and any(abs(x - 1.0) > 1e-12 for x in w)
 
 
+def _unclamped(knots, deg):
+    """A periodic (unclamped) knot vector: its Greville points leave the domain, so it cannot be refitted by
+    interpolation; its CVs are mapped instead (the wrapped ones alike: it stays closed)."""
+    k = np.asarray(knots, dtype=float)
+    return bool(abs(k[0] - k[deg]) > 1e-12 or abs(k[-1] - k[-deg - 1]) > 1e-12)
+
+
 def mapped_curve(sc, C, fn):
     """New CVs of curve C after the point map fn: its points at the Greville parameters mapped and interpolated
     (rational curves: the CVs mapped)."""
-    if _rational(C[3]):
+    if _rational(C[3]) or _unclamped(C[1], C[0]):
         return fn(np.array(C[2], dtype=float))
     g = greville(C[1], C[0])
     X = np.array([sc.curve_eval(C, float(t), 0)[0] for t in g], dtype=float)
@@ -253,7 +301,7 @@ def mapped_curve(sc, C, fn):
 def mapped_surface(sc, T, fn):
     """New CVs of surface T after the point map fn: its points at the Greville grid mapped and interpolated (rational
     surfaces: the CVs mapped)."""
-    if _rational(T[7]):
+    if _rational(T[7]) or _unclamped(T[2], T[0]) or _unclamped(T[3], T[1]):
         return fn(np.array(T[6], dtype=float))
     gu, gv = greville(T[2], T[0]), greville(T[3], T[1])
     X = np.array(sc.surface_eval(T, [(float(a), float(b)) for a in gu for b in gv])[0], dtype=float)

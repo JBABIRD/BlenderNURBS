@@ -587,8 +587,8 @@ class SURFCORE_OT_combine_surfaces(bpy.types.Operator):
                          description="Apply the changed options (with Auto Update off)")
     sc_applied: StringProperty(options={'HIDDEN', 'SKIP_SAVE'})
     flip_normal: BoolProperty(name="Flip Normal", default=False,
-                              description="Alias: a click on the result's normal arrow turns it round (U reversed: "
-                                          "Edge 2 and Edge 4 swap)")
+                              description="Alias: a click on the result's normal arrow turns it round (U reversed; "
+                                          "the Extend / CV Guide edges stay the ones labelled)")
     max_smooth_dev: FloatProperty(name="Max Smoothing Deviation", default=0.0001, min=1e-9, unit='LENGTH',
                                   precision=5, description="Auto Smooth: the deviation allowed (Surfcore's default "
                                                            "0.1 mm; Alias does not state its default)")
@@ -1225,11 +1225,14 @@ _orig_reg, _orig_unreg = register, unregister
 _labels = {"ob": None, "handler": None}
 
 
-def edge_labels(S):
+def edge_labels(S, flipped=False):
     """[(text, point)] for Alias' Edge 1 .. 4 (COMBINE_EDGES) at the edges' middles a little outside, and the normal
-    arrow ("N", centre, centre + normal x size)."""
+    arrow (centre, centre + normal x size). flipped (Flip Normal: U reversed after the options were applied): the
+    labels stay with the edges the options name (Edge 2 and Edge 4 on the swapped U edges)."""
     from .extendfree import edge_points
     names = {e: f"Edge {i + 1}" for i, (e, _x) in enumerate(COMBINE_EDGES)}
+    if flipped:
+        names["U0"], names["U1"] = names["U1"], names["U0"]
     mids = {e: edge_points(S, e, 8)[4] for e in names}
     c = np.mean(list(mids.values()), axis=0)
     size = max(float(np.linalg.norm(mids["U0"] - mids["U1"])), float(np.linalg.norm(mids["V0"] - mids["V1"])))
@@ -1269,7 +1272,8 @@ def _draw_labels():
         return
     from . import surface_tuple
     try:
-        labels, (a, b) = edge_labels(surface_tuple(ob, world=True))
+        flipped = bool(getattr(ctx.window_manager.operators[-1].properties, "flip_normal", False))
+        labels, (a, b) = edge_labels(surface_tuple(ob, world=True), flipped)
     except (ValueError, RuntimeError, KeyError, IndexError):
         return
     region, rv3d = ctx.region, ctx.region_data

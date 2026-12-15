@@ -353,9 +353,12 @@ class SURFCORE_OT_bend_rig(_Rig, bpy.types.Operator):
             return {'CANCELLED'}
         bend = curves[-1]
         obs = [o for o in picked if o is not bend]
-        lo, hi = bbox(obs)
         crv, n_bend = bend_path(context, bend) if self.sequence else (world(bend), 1)
         obs = [o for o in obs if not (self.sequence and is_sc_curve(o) and o in _chain_set(context, bend))]
+        if not obs:
+            self.report({'INFO'}, "Bend Rig: pick the surfaces and curves to bend, then the bend curve")
+            return {'CANCELLED'}
+        lo, hi = bbox(obs)                        # the targets' box (not the picked bend sequence)
         fit = self._fit()
         move_targets(obs, lambda X: bend_points(X, self.axis, lo, hi, crv, self.fit_length),
                      refined(obs, fit) if fit else None)

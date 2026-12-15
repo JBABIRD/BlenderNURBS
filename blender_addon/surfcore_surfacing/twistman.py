@@ -49,6 +49,7 @@ def setup(targets, orig, axis, lo, hi, crv, a0, a1, handles, fits=None):
         _state["radius"] = max(float(np.linalg.norm(r, axis=1).max()) * 0.6, 1e-6)
     else:
         _state["radius"] = max(float(np.linalg.norm(P - P.mean(0), axis=1).max()) * 0.25, 1e-6)
+    _state["seen"] = _fingerprint()                 # the targets as the Twist Rig left them
 
 
 # --------------------------------------------------------------------------- geometry of the handles
@@ -147,7 +148,26 @@ def twisted(i):
 
 
 def handles_text():
-    return ", ".join(f"{t:.4g}:{math.degrees(a):.4g}" for t, a in _state["handles"])
+    return ", ".join(f"{t:.10g}:{math.degrees(a):.10g}" for t, a in _state["handles"])
+
+
+def _fingerprint():
+    """The targets' points as they are now (to see an undo or another edit of them)."""
+    from .rigs import _world_points
+    out = []
+    for n in _state["targets"] or []:
+        ob = bpy.data.objects.get(n)
+        out.append(None if ob is None else _world_points(ob).copy())
+    return out
+
+
+def _same(a, b):
+    if a is None or b is None or len(a) != len(b):
+        return False
+    for x, y in zip(a, b):
+        if x is None or y is None or x.shape != y.shape or float(np.abs(x - y).max(initial=0.0)) > 1e-9:
+            return False
+    return True
 
 
 def apply(context, write_options=True):
@@ -162,6 +182,7 @@ def apply(context, write_options=True):
             _write(obs[i], twisted(i))
     else:                                    # refitted from the refined targets before the Twist Rig
         move_targets([obs[i] for i in keep], twist_fn, [fits[i] for i in keep])
+    _state["seen"] = _fingerprint()
     if write_options:
         ops = context.window_manager.operators
         if ops and ops[-1].bl_idname == "SURFCORE_OT_twist_rig":
@@ -277,6 +298,7 @@ class SURFCORE_OT_twist_rig_handles(bpy.types.Operator):
             return {'FINISHED'}
         self._sid = prompts._session["id"]
         _state["running"] = True
+        _state["seen"] = _fingerprint()
         if not _state["handlers"]:
             _state["handlers"] = [
                 bpy.types.SpaceView3D.draw_handler_add(_draw_view, (), 'WINDOW', 'POST_VIEW'),
@@ -295,19 +317,27 @@ class SURFCORE_OT_twist_rig_handles(bpy.types.Operator):
     def _end(self, context):
         end(context)
 
-    def _alive(self, context):
+    def _alive(self, context, event=None):
         from . import prompts
         if any(bpy.data.objects.get(n) is None for n in _state["targets"] or []):
             return False
-        return getattr(self, "_sid", None) == prompts._session["id"]
+        if getattr(self, "_sid", None) != prompts._session["id"]:
+            return False
+        if event is not None and event.value in {'PRESS', 'RELEASE'} and _state.get("seen") is not None \
+                and not _same(_state["seen"], _fingerprint()):
+            return False                         # undone or edited elsewhere: these handles no longer apply
+        return True
 
     def modal(self, context, event):
         from .prompts import _viewport_at
         if not _state["running"]:
             return {'CANCELLED'}
-        if not self._alive(context):
+        if not self._alive(context, event):
             self._end(context)
             return {'CANCELLED'}
+        if event.ctrl and event.type == 'Z' and event.value == 'PRESS':     # undo / redo: the handles end with it
+            self._end(context)
+            return {'PASS_THROUGH'}
         at = _viewport_at(context, event)
         if _state["drag"] is not None:
             return self._dragging(context, event, at)
@@ -448,12 +478,28 @@ def start_later():
 CLASSES = (SURFCORE_OT_twist_rig_handles,)
 
 
+@bpy.app.handlers.persistent
+def _on_load(*_args):
+    """A file was loaded: the modal is gone; the handles' state and drawing must go too."""
+    _state.update(running=False, sel=None, typed="", drag=None, orig=None, targets=None, seen=None)
+    for h in _state["handlers"]:
+        try:
+            bpy.types.SpaceView3D.draw_handler_remove(h, 'WINDOW')
+        except ValueError:
+            pass
+    _state["handlers"] = []
+
+
 def register():
     for c in CLASSES:
         bpy.utils.register_class(c)
+    if _on_load not in bpy.app.handlers.load_pre:
+        bpy.app.handlers.load_pre.append(_on_load)
 
 
 def unregister():
+    if _on_load in bpy.app.handlers.load_pre:
+        bpy.app.handlers.load_pre.remove(_on_load)
     _state["running"] = False
     for h in _state["handlers"]:
         try:

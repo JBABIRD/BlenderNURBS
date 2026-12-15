@@ -42,6 +42,19 @@ LOCK_RGBA = (1.0, 0.15, 0.1, 1.0)
 LINE_RGBA = (0.95, 0.75, 0.2, 1.0)
 
 
+_parsed = {}
+
+
+def _data_cached(ob):
+    """data(ob) for drawing: parsed again only when the stored text changes."""
+    raw = ob[KEY]
+    hit = _parsed.get(ob.name)
+    if hit is None or hit[0] is not raw and hit[0] != raw:
+        hit = (raw, json.loads(raw))
+        _parsed[ob.name] = hit
+    return hit[1]
+
+
 def is_lattice(ob):
     return ob is not None and ob.type == 'MESH' and KEY in ob
 
@@ -316,7 +329,7 @@ def _draw_view():
     gpu.state.depth_test_set('NONE')
     gpu.state.blend_set('ALPHA')
     for ob in obs:
-        d = data(ob)
+        d = _data_cached(ob)
         P = points(ob)
         if d.get("engaged"):                      # Alias: solid lines when engaged (disengaged: Blender's wire)
             sh = gpu.shader.from_builtin('POLYLINE_UNIFORM_COLOR')
@@ -548,7 +561,7 @@ class SURFCORE_OT_lattice_split(_Pick, bpy.types.Operator):
             self.report({'INFO'}, f"Split Lattice Edge: {err}")
             return {'CANCELLED'}
         if mode == 'EDIT':
-            bpy.ops.object.mode_set(mode='EDIT')
+            _edit_mode()
         self.report({'INFO'}, f"Split Lattice Edge: lattice {dims[0]} x {dims[1]} x {dims[2]} points")
         return {'FINISHED'}
 
@@ -581,6 +594,10 @@ class SURFCORE_OT_lattice_delete_edge(_Pick, bpy.types.Operator):
                 nx, ny, _nz = d["dims"]
                 i = sel[0]
                 ijk = (i % nx, (i // nx) % ny, i // (nx * ny))
+                if not 0 < ijk[a] < d["dims"][a] - 1:
+                    self.report({'INFO'}, "Delete Lattice Edge: pick a point of a belt added by Split Lattice Edge "
+                                          "(not on the lattice's outer faces in that direction)")
+                    return {'CANCELLED'}
                 at = ijk[a] / (d["dims"][a] - 1)
         try:
             dims = delete_belt(ob, a, at)
@@ -588,9 +605,20 @@ class SURFCORE_OT_lattice_delete_edge(_Pick, bpy.types.Operator):
             self.report({'INFO'}, f"Delete Lattice Edge: {err}")
             return {'CANCELLED'}
         if mode == 'EDIT':
-            bpy.ops.object.mode_set(mode='EDIT')
+            _edit_mode()
         self.report({'INFO'}, f"Delete Lattice Edge: lattice {dims[0]} x {dims[1]} x {dims[2]} points")
         return {'FINISHED'}
+
+
+def _edit_mode():
+    """Back into Edit Mode with the selection sync held (it would pull display meshes into Edit Mode too)."""
+    import sys
+    pkg = sys.modules[__package__]
+    pkg._busy = True
+    try:
+        bpy.ops.object.mode_set(mode='EDIT')
+    finally:
+        pkg._busy = False
 
 
 def _end(context, ob):
