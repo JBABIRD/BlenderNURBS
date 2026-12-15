@@ -1416,13 +1416,55 @@ class SURFCORE_OT_surface_detach(_SEdit, bpy.types.Operator):
                     replace_surface(o, opened)
                 return
             a, b = surface_detach(S, self.direction, self.at)
+            la, lb = detach_trims(o, S, a, b, self.direction, self.at)
+            if la == [] and lb == []:
+                raise ValueError("the trimmed face is lost in the detach")
             if self.keep_originals:             # Alias option (off): the original stays, both pieces are new
-                made.append(new_surface(context, o.name + " part", a, o))
+                if la != []:
+                    made.append(new_surface(context, o.name + " part", a, o, la))
+            elif la == []:                      # nothing of the trimmed face on the first piece: the original
+                set_trim(o, lb)                 # becomes the second one
+                replace_surface(o, b)
+                return
             else:
+                if la is not None:
+                    set_trim(o, la)
                 replace_surface(o, a)
-            made.append(new_surface(context, o.name + " part", b, o))
+            if lb != []:
+                made.append(new_surface(context, o.name + " part", b, o, lb))
         r = self.each(context, fn)
         return r
+
+
+def set_trim(o, loops):
+    """Store trim loops on a surface and drop its earlier trim stages (they lay in the old surface's range)."""
+    from .importing import TRIM_KEY
+    o[TRIM_KEY] = json.dumps({"loops": [[list(map(float, p)) for p in lp] for lp in loops]})
+    if STAGES_KEY in o:
+        o[STAGES_KEY] = "[]"
+
+
+def detach_trims(o, S, a, b, direction, at):
+    """Detach on a trimmed surface (v0.399.0; not compared in Alias): the trimmed region cut at the detach isoparm,
+    each piece keeping its part in its own parameters (the first piece keeps the original's, the second is shifted
+    to start at its own range). (loops a, loops b): None for an untrimmed surface, [] for a piece with nothing of
+    the trimmed face."""
+    from .importing import TRIM_KEY
+    if TRIM_KEY not in o:
+        return None, None
+    loops = current_loops(o)
+    along_u = direction == "U"
+    lo, hi = domain(S)[0 if along_u else 1]
+    t_c = lo + at * (hi - lo)
+    out = []
+    for keep_low in (True, False):
+        try:
+            out.append(cut_loops(loops, domain(S), along_u, t_c, keep_low))
+        except ValueError:
+            out.append([])
+    shift = domain(b)[0 if along_u else 1][0] - t_c
+    lb = [[(p[0] + shift, p[1]) if along_u else (p[0], p[1] + shift) for p in lp] for lp in out[1]]
+    return out[0], lb
 
 
 def _grid(S):
@@ -2428,10 +2470,20 @@ class SURFCORE_OT_surface_close(_SEdit, bpy.types.Operator):
 
     def execute(self, context):
         def fn(o):
+            from .importing import TRIM_KEY
             try:
-                replace_surface(o, surface_close(sworld(o), self.direction, self.preserve_shape))
+                S = sworld(o)
+                R = surface_close(S, self.direction, self.preserve_shape)
             except ValueError as e:
                 self.report({'INFO'}, f"{o.name}: {e}")
+                return
+            if TRIM_KEY in o:                   # v0.399.0: the loops follow the new range (before: left outside it)
+                (a0, a1), (b0, b1) = domain(S)
+                (c0, c1), (d0, d1) = domain(R)
+                loops = [[(c0 + (p[0] - a0) * (c1 - c0) / (a1 - a0), d0 + (p[1] - b0) * (d1 - d0) / (b1 - b0))
+                          for p in lp] for lp in current_loops(o)]
+                set_trim(o, loops)
+            replace_surface(o, R)
         return self.each(context, fn)
 
 
