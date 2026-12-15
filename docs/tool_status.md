@@ -1,15 +1,15 @@
 # Surfcore tool status
 
-Every tool of the Alias-style palette and the foundations, 269 in all, as of **v0.409.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
+Every tool of the Alias-style palette and the foundations, 269 in all, as of **v0.410.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
 
 ![status of all tools](status/summary.svg)
 
 | Scale | Meaning | Tools |
 |---|---|---|
 | 🟢 | Built and checked | 173 |
-| 🟩 | Prototype, smoke-tested | 55 |
+| 🟩 | Prototype, smoke-tested | 56 |
 | 🟨 | Built, not in the catalogue | 0 |
-| 🟧 | Partly built | 40 |
+| 🟧 | Partly built | 39 |
 | 🟥 | Not built | 1 |
 
 184 tools are compared with Alias 2027 (the reference data is in [alias_check](../alias_check)).
@@ -102,7 +102,7 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟢 | Soft Proportional Modification | 0.164.0 | [TRANSFORM_2027.md](../alias_check/TRANSFORM_2027.md) | Transform tools checked against Alias 2027.1 (v0.164.0, alias_check/TRANSFORM_2027.md; smoke test, 9 checks): **typed input** for Move / Rotate / Scale / Non-p Scale (Tab with the tool active, as Alias' prompt line): "x y z" ABS, "r x y z" REL; Move ABS puts each picked ... |
 | 🟢 | Proportional Mod | 0.164.0 | [TRANSFORM_2027.md](../alias_check/TRANSFORM_2027.md) | Transform tools checked against Alias 2027.1 (v0.164.0, alias_check/TRANSFORM_2027.md; smoke test, 9 checks): **typed input** for Move / Rotate / Scale / Non-p Scale (Tab with the tool active, as Alias' prompt line): "x y z" ABS, "r x y z" REL; Move ABS puts each picked ... |
 | 🟢 | Move CV Normal | 0.164.0 | [TRANSFORM_2027.md](../alias_check/TRANSFORM_2027.md) | Transform tools checked against Alias 2027.1 (v0.164.0, alias_check/TRANSFORM_2027.md; smoke test, 9 checks): **typed input** for Move / Rotate / Scale / Non-p Scale (Tab with the tool active, as Alias' prompt line): "x y z" ABS, "r x y z" REL; Move ABS puts each picked ... |
-| 🟧 | Rotational Scale | 0.378.0 | [ROTATIONAL_SCALE_2027.md](../alias_check/ROTATIONAL_SCALE_2027.md) | Rotational Scale (v0.59.0, from Alias' help: "scales picked objects around a rotational point"; Scale or Number of Divisions from/to): every CV of the picked curves and surfaces turns about the axis through the pivot (start: the 3D cursor; axis View/X/Y/Z) so its angle from ... |
+| 🟩 | Rotational Scale | 0.410.0 | [ROTATIONAL_SCALE_2027.md](../alias_check/ROTATIONAL_SCALE_2027.md) | Rotational Scale (v0.59.0, from Alias' help: "scales picked objects around a rotational point"; Scale or Number of Divisions from/to): every CV of the picked curves and surfaces turns about the axis through the pivot (start: the 3D cursor; axis View/X/Y/Z) so its angle from ... |
 | 🟢 | Set Pivot | 0.164.0 | [TRANSFORM_2027.md](../alias_check/TRANSFORM_2027.md) | Transform tools checked against Alias 2027.1 (v0.164.0, alias_check/TRANSFORM_2027.md; smoke test, 9 checks): **typed input** for Move / Rotate / Scale / Non-p Scale (Tab with the tool active, as Alias' prompt line): "x y z" ABS, "r x y z" REL; Move ABS puts each picked ... |
 | 🟢 | Center Pivot | 0.164.0 | [TRANSFORM_2027.md](../alias_check/TRANSFORM_2027.md) | Transform tools checked against Alias 2027.1 (v0.164.0, alias_check/TRANSFORM_2027.md; smoke test, 9 checks): **typed input** for Move / Rotate / Scale / Non-p Scale (Tab with the tool active, as Alias' prompt line): "x y z" ABS, "r x y z" REL; Move ABS puts each picked ... |
 | 🟢 | Set Local Axes | 0.164.0 |  | Set Local Axes (v0.46.0; v0.164.0 Alias' Method Interactive (default: typed angles relative to the object's turned axes, "0 0 30" as Alias) / Object (the active object's axes to the others) / Reset (the world axes), plus View and the construction plane): the geometry stays ... |

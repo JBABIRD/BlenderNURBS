@@ -36,3 +36,8 @@ The surface: not found. Tensor least squares over a grid (2..12 points each way,
 corners fixed or not, edges fitted first with the curve rule), and fits along U then V (or V then U): best 0.058
 mm. Alias' radial edges (straight after the transform) have their inner CVs off the ray only in world y (-0.1037 /
 -0.2507 mm at radius 50 / 60, mirrored on the other edge), so its surface fit couples the edges with the inside.
+
+## The interactive start (Surfcore v0.410.0, 2026-12-15)
+Built after the prompts above: pivot, second point (click with snapping or type x y z), then the scale dragged
+(200 px per 1.0, Alias' rate not measured) or typed, live; Enter ends, Esc restores; refused in perspective with
+Alias' message. Not built: moving a pivot point during the scale step ("move a pivot point (ABS)").

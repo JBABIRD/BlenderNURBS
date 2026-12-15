@@ -4088,11 +4088,47 @@ def refit_surface_transformed(S, fn, per_span=20):
     return Q.reshape(-1, 3)
 
 
+RS_PIXELS_PER_UNIT = 200.0     # Rotational Scale: a drag of this many pixels changes the scale by 1 (Alias' rate not measured)
+
+
+def _rs_draw(op):
+    """Rotational Scale in the view: the pivot (a cross), the base axis to the second point (or to the mouse)."""
+    import gpu
+    from gpu_extras.batch import batch_for_shader
+    from mathutils import Vector
+    from .curves import _region_point
+    try:
+        region, rv3d = op._region, op._rv3d
+        if bpy.context.region != region:
+            return
+        lines = []
+        if op._stage >= 1:
+            c = _region_point(region, rv3d, Vector(op.pivot))
+            if c is None:
+                return
+            lines += [(c.x - 8, c.y - 8), (c.x + 8, c.y + 8), (c.x - 8, c.y + 8), (c.x + 8, c.y - 8)]
+            end = _region_point(region, rv3d, Vector(op.reference)) if op._stage == 2 else \
+                (Vector(op._mouse) if op._mouse else None)
+            if end is not None:
+                lines += [(c.x, c.y), (end.x, end.y)]
+        if not lines:
+            return
+        sh = gpu.shader.from_builtin('POLYLINE_UNIFORM_COLOR')
+        sh.uniform_float("viewportSize", (region.width, region.height))
+        sh.uniform_float("lineWidth", 1.5)
+        sh.uniform_float("color", (1.0, 0.9, 0.2, 1.0))
+        batch_for_shader(sh, 'LINES', {"pos": [(a, b, 0.0) for a, b in lines]}).draw(sh)
+    except (AttributeError, ReferenceError):
+        pass
+
+
 class SURFCORE_OT_rotational_scale(bpy.types.Operator):
     """Rotational Scale (Alias Transform palette): scale the picked curves and surfaces rotationally about an axis
     through the pivot: each point's angle from the reference direction is multiplied by Scale (or by the
     ratio of Number of Divisions, e.g. a 5-spoke sector into a 6-spoke one), heights and radii stay; the curve or
-    surface is fitted to the moved points on its own knots (as Alias)"""
+    surface is fitted to the moved points on its own knots (as Alias). From the palette, as Alias 2027.1 in an
+    orthographic view: click (or type) the pivot, then the second point for the base axis, then drag with the left
+    button or type the scale; Enter ends, Esc puts the objects back"""
     bl_idname = "surfcore.rotational_scale"
     bl_label = "Rotational Scale"
     bl_options = {'REGISTER', 'UNDO'}
@@ -4132,17 +4168,169 @@ class SURFCORE_OT_rotational_scale(bpy.types.Operator):
 
     def invoke(self, context, event):
         from .curveedit import world
+        from .curves import is_sc_curve
         rv3d = getattr(context, "region_data", None)
+        if rv3d is None and context.area is not None and context.area.type == 'VIEW_3D':
+            rv3d = context.space_data.region_3d          # started from the palette (the sidebar)
         if rv3d is not None:
             from mathutils import Vector
             self.sc_view = tuple(rv3d.view_rotation @ Vector((0.0, 0.0, 1.0)))
         self.pivot = tuple(context.scene.cursor.location)
         obs = self._objects(context)
         if obs:
-            from .curves import is_sc_curve
             P = np.vstack([np.array(world(o)[2] if is_sc_curve(o) else sworld(o)[6]) for o in obs])
             self.reference = tuple(P.mean(axis=0))
-        return self.execute(context)
+        if rv3d is None or context.area is None or context.area.type != 'VIEW_3D':
+            return self.execute(context)
+        # Alias 2027.1: the pivot and the second point are placed in the view, then the scale is dragged or typed
+        if rv3d.is_perspective:
+            self.report({'WARNING'}, "Rotational scale must be performed in an orthographic window.")
+            return {'CANCELLED'}
+        if not obs:
+            self.report({'INFO'}, "Rotational Scale: pick curves or surfaces first")
+            return {'CANCELLED'}
+        self.mode, self.axis, self.scale = "SCALE", "VIEW", 1.0
+        region = context.region if context.region and context.region.type == 'WINDOW' else             next((r for r in context.area.regions if r.type == 'WINDOW'), None)
+        self._region, self._rv3d = region, rv3d
+        self._orig = {o.name: (is_sc_curve(o), world(o) if is_sc_curve(o) else sworld(o)) for o in obs}
+        self._stage, self._typed, self._drag, self._mouse = 0, "", None, None
+        self._handle = bpy.types.SpaceView3D.draw_handler_add(_rs_draw, (self,), 'WINDOW', 'POST_PIXEL')
+        context.window_manager.modal_handler_add(self)
+        self._status(context)
+        return {'RUNNING_MODAL'}
+
+    PROMPTS = ("Position the initial pivot location for rotational scale.",
+               "Position the second point to determine base axis for rotational scale.",
+               "Current scale: {:.4f}  Adjust scale factor (drag with the left button or type it) - Enter: done")
+
+    def _status(self, context):
+        from .prompts import set_status
+        t = self.PROMPTS[self._stage].format(self.scale)
+        extra = "  (Alt: grid  Ctrl: point  Ctrl+Alt: curve; or type x y z + Enter)" if self._stage < 2 else ""
+        set_status(context, t + (f"   > {self._typed}" if self._typed else "") + extra)
+        context.area.tag_redraw() if context.area else None
+
+    def _mouse_region(self, event):
+        return (event.mouse_x - self._region.x, event.mouse_y - self._region.y)
+
+    def _live(self, context):
+        """Apply the current scale to the originals (the pick-time geometry)."""
+        from .curveedit import replace_curve
+        axis = tuple(self.sc_view)
+        for name, (is_c, data) in self._orig.items():
+            o = bpy.data.objects.get(name)
+            if o is None:
+                continue
+            fn = lambda X: rotational_scale_points(X, self.pivot, axis, self.reference, self.scale)  # noqa: E731
+            if is_c:
+                deg, k, P, w = data
+                Q = refit_curve_transformed(deg, k, P, fn) if _plain(w) else fn(P)
+                replace_curve(o, (deg, k, [tuple(map(float, q)) for q in Q], w))
+            else:
+                Q = refit_surface_transformed(data, fn) if _plain(data[7]) else fn(data[6])
+                replace_surface(o, (*data[:6], [tuple(map(float, q)) for q in Q], data[7]))
+
+    def _restore(self, context):
+        from .curveedit import replace_curve
+        for name, (is_c, data) in self._orig.items():
+            o = bpy.data.objects.get(name)
+            if o is not None:
+                (replace_curve(o, data) if is_c else replace_surface(o, data))
+
+    def _end(self, context):
+        from .prompts import set_status
+        if getattr(self, "_handle", None) is not None:
+            bpy.types.SpaceView3D.draw_handler_remove(self._handle, 'WINDOW')
+            self._handle = None
+        set_status(context, None)
+        if context.area:
+            context.area.tag_redraw()
+
+    def _point(self, context, p):
+        if self._stage == 0:
+            self.pivot = tuple(p)
+            self._stage = 1
+        else:
+            d = np.array(p) - np.array(self.pivot)
+            a = np.array(self.sc_view, dtype=float)
+            if np.linalg.norm(d - a * (d @ a)) < 1e-9:
+                self.report({'WARNING'}, "Rotational Scale: the second point must not lie on the pivot")
+                return
+            self.reference = tuple(p)
+            self._stage = 2
+        self._status(context)
+
+    def modal(self, context, event):
+        from .curves import snap, _parse_point
+        if event.type in {'MIDDLEMOUSE', 'WHEELUPMOUSE', 'WHEELDOWNMOUSE'} or \
+                (event.type == 'MOUSEMOVE' and self._drag is None and self._stage == 2 and not self._typed):
+            self._mouse = self._mouse_region(event)
+            return {'PASS_THROUGH'} if event.type != 'MOUSEMOVE' else {'RUNNING_MODAL'}
+        if event.type == 'ESC' and event.value == 'PRESS':
+            self._restore(context)
+            self._end(context)
+            self.report({'INFO'}, "Rotational Scale: cancelled")
+            return {'CANCELLED'}
+        if event.type == 'MOUSEMOVE':
+            self._mouse = self._mouse_region(event)
+            if self._drag is not None:
+                x0, s0 = self._drag
+                self.scale = round(s0 + (self._mouse[0] - x0) / RS_PIXELS_PER_UNIT, 4)
+                self._live(context)
+                self._status(context)
+            elif context.area:
+                context.area.tag_redraw()
+            return {'RUNNING_MODAL'}
+        if event.type == 'LEFTMOUSE':
+            mx, my = self._mouse_region(event)
+            if event.value == 'PRESS' and not (0 <= mx < self._region.width and 0 <= my < self._region.height):
+                return {'PASS_THROUGH'}             # the sidebar, header, other areas
+            if self._stage < 2 and event.value == 'PRESS':
+                p, _w = snap(context, self._region, self._rv3d, self._mouse_region(event), event.alt, event.ctrl,
+                             spacing=context.scene.surfcore_curve.grid_spacing)
+                self._point(context, p)
+            elif self._stage == 2 and event.value == 'PRESS':
+                self._drag = (self._mouse_region(event)[0], self.scale)
+            elif event.value == 'RELEASE':
+                self._drag = None
+            return {'RUNNING_MODAL'}
+        if event.value != 'PRESS':
+            return {'RUNNING_MODAL'}
+        keys = {'ZERO': "0", 'ONE': "1", 'TWO': "2", 'THREE': "3", 'FOUR': "4", 'FIVE': "5", 'SIX': "6",
+                'SEVEN': "7", 'EIGHT': "8", 'NINE': "9", 'PERIOD': ".", 'MINUS': "-", 'COMMA': ",", 'SPACE': " ",
+                'NUMPAD_0': "0", 'NUMPAD_1': "1", 'NUMPAD_2': "2", 'NUMPAD_3': "3", 'NUMPAD_4': "4",
+                'NUMPAD_5': "5", 'NUMPAD_6': "6", 'NUMPAD_7': "7", 'NUMPAD_8': "8", 'NUMPAD_9': "9",
+                'NUMPAD_PERIOD': ".", 'NUMPAD_MINUS': "-", 'R': "r"}
+        if event.type in keys and not (event.type == 'SPACE' and not self._typed):
+            self._typed += keys[event.type]
+            self._status(context)
+            return {'RUNNING_MODAL'}
+        if event.type == 'BACK_SPACE':
+            self._typed = self._typed[:-1]
+            self._status(context)
+            return {'RUNNING_MODAL'}
+        if event.type in {'RET', 'NUMPAD_ENTER', 'SPACE', 'RIGHTMOUSE'}:
+            if self._typed:
+                text, self._typed = self._typed, ""
+                try:
+                    if self._stage < 2:
+                        last = self.pivot if self._stage == 1 else None
+                        self._point(context, _parse_point(text, last))
+                    else:
+                        self.scale = float(text.replace(",", "."))
+                        self._live(context)
+                        self._status(context)
+                except ValueError as e:
+                    self.report({'WARNING'}, f"Rotational Scale: {e}")
+                    self._status(context)
+                return {'RUNNING_MODAL'}
+            if self._stage == 2:
+                self._live(context)
+                self._end(context)
+                self.report({'INFO'}, f"Rotational Scale: {len(self._orig)} object(s), angles x {self.scale:.4g}")
+                return {'FINISHED'}
+            return {'RUNNING_MODAL'}
+        return {'RUNNING_MODAL'}
 
     def execute(self, context):
         from .curves import is_sc_curve

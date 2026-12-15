@@ -6081,8 +6081,19 @@ def t_rotational_scale():
     ang2, _P = state(W2)
     e2 = off(W1, W2, 5 / 6)
     ok = ok and r2 == {'FINISHED'} and ang2 == [-50, 50] and e2 < 1.0
+    win = bpy.context.window_manager.windows[0]           # the interactive start: refused in perspective (Alias)
+    area = max([a for a in win.screen.areas if a.type == 'VIEW_3D'], key=lambda a: a.width * a.height)
+    r3 = area.spaces.active.region_3d
+    was = r3.view_perspective
+    r3.view_perspective = 'PERSP'
+    r3.update()
+    with bpy.context.temp_override(window=win, area=area, region=[g for g in area.regions if g.type == 'WINDOW'][0]):
+        r3i = bpy.ops.surfcore.rotational_scale('INVOKE_DEFAULT') if r3.is_perspective else None
+    r3.view_perspective = was
+    ok = ok and r3i == {'CANCELLED'} and np.allclose(np.array(ce.world(c)[2]), np.array(W2[2]))
     check("Rotational Scale: x 2 about Z, then 5 into 6 divisions (x 5/6); ends exact, heights kept, the curve on "
-          "its moved points", ok, f"{ang} {ang2} {e1:.5f} {e2:.5f}")
+          "its moved points; the interactive start refused in a perspective view (as Alias)", ok,
+          f"{ang} {ang2} {e1:.5f} {e2:.5f} {r3i}")
 
 
 def t_rotational_scale_alias():
