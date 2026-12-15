@@ -665,11 +665,132 @@ fn span_count(knots: &[f64], p: usize) -> usize {
 pub fn surface_offset(s: &NurbsSurface, distance: f64) -> Result<NurbsSurface, Error> {
     let su = (span_count(&s.knots_u, s.degree_u) * 2).max(2);
     let sv = (span_count(&s.knots_v, s.degree_v) * 2).max(2);
+    surface_offset_spans(s, distance, su, sv)
+}
+
+/// Offset surface within `tol` of the exact offset (checked between the fitted points): fitted on the basis' own
+/// knots (scaled to 0..1, degree at least 3), each span split in 1, 2, 4 ... until it fits or a direction has 96
+/// spans. Returns the surface (on 0..1 x 0..1, the basis' parameters scaled) and the largest deviation found.
+pub fn surface_offset_tol(s: &NurbsSurface, distance: f64, tol: f64) -> Result<(NurbsSurface, f64), Error> {
+    let (u0, u1) = s.domain_u();
+    let (v0, v1) = s.domain_v();
+    let breaks = |k: &[f64], p: usize, a: f64, b: f64| -> Vec<f64> {
+        let mut v: Vec<f64> = k[p..k.len() - p].iter().map(|x| ((x - a) / (b - a)).clamp(0.0, 1.0)).collect();
+        v.dedup_by(|x, y| (*x - *y).abs() < 1e-12);
+        if v.len() < 2 {
+            v = vec![0.0, 1.0];
+        }
+        v
+    };
+    let (bu, bv) = (breaks(&s.knots_u, s.degree_u, u0, u1), breaks(&s.knots_v, s.degree_v, v0, v1));
+    let (du, dv) = (s.degree_u.max(3), s.degree_v.max(3));
+    let split = |b: &[f64], k: usize| -> Vec<f64> {
+        let mut out = vec![b[0]];
+        for w in b.windows(2) {
+            for j in 1..=k {
+                out.push(w[0] + (w[1] - w[0]) * j as f64 / k as f64);
+            }
+        }
+        out
+    };
+    let knots_of = |br: &[f64], p: usize| -> Vec<f64> {
+        let mut k = vec![0.0; p + 1];
+        k.extend(br[1..br.len() - 1].iter().copied());
+        k.extend(vec![1.0; p + 1]);
+        k
+    };
+    // samples: degree + 2 (at least 4) in each span plus the ends; checks: the middles between them
+    let samples = |br: &[f64], per: usize| -> Vec<f64> {
+        let mut t = vec![br[0]];
+        for w in br.windows(2) {
+            for j in 1..=per {
+                t.push(w[0] + (w[1] - w[0]) * j as f64 / per as f64);
+            }
+        }
+        t
+    };
+    let exact = |a: f64, b: f64| -> Option<Vec3> {
+        let d = s.derivatives(u0 + (u1 - u0) * a, v0 + (v1 - v0) * b, 1);
+        d[1][0].cross(d[0][1]).normalized(1e-300).map(|nn| d[0][0] + nn * distance)
+    };
+    let mut k = 1usize;
+    loop {
+        let (ru, rv) = (split(&bu, k), split(&bv, k));
+        let (tu, tv) = (samples(&ru, (du + 2).max(4)), samples(&rv, (dv + 2).max(4)));
+        if tu.len() * tv.len() > 250_000 {
+            // too many spans (or too high a degree) for a fit on its knots: 32 uniform spans each way
+            let f = surface_offset_spans_n(s, distance, 32, 32, 4)?;
+            let mut dev = 0.0f64;
+            for i in 0..64 {
+                for j in 0..64 {
+                    let (a, b) = ((i as f64 + 0.5) / 64.0, (j as f64 + 0.5) / 64.0);
+                    if let Some(q) = exact(a, b) {
+                        dev = dev.max(f.point(a, b).distance(q));
+                    }
+                }
+            }
+            return Ok((f, dev));
+        }
+        let mut grid = Vec::with_capacity(tu.len() * tv.len());
+        for &a in &tu {
+            for &b in &tv {
+                // a degenerate point (no normal): its neighbour's offset direction is not known; keep the point
+                grid.push(exact(a, b).unwrap_or_else(|| s.point(u0 + (u1 - u0) * a, v0 + (v1 - v0) * b)));
+            }
+        }
+        let (ku, kv) = (knots_of(&ru, du), knots_of(&rv, dv));
+        let f = fit_surface_knots(&grid, tu.len(), tv.len(), du, dv, ku, kv, &tu, &tv)?;
+        let mut dev = 0.0f64;
+        for w in tu.windows(2) {
+            for z in tv.windows(2) {
+                let (a, b) = ((w[0] + w[1]) / 2.0, (z[0] + z[1]) / 2.0);
+                if let Some(q) = exact(a, b) {
+                    dev = dev.max(f.point(a, b).distance(q));
+                }
+            }
+        }
+        let next = k * 2;
+        if !dev.is_finite() || dev <= tol || (bu.len() - 1) * next > 96 || (bv.len() - 1) * next > 96 {
+            return Ok((f, dev));
+        }
+        k = next;
+    }
+}
+
+/// A surface through a grid of points (row-major, `rows` along u) at parameters tu x tv, on the given knots.
+#[allow(clippy::too_many_arguments)]
+pub fn fit_surface_knots(grid: &[Vec3], rows: usize, cols: usize, du: usize, dv: usize, ku: Vec<f64>, kv: Vec<f64>, tu: &[f64], tv: &[f64]) -> Result<NurbsSurface, Error> {
+    let mut mid: Vec<Vec<Vec3>> = Vec::with_capacity(rows);
+    for i in 0..rows {
+        mid.push(fit_curve_knots(&grid[i * cols..(i + 1) * cols], dv, kv.clone(), tv)?.points);
+    }
+    let nv = mid[0].len();
+    let mut out: Vec<Vec<Vec3>> = Vec::with_capacity(nv);
+    for k in 0..nv {
+        let col: Vec<Vec3> = (0..rows).map(|i| mid[i][k]).collect();
+        out.push(fit_curve_knots(&col, du, ku.clone(), tu)?.points);
+    }
+    let nu = out[0].len();
+    let mut pts = Vec::with_capacity(nu * nv);
+    for i in 0..nu {
+        for k in 0..nv {
+            pts.push(out[k][i]);
+        }
+    }
+    NurbsSurface::new(du, dv, ku, kv, nu, nv, pts, None)
+}
+
+fn surface_offset_spans(s: &NurbsSurface, distance: f64, su: usize, sv: usize) -> Result<NurbsSurface, Error> {
+    surface_offset_spans_n(s, distance, su, sv, 10)
+}
+
+/// The offset fitted to `per` + 8 / span samples each way.
+fn surface_offset_spans_n(s: &NurbsSurface, distance: f64, su: usize, sv: usize, per: usize) -> Result<NurbsSurface, Error> {
     let du = s.degree_u.max(3);
     let dv = s.degree_v.max(3);
     let (u0, u1) = s.domain_u();
     let (v0, v1) = s.domain_v();
-    let (m, n) = (10 * su + 8, 10 * sv + 8);
+    let (m, n) = (per * su + 8, per * sv + 8);
     let mut grid = Vec::with_capacity(m * n);
     for i in 0..m {
         for j in 0..n {

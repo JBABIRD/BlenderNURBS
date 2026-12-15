@@ -3008,9 +3008,10 @@ def t_iges_conic_import():
 
 def t_iges_analytic_import():
     """IGES 118 ruled surfaces, 108 planes, IGES 5.3 B-rep faces on analytic surfaces (190 - 198) and STEP spheres
-    and tori are imported as exact NURBS (v0.400.0). surfcore/tests/data_ruled.igs, data_analytic.igs (written by
-    dev/make_iges_ruled.py / make_iges_analytic.py) and data_sphere.stp; each face's displayed area against the
-    exact one (caps and full cylinders: their loops closed across the seam)."""
+    and tori are imported as exact NURBS (v0.400.0); STEP swept and offset surfaces and colours (v0.401.0).
+    surfcore/tests/data_ruled.igs, data_analytic.igs (written by dev/make_iges_ruled.py / make_iges_analytic.py),
+    data_sphere.stp and data_swept.stp; each face's displayed area against the exact one (caps and full cylinders:
+    their loops closed across the seam)."""
     base = os.path.join(os.path.expanduser("~"), "Documents", "surfcore", "surfcore", "tests")
     colls = {c.name for c in bpy.data.collections}
     seen = {o.name for o in bpy.data.objects}
@@ -3019,10 +3020,13 @@ def t_iges_analytic_import():
     want = {"RULED1": None, "RULED2": None, "RULEDARC": math.pi / 2 * 30 * 40, "PLANEB": math.pi * 100, "PLANET": 400.0,
             "SPHERE": cap, "CYL": math.pi * 10 * 20, "CONE": 0.25 * math.pi * (20 + 10 * t20) * 10 / math.cos(math.radians(20)),
             "TORUS": math.pi / 2 * 5 * (20 * math.pi / 2 + 5), "PLANE": 400.0,
-            "NORTH": cap, "SOUTH": cap, "BAND": 2 * math.pi * 10 * 20, "SEAMCYL": 2 * math.pi * 10 * 20}
+            "NORTH": cap, "SOUTH": cap, "BAND": 2 * math.pi * 10 * 20, "SEAMCYL": 2 * math.pi * 10 * 20,
+            "REVLINE": math.pi / 2 * 10 * 20, "FRUSTUM": math.pi * 30 * 200 ** 0.5, "EXTCIRC": math.pi * 5 * 10,
+            "OFFCYL": math.pi / 2 * 12 * 10, "OFFBS": 64.0}
     try:
         rs = [bpy.ops.surfcore.import_iges('EXEC_DEFAULT', filepath=os.path.join(base, f)) for f in ("data_ruled.igs", "data_analytic.igs")]
         rs.append(bpy.ops.surfcore.import_step('EXEC_DEFAULT', filepath=os.path.join(base, "data_sphere.stp")))
+        rs.append(bpy.ops.surfcore.import_step('EXEC_DEFAULT', filepath=os.path.join(base, "data_swept.stp")))
         new = [o for o in bpy.data.objects if o.name not in seen and "sc_surface" in o]
         got = {}
         for o in new:
@@ -3032,7 +3036,15 @@ def t_iges_analytic_import():
         bad = {n: (got.get(n), want[n]) for n in want
                if n not in got or (want[n] is not None and any(abs(a - want[n]) > 0.005 * want[n] for a in got[n]))}
         check("IGES 118 / 108 / 190 - 198 and STEP sphere / torus faces imported with their exact areas",
-              all(r == {'FINISHED'} for r in rs) and not bad and len(new) == 15, (rs, bad, len(new)))
+              all(r == {'FINISHED'} for r in rs) and not bad and len(new) == 20, (rs, bad, len(new)))
+        cols = {}
+        for o in new:
+            n = o.name.split(".")[0]
+            if n in ("REVLINE", "FRUSTUM", "EXTCIRC"):
+                ms = [m for m in root.display_child(o).data.materials if m]
+                cols[n] = tuple(round(x, 3) for x in ms[0].diffuse_color[:3]) if ms else None
+        check("STEP colours (STYLED_ITEM on a face, and on a surface model through its shell)",
+              cols == {"REVLINE": (1.0, 0.0, 0.0), "FRUSTUM": (0.0, 0.0, 1.0), "EXTCIRC": (0.0, 0.0, 1.0)}, cols)
         # the ruled surface between lines: (1 - v) L1(u) + v L2(u), its corner (100, 50, 0)
         r1 = [o for o in new if o.name.split(".")[0] == "RULED1"]
         corner = None

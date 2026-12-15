@@ -491,7 +491,7 @@ impl Model {
 fn analytic(m: &Model, sid: usize, loops3: &[(bool, Vec<Vec3>)], warnings: &mut Vec<String>) -> Option<NurbsSurface> {
     use crate::analytic::{bounded, Analytic};
     let (kind, a) = m.simple(sid)?;
-    let (o, x, y, z) = m.frame(a.get(1)?.r()?);
+    let (o, x, y, z) = if kind.starts_with("SURFACE_OF_") || kind == "OFFSET_SURFACE" { (Vec3::ZERO, Vec3::ZERO, Vec3::ZERO, Vec3::ZERO) } else { m.frame(a.get(1)?.r()?) };
     // semi-angles may be in degrees in files with degree plane-angle units
     let rad = |v: f64| if v.abs() > std::f64::consts::FRAC_PI_2 { v.to_radians() } else { v };
     let surf = match kind {
@@ -500,6 +500,51 @@ fn analytic(m: &Model, sid: usize, loops3: &[(bool, Vec<Vec3>)], warnings: &mut 
         "CONICAL_SURFACE" => Analytic::Cone { o, x, y, z, r: a.get(2)?.num(), semi: rad(a.get(3).map_or(0.0, |v| v.num())) },
         "SPHERICAL_SURFACE" => Analytic::Sphere { o, x, y, z, r: a.get(2)?.num() },
         "TOROIDAL_SURFACE" => Analytic::Torus { o, x, y, z, major: a.get(2)?.num(), minor: a.get(3)?.num() },
+        "OFFSET_SURFACE" => {
+            // the basis (B-spline or analytic, bounded by the same loops) offset along its normal, fitted to 0.01 mm
+            let b = a.get(1)?.r()?;
+            let d = a.get(2)?.num();
+            let is_bs = m.get(b).map_or(false, |r| r.iter().any(|(n, _)| n.starts_with("B_SPLINE_SURFACE")));
+            let basis = if is_bs {
+                match m.bspline_surface(b) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        warnings.push(format!("surface #{sid}: {e}"));
+                        return None;
+                    }
+                }
+            } else if matches!(m.simple(b), Some(("OFFSET_SURFACE", _))) {
+                warnings.push(format!("surface #{sid}: offset of an offset surface not supported"));
+                return None;
+            } else {
+                analytic(m, b, loops3, warnings)?
+            };
+            if !d.is_finite() {
+                warnings.push(format!("surface #{sid}: bad offset distance"));
+                return None;
+            }
+            return match crate::ops::surface_offset_tol(&basis, d, 0.01) {
+                Ok((s, dev)) => {
+                    if dev > 0.01 {
+                        warnings.push(format!("offset surface #{sid}: fitted within {dev:.3} (more than 0.01)"));
+                    }
+                    Some(s)
+                }
+                Err(e) => {
+                    warnings.push(format!("surface #{sid}: {e}"));
+                    None
+                }
+            };
+        }
+        "SURFACE_OF_REVOLUTION" | "SURFACE_OF_LINEAR_EXTRUSION" => {
+            return match swept(m, kind, a, loops3) {
+                Ok(s) => Some(s),
+                Err(e) => {
+                    warnings.push(format!("surface #{sid}: {e}"));
+                    None
+                }
+            };
+        }
         other => {
             warnings.push(format!("surface type {other} (#{sid}) not supported yet"));
             return None;
@@ -515,6 +560,240 @@ fn analytic(m: &Model, sid: usize, loops3: &[(bool, Vec<Vec3>)], warnings: &mut 
             None
         }
     }
+}
+
+/// A swept surface (SURFACE_OF_REVOLUTION, SURFACE_OF_LINEAR_EXTRUSION) bounded by the face's loops: revolution exact
+/// over the loops' angles, extrusion over their heights; unbounded or closed profiles (lines, circles, ellipses) cut
+/// to the loops too.
+fn swept(m: &Model, kind: &str, a: &[Val], loops3: &[(bool, Vec<Vec3>)]) -> Result<NurbsSurface, Error> {
+    use crate::analytic::{angle_range, frame, widen};
+    let all: Vec<Vec3> = loops3.iter().flat_map(|l| l.1.iter().copied()).filter(|p| p.x.is_finite() && p.y.is_finite() && p.z.is_finite()).collect();
+    if all.len() < 2 {
+        return Err(Error::Invalid("swept face without edges".into()));
+    }
+    let cid = at(a, 1).r().ok_or_else(|| Error::Invalid("swept surface without a curve".into()))?;
+    if kind == "SURFACE_OF_REVOLUTION" {
+        let ax = at(a, 2).r().and_then(|r| m.simple(r)).ok_or_else(|| Error::Invalid("no axis".into()))?.1;
+        let o = m.point(at(ax, 1).r().unwrap_or(0));
+        let zd = m.direction(at(ax, 2).r().unwrap_or(0));
+        let z = zd.normalized(1e-300).ok_or_else(|| Error::Invalid("no axis direction".into()))?;
+        // the profile's half-plane: x through its reference point
+        let cand = profile_ref(m, cid, 0).ok_or_else(|| Error::Invalid("profile curve not supported".into()))?;
+        let radial = |p: Vec3| (p - o) - z * (p - o).dot(z);
+        let rad = cand.into_iter().map(radial).max_by(|a, b| a.norm2().total_cmp(&b.norm2())).unwrap_or(Vec3::ZERO);
+        let (x, y, z) = frame(z, if rad.norm2() > 1e-18 { Some(rad) } else { None }).ok_or_else(|| Error::Invalid("no frame".into()))?;
+        // loop points turned into the profile's half-plane
+        let flat: Vec<Vec3> = all
+            .iter()
+            .map(|p| {
+                let d = *p - o;
+                let h = d.dot(z);
+                o + z * h + x * (d - z * h).norm2().sqrt()
+            })
+            .collect();
+        let prof = profile_curve(m, cid, &flat, None, 0)?;
+        let angles: Vec<f64> = all.iter().map(|p| ((*p - o).dot(y)).atan2((*p - o).dot(x))).collect();
+        let (t0, t1) = widen(angle_range(&angles));
+        crate::analytic::revolution(&prof, o, x, y, z, t0, t1)
+    } else {
+        let vr = at(a, 2).r().and_then(|r| m.simple(r)).ok_or_else(|| Error::Invalid("no extrusion vector".into()))?.1;
+        let d = m.direction(at(vr, 1).r().unwrap_or(0)).normalized(1e-300).ok_or_else(|| Error::Invalid("no extrusion direction".into()))?;
+        let prof = profile_curve(m, cid, &all, Some(d), 0)?;
+        // heights: loop points against the profile's spread along d (its hull)
+        let hp: Vec<f64> = all.iter().map(|p| p.dot(d)).collect();
+        let hc: Vec<f64> = prof.points.iter().map(|p| p.dot(d)).collect();
+        let mx = |v: &[f64]| v.iter().cloned().fold(f64::MIN, f64::max);
+        let mn = |v: &[f64]| v.iter().cloned().fold(f64::MAX, f64::min);
+        let (lo, hi) = (mn(&hp) - mx(&hc), mx(&hp) - mn(&hc));
+        let pad = (hi - lo).max(1e-6) * 0.02;
+        crate::analytic::extrusion(&prof, d, lo - pad, hi + pad)
+    }
+}
+
+/// Points of a profile curve (to place a revolution's half-plane through the one farthest from the axis).
+fn profile_ref(m: &Model, id: usize, depth: usize) -> Option<Vec<Vec3>> {
+    if depth > MAX_REF_DEPTH {
+        return None;
+    }
+    let id = m.curve3d(id);
+    if m.part(id, "B_SPLINE_CURVE").is_some() || m.simple(id).map_or(false, |r| r.0.starts_with("B_SPLINE_CURVE")) {
+        return m.bspline_curve(id).ok().map(|c| c.points);
+    }
+    let (kind, a) = m.simple(id)?;
+    match kind {
+        "LINE" => {
+            let p0 = m.point(at(a, 1).r()?);
+            let v = m.simple(at(a, 2).r()?)?.1;
+            Some(vec![p0, p0 + m.direction(at(v, 1).r()?)])
+        }
+        "CIRCLE" | "ELLIPSE" => {
+            let (o, x, y, _) = m.frame(at(a, 1).r()?);
+            let r = at(a, 2).num();
+            Some(vec![o + x * r, o - x * r, o + y * r, o - y * r])
+        }
+        "TRIMMED_CURVE" => profile_ref(m, at(a, 1).r()?, depth + 1),
+        _ => None,
+    }
+}
+
+/// A profile curve as NURBS. Lines, circles and ellipses are cut to the given points (seen along `along`, the
+/// extrusion direction, when given), with a 2 % margin; B-splines are kept whole.
+fn profile_curve(m: &Model, id: usize, pts: &[Vec3], along: Option<Vec3>, depth: usize) -> Result<NurbsCurve, Error> {
+    use crate::analytic::{angle_range, rational_arc, widen};
+    if depth > MAX_REF_DEPTH {
+        return Err(Error::Invalid("profile curve nested too deep".into()));
+    }
+    let id = m.curve3d(id);
+    if m.part(id, "B_SPLINE_CURVE").is_some() || m.simple(id).map_or(false, |r| r.0.starts_with("B_SPLINE_CURVE")) {
+        return m.bspline_curve(id);
+    }
+    let flat = |v: Vec3| along.map_or(v, |d| v - d * v.dot(d));
+    let (kind, a) = m.simple(id).ok_or_else(|| Error::Invalid(format!("profile curve #{id} not supported")))?;
+    match kind {
+        "LINE" => {
+            let p0 = m.point(at(a, 1).r().unwrap_or(0));
+            let v = at(a, 2).r().and_then(|r| m.simple(r)).map(|x| x.1).unwrap_or(&[]);
+            let dir = m.direction(at(v, 1).r().unwrap_or(0));
+            let df = flat(dir);
+            let dd = df.norm2();
+            if !(dd > 1e-24) {
+                return Err(Error::Invalid("profile line along the extrusion".into()));
+            }
+            let ts: Vec<f64> = pts.iter().map(|p| flat(*p - p0).dot(df) / dd).collect();
+            let (lo, hi) = (ts.iter().cloned().fold(f64::MAX, f64::min), ts.iter().cloned().fold(f64::MIN, f64::max));
+            let pad = (hi - lo).max(1e-9) * 0.02;
+            NurbsCurve::new(1, vec![0.0, 0.0, 1.0, 1.0], vec![p0 + dir * (lo - pad), p0 + dir * (hi + pad)], None)
+        }
+        "CIRCLE" | "ELLIPSE" => {
+            let (o, x, y, _) = m.frame(at(a, 1).r().unwrap_or(0));
+            let r1 = at(a, 2).num();
+            let r2 = if kind == "ELLIPSE" { at(a, 3).num() } else { r1 };
+            if !(r1.is_finite() && r2.is_finite() && r1 > 1e-12 && r2 > 1e-12) {
+                return Err(Error::Invalid("profile circle with a bad radius".into()));
+            }
+            // angles of the points seen along `along`: least squares in the flattened axes
+            let (fx, fy) = (flat(x) * r1, flat(y) * r2);
+            let (a11, a12, a22) = (fx.dot(fx), fx.dot(fy), fy.dot(fy));
+            let det = a11 * a22 - a12 * a12;
+            if !(det.abs() > 1e-18 * (a11 * a22).max(1e-300)) {
+                return Err(Error::Invalid("profile circle seen edge-on along the extrusion".into()));
+            }
+            let angles: Vec<f64> = pts
+                .iter()
+                .map(|p| {
+                    let q = flat(*p - o);
+                    let (b1, b2) = (q.dot(fx), q.dot(fy));
+                    let (c, s) = ((a22 * b1 - a12 * b2) / det, (a11 * b2 - a12 * b1) / det);
+                    s.atan2(c)
+                })
+                .collect();
+            let (t0, t1) = widen(angle_range(&angles));
+            let (kn, cs, w) = rational_arc(t0, t1);
+            let cvs: Vec<Vec3> = cs.iter().map(|&(c, s)| o + x * (r1 * c) + y * (r2 * s)).collect();
+            NurbsCurve::new(2, kn, cvs, Some(w))
+        }
+        "TRIMMED_CURVE" => profile_curve(m, at(a, 1).r().unwrap_or(0), pts, along, depth + 1),
+        other => Err(Error::Invalid(format!("profile curve {other} not supported"))),
+    }
+}
+
+/// Face colours from STYLED_ITEM / OVER_RIDING_STYLED_ITEM (surface styles: COLOUR_RGB or a pre-defined colour),
+/// given to faces directly or through their shell or solid (a face's own colour wins).
+fn styled_colours(m: &Model, ids: &[usize]) -> HashMap<usize, [f64; 3]> {
+    fn find(m: &Model, v: &Val, depth: usize, seen: &mut usize) -> Option<[f64; 3]> {
+        *seen += 1;
+        if depth > MAX_REF_DEPTH || *seen > 4096 {
+            return None;
+        }
+        match v {
+            Val::Ref(r) => {
+                for (name, args) in m.get(*r)?.iter() {
+                    match name.as_str() {
+                        "COLOUR_RGB" => {
+                            let c = [at(args, 1).num(), at(args, 2).num(), at(args, 3).num()];
+                            return c.iter().all(|x| x.is_finite()).then(|| c.map(|x| x.clamp(0.0, 1.0)));
+                        }
+                        "DRAUGHTING_PRE_DEFINED_COLOUR" => {
+                            let n = if let Some(Val::Str(s)) = args.first() { s.to_lowercase() } else { String::new() };
+                            return match n.as_str() {
+                                "red" => Some([1.0, 0.0, 0.0]),
+                                "green" => Some([0.0, 1.0, 0.0]),
+                                "blue" => Some([0.0, 0.0, 1.0]),
+                                "yellow" => Some([1.0, 1.0, 0.0]),
+                                "magenta" => Some([1.0, 0.0, 1.0]),
+                                "cyan" => Some([0.0, 1.0, 1.0]),
+                                "black" => Some([0.0, 0.0, 0.0]),
+                                "white" => Some([1.0, 1.0, 1.0]),
+                                _ => None,
+                            };
+                        }
+                        "CURVE_STYLE" | "POINT_STYLE" | "TEXT_STYLE" => return None,
+                        _ => {}
+                    }
+                    for a in args.iter() {
+                        if let Some(c) = find(m, a, depth + 1, seen) {
+                            return Some(c);
+                        }
+                    }
+                }
+                None
+            }
+            Val::List(l) | Val::Typed(_, l) => l.iter().find_map(|x| find(m, x, depth + 1, seen)),
+            _ => None,
+        }
+    }
+    let mut item_col: HashMap<usize, [f64; 3]> = HashMap::new();
+    for &id in ids {
+        let Some(rec) = m.get(id) else { continue };
+        for (name, a) in rec.iter() {
+            if name == "STYLED_ITEM" || name == "OVER_RIDING_STYLED_ITEM" {
+                let (Some(styles), Some(item)) = (a.get(1), a.get(2).and_then(|v| v.r())) else { continue };
+                let mut seen = 0;
+                if let Some(c) = find(m, styles, 0, &mut seen) {
+                    if name == "OVER_RIDING_STYLED_ITEM" || !item_col.contains_key(&item) {
+                        item_col.insert(item, c);
+                    }
+                }
+            }
+        }
+    }
+    if item_col.is_empty() {
+        return item_col;
+    }
+    // solids -> shells -> faces
+    let mut out: HashMap<usize, [f64; 3]> = HashMap::new();
+    let mut shell_col: HashMap<usize, [f64; 3]> = HashMap::new();
+    for &id in ids {
+        let Some((kind, a)) = m.simple(id) else { continue };
+        let shells: Vec<usize> = match kind {
+            "MANIFOLD_SOLID_BREP" => a.get(1).and_then(|v| v.r()).into_iter().collect(),
+            "BREP_WITH_VOIDS" => a.get(1).and_then(|v| v.r()).into_iter().chain(a.get(2).map(|v| v.list()).unwrap_or(&[]).iter().filter_map(|v| v.r())).collect(),
+            "SHELL_BASED_SURFACE_MODEL" => a.get(1).map(|v| v.list()).unwrap_or(&[]).iter().filter_map(|v| v.r()).collect(),
+            _ => continue,
+        };
+        if let Some(&c) = item_col.get(&id) {
+            for s in shells {
+                shell_col.entry(s).or_insert(c);
+            }
+        }
+    }
+    for &id in ids {
+        let Some((kind, a)) = m.simple(id) else { continue };
+        if kind == "CLOSED_SHELL" || kind == "OPEN_SHELL" {
+            let c = item_col.get(&id).or_else(|| shell_col.get(&id)).copied();
+            if let Some(c) = c {
+                for f in a.get(1).map(|v| v.list()).unwrap_or(&[]).iter().filter_map(|v| v.r()) {
+                    out.insert(f, c);
+                }
+            }
+        }
+    }
+    for (&item, &c) in &item_col {
+        if matches!(m.simple(item), Some(("ADVANCED_FACE", _))) {
+            out.insert(item, c);
+        }
+    }
+    out
 }
 
 fn polygon_area(l: &[(f64, f64)]) -> f64 {
@@ -566,6 +845,7 @@ pub fn read_step(text: &str) -> Result<IgesModel, Error> {
     }
     let mut ids: Vec<usize> = m.rec.keys().copied().collect();
     ids.sort();
+    let colours = styled_colours(&m, &ids);
     let mut faces = Vec::new();
     let mut used_curves = std::collections::HashSet::new();
     for &id in &ids {
@@ -596,7 +876,11 @@ pub fn read_step(text: &str) -> Result<IgesModel, Error> {
                     }
                 }
             }
-            let pts = m.loop_points(lp, &mut warnings);
+            let mut pts = m.loop_points(lp, &mut warnings);
+            // in the surface's own sense: the bound's orientation and the face's sense
+            if !ba.get(2).map_or(true, |v| v.flag()) ^ !a.get(3).map_or(true, |v| v.flag()) {
+                pts.reverse();
+            }
             if pts.len() >= 3 {
                 loops3.push((bk == "FACE_OUTER_BOUND", pts));
             }
@@ -642,7 +926,8 @@ pub fn read_step(text: &str) -> Result<IgesModel, Error> {
         let mut ordered = vec![outer];
         ordered.extend(loops.into_iter().map(|l| l.1));
         let ordered = if is_bspline { ordered } else { crate::analytic::seam_loops(&surface, ordered) };
-        faces.push(ImportedFace { label, surface, loops: ordered, natural: false, color: None, meta: Default::default() });
+        let color = colours.get(&id).copied();
+        faces.push(ImportedFace { label, surface, loops: ordered, natural: false, color, meta: Default::default() });
     }
     // free curves: B-splines not used by any edge, and not part of surfaces' pcurves
     let mut curves = Vec::new();

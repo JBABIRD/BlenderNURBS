@@ -83,7 +83,7 @@ pub fn angle_range(angles: &[f64]) -> (f64, f64, bool) {
 }
 
 /// The angle range widened by 2 % on each side (not past the full turn).
-fn widen(r: (f64, f64, bool)) -> (f64, f64) {
+pub fn widen(r: (f64, f64, bool)) -> (f64, f64) {
     if r.2 {
         return (r.0, r.1);
     }
@@ -246,8 +246,9 @@ fn closed_in(s: &NurbsSurface, dir: usize) -> bool {
 
 /// Trim loops on a surface that closes on itself (a full turn): loops projected onto it jump across the seam.
 /// Loops going round it no time are unwrapped and moved into the domain (seam edges land on one side). Loops going
-/// round once are cut at the seam: one running +u (the face above it) and one running -u above it make one band
-/// loop; a single one is closed along the far edge (a cap to the pole). The outer loop stays first.
+/// round once are cut at the seam and paired from the lowest up, each pair one band loop; with an odd number, the
+/// one next to a pole (a degenerate edge) is a cap closed along it (without a pole: the side its direction
+/// says). The outer loop stays first.
 pub fn seam_loops(s: &NurbsSurface, loops: Vec<Vec<(f64, f64)>>) -> Vec<Vec<(f64, f64)>> {
     let mut loops = loops;
     for dir in 0..2 {
@@ -348,30 +349,46 @@ fn seam_loops_u(s: &NurbsSurface, loops: Vec<Vec<(f64, f64)>>, dir: usize) -> Ve
         return plain.into_iter().map(|l| l.into_iter().map(sw).collect()).collect();
     }
     let mean_v = |l: &Vec<(f64, f64)>| l.iter().map(|p| p.1).sum::<f64>() / l.len().max(1) as f64;
-    ups.sort_by(|a, b| mean_v(a).total_cmp(&mean_v(b)));
-    downs.sort_by(|a, b| mean_v(a).total_cmp(&mean_v(b)));
+    // all loops going round, lowest first, each as running +u (flag: it ran -u in the file)
+    let mut all: Vec<(Vec<(f64, f64)>, bool)> = ups.into_iter().map(|l| (l, false)).collect();
+    all.extend(downs.into_iter().map(|l| (l, true)));
+    all.sort_by(|a, b| mean_v(&a.0).total_cmp(&mean_v(&b.0)));
+    let as_up = |(l, down): (Vec<(f64, f64)>, bool)| -> Vec<(f64, f64)> {
+        if down {
+            l.into_iter().rev().collect()
+        } else {
+            l
+        }
+    };
+    // a degenerate edge (a pole) at v0 or v1
+    let pole = |v: f64| {
+        let p = |u: f64| if dir == 0 { s.point(u, v) } else { s.point(v, u) };
+        let a = p(u0);
+        let size = s.points.iter().fold(0.0f64, |m, q| m.max(q.x.abs()).max(q.y.abs()).max(q.z.abs())).max(1e-9);
+        (1..=8).all(|k| p(u0 + w * k as f64 / 8.0).distance(a) < 1e-9 * size)
+    };
+    let (pole0, pole1) = (pole(v0), pole(v1));
     let mut wrapped: Vec<Vec<(f64, f64)>> = Vec::new();
-    let mut downs_left: Vec<Option<Vec<(f64, f64)>>> = downs.into_iter().map(Some).collect();
-    for up in ups {
-        let vu = mean_v(&up);
-        // the nearest down loop above it
-        let pick = downs_left
-            .iter()
-            .enumerate()
-            .filter_map(|(k, d)| d.as_ref().map(|d| (k, mean_v(d))))
-            .filter(|&(_, vd)| vd > vu)
-            .min_by(|a, b| a.1.total_cmp(&b.1))
-            .map(|x| x.0);
-        let mut poly = up;
-        match pick {
-            Some(k) => poly.extend(downs_left[k].take().unwrap()),
-            None => poly.extend([(u1, v1), (u0, v1)]),
+    let mut rest: Vec<(Vec<(f64, f64)>, bool)> = all;
+    if rest.len() % 2 == 1 {
+        // one cap: next to the pole, else the side its direction says (the face on its left)
+        let take_low = if pole0 != pole1 { pole0 } else { rest[0].1 };
+        let cap = if take_low { rest.remove(0) } else { rest.pop().unwrap() };
+        let mut poly = as_up(cap);
+        if take_low {
+            // the face below it: run -u along the loop, then along v0
+            poly.reverse();
+            poly.extend([(u0, v0), (u1, v0)]);
+        } else {
+            poly.extend([(u1, v1), (u0, v1)]);
         }
         wrapped.push(poly);
     }
-    for d in downs_left.into_iter().flatten() {
-        let mut poly = d;
-        poly.extend([(u0, v0), (u1, v0)]);
+    // the others two by two: a band between each pair
+    let mut it = rest.into_iter();
+    while let (Some(lo), Some(hi)) = (it.next(), it.next()) {
+        let mut poly = as_up(lo);
+        poly.extend(as_up(hi).into_iter().rev());
         wrapped.push(poly);
     }
     // outer first: the wrapped loops replace the outer loop when it was one of them
@@ -384,4 +401,43 @@ fn seam_loops_u(s: &NurbsSurface, loops: Vec<Vec<(f64, f64)>>, dir: usize) -> Ve
         out.extend(wrapped);
     }
     out.into_iter().map(|l| l.into_iter().map(sw).collect()).collect()
+}
+
+/// Surface of revolution: `profile` turned about the axis through o along z, from angle t0 to t1 measured from x
+/// (u: the angle, exact rational arcs; v: the profile).
+pub fn revolution(profile: &crate::curve::NurbsCurve, o: Vec3, x: Vec3, y: Vec3, z: Vec3, t0: f64, t1: f64) -> Result<NurbsSurface, Error> {
+    let _ = y;
+    let (ku, cs, wu) = rational_arc(t0, t1);
+    let nv = profile.points.len();
+    let mut pts = Vec::with_capacity(cs.len() * nv);
+    let mut ww = Vec::with_capacity(cs.len() * nv);
+    for (i, &(c, s)) in cs.iter().enumerate() {
+        for (j, &q) in profile.points.iter().enumerate() {
+            let d = q - o;
+            let h = d.dot(z);
+            let r = d - z * h;
+            // r turned by the arc's angle about z (r measured from x: the arc's angles are relative to x)
+            let rx = r.dot(x);
+            let ry = r.dot(z.cross(x));
+            let (cx, cy) = (rx * c - ry * s, rx * s + ry * c);
+            pts.push(o + z * h + x * cx + z.cross(x) * cy);
+            ww.push(wu[i] * profile.weights.as_ref().map_or(1.0, |w| w[j]));
+        }
+    }
+    NurbsSurface::new(2, profile.degree, ku, profile.knots.clone(), cs.len(), nv, pts, Some(ww))
+}
+
+/// Surface of linear extrusion: `profile` moved along the unit direction d from h0 to h1 (u: the profile, v: d).
+pub fn extrusion(profile: &crate::curve::NurbsCurve, d: Vec3, h0: f64, h1: f64) -> Result<NurbsSurface, Error> {
+    let n = profile.points.len();
+    let mut pts = Vec::with_capacity(2 * n);
+    let mut ww = Vec::with_capacity(2 * n);
+    for (i, &q) in profile.points.iter().enumerate() {
+        let w = profile.weights.as_ref().map_or(1.0, |w| w[i]);
+        pts.push(q + d * h0);
+        pts.push(q + d * h1);
+        ww.extend([w, w]);
+    }
+    let rational = profile.weights.is_some();
+    NurbsSurface::new(profile.degree, 1, profile.knots.clone(), vec![0.0, 0.0, 1.0, 1.0], n, 2, pts, if rational { Some(ww) } else { None })
 }

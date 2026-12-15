@@ -202,3 +202,68 @@ fn cap_loop(s: &surfcore::surface::NurbsSurface, l: &[(f64, f64)], z: f64, north
     let band = (u1 - u0) * (pole - vc).abs();
     assert!((a - band).abs() < 1e-3 * band, "loop area {a}, band {band}");
 }
+
+#[test]
+fn step_swept_and_colours() {
+    // data_swept.stp: a line turned about z (quarter cylinder), a B-spline line turned a full turn (a frustum band),
+    // a circle moved along z (half cylinder); colours on a face and through a surface model's shell
+    let m = surfcore::step_read::read_step(include_str!("data_swept.stp")).unwrap();
+    assert!(m.warnings.is_empty(), "{:?}", m.warnings);
+    assert_eq!(m.faces.len(), 5);
+    let face = |n: &str| m.faces.iter().find(|f| f.label == n).unwrap_or_else(|| panic!("{n} missing"));
+    let near = |n: &str, eq: &dyn Fn(Vec3) -> f64, tol: f64| {
+        let s = &face(n).surface;
+        let ((u0, u1), (v0, v1)) = (s.domain_u(), s.domain_v());
+        let mut worst = 0.0f64;
+        for i in 0..=40 {
+            for j in 0..=40 {
+                worst = worst.max(eq(s.point(u0 + (u1 - u0) * i as f64 / 40.0, v0 + (v1 - v0) * j as f64 / 40.0)));
+            }
+        }
+        assert!(worst < tol, "{n}: {worst}");
+        for &(u, v) in &face(n).loops[0] {
+            assert!(eq(s.point(u, v)) < tol);
+        }
+    };
+    // offset surfaces: fitted within 0.01
+    near("OFFCYL", &|p| (p.x.hypot(p.y - 100.0) - 12.0).abs(), 0.01);
+    near("OFFBS", &|p| (p.z - 5.0).abs(), 1e-9);
+    let on = |n: &str, eq: &dyn Fn(Vec3) -> f64| {
+        let f = face(n);
+        let s = &f.surface;
+        let ((u0, u1), (v0, v1)) = (s.domain_u(), s.domain_v());
+        for i in 0..=12 {
+            for j in 0..=12 {
+                let q = s.point(u0 + (u1 - u0) * i as f64 / 12.0, v0 + (v1 - v0) * j as f64 / 12.0);
+                assert!(eq(q) < 1e-9, "{n} off: {q:?}");
+            }
+        }
+        // the loop's area in the model: the displayed face (fan of the loop over the surface is not needed: the
+        // loop's points lie on the surface's edges)
+        assert!(f.loops[0].len() >= 8, "{n}");
+    };
+    on("REVLINE", &|p| (p.x.hypot(p.y) - 10.0).abs());
+    on("FRUSTUM", &|p| ((p.x - 40.0).hypot(p.y) - (10.0 + p.z)).abs());
+    on("EXTCIRC", &|p| (p.x.hypot(p.y - 50.0) - 5.0).abs());
+    // the quarter cylinder is a quarter, not the full turn
+    let s = &face("REVLINE").surface;
+    let a = s.point(s.domain_u().0, s.domain_v().0);
+    let b = s.point(s.domain_u().1, s.domain_v().0);
+    assert!(a.y < 0.0 && a.y > -1.0 && b.x < 0.0 && b.x > -1.0, "{a:?} {b:?}");
+    // the frustum band: one loop round the whole patch between its two circles (z 0 and 10)
+    let f = face("FRUSTUM");
+    assert_eq!(f.loops.len(), 1);
+    let zs: Vec<f64> = f.loops[0].iter().map(|&(u, v)| f.surface.point(u, v).z).collect();
+    assert!(zs.iter().all(|z| *z > -1e-6 && *z < 10.0 + 1e-6));
+    assert!(zs.iter().filter(|z| z.abs() < 1e-6).count() >= 8 && zs.iter().filter(|z| (*z - 10.0).abs() < 1e-6).count() >= 8);
+    let l = &f.loops[0];
+    let mut area = 0.0;
+    for k in 0..l.len() {
+        let (p, q) = (l[k], l[(k + 1) % l.len()]);
+        area += p.0 * q.1 - q.0 * p.1;
+    }
+    assert!(area > 0.0, "counter-clockwise");
+    assert_eq!(face("REVLINE").color, Some([1.0, 0.0, 0.0]));
+    assert_eq!(face("FRUSTUM").color, Some([0.0, 0.0, 1.0]));
+    assert_eq!(face("EXTCIRC").color, Some([0.0, 0.0, 1.0]));
+}
