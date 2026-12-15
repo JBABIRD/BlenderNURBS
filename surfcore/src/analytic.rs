@@ -228,7 +228,7 @@ pub fn bounded(a: &Analytic, loops: &[Vec<Vec3>]) -> Result<NurbsSurface, Error>
 }
 
 /// Whether the surface closes on itself in u (`dir` 0) or v (1): its two opposite edges coincide.
-fn closed_in(s: &NurbsSurface, dir: usize) -> bool {
+pub(crate) fn closed_in(s: &NurbsSurface, dir: usize) -> bool {
     let ((u0, u1), (v0, v1)) = (s.domain_u(), s.domain_v());
     let size = s.points.iter().fold(0.0f64, |m, p| m.max(p.x.abs()).max(p.y.abs()).max(p.z.abs())).max(1e-9);
     (0..=6).all(|k| {
@@ -267,6 +267,18 @@ fn seam_loops_u(s: &NurbsSurface, loops: Vec<Vec<(f64, f64)>>, dir: usize) -> Ve
     if !(w > 0.0) {
         return loops;
     }
+    // a degenerate edge (a pole) at v0 or v1
+    let pole = |v: f64| {
+        let p = |u: f64| if dir == 0 { s.point(u, v) } else { s.point(v, u) };
+        let a = p(u0);
+        let size = s.points.iter().fold(0.0f64, |m, q| m.max(q.x.abs()).max(q.y.abs()).max(q.z.abs())).max(1e-9);
+        (1..=8).all(|k| p(u0 + w * k as f64 / 8.0).distance(a) < 1e-9 * size)
+    };
+    let (pole0, pole1) = (pole(v0), pole(v1));
+    let on_pole = |a: (f64, f64), b: (f64, f64)| {
+        let e = 1e-9 * (v1 - v0).abs().max(1e-300);
+        (pole0 && (a.1 - v0).abs() <= e && (b.1 - v0).abs() <= e) || (pole1 && (a.1 - v1).abs() <= e && (b.1 - v1).abs() <= e)
+    };
     let mut plain: Vec<Vec<(f64, f64)>> = Vec::new();
     let mut ups: Vec<Vec<(f64, f64)>> = Vec::new();
     let mut downs: Vec<Vec<(f64, f64)>> = Vec::new();
@@ -277,25 +289,51 @@ fn seam_loops_u(s: &NurbsSurface, loops: Vec<Vec<(f64, f64)>>, dir: usize) -> Ve
             plain.push(l);
             continue;
         }
-        // unwrap, the closing step included
+        // unwrap, the closing step included (a step along a pole is a real step across the domain, not a wrap:
+        // a sphere face's loop runs up the seam on one side, across the pole and down the other side)
         let mut un = vec![l[0]];
         let mut shift = 0.0;
         for k in 1..=l.len() {
             let (a, b) = (l[k - 1], l[k % l.len()]);
             let du = b.0 - a.0;
-            if du > w / 2.0 {
-                shift -= w;
-            } else if du < -w / 2.0 {
-                shift += w;
+            if !on_pole(a, b) {
+                if du > w / 2.0 {
+                    shift -= w;
+                } else if du < -w / 2.0 {
+                    shift += w;
+                }
             }
             un.push((b.0 + shift, b.1));
         }
         let turns = ((un[un.len() - 1].0 - un[0].0) / w).round() as i64;
         if turns == 0 {
             un.pop();
+            // a loop across the seam: cut into its parts on each turn of the domain, each moved into it (the
+            // trimmed display fills even-odd, so the parts are separate loops); before, the loop was moved and
+            // clamped into the domain, which flattened the part beyond the seam
             let (lo, hi) = un.iter().fold((f64::MAX, f64::MIN), |m, p| (m.0.min(p.0), m.1.max(p.0)));
-            let k = (((lo + hi) / 2.0 - u0) / w).floor();
-            plain.push(un.into_iter().map(|p| ((p.0 - k * w).clamp(u0, u1), p.1)).collect());
+            let eps = 1e-9 * w;
+            let (k0, k1) = (((lo + eps - u0) / w).floor() as i64, ((hi - eps - u0) / w).floor() as i64);
+            if k0 == k1 {
+                let k = k0 as f64;
+                plain.push(un.into_iter().map(|p| ((p.0 - k * w).clamp(u0, u1), p.1)).collect());
+            } else {
+                let mut parts = 0;
+                // (slivers just past the seam, from points a hair across it, are dropped)
+                let least = (1e-9 * w * (v1 - v0).abs()).max(1e-6 * poly_area(&un).abs());
+                for k in k0..=k1 {
+                    let a = u0 + k as f64 * w;
+                    let part = clip_band(&un, a, a + w);
+                    if part.len() >= 3 && poly_area(&part).abs() > least {
+                        plain.push(part.into_iter().map(|p| ((p.0 - k as f64 * w).clamp(u0, u1), p.1)).collect());
+                        parts += 1;
+                    }
+                }
+                if parts == 0 {
+                    let k = (((lo + hi) / 2.0 - u0) / w).floor();
+                    plain.push(un.into_iter().map(|p| ((p.0 - k * w).clamp(u0, u1), p.1)).collect());
+                }
+            }
             continue;
         }
         if turns.abs() != 1 {
@@ -360,14 +398,6 @@ fn seam_loops_u(s: &NurbsSurface, loops: Vec<Vec<(f64, f64)>>, dir: usize) -> Ve
             l
         }
     };
-    // a degenerate edge (a pole) at v0 or v1
-    let pole = |v: f64| {
-        let p = |u: f64| if dir == 0 { s.point(u, v) } else { s.point(v, u) };
-        let a = p(u0);
-        let size = s.points.iter().fold(0.0f64, |m, q| m.max(q.x.abs()).max(q.y.abs()).max(q.z.abs())).max(1e-9);
-        (1..=8).all(|k| p(u0 + w * k as f64 / 8.0).distance(a) < 1e-9 * size)
-    };
-    let (pole0, pole1) = (pole(v0), pole(v1));
     let mut wrapped: Vec<Vec<(f64, f64)>> = Vec::new();
     let mut rest: Vec<(Vec<(f64, f64)>, bool)> = all;
     if rest.len() % 2 == 1 {
@@ -401,6 +431,38 @@ fn seam_loops_u(s: &NurbsSurface, loops: Vec<Vec<(f64, f64)>>, dir: usize) -> Ve
         out.extend(wrapped);
     }
     out.into_iter().map(|l| l.into_iter().map(sw).collect()).collect()
+}
+
+/// Signed area of a closed polygon (shoelace).
+fn poly_area(p: &[(f64, f64)]) -> f64 {
+    let n = p.len();
+    (0..n).map(|k| p[k].0 * p[(k + 1) % n].1 - p[(k + 1) % n].0 * p[k].1).sum::<f64>() / 2.0
+}
+
+/// The part of a closed polygon with a <= x <= b (Sutherland-Hodgman against the two lines; a concave polygon
+/// cut into several pieces comes out as one loop joined along the lines, which an even-odd fill reads right).
+fn clip_band(p: &[(f64, f64)], a: f64, b: f64) -> Vec<(f64, f64)> {
+    fn clip(p: &[(f64, f64)], keep: impl Fn(f64) -> bool, x: f64) -> Vec<(f64, f64)> {
+        let mut out = Vec::new();
+        let n = p.len();
+        for k in 0..n {
+            let (c, d) = (p[k], p[(k + 1) % n]);
+            let (ic, id) = (keep(c.0), keep(d.0));
+            if ic {
+                out.push(c);
+            }
+            if ic != id {
+                let t = (x - c.0) / (d.0 - c.0);
+                out.push((x, c.1 + t * (d.1 - c.1)));
+            }
+        }
+        out
+    }
+    let p = clip(p, |x| x >= a, a);
+    if p.is_empty() {
+        return p;
+    }
+    clip(&p, |x| x <= b, b)
 }
 
 /// Surface of revolution: `profile` turned about the axis through o along z, from angle t0 to t1 measured from x

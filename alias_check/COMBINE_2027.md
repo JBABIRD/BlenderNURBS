@@ -62,3 +62,21 @@ points, so its point rule does not hold the tolerance in between; insertion at t
 or 12 spans but at other places. Step length against curvature: neither c^2 k (sagitta) nor c k (turning angle) is
 constant along Alias' points. Surfcore's Combine Curves (fewest uniform spans within 0.01 mm: 11 as Alias) unchanged.
 
+
+## A straight plan line (Alias 2027.1, 2026-12-15)
+
+Plan curve a straight line (0,3000,0) .. (300,3000,0) (cubic, CVs at x 0 / 100 / 200 / 300), elevation curve as above
+(CVs (0,3300,0) (80,3300,90) (250,3300,40) (300,3300,0)); Combine Curves started with `alias_api.execute("CombineCurves")`,
+both curves clicked, projection directions typed (Alias asks for them here: "[x or y or z]" for the line: z, then
+"[x or y]" for the elevation: y). Result `combine`: degree 3, 9 spans, knots 0 0.069572169 0.17394788 0.435543163
+0.590163043 0.6931664 0.877593687 0.999938143 1.045842326 1.076448473, CVs (0,3000,0) (4.6281276,3000,5.1945454)
+(17.1981929,3000,17.3292573) (54.1437198,3000,41.1028653) (106.9244649,3000,52.0635854) (158.8424242,3000,49.7771763)
+(202.5356173,3000,42.6254955) (242.0503336,3000,31.1316888) (274.3340348,3000,16.6527063) (291.4144396,3000,6.4168248)
+(297.5900675,3000,1.886687) (300,3000,0).
+The same construction: the curve passes through the elevation curve at every knot (within 4e-8 mm), knots = chord
+lengths / 300. The points (x): 15.0327, 41.3003, 117.5411, 163.8969, 194.3985, 247.4947, 280.8291, 292.5858
+(elevation parameter 0.0589, 0.1498, 0.3768, 0.5075, 0.5957, 0.7647, 0.8964, 0.9553). Segment chords 20.9 / 31.3 /
+78.5 / 46.4 / 30.9 / 55.3 / 36.7 / 13.8 / 9.2 mm: neither chord x curvature nor the sagitta is constant, and the
+interpolant is up to 0.027 mm off the exact curve in the long third span (over the 0.01 mm tolerance), so the
+points are not placed by an error test on the result. Probably the points of an intersection marcher (the two
+curves' extrusions intersected); not reproduced. Surfcore unchanged.

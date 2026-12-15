@@ -386,3 +386,40 @@ fn step_rings_split_off_the_seam() {
     let a: f64 = (0..l.len()).map(|k| { let (p, q) = (l[k], l[(k + 1) % l.len()]); p.0 * q.1 - q.0 * p.1 }).sum::<f64>() / 2.0;
     assert!((a - 1.0).abs() < 1e-9, "FLAT: loop area {a} {l:?}");
 }
+
+#[test]
+fn iges_brep_on_a_closed_surface() {
+    // data_seam.igs (dev/make_iges_seam.py): B-rep faces on a cylinder that closes on itself (v once round, the seam
+    // at angle 0), loops from the model curves projected (no parameter-space curves, as Inventor's B-rep files)
+    let p = format!("{}/tests/data_seam.igs", env!("CARGO_MANIFEST_DIR"));
+    let m = read_iges(&std::fs::read_to_string(p).unwrap()).unwrap();
+    assert!(m.warnings.is_empty(), "{:?}", m.warnings);
+    let area = |l: &Vec<(f64, f64)>| (0..l.len()).map(|k| { let (p, q) = (l[k], l[(k + 1) % l.len()]); p.0 * q.1 - q.0 * p.1 }).sum::<f64>().abs() / 2.0;
+    let face = |n: &str| m.faces.iter().find(|f| f.label == n).unwrap();
+    let tau = std::f64::consts::TAU;
+    // the v of angle 30 degrees on the surface (its first quarter)
+    let s = &face("SEAMX").surface;
+    let (mut a, mut b) = (0.0, tau / 4.0);
+    for _ in 0..100 {
+        let m = (a + b) / 2.0;
+        let q = s.point(5.0, m);
+        if q.y.atan2(q.x) < 30f64.to_radians() { a = m } else { b = m }
+    }
+    let v30 = (a + b) / 2.0;
+    // across the seam: two parts, each in the domain, angles 0 .. 30 and -30 .. 0 (before: one loop clamped
+    // round the other way, the 300 degrees the face does not cover)
+    let f = face("SEAMX");
+    assert_eq!(f.loops.len(), 2, "{:?}", f.loops.iter().map(area).collect::<Vec<_>>());
+    for l in &f.loops {
+        assert!(l.iter().all(|p| (0.0..=tau).contains(&p.1) && (2.0 - 1e-9..=8.0 + 1e-9).contains(&p.0)));
+        assert!((area(l) - 6.0 * v30).abs() < 1e-3, "SEAMX part {} expected {}", area(l), 6.0 * v30);
+    }
+    // a band between two full circles with the seam line up and down
+    let f = face("BAND");
+    let tot: f64 = f.loops.iter().map(area).sum();
+    assert!((tot - 4.0 * tau).abs() < 1e-6, "BAND {tot}");
+    // a loop of the seam line up and down encloses nothing: the whole surface (before: no area)
+    let f = face("WHOLE");
+    assert_eq!(f.loops.len(), 1);
+    assert!((area(&f.loops[0]) - 10.0 * tau).abs() < 1e-6, "WHOLE {}", area(&f.loops[0]));
+}

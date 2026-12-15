@@ -3091,6 +3091,21 @@ def t_iges_analytic_import():
               and max(areas[n] for n in ("BAND", "RING", "RINGREV")) - min(areas[n] for n in ("BAND", "RING", "RINGREV")) < 0.001 * band
               and abs(areas["FLAT"] - 100.0) < 0.01,
               (rr, areas, round(band, 2)))
+        # v0.406.0: IGES B-rep faces on a closed cylinder (radius 10, the seam at angle 0; loops projected from the model
+        # curves, as Inventor's files): SEAMX across the seam (60 degrees x 6 high; before: the other 300 degrees),
+        # BAND between two circles with the seam line up and down (4 high), WHOLE a loop of the seam line up and down
+        # (the whole surface, 10 high; before: nothing); 1.5 % for the trimmed display's lattice (see above)
+        seen5 = {o.name for o in bpy.data.objects}
+        rsm = bpy.ops.surfcore.import_iges('EXEC_DEFAULT', filepath=os.path.join(base, "data_seam.igs"))
+        sareas = {}
+        for o in [o for o in bpy.data.objects if o.name not in seen5 and "sc_surface" in o]:
+            d = root.display_child(o)
+            sareas[o.name.split(".")[0]] = round(sum(pg.area for pg in d.data.polygons) * (d.matrix_world.to_scale()[0] ** 2) / (k * k), 2)
+        want_s = {"SEAMX": 20.0 * math.pi, "BAND": 80.0 * math.pi, "WHOLE": 200.0 * math.pi}
+        check("IGES B-rep faces on a closed surface: across the seam, a band, a loop that encloses nothing (the whole surface)",
+              rsm == {'FINISHED'} and sorted(sareas) == sorted(want_s)
+              and all(abs(sareas[n] - want_s[n]) < 0.015 * want_s[n] for n in want_s),
+              (rsm, sareas, {n: round(v, 2) for n, v in want_s.items()}))
         # IGES 104 conics not in standard position (turned and moved) and a 112 parametric spline: exact end points
         seen4 = {o.name for o in bpy.data.objects}
         rs2 = bpy.ops.surfcore.import_iges('EXEC_DEFAULT', filepath=os.path.join(base, "data_spline.igs"))

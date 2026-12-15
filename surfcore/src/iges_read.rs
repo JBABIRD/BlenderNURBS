@@ -678,8 +678,9 @@ impl Reader {
 
     /// A B-rep loop (508) as a closed (u, v) polyline: the edge uses in order, each from its
     /// parameter-space curves (they run along the edge's model curve, reversed when the use's
-    /// orientation flag is 0), else from the model curve projected onto the surface.
-    fn brep_loop(&self, de: usize, surf: &NurbsSurface) -> Result<Vec<(f64, f64)>, Error> {
+    /// orientation flag is 0), else from the model curve projected onto the surface. Also whether every edge of
+    /// the loop is used exactly twice in it (out and back: seams and slits, a loop that encloses nothing).
+    fn brep_loop(&self, de: usize, surf: &NurbsSurface) -> Result<(Vec<(f64, f64)>, bool), Error> {
         let p = self.p(de).ok_or_else(|| Error::Invalid("loop missing".into()))?;
         if self.etype(de) != 508 {
             return Err(Error::Invalid("face boundary is not a loop (508)".into()));
@@ -689,6 +690,9 @@ impl Reader {
         let mut out: Vec<(f64, f64)> = Vec::new();
         let proj = Projector::new(surf);
         let mut guess: Option<(f64, f64)> = None;
+        // edges of this loop lying on a closed surface's seam, with the side (the seam's parameter) they were put on
+        let mut seam_uses: Vec<((usize, usize), usize, f64)> = Vec::new();
+        let mut keys: Vec<(usize, usize)> = Vec::new();
         for _ in 0..n {
             if idx + 5 > p.len() {
                 return Err(bad_params());
@@ -701,6 +705,9 @@ impl Reader {
             idx += 5;
             let psc: Vec<usize> = (0..k).map(|j| cnt(pget(p, idx + 2 * j + 1))).collect();
             idx += 2 * k;
+            if typ == 0 {
+                keys.push((edge, ndx));
+            }
             if typ != 0 && psc.is_empty() {
                 continue; // a vertex use (a pole) adds no boundary unless it has a (u, v) curve
             }
@@ -728,6 +735,42 @@ impl Reader {
                     guess = Some(uv);
                     pts.push(uv);
                 }
+                // an edge on the seam (both of its sides are the same points): a seam edge comes twice in its loop,
+                // once each way, and the face lies between the two: the second use goes on the other side of the
+                // seam (projected, both landed on one side and a sphere's face had no area)
+                for dir in 0..2 {
+                    if !proj.closed[dir] || pts.len() < 2 {
+                        continue;
+                    }
+                    let (c0, c1) = if dir == 0 { surf.domain_u() } else { surf.domain_v() };
+                    let e = 1e-7 * (c1 - c0);
+                    // (points on a pole count: their seam parameter is arbitrary)
+                    let on_c = |p: &(f64, f64)| {
+                        let x = if dir == 0 { p.0 } else { p.1 };
+                        (x - c0).abs() <= e || (x - c1).abs() <= e
+                    };
+                    let on_seam = pts.iter().all(|p| on_c(p) || proj.at_pole(dir, *p));
+                    let Some(first) = pts.iter().find(|p| on_c(p) && !proj.at_pole(dir, **p)) else {
+                        continue;
+                    };
+                    if !on_seam {
+                        continue;
+                    }
+                    let first = if dir == 0 { first.0 } else { first.1 };
+                    let mut side = if (first - c0).abs() <= e { c0 } else { c1 };
+                    if let Some(&(_, _, s0)) = seam_uses.iter().find(|x| x.0 == (edge, ndx) && x.1 == dir) {
+                        side = if s0 == c0 { c1 } else { c0 };
+                    }
+                    for p in pts.iter_mut() {
+                        if dir == 0 {
+                            p.0 = side;
+                        } else {
+                            p.1 = side;
+                        }
+                    }
+                    seam_uses.push(((edge, ndx), dir, side));
+                    guess = pts.last().copied();
+                }
             }
             if !forward && psc_used {
                 pts.reverse(); // the projected points are in the loop's order already
@@ -736,7 +779,8 @@ impl Reader {
                 push_unique(&mut out, q);
             }
         }
-        Ok(out)
+        let paired = !keys.is_empty() && keys.iter().all(|k| keys.iter().filter(|x| *x == k).count() == 2);
+        Ok((out, paired))
     }
 
     /// A B-rep face (510): its surface's DE, the surface and its loops (outer first; the natural
@@ -754,15 +798,26 @@ impl Reader {
         if !map.is_identity() {
             return Err(Error::Invalid(format!("B-rep face on surface type {} is not supported", self.etype(sptr))));
         }
+        let closed = crate::analytic::closed_in(&surf, 0) || crate::analytic::closed_in(&surf, 1);
         let mut loops = Vec::new();
-        if !has_outer {
-            loops.push(natural_loop(&surf));
-        }
+        let mut whole = false;
         for k in 0..n {
-            let l = self.brep_loop(cnt(pget(p, 4 + k)), &surf)?;
+            let (l, paired) = self.brep_loop(cnt(pget(p, 4 + k)), &surf)?;
+            if closed && paired {
+                // on a closed surface, a loop of edges each used out and back (seam pieces, slits) encloses
+                // nothing: as the outer loop, the face is the whole surface (a ball); as a hole, it is no hole
+                whole |= k == 0 && has_outer;
+                continue;
+            }
             if l.len() >= 3 {
                 loops.push(l);
             }
+        }
+        // on a surface that closes on itself: loops across the seam cut into parts, loops going round paired
+        // into bands (speedWay.igs, an Inventor B-rep: 38 faces showed nothing)
+        let mut loops = crate::analytic::seam_loops(&surf, loops);
+        if !has_outer || whole {
+            loops.insert(0, natural_loop(&surf));
         }
         if loops.is_empty() {
             loops.push(natural_loop(&surf));
@@ -1557,6 +1612,9 @@ pub(crate) struct Projector<'a> {
     s: &'a NurbsSurface,
     grid: std::cell::OnceCell<Vec<(f64, f64, Vec3)>>,
     tol: f64,
+    /// The surface closes on itself in u / v (a full turn).
+    pub(crate) closed: [bool; 2],
+    poles: [[bool; 2]; 2],
 }
 
 impl<'a> Projector<'a> {
@@ -1565,7 +1623,56 @@ impl<'a> Projector<'a> {
             (Vec3::new(a.x.min(p.x), a.y.min(p.y), a.z.min(p.z)), Vec3::new(b.x.max(p.x), b.y.max(p.y), b.z.max(p.z)))
         });
         let diag = if s.points.is_empty() { 1.0 } else { (hi - lo).norm() };
-        Projector { s, grid: std::cell::OnceCell::new(), tol: 1e-4 * diag.max(1e-300) }
+        let closed = [crate::analytic::closed_in(s, 0), crate::analytic::closed_in(s, 1)];
+        // poles: for a direction that closes, the ends of the other direction where the surface shrinks to a point
+        let mut poles = [[false; 2]; 2];
+        let size = diag.max(1e-9);
+        for dir in 0..2 {
+            if !closed[dir] {
+                continue;
+            }
+            let (c0, c1) = if dir == 0 { s.domain_u() } else { s.domain_v() };
+            let (o0, o1) = if dir == 0 { s.domain_v() } else { s.domain_u() };
+            for (k, o) in [o0, o1].into_iter().enumerate() {
+                let p = |c: f64| if dir == 0 { s.point(c, o) } else { s.point(o, c) };
+                let a = p(c0);
+                poles[dir][k] = (1..=8).all(|j| p(c0 + (c1 - c0) * j as f64 / 8.0).distance(a) < 1e-9 * size);
+            }
+        }
+        Projector { s, grid: std::cell::OnceCell::new(), tol: 1e-4 * diag.max(1e-300), closed, poles }
+    }
+    /// Whether (u, v) lies on a pole of the surface, for the closed direction `dir` (its parameter `dir` is free there).
+    pub(crate) fn at_pole(&self, dir: usize, p: (f64, f64)) -> bool {
+        let (o0, o1) = if dir == 0 { self.s.domain_v() } else { self.s.domain_u() };
+        let o = if dir == 0 { p.1 } else { p.0 };
+        let e = 1e-7 * (o1 - o0);
+        (self.poles[dir][0] && (o - o0).abs() <= e) || (self.poles[dir][1] && (o - o1).abs() <= e)
+    }
+    /// On a closed surface, a projection that ended on the seam may belong on its other side (Newton from the
+    /// previous point stops on the seam when the edge crosses it): from there too, the nearer of the two.
+    fn across_seam(&self, q: Vec3, uv: (f64, f64)) -> (f64, f64) {
+        let mut best = uv;
+        for dir in 0..2 {
+            if !self.closed[dir] {
+                continue;
+            }
+            let (c0, c1) = if dir == 0 { self.s.domain_u() } else { self.s.domain_v() };
+            let c = if dir == 0 { best.0 } else { best.1 };
+            let e = 1e-9 * (c1 - c0);
+            let other = if (c - c0).abs() <= e {
+                c1
+            } else if (c - c1).abs() <= e {
+                c0
+            } else {
+                continue;
+            };
+            let g = if dir == 0 { (other, best.1) } else { (best.0, other) };
+            let uv2 = project_uv(self.s, q, Some(g));
+            if self.s.point(uv2.0, uv2.1).distance(q) < self.s.point(best.0, best.1).distance(q) {
+                best = uv2;
+            }
+        }
+        best
     }
     fn nearest(&self, q: Vec3) -> (f64, f64) {
         let g = self.grid.get_or_init(|| {
@@ -1595,15 +1702,15 @@ impl<'a> Projector<'a> {
     }
     pub(crate) fn project(&self, q: Vec3, guess: Option<(f64, f64)>) -> (f64, f64) {
         if let Some(g) = guess {
-            let uv = project_uv(self.s, q, Some(g));
+            let uv = self.across_seam(q, project_uv(self.s, q, Some(g)));
             if self.s.point(uv.0, uv.1).distance(q) <= self.tol {
                 return uv;
             }
             // a jump (or a closer part of the surface): from the grid as well, the nearer of the two
-            let uv2 = project_uv(self.s, q, Some(self.nearest(q)));
+            let uv2 = self.across_seam(q, project_uv(self.s, q, Some(self.nearest(q))));
             return if self.s.point(uv2.0, uv2.1).distance(q) < self.s.point(uv.0, uv.1).distance(q) { uv2 } else { uv };
         }
-        project_uv(self.s, q, Some(self.nearest(q)))
+        self.across_seam(q, project_uv(self.s, q, Some(self.nearest(q))))
     }
 }
 
