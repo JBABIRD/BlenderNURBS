@@ -59,6 +59,7 @@ from . import zebra as zebra_shade
 from . import accelsurf, ballcorner, blendedit, cornerblend, cos, curveedit, diagnose, edges, editpoints, evaluate, fflange, fourpoint, handles, keypoints, measure, meshfit, meshtools, palette, panelgap, place, profileblend, prompts, shellbool, sketch, stitchseam, filletradius, profileman, varoffman, twistman, latticerig, conformrig, surfedit, symfillet, trimtool, tuboffset, units
 from . import objoffset
 from . import symmodel
+from . import vecman
 
 
 def _load_native():
@@ -1595,6 +1596,11 @@ def on_depsgraph_update(scene, depsgraph):
         visualclip.invalidate()
         dynsection.invalidate()
         isoparms.invalidate([o.name for o in changed])
+    if changed:
+        try:                                  # construction points on a surface go with it (Alias' SrfPoint)
+            vecman.follow([o.name for o in changed])
+        except Exception as e:
+            print(f"surfcore: points on surfaces failed: {e!r}")
     if changed or curves or others:           # locators belong to their geometry (Alias)
         try:
             measure.update_locators(bpy.context, [o.name for o in changed + curves] + others)

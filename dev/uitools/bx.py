@@ -56,6 +56,8 @@ def fg_is_alias():
     w = blender_window()
     if w is None:
         return False
+    if u32.IsIconic(w[0]):                       # minimized: clicks would go to the window behind (2026-12-16)
+        return False
     pa, pf = W.DWORD(), W.DWORD()
     u32.GetWindowThreadProcessId(w[0], ctypes.byref(pa))
     u32.GetWindowThreadProcessId(u32.GetForegroundWindow(), ctypes.byref(pf))

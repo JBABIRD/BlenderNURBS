@@ -207,6 +207,27 @@ PICKS = {
     "surfcore.dev_mesh_surface": (lambda c, s, m, p: m >= 1 and s >= 1, "the distance between a mesh and a surface",
                                   "pick the mesh and the surface"),
     "surfcore.nurbs_to_mesh": (lambda c, s, m, p: s >= 1, "meshes from surfaces", "pick surfaces"),
+    "surfcore.mesh_smooth": (lambda c, s, m, p: m >= 1, "smoothed meshes", "pick one or more meshes"),
+    "surfcore.mesh_reduce": (lambda c, s, m, p: m >= 1, "meshes with fewer triangles", "pick one or more meshes"),
+    "surfcore.mesh_hole_fill": (lambda c, s, m, p: m >= 1, "holes of a mesh filled", "pick one or more meshes"),
+    "surfcore.mesh_repair": (lambda c, s, m, p: m >= 1, "bad triangles and touching vertices cleaned up", "pick one or more meshes"),
+    "surfcore.mesh_offset": (lambda c, s, m, p: m >= 1, "meshes at a distance", "pick one or more meshes"),
+    "surfcore.mesh_stitch": (lambda c, s, m, p: m >= 1, "borders of meshes welded", "pick one or more meshes"),
+    "surfcore.mesh_reverse": (lambda c, s, m, p: m >= 1, "the direction of meshes turned round", "pick one or more meshes"),
+    "surfcore.mesh_boundaries": (lambda c, s, m, p: m >= 1, "curves along the borders of meshes", "pick one or more meshes"),
+    "surfcore.mesh_weld_vertices": (lambda c, s, m, p: m >= 1, "vertices of a mesh at one place joined", "pick one or more meshes"),
+    "surfcore.subdiv_to_mesh": (lambda c, s, m, p: m >= 1, "meshes from subdivision objects", "pick one or more meshes"),
+    "surfcore.mesh_project_curve": (lambda c, s, m, p: c >= 1 and m >= 1, "curves projected onto a mesh along the view", "pick the curves and the mesh"),
+    "surfcore.mesh_project_normal": (lambda c, s, m, p: c >= 1 and m >= 1, "curves projected square onto meshes", "pick the curves and the meshes"),
+    "surfcore.mesh_cut": (lambda c, s, m, p: c >= 1 and m >= 1, "a mesh cut along curves", "pick the mesh and the curves on it"),
+    "surfcore.mesh_collar": (lambda c, s, m, p: c >= 1 and m >= 1, "a surface along curves on a mesh", "pick the curves on the mesh and the mesh"),
+    "surfcore.mesh_theoretical": (lambda c, s, m, p: c >= 1 and m >= 1, "the theoretical edge of a rounded mesh", "pick a curve along the rounded edge and the mesh"),
+    "surfcore.mesh_intersect": (lambda c, s, m, p: m >= 1 and m + s >= 2, "curves where meshes cross",
+                                "pick two meshes, or meshes and surfaces"),
+    "surfcore.mesh_positioning": (lambda c, s, m, p: m >= 1 and m + s >= 2, "a scan moved onto a mesh or surface",
+                                  "pick the scanned mesh, then the destination mesh or surface"),
+    "surfcore.disp_map_to_mesh": (lambda c, s, m, p: s >= 1, "meshes from displaced surfaces",
+                                  "pick surfaces with a displacement map"),
 }
 
 
@@ -905,10 +926,13 @@ def curve_prompt(context, kind):
     return f"{title}: click {steps[n]} ({n + 1} of {len(steps)})" + SNAP_HINT
 
 
-def draw_typed(op):
+def draw_typed(op, label=None):
     """The dialog of a typed input (the operator's `text`): its field takes the keys at once, as Alias' prompt line."""
     op.layout.activate_init = True
-    op.layout.prop(op, "text")
+    if label:
+        op.layout.prop(op, "text", text=label)
+    else:
+        op.layout.prop(op, "text")
 
 
 _shown = {"text": None}
@@ -928,6 +952,9 @@ def _update_status():
             prev = seen.get(win.as_pointer())
             if idname != prev:
                 seen[win.as_pointer()] = idname
+                if prev is not None and idname == "surfcore.cons_vector_tool":
+                    from . import vecman
+                    vecman.finish(win.scene)                    # Alias: a start waits for a new origin
                 if prev is not None and idname == "surfcore.cons_plane_tool":
                     from . import planeman
                     win.scene.surfcore_plane_mode = "VIEW"      # Alias: each start of Plane shows View again

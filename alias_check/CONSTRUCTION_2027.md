@@ -78,7 +78,7 @@ With Subdivisions 4 (dotted lines between the main ones) grid snapping (Alt) use
 view, CVs at (-475, 300), (-475, 275), (-425, 250) mm. Set back to 1 afterwards.
 Surfcore v0.413.0: the same options except the gnomon and the labels; snapping the same (smoke test).
 
-## Vector after its origin, points on a surface (Alias 2027.1, 2026-12-16; not built in Surfcore)
+## Vector after its origin, points on a surface (Alias 2027.1, 2026-12-16)
 
 - The origin clicked: Vector#n appears at once, 8 mm long along X, with two points (the origin's and the end's) in Construction
   Entities, a turn manipulator at the origin and the buttons XYZ / Next Vector. Prompt "Adjust manipulator or select/enter end vector
@@ -88,3 +88,7 @@ Surfcore v0.413.0: the same options except the gnomon and the labels; snapping t
   manipulator du / dv / N. Surfcore's points are plain positions.
 - Typed positions gave the origin as typed; the end typed afterwards moved the manipulator, but the arrow stayed along X (one try, not
   clean).
+
+Surfcore v0.429.0 (vecman.py): the same two stages, 8 mm along X, Next Vector; points on a surface bound at u, v with du / dv and typed
+u v. Surfcore's own: the sizes of the handles (the plane manipulator's), circles about the world axes, the end's arrows
+along the world axes. Not built: XYZ, the arrow N.

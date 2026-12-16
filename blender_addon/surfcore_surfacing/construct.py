@@ -12,7 +12,8 @@ Alias (Construction palette, ids CreatePoint, CreateLineSeg, CreatePlane):
 Here: the same inputs (a click with Alias' snaps: Alt grid, Ctrl point, Ctrl+Alt curve; Tab types x y z or
 r dx dy dz), the objects named Point / Vector / InfinitePlane (Blender numbers them .001 ...). A vector is an arrow
 empty whose Z axis runs from the origin to the end (its length the display size), as the other tools read vectors;
-Alias' separate origin point is not made. Plane has all five modes; a plane just made shows the manipulator and the
+Alias' separate origin point is not made. The vector appears with its origin (8 mm along X), then its end is placed; a
+click on a surface binds a point to it at its u, v (both in vecman.py). Plane has all five modes; a plane just made shows the manipulator and the
 buttons Next Plane / Set Construction Plane (planeman.py).
 """
 import json
@@ -39,8 +40,6 @@ def _set_pending(context, d):
 
 
 def _need(context, kind):
-    if kind == "VECTOR":
-        return 2
     if kind == "PLANE" and context.scene.surfcore_plane_mode == "THREE_POINT":
         return 3
     if kind == "PLANE" and context.scene.surfcore_plane_mode == "SLICE":
@@ -194,8 +193,20 @@ def build(context, kind, pts, view_rot=None):
     return _new(context, kind, M, _units(context, PLANE_SIZE))
 
 
-def add_point(context, kind, p, rv3d=None):
-    """One input point of the tool `kind`; returns the object once the last point is in, else None."""
+def add_point(context, kind, p, rv3d=None, hit=None):
+    """One input point of the tool `kind`; returns the object once the last point is in, else None. A Vector is there
+    from its first point on, the second one moves its end. hit: (surface, u, v) the point is bound to (Point, Vector)."""
+    if kind == "VECTOR":
+        from . import vecman
+        ob, stage = vecman.state(context)
+        if ob is not None and stage == "end":
+            vecman.set_end(context, ob, p, hit)
+            return ob
+        a = Vector(p)
+        ob = build(context, kind, [a, a + Vector((_units(context, vecman.START_LENGTH), 0.0, 0.0))])
+        vecman.bind(ob, "origin", hit)
+        vecman.begin(context, ob)
+        return ob
     pend = _pending(context)
     if pend.get("kind") != kind or pend.get("mode") != context.scene.surfcore_plane_mode:
         pend = {"kind": kind, "mode": context.scene.surfcore_plane_mode, "pts": []}
@@ -204,7 +215,12 @@ def add_point(context, kind, p, rv3d=None):
         _set_pending(context, pend)
         return None
     _set_pending(context, None)
-    return build(context, kind, pend["pts"], rv3d.view_rotation if rv3d is not None else None)
+    ob = build(context, kind, pend["pts"], rv3d.view_rotation if rv3d is not None else None)
+    if kind == "POINT" and hit is not None:              # Alias: a SrfPoint, at its u, v of the surface
+        from . import vecman
+        ob.name = "SrfPoint"
+        vecman.bind(ob, "origin", hit)
+    return ob
 
 
 def last_point(context):
@@ -220,25 +236,31 @@ class SURFCORE_OT_construct_click(bpy.types.Operator):
     kind: EnumProperty(items=[(k, v, "") for k, v in NAMES.items()], default="POINT", options={'HIDDEN'})
 
     def invoke(self, context, event):
-        from . import planeman
+        from . import planeman, vecman
         from .curves import snap
         if context.area is None or context.area.type != 'VIEW_3D':
             return {'PASS_THROUGH'}
         if self.kind == "PLANE" and planeman.modified(context) is not None:
             return planeman.press(self, context, event)
+        if self.kind == "VECTOR" and vecman.state(context)[0] is not None:
+            return vecman.press(self, context, event)
         if event.type != 'LEFTMOUSE':
             return {'CANCELLED'}
+        if self.kind != "PLANE":
+            p, hit = vecman.clicked(context, context.region, context.region_data,
+                                    (event.mouse_region_x, event.mouse_region_y), event)
+            return self._add(context, p, context.region_data, hit)
         p, _what = snap(context, context.region, context.region_data, (event.mouse_region_x, event.mouse_region_y),
                         event.alt, event.ctrl, spacing=context.scene.surfcore_curve.grid_spacing)
         return self._add(context, p, context.region_data)
 
     def modal(self, context, event):
-        from . import planeman
-        return planeman.modal(self, context, event)
+        from . import planeman, vecman
+        return (vecman if self.kind == "VECTOR" else planeman).modal(self, context, event)
 
-    def _add(self, context, p, rv3d):
+    def _add(self, context, p, rv3d, hit=None):
         try:
-            ob = add_point(context, self.kind, p, rv3d)
+            ob = add_point(context, self.kind, p, rv3d, hit)
         except ValueError as e:
             self.report({'WARNING'}, f"{NAMES[self.kind]}: {e}")
             return {'CANCELLED'}
@@ -264,12 +286,20 @@ class SURFCORE_OT_construct_type(bpy.types.Operator):
         return context.window_manager.invoke_props_dialog(self, title=prompt_line(context, self.kind))
 
     def draw(self, context):
+        from . import vecman
         from .prompts import draw_typed
-        draw_typed(self)
+        draw_typed(self, "u v" if self.kind == "VECTOR" and vecman.wants_uv(context) else None)
 
     def execute(self, context):
-        from . import planeman
+        from . import planeman, vecman
         from .curves import _parse_point
+        if self.kind == "VECTOR" and vecman.state(context)[0] is not None:
+            try:
+                vecman.typed(context, self.text)
+            except ValueError as e:
+                self.report({'WARNING'}, str(e))
+                return {'CANCELLED'}
+            return {'FINISHED'}
         mod = planeman.modified(context) if self.kind == "PLANE" else None
         try:
             if mod is not None:                       # Alias: "Modify plane or move point": the centre goes there
@@ -293,8 +323,8 @@ def prompt_line(context, kind):
     if kind == "POINT":
         return "Point: use the mouse or enter the point position (x y z)"
     if kind == "VECTOR":
-        return ("Vector: set the origin: pick a point or enter its position (x y z)" if n == 0 else
-                "Vector: pick or enter the end position (x y z)")
+        from . import vecman
+        return vecman.prompt_line(context) or "Vector: set the origin: pick a point or enter its position (x y z)"
     from . import planeman
     if planeman.modified(context) is not None:
         return ("Modify plane or move point: drag a circle (turn), square (stretch), arrow or the centre (move); click "
@@ -339,14 +369,18 @@ def _tool(kind, idname, desc):
     attrs = {"bl_space_type": 'VIEW_3D', "bl_context_mode": 'OBJECT', "bl_idname": idname,
              "bl_label": NAMES[kind] if kind != "PLANE" else "Plane", "bl_description": desc,
              "bl_icon": "ops.generic.cursor", "bl_widget": None, "bl_keymap": km}
-    if kind == "PLANE":
-        attrs["draw_settings"] = staticmethod(_plane_settings)
+    if kind == "VECTOR":
+        from . import vecman
+        attrs["draw_settings"] = staticmethod(vecman.draw_settings)
+    if kind in ("PLANE", "VECTOR"):
+        attrs.setdefault("draw_settings", staticmethod(_plane_settings))
+        nxt = "surfcore.plane_next" if kind == "PLANE" else "surfcore.vector_next"
         attrs["bl_keymap"] = km[:-2] + tuple(                 # the centre moves with all three buttons, as Move
             ("surfcore.construct_click", {"type": b, "value": 'PRESS', **m}, {"properties": [("kind", kind)]})
             for b in ('MIDDLEMOUSE', 'RIGHTMOUSE') for m in ({}, {"alt": True}, {"ctrl": True},
                                                              {"ctrl": True, "alt": True})) + (
-                                   ("surfcore.plane_next", {"type": 'RET', "value": 'PRESS'}, None),
-                                   ("surfcore.plane_next", {"type": 'NUMPAD_ENTER', "value": 'PRESS'}, None))
+                                   (nxt, {"type": 'RET', "value": 'PRESS'}, None),
+                                   (nxt, {"type": 'NUMPAD_ENTER', "value": 'PRESS'}, None))
     return type("SURFCORE_TL_cons_" + kind.lower(), (bpy.types.WorkSpaceTool,), attrs)
 
 
@@ -370,8 +404,9 @@ def register():
         description="Construction > Plane: Alias' plane modes")
     for c in CLASSES:
         bpy.utils.register_class(c)
-    from . import planeman
+    from . import planeman, vecman
     planeman.register()
+    vecman.register()
     for t in TOOLS:
         bpy.utils.register_tool(t, separator=False, group=False)
 
@@ -382,7 +417,8 @@ def unregister():
             bpy.utils.unregister_tool(t)
         except (RuntimeError, ValueError):
             pass
-    from . import planeman
+    from . import planeman, vecman
+    vecman.unregister()
     planeman.unregister()
     for c in reversed(CLASSES):
         bpy.utils.unregister_class(c)
