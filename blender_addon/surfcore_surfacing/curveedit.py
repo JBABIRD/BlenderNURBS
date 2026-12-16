@@ -707,47 +707,54 @@ def _tangent(crv, u):
     return t / L if L > 1e-300 else t
 
 
-def offset_fit(crv, dist, normal, tol, nseg=6, mode="AUTOMATIC", degree=3, spans=1, max_spans=False, piece=None):
+def offset_fit(crv, dist, normal, tol, mode="AUTOMATIC", degree=3, spans=1, max_spans=False, piece=None):
     """Planar offset as Alias' Curve & COS Offset (Automatic), alias_check/OFFSET_2027.md. Each span of the
     result covers a parameter interval of the original (its 'breaks', at first the original's knots); it is
-    sampled at nseg equal steps of the original's parameter (Alias: 6), the samples being the exact offset
+    sampled at equal steps of the original's parameter (offsetrule.sample_count), the samples being the exact offset
     points; their parameters on the result add up the steps scaled by the speed ratio (offset chord / original
-    chord), and the result's knots are those parameters at the breaks; the CVs are the least-squares fit to
-    all samples with the first and last CV on the exact offset ends (no tangent constraint). This gives
-    Alias' knots and CVs (1e-5 mm) on its two recorded cases when the breaks are known. While a span is more
-    than tol from the true offset it is split in two (the worst span first); Alias splits elsewhere than the
-    middle (rule not found), so curves that need splits differ from Alias' by a fraction of a mm. Splits go in
-    rounds: each round splits the worst span, together with any span of the same deviation (a symmetric curve's
-    pair). Alias 2027.1 on its test: at 3 spans the middle span is worst (0.82 against 0.68 mm), Explicit Max 4
-    and Max 5 both give 4 spans (the middle split), Max 6 and 8 the 6-span Automatic result.
-    max_spans (Alias' Explicit "Max"): Automatic with the given degree, stopping before a round that would give
-    more than `spans` spans.
-    mode "ORIGINAL" (Alias' Offset Mode Original): the original's spans only, no splits and no tolerance (Alias'
-    CVs within 0.002 mm on its 3-span test); mode "EXPLICIT": the given degree and number of spans, the breaks
-    evenly spaced in the original's parameter (Alias' CVs within 0.01 mm on its test, degree 3, 2 spans).
+    chord), and the result's knots are those parameters at the breaks; the CVs are offsetrule.end_weighted_fit.
+    While the worst sample is more than tol from the true offset one break is added where offsetrule.next_break
+    puts it (173 of 184 recorded breaks of Alias 2027.1 within 1e-5 of the parameter).
+    max_spans (Alias' Explicit "Max"): Automatic with the given degree and at most `spans` spans, the closest result
+    met on the way (Alias: Max 5 gives the 4-span curve where 5 spans are worse).
+    mode "ORIGINAL" (Alias' Offset Mode Original): the original's spans only, no splits and no tolerance;
+    mode "EXPLICIT": the given degree and number of spans, the breaks evenly spaced in the original's parameter.
     piece (lo, hi, u0): fit only the original's interval lo .. hi (an offset piece between cusps, offset_pieces),
-    its parameters starting at u0 (Alias chains them: each piece starts where the previous one ends); the
-    deviation is then measured from the exact offset piece (a swallowtail lies closer than the distance to the
-    original).
+    its parameters starting at u0 (Alias chains them: each piece starts where the previous one ends).
+    A curve leaving the offset plane (Offset Plane X / Y / Z ... on a 3D curve) is measured from its exact offset.
     Returns (curve, spans, deviation)."""
+    from . import offsetrule as rule
+    from .units import mm_per_unit
     sc = _sc()
     deg = crv[0]
     a, b = _domain(crv)
     u_start = a
+    full = (a, b)
     if piece is not None:
         a, b, u_start = (float(x) for x in piece)
     n = np.asarray(normal, dtype=np.float64)
     n = n / np.linalg.norm(n)
+    mm = 1.0 / mm_per_unit()
+
+    def at(u, m=2):
+        return [np.asarray(x, dtype=np.float64) for x in sc.curve_eval(crv, min(max(float(u), full[0]), full[1]), m)[:m + 1]]
 
     def exact(u):
-        p, d1 = sc.curve_eval(crv, float(u), 1)[:2]
-        t = np.asarray(d1, dtype=np.float64)
-        t = t / np.linalg.norm(t)
-        p = np.asarray(p, dtype=np.float64)
-        return p, p + dist * _side(n, t)
+        p, t = at(u, 1)
+        return p, p + dist * _side(n, t / np.linalg.norm(t))
+
+    def moved(u):
+        """The exact offset with its 1st and 2nd derivative (the in-plane unit normal n x C' / |n x C'|)."""
+        p, d1, d2, d3 = at(u, 3)
+        w, w1, w2 = np.cross(n, d1), np.cross(n, d2), np.cross(n, d3)
+        L = max(float(np.linalg.norm(w)), 1e-300)
+        L1 = float(w @ w1) / L
+        L2 = (float(w1 @ w1) + float(w @ w2) - L1 * L1) / L
+        return (p + dist * w / L, d1 + dist * (w1 / L - w * L1 / L ** 2),
+                d2 + dist * (w2 / L - 2 * w1 * L1 / L ** 2 - w * L2 / L ** 2 + 2 * w * L1 ** 2 / L ** 3))
 
     def fit(breaks):
-        ns = max(nseg, 2 * rdeg)        # Alias 2027.1: 2 x degree samples per span (degree 3: 6, degree 5: 10)
+        ns = rule.sample_count(len(breaks) - 1, rdeg)
         ts = [breaks[0]]
         for lo, hi in zip(breaks, breaks[1:]):
             ts += list(np.linspace(lo, hi, ns + 1)[1:])
@@ -761,74 +768,65 @@ def offset_fit(crv, dist, normal, tol, nseg=6, mode="AUTOMATIC", degree=3, spans
         us = u_start + np.concatenate([[0.0], np.cumsum(np.diff(ts) * ratio)])
         ku = list(us[::ns])
         knots = [ku[0]] * rdeg + ku + [ku[-1]] * rdeg
-        A = basis_matrix(knots, rdeg, us)
-        m = A.shape[1]
-        Q = np.zeros((m, 3))
-        Q[0], Q[-1] = O[0], O[-1]
-        if m > 2:
-            rhs = O - np.outer(A[:, 0], O[0]) - np.outer(A[:, -1], O[-1])
-            Q[1:-1] = np.linalg.lstsq(A[:, 1:-1], rhs, rcond=None)[0]
+        Q = rule.end_weighted_fit(basis_matrix(knots, rdeg, us), O)
         res = (rdeg, [float(x) for x in knots], [tuple(map(float, q)) for q in Q], None)
-        devs = []
-        for j in range(len(ku) - 1):
-            worst = 0.0
-            if poly:                          # distance to the exact offset (a dense polyline)
-                lo, hi = breaks[j], breaks[j + 1]
-                mg = 0.05 * (hi - lo)
-                E = np.array([exact(u)[1] for u in np.linspace(max(a, lo - mg), min(b, hi + mg), 241)])
-                e0, ed = E[:-1], np.diff(E, axis=0)
-                ee = np.maximum(np.einsum("ij,ij->i", ed, ed), 1e-300)
-            for u in np.linspace(ku[j], ku[j + 1], 25):
-                p = np.array(sc.curve_eval(res, float(u), 0)[0])
-                if poly:
-                    tt = np.clip(np.einsum("ij,ij->i", p - e0, ed) / ee, 0.0, 1.0)
-                    worst = max(worst, float(np.min(np.linalg.norm(e0 + tt[:, None] * ed - p, axis=1))))
-                    continue
-                q = np.array(sc.curve_closest(crv, tuple(p))[1])
-                worst = max(worst, abs(float(np.linalg.norm(p - q)) - abs(dist)))
-            devs.append(worst)
-        return res, devs
 
-    # a curve leaving the offset plane (Offset Plane X / Y / Z ... on a 3D curve): the offset is not at the distance from
-    # the original in 3D, so the fit is measured from the exact offset, as for a piece between cusps
-    poly = piece is not None or max(abs(float(np.dot(_tangent(crv, u), n))) for u in np.linspace(a, b, 64)) > 1e-7
+        def R(u):
+            D = [np.asarray(x, dtype=np.float64) for x in sc.curve_eval(res, min(max(float(u), ku[0]), ku[-1]), 2)[:3]]
+            return D + [np.zeros(3)] * (3 - len(D))
+        return res, ts, us, R, np.array([dev.foot(R(u)[0], t)[0] for u, t in zip(us, ts)])
+
+    plane = max(abs(float(np.dot(_tangent(crv, u), n))) for u in np.linspace(a, b, 64)) <= 1e-7
+    dev = rule.Deviation(at, dist, full[0], full[1], None if plane else moved)
     rdeg = deg
     breaks = sorted(set(float(x) for x in crv[1][deg:len(crv[1]) - deg]))
     if piece is not None:
         eps = 1e-9 * max(abs(b - a), 1e-300)
         breaks = [a] + [x for x in breaks if a + eps < x < b - eps] + [b]
-    cap = 256
+    cap = rule.MAX_SPANS
     if mode == "EXPLICIT":
         rdeg = max(1, int(degree))
         if max_spans:
             cap = max(1, int(spans))
         else:
             breaks = [float(x) for x in np.linspace(a, b, max(1, int(spans)) + 1)]
+    min_len = MIN_SPAN[0] if MIN_SPAN[0] is not None else rule.MIN_SPAN_MM * mm
+    min_len = max(min_len, 1e-3 * mm)
+    g = math.sqrt(0.6)                      # the original's length by 3-point Gauss quadrature, per knot span
+    ks = sorted(set(float(x) for x in crv[1][deg:len(crv[1]) - deg]))
+
+    def length(lo, hi):
+        c, h = 0.5 * (lo + hi), 0.5 * (hi - lo)
+        return abs(h) * sum(w * float(np.linalg.norm(at(c + h * x, 1)[1]))
+                            for x, w in ((-g, 5 / 9), (0.0, 8 / 9), (g, 5 / 9)))
+
+    def gap(s):
+        i = min(max(int(np.searchsorted(ks, s, side="right")) - 1, 0), len(ks) - 2)
+        return min_len * (ks[i + 1] - ks[i]) / max(length(ks[i], ks[i + 1]), 1e-300)
+
+    best = None
     while True:
-        res, devs = fit(breaks)
-        dev = max(devs)
-        bad = [j for j, v in enumerate(devs) if v > tol and v >= dev * (1.0 - 1e-3)]
-        if MIN_SPAN[0] > 0.0:               # Alias' Min. Spans Length: no split into spans shorter than it
-            bad = [j for j in bad if 0.5 * _offset_length(exact, breaks[j], breaks[j + 1]) >= MIN_SPAN[0]]
-        if mode == "ORIGINAL" or (mode == "EXPLICIT" and not max_spans) or not bad                 or len(breaks) - 1 + len(bad) > cap:
-            return res, len(breaks) - 1, dev
-        for j in reversed(bad):            # one round: the worst span(s) split at the middle
-            breaks.insert(j + 1, 0.5 * (breaks[j] + breaks[j + 1]))
+        res, ts, us, R, e = fit(breaks)
+        count = len(breaks) - 1
+        if mode == "ORIGINAL" or (mode == "EXPLICIT" and not max_spans):
+            return res, count, float(np.abs(e).max())
+        top, s = rule.next_break(breaks, ts, us, e, R, dev, tol, rule.SMALL_MM * mm, gap, length, min_len, rdeg)
+        if best is None or top < best[2]:
+            best = (res, count, top)
+        if top <= tol:
+            return res, count, top
+        if s is None or count >= cap:
+            return best
+        breaks = sorted(breaks + [float(s)])
 
 
-def _offset_length(exact, lo, hi, n=16):
-    """Length of the exact offset between the original's parameters lo and hi (a polyline of n steps)."""
-    P = np.array([exact(u)[1] for u in np.linspace(lo, hi, n + 1)])
-    return float(np.sum(np.linalg.norm(np.diff(P, axis=0), axis=1)))
-
-
-MIN_SPAN = [0.0]    # Alias' Min. Spans Length (scene units) for offset_fit, set around a run (min_span_length)
+MIN_SPAN = [None]   # Alias' Min. Spans Length (scene units) for offset_fit, set around a run; None: its default 0.1 mm
 
 
 class min_span_length:
-    """with min_span_length(v): offset_fit splits no span into halves shorter than v."""
+    """with min_span_length(v): offset_fit keeps its breaks at least v (along the original) apart."""
     def __init__(self, v):
-        self.v = float(v or 0.0)
+        self.v = None if v is None else float(v)
 
     def __enter__(self):
         self.old = MIN_SPAN[0]
@@ -1080,7 +1078,7 @@ def update_offset_build(ob, spec):
     n = np.array(_plane_normal(c, None) if _is_planar(c) and not fixed else n0, dtype=np.float64)
     if float(np.dot(n, n0)) < 0:
         n = -n
-    with min_span_length(spec.get("min_span", 0.0)):
+    with min_span_length(spec.get("min_span")):
         res = offset_curve_pieces(c, spec["distance"], tuple(map(float, n)), spec.get("tol", 1e-4),
                                   spec.get("mode", "AUTOMATIC"), spec.get("degree", 3), spec.get("spans", 1),
                                   spec.get("spans_type", "EXPLICIT") == "MAX", spec.get("cut_loops", False))
@@ -1104,7 +1102,7 @@ def update_offset_chain_build(ob, spec):
     n = np.array(_plane_normal(pc, None) if _is_planar(pc) and not fixed else n0, dtype=np.float64)
     if float(np.dot(n, n0)) < 0:
         n = -n
-    with min_span_length(spec.get("min_span", 0.0)):
+    with min_span_length(spec.get("min_span")):
         res = offset_chain(crvs, spec["distance"], tuple(map(float, n)), spec.get("tol", 1e-4),
                            spec.get("restore", True), spec.get("blend", True), spec.get("attach", False),
                            spec.get("mode", "AUTOMATIC"), spec.get("degree", 3), spec.get("spans", 1),

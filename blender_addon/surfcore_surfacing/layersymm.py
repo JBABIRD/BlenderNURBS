@@ -12,6 +12,7 @@ across the plane through the origin (X, Y or Z = 0; Surfcore's default Y = 0, th
 shaded as the objects change. The empties live in the collection "Surfcore Symmetry", are not pickable and are not
 exported. Create Symmetric Geometry makes real mirrored surfaces and curves on the layer and switches its symmetry off
 (else the copies' halves would be drawn over the originals).
+Single objects (Mirror Display, Wheel Instances): symmdisp.py, in the same collection and with the same Suspend.
 """
 import bpy
 from bpy.props import BoolProperty, EnumProperty
@@ -35,11 +36,18 @@ def layer_of_context(context):
     return coll
 
 
-def _holder(scene):
-    h = bpy.data.collections.get(HOLDER)
+def holder_of(scene):
+    """The scene's collection of symmetry pictures (the layers' halves, symmdisp.py's pictures), or None."""
+    return next((c for c in scene.collection.children if c.name.startswith(HOLDER)), None)
+
+
+def make_holder(scene):
+    """holder_of, made when missing: one per scene, so that no scene shows another one's pictures."""
+    h = holder_of(scene)
     if h is None:
-        h = bpy.data.collections.new(HOLDER)
-    if h.name not in scene.collection.children:
+        h = bpy.data.collections.get(HOLDER)
+        if h is None or any(h.name in s.collection.children for s in bpy.data.scenes):
+            h = bpy.data.collections.new(HOLDER)
         scene.collection.children.link(h)
     return h
 
@@ -61,7 +69,7 @@ def symmetry_on(scene, coll, plane=None):
     """Show the layer's symmetrical half (keeps its plane, or `plane`)."""
     if coll is scene.collection:
         raise ValueError("the Scene Collection cannot be a symmetric layer: put the objects into a collection")
-    if coll.name == HOLDER:
+    if coll.name.startswith(HOLDER):
         raise ValueError("not on the Surfcore Symmetry collection")
     plane = plane or coll.get(SYMM_KEY) or "Y"
     coll[SYMM_KEY] = plane
@@ -72,7 +80,7 @@ def symmetry_on(scene, coll, plane=None):
         e.instance_collection = coll
         e[OF_KEY] = coll.name
         e.empty_display_size = 0.0
-        _holder(scene).objects.link(e)
+        make_holder(scene).objects.link(e)
     e.location = (0.0, 0.0, 0.0)
     e.rotation_euler = (0.0, 0.0, 0.0)
     e.scale = _scale(plane)
@@ -126,6 +134,8 @@ def on_suspend(self, context):
     for o in bpy.data.objects:
         if o.get(OF_KEY):
             o.hide_viewport = bool(context.scene.surfcore_symm_suspend)
+    from .symmdisp import sync
+    sync(context.scene, context.view_layer)         # the pictures of hidden originals stay hidden
 
 
 class SURFCORE_OT_layer_symmetry(bpy.types.Operator):
@@ -240,7 +250,8 @@ def register():
         bpy.utils.register_class(c)
     bpy.types.Scene.surfcore_symm_suspend = BoolProperty(
         name="Suspend Symmetry Display", default=False, update=on_suspend,
-        description="Alias: temporarily suspends the display of layer symmetry")
+        description="Alias: temporarily suspends the display of layer symmetry (Mirror Display and Wheel Instances "
+                    "too)")
 
 
 def unregister():

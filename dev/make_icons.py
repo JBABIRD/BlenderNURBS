@@ -1130,6 +1130,32 @@ def _(ic):
     ic.line([(64 - x, y) for x, y in c], CRV, W)
 
 
+@icon("Mirror Display")
+def _(ic):
+    ic.line([(32, 2), (32, 62)], EVL, 2.4, dash=(4, 3))
+    q = [(6, 52), (27, 46), (27, 16), (6, 12)]
+    ic.patch(q, iso=0)
+    ic.poly([(64 - x, y) for x, y in q], SRF, 3, dash=(4, 4))
+
+
+@icon("Wheel Instances")
+def _(ic):
+    ic.ring((32, 32), 27, DIM, 3)
+    for k in range(5):
+        a = math.radians(90 + 72 * k)
+        c, s = math.cos(a), -math.sin(a)
+        q = [(32 + r * c - t * s, 32 + r * s + t * c) for r, t in ((8, -3.5), (23, -6.5), (23, 6.5), (8, 3.5))]
+        ic.poly(q, SRF, 3, fill=SRF if k == 0 else None, alpha=110, dash=None if k == 0 else (4, 3.5))
+    ic.dot((32, 32), 3.4, EVL)
+
+
+@icon("Make Real Surfaces")
+def _(ic):
+    ic.poly([(4, 40), (20, 34), (20, 10), (4, 14)], SRF, 3, dash=(4, 4))
+    ic.arrow((20, 46), (36, 46), EDT, 3.6, 8)
+    ic.patch([(32, 58), (60, 50), (60, 16), (32, 22)], iso=1)
+
+
 @icon("Align")
 def _(ic):
     ic.patch([(4, 50), (30, 50), (30, 18), (4, 18)], col=FG, iso=0, alpha=40)

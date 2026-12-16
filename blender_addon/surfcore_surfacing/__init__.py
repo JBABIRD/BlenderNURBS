@@ -36,7 +36,7 @@ from . import corner
 from . import curves, degree_ui, importing, mmenus, picking, surftools
 from . import cadio
 from . import curveval
-from . import boxmode, clayshade, floatopts, icons, isoangle, isophotes, layers, layersymm, lighttunnel
+from . import boxmode, clayshade, floatopts, icons, isoangle, isophotes, layers, layersymm, lighttunnel, symmdisp
 from . import isocurves, orientation, subdivpick
 from . import usertexture
 from . import history
@@ -1544,6 +1544,7 @@ def on_depsgraph_update(scene, depsgraph):
             if bpy.context.mode == 'OBJECT':
                 filter_area_pick(scene, depsgraph.view_layer)
             sync_display_selection(depsgraph.view_layer)
+        symmdisp.sync(scene, depsgraph.view_layer)          # pictures of hidden or deleted originals
     except (AttributeError, ReferenceError):
         pass
     finally:
@@ -1559,7 +1560,8 @@ def on_depsgraph_update(scene, depsgraph):
             curves.append(idb)
         elif cadio.is_foreign(idb):          # made by the Surfcore IGES add-on: make it a Surfcore object
             cadio.schedule_adopt()
-        elif idb.type in {'MESH', 'EMPTY'} and not idb.get(DISPLAY_KEY) and "sc_locator" not in idb:
+        elif idb.type in {'MESH', 'EMPTY'} and not idb.get(DISPLAY_KEY) and "sc_locator" not in idb \
+                and "sc_symm_of" not in idb:
             others.append(idb.name)          # plain meshes, construction planes: inputs of live locators
     if fresh_displays:
         changed = [o for o in changed if o.name not in fresh_displays]
@@ -2357,6 +2359,7 @@ def register():
     isoangle.register()
     lighttunnel.register()
     layersymm.register()
+    symmdisp.register()
     history.register()
     visualclip.register()
     dynsection.register()
@@ -2439,6 +2442,7 @@ def unregister():
     checkmodel.unregister()
     dynsection.unregister()
     history.unregister()
+    symmdisp.unregister()
     layersymm.unregister()
     boxmode.unregister()
     usertexture.unregister()

@@ -965,6 +965,148 @@ def fit_surface_to_points(S, P, smoothing=1e-4, iterations=2, keep_edges=False, 
     return cur, float(dev)
 
 
+# Alias 2027.1's fit (alias_check/FIT_SCAN_2027.md): weights of the CVs' second and third differences, divided by the
+# number of CVs; surface samples per span and degree
+FITSCAN_D2, FITSCAN_D3, FITSCAN_SAMPLES = 0.16694, 0.04997, 4
+
+
+def cv_net_fairness(nu, nv, w2, w3):
+    """The matrix of w2 x squared second + w3 x squared third differences of the CVs along the rows, the columns and
+    one diagonal direction of the net, (i, j) to (i + 1, j + 1), as Alias' Fit Scan."""
+    M = np.zeros((nu * nv, nu * nv))
+    lines = [[(i, j) for i in range(nu)] for j in range(nv)] + [[(i, j) for j in range(nv)] for i in range(nu)]
+    lines += [[(i, i - s) for i in range(nu) if 0 <= i - s < nv] for s in range(1 - nv, nu)]
+    for ln in lines:
+        ix = [a * nv + b for a, b in ln]
+        for order, w in ((2, w2), (3, w3)):
+            if len(ix) > order:
+                d = np.diff(np.eye(len(ix)), order, axis=0)
+                M[np.ix_(ix, ix)] += w * (d.T @ d)
+    return M
+
+
+def scan_mesh_data(meshes):
+    """(vertices, vertex triples, BVH tree) of the scan meshes in world space; None for scans without faces."""
+    bvh = scan_bvh(meshes)
+    if bvh is None:
+        return None
+    V, F = [], []
+    for m in meshes:
+        if not m.data.polygons:
+            continue
+        n = len(m.data.vertices)
+        co = np.empty(3 * n, np.float32)
+        m.data.vertices.foreach_get("co", co)
+        Mw = np.array(m.matrix_world)
+        tr = np.empty(3 * len(m.data.loop_triangles), np.int32)
+        m.data.loop_triangles.foreach_get("vertices", tr)
+        F.append(tr.reshape(-1, 3).astype(np.int64) + sum(len(v) for v in V))
+        V.append(co.reshape(-1, 3).astype(np.float64) @ Mw[:3, :3].T + Mw[:3, 3])
+    return np.vstack(V), np.vstack(F), bvh
+
+
+def _scan_targets(P, N, scan, proximity):
+    """For the surface samples P with their directions N: (rows used, target points). A sample counts where its line
+    meets the scan; its target is the height of the closest scan vertex along the line, as Alias."""
+    V, F, bvh = scan
+    rows, T = [], []
+    from mathutils import Vector
+    mid, size = P.mean(0), float(np.linalg.norm(P.max(0) - P.min(0)))
+    for k in range(len(P)):
+        d, best = Vector(N[k]), None
+        for o in (P[k], P[k] + 1e-5 * (mid - P[k]), P[k] + 1e-4 * (mid - P[k])):      # (a sample on the border)
+            for sg in (1.0, -1.0):
+                h = bvh.ray_cast(Vector(o) - d * (sg * 1e-7 * size), d * sg)
+                if h[0] is not None and (best is None or h[3] < best[3]):
+                    best = h
+            if best is not None:
+                break
+        if best is None:
+            continue
+        tri = V[F[best[2]]]
+        D = tri - P[k]
+        h = D @ N[k]
+        rows.append(k)
+        T.append(float(h[((D * D).sum(1) - h * h).argmin()]))
+    rows, T = np.array(rows, dtype=int), np.array(T)
+    if proximity > 0.0 and len(rows):
+        near = np.abs(T) <= proximity
+        rows, T = rows[near], T[near]
+    return rows, (P[rows] + T[:, None] * N[rows] if len(rows) else np.zeros((0, 3)))
+
+
+def fit_scan_alias(sc, S, scan, direction=None, proximity=0.0, smoother=1.0, keep_edges=False):
+    """Alias 2027.1's Fit Scan: S (its degrees and numbers of spans, uniform knots) sampled at 4 x degree places per span
+    and its borders; every sample moved along the surface's normal (or `direction`) to the scan; the CVs by least
+    squares with Alias' small weights on their differences (x smoother). Returns (SurfT, samples used)."""
+    from .curveedit import basis_matrix
+    du, dv = S[0], S[1]
+
+    def spans(k, d):
+        br = np.unique(np.round(np.asarray(k[d:-d], dtype=np.float64), 12))
+        g = np.diff(br)
+        return len(g), bool(g.max() - g.min() < 1e-9 * (br[-1] - br[0])) and len(k) == 2 * (d + 1) + len(g) - 1
+    (su, eu), (sv, ev) = spans(S[2], du), spans(S[3], dv)
+    if not (eu and ev) or S[7] is not None:
+        S = sc.surface_rebuild(S, du, dv, su, sv)
+    ku, kv, nu, nv = S[2], S[3], S[4], S[5]
+
+    def places(k, d):
+        br = np.unique(np.asarray(k[d:-d], dtype=np.float64))
+        c = FITSCAN_SAMPLES * d
+        return np.r_[br[0], np.concatenate([a + (b - a) * (np.arange(c) + 0.5) / c for a, b in zip(br, br[1:])]), br[-1]]
+    us, vs = places(ku, du), places(kv, dv)
+    pts, nrm = sc.surface_eval(S, [(float(u), float(v)) for u in us for v in vs])
+    P = np.asarray(pts, dtype=np.float64)
+    if direction is None:
+        N = np.asarray(nrm, dtype=np.float64)
+        ln = np.linalg.norm(N, axis=1)
+        if ln.min() < 1e-12:                    # a pole: its neighbours' mean
+            N[ln < 1e-12] = N[ln >= 1e-12].mean(0)
+        N = N / np.linalg.norm(N, axis=1)[:, None]
+    else:
+        d = np.asarray(direction, dtype=np.float64)
+        N = np.tile(d / np.linalg.norm(d), (len(P), 1))
+    rows, T = _scan_targets(P, N, scan, proximity)
+    if len(rows) < max(6, (du + 1) * (dv + 1) // 2):
+        raise ValueError("too few scan points over the surface")
+    Bu, Bv = basis_matrix(ku, du, us), basis_matrix(kv, dv, vs)
+    A = (Bu[:, None, :, None] * Bv[None, :, None, :]).reshape(len(us) * len(vs), nu * nv)[rows]
+    M = A.T @ A + smoother / (nu * nv) * cv_net_fairness(nu, nv, FITSCAN_D2, FITSCAN_D3)
+    rhs = A.T @ T
+    if keep_edges:
+        x0 = np.asarray(S[6], dtype=np.float64)
+        fix = np.ones((nu, nv), bool)
+        fix[1:-1, 1:-1] = False
+        fi = fix.ravel()
+        X = x0.copy()
+        if (~fi).any():
+            X[~fi] = np.linalg.solve(M[np.ix_(~fi, ~fi)], rhs[~fi] - M[np.ix_(~fi, fi)] @ x0[fi])
+    else:
+        X = np.linalg.lstsq(M, rhs, rcond=1e-13)[0]
+    return (du, dv, ku, kv, nu, nv, [tuple(map(float, q)) for q in X], None), len(rows)
+
+
+def fitscan_compute(sc, S, meshes, o):
+    """Fit Scan with the options o (the history's keys): (SurfT, samples or scan points used, largest distance of the scan's points
+    over the fit)."""
+    d = tuple(o["direction"]) if o.get("direction") else None
+    scan = scan_mesh_data(meshes)
+    if scan is None:                            # a point cloud (not compared with Alias): its points to the surface
+        P = _points_over(sc, S, _scan_points(meshes, o.get("max_points", 4000)), o.get("proximity", 0.0), d)
+        if len(P) < S[4] * S[5]:
+            raise ValueError("too few scan points over the surface")
+        F, dev = fit_surface_to_points(S, P, 1e-4 * o.get("smoother", 1.0), 2, o.get("keep_edges", False), d)
+        return F, len(P), dev
+    F, used = fit_scan_alias(sc, S, scan, d, o.get("proximity", 0.0), o.get("smoother", 1.0), o.get("keep_edges", False))
+    P = _points_over(sc, F, _scan_points(meshes, o.get("max_points", 4000)), o.get("proximity", 0.0), d)
+    dev = 0.0
+    if len(P):
+        prm = _params_along(sc, F, P, d)[:, 2]
+        dev = float(np.nanmax(prm)) if (~np.isnan(prm)).any() else 0.0
+    return F, used, dev
+
+
 def fitscan_build(spec, surfs):
     """Fit Scan's history (Create Metadata): the fit made again from the original surface and the scan meshes."""
     sc = _sc()
@@ -974,6 +1116,12 @@ def fitscan_build(spec, surfs):
     S = surfs[0]
     if not spec.get("match", True):
         S = sc.surface_rebuild(S, *spec["degrees"], *spec["spans"])
+    if spec.get("rule") == "ALIAS2027":         # (fits made before v0.420.0 keep their older rule)
+        try:
+            F, used, dev = fitscan_compute(sc, S, meshes, spec)
+        except ValueError as e:
+            raise ValueError(f"Fit Scan: {e}")
+        return F, f"Fit Scan: {used} points, largest distance {dev:.6g}"
     d = tuple(spec["direction"]) if spec.get("direction") else None
     P = _points_over(sc, S, _scan_points(meshes, spec.get("max_points", 4000)), spec.get("proximity", 0.0), d)
     if len(P) < S[4] * S[5]:
@@ -1048,8 +1196,8 @@ def _store_fit(context, ob, F, keep_originals, suffix):
 
 class SURFCORE_OT_fit_scan(bpy.types.Operator):
     """Fit Scan (Alias Surface Edit): fit the picked surface to the picked scan mesh (or point cloud mesh): the
-    surface keeps its degrees and knots (Match Surface), its CVs move to the scan by least squares (a little
-    fairness)"""
+    surface keeps its degrees and spans (Match Surface), its samples move along its normals to the scan, its CVs
+    follow by least squares"""
     bl_idname = "surfcore.fit_scan"
     bl_label = "Fit Scan"
     bl_options = {'REGISTER', 'UNDO'}
@@ -1065,9 +1213,12 @@ class SURFCORE_OT_fit_scan(bpy.types.Operator):
     v_spans: IntProperty(name="V Spans", default=1, min=1, max=64, description="Alias' default 1")
     keep_originals: BoolProperty(name="Keep Originals", default=True,
                                  description="The fit is a new surface, the original stays (Alias' default)")
-    smoothing: FloatProperty(name="Fairness", default=1e-4, min=0.0, max=1.0, precision=5)
+    smoother: FloatProperty(name="Smoothing", default=1.0, min=0.0, max=1e6, soft_max=1000.0,
+                            description="Factor on Alias' small smoothing of the CVs (1: as Alias; more for a noisy "
+                                        "scan; Surfcore's option)")
     keep_edges: BoolProperty(name="Keep Edges", default=False, description="The edge CVs stay (for neighbours)")
-    max_points: IntProperty(name="Points used (at most)", default=4000, min=100, max=100000)
+    max_points: IntProperty(name="Points used (at most)", default=4000, min=100, max=100000,
+                            description="Of a point cloud; also for the largest distance reported")
     projection: EnumProperty(name="Projection Direction", default="NORMAL", items=[
         ("X", "X Axis", "Scan points fitted along the world X axis"),
         ("Y", "Y Axis", "Scan points fitted along the world Y axis"),
@@ -1094,7 +1245,7 @@ class SURFCORE_OT_fit_scan(bpy.types.Operator):
     sc_view: FloatVectorProperty(size=3, options={'HIDDEN', 'SKIP_SAVE'})
 
     OPTIONS = ("proximity", "match_surface", "u_degree", "v_degree", "u_spans", "v_spans", "keep_originals",
-               "smoothing", "keep_edges", "max_points", "projection", "deviation_check", "show_original",
+               "smoother", "keep_edges", "max_points", "projection", "deviation_check", "show_original",
                "create_metadata")
 
     def draw(self, context):
@@ -1105,7 +1256,7 @@ class SURFCORE_OT_fit_scan(bpy.types.Operator):
         if not self.match_surface:
             for p in ("u_degree", "v_degree", "u_spans", "v_spans"):
                 lay.prop(self, p)
-        for p in ("keep_originals", "create_metadata", "show_original", "smoothing", "keep_edges", "max_points",
+        for p in ("keep_originals", "create_metadata", "show_original", "smoother", "keep_edges", "max_points",
                   "deviation_check"):
             lay.prop(self, p)
         row = lay.row()
@@ -1176,20 +1327,20 @@ class SURFCORE_OT_fit_scan(bpy.types.Operator):
         if not self.match_surface and not from_corners:
             S = sc.surface_rebuild(S, self.u_degree, self.v_degree, self.u_spans, self.v_spans)
         d = self._direction(context)
-        P = _points_over(sc, S, _scan_points(meshes, self.max_points), self.proximity, d)
-        if len(P) < S[4] * S[5]:
-            self.report({'WARNING'}, "Fit Scan: too few scan points over the surface")
+        opts = {"rule": "ALIAS2027", "direction": list(d) if d is not None else None, "proximity": self.proximity,
+                "smoother": self.smoother, "keep_edges": self.keep_edges, "max_points": self.max_points}
+        try:
+            F, used, dev = fitscan_compute(sc, S, meshes, opts)
+        except ValueError as e:
+            self.report({'WARNING'}, f"Fit Scan: {e}")
             return {'CANCELLED'}
-        F, dev = fit_surface_to_points(S, P, self.smoothing, 2, self.keep_edges, d)
         ob = _store_fit(context, surfs[0], F, self.keep_originals and not from_corners, "_fit")
         if ob is not surfs[0] and self.create_metadata:
             from .surftools import BUILD_KEY
             ob[BUILD_KEY] = json.dumps({
                 "tool": "FITSCAN", "curves": [], "surfaces": [surfs[0].name], "meshes": [m.name for m in meshes],
-                "direction": list(d) if d is not None else None, "proximity": self.proximity,
                 "match": self.match_surface, "degrees": [self.u_degree, self.v_degree],
-                "spans": [self.u_spans, self.v_spans], "smoothing": self.smoothing, "keep_edges": self.keep_edges,
-                "max_points": self.max_points})
+                "spans": [self.u_spans, self.v_spans], **opts})
         if ob is not surfs[0] and not self.show_original:
             for o in [surfs[0]] + list(surfs[0].children):
                 o.hide_set(True)
@@ -1206,7 +1357,7 @@ class SURFCORE_OT_fit_scan(bpy.types.Operator):
             context.view_layer.objects.active = ob
             remember_selection(context.view_layer)
         from .units import mm_per_unit
-        self.report({'INFO'}, f"Fit Scan: {len(P)} points, largest distance {dev * mm_per_unit(context.scene):.4f} mm")
+        self.report({'INFO'}, f"Fit Scan: {used} points, largest distance {dev * mm_per_unit(context.scene):.4f} mm")
         return {'FINISHED'}
 
 

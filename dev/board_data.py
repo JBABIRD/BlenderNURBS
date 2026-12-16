@@ -14,6 +14,7 @@ body = src[src.index("TOOL = "):src.index("# Alias command name")]
 exec("def _t(label, tool):\n    return (label, TOOL, {'tool': tool})\n" + body, ns)
 GROUPS = [("Pick", "PICK"), ("Transform", "TRANSFORM"), ("Curves", "CURVES"), ("Keypoint Curves", "KEYPOINT"),
           ("Blend Curves", "BLEND_CURVE"), ("Curve Edit", "CURVE_EDIT"), ("Object Edit", "OBJECT_EDIT"),
+          ("Object Edit", "SYMMETRY_DISPLAY"),
           ("Surfaces", "SURFACES"), ("Surface Edit", "SURFACE_EDIT"), ("Mesh", "MESH"),
           ("Construction", "CONSTRUCTION"), ("Locators", "LOCATORS"), ("Evaluate", "EVALUATE")]
 

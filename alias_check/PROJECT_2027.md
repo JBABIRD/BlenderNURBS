@@ -103,3 +103,26 @@ Options restored (Curve Fit, then Curves On Surfaces); objects deleted.
 
 Surfcore v0.338.0: `surfedit.project_match_original` (that closest rule); smoke test "Project Match Original Alias".
 
+## Match Original: the rule (2026-12-16, over the API: AlToolProject with Curve3D output and MatchOriginal)
+
+About 100 projections of straight, evenly and unevenly running curves along -z onto strips z = f(x) made of single
+bumps. The result is linear in the heights, so the sample places can be read from it.
+- The source's degree and knots stay; the end CVs lie on the projected ends; the inner CVs are ordinary least squares
+  over samples of the source's parameter. Every span counts the same (weight 1 / number of its samples; the knots
+  belong to both spans).
+- A span is divided into 2 (p + floor(10 / m)) cells (p the degree, m the number of spans), each sampled at its ends
+  and middle. While a cell covers more than 1 / (P + floor(10 / M)) of a span of the surface (P, M: the surface's degree
+  and spans; sqrt(du^2 + dv^2) in these units), it is halved.
+- Surfcore's rule gives Alias' CVs within 5e-10 mm on 45 combinations (source degree 3 and 5; surface degree 2 to 7, 1 to
+  3 spans), and to the printed digits on curved plates: 2 spans with knots 0 1 3, a 2 x 2-span surface, degree 5, an
+  oblique vector, along the normals (4e-8).
+- Off the surface: the source is cut where the projection leaves the surface, its knots in between stay (knots
+  0.14008 ... 0.84438 for example). The cells stay those of the whole span; a cell across the edge gives only its inner
+  end. With few cells left (a third or less) a cut cell that is at least about 0.4 of a cell long gives its middle too;
+  with less than a fifth of the cells left there are twice as many. 28 of 33 cases within 5e-4 mm (Alias finds the edge
+  to about 7e-7 of the parameter).
+- Open: five short remnants (15 % of a span and less, one of 33 %): 0.008 to 0.02 mm, and 0.02 to 1.4 mm under a 10 mm bump for
+  remnants of 15 to 2 % of a one-span curve.
+- Curve Fit: not found yet. Its results are mirror symmetric and close to the smallest distances, not at them.
+
+Surfcore v0.420.0: `surfedit.project_match_original`.

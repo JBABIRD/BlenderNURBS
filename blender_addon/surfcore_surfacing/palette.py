@@ -184,6 +184,13 @@ OBJECT_EDIT = [
     ("Conform Rig", "surfcore.conform_rig", {}),
 ]
 
+# under the Layer Symmetry box (not in Alias' palette: its symmetry display works on whole layers)
+SYMMETRY_DISPLAY = [
+    ("Mirror Display", "surfcore.mirror_display", {}),
+    ("Wheel Instances", "surfcore.wheel_instances", {}),
+    ("Make Real Surfaces", "surfcore.make_real_surfaces", {}),
+]
+
 SURFACES = [
     ("Primitives", "MENU", "surfcore.primitive"),
     ("Set Planar", "surfcore.set_planar", {}),
@@ -694,6 +701,7 @@ class TabObjectEdit(_Tab):
         self.layout.separator(factor=0.4)
         from .layersymm import draw_box
         draw_box(self.layout, context)
+        draw_entries(self.layout, context, SYMMETRY_DISPLAY)
         from .groups import draw_box as _groups_box
         _groups_box(self.layout, context)
 
@@ -905,7 +913,8 @@ class TabSettings(_Tab):
         col.operator("surfcore.add_patch", icon='SURFACE_NSURFACE')
 
 
-ALL_TABLES = (PICK, TRANSFORM, CURVES, KEYPOINT, BLEND_CURVE, CURVE_EDIT, OBJECT_EDIT, SURFACES, SURFACE_EDIT,
+ALL_TABLES = (PICK, TRANSFORM, CURVES, KEYPOINT, BLEND_CURVE, CURVE_EDIT, OBJECT_EDIT, SYMMETRY_DISPLAY,
+              SURFACES, SURFACE_EDIT,
               MESH, CONSTRUCTION, LOCATORS, EVALUATE)
 
 TabCurves.children = (TabKeypoint, TabBlendCurve)

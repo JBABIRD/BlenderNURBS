@@ -71,7 +71,7 @@ def commands():
             out.append((shown, label, op, dict(props)))
     tabs = [("Pick", palette.PICK), ("Transform", palette.TRANSFORM), ("Curves", palette.CURVES),
             ("Keypoint", palette.KEYPOINT), ("Blend Curve", palette.BLEND_CURVE), ("Curve Edit", palette.CURVE_EDIT),
-            ("Object Edit", palette.OBJECT_EDIT), ("Surfaces", palette.SURFACES),
+            ("Object Edit", palette.OBJECT_EDIT), ("Object Edit", palette.SYMMETRY_DISPLAY), ("Surfaces", palette.SURFACES),
             ("Surface Edit", palette.SURFACE_EDIT), ("Mesh", palette.MESH), ("Construction", palette.CONSTRUCTION),
             ("Locators", palette.LOCATORS), ("Evaluate", palette.EVALUATE)]
     for tab, table in tabs:

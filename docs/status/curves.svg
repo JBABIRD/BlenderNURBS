@@ -2,7 +2,7 @@
 <rect width='1216' height='134' rx='10' fill='#f6f8fa' stroke='#d0d7de'/>
 <text x='12' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='15' font-weight='600' fill='#1f2328'>Curves</text>
 <text x='202' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='12' fill='#59636e'>9 tools</text>
-<g transform='translate(904,12)'><rect x='0.0' y='0' width='233.3' height='12' fill='#1a9850'><title>Built and checked: 7</title></rect><rect x='233.3' y='0' width='33.3' height='12' fill='#91cf60'><title>Prototype, smoke-tested: 1</title></rect><rect x='266.7' y='0' width='33.3' height='12' fill='#fc8d59'><title>Partly built: 1</title></rect></g>
+<g transform='translate(904,12)'><rect x='0.0' y='0' width='233.3' height='12' fill='#1a9850'><title>Built and checked: 7</title></rect><rect x='233.3' y='0' width='66.7' height='12' fill='#91cf60'><title>Prototype, smoke-tested: 2</title></rect></g>
 <g><title>New CV Curve: Built and checked</title><rect x='12' y='34' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='22' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>New CV Curve</text>
 <text x='22' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked</text></g>
@@ -27,7 +27,7 @@
 <g><title>Text...: Built and checked, v0.416.0</title><rect x='492' y='82' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='502' y='99' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Text...</text>
 <text x='502' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.416.0 · Alias</text></g>
-<g><title>Curve &amp; COS Offset: Partly built, v0.366.0</title><rect x='732' y='82' width='232' height='40' rx='6' fill='#fc8d59'/>
-<text x='742' y='99' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a1400'>Curve &amp; COS Offset</text>
-<text x='742' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.366.0 · Alias</text></g>
+<g><title>Curve &amp; COS Offset: Prototype, smoke-tested, v0.420.0</title><rect x='732' y='82' width='232' height='40' rx='6' fill='#91cf60'/>
+<text x='742' y='99' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Curve &amp; COS Offset</text>
+<text x='742' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.420.0 · Al…</text></g>
 </svg>

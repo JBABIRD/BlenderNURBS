@@ -351,7 +351,8 @@ def pick_object_at(context, mouse, mode):
     direction = view3d_utils.region_2d_to_vector_3d(region, rv3d, mouse)
     best, best_d, best_at = None, PICK_RADIUS_PX, None
     # 1. shaded geometry under the cursor (surfaces through their display mesh)
-    hit, loc, _n, _i, hob, _m = context.scene.ray_cast(depsgraph, origin, direction)
+    from .borders import ray_cast                       # goes through the symmetry pictures
+    hit, loc, _n, _i, hob, _m = ray_cast(context.scene, depsgraph, origin, direction)
     shaded = None
     if hit:
         o = owner(hob.original if hasattr(hob, "original") else hob)
@@ -671,8 +672,9 @@ def select_cvs(objects_idx, state):
 def visible_in_box(context, x0, y0, x1, y1, mode="VISIBLE", step=None):
     """Surfaces and meshes seen (not hidden behind others) in a screen box: rays through a grid of
     pixels; the first surface or mesh each ray meets counts."""
+    from .borders import ray_caster
     region, rv3d = context.region, context.region_data
-    depsgraph = context.evaluated_depsgraph_get()
+    cast = ray_caster(context.scene, context.evaluated_depsgraph_get())
     x0, x1 = sorted((x0, x1))
     y0, y1 = sorted((y0, y1))
     if step is None:                    # about 10 000 rays at most, never coarser than 12 px
@@ -684,7 +686,7 @@ def visible_in_box(context, x0, y0, x1, y1, mode="VISIBLE", step=None):
         while x <= x1:
             org = view3d_utils.region_2d_to_origin_3d(region, rv3d, (x, y))
             vec = view3d_utils.region_2d_to_vector_3d(region, rv3d, (x, y))
-            hit, _l, _n, _i, hob, _m = context.scene.ray_cast(depsgraph, org, vec)
+            hit, _l, _n, _i, hob, _m = cast(org, vec)
             if hit:
                 o = owner(hob.original if hasattr(hob, "original") else hob)
                 if o is not None and o.name not in found and matches(o, mode):

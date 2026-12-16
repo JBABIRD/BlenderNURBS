@@ -1,4 +1,4 @@
-# Fit Scan in Alias 2027.1 (looked at 2026-12-15, rule not found)
+# Fit Scan in Alias 2027.1 (looked at 2026-12-15; rule found 2026-12-16, last section)
 
 Tool: Surface Edit > Fit Scan (command `NewFitScan`), default options (prefs `mo_fit_scan_*`: direction 4 = Surface
 Normal, match_surface 1, keep_originals 1, create_metadata 1, smoothness 0, proximity 0, auto_recalc 0). Prompts:
@@ -49,3 +49,25 @@ row 3: -0.06033 -0.04513  0.08804 -0.14809
 - Every n-th vertex in Alias' own order (n = 1 ... 40): best 0.77 mm (n = 3).
 
 An iterative solver stopped early, or some other subsampling, would explain the unevenness; not pursued.
+
+## The rule (2026-12-16, about 40 fits of small meshes over flat, curved and doubly curved plates; CVs over the API)
+
+- The surface is taken with its degrees and numbers of spans on even knots (uneven knots become even).
+- It is sampled at both ends and at 4 x degree cell middles per span, in u and v (degree 3: 12 per span).
+- Per sample: the line along the projection direction (Surface Normal: the normal there). If it misses the scan's
+  triangles, the sample does not count. Else the scan vertex closest to the line gives the height, and the target is
+  the sample moved by that height along the line. Only vertices count: which way the triangles split a cell does not.
+- CVs X (positions, not moves) from (N'N + K) X = N'T, all samples with the same weight. K sums the squared second
+  differences (weight 0.16694 / number of CVs) and third differences (0.04997 / number of CVs) of the CVs along
+  every row, every column and one diagonal direction, (i, j) to (i + 1, j + 1). That one diagonal makes the result
+  unsymmetric under a mirror.
+- Fits: 3 x 3 (1 x 1, 3 x 2 spans), 5 x 5, 2 x 4 (2 x 1 spans) within 0.0005 mm; uneven CVs 0.001; a plane scan over an
+  arched plate 0.002 mm; a doubly curved plate with a 1 mm scan 0.045 mm on the surface. Dense scans: 0.015 mm
+  (48 x 32 cells) to 0.07 mm (144 x 96), because Alias sometimes takes a vertex that is not quite the closest; a 3 mm
+  scan over a doubly curved plate up to 0.7 mm.
+- Open: the border of rough scans, and the corners a scan does not cover (up to 15 mm apart there: both extrapolate).
+- Not compared: the axis directions, Window Normal, Proximity limit, point clouds without faces.
+
+Surfcore v0.420.0: `meshfit.fit_scan_alias`. The option Fairness became Smoothing, a factor on Alias' weights (1: as
+Alias). Point clouds keep the older fit (closest points). Fits made by older versions keep their old rule in the history.
+Smoke test "Fit scan alias" with Alias' CVs (0.003 mm).

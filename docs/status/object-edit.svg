@@ -1,8 +1,8 @@
 <svg xmlns='http://www.w3.org/2000/svg' width='1216' height='278' viewBox='0 0 1216 278'>
 <rect width='1216' height='278' rx='10' fill='#f6f8fa' stroke='#d0d7de'/>
 <text x='12' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='15' font-weight='600' fill='#1f2328'>Object Edit</text>
-<text x='202' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='12' fill='#59636e'>22 tools</text>
-<g transform='translate(904,12)'><rect x='0.0' y='0' width='95.5' height='12' fill='#1a9850'><title>Built and checked: 7</title></rect><rect x='95.5' y='0' width='204.5' height='12' fill='#91cf60'><title>Prototype, smoke-tested: 15</title></rect></g>
+<text x='202' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='12' fill='#59636e'>25 tools</text>
+<g transform='translate(904,12)'><rect x='0.0' y='0' width='84.0' height='12' fill='#1a9850'><title>Built and checked: 7</title></rect><rect x='84.0' y='0' width='216.0' height='12' fill='#91cf60'><title>Prototype, smoke-tested: 18</title></rect></g>
 <g><title>Attach: Built and checked, v0.192.0</title><rect x='12' y='34' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='22' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Attach</text>
 <text x='22' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.192.0 · Alias</text></g>
@@ -69,4 +69,13 @@
 <g><title>Conform Rig: Prototype, smoke-tested, v0.393.0</title><rect x='252' y='226' width='232' height='40' rx='6' fill='#91cf60'/>
 <text x='262' y='243' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Conform Rig</text>
 <text x='262' y='258' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.393.0 · Al…</text></g>
+<g><title>Mirror Display: Prototype, smoke-tested, v0.420.0</title><rect x='492' y='226' width='232' height='40' rx='6' fill='#91cf60'/>
+<text x='502' y='243' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Mirror Display</text>
+<text x='502' y='258' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.420.0</text></g>
+<g><title>Wheel Instances: Prototype, smoke-tested, v0.420.0</title><rect x='732' y='226' width='232' height='40' rx='6' fill='#91cf60'/>
+<text x='742' y='243' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Wheel Instances</text>
+<text x='742' y='258' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.420.0</text></g>
+<g><title>Make Real Surfaces: Prototype, smoke-tested, v0.420.0</title><rect x='972' y='226' width='232' height='40' rx='6' fill='#91cf60'/>
+<text x='982' y='243' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Make Real Surfaces</text>
+<text x='982' y='258' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.420.0</text></g>
 </svg>

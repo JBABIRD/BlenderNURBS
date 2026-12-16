@@ -565,7 +565,8 @@ def _mesh_hit(context, mouse):
     region, rv3d = context.region, context.region_data
     origin = view3d_utils.region_2d_to_origin_3d(region, rv3d, mouse)
     direction = view3d_utils.region_2d_to_vector_3d(region, rv3d, mouse)
-    hit, _loc, _n, _i, ob, _m = context.scene.ray_cast(context.evaluated_depsgraph_get(), origin, direction)
+    from .borders import ray_cast
+    hit, _loc, _n, _i, ob, _m = ray_cast(context.scene, context.evaluated_depsgraph_get(), origin, direction)
     if not hit or ob is None:
         return None
     owner = ob.parent if ob.get("sc_display") and ob.parent is not None else ob

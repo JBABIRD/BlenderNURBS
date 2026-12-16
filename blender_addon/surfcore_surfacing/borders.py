@@ -379,9 +379,96 @@ def ray_cast_display(disp, origin, direction):
     return mw @ loc, (mi.to_3x3().transposed() @ nrm).normalized()
 
 
+def ray_cast(scene, depsgraph, origin, direction):
+    """scene.ray_cast, which goes through the pictures of Layer Symmetry, Mirror Display and Wheel Instances: they are
+    no geometry to pick or to put points on."""
+    from .symmdisp import picture_hit
+    o, d = Vector(origin), Vector(direction).normalized()
+    for n in range(1000):
+        res = scene.ray_cast(depsgraph, o, d)
+        if not res[0]:
+            return res
+        picture, disp = picture_hit(res[4], res[5])
+        if not picture:
+            return res
+        if n == 1:                              # many pictures one behind the other (a wheel): leave them all out
+            cast = _cast_real(scene, depsgraph)
+            if cast is not None:
+                return cast(origin, direction)
+        tol = 1e-6 * max(1.0, res[1].length)
+        if disp is not None and disp.visible_get() and disp.type == 'MESH' and disp.data.polygons:
+            # the original may lie in its own picture (a wheel's disc, a face across the symmetry plane)
+            h = ray_cast_display(disp, o, d)
+            if h is not None and (h[0] - o).length <= (res[1] - o).length + 4 * tol:
+                return (True, h[0], h[1], 0, disp, disp.matrix_world.copy())
+        o = res[1] + d * tol
+    return (False, Vector(), Vector(), -1, None, Matrix.Identity(4))
+
+
+def ray_caster(scene, depsgraph):
+    """ray_cast(origin, direction) for many rays with nothing changed in between (a box full of them): with symmetry
+    pictures shown, the real objects are gathered once."""
+    from .symmdisp import any_shown
+    cast = _cast_real(scene, depsgraph) if any_shown(scene) else None
+    return cast or (lambda o, d: ray_cast(scene, depsgraph, o, d))
+
+
+def _cast_real(scene, depsgraph):
+    """A ray cast on the visible objects' own faces only, no instances: every object whose bounding box the ray meets,
+    nearest box first. None when the scene shows other instances or kinds of objects that only scene.ray_cast knows."""
+    obs, boxes = [], []
+    for ob in bpy.context.view_layer.objects:
+        if ob is None or ob.get("sc_symm_of") or not ob.visible_get():
+            continue
+        if ob.type == 'MESH':
+            if not ob.data.polygons and not ob.modifiers:
+                continue
+            M = np.array(ob.matrix_world, dtype=np.float64)
+            obs.append(ob)
+            boxes.append(np.array(ob.bound_box, dtype=np.float64) @ M[:3, :3].T + M[:3, 3])
+        elif ob.type in {'SURFACE', 'FONT', 'META'} or (ob.type == 'CURVE' and (
+                ob.data.dimensions == '2D' or ob.data.bevel_depth or ob.data.extrude or ob.data.bevel_object)):
+            return None
+        if ob.instance_type != 'NONE':
+            return None
+    B = np.array(boxes).reshape(-1, 8, 3)
+    lo, hi = (B.min(axis=1), B.max(axis=1)) if len(B) else (np.zeros((0, 3)), np.zeros((0, 3)))
+    pad = 1e-6 * np.maximum(1.0, np.abs(B).max(axis=(1, 2)) if len(B) else 0.0)
+    lo, hi = lo - pad[:, None] if len(B) else lo, hi + pad[:, None] if len(B) else hi
+
+    def cast(origin, direction):
+        o, d = Vector(origin), Vector(direction).normalized()
+        on, dn = np.array(o, dtype=np.float64), np.array(d, dtype=np.float64)
+        dn = np.where(np.abs(dn) < 1e-12, 1e-12, dn)
+        t0, t1 = (lo - on) / dn, (hi - on) / dn
+        near = np.minimum(t0, t1).max(axis=1) if len(obs) else np.zeros(0)
+        far = np.maximum(t0, t1).min(axis=1) if len(obs) else near
+        idx = np.nonzero((near <= far) & (far >= 0.0))[0]
+        best, res = None, (False, Vector(), Vector(), -1, None, Matrix.Identity(4))
+        for i in idx[np.argsort(near[idx])]:
+            if best is not None and near[i] > best:
+                break
+            ob = obs[i]
+            mw = ob.matrix_world
+            try:
+                mi = mw.inverted()
+            except ValueError:
+                continue
+            hit, loc, nrm, face = ob.ray_cast(mi @ o, mi.to_3x3() @ d, depsgraph=depsgraph)
+            if not hit:
+                continue
+            loc = mw @ loc
+            t = (loc - o).length
+            if best is None or t < best:
+                best = t
+                res = (True, loc, (mi.to_3x3().transposed() @ nrm).normalized(), face, ob, mw.copy())
+        return res
+    return cast
+
+
 def scene_ray_cast(context, depsgraph, origin, direction):
-    """scene.ray_cast, which also meets the surfaces drawn as their border (their evaluated mesh has no faces)."""
-    res = context.scene.ray_cast(depsgraph, origin, direction)
+    """ray_cast, which also meets the surfaces drawn as their border (their evaluated mesh has no faces)."""
+    res = ray_cast(context.scene, depsgraph, origin, direction)
     best = (res[1] - Vector(origin)).length if res[0] else None
     for disp in context.visible_objects:
         if not disp.get("sc_display") or not has_border_modifier(disp):

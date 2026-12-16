@@ -2294,7 +2294,8 @@ def _mesh_hit(context, event):
     mouse = (event.mouse_region_x, event.mouse_region_y)
     origin = view3d_utils.region_2d_to_origin_3d(region, rv3d, mouse)
     direction = view3d_utils.region_2d_to_vector_3d(region, rv3d, mouse)
-    hit, loc, _n, _i, ob, _m = context.scene.ray_cast(context.evaluated_depsgraph_get(), origin, direction)
+    from .borders import ray_cast
+    hit, loc, _n, _i, ob, _m = ray_cast(context.scene, context.evaluated_depsgraph_get(), origin, direction)
     if not hit or ob.type != 'MESH' or ob.get("sc_display") or "sc_surface" in ob or "sc_curve" in ob:
         return None
     return ob, tuple(loc)

@@ -861,25 +861,24 @@ def keep_continuity(sc, S, edge, N, nedge, rev):
 
 
 def surface_offset_fit(S, dist, tol, per_span=6, max_spans=64, edge_accuracy=False, mode="AUTOMATIC", explicit=None):
-    """Surface Offset as Alias 2027.1 (alias_check/OFFSET_2027.md; CVs within 0.002 mm on three surfaces): the
+    """Surface Offset as Alias 2027.1 (alias_check/OFFSET_2027.md; CVs within 5e-6 mm on its recorded surfaces): the
     exact offset sampled at `per_span` equal steps of the original's parameter per span (Alias: 6; a degree-1
     direction only at the span ends); the samples' parameters on the result follow the chord ratio (offset chord /
     original chord) along the middle isoparm of the other direction, scaled to the original's range, and the
-    result's knots are those parameters at the span breaks; edges first (ends exact, least squares), then the
-    inside. While the deviation at the sample points (the result's distance to the original against the offset
-    distance, as Alias: its 3 x 3 offset of a test surface is 0.08 mm off so, though 0.24 mm from the samples'
-    own parameters) is above tol, the u and v spans of the worst sample are halved. Alias' option Edge Accuracy (off by default) also checks the samples on the surface's boundary; off,
-    only the inner samples count (so a ruled surface, sampled only on its edges across, keeps its 1 x 1 offset as
-    Alias does). Where Alias puts its splits is not known (it does not halve).
-    mode "CV": surface_cv_offset. mode "ORIGINAL" (Alias' Offset Mode Original): the original's degrees and knots, no splitting (Alias within
-    0.0021 mm). mode "EXPLICIT" with explicit = (degree u, degree v, spans u, spans v): the breaks evenly spaced in
-    the original's parameter, 2 x degree samples per span of the result, the same map and fit (Alias' 1 x 1,
-    2 x 1 and degree 5 x 3 results within 0.016 mm). A negative spans value in explicit is Alias' Max UV: the
-    Automatic refinement with the explicit degrees, at most that many spans in each direction (Alias 2027.1,
+    result's knots are those parameters at the span breaks; offsetrule.end_weighted_fit in u and in v. While the
+    deviation at the sample points (the result's distance to the original against the offset distance) is above tol,
+    each direction gets a break where _refine_offset puts it. Alias' option Edge Accuracy (off by default) also checks
+    the samples on the surface's boundary; off, only the inner samples count (so a ruled surface, sampled only on its
+    edges across, keeps its 1 x 1 offset as Alias does).
+    mode "CV": surface_cv_offset. mode "ORIGINAL" (Alias' Offset Mode Original): the original's degrees and knots, no
+    splitting. mode "EXPLICIT" with explicit = (degree u, degree v, spans u, spans v): the breaks evenly spaced in the
+    original's parameter, 2 x degree samples per span of the result, the same map and fit. A negative spans value in
+    explicit is Alias' Max UV: the Automatic refinement with the explicit degrees, at most that many spans in each direction (Alias 2027.1,
     alias_check/offset_maxuv_2027.json).
     Returns (SurfT, (spans u, spans v), deviation)."""
     from . import sc
     from .curveedit import basis_matrix
+    from .offsetrule import MIN_SPAN_MM, end_weighted_fit, keep_clear
     du, dv, ku, kv, nu, nv, P, W = S
     ku, kv = [float(x) for x in ku], [float(x) for x in kv]
     u0, u1, v0, v1 = ku[du], ku[-du - 1], kv[dv], kv[-dv - 1]
@@ -926,23 +925,7 @@ def surface_offset_fit(S, dist, tol, per_span=6, max_spans=64, edge_accuracy=Fal
         base, G = both(us, vs)
         Bu, Bv = basis_matrix(ru, pu, mu), basis_matrix(rv, pv, mv)
         nu_, nv_ = Bu.shape[1], Bv.shape[1]
-        Q = np.zeros((nu_, nv_, 3))
-
-        def edge(B, pts):                     # an edge's offset curve: ends exact, the rest least squares
-            n = B.shape[1]
-            c = np.zeros((n, 3))
-            c[0], c[-1] = pts[0], pts[-1]
-            if n > 2:
-                rhs = pts - np.outer(B[:, 0], c[0]) - np.outer(B[:, -1], c[-1])
-                c[1:-1] = np.linalg.lstsq(B[:, 1:-1], rhs, rcond=None)[0]
-            return c
-
-        # as Alias: the edges first, then the inside
-        Q[:, 0], Q[:, -1] = edge(Bu, G[:, 0]), edge(Bu, G[:, -1])
-        Q[0, :], Q[-1, :] = edge(Bv, G[0, :]), edge(Bv, G[-1, :])
-        if nu_ > 2 and nv_ > 2:
-            R = G - np.einsum("ia,abk,jb->ijk", Bu, Q, Bv)
-            Q[1:-1, 1:-1] = np.einsum("ia,abk,jb->ijk", np.linalg.pinv(Bu[:, 1:-1]), R, np.linalg.pinv(Bv[:, 1:-1]))
+        Q = np.einsum("ai,ijk,bj->abk", end_weighted_fit(Bu, np.eye(len(us))), G, end_weighted_fit(Bv, np.eye(len(vs))))
         # the deviation at the sample points (as Alias): how far the result's distance to the original is from the
         # offset distance there (along the surface the result may run off the samples' parameters)
         F = np.einsum("ia,abk,jb->ijk", Bu, Q, Bv)
@@ -952,13 +935,29 @@ def surface_offset_fit(S, dist, tol, per_span=6, max_spans=64, edge_accuracy=Fal
             for j in range(lo, F.shape[1] - lo):
                 want = float(np.linalg.norm(G[i, j] - base[i, j]))
                 E[i, j] = abs(float(sc.surface_closest(S, tuple(map(float, F[i, j])))[2]) - want)
-        i, j = np.unravel_index(int(np.argmax(E)), E.shape)
-        worst = (int(np.searchsorted(bu, us[i], side="left")) - 1, int(np.searchsorted(bv, vs[j], side="left")) - 1)
+        # equal deviations (a symmetric surface): the last one, as Alias on mx_a
+        i, j = (int(x) for x in np.argwhere(E >= E.max() * (1.0 - 1e-6))[-1])
         res = (pu, pv, ru, rv, Q.shape[0], Q.shape[1], [tuple(map(float, q)) for q in Q.reshape(-1, 3)], None)
+
+        def worst():
+            """The original's parameters of the largest deviation: the peak next to the worst sample."""
+            s, t = float(us[i]), float(vs[j])
+            if 0 < i < len(us) - 1 and 0 < j < len(vs) - 1:
+                pk = offset_peak(res, S, (float(mu[i]), float(mv[j])), (s, t))
+                if pk is not None and us[i - 1] < pk[0] < us[i + 1] and vs[j - 1] < pk[1] < vs[j + 1]:
+                    return pk
+            return s, t
         return res, (su, sv), float(E.max()), worst
 
+    def clear(axis, ks, x):
+        """x kept Alias' default Min. Span Length (0.1 mm) from the breaks ks; None when there is no room."""
+        from .units import mm_per_unit
+        m = [(float(q), 0.5 * (v0 + v1)) if axis == 0 else (0.5 * (u0 + u1), float(q)) for q in np.linspace(ks[0], ks[-1], 65)]
+        L = float(np.linalg.norm(np.diff(np.asarray(sc.surface_eval(S, m)[0], dtype=np.float64), axis=0), axis=1).sum())
+        return keep_clear(ks, x, MIN_SPAN_MM / mm_per_unit() * (ks[-1] - ks[0]) / max(L, 1e-300))
+
     def refine(fu, fv, fitf, pu, pv, cap):
-        return _refine_offset(fu, fv, fitf, pu, pv, cap, tol)
+        return _refine_offset(fu, fv, fitf, pu, pv, cap, tol, clear)
 
     spans0 = (len(set(ku[du:len(ku) - du])) - 1, len(set(kv[dv:len(kv) - dv])) - 1)
     if mode == "CV" and not isinstance(dist, (tuple, list)):
@@ -999,20 +998,62 @@ def surface_offset_fit(S, dist, tol, per_span=6, max_spans=64, edge_accuracy=Fal
     return refine(list(ku), list(kv), fit, du, dv, max_spans)
 
 
-def _refine_offset(fu, fv, fit, du, dv, max_spans, tol):
-    """Surface Offset's refinement: while the deviation is above tol, the spans of the worst sample are halved in u
-    and v (each direction at most max_spans)."""
+def offset_peak(R, S, uv, st, steps=40):
+    """The parameters (s, t) on S where the distance between R and S has its local extremum next to R(uv) / S(st): the
+    line between them square to both (Newton in the four parameters). None when it does not settle."""
+    from . import sc
+    x = np.array([*uv, *st], dtype=np.float64)
+    lohi = []
+    for T in (R, S):
+        lohi += [(float(T[2][T[0]]), float(T[2][-T[0] - 1])), (float(T[3][T[1]]), float(T[3][-T[1] - 1]))]
+    lo, hi = np.array(lohi).T
+    h = 1e-4 * (hi - lo)
+    grid = [(i, j) for i in (-1, 0, 1) for j in (-1, 0, 1)]
+
+    def local(T, a, b, ha, hb):
+        X = dict(zip(grid, np.asarray(sc.surface_eval(T, [(a + i * ha, b + j * hb) for i, j in grid])[0], dtype=np.float64)))
+        return (X[0, 0], (X[1, 0] - X[-1, 0]) / (2 * ha), (X[0, 1] - X[0, -1]) / (2 * hb),
+                (X[1, 0] - 2 * X[0, 0] + X[-1, 0]) / ha ** 2, (X[1, 1] - X[1, -1] - X[-1, 1] + X[-1, -1]) / (4 * ha * hb),
+                (X[0, 1] - 2 * X[0, 0] + X[0, -1]) / hb ** 2)
+
+    for _ in range(steps):
+        if np.any(x < lo + h) or np.any(x > hi - h):
+            return None
+        p, a, b, aa, ab, bb = local(R, x[0], x[1], h[0], h[1])
+        q, c, d, cc, cd, dd = local(S, x[2], x[3], h[2], h[3])
+        r = p - q
+        J = np.array([[a @ a + r @ aa, a @ b + r @ ab, -(c @ a), -(d @ a)],
+                      [a @ b + r @ ab, b @ b + r @ bb, -(c @ b), -(d @ b)],
+                      [a @ c, b @ c, r @ cc - c @ c, r @ cd - c @ d],
+                      [a @ d, b @ d, r @ cd - c @ d, r @ dd - d @ d]])
+        try:
+            y = np.linalg.solve(J, -np.array([r @ a, r @ b, r @ c, r @ d]))
+        except np.linalg.LinAlgError:
+            return None
+        x = x + y
+        if float(np.max(np.abs(y) / (hi - lo))) < 1e-9:
+            return float(x[2]), float(x[3])
+    return None
+
+
+def _refine_offset(fu, fv, fit, du, dv, max_spans, tol, clear):
+    """Surface Offset's refinement (Alias 2027.1, alias_check/OFFSET_2027.md): while the deviation is above tol one
+    break is added in u and one in v (each direction at most max_spans), where each puts a Greville point on the place
+    of the largest deviation (offsetrule.greville_break, the rule of the curve offset)."""
+    from .offsetrule import greville_break
     mu, mv = max_spans if isinstance(max_spans, tuple) else (max_spans, max_spans)   # a cap per direction
     best = fit(fu, fv)
     while best[2] > tol and (best[1][0] < mu or best[1][1] < mv):
-        (iu, iv) = best[3]
+        at = best[3]()
         grown = False
-        for k_, d_, i_, n_, m_ in ((fu, du, iu, best[1][0], mu), (fv, dv, iv, best[1][1], mv)):
+        for axis, (k_, d_, n_, m_) in enumerate(((fu, du, best[1][0], mu), (fv, dv, best[1][1], mv))):
             ks = sorted(set(k_[d_:len(k_) - d_]))
-            if n_ < m_ and 0 <= i_ < len(ks) - 1:
-                k_.append(0.5 * (ks[i_] + ks[i_ + 1]))
-                k_.sort()
-                grown = True
+            if n_ < m_ and ks[0] < at[axis] < ks[-1]:
+                x = clear(axis, ks, greville_break(ks, at[axis], d_))
+                if x is not None:
+                    k_.append(x)
+                    k_.sort()
+                    grown = True
         if not grown:
             break
         best = fit(fu, fv)

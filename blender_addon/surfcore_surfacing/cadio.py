@@ -302,8 +302,8 @@ def collect(objects, scene, structure=True):
     from .importing import TRIM_KEY, trim_regions
     items, skipped, levels = [], [], {}
     for ob in objects:
-        if ob.get("sc_display") or ob.type == 'EMPTY':
-            continue                            # displayed surfaces and groups are not data
+        if ob.get("sc_display") or ob.type == 'EMPTY' or ob.get("sc_symm_of"):
+            continue                            # displayed surfaces, groups and symmetry pictures are not data
         try:
             if is_surface(ob):
                 loops = json.loads(ob[TRIM_KEY])["loops"] if TRIM_KEY in ob else None

@@ -45,7 +45,7 @@ def all_layers(scene, folders=False):
 
     def walk(c):
         for ch in c.children:
-            if ch.name == "Surfcore Symmetry":
+            if ch.name.startswith("Surfcore Symmetry"):
                 continue
             if folders or not is_folder(ch):
                 out.append(ch)

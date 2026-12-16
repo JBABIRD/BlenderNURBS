@@ -1,15 +1,15 @@
 # Surfcore tool status
 
-Every tool of the Alias-style palette and the foundations, 270 in all, as of **v0.419.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
+Every tool of the Alias-style palette and the foundations, 273 in all, as of **v0.420.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
 
 ![status of all tools](status/summary.svg)
 
 | Scale | Meaning | Tools |
 |---|---|---|
 | 🟢 | Built and checked | 179 |
-| 🟩 | Prototype, smoke-tested | 84 |
+| 🟩 | Prototype, smoke-tested | 89 |
 | 🟨 | Built, not in the catalogue | 0 |
-| 🟧 | Partly built | 6 |
+| 🟧 | Partly built | 4 |
 | 🟥 | Not built | 1 |
 
 200 tools are compared with Alias 2027 (the reference data is in [alias_check](../alias_check)).
@@ -130,7 +130,7 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟢 | Circle |  |  | Circle: periodic, degree 5, 12 spans; matches Alias' CVs. |
 | 🟢 | New Curve on Surface | 0.251.0 | [NEW_COS_2027.md](../alias_check/NEW_COS_2027.md) | New Curve on Surface (v0.27.0): workspace tool; click points on a surface, Backspace, Enter. v0.251.0 (Alias 2027 help): middle click = the next point with the last point's U, right click = with its V (smoke test with the ray hit stubbed; the real mouse buttons not tested). ... |
 | 🟢 | Text... | 0.416.0 | [TEXT_2027.md](../alias_check/TEXT_2027.md) | Text (v0.416.0 as Alias 2027.1, 2026-12-16, alias_check/TEXT_2027.md): click a position, type the text, Enter. Alias' options Font (Arial), Style (Bold), Point Size (24: an em of 480 mm); the outlines Windows gives at 400 pixels per em (hinted, as Alias): a group string_1 ... |
-| 🟧 | Curve & COS Offset | 0.366.0 | [OFFSET_2027.md](../alias_check/OFFSET_2027.md) | Curve & COS Offset (v0.29.0, alias_check/OFFSET_2027.md): Alias' options Offset Distance 5 mm, Flip, Both Sides, Deviation Tolerance 0.1 mm; same degree and spans as Alias on two tests (1 and 6 spans), CVs within 0.2 mm on the 1-span test. v0.130.0: COS offset: a curve on ... |
+| 🟩 | Curve & COS Offset | 0.420.0 | [OFFSET_2027.md](../alias_check/OFFSET_2027.md) | Curve & COS Offset (v0.29.0, alias_check/OFFSET_2027.md): Alias' options Offset Distance 5 mm, Flip, Both Sides, Deviation Tolerance 0.1 mm; same degree and spans as Alias on two tests (1 and 6 spans), CVs within 0.2 mm on the 1-span test. v0.130.0: COS offset: a curve on ... |
 
 </details>
 
@@ -252,6 +252,9 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟢 | Twist Rig | 0.391.0 | [TWIST_RIG_2027.md](../alias_check/TWIST_RIG_2027.md) | Twist Rig, compared with Alias 2027.1 (v0.391.0, rigs.py, alias_check/TWIST_RIG_2027.md): default options as Alias (Start 0, End 90 deg; NURBS Control Minimum Degree 3, Minimum Spans 3). The angle as Alias': Start's angle up to its handle at 10 % of the axis, End's from its ... |
 | 🟢 | Bend Rig | 0.392.0 | [BEND_RIG_2027.md](../alias_check/BEND_RIG_2027.md) | Bend Rig, compared with Alias 2027.1 (v0.392.0, rigs.py, alias_check/BEND_RIG_2027.md): as Alias the targets keep their length and their middle goes to Slide (Alias' translation along the curve, default 0: half of them before the start, straight on along its tangent); Fit ... |
 | 🟩 | Conform Rig | 0.393.0 | [CONFORM_RIG_2027.md](../alias_check/CONFORM_RIG_2027.md) | Twist Rig / Bend Rig / Lattice Rig / Conform Rig (v0.149.0, rigs.py, palette Object Edit; Alias' tool clips: "Twists a surface or collection of surfaces about a single axis curve", "Bends selected geometry to conform to a curve that you create", the axis "the X, Y, or Z axis ... |
+| 🟩 | Mirror Display | 0.420.0 |  | Mirror Display, Wheel Instances, Make Real Surfaces (symmdisp.py; user request 2026-12-16; palette Object Edit, under the Layer Symmetry box): Layer Symmetry's live display for single objects. Alias has no such tool (its Layers > Symmetry shows whole layers, its Symmetric ... |
+| 🟩 | Wheel Instances | 0.420.0 |  | Mirror Display, Wheel Instances, Make Real Surfaces (symmdisp.py; user request 2026-12-16; palette Object Edit, under the Layer Symmetry box): Layer Symmetry's live display for single objects. Alias has no such tool (its Layers > Symmetry shows whole layers, its Symmetric ... |
+| 🟩 | Make Real Surfaces | 0.420.0 |  | Mirror Display, Wheel Instances, Make Real Surfaces (symmdisp.py; user request 2026-12-16; palette Object Edit, under the Layer Symmetry box): Layer Symmetry's live display for single objects. Alias has no such tool (its Layers > Symmetry shows whole layers, its Symmetric ... |
 
 </details>
 
@@ -290,7 +293,7 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟩 | Corner Blend | 0.419.0 | [CORNER_BLEND_2027.md](../alias_check/CORNER_BLEND_2027.md) | Corner Blend (v0.416.0, cornerblend.py, as Alias 2027.1, 2026-12-16, alias_check/CORNER_BLEND_2027.md; it ran the three-patch Corner Fill before, which stays as the operator surfcore.corner_fill): pick three blend surfaces that run into each other in a corner (trimmed or ... |
 | 🟩 | Stitch And Seam | 0.417.0 | [STITCH_SEAM_2027.md](../alias_check/STITCH_SEAM_2027.md) | Stitch And Seam (v0.137.0, stitchseam.py; Alias' option defaults: French seam, Seam Offset 10 mm, Seam Depth 1 mm, Seam Shape 1, Gap 0, Flow Extend at both ends, Bulge A/B 1 mm, Groove A/B 2 mm, Stitches A/B diameter 1, length 10, spacing 1 mm, Tautness 0.5, Quick Stitch, ... |
 | 🟩 | Surface From Mesh | 0.417.0 | [SURFACE_FROM_MESH_2027.md](../alias_check/SURFACE_FROM_MESH_2027.md) | Surface From Mesh (v0.417.0 as Alias 2027.1, alias_check/SURFACE_FROM_MESH_2027.md): Alias' creation modes Simple surface, Match mesh boundaries and Theoretical surface: one untrimmed patch, U / V Degree 3 / 3, one span; Smooth with Alias' factor (its rule found, within 0.003 ... |
-| 🟧 | Surface Offset | 0.365.0 | [OFFSET_2027.md](../alias_check/OFFSET_2027.md) | Surface Offset (v0.33.0): keeps the surface's degrees and knots and refines spans only while the deviation is above the tolerance (as Alias' curve offset; defaults 5 mm, 0.1 mm taken from the curve offset window); a 2 x 1-span test patch gives 4 x 1 spans within 0.02 mm (the ... |
+| 🟩 | Surface Offset | 0.420.0 | [OFFSET_2027.md](../alias_check/OFFSET_2027.md) | Surface Offset (v0.33.0): keeps the surface's degrees and knots and refines spans only while the deviation is above the tolerance (as Alias' curve offset; defaults 5 mm, 0.1 mm taken from the curve offset window); a 2 x 1-span test patch gives 4 x 1 spans within 0.02 mm (the ... |
 | 🟢 | Variable Surface Offset | 0.395.0 | [OFFSET_2027.md](../alias_check/OFFSET_2027.md) | Variable Surface Offset (v0.42.0): a distance per corner (options window), bilinear between them, with the surface offset's fit (degrees and knots kept, spans as the tolerance needs); history. Alias sets the corners with manipulators. v0.307.0: compared in Alias 2027.1 ... |
 | 🟢 | Accelerated Surface | 0.306.0 | [ACCELERATED_2027.md](../alias_check/ACCELERATED_2027.md) | Accelerated Surface (v0.252.0, accelsurf.py, palette Surfaces after Variable Surface Offset; built from the Alias 2027 help page, not compared in Alias): pick a curve on surface; the surface leaves it G1 / G2 (default) / G3 continuous with the surface (degree 2 / 3 / 4 ... |
 
@@ -304,8 +307,8 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 
 | | Tool | Version | Alias | Note |
 |---|---|---|---|---|
-| 🟩 | Project | 0.338.0 | [PROJECT_2027.md](../alias_check/PROJECT_2027.md) | Project and Intersect (Alias' Project read over the API 2026-12-08, alias_check/PROJECT_2027.md: its curve on surface is cubic pieces broken at the surface's knot lines, parametrised by arc length; Curve3D output uses max_spans uniform spans; the UI tool (2026-12-08, Vector ... |
-| 🟩 | Intersect | 0.338.0 | [PROJECT_2027.md](../alias_check/PROJECT_2027.md) | Project and Intersect (Alias' Project read over the API 2026-12-08, alias_check/PROJECT_2027.md: its curve on surface is cubic pieces broken at the surface's knot lines, parametrised by arc length; Curve3D output uses max_spans uniform spans; the UI tool (2026-12-08, Vector ... |
+| 🟩 | Project | 0.420.0 | [PROJECT_2027.md](../alias_check/PROJECT_2027.md) | Project and Intersect (Alias' Project read over the API 2026-12-08, alias_check/PROJECT_2027.md: its curve on surface is cubic pieces broken at the surface's knot lines, parametrised by arc length; Curve3D output uses max_spans uniform spans; the UI tool (2026-12-08, Vector ... |
+| 🟩 | Intersect | 0.420.0 | [PROJECT_2027.md](../alias_check/PROJECT_2027.md) | Project and Intersect (Alias' Project read over the API 2026-12-08, alias_check/PROJECT_2027.md: its curve on surface is cubic pieces broken at the surface's knot lines, parametrised by arc length; Curve3D output uses max_spans uniform spans; the UI tool (2026-12-08, Vector ... |
 | 🟢 | Geometry Mapping | 0.397.0 | [GEOMETRY_MAPPING_2027.md](../alias_check/GEOMETRY_MAPPING_2027.md) | Geometry Mapping (v0.44.0; as Alias 2027.1 since v0.227.0, alias_check/GEOMETRY_MAPPING_2027.md): Alias' options Surface U X / Y / Z (X), Surface V (Y), Mapping Type Parameter Base / Arc Length Base, Map Min Axis U / V 0, Map Max Axis U / V 10 mm; each CV's coordinates as a ... |
 | 🟢 | Trim Surface | 0.114.0 | [TRIM_2027.md](../alias_check/TRIM_2027.md) | Trim Surface (v0.108.0, rebuilt after Alias 2027, alias_check/TRIM_2027.md): the tool starts with nothing picked ("Select surfaces to trim.") and does its own picking, with Alias' prompts. With 3D Trimming off (default) only surfaces with free curves on surface can be picked, ... |
 | 🟢 | Untrim | 0.319.0 | [TRIM_2027.md](../alias_check/TRIM_2027.md) | Untrim (surfedit.py; Alias' options, alias_check/TRIM_2027.md): Untrim Stages Last (default: back to the trim before the last one) / All (natural boundary); Delete Curves on Surface Used in Trim / Not used in Trim (both off). Smoke tests (history: untrimming an original ... |
@@ -317,7 +320,7 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟢 | Shell Union | 0.296.0 | [SHELL_BOOLEAN_2027.md](../alias_check/SHELL_BOOLEAN_2027.md) | Shell Subtract / Intersect / Union (v0.64.0): pick a surface of each of two closed shells (Shell Stitch); every surface of one shell is intersected with every surface of the other, the chains joined per surface split its trimmed region, and each region is kept by a ray-parity ... |
 | 🟢 | Planarize Hull | 0.397.0 | [HULL_PLANARIZE_2027.md](../alias_check/HULL_PLANARIZE_2027.md) | Planarize Hull (v0.208.0, alias_check/HULL_PLANARIZE_2027.md): Alias' rule exact for Type All U / All V, Plane Best fit, Project Vector Closest point, Include Edges (every CV row through its end CVs on the least-squares plane about their line); v0.223.0: Project Vector ... |
 | 🟢 | Rebuild Surface | 0.163.0 | [REBUILD_SURFACE_2027.md](../alias_check/REBUILD_SURFACE_2027.md) | Rebuild Surface (v0.160.0, alias_check/REBUILD_SURFACE_2027.md): Alias' option box; Uniform rebuild exactly as Alias (U and V, U Only, V Only, degree change); Reduce spans exactly as Alias since v0.161.0 (U and V); Del multi-knots and Match knots exactly as Alias since ... |
-| 🟩 | Fit Scan | 0.394.0 | [FIT_SCAN_2027.md](../alias_check/FIT_SCAN_2027.md) | Fit Scan (v0.52.0): the picked surface keeps its degrees and knots, its CVs move onto the picked scan mesh (closest-point parameters, least squares with fairness, two passes; Keep Edges option); a flat patch over a sphere-cap scan ends within 0.24 mm of the true sphere. Not ... |
+| 🟩 | Fit Scan | 0.420.0 | [FIT_SCAN_2027.md](../alias_check/FIT_SCAN_2027.md) | Fit Scan (v0.52.0): the picked surface keeps its degrees and knots, its CVs move onto the picked scan mesh (closest-point parameters, least squares with fairness, two passes; Keep Edges option); a flat patch over a sphere-cap scan ends within 0.24 mm of the true sphere. Not ... |
 | 🟢 | Refit Surfaces | 0.397.0 | [REFIT_SURFACES_2027.md](../alias_check/REFIT_SURFACES_2027.md) | Refit Surfaces, compared with Alias 2027.1 (v0.393.0, meshfit.py refit_to_mesh, alias_check/REFIT_SURFACES_2027.md): with a scan mesh that has faces, Surfcore now refits as Alias does. The boundary CVs keep their place, and the other CVs come from one least-squares pass: the ... |
 | 🟩 | Set Visual Surface Orientation | 0.398.0 |  | Set Visual / Set Geometric Surface Orientation (v0.148.0, orient.py, palette Surface Edit; Alias' tool clips: "Left-click the surface to orient the normal towards the camera. Middle-click the surface to orient it away from the camera"): a click tool that stays on (Esc / Enter ... |
 | 🟩 | Set Geometric Surface Orientation | 0.398.0 |  | Set Visual / Set Geometric Surface Orientation (v0.148.0, orient.py, palette Surface Edit; Alias' tool clips: "Left-click the surface to orient the normal towards the camera. Middle-click the surface to orient it away from the camera"): a click tool that stays on (Esc / Enter ... |

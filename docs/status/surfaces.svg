@@ -2,7 +2,7 @@
 <rect width='1216' height='326' rx='10' fill='#f6f8fa' stroke='#d0d7de'/>
 <text x='12' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='15' font-weight='600' fill='#1f2328'>Surfaces</text>
 <text x='202' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='12' fill='#59636e'>30 tools</text>
-<g transform='translate(904,12)'><rect x='0.0' y='0' width='220.0' height='12' fill='#1a9850'><title>Built and checked: 22</title></rect><rect x='220.0' y='0' width='70.0' height='12' fill='#91cf60'><title>Prototype, smoke-tested: 7</title></rect><rect x='290.0' y='0' width='10.0' height='12' fill='#fc8d59'><title>Partly built: 1</title></rect></g>
+<g transform='translate(904,12)'><rect x='0.0' y='0' width='220.0' height='12' fill='#1a9850'><title>Built and checked: 22</title></rect><rect x='220.0' y='0' width='80.0' height='12' fill='#91cf60'><title>Prototype, smoke-tested: 8</title></rect></g>
 <g><title>Primitives: Built and checked, v0.277.0</title><rect x='12' y='34' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='22' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Primitives</text>
 <text x='22' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.277.0</text></g>
@@ -84,9 +84,9 @@
 <g><title>Surface From Mesh: Prototype, smoke-tested, v0.417.0</title><rect x='252' y='274' width='232' height='40' rx='6' fill='#91cf60'/>
 <text x='262' y='291' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Surface From Mesh</text>
 <text x='262' y='306' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.417.0 · Al…</text></g>
-<g><title>Surface Offset: Partly built, v0.365.0</title><rect x='492' y='274' width='232' height='40' rx='6' fill='#fc8d59'/>
-<text x='502' y='291' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a1400'>Surface Offset</text>
-<text x='502' y='306' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.365.0 · Alias</text></g>
+<g><title>Surface Offset: Prototype, smoke-tested, v0.420.0</title><rect x='492' y='274' width='232' height='40' rx='6' fill='#91cf60'/>
+<text x='502' y='291' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Surface Offset</text>
+<text x='502' y='306' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.420.0 · Al…</text></g>
 <g><title>Variable Surface Offset: Built and checked, v0.395.0</title><rect x='732' y='274' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='742' y='291' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Variable Surface Offset</text>
 <text x='742' y='306' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.395.0 · Alias</text></g>

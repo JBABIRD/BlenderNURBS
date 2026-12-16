@@ -569,3 +569,76 @@ A family of 24 one-span cubics offset at tolerances 0.1 and 0.02 mm (`offset_spl
   0.252075 after the right half. Close pairs of breaks are the 0.1 mm Min. Span Length.
 - Ruled out: equal errors of the two halves, zeros / extremes / medians / centroids of the error. The knot with the
   smallest remaining error is within 0.015 for some curves, not for others.
+
+## Automatic: the span rule (found 2026-12-16, offline from all records above)
+
+The sections "facts found on the split positions", "where Alias splits a span", "span splits at four tolerances" and
+"more facts, rule still open" are answered here. All numbers come from results recorded in Alias 2027.1; nothing new was
+measured.
+
+**Fit.** Equal parameter steps of the original per span: 6 for up to 14 spans, 4 from 15 spans on (not 99 // spans: with
+5 steps at 17 .. 19 spans B's 20-span result cannot be followed); the result's parameter chained by the chord ratio, as
+before. The least squares solves *all* CVs with the two end samples weighted 10 (100 in the squares), then the first and
+the last CV are put on the exact ends. Surfcore had fixed the ends before solving; that was the remaining error:
+- curve, one span: 4e-7 mm (was 1e-4); Original on B and Explicit 3 / 2 spans now within the reading (4 decimals; was
+  0.002 and 0.010 mm); Explicit Max 4 within 2e-5 mm (was 4e-4).
+- surface: the same operator in u and in v (no separate edges-first step): the ruled skin 5e-6 mm (was 4e-4), Original
+  5e-6 (was 0.0021), Explicit 1 x 1 / 2 x 1 / degree 5 x 3 5e-6 (was 0.011 .. 0.016), Max UV 2 5e-7 (was 9e-4).
+
+**Breaks.** One break is added at a time until the deviation is within the tolerance:
+1. The worst sample of the whole curve is taken (not the first failing span).
+2. From it Alias goes to the true local maximum of the deviation, where the line between the two curves is square to both
+   (Newton in both parameters); t = the place on the original. The tolerance is compared with the deviation at this peak
+   (curve 3 at 0.03 mm: 0.0299 at the sample, and Alias still adds a break).
+3. The new break s puts a Greville point (the mean of 3 consecutive knots, in the original's parameter, end knots three
+   times) exactly on t: with k1, k2 the knots shared by the two Greville points around t, s = 3 t - k1 - k2. In a single
+   span: 3t, 3t - 1 or 3t - 2. s may lie in another span than the peak; that is why earlier searches inside the failing
+   span found nothing. First splits: within 1e-7 of Alias'.
+4. When t is already within 2 % of its Greville interval from a Greville point, the break is t itself (largest share
+   seen so: 0.0157, smallest seen with rule 3: 0.0219).
+5. Min. Span Length: a break closer than it to another is moved to that distance, measured as a parameter step of
+   Min. Span Length / (the original span's length by 3-point Gauss quadrature); this gives the constant gaps 0.000945 and
+   0.000887 (curves 6, 7) and all gaps at 5 and 10 mm.
+
+Surface Offset: the same in both directions: the peak of the deviation over the surface next to the worst inner sample,
+one new u break and one new v break from its two parameters by rule 3 (mx_a: 0.637774 / 0.745535 against Alias' 0.637798 /
+0.745563; os_two: 1.613696 / 1.420935 against 1.613607 / 1.420920).
+
+A curve leaving the offset plane (`ofn`): the deviation is the distance to the exact offset curve, not to the original; the
+first break then is 0.166327 (Y) as Alias'.
+
+Fitted details (numbers chosen from the records, not understood):
+- Newton is not followed when its first step is longer than about 0.4 of a sample step (followed up to 0.388, refused
+  from 0.393, one exception followed at 0.42). The sample is then moved by 10.26 Gauss-Newton steps uphill (four cases:
+  10.254 .. 10.312; it looks like a loop of 10 steps) and its foot point taken as t; below 0.01 mm deviation (seen up to
+  0.0055) the sample itself.
+- Equal peaks of a symmetric curve: Alias takes one or the other by round-off; Surfcore takes the last (3 of 4 right).
+- Explicit Max: the closest result met within the maximum (B at -5 mm: 5 spans are worse than 4, so Max 5 gives 4).
+
+**Score.** Planar curves: 85 results (63 with added breaks: 8 cubics at 4 tolerances, 23 of the family at 2, B at both
+sides, opl at Min. Span Length 0.1 / 5 / 10). Given Alias' earlier breaks the rule gives the next one within 3e-5 in 174 of
+184 cases. Whole runs in Surfcore: the span count of 82 of 85, all breaks within 1e-5 in 78 of 85. `ofn` Z and Y: 15 and 11
+spans as Alias, but the breaks in another order and place. The halving used before gives 65 of these
+87 span counts.
+
+**Not explained** (Surfcore differs there):
+- Curve 6, third break: Alias 0.403283, the rule 0.400075; its second highest peak (0.127 against 0.132 mm) would give it.
+  At 0.01 mm also 0.089652 (rule 0.089594), so 12 spans instead of 11.
+- opl at Min. Span Length 5: the eighth break belongs to the second highest peak (0.1605 against 0.1611 mm); 13 spans
+  instead of 12. Both look as if Alias had passed over the highest peak; no measure of the deviation ranks all cases right.
+- B at -5 mm, 0.01: one break (0.53896) whose Newton step Alias follows at 0.42; 15 spans instead of 14.
+- `ofn`: three times the second highest peak comes first.
+- Degrees other than 3 (s = p t - the p - 1 shared knots is assumed) and the sample count of such degrees from 15 spans on:
+  no data.
+
+Ruled out on the way: halving; arc length, turning, curvature extrema; medians, centroids, zeros and extremes of the error as
+the break; equal errors of the halves; the break with the least error after refitting; growing spans to the tolerance from
+either end; the first failing span; the parametric error; ranking the peaks by their refined height or a parabola's.
+
+A measurement that would decide the open points: curve 6 (Bezier (0,0) (20,-30) (70,50) (90,0) mm, knots 0 .. 1, 5 mm to
+the left) at Deviation Tolerance 0.14, 0.135, 0.13 and 0.125 mm, reading the knots: the tolerance at which the third break
+appears (its two peaks are 0.132 and 0.127 mm at the samples, 0.158 and 0.164 mm refined) shows which peak Alias looks at
+and whether it compares the sample or the peak.
+
+Surfcore: `offsetrule.py` (the rule), used by `curveedit.offset_fit` and `surftools.surface_offset_fit`. Smoke tests
+"Offset spans alias" and "Surface offset spans alias"; the older tests' limits tightened to 2e-5 .. 1e-4 mm.

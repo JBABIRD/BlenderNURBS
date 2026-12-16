@@ -325,43 +325,124 @@ DIRS = [("VIEW", "View", "Along the view direction"), ("NORMAL", "Surface normal
         ("X", "X", ""), ("Y", "Y", ""), ("Z", "Z", "")]
 
 
-def project_match_original(sc, src, S, d, per_span=13):
-    """Project > Create Curves > Match Original as Alias 2027.1 (alias_check/PROJECT_2027.md, 2026-12-14): the
-    source's degree and knots kept; the projection sampled at per_span + 1 even steps of the source's parameter in
-    each span, the ends exact, the inner CVs by least squares (Alias' CVs within 0.015 mm on a 2-span curve with
-    knots 0 1 3; Alias' exact rule not found). None when a sample misses the surface or the source is rational."""
+def project_match_original(sc, src, S, d):
+    """Project > Create Curves > Match Original as Alias 2027.1 (alias_check/PROJECT_2027.md): the source's degree and
+    knots kept, the end CVs on the projected ends, the inner CVs by least squares. Samples: every span of the source
+    is divided into 2 (degree + 10 // spans) cells with two steps each; a cell is halved while it covers more than
+    1 / (degree + 10 // spans) of a span of the surface; every span counts the same. Where the projection leaves the
+    surface the source is cut there, and each piece on the surface gives a curve; its spans keep their cells (twice
+    as many while less than a quarter of them is left), a cell across the border gives only its inner end. Returns
+    the curves (none for a rational source)."""
     if src[3] is not None:
-        return None
-    from .fflange import _basis
-    deg, kn = int(src[0]), [float(k) for k in src[1]]
-    brk = sorted(set(kn[deg:len(kn) - deg]))
-    a0, a1 = brk[0], brk[-1]
-    ts, Q = [], []
-    for i in range(len(brk) - 1):
-        a, b = brk[i], brk[i + 1]
-        piece = src
-        lo, hi = (a - a0) / (a1 - a0), (b - a0) / (a1 - a0)
-        if hi < 1.0 - 1e-12:
-            piece = sc.curve_split(piece, hi)[0]
-        if lo > 1e-12:
-            piece = sc.curve_split(piece, lo / hi)[1]
-        _uv, pts = sc.project_curve(piece, S, d, per_span + 1)
-        if len(pts) != per_span + 1:
-            return None
-        for j, (t, q) in enumerate(zip(np.linspace(a, b, per_span + 1), pts)):
-            if i and j == 0:
+        return []
+    from .curveedit import basis_matrix
+    deg, C = int(src[0]), np.asarray(src[2], dtype=float)
+    kn = np.asarray(src[1], dtype=float)
+    du, dv, ku, kv = S[0], S[1], np.asarray(S[2], dtype=float), np.asarray(S[3], dtype=float)
+    ub, vb = np.unique(ku[du:-du]), np.unique(kv[dv:-dv])
+    gu, gv = du + 10 // (len(ub) - 1), dv + 10 // (len(vb) - 1)
+    eps = 1e-9
+    hits = {}
+
+    def project(ts):
+        """{parameter: (place on the surface counted in its sampling steps, point)} or None beside the surface"""
+        ts = [t for t in ts if t not in hits]
+        if not ts:
+            return
+        P = [tuple(map(float, q)) for q in basis_matrix(kn, deg, np.array(ts)) @ C]
+        uv = [sc.surface_closest(S, q)[:2] for q in P]
+        if d is not None:
+            uv = [h and h[:2] for h in sc.surface_ray_many(S, P, tuple(map(float, d)), [(float(a), float(b)) for a, b in uv])]
+        ok = [k for k, h in enumerate(uv) if h is not None]
+        Q = np.asarray(sc.surface_eval(S, [(float(uv[k][0]), float(uv[k][1])) for k in ok])[0]) if ok else []
+        for t in ts:
+            hits[t] = None
+        for k, q in zip(ok, Q):
+            u, v = uv[k]
+            if _beside(u, v, np.asarray(P[k]) - q):
                 continue
-            ts.append(float(t))
-            Q.append(q)
-    Q = np.array(Q, float)
-    M = _basis(kn, deg, ts)
-    n = M.shape[1]
-    X = np.zeros((n, 3))
-    X[0], X[-1] = Q[0], Q[-1]
-    if n > 2:
-        R = Q - np.outer(M[:, 0], X[0]) - np.outer(M[:, -1], X[-1])
-        X[1:-1] = np.linalg.lstsq(M[:, 1:-1], R, rcond=None)[0]
-    return (deg, kn, [tuple(map(float, x)) for x in X], None)
+            hits[ts[k]] = (np.array([np.interp(u, ub, np.arange(len(ub))) * gu, np.interp(v, vb, np.arange(len(vb))) * gv]), q)
+
+    def _beside(u, v, r):
+        """The hit lies on the border and not on the point's line: the point is beside the surface."""
+        bu = u <= ku[du] + eps * (ub[-1] - ub[0]) or u >= ku[-du - 1] - eps * (ub[-1] - ub[0])
+        bv = v <= kv[dv] + eps * (vb[-1] - vb[0]) or v >= kv[-dv - 1] - eps * (vb[-1] - vb[0])
+        if not (bu or bv):
+            return False
+        n = np.asarray(d if d is not None else sc.surface_eval(S, [(float(u), float(v))])[1][0], dtype=float)
+        n = n / max(np.linalg.norm(n), 1e-300)
+        return float(np.linalg.norm(r - (r @ n) * n)) > 1e-7 * float(np.linalg.norm(np.ptp(C, axis=0)) + 1e-30)
+
+    # the pieces of the source over the surface
+    t0, t1 = kn[deg], kn[-deg - 1]
+    brk = np.unique(kn[deg:len(kn) - deg])
+    grid = np.unique(np.concatenate([np.linspace(a, b, 33) for a, b in zip(brk, brk[1:])]))
+    project(list(grid))
+
+    def border(a, b):                           # a on the surface, b beside it
+        for _ in range(48):
+            m = 0.5 * (a + b)
+            project([m])
+            a, b = (m, b) if hits[m] is not None else (a, m)
+        return a
+    pieces, run = [], []
+    for k, t in enumerate(grid):
+        if hits[t] is not None:
+            if not run:
+                run = [t if k == 0 else border(t, grid[k - 1])]
+            if k == len(grid) - 1:
+                pieces.append((run[0], t))
+        elif run:
+            pieces.append((run[0], border(grid[k - 1], t)))
+            run = []
+    out = []
+    for a, b in pieces:
+        if b - a < 1e-6 * (t1 - t0):
+            continue
+        inner = [x for x in kn[deg + 1:-deg - 1] if a + eps * (t1 - t0) < x < b - eps * (t1 - t0)]
+        k2 = [float(a)] * (deg + 1) + [float(x) for x in inner] + [float(b)] * (deg + 1)
+        br = [a] + sorted(set(inner)) + [b]
+        n0 = 2 * (deg + 10 // (len(brk) - 1))
+        tol = 1e-7 * (t1 - t0)
+        T, W = [], []
+        for p, q in zip(br, br[1:]):
+            # the cells of the whole span, also where the surface's border cuts it
+            h = int(np.searchsorted(brk, p + tol, side="right")) - 1
+            lo, hi, n = brk[h], brk[h + 1], n0
+            while True:
+                e = lo + (hi - lo) * np.arange(n + 1) / n
+                cells = [(x, y) for x, y in zip(e, e[1:]) if x >= p - tol and y <= q + tol]
+                if 4 * len(cells) >= n0 or n >= 64 * n0:
+                    break
+                n *= 2
+            ts = {p, q} | {float(x) for x in e if p <= x <= q}     # a cell across the border gives its inner end
+            for _ in range(12):
+                mids = [0.5 * (x + y) for x, y in cells]
+                project([x for c in cells for x in c] + mids)
+                more = []
+                for (x, y), m in zip(cells, mids):
+                    ts |= {x, m, y}
+                    hx, hy = hits[x], hits[y]
+                    if hx is not None and hy is not None and np.linalg.norm(hy[0] - hx[0]) > 1.0 + 1e-9:
+                        more += [(x, m), (m, y)]
+                cells = more
+                if not cells:
+                    break
+            project(list(ts))
+            ts = sorted(x for x in ts if hits[x] is not None)
+            T += ts
+            W += [1.0 / max(len(ts), 1)] * len(ts)
+        Q = np.array([hits[x][1] for x in T])
+        N = basis_matrix(np.array(k2), deg, np.array(T))
+        m = N.shape[1]
+        X = np.zeros((m, 3))
+        X[0], X[-1] = Q[0], Q[-1]
+        if m > 2:
+            w = np.sqrt(np.array(W))[:, None]
+            rhs = Q - np.outer(N[:, 0], X[0]) - np.outer(N[:, -1], X[-1])
+            X[1:-1] = np.linalg.lstsq(N[:, 1:-1] * w, rhs * w, rcond=None)[0]
+        out.append((deg, k2, [tuple(map(float, x)) for x in X], None))
+    return out
 
 
 class SURFCORE_OT_project(bpy.types.Operator):
@@ -393,7 +474,7 @@ class SURFCORE_OT_project(bpy.types.Operator):
         lay.prop(self, "samples")
 
     def execute(self, context):
-        from .curveedit import picked_curves, world
+        from .curveedit import new_curve, picked_curves, world
         cs, ss = picked_curves(context), picked_surfaces(context)
         if not cs or not ss:
             self.report({'INFO'}, "Pick curves and the surfaces to project onto")
@@ -408,18 +489,18 @@ class SURFCORE_OT_project(bpy.types.Operator):
         for c in cs:
             for s in ss:
                 src = world(c)
+                if self.create == "CURVES" and self.curve_method == "MATCH":    # Alias 2027.1
+                    crvs = project_match_original(_sc(), src, sworld(s), d)
+                    made += [new_curve(context, f"{c.name} proj", crv) for crv in crvs]
+                    if crvs or src[3] is None:
+                        continue
                 uv, pts = _sc().project_curve(src, sworld(s), d, self.samples)
                 if len(pts) < 4:
                     continue
                 if self.create == "COS":
                     made.append(_make_cos(context, f"{c.name} on {s.name}", pts, uv, s))
                     continue
-                from .curveedit import new_curve
-                if self.curve_method == "MATCH":    # Alias 2027.1: the source's degree and knots
-                    crv = project_match_original(_sc(), src, sworld(s), d)
-                    if crv is not None:
-                        made.append(new_curve(context, f"{c.name} proj", crv))
-                        continue
+                if self.curve_method == "MATCH":    # a rational source: fitted with its degree and spans
                     deg = src[0]
                     spans = max(1, len(set(src[1][deg:len(src[1]) - deg])) - 1)
                 else:
