@@ -1596,8 +1596,8 @@ def _compute(spec):
                                           mode=spec.get("mode", "AUTOMATIC"), explicit=spec.get("explicit"))
         return offset_wall(sc, surfs[0], s, spec["edge"]), ""
     if tool == "OBJOFFSET":                               # Object Edit > Offset
-        from .objoffset import offset_surface
-        s, _dev = offset_surface(surfs[0], spec["distance"])
+        from .objoffset import offset_surface, offset_surface_nuv
+        s, _dev = (offset_surface_nuv if spec.get("normal_mode") == "NUV" else offset_surface)(surfs[0], spec["distance"])
         from .importing import TRIM_KEY                   # (trims at the same (u, v), as Alias; Surface Offset: the foot)
         o = bpy.data.objects.get(spec["surfaces"][0])
         return s, "", json.loads(o[TRIM_KEY])["loops"] if o is not None and TRIM_KEY in o else UNTRIM

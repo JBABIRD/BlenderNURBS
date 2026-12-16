@@ -7,6 +7,7 @@
     python dev/release.py --only smoke         one stage (repeatable: --only build --only deploy)
     python dev/release.py --from package       from a stage onwards
     python dev/release.py --skip security      leave a stage out (repeatable)
+    python dev/release.py --live-smoke         smoke tests in the running Blender instead of a window of their own
 
 Stages: check, build, security, deploy, smoke, package, drive, board, github.
 Afterwards the status board's card data (dev/board_rows.json) still has to be uploaded to the Data
@@ -28,6 +29,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import zipfile
 from pathlib import Path
@@ -204,12 +206,67 @@ else:
 """ % MODULE
 
 
-def run_smoke(script):
-    path = (ROOT / "dev" / script).as_posix()
-    code = (f"_src = open({path!r}, encoding='utf-8').read()\n"
-            f"exec(compile(_src, {script!r}, 'exec'), {{'__name__': '__smoke__'}})\n")
+# Run by a Blender of its own (own window, settings and copy of the add-on): the user's Blender stays free, and a
+# closed connection cannot lose the results.
+WINDOW_RUNNER = """
+import bpy, addon_utils, contextlib, io, traceback
+addon_utils.enable(%(module)r, default_set=True)
+def go():
+    buf = io.StringIO()
+    try:
+        for o in [o for o in bpy.data.objects if o.name == "Cube"]:
+            bpy.data.objects.remove(o)
+        with bpy.context.temp_override(window=bpy.context.window_manager.windows[0]), contextlib.redirect_stdout(buf):
+            exec(compile(open(%(path)r, encoding="utf-8").read(), %(script)r, "exec"), {"__name__": "__smoke__"})
+    except BaseException:
+        buf.write(traceback.format_exc())
+    with open(%(out)r, "w", encoding="utf-8") as f:
+        f.write(buf.getvalue())
+    bpy.ops.wm.quit_blender()
+bpy.app.timers.register(go, first_interval=4.0)
+"""
+
+
+def smoke_in_window(script, local, timeout=5400):
+    """Run a smoke test in a new Blender window; return what it printed."""
+    ver = local.get("blender", "5.2")
+    exe = Path(local.get("blender_exe") or Path(os.environ.get("ProgramFiles", "C:/Program Files"))
+               / "Blender Foundation" / f"Blender {ver}" / "blender.exe")
+    if not exe.is_file():
+        raise Failed(f"Blender not found: {exe} (set blender_exe in dev/release_local.json, or use --live-smoke)")
+    with tempfile.TemporaryDirectory(prefix="surfcore_smoke_", ignore_cleanup_errors=True) as tmp:
+        tmp = Path(tmp)
+        for f in addon_files():
+            target = tmp / "ext" / "user_default" / "surfcore_surfacing" / f.relative_to(ADDON)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(f, target)
+        (tmp / "cfg").mkdir()
+        out, runner = tmp / "out.txt", tmp / "runner.py"
+        runner.write_text(WINDOW_RUNNER % {"module": MODULE, "path": (ROOT / "dev" / script).as_posix(),
+                                           "script": script, "out": out.as_posix()}, encoding="utf-8")
+        env = dict(os.environ, BLENDER_USER_CONFIG=str(tmp / "cfg"), BLENDER_USER_EXTENSIONS=str(tmp / "ext"))
+        with open(tmp / "blender.log", "wb") as log:
+            try:
+                code = subprocess.run([str(exe), "--no-window-focus", "--window-geometry", "100", "100", "1700", "1100",
+                                       "--python", str(runner)], env=env, stdout=log, stderr=log,
+                                      timeout=timeout).returncode
+            except subprocess.TimeoutExpired:
+                raise Failed(f"{script}: not finished after {timeout} s (progress: surfcore_smoke.log in the temp folder)")
+        if not out.exists():
+            say((tmp / "blender.log").read_text(encoding="utf-8", errors="replace")[-2000:])
+            raise Failed(f"{script}: Blender ended without a result (exit code {code}; progress: surfcore_smoke.log "
+                         "in the temp folder)")
+        return out.read_text(encoding="utf-8")
+
+
+def run_smoke(script, local, live=False):
     t = time.time()
-    out = blender(code)
+    if live:
+        path = (ROOT / "dev" / script).as_posix()
+        out = blender(f"_src = open({path!r}, encoding='utf-8').read()\n"
+                      f"exec(compile(_src, {script!r}, 'exec'), {{'__name__': '__smoke__'}})\n")
+    else:
+        out = smoke_in_window(script, local)
     m = re.search(r"(\d+) passed, (\d+) failed; objects left: (\[.*?\])", out)
     fails = [ln for ln in out.splitlines() if ln.startswith("FAIL ")]
     if not m:
@@ -276,13 +333,18 @@ def st_deploy(a, local):
 
 
 def st_smoke(a, local):
+    if not a.live_smoke:
+        say("  in a Blender window of its own (it closes by itself)")
+        run_smoke("smoke_test.py", local)
+        run_smoke("smoke_test_mm.py", local)
+        return
     info = blender(SCENE_INFO).strip()
     scene = info.split("|")[0].strip()
     say(f"  active scene: {info}")
     if a.scene and scene != a.scene:
         raise Failed(f"active scene is {scene!r}, expected {a.scene!r} (another session may be using Blender)")
-    run_smoke("smoke_test.py")
-    run_smoke("smoke_test_mm.py")
+    run_smoke("smoke_test.py", local, live=True)
+    run_smoke("smoke_test_mm.py", local, live=True)
 
 
 def st_package(a, local):
@@ -433,7 +495,8 @@ def main():
     ap.add_argument("--rebuild", action="store_true", help="allow repackaging an existing version")
     ap.add_argument("--push", action="store_true", help="commit and push to GitHub")
     ap.add_argument("-m", "--message", help="commit message for the github stage")
-    ap.add_argument("--scene", help="refuse the smoke test unless this scene is active")
+    ap.add_argument("--live-smoke", action="store_true", help="run the smoke tests in the running Blender")
+    ap.add_argument("--scene", help="refuse the smoke test (--live-smoke) unless this scene is active")
     a = ap.parse_args()
 
     if a.only:

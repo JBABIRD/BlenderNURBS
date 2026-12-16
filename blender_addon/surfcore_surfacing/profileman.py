@@ -215,12 +215,20 @@ def hit(region, rv3d, mouse):
     return ("RAIL", f) if d < PICK_PX else None
 
 
+def _ray(region, rv3d, mouse):
+    """The view ray under the mouse (point, unit direction). In double precision: Blender's region_2d_to_origin_3d
+    rounds (single precision), which turned the arc's angle by up to 0.02 degrees."""
+    I = np.linalg.inv(np.array(rv3d.window_matrix, float) @ np.array(rv3d.view_matrix, float))
+    x, y = 2.0 * mouse[0] / region.width - 1.0, 2.0 * mouse[1] / region.height - 1.0
+    a, b = (I @ np.array([x, y, z, 1.0]) for z in (-1.0, 1.0))
+    a, b = a[:3] / a[3], b[:3] / b[3]
+    return a, (b - a) / np.linalg.norm(b - a)
+
+
 def angle_at(region, rv3d, m, mouse):
     """The mouse's angle (degrees) about the rail in the manipulator's plane; None when the plane is seen on edge."""
-    from bpy_extras.view3d_utils import region_2d_to_origin_3d, region_2d_to_vector_3d
     x, tg, _a1, _a2, (e1, e2) = _state["rail"].axes(m)
-    o = np.array(region_2d_to_origin_3d(region, rv3d, mouse), float)
-    v = np.array(region_2d_to_vector_3d(region, rv3d, mouse), float)
+    o, v = _ray(region, rv3d, mouse)
     den = float(v @ tg)
     if abs(den) < 0.12:
         return None

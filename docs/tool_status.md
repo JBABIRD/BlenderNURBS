@@ -1,13 +1,13 @@
 # Surfcore tool status
 
-Every tool of the Alias-style palette and the foundations, 274 in all, as of **v0.425.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
+Every tool of the Alias-style palette and the foundations, 274 in all, as of **v0.426.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
 
 ![status of all tools](status/summary.svg)
 
 | Scale | Meaning | Tools |
 |---|---|---|
-| 🟢 | Built and checked | 189 |
-| 🟩 | Prototype, smoke-tested | 80 |
+| 🟢 | Built and checked | 191 |
+| 🟩 | Prototype, smoke-tested | 78 |
 | 🟨 | Built, not in the catalogue | 0 |
 | 🟧 | Partly built | 4 |
 | 🟥 | Not built | 1 |
@@ -238,8 +238,8 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟩 | Symmetric Modeling | 0.276.0 | [ALIGN_FACE_2027.md](../alias_check/ALIGN_FACE_2027.md) | Symmetric Modeling (v0.143.0 live: with Create History (on) the mirror image is a history object that follows its original when that changes, as Alias' symmetric objects; the trim is reflected with it (before v0.143.0 a trimmed original gave an untrimmed mirror); off: a plain ... |
 | 🟢 | Align |  |  | Align (G0–G3, live history). |
 | 🟩 | Symmetry Plane Align | 0.258.0 |  | Symmetry Plane Align. v0.258.0 (Alias 2027 help): Project For Position (on, Alias pref mo_symalign_project_bndy 1: the edge nearest the plane put on it and made tangent; off: only the tangent, the edge stays); smoke test, not compared in Alias. |
-| 🟩 | Offset | 0.425.0 | [CLOSE_2027.md](../alias_check/CLOSE_2027.md) | Offset and Close: (Detach, Insert and Smooth have their own lines above; their history is in this one.) Offset v0.425.0 (OFFSET_2027.md): curves with corners, cusps and double knots, Curve Break Connection and Curve Loop Cutting; not built: Curve Cutting Radius, Normal Mode ... |
-| 🟩 | Close | 0.425.0 | [CLOSE_2027.md](../alias_check/CLOSE_2027.md) | Offset and Close: (Detach, Insert and Smooth have their own lines above; their history is in this one.) Offset v0.425.0 (OFFSET_2027.md): curves with corners, cusps and double knots, Curve Break Connection and Curve Loop Cutting; not built: Curve Cutting Radius, Normal Mode ... |
+| 🟢 | Offset | 0.426.0 | [CLOSE_2027.md](../alias_check/CLOSE_2027.md) | Offset and Close: (Detach, Insert and Smooth have their own lines above; their history is in this one.) Offset v0.425.0 (OFFSET_2027.md): curves with corners, cusps and double knots, Curve Break Connection and Curve Loop Cutting. v0.426.0: Curve Cutting Radius and Normal Mode ... |
+| 🟢 | Close | 0.426.0 | [CLOSE_2027.md](../alias_check/CLOSE_2027.md) | Offset and Close: (Detach, Insert and Smooth have their own lines above; their history is in this one.) Offset v0.425.0 (OFFSET_2027.md): curves with corners, cusps and double knots, Curve Break Connection and Curve Loop Cutting. v0.426.0: Curve Cutting Radius and Normal Mode ... |
 | 🟩 | Query Edit | 0.328.0 |  | Query Edit, Transform CV. 2026-12-13, Alias 2027.1: Object Edit > Query Edit (QueryGeometry) prompts "Use [LEFT MOUSE] to edit construction history or [RIGHT MOUSE] to query.": a construction-history tool (left click reopens the tool that built the object, right click queries ... |
 | 🟢 | Smooth | 0.422.0 | [SMOOTH_2027.md](../alias_check/SMOOTH_2027.md) | Smooth: curves and surfaces as Alias 2027.1 (alias_check/SMOOTH_2027.md, v0.422.0): 29 runs, every CV within 5e-7 mm (Fixed edges, Edge influence, Undo, two presses). Not compared: rational and trimmed surfaces, a picked CV row. |
 | 🟢 | Patch Precision | 0.408.0 | [ISOPARMS_2027.md](../alias_check/ISOPARMS_2027.md) | Isoparm display and Patch Precision (v0.147.0, isoparms.py; palette Settings > Show Isoparms, Object Edit > Patch Precision; Alias' tool clip: "Increases or decreases the number of descriptive isoparametric curves drawn on the picked surface"): with Show Isoparms on, every ... |

@@ -705,21 +705,39 @@ output rounding) and the same knots; smoke test "Object offset corners".
 - A part with a double knot is not fitted: its hull is offset (every CV to where its two offset legs meet).
 - The side with Geometry average: some curves went to the left (corner3, zig, sharp), the others to the right; no rule found.
   Surfcore always goes to the right; Flip / a negative distance gives the other side.
-Not built: Curve Cutting Radius, Normal Mode NUV, Alias' result group. Not measured: a corner where the curve turns straight
+Not built: Alias' result group. Not measured: a corner where the curve turns straight
 back (180 degrees), corners out of the plane.
 
+
+### Curve Cutting Radius (2026-12-16 evening; offset_radius_2027.json; distance 10 mm, Linear, Loop Cutting on)
+
+Alias' help: above zero, a smooth arc where the tool cuts loops, instead of a corner. Measured on 7 curves at 1 to 4 radii:
+- Where loop cutting cuts (the inside of a corner, or the loop a tight bend makes) both sides are cut back and joined by an
+  arc, as rational pieces of the curve's degree: one up to 84 degrees, two from 97 degrees on (88 to 101 per pair measured).
+- No effect on polylines (degree 1), on outer corners, on curves without loops. A radius that does not fit (40 mm on a 40 mm
+  curve) leaves the plain corner.
+- Alias' arc is only near the circle asked for: its radius is 2.99 for 3, 5.96 for 6, 11.86 for 12, but 3.54 for 4 at a
+  sharp (140 degree) corner and 5.05 for 4 in a tight loop; it meets the curves up to 4 degrees off their tangents. How Alias
+  places the arc's ends was not found (not the tangent circle, not the crossing of the sides offset again by the radius).
+- Knots: an arc piece is as long as its length over the mean speed of the first side (within 1 %).
+Surfcore v0.426.0: the circle of exactly the radius, tangent to both sides. 0.03 to 0.17 mm from Alias' curves at ordinary
+corners, 0.6 mm in the tight loop, 2.1 mm at the sharp corner. Plain pieces (Surfcore's curves hold no weights): the same
+number of CVs as Alias on 5 of the 7 curves with an arc, more on degree 2 and where the radius is large. Smoke test "Object offset radius".
 
 ### Normal Mode NUV (surfaces; 2026-12-16 evening, distance 10 and 2 mm, history on; offset_nuv_2027.json)
 
 Off is the least-squares rule above. NUV keeps the original's degrees, knots and CV count too, but moves every CV by itself:
 - Direction: the surface's unit normal at the parameters where the CV's basis functions are largest, rounded to 0.01
-  (cubic: 0, 0.33, 0.67, 1; degree 6: 0.17 ...). Exact on the 16 CVs of a bicubic patch and on 11 profiles.
+  (cubic: 0, 0.33, 0.67, 1; degree 6: 0.17 ...). Exact on the 16 CVs of a bicubic patch and on 11 profiles. On several spans:
+  a hundredth of the basis function's own range (knots 0 1 3 7, degree 3: 0.51, 1.68, 3.43, 5.38), exact on two profiles.
 - Length at a corner: the distance. Next to an end (an edge's second CV): so long that the CV stays on the offset tangent
   plane of that end, distance / (n_i . n_end). Exact on all edges measured. Everything is proportional to the distance.
 - Length of CVs farther in (a cubic patch's inner four, degree 4 and higher): not found. Ruled out: the normal component or
   the distance being right at those parameters, least squares over 4 .. 51 samples with the directions held, and up to 20
-  relaxation steps (factors 1, 1/N, 1/sqrt(N)): 0.3 mm off at 10 mm at best.
-Not built in Surfcore.
+  relaxation steps (factors 1, 1/N, 1/sqrt(N)), averages of the cosines round the CV weighted by its basis function (3 .. 201
+  samples), correction steps stopped early (30 steps, factors up to 3): 0.27 mm off at 10 mm at best.
+Surfcore v0.426.0: directions, corners and the CVs next to the ends as Alias (within 0.0002 mm); the lengths farther in by least
+squares on the offset's part along the normals: up to 0.6 mm (patch) and 0.93 mm (profiles) from Alias' at 10 mm.
 
 ## Curve & COS Offset of one curve with a corner (Alias 2027.1, 2026-12-16 evening; "curve_offset" in offset_corners_2027.json)
 

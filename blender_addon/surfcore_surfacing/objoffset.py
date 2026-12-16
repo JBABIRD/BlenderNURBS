@@ -11,8 +11,10 @@ single precision on surfaces):
   corners  a curve is fitted piece by piece between its corners. Curve Break Connection Linear carries the offsets' ends on
            to a sharp corner, Circular puts an arc there, Off leaves separate curves; Curve Loop Cutting cuts the pieces
            where they cross (the inside of a corner) and cuts loops the offset makes where it is farther out than the
-           curve's radius. The knots' range is the number of CVs minus the degree, 1 for each line added.
-  surface  the unit normals at degree + 1 equal steps per span in each direction, plain least squares in u and in v.
+           curve's radius; a Curve Cutting Radius puts an arc where it cuts. The knots' range is the number of CVs minus
+           the degree, 1 for each line added.
+  surface  the unit normals at degree + 1 equal steps per span in each direction, plain least squares in u and in v;
+           Normal Mode NUV moves every CV along the surface's normal at its own place instead (offset_surface_nuv).
 """
 import json
 
@@ -192,6 +194,90 @@ def offset_surface(S, dist):
     return (du, dv, ku, kv, nu, nv, [tuple(map(float, q)) for q in Q.reshape(-1, 3)], w), dev
 
 
+def _peaks(k, deg):
+    """Where each CV's basis function is largest, as Alias 2027.1 takes it: at a hundredth of the function's own range."""
+    k = np.asarray(k, dtype=np.float64)
+    n = len(k) - deg - 1
+    fine = np.unique(np.concatenate([np.linspace(a, b, 401) for a, b in zip(k, k[1:]) if b > a]))
+    top = fine[np.argmax(basis_matrix(list(k), deg, fine), axis=0)]
+    top[0], top[n - 1] = k[0], k[-1]
+    for i in range(1, n - 1):
+        ts = np.linspace(k[i], k[i + deg + 1], 101)
+        top[i] = ts[np.argmin(np.round(np.abs(ts - top[i]) / (ts[-1] - ts[0]), 9))]
+    return top
+
+
+def _lengths(Bu, Bv, N, U, x, free):
+    """Least squares (conjugate gradients) for the lengths x of the CV moves x_ij U_ij where `free`: the offset's part
+    along the normals N at the samples is to be 1."""
+    push = lambda y: np.einsum("uvk,uvk->uv", np.einsum("ui,ijk,vj->uvk", Bu, y[..., None] * U, Bv, optimize=True), N)
+    pull = lambda r: np.einsum("ijk,ijk->ij", np.einsum("ui,uvk,vj->ijk", Bu, r[..., None] * N, Bv, optimize=True),
+                               U) * free
+    x = x.copy()
+    r = pull(1.0 - push(x))
+    p, rr = r.copy(), float((r * r).sum())
+    first = rr
+    for _ in range(4 * int(free.sum()) + 20):
+        if rr <= 1e-26 * max(first, 1e-300) or rr < 1e-28:
+            break
+        q = push(p)
+        a = rr / max(float((q * q).sum()), 1e-300)
+        x += a * p
+        r = pull(1.0 - push(x))
+        new = float((r * r).sum())
+        p, rr = r + (new / rr) * p, new
+    return x
+
+
+def offset_surface_nuv(S, dist):
+    """(offset surface, deviation) with Normal Mode NUV: every CV moves along the surface's normal where its basis
+    functions are largest. As Alias 2027.1: the directions, the corners (by the distance) and the CVs next to an end of
+    an edge (so far that the offset keeps the end's tangent plane). The lengths farther in are least squares on the
+    distance along the normals; Alias' rule for them is not known (up to 0.9 mm from its CVs at 10 mm)."""
+    du, dv, ku, kv, nu, nv, pts, w = S
+    ku, kv = [float(x) for x in ku], [float(x) for x in kv]
+    if not (_clamped(du, ku) and _clamped(dv, kv)):
+        raise ValueError("a closed (periodic) surface: use Surface Offset")
+    U = _normals(S, _peaks(ku, du), _peaks(kv, dv))
+    us, vs = _steps(sorted(set(ku)), du + 1), _steps(sorted(set(kv)), dv + 1)
+    N = _normals(S, us, vs)
+    Bu, Bv = basis_matrix(ku, du, us), basis_matrix(kv, dv, vs)
+    if w is not None and max(w) - min(w) > 1e-12 * max(w):      # rational: the offset keeps the weights
+        W = np.asarray(w, dtype=np.float64).reshape(nu, nv)
+        den = np.einsum("ui,ij,vj->uv", Bu, W, Bv)
+    else:
+        W, den = np.ones((nu, nv)), np.ones((len(us), len(vs)))
+    x, free = np.ones((nu, nv)), np.zeros((nu, nv), dtype=bool)
+    tip = lambda a, b: 1.0 / max(float(a @ b), 0.1)
+    for i in (0, nu - 1):
+        for j, e in ((1, 0), (nv - 2, nv - 1)):
+            if 0 < j < nv - 1:
+                x[i, j] = tip(U[i, j], U[i, e])
+        free[i, 2:nv - 2] = True
+    for j in (0, nv - 1):
+        for i, e in ((1, 0), (nu - 2, nu - 1)):
+            if 0 < i < nu - 1:
+                x[i, j] = tip(U[i, j], U[e, j])
+        free[2:nu - 2, j] = True
+    G = N / den[..., None]                                      # (the weights taken to the samples' side)
+    WU = W[..., None] * U
+    if free.any():                                              # the edges first, each by itself
+        for i, row in ((0, 0), (nu - 1, len(us) - 1)):
+            x[i:i + 1] = _lengths(np.full((1, 1), 1.0), Bv, G[row:row + 1], WU[i:i + 1], x[i:i + 1], free[i:i + 1])
+        for j, col in ((0, 0), (nv - 1, len(vs) - 1)):
+            x[:, j:j + 1] = _lengths(Bu, np.full((1, 1), 1.0), G[:, col:col + 1], WU[:, j:j + 1], x[:, j:j + 1],
+                                     free[:, j:j + 1])
+    free[:] = False
+    free[1:nu - 1, 1:nv - 1] = True
+    if free.any():
+        x = _lengths(Bu, Bv, G, WU, x, free)
+    X = x[..., None] * U
+    F = np.einsum("ui,ijk,vj->uvk", Bu, W[..., None] * X, Bv) / den[..., None]
+    Q = np.asarray(pts, dtype=np.float64).reshape(nu, nv, 3) + dist * X
+    dev = abs(dist) * float(np.linalg.norm(F - N, axis=2).max())
+    return (du, dv, ku, kv, nu, nv, [tuple(map(float, q)) for q in Q.reshape(-1, 3)], w), dev
+
+
 def curve_axis(crv, plane, view):
     """The direction the offset plane is square to, on the viewer's side: the view, or with Geometry average the normal
     of the curve's own plane (a straight curve: the view)."""
@@ -304,14 +390,14 @@ def _line(deg, p, q, w):
             None if w is None else [1.0] * (deg + 1))
 
 
-def _arc(deg, c, p, q, axis, w=None):
+def _arc(deg, c, p, q, axis, w=None, pieces=None):
     """Pieces of the arc round c from p to q the short way, in degree `deg` (2 at least; w: weights of 1 if not None).
     Without weights, as curve objects hold none: cubic pieces of at most 45 degrees (4e-6 of the radius off the circle),
-    quadratic ones of at most 15 (8e-5)."""
+    quadratic ones of at most 15 (8e-5), or the number asked for."""
     v = np.asarray(axis, dtype=np.float64) / np.linalg.norm(axis)
     a, b = p - c, q - c
     ang = float(np.arctan2(np.cross(a, b) @ v, a @ b))
-    n = max(int(np.ceil(abs(ang) / (np.pi / (4 if deg > 2 else 12)) - 1e-9)), 1)
+    n = pieces or max(int(np.ceil(abs(ang) / (np.pi / (4 if deg > 2 else 12)) - 1e-9)), 1)
     out, h = [], ang / n
     turn = lambda x, t: x * np.cos(t) + np.cross(v, x) * np.sin(t) + v * (x @ v) * (1 - np.cos(t))
     for i in range(n):
@@ -354,8 +440,72 @@ def _end_dir(c, end):
     raise ValueError("a piece of the offset has no length")
 
 
-def _joint(A, B, J, dist, axis, link, cut):
-    """(A, pieces between, B) for the offsets A and B of the two sides of the corner J."""
+def _length(c):
+    p = np.array([_at(c, u) for u in _samples(c)])
+    return float(np.linalg.norm(np.diff(p, axis=0), axis=1).sum())
+
+
+def _round(A, B, x, radius, axis, tol):
+    """(A, arc pieces, B): the corner where A (at the parameter x[0]) goes over into B (at x[1]) rounded with an arc of
+    the radius, tangent to both (Curve Cutting Radius); None if it does not fit between their ends. Alias 2027.1 takes
+    the arc's ends a little beside the tangent circle's (its arcs have 0.89 to 1.26 x the radius asked for); here the
+    radius and the tangents are exact. The arc's knots are its length over A's mean speed, as Alias."""
+    v = np.asarray(axis, dtype=np.float64) / np.linalg.norm(axis)
+    turn = float(np.cross(_at(A, x[0], 1), _at(B, x[1], 1)) @ v)
+    if turn == 0.0:
+        return None
+    side = 1.0 if turn > 0 else -1.0                    # the centre lies on the side the corner turns to
+    e1, e2, _v = _plane_axes(axis)
+    E = np.stack([e1, e2], axis=1)
+
+    def centre(c, u, r):
+        """The centre seen from the curve at u, in the plane, and its derivative."""
+        p, t, a = (_at(c, u, d) for d in (0, 1, 2)) if c[0] > 1 else (_at(c, u), _at(c, u, 1), np.zeros(3))
+        n = np.cross(v, t)
+        s = float(np.linalg.norm(n))
+        if s < 1e-300:
+            return None
+        n, dn = n / s, np.cross(v, a)
+        return (p + r * side * n) @ E, (t + r * side * (dn - n * (n @ dn)) / s) @ E, t @ E
+    (a0, _a1), (_b0, b1) = _dom(A), _dom(B)
+    u, steps = np.array(x, dtype=np.float64), 40
+    for i in range(1, steps + 1):                       # the radius grown from 0, where the corner itself is the answer
+        r, ok = radius * i / steps, False
+        for _ in range(30):
+            ca, cb = centre(A, u[0], r), centre(B, u[1], r)
+            if ca is None or cb is None:
+                return None
+            J = np.stack([ca[1], -cb[1]], axis=1)
+            if abs(np.linalg.det(J)) < 1e-300:
+                return None
+            st = np.linalg.solve(J, cb[0] - ca[0])
+            u = u + st
+            if not (a0 < u[0] <= x[0] + 1e-9 and x[1] - 1e-9 <= u[1] < b1):
+                return None                             # past an end of the curves
+            if np.abs(st).max() < 1e-13 * max(1.0, abs(u[0]), abs(u[1])):
+                ok = True
+                break
+        if not ok or ca[1] @ ca[2] <= 0.0 or cb[1] @ cb[2] <= 0.0:      # (a bend tighter than the radius)
+            return None
+    n = np.cross(v, _at(A, u[0], 1))
+    p, q = _at(A, u[0]), _at(B, u[1])
+    c = p + radius * side * n / np.linalg.norm(n)
+    q = q + v * float((c - q) @ v)
+    a, b = p - c, q - c
+    ang = float(np.arctan2(np.cross(a, b) @ v, a @ b))
+    if ang * side <= 1e-9:
+        return None
+    off, power, at = (8e-5, 4, np.pi / 12) if A[0] == 2 else (2.73e-4, 6, np.pi / 2)    # (plain pieces off the circle)
+    h = min(at * (tol / (off * radius)) ** (1.0 / power), np.pi / 2)
+    L, R = _cut(A, u[0], True), _cut(B, u[1], False)
+    arcs = _arc(A[0], c, p, q, axis, A[3], max(int(np.ceil(abs(ang) / h - 1e-9)), 1))
+    speed = _length(L) / (_dom(L)[1] - _dom(L)[0])
+    s = abs(ang) * radius / len(arcs) / max(speed, 1e-300)
+    return L, [(g[0], [x * s for x in g[1]], g[2], g[3]) for g in arcs], R
+
+
+def _joint(A, B, J, dist, axis, link, cut, fillet=None):
+    """(A, pieces between, B) for the offsets A and B of the two sides of the corner J; fillet: see _rounded."""
     deg = A[0]
     pa, pb = np.asarray(A[2][-1], dtype=np.float64), np.asarray(B[2][0], dtype=np.float64)
     ta, tb = _end_dir(A, True), _end_dir(B, False)
@@ -371,7 +521,7 @@ def _joint(A, B, J, dist, axis, link, cut):
     if cut:
         x = _crossing(A, B, axis)
         if x is not None:
-            return _cut(A, x[0], True), [], _cut(B, x[1], False)
+            return _rounded(A, B, x, axis, fillet)
     if link == "CIRCULAR" and deg >= 2:
         return A, _arc(deg, J, pa, pb, axis, A[3]), B
     X = _meet_lines(pa, ta, pb, tb)
@@ -380,6 +530,16 @@ def _joint(A, B, J, dist, axis, link, cut):
     e = SHORT_END * abs(dist)
     p, q = pa + e * ta, pb - e * tb
     return A, [_line(deg, pa, p, A[3]), _line(deg, p, q, A[3]), _line(deg, q, pb, A[3])], B
+
+
+def _rounded(A, B, x, axis, fillet):
+    """A and B cut where they cross (x), with an arc there if fillet = [radius, tolerance, corners it does not fit in]."""
+    if fillet and fillet[0] > 0.0 and A[0] > 1:
+        r = _round(A, B, x, fillet[0], axis, fillet[1])
+        if r is not None:
+            return r
+        fillet[2] += 1
+    return _cut(A, x[0], True), [], _cut(B, x[1], False)
 
 
 def _join(parts):
@@ -400,7 +560,7 @@ def _join(parts):
     return (deg, k, P, W if rational else None)
 
 
-def _cut_loops(c, src, dist, axis):
+def _cut_loops(c, src, dist, axis, fillet=None):
     """The offset c without the loops it makes where the distance is more than the curve's radius: there its points lie
     nearer to the original than the distance. A loop of the original itself stays."""
     sc = _sc()
@@ -412,7 +572,8 @@ def _cut_loops(c, src, dist, axis):
                    for u in np.linspace(x[0], x[1], 9)[1:-1])
         if near > 0.95 * abs(dist) or _crossing(src, src, axis, same=True) is not None:
             return c
-        c = _join([_cut(c, x[0], True), _cut(c, x[1], False)])
+        A, mid, B = _rounded(c, c, x, axis, fillet)
+        c = _join([A, *mid, B])
     return c
 
 
@@ -427,6 +588,7 @@ def build_curves(crv, spec):
     tol = None if factor is not None and factor <= 1.0 else spec["split"]
     dist, axis = spec["distance"], spec["axis"]
     link, cut = spec.get("link", "LINEAR"), spec.get("cut_loops", True)
+    fillet = [spec.get("cut_radius", 0.0), 0.01 * spec["split"], 0]
     at = corners(crv)
     a, b = _dom(crv)
     f = (len(crv[2]) - deg) / (b - a)
@@ -441,7 +603,7 @@ def build_curves(crv, spec):
     runs = [[fits[0]]]
     joints = [np.asarray(s[2][-1], dtype=np.float64) for s in segs]
     for B, J in zip(fits[1:], joints):
-        A, mid, B = _joint(runs[-1][-1], B, J, dist, axis, link, cut)
+        A, mid, B = _joint(runs[-1][-1], B, J, dist, axis, link, cut, fillet)
         runs[-1][-1] = A
         if mid is None:
             runs.append([B])
@@ -451,7 +613,7 @@ def build_curves(crv, spec):
     size = float(np.ptp(np.asarray(crv[2], dtype=np.float64), axis=0).max())
     if len(segs) > 1 and np.linalg.norm(ends[0] - ends[1]) < 1e-9 * max(size, 1e-300) \
             and float(_end_dir(segs[-1], True) @ _end_dir(segs[0], False)) < 1.0 - 1.5e-6:
-        A, mid, B = _joint(runs[-1][-1], runs[0][0], ends[0], dist, axis, link, cut)      # a closed curve's own corner
+        A, mid, B = _joint(runs[-1][-1], runs[0][0], ends[0], dist, axis, link, cut, fillet)      # a closed curve's own
         runs[-1][-1], runs[0][0] = A, B
         if mid:
             h = len(mid) // 2
@@ -459,8 +621,8 @@ def build_curves(crv, spec):
             runs[0] = mid[h + len(mid) % 2:] + runs[0]
     out = [_join(r) for r in runs]
     if cut:
-        out = [_cut_loops(c, crv, dist, axis) if deg > 1 else c for c in out]
-    return out, ""
+        out = [_cut_loops(c, crv, dist, axis, fillet) if deg > 1 else c for c in out]
+    return out, f"the Curve Cutting Radius does not fit at {fillet[2]} corner(s), left sharp" if fillet[2] else ""
 
 
 def build_curve(crv, spec):
@@ -501,6 +663,9 @@ class SURFCORE_OT_object_offset(bpy.types.Operator):
         ("OFF", "Off", "At a corner the offset stays open: separate curves"),
         ("CIRCULAR", "Circular", "An arc round the corner"),
         ("LINEAR", "Linear", "Both sides carried on to a sharp corner (Alias default)")])
+    cut_radius: FloatProperty(name="Curve Cutting Radius", default=0.0, min=0.0, unit='LENGTH', precision=4,
+                              description="Above 0: an arc of this radius where Curve Loop Cutting cuts, instead of a "
+                                          "corner (Alias default 0; not on curves of degree 1)")
     cut_loops: BoolProperty(name="Curve Loop Cutting", default=True,
                             description="Loops the offset makes at inner corners and tight bends are cut off (Alias "
                                         "default)")
@@ -512,6 +677,10 @@ class SURFCORE_OT_object_offset(bpy.types.Operator):
     max_factor: FloatProperty(name="Max. Spans Factor", default=1.0, min=1.0, max=20.0,
                               description="Explicit Control: at most this many times the original's spans, added only "
                                           "where a curve is more than 0.1 mm off (1: none; not compared with Alias)")
+    normal_mode: EnumProperty(name="Normal Mode", default="OFF", items=[
+        ("OFF", "Off", "Surfaces: the normals fitted on the surface's own CVs (Alias default)"),
+        ("NUV", "NUV", "Surfaces: every CV moves along the surface's normal at its own place; the edges' ends keep their "
+                       "tangent planes")])
     history: BoolProperty(name="Create History", default=True,
                           description="The offset follows when the original changes (Alias default)")
     sc_view: VIEW_PROP
@@ -525,11 +694,15 @@ class SURFCORE_OT_object_offset(bpy.types.Operator):
         lay.prop(self, "link")
         lay.prop(self, "plane")
         lay.prop(self, "distance")
+        row = lay.row()
+        row.enabled = self.cut_loops
+        row.prop(self, "cut_radius")
         lay.prop(self, "cut_loops")
         lay.prop(self, "copy_cos")
         lay.prop(self, "explicit")
         if self.explicit:
             lay.prop(self, "max_factor")
+        lay.prop(self, "normal_mode")
         lay.prop(self, "history")
 
     def execute(self, context):
@@ -554,6 +727,8 @@ class SURFCORE_OT_object_offset(bpy.types.Operator):
                     "plane": self.plane, "axis": list(curve_axis(crv, self.plane, view)), "split": split,
                     "explicit": self.explicit, "max_factor": self.max_factor, "link": self.link,
                     "cut_loops": self.cut_loops}
+            if self.cut_radius > 0.0:
+                spec["cut_radius"] = self.cut_radius
             try:
                 res, note = build_curves(crv, spec)
             except (ValueError, np.linalg.LinAlgError) as e:
@@ -569,6 +744,8 @@ class SURFCORE_OT_object_offset(bpy.types.Operator):
         from .visual import opposite, set_opposite
         for o in ss:
             spec = {"tool": "OBJOFFSET", "curves": [], "surfaces": [o.name], "distance": self.distance}
+            if self.normal_mode != "OFF":
+                spec["normal_mode"] = self.normal_mode
             try:
                 ob = make_or_update(None, spec, "offset", o.users_collection)
             except (ValueError, np.linalg.LinAlgError) as e:
