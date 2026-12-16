@@ -204,16 +204,72 @@ impl NurbsCurve {
                 best = u;
             }
         }
-        self.closest_param_near(target, best)
+        let u = self.closest_param_near(target, best);
+        let u = self.closest_on_spans(target, u).unwrap_or(u);
+        // a closed curve: a search that stopped at the seam goes on from its other side
+        let (lo, hi) = self.domain();
+        if u == lo || u == hi {
+            let other = if u == lo { hi } else { lo };
+            let (a, b) = (self.point(u), self.point(other));
+            let size = self.points.iter().fold(0.0f64, |m, x| m.max(x.distance(self.points[0])));
+            if a.distance(b) <= 1e-9 * size {
+                let w = self.closest_param_near(target, other);
+                if self.point(w).distance(target) < a.distance(target) * (1.0 - 1e-12) {
+                    return w;
+                }
+            }
+        }
+        u
+    }
+
+    /// The closest parameter looked for span by span, each on its own, where the CVs come nearer than the point at u
+    /// (the search over the whole curve stops at a corner and can start on the wrong side of a thin shape). None:
+    /// nothing nearer.
+    fn closest_on_spans(&self, target: Vec3, u: f64) -> Option<f64> {
+        let mut dist = self.point(u).distance(target);
+        let size = self.points.iter().fold(0.0f64, |m, x| m.max(x.distance(self.points[0])));
+        if dist <= 1e-9 * size {
+            return None;
+        }
+        let deg = self.degree;
+        let mut found = None;
+        for k in deg..self.knots.len() - deg - 1 {
+            let (a, b) = (self.knots[k], self.knots[k + 1]);
+            if b <= a {
+                continue;
+            }
+            let cvs = &self.points[k - deg..=k];
+            let axis = |f: fn(&Vec3) -> f64| {
+                let (lo, hi) = cvs.iter().map(f).fold((f64::MAX, f64::MIN), |m, x| (m.0.min(x), m.1.max(x)));
+                (lo - f(&target)).max(f(&target) - hi).max(0.0)
+            };
+            if Vec3::new(axis(|q| q.x), axis(|q| q.y), axis(|q| q.z)).norm() >= dist {
+                continue;
+            }
+            // just inside: the derivatives at the far end are those of this span
+            let b = if b < self.domain().1 { b - 1e-13 * (b - a) } else { b };
+            let start = (0..=6).map(|i| a + (b - a) * i as f64 / 6.0)
+                .min_by(|x, y| self.point(*x).distance(target).total_cmp(&self.point(*y).distance(target)))
+                .unwrap_or(a);
+            let w = self.closest_param_down(target, start, a, b);
+            let d = self.point(w).distance(target);
+            if d < dist * (1.0 - 1e-9) {
+                dist = d;
+                found = Some(w);
+            }
+        }
+        found
     }
 
     /// Closest parameter to `target` by Newton iteration from `start` (a local minimum).
     pub fn closest_param_near(&self, target: Vec3, start: f64) -> f64 {
         let (lo, hi) = self.domain();
         let mut u = start.clamp(lo, hi);
+        let mut first = None;
         for _ in 0..30 {
             let d = self.derivatives(u, 2);
             let diff = d[0] - target;
+            first.get_or_insert(diff.norm());
             let f = diff.dot(d[1]);
             let df = d[1].norm2() + diff.dot(d[2]);
             if df.abs() < 1e-300 {
@@ -226,6 +282,41 @@ impl NurbsCurve {
                 break;
             }
             u = nu;
+        }
+        // Newton can leave the valley it started in (a densely fitted curve on surface: 18 mm off a point that lies on
+        // the curve): when it ends farther away than it began, go down from the start in steps that only get closer
+        let first = first.unwrap_or(f64::MAX);
+        if self.point(u).distance(target) > first * (1.0 + 1e-12) {
+            return self.closest_param_down(target, start.clamp(lo, hi), lo, hi);
+        }
+        u
+    }
+
+    /// The local minimum of the distance below `u`: Newton steps (Gauss-Newton where the distance is not convex),
+    /// halved until they get closer; between lo and hi.
+    fn closest_param_down(&self, target: Vec3, mut u: f64, lo: f64, hi: f64) -> f64 {
+        for _ in 0..60 {
+            let d = self.derivatives(u, 2);
+            let diff = d[0] - target;
+            let (f, gn) = (diff.dot(d[1]), d[1].norm2());
+            let df = gn + diff.dot(d[2]);
+            let mut step = f / if df > 1e-3 * gn { df } else { gn };
+            if !step.is_finite() {
+                break;
+            }
+            let mut moved = false;
+            for _ in 0..40 {
+                let nu = (u - step).clamp(lo, hi);
+                if self.point(nu).distance(target) < diff.norm() {
+                    moved = (nu - u).abs() > 1e-15 * (hi - lo);
+                    u = nu;
+                    break;
+                }
+                step *= 0.5;
+            }
+            if !moved {
+                break;
+            }
         }
         u
     }

@@ -146,10 +146,11 @@ def _jacobian(fun, D):
 
 
 def refine(sc, patches, masters, borders, seam_g2=True, edge_g2=False, rounds=25, star=None, samples=25,
-           deg=DEG, w_fair=W_FAIR, w_lay=W_LAY, info=None, ends=None):
+           deg=DEG, w_fair=W_FAIR, w_lay=W_LAY, info=None, ends=None, seams=None):
     """patches: the G1 patches' CVs (each 5 x 5 x 3, multiblend_n's layout); masters: the surrounding surfaces in loop
     order; borders(deg): per side its first and second part's CVs in that degree. star: hold the star point there.
-    ends: (the seams' tangents at the star point, where they leave the sides), kept nearly.
+    ends: (the seams' tangents at the star point, where they leave the sides), kept nearly. seams: the seams' CVs from
+    the sides to the star point, kept (the start patches' inside moves along with them).
     Returns the patches' CVs (8 x 8 x 3)."""
     from .multiblend import normal_curvature
     n, N = len(patches), deg + 1
@@ -160,11 +161,17 @@ def refine(sc, patches, masters, borders, seam_g2=True, edge_g2=False, rounds=25
     allp = np.concatenate([G.reshape(-1, 3) for G in Ps])
     o, size = allp.mean(axis=0), float(np.linalg.norm(np.ptp(allp, axis=0))) or 1.0
     Ps = [(G - o) / size for G in Ps]
+    if seams is not None:
+        new = [(np.asarray(c, dtype=np.float64) - o) / size for c in seams]
+        w = (np.arange(N) / deg)[:, None]
+        for i in range(n):
+            du, dv = new[i] - Ps[i][deg], new[i - 1] - Ps[i][:, deg]
+            Ps[i] = Ps[i] + w[:, None] * du[None] + w[None] * dv[:, None] - w[:, None] * w[None] * du[deg]
     if star is not None:
         for G in Ps:
             G[deg, deg] = (np.asarray(star, dtype=np.float64) - o) / size
     # one number per free CV: seams and the star point are shared
-    if ends is not None:
+    if ends is not None and seams is None:
         for i in range(n):
             out, into = (np.asarray(x[i], dtype=np.float64) / size / deg for x in ends)
             Ps[i][deg, deg - 1] = Ps[(i + 1) % n][deg - 1, deg] = Ps[i][deg, deg] + out
@@ -172,7 +179,7 @@ def refine(sc, patches, masters, borders, seam_g2=True, edge_g2=False, rounds=25
     ids = -np.ones((n, N, N), dtype=int)
     count = 0
     for i in range(n):
-        for a in range(1, N):
+        for a in range(1, N if seams is None else deg):
             for b in range(1, deg):
                 ids[i, a, b] = count
                 count += 1
@@ -256,7 +263,7 @@ def refine(sc, patches, masters, borders, seam_g2=True, edge_g2=False, rounds=25
                     nk[ids[i, a, b]] += m if float(m @ nk[ids[i, a, b]]) >= 0 else -m
     nk /= np.maximum(np.linalg.norm(nk, axis=1), 1e-300)[:, None]
     tie = w_lay ** 2 * (np.eye(3)[None] - nk[:, :, None] * nk[:, None, :])
-    if ends is not None:
+    if ends is not None and seams is None:
         for i in range(n):
             tie[ids[i, deg, [1, deg - 1]]] = W_ENDS ** 2 * np.eye(3)
     spot = 3 * np.arange(count)[:, None] + np.arange(3)

@@ -18,7 +18,11 @@ SECTIONS = {"G1_TANGENT": "G1_TANGENT_ARC", "G1_CIRCULAR": "G1_CIRCULAR_ARC"}   
 
 
 def _extended(sc, S, reach):
+    from .surfedit import closed_directions
+    closed = closed_directions(sc, S)           # a pipe is not carried on over its seam
     for e in ("U0", "U1", "V0", "V1"):
+        if closed[0 if e[0] == "U" else 1]:
+            continue
         try:
             S = sc.surface_extend(S, e, reach)
         except ValueError:
@@ -46,7 +50,18 @@ def _on_both(sc, A, B, q, tol):
     return q
 
 
-def _contact(sc, S, K, T, d, guess_dir, tol):
+def _seam_ends(uv, dom, closed):
+    """The contact line's end points on the side of the seam the line comes from (closed surfaces)."""
+    uv = [list(q) for q in uv]
+    for e, i in ((0, 1), (-1, -2)):
+        for c in (0, 1):
+            a, b = dom[c]
+            if closed[c] and abs(uv[e][c] - uv[i][c]) > 0.5 * (b - a):
+                uv[e][c] = a if uv[i][c] - a < b - uv[i][c] else b
+    return [tuple(q) for q in uv]
+
+
+def _contact(sc, S, K, T, d, guess_dir, tol, closed=(False, False)):
     """The point of S in the plane through K square to T at the straight distance d from K, near K + d guess_dir:
     (point, (u, v))."""
     u, v, _d = sc.surface_closest(S, tuple(map(float, K + d * guess_dir)))
@@ -65,6 +80,12 @@ def _contact(sc, S, K, T, d, guess_dir, tol):
         except np.linalg.LinAlgError:
             break
         u, v = u + du_, v + dv_
+        if closed[0]:                           # round the pipe, over its seam
+            a, b = S[2][S[0]], S[2][-S[0] - 1]
+            u = a + (u - a) % (b - a)
+        if closed[1]:
+            a, b = S[3][S[1]], S[3][-S[1] - 1]
+            v = a + (v - a) % (b - a)
     return _point_normal(sc, S, u, v)[0], (float(u), float(v))
 
 
@@ -79,6 +100,7 @@ def fillet_theoretical(sc, A, B, spec, sa, sb):
     into the corner the fillet fills). spec: "theoretical" ("TANGENT" / "CHORD"), "radius" (the length), "section",
     "form". Returns (fillet SurfT with U across and V along, contact uv on A, contact uv on B)."""
     from .fflange import _fit_tracks, halving_spans, _tol
+    from .surfedit import closed_directions
     mode = spec.get("theoretical", "CHORD")
     length = float(spec["radius"])
     section = spec.get("section", "G1_TANGENT")
@@ -94,9 +116,26 @@ def fillet_theoretical(sc, A, B, spec, sa, sb):
     chains = sc.intersect_surfaces(Ae, Be, 60)
     if not chains:
         raise ValueError("the surfaces do not meet: there is no theoretical edge")
-    P = np.array([c[0] for c in max(chains, key=len)], dtype=np.float64)
+    chain = max(chains, key=len)
+    P = np.array([c[0] for c in chain], dtype=np.float64)
     sl = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(P, axis=0), axis=1))])
     Ltot = float(sl[-1])
+    ca_, cb_ = closed_directions(sc, A), closed_directions(sc, B)
+    dom = [((S[2][S[0]], S[2][-S[0] - 1]), (S[3][S[1]], S[3][-S[1] - 1])) for S in (A, B)]
+    ring = len(P) > 8 and float(np.linalg.norm(P[0] - P[-1])) < 1e-6 * Ltot     # round a pipe: no ends
+
+    def turn(k):                                # the ring started at its point k
+        nonlocal P, sl
+        P = np.vstack([P[k:-1], P[:k + 1]])
+        sl = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(P, axis=0), axis=1))])
+    if ring:                                    # on the seam of a surface it runs round
+        for i, cl, dm in ((1, ca_, dom[0]), (2, cb_, dom[1])):
+            x = [np.array([(c[i][q] - dm[q][0]) / (dm[q][1] - dm[q][0]) for c in chain]) for q in (0, 1) if cl[q]]
+            hits = [(min(y[k], 1 - y[k], y[k + 1], 1 - y[k + 1]), k if min(y[k], 1 - y[k]) <= min(y[k + 1], 1 - y[k + 1]) else k + 1)
+                    for y in x for k in range(len(y) - 1) if abs(y[k] - y[k + 1]) > 0.5]
+            if hits:
+                turn(min(hits)[1] % (len(P) - 1))
+                break
     if Ltot <= 0.0:
         raise ValueError("the theoretical edge has no length")
     span_dir = (P[-1] - P[0]) / max(np.linalg.norm(P[-1] - P[0]), 1e-300)
@@ -112,13 +151,18 @@ def fillet_theoretical(sc, A, B, spec, sa, sb):
         nb = _point_normal(sc, Be, ub, vb)[1] * sb
         T = np.cross(na, nb)
         T /= max(np.linalg.norm(T), 1e-300)
-        if float(T @ span_dir) < 0.0:
+        if ring:
+            h = 1e-3 * Ltot
+            along = [np.array([np.interp(x % Ltot, sl, P[:, i]) for i in range(3)]) for x in (s - h, s + h)]
+            if float(T @ (along[1] - along[0])) < 0.0:
+                T = -T
+        elif float(T @ span_dir) < 0.0:
             T = -T
         ta, tb = _tangent_toward(na, T, nb), _tangent_toward(nb, T, na)   # A's contact on B's ball side, and back
 
         def contacts(d):
-            ca, uva = _contact(sc, Ae, K, T, d, ta, tol)
-            cb, uvb = _contact(sc, Be, K, T, d, tb, tol)
+            ca, uva = _contact(sc, Ae, K, T, d, ta, tol, ca_)
+            cb, uvb = _contact(sc, Be, K, T, d, tb, tol, cb_)
             return ca, uva, cb, uvb
         if mode == "TANGENT":
             d = length
@@ -154,6 +198,9 @@ def fillet_theoretical(sc, A, B, spec, sa, sb):
 
     probe = np.linspace(0.0, Ltot, 41)
     flags = [station(float(s))[3] for s in probe]
+    if ring and flags[0] and not all(flags):    # the ring leaves the surfaces somewhere: it starts there
+        turn(int(np.argmin(np.abs(sl - probe[flags.index(False)]))))
+        flags = [station(float(s))[3] for s in probe]
     ins = [k for k, f in enumerate(flags) if f]
     if not ins:
         raise ValueError("the fillet's contacts do not lie on the surfaces")
@@ -198,6 +245,8 @@ def fillet_theoretical(sc, A, B, spec, sa, sb):
     ps = sorted(table)
     ua = [tuple(map(float, table[q][1])) for q in ps]
     ub = [tuple(map(float, table[q][2])) for q in ps]
+    if ring:
+        ua, ub = _seam_ends(ua, dom[0], ca_), _seam_ends(ub, dom[1], cb_)
     nsec = C.shape[1]
     dsec = nsec - 1
     ksec = [0.0] * nsec + [1.0] * nsec

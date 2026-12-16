@@ -68,19 +68,20 @@ def _split_half(sc, crv, first, split="PARAMETER", at=0.5, deg=DEG):
     return P
 
 
-def star_rule(sc, around, first, second, cut, shape_factor=1.0):
+def star_rule(sc, around, first, second, cut, shape_factor=1.0, cross_variation=False):
     """Alias' automatic star point and seams (measured, alias_check/MULTI_BLEND_2027.md). around: [(SurfT, edge)] in
     loop order; first / second: the sides' halves (C_i -> M_i -> C_(i+1)); cut: where M_i lies in side i's parameter
     range (0..1). Returns (star, M, out, into):
     into[i], the seam's tangent where it leaves side i at M_i: the neighbouring sides' tangents at the side's two ends,
     written in the surrounding surface's own two directions there, averaged and taken at M_i; the part across the side
-    x 1 / (2 sin^2(pi / n)); star = the mean of M_i + s / 2 into_i (s: Shape Factor);
+    x 1 / (2 sin^2(pi / n)) (Cross Variation, G2 seams: the part along it instead); star = the mean of M_i + s / 2 into_i (s: Shape Factor);
     out[i], the seam's tangent at the star point: what of (2 M_i + s into_i) / (2 - s) turns once around it."""
     n = len(around)
     s = min(1.9, float(shape_factor))
     M = np.array([f[-1] for f in first], dtype=np.float64)
     deg = len(first[0]) - 1
     grow = 1.0 / (2.0 * np.sin(np.pi / n) ** 2)
+    grow, grow_along = (1.0, grow) if cross_variation else (grow, 1.0)
     into = np.zeros((n, 3))
     for i, (S, edge) in enumerate(around):
         def frame(p):
@@ -93,10 +94,36 @@ def star_rule(sc, around, first, second, cut, shape_factor=1.0):
         on = deg * (first[j][1] - first[j][0]) / (2.0 * (1.0 - cut[j]))                      # at C_(i+1), the next side
         a, b = (np.linalg.lstsq(frame(p), w, rcond=None)[0] for p, w in ((first[i][0], back), (second[i][-1], on)))
         c = 0.5 * (a + b)
-        into[i] = frame(M[i]) @ (grow * c[0], c[1] + (2.0 * cut[i] - 1.0) * (b - a)[1])
+        into[i] = frame(M[i]) @ (grow * c[0], grow_along * (c[1] + (2.0 * cut[i] - 1.0) * (b - a)[1]))
     star = M.mean(axis=0) + 0.5 * s * into.mean(axis=0)
     turn = np.array([[np.cos(2.0 * np.pi * (i - j) / n) for j in range(n)] for i in range(n)]) * 2.0 / n
     return star, M, turn @ (2.0 * M + s * into) / (2.0 - s), into
+
+
+def seam_curves(sc, around, star, M, out, into):
+    """Alias' seams with Seam Continuity G2 (measured, alias_check/MULTI_BLEND_2027.md), degree 5 CVs from the star point
+    to M_i. Their ends and tangents are star_rule's. The second derivative at the side: the surrounding surface's in the
+    direction into_i. At the star point: of the second derivatives of the cubics with the same ends the parts that turn
+    0 and 2 times once around it, and of the tangents the part that turns once x -c (1 - 2 c) / (1 - c), c = cos(2 pi / n)
+    (five sides; three sides have no such part, four a factor of 0)."""
+    n = len(around)
+    start, end = out, -into                                 # (both as derivatives from the star point outward)
+    F = np.fft.fft(6.0 * (M - star) - 4.0 * start - 2.0 * end, axis=0)
+    T, c = np.fft.fft(start, axis=0), np.cos(2.0 * np.pi / n)
+    keep = {0, 2 % n, -2 % n}
+    for q in range(n):
+        if q not in keep:
+            F[q] = -c * (1.0 - 2.0 * c) / (1.0 - c) * T[q] if q in (1, n - 1) else 0.0
+    bend = np.fft.ifft(F, axis=0).real
+    res = []
+    for i, (S, _edge) in enumerate(around):
+        u, v, _d = sc.surface_closest(S, tuple(map(float, M[i])))
+        D = [[np.array(x, dtype=np.float64) for x in r] for r in sc.surface_derivs(S, u, v, 2)]
+        a, b = np.linalg.lstsq(np.stack([D[1][0], D[0][1]], 1), into[i], rcond=None)[0]
+        side = a * a * D[2][0] + 2.0 * a * b * D[1][1] + b * b * D[0][2]
+        p1, p4 = star + start[i] / 5.0, M[i] - end[i] / 5.0
+        res.append(np.array([star, p1, 2.0 * p1 - star + bend[i] / 20.0, 2.0 * p4 - M[i] + side / 20.0, p4, M[i]]))
+    return res
 
 
 _last = {}                       # the last solved hole: the history asks for its patches one by one
@@ -111,7 +138,7 @@ def patches_of(sc, masters, **options):
 
 
 def multi_blend_n(sc, masters, split="PARAMETER", star_height=0.0, star_shift=(0.0, 0.0), star_view=None, split_at=None,
-                  seam_g2=False, edge_g2=False, shape_factor=1.0, inner_g2=False):
+                  seam_g2=False, edge_g2=False, shape_factor=1.0, inner_g2=False, cross_variation=False):
     """masters: [(SurfT, edge)] in loop order (side i ends where side i+1 starts). Returns the
     patches (SurfT list) and the star point. split: Alias' Edge Split Type (PARAMETER / ARC_LENGTH);
     star_height: Alias' Star Point Modification Normal (the automatic star point moved this far along its normal,
@@ -121,7 +148,8 @@ def multi_blend_n(sc, masters, split="PARAMETER", star_height=0.0, star_shift=(0
     then moves it along the view's horizontal and vertical instead); split_at: Edge Split Type User Defined, the
     seam's place on each side (in the order given) as a fraction of its arc length from where it starts;
     seam_g2 / edge_g2: curvature continuous across the seams (multiblend_g2, degree 7 as Alias) / to the surroundings;
-    inner_g2: Alias' Inner Curvature (degree 5); shape_factor: scales the star point's height (star_rule)."""
+    inner_g2: Alias' Inner Curvature (degree 5); shape_factor: scales the star point's height (star_rule);
+    cross_variation: Alias' Cross Variation, with G2 seams only (with G1 seams Alias' result changes by < 0.5 mm)."""
     from .edges import edge_curve
     from .multiblend_g2 import elevate, refine
     n = len(masters)
@@ -160,7 +188,7 @@ def multi_blend_n(sc, masters, split="PARAMETER", star_height=0.0, star_shift=(0
     for c, f in zip(sides, at):
         a, b = float(c[1][c[0]]), float(c[1][-c[0] - 1])
         cut.append((split_param(sc, c, split, f) - a) / (b - a))
-    star, M, out, into = star_rule(sc, masters, first, second, cut, shape_factor)
+    star, M, out, into = star_rule(sc, masters, first, second, cut, shape_factor, cross_variation and seam_g2)
     seams = []
     for i in range(n):                     # M_i -> star: a cubic, as DEG CVs
         c = np.array([M[i], M[i] + into[i] / 3.0, star + out[i] / 3.0, star])
@@ -224,9 +252,12 @@ def multi_blend_n(sc, masters, split="PARAMETER", star_height=0.0, star_shift=(0
             e1 /= np.linalg.norm(e1)
             star = star + float(star_shift[0]) * e1 + float(star_shift[1]) * np.cross(nrm, e1)
         Ps = refine(sc, Ps, around, borders, seam_g2=False, deg=DEG, star=star, ends=(out, into))
+    hold = None
+    if seam_g2 and not star_moved:
+        hold = [elevate(c[::-1], G2_DEG if n == 3 else G2_DEG - 1) for c in seam_curves(sc, masters, star, M, out, into)]
     if seam_g2 or edge_g2 or inner_g2:
         Ps = refine(sc, Ps, around, borders, seam_g2 or inner_g2, edge_g2, star=star, ends=(out, into),
-                    deg=(G2_DEG if n == 3 else G2_DEG - 1) if seam_g2 else INNER_DEG if inner_g2 else DEG)
+                    seams=hold, deg=(G2_DEG if n == 3 else G2_DEG - 1) if seam_g2 else INNER_DEG if inner_g2 else DEG)
     res = []
     for i in range(n):
         G = Ps[i]

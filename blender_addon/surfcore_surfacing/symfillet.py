@@ -267,6 +267,23 @@ def section_cvs(pa, pb, ea, eb, d, form, m, ka=None, kb=None):
     return [pa, a1, a2, b2, b1, pb]
 
 
+def _off_end(sc, B, c, pb, uv):
+    """Is the contact only the nearest point of B's border, the ball not tangent there (the fillet runs past B)?"""
+    n = np.array(sc.surface_eval(B, [uv])[1][0])
+    e = (pb - c) / max(float(np.linalg.norm(pb - c)), 1e-300)
+    return float(np.linalg.norm(np.cross(e, n))) > 1e-3
+
+
+def _grown(sc, B, length):
+    """B carried on past its four edges (None when it cannot be)."""
+    try:
+        for e in ("U0", "U1", "V0", "V1"):
+            B = sc.surface_extend(B, e, length)
+    except ValueError:
+        return None
+    return B
+
+
 def symmetric_fillet_line(sc, A, uv_line, B, section="G2_CURVATURE", form=0.5, flip=False, stations=31,
                           curvature="BOTH", rng=None, explicit=None):
     """The fillet along the tangent line uv_line on surface A, matching B. curvature: BOTH / SIDE1 / SIDE2
@@ -299,8 +316,16 @@ def symmetric_fillet_line(sc, A, uv_line, B, section="G2_CURVATURE", form=0.5, f
     plain = dv_sec is None or dv_sec == 5
     match_a = section == "G2_CURVATURE" and curvature in ("BOTH", "SIDE1") and plain
     match_b = section == "G2_CURVATURE" and curvature in ("BOTH", "SIDE2") and plain
-    for p, n, uva in zip(P, N, uvc):
-        res = _ball(sc, B, p, n, side, size)
+    balls = [_ball(sc, B, p, n, side, size) for p, n in zip(P, N)]
+    if any(q is not None and _off_end(sc, B, q[1], q[2], q[3]) for q in balls):
+        # the line ends so near B's edge that the last contacts lie past it: the ball rolls on B carried on (on B
+        # itself it stopped at the edge, not tangent, and the fillet folded at its end)
+        big = _grown(sc, B, max(q[0] for q in balls if q is not None))
+        if big is not None:
+            grown = [_ball(sc, big, p, n, side, size) for p, n in zip(P, N)]
+            if not any(q is None or _off_end(sc, big, q[1], q[2], q[3]) for q in grown):
+                balls = [(r, c, pb, tuple(sc.surface_closest(B, tuple(map(float, pb)))[:2])) for r, c, pb, _u in grown]
+    for p, n, uva, res in zip(P, N, uvc, balls):
         if res is None:
             raise ValueError("no fillet from this line to the second surface (try Flip Fillet)")
         r, c, pb, ub = res

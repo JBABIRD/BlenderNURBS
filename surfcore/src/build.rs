@@ -6,7 +6,7 @@
 
 use crate::arc::{bridge_arc_degree, fillet_arc};
 use crate::curve::NurbsCurve;
-use crate::ops::{best_plane, fit_curve, intersect_surfaces, surface_offset};
+use crate::ops::{closed_directions, project_wrap, seam_ends, surface_closest, best_plane, fit_curve, intersect_surfaces, surface_offset};
 use crate::surface::NurbsSurface;
 use crate::surfaces::{make_compatible, normalized};
 use crate::vec3::Vec3;
@@ -538,9 +538,10 @@ pub(crate) fn shape_mid_radius(shape: &[(f64, f64)], theta: f64) -> f64 {
 /// each contact one radius from the centre along its surface's normal.
 pub(crate) fn ball_at(a: &NurbsSurface, b: &NurbsSurface, c0: Vec3, rho: f64) -> Option<(Vec3, (f64, f64), (f64, f64))> {
     let (mut cc, mut ga, mut gb) = (c0, None, None);
+    let (ca, cb) = (closed_directions(a), closed_directions(b));
     for _ in 0..100 {
-        let qa = project_uv(a, cc, ga);
-        let qb = project_uv(b, cc, gb);
+        let qa = project_wrap(a, cc, ga, ca);
+        let qb = project_wrap(b, cc, gb, cb);
         ga = Some(qa);
         gb = Some(qb);
         let (fa, fb) = (a.point(qa.0, qa.1), b.point(qb.0, qb.1));
@@ -627,21 +628,90 @@ pub fn fillet_g1_tangent(a: &NurbsSurface, b: &NurbsSurface, center_radius: f64,
 /// [`fillet_spans`] with a [`Section`].
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn fillet_shaped(a: &NurbsSurface, b: &NurbsSurface, radius: f64, side_a: f64, side_b: f64, tol: f64, min_spans: usize, shape: &Section) -> Result<(NurbsSurface, Vec<(f64, f64)>, Vec<(f64, f64)>), Error> {
-    let extend_all = |s: &NurbsSurface| -> Result<NurbsSurface, Error> {
-        let mut e = s.clone();
-        for edge in ["U0", "U1", "V0", "V1"] {
-            e = crate::ops::surface_extend(&e, edge, 2.0 * radius)?;
-        }
-        Ok(e)
-    };
-    if let (Ok(ae), Ok(be)) = (extend_all(a), extend_all(b)) {
-        if let Ok((f, _, _)) = fillet_core(&ae, &be, radius, side_a, side_b, tol, 1, shape) {
+    if let (Ok(ae), Ok(be)) = (extend_open(a, 2.0 * radius), extend_open(b, 2.0 * radius)) {
+        if let Ok((f, _, _)) = fillet_core_ex(&ae, &be, radius, side_a, side_b, tol, 1, shape, 5, Some(&|p, q| !outside(a, p) && !outside(b, q))) {
             if let Some(r) = fillet_to_edges(&f, a, b, tol, min_spans) {
                 return Ok(r);
             }
         }
     }
     fillet_core(a, b, radius, side_a, side_b, tol, min_spans, shape)
+}
+
+/// Whether the ball's contacts on the first and the second surface lie on the surfaces the fillet is cut to.
+pub(crate) type OnBoth<'a> = &'a dyn Fn(Vec3, Vec3) -> bool;
+
+/// `s` made longer by `by` at its edges, so that the ball rolls to the ends of the fillet; a closed direction has no
+/// ends (a pipe carried on over its seam gave a fillet that ran round it 1.1 times).
+pub(crate) fn extend_open(s: &NurbsSurface, by: f64) -> Result<NurbsSurface, Error> {
+    let (cu, cv) = closed_directions(s);
+    let mut e = s.clone();
+    for (edge, closed) in [("U0", cu), ("U1", cu), ("V0", cv), ("V1", cv)] {
+        if !closed {
+            e = crate::ops::surface_extend(&e, edge, by)?;
+        }
+    }
+    Ok(e)
+}
+
+/// The ball's centre line where it is a closed ring (a pipe on a plate; first and last point the same), turned so that
+/// it starts in a good place: where the ball has left one of the original surfaces (`on`; the fillet is cut there), else
+/// on the seam of `a` or `b` when the ring runs across it, so that the contact lines run from border to border. Returns
+/// whether the line is a ring.
+fn start_ring(centers: &mut Vec<Vec3>, a: &NurbsSurface, b: &NurbsSurface, on: Option<OnBoth>) -> bool {
+    let n = centers.len();
+    let len: f64 = centers.windows(2).map(|w| w[0].distance(w[1])).sum();
+    if n < 9 || centers[0].distance(centers[n - 1]) > 1e-6 * len {
+        return false;
+    }
+    let ring = &centers[..n - 1];
+    let m = ring.len();
+    let mut start = None;
+    if let Some(on) = on {
+        let out: Vec<bool> = ring.iter()
+            .map(|&c| {
+                let (p, q) = (surface_closest(a, c), surface_closest(b, c));
+                !on(a.point(p.0, p.1), b.point(q.0, q.1))
+            })
+            .collect();
+        // the middle of the longest run outside
+        let mut best = (0, 0);
+        for k in 0..m {
+            if out[k] && (!out[(k + m - 1) % m] || k == 0) {
+                let run = (0..m).take_while(|&j| out[(k + j) % m]).count();
+                if run > best.0 {
+                    best = (run, (k + run / 2) % m);
+                }
+            }
+        }
+        if best.0 > 0 {
+            start = Some(best.1);
+        }
+    }
+    for s in [a, b] {
+        let closed = closed_directions(s);
+        if start.is_some() || !(closed.0 || closed.1) {
+            continue;
+        }
+        let ((u0, u1), (v0, v1)) = (s.domain_u(), s.domain_v());
+        let at: Vec<(f64, f64)> = ring.iter()
+            .map(|&c| { let (u, v, _) = surface_closest(s, c); ((u - u0) / (u1 - u0), (v - v0) / (v1 - v0)) })
+            .collect();
+        // the point nearest the seam, of the two on either side of a crossing
+        let seam = |x: f64| x.min(1.0 - x);
+        start = (0..m)
+            .filter_map(|k| {
+                let (p, q) = (at[k], at[(k + 1) % m]);
+                let (x, y) = if closed.0 && (p.0 - q.0).abs() > 0.5 { (p.0, q.0) } else if closed.1 && (p.1 - q.1).abs() > 0.5 { (p.1, q.1) } else { return None };
+                Some(if seam(x) <= seam(y) { (seam(x), k) } else { (seam(y), (k + 1) % m) })
+            })
+            .min_by(|x, y| x.0.total_cmp(&y.0))
+            .map(|x| x.1);
+    }
+    centers.pop();
+    centers.rotate_left(start.unwrap_or(0));
+    centers.push(centers[0]);
+    true
 }
 
 /// Is `p` beyond the boundary of `s` (its closest point lies on an edge of the domain)?
@@ -652,6 +722,15 @@ pub(crate) fn outside(s: &NurbsSurface, p: Vec3) -> bool {
     let eu = 1e-9 * (u1 - u0);
     let ev = 1e-9 * (v1 - v0);
     let on_edge = u <= u0 + eu || u >= u1 - eu || v <= v0 + ev || v >= v1 - ev;
+    if on_edge && s.point(u, v).distance(p) > 1e-9 * (1.0 + p.norm()) {
+        // on the seam of a closed surface there is no edge to be beyond
+        let (cu, cv) = closed_directions(s);
+        if cu || cv {
+            let (u, v, _) = surface_closest(s, p);
+            let on_edge = (!cu && (u <= u0 + eu || u >= u1 - eu)) || (!cv && (v <= v0 + ev || v >= v1 - ev));
+            return on_edge && s.point(u, v).distance(p) > 1e-9 * (1.0 + p.norm());
+        }
+    }
     // a point on the edge itself is inside; beyond it the distance grows
     on_edge && s.point(u, v).distance(p) > 1e-9 * (1.0 + p.norm())
 }
@@ -774,7 +853,10 @@ fn fillet_to_edges(f: &NurbsSurface, a: &NurbsSurface, b: &NurbsSurface, tol: f6
             })
             .collect()
     };
-    let (starts, stops) = (ends(ta0, tb0), ends(ta1, tb1));
+    // a ring (round a pipe) that lies on both surfaces all the way has no ends to cut
+    let ring = [ta0, tb0, 1.0 - ta1, 1.0 - tb1].iter().all(|&x| x == 0.0)
+        && [u0, 0.5 * (u0 + u1), u1].iter().all(|&u| at(u, 0.0).distance(at(u, 1.0)) < 1e-6 * at(u, 0.0).distance(at(u, 0.5)));
+    let (starts, stops) = if ring { (vec![0.0; rows], vec![1.0; rows]) } else { (ends(ta0, tb0), ends(ta1, tb1)) };
     let mut grid = Vec::with_capacity(rows * cols);
     for i in 0..rows {
         let s = i as f64 / (rows - 1) as f64;
@@ -805,13 +887,16 @@ fn fillet_to_edges(f: &NurbsSurface, a: &NurbsSurface, b: &NurbsSurface, tol: f6
     // contact polylines on the original surfaces, for trimming
     let poly = |s: &NurbsSurface, row: usize| -> Vec<(f64, f64)> {
         let mut guess = None;
-        (0..cols)
+        let closed = closed_directions(s);
+        let mut line: Vec<(f64, f64)> = (0..cols)
             .map(|j| {
-                let uv = project_uv(s, grid[row * cols + j], guess);
+                let uv = project_wrap(s, grid[row * cols + j], guess, closed);
                 guess = Some(uv);
                 uv
             })
-            .collect()
+            .collect();
+        seam_ends(s, &mut line, closed);
+        line
     };
     Some((g.clone(), poly(a, 0), poly(b, rows - 1)))
 }
@@ -1089,16 +1174,22 @@ fn curvature_side(planar: &[Vec3], t: Vec3, n: Vec3, c2: f64, c3: f64, deg: usiz
 /// The rolling-ball fillet between `a` and `b`, ending where the ball's centre line ends.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn fillet_core(a: &NurbsSurface, b: &NurbsSurface, radius: f64, side_a: f64, side_b: f64, tol: f64, min_spans: usize, section: &Section) -> Result<(NurbsSurface, Vec<(f64, f64)>, Vec<(f64, f64)>), Error> {
-    fillet_core_ex(a, b, radius, side_a, side_b, tol, min_spans, section, 5)
+    fillet_core_ex(a, b, radius, side_a, side_b, tol, min_spans, section, 5, None)
 }
 
-/// [`fillet_core`] with any [`Section`] and a degree along the fillet.
+/// [`fillet_core`] with any [`Section`] and a degree along the fillet; `on`: whether contacts lie on the surfaces it is
+/// cut to afterwards (where `a` and `b` are those made longer), see [`start_ring`].
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
-pub(crate) fn fillet_core_ex(a: &NurbsSurface, b: &NurbsSurface, radius: f64, side_a: f64, side_b: f64, tol: f64, min_spans: usize, section: &Section, degree_along: usize) -> Result<(NurbsSurface, Vec<(f64, f64)>, Vec<(f64, f64)>), Error> {
+pub(crate) fn fillet_core_ex(a: &NurbsSurface, b: &NurbsSurface, radius: f64, side_a: f64, side_b: f64, tol: f64, min_spans: usize, section: &Section, degree_along: usize, on: Option<OnBoth>) -> Result<(NurbsSurface, Vec<(f64, f64)>, Vec<(f64, f64)>), Error> {
     let oa = surface_offset(a, radius * side_a)?;
     let ob = surface_offset(b, radius * side_b)?;
     let chains = intersect_surfaces(&oa, &ob, 40);
-    let spine = chains.into_iter().max_by_key(|c| c.len()).ok_or_else(|| Error::Invalid("the ball does not fit between the surfaces (try the other sides)".into()))?;
+    // several centre lines (a pipe made longer comes out of the other side of the one it stands on): the one with the
+    // most contacts on the surfaces the fillet is cut to
+    let several = chains.len() > 1;
+    let spine = chains.into_iter()
+        .max_by_key(|c| (match on { Some(on) if several => c.iter().filter(|x| on(a.point(x.1.0, x.1.1), b.point(x.2.0, x.2.1))).count(), _ => 0 }, c.len()))
+        .ok_or_else(|| Error::Invalid("the ball does not fit between the surfaces (try the other sides)".into()))?;
     let mut centers: Vec<Vec3> = spine.iter().map(|x| x.0).collect();
     if centers.len() < 4 {
         return Err(Error::Invalid("fillet spine too short".into()));
@@ -1113,14 +1204,16 @@ pub(crate) fn fillet_core_ex(a: &NurbsSurface, b: &NurbsSurface, radius: f64, si
             }
         }
     }
+    start_ring(&mut centers, a, b, on);
+    let (ca, cb) = (closed_directions(a), closed_directions(b));
     let mut sections = Vec::new();
     let mut uva = Vec::new();
     let mut uvb = Vec::new();
     let (mut ga, mut gb) = (None, None);
     let mut proto: Option<NurbsCurve> = None;
     for c in &centers {
-        let pa = project_uv(a, *c, ga);
-        let pb = project_uv(b, *c, gb);
+        let pa = project_wrap(a, *c, ga, ca);
+        let pb = project_wrap(b, *c, gb, cb);
         ga = Some(pa);
         gb = Some(pb);
         let (fa, fb) = (a.point(pa.0, pa.1), b.point(pb.0, pb.1));
@@ -1130,6 +1223,8 @@ pub(crate) fn fillet_core_ex(a: &NurbsSurface, b: &NurbsSurface, radius: f64, si
         sections.push(sec.points.clone());
         proto = Some(sec);
     }
+    seam_ends(a, &mut uva, ca);
+    seam_ends(b, &mut uvb, cb);
     // chord-length stations along the spine; as in Alias, degree 5 along the fillet with the
     // fewest spans that keep the surface within `tol` of the exact ball sections
     let t = crate::ops::chord_params(&centers);
@@ -1354,14 +1449,7 @@ struct LawStations {
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn law_stations(a: &NurbsSurface, b: &NurbsSurface, rmin: f64, rmax: f64, law: &dyn Fn(f64, Vec3, Vec3) -> f64, side_a: f64, side_b: f64) -> Result<LawStations, Error> {
     let rm = 0.5 * (rmin + rmax);
-    let extend_all = |s: &NurbsSurface| -> Result<NurbsSurface, Error> {
-        let mut e = s.clone();
-        for edge in ["U0", "U1", "V0", "V1"] {
-            e = crate::ops::surface_extend(&e, edge, 2.0 * rmax)?;
-        }
-        Ok(e)
-    };
-    let (ae, be) = match (extend_all(a), extend_all(b)) {
+    let (ae, be) = match (extend_open(a, 2.0 * rmax), extend_open(b, 2.0 * rmax)) {
         (Ok(x), Ok(y)) => (x, y),
         _ => (a.clone(), b.clone()),
     };
@@ -1369,7 +1457,9 @@ fn law_stations(a: &NurbsSurface, b: &NurbsSurface, rmin: f64, rmax: f64, law: &
     let ob = surface_offset(&be, rm * side_b)?;
     let spine = intersect_surfaces(&oa, &ob, 40).into_iter().max_by_key(|c| c.len())
         .ok_or_else(|| Error::Invalid("the ball does not fit between the surfaces (try the other sides)".into()))?;
-    let centers: Vec<Vec3> = spine.iter().map(|x| x.0).collect();
+    let mut centers: Vec<Vec3> = spine.iter().map(|x| x.0).collect();
+    let ring = start_ring(&mut centers, &ae, &be, Some(&|p, q| !outside(a, p) && !outside(b, q)));
+    let (ca, cb) = (closed_directions(&ae), closed_directions(&be));
     let n = centers.len();
     if n < 6 {
         return Err(Error::Invalid("fillet spine too short".into()));
@@ -1379,8 +1469,8 @@ fn law_stations(a: &NurbsSurface, b: &NurbsSurface, rmin: f64, rmax: f64, law: &
     let (mut ga, mut gb) = (None, None);
     let mut inside = Vec::with_capacity(n);
     for c in &centers {
-        let pa = project_uv(&ae, *c, ga);
-        let pb = project_uv(&be, *c, gb);
+        let pa = project_wrap(&ae, *c, ga, ca);
+        let pb = project_wrap(&be, *c, gb, cb);
         ga = Some(pa);
         gb = Some(pb);
         inside.push(!outside(a, ae.point(pa.0, pa.1)) && !outside(b, be.point(pb.0, pb.1)));
@@ -1397,14 +1487,15 @@ fn law_stations(a: &NurbsSurface, b: &NurbsSurface, rmin: f64, rmax: f64, law: &
     for k in 0..n {
         let sk = (t[k] - t0) / (t1 - t0);
         let mut r = law(sk, Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0)).max(0.05 * rmin);
-        let tan = (centers[(k + 1).min(n - 1)] - centers[k.saturating_sub(1)]).normalized(1e-300)
+        let (after, before) = if ring && (k == 0 || k == n - 1) { (1, n - 2) } else { ((k + 1).min(n - 1), k.saturating_sub(1)) };
+        let tan = (centers[after] - centers[before]).normalized(1e-300)
             .ok_or_else(|| Error::Invalid("degenerate fillet spine".into()))?;
         let mut c = centers[k];
         let (mut fa, mut fb) = (c, c);
         let (mut pa, mut pb) = ((0.0, 0.0), (0.0, 0.0));
         for _ in 0..60 {
-            pa = project_uv(&ae, c, ga);
-            pb = project_uv(&be, c, gb);
+            pa = project_wrap(&ae, c, ga, ca);
+            pb = project_wrap(&be, c, gb, cb);
             ga = Some(pa);
             gb = Some(pb);
             fa = ae.point(pa.0, pa.1);

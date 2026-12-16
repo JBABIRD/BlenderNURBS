@@ -48,3 +48,17 @@ Left-button drags in the scale step, read from the prompt ("Current scale: ...")
 1.1172; after zooming in 100 px right 1.1562, 60 right + 100 up 1.2188. So the scale changes by (right + up) / 2560
 whatever the zoom, each drag going on from the value before (2560 may be the screen width; only one screen tried).
 Typing 1 sets it back to 1.0000. Surfcore v0.413.0 uses the same rate (smoke test).
+
+## The surface rule found (2026-12-16, built in v0.422.0)
+Measured in addition (data: rotational_scale_2027.json, CVs relative to the pivot; pivot (3000, 42000, 0), second point
+30 mm along Y, scale 2): sector plates with the CVs (r cos a, r sin a, j), one row of radii at a time, u / v swapped,
+2 x 1 and 2 x 2 spans, degree 5 x 3 and 3 x 1, and curves of degree 2, 3 and 5 at r 50.
+- Curve: degree + 1 points per span at the middles of equal parts (4 for a cubic as found before; 3 for degree 2, 6
+  for degree 5), least squares with the end CVs on the transformed ends.
+- Surface: one least-squares fit of all CVs together, only the four corners held: (degree U + 1) x (degree V + 1)
+  points per span at the middles of equal parts, plus on each of the four edges 2 x degree points per span at the
+  middles of equal parts, all with weight 1. This is why the straight radial edges came out bent: edges and inside are
+  one fit.
+Surfcore gives Alias' CVs within 6e-8 mm on all of them (before: up to 0.25 mm), and the first recorded plate within the
+5 decimals recorded (smoke tests "Rotational scale Alias", "Rotational scale fit").
+Still moving their CVs one by one: rational curves and surfaces (not compared).

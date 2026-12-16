@@ -317,6 +317,23 @@ impl NurbsSurface {
         SurfaceFrame { point: d[0][0], su: d[1][0], sv: d[0][1], suu: d[2][0], suv: d[1][1], svv: d[0][2], normal: n }
     }
 
+    /// Point and unit normal. On a collapsed edge (the pole of a sphere or cone) or where the two directions are
+    /// parallel the cross product is only rounding noise: there the normal a millionth of the range further in.
+    pub fn point_normal(&self, u: f64, v: f64) -> (Vec3, Vec3) {
+        let d = self.derivatives(u, v, 1);
+        let mut c = d[1][0].cross(d[0][1]);
+        if c.norm() <= 1e-9 * (d[1][0].norm2() + d[0][1].norm2()) {
+            let ((u0, u1), (v0, v1)) = (self.domain_u(), self.domain_v());
+            let (a, b) = (u + 1e-6 * (0.5 * (u0 + u1) - u), v + 1e-6 * (0.5 * (v0 + v1) - v));
+            let e = self.derivatives(a, b, 1);
+            let n = e[1][0].cross(e[0][1]);
+            if n.norm() > 1e-13 * (e[1][0].norm2() + e[0][1].norm2()) {
+                c = n;
+            }
+        }
+        (d[0][0], c.normalized(1e-300).unwrap_or(Vec3::ZERO))
+    }
+
     /// Swap the u and v directions (normal flips).
     pub fn transposed(&self) -> NurbsSurface {
         let mut pts = Vec::with_capacity(self.points.len());

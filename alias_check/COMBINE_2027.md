@@ -80,3 +80,46 @@ lengths / 300. The points (x): 15.0327, 41.3003, 117.5411, 163.8969, 194.3985, 2
 interpolant is up to 0.027 mm off the exact curve in the long third span (over the 0.01 mm tolerance), so the
 points are not placed by an error test on the result. Probably the points of an intersection marcher (the two
 curves' extrusions intersected); not reproduced. Surfcore unchanged.
+
+## Rule found (2026-12-16, offline from the two recorded results), except one point
+
+Alias' points come from a comparison in the two views, not from the 3D distance:
+1. Points start with the two ends of the common extent. Interpolation as above (chord knots, parabola end tangents;
+   with two points a straight line).
+2. In every span the curve is evaluated at 0.2, 0.4, 0.6, 0.8. Each point's distance to the first picked curve is
+   measured in that curve's view (2D, closest point). Where a span's largest distance exceeds 0.1 mm, the exact
+   combined point above that closest point is added; all spans in one pass. Repeat until no span is over 0.1 mm.
+3. Then the same against the second curve, in its view.
+Straight plan (2026-12-15 test): all 8 points to 1e-7 mm, the 12 CVs to 5e-8 mm. Curved plan (2026-12-09 test): all
+CVs to 1e-7 mm once its first point, x = 115.19386561, is given.
+Open: that first point. On the straight line between the ends the largest distance to the plan curve is a tie (17.274 mm
+at 0.2 and 0.8; closest points x = 59.5266 and 240.4734; 0.4 / 0.6 give 122.1688 and 177.8312). Excluded: the 3D
+closest point (120.36), the elevation's (117.54), alternating projections (119.8 to 120.4), other fractions,
+compositions of these, unfinished Newton / Gauss-Newton searches. With either tied point the rule gives 10 spans
+instead of 11. Surfcore therefore uses the rule only when the first curve is straight (there it is complete) and
+keeps the uniform fit otherwise (11 spans on the test, CVs within 0.76 mm).
+
+### The start, measured again (Alias 2027.1, 2026-12-16)
+
+The four plan curves named before (y CVs 0, 60 s, -60 s, 0 for s = 0.01, 0.1, 0.5; and 0, 60, 0, 0), the same elevation
+curve, both picking orders: 8 results by clicks. Then 48 more results by moving the CVs of one clicked pair over the API (Create
+History rebuilds the curve). 56 different results with CVs, inputs and start in `combine_2027.json`.
+- The rule above holds in every one: given the start, all knots and CVs come out to 1e-7 mm (49 of 49 curves with inner
+  points; 7 results have none). Only the start is open, and it is not always one point:
+  - 4 start from the two ends (one of them skips the first curve), 12 from the "fifths" (the exact points at the parameters
+    0.2, 0.4, 0.6, 0.8 of both curves, all kept), 33 from one inner point.
+- Found: before the first curve is followed, Alias tests one cubic span between the ends whose end directions are those of the
+  interpolation through the fifths. When it lies within 0.1 mm of the first curve at 1/5 .. 4/5, the first curve counts as
+  followed and the second one starts from the plain ends. This decided all results with no inner point and s = 0.01. Side
+  effect in Alias: plan y CVs 0, 6, 6, 0 with a flat elevation gives a straight line, 4.5 mm off the plan curve.
+- Open: which of fifths / one point is taken otherwise, and where the one point lies. It is near a fifth but not on it (flat
+  elevation: plan 0, 6, -6, 0: 60.02597509; 0, 60, 0, 0: 239.60258162; 0, 60, 60, 0: 181.71242994) and turns over with
+  rounding: the same inputs moved from x = 1500 to 1000 gave 60.026 / 239.974 (mirrored), or fifths / 244.215.
+- Excluded for the one point (two rounds of searches on all results at once): the point closest to the chord's, to one
+  cubic span (least squares, through any of the fifths, with exact or interpolated end directions and chord, arc or polygon
+  length), to interpolations through 2 to 23 points equal in x, parameter or arc, to the fifths with some left out, and the
+  stages of the Fit Curve rule; best median error 0.02 mm, never all cases.
+Surfcore therefore still uses the rule only when the first curve is straight, and keeps the uniform fit otherwise (11 spans on the
+first test, CVs within 0.76 mm). With a straight first curve the start is the two ends, except that Alias broke three ties
+between mirrored points the other way and twice started from the fifths (flat line first, the other curve 0, 60, 60, 0; and a
+straight plan first, elevation 0, 60, 0, 0).

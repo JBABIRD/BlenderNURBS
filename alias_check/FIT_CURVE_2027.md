@@ -76,3 +76,51 @@ The rule stays open; Surfcore's Fit Curve is unchanged.
   Gauss-Newton stopped early.- Rotation (2026-12-09): the original source rotated 30 deg about the origin gives the rotated fit exactly (CVs
   rotated back equal the original fit to 1e-6 mm, max = 10.0114 again): the fit does not depend on the world axes, so
   the x / y asymmetry above follows the source's own frame (its chord or CV hull), not x and y.
+
+## Rule found (2026-12-16, offline from the data above and probes over the API)
+
+Project > Create Curves > Curve Fit runs over the API (AlToolProject) and is the same fitter, so it was used as the
+probe: a straight curve projected onto a strip z = f(x) gives any planar source (project_curve_fit_2027.json, 150
+cases: heights from 0.01 mm, degrees 2 to 7, 1 to 5 spans). Built in `curvefit.py`, tested by `dev/test_curvefit.py`.
+1. 25 samples of the source, uniform in its parameter (Fit Curve) or in the parameter of the curve on surface
+   (Project, see there). Ends fixed, uniform knots.
+2. Stage A: least squares with the source's end tangent directions kept (only the handle lengths and the CVs
+   further in are free), then 10 times "parameters to the closest points, least squares again".
+3. Stage B: 10 passes of a pull: at the peak of every inner basis function b_i (rounded to 0.01 span: 0.33, 0.67 for a
+   cubic) e = closest source point - curve; CV i += 0.5 / b_i * e, all CVs from the same state. Exact to 1e-9.
+4. A and B run from three sets of start parameters: the source's own; its arc length; and, when the source turns by
+   1 degree or more (measured: between 0.99 and 1.00), an arc length weighted with the turning: over nine equal
+   parameter steps W = cumsum(step + 0.1 per degree of tangent turning), the arc lengths at W = the fit's Greville
+   points are the CVs of a function in the fit's own basis, its inverse gives the start parameters.
+5. The result with the smallest largest distance (25 samples, closest points) is kept. If the last start's result is
+   farther than 0.1 mm, blocks of 500 passes (all inner CVs free, then closest points) follow from the best result
+   of B, each followed by a B; a block counts only if it lowers the distance by more than 0.005 % (bracketed by ten
+   cases between 0.00486 and 0.00503 %); the end is 0.1 mm or a block without gain.
+The earlier impression of "a fit between L2 and L-infinity" comes from the slow convergence of plain parameter
+correction: 500 passes are far from converged for most sources.
+
+Results (mm, largest CV difference): the original test 0.0015 (before 15); of the 41 recorded curves 15 within 0.01,
+29 within 0.1, 36 within 0.42 (before 1 to 105). Project, cubic, 1 span: 60 of 78 within 0.001, 73 within 0.01,
+largest 0.21. Degrees 2 to 7 and 1 to 4 spans: 0.01 mm bump within 0.0003, 1 mm bump within 0.016 (not degree 2).
+Independent check, not used for the search: 49 projections of three curves onto a plane and two curved surfaces
+(project_curve_fit_3d_2027.json), fitted from Alias' own curve on surface: 14 within 0.01 mm, 24 within 0.5 mm; the others
+end in one of the open points below (largest 158 mm, for 2 spans through four bends).
+
+Open:
+- Smooth sources 5, 8, 39 and 40: Alias went on from another start (the source's parameter or its arc length) although
+  our weighted start's result is nearer (errors 6.0, 2.0, 321, 0.24; with Alias' start 0.023, 0.019, 0.29, 0.047).
+  Excluded as the criterion: rms, mean, curve-to-source distance, distance at equal parameters. 25: one block too many
+  (2.5; a block less: 0.26).
+- A small offset of stage A (6e-5 mm in the handle lengths of a 300 mm curve) grows in slowly converging fits.
+- Strong turning (a step of 30 degrees or more) with 2 and more spans: the weighted start differs; capping the angle
+  per step brings single cases near (25, 36 or 38 degrees, not one value). Not the sine, chord, tangent or integral
+  of the turning.
+- Not planar sources whose fit stays farther than 0.1 mm: Alias runs one more stage. Height series (same curve, the
+  surface's heights times 0 .. 1): equal to ours to 1e-4 mm while the distance is below 0.1 mm (scale 0 to 0.05);
+  above it (cubic, 1 span) the CVs slide along the curve by 5.82 mm x scale^2 (0.058 at 0.1, 0.233 at 0.2, 5.42 at 1),
+  the heights stay the least-squares ones. The largest distance falls by 0.3 % at 0.1 and is 2 % larger at 1. Planar
+  sources show no such stage. Excluded as its rule: another number of samples (8 to 501, by parameter or arc
+  length), closest points seen in the plan view or square to the source, parameters of equal arc length, terms in
+  |r|^2, r.C', r.C''.
+- Degree 2: Alias' 1 mm bump gives CV x 8.15, ours 40.8 (flat optimum: 0.104 against 0.139 mm).
+- Several curves joined, mesh vertices, and more than 7 inner CVs (4 samples per CV assumed) were not compared.

@@ -153,6 +153,20 @@ Dm as above. c = a point of the seam line, n = the surface's normal there, T = t
 - **Along the seam**: degree 5. Spans: 1 (straight or plain bent), 2 (curved seam, flat), 5 and 9 (doubly curved, Join and
   French), 15 (seam ending inside). Alias' fit is loose: on the flat plate with the curved seam its strip is 9.89 .. 10.10 wide
   instead of 10. Alias' way to choose these knots was not found.
+  Checked 2026-12-16 (v0.422.0): it is not Profile's and Curve Offset's rule (a Greville point on the largest
+  deviation) but halving. Seam 4 halves the whole range (to 1e-6), 12 halves it and then the second half; in 8 every second
+  break is the middle of its neighbours to 1e-6 (8 coarse spans, all but the last one halved), in 3 the breaks 0.4173 and
+  1.4976 are. The coarse breaks of 3 and 8 are uneven, also in arc length (8.5 .. 11.2 mm in seam 8); where they come
+  from is open. Read over
+  the API (2026-12-16): the seam's curve on surface is cubic pieces and its breaks are not the seam's: seam 3: 2.6123, 5.2674,
+  6.3562, 7.7181 of 10.4536; seam 8: 1.4294, 2.7619, 3.4287, 4.3247 of 6.2471 (cm). Along the seam line of the result the
+  coarse breaks lie at 0.1252, 0.2467, 0.5003, 0.7491 of the length in seam 3 and at 0.131, 0.267, 0.394, 0.501, 0.620,
+  0.740, 0.878 in seam 8: near eighths, so halving in something close to length, but up to 2.4 mm off; the measure is
+  not found and nothing was built. The API has no Stitch And Seam (AlToolStitch joins surfaces to a shell), so the rest needs the mouse:
+  1. Surfaces 8 and 3 again with their seam curves, Preferences > Construction Options: position tolerance 0.1, then 0.01 mm.
+  2. Stitch And Seam, seam type Join as for seam 4, the other options default; pick the seam, Build.
+  3. Read `real_u_knot_vector()` of seam and seam#2 at both tolerances: a break kept at both is a coarse one, and the
+     order in which they come shows what is halved. 4. The same with surface 8's curve straight: the halves are then exact.
 - **Stitches**: pitch, number and centring count along each side's own stitch line (doubly curved: 114.6 and 115.9 mm long,
   9 stitches each; Alias' side B lacks the first one, the other eight sit at the places of nine). Deck turns Stitch Angle the
   other way round than French.

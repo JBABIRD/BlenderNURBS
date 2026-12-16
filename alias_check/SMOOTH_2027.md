@@ -1,6 +1,37 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
-# Object Edit > Smooth for curves, Alias 2027.1 (2026-12-08): measured, rule open
+# Object Edit > Smooth, Alias 2027.1: rule found (2026-12-16)
 
+29 runs (one press at factor 0.2 unless stated; raw inputs, options and Alias' CVs in smooth_2027.json; mm). The rule below
+gives every CV within 5e-7 mm (Alias' numbers were read with 6 decimals). Surfcore: `hullsmooth.py`, used by Smooth Curve
+and Smooth Hull; smoke test "Smooth alias".
+
+## Curves
+CVs P, degree d, knots, Greville abscissae g. One press gives X from (B'WB + (4 f)^2 D'D) X = B'WB P, f = Smoothing factor;
+then the two end CVs are put back.
+- B: the basis at g; with one span only: at d + 3 even places from start to end.
+- W: 1 for every sample, 100 for the first and the last one.
+- D: for every inner CV i the row (a, -1, 1 - a) on CVs i-1, i, i+1, a = (g[i+1] - g[i]) / (g[i+1] - g[i-1]).
+- Rational curve: the same with its rational basis; the weights stay.
+- More presses: each one on the last result. Undo u: P + u (X - P).
+- A closed (periodic) curve stays as it is (one run).
+Measured: degrees 2 to 7, 1 to 5 spans, uneven knots, factors 0.1 / 0.2 / 0.5 / 1, two presses, Undo 0.5.
+
+## Surfaces
+- Fixed edges off: the curve rule on every CV row along U (Smooth U), then on every row along V (Smooth V). The corners stay.
+- Fixed edges on, U and V on: one system for the whole net: B = Bu x Bv, the samples on the border weigh 100, the others 1,
+  roughness (4 f)^2 (Du'Du x 1 + 1 x Dv'Dv); then the border CVs are put back.
+- Fixed edges on, one direction: the curve rule on the rows, then the border CVs are put back.
+- Edge influence t (with Fixed edges): (1 - t) result + t (Coons patch of the four edge rows at the Greville abscissae).
+- A surface closed in U (one run): nothing along U, the rule along V.
+
+Not measured: rational surfaces, trimmed surfaces, a picked CV row, Edge influence with several presses (Surfcore blends after
+every press), Fixed edges on a closed surface. A rational curve: Surfcore's curve objects hold no weights (they are stored as
+non-rational curves), so the rational case is only in the function.
+
+Before: Surfcore moved each CV toward its neighbours' mean; on these runs up to several mm off. The old smoke test
+"Smooth detach options" expected that mean at factor 1 (0 and 10 mm); by Alias' rule it is 1.7796 and 1.1444 mm (test changed).
+
+## Earlier notes (2026-12-08 to 2026-12-14, before the rule was found)
 Smooth Control window (pick a curve, surface or CV row, then press Smooth; Next ends): Smoothing factor 0.2,
 Undo 1.0 (a slider, greyed until a smooth), Surface Options Smooth U / V (on), Fixed edges (off), Edge influence 0,
 Control Options Check deviation (on), Proxy display (on), Keep originals (off). Prefs `mo_vsrsmooth_*`.
@@ -34,7 +65,7 @@ curves, so it is not index-uniform: it depends on the knots); one press moves a 
 Not matching (best max error in mm): least squares closeness + lambda * integral |C^(k)|^2 with fixed ends (k = 1, 2,
 3: 3.6 / 2.8 / 1.8), the same with CV closeness (2.3), (I + a L)^N with uniform or Greville-weighted CV Laplacians
 (1.7); against the whole matrix the best of these is 0.13 off per entry, and (W + lambda K)^-1 W with W = I
-or the L2 Gram matrix gives an asymmetric K, so it is none of them. Surfcore's Smooth (factor 0.5, iterations) is unchanged.
+or the L2 Gram matrix gives an asymmetric K, so it is none of them.
 
 2026-12-14: also not matching: sample the curve (8 .. 128 uniform parameters), smooth the points with an umbrella
 Laplacian (factor 0.2 .. 1, 1 .. 120 times), refit on the same knots with the ends kept (best 0.155 per entry).

@@ -234,9 +234,11 @@ class SURFCORE_OT_profile_blend(bpy.types.Operator):
 def continuity_note(sc, SA, ea, SB, eb, S):
     """'G1 (0 deg), G1 (0 deg)': the blend's continuity to both surfaces."""
     out = []
+    scn = bpy.context.scene                     # the scene's tolerances (the core's default gap is a number of units)
+    tol = (scn.surfcore_tol_position, scn.surfcore_tol_angle, scn.surfcore_tol_curv / 100.0)
     for M, e, side in ((SA, ea, "V0"), (SB, eb, "V1")):
         try:
-            lv = sc.surface_continuity(M, e, S, side, 50)
+            lv = sc.surface_continuity(M, e, S, side, 50, *tol)
             out.append(f"{lv[0]} ({lv[2]:.3g} deg)")
         except ValueError:
             pass

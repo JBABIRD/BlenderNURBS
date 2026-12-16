@@ -13,6 +13,8 @@ import bpy
 import numpy as np
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty, StringProperty
 
+from . import curvefit
+
 
 def _sc():
     from . import sc
@@ -1831,14 +1833,14 @@ class SURFCORE_OT_curve_planarize(_Edit, bpy.types.Operator):
 
 
 class SURFCORE_OT_curve_smooth(_Edit, bpy.types.Operator):
-    """Smooth: relax the interior CVs (ends stay)"""
+    """Smooth: even out the interior CVs as Alias does (the end CVs stay; a closed curve stays as it is)"""
     bl_idname = "surfcore.curve_smooth"
     bl_label = "Smooth Curve"
     factor: FloatProperty(name="Smoothing Factor", default=0.2, min=0.0, max=1.0,
-                          description="How far each CV moves per step; smaller moves less (Alias' pref "
+                          description="How strongly one press smooths; smaller moves less (Alias' pref "
                                       "mo_vsrsmooth_smoothing_factor 0.2, shared with surfaces)")
     iterations: IntProperty(name="Iterations", default=1, min=1, max=100,
-                            description="Smoothing steps (Alias: one per click of Smooth)")
+                            description="Presses of Alias' Smooth button: each one smooths the last result again")
     undo: FloatProperty(name="Undo", default=1.0, min=0.0, max=1.0,
                         description="Blend between the result (1) and the original (0) (Alias' pref "
                                     "mo_vsrsmooth_partial_undo 1)")
@@ -1853,6 +1855,7 @@ class SURFCORE_OT_curve_smooth(_Edit, bpy.types.Operator):
                                              "mo_vsrsmooth_keep_originals: off)")
 
     def execute(self, context):
+        from .hullsmooth import smooth_rows
         from .surfedit import _mm, set_proxy
         cs = self.curves(context)
         if not cs:
@@ -1861,7 +1864,9 @@ class SURFCORE_OT_curve_smooth(_Edit, bpy.types.Operator):
         for o in cs:
             d, k, p, w = world(o)
             P0 = np.asarray(p, dtype=np.float64)
-            P1 = np.asarray(_sc().smooth_points(p, self.factor, self.iterations), dtype=np.float64)
+            P1 = P0
+            for _ in range(self.iterations):
+                P1 = smooth_rows(d, k, P1, self.factor, w)
             P1 = P0 + (P1 - P0) * self.undo     # Alias' Undo slider
             new = (d, k, [tuple(map(float, q)) for q in P1], w)
             olds.append(P0[:, None, :])
@@ -2841,7 +2846,7 @@ def start_smooth_later(names):
 
 
 class SURFCORE_OT_curve_fit(bpy.types.Operator):
-    """Fit Curve: one smooth curve through picked curves or the vertices of a picked mesh (least squares). As Alias'
+    """Fit Curve: one smooth curve through picked curves or the vertices of a picked mesh, by Alias' fitter. As Alias'
     control window: Curve Name, Curvature (a curvature comb locator on the new curve, off), Deviation (a locator at
     the largest distance from the source, on), Degree 3, Spans 1, Create History (on); Start / End fit a part of a
     single picked curve (Alias drags arrow manipulators at the fit's ends; run the tool again for the next part)"""
@@ -2862,8 +2867,6 @@ class SURFCORE_OT_curve_fit(bpy.types.Operator):
                          description="Fit from here on a single picked curve (fraction of its parameter range)")
     end: FloatProperty(name="End", default=1.0, min=0.0, max=1.0, precision=4, subtype='FACTOR',
                        description="Fit up to here on a single picked curve (fraction of its parameter range)")
-    iterations: IntProperty(name="Parameter corrections", default=20, min=0, max=200,
-                            description="Passes that move the fit's parameters to the closest points (0: chord fit)")
 
     def draw(self, context):
         L = self.layout
@@ -2876,7 +2879,6 @@ class SURFCORE_OT_curve_fit(bpy.types.Operator):
         col = L.column(align=True)
         col.prop(self, "start")
         col.prop(self, "end")
-        L.prop(self, "iterations")
 
     def execute(self, context):
         import json
@@ -2891,14 +2893,14 @@ class SURFCORE_OT_curve_fit(bpy.types.Operator):
                 self.report({'INFO'}, "Fit Curve: Start and End are the same")
                 return {'CANCELLED'}
             try:
-                c, dev = fit_from_curves(cs, self.degree, self.spans, self.iterations, (t0, t1))
+                c, dev = fit_from_curves(cs, self.degree, self.spans, (t0, t1))
             except (ValueError, np.linalg.LinAlgError) as e:
                 self.report({'WARNING'}, str(e))
                 return {'CANCELLED'}
             ob = new_curve(context, name, c)
             if self.history:
                 ob[BUILD_KEY] = json.dumps({"tool": "FIT", "curves": [o.name for o in cs], "degree": self.degree,
-                                            "spans": self.spans, "iterations": self.iterations, "range": [t0, t1]})
+                                            "spans": self.spans, "range": [t0, t1]})
             fit_locators(context, ob, cs, (t0, t1) if len(cs) == 1 else (0.0, 1.0), self.deviation, self.curvature)
             _select(context, [ob])
             self.report({'INFO'}, f"Fit Curve: degree {self.degree}, {self.spans} span(s), "
@@ -2913,7 +2915,7 @@ class SURFCORE_OT_curve_fit(bpy.types.Operator):
             self.report({'INFO'}, "Pick curves, or a mesh with enough vertices (in order)")
             return {'CANCELLED'}
         try:
-            c = geometric_fit(pts, self.degree, self.spans, self.iterations)
+            c, _far = curvefit.fit(curvefit.PointSource(pts), self.degree, self.spans, fit_tolerance())
         except (ValueError, np.linalg.LinAlgError) as e:
             self.report({'WARNING'}, str(e))
             return {'CANCELLED'}
@@ -2953,40 +2955,59 @@ def _range_points(crv, t0, t1, per_span=30):
     return [tuple(sc.curve_eval(crv, a + (b - a) * (t0 + (t1 - t0) * i / n), 0)[0]) for i in range(n + 1)]
 
 
-def fit_from_curves(cs, degree, spans, iterations=20, rng=(0.0, 1.0)):
-    """Fit Curve on curves: one fit through the curves' points (joined end to end in pick order). With one
-    curve the fit gets that curve's parameter range (Alias: fit_curve's knots 0 .. 3 for a 3-span source), or the
-    part Start .. End of it (`rng`, fractions; the fit's knots then span that part's parameters).
-    Returns (curve, largest distance of the points from it)."""
-    pts = []
-    partial = len(cs) == 1 and (rng[0] > 0.0 or rng[1] < 1.0)
-    for o in cs:
-        p = _range_points(world(o), *rng) if partial else _sc().curve_polyline(world(o), 30)
-        if pts and np.linalg.norm(np.array(p[0]) - np.array(pts[-1])) > np.linalg.norm(np.array(p[-1]) - np.array(pts[-1])):
-            p = list(reversed(p))
-        pts += [tuple(q) for q in (p if not pts else p[1:])]
-    if len(pts) < degree + spans:
-        raise ValueError("Fit Curve: not enough points on the picked curves")
-    c = geometric_fit(pts, degree, spans, iterations)
-    dev = max(float(np.linalg.norm(np.array(_sc().curve_closest(c, tuple(p))[1]) - np.array(p))) for p in pts)
+def fit_tolerance():
+    """Alias' curve fit tolerance (0.1 mm: within it the fitter stops) in scene units."""
+    from .units import mm_per_unit
+    return 0.1 / mm_per_unit(bpy.context.scene)
+
+
+def fit_from_curves(cs, degree, spans, rng=(0.0, 1.0)):
+    """Fit Curve on curves with Alias' fitter (curvefit.py). With one curve the fit gets that curve's parameter range
+    (Alias: fit_curve's knots 0 .. 3 for a 3-span source), or the part Start .. End of it (`rng`, fractions; the fit's
+    knots then span that part's parameters). Several curves are joined end to end in pick order (not compared).
+    Returns (curve, largest distance of the source from it)."""
     if len(cs) == 1:
-        a, b = _domain(world(cs[0]))
+        w = world(cs[0])
+        c, far = curvefit.fit(curvefit.CurveSource(w, rng), degree, spans, fit_tolerance())
+        pts = _range_points(w, *rng)
+        a, b = _domain(w)
         c = _map_knots(c, a + (b - a) * rng[0], a + (b - a) * rng[1])
-    return c, dev
+    else:
+        pts = []
+        for o in cs:
+            p = _sc().curve_polyline(world(o), 30)
+            if pts and np.linalg.norm(np.array(p[0]) - np.array(pts[-1])) > np.linalg.norm(np.array(p[-1]) - np.array(pts[-1])):
+                p = list(reversed(p))
+            pts += [tuple(q) for q in (p if not pts else p[1:])]
+        c, far = curvefit.fit(curvefit.PointSource(pts), degree, spans, fit_tolerance())
+    dev = max(float(np.linalg.norm(np.array(_sc().curve_closest(c, tuple(p))[1]) - np.array(p))) for p in pts)
+    return c, max(dev, far)
+
+
+def project_curve_fit(pts, degree, spans, tol=None):
+    """Project > Create Curves > Curve Fit (Alias): the curve of the given degree and uniform spans through the points
+    of the projected curve (dense and in order, in scene units), by the same fitter as Fit Curve with its samples at
+    equal arc lengths. tol: Alias' 0.1 mm unless given. Returns (curve with knots 0 .. length in cm, as Alias, largest
+    distance)."""
+    from .units import mm_per_unit
+    c, far = curvefit.fit(curvefit.PointSource(pts, 2000), degree, spans, fit_tolerance() if tol is None else tol,
+                          by_arc=True)
+    P = np.asarray(pts, dtype=np.float64)
+    length = float(np.linalg.norm(np.diff(P, axis=0), axis=1).sum()) * mm_per_unit(bpy.context.scene) / 10.0
+    return _map_knots(c, 0.0, length), far
 
 
 def update_fit_build(ob, spec):
     cs = [bpy.data.objects.get(n) for n in spec["curves"]]
     if any(c is None for c in cs):
         raise ValueError("an input curve is missing")
-    c, _dev = fit_from_curves(cs, spec["degree"], spec["spans"], spec.get("iterations", 20),
-                              tuple(spec.get("range", (0.0, 1.0))))
+    c, _dev = fit_from_curves(cs, spec["degree"], spec["spans"], tuple(spec.get("range", (0.0, 1.0))))
     replace_curve(ob, c)
 
 
 def geometric_fit(pts, degree, spans, iterations=20):
-    """Least-squares curve with fixed ends whose parameters are corrected toward the closest points
-    (a geometric fit: Alias' Fit Curve deviates 9.77 mm on its test, this 10.2 mm, the chord fit 11.9 mm)."""
+    """Least-squares curve with fixed ends whose parameters are corrected toward the closest points (a geometric fit,
+    for Duplicate Curve and Rebuild; Fit Curve uses Alias' own fitter, curvefit.py)."""
     k = [0.0] * (degree + 1) + [i / spans for i in range(1, spans)] + [1.0] * (degree + 1)
     return fit_points_on_knots(pts, degree, k, iterations)[0]
 
@@ -4041,7 +4062,10 @@ def _curve_normal(crv):
 
 def combine_curves(a, b, tol, axes=None):
     """Combine Curves (Alias): the 3D curve whose views along the two curves' plane normals are
-    the two planar curves (a plan and an elevation, for instance). The points are exact; the
+    the two planar curves (a plan and an elevation, for instance). When the first curve is straight the result is
+    Alias' own (curvefit.combine: an interpolation of exact points, CVs equal to 1e-7 mm on the recorded test; Alias
+    adds points where a view is 0.1 mm off, ten times `tol` here). Otherwise Alias' first point is not known
+    (alias_check/COMBINE_2027.md) and a fit is made instead: the points are exact; the
     result is a degree 3 curve with uniform spans, as few as fit within the tolerance (on the
     recorded test Alias made 11 spans and so does this rule; Alias' CVs differ by up to 0.5 mm
     while both curves stay within the 0.01 mm tolerance of the exact curve, see
@@ -4066,6 +4090,10 @@ def combine_curves(a, b, tol, axes=None):
         raise ValueError("the two curves lie in parallel planes (draw them in two different views)" if axes is None
                          else "the two directions are the same axis")
     d /= np.linalg.norm(d)
+    if _curve_normal(a)[0] is None:
+        r = curvefit.combine(a, b, na, nb, 10.0 * tol)
+        if r is not None:
+            return r
 
     def rng(c):
         return c[1][c[0]], c[1][len(c[1]) - c[0] - 1]
@@ -4319,7 +4347,7 @@ class SURFCORE_OT_combine_curves(_Edit, bpy.types.Operator):
         _select(context, [ob])
         from .units import mm_per_unit
         spans = len(set(crv[1])) - 1
-        self.report({'WARNING'} if dev > self.tolerance else {'INFO'},
+        self.report({'WARNING'} if dev > self.tolerance * (10.0 if "as Alias" in note else 1.0) else {'INFO'},
                     f"Combine Curves: degree 3, {spans} spans, deviation {dev * mm_per_unit(context.scene):.4f} mm"
                     + (f" ({note})" if note else ""))
         return {'FINISHED'}

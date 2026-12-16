@@ -12,6 +12,9 @@ four, with its 4th edge on the base; the blends are trimmed at its edges. It sha
   SIDE_HELPER of the way to the foot (a circle's 0.5523), projected onto the blend (four curves, within 0.0005 x the
   radius of Alias');
 - top edge with the tops at different heights: unrolled cubic, flat ends, arms TOP_ARMS (within 0.02 mm);
+- inner CVs (cornernet.blend_net): Alias' rule, exact, with U Blend, V Blend and Align Base Edge;
+- on a curved base the sides' feet lie where the third blend's direction meets the base and the top edge starts along
+  the blends' lines on the walls (0.05 mm); where the 4th edge starts is then 0.6 mm off on the part compared;
 - 4th edge Freeform: cubic along the contact lines, arms setback / (1.017 + 0.684 x Form Factor) (four values);
   Fillet: an arc of the Base Radius at Form Factor 1, arms setback / (1.309 + 0.502 x Form Factor) (two values);
 - Base Blend Control Shape (Alias 2027 help: the Freeform Curve Blend's parameters): the arms are Side A / B Shape
@@ -19,7 +22,7 @@ four, with its 4th edge on the base; the blends are trimmed at its edges. It sha
   gives 0.586 / 0.739 / 0.485 / 0.414 for the four measured arms 0.588 / 0.735 / 0.484 / 0.419, so corners that are not
   square take its dependence on the angle.
 
-Four blend surfaces (Alias 2025.1; the construction follows the help page, not compared in Alias): four_blend.
+Four blend surfaces (compared in Alias 2027.1): four_blend.
 """
 
 import json
@@ -31,10 +34,8 @@ from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty, St
 SIDE_HELPER = (4.0 / 3.0 * (2.0 ** 0.5 - 1.0),)
 TOP_ARMS = (0.3657, 0.3657)
 SETBACK = 7.0 / 15.0
+U_BLEND, V_BLEND = 0.5, 0.7         # Alias' defaults
 SKEW = 0.0785                       # arms with unequal setbacks: the shorter side's grows, the longer's shrinks
-# cross tangents along the edges as fractions from one end to the other (degree 5 CVs of Alias' result)
-ALONG_SIDE = (0.0, 0.0, 0.157, 0.375, 0.656, 1.0)
-ALONG_BASE = (0.0, 0.356, 0.709, 0.953, 1.0, 1.0)
 
 
 def base_arms(form_factor=1.0, fillet=False, shape=None):
@@ -57,34 +58,11 @@ def base_arms(form_factor=1.0, fillet=False, shape=None):
     return arms
 
 
-def start_net(P, ta, tb):
-    """Alias' inner CVs for a 6 x 6 net whose boundary is set (P[i, j]: i from the top edge to the base, j from
-    the first blend's side to the second's). ta, tb: the contact lines' directions on the base."""
-    P = P.copy()
-    for j0, j1 in ((0, 1), (5, 4)):                         # beside the sides: along the blends
-        t, b = P[0, j1] - P[0, j0], P[5, j1] - P[5, j0]
-        for i in range(1, 5):
-            P[i, j1] = P[i, j0] + t + (b - t) * ALONG_SIDE[i]
-    ca, cb = P[1, 0] - P[0, 0], P[1, 5] - P[0, 5]           # below the top edge: down the third blend
-    va, vb = P[4, 0] - P[5, 0], P[4, 5] - P[5, 5]           # above the base: each vector split along the two lines
-    M = np.stack([ta, tb], 1)
-    qa, qb = np.linalg.lstsq(M, va, rcond=None)[0], np.linalg.lstsq(M, vb, rcond=None)[0]
-    ra, rb = va - M @ qa, vb - M @ qb
-    for j in range(1, 5):
-        P[1, j] = P[0, j] + ca + (cb - ca) * j / 5.0
-        g, h = ALONG_BASE[j], 1.0 - ALONG_BASE[5 - j]
-        P[4, j] = (P[5, j] + ta * (qa[0] + (qb[0] - qa[0]) * g) + tb * (qa[1] + (qb[1] - qa[1]) * h)
-                   + ra + (rb - ra) * j / 5.0)
-    for j, j1 in ((2, 1), (3, 4)):                          # the four inner ones, from the corner next to each
-        P[2, j] = P[2, j1] + 0.92 * (P[1, j] - P[1, j1])
-        P[3, j] = P[3, j1] + 1.25 * (P[4, j] - P[4, j1])
-    return P
-
-
-def _rules(form_factor=1.0, fillet=False, shape=None, middle=1.0):
-    """middle: Middle Edge Shape, on the arms of the edge across from the base (the top edge)."""
+def _rules(form_factor=1.0, fillet=False, shape=None, middle=1.0, net=None):
+    """middle: Middle Edge Shape, on the arms of the edge across from the base (the top edge). net: U / V Blend and
+    Align Base Edge (cornernet.blend_net)."""
     return {"side": SIDE_HELPER, "top": tuple(min(0.49, middle * a) for a in TOP_ARMS),
-            "base": base_arms(form_factor, fillet, shape), "start": start_net}
+            "base": base_arms(form_factor, fillet, shape), "net": net}
 
 
 def _contacts(sc, T, P):
@@ -146,7 +124,10 @@ def corner_blend(sc, T, P, spec):
     res = ball_corner(sc, T, P, da / L, db / L, tol_deg=spec.get("tol_deg", 0.1), max_spans=spec.get("max_spans", 10),
                       continuity=spec.get("continuity", "TANGENT"), explicit=spec.get("explicit"),
                       rules=_rules(spec.get("form_factor", 1.0), fillet, None if fillet else spec.get("base_shape"),
-                                   spec.get("middle_shape", 1.0)))
+                                   spec.get("middle_shape", 1.0),
+                                   {"u": spec.get("u_blend", U_BLEND), "v": spec.get("v_blend", V_BLEND),
+                                    # (history of corners built before these options: always on the base)
+                                    "align": bool(spec.get("align_base", "u_blend" not in spec))}))
     res["params"] = (_param_at(sa, K, da), _param_at(sb, K, db))
     if spec.get("planarize"):
         from .ballcorner import _angles
@@ -279,7 +260,8 @@ def four_blend(sc, F, spec, ring=None):
     blends cross; its edges run on the blends between them and go on smoothly from the neighbours' long edges
     (four_edge), shaped by Edge Shape 1 .. 4 (the order of F). Returns surface, cuts [(index, uv, uv in the piece cut away)], spans, angle, curvature."""
     from .ballcorner import _angles, _edge_of, _fit, _fit_tangent, _reverse, _size, _transpose
-    from .multiblend import _solve, _solve_g2, side_curvatures
+    from .cornernet import across_blend, blend_net
+    from .multiblend import _solve_g2, side_curvatures
     ring = ring or four_ring(sc, F)
     if ring is None:
         raise ValueError("the four blend surfaces do not run into each other around a four-sided opening (their "
@@ -333,7 +315,8 @@ def four_blend(sc, F, spec, ring=None):
             dg, pv, ns, np_ = (int(x) for x in explicit)
             if (Q[0], Q[1], Q[4], Q[5]) != (dg, pv, dg + ns, pv + np_):
                 Q = sc.surface_rebuild(Q, dg, pv, ns, np_)
-        S = _solve(sc, Q, masters, sides)
+        S = blend_net(sc, Q, [(e, across_blend(sc, F[o[0]], o[1] == "u")) for e, o in zip(sides, order)],
+                      spec.get("u_blend", U_BLEND), spec.get("v_blend", V_BLEND))
         curv = None
         if g2:
             S = _solve_g2(sc, S, masters, sides)
@@ -442,6 +425,15 @@ class SURFCORE_OT_corner_blend(bpy.types.Operator):
                                 description="Shape of the edge across from the base, where the two blends end at "
                                             "different heights (with level blends it is the third blend's end edge and "
                                             "stays; Alias: 1)")
+    u_blend: FloatProperty(name="U Blend", default=U_BLEND, min=0.0, max=1.0,
+                           description="Where the surface's inside passes from one side's shape to the other's, from "
+                                       "side to side (Alias: 0.5; below 0.17 and above 0.83 nothing more changes)")
+    v_blend: FloatProperty(name="V Blend", default=V_BLEND, min=0.0, max=1.0,
+                           description="The same from the top edge to the base (Alias: 0.7)")
+    align_base: BoolProperty(name="Align Base Edge", default=False,
+                             description="Lay the 4th edge onto the base surface and make the corner tangent to it. Off "
+                                         "(Alias' default): the edge runs straight from line to line, which is the same "
+                                         "on a flat base")
     planarize: BoolProperty(name="Planarize U Hull", default=False,
                             description="Lay each row of CVs from the top edge to the base into one plane (three blends; "
                                         "Alias: off)")
@@ -498,7 +490,10 @@ class SURFCORE_OT_corner_blend(bpy.types.Operator):
                 lay.prop(self, "side_a")
                 lay.prop(self, "side_b")
             lay.prop(self, "middle_shape")
+            lay.prop(self, "align_base")
             lay.prop(self, "planarize")
+        lay.prop(self, "u_blend")
+        lay.prop(self, "v_blend")
         for p in (() if self.four else ("base_trim",)) + ("blend_trim", "continuity_check", "create_history"):
             lay.prop(self, p)
 
@@ -542,6 +537,9 @@ class SURFCORE_OT_corner_blend(bpy.types.Operator):
             spec["middle_shape"] = self.middle_shape
         if not self.four and self.planarize:
             spec["planarize"] = True
+        spec.update(u_blend=self.u_blend, v_blend=self.v_blend)
+        if not self.four and self.align_base:
+            spec["align_base"] = True
         if self.explicit_control:
             spec["explicit"] = [self.v_degree, self.u_degree, self.v_spans, self.u_spans]
         try:

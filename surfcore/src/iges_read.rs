@@ -1735,9 +1735,13 @@ pub fn project_uv(s: &NurbsSurface, q: Vec3, guess: Option<(f64, f64)>) -> (f64,
             (best.0, best.1)
         }
     };
+    let start = (u, v);
+    let (mut first, mut last, mut converged) = (None, f64::MAX, false);
     for _ in 0..30 {
         let d = s.derivs2(u, v, 2);
         let r = d[0][0] - q;
+        last = r.norm();
+        first.get_or_insert(last);
         let (su, sv) = (d[1][0], d[0][1]);
         let (suu, suv, svv) = (d[2][0], d[1][1], d[0][2]);
         let f = r.dot(su);
@@ -1768,6 +1772,66 @@ pub fn project_uv(s: &NurbsSurface, q: Vec3, guess: Option<(f64, f64)>) -> (f64,
         u = nu;
         v = nv;
         if done {
+            converged = true;
+            break;
+        }
+    }
+    // Newton can leave the valley it started in: when it ends farther away than it began, go down from the start in
+    // steps that only get closer
+    let first = first.unwrap_or(f64::MAX);
+    let last = if converged { last } else { s.point(u, v).distance(q) };
+    if last > first * (1.0 + 1e-12) {
+        return project_down(s, q, start);
+    }
+    (u, v)
+}
+
+/// The local minimum of the distance below (u, v): Newton steps (Gauss-Newton where the distance is not convex),
+/// halved until they get closer; a parameter that would leave the domain stays on its bound.
+fn project_down(s: &NurbsSurface, q: Vec3, start: (f64, f64)) -> (f64, f64) {
+    project_down_in(s, q, start, s.domain_u(), s.domain_v())
+}
+
+/// As project_down, on the part of the surface between the parameters given.
+pub(crate) fn project_down_in(s: &NurbsSurface, q: Vec3, start: (f64, f64), (u0, u1): (f64, f64), (v0, v1): (f64, f64)) -> (f64, f64) {
+    let (mut u, mut v) = (start.0.clamp(u0, u1), start.1.clamp(v0, v1));
+    for _ in 0..60 {
+        let d = s.derivs2(u, v, 2);
+        let r = d[0][0] - q;
+        let (su, sv) = (d[1][0], d[0][1]);
+        let (f, g) = (r.dot(su), r.dot(sv));
+        let (ea, eb, ec) = (su.dot(su), su.dot(sv), sv.dot(sv));
+        let (a, b, c) = (ea + r.dot(d[2][0]), eb + r.dot(d[1][1]), ec + r.dot(d[0][2]));
+        let convex = a > 0.0 && c > 0.0 && a * c - b * b > 1e-6 * a * c;
+        let (a, b, c) = if convex { (a, b, c) } else { (ea * (1.0 + 1e-6), eb, ec * (1.0 + 1e-6)) };
+        // a parameter on its bound and pushed outwards is held there
+        let hold_u = (u <= u0 && f > 0.0) || (u >= u1 && f < 0.0) || a <= 1e-300;
+        let hold_v = (v <= v0 && g > 0.0) || (v >= v1 && g < 0.0) || c <= 1e-300;
+        let (mut du, mut dv) = match (hold_u, hold_v) {
+            (true, true) => break,
+            (true, false) => (0.0, g / c),
+            (false, true) => (f / a, 0.0),
+            _ => {
+                let det = a * c - b * b;
+                ((c * f - b * g) / det, (a * g - b * f) / det)
+            }
+        };
+        if !du.is_finite() || !dv.is_finite() {
+            break;
+        }
+        let mut moved = false;
+        for _ in 0..40 {
+            let (nu, nv) = ((u - du).clamp(u0, u1), (v - dv).clamp(v0, v1));
+            if s.point(nu, nv).distance(q) < r.norm() {
+                moved = (nu - u).abs() > 1e-14 * (u1 - u0) || (nv - v).abs() > 1e-14 * (v1 - v0);
+                u = nu;
+                v = nv;
+                break;
+            }
+            du *= 0.5;
+            dv *= 0.5;
+        }
+        if !moved {
             break;
         }
     }

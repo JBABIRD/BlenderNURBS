@@ -51,8 +51,8 @@ K = the corner of the two fillets' lines on the floor.
 - Inner CVs: beside the sides they move along the fillet, under the top edge down the third fillet, above the base in
   the floor; the lengths along each edge are tabulated in cornerblend.py from the 40 mm result. Alias fits the surface to
   a tolerance (spans added by bisection), so the CVs of cases with more spans are not reproduced one by one.
-- U Blend 1 and V Blend 1 change only these inner CVs (up to about 2 mm); Middle Edge Shape 0.5 and Align Base Edge
-  changed nothing on this part. G2 Curvature: 12 x 11 spans, graded toward the ends.
+- U Blend 1 and V Blend 1 change only these inner CVs (up to about 2 mm; the rule is in the last section, which replaces
+  the tabulated lengths above); Middle Edge Shape 0.5 and Align Base Edge changed nothing on this part. G2 Curvature: 12 x 11 spans, graded toward the ends.
 - The fillets are trimmed; the floor, which runs on under the untrimmed fillets, is not (API: trimmed 0): it gets a
   curve on surface.
 
@@ -89,3 +89,33 @@ to Alias' surface 0.025 mm.
 - Planarize U Hull: each row of CVs from the top edge to the base is laid into the plane through its first two CVs and its
   last one. The CVs slide along the hull segment to the neighbouring row nearer to the side, worked from both sides inward
   (the middle row goes with the last side): reproduces Alias' CVs within 0.0001 mm (moves of up to 0.48 mm).
+
+## The inner CVs: U / V Blend, Align Base Edge (2026-12-16, later session)
+
+All nets read are in corner_nets_2027.json. The rule gives every CV of Alias' single-span surfaces and of Explicit Control
+6 x 4 and 5 x 5 with 3 spans from Alias' own edges, within 0.00001 mm (three blends at U / V 0.5 / 0.7, 0.8 / 0.25, 0.95 / 0.1;
+four blends at U 0, 0.5, 1 and V 0, 0.7, 1); surfaces to which Alias added graded spans by itself within about 0.1 mm:
+
+1. Raw net: the bilinearly blended Coons patch of the edges' CVs. Its two blending functions are cubics from 0 to 1 with the
+   end slopes 1/g and g that reach 1/2 at t: g = (B + sqrt(B^2 + 4 A C)) / (2 A), A = t^2 (1 - t), B = 3 t^2 - 2 t^3 - 1/2,
+   C = t (1 - t)^2; t = U Blend across, V Blend from the top edge to the base, each held within 0.17 .. 0.83. Their
+   B-spline coefficients on the surface's knots are used.
+2. The CVs next to an edge on a blend move the shortest way onto the line through the edge's CV in the direction the blend
+   runs (the two in a corner between two blends: both lines' planes at once); on curved blends this holds within
+   0.005 mm.
+3. Every inner CV gets the moves of the four rows' CVs in its row and column, each x (1 - x)^3, x counted in CVs from that
+   row (0) to the opposite one (1).
+4. Align Base Edge off (default): the row next to the base stays as in 1; the 4th edge is the plain cubic between the two
+   blends' lines, so on a curved base it leaves the base a little and meets it at an angle (0.385 degree on the part below).
+   On: the 4th edge is laid on the base and the row next to it turned into the base's tangent planes (0.010 degree); no other
+   CV changes (moves up to 0.29 mm).
+
+Part for 4: floor z = 0.0004 xy - 0.0006 x^2 - 0.0003 y^2 + 0.05 x (the corner of the walls at 0, 0), walls from z -60, three 40 mm
+fillets. It also gave: the foot of a side's helper curve is where the third blend's direction at the top edge's end meets
+the base, not the nearest point of the base (side edges 0.043 mm from Alias', before 0.33 and 1.53); the top edge starts along
+the two blends' lines on the walls, not level. Not found: the 4th edge's ends there, 19.285 and 19.279 mm from the contact
+lines' corner on both sides where 7/15 of the reference length is 18.667.
+
+Surfcore against Alias' surfaces (largest / mean distance in mm), before and now: 40 mm 0.062 / 0.015 -> 0.015 / 0.003;
+40 / 60 / 40 mm 0.64 / 0.20 -> 0.21 / 0.053; curved floor 1.71 / 0.32 -> 0.62 / 0.044 (the ends of the 4th edge). What is left
+comes from the edges (fitted by Surfcore) and, with several spans, from the span layout.

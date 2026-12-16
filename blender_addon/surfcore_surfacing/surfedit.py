@@ -187,6 +187,33 @@ def _extend_line(line, amount):
     return [tuple(np.array(line[0]) + a)] + [tuple(p) for p in line] + [tuple(np.array(line[-1]) + b)]
 
 
+def _crosses(line, poly):
+    """Whether a polyline crosses a closed polygon's border."""
+    from .trimregions import _intersections
+    A, B = np.asarray(line, dtype=np.float64), np.asarray(poly, dtype=np.float64)
+    return bool(len(_intersections(np.stack([A[:-1], A[1:]], axis=1), np.stack([B, np.roll(B, -1, axis=0)], axis=1))[0]))
+
+
+def _over_seam(S, uv):
+    """A line that runs over the seam of a closed surface (a ring, or one with a gap, its two ends joined): turned to
+    run from seam to seam."""
+    closed = closed_directions(_sc(), S)
+    if not any(closed):
+        return uv
+    parts = seam_pieces(S, [tuple(p) for p in _sc().surface_eval(S, [tuple(map(float, q)) for q in uv])[0]], uv)
+    return parts[0][1] if len(parts) == 1 else parts[1][1] + parts[0][1] if len(parts) == 2 else uv
+
+
+def _trim_cells(ob, loops, line, side):
+    """A cut that crosses other trim lines: the cells between all lines are kept where side(point) holds. The new
+    loops, or None when nothing or everything would be left."""
+    from .trimregions import Regions
+    R = Regions(loops, [line], domain(sworld(ob)), 0.0)
+    faces = R.faces()
+    keep = [f for f in faces if side(R.sample_uv(f))]
+    return R.boundary(keep) if 0 < len(keep) < len(faces) else None
+
+
 def trim_with_uv(ob, uv, click_uv, keep_click=True):
     """Cut the surface's trimmed region with a uv polyline; keep the piece with (or without) click_uv."""
     from . import rebuild_display
@@ -194,6 +221,7 @@ def trim_with_uv(ob, uv, click_uv, keep_click=True):
     from .importing import trim_regions
     loops = current_loops(ob)
     regions = trim_regions(loops)
+    uv = _over_seam(sworld(ob), [tuple(p) for p in uv])
     if len(regions) > 1:              # several regions (e.g. Tubular Offset's trimmed gap): cut only the one
         return _trim_regions_with_uv(ob, regions, [tuple(p) for p in uv], click_uv, keep_click)
     outer, holes = loops[0], loops[1:]
@@ -203,10 +231,18 @@ def trim_with_uv(ob, uv, click_uv, keep_click=True):
     closed = np.linalg.norm(np.array(uv[0]) - np.array(uv[-1])) < 1e-4 * size
     want = (lambda poly: _inside(click_uv, poly) == keep_click)
     if closed:
-        if want(uv[:-1]):
-            new = [uv[:-1]] + [h for h in holes if _inside(h[0], uv[:-1])]
+        ring = uv[:-1]
+        if any(_crosses(uv, lp) for lp in loops):
+            inner = want(ring)
+            new = _trim_cells(ob, loops, uv, lambda q: _inside(q, ring) == inner)
+            if new is None:
+                return False
+        elif not _inside(uv[0], outer) or any(_inside(uv[0], h) for h in holes):
+            return False                            # the line runs outside the trimmed surface
+        elif want(ring):
+            new = [ring] + [h for h in holes if _inside(h[0], ring)]
         else:
-            new = [outer] + holes + [uv[:-1]]
+            new = [outer] + [h for h in holes if not _inside(h[0], ring)] + [ring]
     else:
         parts = None
         for ext in (0.02, 0.1, 0.3, 1.0):           # a cut ending inside the region is carried on to its boundary
@@ -217,6 +253,9 @@ def trim_with_uv(ob, uv, click_uv, keep_click=True):
             return False
         keep = parts[0] if want(parts[0]) else parts[1]
         new = [keep] + [h for h in holes if _inside(h[0], keep)]
+        line = _extend_line(uv, ext * size)
+        if any(_crosses(line, h) for h in holes):
+            new = _trim_cells(ob, loops, line, lambda q: _inside(q, keep)) or new
     ob[TRIM_KEY] = json.dumps({"loops": [[list(map(float, p)) for p in lp] for lp in new]})
     rebuild_display(ob)
     try:
@@ -245,7 +284,9 @@ def _trim_regions_with_uv(ob, regions, uv, click_uv, keep_click):
             if not _inside(uv[0], outer):
                 new += [outer] + holes
                 continue
-            new += ([uv[:-1]] + [h for h in holes if _inside(h[0], uv[:-1])]) if want(uv[:-1]) else [outer] + holes + [uv[:-1]]
+            ring = uv[:-1]
+            new += ([ring] + [h for h in holes if _inside(h[0], ring)] if want(ring)
+                    else [outer] + [h for h in holes if not _inside(h[0], ring)] + [ring])
             done = True
             continue
         parts = split_polygon(outer, _extend_line(uv, 0.02 * size))
@@ -275,38 +316,170 @@ def cos_uv(curve_ob, surf_ob, samples=200):
     return uv
 
 
-def _make_cos(context, name, pts, uv, surf_ob):
+def _make_cos(context, name, pts, uv, surf_ob, line=False):
     """A curve on surface: the 3D curve fitted to the points (fewest spans within the position tolerance,
-    at most 256) and the exact (u, v) polyline kept for trimming."""
+    at most 256; line: degree 1 if they lie on a straight line) and the exact (u, v) polyline kept for trimming."""
     from .curveedit import new_curve
     tol = max(float(getattr(context.scene, "surfcore_tol_position", 1e-5)), 1e-9)
-    crv = cos_fit(pts, tol)
+    crv = (straight(pts, 1e-3 * tol) if line else None) or cos_fit(pts, tol)
     ob = new_curve(context, name, crv, surf_ob)
     ob[COS_KEY] = json.dumps({"surface": surf_ob.name, "uv": [list(p) for p in uv]})
     return ob
 
 
+def closed_directions(sc, S):
+    """(closed in U, closed in V): the surface's two ends are the same curve (a pipe)."""
+    (u0, u1), (v0, v1) = ((S[2][S[0]], S[2][-S[0] - 1]), (S[3][S[1]], S[3][-S[1] - 1]))
+    size = float(np.linalg.norm(np.ptp(np.array(S[6]), axis=0)))
+    t = np.linspace(0.0, 1.0, 9)
+    out = []
+    for ends in ([[(u, v0 + (v1 - v0) * x) for x in t] for u in (u0, u1)], [[(u0 + (u1 - u0) * x, v) for x in t] for v in (v0, v1)]):
+        a, b = (np.array(sc.surface_eval(S, [tuple(map(float, q)) for q in e])[0]) for e in ends)
+        out.append(bool(np.abs(a - b).max() <= 1e-7 * size and np.ptp(a, axis=0).max() > 1e-3 * size))
+    return tuple(out)
+
+
+def seam_pieces(S, pts, uv):
+    """A line on a closed surface (a pipe), given by points and their (u, v), as pieces that do not jump across the
+    domain: a ring round the pipe is turned so that it starts on the seam, other lines are cut there; the pieces end on
+    the border. A line that does not cross the seam comes back as it is. Returns [(points, uv)]."""
+    sc = _sc()
+    closed = closed_directions(sc, S)
+    pts, uv = [tuple(p) for p in pts], [tuple(map(float, q)) for q in uv]
+    dom = domain(S)
+    jumps = lambda q, r: next((c for c in (0, 1) if closed[c] and abs(q[c] - r[c]) > 0.5 * (dom[c][1] - dom[c][0])), None)
+    n = len(uv)
+    cuts = [(k, c) for k in range(n - 1) for c in [jumps(uv[k], uv[k + 1])] if c is not None]
+    if not cuts:
+        return [(pts, uv)]
+
+    def on_seam(q, r, c):
+        """Between q and the next point r across the seam of direction c: the point on the border, on q's side and r's."""
+        a, b = dom[c]
+        here, there = (b, a) if q[c] > r[c] else (a, b)
+        r_c = r[c] + (here - there)             # r carried on over the seam
+        t = min(max((here - q[c]) / ((r_c - q[c]) or 1.0), 0.0), 1.0)
+        o = q[1 - c] + (r[1 - c] - q[1 - c]) * t
+        return ((here, o), (there, o)) if c == 0 else ((o, here), (o, there))
+    pieces = []
+    run = [(pts[0], uv[0])]
+    at = dict(cuts)
+    for k in range(n - 1):
+        if k in at:
+            e, s = on_seam(uv[k], uv[k + 1], at[k])
+            p = tuple(sc.surface_eval(S, [e])[0][0])
+            eps = 1e-9 * max(b - a for a, b in dom)
+            if max(abs(e[0] - uv[k][0]), abs(e[1] - uv[k][1])) > eps:
+                run.append((p, e))
+            pieces.append(run)
+            run = [] if max(abs(s[0] - uv[k + 1][0]), abs(s[1] - uv[k + 1][1])) <= eps else [(p, s)]
+        run.append((pts[k + 1], uv[k + 1]))
+    pieces.append(run)
+    length = sum(float(np.linalg.norm(np.subtract(a, b))) for a, b in zip(pts, pts[1:]))
+    if float(np.linalg.norm(np.subtract(pts[0], pts[-1]))) < 1e-6 * length and jumps(pieces[-1][-1][1], pieces[0][0][1]) is None:
+        last = pieces.pop()                     # a ring: the last piece runs on into the first
+        pieces[0] = last + pieces[0][1:]
+    return [([p for p, _q in r], [q for _p, q in r]) for r in pieces if len(r) >= 2]
+
+
+def _shape_key(S):
+    """A short key of a surface's shape and place (its world CVs, knots and weights)."""
+    import hashlib
+    h = hashlib.blake2b(digest_size=8)
+    for a in (S[6], S[2], S[3], S[7] or ()):
+        h.update(np.asarray(a, dtype=np.float64).tobytes())
+    return h.hexdigest()
+
+
+def _off_line(c, S, uv, tol):
+    """The points of the (u, v) line on the surface, and whether the curve lies off them."""
+    from .curveedit import world
+    pts = np.array(_sc().surface_eval(S, uv)[0], dtype=np.float64)
+    crv = world(c)
+    some = pts[np.unique(np.linspace(0, len(pts) - 1, 17).astype(int))]
+    return pts, max(float(np.linalg.norm(np.array(_sc().curve_closest(crv, tuple(q))[1]) - q)) for q in some) > 2 * tol
+
+
+def follow_cos(name):
+    """A surface's curves on surface stay on it (Alias: they belong to the surface). After the surface moved or changed
+    shape (its key differs from the one kept with the curve) their 3D curves are fitted again to their (u, v) lines;
+    a line that runs off the surface (it was cut back) is left alone. After the curve itself was moved or edited, its
+    (u, v) line is the curve projected onto the surface."""
+    from . import is_surface, to_local
+    from .curveedit import world
+    from .curves import rebuild_display, write_curve
+    ob = bpy.data.objects.get(name)
+    if ob is None:
+        return
+    moved = COS_KEY in ob
+    if moved:
+        todo = [ob]
+    elif is_surface(ob):
+        todo = [c for c in bpy.data.objects if COS_KEY in c and "sc_curve" in c]
+    else:
+        return
+    tol = max(float(getattr(bpy.context.scene, "surfcore_tol_position", 1e-5)), 1e-9)
+    shapes = {}
+    for c in todo:
+        try:
+            d = json.loads(c[COS_KEY])
+        except ValueError:
+            continue
+        uv = [tuple(map(float, p[:2])) for p in d.get("uv", ())]
+        so = bpy.data.objects.get(d.get("surface") or "")
+        if (not moved and so is not ob) or not is_surface(so) or len(uv) < 2 or c.mode == 'EDIT' or "sc_curve" not in c:
+            continue
+        if so.name not in shapes:
+            S = sworld(so)
+            shapes[so.name] = (S, _shape_key(S))
+        S, key = shapes[so.name]
+        if d.get("on") == key and not moved:
+            continue
+        (u0, u1), (v0, v1) = domain(S)
+        eu, ev = 1e-6 * (u1 - u0), 1e-6 * (v1 - v0)
+        if any(p[0] < u0 - eu or p[0] > u1 + eu or p[1] < v0 - ev or p[1] > v1 + ev for p in uv):
+            continue
+        pts, off = _off_line(c, S, uv, tol)
+        if off and moved and d.get("on", key) == key:
+            if "sc_cos_input" in c or "uv_curve" in d:     # drawn in (u, v) (New Curve on Surface, Geometry Mapping)
+                continue
+            new, _p = _sc().project_curve(world(c), S, None, 200)
+            if len(new) < 2:
+                continue
+            d["uv"] = [list(p) for p in new]
+        elif off and moved:
+            continue                                    # the surface changed too: its own turn follows
+        elif off:
+            crv = cos_fit(pts, tol)
+            write_curve(c, (crv[0], list(crv[1]), to_local(c, crv[2]), crv[3]))
+            rebuild_display(c)
+        if d.get("on") != key or off:
+            c[COS_KEY] = json.dumps({**d, "on": key})
+
+
 def cos_fit(pts, tol):
     """The 3D curve of a curve on surface through its points: degree 3, the fewest spans within tol
-    (doubling, at most 256), split at sharp corners and joined again."""
+    (doubling, at most 256; the closest fit when none is within tol), split at sharp corners and joined again."""
     sc = _sc()
     P = np.asarray(pts, dtype=np.float64)
 
     def fit(Q):
         if len(Q) < 4:
             return sc.curve_from_cvs([tuple(q) for q in Q], 1, "chord")
-        spans = max(1, min(64, len(Q) // 12))
+        spans, best = max(1, min(64, len(Q) // 12)), None
         while True:
             c = sc.curve_fit([tuple(q) for q in Q], 3, spans)
             dev = max(float(np.linalg.norm(np.array(sc.curve_closest(c, tuple(q))[1]) - q)) for q in Q)
+            if best is None or dev < best[0]:
+                best = (dev, c)
             if dev <= tol or spans >= 256 or len(Q) < 3 + 2 * spans:
-                return c
+                return best[1]
             spans *= 2
 
     # sharp corners (e.g. a mapped polyline) split the fit; the pieces are joined again
     d = np.diff(P, axis=0)
     ln = np.linalg.norm(d, axis=1)
-    keep = ln > 1e-15
+    keep = ln > 1e-9 * ln.sum()                 # (1e-15 units before: a step of rounding noise looked like a corner)
     corners = []
     if keep.sum() >= 2:
         t = d / np.maximum(ln[:, None], 1e-300)
@@ -474,7 +647,7 @@ class SURFCORE_OT_project(bpy.types.Operator):
         lay.prop(self, "samples")
 
     def execute(self, context):
-        from .curveedit import new_curve, picked_curves, world
+        from .curveedit import new_curve, picked_curves, project_curve_fit, world
         cs, ss = picked_curves(context), picked_surfaces(context)
         if not cs or not ss:
             self.report({'INFO'}, "Pick curves and the surfaces to project onto")
@@ -494,23 +667,150 @@ class SURFCORE_OT_project(bpy.types.Operator):
                     made += [new_curve(context, f"{c.name} proj", crv) for crv in crvs]
                     if crvs or src[3] is None:
                         continue
-                uv, pts = _sc().project_curve(src, sworld(s), d, self.samples)
+                fit = self.create == "CURVES" and self.curve_method == "FIT"
+                uv, pts = _sc().project_curve(src, sworld(s), d, max(self.samples, 1000) if fit else self.samples)
                 if len(pts) < 4:
+                    continue
+                if fit:         # the fitter of Fit Curve, as Alias 2027.1 (alias_check/PROJECT_2027.md)
+                    crv, _far = project_curve_fit([tuple(map(float, q)) for q in pts], self.degree, self.spans)
+                    made.append(new_curve(context, f"{c.name} proj", crv))
                     continue
                 if self.create == "COS":
                     made.append(_make_cos(context, f"{c.name} on {s.name}", pts, uv, s))
                     continue
-                if self.curve_method == "MATCH":    # a rational source: fitted with its degree and spans
-                    deg = src[0]
-                    spans = max(1, len(set(src[1][deg:len(src[1]) - deg])) - 1)
-                else:
-                    deg, spans = self.degree, self.spans
+                deg = src[0]        # Match Original, a rational source: fitted with its degree and spans
+                spans = max(1, len(set(src[1][deg:len(src[1]) - deg])) - 1)
                 spans = max(1, min(spans, (len(pts) - deg - 1) // 2))
                 crv = _sc().curve_fit([tuple(map(float, q)) for q in pts], deg, spans)
                 made.append(new_curve(context, f"{c.name} proj", crv))
         _select(context, made)
         self.report({'INFO'}, f"Project: {len(made)} " + ("curve(s) on surface" if self.create == "COS" else "curve(s)"))
         return {'FINISHED'} if made else {'CANCELLED'}
+
+
+def ends_on_edges(Sa, Sb, ch, steps):
+    """An intersection curve [(point, uv on Sa, uv on Sb), ...] with its open ends exactly on the surface edge where it
+    leaves the surfaces (as Alias, alias_check/INTERSECT_2027.md): the core's tracer works on facets and can stop a
+    little before the edge, which then would not be cut through."""
+    sc = _sc()
+    dom = [*domain(Sa), *domain(Sb)]            # ranges of u, v on Sa and u, v on Sb
+    size = [b - a for a, b in dom]
+
+    def edge_point(e):
+        p0, x0 = np.array(e[0], dtype=np.float64), np.array([*e[1], *e[2]], dtype=np.float64)
+        best = None
+        for i in range(4):
+            for lim in dom[i]:
+                if abs(x0[i] - lim) > 1.5 * size[i] / steps:
+                    continue
+                x, free = x0.copy(), [j for j in range(4) if j != i]
+                x[i] = lim
+                for _ in range(20):
+                    A = sc.surface_derivs(Sa, float(x[0]), float(x[1]), 1)
+                    B = sc.surface_derivs(Sb, float(x[2]), float(x[3]), 1)
+                    J = np.array([A[1][0], A[0][1], -np.array(B[1][0]), -np.array(B[0][1])], dtype=np.float64).T
+                    r = np.array(A[0][0], dtype=np.float64) - np.array(B[0][0])
+                    try:
+                        dx = np.linalg.solve(J[:, free], -r)
+                    except np.linalg.LinAlgError:
+                        break                   # the curve runs along the edge
+                    x[free] += dx
+                    if any(not lo - 0.5 * s <= v <= hi + 0.5 * s for v, (lo, hi), s in zip(x, dom, size)):
+                        break
+                    if max(abs(d) / size[j] for d, j in zip(dx, free)) < 1e-13:
+                        break
+                if any(not lo - 1e-9 * s <= v <= hi + 1e-9 * s for v, (lo, hi), s in zip(x, dom, size)):
+                    continue
+                if max(abs(x - x0) / size) > 2.0 / steps:
+                    continue
+                x = np.array([min(max(v, lo), hi) for v, (lo, hi) in zip(x, dom)])
+                P = np.array(sc.surface_eval(Sa, [(float(x[0]), float(x[1]))])[0][0])
+                Q = np.array(sc.surface_eval(Sb, [(float(x[2]), float(x[3]))])[0][0])
+                d = float(np.linalg.norm(P - p0))
+                if np.linalg.norm(P - Q) < 1e-9 * max(1.0, float(np.abs(P).max())) and (best is None or d < best[0]):
+                    best = (d, tuple(map(float, P)), (float(x[0]), float(x[1])), (float(x[2]), float(x[3])))
+        return best
+
+    ch = list(ch)
+    if np.linalg.norm(np.array(ch[0][0]) - np.array(ch[-1][0])) < 1e-9:
+        return ch                               # a closed curve
+    for k in (0, -1):
+        e = edge_point(ch[k])
+        if e is None:
+            continue
+        step = float(np.linalg.norm(np.array(ch[k][0]) - np.array(ch[1 if k == 0 else -2][0])))
+        if e[0] < 0.25 * step:
+            ch[k] = e[1:]
+        elif k == 0:
+            ch.insert(0, e[1:])
+        else:
+            ch.append(e[1:])
+    return ch
+
+
+def refine_chain(Sa, Sb, ch, tol):
+    """An intersection curve [(point, uv on Sa, uv on Sb), ...] with points added until the straight (u, v) steps stay
+    within tol of it on both surfaces (trims follow these steps)."""
+    sc = _sc()
+    dom = [*domain(Sa), *domain(Sb)]
+
+    def middle(p, q):
+        x = 0.5 * (np.array([*p[1], *p[2]], dtype=np.float64) + np.array([*q[1], *q[2]]))
+        P, Q = np.array(p[0], dtype=np.float64), np.array(q[0], dtype=np.float64)
+        d = Q - P
+        n = float(np.linalg.norm(d))
+        if n < 4.0 * tol:
+            return None
+        d /= n
+        first = None
+        for _ in range(12):
+            A = sc.surface_derivs(Sa, float(x[0]), float(x[1]), 1)
+            B = sc.surface_derivs(Sb, float(x[2]), float(x[3]), 1)
+            a, b = np.array(A[0][0], dtype=np.float64), np.array(B[0][0], dtype=np.float64)
+            if first is None:
+                first = (a, b)                  # the middle of the straight steps
+            J = np.zeros((4, 4))
+            J[:3] = np.array([A[1][0], A[0][1], -np.array(B[1][0]), -np.array(B[0][1])], dtype=np.float64).T
+            J[3, :2] = d @ np.array(A[1][0]), d @ np.array(A[0][1])
+            r = np.append(a - b, d @ (a - 0.5 * (P + Q)))       # the plane through the middle of the chord
+            if np.abs(r).max() < 1e-12 * max(1.0, float(np.abs(a).max())):
+                break
+            try:
+                x = x - np.linalg.solve(J, r)
+            except np.linalg.LinAlgError:
+                return None
+            if any(not lo <= v <= hi for v, (lo, hi) in zip(x, dom)):
+                return None
+        if np.linalg.norm(a - b) > 0.01 * tol or np.linalg.norm(a - 0.5 * (P + Q)) > 0.5 * n:
+            return None
+        if max(np.linalg.norm(first[0] - a), np.linalg.norm(first[1] - a)) <= tol:
+            return None
+        return tuple(map(float, a)), (float(x[0]), float(x[1])), (float(x[2]), float(x[3]))
+
+    def over_seam(p, q):                        # the (u, v) jump from one side of a closed surface to the other
+        return any(abs(x - y) > 0.5 * (hi - lo) for x, y, (lo, hi) in zip((*p[1], *p[2]), (*q[1], *q[2]), dom))
+
+    def between(p, q, depth):
+        m = middle(p, q) if depth < 8 and not over_seam(p, q) else None
+        return [] if m is None else between(p, m, depth + 1) + [m] + between(m, q, depth + 1)
+    out = [ch[0]]
+    for p, q in zip(ch, ch[1:]):
+        out += between(p, q, 0) + [q]
+    return out
+
+
+def straight(pts, tol):
+    """The line (degree 1) between the ends of `pts` if they all lie on it, else None."""
+    P = np.asarray(pts, dtype=np.float64)
+    d = P[-1] - P[0]
+    n = float(np.linalg.norm(d))
+    if n < 1e-12:
+        return None
+    r = P - P[0]
+    s = r @ d / n
+    if np.linalg.norm(r - s[:, None] * d / n, axis=1).max() > tol or s.min() < -tol or s.max() > n + tol:
+        return None
+    return _sc().curve_from_cvs([tuple(map(float, P[0])), tuple(map(float, P[-1]))], 1, "chord")
 
 
 class SURFCORE_OT_intersect(bpy.types.Operator):
@@ -530,16 +830,22 @@ class SURFCORE_OT_intersect(bpy.types.Operator):
             self.report({'INFO'}, "Pick two or more surfaces")
             return {'CANCELLED'}
         made = []
+        tol = max(float(getattr(context.scene, "surfcore_tol_position", 1e-5)), 1e-9)
         for i in range(1 if self.on == "FIRST" else len(ss)):
             for j in range(i + 1, len(ss)):
-                for ch in _sc().intersect_surfaces(sworld(ss[i]), sworld(ss[j]), self.steps):
-                    pts = [p for p, _a, _b in ch]
-                    if len(pts) < 4:
+                Sa, Sb = sworld(ss[i]), sworld(ss[j])
+                for ch in _sc().intersect_surfaces(Sa, Sb, self.steps):
+                    if len(ch) < 4:
                         continue
-                    made.append(_make_cos(context, f"{ss[i].name} x {ss[j].name}", pts, [a for _p, a, _b in ch], ss[i]))
-                    if self.on == "BOTH":
-                        made.append(_make_cos(context, f"{ss[j].name} x {ss[i].name}", pts, [b for _p, _a, b in ch],
-                                              ss[j]))
+                    ch = ends_on_edges(Sa, Sb, ch, self.steps)
+                    fine = refine_chain(Sa, Sb, ch, 0.1 * tol)
+                    for m, o, x in ((1, ss[i], ss[j]), (2, ss[j], ss[i])) if self.on == "BOTH" else ((1, ss[i], ss[j]),):
+                        parts = seam_pieces(Sa if m == 1 else Sb, [c[0] for c in fine], [c[m] for c in fine])
+                        if len(parts) == 1:     # (not cut at a seam: the curve fitted to the tracer's even points)
+                            parts = [([c[0] for c in ch], parts[0][1])]
+                        for pts, uv in parts:
+                            if len(pts) >= 4:
+                                made.append(_make_cos(context, f"{o.name} x {x.name}", pts, uv, o, line=True))
         _select(context, made)
         self.report({'INFO'}, f"Intersect: {len(made)} curve(s) on surface")
         return {'FINISHED'} if made else {'CANCELLED'}
@@ -704,7 +1010,7 @@ def _loop_corners(S, loop, min_turn=30.0):
     for i in cand:
         if all(min(abs(i - j), n - abs(i - j)) > 3 for j in picked):
             picked.append(i)
-    return sorted(picked[:4]), P
+    return sorted(picked), P                    # (the four sharpest before: a five-sided region lost a corner)
 
 
 def _spline(x, y, xs):
@@ -812,6 +1118,10 @@ def trim_convert_surface(S, loop, du=3, dv=3, su=5, sv=5, grid=41, keep_structur
         B = np.array(_sc().surface_eval(new, [(c0 + (c1 - c0) * x, e0 + (e1 - e0) * y) for x in g for y in g])[0])
         return new, float(np.max(np.linalg.norm(A - B, axis=1)))
     corners, P = _loop_corners(S, loop)
+    if len(corners) != 4:                       # sides of only a few points (a quad of 4): again with more on them
+        loop = [tuple(np.array(p) + (np.array(q) - np.array(p)) * t / 4) for p, q in zip(loop, loop[1:] + loop[:1])
+                for t in range(4)]
+        corners, P = _loop_corners(S, loop)
     if len(corners) != 4:
         return None
     n = len(loop)
@@ -1078,6 +1388,84 @@ def rebuild_surface_on(S, direction, du1, ku1, dv1, kv1):
             [tuple(map(float, p)) for p in G.reshape(-1, 3)], None)
 
 
+def clamped_surface(S):
+    """The same surface with clamped knots (a closed surface made by Close is periodic, its border CVs lie off it);
+    clamped surfaces come back unchanged."""
+    du, dv, ku, kv, nu, nv, pts, w = S
+    if ku[0] == ku[du] and ku[-1] == ku[-du - 1] and kv[0] == kv[dv] and kv[-1] == kv[-dv - 1]:
+        return S
+    from .blender_nurbs import _clamp_h
+    H = np.ones((nu, nv, 4))
+    H[..., 3] = 1.0 if w is None else np.asarray(w, dtype=np.float64).reshape(nu, nv)
+    H[..., :3] = np.asarray(pts, dtype=np.float64).reshape(nu, nv, 3) * H[..., 3:]
+    rows = [_clamp_h(ku, du, [tuple(q) for q in H[:, j]]) for j in range(nv)]
+    ku, H = rows[0][0], np.stack([np.array(r[1]) for r in rows], axis=1)
+    rows = [_clamp_h(kv, dv, [tuple(q) for q in r]) for r in H]
+    kv, H = rows[0][0], np.stack([np.array(r[1]) for r in rows], axis=0)
+    P = H[..., :3] / H[..., 3:]
+    return (du, dv, ku, kv, H.shape[0], H.shape[1], [tuple(map(float, q)) for q in P.reshape(-1, 3)],
+            None if w is None else [float(x) for x in H[..., 3].reshape(-1)])
+
+
+def polynomial_surface(S, rel_tol=1e-7):
+    """A rational surface (an imported cylinder, cone, sphere ...) as a non-rational one on the same parameters, for
+    the core's Align and Freeform Blend, which need a non-rational master: per direction in which the weights change
+    degree 5 at least with the original's breaks and their smoothness, the spans halved until within rel_tol of the
+    surface's size (at most 64 times as many); the other direction keeps its degree and knots. Non-rational surfaces
+    come back unchanged (closed ones with clamped knots, which the core needs as well)."""
+    S = clamped_surface(S)
+    du, dv, ku, kv, nu, nv, pts, w = S
+    if w is None:
+        return S
+    from .curveedit import basis_matrix
+    W = np.asarray(w, dtype=np.float64).reshape(nu, nv)
+    P = np.asarray(pts, dtype=np.float64).reshape(nu, nv, 3)
+    var_u = bool(np.ptp(W / W[:1], axis=0).max() > 1e-12)
+    var_v = bool(np.ptp(W / W[:, :1], axis=1).max() > 1e-12)
+    if not var_u and not var_v:
+        return (du, dv, list(ku), list(kv), nu, nv, list(pts), None)
+    tol = rel_tol * float(np.linalg.norm(np.ptp(P.reshape(-1, 3), axis=0)))
+
+    def basis(k, d, vary, cut):
+        """(degree, knots, sample parameters) of one direction, every span of the original in `cut` parts."""
+        k = [float(x) for x in k]
+        inner = k[d + 1:-d - 1]
+        brk = sorted({k[d], k[-d - 1], *inner})
+        D = max(d, 5) if vary else d
+        kn = [brk[0]] * (D + 1)
+        for a, b in zip(brk, brk[1:]):
+            kn += [a + (b - a) * i / cut for i in range(1, cut)] if vary else []
+            kn += [b] * (D + 1 if b == brk[-1] else inner.count(b) + D - d)
+        if not vary:                                # interpolated at the Greville points: exact
+            n = len(kn) - D - 1
+            return D, kn, np.array([min(max(sum(kn[i + 1:i + D + 1]) / D, brk[0]), brk[-1]) for i in range(n)])
+        fine = sorted(set(kn))
+        ts = np.unique(np.concatenate([np.linspace(a, b, 2 * D + 1) for a, b in zip(fine, fine[1:])]))
+        return D, kn, ts
+
+    def solve(A, Y):
+        """Least squares with the first and last CV on the first and last sample."""
+        X = np.empty((A.shape[1], Y.shape[1]))
+        X[0], X[-1] = Y[0], Y[-1]
+        if len(X) > 2:
+            X[1:-1] = np.linalg.lstsq(A[:, 1:-1], Y - np.outer(A[:, 0], Y[0]) - np.outer(A[:, -1], Y[-1]),
+                                      rcond=None)[0]
+        return X
+    cut = 1
+    while True:
+        (Du, Ku, tu), (Dv, Kv, tv) = basis(ku, du, var_u, cut), basis(kv, dv, var_v, cut)
+        G = np.array(_sc().surface_eval(S, [(float(a), float(b)) for a in tu for b in tv])[0]).reshape(len(tu), -1)
+        Bu, Bv = basis_matrix(Ku, Du, tu), basis_matrix(Kv, Dv, tv)
+        C = solve(Bu, G).reshape(-1, len(tv), 3)
+        n = C.shape[0]
+        C = solve(Bv, C.transpose(1, 0, 2).reshape(len(tv), -1)).reshape(-1, n, 3).transpose(1, 0, 2)
+        dev = float(np.linalg.norm(np.einsum("ia,abk,jb->ijk", Bu, C, Bv).reshape(-1, 3) - G.reshape(-1, 3),
+                                   axis=1).max())
+        if dev <= tol or cut >= 64:
+            return (Du, Dv, Ku, Kv, C.shape[0], C.shape[1], [tuple(map(float, q)) for q in C.reshape(-1, 3)], None)
+        cut *= 2
+
+
 def surface_deviation(A, B, per_span=6):
     """Largest distance between two surfaces over the same parameter domain, at the same (u, v) on a grid."""
     sc = _sc()
@@ -1269,6 +1657,7 @@ class SURFCORE_OT_surface_rebuild(_SEdit, bpy.types.Operator):
             if self.keep_originals:
                 made.append(new_surface(context, "rebuild" + o.name, r, o))
             else:
+                map_uv_data(o, nearest_uv(S, r))        # the new surface's parameters run a little differently
                 replace_surface(o, r)
                 made.append(o)
         if made:
@@ -1513,8 +1902,23 @@ class SURFCORE_OT_surface_detach(_SEdit, bpy.types.Operator):
                 replace_surface(o, a)
             if lb != []:
                 made.append(new_surface(context, o.name + " part", b, o, lb))
+                if not self.keep_originals:     # the curves on surface that lie on the second piece go with it
+                    cut = domain(a)[0][1] if self.direction == "U" else domain(a)[1][1]
+                    move_cos(o, made[-1], self.direction, cut, b)
         r = self.each(context, fn)
         return r
+
+
+def move_cos(o, piece, direction, cut, b):
+    """After a detach at parameter `cut`: the curves on surface of `o` that lie wholly beyond it belong to the second
+    piece `b`, in its parameters (they stayed on the first one, outside its range)."""
+    along = 0 if direction == "U" else 1
+    shift = domain(b)[along][0] - cut
+    for name, val in trim_snapshot(o)["cos"].items():
+        d = json.loads(val)
+        if min(p[along] for p in d["uv"]) >= cut:
+            d["uv"] = [[p[0] + shift, p[1]] if along == 0 else [p[0], p[1] + shift] for p in d["uv"]]
+            bpy.data.objects[name][COS_KEY] = json.dumps({**d, "surface": piece.name})
 
 
 def set_trim(o, loops):
@@ -2029,13 +2433,14 @@ class SURFCORE_OT_planarize_hull(_SEdit, bpy.types.Operator):
 
 
 class SURFCORE_OT_smooth_hull(_SEdit, bpy.types.Operator):
-    """Smooth Hull: relax the interior CVs (the boundary stays)"""
+    """Smooth Hull: even out the CVs as Alias' Smooth does (the corners stay; Fixed Edges: the whole boundary)"""
     bl_idname = "surfcore.smooth_hull"
     bl_label = "Smooth Hull"
     factor: FloatProperty(name="Smoothing Factor", default=0.2, min=0.0, max=1.0,
-                          description="How far each CV moves toward its neighbours' mean per iteration (Alias' "
+                          description="How strongly one press smooths; smaller moves less (Alias' "
                                       "pref mo_vsrsmooth_smoothing_factor 0.2)")
-    iterations: IntProperty(name="Iterations", default=1, min=1, max=100)
+    iterations: IntProperty(name="Iterations", default=1, min=1, max=100,
+                            description="Presses of Alias' Smooth button: each one smooths the last result again")
     smooth_u: BoolProperty(name="Smooth U", default=True, description="Relax the CVs along U (Alias option)")
     smooth_v: BoolProperty(name="Smooth V", default=True, description="Relax the CVs along V (Alias option)")
     fixed_edges: BoolProperty(name="Fixed Edges", default=False,
@@ -2068,43 +2473,20 @@ class SURFCORE_OT_smooth_hull(_SEdit, bpy.types.Operator):
             lay.prop(self, p)
 
     def execute(self, context):
+        from .hullsmooth import smooth_net
         made, olds, devs = [], [], []
         if not (self.smooth_u or self.smooth_v):
             self.report({'INFO'}, "Smooth: switch on Smooth U or Smooth V")
             return {'CANCELLED'}
 
-        def relax(H):
-            avg, n = np.zeros_like(H), 0
-            if self.smooth_u:                   # neighbours along U (the first index)
-                avg[1:-1] += (H[:-2] + H[2:]) / 2
-                n += 1
-            if self.smooth_v:
-                avg[:, 1:-1] += (H[:, :-2] + H[:, 2:]) / 2
-                n += 1
-            out = H.copy()
-            if self.smooth_u and self.smooth_v:
-                out[1:-1, 1:-1] = avg[1:-1, 1:-1] / 2
-            elif self.smooth_u:
-                out[1:-1, :] = avg[1:-1, :]
-            else:
-                out[:, 1:-1] = avg[:, 1:-1]
-            if self.fixed_edges:                # the boundary rows / columns stay
-                out[0], out[-1], out[:, 0], out[:, -1] = H[0], H[-1], H[:, 0], H[:, -1]
-            else:                               # relaxed along the edge only, the corners stay
-                for e in (0, -1):
-                    out[e, 1:-1] = (H[e, :-2] + H[e, 2:]) / 2 if self.smooth_v else H[e, 1:-1]
-                    out[1:-1, e] = (H[:-2, e] + H[2:, e]) / 2 if self.smooth_u else H[1:-1, e]
-                    out[e, 0], out[e, -1] = H[e, 0], H[e, -1]
-            return out
-
         def fn(o):
             s = sworld(o)
             H0 = _hull(s)
             H = H0
-            for _ in range(self.iterations):
-                H = H + (relax(H) - H) * self.factor
-            if self.fixed_edges and self.edge_influence > 0.0:     # toward the surface from the four edges
-                H = H + (edge_patch(s, H0) - H) * self.edge_influence
+            for _ in range(self.iterations):                       # one press of Alias' Smooth each
+                H = smooth_net(*s[:4], H, self.factor, self.smooth_u, self.smooth_v, self.fixed_edges, s[7])
+                if self.fixed_edges and self.edge_influence > 0.0:     # toward the surface from the four edges
+                    H = H + (edge_patch(s, H0) - H) * self.edge_influence
             H = H0 + (H - H0) * self.undo                          # Alias' Undo slider
             S1 = _with_hull(s, H)
             olds.append(H0)
@@ -2149,15 +2531,43 @@ def reverse_u(s):
 
 def reverse_surface(o):
     """Turn a surface round (its normal flips; U reversed), its trim loops mirrored with the parameter."""
+    flip_surface(o, "REVERSE_U")
+
+
+def nearest_uv(A, B):
+    """(u, v) on surface A -> the (u, v) of surface B's point nearest to A's there, for a B that lies near A with
+    parameters that run a little differently (an offset, a rebuild): borders stay borders; a point that would go more
+    than a tenth of the range away (another part of a tightly curved surface is nearer) keeps its place in the range."""
+    (a0, a1), (b0, b1) = domain(A)
+    (c0, c1), (d0, d1) = domain(B)
+
+    def at(p):
+        fu, fv = (p[0] - a0) / ((a1 - a0) or 1.0), (p[1] - b0) / ((b1 - b0) or 1.0)
+        u, v = c0 + (c1 - c0) * fu, d0 + (d1 - d0) * fv
+        q = _sc().surface_eval(A, [(float(p[0]), float(p[1]))])[0][0]
+        su, sv, _d = _sc().surface_closest(B, tuple(q))
+        if abs(su - u) > 0.1 * abs(c1 - c0) or abs(sv - v) > 0.1 * abs(d1 - d0):
+            return (u, v)
+        return (u if min(abs(fu), abs(fu - 1.0)) <= 1e-9 else su, v if min(abs(fv), abs(fv - 1.0)) <= 1e-9 else sv)
+    return at
+
+
+def map_uv_data(o, fn):
+    """Everything kept in a surface's parameters (trim loops, the earlier trim stages of Untrim Last, its curves on
+    surface) taken through fn(uv) -> uv."""
     from .importing import TRIM_KEY
-    s = sworld(o)
-    replace_surface(o, reverse_u(s))
-    if TRIM_KEY in o:                          # mirror the trim loops with the parameter
-        (u0, u1), _ = domain(s)
-        loops = [[[u0 + u1 - p[0], p[1]] for p in lp] for lp in current_loops(o)]
-        o[TRIM_KEY] = json.dumps({"loops": loops})
-        from . import rebuild_display
-        rebuild_display(o)
+
+    def conv(s):
+        return s and json.dumps({"loops": [[list(fn(p)) for p in lp] for lp in json.loads(s)["loops"]]})
+    snap = trim_snapshot(o)
+    if snap["trim"]:
+        o[TRIM_KEY] = conv(snap["trim"])
+    if snap["stages"]:
+        o[STAGES_KEY] = json.dumps([conv(s) for s in json.loads(snap["stages"])])
+    for name, val in snap["cos"].items():
+        d = json.loads(val)
+        d["uv"] = [list(fn(p)) for p in d["uv"]]
+        bpy.data.objects[name][COS_KEY] = json.dumps(d)
 
 
 # --------------------------------------------------------------------------- trims after an edge moved
@@ -2371,19 +2781,15 @@ FLIP_OPS = [("SWAP_UV", "Swap UV", "Exchange U and V (Alias' default)"),
 
 
 def flip_surface(o, op="REVERSE_U"):
-    """Turn a surface round with one of Alias' geometric operations; its trim loops follow the parameter."""
-    from .importing import TRIM_KEY
+    """Turn a surface round with one of Alias' geometric operations; its trim loops, trim stages and curves on
+    surface follow the parameter."""
     s = sworld(o)
     (u0, u1), (v0, v1) = domain(s)
     fn = {"SWAP_UV": (swap_uv, lambda p: [p[1], p[0]]),
           "REVERSE_U": (reverse_u, lambda p: [u0 + u1 - p[0], p[1]]),
           "REVERSE_V": (reverse_v, lambda p: [p[0], v0 + v1 - p[1]])}[op]
+    map_uv_data(o, fn[1])                       # before the surface: its display and what is built on it use them
     replace_surface(o, fn[0](s))
-    if TRIM_KEY in o:
-        loops = [[fn[1](p) for p in lp] for lp in current_loops(o)]
-        o[TRIM_KEY] = json.dumps({"loops": loops})
-        from . import rebuild_display
-        rebuild_display(o)
 
 
 UNIFY_GAP_MM = 0.2      # Alias 2027.1: edges closer than 0.2 mm connect (0.19 did, 0.2 did not; a corner alone does not)
@@ -2551,19 +2957,16 @@ class SURFCORE_OT_surface_close(_SEdit, bpy.types.Operator):
 
     def execute(self, context):
         def fn(o):
-            from .importing import TRIM_KEY
             try:
                 S = sworld(o)
                 R = surface_close(S, self.direction, self.preserve_shape)
             except ValueError as e:
                 self.report({'INFO'}, f"{o.name}: {e}")
                 return
-            if TRIM_KEY in o:                   # v0.399.0: the loops follow the new range (before: left outside it)
-                (a0, a1), (b0, b1) = domain(S)
-                (c0, c1), (d0, d1) = domain(R)
-                loops = [[(c0 + (p[0] - a0) * (c1 - c0) / (a1 - a0), d0 + (p[1] - b0) * (d1 - d0) / (b1 - b0))
-                          for p in lp] for lp in current_loops(o)]
-                set_trim(o, loops)
+            (a0, a1), (b0, b1) = domain(S)      # the loops and the curves on surface follow the new range
+            (c0, c1), (d0, d1) = domain(R)
+            map_uv_data(o, lambda p: (c0 + (p[0] - a0) * (c1 - c0) / (a1 - a0),
+                                      d0 + (p[1] - b0) * (d1 - d0) / (b1 - b0)))
             replace_surface(o, R)
         return self.each(context, fn)
 
@@ -3973,23 +4376,10 @@ def rotational_scale_points(P, pivot, axis, ref, s):
     return np.asarray(pivot) + np.outer(h, a) + np.outer(r * np.cos(th), e1) + np.outer(r * np.sin(th), e2)
 
 
-def _span_samples(k, deg, n):
+def _span_mids(k, deg, n):
+    """n parameters per span, at the middles of n equal parts of it."""
     br = sorted(set(float(x) for x in k[deg:len(k) - deg]))
-    out = [br[0]]
-    for lo, hi in zip(br, br[1:]):
-        out += list(np.linspace(lo, hi, n + 1)[1:])
-    return np.array(out)
-
-
-def _fit_ends(B, Q):
-    """Least-squares CVs for the samples Q (basis rows B), the end CVs on the end samples."""
-    n = B.shape[1]
-    c = np.zeros((n, Q.shape[1]))
-    c[0], c[-1] = Q[0], Q[-1]
-    if n > 2:
-        rhs = Q - np.outer(B[:, 0], c[0]) - np.outer(B[:, -1], c[-1])
-        c[1:-1] = np.linalg.lstsq(B[:, 1:-1], rhs, rcond=None)[0]
-    return c
+    return np.concatenate([lo + (hi - lo) * (np.arange(n) + 0.5) / n for lo, hi in zip(br, br[1:])])
 
 
 def _clamped(k, deg):
@@ -4003,17 +4393,13 @@ def _plain(w):
 def refit_curve_transformed(deg, k, P, fn, per_span=None):
     """As Alias' Rotational Scale (alias_check/ROTATIONAL_SCALE_2027.md): the curve's points transformed and the
     curve fitted to them again on its own knots, the ends kept (CVs moved one by one bend it differently). Alias'
-    rule, exact (2026-12-15: its CVs within 6e-6 mm on the 3-span cubic): 4 points per span at the middles of four
-    equal parts of the span ((j + 1/2) / 4), least squares with the end CVs on the transformed ends. Higher
-    degrees take degree + 1 points per span (one span would otherwise have more unknowns than points)."""
+    rule, exact (its CVs within 5e-8 mm for degrees 2, 3 and 5): degree + 1 points per span at the middles of equal
+    parts of the span, least squares with the end CVs on the transformed ends."""
     from .curveedit import basis_matrix
     P = np.asarray(P, dtype=np.float64)
     if not _clamped(list(k), deg) or len(P) <= deg:
         return fn(P)
-    n = per_span or max(4, deg + 1)
-    br = sorted(set(float(x) for x in k[deg:len(k) - deg]))
-    t = np.concatenate([lo + (hi - lo) * (np.arange(n) + 0.5) / n for lo, hi in zip(br, br[1:])])
-    B = basis_matrix(list(k), deg, t)
+    B = basis_matrix(list(k), deg, _span_mids(k, deg, per_span or deg + 1))
     ends = fn(P[[0, -1]])
     Q = fn(B @ P)
     c = np.zeros_like(P)
@@ -4024,21 +4410,58 @@ def refit_curve_transformed(deg, k, P, fn, per_span=None):
     return c
 
 
-def refit_surface_transformed(S, fn, per_span=20):
-    """The same for a surface: the transformed sample grid fitted along U on every V sample, then along V, the
-    edges' ends kept."""
+def refit_surface_transformed(S, fn):
+    """The same for a surface, Alias' rule, exact (2026-12-16: its CVs within 6e-8 mm for bicubics of 1 x 1, 2 x 1 and
+    2 x 2 spans and degrees 5 x 3 and 3 x 1): one least-squares fit of all CVs but the corners (these on the
+    transformed corners) to (degree + 1) x (degree + 1) points per span, at the middles of equal parts of the span,
+    and 2 x degree points per span on each of the four edges, all weighted alike."""
     from .curveedit import basis_matrix
     du, dv, ku, kv, nu, nv = S[:6]
+    ku, kv = list(ku), list(kv)
     P = np.asarray(S[6], dtype=np.float64).reshape(nu, nv, 3)
-    if not (_clamped(list(ku), du) and _clamped(list(kv), dv)):
+    if not (_clamped(ku, du) and _clamped(kv, dv)):
         return fn(P.reshape(-1, 3))
-    Bu = basis_matrix(list(ku), du, _span_samples(list(ku), du, per_span))
-    Bv = basis_matrix(list(kv), dv, _span_samples(list(kv), dv, per_span))
-    G = np.einsum("ia,abk,jb->ijk", Bu, P, Bv)
-    G = fn(G.reshape(-1, 3)).reshape(G.shape)
-    T = np.array([_fit_ends(Bu, G[:, j]) for j in range(G.shape[1])])      # (v samples, nu, 3)
-    Q = np.array([_fit_ends(Bv, T[:, i]) for i in range(nu)])               # (nu, nv, 3)
-    return Q.reshape(-1, 3)
+    Bu, Bv = (basis_matrix(q, d, _span_mids(q, d, d + 1)) for q, d in ((ku, du), (kv, dv)))
+    Eu, Ev = (basis_matrix(q, d, _span_mids(q, d, 2 * d)) for q, d in ((ku, du), (kv, dv)))
+    G = fn(np.einsum("ia,abk,jb->ijk", Bu, P, Bv).reshape(-1, 3)).reshape(len(Bu), len(Bv), 3)
+    Gu = [fn(Eu @ P[:, j]) for j in (0, -1)]                # the edges along U (v start, v end)
+    Gv = [fn(Ev @ P[i]) for i in (0, -1)]
+    C = np.zeros_like(P)
+    cor = np.ix_([0, -1], [0, -1])
+    C[cor] = fn(P[cor].reshape(-1, 3)).reshape(2, 2, 3)
+
+    free = np.ones((nu, nv, 1))
+    free[cor] = 0.0
+
+    def rhs(G, Gu, Gv, C):
+        """Basis functions times what C leaves of the samples (the corners' rows empty: they are fixed)."""
+        R = np.einsum("ia,ijk,jb->abk", Bu, G - np.einsum("ia,abk,jb->ijk", Bu, C, Bv, optimize=True), Bv, optimize=True)
+        for q, j in enumerate((0, -1)):
+            R[:, j] += Eu.T @ (Gu[q] - Eu @ C[:, j])
+        for q, i in enumerate((0, -1)):
+            R[i] += Ev.T @ (Gv[q] - Ev @ C[i])
+        return R * free
+
+    # conjugate gradients, preconditioned with the fit of the inner samples plus the edges (a product of the two
+    # directions); its error is far below Alias' rounding
+    pre = [np.linalg.inv(B.T @ B + np.diag([1.0] + [0.0] * (B.shape[1] - 2) + [1.0])) for B in (Bu, Bv)]
+    zero = (np.zeros_like(G), [np.zeros_like(g) for g in Gu], [np.zeros_like(g) for g in Gv])
+    R = rhs(G, Gu, Gv, C)
+    r0 = float(np.abs(R).max())
+    d = np.zeros_like(C)
+    rz = np.ones(3)
+    for _ in range(400):
+        Z = np.einsum("ia,abk,jb->ijk", pre[0], R, pre[1], optimize=True) * free
+        rz, last = (R * Z).sum((0, 1)), rz
+        if not float(np.abs(R).max()) > 1e-13 * r0:
+            break
+        d = Z + d * (rz / np.where(last > 0, last, 1.0))
+        A = -rhs(*zero, d)
+        dA = (d * A).sum((0, 1))
+        step = np.where(dA > 0, rz / np.where(dA > 0, dA, 1.0), 0.0)
+        C += step * d
+        R -= step * A
+    return C.reshape(-1, 3)
 
 
 RS_PIXELS_PER_UNIT = 2560.0    # Rotational Scale: pixels dragged right + up for a scale change of 1 (Alias 2027.1, any zoom)

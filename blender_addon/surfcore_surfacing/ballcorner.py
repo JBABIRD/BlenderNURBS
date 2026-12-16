@@ -261,15 +261,23 @@ class _Side:
         return x * y * z / (4.0 * area) if area > 1e-12 else 0.5 * z
 
 
+def _run(sc, F, along_u, p):
+    """Unit direction in which the blend F runs (along its u or v) at its point nearest to p."""
+    D = sc.surface_derivs(F, *sc.surface_closest(F, tuple(map(float, p)))[:2], 1)
+    d = np.array(D[1][0] if along_u else D[0][1], dtype=np.float64)
+    return d / (np.linalg.norm(d) or 1.0)
+
+
 def _bezier(P, ts):
     n = len(P) - 1
     return sum(math.comb(n, i) * ((1 - ts) ** (n - i) * ts ** i)[:, None] * P[i] for i in range(n + 1))
 
 
-def top_curve(sc, F3, e3, A_a, A_b, n=61, arms=(TOP_A, TOP_B)):
+def top_curve(sc, F3, e3, A_a, A_b, n=61, arms=(TOP_A, TOP_B), heads=None):
     """The top edge on the third fillet from A_a to A_b when they are not its end edge's corners: unrolled on F3
-    (x along e3, across its section; y up from e3) a cubic with flat ends. (uv polyline, points, a uv in the
-    piece between it and e3)."""
+    (x along e3, across its section; y up from e3) a cubic with flat ends; heads: the directions it has at A_a and A_b
+    instead (Corner Blend: the two blends' lines on the walls, which are not level on a curved base). (uv polyline,
+    points, a uv in the piece between it and e3)."""
     s3 = _Side(sc, F3, e3)
     ua = (s3.station(A_a), s3.ac(sc.surface_closest(F3, tuple(map(float, A_a)))[:2])[1])
     ub = (s3.station(A_b), s3.ac(sc.surface_closest(F3, tuple(map(float, A_b)))[:2])[1])
@@ -279,7 +287,15 @@ def top_curve(sc, F3, e3, A_a, A_b, n=61, arms=(TOP_A, TOP_B)):
     s_ac, t_ac = s3.across_table(0.5 * (ua[0] + ub[0]))
     ya, yb = _interp(ua[1], t_ac, s_ac), _interp(ub[1], t_ac, s_ac)
     al, bl = arms if sgn > 0 else arms[::-1]
-    Q = np.array([[0.0, ya], [al * W, ya], [W - bl * W, yb], [W, yb]])
+    slope = [0.0, 0.0]
+    for m, (p, h) in enumerate(zip((A_a, A_b), heads or ())):
+        D = sc.surface_derivs(F3, *sc.surface_closest(F3, tuple(map(float, p)))[:2], 1)
+        x, y = (D[1][0], D[0][1]) if s3.along_u else (D[0][1], D[1][0])
+        x, y = sgn * np.array(x), np.sign(s3.cW - s3.cP) * np.array(y)
+        x, y = x / np.linalg.norm(x), y / np.linalg.norm(y)
+        g = np.linalg.lstsq(np.stack([x, y], 1), np.asarray(h, dtype=np.float64), rcond=None)[0]
+        slope[m] = float(np.clip(g[1] / g[0], -1.0, 1.0)) if abs(g[0]) > 1e-9 else 0.0
+    Q = np.array([[0.0, ya], [al * W, ya + al * W * slope[0]], [W - bl * W, yb - bl * W * slope[1]], [W, yb]])
     xs = _bezier(Q, np.linspace(0.0, 1.0, n))
     uv = [s3.uv(float(np.interp(x, s_al, t_al)), float(np.interp(y, s_ac, t_ac))) for x, y in xs]
     pts = _pts(sc, F3, uv)
@@ -296,9 +312,10 @@ def top_curve(sc, F3, e3, A_a, A_b, n=61, arms=(TOP_A, TOP_B)):
     return [tuple(map(float, q)) for q in uv], pts, tuple(map(float, away))
 
 
-def side_curve(sc, side, P, A, other_A, ratio, R=None, K=None, n=61, arms=HELPER):
+def side_curve(sc, side, P, A, other_A, ratio, R=None, K=None, n=61, arms=HELPER, down=None):
     """The side edge on one fillet: (uv polyline on the fillet, 3D points, B, a uv in the piece cut away, contact
     tangent toward the corner, setback d from the station of A along the contact line, A's contact point, its foot).
+    down: the direction from A to its foot on P (Corner Blend: the third blend's; without it the nearest point).
     arms: the helper curve's CVs, as fractions of the way to the foot (one: a cubic, two: degree 5). d = ratio x R
     from K (the corner of the contact lines; without K from A's station), R by default the fillet's radius."""
     aA = side.station(A)
@@ -326,7 +343,14 @@ def side_curve(sc, side, P, A, other_A, ratio, R=None, K=None, n=61, arms=HELPER
         raise ValueError("the fillet's contact line ends before the 4th edge's start (Edge Ratio too large)")
     aB = float(np.interp(d, s_al, t_al))
     B = side.at(aB, side.cP)
-    foot = np.array(sc.surface_eval(P, [sc.surface_closest(P, tuple(map(float, A)))[:2]])[0][0])
+    uvf = sc.surface_closest(P, tuple(map(float, A)))[:2]
+    foot = np.array(sc.surface_eval(P, [uvf])[0][0])
+    if down is not None:
+        from .cornerblend import _along
+        hit = _along(sc, P, np.asarray(A, dtype=np.float64), down, uvf)[1]
+        off = hit - A
+        if np.linalg.norm(off - (off @ down) * down) < 1e-4 * np.linalg.norm(off):      # else P ends before it
+            foot = hit
     H = np.array([A + f * (foot - A) for f in (0.0, *arms)] + [B + f * (foot - B) for f in (*arms[::-1], 0.0)])
     uv = [tuple(sc.surface_closest(side.F, tuple(map(float, p)))[:2]) for p in _bezier(H, np.linspace(0.0, 1.0, n))]
     uv[0], uv[-1] = side.uv(aA, side.cW), side.uv(aB, side.cP)
@@ -361,9 +385,9 @@ def _meet(Ba, ta, Bb, tb, da=0.0, db=0.0):
     return lam, mu, 0.5 * (Ba + lam * ta + Bb + mu * tb)
 
 
-def bottom_curve(sc, P, Ba, ta, da, Bb, tb, db, n=61, base=None):
+def bottom_curve(sc, P, Ba, ta, da, Bb, tb, db, n=61, base=None, lay=True):
     """The 4th edge on the primary from Ba to Bb (degree 5, Alias' CVs; with base(lam, mu) a cubic with those
-    arms, in units of the setbacks), projected onto P: (uv, points)."""
+    arms, in units of the setbacks), projected onto P: (uv, points). lay off: the points stay off P."""
     lam, mu, K = _meet(Ba, ta, Bb, tb, da, db)      # the corner: where the two contact tangent lines meet
     cv = np.array([Ba, Ba + BOT_ARM * lam * ta, K - BOT_IN * lam * ta - BOT_OUT * mu * tb,
                    K - BOT_OUT * lam * ta - BOT_IN * mu * tb, Bb + BOT_ARM * mu * tb, Bb])
@@ -374,7 +398,7 @@ def bottom_curve(sc, P, Ba, ta, da, Bb, tb, db, n=61, base=None):
     q = _bezier(cv, np.linspace(0.0, 1.0, n))
     uv = [sc.surface_closest(P, tuple(map(float, p)))[:2] for p in q]
     away = tuple(map(float, sc.surface_closest(P, tuple(map(float, 0.5 * (q[len(q) // 2] + K))))[:2]))
-    return [tuple(map(float, x)) for x in uv], _pts(sc, P, uv), away
+    return [tuple(map(float, x)) for x in uv], _pts(sc, P, uv) if lay else q, away
 
 
 def _fit(sc, pts, tol, max_spans):
@@ -455,23 +479,6 @@ def _angles(sc, S, masters, sides, n=41, skip=0.05):
     return side_angles(sc, S, [(m, None) for m in masters], sides, n, skip)
 
 
-def _restart(sc, Q, net, ta, tb):
-    """Q with its inner CVs moved to the start shape of net: the difference between net's 6 x 6 and Q's own one-span
-    form, a degree 5 x 5 field that is zero on the edges, brought to Q's knots and added."""
-    one = sc.surface_rebuild(Q, 5, 5, 1, 1) if (Q[4], Q[5]) != (6, 6) else Q
-    A = np.array(one[6], dtype=np.float64).reshape(6, 6, 3)
-    D = net(A, np.asarray(ta), np.asarray(tb)) - A
-    (u0, u1), (v0, v1) = _dom(Q)
-    F = (5, 5, [u0] * 6 + [u1] * 6, [v0] * 6 + [v1] * 6, 6, 6, [tuple(map(float, p)) for p in D.reshape(-1, 3)], None)
-    for d, kn, deg in (("u", Q[2], Q[0]), ("v", Q[3], Q[1])):
-        for k in kn[deg + 1:-deg - 1]:
-            F = sc.surface_insert_knot(F, d, k)
-    if (F[4], F[5]) != (Q[4], Q[5]):
-        return Q
-    P = np.array(Q[6], dtype=np.float64) + np.array(F[6], dtype=np.float64)
-    return (*Q[:6], [tuple(map(float, p)) for p in P], Q[7])
-
-
 V_SPANS_G2 = 6                  # most spans across with Continuity Curvature
 
 
@@ -484,6 +491,7 @@ def ball_corner(sc, T, P, start_ratio=0.7, end_ratio=0.7, tol_deg=0.1, max_spans
     side) and solved for continuity without adding spans. rules: the edge curves' arms (BALL_RULES;
     cornerblend.py builds Corner Blend with its own)."""
     rules = rules or BALL_RULES
+    from .cornernet import across_blend, blend_net, on_surface
     from .multiblend import _solve, _solve_g2, side_curvatures
     size = max(_size(sc, S) for S in list(T) + [P])
     tol = 1e-4 * size
@@ -500,15 +508,23 @@ def ball_corner(sc, T, P, start_ratio=0.7, end_ratio=0.7, tol_deg=0.1, max_spans
     Lref = _ref_length(sc, F3, A_a, A_b)
     K, kd = _edge_cross(sc, Fa, edges[ia], Fb, edges[ib])
     K = K if kd <= 1e-2 * size else None
-    uva, pa, Ba, awa, ta, da, Ca, foota = side_curve(sc, sa, P, A_a, A_b, start_ratio, Lref, K, arms=rules["side"])
-    uvb, pb, Bb, awb, tb, db, Cb, footb = side_curve(sc, sb, P, A_b, A_a, end_ratio, Lref, K, arms=rules["side"])
-    uvp, pp, awp = bottom_curve(sc, P, Ba, ta, da, Bb, tb, db, base=rules["base"])
+    net = rules.get("net")                          # Corner Blend: {"u": U Blend, "v": V Blend, "align": ...}
+    down = [_run(sc, F3, e3 in ("U0", "U1"), p) if net else None for p in (A_a, A_b)]
+    uva, pa, Ba, awa, ta, da, Ca, foota = side_curve(sc, sa, P, A_a, A_b, start_ratio, Lref, K, arms=rules["side"],
+                                                     down=down[0])
+    uvb, pb, Bb, awb, tb, db, Cb, footb = side_curve(sc, sb, P, A_b, A_a, end_ratio, Lref, K, arms=rules["side"],
+                                                     down=down[1])
+    lay = net is None or net["align"] or continuity == "CURVATURE"
+    uvp, pp, awp = bottom_curve(sc, P, Ba, ta, da, Bb, tb, db, base=rules["base"], lay=lay)
+    runs = [("U0", across_blend(sc, F3, e3 in ("U0", "U1"))), ("V0", across_blend(sc, Fa, sa.along_u)),
+            ("V1", across_blend(sc, Fb, sb.along_u))]
     from .edges import edge_curve
     if on_edge:
         top, uvt, awt = edge_curve(F3, e3), None, None
         ptop = _pts(sc, F3, [_edge_uv(F3, e3, t) for t in np.linspace(0, 1, 9)])
     else:
-        uvt, ptop, awt = top_curve(sc, F3, e3, A_a, A_b, arms=rules["top"])
+        heads = [_run(sc, s.F, s.along_u, p) for s, p in ((sa, A_a), (sb, A_b))] if net else None
+        uvt, ptop, awt = top_curve(sc, F3, e3, A_a, A_b, arms=rules["top"], heads=heads)
         top_spans = _fit(sc, ptop, tol, max_spans)[1]
     best = None
     span_range = range(explicit[2], explicit[2] + 1) if explicit else range(1, max_spans + 1)
@@ -516,8 +532,8 @@ def ball_corner(sc, T, P, start_ratio=0.7, end_ratio=0.7, tol_deg=0.1, max_spans
         ca = sc.curve_fit([tuple(map(float, p)) for p in pa], 5, spans)
         cb = sc.curve_fit([tuple(map(float, p)) for p in pb], 5, spans)
         cp, _sp, _dev = _fit(sc, pp, tol, 4)
-        # Explicit Control: the edges themselves in the degree and spans asked for (a start net needs degree 5)
-        exact = explicit and min(explicit[:2]) >= 3 and (not rules.get("start") or tuple(explicit[:2]) == (5, 5))
+        # Explicit Control: the edges themselves in the degree and spans asked for
+        exact = explicit and min(explicit[:2]) >= 3
         if exact:
             dg, pv, ns, np_ = (int(x) for x in explicit)
             ca = _fit_tangent(pa, dg, ns, 4 * pa[1] - 3 * pa[0] - pa[2], foota - Ba)
@@ -540,8 +556,6 @@ def ball_corner(sc, T, P, start_ratio=0.7, end_ratio=0.7, tol_deg=0.1, max_spans
             Q = _reverse(Q, "u")
         if _edge_of(sc, Q, pa) != "V0":
             Q = _reverse(Q, "v")
-        if rules.get("start"):
-            Q = _restart(sc, Q, rules["start"], ta, tb)
         masters, sides = [F3, Fa, P, Fb], ["U0", "V0", "U1", "V1"]
         if explicit:                            # Alias' Explicit Control: the degrees and spans as set
             dg, pv, ns, np_ = (int(x) for x in explicit)
@@ -551,20 +565,24 @@ def ball_corner(sc, T, P, start_ratio=0.7, end_ratio=0.7, tol_deg=0.1, max_spans
             nvs = min(V_SPANS_G2, max(2, 1 + spans // 2))
             for t in range(1, nvs):
                 Q = sc.surface_insert_knot(Q, "v", Q[3][0] + (Q[3][-1] - Q[3][0]) * t / nvs)
-        R = _solve(sc, Q, [(m, None) for m in masters], sides)
+        if net:
+            R = blend_net(sc, Q, runs, net["u"], net["v"], on_surface(sc, P) if lay else None)
+        else:
+            R = _solve(sc, Q, [(m, None) for m in masters], sides)
         curv = 0.0
         if continuity == "CURVATURE":           # Alias' Continuity Curvature: the third rows solved for G2
             R = _solve_g2(sc, R, [(m, None) for m in masters], sides)
             curv = max(side_curvatures(sc, R, [(m, None) for m in masters], sides))
         worst, corner = _angles(sc, R, masters, sides)
+        base_angle = None if lay else worst.pop(2)
         dev = max(max(float(np.linalg.norm(np.array(sc.curve_closest(c, tuple(map(float, p)))[1]) - p)) for p in q)
                   for c, q in ((ca, pa), (cb, pb)))
-        best = (R, spans, max(worst), corner, gap, dev, curv)
+        best = (R, spans, max(worst), corner, gap, dev, curv, base_angle)
         if max(worst) <= tol_deg and dev <= tol and curv <= tol_curv:
             break
-    R, spans, worst, corner, gap, dev, curv = best
+    R, spans, worst, corner, gap, dev, curv, base_angle = best
     return {"surface": R, "spans": spans, "angle": worst, "explicit": explicit, "corner_angle": corner,
-            "gap": gap, "dev": dev, "curvature": curv if continuity == "CURVATURE" else None,
+            "base_angle": base_angle, "gap": gap, "dev": dev, "curvature": curv if continuity == "CURVATURE" else None,
             "order": (ia, ib, i3),
             "cuts": (uva, uvb, _extend_out(sc, P, uvp, Ba, Bb, Ca, Cb, foota, footb, da, db), uvt),
             "helpers": helper_curves(sc, top, Ba, ta, Bb, tb, ((A_a, foota, Ba), (A_b, footb, Bb))),
@@ -610,7 +628,8 @@ def _note(res):
             f"{res['spans']} span(s) along the sides, ")
     return (head + f"tangent within {res['angle']:.3g} deg"
             + (f", curvature within {res['curvature'] * 100:.2g}%" if res.get("curvature") is not None else "")
-            + (f" (corners {res['corner_angle']:.2g} deg)" if res["corner_angle"] > 0.5 else ""))
+            + (f" (corners {res['corner_angle']:.2g} deg)" if res["corner_angle"] > 0.5 else "")
+            + (f", {res['base_angle']:.2g} deg to the base (Align Base Edge off)" if (res.get("base_angle") or 0) > 0.05 else ""))
 
 
 class SURFCORE_OT_ball_corner(bpy.types.Operator):

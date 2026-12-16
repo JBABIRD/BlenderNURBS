@@ -112,3 +112,23 @@ Surfcore v0.417.0 against Alias' surfaces: 10 mm fillets 0.038 mm (ratio 0.7), 0
 40 mm fillets with Continuity Curvature 0.193 mm (mean 0.055; curvature within 3.9 % of the fillets'), with Explicit Control
 3 x 3 one span 0.40 mm (mean 0.08; Alias' own surface there is not checked for tangency in this note). Not reproduced: Alias' span layout
 for Curvature and its inner CVs under Explicit Control.
+
+## Explicit Control, measured further (2026-12-16; data only, Surfcore unchanged)
+
+Ten nets on 40 mm fillets in a box corner are in corner_nets_2027.json (5 x 5 at ratios 0.4, 0.5, 0.7, 1.0 and 0.9 / 0.5, 7 x 7, 3 spans along the
+sides, the automatic 14 x 7 CVs, Curvature 5 x 5 and 7 x 7). Exact within 0.0001 mm:
+
+- every CV of a row has the height of the row's side CV; the row below the top edge is the top edge moved down;
+- the CVs next to a side: T + f (B - T) moved the shortest way onto the line in which the fillet runs at the side's CV, T and B
+  that column's CVs on the top and the 4th edge, f the side CV's way across its fillet (seen from above, 0 at the wall, 1
+  at the primary). That is all of a 3 x 3 net.
+- Degree 5 x 5: the 4th edge is the pivot helper curve itself (arms 0.32241, 0.625753).
+- Curvature: the same, and the third CVs from each side lie on the fillets' lines too.
+
+Not found: the columns further in. In the row next to the 4th edge they lie on T + F (B - T) with F below f (column 2: 0.692, 0.682,
+0.660, 0.623 at ratios 0.4, 0.5, 0.7, 1.0); in the other rows they are off these lines. Using f there is up to 0.31 mm (ratio 0.7) and
+0.81 mm (1.0) from Alias' surface, worse than Surfcore's own solver (0.12 and 0.28 mm), so that stays. Corner Blend's rule does not
+fit either. The edges of a 3 x 3 (arms 0.6181 and 0.5161 at the sides, 0.6264 on the primary) are not explained: no least-squares fit of
+the degree 5 helpers gives them; Surfcore's 3 x 3 is 0.40 mm (mean 0.09) from Alias'.
+Surfcore / Alias, largest distance: 5 x 5 0.12 (ratio 0.7), 0.04 (0.4), 0.05 (0.5), 0.28 (1.0), 0.62 mm (0.9 / 0.5); 7 x 7 0.16; 3 spans 0.12.
+The span layout for Curvature was not worked on.

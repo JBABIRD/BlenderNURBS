@@ -524,8 +524,15 @@ def offset_frames(sc, S, crv, ext, radius, toff=0.0):
     are cut."""
     fr0 = frames_on_surface(sc, S, crv, ext, n=3)
     eps = 1e-6 * (1.0 + radius + float(fr0[0][-1]))
-    e = tuple(ext + 3.0 * radius + abs(toff) if sc.surface_closest(S, tuple(map(float, c)))[2] > eps else ext
-              for c in (fr0[1][0], fr0[1][-1]))
+    du, dv, ku, kv = S[:4]
+    (u0, u1), (v0, v1) = (ku[du], ku[-du - 1]), (kv[dv], kv[-dv - 1])
+
+    def past(c):
+        """Is the station beyond S's edge? (Off the surface alone is not enough: straight on from a curve's end leaves
+        a curved surface too.)"""
+        u, v, d = sc.surface_closest(S, tuple(map(float, c)))
+        return d > eps and (min(u - u0, u1 - u) <= 1e-9 * (u1 - u0) or min(v - v0, v1 - v) <= 1e-9 * (v1 - v0))
+    e = tuple(ext + 3.0 * radius + abs(toff) if past(c) else ext for c in (fr0[1][0], fr0[1][-1]))
     return frames_on_surface(sc, S, crv, e)
 
 

@@ -366,7 +366,14 @@ pub fn face_edge_continuity(slave: &NurbsSurface, slave_edge: Edge, master: &Nur
         let u = a + (b - a) * k as f64 / samples.max(2) as f64;
         let d = s.derivatives(u, v0, 2);
         let p = d[0][0];
-        let (mu, mv) = project_uv(master, p, guess);
+        let (mut mu, mut mv) = project_uv(master, p, guess);
+        if p.distance(master.point(mu, mv)) > 1e-6 * s.point(a, v0).distance(s.point(b, v0)).max(p.distance(s.point(a, v0))) {
+            // the search can stop at the seam of a closed master: look on its other side too
+            let (u2, v2, d2) = crate::ops::surface_closest(master, p);
+            if d2 < p.distance(master.point(mu, mv)) {
+                (mu, mv) = (u2, v2);
+            }
+        }
         guess = Some((mu, mv));
         gap = gap.max(p.distance(master.point(mu, mv)));
         let dm = master.derivatives(mu, mv, 2);

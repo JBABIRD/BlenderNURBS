@@ -574,7 +574,7 @@ A family of 24 one-span cubics offset at tolerances 0.1 and 0.02 mm (`offset_spl
 
 The sections "facts found on the split positions", "where Alias splits a span", "span splits at four tolerances" and
 "more facts, rule still open" are answered here. All numbers come from results recorded in Alias 2027.1; nothing new was
-measured.
+measured (except curve 6's third break, below).
 
 **Fit.** Equal parameter steps of the original per span: 6 for up to 14 spans, 4 from 15 spans on (not 99 // spans: with
 5 steps at 17 .. 19 spans B's 20-span result cannot be followed); the result's parameter chained by the chord ratio, as
@@ -608,24 +608,31 @@ A curve leaving the offset plane (`ofn`): the deviation is the distance to the e
 first break then is 0.166327 (Y) as Alias'.
 
 Fitted details (numbers chosen from the records, not understood):
-- Newton is not followed when its first step is longer than about 0.4 of a sample step (followed up to 0.388, refused
-  from 0.393, one exception followed at 0.42). The sample is then moved by 10.26 Gauss-Newton steps uphill (four cases:
-  10.254 .. 10.312; it looks like a loop of 10 steps) and its foot point taken as t; below 0.01 mm deviation (seen up to
-  0.0055) the sample itself.
+- Newton is not followed when its first step is longer than about 0.4 of a sample step (followed up to 0.388 and twice at
+  0.42, refused at 0.393, 0.406 and from 0.426 on: the first step alone does not separate them). Below 0.01 mm deviation
+  (seen up to 0.0055) the sample itself is then taken.
+- Otherwise one damped step is made instead (found 2026-12-16 with the curve 6 measurement below; before: 10.26
+  Gauss-Newton steps uphill, the same number in disguise: 1.05 / (1.05^2 - 1) = 10.244):
+  - start: the sample pairs (u, foot of the result's point on the exact offset) and (foot of the offset's point at the
+    sample's t on the result, t): the one with the larger distance;
+  - step: Levenberg-Marquardt in (u, t) on that distance, the diagonal of the matrix times 1.05;
+  - t moves as the foot of the result's point moves; the tolerance is compared with the deviation there.
+  All five known places come out within 2e-8, 6e-7, 6e-9, 2e-8 and 4e-8 (f11, f23 twice, curve 6 at 0.760822 and at 0.089652).
 - Equal peaks of a symmetric curve: Alias takes one or the other by round-off; Surfcore takes the last (3 of 4 right).
 - Explicit Max: the closest result met within the maximum (B at -5 mm: 5 spans are worse than 4, so Max 5 gives 4).
 
 **Score.** Planar curves: 85 results (63 with added breaks: 8 cubics at 4 tolerances, 23 of the family at 2, B at both
-sides, opl at Min. Span Length 0.1 / 5 / 10). Given Alias' earlier breaks the rule gives the next one within 3e-5 in 174 of
-184 cases. Whole runs in Surfcore: the span count of 82 of 85, all breaks within 1e-5 in 78 of 85. `ofn` Z and Y: 15 and 11
+sides, opl at Min. Span Length 0.1 / 5 / 10). Given Alias' earlier breaks the rule gives the next one within 3e-5 in 178 of
+184 cases. Whole runs in Surfcore: the span count of 82 of 85, all breaks within 1e-5 in 80 of 85. `ofn` Z and Y: 15 and 11
 spans as Alias, but the breaks in another order and place. The halving used before gives 65 of these
 87 span counts.
 
 **Not explained** (Surfcore differs there):
-- Curve 6, third break: Alias 0.403283, the rule 0.400075; its second highest peak (0.127 against 0.132 mm) would give it.
-  At 0.01 mm also 0.089652 (rule 0.089594), so 12 spans instead of 11.
+- Curve 6 at 0.01 mm: the break 0.235352 comes from a peak whose Newton step (0.422) Alias follows and Surfcore does not;
+  12 spans instead of 11.
 - opl at Min. Span Length 5: the eighth break belongs to the second highest peak (0.1605 against 0.1611 mm); 13 spans
-  instead of 12. Both look as if Alias had passed over the highest peak; no measure of the deviation ranks all cases right.
+  instead of 12. It looks as if Alias had passed over the highest peak. Ranking the samples by the larger of
+  the two distances above gives 12 spans too, but the break is 0.014 off; not built.
 - B at -5 mm, 0.01: one break (0.53896) whose Newton step Alias follows at 0.42; 15 spans instead of 14.
 - `ofn`: three times the second highest peak comes first.
 - Degrees other than 3 (s = p t - the p - 1 shared knots is assumed) and the sample count of such degrees from 15 spans on:
@@ -635,10 +642,18 @@ Ruled out on the way: halving; arc length, turning, curvature extrema; medians, 
 the break; equal errors of the halves; the break with the least error after refitting; growing spans to the tolerance from
 either end; the first failing span; the parametric error; ranking the peaks by their refined height or a parabola's.
 
-A measurement that would decide the open points: curve 6 (Bezier (0,0) (20,-30) (70,50) (90,0) mm, knots 0 .. 1, 5 mm to
-the left) at Deviation Tolerance 0.14, 0.135, 0.13 and 0.125 mm, reading the knots: the tolerance at which the third break
-appears (its two peaks are 0.132 and 0.127 mm at the samples, 0.158 and 0.164 mm refined) shows which peak Alias looks at
-and whether it compares the sample or the peak.
+**Curve 6's third break, measured in Alias 2027.1 (2026-12-16).** Curve 6 (Bezier (0,0) (20,-30) (70,50) (90,0) mm, 5 mm to
+the left), Deviation Tolerance changed in the tool:
+
+| Tolerance (mm) | Alias | Surfcore |
+|---|---|---|
+| 0.14, 0.135, 0.1337, 0.1334 | 3 spans | 3 spans |
+| 0.1332, 0.1331, 0.1325, 0.13, 0.125, 0.1 | 4 spans | 4 spans |
+
+The sample deviates 0.13229 mm, the refined peak 0.158 mm; the limit 0.1332 .. 0.1334 is neither. The other pair (the
+offset's point at the sample's t) has 0.13316 mm, after the damped step 0.13325 mm. The break is then a little above the
+knot 0.402338 and is moved to the gap behind it (0.403283). Surfcore has Alias' knots within 1e-6 and CVs within 5e-6 mm at
+3 and 4 spans (smoke test "Offset third break alias").
 
 Surfcore: `offsetrule.py` (the rule), used by `curveedit.offset_fit` and `surftools.surface_offset_fit`. Smoke tests
 "Offset spans alias" and "Surface offset spans alias"; the older tests' limits tightened to 2e-5 .. 1e-4 mm.

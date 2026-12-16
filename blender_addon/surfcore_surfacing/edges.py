@@ -49,9 +49,26 @@ def set_picked(scene, edges):
                 a.tag_redraw()
 
 
+def _open_edge_curve(S, edge):
+    """edge_curve where the knots across the edge are not clamped: the CV rows blended at the end of the domain."""
+    from .curveedit import basis_matrix
+    du, dv, ku, kv, nu, nv, pts, w = S
+    u = edge[0] == "U"
+    d, k = (du, ku) if u else (dv, kv)
+    W = np.ones((nu, nv)) if w is None else np.array(w, dtype=np.float64).reshape(nu, nv)
+    H = np.dstack([np.array(pts, dtype=np.float64).reshape(nu, nv, 3) * W[..., None], W])
+    B = basis_matrix(k, d, [k[d] if edge[1] == "0" else k[-d - 1]])[0]
+    C = np.tensordot(B, H if u else H.transpose(1, 0, 2), axes=1)
+    return (dv if u else du, list(kv if u else ku), [tuple(map(float, q)) for q in C[:, :3] / C[:, 3:]],
+            None if w is None else [float(x) for x in C[:, 3]])
+
+
 def edge_curve(S, edge):
     """The exact boundary curve (CurveT) of a SurfT along one of its natural edges."""
     du, dv, ku, kv, nu, nv, pts, w = S
+    d, k = (du, ku) if edge[0] == "U" else (dv, kv)
+    if k[-d - 1] != k[-1] if edge[1] == "1" else k[0] != k[d]:
+        return _open_edge_curve(S, edge)        # a closed (periodic) surface: its border CVs are not on the edge
     if edge in ("U0", "U1"):
         i = 0 if edge == "U0" else nu - 1
         idx = [i * nv + j for j in range(nv)]

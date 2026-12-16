@@ -66,8 +66,31 @@ An iterative solver stopped early, or some other subsampling, would explain the 
   (48 x 32 cells) to 0.07 mm (144 x 96), because Alias sometimes takes a vertex that is not quite the closest; a 3 mm
   scan over a doubly curved plate up to 0.7 mm.
 - Open: the border of rough scans, and the corners a scan does not cover (up to 15 mm apart there: both extrapolate).
-- Not compared: the axis directions, Window Normal, Proximity limit, point clouds without faces.
+- Not compared: point clouds without faces. (The axis directions, Window Normal, Proximity limit and an explicit
+  structure: next section.)
 
 Surfcore v0.420.0: `meshfit.fit_scan_alias`. The option Fairness became Smoothing, a factor on Alias' weights (1: as
 Alias). Point clouds keep the older fit (closest points). Fits made by older versions keep their old rule in the history.
 Smoke test "Fit scan alias" with Alias' CVs (0.003 mm).
+
+## Projection direction, Proximity limit and explicit structure (2026-12-16, 23 fits, fit_scan_2027.json)
+
+Plate: bicubic, 60 x 40 mm, bulged up to 5 mm, square to (1, 1, 1), so that every axis meets it on a slant. Scan:
+12 x 12 cells, 1 to 8 mm behind it, wider than the plate. Run with the mouse, CVs read over the API.
+
+- X, Y, Z Axis: the same rule with the axis as the direction of every line (largest CV difference 0.0007, 0.0006,
+  0.0008 mm). The vertex whose height counts is the closest of the whole scan to the line, not only the closest corner
+  of the triangle the line meets (v0.420.0: 1.36 mm off along Y, one sample of 196).
+- Window Normal: in the perspective window exactly Z Axis' result, whatever the camera looks at (camera direction
+  (0.85, 0.40, 0.34)). In the Left window the direction the window looks along, world Y (0.0008 mm).
+- Explicit degrees and spans (Match Surface off): the picked surface itself is sampled, at the places of the new
+  structure (4 x new degree per span), not the surface rebuilt to it. 5 x 5 with 1 x 1 and 2 x 1 spans 0.0002 mm, 2 x 4
+  0.0005 mm (sampling the rebuilt surface: 0.18 mm). Uneven knots (0, 0.3, 1) become even and the original is sampled
+  too: 0.0003 mm (the rebuilt one: 0.78 mm).
+- Proximity limit: no effect in any run. 0.5, 1, 2, 3, 4, 5 mm with the whole scan (heights 1 to 8 mm), 1 mm along X,
+  2, 8, 20 mm with a scan over a part of the plate, and 4 mm typed after Build and Update: always the CVs of limit 0.
+  Surfcore's limit keeps working as Alias' help describes it (samples farther from the scan do not count).
+- A scan over a part of the plate (10 x 10 of the 14 x 14 samples meet it): Surfcore is up to 1.9 mm off, at the corner
+  without scan; the covered part is within 0.5 mm. Open. Tried: the missing samples with the height of the vertex closest
+  to their line (1.1 mm), of the nearest sample that counts (0.63 mm), their mean (1.1 mm), a Laplace fill (0.94 mm),
+  polynomials (1.7 mm and more), left out but the smoothing weights scaled, conjugate gradients stopped early.

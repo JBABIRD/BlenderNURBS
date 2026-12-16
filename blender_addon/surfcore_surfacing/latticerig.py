@@ -14,10 +14,12 @@ new one and ends the rig.
 Here the lattice is a mesh object ("Lattice Rig", key sc_lattice): its vertices are the lattice points, moved with
 Blender's tools in Edit Mode (G, the Surfcore Move tool, typed values). The deformation (engaged):
 
-    the lattice as it was when engaged (the rest lattice) is a piecewise trilinear map of lattice coordinates (s, t, u);
-    every target CV inside it gets its coordinates (Newton); its displacement is the lattice points' displacements
-    interpolated with cubic Hermite (Catmull-Rom) weights along s, t and u, the end tangents scaled by Scale Tangent;
-    locked points (on a boundary face next to where a target crosses it) do not move.
+    a free-form deformation as in Alias 2027.1 (alias_check/LATTICE_RIG_2027.md): the lattice points are the control
+    points of a trivariate B-spline, along each direction linear with 2 points, quadratic (clamped, uniform knots)
+    with 3 or more; every target point inside gets its parameters in the lattice as it was when engaged (Newton) and
+    moves with the lattice. Only where targets cross the lattice (not compared with Alias): locked points (on a
+    boundary face next to the crossing) do not move, and the displacements are interpolated over the piecewise
+    trilinear rest lattice with cubic Hermite (Catmull-Rom) weights, the end tangents scaled by Scale Tangent.
 
 When engaged the targets are raised to Minimum Degree and split to Minimum Spans (Alias' NURBS Control; its
 defaults are not known, here 3 and 4) and then refitted after every change: their points at the Greville parameters
@@ -34,7 +36,7 @@ from bpy.props import EnumProperty, FloatProperty, IntProperty
 from gpu_extras.batch import batch_for_shader
 
 KEY = "sc_lattice"
-PAD = 0.05                    # "slightly larger": 5 % of the box diagonal on every side
+PAD = 0.005                   # "slightly larger": 0.5 % of the longest side all round (Alias 2027.1: 0.41 of 80 mm)
 DIRS = [("U", "U", "the lattice's first direction (along X when made)"),
         ("V", "V", "the lattice's second direction (along Y when made)"),
         ("W", "W", "the lattice's third direction (along Z when made)")]
@@ -227,6 +229,52 @@ def locked_nodes(R, dims, targets_pts, eps=1e-9):
     return lock
 
 
+def spline_weights(x, n):
+    """Values and derivatives (m x n) at x (0 .. 1) of the n B-spline basis functions of a lattice direction: linear for
+    2 points, quadratic with clamped uniform knots for more."""
+    d = min(2, n - 1)
+    k = np.concatenate([np.zeros(d), np.linspace(0.0, 1.0, n - d + 1), np.ones(d)])
+    c = np.clip(np.searchsorted(k, x, side="right") - 1, d, n - 1)
+    r = np.arange(len(x))
+    W, G = np.zeros((len(x), n)), np.zeros((len(x), n))
+    h = k[c + 1] - k[c]
+    f = (x - k[c]) / h
+    if d == 1:
+        W[r, c - 1], W[r, c], G[r, c - 1], G[r, c] = 1 - f, f, -1 / h, 1 / h
+        return W, G
+    a0, a1 = k[c + 1] - k[c - 1], k[c + 2] - k[c]             # the linear functions' supports next to the span
+    W[r, c - 2] = (1 - f) * (k[c + 1] - x) / a0
+    W[r, c] = f * (x - k[c]) / a1
+    W[r, c - 1] = 1 - W[r, c - 2] - W[r, c]
+    G[r, c - 2], G[r, c] = -2 * (1 - f) / a0, 2 * f / a1
+    G[r, c - 1] = -G[r, c - 2] - G[r, c]
+    return W, G
+
+
+def spline_points(L, dims, s, jac=False):
+    """The points (and Jacobians) of the B-spline volume with the lattice points L at the parameters s (0 .. 1)."""
+    (A, a), (B, b), (C, c) = [spline_weights(s[:, q], dims[q]) for q in range(3)]
+    G = np.asarray(L, dtype=float).reshape(dims[2], dims[1], dims[0], 3)
+    f = lambda x, y, z: np.einsum("pi,pj,pk,kjic->pc", x, y, z, G, optimize=True)
+    return (f(A, B, C), np.stack([f(a, B, C), f(A, b, C), f(A, B, c)], 2)) if jac else f(A, B, C)
+
+
+def spline_coords(R, dims, X, s, iters=60):
+    """The parameters (0 .. 1) of the points X in the rest lattice's B-spline volume, from the start s."""
+    s = np.clip(s, 0.0, 1.0)
+    for _ in range(iters):
+        P, J = spline_points(R, dims, s, True)
+        try:
+            ds = np.linalg.solve(J, (X - P)[:, :, None])[:, :, 0]
+        except np.linalg.LinAlgError:
+            ds = np.einsum("mij,mj->mi", np.linalg.pinv(J), X - P)
+        new = np.clip(s + np.clip(ds, -0.25, 0.25), 0.0, 1.0)
+        if float(np.abs(new - s).max(initial=0.0)) < 1e-13:
+            break
+        s = new
+    return s
+
+
 def deform(R, Pnow, dims, X, tangent=0.0, locked=None, eps=1e-9):
     """The points X moved by the lattice going from R (rest) to Pnow; points outside the rest lattice stay."""
     D = np.array(Pnow, dtype=float) - np.array(R, dtype=float)
@@ -241,6 +289,10 @@ def deform(R, Pnow, dims, X, tangent=0.0, locked=None, eps=1e-9):
     if not inside.any():
         return out
     si = np.clip(s[inside], 0, n - 1)
+    if locked is None or not np.any(locked):                 # nothing crosses the lattice: Alias' deformation
+        q = spline_coords(R, dims, out[inside], si / (n - 1))
+        out[inside] += spline_points(D, dims, q)
+        return out
     Wx = hermite_weights(si[:, 0], dims[0], tangent)
     Wy = hermite_weights(si[:, 1], dims[1], tangent)
     Wz = hermite_weights(si[:, 2], dims[2], tangent)
@@ -361,7 +413,7 @@ def _redraw(context):
 def make_lattice(context, targets, tangent=0.0, name="Lattice Rig", min_degree=(3, 3), min_spans=(4, 4)):
     from .rigs import _world_points, bbox
     lo, hi = bbox(targets)
-    pad = PAD * float(np.linalg.norm(hi - lo)) or 1e-3
+    pad = PAD * float((hi - lo).max()) or 1e-3
     lo, hi = lo - pad, hi + pad
     dims = [2, 2, 2]
     me = bpy.data.meshes.new(name)

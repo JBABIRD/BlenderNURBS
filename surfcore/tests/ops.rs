@@ -211,3 +211,125 @@ fn curve_fillet_circular_on_the_circle() {
     let m = arc.point(0.5 * (u0 + u1));
     assert!((m.distance(v(5.0, 5.0, 0.0)) - 5.0).abs() < 1e-9, "{m:?}");
 }
+
+#[test]
+fn rational_surfaces_extend_exactly() {
+    // a quarter cylinder (rational, radius 30 about y): both across and along the curvature it stays on the cylinder
+    let w = std::f64::consts::FRAC_1_SQRT_2;
+    let row = [(30.0, 0.0, 1.0), (30.0, 30.0, w), (0.0, 30.0, 1.0)];
+    let pts = row.iter().flat_map(|&(x, z, _)| [v(x, 0.0, z), v(x, 50.0, z)]).collect();
+    let ws = row.iter().flat_map(|&(_, _, w)| [w, w]).collect();
+    let s = NurbsSurface::new(2, 1, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0], vec![0.0, 0.0, 1.0, 1.0], 3, 2, pts, Some(ws)).unwrap();
+    for edge in ["U0", "U1", "V0", "V1"] {
+        let e = surface_extend(&s, edge, 10.0).unwrap();
+        let ((a, b), (c, d)) = (e.domain_u(), e.domain_v());
+        let mut off = 0.0f64;
+        for i in 0..=20 {
+            for j in 0..=4 {
+                let p = e.point(a + (b - a) * i as f64 / 20.0, c + (d - c) * j as f64 / 4.0);
+                off = off.max(((p.x * p.x + p.z * p.z).sqrt() - 30.0).abs());
+            }
+        }
+        assert!(off < 1e-9, "{edge}: {off} off the cylinder");
+        let ys: Vec<f64> = (0..=8).map(|j| e.point(a, c + (d - c) * j as f64 / 8.0).y).collect();
+        let len = ys.iter().fold(f64::MIN, |m, &y| m.max(y)) - ys.iter().fold(f64::MAX, |m, &y| m.min(y));
+        assert!((len - if edge.starts_with('V') { 60.0 } else { 50.0 }).abs() < 1e-9, "{edge}: length {len}");
+    }
+}
+
+#[test]
+fn closest_point_never_moves_away_from_its_start() {
+    // Newton could jump out of the valley it started in and end much farther away (a point on the curve came back
+    // 18 mm off): from any start the result is at least as close as the start
+    let mut seed = 7u64;
+    let mut rnd = move || {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (seed >> 33) as f64 / (1u64 << 31) as f64
+    };
+    for _ in 0..40 {
+        let (p, m) = (3usize, 8usize);
+        let mut inner: Vec<f64> = (0..m - p - 1).map(|_| rnd()).collect();
+        inner.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let k: Vec<f64> = [vec![0.0; p + 1], inner, vec![1.0; p + 1]].concat();
+        let c = NurbsCurve::new(p, k.clone(), (0..m).map(|i| v(3.0 * i as f64, 8.0 * rnd(), 8.0 * rnd())).collect(), None).unwrap();
+        let pts = (0..m * m).map(|i| v(10.0 * (i / m) as f64 + 6.0 * rnd(), 10.0 * (i % m) as f64 + 6.0 * rnd(), 30.0 * rnd())).collect();
+        let s = NurbsSurface::new(p, p, k.clone(), k, m, m, pts, None).unwrap();
+        for _ in 0..40 {
+            let (a, b, t, g) = (rnd(), rnd(), rnd(), rnd());
+            let q = c.point(a);
+            let r = c.point(c.closest_param_near(q, b)).distance(q);
+            assert!(r <= c.point(b).distance(q) * (1.0 + 1e-9), "curve: {r} from the point, start {}", c.point(b).distance(q));
+            let q = s.point(a, b);
+            let w = surfcore::iges_read::project_uv(&s, q, Some((t, g)));
+            let (r, r0) = (s.point(w.0, w.1).distance(q), s.point(t, g).distance(q));
+            assert!(r <= r0 * (1.0 + 1e-9), "surface: {r} from the point, start {r0}");
+        }
+    }
+}
+
+#[test]
+fn normal_at_a_pole_is_the_limit() {
+    // a quarter circle turned about z: the row of CVs at the pole is one point
+    let w = std::f64::consts::FRAC_1_SQRT_2;
+    let k = vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+    let (mut pts, mut ws) = (Vec::new(), Vec::new());
+    for &(r, z, a) in &[(0.0, 50.0, 1.0), (50.0, 50.0, w), (50.0, 0.0, 1.0)] {
+        for &(x, y, b) in &[(1.0, 0.0, 1.0), (1.0, 1.0, w), (0.0, 1.0, 1.0)] {
+            pts.push(v(r * x, r * y, z));
+            ws.push(a * b);
+        }
+    }
+    let s = NurbsSurface::new(2, 2, k.clone(), k, 3, 3, pts, Some(ws)).unwrap();
+    for i in 0..=8 {
+        let (p, n) = s.point_normal(0.0, i as f64 / 8.0);
+        assert!(p.distance(v(0.0, 0.0, 50.0)) < 1e-12 && (n.z.abs() - 1.0).abs() < 1e-9, "{n:?}");
+    }
+}
+
+#[test]
+fn closest_point_crosses_the_seam_of_a_closed_shape() {
+    // a periodic ring (uniform knots, the first CVs again at the end), uneven so that the nearest sample of a point just
+    // before the seam is the domain's other end: the search stopped there, millimetres off
+    let ring: Vec<Vec3> = (0..9)
+        .map(|i| {
+            let a = [0.0, 0.5, 1.2, 2.0, 2.9, 3.7, 4.4, 5.1, 5.6][i % 9];
+            v(50.0 * f64::cos(a), 50.0 * f64::sin(a), 0.0)
+        })
+        .collect();
+    let p = 3usize;
+    let row: Vec<Vec3> = ring.iter().chain(&ring[..p]).copied().collect();
+    let k: Vec<f64> = (0..row.len() + p + 1).map(|i| i as f64 - p as f64).collect();
+    let c = NurbsCurve::new(p, k.clone(), row.clone(), None).unwrap();
+    let pts: Vec<Vec3> = row.iter().flat_map(|q| [*q, v(1.2 * q.x, 1.2 * q.y, 80.0)]).collect();
+    let s = NurbsSurface::new(p, 1, k, vec![0.0, 0.0, 1.0, 1.0], row.len(), 2, pts, None).unwrap();
+    let (lo, hi) = c.domain();
+    for i in 0..=2000 {
+        let u = lo + (hi - lo) * i as f64 / 2000.0;
+        let q = c.point(u);
+        let r = c.point(c.closest_param(q)).distance(q);
+        assert!(r < 1e-6, "curve at {u}: {r} off");
+        let q = s.point(u, (i % 11) as f64 / 10.0);
+        let r = surface_closest(&s, q).2;
+        assert!(r < 1e-6, "surface at {u}: {r} off");
+    }
+}
+
+#[test]
+fn closest_point_on_shapes_with_corners() {
+    // a zigzag line and its extrusion: the nearest sample can lie on the neighbouring leg, and the search stopped at the
+    // corner between them (millimetres off a point that lies on the shape)
+    let row = [v(0.0, 0.0, 0.0), v(40.0, 30.0, 0.0), v(42.0, 0.0, 0.0), v(60.0, 50.0, 0.0), v(80.0, 0.0, 0.0), v(81.0, 60.0, 0.0)];
+    let k = vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 5.0];
+    let c = NurbsCurve::new(1, k.clone(), row.to_vec(), None).unwrap();
+    let pts: Vec<Vec3> = row.iter().flat_map(|q| [*q, v(q.x, q.y, 50.0)]).collect();
+    let s = NurbsSurface::new(1, 1, k, vec![0.0, 0.0, 1.0, 1.0], 6, 2, pts, None).unwrap();
+    for i in 0..=2000 {
+        let u = 5.0 * i as f64 / 2000.0;
+        let q = c.point(u);
+        let r = c.point(c.closest_param(q)).distance(q);
+        assert!(r < 1e-9, "curve at {u}: {r} off");
+        let q = s.point(u, (i % 11) as f64 / 10.0);
+        let r = surface_closest(&s, q).2;
+        assert!(r < 1e-9, "surface at {u}: {r} off");
+    }
+}

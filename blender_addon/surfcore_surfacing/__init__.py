@@ -546,7 +546,8 @@ def auto_edges(master, slave):
 
 def do_align(slave, master, master_edge, slave_edge, level, tangent_scale):
     """Run Align in world space and write the slave cage. Returns (moved, betas, far)."""
-    m = surface_tuple(master, world=True)
+    from .surfedit import polynomial_surface
+    m = polynomial_surface(surface_tuple(master, world=True))
     s = surface_tuple(slave, world=True)
     new, betas, far = sc.align_surface(m, master_edge, s, slave_edge, level, tangent_scale)
     if tuple(new[:2]) != tuple(s[:2]) or new[4:6] != s[4:6] or list(new[2]) != list(s[2]) or list(new[3]) != list(s[3]):
@@ -678,8 +679,9 @@ def do_align_face(slave, master, spec):
                 spec = dict(spec, dir=list(picked_vector_axis(spec.get("picked_vector"))))
             except ValueError:
                 pass
+    from .surfedit import polynomial_surface
     new, betas, far, contact, gap = sc.align_surface_face(
-        M, kind, S, spec["slave_edge"], spec["level"], spec.get("tangent_scale", 1.0), data,
+        polynomial_surface(M), kind, S, spec["slave_edge"], spec["level"], spec.get("tangent_scale", 1.0), data,
         list(spec.get("dir", (0.0, 0.0, -1.0))), loops, spec.get("refine_tol", 0.0))
     if tuple(new[:2]) != tuple(S[:2]) or new[4:6] != S[4:6] or list(new[2]) != list(S[2]) or list(new[3]) != list(S[3]):
         from .degree_ui import write_surface
@@ -1073,7 +1075,9 @@ def make_or_update_sblend(ob, link):
         res = _crowned_g0_blend(surface_tuple(a, True), link["edge_a"], surface_tuple(b, True), link["edge_b"],
                                 link["crown"])
     else:
-        res = sc.blend_surface(surface_tuple(a, True), link["edge_a"], surface_tuple(b, True), link["edge_b"],
+        from .surfedit import polynomial_surface
+        res = sc.blend_surface(polynomial_surface(surface_tuple(a, True)), link["edge_a"],
+                               polynomial_surface(surface_tuple(b, True)), link["edge_b"],
                                link["la"], link["lb"], link.get("ta", 1.0), link.get("tb", 1.0))
     if ob is None:
         ob = create_cage("Blend Surface", res, a.users_collection)

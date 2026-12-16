@@ -24,9 +24,9 @@
 <g><title>Extrude: Built and checked</title><rect x='252' y='82' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='262' y='99' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Extrude</text>
 <text x='262' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked</text></g>
-<g><title>Profile: Prototype, smoke-tested, v0.419.0</title><rect x='492' y='82' width='232' height='40' rx='6' fill='#91cf60'/>
+<g><title>Profile: Prototype, smoke-tested, v0.422.0</title><rect x='492' y='82' width='232' height='40' rx='6' fill='#91cf60'/>
 <text x='502' y='99' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Profile</text>
-<text x='502' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.419.0 · Al…</text></g>
+<text x='502' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.422.0 · Al…</text></g>
 <g><title>Square: Built and checked, v0.370.0</title><rect x='732' y='82' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='742' y='99' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Square</text>
 <text x='742' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.370.0</text></g>
@@ -75,9 +75,9 @@
 <g><title>Ball Corner: Prototype, smoke-tested, v0.417.0</title><rect x='732' y='226' width='232' height='40' rx='6' fill='#91cf60'/>
 <text x='742' y='243' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Ball Corner</text>
 <text x='742' y='258' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.417.0 · Al…</text></g>
-<g><title>Corner Blend: Prototype, smoke-tested, v0.419.0</title><rect x='972' y='226' width='232' height='40' rx='6' fill='#91cf60'/>
+<g><title>Corner Blend: Prototype, smoke-tested, v0.422.0</title><rect x='972' y='226' width='232' height='40' rx='6' fill='#91cf60'/>
 <text x='982' y='243' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Corner Blend</text>
-<text x='982' y='258' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.419.0 · Al…</text></g>
+<text x='982' y='258' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.422.0 · Al…</text></g>
 <g><title>Stitch And Seam: Prototype, smoke-tested, v0.417.0</title><rect x='12' y='274' width='232' height='40' rx='6' fill='#91cf60'/>
 <text x='22' y='291' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Stitch And Seam</text>
 <text x='22' y='306' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.417.0 · Al…</text></g>

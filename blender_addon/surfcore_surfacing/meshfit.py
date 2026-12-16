@@ -1084,10 +1084,16 @@ def scan_mesh_data(meshes):
 
 def _scan_targets(P, N, scan, proximity):
     """For the surface samples P with their directions N: (rows used, target points). A sample counts where its line
-    meets the scan; its target is the height of the closest scan vertex along the line, as Alias."""
+    meets the scan; its target is the height of the scan vertex closest to the line, as Alias (not only the corners of
+    the triangle it meets: on a slanting line a vertex of a neighbour can be closer)."""
     V, F, bvh = scan
     rows, T = [], []
     from mathutils import Vector
+    from mathutils.kdtree import KDTree
+    tree = KDTree(len(V))
+    for i, v in enumerate(V.tolist()):
+        tree.insert(v, i)
+    tree.balance()
     mid, size = P.mean(0), float(np.linalg.norm(P.max(0) - P.min(0)))
     for k in range(len(P)):
         d, best = Vector(N[k]), None
@@ -1101,7 +1107,9 @@ def _scan_targets(P, N, scan, proximity):
         if best is None:
             continue
         tri = V[F[best[2]]]
-        D = tri - P[k]
+        reach = 1.0001 * float(np.linalg.norm(tri - np.roll(tri, 1, axis=0), axis=1).max())
+        near = [i for _c, i, _d in tree.find_range(best[0], reach)]       # (its corners and the vertices around)
+        D = (V[near] if near else tri) - P[k]
         h = D @ N[k]
         rows.append(k)
         T.append(float(h[((D * D).sum(1) - h * h).argmin()]))
@@ -1112,28 +1120,32 @@ def _scan_targets(P, N, scan, proximity):
     return rows, (P[rows] + T[:, None] * N[rows] if len(rows) else np.zeros((0, 3)))
 
 
-def fit_scan_alias(sc, S, scan, direction=None, proximity=0.0, smoother=1.0, keep_edges=False):
-    """Alias 2027.1's Fit Scan: S (its degrees and numbers of spans, uniform knots) sampled at 4 x degree places per span
-    and its borders; every sample moved along the surface's normal (or `direction`) to the scan; the CVs by least
-    squares with Alias' small weights on their differences (x smoother). Returns (SurfT, samples used)."""
+def fit_scan_alias(sc, S, scan, direction=None, proximity=0.0, smoother=1.0, keep_edges=False, structure=None):
+    """Alias 2027.1's Fit Scan: S (its degrees and numbers of spans, or structure = (degree u, v, spans u, v); uniform
+    knots) sampled at 4 x degree places per span of the new surface and its borders; every sample moved along the
+    surface's normal (or `direction`) to the scan; the CVs by least squares with Alias' small weights on their
+    differences (x smoother). Returns (SurfT, samples used)."""
     from .curveedit import basis_matrix
-    du, dv = S[0], S[1]
 
     def spans(k, d):
         br = np.unique(np.round(np.asarray(k[d:-d], dtype=np.float64), 12))
         g = np.diff(br)
         return len(g), bool(g.max() - g.min() < 1e-9 * (br[-1] - br[0])) and len(k) == 2 * (d + 1) + len(g) - 1
-    (su, eu), (sv, ev) = spans(S[2], du), spans(S[3], dv)
-    if not (eu and ev) or S[7] is not None:
-        S = sc.surface_rebuild(S, du, dv, su, sv)
-    ku, kv, nu, nv = S[2], S[3], S[4], S[5]
+    (su, eu), (sv, ev) = spans(S[2], S[0]), spans(S[3], S[1])
+    want = tuple(structure) if structure else (S[0], S[1], su, sv)
+    F = S if eu and ev and S[7] is None and want == (S[0], S[1], su, sv) else sc.surface_rebuild(S, *want)
+    du, dv, ku, kv, nu, nv = F[:6]
 
     def places(k, d):
         br = np.unique(np.asarray(k[d:-d], dtype=np.float64))
         c = FITSCAN_SAMPLES * d
         return np.r_[br[0], np.concatenate([a + (b - a) * (np.arange(c) + 0.5) / c for a, b in zip(br, br[1:])]), br[-1]]
+
+    def on_original(t, k, d, k0, d0):       # the same place of S itself: Alias samples the picked surface, not the rebuilt one
+        return k0[d0] + (t - k[d]) / (k[-d - 1] - k[d]) * (k0[-d0 - 1] - k0[d0])
     us, vs = places(ku, du), places(kv, dv)
-    pts, nrm = sc.surface_eval(S, [(float(u), float(v)) for u in us for v in vs])
+    pts, nrm = sc.surface_eval(S, [(float(u), float(v)) for u in on_original(us, ku, du, S[2], S[0])
+                                   for v in on_original(vs, kv, dv, S[3], S[1])])
     P = np.asarray(pts, dtype=np.float64)
     if direction is None:
         N = np.asarray(nrm, dtype=np.float64)
@@ -1152,7 +1164,7 @@ def fit_scan_alias(sc, S, scan, direction=None, proximity=0.0, smoother=1.0, kee
     M = A.T @ A + smoother / (nu * nv) * cv_net_fairness(nu, nv, FITSCAN_D2, FITSCAN_D3)
     rhs = A.T @ T
     if keep_edges:
-        x0 = np.asarray(S[6], dtype=np.float64)
+        x0 = np.asarray(F[6], dtype=np.float64)
         fix = np.ones((nu, nv), bool)
         fix[1:-1, 1:-1] = False
         fi = fix.ravel()
@@ -1170,12 +1182,15 @@ def fitscan_compute(sc, S, meshes, o):
     d = tuple(o["direction"]) if o.get("direction") else None
     scan = scan_mesh_data(meshes)
     if scan is None:                            # a point cloud (not compared with Alias): its points to the surface
+        if o.get("structure"):
+            S = sc.surface_rebuild(S, *o["structure"])
         P = _points_over(sc, S, _scan_points(meshes, o.get("max_points", 4000)), o.get("proximity", 0.0), d)
         if len(P) < S[4] * S[5]:
             raise ValueError("too few scan points over the surface")
         F, dev = fit_surface_to_points(S, P, 1e-4 * o.get("smoother", 1.0), 2, o.get("keep_edges", False), d)
         return F, len(P), dev
-    F, used = fit_scan_alias(sc, S, scan, d, o.get("proximity", 0.0), o.get("smoother", 1.0), o.get("keep_edges", False))
+    F, used = fit_scan_alias(sc, S, scan, d, o.get("proximity", 0.0), o.get("smoother", 1.0), o.get("keep_edges", False),
+                             o.get("structure"))
     P = _points_over(sc, F, _scan_points(meshes, o.get("max_points", 4000)), o.get("proximity", 0.0), d)
     dev = 0.0
     if len(P):
@@ -1191,7 +1206,7 @@ def fitscan_build(spec, surfs):
     if not surfs or not meshes or any(m is None for m in meshes):
         raise ValueError("Fit Scan: an input is missing")
     S = surfs[0]
-    if not spec.get("match", True):
+    if not spec.get("match", True) and not spec.get("structure"):
         S = sc.surface_rebuild(S, *spec["degrees"], *spec["spans"])
     if spec.get("rule") == "ALIAS2027":         # (fits made before v0.420.0 keep their older rule)
         try:
@@ -1300,7 +1315,8 @@ class SURFCORE_OT_fit_scan(bpy.types.Operator):
         ("X", "X Axis", "Scan points fitted along the world X axis"),
         ("Y", "Y Axis", "Scan points fitted along the world Y axis"),
         ("Z", "Z Axis", "Scan points fitted along the world Z axis"),
-        ("WINDOW", "Window Normal", "Scan points fitted along the view direction; without a view: Surface Normal"),
+        ("WINDOW", "Window Normal", "Along the view direction of an orthographic view; in a perspective view along "
+                                    "the Z axis, as Alias; without a view: Surface Normal"),
         ("NORMAL", "Surface Normal", "Scan points fitted along the surface normal (their closest points; Alias' "
                                      "default: pref mo_fit_scan_direction 4, the fifth item of its list)")])
     deviation_check: BoolProperty(name="Deviation Check", default=False,
@@ -1342,14 +1358,16 @@ class SURFCORE_OT_fit_scan(bpy.types.Operator):
             row.prop(self, "update", toggle=True)
 
     def _direction(self, context):
-        """The projection direction (None: closest points); Window Normal: the view direction at the first run."""
+        """The projection direction (None: the surface's normals); Window Normal: the view direction at the first run, in a
+        perspective view the Z axis (Alias 2027.1 gives exactly Z Axis' result there)."""
         if self.projection in ("X", "Y", "Z"):
             return {"X": (1.0, 0.0, 0.0), "Y": (0.0, 1.0, 0.0), "Z": (0.0, 0.0, 1.0)}[self.projection]
         if self.projection == "WINDOW":
             rv3d = getattr(context, "region_data", None)
             if rv3d is not None and getattr(rv3d, "view_rotation", None) is not None and not any(self.sc_view):
                 from mathutils import Vector
-                self.sc_view = tuple(rv3d.view_rotation @ Vector((0.0, 0.0, -1.0)))
+                self.sc_view = ((0.0, 0.0, -1.0) if getattr(rv3d, "is_perspective", False)
+                                else tuple(rv3d.view_rotation @ Vector((0.0, 0.0, -1.0))))
             if any(self.sc_view):
                 return tuple(self.sc_view)
         return None
@@ -1401,11 +1419,11 @@ class SURFCORE_OT_fit_scan(bpy.types.Operator):
                                   "scan, its corners, and the mesh)")
             return {'CANCELLED'}
         S = surface_tuple(surfs[0], world=True)
-        if not self.match_surface and not from_corners:
-            S = sc.surface_rebuild(S, self.u_degree, self.v_degree, self.u_spans, self.v_spans)
+        explicit = not self.match_surface and not from_corners
         d = self._direction(context)
         opts = {"rule": "ALIAS2027", "direction": list(d) if d is not None else None, "proximity": self.proximity,
-                "smoother": self.smoother, "keep_edges": self.keep_edges, "max_points": self.max_points}
+                "smoother": self.smoother, "keep_edges": self.keep_edges, "max_points": self.max_points,
+                "structure": [self.u_degree, self.v_degree, self.u_spans, self.v_spans] if explicit else None}
         try:
             F, used, dev = fitscan_compute(sc, S, meshes, opts)
         except ValueError as e:

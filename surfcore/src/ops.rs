@@ -300,30 +300,33 @@ fn extend_by_param(c: &NurbsCurve, dt: f64) -> Result<NurbsCurve, Error> {
     let p = c.degree;
     let (bez, k0, k1) = last_span_bezier(c)?;
     let new_end = 1.0 + dt;
-    // homogeneous Bezier control points of the last span, evaluated by de Casteljau beyond 1
-    let hw: Vec<(Vec3, f64)> = (0..bez.points.len()).map(|i| (bez.points[i] * bez.weight(i), bez.weight(i))).collect();
+    if let Some(w) = &c.weights {
+        // rational: the homogeneous curve (w x, w y, w z, w) is a polynomial one; its two halves are continued
+        // exactly on the same knots (a refit without weights left a cylinder by millimetres)
+        let part = |pts: Vec<Vec3>| NurbsCurve::new(p, c.knots.clone(), pts, None).and_then(|h| extend_by_param(&h, dt));
+        let ph = part((0..c.points.len()).map(|i| c.points[i] * w[i]).collect())?;
+        let wh: Vec<f64> = part(w.iter().map(|&x| Vec3::new(x, 0.0, 0.0)).collect())?.points.iter().map(|q| q.x).collect();
+        let most = wh.iter().fold(0.0f64, |m, x| m.max(x.abs()));
+        if wh.iter().any(|&x| x <= 1e-6 * most) {
+            return Err(Error::Invalid("a rational (circular) shape cannot be extended this far".into()));
+        }
+        let pts = ph.points.iter().zip(&wh).map(|(&q, &x)| q / x).collect();
+        return NurbsCurve::new(p, ph.knots.clone(), pts, Some(wh));
+    }
+    // Bezier control points of the last span, evaluated by de Casteljau beyond 1
     let eval = |u: f64| -> Vec3 {
         if u <= k0 + 1e-15 {
             return c.point(u);
         }
         let t = (u - k0) / (k1 - k0);
-        let mut q = hw.clone();
+        let mut q = bez.points.clone();
         for r in 1..q.len() {
             for i in 0..q.len() - r {
-                q[i] = (q[i].0 * (1.0 - t) + q[i + 1].0 * t, q[i].1 * (1.0 - t) + q[i + 1].1 * t);
+                q[i] = q[i] * (1.0 - t) + q[i + 1] * t;
             }
         }
-        q[0].0 / q[0].1
+        q[0]
     };
-    if c.weights.is_some() {
-        // rational: sample and refit with the same structure plus the stretched end
-        let n = 200;
-        let pts: Vec<Vec3> = (0..=n).map(|k| eval(new_end * k as f64 / n as f64)).collect();
-        let t: Vec<f64> = (0..=n).map(|k| k as f64 / n as f64).collect();
-        let spans = c.span_count() + 1;
-        let _ = c;
-        return fit_curve(&pts, p, spans, Some(&t));
-    }
     let mut knots = c.knots.clone();
     let m = knots.len();
     for k in knots[m - p - 1..].iter_mut() {
@@ -1095,6 +1098,7 @@ pub fn intersect_surfaces(a: &NurbsSurface, b: &NurbsSurface, steps: usize) -> V
         }
     }
     // refine every point onto both surfaces (alternating projections)
+    let (ca, cb) = (closed_directions(a), closed_directions(b));
     let mut out = Vec::new();
     for ch in chains {
         let mut pts = Vec::new();
@@ -1104,8 +1108,8 @@ pub fn intersect_surfaces(a: &NurbsSurface, b: &NurbsSurface, steps: usize) -> V
             let mut q = p;
             let (mut ua, mut ub);
             for it in 0..30 {
-                ua = project_uv(a, q, ga);
-                ub = project_uv(b, q, gb);
+                ua = project_wrap(a, q, ga, ca);
+                ub = project_wrap(b, q, gb, cb);
                 if it == 0 {
                     // the previous point's (u, v) can mislead the projection (after a pole, where u
                     // is arbitrary, or across a seam): when it lands far from the point (more than
@@ -1147,8 +1151,8 @@ pub fn intersect_surfaces(a: &NurbsSurface, b: &NurbsSurface, steps: usize) -> V
                     break;
                 }
             }
-            ua = project_uv(a, q, ga);
-            ub = project_uv(b, q, gb);
+            ua = project_wrap(a, q, ga, ca);
+            ub = project_wrap(b, q, gb, cb);
             ga = Some(ua);
             gb = Some(ub);
             pts.push((q, ua, ub));
@@ -1203,10 +1207,156 @@ fn tri_tri(t1: &[Vec3; 3], t2: &[Vec3; 3]) -> Option<(Vec3, Vec3)> {
     Some((p_lo, p_hi))
 }
 
+/// In which directions (u, v) a surface is closed: its two ends are the same curve (a pipe, a ring).
+pub fn closed_directions(s: &NurbsSurface) -> (bool, bool) {
+    let ((u0, u1), (v0, v1)) = (s.domain_u(), s.domain_v());
+    let size = s.points.iter().fold(0.0f64, |m, x| m.max(x.distance(s.points[0])));
+    let same = |p: &dyn Fn(f64) -> (Vec3, Vec3)| {
+        (0..=8).all(|k| { let (x, y) = p(k as f64 / 8.0); x.distance(y) <= 1e-7 * size })
+            && (1..8).any(|k| { let (x, y) = (p(0.0).0, p(k as f64 / 8.0).0); x.distance(y) > 1e-3 * size })
+    };
+    (same(&|t| { let v = v0 + (v1 - v0) * t; (s.point(u0, v), s.point(u1, v)) }),
+     same(&|t| { let u = u0 + (u1 - u0) * t; (s.point(u, v0), s.point(u, v1)) }))
+}
+
+/// [`project_uv`] on a surface closed in the directions `closed` ([`closed_directions`]): a search that stops at the
+/// seam goes on from its other side (from the last point of a curve that crosses the seam it stayed there).
+pub(crate) fn project_wrap(s: &NurbsSurface, p: Vec3, guess: Option<(f64, f64)>, closed: (bool, bool)) -> (f64, f64) {
+    let mut best = project_uv(s, p, guess);
+    if !closed.0 && !closed.1 {
+        return best;
+    }
+    let ((u0, u1), (v0, v1)) = (s.domain_u(), s.domain_v());
+    for along_u in [true, false] {
+        if !(if along_u { closed.0 } else { closed.1 }) {
+            continue;
+        }
+        let (t, lo, hi) = if along_u { (best.0, u0, u1) } else { (best.1, v0, v1) };
+        if t != lo && t != hi {
+            continue;
+        }
+        let other = if t == lo { hi } else { lo };
+        let w = project_uv(s, p, Some(if along_u { (other, best.1) } else { (best.0, other) }));
+        if s.point(w.0, w.1).distance(p) < s.point(best.0, best.1).distance(p) * (1.0 - 1e-12) {
+            best = w;
+        }
+    }
+    best
+}
+
+/// A (u, v) line on a closed surface that starts or ends on the seam: its end points take the side of the seam the
+/// line comes from (both sides are the same point in space).
+pub(crate) fn seam_ends(s: &NurbsSurface, uv: &mut [(f64, f64)], closed: (bool, bool)) {
+    let n = uv.len();
+    if n < 3 {
+        return;
+    }
+    let ((u0, u1), (v0, v1)) = (s.domain_u(), s.domain_v());
+    for (e, i) in [(0, 1), (n - 1, n - 2)] {
+        if closed.0 && (uv[e].0 - uv[i].0).abs() > 0.5 * (u1 - u0) {
+            uv[e].0 = if uv[i].0 - u0 < u1 - uv[i].0 { u0 } else { u1 };
+        }
+        if closed.1 && (uv[e].1 - uv[i].1).abs() > 0.5 * (v1 - v0) {
+            uv[e].1 = if uv[i].1 - v0 < v1 - uv[i].1 { v0 } else { v1 };
+        }
+    }
+}
+
+/// The distinct knots of a domain, its ends included.
+fn span_ends(knots: &[f64], deg: usize) -> Vec<f64> {
+    let mut out = knots[deg..knots.len() - deg].to_vec();
+    out.dedup();
+    out
+}
+
+/// The closest point looked for span by span, each on its own, where the CVs come nearer than dist: the search over the
+/// whole surface stops at an edge (knots repeated degree times) and can start on the wrong side of a thin shape (a
+/// bevelled profile: one point in thirty came out up to 8 mm off). None: nothing nearer.
+fn closest_on_parts(s: &NurbsSurface, p: Vec3, mut dist: f64) -> Option<(f64, f64, f64)> {
+    let (cu, cv) = (span_ends(&s.knots_u, s.degree_u), span_ends(&s.knots_v, s.degree_v));
+    // the CVs a part depends on, along one direction
+    let range = |knots: &[f64], deg: usize, n: usize, a: f64, b: f64| {
+        let first = knots.iter().rposition(|&x| x <= a).unwrap_or(deg).max(deg) - deg;
+        let last = knots.iter().position(|&x| x >= b).unwrap_or(n).saturating_sub(1).min(n - 1);
+        (first.min(last), last)
+    };
+    let mut parts: Vec<(f64, (f64, f64), (f64, f64))> = Vec::new();
+    for a in cu.windows(2) {
+        let (i0, i1) = range(&s.knots_u, s.degree_u, s.count_u, a[0], a[1]);
+        for c in cv.windows(2) {
+            let (j0, j1) = range(&s.knots_v, s.degree_v, s.count_v, c[0], c[1]);
+            let (mut lo, mut hi) = (Vec3::new(f64::MAX, f64::MAX, f64::MAX), Vec3::new(f64::MIN, f64::MIN, f64::MIN));
+            for i in i0..=i1 {
+                for q in &s.points[i * s.count_v + j0..=i * s.count_v + j1] {
+                    lo = Vec3::new(lo.x.min(q.x), lo.y.min(q.y), lo.z.min(q.z));
+                    hi = Vec3::new(hi.x.max(q.x), hi.y.max(q.y), hi.z.max(q.z));
+                }
+            }
+            let out = |x: f64, a: f64, b: f64| (a - x).max(x - b).max(0.0);
+            let d = Vec3::new(out(p.x, lo.x, hi.x), out(p.y, lo.y, hi.y), out(p.z, lo.z, hi.z)).norm();
+            if d < dist {
+                parts.push((d, (a[0], a[1]), (c[0], c[1])));
+            }
+        }
+    }
+    parts.sort_by(|x, y| x.0.total_cmp(&y.0));
+    let mut found = None;
+    for (d, (a, b), (c, e)) in parts {
+        if d >= dist {
+            break;
+        }
+        // just inside: the derivatives at the far end are those of this part
+        let within = |a: f64, b: f64, end: f64| if b < end { b - 1e-13 * (b - a) } else { b };
+        let (b, e) = (within(a, b, cu[cu.len() - 1]), within(c, e, cv[cv.len() - 1]));
+        let mut best = (f64::MAX, a, c);
+        for i in 0..=6 {
+            for j in 0..=6 {
+                let (u, v) = (a + (b - a) * i as f64 / 6.0, c + (e - c) * j as f64 / 6.0);
+                let x = s.point(u, v).distance(p);
+                if x < best.0 {
+                    best = (x, u, v);
+                }
+            }
+        }
+        let (u, v) = crate::iges_read::project_down_in(s, p, (best.1, best.2), (a, b), (c, e));
+        let x = s.point(u, v).distance(p);
+        if x < dist * (1.0 - 1e-9) {
+            dist = x;
+            found = Some((u, v, x));
+        }
+    }
+    found
+}
+
 /// Closest point on a surface: (u, v, distance).
 pub fn surface_closest(s: &NurbsSurface, p: Vec3) -> (f64, f64, f64) {
-    let (u, v) = project_uv(s, p, None);
-    (u, v, s.point(u, v).distance(p))
+    let (mut u, mut v) = project_uv(s, p, None);
+    let mut dist = s.point(u, v).distance(p);
+    let ((u0, u1), (v0, v1)) = (s.domain_u(), s.domain_v());
+    let size = s.points.iter().fold(0.0f64, |m, x| m.max(x.distance(s.points[0])));
+    if dist > 1e-9 * size {
+        if let Some(w) = closest_on_parts(s, p, dist) {
+            (u, v, dist) = w;
+        }
+    }
+    // a closed surface: a search that stopped at the seam goes on from its other side
+    for along_u in [true, false] {
+        let (t, lo, hi) = if along_u { (u, u0, u1) } else { (v, v0, v1) };
+        if t != lo && t != hi {
+            continue;
+        }
+        let other = if t == lo { hi } else { lo };
+        let g = if along_u { (other, v) } else { (u, other) };
+        let size = s.points.iter().fold(0.0f64, |m, x| m.max(x.distance(s.points[0])));
+        if s.point(g.0, g.1).distance(s.point(u, v)) <= 1e-9 * size {
+            let w = project_uv(s, p, Some(g));
+            let d = s.point(w.0, w.1).distance(p);
+            if d < dist * (1.0 - 1e-12) {
+                (u, v, dist) = (w.0, w.1, d);
+            }
+        }
+    }
+    (u, v, dist)
 }
 
 /// Insert a knot (normalized parameter t) along u or v; shape kept.

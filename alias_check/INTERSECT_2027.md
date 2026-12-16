@@ -1,0 +1,35 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+# Surface Edit > Intersect, Alias 2027.1 (2026-12-16)
+
+The tool: "Select surface(s) to intersect, then press Go.", Go, "Select intersecting surface or construction plane."; each
+surface clicked then is intersected at once. The stored options were used as found (On Both Surfaces: every run gave one curve
+on each surface). Five pairs, read over the API; raw data in intersect_2027.json (surfaces, degrees, knots, uv CVs).
+
+| pair | surfaces | degree | spans (CVs) on a / b |
+|---|---|---|---|
+| i0 | two planes | 1 | 2 (3) / 2 (3) |
+| i1 | plane, cubic 1 x 1 span | 3 | 7 pieces (22) / the same curve data |
+| i2 | plane, cubic 2 x 2 spans | 3 | 11 pieces (34) / 11, the same joints, other knots |
+| i3 | cubic 1 x 1, cubic 2 x 2 | 3 | 9 pieces (28) / 9, the same joints, other knots |
+| i4 | plane, degree 5, 1 x 1 | 3 | 10 pieces (31) / the same curve data |
+
+Structure (the curve lives in (u, v) only; no curve in space):
+- Cubic pieces, all inner knots triple. The joints lie on both surfaces within 2e-6 mm and the first and last one exactly on the
+  surface edge; between the joints the curve is up to 0.0044 mm off the other surface.
+- Joints: where the curve crosses a knot line of either surface (i2, i3), in i0 and i1 also at v = 0.501 (a start line of the
+  search, it seems; not in i4), and between those the stretch is halved again and again so that both halves have equal chords
+  (within 1e-4 mm in the pairs where the order of the halving is visible).
+- The tangents are continuous; within a stretch also the first derivative (the knot spacing is chosen for it), at a stretch's
+  ends not. The whole knot range is about the length in cm.
+Open: when a piece is halved (its best cubic's error does not decide it: 0.0056 mm was kept, less than 0.0001 mm was halved), and
+the tangent lengths: 0.07 to 1.34 of the chord, without visible rule where the curve is almost straight. So Alias' CVs and knots
+can't be reproduced; the start direction of the curve (no rule seen) neither.
+
+Surfcore against these: distance of the uv line that trims follow to Alias' joints, mm, before -> now:
+i1 0.0031 -> 0.0007, i2 0.0038 -> 0.0006, i3 0.0180 -> 0.0002, i4 0.0087 -> 0.0006. Ends: up to 0.018 mm short of the edge (i3) ->
+on it (below 1e-5). Off the other surface between the points: up to 0.016 -> 0.0005 (Alias 0.0044). Two planes: a cubic with 6
+spans (in the right place) -> a line of degree 1 with one span (Alias: 2 spans, the extra joint at v = 0.501).
+Different on purpose: Surfcore's curve on surface also shows a curve in space, a cubic with the fewest even spans within the
+position tolerance (i1 to i4: 7, 14, 12, 32 spans; within 0.009 mm of Alias' curve).
+Not measured: closed intersections, several branches, trimmed surfaces, the construction plane, Trim Surface's own Intersect
+(Surfcore's still uses the unrefined line).

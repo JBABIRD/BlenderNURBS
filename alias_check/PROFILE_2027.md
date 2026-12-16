@@ -42,7 +42,7 @@ plane: by the change of the tangent's angle). Paths of several spans (4, 5): the
 sections at the path's Greville points (exact, 0.0 mm; this is Surfcore's surface_rail1). One-span paths (1-3):
 not that interpolation (0.26 / 1.06 / 0.08 mm off); a least-squares fit of the sections at 6 even steps of the
 parameter (0, 0.2 .. 1) with the end rows kept comes within 0.0019 / 0.0052 / 0.0002 mm. Tried without a better
-match: 4 .. 29 samples, arc-length and chord samples, Chebyshev and mid-point samples, interpolation at any
+match (until v0.422.0, see "How Alias adds the spans": the end sections are weighted 10, not kept; then it is exact): 4 .. 29 samples, arc-length and chord samples, Chebyshev and mid-point samples, interpolation at any
 symmetric pair, refinement + interpolation + Alias' knot removal or L2 back to one span, a degree-5 interpolation
 reduced to 3, end-derivative (Hermite) rows. Alias' surfaces lie 0.14 .. 5.6 mm from the exact sweep; Surfcore
 follows Alias, not the exact sweep.
@@ -95,11 +95,11 @@ Explicit control on shows (Length) U degree 5, (Section) V degree 5, Maximum spa
   even steps of the path's parameter, end sections kept: U 5 (8 steps) within 0.00023 mm, U 7 (10 steps) within
   7e-6 mm (other step counts 0.15 .. 0.68 mm off). The non-explicit one-span rule (6 steps for degree 3) is the same.
 - Maximum spans 2 / 3 / 4 (U 3): breaks 0.324898 / 0.313504 0.324898 / 0.313504 0.324898 0.397295: not halving,
-  uneven and close together like Curve Offset's splits (OFFSET_2027.md, rule not found).
+  uneven and close together like Curve Offset's splits: the rule of "How Alias adds the spans".
 
 Surfcore v0.240.0: Explicit control with these options (surftools._profile_explicit): the profile's degree changed as
 above (one-span profiles; several spans: curve_change_degree), the U degree + 3 section fit; more spans by halving
-within the position tolerance (Alias' breaks not reproduced). Not compared: several path or profile curves, a
+within the position tolerance (until v0.422.0; now Alias' breaks). Not compared: several path or profile curves, a
 profile away from the path's start with Explicit control, rational inputs (they keep the non-explicit build).
 
 ## Modify range (Alias 2027.1, 2026-12-14)
@@ -133,8 +133,8 @@ the path's knots). Rows (profile CVs 0 and 1, x z; CVs 2 and 3 mirror them in y)
 (20.981611, 3.808292) (25.336701, 12.809613); (27.959518, 3.756255) (32.879016, 12.466206); (37.893022, 3.42775)
 (43.388052, 11.783949); (48.579786, 2.223251) (54.097123, 10.581365); (63.519435, 1.591813) (68.165136, 10.425993);
 (70.139655, 1.879885) (73.978667, 11.304555); (75, 3.5) (76.674147, 13.358866).
-The end rows equal the default build's (the profile and the profile turned at the path's end). The knot rule is
-not found. Option restored (Rebuild off); objects deleted.
+The end rows equal the default build's (the profile and the profile turned at the path's end). The knot rule: see
+"How Alias adds the spans". Option restored (Rebuild off); objects deleted.
 
 ## Profile Orientation Slide to Target, a curve target (Alias 2027.1, 2026-12-15)
 Alias' help (Profile Sweep): "The profile slides along an attached surface until it touches the selected Profile
@@ -283,8 +283,56 @@ Greville points as before: every CV within 0.00009 mm. On a flat rail both frame
 ## Rebuild (Alias 2027.1, 2026-12-16)
 The same part: Alias keeps the rail's knots and adds 0.976462, 1.128608, 1.801692; the surface is the exact sweep
 interpolated at the Greville points of those knots (0.00009 mm), yet up to 0.98 mm away from the exact sweep between
-them. How Alias chooses the knots is not known. Surfcore halves the spans until the surface is within the position
-tolerance.
+them (measured with the tolerance at 0.1 mm). 1.801692 follows from the rule below (1.80166 computed) when the
+highest peak, which lies on the profile's end, is passed over for the highest one inside; the other two are not explained.
+Surfcore v0.422.0 adds 4 breaks there (one at 1.80098), halving added 8.
+
+## How Alias adds the spans (Alias 2027.1, 2026-12-16; data profile_rebuild_2027.json)
+Measured over the API with history: path and profile scaled step by step at a tolerance of 0.1 mm, the knots read at
+every scale (7 pairs of path and profile, 225 builds, up to 13 spans). A break once found stays at its place at every larger
+scale, so each step adds breaks to the ones before.
+- **One span**: degree + 3 even sections, least squares of all CVs with the two end sections weighted 10, the end rows then
+  put on the exact ends (the same fit as Curve Offset's). Path 2: 0.0050 mm before, now below 1e-5; Explicit U 5 and U 7:
+  5e-7 mm.
+- **More spans**: the exact sections interpolated at the Greville points of the knots.
+- **A new break**: where the surface is farthest from the exact sweep (nearest distance, over the profile too), one at a time,
+  placed so that a Greville point comes to that place (break = degree x u - the neighbouring knots, as in OFFSET_2027.md).
+  Explicit control with Maximum spans does the same and stops at that number.
+- **The tolerance** is compared with that distance, not with the gap at equal parameters: Alias' recorded Rebuild
+  at 0.01 mm is 0.0077 mm away from the exact sweep, at equal parameters 0.0134 mm.
+
+Surfcore v0.422.0 (surftools._refined_sections) against the 225 builds: the same number of spans in 187 (halving, before: 92),
+every break within 0.0002 of the path in 87, 33 of them without any inner break (before: 17, none with inner breaks). Path C
+agrees throughout, up to 7 spans. Peaks inside the profile go before those on its ends: that rests on one part, the rail
+curved in space; without it the flat series gives 189 instead of 187, the space rail 6 added breaks instead of 4 (Alias 3).
+
+Not found: **whether Alias goes to the peak or stays on its sample.** With Alias' own breaks put in one after the other, the
+symmetric profile's breaks come 18 times from the peak (within 0.00005, once 0.0003) and 7 times from the sample itself
+(u = k / 30 of the path: 0.9, 0.3667, 0.5, 0.8667, 0.7, 0.4, 0.3), up to 0.015 from the peak; 5 more fit neither (another
+peak or another order). Neither the distance to the peak, the gain, the sign,
+the curvature nor the side tells the two apart; a damped step does not either. Surfcore always takes the peak (on the
+profile's end the sample); a later break then differs by up to 0.04 (in a few cases the order changes too). Also open: the
+order of breaks from about the 7th on, and peaks on the profile's end on a path curved in space. Surfcore keeps
+breaks 0.005 of the path apart; that is its own choice (Alias: 0.0007 once).
+### Peak or sample, measured (2026-12-16, data profile_first_break_2027.json)
+267 builds over the API, the first break only (its starting surface is known exactly), paths morphed into one another in small
+steps. The mechanism, not the whole rule:
+- Alias iterates from the sample towards the peak and **stops when the cosine between the distance vector and the tangent is
+  at most 1e-6** (largest value at the end 1.04e-6; a sample that meets it already is not moved).
+- The iteration is linear: every step leaves the same share q of the way to the peak, smoothly changing with the shape. Near
+  the sample it reads off directly: q = 0.70 (path B-C at l 0.2), 0.56 .. 0.39 (D-B, l 0.755 .. 0.805), -0.04 (D-A, 0.091),
+  -0.47 (D-A, 0.595). A true Newton step would leave nothing, so Alias' second derivative is off by a little (3e-7 to 7e-5 of
+  a^2, but the peak's own curvature is that small too).
+- On D-A the share reaches -1 at l = 0.038: the iteration no longer converges, and from there on Alias uses the sample. Just
+  above it (0.0388, 0.04) it ends part of the way, as after a fixed number of steps.
+- On D-B it falls back to the sample at l = 0.8056 although q is 0.39 there: a second reason, not found (the peak is then 0.0033 from
+  the sample, a tenth of a sample step; elsewhere peaks 0.012 away are reached).
+
+Not found: the wrong term, and with it when the iteration fails. Tried: Levenberg-Marquardt in four forms (start 1e-2 .. 1e-8,
+factors 2 .. 10): 4 of 21 cases; the sweep's second derivative from finite differences (its 3rd to 6th derivatives, up to
+three together): 47 .. 99 % off. Nothing was built from this: Surfcore goes to the peak. For Curve Offset the same mechanism would
+explain why a Newton step of 0.42 of a sample is followed twice and 0.393 and 0.406 are not (the share, not the length of the
+step, decides); this is a guess, not checked.
 
 ## The manipulators (Alias 2027.1, 2026-12-16)
 Same rail, after Build. The first click on the rail only frees the new surface, the next one places a manipulator:

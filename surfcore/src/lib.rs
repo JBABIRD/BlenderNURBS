@@ -23,6 +23,7 @@ mod blend_forms;
 mod blend_forms_deg;
 pub mod continuity;
 pub mod curve;
+pub mod curve_passes;
 pub mod diagnose;
 pub mod degree;
 pub mod fit;

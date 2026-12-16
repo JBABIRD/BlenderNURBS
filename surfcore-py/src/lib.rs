@@ -504,9 +504,9 @@ fn surface_eval(surface: SurfT, uvs: Vec<(f64, f64)>) -> PyResult<(Vec<P3>, Vec<
     let mut pts = Vec::with_capacity(uvs.len());
     let mut nrm = Vec::with_capacity(uvs.len());
     for (u, v) in uvs {
-        let d = s.derivatives(u, v, 1);
-        pts.push(d[0][0].to_array());
-        nrm.push(d[1][0].cross(d[0][1]).normalized(1e-300).unwrap_or(Vec3::ZERO).to_array());
+        let (p, n) = s.point_normal(u, v);
+        pts.push(p.to_array());
+        nrm.push(n.to_array());
     }
     Ok((pts, nrm))
 }
@@ -1026,6 +1026,27 @@ fn curve_curve_closest(a: CurveT, b: CurveT) -> PyResult<(f64, f64, f64)> {
     Ok(surfcore::diagnose::curve_curve_closest(&to_curve(a)?, &to_curve(b)?))
 }
 
+/// Alias' curve fitter's loop (curvefit.py): `passes` free least-squares fits with `newton` closest-point steps between
+/// them. starts / coef: the basis functions' polynomials per span; q: samples; p: their parameters. None: singular.
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+fn curve_free_passes(
+    py: Python<'_>,
+    degree: usize,
+    n: usize,
+    starts: Vec<f64>,
+    coef: Vec<f64>,
+    q: Vec<P3>,
+    p: Vec<f64>,
+    passes: usize,
+    newton: usize,
+) -> PyResult<Option<Vec<P3>>> {
+    let q: Vec<Vec3> = q.into_iter().map(Vec3::from_array).collect();
+    let basis = surfcore::curve_passes::PolyBasis { degree, n, starts: &starts, coef: &coef };
+    let r = py.detach(|| surfcore::curve_passes::free_passes(&basis, &q, &p, passes, newton)).map_err(err)?;
+    Ok(r.map(|f| f.iter().map(|c| c.to_array()).collect()))
+}
+
 #[pymodule]
 fn surfcore_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(version, m)?)?;
@@ -1111,5 +1132,6 @@ fn surfcore_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(edge_match, m)?)?;
     m.add_function(wrap_pyfunction!(section_curvature, m)?)?;
     m.add_function(wrap_pyfunction!(curve_curve_closest, m)?)?;
+    m.add_function(wrap_pyfunction!(curve_free_passes, m)?)?;
     Ok(())
 }

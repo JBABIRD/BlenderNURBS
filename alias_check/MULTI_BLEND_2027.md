@@ -69,9 +69,31 @@ Three parts: three sides with flat surroundings, three sides and five sides with
   the first harmonic of (2 M + s d) / (2 - s) over the sides.
 - Degree of the patches: G1 seams 4; G2 seams 7 (three sides) or 6 (five); Inner Curvature with G1 seams 5; Edge
   Continuity G2 keeps the degree. The seams themselves are degree 5. Not found: the seams' second derivative at the sides.
-- Cross Variation lifts the star from 299.70 to 303.80, a bulge of 4 mm in the fill. Not built on purpose.
+- Cross Variation lifts the star from 299.70 to 303.80, a bulge of 4 mm in the fill (its rule: last section).
 - Alias' own accuracy: seams 0.047 degree, borders 0.008 (clean part), 0.94 degree where the surroundings disagree at the
   corners (up to 0.6 degree in the five-sided part).
 Surfcore v0.419.0: the star point exact; the rest of each patch comes from its own solver (tangent and curvature
 conditions, then fairness): within 0.07 mm of Alias on the clean three-sided part, 0.7 to 0.9 mm on the 500 mm five-sided
 one with the disagreeing corners; seams within 0.006 degree.
+
+## Cross Variation and the seams with G2 (2026-12-16, later session)
+
+Nets in multi_blend_cross_2027.json (three sides as above; five sides with the corners at radii 300, 260, 320, 280, 250 mm, every 72
+degrees from 17, the same curved surroundings). Seam Continuity G2:
+
+- Cross Variation swaps a factor: without it the seams' directions at the sides have their part ACROSS the side divided by
+  2 sin^2(180 / n), with it their part ALONG the side instead. Star point and all seam tangents follow from the known
+  formulas: star (-20, -13.33333, 303.79585) for three sides, (-7.57983, 4.79942, 293.47948) for five, both exact to
+  0.00001 mm. Higher on three sides, no change on four (the factor is 1), lower on five.
+- With G1 seams it hardly does anything (star 299.6892 -> 299.7037, CVs up to about 0.5 mm); with Inner Curvature not measured.
+- The seams are degree 5 curves. Second derivative at the side: that of the surrounding surface in the seam's
+  direction (exact on one side of each part, up to 5 mm off on the others, 0.2 mm in a CV; those deviations are not explained).
+  At the star point: from the second derivatives of the cubics with the same ends the parts that turn 0 and 2 times once
+  around it (exact for three and five sides); the part that turns once is -0.17082 x that of the tangents for five sides,
+  which is -c (1 - 2 c) / (1 - c) with c = cos 72 degrees. For six and more sides this formula is a guess.
+- Not found: the cross derivatives along the sides and seams. In the surrounding surface's directions they are polynomials:
+  without Cross Variation the part across the side is linear, with it a quartic.
+
+Surfcore: star point exact, the seams within 0.06 mm, the patches' insides its own solution: largest / mean distance to
+Alias' patches without Cross Variation 0.11 / 0.017 mm (three sides) and 0.14 / 0.022 (five; 0.31 / 0.062 before the seam rule), with
+it 1.74 / 0.32 and 0.84 / 0.11 mm on parts about 500 mm wide. Leaving the option out would be 4.1 and 6.4 mm off at the star point.

@@ -123,6 +123,24 @@ bumps. The result is linear in the heights, so the sample places can be read fro
   to about 7e-7 of the parameter).
 - Open: five short remnants (15 % of a span and less, one of 33 %): 0.008 to 0.02 mm, and 0.02 to 1.4 mm under a 10 mm bump for
   remnants of 15 to 2 % of a one-span curve.
-- Curve Fit: not found yet. Its results are mirror symmetric and close to the smallest distances, not at them.
 
 Surfcore v0.420.0: `surfedit.project_match_original`.
+
+## Rule found (2026-12-16): Curve Fit is Fit Curve's fitter
+
+Over the API (AlToolProject, Curve3D, CurveFit); the UI result recorded above (2 spans) equals the API's to 1e-5 mm.
+The fitter's rule: FIT_CURVE_2027.md. Its 25 samples are uniform in the parameter of the intermediate curve on surface,
+and the result's end knot is that curve's end knot (cm).
+- The curve on surface consists of cubic pieces (a straight projection onto a strip: degree 1, 3 points with the
+  middle one at parameter 0.501). Its knots are not arc lengths: they make the pieces meet with equal derivatives
+  (ratio 1.0000 at 70 of 87 joints; the others differ by 0.3 to 36 %). The total
+  is near the length of the pieces' control polygons, above the arc length (by 0.1 to 0.8 %); not found exactly,
+  nor where the pieces break.
+- With Alias' own curve on surface as the source the fitter gives Alias' CVs to 1e-5 mm in 3D (bicubic surface,
+  cubic 2 spans and degree 4; a plane: degrees 3, 4, 5). With true arc lengths, as built
+  (`curveedit.project_curve_fit`), the same cases are 0.01 to 0.2 mm off (one: 4.0); poor fits (1 span on a
+  curve with several bends) can differ by more, see the open points there.
+Data: project_curve_fit_2027.json (planar sources, where arc length is good enough), project_curve_fit_3d_2027.json
+(curves on surface with knots and CVs, and the fits).
+
+Surfcore v0.422.0: Project > Curve Fit uses `curveedit.project_curve_fit`.

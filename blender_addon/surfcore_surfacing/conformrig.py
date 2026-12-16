@@ -15,12 +15,13 @@ NURBS Control; its defaults are not known, here 3 and 4), then refitted as Alias
 the Greville parameters conformed and interpolated (rational targets: their CVs conformed). Not built: Mesh Output, Change Contact
 Point's manipulator, a curve or point as destination, live history. The mapping:
 
-    a target point at (x, y) from the contact point on the reference plane and at height z over it goes to the end of
-    the geodesic leaving the destination's contact point in the direction of (x, y) (the destination's U direction is
-    the targets' X) with the length |(x, y)| (geodesic polar coordinates: distances from the contact point and the
-    angles there are kept), then z along the (blended) normal; a geodesic reaching the destination's edge goes on along
-    its tangent there. The geodesics are integrated with RK4 on the geodesic equation (Christoffel symbols from the
-    exact second derivatives, rational surfaces too): on a cylinder within 1e-5 mm of the unrolled plane.
+    the whole destination is flattened by a least-squares conformal map (free boundary) and scaled to keep its area; the
+    targets' plane lies on that flat, their contact point on the destination's contact point, their X along the flat's
+    long direction (towards the world's +X); every target point goes to the place of the surface under it there, then
+    by its height along the (blended) normal; past the destination's edge it goes on in the tangent plane of the nearest
+    place of the edge. On a developable surface this keeps lengths; on a doubly curved one the targets grow or shrink a
+    little (a dome: larger at its middle), as in Alias 2027.1 (alias_check/CONFORM_RIG_2027.md: within 0.006 mm on
+    symmetric destinations, up to some tenths of a mm on lopsided ones).
 """
 import math
 
@@ -28,7 +29,7 @@ import bpy
 import numpy as np
 from bpy.props import BoolProperty, FloatProperty, IntProperty
 
-STEPS = 32
+CELLS = 48                    # the grid the destination is flattened on (Alias' results: 48 .. 100 alike)
 
 
 def _domain(S):
@@ -57,122 +58,201 @@ def _frame(sc, S, u, v, du_, dv_):
     return P[:m], n, Su, Sv
 
 
-def _solve_uv(Su, Sv, d):
-    """(du, dv) with Su du + Sv dv nearest d (least squares, per row)."""
-    a11, a12, a22 = (Su * Su).sum(1), (Su * Sv).sum(1), (Sv * Sv).sum(1)
-    b1, b2 = (Su * d).sum(1), (Sv * d).sum(1)
-    det = a11 * a22 - a12 * a12
-    det = np.where(np.abs(det) > 1e-300, det, 1e-300)
-    return (a22 * b1 - a12 * b2) / det, (a11 * b2 - a12 * b1) / det
+def _flatten(P):
+    """The grid of points P (n + 1, m + 1, 3) flattened (n + 1, m + 1 complex): least-squares conformal map, free
+    boundary, cells cut along (i, j) - (i + 1, j + 1), the corners (0, m) and (n, 0) pinned; scaled to the grid's area.
+    A block-tridiagonal elimination, one row of the grid a block. With the triangles' corners (ti, tj)."""
+    n, m = P.shape[0], P.shape[1]
+    I, J = (a.ravel() for a in np.meshgrid(np.arange(n - 1), np.arange(m - 1), indexing="ij"))
+    ti = np.vstack([np.c_[I, I + 1, I + 1], np.c_[I, I + 1, I]])
+    tj = np.vstack([np.c_[J, J, J + 1], np.c_[J, J + 1, J + 1]])
+    X = P[ti, tj]
+    e1, e2 = X[:, 1] - X[:, 0], X[:, 2] - X[:, 0]
+    L, A2 = np.linalg.norm(e1, axis=1), np.linalg.norm(np.cross(e1, e2), axis=1)
+    ok = (A2 > 1e-12 * A2.max()) & (L > 0)                  # a pole's triangles without area are left out
+    if not ok.any():
+        raise ValueError("the destination has no area")
+    a, b, e1, e2, L, A2 = ti[ok], tj[ok], e1[ok], e2[ok], L[ok], A2[ok]
+    z = np.stack([0 * L + 0j, L + 0j, (e1 * e2).sum(1) / L + 1j * A2 / L], 1)
+    W = np.stack([z[:, 2] - z[:, 1], z[:, 0] - z[:, 2], z[:, 1] - z[:, 0]], 1) / np.sqrt(A2)[:, None]
+    D, E, R = np.zeros((n, m, m), complex), np.zeros((n - 1, m, m), complex), np.zeros((n, m), complex)
+    for p in range(3):
+        for q in range(3):
+            w = W[:, p].conj() * W[:, q]
+            s = a[:, p] == a[:, q]
+            np.add.at(D, (a[s, p], b[s, p], b[s, q]), w[s])
+            s = a[:, p] + 1 == a[:, q]
+            np.add.at(E, (a[s, p], b[s, p], b[s, q]), w[s])
+    used = np.zeros((n, m), dtype=bool)
+    used[a, b] = True                                         # (a corner at a pole is in no triangle)
+    ui, uj = np.nonzero(used)
+    near = lambda i, j: [(int(ui[q]), int(uj[q])) for q in [np.argmin((ui - i) ** 2 + (uj - j) ** 2)]][0]
+    lone = [(int(i), int(j)) for i, j in zip(*np.nonzero(~used))]
+    for i, j in lone:
+        D[i][j, j] = 1
+    for (i, j), val in ((near(0, m - 1), 0.0), (near(n - 1, 0), 1.0)):      # the pins: their columns to the right side
+        R[i] -= D[i][:, j] * val
+        if i:
+            R[i - 1] -= E[i - 1][:, j] * val
+            E[i - 1][:, j] = 0
+        if i < n - 1:
+            R[i + 1] -= E[i][j].conj() * val
+            E[i][j] = 0
+        D[i][:, j] = 0
+        D[i][j] = 0
+        D[i][j, j] = 1
+        R[i, j] = val
+    G, y = [], []
+    for i in range(n):
+        if i:
+            D[i] -= E[i - 1].conj().T @ G[-1]
+            R[i] -= E[i - 1].conj().T @ y[-1]
+        s = np.linalg.solve(D[i], np.c_[E[i], R[i]] if i < n - 1 else R[i][:, None])
+        G.append(s[:, :-1])
+        y.append(s[:, -1])
+    for i in range(n - 2, -1, -1):
+        y[i] = y[i] - G[i] @ y[i + 1]
+    F = np.array(y)
+    for i, j in lone:
+        F[i, j] = F[near(i, j)]
+    f = F[ti, tj]
+    area = float(((f[:, 1] - f[:, 0]).conj() * (f[:, 2] - f[:, 0])).imag.sum())
+    if not area > 0:
+        raise ValueError("the destination cannot be flattened")
+    return F * math.sqrt(A2.sum() / area), ti, tj
 
 
-def _accel(sc, S, u, v, du, dv):
-    """The geodesic equation's (u'', v'') at (u, v) moving with (u', v') (Christoffel symbols from the exact second
-    derivatives), with Su, Sv."""
-    d = sc.surface_derivs(S, float(u), float(v), 2)
-    Su, Sv = np.array(d[1][0]), np.array(d[0][1])
-    Suu, Suv, Svv = np.array(d[2][0]), np.array(d[1][1]), np.array(d[0][2])
-    acc = Suu * du * du + 2 * Suv * du * dv + Svv * dv * dv
-    E, F, G = Su @ Su, Su @ Sv, Sv @ Sv
-    b1, b2 = acc @ Su, acc @ Sv
-    det = E * G - F * F
-    if not abs(det) > 1e-300:
-        raise ValueError("degenerate surface point")
-    return -(G * b1 - F * b2) / det, -(E * b2 - F * b1) / det, Su, Sv
+def _steps(knots, deg, cells):
+    """Parameters of the grid lines: every span divided alike, at least cells cells (at most twice as many)."""
+    k = np.asarray(knots, dtype=float)
+    br = np.unique(k[deg:len(k) - deg])
+    q = -(-cells // (len(br) - 1))
+    if (len(br) - 1) * q > 2 * cells:
+        return np.linspace(br[0], br[-1], 2 * cells + 1)
+    return np.concatenate([a + (b - a) * np.arange(q) / q for a, b in zip(br[:-1], br[1:])] + [br[-1:]])
 
 
-def geodesic(sc, S, u, v, t, length, du_, dv_, steps=STEPS):
-    """Walk the geodesic from (u, v) in the 3D tangent direction t for length (RK4 on the geodesic equation, arc
-    length as parameter); at the domain's edge go on straight along the tangent. (u, v, point, tangent)."""
-    _a, _b, Su, Sv = _accel(sc, S, u, v, 0.0, 0.0)
-    dU, dV = _solve_uv(Su[None], Sv[None], np.asarray(t, dtype=float)[None])
-    y = np.array([u, v, dU[0], dV[0]])
-    h = length / steps if steps else 0.0
+class Flat:
+    """A destination surface flattened as a whole, as Alias' Conform Rig does it (module docstring)."""
 
-    def f(y):
-        au, av, _su, _sv = _accel(sc, S, y[0], y[1], y[2], y[3])
-        return np.array([y[2], y[3], au, av])
+    def __init__(self, sc, S, cells=CELLS):
+        self.sc, self.S = sc, S
+        self.dom = _domain(S)
+        self.us, self.vs = _steps(S[2], S[0], cells), _steps(S[3], S[1], cells)
+        U, V = np.meshgrid(self.us, self.vs, indexing="ij")
+        P = np.array(sc.surface_eval(S, [(float(a), float(b)) for a, b in zip(U.ravel(), V.ravel())])[0], dtype=float)
+        P = P.reshape(U.shape + (3,))
+        F, ti, tj = _flatten(P)
+        self.T = F[ti, tj]                                                     # the triangles in the flat
+        self.UV = np.stack([self.us[ti], self.vs[tj]], 2)                      # in (u, v)
+        self.P = P[ti, tj]                                                     # and on the surface
+        # the targets' X: the flat's long direction (the principal axis of its boundary), towards the world's +X
+        # (a flat running across it: its Y towards +X)
+        e = np.concatenate([F[:, 0], F[-1, 1:], F[-2::-1, -1], F[0, -2:0:-1]])
+        e = e - e.mean()
+        q = (e * e).sum()
+        c, d = len(self.us) // 2, len(self.vs) // 2
+        j = np.array([F[c + 1, d] - F[c - 1, d], F[c, d + 1] - F[c, d - 1]])
+        if abs(q) > 1e-6 * (np.abs(e) ** 2).sum():
+            ax = np.exp(0.5j * np.angle(q))
+            J = np.array([[j[0].real, j[1].real], [j[0].imag, j[1].imag]])
+            K = np.linalg.solve(J, np.array([[ax.real, -ax.imag], [ax.imag, ax.real]]))
+            X3 = K.T @ np.array([P[c + 1, d] - P[c - 1, d], P[c, d + 1] - P[c, d - 1]])
+            X3 = X3 / np.linalg.norm(X3, axis=1, keepdims=True)
+            side = X3[0] + 1e-3 * X3[1]
+            for w in range(3):
+                if abs(side[w]) > 1e-4:
+                    ax = ax if side[w] > 0 else -ax
+                    break
+        else:                                                                  # no long direction: along U
+            ax = j[0] / abs(j[0])
+        self.axis = ax
+        self.B = self._edges(F)
 
-    inside = lambda y: du_[0] <= y[0] <= du_[1] and dv_[0] <= y[1] <= dv_[1]
+    def _edges(self, F):
+        """The boundary's segments: flat ends, (u, v) ends and the outer triangle next to each."""
+        n, m = len(self.us) - 1, len(self.vs) - 1
+        nt = len(self.T) // 2
+        i, j = np.arange(n), np.arange(m)
+        u, v = self.us, self.vs
+        o = lambda a, c: np.full(len(a), float(c))
+        seg = [(F[:-1, 0], F[1:, 0], u[:-1], o(i, v[0]), u[1:], o(i, v[0]), i * m),
+               (F[-1, :-1], F[-1, 1:], o(j, u[-1]), v[:-1], o(j, u[-1]), v[1:], (n - 1) * m + j),
+               (F[:-1, -1], F[1:, -1], u[:-1], o(i, v[-1]), u[1:], o(i, v[-1]), nt + i * m + m - 1),
+               (F[0, :-1], F[0, 1:], o(j, u[0]), v[:-1], o(j, u[0]), v[1:], nt + j)]
+        return [np.concatenate([s[k] for s in seg]) for k in range(7)]
 
-    def rk4(y, hh):
-        k1 = f(y)
-        ks = [k1]
-        for c in (0.5, 0.5, 1.0):
-            yy = y + c * hh * ks[-1]
-            if not inside(yy):
-                return None, k1
-            try:
-                ks.append(f(yy))
-            except ValueError:                   # a degenerate point (a pole): treated as an edge
-                return None, k1
-        yn = y + hh / 6 * (ks[0] + 2 * ks[1] + 2 * ks[2] + ks[3])
-        return (yn if inside(yn) else None), k1
+    def at(self, u, v):
+        """The flat point of (u, v)."""
+        i = min(max(int(np.searchsorted(self.us, u, side="right")) - 1, 0), len(self.us) - 2)
+        j = min(max(int(np.searchsorted(self.vs, v, side="right")) - 1, 0), len(self.vs) - 2)
+        m = len(self.vs) - 1
+        s = (u - self.us[i]) / (self.us[i + 1] - self.us[i])
+        t = (v - self.vs[j]) / (self.vs[j + 1] - self.vs[j])
+        f = self.T[i * m + j + (0 if s >= t else len(self.T) // 2)]
+        return f[0] + (s * (f[1] - f[0]) + t * (f[2] - f[1]) if s >= t else t * (f[2] - f[0]) + s * (f[1] - f[2]))
 
-    left = length
-    tiny = max(length, 1e-300) * 1e-9
-    h0 = h
-    for _ in range(4 * steps + 400):
-        if left <= tiny:
-            break
-        hh = min(h, left)
-        try:
-            yn, k1 = rk4(y, hh)
-        except ValueError:                       # degenerate where it stands: straight on from here
-            break
-        if yn is not None:
-            y, left = yn, left - hh
-            h = min(h * 2, h0)                   # back to the full step after one near an edge
-            continue
-        if hh > length * 1e-6:                   # the edge is near: smaller steps up to it
-            h = hh / 2
-            continue
-        fr = 1.0                                 # at the edge: onto it, then straight on along the tangent
-        for q, lo_, hi_ in ((0, *du_), (1, *dv_)):
-            if k1[q] > 0:
-                fr = min(fr, (hi_ - y[q]) / (k1[q] * hh))
-            elif k1[q] < 0:
-                fr = min(fr, (lo_ - y[q]) / (k1[q] * hh))
-        fr = float(np.clip(fr, 0.0, 1.0))
-        y = y + fr * hh * k1
-        y[0], y[1] = np.clip(y[0], *du_), np.clip(y[1], *dv_)
-        left -= fr * hh
-        break
-    P, _n = sc.surface_eval(S, [(float(y[0]), float(y[1]))])
-    d = sc.surface_derivs(S, float(y[0]), float(y[1]), 1)
-    tv = np.array(d[1][0]) * y[2] + np.array(d[0][1]) * y[3]
-    ln = float(np.linalg.norm(tv))
-    tv = tv / ln if ln > 1e-300 else np.asarray(t, dtype=float)
-    return y[0], y[1], np.array(P[0]) + tv * max(left, 0.0), tv
+    def surface_points(self, w):
+        """(u, v, point) of the flat points w on the surface; past the flat's edge from the nearest place of the edge on
+        in the tangent plane there."""
+        w = np.asarray(w, dtype=complex)
+        k = np.zeros(len(w), dtype=int)
+        out = np.zeros(len(w), dtype=bool)
+        a, b, c = self.T[:, 0], self.T[:, 1], self.T[:, 2]
+        cr = lambda p, q: p.real * q.imag - p.imag * q.real
+        d = cr(b - a, c - a)
+        d = np.where(np.abs(d) > 1e-300, d, 1e-300)
+        bar = np.zeros((len(w), 3))
+        for r in range(0, len(w), 512):
+            x = w[r:r + 512, None] - a[None]
+            s, t = cr(x, (c - a)[None]) / d, cr((b - a)[None], x) / d
+            lo = np.minimum(np.minimum(s, t), 1 - s - t)
+            q = np.argmax(lo, axis=1)
+            g = np.arange(len(q))
+            k[r:r + 512] = q
+            bar[r:r + 512] = np.stack([1 - s[g, q] - t[g, q], s[g, q], t[g, q]], 1)
+            out[r:r + 512] = lo[g, q] < -1e-9
+        uv = np.einsum("pk,pkc->pc", bar, self.UV[k])
+        off, far = np.zeros((len(w), 2)), np.zeros(len(w))
+        if out.any():
+            p, q, ua, va, ub, vb, tri = self.B
+            for i in np.nonzero(out)[0]:
+                e = q - p
+                f = np.clip(((w[i] - p) * e.conj()).real / np.maximum(np.abs(e) ** 2, 1e-300), 0.0, 1.0)
+                r = int(np.argmin(np.abs(w[i] - p - f * e)))
+                uv[i] = ua[r] + f[r] * (ub[r] - ua[r]), va[r] + f[r] * (vb[r] - va[r])
+                h = w[i] - p[r] - f[r] * e[r]
+                t, g, x = self.T[tri[r]], self.UV[tri[r]], self.P[tri[r]]
+                M = np.array([[(t[1] - t[0]).real, (t[2] - t[0]).real], [(t[1] - t[0]).imag, (t[2] - t[0]).imag]])
+                if abs(np.linalg.det(M)) > 1e-300:
+                    l = np.linalg.solve(M, [h.real, h.imag])
+                    off[i] = l[0] * (g[1] - g[0]) + l[1] * (g[2] - g[0])
+                    far[i] = np.linalg.norm(l[0] * (x[1] - x[0]) + l[1] * (x[2] - x[0]))
+        u, v = np.clip(uv[:, 0], *self.dom[0]), np.clip(uv[:, 1], *self.dom[1])
+        P, _n, Su, Sv = _frame(self.sc, self.S, u, v, *self.dom)
+        t = off[:, :1] * Su + off[:, 1:] * Sv                    # the direction; its length from the triangle's
+        ln = np.linalg.norm(t, axis=1, keepdims=True)
+        return u, v, P + np.where(ln > 0, t / np.where(ln > 0, ln, 1.0), 0.0) * far[:, None]
 
 
 def conform_points(sc, S, X, base, contact_uv=(0.5, 0.5), rotate=0.0, scale=1.0, elevate=0.0, flip=False,
-                   parallel=1.0, steps=STEPS):
-    """The world points X (targets on the X-Y plane, base = the contact point on it) conformed onto surface S."""
+                   parallel=1.0, flat=None):
+    """The world points X (targets on the X-Y plane, base = the contact point on it) conformed onto surface S (flat:
+    its Flat, kept for several targets)."""
     X = np.asarray(X, dtype=float)
-    du_, dv_ = _domain(S)
+    flat = flat or Flat(sc, S)
+    du_, dv_ = flat.dom
     uc = du_[0] + (du_[1] - du_[0]) * contact_uv[0]
     vc = dv_[0] + (dv_[1] - dv_[0]) * contact_uv[1]
-    Pc, nc, Suc, _Svc = _frame(sc, S, np.array([uc]), np.array([vc]), du_, dv_)
+    _P, nc, _a, _b = _frame(sc, S, np.array([uc]), np.array([vc]), du_, dv_)
     sgn = -1.0 if flip else 1.0
     nc = nc[0] * sgn
-    e1 = Suc[0] - nc * (Suc[0] @ nc)
-    e1 /= np.linalg.norm(e1)
-    e2 = np.cross(nc, e1)
-    ca, sa = math.cos(rotate), math.sin(rotate)
-    dx, dy = (X[:, 0] - base[0]) * scale, (X[:, 1] - base[1]) * scale
-    ax, ay = ca * dx - sa * dy, sa * dx + ca * dy
+    w = ((X[:, 0] - base[0]) + 1j * (X[:, 1] - base[1])) * scale * np.exp(1j * rotate)
+    if flip:
+        w = w.conj()                                        # seen from the other side
+    u, v, P = flat.surface_points(flat.at(uc, vc) + w * flat.axis)
     h = (X[:, 2] - base[2]) * scale + elevate
-    r = np.hypot(ax, ay)
-    m = len(X)
-    t = np.where(r[:, None] > 0, (ax[:, None] * e1 + ay[:, None] * e2) / np.where(r > 0, r, 1.0)[:, None], e1)
-    u = np.full(m, uc)
-    v = np.full(m, vc)
-    P = np.empty((m, 3))
-    for i in range(m):
-        u[i], v[i], P[i], t[i] = geodesic(sc, S, uc, vc, t[i], r[i], du_, dv_, steps)
-    _P, nl, _a, _b = _frame(sc, S, u, v, du_, dv_)
-    nl = nl * sgn
+    nl = _frame(sc, S, u, v, du_, dv_)[1] * sgn
     n = (1.0 - parallel) * nl + parallel * nc
     n /= np.linalg.norm(n, axis=1, keepdims=True)
     return P + n * h[:, None]
@@ -342,7 +422,7 @@ class SURFCORE_OT_conform_rig(bpy.types.Operator):
     contact_v: FloatProperty(name="Contact V", default=0.5, min=0.0, max=1.0, subtype='FACTOR')
     rotate: FloatProperty(name="Rotate", default=0.0, subtype='ANGLE',
                           description="Alias' rotate: about the contact point (0: the targets' X along the "
-                                      "destination's U)")
+                                      "destination's long direction)")
     scale: FloatProperty(name="Scale", default=1.0, min=1e-6, soft_max=10.0,
                          description="Alias' scale: about the contact point (sizes along the surface and heights)")
     elevate: FloatProperty(name="Elevate", default=0.0, unit='LENGTH',
@@ -378,9 +458,14 @@ class SURFCORE_OT_conform_rig(bpy.types.Operator):
         sc = sys.modules[__package__].sc
         from .curveedit import replace_curve, world
         from .surfedit import replace_surface
+        try:
+            flat = Flat(sc, S)
+        except (ValueError, np.linalg.LinAlgError) as e:
+            self.report({'ERROR'}, f"Conform Rig: {dest.name} cannot be flattened ({e})")
+            return {'CANCELLED'}
         for o in obs:
             args = (base, (self.contact_u, self.contact_v), self.rotate, self.scale, self.elevate, self.flip,
-                    self.parallel)
+                    self.parallel, flat)
             if is_surface(o):
                 T = refine_surface(sc, sworld(o), (self.min_degree_u, self.min_degree_v),
                                    (self.min_spans_u, self.min_spans_v))

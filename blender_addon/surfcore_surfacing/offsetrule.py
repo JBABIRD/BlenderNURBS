@@ -5,7 +5,7 @@ recorded results (alias_check/OFFSET_2027.md, "Automatic: the span rule"). Plain
 import numpy as np
 
 REFINE_STEP = 0.39      # Newton's first step to the peak, in sample steps: a longer one is not followed (fitted)
-PUSH = 10.26            # the sample is then moved by this many Gauss-Newton steps instead (fitted)
+DAMPING = 0.05          # one damped (Levenberg-Marquardt) step is made instead: the matrix' diagonal times 1 + this
 NEAR = 0.02             # a Greville point nearer to the peak than this share of its interval: the break goes to the peak
 SMALL_MM = 0.01         # below this deviation (mm) the sample itself is taken
 MIN_SPAN_MM = 0.1       # Alias' default Min. Spans Length
@@ -107,15 +107,46 @@ class Deviation:
         return float(np.linalg.norm(R(u)[0] - self.X(t)[0])) - self.d, t
 
     def pushed(self, R, u, t, ulo, uhi):
-        """The foot of the sample moved PUSH Gauss-Newton steps uphill (the peak was too far to follow)."""
-        p, a, _aa = R(u)
-        e, t = self.foot(p, t)
-        r = p - self.X(t)[0]
-        L = float(np.linalg.norm(r))
-        if L < 1e-300 or float(a @ a) < 1e-300:
-            return t
-        u = u + PUSH * e * float(r @ a) / L / float(a @ a)
-        return self.foot(R(min(max(u, ulo), uhi))[0], t)[1]
+        """(deviation, t) after one damped step uphill from the sample (the peak was too far to follow). It starts
+        where the sample deviates more: the result's point with its foot on the exact offset, or the offset's point at
+        the sample's own t with its foot on the result."""
+        tk = t
+        p, a, aa = R(u)
+        e0, t0 = self.foot(p, tk)
+        side = p - self.X(t0)[0]
+
+        def offset(t):
+            """The exact offset's point, the original's derivatives and the speed ratio offset / original."""
+            c, b, bb = self.X(t)
+            b2 = float(b @ b) or 1.0
+            n = side - b * (float(side @ b) / b2)
+            n = n / (float(np.linalg.norm(n)) or 1.0)
+            return c + self.d * n, b, n, 1.0 - self.d * float(bb @ n) / b2, float(bb @ n)
+
+        q = offset(tk)[0]
+        v = u
+        for _ in range(40):
+            p1, a1, aa1 = R(v)
+            r = p1 - q
+            h = float(r @ a1) / (float(a1 @ a1 + r @ aa1) or 1.0)
+            v = min(max(v - h, ulo), uhi)
+            if abs(h) < 1e-14 * (uhi - ulo):
+                break
+        p1, a1, aa1 = R(v)
+        if float(np.linalg.norm(p1 - q)) > abs(e0):
+            u, t0, p, a, aa = v, tk, p1, a1, aa1
+        q, b, n, f, bn = offset(t0)
+        r = p - q
+        b = b * f                                       # the exact offset's derivative; its second one along n: bn * f
+        k = 1.0 + DAMPING
+        H = np.array([[float(a @ a + r @ aa) * k, -float(a @ b)],
+                      [-float(a @ b), float(b @ b - (r @ n) * bn * f) * k]])
+        try:
+            du = float(np.linalg.solve(H, np.array([r @ a, -(r @ b)]))[0])
+        except np.linalg.LinAlgError:
+            return e0, t0
+        e1, t1 = self.foot(R(min(max(u + du, ulo), uhi))[0], t0)
+        return e1, min(max(t0 + t1 - self.foot(p, t0)[1], self.lo), self.hi)
 
 
 def next_break(breaks, ts, us, e, R, dev, tol, small, gap, length=None, min_length=0.0, degree=3):
@@ -148,7 +179,8 @@ def next_break(breaks, ts, us, e, R, dev, tol, small, gap, length=None, min_leng
         if pk is not None:
             M, at = max(M, abs(pk[0])), pk[1]
         elif M > small and not dev.to_offset:
-            at = dev.pushed(R, u, t, float(us[0]), float(us[-1]))
+            e1, at = dev.pushed(R, u, t, float(us[0]), float(us[-1]))
+            M = max(M, abs(e1))                         # the tolerance is compared there, not at the sample
         if n == 0:
             top = M
         if M <= tol:

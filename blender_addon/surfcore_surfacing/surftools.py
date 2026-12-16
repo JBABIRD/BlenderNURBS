@@ -152,7 +152,8 @@ def rail_continuity(sc, S, curves, spec):
                 m, me = implied_master(sc, curves[k], S, se)
                 S = snap_knots(sc.align_surface(m, me, S, se, "G1", 1.0)[0])
             else:
-                S, _b, _far = sc.align_surface(surface_world(n[0]), n[1], S, se, level, 1.0)
+                from .surfedit import polynomial_surface
+                S, _b, _far = sc.align_surface(polynomial_surface(surface_world(n[0])), n[1], S, se, level, 1.0)
         except ValueError as e:
             notes.append(f"{key[5:].replace('_', ' ')}: " + ("Implied Tangent: " if level == "IMPLIED" else "") + str(e))
     return S, "; ".join(notes)
@@ -398,7 +399,8 @@ def square_continuity(sc, S0, curves, spec):
                 masters[k], medges[k] = implied_master(sc, curves[k], S0, sides[k])
                 want[k] = "G1"
             else:
-                masters[k], medges[k] = snap_knots(surface_world(nb[str(k)][0])), nb[str(k)][1]
+                from .surfedit import polynomial_surface
+                masters[k], medges[k] = snap_knots(polynomial_surface(surface_world(nb[str(k)][0]))), nb[str(k)][1]
         except ValueError as e:
             notes.append(f"boundary {k + 1}: Implied Tangent: {e}")
             del want[k]
@@ -542,7 +544,7 @@ def draft_alias(sc, crv, pull, angle, length, side, ang_tol=DRAFT_ANGLE_TOL, max
         bad = [j for j in range(len(brk) - 1) if err[span_of == j].max() > ang_tol]
         if uniform and bad:                     # Alias' Uniform Spans Maximum: every span halved
             bad = list(range(len(brk) - 1))
-        if not refine or not bad or len(brk) - 1 + len(bad) > max_spans:
+        if not refine or not bad or abs(length) < 1e-12 or len(brk) - 1 + len(bad) > max_spans:
             vd = max(1, int(v_degree))
             pts = [tuple(map(float, rows[0][c] + (rows[1][c] - rows[0][c]) * (k / vd)))
                    for c in range(n) for k in range(vd + 1)]
@@ -879,6 +881,9 @@ def surface_offset_fit(S, dist, tol, per_span=6, max_spans=64, edge_accuracy=Fal
     from . import sc
     from .curveedit import basis_matrix
     from .offsetrule import MIN_SPAN_MM, end_weighted_fit, keep_clear
+    from .surfedit import clamped_surface
+    if mode != "CV":                            # a closed (periodic) surface: the fit needs clamped knots
+        S = clamped_surface(S)
     du, dv, ku, kv, nu, nv, P, W = S
     ku, kv = [float(x) for x in ku], [float(x) for x in kv]
     u0, u1, v0, v1 = ku[du], ku[-du - 1], kv[dv], kv[-dv - 1]
@@ -923,6 +928,10 @@ def surface_offset_fit(S, dist, tol, per_span=6, max_spans=64, edge_accuracy=Fal
         ru = [to_u.get(x, x) for x in fu]
         rv = [to_v.get(x, x) for x in fv]
         base, G = both(us, vs)
+        size = float(np.linalg.norm(np.ptp(base.reshape(-1, 3), axis=0)))
+        for q in (np.s_[0, :], np.s_[-1, :], np.s_[:, 0], np.s_[:, -1]):
+            if np.ptp(base[q], axis=0).max() <= 1e-9 * size and np.ptp(G[q], axis=0).max() <= 1e-5 * size:
+                G[q] = G[q].mean(axis=0)        # a smooth pole (sphere) stays one point: its normal is a limit, with noise
         Bu, Bv = basis_matrix(ru, pu, mu), basis_matrix(rv, pv, mv)
         nu_, nv_ = Bu.shape[1], Bv.shape[1]
         Q = np.einsum("ai,ijk,bj->abk", end_weighted_fit(Bu, np.eye(len(us))), G, end_weighted_fit(Bv, np.eye(len(vs))))
@@ -930,7 +939,9 @@ def surface_offset_fit(S, dist, tol, per_span=6, max_spans=64, edge_accuracy=Fal
         # offset distance there (along the surface the result may run off the samples' parameters)
         F = np.einsum("ia,abk,jb->ijk", Bu, Q, Bv)
         E = np.zeros(F.shape[:2])
-        lo = 0 if edge_accuracy else 1
+        # a rational surface (cylinder, cone ...) is checked on its edges too: the result has no weights, and a
+        # 2 x 1 cylinder sampled only on its edges kept 1 x 1 spans, millimetres off
+        lo = 0 if edge_accuracy or W is not None else 1
         for i in range(lo, F.shape[0] - lo):
             for j in range(lo, F.shape[1] - lo):
                 want = float(np.linalg.norm(G[i, j] - base[i, j]))
@@ -1039,17 +1050,26 @@ def offset_peak(R, S, uv, st, steps=40):
 def _refine_offset(fu, fv, fit, du, dv, max_spans, tol, clear):
     """Surface Offset's refinement (Alias 2027.1, alias_check/OFFSET_2027.md): while the deviation is above tol one
     break is added in u and one in v (each direction at most max_spans), where each puts a Greville point on the place
-    of the largest deviation (offsetrule.greville_break, the rule of the curve offset)."""
+    of the largest deviation (offsetrule.greville_break, the rule of the curve offset). Where
+    the surface bends tighter than the offset distance the offset folds and no number of spans helps: it stops when as
+    many steps as there were spans (and 4 more) brought less than 10 % (before: up to 64 x 64 spans, minutes of
+    computing), with the best fit so far."""
     from .offsetrule import greville_break
     mu, mv = max_spans if isinstance(max_spans, tuple) else (max_spans, max_spans)   # a cap per direction
-    best = fit(fu, fv)
-    while best[2] > tol and (best[1][0] < mu or best[1][1] < mv):
+    best = low = fit(fu, fv)
+    mark, left = best[2], max(best[1]) + 4
+    while best[2] > tol and (best[1][0] < mu or best[1][1] < mv) and left > 0:
         at = best[3]()
         grown = False
         for axis, (k_, d_, n_, m_) in enumerate(((fu, du, best[1][0], mu), (fv, dv, best[1][1], mv))):
             ks = sorted(set(k_[d_:len(k_) - d_]))
             if n_ < m_ and ks[0] < at[axis] < ks[-1]:
                 x = clear(axis, ks, greville_break(ks, at[axis], d_))
+                b = min(ks, key=lambda q: abs(q - (at[axis] if x is None else x)))
+                i = min(max(int(np.searchsorted(ks, at[axis], side="right")) - 1, 0), len(ks) - 2)
+                if k_.count(b) > 1 and ks[0] < b < ks[-1] and (x is None or abs(x - b) < 0.05 * (ks[i + 1] - ks[i])):
+                    x = 0.5 * (ks[i] + ks[i + 1])       # at a repeated knot (the arcs of a cylinder) a break beside it
+                    # leaves a sliver that folds: the middle of the span
                 if x is not None:
                     k_.append(x)
                     k_.sort()
@@ -1057,7 +1077,11 @@ def _refine_offset(fu, fv, fit, du, dv, max_spans, tol, clear):
         if not grown:
             break
         best = fit(fu, fv)
-    return best[:3]
+        low = best if best[2] < low[2] else low
+        left -= 1
+        if best[2] < 0.9 * mark:
+            mark, left = best[2], max(best[1]) + 4
+    return (best if best[2] <= tol else low)[:3]
 
 
 CROWN_MODES = [("OFF", "Off", "Ruled: degree 1 across (Alias' default)"),
@@ -1146,6 +1170,95 @@ def draft_to_bound(sc, S, T):
         P = P.transpose(1, 0, 2)
         du, dv, ku, kv = dv, du, kv, ku
     return (du, dv, list(ku), list(kv), P.shape[0], P.shape[1], [tuple(map(float, q)) for q in P.reshape(-1, 3)], w)
+
+
+def _check_size(f, surfs):
+    """A fillet far larger than its surfaces comes from a ball that does not fit (its centre line turns back on
+    itself): a message instead of that surface."""
+    P = np.vstack([np.asarray(x[6], dtype=np.float64) for x in surfs])
+    size = float(np.linalg.norm(np.ptp(P, axis=0)))
+    Q = np.asarray(f[6], dtype=np.float64)
+    if not np.isfinite(Q).all() or float(np.linalg.norm(Q - P.mean(axis=0), axis=1).max()) > 20.0 * size:
+        raise ValueError("the ball does not fit between the surfaces (try a smaller radius or the other sides)")
+
+
+def _reversed_crv(c):
+    from .curveedit import _reverse_curve
+    return _reverse_curve(c)
+
+
+def orient_rails(sc, profiles, rails):
+    """The picked curves' own directions do not matter to Rail Surface: one rail runs from the end at the generation
+    curve, the second rail runs the way of the first, and each generation curve from rail 1 to rail 2 (the core turns
+    a generation curve round without its knots). Inputs that already run so are returned as they are."""
+    def ends(c):
+        return [np.array(sc.curve_eval(c, c[1][i], 0)[0]) for i in (c[0], -c[0] - 1)]
+
+    def dist(c, p):
+        return float(np.linalg.norm(np.array(sc.curve_closest(c, tuple(map(float, p)))[1]) - p))
+
+    def frac(c, p):
+        u = float(sc.curve_closest(c, tuple(map(float, p)))[0])
+        a, b = float(c[1][c[0]]), float(c[1][-c[0] - 1])
+        return (u - a) / ((b - a) or 1.0)
+    profiles, rails = list(profiles), list(rails)
+    r0, r1 = ends(rails[0])
+    size = float(np.linalg.norm(r1 - r0))
+    if len(rails) == 1:
+        if size > 0 and dist(profiles[0], r1) < dist(profiles[0], r0) - 1e-6 * size:
+            rails[0] = _reversed_crv(rails[0])
+        return profiles, rails
+    for i, c in enumerate(profiles):
+        a, b = ends(c)
+        if dist(rails[0], a) + dist(rails[1], b) > dist(rails[0], b) + dist(rails[1], a) + 1e-9 * size:
+            profiles[i] = c = _reversed_crv(c)
+    # where each generation curve meets the two rails: the same fractions when the rails run the same way
+    f = []
+    for c in profiles:
+        a, b = ends(c)
+        f.append((frac(rails[0], a), frac(rails[1], b)))
+    same, turned = sum(abs(x - y) for x, y in f), sum(abs(x - 1.0 + y) for x, y in f)
+    if abs(same - turned) < 0.2 * len(f):       # generation curves near the rails' middle: the rails' own ends
+        s0, s1 = ends(rails[1])
+        same = float(np.linalg.norm(s0 - r0) + np.linalg.norm(s1 - r1))
+        turned = float(np.linalg.norm(s1 - r0) + np.linalg.norm(s0 - r1))
+    if turned < same:
+        rails[1] = _reversed_crv(rails[1])
+    return profiles, rails
+
+
+def compatible_rails(sc, a, b):
+    """Two non-rational rails of different degree or knots brought to one degree and one knot vector (exact: degree
+    raised, knots inserted), so the core interpolates the sections on them as it does for Alias' rails; its dense
+    sweep for other rails left the second rail by up to 0.2 mm. Rails with the same structure are unchanged."""
+    if a[3] is not None or b[3] is not None:
+        return a, b
+
+    def unit(c):
+        k = [float(x) for x in c[1]]
+        return (c[0], [(x - k[0]) / (k[-1] - k[0]) for x in k], c[2], c[3])
+    ua, ub = unit(a), unit(b)
+    if ua[0] == ub[0] and len(ua[1]) == len(ub[1]) and all(abs(x - y) < 1e-9 for x, y in zip(ua[1], ub[1])):
+        return a, b
+    d = max(ua[0], ub[0])
+    ua, ub = (unit(sc.curve_change_degree(c, d)[0]) if c[0] < d else c for c in (ua, ub))
+
+    def missing(c, o):
+        """knots of o that c lacks (with their multiplicity)"""
+        have, out = [x for x in c[1][d + 1:-d - 1]], []
+        for x in o[1][d + 1:-d - 1]:
+            j = next((j for j, y in enumerate(have) if abs(x - y) < 1e-9), None)
+            if j is None:
+                out.append(x)
+            else:
+                del have[j]
+        return out
+    ma, mb = missing(ua, ub), missing(ub, ua)
+    for t in ma:
+        ua = unit(sc.curve_insert_knot(ua, t))
+    for t in mb:
+        ub = unit(sc.curve_insert_knot(ub, t))
+    return ua, (ub[0], list(ua[1]), ub[2], ub[3])
 
 
 def rail_parallel(sc, prof, rail, end_scale=1.0):
@@ -1357,7 +1470,9 @@ def _compute(spec):
         nprof = spec.get("profiles", 1)
         if "inputs" in spec:                    # curves and surface edges in pick order (v0.98.0)
             curves = [rail_input_curve(it) for it in spec["inputs"]]
-        profiles, rails = curves[:nprof], curves[nprof:]
+        profiles, rails = orient_rails(sc, curves[:nprof], curves[nprof:])
+        if len(rails) == 2 and nprof < 3:
+            rails = list(compatible_rails(sc, *rails))
         if len(rails) == 1:
             if spec.get("sweep_mode") == "PARALLEL" and rails[0][3] is None:
                 S = rail_parallel(sc, profiles[0], rails[0], spec.get("end_scale", 1.0))
@@ -1410,6 +1525,9 @@ def _compute(spec):
         if "edge" in spec:
             from .edges import edge_curve
             crv = edge_curve(surfs[0], spec["edge"])
+            if crv[3] is not None and spec.get("fit") == "ALIAS":   # an edge of a cylinder, cone ...: as a curve
+                from .curves import polynomial                      # object is kept (the core's refit of rational
+                crv = polynomial(crv, 3e-5)                         # curves was 0.05 mm off)
         else:
             crv = curves[0]
         bound = surface_world(spec["bound"]) if spec.get("bound") else None
@@ -1458,8 +1576,11 @@ def _compute(spec):
     if tool == "FLANGE":
         if "edge" in spec:                      # Multi-Surface Draft Type Normal from a surface edge
             from .edges import edge_curve
-            return sc.surface_flange(edge_curve(surfs[0], spec["edge"]), surfs[0], spec["angle"], spec["length"],
-                                     spec["side"]), ""
+            from .curves import polynomial
+            crv = edge_curve(surfs[0], spec["edge"])
+            if crv[3] is not None:              # as the DRAFT type above
+                crv = polynomial(crv, 3e-5)
+            return sc.surface_flange(crv, surfs[0], spec["angle"], spec["length"], spec["side"]), ""
         return sc.surface_flange(curves[0], surfs[0], spec["angle"], spec["length"], spec["side"]), ""
     if tool == "FFLANGE":
         return _fillet_flange(sc, curves[0], surfs[0], spec), ""
@@ -1493,6 +1614,7 @@ def _compute(spec):
     if tool == "FILLET":
         fnotes = []
         f, ua, ub = fillet_call(sc, surfs[0], surfs[1], spec, spec["side_a"], spec["side_b"], fnotes)
+        _check_size(f, surfs)
         f, ua, ub = clip_to_trims(sc, f, ua, ub, input_loops(spec, 0), input_loops(spec, 1))
         f = _transposed(f)                      # as Alias: U along the fillet, V across
         if spec.get("along_degree") and spec["along_degree"] < f[0]:
@@ -1505,6 +1627,7 @@ def _compute(spec):
         k = spec["piece"]
         if k >= len(res):
             raise ValueError(f"the fillet has {len(res)} surfaces now (this was number {k + 1})")
+        _check_size(res[k][0], surfs)
         piece = _transposed(res[k][0])
         if spec.get("crown"):                   # Crown Options (G0 Chamfer): a ruled chamfer gets its crown,
             sides = list(spec.get("sides_a", [])) + list(spec.get("sides_b", []))     # toward the corner (Alias)
@@ -1616,7 +1739,8 @@ def _compute(spec):
                                     star_shift=tuple(spec.get("star_shift", (0.0, 0.0))),
                                     star_view=spec.get("star_view"), split_at=spec.get("split_at"),
                                     seam_g2=bool(spec.get("seam_g2")), edge_g2=bool(spec.get("edge_g2")),
-                                    inner_g2=bool(spec.get("inner_g2")), shape_factor=spec.get("shape", 1.0))
+                                    inner_g2=bool(spec.get("inner_g2")), shape_factor=spec.get("shape", 1.0),
+                                    cross_variation=bool(spec.get("cross_variation")))
         return patches[spec["piece"]], ""
     if tool == "MULTIBLEND":
         from .multiblend import multi_blend
@@ -2141,67 +2265,165 @@ def _plane_hit(sc, crv, X, T, samples=201):
 
 
 
-def _rebuild_section_fit(path, prof, section, tol):
-    """Profile's Rebuild (alias_check/PROFILE_2027.md): the sections interpolated at the Greville points, the path's
-    knots refined until the surface is within tol of the exact sweep. Alias 2027.1's recorded result is exactly such
-    an interpolation (within 0.00002 mm) on uneven knots; its choice of knots is not known, here every span out of
-    tolerance is halved."""
+def _refined_sections(section, deg, kn, pdeg, pk, tol, max_spans=200, one_span=None):
+    """Alias' added spans along a sweep (alias_check/PROFILE_2027.md, "How Alias adds the spans"): the sections
+    interpolated at the Greville points of the knots kn; where the surface is farthest from the exact sweep one break
+    is added, so that a Greville point comes to that place; again until it is within tol or max_spans is reached.
+    section(t): the exact sections' CVs (n x 3). one_span(kn): the CVs of the start without inner knots (Alias'
+    weighted fit). Returns (knots, CVs: rows along the sweep x n x 3)."""
+    from . import offsetrule as rule
     from .fflange import _basis
-    deg, kn = path[0], [float(x) for x in path[1]]
+    kn, pk = [float(x) for x in kn], [float(x) for x in pk]
+    ta, tb = kn[deg], kn[-deg - 1]
     cache = {}
 
-    def at(ts):
-        for t in ts:
-            if t not in cache:
-                cache[t] = np.asarray(section(t), dtype=np.float64)
-        return np.array([cache[t] for t in ts])
-    pd, pk = prof[0], [float(x) for x in prof[1]]
-    W = _basis(pk, pd, list(np.linspace(pk[pd], pk[-pd - 1], 4 * len(prof[2]) + 1)))     # points on the profile
-    for _round in range(9):
+    def at(t):
+        t = round(float(t), 12)
+        if t not in cache:
+            cache[t] = np.asarray(section(t), dtype=np.float64)
+        return cache[t]
+
+    def slopes(k, d, C):
+        """The derivative's knots, degree and CVs."""
+        return k[1:-1], d - 1, np.array([d * (C[i + 1] - C[i]) / max(k[i + d + 1] - k[i + 1], 1e-300)
+                                         for i in range(len(C) - 1)])
+    va, vb = pk[pdeg], pk[-pdeg - 1]
+    nv = max(30, 6 * (len(set(pk[pdeg:len(pk) - pdeg])) - 1))
+    vs = np.linspace(va, vb, nv + 1)
+    W = _basis(pk, pdeg, list(vs))
+    vk, vd, Wd = slopes(pk, pdeg, np.eye(len(pk) - pdeg - 1))
+    W1 = _basis(vk, vd, list(vs)) @ Wd
+    first = sorted(set(kn[deg:len(kn) - deg]))
+    grid = max(10, int(np.ceil(30.0 / (len(first) - 1))))           # Alias: 30 even steps on a one-span path
+    ts = [a + (b - a) * i / grid for a, b in zip(first[:-1], first[1:]) for i in range(grid + 1)][1:-1]
+    ts = sorted(set(round(t, 12) for t in ts))
+    gap = 5e-3 * (tb - ta)          # ours: Alias' own breaks come closer at times (0.0007 once)
+
+    while True:
         ncv = len(kn) - deg - 1
-        ts = [round(sum(kn[i + 1:i + deg + 1]) / deg, 12) for i in range(ncv)]
-        Sx = at(ts)
-        C = np.linalg.solve(_basis(kn, deg, ts), Sx.reshape(ncv, -1)).reshape(Sx.shape)
-        new = []
-        bounds = sorted(set(kn[deg:len(kn) - deg]))
-        for a, b in zip(bounds[:-1], bounds[1:]):
-            chk = [round(a + (b - a) * f, 12) for f in (0.125, 0.3, 0.5, 0.7, 0.875)]
-            D = np.einsum('ij,jkl->ikl', _basis(kn, deg, chk), C) - at(chk)
-            if float(np.linalg.norm(np.einsum('vk,ikl->ivl', W, D), axis=2).max()) > tol:
-                new.append(0.5 * (a + b))
-        if not new or _round == 8 or len(bounds) + len(new) > 201:
+        breaks = kn[deg:len(kn) - deg]
+        if len(breaks) == 2 and one_span is not None:
+            C = one_span(kn)
+        else:
+            gs = [sum(kn[i + 1:i + deg + 1]) / deg for i in range(ncv)]
+            Sx = np.array([at(g) for g in gs])
+            C = np.linalg.solve(_basis(kn, deg, gs), Sx.reshape(ncv, -1)).reshape(Sx.shape)
+        if len(set(breaks)) - 1 >= max_spans:
             break
-        kn = sorted(kn + new)
-    return (deg, pd, kn, pk, ncv, len(prof[2]), [tuple(map(float, q)) for row in C for q in row], None)
+        uk, ud, C1 = slopes(kn, deg, C)
+        B, B1 = _basis(kn, deg, ts), _basis(uk, ud, ts)
+        P = np.einsum('ij,jkl->ikl', B, C)                          # the surface's section CVs at the samples
+        Pu = np.einsum('ij,jkl->ikl', B1, C1)
+        X = np.array([at(t) for t in ts])
+        D = np.einsum('vk,ikl->ivl', W, P - X)
+        n = np.cross(np.einsum('vk,ikl->ivl', W, Pu), np.einsum('vk,ikl->ivl', W1, P))
+        ln = np.linalg.norm(n, axis=2)
+        E = np.where(ln > 1e-12 * max(float(ln.max()), 1e-300),
+                     np.abs((D * n).sum(axis=2)) / np.maximum(ln, 1e-300), np.linalg.norm(D, axis=2))
+
+        def foot(t, v):
+            """(distance of the sweep's point (t, v) from the surface, the u of the nearest point)"""
+            q = _basis(pk, pdeg, [v])[0] @ at(t)
+            u, w = t, v
+            best = None
+            for _ in range(8):
+                b, b1 = _basis(pk, pdeg, [w])[0], _basis(vk, vd, [w])[0] @ Wd
+                c = np.einsum('j,jkl->kl', _basis(kn, deg, [u])[0], C)
+                r = q - b @ c
+                e = float(np.linalg.norm(r))
+                if best is None or e < best[0]:
+                    best = (e, u)
+                A = np.column_stack([b @ np.einsum('j,jkl->kl', _basis(uk, ud, [u])[0], C1), b1 @ c])
+                du, dw = np.linalg.lstsq(A, r, rcond=None)[0]
+                u0, w0 = u, w
+                u, w = min(max(u + float(du), ta), tb), min(max(w + float(dw), va), vb)
+                if abs(u - u0) < 1e-12 * (tb - ta) and abs(w - w0) < 1e-12 * (vb - va):
+                    break
+            return best
+
+        def top(f, x, h, lo, hi):
+            """The maximum of f next to x, by parabolas."""
+            fx = f(x)
+            for _ in range(4):
+                l, r = max(x - h, lo), min(x + h, hi)
+                fl, fr = f(l), f(r)
+                y = r if fr > fx else l
+                if l < x < r and fx >= max(fl, fr):
+                    den = (x - l) * (fx - fr) - (x - r) * (fx - fl)
+                    y = x - 0.5 * ((x - l) ** 2 * (fx - fr) - (x - r) ** 2 * (fx - fl)) / den if den else x
+                    h *= 0.1
+                fy = f(y)
+                if fy > fx:
+                    x, fx = y, fy
+            return x
+
+        G = np.pad(E, 1, constant_values=-1.0)
+        peak = np.ones(E.shape, bool)
+        for a, b in ((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)):
+            peak &= E >= np.roll(np.roll(G, a, 0), b, 1)[1:-1, 1:-1]
+        found = [(0 < q < nv, float(E[p, q]), int(p), int(q)) for p, q in np.argwhere(peak & (E >= 0.5 * tol))]
+        add = None
+        # Alias takes the peaks inside the profile before those on its ends (one part: the rail curved in space)
+        for _in, _e, i, jv in sorted(found, key=lambda x: (not x[0], -x[1])):
+            t, v = ts[i], float(vs[jv])
+            if 0 < jv < nv:                                       # on the profile's end Alias keeps the sample
+                h = 0.5 * (ts[1] - ts[0])
+                for _ in range(2):
+                    t = top(lambda x: foot(x, v)[0], t, h, ta, tb)
+                    v = top(lambda x: foot(t, x)[0], v, 0.5 * (vb - va) / nv, va, vb)
+                    h *= 0.1
+            e, u = foot(t, v)
+            if max(e, foot(ts[i], float(vs[jv]))[0]) <= tol:
+                continue
+            s = rule.keep_clear(breaks, rule.greville_break(breaks, u, deg), gap)
+            if s is not None:
+                add = s
+                break
+        if add is None:
+            break
+        kn = sorted(kn + [add])
+    return kn, C
+
+
+def _rebuild_section_fit(path, prof, section, tol):
+    """Profile's Rebuild (alias_check/PROFILE_2027.md): the path's knots with Alias' added breaks, until the surface
+    is within tol of the exact sweep."""
+    deg, kn = path[0], [float(x) for x in path[1]]
+    kn, C = _refined_sections(section, deg, kn, prof[0], prof[1], tol,
+                              one_span=lambda k: _one_span_sections(k, deg, section))
+    return (deg, prof[0], kn, [float(x) for x in prof[1]], len(C), len(prof[2]),
+            [tuple(map(float, q)) for row in C for q in row], None)
+
+
+def _one_span_sections(kn, deg, section):
+    """Alias' one-span fit of sections (alias_check/PROFILE_2027.md): degree + 3 even steps, least squares of all CVs
+    with the two end sections weighted 10, then the end rows put on the exact ends."""
+    from .fflange import _basis
+    from .offsetrule import end_weighted_fit
+    ts = [float(t) for t in np.linspace(kn[deg], kn[-deg - 1], deg + 3)]
+    Sx = np.array([np.asarray(section(t), dtype=np.float64) for t in ts])
+    return end_weighted_fit(np.asarray(_basis(kn, deg, ts), dtype=np.float64),
+                            Sx.reshape(len(ts), -1)).reshape(deg + 1, -1, 3)
 
 
 def _alias_section_fit(path, prof, section, rebuild=None):
     """Alias 2027.1's fit of Profile's sections along the path (alias_check/PROFILE_2027.md): the path's degree and
     knots; a one-span path: the sections at degree + 3 even steps of its parameter, least squares with the end
-    sections kept (Slide to Target exact, Rotate to Target within 0.0006 mm, Natural within 0.005 mm); several
-    spans: interpolation at the path's Greville points. section(t): the profile's CVs (n x 3) at the path's
+    sections weighted 10 (_one_span_sections; Natural within 1e-6 mm); several spans: interpolation at the path's Greville points. section(t): the profile's CVs (n x 3) at the path's
     parameter t. rebuild: Profile's Rebuild, to this tolerance. Returns the surface laid out with U along the path
     (deg, prof deg, ...)."""
     from .fflange import _basis
     if rebuild is not None:
         return _rebuild_section_fit(path, prof, section, rebuild)
     deg, kn = path[0], [float(x) for x in path[1]]
-    ta, tb = kn[deg], kn[-deg - 1]
     ncv = len(path[2])
     if len(set(kn[deg:len(kn) - deg])) == 2 and ncv == deg + 1:
-        ts = list(np.linspace(ta, tb, deg + 3))
+        C = _one_span_sections(kn, deg, section)
     else:
         ts = [sum(kn[i + 1:i + deg + 1]) / deg for i in range(ncv)]
-    Sx = np.array([section(t) for t in ts])     # stations x profile CVs x 3
-    m = Sx.shape[1]
-    M = _basis(kn, deg, ts)
-    if len(ts) == ncv:
-        C = np.linalg.solve(M, Sx.reshape(ncv, -1)).reshape(ncv, m, 3)
-    else:                                       # least squares, the end sections kept
-        C = np.zeros((ncv, m, 3))
-        C[0], C[-1] = Sx[0], Sx[-1]
-        R = Sx.reshape(len(ts), -1) - np.outer(M[:, 0], C[0].ravel()) - np.outer(M[:, -1], C[-1].ravel())
-        C[1:-1] = np.linalg.lstsq(M[:, 1:-1], R, rcond=None)[0].reshape(ncv - 2, m, 3)
+        Sx = np.array([section(t) for t in ts])     # stations x profile CVs x 3
+        C = np.linalg.solve(_basis(kn, deg, ts), Sx.reshape(ncv, -1)).reshape(Sx.shape)
+    m = C.shape[1]
     return (deg, prof[0], kn, [float(x) for x in prof[1]], ncv, m,
             [tuple(map(float, q)) for row in C for q in row], None)
 
@@ -2844,11 +3066,11 @@ def _profile_explicit(sc, prof, path, du, dv, max_spans, tol, section=None):
     """Profile with Explicit control as Alias 2027.1 (alias_check/PROFILE_2027.md): the profile in V degree dv
     (a one-span profile raised exactly, or lowered keeping its end tangents: degree 2 puts the middle CV where they
     meet), the exact sections (the profile carried on the path's rotation-minimizing frame) at du + 3 even steps of
-    the path's parameter, every CV track fitted by least squares in degree du with the end sections kept (Alias'
-    one-span results within 0.0003 mm for degree 5 and 7). More spans (Max spans > 1): halved until the tracks are
-    within tol (Alias' breaks differ, its rule is not known). Returns a SurfT laid out as surface_rail1's (U the
+    the path's parameter, every CV track fitted by least squares in degree du with the end sections weighted 10 (Alias'
+    one-span results within 1e-6 mm for degree 5 and 7). More spans (Max spans > 1): Alias' added breaks
+    (_refined_sections). Returns a SurfT laid out as surface_rail1's (U the
     profile, V the path)."""
-    from .fflange import _basis, _fit_tracks, degree_change, halving_spans
+    from .fflange import degree_change
     pdeg, pk = prof[0], prof[1]
     if prof[3] is None and len(set(pk[pdeg:len(pk) - pdeg])) == 2:
         Q = degree_change(np.array(prof[2], float), dv)
@@ -2858,34 +3080,19 @@ def _profile_explicit(sc, prof, path, du, dv, max_spans, tol, section=None):
         Q, kv = np.array(pc[2], float), list(pc[1])
     deg, kn = path[0], path[1]
     ta, tb = float(kn[deg]), float(kn[-deg - 1])
-    cache = {}
+    if section is None:
+        nat = natural_frames(sc, path)
+        X0, _t, F0 = nat(ta)
+        rel = (Q - X0) @ F0
 
-    def sections(ps):
-        need = sorted(set(round(float(q), 12) for q in ps) - set(cache))
-        if need and section is not None:        # the sweep changed by the manipulators
-            for q in need:
-                cache[q] = section(ta + q * (tb - ta), Q)
-        elif need:
-            grid = sorted(set(round(float(q), 12) for q in np.linspace(0.0, 1.0, 1201)) | set(need) | {0.0})
-            X, _T, F = _path_frames(sc, path, [ta + q * (tb - ta) for q in grid])
-            rel = (Q - X[0]) @ F[0]
-            for q, x, f in zip(grid, X, F):
-                if q in need:
-                    cache[q] = x + rel @ f.T
-        return np.array([cache[round(float(q), 12)] for q in ps])
-
-    def fit(inner):
-        bounds = [0.0] + list(inner) + [1.0]
-        ps = sorted(set(round(float(x), 12) for b0, b1 in zip(bounds[:-1], bounds[1:])
-                        for x in np.linspace(b0, b1, du + 3)))
-        knots, C = _fit_tracks(np.array(ps), sections(ps), inner, du)
-        chk = np.linspace(0.0, 1.0, 8 * (du + 3) * len(bounds) + 1)
-        dev = np.linalg.norm(np.einsum('ij,jkl->ikl', _basis(knots, du, chk), C) - sections(chk), axis=2).max(1)
-        idx = np.clip(np.searchsorted(bounds, chk, side="right") - 1, 0, len(bounds) - 2)
-        return knots, C, [float(dev[idx == i].max()) for i in range(len(bounds) - 1)]
-
-    inner = halving_spans(lambda inn: fit(inn)[2], tol, max_spans)[0] if max_spans > 1 else []
-    knots, C, _e = fit(inner)
+        def exact(p):
+            x, _tg, f = nat(ta + float(p) * (tb - ta))
+            return x + rel @ f.T
+    else:                                       # the sweep changed by the manipulators
+        def exact(p):
+            return section(ta + float(p) * (tb - ta), Q)
+    knots, C = _refined_sections(exact, du, [0.0] * (du + 1) + [1.0] * (du + 1), dv, kv, tol, max(int(max_spans), 1),
+                                 one_span=lambda k: _one_span_sections(k, du, exact))
     ku = [ta + k * (tb - ta) for k in knots]
     nu, nv = C.shape[0], C.shape[1]
     pts = [tuple(map(float, C[i][j])) for j in range(nv) for i in range(nu)]
@@ -3085,14 +3292,44 @@ def _around_z(prof, ring, centre, flip=False, u_around=True, deg=3):
     return (rd, pd, list(rk), list(pk), len(rp), len(pp), pts, None)
 
 
+def closed_polygons(polys):
+    """The closed loops of curves given as polylines: a closed curve is one; open curves that meet end to end (within
+    1/1000 of their size) are run together into one, each turned the way of the first. An open rest is closed by a
+    straight line."""
+    polys = [np.asarray(p, dtype=np.float64) for p in polys]
+    allp = np.vstack(polys)
+    tol = 1e-3 * float(np.linalg.norm(allp.max(axis=0) - allp.min(axis=0)))
+    gap = lambda a, b: float(np.linalg.norm(a - b))
+    rest = [p for p in polys if gap(p[0], p[-1]) > tol]
+    out = [p for p in polys if gap(p[0], p[-1]) <= tol]
+    if len(rest) < 2:
+        return polys
+    while rest:
+        run = rest.pop(0)
+        while gap(run[0], run[-1]) > tol:
+            # the nearest free end to either end of the run (key: distance, which curve, turned, at the run's end)
+            near = [(min((gap(run[-1], q[0]), j, False, True), (gap(run[-1], q[-1]), j, True, True),
+                         (gap(run[0], q[-1]), j, False, False), (gap(run[0], q[0]), j, True, False)))
+                    for j, q in enumerate(rest)]
+            if not near or min(near)[0] > tol:
+                break
+            _d, j, turned, at_end = min(near)
+            q = rest.pop(j)
+            q = q[::-1] if turned else q
+            run = np.vstack([run, q[1:]]) if at_end else np.vstack([q[:-1], run])
+        out.append(run)
+    return out
+
+
 def _planar(sc, curves):
-    """Set Planar: a plane bounded by closed planar curves; the largest is the outer boundary."""
+    """Set Planar: a plane bounded by closed planar curves, or by open ones that meet end to end; the largest loop is
+    the outer boundary."""
     allp = np.vstack([np.array(sc.curve_polyline(c, 96)) for c in curves])
     centre, nrm = sc.best_plane([tuple(p) for p in allp])
     centre, nrm = np.array(centre), np.array(nrm)
     # Alias 2027.1 (alias_check/SET_PLANAR_2027.md): the normal is the one the largest curve runs clockwise
     # about; v follows world Y projected into the plane, u = v x normal (planes facing Y: u from X)
-    polys = [np.array(sc.curve_polyline(c, 96)) for c in curves]
+    polys = closed_polygons([np.array(sc.curve_polyline(c, 96)) for c in curves])
     areas = [float(np.dot(np.sum(np.cross(P, np.roll(P, -1, axis=0)), axis=0), nrm)) for P in polys]
     if areas[int(np.argmax(np.abs(areas)))] > 0:
         nrm = -nrm
@@ -3141,12 +3378,14 @@ def _planar(sc, curves):
     c = lambda x, y: tuple(map(float, centre + e1 * x + e2 * y))
     surf = sc.bezier_surface(2, 2, [c(lo[0], lo[1]), c(lo[0], hi[1]), c(hi[0], lo[1]), c(hi[0], hi[1])])
     loops = []
-    for crv in curves:
-        p = np.array(sc.curve_polyline(crv, 24)) - centre
+    for p in closed_polygons([np.array(sc.curve_polyline(c, 24)) for c in curves]):
+        p = p - centre
         uv = np.stack([(p @ e1 - lo[0]) / (hi[0] - lo[0]), (p @ e2 - lo[1]) / (hi[1] - lo[1])], axis=1)
         loops.append([list(map(float, q)) for q in uv])
     area = lambda l: abs(sum(l[k][0] * l[k - 1][1] - l[k - 1][0] * l[k][1] for k in range(len(l)))) / 2
     loops.sort(key=area, reverse=True)
+    if len(curves) > 1 and area(loops[-1]) < 1e-9:
+        raise ValueError("the curves do not form closed loops (their ends must meet)")
     return surf, "", loops
 
 
@@ -3154,23 +3393,18 @@ UNTRIM = "UNTRIM"      # a computed result says: no trim (an earlier one is remo
 
 
 def offset_trim(spec, src, off):
-    """Trim loops of an offset surface (Alias' Create Trim, on by default): the original's loops. The
-    offset is fitted on the original's own parameters, so a loop carries over (rescaled when the knot
-    range differs). UNTRIM when the original has no trim (or Create Trim is off)."""
+    """Trim loops of an offset surface (Alias' Create Trim, on by default): the original's loops, every point taken
+    to the offset's nearest point (the foot of the offset's normal). The offset's parameters follow the chords along
+    its middle lines, so the same (u, v) is not the same place on a curved surface (0.16 mm off at 5 mm, 0.4 mm at
+    12 mm). UNTRIM when the original has no trim (or Create Trim is off)."""
     from .importing import TRIM_KEY
     o = bpy.data.objects.get(spec["surfaces"][0])
     if not spec.get("create_trim", True) or o is None or TRIM_KEY not in o:
         return UNTRIM
     loops = json.loads(o[TRIM_KEY])["loops"]
-
-    def rng(S):
-        du, dv, ku, kv = S[0], S[1], S[2], S[3]
-        return (ku[du], ku[len(ku) - du - 1]), (kv[dv], kv[len(kv) - dv - 1])
-    (a0, a1), (b0, b1) = rng(src)
-    (c0, c1), (e0, e1) = rng(off)
-    fu = (c1 - c0) / (a1 - a0) if a1 != a0 else 1.0
-    fv = (e1 - e0) / (b1 - b0) if b1 != b0 else 1.0
-    return [[[c0 + (p[0] - a0) * fu, e0 + (p[1] - b0) * fv] for p in lp] for lp in loops]
+    from .surfedit import nearest_uv
+    at = nearest_uv(src, off)
+    return [[list(at(p)) for p in lp] for lp in loops]
 
 
 def make_or_update(ob, spec, name, collections):
@@ -3294,6 +3528,11 @@ def update_builds_using(name, force=False):
     from . import REPORT_KEY
     from .curves import is_sc_curve
     from .history import defer
+    from .surfedit import follow_cos
+    try:
+        follow_cos(name)                          # a surface's curves on surface move with it (not history: always)
+    except (ValueError, KeyError) as e:
+        print(f"surfcore: curves on surface of {name!r}: {e!r}")
     if not force and defer(name):                 # Suspend Rebuilds: remembered until Resume Rebuilds
         return
     for o in builds_using(name):
@@ -3486,8 +3725,10 @@ class SURFCORE_OT_extrude(_CurveTool, bpy.types.Operator):
                 straight = len(s_) < 2 or s_[1] <= 1e-9 * max(s_[0], 1e-300)
                 if straight:            # a line has no plane: extrude along Z (or Y for a vertical line)
                     n = np.array([0.0, 0.0, 1.0]) if abs(vt[0][2]) < 0.9 else np.array([0.0, 1.0, 0.0])
-                else:
-                    n = vt[2]
+                else:                   # the SVD's sign is arbitrary (it changed with the unit scale and the curve's
+                    n = vt[2]           # direction): the normal's largest component points up its axis
+                    i = max((2, 1, 0), key=lambda j: round(abs(float(n[j])), 6))
+                    n = -n if n[i] < 0 else n
             elif self.direction == "PICKED":
                 n = pv
             else:
@@ -3808,6 +4049,11 @@ class SURFCORE_OT_multi_blend(_CurveTool, bpy.types.Operator):
         name="Inner Curvature", default=False,
         description="Patches around a star point with G1 seams: the curvature across the seams evened out "
                     "(degree 5 as Alias)")
+    cross_variation: bpy.props.BoolProperty(
+        name="Cross Variation", default=False,
+        description="Patches around a star point with G2 seams: the seams leave the sides as steeply as the "
+                    "neighbouring sides do, which moves the star point: higher on three sides, lower on five or more "
+                    "(Alias: off)")
     split_type: EnumProperty(name="Edge Split Type", default="PARAMETER", items=[
         ("PARAMETER", "Parameter", "The seams start in the middle of each side's parameter range (Alias' default)"),
         ("ARC_LENGTH", "Arc Length", "The seams start in the middle of each side's arc length"),
@@ -3861,6 +4107,8 @@ class SURFCORE_OT_multi_blend(_CurveTool, bpy.types.Operator):
             col.prop(self, "shape_factor")
             if self.seam_continuity == "G1":
                 col.prop(self, "inner_curvature")
+            else:
+                col.prop(self, "cross_variation")
             col.prop(self, "star_point")
             if self.star_point == "NORMAL":
                 col.prop(self, "star_height")
@@ -3907,9 +4155,11 @@ def _multi_blend_three(self, context, obs, eds):
     try:
         sg, eg = self.seam_continuity == "G2", self.edge_continuity == "G2"
         ig = self.inner_curvature and not sg
+        cv = self.cross_variation and sg
         patches, _star = patches_of(sc, [(surface_world(o.name), e) for o, e in zip(obs, eds)],
                                     split=self.split_type, star_height=h, star_shift=tuple(sh), star_view=vd,
-                                    split_at=at, seam_g2=sg, edge_g2=eg, inner_g2=ig, shape_factor=self.shape_factor)
+                                    split_at=at, seam_g2=sg, edge_g2=eg, inner_g2=ig, shape_factor=self.shape_factor,
+                                    cross_variation=cv)
     except (ValueError, np.linalg.LinAlgError) as e:
         self.report({'WARNING'}, f"Multi Blend: {e}")
         return {'CANCELLED'}
@@ -3925,6 +4175,7 @@ def _multi_blend_three(self, context, obs, eds):
                                     **({"split_at": at} if at is not None else {}),
                                     **({"seam_g2": True} if sg else {}), **({"edge_g2": True} if eg else {}),
                                     **({"inner_g2": True} if ig else {}),
+                                    **({"cross_variation": True} if cv else {}),
                                     **({"shape": self.shape_factor} if self.shape_factor != 1.0 else {})})
         made.append(ob)
     for o in context.selected_objects:
