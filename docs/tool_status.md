@@ -1,15 +1,15 @@
 # Surfcore tool status
 
-Every tool of the Alias-style palette and the foundations, 270 in all, as of **v0.415.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
+Every tool of the Alias-style palette and the foundations, 270 in all, as of **v0.416.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
 
 ![status of all tools](status/summary.svg)
 
 | Scale | Meaning | Tools |
 |---|---|---|
-| 🟢 | Built and checked | 174 |
-| 🟩 | Prototype, smoke-tested | 70 |
+| 🟢 | Built and checked | 175 |
+| 🟩 | Prototype, smoke-tested | 71 |
 | 🟨 | Built, not in the catalogue | 0 |
-| 🟧 | Partly built | 25 |
+| 🟧 | Partly built | 23 |
 | 🟥 | Not built | 1 |
 
 198 tools are compared with Alias 2027 (the reference data is in [alias_check](../alias_check)).
@@ -129,7 +129,7 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟢 | Freeform Curve Blend | 0.265.0 | [FREEFORM_CURVE_BLEND_2027.md](../alias_check/FREEFORM_CURVE_BLEND_2027.md) | Freeform Curve Blend (v0.34.0; v0.165.0 rebuilt after Alias 2027.1, alias_check/FREEFORM_CURVE_BLEND_2027.md): workspace tool: click the first curve, then the second; as in Alias the blend joins the middles of the two curves (parameter 0.5, wherever they are clicked; Blend ... |
 | 🟢 | Circle |  |  | Circle: periodic, degree 5, 12 spans; matches Alias' CVs. |
 | 🟢 | New Curve on Surface | 0.251.0 | [NEW_COS_2027.md](../alias_check/NEW_COS_2027.md) | New Curve on Surface (v0.27.0): workspace tool; click points on a surface, Backspace, Enter. v0.251.0 (Alias 2027 help): middle click = the next point with the last point's U, right click = with its V (smoke test with the ray hit stubbed; the real mouse buttons not tested). ... |
-| 🟧 | Text... | 0.247.0 | [TEXT_2027.md](../alias_check/TEXT_2027.md) | Text (v0.54.0): the outlines of a text (Blender's default font) as closed cubic curves, exact from the font's Bezier outlines, at the 3D cursor; height and letter spacing options. Font choice: v0.247.0, installed fonts or Blender's own; not compared with Alias. 2026-12-14 ... |
+| 🟢 | Text... | 0.416.0 | [TEXT_2027.md](../alias_check/TEXT_2027.md) | Text (v0.416.0 as Alias 2027.1, 2026-12-16, alias_check/TEXT_2027.md): click a position, type the text, Enter. Alias' options Font (Arial), Style (Bold), Point Size (24: an em of 480 mm); the outlines Windows gives at 400 pixels per em (hinted, as Alias): a group string_1 ... |
 | 🟧 | Curve & COS Offset | 0.366.0 | [OFFSET_2027.md](../alias_check/OFFSET_2027.md) | Curve & COS Offset (v0.29.0, alias_check/OFFSET_2027.md): Alias' options Offset Distance 5 mm, Flip, Both Sides, Deviation Tolerance 0.1 mm; same degree and spans as Alias on two tests (1 and 6 spans), CVs within 0.2 mm on the 1-span test. v0.130.0: COS offset: a curve on ... |
 
 </details>
@@ -270,7 +270,7 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟢 | Skin | 0.273.0 |  | Skin (checked in Alias): ruled surfaces between neighbouring curves by default; one smooth surface with "Multiple surfaces" off. v0.252.0 (Alias 2027 help): Surface Structure Open (default) / Closed (three or more curves: also a skin from the last curve back to the first; ... |
 | 🟢 | Rail Surface | 0.267.0 | [RAIL_2027.md](../alias_check/RAIL_2027.md) | Rail Surface: one generation curve on one rail, or one or two between two rails. Checked in Alias (alias_check/RAIL_2027.md): one and two rails identical to 4 decimals. Alias' default is 2 rails; Surfcore takes the rail count from the picks. Rational rails (arcs) not checked. ... |
 | 🟢 | Extrude |  |  | Extrude, |
-| 🟧 | Profile | 0.396.0 | [PROFILE_2027.md](../alias_check/PROFILE_2027.md) | Profile (v0.19.3; v0.211.0 as Alias 2027.1, alias_check/PROFILE_2027.md): profile curves swept along a path chain, one surface per profile and path curve, inputs' degrees and spans as Alias, U along the path. Five planar paths compared CV by CV: 2 and 3 spans exact ... |
+| 🟧 | Profile | 0.416.0 | [PROFILE_2027.md](../alias_check/PROFILE_2027.md) | Profile (v0.19.3; v0.211.0 as Alias 2027.1, alias_check/PROFILE_2027.md): profile curves swept along a path chain, one surface per profile and path curve, inputs' degrees and spans as Alias, U along the path. Five planar paths compared CV by CV: 2 and 3 spans exact ... |
 | 🟢 | Square | 0.370.0 |  | Square. Square v0.266.0 (Alias 2027 help): boundaries may be surface edges (Pick > Edge, mixed with curves in pick order), each with its continuity Boundary 1-4 G0 (default) / G1 / G2 to the surface whose edge it is (a plain curve gets a note); the boundaries are aligned in ... |
 | 🟢 | 4 Point Surface | 0.91.0 |  | 4 Point Surface (v0.91.0, user request, not an Alias tool; palette Surfaces after Square): click four corners with LMB (snapping as the curve tools: Ctrl points, Ctrl+Alt curves, Alt grid; Backspace removes the last, Esc cancels); the bilinear patch through them, 1 x 1 spans, ... |
 | 🟧 | Multi Blend | 0.379.0 | [MULTI_BLEND_2027.md](../alias_check/MULTI_BLEND_2027.md) | Multi Blend (Alias' defaults: degree 3 x 3, G1 tolerance 0.1 degree, Chain Select on). Four sides (v0.60.0): pick the four surfaces around the hole (the edges facing it are used) or four edges with Pick > Edge; the Square surface through the edges is the start, all inner CVs ... |
@@ -287,7 +287,7 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟢 | Multi-Surface Draft | 0.304.0 | [DRAFT_2027.md](../alias_check/DRAFT_2027.md) | Multi-Surface Draft: from curves (draft angle 0, length 10 mm as Alias), keeps the curve's degree and spans, linear across. Checked in Alias (alias_check/DRAFT_2027.md): angle 0 identical, angle 10 within 0.001. Also from surface edges picked with Pick > Edge (v0.19.8, tested ... |
 | 🟩 | Combine Surfaces | 0.386.0 | [COMBINE_SURFACES_2027.md](../alias_check/COMBINE_SURFACES_2027.md) | Combine Surfaces (v0.43.0): surfaces meeting edge to edge in a grid (any orientations) become one surface: each piece's own parameters are mapped into its cell (chord-length cell sizes) and fitted, as few spans as the tolerance (0.1 mm) allows; four pieces split from one ... |
 | 🟧 | Ball Corner | 0.359.0 | [BALL_CORNER_2027.md](../alias_check/BALL_CORNER_2027.md) | Ball Corner (v0.212.0 as Alias 2027.1, alias_check/BALL_CORNER_2027.md): three fillets meeting in a corner and the primary surface: one degree 5 x 5 surface (V 1 span), tangent to all four, the two fillets along the primary and the primary trimmed, Lock / Start / End Edge ... |
-| 🟧 | Corner Blend |  | [CORNER_BLEND_2027.md](../alias_check/CORNER_BLEND_2027.md) | Corner Blend: the Corner Fill tool (three degree-7 patches); not compared with Alias. Alias 2027.1's options and prompts recorded (alias_check/CORNER_BLEND_2027.md); on the Ball Corner test part Alias built nothing (trimmed and untrimmed fillets, ... |
+| 🟩 | Corner Blend | 0.416.0 | [CORNER_BLEND_2027.md](../alias_check/CORNER_BLEND_2027.md) | Corner Blend (v0.416.0, cornerblend.py, as Alias 2027.1, 2026-12-16, alias_check/CORNER_BLEND_2027.md; it ran the three-patch Corner Fill before, which stays as the operator surfcore.corner_fill): pick three blend surfaces that run into each other in a corner (trimmed or ... |
 | 🟧 | Stitch And Seam | 0.355.0 | [STITCH_SEAM_2027.md](../alias_check/STITCH_SEAM_2027.md) | Stitch And Seam (v0.137.0, stitchseam.py; Alias' option defaults: French seam, Seam Offset 10 mm, Seam Depth 1 mm, Seam Shape 1, Gap 0, Flow Extend at both ends, Bulge A/B 1 mm, Groove A/B 2 mm, Stitches A/B diameter 1, length 10, spacing 1 mm, Tautness 0.5, Quick Stitch, ... |
 | 🟧 | Surface From Mesh | 0.38.0 |  | Surface From Mesh (v0.38.0): fits a degree 3 x 3 surface to a mesh (Edit Mode: the selected faces) by least squares over its best-fit plane, the fewest uniform spans within 0.1 mm (at most what the points carry), trimmed to the area's border; a 64-segment sphere cap gives 4 x ... |
 | 🟧 | Surface Offset | 0.365.0 | [OFFSET_2027.md](../alias_check/OFFSET_2027.md) | Surface Offset (v0.33.0): keeps the surface's degrees and knots and refines spans only while the deviation is above the tolerance (as Alias' curve offset; defaults 5 mm, 0.1 mm taken from the curve offset window); a 2 x 1-span test patch gives 4 x 1 spans within 0.02 mm (the ... |

@@ -13,6 +13,7 @@ TOOLS = {
     "surfcore.stitch_seam": "mo_auto_stitch_create_metadata", "surfcore.fit_scan": "mo_fit_scan_create_metadata",
     "surfcore.accelerated_surface": "mo_accelerated_surface_create_metadata",
     "surfcore.array_tool": "mo_arraytool_createmetadata", "surfcore.surface_array": "mo_surfacearr_createmetadata",
+    "surfcore.corner_blend": "mo_cornerblend_create_metadata",
     "surfcore.ball_corner": "mo_ballcorner_create_metadata", "surfcore.bridge_fillet": "mo_bridge_fillet_create_metadata",
     "surfcore.combine_surfaces": "mo_combine_surfaces_create_metadata",
     "surfcore.curve_fillet": "mo_curve_fillet_create_metadata", "surfcore.curve_offset": "mo_curve_offset_create_metadata",

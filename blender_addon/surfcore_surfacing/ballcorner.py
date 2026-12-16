@@ -38,6 +38,7 @@ SIDE_A, SIDE_B = 0.78, 0.4          # unrolled side cubic: arm at B / hypot(d, h
 BOT_ARM, BOT_IN, BOT_OUT = 0.3259, 0.3491, 0.0363   # 4th edge CVs (Alias, in units of the setbacks)
 TOP_A, TOP_B = 0.525, 0.40          # top curve on the third fillet (tops at different heights): unrolled cubic,
                                     # flat ends, arms / width; the longer at its lower parameter along the end edge
+BALL_RULES = {"side": (SIDE_A, SIDE_B), "top": (TOP_A, TOP_B), "base": None}   # cornerblend.py has Corner Blend's
 
 
 def _dom(S):
@@ -120,19 +121,29 @@ def _top_ends(sc, F3, Fa, Fb, sa, sb, tol):
     err, e3, rev = best
     ta, tb = (1.0, 0.0) if rev else (0.0, 1.0)
     ends = _pts(sc, F3, [_edge_uv(F3, e3, ta), _edge_uv(F3, e3, tb)])
-    if err <= 2 * tol:
-        return e3, ends[0], ends[1], True
-    longs = ("V0", "V1") if e3 in ("U0", "U1") else ("U0", "U1")
-    out = []
-    for p, side, t in ((ends[0], sa, ta), (ends[1], sb, tb)):
-        if _closest_dist(sc, side.F, p) <= tol:
-            out.append(p)
-            continue
-        q, dist = _edge_cross(sc, F3, longs[0] if t == 0.0 else longs[1], side.F, OPPOSITE[side.eP])
-        if dist > 10 * tol:
-            raise ValueError("the three transitional surfaces do not meet in a corner (the third one must reach "
-                             "the wall edges of the other two)")
-        out.append(q)
+    if err <= 2 * tol:                          # on the fillets' wall edges, not the foot of an untrimmed third one
+        from .edges import edge_curve
+        off = [float(np.linalg.norm(np.array(sc.curve_closest(edge_curve(side.F, OPPOSITE[side.eP]),
+                                                              tuple(map(float, p)))[1]) - p))
+               for p, side in zip(ends, (sa, sb))]
+        if max(off) <= 10 * tol:
+            return e3, ends[0], ends[1], True
+    # which long edge of F3 goes with which fillet, and which of its ends is the corner's: by the crossings
+    # themselves (fillets built without trimming run on past each other, so their distance says nothing)
+    best = None
+    for longs, shorts in ((("V0", "V1"), ("U0", "U1")), (("U0", "U1"), ("V0", "V1"))):
+        for la, lb in (longs, longs[::-1]):
+            qa, da = _edge_cross(sc, F3, la, sa.F, OPPOSITE[sa.eP])
+            qb, db = _edge_cross(sc, F3, lb, sb.F, OPPOSITE[sb.eP])
+            if best is None or da + db < best[0]:
+                best = (da + db, max(da, db), shorts, qa, qb)
+    _sum, worst, shorts, qa, qb = best
+    if worst > 10 * tol:
+        raise ValueError("the three transitional surfaces do not meet in a corner (the third one must reach "
+                         "the wall edges of the other two)")
+    out = [qa, qb]
+    mid = 0.5 * (qa + qb)
+    e3 = min(shorts, key=lambda e: float(np.linalg.norm(_pts(sc, F3, [_edge_uv(F3, e, 0.5)])[0] - mid)))
     return e3, out[0], out[1], False
 
 
@@ -255,7 +266,7 @@ def _bezier(P, ts):
     return sum(math.comb(n, i) * ((1 - ts) ** (n - i) * ts ** i)[:, None] * P[i] for i in range(n + 1))
 
 
-def top_curve(sc, F3, e3, A_a, A_b, n=61):
+def top_curve(sc, F3, e3, A_a, A_b, n=61, arms=(TOP_A, TOP_B)):
     """The top edge on the third fillet from A_a to A_b when they are not its end edge's corners: unrolled on F3
     (x along e3, across its section; y up from e3) a cubic with flat ends. (uv polyline, points, a uv in the
     piece between it and e3)."""
@@ -267,7 +278,7 @@ def top_curve(sc, F3, e3, A_a, A_b, n=61):
     W = _interp(ub[0], t_al, s_al)
     s_ac, t_ac = s3.across_table(0.5 * (ua[0] + ub[0]))
     ya, yb = _interp(ua[1], t_ac, s_ac), _interp(ub[1], t_ac, s_ac)
-    al, bl = (TOP_A, TOP_B) if sgn > 0 else (TOP_B, TOP_A)
+    al, bl = arms if sgn > 0 else arms[::-1]
     Q = np.array([[0.0, ya], [al * W, ya], [W - bl * W, yb], [W, yb]])
     xs = _bezier(Q, np.linspace(0.0, 1.0, n))
     uv = [s3.uv(float(np.interp(x, s_al, t_al)), float(np.interp(y, s_ac, t_ac))) for x, y in xs]
@@ -285,7 +296,7 @@ def top_curve(sc, F3, e3, A_a, A_b, n=61):
     return [tuple(map(float, q)) for q in uv], pts, tuple(map(float, away))
 
 
-def side_curve(sc, side, P, A, other_A, ratio, R=None, K=None, n=61):
+def side_curve(sc, side, P, A, other_A, ratio, R=None, K=None, n=61, arms=(SIDE_A, SIDE_B)):
     """The side edge on one fillet: (uv polyline on the fillet, 3D points, B, its uv, contact tangent toward
     the corner, setback d from the station of A along the contact line). d = ratio x R from K (the corner
     of the contact lines; without K from A's station), R by default the fillet's radius."""
@@ -320,7 +331,7 @@ def side_curve(sc, side, P, A, other_A, ratio, R=None, K=None, n=61):
     h = float(np.linalg.norm(foot - C)) or r
     # the unrolled cubic: x along (0 at the top end's station, -d at B), s across (0 on the contact line)
     t0 = np.array([d, h]) / math.hypot(d, h)
-    Q = np.array([[-d, 0.0], [-d, 0.0] + SIDE_A * math.hypot(d, h) * t0, [0.0, Ls - SIDE_B * Ls], [0.0, Ls]])
+    Q = np.array([[-d, 0.0], [-d, 0.0] + arms[0] * math.hypot(d, h) * t0, [0.0, Ls - arms[1] * Ls], [0.0, Ls]])
     xs = _bezier(Q, np.linspace(0.0, 1.0, n))
     uv = [side.uv(float(np.interp(-x, s_al, t_al)), float(np.interp(s, s_ac, t_ac))) for x, s in xs]
     xm, sm = xs[len(xs) // 2]                      # inside the piece cut away: between the curve and the station
@@ -331,8 +342,9 @@ def side_curve(sc, side, P, A, other_A, ratio, R=None, K=None, n=61):
     return uv, pts, B, away, toward / np.linalg.norm(toward), d, C, foot
 
 
-def bottom_curve(sc, P, Ba, ta, da, Bb, tb, db, n=61):
-    """The 4th edge on the primary from Ba to Bb (degree 5, Alias' CVs), projected onto P: (uv, points)."""
+def bottom_curve(sc, P, Ba, ta, da, Bb, tb, db, n=61, base=None):
+    """The 4th edge on the primary from Ba to Bb (degree 5, Alias' CVs; with base(lam, mu) a cubic with those
+    arms, in units of the setbacks), projected onto P: (uv, points)."""
     # corner K: where the two contact tangent lines come closest
     M = np.array([[ta @ ta, -ta @ tb], [ta @ tb, -tb @ tb]])
     rhs = np.array([(Bb - Ba) @ ta, (Bb - Ba) @ tb])
@@ -343,6 +355,9 @@ def bottom_curve(sc, P, Ba, ta, da, Bb, tb, db, n=61):
     K = 0.5 * (Ba + lam * ta + Bb + mu * tb)
     cv = np.array([Ba, Ba + BOT_ARM * lam * ta, K - BOT_IN * lam * ta - BOT_OUT * mu * tb,
                    K - BOT_OUT * lam * ta - BOT_IN * mu * tb, Bb + BOT_ARM * mu * tb, Bb])
+    if base:
+        fa, fb = base(abs(float(lam)), abs(float(mu)))
+        cv = np.array([Ba, Ba + fa * lam * ta, Bb + fb * mu * tb, Bb])
     q = _bezier(cv, np.linspace(0.0, 1.0, n))
     uv = [sc.surface_closest(P, tuple(map(float, p)))[:2] for p in q]
     away = tuple(map(float, sc.surface_closest(P, tuple(map(float, 0.5 * (q[len(q) // 2] + K))))[:2]))
@@ -393,16 +408,35 @@ def _angles(sc, S, masters, sides, n=41, skip=0.05):
     return side_angles(sc, S, [(m, None) for m in masters], sides, n, skip)
 
 
+def _restart(sc, Q, net, ta, tb):
+    """Q with its inner CVs moved to the start shape of net: the difference between net's 6 x 6 and Q's own one-span
+    form, a degree 5 x 5 field that is zero on the edges, brought to Q's knots and added."""
+    one = sc.surface_rebuild(Q, 5, 5, 1, 1) if (Q[4], Q[5]) != (6, 6) else Q
+    A = np.array(one[6], dtype=np.float64).reshape(6, 6, 3)
+    D = net(A, np.asarray(ta), np.asarray(tb)) - A
+    (u0, u1), (v0, v1) = _dom(Q)
+    F = (5, 5, [u0] * 6 + [u1] * 6, [v0] * 6 + [v1] * 6, 6, 6, [tuple(map(float, p)) for p in D.reshape(-1, 3)], None)
+    for d, kn, deg in (("u", Q[2], Q[0]), ("v", Q[3], Q[1])):
+        for k in kn[deg + 1:-deg - 1]:
+            F = sc.surface_insert_knot(F, d, k)
+    if (F[4], F[5]) != (Q[4], Q[5]):
+        return Q
+    P = np.array(Q[6], dtype=np.float64) + np.array(F[6], dtype=np.float64)
+    return (*Q[:6], [tuple(map(float, p)) for p in P], Q[7])
+
+
 V_SPANS_G2 = 6                  # most spans across with Continuity Curvature
 
 
 def ball_corner(sc, T, P, start_ratio=0.7, end_ratio=0.7, tol_deg=0.1, max_spans=10, continuity="TANGENT",
-                tol_curv=0.05, explicit=None):
+                tol_curv=0.05, explicit=None, rules=None):
     """T: the three transitional surfaces (SurfT, pick order), P: the primary. Returns a dict: surface, the
     uv polylines of the cuts on the two fillets and the primary, which fillet is which, spans, angles.
     explicit: Alias' Explicit Control, (degree sides, degree pivot, spans sides, spans pivot): the surface is
     refitted to them (U = along the sides, from the top edge to the primary; V = about the pivot, from side to
-    side) and solved for continuity without adding spans."""
+    side) and solved for continuity without adding spans. rules: the edge curves' arms (BALL_RULES;
+    cornerblend.py builds Corner Blend with its own)."""
+    rules = rules or BALL_RULES
     from .multiblend import _solve, _solve_g2, side_curvatures
     size = max(_size(sc, S) for S in list(T) + [P])
     tol = 1e-4 * size
@@ -419,15 +453,15 @@ def ball_corner(sc, T, P, start_ratio=0.7, end_ratio=0.7, tol_deg=0.1, max_spans
     Lref = _ref_length(sc, F3, A_a, A_b)
     K, kd = _edge_cross(sc, Fa, edges[ia], Fb, edges[ib])
     K = K if kd <= 1e-2 * size else None
-    uva, pa, Ba, awa, ta, da, Ca, foota = side_curve(sc, sa, P, A_a, A_b, start_ratio, Lref, K)
-    uvb, pb, Bb, awb, tb, db, Cb, footb = side_curve(sc, sb, P, A_b, A_a, end_ratio, Lref, K)
-    uvp, pp, awp = bottom_curve(sc, P, Ba, ta, da, Bb, tb, db)
+    uva, pa, Ba, awa, ta, da, Ca, foota = side_curve(sc, sa, P, A_a, A_b, start_ratio, Lref, K, arms=rules["side"])
+    uvb, pb, Bb, awb, tb, db, Cb, footb = side_curve(sc, sb, P, A_b, A_a, end_ratio, Lref, K, arms=rules["side"])
+    uvp, pp, awp = bottom_curve(sc, P, Ba, ta, da, Bb, tb, db, base=rules["base"])
     from .edges import edge_curve
     if on_edge:
         top, uvt, awt = edge_curve(F3, e3), None, None
         ptop = _pts(sc, F3, [_edge_uv(F3, e3, t) for t in np.linspace(0, 1, 9)])
     else:
-        uvt, ptop, awt = top_curve(sc, F3, e3, A_a, A_b)
+        uvt, ptop, awt = top_curve(sc, F3, e3, A_a, A_b, arms=rules["top"])
         top_spans = _fit(sc, ptop, tol, max_spans)[1]
     best = None
     span_range = range(explicit[2], explicit[2] + 1) if explicit else range(1, max_spans + 1)
@@ -450,6 +484,8 @@ def ball_corner(sc, T, P, start_ratio=0.7, end_ratio=0.7, tol_deg=0.1, max_spans
             Q = _reverse(Q, "u")
         if _edge_of(sc, Q, pa) != "V0":
             Q = _reverse(Q, "v")
+        if rules.get("start"):
+            Q = _restart(sc, Q, rules["start"], ta, tb)
         masters, sides = [F3, Fa, P, Fb], ["U0", "V0", "U1", "V1"]
         if explicit:                            # Alias' Explicit Control: the degrees and spans as set
             Q = sc.surface_rebuild(Q, int(explicit[0]), int(explicit[1]), int(explicit[2]), int(explicit[3]))

@@ -3186,134 +3186,6 @@ class SURFCORE_OT_bevel(bpy.types.Operator):
         return {'FINISHED'} if made else {'CANCELLED'}
 
 
-_FONT_ITEMS = []        # the font enum's items (kept alive: Blender needs the list to outlive the callback)
-
-
-def font_dirs():
-    """Folders with the fonts installed on this computer."""
-    import os
-    import sys
-    out = []
-    if sys.platform.startswith("win"):
-        out += [os.path.join(os.environ.get("WINDIR", "C:\\Windows"), "Fonts"),
-                os.path.join(os.environ.get("LOCALAPPDATA", ""), "Microsoft", "Windows", "Fonts")]
-    elif sys.platform == "darwin":
-        out += ["/System/Library/Fonts", "/Library/Fonts", os.path.expanduser("~/Library/Fonts")]
-    else:
-        out += ["/usr/share/fonts", "/usr/local/share/fonts", os.path.expanduser("~/.local/share/fonts"),
-                os.path.expanduser("~/.fonts")]
-    return [d for d in out if d and os.path.isdir(d)]
-
-
-def font_path(name):
-    """The file of an installed font (its file name), or None."""
-    import os
-    for d in font_dirs():
-        for root, _dirs, files in os.walk(d):
-            if name in files:
-                return os.path.join(root, name)
-    return None
-
-
-def _font_items(self, context):
-    if not _FONT_ITEMS:
-        import os
-        names = set()
-        for d in font_dirs():
-            for _root, _dirs, files in os.walk(d):
-                names.update(f for f in files if f.lower().endswith((".ttf", ".otf", ".pfb")))
-        _FONT_ITEMS[:] = [("BUILTIN", "Blender default", "Blender's own font")] + \
-            [(f, os.path.splitext(f)[0], f) for f in sorted(names, key=str.lower)]
-    return _FONT_ITEMS
-
-
-class SURFCORE_OT_text(bpy.types.Operator):
-    """Text (Alias Curves palette): the outlines of a text as curves (cubic, exact from the font's Bezier outlines),
-    on the construction plane at the 3D cursor, in Blender's font or one installed on this computer"""
-    bl_idname = "surfcore.text"
-    bl_label = "Text"
-    bl_options = {'REGISTER', 'UNDO'}
-    text: bpy.props.StringProperty(name="Text", default="Text")
-    font: EnumProperty(name="Font", items=_font_items,
-                       description="An installed font (its file: e.g. arialbd for Arial Bold) or Blender's own")
-    size: FloatProperty(name="Height", default=0.01, min=1e-6, unit='LENGTH', description="Character height")
-    spacing: FloatProperty(name="Letter spacing", default=1.0, min=0.1, max=5.0)
-
-    def invoke(self, context, event):
-        return context.window_manager.invoke_props_dialog(self)
-
-    def execute(self, context):
-        from mathutils import Matrix
-        from .curveedit import _select, new_curve
-        if not self.text.strip():
-            return {'CANCELLED'}
-        vf = None
-        if self.font and self.font != "BUILTIN":
-            path = font_path(self.font)
-            if path is None:
-                self.report({'WARNING'}, f"Text: font {self.font} not found")
-                return {'CANCELLED'}
-            try:
-                vf = bpy.data.fonts.load(path, check_existing=True)
-            except RuntimeError as e:
-                self.report({'WARNING'}, f"Text: {self.font} cannot be read ({e})")
-                return {'CANCELLED'}
-        cu = bpy.data.curves.new("sc_text_tmp", 'FONT')
-        if vf is not None:
-            cu.font = vf
-        cu.body = self.text
-        cu.size = self.size
-        cu.space_character = self.spacing
-        tmp = bpy.data.objects.new("sc_text_tmp", cu)
-        context.collection.objects.link(tmp)
-        tmp.matrix_world = context.scene.cursor.matrix.copy()
-        dg = context.evaluated_depsgraph_get()
-        ev = tmp.evaluated_get(dg)
-        made = []
-        try:
-            curve = bpy.data.curves.new_from_object(ev) if hasattr(bpy.data.curves, "new_from_object") else None
-        except (RuntimeError, AttributeError):
-            curve = None
-        splines = []
-        if curve is None:
-            # older API: convert a copy of the object
-            for o in context.selected_objects:
-                o.select_set(False)
-            tmp.select_set(True)
-            context.view_layer.objects.active = tmp
-            bpy.ops.object.convert(target='CURVE')
-            curve = tmp.data
-        M = tmp.matrix_world.copy()
-        for sp in curve.splines:
-            if sp.type != 'BEZIER' or len(sp.bezier_points) < 2:
-                continue
-            bp = list(sp.bezier_points)
-            if sp.use_cyclic_u:
-                bp = bp + [bp[0]]
-            P = [tuple(M @ bp[0].co)]
-            for a, b in zip(bp, bp[1:]):
-                P += [tuple(M @ a.handle_right), tuple(M @ b.handle_left), tuple(M @ b.co)]
-            nseg = len(bp) - 1
-            knots = [0.0] * 4 + [float(i) for i in range(1, nseg) for _ in range(3)] + [float(nseg)] * 4
-            splines.append((3, knots, P, None))
-        for i, crv in enumerate(splines):
-            made.append(new_curve(context, f"text {self.text[:12]}", crv))
-        if tmp.name in bpy.data.objects:
-            bpy.data.objects.remove(tmp)
-        for c in (cu, curve):
-            try:
-                if c is not None and c.users == 0:
-                    bpy.data.curves.remove(c)
-            except (ReferenceError, RuntimeError):
-                pass
-        if not made:
-            self.report({'WARNING'}, "Text: no outlines (font without curves?)")
-            return {'CANCELLED'}
-        _select(context, made)
-        self.report({'INFO'}, f"Text: {len(made)} outline curve(s)")
-        return {'FINISHED'}
-
-
 # --------------------------------------------------------------------------- object edit
 
 PLANES = [("X", "YZ plane (X = 0)", ""), ("Y", "XZ plane (Y = 0)", ""), ("Z", "XY plane (Z = 0)", "")]
@@ -4378,6 +4250,8 @@ class SURFCORE_OT_rotational_scale(bpy.types.Operator):
         self.report({'INFO'}, f"Rotational Scale: {len(obs)} object(s), angles x {s:.4g}")
         return {'FINISHED'}
 
+
+from .texttool import SURFCORE_OT_text      # noqa: E402  (registered with the tools below)
 
 CLASSES = (SURFCORE_OT_rotational_scale, SURFCORE_OT_text, SURFCORE_OT_bevel, SURFCORE_OT_shell_unstitch, SURFCORE_OT_set_local_axes, SURFCORE_OT_geometry_mapping, SURFCORE_OT_project, SURFCORE_OT_intersect, SURFCORE_OT_untrim, SURFCORE_OT_trim_convert,
            SURFCORE_OT_surface_rebuild, SURFCORE_OT_surface_insert, SURFCORE_OT_surface_extend,

@@ -247,3 +247,28 @@ Rule (exact in all three): every CV is the quadratic in the path's parameter thr
 their places (t 0, 1/3 or 1/2, 1), raised to the cubic span (P1 = (Q0 + 2 Q1) / 3, P2 = (2 Q1 + Q2) / 3). With up to
 degree + 1 profile sets on a one-span path the transition types cannot differ. Not compared: more sets than that, a
 path of several spans (where Global / Local / Limited / Linear should matter), a curved path.
+
+## Transition type on paths of several spans (Alias 2027.1, 2026-12-16)
+Natural, Radial, straight cubic paths (CVs at the Greville points, so x is linear in the parameter). In every case the
+surface keeps the path's degree and knots and interpolates, at the path's Greville points, sections whose CVs are a
+function of the parameter through the profiles' CVs at their places t_i:
+- Global: the one polynomial through all profiles (5 sets on 3 spans: 5e-7 mm; 8 uneven sets on 10 spans: 2e-8). With
+  many sets it swings wildly (800 mm for 100 mm differences).
+- Local: the quadratic spline through the profiles with its knots half way between the inner profiles (interior knots
+  (t1 + t2) / 2 .. ; 5 and 8 sets, uneven: 2e-8).
+- Linear: straight between neighbours (5 sets: 5e-7).
+- Limited: one cubic per gap, no slope at the first and last set; some inner sets have no slope either, the others the
+  slope that makes the curvature continuous there. With the right choice every result is exact (1e-7), but the choice
+  is open:
+  - profiles differing in one CV each (8, 7, 5 uneven, 5 even sets): no slope anywhere.
+  - bumps of height 20 50 100 130 60 30 45 90 at t 0 .9 2.3 3.4 5.2 6.1 8 10: no slope at 50, 130, 30.
+  - heights 10 25 45 80 95 120 150 160 at the same places: no slope at 25 and 45 (all others free).
+  - 5 sets with CV heights (0 0 0) (60 0 100) (10 100 0) (90 100 0) (20 0 0), even: free only at the middle one.
+  Zero slope where the shape turns back (130, 30) is plain; 50, 25 and 45 in a growing run are not explained.
+5 sets on 3 spans: path x -400 .. 200, profiles at t 0 .75 1.5 2.25 3 (x, 0 100 200 300, z as in the last case); the
+results are in dev/smoke_test.py (t_profile_transition_alias).
+
+Surfcore v0.416.0: Global, Local and Linear as Alias; Limited with no slope where the profiles turn back and free
+elsewhere, so a growing run differs from Alias' by up to 4 mm of 100 in the first gaps. Before: Global a natural spline,
+Local Catmull-Rom, and a skin with its own spans. Not compared: Limited and Linear with 3 or 4 sets on a one-span path
+(the same rule is used), sets that do not reach the path's ends, curved paths of several spans with sets.

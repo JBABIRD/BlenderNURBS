@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
-# Surfaces > Corner Blend, Alias 2027.1 (2026-12-08): first look, nothing built yet
+# Surfaces > Corner Blend, Alias 2027.1 (2026-12-08, solved 2026-12-16)
 
 Option window "Corner Blend Control" (defaults): Continuity Type G1 Tangent, Explicit Control off. 3 Surface Blend
 Options: Base Curve Type Freeform, Base Blend Control Form Factor, Form Factor 1.0, Side A Param 0.5, Side B Param
@@ -18,3 +18,43 @@ Second try (2026-12-09): three untrimmed 10 mm fillets (Trim Off) overlapping in
 adds), Accept; base surface: Fillet_srf#2 (Accept: nothing), the floor (not taken), Fillet_srf (Accept: "Change
 parameters, then click Build."). No Build button showed; Update stayed disabled; Next built nothing. The API docs
 of the Alias MCP have no entry for Corner Blend. Still no result to compare.
+
+## Solved (2026-12-16): how to build it, and the rule
+
+The base surface is the face UNDER two of the blends (the floor), not a blend. Pick the three untrimmed fillets
+(Shift+click adds; a chooser opens where a fillet's edge lies on the floor), Accept, pick the floor, Accept (the A and B
+manipulators show), Accept again: the surface `cornerblend` is built. With Auto Update on every option rebuilds it.
+
+Test part: floor x -420 .. -20, y 0 .. 300 at z 0; wall A at x = -20, wall B at y = 300; three fillets, Trim Off.
+K = the corner of the two fillets' lines on the floor.
+
+| case | result |
+|---|---|
+| 40 / 40 / 40 mm | degree 5 x 5, 1 x 1 spans; 4th edge starts 18.6676 mm from K on both lines |
+| 60 / 60 / 60 mm | the same net, scaled; 28.0014 mm |
+| 40 / 60 / 40 mm | 4 x 3 spans; 19.800 mm on both lines = 7/15 of 42.426, the reference length of Ball Corner |
+
+- Side A / B Param are the positions of these two points along the fillets' lines (0.8044 of 300 mm, 0.1467 of 400 mm);
+  Side A 0.7 moves the point to y 210.
+- Side edges lie on the fillets; unrolled (along, across) a cubic from the point on the floor, heading for the foot of
+  the top edge's end, to the top edge, square to it: arms 0.5796 x the distance to that foot and 0.3451 x the section's
+  length. Four curves (setbacks 0.33 to 1.25 R): within 0.05 mm (0.11 mm at 1.25 R).
+- Top edge with the two tops at different heights: unrolled cubic with flat ends, both arms 0.3657 x the width
+  (within 0.02 mm).
+- 4th edge, Freeform: cubic along the two lines, arms setback / (1.017 + 0.684 x Form Factor) (Form Factor 0.5, 1, 1.5, 2:
+  0.735, 0.588, 0.484, 0.419). With unequal setbacks (18.67 / 50 mm) 0.631 on the short and 0.540 on the long side: the factor
+  (other / own setback) ^ 0.0785 is fitted to this one case.
+- 4th edge, Fillet: an arc of the Base Radius (default 10 mm); Form Factor 2 gives arms of 0.432 (two values, the rule
+  between them assumed as for Freeform).
+- Inner CVs: beside the sides they move along the fillet, under the top edge down the third fillet, above the base in
+  the floor; the lengths along each edge are tabulated in cornerblend.py from the 40 mm result. Alias fits the surface to
+  a tolerance (spans added by bisection), so the CVs of cases with more spans are not reproduced one by one.
+- U Blend 1 and V Blend 1 change only these inner CVs (up to about 2 mm); Middle Edge Shape 0.5 and Align Base Edge
+  changed nothing on this part. G2 Curvature: 12 x 11 spans, graded toward the ends.
+- The fillets are trimmed; the floor, which runs on under the untrimmed fillets, is not (API: trimmed 0): it gets a
+  curve on surface.
+
+Surfcore against Alias (largest distance between the surfaces): 0.12 mm on three 60 mm radii, 0.64 mm on 40 / 60 / 40 mm.
+Tangent within 0.1 degree, with the single span of Alias on the equal part (0.098 degree).
+
+Not measured: four blend surfaces (Edge Shape 1 .. 4), Base Blend Control Shape, Planarize U Hull, TrimConvert.

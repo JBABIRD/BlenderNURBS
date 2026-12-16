@@ -1471,6 +1471,9 @@ def _compute(spec):
     if tool == "BALLCORNER":                    # Ball Corner (ballcorner.py)
         from .ballcorner import compute_build as ball_corner_build
         return ball_corner_build(sc, surfs, spec)
+    if tool == "CORNERBLEND":                   # Corner Blend (cornerblend.py)
+        from .cornerblend import compute_build as corner_blend_build
+        return corner_blend_build(sc, surfs, spec)
     if tool == "ACCEL":                         # Accelerated Surface (accelsurf.py)
         from .accelsurf import compute_build as accel_build
         return accel_build(sc, curves, surfs, spec)
@@ -1636,9 +1639,12 @@ def _piece_of(sc, S, direction, joints, k):
 
 
 def _transition_values(tk, V, t, kind):
-    """Values V (m x ...) given at the parameters tk (increasing) interpolated at t, as Alias' Transition type:
-    LINEAR straight between neighbours, LOCAL Catmull-Rom (tangents from the neighbours), GLOBAL a natural cubic
-    spline through all, LIMITED monotone (Fritsch-Carlson: no overshoot past the neighbours). Held past the ends."""
+    """Values V (m x ...) given at the parameters tk (increasing) interpolated at t, as Alias' Transition type
+    (alias_check/PROFILE_2027.md, 2026-12-16; 5 and 8 profile sets on paths of 3 and 10 spans):
+    GLOBAL the one polynomial through all profiles (exact); LOCAL the quadratic spline through them with its knots half
+    way between the inner ones (exact); LINEAR straight between neighbours (exact); LIMITED a cubic per gap with no slope
+    at the ends and at the profiles where the shape turns back, curvature continuous at the others (Alias also holds some
+    other profiles at no slope; which ones is not known). Held past the ends."""
     tk = np.asarray(tk, dtype=np.float64)
     V = np.asarray(V, dtype=np.float64)
     m = len(tk)
@@ -1646,42 +1652,27 @@ def _transition_values(tk, V, t, kind):
         return V[0]
     if t >= tk[-1]:
         return V[-1]
-    i = int(np.searchsorted(tk, t) - 1)
-    i = min(max(i, 0), m - 2)
-    h = tk[i + 1] - tk[i]
-    s = (t - tk[i]) / h
-    if kind == "LINEAR" or m == 2:
+    i = min(max(int(np.searchsorted(tk, t) - 1), 0), m - 2)
+    h = np.diff(tk)
+    s = (t - tk[i]) / h[i]
+    if kind == "LINEAR" or (m == 2 and kind != "LIMITED"):
         return V[i] * (1 - s) + V[i + 1] * s
-    delta = [(V[j + 1] - V[j]) / (tk[j + 1] - tk[j]) for j in range(m - 1)]
-    if kind == "GLOBAL":                        # natural cubic spline: second derivatives from a tridiagonal system
-        A_ = np.zeros((m, m))
-        rhs = np.zeros((m,) + V.shape[1:])
-        A_[0, 0] = A_[-1, -1] = 1.0
-        for j in range(1, m - 1):
-            A_[j, j - 1] = tk[j] - tk[j - 1]
-            A_[j, j] = 2 * (tk[j + 1] - tk[j - 1])
-            A_[j, j + 1] = tk[j + 1] - tk[j]
-            rhs[j] = 6 * (delta[j] - delta[j - 1])
-        Mv = np.linalg.solve(A_, rhs.reshape(m, -1)).reshape(rhs.shape)
-        a, b = 1 - s, s
-        return a * V[i] + b * V[i + 1] + ((a ** 3 - a) * Mv[i] + (b ** 3 - b) * Mv[i + 1]) * h * h / 6.0
-    D = []                                      # tangents at the profiles
-    for j in range(m):
-        if j == 0:
-            d = delta[0]
-        elif j == m - 1:
-            d = delta[-1]
-        elif kind == "LIMITED":                 # Fritsch-Carlson: zero where the neighbours' slopes disagree
-            d0, d1 = delta[j - 1], delta[j]
-            w0, w1 = 2 * (tk[j + 1] - tk[j]) + (tk[j] - tk[j - 1]), (tk[j + 1] - tk[j]) + 2 * (tk[j] - tk[j - 1])
-            with np.errstate(divide='ignore', invalid='ignore'):
-                hm = (w0 + w1) / (w0 / d0 + w1 / d1)
-            d = np.where(d0 * d1 > 0, np.nan_to_num(hm), 0.0)
-        else:                                   # LOCAL: Catmull-Rom on the parameters
-            d = (V[j + 1] - V[j - 1]) / (tk[j + 1] - tk[j - 1])
-        D.append(d)
+    if kind == "GLOBAL":
+        return sum(V[a] * np.prod([(t - tk[b]) / (tk[a] - tk[b]) for b in range(m) if b != a]) for a in range(m))
+    if kind == "LOCAL":
+        from .fflange import _basis
+        kn = [tk[0]] * 3 + [(tk[a] + tk[a + 1]) / 2 for a in range(1, m - 2)] + [tk[-1]] * 3
+        w = np.linalg.solve(_basis(kn, 2, list(tk)).T, _basis(kn, 2, [t])[0])
+        return np.tensordot(w, V, axes=1)
+    d = np.array([(V[a + 1] - V[a]) / h[a] for a in range(m - 1)])                     # LIMITED
+    A_, rhs = np.eye(m), np.zeros_like(V)
+    for a in range(1, m - 1):
+        if float(np.sum(d[a - 1] * d[a])) > 0.0:
+            A_[a, a - 1:a + 2] = 1 / h[a - 1], 2 / h[a - 1] + 2 / h[a], 1 / h[a]
+            rhs[a] = 3 * d[a - 1] / h[a - 1] + 3 * d[a] / h[a]
+    D = np.linalg.solve(A_, rhs.reshape(m, -1)).reshape(V.shape)
     h00, h10, h01, h11 = 2 * s ** 3 - 3 * s ** 2 + 1, s ** 3 - 2 * s ** 2 + s, -2 * s ** 3 + 3 * s ** 2, s ** 3 - s ** 2
-    return h00 * V[i] + h10 * h * D[i] + h01 * V[i + 1] + h11 * h * D[i + 1]
+    return h00 * V[i] + h10 * h[i] * D[i] + h01 * V[i + 1] + h11 * h[i] * D[i + 1]
 
 
 def _compatible_profiles(sc, profs):
@@ -1724,27 +1715,23 @@ def _profile_transition(sc, profs, path, kind="LOCAL", frame="RADIAL"):
     profs = [profs[i] for i in order]
     tk = [tk[i] for i in order]
     profs = _compatible_profiles(sc, profs)
-    if (path[3] is None and d >= 3 and len(path[2]) == d + 1 and len(set(k[d:len(k) - d])) == 2
-            and len(profs) <= d + 1 and len(set(np.round(tk, 9))) == len(tk)):
-        # Alias 2027.1 (alias_check/PROFILE_2027.md, 2026-12-15): on a one-span path the profile sets are joined by
-        # the polynomial of the lowest degree through them at their places (three sets: a quadratic), each CV in
-        # the frame there; the sections are then fitted on the path's knots (exact on a straight path; Transition
-        # type made no difference there)
-        st_ = list(np.linspace(lo, hi, d + 3))
+    if path[3] is None and d >= 3 and len(set(np.round(tk, 9))) == len(tk):
+        # Alias 2027.1 (alias_check/PROFILE_2027.md, 2026-12-15 / 16): each CV is interpolated between the profiles in
+        # the path's frame there by the Transition type, and the sections are fitted on the path's knots as Profile's
+        st_ = list(np.linspace(lo, hi, d + 3)) + [sum(k[i + 1:i + d + 1]) / d for i in range(len(path[2]))]
         grid = sorted(set(np.round(np.linspace(lo, hi, 801), 12)) | set(np.round(tk, 12)) | set(np.round(st_, 12)))
         Xg, _Tg, Fg = _path_frames(sc, path, grid)
         at = {t: i for i, t in enumerate(grid)}
+        if frame == "PARALLEL":
+            Fg = [Fg[0]] * len(grid)
         Ls = []
         for P, t in zip(profs, tk):
             i = at[round(float(t), 12)]
             Ls.append((np.array(P[2], dtype=np.float64) - Xg[i]) @ Fg[i])
-        if frame == "PARALLEL":
-            Fg = [Fg[0]] * len(grid)
 
         def section(t):
             i = at[round(float(t), 12)]
-            Lt = sum(Li * np.prod([(t - tj) / (ti - tj) for tj in tk if tj != ti]) for Li, ti in zip(Ls, tk))
-            return Xg[i] + Lt @ Fg[i].T
+            return Xg[i] + _transition_values(tk, Ls, float(t), kind) @ Fg[i].T
         return _transposed(_alias_section_fit(path, profs[0], section))   # U the profile, as below
     ts = sorted(set(np.round(np.linspace(lo, hi, max(17, 8 * len(profs) + 1)), 12)) | set(tk))
     X, _Tg, Fr = _path_frames(sc, path, ts)
