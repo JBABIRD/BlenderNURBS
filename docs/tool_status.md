@@ -1,13 +1,13 @@
 # Surfcore tool status
 
-Every tool of the Alias-style palette and the foundations, 274 in all, as of **v0.424.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
+Every tool of the Alias-style palette and the foundations, 274 in all, as of **v0.425.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
 
 ![status of all tools](status/summary.svg)
 
 | Scale | Meaning | Tools |
 |---|---|---|
-| 🟢 | Built and checked | 186 |
-| 🟩 | Prototype, smoke-tested | 83 |
+| 🟢 | Built and checked | 189 |
+| 🟩 | Prototype, smoke-tested | 80 |
 | 🟨 | Built, not in the catalogue | 0 |
 | 🟧 | Partly built | 4 |
 | 🟥 | Not built | 1 |
@@ -130,7 +130,7 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟢 | Circle |  |  | Circle: periodic, degree 5, 12 spans; matches Alias' CVs. |
 | 🟢 | New Curve on Surface | 0.251.0 | [NEW_COS_2027.md](../alias_check/NEW_COS_2027.md) | New Curve on Surface (v0.27.0): workspace tool; click points on a surface, Backspace, Enter. v0.251.0 (Alias 2027 help): middle click = the next point with the last point's U, right click = with its V (smoke test with the ray hit stubbed; the real mouse buttons not tested). ... |
 | 🟢 | Text... | 0.416.0 | [TEXT_2027.md](../alias_check/TEXT_2027.md) | Text (v0.416.0 as Alias 2027.1, 2026-12-16, alias_check/TEXT_2027.md): click a position, type the text, Enter. Alias' options Font (Arial), Style (Bold), Point Size (24: an em of 480 mm); the outlines Windows gives at 400 pixels per em (hinted, as Alias): a group string_1 ... |
-| 🟩 | Curve & COS Offset | 0.422.0 | [OFFSET_2027.md](../alias_check/OFFSET_2027.md) | Curve & COS Offset (v0.29.0, alias_check/OFFSET_2027.md): Alias' options Offset Distance 5 mm, Flip, Both Sides, Deviation Tolerance 0.1 mm; same degree and spans as Alias on two tests (1 and 6 spans), CVs within 0.2 mm on the 1-span test. v0.130.0: COS offset: a curve on ... |
+| 🟩 | Curve & COS Offset | 0.425.0 | [OFFSET_2027.md](../alias_check/OFFSET_2027.md) | Curve & COS Offset (v0.29.0, alias_check/OFFSET_2027.md): Alias' options Offset Distance 5 mm, Flip, Both Sides, Deviation Tolerance 0.1 mm; same degree and spans as Alias on two tests (1 and 6 spans), CVs within 0.2 mm on the 1-span test. v0.130.0: COS offset: a curve on ... |
 
 </details>
 
@@ -231,17 +231,17 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | | Tool | Version | Alias | Note |
 |---|---|---|---|---|
 | 🟢 | Attach | 0.192.0 | [ATTACH_2027.md](../alias_check/ATTACH_2027.md) | Attach for curves (Alias 2027.1, 2026-12-08, alias_check/ATTACH_2027.md; v0.191.0): surfcore.curve_attach with Alias' options Type Blend / Connect, Position 0.1, Blend Bias 0.5, Insert Spans, Keep Originals. Blend replaces the two end CVs on each side of the joint by one CV ... |
-| 🟩 | Detach | 0.423.0 | [CLOSE_2027.md](../alias_check/CLOSE_2027.md) | Detach, Insert, Offset, Close, Smooth: each for curves and surfaces. Close for curves compared with Alias 2027.1 in v0.189.0 (alias_check/CLOSE_2027.md): default and Open exact; Preserve Shape exact except the closing span length (rule not found, closing CVs within 2.1 mm). ... |
-| 🟩 | Insert | 0.423.0 | [CLOSE_2027.md](../alias_check/CLOSE_2027.md) | Detach, Insert, Offset, Close, Smooth: each for curves and surfaces. Close for curves compared with Alias 2027.1 in v0.189.0 (alias_check/CLOSE_2027.md): default and Open exact; Preserve Shape exact except the closing span length (rule not found, closing CVs within 2.1 mm). ... |
+| 🟢 | Detach | 0.423.0 | [DETACH_2027.md](../alias_check/DETACH_2027.md) | Detach: curves and surfaces as Alias 2027.1 (alias_check/DETACH_2027.md): knots, CVs, closed curves and surfaces opened (v0.190.0 to v0.202.0); v0.423.0: trimmed surfaces and curves on surface cut at the isoparm and shared out, history ends with a message (Alias asks). The ... |
+| 🟢 | Insert | 0.423.0 | [INSERT_2027.md](../alias_check/INSERT_2027.md) | Insert: curves and surfaces as Alias 2027.1 (alias_check/INSERT_2027.md): plain knot insertion, knots and range kept, closed curves stay closed, Type Curve on surface, trimmed surfaces with curves on surface (v0.423.0). Surfcore's At is a fraction of the range, Alias' the ... |
 | 🟢 | Extend | 0.398.0 | [EXTEND_2027.md](../alias_check/EXTEND_2027.md) | Extend for curves (v0.31.0, alias_check/EXTEND_2027.md): Alias' options (Extend Type Linear / Extrapolate, Merge, Measurement Distance / Percentage), the end nearer the pick; Extrapolate identical to Alias on the test (1 span stays 1 span). v0.200.0: Measurement Percentage is ... |
 | 🟢 | Extend Free | 0.398.0 |  | Extend Free (v0.149.0, extendfree.py, palette Object Edit after Extend; not an Alias tool, user request 2026-12-06): a modal tool: press near a curve's end or a surface's edge and drag: out along the end tangent / across the edge makes it longer (the core's Extend, the last ... |
 | 🟩 | Symmetric Modeling | 0.276.0 | [ALIGN_FACE_2027.md](../alias_check/ALIGN_FACE_2027.md) | Symmetric Modeling (v0.143.0 live: with Create History (on) the mirror image is a history object that follows its original when that changes, as Alias' symmetric objects; the trim is reflected with it (before v0.143.0 a trimmed original gave an untrimmed mirror); off: a plain ... |
 | 🟢 | Align |  |  | Align (G0–G3, live history). |
 | 🟩 | Symmetry Plane Align | 0.258.0 |  | Symmetry Plane Align. v0.258.0 (Alias 2027 help): Project For Position (on, Alias pref mo_symalign_project_bndy 1: the edge nearest the plane put on it and made tangent; off: only the tangent, the edge stays); smoke test, not compared in Alias. |
-| 🟩 | Offset | 0.423.0 | [CLOSE_2027.md](../alias_check/CLOSE_2027.md) | Detach, Insert, Offset, Close, Smooth: each for curves and surfaces. Close for curves compared with Alias 2027.1 in v0.189.0 (alias_check/CLOSE_2027.md): default and Open exact; Preserve Shape exact except the closing span length (rule not found, closing CVs within 2.1 mm). ... |
-| 🟩 | Close | 0.423.0 | [CLOSE_2027.md](../alias_check/CLOSE_2027.md) | Detach, Insert, Offset, Close, Smooth: each for curves and surfaces. Close for curves compared with Alias 2027.1 in v0.189.0 (alias_check/CLOSE_2027.md): default and Open exact; Preserve Shape exact except the closing span length (rule not found, closing CVs within 2.1 mm). ... |
+| 🟩 | Offset | 0.425.0 | [CLOSE_2027.md](../alias_check/CLOSE_2027.md) | Offset and Close: (Detach, Insert and Smooth have their own lines above; their history is in this one.) Offset v0.425.0 (OFFSET_2027.md): curves with corners, cusps and double knots, Curve Break Connection and Curve Loop Cutting; not built: Curve Cutting Radius, Normal Mode ... |
+| 🟩 | Close | 0.425.0 | [CLOSE_2027.md](../alias_check/CLOSE_2027.md) | Offset and Close: (Detach, Insert and Smooth have their own lines above; their history is in this one.) Offset v0.425.0 (OFFSET_2027.md): curves with corners, cusps and double knots, Curve Break Connection and Curve Loop Cutting; not built: Curve Cutting Radius, Normal Mode ... |
 | 🟩 | Query Edit | 0.328.0 |  | Query Edit, Transform CV. 2026-12-13, Alias 2027.1: Object Edit > Query Edit (QueryGeometry) prompts "Use [LEFT MOUSE] to edit construction history or [RIGHT MOUSE] to query.": a construction-history tool (left click reopens the tool that built the object, right click queries ... |
-| 🟩 | Smooth | 0.423.0 | [CLOSE_2027.md](../alias_check/CLOSE_2027.md) | Detach, Insert, Offset, Close, Smooth: each for curves and surfaces. Close for curves compared with Alias 2027.1 in v0.189.0 (alias_check/CLOSE_2027.md): default and Open exact; Preserve Shape exact except the closing span length (rule not found, closing CVs within 2.1 mm). ... |
+| 🟢 | Smooth | 0.422.0 | [SMOOTH_2027.md](../alias_check/SMOOTH_2027.md) | Smooth: curves and surfaces as Alias 2027.1 (alias_check/SMOOTH_2027.md, v0.422.0): 29 runs, every CV within 5e-7 mm (Fixed edges, Edge influence, Undo, two presses). Not compared: rational and trimmed surfaces, a picked CV row. |
 | 🟢 | Patch Precision | 0.408.0 | [ISOPARMS_2027.md](../alias_check/ISOPARMS_2027.md) | Isoparm display and Patch Precision (v0.147.0, isoparms.py; palette Settings > Show Isoparms, Object Edit > Patch Precision; Alias' tool clip: "Increases or decreases the number of descriptive isoparametric curves drawn on the picked surface"): with Show Isoparms on, every ... |
 | 🟩 | Lattice Rig | 0.422.0 | [CONFORM_RIG_2027.md](../alias_check/CONFORM_RIG_2027.md) | Twist Rig / Bend Rig / Lattice Rig / Conform Rig (v0.149.0, rigs.py, palette Object Edit; Alias' tool clips: "Twists a surface or collection of surfaces about a single axis curve", "Bends selected geometry to conform to a curve that you create", the axis "the X, Y, or Z axis ... |
 | 🟩 | Toggle Lattice Engage State | 0.422.0 | [CONFORM_RIG_2027.md](../alias_check/CONFORM_RIG_2027.md) | Twist Rig / Bend Rig / Lattice Rig / Conform Rig (v0.149.0, rigs.py, palette Object Edit; Alias' tool clips: "Twists a surface or collection of surfaces about a single axis curve", "Bends selected geometry to conform to a curve that you create", the axis "the X, Y, or Z axis ... |

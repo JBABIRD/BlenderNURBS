@@ -74,3 +74,23 @@ the two. Degree 2, one case only: both the shorter. Degree 1 and 4 were not meas
 Surfcore v0.423.0: these knots (smoke test "Close uneven knots", exact). Trimmed surfaces and surfaces with curves on
 surface are refused as in Alias (v0.399.0 closed them and mapped the trim); the history ends when a surface is closed.
 Opening a closed curve takes the closing spans off again; on uneven knots that was not compared.
+
+## Preserve Shape: 30 more closing spans (2026-12-16 evening, close_preserve_2027.json; rule still not found)
+
+One-span cubics, knots 0..1, closed by a click each. h as a part of the span; the size of the curve does not matter (the same
+shapes 30 mm and 6 mm long gave the same h), a span of 2 gives twice the h.
+
+| shape | h |
+|---|---|
+| U, leg 1, gap 0.01 .. 0.45 | 1/4 |
+| U, gap 0.5 .. 2.5 | 3/16 |
+| U, gap 3, 4 / 6 / 20 | 11/64 / 9/64 / 5/64 |
+| gap 1, end leg 0.1 / 0.333 / 0.667 / 1 / 1.5 | 5/64 / 1/4 / 3/16 / 3/16 / 1/4 |
+| gap 1, end leg turned by -90 / -60 / -30 / 60, 120, 180 degrees | 0.05 / 3/32 / 1/8 / 0.05 |
+| straight lines (3, also uneven CVs) | 1 |
+
+So: a halving search from one span (1/2, 1/4, 1/8, 3/16 ...) that stops early, never below 0.05 of the span. What it tests was
+not found: lengths, speeds, curvatures, accelerations, bending and jerk energies, hull and edit-point distances of the closing
+piece against those of the curve, as a limit or as a minimum, miss at least 24 of 119 tries (limit) or 13 of 91 (slope).
+Surfcore v0.425.0 keeps gap / (degree x start speed) and takes over what holds in all results: a whole span for a straight
+curve, else 0.05 to 0.25 of a span (before: up to 2.2 spans on a long U).

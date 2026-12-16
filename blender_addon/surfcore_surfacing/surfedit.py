@@ -3279,7 +3279,7 @@ def surface_close(S, direction="U", preserve=False):
     """Alias' Object Edit > Close for a surface (alias_check/CLOSE_2027.md): Close for curves on every CV row in
     that direction (Preserve Shape off: the same CVs periodic, the knots kept and closing spans added; on: closing spans of one common
     length h); a surface that is already closed (periodic) in that direction is opened."""
-    from .curveedit import _is_periodic, close_curve, open_curve
+    from .curveedit import _is_periodic, close_curve, closing_step, open_curve
     g = _grid(S)
     if direction == "V":
         g = _g_transpose(g)
@@ -3290,15 +3290,7 @@ def surface_close(S, direction="U", preserve=False):
     else:
         h = None
         if preserve:
-            ks = sorted(set(ku[du:len(ku) - du]))
-            mean_span = (ks[-1] - ks[0]) / (len(ks) - 1)
-            hs = []
-            for r in rows:
-                Q = np.asarray(r[2])
-                speed0 = du * np.linalg.norm(Q[1] - Q[0]) / (ku[du + 1] - ku[1])
-                gap = float(np.linalg.norm(Q[-1] - Q[0]))
-                hs.append(gap / (du * speed0) if speed0 > 0 else 0.0)
-            h = max(float(np.mean(hs)), 0.05 * mean_span)
+            h = closing_step(du, ku, [r[2] for r in rows])
         out = [close_curve(r, preserve, h) for r in rows]
     Q = np.stack([np.asarray(r[2], dtype=np.float64) for r in out], axis=1)
     QW = None if out[0][3] is None else np.stack([np.asarray(r[3], dtype=np.float64) for r in out], axis=1)

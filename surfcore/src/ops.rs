@@ -197,6 +197,9 @@ pub fn curve_split(c: &NurbsCurve, u: f64) -> Result<(NurbsCurve, NurbsCurve), E
     let have = c.knots.iter().filter(|&&k| (k - u).abs() < 1e-14).count();
     let c = if have < p { c.insert_knot(u, p - have)? } else { c };
     let k = c.knots.iter().position(|&x| (x - u).abs() < 1e-14).ok_or_else(|| Error::Invalid("split failed".into()))?;
+    if k == 0 || k + p >= c.knots.len() - 1 {
+        return Err(Error::Invalid("cannot split a curve at its end".into()));
+    }
     // CVs 0 .. k-1 belong to the first piece (k = index of first u knot; first piece has k CVs)
     let n1 = k;
     let mut k1: Vec<f64> = c.knots[..n1 + p + 1].to_vec();

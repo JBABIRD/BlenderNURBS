@@ -1038,10 +1038,45 @@ def offset_curve(c, d, nrm, tol, mode="AUTOMATIC", degree=3, spans=1, max_spans=
     return _sc().curve_offset(c, d, nrm), ""
 
 
-def offset_curve_pieces(c, d, nrm, tol, mode="AUTOMATIC", degree=3, spans=1, max_spans=False, cut_loops=False):
+def _offset_at_corners(c, d, nrm, tol, mode, degree, spans, max_spans, restore, blend, g2):
+    """[(curve, report)] for a curve with corners, as Alias 2027.1 (alias_check/OFFSET_2027.md): a polyline keeps its
+    corners sharp; else the parts between the corners are offset like connected curves: inside a corner separate curves
+    trimmed where they cross, outside one curve with Alias' blend round the corner. None without corners."""
+    from . import objoffset as oo
+    at = oo.corners(c)
+    if not at:
+        return None
+    if c[0] == 1:
+        r, _note = oo.build_curves(c, {"distance": d, "axis": [-float(x) for x in nrm], "split": tol})
+        return [(_map_knots(x, 0.0, 1.0), f"{len(x[2]) - 1} span(s), deviation {{mm}} mm|0.0") for x in r]
+    runs = []
+    for crv, _idx, kind in offset_chain(oo._segments(c, at), d, nrm, tol, restore, blend, False, mode, degree, spans,
+                                        max_spans, blend_g2=g2):
+        if kind == "blend":
+            runs[-1] += [_map_knots(crv, 0.0, 1.0), None]
+        elif runs and runs[-1][-1] is None:
+            runs[-1][-1] = crv
+        else:
+            runs.append([crv])
+    out = []
+    for r in runs:
+        r = [x for x in r if x is not None]
+        deg = max(x[0] for x in r)
+        crv = oo._join([_sc().curve_change_degree(x, deg)[0] if x[0] < deg else x for x in r])
+        n = len(set(crv[1])) - 1
+        out.append((crv, f"{n} span(s), in {len(runs)} curve(s) between the corners, tolerance {{mm}} mm|{tol}"))
+    return out
+
+
+def offset_curve_pieces(c, d, nrm, tol, mode="AUTOMATIC", degree=3, spans=1, max_spans=False, cut_loops=False,
+                        restore=True, blend=True, g2=False):
     """[(curve, report)]: the offset as offset_curve, split at its cusps (Automatic mode, clamped curves; Alias
-    2027.1), with Cut Curve Loops the loops cut away."""
+    2027.1), with Cut Curve Loops the loops cut away; a curve with corners as _offset_at_corners."""
     from .curves import _clamped
+    if mode in ("AUTOMATIC", "EXPLICIT") and _clamped(c[0], c[1]):
+        r = _offset_at_corners(c, d, nrm, tol, mode, degree, spans, max_spans, restore, blend, g2)
+        if r is not None:
+            return r
     if mode != "AUTOMATIC" or not _clamped(c[0], c[1]):
         return [offset_curve(c, d, nrm, tol, mode, degree, spans, max_spans)]
     pieces = offset_pieces(c, d, nrm, cut_loops)
@@ -1095,7 +1130,8 @@ def update_offset_build(ob, spec):
     with min_span_length(spec.get("min_span")):
         res = offset_curve_pieces(c, spec["distance"], tuple(map(float, n)), spec.get("tol", 1e-4),
                                   spec.get("mode", "AUTOMATIC"), spec.get("degree", 3), spec.get("spans", 1),
-                                  spec.get("spans_type", "EXPLICIT") == "MAX", spec.get("cut_loops", False))
+                                  spec.get("spans_type", "EXPLICIT") == "MAX", spec.get("cut_loops", False),
+                                  spec.get("restore", True), spec.get("blend", True), spec.get("g2", False))
     k = spec.get("piece", 0)
     if k >= len(res):
         raise ValueError(f"the offset has {len(res)} piece(s) now (this was number {k + 1})")
@@ -1307,6 +1343,8 @@ def _restore_joint(A, B, J, blend, tol, CA=None, CB=None, refit=None, g2=False):
             u = float(sc.curve_closest(CA, tuple(X))[0])
             v = float(sc.curve_closest(CB, tuple(X))[0])
             u, v = _exact_offset_meet(CA, CB, u, v, refit.distance, refit.normal)
+            if u <= ca0 + 1e-9 * (ca1 - ca0) or v >= cb1 - 1e-9 * (cb1 - cb0):
+                return A, B, None                     # they meet at a far end: nothing would be left of one
             if u < ca1 - 1e-12 * (ca1 - ca0):
                 A = refit(sc.curve_split(CA, _norm_param(CA, u))[0])
             if v > cb0 + 1e-12 * (cb1 - cb0):
@@ -1588,7 +1626,8 @@ class SURFCORE_OT_curve_offset(_Edit, bpy.types.Operator):
             for d in ([d0, -d0] if self.both else [d0]):
                 try:
                     res = offset_curve_pieces(c, d, nrm, self.tolerance, self.mode, self._deg(), self.spans,
-                                              self.spans_type == "MAX", self.cut_loops)
+                                              self.spans_type == "MAX", self.cut_loops, self.restore, self.blend,
+                                              self.blend_continuity == "G2")
                     for k, (r, note) in enumerate(res):
                         if note:
                             info.append(note.replace("{mm}", f"{note_mm(note, self._mm(context))}"))
@@ -1599,6 +1638,8 @@ class SURFCORE_OT_curve_offset(_Edit, bpy.types.Operator):
                                                         "mode": self.mode, "degree": self._deg(),
                                                         "spans": self.spans, "spans_type": self.spans_type,
                                                         "cut_loops": self.cut_loops, "piece": k, "min_span": self.min_span,
+                                                        "restore": self.restore, "blend": self.blend,
+                                                        "g2": self.blend_continuity == "G2",
                                                         "plane": self.plane, "vector": self.picked_vector})
                         made.append(ob)
                 except (ValueError, np.linalg.LinAlgError) as e:
@@ -3863,6 +3904,22 @@ def open_curve(crv):
     return deg, knots, [tuple(map(float, q)) for q in P[:m]], None if w is None else list(w[:m])
 
 
+def closing_step(deg, k, rows):
+    """Length of the closing spans of Close with Preserve Shape for a curve's CVs (or a surface's CV rows, one step for
+    all). Alias' rule is not known (alias_check/CLOSE_2027.md, 33 results): here the mean of gap / (degree x start
+    speed). As in all those results a straight curve gets whole spans, any other 0.05 to 0.25 of a (mean) span."""
+    kk = [float(x) for x in k]
+    ks = sorted(set(kk[deg:len(kk) - deg]))
+    span, hs, straight = (ks[-1] - ks[0]) / (len(ks) - 1), [], True
+    for P in rows:
+        P = np.asarray(P, dtype=np.float64)
+        speed0 = deg * np.linalg.norm(P[1] - P[0]) / (kk[deg + 1] - kk[1])
+        hs.append(float(np.linalg.norm(P[-1] - P[0])) / (deg * speed0) if speed0 > 0 else 0.0)
+        sv = np.linalg.svd(P - P.mean(axis=0), compute_uv=False)
+        straight &= bool(len(sv) < 2 or sv[1] <= 1e-6 * sv[0])
+    return span if straight else min(max(float(np.mean(hs)), 0.05 * span), 0.25 * span)
+
+
 def close_curve(crv, preserve=False, h=None):
     """Alias' Object Edit > Close for an open curve (alias_check/CLOSE_2027.md).
     preserve False (Alias' default): the same CVs as a periodic curve (the shape changes) on the original's knots plus
@@ -3870,7 +3927,7 @@ def close_curve(crv, preserve=False, h=None):
     (for degree 1 and 2 all) as the shorter of the two.
     preserve True (Preserve Shape): the original's knots plus `degree` closing spans of length h; the CVs are the
     blossoms of the end pieces, so the curve is unchanged on its old range (Alias' CVs exactly for a given h).
-    h: Alias' rule is not known; here the gap divided by degree x the start speed, at least 5 % of a mean span."""
+    h: closing_step, unless given."""
     deg, k, P, w = crv
     P = np.asarray(P, dtype=np.float64)
     m = len(P)
@@ -3892,12 +3949,8 @@ def close_curve(crv, preserve=False, h=None):
         raise ValueError("Preserve Shape: rational curves are not supported")
     ks = sorted(set(float(x) for x in k[deg:len(k) - deg]))
     T0, T1 = ks[0], ks[-1]
-    mean_span = (T1 - T0) / (len(ks) - 1)
     if h is None:
-        kk = [float(x) for x in k]
-        speed0 = deg * np.linalg.norm(P[1] - P[0]) / (kk[deg + 1] - kk[1])
-        gap = float(np.linalg.norm(P[-1] - P[0]))
-        h = max(gap / (deg * speed0) if speed0 > 0 else 0.0, 0.05 * mean_span)
+        h = closing_step(deg, k, [P])
     brk = [float(x) for x in k[deg:len(k) - deg]] + [T1 + h * i for i in range(1, deg)]     # (repeated knots kept)
     L = T1 - T0 + deg * h
     nb = len(brk)                                     # distinct CVs of the closed curve

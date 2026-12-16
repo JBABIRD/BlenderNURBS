@@ -686,3 +686,46 @@ Surfcore v0.423.0: `surfcore.object_offset` (objoffset.py), palette Object Edit 
 Not built: Curve Break Connection, Curve Cutting Radius, Curve Loop Cutting, Normal Mode, the group. A closed curve or
 one with corners is offset as by Curve & COS Offset. Max. Spans Factor above 1 is read as "at most this many times the
 original's spans" and was not compared, nor were Geometry average and rational curves and surfaces.
+
+### Curves with corners, cusps, double knots (2026-12-16 evening; offset_corners_2027.json; distance 10 mm, Explicit Control on)
+
+17 results on 8 curves (degree 1 and 3), Curve Offset Plane Geometry average. Surfcore gives every CV within 5e-5 mm (Alias'
+output rounding) and the same knots; smoke test "Object offset corners".
+
+- The curve is taken apart at its corners (a knot where the direction jumps); each part gets its own fit as above.
+- Curve Break Connection Linear (default): both end tangents run on to where they meet, two straight pieces of one knot length
+  each; no limit for sharp corners. Off: separate curves, not cut where they cross. Circular: two rational cubic pieces round
+  the corner. Alias' arc swept 105 degrees at a 90 degree corner (weights 0.93123; its rule not found); Surfcore makes the
+  arc of the distance round the corner, as plain cubic pieces (its curves hold no weights; 4e-6 of the distance off).
+- A polyline keeps its CV count, the corners mitred.
+- Curve Loop Cutting on: inside a corner both parts are cut where they cross. Off: both run on by 0.15 x the distance and a
+  straight piece joins them.
+- Knot range: the number of CVs minus the degree.
+- A cusp without a corner knot (zero derivative): the sample there takes the direction just before it.
+- A part with a double knot is not fitted: its hull is offset (every CV to where its two offset legs meet).
+- The side with Geometry average: some curves went to the left (corner3, zig, sharp), the others to the right; no rule found.
+  Surfcore always goes to the right; Flip / a negative distance gives the other side.
+Not built: Curve Cutting Radius, Normal Mode NUV, Alias' result group. Not measured: a corner where the curve turns straight
+back (180 degrees), corners out of the plane.
+
+
+### Normal Mode NUV (surfaces; 2026-12-16 evening, distance 10 and 2 mm, history on; offset_nuv_2027.json)
+
+Off is the least-squares rule above. NUV keeps the original's degrees, knots and CV count too, but moves every CV by itself:
+- Direction: the surface's unit normal at the parameters where the CV's basis functions are largest, rounded to 0.01
+  (cubic: 0, 0.33, 0.67, 1; degree 6: 0.17 ...). Exact on the 16 CVs of a bicubic patch and on 11 profiles.
+- Length at a corner: the distance. Next to an end (an edge's second CV): so long that the CV stays on the offset tangent
+  plane of that end, distance / (n_i . n_end). Exact on all edges measured. Everything is proportional to the distance.
+- Length of CVs farther in (a cubic patch's inner four, degree 4 and higher): not found. Ruled out: the normal component or
+  the distance being right at those parameters, least squares over 4 .. 51 samples with the directions held, and up to 20
+  relaxation steps (factors 1, 1/N, 1/sqrt(N)): 0.3 mm off at 10 mm at best.
+Not built in Surfcore.
+
+## Curve & COS Offset of one curve with a corner (Alias 2027.1, 2026-12-16 evening; "curve_offset" in offset_corners_2027.json)
+
+Defaults, 5 mm, both sides of a polyline (corner) and a cubic (corner3):
+- Polyline: one polyline, mitred, knots from 0 to 1, on both sides.
+- Cubic, inside the corner: two curves, cut where they cross. Outside: one curve, the two fits with the G1 blend (as between two
+  connected curves) joined by triple knots; the blend's knot length is 1.
+Surfcore does this now with its rules for connected curves: CVs within 0.002 mm, smoke test "Curve offset corners". Before, the
+corner was fitted as if it were smooth. Not compared: Blend off, G2, Restore Connection off, Attach, Explicit on such curves.
