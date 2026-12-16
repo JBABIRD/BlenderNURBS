@@ -493,6 +493,10 @@ def measure(context, live):
         return P, Q, d, opts, ext
     if tool == "MS":                                 # Mesh to Surface: the mesh's vertices to the trimmed surface
         P, _kind = object_samples(obs[0])
+        if live.get("verts"):                        # only these vertices ([first, count, ...])
+            r = live["verts"]
+            keep = np.concatenate([np.arange(a, a + n) for a, n in zip(r[::2], r[1::2])])
+            P = P[keep[keep < len(P)]]
         if len(P) > live.get("most", 20000):         # thin a dense scan evenly
             P = P[np.linspace(0, len(P) - 1, live.get("most", 20000)).astype(int)]
         if not len(P):

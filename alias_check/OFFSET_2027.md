@@ -560,3 +560,12 @@ Automatic count); the split positions stay Surfcore's.
 Confirmed the same night (about 05:10): Automatic on that surface gives 4 x 2, u knots 0 0.9965 1.99447 3.00351 4, v knots
 0 0.99848 2; Max UV Spans 3's breaks (0.99652, 3.00349) are Automatic's with the middle one dropped.
 
+## Where a span is split: more facts, rule still open (Alias 2027.1, 2026-12-16)
+
+A family of 24 one-span cubics offset at tolerances 0.1 and 0.02 mm (`offset_split_family_2027.json`).
+- Turning the curve does not move the split; reversing it mirrors it exactly (0.374579 / 0.625421, 0.400939 / 0.599061).
+- Spans whose one-span fit is off by less than about 0.0055 mm split at exactly 0.5; from about 0.03 mm elsewhere.
+- It depends on the neighbours' current fit: the left half of a symmetric curve splits at 0.253466 when split first, at
+  0.252075 after the right half. Close pairs of breaks are the 0.1 mm Min. Span Length.
+- Ruled out: equal errors of the two halves, zeros / extremes / medians / centroids of the error. The knot with the
+  smallest remaining error is within 0.015 for some curves, not for others.

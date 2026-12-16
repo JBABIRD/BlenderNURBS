@@ -1354,6 +1354,9 @@ def _compute(spec):
     if tool == "FITSCAN":                       # Fit Scan with Create Metadata (meshfit.py)
         from .meshfit import fitscan_build
         return fitscan_build(spec, surfs)
+    if tool == "SRFMESH":                       # Surface From Mesh (meshfit.py, quicksrf.py)
+        from .meshfit import srfmesh_build
+        return srfmesh_build(spec)
     if tool == "MESHCOLLAR":                    # Mesh Collar (meshtools.py)
         from .meshtools import collar_build
         return collar_build(spec, curves)

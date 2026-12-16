@@ -62,8 +62,7 @@ ALIAS = {
     "Pick Visible": "Pick Mask", "Soft Proportional Modification": XFORM, "Proportional Mod": XFORM,
     "Move CV Normal": XFORM, "Set Pivot": XFORM, "Center Pivot": XFORM, "Zero Transforms": XFORM,
 }
-MESH_TOOLS = {"NURBS to Mesh", "Mesh Subset", "Mesh Project Curve", "Mesh Boundaries", "Mesh Smooth", "Mesh Reduce",
-              "Mesh Hole Fill", "Mesh Repair", "Mesh Offset", "Mesh Stitch", "Reverse Mesh Orientation"}
+MESH_TOOLS = {"NURBS to Mesh", "Mesh Subset", "Mesh Reduce", "Mesh Repair", "Mesh Stitch", "Reverse Mesh Orientation"}
 PICK_MODES = {"Nothing", "Object", "Component", "Template", "CV", "Hull", "Edge", "Face", "Face Loop", "Curve on Surface", "Cloud",
               "All Objects/Lights", "Pick by Shader", "Pick by Layer", "Curves", "Surfaces", "Locator"}
 NONE = set()

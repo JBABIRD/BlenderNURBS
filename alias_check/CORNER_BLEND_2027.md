@@ -39,6 +39,8 @@ K = the corner of the two fillets' lines on the floor.
 - Side edges lie on the fillets; unrolled (along, across) a cubic from the point on the floor, heading for the foot of
   the top edge's end, to the top edge, square to it: arms 0.5796 x the distance to that foot and 0.3451 x the section's
   length. Four curves (setbacks 0.33 to 1.25 R): within 0.05 mm (0.11 mm at 1.25 R).
+  v0.417.0: better described as the projection onto the fillet of a plane cubic from the top edge's end to the floor point,
+  its CVs 0.5523 (a circle's) of the way to the foot: the four curves within 0.0005 R.
 - Top edge with the two tops at different heights: unrolled cubic with flat ends, both arms 0.3657 x the width
   (within 0.02 mm).
 - 4th edge, Freeform: cubic along the two lines, arms setback / (1.017 + 0.684 x Form Factor) (Form Factor 0.5, 1, 1.5, 2:

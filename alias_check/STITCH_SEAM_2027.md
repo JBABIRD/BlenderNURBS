@@ -71,7 +71,7 @@ stitch: 14 faces, y -1496.4077..-1303.5923 (192.8155) = 13 x 14 + 10.8155: pitch
 + Stitch Spacing + Stitch Diameter (10 + 3 + 1); number of stitches = floor(length / pitch)
 (200 / 12 -> 16, 200 / 14 -> 14), centred along the curve.
 
-## Not measured
+## Not measured then (see the 2027.1 section below)
 Deck, Join, Baseball, None; Seam Shape, Seam Gap, Bulge / Groove sizes other than default; Flip
 Surface Side; Default / Connect / Edge Align; Tautness, Angle, Jitter; curved seams; Add Primary.
 
@@ -82,3 +82,47 @@ the Alias section above (rms 0.011; largest at the seam line, -1.0 against -0.96
 plate trimmed into two regions. Differences: Alias' seam CVs reach z 0.9724, Surfcore's 0.74 (the surfaces
 agree, Alias' CV net overshoots more); the stitch's visible length 10.28 against 10.52; the stitch hull is
 wider (circle CVs of the tube section). Checked in dev/smoke_test.py (t_stitch_seam_alias).
+
+# Alias 2027.1 (2026-12-16): the rules behind the sections and the stitches
+
+Thirteen flat plates with straight seams (60 mm), built through the Stitch and Seam Control window, the seam surfaces
+and (after Shell Unstitch) the stitches read as CVs over the MCP. d = distance from the seam line, O Seam Offset,
+D Seam Depth, B Bulge Size, G Groove Size, Dm Stitch Diameter, L Stitch Length, s = Seam Shape (below 0.1 acts as 0.1),
+W the strip's width. Exact unless noted.
+
+- **Width**: French O + G (also without the groove), Join O, Deck O on one side only, Baseball
+  1.25 (L sin(angle) + Dm / 2). The plate is trimmed to +-W; Deck from 0 to O on its side only; None not at all.
+- **Groove Size <= Seam Offset / 4**: lowering the offset lowers the groove, raising the groove raises the offset.
+- **Base section (French, Join, Baseball)**, degree 5, one span, from the strip's edge to the seam: (W, 0), (0.6 W, 0),
+  E = (0.2 W, 0), E + k (I - E), P + k (I - P), P = (0, -D); k = 0.942105 - 0.421053 s. I = (0, 0); for Baseball half of
+  the foot of the altitude from (0, 0) onto P - E. No bulge and no groove: exactly these 6 CVs.
+- **Bulge**: two knots inserted at arc length W / 3 and 2 W / 3 from the edge (0.333, 0.667), with the groove at W / 2 and
+  3 W / 4; then + B on CVs 3 and 4 and + B / 2 on CV 5 (of 0 .. 7). Baseball: CV 5 not above the line from P along the
+  seam's tangent.
+- **Groove (French)**: the section cut (C0) at arc length G / 2 and 3 G / 2; the middle piece with two more knots (3 spans),
+  its CVs 2 and 3 moved Dm / 8 down the normal at its middle. 20 CVs (18 without the bulge).
+- **Deck**, degree 7, one surface, from the seam outwards (negative: over the other side): (0, -D), (-h, -D), (-h, T),
+  (0, T), (5 / 14 O, T / 4), (8 / 14 O, 0), (11 / 14 O, 0), (O, 0). T: the fold's top at B (no bulge: 8 / 64.75 D);
+  h: the fold reaches D + B past the seam at Seam Shape 1, times 1 + 1.115 (1 - s) (fitted, 0.003 mm). Groove: cut at
+  +-0.502 G about d = O - G, the middle piece's CVs 3 and 4 moved Dm / 4. 22 CVs.
+- **Stitch section**: Dm wide, H = Dm (1 - tautness / 2) high, degree 5, 3 spans, 8 CVs: across / Dm 0.0436, 0.2882, 0.6848,
+  0.5203 (mirrored), height / H 0, 0.02145, 0.3583, 1.2406; open below (a gap of 0.087 Dm); its underside 0.048 H
+  under the seam surface.
+- **Stitch path (French, Deck, None)**: straight at 0.452 H above the seam surface, a parabola at each end down to
+  -0.55 H at +-L / 2, the straight part reaching +-g L / 2 with g = 0.0966 + 0.966 tautness - 0.1632 tautness^2 (fit through
+  0, 0.5, 1). It lies on the middle of the groove. Three C0 pieces of degree 5, 16 x 8 CVs; Quick Stitch off 3 spans
+  per bend, 36 rows.
+- **Rows**: pitch L + Spacing + Dm, floor(length / pitch), centred; a length of exactly five pitches (60 / 12) gives 4.
+  Stitch Angle +-5 degrees here, stretching L to L / cos(angle). None: two rows at +-O on the plain surface. Deck: one row
+  at d = O - G.
+- **Baseball**: rows on both sides from the seam outwards in a V; the angle to the seam 30 .. 90 degrees (a stored 5 acts as
+  30); across L sin(angle), along L cos(angle); one stitch every Stitch Spacing, floor((length - Dm) / Spacing), the last
+  left out if its end passes the seam's end: 58 a side for L 10, Spacing 1 on 60 mm. Centre line of the one at 30 degrees
+  (d, z): 0.2, -0.93 / 0.14, -0.25 / 0.92, 0.55 / 2.3, 0.89 / 3.3, 0.79 / 4.4, 0.54 / 4.9, -0.27.
+- **Seam Gap** moves each half by Gap / 2 (Join, gap 1).
+
+Surfcore v0.417.0 builds sections and rows from these rules: section CVs within 0.0004 mm of Alias' (French, Join, Baseball,
+Deck; D 2, B 2, G 3 with O 12, O 6, s 0.5), stitches within 0.05 .. 0.15 mm (Tautness 0, 0.5, 1; L 5; Dm 0.5, 2; angle 5), Baseball's
+within 0.25 mm (mean 0.06: the path over the bulge follows the section's offset here, Alias cuts the corner at the seam
+differently). With Quick Stitch off 20 rows instead of 36. Flip Stitch (measured 2026-12-16) turns Baseball's V the other way along the seam, as built. Not measured: curved surfaces and seams, Stitch
+Jitter, Flow Default / Connect / Edge Align, the stitch line without a groove.

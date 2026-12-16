@@ -16,11 +16,10 @@ Edges (measured in Alias, tests: three 10 mm fillets in a 90-degree box corner; 
   the same); R = the top edge's chord / (2 sin(phi / 2)), phi the angle the third fillet turns through (its
   radius when the tops are level; 10.607 for 10 / 15 mm fillets, as Alias); tangent to the contact lines;
 - the sides: curves on the two fillets from the top edge's ends (on the walls' contact lines) down to B1 /
-  B2. At B they head toward the top end's foot on the primary, at the top they run straight across the
-  fillet (along the section).
-Alias' side curves lie on the fillet; unrolled on it (x along, s across) a cubic with these end tangents
-matches them within 0.02 mm (Alias' exact rule not found: the tangent lengths below are fitted to two
-cases). The 4th edge's CVs are Alias' (fitted, within 0.05 mm on both cases). The surface: the Square
+  B2: Alias' side helper curves (Show Helper Curves) projected onto the fillets. A helper is a degree 5 curve in
+  the plane of the top end, its foot on the primary and B, its CVs 0.32241 and 0.63147 of the way to the foot
+  from both ends (the projection within 0.004 mm of Alias' sides on 10 mm fillets, v0.417.0).
+The 4th edge's CVs are Alias' (fitted, within 0.05 mm on both cases). The surface: the Square
 through the four edges, its inner CVs solved for G1 along all four sides at once (multiblend._solve),
 spans added along the sides (V: 1 span across, as Alias) until the tangent angle is within 0.1 degree.
 """
@@ -34,11 +33,12 @@ from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty, St
 
 EDGES = ("U0", "U1", "V0", "V1")
 OPPOSITE = {"U0": "U1", "U1": "U0", "V0": "V1", "V1": "V0"}
-SIDE_A, SIDE_B = 0.78, 0.4          # unrolled side cubic: arm at B / hypot(d, h), arm at the top / section length
+HELPER = (0.32241, 0.63147)         # helper curves (Alias, exact): CVs this far from each end toward the corner
+PIVOT = (0.32241, 0.625753)         # the pivot helper curve on the primary
 BOT_ARM, BOT_IN, BOT_OUT = 0.3259, 0.3491, 0.0363   # 4th edge CVs (Alias, in units of the setbacks)
 TOP_A, TOP_B = 0.525, 0.40          # top curve on the third fillet (tops at different heights): unrolled cubic,
                                     # flat ends, arms / width; the longer at its lower parameter along the end edge
-BALL_RULES = {"side": (SIDE_A, SIDE_B), "top": (TOP_A, TOP_B), "base": None}   # cornerblend.py has Corner Blend's
+BALL_RULES = {"side": HELPER, "top": (TOP_A, TOP_B), "base": None}   # cornerblend.py has Corner Blend's
 
 
 def _dom(S):
@@ -296,10 +296,11 @@ def top_curve(sc, F3, e3, A_a, A_b, n=61, arms=(TOP_A, TOP_B)):
     return [tuple(map(float, q)) for q in uv], pts, tuple(map(float, away))
 
 
-def side_curve(sc, side, P, A, other_A, ratio, R=None, K=None, n=61, arms=(SIDE_A, SIDE_B)):
-    """The side edge on one fillet: (uv polyline on the fillet, 3D points, B, its uv, contact tangent toward
-    the corner, setback d from the station of A along the contact line). d = ratio x R from K (the corner
-    of the contact lines; without K from A's station), R by default the fillet's radius."""
+def side_curve(sc, side, P, A, other_A, ratio, R=None, K=None, n=61, arms=HELPER):
+    """The side edge on one fillet: (uv polyline on the fillet, 3D points, B, a uv in the piece cut away, contact
+    tangent toward the corner, setback d from the station of A along the contact line, A's contact point, its foot).
+    arms: the helper curve's CVs, as fractions of the way to the foot (one: a cubic, two: degree 5). d = ratio x R
+    from K (the corner of the contact lines; without K from A's station), R by default the fillet's radius."""
     aA = side.station(A)
     C = side.at(aA, side.cP)
     r = R or side.radius(aA)
@@ -325,34 +326,45 @@ def side_curve(sc, side, P, A, other_A, ratio, R=None, K=None, n=61, arms=(SIDE_
         raise ValueError("the fillet's contact line ends before the 4th edge's start (Edge Ratio too large)")
     aB = float(np.interp(d, s_al, t_al))
     B = side.at(aB, side.cP)
-    s_ac, t_ac = side.across_table(aA)
-    Ls = s_ac[-1]
     foot = np.array(sc.surface_eval(P, [sc.surface_closest(P, tuple(map(float, A)))[:2]])[0][0])
-    h = float(np.linalg.norm(foot - C)) or r
-    # the unrolled cubic: x along (0 at the top end's station, -d at B), s across (0 on the contact line)
-    t0 = np.array([d, h]) / math.hypot(d, h)
-    Q = np.array([[-d, 0.0], [-d, 0.0] + arms[0] * math.hypot(d, h) * t0, [0.0, Ls - arms[1] * Ls], [0.0, Ls]])
-    xs = _bezier(Q, np.linspace(0.0, 1.0, n))
-    uv = [side.uv(float(np.interp(-x, s_al, t_al)), float(np.interp(s, s_ac, t_ac))) for x, s in xs]
-    xm, sm = xs[len(xs) // 2]                      # inside the piece cut away: between the curve and the station
-    away = side.uv(float(np.interp(-0.5 * xm, s_al, t_al)), float(np.interp(sm, s_ac, t_ac)))
-    uv = uv[::-1]                                  # from the top end down to B
+    H = np.array([A + f * (foot - A) for f in (0.0, *arms)] + [B + f * (foot - B) for f in (*arms[::-1], 0.0)])
+    uv = [tuple(sc.surface_closest(side.F, tuple(map(float, p)))[:2]) for p in _bezier(H, np.linspace(0.0, 1.0, n))]
+    uv[0], uv[-1] = side.uv(aA, side.cW), side.uv(aB, side.cP)
+    am, cm = side.ac(uv[n // 2])                   # inside the piece cut away: between the curve and the station
+    away = side.uv(0.5 * (am + aA), cm)
     pts = _pts(sc, side.F, uv)
     toward = side.at(aB - sgn * eps, side.cP) - B  # along the contact line toward the corner
     return uv, pts, B, away, toward / np.linalg.norm(toward), d, C, foot
 
 
-def bottom_curve(sc, P, Ba, ta, da, Bb, tb, db, n=61, base=None):
-    """The 4th edge on the primary from Ba to Bb (degree 5, Alias' CVs; with base(lam, mu) a cubic with those
-    arms, in units of the setbacks), projected onto P: (uv, points)."""
-    # corner K: where the two contact tangent lines come closest
+def helper_curves(sc, top, Ba, ta, Bb, tb, sides):
+    """Alias' Show Helper Curves: [(name, CurveT)]: the pivot curve on the primary, the middle curve (the top
+    edge), and per side the curve whose projection is the side edge. sides: (A, foot, B) of both."""
+    K = _meet(Ba, ta, Bb, tb)[2]
+    kn = [0.0] * 6 + [1.0] * 6
+
+    def five(a, c, b, arms):
+        cv = [a + f * (c - a) for f in (0.0, *arms)] + [b + f * (c - b) for f in (*arms[::-1], 0.0)]
+        return (5, list(kn), [tuple(map(float, p)) for p in cv], None)
+    return ([("BallCornerPivotCurve", five(Ba, K, Bb, PIVOT)), ("BallCornerMiddleCurve", top)]
+            + [(f"BallCornerSideHelper{i}", five(A, foot, B, HELPER)) for i, (A, foot, B) in enumerate(sides)])
+
+
+def _meet(Ba, ta, Bb, tb, da=0.0, db=0.0):
+    """Where the lines Ba + lam ta and Bb + mu tb come closest: (lam, mu, the point)."""
     M = np.array([[ta @ ta, -ta @ tb], [ta @ tb, -tb @ tb]])
     rhs = np.array([(Bb - Ba) @ ta, (Bb - Ba) @ tb])
     try:
         lam, mu = np.linalg.solve(M, rhs)
     except np.linalg.LinAlgError:
         lam, mu = da, db
-    K = 0.5 * (Ba + lam * ta + Bb + mu * tb)
+    return lam, mu, 0.5 * (Ba + lam * ta + Bb + mu * tb)
+
+
+def bottom_curve(sc, P, Ba, ta, da, Bb, tb, db, n=61, base=None):
+    """The 4th edge on the primary from Ba to Bb (degree 5, Alias' CVs; with base(lam, mu) a cubic with those
+    arms, in units of the setbacks), projected onto P: (uv, points)."""
+    lam, mu, K = _meet(Ba, ta, Bb, tb, da, db)      # the corner: where the two contact tangent lines meet
     cv = np.array([Ba, Ba + BOT_ARM * lam * ta, K - BOT_IN * lam * ta - BOT_OUT * mu * tb,
                    K - BOT_OUT * lam * ta - BOT_IN * mu * tb, Bb + BOT_ARM * mu * tb, Bb])
     if base:
@@ -373,6 +385,40 @@ def _fit(sc, pts, tol, max_spans):
         if dev <= tol:
             break
     return c, spans, dev
+
+
+def _fit_tangent(pts, deg, spans, t0, t1, passes=40):
+    """Curve of the given degree and uniform spans through the points, least squares, its ends and its end tangents'
+    directions (t0 at the start, t1 at the end, both pointing into the curve) kept, as Alias' Explicit Control
+    builds the edges: inner CVs and the two arms are free; the points' parameters follow the curve."""
+    from .multiblend import basis
+    Q = np.asarray(pts, dtype=np.float64)
+    t0, t1 = (np.asarray(t, dtype=np.float64) / np.linalg.norm(t) for t in (t0, t1))
+    kn = [0.0] * (deg + 1) + [i / spans for i in range(1, spans)] + [1.0] * (deg + 1)
+    n = deg + spans
+    s = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(Q, axis=0), axis=1))])
+    us = s / s[-1]
+    free = list(range(2, n - 2))
+    cols = 2 + 3 * len(free)
+    dense = np.linspace(0.0, 1.0, 801)
+    Nd = np.array([basis(kn, deg, float(u)) for u in dense])
+    for _pass in range(passes):
+        N = np.array([basis(kn, deg, float(u)) for u in us])
+        A, b = np.zeros((3 * len(Q), cols)), (Q - (N[:, 0] + N[:, 1])[:, None] * Q[0]
+                                               - (N[:, n - 1] + N[:, n - 2])[:, None] * Q[-1]).reshape(-1)
+        A[:, 0] = (N[:, 1][:, None] * t0).reshape(-1)
+        A[:, 1] = (N[:, n - 2][:, None] * t1).reshape(-1)
+        for m, i in enumerate(free):
+            for c in range(3):
+                A[c::3, 2 + 3 * m + c] = N[:, i]
+        X = np.linalg.lstsq(A, b, rcond=None)[0]
+        C = np.vstack([Q[0], Q[0] + X[0] * t0, X[2:].reshape(-1, 3), Q[-1] + X[1] * t1, Q[-1]])
+        near = dense[np.argmin(np.linalg.norm(Q[:, None] - (Nd @ C)[None], axis=2), axis=1)]
+        near[0], near[-1] = 0.0, 1.0
+        if np.abs(near - us).max() < 1e-3 and _pass > 2:
+            break
+        us = near
+    return (deg, kn, [tuple(map(float, p)) for p in C], None)
 
 
 def _transpose(S):
@@ -469,11 +515,20 @@ def ball_corner(sc, T, P, start_ratio=0.7, end_ratio=0.7, tol_deg=0.1, max_spans
         ca = sc.curve_fit([tuple(map(float, p)) for p in pa], 5, spans)
         cb = sc.curve_fit([tuple(map(float, p)) for p in pb], 5, spans)
         cp, _sp, _dev = _fit(sc, pp, tol, 4)
-        if not on_edge:                            # the top inside F3: its spans grow with the sides' (G1 to F3)
+        # Explicit Control: the edges themselves in the degree and spans asked for (a start net needs degree 5)
+        exact = explicit and min(explicit[:2]) >= 3 and (not rules.get("start") or tuple(explicit[:2]) == (5, 5))
+        if exact:
+            dg, pv, ns, np_ = (int(x) for x in explicit)
+            ca = _fit_tangent(pa, dg, ns, 4 * pa[1] - 3 * pa[0] - pa[2], foota - Ba)
+            cb = _fit_tangent(pb, dg, ns, 4 * pb[1] - 3 * pb[0] - pb[2], footb - Bb)
+            cp = _fit_tangent(pp, pv, np_, ta, tb)
+            pt = _pts(sc, F3, [_edge_uv(F3, e3, t) for t in np.linspace(0, 1, 61)]) if on_edge else np.asarray(ptop)
+            top = _fit_tangent(pt, pv, np_, 4 * pt[1] - 3 * pt[0] - pt[2], 4 * pt[-2] - 3 * pt[-1] - pt[-3])
+        if not on_edge and not exact:              # the top inside F3: its spans grow with the sides' (G1 to F3)
             top = sc.curve_fit([tuple(map(float, p)) for p in ptop], 5, max(top_spans, spans))
         Q, gap = sc.surface_square([top, cb, cp, ca], 3)
         for d in ("u", "v"):
-            if (Q[0] if d == "u" else Q[1]) < 5:
+            if (Q[0] if d == "u" else Q[1]) < 5 and not exact:
                 Q, _dv = sc.surface_change_degree(Q, d, 5)
         # orientation as Alias: U0 the top edge, V0 the first fillet's side
         e = _edge_of(sc, Q, ptop)
@@ -488,7 +543,9 @@ def ball_corner(sc, T, P, start_ratio=0.7, end_ratio=0.7, tol_deg=0.1, max_spans
             Q = _restart(sc, Q, rules["start"], ta, tb)
         masters, sides = [F3, Fa, P, Fb], ["U0", "V0", "U1", "V1"]
         if explicit:                            # Alias' Explicit Control: the degrees and spans as set
-            Q = sc.surface_rebuild(Q, int(explicit[0]), int(explicit[1]), int(explicit[2]), int(explicit[3]))
+            dg, pv, ns, np_ = (int(x) for x in explicit)
+            if (Q[0], Q[1], Q[4], Q[5]) != (dg, pv, dg + ns, pv + np_):
+                Q = sc.surface_rebuild(Q, dg, pv, ns, np_)
         elif continuity == "CURVATURE":          # room across for the top / bottom rows (G2): spans grow along
             nvs = min(V_SPANS_G2, max(2, 1 + spans // 2))
             for t in range(1, nvs):
@@ -505,9 +562,11 @@ def ball_corner(sc, T, P, start_ratio=0.7, end_ratio=0.7, tol_deg=0.1, max_spans
         if max(worst) <= tol_deg and dev <= tol and curv <= tol_curv:
             break
     R, spans, worst, corner, gap, dev, curv = best
-    return {"surface": R, "spans": spans, "angle": worst, "explicit": explicit, "corner_angle": corner, "gap": gap, "dev": dev,
-            "curvature": curv if continuity == "CURVATURE" else None,
-            "order": (ia, ib, i3), "cuts": (uva, uvb, _extend_out(sc, P, uvp, Ba, Bb, Ca, Cb, foota, footb, da, db), uvt),
+    return {"surface": R, "spans": spans, "angle": worst, "explicit": explicit, "corner_angle": corner,
+            "gap": gap, "dev": dev, "curvature": curv if continuity == "CURVATURE" else None,
+            "order": (ia, ib, i3),
+            "cuts": (uva, uvb, _extend_out(sc, P, uvp, Ba, Bb, Ca, Cb, foota, footb, da, db), uvt),
+            "helpers": helper_curves(sc, top, Ba, ta, Bb, tb, ((A_a, foota, Ba), (A_b, footb, Bb))),
             "setbacks": (da, db), "away": (awa, awb, awp, awt), "ref_length": Lref}
 
 
@@ -522,8 +581,9 @@ def _extend_out(sc, P, uvp, Ba, Bb, Ca, Cb, foota, footb, da, db):
     return [out[0]] + list(uvp) + [out[1]]
 
 
-def compute_build(sc, surfs, spec):
-    """History (surftools._compute, tool BALLCORNER): (surface, note, None, contacts)."""
+def compute_build(sc, surfs, spec, extras=None):
+    """History (surftools._compute, tool BALLCORNER): (surface, note, None, contacts). extras: a dict that gets the
+    helper curves."""
     names = spec["surfaces"]
     res = ball_corner(sc, surfs[:3], surfs[3], spec.get("start_ratio", 0.7), spec.get("end_ratio", 0.7),
                       max_spans=spec.get("max_spans", 10), continuity=spec.get("continuity", "TANGENT"),
@@ -531,6 +591,8 @@ def compute_build(sc, surfs, spec):
     ia, ib, i3 = res["order"]
     uva, uvb, uvp, uvt = res["cuts"]
     awa, awb, awp, awt = res["away"]
+    if extras is not None:
+        extras["helpers"] = res["helpers"]
     contacts = None
     if spec.get("trim", True):
         contacts = {names[ia]: uva, names[ib]: uvb, names[3]: uvp,
@@ -576,7 +638,8 @@ class SURFCORE_OT_ball_corner(bpy.types.Operator):
                        description="Trim the primary and the two fillets at the new surface's edges (Alias: on)")
     trim_type: EnumProperty(name="Trim Type", default="AUTOMATIC", items=[
         ("AUTOMATIC", "Automatic", "The fillets and the primary are trimmed at the corner's edges (Alias' default)"),
-        ("COS", "Curves On Surface", "Curves on surface where the corner's edges lie, nothing trimmed")],
+        ("COS", "Curves on Surface", "Curves on surface where the corner's edges lie, nothing trimmed"),
+        ("OFF", "Off", "The fillets and the primary stay as they are")],
         description="With Trim Primary: trim, or only mark the cut lines (Alias' pref mo_ballcorner_trim_type)")
     build_surface: BoolProperty(name="Build Surface", default=True,
                                 description="Off: the surface is not kept, only the hole is cut (the primary and "
@@ -586,15 +649,19 @@ class SURFCORE_OT_ball_corner(bpy.types.Operator):
                                                "no spans are then added for continuity)")
     deg_sides: IntProperty(name="Sides Degree", default=3, min=1, max=9,
                            description="Degree along the sides, from the top edge to the primary (Alias: 3)")
-    spans_sides: IntProperty(name="Sides Spans", default=1, min=1, max=30, description="Spans along the sides (Alias: 1)")
+    spans_sides: IntProperty(name="Sides Spans", default=1, min=1, max=30,
+                             description="Spans along the sides (Alias: 1)")
     deg_pivot: IntProperty(name="Pivot Degree", default=3, min=1, max=9,
                            description="Degree from side to side (Alias: 3)")
     continuity_check: BoolProperty(name="Continuity Check", default=False,
                                    description="Continuity locators along the edges between the inputs and the corner "
                                                "surface (Alias' pref mo_ballcorner_continuity_check: off)")
     show_helpers: BoolProperty(name="Show Helper Curves", default=False,
-                               description="The curves the corner is built from: its four edges (Alias' pref "
-                                           "mo_ballcorner_show_helpers: off)")
+                               description="The curves the corner is built from (Alias, off): the pivot curve on the "
+                                           "primary, the middle curve at the top and the two side helpers, whose "
+                                           "projections onto the fillets are the sides")
+    create_history: BoolProperty(name="Create History", default=True,
+                                 description="The corner follows its four surfaces (Alias: on)")
     auto_update: BoolProperty(name="Auto Update", default=True,
                               description="Changed options rebuild at once; off: only when Update is pressed (Alias' "
                                           "pref mo_ballcorner_auto_recalc: on)")
@@ -624,6 +691,7 @@ class SURFCORE_OT_ball_corner(bpy.types.Operator):
         lay.prop(self, "build_surface")
         lay.prop(self, "continuity_check")
         lay.prop(self, "show_helpers")
+        lay.prop(self, "create_history")
         row = lay.row()
         row.prop(self, "auto_update")
         if not self.auto_update:
@@ -635,7 +703,7 @@ class SURFCORE_OT_ball_corner(bpy.types.Operator):
 
     OPTIONS = ("lock", "start_ratio", "end_ratio", "continuity", "max_spans", "trim", "trim_type", "build_surface",
                "explicit_control", "deg_sides", "spans_sides", "deg_pivot", "spans_pivot", "continuity_check",
-               "show_helpers")
+               "show_helpers", "create_history")
 
     def execute(self, context):
         now = {k: getattr(self, k) for k in self.OPTIONS}
@@ -668,18 +736,20 @@ class SURFCORE_OT_ball_corner(bpy.types.Operator):
         context.view_layer.update()
         ss = _input_surfaces(context)
         if len(ss) != 4:
-            self.report({'INFO'}, "Ball Corner: pick the three transitional surfaces (fillets), then the primary surface")
+            self.report({'INFO'}, "Ball Corner: pick the three transitional surfaces (fillets), then "
+                                "the primary surface")
             return {'CANCELLED'}
         end = self.start_ratio if self.lock else self.end_ratio
         spec = {"tool": "BALLCORNER", "curves": [], "surfaces": [o.name for o in ss], "start_ratio": self.start_ratio,
-                "end_ratio": end, "max_spans": self.max_spans, "trim": self.trim}
+                "end_ratio": end, "max_spans": self.max_spans, "trim": self.trim and self.trim_type != "OFF"}
         cos = self.trim and self.trim_type == "COS"
         if self.continuity != "TANGENT":
             spec["continuity"] = self.continuity
         if self.explicit_control:
             spec["explicit"] = [self.deg_sides, self.deg_pivot, self.spans_sides, self.spans_pivot]
         try:
-            S, note, _loops, contacts = compute_build(sc, [surface_world(o.name) for o in ss], spec)
+            extras = {}
+            S, note, _loops, contacts = compute_build(sc, [surface_world(o.name) for o in ss], spec, extras)
         except (ValueError, ZeroDivisionError, RuntimeError) as e:
             self.report({'WARNING'}, f"Ball Corner: {e}")
             return {'CANCELLED'}
@@ -713,12 +783,12 @@ class SURFCORE_OT_ball_corner(bpy.types.Operator):
             self.report({'INFO'}, "Ball Corner: the hole is cut, no surface built (Build Surface off)")
             return {'FINISHED'}
         extra = []
-        if self.show_helpers:                   # Alias' Show Helper Curves: the four edges the corner is built from
+        if not self.create_history:
+            del ob[BUILD_KEY]
+        if self.show_helpers:                   # Alias' Show Helper Curves: the curves the corner is built from
             from .curveedit import new_curve
-            from .edges import edge_curve
-            W = surface_world(ob.name)
-            for e in ("U0", "V0", "U1", "V1"):
-                c = new_curve(context, f"{ob.name}_helper", edge_curve(W, e))
+            for name, crv in extras["helpers"]:
+                c = new_curve(context, name, crv)
                 c["sc_helper"] = ob.name
                 extra.append(c)
         if self.continuity_check:               # Alias' Continuity Check: locators along the corner's edges

@@ -8,7 +8,9 @@ four, with its 4th edge on the base; the blends are trimmed at its edges. It sha
 
 - the 4th edge starts 7/15 of the reference length (the third blend's radius when the tops are level) from the
   corner of the two contact lines; Alias shows that point as Side A / Side B Param;
-- sides: unrolled cubics with the arms SIDE_ARMS (two parts, four curves, within 0.05 mm on 40 to 60 mm radii);
+- sides: a cubic in the plane of the top edge's end, its foot on the base and the point on the base, its CVs
+  SIDE_HELPER of the way to the foot (a circle's 0.5523), projected onto the blend (four curves, within 0.0005 x the
+  radius of Alias');
 - top edge with the tops at different heights: unrolled cubic, flat ends, arms TOP_ARMS (within 0.02 mm);
 - 4th edge Freeform: cubic along the contact lines, arms setback / (1.017 + 0.684 x Form Factor) (four values);
   Fillet: an arc of the Base Radius at Form Factor 1, arms setback / (1.309 + 0.502 x Form Factor) (two values).
@@ -20,7 +22,7 @@ import bpy
 import numpy as np
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty, StringProperty
 
-SIDE_ARMS = (0.5796, 0.3451)
+SIDE_HELPER = (4.0 / 3.0 * (2.0 ** 0.5 - 1.0),)
 TOP_ARMS = (0.3657, 0.3657)
 SETBACK = 7.0 / 15.0
 SKEW = 0.0785                       # arms with unequal setbacks: the shorter side's grows, the longer's shrinks
@@ -64,7 +66,7 @@ def start_net(P, ta, tb):
 
 
 def _rules(form_factor=1.0, fillet=False):
-    return {"side": SIDE_ARMS, "top": TOP_ARMS, "base": base_arms(form_factor, fillet), "start": start_net}
+    return {"side": SIDE_HELPER, "top": TOP_ARMS, "base": base_arms(form_factor, fillet), "start": start_net}
 
 
 def _contacts(sc, T, P):

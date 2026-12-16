@@ -98,3 +98,17 @@ x 240), so its isoparms run askew; v0.214.0's Ball Corner takes its sections squ
 is the contact point whose normal plane holds the point), not the isoparms. Result within 0.039 mm of Alias' surface
 (mean 0.010, 4th edge 0.004, sides 0.025), the corners exact, tangent within 0.073 deg, 5 spans where Alias has 4.
 Not checked: where exactly Alias' fillet ends in this case (only its CV box was read).
+
+## Alias' helper curves and the side edges (2026-12-16, Alias 2027.1)
+
+Show Helper Curves leaves four curves: BallCornerPivotCurve, BallCornerMiddleCurve (the top edge), BallCornerSideHelper0
+and 1. A side helper is a plane curve from the top edge's end A to the 4th edge's end B, degree 5, its CVs on the two lines
+to the foot of A on the primary: 0.32241 and 0.63147 of the way from each end. The side edge is its projection onto the
+fillet (exact; it replaces the fitted unrolled cubic above). The pivot curve is the same on the primary with 0.32241 /
+0.625753, toward the corner of the contact lines. Corner Blend's sides follow the same idea with a cubic, 0.5523 of the way
+(a circle's), within 0.0005 x the radius.
+
+Surfcore v0.417.0 against Alias' surfaces: 10 mm fillets 0.038 mm (ratio 0.7), 0.012 mm (0.4); 10 / 15 / 10 mm 0.116 mm;
+40 mm fillets with Continuity Curvature 0.193 mm (mean 0.055; curvature within 3.9 % of the fillets'), with Explicit Control
+3 x 3 one span 0.40 mm (mean 0.08; Alias' own surface there is not checked for tangency in this note). Not reproduced: Alias' span layout
+for Curvature and its inner CVs under Explicit Control.

@@ -43,7 +43,7 @@ import math
 import bmesh
 import bpy
 import numpy as np
-from bpy.props import BoolProperty, BoolVectorProperty, FloatProperty, IntProperty
+from bpy.props import BoolProperty, BoolVectorProperty, EnumProperty, FloatProperty, IntProperty
 
 
 def _meshes(context):
@@ -87,7 +87,7 @@ class SURFCORE_OT_nurbs_to_mesh(bpy.types.Operator):
     bl_options = {'REGISTER', 'UNDO'}
     merge: BoolProperty(name="Merge Vertices", default=True, description="Weld shared edges (Alias default on)")
     tolerance: FloatProperty(name="Tolerance", default=0.0001, min=0.0, unit='LENGTH', precision=5,
-                             description="Weld distance (Alias' tolerance 0.1 mm)")
+                             description="Weld distance")
 
     def execute(self, context):
         from . import display_child, is_surface
@@ -310,7 +310,7 @@ class SURFCORE_OT_disp_map_to_mesh(bpy.types.Operator):
     bl_options = {'REGISTER', 'UNDO'}
     detail: IntProperty(name="Displacement Detail", default=40, min=1, max=1000,
                         description="Quads across each direction to start with (Alias: 40)")
-    tolerance: FloatProperty(name="Tolerance", default=0.00005, min=0.0, unit='LENGTH', precision=5,
+    tolerance: FloatProperty(name="Tolerance", default=0.0005, min=0.0, unit='LENGTH', precision=5,
                              description="The mesh is refined (doubled) until it is within this of the displaced "
                                          "surface (Alias: 0.05 mm)")
 
@@ -445,8 +445,10 @@ def _border_loops(ob):
     border = {e for e in bm.edges if len(e.link_faces) == 1}
     loops = []
     while border:
-        e = border.pop()
-        loop = [e.verts[0], e.verts[1]]
+        e = min(border, key=lambda x: (min(v.index for v in x.verts), x.link_loops[0].vert.index))
+        border.discard(e)
+        ends = [lp.vert for lp in e.link_loops] + [lp.link_loop_next.vert for lp in e.link_loops]
+        loop = [ends[0], ends[-1]]                   # along the face's direction, as Alias
         grew = True
         while grew:
             grew = False
@@ -479,9 +481,10 @@ class SURFCORE_OT_mesh_boundaries(_MeshOp, bpy.types.Operator):
                     continue
                 if self.smooth and len(lp) >= 8:
                     crv = sc.curve_fit(lp, 3, max(2, min(64, len(lp) // 4)))
-                else:
-                    crv = sc.curve_from_cvs(lp, 1, "chord")
-                made.append(new_curve(context, ob.name + " boundary", crv, ob))
+                else:                                # as Alias: knots 0, 1, 2 ..., closed by the first point again
+                    n = len(lp)
+                    crv = (1, [0.0] + [float(i) for i in range(n)] + [float(n - 1)], lp, None)
+                made.append(new_curve(context, "boundary", crv, ob))
         if not made:
             self.report({'INFO'}, "Mesh Boundaries: no open borders")
             return {'CANCELLED'}
@@ -827,8 +830,8 @@ class SURFCORE_OT_cloud_to_mesh(bpy.types.Operator):
                                     description="Points closer than this become one vertex (Alias default 0)")
     limit_edge_length: BoolProperty(name="Limit Edge Length", default=False,
                                     description="Leave out triangles with a longer edge (Alias default off)")
-    max_edge_length: FloatProperty(name="Max Edge Length", default=0.0005, min=0.0, unit='LENGTH', precision=4,
-                                   description="Longest triangle edge when Limit Edge Length is on (Alias 0.5 mm)")
+    max_edge_length: FloatProperty(name="Max Edge Length", default=0.005, min=0.0, unit='LENGTH', precision=4,
+                                   description="Longest triangle edge when Limit Edge Length is on (Alias 5 mm)")
     max_hole_edges: IntProperty(name="Max Hole Edges", default=30, min=0, max=100000,
                                 description="Holes with up to this many border edges are filled (Alias 30)")
     unify_normals: BoolProperty(name="Unify Normals", default=True,
@@ -876,34 +879,178 @@ class SURFCORE_OT_cloud_to_mesh(bpy.types.Operator):
         return {'FINISHED'}
 
 
+def edge_normals(V, T):
+    """Alias' vertex normals (Mesh Offset; exact on the test mesh): the sum over the edges between two triangles of
+    the angle between their normals x (normal + normal); where that vanishes, the triangles' mean normal."""
+    U = np.cross(V[T[:, 1]] - V[T[:, 0]], V[T[:, 2]] - V[T[:, 0]])
+    U /= np.maximum(np.linalg.norm(U, axis=1), 1e-300)[:, None]
+    E = np.sort(np.concatenate([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]]), axis=1)
+    F = np.tile(np.arange(len(T)), 3)
+    order = np.lexsort((E[:, 1], E[:, 0]))
+    E, F = E[order], F[order]
+    pair = np.flatnonzero((E[1:] == E[:-1]).all(axis=1))
+    u, v = U[F[pair]], U[F[pair + 1]]
+    ang = np.arctan2(np.linalg.norm(np.cross(u, v), axis=1), (u * v).sum(axis=1))
+    N, M = np.zeros_like(V), np.zeros_like(V)
+    for k in (0, 1):
+        np.add.at(N, E[pair, k], ang[:, None] * (u + v))
+    for k in range(3):
+        np.add.at(M, T[:, k], U)
+    flat = np.linalg.norm(N, axis=1) < 1e-7
+    N[flat] = M[flat]
+    return N / np.maximum(np.linalg.norm(N, axis=1), 1e-300)[:, None]
+
+
+def smooth_mesh(V, T, iterations, radius, fixed):
+    """Alias' Mesh Smooth (exact on the test mesh). radius None (Preserve Features off): every vertex goes to the mean
+    of its neighbours. Else a bilateral filter: every vertex moves along its normal (the mean of its triangles'
+    normals) by the mean height of the vertices within the radius, weighted exp(-d^2 / 2 r^2) x exp(-h^2 / 2 s^2),
+    s the spread of their heights. fixed: the vertices that stay."""
+    V = V.copy()
+    n = len(V)
+    E = np.concatenate([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]])
+    E = np.unique(np.sort(E, axis=1), axis=0)
+    deg = np.maximum(np.bincount(E.ravel(), minlength=n), 1)
+    used = np.zeros(n, dtype=bool)
+    used[T] = True
+    move = used & ~fixed
+    for _ in range(iterations):
+        if radius is None:
+            S = np.zeros_like(V)
+            np.add.at(S, E[:, 0], V[E[:, 1]])
+            np.add.at(S, E[:, 1], V[E[:, 0]])
+            V[move] = (S / deg[:, None])[move]
+            continue
+        from mathutils.kdtree import KDTree
+        U = np.cross(V[T[:, 1]] - V[T[:, 0]], V[T[:, 2]] - V[T[:, 0]])
+        U /= np.maximum(np.linalg.norm(U, axis=1), 1e-300)[:, None]
+        N = np.zeros_like(V)
+        for k in range(3):
+            np.add.at(N, T[:, k], U)
+        N /= np.maximum(np.linalg.norm(N, axis=1), 1e-300)[:, None]
+        kd = KDTree(n)
+        for i, p in enumerate(V):
+            kd.insert(p, i)
+        kd.balance()
+        W = V.copy()
+        for i in np.flatnonzero(move):
+            J = [j for _c, j, _d in kd.find_range(V[i], radius) if j != i and used[j]]
+            if not J:
+                continue
+            D = V[J] - V[i]
+            h = D @ N[i]
+            w = np.exp(-(D * D).sum(axis=1) / (2.0 * radius * radius))
+            s = float(h.std())
+            if s > 1e-12 * radius:
+                w *= np.exp(-h * h / (2.0 * s * s))
+            if w.sum() > 0.0:
+                W[i] = V[i] + N[i] * float(w @ h) / float(w.sum())
+        V = W
+    return V
+
+
+def _arrays(ob):
+    """(V, T, border) of a mesh object in its own space: vertices, triangles, which vertices lie on a border."""
+    me = ob.data
+    me.calc_loop_triangles()
+    V = np.array([v.co[:] for v in me.vertices], dtype=np.float64).reshape(-1, 3)
+    T = np.array([t.vertices[:] for t in me.loop_triangles], dtype=np.int64).reshape(-1, 3)
+    E = np.sort(np.concatenate([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]]), axis=1)
+    E, c = np.unique(E, axis=0, return_counts=True)
+    border = np.zeros(len(V), dtype=bool)
+    border[E[c == 1]] = True
+    return V, T, border
+
+
 class SURFCORE_OT_mesh_smooth(_MeshOp, bpy.types.Operator):
-    """Mesh Smooth: Laplacian smoothing of the picked meshes (Alias: 4 iterations, border vertices fixed)"""
+    """Mesh Smooth: smooth the picked meshes (Alias: Preserve Features with Radius 5 mm, 4 iterations, the borders
+    fixed)"""
     bl_idname = "surfcore.mesh_smooth"
     bl_label = "Mesh Smooth"
-    iterations: IntProperty(name="Iterations", default=4, min=1, max=200)
-    factor: FloatProperty(name="Factor", default=0.5, min=0.0, max=1.0)
-    fix_boundary: BoolProperty(name="Fix Boundary Vertices", default=True)
+    preserve_features: BoolProperty(name="Preserve Features", default=True,
+                                    description="Vertices move along their normals only, by the vertices within the "
+                                                "Radius of about their own height (Alias: on); off: every vertex goes "
+                                                "to the mean of its neighbours")
+    radius: FloatProperty(name="Radius", default=0.005, min=1e-7, unit='LENGTH', precision=4,
+                          description="Which vertices count; with none nearer, nothing moves (Alias: 5 mm)")
+    fix_boundary: BoolProperty(name="Fix Boundaries", default=True, description="Alias: on")
+    iterations: IntProperty(name="Number of Iterations", default=4, min=1, max=200, description="Alias: 4")
+
+    def draw(self, context):
+        lay = self.layout
+        lay.prop(self, "preserve_features")
+        if self.preserve_features:
+            lay.prop(self, "radius")
+        lay.prop(self, "fix_boundary")
+        lay.prop(self, "iterations")
 
     def execute(self, context):
         ms = self.meshes(context)
         if not ms:
             return {'CANCELLED'}
+        most = 0.0
         for ob in ms:
-            def fn(bm):
-                verts = [v for v in bm.verts if not (self.fix_boundary and v.is_boundary)]
-                for _ in range(self.iterations):
-                    bmesh.ops.smooth_vert(bm, verts=verts, factor=self.factor,
-                                          use_axis_x=True, use_axis_y=True, use_axis_z=True)
-            _bm_apply(ob, fn)
-        self.report({'INFO'}, f"Mesh Smooth: {len(ms)} mesh(es), {self.iterations} iterations")
+            V, T, border = _arrays(ob)
+            if not len(T):
+                continue
+            S = float(np.mean(ob.matrix_world.to_scale())) or 1.0
+            W = smooth_mesh(V, T, self.iterations, self.radius / S if self.preserve_features else None,
+                            border if self.fix_boundary else np.zeros(len(V), dtype=bool))
+            most = max(most, float(np.linalg.norm(W - V, axis=1).max()) * S)
+            ob.data.vertices.foreach_set("co", W.ravel())
+            ob.data.update()
+        self.report({'INFO'} if most > 0.0 else {'WARNING'},
+                    f"Mesh Smooth: {len(ms)} mesh(es), {self.iterations} iterations, greatest vertex movement "
+                    f"{_mm(context, most):.4f} mm" + ("" if most > 0.0 else " (no vertices within the Radius)"))
         return {'FINISHED'}
 
 
 class SURFCORE_OT_mesh_reduce(_MeshOp, bpy.types.Operator):
-    """Mesh Reduce: fewer triangles (Alias default: to 75 %)"""
+    """Mesh Reduce: fewer triangles, within a deviation (Alias' default: chordal deviation 0.05 mm) or to a share"""
     bl_idname = "surfcore.mesh_reduce"
     bl_label = "Mesh Reduce"
+    mode: EnumProperty(name="Mode", default="CHORDAL", items=[
+        ("CHORDAL", "Chordal deviation", "As few triangles as keep the old vertices within Max Deviation (Alias' default)"),
+        ("PERCENTAGE", "Percentage", "This share of the triangles stays")])
+    max_deviation: FloatProperty(name="Max Deviation", default=0.00005, min=1e-9, unit='LENGTH', precision=5,
+                                 description="Alias: 0.05 mm")
     percentage: FloatProperty(name="Percentage", default=75.0, min=1.0, max=100.0, subtype='PERCENTAGE')
+
+    def draw(self, context):
+        self.layout.prop(self, "mode")
+        self.layout.prop(self, "max_deviation" if self.mode == "CHORDAL" else "percentage")
+
+    @staticmethod
+    def _decimated(context, ob, ratio):
+        mod = ob.modifiers.new("reduce", 'DECIMATE')
+        mod.ratio = ratio
+        me = bpy.data.meshes.new_from_object(ob.evaluated_get(context.evaluated_depsgraph_get()))
+        ob.modifiers.remove(mod)
+        return me
+
+    def _within(self, context, ob):
+        """The smallest decimation whose surface stays within Max Deviation of the old vertices (ratio halved and
+        doubled; one modifier run per step)."""
+        from mathutils.bvhtree import BVHTree
+        tol = self.max_deviation / (float(np.mean(ob.matrix_world.to_scale())) or 1.0)
+        pts = [v.co.copy() for v in ob.data.vertices]
+        lo, hi, best = 0.0, 1.0, None
+        for _ in range(10):
+            r = 0.5 * (lo + hi)
+            me = self._decimated(context, ob, r)
+            ok = len(me.polygons) > 0
+            if ok:
+                tree = BVHTree.FromPolygons([v.co for v in me.vertices], [tuple(p.vertices) for p in me.polygons])
+                ok = all(tree.find_nearest(p, tol)[0] is not None for p in pts)
+            if ok:
+                hi = r
+                if best is not None:
+                    bpy.data.meshes.remove(best)
+                best = me
+            else:
+                lo = r
+                bpy.data.meshes.remove(me)
+        return best if best is not None else ob.data.copy()
 
     def execute(self, context):
         ms = self.meshes(context)
@@ -912,11 +1059,10 @@ class SURFCORE_OT_mesh_reduce(_MeshOp, bpy.types.Operator):
         out = []
         for ob in ms:
             n0 = len(ob.data.polygons)
-            mod = ob.modifiers.new("reduce", 'DECIMATE')
-            mod.ratio = self.percentage / 100.0
-            dg = context.evaluated_depsgraph_get()
-            me = bpy.data.meshes.new_from_object(ob.evaluated_get(dg))
-            ob.modifiers.remove(mod)
+            if self.mode == "CHORDAL":
+                me = self._within(context, ob)
+            else:
+                me = self._decimated(context, ob, self.percentage / 100.0)
             old = ob.data
             ob.data = me
             if old.users == 0:
@@ -926,23 +1072,70 @@ class SURFCORE_OT_mesh_reduce(_MeshOp, bpy.types.Operator):
         return {'FINISHED'}
 
 
+def _outer_border(loop):
+    """Whether a border loop goes round its sheet (its flat area is most of the sheet's) rather than round a hole."""
+    from mathutils import Vector
+    c = sum((v.co for v in loop), Vector()) / len(loop)
+    flat = sum(((a.co - c).cross(b.co - c) for a, b in zip(loop, loop[1:] + loop[:1])), Vector()).length / 2.0
+    seen, todo, area = set(), [f for v in loop for f in v.link_faces], 0.0
+    while todo:
+        f = todo.pop()
+        if f in seen:
+            continue
+        seen.add(f)
+        area += f.calc_area()
+        todo += [g for e in f.edges for g in e.link_faces if g not in seen]
+    return area < 1.5 * flat
+
+
+def fill_holes(bm, most, taut):
+    """Close the holes with up to `most` border edges (not the outer border of an open sheet). Taut: triangles between
+    the border's vertices; Faired: with new vertices 1 / sqrt 2 of a border edge apart, following the mesh round the hole (as many as Alias' on the
+    test mesh).
+    Returns (holes, triangles)."""
+    bm.normal_update()
+    loops = [lp for lp in hole_loops(bm, 1e9) if len(lp) <= most and not _outer_border(lp)]
+    patches = []
+    for lp in loops:
+        B = np.array([v.co[:] for v in lp])
+        edge = float(np.linalg.norm(B - np.roll(B, -1, axis=0), axis=1).mean())
+        patches.append(patch_hole(bm, lp, 1e3 * float(np.ptp(B, axis=0).max()) if taut else edge / math.sqrt(2.0)))
+    total = 0
+    for P, tris, loop in patches:
+        vs = list(loop) + [bm.verts.new(tuple(q)) for q in P[len(loop):]]
+        for t in tris:
+            try:
+                bm.faces.new([vs[i] for i in t])
+                total += 1
+            except ValueError:
+                pass
+    bm.normal_update()
+    return len(loops), total
+
+
 class SURFCORE_OT_mesh_hole_fill(_MeshOp, bpy.types.Operator):
-    """Mesh Hole Fill: close holes with up to a number of border edges (Alias: 150)"""
+    """Mesh Hole Fill: close the holes with up to a number of border edges (Alias: Faired, 150)"""
     bl_idname = "surfcore.mesh_hole_fill"
     bl_label = "Mesh Hole Fill"
-    max_sides: IntProperty(name="Maximum hole size (edges)", default=150, min=3, max=100000)
+    quality: EnumProperty(name="Quality", default="FAIRED", items=[
+        ("FAIRED", "Faired", "With new vertices, following the mesh round the hole (Alias' default)"),
+        ("TAUT", "Taut", "Triangles between the border's vertices only")])
+    max_sides: IntProperty(name="Maximum Hole Size", default=150, min=3, max=100000,
+                           description="Border edges (Alias: 150)")
 
     def execute(self, context):
         ms = self.meshes(context)
         if not ms:
             return {'CANCELLED'}
-        total = 0
+        holes = tris = 0
         for ob in ms:
-            def fn(bm):
-                r = bmesh.ops.holes_fill(bm, edges=[e for e in bm.edges if e.is_boundary], sides=self.max_sides)
-                return len(r["faces"])
-            total += _bm_apply(ob, fn)
-        self.report({'INFO'}, f"Mesh Hole Fill: {total} hole(s) closed")
+            try:
+                h, t = _bm_apply(ob, lambda bm: fill_holes(bm, self.max_sides, self.quality == "TAUT"))
+            except ValueError as e:
+                self.report({'WARNING'}, f"Mesh Hole Fill: {ob.name}: {e}")
+                continue
+            holes, tris = holes + h, tris + t
+        self.report({'INFO'}, f"Mesh Hole Fill: {holes} hole(s) closed, {tris} triangles")
         return {'FINISHED'}
 
 
@@ -1199,12 +1392,12 @@ class SURFCORE_OT_mesh_patch(_MeshOp, bpy.types.Operator):
     be closed)"""
     bl_idname = "surfcore.mesh_patch"
     bl_label = "Mesh Patch"
-    tessellation_size: FloatProperty(name="Tessellation Size", default=0.001, min=1e-7, unit='LENGTH', precision=4,
-                                     description="Distance between the patch's vertices (Alias: 1 mm)")
+    tessellation_size: FloatProperty(name="Max Edge Length", default=0.01, min=1e-7, unit='LENGTH', precision=4,
+                                     description="Distance between the patch's vertices (Alias: 10 mm)")
     stitch_patch: BoolProperty(name="Stitch Patch", default=False,
                                description="Make the patch part of the mesh (off: a new mesh)")
-    stitch_tolerance: FloatProperty(name="Stitch Tolerance", default=0.00005, min=0.0, unit='LENGTH', precision=5,
-                                    description="Border vertices closer than this are welded (Alias: 0.05 mm)")
+    stitch_tolerance: FloatProperty(name="Stitch Tolerance", default=0.0005, min=0.0, unit='LENGTH', precision=5,
+                                    description="Border vertices closer than this are welded (Alias: 0.5 mm)")
 
     def draw(self, context):
         col = self.layout.column()
@@ -1398,7 +1591,7 @@ class SURFCORE_OT_mesh_collar(bpy.types.Operator):
     bl_idname = "surfcore.mesh_collar"
     bl_label = "Mesh Collar"
     bl_options = {'REGISTER', 'UNDO'}
-    width: FloatProperty(name="Width", default=0.0025, min=1e-7, unit='LENGTH', precision=4,
+    width: FloatProperty(name="Width", default=0.025, min=1e-7, unit='LENGTH', precision=4,
                          description="The collar's width across the curve (Alias: 2.5 mm)")
     spans: IntProperty(name="Spans", default=1, min=1, max=50, description="Spans across the collar (Alias: 1)")
     periodic: BoolProperty(name="Periodic", default=False,
@@ -1757,8 +1950,8 @@ class SURFCORE_OT_mesh_theoretical(bpy.types.Operator):
     bl_idname = "surfcore.mesh_theoretical"
     bl_label = "Mesh Extract Theoretical Intersection"
     bl_options = {'REGISTER', 'UNDO'}
-    radius: FloatProperty(name="Radius", default=0.002, min=1e-7, unit='LENGTH', precision=4,
-                          description="Half width of the rounded zone left out of the flank fits (Alias: 2 mm)")
+    radius: FloatProperty(name="Radius", default=0.02, min=1e-7, unit='LENGTH', precision=4,
+                          description="Half width of the rounded zone left out of the flank fits (Alias: 20 mm)")
     samples: IntProperty(name="Samples", default=20, min=2, max=1000,
                          description="Points of each flank fitted per section (Alias: 20)")
     sampling_factor: FloatProperty(name="Sampling Factor", default=0.5, min=0.01, max=100.0,
@@ -1809,12 +2002,12 @@ class SURFCORE_OT_mesh_edge_reconstruct(bpy.types.Operator):
     bl_idname = "surfcore.mesh_edge_reconstruct"
     bl_label = "Mesh Edge Reconstruct"
     bl_options = {'REGISTER', 'UNDO'}
-    radius: FloatProperty(name="Radius", default=0.001, min=1e-7, unit='LENGTH', precision=4,
-                          description="Half width of the rounded zone left out of the flank fits (Alias: 1 mm)")
+    radius: FloatProperty(name="Radius", default=0.01, min=1e-7, unit='LENGTH', precision=4,
+                          description="Half width of the rounded zone left out of the flank fits (Alias: 10 mm)")
     samples: IntProperty(name="Samples", default=20, min=2, max=1000, description="Alias: 20")
-    cross_curve_distance: FloatProperty(name="Cross Curve Distance", default=0.0005, min=1e-7, unit='LENGTH',
+    cross_curve_distance: FloatProperty(name="Cross Curve Distance", default=0.005, min=1e-7, unit='LENGTH',
                                         precision=4, description="Sections every this far along the guide "
-                                                                 "(Alias: 0.5 mm)")
+                                                                 "(Alias: 5 mm)")
     degree: IntProperty(name="Curve Degree", default=5, min=1, max=9, description="Alias: 5")
     rebuild: BoolProperty(name="Rebuild", default=True, description="Exactly Spans spans along (Alias: on)")
     spans: IntProperty(name="Spans", default=2, min=1, max=64, description="Alias: 2")
@@ -2101,10 +2294,15 @@ class SURFCORE_OT_mesh_repair(_MeshOp, bpy.types.Operator):
 
 
 class SURFCORE_OT_mesh_offset(_MeshOp, bpy.types.Operator):
-    """Mesh Offset: a copy of each picked mesh moved along its vertex normals (Alias: 1 mm)"""
+    """Mesh Offset: each picked mesh moved along its vertex normals, as a solid or as a mesh of its own (Alias: solid,
+    10 mm, to the side the triangles face away from)"""
     bl_idname = "surfcore.mesh_offset"
     bl_label = "Mesh Offset"
-    distance: FloatProperty(name="Distance", default=0.001, unit='LENGTH')
+    distance: FloatProperty(name="Distance", default=0.01, unit='LENGTH',
+                            description="To the side the triangles face away from; negative: the other (Alias: 10 mm)")
+    output: EnumProperty(name="Output", default="SOLID", items=[
+        ("SOLID", "Solid", "The mesh, its offset turned round and walls along the borders, closed (Alias' default)"),
+        ("OFFSET", "Offset", "The offset alone")])
 
     def execute(self, context):
         ms = self.meshes(context)
@@ -2112,19 +2310,33 @@ class SURFCORE_OT_mesh_offset(_MeshOp, bpy.types.Operator):
             return {'CANCELLED'}
         made = []
         for ob in ms:
-            me = ob.data.copy()
-            S = np.array(ob.matrix_world.to_scale())
-            k = self.distance / float(S.mean() or 1.0)
-            co = np.array([v.co[:] for v in me.vertices])
-            nrm = np.array([v.normal[:] for v in me.vertices])
-            co += k * nrm
-            me.vertices.foreach_set("co", co.ravel())
+            V, T, _border = _arrays(ob)
+            if not len(T):
+                continue
+            k = self.distance / (float(np.mean(ob.matrix_world.to_scale())) or 1.0)
+            W = V - k * edge_normals(V, T)
+            if self.output == "SOLID":
+                n = len(V)
+                E = np.concatenate([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]])
+                code, back = E[:, 0] * n + E[:, 1], E[:, 1] * n + E[:, 0]
+                B = E[~np.isin(code, back)]
+                a, b = B[:, 0], B[:, 1]
+                F = np.concatenate([T, T[:, ::-1] + n, np.stack([b, a, a + n], axis=1),
+                                    np.stack([a + n, b + n, b], axis=1)])
+                P = np.concatenate([V, W])
+            else:
+                P, F = W, T
+            me = bpy.data.meshes.new("MeshOffset")
+            me.from_pydata(P.tolist(), [], F.tolist())
             me.update()
-            new = bpy.data.objects.new(ob.name + " offset", me)
+            new = bpy.data.objects.new("MeshOffset", me)
             new.matrix_world = ob.matrix_world.copy()
             for c in ob.users_collection:
                 c.objects.link(new)
             made.append(new)
+        if not made:
+            self.report({'WARNING'}, "Mesh Offset: the picked meshes have no faces")
+            return {'CANCELLED'}
         for o in context.selected_objects:
             o.select_set(False)
         for o in made:
@@ -2135,10 +2347,10 @@ class SURFCORE_OT_mesh_offset(_MeshOp, bpy.types.Operator):
 
 
 class SURFCORE_OT_mesh_stitch(_MeshOp, bpy.types.Operator):
-    """Mesh Stitch: weld vertices closer than the tolerance (Alias: 0.05 mm), closing narrow gaps"""
+    """Mesh Stitch: weld vertices closer than the tolerance (Alias: 0.5 mm), closing narrow gaps"""
     bl_idname = "surfcore.mesh_stitch"
     bl_label = "Mesh Stitch"
-    tolerance: FloatProperty(name="Tolerance", default=0.00005, min=0.0, unit='LENGTH', precision=5)
+    tolerance: FloatProperty(name="Tolerance", default=0.0005, min=0.0, unit='LENGTH', precision=5)
 
     def execute(self, context):
         ms = self.meshes(context)
@@ -2287,16 +2499,31 @@ def _chain(segs, tol):
 
 class SURFCORE_OT_mesh_intersect(bpy.types.Operator):
     """Mesh Intersect: curves where the two picked meshes cross each other, or the picked meshes and the picked
-    surfaces"""
+    surfaces (a degree 1 curve on each mesh, a curve on surface on each surface)"""
     bl_idname = "surfcore.mesh_intersect"
     bl_label = "Mesh Intersect"
     bl_options = {'REGISTER', 'UNDO'}
     smooth: BoolProperty(name="Smooth (degree 3)", default=False)
 
+    @staticmethod
+    def _on_mesh(context, lines, m, tol):
+        """The lines that lie on mesh m (several meshes crossed with surfaces)."""
+        from mathutils import Vector
+        Mi = m.matrix_world.inverted()
+        out = []
+        for P in lines:
+            p = Vector(tuple(map(float, 0.5 * (P[0] + P[1]))))
+            ok, co, _n, _i = m.closest_point_on_mesh(Mi @ p)
+            if ok and (m.matrix_world @ co - p).length <= 100.0 * tol:
+                out.append(P)
+        return out
+
     def execute(self, context):
         from . import sc
         from .curveedit import _select, new_curve
         from . import display_child, is_surface
+        from .importing import GROUP_KEY, _parent
+        from .surfedit import _make_cos, sworld
         ms = _meshes(context)
         srfs = [o for o in context.selected_objects if is_surface(o) and not o.get("sc_display")]
         if srfs and ms:
@@ -2338,23 +2565,44 @@ class SURFCORE_OT_mesh_intersect(bpy.types.Operator):
             self.report({'INFO'}, "Mesh Intersect: the meshes do not cross")
             return {'CANCELLED'}
         scale = max(float(np.ptp(VA, axis=0).max()), 1e-9)
-        made = []
+        lines = []
         for line in _chain(segs, 1e-6 * scale):
             ded = [line[0]]
             for p in line[1:]:                        # segments meeting at a triangle edge repeat a point
                 if np.linalg.norm(p - ded[-1]) > 1e-9 * scale:
                     ded.append(p)
-            if len(ded) < 2:
+            if len(ded) >= 2:
+                lines.append(np.array(ded))
+        made, on_srf = [], []
+        for m in ms:                                  # Alias: the curve once on each mesh, each in a group `isect`
+            mine = lines if len(ms) == 2 and not srfs else self._on_mesh(context, lines, m, 1e-6 * scale)
+            if not mine:
                 continue
-            pts = [tuple(map(float, p)) for p in ded]
-            if self.smooth and len(pts) >= 8:
-                crv = sc.curve_fit(pts, 3, max(2, min(64, len(pts) // 4)))
-            else:
-                crv = sc.curve_from_cvs(pts, 1, "chord")
-            other = srfs[0] if srfs else ms[1]
-            made.append(new_curve(context, f"{ms[0].name} x {other.name}", crv, ms[0]))
-        _select(context, made)
-        self.report({'INFO'}, f"Mesh Intersect: {len(made)} curve(s) from {len(segs)} segments")
+            group = bpy.data.objects.new("isect", None)
+            group.empty_display_size = 0.0
+            group[GROUP_KEY] = True
+            (list(m.users_collection) or [context.scene.collection])[0].objects.link(group)
+            for P in mine:
+                pts = [tuple(map(float, p)) for p in P]
+                if self.smooth and len(pts) >= 8:
+                    crv = sc.curve_fit(pts, 3, max(2, min(64, len(pts) // 4)))
+                else:                                 # as Alias: degree 1 through every crossed edge, knots 0, 1, 2 ...
+                    n = len(pts)
+                    crv = (1, [0.0] + [float(i) for i in range(n)] + [float(n - 1)], pts, None)
+                ob = new_curve(context, "meshCrv", crv, m)
+                _parent(ob, group)
+                made.append((m, ob))
+        for so in srfs:                               # and a curve on surface on each surface
+            S = sworld(so)
+            for P in lines:
+                near = [sc.surface_closest(S, tuple(map(float, p))) for p in P]
+                if len(srfs) > 1 and max(c[2] for c in near) > 0.02 * scale:      # it lies on another surface
+                    continue
+                uv = [(float(c[0]), float(c[1])) for c in near]
+                on_srf.append(_make_cos(context, f"{so.name}_isect", sc.surface_eval(S, uv)[0], uv, so))
+        _select(context, [ob for m, ob in made if m == made[0][0]] if made else on_srf)
+        self.report({'INFO'}, f"Mesh Intersect: {len(lines)} crossing(s), {len(made)} curve(s) on meshes"
+                              + (f", {len(on_srf)} on surfaces" if on_srf else ""))
         return {'FINISHED'}
 
 
@@ -2623,11 +2871,14 @@ def _delete_curves(cs):
             d = _display_child(c)
         except ReferenceError:
             continue
+        group = c.parent
         for o in ([d] if d is not None else []) + [c]:
             data = o.data
             bpy.data.objects.remove(o)
             if data is not None and data.users == 0 and isinstance(data, bpy.types.Mesh):
                 bpy.data.meshes.remove(data)
+        if group is not None and group.type == 'EMPTY' and group.name.split(".")[0] == "isect" and not group.children:
+            bpy.data.objects.remove(group)
 
 
 # --------------------------------------------------------------------------- Mesh Cut: the components step

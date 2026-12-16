@@ -1,34 +1,30 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Stitch And Seam (Alias Surfaces palette): seams, bulges, grooves and stitches along curves on surface.
 
-Alias' tool clip: "Automates the creation of seams and stitching." Measured in Alias 2027 on a flat plate with a
-straight seam (alias_check/STITCH_SEAM_2027.md), defaults (French seam):
+Alias' tool clip: "Automates the creation of seams and stitching." The seam sections, the stitches and their
+layout are Alias 2027.1's (alias_check/STITCH_SEAM_2027.md, read as CVs on flat plates with straight seams):
 
-- a group `autostitch` with two seam surfaces (`seam` on the side n x t of the curve, `seam#2` on the other),
-  degree 5 x 5, 1 span along (straight seam) x 15 spans across, from the strip's outer edge (V = 0) to the seam
-  line; the strip is Seam Offset + Groove Size wide on each side (12 mm); with Flow Control Extend they run to
-  the surface's edges;
-- the profile across (d = distance from the seam line): down to -Seam Depth at the seam (a steep dip), a bulge
-  of 0.73 x Bulge Size about Offset / 3 from the seam, a shallow groove (about 0.06 mm deep, 1.3 mm wide at
-  Groove Size 2) around the stitch line at d = Seam Offset, flat (on the surface) out to the strip's edge;
-- one shell of stitches per side: a stitch is a thread of Stitch Diameter, Stitch Length long, flat on top and
-  diving into the groove at both ends; pitch = Length + Spacing + Diameter, floor(seam length / pitch) stitches
-  centred along the seam;
+- a group `autostitch` with the seam surfaces (`seam` on the side n x t of the curve, `seam#2` on the other; Deck
+  has one), one span along a straight seam, and one shell of stitches per side;
+- French, Join and Baseball: a quintic from the strip's edge down to -Seam Depth at the seam, two knots inserted,
+  the bulge added to three CVs; a groove cuts it into three pieces and pushes the middle of one down;
+- Deck: one degree 7 curve that folds over the other side;
+- a stitch is a thread of elliptic section (Stitch Diameter wide, flatter with the tautness) along a straight line
+  whose ends turn down into the surface on a parabola;
 - the surface under the strip is trimmed away (Trim Type Automatic).
 
-The profile below reproduces Alias' default section within about 0.04 mm (fitted to it); how Alias scales it
-with Seam Shape, Bulge Size and Groove Size, the stitch cross-section (Tautness), and the Deck and Baseball seams
-were not measured: they follow the help text and are marked as such in the catalogue.
+On a curved surface the section is built along the surface's normals and fitted with the same knots.
 """
 
 import json
 import math
+from functools import lru_cache
 
 import bpy
 import numpy as np
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, StringProperty
 
-from .tuboffset import TRIM_TYPES, TUBE_CVS, _continue, _extended, _knots, _sample_curve, cut_strip, fit_along
+from .tuboffset import TRIM_TYPES, _continue, _extended, _knots, _sample_curve, cut_strip, fit_along
 
 STITCH_KEY = "sc_stitch"          # on the group empty: the build spec (history)
 
@@ -42,55 +38,158 @@ FLOWS = [("DEFAULT", "Default", "The end edges stay perpendicular to the curve o
          ("CONNECT", "Connect", "The end edges meet the surface's edges (built as Extend)"),
          ("EDGE_ALIGN", "Edge Align", "The end edges follow the surface's edges (built as Extend)")]
 
-# The seam side's profile, fitted to Alias' default section (alias_check/STITCH_SEAM_2027.md):
-DIP_W = 0.7                       # the seam dip decays as exp(-d / (DIP_W x Seam Depth x Seam Shape))
-BULGE_C = (1.89644, -1.78847, 6.80929, -6.39192)   # bulge / Bulge Size = sqrt(x)(1 - x)(c0 + c1 s + c2 s^2 + c3 s^3)
-GROOVE_DEPTH = 0.038              # x Groove Size (0.0263 measured; the 15-span fit smooths it to Alias' 0.059 mm)
-GROOVE_WIDTH = 0.65               # x Groove Size
-SPANS_ACROSS = 15                 # Alias: 15 spans across, degree 5
-NO_BULGE = 1e-5                   # m: "a Bulge Size of 0.0100 is applied to the other" side (Alias' help)
-STITCH_TOP = 0.75                 # the stitch's top above the groove, x Stitch Diameter
-STITCH_END = 0.408                # each end runs on past Length / 2 by this x Diameter (Alias' box: 10.8156 at L 10)
+# The thread's section (Alias' CVs): across / Stitch Diameter, height / thread height; degree 5, 3 spans, open below
+THREAD_KV = [0.0] * 6 + [1 / 3, 2 / 3] + [1.0] * 6
+THREAD = [(-.0436, 0.0), (-.2882, .02145), (-.6848, .3583), (-.5203, 1.2406), (.5203, 1.2406), (.6848, .3583),
+          (.2882, .02145), (.0436, 0.0)]
+SINK = 0.048                      # the thread's underside lies this x its height below the seam surface
+SINK_BASEBALL = 0.23              # Baseball's lie deeper in the bulge
+END_DEPTH = 0.55                  # its centre line ends this x its height below the seam surface
+DECK_SHAPE = 1.1149               # Deck: the fold's growth per Seam Shape below 1
+DECK_FLAT = 8 / 64.75             # Deck without a bulge: the fold's top x Seam Depth (the curve's middle at height 0)
 
 
-# --------------------------------------------------------------------------- the profile
+# --------------------------------------------------------------------------- the seam's section
 
-def profile(d, side):
-    """Height above the surface at distance d (array) from the seam line for a seam side (dict: depth,
-    dip_w, bulge, offset, groove)."""
-    d = np.asarray(d, dtype=float)
-    h = np.zeros_like(d)
-    if side["depth"] > 0.0:
-        h -= side["depth"] * np.exp(-d / max(side["dip_w"], 1e-12))
-    O = side["offset"]
-    x = np.clip(d / O, 0.0, 1.0)
-    s = np.sqrt(x)
-    c0, c1, c2, c3 = BULGE_C
-    h += side["bulge"] * s * (1.0 - x) * (c0 + c1 * s + c2 * s * s + c3 * s ** 3)
-    G = side["groove"]
-    if G > 0.0:
-        t = (d - O) / (GROOVE_WIDTH * G)
-        h -= np.where(np.abs(t) < 0.5, GROOVE_DEPTH * G * np.cos(np.pi * t) ** 2, 0.0)
-    return h
+def _insert(C, kn, p, u, times=1):
+    """Knot insertion (Boehm) for a curve in the (d, h) plane."""
+    for _ in range(times):
+        j = max(i for i in range(len(kn) - 1) if kn[i] <= u < kn[i + 1])
+        Q = []
+        for i in range(len(C) + 1):
+            if i <= j - p:
+                Q.append(C[i])
+            elif i > j:
+                Q.append(C[i - 1])
+            else:
+                a = (u - kn[i]) / (kn[i + p] - kn[i]) if kn[i + p] > kn[i] else 1.0
+                Q.append((1 - a) * C[i - 1] + a * C[i])
+        C, kn = np.array(Q), kn[:j + 1] + [u] + kn[j + 1:]
+    return C, kn
 
 
-def profile_samples(side, W, m=121):
-    """m points of the profile from the strip's outer edge (d = W) to the seam (d = 0), evenly spaced along
-    the section (it is steep at the seam): (d, h, parameters 0 .. 1)."""
-    dd = np.linspace(W, 0.0, 6001)
-    hh = profile(dd, side)
-    sl = np.concatenate([[0.0], np.cumsum(np.hypot(np.diff(dd), np.diff(hh)))])
-    t = np.linspace(0.0, 1.0, m)
-    s = t * sl[-1]
-    return np.interp(s, sl, dd), np.interp(s, sl, hh), t
-
-
-def across_fitter(t):
-    """Least squares fit of section points (at parameters t) by a degree 5 curve with SPANS_ACROSS uniform
-    spans, ends exact: (knots, fit(Y) -> CVs)."""
+@lru_cache(maxsize=256)
+def _basis(kn, p, ts):
     from .curveedit import basis_matrix
-    kv = _knots(5, SPANS_ACROSS)
-    B = basis_matrix(kv, 5, t)
+    return basis_matrix(list(kn), p, np.array(ts))
+
+
+def _eval(C, kn, p, ts):
+    return _basis(tuple(map(float, kn)), p, tuple(map(float, ts))) @ C
+
+
+def _at_arc(C, kn, p, arcs):
+    """Parameters where the arc length from the start reaches the given values."""
+    t = np.linspace(0.0, 1.0, 4001)
+    Q = _eval(C, kn, p, t)
+    L = np.concatenate([[0.0], np.cumsum(np.hypot(*np.diff(Q, axis=0).T))])
+    return [float(np.interp(a, L, t)) for a in arcs]
+
+
+def _bump(C, i0, kn, p, um, depth):
+    """Alias' groove: the CVs i0, i0 + 1 moved down by depth along the section's normal at um."""
+    e = 1e-5
+    (ad, ah), (bd, bh) = _eval(C, kn, p, [um - e, um + e])
+    n = np.array([-(bh - ah), bd - ad])
+    n *= (1.0 if n[1] > 0 else -1.0) / np.linalg.norm(n)
+    C = C.copy()
+    C[i0:i0 + 2] -= depth * n
+    return C
+
+
+def section(side):
+    """A seam side's section as Alias builds it: (degree, knots 0 .. 1, CVs (d, h), reference parameter). d is the
+    distance from the seam line (negative: over the other side), h the height above the surface. French, Join and
+    Baseball run from the strip's edge to the seam, Deck from the seam outwards (as Alias' V). The reference is the
+    stitch line's parameter (the middle of the groove)."""
+    D, B, W, O, G = side["depth"], side["bulge"], side["width"], side["offset"], side["groove_size"]
+    s = min(max(side["shape"], 0.1), 1.0)
+    if side["type"] == "DECK":
+        from math import comb
+        ts = np.linspace(0.0, 1.0, 2001)
+        N = np.array([comb(7, i) * ts ** i * (1 - ts) ** (7 - i) for i in range(8)]).T
+        low, high = N[:, 0] + N[:, 1], N[:, 2] + N[:, 3] + 0.25 * N[:, 4]
+        if B > 0.0:                                  # the fold's top at Bulge Size
+            lo, hi = 0.0, 8.0 * (B + D)
+            for _ in range(60):
+                m = 0.5 * (lo + hi)
+                lo, hi = (lo, m) if float((m * high - D * low).max()) > B else (m, hi)
+            T = 0.5 * (lo + hi)
+        else:
+            T = DECK_FLAT * D
+        reach = max(D + B, 1e-6 * O)                 # the fold reaches Depth + Bulge past the seam (Seam Shape 1)
+        flat = N[:, 4:] @ (np.array([5, 8, 11, 14]) / 14.0 * O)
+        lo, hi = 0.0, 8.0 * reach + O
+        for _ in range(60):
+            m = 0.5 * (lo + hi)
+            lo, hi = (lo, m) if float((m * (N[:, 1] + N[:, 2]) - flat).max()) > reach else (m, hi)
+        w = 0.5 * (lo + hi) * (1.0 + DECK_SHAPE * (1.0 - s))
+        C = np.array([[0, -D], [-w, -D], [-w, T], [0, T], [5 / 14 * O, T / 4], [8 / 14 * O, 0], [11 / 14 * O, 0],
+                      [O, 0]], dtype=float)
+        kn = [0.0] * 8 + [1.0] * 8
+        Q = N @ C
+        i0 = int(np.argmin(Q[:, 0]))                 # past the fold d grows
+        half = 0.50179 * G                           # the groove about d = Offset - Groove Size
+        ua, um, ub = (float(np.interp(x, Q[i0:, 0], ts[i0:])) for x in (O - G - half, O - G, O - G + half))
+        if side["groove"] and G > 0.0:
+            C, kn = _insert(C, kn, 7, ua, 7)
+            C, kn = _insert(C, kn, 7, ub, 7)
+            um = 0.5 * (ua + ub)
+            C = _bump(C, 10, kn, 7, um, 0.25 * side["diameter"])
+        return 7, kn, C, um
+    e = 0.2 * W
+    k = 0.942105 - 0.421053 * s                      # how far the handles reach towards the corner
+    P, E, I = np.array([0.0, -D]), np.array([e, 0.0]), np.zeros(2)
+    if side["type"] == "BASEBALL":                   # the corner softened: half way to the chord's foot
+        I = np.array([e * D * D, -D * e * e]) / (2.0 * (e * e + D * D))
+    C = np.array([[W, 0.0], [0.6 * W, 0.0], E, E + k * (I - E), P + k * (I - P), P])
+    kn = [0.0] * 6 + [1.0] * 6
+    cut = side["groove"] and G > 0.0
+    if B > 0.0:
+        for u in _at_arc(C, kn, 5, [f * W for f in ((0.5, 0.75) if cut else (0.333, 0.667))]):
+            C, kn = _insert(C, kn, 5, u)
+        C = C.copy()
+        C[3:5, 1] += B
+        z = C[5, 1] + 0.5 * B
+        if I[0] > 0.0:                               # Baseball: not above the tangent at the seam
+            z = min(z, C[5, 0] * (I[1] + D) / I[0] - D)
+        C[5, 1] = max(z, C[5, 1])
+    if cut:
+        ua, ub = _at_arc(C, kn, 5, [0.5 * G, 1.5 * G])
+        C, kn = _insert(C, kn, 5, ua, 5)
+        C, kn = _insert(C, kn, 5, ub, 5)
+        for f in (1 / 3, 2 / 3):
+            C, kn = _insert(C, kn, 5, ua + f * (ub - ua))
+        um = 0.5 * (ua + ub)
+        C = _bump(C, 8, kn, 5, um, 0.125 * side["diameter"])
+    else:
+        um = _at_arc(C, kn, 5, [max(W - O, 0.0)])[0]
+    return 5, kn, C, um
+
+
+def section_samples(deg, kn, C, per_span=14):
+    """Points of the section for building it on a curved surface: (parameters, d, h)."""
+    ks = sorted(set(kn))
+    t = np.unique(np.concatenate([np.linspace(a, b, per_span) for a, b in zip(ks[:-1], ks[1:])]))
+    Q = _eval(C, kn, deg, t)
+    return t, Q[:, 0], Q[:, 1]
+
+
+def reference(side):
+    """The stitch line on the side's section: (d, h, (normal's d, h part))."""
+    deg, kn, C, um = side["section"]
+    e = 1e-5
+    (d, h), (ad, ah), (bd, bh) = _eval(C, kn, deg, [um, max(um - e, 0.0), min(um + e, 1.0)])
+    n = np.array([-(bh - ah), bd - ad])
+    n *= (1.0 if n[1] > 0 else -1.0) / np.linalg.norm(n)
+    return float(d), float(h), n
+
+
+def across_fitter(deg, kv, t):
+    """Least squares fit of section points (at parameters t) by a curve with the knots kv, ends exact: fit(Y) ->
+    (CVs, deviation)."""
+    from .curveedit import basis_matrix
+    B = basis_matrix(kv, deg, t)
     inner = np.linalg.pinv(B[:, 1:-1])
 
     def fit(Y):
@@ -98,7 +197,7 @@ def across_fitter(t):
         X[0], X[-1] = Y[0], Y[-1]
         X[1:-1] = inner @ (Y - np.outer(B[:, 0], Y[0]) - np.outer(B[:, -1], Y[-1]))
         return X, float(np.linalg.norm(B @ X - Y, axis=1).max())
-    return kv, fit
+    return fit
 
 
 # --------------------------------------------------------------------------- stations along the curve
@@ -210,19 +309,33 @@ def _foot(sc, SX, q, n_ref):
     return np.array(p), nq / np.linalg.norm(nq)
 
 
+def _feet(sc, SX, Q, N_ref):
+    """_foot for many points: (points, normals)."""
+    uv = [r[:2] for r in sc.face_closest_many(SX, [], [tuple(map(float, q)) for q in Q])]
+    P, N = (np.array(a) for a in sc.surface_eval(SX, uv))
+    N /= np.linalg.norm(N, axis=1)[:, None]
+    N[(N * N_ref).sum(axis=1) < 0.0] *= -1.0
+    return P, N
+
+
+def _unit(A):
+    return A / np.linalg.norm(A, axis=-1)[..., None]
+
+
 # --------------------------------------------------------------------------- seam surfaces
 
-def seam_surface(sc, SX, fr, side, sigma, half_gap, W, up, tol, m=121):
-    """One seam side as a surface: U along the seam, V across from the strip's outer edge to the seam line.
-    sigma +1: the side n x t; up -1: Flip Surface Side. (surface, spans along, deviation)"""
-    dd, hh, t = profile_samples(side, W, m)
-    kv, fit = across_fitter(t)
-    dc = np.linspace(W, 0.0, 25)                         # projected; the samples between take their uv from these
+def seam_surface(sc, SX, fr, side, sigma, half_gap, up, tol):
+    """One seam side as a surface: U along the seam, V across as Alias (section). sigma +1: the side n x t; up -1:
+    Flip Surface Side. (surface, spans along, deviation)"""
+    deg, kv, CV, _um = side["section"]
+    t, dd, hh = section_samples(deg, kv, CV)
+    fit = across_fitter(deg, kv, t)
+    lo, hi = float(min(dd.min(), 0.0)), float(dd.max())
+    dc = np.linspace(lo, hi, 25)                         # projected; the samples between take their uv from these
     rows, dev_x = [], 0.0
     for c, sd, nn in zip(fr[1], fr[3], fr[4]):
         cl = sc.face_closest_many(SX, [], [tuple(map(float, c + sigma * (half_gap + d) * sd)) for d in dc])
-        uv = [(float(np.interp(d, dc[::-1], [r[0] for r in cl][::-1])),
-               float(np.interp(d, dc[::-1], [r[1] for r in cl][::-1]))) for d in dd]
+        uv = [(float(np.interp(d, dc, [r[0] for r in cl])), float(np.interp(d, dc, [r[1] for r in cl]))) for d in dd]
         P, N = (np.array(a) for a in sc.surface_eval(SX, uv))
         N /= np.linalg.norm(N, axis=1)[:, None]
         N[(N @ nn) < 0.0] *= -1.0
@@ -231,55 +344,176 @@ def seam_surface(sc, SX, fr, side, sigma, half_gap, W, up, tol, m=121):
         dev_x = max(dev_x, e)
     ku, Q, spans, dev = fit_along(fr, np.array(rows), tol)
     nu, nv = Q.shape[0], Q.shape[1]
-    surf = (5, 5, list(ku), list(kv), nu, nv, [tuple(map(float, q)) for q in Q.reshape(-1, 3)], None)
-    nrm = np.array(sc.surface_eval(surf, [(0.5, 0.5)])[1][0])
+    surf = (5, deg, list(ku), list(kv), nu, nv, [tuple(map(float, q)) for q in Q.reshape(-1, 3)], None)
+    um = side["section"][3]
+    nrm = np.array(sc.surface_eval(surf, [(0.5, um)])[1][0])
     if float(nrm @ fr[4][len(fr[4]) // 2]) * up < 0.0:        # normals along the surface's (as the bulge)
         Q = Q[::-1]
         ku = [ku[0] + ku[-1] - x for x in reversed(ku)]
-        surf = (5, 5, list(ku), list(kv), nu, nv, [tuple(map(float, q)) for q in Q.reshape(-1, 3)], None)
+        surf = (5, deg, list(ku), list(kv), nu, nv, [tuple(map(float, q)) for q in Q.reshape(-1, 3)], None)
     return surf, spans, max(dev, dev_x)
 
 
 # --------------------------------------------------------------------------- stitches
 
 def stitch_positions(length, pitch):
-    """Arc lengths of the stitch centres from the start: floor(length / pitch) stitches, centred (Alias)."""
-    n = int(math.floor(length / pitch + 1e-9))
+    """Arc lengths of the stitch centres from the start: as many pitches as fit, centred (Alias)."""
+    n = int(math.floor(length / pitch - 1e-6))           # a length of exactly n pitches holds n - 1 in Alias
     if n < 1:
         return []
     first = 0.5 * (length - (n - 1) * pitch)
     return [first + i * pitch for i in range(n)]
 
 
-def stitch_surface(sc, SX, frame, base_height, spec, angle, tol, K=25):
-    """One stitch around the point frame = (centre on the surface, tangent, side, normal), running along the
-    tangent turned by angle (radians) about the normal. base_height(q) gives the seam's height at a surface
-    point q (the stitch lies in the groove). A closed degree 5 x 7 surface."""
-    c, t, _sd, nn = frame
-    up = spec["up"]
-    Dm, L, tau = spec["stitch_diameter"], spec["stitch_length"], spec["tautness"]
-    a = 0.5 * Dm
-    b = 0.5 * Dm * (1.0 - 0.3 * tau)                     # flatter as it is pulled tighter (Alias' help)
-    cz = STITCH_TOP * Dm - b                             # centre height in the middle
-    X = 0.5 * L + STITCH_END * Dm
-    x0 = (0.376 + 0.5 * tau) * 0.5 * L                    # the flat middle (6.26 of 10.5 mm at Tautness 0.5)
-    drop = cz + b + 0.1 * Dm                             # the ends dive under the seam surface
-    tr = math.cos(angle) * t + math.sin(angle) * np.cross(nn, t)
-    xs = np.linspace(-X, X, K)
-    tracks = []
-    for x in xs:
-        p, nq = _foot(sc, SX, c + x * tr, nn)
-        u = max(0.0, (abs(x) - x0) / (X - x0))
-        hc = base_height(p) + cz - drop * u * u
-        nz = up * nq
-        tt = tr - nq * float(tr @ nq)
-        tt /= np.linalg.norm(tt)
-        sd = np.cross(nz, tt)
-        o = p + up * hc * nq
-        tracks.append([o + a * cs * sd + b * cn * nz for cs, cn in reversed(TUBE_CVS)])   # normals outward
-    ku, Q, _spans, _dev = fit_along((xs,), np.array(tracks), tol)
-    kv = [0.0] * 8 + [1.0] * 8
-    return (5, 7, list(ku), kv, Q.shape[0], Q.shape[1], [tuple(map(float, q)) for q in Q.reshape(-1, 3)], None)
+def baseball_positions(length, spacing, diameter, reach):
+    """Arc lengths where Baseball's stitches leave the seam (Alias): Stitch Spacing apart, the last one left out
+    when its end would pass the seam's end, centred."""
+    sp = max(spacing, 0.05 * diameter)
+    n = int(math.floor((length - diameter) / sp + 1e-9))
+    first = 0.5 * (length - diameter - n * sp)
+    if n > 1 and first + (n - 1) * sp + reach > length + 1e-9 * (1.0 + length):
+        n -= 1
+        first += 0.5 * sp
+    return [first + i * sp for i in range(max(n, 0))]
+
+
+def _flat_part(tau):
+    """The straight part of a stitch's half length (Alias: 0.097 / 0.539 / 0.899 at Tautness 0 / 0.5 / 1)."""
+    return 0.0966 + 0.9660 * tau - 0.1632 * tau * tau
+
+
+def _piece(tracks, us, spans, t0=None, t1=None):
+    """Degree 5 fit (uniform spans) of CV tracks (samples x CVs x 3) at parameters us: the ends exact, the second
+    CV from an end on the direction t0 / t1 there. (inner knots, CVs)"""
+    kv = _knots(5, spans)
+    Bm = _basis(tuple(kv), 5, tuple(map(float, us)))
+    n, m, K = Bm.shape[1], tracks.shape[1], len(us)
+    X = np.zeros((n, m, 3))
+    X[0], X[-1] = tracks[0], tracks[-1]
+    rhs = tracks - Bm[:, 0][:, None, None] * X[0] - Bm[:, -1][:, None, None] * X[-1]
+    held = [(i, end, td) for i, end, td in ((1, 0, t0), (n - 2, n - 1, t1)) if td is not None]
+    for i, end, _td in held:
+        rhs = rhs - Bm[:, i][:, None, None] * X[end]
+    free = [i for i in range(1, n - 1) if i not in [h[0] for h in held]]
+    A = np.zeros((3 * K, 3 * len(free) + len(held)))
+    for q, i in enumerate(free):
+        for c in range(3):
+            A[c::3, 3 * q + c] = Bm[:, i]
+    for q, (i, _end, td) in enumerate(held):
+        A[:, 3 * len(free) + q] = np.outer(Bm[:, i], td).reshape(-1)
+    sol = np.linalg.lstsq(A, rhs.transpose(0, 2, 1).reshape(3 * K, m), rcond=None)[0]
+    for q, i in enumerate(free):
+        X[i] = sol[3 * q:3 * q + 3].T
+    for q, (i, end, td) in enumerate(held):
+        X[i] = X[end] + sol[3 * len(free) + q][:, None] * td
+    return kv[6:-6], X
+
+
+def _thread(pieces, breaks):
+    """The thread's surface from fitted pieces joined C0 in the knots (as Alias), U over breaks."""
+    ku, rows = [breaks[0]] * 6, [pieces[0][1][0]]
+    for (inner, X), a, b in zip(pieces, breaks[:-1], breaks[1:]):
+        ku += [a + (b - a) * x for x in inner] + [b] * (5 if b != breaks[-1] else 6)
+        rows += list(X[1:])
+    Q = np.array(rows)
+    return (5, 5, ku, list(THREAD_KV), Q.shape[0], Q.shape[1], [tuple(map(float, q)) for q in Q.reshape(-1, 3)], None)
+
+
+def _ring(centre, side, normal, width, height):
+    return np.array([centre + width * a * side + height * (h - 0.5) * normal for a, h in THREAD])
+
+
+def stitch_surface(sc, SX, frame, ref, spec, angle, K=15):
+    """One stitch as Alias: frame = (seam point, tangent, side away from the seam, surface normal, offset of the
+    seam's half gap), ref = the stitch line on the side's section (d, h, normal). It runs along the tangent turned
+    by angle (radians) in the seam's plane there, its ends turn down on a parabola. Degree 5 x 5."""
+    c, t, sd, nn, g2 = frame
+    up, Dm, tau = spec["up"], spec["stitch_diameter"], spec["tautness"]
+    d0, h0, n2 = ref
+    H = Dm * (1.0 - 0.5 * tau)
+    X = 0.5 * spec["stitch_length"] / max(math.cos(angle), 0.1)
+    tr = math.cos(angle) * t - math.sin(angle) * np.cross(nn, t)
+    along = float(tr @ sd)                               # distance from the seam gained per length
+    slope = -n2[0] / n2[1]
+    g = _flat_part(tau)
+
+    us = np.linspace(0.0, 1.0, K)
+    n = 1 if spec["quick_stitch"] else 3
+    bend = X * (1.0 - (1.0 - g) * us * us)               # from the buried end (u 0) to where it runs straight (1)
+    xs = np.concatenate([-bend, np.linspace(-g * X, g * X, K), bend[::-1]])
+    P, Nq = _feet(sc, SX, c + (g2 + d0) * sd + xs[:, None] * tr, nn)
+    out = _unit(sd - Nq * (Nq @ sd)[:, None])
+    N = n2[0] * out + n2[1] * up * Nq
+    T = _unit(tr - N * (N @ tr)[:, None])
+    S = np.cross(N, T)
+    O = P + (up * (h0 + slope * xs * along))[:, None] * Nq
+    rise = END_DEPTH + 0.5 - SINK
+    z = H * (-END_DEPTH + rise * (2.0 * us - us * us))
+    a, b = 2.0 * (1.0 - g) * us * X, 2.0 * H * rise * (1.0 - us)
+    q = np.hypot(a, b)
+    a, b = np.where(q > 0, a, 1.0) / np.where(q > 0, q, 1.0), b / np.where(q > 0, q, 1.0)
+    flat = np.full(K, H * (0.5 - SINK))
+    z = np.concatenate([z, flat, z[::-1]])[:, None]
+    ct = np.concatenate([-b, 0 * us, b[::-1]])[:, None]
+    cn = np.concatenate([a, 0 * us + 1.0, a[::-1]])[:, None]
+    rings = np.array([_ring(o, sv, nv, Dm, H) for o, sv, nv in zip(O + z * N, S, ct * T + cn * N)])
+    left, mid, right = rings[:K], rings[K:2 * K], rings[2 * K:]
+    left[-1], right[0] = mid[0], mid[-1]
+    Ta, Tb = T[K], T[2 * K - 1]
+    return _thread([_piece(left, us, n, t1=Ta), _piece(mid, us, 1, Ta, Tb), _piece(right, us, n, t0=Tb)],
+                   [0.0, 0.46, 1.46, 1.92])
+
+
+def baseball_surface(sc, SX, fr, s0, sigma, side, spec, theta, flip, K=31):
+    """One of Baseball's stitches: from inside the seam up over the side's bulge, at the angle theta to the seam,
+    Stitch Length long, its outer end turned down into the seam surface. Two pieces (as Alias). (surface, normal)"""
+    up, Dm, tau, g2 = spec["up"], spec["stitch_diameter"], spec["tautness"], 0.5 * spec["seam_gap"]
+    H, L = Dm * (1.0 - 0.5 * tau), spec["stitch_length"]
+    run = -1.0 if flip else 1.0
+    if side is None:
+        raise ValueError("no seam side")
+    if "path" not in side:
+        deg, kn, CV, _um = side["section"]
+        side["path"] = _eval(CV, kn, deg, np.linspace(1.0, 0.0, 1201))     # from the seam outwards
+    Q = side["path"]
+    tg = np.gradient(Q, axis=0)
+    nm = np.stack([-tg[:, 1], tg[:, 0]], axis=1)
+    nm /= np.linalg.norm(nm, axis=1)[:, None]            # up and towards the seam
+    end = L * math.sin(theta)
+    lift = H * (0.5 - SINK_BASEBALL)
+    C2 = Q + lift * nm
+    i1 = int(np.argmax(C2[:, 0] >= end)) if (C2[:, 0] >= end).any() else len(C2) - 1
+    drop = 0.3 * (1.0 - _flat_part(tau)) * end           # Alias: 0.14 x the length at Tautness 0.5
+    i0 = max(int(np.argmax(C2[:, 0] >= end - drop)), 2)
+
+    def space(dh, nd):
+        """Points and normals of the section's plane, carried along the seam with d."""
+        at = fr[0][0] + s0 + run * np.maximum(dh[:, 0], 0.0) / math.tan(theta)
+        on = np.clip(at, fr[0][0], fr[0][-1])
+        cc, t, sd, nn = (np.array(x) for x in zip(*[_frame_at(fr, x) for x in on]))
+        cc = cc + (at - on)[:, None] * t
+        p, nq = _feet(sc, SX, cc + (sigma * (g2 + dh[:, 0]))[:, None] * sd, nn)
+        away = _unit(sigma * (sd - nq * (sd * nq).sum(axis=1)[:, None]))
+        return p + (up * dh[:, 1])[:, None] * nq, nd[:, :1] * away + (up * nd[:, 1:]) * nq
+
+    sl = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(C2[:i0 + 1], axis=0), axis=1))])
+    body = [int(round(x)) for x in np.interp(np.linspace(0, sl[-1], K), sl, np.arange(i0 + 1))]
+    us = np.linspace(0.0, 1.0, K)
+    d = C2[i0, 0] + (end - C2[i0, 0]) * (1.0 - us[::-1] ** 2)         # the parabola down into the surface
+    it = np.minimum(np.searchsorted(C2[i0:i1 + 1, 0], d) + i0, len(C2) - 1)
+    z = H * (END_DEPTH + 0.5 - SINK_BASEBALL) * us ** 2
+    P, N = space(np.concatenate([C2[body], np.stack([d, C2[it, 1] - z], axis=1)]), np.concatenate([nm[body], nm[it]]))
+
+    def rings(P, N):
+        T = _unit(np.gradient(P, axis=0, edge_order=2))
+        N = _unit(N - T * (N * T).sum(axis=1)[:, None])
+        return np.array([_ring(p, s, n, Dm, H) for p, s, n in zip(P, np.cross(N, T), N)]), T
+    A, TA = rings(P[:K], N[:K])
+    B, _TB = rings(P[K:], N[K:])
+    B[0] = A[-1]
+    n = 1 if spec["quick_stitch"] else 3
+    return (_thread([_piece(A, us, n, t1=TA[-1]), _piece(B, us, n, t0=TA[-1])], [0.0, 0.93, 1.07]),
+            N[K // 2])
 
 
 def _bilinear(H, a, b):
@@ -294,11 +528,12 @@ def _bilinear(H, a, b):
             + H[i + 1, j + 1] * fx * fy)
 
 
-def visible_cap(sc, T, seams, n_up, nu=41, nv=29, rays=96):
+def visible_cap(sc, T, seams, n_up, nu=41, nv=29, rays=96, closed=False):
     """Alias' Trim Stitches / Trim Seams: the part of the stitch T above its seam surface(s), seen along n_up (the
     seam side's normal). Returns (loop in T's uv, {seam index: loop in that seam's uv, or None where the boundary
     leaves it}) or None when T lies wholly above or wholly below. The region is found from its middle along rays
-    in T's (normalised) uv: the seam surfaces meet T where the height above them changes sign."""
+    in T's (normalised) uv: the seam surfaces meet T where the height above them changes sign. closed: T closes in
+    v (the stitches are open below, as Alias')."""
     n_up = np.asarray(n_up, dtype=float)
     n_up = n_up / np.linalg.norm(n_up)
     du, dv, ku, kv = T[0], T[1], T[2], T[3]
@@ -310,10 +545,11 @@ def visible_cap(sc, T, seams, n_up, nu=41, nv=29, rays=96):
         g = sc.surface_ray_many(Sm, [tuple(map(float, mid))], tuple(map(float, n_up)))[0]
         seeds.append((g[0], g[1]) if g is not None else tuple(sc.surface_closest(Sm, tuple(map(float, mid)))[:2]))
 
-    shift = [0.0]                                # T is closed in v: b counted from its most hidden row
+    shift = [0.0]                                # closed in v: b counted from T's most hidden row
 
     def height(ab):
-        uv = [(u0 + (u1 - u0) * a, v0 + (v1 - v0) * ((b + shift[0]) % 1.0)) for a, b in ab]
+        uv = [(u0 + (u1 - u0) * a, v0 + (v1 - v0) * ((b + shift[0]) % 1.0 if closed else min(max(b, 0.0), 1.0)))
+              for a, b in ab]
         P = np.array(sc.surface_eval(T, uv)[0])
         h = np.full(len(P), np.inf)
         hit = [None] * len(P)
@@ -337,10 +573,11 @@ def visible_cap(sc, T, seams, n_up, nu=41, nv=29, rays=96):
         return None
     big = 10.0 * float(np.abs(H[np.isfinite(H)]).max())
     H = np.where(np.isfinite(H), H, big)
-    js = int(np.argmin(H[:, :-1].max(axis=0)))
-    shift[0] = js / (nv - 1)
-    Hc = np.roll(H[:, :-1], -js, axis=1)
-    H = np.concatenate([Hc, Hc[:, :1]], axis=1)
+    if closed:
+        js = int(np.argmin(H[:, :-1].max(axis=0)))
+        shift[0] = js / (nv - 1)
+        Hc = np.roll(H[:, :-1], -js, axis=1)
+        H = np.concatenate([Hc, Hc[:, :1]], axis=1)
     pos = H > 0
     c = np.array([A[pos].mean(), B[pos].mean()])
     if _bilinear(H, np.array([c[0]]), np.array([c[1]]))[0] <= 0:
@@ -412,31 +649,43 @@ def _clip_b(P, cut, below):
 
 # --------------------------------------------------------------------------- the whole build
 
+def baseball_angle(spec):
+    """Baseball's stitches to the seam: 30 to 90 degrees (Alias; smaller settings build 30)."""
+    return math.radians(min(max(spec["stitch_angle"], 30.0), 90.0))
+
+
 def side_specs(spec):
-    """The two seam sides {+1: A, -1: B}: profile parameters, or None where the type builds no seam there."""
+    """The two seam sides {+1: A, -1: B}: what their section needs, or None where the type builds no seam there."""
     st = spec["seam_type"]
-    D = spec["seam_depth"]
-    base = {"depth": D, "dip_w": DIP_W * spec["seam_shape"] * max(D, 1e-12), "offset": spec["seam_offset"]}
+    G = min(spec["groove_size"], 0.25 * spec["seam_offset"])          # Alias: a quarter of Seam Offset at most
+    width = spec["seam_offset"]
+    if st == "FRENCH":
+        width += G
+    elif st == "BASEBALL":
+        width = 1.25 * (spec["stitch_length"] * math.sin(baseball_angle(spec)) + 0.5 * spec["stitch_diameter"])
     out = {}
     for sig, tag in ((1.0, "a"), (-1.0, "b")):
-        if st == "NONE":
+        if st == "NONE" or (st == "DECK" and (sig > 0) == bool(spec["flip_seam_side"])):
             out[sig] = None
             continue
-        bulge = spec["bulge_size"] if spec["bulge_" + tag] else spec["no_bulge"]
-        groove = spec["groove_size"] if (st == "FRENCH" and spec["groove_" + tag]) else 0.0
-        if st == "DECK" and (sig > 0) == bool(spec["flip_seam_side"]):
-            bulge = spec["no_bulge"]                     # the flat side of a deck seam
-        width = spec["seam_offset"] + (spec["groove_size"] if st == "FRENCH" else 0.0)
-        out[sig] = dict(base, bulge=bulge, groove=groove, width=width)
+        tag = "a" if st == "DECK" else tag               # Deck has one set of switches
+        side = {"type": st, "depth": spec["seam_depth"], "shape": spec["seam_shape"], "width": width,
+                "offset": spec["seam_offset"], "groove_size": G, "diameter": spec["stitch_diameter"],
+                "bulge": spec["bulge_size"] if spec["bulge_" + tag] else 0.0,
+                "groove": st in ("FRENCH", "DECK") and bool(spec["groove_" + tag])}
+        side["section"] = section(side)
+        out[sig] = side
     return out
 
 
 def compute(sc, crv, S, spec):
     """Everything Stitch And Seam builds for one curve on S: {"seams": [(sigma, surface)], "stitches":
-    {sigma: [surfaces]}, "lines": {sigma: (uv, points)} (the strip's edges), "notes": [...]}"""
+    {sigma: [surfaces]}, "lines": {sigma: (uv, points)} (the strip's edges), "centre": a uv inside the strip,
+    "notes": [...]}"""
+    st = spec["seam_type"]
     sides = side_specs(spec)
     W = max([s["width"] for s in sides.values() if s] + [spec["seam_offset"]])
-    g2 = 0.5 * spec["seam_gap"]
+    g2 = 0.5 * spec["seam_gap"] if st != "DECK" else 0.0
     L0 = float(_sample_curve(sc, crv, 41)[2][-1])
     SX = _extended(sc, S, 4.0 * (W + g2) + 0.2 * L0)
     rng = (spec["range_start"], spec["range_end"]) if spec["modify_range"] else (0.0, 1.0)
@@ -446,81 +695,75 @@ def compute(sc, crv, S, spec):
     fr_lines = stations(sc, S, crv, spec["flow_start"], spec["flow_end"], rng, n=81, SX=SX, pad=2.0 * (W + g2))
     up = -1.0 if spec["flip_surface_side"] else 1.0
     tol = spec["tol"]
-    out = {"seams": [], "stitches": {}, "lines": {}, "notes": []}
+    out = {"seams": [], "stitches": {}, "lines": {}, "notes": [], "centre": None}
     for sig, side in sides.items():
         if side is None:
             continue
-        surf, spans, dev = seam_surface(sc, SX, fr, side, sig, g2, side["width"], up, tol)
+        surf, _spans, dev = seam_surface(sc, SX, fr, side, sig, g2, up, tol)
         out["seams"].append((sig, surf))
         if dev > 10.0 * tol:
             out["notes"].append(f"seam {'A' if sig > 0 else 'B'}: deviation {dev:.3g}")
         uv, pts = strip_line(sc, S, fr_lines, sig * (g2 + side["width"]))
         if len(uv) >= 2:
             out["lines"][sig] = (uv, pts)
+        if st == "DECK":                                 # Alias trims the strip of this side only, up to the seam
+            uv, pts = strip_line(sc, S, fr_lines, 0.0)
+            if len(uv) >= 2:
+                out["lines"][-sig] = (uv, pts)
+            m = len(fr[0]) // 2
+            out["centre"] = tuple(sc.surface_closest(S, tuple(map(float, fr[1][m] + 0.5 * sig * W * fr[3][m])))[:2])
 
-    st = spec["seam_type"]
-    if st not in ("FRENCH", "BASEBALL", "NONE"):
+    if st == "JOIN":
         return out
     Dm, Ls = spec["stitch_diameter"], spec["stitch_length"]
-    pitch = Ls + spec["stitch_spacing"] + Dm
-    centres = stitch_positions(length, pitch)
-    stol = max(tol, 0.02 * Dm) if spec["quick_stitch"] else tol
-    sspec = {"up": up, "stitch_diameter": Dm, "stitch_length": Ls, "tautness": spec["tautness"]}
+    sspec = {"up": up, "stitch_diameter": Dm, "stitch_length": Ls, "tautness": spec["tautness"],
+             "quick_stitch": spec["quick_stitch"], "seam_gap": 2.0 * g2}
+    if st == "DECK":
+        rows = [sig for sig, side in sides.items() if side and spec["stitch_a"]]
+    else:
+        rows = [sig for sig, tag in ((1.0, "a"), (-1.0, "b")) if spec["stitch_" + tag]]
+    if st == "BASEBALL":
+        theta, flip = baseball_angle(spec), bool(spec.get("flip_stitch", False))
+        centres = baseball_positions(length, spec["stitch_spacing"], Dm, Ls * math.cos(theta))
+        if flip:
+            centres = [length - x for x in centres]
+    else:
+        centres = stitch_positions(length, Ls + spec["stitch_spacing"] + Dm)
     jit = np.random.default_rng(1).uniform(-1.0, 1.0, len(centres)) if spec["add_jitter"] else np.zeros(len(centres))
-
-    def angle(i, extra=0.0):
-        return math.radians(spec["stitch_angle"] + spec["stitch_jitter"] * jit[i]) + extra
-
-    def seam_height(side, c, sd):
-        """The seam side's height at a surface point p near the station (c, sd): the stitch lies in it."""
-        if side is None:
-            return lambda p: 0.0
-        return lambda p: float(profile([max(0.0, abs(float((p - c) @ sd)) - g2)], side)[0])
-
-    rows = []
-    if st == "FRENCH":
-        rows = [(sig, sig * (g2 + spec["seam_offset"])) for sig, tag in ((1.0, "a"), (-1.0, "b"))
-                if spec["stitch_" + tag]]
-    elif st == "NONE" and (spec["stitch_a"] or spec["stitch_b"]):
-        rows = [(1.0, 0.0)]
     ups = {}
-    for sig, off in rows:
+    for sig in rows:
         made, ups[sig] = [], []
+        side = sides.get(sig)
         for i, s0 in enumerate(centres):
+            turn = math.radians(spec["stitch_jitter"] * jit[i])
+            if st == "BASEBALL":
+                T, n_up = baseball_surface(sc, SX, fr, s0, sig, side, sspec, min(theta + turn, 0.5 * math.pi), flip)
+                made.append(T)
+                ups[sig].append(up * fr[4][len(fr[4]) // 2])
+                continue
             c, t, sd, nn = _frame_at(fr, ss[0] + s0)
-            p, nq = _foot(sc, SX, c + off * sd, nn)
-            hfun = seam_height(sides.get(sig) if st == "FRENCH" else None, c, sd)
-            made.append(stitch_surface(sc, SX, (p, t, sd, nq), hfun, sspec, angle(i), stol))
+            ref = reference(side) if side else (spec["seam_offset"], 0.0, np.array([0.0, 1.0]))
+            made.append(stitch_surface(sc, SX, (c, t, sig * sd, nn, g2), ref, sspec,
+                                       math.radians(spec["stitch_angle"]) + turn))
+            _p, nq = _foot(sc, SX, c + sig * (g2 + ref[0]) * sd, nn)
             ups[sig].append(up * np.asarray(nq, dtype=float))
         out["stitches"][sig] = made
-    if st == "BASEBALL" and (spec["stitch_a"] or spec["stitch_b"]):
-        made = []
-        for i, s0 in enumerate(centres):
-            c, t, sd, nn = _frame_at(fr, ss[0] + s0)
-            ends = [sides[sg] for sg in (1.0, -1.0) if sides.get(sg)]
-            hb = max(float(profile([0.5 * Ls], e)[0]) for e in ends) if ends else 0.0
-            made.append(stitch_surface(sc, SX, (c, t, sd, nn), lambda p, hb=hb: hb, sspec,
-                                       angle(i, math.pi / 2.0), stol))
-            ups.setdefault(1.0, []).append(up * np.asarray(nn, dtype=float))
-        out["stitches"][1.0] = made
     trim_st, trim_se = spec.get("trim_stitch", True), spec.get("trim_seam", False)
     seam_of = dict(out["seams"])
-    if (trim_st or trim_se) and seam_of:        # Alias' Trim Stitches / Trim Seams
+    if trim_st or (trim_se and seam_of):        # Alias' Trim Stitches / Trim Seams
         out["stitch_trims"], out["seam_holes"] = {}, {g: [] for g in seam_of}
         skipped = 0
         for sig, lst in out["stitches"].items():
-            sgs = [sig] if st == "FRENCH" else list(seam_of)
-            sgs = [g for g in sgs if g in seam_of]
+            under = seam_of.get(sig, S)                  # None: the picked surface itself
             trims = []
-            for T, n_up in zip(lst, ups.get(sig, [])):
-                cap = visible_cap(sc, T, [seam_of[g] for g in sgs], n_up) if sgs else None
+            for T, n_up in zip(lst, ups[sig]):
+                cap = visible_cap(sc, T, [under], n_up)
                 trims.append(cap[0] if cap and trim_st else None)   # loops
-                if cap and trim_se:
-                    for k, lp in cap[1].items():
-                        if lp is not None:
-                            out["seam_holes"][sgs[k]].append(lp)
-                        elif len(sgs) == 1:
-                            skipped += 1
+                if cap and trim_se and sig in seam_of:
+                    if cap[1].get(0) is not None:
+                        out["seam_holes"][sig].append(cap[1][0])
+                    else:
+                        skipped += 1
             out["stitch_trims"][sig] = trims
         if skipped:
             out["notes"].append(f"Trim Seams: {skipped} stitch(es) reach past the seam surface; not cut out")
@@ -572,6 +815,8 @@ def realize(context, spec, crv_ob, so, group=None):
         made.append(ob)
         return ob
     names = {1.0: ("seam", "stitch"), -1.0: ("seam#2", "stitch#2")}
+    if spec["seam_type"] == "DECK":                  # one side
+        names[-1.0] = names[1.0]
     holes = res.get("seam_holes", {})
     for sig, surf in res["seams"]:
         ob = create_cage(names[sig][0], surf, colls)
@@ -600,7 +845,7 @@ def realize(context, spec, crv_ob, so, group=None):
             if "before" not in spec:
                 spec["before"] = json.loads(so[TRIM_KEY])["loops"] if TRIM_KEY in so else None
             ua, ub = res["lines"][1.0][0], res["lines"][-1.0][0]
-            if not cut_strip(so, ua, ub, mid_uv(sc, S, cw)):
+            if not cut_strip(so, ua, ub, res["centre"] or mid_uv(sc, S, cw)):
                 hole = [tuple(map(float, p)) for p in list(ua) + list(reversed(ub))]
                 if all(_inside_domain(S, p) for p in hole):      # the seam ends inside: cut a hole
                     from .surfedit import current_loops
@@ -658,6 +903,23 @@ def update_history(name):
 
 # --------------------------------------------------------------------------- operator
 
+def _offset_changed(self, _context):
+    """Alias keeps Groove Size at most a quarter of Seam Offset: the one typed last moves the other."""
+    from .units import filling
+    if filling():
+        return
+    if self.groove_size > 0.25 * self.seam_offset * (1 + 1e-6):
+        self.groove_size = 0.25 * self.seam_offset
+
+
+def _groove_changed(self, _context):
+    from .units import filling
+    if filling():
+        return
+    if self.groove_size > 0.25 * self.seam_offset * (1 + 1e-6):
+        self.seam_offset = 4.0 * self.groove_size
+
+
 class SURFCORE_OT_stitch_seam(bpy.types.Operator):
     """Stitch And Seam (Alias): seam surfaces rolling into a curve on surface, with bulges, grooves and rows of
     stitches; the surface under the seam is trimmed away"""
@@ -666,11 +928,11 @@ class SURFCORE_OT_stitch_seam(bpy.types.Operator):
     bl_options = {'REGISTER', 'UNDO'}
     # Seam
     seam_type: EnumProperty(name="Seam Type", items=SEAM_TYPES, default="FRENCH")
-    seam_offset: FloatProperty(name="Seam Offset", default=0.01, min=1e-6, unit='LENGTH',
-                               description="From the seam to the stitches (Alias: 10 mm)")
+    seam_offset: FloatProperty(name="Seam Offset", default=0.01, min=1e-6, unit='LENGTH', update=_offset_changed,
+                               description="From the seam to the stitches (Alias: 10 mm; at least 4 x Groove Size)")
     seam_depth: FloatProperty(name="Seam Depth", default=0.001, min=0.0, unit='LENGTH',
                               description="From the curve on surface down to the seam (Alias: 1 mm)")
-    seam_shape: FloatProperty(name="Seam Shape", default=1.0, min=0.05, max=10.0,
+    seam_shape: FloatProperty(name="Seam Shape", default=1.0, min=0.0, max=1.0,
                               description="Smaller: a tighter seam; larger: a more open seam")
     seam_gap: FloatProperty(name="Seam Gap", default=0.0, min=0.0, unit='LENGTH',
                             description="The space between the two sides at the seam")
@@ -689,22 +951,27 @@ class SURFCORE_OT_stitch_seam(bpy.types.Operator):
     bulge_b: BoolProperty(name="B", default=True, description="A bulge on side B")
     bulge_size: FloatProperty(name="Bulge Size", default=0.001, min=0.0, unit='LENGTH', description="Alias: 1 mm")
     # Groove
-    groove_a: BoolProperty(name="A", default=True, description="French seam: a groove along the stitches on side A")
+    groove_a: BoolProperty(name="A", default=True, description="A groove along the stitches on side A (French; Deck)")
     groove_b: BoolProperty(name="B", default=True, description="French seam: a groove along the stitches on side B")
-    groove_size: FloatProperty(name="Groove Size", default=0.002, min=0.0, unit='LENGTH', description="Alias: 2 mm")
+    groove_size: FloatProperty(name="Groove Size", default=0.002, min=0.0, unit='LENGTH', update=_groove_changed,
+                               description="Alias: 2 mm; at most a quarter of Seam Offset (a larger one raises it)")
     # Stitches
-    stitch_a: BoolProperty(name="A", default=True, description="Stitches on side A (French, Baseball, None)")
-    stitch_b: BoolProperty(name="B", default=True, description="Stitches on side B (French)")
+    stitch_a: BoolProperty(name="A", default=True, description="Stitches on side A")
+    stitch_b: BoolProperty(name="B", default=True, description="Stitches on side B")
     stitch_diameter: FloatProperty(name="Stitch Diameter", default=0.001, min=1e-7, unit='LENGTH',
                                    description="Alias: 1 mm")
     stitch_length: FloatProperty(name="Stitch Length", default=0.01, min=1e-7, unit='LENGTH',
                                  description="Alias: 10 mm")
     stitch_spacing: FloatProperty(name="Stitch Spacing", default=0.001, min=0.0, unit='LENGTH',
-                                  description="Alias: 1 mm. Pitch = Length + Spacing + Diameter")
+                                  description="Alias: 1 mm. Between two stitches; Baseball: from one stitch to the "
+                                              "next along the seam")
     stitch_angle: FloatProperty(name="Stitch Angle", default=0.0, min=-90.0, max=90.0,
-                                description="Turns each stitch about the surface normal (degrees)")
+                                description="Turns each stitch in the seam surface (degrees); Baseball: the stitches' "
+                                            "angle to the seam, 30 to 90")
     tautness: FloatProperty(name="Stitch Tautness", default=0.5, min=0.0, max=1.0,
                             description="Higher: flatter, more elliptical stitches")
+    flip_stitch: BoolProperty(name="Flip Stitch", default=False,
+                              description="Baseball: the stitches slant the other way along the seam")
     quick_stitch: BoolProperty(name="Quick Stitch", default=True, description="Stitches with fewer spans")
     add_jitter: BoolProperty(name="Add Jitter", default=False, description="Vary the stitch angles a little")
     stitch_jitter: FloatProperty(name="Stitch Jitter", default=0.0, min=0.0, max=45.0,
@@ -742,9 +1009,17 @@ class SURFCORE_OT_stitch_seam(bpy.types.Operator):
         L = self.layout
         b = L.box()
         b.label(text="Seam")
-        for p in ("seam_type", "seam_offset", "seam_depth", "seam_shape", "seam_gap", "flip_surface_side"):
-            b.prop(self, p)
-        if self.seam_type == "DECK":
+        st = self.seam_type
+        b.prop(self, "seam_type")                        # only the options the type has, as Alias' window
+        if st != "BASEBALL":
+            b.prop(self, "seam_offset")
+        if st != "NONE":
+            b.prop(self, "seam_depth")
+            b.prop(self, "seam_shape")
+        if st in ("FRENCH", "JOIN", "BASEBALL"):
+            b.prop(self, "seam_gap")
+        b.prop(self, "flip_surface_side")
+        if st == "DECK":
             b.prop(self, "flip_seam_side")
         b = L.box()
         b.label(text="Flow Control")
@@ -754,31 +1029,35 @@ class SURFCORE_OT_stitch_seam(bpy.types.Operator):
         if self.modify_range:
             b.prop(self, "range_start")
             b.prop(self, "range_end")
-        b = L.box()
-        b.label(text="Bulge")
-        r = b.row(align=True)
-        r.label(text="Create Bulge:")
-        r.prop(self, "bulge_a", toggle=True)
-        r.prop(self, "bulge_b", toggle=True)
-        b.prop(self, "bulge_size")
-        if self.seam_type == "FRENCH":
+
+        def switches(box, text, key):
+            r = box.row(align=True)
+            if st == "DECK":                             # Deck has one side
+                r.prop(self, key + "_a", text=text)
+                return
+            r.label(text=text + ":")
+            r.prop(self, key + "_a", toggle=True)
+            r.prop(self, key + "_b", toggle=True)
+        if st != "NONE":
+            b = L.box()
+            b.label(text="Bulge")
+            switches(b, "Create Bulge", "bulge")
+            b.prop(self, "bulge_size")
+        if st in ("FRENCH", "DECK"):
             b = L.box()
             b.label(text="Groove")
-            r = b.row(align=True)
-            r.label(text="Create Groove:")
-            r.prop(self, "groove_a", toggle=True)
-            r.prop(self, "groove_b", toggle=True)
+            switches(b, "Create Groove", "groove")
             b.prop(self, "groove_size")
-        if self.seam_type in ("FRENCH", "BASEBALL", "NONE"):
+        if st != "JOIN":
             b = L.box()
             b.label(text="Stitches")
-            r = b.row(align=True)
-            r.label(text="Create Stitch:")
-            r.prop(self, "stitch_a", toggle=True)
-            r.prop(self, "stitch_b", toggle=True)
-            for p in ("stitch_diameter", "stitch_length", "stitch_spacing", "stitch_angle", "tautness",
-                      "quick_stitch", "add_jitter"):
+            switches(b, "Create Stitch", "stitch")
+            for p in ("stitch_diameter", "stitch_length", "stitch_spacing", "stitch_angle", "tautness"):
                 b.prop(self, p)
+            if st == "BASEBALL":
+                b.prop(self, "flip_stitch")
+            b.prop(self, "quick_stitch")
+            b.prop(self, "add_jitter")
             if self.add_jitter:
                 b.prop(self, "stitch_jitter")
         b = L.box()
@@ -797,24 +1076,19 @@ class SURFCORE_OT_stitch_seam(bpy.types.Operator):
             r.prop(self, "update", toggle=True)
 
     def spec(self, context):
-        from .units import to_units
-        keys = ("seam_type", "seam_offset", "seam_depth", "seam_shape", "seam_gap", "flip_surface_side",
-                "flip_seam_side", "flow_start", "flow_end", "modify_range", "range_start", "range_end", "bulge_a",
-                "bulge_b", "bulge_size", "groove_a", "groove_b", "groove_size", "stitch_a", "stitch_b",
-                "stitch_diameter", "stitch_length", "stitch_spacing", "stitch_angle", "tautness", "quick_stitch",
-                "add_jitter", "stitch_jitter", "trim_type", "history", "trim_stitch", "trim_seam")
-        sp = {k: getattr(self, k) for k in keys}
-        sp["no_bulge"] = to_units(NO_BULGE, context.scene)
+        sp = {k: getattr(self, k) for k in self.OPTIONS}
         sp["tol"] = max(float(getattr(context.scene, "surfcore_tol_position", 1e-5)), 1e-9)
         return sp
 
     OPTIONS = ("seam_type", "seam_offset", "seam_depth", "seam_shape", "seam_gap", "flip_surface_side",
                "flip_seam_side", "flow_start", "flow_end", "modify_range", "range_start", "range_end", "bulge_a",
                "bulge_b", "bulge_size", "groove_a", "groove_b", "groove_size", "stitch_a", "stitch_b",
-               "stitch_diameter", "stitch_length", "stitch_spacing", "stitch_angle", "tautness", "quick_stitch",
-               "add_jitter", "stitch_jitter", "trim_type", "history", "trim_stitch", "trim_seam")
+               "stitch_diameter", "stitch_length", "stitch_spacing", "stitch_angle", "tautness", "flip_stitch",
+               "quick_stitch", "add_jitter", "stitch_jitter", "trim_type", "history", "trim_stitch", "trim_seam")
 
     def execute(self, context):
+        if self.groove_size > 0.25 * self.seam_offset * (1 + 1e-6):      # a default beside a given Seam Offset
+            self.groove_size = 0.25 * self.seam_offset
         now = {k: getattr(self, k) for k in self.OPTIONS}
         hold = None
         if not self.auto_update and not self.update and self.sc_applied:

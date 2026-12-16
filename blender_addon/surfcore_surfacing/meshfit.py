@@ -1,12 +1,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Surface From Mesh (Alias Surfaces palette): fit a NURBS surface to an area of a mesh.
 
-Pick a mesh (Object Mode: all of it) or select faces of it in Edit Mode, then run the tool. The area is
-parameterized by its best-fit plane (it should not fold over when seen along that plane's normal), fitted
-by least squares with a little smoothing (so areas without points stay calm), with as few uniform spans
-as keep the deviation within the tolerance, and trimmed to the area's border.
-Alias gives no option defaults for this tool; Surfcore's: degree 3 x 3, tolerance 0.1 mm, at most 16 x 16
-spans, trimmed.
+Pick a mesh (Object Mode: all of it) or select faces of it in Edit Mode, then run the tool. Alias' creation modes
+(Simple surface, Match mesh boundaries, Theoretical surface; alias_check/SURFACE_FROM_MESH_2027.md) are in
+quicksrf.py: one untrimmed patch, 3 x 3 by default, with history. Trimmed Fit is Surfcore's own: parameterized by
+the best-fit plane, with as few uniform spans as keep the deviation within the tolerance, trimmed to the border.
+The area should not fold over when seen along its normal.
 """
 import json
 
@@ -122,17 +121,110 @@ def fit_patch(P, uv, deg, su, sv, smooth, corners=None):
     return Q.reshape(nu, nv, 3), ku, kv, dev
 
 
+def _area(ob, faces=None):
+    """The quicksrf.Area of a mesh object in world space: the given faces, None: all of it."""
+    from . import quicksrf
+    me = ob.data
+    me.calc_loop_triangles()
+    nt = len(me.loop_triangles)
+    T, F = np.empty(nt * 3, dtype=np.int32), np.empty(nt, dtype=np.int32)
+    me.loop_triangles.foreach_get("vertices", T)
+    me.loop_triangles.foreach_get("polygon_index", F)
+    T = T.reshape(-1, 3)
+    if faces is not None:
+        T = T[np.isin(F, np.asarray(list(faces), dtype=np.int32))]
+    if not len(T):
+        raise ValueError("no faces in the area")
+    V = np.empty(len(me.vertices) * 3)
+    me.vertices.foreach_get("co", V)
+    M = np.array(ob.matrix_world)
+    V = V.reshape(-1, 3) @ M[:3, :3].T + M[:3, 3]
+    used, T = np.unique(T, return_inverse=True)
+    T = T.reshape(-1, 3)
+    if np.linalg.det(M[:3, :3]) < 0:
+        T = T[:, ::-1]
+    return quicksrf.Area(V[used], T, _border_loops(T))
+
+
+def _border_loops(T):
+    """The border loops (vertex indices, in the triangles' direction) of triangles T."""
+    E = np.concatenate([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]])
+    n = int(E.max()) + 1
+    code, back = E[:, 0].astype(np.int64) * n + E[:, 1], E[:, 1].astype(np.int64) * n + E[:, 0]
+    nxt = {}
+    for a, b in E[~np.isin(code, back)]:
+        nxt.setdefault(int(a), []).append(int(b))
+    loops = []
+    while nxt:
+        a = next(iter(nxt))
+        lp = [a]
+        while lp[-1] in nxt:
+            ends = nxt[lp[-1]]
+            b = ends.pop()
+            if not ends:
+                del nxt[lp[-1]]
+            if b == a:
+                break
+            lp.append(b)
+        if len(lp) > 2:
+            loops.append(lp)
+    return loops
+
+
+def _runs(ids):
+    """Sorted indices as [first, count, ...] (the area's faces kept with the history)."""
+    ids = np.unique(np.asarray(ids, dtype=int))
+    if not len(ids):
+        return []
+    cut = np.flatnonzero(np.diff(ids) != 1) + 1
+    return [int(x) for run in np.split(ids, cut) for x in (run[0], len(run))]
+
+
+def srfmesh_build(spec, _surfs=None):
+    """Surface From Mesh (Alias' creation modes, quicksrf.py): (surface, note); also its history's rebuild."""
+    from . import quicksrf
+    ob = bpy.data.objects.get(spec["meshes"][0])
+    if ob is None:
+        raise ValueError("Surface From Mesh: the mesh is missing")
+    runs = spec.get("faces")
+    faces = None if runs is None else np.concatenate([np.arange(a, a + n) for a, n in zip(runs[::2], runs[1::2])])
+    area = _area(ob, faces)
+    (du, dv), mode = spec["degrees"], spec["mode"]
+    X = quicksrf.theoretical(area, du, dv) if mode == "THEORETICAL" else quicksrf.patch(area, du, dv, mode)
+    if spec.get("smooth"):
+        X = quicksrf.smooth(X, spec["smooth"])
+    S = quicksrf.surface(X, mode)
+    from .units import mm_per_unit
+    dev = quicksrf.deviation(_sc(), area, S) * mm_per_unit(bpy.context.scene)
+    return S, f"Surface From Mesh: degree {du} x {dv}, 1 x 1 span, largest distance from the mesh {dev:.4f} mm"
+
+
 class SURFCORE_OT_surface_from_mesh(bpy.types.Operator):
-    """Surface From Mesh: fit a NURBS surface to the picked mesh, or to the faces selected in Edit Mode"""
+    """Surface From Mesh: a surface over the picked mesh, or over the faces selected in Edit Mode"""
     bl_idname = "surfcore.surface_from_mesh"
     bl_label = "Surface From Mesh"
     bl_options = {'REGISTER', 'UNDO'}
-    degree: IntProperty(name="Degree", default=3, min=1, max=7)
+    creation_mode: EnumProperty(name="Creation Mode", default="SIMPLE", items=[
+        ("SIMPLE", "Simple surface", "Four corners on the area's border joined by straight edges, laid on the mesh "
+                                     "(Alias' default)"),
+        ("MATCH", "Match mesh boundaries", "The edges follow the area's border between the four corners"),
+        ("THEORETICAL", "Theoretical surface", "Over the area's bounding rectangle, 5 % larger on every side"),
+        ("TRIMMED", "Trimmed Fit (Surfcore)", "As many spans as the tolerance needs, trimmed to the area's border "
+                                              "(not in Alias)")])
+    u_degree: IntProperty(name="U Degree", default=3, min=1, max=9, description="Alias' default 3")
+    v_degree: IntProperty(name="V Degree", default=3, min=1, max=9, description="Alias' default 3")
+    smooth: BoolProperty(name="Smooth", default=False, description="Calms the CVs; the corners stay (Alias: off)")
+    smooth_factor: FloatProperty(name="Smooth Factor", default=0.2, min=0.0, max=1.0, description="Alias' default 0.2")
+    deviation_check: BoolProperty(name="Deviation Check", default=False,
+                                  description="A locator at the largest distance between the mesh and the surface "
+                                              "(Alias: off)")
+    create_history: BoolProperty(name="Create History", default=True,
+                                 description="The surface is built again when the mesh changes (Alias: on)")
     tolerance: FloatProperty(name="Tolerance", default=0.0001, min=1e-9, unit='LENGTH', precision=5,
-                             description="Largest distance of the mesh points from the surface (0.1 mm)")
+                             description="Trimmed Fit: largest distance of the mesh points from the surface (0.1 mm)")
     max_spans: IntProperty(name="Maximum Spans", default=16, min=1, max=64)
     smoothing: FloatProperty(name="Smoothing", default=1e-4, min=0.0, max=1.0, precision=5,
-                             description="Keeps the surface calm where there are no points")
+                             description="Trimmed Fit: keeps the surface calm where there are no points")
     trim: BoolProperty(name="Trim to the border", default=True)
 
     @classmethod
@@ -141,10 +233,73 @@ class SURFCORE_OT_surface_from_mesh(bpy.types.Operator):
         return ob is not None and ob.type == 'MESH' and not ob.get("sc_display") and "sc_surface" not in ob \
             and "sc_curve" not in ob
 
+    def draw(self, context):
+        lay = self.layout
+        lay.prop(self, "creation_mode")
+        lay.prop(self, "u_degree")
+        lay.prop(self, "v_degree")
+        if self.creation_mode == "TRIMMED":
+            for p in ("tolerance", "max_spans", "smoothing", "trim"):
+                lay.prop(self, p)
+            return
+        lay.prop(self, "smooth")
+        row = lay.row()
+        row.enabled = self.smooth
+        row.prop(self, "smooth_factor")
+        lay.prop(self, "deviation_check")
+        lay.prop(self, "create_history")
+
     def execute(self, context):
+        if self.creation_mode == "TRIMMED":
+            return self._trimmed(context)
+        from .surftools import BUILD_KEY, make_or_update
+        ob = context.active_object
+        faces = None
+        if ob.mode == 'EDIT':
+            bm = bmesh.from_edit_mesh(ob.data)
+            faces = [f.index for f in bm.faces if f.select]
+            if not faces:
+                self.report({'WARNING'}, "Surface From Mesh: select the faces of the area")
+                return {'CANCELLED'}
+        if context.mode != 'OBJECT':
+            bpy.ops.object.mode_set(mode='OBJECT')
+        spec = {"tool": "SRFMESH", "curves": [], "surfaces": [], "meshes": [ob.name],
+                "faces": None if faces is None else _runs(faces), "mode": self.creation_mode,
+                "degrees": [self.u_degree, self.v_degree], "smooth": self.smooth_factor if self.smooth else 0.0}
+        try:
+            surf = make_or_update(None, spec, "srf_from_mesh", list(ob.users_collection))
+        except ValueError as e:
+            self.report({'WARNING'}, f"Surface From Mesh: {str(e).removeprefix('Surface From Mesh: ')}")
+            return {'CANCELLED'}
+        from . import REPORT_KEY
+        note = surf[REPORT_KEY]
+        if not self.create_history:
+            del surf[BUILD_KEY]
+        self._pick(context, surf)
+        if self.deviation_check:
+            from .diagnose import make_deviation
+            live = {"tool": "MS", "inputs": [ob.name, surf.name],
+                    "opts": {"min": False, "max": True, "mean": False, "comb": False}}
+            if faces is not None:
+                live["verts"] = _runs([v for f in faces for v in ob.data.polygons[f].vertices])
+            make_deviation(context, f"{surf.name}_deviation", live)
+            self._pick(context, surf)
+        self.report({'INFO'}, note)
+        return {'FINISHED'}
+
+    def _pick(self, context, surf):
+        from . import remember_selection
+        for o in context.selected_objects:
+            o.select_set(False)
+        surf.select_set(True)
+        context.view_layer.objects.active = surf
+        remember_selection(context.view_layer)
+
+    def _trimmed(self, context):
+        """Surfcore's own fit (before v0.417.0 the whole tool): more spans until the tolerance holds, trimmed."""
         from . import create_cage, rebuild_display
         from .importing import TRIM_KEY
-        ob = context.active_object
+        ob, deg = context.active_object, (self.u_degree, self.v_degree)
         pts, loops = region_points(ob, context)
         if len(pts) < 16:
             self.report({'WARNING'}, "Surface From Mesh: too few points (select more faces)")
@@ -164,12 +319,12 @@ class SURFCORE_OT_surface_from_mesh(bpy.types.Operator):
         # no more spans than the points can carry: about 3 points per span in each direction
         cap = max(1, min(self.max_spans, int(np.sqrt(len(P)) / 3)))
         while True:
-            Q, ku, kv, dev = fit_patch(P, uv, self.degree, min(su, cap), min(sv, cap), self.smoothing)
+            Q, ku, kv, dev = fit_patch(P, uv, deg, min(su, cap), min(sv, cap), self.smoothing)
             if dev <= self.tolerance or (su >= cap and sv >= cap):
                 break
             su, sv = min(su * 2, cap), min(sv * 2, cap)
         nu, nv = Q.shape[0], Q.shape[1]
-        S = (self.degree, self.degree, ku, kv, nu, nv, [tuple(map(float, q)) for q in Q.reshape(-1, 3)], None)
+        S = (deg[0], deg[1], ku, kv, nu, nv, [tuple(map(float, q)) for q in Q.reshape(-1, 3)], None)
         if context.mode != 'OBJECT':
             bpy.ops.object.mode_set(mode='OBJECT')
         surf = create_cage(ob.name + " surface", S, list(ob.users_collection))
@@ -183,20 +338,18 @@ class SURFCORE_OT_surface_from_mesh(bpy.types.Operator):
             tl.sort(key=area, reverse=True)
             surf[TRIM_KEY] = json.dumps({"loops": tl})
         rebuild_display(surf)
-        for o in context.selected_objects:
-            o.select_set(False)
-        surf.select_set(True)
-        context.view_layer.objects.active = surf
+        self._pick(context, surf)
         from .units import mm_per_unit
         self.report({'WARNING'} if dev > self.tolerance else {'INFO'},
-                    f"Surface From Mesh: degree {self.degree}, {nu - self.degree} x {nv - self.degree} spans, "
+                    f"Surface From Mesh: degree {deg[0]} x {deg[1]}, {nu - deg[0]} x {nv - deg[1]} spans, "
                     f"deviation {dev * mm_per_unit(context.scene):.4f} mm from {len(pts)} points"
                     + (", trimmed" if self.trim and loops else ""))
         return {'FINISHED'}
 
 
 def register():
-    bpy.utils.register_class(SURFCORE_OT_surface_from_mesh)
+    from . import metadata
+    bpy.utils.register_class(metadata.wrap(SURFCORE_OT_surface_from_mesh))     # Create Metadata
 
 
 def unregister():

@@ -60,6 +60,24 @@ def _length_options(cls):
     return out
 
 
+_filling = [0]
+
+
+class filling_defaults:
+    """While a tool's options get their defaults: options that move each other (update callbacks, `filling()`) must
+    not react, or a default would change a value the caller gave."""
+
+    def __enter__(self):
+        _filling[0] += 1
+
+    def __exit__(self, *_exc):
+        _filling[0] -= 1
+
+
+def filling():
+    return _filling[0] > 0
+
+
 def real_lengths(cls):
     """Give an operator class real-length defaults (see the module docstring). Call last, after
     every other change to the class's invoke/execute, before registration."""
@@ -79,9 +97,10 @@ def real_lengths(cls):
     orig_execute = cls.execute
 
     def invoke(self, context, event):
-        for name, d in defaults.items():
-            if not self.properties.is_property_set(name):
-                setattr(self, name, to_units(_memory.get((idname, name), d), context.scene))
+        with filling_defaults():
+            for name, d in defaults.items():
+                if not self.properties.is_property_set(name):
+                    setattr(self, name, to_units(_memory.get((idname, name), d), context.scene))
         if orig_invoke is not None:
             return orig_invoke(self, context, event)
         return self.execute(context)
@@ -90,9 +109,10 @@ def real_lengths(cls):
         # called from a script with EXEC (invoke skipped) and the option not given: its declared
         # default (metres) in scene units, as invoke would set it (invoke and the options window's
         # redo always have the option set, so they are not touched)
-        for name, d in defaults.items():
-            if not self.properties.is_property_set(name):
-                setattr(self, name, to_units(d, context.scene))
+        with filling_defaults():
+            for name, d in defaults.items():
+                if not self.properties.is_property_set(name):
+                    setattr(self, name, to_units(d, context.scene))
         res = orig_execute(self, context)
         if 'FINISHED' in res:
             for name in defaults:
@@ -110,9 +130,10 @@ def real_lengths(cls):
 def apply_memory(op, context, idname):
     """Set every length option of `op` that is not set yet from the session memory (or its
     declared default), in scene units: what real_lengths' invoke does, for the options box."""
-    for name, d in getattr(type(op), "_sc_length_defaults", {}).items():
-        if not op.properties.is_property_set(name):
-            setattr(op, name, to_units(_memory.get((idname, name), d), context.scene))
+    with filling_defaults():
+        for name, d in getattr(type(op), "_sc_length_defaults", {}).items():
+            if not op.properties.is_property_set(name):
+                setattr(op, name, to_units(_memory.get((idname, name), d), context.scene))
 
 
 def remember_length(idname, name, units_value, scene=None):
