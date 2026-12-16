@@ -203,6 +203,10 @@ class SURFCORE_OT_keypoint_type(bpy.types.Operator):
         return context.window_manager.invoke_props_dialog(
             self, title=f"Drag Keypoints: enter the position of {ob.name} point {i + 1} (x y z)")
 
+    def draw(self, context):
+        from .prompts import draw_typed
+        draw_typed(self)
+
     def execute(self, context):
         from .curves import _parse_point
         ob, i = active_keypoint(context)

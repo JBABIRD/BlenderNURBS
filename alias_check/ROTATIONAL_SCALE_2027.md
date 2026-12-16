@@ -39,5 +39,12 @@ mm. Alias' radial edges (straight after the transform) have their inner CVs off 
 
 ## The interactive start (Surfcore v0.410.0, 2026-12-15)
 Built after the prompts above: pivot, second point (click with snapping or type x y z), then the scale dragged
-(200 px per 1.0, Alias' rate not measured) or typed, live; Enter ends, Esc restores; refused in perspective with
+(200 px per 1.0; since v0.413.0 Alias' rate, below) or typed, live; Enter ends, Esc restores; refused in perspective with
 Alias' message. Not built: moving a pivot point during the scale step ("move a pivot point (ABS)").
+
+## The drag rate (2026-12-16, Alias 2027.1, Top view, 2560 px wide screen)
+Left-button drags in the scale step, read from the prompt ("Current scale: ..."), one after another:
+100 px right 1.0391, 100 px up 1.0781, 100 px down 1.0391, 100 px left 1.0000, 200 px right 1.0781, 60 right + 40 up
+1.1172; after zooming in 100 px right 1.1562, 60 right + 100 up 1.2188. So the scale changes by (right + up) / 2560
+whatever the zoom, each drag going on from the value before (2560 may be the screen width; only one screen tried).
+Typing 1 sets it back to 1.0000. Surfcore v0.413.0 uses the same rate (smoke test).

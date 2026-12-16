@@ -221,32 +221,43 @@ class SURFCORE_OT_toggle_cplane(bpy.types.Operator):
         return {'FINISHED'}
 
 
-GRID_PRESETS = [("1", "1 mm", ""), ("5", "5 mm", ""), ("10", "10 mm", ""), ("25", "25 mm", ""), ("50", "50 mm", ""),
-                ("100", "100 mm", ""), ("250", "250 mm", ""), ("1000", "1000 mm", "")]
-
-
 class SURFCORE_OT_grid_preset(bpy.types.Operator):
-    """Grid Preset: the grid spacing for grid snapping (Alt) and the viewport grid"""
+    """Grid Preset (Alias): the grid's spacing and subdivisions; grid snapping (Alt) uses the subdivisions too.
+    Options and defaults as Alias 2027.1's Preset Grid Options (alias_check/CONSTRUCTION_2027.md)"""
     bl_idname = "surfcore.grid_preset"
     bl_label = "Grid Preset"
     bl_options = {'REGISTER', 'UNDO'}
-    size: EnumProperty(name="Grid Spacing", items=GRID_PRESETS, default="10")
+    windows: EnumProperty(name="Windows", default="ALL",
+                          items=[("ALL", "All", "The grid of every 3D view"),
+                                 ("CURRENT", "Current", "Only the grid shown in this 3D view (snapping is the same "
+                                                        "everywhere)")])
+    spacing: FloatProperty(name="Grid Spacing", default=0.1, min=1e-6, unit='LENGTH',
+                           description="Distance between the main grid lines")
+    subdivisions: IntProperty(name="Subdivisions", default=1, min=1, max=100,
+                              description="Each grid square is divided this many times; Alt snaps to these points too")
+    extent: FloatProperty(name="Perspective Grid Extent", default=3.2, min=1e-6, unit='LENGTH',
+                          description="Size of the grid in perspective views (Blender's own floor grid has no end "
+                                      "unless its floor is drawn with lines)")
 
     def invoke(self, context, event):
         return context.window_manager.invoke_props_popup(self, event)
 
     def execute(self, context):
         from .units import mm_per_unit
-        units = float(self.size) / mm_per_unit(context.scene)        # scene units
-        context.scene.surfcore_curve.grid_spacing = units
+        step = self.spacing / self.subdivisions
+        context.scene.surfcore_curve.grid_spacing = step
         for win in context.window_manager.windows:
             for area in win.screen.areas:
-                if area.type == 'VIEW_3D':
-                    for sp in area.spaces:
-                        if sp.type == 'VIEW_3D':
-                            sp.overlay.grid_scale = units
-                    area.tag_redraw()
-        self.report({'INFO'}, f"Grid: {self.size} mm")
+                if area.type != 'VIEW_3D' or (self.windows == "CURRENT" and area != context.area):
+                    continue
+                for sp in area.spaces:
+                    if sp.type == 'VIEW_3D':                    # Blender shows these only without a unit system
+                        sp.overlay.grid_scale = self.spacing
+                        sp.overlay.grid_subdivisions = self.subdivisions
+                        sp.overlay.grid_lines = max(1, min(1024, round(self.extent / self.spacing)))
+                area.tag_redraw()
+        mm = mm_per_unit(context.scene)
+        self.report({'INFO'}, f"Grid: {self.spacing * mm:g} mm, snapping every {step * mm:g} mm")
         return {'FINISHED'}
 
 

@@ -12,8 +12,8 @@ Alias (Construction palette, ids CreatePoint, CreateLineSeg, CreatePlane):
 Here: the same inputs (a click with Alias' snaps: Alt grid, Ctrl point, Ctrl+Alt curve; Tab types x y z or
 r dx dy dz), the objects named Point / Vector / InfinitePlane (Blender numbers them .001 ...). A vector is an arrow
 empty whose Z axis runs from the origin to the end (its length the display size), as the other tools read vectors;
-Alias' separate origin point is not made. Plane modes View and 3 Pt (the plane through three points, origin at the
-first, X towards the second); Slice, Geom and World are not built, nor the manipulator.
+Alias' separate origin point is not made. Plane has all five modes; a plane just made shows the manipulator and the
+buttons Next Plane / Set Construction Plane (planeman.py).
 """
 import json
 
@@ -53,7 +53,19 @@ def _units(context, metres):
     return metres * 1000.0 / mm_per_unit(context.scene)
 
 
+def quiet_image_gizmo(context):
+    """Switch off Blender's cage gizmo for image empties in the 3D views: a plane is drawn as an image empty, and over
+    the active one that gizmo takes the left button before any tool and shifts the drawn frame off the plane."""
+    for win in context.window_manager.windows:
+        for area in win.screen.areas:
+            for sp in area.spaces:
+                if sp.type == 'VIEW_3D' and sp.show_gizmo_empty_image:
+                    sp.show_gizmo_empty_image = False
+
+
 def _new(context, kind, M, size):
+    if kind == "PLANE":
+        quiet_image_gizmo(context)
     ob = bpy.data.objects.new(NAMES[kind], None)
     # a plane: an image empty without an image (a flat square frame, no scale needed)
     ob.empty_display_type = {"POINT": 'PLAIN_AXES', "VECTOR": 'SINGLE_ARROW', "PLANE": 'IMAGE'}[kind]
@@ -83,9 +95,28 @@ def _frame(z, x_hint=None):
     return Matrix((x, y, z)).transposed()
 
 
-def geom_normal(context, p, tol_mm=1.0):
-    """Plane Geom: the normal at p of the geometry p lies on: a surface's normal (its tangent plane), else a curve's
-    tangent (its normal plane). Raises ValueError when p is on neither (within tol_mm)."""
+STRAIGHT_REF = (-1.0, -1.0, 1.0)      # Geom on a straight line: the normal is this direction's part across the line
+
+
+def curve_frame(d1, d2, span=1.0):
+    """Plane Geom on a curve (Alias 2027.1, 2026-12-16): X the tangent, Y the binormal, Z the principal normal turned
+    round (away from the centre of curvature); on a straight line Z is the part of (-1, -1, 1) across it. d1, d2:
+    the first two derivatives, span: the parameter range (a curve that turns less than 1e-6 rad over it is straight)."""
+    T = Vector(d1).normalized()
+    a = Vector(d2) - T * Vector(d2).dot(T)
+    L = Vector(d1).length
+    if L > 0 and a.length / L * abs(span) > 1e-6:
+        z = -a
+    else:
+        r = Vector(STRAIGHT_REF)
+        z = r - T * r.dot(T)
+    return _frame(z, T)
+
+
+def geom_frame(context, p, tol_mm=1.0):
+    """Plane Geom: the frame (3 x 3, its Z the normal) at p of the geometry p lies on: a surface's tangent plane (X
+    along U), else a curve's plane through its tangent and binormal (curve_frame). Raises ValueError when p is on
+    neither (within tol_mm)."""
     import numpy as np
     from . import sc
     from .units import mm_per_unit
@@ -101,19 +132,23 @@ def geom_normal(context, p, tol_mm=1.0):
                 S = surface_world(ob.name)
                 u, v, d = sc.surface_closest(S, q)
                 if best is None or d < best[0]:
-                    best = (float(d), np.array(sc.surface_eval(S, [(u, v)])[1][0], dtype=np.float64))
+                    n = sc.surface_eval(S, [(u, v)])[1][0]
+                    best = (float(d), "surface", n, sc.surface_derivs(S, float(u), float(v), 1)[1][0])
             elif "sc_curve" in ob:
                 from .curveedit import world
                 C = world(ob)
                 t, c = sc.curve_closest(C, q)
                 d = float(np.linalg.norm(np.subtract(c, q)))
                 if best is None or d < best[0] - 1e-12:
-                    best = (d, np.array(sc.curve_eval(C, float(t), 1)[1], dtype=np.float64))
+                    _p, d1, d2 = sc.curve_eval(C, float(t), 2)
+                    best = (d, "curve", d1, d2, float(C[1][-1]) - float(C[1][0]))
         except (ValueError, KeyError, RuntimeError):
             continue
-    if best is None or best[0] > tol or np.linalg.norm(best[1]) < 1e-15:
+    if best is None or best[0] > tol or np.linalg.norm(best[2]) < 1e-15:
         raise ValueError("Geom: pick a point on a surface or a curve (Ctrl: point snap, Ctrl+Alt: curve snap)")
-    return Vector(tuple(best[1] / np.linalg.norm(best[1])))
+    if best[1] == "surface":
+        return _frame(best[2], best[3])
+    return curve_frame(best[2], best[3], best[4])
 
 
 def world_normal(view_rot=None):
@@ -152,7 +187,7 @@ def build(context, kind, pts, view_rot=None):
     elif mode == "WORLD":
         M = _frame(world_normal(view_rot)).to_4x4()
     elif mode == "GEOM":
-        M = _frame(geom_normal(context, P[0])).to_4x4()
+        M = geom_frame(context, P[0]).to_4x4()
     else:
         M = view_rot.to_matrix().to_4x4() if view_rot is not None else Matrix.Identity(4)
     M.translation = P[0]
@@ -185,12 +220,21 @@ class SURFCORE_OT_construct_click(bpy.types.Operator):
     kind: EnumProperty(items=[(k, v, "") for k, v in NAMES.items()], default="POINT", options={'HIDDEN'})
 
     def invoke(self, context, event):
+        from . import planeman
         from .curves import snap
         if context.area is None or context.area.type != 'VIEW_3D':
             return {'PASS_THROUGH'}
+        if self.kind == "PLANE" and planeman.modified(context) is not None:
+            return planeman.press(self, context, event)
+        if event.type != 'LEFTMOUSE':
+            return {'CANCELLED'}
         p, _what = snap(context, context.region, context.region_data, (event.mouse_region_x, event.mouse_region_y),
                         event.alt, event.ctrl, spacing=context.scene.surfcore_curve.grid_spacing)
         return self._add(context, p, context.region_data)
+
+    def modal(self, context, event):
+        from . import planeman
+        return planeman.modal(self, context, event)
 
     def _add(self, context, p, rv3d):
         try:
@@ -199,6 +243,9 @@ class SURFCORE_OT_construct_click(bpy.types.Operator):
             self.report({'WARNING'}, f"{NAMES[self.kind]}: {e}")
             return {'CANCELLED'}
         if ob is not None:
+            if self.kind == "PLANE":
+                from . import planeman
+                planeman.begin(context, ob)
             self.report({'INFO'}, f"Construction: {ob.name}")
         return {'FINISHED'}
 
@@ -216,15 +263,26 @@ class SURFCORE_OT_construct_type(bpy.types.Operator):
         self._rv3d = context.region_data
         return context.window_manager.invoke_props_dialog(self, title=prompt_line(context, self.kind))
 
+    def draw(self, context):
+        from .prompts import draw_typed
+        draw_typed(self)
+
     def execute(self, context):
+        from . import planeman
         from .curves import _parse_point
+        mod = planeman.modified(context) if self.kind == "PLANE" else None
         try:
+            if mod is not None:                       # Alias: "Modify plane or move point": the centre goes there
+                mod.matrix_world.translation = _parse_point(self.text, mod.matrix_world.translation)
+                return {'FINISHED'}
             p = _parse_point(self.text, last_point(context))
             ob = add_point(context, self.kind, p, getattr(self, "_rv3d", None) or context.region_data)
         except ValueError as e:
             self.report({'WARNING'}, str(e))
             return {'CANCELLED'}
         if ob is not None:
+            if self.kind == "PLANE":
+                planeman.begin(context, ob)
             self.report({'INFO'}, f"Construction: {ob.name}")
         return {'FINISHED'}
 
@@ -237,15 +295,20 @@ def prompt_line(context, kind):
     if kind == "VECTOR":
         return ("Vector: set the origin: pick a point or enter its position (x y z)" if n == 0 else
                 "Vector: pick or enter the end position (x y z)")
+    from . import planeman
+    if planeman.modified(context) is not None:
+        return ("Modify plane or move point: drag a circle (turn), square (stretch), arrow or the centre (move); click "
+                "an axis' icon: that axis the normal; Enter: next plane")
     mode = context.scene.surfcore_plane_mode
     if mode == "THREE_POINT":
         return f"Plane (3 Pt): pick or enter point {n + 1} of 3 (x y z)"
     if mode == "SLICE":
         return f"Plane (Slice): pick or enter point {n + 1} of 2 (the plane runs through both along the view)"
     if mode == "WORLD":
-        return "Plane (World): enter the center position or pick a point (x y z); the world plane facing the view"
+        return "Plane (World): enter the center position or pick a point (x y z); the world XY plane"
     if mode == "GEOM":
-        return "Plane (Geom): pick a point on a surface (tangent plane) or a curve (normal plane) (Ctrl: point snap)"
+        return ("Plane (Geom): pick a point on a surface (its tangent plane) or a curve (the plane through its tangent "
+                "and binormal) (Ctrl: point snap)")
     return "Plane (View): enter the center position or pick a point (x y z)"
 
 
@@ -260,6 +323,12 @@ def prompt(context, idname):
     return prompt_line(context, kind) + "   (Tab: type)   Alt: grid  Ctrl: point  Ctrl+Alt: curve"
 
 
+def _plane_settings(context, layout, tool):
+    from . import planeman
+    if not planeman.draw_buttons(context, layout):           # Alias: the mode buttons or Next Plane / Set ...
+        layout.prop(context.scene, "surfcore_plane_mode", expand=True)
+
+
 def _tool(kind, idname, desc):
     km = tuple(("surfcore.construct_click", {"type": 'LEFTMOUSE', "value": 'PRESS', **m},
                 {"properties": [("kind", kind)]})
@@ -271,8 +340,13 @@ def _tool(kind, idname, desc):
              "bl_label": NAMES[kind] if kind != "PLANE" else "Plane", "bl_description": desc,
              "bl_icon": "ops.generic.cursor", "bl_widget": None, "bl_keymap": km}
     if kind == "PLANE":
-        attrs["draw_settings"] = staticmethod(
-            lambda context, layout, tool: layout.prop(context.scene, "surfcore_plane_mode", expand=True))
+        attrs["draw_settings"] = staticmethod(_plane_settings)
+        attrs["bl_keymap"] = km[:-2] + tuple(                 # the centre moves with all three buttons, as Move
+            ("surfcore.construct_click", {"type": b, "value": 'PRESS', **m}, {"properties": [("kind", kind)]})
+            for b in ('MIDDLEMOUSE', 'RIGHTMOUSE') for m in ({}, {"alt": True}, {"ctrl": True},
+                                                             {"ctrl": True, "alt": True})) + (
+                                   ("surfcore.plane_next", {"type": 'RET', "value": 'PRESS'}, None),
+                                   ("surfcore.plane_next", {"type": 'NUMPAD_ENTER', "value": 'PRESS'}, None))
     return type("SURFCORE_TL_cons_" + kind.lower(), (bpy.types.WorkSpaceTool,), attrs)
 
 
@@ -291,11 +365,13 @@ def register():
         items=[("VIEW", "View", "The plane through the centre, facing the view (Alias' default)"),
                ("THREE_POINT", "3 Pt", "The plane through three points (origin at the first, X towards the second)"),
                ("SLICE", "Slice", "The plane through two points along the view direction (a cut seen edge-on)"),
-               ("GEOM", "Geom", "At a point on a surface (its tangent plane) or a curve (its normal plane)"),
+               ("GEOM", "Geom", "At a point on a surface (its tangent plane) or a curve (through its tangent and binormal)"),
                ("WORLD", "World", "The world XY plane through the point, whatever the view (as Alias)")],
         description="Construction > Plane: Alias' plane modes")
     for c in CLASSES:
         bpy.utils.register_class(c)
+    from . import planeman
+    planeman.register()
     for t in TOOLS:
         bpy.utils.register_tool(t, separator=False, group=False)
 
@@ -306,6 +382,8 @@ def unregister():
             bpy.utils.unregister_tool(t)
         except (RuntimeError, ValueError):
             pass
+    from . import planeman
+    planeman.unregister()
     for c in reversed(CLASSES):
         bpy.utils.unregister_class(c)
     if hasattr(bpy.types.Scene, "surfcore_plane_mode"):

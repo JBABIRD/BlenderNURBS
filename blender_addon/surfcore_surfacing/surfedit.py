@@ -4088,7 +4088,12 @@ def refit_surface_transformed(S, fn, per_span=20):
     return Q.reshape(-1, 3)
 
 
-RS_PIXELS_PER_UNIT = 200.0     # Rotational Scale: a drag of this many pixels changes the scale by 1 (Alias' rate not measured)
+RS_PIXELS_PER_UNIT = 2560.0    # Rotational Scale: pixels dragged right + up for a scale change of 1 (Alias 2027.1, any zoom)
+
+
+def rs_dragged_scale(s0, m0, m1):
+    """Rotational Scale's value after a drag from m0 to m1 (region pixels): right and up add to it (Alias)."""
+    return round(s0 + ((m1[0] - m0[0]) + (m1[1] - m0[1])) / RS_PIXELS_PER_UNIT, 4)
 
 
 def _rs_draw(op):
@@ -4275,8 +4280,8 @@ class SURFCORE_OT_rotational_scale(bpy.types.Operator):
         if event.type == 'MOUSEMOVE':
             self._mouse = self._mouse_region(event)
             if self._drag is not None:
-                x0, s0 = self._drag
-                self.scale = round(s0 + (self._mouse[0] - x0) / RS_PIXELS_PER_UNIT, 4)
+                m0, s0 = self._drag
+                self.scale = rs_dragged_scale(s0, m0, self._mouse)
                 self._live(context)
                 self._status(context)
             elif context.area:
@@ -4291,7 +4296,7 @@ class SURFCORE_OT_rotational_scale(bpy.types.Operator):
                              spacing=context.scene.surfcore_curve.grid_spacing)
                 self._point(context, p)
             elif self._stage == 2 and event.value == 'PRESS':
-                self._drag = (self._mouse_region(event)[0], self.scale)
+                self._drag = (self._mouse_region(event), self.scale)
             elif event.value == 'RELEASE':
                 self._drag = None
             return {'RUNNING_MODAL'}

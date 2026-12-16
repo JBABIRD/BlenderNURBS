@@ -426,6 +426,10 @@ class SURFCORE_OT_handle_type(bpy.types.Operator):
         self.text = ""
         return context.window_manager.invoke_props_dialog(self, title="Handle position (x y z, or r dx dy dz)")
 
+    def draw(self, context):
+        from .prompts import draw_typed
+        draw_typed(self)
+
     def execute(self, context):
         from .curves import _parse_point
         ob = handle_curve(context, self.tool)

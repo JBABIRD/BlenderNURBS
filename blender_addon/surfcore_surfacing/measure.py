@@ -592,7 +592,8 @@ class SURFCORE_OT_locator_click(bpy.types.Operator):
 
     def draw(self, context):
         if self.kind == "ANNOTATE":
-            self.layout.prop(self, "text")
+            from .prompts import draw_typed
+            draw_typed(self)
 
     def invoke(self, context, event):
         from .curves import pick_curve, snap

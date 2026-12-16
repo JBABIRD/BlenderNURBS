@@ -831,6 +831,12 @@ def curve_prompt(context, kind):
     return f"{title}: click {steps[n]} ({n + 1} of {len(steps)})" + SNAP_HINT
 
 
+def draw_typed(op):
+    """The dialog of a typed input (the operator's `text`): its field takes the keys at once, as Alias' prompt line."""
+    op.layout.activate_init = True
+    op.layout.prop(op, "text")
+
+
 _shown = {"text": None}
 
 
@@ -849,7 +855,11 @@ def _update_status():
             if idname != prev:
                 seen[win.as_pointer()] = idname
                 if prev is not None and idname == "surfcore.cons_plane_tool":
+                    from . import planeman
                     win.scene.surfcore_plane_mode = "VIEW"      # Alias: each start of Plane shows View again
+                    planeman.finish(win.scene)                  # and waits for a new plane
+                    from . import construct
+                    construct.quiet_image_gizmo(bpy.context)
             text = None
             kind = _tool_kind(idname) if idname.startswith("surfcore.") else None
             if kind:

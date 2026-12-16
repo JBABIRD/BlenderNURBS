@@ -567,7 +567,7 @@ def pick_curve(context, region, rv3d, mouse, exclude=()):
     """(curve object, parameter, point) of the Surfcore curve under the mouse, or None."""
     m = Vector(mouse)
     best, bd = None, _snap_radius()
-    for owner, poly in _snap_curves(context, exclude):
+    for owner, poly, _name in _snap_curves(context, exclude):
         if owner is None:
             continue
         sp = [_region_point(region, rv3d, p) for p in poly]
@@ -655,7 +655,8 @@ def _snap_points(context, exclude):
 
 @objects_by_name()
 def _snap_curves(context, exclude):
-    """Polylines to snap onto: Surfcore curves and the boundaries of displayed surfaces (world space)."""
+    """Polylines to snap onto, (curve object or None, points, object name): Surfcore curves and the boundaries of
+    displayed surfaces (world space)."""
     from . import display_child, is_surface
     lines = []
     for ob in context.visible_objects:
@@ -665,7 +666,7 @@ def _snap_curves(context, exclude):
             disp = _display_child(ob)
             if disp and len(disp.data.vertices) > 1:
                 M = disp.matrix_world
-                lines.append((ob, [M @ v.co for v in disp.data.vertices]))
+                lines.append((ob, [M @ v.co for v in disp.data.vertices], ob.name))
         elif is_surface(ob):
             disp = display_child(ob)
             if disp is None:
@@ -680,25 +681,54 @@ def _snap_curves(context, exclude):
             M = disp.matrix_world
             for (a, b), c in count.items():
                 if c == 1:
-                    lines.append((None, [M @ me.vertices[a].co, M @ me.vertices[b].co]))
+                    lines.append((None, [M @ me.vertices[a].co, M @ me.vertices[b].co], ob.name))
     return lines
 
 
 SNAP_MARK_SECONDS = 0.6
-_snap_mark = {"p": None, "what": "", "t": 0.0, "timer": False}
+CURVE_PRESS_PX = 10.0                  # curve snap: how near the curve the press must be (Alias 2027.1: 8 px yes, 10.2 no)
+_snap_mark = {"p": None, "what": "", "t": 0.0, "timer": False, "ends": ()}
 
 
-def snap(context, region, rv3d, mouse, alt, ctrl, exclude=(), spacing=0.1):
-    """World point for a click, with Alias snapping. Returns (point, what). The snapped point is marked in the view
-    (a filled green square on a point, as Alias 2027.1; a diamond on a curve, a plus on the grid) while snapping
-    goes on."""
-    p, what = _snap(context, region, rv3d, mouse, alt, ctrl, exclude, spacing)
+def snap(context, region, rv3d, mouse, alt, ctrl, exclude=(), spacing=0.1, lock=None):
+    """World point for a click, with Alias snapping (alias_check/SNAP_2027.md). Returns (point, what).
+    Ctrl: the point nearest the mouse on screen, however far. Ctrl+Alt: the nearest place on the curve under the mouse;
+    with `lock` (a dict the tool makes at each press and passes on while it drags) the curve is chosen at the press
+    and then followed wherever the mouse goes, and a press beside every curve places the point freely. The snapped
+    point is marked in the view (Surfcore's own markers: a green square on a point, a diamond on a curve, a plus on the
+    grid) while snapping goes on; the curve followed has cyan cross ticks at its ends, as Alias."""
+    p, what = _snap(context, region, rv3d, mouse, alt, ctrl, exclude, spacing, lock)
     import time
-    _snap_mark.update(p=tuple(p) if what else None, what=what, t=time.monotonic())
+    _snap_mark.update(p=tuple(p) if what else None, what=what, t=time.monotonic(),
+                      ends=_curve_ends(lock.get("name")) if what == "curve" and lock else ())
     if what and not _snap_mark["timer"]:
         _snap_mark["timer"] = True
         bpy.app.timers.register(_snap_mark_expire, first_interval=SNAP_MARK_SECONDS + 0.05)
     return p, what
+
+
+def _curve_ends(name):
+    """[(end point, a point a little inside)] of the curve snapped to, for the cross ticks at its ends."""
+    ob = bpy.data.objects.get(name or "")
+    if ob is None or not is_sc_curve(ob):
+        return ()
+    try:
+        crv = curve_tuple(ob, world=True)
+        a, b = min(crv[1]), max(crv[1])
+        ev = _core()[0].curve_eval
+        return [(tuple(ev(crv, a, 0)[0]), tuple(ev(crv, a + (b - a) * 0.01, 0)[0])),
+                (tuple(ev(crv, b, 0)[0]), tuple(ev(crv, b - (b - a) * 0.01, 0)[0]))]
+    except ValueError:
+        return ()
+
+
+def end_tick(q0, q1, half=11.0):
+    """The cross tick (two region points) at a curve's end q0, square to the direction to q1 (Alias: 22 px long)."""
+    d = Vector(q1) - Vector(q0)
+    if d.length < 1e-6:
+        return None
+    n = Vector((-d.y, d.x)).normalized() * half
+    return Vector(q0) - n, Vector(q0) + n
 
 
 def _snap_mark_expire():
@@ -736,12 +766,13 @@ def snap_marker_shape(what, c, size=7.0):
     return out
 
 
-SNAP_POINT_COLOR = (67 / 255, 1.0, 163 / 255, 1.0)   # Alias 2027.1: a filled green square, 7 x 7 px
+SNAP_POINT_COLOR = (67 / 255, 1.0, 163 / 255, 1.0)   # a filled green square, 7 x 7 px (the look of Alias' first CV)
+END_TICK_COLOR = (100 / 255, 220 / 255, 1.0, 1.0)    # Alias 2027.1: the ticks at the ends of the curve snapped to
 SNAP_POINT_HALF = 3.5
 
 
 def snap_point_fill(c, half=SNAP_POINT_HALF):
-    """Two triangles (region px) of Alias' point-snap marker centred at c (alias_check/SNAP_2027.md)."""
+    """Two triangles (region px) of the point-snap marker centred at c."""
     x, y = c
     a, b, d, e = (x - half, y - half), (x + half, y - half), (x + half, y + half), (x - half, y + half)
     return [a, b, d, a, d, e]
@@ -752,6 +783,16 @@ def _draw_snap_mark(region, rv3d):
     m = _snap_mark
     if m["p"] is None or time.monotonic() - m["t"] > SNAP_MARK_SECONDS:
         return
+    ticks = []
+    for p0, p1 in m["ends"]:
+        q0, q1 = _region_point(region, rv3d, Vector(p0)), _region_point(region, rv3d, Vector(p1))
+        t = end_tick(q0, q1) if q0 is not None and q1 is not None else None
+        if t is not None:
+            ticks += [(v.x, v.y, 0.0) for v in t]
+    if ticks:
+        sh = gpu.shader.from_builtin('UNIFORM_COLOR')
+        sh.uniform_float("color", END_TICK_COLOR)
+        batch_for_shader(sh, 'LINES', {"pos": ticks}).draw(sh)
     c = _region_point(region, rv3d, Vector(m["p"]))
     if c is None:
         return
@@ -772,20 +813,24 @@ def _draw_snap_mark(region, rv3d):
     gpu.state.blend_set('NONE')
 
 
-def _snap(context, region, rv3d, mouse, alt, ctrl, exclude=(), spacing=0.1):
+def _snap(context, region, rv3d, mouse, alt, ctrl, exclude=(), spacing=0.1, lock=None):
     m = Vector(mouse)
     radius = _snap_radius()
     if ctrl and not alt:
-        best, bd = None, radius
+        best, bd = None, 1e30                          # Alias: the nearest point seen, at any distance
         for p in _snap_points(context, exclude):
             s = _region_point(region, rv3d, p)
-            if s is not None and (s - m).length < bd:
+            if s is not None and (s - m).length < bd and 0 <= s.x <= region.width and 0 <= s.y <= region.height:
                 best, bd = p, (s - m).length
         if best is not None:
             return _f3(best), "point"
-    if ctrl and alt:
-        best, bd = None, radius
-        for owner, poly in _snap_curves(context, exclude):
+    if ctrl and alt and not (lock is not None and lock.get("name", "") is None):
+        if lock is not None:
+            radius = 1e30 if "name" in lock else CURVE_PRESS_PX
+        best, bd, at = None, radius, None
+        for owner, poly, name in _snap_curves(context, exclude):
+            if lock and lock["name"] != name:
+                continue
             sp = [_region_point(region, rv3d, p) for p in poly]
             for k in range(len(poly) - 1):
                 a, b = sp[k], sp[k + 1]
@@ -796,7 +841,9 @@ def _snap(context, region, rv3d, mouse, alt, ctrl, exclude=(), spacing=0.1):
                 f = 0.0 if L2 == 0 else max(0.0, min(1.0, (m - a).dot(ab) / L2))
                 dd = (a + ab * f - m).length
                 if dd < bd:
-                    best, bd = (owner, poly[k].lerp(poly[k + 1], f)), dd
+                    best, bd, at = (owner, poly[k].lerp(poly[k + 1], f)), dd, name
+        if lock is not None and "name" not in lock:
+            lock["name"] = at                          # None: pressed beside every curve, no curve snap in this drag
         if best is not None:
             owner, p = best
             if owner is not None:                      # exact point on the curve, not on the polyline
@@ -1060,7 +1107,7 @@ class SURFCORE_OT_place_point(bpy.types.Operator):
                 return None, "no curve", None
             return hit[2], "on curve", hit
         p, what = snap(context, context.region, context.region_data, mouse, event.alt, event.ctrl, exclude=exclude,
-                       spacing=context.scene.surfcore_curve.grid_spacing)
+                       spacing=context.scene.surfcore_curve.grid_spacing, lock=self._lock)
         return p, what, None
 
     def _next_index(self, context):
@@ -1095,6 +1142,7 @@ class SURFCORE_OT_place_point(bpy.types.Operator):
                                      "(use an orthographic view: Top, Front, Side)")
             return {'CANCELLED'}
         self.index = self._next_index(context)
+        self._lock = {}                                 # curve snap: the curve under this press (Alias)
         p, what, ref = self._point(context, event, self.index)
         if p is None:
             self.report({'WARNING'}, "Click on a curve (a Surfcore curve) for this step")
@@ -1217,6 +1265,10 @@ class SURFCORE_OT_type_point(bpy.types.Operator):
     def invoke(self, context, event):
         self.text = ""
         return context.window_manager.invoke_props_dialog(self, title="Enter point (x y z, or r dx dy dz)")
+
+    def draw(self, context):
+        from .prompts import draw_typed
+        draw_typed(self)
 
     def execute(self, context):
         try:

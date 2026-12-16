@@ -1548,6 +1548,10 @@ class SURFCORE_OT_pick_by_name(bpy.types.Operator):
         self.text = ""
         return context.window_manager.invoke_props_dialog(self, title="Enter name of item to pick")
 
+    def draw(self, context):
+        from .prompts import draw_typed
+        draw_typed(self)
+
     def execute(self, context):
         if context.mode != 'OBJECT':
             bpy.ops.object.mode_set(mode='OBJECT')
@@ -1655,6 +1659,12 @@ def _mouse_keymap(kind):
                       {"properties": [("kind", kind), ("button", btn), ("how", CLICK_HOW[btn])]}))
     items.append(("surfcore.mouse", {"type": 'LEFTMOUSE', "value": 'PRESS', "ctrl": True},
                   {"properties": [("kind", kind), ("button", 'LEFTMOUSE'), ("how", 'ADD')]}))
+    if kind == "MOVE":                    # the snap keys held before the press (Alt grid, Ctrl point, Ctrl+Alt curve)
+        for btn in BUTTONS:
+            for m in ({"alt": True}, {"ctrl": True}, {"ctrl": True, "alt": True}):
+                if btn != 'LEFTMOUSE' or "alt" in m:
+                    items.append(("surfcore.mouse", {"type": btn, "value": 'PRESS', **m},
+                                  {"properties": [("kind", kind), ("button", btn), ("how", CLICK_HOW[btn])]}))
     items.append(("surfcore.type_transform", {"type": 'TAB', "value": 'PRESS'}, {"properties": [("kind", kind)]}))
     return tuple(items)
 
@@ -1719,6 +1729,10 @@ class SURFCORE_OT_type_transform(bpy.types.Operator):
     def invoke(self, context, event):
         self.text = ""
         return context.window_manager.invoke_props_dialog(self, title=TYPED_PROMPT[self.kind] + " (r = relative)")
+
+    def draw(self, context):
+        from .prompts import draw_typed
+        draw_typed(self)
 
     def execute(self, context):
         try:
@@ -1795,6 +1809,16 @@ def _ancestors(o):
         out.append(p)
         p = p.parent
     return out
+
+
+def snapped_move(t, ortho, button, view_x, view_y):
+    """Move onto a snapped point, t away (Alias 2027.1, alias_check/SNAP_2027.md): in orthographic views the middle
+    button takes only its horizontal part and the right one only its vertical part; in perspective every button all."""
+    if ortho and button == 'MIDDLEMOUSE':
+        return (t @ view_x) * view_x
+    if ortho and button == 'RIGHTMOUSE':
+        return (t @ view_y) * view_y
+    return t
 
 
 class SURFCORE_OT_mouse(bpy.types.Operator):
@@ -1956,11 +1980,15 @@ class SURFCORE_OT_mouse(bpy.types.Operator):
             if alt or ctrl:         # Alias snapping while moving: Alt grid, Ctrl point, Ctrl+Alt curve
                 from .curves import snap
                 names = {o.name for o in context.selected_objects}
+                if not hasattr(self, "_lock"):         # curve snap: the curve under the press (Alias)
+                    self._lock = {}
+                    if alt and ctrl:
+                        snap(context, self.region, self.rv3d, self.start, alt, ctrl, exclude=names, lock=self._lock)
                 q, what = snap(context, self.region, self.rv3d, pos, alt, ctrl, exclude=names,
-                               spacing=context.scene.surfcore_curve.grid_spacing)
-                if what:
-                    t = np.array(q, dtype=np.float64) - p
-                    info = f"[{what} snap] "
+                               spacing=context.scene.surfcore_curve.grid_spacing, lock=self._lock)
+                if what or (alt and ctrl):             # pressed beside every curve: the pivot goes to the mouse
+                    t = snapped_move(np.array(q, dtype=np.float64) - p, self.ortho, self.button, self.view_x, self.view_y)
+                    info = f"[{what} snap] " if what else ""
             A[:3, 3] = t
             info += "Move  dx %.4f  dy %.4f  dz %.4f" % tuple(t)
         elif self.kind == "ROTATE":
