@@ -40,4 +40,18 @@ strip, the 0.19 / 0.21 mm gaps and the corner contact as above. Before, Surfcore
 the middle of the picked surfaces (outward), which gave a different result from Alias for the box with an inward
 reference and left flat sets mixed.
 
-Not compared: the UI tool's options and its Visual / Both methods (Surfcore has no separate visual orientation).
+## The tool in the palette (Unify Normals Control, mouse, 2026-12-16)
+
+Unify Type **Visual** (default) / Visual And Geometric; the second shows the operation **Reverse U** (default) / Reverse V /
+Swap UV. Pick surfaces, Classify ("N continuous set(s) found. Align master normals as desired and click 'Unify'"): one arrow
+per set, a click on it turns it round; Unify ("Normals unified across N set(s)").
+
+- The arrow is the **geometric** normal of the set's reference surface, in both types.
+- Visual: only the visual flags change (ORIENTATION_2027.md), so that every visual normal agrees with the arrow. Four plates
+  in a row with normals + - + - and flags 0 0 1 1 end with flags 0 1 0 1; with the arrow turned round 1 0 1 0.
+- Visual And Geometric: the geometry is turned where it is against the arrow, all flags become 0.
+- Which surface is the reference varied (first, third and middle one of three strips picked over the API); Surfcore takes the
+  first picked one, as over the API.
+
+Surfcore v0.424.0: Unify Type, Operation (default now Reverse U, as the tool; the API's default is Swap UV) and Flip Master
+Normals (all sets at once, for the click on the arrow). Smoke tests "Visual orientation" and "Unify Alias".

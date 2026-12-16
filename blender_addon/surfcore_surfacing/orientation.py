@@ -7,13 +7,14 @@ Random Color: every surface in a colour of its own, saturation 0.8 (Alias' Color
 is switched on: the hue comes from the surface's name and a seed drawn at switch-on (Alias' own random sequence is
 not reproduced).
 
-Alias shades every surface in its own colour and, with Show Orientation Geometric (or Visual), shows the side of a
-surface that faces away from its normal in dark red: measured on Alias' grey surfaces, the back is the front's
-shading times about (0.75, 0.27, 0.27). Surfcore has no separate visual orientation (Reverse Visual Surface
-Orientation turns the surface itself round), so Visual and Geometric are the same here.
+Alias shades every surface in its own colour and, with Show Orientation Geometric, shows the side of a surface that
+faces away from its geometric normal in dark red: measured on Alias' grey surfaces, the back is the front's shading
+times about (0.75, 0.27, 0.27). Show Orientation Visual shows the side against the visual normal (visual.py) in yellow:
+the front's shading times (1.25, 1.25, 0) (Alias 2027.1, 2026-12-16).
 
 Drawn by one material on the displayed surfaces (Material Preview while on): the front is the surface's own colour
-(its colour material, stored as the display's object colour), the back the same shading in Alias' red.
+(its colour material, stored as the display's object colour), the back the same shading in Alias' red or yellow. The
+display mesh faces as the visual normal, so Geometric turns the faces of surfaces shown from their back.
 """
 import json
 
@@ -21,9 +22,10 @@ import bpy
 
 MAT_NAME = "Surfcore Orientation"
 VIEW_KEY = "sc_orient_view"
-BACK = (0.523, 0.06, 0.06)          # Alias: x (0.75, 0.27, 0.27) in display values, here in linear light
-MODES = [("GEOMETRIC", "Geometric", "The back of every surface (against its normals) in red"),
-         ("VISUAL", "Visual", "As Geometric (Surfcore turns surfaces round instead of flagging them)")]
+BACK = {"GEOMETRIC": (0.523, 0.06, 0.06),      # Alias: x (0.75, 0.27, 0.27) in display values, here in linear light
+        "VISUAL": (1.634, 1.634, 0.0)}         # x (1.25, 1.25, 0)
+MODES = [("GEOMETRIC", "Geometric", "The side against the geometric normal (U x V) in red"),
+         ("VISUAL", "Visual", "The side against the visual normal (Set / Reverse Visual Surface Orientation) in yellow")]
 
 
 RANDOM_MAT = "Surfcore Random Color"
@@ -57,11 +59,13 @@ def random_material():
     return mat
 
 
-def material():
+def material(mode="GEOMETRIC"):
     mat = bpy.data.materials.get(MAT_NAME)
-    if mat is not None:
+    if mat is not None and mat.get("sc_mode") == mode:
         return mat
-    mat = bpy.data.materials.new(MAT_NAME)
+    if mat is None:
+        mat = bpy.data.materials.new(MAT_NAME)
+    mat["sc_mode"] = mode
     mat.use_nodes = True
     nt = mat.node_tree
     nt.nodes.clear()
@@ -72,8 +76,21 @@ def material():
     tint.blend_type = 'MULTIPLY'
     sock = {(i.name, i.type): i for i in tint.inputs if i.enabled}
     nt.links.new(info.outputs["Color"], sock[("A", 'RGBA')])
-    sock[("B", 'RGBA')].default_value = (*BACK, 1.0)
-    nt.links.new(geo.outputs["Backfacing"], sock[("Factor", 'VALUE')])
+    tint.clamp_result = False
+    sock[("B", 'RGBA')].default_value = (*BACK[mode], 1.0)
+    back = geo.outputs["Backfacing"]
+    if mode == "GEOMETRIC":                     # the mesh faces as the visual normal: turned back where they differ
+        from .visual import OPPOSITE
+        flag = nt.nodes.new("ShaderNodeAttribute")
+        flag.attribute_type = 'OBJECT'
+        flag.attribute_name = OPPOSITE
+        sub, away = nt.nodes.new("ShaderNodeMath"), nt.nodes.new("ShaderNodeMath")
+        sub.operation, away.operation = 'SUBTRACT', 'ABSOLUTE'
+        nt.links.new(back, sub.inputs[0])
+        nt.links.new(flag.outputs["Fac"], sub.inputs[1])
+        nt.links.new(sub.outputs[0], away.inputs[0])
+        back = away.outputs[0]
+    nt.links.new(back, sock[("Factor", 'VALUE')])
     bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
     bsdf.inputs["Roughness"].default_value = 0.35
     nt.links.new(next(o for o in tint.outputs if o.enabled and o.type == 'RGBA'), bsdf.inputs["Base Color"])
@@ -121,7 +138,7 @@ def _put(disp, mat):
 
 
 def _mat(scene):
-    return random_material() if _which(scene) == "RANDOM" else material()
+    return random_material() if _which(scene) == "RANDOM" else material(scene.surfcore_orient_mode)
 
 
 def apply(scene):
@@ -198,6 +215,11 @@ def on_orient(self, context):
     _toggle(context.scene, "surfcore_orient")
 
 
+def on_mode(self, context):
+    if getattr(context.scene, "surfcore_orient", False):
+        apply(context.scene)
+
+
 def on_random(self, context):
     if getattr(context.scene, "surfcore_random_color", False):
         import random
@@ -215,8 +237,8 @@ def register():
     S.surfcore_orient = bpy.props.BoolProperty(
         name="Show Orientation", default=False, update=on_orient,
         description="Diagnostic Shade > Multi Color > Show Orientation (Alias): every surface in its colour, the side "
-                    "against its normals in red")
-    S.surfcore_orient_mode = bpy.props.EnumProperty(name="Mode", items=MODES, default="GEOMETRIC")
+                    "against its geometric normal in red, or against its visual normal in yellow")
+    S.surfcore_orient_mode = bpy.props.EnumProperty(name="Mode", items=MODES, default="GEOMETRIC", update=on_mode)
     S.surfcore_random_color = bpy.props.BoolProperty(
         name="Random Color", default=False, update=on_random,
         description="Diagnostic Shade > Random Color (Alias): every surface in a colour of its own")

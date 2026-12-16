@@ -250,7 +250,8 @@ SURFACE_EDIT = [
     ("Set Visual Surface Orientation", "surfcore.orient_normals", {"kind": "VISUAL"}),
     ("Set Geometric Surface Orientation", "surfcore.orient_normals", {"kind": "GEOMETRIC"}),
     ("Unify Surface Orientation", "surfcore.unify_normals", {}),
-    ("Reverse Visual Surface Orientation", "surfcore.surface_reverse", {}),
+    ("Reverse Visual Surface Orientation", "surfcore.reverse_visual", {}),
+    ("Reverse Surface UV", "surfcore.reverse_surface_uv", {}),
     ("-",),
     ("NURBS to Bezier", "surfcore.to_bezier", {}),
 ]
@@ -346,6 +347,7 @@ ALIAS_IDS = {
     "BallCorner": "Ball Corner", "CornerBlend": "Corner Blend", "SurfaceOffsetTool": "Surface Offset",
     "ShellStitch": "Shell Stitch", "HullPlanarize": "Planarize Hull", "RebuildSurface": "Rebuild Surface",
     "UnifyNormals": "Unify Surface Orientation", "ReverseDirection": "Reverse Visual Surface Orientation",
+    "ReverseUV": "Reverse Surface UV",
     "NurbsToBezierTool": "NURBS to Bezier", "MeshMerge": "Mesh Merge", "MeshCut": "Mesh Cut",
     "MeshMergeVertices": "Mesh Weld Vertices", "CreatePoint": "Point", "CreateLineSeg": "Vector",
     "CreatePlane": "Plane", "SetConstPlane": "Set Construction Plane", "Deviation": "Deviation",

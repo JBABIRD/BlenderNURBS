@@ -119,7 +119,10 @@ NEEDS = {
     "surfcore.shell_stitch": (0, 2, False, "group surfaces into a shell", "pick the surfaces of the shell"),
     "surfcore.planarize_hull": (0, 1, False, "every CV row made planar, its end CVs kept", "pick one or more surfaces"),
     "surfcore.surface_rebuild": (0, 1, False, "reduce spans, uniform rebuild or match knots (Rebuild Type)", "pick one or more surfaces (Match knots: the reference last)"),
-    "surfcore.unify_normals": (0, 2, False, "all normals pointing the same way", "pick the surfaces"),
+    "surfcore.unify_normals": (0, 2, False, "connected surfaces facing as the first picked one", "pick the surfaces"),
+    "surfcore.reverse_visual": (0, 1, False, "show the surface from its other side (CVs, U and V stay)",
+                                "pick one or more surfaces"),
+    "surfcore.reverse_surface_uv": (0, 1, False, "reverse U or V, or exchange them", "pick one or more surfaces"),
     "surfcore.surface_reverse": (0, 1, False, "flip the surface normal", "pick one or more surfaces"),
     "surfcore.to_bezier": (0, 1, False, "one surface per span", "pick one or more surfaces"),
     # Object Edit (surface versions; the curve versions are listed above)

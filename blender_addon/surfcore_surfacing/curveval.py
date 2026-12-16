@@ -168,7 +168,8 @@ def _material():
 
 def colour_object(ob, scene):
     """Colour the display of surface `ob` by its curvature."""
-    from . import display_child, mm_per_unit, surface_tuple, sc
+    from . import display_child, mm_per_unit, sc
+    from .visual import shown_surface
     disp = display_child(ob)
     if disp is None or disp.type != 'MESH':
         return
@@ -178,17 +179,17 @@ def colour_object(ob, scene):
         return
     uv = np.empty(2 * len(me.vertices), dtype=np.float32)
     a.data.foreach_get("vector", uv)
-    uvs = [tuple(p) for p in uv.reshape(-1, 2)]
+    S, uvs = shown_surface(ob, [tuple(p) for p in uv.reshape(-1, 2)])      # by the visual normal, as Alias
     if active(scene) == "DRAFT":
         try:
-            _pts, nrm = sc.surface_eval(surface_tuple(ob, True), uvs)
+            _pts, nrm = sc.surface_eval(S, uvs)
         except ValueError:
             return
         rgb = draft_colors(draft_angles(nrm, tuple(scene.surfcore_draft_vector)), scene)
     else:
         kind = scene.surfcore_curv_type
         try:
-            k = np.asarray(sc.surface_curvature(surface_tuple(ob, True), uvs, kind), dtype=np.float64)
+            k = np.asarray(sc.surface_curvature(S, uvs, kind), dtype=np.float64)
         except ValueError:
             return
         # world units -> mm (curvature 1/length; Gaussian 1/length^2)

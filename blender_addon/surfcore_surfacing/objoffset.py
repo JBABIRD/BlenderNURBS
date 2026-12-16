@@ -268,6 +268,7 @@ class SURFCORE_OT_object_offset(bpy.types.Operator):
             if note:
                 notes.append(f"{o.name}: {note}")
             made.append(ob)
+        from .visual import opposite, set_opposite
         for o in ss:
             spec = {"tool": "OBJOFFSET", "curves": [], "surfaces": [o.name], "distance": self.distance}
             try:
@@ -277,6 +278,7 @@ class SURFCORE_OT_object_offset(bpy.types.Operator):
                 continue
             if not self.history:
                 del ob[BUILD_KEY]
+            set_opposite(ob, opposite(o))           # Alias: along the geometric normal, shown from the original's side
             made.append(ob)
             if self.copy_cos:
                 for c in surface_cos(o):

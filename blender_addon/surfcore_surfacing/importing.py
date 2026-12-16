@@ -394,7 +394,8 @@ def rebuild_trimmed_display(ob, loops=None, material=None):
         disp.name = ob.name + " surface"
     from . import remember_display
     remember_display(ob, disp)
-    set_point_normals(me, nrm)
+    from .visual import put_normals
+    put_normals(ob, disp, nrm)
     from .curveval import store_uv
     store_uv(me, uvs)
     me.update()

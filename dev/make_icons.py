@@ -1562,6 +1562,13 @@ def _(ic):
     ic.arrow((42, 36), (42, 62), EDT, 3.4, 8)
 
 
+@icon("Reverse Surface UV")
+def _(ic):
+    ic.patch([(4, 60), (60, 60), (60, 22), (4, 22)], iso=1)
+    ic.arrow((52, 12), (12, 12), EDT, 3.4, 9)
+    ic.arrow((14, 50), (14, 30), DIM, 3, 8)
+
+
 @icon("NURBS to Bezier")
 def _(ic):
     ic.patch(PATCH, iso=0)

@@ -277,7 +277,7 @@ def _object_segments(ob, vec, values):
     me = ob.data
     mw = ob.matrix_world
     key = (ob.name, len(me.vertices), len(me.loop_triangles), tuple(round(x, 9) for x in vec), tuple(values),
-           tuple(tuple(r) for r in mw), me.vertices[0].co.to_tuple(9) if len(me.vertices) else None)
+           tuple(tuple(r) for r in mw), me.vertices[0].co.to_tuple(9) if len(me.vertices) else None, me.get("sc_opposite"))
     hit = _cache.get(ob.name)
     if hit is not None and hit[0] == key:
         return hit[1]

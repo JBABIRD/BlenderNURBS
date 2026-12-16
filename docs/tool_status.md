@@ -1,18 +1,18 @@
 # Surfcore tool status
 
-Every tool of the Alias-style palette and the foundations, 273 in all, as of **v0.423.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
+Every tool of the Alias-style palette and the foundations, 274 in all, as of **v0.424.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
 
 ![status of all tools](status/summary.svg)
 
 | Scale | Meaning | Tools |
 |---|---|---|
-| 🟢 | Built and checked | 182 |
-| 🟩 | Prototype, smoke-tested | 86 |
+| 🟢 | Built and checked | 186 |
+| 🟩 | Prototype, smoke-tested | 83 |
 | 🟨 | Built, not in the catalogue | 0 |
 | 🟧 | Partly built | 4 |
 | 🟥 | Not built | 1 |
 
-200 tools are compared with Alias 2027 (the reference data is in [alias_check](../alias_check)).
+203 tools are compared with Alias 2027 (the reference data is in [alias_check](../alias_check)).
 
 Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) · [Curves](#curves) · [Keypoint Curves](#keypoint-curves) · [Blend Curves](#blend-curves) · [Curve Edit](#curve-edit) · [Object Edit](#object-edit) · [Surfaces](#surfaces) · [Surface Edit](#surface-edit) · [Mesh](#mesh) · [Construction](#construction) · [Locators](#locators) · [Evaluate](#evaluate)
 
@@ -322,10 +322,11 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟢 | Rebuild Surface | 0.163.0 | [REBUILD_SURFACE_2027.md](../alias_check/REBUILD_SURFACE_2027.md) | Rebuild Surface (v0.160.0, alias_check/REBUILD_SURFACE_2027.md): Alias' option box; Uniform rebuild exactly as Alias (U and V, U Only, V Only, degree change); Reduce spans exactly as Alias since v0.161.0 (U and V); Del multi-knots and Match knots exactly as Alias since ... |
 | 🟩 | Fit Scan | 0.422.0 | [FIT_SCAN_2027.md](../alias_check/FIT_SCAN_2027.md) | Fit Scan (v0.52.0): the picked surface keeps its degrees and knots, its CVs move onto the picked scan mesh (closest-point parameters, least squares with fairness, two passes; Keep Edges option); a flat patch over a sphere-cap scan ends within 0.24 mm of the true sphere. Not ... |
 | 🟢 | Refit Surfaces | 0.397.0 | [REFIT_SURFACES_2027.md](../alias_check/REFIT_SURFACES_2027.md) | Refit Surfaces, compared with Alias 2027.1 (v0.393.0, meshfit.py refit_to_mesh, alias_check/REFIT_SURFACES_2027.md): with a scan mesh that has faces, Surfcore now refits as Alias does. The boundary CVs keep their place, and the other CVs come from one least-squares pass: the ... |
-| 🟩 | Set Visual Surface Orientation | 0.398.0 |  | Set Visual / Set Geometric Surface Orientation (v0.148.0, orient.py, palette Surface Edit; Alias' tool clips: "Left-click the surface to orient the normal towards the camera. Middle-click the surface to orient it away from the camera"): a click tool that stays on (Esc / Enter ... |
-| 🟩 | Set Geometric Surface Orientation | 0.398.0 |  | Set Visual / Set Geometric Surface Orientation (v0.148.0, orient.py, palette Surface Edit; Alias' tool clips: "Left-click the surface to orient the normal towards the camera. Middle-click the surface to orient it away from the camera"): a click tool that stays on (Esc / Enter ... |
-| 🟢 | Unify Surface Orientation | 0.179.0 | [UNIFY_2027.md](../alias_check/UNIFY_2027.md) | Unify Surface Orientation (v0.179.0, checked against Alias 2027.1 over the API, alias_check/UNIFY_2027.md): sets of surfaces connected by shared edges (gap below 0.2 mm; a corner alone does not connect) follow the first picked surface of each set (not forced outward); ... |
-| 🟩 | Reverse Visual Surface Orientation |  | [ORIENTATION_2027.md](../alias_check/ORIENTATION_2027.md) | Reverse Surface Orientation. Compared 2026-12-08 (alias_check/ORIENTATION_2027.md): Alias' Reverse Visual Surface Orientation only sets a per-surface visual flag (CVs and knots kept) and Reverse Surface UV reverses U and flips that flag back; Surfcore has no visual flag and ... |
+| 🟢 | Set Visual Surface Orientation | 0.424.0 | [ORIENTATION_2027.md](../alias_check/ORIENTATION_2027.md) | Set Visual / Set Geometric Surface Orientation (v0.424.0 as Alias 2027.1, orient.py, visual.py, alias_check/ORIENTATION_2027.md; palette Surface Edit): click tools that stay on (Esc / Enter / right click ends): left click orients the normal toward the camera, middle click ... |
+| 🟢 | Set Geometric Surface Orientation | 0.424.0 | [ORIENTATION_2027.md](../alias_check/ORIENTATION_2027.md) | Set Visual / Set Geometric Surface Orientation (v0.424.0 as Alias 2027.1, orient.py, visual.py, alias_check/ORIENTATION_2027.md; palette Surface Edit): click tools that stay on (Esc / Enter / right click ends): left click orients the normal toward the camera, middle click ... |
+| 🟢 | Unify Surface Orientation | 0.424.0 | [UNIFY_2027.md](../alias_check/UNIFY_2027.md) | Unify Surface Orientation (v0.179.0, checked against Alias 2027.1 over the API, alias_check/UNIFY_2027.md): sets of surfaces connected by shared edges (gap below 0.2 mm; a corner alone does not connect) follow the first picked surface of each set (not forced outward); trims ... |
+| 🟢 | Reverse Visual Surface Orientation | 0.424.0 | [ORIENTATION_2027.md](../alias_check/ORIENTATION_2027.md) | Reverse Surface Orientation (Reverse Visual Surface Orientation, Reverse Surface UV; v0.424.0 as Alias 2027.1, alias_check/ORIENTATION_2027.md): Reverse Visual toggles the surface's visual flag only (CVs, knots, edges and trims stay; shading, Draft Angle, Curvature Evaluation ... |
+| 🟢 | Reverse Surface UV | 0.424.0 | [ORIENTATION_2027.md](../alias_check/ORIENTATION_2027.md) | Reverse Surface Orientation (Reverse Visual Surface Orientation, Reverse Surface UV; v0.424.0 as Alias 2027.1, alias_check/ORIENTATION_2027.md): Reverse Visual toggles the surface's visual flag only (CVs, knots, edges and trims stay; shading, Draft Angle, Curvature Evaluation ... |
 | 🟢 | NURBS to Bezier | 0.182.0 | [NURBS_TO_BEZIER_2027.md](../alias_check/NURBS_TO_BEZIER_2027.md) | NURBS to Bezier (v0.182.0, checked against Alias 2027.1 in its UI, alias_check/NURBS_TO_BEZIER_2027.md): one single-span surface per span, named surface, surface#2 ... in Alias' order (v outer, u inner), each keeping its span's knot range; options Surfaces Selected / Global, ... |
 
 </details>
@@ -434,7 +435,7 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟩 | Clay w/ AO | 0.409.0 | [CLAY_2027.md](../alias_check/CLAY_2027.md) | Diagnostic Shade > Clay w/ AO (v0.133.0, clayshade.py; palette Evaluate > Clay w/ AO): the model in Alias' clay colour (126, 97, 75) with occlusion, using Blender's Solid shading with cavity (Concentration 0.3, Contrast 1.0 as Alias' defaults, mapped onto the cavity ... |
 | 🟩 | User Defined Texture | 0.368.0 |  | Diagnostic Shade > User Defined Texture (v0.142.0, usertexture.py; palette Evaluate; Alias' tool clip: "Displays a user-defined texture reflected on the selected surfaces. Use one of the default textures or load one of your own in the Shader Settings"): the texture reflected ... |
 | 🟩 | Box Mode | 0.142.0 |  | Diagnostic Shade > Box Mode (v0.142.0, boxmode.py; palette Evaluate; Alias' tool clip: "Shades the subdivision control cage in a flat default material ... for detecting surface quality problems such as odd-sized faces, zigzagging edge loops"; settings from Alias' prefs: Color ... |
-| 🟢 | Show Orientation | 0.127.0 | [MULTI_COLOR_2027.md](../alias_check/MULTI_COLOR_2027.md) | Diagnostic Shade > Multi Color > Show Orientation (v0.127.0, alias_check/MULTI_COLOR_2027.md; palette Evaluate > Show Orientation): every surface in its own colour, the side against its normals dark red as Alias (Geometric; Visual is the same in Surfcore); checked on Alias' ... |
+| 🟢 | Show Orientation | 0.424.0 | [MULTI_COLOR_2027.md](../alias_check/MULTI_COLOR_2027.md) | Diagnostic Shade > Multi Color > Show Orientation (v0.127.0, alias_check/MULTI_COLOR_2027.md; palette Evaluate > Show Orientation): every surface in its own colour, the side against its normals dark red as Alias (Geometric), or the side against the visual normal in yellow ... |
 | 🟢 | Horizontal/Vertical | 0.370.0 | [ZEBRA_2027.md](../alias_check/ZEBRA_2027.md) | Diagnostic Shade > Horizontal/Vertical (zebra; v0.126.0, alias_check/ZEBRA_2027.md; palette Evaluate > Zebra stripes and Highlights): Alias' rule, an OpenGL sphere map of the eye-space reflection: BW Horz / BW Vert (16 stripe pairs, Color 1 black / Color 2 white, Thickness 1, ... |
 | 🟢 | Iso Angle | 0.145.0 | [ISO_ANGLE_2027.md](../alias_check/ISO_ANGLE_2027.md) | Diagnostic Shade > Iso Angle (v0.125.0, alias_check/ISO_ANGLE_2027.md; palette Evaluate > Iso Angle): highlights from a light beam as Alias, all from n . v mirrored about 0: Map Type Single (white band \|n . v\| <= Width / 180, Width 4, Blur tail 0.76 exp(-d / 0.7 Blur)), ... |
 | 🟢 | Isophotes | 0.123.0 | [ISOPHOTES_2027.md](../alias_check/ISOPHOTES_2027.md) | Diagnostic Shade > Isophotes (v0.123.0, alias_check/ISOPHOTES_2027.md; palette Evaluate > Isophotes): thin lines of equal brightness for a light vector, as Alias: lines where n . v = -1 + (2k+1)/Count (Count 8: +-0.125 .. +-0.875), Thickness x the line spacing wide, Sharpness ... |

@@ -48,7 +48,7 @@ from . import devmap
 from . import borders
 from . import isoparms
 from . import groups
-from . import orient
+from . import orient, visual
 from . import dynmeasure
 from . import construct
 from . import rigs
@@ -504,7 +504,7 @@ def rebuild_display(ob, loops=None, material=None):
     if disp.name != ob.name + " surface":
         disp.name = ob.name + " surface"
     remember_display(ob, disp)
-    importing.set_point_normals(disp.data, normals)
+    visual.put_normals(ob, disp, normals)
     du_, dv_, ku_, kv_ = surf[0], surf[1], surf[2], surf[3]
     u0_, u1_, v0_, v1_ = ku_[du_], ku_[len(ku_) - du_ - 1], kv_[dv_], kv_[len(kv_) - dv_ - 1]
     gu, gv = np.meshgrid(np.linspace(u0_, u1_, r), np.linspace(v0_, v1_, r), indexing="ij")

@@ -8,8 +8,8 @@ Show Orientation Geometric on `isophotes/isophotes.igs` (Top view): the cylinder
 (`cyl_in_*`) and the sphere octant (normals inwards) are dark red, the outward cylinders stay grey: the side of a
 surface seen against its normals is red. Red against grey at the same places (n . x -0.9 .. 0.9): (91, 30, 30) /
 123, (129, 43, 43) / 175, (149, 52, 52) / 201, (174, 74, 74) / 228: the front's shading times about
-(0.75, 0.27, 0.27). Visual uses Alias' visual orientation flag (Reverse Visual Surface Orientation); Surfcore turns
-surfaces round instead, so Visual = Geometric there.
+(0.75, 0.27, 0.27). Visual goes by the visual orientation (ORIENTATION_2027.md) and shows the back in yellow, the front's
+shading times (1.25, 1.25, 0) (2027.1, 2026-12-16; in Surfcore since v0.424.0).
 
 Surfcore 0.127.0 (orientation.py): Evaluate > Show Orientation, every surface in its colour and its back in
 (0.75, 0.27, 0.27) x the front (as linear light 0.523, 0.06, 0.06); checked on the same part in Blender (the

@@ -67,9 +67,14 @@ def trim_followers(name):
 
 
 def new_surface(context, name, s_world, like=None, loops=None):
+    """A new surface; `like`: a piece or an edited copy of that one, in its collections and shown from the same side
+    (Alias: Detach, NURBS to Bezier and Offset keep the visual orientation)."""
     from . import create_cage, rebuild_display
     from .importing import TRIM_KEY
+    from .visual import OPPOSITE
     ob = create_cage(name, s_world, like.users_collection if like else [context.collection])
+    if like and like.get(OPPOSITE):
+        ob[OPPOSITE] = 1
     if loops:
         ob[TRIM_KEY] = json.dumps({"loops": loops})
     rebuild_display(ob)
@@ -2839,6 +2844,14 @@ def reverse_surface(o):
     flip_surface(o, "REVERSE_U")
 
 
+def turn_geometry(o, op):
+    """What Alias' orientation tools do when they turn the geometry: flip_surface, and the visual orientation is the
+    geometric one again (the opposite flag cleared; alias_check/ORIENTATION_2027.md)."""
+    from .visual import set_opposite
+    flip_surface(o, op)
+    set_opposite(o, False)
+
+
 def nearest_uv(A, B):
     """(u, v) on surface A -> the (u, v) of surface B's point nearest to A's there, for a B that lies near A with
     parameters that run a little differently (an offset, a rebuild): borders stay borders; a point that would go more
@@ -3064,6 +3077,30 @@ class SURFCORE_OT_surface_reverse(_SEdit, bpy.types.Operator):
         return self.each(context, reverse_surface)
 
 
+class SURFCORE_OT_reverse_visual(_SEdit, bpy.types.Operator):
+    """Reverse Visual Surface Orientation (Alias): show the picked surfaces from their other side; CVs, U and V stay"""
+    bl_idname = "surfcore.reverse_visual"
+    bl_label = "Reverse Visual Surface Orientation"
+
+    def execute(self, context):
+        from .visual import opposite, set_opposite
+        return self.each(context, lambda o: set_opposite(o, not opposite(o)))
+
+
+class SURFCORE_OT_reverse_surface_uv(_SEdit, bpy.types.Operator):
+    """Reverse Surface UV (Alias): reverse U or V of the picked surfaces, or exchange the two; the normal turns round
+    and the visual orientation is the geometric one again"""
+    bl_idname = "surfcore.reverse_surface_uv"
+    bl_label = "Reverse Surface UV"
+    mode: EnumProperty(name="Surface Reversal Mode", default="REVERSE_U", items=[
+        ("REVERSE_U", "Reverse U Direction", "U runs the other way (Alias' default)"),
+        ("REVERSE_V", "Reverse V Direction", "V runs the other way"),
+        ("SWAP_UV", "Swap U And V Directions", "U and V exchanged")])
+
+    def execute(self, context):
+        return self.each(context, lambda o: turn_geometry(o, self.mode))
+
+
 def swap_uv(s):
     """The surface with u and v exchanged (its normal flips; Alias' Unify default "Swap UV")."""
     du, dv, ku, kv, nu, nv, pts, w = s
@@ -3080,9 +3117,9 @@ def reverse_v(s):
     return (du, dv, ku, [top - k for k in reversed(kv)], nu, nv, [tuple(p) for p in H.reshape(-1, 3)], W)
 
 
-FLIP_OPS = [("SWAP_UV", "Swap UV", "Exchange U and V (Alias' default)"),
-            ("REVERSE_U", "Reverse U", "Reverse the U direction"),
-            ("REVERSE_V", "Reverse V", "Reverse the V direction")]
+FLIP_OPS = [("REVERSE_U", "Reverse U", "Reverse the U direction (Alias' default)"),
+            ("REVERSE_V", "Reverse V", "Reverse the V direction"),
+            ("SWAP_UV", "Swap UV", "Exchange U and V")]
 
 
 def flip_surface(o, op="REVERSE_U"):
@@ -3138,12 +3175,25 @@ def unify_flips(faces, evaluate, tol):
 
 
 class SURFCORE_OT_unify_normals(_SEdit, bpy.types.Operator):
-    """Unify Surface Orientation (Alias): surfaces connected along their edges are turned to agree with the first
-    picked surface of their set"""
+    """Unify Surface Orientation (Alias): surfaces connected along their edges are turned to agree with the geometric
+    normal of the first picked surface of their set"""
     bl_idname = "surfcore.unify_normals"
     bl_label = "Unify Surface Orientation"
-    op: EnumProperty(name="Operation", items=FLIP_OPS, default="SWAP_UV",
-                     description="How a surface is turned round")
+    unify_type: EnumProperty(name="Unify Type", default="VISUAL", items=[
+        ("VISUAL", "Visual", "Only the visual orientation: CVs, U and V stay (Alias' default)"),
+        ("BOTH", "Visual And Geometric", "The surfaces' geometry is turned; the visual orientation follows it")])
+    op: EnumProperty(name="Operation", items=FLIP_OPS, default="REVERSE_U",
+                     description="How a surface's geometry is turned round")
+    flip_master: BoolProperty(name="Flip Master Normals", default=False, options={'SKIP_SAVE'},
+                              description="Every set against its first surface's normal (Alias: click the set's arrow)")
+
+    def draw(self, context):
+        col = self.layout.column()
+        col.use_property_split = True
+        col.prop(self, "unify_type", expand=True)
+        if self.unify_type == "BOTH":
+            col.prop(self, "op", expand=True)
+        col.prop(self, "flip_master")
 
     def execute(self, context):
         from . import mm_per_unit
@@ -3154,10 +3204,20 @@ class SURFCORE_OT_unify_normals(_SEdit, bpy.types.Operator):
         geo = [sworld(o) for o in ss]
         faces = [[list(map(tuple, lp)) for lp in current_loops(o)] for o in ss]
         tol = UNIFY_GAP_MM / mm_per_unit(context.scene)
-        turn = unify_flips(faces, lambda i, uv: _sc().surface_eval(geo[i], [tuple(map(float, p)) for p in uv]), tol)
-        for i in turn:
-            flip_surface(ss[i], self.op)
-        self.report({'INFO'}, f"Unify Surface Orientation: {len(turn)} surface(s) turned round")
+        turn = set(unify_flips(faces, lambda i, uv: _sc().surface_eval(geo[i], [tuple(map(float, p)) for p in uv]),
+                               tol))
+        from .visual import set_opposite
+        n = 0
+        for i, o in enumerate(ss):
+            against = (i in turn) != self.flip_master     # its geometric normal is not the set's direction
+            if self.unify_type == "VISUAL":
+                n += set_opposite(o, against)
+            elif against:
+                turn_geometry(o, self.op)
+                n += 1
+            else:
+                set_opposite(o, False)
+        self.report({'INFO'}, f"Unify Surface Orientation: {n} surface(s) turned round")
         return {'FINISHED'}
 
 
@@ -5063,7 +5123,7 @@ from .texttool import SURFCORE_OT_text      # noqa: E402  (registered with the t
 CLASSES = (SURFCORE_OT_rotational_scale, SURFCORE_OT_text, SURFCORE_OT_bevel, SURFCORE_OT_shell_unstitch, SURFCORE_OT_set_local_axes, SURFCORE_OT_geometry_mapping, SURFCORE_OT_project, SURFCORE_OT_intersect, SURFCORE_OT_untrim, SURFCORE_OT_trim_convert,
            SURFCORE_OT_surface_rebuild, SURFCORE_OT_surface_insert, SURFCORE_OT_surface_extend,
            SURFCORE_OT_surface_detach, SURFCORE_OT_surface_attach, SURFCORE_OT_planarize_hull,
-           SURFCORE_OT_smooth_hull, SURFCORE_OT_surface_reverse, SURFCORE_OT_unify_normals, SURFCORE_OT_to_bezier,
+           SURFCORE_OT_smooth_hull, SURFCORE_OT_surface_reverse, SURFCORE_OT_reverse_visual, SURFCORE_OT_reverse_surface_uv, SURFCORE_OT_unify_normals, SURFCORE_OT_to_bezier,
            SURFCORE_OT_surface_close, SURFCORE_OT_shell_stitch, SURFCORE_OT_duplicate_mirror, SURFCORE_OT_symmetry_align, SURFCORE_OT_mirror,
            SURFCORE_OT_move_cv_normal, SURFCORE_OT_prop_mod, SURFCORE_OT_soft_mod, SURFCORE_OT_set_pivot, SURFCORE_OT_zero_transforms)
 

@@ -256,10 +256,12 @@ class SURFCORE_OT_draft_curves(bpy.types.Operator):
         if not surfs or not angles:
             self.report({'INFO'}, "Create Curves: no surfaces, or no line switched on")
             return {'CANCELLED'}
+        from .visual import opposite
         made = []
         for ob in surfs:
+            d = [-x for x in pull] if opposite(ob) else pull        # the shade's draft angle: the visual normal's
             for a, label in angles:
-                made += make_curves(context, ob, draft_field(pull, a), self.tolerance, self.depth, label)
+                made += make_curves(context, ob, draft_field(d, a), self.tolerance, self.depth, label)
         _finish(context, made)
         self.report({'INFO'}, f"Create Curves: {len(made)} curve(s) on {len(surfs)} surface(s)")
         return {'FINISHED'}
