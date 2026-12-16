@@ -102,3 +102,19 @@ one case (0.63 mm against 1.92; with other weights for them 0.63 to 1.78), pulli
 smoothing is worse (1.94 and more). It was not built in: in the earlier case with uncovered corners Alias runs up to 15 mm
 off, which such a fill can't give, and one case is no rule. A second partial scan on the same plate, with another part
 covered, would be needed.
+
+## The partial scan solved, the weights exact (2026-12-16)
+
+Flat 60 x 40 mm plate (x -30 .. 30), scans of 2.5 mm cells that end at x 0 or x 15: a tilted plane and a parabola z = 0.004 (x + 30)^2.
+
+- Samples without scan do not count and are not filled: the tilted scan over the first half gives CV heights 1, 2, 3, 4 mm, the plate
+  goes on in the scan's direction.
+- The far edge comes out 0.030 mm too short in x (0.004 with the scan to x 15): the smoothing also has a term on the first differences
+  of the CVs. All three weights fitted together: **first 0.0005, second 1/6, third 0.05** (each / number of CVs). With them every CV of
+  four fits is within 0.00001 to 0.0001 mm of Alias' (before: 0.0005 to 0.013, and 0.03 at the uncovered edge).
+- In each of these fits Alias takes a wrong vertex for one and the same sample (x -7.5, y 8.33: the height of a vertex at x -2.5, two cells
+  away). So "the vertex closest to the line" is Alias' intention and its search slips now and then; this explains the small
+  differences on dense scans. At an uncovered corner such a slip is magnified (here to 0.17 mm). Surfcore takes the closest vertex.
+- The partial scan of 2026-12-16 (fitscan#18) keeps its 1.9 mm at the uncovered corner; no one or two slips explain it.
+
+Surfcore v0.428.0 uses these weights. Smoke test "Fit scan part Alias".

@@ -725,8 +725,9 @@ CLASSES = (SURFCORE_OT_lattice_rig, SURFCORE_OT_lattice_engage, SURFCORE_OT_latt
 
 
 def register():
+    from .prompts import PICKS, prepare
     for c in CLASSES:
-        bpy.utils.register_class(c)
+        bpy.utils.register_class(prepare(c) if c.bl_idname in PICKS else c)
     if _draw["handler"] is None:
         _draw["handler"] = bpy.types.SpaceView3D.draw_handler_add(_draw_view, (), 'WINDOW', 'POST_VIEW')
 

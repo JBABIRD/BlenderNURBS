@@ -369,8 +369,9 @@ CLASSES = (SURFCORE_OT_shell_boolean,)
 
 
 def register():
+    from .prompts import prepare                     # (waits for its picks)
     for c in CLASSES:
-        bpy.utils.register_class(c)
+        bpy.utils.register_class(prepare(c))
 
 
 def unregister():

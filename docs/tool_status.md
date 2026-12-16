@@ -1,13 +1,13 @@
 # Surfcore tool status
 
-Every tool of the Alias-style palette and the foundations, 275 in all, as of **v0.427.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
+Every tool of the Alias-style palette and the foundations, 275 in all, as of **v0.428.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
 
 ![status of all tools](status/summary.svg)
 
 | Scale | Meaning | Tools |
 |---|---|---|
-| 🟢 | Built and checked | 193 |
-| 🟩 | Prototype, smoke-tested | 77 |
+| 🟢 | Built and checked | 199 |
+| 🟩 | Prototype, smoke-tested | 71 |
 | 🟨 | Built, not in the catalogue | 0 |
 | 🟧 | Partly built | 4 |
 | 🟥 | Not built | 1 |
@@ -108,9 +108,9 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟢 | Set Local Axes | 0.164.0 |  | Set Local Axes (v0.46.0; v0.164.0 Alias' Method Interactive (default: typed angles relative to the object's turned axes, "0 0 30" as Alias) / Object (the active object's axes to the others) / Reset (the world axes), plus View and the construction plane): the geometry stays ... |
 | 🟢 | Zero Transforms | 0.164.0 | [TRANSFORM_2027.md](../alias_check/TRANSFORM_2027.md) | Transform tools checked against Alias 2027.1 (v0.164.0, alias_check/TRANSFORM_2027.md; smoke test, 9 checks): **typed input** for Move / Rotate / Scale / Non-p Scale (Tab with the tool active, as Alias' prompt line): "x y z" ABS, "r x y z" REL; Move ABS puts each picked ... |
 | 🟢 | Place | 0.317.0 | [TRANSFORM_2027.md](../alias_check/TRANSFORM_2027.md) | Place (v0.45.0): pick objects, click 1-3 source points, Enter, the same number of target points: move (1 pair), move and turn the line (2); snapping. v0.164.0 (Alias' Place Tool Control, alias_check/TRANSFORM_2027.md): three pairs are Alias' From / To Origin, Vector, Plane ... |
-| 🟩 | Array | 0.390.0 | [ARRAY_2027.md](../alias_check/ARRAY_2027.md) | Array, Path Array, Surface Array (v0.164.0, arrays.py; Transform palette after Place, Alias ids ArrayTool / PathArray / SurfaceArray): option names, layout and defaults from Alias 2027.1's option boxes (alias_check/ARRAY_2027.md; the lengths in tool_option_defaults.json are ... |
-| 🟩 | Path Array | 0.390.0 | [ARRAY_2027.md](../alias_check/ARRAY_2027.md) | Array, Path Array, Surface Array (v0.164.0, arrays.py; Transform palette after Place, Alias ids ArrayTool / PathArray / SurfaceArray): option names, layout and defaults from Alias 2027.1's option boxes (alias_check/ARRAY_2027.md; the lengths in tool_option_defaults.json are ... |
-| 🟩 | Surface Array | 0.390.0 | [ARRAY_2027.md](../alias_check/ARRAY_2027.md) | Array, Path Array, Surface Array (v0.164.0, arrays.py; Transform palette after Place, Alias ids ArrayTool / PathArray / SurfaceArray): option names, layout and defaults from Alias 2027.1's option boxes (alias_check/ARRAY_2027.md; the lengths in tool_option_defaults.json are ... |
+| 🟢 | Array | 0.428.0 | [ARRAY_2027.md](../alias_check/ARRAY_2027.md) | Array, Path Array, Surface Array (v0.164.0, arrays.py; Transform palette after Place, Alias ids ArrayTool / PathArray / SurfaceArray): option names, layout and defaults from Alias 2027.1's option boxes (alias_check/ARRAY_2027.md; the lengths in tool_option_defaults.json are ... |
+| 🟢 | Path Array | 0.428.0 | [ARRAY_2027.md](../alias_check/ARRAY_2027.md) | Array, Path Array, Surface Array (v0.164.0, arrays.py; Transform palette after Place, Alias ids ArrayTool / PathArray / SurfaceArray): option names, layout and defaults from Alias 2027.1's option boxes (alias_check/ARRAY_2027.md; the lengths in tool_option_defaults.json are ... |
+| 🟢 | Surface Array | 0.428.0 | [ARRAY_2027.md](../alias_check/ARRAY_2027.md) | Array, Path Array, Surface Array (v0.164.0, arrays.py; Transform palette after Place, Alias ids ArrayTool / PathArray / SurfaceArray): option names, layout and defaults from Alias 2027.1's option boxes (alias_check/ARRAY_2027.md; the lengths in tool_option_defaults.json are ... |
 
 </details>
 
@@ -308,8 +308,8 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 
 | | Tool | Version | Alias | Note |
 |---|---|---|---|---|
-| 🟩 | Project | 0.423.0 | [PROJECT_2027.md](../alias_check/PROJECT_2027.md) | Project and Intersect (Alias' Project read over the API 2026-12-08, alias_check/PROJECT_2027.md: its curve on surface is cubic pieces broken at the surface's knot lines, parametrised by arc length; Curve3D output uses max_spans uniform spans; the UI tool (2026-12-08, Vector ... |
-| 🟩 | Intersect | 0.423.0 | [PROJECT_2027.md](../alias_check/PROJECT_2027.md) | Project and Intersect (Alias' Project read over the API 2026-12-08, alias_check/PROJECT_2027.md: its curve on surface is cubic pieces broken at the surface's knot lines, parametrised by arc length; Curve3D output uses max_spans uniform spans; the UI tool (2026-12-08, Vector ... |
+| 🟢 | Project | 0.428.0 | [PROJECT_2027.md](../alias_check/PROJECT_2027.md) | Project and Intersect (Alias' Project read over the API 2026-12-08, alias_check/PROJECT_2027.md: its curve on surface is cubic pieces broken at the surface's knot lines, parametrised by arc length; Curve3D output uses max_spans uniform spans; the UI tool (2026-12-08, Vector ... |
+| 🟢 | Intersect | 0.428.0 | [PROJECT_2027.md](../alias_check/PROJECT_2027.md) | Project and Intersect (Alias' Project read over the API 2026-12-08, alias_check/PROJECT_2027.md: its curve on surface is cubic pieces broken at the surface's knot lines, parametrised by arc length; Curve3D output uses max_spans uniform spans; the UI tool (2026-12-08, Vector ... |
 | 🟢 | Geometry Mapping | 0.397.0 | [GEOMETRY_MAPPING_2027.md](../alias_check/GEOMETRY_MAPPING_2027.md) | Geometry Mapping (v0.44.0; as Alias 2027.1 since v0.227.0, alias_check/GEOMETRY_MAPPING_2027.md): Alias' options Surface U X / Y / Z (X), Surface V (Y), Mapping Type Parameter Base / Arc Length Base, Map Min Axis U / V 0, Map Max Axis U / V 10 mm; each CV's coordinates as a ... |
 | 🟢 | Trim Surface | 0.114.0 | [TRIM_2027.md](../alias_check/TRIM_2027.md) | Trim Surface (v0.108.0, rebuilt after Alias 2027, alias_check/TRIM_2027.md): the tool starts with nothing picked ("Select surfaces to trim.") and does its own picking, with Alias' prompts. With 3D Trimming off (default) only surfaces with free curves on surface can be picked, ... |
 | 🟢 | Untrim | 0.319.0 | [TRIM_2027.md](../alias_check/TRIM_2027.md) | Untrim (surfedit.py; Alias' options, alias_check/TRIM_2027.md): Untrim Stages Last (default: back to the trim before the last one) / All (natural boundary); Delete Curves on Surface Used in Trim / Not used in Trim (both off). Smoke tests (history: untrimming an original ... |
@@ -321,7 +321,7 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟢 | Shell Union | 0.296.0 | [SHELL_BOOLEAN_2027.md](../alias_check/SHELL_BOOLEAN_2027.md) | Shell Subtract / Intersect / Union (v0.64.0): pick a surface of each of two closed shells (Shell Stitch); every surface of one shell is intersected with every surface of the other, the chains joined per surface split its trimmed region, and each region is kept by a ray-parity ... |
 | 🟢 | Planarize Hull | 0.397.0 | [HULL_PLANARIZE_2027.md](../alias_check/HULL_PLANARIZE_2027.md) | Planarize Hull (v0.208.0, alias_check/HULL_PLANARIZE_2027.md): Alias' rule exact for Type All U / All V, Plane Best fit, Project Vector Closest point, Include Edges (every CV row through its end CVs on the least-squares plane about their line); v0.223.0: Project Vector ... |
 | 🟢 | Rebuild Surface | 0.163.0 | [REBUILD_SURFACE_2027.md](../alias_check/REBUILD_SURFACE_2027.md) | Rebuild Surface (v0.160.0, alias_check/REBUILD_SURFACE_2027.md): Alias' option box; Uniform rebuild exactly as Alias (U and V, U Only, V Only, degree change); Reduce spans exactly as Alias since v0.161.0 (U and V); Del multi-knots and Match knots exactly as Alias since ... |
-| 🟩 | Fit Scan | 0.422.0 | [FIT_SCAN_2027.md](../alias_check/FIT_SCAN_2027.md) | Fit Scan (v0.52.0): the picked surface keeps its degrees and knots, its CVs move onto the picked scan mesh (closest-point parameters, least squares with fairness, two passes; Keep Edges option); a flat patch over a sphere-cap scan ends within 0.24 mm of the true sphere. Not ... |
+| 🟢 | Fit Scan | 0.428.0 | [FIT_SCAN_2027.md](../alias_check/FIT_SCAN_2027.md) | Fit Scan (v0.52.0): the picked surface keeps its degrees and knots, its CVs move onto the picked scan mesh (closest-point parameters, least squares with fairness, two passes; Keep Edges option); a flat patch over a sphere-cap scan ends within 0.24 mm of the true sphere. Not ... |
 | 🟢 | Refit Surfaces | 0.397.0 | [REFIT_SURFACES_2027.md](../alias_check/REFIT_SURFACES_2027.md) | Refit Surfaces, compared with Alias 2027.1 (v0.393.0, meshfit.py refit_to_mesh, alias_check/REFIT_SURFACES_2027.md): with a scan mesh that has faces, Surfcore now refits as Alias does. The boundary CVs keep their place, and the other CVs come from one least-squares pass: the ... |
 | 🟢 | Set Visual Surface Orientation | 0.424.0 | [ORIENTATION_2027.md](../alias_check/ORIENTATION_2027.md) | Set Visual / Set Geometric Surface Orientation (v0.424.0 as Alias 2027.1, orient.py, visual.py, alias_check/ORIENTATION_2027.md; palette Surface Edit): click tools that stay on (Esc / Enter / right click ends): left click orients the normal toward the camera, middle click ... |
 | 🟢 | Set Geometric Surface Orientation | 0.424.0 | [ORIENTATION_2027.md](../alias_check/ORIENTATION_2027.md) | Set Visual / Set Geometric Surface Orientation (v0.424.0 as Alias 2027.1, orient.py, visual.py, alias_check/ORIENTATION_2027.md; palette Surface Edit): click tools that stay on (Esc / Enter / right click ends): left click orients the normal toward the camera, middle click ... |

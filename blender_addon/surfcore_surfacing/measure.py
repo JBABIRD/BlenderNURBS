@@ -1546,8 +1546,9 @@ def register():
                ("PROJECTED", "Projected", "True in perspective views; in an orthographic view the distance to the "
                                           "closest point of the object's projection in the view plane")],
         description="Closest Point: Alias' Length option")
+    from .prompts import PICKS, prepare
     for c in CLASSES:
-        bpy.utils.register_class(c)
+        bpy.utils.register_class(prepare(c) if c.bl_idname in PICKS else c)
     for t in TOOLS:
         bpy.utils.register_tool(t, separator=False, group=False)
     bpy.utils.register_tool(SURFCORE_TL_move_locator, separator=False, group=False)

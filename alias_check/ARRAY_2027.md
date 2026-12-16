@@ -164,3 +164,26 @@ not taken at "Select target curves.").
   -391.5847) (83.6097, -398.3059), X on the tangent. With a second curve leaving the joint at another tangent
   ((50, -395, 0) (60, -410, 0) (85, -380, 0) (100, -395, 0)) only the picked curve is used.
 The options were set back to the defaults (Spacing 100, Range Fit and Chain Select off) and the objects deleted.
+
+## Surface Array and Path Array on curves on surface, isoparms; Side and the secondary Rotation (Alias 2027.1, 2026-12-16)
+
+Plate 100 x 60 mm, z = x / 2 (U along X), one span; on it the projected cubic (0, 20) (30, 50) (70, 15) (100, 40) as a curve on
+surface (119.9 mm long). A second plate of the same shape with two spans each way: its middle isoparm and its edge y = 60.
+
+- Curve on surface picked: Direction stays U, Side Both: 11 copies (3 + 5 + 3; a copy at the plate's edge has no rows beyond it),
+  the primary copies at equal arc lengths (second one at (49.507, 31.921)). Every row copy keeps its primary copy's axes (X on
+  the curve's tangent there, Z on the normal).
+- Isoparm picked: Direction goes to the other parameter, Side Both (15 copies). Edge picked: Side goes to the inward side (greyed
+  across the edge) and stays there when Direction is set along the edge: at y = 60 Negative, rows toward -U only, 7 copies.
+- Side: for U and V, Positive is the way the parameter grows. For Perpendicular (UV and 3D Space) it is the right side of the curve
+  (tangent x normal): on the curve (0, 20) -> (27.778, 10) (55.556, 0) in UV, (8, 10) (16, 0) in 3D Space. On an edge across, the
+  End of the inward side counts.
+- Incremental Rotation (secondary): row k turns by + k x angle on the positive and - k x angle on the negative side, about the copy's
+  own axes (X 10, Z 20 read for all 11 copies). At the edge y = 60: - for V, + for Perpendicular (its right side).
+- Negative End 0.5 with Perpendicular on the isoparm: the rows on its left side (y 37.5, 45).
+- Path Array on the curve on surface (Spacing 100): 2 copies, at 0 and (86.362, 32.527); Normal: X on the tangent, Z on the surface
+  normal (a free curve: Y against the plane normal).
+
+Surfcore v0.428.0 does all of this (before: Perpendicular as the default on a curve, its Positive on the left, + k x angle on both
+sides, Side Both on edges, Path Array's copies turned by 90 degrees about the tangent). Smoke test "Surface array curve Alias",
+positions within 0.02 mm, axes within 0.001. Not measured: Surface Array's Chain Select, Offset / Stagger on curves on surface.

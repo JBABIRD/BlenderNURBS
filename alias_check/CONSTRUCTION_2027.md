@@ -77,3 +77,14 @@ slider), Perspective Grid Extent 3200 mm, Corner Perspective Gnomon (on), Labels
 With Subdivisions 4 (dotted lines between the main ones) grid snapping (Alt) uses the subdivisions: New CV Curve, Top
 view, CVs at (-475, 300), (-475, 275), (-425, 250) mm. Set back to 1 afterwards.
 Surfcore v0.413.0: the same options except the gnomon and the labels; snapping the same (smoke test).
+
+## Vector after its origin, points on a surface (Alias 2027.1, 2026-12-16; not built in Surfcore)
+
+- The origin clicked: Vector#n appears at once, 8 mm long along X, with two points (the origin's and the end's) in Construction
+  Entities, a turn manipulator at the origin and the buttons XYZ / Next Vector. Prompt "Adjust manipulator or select/enter end vector
+  position (X Y Z) (ABS):".
+- A click for the end moves the end point there; a move manipulator stays on it ("Enter new position (x, y, z)") until Next Vector.
+- A click on a surface (origin or end) makes a SrfPoint bound to the surface: prompt "Enter new UV parameters (u=0.5824, v=0.2773)",
+  manipulator du / dv / N. Surfcore's points are plain positions.
+- Typed positions gave the origin as typed; the end typed afterwards moved the manipulator, but the arrow stayed along X (one try, not
+  clean).

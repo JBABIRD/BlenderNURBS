@@ -31,8 +31,7 @@ on it (below 1e-5). Off the other surface between the points: up to 0.016 -> 0.0
 spans (in the right place) -> a line of degree 1 with one span (Alias: 2 spans, the extra joint at v = 0.501).
 Different on purpose: Surfcore's curve on surface also shows a curve in space, a cubic with the fewest even spans within the
 position tolerance (i1 to i4: 7, 14, 12, 32 spans; within 0.009 mm of Alias' curve).
-Not measured: several branches, Trim Surface's own Intersect
-(Surfcore's still uses the unrefined line).
+Several branches and Trim Surface's own Intersect: last section.
 
 ## Trimmed surfaces, closed intersections, construction plane (2026-12-16, object_edit_2027.json)
 
@@ -50,3 +49,20 @@ construction plane counts as an infinite plane. Against Alias, in (u, v): trimme
 plates (60 mm wide) and 0.0003 / 0.0009 round the cylinders (0.003 / 0.009 mm), the plane 0.00016
 (that is how far Alias' own curve is off the exact one). Smoke test
 "Intersect faces". Not measured: a closed curve cut by a trim edge (Surfcore joins the two parts at its start).
+
+## Several branches and branches that cross (2026-12-16, intersect_branches_2027.json)
+
+A 60 x 60 mm plane with a wave (5 open curves), a saddle z = 4 a b (two straight lines that cross in the middle) and waves that
+cut it in three open curves and a closed one; two cylinders of radius 20 mm crossing at a right angle, one of 20 with one of 15.
+
+- One curve per branch. Where branches cross, every curve ends at the crossing: the saddle gives four lines of degree 1 that meet
+  in the middle. The equal cylinders are cut at their two crossings and at the seam of the cylinder the curve lies on (6 pieces),
+  and at one more place without visible reason (7 in all).
+- Surfcore before v0.428.0: right number of curves except at crossings (the tracer ran round the corner from one branch into the
+  other: two bent curves for the saddle) and a fragment of 14 points beside one end on the third part.
+- Surfcore v0.428.0: the crossing points are found (both surfaces' normals parallel, the surfaces passing through each other as a
+  saddle) and every curve is cut there; curves that only repeat another one are dropped. Same number of curves as Alias on the three
+  parts, through all of its joints within 0.0008 mm; 40 random saddles on a plane: four straight lines from the exact crossing each.
+  The equal cylinders: 6 pieces. Smoke test "Intersect branches".
+- Trim Surface (its own Intersect) and its history use the same refined curves now (before: the unrefined line, up to 0.018 mm
+  beside the intersection).

@@ -310,7 +310,7 @@ def update_trim_history(name):
     from . import rebuild_display
     from .curveedit import world
     from .importing import TRIM_KEY
-    from .surfedit import cos_uv, domain, natural_loop, seam_pieces, sworld, trim_followers
+    from .surfedit import cos_uv, domain, intersection_lines, natural_loop, sworld, trim_followers
     for ob in [o for o in bpy.data.objects if HISTORY_KEY in o]:
         try:
             h = json.loads(ob[HISTORY_KEY])
@@ -328,8 +328,7 @@ def update_trim_history(name):
         for src in h["isect"]:
             o = bpy.data.objects.get(src)
             if o is not None:
-                curves += [uv for ch in _sc().intersect_surfaces(S, sworld(o), 32) if len(ch) >= 2
-                           for _pts, uv in seam_pieces(S, [c[0] for c in ch], [c[1] for c in ch])]
+                curves += intersection_lines(S, sworld(o))
         for src in h["cos"]:
             o = bpy.data.objects.get(src)
             if o is not None:
@@ -596,14 +595,11 @@ class TrimSession:
         return True
 
     def _intersect_one(self, c, ob):
-        from .surfedit import seam_pieces, sworld
+        from .surfedit import intersection_lines, sworld
         other = bpy.data.objects.get(c["src"])
         if other is None:
             return
-        chains = _sc().intersect_surfaces(sworld(ob), sworld(other), 32)
-        S = sworld(ob)
-        pieces = [uv for ch in chains if len(ch) >= 2
-                  for _pts, uv in seam_pieces(S, [x[0] for x in ch], [x[1] for x in ch])]
+        pieces = intersection_lines(sworld(ob), sworld(other))
         if pieces:
             c["per"][ob.name] = pieces
         else:

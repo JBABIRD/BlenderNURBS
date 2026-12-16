@@ -998,6 +998,140 @@ def intersection_parts(Sa, Sb, ch, steps, tol, faces):
     return tuple([ready(p) for p in joined(parts, m)] for m in (1, 2))
 
 
+def crossings(Sa, Sb, chains, r):
+    """Where branches of the intersection cross (the surfaces touch there and each passes through the other, as a saddle
+    through its tangent plane): [(point, uv on Sa, uv on Sb)]."""
+    sc = _sc()
+    dom = np.array([*domain(Sa), *domain(Sb)], dtype=np.float64)
+    size = max(float(np.ptp(np.asarray(S[6], dtype=np.float64), axis=0).max()) for S in (Sa, Sb)) or 1.0
+
+    def both(x, order):
+        return (sc.surface_derivs(Sa, float(x[0]), float(x[1]), order), sc.surface_derivs(Sb, float(x[2]), float(x[3]), order))
+
+    def unit(D):
+        n = np.cross(D[1][0], D[0][1])
+        return n / max(float(np.linalg.norm(n)), 1e-300)
+
+    def miss(x):
+        A, B = both(x, 1)
+        na, nb = unit(A), unit(B)
+        c = np.cross(na, nb)
+        return np.r_[(np.array(A[0][0]) - np.array(B[0][0])) / size, c], float(np.linalg.norm(c))
+    out = []
+    for ch in chains:
+        X = np.array([[*p[1], *p[2]] for p in ch], dtype=np.float64)
+        s = np.array([miss(x)[1] for x in X])
+        for i in range(len(ch)):
+            if s[i] > 0.4 or s[i] > s[max(i - 1, 0)] or s[i] > s[min(i + 1, len(ch) - 1)]:
+                continue
+            x, w = X[i].copy(), dom[:, 1] - dom[:, 0]
+            for _ in range(30):                             # both points equal, both normals parallel
+                f, _c = miss(x)
+                J = np.empty((6, 4))
+                for j in range(4):
+                    h = 1e-6 * w[j] * (-1.0 if x[j] + 1e-6 * w[j] > dom[j, 1] else 1.0)
+                    y = x.copy()
+                    y[j] += h
+                    J[:, j] = (miss(y)[0] - f) / h
+                step = np.linalg.lstsq(J, -f, rcond=1e-9)[0]
+                x = np.clip(x + step, dom[:, 0], dom[:, 1])
+                if np.abs(step / w).max() < 1e-13:
+                    break
+            f, c = miss(x)
+            A, B = both(x, 2)
+            p = 0.5 * (np.array(A[0][0]) + np.array(B[0][0]))
+            if np.abs(f[:3]).max() > 1e-9 or c > 1e-6 or np.linalg.norm(p - np.array(ch[i][0])) > 2.0 * r:
+                continue
+            if any(np.linalg.norm(p - np.array(q[0])) < 0.1 * r for q in out):
+                continue
+            n = unit(A)                                     # height of each surface over the common tangent plane
+            e1 = np.array(A[1][0]) / np.linalg.norm(A[1][0])
+            e2 = np.cross(n, e1)
+            H = []
+            for D in (A, B):
+                T = np.array([[np.dot(D[1][0], e1), np.dot(D[0][1], e1)], [np.dot(D[1][0], e2), np.dot(D[0][1], e2)]])
+                L = np.array([[np.dot(D[2][0], n), np.dot(D[1][1], n)], [np.dot(D[1][1], n), np.dot(D[0][2], n)]])
+                Ti = np.linalg.inv(T)
+                H.append(Ti.T @ L @ Ti)
+            k = np.linalg.eigvalsh(H[0] - H[1])
+            if k[0] * k[1] < 0.0 and min(abs(k)) > 1e-4 * max(abs(k)):
+                out.append((tuple(map(float, p)), (float(x[0]), float(x[1])), (float(x[2]), float(x[3]))))
+    return out
+
+
+def split_crossings(Sa, Sb, chains):
+    """Traced intersection curves cut where branches cross: every branch ends at the crossing point, as Alias (the tracer
+    runs round the corner from one branch into the other there)."""
+    chains = [ch for ch in chains if len(ch) >= 2]
+    if not chains:
+        return chains
+    r = 1.5 * max(float(np.linalg.norm(np.diff(np.array([p[0] for p in ch], dtype=np.float64), axis=0), axis=1).max())
+                  for ch in chains)
+    dom = [*domain(Sa), *domain(Sb)]
+
+    def on_edge(p):
+        return any(min(v - lo, hi - v) < 1e-3 * (hi - lo) for v, (lo, hi) in zip((*p[1], *p[2]), dom))
+    done = []
+    for x in crossings(Sa, Sb, chains, r):
+        out = []
+        for ch in chains:
+            near = np.linalg.norm(np.array([p[0] for p in ch], dtype=np.float64) - np.array(x[0]), axis=1) < r
+            if not near.any():
+                out.append(ch)
+                continue
+            n, i, legs = len(ch), 0, []
+            while i < n:                                    # the stretches away from the crossing, each with its ends
+                if near[i]:
+                    i += 1
+                    continue
+                j = i
+                while j + 1 < n and not near[j + 1]:
+                    j += 1
+                a = [x] if i > 0 and not (near[0] and near[:i].all() and on_edge(ch[0])) else []
+                b = [x] if j < n - 1 and not (near[j + 1:].all() and on_edge(ch[-1])) else []
+                legs.append((a or list(ch[:i])) + list(ch[i:j + 1]) + (b or list(ch[j + 1:])))
+                i = j + 1
+            closed = np.allclose(ch[0][0], ch[-1][0], rtol=0.0, atol=1e-9) and np.allclose(ch[0][1:], ch[-1][1:], atol=1e-9)
+            if closed and not near[0] and len(legs) > 1 and not any(ch[0] is y for y in done):
+                legs[0] = legs.pop() + legs[0][1:]
+            out += [q for q in legs if len(q) >= 2]
+        chains = out
+        done.append(x)
+    return chains
+
+
+def drop_covered(parts, tol):
+    """Curves without those that only run along another one again (fragments of the tracer at a patch edge)."""
+    P = [np.array([p[0] for p in q], dtype=np.float64) for q in parts]
+    size = [float(np.linalg.norm(np.diff(p, axis=0), axis=1).sum()) for p in P]
+    keep = []
+    for i in sorted(range(len(P)), key=lambda i: -size[i]):
+        def covered(j):
+            A, D = P[j][:-1], np.diff(P[j], axis=0)
+            w = P[i][:, None] - A
+            t = np.clip((w * D).sum(2) / np.maximum((D * D).sum(1), 1e-300), 0.0, 1.0)
+            return float(np.linalg.norm(w - t[..., None] * D, axis=2).min(1).max()) < tol
+        if not any(covered(j) for j in keep):
+            keep.append(i)
+    return [parts[i] for i in sorted(keep)]
+
+
+def intersection_curves(Sa, Sb, steps, tol, faces):
+    """Every intersection curve of two surfaces, ready for both (see intersection_parts): (those on Sa, those on Sb)."""
+    out = ([], [])
+    for ch in split_crossings(Sa, Sb, [c for c in _sc().intersect_surfaces(Sa, Sb, steps) if len(c) >= 4]):
+        for m, got in enumerate(intersection_parts(Sa, Sb, ch, steps, 0.1 * tol, faces)):
+            out[m].extend(got)
+    keep = [drop_covered([p for _pts, p in L], tol) for L in out]
+    return tuple([q for q in L if any(q[1] is k for k in K)] for L, K in zip(out, keep))
+
+
+def intersection_lines(S, other, steps=32):
+    """The (u, v) lines on S where it crosses another surface (Trim Surface)."""
+    tol = max(float(getattr(bpy.context.scene, "surfcore_tol_position", 1e-5)), 1e-9)
+    return [[p[1] for p in part] for _pts, part in intersection_curves(S, other, steps, tol, [])[0]]
+
+
 def plane_surface(ob, S):
     """A construction plane as a flat patch that reaches past the surface S on all sides."""
     M = ob.matrix_world
@@ -1040,28 +1174,21 @@ class SURFCORE_OT_intersect(bpy.types.Operator):
         for i in range(1 if self.on == "FIRST" else len(ss)):
             for j in range(i + 1, len(ss)):
                 Sa, Sb = sworld(ss[i]), sworld(ss[j])
-                for ch in _sc().intersect_surfaces(Sa, Sb, self.steps):
-                    if len(ch) < 4:
-                        continue
-                    faces = [(m, current_loops(o), domain(S)) for m, o, S in ((1, ss[i], Sa), (2, ss[j], Sb))
-                             if TRIM_KEY in o]
-                    on_a, on_b = intersection_parts(Sa, Sb, ch, self.steps, 0.1 * tol, faces)
-                    for pts, part in on_a:
-                        made.append(_make_cos(context, f"{ss[i].name} x {ss[j].name}", pts, [p[1] for p in part], ss[i],
-                                              line=True))
-                    for pts, part in on_b if self.on == "BOTH" else []:
-                        made.append(_make_cos(context, f"{ss[j].name} x {ss[i].name}", pts, [p[2] for p in part], ss[j],
-                                              line=True))
+                faces = [(m, current_loops(o), domain(S)) for m, o, S in ((1, ss[i], Sa), (2, ss[j], Sb)) if TRIM_KEY in o]
+                on_a, on_b = intersection_curves(Sa, Sb, self.steps, tol, faces)
+                for pts, part in on_a:
+                    made.append(_make_cos(context, f"{ss[i].name} x {ss[j].name}", pts, [p[1] for p in part], ss[i],
+                                          line=True))
+                for pts, part in on_b if self.on == "BOTH" else []:
+                    made.append(_make_cos(context, f"{ss[j].name} x {ss[i].name}", pts, [p[2] for p in part], ss[j],
+                                          line=True))
         for o in ss if planes else []:                  # Alias: "Only creating curves on first surface!"
             for pl in planes:
                 Sa = sworld(o)
                 Sb = plane_surface(pl, Sa)
-                for ch in _sc().intersect_surfaces(Sa, Sb, self.steps):
-                    if len(ch) < 4:
-                        continue
-                    faces = [(1, current_loops(o), domain(Sa))] if TRIM_KEY in o else []
-                    for pts, part in intersection_parts(Sa, Sb, ch, self.steps, 0.1 * tol, faces)[0]:
-                        made.append(_make_cos(context, f"{o.name} x {pl.name}", pts, [p[1] for p in part], o, line=True))
+                faces = [(1, current_loops(o), domain(Sa))] if TRIM_KEY in o else []
+                for pts, part in intersection_curves(Sa, Sb, self.steps, tol, faces)[0]:
+                    made.append(_make_cos(context, f"{o.name} x {pl.name}", pts, [p[1] for p in part], o, line=True))
         _select(context, made)
         self.report({'INFO'}, f"Intersect: {len(made)} curve(s) on surface")
         return {'FINISHED'} if made else {'CANCELLED'}

@@ -1044,18 +1044,18 @@ def fit_surface_to_points(S, P, smoothing=1e-4, iterations=2, keep_edges=False, 
 
 # Alias 2027.1's fit (alias_check/FIT_SCAN_2027.md): weights of the CVs' second and third differences, divided by the
 # number of CVs; surface samples per span and degree
-FITSCAN_D2, FITSCAN_D3, FITSCAN_SAMPLES = 0.16694, 0.04997, 4
+FITSCAN_WEIGHTS, FITSCAN_SAMPLES = (0.0005, 1.0 / 6.0, 0.05), 4      # first, second and third differences (Alias)
 
 
-def cv_net_fairness(nu, nv, w2, w3):
-    """The matrix of w2 x squared second + w3 x squared third differences of the CVs along the rows, the columns and
-    one diagonal direction of the net, (i, j) to (i + 1, j + 1), as Alias' Fit Scan."""
+def cv_net_fairness(nu, nv, weights):
+    """The matrix of the squared first, second and third differences (x weights) of the CVs along the rows, the columns
+    and one diagonal direction of the net, (i, j) to (i + 1, j + 1), as Alias' Fit Scan."""
     M = np.zeros((nu * nv, nu * nv))
     lines = [[(i, j) for i in range(nu)] for j in range(nv)] + [[(i, j) for j in range(nv)] for i in range(nu)]
     lines += [[(i, i - s) for i in range(nu) if 0 <= i - s < nv] for s in range(1 - nv, nu)]
     for ln in lines:
         ix = [a * nv + b for a, b in ln]
-        for order, w in ((2, w2), (3, w3)):
+        for order, w in enumerate(weights, 1):
             if len(ix) > order:
                 d = np.diff(np.eye(len(ix)), order, axis=0)
                 M[np.ix_(ix, ix)] += w * (d.T @ d)
@@ -1161,7 +1161,7 @@ def fit_scan_alias(sc, S, scan, direction=None, proximity=0.0, smoother=1.0, kee
         raise ValueError("too few scan points over the surface")
     Bu, Bv = basis_matrix(ku, du, us), basis_matrix(kv, dv, vs)
     A = (Bu[:, None, :, None] * Bv[None, :, None, :]).reshape(len(us) * len(vs), nu * nv)[rows]
-    M = A.T @ A + smoother / (nu * nv) * cv_net_fairness(nu, nv, FITSCAN_D2, FITSCAN_D3)
+    M = A.T @ A + smoother / (nu * nv) * cv_net_fairness(nu, nv, FITSCAN_WEIGHTS)
     rhs = A.T @ T
     if keep_edges:
         x0 = np.asarray(F[6], dtype=np.float64)
@@ -1821,12 +1821,9 @@ def register():
     _orig_reg()
     if _labels["handler"] is None:
         _labels["handler"] = bpy.types.SpaceView3D.draw_handler_add(_draw_labels, (), 'WINDOW', 'POST_PIXEL')
-    from . import metadata
-    from .prompts import _options_box
-    from .units import real_lengths
-    for c in (SURFCORE_OT_combine_surfaces, SURFCORE_OT_fit_scan):     # Create Metadata: written and loaded
-        bpy.utils.register_class(_options_box(real_lengths(metadata.wrap(c))))
-    bpy.utils.register_class(SURFCORE_OT_refit_surfaces)
+    from .prompts import prepare
+    for c in (SURFCORE_OT_combine_surfaces, SURFCORE_OT_fit_scan, SURFCORE_OT_refit_surfaces):     # wait for their picks
+        bpy.utils.register_class(prepare(c))
 
 
 def unregister():

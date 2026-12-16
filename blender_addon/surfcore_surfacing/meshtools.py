@@ -3545,9 +3545,10 @@ _handle = None
 
 
 def register():
+    from .prompts import PICKS, prepare
     from .units import real_lengths
     for c in CLASSES:
-        bpy.utils.register_class(real_lengths(c))     # length options in real units (metres declared)
+        bpy.utils.register_class(prepare(c) if c.bl_idname in PICKS else real_lengths(c))   # length options in real units
     bpy.utils.register_tool(SURFCORE_TL_mesh_bridge, separator=False, group=False)
     global _handle
     _handle = bpy.types.SpaceView3D.draw_handler_add(_draw_bridge_pending, (), 'WINDOW', 'POST_VIEW')

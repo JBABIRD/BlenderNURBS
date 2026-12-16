@@ -175,6 +175,53 @@ ANY_TWO = {"surfcore.deviation": ("distance between two objects (max, mean)",
                               "pick the curve or surface to change (near its end), then the master")}
 
 
+# tools whose input is more than curves and surfaces by number: (enough picked?, what the tool does, what to pick); the
+# test gets the numbers of picked curves, surfaces, meshes and construction points. Enter runs them (Alias' Go / Build)
+PICKS = {
+    "surfcore.fit_scan": (lambda c, s, m, p: m >= 1 and (s >= 1 or p == 4), "a surface moved onto a scan",
+                          "pick the surface, then the scan mesh (or four construction points on the scan and the mesh)"),
+    "surfcore.refit_surfaces": (lambda c, s, m, p: s >= 1 and m >= 1, "surfaces fitted to a scan again",
+                                "pick the surfaces and the scan mesh"),
+    "surfcore.combine_surfaces": (lambda c, s, m, p: s >= 2, "one surface from surfaces that meet edge to edge",
+                                  "pick two or more surfaces"),
+    "surfcore.shell_boolean": (lambda c, s, m, p: s >= 2, "shells subtracted, intersected or joined",
+                               "pick a surface of each of the two shells"),
+    "surfcore.shell_unstitch": (lambda c, s, m, p: s >= 1, "a shell taken apart into its surfaces",
+                                "pick a surface of the shell"),
+    "surfcore.geometry_mapping": (lambda c, s, m, p: s >= 1 and c >= 1, "curves mapped onto a surface",
+                                  "pick the surface and the curves to map onto it"),
+    "surfcore.bevel": (lambda c, s, m, p: c >= 1, "a solid with bevelled edges from planar curves", "pick planar curves"),
+    "surfcore.twist_rig": (lambda c, s, m, p: c >= 1 and c + s >= 2, "geometry twisted round an axis",
+                           "pick the surfaces and curves to twist, then the axis curve"),
+    "surfcore.bend_rig": (lambda c, s, m, p: c >= 1 and c + s >= 2, "geometry bent along a curve",
+                          "pick the surfaces and curves to bend, then the bend curve"),
+    "surfcore.conform_rig": (lambda c, s, m, p: s >= 1 and c + s >= 2, "flat geometry laid onto a surface",
+                             "pick the surfaces and curves to conform, then the destination surface"),
+    "surfcore.lattice_rig": (lambda c, s, m, p: c + s >= 1, "geometry deformed by a lattice of points",
+                             "pick the surfaces and curves to deform"),
+    "surfcore.object_to_plane": (lambda c, s, m, p: c + s + m >= 1, "the distance of objects to a plane",
+                                 "pick curves, surfaces or meshes (and a construction plane)"),
+    "surfcore.curve_curvature": (lambda c, s, m, p: c >= 1, "curvature combs on curves", "pick curves"),
+    "surfcore.mass_properties": (lambda c, s, m, p: c + s >= 1, "length, area, volume and centre of mass",
+                                 "pick curves or surfaces"),
+    "surfcore.dev_mesh_surface": (lambda c, s, m, p: m >= 1 and s >= 1, "the distance between a mesh and a surface",
+                                  "pick the mesh and the surface"),
+    "surfcore.nurbs_to_mesh": (lambda c, s, m, p: s >= 1, "meshes from surfaces", "pick surfaces"),
+}
+
+
+def _enough(op, context):
+    """PICKS' test on what is picked."""
+    c, s = picked_counts(context)
+    m = p = 0
+    for o in context.selected_objects:
+        if o.get("sc_display") or any(k in o for k in ("sc_surface", "sc_curve")):
+            continue
+        m += o.type in {'MESH', 'POINTCLOUD'}
+        p += o.get("sc_construction") == "POINT"
+    return PICKS[op][0](c, s, m, p)
+
+
 def picked_counts(context):
     from . import is_surface
     from .curves import is_sc_curve
@@ -195,6 +242,8 @@ def need_of(op):
     if op in ANY_TWO:
         what, pick = ANY_TWO[op]
         return (None, 2, True, what, pick)
+    if op in PICKS:
+        return (None, 1, False) + PICKS[op][1:]
     return None
 
 
@@ -205,6 +254,8 @@ def satisfied(op, context):
     n = need_of(op)
     if n is None:
         return True, True
+    if op in PICKS:
+        return _enough(op, context), False
     c, s = picked_counts(context)
     if op in EDGE_TOOLS:
         from .edges import picked
@@ -232,6 +283,9 @@ def prompt_text(label, op, context):
     if n is None:
         return label
     c, s = picked_counts(context)
+    if op in PICKS:
+        have = "Enter/Space: run" if _enough(op, context) else f"{len([o for o in context.selected_objects if not o.get('sc_display')])} picked"
+        return f"{label}: {n[3]}.   ► {n[4][0].upper() + n[4][1:]} ({have})   Esc: cancel"
     if n[0] is None:
         have = f"{c + s} picked"
     else:
