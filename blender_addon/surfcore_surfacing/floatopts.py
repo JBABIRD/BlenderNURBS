@@ -377,6 +377,9 @@ def accept_values(wm):
     radius points into Surface Fillet): take them as they are, without running the tool again."""
     op, _live = current(wm)
     _st["snap"] = (_key(op), _values(op)) if op is not None else None
+    w = find_window(wm)
+    if w is not None:
+        w.screen.areas[0].tag_redraw()
 
 
 def _redo(wm):
@@ -388,7 +391,9 @@ def _redo(wm):
     _st["redo"] = True
     try:
         with bpy.context.temp_override(window=win, area=area, region=region):
-            bpy.ops.ed.undo_redo()
+            # True: the tool run again gets its undo step (a call from Python pushes none, and the next change's
+            # redo or Ctrl+Z then went back past the tool)
+            bpy.ops.ed.undo_redo('EXEC_DEFAULT', True)
     except RuntimeError as e:
         print("Surfcore tool options:", str(e).splitlines()[-1])
     finally:

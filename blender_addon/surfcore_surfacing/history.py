@@ -222,6 +222,10 @@ class SURFCORE_OT_history_edit(bpy.types.Operator):
         if is_profile(ob):
             profile_start(ob.name)
             return {'FINISHED'}
+        from .meshman import has_manips, start_later as mesh_start
+        if has_manips(ob):                            # Surface From Mesh, Combine Surfaces
+            mesh_start(ob.name)
+            return {'FINISHED'}
         if not fill_options(context, ob, spec):
             self.report({'INFO'}, f"{ob.name}: {tool} history has no options to change; it follows its inputs")
             return {'CANCELLED'}

@@ -13,7 +13,11 @@ layout are Alias 2027.1's (alias_check/STITCH_SEAM_2027.md, read as CVs on flat 
   whose ends turn down into the surface on a parabola;
 - the surface under the strip is trimmed away (Trim Type Automatic).
 
-On a curved surface the section is built along the surface's normals and fitted with the same knots.
+On a curved surface French, Join and Baseball are built in the plane across the seam (curved_sections): the strip's
+edges lie at the chord distance W from the seam line, the base leaves both along the surface and passes the seam
+smoothly, the depth goes down the normal at the seam, the bulge up the normal at the strip's edge (Alias 2027.1, read
+on curved surfaces). Deck's fold stands on the normal at the seam, its outer part leaves the strip's edge along the
+surface with the surface's curvature (curved_deck).
 """
 
 import json
@@ -35,8 +39,8 @@ SEAM_TYPES = [("FRENCH", "French", "Both sides roll into the seam, with grooves 
               ("NONE", "None", "Stitches with no seam")]
 FLOWS = [("DEFAULT", "Default", "The end edges stay perpendicular to the curve on surface"),
          ("EXTEND", "Extend", "The end edges are extended to the surface's edges (Alias' default)"),
-         ("CONNECT", "Connect", "The end edges meet the surface's edges (built as Extend)"),
-         ("EDGE_ALIGN", "Edge Align", "The end edges follow the surface's edges (built as Extend)")]
+         ("CONNECT", "Connect", "The end edges lie on the surface's edges"),
+         ("EDGE_ALIGN", "Edge Align", "The end edges follow the surface's edges (as Connect)")]
 
 # The thread's section (Alias' CVs): across / Stitch Diameter, height / thread height; degree 5, 3 spans, open below
 THREAD_KV = [0.0] * 6 + [1 / 3, 2 / 3] + [1.0] * 6
@@ -75,15 +79,16 @@ def _basis(kn, p, ts):
 
 
 def _eval(C, kn, p, ts):
-    return _basis(tuple(map(float, kn)), p, tuple(map(float, ts))) @ C
+    return np.tensordot(_basis(tuple(map(float, kn)), p, tuple(map(float, ts))), C, 1)
 
 
 def _at_arc(C, kn, p, arcs):
-    """Parameters where the arc length from the start reaches the given values."""
+    """Parameters where the arc length from the start reaches the given values (C: CVs x dimensions, or CVs x
+    stations x dimensions: the stations' mean)."""
     t = np.linspace(0.0, 1.0, 4001)
-    Q = _eval(C, kn, p, t)
-    L = np.concatenate([[0.0], np.cumsum(np.hypot(*np.diff(Q, axis=0).T))])
-    return [float(np.interp(a, L, t)) for a in arcs]
+    Q = _eval(C, kn, p, t).reshape(len(t), -1, C.shape[-1])
+    L = np.concatenate([np.zeros((1, Q.shape[1])), np.cumsum(np.linalg.norm(np.diff(Q, axis=0), axis=2), axis=0)])
+    return [float(np.mean([np.interp(a, L[:, j], t) for j in range(Q.shape[1])])) for a in arcs]
 
 
 def _bump(C, i0, kn, p, um, depth):
@@ -167,37 +172,119 @@ def section(side):
     return 5, kn, C, um
 
 
-def section_samples(deg, kn, C, per_span=14):
-    """Points of the section for building it on a curved surface: (parameters, d, h)."""
-    ks = sorted(set(kn))
-    t = np.unique(np.concatenate([np.linspace(a, b, per_span) for a, b in zip(ks[:-1], ks[1:])]))
-    Q = _eval(C, kn, deg, t)
-    return t, Q[:, 0], Q[:, 1]
+def curved_sections(sc, SX, fr, side, sigma, half_gap, up):
+    """A French, Join or Baseball side's section at the stations fr on a curved surface, as Alias 2027.1 builds it in
+    the plane across the seam: (knots, CVs x stations x 3 from the strip's edge to the seam, the stitch line's
+    parameter). Flat surfaces give section(side). The base runs from the strip's edge (chord distance W from the seam
+    line, tangent to the surface) to the seam so that both sides together pass the seam line smoothly."""
+    D, B, W, G = side["depth"], side["bulge"], side["width"], side["groove_size"]
+    s = min(max(side["shape"], 0.1), 1.0)
+    C, T, N = fr[1], fr[2], fr[4]
+    if half_gap > 0.0:
+        C, N = _feet(sc, SX, C + sigma * half_gap * fr[3], N)
+        T = _unit(T - N * (T * N).sum(axis=1)[:, None])
+    Sd = sigma * np.cross(N, T)                          # away from the seam
+    b0, b1, Ne = {}, {}, {}
+    for g in (1.0, -1.0):
+        b0[g], Ne[g] = strip_edge(sc, SX, C, T, g * Sd, N, W)
+    reach = 0.8 * W * W / np.linalg.norm(b0[1.0] - b0[-1.0], axis=1)[:, None]
+    for g in b0:
+        tq = _unit(np.cross(T, Ne[g]))
+        tq *= np.where(((C - b0[g]) * tq).sum(axis=1) < 0.0, -1.0, 1.0)[:, None]
+        b1[g] = b0[g] + reach * tq
+    total = (32.0 * C - b0[1.0] - b0[-1.0] - 5.0 * (b1[1.0] + b1[-1.0])) / 10.0      # through the seam line ...
+    delta = (6.4 * W * Sd - (b0[1.0] - b0[-1.0]) - 3.0 * (b1[1.0] - b1[-1.0])) / 2.0   # ... along the surface
+    E = 0.5 * (total + delta)
+    corner = 0.5 * (1.5 * total - 0.5 * (b1[1.0] + b1[-1.0]))
+    n = up * N
+    P = corner - D * n
+    i0 = i1 = 0.0
+    if side["type"] == "BASEBALL":                       # as in section()
+        e = 0.2 * W
+        i0, i1 = e * D * D / (2.0 * (e * e + D * D)), -D * e * e / (2.0 * (e * e + D * D))
+    I = corner + i0 * Sd + i1 * n
+    k = 0.942105 - 0.421053 * s
+    Q = np.array([b0[1.0], b1[1.0], E, E + k * (I - E), P + k * (I - P), P])
+    kn = [0.0] * 6 + [1.0] * 6
+    cut = side["groove"] and G > 0.0
+    if B > 0.0:
+        nb = up * Ne[1.0]
+        for u in _at_arc(Q, kn, 5, [f * W for f in ((0.5, 0.75) if cut else (0.333, 0.667))]):
+            Q, kn = _insert(Q, kn, 5, u)
+        Q = Q.copy()
+        Q[3:5] += B * nb
+        rise = np.full(len(C), 0.5 * B)
+        if i0 > 0.0:                                     # Baseball: not above the tangent at the seam
+            x, z = ((Q[5] - corner) * Sd).sum(axis=1), ((Q[5] - corner) * n).sum(axis=1)
+            rise = np.clip(x * (i1 + D) / i0 - D - z, 0.0, rise)
+        Q[5] += rise[:, None] * nb
+    if not cut:
+        return kn, Q, _at_arc(Q, kn, 5, [max(W - side["offset"], 0.0)])[0]
+    ua, ub = _at_arc(Q, kn, 5, [0.5 * G, 1.5 * G])
+    Q, kn = _insert(Q, kn, 5, ua, 5)
+    Q, kn = _insert(Q, kn, 5, ub, 5)
+    for f in (1 / 3, 2 / 3):
+        Q, kn = _insert(Q, kn, 5, ua + f * (ub - ua))
+    um = 0.5 * (ua + ub)
+    m = section_normal(Q, kn, 5, um, T, n)
+    Q = Q.copy()
+    Q[8:10] -= 0.125 * side["diameter"] * m
+    return kn, Q, um
 
 
-def reference(side):
-    """The stitch line on the side's section: (d, h, (normal's d, h part))."""
-    deg, kn, C, um = side["section"]
-    e = 1e-5
-    (d, h), (ad, ah), (bd, bh) = _eval(C, kn, deg, [um, max(um - e, 0.0), min(um + e, 1.0)])
-    n = np.array([-(bh - ah), bd - ad])
-    n *= (1.0 if n[1] > 0 else -1.0) / np.linalg.norm(n)
-    return float(d), float(h), n
+def curved_deck(sc, SX, fr, side, sigma, up):
+    """Deck's section at the stations fr on a curved surface (as curved_sections, from the seam outwards): the first
+    four CVs stand on the normal at the seam, the last four follow the surface from the strip's edge at 1.5 x Seam
+    Offset per V, position to third derivative; a quarter of the fold's height on the fifth."""
+    O, G = side["offset"], side["groove_size"]
+    C, T, N = fr[1], fr[2], fr[4]
+    Sd, n = sigma * np.cross(N, T), up * N
+    flat = section(dict(side, groove=False))[2]
+    D, reach, top = side["depth"], -flat[1, 0], flat[2, 1]
+    arc = [strip_edge(sc, SX, C, T, Sd, N, O * (1.0 - 0.1 * i))[0] for i in range(5)]
+    d = np.linalg.norm(np.diff(arc, axis=0), axis=2).mean(axis=1)
+    x = np.concatenate([[0.0], np.cumsum(d)]) / (1.5 * O)
+    A = np.linalg.solve(np.vander(x, 5, increasing=True), np.array(arc).reshape(5, -1)).reshape(5, *C.shape)
+    r = [A[0], A[0] + A[1] / 7.0]
+    r.append(2 * r[1] - r[0] + A[2] / 21.0)
+    r.append(3 * r[2] - 3 * r[1] + r[0] + A[3] / 35.0)
+    Q = np.array([C - D * n, C - D * n - reach * Sd, C + top * n - reach * Sd, C + top * n,
+                  r[3] + 0.25 * top * n, r[2], r[1], r[0]])
+    kn = [0.0] * 8 + [1.0] * 8
+    ts = np.linspace(0.0, 1.0, 2001)
+    x = ((_eval(Q, kn, 7, ts) - C) * Sd).sum(axis=2).mean(axis=1)
+    i0 = int(np.argmin(x))                           # past the fold it grows
+    half = 0.50179 * G
+    ua, um, ub = (float(np.interp(v, x[i0:], ts[i0:])) for v in (O - G - half, O - G, O - G + half))
+    if side["groove"] and G > 0.0:
+        Q, kn = _insert(Q, kn, 7, ua, 7)
+        Q, kn = _insert(Q, kn, 7, ub, 7)
+        um = 0.5 * (ua + ub)
+        m = section_normal(Q, kn, 7, um, T, n)
+        Q = Q.copy()
+        Q[10:12] -= 0.25 * side["diameter"] * m
+    return kn, Q, um
 
 
-def across_fitter(deg, kv, t):
-    """Least squares fit of section points (at parameters t) by a curve with the knots kv, ends exact: fit(Y) ->
-    (CVs, deviation)."""
-    from .curveedit import basis_matrix
-    B = basis_matrix(kv, deg, t)
-    inner = np.linalg.pinv(B[:, 1:-1])
+def section_normal(Q, kn, deg, um, T, n):
+    """The normals of the sections Q (CVs x stations x 3) at um in the planes across T, on the side of n."""
+    a, b = _eval(Q, kn, deg, [max(um - 1e-5, 0.0), min(um + 1e-5, 1.0)])
+    m = _unit(np.cross(T, b - a))
+    return m * np.where((m * n).sum(axis=1) < 0.0, -1.0, 1.0)[:, None]
 
-    def fit(Y):
-        X = np.zeros((B.shape[1], Y.shape[1]))
-        X[0], X[-1] = Y[0], Y[-1]
-        X[1:-1] = inner @ (Y - np.outer(B[:, 0], Y[0]) - np.outer(B[:, -1], Y[-1]))
-        return X, float(np.linalg.norm(B @ X - Y, axis=1).max())
-    return fit
+
+def strip_edge(sc, SX, C, T, Sd, N, W):
+    """The points of SX in the planes across T at the distance W (straight) from the points C, on the side Sd, and
+    the surface's normals there."""
+    Q = C + W * Sd
+    for _ in range(12):
+        P, Nq = _feet(sc, SX, Q, N)
+        d = P - C
+        err = C + W * _unit(d - T * (d * T).sum(axis=1)[:, None]) - P
+        if float(np.abs(err).max()) < 1e-7 * W:
+            break
+        Q = Q + err
+    return P, Nq
 
 
 # --------------------------------------------------------------------------- stations along the curve
@@ -207,10 +294,13 @@ def _domain(S):
     return (ku[du], ku[len(ku) - du - 1]), (kv[dv], kv[len(kv) - dv - 1])
 
 
-def stations(sc, S, crv, flow0, flow1, rng=(0.0, 1.0), n=41, SX=None, pad=0.0):
+def stations(sc, S, crv, flow0, flow1, rng=(0.0, 1.0), n=41, SX=None, pad=0.0, width=0.0, sides=(1.0, -1.0)):
     """Frames along a curve on S (as tuboffset.frames_on_surface), over the Modify Range part of the curve,
     continued at an end to S's edge for Flow Extend (when that end lies inside S), and pad further at such an end
-    (the centres then lie on SX, S extended): (arc lengths, centres, tangents, sides n x t, normals)."""
+    (the centres then lie on SX, S extended). Alias: a curve that ends inside S goes on straight to S's edge; width:
+    Flow Extend goes on until the strip's corners, width off the curve on both sides (sides: 0 the curve itself),
+    have left S too, Default draws
+    the ends back until both corners lie in S: (arc lengths, centres, tangents, sides n x t, normals)."""
     P, T, sl = _sample_curve(sc, crv)
     L = float(sl[-1])
     (u0, u1), (v0, v1) = _domain(S)
@@ -221,17 +311,64 @@ def stations(sc, S, crv, flow0, flow1, rng=(0.0, 1.0), n=41, SX=None, pad=0.0):
         Nn.append(sc.surface_eval(S, [(cu, cv)])[1][0])
     Nn = np.array(Nn)
 
+    ends_inside = []
+    for q in (P[0], P[-1]):
+        cu, cv, _d = sc.surface_closest(S, tuple(map(float, q)))
+        a, b = (cu - u0) / (u1 - u0), (cv - v0) / (v1 - v0)
+        ends_inside.append(1e-3 < a < 1.0 - 1e-3 and 1e-3 < b < 1.0 - 1e-3)
+
     def at(s):
         if 0.0 <= s <= L:
             return [np.array([np.interp(s, sl, A[:, k]) for k in range(3)]) for A in (P, T, Nn)]
         end = 0 if s < 0.0 else 1
+        if ends_inside[end]:
+            return [P[-end] + T[-end] * (s - end * L), T[-end], Nn[-end]]
         return [_continue(sl, A, s, end)[0] for A in (P, T, Nn)]
 
     def inside(s):
         cu, cv, _d = sc.surface_closest(S, tuple(map(float, at(s)[0])))
         return u0 + tiny < cu < u1 - tiny and v0 + tiny < cv < v1 - tiny
 
-    def reach(s_end, sign):
+    def frame(s):
+        p, t, nn = at(float(s))
+        on = S if SX is None or 0.0 <= s <= L else SX
+        cu, cv, _d = sc.surface_closest(on, tuple(map(float, p)))
+        (q,), (nq,) = sc.surface_eval(on, [(cu, cv)])
+        nn = np.array(nq) if float(np.dot(nq, nn)) >= 0.0 else -np.array(nq)
+        nn /= np.linalg.norm(nn)
+        t = t - nn * float(t @ nn)
+        t /= np.linalg.norm(t)
+        return np.array(q), t, np.cross(nn, t), nn
+
+    def corners(s):
+        """How many of the strip's two corners at s lie inside S."""
+        c, t, sd, nn = (x[None] for x in frame(s))
+        n_in = 0
+        for g in sides:
+            p = strip_edge(sc, SX, c, t, g * sd, nn, width)[0][0] if g else c[0]
+            cu, cv, _d = sc.surface_closest(S, tuple(map(float, p)))
+            e = 1e-6
+            n_in += u0 + e * (u1 - u0) < cu < u1 - e * (u1 - u0) and v0 + e * (v1 - v0) < cv < v1 - e * (v1 - v0)
+        return n_in
+
+    def corners_inside(s):
+        return corners(s) > 0
+
+    def drawn_back(s_end, sign):
+        """How far inwards from s_end both corners lie in S (0 when nothing changes within half the curve)."""
+        if corners(s_end + sign * 1e-4 * L) == 2:
+            return 0.0
+        step = L / 40.0
+        for k in range(1, 21):
+            if corners(s_end + sign * k * step) == 2:
+                lo, hi = (k - 1) * step, k * step
+                for _ in range(40):
+                    mid = 0.5 * (lo + hi)
+                    lo, hi = (lo, mid) if corners(s_end + sign * mid) == 2 else (mid, hi)
+                return hi
+        return 0.0
+
+    def reach(s_end, sign, inside=inside):
         """How far the curve continues from s_end (sign -1: before the start) until it leaves S."""
         step = L / 40.0
         if not inside(s_end + sign * 1e-4 * L):
@@ -250,21 +387,25 @@ def stations(sc, S, crv, flow0, flow1, rng=(0.0, 1.0), n=41, SX=None, pad=0.0):
     if b - a <= 1e-9 * (1.0 + L):
         raise ValueError("the range along the curve is empty")
     if a <= 0.0 and flow0 != "DEFAULT":
-        a -= reach(0.0, -1.0) + pad
+        e = reach(0.0, -1.0)
+        if flow0 == "EXTEND" and width > 0.0 and SX is not None:
+            e += reach(-e, -1.0, corners_inside)
+        a -= e + pad
     if b >= L and flow1 != "DEFAULT":
-        b += reach(L, 1.0) + pad
+        e = reach(L, 1.0)
+        if flow1 == "EXTEND" and width > 0.0 and SX is not None:
+            e += reach(L + e, 1.0, corners_inside)
+        b += e + pad
+    if width > 0.0 and SX is not None:
+        if a <= 0.0 and flow0 == "DEFAULT":
+            a += drawn_back(a, 1.0)
+        if b >= L and flow1 == "DEFAULT":
+            b -= drawn_back(b, -1.0)
     ss = np.linspace(a, b, n)
     C, Tt, Sd, NN = [], [], [], []
     for s in ss:
-        p, t, nn = at(float(s))
-        on = S if SX is None or 0.0 <= s <= L else SX
-        cu, cv, _d = sc.surface_closest(on, tuple(map(float, p)))
-        (q,), (nq,) = sc.surface_eval(on, [(cu, cv)])
-        nn = np.array(nq) if float(np.dot(nq, nn)) >= 0.0 else -np.array(nq)
-        nn /= np.linalg.norm(nn)
-        t = t - nn * float(t @ nn)
-        t /= np.linalg.norm(t)
-        C.append(np.array(q)), Tt.append(t), Sd.append(np.cross(nn, t)), NN.append(nn)
+        for lst, x in zip((C, Tt, Sd, NN), frame(s)):
+            lst.append(x)
     return ss, np.array(C), np.array(Tt), np.array(Sd), np.array(NN)
 
 
@@ -274,12 +415,12 @@ def _inside_domain(S, uv):
     return u0 + e < uv[0] < u1 - e and v0 + e < uv[1] < v1 - e
 
 
-def strip_line(sc, S, fr, off):
-    """The strip's edge at signed distance off from the seam line, as a uv polyline on S: the stations whose
-    point lies in S, with the crossing of S's edge (the clamped closest point) at both ends. (uv, points)"""
+def strip_line(sc, S, pts):
+    """The strip's edge (its points at the stations) as a uv polyline on S: the stations whose point lies in S, with
+    the crossing of S's edge (the clamped closest point) at both ends. (uv, points)"""
     rows = []
-    for c, sd in zip(fr[1], fr[3]):
-        cu, cv, _d = sc.surface_closest(S, tuple(map(float, c + off * sd)))
+    for p in pts:
+        cu, cv, _d = sc.surface_closest(S, tuple(map(float, p)))
         rows.append(((cu, cv), _inside_domain(S, (cu, cv))))
     ins = [i for i, (_uv, f) in enumerate(rows) if f]
     if not ins:
@@ -324,34 +465,60 @@ def _unit(A):
 
 # --------------------------------------------------------------------------- seam surfaces
 
-def seam_surface(sc, SX, fr, side, sigma, half_gap, up, tol):
+def meet_edges(sc, S, fr, ku, Q, ends, tol, across):
+    """Flow Connect / Edge Align: the seam surface's ends (ends: start, end) moved onto S's edges: every CV row along
+    the seam cut or continued where it leaves S. fit_along's result."""
+    from .curveedit import basis_matrix
+    (u0, u1), (v0, v1) = _domain(S)
+    ss = np.linspace(0.0, 1.0, len(fr[0]))
+    eu, ev = 1e-7 * (u1 - u0), 1e-7 * (v1 - v0)
+
+    def inside(j, t):
+        p = basis_matrix(list(ku), 5, np.array([t]))[0] @ Q[:, j]
+        cu, cv, _d = sc.surface_closest(S, tuple(map(float, p)))
+        return u0 + eu < cu < u1 - eu and v0 + ev < cv < v1 - ev
+    tracks = np.zeros((len(ss), Q.shape[1], 3))
+    for j in range(Q.shape[1]):
+        lim = [0.0, 1.0]
+        for end in (0, 1):
+            if not ends[end]:
+                continue
+            x = [abs(end - k / 40.0) for k in range(21)]
+            k = next((k for k in range(21) if inside(j, x[k])), 0)
+            if k:
+                out, ins = x[k - 1], x[k]
+                for _ in range(30):
+                    mid = 0.5 * (out + ins)
+                    out, ins = (out, mid) if inside(j, mid) else (mid, ins)
+                lim[end] = ins
+        tracks[:, j] = basis_matrix(list(ku), 5, lim[0] + (lim[1] - lim[0]) * ss) @ Q[:, j]
+    return fit_along(fr, tracks, tol, across=across)
+
+
+def seam_surface(sc, SX, fr, side, sigma, half_gap, up, tol, S=None, meet=(False, False)):
     """One seam side as a surface: U along the seam, V across as Alias (section). sigma +1: the side n x t; up -1:
-    Flip Surface Side. (surface, spans along, deviation)"""
-    deg, kv, CV, _um = side["section"]
-    t, dd, hh = section_samples(deg, kv, CV)
-    fit = across_fitter(deg, kv, t)
-    lo, hi = float(min(dd.min(), 0.0)), float(dd.max())
-    dc = np.linspace(lo, hi, 25)                         # projected; the samples between take their uv from these
-    rows, dev_x = [], 0.0
-    for c, sd, nn in zip(fr[1], fr[3], fr[4]):
-        cl = sc.face_closest_many(SX, [], [tuple(map(float, c + sigma * (half_gap + d) * sd)) for d in dc])
-        uv = [(float(np.interp(d, dc, [r[0] for r in cl])), float(np.interp(d, dc, [r[1] for r in cl]))) for d in dd]
-        P, N = (np.array(a) for a in sc.surface_eval(SX, uv))
-        N /= np.linalg.norm(N, axis=1)[:, None]
-        N[(N @ nn) < 0.0] *= -1.0
-        X, e = fit(P + (up * hh)[:, None] * N)
-        rows.append(X)
-        dev_x = max(dev_x, e)
-    ku, Q, spans, dev = fit_along(fr, np.array(rows), tol)
+    Flip Surface Side. meet: start / end on S's edges (Connect, Edge Align). (surface, spans along, deviation)"""
+    if side["type"] == "DECK":
+        deg, (kv, Q, um) = 7, curved_deck(sc, SX, fr, side, sigma, up)
+    else:
+        deg, (kv, Q, um) = 5, curved_sections(sc, SX, fr, side, sigma, half_gap, up)
+    side["line"] = (fr[0], _eval(Q, kv, deg, [um])[0], section_normal(Q, kv, deg, um, fr[2], up * fr[4]))
+    ku, Q, spans, dev = fit_along(fr, Q.transpose(1, 0, 2), tol, across=(deg, kv))
+    if any(meet):
+        ku, Q, spans, dev = meet_edges(sc, S, fr, ku, Q, meet, tol, (deg, kv))
+    return _oriented(sc, deg, ku, kv, Q, um, fr, up), spans, dev
+
+
+def _oriented(sc, deg, ku, kv, Q, um, fr, up):
+    """The seam surface of the CVs Q (along x across x 3), its normals along the surface's (as the bulge)."""
     nu, nv = Q.shape[0], Q.shape[1]
     surf = (5, deg, list(ku), list(kv), nu, nv, [tuple(map(float, q)) for q in Q.reshape(-1, 3)], None)
-    um = side["section"][3]
     nrm = np.array(sc.surface_eval(surf, [(0.5, um)])[1][0])
-    if float(nrm @ fr[4][len(fr[4]) // 2]) * up < 0.0:        # normals along the surface's (as the bulge)
+    if float(nrm @ fr[4][len(fr[4]) // 2]) * up < 0.0:
         Q = Q[::-1]
         ku = [ku[0] + ku[-1] - x for x in reversed(ku)]
         surf = (5, deg, list(ku), list(kv), nu, nv, [tuple(map(float, q)) for q in Q.reshape(-1, 3)], None)
-    return surf, spans, max(dev, dev_x)
+    return surf
 
 
 # --------------------------------------------------------------------------- stitches
@@ -689,25 +856,42 @@ def compute(sc, crv, S, spec):
     L0 = float(_sample_curve(sc, crv, 41)[2][-1])
     SX = _extended(sc, S, 4.0 * (W + g2) + 0.2 * L0)
     rng = (spec["range_start"], spec["range_end"]) if spec["modify_range"] else (0.0, 1.0)
-    fr = stations(sc, S, crv, spec["flow_start"], spec["flow_end"], rng, SX=SX)
+    corner_sides = (1.0, -1.0)
+    if st == "DECK":                                     # the strip lies on one side only
+        corner_sides = (0.0, next(sig for sig, side in sides.items() if side))
+    flows = (spec["flow_start"], spec["flow_end"])
+    meet = [f not in ("DEFAULT", "EXTEND") for f in flows]
+    fr = stations(sc, S, crv, flows[0], flows[1], rng, SX=SX, width=W + g2,
+                  sides=corner_sides)
+    if any(meet):                                        # the seams run past S's edges first
+        fr_seam = stations(sc, S, crv, *("EXTEND" if m else f for f, m in zip(flows, meet)), rng, SX=SX,
+                           width=W + g2, sides=corner_sides)
+    else:
+        fr_seam = fr
     ss = fr[0]
     length = float(ss[-1] - ss[0])
     fr_lines = stations(sc, S, crv, spec["flow_start"], spec["flow_end"], rng, n=81, SX=SX, pad=2.0 * (W + g2))
+
+    def edge_points(sig, off):
+        if off <= 0.0:
+            return fr_lines[1]
+        c = _feet(sc, SX, fr_lines[1] + sig * g2 * fr_lines[3], fr_lines[4])[0] if g2 > 0.0 else fr_lines[1]
+        return strip_edge(sc, SX, c, fr_lines[2], sig * fr_lines[3], fr_lines[4], off)[0]
     up = -1.0 if spec["flip_surface_side"] else 1.0
     tol = spec["tol"]
     out = {"seams": [], "stitches": {}, "lines": {}, "notes": [], "centre": None}
     for sig, side in sides.items():
         if side is None:
             continue
-        surf, _spans, dev = seam_surface(sc, SX, fr, side, sig, g2, up, tol)
+        surf, _spans, dev = seam_surface(sc, SX, fr_seam, side, sig, g2, up, tol, S, meet)
         out["seams"].append((sig, surf))
         if dev > 10.0 * tol:
             out["notes"].append(f"seam {'A' if sig > 0 else 'B'}: deviation {dev:.3g}")
-        uv, pts = strip_line(sc, S, fr_lines, sig * (g2 + side["width"]))
+        uv, pts = strip_line(sc, S, edge_points(sig, side["width"]))
         if len(uv) >= 2:
             out["lines"][sig] = (uv, pts)
         if st == "DECK":                                 # Alias trims the strip of this side only, up to the seam
-            uv, pts = strip_line(sc, S, fr_lines, 0.0)
+            uv, pts = strip_line(sc, S, edge_points(sig, 0.0))
             if len(uv) >= 2:
                 out["lines"][-sig] = (uv, pts)
             m = len(fr[0]) // 2
@@ -728,12 +912,24 @@ def compute(sc, crv, S, spec):
         if flip:
             centres = [length - x for x in centres]
     else:
-        centres = stitch_positions(length, Ls + spec["stitch_spacing"] + Dm)
-    jit = np.random.default_rng(1).uniform(-1.0, 1.0, len(centres)) if spec["add_jitter"] else np.zeros(len(centres))
+        centres = []
     ups = {}
     for sig in rows:
         made, ups[sig] = [], []
         side = sides.get(sig)
+        if st != "BASEBALL":                             # Alias: spaced along each side's own stitch line
+            if side:
+                sl, Xl = side["line"][0], side["line"][1]
+            else:
+                sl, Xl = ss, strip_edge(sc, SX, fr[1], fr[2], sig * fr[3], fr[4], spec["seam_offset"])[0]
+            arc = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(Xl, axis=0), axis=1))])
+            Tl = _unit(np.gradient(Xl, sl, axis=0, edge_order=2))
+            a0, a1 = np.interp([ss[0], ss[-1]], sl, arc)
+            centres = [float(np.interp(a0 + x, arc, sl)) - ss[0]
+                       for x in stitch_positions(float(a1 - a0), Ls + spec["stitch_spacing"] + Dm)]
+        jit = np.zeros(len(centres))
+        if spec["add_jitter"]:
+            jit = np.random.default_rng(1).uniform(-1.0, 1.0, len(centres))
         for i, s0 in enumerate(centres):
             turn = math.radians(spec["stitch_jitter"] * jit[i])
             if st == "BASEBALL":
@@ -741,12 +937,18 @@ def compute(sc, crv, S, spec):
                 made.append(T)
                 ups[sig].append(up * fr[4][len(fr[4]) // 2])
                 continue
-            c, t, sd, nn = _frame_at(fr, ss[0] + s0)
-            ref = reference(side) if side else (spec["seam_offset"], 0.0, np.array([0.0, 1.0]))
-            made.append(stitch_surface(sc, SX, (c, t, sig * sd, nn, g2), ref, sspec,
-                                       math.radians(spec["stitch_angle"]) + turn))
-            _p, nq = _foot(sc, SX, c + sig * (g2 + ref[0]) * sd, nn)
-            ups[sig].append(up * np.asarray(nq, dtype=float))
+            x, t = (np.array([np.interp(ss[0] + s0, sl, A[:, k]) for k in range(3)]) for A in (Xl, Tl))
+            c, nn = _foot(sc, SX, x, _frame_at(fr, ss[0] + s0)[3])
+            t = _unit(t - nn * float(t @ nn))
+            sd, ref = np.cross(nn, t), (0.0, 0.0, np.array([0.0, 1.0]))
+            if side:                                     # the stitch line on the built sections: height and normal
+                m = np.array([np.interp(ss[0] + s0, sl, side["line"][2][:, k]) for k in range(3)])
+                n2 = np.array([float(m @ sd) * sig, float(m @ nn) * up])
+                ref = (0.0, float((x - c) @ nn) * up, n2 / np.linalg.norm(n2))
+            angle = math.radians(spec["stitch_angle"]) + turn
+            made.append(stitch_surface(sc, SX, (c, t, sig * sd, nn, 0.0), ref, sspec,
+                                       -angle if st == "DECK" else angle))      # Alias: Deck's lean the other way
+            ups[sig].append(up * np.asarray(nn, dtype=float))
         out["stitches"][sig] = made
     trim_st, trim_se = spec.get("trim_stitch", True), spec.get("trim_seam", False)
     seam_of = dict(out["seams"])

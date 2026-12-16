@@ -124,5 +124,58 @@ W the strip's width. Exact unless noted.
 Surfcore v0.417.0 builds sections and rows from these rules: section CVs within 0.0004 mm of Alias' (French, Join, Baseball,
 Deck; D 2, B 2, G 3 with O 12, O 6, s 0.5), stitches within 0.05 .. 0.15 mm (Tautness 0, 0.5, 1; L 5; Dm 0.5, 2; angle 5), Baseball's
 within 0.25 mm (mean 0.06: the path over the bulge follows the section's offset here, Alias cuts the corner at the seam
-differently). With Quick Stitch off 20 rows instead of 36. Flip Stitch (measured 2026-12-16) turns Baseball's V the other way along the seam, as built. Not measured: curved surfaces and seams, Stitch
-Jitter, Flow Default / Connect / Edge Align, the stitch line without a groove.
+differently). With Quick Stitch off 20 rows instead of 36. Flip Stitch (measured 2026-12-16) turns Baseball's V the other way along the seam, as built. Not measured here: Stitch
+Jitter, the stitch line without a groove. Curved surfaces and seams and the Flow options: next section.
+
+# Alias 2027.1 (2026-12-16): curved surfaces and curved seams
+
+Twelve bicubic surfaces of 80 x 100 mm (flat, bent along the seam, bent across it, doubly curved), straight and curved
+seams, built through the window; surfaces, seams and all CVs read over the API are in `stitch_seam_2027.json`. W, O, D, B, G,
+Dm as above. c = a point of the seam line, n = the surface's normal there, T = the seam's tangent.
+
+- **Plane**: every section lies in the plane across the seam at c (within the accuracy of Alias' fit along the seam).
+- **Strip's edges**: the surface's points in that plane at the straight distance W from c (0.0000 mm on the surface bent
+  across), not along the surface and not along the normal of c.
+- **Base (French, Join, Baseball)**: 6 CVs per side as on a flat plate, but b0 = the edge, b1 = b0 + 0.8 W^2 / |b0A - b0B|
+  along the surface's tangent at the edge, and E so that the curve through both sides' b0, b1, E passes c with the speed 2 W
+  along the surface. The corner I is the middle of both sides' 1.5 E - 0.5 b1; the seam's bottom P = I - D n. (So the bottom
+  is not D under the surface: on a surface bent 18 mm over 80 mm it is 0.67 under it.) Then k as before.
+- **Bulge**: along the normal at the strip's edge, not at the seam. **Groove**: along the section's own normal. **Knots**: at
+  the same arc lengths as on a flat plate.
+- **Deck**: the first four CVs stand on n and the side direction at c exactly as on the flat plate; the last four follow the
+  surface inwards from the strip's edge (1.5 O per V, position to third derivative), + T / 4 on the fifth. Flow: the strip's
+  ends are judged on its own side only.
+- **Seam Gap** (2, Join): the edges at W + Gap / 2 from c, the bottoms Gap / 2 to either side.
+- **Flow Extend**: the strip goes on until its last corner has reached the surface's edge, the ends square to the seam.
+  **Default**: the ends are drawn back until both corners lie on the surface. **Connect** and **Edge align** gave the same
+  surfaces here: all of the end lies on the surface's edge. A seam that ends inside the surface is continued straight up to
+  the edge; the last part outside the surface is bent in Alias (up to 2.6 mm sideways), not copied.
+- **Along the seam**: degree 5. Spans: 1 (straight or plain bent), 2 (curved seam, flat), 5 and 9 (doubly curved, Join and
+  French), 15 (seam ending inside). Alias' fit is loose: on the flat plate with the curved seam its strip is 9.89 .. 10.10 wide
+  instead of 10. Alias' way to choose these knots was not found.
+- **Stitches**: pitch, number and centring count along each side's own stitch line (doubly curved: 114.6 and 115.9 mm long,
+  9 stitches each; Alias' side B lacks the first one, the other eight sit at the places of nine). Deck turns Stitch Angle the
+  other way round than French.
+
+Surfcore builds from these rules. Distance between Alias' seam surfaces and Surfcore's, both ways, the
+larger one (41 x 60 points each, mm; the large values before are mostly strips ending in other places):
+
+| surface, seam | type | before max / rms | now max / rms |
+|---|---|---|---|
+| 1: bent along the seam, straight | Join | 0.030 / 0.009 | 0.030 / 0.009 |
+| 2: bent across, straight | Join | 0.327 / 0.137 | 0.005 / 0.002 |
+| 3: doubly curved, curved seam | French | 7.26 / 1.48 | 0.237 / 0.034 |
+| 4: flat, curved seam | Join | 5.74 / 1.12 | 0.105 / 0.032 |
+| 5: flat, curved seam, Default | Join | 4.16 / 0.78 | 0.100 / 0.034 |
+| 6: flat, curved seam, Connect | Join | 4.30 / 0.30 | 0.133 / 0.033 |
+| 8: flat, seam ending inside | French | 15.3 / 3.39 | 2.65 / 0.365 (middle half 0.048) |
+| 9: bent across, Seam Gap 2 | Join | 0.317 / 0.131 | 0.021 / 0.009 |
+| 10: bent across | Baseball | 0.154 / 0.052 | 0.004 / 0.003 |
+| 11: bent across | Deck | 0.102 / 0.029 | 0.003 / 0.001 |
+| 12: bent across, curved seam | Deck | 5.14 / 0.83 | 0.045 / 0.009 |
+
+The rest is mostly Alias' loose fit along the seam; the sections themselves agree within 0.005 mm where the seam is straight.
+Stitches (CV rows of four shells): rms 0.06 .. 0.10 mm, as on the flat plate. Surfcore's span counts along differ (fewest
+spans within the position tolerance). Seam Gap on the bent surface: 0.02 mm (Alias' base there is not exactly this one).
+Not compared: Baseball's stitches on curved surfaces, None on curved surfaces, Trim Type other than Automatic, Add Primary,
+Stitch Jitter, Flip Surface Side on curved surfaces, Connect / Edge Align with surface edges that are not straight.

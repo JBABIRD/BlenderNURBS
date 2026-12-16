@@ -43,7 +43,8 @@ def option_values(op):
     for p in op.properties.bl_rna.properties:
         n = p.identifier
         if n in _SKIP or p.is_hidden or p.is_readonly or p.type in {'POINTER', 'COLLECTION'} \
-                or (p.is_skip_save and n not in lengths):     # lengths are SKIP_SAVE (units.real_lengths)
+                or (p.is_skip_save and n not in lengths      # lengths are SKIP_SAVE (units.real_lengths)
+                    and n not in getattr(type(op), "META_KEEP", ())):      # start anew, yet belong to the result
             continue
         v = getattr(op, n)
         if p.type == 'ENUM' and p.is_enum_flag:

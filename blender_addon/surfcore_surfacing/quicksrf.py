@@ -10,6 +10,7 @@ asked degrees, one span, untrimmed, over an area of a mesh.
 - Smooth: the CVs traded against their second differences (Alias' Smooth Factor).
 
 Corners: Surfcore takes the four sharpest corners of the border; Alias' lie on them or up to three vertices beside.
+The in-canvas manipulators (meshman.py) give other corners (place_corners) or turn the Theoretical plane (plane_frame).
 """
 import numpy as np
 
@@ -38,7 +39,8 @@ class Area:
             raise ValueError("the area has no clear side (a closed mesh?): select a part of it")
         self.loops = sorted((np.array(lp) for lp in loops), key=lambda lp: -self._length(lp))
         self.c = self.V.mean(axis=0)
-        self.frame(_unit(n))
+        self.n0 = _unit(n)                               # the area's own side, whatever plane it is seen in
+        self.frame(self.n0)
         self.bvh = BVHTree.FromPolygons([tuple(v - self.c) for v in self.V], [tuple(map(int, t)) for t in self.T])
         self.size = float(np.linalg.norm(np.ptp(self.V, axis=0)))
 
@@ -80,17 +82,58 @@ class Area:
         return out + self.c
 
 
+def _border(area):
+    """The plan points of the area's outer border, which is turned counterclockwise."""
+    if not area.loops:
+        raise ValueError("the area has no border")
+    Q = area.plan(area.V[area.loops[0]])
+    if 0.5 * np.sum(Q[:, 0] * np.roll(Q[:, 1], -1) - np.roll(Q[:, 0], -1) * Q[:, 1]) < 0:
+        area.loops[0] = area.loops[0][::-1]
+        Q = Q[::-1]
+    return Q
+
+
+def border_at(area, p):
+    """(place, point) of the outer border nearest the point p; place 2.5: half way from its vertex 2 to 3."""
+    A = area.V[area.loops[0]]
+    D = np.roll(A, -1, axis=0) - A
+    t = np.clip(((p - A) * D).sum(axis=1) / np.maximum((D * D).sum(axis=1), 1e-300), 0.0, 1.0)
+    t = np.where(t < 1e-9, 0.0, np.where(t > 1 - 1e-9, 1.0, t))
+    X = A + t[:, None] * D
+    i = int(np.argmin(((X - p) ** 2).sum(axis=1)))
+    return float((i + t[i]) % len(A)), X[i]
+
+
+def place_corners(area, P, mode):
+    """Four given corners (points near the area, in the order of `corners`) put on the area: (points, places on the
+    border or None). Simple surface: anywhere on the mesh, the four a convex figure seen along the normal; Match mesh
+    boundaries: on the border, in their order along it. ValueError otherwise."""
+    from mathutils import Vector
+    P = np.array(P, dtype=float).reshape(4, 3)
+    _border(area)
+    if mode == "MATCH":
+        at = [border_at(area, p) for p in P]
+        n, q = len(area.loops[0]), [a[0] for a in at]
+        steps = [(q[(k + 1) % 4] - q[k]) % n for k in range(4)]
+        if min(steps) < 1e-9 or abs(sum(steps) - n) > 1e-6:
+            raise ValueError("the corners must keep their order along the border")
+        return np.array([a[1] for a in at]), q
+    for k in range(4):
+        x = np.asarray(area.bvh.find_nearest(Vector(P[k] - area.c))[0], dtype=float) + area.c
+        if np.linalg.norm(x - P[k]) > 1e-6 * area.size:  # (single precision: a point on the mesh stays itself)
+            P[k] = x
+    Q = area.plan(P)
+    A, B = Q - np.roll(Q, 1, axis=0), np.roll(Q, -1, axis=0) - Q
+    if (A[:, 0] * B[:, 1] - A[:, 1] * B[:, 0]).min() < 1e-6 * area.size ** 2:
+        raise ValueError("the four corners must make a convex figure")
+    return P, None
+
+
 def corners(area):
     """Four corners of the area's outer border (positions in loops[0], counterclockwise, from the lower left one):
     its sharpest convex corners; three: the middle of the longest side added; a smooth border: the points on the
     diagonals."""
-    if not area.loops:
-        raise ValueError("the area has no border")
-    lp = area.loops[0]
-    Q = area.plan(area.V[lp])
-    if 0.5 * np.sum(Q[:, 0] * np.roll(Q[:, 1], -1) - np.roll(Q[:, 0], -1) * Q[:, 1]) < 0:
-        lp = area.loops[0] = lp[::-1]
-        Q = area.plan(area.V[lp])
+    Q = _border(area)
     n = len(Q)
     if n < 4:
         raise ValueError("the area's border has less than four points")
@@ -144,23 +187,32 @@ def _fit_edge(P, deg):
     return X
 
 
-def patch(area, du, dv, mode="SIMPLE", cs=None, m=33):
-    """Simple surface / Match mesh boundaries: the CVs (du + 1, dv + 1, 3). cs: the corners (positions in
-    loops[0])."""
-    cs = cs or corners(area)
+def patch_edges(area, mode="SIMPLE", cs=None, pts=None, m=33):
+    """The patch's four edges, m points each, round the patch from corner to corner. cs: the corners (positions in
+    loops[0]); pts: given corner points instead (place_corners)."""
+    if pts is None:
+        cs = cs or corners(area)
+        P = area.V[area.loops[0][cs]]
+    else:
+        P, cs = place_corners(area, pts, mode)
     lp = area.loops[0]
     edges = []
     for k in range(4):
-        i, j = cs[k], cs[(k + 1) % 4]
+        A, B = P[k], P[(k + 1) % 4]
         if mode == "MATCH":
-            E = _even(area.V[np.r_[lp[i:], lp[:j + 1]] if j <= i else lp[i:j + 1]], m)
+            i, n = cs[k], len(lp)
+            along = np.arange(int(np.floor(i)) + 1, int(np.ceil(i + (cs[(k + 1) % 4] - i) % n)))
+            E = np.concatenate([A[None], area.V[lp[along % n]], B[None]])
         else:
-            A, B = area.V[lp[i]], area.V[lp[j]]
-            q = np.linspace(area.plan(A), area.plan(B), 4 * m)
-            E = area.on(q)
+            E = area.on(np.linspace(area.plan(A), area.plan(B), 4 * m))
             E[0], E[-1] = A, B
-            E = _even(E, m)
-        edges.append(E)
+        edges.append(_even(E, m))
+    return edges
+
+
+def patch(area, du, dv, mode="SIMPLE", cs=None, m=33, pts=None):
+    """Simple surface / Match mesh boundaries: the CVs (du + 1, dv + 1, 3). cs / pts: the corners (patch_edges)."""
+    edges = patch_edges(area, mode, cs, pts, m)
     E = {"v0": edges[0], "u1": edges[1], "v1": edges[2][::-1], "u0": edges[3][::-1]}
     t = np.linspace(0.0, 1.0, m)
     U, W = t[:, None, None], t[None, :, None]
@@ -178,11 +230,39 @@ def patch(area, du, dv, mode="SIMPLE", cs=None, m=33):
     return X
 
 
-def theoretical(area, du, dv):
-    """Theoretical surface: CVs evenly spaced over the bounding rectangle in the world plane nearest to the area,
-    MARGIN larger, their heights fitted to the area's points."""
-    k = int(np.argmax(np.abs(area.n)))
-    area.frame(np.eye(3)[k] * np.sign(area.n[k]))
+def turn_matrix(turn):
+    """(Turn, Tilt U, Tilt V) in degrees -> the plane's axes U, V, normal (columns) in the unturned plane's axes: first
+    turned about the normal, then U's arrow lifted by Tilt U, then V's by Tilt V."""
+    (cz, cy, cx), (sz, sy, sx) = np.cos(np.radians(turn)), np.sin(np.radians(turn))
+    return (np.array([[cz, -sz, 0], [sz, cz, 0], [0, 0, 1.0]]) @ np.array([[cy, 0, -sy], [0, 1.0, 0], [sy, 0, cy]])
+            @ np.array([[1.0, 0, 0], [0, cx, -sx], [0, sx, cx]]))
+
+
+def turn_angles(R):
+    """The inverse of turn_matrix."""
+    return tuple(float(x) for x in np.degrees([np.arctan2(R[1, 0], R[0, 0]), np.arcsin(np.clip(R[2, 0], -1, 1)),
+                                               np.arctan2(R[2, 1], R[2, 2])]))
+
+
+def plane_frame(area, turn=None):
+    """Give the area the Theoretical plane: the world plane nearest to it, turned by turn (turn_matrix). Returns the
+    unturned axes (columns). ValueError when the area would stand on edge in it."""
+    k = int(np.argmax(np.abs(area.n0)))
+    area.frame(np.eye(3)[k] * np.sign(area.n0[k]))
+    F = np.stack([area.a, area.b, area.n], axis=1)
+    if turn is not None and any(turn):
+        G = F @ turn_matrix(turn)
+        if float(G[:, 2] @ area.n0) < 0.17:
+            area.frame(area.n0)
+            raise ValueError("the plane would stand on edge to the area")
+        area.a, area.b, area.n = G[:, 0], G[:, 1], G[:, 2]
+    return F
+
+
+def theoretical(area, du, dv, turn=None):
+    """Theoretical surface: CVs evenly spaced over the bounding rectangle in the world plane nearest to the area
+    (turned by turn: plane_frame), MARGIN larger, their heights fitted to the area's points."""
+    plane_frame(area, turn)
     P = np.concatenate([area.V, area.V[area.T].mean(axis=1)])
     Q = area.plan(P)
     lo, hi = Q.min(axis=0), Q.max(axis=0)

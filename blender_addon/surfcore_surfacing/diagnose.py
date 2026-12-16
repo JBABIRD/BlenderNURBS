@@ -280,8 +280,9 @@ _AXES = np.array([(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)])
 
 
 def _search(f, x, fx, lo, hi, dirs, step, slide):
-    hit = False
-    while step.max() > (1e-9 if slide else 1e-10):
+    hit, rounds = False, 0
+    while step.max() > (1e-9 if slide else 1e-10) and rounds < 500:     # touching shapes: it would creep on for minutes
+        rounds += 1
         moved = False
         for dv in dirs:
             y = np.minimum(np.maximum(x + step * dv, lo), hi)

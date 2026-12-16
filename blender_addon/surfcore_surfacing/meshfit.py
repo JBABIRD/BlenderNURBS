@@ -180,17 +180,33 @@ def _runs(ids):
     return [int(x) for run in np.split(ids, cut) for x in (run[0], len(run))]
 
 
-def srfmesh_build(spec, _surfs=None):
-    """Surface From Mesh (Alias' creation modes, quicksrf.py): (surface, note); also its history's rebuild."""
-    from . import quicksrf
+def srfmesh_area(spec):
+    """(the mesh object, its quicksrf.Area) of a Surface From Mesh history spec."""
     ob = bpy.data.objects.get(spec["meshes"][0])
     if ob is None:
         raise ValueError("Surface From Mesh: the mesh is missing")
     runs = spec.get("faces")
     faces = None if runs is None else np.concatenate([np.arange(a, a + n) for a, n in zip(runs[::2], runs[1::2])])
-    area = _area(ob, faces)
+    return ob, _area(ob, faces)
+
+
+def srfmesh_corners(spec, ob):
+    """The corners dragged in the view (kept in the mesh's own coordinates, so they follow it), or None."""
+    if not spec.get("corners"):
+        return None
+    M = np.array(ob.matrix_world)
+    return np.array(spec["corners"], dtype=float) @ M[:3, :3].T + M[:3, 3]
+
+
+def srfmesh_build(spec, _surfs=None):
+    """Surface From Mesh (Alias' creation modes, quicksrf.py): (surface, note); also its history's rebuild."""
+    from . import quicksrf
+    ob, area = srfmesh_area(spec)
     (du, dv), mode = spec["degrees"], spec["mode"]
-    X = quicksrf.theoretical(area, du, dv) if mode == "THEORETICAL" else quicksrf.patch(area, du, dv, mode)
+    if mode == "THEORETICAL":
+        X = quicksrf.theoretical(area, du, dv, spec.get("turn"))
+    else:
+        X = quicksrf.patch(area, du, dv, mode, pts=srfmesh_corners(spec, ob))
     if spec.get("smooth"):
         X = quicksrf.smooth(X, spec["smooth"])
     S = quicksrf.surface(X, mode)
@@ -226,10 +242,23 @@ class SURFCORE_OT_surface_from_mesh(bpy.types.Operator):
     smoothing: FloatProperty(name="Smoothing", default=1e-4, min=0.0, max=1.0, precision=5,
                              description="Trimmed Fit: keeps the surface calm where there are no points")
     trim: BoolProperty(name="Trim to the border", default=True)
+    META_KEEP = ("turn", "tilt_u", "tilt_v")
+    turn: FloatProperty(name="Turn", default=0.0, min=-180.0, max=180.0, options={'SKIP_SAVE'},
+                        description="Theoretical surface: the plane turned about its normal (degrees; the arc in the "
+                                    "view)")
+    tilt_u: FloatProperty(name="Tilt U", default=0.0, min=-89.0, max=89.0, options={'SKIP_SAVE'},
+                          description="Theoretical surface: the plane's U arrow lifted (degrees; the red arrow)")
+    tilt_v: FloatProperty(name="Tilt V", default=0.0, min=-180.0, max=180.0, options={'SKIP_SAVE'},
+                          description="Theoretical surface: the plane's V arrow lifted (degrees; the green arrow)")
+    corners: StringProperty(default="", options={'HIDDEN', 'SKIP_SAVE'})      # dragged in the view (meshman.py)
 
     @classmethod
     def poll(cls, context):
-        ob = context.active_object
+        ops = context.window_manager.operators       # the options window's redo asks while its surface is active
+        return cls._mesh(context.active_object) or (len(ops) > 0 and ops[-1].bl_idname == "SURFCORE_OT_surface_from_mesh")
+
+    @staticmethod
+    def _mesh(ob):
         return ob is not None and ob.type == 'MESH' and not ob.get("sc_display") and "sc_surface" not in ob \
             and "sc_curve" not in ob
 
@@ -242,6 +271,9 @@ class SURFCORE_OT_surface_from_mesh(bpy.types.Operator):
             for p in ("tolerance", "max_spans", "smoothing", "trim"):
                 lay.prop(self, p)
             return
+        if self.creation_mode == "THEORETICAL":
+            for p in ("turn", "tilt_u", "tilt_v"):
+                lay.prop(self, p)
         lay.prop(self, "smooth")
         row = lay.row()
         row.enabled = self.smooth
@@ -250,6 +282,9 @@ class SURFCORE_OT_surface_from_mesh(bpy.types.Operator):
         lay.prop(self, "create_history")
 
     def execute(self, context):
+        if not self._mesh(context.active_object):
+            self.report({'WARNING'}, "Surface From Mesh: pick a mesh first")
+            return {'CANCELLED'}
         if self.creation_mode == "TRIMMED":
             return self._trimmed(context)
         from .surftools import BUILD_KEY, make_or_update
@@ -266,8 +301,20 @@ class SURFCORE_OT_surface_from_mesh(bpy.types.Operator):
         spec = {"tool": "SRFMESH", "curves": [], "surfaces": [], "meshes": [ob.name],
                 "faces": None if faces is None else _runs(faces), "mode": self.creation_mode,
                 "degrees": [self.u_degree, self.v_degree], "smooth": self.smooth_factor if self.smooth else 0.0}
+        if self.creation_mode == "THEORETICAL":
+            if self.turn or self.tilt_u or self.tilt_v:
+                spec["turn"] = [self.turn, self.tilt_u, self.tilt_v]
+        elif self.corners:
+            spec["corners"] = json.loads(self.corners)
         try:
-            surf = make_or_update(None, spec, "srf_from_mesh", list(ob.users_collection))
+            try:
+                surf = make_or_update(None, spec, "srf_from_mesh", list(ob.users_collection))
+            except ValueError:
+                if "corners" not in spec:
+                    raise
+                del spec["corners"]                      # they do not fit the mode chosen now: the tool's own ones
+                self.corners = ""
+                surf = make_or_update(None, spec, "srf_from_mesh", list(ob.users_collection))
         except ValueError as e:
             self.report({'WARNING'}, f"Surface From Mesh: {str(e).removeprefix('Surface From Mesh: ')}")
             return {'CANCELLED'}
@@ -284,6 +331,8 @@ class SURFCORE_OT_surface_from_mesh(bpy.types.Operator):
                 live["verts"] = _runs([v for f in faces for v in ob.data.polygons[f].vertices])
             make_deviation(context, f"{surf.name}_deviation", live)
             self._pick(context, surf)
+        from . import meshman                    # Alias: the corners / the plane's arrows and arc
+        meshman.made(self, surf)
         self.report({'INFO'}, note)
         return {'FINISHED'}
 
@@ -349,10 +398,15 @@ class SURFCORE_OT_surface_from_mesh(bpy.types.Operator):
 
 def register():
     from . import metadata
-    bpy.utils.register_class(metadata.wrap(SURFCORE_OT_surface_from_mesh))     # Create Metadata
+    from .units import real_lengths                  # length options in real units (metres declared)
+    bpy.utils.register_class(real_lengths(metadata.wrap(SURFCORE_OT_surface_from_mesh)))     # Create Metadata
+    from . import meshman
+    meshman.register()
 
 
 def unregister():
+    from . import meshman
+    meshman.unregister()
     bpy.utils.unregister_class(SURFCORE_OT_surface_from_mesh)
 
 
@@ -655,6 +709,7 @@ def smooth_weight(x):
     return 1e-6 * 10.0 ** (6.0 * float(x))
 
 
+COMBINE_RULE = "ALIAS2027"      # in the options kept by the history: Alias' fit, Extend as parts of the range
 COMBINE_EDGES = (("V0", "ext_1"), ("U1", "ext_2"), ("V1", "ext_3"), ("U0", "ext_4"))   # Alias' Edge 1 .. 4
 
 
@@ -690,21 +745,26 @@ class SURFCORE_OT_combine_surfaces(bpy.types.Operator):
     spans_mode: EnumProperty(name="Spans", default="EXPLICIT", items=[
         ("EXPLICIT", "Explicit Control", "The degrees and spans below (Alias' Explicit Control Options)"),
         ("TOLERANCE", "Within tolerance", "Degree below, the fewest spans within the Tolerance (Surfcore)")])
-    u_degree: IntProperty(name="U Degree", default=3, min=1, max=9)
-    v_degree: IntProperty(name="V Degree", default=3, min=1, max=9)
+    u_degree: IntProperty(name="U Degree", default=3, min=2, max=9)
+    v_degree: IntProperty(name="V Degree", default=3, min=2, max=9)
     u_spans: IntProperty(name="U Spans", default=3, min=1, max=100)
     v_spans: IntProperty(name="V Spans", default=3, min=1, max=100)
     degree: IntProperty(name="Degree", default=3, min=2, max=7)
     tolerance: FloatProperty(name="Tolerance", default=0.0001, min=1e-9, unit='LENGTH', precision=5,
                              description="Largest distance from the input surfaces (0.1 mm)")
     keep_originals: BoolProperty(name="Keep Originals", default=True)
-    ext_1: FloatProperty(name="Extend U Edge 1", default=0.0, unit='LENGTH',
-                         description="Edge 1 (v = 0): positive outward, negative inward (Alias option, 0)")
-    ext_3: FloatProperty(name="Edge 3", default=0.0, unit='LENGTH', description="Edge 3 (v = 1)")
+    META_KEEP = ("ext_1", "ext_2", "ext_3", "ext_4")     # 0 at every start, kept in the metadata
+    ext_1: FloatProperty(name="Extend U Edge 1", default=0.0, min=-0.25, max=3.0, options={'SKIP_SAVE'},
+                         description="Edge 1 (v = 0): positive outward, negative inward, as a part of the surface's "
+                                     "parameter range (0.1 = a tenth); -0.25 .. 3 as Alias")
+    ext_3: FloatProperty(name="Edge 3", default=0.0, min=-0.25, max=3.0, options={'SKIP_SAVE'},
+                         description="Edge 3 (v = 1)")
     lock_u: BoolProperty(name="Lock U", default=False, description="Edge 3 extended by Edge 1's value")
-    ext_2: FloatProperty(name="Extend V Edge 2", default=0.0, unit='LENGTH',
-                         description="Edge 2 (u = 1): positive outward, negative inward (Alias option, 0)")
-    ext_4: FloatProperty(name="Edge 4", default=0.0, unit='LENGTH', description="Edge 4 (u = 0)")
+    ext_2: FloatProperty(name="Extend V Edge 2", default=0.0, min=-0.25, max=3.0, options={'SKIP_SAVE'},
+                         description="Edge 2 (u = 1): positive outward, negative inward, as a part of the surface's "
+                                     "parameter range (0.1 = a tenth); -0.25 .. 3 as Alias")
+    ext_4: FloatProperty(name="Edge 4", default=0.0, min=-0.25, max=3.0, options={'SKIP_SAVE'},
+                         description="Edge 4 (u = 0)")
     lock_v: BoolProperty(name="Lock V", default=False, description="Edge 4 extended by Edge 2's value")
     u_smooth: FloatProperty(name="U Smooth", default=0.0, min=0.0, max=1.0,
                             description="0 most accurate .. 1 smoothest (Alias' default 0); ignored with Auto Smooth U")
@@ -722,10 +782,10 @@ class SURFCORE_OT_combine_surfaces(bpy.types.Operator):
                                        "0.1 mm; Alias does not state its default). Raise it when surfaces do not "
                                        "combine")
     guide_edge: EnumProperty(name="CV Guide Edge", default="NONE", items=[
-        ("V0", "Edge 1", "The CV columns spread as along Edge 1 (v = 0)"),
-        ("U1", "Edge 2", "The CV rows spread as along Edge 2 (u = 1)"),
-        ("V1", "Edge 3", "The CV columns spread as along Edge 3 (v = 1)"),
-        ("U0", "Edge 4", "The CV rows spread as along Edge 4 (u = 0)"),
+        ("V0", "Edge 1", "The opposite edge's CVs are placed like those of Edge 1 (v = 0)"),
+        ("U1", "Edge 2", "The opposite edge's CVs are placed like those of Edge 2 (u = 1)"),
+        ("V1", "Edge 3", "The opposite edge's CVs are placed like those of Edge 3 (v = 1)"),
+        ("U0", "Edge 4", "The opposite edge's CVs are placed like those of Edge 4 (u = 0)"),
         ("NONE", "None", "The tool chooses the CV layout (Alias: None)")])
     show_deviation: BoolProperty(name="Show Deviation", default=True,
                                  description="A locator at the largest deviation of each original from the result, "
@@ -742,9 +802,9 @@ class SURFCORE_OT_combine_surfaces(bpy.types.Operator):
     flip_normal: BoolProperty(name="Flip Normal", default=False,
                               description="Alias: a click on the result's normal arrow turns it round (U reversed; "
                                           "the Extend / CV Guide edges stay the ones labelled)")
-    max_smooth_dev: FloatProperty(name="Max Smoothing Deviation", default=0.0001, min=1e-9, unit='LENGTH',
-                                  precision=5, description="Auto Smooth: the deviation allowed (Surfcore's default "
-                                                           "0.1 mm; Alias does not state its default)")
+    max_smooth_dev: FloatProperty(name="Max Smoothing Deviation", default=0.001, min=1e-9, unit='LENGTH',
+                                  precision=5, description="Auto Smooth: the deviation allowed (Alias' default 1 mm). "
+                                                           "With both on, V is smoothed first")
 
     def draw(self, context):
         lay = self.layout
@@ -823,7 +883,7 @@ class SURFCORE_OT_combine_surfaces(bpy.types.Operator):
         if len(obs) < 2:
             self.report({'INFO'}, "Combine Surfaces: pick two or more surfaces that meet edge to edge")
             return {'CANCELLED'}
-        opts = {k: getattr(self, k) for k in self.OPTIONS}
+        opts = {"rule": COMBINE_RULE, **{k: getattr(self, k) for k in self.OPTIONS}}
         try:
             S, (su, sv), dev, found = combine_compute([surface_tuple(o, world=True) for o in obs], opts)
         except (ValueError, np.linalg.LinAlgError) as e:
@@ -837,7 +897,7 @@ class SURFCORE_OT_combine_surfaces(bpy.types.Operator):
         if self.keep_originals and self.create_history:
             from .surftools import BUILD_KEY
             ob[BUILD_KEY] = json.dumps({"tool": "COMBINE", "curves": [], "surfaces": [o.name for o in obs],
-                                        "opts": {k: getattr(self, k) for k in self.OPTIONS}})
+                                        "opts": {"rule": COMBINE_RULE, **{k: getattr(self, k) for k in self.OPTIONS}}})
         if not self.keep_originals:
             for o in obs:
                 for ch in list(o.children):
@@ -853,6 +913,8 @@ class SURFCORE_OT_combine_surfaces(bpy.types.Operator):
             o.select_set(False)
         ob.select_set(True)
         context.view_layer.objects.active = ob
+        from . import meshman                    # Alias: the extend and degree manipulators, the normal arrow
+        meshman.made(self, ob)
         from .units import mm_per_unit
         self.report({'WARNING'} if dev > self.tolerance and self.spans_mode != "EXPLICIT" else {'INFO'},
                     f"Combine Surfaces: degree {S[0]} x {S[1]}, {su} x {sv} spans, deviation "
@@ -867,10 +929,21 @@ def combine_compute(inputs, o):
     sm = (smooth_weight(o["u_smooth"]), smooth_weight(o["v_smooth"]))
     gap = None if o["use_construction"] else o["max_gap"]
     guide = None if o.get("guide_edge", "NONE") == "NONE" else o["guide_edge"]
-    S, (su, sv), dev = combine_surfaces(inputs, o["tolerance"], o["degree"], explicit=ex, smoothing=sm, gap=gap,
-                                        guide=guide)
     found = {}
-    if o["auto_u"] or o["auto_v"]:              # Alias' Auto Smooth: the smoothest value within the deviation
+    tol = max(o["tolerance"] * 10, 1e-6) if gap is None else max(float(gap), 1e-9)
+    new = o.get("rule") == COMBINE_RULE         # histories from before v0.421.0 keep their fit and Extend lengths
+    lay = grid_layout(inputs, tol) if ex is not None and new else None
+    if lay is not None:                         # Alias' own fit (pieces in a grid, Explicit Control)
+        from .combinefit import combine
+        auto = (bool(o["auto_u"]), bool(o["auto_v"]))
+        S, dev, s = combine(inputs, lay[0], lay[1], ex[:2], ex[2:], guide, (o["u_smooth"], o["v_smooth"]), auto,
+                            o["max_smooth_dev"])
+        su, sv = ex[2:]
+        found = {k: round(x, 4) for k, x, a in zip(("u_smooth", "v_smooth"), s, auto) if a}
+    else:
+        S, (su, sv), dev = combine_surfaces(inputs, o["tolerance"], o["degree"], explicit=ex, smoothing=sm, gap=gap,
+                                            guide=guide)
+    if lay is None and (o["auto_u"] or o["auto_v"]):      # the smoothest value within the deviation
         ex2 = (S[0], S[1], su, sv)
         lo, hi, best = 0.0, 1.0, None
         for _ in range(14):
@@ -889,8 +962,12 @@ def combine_compute(inputs, o):
                 found["v_smooth"] = round(x, 4)
     amount = {"ext_1": o["ext_1"], "ext_2": o["ext_2"], "ext_3": o["ext_1"] if o["lock_u"] else o["ext_3"],
               "ext_4": o["ext_2"] if o["lock_v"] else o["ext_4"]}
-    for edge, key in COMBINE_EDGES:
-        S = extend_edge(_sc(), S, edge, amount[key])
+    if any(amount.values()) and not new:
+        for edge, key in COMBINE_EDGES:
+            S = extend_edge(_sc(), S, edge, amount[key])
+    elif any(amount.values()):
+        from .combinefit import extend_ends
+        S = extend_ends(S, **{edge.lower(): amount[key] for edge, key in COMBINE_EDGES})
     if o.get("flip_normal"):                    # Alias' normal arrow: the result turned round
         from .surfedit import reverse_u
         S = reverse_u(S)
@@ -1683,7 +1760,9 @@ def _draw_labels():
         return
     if ob is None or ctx.region is None or ctx.region_data is None:
         return
-    from . import surface_tuple
+    from . import meshman, surface_tuple
+    if meshman.shown(ob.name):                   # the manipulators draw them
+        return
     try:
         flipped = bool(getattr(ctx.window_manager.operators[-1].properties, "flip_normal", False))
         labels, (a, b) = edge_labels(surface_tuple(ob, world=True), flipped)
@@ -1726,8 +1805,9 @@ def register():
         _labels["handler"] = bpy.types.SpaceView3D.draw_handler_add(_draw_labels, (), 'WINDOW', 'POST_PIXEL')
     from . import metadata
     from .prompts import _options_box
+    from .units import real_lengths
     for c in (SURFCORE_OT_combine_surfaces, SURFCORE_OT_fit_scan):     # Create Metadata: written and loaded
-        bpy.utils.register_class(_options_box(metadata.wrap(c)))
+        bpy.utils.register_class(_options_box(real_lengths(metadata.wrap(c))))
     bpy.utils.register_class(SURFCORE_OT_refit_surfaces)
 
 

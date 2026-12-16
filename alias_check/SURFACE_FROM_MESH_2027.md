@@ -32,5 +32,17 @@ x 48), both c = 0.002. Each area was selected whole. The CVs are in `dev/smoke_t
 | skewed, Theoretical | 0.36 / 0.04 | 0.002 / 0.09 |
 
 Surfcore lies closer to the mesh; Alias' fit seems to smooth a little. Surfcore puts the corners on the sharpest
-corners. The area is the faces selected in Edit Mode (Alias' selection modes are not built), the Theoretical plane
-cannot be turned, the corners cannot be dragged. Not compared: other degrees, areas with holes, Deviation Check.
+corners. The area is the faces selected in Edit Mode (Alias' selection modes are not built). Not compared: other degrees, areas with holes, Deviation Check.
+
+## Manipulators (v0.421.0, meshman.py; not compared with Alias)
+Recorded of Alias: the corners can be dragged on the mesh; arrows and an arc turn the Theoretical plane. Not recorded,
+so Surfcore's own choice:
+- **Corners**: Simple surface: anywhere on the mesh (beside it: the border point nearest on the screen), the four stay a
+  convex figure seen along the normal. Match mesh boundaries: on the border, the order kept. An undragged corner stays
+  exactly where the tool put it. Kept in the mesh's own coordinates: they follow a moved mesh; on a changed mesh they
+  go to its nearest point.
+- **Plane**: the arc turns the plane about its normal (Turn), the red arrow lifts its U side (Tilt U), the green one its
+  V side (Tilt V), applied in this order to the world plane nearest to the area; the rectangle is the area's own one in
+  the turned plane, 5 % larger. A plane on which the area would stand on edge (over 80 degrees) is refused.
+To compare in Alias: what each arrow turns, whether the corners snap to vertices, whether a Simple corner can leave the
+border.
