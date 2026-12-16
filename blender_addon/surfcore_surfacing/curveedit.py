@@ -4237,6 +4237,10 @@ def update_curve_build(ob, spec):
         from .surfedit import update_geometry_map
         update_geometry_map(ob, spec)
         return
+    if spec["tool"] == "PROFILETOUCH":         # Profile's Touch line
+        from .surftools import update_touch_line
+        update_touch_line(ob, spec)
+        return
     if spec["tool"] == "FIT":                  # Fit Curve with Create History (Alias default)
         update_fit_build(ob, spec)
         return

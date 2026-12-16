@@ -272,3 +272,43 @@ Surfcore v0.416.0: Global, Local and Linear as Alias; Limited with no slope wher
 elsewhere, so a growing run differs from Alias' by up to 4 mm of 100 in the first gaps. Before: Global a natural spline,
 Local Catmull-Rom, and a skin with its own spans. Not compared: Limited and Linear with 3 or 4 sets on a one-span path
 (the same rule is used), sets that do not reach the path's ends, curved paths of several spans with sets.
+
+## A rail curved in space: the Radial frame (Alias 2027.1, 2026-12-16)
+Rail (-300,0,0) (-220,60,0) (-90,110,20) (60,60,50) (190,-40,40) (300,-20,0), knots 0 1 1.6 3; profile (-300,0,0)
+(-290,-8,30) (-290,-8,60) (-300,0,90). The profile does not travel on the rotation-minimizing frame (that is up to
+17.5 mm off): one side of the frame stays square to a fixed direction, the normal of the best-fit plane of 30 points
+spaced evenly along the rail's length (found to 0.00014 degree). Frame at t: [T, up x T, T x (up x T)]. Sections at the
+Greville points as before: every CV within 0.00009 mm. On a flat rail both frames are the same, so nothing changes there.
+
+## Rebuild (Alias 2027.1, 2026-12-16)
+The same part: Alias keeps the rail's knots and adds 0.976462, 1.128608, 1.801692; the surface is the exact sweep
+interpolated at the Greville points of those knots (0.00009 mm), yet up to 0.98 mm away from the exact sweep between
+them. How Alias chooses the knots is not known. Surfcore halves the spans until the surface is within the position
+tolerance.
+
+## The manipulators (Alias 2027.1, 2026-12-16)
+Same rail, after Build. The first click on the rail only frees the new surface, the next one places a manipulator:
+always the plain profile (scale 1, 0 degrees), whatever the sweep has there. The frame is the box around the profile's
+copy; red square on its far side, two green ones beside, blue corners, the arc through its middle.
+- Red scales along the line from the profile's start to its farthest point, seen along the rail (the help says the
+  rail's curvature vector; measured on four profiles it is not that), green across it. The profile's part along the rail
+  is not scaled. The farthest point is one of a few samples of the profile (its display points, it seems): exact when it
+  is the profile's end; on a closed or hooked profile Surfcore takes the true farthest point, about half a degree off.
+- The arc turns the profile right-handed about the rail's tangent, after the scales.
+- Two manipulators: the copies' CVs are blended (not the angles), through both and through the rail's two ends, which take
+  the outer manipulators' copies, by the Transition type as between profile sets. Global, Local, Linear and Limited exact
+  (0.001 mm).
+- A typed position moves the manipulator on the screen, but Update builds with the place that was clicked. Surfcore uses
+  the typed position.
+
+## Rotate to Target with a surface, Touch line type (Alias 2027.1, 2026-12-16)
+Profile target offers Surface and Curve only. Touch line type: None (default), Free Curve.
+Part: profile (-300,0,0) (-300,45,5) (-300,45,65) (-300,-20,70), rail (-300,0,0) (-100,40,0) (100,40,10) (300,0,20), wall
+3 x 3 with CVs (x, y + e + z / 10, z), (x, y) = (-350,40) (-117,90) (117,95) (350,50), (z, e) = (-50,0) (20,6) (90,6)
+(160,0). Alias' surface is 3 x 3 with one span; its end sections overlap the wall by 0.009 and 0.013 mm, so it stops
+within its 0.01 mm tolerance. Surfcore touches exactly: CVs within 0.095 mm. Before v0.419.0 a profile not square to the
+rail was turned as if it were (0.67 mm off here).
+Free Curve adds the curve "touch", 3 / 1 span, through the contact points: (-306.3447,54.3547,16.2832)
+(-99.8767,93.9995,18.8748) (106.7998,97.9145,21.1917) (311.9003,64.4841,32.7431). Surfcore's is up to 1.6 mm further along
+the wall: at 0.01 mm overlap the place of the contact is that vague, and Surfcore's profile is tangent to the wall there.
+A profile that can reach the wall only with its tip: Alias builds nothing and says nothing; Surfcore builds it.

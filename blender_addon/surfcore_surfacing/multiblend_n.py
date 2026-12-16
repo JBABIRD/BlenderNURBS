@@ -1,60 +1,117 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Multi Blend for holes with 3 or more sides (Surfcore uses it for all but 4): one four-sided degree-4 Bezier patch per corner (Alias: degree 4) of the hole,
-all meeting at a star point in the middle (as Alias' star point). The G1 conditions across the inner
-seams and at the star point are linearized with the current shape's tangent planes and solved again
-a few times (6). On three pieces fitted to one smooth surface around a triangular hole: the border
-G1 within 0.0001 degree, the inner seams within 0.009 degree.
+"""Multi Blend for holes with 3 or more sides: one four-sided degree-4 Bezier patch per corner of the hole (Alias:
+degree 4), all meeting at a star point in the middle. The patches start as Coons patches between the hole's border and
+straight seams; multiblend_g2.refine then makes them tangent to the surroundings and to each other.
 
 Patch i sits at corner C_i (where side i-1 ends and side i starts): its edge v = 0 is the first half of
 side i (C_i -> M_i), its edge u = 0 the second half of side i-1 (C_i -> M_(i-1)), and its inner edges
-run from the side midpoints to the star point. All CVs that are not on the hole's border are solved at
-once by least squares: G1 to the surrounding surfaces along the border (as Multi Blend), the shared
-inner edges equal and C1 across them, close to a start shape and fair.
+run from the side midpoints to the star point.
 """
 
 import numpy as np
 
 DEG = 4
 N = DEG + 1
+G2_DEG, INNER_DEG = 7, 5         # Alias: Seam Continuity G2; Inner Curvature with G1 seams
 
 
 def split_param(sc, crv, split="PARAMETER", at=0.5):
     """Where a side is split (Alias' Edge Split Type): the middle of its parameter range (Parameter, Alias'
-    default), the middle of its arc length (Arc Length), or the fraction `at` of its arc length (User Defined:
-    Alias drags a handle on the edge)."""
+    default), the middle of its arc length (Arc Length), the middle of the integral of sqrt(curvature) over its
+    length (Flexure, measured in Alias: more bent parts count more; a straight side: its arc length), or the fraction
+    `at` of its arc length (User Defined: Alias drags a handle on the edge)."""
     d, k = crv[0], crv[1]
     a, b = float(k[d]), float(k[-d - 1])
-    if split not in ("ARC_LENGTH", "USER"):
+    if split not in ("ARC_LENGTH", "FLEXURE", "USER"):
         return 0.5 * (a + b)
-    frac = 0.5 if split == "ARC_LENGTH" else min(0.95, max(0.05, float(at)))
+    if split == "FLEXURE":
+        ts = np.linspace(a, b, 2001)
+        D1, D2 = (np.array([sc.curve_eval(crv, float(t), o)[o] for t in ts], dtype=np.float64) for o in (1, 2))
+        # sqrt(k) ds = sqrt(|C' x C''| / |C'|) dt
+        f = np.sqrt(np.linalg.norm(np.cross(D1, D2), axis=1) / np.maximum(np.linalg.norm(D1, axis=1), 1e-300))
+        s = np.concatenate([[0.0], np.cumsum(0.5 * (f[1:] + f[:-1]))])
+        if s[-1] * (ts[1] - ts[0]) > 0.02:                        # (a straight side: below)
+            return float(np.interp(0.5 * s[-1], s, ts))
+    frac = 0.5 if split in ("ARC_LENGTH", "FLEXURE") else min(0.95, max(0.05, float(at)))
     ts = np.linspace(a, b, 401)
     P = np.array([sc.curve_eval(crv, float(t), 0)[0] for t in ts], dtype=np.float64)
     s = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(P, axis=0), axis=1))])
     return float(np.interp(frac * s[-1], s, ts))
 
 
-def _split_half(sc, crv, first, split="PARAMETER", at=0.5):
+def _split_half(sc, crv, first, split="PARAMETER", at=0.5, deg=DEG):
     """The first or second part (Edge Split Type: by parameter, arc length or a fraction of it) of a curve, as
-    degree-DEG Bezier CVs."""
+    degree-deg Bezier CVs."""
     lo, hi = sc.curve_split(crv, split_param(sc, crv, split, at)) if hasattr(sc, "curve_split") else (None, None)
     half = lo if first else hi
-    if half[0] < DEG:
-        half, _dev = sc.curve_change_degree(half, DEG)
+    if half[0] < deg:
+        half, _dev = sc.curve_change_degree(half, deg)
     P = np.array(half[2], dtype=np.float64)
-    if len(P) != N:
+    if len(P) != deg + 1:
         # more than one span: refit as one Bezier through samples (approximate)
         ts = np.linspace(half[1][half[0]], half[1][-half[0] - 1], 41)
         Q = np.array([sc.curve_eval(half, float(t), 0)[0] for t in ts])
         from math import comb
         s = np.linspace(0, 1, 41)
-        B = np.stack([comb(DEG, i) * s ** i * (1 - s) ** (DEG - i) for i in range(N)], 1)
-        P = np.linalg.lstsq(B, Q, rcond=None)[0]
-        P[0], P[-1] = Q[0], Q[-1]
+        B = np.stack([comb(deg, i) * s ** i * (1 - s) ** (deg - i) for i in range(deg + 1)], 1)
+        # the ends and the directions there kept (the two halves meet without a kink), the rest by least squares
+        T = [np.array(sc.curve_eval(half, float(t), 1)[1], dtype=np.float64) for t in (ts[0], ts[-1])]
+        T = [t / (np.linalg.norm(t) or 1.0) for t in T]
+        rhs = Q - np.outer(B[:, 0] + B[:, 1], Q[0]) - np.outer(B[:, -1] + B[:, -2], Q[-1])
+        A = np.zeros((3 * len(s), 2 + 3 * (deg - 3)))
+        A[:, 0], A[:, 1] = np.outer(B[:, 1], T[0]).reshape(-1), np.outer(B[:, -2], -T[1]).reshape(-1)
+        for j in range(deg - 3):
+            for c in range(3):
+                A[c::3, 2 + 3 * j + c] = B[:, 2 + j]
+        x = np.linalg.lstsq(A, rhs.reshape(-1), rcond=None)[0]
+        P = np.vstack([Q[0], Q[0] + x[0] * T[0], x[2:].reshape(-1, 3), Q[-1] - x[1] * T[1], Q[-1]])
     return P
 
 
-def multi_blend_n(sc, masters, w_g1=1e2, w_eq=1e4, w_c1=1.0, w_keep=0.01, w_fair=None, samples=80, iterations=6,
-                  split="PARAMETER", star_height=0.0, star_shift=(0.0, 0.0), star_view=None, split_at=None):
+def star_rule(sc, around, first, second, cut, shape_factor=1.0):
+    """Alias' automatic star point and seams (measured, alias_check/MULTI_BLEND_2027.md). around: [(SurfT, edge)] in
+    loop order; first / second: the sides' halves (C_i -> M_i -> C_(i+1)); cut: where M_i lies in side i's parameter
+    range (0..1). Returns (star, M, out, into):
+    into[i], the seam's tangent where it leaves side i at M_i: the neighbouring sides' tangents at the side's two ends,
+    written in the surrounding surface's own two directions there, averaged and taken at M_i; the part across the side
+    x 1 / (2 sin^2(pi / n)); star = the mean of M_i + s / 2 into_i (s: Shape Factor);
+    out[i], the seam's tangent at the star point: what of (2 M_i + s into_i) / (2 - s) turns once around it."""
+    n = len(around)
+    s = min(1.9, float(shape_factor))
+    M = np.array([f[-1] for f in first], dtype=np.float64)
+    deg = len(first[0]) - 1
+    grow = 1.0 / (2.0 * np.sin(np.pi / n) ** 2)
+    into = np.zeros((n, 3))
+    for i, (S, edge) in enumerate(around):
+        def frame(p):
+            u, v, _d = sc.surface_closest(S, tuple(map(float, p)))
+            D = sc.surface_derivs(S, u, v, 1)
+            across, along = (D[1][0], D[0][1]) if edge.upper().startswith("U") else (D[0][1], D[1][0])
+            return np.array([across, along], dtype=np.float64).T
+        j = (i + 1) % n
+        back = deg * (second[i - 1][-2] - second[i - 1][-1]) / (2.0 * cut[i - 1])            # at C_i, the side before
+        on = deg * (first[j][1] - first[j][0]) / (2.0 * (1.0 - cut[j]))                      # at C_(i+1), the next side
+        a, b = (np.linalg.lstsq(frame(p), w, rcond=None)[0] for p, w in ((first[i][0], back), (second[i][-1], on)))
+        c = 0.5 * (a + b)
+        into[i] = frame(M[i]) @ (grow * c[0], c[1] + (2.0 * cut[i] - 1.0) * (b - a)[1])
+    star = M.mean(axis=0) + 0.5 * s * into.mean(axis=0)
+    turn = np.array([[np.cos(2.0 * np.pi * (i - j) / n) for j in range(n)] for i in range(n)]) * 2.0 / n
+    return star, M, turn @ (2.0 * M + s * into) / (2.0 - s), into
+
+
+_last = {}                       # the last solved hole: the history asks for its patches one by one
+
+
+def patches_of(sc, masters, **options):
+    """multi_blend_n, the last result kept."""
+    key = repr((masters, sorted(options.items())))
+    if _last.get("key") != key:
+        _last.update(key=key, value=multi_blend_n(sc, masters, **options))
+    return _last["value"]
+
+
+def multi_blend_n(sc, masters, split="PARAMETER", star_height=0.0, star_shift=(0.0, 0.0), star_view=None, split_at=None,
+                  seam_g2=False, edge_g2=False, shape_factor=1.0, inner_g2=False):
     """masters: [(SurfT, edge)] in loop order (side i ends where side i+1 starts). Returns the
     patches (SurfT list) and the star point. split: Alias' Edge Split Type (PARAMETER / ARC_LENGTH);
     star_height: Alias' Star Point Modification Normal (the automatic star point moved this far along its normal,
@@ -62,11 +119,12 @@ def multi_blend_n(sc, masters, w_g1=1e2, w_eq=1e4, w_c1=1.0, w_keep=0.01, w_fair
     Planar (the star point moved within its tangent plane: along the direction to the first side's middle, and
     square to it (normal x that direction)); star_view: Star Point Modification View (a view direction: star_shift
     then moves it along the view's horizontal and vertical instead); split_at: Edge Split Type User Defined, the
-    seam's place on each side (in the order given) as a fraction of its arc length from where it starts."""
+    seam's place on each side (in the order given) as a fraction of its arc length from where it starts;
+    seam_g2 / edge_g2: curvature continuous across the seams (multiblend_g2, degree 7 as Alias) / to the surroundings;
+    inner_g2: Alias' Inner Curvature (degree 5); shape_factor: scales the star point's height (star_rule)."""
     from .edges import edge_curve
+    from .multiblend_g2 import elevate, refine
     n = len(masters)
-    if w_fair is None:      # four sides: opposite seams run straight through the star point and leave the cross
-        w_fair = 0.1 if n == 4 else 0.001     # CVs a free zig-zag (14 deg off G1 with 0.001); more fairing there
     # put the sides in loop order (each starts where the previous one ends, either direction)
     curves = [edge_curve(S, e) for S, e in masters]
     endp = [(np.array(c[2][0]), np.array(c[2][-1])) for c in curves]
@@ -98,13 +156,17 @@ def multi_blend_n(sc, masters, w_g1=1e2, w_eq=1e4, w_c1=1.0, w_keep=0.01, w_fair
             at[i] = 1.0 - at[i]
     first = [_split_half(sc, c, True, split, f) for c, f in zip(sides, at)]     # C_i -> M_i
     second = [_split_half(sc, c, False, split, f) for c, f in zip(sides, at)]   # M_i -> C_(i+1)
-    M = [f[-1] for f in first]
-    # star point: the corner average, lifted by the mean bulge of the sides (start shape)
-    C = [f[0] for f in first]
-    # start of the star point: exact for a quadratic (dome-like) surface over a regular n-gon, whose
-    # side midpoints lie cos(pi / n) as far from the centre as its corners
-    cc = np.cos(np.pi / n) ** 2
-    star = (np.mean(M, axis=0) - cc * np.mean(C, axis=0)) / (1.0 - cc)
+    cut = []
+    for c, f in zip(sides, at):
+        a, b = float(c[1][c[0]]), float(c[1][-c[0] - 1])
+        cut.append((split_param(sc, c, split, f) - a) / (b - a))
+    star, M, out, into = star_rule(sc, masters, first, second, cut, shape_factor)
+    seams = []
+    for i in range(n):                     # M_i -> star: a cubic, as DEG CVs
+        c = np.array([M[i], M[i] + into[i] / 3.0, star + out[i] / 3.0, star])
+        while len(c) < N:
+            c = elevate(c, len(c))
+        seams.append(c)
     # start shape: bilinear Coons patches
     P0 = []
     for i in range(n):
@@ -113,8 +175,8 @@ def multi_blend_n(sc, masters, w_g1=1e2, w_eq=1e4, w_c1=1.0, w_keep=0.01, w_fair
         G = np.zeros((N, N, 3))
         G[:, 0] = A
         G[0, :] = Bc
-        G[-1, :] = [M[i] + (star - M[i]) * t for t in np.linspace(0, 1, N)]
-        G[:, -1] = [M[(i - 1) % n] + (star - M[(i - 1) % n]) * t for t in np.linspace(0, 1, N)]
+        G[-1, :] = seams[i]
+        G[:, -1] = seams[(i - 1) % n]
         for a in range(1, N - 1):
             for b in range(1, N - 1):
                 u, v = a / DEG, b / DEG
@@ -131,119 +193,15 @@ def multi_blend_n(sc, masters, w_g1=1e2, w_eq=1e4, w_c1=1.0, w_keep=0.01, w_fair
             acc += nn * (np.sign(nn @ acc) if acc.any() and abs(nn @ acc) > 0 else 1.0)
         return acc / (np.linalg.norm(acc) or 1.0)
 
-    def solve(seam_n, n_star):
-        # unknowns: every CV not on the border rows of a patch
-        idx = {}
-        for i in range(n):
-            for a in range(N):
-                for b in range(N):
-                    if a == 0 or b == 0:
-                        continue
-                    idx[(i, a, b)] = len(idx)
-        nf = len(idx)
-        A_, b_ = [], []
-
-        def add(coeffs, const, wgt):
-            row = np.zeros(3 * nf)
-            c0 = const
-            for key, vec in coeffs:
-                if key in idx:
-                    row[3 * idx[key]:3 * idx[key] + 3] += vec
-                else:
-                    c0 = c0 + vec @ P0[key[0]][key[1], key[2]]
-            A_.append(row * wgt)
-            b_.append(-c0 * wgt)
-        eye = np.eye(3)
-        from math import comb
-        for i in range(n):
-            # G1 to the surrounding surfaces along both border edges of patch i
-            for which, (S, _e) in (("v0", masters[i]), ("u0", masters[(i - 1) % n])):
-                for t in np.linspace(0.0, 1.0, samples):
-                    Bt = np.array([comb(DEG, j) * t ** j * (1 - t) ** (DEG - j) for j in range(N)])
-                    if which == "v0":
-                        row0 = [((i, j, 0), Bt[j]) for j in range(N)]
-                        row1 = [((i, j, 1), Bt[j]) for j in range(N)]
-                    else:
-                        row0 = [((i, 0, j), Bt[j]) for j in range(N)]
-                        row1 = [((i, 1, j), Bt[j]) for j in range(N)]
-                    pb = sum(w * P0[k[0]][k[1], k[2]] for k, w in row0)
-                    uu, vv, _d = sc.surface_closest(S, tuple(map(float, pb)))
-                    nrm = np.array(sc.surface_eval(S, [(uu, vv)])[1][0])
-                    f = min(1.0, min(t, 1 - t) / 0.1)
-                    add([(k, w * nrm) for k, w in row1] + [(k, -w * nrm) for k, w in row0], 0.0, w_g1 * f)
-            # the shared inner edge with the next patch: patch i's u = 1 edge equals patch (i+1)'s v = 1 edge
-            j = (i + 1) % n
-            for s in range(N):
-                for c in range(3):
-                    add([((i, DEG, s), eye[c]), ((j, s, DEG), -eye[c])], 0.0, w_eq)
-                    # a little C1 across it (smoothness)
-                    add([((i, DEG - 1, s), eye[c]), ((i, DEG, s), -eye[c]), ((j, s, DEG - 1), eye[c]), ((j, s, DEG), -eye[c])],
-                        0.0, w_c1)
-
-            # G1 across it at sample points: both cross-boundary derivatives in the seam's tangent plane
-            for t, ns in seam_n[i]:
-                Bt = np.array([comb(DEG, q) * t ** q * (1 - t) ** (DEG - q) for q in range(N)])
-                add([((i, DEG - 1, q), Bt[q] * ns) for q in range(N)] + [((i, DEG, q), -Bt[q] * ns) for q in range(N)], 0.0, w_g1)
-                add([((j, q, DEG - 1), Bt[q] * ns) for q in range(N)] + [((j, q, DEG), -Bt[q] * ns) for q in range(N)], 0.0, w_g1)
-            # one tangent plane at the star point (G1 there): the CVs next to it lie in the start shape's plane
-            for key in ((i, DEG - 1, DEG), (i, DEG, DEG - 1)):
-                add([(key, n_star), ((i, DEG, DEG), -n_star)], 0.0, w_eq)
-            # all patches share the star point
-            for c in range(3):
-                add([((i, DEG, DEG), eye[c]), ((j, DEG, DEG), -eye[c])], 0.0, w_eq)
-        if star_target[0] is not None:          # Star Point Modification Normal: the star point held there
-            for c in range(3):
-                add([((0, DEG, DEG), eye[c])], -float(star_target[0][c]), w_eq)
-        for (i, a, b), m in idx.items():
-            for c in range(3):
-                row = np.zeros(3 * nf)
-                row[3 * m + c] = w_keep
-                A_.append(row)
-                b_.append(w_keep * P0[i][a, b, c])
-            for da, db in ((1, 0), (0, 1)):
-                if 0 < a < DEG if da else 0 < b < DEG:
-                    nb = [((i, a - da, b - db), 1.0), ((i, a, b), -2.0), ((i, a + da, b + db), 1.0)]
-                    for c in range(3):
-                        add([(k, s * eye[c]) for k, s in nb], 0.0, w_fair)
-        X = np.linalg.lstsq(np.array(A_), np.array(b_), rcond=None)[0].reshape(nf, 3)
-        sols = []
-        for i in range(n):
-            G = P0[i].copy()
-            for a in range(N):
-                for b in range(N):
-                    if (i, a, b) in idx:
-                        G[a, b] = X[idx[(i, a, b)]]
-            sols.append(G)
-        return sols
-
-    def seam_normals(Ps):
-        """(t, normal) samples along the shared edge of patch i and i+1: the average of both sides'
-        normals in the current shape."""
-        from math import comb as _c
-        out = []
-        for i in range(n):
-            G, H = Ps[i], Ps[(i + 1) % n]
-            row = []
-            for t in np.linspace(0.0, 1.0, samples // 2):
-                Bt = np.array([_c(DEG, q) * t ** q * (1 - t) ** (DEG - q) for q in range(N)])
-                dB = np.array([DEG * (_c(DEG - 1, q - 1) * t ** (q - 1) * (1 - t) ** (DEG - q) if q > 0 else 0.0)
-                               - DEG * (_c(DEG - 1, q) * t ** q * (1 - t) ** (DEG - 1 - q) if q < DEG else 0.0)
-                               for q in range(N)])
-                e = dB @ G[DEG, :]                       # along the seam
-                c1 = Bt @ (G[DEG, :] - G[DEG - 1, :])    # across, patch i
-                c2 = Bt @ (H[:, DEG - 1] - H[:, DEG])    # across, patch i+1 (same direction)
-                nn = np.cross(e, c1 + c2)
-                ln = np.linalg.norm(nn)
-                if ln > 1e-15:
-                    row.append((float(t), nn / ln))
-            out.append(row)
-        return out
-
-    star_target = [None]
+    def borders(deg):
+        return ([_split_half(sc, c, True, split, f, deg) for c, f in zip(sides, at)],
+                [_split_half(sc, c, False, split, f, deg) for c, f in zip(sides, at)])
+    around = [S for S, _e in masters]
+    star_moved = abs(star_height) > 0 or any(abs(float(x)) > 0 for x in star_shift)
     Ps = P0
-    for _it in range(iterations):
-        Ps = solve(seam_normals(Ps), star_normal(Ps))
-    if abs(star_height) > 0 or any(abs(float(x)) > 0 for x in star_shift):
+    if star_moved or not (seam_g2 or edge_g2 or inner_g2):          # (G2 from the start shape: nearer to Alias)
+        Ps = refine(sc, P0, around, borders, seam_g2=False, deg=DEG, star=star, ends=(out, into))
+    if star_moved:
         nrm = star_normal(Ps)
         up = np.zeros(3)                        # the side the surrounding surfaces' normals face
         for (S, _e), m in zip(masters, M):
@@ -251,7 +209,7 @@ def multi_blend_n(sc, masters, w_g1=1e2, w_eq=1e4, w_c1=1.0, w_keep=0.01, w_fair
             up += np.array(sc.surface_eval(S, [(uu, vv)])[1][0])
         if float(nrm @ up) < 0:
             nrm = -nrm
-        star_target[0] = Ps[0][DEG, DEG] + star_height * nrm
+        star = Ps[0][DEG, DEG] + star_height * nrm
         e1 = np.asarray(M[0], dtype=np.float64) - Ps[0][DEG, DEG]
         e1 = e1 - nrm * float(e1 @ nrm)
         if star_view is not None and any(abs(float(x)) > 0 for x in star_shift):
@@ -261,15 +219,18 @@ def multi_blend_n(sc, masters, w_g1=1e2, w_eq=1e4, w_c1=1.0, w_keep=0.01, w_fair
             right = np.cross(up0, vd)
             right /= np.linalg.norm(right)
             up = np.cross(vd, right)
-            star_target[0] = star_target[0] + float(star_shift[0]) * right + float(star_shift[1]) * up
+            star = star + float(star_shift[0]) * right + float(star_shift[1]) * up
         elif np.linalg.norm(e1) > 1e-15 and any(abs(float(x)) > 0 for x in star_shift):
             e1 /= np.linalg.norm(e1)
-            star_target[0] = star_target[0] + float(star_shift[0]) * e1 + float(star_shift[1]) * np.cross(nrm, e1)
-        for _it in range(iterations):
-            Ps = solve(seam_normals(Ps), star_normal(Ps))
-    out = []
+            star = star + float(star_shift[0]) * e1 + float(star_shift[1]) * np.cross(nrm, e1)
+        Ps = refine(sc, Ps, around, borders, seam_g2=False, deg=DEG, star=star, ends=(out, into))
+    if seam_g2 or edge_g2 or inner_g2:
+        Ps = refine(sc, Ps, around, borders, seam_g2 or inner_g2, edge_g2, star=star, ends=(out, into),
+                    deg=(G2_DEG if n == 3 else G2_DEG - 1) if seam_g2 else INNER_DEG if inner_g2 else DEG)
+    res = []
     for i in range(n):
         G = Ps[i]
-        kn = [0.0] * N + [1.0] * N
-        out.append((DEG, DEG, kn, kn, N, N, [tuple(map(float, p)) for p in G.reshape(-1, 3)], None))
-    return out, out[0][6][-1]
+        d, m = G.shape[0] - 1, G.shape[0]
+        kn = [0.0] * m + [1.0] * m
+        res.append((d, d, kn, kn, m, m, [tuple(map(float, p)) for p in G.reshape(-1, 3)], None))
+    return res, res[0][6][-1]

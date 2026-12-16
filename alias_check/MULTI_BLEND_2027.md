@@ -55,3 +55,23 @@ true surface is 300 there). Border G1 0.000 degree, seams within 0.015 degree. N
 4 and its star point height.
 
 Surfcore v0.84.0: degree 4 x 4 as Alias; CV box (-260, -150, 260.06) .. (260, 300, 298.27), seams within 0.03 degree.
+
+## 2026-12-16: three and five sides measured (Alias 2027.1)
+Three parts: three sides with flat surroundings, three sides and five sides with curved ones (z = 300 - 0.0004 (x^2 + y^2) +
+0.0001 xy + 4e-7 (x^3 - 2 x y^2), one bicubic patch per side). Exact to about 0.0001 mm unless stated:
+- Where the seams start: Edge Split Type Parameter the middle of the side's parameter range, Arc Length half its length,
+  Flexure half of the integral of sqrt(curvature) over its length (four of the five sides; on the fifth Alias stayed at
+  the middle for both types, not explained).
+- The seams' direction there: the neighbouring sides' tangents at the side's two corners, divided by 2 x the split share
+  and 2 x (1 - share), written in the surrounding surface's derivatives along and across, averaged; the part across
+  divided by 2 sin^2(180 / n), the one along corrected by (2 x share - 1) (b - a).
+- The star point: mean of the starts + Shape Factor / 2 x mean of those directions. The seams' tangents at the star are
+  the first harmonic of (2 M + s d) / (2 - s) over the sides.
+- Degree of the patches: G1 seams 4; G2 seams 7 (three sides) or 6 (five); Inner Curvature with G1 seams 5; Edge
+  Continuity G2 keeps the degree. The seams themselves are degree 5. Not found: the seams' second derivative at the sides.
+- Cross Variation lifts the star from 299.70 to 303.80, a bulge of 4 mm in the fill. Not built on purpose.
+- Alias' own accuracy: seams 0.047 degree, borders 0.008 (clean part), 0.94 degree where the surroundings disagree at the
+  corners (up to 0.6 degree in the five-sided part).
+Surfcore v0.419.0: the star point exact; the rest of each patch comes from its own solver (tangent and curvature
+conditions, then fairness): within 0.07 mm of Alias on the clean three-sided part, 0.7 to 0.9 mm on the 500 mm five-sided
+one with the disagreeing corners; seams within 0.006 degree.

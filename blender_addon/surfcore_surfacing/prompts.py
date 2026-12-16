@@ -106,7 +106,7 @@ NEEDS = {
                              "pick the three fillets that meet in the corner, then the primary surface"),
     "surfcore.corner_blend": (0, 4, True, "one surface where three blends run into each other in a corner, its 4th "
                                           "edge on the base surface; the blends trimmed",
-                              "pick the three blend surfaces, then the base surface"),
+                              "pick the three blend surfaces, then the base surface (or four blend surfaces)"),
     "surfcore.corner_fill": (0, 3, True, "fill the hole between three blend surfaces", "pick the three blends"),
     "surfcore.surface_offset": (0, 1, False, "a surface at a distance along the normals", "pick one or more surfaces"),
     "surfcore.variable_offset": (0, 1, False, "an offset with its own distance at each corner", "pick one or more surfaces"),

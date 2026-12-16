@@ -1569,11 +1569,13 @@ def _compute(spec):
             notes.insert(0, f"corner gap {gap:.3g}")
         return s, "; ".join(notes)
     if tool == "MULTIBLEND3":
-        from .multiblend_n import multi_blend_n
-        patches, _star = multi_blend_n(sc, list(zip(surfs, spec["edges"])), split=spec.get("split", "PARAMETER"),
-                                       star_height=spec.get("star_height", 0.0),
-                                       star_shift=tuple(spec.get("star_shift", (0.0, 0.0))),
-                                       star_view=spec.get("star_view"), split_at=spec.get("split_at"))
+        from .multiblend_n import patches_of
+        patches, _star = patches_of(sc, list(zip(surfs, spec["edges"])), split=spec.get("split", "PARAMETER"),
+                                    star_height=spec.get("star_height", 0.0),
+                                    star_shift=tuple(spec.get("star_shift", (0.0, 0.0))),
+                                    star_view=spec.get("star_view"), split_at=spec.get("split_at"),
+                                    seam_g2=bool(spec.get("seam_g2")), edge_g2=bool(spec.get("edge_g2")),
+                                    inner_g2=bool(spec.get("inner_g2")), shape_factor=spec.get("shape", 1.0))
         return patches[spec["piece"]], ""
     if tool == "MULTIBLEND":
         from .multiblend import multi_blend
@@ -1696,7 +1698,7 @@ def _compatible_profiles(sc, profs):
     return out
 
 
-def _profile_transition(sc, profs, path, kind="LOCAL", frame="RADIAL"):
+def _profile_transition(sc, profs, path, kind="LOCAL", frame="RADIAL", rebuild=None):
     """Profile with several profile sets (Alias: each set Accepted, then the rail): every profile sits where it
     comes nearest the rail; it is held in the rail's frame there (Frame Travel Radial: the rotation-minimizing
     frame; Parallel: fixed axes) and its CVs are interpolated between the profiles along the rail with the
@@ -1732,6 +1734,15 @@ def _profile_transition(sc, profs, path, kind="LOCAL", frame="RADIAL"):
             i = at[round(float(t), 12)]
             Ls.append((np.array(P[2], dtype=np.float64) - Xg[i]) @ Fg[i])
 
+        if rebuild is not None:                 # stations anywhere: the frames from natural_frames
+            nat = natural_frames(sc, path, frame)
+            Ln = [(np.array(P[2], dtype=np.float64) - nat(t)[0]) @ nat(t)[2] for P, t in zip(profs, tk)]
+
+            def free(t):
+                x, _tg, f = nat(float(t))
+                return x + _transition_values(tk, Ln, float(t), kind) @ f.T
+            return _transposed(_alias_section_fit(path, profs[0], free, rebuild))
+
         def section(t):
             i = at[round(float(t), 12)]
             return Xg[i] + _transition_values(tk, Ls, float(t), kind) @ Fg[i].T
@@ -1756,26 +1767,34 @@ def _profile_transition(sc, profs, path, kind="LOCAL", frame="RADIAL"):
     return S
 
 
-def _profile_piece(sc, curves, spec, surfs=None):
+def _profile_piece(sc, curves, spec, surfs=None, touch=None):
     """Alias Profile: the profile set swept along the path chain (Natural orientation: the
     profile rides on the path's rotation-minimizing frame), one surface per profile curve and
     path curve (Alias: Multiple surfaces)."""
     n = spec.get("profiles", 1)
+    rebuild = float(spec["rebuild"]) if spec.get("rebuild") else None      # Rebuild: its tolerance
     if spec.get("sets", 1) > 1:                 # several profile sets along the rail (Transition type)
         m = spec["sets"]
         path, _qj = _join_chain(sc, curves[m:])
         return _transposed(_profile_transition(sc, list(curves[:m]), path, spec.get("transition", "GLOBAL"),
-                                               spec.get("frame", "RADIAL")))
+                                               spec.get("frame", "RADIAL"), rebuild))
     prof, pj = _join_chain(sc, curves[:n])
     if spec.get("orientation") == "SLIDE" and surfs:   # the sliding surface, then the target (curve or surface)
         on_curve = spec.get("target_kind", "CURVE") == "CURVE"
         path, qj = _join_chain(sc, curves[n:-1] if on_curve else curves[n:])
         S = _profile_slide(sc, prof, path, surfs[0], target_crv=curves[-1] if on_curve else None,
-                           target_srf=None if on_curve else surfs[1], profile_point=spec.get("profile_point"))
+                           target_srf=None if on_curve else surfs[1], profile_point=spec.get("profile_point"),
+                           rebuild=rebuild, touch=touch)
         i, j = spec.get("piece", (0, 0))
         return _transposed(_piece_of(sc, _piece_of(sc, S, "u", pj, i), "v", qj, j))
     if spec.get("orientation") in ("GUIDE", "RAIL2", "TARGET"):   # the last picked curve: guide / 2nd rail / target
-        path, qj = _join_chain(sc, curves[n:-1])
+        on_srf = spec["orientation"] == "TARGET" and spec.get("target_kind") == "SURFACE"
+        path, qj = _join_chain(sc, curves[n:] if on_srf else curves[n:-1])
+        if on_srf:                              # Rotate to Target, a surface target
+            prof = _profile_on_path_start(sc, prof, path, "RADIAL")
+            S = _profile_rotate_to_surface(sc, prof, path, surfs[0], spec.get("profile_point"), rebuild, touch)
+            i, j = spec.get("piece", (0, 0))
+            return _transposed(_piece_of(sc, _piece_of(sc, S, "u", pj, i), "v", qj, j))
         if spec["orientation"] == "RAIL2":      # Alias 2027.1 (2026-12-15): the profile carried between the two rails
             S = sc.surface_rail2([prof], path, curves[-1])   # as Rail Surface's 2 rails (U the profile)
             i, j = spec.get("piece", (0, 0))
@@ -1783,18 +1802,44 @@ def _profile_piece(sc, curves, spec, surfs=None):
         prof = _profile_on_path_start(sc, prof, path, "RADIAL")
         S = _profile_surface_normal(sc, prof, path, None, spec.get("tol", 1e-5), guide=curves[-1],
                                     rail2=spec["orientation"] == "RAIL2", scaling=spec.get("scaling", "NONE"),
-                                    target=spec["orientation"] == "TARGET", profile_point=spec.get("profile_point"))
+                                    target=spec["orientation"] == "TARGET", profile_point=spec.get("profile_point"),
+                                    rebuild=rebuild)
         i, j = spec.get("piece", (0, 0))
         return _transposed(_piece_of(sc, _piece_of(sc, S, "u", pj, i), "v", qj, j))
     path, qj = _join_chain(sc, curves[n:])
     if spec.get("orientation") == "SURFACE_NORMAL" and surfs:
         prof = _profile_on_path_start(sc, prof, path, "RADIAL")
-        S = _profile_surface_normal(sc, prof, path, surfs[0], spec.get("tol", 1e-5))
+        S = _profile_surface_normal(sc, prof, path, surfs[0], spec.get("tol", 1e-5), rebuild=rebuild)
         i, j = spec.get("piece", (0, 0))
         return _transposed(_piece_of(sc, _piece_of(sc, S, "u", pj, i), "v", qj, j))
     if spec.get("rule") == "ALIAS2027B":        # v0.222.0: the profile placed where the path crosses its plane
         prof = _profile_on_path_start(sc, prof, path, spec.get("frame", "RADIAL"))
         rng = spec.get("range")
+        manips = None if plain_manips(spec.get("manips")) else spec["manips"]
+        if manips or rebuild is not None:       # v0.419.0: the in-canvas manipulators, Rebuild
+            if prof[3] is not None or path[3] is not None:
+                raise ValueError("the manipulators and Rebuild do not take rational curves")
+            full = natural_section(sc, path, spec.get("frame", "RADIAL"), manips, spec.get("transition", "GLOBAL"),
+                                   prof)
+            fitted, where = path, (lambda t: t)
+            if rng and (float(rng[0]) > 1e-9 or float(rng[1]) < 1.0 - 1e-9):
+                ta, tb = float(path[1][path[0]]), float(path[1][-path[0] - 1])
+                f0, f1 = sorted((min(max(float(rng[0]), 0.0), 1.0), min(max(float(rng[1]), 0.0), 1.0)))
+                f1 = max(f1, min(1.0, f0 + 1e-6))
+                fitted = _profile_range(sc, prof, path, f0, f1, spec.get("frame", "RADIAL"))[1]
+                where = lambda t: ta + (f0 + (f1 - f0) * t) * (tb - ta)      # the piece runs 0 .. 1
+                qj = []
+            ex = spec.get("explicit")
+            if ex:
+                S = _profile_explicit(sc, prof, fitted, int(ex["u_degree"]), int(ex["v_degree"]),
+                                      int(ex["max_spans"]), float(ex["tol"]), lambda t, Q: full(where(t), Q))
+            else:
+                if fitted[0] < 3:               # the manipulators' change needs a cubic rail
+                    fitted = sc.curve_change_degree(fitted, 3)[0]
+                Q = np.array(prof[2], float)
+                S = _transposed(_alias_section_fit(fitted, prof, lambda t: full(where(t), Q), rebuild))
+            i, j = spec.get("piece", (0, 0))
+            return _transposed(_piece_of(sc, _piece_of(sc, S, "u", pj, i), "v", qj, j))
         if rng and (float(rng[0]) > 1e-9 or float(rng[1]) < 1.0 - 1e-9):
             prof, path = _profile_range(sc, prof, path, float(rng[0]), float(rng[1]), spec.get("frame", "RADIAL"))
             qj = []                             # the clipped path is one piece
@@ -1808,8 +1853,13 @@ def _profile_piece(sc, curves, spec, surfs=None):
                               float(ex["tol"]))
         i, j = spec.get("piece", (0, 0))
         return _transposed(_piece_of(sc, _piece_of(sc, S, "u", pj, i), "v", qj, j))
-    S = sc.surface_rail1(prof, path, 1.0)
     alias = spec.get("rule") in ("ALIAS2027", "ALIAS2027B")   # v0.211.0 (alias_check/PROFILE_2027.md); older builds unchanged
+    if alias and prof[3] is None and path[3] is None and _path_plane(sc, path) is not None:
+        full, Q = natural_section(sc, path), np.array(prof[2], float)       # a path curved in space: the upright frame
+        S = _transposed(_alias_section_fit(path, prof, lambda t: full(t, Q)))
+        i, j = spec.get("piece", (0, 0))
+        return _transposed(_piece_of(sc, _piece_of(sc, S, "u", pj, i), "v", qj, j))
+    S = sc.surface_rail1(prof, path, 1.0)
     if alias and len(set(path[1][path[0]:len(path[1]) - path[0]])) == 2:
         S = _profile_single_span(sc, prof, path, S)
     i, j = spec.get("piece", (0, 0))
@@ -1817,14 +1867,53 @@ def _profile_piece(sc, curves, spec, surfs=None):
     return _transposed(S) if alias else S       # Alias: U along the path
 
 
+def _path_plane(sc, path):
+    """The normal of the plane Profile's Radial frame stays upright on: the best-fit plane of 30 points spaced evenly
+    along the path's length (measured in Alias 2027.1 to 0.0002 degree, alias_check/PROFILE_2027.md). None when the
+    path is flat or straight (the rotation-minimizing frame is the same there)."""
+    key = repr(path)
+    if key not in _planes:
+        a, b = float(path[1][path[0]]), float(path[1][-path[0] - 1])
+        ts = np.linspace(a, b, 2001)
+        X = np.array([sc.curve_eval(path, float(t), 0)[0] for t in ts], float)
+        s = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(X, axis=0), axis=1))])
+        P = np.array([sc.curve_eval(path, float(t), 0)[0] for t in np.interp(np.linspace(0.0, s[-1], 30), s, ts)], float)
+        _u, w, vt = np.linalg.svd(P - P.mean(axis=0), full_matrices=False)
+        if len(_planes) > 20:
+            _planes.clear()
+        _planes[key] = None if w[2] <= 1e-6 * w[0] or w[1] <= 1e-6 * w[0] else vt[2]
+    return _planes[key]
+
+
+_planes = {}
+
+
+def _upright(up, tg, before=None):
+    """The frame (columns tangent, side, tangent x side) with its side square to `up`."""
+    r = np.cross(up, tg)
+    n = float(np.linalg.norm(r))
+    if n < 1e-6:                                # the path runs along the normal there
+        r = before[:, 1] - tg * float(before[:, 1] @ tg) if before is not None else np.linalg.svd(tg[None])[2][1]
+        n = float(np.linalg.norm(r))
+    r = r / n
+    return np.column_stack([tg, r, np.cross(tg, r)])
+
+
 def _path_frames(sc, path, ts):
-    """Points, unit tangents and rotation-minimizing frames (columns tangent, r, t x r) of `path` at the
-    parameters `ts` (in order, either direction), by double reflection (Wang et al.) from the first."""
+    """Points, unit tangents and frames (columns tangent, r, t x r) of `path` at the parameters `ts` (in order, either
+    direction): upright on the path's best-fit plane (_path_plane), on a flat path rotation-minimizing (the same
+    turns) by double reflection (Wang et al.) from the first."""
     X, Tg = [], []
     for t in ts:
         d = sc.curve_eval(path, float(t), 1)
         X.append(np.array(d[0], float))
         Tg.append(np.array(d[1], float) / np.linalg.norm(d[1]))
+    up = _path_plane(sc, path)
+    if up is not None:
+        frames = []
+        for tg in Tg:
+            frames.append(_upright(up, tg, frames[-1] if frames else None))
+        return X, Tg, frames
     r = np.cross(Tg[0], (1.0, 0.0, 0.0) if abs(Tg[0][0]) < 0.9 else (0.0, 1.0, 0.0))
     r /= np.linalg.norm(r)
     frames = [np.column_stack([Tg[0], r, np.cross(Tg[0], r)])]
@@ -1843,6 +1932,99 @@ def _path_frames(sc, path, ts):
         r /= np.linalg.norm(r)
         frames.append(np.column_stack([Tg[k + 1], r, np.cross(Tg[k + 1], r)]))
     return X, Tg, frames
+
+
+def natural_frames(sc, path, frame="RADIAL"):
+    """at(t) -> (point, tangent, frame) of Profile's Natural sweep at any path parameter: _path_frames' frame
+    (Parallel: the start frame everywhere)."""
+    deg, kn = path[0], path[1]
+    ta, tb = float(kn[deg]), float(kn[-deg - 1])
+    grid = np.linspace(ta, tb, 1201)
+    X, Tg, F = _path_frames(sc, path, grid)
+    up = _path_plane(sc, path)
+
+    def at(t):
+        i = int(np.clip(round((t - ta) / (tb - ta) * 1200), 0, 1200))
+        if abs(grid[i] - t) <= 1e-13 * max(1.0, abs(tb - ta)):
+            x, tg, f = X[i], Tg[i], F[i]
+        else:
+            d = sc.curve_eval(path, float(t), 1)
+            x, tg = np.array(d[0], float), np.array(d[1], float)
+            tg /= np.linalg.norm(tg)
+            if up is not None:
+                return x, tg, (F[0] if frame == "PARALLEL" else _upright(up, tg, F[i]))
+            v1 = x - X[i]                       # one double reflection from the nearest station
+            c1 = float(v1 @ v1)
+            r = F[i][:, 1]
+            if c1 > 1e-300:
+                rl = r - (2.0 / c1) * float(v1 @ r) * v1
+                v2 = tg - (Tg[i] - (2.0 / c1) * float(v1 @ Tg[i]) * v1)
+                c2 = float(v2 @ v2)
+                r = rl - (2.0 / c2) * float(v2 @ rl) * v2 if c2 > 1e-300 else rl
+            r = r - tg * float(r @ tg)
+            r /= np.linalg.norm(r)
+            f = np.column_stack([tg, r, np.cross(tg, r)])
+        return x, tg, (F[0] if frame == "PARALLEL" else f)
+    return at
+
+
+def manip_axis(P):
+    """The scale axis of Profile's manipulators as (cos, sin) in the rail's frame plane: from the profile's start to
+    its point farthest away (P: points of the profile in that plane, the first its start; alias_check/PROFILE_2027.md)."""
+    P = np.asarray(P, float)
+    D = P - P[0]
+    n = np.linalg.norm(D, axis=1)
+    i = int(np.argmax(n))
+    return D[i] / n[i] if n[i] > 1e-12 else np.array([1.0, 0.0])
+
+
+def manip_stations(path, manips, k):
+    """(parameters, 2 x 2 changes of the profile in the rail's frame plane) the sweep is blended between with the
+    manipulators [position (share of the path's parameter range), scale along the axis k, scale across it, rotation
+    about the rail in degrees]: the rail's ends take the outer ones (as Alias 2027.1, alias_check/PROFILE_2027.md)."""
+    deg, kn = path[0], path[1]
+    ta, tb = float(kn[deg]), float(kn[-deg - 1])
+    tk, Ms = [], []
+    for f, s1, s2, ang in sorted((list(map(float, m)) for m in manips), key=lambda m: m[0]):
+        t = ta + min(max(f, 0.0), 1.0) * (tb - ta)
+        if tk and t - tk[-1] < 1e-9 * (tb - ta):
+            continue
+        c, s = np.cos(np.radians(ang)), np.sin(np.radians(ang))
+        tk.append(t)
+        Ms.append(np.array([[c, -s], [s, c]]) @ (s1 * np.outer(k, k) + s2 * (np.eye(2) - np.outer(k, k))))
+    if tk[0] - ta > 1e-9 * (tb - ta):
+        tk, Ms = [ta] + tk, [Ms[0]] + Ms
+    if tb - tk[-1] > 1e-9 * (tb - ta):
+        tk, Ms = tk + [tb], Ms + [Ms[-1]]
+    return tk, Ms
+
+
+def natural_section(sc, path, frame="RADIAL", manips=None, kind="GLOBAL", prof=None):
+    """section(t, Q): the CVs Q (n x 3, standing at the path's start) carried to the path's parameter t by
+    Profile's Natural sweep. With manipulators (prof: the profile curve standing at the path's start) the sweep runs
+    through the profile's copies at them, CV by CV, as the Transition type `kind` blends."""
+    at = natural_frames(sc, path, frame)
+    deg, kn = path[0], path[1]
+    X0, _T0, F0 = at(float(kn[deg]))
+    tk = None
+    if manips:
+        us = np.linspace(prof[1][prof[0]], prof[1][-prof[0] - 1], 361)
+        P = np.array([sc.curve_eval(prof, float(u), 0)[0] for u in us], float)
+        tk, Ms = manip_stations(path, manips, manip_axis(((P - X0) @ F0)[:, 1:]))
+
+    def section(t, Q):
+        L = (np.asarray(Q, float) - X0) @ F0
+        if tk is not None:
+            V = np.array([L[:, 1:] @ m.T for m in Ms])
+            L = np.column_stack([L[:, 0], _transition_values(tk, V, float(t), kind)])
+        x, _tg, f = at(float(t))
+        return x + L @ f.T
+    return section
+
+
+def plain_manips(manips):
+    """True when the manipulators change nothing (all at scale 1 and 0 degrees)."""
+    return not manips or all(abs(m[1] - 1.0) < 1e-9 and abs(m[2] - 1.0) < 1e-9 and abs(m[3]) < 1e-9 for m in manips)
 
 
 def _profile_anchor(sc, prof, path):
@@ -1918,13 +2100,50 @@ def _plane_hit(sc, crv, X, T, samples=201):
 
 
 
-def _alias_section_fit(path, prof, section):
+def _rebuild_section_fit(path, prof, section, tol):
+    """Profile's Rebuild (alias_check/PROFILE_2027.md): the sections interpolated at the Greville points, the path's
+    knots refined until the surface is within tol of the exact sweep. Alias 2027.1's recorded result is exactly such
+    an interpolation (within 0.00002 mm) on uneven knots; its choice of knots is not known, here every span out of
+    tolerance is halved."""
+    from .fflange import _basis
+    deg, kn = path[0], [float(x) for x in path[1]]
+    cache = {}
+
+    def at(ts):
+        for t in ts:
+            if t not in cache:
+                cache[t] = np.asarray(section(t), dtype=np.float64)
+        return np.array([cache[t] for t in ts])
+    pd, pk = prof[0], [float(x) for x in prof[1]]
+    W = _basis(pk, pd, list(np.linspace(pk[pd], pk[-pd - 1], 4 * len(prof[2]) + 1)))     # points on the profile
+    for _round in range(9):
+        ncv = len(kn) - deg - 1
+        ts = [round(sum(kn[i + 1:i + deg + 1]) / deg, 12) for i in range(ncv)]
+        Sx = at(ts)
+        C = np.linalg.solve(_basis(kn, deg, ts), Sx.reshape(ncv, -1)).reshape(Sx.shape)
+        new = []
+        bounds = sorted(set(kn[deg:len(kn) - deg]))
+        for a, b in zip(bounds[:-1], bounds[1:]):
+            chk = [round(a + (b - a) * f, 12) for f in (0.125, 0.3, 0.5, 0.7, 0.875)]
+            D = np.einsum('ij,jkl->ikl', _basis(kn, deg, chk), C) - at(chk)
+            if float(np.linalg.norm(np.einsum('vk,ikl->ivl', W, D), axis=2).max()) > tol:
+                new.append(0.5 * (a + b))
+        if not new or _round == 8 or len(bounds) + len(new) > 201:
+            break
+        kn = sorted(kn + new)
+    return (deg, pd, kn, pk, ncv, len(prof[2]), [tuple(map(float, q)) for row in C for q in row], None)
+
+
+def _alias_section_fit(path, prof, section, rebuild=None):
     """Alias 2027.1's fit of Profile's sections along the path (alias_check/PROFILE_2027.md): the path's degree and
     knots; a one-span path: the sections at degree + 3 even steps of its parameter, least squares with the end
     sections kept (Slide to Target exact, Rotate to Target within 0.0006 mm, Natural within 0.005 mm); several
     spans: interpolation at the path's Greville points. section(t): the profile's CVs (n x 3) at the path's
-    parameter t. Returns the surface laid out with U along the path (deg, prof deg, ...)."""
+    parameter t. rebuild: Profile's Rebuild, to this tolerance. Returns the surface laid out with U along the path
+    (deg, prof deg, ...)."""
     from .fflange import _basis
+    if rebuild is not None:
+        return _rebuild_section_fit(path, prof, section, rebuild)
     deg, kn = path[0], [float(x) for x in path[1]]
     ta, tb = kn[deg], kn[-deg - 1]
     ncv = len(path[2])
@@ -1945,7 +2164,173 @@ def _alias_section_fit(path, prof, section):
     return (deg, prof[0], kn, [float(x) for x in prof[1]], ncv, m,
             [tuple(map(float, q)) for row in C for q in row], None)
 
-def _profile_slide(sc, prof, path, slide, target_crv=None, target_srf=None, profile_point=None):
+def _profile_rotate_to_surface(sc, prof, path, target, profile_point=None, rebuild=None, touch=None):
+    """Profile Orientation Rotate to Target with a surface target (alias_check/PROFILE_2027.md: Alias stops within its
+    0.01 mm tolerance of the contact, this is exact; Alias builds nothing where only the profile's tip can reach): at every station the profile turns about the path, from its place on the rotation-minimizing frame, until
+    it touches the target surface. Every profile point meets the target's section by the plane it turns in after a
+    turn of its own; the first one to meet it, with all others still on the same side, decides. The side found at the
+    start is kept along the path. A profile standing across the target at the start is turned back out of it the
+    short way. profile_point (Use Profile Point): only that point counts. Laid out as surface_rail1's."""
+    if prof[3] is not None or path[3] is not None:
+        raise ValueError("Rotate to Target: rational curves are not supported")
+    if path[0] < 3:
+        path = sc.curve_change_degree(path, 3)[0]
+    deg, kn = path[0], path[1]
+    ta = float(kn[deg])
+    at = natural_frames(sc, path)
+    X0, _t, F0 = at(ta)
+    Lq = (np.array(prof[2], float) - X0) @ F0
+    pk = prof[1]
+    ua, ub = float(pk[prof[0]]), float(pk[-prof[0] - 1])
+
+    def local(u):
+        return (np.array(sc.curve_eval(prof, float(u), 0)[0], float) - X0) @ F0
+    us = np.linspace(ua, ub, 61) if profile_point is None else \
+        np.array([ua + min(max(float(profile_point), 0.0), 1.0) * (ub - ua)])
+    Lp = np.array([local(u) for u in us])
+    rho_p = np.hypot(Lp[:, 1], Lp[:, 2])
+    size = float(rho_p.max()) or 1.0
+    ru = (float(target[2][target[0]]), float(target[2][-target[0] - 1]))
+    rv = (float(target[3][target[1]]), float(target[3][-target[1] - 1]))
+    lo_uv, hi_uv = np.array([ru[0], rv[0]]), np.array([ru[1], rv[1]])
+    N = 81
+    gu, gv = np.linspace(*ru, N), np.linspace(*rv, N)
+    G = np.array(sc.surface_eval(target, [(float(a), float(b)) for a in gu for b in gv])[0], float).reshape(N, N, 3)
+
+    def segments(X, T):
+        """The target's section by the plane through X square to T: (point a, point b, uv a, uv b) per cell."""
+        f = (G - X) @ T
+        f = np.where(np.abs(f) < 1e-12 * size, 1e-12 * size, f)
+        c4 = [f[:-1, :-1], f[1:, :-1], f[:-1, 1:], f[1:, 1:]]
+        out = []
+        for i, j in np.argwhere((np.minimum.reduce(c4) < 0) & (np.maximum.reduce(c4) > 0)):
+            cor = [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)]
+            hits = []
+            for a, b in zip(cor, cor[1:] + cor[:1]):
+                if f[a] * f[b] < 0:
+                    w = f[a] / (f[a] - f[b])
+                    hits.append((G[a] + w * (G[b] - G[a]),
+                                 np.array([gu[a[0]] + w * (gu[b[0]] - gu[a[0]]), gv[a[1]] + w * (gv[b[1]] - gv[a[1]])])))
+            for a, b in zip(hits[0::2], hits[1::2]):
+                out.append((a[0], b[0], a[1], b[1]))
+        return out
+
+    def on_target(uv, X, T, rho):
+        """The target's point in the plane through X square to T and rho from X, by Newton from uv (None: off the surface)."""
+        uv = np.clip(np.array(uv, float), lo_uv, hi_uv)
+        step = 1e-6 * (hi_uv - lo_uv)
+        for _ in range(25):
+            qs = [uv, uv.copy(), uv.copy()]
+            for k in (0, 1):
+                qs[k + 1][k] += step[k] if uv[k] + step[k] <= hi_uv[k] else -step[k]
+            P = np.array(sc.surface_eval(target, [(float(q[0]), float(q[1])) for q in qs])[0], float) - X
+            R = np.column_stack([P @ T, np.linalg.norm(P, axis=1) - rho])
+            if float(np.abs(R[0]).max()) < 1e-10 * size:
+                return P[0] + X, uv
+            J = np.column_stack([(R[k + 1] - R[0]) / (qs[k + 1][k] - uv[k]) for k in (0, 1)])
+            try:
+                new = uv - np.linalg.solve(J, R[0])
+            except np.linalg.LinAlgError:
+                return None
+            if np.any(new < lo_uv - 0.02 * (hi_uv - lo_uv)) or np.any(new > hi_uv + 0.02 * (hi_uv - lo_uv)):
+                return None
+            uv = np.clip(new, lo_uv, hi_uv)
+        return None
+
+    def turn(q, L, F, X, near):
+        """The turn about the path that brings the local point L onto the direction of q, nearest `near`."""
+        g = q - X
+        a = float(np.arctan2(g @ F[:, 2], g @ F[:, 1]) - np.arctan2(L[2], L[1]))
+        return near + (a - near + np.pi) % (2 * np.pi) - np.pi
+
+    def turn_at(t, near, side):
+        X, T, F = at(t)
+        planes = {}                             # a profile not square to the path: every point turns in its own plane
+        rows = []                               # per profile sample its nearest turn: (turn, sample, uv)
+        for j, L in enumerate(Lp):
+            rho = float(rho_p[j])
+            if rho < 1e-9 * size:
+                continue
+            best = None
+            lift = round(float(L[0]) / size, 9) * size
+            O = X + lift * T
+            if lift not in planes:
+                planes[lift] = segments(O, T)
+            for a, b, uva, uvb in planes[lift]:         # where the section is rho from the path
+                da, d = a - O, b - a
+                qa, qb, qc = float(d @ d), 2 * float(da @ d), float(da @ da) - rho * rho
+                disc = qb * qb - 4 * qa * qc
+                if qa < 1e-300 or disc < 0:
+                    continue
+                for sg in (-1.0, 1.0):
+                    w = (-qb + sg * np.sqrt(disc)) / (2 * qa)
+                    if -1e-9 <= w <= 1 + 1e-9:
+                        phi = turn(a + w * d, L, F, O, near)
+                        if best is None or abs(phi - near) < abs(best[0] - near):
+                            best = (phi, j, uva + w * (uvb - uva))
+            if best is not None:
+                rows.append(best)
+        if not rows:
+            raise ValueError("Rotate to Target: the profile does not reach the target surface there")
+        lo, hi = min(rows, key=lambda r: r[0]), max(rows, key=lambda r: r[0])
+        if side is None:
+            across = any(a[0] * b[0] < 0 and b[1] - a[1] == 1 and abs(a[0] - b[0]) < 0.5
+                         for a, b in zip(rows[:-1], rows[1:]))
+            if across:                          # the profile stands across the target
+                side = 1 if abs(lo[0]) <= abs(hi[0]) else -1
+            else:                               # clear of it: the nearer contact, whichever way round
+                side = 1 if min(rows, key=lambda r: abs(r[0]))[0] >= 0.0 else -1
+                rows = [r for r in rows if r[0] * side >= 0.0]
+        top = min(rows, key=lambda r: side * r[0])
+
+        def exact(u, uv):
+            L = local(u)
+            O = X + float(L[0]) * T
+            q = on_target(uv, O, T, float(np.hypot(L[1], L[2])))
+            return None if q is None else (turn(q[0], L, F, O, top[0]), q[1])
+        j = top[1]
+        e0 = exact(us[j], top[2])
+        if e0 is None:
+            return top[0], side
+        phi = e0[0]
+        if len(us) > 1:                         # the contact between the profile's samples
+            a_, b_ = us[max(j - 6, 0)], us[min(j + 6, len(us) - 1)]      # (the samples' own contact is coarse)
+            gr = 0.5 * (np.sqrt(5.0) - 1.0)
+
+            def val(u):
+                q = exact(u, e0[1])
+                return np.inf if q is None else side * q[0]
+            c_, d_ = b_ - gr * (b_ - a_), a_ + gr * (b_ - a_)
+            fc, fd = val(c_), val(d_)
+            for _ in range(50):
+                if fc < fd:
+                    b_, d_, fd = d_, c_, fc
+                    c_ = b_ - gr * (b_ - a_)
+                    fc = val(c_)
+                else:
+                    a_, c_, fc = c_, d_, fd
+                    d_ = a_ + gr * (b_ - a_)
+                    fd = val(d_)
+            phi = side * min(side * phi, fc, fd)
+        return phi, side
+    done = {}
+
+    def section(t):
+        t = float(t)
+        if not done:
+            done[ta] = turn_at(ta, 0.0, None)
+        if t not in done:
+            done[t] = turn_at(t, *done[min(done, key=lambda s: abs(s - t))])
+        c, s = np.cos(done[t][0]), np.sin(done[t][0])
+        X, _T, F = at(t)
+        return X + np.column_stack([Lq[:, 0], c * Lq[:, 1] - s * Lq[:, 2], s * Lq[:, 1] + c * Lq[:, 2]]) @ F.T
+    if touch is not None:                       # for the Touch line
+        touch.update(path=path, prof=prof, section=section)
+    return _transposed(_alias_section_fit(path, prof, section, rebuild))
+
+
+def _profile_slide(sc, prof, path, slide, target_crv=None, target_srf=None, profile_point=None, rebuild=None,
+                   touch=None):
     """Alias 2027.1's Profile Orientation Slide to Target (alias_check/PROFILE_2027.md, 2026-12-15): at every
     station of the path the profile is held in the sliding surface's frame (the path's tangent, the surface's
     tangent in the path's normal plane, the surface's normal; as it stands at the path's start, attached at its end
@@ -2107,11 +2492,52 @@ def _profile_slide(sc, prof, path, slide, target_crv=None, target_srf=None, prof
         state.update(s=xs, A=A, n=n)
         return place(A, n, T, Lq)
 
-    return _transposed(_alias_section_fit(path, prof, section))
+    if touch is not None:                       # for the Touch line
+        touch.update(path=path, prof=prof, section=section)
+    return _transposed(_alias_section_fit(path, prof, section, rebuild))
+
+
+def profile_touch_line(spec):
+    """Profile's Touch line type Free Curve (alias_check/PROFILE_2027.md): the curve along which the turned or slid
+    profile touches the target surface, through its exact places at the stations the surface's sections are fitted at."""
+    from . import sc
+    curves = [curve_world(bpy.data.objects[n]) for n in spec["curves"]]
+    surfs = [surface_world(n) for n in spec["surfaces"]]
+    got = {}
+    _profile_piece(sc, curves, {**spec, "piece": (0, 0)}, surfs, got)
+    prof, section, target = got["prof"], got["section"], surfs[-1]
+    ua, ub = float(prof[1][prof[0]]), float(prof[1][-prof[0] - 1])
+    point = spec.get("profile_point")
+
+    def contact(t):
+        crv = (prof[0], prof[1], [tuple(map(float, q)) for q in section(t)], None)
+        at = lambda u: np.array(sc.curve_eval(crv, float(u), 0)[0], float)
+        away = lambda u: float(sc.surface_closest(target, tuple(map(float, at(u))))[2])
+        if point is not None:
+            u = ua + min(max(float(point), 0.0), 1.0) * (ub - ua)
+        else:
+            us = np.linspace(ua, ub, 61)
+            i = int(np.argmin([away(u) for u in us]))
+            a, b = us[max(i - 1, 0)], us[min(i + 1, 60)]
+            g = 0.5 * (np.sqrt(5.0) - 1.0)
+            for _ in range(30):
+                c, d = b - g * (b - a), a + g * (b - a)
+                a, b = (a, d) if away(c) < away(d) else (c, b)
+            u = min((us[i], 0.5 * (a + b)), key=away)
+        v = sc.surface_closest(target, tuple(map(float, at(u))))
+        return np.array([sc.surface_eval(target, [(v[0], v[1])])[0][0]], float)
+    S = _alias_section_fit(got["path"], (0, [0.0, 1.0], [None], None), contact)
+    return (S[0], S[2], S[6], None)
+
+
+def update_touch_line(ob, spec):
+    """History of a Touch line: it follows the Profile's inputs."""
+    from .curveedit import replace_curve
+    replace_curve(ob, profile_touch_line(spec))
 
 
 def _profile_surface_normal(sc, prof, path, S, tol, guide=None, rail2=False, scaling="NONE", target=False,
-                            profile_point=None):
+                            profile_point=None, rebuild=None):
     """Profile with Profile Orientation Surface Normal (Alias 2027 help, not compared in Alias): the profile's
     frame follows the normal of the surface S at the path's closest point (tangent, the normal made square to it,
     their cross product), the profile held in that frame as it is at the path's start; on a path of degree 3
@@ -2223,7 +2649,7 @@ def _profile_surface_normal(sc, prof, path, S, tol, guide=None, rail2=False, sca
             x = (t - ta) / (tb - ta) if tb > ta else 0.0
             rows_at([x])
             return table[round(float(x), 12)]
-        return _transposed(_alias_section_fit(path, prof, section))
+        return _transposed(_alias_section_fit(path, prof, section, rebuild))
     du = max(deg, 3)
     rows_at(np.linspace(0.0, 1.0, 41))
 
@@ -2373,7 +2799,7 @@ def _profile_parallel(sc, prof, path):
     return (prof[0], path[0], list(prof[1]), list(path[1]), len(Q), len(P), pts, None)
 
 
-def _profile_explicit(sc, prof, path, du, dv, max_spans, tol):
+def _profile_explicit(sc, prof, path, du, dv, max_spans, tol, section=None):
     """Profile with Explicit control as Alias 2027.1 (alias_check/PROFILE_2027.md): the profile in V degree dv
     (a one-span profile raised exactly, or lowered keeping its end tangents: degree 2 puts the middle CV where they
     meet), the exact sections (the profile carried on the path's rotation-minimizing frame) at du + 3 even steps of
@@ -2395,7 +2821,10 @@ def _profile_explicit(sc, prof, path, du, dv, max_spans, tol):
 
     def sections(ps):
         need = sorted(set(round(float(q), 12) for q in ps) - set(cache))
-        if need:
+        if need and section is not None:        # the sweep changed by the manipulators
+            for q in need:
+                cache[q] = section(ta + q * (tb - ta), Q)
+        elif need:
             grid = sorted(set(round(float(q), 12) for q in np.linspace(0.0, 1.0, 1201)) | set(need) | {0.0})
             X, _T, F = _path_frames(sc, path, [ta + q * (tb - ta) for q in grid])
             rel = (Q - X[0]) @ F[0]
@@ -3001,7 +3430,7 @@ class SURFCORE_OT_extrude(_CurveTool, bpy.types.Operator):
                 self.report({'INFO'}, "Extrude along a path: pick the profile curve(s), then the path curve")
                 return {'CANCELLED'}
             sc_ = context.scene
-            tol = max(float(getattr(sc_, "surfcore_tol_position", 1e-5)), 1e-9) / sc_.unit_settings.scale_length
+            tol = max(float(getattr(sc_, "surfcore_tol_position", 1e-5)), 1e-9)
             path = curves[-1]
             return self.run(context, lambda g: {"tool": "EXTRUDEPATH", "curves": [g[0].name, path.name],
                                                 "style": self.style, "tol": tol}, "extrude",
@@ -3325,11 +3754,24 @@ class SURFCORE_OT_multi_blend(_CurveTool, bpy.types.Operator):
     max_spans: IntProperty(name="Max Spans", default=8, min=1, max=20)
     edge_continuity: EnumProperty(name="Edge Continuity", default="G1", items=[
         ("G1", "G1 Tangent", "Tangent to the four surfaces (Alias' default)"),
-        ("G2", "G2 Curvature", "Also the curvature across each side matches the surface it meets (within 5 % of "
-                               "the largest curvature met, away from the corners); four sides only")])
+        ("G2", "G2 Curvature", "Also the curvature across each side matches the surface it meets (away from the "
+                               "corners)")])
+    seam_continuity: EnumProperty(name="Seam Continuity", default="G1", items=[
+        ("G1", "G1 Tangent", "The patches are tangent to each other (degree 4; Alias' default)"),
+        ("G2", "G2 Curvature", "Also the curvature runs on across the seams (degree 7 for three sides, else 6, as "
+                               "Alias)")], description="Patches around a star point: how they meet each other")
+    shape_factor: FloatProperty(name="Shape Factor", default=1.0, min=0.0, max=1.8,
+                                description="Patches around a star point: scales the star point's height over the "
+                                            "seams' starts; larger is fuller (Alias: 1)")
+    inner_curvature: bpy.props.BoolProperty(
+        name="Inner Curvature", default=False,
+        description="Patches around a star point with G1 seams: the curvature across the seams evened out "
+                    "(degree 5 as Alias)")
     split_type: EnumProperty(name="Edge Split Type", default="PARAMETER", items=[
         ("PARAMETER", "Parameter", "The seams start in the middle of each side's parameter range (Alias' default)"),
         ("ARC_LENGTH", "Arc Length", "The seams start in the middle of each side's arc length"),
+        ("FLEXURE", "Flexure", "The seams start where half of each side's bending is reached (arc length weighted by "
+                               "the root of the curvature, as Alias)"),
         ("USER", "User Defined", "The seams start where Split At puts them on each side (Alias drags a handle on "
                                  "each edge)")],
         description="Patches around a star point: where the seams to the star point start (Alias' pref "
@@ -3367,11 +3809,17 @@ class SURFCORE_OT_multi_blend(_CurveTool, bpy.types.Operator):
             col.prop(self, "max_spans")
             col.prop(self, "edge_continuity")
         else:
-            col.label(text=f"{self.sc_sides} sides: patches around a star point, degree 4")
+            deg = (7 if self.sc_sides == 3 else 6) if self.seam_continuity == "G2" else 5 if self.inner_curvature else 4
+            col.label(text=f"{self.sc_sides} sides: patches around a star point, degree {deg}")
             col.prop(self, "split_type")
             if self.split_type == "USER":
                 for q in range(min(self.sc_sides, 8)):
                     col.prop(self, "split_at", index=q, text=f"Split At, side {q + 1}")
+            col.prop(self, "edge_continuity")
+            col.prop(self, "seam_continuity")
+            col.prop(self, "shape_factor")
+            if self.seam_continuity == "G1":
+                col.prop(self, "inner_curvature")
             col.prop(self, "star_point")
             if self.star_point == "NORMAL":
                 col.prop(self, "star_height")
@@ -3407,7 +3855,7 @@ class SURFCORE_OT_multi_blend(_CurveTool, bpy.types.Operator):
 def _multi_blend_three(self, context, obs, eds):
     """Holes with 3 or 5+ sides: one patch per corner around a star point (multiblend_n)."""
     from . import create_cage, rebuild_display, remember_selection, sc
-    from .multiblend_n import multi_blend_n
+    from .multiblend_n import patches_of
     h = self.star_height if self.star_point == "NORMAL" else 0.0
     sh = [self.star_shift_a, self.star_shift_b] if self.star_point in ("PLANAR", "VIEW") else [0.0, 0.0]
     at = [float(x) for x in self.split_at[:len(obs)]] if self.split_type == "USER" else None
@@ -3416,9 +3864,11 @@ def _multi_blend_three(self, context, obs, eds):
         from .curveedit import view_axis
         vd = [float(x) for x in view_axis(self, context)]
     try:
-        patches, _star = multi_blend_n(sc, [(surface_world(o.name), e) for o, e in zip(obs, eds)],
-                                       split=self.split_type, star_height=h, star_shift=sh, star_view=vd,
-                                       split_at=at)
+        sg, eg = self.seam_continuity == "G2", self.edge_continuity == "G2"
+        ig = self.inner_curvature and not sg
+        patches, _star = patches_of(sc, [(surface_world(o.name), e) for o, e in zip(obs, eds)],
+                                    split=self.split_type, star_height=h, star_shift=tuple(sh), star_view=vd,
+                                    split_at=at, seam_g2=sg, edge_g2=eg, inner_g2=ig, shape_factor=self.shape_factor)
     except (ValueError, np.linalg.LinAlgError) as e:
         self.report({'WARNING'}, f"Multi Blend: {e}")
         return {'CANCELLED'}
@@ -3431,7 +3881,10 @@ def _multi_blend_three(self, context, obs, eds):
                                     "edges": list(eds), "piece": k, "split": self.split_type, "star_height": h,
                                     **({"star_shift": sh} if any(sh) else {}),
                                     **({"star_view": vd} if vd is not None and any(sh) else {}),
-                                    **({"split_at": at} if at is not None else {})})
+                                    **({"split_at": at} if at is not None else {}),
+                                    **({"seam_g2": True} if sg else {}), **({"edge_g2": True} if eg else {}),
+                                    **({"inner_g2": True} if ig else {}),
+                                    **({"shape": self.shape_factor} if self.shape_factor != 1.0 else {})})
         made.append(ob)
     for o in context.selected_objects:
         o.select_set(False)
@@ -3439,7 +3892,7 @@ def _multi_blend_three(self, context, obs, eds):
         o.select_set(True)
     context.view_layer.objects.active = made[0]
     remember_selection(context.view_layer)
-    self.report({'INFO'}, f"Multi Blend: {len(made)} surfaces around a star point (degree 4, as Alias)")
+    self.report({'INFO'}, f"Multi Blend: {len(made)} surfaces around a star point (degree {patches[0][0]}, as Alias)")
     return {'FINISHED'}
 
 
@@ -3493,15 +3946,16 @@ class SURFCORE_OT_profile(_CurveTool, bpy.types.Operator):
                                  "crosses the path's normal plane"),
         ("RAIL2", "2nd Rail", "The profile is carried between the path and a second rail (pick it last), turned and "
                               "scaled to keep its place between them, as Rail Surface with two rails"),
-        ("TARGET", "Rotate to Target", "The profile turns about the path until it touches a target curve (pick it "
-                                       "last) where the target crosses the path's normal plane"),
+        ("TARGET", "Rotate to Target", "The profile turns about the path until it touches the target (pick it last: "
+                                       "a surface or a curve, see Profile target)"),
         ("SLIDE", "Slide to Target", "The profile slides along a surface until it touches the target, its frame "
                                      "tangent to that surface (pick the profile(s), the path, the surface it slides "
                                      "on, then the target)")])
     profile_target: EnumProperty(name="Profile target", default="SURFACE", items=[
-        ("SURFACE", "Surface", "Slide to Target: the target is a surface (picked after the sliding surface)"),
-        ("CURVE", "Curve", "Slide to Target: the target is a curve (picked last)")],
-        description="Slide to Target: what the profile slides to (Alias' pref mo_profile_target 1: Surface)")
+        ("SURFACE", "Surface", "The target is a surface (Slide to Target: picked after the sliding surface)"),
+        ("CURVE", "Curve", "The target is a curve (picked last)")],
+        description="Rotate / Slide to Target: what the profile turns or slides to (Alias' pref mo_profile_target "
+                    "1: Surface)")
     use_profile_point: bpy.props.BoolProperty(name="Use Profile Point", default=False,
                                               description="Rotate to Target: this point of the profile is the one "
                                                           "that touches the target (Alias' pref mo_profile_use_point: "
@@ -3527,6 +3981,16 @@ class SURFCORE_OT_profile(_CurveTool, bpy.types.Operator):
     v_degree: IntProperty(name="(Section) V degree", default=5, min=1, max=9, description="Degree of the profile")
     max_spans: IntProperty(name="Maximum spans", default=1, min=1, max=100,
                            description="Most spans along the path (Alias default 1)")
+    rebuild: bpy.props.BoolProperty(name="Rebuild", default=False,
+                                    description="Spans added along the path until the surface is within the position "
+                                                "tolerance of the exact sweep (Alias option; Alias places its spans "
+                                                "differently)")
+    touch_line: EnumProperty(name="Touch line type", default="NONE", items=[
+        ("NONE", "None", "No curve (Alias' default)"),
+        ("CURVE", "Free Curve", "A free curve where the profile touches the target surface")],
+        description="Rotate / Slide to Target with a surface target: a curve along the contact (Alias' pref "
+                    "mo_profile_touch_line_type 0)")
+    manips: bpy.props.StringProperty(default="", options={'HIDDEN', 'SKIP_SAVE'})      # the in-canvas manipulators
     modify_range: bpy.props.BoolProperty(name="Modify range", default=False,
                                          description="Sweep only part of the path (Alias option)")
     range_start: FloatProperty(name="Profile start", default=0.0, min=0.0, max=1.0,
@@ -3540,8 +4004,11 @@ class SURFCORE_OT_profile(_CurveTool, bpy.types.Operator):
         if self.profile_sets > 1:
             lay.prop(self, "transition")
             lay.prop(self, "frame_travel")
+            lay.prop(self, "rebuild")
             return
-        for p in ("profiles", "orientation", "frame_travel", "explicit_control"):
+        for p in ("profiles", "orientation", "frame_travel", "transition", "explicit_control", "rebuild"):
+            if p == "transition" and self.orientation != "NATURAL":    # it blends the manipulators
+                continue
             lay.prop(self, p)
             if p == "orientation" and self.orientation == "SLIDE":
                 lay.prop(self, "profile_target")
@@ -3549,7 +4016,10 @@ class SURFCORE_OT_profile(_CurveTool, bpy.types.Operator):
                 if self.use_profile_point:
                     lay.prop(self, "profile_point")
             if p == "orientation" and self.orientation in ("GUIDE", "TARGET"):   # Alias: none for 2nd Rail
-                lay.prop(self, "scaling")
+                if self.orientation == "TARGET":
+                    lay.prop(self, "profile_target")
+                if self.orientation == "GUIDE" or self.profile_target == "CURVE":
+                    lay.prop(self, "scaling")
                 if self.orientation == "TARGET":
                     lay.prop(self, "use_profile_point")
                     if self.use_profile_point:
@@ -3563,9 +4033,32 @@ class SURFCORE_OT_profile(_CurveTool, bpy.types.Operator):
         if self.modify_range:
             box.prop(self, "range_start")
             box.prop(self, "range_end")
+        if self.orientation in ("TARGET", "SLIDE") and self.profile_target == "SURFACE":
+            lay.prop(self, "touch_line")
+
+    def _touch(self, context, spec):
+        """Touch line type Free Curve: the curve "touch", with history, picked along with the surfaces."""
+        from .curveedit import new_curve
+        made = [o for o in context.selected_objects]
+        try:
+            ob = new_curve(context, "touch", profile_touch_line(spec), bpy.data.objects.get(spec["curves"][0]))
+        except ValueError as e:
+            self.report({'WARNING'}, f"Touch line: {e}")
+            return
+        ob[BUILD_KEY] = json.dumps({**spec, "tool": "PROFILETOUCH"})
+        act = made[-1] if made else None
+        for o in [*made, ob]:
+            o.select_set(True)
+        context.view_layer.objects.active = act or ob
+        from . import sync_display_selection
+        sync_display_selection(context.view_layer)
 
     def execute(self, context):
         cs = _input_curves(context)
+        sc_ = context.scene
+        reb = {}
+        if self.rebuild:                        # the position tolerance (the setting is in scene units)
+            reb = {"rebuild": max(float(getattr(sc_, "surfcore_tol_position", 1e-5)), 1e-9)}
         if self.profile_sets > 1:               # several profile sets: one surface along the rail (Natural)
             if len(cs) < self.profile_sets + 1:
                 self.report({'INFO'}, f"Pick the {self.profile_sets} profile curves, then the path curve(s)")
@@ -3574,7 +4067,7 @@ class SURFCORE_OT_profile(_CurveTool, bpy.types.Operator):
             return self.run(context, lambda g: {"tool": "PROFILE", "rule": "ALIAS2027B", "curves": names,
                                                 "profiles": 1, "sets": self.profile_sets,
                                                 "transition": self.transition, "frame": self.frame_travel,
-                                                "piece": [0, 0]}, "profile", [[cs[0], 0, 0]])
+                                                "piece": [0, 0], **reb}, "profile", [[cs[0], 0, 0]])
         if self.orientation == "SLIDE":
             ss = _input_surfaces(context)
             on_curve = self.profile_target == "CURVE"
@@ -3589,10 +4082,14 @@ class SURFCORE_OT_profile(_CurveTool, bpy.types.Operator):
             if self.use_profile_point:
                 extra["profile_point"] = self.profile_point
             groups = [[cs[0], i, j] for i in range(self.profiles) for j in range(npath)]
-            return self.run(context, lambda g: {**extra, "tool": "PROFILE", "rule": "ALIAS2027B", "curves": names,
-                                                "profiles": self.profiles, "frame": self.frame_travel,
-                                                "piece": [g[1], g[2]]}, "profile", groups)
-        guided = self.orientation in ("GUIDE", "RAIL2", "TARGET")
+            spec = {**extra, "tool": "PROFILE", "rule": "ALIAS2027B", "curves": names, "profiles": self.profiles,
+                    "frame": self.frame_travel, **reb}
+            res = self.run(context, lambda g: {**spec, "piece": [g[1], g[2]]}, "profile", groups)
+            if res == {'FINISHED'} and not on_curve and self.touch_line == "CURVE":
+                self._touch(context, spec)
+            return res
+        to_srf = self.orientation == "TARGET" and self.profile_target == "SURFACE"
+        guided = self.orientation in ("GUIDE", "RAIL2", "TARGET") and not to_srf
         if len(cs) < self.profiles + 1 + guided:
             self.report({'INFO'}, "Pick the profile curve(s), then the path curve(s)"
                         + (", then the guide curve / 2nd rail" if guided else ""))
@@ -3602,7 +4099,7 @@ class SURFCORE_OT_profile(_CurveTool, bpy.types.Operator):
         ex = {}
         if self.explicit_control:
             sc_ = context.scene
-            tol = max(float(getattr(sc_, "surfcore_tol_position", 1e-5)), 1e-9) / sc_.unit_settings.scale_length
+            tol = max(float(getattr(sc_, "surfcore_tol_position", 1e-5)), 1e-9)
             ex = {"explicit": {"u_degree": self.u_degree, "v_degree": self.v_degree, "max_spans": self.max_spans,
                                "tol": tol}}
         rng = self.modify_range and self.orientation == "NATURAL" \
@@ -3620,15 +4117,40 @@ class SURFCORE_OT_profile(_CurveTool, bpy.types.Operator):
             sc_ = context.scene
             extra = {"orientation": "SURFACE_NORMAL", "surfaces": [ss[0].name],
                      "tol": max(float(getattr(sc_, "surfcore_tol_position", 1e-5)), 1e-9)}   # scene units already
+        elif to_srf:
+            ss = _input_surfaces(context)
+            if not ss:
+                self.report({'INFO'}, "Rotate to Target: pick the target surface too (or set Profile target to Curve)")
+                return {'CANCELLED'}
+            extra = {"orientation": "TARGET", "target_kind": "SURFACE", "surfaces": [ss[0].name]}
+            if self.use_profile_point:
+                extra["profile_point"] = self.profile_point
         elif guided:
             sc_ = context.scene
             extra = {"orientation": self.orientation, "scaling": self.scaling,
                      "tol": max(float(getattr(sc_, "surfcore_tol_position", 1e-5)), 1e-9)}   # scene units already
             if self.orientation == "TARGET" and self.use_profile_point:
                 extra["profile_point"] = self.profile_point
-        return self.run(context, lambda g: {**extra, "tool": "PROFILE", "rule": "ALIAS2027B", "curves": names,
-                                            "profiles": self.profiles, "frame": self.frame_travel,
-                                            "piece": [g[1], g[2]], **ex}, "profile", groups)
+        if self.orientation == "NATURAL":       # the manipulators and how they blend
+            extra = {"transition": self.transition}
+            try:
+                m = json.loads(self.manips) if self.manips else None
+            except ValueError:
+                m = None
+            if m:
+                extra["manips"] = m
+        res = self.run(context, lambda g: {**extra, "tool": "PROFILE", "rule": "ALIAS2027B", "curves": names,
+                                           "profiles": self.profiles, "frame": self.frame_travel,
+                                           "piece": [g[1], g[2]], **ex, **reb}, "profile", groups)
+        if res == {'FINISHED'} and to_srf and self.touch_line == "CURVE":
+            self._touch(context, {**extra, "tool": "PROFILE", "rule": "ALIAS2027B", "curves": names,
+                                  "profiles": self.profiles, "frame": self.frame_travel})
+        made = context.view_layer.objects.active
+        if res == {'FINISHED'} and self.orientation == "NATURAL" and made is not None \
+                and (self.options.is_invoke or self.options.is_repeat):
+            from .profileman import start_later  # Alias: the manipulators along the rail
+            start_later(made.name)
+        return res
 
 
 def _first_input_object(inputs):

@@ -368,7 +368,8 @@ def bottom_curve(sc, P, Ba, ta, da, Bb, tb, db, n=61, base=None):
     cv = np.array([Ba, Ba + BOT_ARM * lam * ta, K - BOT_IN * lam * ta - BOT_OUT * mu * tb,
                    K - BOT_OUT * lam * ta - BOT_IN * mu * tb, Bb + BOT_ARM * mu * tb, Bb])
     if base:
-        fa, fb = base(abs(float(lam)), abs(float(mu)))
+        turn = math.acos(max(-1.0, min(1.0, -float(ta @ tb))))          # how far the 4th edge turns
+        fa, fb = base(abs(float(lam)), abs(float(mu)), turn)
         cv = np.array([Ba, Ba + fa * lam * ta, Bb + fb * mu * tb, Bb])
     q = _bezier(cv, np.linspace(0.0, 1.0, n))
     uv = [sc.surface_closest(P, tuple(map(float, p)))[:2] for p in q]

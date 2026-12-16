@@ -628,7 +628,7 @@ def tube_flange(sc, S, crv, radius, sweep, length, flange, flip, side, tol, expl
 
 def _tol():
     sc_ = bpy.context.scene
-    return max(float(getattr(sc_, "surfcore_tol_position", 1e-5)), 1e-9) / sc_.unit_settings.scale_length
+    return max(float(getattr(sc_, "surfcore_tol_position", 1e-5)), 1e-9)
 
 
 def opts_of(spec):

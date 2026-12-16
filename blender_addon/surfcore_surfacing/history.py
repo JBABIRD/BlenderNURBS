@@ -218,6 +218,10 @@ class SURFCORE_OT_history_edit(bpy.types.Operator):
         if is_variable_fillet(ob):
             fillet_start(ob.name)
             return {'FINISHED'}
+        from .profileman import is_profile, start_later as profile_start
+        if is_profile(ob):
+            profile_start(ob.name)
+            return {'FINISHED'}
         if not fill_options(context, ob, spec):
             self.report({'INFO'}, f"{ob.name}: {tool} history has no options to change; it follows its inputs")
             return {'CANCELLED'}
