@@ -1,18 +1,18 @@
 # Surfcore tool status
 
-Every tool of the Alias-style palette and the foundations, 270 in all, as of **v0.417.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
+Every tool of the Alias-style palette and the foundations, 270 in all, as of **v0.418.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
 
 ![status of all tools](status/summary.svg)
 
 | Scale | Meaning | Tools |
 |---|---|---|
-| 🟢 | Built and checked | 178 |
-| 🟩 | Prototype, smoke-tested | 77 |
+| 🟢 | Built and checked | 179 |
+| 🟩 | Prototype, smoke-tested | 82 |
 | 🟨 | Built, not in the catalogue | 0 |
-| 🟧 | Partly built | 14 |
+| 🟧 | Partly built | 8 |
 | 🟥 | Not built | 1 |
 
-194 tools are compared with Alias 2027 (the reference data is in [alias_check](../alias_check)).
+200 tools are compared with Alias 2027 (the reference data is in [alias_check](../alias_check)).
 
 Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) · [Curves](#curves) · [Keypoint Curves](#keypoint-curves) · [Blend Curves](#blend-curves) · [Curve Edit](#curve-edit) · [Object Edit](#object-edit) · [Surfaces](#surfaces) · [Surface Edit](#surface-edit) · [Mesh](#mesh) · [Construction](#construction) · [Locators](#locators) · [Evaluate](#evaluate)
 
@@ -335,11 +335,11 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 
 | | Tool | Version | Alias | Note |
 |---|---|---|---|---|
-| 🟧 | NURBS to Mesh | 0.417.0 |  | Mesh tools (v0.47.0, Blender's mesh functions under Alias' names; Alias' length defaults since v0.417.0): NURBS to Mesh (the display's trimmed tessellation, shared edges welded; Alias tessellates with Tolerance 1 and Max edge length 50), Mesh Subset (the faces selected in ... |
+| 🟩 | NURBS to Mesh | 0.418.0 | [MESH_TOOLS_2027.md](../alias_check/MESH_TOOLS_2027.md) | NURBS to Mesh (v0.418.0 after Alias 2027.1, alias_check/MESH_TOOLS_2027.md): Tolerance 1 mm, Max edge length 50 mm; cells divided by Alias' test, 77 triangles where Alias makes 88 (its choice of direction is open); trims followed. A mesh per surface as Alias, a stitched shell ... |
 | 🟩 | Cloud to Mesh | 0.140.0 |  | Cloud to Mesh (v0.140.0, meshtools.py; Alias' tool clip: "Converts cloud data to a mesh for processing and editing with Alias mesh tools"; options and defaults from Alias' prefs: Vertex Tolerance 0, Limit Edge Length off, Max Edge Length 0.5 mm, Max Hole Edges 30, Unify ... |
 | 🟩 | Displacement Map to Mesh | 0.142.0 |  | Displacement Map to Mesh (v0.142.0, meshtools.py surfcore.disp_map_to_mesh; Alias' tool clip: "Converts a displacement map on a NURBS surface into mesh geometry"; options from Alias' prefs: Displacement Detail 40, Tolerance 0.05 mm): Blender's displacement map is the surface ... |
 | 🟩 | Subdiv to Mesh | 0.142.0 |  | Subdiv to Mesh (v0.142.0, meshtools.py; Alias' tool clip: "Converts subdivision objects to mesh objects"; option from Alias' prefs: Subdivisions 3): Blender's subdivision objects are meshes with a Subdivision Surface modifier; each picked one becomes a new mesh '<name> mesh', ... |
-| 🟧 | Mesh Subset | 0.417.0 |  | Mesh tools (v0.47.0, Blender's mesh functions under Alias' names; Alias' length defaults since v0.417.0): NURBS to Mesh (the display's trimmed tessellation, shared edges welded; Alias tessellates with Tolerance 1 and Max edge length 50), Mesh Subset (the faces selected in ... |
+| 🟩 | Mesh Subset | 0.418.0 | [MESH_TOOLS_2027.md](../alias_check/MESH_TOOLS_2027.md) | Mesh Subset (v0.418.0 as Alias 2027.1, alias_check/MESH_TOOLS_2027.md): the faces selected in Edit Mode move into subset, the mesh keeps the rest. Selecting is Blender's (Alias: Normal Angle, Brush, Lasso). Smoke test. |
 | 🟢 | Mesh Merge | 0.297.0 | [MESH_MERGE_2027.md](../alias_check/MESH_MERGE_2027.md) | Mesh Merge, Mesh Weld Vertices (v0.134.0, evaluate.py / meshtools.py; Alias' tool clips: Mesh Merge "combines smaller meshes into one large mesh ... the normals are preserved", Mesh Weld Vertices "merges all coincident vertices ... normals are averaged"). Mesh Merge joins ... |
 | 🟢 | Mesh Cut | 0.298.0 | [MESH_CUT_2027.md](../alias_check/MESH_CUT_2027.md) | Mesh Cut (v0.134.0, meshtools.py; Alias' tool clips: Mesh Cut "splits a mesh into components ... along degree 1 curves-on-mesh ... components ... do not constitute separate meshes"). Mesh Cut: pick the mesh and curves on it (from Mesh Project Curve or Mesh Intersect); each ... |
 | 🟩 | Mesh Project Curve | 0.298.0 | [MESH_CUT_2027.md](../alias_check/MESH_CUT_2027.md) | Mesh Project Curve (v0.298.0 as Alias 2027.1, alias_check/MESH_CUT_2027.md): along the view, a degree 1 curve with a vertex at every crossed triangle edge, ends clipped at the mesh border; a degree 1 input through its CVs. Compared on one flat plate. Smoke test. |
@@ -348,15 +348,15 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟩 | Mesh Extract Theoretical Intersection | 0.142.0 |  | Mesh Extract Theoretical Intersection (v0.142.0, meshtools.py; Alias: MeshFeatureCurves; tool clip: "Creates theoretical intersection curves on a mesh that can later be used for surface development. You can also create feature curves approximations"; options from Alias' ... |
 | 🟢 | Mesh Boundaries | 0.417.0 | [MESH_TOOLS_2027.md](../alias_check/MESH_TOOLS_2027.md) | Mesh Boundaries (v0.417.0 as Alias 2027.1, alias_check/MESH_TOOLS_2027.md): all borders as closed degree 1 curves boundary, Alias' start, direction and knots. Alias can also extract a single one by clicking it. Smoke test. |
 | 🟩 | Mesh Smooth | 0.417.0 | [MESH_TOOLS_2027.md](../alias_check/MESH_TOOLS_2027.md) | Mesh Smooth (v0.417.0 as Alias 2027.1, alias_check/MESH_TOOLS_2027.md): Preserve Features with Radius 5 mm, Fix Boundaries, 4 iterations: Alias' formulas found, every vertex within 0.0001 mm. Not built: Restrict, the deviation map, smoothing a region. Smoke test. |
-| 🟧 | Mesh Reduce | 0.417.0 |  | Mesh tools (v0.47.0, Blender's mesh functions under Alias' names; Alias' length defaults since v0.417.0): NURBS to Mesh (the display's trimmed tessellation, shared edges welded; Alias tessellates with Tolerance 1 and Max edge length 50), Mesh Subset (the faces selected in ... |
+| 🟩 | Mesh Reduce | 0.417.0 | [MESH_TOOLS_2027.md](../alias_check/MESH_TOOLS_2027.md) | Mesh Reduce (v0.417.0, alias_check/MESH_TOOLS_2027.md): Chordal deviation 0.05 mm (Alias' default) or a percentage. Surfcore's own method: 337 triangles where Alias keeps 812 within the same deviation, but the vertices move. Smoke test. |
 | 🟩 | Mesh Hole Fill | 0.417.0 | [MESH_TOOLS_2027.md](../alias_check/MESH_TOOLS_2027.md) | Mesh Hole Fill (v0.417.0 as Alias 2027.1, alias_check/MESH_TOOLS_2027.md): Faired (4 new vertices and 14 triangles as Alias, within 0.08 mm) or Taut (Alias' six triangles), Maximum Hole Size 150, all holes at once; one test hole compared. Smoke test. |
 | 🟩 | Mesh Bridge | 0.141.0 |  | Mesh Bridge (v0.141.0, meshtools.py; Alias' tool clip: "Builds small 'bridges' across gaps within a mesh. Use this tool to [build] two or more bridges across a gap so you can patch the remaining holes using Mesh Hole Fill"; Alias has no options for it): a click tool (palette ... |
 | 🟢 | Mesh Weld Vertices | 0.297.0 | [MESH_MERGE_2027.md](../alias_check/MESH_MERGE_2027.md) | Mesh Merge, Mesh Weld Vertices (v0.134.0, evaluate.py / meshtools.py; Alias' tool clips: Mesh Merge "combines smaller meshes into one large mesh ... the normals are preserved", Mesh Weld Vertices "merges all coincident vertices ... normals are averaged"). Mesh Merge joins ... |
-| 🟧 | Mesh Repair | 0.417.0 |  | Mesh tools (v0.47.0, Blender's mesh functions under Alias' names; Alias' length defaults since v0.417.0): NURBS to Mesh (the display's trimmed tessellation, shared edges welded; Alias tessellates with Tolerance 1 and Max edge length 50), Mesh Subset (the faces selected in ... |
+| 🟩 | Mesh Repair | 0.418.0 | [MESH_TOOLS_2027.md](../alias_check/MESH_TOOLS_2027.md) | Mesh Repair (v0.418.0 as Alias 2027.1, alias_check/MESH_TOOLS_2027.md): Repair All: bad triangles, fins, touching vertices, directions; the same vertices and triangles as Alias on both test meshes. Not built: the checks for self-intersections and folded edges. Smoke test. |
 | 🟩 | Mesh Collar | 0.372.0 |  | Mesh Collar (v0.142.0, meshtools.py; Alias' tool clip: "Creates a collar NURBS surface along any boundary of a mesh, or curve on mesh. The collar surface is fitted to the mesh along the selected curve (edge or otherwise) and provides continuity information along that curve, ... |
 | 🟢 | Mesh Offset | 0.417.0 | [MESH_TOOLS_2027.md](../alias_check/MESH_TOOLS_2027.md) | Mesh Offset (v0.417.0 as Alias 2027.1, alias_check/MESH_TOOLS_2027.md): Solid (default) or Offset, 10 mm, to the side the triangles face away from, along Alias' vertex normals (found exactly: every vertex within 0.0001 mm). Smoke test. |
-| 🟧 | Mesh Stitch | 0.417.0 |  | Mesh tools (v0.47.0, Blender's mesh functions under Alias' names; Alias' length defaults since v0.417.0): NURBS to Mesh (the display's trimmed tessellation, shared edges welded; Alias tessellates with Tolerance 1 and Max edge length 50), Mesh Subset (the faces selected in ... |
-| 🟧 | Reverse Mesh Orientation | 0.417.0 |  | Mesh tools (v0.47.0, Blender's mesh functions under Alias' names; Alias' length defaults since v0.417.0): NURBS to Mesh (the display's trimmed tessellation, shared edges welded; Alias tessellates with Tolerance 1 and Max edge length 50), Mesh Subset (the faces selected in ... |
+| 🟩 | Mesh Stitch | 0.418.0 | [MESH_TOOLS_2027.md](../alias_check/MESH_TOOLS_2027.md) | Mesh Stitch (v0.418.0 as Alias 2027.1, alias_check/MESH_TOOLS_2027.md): 0.5 mm, vertices welded onto the earlier border or put into the edge opposite; Alias' counts on both test meshes, one vertex elsewhere on the same straight border. All borders at once. Smoke test. |
+| 🟢 | Reverse Mesh Orientation | 0.418.0 | [MESH_TOOLS_2027.md](../alias_check/MESH_TOOLS_2027.md) | Reverse Mesh Orientation (v0.418.0 as Alias 2027.1, alias_check/MESH_TOOLS_2027.md): the mesh, or Reverse Component: the parts with selected faces. Smoke test. |
 | 🟩 | Mesh Positioning | 0.142.0 |  | Mesh Positioning (v0.142.0, meshtools.py; Alias: MeshAlignment; tool clip: "Aligns a scanned source mesh (from some area of an object) to a destination mesh (or surface) by specifying regions where the data matches on both. This is useful for updating a digital model based on ... |
 | 🟩 | Mesh Edge Reconstruct | 0.142.0 |  | Mesh Edge Reconstruct (v0.142.0, meshtools.py; Alias: MeshSharpen; tool clip: "Creates clean sharp edges over areas of high curvature in a mesh, or reconstructs the edge where two meshes meet, or the edge where a mesh meet one or more surfaces. The edges on the mesh(es) are ... |
 | 🟩 | Mesh Patch | 0.142.0 |  | Mesh Patch (v0.142.0, meshtools.py; Alias' tool clip: "Fills holes in meshes while recognizing the curvature characteristics of the surrounding area. As with the Mesh Hole Fill tool, the boundary must be a closed region"; options from Alias' prefs: Tessellation Size 1 mm, ... |

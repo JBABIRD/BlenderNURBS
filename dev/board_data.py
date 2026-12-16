@@ -62,7 +62,6 @@ ALIAS = {
     "Pick Visible": "Pick Mask", "Soft Proportional Modification": XFORM, "Proportional Mod": XFORM,
     "Move CV Normal": XFORM, "Set Pivot": XFORM, "Center Pivot": XFORM, "Zero Transforms": XFORM,
 }
-MESH_TOOLS = {"NURBS to Mesh", "Mesh Subset", "Mesh Reduce", "Mesh Repair", "Mesh Stitch", "Reverse Mesh Orientation"}
 PICK_MODES = {"Nothing", "Object", "Component", "Template", "CV", "Hull", "Edge", "Face", "Face Loop", "Curve on Surface", "Cloud",
               "All Objects/Lights", "Pick by Shader", "Pick by Layer", "Curves", "Surfaces", "Locator"}
 NONE = set()
@@ -76,7 +75,7 @@ def items_of(name):
 def find(label):
     if label in NONE:
         return None
-    want = "Mesh tools" if label in MESH_TOOLS else "Pick Mask" if label in PICK_MODES else ALIAS.get(label)
+    want = "Pick Mask" if label in PICK_MODES else ALIAS.get(label)
     low = label.lower()
     for st, name, full in entries:
         if want is not None:

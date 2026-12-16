@@ -8,6 +8,7 @@ What changed in each version is in ../docs/alias-tool-catalogue.md.
 
 | Version | Package | SHA-256 |
 |---|---|---|
+| 0.418.0 | [surfcore_surfacing-0.418.0-windows-x64.zip](surfcore_surfacing-0.418.0-windows-x64.zip) | `0cf72bc9a616d47a836e544754e502b24d5c42d03d13eea13ee207a09e27aead` |
 | 0.417.0 | [surfcore_surfacing-0.417.0-windows-x64.zip](surfcore_surfacing-0.417.0-windows-x64.zip) | `44b4dc21644103f062c0401c8b4b660f36f0e774d7d19beacc110f55bcff8dc7` |
 | 0.416.0 | [surfcore_surfacing-0.416.0-windows-x64.zip](surfcore_surfacing-0.416.0-windows-x64.zip) | `3b172c6b68dad4fb3e8147dce15d42ee2895b91340e00a6f0cf271848c47b7a8` |
 | 0.415.0 | [surfcore_surfacing-0.415.0-windows-x64.zip](surfcore_surfacing-0.415.0-windows-x64.zip) | `ba22ded4825a33049f37342baea96d70739108fa44a4eebc2ccf40481c63005d` |

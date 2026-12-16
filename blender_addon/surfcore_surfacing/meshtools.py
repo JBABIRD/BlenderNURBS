@@ -1,12 +1,13 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Mesh palette (Alias, last priority): mostly Blender's own mesh functions with Alias' names and defaults.
 
-    NURBS to Mesh        the picked surfaces' (trimmed) tessellation as one mesh, shared edges welded
+    NURBS to Mesh        the picked surfaces (trimmed) as meshes within a tolerance and an edge length, a stitched
+                         shell as one mesh (meshtess.py)
     Cloud to Mesh        point clouds to meshes (Delaunay in the cloud's best-fit plane; Alias' edge length limit,
                          hole filling, vertex tolerance, unified normals)
     Subdiv to Mesh       meshes with a Subdivision Surface modifier (Blender's subdivision objects) as a mesh
                          subdivided Subdivisions times (Alias: 3)
-    Mesh Subset          the faces selected in Edit Mode as a new mesh
+    Mesh Subset          moves the faces selected in Edit Mode into a mesh of their own
     Mesh Project Curve   picked curves projected onto the picked mesh along the view: degree 1 curves on the mesh
                          (a vertex at every crossed triangle edge, ends clipped at the border; Alias 2027.1)
     Mesh Project Normal  picked curves projected perpendicular onto the picked meshes: degree 1 curves on the mesh
@@ -26,10 +27,11 @@
     Mesh Edge Reconstruct   the same theoretical curve plus a NURBS skin surface along each flank, meeting sharp
     Mesh Bridge          a click tool: a border edge on each side of a gap are joined by two triangles, so that
                          Mesh Hole Fill can close the smaller holes left
-    Mesh Repair          welds doubles, removes loose and degenerate parts, makes the normals consistent
+    Mesh Repair          deletes duplicate, degenerate and surplus triangles, parts vertices where pieces only touch,
+                         turns every part one way
     Mesh Offset          a copy moved along the vertex normals (Alias: 1 mm)
-    Mesh Stitch          welds vertices closer than the tolerance (Alias: 0.05 mm)
-    Reverse Mesh Orientation   flips the normals
+    Mesh Stitch          closes gaps between borders up to the tolerance (Alias: 0.5 mm)
+    Reverse Mesh Orientation   flips the normals (the mesh, or the components with selected faces)
     Mesh Intersect       curves where two meshes cross, or meshes and surfaces (triangle pairs from a BVH tree,
                          segments chained)
     Mesh Cut             splits a mesh into components along curves on it (Alias: "components ... do not
@@ -80,44 +82,177 @@ def _bm_apply(ob, fn):
     return res
 
 
+def stitch_borders(bm, weld, tol, parts_only=False):
+    """Close gaps between borders as Alias 2027.1 (alias_check/MESH_TOOLS_2027.md): border vertices within `weld` of an
+    earlier one become that one; then a border vertex within `tol` of another border edge is put into that edge (the later
+    part moves onto the earlier one). `parts_only`: only between different parts of the mesh.
+    Returns (welded, inserted)."""
+    from mathutils.kdtree import KDTree
+    bm.verts.ensure_lookup_table()
+    bm.verts.index_update()
+    bm.faces.index_update()
+    part = {}
+    for f in bm.faces:
+        if f in part:
+            continue
+        n, stack = f.index, [f]
+        part[f] = n
+        while stack:
+            for e in stack.pop().edges:
+                for g in e.link_faces:
+                    if g not in part:
+                        part[g] = n
+                        stack.append(g)
+    of = {v: min((part[f] for f in v.link_faces), default=-1) for v in bm.verts}
+    border = [v for v in bm.verts if v.is_boundary]
+
+    def tree(vs):
+        t = KDTree(max(len(vs), 1))
+        for k, v in enumerate(vs):
+            t.insert(v.co, k)
+        t.balance()
+        return t
+    welds = {}
+    if border and weld > 0.0:
+        kd, targets = tree(border), set()
+        for k, v in enumerate(border):
+            if v in welds:
+                continue
+            for _co, m, _d in kd.find_range(v.co, weld):
+                w = border[m]
+                if m <= k or w in welds or w in targets or (parts_only and of[w] == of[v]):
+                    continue
+                if any(e.other_vert(v) is w for e in v.link_edges):
+                    continue
+                welds[w] = v
+                targets.add(v)
+    # vertices beside an edge, measured before anything moves
+    best = {}
+    if border and tol > 0.0:
+        left = [v for v in border if v not in welds]
+        kd = tree(left)
+        for e in [e for e in bm.edges if e.is_boundary]:
+            a, b = (welds.get(v, v) for v in e.verts)
+            d = b.co - a.co
+            ll = d.length
+            if a is b or ll < 1e-12:
+                continue
+            f = e.link_faces[0]
+            for _co, m, _d in kd.find_range((a.co + b.co) * 0.5, 0.5 * ll + tol):
+                v = left[m]
+                if v is a or v is b or v in f.verts or (parts_only and of[v] == part[f]):
+                    continue
+                t = (v.co - a.co).dot(d) / (ll * ll)
+                if not min(weld / ll, 0.25) < t < 1.0 - min(weld / ll, 0.25):
+                    continue
+                q = a.co + d * t
+                dist = (v.co - q).length
+                if dist <= tol and (v not in best or dist < best[v][0]):
+                    best[v] = (dist, e, t if e.verts[0] is a or welds.get(e.verts[0]) is a else 1.0 - t, q,
+                               of[v] > part[f])
+    per_edge = {}
+    for v, (_dist, e, t, q, move) in best.items():
+        per_edge.setdefault(e, []).append((t, v))
+        if move:
+            v.co = q
+    for w, v in welds.items():
+        w.co = v.co
+    faces = set()
+    for e, vs in per_edge.items():
+        vs.sort(key=lambda x: x[0])
+        f, a, t0 = e.link_faces[0], e.verts[0], 0.0
+        for t, v in vs:
+            nxt = e.other_vert(a)
+            ne, nv = bmesh.utils.edge_split(e, a, min(max((t - t0) / (1.0 - t0), 1e-6), 1.0 - 1e-6))
+            nv.co = v.co
+            welds[nv] = v
+            e = ne if nxt in ne.verts else e
+            a, t0 = nv, t
+        faces.add(f)
+    if faces:
+        bmesh.ops.triangulate(bm, faces=[f for f in faces if len(f.verts) > 3])
+    if welds:
+        bmesh.ops.weld_verts(bm, targetmap=welds)
+    return len(welds) - len(best), len(best)
+
+
 class SURFCORE_OT_nurbs_to_mesh(bpy.types.Operator):
-    """NURBS to Mesh: the picked surfaces' tessellation (trimmed) as one mesh object, shared edges welded"""
+    """NURBS to Mesh: every picked surface (trimmed) as a mesh, a stitched shell as one, within a tolerance and an edge
+    length (Alias 2027.1)"""
     bl_idname = "surfcore.nurbs_to_mesh"
     bl_label = "NURBS to Mesh"
     bl_options = {'REGISTER', 'UNDO'}
-    merge: BoolProperty(name="Merge Vertices", default=True, description="Weld shared edges (Alias default on)")
-    tolerance: FloatProperty(name="Tolerance", default=0.0001, min=0.0, unit='LENGTH', precision=5,
-                             description="Weld distance")
+    tolerance: FloatProperty(name="Tolerance", default=0.001, min=1e-9, unit='LENGTH', precision=5,
+                             description="Greatest distance of the triangles from the surface (Alias: 1 mm)")
+    limit_edge: BoolProperty(name="Limit edge length", default=True)
+    max_edge: FloatProperty(name="Max edge length", default=0.05, min=1e-9, unit='LENGTH', precision=5,
+                            description="Alias: 50 mm")
+    shells: BoolProperty(name="Tessellate shells", default=True,
+                         description="The surfaces of a stitched shell become one mesh, joined along their edges")
+    join: BoolProperty(name="Join all", default=False,
+                       description="All picked surfaces as one mesh, joined along shared edges (not in Alias)")
+
+    def draw(self, context):
+        self.layout.prop(self, "tolerance")
+        self.layout.prop(self, "limit_edge")
+        if self.limit_edge:
+            self.layout.prop(self, "max_edge")
+        self.layout.prop(self, "shells")
+        self.layout.prop(self, "join")
+
+    def _mesh(self, surfs):
+        from . import surface_tuple
+        from .importing import TRIM_KEY
+        from .meshtess import tessellate
+        P, T, n = [], [], 0
+        for o in surfs:
+            loops = json.loads(o[TRIM_KEY])["loops"] if TRIM_KEY in o else None
+            p, t = tessellate(surface_tuple(o, True), self.tolerance, self.max_edge if self.limit_edge else 0.0, loops)
+            P.append(p)
+            T.append(t + n)
+            n += len(p)
+        P, T = np.concatenate(P), np.concatenate(T)
+        if not len(T):
+            return None
+        org = P[0].copy()
+        me = bpy.data.meshes.new("fromNurbs")
+        me.from_pydata((P - org).tolist(), [], T.tolist())
+        bm = bmesh.new()
+        bm.from_mesh(me)
+        # poles and closed surfaces' seams (coincident points), then neighbours' shared edges
+        bmesh.ops.remove_doubles(bm, verts=[v for v in bm.verts if v.is_boundary], dist=self.tolerance * 1e-3)
+        if len(surfs) > 1:
+            stitch_borders(bm, 0.1 * self.tolerance, self.tolerance, parts_only=True)
+        bmesh.ops.dissolve_degenerate(bm, edges=bm.edges, dist=self.tolerance * 1e-4)
+        bm.to_mesh(me)
+        bm.free()
+        ob = bpy.data.objects.new("fromNurbs", me)
+        ob.location = org
+        for c in surfs[0].users_collection:
+            c.objects.link(ob)
+        return ob
 
     def execute(self, context):
-        from . import display_child, is_surface
+        from . import is_surface
         surfs = [o for o in context.selected_objects if is_surface(o) and not o.get("sc_display")]
         if not surfs:
             self.report({'INFO'}, "NURBS to Mesh: pick surfaces")
             return {'CANCELLED'}
-        bm = bmesh.new()
+        sets = {}
         for o in surfs:
-            d = display_child(o)
-            if d is None:
-                continue
-            me = d.data.copy()
-            me.transform(d.matrix_world)
-            bm.from_mesh(me)
-            bpy.data.meshes.remove(me)
-        if self.merge:
-            bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=self.tolerance)
-        me = bpy.data.meshes.new("mesh")
-        bm.to_mesh(me)
-        nf = len(bm.faces)
-        bm.free()
-        ob = bpy.data.objects.new("mesh", me)
-        for c in surfs[0].users_collection:
-            c.objects.link(ob)
+            shell = o.get("sc_shell") if self.shells else None
+            sets.setdefault("all" if self.join else ("shell", shell) if shell else o.name, []).append(o)
+        made = [ob for ob in (self._mesh(s) for s in sets.values()) if ob is not None]
+        if not made:
+            self.report({'WARNING'}, "NURBS to Mesh: no triangles")
+            return {'CANCELLED'}
         for o in context.selected_objects:
             o.select_set(False)
-        ob.select_set(True)
-        context.view_layer.objects.active = ob
-        self.report({'INFO'}, f"NURBS to Mesh: {len(surfs)} surface(s), {nf} faces")
+        for ob in made:
+            ob.select_set(True)
+        context.view_layer.objects.active = made[-1]
+        self.report({'INFO'}, f"NURBS to Mesh: {len(surfs)} surface(s), {len(made)} mesh(es), "
+                              f"{sum(len(o.data.polygons) for o in made)} triangles")
         return {'FINISHED'}
 
 
@@ -399,9 +534,11 @@ class SURFCORE_OT_subdiv_to_mesh(bpy.types.Operator):
 
 
 class SURFCORE_OT_mesh_subset(_MeshOp, bpy.types.Operator):
-    """Mesh Subset: the faces selected in Edit Mode as a new mesh object (the original stays)"""
+    """Mesh Subset: move the faces selected in Edit Mode into a mesh of their own, `subset` (as Alias: the picked mesh
+    keeps the rest)"""
     bl_idname = "surfcore.mesh_subset"
     bl_label = "Mesh Subset"
+    invisible: BoolProperty(name="Make subsets invisible", default=False)
 
     @classmethod
     def poll(cls, context):
@@ -411,31 +548,42 @@ class SURFCORE_OT_mesh_subset(_MeshOp, bpy.types.Operator):
     def execute(self, context):
         ob = context.active_object
         bm = bmesh.from_edit_mesh(ob.data)
-        faces = [f for f in bm.faces if f.select]
-        if not faces:
-            self.report({'INFO'}, "Mesh Subset: select faces in Edit Mode")
+        n = sum(1 for f in bm.faces if f.select)
+        if not n or n == len(bm.faces):
+            self.report({'INFO'}, "Mesh Subset: select a part of the faces in Edit Mode")
             return {'CANCELLED'}
-        nb = bmesh.new()
-        vmap = {}
-        for f in faces:
-            vs = []
-            for v in f.verts:
-                if v not in vmap:
-                    vmap[v] = nb.verts.new(ob.matrix_world @ v.co)
-                vs.append(vmap[v])
-            nb.faces.new(vs)
-        me = bpy.data.meshes.new(ob.name + " subset")
-        nb.to_mesh(me)
-        nb.free()
         bpy.ops.object.mode_set(mode='OBJECT')
-        sub = bpy.data.objects.new(ob.name + " subset", me)
+        me = ob.data.copy()
+        me.name = "subset"
+
+        def keep(mesh, chosen):
+            b = bmesh.new()
+            b.from_mesh(mesh)
+            gone = [f for f in b.faces if f.select != chosen]
+            verts = {v for f in gone for v in f.verts if all(g.select != chosen for g in v.link_faces)}
+            if chosen:
+                verts |= {v for v in b.verts if not v.link_faces}
+            edges = [e for e in b.edges if e.link_faces and all(f.select != chosen for f in e.link_faces)]
+            bmesh.ops.delete(b, geom=gone, context='FACES_ONLY')
+            bmesh.ops.delete(b, geom=[e for e in edges if e.is_valid], context='EDGES_FACES')
+            bmesh.ops.delete(b, geom=[v for v in verts if v.is_valid], context='VERTS')
+            b.to_mesh(mesh)
+            b.free()
+            mesh.update()
+        keep(me, True)
+        keep(ob.data, False)
+        sub = bpy.data.objects.new("subset", me)
+        sub.matrix_world = ob.matrix_world
         for c in ob.users_collection:
             c.objects.link(sub)
         for o in context.selected_objects:
             o.select_set(False)
-        sub.select_set(True)
-        context.view_layer.objects.active = sub
-        self.report({'INFO'}, f"Mesh Subset: {len(faces)} faces")
+        if self.invisible:
+            sub.hide_set(True)
+        else:
+            sub.select_set(True)
+            context.view_layer.objects.active = sub
+        self.report({'INFO'}, f"Mesh Subset: {n} faces moved to {sub.name}")
         return {'FINISHED'}
 
 
@@ -2268,11 +2416,129 @@ def _draw_bridge_pending():
     batch_for_shader(sh, 'LINES', {"pos": pts}).draw(sh)
 
 
+def repair_mesh(V, T):
+    """Mesh Repair's steps as Alias 2027.1 (alias_check/MESH_TOOLS_2027.md): duplicate and degenerate triangles deleted;
+    at an edge with more than two triangles the surplus ones deleted (those with most open sides, then the last); a vertex
+    where parts only touch doubled (the new one at the end); every part turned the way of its first triangle.
+    Vertices that only deleted triangles used go as well. Returns (V, T, counts)."""
+    V, T = np.asarray(V, float), np.asarray(T, int).reshape(-1, 3)
+    n = {}
+
+    def sides(T):
+        e = np.concatenate([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]])
+        u, inv, count = np.unique(np.sort(e, axis=1), axis=0, return_inverse=True, return_counts=True)
+        return e, inv.reshape(-1), count, len(u)
+    used0 = np.zeros(len(V), bool)
+    used0[T.reshape(-1)] = True
+    flat = (T[:, 0] == T[:, 1]) | (T[:, 1] == T[:, 2]) | (T[:, 2] == T[:, 0])
+    a, b, c = V[T[:, 0]], V[T[:, 1]], V[T[:, 2]]
+    area = np.linalg.norm(np.cross(b - a, c - a), axis=1)
+    longest = np.max([((b - a) ** 2).sum(1), ((c - b) ** 2).sum(1), ((a - c) ** 2).sum(1)], axis=0)
+    flat |= area <= 1e-7 * longest
+    _, first = np.unique(np.sort(T, axis=1), axis=0, return_index=True)
+    twice = np.ones(len(T), bool)
+    twice[first] = False
+    n["bad"] = int((flat | twice).sum())
+    T = T[~(flat | twice)]
+    # edges with more than two triangles
+    n["fins"] = 0
+    for _ in range(20):
+        _e, inv, count, _m = sides(T)
+        many = np.nonzero(count > 2)[0]
+        if not len(many):
+            break
+        m = len(T)
+        open_sides = (count[inv] == 1).reshape(3, m).sum(0)
+        order = np.argsort(inv, kind="stable")
+        starts = np.searchsorted(inv[order], many)
+        drop = set()
+        for k, at in zip(many, starts):
+            fs = sorted({int(f) % m for f in order[at:at + count[k]]}, key=lambda f: (open_sides[f], f))
+            drop.update(fs[2:])
+        keep = np.ones(m, bool)
+        keep[list(drop)] = False
+        n["fins"] += len(drop)
+        T = T[keep]
+    # vertices where fans of triangles only touch
+    n["vertices"] = 0
+    if len(T):
+        m = len(T)
+        _e, inv, count, ne = sides(T)
+        order = np.argsort(inv, kind="stable")
+        at = np.concatenate([[0], np.cumsum(count)])
+        # corners (3 per triangle) joined across every inner edge: what stays apart at one vertex are its fans
+        parent = np.arange(3 * m)
+        e0, e1 = order[at[:-1]][count == 2], order[at[:-1] + np.minimum(1, count - 1)][count == 2]
+
+        def corner(h, v):
+            f = h % m
+            return 3 * f + np.argmax(T[f] == v[:, None], axis=1)
+        E = np.sort(_e, axis=1)
+        x = np.concatenate([corner(e0, E[e0, 0]), corner(e0, E[e0, 1])])
+        y = np.concatenate([corner(e1, E[e0, 0]), corner(e1, E[e0, 1])])
+        for _ in range(200):
+            lo = np.minimum(parent[x], parent[y])
+            new = parent.copy()
+            np.minimum.at(new, x, lo)
+            np.minimum.at(new, y, lo)
+            new = new[new]
+            if np.array_equal(new, parent):
+                break
+            parent = new
+        C = T.reshape(-1).copy()
+        roots = np.unique(parent)
+        _, head = np.unique(C[roots], return_index=True)
+        extra = np.ones(len(roots), bool)
+        extra[head] = False
+        extra = roots[extra]
+        if len(extra):
+            n["vertices"] = len(extra)
+            at_new = np.full(3 * m, -1)
+            at_new[extra] = len(V) + np.arange(len(extra))
+            V = np.concatenate([V, V[C[extra]]])
+            used0 = np.concatenate([used0, np.ones(len(extra), bool)])
+            moved = at_new[parent] >= 0
+            C[moved] = at_new[parent[moved]]
+            T = C.reshape(-1, 3)
+    # one direction per part, its first triangle's
+    n["turned"] = 0
+    if len(T):
+        m = len(T)
+        e, inv, count, _ne = sides(T)
+        order = np.argsort(inv, kind="stable")
+        at = np.concatenate([[0], np.cumsum(count)])[:-1][count == 2]
+        h0, h1 = order[at], order[at + 1]
+        same = e[h0, 0] == e[h1, 0]
+        if same.any():
+            near = [[] for _ in range(m)]
+            for f, g, q in zip((h0 % m).tolist(), (h1 % m).tolist(), same.tolist()):
+                near[f].append((g, q))
+                near[g].append((f, q))
+            turn = [None] * m
+            for f in range(m):
+                if turn[f] is not None:
+                    continue
+                turn[f], stack = False, [f]
+                while stack:
+                    x = stack.pop()
+                    for g, q in near[x]:
+                        if turn[g] is None:
+                            turn[g] = turn[x] != q
+                            stack.append(g)
+            turn = np.array(turn, bool)
+            n["turned"] = int(turn.sum())
+            T = np.where(turn[:, None], T[:, [0, 2, 1]], T)
+    used = np.zeros(len(V), bool)
+    used[T.reshape(-1)] = True
+    keep = used | ~used0
+    return V[keep], (np.cumsum(keep) - 1)[T], n
+
+
 class SURFCORE_OT_mesh_repair(_MeshOp, bpy.types.Operator):
-    """Mesh Repair: weld doubles, remove loose vertices/edges and degenerate faces, make the normals consistent"""
+    """Mesh Repair: delete duplicate, degenerate and surplus triangles, part vertices where pieces only touch, and turn
+    every part one way (Alias' Repair All)"""
     bl_idname = "surfcore.mesh_repair"
     bl_label = "Mesh Repair"
-    tolerance: FloatProperty(name="Weld tolerance", default=0.00005, min=0.0, unit='LENGTH', precision=5)
 
     def execute(self, context):
         ms = self.meshes(context)
@@ -2280,15 +2546,27 @@ class SURFCORE_OT_mesh_repair(_MeshOp, bpy.types.Operator):
             return {'CANCELLED'}
         out = []
         for ob in ms:
-            def fn(bm):
-                n0 = len(bm.verts)
-                bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=self.tolerance)
-                bmesh.ops.dissolve_degenerate(bm, edges=bm.edges, dist=self.tolerance)
-                loose = [v for v in bm.verts if not v.link_faces]
-                bmesh.ops.delete(bm, geom=loose, context='VERTS')
-                bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
-                return n0 - len(bm.verts)
-            out.append(f"{ob.name}: {_bm_apply(ob, fn)} vertices removed")
+            if any(len(p.vertices) != 3 for p in ob.data.polygons):
+                _bm_apply(ob, lambda bm: bmesh.ops.triangulate(bm, faces=bm.faces))
+            V = np.zeros(3 * len(ob.data.vertices), np.float32)
+            T = np.zeros(3 * len(ob.data.polygons), np.int32)
+            ob.data.vertices.foreach_get("co", V)
+            ob.data.polygons.foreach_get("vertices", T)
+            V2, T2, n = repair_mesh(V.reshape(-1, 3), T.reshape(-1, 3))
+            if any(n.values()):
+                me = bpy.data.meshes.new(ob.data.name)
+                me.from_pydata(V2.tolist(), [], T2.tolist())
+                for m in ob.data.materials:
+                    me.materials.append(m)
+                if len(ob.data.polygons) and ob.data.polygons[0].use_smooth:
+                    me.shade_smooth()
+                old, name = ob.data, ob.data.name
+                ob.data = me
+                if old.users == 0:
+                    bpy.data.meshes.remove(old)
+                    me.name = name
+            out.append(f"{ob.name}: {n['bad']} bad and {n['fins']} surplus triangles deleted, {n['vertices']} vertices "
+                       f"parted, {n['turned']} triangles turned")
         self.report({'INFO'}, "Mesh Repair: " + "; ".join(out))
         return {'FINISHED'}
 
@@ -2347,7 +2625,8 @@ class SURFCORE_OT_mesh_offset(_MeshOp, bpy.types.Operator):
 
 
 class SURFCORE_OT_mesh_stitch(_MeshOp, bpy.types.Operator):
-    """Mesh Stitch: weld vertices closer than the tolerance (Alias: 0.5 mm), closing narrow gaps"""
+    """Mesh Stitch: close gaps between borders up to the tolerance (Alias: 0.5 mm): vertices welded, or put into the
+    border edge opposite"""
     bl_idname = "surfcore.mesh_stitch"
     bl_label = "Mesh Stitch"
     tolerance: FloatProperty(name="Tolerance", default=0.0005, min=0.0, unit='LENGTH', precision=5)
@@ -2356,14 +2635,13 @@ class SURFCORE_OT_mesh_stitch(_MeshOp, bpy.types.Operator):
         ms = self.meshes(context)
         if not ms:
             return {'CANCELLED'}
-        total = 0
+        total = added = 0
         for ob in ms:
-            def fn(bm):
-                n0 = len(bm.verts)
-                bmesh.ops.remove_doubles(bm, verts=[v for v in bm.verts if v.is_boundary], dist=self.tolerance)
-                return n0 - len(bm.verts)
-            total += _bm_apply(ob, fn)
-        self.report({'INFO'}, f"Mesh Stitch: {total} vertices welded")
+            tol = self.tolerance / (float(np.mean(ob.matrix_world.to_scale())) or 1.0)
+            w, n = _bm_apply(ob, lambda bm: stitch_borders(bm, tol, tol))
+            total += w
+            added += n
+        self.report({'INFO'}, f"Mesh Stitch: {total} vertices welded, {added} put into a border edge opposite")
         return {'FINISHED'}
 
 
@@ -2371,14 +2649,34 @@ class SURFCORE_OT_mesh_reverse(_MeshOp, bpy.types.Operator):
     """Reverse Mesh Orientation: flip the normals of the picked meshes"""
     bl_idname = "surfcore.mesh_reverse"
     bl_label = "Reverse Mesh Orientation"
+    component: BoolProperty(name="Reverse Component", default=False, options={'SKIP_SAVE'},
+                            description="Only the connected parts with faces selected in Edit Mode (Alias' Reverse Component)")
 
     def execute(self, context):
         ms = self.meshes(context)
         if not ms:
             return {'CANCELLED'}
+        n = 0
         for ob in ms:
-            _bm_apply(ob, lambda bm: bmesh.ops.reverse_faces(bm, faces=bm.faces))
-        self.report({'INFO'}, f"Reverse Mesh Orientation: {len(ms)} mesh(es)")
+            def fn(bm):
+                faces = list(bm.faces)
+                if self.component:
+                    seen = {f for f in bm.faces if f.select}
+                    stack = list(seen)
+                    while stack:
+                        for e in stack.pop().edges:
+                            for g in e.link_faces:
+                                if g not in seen:
+                                    seen.add(g)
+                                    stack.append(g)
+                    faces = list(seen)
+                bmesh.ops.reverse_faces(bm, faces=faces)
+                return len(faces)
+            n += _bm_apply(ob, fn)
+        if not n:
+            self.report({'WARNING'}, "Reverse Component: select a face of the component in Edit Mode first")
+            return {'CANCELLED'}
+        self.report({'INFO'}, f"Reverse Mesh Orientation: {n} triangles")
         return {'FINISHED'}
 
 

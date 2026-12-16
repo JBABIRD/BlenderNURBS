@@ -53,4 +53,36 @@ closed crossing agree with Surfcore's within 0.005 mm. A mesh and a surface: a p
 curve on surface; the ends agree within 0.05 mm, the polyline's points follow each program's own tessellation. A mesh and
 a surface together in one set: only the mesh was intersected. Not built: history.
 
-Not compared: results of Reduce, Stitch, Repair, NURBS to Mesh, Subset, Reverse Mesh Orientation.
+## NURBS to Mesh
+A single degree 3 patch, 150 x 90 mm (z of its CVs, rows along u: 0 12 12 0 / 6 30 24 4 / -4 10 16 8 / 0 2 0 6), Tolerance 1, Max
+edge length 50: `fromNurbs`, 58 vertices, 88 triangles; the surface stays. The vertices are corners of cells of the parameter
+rectangle halved again and again. All 32 cells of 37.5 x 22.5 mm of this and a wavier patch agree with: a cell is divided when its centre is farther
+than the Tolerance from one of its two diagonals. Cells are halved in u, in v or in both; which, is open (two surfaces
+only; no measure tried fits both). Surfcore halves once when that is enough, else both ways: 51 vertices, 77
+triangles, 0.94 mm off at most. Several
+surfaces give a mesh each, also when they share an edge (their vertices along it differ). Not compared: trimmed surfaces,
+stitched shells, the other options.
+
+## Mesh Stitch
+Pick a mesh, its boundaries, Stitch. Vertices within the Tolerance of an earlier boundary's vertex move onto it and become
+one (three plates with gaps of 0.3 and 0.8 mm: 33 -> 30 vertices, the second gap stays). Staggered by 3 mm: vertices are put
+into the border edges opposite, the later part moves onto the first (24 vertices, 28 triangles; in Surfcore too). One vertex
+Alias put at the middle of the edge (y 15), Surfcore at its foot (y 13), both on the straight border.
+
+## Mesh Repair
+Step by step with Repair, or Repair All: (1) degenerate and duplicate triangles deleted, (2) at an edge with three triangles
+the fin deleted with its vertex, (3) a vertex where two parts only touch doubled, the new one last, (4) "try to orient the
+mesh": each part follows its first triangle, not the majority. Nothing is welded; a vertex unused from the start stays.
+Surfcore gives the same vertices and triangles on both test meshes. Not built: the window's counts, the checks for
+self-intersections and folded edges.
+
+## Mesh Subset
+Selection by Normal Angle (3 degrees), Brush or Lasso; Grow, Invert, Hide, Delete, Subset. Subset moves the triangles into a
+new mesh `subset`: the picked mesh keeps the rest (Surfcore left a copy behind until v0.418.0).
+
+## Reverse Mesh Orientation
+Reverse Component turns the clicked part only, Reverse Mesh all. The vertices stay.
+
+## Mesh Reduce
+75 x 50 mm bumpy height field, 651 vertices, 1200 triangles, Chordal deviation 0.05: 457 vertices, 812 triangles, deviation
+0.049999, all kept vertices in place. Surfcore: 193 vertices, 337 triangles, 0.046 mm off (the vertices move).
