@@ -55,6 +55,9 @@ PUBLISH = [
     "alias_check/*.md", "alias_check/*.igs", "alias_check/*/*",
 ]
 NEVER = {"dev/board_rows.json", "dev/release_local.json"}
+# Of alias_check's subfolders only readable test data: an Alias scene saved there (packed, so find_private cannot look
+# into it) was published with v0.424.0 by mistake.
+SUBFOLDER_TYPES = (".igs", ".iges", ".stp", ".step", ".md", ".json", ".csv", ".txt")
 
 
 # ---------------------------------------------------------------- helpers
@@ -322,6 +325,9 @@ def publish_list():
         for p in ROOT.glob(pat):
             rel = p.relative_to(ROOT).as_posix()
             if p.is_file() and rel not in NEVER and "__pycache__" not in rel and not rel.endswith(".bak"):
+                if pat == "alias_check/*/*" and not rel.lower().endswith(SUBFOLDER_TYPES):
+                    say(f"  not published (file type): {rel}")
+                    continue
                 out.add(rel)
     return sorted(out)
 
