@@ -854,6 +854,15 @@ def _blend_solve_main(ta, tb, link):
     """_blend_solve between the start and the end blend point (inner points included)."""
     tight, deg = link.get("shape") == "TIGHT", int(link.get("degree", 5))
     inner = link.get("inner") or []
+    from . import blendmanip as bm
+    ta, tb = bm.turned(ta, link["end_a"], link.get("ra")), bm.turned(tb, link["end_b"], link.get("rb"))
+    if bm.holds_g2(link) and (link.get("ra") or link.get("rb")
+                              or any(float(link.get(x, 1.0)) != 1.0 for x in ("ta", "tb", "ca", "cb"))):
+        d, k, p, _ = sc.blend_curve(ta, link["end_a"], tb, link["end_b"], "G2", "G2", 1.0, 1.0, tight=tight, degree=5)
+        if len(p) == 6:                          # Blend Curve Edit's magnitudes and tangent angle (Alias 2027.1)
+            a, b = [{"f": float(link.get("t" + s, 1.0)), "c": float(link.get("c" + s, 1.0)), "free": bool(link.get("r" + s)),
+                     "k": bm.curvature(sc, t, link["end_" + s])} for s, t in (("a", ta), ("b", tb))]
+            return d, k, [tuple(map(float, q)) for q in bm.edited_g2(p, a, b, tight)]
     if not inner:
         d, k, p, _ = sc.blend_curve(ta, link["end_a"], tb, link["end_b"], link["la"], link["lb"],
                                     link.get("ta", 1.0), link.get("tb", 1.0), tight=tight, degree=deg)

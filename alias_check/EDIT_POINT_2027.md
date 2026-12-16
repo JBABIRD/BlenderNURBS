@@ -69,3 +69,21 @@ move 2's (58.27, -4.64, 3.91)). Not matching any of the three results: the old d
 new tangent, scaled by the chord ratio; the length keeping the old end curvature, |C'| or |C''| at u = 0.5 .. 2, the first
 span's arc length or the whole length; least change of the CVs, the curve, its first or second derivative; the distance
 from the moved end to a fixed parameter of the old curve. Still open.
+
+## The moved end's tangent length (Alias 2027.1, 2026-12-16)
+
+Straight curves along X (CVs at 0, 10, 60, 70, 140, 150 mm and variants with one CV changed, 3 or 4 spans), the start edit point
+moved by "0 0 0", then "8 0 0" (Rel): one number per result, linear in the CVs. On unit knots L = c + (c - D) / 12 exactly (1e-7
+mm): c the chord from the moved end to the next edit point, D three times the step from the moved end to the old second CV;
+no other CV matters. Even a zero move changes the length (50.7639 for a chord of 49.1667).
+Off the line (moves by (0, 12, 5) and the results above): |13 c - D| / 12 as vectors gives the second CV within 0.03 mm (10
+moves); a small part depends on the tangent's direction (not found).
+Several edit points picked together, moved by (4, -6, 10): c uses the neighbour's place before the move, also when it moves
+too; an end that does not move keeps its old chord; inner points alone are exact.
+Unequal knots: not the same rule, and not even independent of the knots' scale ([0, 2, 4, 6] gives another curve than [0, 1, 2,
+3]); every CV enters. Second CV off with the rule above: 0.4 mm ([0, 2, 3, 5]), 1.4 ([0, 1, 3, 4]), 2.3 ([0, 1, 2, 4]),
+1.1 ([0, 2, 4, 6]); with the chord 1.2, 1.7, 2.8, 1.7. Open.
+
+The picks: Pick > Edit Point toggles with the left button, adds with the middle, unpicks with the right one; Move takes all
+picked ones, Top: left free, middle horizontal, right vertical; perspective: left X, middle Y, right Z.
+Surfcore v0.414.0: the same in the Edit Point tool (click picks, drag moves).

@@ -1,18 +1,18 @@
 # Surfcore tool status
 
-Every tool of the Alias-style palette and the foundations, 269 in all, as of **v0.413.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
+Every tool of the Alias-style palette and the foundations, 269 in all, as of **v0.414.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
 
 ![status of all tools](status/summary.svg)
 
 | Scale | Meaning | Tools |
 |---|---|---|
 | 🟢 | Built and checked | 173 |
-| 🟩 | Prototype, smoke-tested | 59 |
+| 🟩 | Prototype, smoke-tested | 62 |
 | 🟨 | Built, not in the catalogue | 0 |
-| 🟧 | Partly built | 36 |
+| 🟧 | Partly built | 33 |
 | 🟥 | Not built | 1 |
 
-190 tools are compared with Alias 2027 (the reference data is in [alias_check](../alias_check)).
+192 tools are compared with Alias 2027 (the reference data is in [alias_check](../alias_check)).
 
 Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) · [Curves](#curves) · [Keypoint Curves](#keypoint-curves) · [Blend Curves](#blend-curves) · [Curve Edit](#curve-edit) · [Object Edit](#object-edit) · [Surfaces](#surfaces) · [Surface Edit](#surface-edit) · [Mesh](#mesh) · [Construction](#construction) · [Locators](#locators) · [Evaluate](#evaluate)
 
@@ -60,10 +60,10 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟢 | Template | 0.124.0 | [PICK_2027.md](../alias_check/PICK_2027.md) | Pick Mask (v0.124.0, alias_check/PICK_2027.md): Pick Component with Alias' option box (types, Surface Types Multi Span / Single Span / Trimmed / All; defaults all on and All), Pick Locator (Measurement / Deviation / Others), Face, Cloud, All Objects/Lights, Pick by Shader, ... |
 | 🟢 | Selection Set | 0.319.0 |  | Selection Set (v0.49.0; v0.319.0 as Alias 2027.1): Edit > Create Selection Set (Surfacing palette, Group box; marking menus) makes a set of the picked objects named set, set#2, set#3 ..., Members Multiple (default) or Exclusive (an object already in another set is left out, ... |
 | 🟩 | Pick Reference | 0.322.0 |  | Pick Reference (v0.142.0, options v0.143.0, picking.py; Alias' tool clip: "pick or unpick entities that are part of a reference file. Reference objects cannot be selected ... using any other Pick tool"; option box from Alias' prefs: Curves, Surfaces, Shells, Meshes, all on, ... |
-| 🟧 | Edit Point | 0.398.0 | [EDIT_POINT_2027.md](../alias_check/EDIT_POINT_2027.md) | Edit Point (v0.41.0): a tool that drags the edit points of curves; the curve passes through the new point, the other edit points and the knots stay. v0.188.0 (alias_check/EDIT_POINT_2027.md): cubic curves with simple knots as Alias (edit points interpolated again, circle end ... |
+| 🟩 | Edit Point | 0.414.0 | [EDIT_POINT_2027.md](../alias_check/EDIT_POINT_2027.md) | Edit Point (v0.41.0): a tool that drags the edit points of curves; the curve passes through the new point, the other edit points and the knots stay. v0.188.0 (alias_check/EDIT_POINT_2027.md): cubic curves with simple knots as Alias (edit points interpolated again, circle end ... |
 | 🟢 | CV | 0.124.0 | [PICK_2027.md](../alias_check/PICK_2027.md) | Pick Mask (v0.124.0, alias_check/PICK_2027.md): Pick Component with Alias' option box (types, Surface Types Multi Span / Single Span / Trimmed / All; defaults all on and All), Pick Locator (Measurement / Deviation / Others), Face, Cloud, All Objects/Lights, Pick by Shader, ... |
 | 🟢 | Hull | 0.124.0 | [PICK_2027.md](../alias_check/PICK_2027.md) | Pick Mask (v0.124.0, alias_check/PICK_2027.md): Pick Component with Alias' option box (types, Surface Types Multi Span / Single Span / Trimmed / All; defaults all on and All), Pick Locator (Measurement / Deviation / Others), Face, Cloud, All Objects/Lights, Pick by Shader, ... |
-| 🟧 | Blend Point | 0.30.0 |  | Blend Curve Edit (v0.30.0): workspace tool; click a blend curve, drag its blend points along their curves (the blend leaves the curve there), Shift+drag for the shape (tangent scale), keys 0-3 for G0-G3 at the active point, Enter. Keeps history. Not compared with Alias' edit ... |
+| 🟩 | Blend Point | 0.414.0 | [BLEND_CURVE_2027.md](../alias_check/BLEND_CURVE_2027.md) | Blend Curve Edit (v0.30.0): workspace tool; click a blend curve, drag its blend points along their curves (the blend leaves the curve there), Shift+drag for the shape (tangent scale), keys 0-3 for G0-G3 at the active point, Enter. Keeps history. v0.414.0 (Alias 2027.1, ... |
 | 🟢 | Edge | 0.124.0 | [PICK_2027.md](../alias_check/PICK_2027.md) | Pick Mask (v0.124.0, alias_check/PICK_2027.md): Pick Component with Alias' option box (types, Surface Types Multi Span / Single Span / Trimmed / All; defaults all on and All), Pick Locator (Measurement / Deviation / Others), Face, Cloud, All Objects/Lights, Pick by Shader, ... |
 | 🟢 | Face | 0.124.0 | [PICK_2027.md](../alias_check/PICK_2027.md) | Pick Mask (v0.124.0, alias_check/PICK_2027.md): Pick Component with Alias' option box (types, Surface Types Multi Span / Single Span / Trimmed / All; defaults all on and All), Pick Locator (Measurement / Deviation / Others), Face, Cloud, All Objects/Lights, Pick by Shader, ... |
 | 🟢 | Face Loop | 0.124.0 | [PICK_2027.md](../alias_check/PICK_2027.md) | Pick Mask (v0.124.0, alias_check/PICK_2027.md): Pick Component with Alias' option box (types, Surface Types Multi Span / Single Span / Trimmed / All; defaults all on and All), Pick Locator (Measurement / Deviation / Others), Face, Cloud, All Objects/Lights, Pick by Shader, ... |
@@ -172,7 +172,7 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | | Tool | Version | Alias | Note |
 |---|---|---|---|---|
 | 🟢 | Blend Curve Create | 0.285.0 | [BLEND_CURVE_2027.md](../alias_check/BLEND_CURVE_2027.md) | Blend Curve Create (G0–G3, degree 3/5/7; Alias defaults Uniform, Relaxed, degree 5, G2). v0.28.0: the Relaxed start shape measured in Alias (alias_check/BLEND_CURVE_2027.md): tangent lengths within 0.3 mm of Alias on five blends between lines, other CVs within 2.5 mm; a blend ... |
-| 🟧 | Blend Curve Edit | 0.30.0 |  | Blend Curve Edit (v0.30.0): workspace tool; click a blend curve, drag its blend points along their curves (the blend leaves the curve there), Shift+drag for the shape (tangent scale), keys 0-3 for G0-G3 at the active point, Enter. Keeps history. Not compared with Alias' edit ... |
+| 🟩 | Blend Curve Edit | 0.414.0 | [BLEND_CURVE_2027.md](../alias_check/BLEND_CURVE_2027.md) | Blend Curve Edit (v0.30.0): workspace tool; click a blend curve, drag its blend points along their curves (the blend leaves the curve there), Shift+drag for the shape (tangent scale), keys 0-3 for G0-G3 at the active point, Enter. Keeps history. v0.414.0 (Alias 2027.1, ... |
 | 🟢 | Blend Constraint G0 | 0.285.0 |  | Blend Constraint G0 / G1 / G2 / G3 (v0.248.0; v0.285.0 compared with Alias 2027.1 over the MCP): sets the continuity of the picked blend curves' blend points (with nothing picked: the active blend point in Blend Curve Edit, Surfcore's Pick > Blend Point) and rebuilds the ... |
 | 🟢 | Blend Constraint G1 | 0.285.0 |  | Blend Constraint G0 / G1 / G2 / G3 (v0.248.0; v0.285.0 compared with Alias 2027.1 over the MCP): sets the continuity of the picked blend curves' blend points (with nothing picked: the active blend point in Blend Curve Edit, Surfcore's Pick > Blend Point) and rebuilds the ... |
 | 🟢 | Blend Constraint G2 | 0.285.0 |  | Blend Constraint G0 / G1 / G2 / G3 (v0.248.0; v0.285.0 compared with Alias 2027.1 over the MCP): sets the continuity of the picked blend curves' blend points (with nothing picked: the active blend point in Blend Curve Edit, Surfcore's Pick > Blend Point) and rebuilds the ... |

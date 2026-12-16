@@ -340,3 +340,47 @@ BlendCurveG4: degree 5, 5 spans, knots 0 x6, 1 .. 4, 5 x6, 10 CVs (100,1060) (10
 (121.528397,1082.598052) (139.58387,1103.941296) (161.742653,1131.467291) (205.223506,1128.395148)
 (203.199274,1119.210845) (201.565309,1111.038027) (200.4974,1103.979203) (200,1100). Not built in Surfcore (a G4
 form study like the pairs above would be needed).
+
+## Blend Curve Edit (2026-12-16, Alias 2027.1)
+
+Curves > Blend Curve Toolbox > Blend Curve Edit (`BlendCurveEditTangent`; help: "edit the direction and continuity of a
+blend point"), measured with the real mouse in the Top view on G2 / G2 blends (degree 5, Relaxed) and read over the API.
+Prompts: "Select points to edit. Use shift key for selecting multiple points.", then "Move the active point or edit the
+tangent of the selected point(s)."
+
+The picked point's manipulator, fixed sizes on screen (px from the point): an arrow along the tangent (248 - 287), a square
+(side 30, at 149) and a circle (radius 12, at 173; only with G2 or more) on it, dashed axis lines (U of the curve 25 -
+124, the normal 17 - 92), a dotted quarter arc between them (93 along U, 65 along the normal). A handle is grabbed on its
+outline and turns white; a drag that starts elsewhere goes on with it; a typed number sets its value.
+
+| handle | rule |
+|---|---|
+| square | tangent magnitude f, default 1: f + (px right + px up) / 1280 |
+| circle | curvature magnitude c, default 1: the same rate |
+| arc | the tangent points at the mouse seen from the point (mouse at 49.82 degrees: tangent 49.8235); typed degrees, + counter-clockwise |
+| axis line U | back to the curve's tangent |
+| point | slides along its curve; f and c stay |
+
+CVs Q0 .. Q5 with the start edited (P: the default blend, L = |P1 - P0|), exact to 1e-5 mm on 8 blends (90, 45, 135 degrees,
+S, curved ends, both ends symmetric):
+- Q1 = P0 + f (P1 - P0); Q4 stays.
+- Q2 (on its tangent line plus the curvature offset 5/4 k (f L)^2) and Q3 minimise the Relaxed form again with Q1 and Q4
+  held. Its row for Q2 is (0.33173810, -1.02034105, 1, -0.19543948, -0.18644644, 0.07048888): rows 1 and 2 of the form found
+  earlier were only known up to a mix (both hold at the default), the 90-degree blend with f = 1.03 .. 1.11 fixed it.
+  Shape Type Tight the same with (0.28770569, -0.96947991, 1, -0.14624348, -0.26804181, 0.09605951) (3 blends, 45 and 135
+  degrees and S, f = 1.5; the same mix in all six equations, 4e-6).
+- Then Q2 moves by (c - 1) f L / 4 along the tangent (the second derivative gets (c - 1) |C'|); Q3 does not change.
+- A turned tangent: Q1 and Q4 from the default blend of the turned direction (times f), Q2 free in the same form (no
+  curvature held, c without effect).
+
+Alias' own oddities, not followed: a click on the normal axis turns the manipulator but not the curve, and dragging the arc
+from the curve's tangent to the side of the blend first moved only the manipulator.
+Both end points picked (the second with Shift+click; lines (-600,-120)-(-560,-120) and (-300,-260)-(-300,-320)): one
+manipulator, on the first point. Square and circle act on both by the same ratio: 1 / 1 typed 1.5 gives 1.5 / 1.5; 1.5 / 1
+dragged 128 px gives 1.6 / 1.0666667; then 1.2 typed gives 1.2 / 0.8. Shift+click on a picked point unpicks it and the
+manipulator goes to the other; a plain click on a picked point keeps the picks and makes the point itself active: a typed
+number is then its parameter on the curve (0.5 the middle, 1.2 clamped to the end). The arc with both picked: the
+manipulator's own point never turned, the other one's directions (129.23, 45.76, 160.20, 173.54 degrees) fit no single rule;
+Surfcore turns both by the same angle instead.
+Surfcore v0.414.0: the same (blendmanip.py); the normal axis line puts the tangent at 90 degrees. Not built: points of
+several blends at once, the third handle for G3 (curvature's rate of change), the circle for other pairs than G2 / G2.

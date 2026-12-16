@@ -774,8 +774,8 @@ TITLES = {"CV": "New CV Curve", "EP": "New Edit Point Curve", "LINE": "Line", "P
           "LINEARC": "Line-arc"}
 SNAP_HINT = "   Alt: grid  Ctrl: point  Ctrl+Alt: curve  Tab: type"
 OTHER_TOOLS = {
-    "surfcore.edit_point_tool": "Edit Point: drag an edit point (square) of a curve; the other edit points stay   "
-                                "Alt: grid  Ctrl: point  Ctrl+Alt: curve",
+    "surfcore.edit_point_tool": "Edit Point: click to pick / unpick edit points (squares), drag to move the picked "
+                                "ones; the others stay   Alt: grid  Ctrl: point  Ctrl+Alt: curve  Tab: type",
     "surfcore.drag_keypoints_tool": "Drag Keypoints: pick and drag a keypoint (circles), or pick one and type "
                                     "its position (Tab)   Alt: grid  Ctrl: point  Ctrl+Alt: curve",
     "surfcore.sketch_tool": "New Sketch Curve: drag to draw a curve; on release it is fitted "
