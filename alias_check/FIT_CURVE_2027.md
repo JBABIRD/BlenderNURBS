@@ -122,5 +122,17 @@ Open:
   sources show no such stage. Excluded as its rule: another number of samples (8 to 501, by parameter or arc
   length), closest points seen in the plan view or square to the source, parameters of equal arc length, terms in
   |r|^2, r.C', r.C''.
-- Degree 2: Alias' 1 mm bump gives CV x 8.15, ours 40.8 (flat optimum: 0.104 against 0.139 mm).
+- Degree 2 (1 span), found 2026-12-16: with its one inner CV Alias makes no pulls at all (no stage B, neither before nor between
+  the blocks); the blocks of 500 free passes and their 0.005 % rule are the same. Seven of the eight recorded cases are
+  within 0.1 mm (1e-5, 2e-7, 0.0006, 0.002, 0.004, 0.017, 0.091), among them two that only fit after 138 and
+  about 215 blocks (before: 97 and 33 mm off). The eighth (0, 3, 8, 2, -4, 5, 9, 0) is 1.28 mm off: Alias'
+  weighted start lies elsewhere. Measured in Project only; not compared: Fit Curve with degree 2, degree 2 with more spans.
+- The four other starts again (2026-12-16, offline, 32 cases with one clear start). The largest distance after B at the 25
+  samples stays the best criterion (5 of 32 wrong: the four, and degree 3 with 3 spans on 0, 0, 10, 10, 0 ..: 0.183 against
+  0.188 mm). Worse or equal: A's result, the first block's, the end results, rms, 5 to 101 samples from either side, and
+  Combine Curves' check at 1/5 .. 4/5 (9 to 21 wrong), so that is not the same mechanism. If instead the weighted start
+  differs: steps of arc length instead of parameter would turn 5 and 8 to Alias' choice, but the strips exclude them
+  (0, 0, 0, 0.4, -0.4, 0 ..: 4e-7 mm with parameter steps, 3.5e-5 with arc steps); 6 to 27 steps, other turning weights
+  and caps on the turning fit no better. 39 and 40 (steps of 12 to 19 degrees) keep the weighted start in every variant tried
+  without losing others.
 - Several curves joined, mesh vertices, and more than 7 inner CVs (4 samples per CV assumed) were not compared.

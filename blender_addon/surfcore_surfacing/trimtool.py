@@ -188,60 +188,41 @@ def free_cos(ob):
     return out
 
 
-def _uv_pieces(uv, pts, S):
-    """A projected uv polyline split where samples were lost (the curve left the surface) or clamped to
-    the domain edge (normal projection beyond the edge)."""
-    from .surfedit import domain
-    if len(uv) < 2:
-        return []
-    U = np.asarray(uv, dtype=np.float64)
-    P = np.asarray(pts, dtype=np.float64)
-    (u0, u1), (v0, v1) = domain(S)
-    eu, ev = 1e-9 * (u1 - u0), 1e-9 * (v1 - v0)
-    on_edge = (U[:, 0] <= u0 + eu) | (U[:, 0] >= u1 - eu) | (U[:, 1] <= v0 + ev) | (U[:, 1] >= v1 - ev)
-    step = np.linalg.norm(np.diff(P, axis=0), axis=1)
-    med = float(np.median(step)) if len(step) else 0.0
-    pieces, cur = [], []
-    for i in range(len(U)):
-        if on_edge[i]:
-            if len(cur) >= 2:
-                pieces.append(cur)
-            cur = []
-            continue
-        if cur and med > 0 and step[i - 1] > 6.0 * med:
-            if len(cur) >= 2:
-                pieces.append(cur)
-            cur = []
-        cur.append(tuple(map(float, U[i])))
-    if len(cur) >= 2:
-        pieces.append(cur)
-    # a closed curve projected whole: keep it closed
-    if len(pieces) == 1 and len(uv) == len(pieces[0]) and float(np.linalg.norm(P[0] - P[-1])) < 1e-9 * (1 + float(np.abs(P).max())):
-        pieces[0][-1] = pieces[0][0]
-    return pieces
-
-
 def project_pieces(crv, S, direction, samples=300, limit=None):
-    """uv pieces of a curve projected onto S along `direction` (None: the normal). `limit`: (positive,
-    negative) distance along the direction (Alias' Limit Projection): hits farther are dropped."""
-    uv, pts = _sc().project_curve(crv, S, direction, samples)
-    if limit is not None and direction is not None and len(pts):
-        d = np.asarray(direction, dtype=np.float64)
-        d = d / (np.linalg.norm(d) or 1.0)
-        a, b = crv[1][crv[0]], crv[1][-crv[0] - 1]
-        C = np.array(_sc().curve_polyline(crv, 64))
-        keep_uv, keep_p = [], []
-        for u_, q in zip(uv, pts):
-            q = np.asarray(q, dtype=np.float64)
-            w = C - q
-            perp = w - np.outer(w @ d, d)
-            p = C[int(np.argmin(np.einsum("ij,ij->i", perp, perp)))]
-            t = float((q - p) @ d)                # along the vector from the curve to the surface
-            if -limit[1] - 1e-12 <= t <= limit[0] + 1e-12:
-                keep_uv.append(u_)
-                keep_p.append(q)
-        uv, pts = keep_uv, keep_p
-    return _uv_pieces(uv, pts, S)
+    """uv pieces of a curve projected onto S along `direction` (None: the normal), cut where the curve leaves the surface
+    and at the seam of a pipe. `limit`: (positive, negative) distance along the direction (Alias' Limit Projection): hits
+    farther are dropped."""
+    from .surfedit import seam_pieces
+    out = []
+    for uv, pts in _sc().project_curve_pieces(crv, S, direction, samples):
+        runs = [(uv, pts)]
+        if limit is not None and direction is not None:
+            d = np.asarray(direction, dtype=np.float64)
+            d = d / (np.linalg.norm(d) or 1.0)
+            C = np.array(_sc().curve_polyline(crv, 64))
+            runs, on = [], False
+            for u_, q in zip(uv, pts):
+                w = C - np.asarray(q, dtype=np.float64)
+                perp = w - np.outer(w @ d, d)
+                p = C[int(np.argmin(np.einsum("ij,ij->i", perp, perp)))]
+                t = float((np.asarray(q) - p) @ d)        # along the vector from the curve to the surface
+                if not -limit[1] - 1e-12 <= t <= limit[0] + 1e-12:
+                    on = False
+                    continue
+                if not on:
+                    runs.append(([], []))
+                    on = True
+                runs[-1][0].append(u_)
+                runs[-1][1].append(q)
+        for u_, q in runs:
+            if len(u_) < 2:
+                continue
+            size = 1 + float(np.abs(np.asarray(q)).max())
+            if float(np.linalg.norm(np.subtract(q[0], q[-1]))) < 1e-9 * size:      # a closed curve projected whole
+                if max(abs(u_[0][0] - u_[-1][0]), abs(u_[0][1] - u_[-1][1])) < 1e-6 * max(abs(x) for p in u_ for x in (*p, 1.0)):
+                    u_ = list(u_[:-1]) + [u_[0]]
+            out += [[tuple(map(float, x)) for x in p] for _q, p in seam_pieces(S, q, u_)]
+    return out
 
 
 def _view_dir(context, rv3d=None):

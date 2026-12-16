@@ -105,4 +105,13 @@ check("Other domain: keep u 2..3", len(keep) == 1 and bbox(keep[0]) == ((2.0, 10
 wave = [(x, 0.5 + 0.7 * math.sin(2 * math.pi * x)) for x in np.linspace(-0.05, 1.05, 400)]
 R = tr.Regions(square(), [wave], D)
 check("A wave leaving and re-entering: 4 regions", len(R.faces()) == 4, len(R.faces()))
+# two lines that meet end to end, their ends apart by rounding
+for e in (0.0, 1e-7, -1e-7):
+    keep, new, n = tr.trim_result(square(), [[(0.4, -0.1), (0.4, 0.5)], [(0.4 + e, 0.5 + e), (0.4, 1.1)]], D, [(0.2, 0.2)], "KEEP")
+    check(f"Two lines end to end, {e:g} apart: keep the left 0.4", len(keep) == 1 and abs(area(keep) - 0.4) < 1e-5,
+          [tr.signed_area(lp) for lp in keep])
+# a line along the border, or along the edge of an earlier trim, is no new border
+for e in (0.0, 1e-9, -1e-9):
+    R = tr.Regions(square(), [[(x, e) for x in np.linspace(0, 1, 23)], [(0.5, -0.1), (0.5, 1.1)]], D)
+    check(f"A line along the border ({e:g} beside it): 2 regions", len(R.faces()) == 2, len(R.faces()))
 print(f"{len(fails)} failed" if fails else "all passed")

@@ -34,7 +34,7 @@ def fit_case(case):
 def project_case(case):
     H, degree, spans, L, want = case
     src = (7, [0] * 8 + [1] * 8, [(i * L / 7, h) for i, h in enumerate(H)], None)
-    c, _e = curvefit.fit(curvefit.CurveSource(src), degree, spans, 0.1, by_arc=True)
+    c, _e = curvefit.fit(curvefit.CurveSource(src), degree, spans, 0.1)      # samples: x
     return float(np.abs(np.array(c[2]) - np.array(want)).max())
 
 
@@ -65,6 +65,13 @@ def main():
     low = [(c[1], c[2], x) for x, c in zip(p, proj) if c[0] == [0, 0, 1, 0, 0, 0, 0, 0] and c[1] > 2]
     check("Project Curve Fit, a 1 mm bump: degrees 3 to 7 and 1 to 4 spans as Alias", len(low) >= 8 and
           max(x for _d, _s, x in low) < 0.016, f"{len(low)} cases, largest {max(x for _d, _s, x in low):.4f} mm")
+    two = [x for x, c in zip(p, proj) if c[1] == 2]
+    check("Project Curve Fit, degree 2, 1 span: 7 of 8 recorded curves within 0.1 mm (up to 216 blocks), 5 within "
+          "0.005 mm", len(two) == 8 and sorted(two)[6] < 0.1 and sum(x < 0.005 for x in two) >= 5,
+          f"{[round(x, 4) for x in two]} mm (the first: another weighted start, open)")
+    high = [x for x, c in zip(p, proj) if c[1] >= 5]
+    check("Project Curve Fit, degrees 5 to 7: within 1.2 mm", len(high) == 32 and max(high) < 1.2,
+          f"largest {max(high):.3f}, median {float(np.median(high)):.3f} mm")
     # Combine Curves
     z, y = np.array([0.0, 0.0, 1.0]), np.array([0.0, 1.0, 0.0])
     elev = (3, BEZ, [(0, 3300, 0), (80, 3300, 90), (250, 3300, 40), (300, 3300, 0)], None)

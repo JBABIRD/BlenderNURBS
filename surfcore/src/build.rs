@@ -659,9 +659,17 @@ pub(crate) fn extend_open(s: &NurbsSurface, by: f64) -> Result<NurbsSurface, Err
 /// on the seam of `a` or `b` when the ring runs across it, so that the contact lines run from border to border. Returns
 /// whether the line is a ring.
 fn start_ring(centers: &mut Vec<Vec3>, a: &NurbsSurface, b: &NurbsSurface, on: Option<OnBoth>) -> bool {
-    let n = centers.len();
     let len: f64 = centers.windows(2).map(|w| w[0].distance(w[1])).sum();
-    if n < 9 || centers[0].distance(centers[n - 1]) > 1e-6 * len {
+    if centers.len() < 9 || centers[0].distance(centers[centers.len() - 1]) > 1e-6 * len {
+        return false;
+    }
+    // (the same point twice where the traced line closes: two stations with one parameter bend the fitted start)
+    let end = centers[centers.len() - 1];
+    centers.dedup_by(|y, x| y.distance(*x) <= 1e-6 * len);
+    let last = centers.len() - 1;
+    centers[last] = end;
+    let n = centers.len();
+    if n < 9 {
         return false;
     }
     let ring = &centers[..n - 1];
@@ -1435,6 +1443,8 @@ pub fn fillet_width(a: &NurbsSurface, b: &NurbsSurface, width: FilletWidth, sect
 /// chord parameters of the spine, the part between the contacts' ends on the originals (t0 .. t1), and per
 /// station the ball's centre, radius, contact points and their uv on the extended inputs.
 struct LawStations {
+    /// The centre line closes on itself (a fillet round a pipe).
+    ring: bool,
     ae: NurbsSurface,
     be: NurbsSurface,
     t: Vec<f64>,
@@ -1520,7 +1530,7 @@ fn law_stations(a: &NurbsSurface, b: &NurbsSurface, rmin: f64, rmax: f64, law: &
         contacts.push((fa, fb));
         uvs.push((pa, pb));
     }
-    Ok(LawStations { ae, be, t, t0, t1, moved, radii, contacts, uvs })
+    Ok(LawStations { ring, ae, be, t, t0, t1, moved, radii, contacts, uvs })
 }
 
 /// One station of a variable fillet for its radius manipulators: (s = 0 .. 1 along the fillet as its radius
@@ -1552,7 +1562,7 @@ pub fn fillet_variable_stations(a: &NurbsSurface, b: &NurbsSurface, radii: &[(f6
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn fillet_law(a: &NurbsSurface, b: &NurbsSurface, rmin: f64, rmax: f64, law: &dyn Fn(f64, Vec3, Vec3) -> f64, section: &Section, side_a: f64, side_b: f64, tol: f64) -> Result<(NurbsSurface, Vec<(f64, f64)>, Vec<(f64, f64)>, (f64, f64)), Error> {
     let tol = if tol > 0.0 { tol } else { FILLET_TOL_PER_RADIUS * rmin };
-    let LawStations { ae, be, t, t0, t1, moved, radii, contacts, uvs } = law_stations(a, b, rmin, rmax, law, side_a, side_b)?;
+    let LawStations { ring, ae, be, t, t0, t1, moved, radii, contacts, uvs } = law_stations(a, b, rmin, rmax, law, side_a, side_b)?;
     let n = moved.len();
     let mut sections = Vec::with_capacity(n);
     let mut proto = None;
@@ -1586,7 +1596,20 @@ fn fillet_law(a: &NurbsSurface, b: &NurbsSurface, rmin: f64, rmax: f64, law: &dy
     // the radii between the ends on the originals
     let used: Vec<f64> = (0..n).filter(|&k| t[k] >= t0 - 1e-12 && t[k] <= t1 + 1e-12).map(|k| radii[k]).collect();
     let rr = (used.iter().copied().fold(f64::MAX, f64::min), used.iter().copied().fold(0.0, f64::max));
-    let (g, ua, ub) = fillet_to_edges(&f, a, b, tol, 1).ok_or_else(|| Error::Invalid("variable fillet: could not cut it to the surface edges".into()))?;
+    let (g, mut ua, mut ub) = fillet_to_edges(&f, a, b, tol, 1).ok_or_else(|| Error::Invalid("variable fillet: could not cut it to the surface edges".into()))?;
+    if ring {
+        // round a pipe with a radius at the end other than at the start: the contact line ends beside its start; the step
+        // between the two ends closes it, so that it cuts the surface it stands on
+        for (s, line) in [(a, &mut ua), (b, &mut ub)] {
+            let ((u0, u1), (v0, v1)) = (s.domain_u(), s.domain_v());
+            let inner = |q: (f64, f64)| q.0 > u0 + 1e-6 * (u1 - u0) && q.0 < u1 - 1e-6 * (u1 - u0) && q.1 > v0 + 1e-6 * (v1 - v0) && q.1 < v1 - 1e-6 * (v1 - v0);
+            if let (Some(&p), Some(&q)) = (line.first(), line.last()) {
+                if p != q && inner(p) && inner(q) {
+                    line.push(p);
+                }
+            }
+        }
+    }
     Ok((g, ua, ub, rr))
 }
 

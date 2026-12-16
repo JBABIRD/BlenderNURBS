@@ -713,13 +713,14 @@ fn smooth_points(points: Vec<P3>, factor: f64, iterations: usize) -> Vec<P3> {
     pts_out(&surfcore::ops::smooth_points(&pts_in(points), factor, iterations))
 }
 #[pyfunction]
-#[pyo3(signature = (a, b, radius, normal, circular=false))]
-fn curve_fillet(a: CurveT, b: CurveT, radius: f64, normal: P3, circular: bool) -> PyResult<(CurveT, f64, f64)> {
+#[pyo3(signature = (a, b, radius, normal, circular=false, near=None))]
+fn curve_fillet(a: CurveT, b: CurveT, radius: f64, normal: P3, circular: bool, near: Option<(P3, P3)>) -> PyResult<(CurveT, f64, f64)> {
+    let near = near.map(|(p, q)| (v3(p), v3(q)));
     let (ca, cb) = (to_curve(a)?, to_curve(b)?);
     let (c, ua, ub) = if circular {
-        surfcore::ops::curve_fillet_circular(&ca, &cb, radius, v3(normal))
+        surfcore::ops::curve_fillet_circular_near(&ca, &cb, radius, v3(normal), near)
     } else {
-        surfcore::ops::curve_fillet(&ca, &cb, radius, v3(normal))
+        surfcore::ops::curve_fillet_near(&ca, &cb, radius, v3(normal), near)
     }
     .map_err(err)?;
     Ok((from_curve(&c), ua, ub))
@@ -776,6 +777,13 @@ fn surface_closest(surface: SurfT, point: P3) -> PyResult<(f64, f64, f64)> {
 fn project_curve(curve: CurveT, surface: SurfT, direction: Option<P3>, samples: usize) -> PyResult<(Vec<(f64, f64)>, Vec<P3>)> {
     let (uv, p) = surfcore::ops::project_curve(&to_curve(curve)?, &to_surface(surface)?, direction.map(v3), samples.max(2));
     Ok((uv, pts_out(&p)))
+}
+/// project_curve as connected pieces [(uv, points)] that end exactly where the curve leaves the surface.
+#[pyfunction]
+#[allow(clippy::type_complexity)]
+fn project_curve_pieces(curve: CurveT, surface: SurfT, direction: Option<P3>, samples: usize) -> PyResult<Vec<(Vec<(f64, f64)>, Vec<P3>)>> {
+    let r = surfcore::ops::project_curve_pieces(&to_curve(curve)?, &to_surface(surface)?, direction.map(v3), samples.max(2));
+    Ok(r.into_iter().map(|(uv, p)| (uv, pts_out(&p))).collect())
 }
 /// Intersection chains: lists of (point, (u, v) on a, (u, v) on b).
 #[pyfunction]
@@ -1073,6 +1081,7 @@ fn surfcore_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(surface_ray_many, m)?)?;
     m.add_function(wrap_pyfunction!(surface_fillet_variable_stations, m)?)?;
     m.add_function(wrap_pyfunction!(project_curve, m)?)?;
+    m.add_function(wrap_pyfunction!(project_curve_pieces, m)?)?;
     m.add_function(wrap_pyfunction!(intersect_surfaces, m)?)?;
     m.add_function(wrap_pyfunction!(read_step, m)?)?;
     m.add_function(wrap_pyfunction!(surface_rail1, m)?)?;

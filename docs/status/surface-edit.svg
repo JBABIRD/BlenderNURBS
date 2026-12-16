@@ -3,12 +3,12 @@
 <text x='12' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='15' font-weight='600' fill='#1f2328'>Surface Edit</text>
 <text x='202' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='12' fill='#59636e'>20 tools</text>
 <g transform='translate(904,12)'><rect x='0.0' y='0' width='210.0' height='12' fill='#1a9850'><title>Built and checked: 14</title></rect><rect x='210.0' y='0' width='90.0' height='12' fill='#91cf60'><title>Prototype, smoke-tested: 6</title></rect></g>
-<g><title>Project: Prototype, smoke-tested, v0.422.0</title><rect x='12' y='34' width='232' height='40' rx='6' fill='#91cf60'/>
+<g><title>Project: Prototype, smoke-tested, v0.423.0</title><rect x='12' y='34' width='232' height='40' rx='6' fill='#91cf60'/>
 <text x='22' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Project</text>
-<text x='22' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.422.0 · Al…</text></g>
-<g><title>Intersect: Prototype, smoke-tested, v0.422.0</title><rect x='252' y='34' width='232' height='40' rx='6' fill='#91cf60'/>
+<text x='22' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.423.0 · Al…</text></g>
+<g><title>Intersect: Prototype, smoke-tested, v0.423.0</title><rect x='252' y='34' width='232' height='40' rx='6' fill='#91cf60'/>
 <text x='262' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Intersect</text>
-<text x='262' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.422.0 · Al…</text></g>
+<text x='262' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.423.0 · Al…</text></g>
 <g><title>Geometry Mapping: Built and checked, v0.397.0</title><rect x='492' y='34' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='502' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Geometry Mapping</text>
 <text x='502' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.397.0 · Alias</text></g>

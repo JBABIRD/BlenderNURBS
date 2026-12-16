@@ -73,10 +73,10 @@ def _intersections(A, B):
     return out_i, out_j, out_t, out_s
 
 
-def extend_open(P, amount):
-    """An open polyline lengthened straight on at both ends by `amount`."""
+def extend_open(P, amount, ends=(True, True)):
+    """An open polyline lengthened straight on at both ends (or those of `ends`) by `amount`."""
     P = np.asarray(P, dtype=np.float64)
-    if len(P) < 2 or amount <= 0:
+    if len(P) < 2 or amount <= 0 or not any(ends):
         return P
 
     def direction(end, seq):
@@ -86,11 +86,93 @@ def extend_open(P, amount):
             if n > 1e-14:
                 return d / n
         return None
-    a = direction(P[0], P[1:])
-    b = direction(P[-1], P[-2::-1])
+    a = direction(P[0], P[1:]) if ends[0] else None
+    b = direction(P[-1], P[-2::-1]) if ends[1] else None
     pre = [P[0] + a * amount] if a is not None else []
     post = [P[-1] + b * amount] if b is not None else []
     return np.array(pre + list(P) + post)
+
+
+def off_border(P, loops, tol=1e-6):
+    """The parts of the polyline P that do not run along the loops: a curve on an edge (the border, an earlier trim made
+    with the same curve) bounds nothing new, and two lines on top of each other have no clean crossings. Returns P itself
+    in a list when no step lies on a loop."""
+    if len(P) < 2 or not loops:
+        return [P]
+    A = np.concatenate([np.asarray(lp) for lp in loops])
+    D = np.concatenate([np.roll(np.asarray(lp), -1, axis=0) for lp in loops]) - A
+    L2 = np.maximum((D * D).sum(1), 1e-300)
+
+    def near(Q):
+        out = np.zeros(len(Q), dtype=bool)
+        for k in range(0, len(Q), 256):
+            W = Q[k:k + 256, None, :] - A[None]
+            t = np.clip((W * D).sum(2) / L2, 0.0, 1.0)
+            out[k:k + 256] = (np.hypot(*np.moveaxis(W - t[..., None] * D, 2, 0)) <= tol).any(axis=1)
+        return out
+    on = near(P)
+    both = on[:-1] & on[1:]
+    if not both.any():
+        return [P]
+    k = np.nonzero(both)[0]
+    step = np.hypot(*(P[k + 1] - P[k]).T) <= 2 * tol
+    both[k] = step | (near(P[k] + 0.25 * (P[k + 1] - P[k])) & near(0.5 * (P[k] + P[k + 1])) & near(P[k] + 0.75 * (P[k + 1] - P[k])))
+    if not both.any():
+        return [P]
+    parts, cur = [], [P[0]]
+    for i in range(len(P) - 1):
+        if both[i]:
+            parts.append(cur)
+            cur = [P[i + 1]]
+        else:
+            cur.append(P[i + 1])
+    parts.append(cur)
+    if len(parts) > 1 and float(np.hypot(*(P[0] - P[-1]))) < 1e-9:      # a closed curve: the last part runs on
+        parts[0] = parts.pop()[:-1] + parts[0]
+    return [np.array(q) for q in parts if len(q) >= 2]
+
+
+def join_ends(polys, reach):
+    """Open polylines meeting end to end (a chain of curves): ends closer than 1e-5 become one point; ends that face each
+    other across a gap up to `reach` (the curves run on into each other, so that lengthening them never makes them cross)
+    are joined straight. Returns (the polylines, per polyline whether its (start, end) is joined)."""
+    polys = [np.array(P) for P in polys]
+    joined = [[False, False] for _ in polys]
+    ends = [(i, e) for i in range(len(polys)) for e in (0, 1)]
+
+    def way(i, e):                              # the direction the curve leaves by at that end
+        P = polys[i] if e else polys[i][::-1]
+        for q in P[-2::-1]:
+            d = P[-1] - q
+            n = float(np.hypot(*d))
+            if n > 1e-9:
+                return d / n
+        return np.zeros(2)
+    pairs = []
+    for a in range(len(ends)):
+        for b in range(a + 1, len(ends)):
+            (i, e), (j, f) = ends[a], ends[b]
+            if i == j and len(polys[i]) < 4:
+                continue
+            g = polys[j][-f] - polys[i][-e]
+            d = float(np.hypot(*g))
+            if d <= 1e-5:
+                pairs.append((d, i, e, j, f))
+            elif d <= reach:
+                w, x = way(i, e), way(j, f)
+                if float(w @ x) < -0.996 and float(w @ g) > 0.996 * d:
+                    pairs.append((d, i, e, j, f))
+    for d, i, e, j, f in sorted(pairs):
+        near = d <= 1e-5
+        if not near and (joined[i][e] or joined[j][f]):
+            continue
+        p = polys[i][-e].copy()
+        if near:
+            polys[j][-f] = p
+        else:
+            polys[j] = np.concatenate([polys[j], [p]] if f else [[p], polys[j]])
+        joined[i][e] = joined[j][f] = True
+    return polys, joined
 
 
 # --------------------------------------------------------------------------- the arrangement
@@ -109,19 +191,26 @@ class Regions:
         polys = [(lp, True, -1) for lp in self.region]
         self.curve_ends = []                    # per curve: its two end points (open) or None (closed)
         self.seams = []                         # where closed curves start (Alias: a green marker)
+        free = []                               # the open ones (polyline, curve index)
         for ci, c in enumerate(curves):
             P = self._n(c)
             if len(P) < 2:
                 self.curve_ends.append(None)
                 continue
             closed = len(P) > 3 and float(np.hypot(*(P[0] - P[-1]))) < 1e-6
+            parts = off_border(P, self.region)
             if closed:
-                polys.append((P[:-1], True, ci))
                 self.curve_ends.append(None)
                 self.seams.append(P[0].copy())
+                if len(parts) == 1 and parts[0] is P:
+                    polys.append((P[:-1], True, ci))
+                    continue
             else:
                 self.curve_ends.append((P[0].copy(), P[-1].copy()))
-                polys.append((extend_open(P, extend), False, ci))
+            free += [(Q, ci) for Q in parts]
+        lines, joined = join_ends([Q for Q, _ci in free], min(extend, 0.01))
+        for Q, ends, (_P, ci) in zip(lines, joined, free):
+            polys.append((extend_open(Q, extend, (not ends[0], not ends[1])), False, ci))
         self._build(polys)
 
     def _n(self, P):

@@ -333,3 +333,80 @@ fn closest_point_on_shapes_with_corners() {
         assert!(r < 1e-9, "surface at {u}: {r} off");
     }
 }
+
+// ---------------------------------------------------------------- robustness sweep, curve tools
+
+/// A pipe round the z axis (r 30, z 0..80) as Revolve makes it, its seam at `a0` degrees.
+fn sweep_pipe(a0: f64) -> NurbsSurface {
+    let (c, s) = (a0.to_radians().cos(), a0.to_radians().sin());
+    let l = NurbsCurve::new(1, vec![0.0, 0.0, 1.0, 1.0], vec![Vec3::new(30.0 * c, 30.0 * s, 0.0), Vec3::new(30.0 * c, 30.0 * s, 80.0)], None).unwrap();
+    surfcore::surfaces::revolve(&l, Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0), 360.0, 5, 4).unwrap()
+}
+
+#[test]
+fn project_pieces_stop_at_the_seam() {
+    // a line beside the pipe, projected along x onto its near wall: the same length in all with the seam in the wall or not
+    let c = NurbsCurve::new(1, vec![0.0, 0.0, 1.0, 1.0], vec![Vec3::new(60.0, -12.0, 30.0), Vec3::new(60.0, 12.0, 45.0)], None).unwrap();
+    let mut lens = vec![];
+    for a0 in [0.0, 90.0, 200.0] {
+        let s = sweep_pipe(a0);
+        let pieces = project_curve_pieces(&c, &s, Some(Vec3::new(1.0, 0.0, 0.0)), 200);
+        let mut len = 0.0;
+        for (uv, p) in &pieces {
+            for (q, x) in uv.iter().zip(p) {
+                assert!(s.point(q.0, q.1).distance(*x) < 1e-6);
+                assert!(x.x > 25.0, "on the far wall: {x:?}");
+            }
+            len += p.windows(2).map(|w| w[0].distance(w[1])).sum::<f64>();
+        }
+        lens.push(len);
+    }
+    assert!(lens.iter().all(|l| (l - lens[1]).abs() < 1e-2), "{lens:?}");
+}
+
+#[test]
+fn project_pieces_end_on_the_edge() {
+    // a curve that leaves the plate and comes back
+    let s = NurbsSurface::new(1, 1, vec![0.0, 0.0, 1.0, 1.0], vec![0.0, 0.0, 1.0, 1.0], 2, 2,
+        vec![Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 80.0, 0.0), Vec3::new(100.0, 0.0, 0.0), Vec3::new(100.0, 80.0, 0.0)], None).unwrap();
+    let c = NurbsCurve::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0], vec![Vec3::new(10.0, 60.0, 30.0), Vec3::new(50.0, 140.0, 30.0), Vec3::new(90.0, 60.0, 30.0)], None).unwrap();
+    let pieces = project_curve_pieces(&c, &s, Some(Vec3::new(0.0, 0.0, 1.0)), 100);
+    assert_eq!(pieces.len(), 2);
+    assert!((pieces[0].1.last().unwrap().y - 80.0).abs() < 1e-6 && (pieces[1].1[0].y - 80.0).abs() < 1e-6);
+}
+
+#[test]
+fn extend_by_many_times_the_length() {
+    let c = NurbsCurve::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+        vec![Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.4, 0.2, 0.0), Vec3::new(0.8, 0.25, 0.0), Vec3::new(1.2, 0.1, 0.0)], None).unwrap();
+    let len = |c: &NurbsCurve| {
+        let (a, b) = c.domain();
+        let p: Vec<Vec3> = (0..=20000).map(|i| c.point(a + (b - a) * i as f64 / 20000.0)).collect();
+        p.windows(2).map(|w| w[0].distance(w[1])).sum::<f64>()
+    };
+    for l in [0.5, 5.0, 20.0] {
+        let got = len(&curve_extend(&c, true, l).unwrap()) - len(&c);
+        assert!((got - l).abs() < 1e-3 * l, "{got} for {l}");
+    }
+}
+
+#[test]
+fn fillet_in_the_picked_corner() {
+    // crossing lines: the corner of the two picked points, whatever the lines' directions
+    let line = |a: Vec3, b: Vec3| NurbsCurve::new(1, vec![0.0, 0.0, 1.0, 1.0], vec![a, b], None).unwrap();
+    let z = Vec3::new(0.0, 0.0, 1.0);
+    for (sx, sy) in [(1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)] {
+        for turn in 0..4 {
+            let mut a = line(Vec3::new(-40.0, 0.0, 0.0), Vec3::new(40.0, 0.0, 0.0));
+            let mut b = line(Vec3::new(0.0, -40.0, 0.0), Vec3::new(0.0, 40.0, 0.0));
+            if turn & 1 == 1 { a = a.reversed(); }
+            if turn & 2 == 2 { b = b.reversed(); }
+            let near = Some((Vec3::new(30.0 * sx, 0.0, 0.0), Vec3::new(0.0, 30.0 * sy, 0.0)));
+            let (f, ua, ub) = curve_fillet_circular_near(&a, &b, 5.0, z, near).unwrap();
+            let (t0, t1) = f.domain();
+            let m = f.point(0.5 * (t0 + t1));
+            assert!(m.x * sx > 0.0 && m.y * sy > 0.0, "{m:?}");
+            assert!((a.point(ua).x - 5.0 * sx).abs() < 1e-6 && (b.point(ub).y - 5.0 * sy).abs() < 1e-6);
+        }
+    }
+}

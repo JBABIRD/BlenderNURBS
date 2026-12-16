@@ -49,3 +49,28 @@ u = 0 edge U).
 Surfcore v0.192.0: `surfcore.surface_close` (Direction U / V, Preserve Shape) does this on every row (the common h of
 Preserve Shape: the mean of the rows' curve rule); a periodic surface is opened again. Not compared: h on surfaces
 other than these, rational surfaces.
+
+## Uneven knots, trimmed surfaces, curves on surface (Alias 2027.1, 2026-12-16; corrects "uniform knots" above)
+
+Preserve Shape off does not make the knots uniform: it keeps them and adds `degree` closing spans. (c1 above had even
+knots, so that could not be seen.) The CVs stay.
+
+| degree | breaks before | spans added |
+|---|---|---|
+| 3 | 0 1 3 7 | 4 1 1 |
+| 3 | 0 3 4 9 11 | 2 2 3 |
+| 3 | 0 1 1.5 2 8 10 | 2 1 1 |
+| 5 | 0 1 4 6 | 2 1 1 1 1 |
+| 2 | 0 1 4 6 | 1 1 |
+| 3 (surface, u) | 0 1 3 | 2 1 1 |
+
+Rule: the first added span is as long as the last span, the last one as the first span, those between as the shorter of
+the two. Degree 2, one case only: both the shorter. Degree 1 and 4 were not measured.
+
+- A surface with curves on surface (not trimmed) and history: the question about the history, then "Invalid object. Select
+  another object to close or open."; the surface stays open (its history is gone).
+- A trimmed surface can't be picked: clicks on its edges do nothing.
+
+Surfcore v0.423.0: these knots (smoke test "Close uneven knots", exact). Trimmed surfaces and surfaces with curves on
+surface are refused as in Alias (v0.399.0 closed them and mapped the trim); the history ends when a surface is closed.
+Opening a closed curve takes the closing spans off again; on uneven knots that was not compared.

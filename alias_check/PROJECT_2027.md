@@ -131,6 +131,11 @@ Surfcore v0.420.0: `surfedit.project_match_original`.
 Over the API (AlToolProject, Curve3D, CurveFit); the UI result recorded above (2 spans) equals the API's to 1e-5 mm.
 The fitter's rule: FIT_CURVE_2027.md. Its 25 samples are uniform in the parameter of the intermediate curve on surface,
 and the result's end knot is that curve's end knot (cm).
+- A straight curve on a strip: its curve on surface is a line in uv, so the samples are equal steps in x, not in arc
+  length (2026-12-16). With that most of the 150 planar cases come nearer: degrees 5 to 7 from at most 3.7 to 1.14 mm
+  (degree 7: median 1.4 to 0.24); the worst poor fits of degree 3 with 2 spans and degree 4 stay at about 3 mm (2.9 to
+  3.3, 2.8 to 3.2); degree 2 see FIT_CURVE_2027.md. Built: `project_curve_fit(uv=)`, used where the uv points lie on one
+  straight line (1e-6 of its length); other curves keep equal arc lengths.
 - The curve on surface consists of cubic pieces (a straight projection onto a strip: degree 1, 3 points with the
   middle one at parameter 0.501). Its knots are not arc lengths: they make the pieces meet with equal derivatives
   (ratio 1.0000 at 70 of 87 joints; the others differ by 0.3 to 36 %). The total
@@ -140,7 +145,7 @@ and the result's end knot is that curve's end knot (cm).
   cubic 2 spans and degree 4; a plane: degrees 3, 4, 5). With true arc lengths, as built
   (`curveedit.project_curve_fit`), the same cases are 0.01 to 0.2 mm off (one: 4.0); poor fits (1 span on a
   curve with several bends) can differ by more, see the open points there.
-Data: project_curve_fit_2027.json (planar sources, where arc length is good enough), project_curve_fit_3d_2027.json
+Data: project_curve_fit_2027.json (planar sources, samples at equal steps in x), project_curve_fit_3d_2027.json
 (curves on surface with knots and CVs, and the fits).
 
 Surfcore v0.422.0: Project > Curve Fit uses `curveedit.project_curve_fit`.

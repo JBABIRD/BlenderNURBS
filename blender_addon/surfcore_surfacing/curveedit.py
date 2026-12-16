@@ -91,13 +91,18 @@ VIEW_PROP = bpy.props.FloatVectorProperty(size=3, default=(0.0, 0.0, 0.0), optio
 
 
 def _plane_normal(crv, context, op=None):
-    """Normal of the curve's plane; for a straight curve the view direction."""
+    """Normal of the curve's plane; for a straight curve the view direction. A best-fit normal has no sign of its own:
+    the one with the largest component positive is taken, so that curves near the XY plane have +Z whatever their
+    direction or the object's matrix (as Alias' offsets lie, alias_check/OFFSET_2027.md)."""
     pts = np.array(crv[2], dtype=np.float64)
     if len(pts) >= 3:
         c = pts - pts.mean(axis=0)
         _u, s, vt = np.linalg.svd(c)
         if len(s) >= 2 and s[1] > 1e-9 * max(s[0], 1e-300):
-            return tuple(map(float, vt[2]))
+            n = vt[2]
+            m = np.abs(n).max()
+            k = max(i for i in range(3) if abs(n[i]) > (1.0 - 1e-6) * m)     # (equal ones: the last axis)
+            return tuple(map(float, n if n[k] > 0 else -n))
     if op is not None:
         return view_axis(op, context)
     rv3d = getattr(context, "region_data", None)
@@ -158,6 +163,10 @@ def match_knots(crv, ref):
     """Rebuild Curve > Match knots as Alias 2027.1 (alias_check/REBUILD_2027.md, exact): the reference's knots
     mapped onto the curve's own parameter range, the curve rebuilt on them by cv_space_fit (ends kept); the
     result takes the reference's degree and knot values."""
+    if _is_periodic(crv):                      # closed curves: opened at their start, the shape kept
+        crv = detach_periodic(crv, float(crv[1][crv[0]]))
+    if _is_periodic(ref):
+        ref = detach_periodic(ref, float(ref[1][ref[0]]))
     a, b = _domain(crv)
     ra, rb = _domain(ref)
     deg, kr = ref[0], [float(x) for x in ref[1]]
@@ -666,6 +675,9 @@ class SURFCORE_OT_curve_extend(_Edit, bpy.types.Operator):
         made = []
         for o in cs:
             c = world(o)
+            if _is_periodic(c):
+                self.report({'WARNING'}, f"{o.name} is closed and has no end to extend (open it first: Detach)")
+                continue
             ends = {"END": [True], "START": [False], "BOTH": [True, False]}.get(self.end)
             if ends is None:
                 where = _pick_where.get(o.name)
@@ -2984,14 +2996,26 @@ def fit_from_curves(cs, degree, spans, rng=(0.0, 1.0)):
     return c, max(dev, far)
 
 
-def project_curve_fit(pts, degree, spans, tol=None):
+def project_curve_fit(pts, degree, spans, tol=None, uv=None):
     """Project > Create Curves > Curve Fit (Alias): the curve of the given degree and uniform spans through the points
     of the projected curve (dense and in order, in scene units), by the same fitter as Fit Curve with its samples at
-    equal arc lengths. tol: Alias' 0.1 mm unless given. Returns (curve with knots 0 .. length in cm, as Alias, largest
+    equal arc lengths. tol: Alias' 0.1 mm unless given. uv: the points' surface parameters; where they run along one
+    straight line (a straight curve on an extrusion, for instance) the samples are equal steps of it, as in Alias,
+    whose curve on surface is then a line. Returns (curve with knots 0 .. length in cm, as Alias, largest
     distance)."""
     from .units import mm_per_unit
-    c, far = curvefit.fit(curvefit.PointSource(pts, 2000), degree, spans, fit_tolerance() if tol is None else tol,
-                          by_arc=True)
+    at = None
+    if uv is not None:
+        q = np.asarray(uv, dtype=np.float64)
+        d = q[-1] - q[0]
+        size = float(np.linalg.norm(d))
+        if size > 1e-9:
+            s = (q - q[0]) @ d / size ** 2
+            off = np.abs((q - q[0]) @ np.array([-d[1], d[0]])).max() / size ** 2
+            if off < 1e-6 and (np.diff(s) > 0.0).all():
+                at = s
+    c, far = curvefit.fit(curvefit.PointSource(pts, 2000, at), degree, spans, fit_tolerance() if tol is None else tol,
+                          by_arc=at is None)
     P = np.asarray(pts, dtype=np.float64)
     length = float(np.linalg.norm(np.diff(P, axis=0), axis=1).sum()) * mm_per_unit(bpy.context.scene) / 10.0
     return _map_knots(c, 0.0, length), far
@@ -3105,7 +3129,7 @@ def _match_jet(P, idx, d, order):
     P[i3] = (base + b3 * d1) / (n * (n - 1) * (n - 2)) + 3 * P[i2] - 3 * P[i1] + P[i0]
 
 
-def curve_fillet_g2(a, b, r, nrm, form=1.0, match=(True, True), order=2):
+def curve_fillet_g2(a, b, r, nrm, form=1.0, match=(True, True), order=2, near=None):
     """Curve Fillet Section Type G2 Curvature (Alias 2027 help; Surfcore's construction, not compared in Alias): a
     degree 5 Bezier whose CVs are Surface Fillet's G2 section (`fillet_section_shape`, two CVs after each contact on
     its tangent line, Form Factor the arm ratio) between the contacts of a tangent circle, the second CV after each
@@ -3113,13 +3137,14 @@ def curve_fillet_g2(a, b, r, nrm, form=1.0, match=(True, True), order=2):
     the fillet's radius of curvature in its middle is r (the Center Radius, as G1 Tangent). order 3 (G3 Curvature):
     degree 7, three CVs after each contact (Alias' G3 section of the Symmetric Fillet), the second and third moved so
     the fillet also takes the curve's curvature derivative (the reparameterized 3-jet).
+    near: a point on each curve, see `fillet_near`.
     Returns (arc, parameter on a, parameter on b)."""
     sc = _sc()
     n = np.asarray(nrm, dtype=np.float64)
     n = n / (np.linalg.norm(n) or 1.0)
 
     def build(rc):
-        _c, ua, ub = sc.curve_fillet(a, b, rc, tuple(n), True)
+        _c, ua, ub = sc.curve_fillet(a, b, rc, tuple(n), True, near)
         da, db = sc.curve_eval(a, ua, 2), sc.curve_eval(b, ub, 2)
         pa, pb = np.array(da[0]), np.array(db[0])
         ta, tb = np.array(da[1]), np.array(db[1])
@@ -3186,6 +3211,57 @@ def _tangent_offset(a, b, out):
     return 0.5 * (float(np.linalg.norm(ca - pa)) + float(np.linalg.norm(cb - pb)))
 
 
+def fillet_near(cs, crvs):
+    """The point of each curve its fillet should start from: where it was picked, else half way along it. Two curves
+    that cross have a fillet in each of the four corners (and at each crossing): the one with its contacts nearest to
+    these points is built, on the picked parts of the curves."""
+    from .surftools import _pick_where
+    out = []
+    for o, c in zip(cs, crvs):
+        w = _pick_where.get(o.name)
+        if w is None:
+            P = np.asarray(_sc().curve_polyline(c, 16), dtype=np.float64)
+            L = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(P, axis=0), axis=1))])
+            w = [float(np.interp(0.5 * L[-1], L, P[:, i])) for i in range(3)]
+        out.append(tuple(map(float, w)))
+    return tuple(out)
+
+
+def trim_to_fillet(a, b, ua, ub, nrm):
+    """Curve Fillet's Trim: each curve cut at its contact, the part towards the corner removed. The corner is the crossing
+    nearest to the contacts (seen along the plane's normal), where the curves do not cross their closest points. A closed
+    curve loses only its part between the contact and the corner. Returns the two curves (None: not cut)."""
+    sc = _sc()
+    pa, pb = (np.array(sc.curve_eval(c, u, 0)[0]) for c, u in ((a, ua), (b, ub)))
+    hits = curve_curve_hits(a, b, nrm, both=True)
+    if hits:
+        far = lambda h: (np.linalg.norm(np.array(sc.curve_eval(a, float(h[0]), 0)[0]) - pa)
+                         + np.linalg.norm(np.array(sc.curve_eval(b, float(h[1]), 0)[0]) - pb))
+        corner = [_norm_param(c, float(u)) for c, u in zip((a, b), min(hits, key=far))]
+    else:
+        corner = closest_between(a, b)[:2]
+    out = []
+    for c, u, tc in ((a, ua, corner[0]), (b, ub, corner[1])):
+        t = _norm_param(c, u)
+        size = float(np.ptp(np.array(c[2]), axis=0).max())
+        ends = [np.array(sc.curve_eval(c, e, 0)[0]) for e in _domain(c)]
+        if np.linalg.norm(ends[0] - ends[1]) < 1e-9 * size:
+            k0, k1 = _domain(c)
+            if _is_periodic(c):
+                c = detach_periodic(c, k0 + tc * (k1 - k0))
+            elif 1e-6 < tc < 1 - 1e-6:
+                p0, p1 = sc.curve_split(c, tc)
+                c = sc.curve_join(p1, p0)[0]
+            t = _norm_param(c, sc.curve_closest(c, tuple(map(float, pa if not out else pb)))[0])
+            tc = 0.0 if t < 0.5 else 1.0           # (it starts and ends at the corner now: the near part goes)
+        if 1e-4 < t < 1 - 1e-4:
+            p0, p1 = sc.curve_split(c, t)
+            out.append(p0 if tc > t else p1)       # keep the piece away from the corner
+        else:
+            out.append(None)
+    return out
+
+
 class SURFCORE_OT_curve_fillet(_Edit, bpy.types.Operator):
     """Curve Fillet: an arc tangent to two picked curves (optionally trimming them); as Alias, degree 5, one span,
     the radius is the Center Radius (the radius of curvature in the middle of the fillet)"""
@@ -3231,12 +3307,14 @@ class SURFCORE_OT_curve_fillet(_Edit, bpy.types.Operator):
             return {'CANCELLED'}
         a, b = world(cs[0]), world(cs[1])
         nrm = _plane_normal((1, [], list(a[2]) + list(b[2]), None), context, self)
+        near = fillet_near(cs, (a, b))
+
         def build(r):
             if self.section in ("G2", "G3"):
                 return curve_fillet_g2(a, b, r, nrm, self.form,
                                        (self.curvature_side != "SIDE2", self.curvature_side != "SIDE1"),
-                                       3 if self.section == "G3" else 2)
-            return _sc().curve_fillet(a, b, r, nrm, self.section != "TANGENT")
+                                       3 if self.section == "G3" else 2, near)
+            return _sc().curve_fillet(a, b, r, nrm, self.section != "TANGENT", near)
         try:
             if self.construction == "CHORD":     # the radius scaled until the contacts are Chord Length apart
                 r = self.chord
@@ -3258,12 +3336,9 @@ class SURFCORE_OT_curve_fillet(_Edit, bpy.types.Operator):
             arc = (1, [0.0, 0.0, 1.0, 1.0], [tuple(arc[2][0]), tuple(arc[2][-1])], None)
         made = [new_curve(context, "fillet", arc, cs[0])]
         if self.trim:
-            corner_t = closest_between(a, b)
-            for o, c, u, tc in ((cs[0], a, ua, corner_t[0]), (cs[1], b, ub, corner_t[1])):
-                t = _norm_param(c, u)
-                if 1e-4 < t < 1 - 1e-4:
-                    p0, p1 = _sc().curve_split(c, t)
-                    replace_curve(o, p0 if tc > t else p1)     # keep the piece away from the corner
+            for o, c in zip(cs, trim_to_fillet(a, b, ua, ub, nrm)):
+                if c is not None:
+                    replace_curve(o, c)
         _select(context, made)
         return {'FINISHED'}
 
@@ -3778,16 +3853,21 @@ def detach_periodic(crv, u):
 
 
 def open_curve(crv):
-    """Alias' Close on a closed (periodic) curve: open it, the same CVs on clamped uniform knots."""
+    """Alias' Close on a closed (periodic) curve: open it, the same CVs on clamped knots: the closed curve's without its
+    last `degree` spans (Alias on uniform knots; uneven ones were not compared)."""
     deg, k, P, w = crv
     m = len(P) - deg                                  # the distinct CVs
-    knots = [0.0] * (deg + 1) + [float(i) for i in range(1, m - deg)] + [float(m - deg)] * (deg + 1)
+    b = [float(x) for x in k[deg:m + 1]]
+    b = [x - b[0] for x in b]
+    knots = [b[0]] * deg + b + [b[-1]] * deg
     return deg, knots, [tuple(map(float, q)) for q in P[:m]], None if w is None else list(w[:m])
 
 
 def close_curve(crv, preserve=False, h=None):
     """Alias' Object Edit > Close for an open curve (alias_check/CLOSE_2027.md).
-    preserve False (Alias' default): the same CVs as a periodic curve on uniform knots (the shape changes).
+    preserve False (Alias' default): the same CVs as a periodic curve (the shape changes) on the original's knots plus
+    `degree` closing spans (v0.423.0): the first as long as the last span, the last as the first span, those between
+    (for degree 1 and 2 all) as the shorter of the two.
     preserve True (Preserve Shape): the original's knots plus `degree` closing spans of length h; the CVs are the
     blossoms of the end pieces, so the curve is unchanged on its old range (Alias' CVs exactly for a given h).
     h: Alias' rule is not known; here the gap divided by degree x the start speed, at least 5 % of a mean span."""
@@ -3797,7 +3877,15 @@ def close_curve(crv, preserve=False, h=None):
     if m < deg + 1:
         raise ValueError("too few CVs to close")
     if not preserve:
-        knots = [float(i - deg) for i in range(m + 2 * deg + 1)]
+        b = [float(x) for x in k[deg:len(k) - deg]]
+        first, last = b[1] - b[0], b[-1] - b[-2]
+        add = [min(first, last)] * deg
+        if deg >= 3:
+            add[0], add[-1] = last, first
+        for s in add:
+            b.append(b[-1] + s)
+        L = b[-1] - b[0]
+        knots = [x - L for x in b[-deg - 1:-1]] + b + [x + L for x in b[1:deg + 1]]
         pts = [tuple(map(float, q)) for q in P] + [tuple(map(float, q)) for q in P[:deg]]
         return deg, knots, pts, None if w is None else list(w) + list(w[:deg])
     if w is not None and any(abs(x - 1.0) > 1e-12 for x in w):
@@ -3810,7 +3898,7 @@ def close_curve(crv, preserve=False, h=None):
         speed0 = deg * np.linalg.norm(P[1] - P[0]) / (kk[deg + 1] - kk[1])
         gap = float(np.linalg.norm(P[-1] - P[0]))
         h = max(gap / (deg * speed0) if speed0 > 0 else 0.0, 0.05 * mean_span)
-    brk = ks + [T1 + h * i for i in range(1, deg)]
+    brk = [float(x) for x in k[deg:len(k) - deg]] + [T1 + h * i for i in range(1, deg)]     # (repeated knots kept)
     L = T1 - T0 + deg * h
     nb = len(brk)                                     # distinct CVs of the closed curve
     ext = [x - L for x in brk[-deg:]] + brk + [x + L for x in brk[:deg + 1]]
@@ -4080,10 +4168,12 @@ def combine_curves(a, b, tol, axes=None):
         nb, db = _curve_normal(b)
     if na is None and nb is None:
         raise ValueError("both curves are straight lines: their planes are not defined")
-    if na is None:                             # a straight curve lies in the plane square to the other view
-        na = np.cross(da, np.cross(nb, da))
+    if na is None:                             # a straight curve lies in the plane square to the other curve's
+        na = np.cross(nb, da)
     if nb is None:
-        nb = np.cross(db, np.cross(na, db))
+        nb = np.cross(na, db)
+    if min(np.linalg.norm(na), np.linalg.norm(nb)) < 1e-6:
+        raise ValueError("the straight curve runs along the direction the other one is seen from")
     na, nb = na / np.linalg.norm(na), nb / np.linalg.norm(nb)
     d = np.cross(na, nb)
     if np.linalg.norm(d) < 1e-6:
@@ -4108,8 +4198,13 @@ def combine_curves(a, b, tol, axes=None):
     ub = np.linspace(b0, b1, 64 * spans_b + 1)
     sb = np.array([pt(b, u) @ d for u in ub])
 
+    s_lo, s_hi = float(sb.min()), float(sb.max())
+
     def b_at(s, near):
-        """Parameter on b where b·d = s (the crossing nearest to the last one), or None."""
+        """Parameter on b where b·d = s (the crossing nearest to the last one), or None. Within the tolerance beyond b's
+        ends counts as its end (the two views' ends agree only to rounding)."""
+        if s_lo - tol <= s <= s_hi + tol:
+            s = min(max(s, s_lo), s_hi)
         hits = []
         for k in range(len(ub) - 1):
             lo_s, hi_s = sb[k], sb[k + 1]
@@ -4130,7 +4225,19 @@ def combine_curves(a, b, tol, axes=None):
         return 0.5 * (lo + hi)
 
     pts, near, skipped = [], None, 0
-    for u in np.linspace(a0, a1, 100 * (spans_a + spans_b) + 101):
+    us = [float(x) for x in np.linspace(a0, a1, 100 * (spans_a + spans_b) + 101)]
+    on = [b_at(pt(a, u) @ d, None) is not None for u in us]
+    for k in range(len(us) - 1, 0, -1):           # where a leaves b's range: the exact place, not the last sample before it
+        if on[k] != on[k - 1]:
+            lo, hi = (us[k], us[k - 1]) if on[k] else (us[k - 1], us[k])
+            for _ in range(50):
+                m = 0.5 * (lo + hi)
+                if b_at(pt(a, m) @ d, None) is None:
+                    hi = m
+                else:
+                    lo = m
+            us.insert(k, lo)
+    for u in us:
         pa = pt(a, u)
         v = b_at(pa @ d, near)
         if v is None:
@@ -4255,6 +4362,10 @@ def update_curve_build(ob, spec):
         return
     if spec["tool"] == "OFFSET_CURVE":
         update_offset_build(ob, spec)
+        return
+    if spec["tool"] == "OBJOFFSET_CURVE":        # Object Edit > Offset
+        from .objoffset import update_curve
+        update_curve(ob, spec)
         return
     if spec["tool"] == "OFFSET_CHAIN":           # offsets of connected curves (Restore Connection)
         update_offset_chain_build(ob, spec)

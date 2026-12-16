@@ -113,7 +113,8 @@ NEEDS = {
     "surfcore.check": (0, 2, True, "gap, angle and curvature difference where two surfaces meet", "pick the two surfaces"),
     # Surface Edit
     "surfcore.project": (1, 1, False, "curves on surface by projection", "pick the curves, then the surfaces"),
-    "surfcore.intersect": (0, 2, False, "curves on surface where surfaces cross", "pick two or more surfaces"),
+    "surfcore.intersect": (0, 2, False, "curves on surface where surfaces cross",
+                           "pick two or more surfaces (or surfaces and a construction plane)"),
     "surfcore.untrim": (0, 1, False, "back to the natural boundary", "pick trimmed surfaces"),
     "surfcore.shell_stitch": (0, 2, False, "group surfaces into a shell", "pick the surfaces of the shell"),
     "surfcore.planarize_hull": (0, 1, False, "every CV row made planar, its end CVs kept", "pick one or more surfaces"),
@@ -123,6 +124,8 @@ NEEDS = {
     "surfcore.to_bezier": (0, 1, False, "one surface per span", "pick one or more surfaces"),
     # Object Edit (surface versions; the curve versions are listed above)
     "surfcore.surface_attach": (0, 2, True, "two surfaces that share an edge joined into one", "pick the two surfaces"),
+    "surfcore.object_offset": (None, 1, False, "an offset copy with the original's degree and knots",
+                               "pick curves or surfaces"),
     "surfcore.surface_detach": (0, 1, False, "split along an isoparm", "pick the surface"),
     "surfcore.surface_insert": (0, 1, False, "one more row of CVs, same shape", "pick one or more surfaces"),
     "surfcore.surface_extend": (0, 1, False, "continue the surface across an edge", "pick one or more surfaces"),
@@ -212,6 +215,9 @@ def satisfied(op, context):
             from .evaluate import cplane       # one curve: the construction plane cuts it
             return cplane(context.scene) is not None, False
         return total >= n[1], total == n[1]
+    if op == "surfcore.intersect" and s == 1 and any(o.get("sc_construction") == "PLANE"
+                                                     for o in context.selected_objects):
+        return True, False                 # a surface and a construction plane
     ok = c >= n[0] and s >= n[1]
     return ok, ok and c == n[0] and s == n[1]
 

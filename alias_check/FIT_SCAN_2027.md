@@ -94,3 +94,11 @@ Plate: bicubic, 60 x 40 mm, bulged up to 5 mm, square to (1, 1, 1), so that ever
   without scan; the covered part is within 0.5 mm. Open. Tried: the missing samples with the height of the vertex closest
   to their line (1.1 mm), of the nearest sample that counts (0.63 mm), their mean (1.1 mm), a Laplace fill (0.94 mm),
   polynomials (1.7 mm and more), left out but the smoothing weights scaled, conjugate gradients stopped early.
+
+## The partial scan again (2026-12-16, offline)
+
+Still open. The samples without scan filled with the height of the nearest sample that counts stay the best guess on this
+one case (0.63 mm against 1.92; with other weights for them 0.63 to 1.78), pulling the CVs toward the plate or stronger
+smoothing is worse (1.94 and more). It was not built in: in the earlier case with uncovered corners Alias runs up to 15 mm
+off, which such a fill can't give, and one case is no rule. A second partial scan on the same plate, with another part
+covered, would be needed.

@@ -57,6 +57,7 @@ from . import extendfree
 from . import navigate
 from . import zebra as zebra_shade
 from . import accelsurf, ballcorner, blendedit, cornerblend, cos, curveedit, diagnose, edges, editpoints, evaluate, fflange, fourpoint, handles, keypoints, measure, meshfit, meshtools, palette, panelgap, place, profileblend, prompts, shellbool, sketch, stitchseam, filletradius, profileman, varoffman, twistman, latticerig, conformrig, surfedit, symfillet, trimtool, tuboffset, units
+from . import objoffset
 
 
 def _load_native():
@@ -2357,6 +2358,7 @@ def register():
     curveedit.register()
     handles.register()
     surfedit.register()
+    objoffset.register()
     trimtool.register()
     curveval.register()
     isophotes.register()
@@ -2455,6 +2457,7 @@ def unregister():
     isophotes.unregister()
     curveval.unregister()
     trimtool.unregister()
+    objoffset.unregister()
     surfedit.unregister()
     handles.unregister()
     curveedit.unregister()

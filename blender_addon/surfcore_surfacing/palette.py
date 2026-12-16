@@ -4,7 +4,7 @@
 Tabs (sub-panels) and their entries follow Alias 2027's palette (layouts/Menus.json,
 "Palette" level), in Alias' order and with Alias' tool names. Tools that are not built yet
 are shown greyed out in their Alias place. Object Edit entries that work on curves and on
-surfaces (Attach, Detach, Insert, Extend, Close, Smooth, Offset) run the curve or the
+surfaces (Attach, Detach, Insert, Extend, Close, Smooth) run the curve or the
 surface version depending on what is picked, as in Alias.
 
 Entry formats in the tables:
@@ -166,7 +166,7 @@ OBJECT_EDIT = [
     ("-",),
     ("Align", "surfcore.align", {}),
     ("Symmetry Plane Align", "surfcore.symmetry_align", {}),
-    ("Offset", {"CURVE": ("surfcore.curve_offset", {}), "SURFACE": ("surfcore.surface_offset", {})}),
+    ("Offset", "surfcore.object_offset", {}),
     ("-",),
     ("Close", {"CURVE": ("surfcore.curve_close", {}), "SURFACE": ("surfcore.surface_close", {})}),
     ("Query Edit", "surfcore.query_edit", {}),

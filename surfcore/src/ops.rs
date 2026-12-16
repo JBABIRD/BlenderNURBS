@@ -276,7 +276,8 @@ pub fn curve_extend(c: &NurbsCurve, at_end: bool, length: f64) -> Result<NurbsCu
     let speed = c.derivatives(1.0, 1)[1].norm().max(1e-300);
     let mut dt = length / speed;
     let mut out = extend_by_param(&c, dt)?;
-    for _ in 0..4 {
+    let mut last: Option<(f64, f64)> = None;
+    for _ in 0..40 {
         // arc length of the added piece
         let s = 1.0 / (1.0 + dt);
         let n = 64;
@@ -290,7 +291,14 @@ pub fn curve_extend(c: &NurbsCurve, at_end: bool, length: f64) -> Result<NurbsCu
         if got <= 0.0 || (got - length).abs() < 1e-9 * length.max(1.0) {
             break;
         }
-        dt *= length / got;
+        // far beyond the end the length grows like a power of dt (a short curve made much longer): the power from the
+        // last two steps
+        let power = match last {
+            Some((t, g)) if (got / g).ln().abs() > 1e-12 && (dt / t).ln().abs() > 1e-14 => ((got / g).ln() / (dt / t).ln()).clamp(1.0, 9.0),
+            _ => 1.0,
+        };
+        last = Some((dt, got));
+        dt *= (length / got).powf(1.0 / power);
         out = extend_by_param(&c, dt)?;
     }
     Ok(out)
@@ -445,8 +453,13 @@ pub fn curve_closest(c: &NurbsCurve, p: Vec3) -> f64 {
 /// circle scaled so that the curve's radius of curvature at its middle is `r` (measured in Alias 2027.1,
 /// alias_check/FILLET_ARC_2027.md). Returns (arc, parameter on a, parameter on b) of the contacts.
 pub fn curve_fillet(a: &NurbsCurve, b: &NurbsCurve, r: f64, normal: Vec3) -> Result<(NurbsCurve, f64, f64), Error> {
+    curve_fillet_near(a, b, r, normal, None)
+}
+
+/// [`curve_fillet`] with the corner chosen by a point on each curve (see `curve_fillet_circle`).
+pub fn curve_fillet_near(a: &NurbsCurve, b: &NurbsCurve, r: f64, normal: Vec3, near: Option<(Vec3, Vec3)>) -> Result<(NurbsCurve, f64, f64), Error> {
     let mut rc = r;
-    let mut out = curve_fillet_circle(a, b, rc, normal)?;
+    let mut out = curve_fillet_circle(a, b, rc, normal, near)?;
     for _ in 0..6 {
         let (u0, u1) = out.0.domain();
         let d = out.0.derivatives(0.5 * (u0 + u1), 2);
@@ -459,7 +472,7 @@ pub fn curve_fillet(a: &NurbsCurve, b: &NurbsCurve, r: f64, normal: Vec3) -> Res
             break;
         }
         rc = next;
-        out = curve_fillet_circle(a, b, rc, normal)?;
+        out = curve_fillet_circle(a, b, rc, normal, near)?;
     }
     Ok(out)
 }
@@ -467,11 +480,18 @@ pub fn curve_fillet(a: &NurbsCurve, b: &NurbsCurve, r: f64, normal: Vec3) -> Res
 /// Curve Fillet's Section Type G1 Circular (Alias): the Surface Fillet's circular section (`fillet_arc`) on the
 /// circle of radius `r` tangent to both curves, without the Center Radius scaling of `curve_fillet`.
 pub fn curve_fillet_circular(a: &NurbsCurve, b: &NurbsCurve, r: f64, normal: Vec3) -> Result<(NurbsCurve, f64, f64), Error> {
-    curve_fillet_circle(a, b, r, normal)
+    curve_fillet_circle(a, b, r, normal, None)
 }
 
-/// The fillet on a circle of radius `r` tangent to both curves (contacts, arc through the middle).
-fn curve_fillet_circle(a: &NurbsCurve, b: &NurbsCurve, r: f64, normal: Vec3) -> Result<(NurbsCurve, f64, f64), Error> {
+/// [`curve_fillet_circular`] with the corner chosen by a point on each curve (see `curve_fillet_circle`).
+pub fn curve_fillet_circular_near(a: &NurbsCurve, b: &NurbsCurve, r: f64, normal: Vec3, near: Option<(Vec3, Vec3)>) -> Result<(NurbsCurve, f64, f64), Error> {
+    curve_fillet_circle(a, b, r, normal, near)
+}
+
+/// The fillet on a circle of radius `r` tangent to both curves (contacts, arc through the middle). Curves that cross have
+/// four such circles at each crossing: the one whose contacts lie nearest to the two points `near` (on a, on b) is taken;
+/// without them any of the closest.
+fn curve_fillet_circle(a: &NurbsCurve, b: &NurbsCurve, r: f64, normal: Vec3, near: Option<(Vec3, Vec3)>) -> Result<(NurbsCurve, f64, f64), Error> {
     let nrm = normal.normalized(1e-300).ok_or_else(|| Error::Invalid("fillet needs a plane".into()))?;
     let sample = |c: &NurbsCurve, side: f64| -> Vec<(Vec3, f64)> {
         let (u0, u1) = c.domain();
@@ -493,7 +513,11 @@ fn curve_fillet_circle(a: &NurbsCurve, b: &NurbsCurve, r: f64, normal: Vec3) -> 
             for i in 0..oa.len() - 1 {
                 for j in 0..ob.len() - 1 {
                     if let Some(x) = seg_seg_2d(oa[i].0, oa[i + 1].0, ob[j].0, ob[j + 1].0, nrm) {
-                        let score = (x - a.point(oa[i].1)).norm() + (x - b.point(ob[j].1)).norm();
+                        let (qa, qb) = (a.point(oa[i].1), b.point(ob[j].1));
+                        let score = match near {
+                            Some((na, nb)) => (qa - na).norm() + (qb - nb).norm(),
+                            None => (x - qa).norm() + (x - qb).norm(),
+                        };
                         if best.as_ref().map_or(true, |(s, _)| score < *s) {
                             best = Some((score, x));
                         }
@@ -922,28 +946,65 @@ pub fn surface_min_degree(s: &NurbsSurface, min: usize) -> Result<NurbsSurface, 
 
 // --------------------------------------------------------------------------- projection and intersection
 
-/// Point on the surface hit by the line p + t*dir nearest to p: (u, v, point), or None.
+/// Point on the surface hit by the line p + t*dir: (u, v, point), or None. With a guess the hit found from it; without one
+/// the hit nearest to p.
 pub fn ray_surface(s: &NurbsSurface, p: Vec3, dir: Vec3, guess: Option<(f64, f64)>) -> Option<(f64, f64, Vec3)> {
     let d = dir.normalized(1e-300)?;
-    let (u0, u1) = s.domain_u();
-    let (v0, v1) = s.domain_v();
-    let (mut u, mut v) = match guess {
-        Some(g) => g,
-        None => {
-            let mut best = (u0, v0, f64::MAX);
-            for i in 0..=20 {
-                for j in 0..=20 {
-                    let uu = u0 + (u1 - u0) * i as f64 / 20.0;
-                    let vv = v0 + (v1 - v0) * j as f64 / 20.0;
-                    let q = s.point(uu, vv) - p;
-                    let off = (q - d * q.dot(d)).norm();
-                    if off < best.2 {
-                        best = (uu, vv, off);
-                    }
+    let closed = closed_directions(s);
+    match guess {
+        Some(g) => ray_from(s, p, d, g, closed),
+        None => ray_hits(s, p, d, closed).into_iter().min_by(|x, y| x.2.distance(p).total_cmp(&y.2.distance(p))),
+    }
+}
+
+/// The hits of the line p + t*d with the surface, each found from a place of a 20 x 20 grid that lies closer to the line
+/// than its neighbours (both walls of a pipe).
+fn ray_hits(s: &NurbsSurface, p: Vec3, d: Vec3, closed: (bool, bool)) -> Vec<(f64, f64, Vec3)> {
+    const N: usize = 20;
+    let ((u0, u1), (v0, v1)) = (s.domain_u(), s.domain_v());
+    let at = |i: usize, j: usize| (u0 + (u1 - u0) * i as f64 / N as f64, v0 + (v1 - v0) * j as f64 / N as f64);
+    let mut off = vec![0.0; (N + 1) * (N + 1)];
+    for i in 0..=N {
+        for j in 0..=N {
+            let (u, v) = at(i, j);
+            let q = s.point(u, v) - p;
+            off[i * (N + 1) + j] = (q - d * q.dot(d)).norm();
+        }
+    }
+    let mut starts = Vec::new();
+    for i in 0..=N {
+        for j in 0..=N {
+            let o = off[i * (N + 1) + j];
+            let mut least = true;
+            for a in i.saturating_sub(1)..=(i + 1).min(N) {
+                for b in j.saturating_sub(1)..=(j + 1).min(N) {
+                    least &= off[a * (N + 1) + b] >= o;
                 }
             }
-            (best.0, best.1)
+            if least {
+                starts.push((o, at(i, j)));
+            }
         }
+    }
+    starts.sort_by(|x, y| x.0.total_cmp(&y.0));
+    let mut out: Vec<(f64, f64, Vec3)> = Vec::new();
+    for &(_, g) in starts.iter().take(12) {
+        if let Some(h) = ray_from(s, p, d, g, closed) {
+            if !out.iter().any(|x| x.2.distance(h.2) <= 1e-7 * (1.0 + h.2.distance(p))) {
+                out.push(h);
+            }
+        }
+    }
+    out
+}
+
+/// The hit of the line p + t*d (d a unit vector) found from the parameters `guess`; a closed direction runs on over its seam.
+fn ray_from(s: &NurbsSurface, p: Vec3, d: Vec3, guess: (f64, f64), closed: (bool, bool)) -> Option<(f64, f64, Vec3)> {
+    let (u0, u1) = s.domain_u();
+    let (v0, v1) = s.domain_v();
+    let (mut u, mut v) = guess;
+    let keep = |x: f64, lo: f64, hi: f64, round: bool| {
+        if round && (x < lo || x > hi) && x.is_finite() { lo + (x - lo).rem_euclid(hi - lo) } else { x.clamp(lo, hi) }
     };
     for _ in 0..40 {
         let dd = s.derivatives(u, v, 1);
@@ -963,8 +1024,8 @@ pub fn ray_surface(s: &NurbsSurface, p: Vec3, dir: Vec3, guess: Option<(f64, f64
         }
         let du = (c * f - b * g) / det;
         let dv = (a * g - b * f) / det;
-        u = (u - du).clamp(u0, u1);
-        v = (v - dv).clamp(v0, v1);
+        u = keep(u - du, u0, u1, closed.0);
+        v = keep(v - dv, v0, v1, closed.1);
         if du.abs() + dv.abs() < 1e-14 {
             break;
         }
@@ -983,29 +1044,174 @@ pub fn ray_surface(s: &NurbsSurface, p: Vec3, dir: Vec3, guess: Option<(f64, f64
 /// Project a curve onto a surface, along `dir` or along the surface normal (dir None).
 /// Returns the (u, v) polyline and the 3D points of the curve on surface.
 pub fn project_curve(c: &NurbsCurve, s: &NurbsSurface, dir: Option<Vec3>, samples: usize) -> (Vec<(f64, f64)>, Vec<Vec3>) {
+    if dir.is_some() {
+        let mut uv = Vec::new();
+        let mut pts = Vec::new();
+        for h in project_samples(c, s, dir, samples).into_iter().filter_map(|x| x.2) {
+            uv.push((h.0, h.1));
+            pts.push(h.2);
+        }
+        return (uv, pts);
+    }
     let (a, b) = c.domain();
+    let closed = closed_directions(s);
     let mut uv = Vec::new();
     let mut pts = Vec::new();
     let mut guess = None;
     for k in 0..samples {
         let p = c.point(a + (b - a) * k as f64 / (samples - 1) as f64);
-        match dir {
-            Some(d) => {
-                if let Some((u, v, q)) = ray_surface(s, p, d, guess).or_else(|| ray_surface(s, p, d, None)) {
-                    guess = Some((u, v));
-                    uv.push((u, v));
-                    pts.push(q);
+        let (u, v) = project_wrap(s, p, guess, closed);
+        guess = Some((u, v));
+        uv.push((u, v));
+        pts.push(s.point(u, v));
+    }
+    (uv, pts)
+}
+
+type Hit = (f64, f64, Vec3);
+
+/// The projection of one point of a curve (along the unit vector `d`, or along the surface's normal), None where it misses
+/// the surface: the hit nearest to the curve's last one `prev`, on the same wall of a pipe.
+fn project_point(s: &NurbsSurface, p: Vec3, d: Option<Vec3>, prev: Option<(Hit, Vec3)>, closed: (bool, bool), size: f64) -> Option<Hit> {
+    let Some(d) = d else {
+        let (u, v) = project_wrap(s, p, prev.map(|(h, _)| (h.0, h.1)), closed);
+        let ((u0, u1), (v0, v1)) = (s.domain_u(), s.domain_v());
+        let dd = s.derivatives(u, v, 1);
+        let off = p - dd[0][0];
+        let past = |along: Vec3, t: f64, lo: f64, hi: f64| {
+            let x = along.normalized(1e-300).map_or(0.0, |n| n.dot(off));
+            (t <= lo && x < -1e-7 * size) || (t >= hi && x > 1e-7 * size)
+        };
+        if (!closed.0 && past(dd[1][0], u, u0, u1)) || (!closed.1 && past(dd[0][1], v, v0, v1)) {
+            return None;            // beyond the edge: no normal of the surface reaches the point
+        }
+        return Some((u, v, dd[0][0]));
+    };
+    match prev {
+        Some((h, p0)) => {
+            let hit = ray_from(s, p, d, (h.0, h.1), closed);
+            if let Some(x) = hit {
+                if x.2.distance(h.2) <= 2.0 * p.distance(p0) {
+                    return hit;
                 }
             }
-            None => {
-                let (u, v) = project_uv(s, p, guess);
-                guess = Some((u, v));
-                uv.push((u, v));
-                pts.push(s.point(u, v));
+            hit.into_iter().chain(ray_hits(s, p, d, closed)).min_by(|x, y| x.2.distance(h.2).total_cmp(&y.2.distance(h.2)))
+        }
+        None => ray_hits(s, p, d, closed).into_iter().min_by(|x, y| x.2.distance(p).total_cmp(&y.2.distance(p))),
+    }
+}
+
+/// Even samples of a curve and their projections: (parameter, point, hit).
+fn project_samples(c: &NurbsCurve, s: &NurbsSurface, dir: Option<Vec3>, samples: usize) -> Vec<(f64, Vec3, Option<Hit>)> {
+    let (a, b) = c.domain();
+    let closed = closed_directions(s);
+    let size = s.points.iter().fold(0.0f64, |m, x| m.max(x.distance(s.points[0])));
+    let d = match dir {
+        Some(d) => match d.normalized(1e-300) { Some(d) => Some(d), None => return Vec::new() },
+        None => None,
+    };
+    let mut prev: Option<(Hit, Vec3)> = None;
+    let mut out = Vec::with_capacity(samples);
+    for k in 0..samples {
+        let t = a + (b - a) * k as f64 / (samples - 1) as f64;
+        let p = c.point(t);
+        let h = project_point(s, p, d, prev, closed, size);
+        prev = h.map(|h| (h, p));
+        out.push((t, p, h));
+    }
+    out
+}
+
+/// [`project_curve`] as connected pieces: split where the curve leaves the surface (the pieces run to the exact place) and
+/// where the projection jumps from one part of the surface to another. A piece can still cross the seam of a closed surface.
+pub fn project_curve_pieces(c: &NurbsCurve, s: &NurbsSurface, dir: Option<Vec3>, samples: usize) -> Vec<(Vec<(f64, f64)>, Vec<Vec3>)> {
+    let closed = closed_directions(s);
+    let size = s.points.iter().fold(0.0f64, |m, x| m.max(x.distance(s.points[0])));
+    let d = dir.and_then(|d| d.normalized(1e-300));
+    let smp = project_samples(c, s, dir, samples);
+    let mut steps: Vec<f64> = smp.windows(2).filter_map(|w| Some(w[0].2?.2.distance(w[1].2?.2))).collect();
+    steps.sort_by(f64::total_cmp);
+    let usual = steps.get(steps.len() / 2).copied().unwrap_or(0.0);
+    type At = (f64, Vec3, Hit);
+    // the last place with a hit between a sample with one and its neighbour without
+    let edge = |hit: At, miss: f64| -> At {
+        let (mut x, mut no) = (hit, miss);
+        for _ in 0..48 {
+            let t = 0.5 * (x.0 + no);
+            let p = c.point(t);
+            match project_point(s, p, d, Some((x.2, x.1)), closed, size) {
+                Some(h) if h.2.distance(x.2.2) <= 4.0 * usual + 4.0 * p.distance(x.1) => x = (t, p, h),
+                _ => no = t,
+            }
+        }
+        x
+    };
+    // points between two hits that lie far apart (a wall seen almost edge on), or None where the projection jumps
+    fn between(c: &NurbsCurve, s: &NurbsSurface, d: Option<Vec3>, x: &At, y: &At, most: f64, closed: (bool, bool), size: f64, depth: usize) -> Option<Vec<At>> {
+        if x.2.2.distance(y.2.2) <= most {
+            return Some(Vec::new());
+        }
+        if depth == 0 {
+            return None;
+        }
+        let t = 0.5 * (x.0 + y.0);
+        let p = c.point(t);
+        let m = (t, p, project_point(s, p, d, Some((x.2, x.1)), closed, size)?);
+        let mut out = between(c, s, d, x, &m, most, closed, size, depth - 1)?;
+        out.push(m);
+        out.extend(between(c, s, d, &m, y, most, closed, size, depth - 1)?);
+        Some(out)
+    }
+    let mut pieces: Vec<Vec<At>> = Vec::new();
+    let mut cur: Vec<At> = Vec::new();
+    for k in 0..smp.len() {
+        let (t, p, h) = smp[k];
+        let before = if k > 0 { Some(smp[k - 1]) } else { None };
+        match (h, before) {
+            (Some(h), Some((t0, _, None))) => cur = vec![edge((t, p, h), t0), (t, p, h)],
+            (Some(h), _) => {
+                let y = (t, p, h);
+                if let Some(x) = cur.last().copied() {
+                    match between(c, s, d, &x, &y, 4.0 * usual, closed, size, 16) {
+                        Some(m) => cur.extend(m),
+                        None => pieces.push(std::mem::take(&mut cur)),
+                    }
+                }
+                cur.push(y);
+            }
+            (None, _) => {
+                if let Some(x) = cur.last().copied() {
+                    cur.push(edge(x, t));
+                    pieces.push(std::mem::take(&mut cur));
+                }
             }
         }
     }
-    (uv, pts)
+    pieces.push(cur);
+    if pieces.len() > 1 {           // a closed curve that starts over the surface: its last stretch runs on into the first
+        if let (Some(x), Some(y)) = (pieces[pieces.len() - 1].last(), pieces[0].first()) {
+            if x.1.distance(y.1) <= 1e-9 * size && x.2.2.distance(y.2.2) <= 1e-9 * size {
+                let mut last = pieces.pop().unwrap();
+                last.pop();
+                last.append(&mut pieces[0]);
+                pieces[0] = last;
+            }
+        }
+    }
+    let ((u0, u1), (v0, v1)) = (s.domain_u(), s.domain_v());
+    let snap = |x: f64, lo: f64, hi: f64| if x - lo < 1e-7 * (hi - lo) { lo } else if hi - x < 1e-7 * (hi - lo) { hi } else { x };
+    pieces
+        .into_iter()
+        .map(|mut q| {
+            q.dedup_by(|y, x| y.2.2.distance(x.2.2) <= 1e-12 * size);
+            let n = q.len();
+            let uv = q.iter().enumerate()
+                .map(|(k, x)| if k == 0 || k + 1 == n { (snap(x.2.0, u0, u1), snap(x.2.1, v0, v1)) } else { (x.2.0, x.2.1) })
+                .collect();
+            (uv, q.iter().map(|x| x.2.2).collect())
+        })
+        .filter(|q: &(Vec<(f64, f64)>, Vec<Vec3>)| q.0.len() >= 2)
+        .collect()
 }
 
 /// Intersection curves of two surfaces: each a list of (point, (u, v) on a, (u, v) on b).

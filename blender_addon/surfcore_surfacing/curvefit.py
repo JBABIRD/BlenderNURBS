@@ -114,17 +114,23 @@ class CurveSource:
 
 
 class PointSource:
-    """Points along a curve as the fit's source: a cubic spline through them, parameter 0 .. 1 = chord length."""
+    """Points along a curve as the fit's source: a cubic spline through them, parameter 0 .. 1 = chord length, or the
+    points' own rising parameters `at`."""
 
-    def __init__(self, pts, most=800):
+    def __init__(self, pts, most=800, at=None):
         P = np.asarray(pts, dtype=np.float64)
         seg = np.linalg.norm(np.diff(P, axis=0), axis=1)
-        P = P[np.r_[True, seg > 1e-12 * max(float(seg.sum()), 1e-300)]]
-        if len(P) > most:
-            P = P[np.round(np.linspace(0, len(P) - 1, most)).astype(int)]
+        use = np.flatnonzero(np.r_[True, seg > 1e-12 * max(float(seg.sum()), 1e-300)])
+        if len(use) > most:
+            use = use[np.round(np.linspace(0, len(use) - 1, most)).astype(int)]
+        P = P[use]
         if len(P) < 2:
             raise ValueError("the points to fit are all at one place")
         h = np.linalg.norm(np.diff(P, axis=0), axis=1)
+        if at is not None:
+            h = np.diff(np.asarray(at, dtype=np.float64)[use])
+            if not (h > 0.0).all():
+                raise ValueError("the parameters of the points do not rise")
         x = np.r_[0.0, np.cumsum(h)]
         h, self.x, self.P = h / x[-1], x / x[-1], P
         n = len(P)
@@ -339,6 +345,7 @@ class _Fitter:
         return np.interp(self.l, m, s)
 
     def run(self, tol, blocks):
+        one = self.n == 3                       # one inner CV (degree 2, 1 span): Alias makes no pulls (stage B)
         starts = [self.t]
         if np.abs(self.l - self.t).max() > 1e-6:
             starts.append(self.l)
@@ -351,15 +358,18 @@ class _Fitter:
             e = self.far(F)
             if best is None or e < best[1]:
                 best = (F, e)
-            F = self.stage_b(F)
-            e = self.far(F)
-            if e < best[1]:
-                best = (F, e)
+            if not one:
+                F = self.stage_b(F)
+                e = self.far(F)
+                if e < best[1]:
+                    best = (F, e)
             if pulled is None or e < pulled[1]:
                 pulled = (F, e)
         if e <= tol or blocks <= 0:             # e: the last start's result after B, as Alias (not the best one)
             return best
         F, d = pulled
+        if one:                                 # slow along the tangents: up to 216 blocks seen in Alias
+            blocks *= 2
         for _ in range(blocks if self.n <= 9 else min(blocks, 5)):              # many CVs: bounded time
             X = self.block(F)
             e = self.far(X)
@@ -368,6 +378,8 @@ class _Fitter:
             F, d = X, e
             if d <= tol:
                 break
+            if one:
+                continue
             X = self.stage_b(F)
             e = self.far(X)
             if e < d * (1.0 - GAIN):

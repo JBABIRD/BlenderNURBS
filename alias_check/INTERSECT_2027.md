@@ -31,5 +31,22 @@ on it (below 1e-5). Off the other surface between the points: up to 0.016 -> 0.0
 spans (in the right place) -> a line of degree 1 with one span (Alias: 2 spans, the extra joint at v = 0.501).
 Different on purpose: Surfcore's curve on surface also shows a curve in space, a cubic with the fewest even spans within the
 position tolerance (i1 to i4: 7, 14, 12, 32 spans; within 0.009 mm of Alias' curve).
-Not measured: closed intersections, several branches, trimmed surfaces, the construction plane, Trim Surface's own Intersect
+Not measured: several branches, Trim Surface's own Intersect
 (Surfcore's still uses the unrefined line).
+
+## Trimmed surfaces, closed intersections, construction plane (2026-12-16, object_edit_2027.json)
+
+- Trimmed: curves only where both trimmed faces are, on both surfaces. A plane through a plate with a hole: two lines on
+  each surface that end at the hole, (0.546154, 0.346154) and (0.453846, 0.653846) on the plate. A plate trimmed along a
+  line: one line that ends there. The part of the curve keeps its knot values of the whole one.
+- Closed: a cylinder (radius 15 and 12 mm) through a flat and a curved plate. On the plate one closed curve (form
+  closed), on the cylinder one open curve from seam to seam, both starting at the seam. Cubic arcs as before; Alias' curves
+  are up to 0.004 mm off the exact intersection.
+- Construction plane as the second input: "Only creating curves on first surface!", two curves on the surface.
+
+Surfcore v0.423.0: the curves are cut at the trim edges (before: they ran on over the hole) and at the seam of a closed
+surface (before, the (u, v) line jumped across the whole cylinder there, so a trim along it was wrong); a picked
+construction plane counts as an infinite plane. Against Alias, in (u, v): trimmed cases 1e-5, closed ones 0.0001 on the
+plates (60 mm wide) and 0.0003 / 0.0009 round the cylinders (0.003 / 0.009 mm), the plane 0.00016
+(that is how far Alias' own curve is off the exact one). Smoke test
+"Intersect faces". Not measured: a closed curve cut by a trim edge (Surfcore joins the two parts at its start).

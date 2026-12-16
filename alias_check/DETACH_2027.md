@@ -59,3 +59,23 @@ put the locator there, Go: one surface (name kept), open in U (form 0), 11 x 4 C
 Surfcore v0.202.0: Detach on a surface closed in that direction opens it (surfedit.surface_detach_periodic: Detach
 for closed curves on every CV row, knots from 0); before, it split the unrolled form into two pieces. Alias' CVs
 (smoke test; Surfcore's periodic parameter is one unit behind this API-built surface's, so the test uses 5.997863).
+
+## Trimmed surfaces and curves on surface (Alias 2027.1, 2026-12-16; mouse, results over the API)
+
+Plate: bicubic, 5 x 4 CVs 15 and 20 mm apart, u knots 0 1 3, v 0 2, heights 0 to 5 mm (object_edit_2027.json). Curves on surface projected onto it: a closed square (trimmed out as a hole), a curve f1 along u, a short
+curve f2, a slanted cut (the right part trimmed away).
+
+- A surface with construction history: Alias asks "An active item has construction history. If you continue, history will
+  be removed. Do you wish to continue?". After Yes both pieces are without history.
+- Every curve on surface, free or a trim edge, that crosses the isoparm is cut there. Each piece keeps its part exactly;
+  on the second piece u is shifted by the detach parameter, the curve's knots keep their values. A curve on one side goes
+  with that piece. Split at u 1.310234: f1 ends / starts at (1.310234, 1.748948), f2 goes to `#2`.
+- Through the trimmed hole (u 1.629229): both pieces are trimmed. The hole's closed curve gives one open trim curve on the
+  first piece (v 1.386473 to 0.613527) and two on the second (the hole's curve starts there; the parts are not joined).
+- Where the isoparm crosses a slanted trim (u 0.811510): both pieces are trimmed, the cut at v 1.183958.
+- Right of the hole (u 2.712670): the first piece keeps the whole hole.
+- The locator can only be put where the edge is drawn, not on a trimmed-away part of it.
+
+Surfcore v0.423.0: the curves on surface are cut and go with the pieces (before: they stayed with the first one), the
+surface's construction history ends with a message instead of Alias' question. The trim parts were right since v0.399.0.
+Smoke test "Detach curves on surface" (cut points within 2e-5 in u, v). Not measured: Detach along v, Keep Originals.

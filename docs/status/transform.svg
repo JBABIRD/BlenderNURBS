@@ -2,7 +2,7 @@
 <rect width='1216' height='230' rx='10' fill='#f6f8fa' stroke='#d0d7de'/>
 <text x='12' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='15' font-weight='600' fill='#1f2328'>Transform</text>
 <text x='202' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='12' fill='#59636e'>18 tools</text>
-<g transform='translate(904,12)'><rect x='0.0' y='0' width='216.7' height='12' fill='#1a9850'><title>Built and checked: 13</title></rect><rect x='216.7' y='0' width='83.3' height='12' fill='#91cf60'><title>Prototype, smoke-tested: 5</title></rect></g>
+<g transform='translate(904,12)'><rect x='0.0' y='0' width='233.3' height='12' fill='#1a9850'><title>Built and checked: 14</title></rect><rect x='233.3' y='0' width='66.7' height='12' fill='#91cf60'><title>Prototype, smoke-tested: 4</title></rect></g>
 <g><title>Move: Built and checked, v0.331.0</title><rect x='12' y='34' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='22' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Move</text>
 <text x='22' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.331.0 · Alias</text></g>
@@ -30,9 +30,9 @@
 <g><title>Move CV Normal: Built and checked, v0.164.0</title><rect x='732' y='82' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='742' y='99' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Move CV Normal</text>
 <text x='742' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.164.0 · Alias</text></g>
-<g><title>Rotational Scale: Prototype, smoke-tested, v0.422.0</title><rect x='972' y='82' width='232' height='40' rx='6' fill='#91cf60'/>
-<text x='982' y='99' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Rotational Scale</text>
-<text x='982' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.422.0 · Al…</text></g>
+<g><title>Rotational Scale: Built and checked, v0.423.0</title><rect x='972' y='82' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='982' y='99' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Rotational Scale</text>
+<text x='982' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.423.0 · Alias</text></g>
 <g><title>Set Pivot: Built and checked, v0.164.0</title><rect x='12' y='130' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='22' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Set Pivot</text>
 <text x='22' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.164.0 · Alias</text></g>

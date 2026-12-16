@@ -123,3 +123,6 @@ Surfcore therefore still uses the rule only when the first curve is straight, an
 first test, CVs within 0.76 mm). With a straight first curve the start is the two ends, except that Alias broke three ties
 between mirrored points the other way and twice started from the fifths (flat line first, the other curve 0, 60, 60, 0; and a
 straight plan first, elevation 0, 60, 0, 0).
+Looked at again for a straight first curve (2026-12-16): no condition on the shapes can decide it. A flat first curve with
+0, 60, 0, 0 as the second gives the two ends when the elevation is the flat one and the fifths when the plan is, the
+same pair seen from the side; and the tie of 0, 60, -60, 0 goes to 240 with a flat line and to 60 with a sloped one. Not built.

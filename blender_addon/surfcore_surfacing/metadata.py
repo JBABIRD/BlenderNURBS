@@ -22,6 +22,7 @@ TOOLS = {
     "surfcore.profile_blend": "mo_profile_blend_create_metadata", "surfcore.profile": "mo_profile_create_metadata",
     "surfcore.rail": "mo_rail_create_metadata", "surfcore.square": "mo_square_create_metadata",
     "surfcore.surface_offset": "mo_surface_offset_create_metadata",
+    "surfcore.object_offset": "mo_ch_offset_create_metadata",
     "surfcore.surface_from_mesh": "mo_quicksrf_create_metadata",
     "surfcore.symmetric_fillet_line": "mo_symmetric_fillet_create_metadata",
     "surfcore.trim_convert": "mo_trim_convert_create_metadata", "surfcore.tube": "mo_tubular_offset_create_metadata",

@@ -40,3 +40,9 @@ The surface above (moved to x 10 .. 130, y -410 .. -320), Insert option Type Cur
 u = 0 edge, U 2 typed (ABS), Go: "Insertion complete"; the surface unchanged (u knots 0 0 0 1 3 3 3, 5 x 4 CVs), one
 curve on surface: degree 1, 1 span, knots 0 1, control points (u 2, v 0) (u 2, v 1), not in a trim. The option was
 set back to Span and the surface deleted.
+
+## Trimmed surface with a curve on surface (Alias 2027.1, 2026-12-16)
+
+The plate of object_edit_2027.json with a trimmed hole, a free curve on surface and construction history; Insert at
+v 0.0137222: no question, plain knot insertion (5 x 5 CVs, v knots 0 0.0137222 2), the surface stays trimmed, both curves
+on surface keep their (u, v) CVs, the history stays. Surfcore does the same (smoke test in "Detach curves on surface").

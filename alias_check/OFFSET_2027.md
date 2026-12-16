@@ -657,3 +657,32 @@ knot 0.402338 and is moved to the gap behind it (0.403283). Surfcore has Alias' 
 
 Surfcore: `offsetrule.py` (the rule), used by `curveedit.offset_fit` and `surftools.surface_offset_fit`. Smoke tests
 "Offset spans alias" and "Surface offset spans alias"; the older tests' limits tightened to 2e-5 .. 1e-4 mm.
+
+## Object Edit > Offset (OffsetHistory; Alias 2027.1, 2026-12-16; mouse, CVs over the API, object_edit_2027.json)
+
+A tool of its own, with other fits than Curve & COS Offset and Surface Offset (Surfcore ran those two until v0.421.0).
+Takes curves and surfaces together. Options (default): Curve Break Connection (Linear), Curve Offset Plane (Active view;
+Geometry average), Distance (1.0), Curve Cutting Radius (0), Curve Loop Cutting (on), Copy curves on surfaces (on),
+Explicit Control (on), Max. Spans Factor (1.0, shown with Explicit Control), Normal Mode (Off), Create History, Auto
+Update, Create Metadata (on). Results go into a group `Offset_Group#n`, the original stays.
+
+Surfaces: the original's degrees, knots and number of CVs. The unit normals are taken at degree + 1 equal steps per span in
+u and in v (ends included, a joint once) and fitted by plain least squares on the surface's own basis; every CV moves by
+distance x its fitted value. Nothing is held, so the corners are off a little too (0.004 mm at 1 mm). Five surfaces (3 x 3
+at 1 and 5 mm, 2 x 5, 1 x 4): within Alias' single precision (0.0008 mm at x = 9 m, 0.0002 mm near the origin).
+Trims and curves on surface are copied with the same (u, v).
+
+Curves, Explicit Control on: the original's degree and CVs. The unit side directions in the offset plane at 6 equal steps
+per span, least squares with the span ends held exactly (degree 2, 3, 5: 5e-7 mm). z along the view stays. The knots are
+scaled to the number of spans (0 1 3 becomes 0 0.6667 2), those of surfaces are not.
+Explicit Control off: the offset itself is fitted the same way; while a sample is more than the tolerance off, the span is
+split at the worst sample of the whole curve, one at a time. Two curves at 5 mm: 6 and 15 spans, Alias' CVs to 5e-7 mm.
+The tolerance is 0.1 mm (Alias kept 0.090 and split above 0.1). The surface at 5 mm stayed as it was (0.067 mm off).
+
+Side: 11 of 12 curves go to the right of their direction in the view; one (a twisted curve of 3 spans) went left in all
+its runs, its flat copy right. No rule found; a negative distance gives the other side.
+
+Surfcore v0.423.0: `surfcore.object_offset` (objoffset.py), palette Object Edit > Offset. Smoke test "Object offset".
+Not built: Curve Break Connection, Curve Cutting Radius, Curve Loop Cutting, Normal Mode, the group. A closed curve or
+one with corners is offset as by Curve & COS Offset. Max. Spans Factor above 1 is read as "at most this many times the
+original's spans" and was not compared, nor were Geometry average and rational curves and surfaces.

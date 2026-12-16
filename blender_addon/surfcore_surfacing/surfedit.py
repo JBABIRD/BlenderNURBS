@@ -59,7 +59,7 @@ def trim_followers(name):
     from . import REPORT_KEY
     for o in builds_using(name):
         spec = json.loads(o[BUILD_KEY])
-        if spec.get("tool") in ("OFFSET", "VAROFFSET"):
+        if spec.get("tool") in ("OFFSET", "VAROFFSET", "OBJOFFSET"):
             try:
                 make_or_update(o, spec, o.name, o.users_collection)
             except ValueError as e:
@@ -668,21 +668,25 @@ class SURFCORE_OT_project(bpy.types.Operator):
                     if crvs or src[3] is None:
                         continue
                 fit = self.create == "CURVES" and self.curve_method == "FIT"
-                uv, pts = _sc().project_curve(src, sworld(s), d, max(self.samples, 1000) if fit else self.samples)
-                if len(pts) < 4:
-                    continue
-                if fit:         # the fitter of Fit Curve, as Alias 2027.1 (alias_check/PROJECT_2027.md)
-                    crv, _far = project_curve_fit([tuple(map(float, q)) for q in pts], self.degree, self.spans)
+                S = sworld(s)
+                # a piece for each stretch over the surface; a curve on surface is also cut at the seam of a pipe
+                for uv, pts in _sc().project_curve_pieces(src, S, d, max(self.samples, 1000) if fit else self.samples):
+                    if len(pts) < 4:
+                        continue
+                    if fit:     # the fitter of Fit Curve, as Alias 2027.1 (alias_check/PROJECT_2027.md)
+                        crv, _far = project_curve_fit([tuple(map(float, q)) for q in pts], self.degree, self.spans,
+                                                      uv=uv)
+                        made.append(new_curve(context, f"{c.name} proj", crv))
+                        continue
+                    if self.create == "COS":
+                        made += [_make_cos(context, f"{c.name} on {s.name}", p, q, s)
+                                 for p, q in seam_pieces(S, pts, uv) if len(p) >= 4]
+                        continue
+                    deg = src[0]        # Match Original, a rational source: fitted with its degree and spans
+                    spans = max(1, len(set(src[1][deg:len(src[1]) - deg])) - 1)
+                    spans = max(1, min(spans, (len(pts) - deg - 1) // 2))
+                    crv = _sc().curve_fit([tuple(map(float, q)) for q in pts], deg, spans)
                     made.append(new_curve(context, f"{c.name} proj", crv))
-                    continue
-                if self.create == "COS":
-                    made.append(_make_cos(context, f"{c.name} on {s.name}", pts, uv, s))
-                    continue
-                deg = src[0]        # Match Original, a rational source: fitted with its degree and spans
-                spans = max(1, len(set(src[1][deg:len(src[1]) - deg])) - 1)
-                spans = max(1, min(spans, (len(pts) - deg - 1) // 2))
-                crv = _sc().curve_fit([tuple(map(float, q)) for q in pts], deg, spans)
-                made.append(new_curve(context, f"{c.name} proj", crv))
         _select(context, made)
         self.report({'INFO'}, f"Project: {len(made)} " + ("curve(s) on surface" if self.create == "COS" else "curve(s)"))
         return {'FINISHED'} if made else {'CANCELLED'}
@@ -813,8 +817,203 @@ def straight(pts, tol):
     return _sc().curve_from_cvs([tuple(map(float, P[0])), tuple(map(float, P[-1]))], 1, "chord")
 
 
+def clip_to_faces(ch, faces):
+    """The parts of an intersection curve [(point, uv on Sa, uv on Sb), ...] that lie on the trimmed faces, as Alias
+    (alias_check/INTERSECT_2027.md). faces: [(1 or 2: which uv, trim loops, domain)]. A curve along a trim edge
+    counts as on the face; a closed curve's start is no cut."""
+    from .trimregions import inside_loops
+    n = len(ch) - 1
+    cuts, tests = {0.0, float(n)}, []
+    for which, loops, dom in faces:
+        o = np.array([dom[0][0], dom[1][0]], dtype=np.float64)
+        s = np.array([dom[0][1], dom[1][1]], dtype=np.float64) - o
+        C = (np.array([p[which] for p in ch], dtype=np.float64) - o) / s
+        L = [(np.array(lp, dtype=np.float64) - o) / s for lp in loops]
+        A = np.vstack(L)
+        E = np.vstack([np.roll(lp, -1, axis=0) for lp in L]) - A
+        D = C[1:] - C[:-1]
+        for i in range(n):
+            w = A - C[i]
+            den = D[i, 0] * E[:, 1] - D[i, 1] * E[:, 0]
+            ok = np.abs(den) > 1e-12 * (np.hypot(*D[i]) * np.hypot(E[:, 0], E[:, 1]) + 1e-300)
+            if not ok.any():
+                continue
+            t = (w[ok, 0] * E[ok, 1] - w[ok, 1] * E[ok, 0]) / den[ok]
+            q = (w[ok, 0] * D[i, 1] - w[ok, 1] * D[i, 0]) / den[ok]
+            cuts.update(i + float(x) for x, y in zip(t, q) if 0.0 <= x <= 1.0 and -1e-9 <= y <= 1.0 + 1e-9)
+        tests.append((C, [[tuple(p) for p in lp] for lp in L], A, E))
+
+    def at(C, x):
+        i = min(int(x), n - 1)
+        return C[i] + (x - i) * (C[i + 1] - C[i])
+
+    def on_face(x):
+        for C, L, A, E in tests:
+            p = at(C, x)
+            if inside_loops(tuple(p), L):
+                continue
+            e2 = np.maximum((E * E).sum(axis=1), 1e-300)
+            f = np.clip(((p - A) * E).sum(axis=1) / e2, 0.0, 1.0)
+            if np.hypot(*(p - A - f[:, None] * E).T).min() > 1e-5:
+                return False
+        return True
+    cs = [0.0]
+    for x in sorted(cuts):
+        if x - cs[-1] > 1e-7:
+            cs.append(x)
+    cs[-1] = float(n)
+    runs = []
+    for a, b in zip(cs, cs[1:]):
+        if on_face(0.5 * (a + b)):
+            if runs and runs[-1][1] == a:
+                runs[-1][1] = b
+            else:
+                runs.append([a, b])
+
+    def point(x):
+        i = min(int(x), n - 1)
+        f = x - i
+        if f < 1e-9 or f > 1.0 - 1e-9:
+            return ch[i if f < 0.5 else i + 1]
+        return tuple(tuple(float(p + f * (q - p)) for p, q in zip(ch[i][m], ch[i + 1][m])) for m in range(3))
+
+    def part(a, b):
+        return [point(a)] + [ch[j] for j in range(int(a) + 1, n + 1) if a + 1e-9 < j < b - 1e-9] + [point(b)]
+    out = [part(a, b) for a, b in runs]
+    closed = np.linalg.norm(np.array(ch[0][0]) - np.array(ch[-1][0])) < 1e-9
+    same_uv = all(np.allclose(ch[0][m], ch[-1][m], atol=1e-9) for m in (1, 2))
+    if closed and same_uv and len(runs) > 1 and runs[0][0] == 0.0 and runs[-1][1] == float(n):
+        out[0] = out.pop() + out[0][1:]
+    return out
+
+
+def seam_parts(Sa, Sb, ch):
+    """An intersection curve [(point, uv on Sa, uv on Sb), ...] cut where it passes the seam of a surface closed in u or
+    v (as Alias: its curve on surface starts and ends at the seam; before, the (u, v) line jumped across the whole
+    surface there). A closed curve starts at a seam point."""
+    sc = _sc()
+    dom = [*domain(Sa), *domain(Sb)]
+    P = [np.asarray(p[0], dtype=np.float64) for p in ch]
+    scale = max(1.0, max(float(np.abs(p).max()) for p in P))
+
+    def seam(i):
+        S, d = (Sa, i) if i < 2 else (Sb, i - 2)
+        lo, hi = dom[2 * (i // 2) + 1 - d]
+        E = [np.array(sc.surface_eval(S, [(x, lo + f * (hi - lo)) if d == 0 else (lo + f * (hi - lo), x)
+                                          for f in (0.0, 0.3, 0.7, 1.0)])[0]) for x in dom[i]]
+        return float(np.abs(E[0] - E[1]).max()) < 1e-9 * scale and float(np.ptp(E[0], axis=0).max()) > 1e-9 * scale
+    seams = [i for i in range(4) if seam(i)]
+    if not seams:
+        return [ch]
+    X = [np.array([*p[1], *p[2]], dtype=np.float64) for p in ch]
+
+    def on_seam(x0, i, lim):
+        x, free = x0.copy(), [j for j in range(4) if j != i]
+        x[i] = lim
+        for _ in range(20):
+            A = sc.surface_derivs(Sa, float(x[0]), float(x[1]), 1)
+            B = sc.surface_derivs(Sb, float(x[2]), float(x[3]), 1)
+            J = np.array([A[1][0], A[0][1], -np.array(B[1][0]), -np.array(B[0][1])], dtype=np.float64).T
+            r = np.array(A[0][0], dtype=np.float64) - np.array(B[0][0])
+            if np.abs(r).max() < 1e-12 * scale:
+                return x
+            try:
+                x[free] -= np.linalg.solve(J[:, free], r)
+            except np.linalg.LinAlgError:
+                return None
+            if any(not lo <= v <= hi for v, (lo, hi) in zip(x, dom)):
+                return None
+        return None
+
+    def entry(x):
+        return (tuple(map(float, sc.surface_eval(Sa, [(float(x[0]), float(x[1]))])[0][0])), (float(x[0]), float(x[1])),
+                (float(x[2]), float(x[3])))
+    parts, cur = [], [ch[0]]
+    for a, b, p, q in zip(X, X[1:], ch, ch[1:]):
+        i = next((i for i in seams if abs(a[i] - b[i]) > 0.5 * (dom[i][1] - dom[i][0])), None)
+        if i is not None:
+            lo, hi = dom[i]
+            here, there = (hi, lo) if a[i] > b[i] else (lo, hi)
+            x = on_seam(a, i, here)
+            if x is None:
+                f = (here - a[i]) / ((here - a[i]) + (b[i] - there)) if here != a[i] or b[i] != there else 0.5
+                x = a + f * (b - a)
+                x[i] = here
+            y = x.copy()
+            y[i] = there
+            for j in range(4):                      # the other parameters as on the far side (a second seam there)
+                if j != i and j in seams and abs(y[j] - b[j]) > 0.5 * (dom[j][1] - dom[j][0]):
+                    y[j] = dom[j][0] if b[j] < 0.5 * sum(dom[j]) else dom[j][1]
+            e = entry(x)
+            if np.linalg.norm(np.subtract(e[0], cur[-1][0])) > 1e-9 * scale:
+                cur.append(e)
+            else:
+                cur[-1] = e
+            parts.append(cur)
+            cur = [entry(y)]
+            if np.linalg.norm(np.subtract(q[0], cur[0][0])) <= 1e-9 * scale:
+                continue
+        cur.append(q)
+    parts.append(cur)
+    if len(parts) > 1 and np.linalg.norm(P[0] - P[-1]) < 1e-9 and np.allclose(X[0], X[-1], atol=1e-9):
+        parts[0] = parts.pop() + parts[0][1:]       # a closed curve: from seam to seam
+    return [p for p in parts if len(p) > 1]
+
+
+def joined(parts, m):
+    """Intersection pieces put together again where they run on in the (u, v) of surface m (1 or 2)."""
+    def meets(p, q):
+        return all(np.allclose(p[-1][i], q[0][i], rtol=0.0, atol=1e-9) for i in (0, m))
+    out = []
+    for p in parts:
+        if out and meets(out[-1], p):
+            out[-1] = out[-1] + p[1:]
+        else:
+            out.append(list(p))
+    if len(out) > 1 and meets(out[-1], out[0]):
+        out[0] = out.pop() + out[0][1:]
+    return out
+
+
+def intersection_parts(Sa, Sb, ch, steps, tol, faces):
+    """One traced intersection curve made ready for both surfaces: [(points, [(point, uv a, uv b), ...])] for Sa and the
+    same for Sb. faces: the trimmed ones, see clip_to_faces."""
+    ch = ends_on_edges(Sa, Sb, ch, steps)
+    parts = seam_parts(Sa, Sb, ch)
+    if len(parts) == 1 and parts[0] is ch and not faces:
+        one = [([p[0] for p in ch], refine_chain(Sa, Sb, ch, tol))]
+        return one, one
+    parts = [refine_chain(Sa, Sb, p, tol) for p in parts]
+    if faces:
+        parts = [q for p in parts for q in clip_to_faces(p, faces)]
+
+    def ready(p):
+        step = max(1, len(p) // 400)                # enough points for the 3D curve
+        return [q[0] for q in p[:-1:step]] + [p[-1][0]], p
+    return tuple([ready(p) for p in joined(parts, m)] for m in (1, 2))
+
+
+def plane_surface(ob, S):
+    """A construction plane as a flat patch that reaches past the surface S on all sides."""
+    M = ob.matrix_world
+    o = np.array(M.translation, dtype=np.float64)
+    z = np.array(M.col[2][:3], dtype=np.float64)
+    x = np.array(M.col[0][:3], dtype=np.float64)
+    z /= np.linalg.norm(z)
+    x -= (x @ z) * z
+    x /= np.linalg.norm(x)
+    y = np.cross(z, x)
+    P = np.asarray(S[6], dtype=np.float64)
+    c = 0.5 * (P.min(axis=0) + P.max(axis=0))
+    c = c - ((c - o) @ z) * z
+    r = 0.75 * float(np.linalg.norm(P.max(axis=0) - P.min(axis=0)))
+    pts = [tuple(map(float, c + a * r * x + b * r * y)) for a in (-1, 1) for b in (-1, 1)]
+    return (1, 1, [0.0, 0.0, 1.0, 1.0], [0.0, 0.0, 1.0, 1.0], 2, 2, pts, None)
+
+
 class SURFCORE_OT_intersect(bpy.types.Operator):
-    """Intersect: curves on surface where the picked surfaces cross"""
+    """Intersect: curves on surface where the picked surfaces cross (on their trimmed faces only), or where surfaces
+    cross a picked construction plane"""
     bl_idname = "surfcore.intersect"
     bl_label = "Intersect"
     bl_options = {'REGISTER', 'UNDO'}
@@ -825,9 +1024,11 @@ class SURFCORE_OT_intersect(bpy.types.Operator):
         default="BOTH")
 
     def execute(self, context):
+        from .importing import TRIM_KEY
         ss = picked_surfaces(context)
-        if len(ss) < 2:
-            self.report({'INFO'}, "Pick two or more surfaces")
+        planes = [o for o in context.selected_objects if o.get("sc_construction") == "PLANE"]
+        if len(ss) < 2 and not (ss and planes):
+            self.report({'INFO'}, "Pick two or more surfaces (or surfaces and a construction plane)")
             return {'CANCELLED'}
         made = []
         tol = max(float(getattr(context.scene, "surfcore_tol_position", 1e-5)), 1e-9)
@@ -837,15 +1038,25 @@ class SURFCORE_OT_intersect(bpy.types.Operator):
                 for ch in _sc().intersect_surfaces(Sa, Sb, self.steps):
                     if len(ch) < 4:
                         continue
-                    ch = ends_on_edges(Sa, Sb, ch, self.steps)
-                    fine = refine_chain(Sa, Sb, ch, 0.1 * tol)
-                    for m, o, x in ((1, ss[i], ss[j]), (2, ss[j], ss[i])) if self.on == "BOTH" else ((1, ss[i], ss[j]),):
-                        parts = seam_pieces(Sa if m == 1 else Sb, [c[0] for c in fine], [c[m] for c in fine])
-                        if len(parts) == 1:     # (not cut at a seam: the curve fitted to the tracer's even points)
-                            parts = [([c[0] for c in ch], parts[0][1])]
-                        for pts, uv in parts:
-                            if len(pts) >= 4:
-                                made.append(_make_cos(context, f"{o.name} x {x.name}", pts, uv, o, line=True))
+                    faces = [(m, current_loops(o), domain(S)) for m, o, S in ((1, ss[i], Sa), (2, ss[j], Sb))
+                             if TRIM_KEY in o]
+                    on_a, on_b = intersection_parts(Sa, Sb, ch, self.steps, 0.1 * tol, faces)
+                    for pts, part in on_a:
+                        made.append(_make_cos(context, f"{ss[i].name} x {ss[j].name}", pts, [p[1] for p in part], ss[i],
+                                              line=True))
+                    for pts, part in on_b if self.on == "BOTH" else []:
+                        made.append(_make_cos(context, f"{ss[j].name} x {ss[i].name}", pts, [p[2] for p in part], ss[j],
+                                              line=True))
+        for o in ss if planes else []:                  # Alias: "Only creating curves on first surface!"
+            for pl in planes:
+                Sa = sworld(o)
+                Sb = plane_surface(pl, Sa)
+                for ch in _sc().intersect_surfaces(Sa, Sb, self.steps):
+                    if len(ch) < 4:
+                        continue
+                    faces = [(1, current_loops(o), domain(Sa))] if TRIM_KEY in o else []
+                    for pts, part in intersection_parts(Sa, Sb, ch, self.steps, 0.1 * tol, faces)[0]:
+                        made.append(_make_cos(context, f"{o.name} x {pl.name}", pts, [p[1] for p in part], o, line=True))
         _select(context, made)
         self.report({'INFO'}, f"Intersect: {len(made)} curve(s) on surface")
         return {'FINISHED'} if made else {'CANCELLED'}
@@ -1862,7 +2073,8 @@ def surface_detach_periodic(S, direction, u):
 
 
 class SURFCORE_OT_surface_detach(_SEdit, bpy.types.Operator):
-    """Detach: split a surface in two along an isoparm (a surface closed in that direction is opened there, as Alias)"""
+    """Detach: split a surface in two along an isoparm (a surface closed in that direction is opened there, as Alias);
+    trims and curves on surface are cut there too, construction history ends"""
     bl_idname = "surfcore.surface_detach"
     bl_label = "Detach"
     direction: EnumProperty(name="Direction", items=[("U", "U", ""), ("V", "V", "")], default="U")
@@ -1874,7 +2086,7 @@ class SURFCORE_OT_surface_detach(_SEdit, bpy.types.Operator):
         made = []
 
         def fn(o):
-            from .curveedit import _is_periodic
+            from .curveedit import _is_periodic, world
             S = sworld(o)
             deg, k = (S[0], S[2]) if self.direction == "U" else (S[1], S[3])
             if _is_periodic((deg, k, None, None)):
@@ -1889,12 +2101,21 @@ class SURFCORE_OT_surface_detach(_SEdit, bpy.types.Operator):
             la, lb = detach_trims(o, S, a, b, self.direction, self.at)
             if la == [] and lb == []:
                 raise ValueError("the trimmed face is lost in the detach")
+            if not self.keep_originals:
+                k = 0 if self.direction == "U" else 1
+                lo, hi = domain(S)[k]
+                t_c = lo + self.at * (hi - lo)
+                shift = domain(b)[k][0] - t_c
+                parts = [(c, split_cos(S, world(c), json.loads(c[COS_KEY])["uv"], k, t_c)) for c in surface_cos(o)]
+                if drop_history(o):
+                    self.report({'INFO'}, f"{o.name}: its construction history was removed (as Alias)")
             if self.keep_originals:             # Alias option (off): the original stays, both pieces are new
                 if la != []:
                     made.append(new_surface(context, o.name + " part", a, o, la))
             elif la == []:                      # nothing of the trimmed face on the first piece: the original
                 set_trim(o, lb)                 # becomes the second one
                 replace_surface(o, b)
+                put_cos(context, parts, None, o, k, shift)
                 return
             else:
                 if la is not None:
@@ -1902,23 +2123,107 @@ class SURFCORE_OT_surface_detach(_SEdit, bpy.types.Operator):
                 replace_surface(o, a)
             if lb != []:
                 made.append(new_surface(context, o.name + " part", b, o, lb))
-                if not self.keep_originals:     # the curves on surface that lie on the second piece go with it
-                    cut = domain(a)[0][1] if self.direction == "U" else domain(a)[1][1]
-                    move_cos(o, made[-1], self.direction, cut, b)
+            if not self.keep_originals:         # the curves on surface go with the pieces, cut at the isoparm
+                put_cos(context, parts, o, made[-1] if lb != [] else None, k, shift)
         r = self.each(context, fn)
         return r
 
 
-def move_cos(o, piece, direction, cut, b):
-    """After a detach at parameter `cut`: the curves on surface of `o` that lie wholly beyond it belong to the second
-    piece `b`, in its parameters (they stayed on the first one, outside its range)."""
-    along = 0 if direction == "U" else 1
-    shift = domain(b)[along][0] - cut
-    for name, val in trim_snapshot(o)["cos"].items():
-        d = json.loads(val)
-        if min(p[along] for p in d["uv"]) >= cut:
-            d["uv"] = [[p[0] + shift, p[1]] if along == 0 else [p[0], p[1] + shift] for p in d["uv"]]
-            bpy.data.objects[name][COS_KEY] = json.dumps({**d, "surface": piece.name})
+def put_cos(context, parts, first, second, k, shift):
+    """Detach: the parts of the curves on surface (split_cos) on the two pieces, the second one's parameter k shifted.
+    The curve object keeps its first part; a piece that was not made (None: nothing of the trimmed face) has no
+    curves."""
+    from .curveedit import new_curve, replace_curve
+    from .surftools import BUILD_KEY
+    for c, ps in parts:
+        free = True
+        for low, crv, uv in ps:
+            host = first if low else second
+            if host is None:
+                continue
+            if not low:
+                uv = [(p[0] + shift, p[1]) if k == 0 else (p[0], p[1] + shift) for p in uv]
+            data = json.dumps({"surface": host.name, "uv": [list(p) for p in uv]})
+            if free:
+                free, ob = False, c
+                if BUILD_KEY in c:
+                    del c[BUILD_KEY]
+                ob[COS_KEY] = data
+                if len(ps) > 1:
+                    replace_curve(ob, crv)
+            else:
+                ob = new_curve(context, c.name, crv, c)
+                ob[COS_KEY] = data
+                if c.get("sc_cos_used"):
+                    ob["sc_cos_used"] = c["sc_cos_used"]
+        if free:
+            for d in list(c.children):
+                bpy.data.objects.remove(d)
+            bpy.data.objects.remove(c)
+
+
+def drop_history(o):
+    """Detach and Close end a surface's construction history (Alias asks first); True when it had one."""
+    from .surftools import BUILD_KEY
+    had = [key for key in (BUILD_KEY, "sc_trim_history") if key in o]
+    for key in had:
+        del o[key]
+    return bool(had)
+
+
+def surface_cos(o):
+    """The curves on surface that lie on the surface o."""
+    return [bpy.data.objects[n] for n in trim_snapshot(o)["cos"]]
+
+
+def copy_cos_to(context, c, surf_ob):
+    """A copy of the curve on surface c on another surface with the same parameters (Object Edit > Offset)."""
+    if c.get("sc_cos_used"):                    # a trim edge: the trim itself is copied
+        return None
+    uv = [tuple(p) for p in json.loads(c[COS_KEY])["uv"]]
+    pts = _sc().surface_eval(sworld(surf_ob), uv)[0]
+    return _make_cos(context, c.name, pts, uv, surf_ob, line=True)
+
+
+def split_cos(S, crv, uv, k, t_c):
+    """A curve on surface (3D curve, (u, v) polyline) cut where its parameter k (0 u, 1 v) passes t_c, as Alias' Detach:
+    [(below t_c?, curve, polyline)], each curve an exact part."""
+    from .curveedit import _norm_param
+    sc = _sc()
+    uv = [tuple(map(float, p)) for p in uv]
+    n = len(uv)
+
+    def par(p):
+        return _norm_param(crv, sc.curve_closest(crv, tuple(sc.surface_eval(S, [p])[0][0]))[0])
+    if par(uv[n // 4]) > par(uv[(3 * n) // 4]):             # drawn the other way round than the polyline
+        uv = uv[::-1]
+    lo, hi = domain(S)[k]
+    eps = 1e-9 * (hi - lo)
+    far = [i for i, p in enumerate(uv) if abs(p[k] - t_c) > eps]
+    if not far:
+        return [(True, crv, uv)]
+    cuts = [(i, j) for i, j in zip(far, far[1:]) if (uv[i][k] < t_c) != (uv[j][k] < t_c)]
+    out, rest, s0, head, i0 = [], crv, 0.0, [], 0
+    for i, j in cuts:
+        f = (t_c - uv[i][k]) / (uv[j][k] - uv[i][k])
+        at = [uv[i][0] + f * (uv[j][0] - uv[i][0]), uv[i][1] + f * (uv[j][1] - uv[i][1])]
+        a, b = float(crv[1][crv[0]]), float(crv[1][-crv[0] - 1])
+        s = par(tuple(at))
+        for _ in range(8):                                  # the point of the 3D curve that lies on the isoparm
+            h = 1e-5 if s < 0.5 else -1e-5
+            q0, q1 = (sc.surface_closest(S, tuple(sc.curve_eval(crv, a + x * (b - a), 0)[0]))[:2] for x in (s, s + h))
+            at = list(q0)
+            if abs(q0[k] - t_c) <= 1e-12 * (hi - lo) or q1[k] == q0[k]:
+                break
+            s = min(max(s - (q0[k] - t_c) * h / (q1[k] - q0[k]), 1e-9), 1.0 - 1e-9)
+        at[k] = t_c
+        if not s0 + 1e-9 < s < 1.0 - 1e-9:
+            continue
+        left, rest = sc.curve_split(rest, (s - s0) / (1.0 - s0))
+        out.append((uv[i][k] < t_c, left, head + uv[i0:i + 1] + [tuple(at)]))
+        s0, head, i0 = s, [tuple(at)], j
+    out.append((uv[far[-1]][k] < t_c, rest, head + uv[i0:]))
+    return out
 
 
 def set_trim(o, loops):
@@ -1930,7 +2235,7 @@ def set_trim(o, loops):
 
 
 def detach_trims(o, S, a, b, direction, at):
-    """Detach on a trimmed surface (v0.399.0; not compared in Alias): the trimmed region cut at the detach isoparm,
+    """Detach on a trimmed surface (v0.399.0; as Alias 2027.1, alias_check/DETACH_2027.md): the trimmed region cut at the detach isoparm,
     each piece keeping its part in its own parameters (the first piece keeps the original's, the second is shifted
     to start at its own range). (loops a, loops b): None for an untrimmed surface, [] for a piece with nothing of
     the trimmed face."""
@@ -2912,7 +3217,7 @@ class SURFCORE_OT_to_bezier(_SEdit, bpy.types.Operator):
 
 def surface_close(S, direction="U", preserve=False):
     """Alias' Object Edit > Close for a surface (alias_check/CLOSE_2027.md): Close for curves on every CV row in
-    that direction (Preserve Shape off: the same CVs periodic on uniform knots; on: closing spans of one common
+    that direction (Preserve Shape off: the same CVs periodic, the knots kept and closing spans added; on: closing spans of one common
     length h); a surface that is already closed (periodic) in that direction is opened."""
     from .curveedit import _is_periodic, close_curve, open_curve
     g = _grid(S)
@@ -2946,7 +3251,8 @@ def surface_close(S, direction="U", preserve=False):
 
 
 class SURFCORE_OT_surface_close(_SEdit, bpy.types.Operator):
-    """Close: make the surface periodic (closed) in one direction, or open it again, as Alias' Object Edit > Close"""
+    """Close: make the surface periodic (closed) in one direction, or open it again, as Alias' Object Edit > Close
+    (not for trimmed surfaces and surfaces with curves on surface)"""
     bl_idname = "surfcore.surface_close"
     bl_label = "Close Surface"
     direction: EnumProperty(name="Direction", items=[("U", "U", ""), ("V", "V", "")], default="U",
@@ -2957,16 +3263,13 @@ class SURFCORE_OT_surface_close(_SEdit, bpy.types.Operator):
 
     def execute(self, context):
         def fn(o):
-            try:
-                S = sworld(o)
-                R = surface_close(S, self.direction, self.preserve_shape)
-            except ValueError as e:
-                self.report({'INFO'}, f"{o.name}: {e}")
-                return
-            (a0, a1), (b0, b1) = domain(S)      # the loops and the curves on surface follow the new range
-            (c0, c1), (d0, d1) = domain(R)
-            map_uv_data(o, lambda p: (c0 + (p[0] - a0) * (c1 - c0) / (a1 - a0),
-                                      d0 + (p[1] - b0) * (d1 - d0) / (b1 - b0)))
+            from .importing import TRIM_KEY
+            if TRIM_KEY in o or surface_cos(o):     # v0.423.0, as Alias 2027.1 (alias_check/CLOSE_2027.md)
+                raise ValueError("a trimmed surface or one with curves on surface can't be closed or opened "
+                                 "(Alias: Invalid object)")
+            R = surface_close(sworld(o), self.direction, self.preserve_shape)
+            if drop_history(o):
+                self.report({'INFO'}, f"{o.name}: its construction history was removed (as Alias)")
             replace_surface(o, R)
         return self.each(context, fn)
 
