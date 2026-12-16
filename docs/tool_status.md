@@ -1,18 +1,18 @@
 # Surfcore tool status
 
-Every tool of the Alias-style palette and the foundations, 274 in all, as of **v0.426.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
+Every tool of the Alias-style palette and the foundations, 275 in all, as of **v0.427.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
 
 ![status of all tools](status/summary.svg)
 
 | Scale | Meaning | Tools |
 |---|---|---|
-| 🟢 | Built and checked | 191 |
-| 🟩 | Prototype, smoke-tested | 78 |
+| 🟢 | Built and checked | 193 |
+| 🟩 | Prototype, smoke-tested | 77 |
 | 🟨 | Built, not in the catalogue | 0 |
 | 🟧 | Partly built | 4 |
 | 🟥 | Not built | 1 |
 
-203 tools are compared with Alias 2027 (the reference data is in [alias_check](../alias_check)).
+205 tools are compared with Alias 2027 (the reference data is in [alias_check](../alias_check)).
 
 Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) · [Curves](#curves) · [Keypoint Curves](#keypoint-curves) · [Blend Curves](#blend-curves) · [Curve Edit](#curve-edit) · [Object Edit](#object-edit) · [Surfaces](#surfaces) · [Surface Edit](#surface-edit) · [Mesh](#mesh) · [Construction](#construction) · [Locators](#locators) · [Evaluate](#evaluate)
 
@@ -235,9 +235,9 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟢 | Insert | 0.423.0 | [INSERT_2027.md](../alias_check/INSERT_2027.md) | Insert: curves and surfaces as Alias 2027.1 (alias_check/INSERT_2027.md): plain knot insertion, knots and range kept, closed curves stay closed, Type Curve on surface, trimmed surfaces with curves on surface (v0.423.0). Surfcore's At is a fraction of the range, Alias' the ... |
 | 🟢 | Extend | 0.398.0 | [EXTEND_2027.md](../alias_check/EXTEND_2027.md) | Extend for curves (v0.31.0, alias_check/EXTEND_2027.md): Alias' options (Extend Type Linear / Extrapolate, Merge, Measurement Distance / Percentage), the end nearer the pick; Extrapolate identical to Alias on the test (1 span stays 1 span). v0.200.0: Measurement Percentage is ... |
 | 🟢 | Extend Free | 0.398.0 |  | Extend Free (v0.149.0, extendfree.py, palette Object Edit after Extend; not an Alias tool, user request 2026-12-06): a modal tool: press near a curve's end or a surface's edge and drag: out along the end tangent / across the edge makes it longer (the core's Extend, the last ... |
-| 🟩 | Symmetric Modeling | 0.276.0 | [ALIGN_FACE_2027.md](../alias_check/ALIGN_FACE_2027.md) | Symmetric Modeling (v0.143.0 live: with Create History (on) the mirror image is a history object that follows its original when that changes, as Alias' symmetric objects; the trim is reflected with it (before v0.143.0 a trimmed original gave an untrimmed mirror); off: a plain ... |
-| 🟢 | Align |  |  | Align (G0–G3, live history). |
-| 🟩 | Symmetry Plane Align | 0.258.0 |  | Symmetry Plane Align. v0.258.0 (Alias 2027 help): Project For Position (on, Alias pref mo_symalign_project_bndy 1: the edge nearest the plane put on it and made tangent; off: only the tangent, the edge stays); smoke test, not compared in Alias. |
+| 🟢 | Symmetric Modeling | 0.427.0 | [SYMMETRY_2027.md](../alias_check/SYMMETRY_2027.md) | Symmetric Modeling: v0.427.0 as Alias 2027.1 (alias_check/SYMMETRY_2027.md): the clicked curve or surface made symmetric in itself, Flip Master Side, Show Plane; 7 objects, 6 of them flipped, every CV as Alias (0.0002 mm), knots too (after a flip Alias leaves them ... |
+| 🟢 | Align | 0.276.0 | [ALIGN_FACE_2027.md](../alias_check/ALIGN_FACE_2027.md) | Align (G0–G3, live history). v0.97.0: boundaries that differ in degree, knots or CV count along the shared edge are made compatible as Alias does (the lower degree raised exactly, each side's knots inserted into the other; only the slave changes and keeps its u range); ... |
+| 🟢 | Symmetry Plane Align | 0.427.0 | [SYMMETRY_2027.md](../alias_check/SYMMETRY_2027.md) | Symmetry Plane Align: v0.427.0 as Alias 2027.1 (alias_check/SYMMETRY_2027.md): curves and surfaces; the clicked edge onto the layer's symmetry plane (default Y = 0; or X / Y / Z = 0, or a picked construction plane) and the next CV row straight above it at its own height; ... |
 | 🟢 | Offset | 0.426.0 | [CLOSE_2027.md](../alias_check/CLOSE_2027.md) | Offset and Close: (Detach, Insert and Smooth have their own lines above; their history is in this one.) Offset v0.425.0 (OFFSET_2027.md): curves with corners, cusps and double knots, Curve Break Connection and Curve Loop Cutting. v0.426.0: Curve Cutting Radius and Normal Mode ... |
 | 🟢 | Close | 0.426.0 | [CLOSE_2027.md](../alias_check/CLOSE_2027.md) | Offset and Close: (Detach, Insert and Smooth have their own lines above; their history is in this one.) Offset v0.425.0 (OFFSET_2027.md): curves with corners, cusps and double knots, Curve Break Connection and Curve Loop Cutting. v0.426.0: Curve Cutting Radius and Normal Mode ... |
 | 🟩 | Query Edit | 0.328.0 |  | Query Edit, Transform CV. 2026-12-13, Alias 2027.1: Object Edit > Query Edit (QueryGeometry) prompts "Use [LEFT MOUSE] to edit construction history or [RIGHT MOUSE] to query.": a construction-history tool (left click reopens the tool that built the object, right click queries ... |
@@ -255,6 +255,7 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟩 | Mirror Display | 0.420.0 |  | Mirror Display, Wheel Instances, Make Real Surfaces (symmdisp.py; user request 2026-12-16; palette Object Edit, under the Layer Symmetry box): Layer Symmetry's live display for single objects. Alias has no such tool (its Layers > Symmetry shows whole layers, its Symmetric ... |
 | 🟩 | Wheel Instances | 0.420.0 |  | Mirror Display, Wheel Instances, Make Real Surfaces (symmdisp.py; user request 2026-12-16; palette Object Edit, under the Layer Symmetry box): Layer Symmetry's live display for single objects. Alias has no such tool (its Layers > Symmetry shows whole layers, its Symmetric ... |
 | 🟩 | Make Real Surfaces | 0.420.0 |  | Mirror Display, Wheel Instances, Make Real Surfaces (symmdisp.py; user request 2026-12-16; palette Object Edit, under the Layer Symmetry box): Layer Symmetry's live display for single objects. Alias has no such tool (its Layers > Symmetry shows whole layers, its Symmetric ... |
+| 🟩 | Mirrored Copy | 0.427.0 |  | Mirrored Copy (Surfcore's own, palette Object Edit under the Layer Symmetry box; called Symmetric Modeling before v0.427.0): the mirror image of picked surfaces across a plane, their trims too; with Create History (on) it follows its original. Smoke test: a trimmed bicubic ... |
 
 </details>
 

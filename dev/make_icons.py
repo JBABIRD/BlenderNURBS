@@ -1130,6 +1130,14 @@ def _(ic):
     ic.line([(64 - x, y) for x, y in c], CRV, W)
 
 
+@icon("Mirrored Copy")
+def _(ic):
+    ic.line([(32, 2), (32, 62)], EVL, 2.4, dash=(4, 3))
+    q = [(6, 52), (27, 46), (27, 16), (6, 12)]
+    ic.patch(q, iso=0)
+    ic.patch([(64 - x, y) for x, y in q], iso=0)
+
+
 @icon("Mirror Display")
 def _(ic):
     ic.line([(32, 2), (32, 62)], EVL, 2.4, dash=(4, 3))

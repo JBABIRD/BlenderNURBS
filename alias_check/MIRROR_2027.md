@@ -20,7 +20,6 @@ and surfaces, Mirror Across YZ / XZ (default) / XY through the world origin, Rev
 Swap UV / Reverse U / Reverse V; copies named name#2, #3 ...; trims kept as they are (same parametrisation).
 Smoke test "Duplicate Mirror Alias" against the CVs above.
 
-Surfcore's Symmetric Modeling (`surfcore.mirror`, a different Alias tool) still reverses U; Alias' Symmetric
-Modeling was not measured.
+Surfcore's Mirrored Copy (`surfcore.mirror`, its own tool) reverses U. Alias' Symmetric Modeling: SYMMETRY_2027.md.
 
 Not built: construction-plane mirroring, subdivision merge, mirroring of other object types (locators, meshes).

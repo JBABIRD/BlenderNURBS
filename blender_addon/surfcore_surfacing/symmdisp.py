@@ -4,7 +4,7 @@ curves, no new NURBS objects), and Make Real Surfaces.
 
 Layer Symmetry (layersymm.py, Alias' Layers > Symmetry) shows the half of a whole layer. These tools extend it to the
 picked objects and to copies round an axis (wheels, spokes, bolts). Alias has neither for single objects: its Symmetric
-Modeling makes real mirrored surfaces (surfcore.mirror), its layer symmetry works on the layer. They share layer
+Modeling makes one object symmetric in itself (symmodel.py), its layer symmetry works on the layer. They share layer
 symmetry's parts: the pictures live in the scene's "Surfcore Symmetry" collection, carry its key `sc_symm_of` (so no
 pick, group, layer or export takes them) and go with Suspend Symmetry Display.
 

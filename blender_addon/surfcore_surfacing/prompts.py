@@ -142,8 +142,10 @@ NEEDS = {
     "surfcore.make_real_surfaces": (None, 1, False, "real surfaces from Mirror Display and Wheel Instances",
                                     "pick the surfaces and curves shown with them"),
     "surfcore.duplicate_mirror": (0, 1, False, "mirrored copies across a world plane (Edit > Duplicate > Mirror)", "pick the curves or surfaces"),
-    "surfcore.symmetry_align": (0, 1, False, "the edge nearest the plane onto it, tangent across",
-                                "pick the surfaces at the symmetry plane"),
+    "surfcore.symmetric_modeling": (None, 1, True, "the object made symmetric in itself; its CVs then move in pairs",
+                                    "pick a curve or a surface (another plane than the layer's: pick a construction plane first)"),
+    "surfcore.symmetry_align": (None, 1, True, "the clicked edge onto the symmetry plane, tangent across it",
+                                "pick a curve or a surface near the edge to align"),
     # Transform (arrays.py): None = any picked curves / surfaces count
     "surfcore.array_tool": (None, 1, False, "copies of the picked objects in a linear grid or in rings",
                             "pick the objects to copy"),

@@ -58,6 +58,7 @@ from . import navigate
 from . import zebra as zebra_shade
 from . import accelsurf, ballcorner, blendedit, cornerblend, cos, curveedit, diagnose, edges, editpoints, evaluate, fflange, fourpoint, handles, keypoints, measure, meshfit, meshtools, palette, panelgap, place, profileblend, prompts, shellbool, sketch, stitchseam, filletradius, profileman, varoffman, twistman, latticerig, conformrig, surfedit, symfillet, trimtool, tuboffset, units
 from . import objoffset
+from . import symmodel
 
 
 def _load_native():
@@ -1572,6 +1573,15 @@ def on_depsgraph_update(scene, depsgraph):
         changed = [o for o in changed if o.name not in fresh_displays]
         curves = [o for o in curves if o.name not in fresh_displays]
         fresh_displays.clear()
+    for o in changed + curves:                # Symmetric Modeling, Symmetry Plane Align: the partner CVs follow
+        if symmodel.KEY in o or symmodel.ALIGN_KEY in o:
+            _busy = True
+            try:
+                symmodel.enforce(o)
+            except Exception as e:
+                print(f"surfcore: symmetry of {o.name!r} failed: {e!r}")
+            finally:
+                _busy = False
     for c in curves:
         try:  # one bad object (e.g. malformed sc_* data from a .blend) must not stop the others
             _comb_cache.pop(c.name, None)
@@ -2183,7 +2193,7 @@ class SURFCORE_OT_check(bpy.types.Operator):
 
 
 class SURFCORE_OT_unlink(bpy.types.Operator):
-    """Stop re-applying Align on the active surface (freeze its current shape)"""
+    """Stop re-applying Align, Symmetric Modeling or Symmetry Plane Align on the active object (its shape stays)"""
     bl_idname = "surfcore.unlink"
     bl_label = "Freeze (remove history)"
     bl_options = {'REGISTER', 'UNDO'}
@@ -2191,12 +2201,14 @@ class SURFCORE_OT_unlink(bpy.types.Operator):
     @classmethod
     def poll(cls, context):
         ob = context.active_object
-        return is_surface(ob) and (LINK_KEY in ob or SBLEND_KEY in ob or CORNER_KEY in ob)
+        return (is_surface(ob) and (LINK_KEY in ob or SBLEND_KEY in ob or CORNER_KEY in ob)) or \
+            (ob is not None and (symmodel.KEY in ob or symmodel.ALIGN_KEY in ob))
 
     def execute(self, context):
         for k in (LINK_KEY, SBLEND_KEY, CORNER_KEY):
             if k in context.active_object:
                 del context.active_object[k]
+        symmodel.remove(context.active_object)
         return {'FINISHED'}
 
 
@@ -2359,6 +2371,7 @@ def register():
     handles.register()
     surfedit.register()
     objoffset.register()
+    symmodel.register()
     trimtool.register()
     curveval.register()
     isophotes.register()
@@ -2449,6 +2462,7 @@ def unregister():
     dynsection.unregister()
     history.unregister()
     symmdisp.unregister()
+    symmodel.unregister()
     layersymm.unregister()
     boxmode.unregister()
     usertexture.unregister()

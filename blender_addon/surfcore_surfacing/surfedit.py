@@ -4030,34 +4030,6 @@ class SURFCORE_OT_bevel(bpy.types.Operator):
 PLANES = [("X", "YZ plane (X = 0)", ""), ("Y", "XZ plane (Y = 0)", ""), ("Z", "XY plane (Z = 0)", "")]
 
 
-class SURFCORE_OT_symmetry_align(_SEdit, bpy.types.Operator):
-    """Symmetry Plane Align: put the edge nearest the plane on it, with the tangent across it (G1 when mirrored)"""
-    bl_idname = "surfcore.symmetry_align"
-    bl_label = "Symmetry Plane Align"
-    plane: EnumProperty(name="Plane", items=PLANES, default="Y")
-    project_for_position: BoolProperty(
-        name="Project For Position", default=True,
-        description="The edge is put on the symmetry plane (position and tangent continuous with the mirror half, "
-                    "Alias' default); off: only the tangent is made continuous, the edge stays where it is")
-
-    def execute(self, context):
-        k = "XYZ".index(self.plane)
-
-        def fn(o):
-            s = sworld(o)
-            H = _hull(s)
-            rows = {"U0": (H[0], H[1]), "U1": (H[-1], H[-2]), "V0": (H[:, 0], H[:, 1]), "V1": (H[:, -1], H[:, -2])}
-            e = min(rows, key=lambda r: np.abs(rows[r][0][:, k]).mean())
-            edge, nxt = rows[e]
-            if self.project_for_position:
-                edge[:, k] = 0.0
-            for i in (0, 1, 2):
-                if i != k:
-                    nxt[:, i] = edge[:, i]              # tangent row straight across the plane
-            replace_surface(o, _with_hull(s, H))
-        return self.each(context, fn)
-
-
 def mirror_surface(s_world, plane, loops=None):
     """The mirror image of a world-space surface across the plane X, Y or Z = 0, its u reversed so the normals face
     outwards; its trim loops (uv) reflected with it. Returns (surface, loops)."""
@@ -4073,14 +4045,14 @@ def mirror_surface(s_world, plane, loops=None):
 
 
 class SURFCORE_OT_mirror(_SEdit, bpy.types.Operator):
-    """Symmetric Modeling: mirror images of the picked surfaces across a plane (their trims too); with history they
-    follow their originals live, as Alias' symmetric objects"""
+    """Mirrored Copy: mirror images of the picked surfaces across a plane (their trims too); with history they follow
+    their originals live (Surfcore's own; Alias: Edit > Duplicate > Mirror, or Layer Symmetry)"""
     bl_idname = "surfcore.mirror"
-    bl_label = "Mirror"
+    bl_label = "Mirrored Copy"
     plane: EnumProperty(name="Plane", items=PLANES, default="Y")
     create_history: BoolProperty(name="Create History", default=True,
-                                 description="The mirror image follows its original when that changes (Alias' "
-                                             "symmetric objects); off: a plain copy")
+                                 description="The mirror image follows its original when that changes; off: a "
+                                             "plain copy")
 
     def execute(self, context):
         from .importing import TRIM_KEY
@@ -5116,7 +5088,7 @@ CLASSES = (SURFCORE_OT_rotational_scale, SURFCORE_OT_text, SURFCORE_OT_bevel, SU
            SURFCORE_OT_surface_rebuild, SURFCORE_OT_surface_insert, SURFCORE_OT_surface_extend,
            SURFCORE_OT_surface_detach, SURFCORE_OT_surface_attach, SURFCORE_OT_planarize_hull,
            SURFCORE_OT_smooth_hull, SURFCORE_OT_surface_reverse, SURFCORE_OT_reverse_visual, SURFCORE_OT_reverse_surface_uv, SURFCORE_OT_unify_normals, SURFCORE_OT_to_bezier,
-           SURFCORE_OT_surface_close, SURFCORE_OT_shell_stitch, SURFCORE_OT_duplicate_mirror, SURFCORE_OT_symmetry_align, SURFCORE_OT_mirror,
+           SURFCORE_OT_surface_close, SURFCORE_OT_shell_stitch, SURFCORE_OT_duplicate_mirror, SURFCORE_OT_mirror,
            SURFCORE_OT_move_cv_normal, SURFCORE_OT_prop_mod, SURFCORE_OT_soft_mod, SURFCORE_OT_set_pivot, SURFCORE_OT_zero_transforms)
 
 SURFACE_BUTTONS = [("surfcore.project", "Project"), ("surfcore.intersect", "Intersect"), ("surfcore.trim", "Trim"),

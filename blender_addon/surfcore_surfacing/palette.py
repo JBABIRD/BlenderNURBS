@@ -162,7 +162,7 @@ OBJECT_EDIT = [
     ("Insert", {"CURVE": ("surfcore.curve_insert", {}), "SURFACE": ("surfcore.surface_insert", {})}),
     ("Extend", {"CURVE": ("surfcore.curve_extend", {}), "SURFACE": ("surfcore.surface_extend", {})}),
     ("Extend Free", "surfcore.extend_free", {}),
-    ("Symmetric Modeling", "surfcore.mirror", {}),
+    ("Symmetric Modeling", "surfcore.symmetric_modeling", {}),
     ("-",),
     ("Align", "surfcore.align", {}),
     ("Symmetry Plane Align", "surfcore.symmetry_align", {}),
@@ -189,6 +189,7 @@ SYMMETRY_DISPLAY = [
     ("Mirror Display", "surfcore.mirror_display", {}),
     ("Wheel Instances", "surfcore.wheel_instances", {}),
     ("Make Real Surfaces", "surfcore.make_real_surfaces", {}),
+    ("Mirrored Copy", "surfcore.mirror", {}),
 ]
 
 SURFACES = [
