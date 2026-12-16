@@ -5,7 +5,9 @@ The stroke is drawn on the construction plane (the ground in perspective views, 
 through the origin in orthographic views), as the other curve tools. On release it is fitted with
 a curve of the set degree (Alias: 3) and the fewest uniform spans, up to Maximum Spans (Alias: 2),
 that stays within the tolerance (Alias: 3 mm); if none does, Maximum Spans is used.
-The pivot is at the first CV (Alias: First CV). Alias' option defaults are from its option window.
+Pivot Position as Alias (default First CV). Alias' option defaults are from its option window. Alias 2027.1's own fit
+(alias_check/SKETCH_2027.md) is an iteration that is not reproduced: on the test strokes it needs as many or more spans
+and is farther from the stroke than this least-squares fit.
 """
 import bpy
 import gpu
@@ -13,6 +15,7 @@ import numpy as np
 from bpy.props import EnumProperty, IntProperty
 from gpu_extras.batch import batch_for_shader
 
+from .curves import PIVOT_ITEMS, put_pivot
 from .units import real_length_property
 
 _stroke = {"pts": []}           # screen points of the stroke being drawn (for the overlay)
@@ -112,6 +115,7 @@ class SURFCORE_OT_sketch_curve(bpy.types.Operator):
             return {'CANCELLED'}
         from .curveedit import _select, new_curve
         ob = new_curve(context, "curve", crv)
+        put_pivot(ob, s.pivot)
         _select(context, [ob])
         from .units import mm_per_unit
         self.report({'INFO'}, f"New Sketch Curve: degree {crv[0]}, {spans} span(s), "
@@ -126,6 +130,8 @@ class SurfcoreSketchSettings(bpy.types.PropertyGroup):
                                     description="Largest distance of the curve from the stroke (Alias: 3 mm)")
     max_spans: IntProperty(name="Maximum Spans", default=2, min=1, max=100,
                            description="Most spans the fitted curve may have (Alias: 2)")
+    pivot: EnumProperty(name="Pivot Position", items=PIVOT_ITEMS, default="FIRST",
+                        description="Where the new curve's pivot goes (Alias: First CV)")
 
 
 class SURFCORE_TL_sketch(bpy.types.WorkSpaceTool):
@@ -147,6 +153,7 @@ class SURFCORE_TL_sketch(bpy.types.WorkSpaceTool):
         layout.prop(s, "degree")
         layout.prop(s, "tolerance")
         layout.prop(s, "max_spans")
+        layout.prop(s, "pivot")
 
 
 def draw_stroke():

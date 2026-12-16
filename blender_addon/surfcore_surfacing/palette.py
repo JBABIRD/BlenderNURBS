@@ -121,7 +121,7 @@ BLEND_CURVE = [
     _t("Blend Curve Edit", "surfcore.blend_edit_tool"),
     ("-",),
 ] + [(f"Blend Constraint {g}", "surfcore.blend_constraint_continuity", {"level": g})
-     for g in ("G0", "G1", "G2", "G3")] + [("-",)] + [
+     for g in ("G0", "G1", "G2", "G3", "G4")] + [("-",)] + [
     (f"Blend Curve Degree {d}", "surfcore.blend_curve_degree", {"degree": d}) for d in ("1", "2", "3", "5", "7")
 ] + [("-",),
      ("Blend Curve Shape Type Relaxed", "surfcore.blend_curve_shape", {"shape": "RELAXED"}),
@@ -351,7 +351,7 @@ ALIAS_IDS = {
 ALIAS_IDS["AddPoints"] = "Add Points"
 ALIAS_IDS["Bevel"] = "Bevel"
 ALIAS_IDS["BlendCurveEditTangent"] = "Blend Curve Edit"
-for _g in ("G0", "G1", "G2", "G3"):
+for _g in ("G0", "G1", "G2", "G3", "G4"):
     ALIAS_IDS["BlendCurve" + _g] = "Blend Constraint " + _g
 for _d in ("1", "2", "3", "5", "7"):
     ALIAS_IDS["BlendCurveDegree" + _d] = "Blend Curve Degree " + _d

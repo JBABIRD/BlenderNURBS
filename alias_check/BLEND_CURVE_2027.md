@@ -294,8 +294,7 @@ blend#2 with its start dissociated (G0 at (114.621151,100,0)) and the end G2 on 
 Persp view: Alias shows a modal Confirm "The blend curve blend#2 cannot be planarized. Cannot satisfy
 attachment of blend point blend#2.p2." and leaves the blend unchanged (the execute call only returned after
 OK was clicked). A plane through both blend points containing b's tangent exists here, so Alias' plane is not
-chosen to satisfy the attachments (probably the view-based plane; not measured). Surfcore's Planarize projects
-the CVs onto its plane and does not refuse.
+chosen to satisfy the attachments (it is the view-based one, see below). Surfcore's Planarize does not refuse.
 
 ## Blend Curve Add Points: two modes (2026-12-15/16, Alias 2027.1)
 
@@ -339,7 +338,36 @@ start (two objects then picked: both blend points act), BlendCurveG3: 3 spans, 8
 BlendCurveG4: degree 5, 5 spans, knots 0 x6, 1 .. 4, 5 x6, 10 CVs (100,1060) (107.60009,1067.60009)
 (121.528397,1082.598052) (139.58387,1103.941296) (161.742653,1131.467291) (205.223506,1128.395148)
 (203.199274,1119.210845) (201.565309,1111.038027) (200.4974,1103.979203) (200,1100). Not built in Surfcore (a G4
-form study like the pairs above would be needed).
+form study like the pairs above would be needed; done, see "Blend Constraint G4: the forms").
+
+## Blend Curve Planarize (2026-12-16, Alias 2027.1, Top view)
+
+Without a picked plane the tool makes an InfinitePlane at the FIRST blend point, its X axis along the chord to the other
+end blend point, facing the view (the normal is the view direction less its part along the chord), the outline twice as
+long along the chord as across. Only free blend points go onto it: an inner point at z 25.85 moved to the plane (z 20); G2
+ends whose curves leave the plane stay as they are, so the blend itself need not be planar. The tool again: "Unplanarized 1
+blend curve(s)", the plane stays. Surfcore (until v0.414.0: every CV projected, the plane holding the view direction) does
+the same since v0.415.0.
+
+## Inner blend points: the rule (2026-12-16, Alias 2027.1)
+
+G2 / G2, degree 5, n inner points (Interp Location): one curve, n + 6 CVs, simple knots 0 x6, 1 .. n, n + 1 x6, passing the
+inner points at the knots 1 .. n. CVs 1 and 2 (and the mirrored pair) lie on the tangent lines, CV 2 off it by 5/2 k L1^2
+(the curvature k, L1 the first leg). The rest from two linear conditions per end: with x_j the distance of CV j from the
+end along its tangent, x_1 + sum(r1_j x_j, j = 3 ..) = 0 and x_2 + sum(r2_j x_j) = 0. Found from the null space of 8 - 40
+random blends per count (null to 1e-9), for n = 1 .. 6, Relaxed and Tight; the tables are in `blendmanip.INNER_ROWS` and
+`INNER_TIGHT`. They settle quickly (n = 5 and 6 differ by 1e-5 near the end; the far end's part shrinks by 0.45 (Relaxed) /
+0.32 (Tight) per point), so more points use the rows of 6. Surfcore's CVs equal Alias' within 5e-5 mm for 1, 4 and 6 points.
+Other continuities, degrees, magnitudes or Directed / Parallel points: not measured, Surfcore's G1 pieces.
+
+### Blend Constraint G4: the forms (2026-12-16, Alias 2027.1)
+
+Degree 5, simple knots: G4 with G0 / G1 / G2 3 spans (8 CVs), G3 4 spans (9), G4 5 spans (10). Same structure: four
+conditions on the tangent coordinates at the G4 end, as many as its continuity at the other end, and for each CV that
+neither end holds (G4 / G0: 2, G4 / G1: 1) one that holds in all coordinates; the CVs leave the tangent line by the input's
+derivatives up to the fourth (by arc length). From 14 (Relaxed) and 9 (Tight) random blends per pair; the ten forms
+(`blendg4.FORMS`) give Alias' CVs within 5e-6 mm. Pick > Blend Point on an end, then the button: on a picked curve Alias' G0 ..
+G4 buttons do nothing. Strongly curved, short inputs give wild G4 blends in Alias too (CVs metres away).
 
 ## Blend Curve Edit (2026-12-16, Alias 2027.1)
 

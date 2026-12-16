@@ -30,6 +30,7 @@ ACTIVE_PROP = "surfcore_blend_edit_end"   # scene: 0 = side a, 1 = side b, 2.. t
 ADD_PROP = "surfcore_blend_add"           # scene: Blend Curve Add Points is on (clicks on blend curves add points)
 APPEND_PROP = "surfcore_blend_append"     # scene: the blend picked at Add Points' start: clicks append points after it
 LEVELS = ("G0", "G1", "G2", "G3")
+BLEND_LEVELS = LEVELS + ("G4",)                  # Blend Curve Create's blends (blendg4.py); Freeform Curve Blend: up to G3
 
 
 def _root():
@@ -459,7 +460,7 @@ class SURFCORE_OT_blend_edit_key(bpy.types.Operator):
     bl_label = "Blend Point Continuity"
     bl_options = {'REGISTER', 'UNDO'}
     action: EnumProperty(items=[("G0", "G0", ""), ("G1", "G1", ""), ("G2", "G2", ""), ("G3", "G3", ""),
-                                ("DELETE", "Delete", "Delete the active inner blend point"),
+                                ("G4", "G4", ""), ("DELETE", "Delete", "Delete the active inner blend point"),
                                 ("DONE", "Done", "")], default="DONE")
 
     def execute(self, context):
@@ -485,10 +486,13 @@ class SURFCORE_OT_blend_edit_key(bpy.types.Operator):
             context.scene[ACTIVE_PROP] = 1
             return {'FINISHED'}
         if i > 1:
-            self.report({'INFO'}, "Blend Curve Edit: an inner blend point is always G1")
+            self.report({'INFO'}, "Blend Curve Edit: only the end blend points have a continuity")
             return {'CANCELLED'}
         side = ("a", "b")[i]
         old = link["l" + side]
+        if self.action == "G4" and link.get("kind") == "ffcurve":
+            self.report({'INFO'}, "Blend Curve Edit: a Freeform Curve Blend goes up to G3")
+            return {'CANCELLED'}
         link["l" + side] = self.action
         try:
             _update(ob, link)
@@ -507,7 +511,7 @@ class SURFCORE_TL_blend_edit(bpy.types.WorkSpaceTool):
     bl_label = "Blend Curve Edit"
     bl_description = ("Click a blend curve, then drag its blend points along the curves, or the active point's handles: "
                       "square = tangent magnitude, circle = curvature magnitude, arc = tangent angle, axis line = "
-                      "tangent along it; Tab types the value. Shift+click: both end points. 0-3: continuity G0-G3. Enter: done")
+                      "tangent along it; Tab types the value. Shift+click: both end points. 0-4: continuity G0-G4. Enter: done")
     bl_icon = "ops.curve.draw"
     bl_widget = None
     bl_keymap = tuple(
@@ -521,7 +525,8 @@ class SURFCORE_TL_blend_edit(bpy.types.WorkSpaceTool):
          ("surfcore.noop", {"type": 'RIGHTMOUSE', "value": 'PRESS'}, None)]
         + [("surfcore.blend_edit_key", {"type": key, "value": 'PRESS'}, {"properties": [("action", lvl)]})
            for keys, lvl in ((("ZERO", "NUMPAD_0"), "G0"), (("ONE", "NUMPAD_1"), "G1"),
-                             (("TWO", "NUMPAD_2"), "G2"), (("THREE", "NUMPAD_3"), "G3")) for key in keys])
+                             (("TWO", "NUMPAD_2"), "G2"), (("THREE", "NUMPAD_3"), "G3"),
+                             (("FOUR", "NUMPAD_4"), "G4")) for key in keys])
 
 
 def prompt(context):
@@ -999,8 +1004,8 @@ def unregister():
 
 # --------------------------------------------------------------------------- Blend Curve Toolbox settings
 # Alias' BlendCrv Tools buttons that change picked blend curves (Alias 2027 help, Blend Curve Toolbox):
-# Curve Degree 1 / 2 / 3 / 5 / 7, Curve Shape Type Relaxed / Tight, Constraint Continuity G0 .. G3
-# (G4 not built). Pick the blend curves first, then the button (as Alias); without picks the blend
+# Curve Degree 1 / 2 / 3 / 5 / 7, Curve Shape Type Relaxed / Tight, Constraint Continuity G0 .. G4
+# (G4 at degree 5, blendg4.py). Pick the blend curves first, then the button (as Alias); without picks the blend
 # being edited in Blend Curve Edit is used, and the continuity then goes to its active blend point.
 
 def _blend_targets(context):
@@ -1080,11 +1085,11 @@ class SURFCORE_OT_blend_curve_shape(_BlendSetting, bpy.types.Operator):
 
 
 class SURFCORE_OT_blend_constraint_continuity(_BlendSetting, bpy.types.Operator):
-    """Blend Constraint Continuity (Alias): G0 position, G1 tangent, G2 curvature, G3 at the blend points
+    """Blend Constraint Continuity (Alias): G0 position, G1 tangent, G2 curvature, G3, G4 at the blend points
     of the picked blend curves (both ends; in Blend Curve Edit the active blend point)"""
     bl_idname = "surfcore.blend_constraint_continuity"
     bl_label = "Blend Constraint Continuity"
-    level: EnumProperty(name="Continuity", items=[(g, g, "") for g in LEVELS], default="G2")
+    level: EnumProperty(name="Continuity", items=[(g, g, "") for g in BLEND_LEVELS], default="G2")
     side: EnumProperty(name="Blend Point", items=[("BOTH", "Both", "Both blend points"),
                                                   ("A", "Start", "The start blend point"),
                                                   ("B", "End", "The end blend point"),
@@ -1104,8 +1109,8 @@ class SURFCORE_OT_blend_constraint_continuity(_BlendSetting, bpy.types.Operator)
 
 class SURFCORE_OT_blend_curve_planarize(_BlendSetting, bpy.types.Operator):
     """Blend Curve Planarize (Alias): lock the picked blend curves to a reference plane (a picked construction
-    plane, or a new one through the blend points holding the view direction); moving the plane moves the curve.
-    Choose it again on a locked curve to unlock it"""
+    plane, or a new one through both end blend points, facing the view): their inner and added blend points go onto
+    it and follow it; the ends stay on their curves. Choose it again on a locked curve to unlock it"""
     bl_idname = "surfcore.blend_curve_planarize"
     bl_label = "Blend Curve Planarize"
     sc_view: bpy.props.FloatVectorProperty(size=3, options={'HIDDEN', 'SKIP_SAVE'})
@@ -1127,29 +1132,29 @@ class SURFCORE_OT_blend_curve_planarize(_BlendSetting, bpy.types.Operator):
         link["plane"] = self._new_plane(context, link).name
 
     def _new_plane(self, context, link):
-        """A construction plane through the two blend points holding the view direction (Alias: attached at
-        both ends)."""
+        """A construction plane at the first blend point, through both, its normal as near to the view direction as
+        that allows (Alias 2027.1, Top view, 2026-12-16; its outline is twice as long along the chord as across)."""
         from mathutils import Matrix, Vector
         ob = self._ob
-        a, b = (np.array(p, dtype=np.float64) for p in blend_points(ob))
+        a, b = (np.array(p, dtype=np.float64) for p in blend_points(ob)[:2])
         view = np.array(self.sc_view if any(self.sc_view) else (0.0, 0.0, -1.0), dtype=np.float64)
         x = b - a
         L = float(np.linalg.norm(x))
         if L < 1e-12:
             raise ValueError("the blend points coincide")
         x /= L
-        n = np.cross(x, view)
+        n = x * float(view @ x) - view
         if np.linalg.norm(n) < 1e-9:                # looking along the blend points' line: any plane through it
             n = np.cross(x, [0.0, 0.0, 1.0] if abs(x[2]) < 0.9 else [1.0, 0.0, 0.0])
         n /= np.linalg.norm(n)
         y = np.cross(n, x)
         M = Matrix([[x[0], y[0], n[0], 0.0], [x[1], y[1], n[1], 0.0], [x[2], y[2], n[2], 0.0], [0, 0, 0, 1.0]])
-        M.translation = Vector(((a + b) / 2).tolist())
+        M.translation = Vector(a.tolist())
         pl = bpy.data.objects.new("blend plane", None)
         pl.empty_display_type = 'CUBE'
         pl.empty_display_size = 0.6 * L
         pl.matrix_world = M
-        pl.scale = (1.0, 1.0, 0.001)
+        pl.scale = (1.0, 0.5, 0.001)
         pl["sc_construction"] = "PLANE"
         for coll in ob.users_collection:
             coll.objects.link(pl)

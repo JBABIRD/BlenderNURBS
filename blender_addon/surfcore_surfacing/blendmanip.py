@@ -79,6 +79,134 @@ def edited_g2(P, a, b, tight=False):
     return Q
 
 
+# A G2 / G2 degree 5 blend through n inner blend points (Alias 2027.1's Blend Curve Add Points, alias_check/BLEND_CURVE_2027.md):
+# one curve with simple knots at 0, 1, .. n + 1, an inner point at each inner knot. Two conditions per end fix the rest:
+# with x_i the distance of CV i from the end along its tangent, x_1 + sum(row 1 * x_3 ..) = 0, x_2 + sum(row 2 * x_3 ..) = 0.
+INNER_ROWS = {
+    1: ((-0.42502844, -0.25312478, 0.90865666, -0.52809094),
+        (-0.99380754, -0.48518173, 1.695798, -0.98968915)),
+    2: ((-0.40124695, 0.11987201, 0.28332453, -0.58239481, 0.33881572),
+        (-0.95450682, 0.2349238, 0.56286104, -1.16788347, 0.68058063)),
+    3: ((-0.35765011, 0.12329027, 0.01107911, -0.12878017, 0.26407353, -0.15351349),
+        (-0.86843959, 0.24118376, 0.01859769, -0.25586198, 0.52857625, -0.30774529)),
+    4: ((-0.3574929, 0.12047175, -0.00762404, -0.005261, 0.05872622, -0.1200162, 0.06971774),
+        (-0.86802968, 0.23474256, -0.01741909, -0.00914745, 0.11649257, -0.23974206, 0.13947064)),
+    5: ((-0.3574651, 0.12040418, -0.00640917, 0.00336143, 0.00251998, -0.02672321, 0.05444153, -0.03160421),
+        (-0.86795826, 0.23456345, -0.01468989, 0.0075046, 0.0044374, -0.05292523, 0.10854873, -0.06310347)),
+    6: ((-0.35746033, 0.12039217, -0.00638505, 0.00284083, -0.00144912, -0.00119669, 0.0121272, -0.02463583, 0.01429291),
+        (-0.86794582, 0.23453192, -0.01462368, 0.00633631, -0.00322834, -0.00212585, 0.023983, -0.04903725, 0.02848876)),
+}
+INNER_TIGHT = {
+    1: ((-0.24545819, -0.15545698, 0.36585776, -0.1977757),
+        (-0.63811104, -0.35413814, 0.75118954, -0.40914274)),
+    2: ((-0.23191453, 0.01001887, 0.10455949, -0.16250197, 0.08805373),
+        (-0.61168639, -0.00195865, 0.23389201, -0.36058842, 0.19522257)),
+    3: ((-0.22584537, 0.02660979, 0.01848193, -0.03821159, 0.05860101, -0.03171562),
+        (-0.60518373, 0.04171303, 0.04494037, -0.08948268, 0.13492887, -0.07291594)),
+    4: ((-0.22614118, 0.02941382, 0.00754799, -0.00724876, 0.01371331, -0.02049805, 0.01106875),
+        (-0.60604058, 0.04888763, 0.0187969, -0.01865736, 0.03377268, -0.04981526, 0.02686765)),
+    5: ((-0.22620609, 0.02953731, 0.006404, -0.00316288, 0.00286509, -0.00473212, 0.00679014, -0.00365299),
+        (-0.60622248, 0.04923209, 0.015756, -0.0083744, 0.00761063, -0.01250273, 0.01790674, -0.00963185)),
+    6: ((-0.22621956, 0.02956452, 0.00635482, -0.00267285, 0.00135893, -0.00112566, 0.0015325, -0.00204616, 0.00109314),
+        (-0.60625878, 0.04930547, 0.01562335, -0.00706654, 0.00361925, -0.0030902, 0.00450555, -0.00618491, 0.00331334)),
+}
+INNER_DECAY = (-0.452, -0.32)                # Relaxed, Tight: the far end's part per further inner point (from 4, 5, 6)
+
+
+def inner_rows(n, tight=False):
+    """The two rows for n inner points (more than 6: the part near the end as with 6, the far end's fading), or None."""
+    t = INNER_TIGHT if tight else INNER_ROWS
+    if n in t:
+        return np.array(t[n])
+    if n < 1:
+        return None
+    r6 = np.array(t[6])
+    out = np.zeros((2, n + 3))
+    out[:, :5] = r6[:, :5]
+    out[:, -4:] = r6[:, -4:] * INNER_DECAY[bool(tight)] ** (n - 6)
+    return out
+
+
+def _basis5(n, u):
+    """The n + 6 degree 5 basis functions on knots 0 x6, 1, .. n, n + 1 x6 at an inner knot u."""
+    U = [0.0] * 6 + [float(i) for i in range(1, n + 1)] + [n + 1.0] * 6
+    N = [1.0 if U[i] <= u < U[i + 1] else 0.0 for i in range(len(U) - 1)]
+    for q in range(1, 6):
+        N = [((u - U[i]) / (U[i + q] - U[i]) * N[i] if U[i + q] > U[i] else 0.0)
+             + ((U[i + q + 1] - u) / (U[i + q + 1] - U[i + 1]) * N[i + 1] if U[i + q + 1] > U[i + 1] else 0.0)
+             for i in range(len(N) - 1)]
+    return np.array(N)
+
+
+def g2_through(pa, ta, ka, pb, tb, kb, inner, tight=False):
+    """(knots, CVs) of the G2 / G2 degree 5 blend through the points `inner`, or None without a table. ta / tb: unit
+    tangents at the ends, both into the blend; ka / kb the curvature vectors there."""
+    n = len(inner)
+    rows = inner_rows(n, tight)
+    if rows is None:
+        return None
+    Z = np.hstack([np.eye(2), rows])
+    pa, ta, ka, pb, tb, kb = (np.asarray(v, dtype=np.float64) for v in (pa, ta, ka, pb, tb, kb))
+    Q = np.asarray(inner, dtype=np.float64).reshape(n, 3)
+    m = n + 6
+    N = np.array([_basis5(n, float(i)) for i in range(1, n + 1)])
+    free = list(range(3, n + 3))
+    inv = np.linalg.inv(N[:, free])
+
+    def fill(P, q):
+        P[free] = inv @ (q - N[:, :3] @ P[:3] - N[:, m - 3:] @ P[m - 3:])
+        return P
+
+    def res(P):
+        return np.r_[Z @ ((P[1:] - P[0]) @ ta), Z @ ((P[::-1][1:] - P[-1]) @ tb)]
+    base = np.zeros((m, 3))
+    base[:3], base[m - 3:] = pa, pb
+    base = fill(base, Q)
+    dirs = []                                    # x: CV 1 and 2 along ta, CV -2 and -3 along tb; then the curvature offsets
+    for i, d in ((1, ta), (2, ta), (m - 2, tb), (m - 3, tb), (2, 2.5 * ka), (m - 3, 2.5 * kb)):
+        D = np.zeros((m, 3))
+        D[i] = d
+        dirs.append(fill(D, np.zeros((n, 3))))
+    r0 = res(base)
+    J = np.array([res(D) for D in dirs]).T
+    x = np.linalg.solve(J[:, :4], -r0)
+    for _ in range(60):                          # Newton: the offsets go with the squares of the first legs
+        f = r0 + J[:, :4] @ x + J[:, 4] * x[0] ** 2 + J[:, 5] * x[2] ** 2
+        dJ = J[:, :4].copy()
+        dJ[:, 0] += 2 * x[0] * J[:, 4]
+        dJ[:, 2] += 2 * x[2] * J[:, 5]
+        step = np.linalg.solve(dJ, f)
+        x = x - step
+        if np.abs(step).max() < 1e-13 * (np.abs(x).max() + 1e-300):
+            break
+    P = base + sum(c * D for c, D in zip((*x, x[0] ** 2, x[2] ** 2), dirs))
+    if not np.isfinite(P).all():
+        return None
+    return [0.0] * 6 + [float(i) for i in range(1, n + 1)] + [n + 1.0] * 6, P
+
+
+def through_inner(sc, ta, tb, link):
+    """Alias' blend through its inner points for the cases measured (G2 / G2, degree 5, default magnitudes, Interp
+    Location points): (degree, knots, CVs), or None: the older G1 pieces are used."""
+    inner = link.get("inner") or []
+    if not inner or link["la"] != "G2" or link["lb"] != "G2" or int(link.get("degree", 5)) != 5 or link.get("ra") \
+            or link.get("rb") or any(abs(float(link.get(x, 1.0)) - 1.0) > 1e-9 for x in ("ta", "tb", "ca", "cb")) \
+            or any(q.get("type", "LOCATION") != "LOCATION" for q in inner):
+        return None
+    ends = []
+    for s, t in (("a", ta), ("b", tb)):
+        end, k = link["end_" + s], t[1]
+        u = float(k[len(k) - t[0] - 1]) if end == "end" else float(k[t[0]])
+        r = sc.curve_eval(t, u, 1)
+        d = np.asarray(r[1], dtype=np.float64)
+        ends += [r[0], d / (np.linalg.norm(d) or 1.0) * (1.0 if end == "end" else -1.0), curvature(sc, t, end)]
+    try:
+        got = g2_through(*ends, [q["p"] for q in inner], link.get("shape") == "TIGHT")
+    except np.linalg.LinAlgError:
+        return None
+    return None if got is None else (5, got[0], [tuple(map(float, p)) for p in got[1]])
+
+
 def curvature(sc, crv, end):
     k = crv[1]
     u = float(k[len(k) - crv[0] - 1]) if end == "end" else float(k[crv[0]])

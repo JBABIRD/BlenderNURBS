@@ -863,10 +863,19 @@ def _blend_solve_main(ta, tb, link):
             a, b = [{"f": float(link.get("t" + s, 1.0)), "c": float(link.get("c" + s, 1.0)), "free": bool(link.get("r" + s)),
                      "k": bm.curvature(sc, t, link["end_" + s])} for s, t in (("a", ta), ("b", tb))]
             return d, k, [tuple(map(float, q)) for q in bm.edited_g2(p, a, b, tight)]
+    if "G4" in (link["la"], link["lb"]):
+        if not inner and deg == 5:
+            from . import blendg4
+            return blendg4.blend(sc, ta, link["end_a"], tb, link["end_b"], link["la"], link["lb"], tight)
+        # other degrees, inner blend points: not measured in Alias, G3 at that end
+        link = dict(link, la=link["la"].replace("G4", "G3"), lb=link["lb"].replace("G4", "G3"))
     if not inner:
         d, k, p, _ = sc.blend_curve(ta, link["end_a"], tb, link["end_b"], link["la"], link["lb"],
                                     link.get("ta", 1.0), link.get("tb", 1.0), tight=tight, degree=deg)
         return d, k, p
+    got = bm.through_inner(sc, ta, tb, link)
+    if got is not None:
+        return got
     pts, T = inner_tangents(_end_point(ta, link["end_a"]), _end_point(tb, link["end_b"]), inner)
     cur = None
     for j in range(len(pts) - 1):
@@ -890,6 +899,7 @@ def _blend_solve_main(ta, tb, link):
 def blend_world(link):
     """(the blend's curve tuple in world space, the start input, the end input) for a link."""
     a, b = bpy.data.objects.get(link["a"]), bpy.data.objects.get(link["b"])
+    link = _planarized(link)
     if link.get("kind") == "ffcurve":               # Alias' Freeform Curve Blend (blendedit.ffcurve_cvs)
         from .blendedit import ffcurve_build
         deg, knots, pts, ta, tb = ffcurve_build(link)
@@ -898,7 +908,6 @@ def blend_world(link):
         tb = blend_input(b, link["end_b"], link.get("pb"), blend_end_tuple(link, "b"))
         deg, knots, pts = _blend_solve(ta, tb, link)
         knots = _knot_spacing(knots, pts, link)
-    pts = _planarized(pts, link)
     return (deg, knots, pts, None), ta, tb
 
 
@@ -978,19 +987,23 @@ def _knot_spacing(knots, pts, link):
     return [(float(x) - k0) / (k1 - k0) * L for x in knots]
 
 
-def _planarized(pts, link):
-    """Blend Curve Planarize (Alias): the blend's CVs projected onto its reference plane (a construction plane
-    object, its local Z the normal); unchanged when it has none."""
+def _planarized(link):
+    """Blend Curve Planarize (Alias 2027.1): the link with its free blend points (inner and appended ones) projected onto
+    its reference plane (a construction plane object, its local Z the normal). The end blend points keep their curves'
+    position, tangent and curvature even when these leave the plane, as Alias."""
     pl = bpy.data.objects.get(link.get("plane") or "")
-    if pl is None:
-        return pts
+    if pl is None or not (link.get("inner") or link.get("after")):
+        return link
     M = pl.matrix_world
     o = np.array(M.translation, dtype=np.float64)
     R = np.array(M.to_3x3(), dtype=np.float64)
     n = np.cross(R[:, 0], R[:, 1])          # X x Y: the plane's Z axis is scaled thin, too inexact in float32
     n /= np.linalg.norm(n) or 1.0
-    P = np.asarray(pts, dtype=np.float64)
-    return [tuple(q) for q in (P - np.outer((P - o) @ n, n))]
+
+    def flat(q):
+        p = np.asarray(q["p"], dtype=np.float64)
+        return dict(q, p=[float(c) for c in p - n * float((p - o) @ n)])
+    return dict(link, **{k: [flat(q) for q in link[k]] for k in ("inner", "after") if link.get(k)})
 
 
 

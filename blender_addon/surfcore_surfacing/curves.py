@@ -194,6 +194,37 @@ def refresh(ob):
         rebuild_display(ob)
 
 
+PIVOT_ITEMS = [("ORIGIN", "Origin", "The world origin"), ("CENTER", "Curve Center", "Half way along the curve's length"),
+               ("FIRST", "First CV", "The first CV"), ("BBOX", "Bounding Box Center", "The middle of the CVs' bounding box"),
+               ("LAST", "Last CV", "The last CV")]
+
+
+def pivot_point(crv, where):
+    """Where Alias' option Pivot Position puts a new curve's pivot (2027.1, alias_check/SKETCH_2027.md)."""
+    sc = _core()[0]
+    P = np.asarray(crv[2], dtype=np.float64)
+    if where == "ORIGIN":
+        return 0.0, 0.0, 0.0
+    if where == "LAST":
+        return tuple(map(float, P[-1]))
+    if where == "BBOX":
+        return tuple(map(float, (P.min(axis=0) + P.max(axis=0)) / 2))
+    if where == "CENTER" and len(P) > 1:
+        k = crv[1]
+        u = np.linspace(float(k[crv[0]]), float(k[len(k) - crv[0] - 1]), 2001)
+        Q = np.array([sc.curve_eval(crv, float(x), 0)[0] for x in u])
+        s = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(Q, axis=0), axis=1))]
+        return tuple(map(float, sc.curve_eval(crv, float(np.interp(s[-1] / 2, s, u)), 0)[0]))
+    return tuple(map(float, P[0]))
+
+
+def put_pivot(ob, where):
+    """Move a new curve's pivot to Pivot Position; its CVs stay."""
+    if where != "FIRST":
+        from .surfedit import pivot_to
+        pivot_to(ob, pivot_point(curve_tuple(ob, world=True), where))
+
+
 def new_curve_object(context, name, kind, first_point):
     me = bpy.data.meshes.new(name)
     ob = bpy.data.objects.new(name, me)
@@ -268,6 +299,7 @@ def rebuild_from_input(ob, settings):
         return
     write_curve(ob, crv)
     rebuild_display(ob)
+    put_pivot(ob, getattr(settings, "pivot", "FIRST"))
 
 
 # --------------------------------------------------------------------------- constructions with reference curves
@@ -872,6 +904,10 @@ class SurfcoreCurveSettings(bpy.types.PropertyGroup):
                                         description="Show the curve from two CVs on, raising the degree with each CV")
     grid_spacing: real_length_property("grid_spacing_m", 0.1, name="Grid", min=1e-6,
                                           description="Spacing for grid snapping (Alt)")
+    pivot_cv: EnumProperty(name="Pivot Position", items=PIVOT_ITEMS, default="FIRST",
+                           description="Where the new CV curve's pivot goes (Alias: First CV)")
+    pivot_ep: EnumProperty(name="Pivot Position", items=PIVOT_ITEMS, default="FIRST",
+                           description="Where the new edit point curve's pivot goes (Alias: First CV)")
     arc_degree: IntProperty(name="Degree", default=6, min=2, max=9, description="Degree of keypoint arcs (Alias: 6)")
     arc_spans: IntProperty(name="Spans", default=1, min=1, max=16, description="Spans of keypoint arcs (Alias: 1)")
     concentric_degree: IntProperty(name="Degree", default=6, min=2, max=9,
@@ -896,6 +932,7 @@ class _Opts:
         self.degree = int(s.degree)
         self.knot_spacing = s.knot_spacing_ep if kind == "EP" else s.knot_spacing_cv
         self.progressive = s.progressive
+        self.pivot = {"CV": s.pivot_cv, "EP": s.pivot_ep}.get(kind, "FIRST")
         self.arc_degree = s.arc_degree
         self.arc_spans = s.arc_spans
         self.concentric_degree, self.concentric_spans = s.concentric_degree, s.concentric_spans
@@ -1326,6 +1363,7 @@ class SURFCORE_TL_cv_curve(bpy.types.WorkSpaceTool):
         layout.prop(s, "knot_spacing_cv")
         layout.prop(s, "degree")
         layout.prop(s, "progressive")
+        layout.prop(s, "pivot_cv")
         layout.prop(s, "grid_spacing")
 
 
@@ -1344,6 +1382,7 @@ class SURFCORE_TL_ep_curve(bpy.types.WorkSpaceTool):
         s = context.scene.surfcore_curve
         layout.prop(s, "knot_spacing_ep")
         layout.prop(s, "degree")
+        layout.prop(s, "pivot_ep")
         layout.prop(s, "grid_spacing")
 
 
