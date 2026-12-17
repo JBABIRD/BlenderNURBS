@@ -487,12 +487,35 @@ class _View:
         return float(c[0] @ self.d), float(np.linalg.norm(flat(c) - q))
 
 
+def _trial(A, B, exact, lo, hi):
+    """How Alias' Combine Curves starts (found 2026-12-17, alias_check/COMBINE_2027.md): one cubic span between the ends is
+    compared with the first curve at 1/5 .. 4/5. Its end directions are those of the interpolation through the exact points at 1/5 ..
+    4/5 of both curves, its handles as long as those of the cubic through the ends and the exact points at 1/3 and 2/3 (chord-length
+    parameters). Returns [(position along the shared axis, distance)]. Recorded starts: within 0.004 mm up to a height of 20 on 300."""
+    s = []
+    for V in (A, B):
+        t0, t1 = (V.t[np.abs(V.s - v).argmin()] for v in (lo, hi))
+        s += [float(V.c(np.array([t0 + (t1 - t0) * f]))[0] @ V.d) for f in (0.2, 0.4, 0.6, 0.8)]
+    S = [lo]
+    for v in sorted(s):
+        if v - S[-1] > 1e-6 * (hi - lo) and hi - v > 1e-6 * (hi - lo):
+            S.append(v)
+    D = through_points([exact(v) for v in S + [hi]])[1]
+    P = np.array([exact(lo + (hi - lo) * f) for f in (0.0, 1 / 3, 2 / 3, 1.0)])
+    t = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(P, axis=0), axis=1))]
+    t /= t[-1]
+    C = np.linalg.solve(np.stack([(1 - t) ** 3, 3 * t * (1 - t) ** 2, 3 * t * t * (1 - t), t ** 3], axis=1), P)
+    H, K = D[0] * np.linalg.norm(C[1] - C[0]), D[-1] * np.linalg.norm(C[3] - C[2])
+    return [A.foot(P[0] * (1 + 2 * f) * (1 - f) ** 2 + P[3] * f * f * (3 - 2 * f) + 3 * f * (1 - f) * (H * (1 - f) - K * f))
+            for f in (0.2, 0.4, 0.6, 0.8)]
+
+
 def combine(a, b, na, nb, tol, first=None, most=200):
     """Combine Curves as Alias 2027.1 builds it: an interpolation of points on the exact combined curve. From its two
     ends on, every span is compared at 1/5 .. 4/5 with the first curve in that curve's view; where the largest distance
     exceeds tol (Alias: 0.1 mm) the exact point above the closest point there is added, in all spans at once, until no
     span is farther; then the same with the second curve. na, nb: the view directions. first: an inner position along
-    the shared axis, or several, to start from (how Alias picks them is open when the first curve is not straight). Returns (curve,
+    the shared axis, or several, to start from; None: Alias' own start (_trial), (): the plain ends. Returns (curve,
     largest distance from the two curves in their views, note), or None when a curve does not run one way along the
     shared axis or the two do not overlap."""
     d = _unit(np.cross(na, nb))
@@ -508,9 +531,17 @@ def combine(a, b, na, nb, tol, first=None, most=200):
         pa, pb = A.at(s), B.at(s)
         return pa + na * np.linalg.lstsq(M, pb - pa, rcond=None)[0][0]
 
+    follow = (A, B)
+    if first is None:
+        T = _trial(A, B, exact, lo, hi)
+        far = max(e for _s, e in T)
+        if far > tol:
+            first = next((s for s, e in T if e > far * (1.0 - 1e-6) and lo < s < hi), None)
+        else:
+            follow = (B,)                                   # the first curve counts as followed, the second starts from the plain ends
     S = [lo, hi] if first is None else [lo, *np.sort(np.atleast_1d(first)).tolist(), hi]
     Q = [exact(s) for s in S]
-    for V in (A, B):
+    for V in follow:
         while len(S) < most:
             h, D = through_points(Q)
             new = []
@@ -532,6 +563,8 @@ def combine(a, b, na, nb, tol, first=None, most=200):
     h, D = through_points(Q)
     c = _cubic_curve(np.array(Q), h, D, hi - lo)
     P = CurveSource(c)(np.linspace(0.0, 1.0, 10 * len(h) + 1))
+    if len(follow) == 1 and max(A.foot(p)[1] for p in P) > 5.0 * tol:       # Alias leaves such a curve as it is (recorded: 4.5 mm off a flat arch)
+        return combine(a, b, na, nb, tol, (), most)
     beyond = float(np.ptp(A.s)) > (hi - lo) * (1.0 + 1e-6)
     return (c, max(V.foot(p)[1] for p in P for V in (A, B)),
             "interpolated as Alias" + (", a part of the first curve lies beyond the second" if beyond else ""))

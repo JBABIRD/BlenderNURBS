@@ -318,6 +318,19 @@ The width at the 33 (17) sections, taken apart: common part S = mean of outside 
 - Also out: the distance from any other fixed point of the section's plane (between distance 8 and 10 the border moves by 0.81 of what it moves at the ends; from any fixed point it would be 1 or more).
 - Two angles cannot tell a steep power from a limit: request mesh_12 asks for 45 and 75 degrees, the 60 degree arc in two spans, and a click at the guide's start.
 
+**Four more guides (2026-12-17, edge_reconstruct3_2027.json), distance 10:**
+| guide | sections | width in the middle, outside / inside |
+|---|---|---|
+| 45 degrees, one span | 16 | 9.57 / 10.16 |
+| 60 degrees in two spans | 32 | 10.27 / 10.09 |
+| 75 degrees, one span | 34 | 9.75 / 9.84 |
+| 60 degrees, one span, clicked near its start | 32 | 7.72 / 8.06, as clicked in the middle |
+- **So the narrower middle belongs to the 60 degree guide of one span only**, not to the angle: 45, 75 and the same arc in two spans keep the distance. Surfcore keeps it always. Why Alias' 60 degree case differs stays open.
+- **Sections: the chord's tolerance lies between 0.0301 mm (45 degrees pass with 16) and 0.0535 mm**; Surfcore takes 0.04 (before 0.025: 32 at 45 degrees).
+- **A guide that ends less than the distance before the mesh's border runs on straight to it** (75 degrees: from 5 degrees, 8.7 mm before the border, along its tangent; at the other end 17.4 mm stay). The step stays as long as it was
+  (4.09 mm: 139.6 mm give 34), the last section lies along the border. A guide ending exactly the distance before it (the straight one, 10 of 10) is not run on. Surfcore does both since v0.435.0.
+- Off Alias' CVs now: 45 degrees 0.50, 60 in two spans 0.29, 75 degrees 0.55 mm (Alias' own surfaces waver by up to 0.4 mm along the guide), 30 degrees 0.30, straight 0.06, 60 in one span 1.9 in the middle.
+
 ## Mesh Positioning: what was tried on all six steps (2026-12-17, offline)
 Each step computed from Alias' own last position; numbers are the farthest vertex from Alias' in mm, scan 1 Go 1 2 3 | scan 2 Go 1 2 3. Equal weights, pairs up to 3 medians: 0.011 0.018 0.019 | 0.146 0.079 0.077.
 - **One Go is one step also on scan 2**, though the mean of all pairs stays at 1.47, above the Acceptable Distance of 1: Go 2 and 3 move sideways by (-0.010, 0.020) mm, one step gives (-0.007, 0.019), five would give about five
@@ -336,6 +349,15 @@ Each step computed from Alias' own last position; numbers are the farthest verte
   scan's normal: 0.034 0.018 0.019 | 0.157 0.067 0.063.
 - Weights by area 0.026 0.015 0.014 | 0.170 0.100 0.098; by the normals' agreement, 1 - d / largest: no better. Without the border's vertices: 0.038 0.023 0.016 | 0.169 0.088 0.086.
 - To go on, recordings must separate the parts: one Go with Percentage of Vertices 100, and one with Sliding and Local Features at their lowest, both on scan 2.
+
+## Mesh Positioning: the options (2026-12-17, second round; mesh_positioning_2027.json, "options")
+Scan 2 (275 of 1125 points lifted), Match Region, one Go from the start. Lists: Sample Density By percentage / Automatic; Increase Overlap by Sliding High / Medium / Low / Do not change; Consider Local Features High / Medium / Low.
+- **Percentage of Vertices counts only with Sample Density "By percentage".** With Automatic (the default) 100 gives the matrix of 1 digit for digit. So the sample of every earlier recording was Alias' own.
+- **By percentage, 100, Do not change: five closest-point steps, each with the nearest 84 % of the pairs** (946 to 948 of 1125, equal weights): 0.040 mm off a move of 2.4 mm; four or six steps are 0.23 off, another share 0.1 and more.
+- **The same with Low: five steps more, with a larger share**: from the matrix above on, five steps with the nearest 87.6 % are 0.087 mm off.
+- Alias' results there are worse than the default's: the lifted points pull the scan along (untouched points 0.62 and 0.74 mm from the sheet in the mean, with Automatic 0.15).
+- Not known: how the share is chosen (one scan; trimmed ICP's error / share ^ lambda does not give it, nor a fixed multiple of the mean, rms or median in every step), what Automatic samples, Local Features Low and High (the list did not take the click).
+  Surfcore keeps 3 x the median for the default and does not offer these three options.
 ## Mesh Patch, solved (2026-12-17, second round)
 Build works. **The patch lives only while the tool is open: leaving the tool without Stitch removes it** (seen twice). Most probably that is why the earlier tries "made nothing": the scene was read after the tool had been ended.
 It worked at the first try on a mesh from NURBS to Mesh and also on meshes made over the API with and without normals.

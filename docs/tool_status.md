@@ -1,15 +1,15 @@
 # Surfcore tool status
 
-Every tool of the Alias-style palette and the foundations, 276 in all, as of **v0.434.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
+Every tool of the Alias-style palette and the foundations, 276 in all, as of **v0.435.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
 
 ![status of all tools](status/summary.svg)
 
 | Scale | Meaning | Tools |
 |---|---|---|
-| 🟢 | Built and checked | 264 |
-| 🟩 | Prototype, smoke-tested | 10 |
+| 🟢 | Built and checked | 266 |
+| 🟩 | Prototype, smoke-tested | 9 |
 | 🟨 | Built, not in the catalogue | 0 |
-| 🟧 | Partly built | 1 |
+| 🟧 | Partly built | 0 |
 | 🟥 | Not built | 1 |
 
 207 tools are compared with Alias 2027 (the reference data is in [alias_check](../alias_check)).
@@ -124,7 +124,7 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 |---|---|---|---|---|
 | 🟢 | New CV Curve | 0.431.0 |  | New CV Curve and New Edit Point Curve (Alias defaults, checked against Alias to 4 decimals). v0.431.0 (2026-12-17): New Edit Point Curve at degree 2, 5 and 7 as Alias 2027.1, Chord and Uniform (EP_CURVE_DEGREE_2027.md, 8 curves within 1e-5 mm). |
 | 🟢 | New Edit Point Curve | 0.431.0 |  | New CV Curve and New Edit Point Curve (Alias defaults, checked against Alias to 4 decimals). v0.431.0 (2026-12-17): New Edit Point Curve at degree 2, 5 and 7 as Alias 2027.1, Chord and Uniform (EP_CURVE_DEGREE_2027.md, 8 curves within 1e-5 mm). |
-| 🟩 | New Sketch Curve | 0.434.0 | [SKETCH_2027.md](../alias_check/SKETCH_2027.md) | New Sketch Curve (v0.26.0): workspace tool, drag to draw on the construction plane; fitted with Alias' option defaults (Curve Degree 3, Tolerance 3 mm, Maximum Spans 2; pivot at the first CV): the fewest uniform spans within the tolerance. Alias gave degree 3, 2 spans for an ... |
+| 🟩 | New Sketch Curve | 0.435.0 | [SKETCH_2027.md](../alias_check/SKETCH_2027.md) | New Sketch Curve (v0.26.0): workspace tool, drag to draw on the construction plane; fitted with Alias' option defaults (Curve Degree 3, Tolerance 3 mm, Maximum Spans 2; pivot at the first CV): the fewest uniform spans within the tolerance. Alias gave degree 3, 2 spans for an ... |
 | 🟢 | Curve Fillet | 0.273.0 | [FILLET_ARC_2027.md](../alias_check/FILLET_ARC_2027.md) | Curve Fillet: degree 5, 1 span, curves not trimmed by default (checked in Alias); trimming is an option. Since v0.218.0 Alias' section and Center Radius (default 5 mm): CVs within 1e-4 mm of Alias' (alias_check/FILLET_ARC_2027.md). v0.251.0 (Alias 2027 help): Section Type G1 ... |
 | 🟢 | Freeform Curve Blend | 0.265.0 | [FREEFORM_CURVE_BLEND_2027.md](../alias_check/FREEFORM_CURVE_BLEND_2027.md) | Freeform Curve Blend (v0.34.0; v0.165.0 rebuilt after Alias 2027.1, alias_check/FREEFORM_CURVE_BLEND_2027.md): workspace tool: click the first curve, then the second; as in Alias the blend joins the middles of the two curves (parameter 0.5, wherever they are clicked; Blend ... |
 | 🟢 | Circle |  |  | Circle: periodic, degree 5, 12 spans; matches Alias' CVs. |
@@ -207,7 +207,7 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | | Tool | Version | Alias | Note |
 |---|---|---|---|---|
 | 🟢 | Duplicate Curve | 0.407.0 | [DUPLICATE_CURVE_2027.md](../alias_check/DUPLICATE_CURVE_2027.md) | Duplicate Curve (v0.151.0, user report 2026-12-06: it only copied free curves; alias_check/DUPLICATE_CURVE_2027.md): free 3D curves from picked curves (a copy), curves on surface (degree 3, the fewest spans within the Fit Tolerance 0.1 mm as Alias, each fit with parameter ... |
-| 🟧 | Combine Curves | 0.241.0 | [COMBINE_2027.md](../alias_check/COMBINE_2027.md) | Combine Curves (v0.20.0, checked in Alias, alias_check/COMBINE_2027.md): a 3D curve from two planar curves in two views, degree 3, fewest uniform spans within the tolerance (0.01 mm), with history. Same degree and spans as Alias (11 on the test); CVs within 0.76 mm of Alias' ... |
+| 🟢 | Combine Curves | 0.435.0 | [COMBINE_2027.md](../alias_check/COMBINE_2027.md) | Combine Curves (v0.20.0, checked in Alias, alias_check/COMBINE_2027.md): a 3D curve from two planar curves in two views, degree 3, fewest uniform spans within the tolerance (0.01 mm), with history. Same degree and spans as Alias (11 on the test); CVs within 0.76 mm of Alias' ... |
 | 🟢 | Add Points | 0.20.0 | [ADD_POINTS_2027.md](../alias_check/ADD_POINTS_2027.md) | Add Points (v0.20.0, checked in Alias, alias_check/ADD_POINTS_2027.md): click the curve (or pick it and start from the palette), then the new CVs; they continue the nearer end with the last span's knot spacing, so a uniform CV curve gives exactly New CV Curve with all CVs (as ... |
 | 🟢 | Transform Curve | 0.21.0 |  | Transform Curve (v0.21.0, checked in Alias): Translate / Rotate / Rotate_Scale (T / R / S, or the tool header); Rotate_Scale identical to Alias; Rotate turns about the other handle in the curve's plane, with Ctrl+Alt on a rail to where the handle's circle meets it (Alias' ... |
 | 🟢 | Stretch | 0.275.0 | [STRETCH_TRANSFORM_2027.md](../alias_check/STRETCH_TRANSFORM_2027.md) | Stretch (v0.21.0, checked in Alias, alias_check/STRETCH_TRANSFORM_2027.md): click a curve, drag its handles; parameter Locked (Alias' default): the curve moves by the polynomial through the handle displacements (exact, knots kept), CVs identical to Alias with 2, 3 handles; ... |
@@ -363,8 +363,8 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟢 | Mesh Offset | 0.417.0 | [MESH_TOOLS_2027.md](../alias_check/MESH_TOOLS_2027.md) | Mesh Offset (v0.417.0 as Alias 2027.1, alias_check/MESH_TOOLS_2027.md): Solid (default) or Offset, 10 mm, to the side the triangles face away from, along Alias' vertex normals (found exactly: every vertex within 0.0001 mm). Smoke test. |
 | 🟢 | Mesh Stitch | 0.431.0 | [MESH_TOOLS_2027.md](../alias_check/MESH_TOOLS_2027.md) | Mesh Stitch (v0.418.0 as Alias 2027.1, alias_check/MESH_TOOLS_2027.md): 0.5 mm, vertices welded onto the earlier border or put into the edge opposite; Alias' counts on both test meshes, one vertex elsewhere on the same straight border. All borders at once. Smoke test. ... |
 | 🟢 | Reverse Mesh Orientation | 0.418.0 | [MESH_TOOLS_2027.md](../alias_check/MESH_TOOLS_2027.md) | Reverse Mesh Orientation (v0.418.0 as Alias 2027.1, alias_check/MESH_TOOLS_2027.md): the mesh, or Reverse Component: the parts with selected faces. Smoke test. |
-| 🟩 | Mesh Positioning | 0.434.0 |  | Mesh Positioning (v0.142.0, meshtools.py; Alias: MeshAlignment; tool clip: "Aligns a scanned source mesh (from some area of an object) to a destination mesh (or surface) by specifying regions where the data matches on both. This is useful for updating a digital model based on ... |
-| 🟩 | Mesh Edge Reconstruct | 0.431.0 |  | Mesh Edge Reconstruct (v0.142.0, meshtools.py; Alias: MeshSharpen; tool clip: "Creates clean sharp edges over areas of high curvature in a mesh, or reconstructs the edge where two meshes meet, or the edge where a mesh meet one or more surfaces. The edges on the mesh(es) are ... |
+| 🟩 | Mesh Positioning | 0.435.0 |  | Mesh Positioning (v0.142.0, meshtools.py; Alias: MeshAlignment; tool clip: "Aligns a scanned source mesh (from some area of an object) to a destination mesh (or surface) by specifying regions where the data matches on both. This is useful for updating a digital model based on ... |
+| 🟢 | Mesh Edge Reconstruct | 0.435.0 |  | Mesh Edge Reconstruct (v0.142.0, meshtools.py; Alias: MeshSharpen; tool clip: "Creates clean sharp edges over areas of high curvature in a mesh, or reconstructs the edge where two meshes meet, or the edge where a mesh meet one or more surfaces. The edges on the mesh(es) are ... |
 | 🟩 | Mesh Patch | 0.434.0 |  | Mesh Patch (v0.142.0, meshtools.py; Alias' tool clip: "Fills holes in meshes while recognizing the curvature characteristics of the surrounding area. As with the Mesh Hole Fill tool, the boundary must be a closed region"; options from Alias' prefs: Tessellation Size 1 mm, ... |
 
 </details>

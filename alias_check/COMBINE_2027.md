@@ -166,3 +166,16 @@ flat elevation, at x 1500; c) plan 0, 60, 30, 0, flat elevation, at x 1500; d) p
 - If the fifths come from the rebuild by history: no clicked result holds points at x = 60, 120, 180, 240 exactly; some do after moving and back.
 - If rounding decides: a) at x 0 and b), c) have those points at once, as recorded by history, and d) gives the same curve both times.
 In the first case only the one point is left to find for a fresh Combine Curves. In the second no rule on the shapes exists and the choice can be closed as rounding.
+
+## The start found (2026-12-17, Alias 2027.1; combine_clicked_2027.json)
+The measurement asked for above: the same pair at x 0 and x 1500, and the same pair built twice, give the same points; moving a CV by 1 mm and back restores the curve exactly. So there is a rule.
+- **The fifths are an exception, not the start.** 54 shapes, each on two pairs: the pair at the origin never had them (75 results), the others now and then (about 1 in 10, also for shapes that give one point on the other pair).
+  Probably a step that fails on rounding. Surfcore leaves them out. The mirrored results of symmetric plans (60.026 / 239.974, 118.288 / 181.712) are a tie decided by rounding.
+- **The rule.** Before the first curve is followed, one cubic span between the two ends is compared with it at 0.2, 0.4, 0.6, 0.8 (in its view). Its end directions: those of the interpolation through the exact points at the fifths of both
+  curves (up to 8). Its handles: as long as those of the cubic through the ends and the exact points at 1/3 and 2/3, chord-length parameters. Within 0.1 mm everywhere: the first curve counts as followed, the second one starts from the plain
+  ends. Else the one start point is the exact point above the closest point at the largest distance.
+- How well: the heights at which Alias stops leaving the straight line (bisected to 0.00006 mm for ten shapes): the trial curve's distance there is 0.1 mm within 0.0017 for eight of them (0.007 and 0.014 for the two arches nearest to a symmetric one). Start points within 0.004 mm up to a height of 20 mm on 300, 0.06 at
+  60, 0.1 to 1.1 at 120 (S-shapes of 6 mm: 0.000007). What is missing is of the third order in the height; tried without success: thirds on the interpolation, other end conditions, least squares.
+- Over all 98 results without the fifths: the number of spans in 95 (before 19 of 56), all knots within 0.1 mm in 80, within 0.01 in 60. The three others have a height of 120 on 300.
+- Not copied: Alias leaves a shallow plan with a straight elevation as a straight line (0, 6, 6, 0: 4.5 mm off the plan). Surfcore follows the plan when the result would be more than 0.5 mm off; 11 of the 98 results differ for that.
+Surfcore since v0.435.0; histories of older files keep the uniform fit. Curves that do not run one way along the shared axis: the uniform fit, not compared.

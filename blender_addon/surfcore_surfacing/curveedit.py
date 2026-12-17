@@ -4206,16 +4206,13 @@ def _curve_normal(crv):
     return vt[2], vt[0]
 
 
-def combine_curves(a, b, tol, axes=None):
+def combine_curves(a, b, tol, axes=None, rule="ALIAS"):
     """Combine Curves (Alias): the 3D curve whose views along the two curves' plane normals are
-    the two planar curves (a plan and an elevation, for instance). When the first curve is straight the result is
-    Alias' own (curvefit.combine: an interpolation of exact points, CVs equal to 1e-7 mm on the recorded test; Alias
-    adds points where a view is 0.1 mm off, ten times `tol` here). Otherwise Alias' first point is not known
-    (alias_check/COMBINE_2027.md) and a fit is made instead: the points are exact; the
-    result is a degree 3 curve with uniform spans, as few as fit within the tolerance (on the
-    recorded test Alias made 11 spans and so does this rule; Alias' CVs differ by up to 0.5 mm
-    while both curves stay within the 0.01 mm tolerance of the exact curve, see
-    alias_check/COMBINE_2027.md). axes: the two projection directions (Automatic Direction off: the axes the
+    the two planar curves (a plan and an elevation, for instance). Alias' own construction (curvefit.combine: an interpolation of
+    exact points; Alias adds points where a view is 0.1 mm off, ten times `tol` here; alias_check/COMBINE_2027.md): its
+    number of spans in 95 of 98 recorded cases. For a curve that does not run one way along the axis the views share, and for
+    histories made before v0.435.0 (rule "FIT"; there only a straight first curve took Alias' way), a fit is made instead: the points are exact, the
+    result is a degree 3 curve with uniform spans, as few as fit within the tolerance. axes: the two projection directions (Automatic Direction off: the axes the
     curves are seen along), else each curve's plane normal. Returns (curve, largest deviation, note)."""
     sc = _sc()
     if axes is not None:
@@ -4238,7 +4235,7 @@ def combine_curves(a, b, tol, axes=None):
         raise ValueError("the two curves lie in parallel planes (draw them in two different views)" if axes is None
                          else "the two directions are the same axis")
     d /= np.linalg.norm(d)
-    if _curve_normal(a)[0] is None:
+    if rule == "ALIAS" or _curve_normal(a)[0] is None:
         r = curvefit.combine(a, b, na, nb, 10.0 * tol)
         if r is not None:
             return r
@@ -4474,7 +4471,7 @@ def update_curve_build(ob, spec):
         cs = [bpy.data.objects.get(n) for n in spec["curves"]]
         if any(c is None for c in cs):
             raise ValueError("an input curve is missing")
-        crv, _dev, _note = combine_curves(world(cs[0]), world(cs[1]), spec["tolerance"], spec.get("axes"))
+        crv, _dev, _note = combine_curves(world(cs[0]), world(cs[1]), spec["tolerance"], spec.get("axes"), spec.get("rule", "FIT"))
         replace_curve(ob, crv)
 
 
@@ -4529,7 +4526,7 @@ class SURFCORE_OT_combine_curves(_Edit, bpy.types.Operator):
             import json
             from .surftools import BUILD_KEY
             ob[BUILD_KEY] = json.dumps({"tool": "COMBINE", "curves": [a.name, b.name], "surfaces": [],
-                                        "tolerance": self.tolerance, "axes": axes})
+                                        "tolerance": self.tolerance, "axes": axes, "rule": "ALIAS"})
         _select(context, [ob])
         from .units import mm_per_unit
         spans = len(set(crv[1])) - 1

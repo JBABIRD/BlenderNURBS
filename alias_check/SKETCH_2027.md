@@ -66,3 +66,10 @@ Maximum Spans 3, 4 and 8 the same three spans, the knot added half way between t
     the ends as in the middle.
 Surfcore since v0.434.0: the thinning, the number of spans and the one-span fit; two and more spans by least squares with uniform knots as before.
 Over the 21 fits: spans as Alias 14 before, 21 now; largest distance from Alias' curve, mean 53 before, 44 mm now (the strokes are about 1.1 m long); two curves exact (before none).
+
+## Dense strokes (2026-12-17, `sketch_dense_2027.json`)
+- Half circle of radius 100 in 1 mm and in 5 mm steps: 2 spans, knot exactly 0.5, CVs within 0.07 mm of each other. Plain least squares of all points at chord-length parameters (Surfcore): CVs within 0.5 mm of Alias', the stroke at most 1 mm from Alias' curve.
+- S of 300 x 40 mm in 2 mm steps, point-symmetric: Alias' result is not symmetric (knot 0.4897832) and up to 3.02 mm off the stroke; its second and third CV lie 14 and 24 mm from the least squares fit's. Steps shorter than the tolerance do not empty the stroke, so the thinning found
+  on 40 mm steps is not the whole rule.
+- Ruled out on the S: seven ways to thin the stroke (strip, step, cone, next point, chord, distance, Douglas-Peucker) at 3, 1.5 and 0.3 mm with chord-length parameters, ends kept or free: all 23 to 26 mm off. Closest-point passes from the chord start
+  (1 to 400) move away from Alias' curve. Against the arc length its parameters run ahead by up to 0.035 in the first half, so they were changed by something else. Open.

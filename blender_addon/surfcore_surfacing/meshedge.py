@@ -7,6 +7,7 @@ section across the guide a line is fitted to the mesh on either side just outsid
 The two lines cross at the theoretical edge, the mesh's point nearest to it is on the feature curve, and where the tube meets
 the mesh run the tangent lines. Mesh Edge Reconstruct spans a surface from the guide curve (as Alias; or from the theoretical
 edge) to either tangent line and takes the mesh between them out."""
+import copy
 import json
 import math
 
@@ -198,7 +199,7 @@ class Station:
     """One section of an edge: theoretical point X, feature point F, per side the tangent point C, the direction D away from
     the edge and the path on the mesh to C (one side only beside a surface); the guide's point P there, its direction T, the
     length s along it, the tube's radius r."""
-    __slots__ = ("X", "F", "C", "D", "path", "P", "T", "s", "r")
+    __slots__ = ("X", "F", "C", "D", "path", "P", "T", "s", "r", "rim")
 
 
 STEPS = 32                                                # Alias' sections along a guide: 32 equal steps
@@ -206,7 +207,7 @@ STEPS = 32                                                # Alias' sections alon
 
 def halvings(line, tol):
     """1, 2, 4 .. equal steps of a polyline's length: the fewest whose chords stay within tol of it. Alias' Edge Reconstruct: 32 on
-    60 degrees of a radius of 100 mm, 16 on 30, 1 on a straight guide: a tolerance between 0.0134 and 0.0535 mm."""
+    60 and 75 degrees of a radius of 100 mm, 16 on 30 and 45, 1 on a straight guide: a tolerance between 0.0301 and 0.0535 mm."""
     d = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(line, axis=0), axis=1))])
     n = 1
     while n < 1024:
@@ -220,9 +221,46 @@ def halvings(line, tol):
     return n
 
 
-def stations(V, T, guide, step, radius, factor, samples=20, surfaces=(), points=None):
+def to_border(V, T, line, reach):
+    """Alias' Edge Reconstruct: a guide that ends less than `reach` (at the start, at the end) before the mesh's border runs on
+    straight to it, and the last section lies along the border. (The polyline, [the section's normal there or None] at both ends)."""
+    out, ends = line, [None, None]
+    _e, inv, count, u = mc.half_edges(T)
+    rim = u[count == 1]
+    owner = np.zeros(len(u), int)
+    owner[inv] = np.arange(len(inv)) % len(T)             # (the triangle a border edge belongs to)
+    owner = owner[count == 1]
+    if not len(rim) or np.linalg.norm(line[0] - line[-1]) < 1e-6 * np.linalg.norm(np.ptp(line, axis=0)):
+        return out, ends
+    A, D = V[rim[:, 0]], V[rim[:, 1]] - V[rim[:, 0]]
+    L = np.maximum(np.linalg.norm(D, axis=1), 1e-300)
+    D = D / L[:, None]
+    for i, (p, q) in enumerate(((line[0], line[1]), (line[-1], line[-2]))):
+        t = (p - q) / max(np.linalg.norm(p - q), 1e-300)
+        b = D @ t
+        w = p - A
+        den = np.maximum(1.0 - b * b, 1e-9)
+        x = np.clip(((w * D).sum(axis=1) - b * (w @ t)) / den, 0.0, L)     # on the border's edge, nearest to the ray
+        Q = A + x[:, None] * D
+        s = (Q - p) @ t
+        off = np.linalg.norm(Q - p - s[:, None] * t, axis=1)
+        ok = np.flatnonzero((np.abs(b) < 0.5) & (s > 0.01 * reach[i]) & (s < reach[i] * (1.0 - 1e-4)) & (off < 0.1 * reach[i]))
+        if not len(ok):
+            continue
+        k = ok[s[ok].argmin()]
+        v = V[T[owner[k]]]
+        n = np.cross(D[k], np.cross(v[1] - v[0], v[2] - v[0]))      # the section: along the border, square to the mesh
+        n /= max(np.linalg.norm(n), 1e-300) * (1.0 if n @ t > 0.0 else -1.0)
+        e = p + (float((Q[k] - p) @ n) / float(t @ n) - 1e-3 * reach[i]) * t      # (a hair inside: the section still meets the mesh)
+        out = np.vstack([e, out]) if i == 0 else np.vstack([out, e])
+        ends[i] = -n if i == 0 else n
+    return out, ends
+
+
+def stations(V, T, guide, step, radius, factor, samples=20, surfaces=(), points=None, ends=(None, None)):
     """Sections across the guide (a polyline) every `step` (0: in 32 equal steps of its length), or at the given points of it.
-    radius: a number, or (at the start, at the end). Returns a list with None where no edge was found."""
+    radius: a number, or (at the start, at the end); ends: the first / last section's normal when it is not the guide's direction.
+    Returns a list with None where no edge was found."""
     lo, hi = (radius, radius) if np.isscalar(radius) else radius
     length = float(np.linalg.norm(np.diff(guide, axis=0), axis=1).sum())
     if length <= 0.0:
@@ -234,6 +272,9 @@ def stations(V, T, guide, step, radius, factor, samples=20, surfaces=(), points=
     at *= length / max(at[-1], 1e-300)
     closed = np.linalg.norm(P[0] - P[-1]) < 1e-6 * length
     Tn = tangents(P, closed)
+    for i in (0, -1):
+        if ends[i] is not None:
+            Tn[i] = ends[i]
     out, before = [], None
     for i, (p, t) in enumerate(zip(P, Tn)):
         r = lo + (hi - lo) * at[i] / length
@@ -268,6 +309,7 @@ def stations(V, T, guide, step, radius, factor, samples=20, surfaces=(), points=
                 x.C, x.D, x.path = x.C[::-1], x.D[::-1], x.path[::-1]
         if x is not None:
             x.P, x.T, x.s, x.r = p, t, float(at[i]), r
+            x.rim = ends[0 if i == 0 else -1] is not None and i in (0, n - 1)      # (it lies along the mesh's border)
         before = x or before
         out.append(x)
     return out
@@ -389,25 +431,31 @@ def _inputs(op, context, surfaces=False):
 def _find(op, g, ms, surfaces=(), by_parameter=False, line=None, least=1):
     """(The stations along guide object g, or along the polyline `line`, that show an edge, how many were looked at); ValueError
     when there are too few. Without a Section distance as Alias: by_parameter 32 equal steps of the curve's parameter, else as many of
-    its length as the guide's bend asks for (halvings), `least` or more."""
+    its length as the guide's bend asks for (halvings), `least` or more; there a guide ending near the mesh's border runs on to it
+    (to_border; the steps stay as long as they were)."""
     from . import sc
     from .surftools import curve_world
-    points, crv = None, None
+    points, crv, ends = None, None, (None, None)
     if line is None:
         crv = curve_world(g)
         line = polyline(crv)
     if by_parameter and op.cross_curve_distance <= 0.0:
         a, b = crv[1][crv[0]], crv[1][-crv[0] - 1]
         points = [sc.curve_eval(crv, a + (b - a) * i / STEPS, 0)[0] for i in range(STEPS + 1)]
-    elif op.cross_curve_distance <= 0.0 and crv is not None:
-        from .units import mm_per_unit
-        fine = polyline(crv, 256)
-        points = even(fine, max(least, halvings(fine, 0.025 / mm_per_unit(bpy.context.scene))) + 1)[0]
     r = (op.radius, op.end_radius if op.variable else op.radius)
-    V, T = gather(ms, line, 1.5 * max(r) * (1.0 + op.sampling_factor))
+    V, T = gather(ms, line, 1.5 * max(r) * (1.0 + op.sampling_factor) + max(r))
     if not len(T):
         raise ValueError("the guide curve is not near the mesh")
-    st = stations(V, T, line, op.cross_curve_distance, r, op.sampling_factor, op.samples, surfaces, points)
+    if not by_parameter and crv is not None:
+        from .units import mm_per_unit
+        fine = polyline(crv, 256)
+        n = max(least, halvings(fine, 0.04 / mm_per_unit(bpy.context.scene)))
+        step = float(np.linalg.norm(np.diff(fine, axis=0), axis=1).sum()) / n
+        line, ends = to_border(V, T, fine, r)
+        if op.cross_curve_distance <= 0.0:
+            longer = float(np.linalg.norm(np.diff(line, axis=0), axis=1).sum())
+            points = even(line, max(n, round(longer / step)) + 1)[0]
+    st = stations(V, T, line, op.cross_curve_distance, r, op.sampling_factor, op.samples, surfaces, points, ends)
     good = [x for x in st if x is not None]
     if len(good) < min(3, len(st)) or len(good) < 0.2 * len(st):
         raise ValueError(f"an edge was found in {len(good)} of {len(st)} sections: the guide curve must run along the rounded "
@@ -751,7 +799,11 @@ def take_out(ms, st, line):
         FF.append(F if m is one else np.zeros(len(T), np.int64))
         n += len(V)
     V, T, F = np.concatenate(VV), np.concatenate(TT), np.concatenate(FF)
-    a, b = st[0], st[-1]
+    a, b = copy.copy(st[0]), copy.copy(st[-1])
+    if a.rim:                                             # the guide was run on to the border: cut to it, and a hair past it
+        line, a.P = np.vstack([a.P, line]), a.P - 0.01 * a.r * a.T
+    if b.rim:
+        line, b.P = np.vstack([line, b.P]), b.P + 0.01 * b.r * b.T
     s = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(line, axis=0), axis=1))])
     inner = line[(s > a.s + 1e-9 * s[-1]) & (s < b.s - 1e-9 * s[-1])]
     G = np.vstack([a.P, inner, b.P])
