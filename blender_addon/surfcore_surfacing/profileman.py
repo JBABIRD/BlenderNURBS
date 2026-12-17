@@ -444,6 +444,7 @@ class SURFCORE_OT_profile_manip(bpy.types.Operator):
             return {'FINISHED'}
         self._sid = prompts._session["id"]
         _state["running"] = True
+        prompts.running(self, self._end)        # another tool chosen: they go at once (not after its prompt is up)
         _state["handlers"] = [bpy.types.SpaceView3D.draw_handler_add(_draw_view, (), 'WINDOW', 'POST_VIEW'),
                               bpy.types.SpaceView3D.draw_handler_add(_draw_px, (), 'WINDOW', 'POST_PIXEL')]
         self._status(context)

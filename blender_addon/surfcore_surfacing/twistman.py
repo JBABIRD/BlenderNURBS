@@ -305,6 +305,7 @@ class SURFCORE_OT_twist_rig_handles(bpy.types.Operator):
             return {'FINISHED'}
         self._sid = prompts._session["id"]
         _state["running"] = True
+        prompts.running(self, self._end)        # another tool chosen: they go at once (not after its prompt is up)
         _state["seen"] = _fingerprint()
         if not _state["handlers"]:
             _state["handlers"] = [

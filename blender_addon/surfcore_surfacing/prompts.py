@@ -406,7 +406,9 @@ def new_tool(context):
     except Exception as e:                  # noqa: BLE001
         print(f"Surfcore: ending the curve tool: {e}")
     set_status(context, None)
-    _redraw_views(context)
+    for win in context.window_manager.windows:      # the views and the floating options window (a step's control)
+        for area in win.screen.areas:
+            area.tag_redraw()
 
 
 NOT_TOOLS = {"surfcore.toggle_cplane", "surfcore.visual_clip", "surfcore.mirror_display"}   # display switches
@@ -533,6 +535,7 @@ class SURFCORE_OT_palette_tool(bpy.types.Operator):
         return {'FINISHED'}
 
     def invoke(self, context, event):
+        new_tool(context)                         # a palette button: the running tool ends (Alias)
         t = self._target(context)
         op = t[0] if t else self.op
         self.real_op = op

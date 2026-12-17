@@ -774,6 +774,7 @@ class SURFCORE_OT_mesh_manip(bpy.types.Operator):
             return {'FINISHED'}
         self._sid, self._view = prompts._session["id"], None
         _state["running"] = True
+        prompts.running(self, lambda c: (stop(), _tag_redraw(c)))     # another tool chosen: they go at once
         _state["handler"] = bpy.types.SpaceView3D.draw_handler_add(_draw, (), 'WINDOW', 'POST_PIXEL')
         self._status(context)
         context.window_manager.modal_handler_add(self)

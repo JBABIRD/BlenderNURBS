@@ -22183,6 +22183,12 @@ def t_tool_switch():
             res["trim again"] = (bpy.ops.surfcore.trim('INVOKE_DEFAULT') == {'RUNNING_MODAL'} and tt.ACTIVE["op"] is not None
                                  and tt.ACTIVE["op"] is not first)
             res["pick nothing ends trim"] = bpy.ops.surfcore.pick_nothing('INVOKE_DEFAULT') == {'FINISHED'} and tt.ACTIVE["op"] is None
+            pick([m])
+            bpy.ops.surfcore.mesh_subset('INVOKE_DEFAULT')
+            pick([])
+            res["object edit button ends subset"] = (bpy.ops.surfcore.palette_tool('INVOKE_DEFAULT', op="surfcore.alias_dispatch",
+                                                     label="Insert", props=json.dumps({"name": "Insert"})) == {'RUNNING_MODAL'}
+                                                     and ms.STEP["op"] is None)
         res["hooked"] = sum(1 for c in bpy.types.Operator.__subclasses__() if c.__dict__.get("_sc_starts_tool")) > 150
     finally:
         with bpy.context.temp_override(window=win, area=area, region=region):

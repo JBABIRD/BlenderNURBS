@@ -367,6 +367,7 @@ class SURFCORE_OT_fillet_radius(bpy.types.Operator):
             return {'CANCELLED'}
         self._sid = prompts._session["id"]
         _state["running"] = True
+        prompts.running(self, self._end)        # another tool chosen: they go at once (not after its prompt is up)
         if not _state["handlers"]:
             _state["handlers"] = [
                 bpy.types.SpaceView3D.draw_handler_add(_draw_view, (), 'WINDOW', 'POST_VIEW'),
