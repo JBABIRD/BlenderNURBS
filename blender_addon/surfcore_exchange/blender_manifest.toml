@@ -1,0 +1,17 @@
+schema_version = "1.0.0"
+
+id = "surfcore_exchange"
+version = "0.437.0"
+name = "Surfcore Exchange"
+tagline = "Import and export IGES, STEP and Alias wire files as NURBS"
+maintainer = "surfcore contributors"
+type = "add-on"
+tags = ["Import-Export"]
+
+blender_version_min = "5.2.0"
+license = ["SPDX:GPL-3.0-or-later"]
+platforms = ["windows-x64"]
+
+# The native core (surfcore_py.pyd, Apache-2.0) ships inside the package.
+[permissions]
+files = "Import IGES, STEP, Alias wire; export IGES, Alias wire"

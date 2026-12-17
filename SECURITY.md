@@ -15,6 +15,8 @@ Only the latest release receives fixes.
 
 ## What the add-on does (for IT departments)
 
+The same holds for Surfcore Exchange (import and export only), which is built from the same modules.
+
 - No network access of any kind; the extension manifest declares only the `files` permission.
 - Reads files only when the user imports them (IGES, STEP, Alias wire); writes files only on IGES or wire export, to the
   path the user chooses (wire files go through a temporary folder that is deleted afterwards), plus a hash-verified copy of its own native module in the extension's user folder.

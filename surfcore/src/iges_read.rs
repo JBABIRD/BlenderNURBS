@@ -806,7 +806,8 @@ impl Reader {
             if psc_used {
                 for c in psc {
                     for piece in self.curve_pieces(c, false, 0)? {
-                        pts.extend(piece.polyline(uv_samples(&piece)).into_iter().map(|q| (q.x, q.y)));
+                        let line: Vec<(f64, f64)> = piece.polyline(uv_samples(&piece)).into_iter().map(|q| (q.x, q.y)).collect();
+                        pts.extend(round_steps(&line, surf, proj.closed));
                     }
                 }
             } else {
@@ -2812,6 +2813,25 @@ pub(crate) fn sanitize(m: &mut IgesModel) {
 /// only added points along straight lines: a 96-point loop came in with 2300 and made importing slow).
 fn uv_samples(c: &NurbsCurve) -> usize {
     if c.degree == 1 { 1 } else { 24 }
+}
+
+/// A parameter-space line with its steps that go more than a quarter round a closed surface divided: `seam_loops` takes a
+/// step of more than half the way for a jump across the seam, but a straight edge all the way round (a cylinder's rim from
+/// u = 0 to 1 in one step) is a real one (the side of a can came in without area).
+fn round_steps(l: &[(f64, f64)], s: &NurbsSurface, closed: [bool; 2]) -> Vec<(f64, f64)> {
+    let ((u0, u1), (v0, v1)) = (s.domain_u(), s.domain_v());
+    let mut out: Vec<(f64, f64)> = l.first().copied().into_iter().collect();
+    for q in l.windows(2) {
+        let (a, b) = (q[0], q[1]);
+        let part = |on: bool, d: f64, w: f64| if on && w > 0.0 { (d.abs() / w * 4.0).ceil().clamp(1.0, 64.0) } else { 1.0 };
+        let n = part(closed[0], b.0 - a.0, u1 - u0).max(part(closed[1], b.1 - a.1, v1 - v0)) as usize;
+        for k in 1..n {
+            let t = k as f64 / n as f64;
+            out.push((a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t));
+        }
+        out.push(b);
+    }
+    out
 }
 
 pub fn natural_loop(s: &NurbsSurface) -> Vec<(f64, f64)> {

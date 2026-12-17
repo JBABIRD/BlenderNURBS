@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""CAD file exchange: colours, IGES export with structure, and objects of the Surfcore IGES add-on.
+"""CAD file exchange: colours, IGES export with structure, and objects of Surfcore Exchange (before v0.437.0: the Surfcore IGES add-on).
 
 Colours (as the Surfcore IGES add-on): every IGES colour becomes a material, named by the file's
 314 colour name, else the standard colour's name (Red, Blue ...), else "IGES r g b"; it goes on the
@@ -18,106 +18,24 @@ they appear (after an import with that add-on, or when a .blend file is opened),
 picked and edited; name, layer, group, colour, material and visibility stay.
 """
 import json
-import os
 
 import bpy
-import numpy as np
 from bpy.app.handlers import persistent
-from bpy.props import BoolProperty, EnumProperty, FloatProperty, StringProperty
 
-from . import blender_nurbs, iges_write
+from . import iges_write  # noqa: F401 - used by others
+from .cadshare import (DEFAULT_COLLECTIONS, FILE_KEY, FOREIGN_CURVE, FOREIGN_CV, FOREIGN_SURF, FOREIGN_TRIM, LEVEL_KEY, ExportIGES,  # noqa: F401
+                       _ensure_principled, _foreign_curve, _foreign_surface, _group_of, _level_of, _M, _native_curves, _native_surfaces,
+                       _principled, _xform, collect_items, color_material, dense_loop, foreign_entries, groups_of, linear_to_srgb,
+                       material_rgb, srgb_to_linear)
 
 COLOR_MAT_KEY = "sc_color_material"     # on a surface cage: its colour material (display child)
 PICTURED_KEY = "sc_pictured"            # on a display: a picture shows its mesh (symmdisp.py)
-FILE_KEY = "sc_iges_file"               # on the group empty made for an imported file
-LEVEL_KEY = "sc_iges_level"             # on layer collections: the IGES level they came from
 SURFCORE_MATERIALS = ("Surfcore Surface", "Surfcore Zebra", "Surfcore Isophotes", "Surfcore Iso Angle",
                       "Surfcore Light Tunnel", "Surfcore User Texture",
                       "Surfcore Curvature", "Surfcore Orientation", "Surfcore Random Color",
                       "Surfcore Deviation")   # display and diagnostic-shade materials
 
-# keys of the Surfcore IGES add-on
-FOREIGN_SURF, FOREIGN_CURVE, FOREIGN_CV, FOREIGN_TRIM = "sc_iges", "sc_iges_curve", "sc_iges_cv", "sc_iges_trim"
-
-
 # --------------------------------------------------------------------------- colours
-
-def srgb_to_linear(c):
-    c = max(0.0, min(1.0, float(c)))
-    return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
-
-
-def linear_to_srgb(c):
-    c = max(0.0, min(1.0, float(c)))
-    return c * 12.92 if c <= 0.0031308 else 1.055 * c ** (1 / 2.4) - 0.055
-
-
-def _principled(mat):
-    nt = getattr(mat, "node_tree", None)
-    if nt is None:
-        return None
-    return next((n for n in nt.nodes if n.type == 'BSDF_PRINCIPLED'), None)
-
-
-def _ensure_principled(mat):
-    bsdf = _principled(mat)
-    if bsdf is not None:
-        return bsdf
-    try:
-        mat.use_nodes = True
-    except (AttributeError, TypeError):
-        pass
-    nt = getattr(mat, "node_tree", None)
-    if nt is None:
-        return None
-    bsdf = _principled(mat)
-    if bsdf is None:
-        bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
-        out = next((n for n in nt.nodes if n.type == 'OUTPUT_MATERIAL'), None) or nt.nodes.new("ShaderNodeOutputMaterial")
-        nt.links.new(bsdf.outputs[0], out.inputs[0])
-    return bsdf
-
-
-def material_rgb(mat):
-    """Display colour (sRGB 0..1) of a material: the Principled BSDF's Base Color when not driven by
-    a texture, else the viewport colour."""
-    bsdf = _principled(mat)
-    col = None
-    if bsdf is not None:
-        inp = bsdf.inputs.get("Base Color")
-        if inp is not None and not inp.is_linked:
-            col = tuple(inp.default_value)[:3]
-    if col is None:
-        col = tuple(mat.diffuse_color)[:3]
-    return tuple(linear_to_srgb(c) for c in col)
-
-
-def color_material(rgb, name, cache):
-    """Material for an IGES colour (sRGB 0..1 as in the file); reuses one of the same name and colour."""
-    rgb = tuple(round(float(c), 4) for c in rgb[:3])
-    name = name or "IGES %d %d %d" % tuple(int(round(c * 255)) for c in rgb)
-    key = (rgb, name)
-    if key in cache:
-        return cache[key]
-    lin = tuple(srgb_to_linear(c) for c in rgb)
-    mat = None
-    for m in bpy.data.materials:
-        if (m.name == name or m.name.startswith(name + ".")) and all(
-                abs(a - b) < 2e-3 for a, b in zip(material_rgb(m), rgb)):
-            mat = m
-            break
-    if mat is None:
-        mat = bpy.data.materials.new(name)
-        mat.diffuse_color = (*lin, 1.0)
-        bsdf = _ensure_principled(mat)
-        if bsdf is not None:
-            try:
-                bsdf.inputs["Base Color"].default_value = (*lin, 1.0)
-            except KeyError:
-                pass
-    cache[key] = mat
-    return mat
-
 
 def _displays(ob):
     from . import display_child               # not ob.children: it scans every object of the file
@@ -234,305 +152,34 @@ def object_color(ob):
 
 # --------------------------------------------------------------------------- export: collecting
 
-def _M(ob):
-    return np.array(ob.matrix_world, dtype=np.float64)
-
-
-def _xform(M, pts):
-    P = np.asarray(pts, dtype=np.float64).reshape(-1, 3)
-    return [tuple(map(float, r)) for r in P @ M[:3, :3].T + M[:3, 3]]
-
-
-def _foreign_surface(ob):
-    d = json.loads(ob[FOREIGN_SURF])
-    pts = _xform(_M(ob), np.array(ob[FOREIGN_CV], dtype=np.float64).reshape(-1, 3))
-    loops = json.loads(ob[FOREIGN_TRIM])["loops"] if FOREIGN_TRIM in ob else None
-    return (d["du"], d["dv"], list(d["ku"]), list(d["kv"]), d["nu"], d["nv"], pts, d.get("w")), loops
-
-
-def _foreign_curve(ob):
-    d = json.loads(ob[FOREIGN_CURVE])
-    pts = _xform(_M(ob), np.array(ob[FOREIGN_CV], dtype=np.float64).reshape(-1, 3))
-    return d["degree"], list(d["knots"]), pts, d.get("w")
-
-
-def _native_curves(ob):
-    M, out = _M(ob), []
-    if "sc_blend_deg" in ob and "sc_cv" in ob:          # a blend above Blender's degree limit: its exact CVs
-        deg = int(ob["sc_blend_deg"])
-        pts = np.array(ob["sc_cv"], dtype=np.float64).reshape(-1, 3)
-        n = len(pts)
-        knots = [0.0] * (deg + 1) + [i / (n - deg) for i in range(1, n - deg)] + [1.0] * (deg + 1)
-        return [(deg, knots, _xform(M, pts), None)]
-    for sp in ob.data.splines:
-        if sp.type == 'NURBS' and len(sp.points) >= 2:
-            crv = blender_nurbs.nurbs_curve([tuple(p.co) for p in sp.points], sp.order_u, sp.use_cyclic_u,
-                                            sp.use_bezier_u, sp.use_endpoint_u)
-        elif sp.type == 'POLY' and len(sp.points) >= 2:
-            crv = blender_nurbs.poly_curve([tuple(p.co)[:3] for p in sp.points], sp.use_cyclic_u)
-        elif sp.type == 'BEZIER' and len(sp.bezier_points) >= 2:
-            bp = sp.bezier_points
-            crv = blender_nurbs.bezier_curve([tuple(b.co) for b in bp], [tuple(b.handle_left) for b in bp],
-                                             [tuple(b.handle_right) for b in bp], sp.use_cyclic_u)
-        else:
-            continue
-        out.append((crv[0], crv[1], _xform(M, crv[2]), crv[3]))
-    return out
-
-
-def _native_surfaces(ob):
-    M, out = _M(ob), []
-    for sp in ob.data.splines:
-        nu, nv = sp.point_count_u, sp.point_count_v
-        if sp.type != 'NURBS' or nu < 2 or nv < 2:
-            continue
-        srf = blender_nurbs.nurbs_surface(
-            [tuple(p.co) for p in sp.points], nu, nv, sp.order_u, sp.order_v,
-            (sp.use_cyclic_u, sp.use_bezier_u, sp.use_endpoint_u), (sp.use_cyclic_v, sp.use_bezier_v, sp.use_endpoint_v))
-        out.append((*srf[:6], _xform(M, srf[6]), srf[7]))
-    return out
-
-
-DEFAULT_COLLECTIONS = ("Collection", "DefaultLayer")
-
-
-def _level_of(ob, scene, levels):
-    """IGES level of an object: its collection, numbered (an imported layer keeps its number)."""
-    from .importing import LAYER_KEY
-    from . import collections_of               # not ob.users_collection: it copies every collection's objects
-    colls = [c for c in collections_of(ob) if c != scene.collection]
-    if not colls:
-        return 0
-    c = colls[0]
-    if c.name in DEFAULT_COLLECTIONS and LAYER_KEY not in c:
-        return 0
-    if c.name not in levels:
-        used = {lv for lv, _ in levels.values()}
-        lv = int(c.get(LEVEL_KEY, 0) or 0)
-        if lv <= 0 or lv in used:
-            lv = max(used | {0}) + 1
-        levels[c.name] = (lv, c.get(LAYER_KEY) or c.name)
-    return levels[c.name][0]
-
-
-def _group_of(ob):
-    """The group of an object: its nearest parent empty that is not an imported file's node."""
-    from .importing import GROUP_KEY
-    p = ob.parent
-    while p is not None:
-        if p.type == 'EMPTY':
-            if p.get(FILE_KEY):
-                return None
-            is_top_file = (p.parent is None and p.get(GROUP_KEY)
-                           and any(c.type == 'EMPTY' and c.get(GROUP_KEY) for c in p.children))
-            return None if is_top_file else p
-        p = p.parent
-    return None
+def _entries(ob):
+    """What an object gives to an export (cadshare.collect_items)."""
+    from . import is_surface, surface_tuple
+    from . import curves as cm
+    from .importing import TRIM_KEY
+    if ob.get("sc_display") or ob.type == 'EMPTY' or ob.get("sc_symm_of"):
+        return None                         # displayed surfaces, groups and symmetry pictures are not data
+    if is_surface(ob):
+        loops = json.loads(ob[TRIM_KEY])["loops"] if TRIM_KEY in ob else None
+        return [("surface", surface_tuple(ob, world=True), loops)]
+    if cm.is_sc_curve(ob):
+        return [("curve", cm.curve_tuple(ob, world=True), None)] if len(cm.curve_def(ob).get("knots", [])) >= 2 else []
+    return foreign_entries(ob)
 
 
 def collect(objects, scene, structure=True):
     """(items for iges_write.write_iges(objects=...), skipped names, level names)."""
-    from . import is_surface, surface_tuple
-    from . import curves as cm
-    from .importing import TRIM_KEY, trim_regions
-    items, skipped, levels = [], [], {}
-    for ob in objects:
-        if ob.get("sc_display") or ob.type == 'EMPTY' or ob.get("sc_symm_of"):
-            continue                            # displayed surfaces, groups and symmetry pictures are not data
-        try:
-            if is_surface(ob):
-                loops = json.loads(ob[TRIM_KEY])["loops"] if TRIM_KEY in ob else None
-                entries = [("surface", surface_tuple(ob, world=True), loops)]
-            elif cm.is_sc_curve(ob):
-                entries = ([("curve", cm.curve_tuple(ob, world=True), None)]
-                           if len(cm.curve_def(ob).get("knots", [])) >= 2 else [])
-            elif FOREIGN_SURF in ob:
-                srf, loops = _foreign_surface(ob)
-                entries = [("surface", srf, loops)]
-            elif FOREIGN_CURVE in ob:
-                entries = [("curve", _foreign_curve(ob), None)]
-            elif ob.type == 'CURVE':
-                entries = [("curve", c, None) for c in _native_curves(ob)]
-            elif ob.type == 'SURFACE':
-                entries = [("surface", s, None) for s in _native_surfaces(ob)]
-            else:
-                entries = []
-        except (KeyError, ValueError, TypeError, IndexError, json.JSONDecodeError) as e:
-            skipped.append(f"{ob.name} ({e})")
-            continue
-        if not entries:
-            skipped.append(ob.name)
-            continue
-        if structure:
-            level = _level_of(ob, scene, levels)
-            color = object_color(ob)
-            try:
-                hidden = ob.hide_get()
-            except RuntimeError:
-                hidden = False
-            hidden = hidden or ob.hide_viewport
-            grp = _group_of(ob)
-        else:
-            level, color, hidden, grp = 0, None, False, None
-        for kind, geom, loops in entries:
-            regions = trim_regions(loops) if loops else []
-            for reg in (regions or [None]):
-                items.append({"kind": "trimmed" if reg else kind, "geom": geom,
-                              "loops": [reg[0]] + list(reg[1]) if reg else None,
-                              "name": ob.name, "label": ob.name, "level": level, "color": color,
-                              "hidden": hidden, "key": grp.name if grp is not None else None,
-                              "shell": ob.get("sc_shell")})
-    return items, skipped, {lv: nm for lv, nm in levels.values()}
+    from . import collections_of               # not ob.users_collection: it copies every collection's objects
+    return collect_items(objects, scene, structure, _entries, object_color, collections_of)
 
 
-def groups_of(objects):
-    seen = []
-    for ob in objects:
-        g = _group_of(ob)
-        if g is not None and g.name not in seen:
-            seen.append(g.name)
-    return [(n, [n]) for n in seen]
-
-
-# --------------------------------------------------------------------------- export
-
-def dense_loop(sc, srf, loop, tol=0.001, depth=12):
-    """A trim loop's (u, v) points with every straight uv segment subdivided until the 3D polyline through their
-    surface points stays within tol (file units, mm) of the surface's image of the segment. Alias builds the trim
-    from the 3D curve: a 3D chord between two loop points made its trim edge bulge (0.0166 in uv on a 100 mm bump,
-    2026-12-15), so the deviation of a trimmed surface came out 0.04 mm off."""
-    pts = [tuple(map(float, p[:2])) for p in loop]
-    if len(pts) < 2:
-        return pts
-
-    def ev(uv):
-        return sc.surface_eval(srf, [uv])[0][0]
-    out = [pts[0]]
-    for a, b in zip(pts, pts[1:]):
-        stack = [(a, b, ev(a), ev(b), 0)]
-        seg = []
-        while stack:
-            p, q, P, Q, lvl = stack.pop()
-            m = (0.5 * (p[0] + q[0]), 0.5 * (p[1] + q[1]))
-            Mp = ev(m)
-            err = sum((Mp[i] - 0.5 * (P[i] + Q[i])) ** 2 for i in range(3)) ** 0.5
-            if err > tol and lvl < depth:
-                stack.append((m, q, Mp, Q, lvl + 1))      # popped second: keeps the order
-                stack.append((p, m, P, Mp, lvl + 1))
-            else:
-                seg.append(q)
-        out += seg
-    return out
-
-
-class SURFCORE_OT_export_iges(bpy.types.Operator):
+class SURFCORE_OT_export_iges(ExportIGES, bpy.types.Operator):
     """Export IGES: NURBS surfaces (trimmed included) and curves, with layers, groups, names and colours"""
     bl_idname = "surfcore.export_iges"
     bl_label = "Export IGES"
-    bl_options = {'REGISTER', 'PRESET'}
 
-    filepath: StringProperty(subtype='FILE_PATH', options={'SKIP_SAVE'})
-    filter_glob: StringProperty(default="*.igs;*.iges", options={'HIDDEN'})
-    scope: EnumProperty(name="Objects", items=[
-        ("SELECTED", "Selected", "The picked objects"),
-        ("VISIBLE", "Visible", "Every visible object"),
-        ("ALL", "All", "Every object of the view layer; hidden ones are written blanked (hidden in Alias too)")],
-        default="SELECTED")
-    units: EnumProperty(name="Units", items=[
-        ("SCENE", "Scene units to mm", "Convert with the scene's Unit Scale: 1 m in a default scene becomes 1000 mm"),
-        ("KEEP", "Keep numbers", "Write the numbers as they are (labelled mm)")], default="SCENE")
-    structure: BoolProperty(name="Layers, groups, names, colours", default=True,
-                            description="Collections as levels (layers), parent empties as groups, object names, "
-                                        "materials as colours, hidden objects blanked")
-    trim_3d: BoolProperty(name="3D trim curves", default=True,
-                          description="Also write each trim loop as a 3D curve (Alias and most CAD readers accept both)")
-    shells: BoolProperty(name="Shells as B-rep", default=False,
-                         description="Write each shell (Shell Stitch) as an IGES B-rep with shared edges: a "
-                                     "manifold solid (186) when it is closed, else an open shell (514); off, its "
-                                     "surfaces are written as trimmed surfaces (144)")
-    shell_tol: FloatProperty(name="Shell tolerance (mm)", default=0.1, min=1e-6, max=10.0, precision=4,
-                             description="Largest gap between two faces' boundaries that still makes a shared edge")
-
-    def invoke(self, context, event):
-        if not self.filepath:
-            base = os.path.splitext(bpy.data.filepath)[0] if bpy.data.filepath else "surfaces"
-            self.filepath = base + ".igs"
-        context.window_manager.fileselect_add(self)
-        return {'RUNNING_MODAL'}
-
-    def check(self, context):
-        if not self.filepath.lower().endswith((".igs", ".iges")):
-            self.filepath = os.path.splitext(self.filepath)[0] + ".igs"
-            return True
-        return False
-
-    def draw(self, context):
-        col = self.layout.column()
-        col.use_property_split = True
-        for p in ("scope", "units", "structure", "trim_3d", "shells"):
-            col.prop(self, p)
-        if self.shells:
-            col.prop(self, "shell_tol")
-
-    def execute(self, context):
-        from . import mm_per_unit, sc
-        if self.scope == "SELECTED":
-            objects = list(context.selected_objects)
-        elif self.scope == "VISIBLE":
-            objects = [o for o in context.view_layer.objects if o.visible_get()]
-        else:
-            objects = list(context.view_layer.objects)
-        # a picked displayed surface stands for its surface
-        objects = list(dict.fromkeys(o.parent if o.get("sc_display") and o.parent is not None else o for o in objects))
-        items, skipped, level_names = collect(objects, context.scene, self.structure)
-        if not items:
-            self.report({'WARNING'}, "Nothing to export: pick surfaces or curves (Surfcore, imported IGES, "
-                                     "or Blender NURBS / Bezier / Poly)")
-            return {'CANCELLED'}
-        s = mm_per_unit(context.scene) if self.units == "SCENE" else 1.0
-        for it in items:
-            g = it["geom"]
-            if s != 1.0:
-                it["geom"] = g = ((g[0], g[1], [tuple(c * s for c in p) for p in g[2]], g[3]) if it["kind"] == "curve"
-                                  else (*g[:6], [tuple(c * s for c in p) for p in g[6]], g[7]))
-            if it["kind"] == "trimmed" and self.trim_3d:
-                try:
-                    if hasattr(sc, "dense_loops"):
-                        res = sc.dense_loops(g, [[tuple(p[:2]) for p in lp] for lp in it["loops"]], 0.001, 12)
-                        it["loops"], it["loops3d"] = [list(q) for q in zip(*res)]
-                    else:
-                        it["loops"] = [dense_loop(sc, g, lp) for lp in it["loops"]]
-                        it["loops3d"] = [sc.surface_eval(g, [tuple(p[:2]) for p in lp])[0] for lp in it["loops"]]
-                except Exception:
-                    it["loops3d"] = None
-        groups = groups_of(objects) if self.structure else []
-        rep = {}
-        try:
-            iges_write.write_iges(self.filepath, objects=items, groups=groups,
-                                  level_names=level_names if self.structure else {},
-                                  evaluate=sc.surface_eval if self.shells else None, shell_tol=self.shell_tol,
-                                  report=rep, section=getattr(sc, "iges_param_section", None), author=os.environ.get("USERNAME", ""), organization="",
-                                  system=f"Blender {bpy.app.version_string} Surfcore Surfacing")
-        except OSError as e:
-            self.report({'ERROR'}, f"Could not write {self.filepath}: {e}")
-            return {'CANCELLED'}
-        ns = sum(it["kind"] != "curve" for it in items)
-        nt = sum(it["kind"] == "trimmed" for it in items)
-        msg = f"Wrote {ns} surfaces ({nt} trimmed) and {len(items) - ns} curves"
-        if self.structure:
-            ncol = len({it["color"] for it in items if it["color"] is not None})
-            msg += f", {len(level_names)} layers, {len(groups)} groups, {ncol} colours"
-        if rep.get("shells"):
-            closed = sum(1 for x in rep["shells"] if x[1])
-            free = sum(x[4] for x in rep["shells"])
-            msg += (f", {len(rep['shells'])} shells as B-rep ({closed} closed"
-                    + (f", {free} free edges" if free else "") + ")")
-        msg += f" to {os.path.basename(self.filepath)} (mm; 1 Blender unit = {s:g} mm)"
-        if skipped:
-            print("Surfcore export: skipped", ", ".join(skipped))
-            msg += f"; skipped {len(skipped)} objects that are not NURBS (e.g. meshes)"
-        self.report({'WARNING' if skipped else 'INFO'}, msg)
-        return {'FINISHED'}
+    def _collect(self, objects, scene):
+        return collect(objects, scene, self.structure)
 
 
 # --------------------------------------------------------------------------- objects of the Surfcore IGES add-on
@@ -556,6 +203,7 @@ def adopt(context, ob):
     color = tuple(ob.color)
     mats = [s.material for s in ob.material_slots if s.material is not None and s.material.name not in SURFCORE_MATERIALS]
     surface = FOREIGN_SURF in ob
+    opposite = bool(ob.get("sc_opposite"))
     geom = _foreign_surface(ob) if surface else _foreign_curve(ob)
     old_mesh = ob.data
     ob.name = name + " (IGES)"
@@ -586,6 +234,9 @@ def adopt(context, ob):
         o.color = color
     if surface and mats:
         set_display_material(new, mats[0])
+    if surface and opposite:
+        from . import visual
+        visual.set_opposite(new, True)
     if hidden:
         for o in [new] + _displays(new):
             try:

@@ -1,8 +1,8 @@
 <svg xmlns='http://www.w3.org/2000/svg' width='1216' height='230' viewBox='0 0 1216 230'>
 <rect width='1216' height='230' rx='10' fill='#f6f8fa' stroke='#d0d7de'/>
 <text x='12' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='15' font-weight='600' fill='#1f2328'>Foundations</text>
-<text x='202' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='12' fill='#59636e'>19 tools</text>
-<g transform='translate(904,12)'><rect x='0.0' y='0' width='236.8' height='12' fill='#1a9850'><title>Built and checked: 15</title></rect><rect x='236.8' y='0' width='63.2' height='12' fill='#91cf60'><title>Prototype, smoke-tested: 4</title></rect></g>
+<text x='202' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='12' fill='#59636e'>20 tools</text>
+<g transform='translate(904,12)'><rect x='0.0' y='0' width='240.0' height='12' fill='#1a9850'><title>Built and checked: 16</title></rect><rect x='240.0' y='0' width='60.0' height='12' fill='#91cf60'><title>Prototype, smoke-tested: 4</title></rect></g>
 <g><title>Snapping as in Alias: Built and checked, v0.7.0</title><rect x='12' y='34' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='22' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Snapping as in Alias</text>
 <text x='22' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.7.0</text></g>
@@ -36,28 +36,31 @@
 <g><title>Direct .wire import and export: Prototype, smoke-tested, v0.436.0</title><rect x='12' y='130' width='232' height='40' rx='6' fill='#91cf60'/>
 <text x='22' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Direct .wire import and ex…</text>
 <text x='22' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.436.0</text></g>
-<g><title>STEP import: Built and checked, v0.431.0</title><rect x='252' y='130' width='232' height='40' rx='6' fill='#1a9850'/>
-<text x='262' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>STEP import</text>
-<text x='262' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.431.0</text></g>
-<g><title>Trimmed IGES export: Built and checked, v0.377.0</title><rect x='492' y='130' width='232' height='40' rx='6' fill='#1a9850'/>
-<text x='502' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Trimmed IGES export</text>
-<text x='502' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.377.0 · Alias</text></g>
-<g><title>Units: Built and checked, v0.18.7</title><rect x='732' y='130' width='232' height='40' rx='6' fill='#1a9850'/>
-<text x='742' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Units</text>
-<text x='742' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.18.7</text></g>
-<g><title>Speed on large models: Prototype, smoke-tested, v0.434.0</title><rect x='972' y='130' width='232' height='40' rx='6' fill='#91cf60'/>
-<text x='982' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Speed on large models</text>
-<text x='982' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.434.0</text></g>
-<g><title>Degree under the mouse: Built and checked</title><rect x='12' y='178' width='232' height='40' rx='6' fill='#1a9850'/>
-<text x='22' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Degree under the mouse</text>
-<text x='22' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked</text></g>
-<g><title>Security: Built and checked, v0.89.0</title><rect x='252' y='178' width='232' height='40' rx='6' fill='#1a9850'/>
-<text x='262' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Security</text>
-<text x='262' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.89.0</text></g>
-<g><title>Floating Tool Options: Prototype, smoke-tested, v0.122.0</title><rect x='492' y='178' width='232' height='40' rx='6' fill='#91cf60'/>
-<text x='502' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Floating Tool Options</text>
-<text x='502' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.122.0</text></g>
-<g><title>Palette icons and groups: Prototype, smoke-tested, v0.121.0</title><rect x='732' y='178' width='232' height='40' rx='6' fill='#91cf60'/>
-<text x='742' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Palette icons and groups</text>
-<text x='742' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.121.0</text></g>
+<g><title>Surfcore Exchange: Built and checked, v0.437.0</title><rect x='252' y='130' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='262' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Surfcore Exchange</text>
+<text x='262' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.437.0</text></g>
+<g><title>STEP import: Built and checked, v0.431.0</title><rect x='492' y='130' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='502' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>STEP import</text>
+<text x='502' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.431.0</text></g>
+<g><title>Trimmed IGES export: Built and checked, v0.377.0</title><rect x='732' y='130' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='742' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Trimmed IGES export</text>
+<text x='742' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.377.0 · Alias</text></g>
+<g><title>Units: Built and checked, v0.18.7</title><rect x='972' y='130' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='982' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Units</text>
+<text x='982' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.18.7</text></g>
+<g><title>Speed on large models: Prototype, smoke-tested, v0.434.0</title><rect x='12' y='178' width='232' height='40' rx='6' fill='#91cf60'/>
+<text x='22' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Speed on large models</text>
+<text x='22' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.434.0</text></g>
+<g><title>Degree under the mouse: Built and checked</title><rect x='252' y='178' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='262' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Degree under the mouse</text>
+<text x='262' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked</text></g>
+<g><title>Security: Built and checked, v0.89.0</title><rect x='492' y='178' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='502' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Security</text>
+<text x='502' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.89.0</text></g>
+<g><title>Floating Tool Options: Prototype, smoke-tested, v0.122.0</title><rect x='732' y='178' width='232' height='40' rx='6' fill='#91cf60'/>
+<text x='742' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Floating Tool Options</text>
+<text x='742' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.122.0</text></g>
+<g><title>Palette icons and groups: Prototype, smoke-tested, v0.121.0</title><rect x='972' y='178' width='232' height='40' rx='6' fill='#91cf60'/>
+<text x='982' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Palette icons and groups</text>
+<text x='982' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.121.0</text></g>
 </svg>

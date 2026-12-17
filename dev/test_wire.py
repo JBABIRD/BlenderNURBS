@@ -103,7 +103,7 @@ def round_trip():
     t = time.time()
     if os.environ.get("SURFCORE_WIRE_KEEP"):             # the text the helper gets, for looking into
         its, _s, lv = cadio.collect(list(ctx.view_layer.objects), ctx.scene, True)
-        wio.write_text(os.environ["SURFCORE_WIRE_KEEP"], ctx, its, list(ctx.view_layer.objects), lv, True, 1.0 / k, True)
+        wio.write_text(os.environ["SURFCORE_WIRE_KEEP"], ctx, its, list(ctx.view_layer.objects), lv, True, 1.0 / k, True, cadio.object_color)
     res = bpy.ops.surfcore.export_wire('EXEC_DEFAULT', filepath=path, scope="ALL", meshes=True)
     check("Wire export runs", res == {'FINISHED'} and os.path.getsize(path) > 1000, res)
     print("  export", round(time.time() - t, 1), "s; stamp:", wio.stamp(path))

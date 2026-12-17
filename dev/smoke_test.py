@@ -17946,7 +17946,7 @@ def t_cad_exchange():
         check("IGES export with structure: names, layers, groups, colours, hidden come back the same",
               r == {'FINISHED'} and a == b and len(a) == 10, {n: (a.get(n), b.get(n)) for n in set(a) | set(b)
                                                              if a.get(n) != b.get(n)})
-        # 3. objects of the Surfcore IGES add-on become Surfcore surfaces / curves
+        # 3. objects of Surfcore Exchange (before: the Surfcore IGES add-on) become Surfcore surfaces / curves
         lay = next(c for c in bpy.data.collections if c.get(imp.LAYER_KEY) == "body")
         grp = bpy.data.objects.new("SMOKE_iges_group", None)
         lay.objects.link(grp)
@@ -17966,15 +17966,16 @@ def t_cad_exchange():
         lay.objects.link(c)
         c[cadio.FOREIGN_CURVE] = json.dumps({"degree": 1, "knots": [0, 0, 1, 1], "w": None})
         c[cadio.FOREIGN_CV] = [0.0, 7000 * k, 0.0, 100 * k, 7100 * k, 0.0]
+        f["sc_opposite"] = 1                    # (Surfcore Exchange: a wire file's visual orientation)
         s_new = cadio.adopt(ctx, f)
         c_new = cadio.adopt(ctx, c)
         disp = root.display_child(s_new)
-        ok = (s_new.name == "SMOKE_iges_face" and root.is_surface(s_new) and "sc_trim" in s_new
+        ok = (s_new.name == "SMOKE_iges_face" and root.is_surface(s_new) and "sc_trim" in s_new and bool(s_new.get("sc_opposite"))
               and s_new.parent == grp and lay in s_new.users_collection
               and disp is not None and disp.data.materials[0] == mat and "SMOKE_iges_face (IGES)" not in bpy.data.objects
               and cm_.is_sc_curve(c_new) and c_new.name == "SMOKE_iges_curve"
               and np.allclose(np.array(cm_.curve_tuple(c_new, True)[2]) / k, [(0, 7000, 0), (100, 7100, 0)]))
-        check("Objects of the Surfcore IGES add-on become Surfcore surfaces / curves (name, layer, group, material, trim)",
+        check("Objects of Surfcore Exchange become Surfcore surfaces / curves (name, layer, group, material, trim, orientation)",
               ok, (s_new.name, root.is_surface(s_new), s_new.parent and s_new.parent.name, c_new.name,
                    "trim", "sc_trim" in s_new, "layer", lay in s_new.users_collection,
                    "mat", disp is not None and [m.name for m in disp.data.materials],

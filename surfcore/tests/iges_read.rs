@@ -161,6 +161,13 @@ fn reads_brep_shells() {
     for name in ["can_side", "can_bottom", "can_top"] {
         assert!(outward(name, Vec3::new(30.0, 0.0, 10.0)) > 0.0, "{name} faces inwards");
     }
+    // the side: its loop goes round the cylinder, up the seam, back and down the seam; each rim is one straight step
+    // from u = 0 to 1 in the file (until v0.437.0 the loop had no area and the side was not displayed)
+    let f = face("can_side");
+    assert_eq!(f.loops.len(), 1, "{:?}", f.loops);
+    let lp = &f.loops[0];
+    let area = (0..lp.len()).map(|i| lp[i].0 * lp[(i + 1) % lp.len()].1 - lp[(i + 1) % lp.len()].0 * lp[i].1).sum::<f64>() / 2.0;
+    assert!((area.abs() - 1.0).abs() < 1e-9, "can_side: loop area {area}");
     for name in ["can_bottom", "can_top"] {
         let f = face(name);
         assert!(!f.natural && f.loops.len() == 1 && f.loops[0].len() >= 48, "{name}: {}", f.loops[0].len());

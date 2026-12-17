@@ -49,6 +49,7 @@ PUBLISH = [
     "README.md", "SECURITY.md", "build_release.cmd",
     "blender_addon/surfcore_surfacing/*.py", "blender_addon/surfcore_surfacing/blender_manifest.toml",
     "blender_addon/surfcore_surfacing/icons/*.png",
+    "blender_addon/surfcore_exchange/*.py", "blender_addon/surfcore_exchange/blender_manifest.toml", "blender_addon/surfcore_exchange/README.md",
     "surfcore/Cargo.toml", "surfcore/Cargo.lock", "surfcore/README.md", "surfcore/src/*.rs", "surfcore/src/*/*.rs", "surfcore/examples/*.rs",
     "surfcore/tests/*.rs", "surfcore/tests/data_*", "surfcore/tools/*.py",
     "surfcore-py/Cargo.toml", "surfcore-py/Cargo.lock", "surfcore-py/build.rs", "surfcore-py/src/*.rs",
@@ -119,8 +120,18 @@ def read_version():
 NATIVE = {"windows-x64": "surfcore_py.pyd", "macos-arm64": "surfcore_py.abi3.so"}      # one package for each system
 
 
-def zip_name(version, system="windows-x64"):
-    return f"surfcore_surfacing-{version}-{system}.zip"
+# Surfcore Exchange (import / export only): its own folder and these modules of Surfcore Surfacing
+EXCHANGE = ROOT / "blender_addon" / "surfcore_exchange"
+SHARED = ["blender_nurbs", "breptopo", "cadshare", "coreload", "iges_info", "iges_write", "system", "trimshow", "wirefile"]
+EDITIONS = ("surfcore_surfacing", "surfcore_exchange")
+
+
+def zip_name(version, system="windows-x64", edition="surfcore_surfacing"):
+    return f"{edition}-{version}-{system}.zip"
+
+
+def all_packages(version):
+    return [zip_name(version, system, edition) for edition in EDITIONS for system in NATIVE]
 
 
 def load_local():
@@ -231,8 +242,8 @@ bpy.app.timers.register(go, first_interval=4.0)
 """
 
 
-def smoke_in_window(script, local, timeout=5400):
-    """Run a smoke test in a new Blender window; return what it printed."""
+def smoke_in_window(script, local, timeout=5400, edition="surfcore_surfacing"):
+    """Run a smoke test in a new Blender window with one of the add-ons; return what it printed."""
     ver = local.get("blender", "5.2")
     exe = Path(local.get("blender_exe") or Path(os.environ.get("ProgramFiles", "C:/Program Files"))
                / "Blender Foundation" / f"Blender {ver}" / "blender.exe")
@@ -240,15 +251,15 @@ def smoke_in_window(script, local, timeout=5400):
         raise Failed(f"Blender not found: {exe} (set blender_exe in dev/release_local.json, or use --live-smoke)")
     with tempfile.TemporaryDirectory(prefix="surfcore_smoke_", ignore_cleanup_errors=True) as tmp:
         tmp = Path(tmp)
-        for f in addon_files():
-            target = tmp / "ext" / "user_default" / "surfcore_surfacing" / f.relative_to(ADDON)
+        for name, f in package_files(edition).items():
+            target = tmp / "ext" / "user_default" / edition / name
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(f, target)
         (tmp / "cfg").mkdir()
         out, runner = tmp / "out.txt", tmp / "runner.py"
-        runner.write_text(WINDOW_RUNNER % {"module": MODULE, "path": (ROOT / "dev" / script).as_posix(),
+        runner.write_text(WINDOW_RUNNER % {"module": MODULE.replace("surfcore_surfacing", edition), "path": (ROOT / "dev" / script).as_posix(),
                                            "script": script, "out": out.as_posix()}, encoding="utf-8")
-        env = dict(os.environ, BLENDER_USER_CONFIG=str(tmp / "cfg"), BLENDER_USER_EXTENSIONS=str(tmp / "ext"))
+        env = dict(os.environ, SURFCORE_ROOT=str(ROOT), BLENDER_USER_CONFIG=str(tmp / "cfg"), BLENDER_USER_EXTENSIONS=str(tmp / "ext"))
         with open(tmp / "blender.log", "wb") as log:
             try:
                 code = subprocess.run([str(exe), "--no-window-focus", "--window-geometry", "100", "100", "1700", "1100",
@@ -263,14 +274,14 @@ def smoke_in_window(script, local, timeout=5400):
         return out.read_text(encoding="utf-8")
 
 
-def run_smoke(script, local, live=False):
+def run_smoke(script, local, live=False, edition="surfcore_surfacing"):
     t = time.time()
     if live:
         path = (ROOT / "dev" / script).as_posix()
         out = blender(f"_src = open({path!r}, encoding='utf-8').read()\n"
                       f"exec(compile(_src, {script!r}, 'exec'), {{'__name__': '__smoke__'}})\n")
     else:
-        out = smoke_in_window(script, local)
+        out = smoke_in_window(script, local, edition=edition)
     m = re.search(r"(\d+) passed, (\d+) failed; objects left: (\[.*?\])", out)
     fails = [ln for ln in out.splitlines() if ln.startswith("FAIL ")]
     if not m:
@@ -321,7 +332,7 @@ def st_security(a, local):
     env = dict(os.environ, SURFCORE_FUZZ_ITERS="5000")
     run([tool("cargo"), "test", "--release", "--test", "fuzz_readers"], cwd=ROOT / "surfcore", env=env)
     uvx = shutil.which("uvx") or str(Path.home() / ".local" / "bin" / "uvx.exe")
-    run([uvx, "bandit", "-q", "-r", str(ADDON)])
+    run([uvx, "bandit", "-q", "-r", str(ADDON), str(EXCHANGE)])
 
 
 def addon_files(system="windows-x64"):
@@ -330,6 +341,22 @@ def addon_files(system="windows-x64"):
     if system.startswith("windows"):                 # the helper for Alias .wire files (surfcore-wire/; needs an installed Alias)
         files.append(ADDON / "surfcore_wire.exe")
     return files
+
+
+def exchange_files(system="windows-x64"):
+    """{name in the package: file} of Surfcore Exchange."""
+    out = {f.name: f for f in sorted(EXCHANGE.glob("*.py")) + [EXCHANGE / "blender_manifest.toml", EXCHANGE / "README.md"]}
+    out.update({m + ".py": ADDON / (m + ".py") for m in SHARED})
+    out[NATIVE[system]] = ADDON / NATIVE[system]
+    if system.startswith("windows"):
+        out["surfcore_wire.exe"] = ADDON / "surfcore_wire.exe"
+    return out
+
+
+def package_files(edition, system="windows-x64"):
+    if edition == "surfcore_exchange":
+        return exchange_files(system)
+    return {f.relative_to(ADDON).as_posix(): f for f in addon_files(system)}
 
 
 def st_deploy(a, local):
@@ -358,6 +385,7 @@ def st_deploy(a, local):
 def st_smoke(a, local):
     if not a.live_smoke:
         say("  in a Blender window of its own (it closes by itself)")
+        run_smoke("test_exchange.py", local, edition="surfcore_exchange")
         run_smoke("smoke_test.py", local)
         run_smoke("smoke_test_mm.py", local)
         return
@@ -371,35 +399,37 @@ def st_smoke(a, local):
 
 
 def st_package(a, local):
-    for system in NATIVE:
-        package(system)
+    for edition in EDITIONS:
+        for system in NATIVE:
+            package(system, edition)
 
 
-def manifest_for(system):
-    """The manifest naming the one system its package is for."""
-    text = MANIFEST.read_text(encoding="utf-8")
+def manifest_for(system, manifest=MANIFEST):
+    """The manifest naming the one system its package is for (every edition has Surfcore Surfacing's version)."""
+    text = re.sub(r'^version\s*=\s*"[^"]+"', f'version = "{read_version()}"', manifest.read_text(encoding="utf-8"), count=1, flags=re.M)
     new, n = re.subn(r"^platforms = .*$", f'platforms = ["{system}"]', text, flags=re.M)
     if n != 1:
         raise Failed("blender_manifest.toml has no platforms line")
     return new.replace(NATIVE["windows-x64"], NATIVE[system]).encode("utf-8")
 
 
-def package(system):
+def package(system, edition):
     v = read_version()
-    z = ROOT / zip_name(v, system)
+    z = ROOT / zip_name(v, system, edition)
+    files = package_files(edition, system)
     strings = [s for s in (os.environ.get("USERNAME"), str(Path.home())) if s]
     with zipfile.ZipFile(z, "w", zipfile.ZIP_DEFLATED) as zf:
-        for f in addon_files(system):
-            data = f.read_bytes() if f != MANIFEST else manifest_for(system)
+        for name, f in files.items():
+            data = f.read_bytes() if f.name != MANIFEST.name else manifest_for(system, f)
             hits = find_private(data, strings)
             if hits:
                 zf.close()
                 z.unlink()
                 raise Failed(f"{f.name} contains private data ({len(hits)} string(s)); package not written")
-            zf.writestr(f.relative_to(ADDON).as_posix(), data)
+            zf.writestr(name, data)
     digest = hashlib.sha256(z.read_bytes()).hexdigest()
     (ROOT / (z.name + ".sha256")).write_text(f"{digest}  {z.name}\n", encoding="utf-8", newline="\n")
-    say(f"  {z.name} ({z.stat().st_size // 1024} KB, {len(addon_files(system))} files), sha256 {digest[:16]}...")
+    say(f"  {z.name} ({z.stat().st_size // 1024} KB, {len(files)} files), sha256 {digest[:16]}...")
 
 
 def st_drive(a, local):
@@ -408,8 +438,7 @@ def st_drive(a, local):
         raise Failed('no "drive" folder in dev/release_local.json')
     if not Path(drive).is_dir():
         raise Failed("Drive folder not reachable (Google Drive running?)")
-    for system in NATIVE:
-        z = zip_name(read_version(), system)
+    for z in all_packages(read_version()):
         for name in (z, z + ".sha256"):
             shutil.copyfile(ROOT / name, Path(drive) / name)
     say("  packages copied to the Drive folder")
@@ -466,8 +495,7 @@ def st_github(a, local):
         dst.write_bytes(data)
     readme = clone / "releases" / "README.md"
     text = before = readme.read_text(encoding="utf-8")
-    for system in NATIVE:
-        z = zip_name(v, system)
+    for z in all_packages(v):
         for name in (z, z + ".sha256"):
             if not (clone / "releases" / name).exists():
                 shutil.copyfile(ROOT / name, clone / "releases" / name)
