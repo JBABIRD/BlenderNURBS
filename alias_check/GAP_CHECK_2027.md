@@ -111,3 +111,36 @@ short teeth seen when zoomed in). In Alias' Top / Front views the labels showed:
 Guide Curve on Max gap = 1.5 / Min gap = 0.5, the same values as Surfcore's.
 Surfcore v0.411.0: options Chain Select Surfaces (on; Pick Chain's tolerances) and Guide Curve (off; the curves joined
 end to end with the same tangent) as Alias; smoke test (max 0.5 / 1.5 / not 1.5 with Surfaces off).
+
+## The rule (Alias 2027.1, 2026-12-17)
+
+Found from the numbers above, then tested on three new cases (A, B, C). It replaces "each guide point's closest points", the "inset" and the "2 %" above.
+
+1. **A section is the plane through a guide point, square to the guide there.** On each side the point is where that plane meets the side nearest to the guide point (an edge, in all cases here). Gap = distance of the two points.
+2. A section **counts** only if the plane meets both sides and **both points lie within Check Radius of the guide point** (each for itself, measured in the plane).
+3. **The sections drawn stand evenly by length over the whole guide**, both ends included: at k x length / (Samples - 1). Not over the valid part, and not by parameter. Those that do not count are left out; several separate valid parts are all checked.
+4. **Samples: 10 is the least** (2, 3 and 5 jump back to 10).
+5. **Min gap and Max gap are not taken from the sections**: Alias looks for the smallest and the largest gap along the valid parts and draws them as sections of their own (dark lines). They often stand at the border of a valid part: where the radius
+   ends or where the plane leaves a side's corner.
+
+| case above | rule: start / end | Alias |
+|---|---|---|
+| 1 | 0.5001 / 1.500 | 0.5 / 1.5 |
+| 2 | 0.5006 / 9.966 | 0.504 / 9.96 |
+| 3 | 0.5154 / 9.620 | 0.518 / 9.62 |
+| 4, radius 10 | 0.5154 / 18.89 | 0.531 / 18.9 |
+| 4, radius 20 | - / 37.78 | - / 37.7 |
+| 4, radius 500 | - / 92.08 | - / 92.1 |
+
+What is left: Alias stops a little before the border (0.036, 0.006, 0.033 mm along the guide at the starts; up to 0.1 mm at the ends), as a search in steps does. Its step is not known.
+
+New cases (mm, all z = 0; places read from screenshots at 12 px per mm, so about 0.1 mm):
+- **A**, sides x <= 100 and x >= 105, y 0 .. 100, guide straight but uneven, CVs (102.5, 10) (102.5, 14) (102.5, 30) (102.5, 90): ten sections 8.89 mm apart, the first and last on the guide's ends: by length.
+- **B**, sides x <= 100 and x >= 130, y 0 .. 100, guide (106, 10) (128, 35) (104, 60) (120, 90), radius 100, length 83.49. Samples 10: sections at length 9.4 18.7 28.0 37.2 46.5 55.9 65.1 74.4 (rule: 9.28 x k); the first (0) is missing, its plane passes
+  the plate's corner. Samples 20: 8.9 13.3 17.8 22.1 ... (rule 4.394 x k; k = 0 and 1 missing: the planes count from 5.32 on). Dark lines: one at 5.4, where the planes begin to meet both sides, and one exactly where the section is square to the
+  sides (the smallest possible gap, 30), between two samples.
+- **C**, side x <= 100, the other side with the guide's own shape 4 mm beside it, guide (104, 5) (122, 35) (122, 65) (104, 95), length 95.14, the middle up to 17.4 mm from side A. Radius 10: sections only at k = 1 and 8 (distance 9.978), radius 14.2: k = 1, 2, 7, 8
+  (9.978 and 13.777); nothing in the middle. Dark lines: radius 14.2 at t 0.772 (distance 14.2, gap 18.00) and for both radii at t 0.981 (the last plane that meets the other side's corner, gap 9.24).
+
+Not looked at: a limit set by side B's distance (it is the same in the formula), faces whose nearest point in the plane is inside the face, gaps in height, Modify Range.
+

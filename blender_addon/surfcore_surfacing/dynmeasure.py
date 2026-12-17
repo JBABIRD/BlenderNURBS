@@ -205,10 +205,11 @@ def _draw():
         blf.draw(0, t)
 
 
-def _redraw(context):
+def _redraw(context, every=False):
+    """The 3D views drawn again; every: all areas, also the options window."""
     for w in context.window_manager.windows:
         for ar in w.screen.areas:
-            if ar.type == 'VIEW_3D':
+            if every or ar.type == 'VIEW_3D':
                 ar.tag_redraw()
 
 
@@ -314,7 +315,7 @@ class SURFCORE_OT_dynamic_measurement(bpy.types.Operator):
         if event.type == 'G' and event.value == 'PRESS' and not (event.ctrl or event.alt or event.shift):
             context.scene.surfcore_measure_geometry = not context.scene.surfcore_measure_geometry
             _prompt(context)
-            _redraw(context)
+            _redraw(context, every=True)
             return {'RUNNING_MODAL'}
         buttons = ('LEFTMOUSE',) if _state["cross"] is None else ('LEFTMOUSE', 'MIDDLEMOUSE', 'RIGHTMOUSE')
         if event.type in buttons and not (event.ctrl or event.alt or event.shift):

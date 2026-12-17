@@ -424,3 +424,51 @@ Five more chains: a section that is not symmetric, one of two spans, three path 
 - Rebuild on: the same surfaces as off.
 Largest difference from Alias: 0.0005 mm, 0.0013 (two spans), 0.0011 (degree 5), 0.0103 beside a joint between two others (the rows move by up to 2.4 mm
 there), 0.0004 on curves_9. Still open: 0.7388 for cubic paths (least squares over 6 steps would be 0.7533; for degree 5 the plain least squares fits).
+
+## How near a profile set must be to the path's end (Alias 2027.1, 2026-12-17)
+
+Straight one-span paths, set A (a line, 90 mm) at the start, set B (bowed, 60 mm high) a distance d before the end; Natural, Radial, Global, Short edge tolerance 0.01. Height of the second CV in the four rows along the path:
+
+| path (mm) | knots | d (mm) | rows | surface ends | B is |
+|---|---|---|---|---|---|
+| 600 | 0 1 | 0.1 | 0 20 40 60 | 0.1 early | at the end |
+| 600 | 0 1 | 0.107 | 0 40.003567 60.003567 60 | path's end | inside |
+| 600 | 0 1 | 0.115 | 0 40.003834 60.003834 60 | path's end | inside |
+| 600 | 0 1 | 0.125 | 0 40.004168 60.004168 60 | path's end | inside |
+| 600 | 0 1 | 0.15 | 0 40.005001 60.005001 60 | path's end | inside |
+| 600 | 0 1 | 0.2 | 0 40.006669 60.006669 60 | path's end | inside |
+| 600 | 0 1 | 0.3 | 0 40.010005 60.010005 60 | path's end | inside |
+| 600 | 0 1 | 0.5 | 0 40.016681 60.016681 60 | path's end | inside |
+| 600 | 0 1 | 1 | 0 40.033389 60.033389 60 | path's end | inside |
+| 600 | 0 10 | 0.05 | 0 20 40 60 | 0.05 early | at the end |
+| 600 | 0 10 | 0.115 | 0 40.003834 60.003834 60 | path's end | inside |
+| 60 | 0 1 | 0.0115 | 0 20 40 60 | 0.0115 early | at the end |
+| 60 | 0 1 | 0.025 | 0 20 40 60 | 0.025 early | at the end |
+| 60 | 0 1 | 0.05 | 0 20 40 60 | 0.05 early | at the end |
+| 60 | 0 1 | 0.1 | 0 40.033389 60.033389 60 | path's end | inside |
+
+- The limit is a length, **0.1 mm** (between 0.1 and 0.107 on 600 mm, between 0.05 and 0.1 on 60 mm). It is not a part of the path (60 mm: d / L = 0.00083 at the end; 600 mm: 0.00018 inside) nor of the parameter (knots 0 10 the same).
+  Exactly 0.1 fell on either side in the two paths, presumably by rounding.
+- Inside: the path's end counts as a third set (B once more): the quadratic through A (0), B (1 - d / L) and B (1).
+- At the end: two sets, straight between them, and the surface **stops at the set**, it is not carried to the path's end.
+- Surfcore's 0.01 mm is too small: a set 0.05 mm before the end gives a surface up to 20 mm away from Alias'.
+- Not looked at: whether the 0.1 mm hangs on an option or a construction tolerance; chains.
+
+**At the path's start, and on curved paths: the same 0.1 mm** (07:50, six more). Set A (the line) near the start or set B near the end, square to the path, distance along the path; height of the second CV in the four rows:
+
+| path | set | d (mm) | heights | surface | it is |
+|---|---|---|---|---|---|
+| straight, 600 | A at the start | 0.05 | 0 20 40 60 | starts at x 0.05 | at the start |
+| straight, 600 | A at the start | 0.115 | 0 -0.003834 19.996166 60 | from the path's start | inside |
+| C1 | B at the end | 0.09 | 0 20 40 60 | stops at the set (599.913794, 350.025856) | at the end |
+| C1 | B at the end | 0.115 | 0 40.003672 60.003672 60 | to the path's end | inside |
+| C2 | A at the start | 0.09 | 0 20 40 60 | starts at the set (0.078073, -49.955231) | at the start |
+| C2 | A at the start | 0.115 | 0 -0.037732 19.962268 60 | from the path's start | inside |
+
+C1 = (0, 0) (100, 60) (400, 60) (600, 0), C2 = (0, 0) (17, 10) (400, 60) (600, 0) (it starts slowly: 0.09 mm is t 0.00148), cubic, one span, moved up by 350, 550, -50, 150 mm. Inside at the start: A counts once more at the start, the quadratic through
+A (0), A (t) and B (1), t = the set's parameter on the path (C2: 0.001883 gives -0.0377, as Alias). At the start / end the surface begins or stops at the set's point, but its
+edge on the path is **not** the path's CVs cut there (that would be exact): C1 (0, 350) (99.971708, 409.991610) (399.936951, 409.998311) (599.913794, 350.025856), cut exactly (99.985633, 409.991380) (399.913804, 409.999999) between the same ends;
+C2 (0.078073, -49.955231) (17.072104, -40.027378) (400.024506, 10.009013) (600, -50), cut exactly (18.135961, -39.851892) (400.296701, 9.910990). Alias' edge lies up to 0.0009 mm (C1) and 0.0143 mm (C2) off the path; how: next paragraph.
+
+**How the edge gets its CVs** (found offline from the two curved cases): the path is not cut. The set is taken at the path's end but keeps its place in the path's frame there (up to 0.1 mm back along the tangent), and this offset is
+interpolated along the path like the profile's CVs (two sets, Global: in full at the set, nothing at the other one), then the usual fit (6 even steps, end sections weighted 10). Both edges come out within 0.0000005 mm (5 or 7 steps: 0.0001 to 0.0025 off).

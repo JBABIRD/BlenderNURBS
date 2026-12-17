@@ -418,78 +418,49 @@ def displacement_spec(mat):
     return sample, mid, scale
 
 
-def displaced_grid(ob, spec, n):
-    """The surface tessellated n x n (cage space) and each point moved along the normal by (height - midlevel) x scale;
-    returns (undisplaced points (n+1)^2 x 3, displaced points, normalised (s, t))."""
-    from . import sc, surface_tuple
+def displacement_to_mesh(ob, spec, detail=40, tol=5e-4):
+    """Displacement Map to Mesh for one surface: its cells by Alias' rule (`meshtess.displacement_cells`; the map plays no part in
+    it), joined by triangles, each vertex moved along the normal by (height - Midlevel) x Scale, as Blender's Displacement node does.
+    Trimmed surfaces keep the cells whose centres lie in the trimmed region. Returns (mesh object, its distance from the displaced
+    surface)."""
+    from . import master_trim_loops, meshcore, meshtess as mt, sc, surface_tuple
     sample, mid, scale = spec
-    S = surface_tuple(ob)
-    P, N = sc.tessellate(S, n, n)
-    P, N = np.array(P), np.array(N)
-    N /= np.maximum(np.linalg.norm(N, axis=1), 1e-30)[:, None]
-    r = n + 1
-    st = np.array([(i / n, j / n) for i in range(r) for j in range(r)])
-    return P, P + N * ((sample(st) - mid) * scale)[:, None], st
-
-
-def _grid_error(Pn, P2n, n):
-    """How far the n-grid's quads are from the 2n-grid's points between them (edge midpoints and centres)."""
-    A = Pn.reshape(n + 1, n + 1, 3)
-    B = P2n.reshape(2 * n + 1, 2 * n + 1, 3)
-    e = np.linalg.norm(B[1::2, ::2] - (A[:-1] + A[1:]) / 2, axis=2).max()
-    e = max(e, np.linalg.norm(B[::2, 1::2] - (A[:, :-1] + A[:, 1:]) / 2, axis=2).max())
-    c = (A[:-1, :-1] + A[1:, :-1] + A[:-1, 1:] + A[1:, 1:]) / 4
-    return max(e, np.linalg.norm(B[1::2, 1::2] - c, axis=2).max())
-
-
-def displacement_to_mesh(ob, spec, detail=40, tol=5e-4, most=1280):
-    """Displacement Map to Mesh for one surface, as Alias' help page: the surface's tessellation, at least Displacement
-    Detail quads across each direction and doubled while it is more than Tolerance from the surface *before* the
-    displacement, then moved by the map. Trimmed surfaces keep the quads whose centres lie in the trimmed region.
-    Returns (mesh object, quads across, distance of the mesh from the displaced surface)."""
-    from . import master_trim_loops
-    n = max(1, int(detail))
-    P0, P, st = displaced_grid(ob, spec, n)
-    while True:
-        Q0, Q, st2 = displaced_grid(ob, spec, 2 * n)
-        err = _grid_error(P, Q, n)
-        if _grid_error(P0, Q0, n) <= tol or 2 * n > most:
-            break
-        n, P0, P, st = 2 * n, Q0, Q, st2
-    r = n + 1
-    faces = [(i * r + j, (i + 1) * r + j, (i + 1) * r + j + 1, i * r + j + 1) for i in range(n) for j in range(n)]
+    S, W = surface_tuple(ob), surface_tuple(ob, True)
+    evaluate = mt.evaluator(W)                       # lengths are the world's, the mesh is made in the surface's own space
+    c = mt.displacement_cells(W, evaluate, tol, detail)
+    _P, T, st = mt.triangles(evaluate, c, tol)
+    lo = np.array([c[:, 0].min(), c[:, 2].min()])
+    size = np.array([c[:, 1].max(), c[:, 3].max()]) - lo
     loops = master_trim_loops(ob)
     if loops:
-        from . import surface_tuple
-        S = surface_tuple(ob)
-        du, dv, ku, kv = S[0], S[1], S[2], S[3]
-        u0, u1, v0, v1 = ku[du], ku[len(ku) - du - 1], kv[dv], kv[len(kv) - dv - 1]
-        C = np.array([((i + 0.5) / n, (j + 0.5) / n) for i in range(n) for j in range(n)])
-        C = np.column_stack([u0 + (u1 - u0) * C[:, 0], v0 + (v1 - v0) * C[:, 1]])
+        C = np.column_stack([c[:, :2].mean(axis=1), c[:, 2:].mean(axis=1)])
         inside = np.zeros(len(C), dtype=int)
         for lp in loops:
             inside += _in_polygon(C, np.asarray(lp[:-1], dtype=np.float64)).astype(int)
-        faces = [f for f, k in zip(faces, inside) if k % 2 == 1]
+        T = T[inside[mt.cell_of(c, st[T].mean(axis=1) * size + lo)] % 2 == 1]
+        used, T = np.unique(T, return_inverse=True)
+        st, T = st[used], T.reshape(-1, 3)
+
+    def moved(st):
+        P, N = (np.asarray(x, float).reshape(-1, 3) for x in sc.surface_eval(S, list(map(tuple, (st * size + lo).tolist()))))
+        N /= np.maximum(np.linalg.norm(N, axis=1), 1e-30)[:, None]
+        return P + N * ((sample(st) - mid) * scale)[:, None]
+    P = moved(st)
+    err = 0.0
+    for corners in ((0, 1), (1, 2), (2, 0), (0, 1, 2)) if len(T) else ():
+        i = T[::len(T) // 100000 + 1, list(corners)]  # (a large mesh: some of them)
+        err = max(err, float(np.linalg.norm(moved(st[i].mean(axis=1)) - P[i].mean(axis=1), axis=1).max()))
     me = bpy.data.meshes.new(ob.name + " displaced")
-    me.from_pydata([tuple(p) for p in P], [], faces)
+    meshcore.fill_mesh(me, P, T, True)
     uv = me.uv_layers.new(name="UVMap")              # the texture's coordinates: the surface's normalised parameters
     vi = np.empty(len(me.loops), dtype=np.int32)
     me.loops.foreach_get("vertex_index", vi)
     uv.data.foreach_set("uv", st[vi].astype(np.float32).ravel())
-    used = {v for f in faces for v in f}
-    if len(used) < len(P):                          # drop the trimmed-away points
-        import bmesh as _bm
-        bm = _bm.new()
-        bm.from_mesh(me)
-        _bm.ops.delete(bm, geom=[v for v in bm.verts if not v.link_faces], context='VERTS')
-        bm.to_mesh(me)
-        bm.free()
-    me.shade_smooth()
     res = bpy.data.objects.new(ob.name + " displaced", me)
     res.matrix_world = ob.matrix_world.copy()
-    for c in ob.users_collection:
-        c.objects.link(res)
-    return res, n, err
+    for c_ in ob.users_collection:
+        c_.objects.link(res)
+    return res, err
 
 
 class SURFCORE_OT_disp_map_to_mesh(bpy.types.Operator):
@@ -499,8 +470,9 @@ class SURFCORE_OT_disp_map_to_mesh(bpy.types.Operator):
     bl_label = "Displacement Map to Mesh"
     bl_options = {'REGISTER', 'UNDO'}
     detail: IntProperty(name="Displacement Detail", default=40, min=1, max=1000, soft_min=10, soft_max=512,
-                        description="Quads across each direction (Alias: 40); more show finer detail of the map")
-    tolerance: FloatProperty(name="Tolerance", default=0.0005, min=0.0, unit='LENGTH', precision=5,
+                        description="No side of a triangle's cell is longer than the surface's longest side divided by this (Alias: 40); "
+                                    "more show finer detail of the map")
+    tolerance: FloatProperty(name="Mesh Tolerance", default=0.0005, min=0.0, unit='LENGTH', precision=5,
                              description="How far the tessellation may be from the surface before the displacement "
                                          "(Alias' Mesh Tolerance, 0.5 mm)")
 
@@ -520,21 +492,20 @@ class SURFCORE_OT_disp_map_to_mesh(bpy.types.Operator):
             if isinstance(spec, str):
                 skipped.append(f"{o.name}: {spec}")
                 continue
-            res, n, err = displacement_to_mesh(o, spec, self.detail, self.tolerance)
-            made.append((res, n, err))
+            made.append(displacement_to_mesh(o, spec, self.detail, self.tolerance))
         if not made:
             self.report({'WARNING'}, "Displacement Map to Mesh: nothing made (" + "; ".join(skipped) + ")")
             return {'CANCELLED'}
         for o in context.selected_objects:
             o.select_set(False)
-        for res, _, _ in made:
+        for res, _ in made:
             res.select_set(True)
         context.view_layer.objects.active = made[-1][0]
         from . import remember_selection
         remember_selection(context.view_layer)
         from . import mm_per_unit
         k = 1.0 / mm_per_unit(context.scene)
-        msg = ", ".join(f"{r.name}: {n} x {n} quads, {e / k:.3f} mm" for r, n, e in made)
+        msg = ", ".join(f"{r.name}: {len(r.data.polygons)} triangles, {e / k:.3f} mm" for r, e in made)
         if skipped:
             msg += " (skipped " + "; ".join(skipped) + ")"
         self.report({'INFO'}, "Displacement Map to Mesh: " + msg)

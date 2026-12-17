@@ -868,6 +868,38 @@ def _draw_snap_mark(region, rv3d):
     gpu.state.blend_set('NONE')
 
 
+def _nearest_seen(crv, p, n, region, rv3d, m):
+    """The place on the curve nearest the mouse m on screen, from the place p found on its display of n points. (On the display alone
+    it was several mm along the curve off, and jumped from point to point, with the mouse far from the curve.)"""
+    sc = _core()[0]
+    u = sc.curve_closest(crv, tuple(p))[0]
+    a, b = float(crv[1][crv[0]]), float(crv[1][-crv[0] - 1])
+
+    def far(t):
+        s = _region_point(region, rv3d, sc.curve_eval(crv, t, 0)[0])
+        return math.inf if s is None else (s - m).length
+
+    def rising(t):
+        """> 0: the distance grows with t there (sharp, where the distance itself hardly changes near its least value)."""
+        c, v = (Vector(x) for x in sc.curve_eval(crv, t, 1)[:2])
+        s = [_region_point(region, rv3d, x) for x in (c, c - v * (1e-3 * (b - a)), c + v * (1e-3 * (b - a)))]
+        return None if None in s else (s[0] - m).dot(s[2] - s[1])
+    h, best = 2.0 * (b - a) / max(n - 1, 1), float(u)
+    d = far(best)
+    while h > 1e-4 * (b - a):                          # steps to the better side, halved when neither is better
+        t = min((max(a, best - h), min(b, best + h)), key=far)
+        if far(t) < d:
+            best, d = t, far(t)
+        else:
+            h /= 2.0
+    lo, hi = max(a, best - 2.0 * h), min(b, best + 2.0 * h)
+    if (rising(lo) or 0.0) < 0.0 < (rising(hi) or 0.0):
+        for _ in range(30):
+            best = (lo + hi) / 2.0
+            lo, hi = (lo, best) if (rising(best) or 0.0) > 0.0 else (best, hi)
+    return sc.curve_eval(crv, best, 0)[0]
+
+
 def _snap(context, region, rv3d, mouse, alt, ctrl, exclude, spacing, lock):
     m = Vector(mouse)
     if ctrl and not alt:
@@ -893,16 +925,15 @@ def _snap(context, region, rv3d, mouse, alt, ctrl, exclude, spacing, lock):
             d = np.where(np.isfinite(d), d, np.inf)
             i = int(np.argmin(d))
             if d[i] < (1e30 if "name" in lock else CURVE_PRESS_PX):
-                owner, _poly, at = lines[own[i]]
-                best = (owner, along(i, f[i]))
+                owner, poly, at = lines[own[i]]
+                best = (owner, along(i, f[i]), len(poly))
         if "name" not in lock:
             lock["name"] = at                          # None: pressed beside every curve, no curve snap in this drag
         if best is not None:
-            owner, p = best
+            owner, p, n = best
             if owner is not None:                      # exact point on the curve, not on the polyline
                 try:
-                    _u, q = _core()[0].curve_closest(curve_tuple(owner, world=True), tuple(p))
-                    p = q
+                    p = _nearest_seen(curve_tuple(owner, world=True), p, n, region, rv3d, m)
                 except ValueError:
                     pass
             return _f3(p), "curve"

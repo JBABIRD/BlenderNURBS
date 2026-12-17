@@ -127,4 +127,17 @@ and 0 1 2, degree 2 on 0 2 3 5, degree 4 on 0 1 3: all 28 within 7e-9 mm. So sev
   The rule: a span beside the moved point keeps the directions of its end tangents from the old CVs, each inner CV a third of the new chord from its end; its knot step is the chord in cm, the other spans keep theirs.
   Both curves within 1e-6 mm (built: `editpoints._corners`; only single spans between corners were recorded).
 - Degree 5 with a double inner knot: the CVs do not change at all, only the knots (the edit points do not move).
-- Rational cubic on 0 1 2 3 (weights 1 2 1 0.5 1 1): the weights change too (1 2 0.5333 1.1333 1 1). Rule not looked for.
+- Rational curves: see the next section.
+
+## Rational curves: the rule (2026-12-17)
+`edit_point_rational_2027.json`, 7 curves (weights 0.5 to 2; knots 0 1 2 3, 0 1 2 4, 0 1 2), `move_rational` in edit_point_rule.py: all CVs within 2e-8 mm, weights within 1e-12 (run the file). Fitted on mkSrx, mkIrx, rE3 and rE4;
+rE1, rE2 and rE5 were computed by the rule as it stood and fitted at once (only the end CVs' weights had to be added).
+- **Cubic**: the ordinary rule (tangents along the circle, chords to the neighbour as the old curve gives it, here the rational curve), then the interpolation in homogeneous coordinates: every edit point with **weight 1**, the second and the last but
+  one CV keep their weights. The weights of the CVs between follow from that (they change). The end CVs keep their own weights although the interpolation took them as 1.
+- **Degree 5, both end weights 1**: all weights stay; first and second derivatives at the ends of the ordinary edit point curve through the moved points, as true derivatives of the rational curve.
+- **Degree 5, end weights 2 and 0.7** (one curve): Alias drops all weights (all 1) and treats the CVs as a plain curve, so the curve changes everywhere. What decides (either end, both) was not looked at.
+Not recorded: other degrees, closed rational curves.
+
+Surfcore (editpoints.py, `move_edit_points`): this rule, the seven curves within 1e-8 mm. Degrees 2, 4, 6 and 7 go the way of degree 5 with the weights kept, circles and closed curves change least
+(both not recorded). It does not reach the tool yet: Surfcore's curve objects are never rational (a rational curve is stored as a plain one with more spans, within 1e-6 of its size), so an imported
+rational curve has other edit points than in Alias.

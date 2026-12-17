@@ -892,6 +892,7 @@ class TabSettings(_Tab):
         col = self.layout.column(align=True)
         col.label(text="Mouse Button Mapping (Shift+Alt + mouse)")
         col.row(align=True).prop(p, "navigate", expand=True)
+        col.prop(p, "dolly")
         col = self.layout.column(align=True)
         col.label(text="Tolerances")
         col.prop(sc_, "surfcore_tol_position")

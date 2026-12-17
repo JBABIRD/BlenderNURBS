@@ -60,6 +60,7 @@ from . import zebra as zebra_shade
 from . import accelsurf, ballcorner, blendedit, cornerblend, cos, curveedit, diagnose, edges, editpoints, evaluate, fflange, fourpoint, handles, keypoints, measure, meshfit, meshtools, palette, panelgap, place, profileblend, prompts, shellbool, sketch, stitchseam, filletradius, profileman, varoffman, twistman, latticerig, conformrig, surfedit, symfillet, transformcv, trimtool, tuboffset, units
 from . import objoffset
 from . import symmodel, wrapcv
+from . import planeman
 from . import vecman
 
 
@@ -1296,7 +1297,7 @@ def names_in_use():
     """Every name in the links and history specs of the file (one pass over the objects): a surface or curve whose name
     is not among them has nothing that follows it. Without it each changed object searched the whole file six times:
     an undo, which marks every object as changed, took 66 s with 3600 surfaces."""
-    keys = (LINK_KEY, SBLEND_KEY, CORNER_KEY, BLEND_KEY, surftools.BUILD_KEY, "sc_trim_history", "sc_stitch", "sc_cos")
+    keys = (LINK_KEY, SBLEND_KEY, CORNER_KEY, BLEND_KEY, surftools.BUILD_KEY, "sc_trim_history", "sc_stitch", "sc_cos", planeman.ON_CURVE)
     names = set()
     for o in bpy.data.objects:
         for key in keys:
@@ -1786,6 +1787,10 @@ def on_depsgraph_update(scene, depsgraph):
             print(f"surfcore: history of {names} failed: {e!r}")
         # (a rebuild can make its results anew, e.g. the pieces of a seam: those that changed as well are gone)
         changed, curves = [o for o in changed if _alive(o)], [c for c in curves if _alive(c)]
+        try:                                  # construction planes whose centre lies on a curve go with it
+            planeman.follow([c.name for c in curves if c.name in used])
+        except Exception as e:
+            print(f"surfcore: planes on curves failed: {e!r}")
     if changed:
         importing.invalidate_contacts()
         visualclip.invalidate()
@@ -2519,6 +2524,13 @@ class SURFCORE_AP_prefs(bpy.types.AddonPreferences):
                ("TUMBLE_ZOOM", "Tumble/Zoom", "Alias' Mouse Button Mapping Tumble/Zoom: Shift+Alt+left turns about "
                 "world Z (the up axis stays up), Shift+Alt+right dollies both ways")],
         description="Mouse Button Mapping (Alias' Preferences > Navigation): what Shift+Alt+left and +right do")
+    dolly: bpy.props.EnumProperty(
+        name="Dolly and Track", default="ALIAS",
+        items=[("ALIAS", "Alias", "As Alias: equal steps however near the model is, by the distance at the last Look At (dolly: 0.4 % of "
+                "it for each pixel, the view can go through the model; track: 1.5 times it over the whole view)"),
+               ("SLOWING", "Slower near the model", "Not as Alias: the nearer the point looked at, the smaller the steps; the dolly never "
+                "gets past that point, the track keeps that point's depth under the cursor")],
+        description="How Shift+Alt+right (dolly) and Shift+Alt+middle (track) move the view")
     palette_columns: bpy.props.IntProperty(
         name="Palette columns", default=2, min=1, max=4,
         description="Tool buttons per row in the Surfacing palette (1 shows the full names)")
@@ -2532,6 +2544,7 @@ class SURFCORE_AP_prefs(bpy.types.AddonPreferences):
         self.layout.prop(self, "float_options")
         self.layout.prop(self, "palette_columns")
         self.layout.prop(self, "navigate")
+        self.layout.prop(self, "dolly")
         self.layout.operator("surfcore.mm_reload")
         mmedit.draw_editor(self.layout, context)
 

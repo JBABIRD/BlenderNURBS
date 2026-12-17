@@ -36,6 +36,18 @@ def layer_of_context(context):
     return coll
 
 
+def layers_of_context(context):
+    """The layers Symmetry works on: the picked ones (layers.selected_layers; folders: the layers in them), as Alias; with
+    none picked the one of layer_of_context."""
+    from .layers import is_folder, selected_layers
+    out = []
+    for c in selected_layers(context):
+        for x in [x for x in c.children_recursive if not is_folder(x)] if is_folder(c) else [c]:
+            if x != context.scene.collection and x not in out:
+                out.append(x)
+    return out or [layer_of_context(context)]
+
+
 def holder_of(scene):
     """The scene's collection of symmetry pictures (the layers' halves, symmdisp.py's pictures), or None."""
     return next((c for c in scene.collection.children if c.name.startswith(HOLDER)), None)
@@ -140,27 +152,25 @@ def on_suspend(self, context):
 
 class SURFCORE_OT_layer_symmetry(bpy.types.Operator):
     """Layer Symmetry On / Off (Alias: Layers > Symmetry): the automatic display of the symmetrical halves of the
-    layer's objects (the layer: the Outliner's collection, else the active object's)"""
+    layer's objects (the picked layers; with none picked the active object's)"""
     bl_idname = "surfcore.layer_symmetry"
     bl_label = "Layer Symmetry"
     bl_options = {'REGISTER', 'UNDO'}
     on: BoolProperty(name="On", default=True)
 
     def execute(self, context):
-        coll = layer_of_context(context)
-        if coll is None:
-            self.report({'INFO'}, "Layer Symmetry: pick an object of the layer, or a collection in the Outliner")
+        cols = layers_of_context(context)
+        try:
+            for coll in cols:
+                if self.on:
+                    symmetry_on(context.scene, coll)
+                else:
+                    symmetry_off(coll)
+        except ValueError as e:
+            self.report({'WARNING'}, f"Layer Symmetry: {e}")
             return {'CANCELLED'}
-        if self.on:
-            try:
-                symmetry_on(context.scene, coll)
-            except ValueError as e:
-                self.report({'WARNING'}, f"Layer Symmetry: {e}")
-                return {'CANCELLED'}
-            self.report({'INFO'}, f"Layer Symmetry on: {coll.name}, across the {coll[SYMM_KEY]} = 0 plane")
-        else:
-            symmetry_off(coll)
-            self.report({'INFO'}, f"Layer Symmetry off: {coll.name}")
+        self.report({'INFO'}, "Layer Symmetry " + (", ".join(f"on: {c.name}, across the {c[SYMM_KEY]} = 0 plane" for c in cols)
+                                                   if self.on else "off: " + ", ".join(c.name for c in cols)))
         return {'FINISHED'}
 
 
@@ -173,17 +183,15 @@ class SURFCORE_OT_layer_symmetry_plane(bpy.types.Operator):
     plane: EnumProperty(name="Plane", items=PLANES, default="Y")
 
     def invoke(self, context, event):
-        coll = layer_of_context(context)
-        if coll is not None and SYMM_KEY in coll and not self.properties.is_property_set("plane"):
+        coll = layers_of_context(context)[0]
+        if SYMM_KEY in coll and not self.properties.is_property_set("plane"):
             self.plane = coll[SYMM_KEY]
         return self.execute(context)
 
     def execute(self, context):
-        coll = layer_of_context(context)
-        if coll is None:
-            return {'CANCELLED'}
         try:
-            symmetry_on(context.scene, coll, self.plane)
+            for coll in layers_of_context(context):
+                symmetry_on(context.scene, coll, self.plane)
         except ValueError as e:
             self.report({'WARNING'}, f"Set Symmetry Plane: {e}")
             return {'CANCELLED'}
@@ -198,14 +206,18 @@ class SURFCORE_OT_layer_symmetry_create(bpy.types.Operator):
     bl_options = {'REGISTER', 'UNDO'}
 
     def execute(self, context):
-        coll = layer_of_context(context)
-        if not is_symmetric(coll):
+        cols = [c for c in layers_of_context(context) if is_symmetric(c)]
+        if not cols:
             self.report({'INFO'}, "Create Symmetric Geometry: the layer has no symmetry (Layer Symmetry On first)")
             return {'CANCELLED'}
-        made, skipped = create_geometry(context, coll)
+        made, skipped = [], 0
+        for coll in cols:
+            m, n = create_geometry(context, coll)
+            made, skipped = made + m, skipped + n
         from .surfedit import _select
         _select(context, made)
-        self.report({'INFO'}, f"Create Symmetric Geometry: {len(made)} object(s) on {coll.name}"
+        self.report({'INFO'}, f"Create Symmetric Geometry: {len(made)} object(s) on "
+                              + ", ".join(c.name for c in cols)
                               + (f", {skipped} other object(s) left" if skipped else "") + "; symmetry off")
         return {'FINISHED'}
 
@@ -213,10 +225,11 @@ class SURFCORE_OT_layer_symmetry_create(bpy.types.Operator):
 def draw_box(layout, context):
     """The Layer Symmetry box (palette Object Edit)."""
     sc_ = context.scene
-    coll = layer_of_context(context)
+    cols = layers_of_context(context)
+    coll = cols[0]
     box = layout.box()
     col = box.column(align=True)
-    col.label(text=f"Layer Symmetry: {coll.name if coll else '-'}"
+    col.label(text=f"Layer Symmetry: {coll.name}" + (f" and {len(cols) - 1} more" if len(cols) > 1 else "")
                    + (f" ({coll[SYMM_KEY]} = 0)" if is_symmetric(coll) else ""))
     row = col.row(align=True)
     row.operator("surfcore.layer_symmetry", text="On").on = True

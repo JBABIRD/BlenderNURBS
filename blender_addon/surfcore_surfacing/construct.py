@@ -314,7 +314,9 @@ class SURFCORE_OT_construct_type(bpy.types.Operator):
         mod = planeman.modified(context) if self.kind == "PLANE" else None
         try:
             if mod is not None:                       # Alias: "Modify plane or move point": the centre goes there
-                mod.matrix_world.translation = _parse_point(self.text, mod.matrix_world.translation)
+                p = _parse_point(self.text, mod.matrix_world.translation)
+                planeman.unbind(mod)
+                mod.matrix_world.translation = p
                 return {'FINISHED'}
             p = _parse_point(self.text, last_point(context))
             ob = add_point(context, self.kind, p, getattr(self, "_rv3d", None) or context.region_data)
@@ -338,6 +340,10 @@ def prompt_line(context, kind):
         return vecman.prompt_line(context) or "Vector: set the origin: pick a point or enter its position (x y z)"
     from . import planeman
     if planeman.modified(context) is not None:
+        on = planeman.on_curve(planeman.modified(context))
+        if on is not None:
+            return (f"Modify plane or move point: the centre lies on {on['curve']}: a drag slides it along the curve, Alt or a typed "
+                    "position frees it; Enter: next plane")
         return ("Modify plane or move point: drag a circle (turn), square (stretch), arrow or the centre (move); click "
                 "an axis' icon: that axis the normal; Enter: next plane")
     mode = context.scene.surfcore_plane_mode

@@ -217,14 +217,11 @@ The point method (points clicked along the edge, "feature curve approximation" a
    between the edges' middles, not checked for skew ones). The new vertices lie evenly on the two straight lines between the edges' ends (z linear too, no curvature from around). Two triangles per row. It becomes part of the mesh, vertices shared.
    Surfcore (since 2026-12-17) builds the same: the recorded 8 and 2 triangles, vertices within 0.002 mm. The diagonals: in every row from the start of one edge to the start of the
    other, both taken in the new triangles' direction; so the order of the clicks does not matter.
-   SUBSET, looked at offline: the 141 triangles are exactly those whose THREE vertex normals lie within 10 degrees of the interpolated normal at (19, 8), connected; no other rule tried (face
-   normal, mean, two or any vertex normals) gives all of them from any reference direction. But the click was noted at (20, 10), and from there this rule gives 114 triangles (27 wrong) while the
-   face-normal rule gives 136 (5 missing). So either the click or the rule is not right: **not settled**, Surfcore keeps the face normals. Request mesh_11.
+   SUBSET: settled by the third recording, below.
 3. MESH PATCH is another tool than we assume: **not "click the hole"**. Click the mesh, then "Place or move first profile end point", "... second profile end point": a green profile line across the hole; then the two end points of a second profile; then
    a rail with 5 points appears between the two profiles' middles, prompt "Move points or press Build"; all points can be dragged. Buttons Patch View, Build, Stitch. Window "Mesh Patch Control": Max edge length 10 (as it stood, default not
    known), Stitch tolerance 0.5. **Build did nothing** in three tries (profiles at x 28 and 47, y 15 to 37.5, round the hole; no message), so there are no patch vertices. Cause unknown.
-4. MESH POSITIONING: "Select a mesh to transform.", then Pick Destination ("Select destination mesh(es) and/or surface(s) ..."), Go; then the mode buttons Feature Points (click corresponding points on the mesh, then on the destination), Match Region (the
-   default), Select Region, Add Pivot Constraints, Go, Clear Input. Window: Deviation Average / Standard Deviation / Maximum, Transform Mode "Translate and rotate", Show Deviation Map off, Acceptable Distance 1.0; Advanced: Sample Density Automatic,
+4. MESH POSITIONING: "Select a mesh to transform.", then Pick Destination ("Select destination mesh(es) and/or surface(s) ..."), Go; then the mode buttons Feature Points (click corresponding points on the mesh, then on the destination), Match Region, Select Region, Add Pivot Constraints, Go, Clear Input. Window: Deviation Average / Standard Deviation / Maximum, Transform Mode "Translate and rotate", Show Deviation Map off, Acceptable Distance 1.0; Advanced: Sample Density Automatic,
    Percentage of Vertices 1.0, Increase Overlap by Sliding Low, Consider Local Features Medium; Go, Undo All.
    One Go: the scan gets a transform on its node (vertices unchanged): turned -1.639, 1.026, -0.194 degrees, moved (-0.051, 0.148, 0.568) mm. Distance to the sheet: rms 0.915 -> **0.220 mm**, largest 1.72 -> 0.54. So one Go is far from the end
    (an exact fit exists: 0); it stays 1.6 mm off along the sheet. The deviation fields stayed 0 with the map off. More Go's not recorded.
@@ -233,3 +230,66 @@ The point method (points clicked along the edge, "feature curve approximation" a
   seems, because the average deviation was below the Acceptable Distance (1.0): read from one recording, the second Go and other distances were not recorded.
   Surfcore: Fit > Closest points (default) does this, Tangent planes is its own way (0.015 mm rms left on this scan in two steps, Alias' Go 0.22).
 - PATCH: nothing to compare (Alias built nothing). Surfcore fills whole holes; the two defaults (10 and 0.5 mm) are the window's values.
+
+## Mesh Subset's rule, Mesh Positioning (third recording, 2026-12-17)
+(Alias 2027.1, 2026-12-17 07:15) Data: mesh_subset2_2027.json (triangles as indices into the sheet, see there).
+1. MESH SUBSET, Normal Angle: **rule found, exact for all three recordings.** Place hit: x 34.14, y 20.94 mm (47 px per mm, checked against drawn vertices within 0.06 mm), the middle of triangle 506 (cell 13, 8, lower half). Not (34.2, 21.6):
+   that lies on the cell's diagonal.
+   - start: the clicked triangle; reference: its own **face normal** (no vertex normals anywhere);
+   - grow over shared **vertices** (not only edges) to every triangle whose face normal is within Max angle of the reference;
+   - then **add every triangle whose three corners all belong to triangles taken** (once, whatever its normal; up to 12.6 degrees at Max angle 10).
+   10 degrees: 213 + 13 = 226 of 226. 5 degrees: 38 + 5 = 43, computed BEFORE the click, the same 43 triangles. mesh_10's click at (20, 10) lay on a corner of four cells: with triangle 316 (cell 8, 5, lower half) as start 141 of 141
+   (257 and 313 give the same set).
+   **Grow Once**: all triangles touching a vertex of the selection: 43 -> 99, exact.
+2. Box, 4 x 4 cells per side, Max angle 3, click in a cell at the edge: the whole side (32 triangles), nothing round the edge. The default of Max angle is 3.
+3. MESH POSITIONING (same JSON, "positioning"): the first Go repeats mesh_10's matrix in every digit. Every further Go moves on from there. Distance scan to sheet, mm (all 1271 vertices):
+   | | mean | rms | largest |
+   |---|---|---|---|
+   | start | 0.813 | 0.917 | 1.72 |
+   | Go 1 (1.0) | 0.174 | 0.215 | 0.53 |
+   | Go 2 | 0.165 | 0.213 | 0.61 |
+   | Go 3 | 0.162 | 0.220 | 0.68 |
+   | one Go with Acceptable Distance 0.1 | 0.160 | 0.227 | 0.72 |
+   So Acceptable Distance tells one Go when it may stop: with 0.1 one Go goes further than three with 1.0.
+   Go 1 is one closest-point step with equal weights (within 0.011 mm). **The later steps are not**: the mean falls while rms and largest rise, so far points count less. Nearest of what I tried (one step from Alias' own last position; the steps
+   themselves move 0.11 and 0.08 mm): weight 1 / (1 + (d / median)^2) 0.040 and 0.036 mm off, the nearest 70 % of the points 0.043 and 0.028, equal weights 0.129 and 0.209. Not solved; the options "Increase Overlap by Sliding" (Low) and
+   "Consider Local Features" (Medium) may be in it, neither was varied. The deviation fields stayed 0 with Show Deviation Map on too (it adds "Calculate map over selected ..." and Ramp Distance 10).
+   **Looked at offline (2026-12-17): the later steps leave out far pairs.** One closest-point step with equal weights, without the pairs farther apart than a limit, from Alias' own last position: the best limits are 0.417 to 0.438 mm for
+   Go 2 (1190 to 1205 of 1271 pairs kept, 0.017 to 0.020 mm off) and 0.373 to 0.394 mm for Go 3 (1150 to 1165 kept, 0.016 to 0.020 off); equal weights alone are 0.130 and 0.210 off, Go 1 (nothing left out) 0.011.
+   As a multiple of the median distance both limits are 2.9 to 3.0, of the mean 2.3 to 2.5; in Go 1 the largest distance is 2.07 x the median, so nothing was cut there. Not it: 2 x the mean (0.021, 0.053, 0.040), mean + 2 x the standard deviation,
+   2 x the rms, the normals' angle (all below 7 degrees).
+   With 3 x the median the three Go one after the other are 0.011, 0.022 and 0.038 mm off; five steps in one Go (Surfcore's Iterations 5) are 0.038 mm off the Go with 0.1 (four 0.055, six 0.044). One scan only, and the factor is fitted: whether
+   Alias counts in medians, means or otherwise is **open**. The 0.011 of Go 1 is also not explained (its sampling?). Surfcore does 3 x the median.
+   Correction to mesh_10: the second step starts in **Feature Points**, not in Match Region.
+4. MESH PATCH: fourth try, the four profile points on border vertices ((30, 20) (30, 32.5) and (45, 20) (45, 32.5)): the rail appears, Build is active, nothing is built, no message. Left out.
+
+## Mesh Positioning, a scan with 24 % outliers (2026-12-17, 07:40)
+(Alias 2027.1) Data: mesh_positioning_2027.json (scan and the three matrices). Match Region, all defaults, three Go's. 275 of the 1125 points lifted 3 to 8 mm, the others exactly on the destination once positioned. All rules were computed before
+the scan was made: 3 x median and 2.4 x mean are 1.84 mm apart after the first Go.
+
+| rule for the pairs that count, equal weights | Go 1 off (mm) | Go 2, one step from Alias' own position | Go 3, the same | three steps of its own, off at Go 3 |
+|---|---|---|---|---|
+| 3 x the median | **0.146** | 0.079 | 0.077 | 0.112 |
+| 2.5 x the median | 0.146 | 0.079 | 0.077 | 0.180 |
+| 2 x the median | 0.217 | 0.025 | 0.025 | - |
+| 2 x the mean | 0.804 | 0.079 | 0.077 | 0.095 |
+| **2.4 x the mean** | **1.950** | 0.232 | 0.230 | 2.008 |
+| the nearest 70 % | 0.312 | 0.040 | 0.045 | 0.272 |
+| all | 4.571 | 4.565 | 4.565 | 4.936 |
+
+- **2.4 x the mean is out, the median's rule holds**: Alias drops the lifted quarter already at the first Go (which the first scan could not show: there no pair was beyond the limit).
+- It is **not exact**: 0.146 mm at the first Go (the step itself is 1.80 mm long; on the first scan 0.011 mm). Alias' second and third Go move 0.026 and 0.023 mm only, a step of equal weights from the same place about 0.08: Alias is slower.
+- Distance of the 850 untouched points after Go 1, 2, 3: mean 0.148, 0.145, 0.142, largest 0.41 mm: three Go's do not bring it home.
+- Tried on both scans (six steps), none exact: limits from 0.3 to 4 times median, mean, rms, fixed 0.05 to 2 mm, nearest 30 to 90 %, Cauchy, Tukey and Gauss weights. 3 x the median is the best over all six (0.146 0.079 0.077 | 0.011 0.018 0.019).
+
+## Mesh Subset: Brush, Lasso, Grow All, Invert (2026-12-17, 07:55)
+(Alias 2027.1) Data: mesh_subset_brush_2027.json (a wavy sheet with a flat one 10 mm below it in one mesh). All five selections come out of the rules below exactly, none missing, none too many (3, 8, 27 and 59 triangles, and 1).
+- **Brush** (Pick radius 25 by default, in **screen pixels**, range at least to 80; a circle of that radius is drawn): a triangle is taken when **all three corners are inside the circle**. Not its middle, not one corner. The triangle
+  under the cursor is always taken (radius 25 on triangles of 59 px: only that one).
+- **A stroke is one dab at each mouse position**, nothing is filled in between: three positions 360 and 300 px apart gave three separate patches. Not looked at: several strokes one after the other.
+- The brush takes **visible triangles only**: of the lower layer none, though four of its triangles had all corners in the circle. There is no switch for it.
+- **Lasso**: not drawn freehand. Each click sets a corner (a drag sets one, where the button is released), a click on the first corner closes it, the corners can be dragged afterwards; then the button **Select**. Taken: **all three corners inside the polygon**.
+  Option **Visible only**, on by default: off, the hidden ones are taken by the same rule (27 above + 32 below).
+- **Grow All**: all triangles connected with the selection; the other layer, not connected, is not taken. **Invert**: all others of the whole mesh, hidden ones too, whatever the mode.
+- Not looked at: how Alias tells hidden (by the triangle's middle, its corners or its direction), partly hidden triangles, shaded display.
+- Surfcore takes these rules (check "Mesh Subset Brush Alias": the five selections, Invert, Grow All). Its own choice for hidden triangles, as Alias' is not recorded: covered when something of the same mesh lies before the triangle's middle.

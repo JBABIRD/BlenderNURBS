@@ -10,15 +10,20 @@ fixed size on screen. Per axis, from the centre outwards:
 - the arrow: drag to move the plane along the axis.
 The centre or an edge of the plane moves it as Move does: perspective views left button X, middle Y, right Z (world);
 orthographic views left free, middle horizontal, right vertical (the centre takes the Alt / Ctrl snaps); a typed
-position (Tab) moves the centre there. A click elsewhere does nothing. Next Plane (or Enter) ends this plane, Set
+position (Tab) moves the centre there. Ctrl+Alt on a curve binds the centre to it (2026-12-17, alias_check/SNAP_2027.md): the plane
+follows the curve, drags without keys slide the centre along it, Ctrl takes the curve's nearer end, Alt or a typed position frees it.
+A click elsewhere does nothing. Next Plane (or Enter) ends this plane, Set
 Construction Plane makes it the construction plane.
 """
+import json
 import math
 
 import bpy
+from bpy.app.handlers import persistent
 from mathutils import Matrix, Vector
 
 MODIFY = "sc_plane_modify"             # scene key: the plane being modified (a scene key, so undo takes it along)
+ON_CURVE = "sc_on_curve"               # object key: JSON {"curve": name, "t": share of its range, "at": the centre as put there}
 TOOL = "surfcore.cons_plane_tool"
 ICON_PX, CIRCLE_PX, SQUARE_PX, ARROW_PX = 38.0, 84.0, 112.0, 146.0      # from the centre, as Alias
 DEG_PER_PX = 0.25
@@ -26,7 +31,12 @@ HIDE_PX = 12.0                         # an axis seen end-on: its handles would 
 COLORS = ((0.85, 0.05, 0.05, 1.0), (0.05, 0.6, 0.05, 1.0), (0.1, 0.15, 1.0, 1.0))
 LINE_RGBA = (0.85, 0.68, 0.58, 1.0)      # Alias: dark brown on its light grey background
 
+DARK = (0.08, 0.06, 0.05, 1.0)           # the tangent and normal of the curve the centre lies on
+TICK_PX = 22.0
+
 _draw = {"handler": None}
+_curve_of = {}                         # session uid of a bound plane -> of its curve (None: not in the file): another curve that gets
+#                                        the name of a deleted one is not followed
 
 
 def modified(context):
@@ -44,6 +54,129 @@ def begin(context, ob):
 def finish(scene):
     if MODIFY in scene:
         del scene[MODIFY]
+
+
+# --------------------------------------------------------------------------- the centre on a curve
+
+def _curve(name):
+    from .curves import is_sc_curve
+    ob = bpy.data.objects.get(name or "")
+    return ob if ob is not None and is_sc_curve(ob) else None
+
+
+def _raw(ob):
+    try:
+        d = json.loads(ob.get(ON_CURVE) or "{}")
+        return d if {"curve", "t", "at"} <= set(d) else None
+    except (ValueError, TypeError):
+        return None
+
+
+def _near(a, b):
+    return (Vector(a) - Vector(b)).length <= 1e-5 * max(1.0, *map(abs, a))
+
+
+def _owner(ob, d):
+    """The curve a plane is bound to; None: deleted, or another one has its name now."""
+    c = _curve(d["curve"])
+    if c is None or _curve_of.setdefault(ob.session_uid, c.session_uid) != c.session_uid:
+        return None
+    return c
+
+
+def on_curve(ob):
+    """{"curve", "t", "at"} of a plane whose centre lies on a curve, or None (also when it was moved away by hand or the curve is gone)."""
+    d = _raw(ob) if ON_CURVE in ob else None
+    if d is None or _owner(ob, d) is None or not _near(ob.matrix_world.translation, d["at"]):
+        return None
+    return d
+
+
+def unbind(ob):
+    if ON_CURVE in ob:
+        del ob[ON_CURVE]
+    _curve_of.pop(ob.session_uid, None)
+
+
+def _eval(d, order=0):
+    """Place (and derivatives) of the curve at a binding's share of its range."""
+    from . import sc
+    from .curves import curve_tuple
+    crv = curve_tuple(_curve(d["curve"]), world=True)
+    a, b = float(crv[1][crv[0]]), float(crv[1][-crv[0] - 1])
+    return [Vector(v) for v in sc.curve_eval(crv, a + (b - a) * min(1.0, max(0.0, d["t"])), order)]
+
+
+def _put(ob, d):
+    ob.matrix_world.translation = _eval(d)[0]
+    d["at"] = list(ob.matrix_world.translation)
+    ob[ON_CURVE] = json.dumps(d)
+
+
+def bind(ob, name, p):
+    """The plane's centre at the place nearest p of the curve `name`, and bound to it there."""
+    from . import sc
+    from .curves import curve_tuple
+    c = _curve(name)
+    crv = curve_tuple(c, world=True)
+    a, b = float(crv[1][crv[0]]), float(crv[1][-crv[0] - 1])
+    u = float(sc.curve_closest(crv, tuple(map(float, p)))[0])
+    _curve_of[ob.session_uid] = c.session_uid
+    _put(ob, {"curve": c.name, "t": (u - a) / (b - a)})
+
+
+def follow(names):
+    """The planes whose centre lies on one of the changed curves `names` go with them."""
+    names = set(names)
+    for ob in bpy.data.objects if names else ():
+        if ob.type != 'EMPTY' or ON_CURVE not in ob:
+            continue
+        d = _raw(ob)
+        if d is not None and d["curve"] not in names:
+            continue
+        if d is None or _owner(ob, d) is None:
+            unbind(ob)
+            continue
+        now, to = ob.matrix_world.translation, _eval(d)[0]
+        if _near(now, d["at"]):
+            if (now - to).length > 1e-7 * max(1.0, *map(abs, to)):
+                _put(ob, d)
+        elif _near(now, to):                          # plane and curve were moved together
+            d["at"] = list(now)
+            ob[ON_CURVE] = json.dumps(d)
+        else:                                         # moved by hand since: no longer on the curve
+            unbind(ob)
+
+
+@persistent
+def _on_load(*_):
+    _curve_of.clear()
+    for ob in bpy.data.objects:
+        d = _raw(ob) if ON_CURVE in ob else None
+        if d is not None:
+            c = _curve(d["curve"])
+            _curve_of[ob.session_uid] = c.session_uid if c is not None else None
+
+
+def _slide(context, ob, on, key, M, m0, m1, button, to_end):
+    """The bound centre after a drag to m1: the place of its curve nearest the mouse (Ctrl: the curve's nearer end); by an edge or an
+    arrow: nearest to where that takes it (M)."""
+    from .curves import _snap
+    region, rv3d = context.region, context.region_data
+    if not rv3d.is_perspective:
+        m1 = (m1[0] if button != 'RIGHTMOUSE' else m0[0], m1[1] if button != 'MIDDLEMOUSE' else m0[1])
+    if key[0] == "center" and to_end:
+        ends = [_eval({**on, "t": t})[0] for t in (0.0, 1.0)]
+        seen = [(p, q) for p, q in ((p, _px(region, rv3d, p)) for p in ends) if q is not None]
+        p = min(seen, key=lambda x: (x[1] - Vector(m1)).length)[0] if seen else M.translation
+    else:
+        p, what = M.translation, ""
+        if key[0] == "center":
+            q, what = _snap(context, region, rv3d, m1, True, True, {ob.name}, 1.0, {"name": on["curve"]})
+        if what == "curve":
+            p = q
+    ob.matrix_world = M
+    bind(ob, on["curve"], p)
 
 
 # --------------------------------------------------------------------------- geometry
@@ -194,7 +327,7 @@ def press(op, context, event):
     if key[0] == "icon":
         ob.matrix_world = make_normal(ob.matrix_world, key[1])
         return {'FINISHED'}
-    op._pm, op._lock = (ob.name, ob.matrix_world.copy(), key, mouse, event.type), {}
+    op._pm, op._lock, op._on0 = (ob.name, ob.matrix_world.copy(), key, mouse, event.type), {}, ob.get(ON_CURVE)
     context.window_manager.modal_handler_add(op)
     return {'RUNNING_MODAL'}
 
@@ -204,15 +337,26 @@ def modal(op, context, event):
     ob = bpy.data.objects.get(name)
     if ob is None:
         return {'CANCELLED'}
+    on0 = getattr(op, "_on0", None)
     if event.type == 'ESC' and event.value == 'PRESS':
         ob.matrix_world = M0
+        unbind(ob)
+        if on0 is not None:
+            ob[ON_CURVE] = on0
         return {'CANCELLED'}
     if event.type == 'MOUSEMOVE':
-        m1 = (event.mouse_region_x, event.mouse_region_y)
+        m1, name_on = (event.mouse_region_x, event.mouse_region_y), None
+        on = on_curve(ob)
+        to_end = key[0] == "center" and event.ctrl and not event.alt
+        if on is not None and key[0] in ("center", "edge", "arrow") and (to_end or key[0] != "center" or not (event.alt or event.ctrl)):
+            M = dragged(M0, ob.empty_display_size, key, context.region, context.region_data, m0, m1, button)
+            _slide(context, ob, on, key, M, m0, m1, button, to_end)
+            context.area.tag_redraw()
+            return {'RUNNING_MODAL'}
         if key[0] == "center" and (event.alt or event.ctrl):
             from .curves import drag_point
-            p, _what = drag_point(context, context.region, context.region_data, M0.translation, m0, m1, event.alt, event.ctrl,
-                                  op._lock, exclude={name})
+            p, what = drag_point(context, context.region, context.region_data, M0.translation, m0, m1, event.alt, event.ctrl,
+                                 op._lock, exclude={name})
             from .picking import snapped_move
             import numpy as np
             V = context.region_data.view_rotation.to_matrix()
@@ -220,12 +364,18 @@ def modal(op, context, event):
             M = M0.copy()
             M.translation = c + snapped_move(np.array(p, dtype=float) - c, not context.region_data.is_perspective, button,
                                              np.array(V.col[0]), np.array(V.col[1]))
+            if what == "curve" and _curve(op._lock.get("name")) and _near(M.translation, p):      # (middle / right: only across or up)
+                name_on = op._lock["name"]
         else:
             M = dragged(M0, ob.empty_display_size, key, context.region, context.region_data, m0, m1, button)
+        if key[0] in ("center", "edge", "arrow"):
+            unbind(ob)
         ob.matrix_world = M
+        if name_on is not None:
+            bind(ob, name_on, M.translation)
         context.area.tag_redraw()
     elif event.type == button and event.value == 'RELEASE':
-        return {'FINISHED'} if ob.matrix_world != M0 else {'CANCELLED'}
+        return {'FINISHED'} if ob.matrix_world != M0 or ob.get(ON_CURVE) != on0 else {'CANCELLED'}
     return {'RUNNING_MODAL'}
 
 
@@ -332,6 +482,18 @@ def _draw_px():
             r = [_px(region, rv3d, m + a * x + b * y) for x, y in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
             if all(v is not None for v in r):
                 lines([v for j in range(4) for v in (r[j - 1], r[j])], LINE_RGBA)
+    on = on_curve(ob)
+    if on is not None:                                # Alias: two short dark lines, the curve's tangent and normal
+        _p, d1, d2 = _eval(on, 2)
+        if d1.length > 0.0:
+            t = d1.normalized()
+            n = d2 - t * d2.dot(t)
+            if n.length < 1e-9 * d1.length:
+                n = t.cross(rv3d.view_rotation @ Vector((0.0, 0.0, 1.0)))
+            for v in (t, n):
+                ends = [_px(region, rv3d, c + v.normalized() * (s * TICK_PX * w)) for s in (-1, 1)] if v.length > 0.0 else [None]
+                if None not in ends:
+                    lines(ends, DARK)
     fill([q + Vector(v) * 4 for v in ((-1, 0), (0, -1), (1, 0), (0, 1))], LINE_RGBA)
     blf.size(0, 13)
     blf.color(0, *LINE_RGBA)
@@ -347,9 +509,12 @@ def register():
     for c in CLASSES:
         bpy.utils.register_class(c)
     _draw["handler"] = bpy.types.SpaceView3D.draw_handler_add(_draw_px, (), 'WINDOW', 'POST_PIXEL')
+    bpy.app.handlers.load_post.append(_on_load)
 
 
 def unregister():
+    if _on_load in bpy.app.handlers.load_post:
+        bpy.app.handlers.load_post.remove(_on_load)
     if _draw["handler"] is not None:
         bpy.types.SpaceView3D.draw_handler_remove(_draw["handler"], 'WINDOW')
         _draw["handler"] = None

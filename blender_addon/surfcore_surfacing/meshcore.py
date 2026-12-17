@@ -293,26 +293,14 @@ def normals(V, T):
 
 # ---------------------------------------------------------------------------------------- picking triangles (Alias)
 
-def normal_region(V, T, seed, angle, N=None):
-    """Alias' Normal Angle pick: the connected triangles round triangle `seed` whose normals differ from its own by less
-    than `angle` (degrees). Returns a mask."""
-    N = normals(V, T) if N is None else N
-    ok = N @ N[seed] >= np.cos(np.radians(angle)) - 1e-12
-    ok[seed] = True
-    a, b, _e, _u = edge_pairs(T)
-    both = ok[a] & ok[b]
-    lab = joined(len(T), a[both], b[both])
-    return ok & (lab == lab[seed])
-
-
 def grow(T, mask, all_=False):
-    """Grow Once: one more row of triangles round the picked ones (every triangle at one of their vertices). Grow All: the
-    whole components they lie in."""
+    """Grow Once: one more row of triangles round the picked ones (every triangle at one of their vertices). Grow All:
+    everything connected with them, over shared corners too."""
     if not mask.any():
         return mask.copy()
     if all_:
-        c = components(T)
-        return np.isin(c, np.unique(c[mask]))
+        lab = joined(int(T.max()) + 1, np.concatenate([T[:, 0], T[:, 0]]), np.concatenate([T[:, 1], T[:, 2]]))[T[:, 0]]
+        return np.isin(lab, np.unique(lab[mask]))
     v = np.zeros(int(T.max()) + 1, bool)
     v[T[mask]] = True
     return v[T].any(axis=1)

@@ -17,9 +17,12 @@ MODES = [("ANGLE", "Normal Angle", "A click picks the connected triangles whose 
                                    "clicked one's; right-click takes them out"),
          ("CURVATURE", "Curvature", "The mesh is green where its radius is at least the Minimum Radius Limit: a click picks the "
                                     "connected green triangles, a right-click takes them out (Surface From Mesh)"),
-         ("BRUSH", "Brush", "Drag over the mesh: the triangles within the Pick Radius; with the right button they go out"),
-         ("LASSO", "Lasso", "Click the corners of an area, then Select")]
+         ("BRUSH", "Brush", "Drag over the mesh: the visible triangles that lie whole within the Pick Radius, and the one under the "
+                             "mouse; with the right button they go out"),
+         ("LASSO", "Lasso", "Click the corners of an area, the first one again closes it; drag corners; then Select: the triangles that "
+                             "lie whole in it")]
 STEP = {"op": None, "handles": []}
+CORNER = 10.0           # a click this near (pixels) takes a corner of the lasso (Surfcore's own value)
 
 
 # ---------------------------------------------------------------------------------------- picking (no window needed)
@@ -32,36 +35,58 @@ def project(V, matrix, width, height):
     return np.column_stack([(H[:, 0] / w * 0.5 + 0.5) * width, (H[:, 1] / w * 0.5 + 0.5) * height])
 
 
-def facing(P2, T):
-    """The triangles that turn their front to the viewer."""
-    a, b, c = P2[T[:, 0]], P2[T[:, 1]], P2[T[:, 2]]
-    with np.errstate(invalid="ignore"):
-        return ((b - a)[:, 0] * (c - a)[:, 1] - (b - a)[:, 1] * (c - a)[:, 0]) > 0.0
+def uncovered(V, T, tree, which, eye, parallel=False):
+    """Which of the triangles `which` (numbers) the viewer sees: nothing of the mesh lies before their middle. `tree`: (BVH tree,
+    the numbers of its triangles), `eye`: the viewer's place, or with `parallel` the direction to it. Surfcore's own test: Alias was
+    only seen to leave out fully covered triangles, not how it tells partly covered ones."""
+    bvh, shown = tree
+    which = np.asarray(which, np.int64)
+    if not len(which):
+        return np.zeros(0, bool)
+    reach = 2.0 * float(np.linalg.norm(np.ptp(V, axis=0)))
+    M = V[T[which]].mean(axis=1)
+    way = np.broadcast_to(np.asarray(eye, float), M.shape) if parallel else np.asarray(eye, float) - M
+    far = np.maximum(np.linalg.norm(way, axis=1), 1e-300)
+    way = way / far[:, None]
+    far = np.full(len(M), reach) if parallel else np.minimum(far, reach)
+    hits = [bvh.ray_cast(o, d, f)[2:] for o, d, f in zip((M + far[:, None] * way).tolist(), (-way).tolist(), (far * 1.001).tolist())]
+    first = np.array([-1 if i is None else shown[i] for i, _d in hits])
+    dist = np.array([np.inf if d is None else d for _i, d in hits])
+    return (first == which) | (dist >= far * (1.0 - 1e-5))
 
 
-def pick_lasso(P2, T, corners, visible=False):
-    """The triangles whose middle lies inside the polygon of region points; visible: only those that face the viewer."""
+def _seen(P2, T, ok, seen):
+    """The triangles of the mask `ok` that `seen(numbers)` finds; those seen edge-on are never among them."""
+    k = np.flatnonzero(ok)
+    if seen is not None and len(k):
+        a, b, c = (P2[T[k, i]] for i in range(3))
+        wide = np.abs((b - a)[:, 0] * (c - a)[:, 1] - (b - a)[:, 1] * (c - a)[:, 0]) > 1e-6
+        k = k[wide]
+        ok = np.zeros(len(T), bool)
+        ok[k[seen(k)]] = True
+    return ok
+
+
+def pick_lasso(P2, T, corners, seen=None):
+    """Alias' Lasso: the triangles with all three corners inside the polygon of region points; `seen` (Visible only): see `_seen`."""
     from .meshtools import _in_polygon
-    Q = P2[T].mean(axis=1)
     c = np.asarray(corners, float)
     with np.errstate(invalid="ignore"):
-        ok = ((Q >= c.min(axis=0)) & (Q <= c.max(axis=0))).all(axis=1)
-    k = np.flatnonzero(ok)
-    ok[k] = _in_polygon(Q[k], c)
-    return ok & facing(P2, T) if visible else ok
+        at = ((P2 >= c.min(axis=0)) & (P2 <= c.max(axis=0))).all(axis=1)
+    k = np.flatnonzero(at)
+    at[k] = _in_polygon(P2[k], c)
+    return _seen(P2, T, at[T].all(axis=1), seen)
 
 
-def pick_brush(P2, T, pairs, mouse, radius, seed):
-    """The triangles with a corner or their middle within `radius` pixels of the mouse that face the viewer as the one under
-    it does (triangle `seed`) and hang together with it."""
-    front = facing(P2, T)
-    m = np.asarray(mouse, float)
+def pick_brush(P2, T, mouse, radius, seed=None, seen=None):
+    """One dab of Alias' Brush: the triangles with all three corners within `radius` pixels of the mouse that the viewer sees, and
+    always the one under the mouse (`seed`)."""
     with np.errstate(invalid="ignore"):
-        near = np.linalg.norm(P2 - m, axis=1) <= radius
-        ok = near[T].any(axis=1) | (np.linalg.norm(P2[T].mean(axis=1) - m, axis=1) <= radius)
-    ok &= front == front[seed]
-    ok[seed] = True
-    return _hanging(ok, pairs, seed)
+        at = np.linalg.norm(P2 - np.asarray(mouse, float), axis=1) <= radius
+    ok = _seen(P2, T, at[T].all(axis=1), seen)
+    if seed is not None:
+        ok[seed] = True
+    return ok
 
 
 def _hanging(ok, pairs, seed):
@@ -73,6 +98,25 @@ def _hanging(ok, pairs, seed):
     out = np.zeros(len(ok), bool)
     out[k[lab == lab[at[seed]]]] = True
     return out
+
+
+def normal_region(T, N, seed, degrees, free=None):
+    """Alias' Normal Angle (rule from three recordings, alias_check/MESH_TOOLS_2027.md): the triangles whose own normal is within the
+    angle of the clicked triangle's, connected to it through shared vertices; then every triangle whose three corners all belong to
+    those, whatever its normal. `free`: a mask of the triangles that count."""
+    ok = N @ N[seed] >= np.cos(np.radians(degrees)) - 1e-12
+    if free is not None:
+        ok &= free
+    ok[seed] = True
+    k = np.flatnonzero(ok)
+    nv = int(T.max()) + 1
+    v = T[k]                                                     # join the vertices of every triangle that fits
+    lab = mc.joined(nv, np.concatenate([v[:, 0], v[:, 0]]), np.concatenate([v[:, 1], v[:, 2]]))
+    k = k[lab[v[:, 0]] == lab[T[seed, 0]]]
+    at = np.zeros(nv, bool)
+    at[T[k]] = True
+    out = at[T].all(axis=1)
+    return out if free is None else out & free
 
 
 def least_radius(V, T, N=None):
@@ -160,19 +204,15 @@ class Region:
 
     def angle(self, seed, degrees, add=True):
         """Alias' Normal Angle."""
-        ok = self.N @ self.N[seed] >= np.cos(np.radians(degrees)) - 1e-12
-        ok &= ~self.hidden
-        ok[seed] = True
-        self.set(_hanging(ok, self.pairs, seed), add)
+        self.set(normal_region(self.T, self.N, seed, degrees, ~self.hidden), add)
 
     def grow(self, everything=False):
-        if everything and self.mask.any():
-            lab = mc.joined(len(self.T), *self.pairs)
-            self.mask = np.isin(lab, np.unique(lab[self.mask]))
-        else:
-            self.mask = mc.grow(self.T, self.mask)
+        """Alias' Grow Once (every triangle at a corner of the picked ones) and Grow All (everything connected with them, over
+        shared corners like Grow Once)."""
+        self.mask = mc.grow(self.T, self.mask, everything)
 
     def invert(self):
+        """Alias' Invert: all others of the whole mesh, seen or not."""
         self.mask = ~self.mask
 
     def faces(self):
@@ -548,12 +588,15 @@ class _RegionStep(_Step):
         self.mesh = ob.name
         self.r = Region(ob)
         self.lasso_points, self.batch, self.green, self.mouse = [], None, None, None
+        self.closed, self.corner = False, 0
+        if context.scene.surfcore_meshpick_mode not in self.MODES:       # (left from a tool with more modes)
+            context.scene.surfcore_meshpick_mode = "ANGLE"
 
     def prompt(self, context):
         what = {"ANGLE": "click: connected triangles within Max Angle; right-click takes them out",
                 "CURVATURE": "click a green area; right-click takes it out",
                 "BRUSH": "drag over the mesh; with the right button triangles go out; [ ] change the Pick Radius",
-                "LASSO": "click the corners of an area, then Select (Enter) or Deselect"}[self.mode(context.scene)]
+                "LASSO": "click the corners of an area, the first one again closes it (then drag corners); Select (Enter) or Deselect"}[self.mode(context.scene)]
         context.workspace.status_text_set(f"{self.TITLE}: " + (f"{what}; then {' or '.join(self.GO)} (Esc ends)" if self.mesh else
                                                                "select a mesh"))
 
@@ -568,7 +611,7 @@ class _RegionStep(_Step):
         modes = {v: k for k, v in self.NAMES.items()}
         if name in modes:
             context.scene.surfcore_meshpick_mode = modes[name]
-            self.lasso_points = []
+            self.lasso_points, self.closed = [], False
             self.prompt(context)
             return {'RUNNING_MODAL'}
         if not self.mesh:
@@ -602,20 +645,31 @@ class _RegionStep(_Step):
             self.P2 = project(self.r.V, rv.perspective_matrix, self.region.width, self.region.height)
         return self.P2
 
+    def in_sight(self, which):
+        """Which of these triangles the viewer sees in the step's view."""
+        rv = self.area.spaces.active.region_3d
+        M = np.array(rv.view_matrix.inverted())
+        return uncovered(self.r.V, self.r.T, self.r.tree(), which, *((M[:3, 3], False) if rv.is_perspective else (M[:3, 2], True)))
+
     def lasso(self, context, add=True):
         done = len(self.lasso_points) >= 3
         if done:
-            self.r.set(pick_lasso(self.flat(), self.r.T, self.lasso_points, getattr(context.scene, self.VISIBLE)), add)
-        self.lasso_points = []
+            seen = self.in_sight if getattr(context.scene, self.VISIBLE) else None
+            self.r.set(pick_lasso(self.flat(), self.r.T, self.lasso_points, seen), add)
+        self.lasso_points, self.closed = [], False
         self.batch = None
         return self.picked(context) if done else {'RUNNING_MODAL'}
 
     def brush(self, context, mouse, add):
         h = self.hit(context, mouse)
-        if h is not None:
-            self.r.set(pick_brush(self.flat(), self.r.T, self.r.pairs, mouse, context.scene.surfcore_meshpick_radius,
-                                  self.r.seed(h[2])), add)
-            self.batch = None
+        self.r.set(pick_brush(self.flat(), self.r.T, mouse, context.scene.surfcore_meshpick_radius,
+                              None if h is None else self.r.seed(h[2]), self.in_sight), add)
+        self.batch = None
+
+    def corner_at(self, mouse):
+        """The lasso's corner under the mouse, or None."""
+        d = [np.hypot(x - mouse[0], y - mouse[1]) for x, y in self.lasso_points]
+        return int(np.argmin(d)) if d and min(d) <= CORNER else None
 
     def act(self, context, event, mouse):
         self.mouse = mouse
@@ -640,10 +694,17 @@ class _RegionStep(_Step):
             return {'RUNNING_MODAL'}
         add = event.type == 'LEFTMOUSE'
         if self.mode(sc) == "LASSO":
-            if add:
+            at = self.corner_at(mouse) if add else None
+            if not add:
+                self.lasso_points, self.closed = self.lasso_points[:-1], False
+            elif self.closed:                             # the corners can be dragged
+                if at is not None:
+                    self.corner, self.hold = at, event.type
+            elif at == 0 and len(self.lasso_points) >= 3:
+                self.closed = True
+            else:                                         # (set where the button is released)
                 self.lasso_points.append(mouse)
-            elif self.lasso_points:
-                self.lasso_points.pop()
+                self.corner, self.hold = len(self.lasso_points) - 1, event.type
         elif self.mode(sc) == "BRUSH":
             self.hold = event.type
             self.brush(context, mouse, add)
@@ -660,7 +721,13 @@ class _RegionStep(_Step):
 
     def drag(self, context, event, mouse):
         self.mouse = mouse
-        if event.type == self.hold and event.value == 'RELEASE':
+        done = event.type == self.hold and event.value == 'RELEASE'
+        if self.mode(context.scene) == "LASSO":
+            if (done or event.type == 'MOUSEMOVE') and self.corner < len(self.lasso_points):
+                self.lasso_points[self.corner] = mouse
+            self.hold = None if done else self.hold
+            return {'RUNNING_MODAL'}
+        if done:
             self.hold = None
             return self.picked(context)
         if event.type == 'MOUSEMOVE':
@@ -709,12 +776,16 @@ class _RegionStep(_Step):
             r = sc.surfcore_meshpick_radius
             line = [(self.mouse[0] + r * np.cos(t), self.mouse[1] + r * np.sin(t)) for t in np.linspace(0.0, 2.0 * np.pi, 49)]
         elif self.lasso_points:
-            line = list(self.lasso_points) + ([self.mouse] if self.mouse is not None else []) + [self.lasso_points[0]]
+            line = list(self.lasso_points) + ([self.mouse] if self.mouse is not None and not self.closed else []) + [self.lasso_points[0]]
         if line and len(line) > 1:
             b = batch_for_shader(sh, 'LINE_STRIP', {"pos": line})
             sh.bind()
             sh.uniform_float("color", (0.15, 0.4, 1.0, 1.0))
             b.draw(sh)
+            if self.lasso_points and self.mode(sc) == "LASSO":                    # the corners, to close it and to drag them
+                box = [(x + a * 4, y + b_ * 4) for x, y in self.lasso_points
+                       for a, b_ in ((-1, -1), (1, -1), (1, -1), (1, 1), (1, 1), (-1, 1), (-1, 1), (-1, -1))]
+                batch_for_shader(sh, 'LINES', {"pos": box}).draw(sh)
 
 
 class SURFCORE_OT_mesh_subset(_RegionStep, bpy.types.Operator):
@@ -1370,7 +1441,9 @@ def draw_control(layout, context):
     s = context.scene
     box = layout.box()
     box.label(text=op.TITLE + " Control", icon='RESTRICT_SELECT_OFF')
-    box.prop(s, "surfcore_meshpick_mode", text="")
+    row = box.row(align=True)
+    for m in op.MODES:                      # (the tool's own: a list would offer Surface From Mesh's Curvature everywhere)
+        row.prop_enum(s, "surfcore_meshpick_mode", m)
     box.prop(s, {"ANGLE": "surfcore_meshpick_angle", "CURVATURE": "surfcore_meshpick_min_radius",
                  "BRUSH": "surfcore_meshpick_radius", "LASSO": op.VISIBLE}[op.mode(s)])
 
@@ -1406,11 +1479,11 @@ def register():
         "surfcore_meshpick_min_radius_m", 0.005, name="Minimum Radius Limit", min=0.0, precision=4,
         description="Curvature: triangles where the mesh bends with a smaller radius are left out (Alias: 5 mm)")
     S.surfcore_meshpick_visible_srf = BoolProperty(name="Select Visible Only", default=True,
-                                                   description="Only the triangles that face the viewer (Alias: on)")
+                                                   description="Lasso: only the triangles that are not covered (Alias: on)")
     S.surfcore_meshpick_radius = IntProperty(name="Pick Radius", default=25, min=1, max=1000, subtype='PIXEL',
                                              description="Alias: 25 pixels")
-    S.surfcore_meshpick_visible = BoolProperty(name="Select Visible Only", default=False,
-                                               description="Only the triangles that face the viewer")
+    S.surfcore_meshpick_visible = BoolProperty(name="Visible only", default=True,
+                                               description="Lasso: only the triangles that are not covered (Alias: on)")
 
 
 def unregister():

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """NURBS to Mesh: surfaces as triangles within a chordal tolerance and an edge length (Alias 2027.1,
-alias_check/MESH_TOOLS_2027.md).
+alias_check/MESH_TOOLS_2027.md). Displacement Map to Mesh divides by a rule of its own: `displacement_cells`.
 
 Alias halves cells of the parameter rectangle (13 one-span test surfaces, 2026-12-16; 12 come out with Alias' vertices, of
 the cubic one 51 of 58): in u and / or v where the middle of a side lies farther than the Tolerance from the middle of its
@@ -49,6 +49,27 @@ def _has_knot(ks, a, b):
         return np.zeros(len(a), bool)
     eps = 1e-9 * (b - a)
     return np.searchsorted(ks, b - eps) > np.searchsorted(ks, a + eps)
+
+
+def _halve(todo, deep, du, dv):
+    """The cells halved in u (mask du) and / or v (dv), the others dropped; `deep`: numbers kept with each cell, the first two
+    counting its halvings in u and in v."""
+    nxt, lev = [np.zeros((0, 4))], [np.zeros((0, deep.shape[1]), int)]
+    um, vm = 0.5 * (todo[:, 0] + todo[:, 1]), 0.5 * (todo[:, 2] + todo[:, 3])
+    for mask, parts in ((du & ~dv, ((0, 0), (1, 0))), (dv & ~du, ((0, 0), (0, 1))), (du & dv, ((0, 0), (1, 0), (0, 1), (1, 1)))):
+        if not mask.any():
+            continue
+        in_u, in_v = (1, 0) in parts, (0, 1) in parts
+        for a, b in parts:
+            c, d = todo[mask].copy(), deep[mask].copy()
+            if in_u:
+                c[:, 1 - a] = um[mask]
+            if in_v:
+                c[:, 3 - b] = vm[mask]
+            d[:, :2] += [int(in_u), int(in_v)]
+            nxt.append(c)
+            lev.append(d)
+    return np.concatenate(nxt), np.concatenate(lev)
 
 
 def cells(surf, evaluate, tol, max_edge):
@@ -103,26 +124,85 @@ def cells(surf, evaluate, tol, max_edge):
         keep = ~(du | dv)
         done.append(todo[keep])
         count += int(keep.sum())
-        nxt, lev = [], []
-        um, vm = us[:, 2], vs[:, 2]
-        for mask, parts in ((du & ~dv, ((0, 0), (1, 0))), (dv & ~du, ((0, 0), (0, 1))),
-                            (du & dv, ((0, 0), (1, 0), (0, 1), (1, 1)))):
-            both = bool(len(parts) == 4)
-            for a, b in parts:
-                c = todo[mask].copy()
-                if not len(c):
-                    continue
-                if both or parts[1] == (1, 0):
-                    c[:, 1 - a] = um[mask]
-                if both or parts[1] == (0, 1):
-                    c[:, 3 - b] = vm[mask]
-                nxt.append(c)
-                lev.append(deep[mask] + [int(both or parts[1] == (1, 0)), int(both or parts[1] == (0, 1))])
-        todo = np.concatenate(nxt) if nxt else np.zeros((0, 4))
-        deep = np.concatenate(lev) if lev else np.zeros((0, 2), int)
+        todo, deep = _halve(todo, deep, du, dv)
     if len(todo):
         done.append(todo)
     return np.concatenate(done)
+
+
+TURN, TURN_WHOLE = 29.54, 11.478      # degrees; in Alias between 29.5 and 29.85, 11.2 and 11.7
+
+
+def displacement_cells(surf, evaluate, tol, detail):
+    """Displacement Map to Mesh's cells ((n, 4) array of u0, u1, v0, v1) by Alias 2027.1's rule (alias_check/DISPLACEMENT_2027.md,
+    recorded on flat surfaces and on surfaces curved one way): one cell per span, halved while a side
+    - is longer than the longest side of the box round the CVs / `detail`,
+    - lies farther than `tol` from its chord, square to it,
+    - turns by more than TURN degrees, or by more than TURN_WHOLE while the cell is the whole surface.
+    Surfcore's own, for surfaces curved both ways (not recorded): the same distance on the cell's middle lines, and its centre against
+    the triangles, so that the mesh stays within `tol` of the surface."""
+    C = np.asarray(surf[6], float).reshape(-1, 3)
+    limit = float(np.ptp(C, axis=0).max()) / max(detail, 1) * (1.0 + 1e-6)
+    tol = tol * (1.0 + 1e-6)
+    (ulo, uhi, ku), (vlo, vhi, kv) = _inner_knots(surf[2], surf[0]), _inner_knots(surf[3], surf[1])
+    us, vs = np.concatenate([[ulo], ku, [uhi]]), np.concatenate([[vlo], kv, [vhi]])
+    todo = np.array([[a, b, c, d] for a, b in zip(us[:-1], us[1:]) for c, d in zip(vs[:-1], vs[1:])])
+    deep = np.zeros((len(todo), 3), int)             # halvings in u and v; 1: what it was cut from is so flat that only lengths count
+    e = 1e-5
+    t = np.array([0.0, e, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1.0 - e, 1.0])
+    done, count = [], 0
+
+    def points(q, a, b):
+        """Points at the parts a (u) and b (v) of the cells q: (len(q), len(a), 3)."""
+        uv = np.stack([q[:, :1] + (q[:, 1:2] - q[:, :1]) * a, q[:, 2:3] + (q[:, 3:] - q[:, 2:3]) * b], axis=2)
+        return evaluate(uv.reshape(-1, 2)).reshape(len(q), len(a), 3)
+
+    def bend(p):
+        """Largest distance from the chord and turn (degrees) of the curves p (n, len(t), 3)."""
+        a, d = p[:, :1], p[:, -1] - p[:, 0]
+        d = d / np.maximum(np.linalg.norm(d, axis=1), 1e-300)[:, None]
+        w = p - a
+        off = np.linalg.norm(w - np.einsum("nij,nj->ni", w, d)[:, :, None] * d[:, None], axis=2).max(axis=1)
+        x, y = p[:, 1] - p[:, 0], p[:, -1] - p[:, -2]
+        return off, np.degrees(np.arctan2(np.linalg.norm(np.cross(x, y), axis=1), np.einsum("ij,ij->i", x, y)))
+    for level in range(24):
+        n = len(todo)
+        if n == 0 or count + n > MOST_CELLS:
+            break
+        p = points(todo, np.array([0.0, 1.0, 1.0, 0.0]), np.array([0.0, 0.0, 1.0, 1.0]))
+
+        def side(i, j):
+            return np.linalg.norm(p[:, i] - p[:, j], axis=1)
+        du, dv = np.maximum(side(0, 1), side(3, 2)) > limit, np.maximum(side(0, 3), side(1, 2)) > limit
+        k = np.flatnonzero(deep[:, 2] == 0)
+        if len(k):
+            most = TURN_WHOLE if n == 1 and level == 0 else TURN
+            z = np.ones(len(t))
+            lines = [[points(todo[k], *((t, w * z) if in_u else (w * z, t))) for w in (0.0, 1.0, 0.5)] for in_u in (True, False)]
+            b = [[bend(q) for q in ls] for ls in lines]
+            for ls, d in zip(b, (du, dv)):
+                d[k] |= np.any([o > tol for o, _a in ls] + [a > most for _o, a in ls[:2]], axis=0)
+            o, a = (np.max([x[i] for ls in b for x in ls], axis=0) for i in (0, 1))
+            m = _centre(*(p[k, i] for i in range(4)), lines[0][2][:, 5], False)
+            bad = k[(m > tol) & ~du[k] & ~dv[k]]
+            du[bad] = dv[bad] = True
+            deep[k, 2] = (o <= 0.5 * tol) & (a <= 0.5 * TURN) & (m <= 0.5 * tol)
+        keep = ~(du | dv)
+        done.append(todo[keep])
+        count += int(keep.sum())
+        todo, deep = _halve(todo, deep, du, dv)
+    return np.concatenate([*done, todo])
+
+
+def cell_of(c, uv):
+    """The number of the cell (rows of c: u0, u1, v0, v1, together a rectangle) each uv point lies in."""
+    us, vs = np.unique(c[:, :2]), np.unique(c[:, 2:])
+    at = np.zeros((len(us) - 1, len(vs) - 1), np.int64)
+    i, j = np.searchsorted(us, c[:, :2]), np.searchsorted(vs, c[:, 2:])
+    for n, (a, b, d, e) in enumerate(np.column_stack([i, j]).tolist()):
+        at[a:b, d:e] = n
+    return at[np.clip(np.searchsorted(us, uv[:, 0], side="right") - 1, 0, len(us) - 2),
+              np.clip(np.searchsorted(vs, uv[:, 1], side="right") - 1, 0, len(vs) - 2)]
 
 
 def _unique(uv, size):
@@ -171,14 +251,20 @@ def _loop_points(lp, evaluate, tol, max_edge):
     return lp[sorted(k for k in keep if k < n)]
 
 
+def evaluator(surf):
+    from . import sc
+    return lambda uv: np.asarray(sc.surface_eval(surf, list(map(tuple, np.asarray(uv, float).tolist())))[0], float).reshape(-1, 3)
+
+
 def tessellate(surf, tol, max_edge=0.0, loops=None):
     """(points, triangles) of a surface, trimmed by `loops` (uv polylines); triangles face along du x dv."""
-    from mathutils.geometry import delaunay_2d_cdt
-    from . import sc
+    evaluate = evaluator(surf)
+    return triangles(evaluate, cells(surf, evaluate, tol, max_edge), tol, max_edge, loops)[:2]
 
-    def evaluate(uv):
-        return np.asarray(sc.surface_eval(surf, [tuple(x) for x in np.asarray(uv, float).tolist()])[0], float)
-    c = cells(surf, evaluate, tol, max_edge)
+
+def triangles(evaluate, c, tol, max_edge=0.0, loops=None):
+    """The cells c as triangles that meet without gaps: (points, triangles, the points' parameters in 0..1)."""
+    from mathutils.geometry import delaunay_2d_cdt
     lo = np.array([c[:, 0].min(), c[:, 2].min()])
     size = np.array([c[:, 1].max(), c[:, 3].max()]) - lo
     grid = _unique(np.concatenate([c[:, [0, 2]], c[:, [1, 2]], c[:, [1, 3]], c[:, [0, 3]]]) - lo, size) / size
@@ -236,4 +322,4 @@ def tessellate(surf, tol, max_edge=0.0, loops=None):
             break
         grid = np.concatenate([grid, mid[far]])
     used, inv = np.unique(T, return_inverse=True)
-    return P[used], inv.reshape(-1, 3)
+    return P[used], inv.reshape(-1, 3), uv[used]

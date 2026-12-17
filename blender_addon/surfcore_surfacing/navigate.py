@@ -10,6 +10,20 @@ Alias 2027.1, Preferences > General Preferences > Navigation > Mouse Button Mapp
   Middle tracks in both.
 Rates: 180 deg per view width (horizontal) and per view height (vertical) for the turns (Alias: 15.7 deg and
 25.8 deg for 200 px in its 2300 x 1400 px view), the twist 0.141 deg per pixel.
+Measured 2026-12-17:
+  turns go about the point looked at (the last Look At), also after a dolly or a track has moved the view;
+  the dolly in perspective moves eye and view 0.004 x D per pixel, D = the distance at that Look At: it does not slow down near
+  the model and goes through it;
+  an orthographic view zooms about its centre, its width times 1 + 0.005 per pixel of each mouse step.
+Here the point looked at is where the view was put last by something else than these tools or a track (Look At, View Selected,
+the numpad, the wheel): `look` compares the view with how it was left. Blender's view distance ends at that point's depth, but
+not nearer than a tenth of D (it cannot lie behind the eye).
+The track (Shift+Alt+middle) moves eye and view in the view plane by 1.5 x D over the view's whole width and as much over its whole height,
+however near the model is. In an orthographic view it follows the cursor across, and moves 0.46875 of the view's width over its height
+(Alias' Top window, seen in one window shape only). The point looked at and D stay as they are.
+The preference Dolly and Track = "Slower near the model" (Surfcore's own, not Alias) makes the distance to that point e times smaller
+per 150 px in perspective views: ever smaller steps that never reach it; the track then keeps what lies at that point's depth under the
+cursor.
 Orthographic views tumble, twist and dolly the same way and stay orthographic (user request 2026-12-13; a Top /
 Front / Side view becomes a user view, as after Blender's own rotate); in an orthographic view the dolly zooms.
 Camera views keep Blender's own rotate / zoom.
@@ -21,7 +35,13 @@ import bpy
 from mathutils import Quaternion, Vector
 
 TWIST_DEG_PER_PX = 28.21 / 200.0
-DOLLY_PER_PX = 1.0 / 150.0          # the view distance shrinks by e for 150 px
+DOLLY_PER_PX = 0.004                # of the distance at the last Look At
+SLOWING_PX = 150.0                  # "Slower near the model": e times nearer for so many pixels
+ZOOM_PER_PX = 0.005                 # orthographic: of the view's width, for every mouse step
+TRACK = 1.5                         # of the distance at the last Look At, for a drag over the whole view
+TRACK_UP = 0.46875                  # orthographic: of the view's width, for a drag over the view's whole height
+NEAREST = 0.1                       # Blender's view distance is at least this part of that distance
+_looks = {}                         # view -> {"pivot", "size": the point looked at and its distance, "left": the view as left}
 
 
 def mode(context):
@@ -29,6 +49,14 @@ def mode(context):
         return context.preferences.addons[__package__].preferences.navigate
     except (KeyError, AttributeError):
         return "AZIMUTH_TWIST"
+
+
+def slowing(context):
+    """The preference Dolly and Track is "Slower near the model"."""
+    try:
+        return context.preferences.addons[__package__].preferences.dolly == "SLOWING"
+    except (KeyError, AttributeError):
+        return False
 
 
 def tumble(q, dx, dy, width, height, nav):
@@ -55,14 +83,67 @@ def dolly_amount(dx, dy, nav):
     return dy if nav == "AZIMUTH_TWIST" else dx + dy
 
 
-def dolly(dist, amount):
-    return dist * math.exp(-DOLLY_PER_PX * amount)
+def _as_is(rv3d):
+    return rv3d.view_location.copy(), rv3d.view_rotation.copy(), rv3d.view_distance
+
+
+def look(rv3d):
+    """The view's {"pivot", "size"}: as before when the view was only tracked since, else the point and distance it has now."""
+    at = _as_is(rv3d)
+    s = _looks.get(rv3d.as_pointer())
+    if s is not None:
+        (p0, q0, d0), (p1, q1, d1) = s["left"], at
+        along = (p1 - p0).dot(q1 @ Vector((0.0, 0.0, 1.0)))
+        if abs(q0.dot(q1)) < 1.0 - 1e-6 or abs(d1 - d0) > 1e-5 * d0 or abs(along) > 1e-4 * d0:
+            s = None
+    if s is None:
+        s = _looks[rv3d.as_pointer()] = {"pivot": at[0], "size": at[2]}
+    s["left"] = at
+    return s
+
+
+def forget(rv3d):
+    """The next navigation starts from a new Look At."""
+    _looks.pop(rv3d.as_pointer(), None)
+
+
+def turn(rv3d, q, pivot):
+    """The view turned to the rotation q about the point pivot."""
+    r = q @ rv3d.view_rotation.inverted()
+    rv3d.view_location = pivot + r @ (rv3d.view_location - pivot)
+    rv3d.view_rotation = q
+
+
+def dolly(rv3d, amount, s, slow=False):
+    """The view moved amount pixels in (perspective: along its axis, else its zoom); s: its `look`; slow: see `slowing`."""
+    if not rv3d.is_perspective:
+        rv3d.view_distance = s["size"] = rv3d.view_distance * max(1.0 - ZOOM_PER_PX * amount, 0.1)
+        return
+    if slow:
+        rv3d.view_distance *= math.exp(-amount / SLOWING_PX)
+        return
+    ahead = rv3d.view_rotation @ Vector((0.0, 0.0, -1.0))
+    eye = rv3d.view_location + ahead * (DOLLY_PER_PX * s["size"] * amount - rv3d.view_distance)
+    depth = max((s["pivot"] - eye).dot(ahead), NEAREST * s["size"])
+    rv3d.view_location, rv3d.view_distance = eye + ahead * depth, depth
+
+
+def track(rv3d, dx, dy, width, height, s, slow=False):
+    """The view moved in its plane for a drag of dx, dy pixels (y up) in a region of width x height; s, slow: as in `dolly`."""
+    span = 2.0 / abs(rv3d.window_matrix[0][0])           # the view's width; in perspective at depth 1
+    if slow:
+        a = b = span * (rv3d.view_distance if rv3d.is_perspective else 1.0) / width
+    elif rv3d.is_perspective:
+        a, b = TRACK * s["size"] / width, TRACK * s["size"] / height
+    else:
+        a, b = span / width, TRACK_UP * span / height
+    rv3d.view_location = rv3d.view_location - rv3d.view_rotation @ Vector((dx * a, dy * b, 0.0))
 
 
 def _orbitable(context):
-    """Perspective and orthographic views; not a camera view."""
+    """Perspective and orthographic views; not a camera view, nor one locked in a Quad View (Blender moves those together)."""
     rv3d = context.region_data
-    return rv3d is not None and rv3d.view_perspective != 'CAMERA'
+    return rv3d is not None and rv3d.view_perspective != 'CAMERA' and not rv3d.lock_rotation
 
 
 def _leave_side_view(rv3d):
@@ -84,12 +165,12 @@ class _NavBase:
             self.fallback()             # Blender's own modal rotate / zoom runs on by itself
             return {'FINISHED'}
         rv3d = context.region_data
-        self.q0 = rv3d.view_rotation.copy()
-        self.d0 = rv3d.view_distance
+        self.look = look(rv3d)
+        self.view0 = (*_as_is(rv3d), self.look["size"])
         self.side0 = rv3d.is_orthographic_side_view
         self.start = (event.mouse_x, event.mouse_y)
         self.last = self.start
-        self.nav = mode(context)
+        self.nav, self.slow = mode(context), slowing(context)
         context.window_manager.modal_handler_add(self)
         return {'RUNNING_MODAL'}
 
@@ -99,12 +180,13 @@ class _NavBase:
             dx, dy = event.mouse_x - self.last[0], event.mouse_y - self.last[1]
             self.last = (event.mouse_x, event.mouse_y)
             self.step(context, rv3d, dx, dy)
+            self.look["left"] = _as_is(rv3d)
             context.area.tag_redraw()
         elif event.type == self.button and event.value == 'RELEASE':
             return {'FINISHED'}
         elif event.type == 'ESC':
-            rv3d.view_rotation = self.q0
-            rv3d.view_distance = self.d0
+            rv3d.view_location, rv3d.view_rotation, rv3d.view_distance, self.look["size"] = self.view0
+            self.look["left"] = _as_is(rv3d)
             rv3d.is_orthographic_side_view = self.side0
             context.area.tag_redraw()
             return {'CANCELLED'}
@@ -112,7 +194,7 @@ class _NavBase:
 
 
 class SURFCORE_OT_view_tumble(_NavBase, bpy.types.Operator):
-    """Tumble the view as Alias (Shift+Alt+left): horizontal about the view's up axis (Azimuth/Twist) or world Z
+    """Tumble the view as Alias (Shift+Alt+left) about the point looked at: horizontal about the view's up axis (Azimuth/Twist) or world Z
     (Tumble/Zoom), vertical about the view's right axis; Settings > Navigate"""
     bl_idname = "surfcore.view_tumble"
     bl_label = "Tumble"
@@ -124,7 +206,7 @@ class SURFCORE_OT_view_tumble(_NavBase, bpy.types.Operator):
     def step(self, context, rv3d, dx, dy):
         r = context.region
         _leave_side_view(rv3d)
-        rv3d.view_rotation = tumble(rv3d.view_rotation, dx, dy, r.width, r.height, self.nav)
+        turn(rv3d, tumble(rv3d.view_rotation, dx, dy, r.width, r.height, self.nav), self.look["pivot"])
 
 
 class SURFCORE_OT_view_dolly(_NavBase, bpy.types.Operator):
@@ -143,10 +225,73 @@ class SURFCORE_OT_view_dolly(_NavBase, bpy.types.Operator):
             rv3d.view_rotation = twist(rv3d.view_rotation, dx)
         a = dolly_amount(dx, dy, self.nav)
         if a:
-            rv3d.view_distance = dolly(rv3d.view_distance, a)
+            dolly(rv3d, a, self.look, self.slow)
 
 
-CLASSES = (SURFCORE_OT_view_tumble, SURFCORE_OT_view_dolly)
+class SURFCORE_OT_view_track(_NavBase, bpy.types.Operator):
+    """Track the view as Alias (Shift+Alt+middle): by the distance at the last Look At, however near the model is;
+    Settings > Dolly and Track"""
+    bl_idname = "surfcore.view_track"
+    bl_label = "Track"
+    button = 'MIDDLEMOUSE'
+
+    def fallback(self):
+        return bpy.ops.view3d.move('INVOKE_DEFAULT')
+
+    def step(self, context, rv3d, dx, dy):
+        track(rv3d, dx, dy, context.region.width, context.region.height, self.look, self.slow)
+
+
+def picked_box(context):
+    """(lowest, highest corner) of what is seen of the picked objects, when a Surfcore object is among them; else None. Blender
+    takes a cage without vertices (Controls off) for a cube of 2 units round its origin, so it frames far too much."""
+    from . import DISPLAY_KEY, is_curve, is_surface
+    obs = list(context.selected_objects)
+    if context.mode != 'OBJECT' or not any(is_surface(o) or is_curve(o) for o in obs):
+        return None
+    dg, pts = context.evaluated_depsgraph_get(), []
+    for o in {*obs, *(c for o in obs for c in o.children if DISPLAY_KEY in c)}:
+        if not o.visible_get():
+            continue
+        if o.type != 'MESH':
+            pts.append(o.matrix_world.translation)
+        elif len(o.data.vertices):
+            e = o.evaluated_get(dg)
+            pts += [e.matrix_world @ Vector(c) for c in (e.bound_box if len(e.data.vertices) else o.bound_box)]
+    return tuple(Vector(f(p[i] for p in pts) for i in range(3)) for f in (min, max)) if pts else None
+
+
+def frame(rv3d, lo, hi):
+    """The view on the middle of a box, with the ball round the box just inside it (its direction stays)."""
+    W, size = rv3d.window_matrix, max((hi - lo).length / 2, 1e-6)
+    half = min(1.0 / abs(W[0][0]), 1.0 / abs(W[1][1]))       # perspective: the tangent of half the angle; else half the height
+    if rv3d.is_perspective:
+        rv3d.view_distance = size * math.sqrt(1.0 + 1.0 / half ** 2)
+    else:
+        rv3d.view_distance *= size / half
+    rv3d.view_location = (lo + hi) / 2
+
+
+class SURFCORE_OT_look_at(bpy.types.Operator):
+    """Look At: frame the picked objects; the view then turns about their centre, and its dolly goes by their distance"""
+    bl_idname = "surfcore.look_at"
+    bl_label = "Look At"
+
+    @classmethod
+    def poll(cls, context):
+        return bpy.ops.view3d.view_selected.poll()
+
+    def execute(self, context):
+        rv3d = context.region_data
+        forget(rv3d)
+        box = None if rv3d.view_perspective == 'CAMERA' or rv3d.lock_rotation else picked_box(context)
+        if box is None:
+            return bpy.ops.view3d.view_selected('INVOKE_DEFAULT')
+        frame(rv3d, *box)
+        return {'FINISHED'}
+
+
+CLASSES = (SURFCORE_OT_view_tumble, SURFCORE_OT_view_dolly, SURFCORE_OT_view_track, SURFCORE_OT_look_at)
 
 
 def register():

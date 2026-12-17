@@ -184,10 +184,10 @@ def deviation_data(context, P, Q, d, opts, extent, mean=None, minpair=None):
     return data, summary
 
 
-def deviation_locator(context, name, P, Q, d, opts, extent, transient=False, live=None):
+def deviation_locator(context, name, P, Q, d, opts, extent, transient=False, live=None, mean=None):
     """Locator with min / max / mean marks; `live` (tool, inputs, options) lets it be measured again when an input
     changes (remeasure)."""
-    data, summary = deviation_data(context, P, Q, d, opts, extent)
+    data, summary = deviation_data(context, P, Q, d, opts, extent, mean)
     if live is not None:
         data["live"] = live
     return new_locator(context, "DEVIATION", name, data, transient), summary
@@ -211,6 +211,20 @@ def _golden(f, lo, hi, it=60):
             e = a + _GOLD * (b - a)
             fe = f(e)
     return (c, fc) if fc < fe else (e, fe)
+
+
+def _golden_many(f, lo, hi, it=36):
+    """The places of the minima of f (array in, array out) on several intervals at once."""
+    a, b = np.array(lo, dtype=float), np.array(hi, dtype=float)
+    c, e = b - _GOLD * (b - a), a + _GOLD * (b - a)
+    fc, fe = f(c), f(e)
+    for _ in range(it):
+        left = fc < fe
+        a, b = np.where(left, a, c), np.where(left, e, b)
+        x = np.where(left, b - _GOLD * (b - a), a + _GOLD * (b - a))
+        fx = f(x)
+        c, fc, e, fe = np.where(left, x, e), np.where(left, fx, fe), np.where(left, c, x), np.where(left, fc, fx)
+    return np.where(fc < fe, c, e)
 
 
 def _refine_extremes(d, P, Q, params, at, box, only_min=False):
@@ -1445,97 +1459,18 @@ class SURFCORE_OT_curve_continuity(bpy.types.Operator):
 
 # --------------------------------------------------------------------------- gap check
 
-def chain_samples(curves, per_span=200):
-    """One polyline along curves joined end to end (in chain order; each turned to follow on from the last)."""
-    out = None
-    for c in curves:
-        _u, D = curve_samples(c, 0.0, 1.0, per_span=per_span)
-        if out is None:
-            if len(curves) > 1:
-                _u2, N = curve_samples(curves[1], 0.0, 1.0, per_span=2)
-                if min(np.linalg.norm(N[[0, -1]] - D[0], axis=1)) < min(np.linalg.norm(N[[0, -1]] - D[-1], axis=1)):
-                    D = D[::-1]
-            out = D
-            continue
-        if np.linalg.norm(D[-1] - out[-1]) < np.linalg.norm(D[0] - out[-1]):
-            D = D[::-1]
-        out = np.vstack([out, D[1:]])
-    return out
-
-
-def gap_sections(guide, faces, n, t0=0.0, t1=1.0, radius=0.0):
-    """Gap Check at n sections evenly by arc length along the guide curve (between t0 and t1 of its
-    parameter range): at each, the closest points of the two faces nearest the guide point. Returns
-    (guide points, points on the first, points on the second, gaps, angles between the normals in degrees,
-    (index of the first face, of the second) per section).
-    radius > 0 (Alias' Check Radius, 10 mm): the sections are spread only over the part of the guide where two
-    faces lie within it of the guide (Alias 2027.1, alias_check/GAP_CHECK_2027.md); None when there is none."""
-    sc = _sc()
-    if isinstance(guide, list):              # Chain Select Guide Curve: the chain as one guide (t0 / t1 by length)
-        D = chain_samples(guide)
-        L = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(D, axis=0), axis=1))])
-        if t0 > 0.0 or t1 < 1.0:
-            keep = np.linspace(t0 * L[-1], t1 * L[-1], max(2, int(len(D) * (t1 - t0)) + 1))
-            D = np.column_stack([np.interp(keep, L, D[:, j]) for j in range(3)])
-    else:
-        _u, D = curve_samples(guide, t0, t1, per_span=200)
-    L = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(D, axis=0), axis=1))])
-    a0, a1 = 0.0, L[-1]
-    if radius > 0.0 and len(faces) >= 2:
-        idx = np.unique(np.linspace(0, len(D) - 1, min(len(D), 400)).round().astype(int))
-        pts = [tuple(map(float, D[i])) for i in idx]
-        dist = np.array([[r[3] for r in sc.face_closest_many(S, loops, pts)] for S, loops in faces])
-        inside = np.flatnonzero(np.sort(dist, axis=0)[1] <= radius)
-        if not len(inside):
-            return None
-        lo, hi = int(inside[0]), int(inside[-1])
-        # the ends between the last sample inside and the first outside, by bisection on the arc length
-        def second(w):
-            g = tuple(float(np.interp(w, L, D[:, j])) for j in range(3))
-            return sorted(sc.face_closest_many(S, loops, [g])[0][3] for S, loops in faces)[1]
-        a0, a1 = L[idx[lo]], L[idx[hi]]
-        for end, out in ((0, lo - 1), (1, hi + 1)):
-            if 0 <= out < len(idx):
-                win, wout = (a0, L[idx[out]]) if end == 0 else (a1, L[idx[out]])
-                for _ in range(30):
-                    m = 0.5 * (win + wout)
-                    if second(m) <= radius:
-                        win = m
-                    else:
-                        wout = m
-                if end == 0:
-                    a0 = win
-                else:
-                    a1 = win
-    want = np.linspace(a0, a1, max(n, 2)) if n >= 2 else np.array([0.5 * (a0 + a1)])
-    G = np.array([[np.interp(w, L, D[:, j]) for j in range(3)] for w in want])
-    near = [sc.face_closest_many(S, loops, [tuple(map(float, g)) for g in G]) for S, loops in faces]
-    P, Q, gaps, angs, pairs = [], [], [], [], []
-    for i in range(len(G)):
-        order = sorted(range(len(faces)), key=lambda f: near[f][i][3])
-        a, b = order[0], order[1]
-        ra, rb = near[a][i], near[b][i]
-        pa, pb = np.array(ra[2]), np.array(rb[2])
-        na, nb = np.array(ra[4]), np.array(rb[4])
-        c = abs(float(np.dot(na, nb))) if np.linalg.norm(na) > 0 and np.linalg.norm(nb) > 0 else 1.0
-        P.append(pa)
-        Q.append(pb)
-        gaps.append(float(np.linalg.norm(pb - pa)))
-        angs.append(float(np.degrees(np.arccos(min(1.0, c)))))
-        pairs.append((a, b))
-    return G, np.array(P), np.array(Q), np.array(gaps), np.array(angs), pairs
-
-
 class SURFCORE_OT_gap_check(bpy.types.Operator):
-    """Gap Check: along a guide curve, the gap and the angle between the surfaces on either side at evenly
-    spaced sections; min / max on a comb locator (Alias' option defaults)"""
+    """Gap Check: along a guide curve, the gap and the angle between the surfaces on either side, in sections
+    square to the guide; the smallest and the largest gap on a comb locator (Alias' option defaults)"""
     bl_idname = "surfcore.gap_check"
     bl_label = "Gap Check"
     bl_options = {'REGISTER', 'UNDO'}
-    num_sections: bpy.props.IntProperty(name="Number of Sections", default=10, min=1, max=1000)
+    num_sections: bpy.props.IntProperty(name="Number of Sections", default=10, min=10, max=1000,
+                                        description="Evenly by length over the whole guide, at least 10; those where the surfaces are not "
+                                                    "within the Check Radius are left out")
     check_radius: FloatProperty(name="Check Radius", default=0.01, min=0.0, unit='LENGTH', precision=3,
-                                description="Alias: 10 mm. The sections are spread only over the part of the guide "
-                                            "where the surfaces on both sides lie within it (0: the whole guide)")
+                                description="Alias: 10 mm. A section counts when its points on both sides lie within it of "
+                                            "the guide (0: all count)")
     tol_g0: FloatProperty(name="G0 Tolerance", default=0.00001, min=0.0, unit='LENGTH', precision=4,
                           description="Gaps above it are reported (Alias default 0.01 mm)")
     tol_g1: FloatProperty(name="G1 Tolerance", default=0.001745, min=0.0, subtype='ANGLE', precision=2,
@@ -1581,12 +1516,16 @@ class SURFCORE_OT_gap_check(bpy.types.Operator):
         if abs(t1 - t0) < 1e-9:
             self.report({'INFO'}, "Gap Check: Start and End are the same")
             return {'CANCELLED'}
-        if self.chain_surfaces:
-            from .importing import chain_from
-            for o in list(surfs):
-                for m in chain_from(context, o)[0]:
-                    if m not in surfs and m not in guides:
-                        surfs.append(m)
+        groups = []                             # the sides: the picked surfaces, with Surfaces on and what is joined to them
+        for o in list(surfs):
+            if any(o in g for g in groups):
+                continue
+            groups.append([o])
+            if self.chain_surfaces:
+                from .importing import chain_from
+                groups[-1] += [m for m in chain_from(context, o)[0] if m is not o and m not in guides]
+        surfs = list(dict.fromkeys(o for g in groups for o in g))
+        sides = [[surfs.index(o) for o in g] for g in groups] if len(groups) == 2 and not set(groups[0]) & set(groups[1]) else None
         guide = world(guides[0])
         if self.chain_guide:
             from .arrays import _chain_order
@@ -1595,27 +1534,32 @@ class SURFCORE_OT_gap_check(bpy.types.Operator):
             chain = [o for o in _chain_order([guides[0]]) if o in members]
             if len(chain) > 1:
                 guide = [world(o) for o in chain]
+        from .gapcheck import gap_sections
         res = gap_sections(guide, [face_of(o) for o in surfs], self.num_sections, min(t0, t1),
-                           max(t0, t1), self.check_radius)
+                           max(t0, t1), self.check_radius, sides, _mm(context.scene))
         if res is None:
-            self.report({'INFO'}, f"Gap Check: no part of the guide has surfaces on both sides within the Check "
+            self.report({'INFO'}, f"Gap Check: square to the guide there are nowhere surfaces on both sides within the Check "
                                   f"Radius ({self.check_radius * _mm(context.scene):.4g} mm)")
             return {'CANCELLED'}
-        G, P, Q, d, ang, _pairs = res
+        P, Q, d, ang, sample = (res[q] for q in ("P", "Q", "d", "angle", "sample"))
         opts = {"min": self.show_min, "max": self.show_max, "mean": False, "comb": self.show_comb}
-        ob, summary = deviation_locator(context, "gap_check", P, Q, d, opts, _length(G))
+        ob, summary = deviation_locator(context, "gap_check", P, Q, d, opts, res["length"],
+                                        mean=float(np.mean(d[sample] if sample.any() else d)))
         data = json.loads(ob[LOC_KEY])
         mm = _mm(context.scene)
-        over0 = int((d > self.tol_g0).sum())
-        over1 = int((np.radians(ang) > self.tol_g1).sum())
+        over0 = int((d[sample] > self.tol_g0).sum())
+        over1 = int((np.radians(ang[sample]) > self.tol_g1).sum())
+        if data["segs"]:                        # no comb line from one part of the guide to the next
+            n = len(d)
+            data["segs"] = data["segs"][:n] + [x for x, a, b in zip(data["segs"][n:], res["part"], res["part"][1:]) if a == b]
         data["value"].update({"angle_max": float(ang.max()), "angle_min": float(ang.min()),
-                              "over_g0": over0, "over_g1": over1, "sections": len(d)})
+                              "over_g0": over0, "over_g1": over1, "sections": int(sample.sum())})
         if self.show_max:
             i = int(np.argmax(ang))
             data["tags"].append([_r(0.5 * (P[i] + Q[i])), f"Max angle {ang[i]:.3f} deg"])
         ob[LOC_KEY] = json.dumps(data)
         self.report({'WARNING' if over0 or over1 else 'INFO'},
-                    f"Gap Check ({len(d)} sections): gap {summary.split(', mean')[0]}; angle max {ang.max():.3f} deg; "
+                    f"Gap Check ({int(sample.sum())} sections): gap {summary.split(', mean')[0]}; angle max {ang.max():.3f} deg; "
                     f"above tolerance: G0 {over0} (tol {self.tol_g0 * mm:.4g} mm), G1 {over1} "
                     f"(tol {np.degrees(self.tol_g1):.3g} deg)")
         return {'FINISHED'}

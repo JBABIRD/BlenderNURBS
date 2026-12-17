@@ -43,7 +43,7 @@ def _op_exists(idname):
 
 
 BLENDER_COMMANDS = [
-    ("View: Look At (frame picked)", "view3d.view_selected", {}),
+    ("View: Look At (frame picked)", "surfcore.look_at", {}),
     ("View: Frame All", "view3d.view_all", {}),
     ("View: Perspective / Orthographic", "view3d.view_persportho", {}),
     ("View: X-Ray", "view3d.toggle_xray", {}),

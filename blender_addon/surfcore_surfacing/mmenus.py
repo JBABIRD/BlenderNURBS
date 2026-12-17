@@ -58,7 +58,7 @@ def alias_table():
         "Invisible": _cmd("Invisible", "surfcore.visibility", action="HIDE"),
         "HideUnselected": _cmd("Hide Unselected", "surfcore.visibility", action="HIDE_UNSELECTED"),
         "ToggleVisibility": _cmd("Toggle Visibility", "surfcore.visibility", action="SWAP"),
-        "LookAt": _cmd("Look At", "view3d.view_selected"),
+        "LookAt": _cmd("Look At", "surfcore.look_at"),
         "DelConstrHistory": _cmd("Delete History", "surfcore.unlink"),
         "Group": _cmd("Group", "surfcore.group"),
         "Ungroup": _cmd("Ungroup", "surfcore.ungroup"),
@@ -297,10 +297,12 @@ def register():
             _keymaps.append((km, kmi))
         # camera: Shift+Alt + left tumble, middle track, right dolly (navigate.py: Alias' Mouse Button Mapping,
         # Azimuth/Twist or Tumble/Zoom, in the add-on preferences / palette Settings)
-        for button, op in (('LEFTMOUSE', "surfcore.view_tumble"), ('MIDDLEMOUSE', "view3d.move"),
+        for button, op in (('LEFTMOUSE', "surfcore.view_tumble"), ('MIDDLEMOUSE', "surfcore.view_track"),
                            ('RIGHTMOUSE', "surfcore.view_dolly")):
             kmi = km.keymap_items.new(op, button, 'PRESS', shift=True, alt=True)
             _keymaps.append((km, kmi))
+        # Blender's View Selected frames a surface without its CVs much too far away: Look At in its place
+        _keymaps.append((km, km.keymap_items.new("surfcore.look_at", 'NUMPAD_PERIOD', 'PRESS')))
 
 
 def unregister():

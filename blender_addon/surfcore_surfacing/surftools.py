@@ -1932,6 +1932,22 @@ def _compatible_profiles(sc, profs):
     return out
 
 
+def _sets_at_ends(sc, path, tk):
+    """The profile sets' parameters tk (increasing) with the outer ones put at the path's start / end when they stand within 0.1 mm (a length) of it.
+    Alias 2027.1 (alias_check/PROFILE_2027.md, 2026-12-17, 21 cases, start and end, straight and curved paths). The path stays whole: the set keeps its
+    place in the path's frame at the end (so it lies up to 0.1 mm off it there), and this offset fades out along the path like the profile's
+    shape does: the surface ends at the set and its edge lies a little off the path, as Alias' (CVs within 0.000001 mm)."""
+    from . import mm_per_unit
+    mm = mm_per_unit(bpy.context.scene)
+    lo, hi = float(path[1][path[0]]), float(path[1][-path[0] - 1])
+    tk = [float(t) for t in tk]
+    for i, e in ((0, lo), (-1, hi)):
+        off = float(np.linalg.norm(np.subtract(sc.curve_eval(path, tk[i], 0)[0], sc.curve_eval(path, e, 0)[0]))) * mm
+        if off <= 0.1 and abs(tk[i] - e) < 0.5 * (hi - lo):      # (on a closed path the other end is as near)
+            tk[i] = e
+    return tk
+
+
 def _profile_transition(sc, profs, path, kind="LOCAL", frame="RADIAL", rebuild=None):
     """Profile with several profile sets (Alias: each set Accepted, then the rail): every profile starts at its end
     nearer to the rail and sits where the rail crosses its plane (_profile_anchor; 2027.1, 2026-12-17); it is held in the rail's frame there (Frame Travel Radial: the rotation-minimizing
@@ -1947,14 +1963,7 @@ def _profile_transition(sc, profs, path, kind="LOCAL", frame="RADIAL", rebuild=N
     profs = [profs[i] for i in order]
     tk = [tk[i] for i in order]
     profs = _compatible_profiles(sc, profs)
-    # a profile within 0.01 mm of the path's end stands at it: else a rounding error gave the end a profile of its own, and Global and
-    # Local went another way between the profiles (66 mm on a path of 600)
-    from . import mm_per_unit
-    near = 0.01 / mm_per_unit(bpy.context.scene)
-    for i, e in ((0, lo), (-1, hi)):
-        if float(np.linalg.norm(np.subtract(sc.curve_eval(path, tk[i], 0)[0], sc.curve_eval(path, e, 0)[0]))) <= near \
-                and abs(tk[i] - e) < 0.5 * (hi - lo):
-            tk[i] = e
+    tk = _sets_at_ends(sc, path, tk)
     if tk[0] > lo + 1e-9 * (hi - lo):           # the path's ends take the outer profiles, as profiles of their own (Alias 2027.1)
         profs, tk = [profs[0]] + profs, [lo] + tk
     if tk[-1] < hi - 1e-9 * (hi - lo):
@@ -1993,7 +2002,7 @@ def _profile_transition(sc, profs, path, kind="LOCAL", frame="RADIAL", rebuild=N
             i = at[round(float(t), 12)]
             return Xg[i] + _transition_values(tk, Ls, float(t), kind) @ Fg[i].T
         return _transposed(_alias_section_fit(path, profs[0], section))   # U the profile, as below
-    ts = sorted(set(np.round(np.linspace(lo, hi, max(17, 8 * len(profs) + 1)), 12)) | set(tk))
+    ts = sorted({t for t in np.linspace(lo, hi, max(17, 8 * len(profs) + 1)) if min(abs(t - x) for x in tk) > 1e-9 * (hi - lo)} | set(tk))
     X, _Tg, Fr = _path_frames(sc, path, ts)
     if frame == "PARALLEL":
         Fr = [Fr[0]] * len(ts)
@@ -2319,6 +2328,10 @@ def _profile_anchor(sc, prof, path):
                     else:
                         a, fa = m, fm
                 roots.append(0.5 * (a + b))
+        # a plane through the path's end within 0.0001 mm (the rounding of an object's place) crosses it there
+        from . import mm_per_unit
+        near = 1e-4 / mm_per_unit(bpy.context.scene)
+        roots += [t for t, e, q in ((ta, f[0], f[1]), (tb, f[-1], f[-2])) if abs(e) <= near and abs(q) > abs(e)]
     if roots:
         return min(roots, key=lambda t: float(np.linalg.norm(np.array(sc.curve_eval(path, t, 0)[0], float) - q0)))
     k = int(np.argmin(np.linalg.norm(X - q0, axis=1)))
