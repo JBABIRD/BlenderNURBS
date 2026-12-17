@@ -16,7 +16,7 @@ import json
 from .nametable import objects_by_name
 import bpy
 from bpy.props import IntProperty
-from bpy_extras import view3d_utils
+from . import viewmath as view3d_utils
 from mathutils import Vector
 
 RADIUS_PX = 20.0

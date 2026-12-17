@@ -74,7 +74,7 @@ def px_size(region, rv3d, x):
 
 def view_ray(region, rv3d, mouse):
     """(origin, unit direction) of the view ray through the mouse."""
-    from bpy_extras.view3d_utils import region_2d_to_origin_3d, region_2d_to_vector_3d
+    from .viewmath import region_2d_to_origin_3d, region_2d_to_vector_3d
     v = np.array(region_2d_to_vector_3d(region, rv3d, mouse), dtype=float)
     return np.array(region_2d_to_origin_3d(region, rv3d, mouse), dtype=float), v / np.linalg.norm(v)
 

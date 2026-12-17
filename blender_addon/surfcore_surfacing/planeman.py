@@ -49,12 +49,12 @@ def finish(scene):
 # --------------------------------------------------------------------------- geometry
 
 def _px(region, rv3d, p):
-    from bpy_extras.view3d_utils import location_3d_to_region_2d
+    from .viewmath import location_3d_to_region_2d
     return location_3d_to_region_2d(region, rv3d, p)
 
 
 def _units_per_px(region, rv3d, p):
-    from bpy_extras.view3d_utils import region_2d_to_location_3d
+    from .viewmath import region_2d_to_location_3d
     q = _px(region, rv3d, p)
     if q is None:
         return None
@@ -123,7 +123,7 @@ def hit(ob, region, rv3d, mouse):
 
 def _axis_param(region, rv3d, mouse, c, a):
     """The position along the line c + t a nearest the mouse's view ray."""
-    from bpy_extras.view3d_utils import region_2d_to_origin_3d, region_2d_to_vector_3d
+    from .viewmath import region_2d_to_origin_3d, region_2d_to_vector_3d
     o = region_2d_to_origin_3d(region, rv3d, mouse)
     d = region_2d_to_vector_3d(region, rv3d, mouse).normalized()
     b = a.dot(d)
@@ -143,7 +143,7 @@ def make_normal(M, axis):
 
 def _move(c, region, rv3d, m0, m1, button):
     """Move's rule for the mouse buttons (Alias 2027.1 for the plane's centre, in perspective and in Top)."""
-    from bpy_extras.view3d_utils import region_2d_to_location_3d
+    from .viewmath import region_2d_to_location_3d
     k = {'LEFTMOUSE': 0, 'MIDDLEMOUSE': 1, 'RIGHTMOUSE': 2}[button]
     if not rv3d.is_perspective:
         m1 = (m1[0] if k != 2 else m0[0], m1[1] if k != 1 else m0[1])
@@ -194,7 +194,7 @@ def press(op, context, event):
     if key[0] == "icon":
         ob.matrix_world = make_normal(ob.matrix_world, key[1])
         return {'FINISHED'}
-    op._pm = (ob.name, ob.matrix_world.copy(), key, mouse, event.type)
+    op._pm, op._lock = (ob.name, ob.matrix_world.copy(), key, mouse, event.type), {}
     context.window_manager.modal_handler_add(op)
     return {'RUNNING_MODAL'}
 
@@ -210,9 +210,9 @@ def modal(op, context, event):
     if event.type == 'MOUSEMOVE':
         m1 = (event.mouse_region_x, event.mouse_region_y)
         if key[0] == "center" and (event.alt or event.ctrl):
-            from .curves import snap
-            p, _what = snap(context, context.region, context.region_data, m1, event.alt, event.ctrl,
-                            spacing=context.scene.surfcore_curve.grid_spacing)
+            from .curves import drag_point
+            p, _what = drag_point(context, context.region, context.region_data, M0.translation, m0, m1, event.alt, event.ctrl,
+                                  op._lock, exclude={name})
             from .picking import snapped_move
             import numpy as np
             V = context.region_data.view_rotation.to_matrix()

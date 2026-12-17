@@ -121,7 +121,7 @@ def corner_blend(sc, T, P, spec):
     else:
         da = _param_distance(sa, K, spec["side_a"]) if spec.get("side_a") else SETBACK * L
         db = _param_distance(sb, K, spec["side_b"]) if spec.get("side_b") else SETBACK * L
-    res = ball_corner(sc, T, P, da / L, db / L, tol_deg=spec.get("tol_deg", 0.1), max_spans=spec.get("max_spans", 10),
+    res = ball_corner(sc, T, P, da / L, db / L, ref=L, tol_deg=spec.get("tol_deg", 0.1), max_spans=spec.get("max_spans", 10),
                       continuity=spec.get("continuity", "TANGENT"), explicit=spec.get("explicit"),
                       rules=_rules(spec.get("form_factor", 1.0), fillet, None if fillet else spec.get("base_shape"),
                                    spec.get("middle_shape", 1.0),

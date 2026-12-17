@@ -81,7 +81,7 @@ fn prepare_and_finish_on_a_plane() {
     let s = NurbsSurface::new(1, 1, vec![0.0, 0.0, 2.0, 2.0], vec![0.0, 0.0, 2.0, 2.0], 2, 2, pts, None).unwrap();
     let dom = (0.0, 2.0, 0.0, 2.0);
     let lp = vec![(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (0.0, 0.0)];
-    let (verts, edges) = prepare(dom, &[lp.clone()], 8);
+    let (verts, edges) = prepare(dom, &[lp.clone()], 8, (1.0, 1.0));
     // the loop in 0..0.5, densified to 1/8 (4 corners, 4 edges of 0.5: 16 points, the closing point dropped),
     // then the inner lattice points inside it
     assert_eq!(edges.len(), 16);
@@ -96,7 +96,7 @@ fn prepare_and_finish_on_a_plane() {
     let mut v2 = verts.clone();
     v2.extend([(0.8, 0.8), (0.9, 0.8), (0.9, 0.9)]);
     tris.push([outer, outer + 1, outer + 2]);
-    let (p, n, t, uv) = finish(&s, dom, &[lp], 8, &v2, &tris);
+    let (p, n, t, uv) = finish(&s, dom, &[lp], 8, (1.0, 1.0), &v2, &tris);
     assert!(!t.is_empty());
     assert!(t.len() < tris.len(), "the triangle outside the trim is dropped");
     assert_eq!(p.len(), uv.len());
@@ -107,4 +107,46 @@ fn prepare_and_finish_on_a_plane() {
     for m in &n {
         assert!((m.z.abs() - 1.0).abs() < 1e-12);
     }
+}
+
+/// Which directions need no display points of their own: exact on a cylinder, a plane, a cone and a twisted patch.
+#[test]
+fn straight_directions() {
+    use surfcore::trimmesh::straightness;
+    let w = std::f64::consts::FRAC_1_SQRT_2;
+    let k2 = vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+    let k1 = vec![0.0, 0.0, 1.0, 1.0];
+    // a quarter cylinder R 10 (u) of height 100 (v), its upper end scaled by f: f 1 the cylinder, else a cone
+    let quarter = |f: f64| {
+        let (mut p, mut ws) = (vec![], vec![]);
+        for (x, y, c) in [(10.0, 0.0, 1.0), (10.0, 10.0, w), (0.0, 10.0, 1.0)] {
+            p.extend([Vec3::new(x, y, 0.0), Vec3::new(f * x, f * y, 100.0)]);
+            ws.extend([c, c]);
+        }
+        NurbsSurface::new(2, 1, k2.clone(), k1.clone(), 3, 2, p, Some(ws)).unwrap()
+    };
+    assert_eq!(straightness(&quarter(1.0)), (false, true));
+    assert_eq!(straightness(&quarter(1.0).transposed()), (true, false));
+    assert_eq!(straightness(&quarter(0.5)), (false, false));
+    let bilinear = |last: Vec3| {
+        let p = vec![Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 20.0, 0.0), Vec3::new(10.0, 0.0, 0.0), last];
+        NurbsSurface::new(1, 1, k1.clone(), k1.clone(), 2, 2, p, None).unwrap()
+    };
+    assert_eq!(straightness(&bilinear(Vec3::new(10.0, 20.0, 0.0))), (true, true));
+    assert_eq!(straightness(&bilinear(Vec3::new(10.0, 20.0, 1.0))), (false, false));
+    assert_eq!(straightness(&bilinear(Vec3::new(14.0, 20.0, 0.0))), (false, false)); // a trapezoid: lines in (u, v) bend
+    // a cubic plane with even CVs is one, with uneven ones not
+    let cubic = |x1: f64| {
+        let k = vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
+        let p = [0.0, x1, 20.0, 30.0].iter().flat_map(|&x| [Vec3::new(x, 0.0, 0.0), Vec3::new(x, 5.0, 0.0)]).collect();
+        NurbsSurface::new(3, 1, k, k1.clone(), 4, 2, p, None).unwrap()
+    };
+    assert_eq!(straightness(&cubic(10.0)), (true, true));
+    assert_eq!(straightness(&cubic(12.0)), (false, true));
+    // the trim of a cylinder's display: points round it only, none along it and none inside
+    let lp = square(0.1, 0.1, 0.9, 0.9, 1);
+    let (v, _) = prepare((0.0, 1.0, 0.0, 1.0), &[lp.clone()], 32, (1.0, surfcore::trimmesh::STRAIGHT));
+    assert_eq!(v.len(), 2 * 27); // 0.8 of the range in steps of 1/32: 26 steps on each side
+    let (v, _) = prepare((0.0, 1.0, 0.0, 1.0), &[lp], 32, (surfcore::trimmesh::STRAIGHT, surfcore::trimmesh::STRAIGHT));
+    assert_eq!(v.len(), 4);
 }

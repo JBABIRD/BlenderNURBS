@@ -14,6 +14,8 @@ import bpy
 import numpy as np
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, FloatVectorProperty, IntProperty, StringProperty
 
+from .meshselect import SurfaceStep
+
 
 def _basis(k, p, ts):
     from .curveedit import basis_matrix
@@ -24,8 +26,8 @@ def _knots(deg, spans):
     return [0.0] * (deg + 1) + [i / spans for i in range(1, spans)] + [1.0] * (deg + 1)
 
 
-def region_points(ob, context):
-    """(points, border loops) in world space: the selected faces in Edit Mode, else the whole mesh."""
+def region_points(ob, context, only=None):
+    """(points, border loops) in world space: the selected faces in Edit Mode, else the polygons `only` or the whole mesh."""
     M = ob.matrix_world
     if ob.mode == 'EDIT':
         bm = bmesh.from_edit_mesh(ob.data)
@@ -38,14 +40,15 @@ def region_points(ob, context):
         bm = bmesh.new()
         bm.from_mesh(ob.data)
         faces = list(bm.faces)
+        faces = faces if only is None else [faces[i] for i in only]
     fset = set(faces)
-    verts = {v for f in faces for v in f.verts}
+    verts = dict.fromkeys(v for f in faces for v in f.verts)       # in the mesh's order: the same result every time
     pts = [tuple(M @ v.co) for v in verts]           # vertices only: face centres lie inside a curved mesh
     border = [e for f in faces for e in f.edges if sum(1 for lf in e.link_faces if lf in fset) == 1]
     loops = []
-    left = set(border)
+    left = dict.fromkeys(border)
     while left:
-        e = left.pop()
+        e = left.popitem()[0]
         loop = [e.verts[0], e.verts[1]]
         grew = True
         while grew:
@@ -58,7 +61,7 @@ def region_points(ob, context):
                     loop.append(a)
                 else:
                     continue
-                left.discard(e2)
+                del left[e2]
                 grew = True
                 break
         if len(loop) > 3 and loop[0] == loop[-1]:
@@ -240,8 +243,9 @@ def srfmesh_build(spec, _surfs=None):
     return S, f"Surface From Mesh: degree {du} x {dv}, 1 x 1 span, largest distance from the mesh {dev:.4f} mm"
 
 
-class SURFCORE_OT_surface_from_mesh(bpy.types.Operator):
-    """Surface From Mesh: a surface over the picked mesh, or over the faces selected in Edit Mode"""
+class SURFCORE_OT_surface_from_mesh(SurfaceStep, bpy.types.Operator):
+    """Surface From Mesh: a surface over the picked mesh, over triangles picked in the view (Area: Pick in the view) or over the
+    faces selected in Edit Mode"""
     bl_idname = "surfcore.surface_from_mesh"
     bl_label = "Surface From Mesh"
     bl_options = {'REGISTER', 'UNDO'}
@@ -267,6 +271,13 @@ class SURFCORE_OT_surface_from_mesh(bpy.types.Operator):
     invert_uv: BoolProperty(name="Invert U/V", default=False, description="The combs along V (Alias: off, along U)")
     create_history: BoolProperty(name="Create History", default=True,
                                  description="The surface is built again when the mesh changes (Alias: on)")
+    area_mode: EnumProperty(name="Area", default="PICK", options={'SKIP_SAVE'}, items=[
+        ("PICK", "Pick in the view", "Triangles picked in the view by Normal Angle, Curvature, Brush or Lasso, then Build (Alias)"),
+        ("WHOLE", "Whole mesh", "The picked mesh, or the faces selected in Edit Mode")])
+    auto_update: BoolProperty(name="Auto Update", default=False,
+                              description="Pick in the view: the surface is built at the first pick (Alias: off)")
+    target: StringProperty(default="", options={'HIDDEN', 'SKIP_SAVE'})
+    region_data: StringProperty(default="", options={'HIDDEN', 'SKIP_SAVE'})    # the picked triangles (meshselect.py)
     tolerance: FloatProperty(name="Tolerance", default=0.0001, min=1e-9, unit='LENGTH', precision=5,
                              description="Trimmed Fit: largest distance of the mesh points from the surface (0.1 mm)")
     max_spans: IntProperty(name="Maximum Spans", default=16, min=1, max=64)
@@ -286,7 +297,8 @@ class SURFCORE_OT_surface_from_mesh(bpy.types.Operator):
     @classmethod
     def poll(cls, context):
         ops = context.window_manager.operators       # the options window's redo asks while its surface is active
-        return cls._mesh(context.active_object) or (len(ops) > 0 and ops[-1].bl_idname == "SURFCORE_OT_surface_from_mesh")
+        return cls._mesh(context.active_object) or (len(ops) > 0 and ops[-1].bl_idname == "SURFCORE_OT_surface_from_mesh") \
+            or context.mode == 'OBJECT'             # (the mesh can be picked in the tool)
 
     @staticmethod
     def _mesh(ob):
@@ -295,6 +307,9 @@ class SURFCORE_OT_surface_from_mesh(bpy.types.Operator):
 
     def draw(self, context):
         lay = self.layout
+        lay.prop(self, "area_mode")
+        if self.area_mode == "PICK":
+            lay.prop(self, "auto_update")
         lay.prop(self, "creation_mode")
         lay.prop(self, "u_degree")
         lay.prop(self, "v_degree")
@@ -316,14 +331,20 @@ class SURFCORE_OT_surface_from_mesh(bpy.types.Operator):
         lay.prop(self, "create_history")
 
     def execute(self, context):
+        self.whole_for_scripts()
+        if self.pick_first(context):
+            return {'FINISHED'}
+        area = self.picked_area(context)
+        if area is not None:
+            context.view_layer.objects.active = area[0]
         if not self._mesh(context.active_object):
             self.report({'WARNING'}, "Surface From Mesh: pick a mesh first")
             return {'CANCELLED'}
         if self.creation_mode == "TRIMMED":
-            return self._trimmed(context)
+            return self._trimmed(context, area[1] if area is not None else None)
         from .surftools import BUILD_KEY, make_or_update
         ob = context.active_object
-        faces = None
+        faces = area[1] if area is not None else None
         if ob.mode == 'EDIT':
             bm = bmesh.from_edit_mesh(ob.data)
             faces = [f.index for f in bm.faces if f.select]
@@ -377,12 +398,12 @@ class SURFCORE_OT_surface_from_mesh(bpy.types.Operator):
         context.view_layer.objects.active = surf
         remember_selection(context.view_layer)
 
-    def _trimmed(self, context):
+    def _trimmed(self, context, only=None):
         """Surfcore's own fit (before v0.417.0 the whole tool): more spans until the tolerance holds, trimmed."""
         from . import create_cage, rebuild_display
         from .importing import TRIM_KEY
         ob, deg = context.active_object, (self.u_degree, self.v_degree)
-        pts, loops = region_points(ob, context)
+        pts, loops = region_points(ob, context, only)
         if len(pts) < 16:
             self.report({'WARNING'}, "Surface From Mesh: too few points (select more faces)")
             return {'CANCELLED'}
@@ -431,8 +452,9 @@ class SURFCORE_OT_surface_from_mesh(bpy.types.Operator):
 
 def register():
     from . import metadata
+    from .prompts import _options_box
     from .units import real_lengths                  # length options in real units (metres declared)
-    bpy.utils.register_class(real_lengths(metadata.wrap(SURFCORE_OT_surface_from_mesh)))     # Create Metadata
+    bpy.utils.register_class(_options_box(real_lengths(metadata.wrap(SURFCORE_OT_surface_from_mesh))))   # Create Metadata
     from . import meshman
     meshman.register()
 
@@ -1801,7 +1823,7 @@ def _labels_live(context):
 def _draw_labels():
     import blf
     import gpu
-    from bpy_extras.view3d_utils import location_3d_to_region_2d
+    from .viewmath import location_3d_to_region_2d
     from gpu_extras.batch import batch_for_shader
     from mathutils import Vector
     ctx = bpy.context

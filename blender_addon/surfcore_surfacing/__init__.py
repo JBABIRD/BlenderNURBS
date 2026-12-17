@@ -21,7 +21,6 @@ The exact maths runs in the Rust core (``surfcore_py``); this file is UI only.
 import contextlib
 import hashlib
 import json
-import math
 import os
 import re
 
@@ -38,7 +37,7 @@ from . import corner
 from . import curves, degree_ui, importing, mmenus, picking, surftools
 from . import cadio
 from . import curveval
-from . import boxmode, clayshade, floatopts, icons, isoangle, isophotes, layers, layersymm, lighttunnel, symmdisp
+from . import boxmode, clayshade, occlusion, floatopts, icons, isoangle, isophotes, layers, layersymm, lighttunnel, symmdisp
 from . import isocurves, orientation, subdivpick
 from . import usertexture
 from . import history
@@ -58,9 +57,9 @@ from . import mmedit
 from . import extendfree
 from . import navigate
 from . import zebra as zebra_shade
-from . import accelsurf, ballcorner, blendedit, cornerblend, cos, curveedit, diagnose, edges, editpoints, evaluate, fflange, fourpoint, handles, keypoints, measure, meshfit, meshtools, palette, panelgap, place, profileblend, prompts, shellbool, sketch, stitchseam, filletradius, profileman, varoffman, twistman, latticerig, conformrig, surfedit, symfillet, trimtool, tuboffset, units
+from . import accelsurf, ballcorner, blendedit, cornerblend, cos, curveedit, diagnose, edges, editpoints, evaluate, fflange, fourpoint, handles, keypoints, measure, meshfit, meshtools, palette, panelgap, place, profileblend, prompts, shellbool, sketch, stitchseam, filletradius, profileman, varoffman, twistman, latticerig, conformrig, surfedit, symfillet, transformcv, trimtool, tuboffset, units
 from . import objoffset
-from . import symmodel
+from . import symmodel, wrapcv
 from . import vecman
 
 
@@ -129,6 +128,7 @@ SURF_KEY = "sc_surface"
 CV_KEY = "sc_cv"          # control points as doubles (mesh vertices are only float32)
 BLEND_KEY = "sc_blend"
 BLEND_KNOTS_KEY = "sc_blend_knots"   # a blend's knots when not uniform 0 .. 1 (Curve Knot Spacing Chord)
+BLEND_MADE_KEY = "sc_blend_made"     # what the blend was last built from (a hash): it is rebuilt when that changes, not after an undo
 BLEND_DEG_KEY = "sc_blend_deg"   # a blend's degree when above Blender's NURBS limit (5): the spline is then a polyline
 SBLEND_KEY = "sc_sblend"  # live Blend Surface link
 CORNER_KEY = "sc_corner"  # live corner fill link
@@ -281,7 +281,8 @@ from .nametable import objects_by_name, object_named as _object_named, block_mem
 
 
 _made_displays = None        # {cage pointer: display} inside displays_made_here(), else None
-_display_templates = {}      # {material names: template mesh} inside displays_made_here()
+_display_templates = {}     # material names -> (template mesh, copies made of it), see new_display_mesh
+_old_templates, _display_serial = [], [0]
 
 
 @contextlib.contextmanager
@@ -298,12 +299,48 @@ def displays_made_here():
     finally:
         if outer is None:
             _made_displays = None
-            for tpl in list(_display_templates.values()):
+            for tpl in _old_templates:
                 try:
                     bpy.data.meshes.remove(tpl)
                 except ReferenceError:
                     pass
+            for d in _prepared.values():             # of a surface whose display failed
+                try:
+                    me = d.data
+                    bpy.data.objects.remove(d)
+                    bpy.data.meshes.remove(me)
+                except ReferenceError:
+                    pass
             _display_templates.clear()
+            _old_templates.clear()
+            _prepared.clear()
+
+
+_prepared = {}              # cage pointer -> its display object, made beforehand by prepare_objects (an import)
+
+
+def prepare_objects(items):
+    """The objects of many new surfaces (cage, display; not linked) for `items` = [(name, material)], in the order of the
+    items. Blender keeps its data-blocks sorted by name and looks for a new one's place from the end: made one surface
+    after the other ("face99", then "face100"), an import of 30 000 spent minutes there, so they are made in sorted order.
+    Only inside displays_made_here()."""
+    import heapq
+    low = {i: n.lower() for i, (n, _m) in enumerate(items)}
+    order = sorted(low, key=lambda i: (low[i], i))
+    cages = {i: bpy.data.meshes.new(items[i][0]) for i in order}
+    mats = {i: display_material_at_creation(m) for i, (_n, m) in enumerate(items)}
+    shown = {}
+    for i in sorted(mats, key=lambda i: (mats[i].name, i)):
+        shown[i] = new_display_mesh("", [mats[i]])
+    out, heap = [None] * len(items), []
+    for i in order + [None]:
+        while heap and (i is None or heap[0][0] <= low[i]):     # the displays' names lie between the cages'
+            _key, j, name = heapq.heappop(heap)
+            _prepared[out[j].as_pointer()] = bpy.data.objects.new(name, shown[j])
+        if i is not None:
+            ob = out[i] = bpy.data.objects.new(items[i][0], cages[i])
+            heapq.heappush(heap, ((ob.name + " surface").lower(), i, ob.name + " surface"))
+    return out
 
 
 def new_display_mesh(name, mats):
@@ -318,11 +355,14 @@ def new_display_mesh(name, mats):
             me.materials.append(m)
         return me
     key = tuple(m.name for m in mats)
-    tpl = _display_templates.get(key)
-    if tpl is None:
-        tpl = _display_templates[key] = bpy.data.meshes.new("Surfcore display")
+    tpl, copies = _display_templates.get(key, (None, 0))
+    if tpl is None or copies >= 500:               # (few copies each: their names ".001" ... then come in sorted order)
+        _display_serial[0] += 1
+        tpl, copies = bpy.data.meshes.new(f"Surfcore display {_display_serial[0]:05d}"), 0
+        _old_templates.append(tpl)
         for m in mats:
             tpl.materials.append(m)
+    _display_templates[key] = (tpl, copies + 1)
     return tpl.copy()
 
 
@@ -398,6 +438,13 @@ def _clear_display_cache(_dummy=None):
     _no_display_ptr.clear()
     borders.invalidate()
     borders.reset_warm()
+    old = [ob for ob in bpy.data.objects if BLEND_KEY in ob and BLEND_MADE_KEY not in ob and ob.library is None]
+    if old:                                     # blends of files saved before this key: up to date as they are
+        bpy.context.view_layer.update()         # (the places of the objects are not known yet)
+    for ob in old:
+        made = _made_now(ob)
+        if made is not None:
+            ob[BLEND_MADE_KEY] = made
 
 
 @persistent
@@ -457,16 +504,46 @@ def surface_material(zebra):
 _GRID_QUADS = {}
 
 
-def _grid_mesh(me, verts, n):
-    """Fill an empty mesh with the (n + 1) x (n + 1) grid of verts (row by row, as tessellate gives them) and
-    its n x n quads, smooth shaded; numpy arrays instead of from_pydata's Python tuples (faster on imports)."""
-    g = _GRID_QUADS.get(n)
+SPARSE_KEY = "sc_straight"     # on a display mesh without points along the surface's straight directions
+
+
+def display_scale(surf, full=False):
+    """The display's scale in u and v (trimmed_mesh_arrays): less than 1 along a direction in which the surface is
+    straight, with the same normal and curvature all along (a plane, a cylinder's rulings). Points there change nothing
+    of the picture, but were half the memory of a machined part's displays. full: points everywhere (a shade that
+    measures them)."""
+    return (1.0, 1.0) if full or not hasattr(sc, "display_scale") else sc.display_scale(surf)
+
+
+def emptied_mesh(ob, name):
+    """The mesh of `ob` without its geometry, attributes and keys (materials stay), to be filled again; a new one with its
+    materials when others use it too. Never give an object another mesh in an update (and remove the old one): what is
+    made after an undo is not in Blender's undo history, the next undo keeps the object as it is and its mesh is gone
+    then (a crash in DepsgraphNodeBuilder::build_materials; v0.430.0 and before)."""
+    me = ob.data
+    if me.users > 1 or me.library is not None:
+        new = bpy.data.meshes.new(name)
+        for m in me.materials:
+            new.materials.append(m)
+        ob.data = new
+        return new
+    me.clear_geometry()
+    for key in list(me.keys()):
+        del me[key]
+    return me
+
+
+def _grid_mesh(me, verts, n, m=None):
+    """Fill an empty mesh with the (n + 1) x (m + 1) grid of verts (row by row, as tessellate gives them) and
+    its n x m quads, smooth shaded; numpy arrays instead of from_pydata's Python tuples (faster on imports)."""
+    m = n if m is None else m
+    g = _GRID_QUADS.get((n, m))
     if g is None:
-        r = n + 1
-        i, j = np.meshgrid(np.arange(n), np.arange(n), indexing="ij")
+        r = m + 1
+        i, j = np.meshgrid(np.arange(n), np.arange(m), indexing="ij")
         a = (i * r + j).reshape(-1)
-        g = _GRID_QUADS[n] = (np.stack([a, a + r, a + r + 1, a + 1], 1).astype(np.int32).reshape(-1),
-                              np.arange(0, 4 * n * n, 4, dtype=np.int32))
+        g = _GRID_QUADS[(n, m)] = (np.stack([a, a + r, a + r + 1, a + 1], 1).astype(np.int32).reshape(-1),
+                                   np.arange(0, 4 * n * m, 4, dtype=np.int32))
     quads, starts = g
     me.vertices.add(len(verts))
     me.vertices.foreach_set("co", np.asarray(verts, dtype=np.float32).reshape(-1))
@@ -499,50 +576,52 @@ def sign_display(ob, me):
     me[SIG_KEY] = display_signature(ob, me)
 
 
-def refresh_display(ob):
+def refresh_display(ob, rebuild=True):
     """rebuild_display, unless the display is up to date (then only a diagnostic shade on it is coloured again: some
-    depend on where the surface lies)."""
+    depend on where the surface lies). Returns whether it was."""
     disp = display_child(ob)
     if disp is not None and disp.type == 'MESH' and disp.name == ob.name + " surface":
         sig = disp.data.get(SIG_KEY)
         if sig and sig == display_signature(ob, disp.data):
             _comb_cache.pop(ob.name, None)
             curveval.refresh_object(ob)
-            return False
-    rebuild_display(ob)
-    return True
+            return True
+    if rebuild:
+        rebuild_display(ob)
+    return False
 
 
-def rebuild_display(ob, loops=None, material=None):
+def rebuild_display(ob, loops=None, material=None, full=None):
     """Re-tessellate the display child from the cage (`loops`: its trim loops when the caller has them;
-    `material`: the colour material a new display is to carry, see display_material_at_creation)."""
+    `material`: the colour material a new display is to carry, see display_material_at_creation; `full`: points along
+    straight directions too, see display_scale; by default only for a surface the Deviation Map measures)."""
+    if full is None:
+        full = devmap.measures(ob) or occlusion.KEY in ob
     if importing.TRIM_KEY in ob:
-        importing.rebuild_trimmed_display(ob, loops, material)
+        importing.rebuild_trimmed_display(ob, loops, material, full)
         _comb_cache.pop(ob.name, None)
         return
     surf = surface_tuple(ob)
-    verts, normals = sc.tessellate(surf, TESS_STEPS, TESS_STEPS)
+    nu, nv = (TESS_STEPS if c == 1.0 else 1 for c in display_scale(surf, full))
+    verts, normals = sc.tessellate(surf, nu, nv)
     disp = display_child(ob)
-    r = TESS_STEPS + 1
-    if disp is None or len(disp.data.vertices) != len(verts):
-        me = (new_display_mesh(ob.name + " surface", [display_material_at_creation(material)]) if disp is None
-              else bpy.data.meshes.new(ob.name + " surface"))
-        _grid_mesh(me, verts, TESS_STEPS)
+    if (disp is None or len(disp.data.vertices) != len(verts) or len(disp.data.polygons) != nu * nv    # (a trimmed one)
+            or (nu != nv and tuple(disp.data.get(SPARSE_KEY, ())) != (nu, nv))):
+        pre = _prepared.pop(ob.as_pointer(), None) if disp is None else None
+        me = (pre.data if pre is not None else
+              new_display_mesh(ob.name + " surface", [display_material_at_creation(material)]) if disp is None
+              else emptied_mesh(disp, ob.name + " surface"))
+        _grid_mesh(me, verts, nu, nv)
+        if nu * nv < TESS_STEPS ** 2:
+            me[SPARSE_KEY] = (nu, nv)
         if disp is None:
-            disp = bpy.data.objects.new(ob.name + " surface", me)
+            disp = pre or bpy.data.objects.new(ob.name + " surface", me)
             colls = new_cage_collections(ob)
             for coll in (colls if colls is not None else collections_of(ob)):
                 coll.objects.link(disp)
             disp.parent = ob
             disp.matrix_parent_inverse = Matrix.Identity(4)
             disp[DISPLAY_KEY] = True
-            disp.hide_select = False    # selected together with its cage: it carries the pick highlight
-        else:
-            old = disp.data
-            for m in old.materials:
-                me.materials.append(m)
-            disp.data = me
-            bpy.data.meshes.remove(old)
     else:
         disp.data.vertices.foreach_set("co", np.asarray(verts, dtype=np.float32).reshape(-1))
     if disp.name != ob.name + " surface":
@@ -551,7 +630,7 @@ def rebuild_display(ob, loops=None, material=None):
     visual.put_normals(ob, disp, normals)
     du_, dv_, ku_, kv_ = surf[0], surf[1], surf[2], surf[3]
     u0_, u1_, v0_, v1_ = ku_[du_], ku_[len(ku_) - du_ - 1], kv_[dv_], kv_[len(kv_) - dv_ - 1]
-    gu, gv = np.meshgrid(np.linspace(u0_, u1_, r), np.linspace(v0_, v1_, r), indexing="ij")
+    gu, gv = np.meshgrid(np.linspace(u0_, u1_, nu + 1), np.linspace(v0_, v1_, nv + 1), indexing="ij")
     curveval.store_uv(disp.data, np.stack([gu.reshape(-1), gv.reshape(-1)], 1))
     disp.data.update()
     sign_display(ob, disp.data)
@@ -825,8 +904,22 @@ def blend_input(ob, end, frac, t=None):
     point was moved along the curve (Blend Curve Edit); `end` says which side the blend leaves from."""
     if t is None:
         t = curve_end_tuple(ob, end)
-    if frac is None or not 1e-9 < frac < 1 - 1e-9:
+    if frac is None or (frac > 1 - 1e-9 if end == "end" else frac < 1e-9):
         return t
+    if (frac if end == "end" else 1 - frac) < 0.01 and len(t[1]) == 2 * (t[0] + 1):
+        # at the segment's other end: the piece would be too short to measure its curvature on (or nothing): the span's own
+        # polynomial from 5 % before the blend point on
+        u, v = (frac - 0.05, frac) if end == "end" else (frac, frac + 0.05)
+        w = t[3] or [1.0] * len(t[2])
+        H = np.array([[*(c * x for c in p), x] for p, x in zip(t[2], w)], dtype=np.float64)
+        Q = []
+        for j in range(len(H)):                  # its CVs: the polar form at u (d - j times) and v (j times)
+            B = H
+            for x in [u] * (t[0] - j) + [v] * j:
+                B = (1 - x) * B[:-1] + x * B[1:]
+            Q.append(B[0])
+        if all(q[3] > 0.0 for q in Q):
+            return t[0], t[1], [tuple(float(c) for c in q[:3] / q[3]) for q in Q], None if t[3] is None else [float(q[3]) for q in Q]
     left, right = sc.curve_split(t, float(frac))
     return left if end == "end" else right
 
@@ -838,7 +931,7 @@ def _end_point(t, end):
 
 def inner_tangents(P0, P1, inner):
     """Unit tangents at a blend's inner blend points (Alias' Blend Curve Add Points): Directed keeps its direction,
-    Parallel its line (the sign that follows the neighbours), Interp Location takes the direction from the
+    Parallel its line (either way), Interp Location takes the direction from the
     neighbouring blend points (P0 / P1 are the end blend points)."""
     pts = [np.asarray(P0, dtype=np.float64)] + [np.asarray(q["p"], dtype=np.float64) for q in inner] + \
         [np.asarray(P1, dtype=np.float64)]
@@ -849,136 +942,25 @@ def inner_tangents(P0, P1, inner):
         d = q.get("d")
         if q.get("type") in ("DIRECTED", "PARALLEL") and d and np.linalg.norm(d) > 1e-12:
             d = np.asarray(d, dtype=np.float64)
-            d = d / np.linalg.norm(d)
-            if q["type"] == "PARALLEL" and float(np.dot(d, c)) < 0:
-                d = -d
-            out.append(d)
+            out.append(d / np.linalg.norm(d))
         else:
             out.append(c)
     return pts, out
 
 
 def _blend_solve(ta, tb, link):
-    """The blend's (degree, knots, CVs): Blend Curve Create's rule between the two end blend points; with inner
-    blend points (Blend Curve Add Points) one blend piece between each pair of neighbouring points, tangent (G1) to
-    the inner points' directions, joined into one curve that passes through them. Points appended after the end
-    blend point (Blend Curve Add Points with the blend picked, as Alias 2027.1) continue the curve from there: it
-    leaves the end blend point along its own end tangent (into the curve it is attached to), G1 pieces through the
-    appended points, the last one a free end (G0). The appended pieces are cubic Hermite pieces (tangents a third of
-    the chord, forward; a natural free end) raised to the blend's degree: Alias' Relaxed G1 / G0 rule would run
-    backwards when the next point lies behind (Alias' own multi-point blend leaves forward and loops; its rule is
-    not measured)."""
-    d, k, p = _blend_solve_main(ta, tb, link)
-    after = link.get("after") or []
-    if not after:
-        return d, k, p
-    cur = (d, [float(x) for x in k], [tuple(map(float, q)) for q in p], None)
-    D = np.asarray(sc.curve_eval(cur, cur[1][-1], 1)[1], dtype=np.float64)
-    D = D / (np.linalg.norm(D) or 1.0)
-    pts = [np.asarray(cur[2][-1], dtype=np.float64)] + [np.asarray(q["p"], dtype=np.float64) for q in after]
-    for j in range(len(pts) - 1):
-        L = float(np.linalg.norm(pts[j + 1] - pts[j])) or 1.0
-        if j == 0:
-            T = D
-        else:
-            T = pts[j + 1] - pts[j - 1]
-            T = T / (np.linalg.norm(T) or 1.0)
-        C1 = pts[j] + T * L / 3
-        if j == len(pts) - 2:               # the free end (G0): natural, no second derivative there
-            C2 = (C1 + pts[j + 1]) / 2
-        else:
-            Tn = pts[j + 2] - pts[j]
-            C2 = pts[j + 1] - Tn / (np.linalg.norm(Tn) or 1.0) * L / 3
-        P = [pts[j], C1, C2, pts[j + 1]]
-        for n in range(3, max(3, cur[0])):  # degree elevation to the blend's degree
-            P = [P[0]] + [(i / (n + 1)) * P[i - 1] + (1 - i / (n + 1)) * P[i] for i in range(1, n + 1)] + [P[-1]]
-        dd = len(P) - 1
-        piece = (dd, [0.0] * (dd + 1) + [1.0] * (dd + 1), [tuple(map(float, q)) for q in P], None)
-        cur = sc.curve_join(cur, piece)[0]
-    return cur[0], [float(x) for x in cur[1]], [tuple(map(float, q)) for q in cur[2]]
-
-
-def _blend_solve_main(ta, tb, link):
-    """_blend_solve between the start and the end blend point (inner points included)."""
-    tight, deg = link.get("shape") == "TIGHT", int(link.get("degree", 5))
-    inner = link.get("inner") or []
-    from . import blendmanip as bm
+    """The blend's (degree, knots, CVs) between its input pieces ta and tb: Alias' rule (blendform.py) with Blend Curve Edit's magnitudes
+    and turned tangents, through the inner blend points (Blend Curve Add Points) and on through the points appended after its end."""
+    from . import blendform, blendmanip as bm
     ta, tb = bm.turned(ta, link["end_a"], link.get("ra")), bm.turned(tb, link["end_b"], link.get("rb"))
-    if not inner and (link.get("knots") == "CHORD" or tight and deg == 5 and link["la"] + link["lb"] != "G2G2"):
-        got = _form_solve(ta, tb, link)
-        if got is not None:
-            return got
-    if bm.staged(link) and bm.changed(link):
-        if not tight:                            # Blend Curve Edit's magnitudes and tangent angle (Alias 2027.1)
-            from . import blendg4, blendstage
-            # a turned tangent counts as G1, as does a G0 end with a magnitude (Alias)
-            la, lb = bm.levels(link)
-            if "G4" in (la, lb):
-                d, k, p = blendg4.blend(sc, ta, link["end_a"], tb, link["end_b"], la, lb, False)
-            else:
-                d, k, p, _ = sc.blend_curve(ta, link["end_a"], tb, link["end_b"], la, lb, 1.0, 1.0, tight=False, degree=5)
-            got = blendstage.blend(sc, ta, link["end_a"], tb, link["end_b"], la, lb, (d, k, p), bm.edits(link, "a"),
-                                   bm.edits(link, "b"))
-            if got is not None:
-                return got[0], got[1], [tuple(map(float, q)) for q in got[2]]
-        d, k, p, _ = sc.blend_curve(ta, link["end_a"], tb, link["end_b"], "G2", "G2", 1.0, 1.0, tight=tight, degree=5)
-        if tight and len(p) == 6:
-            a, b = [{"f": float(link.get("t" + s, 1.0)), "c": float(link.get("c" + s, 1.0)), "free": bool(link.get("r" + s)),
-                     "k": bm.curvature(sc, t, link["end_" + s])} for s, t in (("a", ta), ("b", tb))]
-            return d, k, [tuple(map(float, q)) for q in bm.edited_g2(p, a, b, tight)]
-    if "G4" in (link["la"], link["lb"]):
-        if not inner and deg == 5:
-            from . import blendg4
-            return blendg4.blend(sc, ta, link["end_a"], tb, link["end_b"], link["la"], link["lb"], tight)
-        # other degrees, inner blend points: not measured in Alias, G3 at that end
-        link = dict(link, la=link["la"].replace("G4", "G3"), lb=link["lb"].replace("G4", "G3"))
-    if not inner:
-        d, k, p, _ = sc.blend_curve(ta, link["end_a"], tb, link["end_b"], link["la"], link["lb"],
-                                    link.get("ta", 1.0), link.get("tb", 1.0), tight=tight, degree=deg)
-        return d, k, p
-    got = bm.through_inner(sc, ta, tb, link)
-    if got is not None:
-        return got
-    pts, T = inner_tangents(_end_point(ta, link["end_a"]), _end_point(tb, link["end_b"]), inner)
-    cur = None
-    for j in range(len(pts) - 1):
-        L = float(np.linalg.norm(pts[j + 1] - pts[j])) or 1.0
-        if j == 0:
-            A, ea, la, sa = ta, link["end_a"], link["la"], link.get("ta", 1.0)
-        else:
-            A, ea, la, sa = (1, [0.0, 0.0, 1.0, 1.0], [tuple(pts[j] - T[j - 1] * L / 3), tuple(pts[j])], None), \
-                "end", "G1", float(inner[j - 1].get("t", 1.0))
-        if j == len(pts) - 2:
-            B, eb, lb, sb = tb, link["end_b"], link["lb"], link.get("tb", 1.0)
-        else:
-            B, eb, lb, sb = (1, [0.0, 0.0, 1.0, 1.0], [tuple(pts[j + 1]), tuple(pts[j + 1] + T[j] * L / 3)], None), \
-                "start", "G1", float(inner[j].get("t", 1.0))
-        d, k, p, _ = sc.blend_curve(A, ea, B, eb, la, lb, sa, sb, tight=tight, degree=deg)
-        piece = (d, [float(x) for x in k], [tuple(map(float, q)) for q in p], None)
-        cur = piece if cur is None else sc.curve_join(cur, piece)[0]
-    return cur[0], [float(x) for x in cur[1]], [tuple(map(float, q)) for q in cur[2]]
-
-
-def _form_solve(ta, tb, link):
-    """The blend without inner points from Alias' form over the parameter range (Curve Knot Spacing Chord, and Tight blends
-    other than G2 / G2), its knots on 0 .. 1; ta, tb: the inputs, turned. None where the form is not known (blendchord.steps)."""
-    from . import blendchord, blendmanip as bm
-    la, lb = bm.levels(link)
-    deg, shape = int(link.get("degree", 5)), "TIGHT" if link.get("shape") == "TIGHT" else "RELAXED"
-    if blendchord.steps(deg, int(la[1]), int(lb[1]), shape, 1.0) is None:
-        return None
-    d, k, p, _ = sc.blend_curve(ta, link["end_a"], tb, link["end_b"], la, lb, 1.0, 1.0, tight=shape == "TIGHT", degree=deg)
-    chord = float(np.linalg.norm(np.subtract(p[-1], p[0]))) * mm_per_unit(bpy.context.scene) / 10.0
-    if link.get("knots") != "CHORD":
-        chord = float(len(p) - deg) ** 2             # Uniform: a range of 1 for each span
-    try:
-        got = blendchord.blend(sc, ta, link["end_a"], tb, link["end_b"], la, lb, shape, (d, k, p), chord,
-                               bm.edits(link, "a"), bm.edits(link, "b"))
-    except (ValueError, np.linalg.LinAlgError):
-        if bm.changed(link):
-            raise ValueError("no blend found with these magnitudes")
-        return None
-    return None if got is None else (got[0], got[1], [tuple(map(float, q)) for q in got[2]])
+    inner, after = link.get("inner") or [], link.get("after") or []
+    T = inner_tangents(_end_point(ta, link["end_a"]), _end_point(tb, link["end_b"]), inner)[1]
+    cm = mm_per_unit(bpy.context.scene) / 10.0 if link.get("knots") == "CHORD" else None
+    d, k, p = blendform.blend(sc, ta, link["end_a"], tb, link["end_b"], [int(v[1]) for v in bm.levels(link)], int(link.get("degree", 5)),
+                              "TIGHT" if link.get("shape") == "TIGHT" else "RELAXED", cm, (bm.edits(link, "a"), bm.edits(link, "b")),
+                              [{"p": q["p"], "t": None if q.get("type", "LOCATION") == "LOCATION" else t, "ray": q.get("type") == "DIRECTED"}
+                               for q, t in zip(inner, T)], [{"p": q["p"]} for q in after], 10.0 / mm_per_unit(bpy.context.scene))
+    return d, k, [tuple(map(float, q)) for q in p]
 
 
 def blend_world(link):
@@ -992,7 +974,6 @@ def blend_world(link):
         ta = blend_input(a, link["end_a"], link.get("pa"), blend_end_tuple(link, "a"))
         tb = blend_input(b, link["end_b"], link.get("pb"), blend_end_tuple(link, "b"))
         deg, knots, pts = _blend_solve(ta, tb, link)
-        knots = _knot_spacing(knots, pts, link)
     return (deg, knots, pts, None), ta, tb
 
 
@@ -1038,11 +1019,20 @@ def make_or_update_blend(blend, link):
         for p, q in zip(sp.points, to_local(blend, shown) if high else local):
             p.co = (q[0], q[1], q[2], 1.0)
         blend.data.update_tag()
+    if link.get("plane"):                       # (in the link: the blend stays on the plane when that is renamed or deleted)
+        M = _blend_plane(link)
+        link = dict(link, **({} if M is None else {"plane_at": [float(x) for r in M for x in r]}))
     blend[BLEND_KEY] = json.dumps(link)
+    blend[BLEND_MADE_KEY] = blend_made_from(link)
     sc_ = bpy.context.scene
     tol = (sc_.surfcore_tol_position, sc_.surfcore_tol_angle, sc_.surfcore_tol_curv / 100.0)
     btuple = (deg, knots, pts, None)
     ra = sc.curve_continuity(ta, link["end_a"], btuple, "start", *tol)
+    if link.get("after"):                       # on through appended points: measured where it passes the end blend point
+        u = sc.curve_closest(btuple, tuple(_end_point(tb, link["end_b"])))[0]
+        u = min(knots, key=lambda x: abs(x - u)) if min(abs(x - u) for x in knots) < 1e-7 * knots[-1] else u
+        if 0.0 < u < knots[-1]:
+            btuple = sc.curve_split(btuple, u / knots[-1])[0]       # (the split takes the share of the range)
     rb = sc.curve_continuity(btuple, "end", tb, link["end_b"], *tol)
     blend[REPORT_KEY] = f"start {ra[0]} (angle {ra[2]:.1e}, curv {ra[3] * 100:.3f}%)  end {rb[0]} (angle {rb[2]:.1e}, curv {rb[3] * 100:.3f}%)"
     _comb_cache.pop(blend.name, None)
@@ -1059,28 +1049,46 @@ def _blends_using(name):
     return out
 
 
-def _knot_spacing(knots, pts, link):
-    """Curve Knot Spacing (Alias): Uniform (the default) keeps the parameter range 0 .. 1 between the two blend
-    points; Chord scales it to the square root of the chord between them in cm (Alias 2027.1, read over its MCP:
-    3.2688 for a 106.85 mm chord, doubling for a 4 times larger blend). Alias' Chord blend also has other CVs
-    (_form_solve)."""
-    if link.get("knots") != "CHORD":
-        return knots
-    k0, k1 = float(knots[0]), float(knots[-1])
-    L = math.sqrt(float(np.linalg.norm(np.subtract(pts[-1], pts[0]))) * mm_per_unit(bpy.context.scene) / 10.0)
-    if k1 - k0 < 1e-15 or L < 1e-12:
-        return knots
-    return [(float(x) - k0) / (k1 - k0) * L for x in knots]
+def _blend_plane(link):
+    """The matrix of a planarized blend's reference plane; of one renamed or deleted the last it was built with; None: no plane."""
+    if not link.get("plane"):
+        return None
+    pl = bpy.data.objects.get(link["plane"])
+    if pl is not None:
+        return pl.matrix_world
+    return Matrix([link["plane_at"][i:i + 4] for i in range(0, 16, 4)]) if link.get("plane_at") else None
+
+
+def blend_made_from(link):
+    """A hash of all a blend's shape comes from (input pieces, reference plane, settings); "" when that is not known."""
+    if link.get("kind") == "ffcurve":           # Freeform Curve Blend reads more than its two curves
+        return ""
+    a, b = bpy.data.objects.get(link["a"]), bpy.data.objects.get(link["b"])
+    t = [blend_input(o, link["end_" + s], link.get("p" + s), blend_end_tuple(link, s)) for o, s in ((a, "a"), (b, "b"))]
+    M = _blend_plane(link)
+    own = {key: v for key, v in link.items() if key != "plane_at"}
+    return hashlib.sha256(repr([t, None if M is None else [tuple(r) for r in M], json.dumps(own, sort_keys=True),
+                                bpy.context.scene.unit_settings.scale_length]).encode()).hexdigest()
+
+
+def _made_now(ob):
+    """blend_made_from of the blend `ob` as things are; None when it cannot be made out (a lost input, a malformed link): such a
+    blend is rebuilt, which gives its message."""
+    try:
+        return blend_made_from(json.loads(ob[BLEND_KEY]))
+    except Exception:
+        return None
 
 
 def _planarized(link):
-    """Blend Curve Planarize (Alias 2027.1): the link with its free blend points (inner and appended ones) projected onto
-    its reference plane (a construction plane object, its local Z the normal). The end blend points keep their curves'
-    position, tangent and curvature even when these leave the plane, as Alias."""
-    pl = bpy.data.objects.get(link.get("plane") or "")
-    if pl is None or not (link.get("inner") or link.get("after")):
+    """Blend Curve Planarize (Alias 2027.1): the link with its free blend points (inner, appended and dissociated ones) projected
+    onto its reference plane (a construction plane object, its local Z the normal). With both ends on their curves these keep
+    position, tangent and curvature even when they leave the plane; with one end free the other one slides along its curve to
+    where that meets the plane."""
+    M = _blend_plane(link)
+    free = [s for s in "ab" if link.get("fixed_" + s)]
+    if M is None or not (link.get("inner") or link.get("after") or free):
         return link
-    M = pl.matrix_world
     o = np.array(M.translation, dtype=np.float64)
     R = np.array(M.to_3x3(), dtype=np.float64)
     n = np.cross(R[:, 0], R[:, 1])          # X x Y: the plane's Z axis is scaled thin, too inexact in float32
@@ -1089,20 +1097,55 @@ def _planarized(link):
     def flat(q):
         p = np.asarray(q["p"], dtype=np.float64)
         return dict(q, p=[float(c) for c in p - n * float((p - o) @ n)])
-    return dict(link, **{k: [flat(q) for q in link[k]] for k in ("inner", "after") if link.get(k)})
+    new = {k: [flat(q) for q in link[k]] for k in ("inner", "after") if link.get(k)}
+    for s in free:
+        d, k, P, w = link["fixed_" + s]
+        t = blend_input(None, link["end_" + s], link.get("p" + s), blend_end_tuple(link, s))
+        P = np.asarray(P, dtype=np.float64)
+        new["fixed_" + s] = [d, k, (P - n * float((_end_point(t, link["end_" + s]) - o) @ n)).tolist(), w]
+    for s in "ab":
+        if free and s not in free:
+            f = _plane_crossing(blend_end_tuple(link, s), o, n, link.get("p" + s, 1.0 if link["end_" + s] == "end" else 0.0))
+            if f is None:
+                raise ValueError(f"the blend cannot be planarized: its {'start' if s == 'a' else 'end'} point's curve does not "
+                                 "meet the plane")
+            new["p" + s] = f
+    return dict(link, **new)
+
+
+def _plane_crossing(crv, o, n, near):
+    """Where (0 .. 1) the curve tuple crosses the plane through o with the normal n, nearest to `near`; None: nowhere."""
+    k = crv[1]
+    lo, hi = float(k[crv[0]]), float(k[len(k) - crv[0] - 1])
+    off = lambda f: float((np.asarray(sc.curve_eval(crv, lo + (hi - lo) * f, 0)[0], dtype=np.float64) - o) @ n)
+    tol = 1e-9 * max(float(np.ptp(np.asarray(crv[2], dtype=np.float64), axis=0).max()), 1e-300)
+    if abs(off(near)) <= tol:
+        return near
+    fs = np.linspace(0.0, 1.0, 65)
+    h = [off(f) for f in fs]
+    found = [float(f) for f, x in zip(fs, h) if abs(x) <= tol]
+    for a, b, x, y in zip(fs, fs[1:], h, h[1:]):
+        if x * y < 0.0:
+            for _ in range(60):
+                m = 0.5 * (a + b)
+                a, b = (m, b) if off(m) * x > 0.0 else (a, m)
+            found.append(float(0.5 * (a + b)))
+    return min(found, key=lambda f: abs(f - near)) if found else None
 
 
 
 # --------------------------------------------------------------------------- Blend Surface
 
-def create_cage(name, surf_world, collections):
-    """New surface cage object (identity transform) from a world-space surface tuple."""
+def create_cage(name, surf_world, collections, ob=None):
+    """New surface cage object (identity transform) from a world-space surface tuple (`ob`: made beforehand, see
+    prepare_objects)."""
     du, dv, ku, kv, nu, nv, pts, weights = surf_world
-    me = bpy.data.meshes.new(name)
+    me = bpy.data.meshes.new(name) if ob is None else ob.data
     edges = [(i * nv + j, i * nv + j + 1) for i in range(nu) for j in range(nv - 1)] + \
             [(i * nv + j, (i + 1) * nv + j) for i in range(nu - 1) for j in range(nv)]
     me.from_pydata([tuple(p) for p in pts], edges, [])
-    ob = bpy.data.objects.new(name, me)
+    if ob is None:
+        ob = bpy.data.objects.new(name, me)
     for coll in collections:
         coll.objects.link(ob)
     sdef = {"du": du, "dv": dv, "ku": list(ku), "kv": list(kv), "nu": nu, "nv": nv}
@@ -1171,15 +1214,11 @@ def make_or_update_sblend(ob, link):
             abs(x - y) <= 1e-12 for x, y in zip(list(d["ku"]) + list(d["kv"]), list(res[2]) + list(res[3])))
         if (d["du"], d["dv"], d["nu"], d["nv"]) != (res[0], res[1], res[4], res[5]) or not same_knots:
             # structure changed (other continuity, edges of another degree): rebuild the cage mesh
-            me = ob.data
             nu, nv = res[4], res[5]
             edges = [(i * nv + j, i * nv + j + 1) for i in range(nu) for j in range(nv - 1)] + \
                     [(i * nv + j, (i + 1) * nv + j) for i in range(nu - 1) for j in range(nv)]
-            new = bpy.data.meshes.new(me.name)
             local = to_local(ob, res[6])
-            new.from_pydata(local, edges, [])
-            ob.data = new
-            bpy.data.meshes.remove(me)
+            emptied_mesh(ob, ob.data.name).from_pydata(local, edges, [])
             ob[SURF_KEY] = json.dumps({"du": res[0], "dv": res[1], "ku": res[2], "kv": res[3], "nu": nu, "nv": nv})
             ob[CV_KEY] = [c for p in local for c in p]
             if not controls_on(ob):
@@ -1271,6 +1310,21 @@ def names_in_use():
         except ValueError:
             pass
     return names
+
+
+@objects_by_name()
+def refresh_quiet(obs, used):
+    """The names of the surfaces among `obs` that need nothing: no link of their own, nothing that follows them, their
+    display up to date. Read only, so that each display is found through one table (an undo marks every object)."""
+    done = set()
+    for ob in obs:
+        if ob.name not in used and LINK_KEY not in ob:
+            try:
+                if refresh_display(ob, rebuild=False):
+                    done.add(ob.name)
+            except Exception as e:
+                print(f"surfcore: display of {ob.name!r}: {e!r}")
+    return done
 
 
 def refresh(ob, depth=0, used=None, touched=None):
@@ -1634,6 +1688,13 @@ def _drop_displays_from_edit_mode():
 fresh_displays = set()
 
 
+def _alive(ob):
+    try:
+        return bool(ob.name)
+    except ReferenceError:
+        return False
+
+
 @persistent
 def on_depsgraph_update(scene, depsgraph):
     global _busy, _fix_pending
@@ -1670,7 +1731,7 @@ def on_depsgraph_update(scene, depsgraph):
         pass
     finally:
         _busy = False
-    changed, curves, others = [], [], []
+    changed, curves, others, lattices, planes = [], [], [], [], []
     for upd in depsgraph.updates:
         idb = upd.id.original if hasattr(upd.id, "original") else upd.id
         if not isinstance(idb, bpy.types.Object) or not (upd.is_updated_geometry or upd.is_updated_transform):
@@ -1684,11 +1745,22 @@ def on_depsgraph_update(scene, depsgraph):
         elif idb.type in {'MESH', 'EMPTY'} and not idb.get(DISPLAY_KEY) and "sc_locator" not in idb \
                 and "sc_symm_of" not in idb:
             others.append(idb.name)          # plain meshes, construction planes: inputs of live locators
+            if "sc_lattice" in idb:          # (not looked up by name later: that is a search through all objects)
+                lattices.append(idb.name)
+            if idb.get("sc_construction") == "PLANE":
+                planes.append(idb.name)
     if fresh_displays:
         changed = [o for o in changed if o.name not in fresh_displays]
         curves = [o for o in curves if o.name not in fresh_displays]
         fresh_displays.clear()
     for o in changed + curves:                # Symmetric Modeling, Symmetry Plane Align: the partner CVs follow
+        _busy = True
+        try:
+            wrapcv.enforce(o)                 # (and the second one of a closed curve's doubled CVs)
+        except Exception as e:
+            print(f"surfcore: closed CVs of {o.name!r} failed: {e!r}")
+        finally:
+            _busy = False
         if symmodel.KEY in o or symmodel.ALIGN_KEY in o:
             _busy = True
             try:
@@ -1707,10 +1779,13 @@ def on_depsgraph_update(scene, depsgraph):
             print(f"surfcore: update of curve {c.name!r} failed: {e!r}")
     built = []
     if curves:
+        names = [c.name for c in curves]
         try:
             built = surftools.update_builds_using([c.name for c in curves if c.name in used or "sc_cos" in c])
         except Exception as e:
-            print(f"surfcore: history of {[c.name for c in curves]} failed: {e!r}")
+            print(f"surfcore: history of {names} failed: {e!r}")
+        # (a rebuild can make its results anew, e.g. the pieces of a seam: those that changed as well are gone)
+        changed, curves = [o for o in changed if _alive(o)], [c for c in curves if _alive(c)]
     if changed:
         importing.invalidate_contacts()
         visualclip.invalidate()
@@ -1730,14 +1805,12 @@ def on_depsgraph_update(scene, depsgraph):
             devmap.changed([o.name for o in changed] + others)       # the deviation map follows its sets
         except Exception as e:
             print(f"surfcore: deviation map update failed: {e!r}")
-    lattices = [n for n in others if "sc_lattice" in (bpy.data.objects.get(n) or {})]
     if lattices and not history.suspended(scene):      # Lattice Rig (engaged): the targets follow the lattice
         _busy = True
         try:
             latticerig.on_lattice_changed(lattices)
         finally:
             _busy = False
-    planes = [n for n in others if (bpy.data.objects.get(n) or {}).get("sc_construction") == "PLANE"]
     if planes and not history.suspended(scene):      # Blend Curve Planarize: the locked blends follow the plane
         _busy = True
         try:
@@ -1765,7 +1838,8 @@ def on_depsgraph_update(scene, depsgraph):
     _busy = True
     try:
         # the curves' builds were made above: what follows those, and the blends
-        follow([c.name for c in curves], [ob.name for ob in changed], used, built)
+        quiet = refresh_quiet(changed, used)
+        follow([c.name for c in curves], [ob.name for ob in changed if ob.name not in quiet], used, built)
     finally:
         _busy = False
 
@@ -1825,11 +1899,16 @@ def update_blends_from(names):
         for bl in users:
             if bl.name in done:
                 continue
+            made = bl.get(BLEND_MADE_KEY)
+            if made and made == _made_now(bl):      # touched, not changed (an undo brought input and blend back)
+                continue
             done.add(bl.name)
             try:
                 make_or_update_blend(bl, json.loads(bl[BLEND_KEY]))
             except Exception as e:
                 bl[REPORT_KEY] = f"Blend failed: {e}"
+                if BLEND_MADE_KEY in bl:        # so that it is built again when the inputs come back
+                    del bl[BLEND_MADE_KEY]
             todo.append(bl.name)
     return list(done)
 
@@ -2516,6 +2595,7 @@ def register():
     cornerblend.register()
     fourpoint.register()
     editpoints.register()
+    transformcv.register()
     place.register()
     arrays.register()
     meshtools.register()
@@ -2556,6 +2636,7 @@ def register():
     zebra_shade.register()
     orientation.register()
     clayshade.register()
+    occlusion.register()
     evaluate.register()
     palette.register()
     floatopts.register()
@@ -2596,6 +2677,7 @@ def unregister():
     floatopts.unregister()
     palette.unregister()
     evaluate.unregister()
+    occlusion.unregister()
     clayshade.unregister()
     orientation.unregister()
     zebra_shade.unregister()
@@ -2636,6 +2718,7 @@ def unregister():
     meshtools.unregister()
     arrays.unregister()
     place.unregister()
+    transformcv.unregister()
     editpoints.unregister()
     fourpoint.unregister()
     cornerblend.unregister()

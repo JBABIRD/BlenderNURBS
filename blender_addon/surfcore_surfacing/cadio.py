@@ -462,8 +462,12 @@ class SURFCORE_OT_export_iges(bpy.types.Operator):
                                   else (*g[:6], [tuple(c * s for c in p) for p in g[6]], g[7]))
             if it["kind"] == "trimmed" and self.trim_3d:
                 try:
-                    it["loops"] = [dense_loop(sc, g, lp) for lp in it["loops"]]
-                    it["loops3d"] = [sc.surface_eval(g, [tuple(p[:2]) for p in lp])[0] for lp in it["loops"]]
+                    if hasattr(sc, "dense_loops"):
+                        res = sc.dense_loops(g, [[tuple(p[:2]) for p in lp] for lp in it["loops"]], 0.001, 12)
+                        it["loops"], it["loops3d"] = [list(q) for q in zip(*res)]
+                    else:
+                        it["loops"] = [dense_loop(sc, g, lp) for lp in it["loops"]]
+                        it["loops3d"] = [sc.surface_eval(g, [tuple(p[:2]) for p in lp])[0] for lp in it["loops"]]
                 except Exception:
                     it["loops3d"] = None
         groups = groups_of(objects) if self.structure else []
@@ -472,7 +476,7 @@ class SURFCORE_OT_export_iges(bpy.types.Operator):
             iges_write.write_iges(self.filepath, objects=items, groups=groups,
                                   level_names=level_names if self.structure else {},
                                   evaluate=sc.surface_eval if self.shells else None, shell_tol=self.shell_tol,
-                                  report=rep, author=os.environ.get("USERNAME", ""), organization="",
+                                  report=rep, section=getattr(sc, "iges_param_section", None), author=os.environ.get("USERNAME", ""), organization="",
                                   system=f"Blender {bpy.app.version_string} Surfcore Surfacing")
         except OSError as e:
             self.report({'ERROR'}, f"Could not write {self.filepath}: {e}")

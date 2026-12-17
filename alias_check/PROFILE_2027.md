@@ -360,3 +360,67 @@ Free Curve adds the curve "touch", 3 / 1 span, through the contact points: (-306
 (-99.8767,93.9995,18.8748) (106.7998,97.9145,21.1917) (311.9003,64.4841,32.7431). Surfcore's is up to 1.6 mm further along
 the wall: at 0.01 mm overlap the place of the contact is that vague, and Surfcore's profile is tangent to the wall there.
 A profile that can reach the wall only with its tip: Alias builds nothing and says nothing; Surfcore builds it.
+
+## Chains, Single surface, paths of several spans, sets inside the path (Alias 2027.1, 2026-12-17)
+
+All CVs in profile_rest_2027.json; the curves:
+P (0,0,0) (0,50,50) (0,100,50) (0,150,0); R1 (0,0,0) (150,0,80) (300,0,80) (400,0,20); R2 (400,0,20) (500,0,-40) (650,0,-60) (800,0,0);
+R3 (800,0,0) (900,0,100) (900,0,200) (800,0,300); W (0,0,0) (80,0,60) (250,60,40) (420,120,-30) (560,60,20) (700,0,0), 3 spans;
+P2 (0,150,0) (0,200,-50) (0,250,-50) (0,300,0); guide of 8 .. 10 (0,0,150) (250,90,180) (500,150,120) (700,60,150); second rail S of 11
+(0,150,0) (250,220,60) (500,260,40) (700,160,0); 12 a flat plate z -100; 13: P, P at x 350 with y, z halved, P at x 700; 14: P at x 100, P at x 300 with
+z doubled, path R1; 15: (100,0,0) (120,50,50) (80,100,50) (130,150,0), path R1.
+
+A. Chains
+1. Two surfaces, 1 x 1 spans each, u knots 0 1 and 1 2. The second one's first row is the first one's last, exactly.
+2. One surface, 2 x 1 spans, knots 0 1 2 (a single inner knot): its rows interpolate the exact sections at the Greville points 0, 1/3, 1, 5/3, 2 of the
+   chain, so its edge leaves the path in between: 3.75 mm at t = 0.5 and 1.5 (on the path to 1e-6 at the Greville points).
+3. Exactly the same two surfaces as 1.
+4. Three surfaces of one span, knots 0 1, 1 2, 2 3: the default surface (4b in the file, 3 x 1 spans) cut at its knots (6e-8 mm), not built anew.
+5. The range counts in the chain's PARAMETERS: 0.25 and 0.75 of 0 .. 2 = 0.5 and 1.5: two surfaces, knots 0.5 1 and 1 1.5, ends on R1 at 0.5 and on R2 at 0.5 exactly.
+6. The corner is refused: with R2 picked, a click and a Shift+click on R3 both give "One or more curves were not connected end to end" and R3 is not taken. The
+   file has P along R2 alone (400 mm away from P, its plane does not cross the path): the first row is P where it stands; the path is carried to it.
+7. Chain Select takes both with one click. Two surfaces, one for each profile curve; v knots 0 0.5 and 0.5 1 (the chain's range is 0 .. 1).
+B. Path W: 8, 9, 10, 12 have 3 x 1 spans and W's knots 0 1 2 3; 11 (2nd Rail) has 3 x 1 spans with the knots 0 1/3 2/3 1; its edges are W and S exactly (S with
+   knots put in at 1/3 and 2/3).
+   The menu order is No Scaling, Nonproportional Scaling, Proportional Scaling.
+C. 13: Global, Local, Limited and Linear are in the file. Global and Local are identical with three sets. 14: one surface over the whole path, first and last row extrapolated.
+D. 15 is in the file.
+
+### The rules behind these numbers, and Surfcore since 2026-12-17 (smoke test "Profile rest Alias": all within 0.0004 mm)
+
+- Guide Curve (8-10): as on the one-span path. Where the guide does not reach the path's normal plane (here at both ends of W), it is continued past its end
+  by its own polynomial (exact; its end tangent alone: 1.1 mm off).
+- 2nd Rail (11): path and rail get all knots of both. The profile is carried from CV to CV, not between points: at CV i, e = the line from the path's CV to the
+  rail's. The profile's parts along e are scaled with the line's length, the parts across keep their size (so always "non-proportional") and turn with
+  T = g (C[i] - C[i-1]) + (1 - g) (C[i+1] - C[i]), made square to e; C = the sum of the two CVs, g = the CV's Greville parameter (0 .. 1). Exact (1e-7).
+- Profile sets (13, 14): every set starts at its end nearer to the path (the middle set of 13 is turned round), stands where the path crosses its plane, and is
+  blended between the sets' parameters in the path's frame by the Transition type. Where the outer sets stand inside the path, its ends count as two more sets, the
+  outer ones once more (so Global with two sets inside is the cubic through four). Exact.
+- A profile that is not planar (15): its plane for the anchor is the one nearest to its points at 0, 1/3, 2/3 and 1 of its parameter. Exact. Not known for a
+  profile of several spans (Surfcore: the same four points).
+- Chains, Multiple surfaces (1, 5): the chain's frame goes through; every path curve gets its own fit (6 steps, end sections weighted 10). Then at a joint the
+  surface leaves in the exact sweep's direction at as many points of the section as it has CVs, evenly spaced along the section's LENGTH (4 here, v 0.31298 on P):
+  the CVs beside the joint move square to that direction. The inner CVs on the piece's other side move back by 0.7388 of it, in all four
+  pieces (0.73866 .. 0.73883); least squares over the 6 steps would give 0.7574, over the whole span 0.75: the rule behind this number is not found. Within
+  0.0002 mm with 0.7388. Tried: penalties on the direction in the fit itself (any weight; 4 to 12 points even in the parameter), a weight at the other
+  steps, differences instead of the derivative, steps even in length, end weights 1 to 1000.
+  Known only for cubic path curves of one span, with a path in one plane and a section symmetric in y (no motion along y could show).
+  (Replaced by "The joint again" below: the points along the section and the two joints.)
+- Single surface (2): the joints become single knots, interpolation at the Greville points. Exact.
+
+Not recorded: chains with the other orientations or several sets (Surfcore: the same steps), Bezier surfaces with a profile of several spans (Surfcore cuts both
+ways), 2nd Rail with a profile that does not run from rail to rail (Surfcore: as Rail Surface with two rails).
+
+### The joint again (2026-12-17 night, request curves_13, profile_chain_2027.json)
+
+Five more chains: a section that is not symmetric, one of two spans, three path curves, the path raised to degree 5, Rebuild on.
+- The points along the section where the surface leaves the joint in the exact sweep's direction follow Alias' other fits: a profile of
+  several spans has them at its Greville points and is interpolated there (the direction is exact at 1/6, 1/2 and 5/6); a one-span profile has
+  them at degree + 3 even steps of its parameter, ends included, and the row of CVs is the least-squares fit through the corrected points
+  (ends weighted 10, then exact). The old rule (4 points even in the section's length) was right only for the symmetric section it
+  was measured on: 0.07 mm off for the other one.
+- A piece between two joints: each row of CVs beside a joint follows its own joint, the rows do not act on each other (with 0.7388: 0.35 mm off).
+- Path of degree 5: the same; the other rows move by least squares over degree + 3 even steps (0.0011 mm).
+- Rebuild on: the same surfaces as off.
+Largest difference from Alias: 0.0005 mm, 0.0013 (two spans), 0.0011 (degree 5), 0.0103 beside a joint between two others (the rows move by up to 2.4 mm
+there), 0.0004 on curves_9. Still open: 0.7388 for cubic paths (least squares over 6 steps would be 0.7533; for degree 5 the plain least squares fits).

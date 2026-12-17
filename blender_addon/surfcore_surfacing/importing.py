@@ -178,8 +178,10 @@ def trim_regions(loops):
     loops = [lp for lp in loops if len(lp) >= 3]
     if len(loops) <= 1:
         return [(lp, []) for lp in loops]
-    inside = [[j for j, other in enumerate(loops) if j != i and _inside_many([lp[0]], [other])[0]]
-              for i, lp in enumerate(loops)]
+    arrays = [np.asarray(lp, dtype=np.float64) for lp in loops]      # (once: files carry loops of 60 000 points)
+    firsts = np.array([lp[0][:2] for lp in loops], dtype=np.float64)
+    hit = [_inside_many(firsts, [L]) for L in arrays]
+    inside = [[j for j in range(len(loops)) if j != i and hit[j][i]] for i in range(len(loops))]
     outers = [i for i in range(len(loops)) if len(inside[i]) % 2 == 0]
     regions = {i: [] for i in outers}
     for i in range(len(loops)):
@@ -259,10 +261,11 @@ def _densify(lp, h):
     return [tuple(q) for q in out.tolist()]
 
 
-def trimmed_mesh_arrays(surf, loops, steps=32):
+def trimmed_mesh_arrays(surf, loops, steps=32, scale=(1.0, 1.0)):
     """The trimmed display as numpy arrays: points (n, 3), unit normals (n, 3), triangles (t, 3) int32, uvs (n, 2).
     The steps around Blender's constrained triangulation run in the Rust core (surfcore/src/trimmesh.rs, a port of
-    `_trimmed_mesh_py` below): in Python they were most of an IGES import's time (42 of 66 s for 2614 faces)."""
+    `_trimmed_mesh_py` below): in Python they were most of an IGES import's time (42 of 66 s for 2614 faces).
+    scale: the core's display_scale, for a display without points along a surface's straight directions."""
     sc = _core()
     if not hasattr(sc, "trim_mesh_prepare"):
         pts, nrm, tris, uvs = _trimmed_mesh_py(surf, loops, steps)
@@ -270,9 +273,9 @@ def trimmed_mesh_arrays(surf, loops, steps=32):
                 np.asarray(tris, dtype=np.int32).reshape(-1, 3), np.asarray(uvs, dtype=np.float64).reshape(-1, 2))
     du, dv, ku, kv = surf[0], surf[1], surf[2], surf[3]
     dom = (ku[du], ku[len(ku) - du - 1], kv[dv], kv[len(kv) - dv - 1])
-    verts2d, edges = sc.trim_mesh_prepare(dom, loops, steps)
+    verts2d, edges = sc.trim_mesh_prepare(dom, loops, steps, scale)
     out = geometry.delaunay_2d_cdt(verts2d, edges, [], 0, 1e-9)
-    p, n, t, uv = sc.trim_mesh_finish(surf, dom, loops, steps, verts2d, out[0], out[3], out[2])
+    p, n, t, uv = sc.trim_mesh_finish(surf, dom, loops, steps, verts2d, out[0], out[3], out[2], scale)
     return (np.frombuffer(p, dtype=np.float64).reshape(-1, 3), np.frombuffer(n, dtype=np.float64).reshape(-1, 3),
             np.frombuffer(t, dtype=np.uint32).astype(np.int32).reshape(-1, 3), np.frombuffer(uv, dtype=np.float64).reshape(-1, 2))
 
@@ -363,33 +366,33 @@ def set_point_normals(me, N):
     a.data.foreach_set("vector", N.reshape(-1))
 
 
-def rebuild_trimmed_display(ob, loops=None, material=None):
+def rebuild_trimmed_display(ob, loops=None, material=None, full=False):
     """Display mesh for a trimmed surface (called by rebuild_display). `loops`: the trim loops when the caller
     has them (the import: no reading back of the JSON just stored); `material`: see rebuild_display."""
     from . import DISPLAY_KEY, display_child, surface_tuple, collections_of, new_cage_collections
-    from . import new_display_mesh, display_material_at_creation
+    from . import SPARSE_KEY, _prepared, display_scale, emptied_mesh, new_display_mesh, display_material_at_creation
     from mathutils import Matrix
     if loops is None:
         loops = json.loads(ob[TRIM_KEY])["loops"]
-    pts, nrm, tris, uvs = trimmed_mesh_arrays(surface_tuple(ob), loops)
+    surf = surface_tuple(ob)
+    scale = display_scale(surf, full)
+    pts, nrm, tris, uvs = trimmed_mesh_arrays(surf, loops, scale=scale)
     disp = display_child(ob)
-    me = (new_display_mesh(ob.name + " surface", [display_material_at_creation(material)]) if disp is None
-          else bpy.data.meshes.new(ob.name + " surface"))
+    pre = _prepared.pop(ob.as_pointer(), None) if disp is None else None
+    me = (pre.data if pre is not None else
+          new_display_mesh(ob.name + " surface", [display_material_at_creation(material)]) if disp is None
+          else emptied_mesh(disp, ob.name + " surface"))
     fill_triangles(me, pts, tris)      # smooth (no sharp_face attribute)
+    if scale != (1.0, 1.0):
+        me[SPARSE_KEY] = tuple(0 if c < 1.0 else 1 for c in scale)
     if disp is None:
-        disp = bpy.data.objects.new(ob.name + " surface", me)
+        disp = pre or bpy.data.objects.new(ob.name + " surface", me)
         colls = new_cage_collections(ob)
         for coll in (colls if colls is not None else collections_of(ob)):
             coll.objects.link(disp)
         disp.parent = ob
         disp.matrix_parent_inverse = Matrix.Identity(4)
         disp[DISPLAY_KEY] = True
-    else:
-        old = disp.data
-        for m in old.materials:
-            me.materials.append(m)
-        disp.data = me
-        bpy.data.meshes.remove(old)
     if disp.name != ob.name + " surface":      # a renamed surface: keep the display findable by name (fast lookup)
         disp.name = ob.name + " surface"
     from . import remember_display
@@ -460,7 +463,7 @@ class _ImportCAD:
                 gc.enable()
 
     def _execute(self, context):
-        from . import REPORT_KEY, collections_of, create_cage, mm_per_unit, rebuild_display, to_local
+        from . import REPORT_KEY, collections_of, create_cage, mm_per_unit, prepare_objects, rebuild_display, to_local
         from . import cadio, construct, iges_info
         from . import curves as crv_mod
         sc = _core()
@@ -574,21 +577,24 @@ class _ImportCAD:
                             layers[lv].objects.link(o)
                             moved.add(o.as_pointer())
                     _parent(ob, group_of.get(de, file_group))
-                if hide:
+                if hide and not is_step:        # (Alias 2027.1 shows what a STEP file marks INVISIBILITY)
                     hidden.append(ob)
 
-            made = []
+            made, items = [], []
+            for k, (label, _surf, _loops, _natural, color) in enumerate(faces):
+                col = colour_of(fmeta[k], color)      # the display is made with its colour material (changing
+                mat = cadio.color_material(col[0], col[1], mats) if col is not None and self.materials else None
+                items.append((label or f"{name} {k + 1}", mat))      # a mesh's materials later walks every object)
+            objects = prepare_objects(items)
             for k, (label, surf, loops, natural, color) in enumerate(faces):
                 if scale != 1.0:
                     surf = (*surf[:6], [tuple(c * scale for c in p) for p in surf[6]], surf[7])
-                ob = create_cage(label or f"{name} {k + 1}", surf, [coll])
+                ob = create_cage(items[k][0], surf, [coll], objects[k])
                 if not natural:
                     ob[TRIM_KEY] = (sc.loops_json(loops) if hasattr(sc, "loops_json")      # json.dumps: seconds
                                     else json.dumps({"loops": loops}))
-                col = colour_of(fmeta[k], color)      # the display is made with its colour material (changing
-                mat = cadio.color_material(col[0], col[1], mats) if col is not None and self.materials else None
-                try:                                  # a mesh's materials afterwards walks every object)
-                    rebuild_display(ob, None if natural else loops, mat)
+                try:
+                    rebuild_display(ob, None if natural else loops, items[k][1])
                 except Exception as e:      # one surface must not stop the import (it stays, without display)
                     ob[REPORT_KEY] = f"Display failed: {e}"
                     warnings.append(f"{label}: display failed ({e})")

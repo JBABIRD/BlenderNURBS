@@ -30,7 +30,7 @@ from .borders import scene_ray_cast      # also meets surfaces drawn as their bo
 import gpu
 import numpy as np
 from bpy.props import EnumProperty
-from bpy_extras import view3d_utils
+from . import viewmath as view3d_utils
 from gpu_extras.batch import batch_for_shader
 from mathutils import Vector
 
@@ -1279,12 +1279,12 @@ class SURFCORE_OT_locator_drag(bpy.types.Operator):
             context.window_manager.modal_handler_add(self)
             return {'RUNNING_MODAL'}
         self.p0 = Vector(self.d0["pts"][self.i])
-        self.w0 = view3d_utils.region_2d_to_location_3d(region, rv3d, mouse, self.p0)
+        self.m0, self.lock = tuple(mouse), {}
         context.window_manager.modal_handler_add(self)
         return {'RUNNING_MODAL'}
 
     def modal(self, context, event):
-        from .curves import snap
+        from .curves import drag_point
         if event.type == 'MOUSEMOVE':
             region, rv3d = context.region, context.region_data
             mouse = (event.mouse_region_x, event.mouse_region_y)
@@ -1297,12 +1297,8 @@ class SURFCORE_OT_locator_drag(bpy.types.Operator):
                 context.area.header_text_set(f"Move Locator: offset factor {d['offset']:.4f}")
                 context.area.tag_redraw()
                 return {'RUNNING_MODAL'}
-            if event.ctrl or event.alt:
-                p, _w = snap(context, region, rv3d, mouse, event.alt, event.ctrl,
-                             spacing=context.scene.surfcore_curve.grid_spacing)
-            else:
-                w = view3d_utils.region_2d_to_location_3d(region, rv3d, mouse, self.p0)
-                p = tuple(self.p0 + (w - self.w0))
+            p, _what = drag_point(context, region, rv3d, self.p0, self.m0, mouse, event.alt, event.ctrl, self.lock,
+                                  exclude={self.ob.name})          # (its own old place is no point to snap to)
             d = json.loads(json.dumps(self.d0))
             if d["kind"] == "DEVPT":                          # Alias: the arrowhead slides along the first curve
                 ref = (d.get("refs") or [None])[0]
@@ -1327,6 +1323,8 @@ class SURFCORE_OT_locator_drag(bpy.types.Operator):
             return {'FINISHED'}
         if event.type in {'ESC', 'RIGHTMOUSE'} and event.value == 'PRESS':
             self.ob[LOC_KEY] = json.dumps(self.d0)
+            if self.i != "OFFSET":
+                self.ob.location = self.d0["pts"][0]
             context.area.header_text_set(None)
             context.area.tag_redraw()
             return {'CANCELLED'}

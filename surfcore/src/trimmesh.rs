@@ -106,15 +106,51 @@ pub fn densify(lp: &[(f64, f64)], h: f64) -> Vec<(f64, f64)> {
     out
 }
 
-/// The loops as the display uses them: normalised to 0..1, simplified, thinned, densified to 1 / steps.
-pub fn display_loops(domain: Domain, loops: &[Vec<(f64, f64)>], steps: usize) -> Vec<Vec<(f64, f64)>> {
+/// (along u, along v): is the surface linear along it, by the same vector everywhere? A plane's parallelogram is both ways,
+/// a cylinder along its rulings: normal and curvature are then the same along it too, and any line in (u, v) keeps its
+/// shape, so that a display needs no points for that direction. Judged on the CVs, so it holds everywhere: each row is its
+/// first CV plus that vector times the knots' averages (within a millionth of the surface's size), with one weight.
+pub fn straightness(s: &NurbsSurface) -> (bool, bool) {
+    let size = s.points.iter().map(|p| p.distance(s.points[0])).fold(0.0, f64::max);
+    let tol = 1e-6 * size;
+    let along = |p: usize, knots: &[f64], n: usize, m: usize, at: &dyn Fn(usize, usize) -> (Vec3, f64)| -> bool {
+        let g: Vec<f64> = (0..n).map(|j| knots[j + 1..=j + p].iter().sum::<f64>() / p as f64).collect();
+        let span = g[n - 1] - g[0];
+        if size <= 0.0 || span <= 0.0 {
+            return false;
+        }
+        let d = at(0, n - 1).0 - at(0, 0).0;
+        d.norm() > tol
+            && (0..m).all(|i| {
+                let (a, w) = at(i, 0);
+                (1..n).all(|j| {
+                    let (q, x) = at(i, j);
+                    (x - w).abs() <= 1e-9 * w.abs() && q.distance(a + d * ((g[j] - g[0]) / span)) <= tol
+                })
+            })
+    };
+    (
+        along(s.degree_u, &s.knots_u, s.count_u, s.count_v, &|j, i| (s.cp(i, j), s.weight(i, j))),
+        along(s.degree_v, &s.knots_v, s.count_v, s.count_u, &|i, j| (s.cp(i, j), s.weight(i, j))),
+    )
+}
+
+/// The scale of a direction in which the display needs no points of its own: shorter than a step, so that nothing is
+/// added along it and the triangles lie along it.
+pub const STRAIGHT: f64 = 1.0 / 64.0;
+
+/// The loops as the display uses them: normalised to 0..1, simplified, thinned, scaled (see `STRAIGHT`), densified to
+/// 1 / steps.
+pub fn display_loops(domain: Domain, loops: &[Vec<(f64, f64)>], steps: usize, scale: (f64, f64)) -> Vec<Vec<(f64, f64)>> {
     let (su, sv) = spans(domain);
     loops
         .iter()
         .filter(|lp| lp.len() >= 3)
         .map(|lp| {
             let nrm: Vec<(f64, f64)> = lp.iter().map(|p| ((p.0 - domain.0) / su, (p.1 - domain.2) / sv)).collect();
-            densify(&thin(&simplify(&nrm, DISPLAY_LOOP_TOL), DISPLAY_LOOP_POINTS), 1.0 / steps as f64)
+            let lp: Vec<(f64, f64)> =
+                thin(&simplify(&nrm, DISPLAY_LOOP_TOL), DISPLAY_LOOP_POINTS).iter().map(|p| (p.0 * scale.0, p.1 * scale.1)).collect();
+            densify(&lp, 1.0 / steps as f64)
         })
         .collect()
 }
@@ -180,9 +216,10 @@ impl Inside {
 }
 
 /// Points and edges for the constrained triangulation: the display loops (closing point dropped) and the
-/// lattice of inner points inside them (rows along u, every other one shifted half a step).
-pub fn prepare(domain: Domain, loops: &[Vec<(f64, f64)>], steps: usize) -> (Vec<(f64, f64)>, Vec<(usize, usize)>) {
-    let nl = display_loops(domain, loops, steps);
+/// lattice of inner points inside them (rows along u, every other one shifted half a step). With a scale other than
+/// (1, 1) (`STRAIGHT` in a straight direction) the points are in the scaled 0..1 and there is no lattice.
+pub fn prepare(domain: Domain, loops: &[Vec<(f64, f64)>], steps: usize, scale: (f64, f64)) -> (Vec<(f64, f64)>, Vec<(usize, usize)>) {
+    let nl = display_loops(domain, loops, steps, scale);
     let mut verts = Vec::new();
     let mut edges = Vec::new();
     for lp in &nl {
@@ -191,6 +228,9 @@ pub fn prepare(domain: Domain, loops: &[Vec<(f64, f64)>], steps: usize) -> (Vec<
         let n = pts.len();
         verts.extend_from_slice(pts);
         edges.extend((0..n).map(|k| (base + k, base + (k + 1) % n)));
+    }
+    if scale != (1.0, 1.0) {
+        return (verts, edges);
     }
     let inside = Inside::new(&nl);
     let g: Vec<f64> = (0..=steps).map(|k| k as f64 / steps as f64).collect();
@@ -206,7 +246,7 @@ pub fn prepare(domain: Domain, loops: &[Vec<(f64, f64)>], steps: usize) -> (Vec<
     (verts, edges)
 }
 
-/// The finished display mesh from the triangulation's vertices (in 0..1) and triangles: the triangles whose
+/// The finished display mesh from the triangulation's vertices (in 0..1, scaled as for `prepare`) and triangles: the triangles whose
 /// centre is inside the trim and that cover some area, their vertices renumbered and put on the surface.
 /// Returns (points, unit normals, triangles, (u, v) of the points).
 #[allow(clippy::type_complexity)]
@@ -215,11 +255,13 @@ pub fn finish(
     domain: Domain,
     loops: &[Vec<(f64, f64)>],
     steps: usize,
+    scale: (f64, f64),
     verts: &[(f64, f64)],
     tris: &[[usize; 3]],
 ) -> (Vec<Vec3>, Vec<Vec3>, Vec<[usize; 3]>, Vec<(f64, f64)>) {
-    let nl = display_loops(domain, loops, steps);
+    let nl = display_loops(domain, loops, steps, scale);
     let inside = Inside::new(&nl);
+    let least = 1e-14 * scale.0 * scale.1;
     let mut keep: Vec<[usize; 3]> = Vec::with_capacity(tris.len());
     for t in tris {
         if t.iter().any(|&i| i >= verts.len()) {
@@ -231,7 +273,7 @@ pub fn finish(
             continue;
         }
         let (e1, e2) = ((b.0 - a.0, b.1 - a.1), (c.0 - a.0, c.1 - a.1));
-        if (e1.0 * e2.1 - e1.1 * e2.0).abs() <= 1e-14 {
+        if (e1.0 * e2.1 - e1.1 * e2.0).abs() <= least {
             continue;
         }
         keep.push(*t);
@@ -245,13 +287,13 @@ pub fn finish(
     }
     let out_tris: Vec<[usize; 3]> = keep.iter().map(|t| [inv[t[0]], inv[t[1]], inv[t[2]]]).collect();
     let (su, sv) = spans(domain);
-    let uvs: Vec<(f64, f64)> = used.iter().map(|&i| (domain.0 + verts[i].0 * su, domain.2 + verts[i].1 * sv)).collect();
+    let uvs: Vec<(f64, f64)> = used.iter().map(|&i| (domain.0 + verts[i].0 / scale.0 * su, domain.2 + verts[i].1 / scale.1 * sv)).collect();
     let mut pts = Vec::with_capacity(uvs.len());
     let mut nrm = Vec::with_capacity(uvs.len());
     for &(u, v) in &uvs {
         let d = s.derivs2(u, v, 1);
         pts.push(d[0][0]);
-        nrm.push(d[1][0].cross(d[0][1]).normalized(1e-300).unwrap_or(Vec3::ZERO));
+        nrm.push(s.unit_normal(u, v, d[1][0], d[0][1]));
     }
     (pts, nrm, out_tris, uvs)
 }

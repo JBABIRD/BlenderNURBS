@@ -2245,6 +2245,14 @@ pub fn read_iges(text: &str) -> Result<IgesModel, Error> {
             if d.etype == 106 && !matches!(d.form, 0..=3 | 11..=13 | 63) {
                 continue; // drafting (centre lines, sections, witness lines)
             }
+            if d.etype == 102 {
+                // without corners: one curve, as Alias 2027.1 makes it; else its parts in a group
+                if let Some(curve) = rd.smooth102(de) {
+                    let label = rd.name(de).unwrap_or_else(|| format!("crv{de}"));
+                    curves.push(ImportedCurve { label, curve, meta: rd.meta(de) });
+                    continue;
+                }
+            }
             let parts = if d.etype == 102 { rd.composite_parts(de) } else { Ok(vec![(de, Xf::ident())]) };
             let parts = match parts {
                 Ok(p) => p,

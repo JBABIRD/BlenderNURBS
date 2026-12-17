@@ -436,6 +436,7 @@ icon("Blend Curve Shape Type Tight")(lambda ic: _blend_setting(ic, "T"))
 
 icon("Blend Curve Chord")(lambda ic: _blend_setting(ic, "C"))
 icon("Blend Constraint Interp Location")(lambda ic: _blend_setting(ic, "L"))
+icon("Blend Constraint Interp Direction")(lambda ic: (_blend_setting(ic, "L"), ic.line([(34, 20), (56, 10)], YEL, 3.6)))
 icon("Blend Constraint Directed")(lambda ic: _blend_setting(ic, "D"))
 icon("Blend Constraint Parallel")(lambda ic: _blend_setting(ic, "P"))
 

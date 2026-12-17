@@ -324,13 +324,105 @@ def side_angles(sc, F, masters, sides, n=41, skip=0.03):
 G2_TOL = 0.05                   # Edge Continuity G2: curvature difference relative to the largest met
 
 
+LEAST_DEG = 5                  # Single Surface: Alias 2027.1's degree (the U / V Degree options are least values)
+
+
+def one_span(sc, masters, degree=(3, 3), continuity="G1"):
+    """Single Surface as Alias 2027.1 builds it (alias_check/MULTI_BLEND_2027.md): one span, degree 5 (or more when asked
+    for, `degree`: in u and v), its borders the sides exactly. Across a side it leaves along the mean of the neighbouring sides' tangents at the
+    side's two ends, written in the surrounding surface's own directions and running evenly from one end to the other
+    (measured); Edge Continuity G2: with the surroundings' curvature in that direction. The rest, which Alias' rule is not known
+    for: as even as possible (0.05 mm from Alias' surface on the measured part, 600 mm wide). None when a side has more spans or is rational."""
+    from .multiblend_n import ends, loop_order, side_frame, turned
+    masters = _sides(masters)
+    order = loop_order([x.curve for x in masters])
+    around = [masters[j] for j, _rev in order]
+    run = [turned(masters[j].curve) if rev else masters[j].curve for j, rev in order]
+    m = [max(LEAST_DEG, degree[a], run[a][0], run[a + 2][0]) for a in (0, 1)]         # u runs along side 0, v along side 1
+    if any(len(set(c[1])) != 2 or c[3] is not None and max(c[3]) - min(c[3]) > 1e-12 * max(c[3]) for c in run):
+        return None
+    B = [np.array((sc.curve_change_degree(c, m[i % 2])[0] if c[0] < m[i % 2] else c)[2], dtype=np.float64)
+         for i, c in enumerate(run)]
+    P = np.zeros((m[0] + 1, m[1] + 1, 3))
+    P[:, 0], P[-1, :], P[::-1, -1], P[0, ::-1] = B
+    size = float(np.linalg.norm(np.ptp(np.concatenate(B), axis=0))) or 1.0
+    P /= size
+    plane = np.linalg.svd(np.concatenate(B) - np.concatenate(B).mean(axis=0))[2][2]
+    x, w = np.polynomial.legendre.leggauss(max(m) + 5)
+    x, w = 0.5 * (x + 1.0), np.sqrt(0.5 * w)
+
+    def bern(a, t, k=0):
+        q = m[a]
+        c = np.eye(q + 1)
+        for r in range(k):
+            c = (q - r) * np.diff(c, axis=0)
+        return basis([0.0] * (q - k + 1) + [1.0] * (q - k + 1), q - k, float(t)) @ c
+    inside = np.zeros(P.shape[:2], bool)
+    inside[1:-1, 1:-1] = True
+    free, A, b = np.flatnonzero(inside.ravel()), [], []
+
+    def ask(ru, rv, N, value, weight):
+        """N @ (the derivative with these rows) = N @ value"""
+        r = np.outer(ru, rv).ravel()
+        at = r[~inside.ravel()] @ P.reshape(-1, 3)[~inside.ravel()]
+        A.append(weight * np.kron(r[free], N).reshape(len(N), -1))
+        b.append(weight * (N @ (value - at)))
+    ends_ = [(np.array(sc.curve_eval(c, float(c[1][c[0]]), 1)[1]) * (c[1][-1] - c[1][0]),
+              np.array(sc.curve_eval(c, float(c[1][-1]), 1)[1]) * (c[1][-1] - c[1][0])) for c in run]
+    for i, (side, c) in enumerate(zip(around, run)):
+        point = lambda t: np.array(sc.curve_eval(c, float(c[1][0] + (c[1][-1] - c[1][0]) * t), 0)[0], dtype=np.float64)
+        e0, e1 = (np.linalg.lstsq(side_frame(sc, side, point(t), plane), d, rcond=None)[0]
+                  for t, d in ((0.0, -ends_[i - 1][1]), (1.0, ends_[(i + 1) % 4][0])))
+        for t, wt in zip(x, w):
+            p = point(t)
+            D = side_frame(sc, side, p, plane) @ ((1.0 - t) * e0 + t * e1)
+            at = side.foot(sc, p)
+            n = np.array(sc.surface_eval(at[0], [at[1:]])[1][0], dtype=np.float64) if at else None
+            rows = {0: lambda k: (bern(0, t), bern(1, 0.0, k)), 1: lambda k: (bern(0, 1.0, k), bern(1, t)),
+                    2: lambda k: (bern(0, 1.0 - t), bern(1, 1.0, k)), 3: lambda k: (bern(0, 0.0, k), bern(1, 1.0 - t))}[i]
+            into = 1.0 if i in (0, 3) else -1.0
+            ask(*rows(1), np.eye(3), into * D / size, wt * (1.0 if at else 0.1))
+            if at:
+                ask(*rows(1), n[None], np.zeros(3), wt * 1e3)
+                if continuity == "G2":
+                    S = [[np.array(y, dtype=np.float64) for y in r] for r in sc.surface_derivs(*at, 2)]
+                    f, g = np.linalg.lstsq(np.stack([S[1][0], S[0][1]], 1), D, rcond=None)[0]
+                    ask(*rows(2), n[None], (f * f * S[2][0] + 2.0 * f * g * S[1][1] + g * g * S[0][2]) / size, wt)
+    for du, dv, f in ((2, 0, 1.0), (1, 1, 2.0 ** 0.5), (0, 2, 1.0)):
+        U, V = [bern(0, t, du) for t in x], [bern(1, t, dv) for t in x]
+        for ru, wu in zip(U, w):
+            for rv, wv in zip(V, w):
+                ask(ru, rv, np.eye(3), np.zeros(3), 1e-3 * f * wu * wv)
+    X = np.linalg.lstsq(np.concatenate(A), np.concatenate(b), rcond=None)[0].reshape(-1, 3)
+    P.reshape(-1, 3)[free] = X
+    if not np.isfinite(P).all():
+        return None
+    gap = max(float(np.linalg.norm(ends(run[i - 1])[1] - ends(run[i])[0])) for i in range(4))
+    return (*m, *([0.0] * (q + 1) + [1.0] * (q + 1) for q in m), m[0] + 1, m[1] + 1,
+            [tuple(map(float, p)) for p in P.reshape(-1, 3) * size], None), gap
+
+
 def multi_blend(sc, masters, degree=3, tol_deg=0.1, max_spans=8, continuity="G1"):
-    """masters: four sides, (SurfT, edge) or multiblend_n.Side. Returns (surface, spans, worst side angle, corner angle, gap, sides,
-    worst curvature difference or None). Edge Continuity G2 solves G1 and G2 together (_solve_g2)."""
+    """masters: four sides, (SurfT, edge) or multiblend_n.Side; degree: one or (u, v), least values. Returns (surface, spans, worst side angle, corner angle, gap, sides,
+    worst curvature difference or None). One span of degree 5 as Alias where the sides allow it (one_span), else `degree`
+    with as many spans as it takes. Edge Continuity G2 solves G1 and G2 together (_solve_g2)."""
     masters = _sides(masters)
     curves = [x.curve for x in masters]
+    both = tuple(degree) if isinstance(degree, (tuple, list)) else (degree, degree)
+    degree = max(both)
+    # how far a result is from what is asked (1: within the tolerances)
+    off = lambda b: max(b[2] / tol_deg, b[6] / G2_TOL if b[6] is not None else 0.0)
+    best, offs = None, []
+    one = one_span(sc, masters, both, continuity)
+    if one:
+        R, gap = one
+        sides = match_sides(sc, R, masters)
+        worst, corner = side_angles(sc, R, masters, sides)
+        curv = max(side_curvatures(sc, R, masters, sides)) if continuity == "G2" else None
+        best = (R, 1, max(worst), corner, gap, sides, curv)
+        if off(best) <= 1.0:
+            return best
     Q0, gap = sc.surface_square(curves, min(degree, 3))
-    best = None
     for spans in range(1, max_spans + 1):
         Q = _refined(sc, Q0, spans)
         for d in ("u", "v"):
@@ -344,7 +436,10 @@ def multi_blend(sc, masters, degree=3, tol_deg=0.1, max_spans=8, continuity="G1"
         else:
             R = _solve(sc, Q, masters, sides)
         worst, corner = side_angles(sc, R, masters, sides)
-        best = (R, spans, max(worst), corner, gap, sides, curv)
-        if max(worst) <= tol_deg and (curv is None or curv <= G2_TOL):
+        got = (R, spans, max(worst), corner, gap, sides, curv)
+        best = got if best is None or off(got) < off(best) else best
+        offs.append(off(best))
+        # more spans no longer help (surroundings that do not fit each other at a corner): not on up to max_spans, which takes minutes
+        if offs[-1] <= 1.0 or len(offs) > 3 and offs[-1] > 0.9 * offs[-4]:
             break
     return best

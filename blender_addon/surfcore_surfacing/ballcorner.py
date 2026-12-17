@@ -13,8 +13,9 @@ Edges (measured in Alias, tests: three 10 mm fillets in a 90-degree box corner; 
   with flat ends (arms fitted to Alias, within 0.06 mm); the third fillet is trimmed there too;
 - the 4th edge (bottom) on the primary: from the point B1 on the first fillet's contact line to B2 on the
   second's, each at ratio x R from the corner of the two contact lines (Start / End Edge Ratio, 0.7, locked:
-  the same); R = the top edge's chord / (2 sin(phi / 2)), phi the angle the third fillet turns through (its
-  radius when the tops are level; 10.607 for 10 / 15 mm fillets, as Alias); tangent to the contact lines;
+  the same); R = the top edge's chord / (2 sin(phi / 2)), phi the angle between the two contact lines in their corner,
+  or 180 degrees less it where that is smaller (the radius in a 90 and a 105 degree corner, radius x 1.732 at 60 degrees,
+  10.607 for 10 / 15 mm fillets, as Alias); tangent to the contact lines;
 - the sides: curves on the two fillets from the top edge's ends (on the walls' contact lines) down to B1 /
   B2: Alias' side helper curves (Show Helper Curves) projected onto the fillets. A helper is a degree 5 curve in
   the plane of the top end, its foot on the primary and B, its CVs 0.32241 and 0.63147 of the way to the foot
@@ -36,6 +37,8 @@ OPPOSITE = {"U0": "U1", "U1": "U0", "V0": "V1", "V1": "V0"}
 HELPER = (0.32241, 0.63147)         # helper curves (Alias, exact): CVs this far from each end toward the corner
 PIVOT = (0.32241, 0.625753)         # the pivot helper curve on the primary
 BOT_ARM, BOT_IN, BOT_OUT = 0.3259, 0.3491, 0.0363   # 4th edge CVs (Alias, in units of the setbacks)
+BOT_60 = (0.2544, 0.4613, 0.0028)                   # the same in a 60 degree corner (mean of its two halves)
+LEVEL = 0.5                         # degrees: wall edges further off the third fillet's end edge bend the top edge
 TOP_A, TOP_B = 0.525, 0.40          # top curve on the third fillet (tops at different heights): unrolled cubic,
                                     # flat ends, arms / width; the longer at its lower parameter along the end edge
 BALL_RULES = {"side": HELPER, "top": (TOP_A, TOP_B), "base": None}   # cornerblend.py has Corner Blend's
@@ -126,7 +129,12 @@ def _top_ends(sc, F3, Fa, Fb, sa, sb, tol):
         off = [float(np.linalg.norm(np.array(sc.curve_closest(edge_curve(side.F, OPPOSITE[side.eP]),
                                                               tuple(map(float, p)))[1]) - p))
                for p, side in zip(ends, (sa, sb))]
-        if max(off) <= 10 * tol:
+        # Alias: the top follows the two fillets' wall edges at its ends; over a curved primary these are not level with the end edge
+        end, t = edge_curve(F3, e3), []
+        for s, p in ((sa, ends[0]), (sb, ends[1])):
+            d = np.array(sc.curve_eval(end, sc.curve_closest(end, tuple(map(float, p)))[0], 1)[1], dtype=float)
+            t.append(abs(float(d @ _run(sc, s.F, s.along_u, p))) / max(float(np.linalg.norm(d)), 1e-300))
+        if max(off) <= 10 * tol and min(t) > math.cos(math.radians(LEVEL)):
             return e3, ends[0], ends[1], True
     # which long edge of F3 goes with which fillet, and which of its ends is the corner's: by the crossings
     # themselves (fillets built without trimming run on past each other, so their distance says nothing)
@@ -147,9 +155,18 @@ def _top_ends(sc, F3, Fa, Fb, sa, sb, tol):
     return e3, out[0], out[1], False
 
 
-def _ref_length(sc, F3, A_a, A_b):
-    """Alias' reference length for the Edge Ratios: the top's chord / (2 sin(phi / 2)), phi the angle between
-    the third fillet's normals at the top's ends (its radius when the tops are level)."""
+def _ref_length(sc, F3, A_a, A_b, K=None, lines=()):
+    """Alias' reference length for the Edge Ratios: the top's chord / (2 sin(phi / 2)), phi the angle between the two
+    contact lines (curves) at their corner K, at most 90 degrees (else 180 less it). Without K: between the third
+    fillet's normals at the top's ends."""
+    if K is not None:
+        d = []
+        for crv in lines:
+            t = np.array(sc.curve_eval(crv, sc.curve_closest(crv, tuple(map(float, K)))[0], 1)[1], dtype=float)
+            d.append(t / max(float(np.linalg.norm(t)), 1e-300))
+        phi = math.acos(min(1.0, abs(float(d[0] @ d[1]))))
+        if phi > 1e-3:
+            return float(np.linalg.norm(A_a - A_b)) / (2.0 * math.sin(0.5 * phi))
     na = _nrm(sc, F3, sc.surface_closest(F3, tuple(map(float, A_a)))[:2])
     nb = _nrm(sc, F3, sc.surface_closest(F3, tuple(map(float, A_b)))[:2])
     phi = math.acos(max(-1.0, min(1.0, float(np.dot(na, nb)))))
@@ -315,7 +332,7 @@ def top_curve(sc, F3, e3, A_a, A_b, n=61, arms=(TOP_A, TOP_B), heads=None):
 def side_curve(sc, side, P, A, other_A, ratio, R=None, K=None, n=61, arms=HELPER, down=None):
     """The side edge on one fillet: (uv polyline on the fillet, 3D points, B, a uv in the piece cut away, contact
     tangent toward the corner, setback d from the station of A along the contact line, A's contact point, its foot).
-    down: the direction from A to its foot on P (Corner Blend: the third blend's; without it the nearest point).
+    down: the direction from A to its foot on P (the third fillet's; without it the nearest point).
     arms: the helper curve's CVs, as fractions of the way to the foot (one: a cubic, two: degree 5). d = ratio x R
     from K (the corner of the contact lines; without K from A's station), R by default the fillet's radius."""
     aA = side.station(A)
@@ -389,8 +406,11 @@ def bottom_curve(sc, P, Ba, ta, da, Bb, tb, db, n=61, base=None, lay=True):
     """The 4th edge on the primary from Ba to Bb (degree 5, Alias' CVs; with base(lam, mu) a cubic with those
     arms, in units of the setbacks), projected onto P: (uv, points). lay off: the points stay off P."""
     lam, mu, K = _meet(Ba, ta, Bb, tb, da, db)      # the corner: where the two contact tangent lines meet
-    cv = np.array([Ba, Ba + BOT_ARM * lam * ta, K - BOT_IN * lam * ta - BOT_OUT * mu * tb,
-                   K - BOT_OUT * lam * ta - BOT_IN * mu * tb, Bb + BOT_ARM * mu * tb, Bb])
+    # a corner below 90 degrees: the CVs measured at 60 degrees, evenly from one to the other between
+    w = min(max((90.0 - math.degrees(math.acos(max(-1.0, min(1.0, float(ta @ tb)))))) / 30.0, 0.0), 1.0)
+    arm, inn, off = ((1.0 - w) * np.array([BOT_ARM, BOT_IN, BOT_OUT]) + w * np.array(BOT_60)).tolist()
+    cv = np.array([Ba, Ba + arm * lam * ta, K - inn * lam * ta - off * mu * tb,
+                   K - off * lam * ta - inn * mu * tb, Bb + arm * mu * tb, Bb])
     if base:
         turn = math.acos(max(-1.0, min(1.0, -float(ta @ tb))))          # how far the 4th edge turns
         fa, fb = base(abs(float(lam)), abs(float(mu)), turn)
@@ -483,13 +503,14 @@ V_SPANS_G2 = 6                  # most spans across with Continuity Curvature
 
 
 def ball_corner(sc, T, P, start_ratio=0.7, end_ratio=0.7, tol_deg=0.1, max_spans=10, continuity="TANGENT",
-                tol_curv=0.05, explicit=None, rules=None):
+                tol_curv=0.05, explicit=None, rules=None, ref=None):
     """T: the three transitional surfaces (SurfT, pick order), P: the primary. Returns a dict: surface, the
     uv polylines of the cuts on the two fillets and the primary, which fillet is which, spans, angles.
     explicit: Alias' Explicit Control, (degree sides, degree pivot, spans sides, spans pivot): the surface is
     refitted to them (U = along the sides, from the top edge to the primary; V = about the pivot, from side to
     side) and solved for continuity without adding spans. rules: the edge curves' arms (BALL_RULES;
-    cornerblend.py builds Corner Blend with its own)."""
+    cornerblend.py builds Corner Blend with its own). ref: the length the ratios are parts of (Corner Blend's own
+    setbacks; by default Ball Corner's)."""
     rules = rules or BALL_RULES
     from .cornernet import across_blend, blend_net, on_surface
     from .multiblend import _solve, _solve_g2, side_curvatures
@@ -505,11 +526,12 @@ def ball_corner(sc, T, P, start_ratio=0.7, end_ratio=0.7, tol_deg=0.1, max_spans
     Fa, Fb, F3 = T[ia], T[ib], T[i3]
     sa, sb = _Side(sc, Fa, edges[ia]), _Side(sc, Fb, edges[ib])
     e3, A_a, A_b, on_edge = _top_ends(sc, F3, Fa, Fb, sa, sb, 1e-3 * size)
-    Lref = _ref_length(sc, F3, A_a, A_b)
+    from .edges import edge_curve
     K, kd = _edge_cross(sc, Fa, edges[ia], Fb, edges[ib])
     K = K if kd <= 1e-2 * size else None
+    Lref = ref or _ref_length(sc, F3, A_a, A_b, K, [edge_curve(Fa, edges[ia]), edge_curve(Fb, edges[ib])])
     net = rules.get("net")                          # Corner Blend: {"u": U Blend, "v": V Blend, "align": ...}
-    down = [_run(sc, F3, e3 in ("U0", "U1"), p) if net else None for p in (A_a, A_b)]
+    down = [_run(sc, F3, e3 in ("U0", "U1"), p) for p in (A_a, A_b)]        # the feet lie along the third fillet
     uva, pa, Ba, awa, ta, da, Ca, foota = side_curve(sc, sa, P, A_a, A_b, start_ratio, Lref, K, arms=rules["side"],
                                                      down=down[0])
     uvb, pb, Bb, awb, tb, db, Cb, footb = side_curve(sc, sb, P, A_b, A_a, end_ratio, Lref, K, arms=rules["side"],
@@ -523,7 +545,7 @@ def ball_corner(sc, T, P, start_ratio=0.7, end_ratio=0.7, tol_deg=0.1, max_spans
         top, uvt, awt = edge_curve(F3, e3), None, None
         ptop = _pts(sc, F3, [_edge_uv(F3, e3, t) for t in np.linspace(0, 1, 9)])
     else:
-        heads = [_run(sc, s.F, s.along_u, p) for s, p in ((sa, A_a), (sb, A_b))] if net else None
+        heads = [_run(sc, s.F, s.along_u, p) for s, p in ((sa, A_a), (sb, A_b))]
         uvt, ptop, awt = top_curve(sc, F3, e3, A_a, A_b, arms=rules["top"], heads=heads)
         top_spans = _fit(sc, ptop, tol, max_spans)[1]
     best = None

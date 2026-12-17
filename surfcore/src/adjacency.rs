@@ -33,8 +33,7 @@ struct Sample {
 }
 
 fn normal_at(s: &NurbsSurface, u: f64, v: f64) -> Vec3 {
-    let d = s.derivatives(u, v, 1);
-    d[1][0].cross(d[0][1]).normalized(1e-300).unwrap_or(Vec3::ZERO)
+    s.point_normal(u, v).1
 }
 
 /// Dense 3D samples of all loops of a face (each loop closed).

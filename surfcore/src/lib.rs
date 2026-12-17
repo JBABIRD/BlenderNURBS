@@ -29,8 +29,10 @@ pub mod degree;
 pub mod fit;
 pub mod fillet_sets;
 pub mod iges;
+pub mod iges_params;
 pub mod iges_read;
 pub mod meshops;
+pub mod occlusion;
 pub mod ops;
 mod par;
 pub mod step_read;
@@ -38,6 +40,7 @@ pub mod surface;
 pub mod surfaces;
 pub mod trimmesh;
 pub mod vec3;
+pub mod visible;
 
 pub use align::{align_curve, align_surface, blend_curve, blend_curve_degree, blend_curve_shaped, blend_surface, AlignOptions, AlignResult};
 pub use continuity::{curve_joint, surface_edge, EdgeReport, End, JointReport, Level, Tolerances};

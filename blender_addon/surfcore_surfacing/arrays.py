@@ -944,13 +944,13 @@ def duplicate(ob):
 
 def _transform_input_points(cp, M):
     """A curve's points as entered (world space) move with the copy."""
-    from .curves import INPUT_KEY
-    if INPUT_KEY in cp:
-        flat = list(cp[INPUT_KEY])
+    from .curves import INPUT_CV_KEY, INPUT_KEY
+    for key in (INPUT_KEY, INPUT_CV_KEY):
+        flat = list(cp.get(key, ()))
         if flat and len(flat) % 3 == 0:
             P = np.array(flat, dtype=np.float64).reshape(-1, 3)
             P = P @ M[:3, :3].T + M[:3, 3]
-            cp[INPUT_KEY] = [float(x) for x in P.ravel()]
+            cp[key] = [float(x) for x in P.ravel()]
 
 
 def _is_geometry(ob):

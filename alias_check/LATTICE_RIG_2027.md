@@ -33,3 +33,23 @@ Against Alias: l1 rms 0.021, max 0.085 mm, l2 0.033 / 0.11, l3 0.076 / 0.26 (the
 the points, box 5 % of the diagonal), with the drags fitted for it: rms 0.56 / 0.77 / 0.81, max 2.2 / 3.5 / 2.7 mm.
 Not measured: targets that cross the lattice (Scale Tangent, locked points: Surfcore keeps its old weights there),
 belts across two directions at once, uneven belts' knots.
+
+## A target that crosses the lattice's end (2026-12-17; CVs in lattice_rig_crossing_2027.json)
+Target degree 3 x 1, 10 spans, x 0 .. 100, y -10 / 10, z 0. The lattice of a flat target is as high as it is wide (z about -10 .. 10). Disengaged, the four points at the far end
+were box-picked and dragged on an X arrow to x 59 (read off the screen; the arrow moves all picked points).
+- As soon as the face cuts the target its four points and edges turn red (blue otherwise). Once engaged the red points **cannot be picked**: the face is
+  locked. The other points can.
+- Engaging makes the target 3 x 3 (10 x 1 spans kept), the shape unchanged.
+- The two upper points at x 0 dragged along +y: the strip moved in y by the same amount in every v, as a function of x only (mm):
+  x 0: 8.09, 5: 7.07, 10: 6.07, 15: 5.05, 20: 4.00, 25: 2.98, 30: 2.02, 35: 1.19, 40: 0.55, 45: 0.16, 50: 0, beyond 0.00 (+-0.03, the refit's wiggle).
+- So it is not the plain 2-point lattice (that would be linear down to 0 at x 59): straight with slope -0.2035 to about x 28, then a parabola down to 0 with
+  slope 0 at about x 51, i.e. a quadratic spline with the locked face's value and slope 0 there. Extended, the straight part meets 0 at x 39.7, two thirds
+  of the lattice's length. Fits: control points (degree 2) at about 0, 1/4, 2/3 and the end of the length with the last two at rest; knots at about 0.48 and 0.87.
+  One measurement only; the knots are fitted to +-0.02.
+- No Scale Tangent option in this version's window (the toolbox's gear has Show Labels and Preview Size only).
+- Built in Surfcore 2026-12-17 (latticerig.end_ease): even up to 0.484 of the length, a parabola to rest at 0.871 (both fitted, to about 0.02), the
+  drag fitted as 16.37 mm: Alias' 13 x 4 CVs within 0.1 mm (most of it the wiggle of Alias' refit). More than 2 points along the crossing
+  direction: not measured; there only the last interval is eased to rest. Scale Tangent was taken out of Surfcore's options.
+- 2026-12-17, later, with Alias' refit known (TWIST_RIG_2027.md): the inner CVs give the displacement at every 5 mm of x: 8.089 7.071 6.082 5.063 4.010 2.973 2.002 1.155 0.508 0.121
+  -0.024 -0.026 0.003 0.006 0: straight, then rounded off, even a little past rest at x 50 to 55. The strip's edges (y -10, 10) moved up to 0.12 mm more than its inside (at x 50), so the
+  lattice's displacement is not a function of x alone; not explained. Surfcore's rule stays within 0.1 mm of both.

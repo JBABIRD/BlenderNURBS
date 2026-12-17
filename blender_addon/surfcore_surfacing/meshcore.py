@@ -333,7 +333,8 @@ def smooth(V, T, iterations, radius, fixed, limit=0.0):
 
 
 def reduce(V, T, tol, target=0):
-    """Mesh Reduce: (triangles with the old vertex numbers, the greatest distance of a vertex left out)."""
+    """Mesh Reduce down to `target` vertices (0: no such end) or until the next vertex would be off by more than tol (0: no
+    limit): (triangles with the old vertex numbers, the greatest distance of a vertex left out)."""
     from . import sc
     p, t = _raw(V, T)
     out, e = sc.mesh_reduce(p, t, float(tol), int(target))

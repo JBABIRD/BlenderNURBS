@@ -414,7 +414,7 @@ impl Model {
         Some(build())
     }
 
-    /// Layers (PRESENTATION_LAYER_ASSIGNMENT: name and items) numbered from 1 in the file's order, and the blanked items
+    /// Layers (PRESENTATION_LAYER_ASSIGNMENT: Alias 2027.1 names the layer by the description, else the name) numbered from 1 in the file's order, and the blanked items
     /// (INVISIBILITY: items, whole layers, or through their style): item -> (layer, blanked).
     pub(super) fn layers(&self, ids: &[usize]) -> (Vec<(i64, String)>, HashMap<usize, (i64, bool)>) {
         let mut names: Vec<(i64, String)> = Vec::new();
@@ -428,7 +428,8 @@ impl Model {
         };
         for &id in ids {
             if let Some(("PRESENTATION_LAYER_ASSIGNMENT", a)) = self.simple(id) {
-                let n = decode(text(at(a, 0)));
+                let n = decode(text(at(a, 1)));
+                let n = if n.trim().is_empty() { decode(text(at(a, 0))) } else { n };
                 let n = if n.is_empty() { format!("LAYER{id}") } else { n };
                 let next = names.len() as i64 + 1;
                 let l = *by_name.entry(n.clone()).or_insert_with(|| {

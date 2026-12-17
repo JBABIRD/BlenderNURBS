@@ -136,3 +136,10 @@ Open:
   and caps on the turning fit no better. 39 and 40 (steps of 12 to 19 degrees) keep the weighted start in every variant tried
   without losing others.
 - Several curves joined, mesh vertices, and more than 7 inner CVs (4 samples per CV assumed) were not compared.
+- The choice among the three starts, third round (2026-12-17, offline; 147 recorded fits where the three starts end clearly apart: Fit Curve 41 sources,
+  Project planar and on surfaces, degrees 3 to 7, 1 to 5 spans). A trap worth knowing: on the 126 planar ones the power mean of order 4.25 to 4.75 of the
+  distances from the fit to the source, after B, is wrong only for 39 and 40 (the largest distance: 5, 8, 25, 39, 40 and one projection), whatever
+  the number of points (20 to 201). On the fits made through curves on surfaces it fails (14 of 147 wrong, the largest distance 12), so it is
+  not the rule; tried in the fitter it repaired 5, 8 and 25 but put eight recorded projections 0.2 to 22 mm further off. Not built. Largest distance measured from the
+  fit to the source, 25 points per span: 11 of 147 wrong, no real gain. Also worse: means of order 1 to 10 in either direction, after A or after the blocks,
+  a margin for a later start, length, bending, speed, the pull left over, the fit's end directions.

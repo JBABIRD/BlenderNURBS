@@ -18,7 +18,7 @@ import bpy
 from .borders import scene_ray_cast      # also meets surfaces drawn as their border
 import numpy as np
 from bpy.props import EnumProperty
-from bpy_extras import view3d_utils
+from . import viewmath as view3d_utils
 
 BUILD_PROP = "surfcore_cos_curve"
 UV_KEY = "sc_cos_input"          # the clicked (u, v) points
@@ -196,7 +196,7 @@ class SURFCORE_OT_cos_key(bpy.types.Operator):
     bl_idname = "surfcore.cos_key"
     bl_label = "Curve on Surface Key"
     bl_options = {'REGISTER', 'UNDO'}
-    action: EnumProperty(items=[("BACK", "Remove last point", ""), ("NEXT", "Finish", "")], default="NEXT")
+    action: EnumProperty(items=[("BACK", "Remove last point", ""), ("NEXT", "Finish", "")], default="NEXT", options={'HIDDEN'})
 
     def execute(self, context):
         ob = building(context)

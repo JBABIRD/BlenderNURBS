@@ -19,7 +19,7 @@ import math
 import bpy
 import gpu
 import numpy as np
-from bpy_extras import view3d_utils
+from . import viewmath as view3d_utils
 from gpu_extras.batch import batch_for_shader
 from mathutils import Vector
 
@@ -45,7 +45,7 @@ def active_keypoint(context):
 def set_keypoint(context, ob, i, p):
     """Move keypoint i of ob to p (world) and rebuild the curve and what uses it."""
     cu = _cu()
-    flat = list(ob[cu.INPUT_KEY])
+    flat = placed_input(ob)
     flat[3 * i: 3 * i + 3] = [float(p[0]), float(p[1]), float(p[2])]
     ob[cu.INPUT_KEY] = flat
     cu.rebuild_from_input(ob, cu._Opts(context.scene.surfcore_curve, cu.curve_def(ob).get("kind")))
@@ -72,8 +72,33 @@ def keypoint_curves(context):
     return out
 
 
+def _similarity(A, B):
+    """(linear part, shift) of the motion (turn, even scale, mirror) that takes the points A to B, or None."""
+    ca, cb = A.mean(axis=0), B.mean(axis=0)
+    a, b = A - ca, B - cb
+    size = float(np.abs(b).max())
+    if not size > 0.0 or not np.abs(a).max() > 0.0:
+        return None
+    U, s, Vt = np.linalg.svd(b.T @ a)
+    L = (U @ Vt) * float(s.sum()) / float((a * a).sum())
+    return (L, cb - L @ ca) if np.abs(a @ L.T - b).max() < 1e-6 * size else None
+
+
+def placed_input(ob, then=None):
+    """The points a keypoint curve was drawn with (flat, world space) where they are now: moved, turned and evenly scaled
+    with the curve since it was built (then: its world CVs at that time; None: those kept)."""
+    cu = _cu()
+    flat = list(ob[cu.INPUT_KEY])
+    then = np.array(ob.get(cu.INPUT_CV_KEY, ()) if then is None else then, dtype=np.float64).reshape(-1, 3)
+    now = np.array(cu.curve_tuple(ob, world=True)[2], dtype=np.float64).reshape(-1, 3)
+    if not len(then) or then.shape != now.shape or np.abs(then - now).max() < 1e-9 * max(float(np.ptp(now, axis=0).max()), 1e-300):
+        return flat
+    T = _similarity(then, now)
+    return flat if T is None else [float(c) for c in (np.array(flat).reshape(-1, 3) @ T[0].T + T[1]).ravel()]
+
+
 def keypoints(ob):
-    flat = list(ob[_cu().INPUT_KEY])
+    flat = placed_input(ob)
     return [tuple(flat[k:k + 3]) for k in range(0, len(flat), 3)]
 
 
@@ -90,16 +115,40 @@ def _state(ob):
 
 
 def follows_keypoints(context, ob):
-    """True when rebuilding from the keypoints gives the curve as it is (it was not edited since)."""
-    from . import CV_KEY
+    """True when rebuilding from the keypoints gives the curve as it is (it was not edited since; moving it as a whole is no
+    edit: the keypoints go with it)."""
     cu = _cu()
-    before = _state(ob)
-    cu.rebuild_from_input(ob, cu._Opts(context.scene.surfcore_curve, cu.curve_def(ob).get("kind")))
-    after = _state(ob)
-    same = before[0] == after[0] or json.loads(before[0]).get("knots") == json.loads(after[0]).get("knots")
-    same = same and len(before[1]) == len(after[1]) and \
-        (not before[1] or float(np.abs(np.array(before[1]) - np.array(after[1])).max()) < 1e-9)
+    before, matrix = _state(ob), ob.matrix_world.copy()
+    keep = {k: list(ob[k]) if k in ob else None for k in (cu.INPUT_KEY, cu.INPUT_CV_KEY)}
+    W = np.array(cu.curve_tuple(ob, world=True)[2], dtype=np.float64)
+
+    def alike(k0, k1):
+        """The same knots, but for a factor (a line's are its length)."""
+        k0, k1 = (np.array(k, dtype=np.float64) for k in (k0, k1))
+        if k0.shape != k1.shape or len(k0) < 2:
+            return k0.shape == k1.shape
+        return float(np.abs((k0 - k0[0]) / ((k0[-1] - k0[0]) or 1.0) - (k1 - k1[0]) / ((k1[-1] - k1[0]) or 1.0)).max()) < 1e-6
+
+    def rebuilt(flat):
+        """Built from these points: (the same curve?, its world CVs)."""
+        ob[cu.INPUT_KEY] = flat
+        cu.rebuild_from_input(ob, cu._Opts(context.scene.surfcore_curve, cu.curve_def(ob).get("kind")))
+        a, b = json.loads(before[0]), cu.curve_def(ob)
+        Q = np.array(cu.curve_tuple(ob, world=True)[2], dtype=np.float64)
+        tol = 1e-6 * float(np.ptp(W, axis=0).max()) if len(W) else 0.0
+        return (alike(a.get("knots", ()), b.get("knots", ())) and W.shape == Q.shape and (not len(W) or float(np.abs(W - Q).max()) <= tol), Q)
+    same, Q = rebuilt(placed_input(ob))
+    if not same and keep[cu.INPUT_CV_KEY] is None and Q.shape == W.shape and len(W):      # of an older version: moved since?
+        T = _similarity(Q, W)
+        if T is not None:
+            same, Q = rebuilt([float(c) for c in (np.array(keep[cu.INPUT_KEY]).reshape(-1, 3) @ T[0].T + T[1]).ravel()])
     if not same:                                             # put the edited curve back
+        ob.matrix_world = matrix
+        for k, v in keep.items():
+            if v is not None:
+                ob[k] = v
+            elif k in ob:
+                del ob[k]
         d = json.loads(before[0])
         flat = before[1]
         pts = [tuple(flat[k:k + 3]) for k in range(0, len(flat), 3)]
@@ -146,7 +195,7 @@ class SURFCORE_OT_drag_keypoint(bpy.types.Operator):
         self.kind = cu.curve_def(ob).get("kind")
         self.input0 = list(ob[cu.INPUT_KEY])
         self.p0 = Vector(keypoints(ob)[i])
-        self.w0 = view3d_utils.region_2d_to_location_3d(region, rv3d, mouse, self.p0)
+        self.m0, self.lock = tuple(mouse), {}
         for o in context.selected_objects:
             o.select_set(False)
         ob.select_set(True)
@@ -156,15 +205,9 @@ class SURFCORE_OT_drag_keypoint(bpy.types.Operator):
 
     def _move(self, context, event):
         cu = _cu()
-        region, rv3d = context.region, context.region_data
-        mouse = (event.mouse_region_x, event.mouse_region_y)
-        what = ""
-        if event.ctrl or event.alt:
-            p, what = cu.snap(context, region, rv3d, mouse, event.alt, event.ctrl, exclude={self.ob.name},
-                              spacing=context.scene.surfcore_curve.grid_spacing)
-        else:
-            w = view3d_utils.region_2d_to_location_3d(region, rv3d, mouse, self.p0)
-            p = tuple(self.p0 + (w - self.w0))
+        p, what = cu.drag_point(context, context.region, context.region_data, self.p0, self.m0,
+                                (event.mouse_region_x, event.mouse_region_y), event.alt, event.ctrl, self.lock,
+                                exclude={self.ob.name})
         self.ob[cu.INPUT_KEY] = list(self.input0)
         set_keypoint(context, self.ob, self.i, p)
         snap = f"  [{what} snap]" if what else ""

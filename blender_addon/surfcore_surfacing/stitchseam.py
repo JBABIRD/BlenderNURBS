@@ -49,6 +49,7 @@ THREAD = [(-.0436, 0.0), (-.2882, .02145), (-.6848, .3583), (-.5203, 1.2406), (.
           (.2882, .02145), (.0436, 0.0)]
 SINK = 0.048                      # the thread's underside lies this x its height below the seam surface
 SINK_BASEBALL = 0.23              # Baseball's lie deeper in the bulge
+JITTER = 5.0                     # degrees either way at Stitch Jitter 1 (12 of Alias' angles, up to 4.3)
 END_DEPTH = 0.55                  # its centre line ends this x its height below the seam surface
 DECK_SHAPE = 1.1149               # Deck: the fold's growth per Seam Shape below 1
 DECK_FLAT = 8 / 64.75             # Deck without a bulge: the fold's top x Seam Depth (the curve's middle at height 0)
@@ -177,7 +178,7 @@ def curved_sections(sc, SX, fr, side, sigma, half_gap, up):
     """A French, Join or Baseball side's section at the stations fr on a curved surface, as Alias 2027.1 builds it in
     the plane across the seam: (knots, CVs x stations x 3 from the strip's edge to the seam, the stitch line's
     parameter). Flat surfaces give section(side). The base runs from the strip's edge (chord distance W from the seam
-    line, tangent to the surface) to the seam so that both sides together pass the seam line smoothly."""
+    line, with the surface's tangent and curvature there) to the corner both sides have in common, Seam Depth below it."""
     D, B, W, G = side["depth"], side["bulge"], side["width"], side["groove_size"]
     s = min(max(side["shape"], 0.1), 1.0)
     C, T, N = fr[1], fr[2], fr[4]
@@ -193,10 +194,12 @@ def curved_sections(sc, SX, fr, side, sigma, half_gap, up):
         tq = _unit(np.cross(T, Ne[g]))
         tq *= np.where(((C - b0[g]) * tq).sum(axis=1) < 0.0, -1.0, 1.0)[:, None]
         b1[g] = b0[g] + reach * tq
-    total = (32.0 * C - b0[1.0] - b0[-1.0] - 5.0 * (b1[1.0] + b1[-1.0])) / 10.0      # through the seam line ...
-    delta = (6.4 * W * Sd - (b0[1.0] - b0[-1.0]) - 3.0 * (b1[1.0] - b1[-1.0])) / 2.0   # ... along the surface
-    E = 0.5 * (total + delta)
-    corner = 0.5 * (1.5 * total - 0.5 * (b1[1.0] + b1[-1.0]))
+    h, third = 0.02 * W, {}                              # the third CV: the surface's own curvature at the strip's edge
+    for g in b0:
+        bend = (strip_edge(sc, SX, C, T, g * Sd, N, W + h)[0] + strip_edge(sc, SX, C, T, g * Sd, N, W - h)[0] - 2.0 * b0[g]) / h ** 2
+        third[g] = 2.0 * b1[g] - b0[g] + 1.25 * reach ** 2 * bend
+    E = third[1.0]
+    corner = 0.5 * (1.5 * (E + third[-1.0]) - 0.5 * (b1[1.0] + b1[-1.0]))
     n = up * N
     P = corner - D * n
     i0 = i1 = 0.0
@@ -582,6 +585,13 @@ def _frame_at(fr, s):
     return c, t, np.cross(nn, t), nn
 
 
+def _past(fr, s):
+    """_frame_at, going on straight past the seam's ends."""
+    on = min(max(s, fr[0][0]), fr[0][-1])
+    c, t, sd, nn = _frame_at(fr, on)
+    return c + (s - on) * np.asarray(t), t, sd, nn
+
+
 def _foot(sc, SX, q, n_ref):
     """The point of SX closest to q and SX's normal there, turned to the side of n_ref."""
     if isinstance(SX, Skin):
@@ -795,7 +805,28 @@ def baseball_surface(sc, SX, fr, s0, sigma, side, spec, theta, flip, K=31):
     tg = np.gradient(Q, axis=0)
     nm = np.stack([-tg[:, 1], tg[:, 0]], axis=1)
     nm /= np.linalg.norm(nm, axis=1)[:, None]            # up and towards the seam
-    end = L * math.sin(theta)
+    # Alias: straight at the angle to the seam's tangent where it starts, also beside a curved seam. The line's points as
+    # (how far along the seam, distance from it): a table over the length
+    c0, t0, sd0, _n0 = _frame_at(fr, fr[0][0] + s0)
+    xs = np.linspace(0.0, 1.5 * L, 61)
+    line = c0 + xs[:, None] * (run * math.cos(theta) * t0 + sigma * math.sin(theta) * sd0)
+    near = np.linspace(-2.0 * L, 2.0 * L, 161)
+    cc, tt, dd = (np.array(a) for a in list(zip(*[_past(fr, fr[0][0] + s0 + x) for x in near]))[:3])
+    ahead = np.einsum("xnk,nk->xn", line[:, None] - cc[None], tt)         # > 0: the line's point is still ahead of the station
+    along, gone = np.zeros(len(xs)), np.zeros(len(xs))
+    j = 80
+    for i in range(len(xs)):
+        while j < 159 and ahead[i, j + 1] >= 0.0:
+            j += 1
+        while j > 0 and ahead[i, j] < 0.0:
+            j -= 1
+        a, b = ahead[i, j], ahead[i, j + 1]
+        f = min(max(a / (a - b), 0.0), 1.0) if a != b else 0.0
+        along[i] = near[j] + f * (near[j + 1] - near[j])
+        gone[i] = sigma * float((line[i] - (1 - f) * cc[j] - f * cc[j + 1]) @ ((1 - f) * dd[j] + f * dd[j + 1]))
+    top = int(np.argmax(gone))                           # (a seam bending back towards the line: up to there)
+    along, gone, reached = along[:top + 1], np.maximum.accumulate(gone[:top + 1]), xs[:top + 1]
+    end = float(np.interp(L, reached, gone))
     lift = H * (0.5 - SINK_BASEBALL)
     C2 = Q + lift * nm
     i1 = int(np.argmax(C2[:, 0] >= end)) if (C2[:, 0] >= end).any() else len(C2) - 1
@@ -804,10 +835,8 @@ def baseball_surface(sc, SX, fr, s0, sigma, side, spec, theta, flip, K=31):
 
     def space(dh, nd):
         """Points and normals of the section's plane, carried along the seam with d."""
-        at = fr[0][0] + s0 + run * np.maximum(dh[:, 0], 0.0) / math.tan(theta)
-        on = np.clip(at, fr[0][0], fr[0][-1])
-        cc, t, sd, nn = (np.array(x) for x in zip(*[_frame_at(fr, x) for x in on]))
-        cc = cc + (at - on)[:, None] * t
+        at = fr[0][0] + s0 + np.interp(dh[:, 0], gone, along)
+        cc, _t, sd, nn = (np.array(x) for x in zip(*[_past(fr, x) for x in at]))
         p, nq = _feet(sc, SX, cc + (sigma * (g2 + dh[:, 0]))[:, None] * sd, nn)
         away = _unit(sigma * (sd - nq * (sd * nq).sum(axis=1)[:, None]))
         return p + (up * dh[:, 1])[:, None] * nq, nd[:, :1] * away + (up * nd[:, 1:]) * nq
@@ -975,9 +1004,7 @@ def side_specs(spec):
     st = spec["seam_type"]
     G = min(spec["groove_size"], 0.25 * spec["seam_offset"])          # Alias: a quarter of Seam Offset at most
     width = spec["seam_offset"]
-    if st == "FRENCH":
-        width += G
-    elif st == "BASEBALL":
+    if st == "BASEBALL":
         width = 1.25 * (spec["stitch_length"] * math.sin(baseball_angle(spec)) + 0.5 * spec["stitch_diameter"])
     out = {}
     for sig, tag in ((1.0, "a"), (-1.0, "b")):
@@ -985,7 +1012,10 @@ def side_specs(spec):
             out[sig] = None
             continue
         tag = "a" if st == "DECK" else tag               # Deck has one set of switches
-        side = {"type": st, "depth": spec["seam_depth"], "shape": spec["seam_shape"], "width": width,
+        wide = width                                     # French: room for the groove, without it for the stitches
+        if st == "FRENCH":
+            wide += G if spec["groove_" + tag] else spec["stitch_diameter"] if spec["stitch_" + tag] else 0.0
+        side = {"type": st, "depth": spec["seam_depth"], "shape": spec["seam_shape"], "width": wide,
                 "offset": spec["seam_offset"], "groove_size": G, "diameter": spec["stitch_diameter"],
                 "bulge": spec["bulge_size"] if spec["bulge_" + tag] else 0.0,
                 "groove": st in ("FRENCH", "DECK") and bool(spec["groove_" + tag])}
@@ -1001,7 +1031,7 @@ def compute(sc, crv, S, spec, loops=(), others=()):
     "notes": [...]}"""
     st = spec["seam_type"]
     sides = side_specs(spec)
-    W = max([s["width"] for s in sides.values() if s] + [spec["seam_offset"]])
+    W = max([s["width"] for s in sides.values() if s], default=spec["seam_offset"])
     g2 = 0.5 * spec["seam_gap"] if st != "DECK" else 0.0
     L0 = float(_sample_curve(sc, crv, 41)[2][-1])
     if off_surface(sc, S, crv, spec["tol"]):
@@ -1081,7 +1111,9 @@ def compute(sc, crv, S, spec, loops=(), others=()):
             centres = [float(np.interp(a0 + x, arc, sl)) - ss[0]
                        for x in stitch_positions(float(a1 - a0), Ls + spec["stitch_spacing"] + Dm)]
         jit = np.zeros(len(centres))
-        if spec["add_jitter"]:
+        if spec["add_jitter"] and spec["stitch_jitter"] <= 1.0:   # Alias: the first and the last one stay straight; its numbers
+            jit[1:-1] = np.random.default_rng(1 if sig > 0 else 2).uniform(-JITTER, JITTER, max(len(centres) - 2, 0))   # are its own
+        elif spec["add_jitter"]:                         # (histories before 0.431 hold degrees)
             jit = np.random.default_rng(1).uniform(-1.0, 1.0, len(centres))
         for i, s0 in enumerate(centres):
             turn = math.radians(spec["stitch_jitter"] * jit[i])
@@ -1127,21 +1159,126 @@ def compute(sc, crv, S, spec, loops=(), others=()):
 
 # --------------------------------------------------------------------------- Blender objects
 
-def _clear_outputs(group):
-    """Remove what a build made under its group (history: before rebuilding)."""
-    spec = json.loads(group[STITCH_KEY])
-    for o in [o for o in group.children_recursive]:
-        try:
-            me = o.data
-            bpy.data.objects.remove(o)
+def _base(name):
+    return name.rpartition(".")[0] if name.rpartition(".")[2].isdigit() else name
+
+
+def _outputs(group):
+    """What a build made under its group, by the piece's name without its number: the surfaces and the shells'
+    collections. A rebuild fills them again (Blender's undo history does not know objects that a rebuild after an undo
+    makes or removes: the next undo would leave their collections with lost objects, a crash)."""
+    from . import is_surface
+    obs, colls = {}, {}
+    for o in sorted(group.children, key=lambda o: (len(o.name), o.name)):
+        if is_surface(o):
+            obs.setdefault(_base(o.name), []).append(o)
+    for name in json.loads(group[STITCH_KEY]).get("shells", []):
+        c = bpy.data.collections.get(name)
+        if c is not None:
+            colls.setdefault(_base(name), []).append(c)
+    return obs, colls
+
+
+def _refill(ob, surf, colls, group):
+    """A surface made by an earlier build with the surface `surf` (world space) instead."""
+    from . import controls_on, create_cage, emptied_mesh, set_controls, _no_display_ptr, _no_display_yet
+    from .importing import TRIM_KEY
+    from mathutils import Matrix
+    shown = controls_on(ob)
+    if TRIM_KEY in ob:
+        del ob[TRIM_KEY]
+    emptied_mesh(ob, ob.name)
+    create_cage(ob.name, surf, [c for c in colls if not ob.users_collection], ob)
+    _no_display_yet.pop((ob.name, ob.as_pointer()), None)          # (it has its display already)
+    _no_display_ptr.pop(ob.as_pointer(), None)
+    ob.matrix_parent_inverse = group.matrix_world.inverted()
+    ob.matrix_basis = Matrix.Identity(4)
+    if shown:
+        set_controls(ob, True)
+    return ob
+
+
+def _remove_rest(reuse):
+    """The pieces of the earlier build that this one had no use for (fewer stitches). The shells' collections stay, also
+    when empty: their names."""
+    obs, colls = reuse
+    for o in [o for rest in obs.values() for o in rest]:
+        _recount[0] = True
+        for x in [*o.children, o]:
+            me = x.data
+            bpy.data.objects.remove(x)
             if me is not None and me.users == 0:
                 bpy.data.meshes.remove(me)
-        except ReferenceError:
-            pass
-    for name in spec.get("shells", []):
-        c = bpy.data.collections.get(name)
-        if c is not None and not c.objects:
-            bpy.data.collections.remove(c)
+    return [c.name for rest in colls.values() for c in rest]
+
+
+# A rebuild has made or removed pieces (another number of stitches) since the file was loaded: the undo steps stored
+# before it do not know them, but the collections that Blender takes over unchanged from now into such a step would still
+# hold them (a crash at the next undo) or miss the removed ones. So the pieces leave their collections right before an
+# undo or redo, and those that exist after it go back.
+_recount = [False]
+_parked = {}
+
+
+def _pieces():
+    return [x for g in bpy.data.objects if STITCH_KEY in g for x in g.children_recursive]
+
+
+@bpy.app.handlers.persistent
+def _before_undo(*_args):
+    _parked.clear()
+    if not _recount[0]:
+        return
+    vl = bpy.context.view_layer
+    active = vl.objects.active
+    for o in _pieces():
+        if o.mode != 'OBJECT':
+            continue
+        seen = o.name in vl.objects
+        _parked[o.session_uid] = ([c.session_uid for c in o.users_collection], seen and o.select_get(view_layer=vl),
+                                  seen and o.hide_get(view_layer=vl), o == active)
+    for o in [o for o in _pieces() if o.session_uid in _parked]:
+        for c in list(o.users_collection):
+            c.objects.unlink(o)
+
+
+@bpy.app.handlers.persistent
+def _back_after_undo(*_args):
+    if not _recount[0]:
+        return
+    from . import remember_selection
+    scene, vl = bpy.context.scene, bpy.context.view_layer
+    by_uid = {c.session_uid: c for c in [*bpy.data.collections, *(sc_.collection for sc_ in bpy.data.scenes)]}
+    back = []
+    for g in [o for o in bpy.data.objects if STITCH_KEY in o]:
+        for o in g.children_recursive:
+            if o.users_collection:
+                continue
+            was = _parked.get(o.session_uid, ((), False, False, False))
+            to = [by_uid[u] for u in was[0] if u in by_uid]
+            if not to:                       # (a piece removed since that step)
+                shell = bpy.data.collections.get(o.get("sc_shell") or (o.parent.get("sc_shell") if o.parent else None) or "")
+                to = [shell] if shell is not None else list(g.users_collection) or [scene.collection]
+            for c in to:
+                c.objects.link(o)
+            back.append((o, was))
+    for o, was in back:
+        if o.name in vl.objects:
+            if was[1]:
+                o.select_set(True, view_layer=vl)
+            if was[2]:
+                o.hide_set(True, view_layer=vl)
+            if was[3]:
+                vl.objects.active = o
+    _parked.clear()
+    if back:
+        remember_selection(vl)
+
+
+@bpy.app.handlers.persistent
+def _new_file(*_args):
+    _recount[0] = False
+    _parked.clear()
 
 
 def joined(sc, curves, tol):
@@ -1215,10 +1352,11 @@ def restore_trims(spec):
     return old
 
 
-def realize(context, spec, crvs, so, group=None, others=()):
+def realize(context, spec, crvs, so, group=None, others=(), reuse=None):
     """Build the seam for one curve, or curves running on into each other, on surface so (others: neighbouring surfaces the strip may reach, Alias' Add
     Primary): the group with the seam surfaces and the stitch shells, the strip trimmed out of the surfaces (Automatic)
-    or curves on surface at its edges. (group, made objects, notes)"""
+    or curves on surface at its edges. reuse: the pieces of the build before (_outputs), filled again as far as they
+    go. (group, made objects, notes)"""
     from . import create_cage, fresh_displays, rebuild_display, sc
     from .importing import GROUP_KEY, TRIM_KEY, _parent
     from .surftools import curve_world
@@ -1241,10 +1379,19 @@ def realize(context, spec, crvs, so, group=None, others=()):
         colls[0].objects.link(group)
     made, notes = [], list(res["notes"])
 
+    old, old_colls = reuse or ({}, {})
+
+    def cage(name, surf, to):
+        if old.get(name):
+            return _refill(old[name].pop(0), surf, to, group)
+        _recount[0] = _recount[0] or reuse is not None
+        return create_cage(name, surf, to)
+
     def add(ob):
         rebuild_display(ob)
         fresh_displays.add(ob.name)
-        _parent(ob, group)
+        if ob.parent != group:
+            _parent(ob, group)
         made.append(ob)
         return ob
     names = {1.0: ("seam", "stitch"), -1.0: ("seam#2", "stitch#2")}
@@ -1252,7 +1399,7 @@ def realize(context, spec, crvs, so, group=None, others=()):
         names[-1.0] = names[1.0]
     holes = res.get("seam_holes", {})
     for sig, surf in res["seams"]:
-        ob = create_cage(names[sig][0], surf, colls)
+        ob = cage(names[sig][0], surf, colls)
         if holes.get(sig):                       # Trim Seams: the seam cut where the stitches pass through it
             from .surfedit import current_loops
             ob[TRIM_KEY] = json.dumps({"loops": [[list(map(float, p)) for p in lp]
@@ -1262,16 +1409,20 @@ def realize(context, spec, crvs, so, group=None, others=()):
     for sig, surfs in res["stitches"].items():
         if not surfs:
             continue
-        coll = bpy.data.collections.new(names[sig][1])
-        colls[0].children.link(coll)
+        if old_colls.get(names[sig][1]):
+            coll = old_colls[names[sig][1]].pop(0)
+        else:
+            coll = bpy.data.collections.new(names[sig][1])
+            colls[0].children.link(coll)
         shells.append(coll.name)
         trims = res.get("stitch_trims", {}).get(sig) or [None] * len(surfs)
         for surf, cap in zip(surfs, trims):
-            ob = create_cage(names[sig][1], surf, [coll])
+            ob = cage(names[sig][1], surf, [coll])
             if cap:                              # Trim Stitches: only the part above the seam surface
                 ob[TRIM_KEY] = json.dumps({"loops": [[list(map(float, p)) for p in lp] for lp in cap]})
             ob = add(ob)
             ob["sc_shell"] = coll.name
+    kept = _remove_rest(reuse) if reuse is not None else []
     # the surfaces under the strip
     if spec["seam_type"] != "NONE" and 1.0 in res["edges"] and -1.0 in res["edges"]:
         if spec["trim_type"] == "AUTOMATIC":
@@ -1285,7 +1436,7 @@ def realize(context, spec, crvs, so, group=None, others=()):
                     if len(uv) >= 2:
                         made.append(make_offset_cos(context, f"{o.name} seam edge {tag}", sc, uv, pts, o))
             spec["cos_made"] = True
-    spec["shells"] = shells
+    spec["shells"] = shells + kept
     if "built" not in spec:                          # the order of the seams (several in one surface: _recut_later)
         spec["built"] = 1 + max([json.loads(o[STITCH_KEY]).get("built", 0) for o in bpy.data.objects
                                  if STITCH_KEY in o], default=0)
@@ -1336,15 +1487,22 @@ def update_history(name):
             continue
         others = [o for o in others if o is not None]
         _updating.add(g.name)
+        was = {o.name: o.get(TRIM_KEY) for o in [so, *others]}
         try:
-            _clear_outputs(g)
             touched = []
             if spec.get("trim_type") == "AUTOMATIC":
                 touched = list(restore_trims(spec))
-            realize(bpy.context, spec, crvs, so, g, others)
+            realize(bpy.context, spec, crvs, so, g, others, _outputs(g))
             _recut_later(g, touched)
         except (ValueError, ZeroDivisionError, FloatingPointError, np.linalg.LinAlgError) as e:
-            g["sc_report"] = f"History: {e}"
+            g["sc_report"] = f"History: {e}"              # (the seam stays as it was, with its cuts)
+            for o in [so, *others]:
+                if o.get(TRIM_KEY) != was[o.name]:
+                    if was[o.name] is None:
+                        del o[TRIM_KEY]
+                    else:
+                        o[TRIM_KEY] = was[o.name]
+                    rebuild_display(o)
         finally:
             _updating.discard(g.name)
 
@@ -1433,8 +1591,8 @@ class SURFCORE_OT_stitch_seam(bpy.types.Operator):
                               description="Baseball: the stitches slant the other way along the seam")
     quick_stitch: BoolProperty(name="Quick Stitch", default=True, description="Stitches with fewer spans")
     add_jitter: BoolProperty(name="Add Jitter", default=False, description="Vary the stitch angles a little")
-    stitch_jitter: FloatProperty(name="Stitch Jitter", default=0.0, min=0.0, max=45.0,
-                                 description="How much the stitch angles vary (degrees)")
+    stitch_jitter: FloatProperty(name="Stitch Jitter", default=0.0, min=0.0, max=1.0, subtype='FACTOR',
+                                 description="How much the stitch angles vary (1: up to 5 degrees to either side)")
     # Control options
     trim_type: EnumProperty(name="Trim Type", items=TRIM_TYPES, default="AUTOMATIC")
     trim_stitch: BoolProperty(name="Trim Stitches", default=True,
@@ -1638,8 +1796,19 @@ def register():
     from .prompts import prepare
     for c in CLASSES:
         bpy.utils.register_class(prepare(c))
+    for hl, fn in _handlers():
+        hl.append(fn)
+
+
+def _handlers():
+    H = bpy.app.handlers
+    return [(H.undo_pre, _before_undo), (H.redo_pre, _before_undo), (H.undo_post, _back_after_undo),
+            (H.redo_post, _back_after_undo), (H.load_post, _new_file)]
 
 
 def unregister():
+    for hl, fn in _handlers():
+        if fn in hl:
+            hl.remove(fn)
     for c in reversed(CLASSES):
         bpy.utils.unregister_class(c)

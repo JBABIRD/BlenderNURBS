@@ -757,8 +757,8 @@ pub fn surface_offset_tol(s: &NurbsSurface, distance: f64, tol: f64) -> Result<(
         t
     };
     let exact = |a: f64, b: f64| -> Option<Vec3> {
-        let d = s.derivatives(u0 + (u1 - u0) * a, v0 + (v1 - v0) * b, 1);
-        d[1][0].cross(d[0][1]).normalized(1e-300).map(|nn| d[0][0] + nn * distance)
+        let (p, n) = s.point_normal(u0 + (u1 - u0) * a, v0 + (v1 - v0) * b);     // (also at a pole)
+        (n.norm2() > 0.5).then(|| p + n * distance)
     };
     let mut k = 1usize;
     loop {
@@ -853,9 +853,8 @@ fn surface_offset_spans_n(s: &NurbsSurface, distance: f64, su: usize, sv: usize,
     for i in 0..m {
         for j in 0..n {
             let (u, v) = (u0 + (u1 - u0) * i as f64 / (m - 1) as f64, v0 + (v1 - v0) * j as f64 / (n - 1) as f64);
-            let d = s.derivatives(u, v, 1);
-            let nn = d[1][0].cross(d[0][1]).normalized(1e-300).unwrap_or(Vec3::ZERO);
-            grid.push(d[0][0] + nn * distance);
+            let (p, nn) = s.point_normal(u, v);
+            grid.push(p + nn * distance);
         }
     }
     fit_surface_params(&grid, m, n, du, dv, su, sv)
@@ -1367,8 +1366,8 @@ pub fn intersect_surfaces(a: &NurbsSurface, b: &NurbsSurface, steps: usize) -> V
                 }
                 let fa = a.derivatives(ua.0, ua.1, 1);
                 let fb = b.derivatives(ub.0, ub.1, 1);
-                let na = fa[1][0].cross(fa[0][1]).normalized(1e-300).unwrap_or(Vec3::ZERO);
-                let nb = fb[1][0].cross(fb[0][1]).normalized(1e-300).unwrap_or(Vec3::ZERO);
+                let na = a.unit_normal(ua.0, ua.1, fa[1][0], fa[0][1]);
+                let nb = b.unit_normal(ub.0, ub.1, fb[1][0], fb[0][1]);
                 // closest point to q on the line where both tangent planes meet
                 let (ra, rb) = (na.dot(fa[0][0] - q), nb.dot(fb[0][0] - q));
                 let c = na.dot(nb);

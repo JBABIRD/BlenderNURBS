@@ -410,3 +410,28 @@ fn fillet_in_the_picked_corner() {
         }
     }
 }
+
+/// An eighth of a sphere offset by 5: its radius everywhere, also at the pole, where u's derivative is nothing
+/// (the normal there was rounding noise: the offset had a dent of 5 and 67 x 67 CVs).
+#[test]
+fn surface_offset_at_a_pole() {
+    let s = std::f64::consts::FRAC_1_SQRT_2;
+    let (arc, w) = ([(1.0, 0.0), (1.0, 1.0), (0.0, 1.0)], [1.0, s, 1.0]);
+    let (mut pts, mut ws) = (vec![], vec![]);
+    for (c, a) in arc.iter().zip(w) {
+        for (p, b) in arc.iter().zip(w) {
+            pts.push(surfcore::Vec3::new(c.0 * p.0, c.1 * p.0, p.1) * 50.0);
+            ws.push(a * b);
+        }
+    }
+    let k = vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+    let o = surfcore::NurbsSurface::new(2, 2, k.clone(), k, 3, 3, pts, Some(ws)).unwrap();
+    for d in [5.0, -5.0] {
+        let (q, _) = surfcore::ops::surface_offset_tol(&o, d, 0.1).unwrap();
+        assert!(q.count_u * q.count_v < 200, "{} x {}", q.count_u, q.count_v);
+        for i in 0..441 {
+            let r = q.point((i % 21) as f64 / 20.0, (i / 21) as f64 / 20.0).norm();
+            assert!((r - 50.0 - d).abs() < 0.1, "{d}: {r}");
+        }
+    }
+}

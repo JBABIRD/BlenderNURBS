@@ -32,7 +32,7 @@ fn ends(m: &IgesModel, n: &str) -> Vec<(Vec3, Vec3)> {
 fn nothing_is_left_out() {
     let m = model("data_more.stp");
     assert!(m.warnings.is_empty(), "{:?}", m.warnings);
-    assert_eq!((m.faces.len(), m.curves.len(), m.points.len(), m.unit_mm), (9, 5, 1, 1.0));
+    assert_eq!((m.faces.len(), m.curves.len(), m.points.len(), m.unit_mm), (9, 4, 1, 1.0));
     assert!(near(m.points[0].point, (220.0, 1.0, 2.0), 1e-12) && m.points[0].label == "PNT");
 }
 
@@ -113,12 +113,13 @@ fn free_curves() {
     }
     let b = ends(&m, "BACK");
     assert!(near(b[0].0, (160.0, 4.0, 0.0), 1e-9) && near(b[0].1, (164.0, 0.0, 0.0), 1e-9));
-    // a composite curve as its parts, in a group; the second one runs backwards in the file
-    let c = ends(&m, "COMP");
-    assert_eq!(c.len(), 2);
-    assert!(near(c[0].0, (180.0, 0.0, 0.0), 1e-9) && near(c[0].1, (190.0, 0.0, 0.0), 1e-9));
-    assert!(near(c[1].0, (190.0, 0.0, 0.0), 1e-9) && near(c[1].1, (190.0, 10.0, 0.0), 1e-9));
-    assert!(m.groups.iter().any(|g| g.0 == "COMP" && g.1.len() == 2));
+    // a composite curve with a corner: one curve, degree 1, 2 spans, 3 CVs, as Alias 2027.1; its second part runs backwards in the file
+    let c: Vec<_> = m.curves.iter().filter(|c| c.label == "COMP").collect();
+    assert_eq!((c.len(), c[0].curve.degree, c[0].curve.points.len()), (1, 1, 3));
+    for (p, q) in c[0].curve.points.iter().zip([(180.0, 0.0, 0.0), (190.0, 0.0, 0.0), (190.0, 10.0, 0.0)]) {
+        assert!(near(*p, q, 1e-9));
+    }
+    assert!(!m.groups.iter().any(|g| g.0 == "COMP"));
     let q = &m.curves.iter().find(|c| c.label == "QUN").unwrap().curve;
     assert_eq!(q.knots, vec![0.0, 0.0, 0.0, 1.0, 2.0, 2.0, 2.0]);
 }
@@ -129,7 +130,7 @@ fn colours_layers_blanked() {
     let d = face(&m, "DISC");
     assert_eq!((d.color, d.meta.color_name.as_str()), (Some([1.0, 0.0, 0.0]), "Signal red"));
     assert_eq!(m.curves.iter().find(|c| c.label == "ELL").unwrap().meta.color, Some([1.0, 0.0, 0.0]));
-    assert_eq!(m.level_names, vec![(1, "K\u{f6}rper".to_string())]);
+    assert_eq!(m.level_names, vec![(1, "it's /* no comment */ here".to_string())]); // the description, as Alias
     let of = |n: &str| { let f = face(&m, n); (f.meta.level, f.meta.hidden) };
     assert_eq!((of("RTSCYL"), of("RTSBSP"), of("DISC")), ((1, false), (1, true), (0, false)));
 }

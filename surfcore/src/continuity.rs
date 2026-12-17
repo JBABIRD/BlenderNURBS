@@ -108,6 +108,10 @@ fn rel(a: f64, b: f64, floor: f64) -> f64 {
     }
 }
 
+fn polygon_length(c: &NurbsCurve) -> f64 {
+    c.points.windows(2).map(|w| w[0].distance(w[1])).sum()
+}
+
 /// Continuity where curve `a` (at `end_a`) meets curve `b` (at `end_b`).
 pub fn curve_joint(a: &NurbsCurve, end_a: End, b: &NurbsCurve, end_b: End, tol: &Tolerances) -> JointReport {
     let fa = travel_frame(a, end_a, true);
@@ -120,14 +124,19 @@ pub fn curve_joint(a: &NurbsCurve, end_a: End, b: &NurbsCurve, end_b: End, tol: 
     } else {
         (fa.curvature_vector - fb.curvature_vector).norm() / kmax
     };
+    // a change of curvature or a torsion that turns less than 1e-6 rad over the shorter curve is the rounding of the CVs, not shape
+    // (a straight joint was G3 or G2 by chance)
+    let size = polygon_length(a).min(polygon_length(b));
+    let per_length = if size > 0.0 { 1e-6 / size } else { 0.0 };
     // dkappa/ds has units 1/L^2; compare against kappa^2 as a natural scale as well
     let g3_scale = fa.dkappa_ds.abs().max(fb.dkappa_ds.abs()).max(kmax * kmax);
-    let g3_rel_diff = if g3_scale <= tol.curvature_floor * tol.curvature_floor {
+    let g3_floor = (tol.curvature_floor * tol.curvature_floor).max(if size > 0.0 { per_length / size } else { 0.0 });
+    let g3_rel_diff = if g3_scale <= g3_floor {
         0.0
     } else {
         (fa.dkappa_ds - fb.dkappa_ds).abs() / g3_scale
     };
-    let torsion_ok = kmax <= tol.curvature_floor || rel(fa.torsion, fb.torsion, 1e-9) <= tol.g3_rel;
+    let torsion_ok = kmax <= tol.curvature_floor || rel(fa.torsion, fb.torsion, per_length.max(1e-9)) <= tol.g3_rel;
 
     let mut level = Level::None;
     if gap <= tol.position {
@@ -275,6 +284,24 @@ mod tests {
         let r2 = curve_joint(&a, End::End, &b.reversed(), End::End, &Tolerances::default());
         assert_eq!(r2.level, Level::G1);
         assert!((r.tangent_angle_deg - r2.tangent_angle_deg).abs() < 1e-9);
+    }
+
+    #[test]
+    fn straight_joints_are_g3_whatever_the_rounding() {
+        // collinear CVs at places that are no round numbers: the change of curvature is rounding only (metres)
+        for i in 0..200 {
+            let (x, y) = (0.0137 * i as f64, 0.0071 * i as f64);
+            let d = Vec3::new((0.1 * i as f64).cos(), (0.1 * i as f64).sin(), 0.3);
+            let at = |s: f64| Vec3::new(x, y, 0.0) + d * s;
+            let a = NurbsCurve::bezier(vec![at(0.0), at(0.06)]).unwrap();
+            let end = at(0.13) + Vec3::new(0.02, -0.01, 0.03);
+            let b = NurbsCurve::bezier(vec![at(0.06), at(0.0667), at(0.0811), at(0.0973), at(0.113), end]).unwrap();
+            assert_eq!(curve_joint(&a, End::End, &b, End::Start, &Tolerances::default()).level, Level::G3, "{i}");
+        }
+        // a real change of curvature stays G2, small as it is
+        let a = NurbsCurve::bezier(vec![Vec3::new(-0.06, 0.0, 0.0), Vec3::ZERO]).unwrap();
+        let b = NurbsCurve::bezier(vec![Vec3::ZERO, Vec3::new(0.02, 0.0, 0.0), Vec3::new(0.04, 0.0, 0.0), Vec3::new(0.06, 1e-5, 0.0)]).unwrap();
+        assert_eq!(curve_joint(&a, End::End, &b, End::Start, &Tolerances::default()).level, Level::G2);
     }
 
     #[test]

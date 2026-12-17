@@ -104,23 +104,26 @@ fn copious_data_106_and_points_116() {
 }
 
 #[test]
-fn composite_curve_102_is_a_group_of_its_parts() {
+fn composite_curves_102() {
+    // without corners: one curve (Alias 2027.1 on this entity: degree 2, 7 CVs, knots 0 1 1 2.5708 2.5708 3.5708)
     let m = model();
-    let parts: Vec<_> = m.curves.iter().filter(|c| c.label == "COMP").collect();
-    assert_eq!(parts.len(), 3);
-    let (g, members) = &m.groups[0];
-    assert_eq!((g.as_str(), members.len()), ("COMP", 3));
-    assert_eq!(*members, parts.iter().map(|c| c.meta.de).collect::<Vec<_>>());
-    let ends: Vec<(Vec3, Vec3)> = parts.iter().map(|c| (c.curve.point(c.curve.domain().0), c.curve.point(c.curve.domain().1))).collect();
+    let c = curve(&m, "COMP");
+    let h = 1.0 + std::f64::consts::FRAC_PI_2;
+    let want = [0.0, 0.0, 0.0, 1.0, 1.0, h, h, h + 1.0, h + 1.0, h + 1.0];
+    assert_eq!((c.degree, c.points.len()), (2, 7));
+    assert!(c.knots.len() == 10 && c.knots.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-9), "{:?}", c.knots);
     // lifted by the composite's own matrix
-    assert!(near(ends[0].0, (100.0, 300.0, 2.0), 1e-9) && near(ends[2].1, (130.0, 330.0, 2.0), 1e-9));
-    assert!(ends[0].1.distance(ends[1].0) < 1e-9 && ends[1].1.distance(ends[2].0) < 1e-9);
-    let arc = &parts[1].curve;
-    assert!(arc.is_rational());
+    assert!(near(c.points[0], (100.0, 300.0, 2.0), 1e-9) && near(c.points[6], (130.0, 330.0, 2.0), 1e-9));
     for k in 0..=20 {
-        let p = arc.point(arc.domain().0 + (arc.domain().1 - arc.domain().0) * k as f64 / 20.0);
-        assert!((p.distance(Vec3::new(120.0, 310.0, 2.0)) - 10.0).abs() < 1e-12);
+        let p = c.point(1.0 + (h - 1.0) * k as f64 / 20.0);
+        assert!((p.distance(Vec3::new(120.0, 310.0, 2.0)) - 10.0).abs() < 1e-9);
     }
+    // with a corner: its parts in a group
+    let parts: Vec<_> = m.curves.iter().filter(|c| c.label == "CORNER").collect();
+    assert_eq!(parts.len(), 2);
+    let (g, members) = &m.groups[0];
+    assert_eq!((g.as_str(), members), ("CORNER", &parts.iter().map(|c| c.meta.de).collect::<Vec<_>>()));
+    assert!(near(parts[0].curve.points[0], (100.0, 350.0, 0.0), 1e-9) && near(parts[1].curve.points[1], (120.0, 370.0, 0.0), 1e-9));
 }
 
 #[test]

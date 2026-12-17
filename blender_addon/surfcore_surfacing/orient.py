@@ -17,7 +17,7 @@ import bpy
 from .borders import scene_ray_cast      # also meets surfaces drawn as their border
 import numpy as np
 from bpy.props import EnumProperty
-from bpy_extras import view3d_utils
+from . import viewmath as view3d_utils
 
 FRONT = (0.0, 0.59, 1.0)                                  # Alias' colours as factors of its grey shading
 BACK = {"GEOMETRIC": (0.75, 0.27, 0.27), "VISUAL": (1.25, 1.25, 0.0)}

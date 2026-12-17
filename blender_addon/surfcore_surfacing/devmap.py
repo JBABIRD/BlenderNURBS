@@ -11,7 +11,9 @@ the side of the reference's normal is positive), Use Bands off (blended colours)
 side, blue (0, 0, 255) to magenta on the negative side, linear up to the Ramp Distance and the end colour beyond;
 Absolute Value Ramp: yellow to red for both sides; Use Bands: three bands per side (yellow / orange (255, 127, 0)
 / red, blue / violet (127, 0, 255) / magenta). Alias draws no legend; the sidebar box shows min and max.
-Not built: meshes as the coloured set (Alias' Mesh button: mesh to mesh).
+Meshes can be the coloured set too (Alias' Mesh button). Mesh Smooth, Mesh Positioning and Mesh Collar show their result with
+this map (`show`; their Show Deviation Map), with Alias' Auto Ramp: the ramp ends at the greatest deviation, and the
+Acceptable Distance is a tenth of it where everything would be green.
 """
 import json
 
@@ -28,7 +30,9 @@ BANDS = 3                                  # bands per side with Use Bands (Alia
 GREEN = (0, 255, 0)
 POS = [(255, 255, 0), (255, 0, 0)]         # the reference's normal side: yellow .. red
 NEG = [(0, 0, 255), (255, 0, 255)]         # the other side: blue .. magenta
-STATE = {"timer": False, "stats": None}
+SLOTS_KEY = "sc_devmap_slots"              # a coloured mesh object's own material slots: JSON [[link, material], ...]
+BEFORE = "_sc_before"                      # mesh datablocks with a mesh as it was before a tool (reference "=name")
+STATE = {"timer": False, "stats": None, "range": None, "sig": {}, "names": set(), "views": None}
 
 
 def _sc():
@@ -77,8 +81,10 @@ def sets(scene):
     return s.get("colour", []), s.get("reference", [])
 
 
-def set_sets(scene, colour, reference):
-    scene.surfcore_devmap_sets = json.dumps({"colour": list(colour), "reference": list(reference)})
+def set_sets(scene, colour, reference, region=False):
+    """region: on meshes only the picked faces are measured, the rest stays grey."""
+    scene.surfcore_devmap_sets = json.dumps({"colour": list(colour), "reference": list(reference),
+                                             **({"region": True} if region else {})})
 
 
 def _reference_data(names):
@@ -87,6 +93,14 @@ def _reference_data(names):
     from .diagnose import face_of
     out = []
     for n in names:
+        if n[0] in "=<":                          # a mesh as it was, in world space
+            me = bpy.data.meshes.get(n[1:])
+            if me is not None and len(me.polygons):
+                from mathutils.bvhtree import BVHTree
+                verts = [v.co[:] for v in me.vertices]
+                V = np.array(verts)
+                out.append(("M", BVHTree.FromPolygons(verts, [tuple(p.vertices) for p in me.polygons]), V.min(0), V.max(0)))
+            continue
         ob = bpy.data.objects.get(n)
         if ob is None:
             continue
@@ -166,22 +180,81 @@ def _material():
     return mat
 
 
-def colour_object(ob, scene, refs=None):
-    """Colour the display of surface ob by its distance to the reference set. Returns the distances."""
-    from . import display_child
+def plain_mesh(ob):
+    """A mesh object that is not part of a surface or curve."""
+    return ob is not None and ob.type == 'MESH' and not ob.get("sc_display") and "sc_surface" not in ob and "sc_curve" not in ob
+
+
+def _canvas(ob):
+    """The mesh object that carries ob's colours: a surface's display, a mesh itself."""
+    from . import SPARSE_KEY, display_child, rebuild_display
+    if plain_mesh(ob):
+        return ob
     disp = display_child(ob)
+    if disp is not None and disp.type == 'MESH' and SPARSE_KEY in disp.data:
+        rebuild_display(ob, full=True)              # a plane's display has no points inside: nothing to measure there
+        disp = display_child(ob)
+    return disp
+
+
+def measures(ob):
+    """Is the map on and `ob` one of the surfaces it colours?"""
+    scene = bpy.context.scene
+    return bool(getattr(scene, "surfcore_devmap", False)) and ob.name in sets(scene)[0]
+
+
+def _range(scene, most):
+    """(Acceptable Distance, Ramp Distance) in use; Auto Ramp: from the greatest deviation."""
+    acc, ramp = scene.surfcore_devmap_acceptable, scene.surfcore_devmap_ramp
+    if scene.surfcore_devmap_auto and most > 0.0:
+        ramp = most
+        acc = acc if most > acc else 0.1 * most
+    return acc, ramp
+
+
+def _own_slots(ob, mat):
+    """Show a mesh with the map's material; its own materials stay in the mesh (the slots are linked to the object)."""
+    if SLOTS_KEY not in ob:
+        ob[SLOTS_KEY] = json.dumps([[s.link, s.material.name if s.material else None] for s in ob.material_slots])
+        if not len(ob.material_slots):
+            ob.data.materials.append(None)
+    for s in ob.material_slots:
+        if s.link != 'OBJECT' or s.material != mat:
+            s.link = 'OBJECT'
+            s.material = mat
+
+
+def _give_back(ob):
+    """A coloured mesh gets its own materials back and loses the colours."""
+    was = json.loads(ob[SLOTS_KEY])
+    for s, (link, name) in zip(ob.material_slots, was):
+        s.material = bpy.data.materials.get(name) if link == 'OBJECT' and name else None
+        s.link = link
+    if not was and len(ob.data.materials) == 1:
+        ob.material_slots[0].material = None
+        ob.material_slots[0].link = 'DATA'
+        ob.data.materials.pop()
+    del ob[SLOTS_KEY]
+    c = ob.data.color_attributes.get(COLOR_ATTR)
+    if c is not None:
+        ob.data.color_attributes.remove(c)
+
+
+def colour_object(ob, scene, refs=None, d=None):
+    """Colour the display of a surface, or a mesh, by its distance to the reference set (d: the distances, measured already).
+    Returns the distances."""
+    disp = _canvas(ob)
     if disp is None or disp.type != 'MESH' or not len(disp.data.vertices):
         return None
-    if refs is None:
-        refs = _reference_data([n for n in sets(scene)[1] if n != ob.name])
     me = disp.data
-    co = np.empty(3 * len(me.vertices))
-    me.vertices.foreach_get("co", co)
-    M = np.array(disp.matrix_world)
-    P = co.reshape(-1, 3) @ M[:3, :3].T + M[:3, 3]
-    d = signed_distances(P, refs) if refs else np.full(len(P), np.inf)
-    rgb = colours(np.where(np.isfinite(d), d, scene.surfcore_devmap_ramp * 2), scene.surfcore_devmap_acceptable,
-                  scene.surfcore_devmap_ramp, scene.surfcore_devmap_absolute, scene.surfcore_devmap_bands)
+    if d is None:
+        d = distances(ob, scene, refs)
+    if STATE["range"] is None or not scene.surfcore_devmap_auto:
+        STATE["range"] = _range(scene, float(np.abs(d[np.isfinite(d)]).max(initial=0.0)))
+    acc, ramp = STATE["range"]
+    rgb = np.array(colours(np.where(np.isfinite(d), d, ramp * 2), acc, ramp, scene.surfcore_devmap_absolute,
+                           scene.surfcore_devmap_bands))
+    rgb[np.isnan(d)] = 0.3                           # outside the region
     rgba = np.concatenate([rgb, np.ones((len(rgb), 1))], axis=1).astype(np.float32)
     c = me.color_attributes.get(COLOR_ATTR)
     if c is not None and (c.domain != 'POINT' or c.data_type != 'FLOAT_COLOR'):
@@ -192,30 +265,139 @@ def colour_object(ob, scene, refs=None):
     c.data.foreach_set("color", rgba.reshape(-1))
     me.color_attributes.active_color = c
     mat = _material()
-    if not (len(me.materials) == 1 and me.materials[0] == mat):
+    if disp is ob:
+        _own_slots(ob, mat)
+        STATE["sig"][ob.name] = _signature(ob)
+    elif not (len(me.materials) == 1 and me.materials[0] == mat):
         me.materials.clear()
         me.materials.append(mat)
     me.update()
     return d
 
 
+def _points(ob):
+    """The vertices that get a colour, in world space."""
+    disp = _canvas(ob)
+    co = np.empty(3 * len(disp.data.vertices))
+    disp.data.vertices.foreach_get("co", co)
+    M = np.array(disp.matrix_world)
+    return co.reshape(-1, 3) @ M[:3, :3].T + M[:3, 3]
+
+
+def distances(ob, scene, refs=None):
+    """Signed distance of every coloured vertex to the reference set."""
+    if refs is None:
+        refs = _reference_data([n for n in sets(scene)[1] if n != ob.name])
+    P = _points(ob)
+    d = signed_distances(P, refs) if refs else np.full(len(P), np.inf)
+    for n in sets(scene)[1]:
+        me = bpy.data.meshes.get(n[1:]) if n[0] == "<" and plain_mesh(ob) else None
+        if me is not None:
+            d = _from_before(ob, P, me, d)
+    if plain_mesh(ob) and json.loads(scene.surfcore_devmap_sets or "{}").get("region"):
+        from .meshposition import region_verts
+        out = np.full(len(P), np.nan)
+        on = region_verts(ob.data)
+        out[on] = d[on]
+        d = out
+    return d
+
+
+def _from_before(ob, P, me, d):
+    """Mesh Reduce: the vertices that stay lie on the mesh before, so the mesh before is measured to the one now: each of its
+    vertices gives its deviation to the corners of the triangle nearest to it; the greatest one counts."""
+    from mathutils.bvhtree import BVHTree
+    from . import meshcore as mc
+    _V, T, _F = mc.arrays(ob)
+    if not len(T):
+        return d
+    N = mc.normals(P, T)
+    tree = BVHTree.FromPolygons(P.tolist(), T.tolist(), all_triangles=True)
+    Q = np.empty(3 * len(me.vertices))
+    me.vertices.foreach_get("co", Q)
+    Q = Q.reshape(-1, 3)
+    hits = [tree.find_nearest(q)[::2] for q in Q]
+    i = np.array([h[1] for h in hits])
+    off = np.array([tuple(h[0]) for h in hits]) - Q          # from the mesh before to the one now
+    size = np.linalg.norm(off, axis=1)
+    order = np.argsort(size, kind="stable")                  # the greatest is written last
+    v = np.where((off * N[i]).sum(1) < 0.0, -size, size)
+    out = np.where(np.isfinite(d), d, 0.0)
+    far = np.zeros(len(P))
+    far[T[i[order]].ravel()] = np.repeat(v[order], 3)
+    return np.where(np.abs(far) > np.abs(out), far, out)
+
+
+def _signature(ob):
+    """Tells whether a mesh's points have changed (colouring it changes the mesh as well)."""
+    return hash(_points(ob).astype(np.float32).tobytes())
+
+
+def keep_before(V, T):
+    """A mesh as it is now (world points, triangles) as a reference for the map; returns the reference's name."""
+    from .meshcore import fill_mesh
+    _drop_before()
+    me = fill_mesh(bpy.data.meshes.new(BEFORE), V, T)
+    me.use_fake_user = True                          # kept with the file while the map uses it
+    return "=" + me.name
+
+
+def _drop_before():
+    """Remove the kept meshes that no scene's map refers to."""
+    used = {n[1:] for sc in bpy.data.scenes for n in (sets(sc)[1] if getattr(sc, "surfcore_devmap", False) else ())}
+    for me in [m for m in bpy.data.meshes if m.name.startswith(BEFORE) and m.name not in used]:
+        bpy.data.meshes.remove(me)
+
+
+def keep_all_before(parts, back=False):
+    """keep_before for several meshes [(name, world points, triangles)] as one reference; back: see _from_before."""
+    n = np.cumsum([0] + [len(p[1]) for p in parts])
+    name = keep_before(np.concatenate([p[1] for p in parts]), np.concatenate([p[2] + k for p, k in zip(parts, n)]))
+    return ["<" + name[1:] if back else name]
+
+
+def _set_auto(scene, on):
+    """Auto Ramp on / off without colouring again (the caller does that)."""
+    STATE["wait"] = True
+    try:
+        scene.surfcore_devmap_auto = on
+    finally:
+        STATE["wait"] = False
+
+
+def show(scene, colour, reference, region=False):
+    """The map for a tool's result (Show Deviation Map): Auto Ramp, colour and reference as names, region as in set_sets."""
+    set_sets(scene, colour, reference, region)
+    _set_auto(scene, True)
+    if scene.surfcore_devmap:
+        apply(scene)
+    else:
+        scene.surfcore_devmap = True
+    return STATE["stats"]
+
+
 def apply(scene):
-    """Colour every surface of the first set; the statistics (min / max / share within) for the legend."""
+    """Colour every surface and mesh of the first set; the statistics (min / max / share within) for the legend."""
     from . import is_surface
     colour, reference = sets(scene)
     refs = _reference_data(reference)
     allv = []
+    for ob in scene.objects:
+        if SLOTS_KEY in ob and ob.name not in colour:
+            _give_back(ob)                          # it was in the set before
     for n in colour:
         ob = bpy.data.objects.get(n)
-        if ob is None or not is_surface(ob):
+        disp = _canvas(ob) if ob is not None and (is_surface(ob) or plain_mesh(ob)) else None
+        if disp is None or disp.type != 'MESH' or not len(disp.data.vertices):
             continue
-        d = colour_object(ob, scene, [r for r, nm in zip(refs, reference) if nm != n] if n in reference else refs)
-        if d is not None:
-            allv.append(d[np.isfinite(d)])
-    v = np.concatenate(allv) if allv else np.zeros(0)
+        allv.append((ob, distances(ob, scene, [r for r, nm in zip(refs, reference) if nm != n] if n in reference else refs)))
+    v = np.concatenate([d[np.isfinite(d)] for _o, d in allv]) if allv else np.zeros(0)
+    STATE["range"] = _range(scene, float(np.abs(v).max(initial=0.0)))
+    for ob, d in allv:
+        colour_object(ob, scene, d=d)
     if scene.surfcore_devmap_absolute:
         v = np.abs(v)
-    STATE["stats"] = (float(v.min()), float(v.max()), float(np.mean(np.abs(v) <= scene.surfcore_devmap_acceptable)),
+    STATE["stats"] = (float(v.min()), float(v.max()), float(np.mean(np.abs(v) <= STATE["range"][0])),
                       len(v)) if len(v) else None
     _tag_redraw()
     return STATE["stats"]
@@ -225,12 +407,15 @@ def remove(scene):
     from . import DISPLAY_KEY, cadio
     zebra = getattr(scene, "surfcore_zebra", False)
     for ob in scene.objects:
+        if SLOTS_KEY in ob:
+            _give_back(ob)
         if ob.get(DISPLAY_KEY) and ob.type == 'MESH':
             me = ob.data
             if any(m is not None and m.name == MAT_NAME for m in me.materials):
                 me.materials.clear()
                 me.materials.append(cadio.display_material_for(ob, zebra))
-    STATE["stats"] = None
+    _drop_before()
+    STATE["stats"], STATE["sig"] = None, {}
     _tag_redraw()
 
 
@@ -247,10 +432,14 @@ def refresh_object(ob):
 def changed(names):
     """Objects changed (depsgraph): colour again after a short pause when one of the sets is among them."""
     scene = bpy.context.scene
-    if not getattr(scene, "surfcore_devmap", False) or STATE["timer"]:
+    if not getattr(scene, "surfcore_devmap", False):
         return
     colour, reference = sets(scene)
-    if set(names) & (set(colour) | set(reference)):
+    hit = set(names) & (set(colour) | set(reference))
+    if hit:
+        STATE["names"] |= hit
+        if STATE["timer"]:
+            return
         STATE["timer"] = True
         bpy.app.timers.register(_recolour, first_interval=0.15)
 
@@ -258,7 +447,11 @@ def changed(names):
 def _recolour():
     STATE["timer"] = False
     scene = bpy.context.scene
-    if getattr(scene, "surfcore_devmap", False):
+    names, STATE["names"] = STATE["names"], set()
+    # a mesh coloured just now reports a change of its own: only when its points have moved
+    names = [n for n in names if not plain_mesh(bpy.data.objects.get(n)) or
+             STATE["sig"].get(n) != _signature(bpy.data.objects[n])]
+    if names and getattr(scene, "surfcore_devmap", False):
         try:
             apply(scene)
         except Exception as e:
@@ -286,8 +479,10 @@ def _set_views(scene, on):
                 sh.light = 'FLAT'
         if VIEW_KEY not in scene:
             scene[VIEW_KEY] = json.dumps(saved)
+            STATE["views"] = scene[VIEW_KEY]        # (an undo takes the scene's copy away)
     else:
-        saved = json.loads(scene.get(VIEW_KEY, "{}"))
+        saved = json.loads(scene.get(VIEW_KEY) or STATE["views"] or "{}")
+        STATE["views"] = None
         for area, sp in _views():
             old = saved.get(str(area.as_pointer()))
             if old is not None:
@@ -297,6 +492,19 @@ def _set_views(scene, on):
                     pass
         if VIEW_KEY in scene:
             del scene[VIEW_KEY]
+
+
+@bpy.app.handlers.persistent
+def _on_undo(*_args):
+    """An undo has taken the map away: the views get their own shading back."""
+    scene = bpy.context.scene
+    if STATE["views"] and not getattr(scene, "surfcore_devmap", False):
+        _set_views(scene, False)
+
+
+@bpy.app.handlers.persistent
+def _on_load(*_args):
+    STATE.update(stats=None, range=None, sig={}, names=set(), views=None, timer=False)
 
 
 def _tag_redraw():
@@ -317,7 +525,7 @@ def on_toggle(self, context):
 
 
 def on_settings(self, context):
-    if getattr(context.scene, "surfcore_devmap", False):
+    if getattr(context.scene, "surfcore_devmap", False) and not STATE.get("wait"):
         apply(context.scene)
 
 
@@ -369,19 +577,20 @@ class SURFCORE_OT_deviation_map(bpy.types.Operator):
         first = getattr(self, "_sc_first", None)
         if not colour and first:
             colour = sorted(n for n in first if (bpy.data.objects.get(n) is not None
-                                                 and is_surface(bpy.data.objects[n])))
+                                                 and (is_surface(bpy.data.objects[n]) or plain_mesh(bpy.data.objects[n]))))
         if not colour or not reference:        # scripted: the picked surfaces, the last picked object the reference
             picked = _picked_inputs(context)
             if not reference and len(picked) >= 2:
                 reference = [picked[-1].name]
                 picked = picked[:-1]
             if not colour:
-                colour = [o.name for o in picked if is_surface(o) and o.name not in reference]
+                colour = [o.name for o in picked if (is_surface(o) or plain_mesh(o)) and o.name not in reference]
         if not colour or not reference:
             self.report({'INFO'}, "Deviation Map: pick the surfaces, Enter (Accept), then the meshes or surfaces "
                                   "to measure to, Enter (Go)")
             return {'CANCELLED'}
         self.colour_set, self.reference_set = json.dumps(colour), json.dumps(reference)
+        _set_auto(scene, False)
         scene.surfcore_devmap_acceptable = self.acceptable
         scene.surfcore_devmap_ramp = max(self.ramp, self.acceptable * 1.0001)
         scene.surfcore_devmap_absolute = self.absolute
@@ -399,7 +608,7 @@ class SURFCORE_OT_deviation_map(bpy.types.Operator):
             mm = mm_per_unit(scene)
             self.report({'INFO'}, f"Deviation Map: {len(colour)} surface(s) to {len(reference)} reference(s): "
                                   f"min {st[0] * mm:.4g} mm, max {st[1] * mm:.4g} mm, {st[2] * 100:.1f} % within "
-                                  f"{scene.surfcore_devmap_acceptable * mm:.4g} mm")
+                                  f"{STATE['range'][0] * mm:.4g} mm")
         return {'FINISHED'}
 
 
@@ -413,17 +622,22 @@ def draw_control(layout, context):
     head.label(text="Deviation Map", icon='MOD_SMOOTH')
     head.prop(scene, "surfcore_devmap", text="", icon='X', emboss=False, toggle=True)
     col = box.column(align=True)
-    col.prop(scene, "surfcore_devmap_ramp")
+    col.prop(scene, "surfcore_devmap_auto")
+    sub = col.column(align=True)
+    sub.enabled = not scene.surfcore_devmap_auto
+    sub.prop(scene, "surfcore_devmap_ramp")
     col.prop(scene, "surfcore_devmap_acceptable")
     box.prop(scene, "surfcore_devmap_absolute")
     box.prop(scene, "surfcore_devmap_bands")
     colour, reference = sets(scene)
-    box.label(text=f"{len(colour)} surface(s) to {len(reference)} reference(s)")
+    box.label(text=f"{len(colour)} surface(s) or mesh(es) to {len(reference)} reference(s)")
     st = STATE["stats"]
     if st is not None:
         from .units import mm_per_unit
         mm = mm_per_unit(scene)
         box.label(text=f"min {st[0] * mm:.4g} mm, max {st[1] * mm:.4g} mm")
+        if scene.surfcore_devmap_auto and STATE["range"]:
+            box.label(text=f"green to {STATE['range'][0] * mm:.4g} mm, ramp to {STATE['range'][1] * mm:.4g} mm")
 
 
 def register():
@@ -440,15 +654,27 @@ def register():
     S.surfcore_devmap_ramp = real_length_property(
         "surfcore_devmap_ramp_m", 0.01, name="Ramp Distance", min=0.0, precision=4, update=on_settings,
         description="The ramp's end: larger deviation is a solid colour (Alias default 10 mm)")
+    S.surfcore_devmap_auto = BoolProperty(
+        name="Auto Ramp", default=False, update=on_settings,
+        description="The ramp ends at the greatest deviation; where that is within the Acceptable Distance, green ends at a "
+                    "tenth of it (Alias: on in the mesh tools)")
     S.surfcore_devmap_absolute = BoolProperty(name="Absolute Value Ramp", default=False, update=on_settings,
                                               description="Ignore the direction: show only the size of the deviation")
     S.surfcore_devmap_bands = BoolProperty(name="Use Bands", default=False, update=on_settings,
                                            description="Solid bands of colour instead of a blend")
+    for hl in (bpy.app.handlers.undo_post, bpy.app.handlers.redo_post):
+        hl.append(_on_undo)
+    bpy.app.handlers.load_post.append(_on_load)
 
 
 def unregister():
+    for hl in (bpy.app.handlers.undo_post, bpy.app.handlers.redo_post):
+        if _on_undo in hl:
+            hl.remove(_on_undo)
+    if _on_load in bpy.app.handlers.load_post:
+        bpy.app.handlers.load_post.remove(_on_load)
     for p in ("surfcore_devmap", "surfcore_devmap_sets", "surfcore_devmap_acceptable", "surfcore_devmap_ramp",
-              "surfcore_devmap_absolute", "surfcore_devmap_bands"):
+              "surfcore_devmap_absolute", "surfcore_devmap_bands", "surfcore_devmap_auto"):
         if hasattr(bpy.types.Scene, p):
             delattr(bpy.types.Scene, p)
     bpy.utils.unregister_class(SURFCORE_OT_deviation_map)

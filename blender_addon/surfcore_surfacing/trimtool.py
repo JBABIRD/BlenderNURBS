@@ -21,7 +21,7 @@ import bpy
 import gpu
 import numpy as np
 from bpy.props import BoolProperty, EnumProperty, FloatVectorProperty, IntProperty, PointerProperty
-from bpy_extras import view3d_utils
+from . import viewmath as view3d_utils
 from gpu_extras.batch import batch_for_shader
 from mathutils import Vector
 

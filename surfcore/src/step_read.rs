@@ -1349,7 +1349,14 @@ pub fn read_step(text: &str) -> Result<IgesModel, Error> {
         }
         if m.is_free_curve(id) {
             match m.curve_parts(id, 0) {
-                Ok(parts) => {
+                Ok(mut parts) => {
+                    // a composite curve is one curve, its corners kept (Alias 2027.1); in a group of its parts when they do not meet
+                    let near = 0.01 / m.units.mm.max(1e-300);
+                    if parts.len() > 1 && parts.windows(2).all(|w| w[0].point(w[0].domain().1).distance(w[1].point(w[1].domain().0)) <= near) {
+                        if let Ok(c) = m.whole_curve(id, 0) {
+                            parts = vec![c];
+                        }
+                    }
                     let label = label_of(id, "curve");
                     if parts.len() > 1 {
                         composites.insert(id, label.clone());

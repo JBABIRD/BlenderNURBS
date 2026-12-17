@@ -136,7 +136,7 @@ def _region_data(context):
 
 
 def _to_px(region, rv3d, P):
-    from bpy_extras.view3d_utils import location_3d_to_region_2d
+    from .viewmath import location_3d_to_region_2d
     from mathutils import Vector
     out = []
     for p in P:
@@ -238,7 +238,7 @@ def _draw_view():
 
 def _draw_px():
     import blf
-    from bpy_extras.view3d_utils import location_3d_to_region_2d
+    from .viewmath import location_3d_to_region_2d
     from mathutils import Vector
     st, pts = _state["stations"], _state["points"]
     if not _state["running"] or st is None or pts is None:

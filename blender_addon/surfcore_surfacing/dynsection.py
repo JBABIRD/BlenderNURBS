@@ -27,7 +27,7 @@ import math
 import bpy
 import numpy as np
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, FloatVectorProperty, IntProperty, StringProperty
-from bpy_extras import view3d_utils
+from . import viewmath as view3d_utils
 from mathutils import Euler, Matrix, Vector
 
 SECTION_COLOR = (0.95, 0.12, 0.12, 1.0)

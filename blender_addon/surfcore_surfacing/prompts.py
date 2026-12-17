@@ -73,8 +73,8 @@ NEEDS = {
     "surfcore.profile": (2, 0, False, "profile curve(s) swept along a chain of path curves",
                          "pick the profile curve(s), then the path curve(s)"),
     "surfcore.square": (4, 0, True, "a surface from four boundary curves", "pick the four boundary curves (or surface edges with Pick > Edge)"),
-    "surfcore.multi_blend": (None, 3, False, "surfaces filling a hole (3 or more sides), tangent to the surfaces around it",
-                             "pick the surfaces around the hole, or its edges (Pick > Edge, curves on surface, curves); "
+    "surfcore.multi_blend": (None, 3, False, "surfaces filling a hole (2 or more sides), tangent to the surfaces around it",
+                             "pick the surfaces around the hole (3 or more), or its edges (2 or more: Pick > Edge, curves on surface, curves); "
                              "Enter"),
     "surfcore.profile_blend": (1, 2, False, "a blend between two surfaces shaped by profile curves",
                                "pick the two surfaces and one or more profile curves"),
@@ -155,8 +155,8 @@ NEEDS = {
     "surfcore.surface_array": (None, 2, False, "copies in rows on surfaces, standing on the normal",
                                "pick the objects to copy, then the surface(s)"),
     # Evaluate / Locators
-    "surfcore.deviation_map": (0, 1, False, "the distance to meshes or surfaces as a colour map on the surfaces",
-                               "pick the surfaces to colour, Enter (Accept); then the meshes or surfaces to measure to, Enter (Go)"),
+    "surfcore.deviation_map": (0, 1, False, "the distance to meshes or surfaces as a colour map on surfaces or meshes",
+                               "pick the surfaces or meshes to colour, Enter (Accept); then the meshes or surfaces to measure to, Enter (Go)"),
     "surfcore.dev_curve_curve": (2, 0, True, "min / max deviation between two curves",
                                  "pick the curve to measure from, then the other curve"),
     "surfcore.dev_curve_surface": (1, 1, True, "min / max deviation from a curve to a surface",
@@ -222,8 +222,10 @@ PICKS = {
                                     "pick the curves or surface edges, the mesh and, if wanted, a vector"),
     "surfcore.mesh_project_normal": (lambda c, s, m, p: c >= 1 and m >= 1, "curves projected square onto meshes", "pick the curves and the meshes"),
     "surfcore.mesh_cut": (lambda c, s, m, p: c >= 1 and m >= 1, "a mesh cut along curves", "pick the mesh and the curves on it"),
-    "surfcore.mesh_collar": (lambda c, s, m, p: c >= 1 and m >= 1, "a surface along curves on a mesh", "pick the curves on the mesh and the mesh"),
-    "surfcore.mesh_theoretical": (lambda c, s, m, p: c >= 1 and m >= 1, "the theoretical edge of a rounded mesh", "pick a curve along the rounded edge and the mesh"),
+    "surfcore.mesh_collar": (lambda c, s, m, p: m >= 1, "a surface along a mesh's border or a curve on it",
+                             "pick the mesh, then click two points on a border or a curve on it (or pick whole curves, then the mesh)"),
+    "surfcore.mesh_theoretical": (lambda c, s, m, p: m >= 1, "the theoretical edge of a rounded mesh",
+                                  "pick the mesh, then click points along the rounded edge (or pick a curve along it, then the mesh)"),
     "surfcore.mesh_edge_reconstruct": (lambda c, s, m, p: c >= 1 and m >= 1, "the sharp edge of a rounded mesh as surfaces",
                                        "pick a curve along the rounded edge and the mesh"),
     "surfcore.mesh_patch": (lambda c, s, m, p: m >= 1, "holes of a mesh patched with its curvature", "pick one or more meshes"),
@@ -293,6 +295,8 @@ def satisfied(op, context):
         c += len(picked(context.scene))
     if n[0] is None:                       # any two objects
         total = c + s
+        if op == "surfcore.multi_blend" and c == 2 and not s:
+            return True, False                 # a hole with two sides: its two edges
         if op == "surfcore.curve_trim" and total == 1 and c == 1:
             try:                               # Trim Type Range: one curve is all it takes
                 if context.window_manager.operator_properties_last(op).trim_type == "RANGE":
@@ -890,6 +894,8 @@ OTHER_TOOLS = {
                           "RMB vertical   Alt: grid  Ctrl: point  Ctrl+Alt: curve snap",
     "surfcore.rotate_tool": "Rotate: drag with LMB (X) / MMB (Y) / RMB (Z) around the pivot",
     "surfcore.scale_tool": "Scale: drag left = uniform about the pivot; in an orthographic view middle = horizontal, right = vertical",
+    "surfcore.transform_cv_tool": "Transform CV: click CVs to pick (Shift adds), drag to transform them as the tool settings say "
+                                 "(Transform, Mode, Pick Type)   Alt: grid  Ctrl: point  Ctrl+Alt: curve  Tab: type",
     "surfcore.scale_np_tool": "Non-p Scale: drag with LMB (X) / MMB (Y) / RMB (Z)",
 }
 
@@ -1003,10 +1009,6 @@ def _update_status():
                     from . import blendedit
                     with bpy.context.temp_override(window=win):
                         text = blendedit.prompt(bpy.context)
-                elif idname == "surfcore.mesh_bridge_tool":
-                    from . import meshtools
-                    with bpy.context.temp_override(window=win):
-                        text = meshtools.bridge_prompt(bpy.context)
                 elif idname == "surfcore.cos_tool":
                     from . import cos
                     with bpy.context.temp_override(window=win):
@@ -1029,7 +1031,7 @@ def _draw_keep_points():
         return
     try:
         import gpu
-        from bpy_extras import view3d_utils
+        from . import viewmath as view3d_utils
         from gpu_extras.batch import batch_for_shader
         from .surftools import _keep_extra, _pick_where
         context = bpy.context

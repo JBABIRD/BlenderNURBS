@@ -23,6 +23,10 @@ Not measured: degree 6 and above 7, multiple knots, rational and closed curves (
 knots and closed curves), several moved points on uneven knots, the values Alias stores for the new knots (Surfcore: the chords
 in cm). Surfcore: `editpoints.move_edit_points`; smoke test "Edit point". The recorded CVs: edit_point_2027.json.
 
+**New Edit Point Curve follows the same rule** (2026-12-17, `ep_curve_degree_2027.json`: 8 curves of degree 2, 3, 5 and 7, Chord and Uniform, through 3 or 4
+points): without step 3, the knots at the chord lengths in cm or 0, 1, 2 .. Surfcore's `editpoints.edit_point_curve` gives Alias' CVs within 5e-9 mm
+(before: second derivatives zero at the ends at degree 5 and 7).
+
 Setup: a cubic curve with 3 spans, uniform knots [0 0 0 1 2 3 3 3], built over the API (`ep_crv`, CVs in mm, moved
 by (261, -335, 0) mm to sit in the middle of the Persp view; the numbers below are moved back):
 (0, 0, 0) (30, 20, 5) (60, -10, 0) (90, 30, -5) (120, 0, 0) (150, 20, 0).

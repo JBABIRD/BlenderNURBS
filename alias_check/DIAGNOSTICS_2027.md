@@ -104,7 +104,7 @@ pink: G1 fails; exact 0.2857). The same first curve with (840,-424,30) (860,-423
 (tangent, curvature 1 : 2): label 0.333 = |k1 - k2| / (|k1| + |k2|) (G2 fails). Surfcore gives the same numbers
 (its label "0.2857 deg" / "curvature 33.333 %" shows all three measures); smoke test "Surface Continuity Alias".
 
-## Mesh to Surface: values (Alias 2027.1, UI + API, 2026-12-13): rule open
+## Mesh to Surface: values (Alias 2027.1, UI + API, 2026-12-13; rule found 2026-12-17, see the end of this section)
 
 Mesh `mm_grid` made over the API (AlMesh.create): 5 x 5 vertices x 635 + 12.5 i, y -435 + 7.5 j,
 z 45 + 3 sin(0.9 i + 0.4 j) + 0.5 i j (mm), two triangles per quad (i,j)(i+1,j)(i+1,j+1) / (i,j)(i+1,j+1)(i,j+1).
@@ -117,4 +117,30 @@ Rules tried (min / max, mm): vertices to the closest surface point 13.3567 / 25.
 13.4656 / 26.4052; along the vertex normals 13.9940 / 26.1279; surface samples to the closest mesh point 13.3763 /
 28.8778; surface-normal rays to the mesh 13.4144 / 25.5806; triangle centroids 14.7733 / 24.8202; edge midpoints
 13.6209 / 25.3387; one inset from the corners does not give both (max needs 0.045 of the quad, min 0.275); the
-mesh points under Alias' arrows give 13.757 / 25.246. Not matched; Surfcore unchanged (vertices, closest point).
+mesh points under Alias' arrows give 13.757 / 25.246. Not matched then; Surfcore unchanged (vertices, closest point).
+
+The rule (2026-12-17). Test: one triangle (0,0,10) (30,0,10) (0,30,16) over the plane z 0, x and y -50 .. 100; then six plates of other sizes under the triangle
+(0,0,10) (60,0,17.8) (0,60,22), plates centred at (23,21).
+
+   - The surface gets a grid of sample points, evenly spaced by ARC LENGTH along u and along v (a flat plate with uneven CVs gives the same points as an even one).
+     The shorter direction has 20 intervals, the longer one int(20 x short / long) (yes, fewer for the longer one). Measured: 150 x 150 mm 20 x 20; 300 x 100 6 x 20;
+     100 x 300 20 x 6; 100 x 130 20 x 15; 170 x 100 11 x 20; 100 x 140 20 x 14; 137 x 100 14 x 20.
+   - From each sample the closest point on the mesh. Samples whose closest point lies on the mesh's BORDER are left out (they have no whisker and do not count).
+   - min / max are the smallest / largest of these distances; the arrows stand at them, the whiskers run from the sample to the closest mesh point.
+   Your triangle: min 10.2961, max 14.7087 (10 whiskers; feet on the plane at x, y = 2.5 / 10 / 17.5 / 25; mean not shown by the tool, over the 10 samples it is 11.7670). Sample (2.5,2.5) is the min,
+   (2.5,25) the max. Size x 2: 20.5922 / 29.4174, the same samples.
+   Check with the old case (mm_grid, sc_s1; lengths 60.90 x 40.09): 13 x 20 gives 14.51623 / 25.55402, Alias 14.51587 / 25.55404.
+   One exception: a curved surface 158.57 x 150 mm (x -50/0/50/100, z -20/10/10/-20) has 18 x 19 (8.3865 / 12.6923, reproduced to 1e-4): the short side 19 instead of 20, probably 20 cut off
+   after rounding. Not tested: several spans, trimmed surfaces.
+
+## Edge cases: cusps, folds, nearly flat surfaces (Alias 2027.1, 2026-12-17)
+
+Questions and geometry: 1 curve (0,0,0) (10,0,0) (20,0,0) (30,0,0) with (30,0,0) (20,0,0) (10,0,5) (5,0,9); 2 plane x 0 .. 100 with a surface going back over it from its edge x 100 (x 100 / 67 / 33 / 0, z 0 / 0 / 0 / 20);
+3 flat bicubic patch with one whose rows have z 0 / 0 / 1e-6 / 0 over 100 mm.
+
+1. Curve Continuity on the cusp: tangent, then G2 fails: the pink label is 1.0 = |k1 - k2| / (|k1| + |k2|) with k1 = 0, not 180. Alias counts the tangent LINES only, as Surfcore.
+2. Folded planes: green C, "Surfaces are curvature continuous." The fold is not noticed.
+3. 1e-6 mm: green C, curvature continuous. The limit: a curvature below 1e-6 per mm (1e-5 per cm, radius 1 km) counts as 0, each side for itself, BEFORE the ratio. Measured
+   with rows z 0 / 0 / z / 0 on 100 mm (k = 6 z / 100^2, flat partner): z 0.0015 and 0.0016 mm (k 0.90e-6, 0.96e-6) G2; 0.0017 (1.02e-6), 0.0018, 0.0025, 0.004, 0.006, 0.008, 0.01 not G2
+   (G1). Both sides curved: k -0.72e-6 / +0.72e-6 G2 (ratio would be 1); 0.96e-6 / 0.54e-6 G2 (ratio 0.28); 0.90e-6 / 1.5e-6 not (0.25); 0.90e-6 / 1.07e-6 not, though the plain
+   ratio would be 0.086 < 0.1: so the smaller one was set to 0.

@@ -12,6 +12,7 @@ mod meshops_py;
 
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+use pyo3::types::PyBytes;
 use surfcore::{AlignOptions, Edge, End, Level, NurbsCurve, NurbsSurface, Tolerances, Vec3};
 
 type P3 = [f64; 3];
@@ -132,7 +133,7 @@ fn surface_curvature(surface: SurfT, uvs: Vec<(f64, f64)>, kind: &str) -> PyResu
     };
     let (u0, u1) = s.domain_u();
     let (v0, v1) = s.domain_v();
-    Ok(uvs.into_iter().map(|(u, v)| s.frame(u.clamp(u0, u1), v.clamp(v0, v1)).curvature(k)).collect())
+    Ok(uvs.into_iter().map(|(u, v)| s.frame_in(u.clamp(u0, u1), v.clamp(v0, v1)).curvature(k)).collect())
 }
 
 /// Align `slave` to `master` across the given edges. Returns (new_slave, (b1, b2, b3), far_end_affected).
@@ -442,6 +443,72 @@ fn read_iges(path: &str) -> PyResult<(Vec<(String, SurfT, Loops, bool, Option<[f
 
 type Meta = (usize, i64, bool, Option<[f64; 3]>, String);
 
+/// The parameter section of an IGES file: per entity a list of tokens (str) and stretches of numbers (bytes of
+/// little-endian doubles). Returns the text and the number of lines of each entity.
+#[pyfunction]
+fn iges_param_section(entities: Vec<Vec<Bound<'_, PyAny>>>) -> PyResult<(String, Vec<usize>)> {
+    use surfcore::iges_params::{section, Param};
+    let mut all = Vec::with_capacity(entities.len());
+    for e in &entities {
+        let mut v = Vec::with_capacity(e.len());
+        for p in e {
+            v.push(match p.extract::<&[u8]>() {
+                Ok(b) => Param::Reals(b.chunks_exact(8).map(|c| f64::from_le_bytes(c.try_into().unwrap())).collect()),
+                Err(_) => Param::Token(p.extract::<String>()?),
+            });
+        }
+        all.push(v);
+    }
+    section(&all).map_err(err)
+}
+
+/// Ambient occlusion: for every point (with its unit normal) the open share of `n` directions over its half sphere among the
+/// triangles. Arrays as bytes: points, at, normals float64 x 3, tris uint32 x 3; returns float64.
+#[pyfunction]
+fn open_share<'py>(py: Python<'py>, points: &[u8], tris: &[u8], at: &[u8], normals: &[u8], n: usize, lift: f64) -> PyResult<Bound<'py, PyBytes>> {
+    let p3 = |b: &[u8]| -> Vec<[f64; 3]> {
+        b.chunks_exact(24).map(|c| std::array::from_fn(|k| f64::from_le_bytes(c[8 * k..8 * k + 8].try_into().unwrap()))).collect()
+    };
+    let t: Vec<[u32; 3]> =
+        tris.chunks_exact(12).map(|c| std::array::from_fn(|k| u32::from_le_bytes(c[4 * k..4 * k + 4].try_into().unwrap()))).collect();
+    let (p, a, w) = (p3(points), p3(at), p3(normals));
+    if a.len() != w.len() || t.iter().flatten().any(|&i| i as usize >= p.len()) {
+        return Err(pyo3::exceptions::PyValueError::new_err("open_share: arrays do not fit together"));
+    }
+    let at: Vec<_> = a.into_iter().zip(w).collect();
+    let out = py.detach(|| surfcore::occlusion::open_share(&p, &t, &at, n, lift));
+    Ok(PyBytes::new(py, &out.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>()))
+}
+
+/// Pick Visible: which meshes are met first by the rays of a grid of pixels. meshes: (points as float32 x 3, triangles as
+/// uint32 x 3, the 16 numbers of object -> clip space row by row); grid = (x0, y0, step, nx, ny, width, height).
+#[pyfunction]
+#[allow(clippy::type_complexity)]
+fn visible_meshes(meshes: Vec<(Bound<'_, PyBytes>, Bound<'_, PyBytes>, [f64; 16])>, grid: (f64, f64, f64, usize, usize, f64, f64)) -> Vec<usize> {
+    let data: Vec<(Vec<[f32; 3]>, Vec<[u32; 3]>)> = meshes.iter().map(|(p, t, _)| {
+        let four = |b: &[u8], k: usize| -> [u8; 4] { b[k..k + 4].try_into().unwrap() };
+        (p.as_bytes().chunks_exact(12).map(|b| std::array::from_fn(|k| f32::from_le_bytes(four(b, 4 * k)))).collect(),
+         t.as_bytes().chunks_exact(12).map(|b| std::array::from_fn(|k| u32::from_le_bytes(four(b, 4 * k)))).collect())
+    }).collect();
+    let ms: Vec<surfcore::visible::Mesh> = data.iter().zip(&meshes).map(|((p, t), (_, _, m))| surfcore::visible::Mesh {
+        points: p, tris: t, m: std::array::from_fn(|r| std::array::from_fn(|c| m[4 * r + c])),
+    }).collect();
+    let (x0, y0, step, nx, ny, width, height) = grid;
+    surfcore::visible::visible(&ms, &surfcore::visible::Grid { x0, y0, step, nx, ny, width, height })
+}
+
+/// Trim loops refined until the 3D polyline through their surface points stays within `tol` of the surface's image of
+/// each (u, v) segment (cadio.dense_loop), and those points: [(uv loop, 3D points)].
+#[pyfunction]
+fn dense_loops(surface: SurfT, loops: Loops, tol: f64, depth: usize) -> PyResult<Vec<(Vec<(f64, f64)>, Vec<P3>)>> {
+    let s = to_surface(surface)?;
+    Ok(loops.iter().map(|l| {
+        let d = surfcore::iges_params::dense_loop(&s, l, tol, depth.min(24));
+        let p = d.iter().map(|&(u, v)| s.point_normal(u, v).0.to_array()).collect();
+        (d, p)
+    }).collect())
+}
+
 type Structured = (
     Vec<(String, SurfT, Loops, bool, Option<[f64; 3]>)>,
     Vec<(String, CurveT)>,
@@ -497,13 +564,29 @@ fn surface_eval(surface: SurfT, uvs: Vec<(f64, f64)>) -> PyResult<(Vec<P3>, Vec<
     Ok((pts, nrm))
 }
 
+/// The display's scale in u and v for trim_mesh_prepare / trim_mesh_finish: 1, or less in a direction in which the surface is
+/// straight and the display needs no points of its own (a plane, the rulings of a cylinder).
+#[pyfunction]
+fn display_scale(surface: SurfT) -> PyResult<(f64, f64)> {
+    let (u, v) = surfcore::trimmesh::straightness(&to_surface(surface)?);
+    let c = |straight: bool| if straight { surfcore::trimmesh::STRAIGHT } else { 1.0 };
+    Ok((c(u), c(v)))
+}
+
 /// Trimmed display, first half: the points and edges for Blender's constrained triangulation (the trim loops in
 /// 0..1, thinned and densified, and the inner lattice points inside them). `domain` = (u0, u1, v0, v1); the loop
 /// points may be tuples or lists.
 #[pyfunction]
-fn trim_mesh_prepare(domain: (f64, f64, f64, f64), loops: Vec<Vec<[f64; 2]>>, steps: usize) -> (Vec<(f64, f64)>, Vec<(usize, usize)>) {
+#[pyo3(signature = (domain, loops, steps, scale=(1.0, 1.0)))]
+#[allow(clippy::type_complexity)]
+fn trim_mesh_prepare(
+    domain: (f64, f64, f64, f64),
+    loops: Vec<Vec<[f64; 2]>>,
+    steps: usize,
+    scale: (f64, f64),
+) -> (Vec<(f64, f64)>, Vec<(usize, usize)>) {
     let loops: Vec<Vec<(f64, f64)>> = loops.into_iter().map(|l| l.into_iter().map(|p| (p[0], p[1])).collect()).collect();
-    surfcore::trimmesh::prepare(domain, &loops, steps.max(1))
+    surfcore::trimmesh::prepare(domain, &loops, steps.max(1), scale)
 }
 
 /// The bytes of a slice of plain numbers (for numpy.frombuffer on the Python side: no list of Python floats).
@@ -519,6 +602,7 @@ fn raw_bytes<'py, T: Copy>(py: Python<'py>, v: &[T]) -> Bound<'py, pyo3::types::
 /// takes its exact coordinates (the triangulation's are float32). The triangulation's lists are read item by
 /// item here: a conversion to nested Vecs took longer than the rest.
 #[pyfunction]
+#[pyo3(signature = (surface, domain, loops, steps, verts2d, vco, orig, faces, scale=(1.0, 1.0)))]
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn trim_mesh_finish<'py>(
     py: Python<'py>,
@@ -530,6 +614,7 @@ fn trim_mesh_finish<'py>(
     vco: Bound<'py, PyAny>,
     orig: Bound<'py, PyAny>,
     faces: Bound<'py, PyAny>,
+    scale: (f64, f64),
 ) -> PyResult<(Bound<'py, pyo3::types::PyBytes>, Bound<'py, pyo3::types::PyBytes>, Bound<'py, pyo3::types::PyBytes>, Bound<'py, pyo3::types::PyBytes>)> {
     let s = to_surface(surface)?;
     let loops: Vec<Vec<(f64, f64)>> = loops.into_iter().map(|l| l.into_iter().map(|p| (p[0], p[1])).collect()).collect();
@@ -559,7 +644,7 @@ fn trim_mesh_finish<'py>(
             tris.push([f.get_item(0)?.extract()?, f.get_item(1)?.extract()?, f.get_item(2)?.extract()?]);
         }
     }
-    let (pts, nrm, t, uvs) = surfcore::trimmesh::finish(&s, domain, &loops, steps.max(1), &v, &tris);
+    let (pts, nrm, t, uvs) = surfcore::trimmesh::finish(&s, domain, &loops, steps.max(1), scale, &v, &tris);
     let pf: Vec<f64> = pts.iter().flat_map(|p| p.to_array()).collect();
     let nf: Vec<f64> = nrm.iter().flat_map(|p| p.to_array()).collect();
     let tf: Vec<u32> = t.iter().flat_map(|t| [t[0] as u32, t[1] as u32, t[2] as u32]).collect();
@@ -1095,6 +1180,7 @@ fn surfcore_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(trim_mesh_prepare, m)?)?;
     m.add_function(wrap_pyfunction!(loops_json, m)?)?;
     m.add_function(wrap_pyfunction!(trim_mesh_finish, m)?)?;
+    m.add_function(wrap_pyfunction!(display_scale, m)?)?;
     m.add_function(wrap_pyfunction!(surface_derivs, m)?)?;
     m.add_function(wrap_pyfunction!(face_contacts, m)?)?;
     m.add_function(wrap_pyfunction!(ellipse_periodic, m)?)?;
@@ -1129,5 +1215,9 @@ fn surfcore_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(curve_curve_closest, m)?)?;
     meshops_py::register(m)?;
     m.add_function(wrap_pyfunction!(curve_free_passes, m)?)?;
+    m.add_function(wrap_pyfunction!(iges_param_section, m)?)?;
+    m.add_function(wrap_pyfunction!(dense_loops, m)?)?;
+    m.add_function(wrap_pyfunction!(visible_meshes, m)?)?;
+    m.add_function(wrap_pyfunction!(open_share, m)?)?;
     Ok(())
 }

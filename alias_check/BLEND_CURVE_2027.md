@@ -242,7 +242,7 @@ blend points switched with Pick > Blend Point + the Blend Constraint buttons, th
 `execute("BlendCurveDegree2/3/7")` on the picked blend, the inputs moved by `set_cvs_unaffected_position`.
 
 - The degree caps the continuity: at degree 2 every level acts as G1 (G0 stays G0), at degree 3 G3 acts as G2;
-  degree 7 builds up to G3. G0 / G0 is the straight line with evenly spaced CVs (deg + 1 of them, one span).
+  degree 7 builds up to G3 (G4: see "The rest"). G0 / G0 is the straight line with evenly spaced CVs (deg + 1 of them, one span).
 - CVs and knots: degree 7 always one span (8 CVs). Degree 3: G0 / G1, G1 / G0, G1 / G1 one span (4 CVs); pairs
   with one G2 side 2 spans (5 CVs, knots 0000 1 2222); G2 / G2 3 spans (as before). Degree 2: G0 / G1 and
   G1 / G0 2 spans (4 CVs, knots 000 1 222), G1 / G1 3 spans (as before).
@@ -286,39 +286,68 @@ steps (exact zeros in the form, Uniform's too; L = the range, d0, d1 = end tange
 2. P2 (and P3): the end second derivatives less those of that cubic, u0 = t(L) u1 + s(L) 6 (d0 + d1 - 2 D) + q(L) (d1 - d0);
    t = 0.1955 for L -> 0 (s and q are badly separated there, as d0 + d1 - 2 D is then nearly zero).
 Not explained: a part of b and g that grows with L^4 and would not leave an evenly spaced straight line as it is, and how t, s, q
-depend on L (no mix of the energies of derivatives 0 to 4 with weights in powers of L). So b, g, t, s, q are polynomials in L^2
+depend on L (solved: see "The rule behind all forms"; no mix of the energies of derivatives 0 to 4 with weights in powers of L). So b, g, t, s, q are polynomials in L^2
 (degrees 5 and 6) fitted to the 48 blends and to the Uniform form at L = 1: all CVs within 1e-5 mm; each quarter predicted from the
 others within 1.1e-5 mm up to chords of 1 m and 2.4e-4 mm at 1.6 to 2.4 m. Built: `blendmanip.chord_rows` (Relaxed, degree 5,
 G2 / G2; smoke test). Curved ends use the same rule as Uniform (the curvature offsets held) and were not compared; longer than 2.4 m
 the form of 2.4 m is kept (not measured). (Replaced on 2026-12-17, next but one paragraph.)
 
-**The Relaxed and Tight forms as an energy (2026-12-16).** The measured rows with 0 to 6 inner points against the integrals of
-|C^(k)|^2 for k = 1 to 5, any form that is the same in every span, jump and boundary terms, also scaled by the span count: no common
-energy; one inner point alone already has no such form. P2's row with P1 and P4 held is a positive mix (Relaxed 0.00387, 1, 0.0238, 7e-6
-for k = 1 to 4), but four weights for four conditions prove nothing, and they do not give P1's row.
+### The rule behind all forms (2026-12-17 night)
 
-**Chord: the form (2026-12-17; blend_chord_pairs_2027.json, 558 blends: nine settings x 5 sizes x 12 lines, and two curved ends).**
-Replaces the two paragraphs above ("Not explained", "no common energy"). With x = the square of the parameter range (Chord: the chord in
-cm; Uniform: the spans squared):
-- Degree 5, one span: one symmetric form of the 6 CVs, E = E0 + w1 x E1 + w2 x^2 E2 with the SAME three matrices for Relaxed and Tight
-  and for every pair G0 to G2; w = (0.001, 0.01) Relaxed, (1, 1) Tight (E0, E1, E2 scaled as in `blendchord.E6`). E0, E1, E2 are the
-  integrals of the squared third, second and first derivative under one even weight on the range, moments in v = t - 1/2 of v^0, v^2 .. v^8:
-  1, 0.0653571, 0.0079205, 0.0010491, 0.0001589 (an even weight gives 1, 0.0833, 0.0125 ..); what numerical integration Alias uses
-  was not found. The earlier search used an even weight.
-- It is solved in steps: CV 1 of both ends with all others free, then CV 2 with CV 1 held, and so on. At x = 1 this is the Uniform form
-  (Relaxed G0 / G1 to G2 / G2 within 2e-5 mm of the recorded rules), and the Tight row of CV 2 measured on moved magnitudes (below)
-  comes out within 2e-7, though it was not used.
-- Degree 5, G3 / G3 (three equal spans): the same with its own matrices (`E8`), w = (0.01, 0.01); at x = 9 the Uniform blend within
-  2e-6 mm. Not the one-span integral taken over each span (0.5 % off).
-- G3 / G2: two spans, the inner knot at 1/3 of the range (Uniform: 1/2). Degree 7, G2 / G2; degree 3, G2 / G2 (three spans, not
-  mirror-symmetric, as for Uniform). Here one symmetric matrix does not fit all steps, so the rows of each step are kept as
-  polynomials in x (degree 6 and 5). A size left out of the fit is met within 0.01 mm at 1.7 m, 0.009 mm at 0.8 m and 4e-4 mm
-  below; with all sizes every blend within 2e-6 mm. Longer chords than 1.75 m keep the last form (not measured).
-Surfcore (`blendchord.py`) against all 558: at most 1.2e-5 mm, Tight 2.7e-4 mm (1.7 m); curved ends included; knots equal.
-Concluded, not compared with Alias: Chord G2 / G3 as the mirror image of G3 / G2 (inner knot at 2/3), G2 / G1 and G2 / G0 as mirror
-images; Shape Type Tight with G0, G1, G2 in any pair and G3 / G3 (also with Uniform, where Surfcore raised a lower degree before); the
-magnitudes on Chord and on those Tight blends. Uniform's CVs are still used for Chord with G3 / G1, G3 / G0, G4, Curve Degree 2, the
-other pairs at degree 3 and 7, and inner points.
+Every recorded blend follows from one rule. It replaces all fitted forms, rows and tables in this file (they were true, but only
+special cases of it). The CVs are the least of
+
+    sum over samples i of W_i^2 x ( w3 |C3(u_i)|^2 + w2 |C2(u_i)|^2 + w1 |C1(u_i)|^2 )        C1 .. C3: the first to third derivative
+
+- Samples: evenly spaced in every span, both ends included; degree + 2 of them, at most 7 (degree 2: 4, degree 3: 5, degree 5 and 7: 7).
+  W = the closed Newton-Cotes numbers x the span's length (7 samples: 41 216 27 272 27 216 41 / 840; 5: 7 32 12 32 7 / 90; 4: 1 3 3 1 / 8).
+  They are SQUARED: the sum is a least squares problem of the weighted samples, not an integral; that is why no integral ever fitted.
+  (Found from the "even weight" of the Chord form: its moments up to v^12, from degree 7, give nodes at 0, 1/6 .. 1 with weights in the
+  ratio 41^2 : 216^2 : 27^2 : 272^2.)
+- A knot between two spans is one sample with both weights added (before squaring); at a blend point inside the curve (inner or appended
+  points) each side has a sample of its own. Degree 3: at a knot the third derivative is the one after it (hence "not mirror-symmetric").
+- w3, w2, w1 = 1, 0.01, 0.01 (Relaxed) and 1, 10, 1 (Tight), in the curve's own parameter: 1 for each span (Uniform), the square root of the
+  chord in cm (Chord).
+- Solved in steps: first every end of G1 or more gives its tangent direction, everything else is free; then these first derivatives are
+  held and the ends of G2 or more give the curvature, the second derivative along the tangent free; then G3, G4. Each step is a linear
+  system. Blend Curve Edit's magnitudes come between the steps: the first derivative x f after step 1, (c - 1) |C'| added to the second after
+  step 2 (the third's part off the tangent still uses the one before), (t - 1) |C'| to the third after step 3.
+- Continuity at most: degree 2 G1, degree 3 G2, degree 5 and 7 G4. Spans: one, more for an end above G2 at degree 5 (G3 one, G4 two), above G3 at degree 7, above
+  G1 at degree 3, above G0 at degree 2. Chord: an end's one extra knot lies at 1/3 of the range from it, two at 1/5 and 2/5.
+- Inner Interp Location points: one knot each. An end blend point with points appended after it (G2): its knot and one more on both sides.
+
+Surfcore (`blendform.py`, plain Python + numpy; `blendg4.py`, `blendstage.py`, `blendchord.py` and the tables in `blendmanip.py` are gone) against everything recorded:
+706 Chord / Uniform, Relaxed / Tight blends within 2e-6 mm, knots equal; 122 blends between curved ends at degree 2, 3, 5 and 7 (all pairs, the
+G3 / G2 at degree 7 that no form fitted included) within 1e-5 mm; the 64 edited blends of "Blend Curve Edit" within 2e-3 mm; inner points 1, 4 and 6
+within the recorded digits; one and two appended points within 5e-7 and 1.4e-4 mm (the latter's point is known to 3 decimals only).
+
+### The rest (2026-12-17, Alias 2027.1, request curves_11; BLEND_REST_2027.md, blend_rest_2027.json, blend_inner_rest_2027.json)
+
+226 more blends between lines (G4 with every other end, degree 2, 3 and 7, Tight, Chord and Uniform), 37 through one or two inner points
+(Interp Location and Directed, degree 3, 5 and 7, ends G0 to G4), 11 on through an appended point (its former end G0 to G4) and 3 with a magnitude:
+all from the same rule, CVs within 5e-7 mm, the recorded knots. Four things in it were concluded wrongly before:
+- Degree 7 holds G4 (G3 / G4: 9 CVs, two spans, the extra knot as an end's at 1/3); it was built as G3.
+- Degree 3 at an inner Interp Location point: both samples there take the third derivative after the knot (as at any other knot); with the one
+  before in the first sample the CVs were 0.03 (one point) to 0.11 mm (two points) off. The same at appended points.
+- Chord with a directed point: one knot at 1/3 of the way to each neighbour, counted like an end's extra knot (before: Uniform's shares; 0.8 mm off with
+  two directed points next to each other at degree 5, up to 3.8 mm at degree 3).
+- An end with points after it: one knot for each condition, on the point for G0, G2, G4, the others beside it (Chord: G1 and G2 at 1/3, G3 and G4 at 1/5 and 2/5 of
+  the way to each neighbour). Before, G1 and G3 had one on the point too.
+Concluded, not compared: Parallel with Chord or at other degrees than 5; a curved input at an end with points after it; Chord with G4 there; the third handle with
+Chord.
+
+### Inner points with a direction (2026-12-17, Alias 2027.1; request curves_14, the readings in BLEND_TOOLBOX_2027.md)
+
+Five cases (Directed and Parallel, directions (1, 0.2) and (-1, 0.3), the point moved) follow from the same rule, CVs within 3e-7 mm:
+- A point with a direction (Interp Direction) stands in the middle of a span of its own (one such point: knots 0 1 2 3, the point at 1.5).
+- The two halves of that span have 7 samples each, the sample at the point belongs to both (as at every blend point).
+- Directed: the first derivative at the point is the unit direction x 1 cm, fixed from the first step on; with any other length
+  or with the samples of the undivided span the CVs are 0.02 to 1.6 mm off.
+- Parallel: as a G1 end: the length (and sign) come out of the first step and are held in the second (left free again: 0.9 mm off).
+- Alias' buttons Directed and Parallel change only points with a direction; Interp Direction gives a point the curve's present tangent
+  as a Parallel direction, Interp Location takes the direction away. Surfcore the same since then (before: a knot on each side of
+  the point, the derivative's length free for both types, the Parallel sign towards the neighbours).
+Several such points, other degrees and Chord: see "The rest" above.
 
 ### Blend Constraint Dissociate (2026-12-11, Surfcore v0.286.0)
 
@@ -389,6 +418,22 @@ long along the chord as across. Only free blend points go onto it: an inner poin
 ends whose curves leave the plane stay as they are, so the blend itself need not be planar. The tool again: "Unplanarized 1
 blend curve(s)", the plane stays. Surfcore (until v0.414.0: every CV projected, the plane holding the view direction) does
 the same since v0.415.0.
+
+### Which plane, and what moves (2026-12-17, request curves_14, BLEND_TOOLBOX_2027.md)
+
+Lines (60,100,0)-(120,100,0) and (200,160,0)-(230,211.961524,20), a perspective camera looking straight down from (210,130,605.85):
+- Both ends on their curves: the plane holds both end points and the camera's EYE (edge-on, normal (-0.6, 0.8, 0.0495)); an inner point goes to the
+  foot of its perpendicular; the ends stay. Later the same night (request curves_15) the orthographic Top window gave the same: edge-on, the
+  inner point at (159.2,129.4,10.0); so did ends lifted to z 20 in perspective: (158.9218,129.77093,10.94549). One rule for all seven readings: the plane
+  holds both ends and the view direction at them. The recording of 2026-12-16 (above, a level plane, noted as the Top window's) would fit it if a window
+  that looks level was the active one; that could not be repeated, so it stays a guess. Built: the one rule.
+- The start dissociated: the plane faces the view at the mean height of all blend points (0, 10, 0: z 3.3333); the free start and the inner point go
+  onto it, and the attached end slides along its curve to where that meets the plane ((205,168.660254,3.3333)).
+- A curve that does not meet the plane: Surfcore refuses, which explains Alias' Confirm of 2026-12-11 (not checked with numbers).
+Surfcore's CVs of the two cases with an inner point: within 0.0001 mm of Alias'.
+
+Blend Pt Make Master (`BlendCurveMakeMaster`) changed nothing in Alias over the API in four picks (two blends on one point, the second one attached to
+the first one's blend point: their points picked singly or together, the first one's free end): its effect has not been seen.
 
 ## Inner blend points: the rule (2026-12-16, Alias 2027.1)
 
@@ -489,7 +534,7 @@ lines at 90 degrees, 10 between two curved cubics). L1 = |P1 - P0| of the edited
 ### Knot Spacing Chord with other settings (2026-12-17, raw data)
 `blend_chord_pairs_2027.json`: 558 blends (9 settings x 62 positions; Tight G2 / G2; Relaxed degree 3, 5, 7; Relaxed degree 5 with G1 / G1, G3 / G3, G1 / G2,
 G0 / G2, G3 / G2). The range is the square root of the chord in cm in every setting; G3 / G2 has its inner knot at 1/3 of the range (Uniform:
-0 1 2), G3 / G3 and degree 3 have equal spans. The forms as functions of the range are not derived here.
+0 1 2), G3 / G3 and degree 3 have equal spans. They all follow the rule above.
 
 ### One row per CV: every pair's edited blend (2026-12-16 night, offline from `blend_edit_handles_2027.json` and the recorded forms)
 
@@ -510,5 +555,8 @@ it; CVs 2 .. solved with CV 1 of both ends held; circle; CVs 3 .. solved with 1 
   tangent in Alias; not followed: in Surfcore a G0 end with a magnitude is solved as G1 along its curve's tangent.
 - Two blends picked, the arc: by the same angle towards each blend's own other end point. This fits the two recorded angles on one pair of
   blends (-30 / +30, -90 / +90), no more.
-Surfcore: `blendstage.py` (the forms), `blendmanip.py` (third handle, link key "ja" / "jb"). Tight with constraints other than G2 / G2: not
-measured with edits; built from the form of "Chord: the form".
+(All of this follows from "The rule behind all forms".) Surfcore: `blendform.py`, `blendmanip.py` (third handle, link key "ja" / "jb"). Tight with constraints other than G2 / G2: not
+measured with edits.
+
+`blend_chord_more_2027.json`: 148 more (Tight with G1 / G1, G1 / G2, G0 / G2, G3 / G3, also Uniform; Relaxed G4 / G2, G2 / G4, G2 / G3, G3 / G1, G3 / G0, G2 / G1, G2 / G0).
+Inner knots as shares of the range: G3 at one end 1/3 from that end, G3 / G3 thirds, G4 at one end 1/5 and 2/5 from it; G2 and lower one span.

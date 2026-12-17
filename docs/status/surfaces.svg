@@ -2,7 +2,7 @@
 <rect width='1216' height='326' rx='10' fill='#f6f8fa' stroke='#d0d7de'/>
 <text x='12' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='15' font-weight='600' fill='#1f2328'>Surfaces</text>
 <text x='202' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='12' fill='#59636e'>30 tools</text>
-<g transform='translate(904,12)'><rect x='0.0' y='0' width='280.0' height='12' fill='#1a9850'><title>Built and checked: 28</title></rect><rect x='280.0' y='0' width='20.0' height='12' fill='#91cf60'><title>Prototype, smoke-tested: 2</title></rect></g>
+<g transform='translate(904,12)'><rect x='0.0' y='0' width='300.0' height='12' fill='#1a9850'><title>Built and checked: 30</title></rect></g>
 <g><title>Primitives: Built and checked, v0.277.0</title><rect x='12' y='34' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='22' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Primitives</text>
 <text x='22' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.277.0</text></g>
@@ -24,18 +24,18 @@
 <g><title>Extrude: Built and checked</title><rect x='252' y='82' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='262' y='99' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Extrude</text>
 <text x='262' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked</text></g>
-<g><title>Profile: Built and checked, v0.430.0</title><rect x='492' y='82' width='232' height='40' rx='6' fill='#1a9850'/>
+<g><title>Profile: Built and checked, v0.431.0</title><rect x='492' y='82' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='502' y='99' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Profile</text>
-<text x='502' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.430.0 · Alias</text></g>
+<text x='502' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.431.0 · Alias</text></g>
 <g><title>Square: Built and checked, v0.370.0</title><rect x='732' y='82' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='742' y='99' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Square</text>
 <text x='742' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.370.0</text></g>
 <g><title>4 Point Surface: Built and checked, v0.91.0</title><rect x='972' y='82' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='982' y='99' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>4 Point Surface</text>
 <text x='982' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.91.0</text></g>
-<g><title>Multi Blend: Prototype, smoke-tested, v0.430.0</title><rect x='12' y='130' width='232' height='40' rx='6' fill='#91cf60'/>
-<text x='22' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Multi Blend</text>
-<text x='22' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.430.0 · Al…</text></g>
+<g><title>Multi Blend: Built and checked, v0.431.0</title><rect x='12' y='130' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='22' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Multi Blend</text>
+<text x='22' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.431.0 · Alias</text></g>
 <g><title>Surface Fillet: Built and checked, v0.279.0</title><rect x='252' y='130' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='262' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Surface Fillet</text>
 <text x='262' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.279.0 · Alias</text></g>
@@ -72,18 +72,18 @@
 <g><title>Combine Surfaces: Built and checked, v0.423.0</title><rect x='492' y='226' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='502' y='243' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Combine Surfaces</text>
 <text x='502' y='258' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.423.0 · Alias</text></g>
-<g><title>Ball Corner: Built and checked, v0.430.0</title><rect x='732' y='226' width='232' height='40' rx='6' fill='#1a9850'/>
+<g><title>Ball Corner: Built and checked, v0.431.0</title><rect x='732' y='226' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='742' y='243' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Ball Corner</text>
-<text x='742' y='258' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.430.0 · Alias</text></g>
+<text x='742' y='258' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.431.0 · Alias</text></g>
 <g><title>Corner Blend: Built and checked, v0.430.0</title><rect x='972' y='226' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='982' y='243' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Corner Blend</text>
 <text x='982' y='258' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.430.0 · Alias</text></g>
-<g><title>Stitch And Seam: Built and checked, v0.430.0</title><rect x='12' y='274' width='232' height='40' rx='6' fill='#1a9850'/>
+<g><title>Stitch And Seam: Built and checked, v0.431.0</title><rect x='12' y='274' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='22' y='291' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Stitch And Seam</text>
-<text x='22' y='306' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.430.0 · Alias</text></g>
-<g><title>Surface From Mesh: Prototype, smoke-tested, v0.430.0</title><rect x='252' y='274' width='232' height='40' rx='6' fill='#91cf60'/>
-<text x='262' y='291' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Surface From Mesh</text>
-<text x='262' y='306' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.430.0 · Al…</text></g>
+<text x='22' y='306' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.431.0 · Alias</text></g>
+<g><title>Surface From Mesh: Built and checked, v0.431.0</title><rect x='252' y='274' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='262' y='291' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Surface From Mesh</text>
+<text x='262' y='306' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.431.0 · Alias</text></g>
 <g><title>Surface Offset: Built and checked, v0.423.0</title><rect x='492' y='274' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='502' y='291' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Surface Offset</text>
 <text x='502' y='306' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.423.0 · Alias</text></g>

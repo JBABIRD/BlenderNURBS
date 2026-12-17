@@ -90,7 +90,8 @@ and (after Shell Unstitch) the stitches read as CVs over the MCP. d = distance f
 D Seam Depth, B Bulge Size, G Groove Size, Dm Stitch Diameter, L Stitch Length, s = Seam Shape (below 0.1 acts as 0.1),
 W the strip's width. Exact unless noted.
 
-- **Width**: French O + G (also without the groove), Join O, Deck O on one side only, Baseball
+- **Width**: French O + G, without the groove O + Dm with stitches and O without (corrected
+  2026-12-17, see the last section), Join O, Deck O on one side only, Baseball
   1.25 (L sin(angle) + Dm / 2). The plate is trimmed to +-W; Deck from 0 to O on its side only; None not at all.
 - **Groove Size <= Seam Offset / 4**: lowering the offset lowers the groove, raising the groove raises the offset.
 - **Base section (French, Join, Baseball)**, degree 5, one span, from the strip's edge to the seam: (W, 0), (0.6 W, 0),
@@ -208,3 +209,59 @@ Built from geometry, not compared with Alias (requests for measurements are out)
 - **Closed curves**: the seam closes, no ends.
 - **Several seams in one surface**: when the first one's history runs, the later ones' cuts are made again.
 - A curve that lies beside the surface is refused with a message (before: a seam along the surface's edge).
+
+# Alias 2027.1 (2026-12-17): Add Primary, None and Baseball on a curved surface, trims, jitter
+
+CV data: `stitch_seam_more_2027.json`. P1 = flat plate x -40 .. 40, y 0 .. 100; P2 the same bent across, h = (0,18,18,0); S = seam at
+x 10, C = seam with the CVs x -6, 8, -8, 4.
+
+1. Add Primary.
+   (a) Without it: nothing is built, message "Building of the stitches failed. Check the seam direction." The same with the stitches off on
+   one side and on both sides (so it is the strip that does not fit on the plate, not the stitches).
+   (b) With the second plate: one `seam` per side as usual, 6 x 20 CVs, the same as on one plate (x 22 .. 34 and 34 .. 46, z to 0.0001),
+   so side B runs on over the neighbour. Both plates are trimmed: plate 1 at x 22 only (u 0.775; what is right of it is gone, up to its
+   edge x 40), plate 2 at x 46 (u 0.075). 8 stitches a side.
+   (c) Plate 2 bent down: same build, the section follows the rules for curved surfaces (edge B at x 45.9991, z -0.1440, u 0.074989 of plate 2:
+   straight distance 12.000 from the middle). The bottom is at x 34.0023, z -0.9566, both sides meet there. Trims as in (b).
+2. P2, None: 8 stitches a side, on the plain surface at the straight distance 10 from the seam's point (x 0.036 and 19.70 for the seam at
+   x 10), y 2.439 .. 13.561 (CV box), pitch 12, angle 0. No trim, no seam surface.
+3. P2, C, Baseball (Angle 5, Length 10, Spacing 1): side A 96, side B 97 stitches (the plate is 80 x 100; the seam surfaces, Extend, run from
+   y -6 .. 105 in their CVs). Degree 5 x 5, 11 rows x 8 CVs (two C0 pieces along). Foot pitch about 1 (A 0.989 .. 1.014, B 0.936 .. 1.051 as
+   the feet at the outer side fan out or close in the bend). The stitches run in the extended part too: the first feet lie at y -2.8 / -1.9.
+   Seams 8 x 8 CVs, 3 spans along: breaks at 0, 1/2, 3/4, 1 of the parameter range (halved, then the second half again). Plate trimmed
+   between them (one region taken out).
+4. Groove off: the stitch line stays at 10.0 (middle of the stitch 9.997), the foot at z -0.41 / -0.385, 0.023 under the plate at the middle of the section's
+   two lower ends (with the groove: -0.47 and -0.092, so the stitch sits 0.07 higher). **The strip is narrower: W = Seam Offset + Stitch Diameter = 11**, not
+   O + G. Checked with three builds on a flat plate: stitches off W = 10.0, Diameter 1 W = 11.0, Diameter 2 W = 12.0. (STITCH_SEAM_2027.md said O + G also
+   without the groove: that was with Diameter 2 or is wrong; corrected there.) 8 CVs across as Join.
+   This build had Stitch Angle 5 (the value stays from Baseball): angle 4.993 degrees, both sides the same way round (x rises with y on A and B).
+5. Trim Type. Curves On Surface: same seam and stitches, the plate is not trimmed and gets two curves on surface at the strip's edges
+   (u 0.475 and 0.775 = x -2 and 22). Off: same seam, nothing is added to the plate.
+6. Two seams at once: not possible. The second pick replaces the first one, message "One or more curves were not connected end to end"; only the seam
+   x 20 was built, one group. Several picks are only for curves that join.
+7. Jitter: the field ends at 1 (10 becomes 1), slider 0 .. 1. Angles at 1, along y, in degrees:
+   A 0, 4.2889, 0.2256, -2.1817, -1.0987, -0.4209, 0.1523, 0; B 0, 0.1523, 1.3470, 1.4303, -2.8143, -0.6662, -2.4742, 0.
+   The first and the last stitch stay straight. The stitches turn about their middle, pitch unchanged. Undo All, pick again, Build gave exactly
+   the same angles: fixed pseudo-random numbers. The generator was not found (tried: C's rand() and a Mersenne twister with seeds to 20000 and 3000); 12
+   values up to 4.3 fit a range of +-5 degrees x Jitter.
+8. Chain Select on, seam in two curves: one click takes both, one seam surface per side over the whole length (1 span along, same 120 CVs as
+   with one curve), one group. The plate keeps both curves.
+9. Trimmed plates: the seam runs to the TRIMMED edges. y 10 .. 80: strip y 9.98 .. 80.02 (0.02 past each edge), trims at x -2 and 22
+   from y 10 to 80. Slanted y = 70 + 0.3 x: the strip ends square to the seam at y 76.6 = the trim line at its outer corner x 22, both sides the same
+   (the corner at x -2 stands 7.2 past the line); at the plate's own edge y 0 exactly. The plate is trimmed at x -2 up to y 69.4 and at x 22 up to y 76.6.
+
+## Surfcore against these (2026-12-17, CVs and distances to Alias' surfaces in stitch_seam_more_2027.json)
+- Add Primary, flat and bent neighbour: seams within 0.0005 mm, stitches 0.004. No groove: seams exact, stitches 0.011. None on the bent surface: 0.004.
+- **Base section on curved surfaces, corrected**: the third CV E of each side is the one that gives the section the surface's own curvature at the strip's edge
+  (E = 2 b1 - b0 + s^2 X'' / 20, s = 5 |b1 - b0|, X'' the second derivative of the surface's path across the seam by the straight distance from c). The rule above ("so
+  that the curve through both sides' CVs passes c") gives the same where the surface bends alike on both sides, but is 0.09 mm off on 1 (c), where the new one is 0.0005;
+  on the twelve older parts both are equally good (within 0.002 mm of each other).
+- Baseball on the bent surface with the curved seam: Flow Extend now stops where the strip's own corner (6.875 wide) reaches the plate's edge, not a corner at Seam Offset:
+  seams 0.02 / 0.04 mm (before: ends up to 1.8 mm further). The stitches run straight at their angle to the seam's tangent at the foot, not along the bend of the seam:
+  0.2 - 0.3 mm from Alias' with the feet in the same places (before 0.8 - 1.1).
+- Open: which of Baseball's stitches Alias leaves out near the plate's edges. The feet stand at (length - Dm - n Spacing) / 2 + i Spacing on the extended seam (107.35 mm): side A
+  i = 0 .. 95, side B i = 1 .. 97; Surfcore builds 105 a side. B ends where the stitch's end leaves the plate; A goes on 1.2 mm past it; why B lacks the first is not known.
+- Jitter: 0 .. 1, up to 5 degrees either way, the first and the last stitch straight, turned about the middle; the numbers are not Alias'.
+- Different on purpose: a strip that does not fit on the plate is built past its edge and the plate cut up to its border (Alias builds nothing: "Building of the stitches
+  failed"); several seams picked at once are built one after another (Alias takes only curves that join).
+- Not measured: an uneven groove (A on, B off), Deck and Join with Add Primary.

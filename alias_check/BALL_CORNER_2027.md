@@ -132,3 +132,32 @@ fit either. The edges of a 3 x 3 (arms 0.6181 and 0.5161 at the sides, 0.6264 on
 the degree 5 helpers gives them; Surfcore's 3 x 3 is 0.40 mm (mean 0.09) from Alias'.
 Surfcore / Alias, largest distance: 5 x 5 0.12 (ratio 0.7), 0.04 (0.4), 0.05 (0.5), 0.28 (1.0), 0.62 mm (0.9 / 0.5); 7 x 7 0.16; 3 spans 0.12.
 The span layout for Curvature was not worked on.
+
+## A 60 degree corner and a curved primary (2026-12-17)
+
+From request surfaces_5 (parts described in the json). `ball_corner_more_2027.json`.
+
+Part 1 (60 degrees, 10 mm): `ball_corner` degree 5 x 5, 5 x 1 spans (knots 0 0.16098 0.31288 0.54934 0.83480 1), U0 the top edge, U1 the 4th edge.
+- **Setback 12.1244 mm on both lines = 0.7 x 17.3205 = Edge Ratio x r / tan(half the corner's angle)**: the ratio counts in the distance from the corner of the two
+  contact lines to the foot of the top edge's ends (at 90 degrees that is r, as known). 4th edge (29.445, 10) -> (23.383, 20.500), K = (17.3205, 10).
+- Top edge: fillet A-B's end at z 10, the same 6 CVs. The two fillets and the floor are trimmed, fillet A-B is not (the prompt says "Closed regions not found.
+  Surface unchanged."). Fillet floor-B is not stopped at the corner: its range starts at -3.67 (cm along the wall; the corner is at 0).
+Part 2 (curved floor, 40 mm): `ball_corner#2` degree 5 x 5, **18 x 5 spans** (Max. New Spans 10), U0 the top edge.
+- K (the contact lines' corner, gap 0.0125 mm) = (-36.8739, -39.6398, -2.5465). 4th edge from (-65.1634, -40.0742, -5.2432) to (-37.3051, -68.0504, -3.0744):
+  28.419 and 28.422 mm along the two contact lines (equal), = 0.7 x 40.60. Why 40.60: not found (the part 1 formula with the angle of the two
+  lines, 88.2 degrees, gives 41.3).
+- The end on the floor-B fillet lies 0.020 mm off that fillet's edge, the other one on it (0.000).
+- Top edge: from (-40, 0, 37.324) to (0, -40, 37.329), not level and not plane (CVs up to z 38.77): where the two floor fillets' upper edges meet fillet A-B. Here fillet
+  A-B is trimmed too.
+
+### The rules from it, and Surfcore (2026-12-17)
+- **Setback = Edge Ratio x (the top edge's chord) / (2 sin(phi / 2)), phi the angle between the two contact lines in their corner K, or 180 degrees less it if that is
+  smaller.** One formula for all recorded corners: 60 degrees 17.3205, 90 degrees r, 105 degrees (phi 75) 10.000, 10 / 15 mm fillets 10.6066, the curved floor (88.2) 40.64 against
+  40.60 read. Surfcore used the angle the third fillet turns through: the same at 90 and 105, but 10.0 instead of 17.32 at 60 degrees (the corner 5 mm too small).
+- **Top edge on a curved floor**: it leaves both ends along the two fillets' wall edges, also where the third fillet ends level; with the arms of the 10 / 15 mm case the largest
+  distance is 0.36 mm (with the end edge itself 1.24). The arms are not known exactly.
+- **Side helper curves**: the foot lies along the third fillet's own direction from the top's end, not at the nearest point of the primary: sides 0.013 mm (before 1.7).
+- 4th edge at 60 degrees: CVs in units of the setbacks 0.2594 / 0.2494, 0.4525 / 0.4702, -0.0088 / 0.0145 (two halves not quite alike) against 0.3259, 0.3491, 0.0363 at 90 and 105. Surfcore takes their
+  mean at 60 and goes evenly between 60 and 90: **two points only, not a rule**; below 60 the values for 60.
+- Surfcore / Alias, largest (mean) distance: 60 degrees 0.11 (0.022) mm, before 5.1 (0.64); curved floor 0.36 (0.086), before 1.8 (0.43). Corners within 0.04 mm.
+  The other recorded corners are unchanged.

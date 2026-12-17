@@ -6,7 +6,7 @@
     Cloud to Mesh        point clouds to meshes (Delaunay in the cloud's best-fit plane; Alias' edge length limit,
                          hole filling, vertex tolerance, unified normals)
     Subdiv to Mesh       meshes with a Subdivision Surface modifier (Blender's subdivision objects) as a mesh
-                         subdivided Subdivisions times (Alias: 3)
+                         subdivided Subdivision Levels times (Alias: 3), in triangles
     Mesh Subset          moves the faces selected in Edit Mode into a mesh of their own
     Mesh Project Curve   picked curves projected onto the picked mesh along the view: degree 1 curves on the mesh
                          (a vertex at every crossed triangle edge, ends clipped at the border; Alias 2027.1)
@@ -105,10 +105,11 @@ def _in_world(ob, length, fn):
     return _bm_apply(ob, run)
 
 
-def stitch_borders(bm, weld, tol, parts_only=False):
+def stitch_borders(bm, weld, tol, parts_only=False, only=None):
     """Close gaps between borders as Alias 2027.1 (alias_check/MESH_TOOLS_2027.md): border vertices within `weld` of an
     earlier one become that one; then a border vertex within `tol` of another border edge is put into that edge (the later
-    part moves onto the earlier one). `parts_only`: only between different parts of the mesh.
+    part moves onto the earlier one). `parts_only`: only between different parts of the mesh; `only`:
+    the numbers of the vertices whose borders count.
     Returns (welded, inserted)."""
     from mathutils.kdtree import KDTree
     bm.verts.ensure_lookup_table()
@@ -127,7 +128,8 @@ def stitch_borders(bm, weld, tol, parts_only=False):
                         part[g] = n
                         stack.append(g)
     of = {v: min((part[f] for f in v.link_faces), default=-1) for v in bm.verts}
-    border = [v for v in bm.verts if v.is_boundary]
+    border = [v for v in bm.verts if v.is_boundary and (only is None or v.index in only)]
+    rim = {e for e in bm.edges if e.is_boundary and (only is None or all(v.index in only for v in e.verts))}
 
     def tree(vs):
         t = KDTree(max(len(vs), 1))
@@ -154,7 +156,7 @@ def stitch_borders(bm, weld, tol, parts_only=False):
     if border and tol > 0.0:
         left = [v for v in border if v not in welds]
         kd = tree(left)
-        for e in [e for e in bm.edges if e.is_boundary]:
+        for e in [e for e in bm.edges if e in rim]:
             a, b = (welds.get(v, v) for v in e.verts)
             d = b.co - a.co
             ll = d.length
@@ -540,12 +542,13 @@ class SURFCORE_OT_disp_map_to_mesh(bpy.types.Operator):
 
 
 class SURFCORE_OT_subdiv_to_mesh(bpy.types.Operator):
-    """Subdiv to Mesh: the picked subdivision objects (meshes with a Subdivision Surface modifier) as meshes,
-    subdivided Subdivisions times; the originals stay"""
+    """Subdiv to Mesh: the picked subdivision objects (meshes with a Subdivision Surface modifier) as meshes of
+    triangles, subdivided Subdivision Levels times: the Catmull-Clark points themselves, as Alias, not moved onto the limit surface
+    (which Blender's modifier shows by default); the originals stay"""
     bl_idname = "surfcore.subdiv_to_mesh"
     bl_label = "Subdiv to Mesh"
     bl_options = {'REGISTER', 'UNDO'}
-    subdivisions: IntProperty(name="Subdivisions", default=3, min=0, max=6, description="Alias: 3")
+    subdivisions: IntProperty(name="Subdivision Levels", default=3, min=0, max=6, description="Alias: 3")
 
     @classmethod
     def poll(cls, context):
@@ -556,7 +559,9 @@ class SURFCORE_OT_subdiv_to_mesh(bpy.types.Operator):
         if not subs:
             self.report({'INFO'}, "Subdiv to Mesh: pick meshes with a Subdivision Surface modifier")
             return {'CANCELLED'}
-        made = []
+        import bmesh
+        made, render = [], context.scene.render
+        simplify = render.use_simplify
         for ob in subs:
             tmp = ob.copy()                              # with its other modifiers (Mirror ...), as it is shown
             context.scene.collection.objects.link(tmp)
@@ -564,13 +569,23 @@ class SURFCORE_OT_subdiv_to_mesh(bpy.types.Operator):
                 mod = next(m for m in tmp.modifiers if m.type == 'SUBSURF')
                 mod.levels = mod.render_levels = self.subdivisions
                 mod.show_viewport = True
+                mod.use_limit_surface = False
+                if simplify:
+                    render.use_simplify = False          # (it would cut the levels)
                 context.view_layer.update()
                 ev = tmp.evaluated_get(context.evaluated_depsgraph_get())
                 me = bpy.data.meshes.new_from_object(ev)
             finally:
                 bpy.data.objects.remove(tmp, do_unlink=True)
-            me.name = ob.name + " mesh"
-            new = bpy.data.objects.new(ob.name + " mesh", me)
+                if simplify:
+                    render.use_simplify = True
+            bm = bmesh.new()                             # (every quad cut from its first corner, which is towards the cage face's: Alias)
+            bm.from_mesh(me)
+            bmesh.ops.triangulate(bm, faces=bm.faces[:], quad_method='FIXED')
+            bm.to_mesh(me)
+            bm.free()
+            me.name = "from" + ob.name
+            new = bpy.data.objects.new("from" + ob.name, me)
             new.matrix_world = ob.matrix_world.copy()
             for col in ob.users_collection:
                 col.objects.link(new)
@@ -919,9 +934,9 @@ class SURFCORE_OT_mesh_project_normal(bpy.types.Operator):
     bl_idname = "surfcore.mesh_project_normal"
     bl_label = "Mesh Project Normal"
     bl_options = {'REGISTER', 'UNDO'}
-    samples: IntProperty(name="Samples per span", default=32, min=4, max=400,
-                         description="Points taken on each span of the curve before projecting (Surfcore option; "
-                                     "the crossings with the mesh's edges are added)")
+    samples: IntProperty(name="Samples per span", default=16, min=4, max=400,
+                         description="Points taken on each span of the curve before projecting (Alias: 16, not an "
+                                     "option there); between them the curve crosses the mesh's triangles straight")
     history: BoolProperty(name="Create History", default=True,
                           description="The curve on the mesh follows when the input curve changes (Alias)")
 
@@ -1252,6 +1267,10 @@ class SURFCORE_OT_mesh_smooth(_MeshOp, bpy.types.Operator):
                          description="Smooth only the vertices of the faces selected in Edit Mode (with none or all "
                                      "selected, the whole mesh)")
 
+    show_map: BoolProperty(name="Show Deviation Map", default=False,
+                           description="Colours: how far the mesh has moved from the one before (Deviation Map with "
+                                       "Auto Ramp; its settings are at the top of the sidebar)")
+
     def draw(self, context):
         lay = self.layout
         lay.prop(self, "preserve_features")
@@ -1263,6 +1282,7 @@ class SURFCORE_OT_mesh_smooth(_MeshOp, bpy.types.Operator):
         if self.restrict:
             lay.prop(self, "max_permitted")
         lay.prop(self, "region")
+        lay.prop(self, "show_map")
 
     def execute(self, context):
         from . import meshcore as mc
@@ -1270,6 +1290,7 @@ class SURFCORE_OT_mesh_smooth(_MeshOp, bpy.types.Operator):
         if not ms:
             return {'CANCELLED'}
         most, stopped, parts, notes, done = 0.0, False, 0, "", 0
+        before = []
         for ob in ms:
             V, T, F = mc.arrays(ob)
             if not len(T):
@@ -1290,6 +1311,7 @@ class SURFCORE_OT_mesh_smooth(_MeshOp, bpy.types.Operator):
                 W, n = mc.smooth(V, T, self.iterations, self.radius if self.preserve_features else None, fixed, limit)
                 d = np.linalg.norm(W - V, axis=1)
                 mc.move_vertices(ob, W, d > 0.0)
+                before.append((ob.name, V, T))
             except ValueError as e:
                 self.report({'WARNING'}, f"Mesh Smooth: {ob.name}: {e}")
                 continue
@@ -1301,6 +1323,10 @@ class SURFCORE_OT_mesh_smooth(_MeshOp, bpy.types.Operator):
         if not done:
             self.report({'WARNING'}, "Mesh Smooth: nothing to smooth" + notes)
             return {'CANCELLED'}
+        if self.show_map:
+            from . import devmap
+            context.view_layer.update()
+            devmap.show(context.scene, [b[0] for b in before], devmap.keep_all_before(before))
         self.report({'INFO'} if most > 0.0 else {'WARNING'},
                     f"Mesh Smooth: {done} mesh(es)" + (f", {parts} selected triangles" if parts else "")
                     + f", {self.iterations} iterations, greatest vertex movement {_mm(context, most):.4f} mm"
@@ -1311,39 +1337,46 @@ class SURFCORE_OT_mesh_smooth(_MeshOp, bpy.types.Operator):
 
 class SURFCORE_OT_mesh_reduce(_MeshOp, bpy.types.Operator):
     """Mesh Reduce: fewer triangles, within a deviation (Alias' default: chordal deviation 0.05 mm) or to a share. The
-    vertices that stay keep their places"""
+    vertices that stay keep their places; those on borders all stay"""
     bl_idname = "surfcore.mesh_reduce"
     bl_label = "Mesh Reduce"
     mode: EnumProperty(name="Mode", default="CHORDAL", items=[
-        ("CHORDAL", "Chordal Deviation", "As few triangles as keep the old vertices within Max Deviation (Alias' default)"),
-        ("PERCENTAGE", "Fraction", "This share of the triangles stays")])
+        ("CHORDAL", "Chordal Deviation", "Vertices go, the one that changes the mesh least first, until the next would end up farther "
+                                          "than Max Deviation from the mesh (Alias' default)"),
+        ("PERCENTAGE", "Fraction", "This share of the vertices stays")])
     max_deviation: FloatProperty(name="Max Deviation", default=0.00005, min=1e-9, unit='LENGTH', precision=5,
                                  description="Alias: 0.05 mm")
     percentage: FloatProperty(name="Reduction %", default=75.0, min=1.0, max=100.0, subtype='PERCENTAGE',
-                              description="The share of the triangles to keep (Alias: 75)")
+                              description="The share of the vertices to keep (Alias: 75)")
+
+    show_map: BoolProperty(name="Show Deviation Map", default=False,
+                           description="Colours: how far the mesh before lies from the reduced one (Deviation Map with "
+                                       "Auto Ramp; its settings are at the top of the sidebar)")
 
     def draw(self, context):
         self.layout.prop(self, "mode")
         self.layout.prop(self, "max_deviation" if self.mode == "CHORDAL" else "percentage")
+        self.layout.prop(self, "show_map")
 
     def execute(self, context):
         from . import meshcore as mc
         ms = self.meshes(context)
         if not ms:
             return {'CANCELLED'}
-        out = []
+        out, before = [], []
         for ob in ms:
             V, T, F = mc.arrays(ob)
             if not len(T):
                 self.report({'WARNING'}, f"Mesh Reduce: {ob.name} has no faces")
                 continue
             chordal = self.mode == "CHORDAL"
-            target = 0 if chordal else max(1, int(math.ceil(len(T) * self.percentage / 100.0)))
+            target = 0 if chordal else max(1, int(len(np.unique(T)) * self.percentage / 100.0 + 1e-6))
             try:
                 T2, dev = mc.reduce(V, T, self.max_deviation if chordal else 0.0, target)
             except ValueError as e:
                 self.report({'WARNING'}, f"Mesh Reduce: {ob.name}: {e}")
                 continue
+            before.append((ob.name, V, T))
             if len(T2) < len(T):
                 used, t = np.unique(T2, return_inverse=True)
                 t = t.reshape(-1, 3)
@@ -1356,6 +1389,10 @@ class SURFCORE_OT_mesh_reduce(_MeshOp, bpy.types.Operator):
                        f"{_mm(context, dev):.4f} mm" + mc.modifiers_note(ob) + (mc.unjoined(T) if len(T2) == len(T) else ""))
         if not out:
             return {'CANCELLED'}
+        if self.show_map:
+            from . import devmap
+            context.view_layer.update()
+            devmap.show(context.scene, [b[0] for b in before], devmap.keep_all_before(before, back=True))
         self.report({'INFO'}, "Mesh Reduce: " + "; ".join(out))
         return {'FINISHED'}
 
@@ -1381,8 +1418,8 @@ class SURFCORE_OT_mesh_hole_fill(_MeshOp, bpy.types.Operator):
         if not ms:
             return {'CANCELLED'}
         pick = json.loads(self.points) if self.points else None
-        if self.which == "CLICK" and pick is None and context.window is not None and not bpy.app.background:
-            bpy.ops.surfcore.mesh_hole_click('INVOKE_DEFAULT', quality=self.quality, max_sides=self.max_sides)
+        if self.which == "CLICK" and pick is None and meshselect.start_in_view(
+                bpy.ops.surfcore.mesh_hole_click, quality=self.quality, max_sides=self.max_sides):
             return {'FINISHED'}
         holes = tris = 0
         left = []
@@ -1688,7 +1725,6 @@ def _select_made(context, made):
 
 # --------------------------------------------------------------------------- Mesh Bridge
 
-BRIDGE_PENDING = "surfcore_bridge_pending"   # scene: the first border edge clicked (mesh, point)
 
 
 def border_edge_near(bm, p):
@@ -1763,30 +1799,10 @@ def mesh_bridge(ob, p1, p2):
     return n
 
 
-def _bridge_pending(context):
-    try:
-        return json.loads(context.scene.get(BRIDGE_PENDING, "") or "{}")
-    except ValueError:
-        return {}
-
-
-def _mesh_hit(context, event):
-    """(mesh object, world point) under the mouse, or None."""
-    from bpy_extras import view3d_utils
-    region, rv3d = context.region, context.region_data
-    mouse = (event.mouse_region_x, event.mouse_region_y)
-    origin = view3d_utils.region_2d_to_origin_3d(region, rv3d, mouse)
-    direction = view3d_utils.region_2d_to_vector_3d(region, rv3d, mouse)
-    from .borders import ray_cast
-    hit, loc, _n, _i, ob, _m = ray_cast(context.scene, context.evaluated_depsgraph_get(), origin, direction)
-    if not hit or ob.type != 'MESH' or ob.get("sc_display") or "sc_surface" in ob or "sc_curve" in ob:
-        return None
-    return ob, tuple(loc)
-
-
 class SURFCORE_OT_mesh_bridge(bpy.types.Operator):
-    """Mesh Bridge: join a border edge on each side of a gap in a mesh by two triangles (Alias: build two or more
-    bridges across a gap, then close the holes left with Mesh Hole Fill)"""
+    """Mesh Bridge: join a border edge on each side of a gap in a mesh by two triangles: click a boundary of the mesh, then the
+    opposite one, slide the two points along them, Go (Alias: build two or more bridges across a gap, then close the holes
+    left with Mesh Hole Fill)"""
     bl_idname = "surfcore.mesh_bridge"
     bl_label = "Mesh Bridge"
     bl_options = {'REGISTER', 'UNDO'}
@@ -1794,6 +1810,8 @@ class SURFCORE_OT_mesh_bridge(bpy.types.Operator):
     points: bpy.props.FloatVectorProperty(size=6, options={'HIDDEN', 'SKIP_SAVE'})
 
     def execute(self, context):
+        if not self.mesh and meshselect.start_in_view(bpy.ops.surfcore.mesh_bridge_click):
+            return {'FINISHED'}
         ob = bpy.data.objects.get(self.mesh)
         if ob is None or ob.type != 'MESH':
             self.report({'INFO'}, "Mesh Bridge: click a border edge of a mesh, then one across the gap")
@@ -1805,99 +1823,6 @@ class SURFCORE_OT_mesh_bridge(bpy.types.Operator):
             return {'CANCELLED'}
         self.report({'INFO'}, f"Mesh Bridge: {ob.name}: {n} triangle(s) across the gap")
         return {'FINISHED'}
-
-
-class SURFCORE_OT_mesh_bridge_click(bpy.types.Operator):
-    """Mesh Bridge tool: click a border edge, then a border edge across the gap"""
-    bl_idname = "surfcore.mesh_bridge_click"
-    bl_label = "Mesh Bridge"
-    bl_options = {'REGISTER', 'UNDO'}
-
-    def invoke(self, context, event):
-        if context.area is None or context.area.type != 'VIEW_3D':
-            return {'PASS_THROUGH'}
-        hit = _mesh_hit(context, event)
-        pend = _bridge_pending(context)
-        if hit is None:
-            self.report({'INFO'}, "Mesh Bridge: click near a border edge of a mesh")
-            return {'CANCELLED'}
-        ob, p = hit
-        if not pend or pend.get("mesh") != ob.name or bpy.data.objects.get(pend["mesh"]) is None:
-            context.scene[BRIDGE_PENDING] = json.dumps({"mesh": ob.name, "point": list(p)})
-            self.report({'INFO'}, f"Mesh Bridge: {ob.name}: now click a border edge across the gap")
-            return {'FINISHED'}
-        context.scene[BRIDGE_PENDING] = ""
-        try:
-            n = mesh_bridge(ob, pend["point"], p)
-        except ValueError as e:
-            self.report({'WARNING'}, f"Mesh Bridge: {e}")
-            return {'CANCELLED'}
-        self.report({'INFO'}, f"Mesh Bridge: {ob.name}: {n} triangle(s) across the gap")
-        return {'FINISHED'}
-
-
-class SURFCORE_OT_mesh_bridge_reset(bpy.types.Operator):
-    """Mesh Bridge: forget the first edge clicked"""
-    bl_idname = "surfcore.mesh_bridge_reset"
-    bl_label = "Mesh Bridge: start again"
-    bl_options = {'INTERNAL'}
-
-    def execute(self, context):
-        context.scene[BRIDGE_PENDING] = ""
-        return {'FINISHED'}
-
-
-class SURFCORE_TL_mesh_bridge(bpy.types.WorkSpaceTool):
-    bl_space_type = 'VIEW_3D'
-    bl_context_mode = 'OBJECT'
-    bl_idname = "surfcore.mesh_bridge_tool"
-    bl_label = "Mesh Bridge"
-    bl_description = "Click a border edge of a mesh, then a border edge across the gap: two triangles join them"
-    bl_icon = "ops.mesh.loopcut_slide"
-    bl_widget = None
-    bl_keymap = (
-        ("surfcore.mesh_bridge_click", {"type": 'LEFTMOUSE', "value": 'PRESS'}, None),
-        ("surfcore.mesh_bridge_reset", {"type": 'ESC', "value": 'PRESS'}, None),
-        ("surfcore.noop", {"type": 'MIDDLEMOUSE', "value": 'PRESS'}, None),
-        ("surfcore.noop", {"type": 'RIGHTMOUSE', "value": 'PRESS'}, None),
-    )
-
-
-def bridge_prompt(context):
-    pend = _bridge_pending(context)
-    if pend.get("mesh"):
-        return f"Mesh Bridge ({pend['mesh']}): click a border edge across the gap   Esc: start again"
-    return "Mesh Bridge: click a border edge of a mesh (one side of the gap)"
-
-
-def _draw_bridge_pending():
-    """The first border edge clicked, drawn over the mesh while the tool waits for the second."""
-    context = bpy.context
-    try:
-        pend = _bridge_pending(context)
-    except (AttributeError, ReferenceError):
-        return
-    ob = bpy.data.objects.get(pend.get("mesh", "")) if pend else None
-    if ob is None or ob.type != 'MESH':
-        return
-    from mathutils import Vector
-    import gpu
-    from gpu_extras.batch import batch_for_shader
-    bm = bmesh.new()
-    bm.from_mesh(ob.data)
-    try:
-        e = border_edge_near(bm, ob.matrix_world.inverted() @ Vector(pend["point"]))
-        if e is None:
-            return
-        pts = [tuple(ob.matrix_world @ v.co) for v in e.verts]
-    finally:
-        bm.free()
-    sh = gpu.shader.from_builtin('POLYLINE_UNIFORM_COLOR')
-    sh.uniform_float("viewportSize", gpu.state.viewport_get()[2:])
-    sh.uniform_float("lineWidth", 4.0)
-    sh.uniform_float("color", (1.0, 0.85, 0.1, 1.0))
-    gpu.state.depth_test_set('NONE')
-    batch_for_shader(sh, 'LINES', {"pos": pts}).draw(sh)
 
 
 def _one_way(T):
@@ -2226,14 +2151,27 @@ class SURFCORE_OT_mesh_stitch(_MeshOp, bpy.types.Operator):
     bl_idname = "surfcore.mesh_stitch"
     bl_label = "Mesh Stitch"
     tolerance: FloatProperty(name="Tolerance", default=0.0005, min=0.0, unit='LENGTH', precision=5)
+    which: EnumProperty(name="Boundaries", default="ALL", items=[
+        ("ALL", "All", "Every gap within the Tolerance is closed"),
+        ("CLICK", "Click them", "Only the gaps between the boundaries clicked in the view (Alias)")])
+    borders: bpy.props.StringProperty(options={'HIDDEN', 'SKIP_SAVE'}, description="JSON: one vertex of each boundary that counts")
 
     def execute(self, context):
+        from . import meshcore as mc, meshholes as mh
         ms = self.meshes(context)
         if not ms:
             return {'CANCELLED'}
+        only = None
+        if self.borders:
+            at = set(json.loads(self.borders))
+            V, T, _F = mc.arrays(ms[0])
+            only = {int(v) for b in mh.borders(V, T) if at & set(b.verts.tolist()) for v in b.verts}
+            ms = ms[:1]
+        elif self.which == "CLICK" and meshselect.start_in_view(bpy.ops.surfcore.mesh_stitch_click, tolerance=self.tolerance):
+            return {'FINISHED'}
         total = added = 0
         for ob in ms:
-            w, n = _in_world(ob, self.tolerance, lambda bm, tol: stitch_borders(bm, tol, tol))
+            w, n = _in_world(ob, self.tolerance, lambda bm, tol: stitch_borders(bm, tol, tol, only=only))
             total += w
             added += n
         self.report({'INFO'}, f"Mesh Stitch: {total} vertices welded, {added} put into a border edge opposite")
@@ -3073,7 +3011,7 @@ class SURFCORE_OT_mesh_cut_components(bpy.types.Operator):
 
     def _hit(self, context, region, mouse):
         """(component, world point) of the mesh under the mouse, or None."""
-        from bpy_extras import view3d_utils
+        from . import viewmath as view3d_utils
         ob = bpy.data.objects.get(self.mesh)
         rv3d = self.area.spaces.active.region_3d
         origin = view3d_utils.region_2d_to_origin_3d(region, rv3d, mouse)
@@ -3133,12 +3071,9 @@ CLASSES = (SURFCORE_OT_mesh_intersect, SURFCORE_OT_mesh_cut, SURFCORE_OT_mesh_cu
            SURFCORE_OT_mesh_project_curve, SURFCORE_OT_mesh_project_normal, SURFCORE_OT_cloud_to_mesh,
            SURFCORE_OT_mesh_smooth, SURFCORE_OT_mesh_reduce,
            SURFCORE_OT_mesh_hole_fill, SURFCORE_OT_mesh_patch, meshedge.SURFCORE_OT_mesh_collar, *meshposition.CLASSES,
-           meshedge.SURFCORE_OT_mesh_theoretical, meshedge.SURFCORE_OT_mesh_edge_reconstruct, SURFCORE_OT_mesh_bridge, SURFCORE_OT_mesh_bridge_click,
-           SURFCORE_OT_mesh_bridge_reset, SURFCORE_OT_mesh_repair, SURFCORE_OT_mesh_offset, SURFCORE_OT_mesh_stitch,
+           meshedge.SURFCORE_OT_mesh_theoretical, meshedge.SURFCORE_OT_mesh_edge_reconstruct, SURFCORE_OT_mesh_bridge,
+           SURFCORE_OT_mesh_repair, SURFCORE_OT_mesh_offset, SURFCORE_OT_mesh_stitch,
            SURFCORE_OT_mesh_reverse)
-
-
-_handle = None
 
 
 def register():
@@ -3147,20 +3082,9 @@ def register():
     for c in CLASSES:
         bpy.utils.register_class(prepare(c) if c.bl_idname in PICKS else real_lengths(c))   # length options in real units
     meshselect.register()
-    bpy.utils.register_tool(SURFCORE_TL_mesh_bridge, separator=False, group=False)
-    global _handle
-    _handle = bpy.types.SpaceView3D.draw_handler_add(_draw_bridge_pending, (), 'WINDOW', 'POST_VIEW')
 
 
 def unregister():
-    global _handle
-    if _handle is not None:
-        bpy.types.SpaceView3D.draw_handler_remove(_handle, 'WINDOW')
-        _handle = None
-    try:
-        bpy.utils.unregister_tool(SURFCORE_TL_mesh_bridge)
-    except (RuntimeError, ValueError):
-        pass
     meshselect.unregister()
     for c in reversed(CLASSES):
         bpy.utils.unregister_class(c)

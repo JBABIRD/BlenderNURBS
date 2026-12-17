@@ -20,8 +20,8 @@ import bmesh
 import numpy as np
 import bpy
 from bpy.props import BoolProperty, EnumProperty, FloatVectorProperty, StringProperty
-from bpy_extras import view3d_utils
-from mathutils import Vector
+from . import viewmath as view3d_utils
+from mathutils import Matrix, Vector
 
 from .nametable import block_memo, objects_by_name
 
@@ -374,17 +374,22 @@ def pick_object_at(context, mouse, mode):
             continue
         if ob.type not in {'MESH', 'CURVE'}:
             continue
+        if ob.type == 'MESH':
+            me = ob.data
+            if not me.vertices and not ob.modifiers:
+                continue                    # a surface's cage while its CVs are hidden
+            if me.polygons and (shaded is not None or ob.get("sc_display")):
+                continue                    # displayed surfaces were ray cast above
         target = owner(ob)
         if ob is not target:
-            # a displayed curve counts as its curve object; displayed surfaces were ray cast above
-            if not is_sc_curve(target) or ob.data.polygons:
+            if not is_sc_curve(target):     # a displayed curve counts as its curve object
                 continue
         elif is_sc_curve(ob):
             continue                        # pick a curve by the curve, not by its hull
-        if not matches(target, mode):
-            continue
         if shaded is not None and not (is_sc_curve(target) or ob.type == 'CURVE'):
             continue                        # over a surface only curves can win: no mesh conversions
+        if not matches(target, mode):
+            continue
         ev = ob.evaluated_get(depsgraph)
         try:
             me = ev.to_mesh()
@@ -669,17 +674,61 @@ def select_cvs(objects_idx, state):
     return n
 
 
+def _first_met(context, x0, y0, nx, ny, step):
+    """The objects that the rays through the pixels (x0 + i step, y0 + j step) meet first, through the core (a depth buffer
+    of those pixels); None when only Blender's own ray cast knows what the view shows."""
+    from . import sc
+    from .borders import _to_screen, solid_objects
+    if not hasattr(sc, "visible_meshes"):
+        return None
+    solid = solid_objects()
+    if solid is None:
+        return None
+    obs, boxes = solid
+    if any(m.type == 'NODES' and not m.name.startswith("Surfcore") for o in obs for m in o.modifiers):
+        return None                                     # (geometry nodes may make instances)
+    if not obs:
+        return []
+    region, rv3d = context.region, context.region_data
+    xy = _to_screen(region, rv3d, Matrix.Identity(4), boxes.reshape(-1, 3)).reshape(len(obs), 8, 2)
+    behind = np.isnan(xy).any(axis=(1, 2))              # a box partly behind the viewer may reach anywhere
+    xy = np.where(np.isnan(xy), 0.0, xy)
+    near = behind | ((xy.min(axis=1) <= (x0 + nx * step, y0 + ny * step)).all(1) & (xy.max(axis=1) >= (x0, y0)).all(1))
+    dg = context.evaluated_depsgraph_get()
+    found, meshes = [], []
+    for i in np.nonzero(near)[0]:
+        me = obs[i].evaluated_get(dg).data
+        if not len(me.polygons):                        # drawn as its border: no faces
+            continue
+        co = np.empty(3 * len(me.vertices), np.float32)
+        me.vertices.foreach_get("co", co)
+        me.calc_loop_triangles()
+        tri = np.empty(3 * len(me.loop_triangles), np.int32)
+        me.loop_triangles.foreach_get("vertices", tri)
+        m = np.array(rv3d.perspective_matrix, dtype=np.float64) @ np.array(obs[i].matrix_world, dtype=np.float64)
+        found.append(obs[i])
+        meshes.append((co.tobytes(), tri.tobytes(), m.ravel().tolist()))
+    return [found[k] for k in sc.visible_meshes(meshes, (x0, y0, step, nx, ny, region.width, region.height))]
+
+
 def visible_in_box(context, x0, y0, x1, y1, mode="VISIBLE", step=None):
     """Surfaces and meshes seen (not hidden behind others) in a screen box: rays through a grid of
     pixels; the first surface or mesh each ray meets counts."""
     from .borders import ray_caster
     region, rv3d = context.region, context.region_data
-    cast = ray_caster(context.scene, context.evaluated_depsgraph_get())
     x0, x1 = sorted((x0, x1))
     y0, y1 = sorted((y0, y1))
     if step is None:                    # about 10 000 rays at most, never coarser than 12 px
         step = max(2.0, min(12.0, ((x1 - x0 + 1) * (y1 - y0 + 1) / 10000.0) ** 0.5))
     found = {}
+    met = _first_met(context, x0, y0, int((x1 - x0) / step + 1e-9) + 1, int((y1 - y0) / step + 1e-9) + 1, step)
+    if met is not None:
+        for hob in met:
+            o = owner(hob)
+            if o is not None and o.name not in found and matches(o, mode):
+                found[o.name] = o
+        return list(found.values())
+    cast = ray_caster(context.scene, context.evaluated_depsgraph_get())
     y = y0
     while y <= y1:
         x = x0
@@ -1454,54 +1503,6 @@ class SURFCORE_OT_query_edit(bpy.types.Operator):
         return {'FINISHED'}
 
 
-class SURFCORE_OT_transform_cv(bpy.types.Operator):
-    """Transform CV (Alias): transform the picked control points; Transform picks Move, Rotate, Scale,
-    Non P Scale, Pivot or Prop Mod, Mode XYZ (world axes, as the Move tools) or NUV (along the surface normal,
-    U and V: Move CV Normal)"""
-    bl_idname = "surfcore.transform_cv"
-    bl_label = "Transform CV"
-    bl_options = {'REGISTER', 'UNDO'}
-
-    transform: EnumProperty(name="Transform", items=[
-        ("MOVE", "Move", ""), ("ROTATE", "Rotate", ""), ("SCALE", "Scale", ""),
-        ("SCALE_NP", "Non P Scale", ""), ("PIVOT", "Pivot", "Move the pivot only"),
-        ("PROP_MOD", "Prop Mod", "Move with Proportional Mod's falloff")], default="MOVE")
-    mode: EnumProperty(name="Mode", items=[
-        ("XYZ", "XYZ", "Along the world axes (mouse buttons as the Move tool)"),
-        ("NUV", "NUV", "Along the surface normal (left), U (middle) and V (right), as Move CV Normal")],
-        default="XYZ")
-
-    def invoke(self, context, event):
-        if context.mode not in {'EDIT_MESH', 'EDIT_CURVE'}:
-            bpy.ops.surfcore.pick_mode(mode="CV")
-            self.report({'INFO'}, "Pick control points, then use Transform CV again")
-            return {'FINISHED'}
-        return self.execute(context)
-
-    def execute(self, context):
-        if context.mode not in {'EDIT_MESH', 'EDIT_CURVE'}:
-            self.report({'INFO'}, "Transform CV: pick control points first")
-            return {'CANCELLED'}
-        ts = context.scene.tool_settings
-        ts.use_transform_data_origin = self.transform == "PIVOT"
-        pm = context.scene.get("sc_prop_mod")
-        if pm or self.transform == "PROP_MOD":
-            d = json.loads(pm) if pm else {"fall_u": 1.0, "fall_v": 1.0, "prec_u": 0, "prec_v": 0,
-                                            "succ_u": 0, "succ_v": 0}
-            d["use"] = self.transform == "PROP_MOD"
-            context.scene["sc_prop_mod"] = json.dumps(d)
-        try:
-            if self.mode == "NUV" and self.transform in ("MOVE", "PROP_MOD"):
-                bpy.ops.surfcore.move_cv_normal('INVOKE_DEFAULT')
-            else:
-                tool = {"ROTATE": "surfcore.rotate_tool", "SCALE": "surfcore.scale_tool",
-                        "SCALE_NP": "surfcore.scale_np_tool"}.get(self.transform, "surfcore.move_tool")
-                bpy.ops.wm.tool_set_by_id(name=tool)
-        except (RuntimeError, TypeError) as e:
-            self.report({'WARNING'}, str(e).splitlines()[-1])
-        return {'FINISHED'}
-
-
 class SURFCORE_OT_move_pivot(bpy.types.Operator):
     """Set Pivot: toggle moving the pivot only; Move (drag, or Tab and a typed point) then takes the pivot of
     the picked objects, the geometry stays where it is"""
@@ -1763,7 +1764,7 @@ class SURFCORE_OT_type_transform(bpy.types.Operator):
 
     def _cvs(self, context, rel, vals):
         """Picked CVs: Move ABS puts their centre at the point, REL moves them; Rotate / Scale turn or scale
-        them about their centre (angles / factors as typed)."""
+        them about their object's pivot, as the drags (angles / factors as typed)."""
         from mathutils import Euler
         sets = []
         for ob in context.objects_in_mode:
@@ -1779,13 +1780,14 @@ class SURFCORE_OT_type_transform(bpy.types.Operator):
         c = np.vstack([s[3] for s in sets]).mean(axis=0)
         v = np.array(vals, dtype=np.float64)
         for ob, bm, vs, w, M in sets:
+            o = M[:3, 3]
             if self.kind == "MOVE":
                 w2 = w + (v if rel else v - c)
             elif self.kind == "ROTATE":
                 R = np.array(Euler(tuple(np.radians(vals)), 'XYZ').to_matrix(), dtype=np.float64)
-                w2 = (w - c) @ R.T + c
+                w2 = (w - o) @ R.T + o
             else:
-                w2 = (w - c) * v + c
+                w2 = (w - o) * v + o
             Mi = np.linalg.inv(M)
             for vert, p in zip(vs, w2 @ Mi[:3, :3].T + Mi[:3, 3]):
                 vert.co = p
@@ -1821,6 +1823,39 @@ def snapped_move(t, ortho, button, view_x, view_y):
     if ortho and button == 'RIGHTMOUSE':
         return (t @ view_y) * view_y
     return t
+
+
+# Alias 2027.1 (alias_check/SCALE_RATE_2027.md): new scale = present scale + rate x drag / size, the drag as a length at the
+# pivot, the size the diagonal of the object's box without its scale; where the press is plays no part. The rates of one
+# Alias window (they may go with its size in pixels); perspective: one drag, seen from above.
+SCALE_RATE = {"ORTHO": 1.5588, "PERSP": 1.9291}
+
+
+def box_diagonal(ob):
+    """The diagonal of the box of an object (a surface or curve: of what is displayed; a group: of everything in it) in its
+    own axes, without its transform; 0: nothing to measure."""
+    from . import display_child, is_surface
+    from .curves import is_sc_curve
+    if is_surface(ob) or is_sc_curve(ob):
+        parts = [display_child(ob)]
+    else:
+        parts = [o for o in (ob, *ob.children_recursive) if not (is_surface(o) or is_sc_curve(o))]
+    if abs(ob.matrix_world.determinant()) < 1e-300:
+        return 0.0
+    Mi = ob.matrix_world.inverted()
+    P = [Mi @ o.matrix_world @ Vector(c) for o in parts if o is not None and o.type in {'MESH', 'CURVE', 'SURFACE', 'FONT'}
+         and (o.type != 'MESH' or len(o.data.vertices)) for c in o.bound_box]
+    return float(np.linalg.norm(np.ptp(np.array(P), axis=0))) if P else 0.0
+
+
+def scale_added(px, pix, size, ortho):
+    """What a drag of px pixels adds to a scale (pix: world length per pixel at the pivot, size: see SCALE_RATE)."""
+    return px * pix * SCALE_RATE["ORTHO" if ortho else "PERSP"] / size if size > 1e-9 * pix else px * 0.005
+
+
+def drag_way(d):
+    """Scale's uniform drag: the larger of the two ways, with its sign (right, up: larger)."""
+    return float(d[0] if abs(d[0]) >= abs(d[1]) else d[1])
 
 
 class SURFCORE_OT_mouse(bpy.types.Operator):
@@ -1938,6 +1973,14 @@ class SURFCORE_OT_mouse(bpy.types.Operator):
                                          int(np.argmax(np.abs(self.view_y @ R)))))
         self.region, self.rv3d = context.region, rv3d
         self.pix = self._world_per_pixel(self.pivot)
+        if self.kind in ("SCALE", "SCALE_NP"):
+            size = lambda o: box_diagonal(o) * float(np.median(np.abs(_np(o.matrix_world.to_scale()))))
+            if self.edit:
+                self.size = max(size(t[0]) for t in self.targets)
+            else:
+                # the object's own scale: the drag adds to it; several objects: one amount, by the largest
+                self.own = [np.where(s > 1e-12, s, 1.0) for s in (np.abs(_np(o.matrix_basis.to_scale())) for o, _M in self.targets)]
+                self.size = max(size(o) / float(np.median(s)) for (o, _M), s in zip(self.targets, self.own))
         return True
 
     def _world_per_pixel(self, p):
@@ -2003,9 +2046,11 @@ class SURFCORE_OT_mouse(bpy.types.Operator):
             A[:3, 3] = p - R @ p
             info = "Rotate %s  %.3f deg" % ("XYZ"[k], np.degrees(ang))
         else:
-            f = lambda v: max(1e-6, 1.0 + v * 0.005)
+            more = lambda v: scale_added(v, self.pix, self.size, self.ortho)
+            f = lambda v: max(1e-6, 1.0 + more(v))
             if self.kind == "SCALE" and (not self.ortho or self.button == 'LEFTMOUSE'):
-                S = np.eye(3) * f(d[0])
+                self.np_f = (f(drag_way(d)),) * 2
+                S = np.eye(3) * self.np_f[0]
             elif self.ortho:
                 hx = np.outer(self.view_x, self.view_x)
                 hy = np.outer(self.view_y, self.view_y)
@@ -2019,7 +2064,7 @@ class SURFCORE_OT_mouse(bpy.types.Operator):
                 self.np_f = (S[k, k], 1.0)
             A[:3, :3] = S
             A[:3, 3] = p - S @ p
-            info = "Scale  %.4f %.4f %.4f" % tuple(np.diag(S)) if self.kind == "SCALE_NP" or self.kind == "SCALE" else ""
+            info = "Scale  %.4f %.4f %.4f" % tuple(np.diag(S))
         self._set(A)
         context.area.header_text_set(info)
 
@@ -2027,7 +2072,11 @@ class SURFCORE_OT_mouse(bpy.types.Operator):
         from mathutils import Matrix
         if self.edit:
             for ob, bm, vs, world, M, wts in self.targets:
-                w = world + (world @ A[:3, :3].T + A[:3, 3] - world) * wts[:, None]
+                t = A[:3, 3]
+                if self.kind in ("ROTATE", "SCALE", "SCALE_NP") and (wts == 1.0).all():
+                    # about the object's pivot (Alias 2027.1, alias_check/TRANSFORM_2027.md), not the CVs' middle
+                    t = M[:3, 3] - A[:3, :3] @ M[:3, 3]
+                w = world + (world @ A[:3, :3].T + t - world) * wts[:, None]
                 Mi = np.linalg.inv(M)
                 loc = w @ Mi[:3, :3].T + Mi[:3, 3]
                 for v, c in zip(vs, loc):
@@ -2035,6 +2084,9 @@ class SURFCORE_OT_mouse(bpy.types.Operator):
                 bmesh.update_edit_mesh(ob.data, loop_triangles=True, destructive=False)
         else:
             for i, (ob, M0) in enumerate(self.targets):
+                if self.kind in ("SCALE", "SCALE_NP"):
+                    # added to the scale there is, not multiplied with it
+                    grow = lambda a, own: max(1e-6, 1.0 + (a - 1.0) / float(own))
                 if self.kind == "SCALE_NP" or (self.kind == "SCALE" and self.ortho and self.button != 'LEFTMOUSE'):
                     # Alias (alias_check/TRANSFORM_2027.md): the scale is kept in the object's own axes,
                     # about its pivot (the origin): the button / view direction picks the local axis
@@ -2042,13 +2094,17 @@ class SURFCORE_OT_mouse(bpy.types.Operator):
                     if self.ortho:
                         ax, ay = self.np_axes[i]
                         if self.button in ('LEFTMOUSE', 'MIDDLEMOUSE'):
-                            s[ax] = float(self.np_f[0])
+                            s[ax] = grow(self.np_f[0], self.own[i][ax])
                         if self.button in ('LEFTMOUSE', 'RIGHTMOUSE'):
-                            s[ay] *= float(self.np_f[1])
+                            s[ay] *= grow(self.np_f[1], self.own[i][ay])
                     else:
-                        s[BUTTON_AXIS[self.button]] = float(self.np_f[0])
+                        j = BUTTON_AXIS[self.button]
+                        s[j] = grow(self.np_f[0], self.own[i][j])
                     ob.matrix_world = M0 @ Matrix.Diagonal((s[0], s[1], s[2], 1.0))
-                elif self.kind in ("SCALE", "ROTATE"):
+                elif self.kind == "SCALE":                  # (an object with different scales keeps their proportions)
+                    s = grow(self.np_f[0], np.median(self.own[i]))
+                    ob.matrix_world = M0 @ Matrix.Diagonal((s, s, s, 1.0))
+                elif self.kind == "ROTATE":
                     # each object about its own pivot (Alias: two picked objects turn about their own pivots)
                     o = _np(M0.translation)
                     B = A.copy()
@@ -2158,7 +2214,7 @@ CLASSES = (SurfcorePickOptions, SURFCORE_OT_pick_component, SURFCORE_OT_pick_loc
            SURFCORE_OT_pick_all,
            SURFCORE_OT_mouse, SURFCORE_OT_use_tool, SURFCORE_OT_pick_click, SURFCORE_OT_pick_visible, SURFCORE_OT_selection_set, SURFCORE_OT_create_selection_set, SURFCORE_OT_pick_nothing, SURFCORE_OT_pick_by_name, SURFCORE_OT_pick_mode, SURFCORE_OT_toggle_template,
            SURFCORE_OT_toggle_shade, SURFCORE_OT_controls, SURFCORE_OT_visibility, SURFCORE_OT_center_pivot,
-           SURFCORE_OT_query_edit, SURFCORE_OT_transform_cv, SURFCORE_OT_move_pivot, SURFCORE_OT_type_transform)
+           SURFCORE_OT_query_edit, SURFCORE_OT_move_pivot, SURFCORE_OT_type_transform)
 
 
 def register():

@@ -23,7 +23,7 @@ import bpy
 import gpu
 import numpy as np
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, FloatVectorProperty, StringProperty
-from bpy_extras import view3d_utils
+from . import viewmath as view3d_utils
 from gpu_extras.batch import batch_for_shader
 from mathutils import Vector
 
@@ -32,7 +32,7 @@ ACTIVE_PROP = "surfcore_blend_edit_end"   # scene: 0 = side a, 1 = side b, 2.. t
 ADD_PROP = "surfcore_blend_add"           # scene: Blend Curve Add Points is on (clicks on blend curves add points)
 APPEND_PROP = "surfcore_blend_append"     # scene: the blend picked at Add Points' start: clicks append points after it
 LEVELS = ("G0", "G1", "G2", "G3")
-BLEND_LEVELS = LEVELS + ("G4",)                  # Blend Curve Create's blends (blendg4.py); Freeform Curve Blend: up to G3
+BLEND_LEVELS = LEVELS + ("G4",)                  # Blend Curve Create's blends (blendform.py); Freeform Curve Blend: up to G3
 
 
 def _root():
@@ -111,9 +111,13 @@ def picked_ends(context):
 def blend_points(ob):
     """World points of the blend points: the two end blend points (side a, side b), then the inner ones, then the
     ones appended after the end blend point."""
-    from . import blend_end_tuple
+    from . import _planarized, blend_end_tuple
     _B, _m, sc = _root()
     link = _link(ob)
+    try:
+        link = _planarized(link)
+    except ValueError:
+        pass
     out = []
     for side in ("a", "b"):
         src = bpy.data.objects.get(link[side])
@@ -192,11 +196,13 @@ def add_inner_point(ob, location):
 
 
 def _tangent_at(ob, i):
-    """The current unit tangent at inner blend point i (0-based among the inner points)."""
-    from . import inner_tangents
-    pts = blend_points(ob)
-    link = _link(ob)
-    return inner_tangents(pts[0], pts[1], link.get("inner") or [])[1][i]
+    """The blend's current unit tangent at inner blend point i (0-based among the inner points)."""
+    from . import curve_segments_world, sc
+    crv = curve_segments_world(ob)[0]
+    u = sc.curve_closest(crv, tuple(_link(ob)["inner"][i]["p"]))[0]
+    d = sc.curve_eval(crv, u, 1)[1]
+    n = math.sqrt(sum(c * c for c in d)) or 1.0
+    return [c / n for c in d]
 
 
 def _side_curve(ob, side):
@@ -348,7 +354,7 @@ class SURFCORE_OT_blend_edit_click(bpy.types.Operator):
                                       "its end")
                 return {'CANCELLED'}
             from .curves import construction_point, snap
-            p, what = snap(context, region, rv3d, mouse, event.alt, event.ctrl, exclude=(ob,))
+            p, what = snap(context, region, rv3d, mouse, event.alt, event.ctrl, exclude=(ob.name,))
             if not what:
                 p = append_location(ob, construction_point(region, rv3d, mouse))
             try:
@@ -399,6 +405,7 @@ class SURFCORE_OT_blend_edit_click(bpy.types.Operator):
             self.d0 = Vector(_tangent_at(ob, self.inner)) if self.lst == "inner" else None
             self.shape = bool(event.shift) and self.lst == "inner"  # appended points have no direction
             self.x0 = event.mouse_region_x
+            self.m0, self.lock = tuple(mouse), {}
             context.window_manager.modal_handler_add(self)
             return {'RUNNING_MODAL'}
         self.side = ("a", "b")[near]
@@ -447,26 +454,27 @@ class SURFCORE_OT_blend_edit_click(bpy.types.Operator):
         import copy
         link = copy.deepcopy(self.link0)
         q = link[self.lst][self.inner]
-        region, rv3d = context.region, context.region_data
-        if self.shape:                          # turn the direction about the view axis (it becomes Directed)
+        region, rv3d, what = context.region, context.region_data, ""
+        if self.shape:                          # turn the direction about the view axis
             from mathutils import Quaternion
             axis = rv3d.view_rotation @ Vector((0.0, 0.0, -1.0))
             d = Quaternion(axis, (event.mouse_region_x - self.x0) / 100.0) @ self.d0
             q["d"] = list(d)
             if q.get("type", "LOCATION") == "LOCATION":
-                q["type"] = "DIRECTED"
+                q["type"] = "PARALLEL"              # Alias' type for a new direction
         else:
-            p = view3d_utils.region_2d_to_location_3d(region, rv3d, (event.mouse_region_x, event.mouse_region_y),
-                                                      self.p0)
+            from .curves import drag_point         # in the view plane, or snapped as the curve tools
+            p, what = drag_point(context, region, rv3d, self.p0, self.m0, (event.mouse_region_x, event.mouse_region_y),
+                                 event.alt, event.ctrl, self.lock, exclude=(self.ob.name,))
             q["p"] = list(p)
         try:
             _update(self.ob, link)
         except ValueError as e:
             context.area.header_text_set(f"Blend Curve Edit: {e}")
             return
-        what = "inner" if self.lst == "inner" else "appended"
-        context.area.header_text_set(f"Blend Curve Edit: {what} blend point {self.inner + 1} "
-                                     f"({q.get('type', 'LOCATION').title()})   Esc / right button: cancel")
+        kind = "inner" if self.lst == "inner" else "appended"
+        context.area.header_text_set(f"Blend Curve Edit: {kind} blend point {self.inner + 1} "
+                                     f"({q.get('type', 'LOCATION').title()}){f'  [{what} snap]' if what else ''}   Esc / right button: cancel")
 
     def _apply(self, context, event):
         if self.handle is not None:
@@ -617,8 +625,9 @@ class SURFCORE_TL_blend_edit(bpy.types.WorkSpaceTool):
     bl_icon = "ops.curve.draw"
     bl_widget = None
     bl_keymap = tuple(
-        [("surfcore.blend_edit_click", {"type": 'LEFTMOUSE', "value": 'PRESS'}, None),
-         ("surfcore.blend_edit_click", {"type": 'LEFTMOUSE', "value": 'PRESS', "shift": True}, None),
+        [("surfcore.blend_edit_click", {"type": 'LEFTMOUSE', "value": 'PRESS', **m}, None)
+         for m in ({}, {"shift": True}, {"alt": True}, {"ctrl": True}, {"ctrl": True, "alt": True})]    # (Alt, Ctrl: the snap keys)
+        + [
          ("surfcore.blend_edit_type", {"type": 'TAB', "value": 'PRESS'}, None),
          ("surfcore.blend_edit_key", {"type": 'RET', "value": 'PRESS'}, {"properties": [("action", 'DONE')]}),
          ("surfcore.blend_edit_key", {"type": 'DEL', "value": 'PRESS'}, {"properties": [("action", 'DELETE')]}),
@@ -643,6 +652,7 @@ def prompt(context):
     add = "   click the blend curve: add a blend point" if context.scene.get(ADD_PROP) else ""
     if context.scene.get(APPEND_PROP) == ob.name:
         add = "   click (off the blend): add a blend point after the end"
+    snap = "Alt: grid  Ctrl: point  Ctrl+Alt: curve   " if i > 1 or context.scene.get(APPEND_PROP) == ob.name else ""
     n = len(link.get("inner") or [])
     na = len(link.get("after") or [])
     if more:
@@ -650,7 +660,7 @@ def prompt(context):
     return (f"Blend Curve Edit ({ob.name}): A {link['la']} on {link['a']}, B {link['lb']} on {link['b']}"
             f"{f', {n} inner' if n else ''}{f', {na} appended' if na else ''}; active {act}   drag a blend point, Shift+click: pick more   "
             f"square / circle / arc: tangent / curvature / angle (Tab: type)   "
-            f"0-4: G0-G4   Delete: inner point{add}   Enter: done")
+            f"0-4: G0-G4   Delete: inner point{add}   {snap}Enter: done")
 
 
 def draw_points():
@@ -1114,7 +1124,7 @@ def unregister():
 # --------------------------------------------------------------------------- Blend Curve Toolbox settings
 # Alias' BlendCrv Tools buttons that change picked blend curves (Alias 2027 help, Blend Curve Toolbox):
 # Curve Degree 1 / 2 / 3 / 5 / 7, Curve Shape Type Relaxed / Tight, Constraint Continuity G0 .. G4
-# (G4 at degree 5, blendg4.py). Pick the blend curves first, then the button (as Alias); without picks the blend
+# (G4 at degree 5). Pick the blend curves first, then the button (as Alias); without picks the blend
 # being edited in Blend Curve Edit is used, and the continuity then goes to its active blend point.
 
 def _blend_targets(context):
@@ -1224,41 +1234,65 @@ class SURFCORE_OT_blend_constraint_continuity(_BlendSetting, bpy.types.Operator)
 
 class SURFCORE_OT_blend_curve_planarize(_BlendSetting, bpy.types.Operator):
     """Blend Curve Planarize (Alias): lock the picked blend curves to a reference plane (a picked construction
-    plane, or a new one through both end blend points, facing the view): their inner and added blend points go onto
-    it and follow it; the ends stay on their curves. Choose it again on a locked curve to unlock it"""
+    plane, or a new one through both end blend points): their inner and added blend points go onto it and follow it; the ends
+    stay on their curves. It holds the view direction (it is seen from its edge). With a dissociated end the plane faces the view in the middle of the blend points and the
+    other end slides along its curve onto it. Choose it again on a locked curve to unlock it"""
     bl_idname = "surfcore.blend_curve_planarize"
     bl_label = "Blend Curve Planarize"
     sc_view: bpy.props.FloatVectorProperty(size=3, options={'HIDDEN', 'SKIP_SAVE'})
+    sc_eye: bpy.props.FloatVectorProperty(size=3, options={'HIDDEN', 'SKIP_SAVE'})
+    persp: BoolProperty(options={'HIDDEN', 'SKIP_SAVE'})
 
     def invoke(self, context, event):
         rv3d = getattr(context, "region_data", None)
         if rv3d is not None:
             self.sc_view = tuple(rv3d.view_rotation @ __import__("mathutils").Vector((0.0, 0.0, -1.0)))
+            self.persp = bool(rv3d.is_perspective)
+            self.sc_eye = tuple(rv3d.view_matrix.inverted().translation)
         return self.execute(context)
 
     def change(self, link, from_edit, context):
         if link.get("plane"):                       # Alias: the tool again on a locked curve unlocks it
             link.pop("plane")
+            link.pop("plane_at", None)
             return
         picked = [o for o in context.selected_objects if o.get("sc_construction") == "PLANE"]
         if picked:
             link["plane"] = picked[0].name
             return
-        link["plane"] = self._new_plane(context, link).name
+        pl = self._new_plane(context, link)
+        link["plane"] = pl.name
+        try:
+            from . import _planarized
+            context.view_layer.update()
+            _planarized(link)
+        except ValueError:
+            link.pop("plane")
+            bpy.data.objects.remove(pl)
+            raise
 
     def _new_plane(self, context, link):
-        """A construction plane at the first blend point, through both, its normal as near to the view direction as
-        that allows (Alias 2027.1, Top view, 2026-12-16; its outline is twice as long along the chord as across)."""
+        """A construction plane at the first blend point, its outline twice as long along the chord as across. Alias 2027.1
+        (alias_check/BLEND_CURVE_2027.md, 2026-12-17, seven cases): both ends on curves: through both and along the view
+        direction (perspective: through the eye), so it is seen from its edge; one end dissociated: facing the view, through the
+        mean of all blend points."""
         from mathutils import Matrix, Vector
         ob = self._ob
-        a, b = (np.array(p, dtype=np.float64) for p in blend_points(ob)[:2])
+        pts = [np.array(p, dtype=np.float64) for p in blend_points(ob)]
+        a, b = pts[:2]
         view = np.array(self.sc_view if any(self.sc_view) else (0.0, 0.0, -1.0), dtype=np.float64)
+        view /= np.linalg.norm(view)
+        free = bool(link.get("fixed_a") or link.get("fixed_b"))
+        if free:                                    # onto the plane across the view through the points' mean
+            a, b = (p - view * float((p - np.mean(pts, axis=0)) @ view) for p in (a, b))
         x = b - a
         L = float(np.linalg.norm(x))
         if L < 1e-12:
             raise ValueError("the blend points coincide")
         x /= L
         n = x * float(view @ x) - view
+        if not free:
+            n = np.cross(np.array(self.sc_eye, dtype=np.float64) - a if self.persp else -view, x)
         if np.linalg.norm(n) < 1e-9:                # looking along the blend points' line: any plane through it
             n = np.cross(x, [0.0, 0.0, 1.0] if abs(x[2]) < 0.9 else [1.0, 0.0, 0.0])
         n /= np.linalg.norm(n)
@@ -1324,14 +1358,14 @@ class SURFCORE_OT_blend_constraint_dissociate(_BlendSetting, bpy.types.Operator)
 
 
 class SURFCORE_OT_blend_constraint_type(_BlendSetting, bpy.types.Operator):
-    """Inner blend point constraints (Alias 2027 help, Constraint Interpolation / Constraint Direction Type): Interp
-    Location (the curve passes through the point, its direction from the neighbouring blend points), Directed (and
-    in the given direction; Alias' Interp Direction), Parallel (along the given line, either way). Blend Curve Edit's
-    active inner blend point, else every inner blend point of the picked blend curves; Directed / Parallel keep the
-    current tangent until Shift+drag in Blend Curve Edit turns it"""
+    """Inner blend point constraints as Alias: Interp Location (the curve passes through the point), Interp Direction (and along
+    a direction: the curve's present one, until Shift+drag in Blend Curve Edit turns it); such a point is then Parallel
+    (either way, Alias' default) or Directed (that way, with a fixed speed). Blend Curve Edit's active inner blend point,
+    else every inner blend point of the picked blend curves"""
     bl_idname = "surfcore.blend_constraint_type"
     bl_label = "Blend Constraint Type"
     kind: EnumProperty(name="Constraint", items=[("LOCATION", "Interp Location", "Through the point"),
+                                                 ("DIRECTION", "Interp Direction", "Through the point, along the curve's present direction"),
                                                  ("DIRECTED", "Directed", "Through the point in a direction"),
                                                  ("PARALLEL", "Parallel", "Through the point along a line")],
                        default="LOCATION")
@@ -1346,11 +1380,18 @@ class SURFCORE_OT_blend_constraint_type(_BlendSetting, bpy.types.Operator):
             if i < 2 or point_list(link, i)[0] != "inner":
                 raise ValueError("pick an inner blend point in Blend Curve Edit (appended ones have no direction)")
             idx = [i - 2]
+        have = [i for i in idx if inner[i].get("type", "LOCATION") != "LOCATION"]
+        if self.kind in ("DIRECTED", "PARALLEL"):           # Alias: only where Interp Direction is on
+            if not have:
+                raise ValueError("the blend point has no direction yet: Blend Constraint Interp Direction first")
+            idx = have
         for i in idx:
             q = inner[i]
-            if self.kind != "LOCATION" and not q.get("d"):
+            if self.kind == "LOCATION":
+                q.pop("d", None)                            # Alias: the direction is the curve's own again next time
+            elif not q.get("d") or self.kind == "DIRECTION" and i not in have:
                 q["d"] = [float(x) for x in _tangent_at(self._ob, i)]
-            q["type"] = self.kind
+            q["type"] = self.kind if self.kind != "DIRECTION" else q["type"] if i in have else "PARALLEL"
         link["inner"] = inner
 
 

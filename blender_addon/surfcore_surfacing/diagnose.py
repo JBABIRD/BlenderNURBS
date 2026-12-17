@@ -492,7 +492,13 @@ def measure(context, live):
         u = np.asarray(u, dtype=float)
         _refine_extremes(d, P, Q, u, at, _curve_box(u, u[0], u[-1]))
         return P, Q, d, opts, ext
-    if tool == "MS":                                 # Mesh to Surface: the mesh's vertices to the trimmed surface
+    if tool == "MS" and not live.get("verts") and len(obs[0].data.polygons):
+        res = surface_to_mesh(*face_of(obs[1]), obs[0])
+        if res is None:
+            return f"{obs[0].name} does not lie over {obs[1].name}"
+        P, Q = res
+        return P, Q, np.linalg.norm(Q - P, axis=1), opts, float(np.linalg.norm(np.ptp(P, axis=0)))
+    if tool == "MS":                                 # points without faces (or some of a mesh's): to the trimmed surface
         P, _kind = object_samples(obs[0])
         if live.get("verts"):                        # only these vertices ([first, count, ...])
             r = live["verts"]
@@ -507,6 +513,17 @@ def measure(context, live):
         Q = np.array([r[2] for r in res])
         d = np.array([r[3] for r in res])
         return P, Q, d, opts, float(np.linalg.norm(P.max(axis=0) - P.min(axis=0)))
+    if tool == "SM":                                 # Mesh Collar's Show Surface Deviation: the surface to the mesh(es)
+        from .devmap import _reference_data
+        S = face_of(obs[0])[0]
+        us, vs = (np.unique(np.concatenate([np.linspace(a, b, 13) for a, b in zip(K[p:-p - 1], K[p + 1:-p]) if b > a]))
+                  for p, K in ((S[0], S[2]), (S[1], S[3])))
+        P = np.array(sc.surface_eval(S, [(float(a), float(b)) for a in us for b in vs])[0], dtype=float)
+        trees = [r[1] for r in _reference_data([o.name for o in obs[1:]])]
+        if not trees:
+            return "there is no mesh to measure to"
+        hits = [min((t.find_nearest(p) for t in trees), key=lambda h: h[3]) for p in P]
+        return P, np.array([tuple(h[0]) for h in hits]), np.array([h[3] for h in hits]), opts, float(np.linalg.norm(np.ptp(P, axis=0)))
     if tool == "QS":                                 # Surface From Mesh's Deviation Check: the surface's lines to the mesh
         from .meshfit import deviation_lines
         res = deviation_lines(obs[0], obs[1], live.get("faces"), int(opts.get("samples", 25)), bool(opts.get("swap")))
@@ -805,6 +822,96 @@ def plane_of(context, plane_name=None):
     return np.zeros(3), np.array([0.0, 0.0, 1.0]), "ground plane"
 
 
+MESH_SURFACE_STEPS = 20
+
+
+def mesh_surface_grid(S):
+    """Alias' sample points of Mesh to Surface (alias_check/DIAGNOSTICS_2027.md): (us, vs), evenly spaced along the surface's
+    middle lines; 20 steps along the shorter direction, int(20 short / long) along the longer one."""
+    sc = _sc()
+    dom = [(float(S[2][S[0]]), float(S[2][-S[0] - 1])), (float(S[3][S[1]]), float(S[3][-S[1] - 1]))]
+    lines = []
+    for k in (0, 1):
+        t = np.unique(np.concatenate([np.linspace(a, b, 65) for a, b in zip(S[2 + k], S[2 + k][1:]) if b > a]))
+        t = t[(t >= dom[k][0]) & (t <= dom[k][1])]
+        mid = sum(dom[1 - k]) / 2
+        P = np.array(sc.surface_eval(S, [(float(x), mid) if k == 0 else (mid, float(x)) for x in t])[0])
+        lines.append((t, np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(P, axis=0), axis=1))]))
+    L = [s[-1] for _t, s in lines]
+    n = [max(1, int(MESH_SURFACE_STEPS * min(L) / x + 1e-9)) if x > 0.0 else 1 for x in L]
+    return [np.interp(np.linspace(0.0, s[-1], m + 1), s, t) for (t, s), m in zip(lines, n)]
+
+
+def surface_to_mesh(S, loops, ob):
+    """Alias' Mesh to Surface: (points on the surface, the mesh's closest points to them), or None. Samples whose closest point is
+    on the mesh's border do not count; on a trimmed surface only those inside the trim (this not compared with Alias)."""
+    from mathutils.bvhtree import BVHTree
+    sc = _sc()
+    us, vs = mesh_surface_grid(S)
+    uv = np.array([(u, v) for u in us for v in vs])
+    if loops:
+        uv = uv[inside(loops, uv)]
+    if not len(uv):
+        return None
+    P = np.array(sc.surface_eval(S, [tuple(map(float, q)) for q in uv])[0], dtype=float)
+    me = ob.data
+    M = np.array(ob.matrix_world)
+    V = np.empty(3 * len(me.vertices))
+    me.vertices.foreach_get("co", V)
+    V = V.reshape(-1, 3) @ M[:3, :3].T + M[:3, 3]
+    me.calc_loop_triangles()
+    T = np.empty(3 * len(me.loop_triangles), np.int32)
+    me.loop_triangles.foreach_get("vertices", T)
+    T = T.reshape(-1, 3)
+    o = P.mean(axis=0)                                # (the tree works in single precision)
+    tree = BVHTree.FromPolygons((V - o).tolist(), T.tolist())
+    E = np.sort(np.concatenate([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]]), axis=1).astype(np.int64)
+    key = E[:, 0] * len(V) + E[:, 1]
+    _k, inv, count = np.unique(key, return_inverse=True, return_counts=True)
+    rim = (count[inv.ravel()] == 1).reshape(3, -1).T           # per triangle: its edges 01, 12, 20 on the border
+    on_rim = np.zeros(len(V), bool)
+    on_rim[E[count[inv.ravel()] == 1]] = True
+    keep, Q = [], []
+    for i, p in enumerate(P):
+        f = tree.find_nearest((p - o).tolist())[2]
+        if f is None:
+            continue
+        tri = V[T[f]]
+        q, w = _closest_in_triangle(p, tri)
+        zero = w < 1e-9
+        if zero.sum() >= 2:                            # at a corner
+            border = on_rim[T[f][int(np.argmax(w))]]
+        else:
+            border = zero.any() and rim[f][(int(np.argmax(zero)) + 1) % 3]     # weight 0 of corner c: on the edge c+1, c+2
+        if not border:
+            keep.append(i)
+            Q.append(q)
+    return (P[keep], np.array(Q)) if keep else None
+
+
+def _closest_in_triangle(p, tri):
+    """(closest point to p in a triangle, its weights)."""
+    a, b, c = tri
+    G = np.array([b - a, c - a])
+    N = G @ G.T
+    best = None
+    if np.linalg.det(N) > 0.0:
+        s, t = np.linalg.solve(N, G @ (p - a))
+        if s >= 0.0 and t >= 0.0 and s + t <= 1.0:
+            return a + s * G[0] + t * G[1], np.array([1.0 - s - t, s, t])
+    for i in range(3):
+        j = (i + 1) % 3
+        d = tri[j] - tri[i]
+        f = min(1.0, max(0.0, float((p - tri[i]) @ d) / max(float(d @ d), 1e-300)))
+        q = tri[i] + f * d
+        r = float(np.linalg.norm(p - q))
+        if best is None or r < best[0]:
+            w = np.zeros(3)
+            w[i], w[j] = 1.0 - f, f
+            best = (r, q, w)
+    return best[1], best[2]
+
+
 def object_samples(ob):
     """World sample points of a curve, surface (inside its trim) or mesh; (points, comb kind 'CURVE' / 'GRID')."""
     from . import is_surface
@@ -924,7 +1031,7 @@ def measured(context, live):
     mean, rng, mp = opts.pop("_mean", None), opts.pop("_range", None), opts.pop("_min", None)
     rows = opts.pop("_rows", None)
     comb = opts.get("comb", True)
-    if live["tool"] in ("SS", "MS", "QS"):
+    if live["tool"] in ("SS", "MS", "QS", "SM"):
         opts["comb"] = False
     data, summary = deviation_data(context, P, Q, d, opts, ext, mean=mean, minpair=mp)
     if rng is not None:
@@ -1151,9 +1258,21 @@ def boundary_uv(S, loops, spacing, per_span=PER_SPAN):
     return out
 
 
+FLAT = 1e-6         # Alias 2027.1 (alias_check/DIAGNOSTICS_2027.md): a curvature below 1e-6 per mm counts as 0, each side for itself
+
+
+def curvature_ratio(ka, kb, mm):
+    """Alias' curvature measure |ka - kb| / (|ka| + |kb|) of two curvatures (numbers or vectors, per scene unit)."""
+    ka, kb = (np.zeros_like(k) if np.linalg.norm(k) < FLAT * mm else k for k in (np.atleast_1d(ka).astype(float), np.atleast_1d(kb).astype(float)))
+    s = np.linalg.norm(ka) + np.linalg.norm(kb)
+    return float(np.linalg.norm(ka - kb) / s) if s > 0.0 else 0.0
+
+
 def match_runs(Sa, uvs, fb, near):
     """edge_match of a's boundary samples against face b, cut into runs of samples within `near`."""
-    rows = _sc().edge_match(Sa, [tuple(map(float, q)) for q in uvs], fb[0], fb[1])
+    mm = _mm(bpy.context.scene)
+    rows = [(*r[:6], curvature_ratio(r[4], r[5], mm), *r[7:]) for r in
+            _sc().edge_match(Sa, [tuple(map(float, q)) for q in uvs], fb[0], fb[1])]
     runs, cur = [], []
     for r in rows:
         if r[2] <= near:
@@ -1306,8 +1425,7 @@ class SURFCORE_OT_curve_continuity(bpy.types.Operator):
                 if gap > near:
                     continue
                 ang = math.degrees(math.acos(min(1.0, abs(float(-ta @ tb))))) if ta.any() and tb.any() else 0.0
-                na, nb = np.linalg.norm(ka), np.linalg.norm(kb)
-                d2 = float(np.linalg.norm(ka - kb) / (na + nb)) if na + nb > 1e-12 else 0.0
+                d2 = curvature_ratio(ka, kb, mm)
                 lv = _level(gap, ang, d2, scene)
                 worst = min(worst, lv)
                 dots.append([_r(pa), list(_colour(lv, want))])
@@ -1593,7 +1711,8 @@ class SURFCORE_OT_curve_curvature(bpy.types.Operator):
 
 class SURFCORE_OT_dev_mesh_surface(_DeviationShow, bpy.types.Operator):
     """Mesh to Surface (Alias: Locators > Deviation): deviation from the picked mesh (e.g. a scan) to the picked
-    surface, its trim respected (min, max, mean, comb at the vertices)"""
+    surface: from a grid of points on the surface to the mesh, as Alias (min, max, mean, comb); a mesh without faces:
+    from its points to the surface"""
     bl_idname = "surfcore.dev_mesh_surface"
     bl_label = "Mesh to Surface"
     bl_options = {'REGISTER', 'UNDO'}

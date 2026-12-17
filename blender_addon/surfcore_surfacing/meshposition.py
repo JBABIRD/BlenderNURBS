@@ -9,7 +9,7 @@ import bpy
 import numpy as np
 from bpy.props import BoolProperty, BoolVectorProperty, EnumProperty, FloatProperty, IntProperty, StringProperty
 
-from .meshselect import _Step
+from .meshselect import _RegionStep, _Step, start_in_view, store
 
 
 def region_verts(me):
@@ -182,6 +182,7 @@ class SURFCORE_OT_mesh_positioning(bpy.types.Operator):
     bl_options = {'REGISTER', 'UNDO'}
     method: EnumProperty(name="Position by", default="MATCH", items=[
         ("MATCH", "Match", "The whole scan or its selected regions, to the closest places of the destination"),
+        ("REGION", "Match Region", "Pick the regions of the scan that match, in the view (Lasso, Brush, Normal Angle); then Go"),
         ("POINTS", "Points", "Click matching points (Feature Points) or a pivot in the view")])
     transform_mode: EnumProperty(name="Transform Mode", default="BOTH", items=[
         ("BOTH", "Translate and Rotate", ""), ("TRANSLATE", "Translate Only", ""), ("ROTATE", "Rotate Only", "")])
@@ -201,8 +202,14 @@ class SURFCORE_OT_mesh_positioning(bpy.types.Operator):
     cull_by_angle: BoolProperty(name="Cull by Normal Angle", default=True)
     cull_angle: FloatProperty(name="Normal Angle", default=30.0, min=0.1, max=180.0,
                               description="Pairs whose normals differ by more are left out (Alias: 30 degrees)")
+    show_map: BoolProperty(name="Show Deviation Map", default=False,
+                           description="Colours: the scan's distance from the destinations (Deviation Map with "
+                                       "Auto Ramp; its settings are at the top of the sidebar)")
+    map_region: BoolProperty(name="Calculate map over selected region", default=False,
+                             description="Only the scan's selected regions are measured and coloured, the rest is grey")
     points: StringProperty(options={'HIDDEN', 'SKIP_SAVE'},
                            description="JSON: {mesh, dest: matching world points} or {pivot: one or two world points}")
+    region_done: BoolProperty(options={'HIDDEN', 'SKIP_SAVE'})        # Match Region: the faces are picked
 
     @classmethod
     def poll(cls, context):
@@ -227,6 +234,9 @@ class SURFCORE_OT_mesh_positioning(bpy.types.Operator):
             sub = row.row()
             sub.enabled = getattr(self, a)
             sub.prop(self, b, text="")
+        col.prop(self, "show_map")
+        if self.show_map:
+            col.prop(self, "map_region")
 
     def execute(self, context):
         from mathutils import Matrix
@@ -236,8 +246,11 @@ class SURFCORE_OT_mesh_positioning(bpy.types.Operator):
             self.report({'INFO'}, "Mesh Positioning: pick the scanned mesh, then the destination meshes or surfaces")
             return {'CANCELLED'}
         pts = json.loads(self.points) if self.points else {}
-        if self.method == "POINTS" and not pts and context.window is not None and not bpy.app.background:
-            bpy.ops.surfcore.mesh_position_points('INVOKE_DEFAULT', scan=src.name, dests=json.dumps([o.name for o in dests]))
+        if self.method == "POINTS" and not pts and start_in_view(
+                bpy.ops.surfcore.mesh_position_points, scan=src.name, dests=json.dumps([o.name for o in dests])):
+            return {'FINISHED'}
+        if self.method == "REGION" and not pts and not self.region_done and start_in_view(
+                bpy.ops.surfcore.mesh_position_region, scan=src.name, dests=json.dumps([o.name for o in dests])):
             return {'FINISHED'}
         pivot = pts.get("pivot") or None
         mode = "ROTATE" if pivot else self.transform_mode             # Alias sets Rotate Only with a pivot
@@ -262,6 +275,9 @@ class SURFCORE_OT_mesh_positioning(bpy.types.Operator):
             return {'CANCELLED'}
         src.matrix_world = M @ src.matrix_world
         context.view_layer.update()
+        if self.show_map:
+            from . import devmap
+            devmap.show(context.scene, [src.name], [o.name for o in dests], self.map_region)
         far = mean > 1.5 * a and not pts.get("mesh")
         self.report({'WARNING' if far else 'INFO'}, f"Mesh Positioning: {src.name}: " + (
             "no match found from here, set it roughly first (Position by: Points). " if far else "") + f"Deviation Average {a * k:.4f} -> {mean * k:.4f} mm, Standard "
@@ -352,7 +368,7 @@ class SURFCORE_OT_mesh_position_points(_Step, bpy.types.Operator):
         if self.stage != "dest":
             h = self.hit(context, mouse)
             return None if h is None else list(h[1])
-        from bpy_extras import view3d_utils
+        from . import viewmath as view3d_utils
         rv = self.area.spaces.active.region_3d
         tree = target_tree([o for o in (bpy.data.objects.get(n) for n in json.loads(self.dests)) if o is not None])
         loc = tree.ray_cast(view3d_utils.region_2d_to_origin_3d(self.region, rv, mouse),
@@ -361,7 +377,7 @@ class SURFCORE_OT_mesh_position_points(_Step, bpy.types.Operator):
 
     def draw_2d(self, sh):
         import blf
-        from bpy_extras import view3d_utils
+        from . import viewmath as view3d_utils
         from gpu_extras.batch import batch_for_shader
         scale = bpy.context.preferences.system.ui_scale
         rv = self.area.spaces.active.region_3d
@@ -382,4 +398,32 @@ class SURFCORE_OT_mesh_position_points(_Step, bpy.types.Operator):
                 blf.draw(0, str(i + 1))
 
 
-CLASSES = (SURFCORE_OT_mesh_positioning, SURFCORE_OT_mesh_position_points)
+class SURFCORE_OT_mesh_position_region(_RegionStep, bpy.types.Operator):
+    """Mesh Positioning, Match Region: pick the regions of the scan that have a counterpart on the destinations, then Go"""
+    bl_idname = "surfcore.mesh_position_region"
+    bl_label = "Mesh Positioning"
+    bl_options = {'INTERNAL'}
+    TITLE, GO, MODES = "Mesh Positioning", ("Go",), ("LASSO", "BRUSH", "ANGLE")
+    scan: StringProperty()
+    dests: StringProperty()
+
+    def invoke(self, context, event):
+        return self.begin(context)
+
+    def take(self, context, ob):
+        _RegionStep.take(self, context, bpy.data.objects[self.scan])
+
+    def go(self, context, name):
+        src = bpy.data.objects[self.mesh]
+        faces = self.r.faces()
+        obs = [o for o in (bpy.data.objects.get(n) for n in json.loads(self.dests)) if o is not None]
+        self.end(context)
+        store(src, faces if faces.any() else np.ones(len(faces), bool))        # nothing picked: the whole mesh, as Alias
+        from .prompts import _repick
+        _repick(context, [src] + obs)
+        bpy.ops.surfcore.mesh_positioning('EXEC_DEFAULT', method='REGION', region_done=True)
+        bpy.ops.ed.undo_push(message="Mesh Positioning")
+        return {'FINISHED'}
+
+
+CLASSES = (SURFCORE_OT_mesh_positioning, SURFCORE_OT_mesh_position_points, SURFCORE_OT_mesh_position_region)

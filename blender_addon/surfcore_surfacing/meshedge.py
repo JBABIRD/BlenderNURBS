@@ -1,17 +1,18 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Along a curve on a mesh: Mesh Extract Theoretical Intersection, Mesh Edge Reconstruct and Mesh Collar (Alias 2027's help
-pages and option windows; the results themselves are not compared with Alias yet).
+"""Along a curve on a mesh: Mesh Extract Theoretical Intersection, Mesh Edge Reconstruct and Mesh Collar, after Alias 2027.1
+(alias_check/MESH_TOOLS_2027.md, "Second part").
 
 A rounded edge of a scan: a tube round the guide curve (its radius the "distance" in the windows) holds the rounding; in every
 section across the guide a line is fitted to the mesh on either side just outside the tube, over Sampling factor x distance.
 The two lines cross at the theoretical edge, the mesh's point nearest to it is on the feature curve, and where the tube meets
-the mesh run the tangent lines. Mesh Edge Reconstruct spans a surface from the theoretical edge to either tangent line and takes
-the mesh between them out."""
+the mesh run the tangent lines. Mesh Edge Reconstruct spans a surface from the guide curve (as Alias; or from the theoretical
+edge) to either tangent line and takes the mesh between them out."""
+import json
 import math
 
 import bpy
 import numpy as np
-from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty
+from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty, StringProperty
 
 from . import meshcore as mc
 
@@ -20,6 +21,8 @@ from . import meshcore as mc
 
 def polyline(crv, n=32):
     from . import sc
+    if crv[0] == 1:                                       # (through a border's hundreds of points: its CVs say it all)
+        return np.asarray(crv[2], float)
     return np.asarray(sc.curve_polyline(crv, n), float)
 
 
@@ -198,20 +201,42 @@ class Station:
     __slots__ = ("X", "F", "C", "D", "path", "P", "T", "s", "r")
 
 
-def stations(V, T, guide, step, radius, factor, samples=20, surfaces=()):
-    """Sections across the guide (a polyline) every `step`. radius: a number, or (at the start, at the end). Returns a list
-    with None where no edge was found."""
+STEPS = 32                                                # Alias' sections along a guide: 32 equal steps
+
+
+def halvings(line, tol):
+    """1, 2, 4 .. equal steps of a polyline's length: the fewest whose chords stay within tol of it. Alias' Edge Reconstruct: 32 on
+    60 degrees of a radius of 100 mm, 16 on 30, 1 on a straight guide: a tolerance between 0.0134 and 0.0535 mm."""
+    d = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(line, axis=0), axis=1))])
+    n = 1
+    while n < 1024:
+        P = even(line, n + 1)[0]
+        q = np.minimum((d / max(d[-1], 1e-300) * n).astype(int), n - 1)
+        e = P[q + 1] - P[q]
+        f = np.clip(((line - P[q]) * e).sum(axis=1) / np.maximum((e * e).sum(axis=1), 1e-300), 0.0, 1.0)
+        if float(np.linalg.norm(P[q] + f[:, None] * e - line, axis=1).max()) <= tol:
+            break
+        n *= 2
+    return n
+
+
+def stations(V, T, guide, step, radius, factor, samples=20, surfaces=(), points=None):
+    """Sections across the guide (a polyline) every `step` (0: in 32 equal steps of its length), or at the given points of it.
+    radius: a number, or (at the start, at the end). Returns a list with None where no edge was found."""
     lo, hi = (radius, radius) if np.isscalar(radius) else radius
     length = float(np.linalg.norm(np.diff(guide, axis=0), axis=1).sum())
     if length <= 0.0:
         raise ValueError("the guide curve has no length")
-    n = int(min(2000, max(5, round(length / step) + 1)))
-    P, _ = even(guide, n)
+    n = int(min(2000, max(5, round(length / step) + 1))) if step > 0.0 else STEPS + 1
+    P = even(guide, n)[0] if points is None else np.asarray(points, float)
+    n = len(P)
+    at = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(P, axis=0), axis=1))])
+    at *= length / max(at[-1], 1e-300)
     closed = np.linalg.norm(P[0] - P[-1]) < 1e-6 * length
     Tn = tangents(P, closed)
     out, before = [], None
     for i, (p, t) in enumerate(zip(P, Tn)):
-        r = lo + (hi - lo) * i / (n - 1)
+        r = lo + (hi - lo) * at[i] / length
         w = r * factor
         lines = slice_lines(V, T, p, t, r + w)
         ranked = sorted(((_nearest_on(L, p), k) for k, L in enumerate(lines) if len(L) > 1), key=lambda x: x[0][0])
@@ -242,7 +267,7 @@ def stations(V, T, guide, step, radius, factor, samples=20, surfaces=()):
             if other < same:
                 x.C, x.D, x.path = x.C[::-1], x.D[::-1], x.path[::-1]
         if x is not None:
-            x.P, x.T, x.s, x.r = p, t, length * i / (n - 1), r
+            x.P, x.T, x.s, x.r = p, t, float(at[i]), r
         before = x or before
         out.append(x)
     return out
@@ -307,6 +332,32 @@ def fit_rows(rows, degree, spans, tol):
     return best
 
 
+# Alias' blend with G2 at one end and G0 at the other, 6 CVs: how far each stands from the G2 end's tangent line, as a share of
+# the G0 end's (blendstage.FREE[2, 0] with the first three on the line); along that line they are a fifth apart
+BEND = np.array([0.0, 0.0, 0.0, 0.2043112, 0.5253672, 1.0])
+
+
+def flank_rows(st, j):
+    """The six CV rows of Mesh Edge Reconstruct's surface on side j, from the tangent line (tangent to the mesh there, G2) to
+    the guide curve: [6] arrays of one point per station."""
+    C, D, P = (np.array([v(x) for x in st]) for v in (lambda x: x.C[j], lambda x: x.D[j], lambda x: x.P))
+    along = ((P - C) * D).sum(axis=1)[:, None] * D
+    off = P - C - along
+    return [C + i / 5.0 * along + BEND[i] * off for i in range(6)]
+
+
+def through(rows):
+    """Cubics through rows of points, knots 0, 1, 2 .., no curvature at the ends: (knots, 3, CVs per row, 0)."""
+    from .curveedit import basis_matrix
+    n = len(rows[0])
+    k = [0.0] * 4 + [float(i) for i in range(1, n - 1)] + [float(n - 1)] * 4
+    A = np.zeros((n + 2, n + 2))
+    A[1:-1] = np.asarray(basis_matrix(k, 3, np.arange(n, dtype=float)))
+    A[0, :3] = A[-1, :-4:-1] = (1.0, -1.5, 0.5)           # the second derivative, the first spans being one long
+    out = np.linalg.solve(A, np.concatenate([np.zeros((1, 3 * len(rows))), np.hstack(rows), np.zeros((1, 3 * len(rows)))]))
+    return k, 3, [out[:, 3 * i:3 * i + 3] for i in range(len(rows))], 0.0
+
+
 def curve_of(P, degree=1, spans=0, tol=0.0):
     """(CurveT, its largest distance from the points): degree 1 through them all, or fitted."""
     if degree == 1:
@@ -335,20 +386,58 @@ def _inputs(op, context, surfaces=False):
     return curves, ms, [o for o in sel if is_surface(o) and not o.get("sc_display")] if surfaces else []
 
 
-def _find(op, g, ms, surfaces=()):
-    """The stations along guide object g that show an edge, with a note; ValueError when there are too few."""
+def _find(op, g, ms, surfaces=(), by_parameter=False, line=None, least=1):
+    """(The stations along guide object g, or along the polyline `line`, that show an edge, how many were looked at); ValueError
+    when there are too few. Without a Section distance as Alias: by_parameter 32 equal steps of the curve's parameter, else as many of
+    its length as the guide's bend asks for (halvings), `least` or more."""
+    from . import sc
     from .surftools import curve_world
-    line = polyline(curve_world(g))
+    points, crv = None, None
+    if line is None:
+        crv = curve_world(g)
+        line = polyline(crv)
+    if by_parameter and op.cross_curve_distance <= 0.0:
+        a, b = crv[1][crv[0]], crv[1][-crv[0] - 1]
+        points = [sc.curve_eval(crv, a + (b - a) * i / STEPS, 0)[0] for i in range(STEPS + 1)]
+    elif op.cross_curve_distance <= 0.0 and crv is not None:
+        from .units import mm_per_unit
+        fine = polyline(crv, 256)
+        points = even(fine, max(least, halvings(fine, 0.025 / mm_per_unit(bpy.context.scene))) + 1)[0]
     r = (op.radius, op.end_radius if op.variable else op.radius)
     V, T = gather(ms, line, 1.5 * max(r) * (1.0 + op.sampling_factor))
     if not len(T):
         raise ValueError("the guide curve is not near the mesh")
-    st = stations(V, T, line, op.cross_curve_distance, r, op.sampling_factor, op.samples, surfaces)
+    st = stations(V, T, line, op.cross_curve_distance, r, op.sampling_factor, op.samples, surfaces, points)
     good = [x for x in st if x is not None]
-    if len(good) < 3 or len(good) < 0.2 * len(st):
+    if len(good) < min(3, len(st)) or len(good) < 0.2 * len(st):
         raise ValueError(f"an edge was found in {len(good)} of {len(st)} sections: the guide curve must run along the rounded "
                          f"edge, and {op.DISTANCE} reach over the rounding to the flat mesh beyond it")
     return good, len(st)
+
+
+def feature_guide(V, T, clicks, radius, factor, samples=20):
+    """A guide from a few points clicked along a rounded edge, as a polyline: the points joined, pulled onto the mesh, then moved
+    in every section onto the middle of the rounding (the mesh's point nearest to the theoretical edge) until it stays."""
+    from mathutils.bvhtree import BVHTree
+    tree = BVHTree.FromPolygons(V.tolist(), T.tolist())
+    P = even(np.asarray(clicks, float), STEPS + 1)[0]
+    for _ in range(3):
+        P = even(np.array([tree.find_nearest(p.tolist())[0] for p in P], float), STEPS + 1)[0]
+    least = None
+    for _ in range(12):
+        st = stations(V, T, P, 0.0, radius, factor, samples, (), P)
+        good = [i for i, x in enumerate(st) if x is not None]
+        if len(good) < 3:
+            raise ValueError("no rounded edge was found along the points: the distance must reach over the rounding to the flat mesh "
+                             "beyond it")
+        Q = np.column_stack([P[:, a] + np.interp(np.arange(len(P)), good, [st[i].F[a] - P[i, a] for i in good]) for a in range(3)])
+        most = float(np.linalg.norm(Q - P, axis=1).max())
+        if least is not None and most >= least:           # it no longer comes closer: the mesh's facets
+            break
+        P, least = even(Q, STEPS + 1)[0], most
+        if most < 1e-5 * radius:
+            break
+    return P
 
 
 def _draw_radius(op, lay):        # (a function: the options window draws with a stand-in for the operator)
@@ -368,13 +457,15 @@ class _EdgeTool:
 
 
 class SURFCORE_OT_mesh_theoretical(_EdgeTool, bpy.types.Operator):
-    """Mesh Extract Theoretical Intersection: the sharp edge a rounded edge of a mesh (a scan) stands for, from a
-    guide curve along it; also the feature curve (on the mesh, along the rounding)"""
+    """Mesh Extract Theoretical Intersection: the sharp edge a rounded edge of a mesh (a scan) stands for, from points clicked
+    along it or a guide curve; with points also the feature curve (on the mesh, along the rounding)"""
     bl_idname = "surfcore.mesh_theoretical"
     bl_label = "Mesh Extract Theoretical Intersection"
     DISTANCE = "Tangent line distance"
     create_theoretical: BoolProperty(name="Theoretical Intersection Curve", default=True)
-    create_feature: BoolProperty(name="Feature Curve Approximation", default=True)
+    create_feature: BoolProperty(name="Feature Curve Approximation", default=True,
+                                 description="With points clicked along the edge: also the line on the mesh along the rounding, as "
+                                             "a curve (with a guide curve Alias makes the theoretical one only)")
     create_tangent: BoolProperty(name="Tangent Lines", default=False,
                                  description="Also the two lines where the tube meets the mesh, as curves (Alias only draws them)")
     radius: FloatProperty(name="Tangent line distance", default=0.02, min=1e-7, unit='LENGTH', precision=4,
@@ -385,11 +476,13 @@ class SURFCORE_OT_mesh_theoretical(_EdgeTool, bpy.types.Operator):
     sampling_factor: FloatProperty(name="Sampling factor over tangent line", default=0.1, min=0.001, max=100.0,
                                    description="Outside the tube the mesh counts up to this x the distance (Alias: 0.1)")
     samples: IntProperty(name="Samples", default=20, min=3, max=1000, options={'HIDDEN'})
-    cross_curve_distance: FloatProperty(name="Section distance", default=0.005, min=1e-7, unit='LENGTH', precision=4,
-                                        description="A section, and a curve point, every this far along the guide")
+    cross_curve_distance: FloatProperty(name="Section distance", default=0.0, min=0.0, unit='LENGTH', precision=4,
+                                        description="A section, and a curve point, every this far along the guide; 0: at 32 "
+                                                    "equal steps of its parameter, as Alias")
     rebuild: BoolProperty(name="Rebuild", default=False, description="Smooth curves instead of degree 1 (Alias: degree 1)")
     degree: IntProperty(name="Curve Degree", default=5, min=2, max=9, description="Alias: 5")
     spans: IntProperty(name="Spans", default=2, min=0, max=64, description="0: the fewest within 0.01 mm (Alias: 2)")
+    points: StringProperty(options={'HIDDEN', 'SKIP_SAVE'}, description="World points (JSON) clicked along the rounded edge")
 
     def draw(self, context):
         lay = self.layout
@@ -405,22 +498,44 @@ class SURFCORE_OT_mesh_theoretical(_EdgeTool, bpy.types.Operator):
     def execute(self, context):
         from .curveedit import new_curve
         from .meshtools import _select_made
+        from .curves import is_sc_curve
+        from .meshtools import _meshes
         from .units import mm_per_unit
-        got = _inputs(self, context)
-        if got is None:
-            return {'CANCELLED'}
-        curves, ms, _s = got
+        ms = [m for m in _meshes(context) if len(m.data.polygons)]
+        curves = [o for o in context.selected_objects if is_sc_curve(o)]
+        if ms and not curves and not self.points:         # Alias' way: points clicked along the edge, or a curve
+            from . import meshselect
+            o = {n: getattr(self, n) for n in ("create_theoretical", "create_feature", "create_tangent", "radius", "variable", "end_radius",
+                                               "sampling_factor", "samples", "cross_curve_distance", "rebuild", "degree", "spans")}
+            if meshselect.start_in_view(bpy.ops.surfcore.mesh_feature_click, options=json.dumps(o)):
+                return {'FINISHED'}
+        if self.points and ms:
+            curves = [ms[0]]
+        else:
+            got = _inputs(self, context)
+            if got is None:
+                return {'CANCELLED'}
+            curves, ms, _s = got
         k = mm_per_unit(context.scene)
         made, notes = [], []
         for g in curves:
             try:
-                st, n = _find(self, g, ms)
+                if self.points:
+                    P, r = np.array(json.loads(self.points), float).reshape(-1, 3), max(self.radius, self.end_radius if self.variable else 0.0)
+                    if len(P) < 2:
+                        raise ValueError("two points at least along the edge")
+                    V, T = gather(ms, P, 1.5 * r * (1.0 + self.sampling_factor) + 0.25 * float(np.linalg.norm(np.diff(P, axis=0), axis=1).max()))
+                    if not len(T):
+                        raise ValueError("the points are not near the mesh")
+                    st, n = _find(self, g, ms, line=feature_guide(V, T, P, self.radius, self.sampling_factor, self.samples))
+                else:
+                    st, n = _find(self, g, ms, by_parameter=True)
             except ValueError as e:
                 self.report({'WARNING'}, f"{self.bl_label}: {g.name}: {e}")
                 continue
             worst = 0.0
             for on, name, P in ((self.create_theoretical, " theoretical", [x.X for x in st]),
-                                (self.create_feature, " feature", [x.F for x in st]),
+                                (self.create_feature and self.points, " feature", [x.F for x in st]),
                                 (self.create_tangent, " tangent A", [x.C[0] for x in st]),
                                 (self.create_tangent, " tangent B", [x.C[1] for x in st])):
                 if on:
@@ -436,26 +551,30 @@ class SURFCORE_OT_mesh_theoretical(_EdgeTool, bpy.types.Operator):
 
 
 class SURFCORE_OT_mesh_edge_reconstruct(_EdgeTool, bpy.types.Operator):
-    """Mesh Edge Reconstruct: rebuild a rounded edge of a mesh (a scan) sharp, as two surfaces that meet at the theoretical
-    intersection, in place of the mesh there (pick a curve along the edge and the mesh; two meshes, or a mesh and surfaces,
-    whose borders meet there)"""
+    """Mesh Edge Reconstruct: rebuild a rounded edge of a mesh (a scan) as two surfaces that meet in the curve picked along it
+    (Alias) or at the theoretical intersection, in place of the mesh there (pick a curve along the edge and the mesh; two meshes,
+    or a mesh and surfaces, whose borders meet there)"""
     bl_idname = "surfcore.mesh_edge_reconstruct"
     bl_label = "Mesh Edge Reconstruct"
     DISTANCE = "Surface edge distance"
     radius: FloatProperty(name="Surface edge distance", default=0.01, min=1e-7, unit='LENGTH', precision=4,
-                          description="Radius of the tube round the curve: the surfaces reach from the sharp edge to it "
+                          description="Radius of the tube round the curve: the surfaces reach from the edge to it "
                                       "(Alias: 10 mm)")
     variable: BoolProperty(name="Variable", default=False, description="Another distance at the curve's end")
     end_radius: FloatProperty(name="Distance at the end", default=0.01, min=1e-7, unit='LENGTH', precision=4)
     sampling_factor: FloatProperty(name="Sampling factor", default=0.5, min=0.001, max=100.0,
                                    description="Outside the tube the mesh counts up to this x the distance (Alias: 0.5)")
     samples: IntProperty(name="Samples", default=20, min=3, max=1000, options={'HIDDEN'})
-    cross_curve_distance: FloatProperty(name="Section distance", default=0.005, min=1e-7, unit='LENGTH', precision=4,
-                                        description="Sections every this far along the curve (Alias: 5 mm)")
-    rebuild: BoolProperty(name="Rebuild", default=True, description="Exactly Spans spans along (Alias: on); off: the fewest "
-                                                                   "within 0.01 mm")
-    degree: IntProperty(name="Curve Degree", default=5, min=1, max=9, description="Along the edge (Alias: 5)")
-    spans: IntProperty(name="Spans", default=2, min=1, max=64, description="Alias: 2")
+    meet: EnumProperty(name="Edge", default="GUIDE", items=[
+        ("GUIDE", "Picked curve", "The surfaces meet in the picked curve and bend to the mesh's slope at their far edges (Alias)"),
+        ("SHARP", "Theoretical Intersection", "The surfaces carry the mesh's slope on to the sharp edge; ruled across")])
+    cross_curve_distance: FloatProperty(name="Section distance", default=0.0, min=0.0, unit='LENGTH', precision=4,
+                                        description="Sections every this far along the curve; 0: 1, 2, 4, 8 .. equal steps "
+                                                    "until they follow it, as Alias")
+    rebuild: BoolProperty(name="Rebuild", default=False, description="Along the edge this degree and spans; off: degree 3 through "
+                                                                    "every section (Alias)")
+    degree: IntProperty(name="Curve Degree", default=5, min=1, max=9, description="Along the edge")
+    spans: IntProperty(name="Spans", default=2, min=0, max=64, description="0: the fewest within 0.01 mm")
     remove_mesh: BoolProperty(name="Remove the mesh below", default=True,
                               description="Cut the mesh along the surfaces and take the part under them out (Alias does)")
     create_fillet: BoolProperty(name="Create Fillet", default=False, description="Round the sharp edge (Alias: off)")
@@ -475,15 +594,16 @@ class SURFCORE_OT_mesh_edge_reconstruct(_EdgeTool, bpy.types.Operator):
             lay.prop(self, "fillet_type")
             lay.prop(self, "fillet_radius" if self.fillet_type == "RADIUS" else "fillet_chord")
         lay.separator()
+        lay.prop(self, "meet")
         lay.prop(self, "cross_curve_distance")
         lay.prop(self, "rebuild")
-        lay.prop(self, "degree")
         if self.rebuild:
+            lay.prop(self, "degree")
             lay.prop(self, "spans")
         lay.prop(self, "remove_mesh")
 
     def execute(self, context):
-        from . import create_cage, rebuild_display
+        from . import create_cage, rebuild_display, visual
         from .diagnose import face_of
         from .meshtools import _select_made
         from .surftools import curve_world
@@ -498,27 +618,39 @@ class SURFCORE_OT_mesh_edge_reconstruct(_EdgeTool, bpy.types.Operator):
         for g in curves:
             try:
                 st, n = _find(self, g, ms, faces)
-                if len(st) < self.degree + 2:
+                whole = st if len(st) > STEPS or not self.remove_mesh else _find(self, g, ms, faces, least=STEPS)[0]  # (for the cut)
+                if self.rebuild and len(st) < self.degree + 2:
                     raise ValueError(f"only {len(st)} sections for degree {self.degree}: a shorter Section distance")
             except ValueError as e:
                 self.report({'WARNING'}, f"{self.bl_label}: {g.name}: {e}")
                 continue
             sides = len(st[0].C)
-            rows = [np.array([x.X for x in st])] + [np.array([x.C[j] for x in st]) for j in range(sides)]
-            kn, deg, C, worst = fit_rows(rows, self.degree, self.spans if self.rebuild else 0, 0.01 / k)
-            new = []
+            def along(rows):
+                return fit_rows(rows, self.degree, self.spans, 0.01 / k) if self.rebuild else through(rows)
+            new, worst = [], 0.0
             for j in range(sides):
-                A, B = C[0], C[j + 1]
-                if not self._faces_out(ms, st, A, B, j):
-                    A, B = A[::-1], B[::-1]
-                S = (deg, 1, kn, [0.0, 0.0, 1.0, 1.0], len(A), 2,
-                     [tuple(map(float, q)) for a, b in zip(A, B) for q in (a, b)], [1.0] * (2 * len(A)))
+                if sides == 2 and self.meet == "GUIDE":
+                    kn, deg, C, e = along(flank_rows(st, j))
+                    back = not self._faces_out(ms, st, C[-1], C[0], j)     # (u across from the mesh, v along, as Alias)
+                    S = (5, deg, [0.0] * 6 + [1.0] * 6, kn, 6, len(C[0]), [tuple(map(float, q)) for row in C for q in row],
+                         [1.0] * (6 * len(C[0])))
+                else:
+                    back = False
+                    kn, deg, (A, B), e = along([np.array([x.X for x in st]), np.array([x.C[j] for x in st])])
+                    if not self._faces_out(ms, st, A, B, j):
+                        A, B = A[::-1], B[::-1]
+                        kn = [kn[0] + kn[-1] - x for x in reversed(kn)]
+                    S = (deg, 1, kn, [0.0, 0.0, 1.0, 1.0], len(A), 2,
+                         [tuple(map(float, q)) for a, b in zip(A, B) for q in (a, b)], [1.0] * (2 * len(A)))
+                worst = max(worst, e)
                 ob = create_cage(f"{g.name} edge {'AB'[j]}" if sides == 2 else f"{g.name} edge", S, g.users_collection)
+                if back:
+                    visual.set_opposite(ob, True)        # (it is shown from the mesh's outer side)
                 rebuild_display(ob)
                 new.append(ob)
-            note = f"{g.name}: {len(st)} of {n} sections, fit {worst * k:.4f} mm"
+            note = f"{g.name}: {len(st)} of {n} sections" + (f", fit {worst * k:.4f} mm" if self.rebuild else "")
             if self.remove_mesh:
-                ms, why = take_out(ms, st, polyline(curve_world(g)))
+                ms, why = take_out(ms, whole, polyline(curve_world(g)))
                 note += f", {why}" if why else ""
                 warn |= bool(why)
             made += new
@@ -659,7 +791,7 @@ def take_out(ms, st, line):
     # only the parts the sections ran over: another wall may pass through the tube
     k = np.flatnonzero(inside)
     part = mc.components(T[k])
-    hit = np.unique(part[nearest_triangles(V, T[k], [x.path[0][0] for x in st])])
+    hit = np.unique(part[nearest_triangles(V, T[k], [0.5 * (p[0] + p[1]) for x in st for p in x.path if len(p) > 1])])
     gone = np.zeros(len(T), bool)
     gone[k[np.isin(part, hit)]] = True
     if gone.all():
@@ -677,7 +809,8 @@ def take_out(ms, st, line):
 def collar(crv, meshes, width, segments=0, per_segment=1, periodic=False, reverse=False, degree=(5, 3), tol=0.0):
     """Alias' Mesh Collar: a surface on the mesh along a border or a curve on it, `width` wide: degree 5 along, 3 across with
     one span. From a border it runs into the mesh, along another curve to the side on the curve's left (seen against the
-    mesh's normals), with `reverse` to the other. segments 0: as few as keep the edge within tol of the curve. Returns
+    mesh's normals), with `reverse` to the other. segments 0: as few as keep the edge within tol of the curve, or as near as
+    more of them would (a degree 1 curve over the mesh's edges has corners no surface follows). Returns
     (surface, (least, greatest distance from the mesh), 'border' or 'curve', segments)."""
     from mathutils import Vector
     from mathutils.bvhtree import BVHTree
@@ -694,6 +827,8 @@ def collar(crv, meshes, width, segments=0, per_segment=1, periodic=False, revers
     if length <= 0.0:
         raise ValueError("the curve has no length")
     closed = np.linalg.norm(P[0] - P[-1]) < 1e-6 * length
+    if closed and segments == 1:
+        segments = 0                                      # (one span cannot go round)
     Tn = tangents(P, closed)
     X0, N0 = [], []
     for p in P:
@@ -745,7 +880,7 @@ def collar(crv, meshes, width, segments=0, per_segment=1, periodic=False, revers
     kv = [0.0] * (pv + 1) + [1.0] * (pv + 1)
     Bv = np.asarray(basis_matrix(kv, pv, vs))
     us = np.linspace(0.0, 1.0, n)
-    best = None
+    tried = []                                            # (error, result) for 1, 2, 3 .. segments
     for seg in [segments] if segments > 0 else range(1, 33):
         su = seg * per_segment
         if periodic and closed:
@@ -774,25 +909,30 @@ def collar(crv, meshes, width, segments=0, per_segment=1, periodic=False, revers
         E = np.array(sc.surface_eval(S, uv)[0])
         d = np.array([tree.find_nearest(Vector(q))[3] for q in E])
         edge = float(max(_nearest_on(line, q)[0] for q in E[::5]))
-        if best is None or max(edge, float(d.max())) < best[0]:
-            best = (max(edge, float(d.max())), S, (float(d.min()), float(d.max())), "border" if border else "curve", seg)
-        if max(edge, float(d.max())) <= tol or su + pu + 1 >= n // 2:
+        tried.append((max(edge, float(d.max())), (S, (float(d.min()), float(d.max())), "border" if border else "curve", seg)))
+        if tried[-1][0] <= tol or su + pu + 1 >= n // 2 or len(tried) > 4 and tried[-1][0] > 0.8 * tried[-5][0]:
             break
-    return best[1:]
+    least = min(e for e, _r in tried)
+    return next(r for e, r in tried if e <= max(tol, 1.25 * least))
 
 
 def collar_spec_build(spec, curves, meshes):
     """The surface and note of a history spec (tool MESHCOLLAR with "rule": "ALIAS2027")."""
     from .units import mm_per_unit
     k = mm_per_unit(bpy.context.scene)
-    S, (lo, hi), kind, seg = collar(curves[0], meshes, spec["width"], spec.get("segments", 0), spec.get("spans", 1),
+    if "path" in spec:                                    # between two points clicked on a border or a curve: in the mesh's own space
+        crv = curve_of(mc.world(meshes[0], np.array(spec["path"], float)))[0]
+    else:
+        crv = curves[0]
+    S, (lo, hi), kind, seg = collar(crv, meshes, spec["width"], spec.get("segments", 0), spec.get("spans", 1),
                                     spec.get("periodic", False), spec.get("reverse", False), tol=0.01 / k)
     return S, f"Mesh Collar ({kind}, {seg} segment(s)): {lo * k:.4f} to {hi * k:.4f} mm from the mesh"
 
 
 class SURFCORE_OT_mesh_collar(bpy.types.Operator):
-    """Mesh Collar: a NURBS collar fitted to the mesh along a border or a curve on the mesh (pick the curves and the
-    meshes); it carries the mesh's tangent along the curve, to build further surfaces from"""
+    """Mesh Collar: a NURBS collar fitted to the mesh along a border or a curve on the mesh (pick the mesh, then click two
+    points on one of them; or pick whole curves and the mesh); it carries the mesh's tangent along the curve, to build further
+    surfaces from"""
     bl_idname = "surfcore.mesh_collar"
     bl_label = "Mesh Collar"
     bl_options = {'REGISTER', 'UNDO'}
@@ -800,9 +940,10 @@ class SURFCORE_OT_mesh_collar(bpy.types.Operator):
     width: FloatProperty(name="Width", default=0.025, min=1e-7, unit='LENGTH', precision=4,
                          description="The collar's width across the curve (Alias: 25 mm)")
     spans: IntProperty(name="Spans Per Segment", default=1, min=1, max=50, description="Spans along each segment (Alias: 1)")
-    segments: IntProperty(name="Segments", default=0, min=0, max=100,
+    segments: IntProperty(name="Segments", default=1, min=0, max=100,
                           description="Parts of equal length along the curve (Alias: one between every two points clicked on "
-                                      "it); 0: as few as keep the collar within 0.01 mm of the mesh and the curve")
+                                      "it); 0, and 1 on a closed curve: as few as keep the collar within 0.01 mm of the mesh "
+                                      "and the curve")
     periodic: BoolProperty(name="Periodic", default=False,
                            description="Alias' Periodic (off): a closed curve gives a periodic collar, smooth across "
                                        "its seam (off: open with the seam's edges meeting)")
@@ -813,6 +954,14 @@ class SURFCORE_OT_mesh_collar(bpy.types.Operator):
     auto_update: BoolProperty(name="Auto Update", default=True,
                               description="Alias' Auto Update (on): with history the collar is fitted again when its "
                                           "mesh changes (moved, or edited: on leaving Edit Mode)")
+
+    show_deviation: BoolProperty(name="Show Surface Deviation", default=False,
+                                 description="Locators where the collar is nearest to and farthest from the mesh")
+    show_map: BoolProperty(name="Show Deviation Map", default=False,
+                           description="Colours: the collar's distance from the mesh (Deviation Map with "
+                                       "Auto Ramp; its settings are at the top of the sidebar)")
+    points: StringProperty(options={'HIDDEN', 'SKIP_SAVE'},
+                           description="World points (JSON) along a border or a curve on the mesh: the collar runs along them")
 
     @classmethod
     def poll(cls, context):
@@ -825,25 +974,43 @@ class SURFCORE_OT_mesh_collar(bpy.types.Operator):
         from . import REPORT_KEY
         curves = [o for o in context.selected_objects if is_sc_curve(o)]
         meshes = _meshes(context)
-        if not curves or not meshes:
-            self.report({'INFO'}, "Mesh Collar: pick the curves on the mesh (or Mesh Boundaries' curves) and the mesh")
+        if meshes and not curves and not self.points:     # Alias' way: two clicks on a border or a curve
+            from . import meshselect
+            o = {n: getattr(self, n) for n in ("width", "spans", "segments", "periodic", "reverse", "create_history", "auto_update",
+                                               "show_deviation", "show_map")}
+            if meshselect.start_in_view(bpy.ops.surfcore.mesh_collar_click, options=json.dumps(o)):
+                return {'FINISHED'}
+        if not meshes or not curves and not self.points:
+            self.report({'INFO'}, "Mesh Collar: pick the mesh and click two points on its border or on a curve on it, or pick the "
+                                  "curves on the mesh and the mesh")
             return {'CANCELLED'}
         made = []
-        for c in curves:
-            spec = {"tool": "MESHCOLLAR", "rule": "ALIAS2027", "curves": [c.name], "surfaces": [],
+        for c in [None] if self.points else curves:
+            spec = {"tool": "MESHCOLLAR", "rule": "ALIAS2027", "curves": [c.name] if c else [], "surfaces": [],
+                    **({} if c else {"path": mc.to_local(meshes[0], np.array(json.loads(self.points), float)).tolist()}),
                     "meshes": [m.name for m in meshes], "width": self.width, "spans": self.spans, "segments": self.segments,
                     **({"periodic": True} if self.periodic else {}), **({"reverse": True} if self.reverse else {}),
                     **({} if self.auto_update else {"auto_update": False})}
             try:
-                ob = make_or_update(None, spec, c.name + " collar", c.users_collection)
+                at = c or meshes[0]
+                ob = make_or_update(None, spec, at.name + " collar", at.users_collection)
             except ValueError as e:
-                self.report({'WARNING'}, f"Mesh Collar: {c.name}: {e}")
+                self.report({'WARNING'}, f"Mesh Collar: {at.name}: {e}")
                 continue
             if not self.create_history:
                 del ob[BUILD_KEY]
             made.append(ob)
         if not made:
             return {'CANCELLED'}
+        if self.show_deviation:
+            from .diagnose import make_deviation
+            for o in made:
+                make_deviation(context, f"{o.name}_deviation", {
+                    "tool": "SM", "inputs": [o.name, *(m.name for m in meshes)],
+                    "opts": {"min": True, "max": True, "mean": False, "comb": False}})
+        if self.show_map:
+            from . import devmap
+            devmap.show(context.scene, [o.name for o in made], [m.name for m in meshes])
         _select_made(context, made)
         self.report({'INFO'}, "; ".join(str(o.get(REPORT_KEY, o.name)) for o in made))
         return {'FINISHED'}

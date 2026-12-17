@@ -16,7 +16,7 @@ import json
 import bpy
 import numpy as np
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, FloatVectorProperty, IntProperty
-from bpy_extras import view3d_utils
+from . import viewmath as view3d_utils
 
 COS_KEY = "sc_cos"      # curve on surface: {"surface": name, "uv": [[u, v], ...]}
 
@@ -4266,14 +4266,15 @@ class SURFCORE_OT_duplicate_mirror(bpy.types.Operator):
         return {'FINISHED'}
 
 
-def cv_frames(ob, idx):
-    """Unit normal, U and V tangent (object space) of a surface at the Greville points of its CVs `idx`."""
+def cv_frames(ob, idx, nearest=False):
+    """Unit normal, U and V tangent (object space) of a surface at the Greville points of its CVs `idx` (nearest: at the surface points
+    nearest to these CVs)."""
     from . import surf_def, surface_tuple
     d = surf_def(ob)
     s = surface_tuple(ob)
     gu = [sum(d["ku"][i + 1:i + d["du"] + 1]) / d["du"] for i in range(d["nu"])]
     gv = [sum(d["kv"][j + 1:j + d["dv"] + 1]) / d["dv"] for j in range(d["nv"])]
-    uvs = [(gu[i // d["nv"]], gv[i % d["nv"]]) for i in idx]
+    uvs = [(gu[i // d["nv"]], gv[i % d["nv"]]) for i in idx] if not nearest else [_sc().surface_closest(s, tuple(s[6][i]))[:2] for i in idx]
     P, N = _sc().surface_eval(s, uvs)
     P, N = np.array(P, dtype=np.float64), np.array(N, dtype=np.float64)
     T = []

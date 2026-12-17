@@ -2135,7 +2135,7 @@ def _clicked_at(ob):
 def keypoint_params(ob, c):
     """Interior parameters of a curve's keypoints (Alias' Keypoint Curve Toolbox > Break): the points a keypoint
     curve was drawn with that lie on it, else its edit points (interior knots)."""
-    from .keypoints import KEYPOINT_KINDS
+    from .keypoints import KEYPOINT_KINDS, placed_input
     from .curves import INPUT_KEY, curve_def
     sc = _sc()
     deg, knots = c[0], c[1]
@@ -2143,7 +2143,7 @@ def keypoint_params(ob, c):
     eps = 1e-9 * max(k1 - k0, 1.0)
     out = []
     if INPUT_KEY in ob and curve_def(ob).get("kind") in KEYPOINT_KINDS:
-        flat = list(ob[INPUT_KEY])
+        flat = placed_input(ob)
         size = float(np.ptp(np.array(c[2], dtype=np.float64), axis=0).max()) or 1.0
         for k in range(0, len(flat) - 2, 3):
             u, q = sc.curve_closest(c, tuple(flat[k:k + 3]))
@@ -2703,7 +2703,7 @@ class SURFCORE_OT_curve_duplicate(bpy.types.Operator):
         at = _pick_where.get(ob.name)
         region, rv3d = getattr(context, "region", None), getattr(context, "region_data", None)
         if at is not None and region is not None and rv3d is not None and getattr(region, "type", "") == 'WINDOW':
-            from bpy_extras import view3d_utils
+            from . import viewmath as view3d_utils
             from mathutils import Vector
             p = Vector(at)
             q = view3d_utils.location_3d_to_region_2d(region, rv3d, p)

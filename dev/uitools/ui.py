@@ -133,7 +133,7 @@ def type_text(t):
     for ch in t:
         r = u32.VkKeyScanW(ord(ch))
         vk, sh = r & 0xFF, (r >> 8) & 0xFF
-        ms = mods_down("shift" if sh & 1 else "")
+        ms = mods_down("+".join(m for b, m in ((1, "shift"), (2, "ctrl"), (4, "alt")) if sh & b))  # AltGr
         _send(_key(vk))
         time.sleep(0.02)
         _send(_key(vk, True))

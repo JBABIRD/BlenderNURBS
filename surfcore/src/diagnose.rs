@@ -78,7 +78,7 @@ impl<'a> Face<'a> {
 
     fn at(&self, u: f64, v: f64, p: Vec3, on_trim: bool) -> Closest {
         let d = self.surface.derivatives(u, v, 1);
-        let n = d[1][0].cross(d[0][1]).normalized(1e-300).unwrap_or(Vec3::ZERO);
+        let n = self.surface.unit_normal(u, v, d[1][0], d[0][1]);
         Closest { u, v, point: d[0][0], dist: d[0][0].distance(p), normal: n, on_trim }
     }
 
@@ -221,7 +221,7 @@ pub struct MatchSample {
 /// Matching diagnosis: surface a at the (u, v) samples `uvs_a` along an edge (in order) against
 /// face b. The cross direction is a's normal x the edge tangent (a's derivative along the samples' uv direction).
 pub fn edge_match(a: &NurbsSurface, uvs_a: &[(f64, f64)], b: &Face) -> Vec<MatchSample> {
-    let fa: Vec<_> = uvs_a.iter().map(|&(u, v)| a.frame(u, v)).collect();
+    let fa: Vec<_> = uvs_a.iter().map(|&(u, v)| a.frame_in(u, v)).collect();
     let pts: Vec<Vec3> = fa.iter().map(|f| f.point).collect();
     let cb = face_closest_many(b, &pts);
     let n = pts.len();
@@ -238,7 +238,7 @@ pub fn edge_match(a: &NurbsSurface, uvs_a: &[(f64, f64)], b: &Face) -> Vec<Match
                 .unwrap_or(Vec3::ZERO);
             let across = f.normal.cross(t).normalized(1e-300).unwrap_or(Vec3::ZERO);
             let c = cb[i];
-            let fb = b.surface.frame(c.u, c.v);
+            let fb = b.surface.frame_in(c.u, c.v);
             let sgn = if f.normal.dot(fb.normal) < 0.0 { -1.0 } else { 1.0 };
             let ka = f.normal_curvature(across);
             let kb = sgn * fb.normal_curvature(across);

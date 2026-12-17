@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Multi Blend for holes with 2 or more sides: one four-sided degree-4 Bezier patch per corner of the hole (Alias:
+"""Multi Blend for holes with 3 or more sides (2: multiblend_two.py): one four-sided degree-4 Bezier patch per corner of the hole (Alias:
 degree 4), all meeting at a star point in the middle. The patches start as Coons patches between the hole's border and
 straight seams; multiblend_g2.refine then makes them tangent to the surroundings and to each other.
 
@@ -14,6 +14,13 @@ DEG = 4
 N = DEG + 1
 G2_DEG, INNER_DEG = 7, 5         # Alias: Seam Continuity G2; Inner Curvature with G1 seams
 MAX_DEG = 9
+
+
+def plain_degree(n):
+    """The patches' degree with G1 seams (Alias 2027.1: 4 for three and five sides, 5 for four)."""
+    return 5 if n == 4 else DEG
+
+
 CHAIN_ANGLE = 1.0                # Chain Select: edges that run on into each other within this angle are one side
 
 
@@ -220,6 +227,23 @@ def _split_half(sc, crv, first, split="PARAMETER", at=0.5, deg=DEG):
     return P
 
 
+def side_frame(sc, side, p, plane):
+    """At a point p of a side the two directions (columns) its neighbours' tangents are written in: the surrounding
+    surface's own, across the side and along it. plane: the hole's normal (for a free curve)."""
+    at = side.foot(sc, p)
+    if at and side.edge:
+        D = sc.surface_derivs(*at, 1)
+        across, along = (D[1][0], D[0][1]) if side.edge.startswith("U") else (D[0][1], D[1][0])
+        return np.array([across, along], dtype=np.float64).T
+    # several surfaces, a curve on a surface or a free curve: along the side, and square to it in the surface
+    # (a free curve: in the hole's plane)
+    along = np.array(sc.curve_eval(side.curve, sc.curve_closest(side.curve, tuple(map(float, p)))[0], 1)[1])
+    along = along / (np.linalg.norm(along) or 1.0)
+    nrm = np.array(sc.surface_eval(at[0], [at[1:]])[1][0]) if at else plane
+    across = np.cross(nrm, along)
+    return np.array([across / (np.linalg.norm(across) or 1.0), along]).T
+
+
 def star_rule(sc, around, first, second, cut, shape_factor=1.0, cross_variation=False):
     """Alias' automatic star point and seams (measured, alias_check/MULTI_BLEND_2027.md). around: the sides (Side) in
     loop order; first / second: the sides' halves (C_i -> M_i -> C_(i+1)); cut: where M_i lies in side i's parameter
@@ -245,21 +269,7 @@ def star_rule(sc, around, first, second, cut, shape_factor=1.0, cross_variation=
     plane = np.linalg.svd(M - M.mean(axis=0))[2][2]
     for i, side in enumerate(around):
         def frame(p):
-            at = side.foot(sc, p)
-            if at and side.edge:
-                D = sc.surface_derivs(*at, 1)
-                across, along = (D[1][0], D[0][1]) if side.edge.startswith("U") else (D[0][1], D[1][0])
-                return np.array([across, along], dtype=np.float64).T
-            # several surfaces, a curve on a surface or a free curve: along the side, and square to it in the surface
-            # (a free curve: in the hole's plane)
-            along = np.array(sc.curve_eval(side.curve, sc.curve_closest(side.curve, tuple(map(float, p)))[0], 1)[1])
-            along = along / (np.linalg.norm(along) or 1.0)
-            if at:
-                nrm = np.array(sc.surface_eval(at[0], [at[1:]])[1][0])
-            else:
-                nrm = plane
-            across = np.cross(nrm, along)
-            return np.array([across / (np.linalg.norm(across) or 1.0), along]).T
+            return side_frame(sc, side, p, plane)
         j = (i + 1) % n
         back, on = -half_speed[i - 1][1], half_speed[j][0]       # at C_i the side before, at C_(i+1) the next side
         a, b = (np.linalg.lstsq(frame(p), w, rcond=None)[0] for p, w in ((first[i][0], back), (second[i][-1], on)))
@@ -327,8 +337,11 @@ def multi_blend_n(sc, masters, split="PARAMETER", star_height=0.0, star_shift=(0
     from .multiblend_g2 import elevate, refine
     masters = [Side.of(x) for x in masters]
     n = len(masters)
-    if n < 3:
-        raise ValueError("three or more sides are needed")
+    if n == 2:                                          # (the other options are not known for two sides)
+        from .multiblend_two import multi_blend_two
+        return multi_blend_two(sc, masters, tol)
+    if n < 2:
+        raise ValueError("two or more sides are needed")
     order = loop_order([x.curve for x in masters])
     sides, at = [], []
     for j, rev in order:
@@ -336,9 +349,9 @@ def multi_blend_n(sc, masters, split="PARAMETER", star_height=0.0, star_shift=(0
         sides.append(turned(masters[j].curve) if rev else masters[j].curve)
         at.append(1.0 - f if rev else f)
     masters = [masters[j] for j, _rev in order]
-    raised = 0                                          # the degree for sides a Bezier of the usual one cannot follow
+    raised, plain = 0, plain_degree(n)                  # raised: the degree for sides a Bezier of the usual one cannot follow
     if tol:
-        usual = (G2_DEG if n == 3 else G2_DEG - 1) if seam_g2 else INNER_DEG if inner_g2 else DEG
+        usual = (G2_DEG if n == 3 else G2_DEG - 1) if seam_g2 else INNER_DEG if inner_g2 else plain
         for c, f in zip(sides, at):
             t = split_param(sc, c, split, f)
             for half, (x, y) in ((True, (float(c[1][c[0]]), t)), (False, (t, float(c[1][-c[0] - 1])))):
@@ -397,7 +410,7 @@ def multi_blend_n(sc, masters, split="PARAMETER", star_height=0.0, star_shift=(0
     star_moved = abs(star_height) > 0 or any(abs(float(x)) > 0 for x in star_shift)
     Ps = P0
     if star_moved or not (seam_g2 or edge_g2 or inner_g2):          # (G2 from the start shape: nearer to Alias)
-        Ps = refine(sc, P0, around, borders, seam_g2=False, deg=DEG, star=star, ends=(out, into))
+        Ps = refine(sc, P0, around, borders, seam_g2=False, deg=plain, star=star, ends=(out, into))
     if star_moved:
         nrm = star_normal(Ps)
         up = np.zeros(3)                        # the side the surrounding surfaces' normals face
@@ -407,8 +420,8 @@ def multi_blend_n(sc, masters, split="PARAMETER", star_height=0.0, star_shift=(0
                 up += np.array(sc.surface_eval(f[0], [f[1:]])[1][0])
         if float(nrm @ up) < 0:
             nrm = -nrm
-        star = Ps[0][DEG, DEG] + star_height * nrm
-        e1 = np.asarray(M[0], dtype=np.float64) - Ps[0][DEG, DEG]
+        star = Ps[0][-1, -1] + star_height * nrm
+        e1 = np.asarray(M[0], dtype=np.float64) - Ps[0][-1, -1]
         e1 = e1 - nrm * float(e1 @ nrm)
         if star_view is not None and any(abs(float(x)) > 0 for x in star_shift):
             vd = np.asarray(star_view, dtype=np.float64)
@@ -421,14 +434,14 @@ def multi_blend_n(sc, masters, split="PARAMETER", star_height=0.0, star_shift=(0
         elif np.linalg.norm(e1) > 1e-15 and any(abs(float(x)) > 0 for x in star_shift):
             e1 /= np.linalg.norm(e1)
             star = star + float(star_shift[0]) * e1 + float(star_shift[1]) * np.cross(nrm, e1)
-        Ps = refine(sc, Ps, around, borders, seam_g2=False, deg=DEG, star=star, ends=(out, into))
+        Ps = refine(sc, Ps, around, borders, seam_g2=False, deg=plain, star=star, ends=(out, into))
     hold = None
     if seam_g2 and not star_moved:
         hold = [elevate(c[::-1], raised or (G2_DEG if n == 3 else G2_DEG - 1)) for c in seam_curves(sc, masters, star, M, out, into)]
     if seam_g2 or edge_g2 or inner_g2 or raised:
         Ps = refine(sc, Ps, around, borders, seam_g2 or inner_g2, edge_g2, star=star, ends=(out, into),
                     seams=hold, deg=raised or ((G2_DEG if n == 3 else G2_DEG - 1) if seam_g2 else INNER_DEG if inner_g2
-                                              else DEG))
+                                              else plain))
     res = []
     for i in range(n):
         G = Ps[i]

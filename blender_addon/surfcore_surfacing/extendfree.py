@@ -14,7 +14,7 @@ trimmed region is cut at the new edge.
 """
 import bpy
 import numpy as np
-from bpy_extras import view3d_utils
+from . import viewmath as view3d_utils
 from mathutils import Vector
 
 PICK_PX = 30.0

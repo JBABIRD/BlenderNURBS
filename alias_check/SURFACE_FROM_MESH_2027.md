@@ -32,7 +32,10 @@ x 48), both c = 0.002. Each area was selected whole. The CVs are in `dev/smoke_t
 | skewed, Theoretical | 0.36 / 0.04 | 0.002 / 0.09 |
 
 Surfcore lies closer to the mesh; Alias' fit seems to smooth a little. Surfcore puts the corners on the sharpest
-corners. The area is the faces selected in Edit Mode (Alias' selection modes are not built). Not compared: other degrees, areas with holes, Deviation Check.
+corners. The area is the whole mesh, the faces selected in Edit Mode, or (Area: Pick in the view, 2026-12-17) triangles picked by Normal
+Angle, Curvature, Brush or Lasso, then Build; with Auto Update the click builds at once, as measured below. The Curvature mode
+(green where the mesh bends with at least the Minimum Radius Limit, 5 mm) follows the help page; how Alias measures the radius
+is not known, Surfcore takes the curvature tensor of each triangle's vertex normals (radius 50 sphere: within 1 mm). Not compared: other degrees, areas with holes, Deviation Check.
 
 ## Handles, corners, degrees measured in Alias (2026-12-16, evening; numbers in surface_from_mesh_2027.json)
 Mesh: the 120 x 80 rectangle of 2 mm cells. Max angle to normal 90 and one click selects the whole mesh; with Auto Update on that click builds at

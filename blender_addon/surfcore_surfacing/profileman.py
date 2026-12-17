@@ -83,7 +83,7 @@ class Rail:
         cs = [st.curve_world(bpy.data.objects[n]) for n in spec["curves"]]
         n = spec.get("profiles", 1)
         prof, _pj = st._join_chain(sc, cs[:n])
-        self.path, _qj = st._join_chain(sc, cs[n:])
+        self.path, _qj = st._path_chain(sc, cs[n:])
         if prof[3] is not None or self.path[3] is not None:
             raise ValueError("no manipulators on rational curves")
         self.frame = spec.get("frame", "RADIAL")
@@ -127,7 +127,7 @@ class Rail:
 # --------------------------------------------------------------------------- the handles on the screen
 
 def _to_px(region, rv3d, P):
-    from bpy_extras.view3d_utils import location_3d_to_region_2d
+    from .viewmath import location_3d_to_region_2d
     from mathutils import Vector
     out = []
     for p in P:
@@ -138,7 +138,7 @@ def _to_px(region, rv3d, P):
 
 def _px_size(region, rv3d, x):
     """World length of one pixel at x."""
-    from bpy_extras.view3d_utils import region_2d_to_location_3d
+    from .viewmath import region_2d_to_location_3d
     from mathutils import Vector
     a = region_2d_to_location_3d(region, rv3d, (region.width / 2, region.height / 2), Vector(tuple(map(float, x))))
     b = region_2d_to_location_3d(region, rv3d, (region.width / 2 + 10, region.height / 2), Vector(tuple(map(float, x))))

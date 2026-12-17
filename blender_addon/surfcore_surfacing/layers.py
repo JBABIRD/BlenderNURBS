@@ -18,16 +18,20 @@ Commands (Alias' tool clips in quotes):
   Merge Duplicate Layers ("Merges the contents of all duplicate layers into the original, then deletes the
   duplicate layers": Blender's "Name.001" copies), Delete Unused Layers and Folders, Delete (the objects go to the
   DefaultLayer), Delete Layer/Folder and content.
-The selected layers: in the Outliner, its selected collections; elsewhere, the layers of the picked objects, else the
+  Select: Layers by Picked Objects ("selects all layers which contain picked objects"), All Layers, Layer Range (the first
+  and last layer typed with a hyphen, as L100-L129); Toggle Unused Layers in Layer Bar.
+The selected layers: in the Outliner, its selected collections; elsewhere those selected in the Layer Bar panel or by Select
+(SELECT_KEY; a click there also makes the layer the one new objects go to), else the layers of the picked objects, else the
 active collection.
 """
 import re
 import zlib
 
 import bpy
-from bpy.props import EnumProperty, IntProperty, StringProperty
+from bpy.props import EnumProperty, StringProperty
 
 FOLDER_KEY = "sc_folder"
+SELECT_KEY = "sc_layer_selected"
 STATE_KEY = "sc_layer_state"
 STATES = [("PICKABLE", "Pickable", "Alias: makes the selected layers normal (pickable)"),
           ("REFERENCE", "Reference", "Alias: visible but not pickable; snapping still finds the objects"),
@@ -61,6 +65,14 @@ def selected_layers(context):
         cols = [i for i in ids if isinstance(i, bpy.types.Collection)]
         if cols:
             return cols
+    cols = [c for c in all_layers(context.scene, folders=True) if c.get(SELECT_KEY)]
+    if cols:
+        return cols
+    return picked_layers(context) or [context.view_layer.active_layer_collection.collection]
+
+
+def picked_layers(context):
+    """The layers of the picked objects."""
     from .picking import layer_of
     cols = []
     for o in context.selected_objects:
@@ -69,9 +81,39 @@ def selected_layers(context):
         c = layer_of(o)
         if c is not None and c not in cols:
             cols.append(c)
-    if cols:
-        return cols
-    return [context.view_layer.active_layer_collection.collection]
+    return cols
+
+
+def select_layers(scene, cols, extend=False):
+    """Alias' selected layers: `cols` (added to them with extend)."""
+    for c in all_layers(scene, folders=True):
+        if c in cols:
+            c[SELECT_KEY] = True
+        elif not extend and SELECT_KEY in c:
+            del c[SELECT_KEY]
+
+
+def layer_number(coll):
+    """The layer's number (Alias' names L<n>), or None for other names: Blender's collections have no number."""
+    m = re.fullmatch(r"[Ll](\d+)", coll.name)
+    return int(m.group(1)) if m else None
+
+
+def layer_range(scene, text):
+    """The layers of Alias' Layer Range: the first and the last one with a hyphen between, "L100-L129" or "100-129". Names
+    that are no numbers: the layers between these two in the list. ValueError: not understood."""
+    layers = all_layers(scene)
+    names = [c.name for c in layers]
+    ends = re.fullmatch(r"\s*[Ll]?(\d+)\s*-\s*[Ll]?(\d+)\s*", text)
+    if ends:
+        a, b = sorted(int(x) for x in ends.groups())
+        return [c for c in layers if layer_number(c) is not None and a <= layer_number(c) <= b]
+    for i, ch in enumerate(text):                       # (a name can have hyphens of its own)
+        a, b = text[:i].strip(), text[i + 1:].strip()
+        if ch == "-" and a in names and b in names:
+            i, j = sorted((names.index(a), names.index(b)))
+            return layers[i:j + 1]
+    raise ValueError("type the first and the last layer with a hyphen, as L1-L12")
 
 
 def _picked(context):
@@ -99,8 +141,25 @@ def _family(ob):
     return with_display(ob)
 
 
+def on_inactive(coll):
+    """Is the layer Inactive (templated), itself or through a folder around it?"""
+    return any(c == coll or coll in c.children_recursive for c in bpy.data.collections if layer_state(c) == "INACTIVE")
+
+
+def is_shell(coll):
+    """A shell's collection (Shell Stitch, a file's B-rep): no layer; its faces name it."""
+    return any(o.get("sc_shell") == coll.name for o in coll.objects)
+
+
 def move_to_layer(obs, coll):
+    from .picking import set_template
+    now, was = on_inactive(coll), {}
     for ob in obs:
+        for c in ob.users_collection:
+            if c not in was:
+                was[c] = on_inactive(c)
+        if now or any(was[c] for c in ob.users_collection):      # the layer's state, not the object's own
+            set_template(ob, now)
         for o in _family(ob):
             for c in list(o.users_collection):
                 if c is not coll:
@@ -157,14 +216,18 @@ def layer_state(coll):
     return coll.get(STATE_KEY, "PICKABLE")
 
 
-def duplicate_layer(scene, coll):
-    """A copy of the layer and its objects (surfaces with their displays, curves ...)."""
+def duplicate_layer(scene, coll, parent=None):
+    """A copy of the layer (or folder, with the layers in it) and its objects (surfaces with their displays, curves ...)."""
     new = bpy.data.collections.new(coll.name)
     for k in (FOLDER_KEY, STATE_KEY):
         if k in coll:
             new[k] = coll[k]
-    _parent_of(scene, coll).children.link(new)
+    new.hide_select = coll.hide_select              # (State Reference)
+    (parent or _parent_of(scene, coll)).children.link(new)
     made = []
+    for ch in list(coll.children):
+        if ch != new:
+            made += duplicate_layer(scene, ch, new)[1]
     for ob in list(coll.objects):
         if ob.get("sc_display") and ob.parent is not None and ob.parent.name in coll.objects:
             continue                                # copied with its owner
@@ -197,7 +260,7 @@ def merge_duplicates(scene, layers=None):
         if layers is not None and c not in layers:
             continue
         b = base_name(c.name)
-        if b != c.name and b in by:
+        if b != c.name and b in by and not is_shell(c) and not is_shell(by[b]):
             orig = by[b]
             move_to_layer([o for o in c.objects if not (o.get("sc_display") and o.parent is not None)], orig)
             for o in list(c.objects):                   # (displays whose owner was elsewhere)
@@ -249,6 +312,9 @@ def delete_layer(scene, coll, contents=False):
         parent = scene.collection
         for ob in list(coll.objects):
             if len(ob.users_collection) == 1 and ob.name not in parent.objects:
+                if on_inactive(coll) and not ob.get("sc_display"):
+                    from .picking import set_template
+                    set_template(ob, False)
                 parent.objects.link(ob)
         for ch in list(coll.children):
             _parent_of(scene, coll).children.link(ch)
@@ -280,11 +346,20 @@ def _remember(context):
     remember_selection(context.view_layer)
 
 
+_items = []         # (Blender keeps no reference to the texts of a menu made by a function)
+
+
 def _layer_items(self, context):
-    items = [("__DEFAULT__", "DefaultLayer", "The Scene Collection")]
+    _items[:] = [("__DEFAULT__", "DefaultLayer", "The Scene Collection")]
     if context is not None:
-        items += [(c.name, c.name, "") for c in all_layers(context.scene)]
-    return items
+        _items.extend((c.name, c.name, "") for c in all_layers(context.scene))
+    return _items
+
+
+def _outermost(cols):
+    """Without the layers inside others of them."""
+    inside = {x for c in cols for x in c.children_recursive}
+    return [c for c in cols if c not in inside]
 
 
 class SURFCORE_OT_layer_assign(bpy.types.Operator):
@@ -377,9 +452,7 @@ class SURFCORE_OT_layer_duplicate(bpy.types.Operator):
 
     def execute(self, context):
         n = 0
-        for c in selected_layers(context):
-            if c is context.scene.collection:
-                continue
+        for c in _outermost([c for c in selected_layers(context) if c != context.scene.collection]):
             _new, made = duplicate_layer(context.scene, c)
             n += len(made)
         self.report({'INFO'}, f"Duplicate Layer(s) and Contents: {n} object(s)")
@@ -464,7 +537,7 @@ class SURFCORE_OT_layer_cleanup(bpy.types.Operator):
             if not lays:
                 self.report({'INFO'}, "Delete: select a layer (the DefaultLayer cannot be deleted)")
                 return {'CANCELLED'}
-            for c in lays:
+            for c in _outermost(lays) if self.action == "CONTENTS" else lays:
                 delete_layer(sc_, c, contents=self.action == "CONTENTS")
             self.report({'INFO'}, f"{len(lays)} layer(s) deleted")
         _remember(context)
@@ -472,65 +545,83 @@ class SURFCORE_OT_layer_cleanup(bpy.types.Operator):
 
 
 def bar_layers(context):
-    """The layers the Layer Bar shows: all, the picked objects' layers, or a range of them (positions in the layer
-    list, from 1), without the empty ones when unused layers are toggled off."""
-    scene = context.scene
-    layers = all_layers(scene)
-    mode = scene.surfcore_layerbar_mode
-    if mode == "PICKED":
-        from .picking import layer_of
-        mine = []
-        for o in _picked(context):
-            c = layer_of(o)
-            if c is not None and c not in mine:
-                mine.append(c)
-        layers = [c for c in layers if c in mine]
-    elif mode == "RANGE":
-        a, b = sorted((scene.surfcore_layerbar_from, scene.surfcore_layerbar_to))
-        layers = layers[max(a, 1) - 1:b]
-    if scene.surfcore_layerbar_hide_unused:
+    """The layers the Layer Bar shows: all, or (Toggle Unused Layers in Layer Bar) those with objects."""
+    layers = all_layers(context.scene)
+    if context.scene.surfcore_layerbar_hide_unused:
         layers = [c for c in layers if any(not o.get("sc_display") for o in c.objects)]
     return layers
 
 
-class SURFCORE_OT_layer_bar_view(bpy.types.Operator):
-    """Alias' layer bar views: All Layers, Layers by Picked Objects (only the layers of the picked objects), Layer
-    Range (the layers from / to a position in the list), Toggle Unused Layers in Layer Bar (empty layers hidden or
-    shown); Surfcore's layer bar is the Layer Bar panel in the Surfacing sidebar"""
-    bl_idname = "surfcore.layer_bar_view"
-    bl_label = "Layer Bar View"
+class SURFCORE_OT_layer_select(bpy.types.Operator):
+    """Select layers (Alias: Layers > Select): the menu's layer commands work on the selected layers. Layers by Picked
+    Objects: all layers with picked objects; All Layers; Layer Range: the first and the last layer, as L100-L129. In the
+    Layer Bar a click selects a layer and makes it the one for new objects, Shift or Ctrl adds"""
+    bl_idname = "surfcore.layer_select"
+    bl_label = "Select Layers"
     bl_options = {'REGISTER', 'UNDO'}
-    view: EnumProperty(name="View", items=[("ALL", "All Layers", "Every layer in the layer bar"),
-                                           ("PICKED", "Layers by Picked Objects", "Only the picked objects' layers"),
-                                           ("RANGE", "Layer Range", "The layers From .. To (positions in the list)"),
-                                           ("UNUSED", "Toggle Unused Layers in Layer Bar", "Hide / show empty layers")],
-                       default="ALL")
-    first: IntProperty(name="From", default=1, min=1)
-    last: IntProperty(name="To", default=10, min=1)
+    what: EnumProperty(name="Select", items=[("PICKED", "Layers by Picked Objects", "All layers with picked objects"),
+                                             ("ALL", "All Layers", "Every layer"),
+                                             ("RANGE", "Layer Range", "From a first to a last layer"),
+                                             ("ONE", "Layer", "One layer (the Layer Bar's click)")], default="ALL",
+                       options={'SKIP_SAVE'})
+    text: StringProperty(name="Layer Range", description="The first and the last layer with a hyphen, as L100-L129")
+    layer: StringProperty(name="Layer", options={'HIDDEN', 'SKIP_SAVE'})
+    extend: bpy.props.BoolProperty(name="Add", default=False, options={'HIDDEN', 'SKIP_SAVE'})
 
     def invoke(self, context, event):
-        if self.view == "RANGE":
-            sce = context.scene
-            self.first, self.last = sce.surfcore_layerbar_from, sce.surfcore_layerbar_to
-            return context.window_manager.invoke_props_dialog(self)
+        if self.what == "RANGE":
+            return context.window_manager.invoke_props_dialog(self, title="Layer Range")
+        self.extend = self.what == "ONE" and (event.shift or event.ctrl)
         return self.execute(context)
 
     def draw(self, context):
-        if self.view == "RANGE":
-            self.layout.prop(self, "first")
-            self.layout.prop(self, "last")
+        if self.what == "RANGE":
+            from .prompts import draw_typed
+            draw_typed(self)
 
     def execute(self, context):
         sce = context.scene
-        if self.view == "UNUSED":
-            sce.surfcore_layerbar_hide_unused = not sce.surfcore_layerbar_hide_unused
+        if self.what == "RANGE":
+            try:
+                cols = layer_range(sce, self.text)
+            except ValueError as e:
+                self.report({'WARNING'}, f"Layer Range: {e}")
+                return {'CANCELLED'}
+        elif self.what == "ONE":
+            c = bpy.data.collections.get(self.layer)
+            if c is None:
+                return {'CANCELLED'}
+            if self.extend and c.get(SELECT_KEY):
+                del c[SELECT_KEY]
+                return {'FINISHED'}
+            cols = [c]
+            lc = _layer_collection(context.view_layer, c)
+            if lc is not None and not self.extend:
+                context.view_layer.active_layer_collection = lc
         else:
-            sce.surfcore_layerbar_mode = self.view
-            if self.view == "RANGE":
-                sce.surfcore_layerbar_from, sce.surfcore_layerbar_to = self.first, self.last
-        n = len(bar_layers(context))
-        self.report({'INFO'}, f"Layer bar: {n} layer{'s' if n != 1 else ''} shown"
-                    + (" (unused hidden)" if sce.surfcore_layerbar_hide_unused else ""))
+            cols = all_layers(sce) if self.what == "ALL" else picked_layers(context)
+            if not cols:
+                self.report({'INFO'}, "Layers by Picked Objects: nothing is picked" if self.what == "PICKED" else "No layers")
+                return {'CANCELLED'}
+        select_layers(sce, cols, self.extend)
+        if self.what != "ONE":
+            self.report({'INFO'}, f"{len(cols)} layer{'s' if len(cols) != 1 else ''} selected")
+        for area in context.screen.areas if context.screen else []:
+            area.tag_redraw()
+        return {'FINISHED'}
+
+
+class SURFCORE_OT_layer_bar_view(bpy.types.Operator):
+    """Toggle Unused Layers in Layer Bar (Alias: Layers): empty layers hidden or shown in the Layer Bar panel of the
+    Surfacing sidebar"""
+    bl_idname = "surfcore.layer_bar_view"
+    bl_label = "Toggle Unused Layers in Layer Bar"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def execute(self, context):
+        sce = context.scene
+        sce.surfcore_layerbar_hide_unused = not sce.surfcore_layerbar_hide_unused
+        self.report({'INFO'}, "Layer bar: unused layers " + ("hidden" if sce.surfcore_layerbar_hide_unused else "shown"))
         for area in context.screen.areas if context.screen else []:
             area.tag_redraw()
         return {'FINISHED'}
@@ -550,24 +641,36 @@ class SURFCORE_PT_layer_bar(bpy.types.Panel):
         lay = self.layout
         sce = context.scene
         row = lay.row(align=True)
-        row.prop(sce, "surfcore_layerbar_mode", text="")
+        row.menu("SURFCORE_MT_layer_select", text="Select")
         row.prop(sce, "surfcore_layerbar_hide_unused", text="", icon='HIDE_ON' if sce.surfcore_layerbar_hide_unused
                  else 'HIDE_OFF')
-        if sce.surfcore_layerbar_mode == "RANGE":
-            row = lay.row(align=True)
-            row.prop(sce, "surfcore_layerbar_from")
-            row.prop(sce, "surfcore_layerbar_to")
         col = lay.column(align=True)
         layers = bar_layers(context)
+        active = context.view_layer.active_layer_collection.collection
         for c in layers[:200]:
             lc = _layer_collection(context.view_layer, c)
             r = col.row(align=True)
             if lc is not None:
                 r.prop(lc, "hide_viewport", text="", emboss=False)
             st = layer_state(c)
-            r.label(text=c.name + ("" if st == "PICKABLE" else f"  ({st.title()})"))
+            op = r.operator("surfcore.layer_select", depress=bool(c.get(SELECT_KEY)),
+                            text=c.name + ("" if st == "PICKABLE" else f"  ({st.title()})"),
+                            icon='OUTLINER_COLLECTION' if c.color_tag == 'NONE' else 'COLLECTION_' + c.color_tag)
+            op.what, op.layer = "ONE", c.name
+            r.label(text="", icon='GREASEPENCIL' if c == active else 'BLANK1')      # the layer of new objects
         if not layers:
             col.label(text="No layers to show")
+
+
+class SURFCORE_MT_layer_select(bpy.types.Menu):
+    """Alias' Layers > Select"""
+    bl_label = "Select"
+    bl_idname = "SURFCORE_MT_layer_select"
+
+    def draw(self, context):
+        self.layout.operator_context = 'INVOKE_DEFAULT'
+        for what, text in (("PICKED", "Layers by Picked Objects"), ("ALL", "All Layers"), ("RANGE", "Layer Range")):
+            self.layout.operator("surfcore.layer_select", text=text).what = what
 
 
 class SURFCORE_MT_layers(bpy.types.Menu):
@@ -592,14 +695,12 @@ class SURFCORE_MT_layers(bpy.types.Menu):
         lay.prop(context.scene, "surfcore_symm_suspend")
         lay.operator_menu_enum("surfcore.layer_state", "state", text="State")
         lay.operator_menu_enum("surfcore.layer_colors", "action", text="Layer Colors")
+        lay.menu("SURFCORE_MT_layer_select", text="Select")
+        lay.operator("surfcore.layer_bar_view")
         lay.separator()
         for action, text in (("MERGE", "Merge Duplicate Layers"), ("UNUSED", "Delete Unused Layers and Folders"),
                              ("DELETE", "Delete"), ("CONTENTS", "Delete Layer/Folder and content")):
             lay.operator("surfcore.layer_cleanup", text=text).action = action
-        lay.separator()                         # Alias' layer bar views (the Layer Bar panel in the sidebar)
-        for view, text in (("PICKED", "Layers by Picked Objects"), ("ALL", "All Layers"), ("RANGE", "Layer Range"),
-                           ("UNUSED", "Toggle Unused Layers in Layer Bar")):
-            lay.operator("surfcore.layer_bar_view", text=text).view = view
 
 
 def _header_menu(self, context):
@@ -614,17 +715,13 @@ def _outliner_menu(self, context):
 
 CLASSES = (SURFCORE_OT_layer_assign, SURFCORE_OT_layer_pick, SURFCORE_OT_layer_new, SURFCORE_OT_layer_duplicate,
            SURFCORE_OT_layer_visibility, SURFCORE_OT_layer_state, SURFCORE_OT_layer_colors, SURFCORE_OT_layer_cleanup,
-           SURFCORE_OT_layer_bar_view, SURFCORE_PT_layer_bar, SURFCORE_MT_layers)
-BAR_PROPS = ("surfcore_layerbar_mode", "surfcore_layerbar_from", "surfcore_layerbar_to", "surfcore_layerbar_hide_unused")
+           SURFCORE_OT_layer_select, SURFCORE_OT_layer_bar_view, SURFCORE_PT_layer_bar, SURFCORE_MT_layer_select,
+           SURFCORE_MT_layers)
+BAR_PROPS = ("surfcore_layerbar_hide_unused",)
 
 
 def register():
     S = bpy.types.Scene
-    S.surfcore_layerbar_mode = EnumProperty(name="Layer Bar", default="ALL", items=[
-        ("ALL", "All Layers", "Every layer"), ("PICKED", "Layers by Picked Objects", "The picked objects' layers"),
-        ("RANGE", "Layer Range", "The layers From .. To")], description="Which layers the layer bar shows (Alias)")
-    S.surfcore_layerbar_from = IntProperty(name="From", default=1, min=1)
-    S.surfcore_layerbar_to = IntProperty(name="To", default=10, min=1)
     S.surfcore_layerbar_hide_unused = bpy.props.BoolProperty(
         name="Hide Unused Layers", default=False, description="Alias' Toggle Unused Layers in Layer Bar: empty layers "
                                                               "left out of the layer bar")

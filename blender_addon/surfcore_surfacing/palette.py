@@ -134,6 +134,7 @@ BLEND_CURVE = [
      ("Blend Pt Make Master", "surfcore.blend_pt_make_master", {}),
      ("Blend Curve Add Points", "surfcore.blend_curve_add_points", {}),
      ("Blend Constraint Interp Location", "surfcore.blend_constraint_type", {"kind": "LOCATION"}),
+     ("Blend Constraint Interp Direction", "surfcore.blend_constraint_type", {"kind": "DIRECTION"}),
      ("Blend Constraint Directed", "surfcore.blend_constraint_type", {"kind": "DIRECTED"}),
      ("Blend Constraint Parallel", "surfcore.blend_constraint_type", {"kind": "PARALLEL"}),
      ("Blend Curve Planarize", "surfcore.blend_curve_planarize", {})]
@@ -273,7 +274,7 @@ MESH = [
     ("Mesh Smooth", "surfcore.mesh_smooth", {}),
     ("Mesh Reduce", "surfcore.mesh_reduce", {}),
     ("Mesh Hole Fill", "surfcore.mesh_hole_fill", {}),
-    _t("Mesh Bridge", "surfcore.mesh_bridge_tool"),
+    ("Mesh Bridge", "surfcore.mesh_bridge", {}),
     ("Mesh Weld Vertices", "surfcore.mesh_weld_vertices", {}),
     ("Mesh Repair", "surfcore.mesh_repair", {}),
     ("Mesh Collar", "surfcore.mesh_collar", {}),
@@ -852,13 +853,8 @@ class TabEvaluate(_Tab):
         col.prop(sc_, "surfcore_boxmode", icon_value=icon("Box Mode"))
         if sc_.surfcore_boxmode:
             box = col.box()
-            box.prop(sc_, "surfcore_boxmode_color")
-            box.prop(sc_, "surfcore_boxmode_transparency")
-            row = box.row()
-            row.prop(sc_, "surfcore_boxmode_edges")
-            sub = row.row()
-            sub.enabled = sc_.surfcore_boxmode_edges
-            sub.prop(sc_, "surfcore_boxmode_line_thickness", text="Thickness")
+            from .boxmode import draw_settings as _box_settings
+            _box_settings(box, sc_)
         col.prop(sc_, "surfcore_orient", icon_value=icon("Show Orientation"))
         if sc_.surfcore_orient:
             col.box().prop(sc_, "surfcore_orient_mode", expand=True)
@@ -868,9 +864,8 @@ class TabEvaluate(_Tab):
         col.prop(sc_, "surfcore_clay", icon_value=icon("Clay w/ AO"))
         if sc_.surfcore_clay:
             box = col.box()
-            box.prop(sc_, "surfcore_clay_color")
-            box.prop(sc_, "surfcore_clay_concentration")
-            box.prop(sc_, "surfcore_clay_contrast")
+            from .clayshade import draw_settings as _clay_settings
+            _clay_settings(box, sc_)
         col.prop(sc_, "surfcore_combs", icon_value=icon("Curvature combs"))
         if sc_.surfcore_combs:
             col.prop(sc_, "surfcore_comb_dir", text="")

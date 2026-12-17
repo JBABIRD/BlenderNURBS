@@ -118,6 +118,11 @@ impl SurfaceFrame {
     }
 }
 
+/// The derivatives span no plane: a collapsed edge (the pole of a sphere or cone) or parallel directions.
+fn collapsed(su: Vec3, sv: Vec3) -> bool {
+    su.cross(sv).norm() <= 1e-9 * (su.norm2() + sv.norm2())
+}
+
 impl NurbsSurface {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
@@ -321,17 +326,38 @@ impl NurbsSurface {
     /// parallel the cross product is only rounding noise: there the normal a millionth of the range further in.
     pub fn point_normal(&self, u: f64, v: f64) -> (Vec3, Vec3) {
         let d = self.derivatives(u, v, 1);
-        let mut c = d[1][0].cross(d[0][1]);
-        if c.norm() <= 1e-9 * (d[1][0].norm2() + d[0][1].norm2()) {
-            let ((u0, u1), (v0, v1)) = (self.domain_u(), self.domain_v());
-            let (a, b) = (u + 1e-6 * (0.5 * (u0 + u1) - u), v + 1e-6 * (0.5 * (v0 + v1) - v));
+        (d[0][0], self.unit_normal(u, v, d[1][0], d[0][1]))
+    }
+
+    /// The unit normal at (u, v) from the derivatives there (see `point_normal` for collapsed edges).
+    pub fn unit_normal(&self, u: f64, v: f64, su: Vec3, sv: Vec3) -> Vec3 {
+        let mut c = su.cross(sv);
+        if collapsed(su, sv) {
+            let (a, b) = self.further_in(u, v, 1e-6);
             let e = self.derivatives(a, b, 1);
             let n = e[1][0].cross(e[0][1]);
             if n.norm() > 1e-13 * (e[1][0].norm2() + e[0][1].norm2()) {
                 c = n;
             }
         }
-        (d[0][0], c.normalized(1e-300).unwrap_or(Vec3::ZERO))
+        c.normalized(1e-300).unwrap_or(Vec3::ZERO)
+    }
+
+    /// The frame at (u, v); on a collapsed edge, where no curvature can be read, the one a ten-thousandth of the range
+    /// further in (with the point itself).
+    pub fn frame_in(&self, u: f64, v: f64) -> SurfaceFrame {
+        let f = self.frame(u, v);
+        if !collapsed(f.su, f.sv) {
+            return f;
+        }
+        let (a, b) = self.further_in(u, v, 1e-4);
+        let g = self.frame(a, b);
+        if collapsed(g.su, g.sv) { f } else { SurfaceFrame { point: f.point, ..g } }
+    }
+
+    fn further_in(&self, u: f64, v: f64, part: f64) -> (f64, f64) {
+        let ((u0, u1), (v0, v1)) = (self.domain_u(), self.domain_v());
+        (u + part * (0.5 * (u0 + u1) - u), v + part * (0.5 * (v0 + v1) - v))
     }
 
     /// Swap the u and v directions (normal flips).
@@ -476,22 +502,22 @@ impl NurbsSurface {
         let mut normals = Vec::with_capacity(verts.capacity());
         // the basis functions (and first derivatives) of each row and column once, not per point
         let (p, q) = (self.degree_u, self.degree_v);
-        let rows: Vec<(usize, Vec<Vec<f64>>)> = (0..=su)
+        let rows: Vec<(f64, usize, Vec<Vec<f64>>)> = (0..=su)
             .map(|i| {
                 let u = u0 + (u1 - u0) * i as f64 / su as f64;
                 let k = find_span(&self.knots_u, p, self.count_u, u);
-                (k, basis_derivatives(&self.knots_u, p, k, u, 1))
+                (u, k, basis_derivatives(&self.knots_u, p, k, u, 1))
             })
             .collect();
-        let cols: Vec<(usize, Vec<Vec<f64>>)> = (0..=sv)
+        let cols: Vec<(f64, usize, Vec<Vec<f64>>)> = (0..=sv)
             .map(|j| {
                 let v = v0 + (v1 - v0) * j as f64 / sv as f64;
                 let k = find_span(&self.knots_v, q, self.count_v, v);
-                (k, basis_derivatives(&self.knots_v, q, k, v, 1))
+                (v, k, basis_derivatives(&self.knots_v, q, k, v, 1))
             })
             .collect();
-        for (ku, nu) in &rows {
-            for (kv, nv) in &cols {
+        for (u, ku, nu) in &rows {
+            for (v, kv, nv) in &cols {
                 // homogeneous sums: A (point), Au, Av and the weights w, wu, wv
                 let (mut a, mut au, mut av) = (Vec3::ZERO, Vec3::ZERO, Vec3::ZERO);
                 let (mut w, mut wu, mut wv) = (0.0, 0.0, 0.0);
@@ -514,7 +540,7 @@ impl NurbsSurface {
                 let su_ = (au - s0 * wu) / w;
                 let sv_ = (av - s0 * wv) / w;
                 verts.push(s0);
-                normals.push(su_.cross(sv_).normalized(1e-300).unwrap_or(Vec3::ZERO));
+                normals.push(self.unit_normal(*u, *v, su_, sv_));
             }
         }
         let mut quads = Vec::with_capacity(su * sv);
@@ -575,6 +601,38 @@ mod tests {
             }
         }
         NurbsSurface::new(2, 1, bezier_knots(2), bezier_knots(1), 3, 2, pts, Some(ws)).unwrap()
+    }
+
+    /// An eighth of a sphere of radius r: the edge v = 1 is collapsed to its pole.
+    fn octant(r: f64) -> NurbsSurface {
+        let s = std::f64::consts::FRAC_1_SQRT_2;
+        let (ring, prof, w) = ([(1.0, 0.0), (1.0, 1.0), (0.0, 1.0)], [(1.0, 0.0), (1.0, 1.0), (0.0, 1.0)], [1.0, s, 1.0]);
+        let (mut pts, mut ws) = (vec![], vec![]);
+        for (i, c) in ring.iter().enumerate() {
+            for (j, p) in prof.iter().enumerate() {
+                pts.push(Vec3::new(c.0 * p.0, c.1 * p.0, p.1) * r);
+                ws.push(w[i] * w[j]);
+            }
+        }
+        NurbsSurface::new(2, 2, bezier_knots(2), bezier_knots(2), 3, 3, pts, Some(ws)).unwrap()
+    }
+
+    /// At a pole the normal and the curvature are those of the surface round it: a display shaded with the noise of
+    /// su x sv there had a dark spot.
+    #[test]
+    fn the_pole_of_a_sphere_has_a_normal_and_a_curvature() {
+        let s = octant(50.0);
+        let (v, n, _) = s.tessellate(8, 8);
+        for (p, n) in v.iter().zip(&n) {
+            assert!((n.dot(*p / 50.0) - 1.0).abs() < 1e-9, "{p:?} {n:?}");
+        }
+        let grid = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)];
+        let (p, n, ..) = crate::trimmesh::finish(&s, (0.0, 1.0, 0.0, 1.0), &[grid.to_vec()], 4, (1.0, 1.0), &grid, &[[0, 1, 2], [0, 2, 3]]);
+        assert!(p.len() == 4 && p.iter().zip(&n).all(|(p, n)| (n.dot(*p / 50.0) - 1.0).abs() < 1e-9), "{n:?}");
+        for u in [0.0, 0.3, 1.0] {
+            let (k, h) = s.frame_in(u, 1.0).gaussian_mean();
+            assert!((k - 4e-4).abs() < 1e-9 && (h.abs() - 0.02).abs() < 1e-7, "{k} {h}");
+        }
     }
 
     #[test]

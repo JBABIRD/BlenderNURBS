@@ -1266,7 +1266,7 @@ def _draw_pixel():
     if not (STATE["labels"] or STATE["arrows"]):
         return
     import blf
-    from bpy_extras.view3d_utils import location_3d_to_region_2d
+    from .viewmath import location_3d_to_region_2d
     ctx = bpy.context
     region, rv3d = ctx.region, ctx.region_data
     if region is None or rv3d is None:

@@ -25,7 +25,7 @@ import bpy
 import gpu
 import numpy as np
 from bpy.props import EnumProperty, StringProperty
-from bpy_extras import view3d_utils
+from . import viewmath as view3d_utils
 from gpu_extras.batch import batch_for_shader
 from mathutils import Vector
 
@@ -76,6 +76,7 @@ def move_edit_points(crv, targets, cm=None):
     curves with simple knots (see the module text), otherwise the least CV change. cm: a centimetre in the curve's units
     (None: the scene's)."""
     from .curveedit import basis_matrix
+    from .wrapcv import _wraps
     deg, k, P, w = crv
     if w is not None and any(abs(x - 1.0) > 1e-12 for x in w):
         raise ValueError("rational curves are not supported")
@@ -87,6 +88,11 @@ def move_edit_points(crv, targets, cm=None):
     for i, p in targets.items():
         new[i] = np.asarray(p, dtype=np.float64)
     n, m = len(us), len(P)
+    if _wraps(deg, k, m) and np.abs(P[:deg] - P[-deg:]).max() <= 1e-6 * float(np.ptp(P, axis=0).max()):
+        new[0] = new[-1] = new[-1] if n - 1 in targets and 0 not in targets else new[0]      # closed: one point, one set of CVs
+        R = np.vstack([np.eye(m - deg), np.eye(m - deg)[:deg]])
+        dP = R @ (np.linalg.pinv(B @ R) @ (new - cur))
+        return deg, list(k), [tuple(map(float, q)) for q in P + dP], None
     chord = np.linalg.norm(np.diff(new, axis=0), axis=1)
     eps = 1e-9 * (abs(us[-1]) + abs(us[0]))
     if deg >= 2 and n >= 2 and m == n + deg - 1 and chord.min() > 0 and abs(k[1] - us[0]) <= eps and abs(k[-2] - us[-1]) <= eps:
@@ -95,14 +101,27 @@ def move_edit_points(crv, targets, cm=None):
     return deg, list(k), [tuple(map(float, q)) for q in P + dP], None
 
 
-def _interpolated(deg, k, P, us, new, moved, chord, cm):
-    """Alias' curve through its edit points `new` (chords `chord` apart) after a move of those in `moved`."""
+def edit_point_curve(points, degree, spacing, cm=None):
+    """New Edit Point Curve through `points`, spacing "UNIFORM" or "CHORD" (knots at the chord lengths in cm), as Alias 2027.1 (degree 2, 3, 5
+    and 7 compared, alias_check/EDIT_POINT_2027.md): the rule of move_edit_points, the end chords as they are."""
+    new = np.asarray(points, dtype=np.float64)
+    n = len(new)
+    chord = np.linalg.norm(np.diff(new, axis=0), axis=1)
+    if n < 2 or degree < 2 or not chord.min() > 0:
+        raise ValueError("edit points coincide" if n > 1 else "a curve needs at least 2 edit points")
+    return _interpolated(degree, _clamped_knots(np.ones(n - 1), degree), np.zeros((n + degree - 1, 3)), None, new, None, chord, cm,
+                         spacing == "UNIFORM")
+
+
+def _interpolated(deg, k, P, us, new, moved, chord, cm, unit=None):
+    """Alias' curve through its edit points `new` (chords `chord` apart) after a move of those in `moved` (None: a new curve)."""
     from .curveedit import basis_matrix
     if cm is None:
         from .units import mm_per_unit
         cm = 10.0 / mm_per_unit(bpy.context.scene)
-    n, m = len(us), len(P)
-    unit = bool(np.abs(np.diff(us) - 1.0).max() < 1e-9)
+    n, m = len(new), len(P)
+    if unit is None:
+        unit = bool(np.abs(np.diff(us) - 1.0).max() < 1e-9)
     steps = np.ones(n - 1) if unit else chord / cm
     kn = _clamped_knots(steps, deg)
     ks = np.r_[0.0, np.cumsum(steps)]
@@ -113,7 +132,7 @@ def _interpolated(deg, k, P, us, new, moved, chord, cm):
         t0 = (new[1] - new[0]) / chord[0]
         t1 = -t0
     l0, l1 = chord[0], chord[-1]
-    if deg == 3 and n > 2:
+    if deg == 3 and n > 2 and moved is not None:
         # the chords to the neighbours as the old CVs give them on the knots. A moved end first takes its first two CVs
         # along: the end CV to the new place, the next one a third of the chord along the tangent; that shifts the edit
         # points next to it (the last end goes first)
@@ -275,7 +294,6 @@ class SURFCORE_OT_edit_point_drag(bpy.types.Operator):
 
     def _begin(self, context, event):
         from .curveedit import world
-        from .curves import snap
         if self.hit is not None and self.hit not in self.eps:
             self.eps = [self.hit]
             set_picks(context, self.eps)
@@ -283,9 +301,6 @@ class SURFCORE_OT_edit_point_drag(bpy.types.Operator):
         self.p0 = _point(ob, i)
         self.bases = {o.name: world(o) for o, _ in self.eps}
         self.dragging = True
-        if event.ctrl and event.alt:                 # curve snap: the curve under the press (Alias)
-            snap(context, context.region, context.region_data, self.start, True, True, exclude=set(self.bases),
-                 lock=self.lock)
 
     def _move(self, context, event):
         from .curves import snap
@@ -295,6 +310,8 @@ class SURFCORE_OT_edit_point_drag(bpy.types.Operator):
         mouse = (event.mouse_region_x, event.mouse_region_y)
         what = ""
         t = np.array(_move(self.p0, region, rv3d, self.start, mouse, self.button))
+        if event.ctrl and event.alt and "name" not in self.lock:      # curve snap: the curve under the press (Alias)
+            snap(context, region, rv3d, self.start, True, True, exclude=set(self.bases), lock=self.lock)
         if event.ctrl or event.alt:
             q, what = snap(context, region, rv3d, mouse, event.alt, event.ctrl, exclude=set(self.bases),
                            spacing=context.scene.surfcore_curve.grid_spacing, lock=self.lock)

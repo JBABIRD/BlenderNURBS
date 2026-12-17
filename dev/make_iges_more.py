@@ -16,6 +16,7 @@
     PNTS1     106 form 1: three points (30, 300) (40, 305) (50, 300) at z 1
     COMP      102: line (100, 300, 0) - (120, 300, 0), quarter arc about (120, 310) to (130, 310), line to (130, 330), moved
               up by 2 (its own matrix)
+    CORNER    102 with a corner: lines (100, 350, 0) - (120, 350, 0) - (120, 370, 0)
     PNT       116: (77, 88, 99)
     REVCOMP   120 of a composite curve (line x = 10, z 0..8, then a quarter circle of radius 4 about (14, 8) (x, z), turned
               about z, quarter turn), at x 500; as a 144 trimmed to the generatrix' parameters 1.25 .. 1 + pi / 4 (inside the
@@ -113,6 +114,9 @@ c1 = line((100, 300, 0), (120, 300, 0))
 c2 = add(100, [0., 120., 310., 120., 300., 130., 310.], status="00010000")
 c3 = line((130, 310, 0), (130, 330, 0))
 add(102, [3, c1, c2, c3], label="COMP", matrix=moved(0, 0, 2))
+c1 = line((100, 350, 0), (120, 350, 0))
+c2 = line((120, 350, 0), (120, 370, 0))
+add(102, [2, c1, c2], label="CORNER")
 add(116, [77., 88., 99., 0], label="PNT")
 
 # the generatrix in the x-z plane: a circular arc lies in z = ZT of its own system; that system's y is the model's z

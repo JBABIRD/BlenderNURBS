@@ -81,7 +81,7 @@ def _arrows():
 
 
 def _region_px(region, rv3d, p):
-    from bpy_extras.view3d_utils import location_3d_to_region_2d
+    from .viewmath import location_3d_to_region_2d
     from mathutils import Vector
     q = location_3d_to_region_2d(region, rv3d, Vector(tuple(map(float, p))))
     return None if q is None else np.array((q.x, q.y))
@@ -105,7 +105,7 @@ def hit(region, rv3d, mouse):
 
 def distance_at(region, rv3d, mouse, i):
     """The distance along arrow i's line nearest to the mouse ray."""
-    from bpy_extras import view3d_utils
+    from . import viewmath as view3d_utils
     o = np.array(view3d_utils.region_2d_to_origin_3d(region, rv3d, mouse), dtype=float)
     r = np.array(view3d_utils.region_2d_to_vector_3d(region, rv3d, mouse), dtype=float)
     pts, nrm = _state["dirs"]

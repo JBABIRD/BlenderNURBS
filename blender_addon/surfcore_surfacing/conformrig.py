@@ -7,13 +7,14 @@ the targets" (the middle of their bounding box's base); the result keeps "the si
 the shape"; the parts beyond the destination's edges are extrapolated "tangentially with respect to the destination";
 Conform Control's Parallel normals: 0.0 uses 100 % of the destination's local normal, 1.0 (the default) the normal at
 the target's centre everywhere; translate (along the surface), rotate about the contact point, scale (about it),
-elevate, Flip (the other side).
+elevate, Flip (the other side). Change Contact Point moves the contact point on the targets; rotate and scale use it. Scale:
+left button in proportion, middle along the surface, right the thickness.
 
 Here it is a tool with those as options (the contact place on the destination as Contact U / V, 0 .. 1 of its
 domain), the CVs of the targets moved after they are raised to Minimum Degree and split to Minimum Spans (Alias'
-NURBS Control; its defaults are not known, here 3 and 4), then refitted as Alias does: the target's points at
-the Greville parameters conformed and interpolated (rational targets: their CVs conformed). Not built: Mesh Output, Change Contact
-Point's manipulator, a curve or point as destination, live history. The mapping:
+NURBS Control; its defaults are not known, here 3 and 4), then refitted as Alias does (mapped_surface:
+least squares through conformed points; rational targets: their CVs conformed). Not built: Mesh Output, the manipulators, the
+contact point's turned reference plane, a curve or point as destination, live history. The mapping:
 
     the whole destination is flattened by a least-squares conformal map (free boundary) and scaled to keep its area; the
     targets' plane lies on that flat, their contact point on the destination's contact point, their X along the flat's
@@ -27,7 +28,7 @@ import math
 
 import bpy
 import numpy as np
-from bpy.props import BoolProperty, FloatProperty, IntProperty
+from bpy.props import BoolProperty, FloatProperty, FloatVectorProperty, IntProperty
 
 CELLS = 48                    # the grid the destination is flattened on (Alias' results: 48 .. 100 alike)
 
@@ -236,9 +237,9 @@ class Flat:
 
 
 def conform_points(sc, S, X, base, contact_uv=(0.5, 0.5), rotate=0.0, scale=1.0, elevate=0.0, flip=False,
-                   parallel=1.0, flat=None):
+                   parallel=1.0, flat=None, thickness=1.0):
     """The world points X (targets on the X-Y plane, base = the contact point on it) conformed onto surface S (flat:
-    its Flat, kept for several targets)."""
+    its Flat, kept for several targets). scale along the surface and of the heights, these also by thickness."""
     X = np.asarray(X, dtype=float)
     flat = flat or Flat(sc, S)
     du_, dv_ = flat.dom
@@ -251,7 +252,7 @@ def conform_points(sc, S, X, base, contact_uv=(0.5, 0.5), rotate=0.0, scale=1.0,
     if flip:
         w = w.conj()                                        # seen from the other side
     u, v, P = flat.surface_points(flat.at(uc, vc) + w * flat.axis)
-    h = (X[:, 2] - base[2]) * scale + elevate
+    h = (X[:, 2] - base[2]) * scale * thickness + elevate
     nl = _frame(sc, S, u, v, du_, dv_)[1] * sgn
     n = (1.0 - parallel) * nl + parallel * nc
     n /= np.linalg.norm(n, axis=1, keepdims=True)
@@ -378,6 +379,29 @@ def _unclamped(knots, deg):
     return bool(abs(k[0] - k[deg]) > 1e-12 or abs(k[-1] - k[-deg - 1]) > 1e-12)
 
 
+def _samples(knots, deg, inside=False):
+    """Parameters in equal steps of every span: along an edge degree + 1 of them (cubic: 4); inside the surface 2, with one or two
+    spans the degree (cubic: 3)."""
+    k = np.asarray(knots, dtype=float)
+    n = len(k) - deg - 1
+    br = np.unique(k[deg:n + 1])
+    m = len(br) - 1
+    q = max(4, deg + 1) if not inside else max(2, deg) if m <= 2 else max(2, -(-(n - 1) // m))
+    return np.interp(np.arange(q * m + 1) / q, np.arange(m + 1), br)
+
+
+def _fit_kept(B, Y):
+    """Least squares B C = Y along the first axis; the ends, and corners inside (where one CV is the point), are kept."""
+    C, free = np.zeros((B.shape[1],) + Y.shape[1:]), np.ones(B.shape[1], bool)
+    for r in np.flatnonzero(B.max(axis=1) > 1.0 - 1e-9):
+        i = int(B[r].argmax())
+        C[i], free[i] = Y[r], False
+    if free.any():
+        R = Y - np.tensordot(B[:, ~free], C[~free], 1)
+        C[free] = np.linalg.lstsq(B[:, free], R.reshape(len(R), -1), rcond=None)[0].reshape((-1,) + Y.shape[1:])
+    return C
+
+
 def mapped_curve(sc, C, fn):
     """New CVs of curve C after the point map fn: its points at the Greville parameters mapped and interpolated
     (rational curves: the CVs mapped)."""
@@ -389,16 +413,19 @@ def mapped_curve(sc, C, fn):
 
 
 def mapped_surface(sc, T, fn):
-    """New CVs of surface T after the point map fn: its points at the Greville grid mapped and interpolated (rational
-    surfaces: the CVs mapped)."""
+    """New CVs of surface T after the point map fn, as Alias 2027.1's rigs refit (alias_check/TWIST_RIG_2027.md): least squares
+    through mapped points, the four edges by themselves, the CVs inside from a coarser grid (rational surfaces: the CVs mapped)."""
     if _rational(T[7]) or _unclamped(T[2], T[0]) or _unclamped(T[3], T[1]):
         return fn(np.array(T[6], dtype=float))
-    gu, gv = greville(T[2], T[0]), greville(T[3], T[1])
-    X = np.array(sc.surface_eval(T, [(float(a), float(b)) for a in gu for b in gv])[0], dtype=float)
-    Y = fn(X).reshape(len(gu), len(gv), 3)
-    Bu, Bv = basis_matrix(T[2], T[0], gu), basis_matrix(T[3], T[1], gv)
-    C = np.linalg.solve(Bu, Y.reshape(len(gu), -1)).reshape(len(gu), len(gv), 3)
-    C = np.einsum("ij,ajc->aic", np.linalg.inv(Bv), C)
+
+    def fitted(u, v):
+        X = np.array(sc.surface_eval(T, [(float(a), float(b)) for a in u for b in v])[0], dtype=float)
+        C = _fit_kept(basis_matrix(T[2], T[0], u), fn(X).reshape(len(u), len(v), 3)) if len(u) > 2 else fn(X).reshape(2, -1, 3)
+        return np.swapaxes(_fit_kept(basis_matrix(T[3], T[1], v), np.swapaxes(C, 0, 1)), 0, 1) if len(v) > 2 else C
+    u, v = _samples(T[2], T[0]), _samples(T[3], T[1])
+    C = fitted(_samples(T[2], T[0], True), _samples(T[3], T[1], True))
+    C[:, [0, -1]] = fitted(u, v[[0, -1]])
+    C[[0, -1]] = fitted(u[[0, -1]], v)
     return C.reshape(-1, 3)
 
 
@@ -420,11 +447,18 @@ class SURFCORE_OT_conform_rig(bpy.types.Operator):
     contact_u: FloatProperty(name="Contact U", default=0.5, min=0.0, max=1.0, subtype='FACTOR',
                              description="Where on the destination the targets' contact point goes (U, 0 .. 1)")
     contact_v: FloatProperty(name="Contact V", default=0.5, min=0.0, max=1.0, subtype='FACTOR')
+    contact_point: FloatVectorProperty(name="Contact Point", size=3, default=(0.0, 0.0, 0.0), unit='LENGTH', options={'SKIP_SAVE'},
+                                       description="Alias' Change Contact Point: the contact point on the targets, measured from "
+                                                   "its default place, the middle of their box's bottom; Rotate and Scale turn about it")
     rotate: FloatProperty(name="Rotate", default=0.0, subtype='ANGLE',
                           description="Alias' rotate: about the contact point (0: the targets' X along the "
                                       "destination's long direction)")
     scale: FloatProperty(name="Scale", default=1.0, min=1e-6, soft_max=10.0,
                          description="Alias' scale: about the contact point (sizes along the surface and heights)")
+    scale_surface: FloatProperty(name="Scale Along Surface", default=1.0, min=1e-6, soft_max=10.0, options={'SKIP_SAVE'},
+                                 description="Alias' scale with the middle button: along the surface only")
+    scale_thickness: FloatProperty(name="Scale Thickness", default=1.0, min=1e-6, soft_max=10.0, options={'SKIP_SAVE'},
+                                   description="Alias' scale with the right button: the heights only")
     elevate: FloatProperty(name="Elevate", default=0.0, unit='LENGTH',
                            description="Alias' elevate: the targets lifted along the normal")
     flip: BoolProperty(name="Flip", default=False, description="Alias' Flip: the other side of the destination")
@@ -454,7 +488,7 @@ class SURFCORE_OT_conform_rig(bpy.types.Operator):
         dest, obs = obs[-1], obs[:-1]
         S = sworld(dest)
         lo, hi = bbox(obs)
-        base = np.array([(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, lo[2]])
+        base = np.array([(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, lo[2]]) + np.array(self.contact_point)
         sc = sys.modules[__package__].sc
         from .curveedit import replace_curve, world
         from .surfedit import replace_surface
@@ -464,8 +498,8 @@ class SURFCORE_OT_conform_rig(bpy.types.Operator):
             self.report({'ERROR'}, f"Conform Rig: {dest.name} cannot be flattened ({e})")
             return {'CANCELLED'}
         for o in obs:
-            args = (base, (self.contact_u, self.contact_v), self.rotate, self.scale, self.elevate, self.flip,
-                    self.parallel, flat)
+            args = (base, (self.contact_u, self.contact_v), self.rotate, self.scale * self.scale_surface, self.elevate,
+                    self.flip, self.parallel, flat, self.scale_thickness / self.scale_surface)
             if is_surface(o):
                 T = refine_surface(sc, sworld(o), (self.min_degree_u, self.min_degree_v),
                                    (self.min_spans_u, self.min_spans_v))

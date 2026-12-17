@@ -35,7 +35,8 @@ In place. Each iteration moves all vertices at once:
   Radius r, weighted exp(-d^2 / 2r^2) exp(-h^2 / 2s^2), s the standard deviation of those heights. With no vertex within
   the Radius nothing moves (the default 5 mm on 10 mm edges).
 Surfcore's results are within 0.0001 mm of Alias' in every case. Restrict (the smoothing stops when a vertex has moved by
-Maximum Permitted) and regions are built from the help page, not compared. Not built: the deviation map.
+Maximum Permitted) and regions are built from the help page, not compared. The deviation map (2026-12-17) is
+Evaluate > Deviation Map's with Auto Ramp: the smoothed mesh measured to the mesh before; its colours in Mesh Smooth not compared.
 
 ## Mesh Boundaries
 Pick a mesh, then a boundary and Extract, or Extract All: curves `boundary`, degree 1 through the border's vertices in the
@@ -81,24 +82,126 @@ Alias deletes then is not recorded.
 Selection by Normal Angle (3 degrees), Brush or Lasso; Grow, Invert, Hide, Delete, Subset. Subset moves the triangles into a
 new mesh `subset`: the picked mesh keeps the rest (Surfcore left a copy behind until v0.418.0). From the help page: Normal
 Angle takes the connected triangles within Max Angle of the clicked one's normal, a right-click takes them out; Brush 25
-pixels; Lasso: points, then Select, with Select Visible Only. Not built: Hide / Unhide.
+pixels; Lasso: points, then Select, with Select Visible Only. Hide / Unhide (2026-12-17): the picked triangles go out
+of sight and reach and stay picked (help page, not compared).
 
 ## Reverse Mesh Orientation
 Reverse Component turns the clicked part only, Reverse Mesh all. The vertices stay.
 
 ## Mesh Reduce
 75 x 50 mm bumpy height field, 651 vertices, 1200 triangles, Chordal deviation 0.05: 457 vertices, 812 triangles, deviation
-0.049999, all kept vertices in place. Surfcore (since 2026-12-17 the vertices stay in place too; a vertex goes when no vertex
-taken out ends up farther than Max Deviation from the new triangles): about half as many on a mesh of the same size (651 / 1200
--> 244 / 442, 0.0493 mm). How Alias measures the deviation is open; a test is asked for.
+0.049999, all kept vertices in place. The rule: "Second part" below.
 
 ## From the help pages, not compared
-- Mesh Collar: degree 5 x 3, one segment per border, Spans Per Segment, Width 25; Theoretical Intersection: degree 1 curves,
-  Tangent line distance 20, Sampling factor 0.1; Edge Reconstruct: the rounding is taken out of the mesh, Surface edge distance
-  10, Create Fillet with a Constant Radius or Chordal.
 - Mesh Positioning: Transform Mode, Translate Direction, Rotational Axis, one pivot point or an axis of two (then Rotate Only),
   Feature Points (pairs in order; everything else ignored), several destinations, average / standard deviation / maximum.
 - Cloud to Mesh: Vertex Tolerance 0 keeps every point; Grouping Tolerance is how far apart points of one cloud may be.
 - Displacement Map to Mesh: Mesh Tolerance is the tessellation's distance from the surface before the displacement.
-- Mesh Project Curve / Normal: degree 1 curves that follow their input; curves, isoparms and surface edges; along the view or
-  a vector.
+- Mesh Project Curve: degree 1 curves that follow their input; curves, isoparms and surface edges; along the view or a vector.
+
+# Second part (Alias 2027.1, 2026-12-17)
+Results in `mesh_tools_more_2027.json`. Meshes: waves = 31 x 21 vertices 2.5 mm apart, z = 3 sin(x / 12) cos(y / 9), cells cut from (i, j) to (i+1, j+1);
+bumps = 10 x 10 vertices 10 mm apart, flat but for z 0.04, 0.2, -0.04, -0.2 at (3, 3), (6, 3), (3, 6), (6, 6); tube = radius 30, z 0 .. 40, 72 x 20 cells;
+rounded edge = profile swept 90 degrees round z, faces 40 degrees down from the edge at radius 100, rounding radius 5.
+
+## Mesh Reduce
+(Alias 2027.1, 2026-12-17) `mesh_data/reduce_result.json` holds the four results (vertices mm, triangles). The window showed:
+
+| case | triangles | vertices | Deviation |
+|---|---|---|---|
+| waves, Chordal 0.05 | 1200 -> 1010 | 651 -> 556 | 0.048534 |
+| waves, Chordal 0.5 | 180 | 141 | 0.497733 |
+| waves, Fraction 50 | 548 | 325 (= floor(651 x 0.5): the percentage counts vertices) | 0.166138 |
+| bumps, Chordal 0.05 | 162 -> 84 | 61 | 0.040000 |
+
+All remaining vertices are vertices of the original (to 1e-5 mm: nothing is moved or placed new), **every border vertex stays** in all four; their order is changed.
+In place (the mesh keeps its name). Fraction's field is "Reduction %", default 75. API: no reduce tool class.
+
+The rule as far as it shows (offline, from the four results):
+- The deviation is the distance of the vertices taken out from the new triangles (0.048534, 0.497733, 0.166138, 0.040000 come out of the
+  recorded meshes with it).
+- The tool takes out the cheapest vertex first and **stops at the first one that would break the limit**: in the recorded results dozens of
+  other vertices could still go within it (bumps: 80 of 116 possible moves keep 0.05, waves 0.05: 1133 of 2600).
+- What "cheapest" means is fitted, not found: the greatest turn of a triangle's normal (1 - cos) + 0.009 x the longest side of the new
+  triangles / the mesh's diagonal gives 558, 141, 325 and 60 vertices (Alias 556, 141, 325, 61) and for waves 0.05 the same deviation 0.048534.
+  Which vertices go differs (the same: 56 of 95 in waves 0.05, 474 of 510 in 0.5, 201 of 326 in 50 %, 32 of 39 in bumps). Quadric costs give 554 / 135 / 49. The count for
+  0.5 mm jumps by some per cent with the smallest change of the weight (133 to 154 for 0.008 to 0.01).
+Surfcore: this rule (`surfcore/src/meshops.rs`, `reduce`).
+
+## Mesh Project Normal, Mesh Collar
+(Alias 2027.1, 2026-12-17) `mesh_data/collar_result.json`, mm.
+1. Project Normal ("Select meshes to project onto.", Go, "Select curves to project.", Go): group `meshProjNormGrp` with one curve `meshCrv`, **degree 1**, 50 CVs, knots
+   0, 1, 2 ...: one CV at every triangle edge the line crosses, from (29.88584, 2.61467, 15) to (2.61467, 29.88584, 25). History on. The tool starts over afterwards.
+2. Collar: after the mesh its borders AND the curves on it light up; "Select two points on a boundary or curve." Two clicks on the top border: surface `collar`, degree
+   5 along x 3 across, one span each, not trimmed, 25 mm **down** the tube (z 40 -> 15), straight columns at both ends; CVs at z 40, 31.667, 23.333, 15. Ends at
+   (29.9921, -0.1812) and (0.1101, 29.9952): the clicks, on the polygon of the border. Built at once after the second click (Auto Update on).
+3. On the curve of 1. (clicked at its y end, then its x end): the first result goes to the one side, Reverse to the other. With Width 25 the strip leaves the mesh on
+   both sides (z below 0 / above 40) and Alias gives a crumpled surface (end rows folded back to the border's point); no message. With **Width 10** both are clean: `curve_width10`
+   goes down (z 25.1 -> 15.6 at the end), `curve_width10_reversed` up; reversing also turns the direction along the border round. The strip runs across the curve (square to it on
+   the tube), straight distance about 10 (9.99). First column's CVs 1 and 2 not exactly on the thirds.
+Offline: Project Normal takes the curve at **16 equal parameter steps per span**, each point to its closest point on the mesh, and goes straight over the triangles
+between them (all 17 points exact); about the middle of each step stands one more CV up to 0.026 mm off that straight line (not explained, not followed). Surfcore the same
+without those (35 CVs, within 0.026 mm). Collar: Surfcore's CVs within 0.2 mm on the border, the surfaces within 0.3 mm at Width 10 on the curve (Alias' strip is turned by up to
+2 degrees more at its ends). Surfcore does not crumple with Width 25 there.
+
+## Extract Theoretical Intersection, Edge Reconstruct
+(Alias 2027.1, 2026-12-17) `mesh_data/theoretical_result.json`, mm.
+1. Extract Theoretical Intersection. Window defaults: Theoretical Intersection on, Feature Curve Approximation on, Show Curvature Evaluation on (the mesh is shaded), Tangent line distance
+   20, Sampling factor over tangent 0.1, Control Options > Auto Update off. Steps: "Pick a mesh.", "Click on feature edge in mesh or pick a curve that approximates the feature curve.",
+   Update, Next. Made: **one** curve `theoretical`, **degree 1**, 33 CVs, knots 0 .. 32: on the sharp edge (r 100, z within 0.0001). The CVs stand at 32 equal steps of the guide's
+   PARAMETER (distances 3.34 at the ends, 3.24 in the middle). Two yellow lines at the tangent distance on either side and the feature curve are only drawn.
+   With Sampling 0.1 and the first result (degree 1) as the guide: again 33 CVs, but noisier (z up to 0.0017): the factor changes the tangents' sampling, not the number of points.
+2. Edge Reconstruct (Surface edge distance 10 and Sampling 0.5 are the defaults): `MeshEdgeSurface1` (outside) and `MeshEdgeSurface2`, degree **5 across x 3 along, 1 x 32 spans**, 6 x 35 CVs, knots along
+   0 .. 32 (the same 32 steps). They meet in the **guide curve** (r 100, z -1.527 on the rounding's top), NOT in the sharp edge, and reach over the rounding to the cones: ends at r 108.31 / 91.68, z -6.97 at the
+   guide's ends and r 106.60 / 93.15, z -5.53 / -5.75 in the middle (10 mm along the chord at the ends, less in the middle). First and last columns at 10.07 / 69.93 and 9.91 / 70.09 degrees. No curves.
+   The mesh `re2` is changed in place: 4823 / 9360 -> 3926 vertices, 7310 triangles: the part under the surfaces is cut out along their edge, 255 new vertices: most along the
+   cut, some strays far from it (up to r 68 and 133; not explained).
+3. Create Fillet (Constant Radius 5 is the window's default): group `MeshEdgeFillet` with 10 pieces, each degree 3 x 3, 1 x 1 span, 4 x 4 CVs, parameters along -0.008 .. 10.552 (in cm of length) with
+   breaks 0.3766, 0.7532, 1.3809, 2.6780, 5.2724, 7.8668, 9.1639, 9.7916, 10.1682. Both edge surfaces are trimmed to it.
+
+Offline: the sections of the edge surfaces stand at 32 equal steps of the guide's LENGTH (those of the theoretical curve at steps of its parameter). Each section is **Alias' default blend
+with G2 at the tangent line and G0 at the guide**: along the flank's line the six CVs are a fifth apart, off it they are 0, 0, 0, 0.2043, 0.5254, 1 x the guide's distance from that
+line (the same numbers as the G2 / G0 rows found for Blend Curve); all 70 columns agree to 0.001. Along: cubics through the 33 sections. Not explained: how far the surfaces reach. At the
+guide's ends it is the Surface edge distance (9.93, 9.95), towards the middle it falls smoothly to 7.70 and 8.07. Surfcore keeps 10 all along, so the middle is up to 2.3 mm wider than
+Alias' and the cut there too (9360 -> 7608 triangles, Alias 7310). The fillet: radius 5.000 in both, Surfcore's within 0.14 mm of Alias' (the surfaces below differ by the width), one
+surface of degree 5 x 5 instead of ten of degree 3 x 3.
+Surfcore's theoretical curve: 33 CVs within 0.015 mm of Alias'.
+The width's course: the mean of both sides falls from 9.94 to 7.89 in the middle with no slope at the ends and in the middle, symmetric within 0.004, close to a smoothstep
+(0.482 where that is 0.5). The help page of the Theoretical Intersection says that clicks along the curve make further radius manipulators, the tube's radius
+changing between them: a second one in the guide's middle with about 7.9 mm would give this. A guess, and not a full one: in the middle the two sides differ by 0.35 mm,
+which no ball round the guide gives, and the course is too symmetric for a hand-placed one.
+Second recording (`edge_reconstruct_2027.json`, request mesh_7): there is only one manipulator, so the guess above is wrong.
+- Sections along the guide: 32 on 60 degrees of radius 100, 16 on 30 degrees, 1 on a straight guide of 100 mm. That fits halving until the chords are close enough to the guide (0.0134 mm
+  accepted, 0.0535 not); a limit on the angle per step (1.9 degrees accepted, 3.75 not) fits as well. Surfcore halves down to 0.025 mm (before: always 32).
+- Width: straight guide, distance 10: 9.945 all along. 30 degrees at 10: the middle 0.22 mm narrower outside, 0.15 wider inside. 60 degrees at 8: 1.82 and 1.54 narrower (at 10: 2.23, 1.88).
+  Leaving out the part that differs between the sides (0.13 to 0.19 in all three) the loss is 0.03 mm at 30 degrees and 1.7 (8) and 2.05 (10) at 60. It depends on the whole guide, not on the
+  distance from its end: 15 degrees from the end the 60 degree surfaces have already lost about half. No rule found; Surfcore keeps the distance.
+- The straight guide ended at y 110, Alias' surfaces run on to y 120 (the mesh's end; as far as the distance). Not explained either; the curved ones end at the guide's ends.
+- Distance 6 is refused there ("Sharpened region cannot have holes."), 8 works. Surfcore builds 6.
+Surfcore against these: ends within 0.08 mm; all CVs of the 30 degree surfaces within 0.30 mm, the straight ones' section within 0.06 mm, the 60 degree ones' middle 1.9 mm off.
+The point method (points clicked along the edge, "feature curve approximation" as a second curve) is built from the help page, not compared.
+
+## Mesh Edge Reconstruct, more cases (requests/mesh_7, numbers under edge_reconstruct2)
+(Alias 2027.1, 2026-12-17 02:42) `mesh_data/edge_reconstruct2_result.json` {"d8", "straight", "short"}: both surfaces, 6 CVs across x n_along, u then v.
+1. **Distance 6 is refused**: Confirm "Sharpened region cannot have holes.", no surfaces (the two border lines are still drawn). With the same pick **8** works, so the key is "d8". Distance between the border's and the
+   guide's CVs at 10 / 23 / 40 / 57 / 70 degrees: outside (Surface2) 7.94, 7.10, **6.12**, 7.10, 7.94; inside (Surface1) 7.95, 7.38, **6.39**, 7.38, 7.95. At distance 10 it was 9.93 .. 7.70 / 9.95 .. 8.07: the middle loses 1.8 / 1.6 at 8 and
+   2.2 / 1.9 at 10, about 0.2 x the distance.
+2. Straight edge, distance 10: **not narrower**. Degree 5 x 3, 1 x 1 span (4 CVs along): border at (8.31726, y, -6.97901), 9.945 from the guide everywhere, y 10 .. 110.
+3. Short guide (20 .. 50 degrees), distance 10: 1 x 16 spans (19 CVs along). Outside 9.93, 9.78, **9.71**, 9.78, 9.93; inside 9.92, 10.04, **10.07**, 10.04, 9.92: outside a little narrower, inside a little wider.
+   So the loss grows much faster than the guide's angle (30 degrees: 0.03 on average, 60 degrees: 2.0). I did not find the rule.
+- Spans along: 32 for 60 degrees, 16 for 30 degrees, 1 for the straight guide.
+- Where clicked: on the guide near its middle in every case. There is ONE manipulator: a blue dot on the guide with a circle round it in the guide's normal plane, at the guide's start at first; the circle's radius is the distance (it follows the
+  window's value at once). The dot can be dragged along the guide; the borders did not change by that. No second value, no variable distance (Create Fillet off; with it on I did not look).
+
+## Subdiv to Mesh (requests/mesh_5, subdiv_to_mesh_2027.json)
+(Alias 2027.1, 2026-12-17 03:00) 2. SUBDIV TO MESH, `mesh_data/cloud_subdiv_result.json` "subdiv_box_level3". Box with corners at +-50 mm (made over the API as a cage of 8 vertices, 6 quads, not with the Subdiv Box primitive).
+- With the box picked the tool runs at once; prompt "Created 1 meshes."; the mesh is called `from` + the subdiv's name (`fromsd_box`), the subdiv stays. Option box "Subdiv to Mesh Options": one option, Subdivision Levels, default **3** (a slider).
+- Level 3: 386 vertices, 768 triangles (8 x 8 cells per cube side), closed, shared vertices, outward.
+- **The vertices are the plain Catmull-Clark points after 3 steps, NOT on the limit surface**: all 386 equal my own Catmull-Clark (edge points with the face points, vertex rule (Q + 2R + (n - 3)P) / n) within 6e-6 mm; the limit points are up to
+  0.589 mm away. Every triangle is half of one Catmull-Clark quad.
+- The diagonals (worked out from the JSON): all 64 quads of a cage face are cut the same way, in the direction from the face's first corner to its third.
+- Surfcore (v0.431.0): the same 386 points (within 0.0001 mm) and the same 768 triangles. Before it made quads on the limit surface, 0.589 mm off. Cages with open borders or creases were not recorded;
+  there Surfcore follows Catmull-Clark's usual rules (Blender's modifier with Limit Surface off, equal to an own Catmull-Clark within 0.00002 mm for 1 to 4 levels).
+1. CLOUD TO MESH: **not measured.** File > Import > Cloud accepted the 400 points as `.asc` (x y z per line) without any message, but no cloud came into the scene: Cloud to Mesh says "You must pick a cloud to convert to mesh.", Pick > Cloud
+   with a box over the place finds nothing, nothing to see with the Clouds display toggled. The API cannot make or read clouds (`retrieve` of .asc: status 17). What the file would have to look like I do not know. The defaults in
+   `tool_option_defaults.json` (recorded earlier): grouping tolerance 0.2, vertex tolerance 0, limit edge length off (max 0.5), max hole edges 30, unify normals on, estimate off.

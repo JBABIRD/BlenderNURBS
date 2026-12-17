@@ -2,7 +2,7 @@
 <rect width='1216' height='326' rx='10' fill='#f6f8fa' stroke='#d0d7de'/>
 <text x='12' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='15' font-weight='600' fill='#1f2328'>Object Edit</text>
 <text x='202' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='12' fill='#59636e'>26 tools</text>
-<g transform='translate(904,12)'><rect x='0.0' y='0' width='161.5' height='12' fill='#1a9850'><title>Built and checked: 14</title></rect><rect x='161.5' y='0' width='138.5' height='12' fill='#91cf60'><title>Prototype, smoke-tested: 12</title></rect></g>
+<g transform='translate(904,12)'><rect x='0.0' y='0' width='196.2' height='12' fill='#1a9850'><title>Built and checked: 17</title></rect><rect x='196.2' y='0' width='103.8' height='12' fill='#91cf60'><title>Prototype, smoke-tested: 9</title></rect></g>
 <g><title>Attach: Built and checked, v0.192.0</title><rect x='12' y='34' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='22' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Attach</text>
 <text x='22' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.192.0 · Alias</text></g>
@@ -42,33 +42,33 @@
 <g><title>Patch Precision: Built and checked, v0.408.0</title><rect x='492' y='130' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='502' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Patch Precision</text>
 <text x='502' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.408.0 · Alias</text></g>
-<g><title>Lattice Rig: Prototype, smoke-tested, v0.430.0</title><rect x='732' y='130' width='232' height='40' rx='6' fill='#91cf60'/>
-<text x='742' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Lattice Rig</text>
-<text x='742' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.430.0 · Al…</text></g>
-<g><title>Toggle Lattice Engage State: Prototype, smoke-tested, v0.430.0</title><rect x='972' y='130' width='232' height='40' rx='6' fill='#91cf60'/>
-<text x='982' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Toggle Lattice Engage State</text>
-<text x='982' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.430.0 · Al…</text></g>
-<g><title>Split Lattice Edge: Prototype, smoke-tested, v0.430.0</title><rect x='12' y='178' width='232' height='40' rx='6' fill='#91cf60'/>
-<text x='22' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Split Lattice Edge</text>
-<text x='22' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.430.0 · Al…</text></g>
-<g><title>Delete Lattice Edge: Prototype, smoke-tested, v0.430.0</title><rect x='252' y='178' width='232' height='40' rx='6' fill='#91cf60'/>
+<g><title>Lattice Rig: Built and checked, v0.431.0</title><rect x='732' y='130' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='742' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Lattice Rig</text>
+<text x='742' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.431.0 · Alias</text></g>
+<g><title>Toggle Lattice Engage State: Built and checked, v0.431.0</title><rect x='972' y='130' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='982' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Toggle Lattice Engage State</text>
+<text x='982' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.431.0 · Alias</text></g>
+<g><title>Split Lattice Edge: Built and checked, v0.431.0</title><rect x='12' y='178' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='22' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Split Lattice Edge</text>
+<text x='22' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.431.0 · Alias</text></g>
+<g><title>Delete Lattice Edge: Prototype, smoke-tested, v0.431.0</title><rect x='252' y='178' width='232' height='40' rx='6' fill='#91cf60'/>
 <text x='262' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Delete Lattice Edge</text>
-<text x='262' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.430.0 · Al…</text></g>
-<g><title>Revert Lattice Rig: Prototype, smoke-tested, v0.430.0</title><rect x='492' y='178' width='232' height='40' rx='6' fill='#91cf60'/>
+<text x='262' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.431.0 · Al…</text></g>
+<g><title>Revert Lattice Rig: Prototype, smoke-tested, v0.431.0</title><rect x='492' y='178' width='232' height='40' rx='6' fill='#91cf60'/>
 <text x='502' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Revert Lattice Rig</text>
-<text x='502' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.430.0 · Al…</text></g>
-<g><title>Commit Lattice Rig: Prototype, smoke-tested, v0.430.0</title><rect x='732' y='178' width='232' height='40' rx='6' fill='#91cf60'/>
+<text x='502' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.431.0 · Al…</text></g>
+<g><title>Commit Lattice Rig: Prototype, smoke-tested, v0.431.0</title><rect x='732' y='178' width='232' height='40' rx='6' fill='#91cf60'/>
 <text x='742' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Commit Lattice Rig</text>
-<text x='742' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.430.0 · Al…</text></g>
-<g><title>Twist Rig: Built and checked, v0.391.0</title><rect x='972' y='178' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='742' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.431.0 · Al…</text></g>
+<g><title>Twist Rig: Built and checked, v0.431.0</title><rect x='972' y='178' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='982' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Twist Rig</text>
-<text x='982' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.391.0 · Alias</text></g>
-<g><title>Bend Rig: Built and checked, v0.392.0</title><rect x='12' y='226' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='982' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.431.0 · Alias</text></g>
+<g><title>Bend Rig: Built and checked, v0.431.0</title><rect x='12' y='226' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='22' y='243' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Bend Rig</text>
-<text x='22' y='258' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.392.0 · Alias</text></g>
-<g><title>Conform Rig: Prototype, smoke-tested, v0.430.0</title><rect x='252' y='226' width='232' height='40' rx='6' fill='#91cf60'/>
+<text x='22' y='258' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.431.0 · Alias</text></g>
+<g><title>Conform Rig: Prototype, smoke-tested, v0.431.0</title><rect x='252' y='226' width='232' height='40' rx='6' fill='#91cf60'/>
 <text x='262' y='243' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Conform Rig</text>
-<text x='262' y='258' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.430.0 · Al…</text></g>
+<text x='262' y='258' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.431.0 · Al…</text></g>
 <g><title>Mirror Display: Prototype, smoke-tested, v0.420.0</title><rect x='492' y='226' width='232' height='40' rx='6' fill='#91cf60'/>
 <text x='502' y='243' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Mirror Display</text>
 <text x='502' y='258' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.420.0</text></g>

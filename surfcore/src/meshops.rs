@@ -176,13 +176,16 @@ pub fn smooth(points: &[P], tris: &[T], iterations: usize, radius: f64, fixed: &
     (v, iterations)
 }
 
-#[derive(PartialEq)]
 struct Job {
     key: f64,
-    err: f64,
     v: u32,
     w: u32,
     stamp: u32,
+}
+impl PartialEq for Job {
+    fn eq(&self, o: &Self) -> bool {
+        self.cmp(o) == Ordering::Equal
+    }
 }
 impl Eq for Job {}
 impl PartialOrd for Job {
@@ -192,13 +195,20 @@ impl PartialOrd for Job {
 }
 impl Ord for Job {
     fn cmp(&self, o: &Self) -> Ordering {
-        o.key.total_cmp(&self.key).then(o.v.cmp(&self.v))
+        o.key.total_cmp(&self.key).then(o.v.cmp(&self.v)).then(o.w.cmp(&self.w))
     }
 }
 
 fn ekey(a: u32, b: u32) -> (u32, u32) {
     (a.min(b), a.max(b))
 }
+
+/// The share of a new triangle's longest side (over the mesh's diagonal) in the cost of taking a vertex out; the rest is how
+/// far the triangles' normals turn (1 - cos). Fitted to Alias' four recorded results.
+const LONG_SIDE: f64 = 0.009;
+
+/// Costs closer than 1 / KEY are equal.
+const KEY: f64 = 1e7;
 
 struct Reducer<'a> {
     p: &'a [P],
@@ -207,10 +217,8 @@ struct Reducer<'a> {
     vt: Vec<Vec<u32>>,
     /// per triangle: the removed vertices nearest to it
     held: Vec<Vec<u32>>,
-    /// per border edge: the removed border vertices along it
-    rim: HashMap<(u32, u32), Vec<u32>>,
-    border: Vec<bool>,
-    locked: Vec<bool>,
+    /// vertices that stay: on a border, or where the mesh is no surface
+    fixed: Vec<bool>,
     scale: f64,
 }
 
@@ -222,162 +230,132 @@ impl Reducer<'_> {
         r
     }
 
-    /// The cost of moving vertex v onto its neighbour w: (greatest distance of the removed vertices, sort key).
-    fn cost(&self, v: u32, w: u32, ring: &[u32], tol: f64) -> Option<(f64, f64)> {
+    /// The cost of moving v onto its neighbour w, when that is possible and costs less than `most`.
+    fn cost(&self, v: u32, w: u32, ring: &[u32], most: f64) -> Option<f64> {
         let p = self.p;
         let star = &self.vt[v as usize];
-        let shared = star.iter().filter(|&&t| self.tris[t as usize].contains(&w)).count();
-        let on_rim = self.border[v as usize];
-        if on_rim && (shared != 1 || !self.rim.contains_key(&ekey(v, w))) || !on_rim && shared != 2 {
-            return None;
-        }
-        let mut fan: Vec<[P; 3]> = Vec::with_capacity(star.len());
-        let mut worst = 0.0f64;
+        let (mut turn, mut long, mut shared) = (0.0f64, 0.0f64, 0);
         for &t in star {
             let q = self.tris[t as usize];
             if q.contains(&w) {
+                shared += 1;
                 continue;
             }
-            let old = [p[q[0] as usize], p[q[1] as usize], p[q[2] as usize]];
+            let old = q.map(|x| p[x as usize]);
             let new = q.map(|x| p[if x == v { w } else { x } as usize]);
             let no = cross(sub(old[1], old[0]), sub(old[2], old[0]));
             let nn = cross(sub(new[1], new[0]), sub(new[2], new[0]));
             let longest = dist2(new[0], new[1]).max(dist2(new[1], new[2])).max(dist2(new[2], new[0]));
             let area = len(nn);
-            if area <= 1e-3 * longest || dot(no, nn) <= 0.2 * len(no) * area {
+            let c = dot(no, nn) / (len(no) * area).max(1e-300);
+            if area <= 1e-6 * longest || c <= 0.2 {
                 return None;
             }
-            worst = worst.max(longest / area);
-            fan.push(new);
+            turn = turn.max(1.0 - c);
+            long = long.max(longest);
         }
-        if fan.is_empty() {
+        let key = ((turn + LONG_SIDE * long.sqrt() / self.scale) * KEY).round();
+        if shared != 2 || star.len() < 3 || key >= most {
             return None;
         }
         // v and w may have no other common neighbours than the shared triangles' third corners
         let of_w = self.ring(w);
-        if ring.iter().filter(|x| of_w.binary_search(x).is_ok()).count() != shared {
+        if ring.iter().filter(|x| of_w.binary_search(x).is_ok()).count() != 2 {
             return None;
         }
-        let lim = if tol > 0.0 { tol * tol } else { f64::INFINITY };
-        let mut e = 0.0f64;
-        for &x in star.iter().flat_map(|&t| &self.held[t as usize]).chain([&v]) {
-            let mut d = f64::INFINITY;
-            for f in &fan {
-                d = d.min(tri_dist2(p[x as usize], f[0], f[1], f[2]));
-            }
-            e = e.max(d);
-            if e > lim {
-                return None;
-            }
-        }
-        if on_rim {
-            let mut other = None;
-            for &x in ring {
-                if x != w && self.rim.contains_key(&ekey(v, x)) {
-                    if other.is_some() {
-                        return None;
-                    }
-                    other = Some(x);
-                }
-            }
-            let u = other?;
-            if self.rim.contains_key(&ekey(u, w)) {
-                return None; // the last triangle of a part, or a hole of three edges
-            }
-            let on = [ekey(v, w), ekey(v, u)];
-            for &x in on.iter().flat_map(|k| &self.rim[k]).chain([&v]) {
-                e = e.max(seg_dist2(p[x as usize], p[u as usize], p[w as usize]));
-            }
-            if e > lim {
-                return None;
-            }
-        }
-        let e = e.sqrt();
-        let unit = if tol > 0.0 { tol } else { self.scale * 1e-4 };
-        Some((e, e + 1e-3 * unit * worst.min(1e3)))
+        Some(key)
     }
 
-    fn best(&self, v: u32, tol: f64, stamp: u32) -> Option<Job> {
-        if self.locked[v as usize] || self.vt[v as usize].is_empty() {
+    /// The triangles round v after moving it onto w.
+    fn fan(&self, v: u32, w: u32) -> Vec<[P; 3]> {
+        let star = self.vt[v as usize].iter().map(|&t| self.tris[t as usize]);
+        star.filter(|q| !q.contains(&w)).map(|q| q.map(|x| self.p[if x == v { w } else { x } as usize])).collect()
+    }
+
+    /// The greatest distance of v and of the vertices taken out before it from the triangles `fan`.
+    fn off(&self, v: u32, fan: &[[P; 3]]) -> f64 {
+        let mut e = 0.0f64;
+        for &x in self.vt[v as usize].iter().flat_map(|&t| &self.held[t as usize]).chain([&v]) {
+            let q = self.p[x as usize];
+            e = e.max(fan.iter().map(|f| tri_dist2(q, f[0], f[1], f[2])).fold(f64::INFINITY, f64::min));
+        }
+        e.sqrt()
+    }
+
+    fn best(&self, v: u32, stamp: u32) -> Option<Job> {
+        if self.fixed[v as usize] || self.vt[v as usize].is_empty() {
             return None;
         }
         let ring = self.ring(v);
         let mut job: Option<Job> = None;
         for &w in &ring {
-            if let Some((err, key)) = self.cost(v, w, &ring, tol) {
-                if job.as_ref().is_none_or(|j| key < j.key) {
-                    job = Some(Job { key, err, v, w, stamp });
-                }
+            // (equal cost: the first vertex, whatever the rounding)
+            if let Some(key) = self.cost(v, w, &ring, job.as_ref().map_or(f64::INFINITY, |j| j.key)) {
+                job = Some(Job { key, v, w, stamp });
             }
         }
         job
     }
 }
 
-/// Fewer triangles: vertices are moved onto a neighbour (and so removed; the others stay where they are) while every
-/// removed vertex stays within `tol` of the mesh (0: no limit), cheapest first, down to `target` triangles (0: as few
-/// as possible). Borders keep their shape within `tol` too. Returns the triangles (old vertex numbers) and the
-/// greatest distance of a removed vertex.
+/// Fewer triangles, as Alias' Mesh Reduce: vertices are moved onto a neighbour one at a time (and so removed; the others
+/// stay where they are), the one that changes the mesh least first, until `target` vertices are left (0: no such end) or
+/// the next one would leave a removed vertex farther than `tol` from the mesh (0: no limit). The vertices of borders stay.
+/// Returns the triangles (old vertex numbers) and the greatest distance of a removed vertex.
 pub fn reduce(points: &[P], tris: &[T], tol: f64, target: usize) -> (Vec<T>, f64) {
     let n = points.len();
     let mut vt: Vec<Vec<u32>> = vec![Vec::new(); n];
     let mut uses: HashMap<(u32, u32), u32> = HashMap::with_capacity(tris.len() * 2);
+    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
     for (i, t) in tris.iter().enumerate() {
         for k in 0..3 {
             vt[t[k] as usize].push(i as u32);
             *uses.entry(ekey(t[k], t[(k + 1) % 3])).or_insert(0) += 1;
-        }
-    }
-    let (mut border, mut locked) = (vec![false; n], vec![false; n]);
-    let mut rim = HashMap::new();
-    let mut rims = vec![0u32; n];
-    for (&(a, b), &c) in &uses {
-        if c == 1 {
-            rim.insert((a, b), Vec::new());
-            for x in [a, b] {
-                border[x as usize] = true;
-                rims[x as usize] += 1;
+            for c in 0..3 {
+                lo[c] = lo[c].min(points[t[k] as usize][c]);
+                hi[c] = hi[c].max(points[t[k] as usize][c]);
             }
-        } else if c > 2 || a == b {
-            locked[a as usize] = true;
-            locked[b as usize] = true;
         }
     }
-    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-    for p in points {
-        for k in 0..3 {
-            lo[k] = lo[k].min(p[k]);
-            hi[k] = hi[k].max(p[k]);
+    let mut fixed = vec![false; n];
+    for (&(a, b), &c) in &uses {
+        if c != 2 || a == b {
+            fixed[a as usize] = true;
+            fixed[b as usize] = true;
         }
     }
+    let mut left = vt.iter().filter(|x| !x.is_empty()).count();
     let mut r = Reducer {
         p: points,
         tris: tris.to_vec(),
         alive: vec![true; tris.len()],
         vt,
         held: vec![Vec::new(); tris.len()],
-        rim,
-        border,
-        locked: Vec::new(),
-        scale: if n > 0 { len(sub(hi, lo)) } else { 1.0 },
+        fixed: Vec::new(),
+        scale: if tris.is_empty() { 1.0 } else { len(sub(hi, lo)).max(1e-300) },
     };
-    for v in 0..n {
-        // several fans at one vertex: it stays
-        let fans = r.vt[v].len() + usize::from(r.border[v]);
-        locked[v] |= rims[v] > 2 || r.ring(v as u32).len() != fans;
+    for (v, f) in fixed.iter_mut().enumerate() {
+        *f |= r.ring(v as u32).len() != r.vt[v].len(); // several fans at one vertex
     }
-    r.locked = locked;
+    r.fixed = fixed;
     let mut stamp = vec![0u32; n];
-    let mut heap: BinaryHeap<Job> = (0..n as u32).filter_map(|v| r.best(v, tol, 0)).collect();
-    let (mut left, mut most) = (tris.len(), 0.0f64);
+    let mut heap: BinaryHeap<Job> = (0..n as u32).filter_map(|v| r.best(v, 0)).collect();
+    let mut most = 0.0f64;
     while left > target {
         let Some(j) = heap.pop() else { break };
         let (v, w) = (j.v, j.w);
         if j.stamp != stamp[v as usize] {
             continue;
         }
-        most = most.max(j.err);
-        let ring = r.ring(v);
+        if r.cost(v, w, &r.ring(v), f64::INFINITY).is_none() {
+            continue; // (the mesh beyond w has changed)
+        }
+        let e = r.off(v, &r.fan(v, w));
+        if tol > 0.0 && e > tol {
+            break;
+        }
+        most = most.max(e);
+        left -= 1;
         let star = std::mem::take(&mut r.vt[v as usize]);
         let mut loose = vec![v];
         let mut fan = Vec::new();
@@ -385,7 +363,6 @@ pub fn reduce(points: &[P], tris: &[T], tol: f64, target: usize) -> (Vec<T>, f64
             loose.append(&mut r.held[t as usize]);
             if r.tris[t as usize].contains(&w) {
                 r.alive[t as usize] = false;
-                left -= 1;
                 for x in r.tris[t as usize] {
                     if x != v {
                         r.vt[x as usize].retain(|&y| y != t);
@@ -410,22 +387,9 @@ pub fn reduce(points: &[P], tris: &[T], tol: f64, target: usize) -> (Vec<T>, f64
                 r.held[t as usize].push(x);
             }
         }
-        if r.border[v as usize] {
-            let mut on = vec![v];
-            let mut ends = Vec::new();
-            for x in ring {
-                if let Some(mut q) = r.rim.remove(&ekey(v, x)) {
-                    on.append(&mut q);
-                    ends.push(x);
-                }
-            }
-            if ends.len() == 2 {
-                r.rim.insert(ekey(ends[0], ends[1]), on);
-            }
-        }
         for x in r.ring(w).into_iter().chain([w]) {
             stamp[x as usize] += 1;
-            if let Some(job) = r.best(x, tol, stamp[x as usize]) {
+            if let Some(job) = r.best(x, stamp[x as usize]) {
                 heap.push(job);
             }
         }
@@ -437,14 +401,14 @@ pub fn reduce(points: &[P], tris: &[T], tol: f64, target: usize) -> (Vec<T>, f64
 // ------------------------------------------------------------------------------------------ crossing triangles
 
 /// A node: its box, and (first, count | LEAF) or (left child, right child).
-struct Bvh {
+pub(crate) struct Bvh {
     nodes: Vec<(P, P, u32, u32)>,
     order: Vec<u32>,
 }
 const LEAF: u32 = 1 << 31;
 
 impl Bvh {
-    fn new(boxes: &[(P, P)]) -> Bvh {
+    pub(crate) fn new(boxes: &[(P, P)]) -> Bvh {
         let mut b = Bvh { nodes: Vec::new(), order: (0..boxes.len() as u32).collect() };
         if !boxes.is_empty() {
             let mut order = std::mem::take(&mut b.order);
@@ -475,6 +439,42 @@ impl Bvh {
             self.nodes[me].3 = b;
         }
         me as u32
+    }
+    /// Whether `hit` is true of any item whose box the ray from o along d passes.
+    pub(crate) fn ray_any(&self, o: P, d: P, hit: impl Fn(u32) -> bool) -> bool {
+        let inv = d.map(|x| 1.0 / x);
+        let mut stack = [0u32; 64]; // (the tree halves its items: never deeper than 32)
+        let mut n = usize::from(!self.nodes.is_empty());
+        while n > 0 {
+            n -= 1;
+            let (lo, hi, a, c) = &self.nodes[stack[n] as usize];
+            let (mut t0, mut t1) = (0.0f64, f64::INFINITY);
+            for k in 0..3 {
+                if d[k] == 0.0 {
+                    // (along the box's sides: between them or not)
+                    if o[k] < lo[k] || o[k] > hi[k] {
+                        t1 = -1.0;
+                    }
+                    continue;
+                }
+                let (x, y) = ((lo[k] - o[k]) * inv[k], (hi[k] - o[k]) * inv[k]);
+                t0 = t0.max(x.min(y));
+                t1 = t1.min(x.max(y));
+            }
+            if t1 < 0.0 || t0 > t1 * (1.0 + 1e-12) {
+                continue;
+            }
+            if c & LEAF != 0 {
+                if self.order[*a as usize..(*a + (c & !LEAF)) as usize].iter().any(|&i| hit(i)) {
+                    return true;
+                }
+            } else {
+                stack[n] = *a;
+                stack[n + 1] = *c;
+                n += 2;
+            }
+        }
+        false
     }
     fn query(&self, b: &(P, P), out: &mut Vec<u32>) {
         if self.nodes.is_empty() {
@@ -893,10 +893,10 @@ mod tests {
     }
 
     #[test]
-    fn a_flat_sheet_reduces_to_two_triangles() {
+    fn a_flat_sheet_reduces_to_its_border() {
         let (p, t) = grid(20, 12, |_, _| 0.0);
         let (r, e) = reduce(&p, &t, 0.01, 0);
-        assert_eq!((r.len(), e < 1e-9), (2, true));
+        assert!(r.len() <= 64 && e < 1e-9, "{}", r.len());   // (62: the border alone)
     }
 
     #[test]
@@ -915,8 +915,8 @@ mod tests {
             }
         }
         assert!(uses.values().all(|&c| c <= 2));
-        let half = reduce(&p, &t, 0.0, t.len() / 2).0;
-        assert!(half.len() <= t.len() / 2 && half.len() + 2 >= t.len() / 2);
+        let half: std::collections::HashSet<u32> = reduce(&p, &t, 0.0, p.len() / 2).0.into_iter().flatten().collect();
+        assert_eq!(half.len(), p.len() / 2);
     }
 
     #[test]

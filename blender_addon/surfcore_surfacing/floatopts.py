@@ -6,7 +6,8 @@ Blender's main window (a child window: it stays in front of it and can be moved 
 another screen). Changing an option re-runs the tool, exactly like Blender's "Adjust Last Operation"
 panel (undo, then the tool again with the new options); that panel is hidden in the 3D views while
 the floating window shows a Surfcore tool. While Trim Surface runs, the window shows its Trim
-Control.
+Control. While a Surfcore tool with settings of its own (Transform CV, the curve tools ...) is
+active, the window shows these settings; Transform CV opens it, as Alias' control window.
 
 The window is a Text Editor area in a child window (screen.area_dupli) with only its sidebar shown;
 the panel below draws there. Closing the window hides it until the next tool; the palette's
@@ -28,7 +29,16 @@ SKIP = {"SURFCORE_OT_pick_click", "SURFCORE_OT_mouse", "SURFCORE_OT_pick_mode", 
         "SURFCORE_OT_grow_shrink", "SURFCORE_OT_float_options", "SURFCORE_OT_pick_component",
         "SURFCORE_OT_pick_locator", "SURFCORE_OT_pick_all",
         "SURFCORE_OT_blend_edit_key", "SURFCORE_OT_blend_edit_click", "SURFCORE_OT_blend_edit_type",
+        "SURFCORE_OT_transform_cv", "SURFCORE_OT_transform_cv_drag", "SURFCORE_OT_transform_cv_step",
+        "SURFCORE_OT_transform_cv_type", "SURFCORE_OT_type_transform", "SURFCORE_OT_pick_by_name",
+        "SURFCORE_OT_place_point", "SURFCORE_OT_type_point", "SURFCORE_OT_curve_key", "SURFCORE_OT_cos_point",
+        "SURFCORE_OT_cos_key", "SURFCORE_OT_edit_point_drag", "SURFCORE_OT_edit_point_type", "SURFCORE_OT_handle_click",
+        "SURFCORE_OT_handle_key", "SURFCORE_OT_handle_type", "SURFCORE_OT_drag_keypoint", "SURFCORE_OT_keypoint_type",
+        "SURFCORE_OT_locator_click", "SURFCORE_OT_locator_drag", "SURFCORE_OT_construct_click", "SURFCORE_OT_construct_type",
+        "SURFCORE_OT_layer_select",
         "SURFCORE_OT_iso_vector", "SURFCORE_OT_isoang_vector", "SURFCORE_OT_draft_vector"}
+NO_SETTINGS = {"surfcore.pick_tool"}                  # its settings stay in the header: the window keeps the last tool's options
+CONTROL_WINDOWS = {"surfcore.transform_cv_tool"}      # tools whose settings open the window
 HIDE_PROPS = {"rna_type", "sc_options_only", "sc_inputs"}
 
 _st = {"win": None,          # as_pointer() of the floating window
@@ -95,6 +105,32 @@ def _trim_active():
     """A modal tool with its own control window runs (Trim Surface, Dynamic Section): shown, never redone."""
     from . import dynsection, trimtool
     return trimtool.ACTIVE.get("op") is not None or dynsection.STATE.get("op") is not None
+
+
+_tool_classes = {}
+
+
+def _tool_class(idname):
+    """The WorkSpaceTool class of a Surfcore tool with settings, or None."""
+    if not _tool_classes:
+        for name, mod in list(sys.modules.items()):
+            if mod is not None and name.startswith(__package__ + "."):
+                for c in list(vars(mod).values()):
+                    if isinstance(c, type) and issubclass(c, bpy.types.WorkSpaceTool) and "draw_settings" in vars(c):
+                        _tool_classes[c.bl_idname] = c
+    return _tool_classes.get(idname)
+
+
+def tool_settings(context, live):
+    """The class of the active Surfcore tool whose settings the window shows; None: the last operation's options
+    (`live`: they can still be changed, so they go first)."""
+    win = main_window(context.window_manager)
+    if live or win is None:
+        return None
+    tool = win.workspace.tools.from_space_view3d_mode(context.mode, create=False)
+    if tool is None or not tool.idname.startswith("surfcore.") or tool.idname in NO_SETTINGS:
+        return None
+    return _tool_class(tool.idname)
 
 
 # ---------------------------------------------------------------------------- drawing
@@ -204,7 +240,6 @@ def _label_of(idname):
 
 def draw_options(layout, context):
     """The window's contents; the tool's name is the window's title. Remembers the rows drawn."""
-    from . import trimtool
     cnt = _Count()
     try:
         _draw_options(layout, context, cnt)
@@ -224,11 +259,18 @@ def _draw_options(layout, context, cnt):
         dynsection.draw_control(_Layout(layout, None, cnt), context)
         return
     from . import meshselect
-    if isinstance(meshselect.STEP["op"], meshselect.SURFCORE_OT_mesh_subset):
-        _st["title"] = "Mesh Subset Control"
+    if isinstance(meshselect.STEP["op"], meshselect._RegionStep):
+        _st["title"] = meshselect.STEP["op"].TITLE + " Control"
         meshselect.draw_control(_Layout(layout, None, cnt), context)
         return
     op, live = current(context.window_manager)
+    tool = tool_settings(context, live)
+    if tool is not None:
+        _st["title"] = tool.bl_label
+        lay = _Layout(layout.column(), None, cnt)
+        lay.use_property_decorate = False
+        tool.draw_settings(context, lay, None)
+        return
     if op is None:
         _st["title"] = TITLE
         layout.label(text="No tool options yet")
@@ -594,11 +636,17 @@ def _update():
     op, live = current(wm)
     trim = _trim_active()
     key = _key(op)
+    tool = None if trim else tool_settings(bpy.context, live)
+    if tool is not None:
+        key, live = ("TOOL", tool.bl_idname), False
+    elif isinstance(_st["closed"], tuple) and _st["closed"][0] == "TOOL":
+        _st["closed"] = key                   # the control window was closed and the tool left: nothing new to show
     if w is None:
         if _st["win"] is not None:            # the user closed it: hidden until the next tool
             _st["win"] = None
             _st["closed"] = _st["shown"]
-        if (op is not None or trim) and (key != _st["closed"] or trim):
+        if (op is not None or trim or tool is not None) and (key != _st["closed"] or trim) \
+                and (tool is None or tool.bl_idname in CONTROL_WINDOWS):
             if open_window(wm) is not None:
                 _st["closed"] = None
                 return                          # the rest in the next tick, once the window is set up
@@ -614,7 +662,9 @@ def _update():
     _st["shown"] = key
     _st["trim"] = trim
     _place(wm, w)
-    _set_hud(wm, op is not None and live)
+    ops = list(wm.operators)
+    last = ops[-1].bl_idname if ops else ""
+    _set_hud(wm, live or last in SKIP)        # (Blender's own panel would show an interaction's inner values)
     # an option changed in the window: run the tool again with it (undo, redo)
     if op is None or not live:
         _st["snap"] = None

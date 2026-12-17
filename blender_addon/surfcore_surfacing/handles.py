@@ -28,7 +28,7 @@ import bpy
 import gpu
 import numpy as np
 from bpy.props import EnumProperty, StringProperty
-from bpy_extras import view3d_utils
+from . import viewmath as view3d_utils
 from gpu_extras.batch import batch_for_shader
 from mathutils import Vector
 
@@ -292,7 +292,7 @@ class SURFCORE_OT_handle_click(bpy.types.Operator):
     bl_label = "Drag Handle"
     bl_options = {'REGISTER', 'UNDO', 'BLOCKING'}
 
-    tool: EnumProperty(items=TOOL_ITEMS, default="STRETCH")
+    tool: EnumProperty(items=TOOL_ITEMS, default="STRETCH", options={'HIDDEN'})
 
     def invoke(self, context, event):
         from .curves import _snap_radius, pick_curve
@@ -333,7 +333,7 @@ class SURFCORE_OT_handle_click(bpy.types.Operator):
         self.hp = handle_points(ob, self.base)
         self.slide = bool(event.shift and near is not None)
         self.h0 = Vector(self.hp[st["active"]])
-        self.w0 = view3d_utils.region_2d_to_location_3d(region, rv3d, mouse, self.h0)
+        self.m0, self.lock = tuple(mouse), {}
         self.normal = _normal(context, self.base)
         self.what = ""
         if snapping and not self.slide:
@@ -342,20 +342,15 @@ class SURFCORE_OT_handle_click(bpy.types.Operator):
         return {'RUNNING_MODAL'}
 
     def _target(self, context, event):
-        from .curves import pick_curve, snap
-        region, rv3d = context.region, context.region_data
-        mouse = (event.mouse_region_x, event.mouse_region_y)
-        if event.ctrl and event.alt and not self.slide:
-            hit = pick_curve(context, region, rv3d, mouse, exclude={self.ob.name})
-            if hit is None:
-                return None, "no curve", None
-            return hit[2], "curve", hit
-        if (event.ctrl or event.alt) and not self.slide:
-            p, what = snap(context, region, rv3d, mouse, event.alt, event.ctrl, exclude={self.ob.name},
-                           spacing=context.scene.surfcore_curve.grid_spacing)
-            return p, what, None
-        w = view3d_utils.region_2d_to_location_3d(region, rv3d, mouse, self.h0)
-        return tuple(self.h0 + (w - self.w0)), "", None
+        from .curves import drag_point, is_sc_curve
+        free = self.slide
+        p, what = drag_point(context, context.region, context.region_data, self.h0, self.m0,
+                             (event.mouse_region_x, event.mouse_region_y), event.alt and not free, event.ctrl and not free,
+                             self.lock, exclude={self.ob.name})
+        owner = bpy.data.objects.get(self.lock.get("name") or "") if what == "curve" else None
+        if owner is not None and is_sc_curve(owner):
+            return p, what, (owner, _sc().curve_closest(_world(owner), tuple(p))[0], p)
+        return p, what, None
 
     def _apply(self, context, event):
         q, what, hit = self._target(context, event)
@@ -416,7 +411,7 @@ class SURFCORE_OT_handle_type(bpy.types.Operator):
     bl_label = "Handle Position"
     bl_options = {'REGISTER', 'UNDO'}
 
-    tool: EnumProperty(items=TOOL_ITEMS, default="STRETCH")
+    tool: EnumProperty(items=TOOL_ITEMS, default="STRETCH", options={'HIDDEN'})
     text: StringProperty(name="x y z", description="x y z, or r dx dy dz relative to the active handle")
 
     def invoke(self, context, event):
@@ -458,7 +453,7 @@ class SURFCORE_OT_handle_key(bpy.types.Operator):
 
     action: EnumProperty(items=[("MORE", "+ Handles", ""), ("LESS", "- Handles", ""),
                                 ("TRANSLATE", "Translate", ""), ("ROTATE", "Rotate", ""),
-                                ("ROTATE_SCALE", "Rotate_Scale", ""), ("DONE", "Done", "")], default="DONE")
+                                ("ROTATE_SCALE", "Rotate_Scale", ""), ("DONE", "Done", "")], default="DONE", options={'HIDDEN'})
 
     def execute(self, context):
         if self.action == "DONE":

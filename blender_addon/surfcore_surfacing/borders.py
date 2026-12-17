@@ -22,7 +22,7 @@ MOD = "Surfcore Borders"
 
 def _group():
     ng = bpy.data.node_groups.get(GROUP)
-    if ng is not None and ng.bl_idname == 'GeometryNodeTree' and ng.get("sc_version") == 1 and len(ng.links) == 4:
+    if ng is not None and ng.bl_idname == 'GeometryNodeTree' and ng.get("sc_version") == 2 and len(ng.links) == 5:
         return ng
     if ng is not None:                                  # an older or broken one: rebuild it under the same name
         ng.name = GROUP + " (old)"
@@ -46,8 +46,11 @@ def _group():
     ng.links.new(nb.outputs["Face Count"], sock(cmp.inputs, "A", "A_INT"))
     ng.links.new(cmp.outputs[0], dele.inputs["Selection"])
     ng.links.new(gi.outputs[0], dele.inputs["Geometry"])
-    ng.links.new(dele.outputs[0], go.inputs[0])
-    ng["sc_version"] = 1
+    rest = n.new('GeometryNodeDeleteGeometry')           # a face with open edges only (a flat surface's display is one) has no edge above
+    rest.domain, rest.mode = 'FACE', 'ONLY_FACE'
+    ng.links.new(dele.outputs[0], rest.inputs["Geometry"])
+    ng.links.new(rest.outputs[0], go.inputs[0])
+    ng["sc_version"] = 2
     old = bpy.data.node_groups.get(GROUP + " (old)")
     if old is not None:
         for o in bpy.data.objects:
@@ -99,16 +102,18 @@ def sync_all():
 
 # --------------------------------------------------------------------------- picking by the border
 
-_pairs_cache = {}           # mesh pointer -> (vertex count, edge count, loop count, used vertices, segment pairs)
+_pairs_cache = {}           # mesh pointer -> ((vertex, edge, loop count, what it was made from), used vertices, segment pairs)
 
 
 def border_segments(me):
     """(used vertex indices, pairs into them) of the open edges of a display mesh (the surface's border)."""
     key = me.as_pointer()
-    nv, ne, nl = len(me.vertices), len(me.edges), len(me.loops)
+    ne, nl = len(me.edges), len(me.loops)
+    # (a new mesh often stands where the one before it was, and a plane's trim has the same counts with other holes)
+    made = (len(me.vertices), ne, nl, me.get("sc_made_from"))
     c = _pairs_cache.get(key)
-    if c is not None and c[:3] == (nv, ne, nl):
-        return c[3], c[4]
+    if c is not None and c[0] == made:
+        return c[1], c[2]
     ev = np.empty(ne * 2, np.int32)
     me.edges.foreach_get("vertices", ev)
     li = np.empty(nl, np.int32)
@@ -119,7 +124,7 @@ def border_segments(me):
     out = (used, inv.reshape(-1, 2))
     if len(_pairs_cache) > 400000:             # every display of a large model (a few kB each)
         _pairs_cache.clear()
-    _pairs_cache[key] = (nv, ne, nl) + out
+    _pairs_cache[key] = (made,) + out
     return out
 
 
@@ -133,6 +138,34 @@ def _to_screen(region, rv3d, mw, co):
     xy = np.stack([(h[:, 0] / w * 0.5 + 0.5) * region.width, (h[:, 1] / w * 0.5 + 0.5) * region.height], 1)
     xy[~ok] = np.nan
     return xy
+
+
+def segments_on_screen(region, rv3d, A, B):
+    """The world segments A[i] .. B[i] as they are drawn: (a, b, at): their ends in region pixels, what lies behind the viewer
+    cut off (NaN: nothing left), and at(i, t), the world points at the shares t of the drawn pieces i (perspective shortens
+    the far part; an edge of a plane is one segment)."""
+    A, B = (np.asarray(x, dtype=np.float64).reshape(-1, 3) for x in (A, B))
+    M = np.array(rv3d.perspective_matrix, dtype=np.float64)
+    ha, hb = (np.c_[x, np.ones(len(x))] @ M.T for x in (A, B))
+    wa, wb = ha[:, 3], hb[:, 3]
+    least = 1e-5 * np.maximum(wa, wb)
+    gone = least <= 1e-14
+    cut = (least - wa) / np.where(wa != wb, wb - wa, 1.0)
+    sa, sb = np.where((wa < least) & ~gone, cut, 0.0), np.where((wb < least) & ~gone, cut, 1.0)
+    out, w = [], []
+    for s in (sa, sb):
+        h = ha + (hb - ha) * s[:, None]
+        v = np.where(gone, 1.0, h[:, 3])
+        xy = np.stack([(h[:, 0] / v * 0.5 + 0.5) * region.width, (h[:, 1] / v * 0.5 + 0.5) * region.height], 1)
+        xy[gone] = np.nan
+        out.append(xy)
+        w.append(v)
+
+    def at(i, t):
+        p, q = (1.0 - t) * w[1][i], t * w[0][i]
+        s = sa[i] + (sb[i] - sa[i]) * q / (p + q)
+        return A[i] + (B[i] - A[i]) * np.asarray(s)[..., None]
+    return out[0], out[1], at
 
 
 def border_hits(context, mouse, accept, radius, region=None, rv3d=None):
@@ -180,30 +213,21 @@ def _world_border(ob, disp):
     return co, pairs
 
 
-def _border_ready(ob, disp):
-    """Is the surface's world border cached and current?"""
-    c = _world_borders.get(ob.as_pointer())
-    if c is None:
-        return False
-    me = disp.data
-    return c[0] == (_generation[0], disp.as_pointer(), me.as_pointer(), len(me.vertices))
-
-
-def _near_on_screen(items, region, rv3d, m, radius):
-    """The (surface, display) pairs whose display's bounding box, projected, reaches within `radius` pixels of the
-    mouse `m` (a box partly behind the viewer counts as near)."""
-    if not items:
-        return []
-    C = np.empty((len(items), 8, 3))
-    for i, (_ob, disp) in enumerate(items):
-        M = np.array(disp.matrix_world, dtype=np.float64)
-        C[i] = np.array(disp.bound_box, dtype=np.float64) @ M[:3, :3].T + M[:3, 3]
-    xy = _to_screen(region, rv3d, Matrix.Identity(4), C.reshape(-1, 3)).reshape(len(items), 8, 2)
+def _near_on_screen(objects, region, rv3d, m, radius):
+    """The indices of the `objects` (a collection, e.g. view_layer.objects) whose bounding box, projected, reaches within
+    `radius` pixels of the mouse `m` (a box partly behind the viewer counts as near). Read in one go: a Python step per
+    object took most of a click on a large model."""
+    n = len(objects)
+    B, M = np.empty(n * 24, np.float32), np.empty(n * 16, np.float32)
+    objects.foreach_get("bound_box", B)
+    objects.foreach_get("matrix_world", M)
+    B, M = B.reshape(n, 8, 3).astype(np.float64), M.reshape(n, 4, 4).astype(np.float64)      # M: transposed
+    C = B @ M[:, :3, :3] + M[:, 3:4, :3]
+    xy = _to_screen(region, rv3d, Matrix.Identity(4), C.reshape(-1, 3)).reshape(n, 8, 2)
     behind = np.isnan(xy).any(axis=(1, 2))
-    lo = np.nanmin(np.where(np.isnan(xy), np.inf, xy), axis=1)
-    hi = np.nanmax(np.where(np.isnan(xy), -np.inf, xy), axis=1)
-    near = behind | ((lo <= m + radius).all(1) & (hi >= m - radius).all(1))
-    return [items[i] for i in np.nonzero(near)[0]]
+    xy = np.where(np.isnan(xy), 0.0, xy)
+    near = behind | ((xy.min(axis=1) <= m + radius).all(1) & (xy.max(axis=1) >= m - radius).all(1))
+    return np.nonzero(near)[0]
 
 
 _warm = {"names": set(), "all": False, "scheduled": False}
@@ -265,27 +289,21 @@ def _border_hits(context, mouse, accept, radius, region, rv3d):
     m = np.array(mouse, dtype=np.float64)
     obs, pts, segs, owner_of = [], [], [], []
     base = 0
-    pending = []
-    for ob in context.visible_objects:
-        if not is_surface(ob) or not accept(ob):
+    objects = context.view_layer.objects
+    near = []
+    for i in _near_on_screen(objects, region, rv3d, m, radius + 1.0):
+        disp = objects[int(i)]
+        ob = disp.parent if disp is not None and disp.type == 'MESH' and disp.get("sc_display") else None
+        if ob is not None and is_surface(ob) and disp.visible_get():
+            near.append((ob, disp))
+    if not near:
+        return []
+    order = {o.as_pointer(): i for i, o in enumerate(context.visible_objects)}
+    near = sorted(((order[ob.as_pointer()], ob, disp) for ob, disp in near if ob.as_pointer() in order),
+                  key=lambda t: t[0])
+    for _i, ob, disp in near:
+        if not accept(ob) or display_child(ob) != disp:
             continue
-        disp = display_child(ob)
-        if disp is None or not disp.visible_get() or disp.type != 'MESH':
-            continue
-        if not _border_ready(ob, disp):
-            pending.append((ob, disp))
-            continue
-        co, pairs = _world_border(ob, disp)
-        if not len(pairs):
-            continue
-        pts.append(co)
-        segs.append(pairs + base)
-        owner_of.append(np.full(len(pairs), len(obs), np.int32))
-        obs.append(ob)
-        base += len(co)
-    # borders not made yet (the first click after a load or an import, before the background fill is done): only
-    # the surfaces whose display box reaches the mouse on screen (a click on 40000 faces cost 9 s otherwise)
-    for ob, disp in _near_on_screen(pending, region, rv3d, m, radius):
         co, pairs = _world_border(ob, disp)
         if not len(pairs):
             continue
@@ -299,8 +317,7 @@ def _border_hits(context, mouse, accept, radius, region, rv3d):
     P = np.concatenate(pts)
     S = np.concatenate(segs)
     own = np.concatenate(owner_of)
-    xy = _to_screen(region, rv3d, Matrix.Identity(4), P)
-    a, b = xy[S[:, 0]], xy[S[:, 1]]
+    a, b, at = segments_on_screen(region, rv3d, P[S[:, 0]], P[S[:, 1]])
     # quick reject: segments whose screen box is farther than `radius` from the mouse
     near = ~((np.minimum(a, b) > m + radius).any(1) | (np.maximum(a, b) < m - radius).any(1))
     idx = np.nonzero(near)[0]
@@ -316,10 +333,9 @@ def _border_hits(context, mouse, accept, radius, region, rv3d):
     for j in np.nonzero(d <= radius)[0]:
         k = int(own[idx[j]])
         if k not in out or d[j] < out[k][0]:
-            s = S[idx[j]]
-            out[k] = (float(d[j]), P[s[0]] * (1.0 - t[j]) + P[s[1]] * t[j])
+            out[k] = (float(d[j]), at(idx[j], t[j]))
     hits = [(dist, obs[k], Vector(p)) for k, (dist, p) in out.items()]
-    hits.sort(key=lambda h: h[0])
+    hits.sort(key=lambda h: round(h[0], 6))         # an edge two surfaces share: the first in the scene, not rounding
     return hits
 
 
@@ -413,9 +429,9 @@ def ray_caster(scene, depsgraph):
     return cast or (lambda o, d: ray_cast(scene, depsgraph, o, d))
 
 
-def _cast_real(scene, depsgraph):
-    """A ray cast on the visible objects' own faces only, no instances: every object whose bounding box the ray meets,
-    nearest box first. None when the scene shows other instances or kinds of objects that only scene.ray_cast knows."""
+def solid_objects():
+    """The visible meshes with faces and their bounding boxes' world corners (n, 8, 3), symmetry pictures left out. None
+    when the scene shows instances or kinds of objects that only scene.ray_cast knows."""
     obs, boxes = [], []
     for ob in bpy.context.view_layer.objects:
         if ob is None or ob.get("sc_symm_of") or not ob.visible_get():
@@ -431,7 +447,16 @@ def _cast_real(scene, depsgraph):
             return None
         if ob.instance_type != 'NONE':
             return None
-    B = np.array(boxes).reshape(-1, 8, 3)
+    return obs, np.array(boxes).reshape(-1, 8, 3)
+
+
+def _cast_real(scene, depsgraph):
+    """A ray cast on the visible objects' own faces only, no instances: every object whose bounding box the ray meets,
+    nearest box first. None when solid_objects says so."""
+    solid = solid_objects()
+    if solid is None:
+        return None
+    obs, B = solid
     lo, hi = (B.min(axis=1), B.max(axis=1)) if len(B) else (np.zeros((0, 3)), np.zeros((0, 3)))
     pad = 1e-6 * np.maximum(1.0, np.abs(B).max(axis=(1, 2)) if len(B) else 0.0)
     lo, hi = lo - pad[:, None] if len(B) else lo, hi + pad[:, None] if len(B) else hi

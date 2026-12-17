@@ -45,13 +45,14 @@ import gpu
 import numpy as np
 from gpu_extras.batch import batch_for_shader
 from bpy.props import EnumProperty, IntProperty, StringProperty
-from bpy_extras import view3d_utils
+from . import viewmath as view3d_utils
 from mathutils import Vector
 
 from .units import real_length_property
 
 CURVE_KEY = "sc_curve"
 INPUT_KEY = "sc_input"        # the points as entered (CVs or edit points), world space doubles
+INPUT_CV_KEY = "sc_input_cv"  # a keypoint curve's CVs (world) when it was built from them: where it was then
 BUILD_PROP = "surfcore_building_curve"
 SNAP_PX = 20.0      # snap radius in pixels at UI scale 1
 
@@ -286,7 +287,12 @@ def rebuild_from_input(ob, settings):
             corners = [a, a + u, a + u + v, a + v, a]
             crv = sc.curve_from_cvs([tuple(map(float, q)) for q in corners], 1, "chord")
         elif kind == "EP":
-            crv = sc.curve_interpolate(local, deg, settings.knot_spacing.lower())
+            from .editpoints import edit_point_curve
+            apart = all(math.dist(p, q) > 0.0 for p, q in zip(local, local[1:]))
+            if deg > 1 and apart:
+                crv = edit_point_curve(local, deg, settings.knot_spacing)
+            else:
+                crv = sc.curve_interpolate(local, deg, settings.knot_spacing.lower())
         else:
             if not settings.progressive and len(pts) < deg + 1:
                 write_curve(ob, (1, [], local, None))     # Alias shows nothing yet, only the CVs
@@ -300,6 +306,7 @@ def rebuild_from_input(ob, settings):
     write_curve(ob, crv)
     rebuild_display(ob)
     put_pivot(ob, getattr(settings, "pivot", "FIRST"))
+    ob[INPUT_CV_KEY] = [c for p in curve_tuple(ob, world=True)[2] for c in p]
 
 
 # --------------------------------------------------------------------------- constructions with reference curves
@@ -725,18 +732,34 @@ _snap_mark = {"p": None, "what": "", "t": 0.0, "timer": False, "ends": ()}
 def snap(context, region, rv3d, mouse, alt, ctrl, exclude=(), spacing=0.1, lock=None):
     """World point for a click, with Alias snapping (alias_check/SNAP_2027.md). Returns (point, what).
     Ctrl: the point nearest the mouse on screen, however far. Ctrl+Alt: the nearest place on the curve under the mouse;
-    with `lock` (a dict the tool makes at each press and passes on while it drags) the curve is chosen at the press
-    and then followed wherever the mouse goes, and a press beside every curve places the point freely. The snapped
+    with `lock` (a dict the tool makes at each press and passes on while it drags; a click needs none) the curve is
+    chosen at the press and then followed wherever the mouse goes, and a press beside every curve places the point freely. The snapped
     point is marked in the view (Surfcore's own markers: a green square on a point, a diamond on a curve, a plus on the
     grid) while snapping goes on; the curve followed has cyan cross ticks at its ends, as Alias."""
+    lock = {} if lock is None else lock
     p, what = _snap(context, region, rv3d, mouse, alt, ctrl, exclude, spacing, lock)
     import time
     _snap_mark.update(p=tuple(p) if what else None, what=what, t=time.monotonic(),
-                      ends=_curve_ends(lock.get("name")) if what == "curve" and lock else ())
+                      ends=_curve_ends(lock.get("name")) if what == "curve" else ())
     if what and not _snap_mark["timer"]:
         _snap_mark["timer"] = True
         bpy.app.timers.register(_snap_mark_expire, first_interval=SNAP_MARK_SECONDS + 0.05)
     return p, what
+
+
+def drag_point(context, region, rv3d, p0, start, mouse, alt, ctrl, lock, exclude=()):
+    """(point, what) of the point p0 dragged from `start` to `mouse` (region px): in the view plane, or with Alias'
+    snapping (snap: the curve under the press is followed, however far the mouse goes; beside every curve a free drag)."""
+    if alt and ctrl and "name" not in lock:
+        snap(context, region, rv3d, start, True, True, exclude=exclude, lock=lock)
+    if alt or ctrl:
+        p, what = snap(context, region, rv3d, mouse, alt, ctrl, exclude=exclude,
+                       spacing=context.scene.surfcore_curve.grid_spacing, lock=lock)
+        if what:
+            return p, what
+    at = view3d_utils.region_2d_to_location_3d
+    p0 = Vector(p0)
+    return _f3(p0 + at(region, rv3d, mouse, p0) - at(region, rv3d, start, p0)), ""
 
 
 def _curve_ends(name):
@@ -845,9 +868,8 @@ def _draw_snap_mark(region, rv3d):
     gpu.state.blend_set('NONE')
 
 
-def _snap(context, region, rv3d, mouse, alt, ctrl, exclude=(), spacing=0.1, lock=None):
+def _snap(context, region, rv3d, mouse, alt, ctrl, exclude, spacing, lock):
     m = Vector(mouse)
-    radius = _snap_radius()
     if ctrl and not alt:
         best, bd = None, 1e30                          # Alias: the nearest point seen, at any distance
         for p in _snap_points(context, exclude):
@@ -856,25 +878,24 @@ def _snap(context, region, rv3d, mouse, alt, ctrl, exclude=(), spacing=0.1, lock
                 best, bd = p, (s - m).length
         if best is not None:
             return _f3(best), "point"
-    if ctrl and alt and not (lock is not None and lock.get("name", "") is None):
-        if lock is not None:
-            radius = 1e30 if "name" in lock else CURVE_PRESS_PX
-        best, bd, at = None, radius, None
-        for owner, poly, name in _snap_curves(context, exclude):
-            if lock and lock["name"] != name:
-                continue
-            sp = [_region_point(region, rv3d, p) for p in poly]
-            for k in range(len(poly) - 1):
-                a, b = sp[k], sp[k + 1]
-                if a is None or b is None:
-                    continue
-                ab = b - a
-                L2 = ab.length_squared
-                f = 0.0 if L2 == 0 else max(0.0, min(1.0, (m - a).dot(ab) / L2))
-                dd = (a + ab * f - m).length
-                if dd < bd:
-                    best, bd, at = (owner, poly[k].lerp(poly[k + 1], f)), dd, name
-        if lock is not None and "name" not in lock:
+    if ctrl and alt and lock.get("name", "") is not None:
+        best, at = None, None
+        lines = [ln for ln in _snap_curves(context, exclude) if lock.get("name", ln[2]) == ln[2]]
+        if lines:
+            from .borders import segments_on_screen
+            own = np.repeat(np.arange(len(lines)), [len(ln[1]) - 1 for ln in lines])
+            a, b, along = segments_on_screen(region, rv3d, [tuple(p) for ln in lines for p in ln[1][:-1]],
+                                             [tuple(p) for ln in lines for p in ln[1][1:]])
+            ab, q = b - a, np.array(tuple(m), dtype=np.float64)
+            L2 = (ab * ab).sum(1)
+            f = np.clip(((q - a) * ab).sum(1) / np.where(L2 > 0.0, L2, 1.0), 0.0, 1.0)
+            d = np.linalg.norm(a + ab * f[:, None] - q, axis=1)
+            d = np.where(np.isfinite(d), d, np.inf)
+            i = int(np.argmin(d))
+            if d[i] < (1e30 if "name" in lock else CURVE_PRESS_PX):
+                owner, _poly, at = lines[own[i]]
+                best = (owner, along(i, f[i]))
+        if "name" not in lock:
             lock["name"] = at                          # None: pressed beside every curve, no curve snap in this drag
         if best is not None:
             owner, p = best
@@ -1132,7 +1153,7 @@ class SURFCORE_OT_place_point(bpy.types.Operator):
                               ("LTAN", "Line tangent", ""), ("LPERP", "Line perpendicular", ""), ("LPAR", "Parallel line", ""),
                               ("LANGLE", "Line at angle", ""), ("LTAN2", "Line tangent to two curves", ""),
                               ("OFFPT", "Concentric arc", ""), ("LINEARC", "Line-arc", ""),
-                              ("ADD", "Add Points", "")], default="CV")
+                              ("ADD", "Add Points", "")], default="CV", options={'HIDDEN'})
 
     def _point(self, context, event, index):
         b = building(context)
@@ -1237,7 +1258,7 @@ class SURFCORE_OT_curve_key(bpy.types.Operator):
     bl_label = "Curve Tool Key"
     bl_options = {'REGISTER', 'UNDO'}
 
-    action: EnumProperty(items=[("BACK", "Remove last point", ""), ("NEXT", "Next Curve", "")], default="NEXT")
+    action: EnumProperty(items=[("BACK", "Remove last point", ""), ("NEXT", "Next Curve", "")], default="NEXT", options={'HIDDEN'})
 
     def execute(self, context):
         ob = building(context)
@@ -1296,7 +1317,7 @@ class SURFCORE_OT_type_point(bpy.types.Operator):
                               ("LTAN", "Line tangent", ""), ("LPERP", "Line perpendicular", ""), ("LPAR", "Parallel line", ""),
                               ("LANGLE", "Line at angle", ""), ("LTAN2", "Line tangent to two curves", ""),
                               ("OFFPT", "Concentric arc", ""), ("LINEARC", "Line-arc", ""),
-                              ("ADD", "Add Points", "")], default="CV")
+                              ("ADD", "Add Points", "")], default="CV", options={'HIDDEN'})
     text: StringProperty(name="x y z", description="x y z, or r dx dy dz for relative input")
 
     def invoke(self, context, event):

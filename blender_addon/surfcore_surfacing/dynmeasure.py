@@ -15,7 +15,7 @@ import math
 
 import bpy
 from .borders import scene_ray_cast      # also meets surfaces drawn as their border
-from bpy_extras import view3d_utils
+from . import viewmath as view3d_utils
 from mathutils import Vector
 
 _state = {"cross": None, "rulers": [], "handle": None}

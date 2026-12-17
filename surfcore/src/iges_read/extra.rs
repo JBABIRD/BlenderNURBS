@@ -443,6 +443,28 @@ impl Reader {
         Ok((c, PMap { lin: None, arc: None, segs }, (0.0, t)))
     }
 
+    /// A free composite curve (102) as one curve when its parts meet (0.001 mm) with the same tangent (0.1 degree).
+    pub(super) fn smooth102(&self, de: usize) -> Option<NurbsCurve> {
+        let mut ends: Vec<(Vec3, Vec3, Vec3, Vec3)> = Vec::new();
+        for (c, outer) in self.composite_parts(de).ok()? {
+            if matches!(self.etype(c), 116 | 132) {
+                continue;
+            }
+            let (c, map, (a, b)) = self.exact_curve_at(c, 1).ok()?;
+            let (a, b) = (map.apply(a), map.apply(b));
+            let at = |t: f64| {
+                let d = c.derivatives(t, 1);
+                let p = outer.apply(d[0]);
+                (p, (outer.apply(d[0] + d[1]) - p).normalized(1e-300))
+            };
+            let ((p, dp), (q, dq)) = (at(a), at(b));
+            ends.push((p, dp?, q, dq?));
+        }
+        let tol = 1e-3 / self.unit_mm.max(1e-12);
+        let smooth = ends.windows(2).all(|w| w[0].2.distance(w[1].0) <= tol && w[0].3.dot(w[1].1) >= 0.1f64.to_radians().cos());
+        (ends.len() > 1 && smooth).then(|| self.composite102(de, 0).ok().map(|r| r.0)).flatten()
+    }
+
     /// A face on a surface without parameters of its own in the file (190 - 198): bounded by the model-space curves of
     /// its boundaries, which are projected onto it.
     pub(super) fn analytic_bounded(&self, sptr: usize, loops3: &[Vec<Vec3>], has_outer: bool) -> Result<(NurbsSurface, Vec<Vec<(f64, f64)>>, bool), Error> {

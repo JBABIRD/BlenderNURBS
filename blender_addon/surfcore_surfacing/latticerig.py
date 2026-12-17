@@ -7,8 +7,8 @@ larger than the target geometry") and always starts disengaged (dashed lines: ch
 targets). Splitting adds segments "like a belt wrapped around the lattice box" (only while disengaged); Delete Lattice
 Edge removes them. Engaged (solid lines), moving lattice points changes the enclosed targets: "everything that is
 inside the lattice is modified", "everything that is outside the lattice remains unchanged"; lattice parts that meet
-the targets are locked (red). Warp Control > Scale Tangent "scales the length of the tangency where targets cross from
-outside to inside the lattice"; zero gives tangent continuity. Revert restores the original geometry, Commit keeps the
+the targets are locked (red; they cannot be picked once engaged). Alias' help names a Scale Tangent, 2027.1's window has
+none. Revert restores the original geometry, Commit keeps the
 new one and ends the rig.
 
 Here the lattice is a mesh object ("Lattice Rig", key sc_lattice): its vertices are the lattice points, moved with
@@ -17,13 +17,12 @@ Blender's tools in Edit Mode (G, the Surfcore Move tool, typed values). The defo
     a free-form deformation as in Alias 2027.1 (alias_check/LATTICE_RIG_2027.md): the lattice points are the control
     points of a trivariate B-spline, along each direction linear with 2 points, quadratic (clamped, uniform knots)
     with 3 or more; every target point inside gets its parameters in the lattice as it was when engaged (Newton) and
-    moves with the lattice. Only where targets cross the lattice (not compared with Alias): locked points (on a
-    boundary face next to the crossing) do not move, and the displacements are interpolated over the piecewise
-    trilinear rest lattice with cubic Hermite (Catmull-Rom) weights, the end tangents scaled by Scale Tangent.
+    moves with the lattice. Where a target crosses an end face of the lattice, that face is locked and the targets come
+    to rest before it, without a kink (end_ease, measured in Alias 2027.1 for 2 points along the crossing direction).
 
 When engaged the targets are raised to Minimum Degree and split to Minimum Spans (Alias' NURBS Control; its
-defaults are not known, here 3 and 4) and then refitted after every change: their points at the Greville parameters
-deformed and interpolated (rational targets: their CVs deformed). Not built: Fitting Objective / Effort, Mesh Output, Show Original / All Geometry, Auto Update (always on here),
+defaults are not known, here 3 and 4) and then refitted after every change as Alias does (conformrig.mapped_surface; rational
+targets: their CVs deformed). Not built: Fitting Objective / Effort, Mesh Output, Show Original / All Geometry, Auto Update (always on here),
 Center Lattice Pivot / Clear Selection (Blender's pivot and Alt+A do that) and alignment to a construction plane are not
 built.
 """
@@ -172,33 +171,21 @@ def coords(R, dims, X, iters=40):
     return s
 
 
-def hermite_weights(x, n, tangent):
-    """Weights (m x n) of the n node values at positions x (0 .. n-1) for Catmull-Rom interpolation, the end tangents
-    tangent x the end differences."""
-    m = len(x)
-    W = np.zeros((m, n))
-    if n == 1:
-        W[:, 0] = 1.0
-        return W
-    T = np.zeros((n, n))                  # node tangents as combinations of the node values
-    for i in range(n):
-        if i == 0:
-            T[0, 0], T[0, 1] = -tangent, tangent
-        elif i == n - 1:
-            T[i, i - 1], T[i, i] = -tangent, tangent
-        else:
-            T[i, i - 1], T[i, i + 1] = -0.5, 0.5
-    c = np.clip(np.floor(x), 0, n - 2).astype(int)
-    f = np.clip(x - c, 0.0, 1.0)
-    h00 = 2 * f ** 3 - 3 * f ** 2 + 1
-    h10 = f ** 3 - 2 * f ** 2 + f
-    h01 = -2 * f ** 3 + 3 * f ** 2
-    h11 = f ** 3 - f ** 2
-    rows = np.arange(m)
-    W[rows, c] += h00
-    W[rows, c + 1] += h01
-    W += h10[:, None] * T[c] + h11[:, None] * T[c + 1]
-    return W
+REST = (0.484, 0.871)         # fitted to Alias' strip (alias_check/LATTICE_RIG_2027.md), to about 0.02
+
+
+def end_ease(x, n):
+    """The parameter x (0 .. 1) of a lattice direction with n points, changed so that the deformation ends at rest at a locked
+    face at 1. Two points: as Alias 2027.1, even up to REST[0] of the length, then a parabola that has slope 0 at REST[1]; there the
+    face's value is reached and stays. More points (not measured): only the last interval, by a cubic with slope 0 at the face."""
+    x = np.asarray(x, dtype=float)
+    if n == 2:
+        a, b = REST
+        m = (a + b) / 2                                       # the even part alone would end here
+        return np.where(x < a, x / m, np.where(x < b, 1.0 - (b - np.minimum(x, b)) ** 2 / (2 * (b - a) * m), 1.0))
+    h = 1.0 / (n - 1)
+    f = np.clip((x - 1.0 + h) / h, 0.0, 1.0)
+    return np.where(f > 0.0, 1.0 - h + h * (f + f * f - f ** 3), x)
 
 
 def locked_nodes(R, dims, targets_pts, eps=1e-9):
@@ -275,11 +262,11 @@ def spline_coords(R, dims, X, s, iters=60):
     return s
 
 
-def deform(R, Pnow, dims, X, tangent=0.0, locked=None, eps=1e-9):
+def deform(R, Pnow, dims, X, locked=None, eps=1e-9):
     """The points X moved by the lattice going from R (rest) to Pnow; points outside the rest lattice stay."""
     D = np.array(Pnow, dtype=float) - np.array(R, dtype=float)
-    if locked is not None:
-        D[np.asarray(locked, dtype=bool)] = 0.0
+    lock = np.zeros(len(D), bool) if locked is None else np.asarray(locked, dtype=bool)
+    D[lock] = 0.0
     if len(X) == 0:
         return np.array(X, dtype=float)
     s = coords(np.array(R, dtype=float), dims, np.array(X, dtype=float))
@@ -288,17 +275,21 @@ def deform(R, Pnow, dims, X, tangent=0.0, locked=None, eps=1e-9):
     out = np.array(X, dtype=float).copy()
     if not inside.any():
         return out
-    si = np.clip(s[inside], 0, n - 1)
-    if locked is None or not np.any(locked):                 # nothing crosses the lattice: Alias' deformation
-        q = spline_coords(R, dims, out[inside], si / (n - 1))
-        out[inside] += spline_points(D, dims, q)
-        return out
-    Wx = hermite_weights(si[:, 0], dims[0], tangent)
-    Wy = hermite_weights(si[:, 1], dims[1], tangent)
-    Wz = hermite_weights(si[:, 2], dims[2], tangent)
-    Dg = D.reshape(dims[2], dims[1], dims[0], 3)
-    out[inside] += np.einsum("pi,pj,pk,kjic->pc", Wx, Wy, Wz, Dg)
+    q = spline_coords(R, dims, out[inside], np.clip(s[inside], 0, n - 1) / (n - 1))
+    for a, (first, last) in enumerate(locked_ends(lock, dims)):
+        if last:
+            q[:, a] = end_ease(q[:, a], dims[a])
+        if first:
+            q[:, a] = 1.0 - end_ease(1.0 - q[:, a], dims[a])
+    out[inside] += spline_points(D, dims, q)
     return out
+
+
+def locked_ends(lock, dims):
+    """Per direction: (first face locked, last face locked). A face counts where most of its points are locked, so that the
+    neighbours of a locked face do not."""
+    G = np.asarray(lock, dtype=bool).reshape(dims[2], dims[1], dims[0])
+    return [tuple(bool(np.take(G, i, axis=2 - a).mean() > 0.5) for i in (0, -1)) for a in range(3)]
 
 
 # --------------------------------------------------------------------------- updating the targets
@@ -343,7 +334,7 @@ def apply(ob):
     if P.shape != R.shape:
         return 0
     n = 0
-    fn = lambda X: deform(R, P, d["dims"], X, d.get("tangent", 0.0), d.get("locked"))
+    fn = lambda X: deform(R, P, d["dims"], X, d.get("locked"))
     for name, (kind, T) in d["start"].items():
         t = bpy.data.objects.get(name)
         if t is None:
@@ -369,6 +360,43 @@ def on_lattice_changed(names):
 # --------------------------------------------------------------------------- drawing (locked points, engaged)
 
 _draw = {"handler": None}
+_cut = {}                     # lattice name: (its points, the targets' points, the points a target would lock)
+
+
+def crossing(ob, d, P):
+    """Disengaged: the lattice points that engaging would lock (Alias shows them red at once)."""
+    X = []
+    for n in d["targets"]:
+        t = bpy.data.objects.get(n)
+        if t is not None:
+            kind, T = _tuple_of(t)
+            X.append(np.array(T[6] if kind == "S" else T[2], dtype=float))
+    key = (P.tobytes(), b"".join(x.tobytes() for x in X))
+    if ob.name not in _cut or _cut[ob.name][0] != key:
+        _cut[ob.name] = (key, locked_nodes(P, d["dims"], X) if len(P) == int(np.prod(d["dims"])) else [])
+    return _cut[ob.name][1]
+
+
+def hide_locked(ob, locked):
+    """Alias: the locked points cannot be picked. Hidden in the mesh (the overlay still draws them, red)."""
+    flags = np.zeros(len(ob.data.vertices), bool) if locked is None else np.asarray(locked, dtype=bool)
+    if ob.mode == 'EDIT':
+        import bmesh
+        bm = bmesh.from_edit_mesh(ob.data)
+        for v, f in zip(bm.verts, flags):
+            if f:
+                v.select_set(False)
+            v.hide_set(bool(f))
+        for e in bm.edges:
+            e.hide_set(any(v.hide for v in e.verts))
+        bmesh.update_edit_mesh(ob.data)
+        return
+    me = ob.data
+    me.vertices.foreach_set("hide", flags)
+    ev = np.empty(2 * len(me.edges), np.int64)
+    me.edges.foreach_get("vertices", ev)
+    me.edges.foreach_set("hide", flags[ev.reshape(-1, 2)].any(axis=1))
+    me.update()
 
 
 def _draw_view():
@@ -383,15 +411,19 @@ def _draw_view():
     for ob in obs:
         d = _data_cached(ob)
         P = points(ob)
-        if d.get("engaged"):                      # Alias: solid lines when engaged (disengaged: Blender's wire)
-            sh = gpu.shader.from_builtin('POLYLINE_UNIFORM_COLOR')
-            vp = gpu.state.viewport_get()
-            sh.uniform_float("viewportSize", (vp[2], vp[3]))
-            sh.uniform_float("lineWidth", 2.0)
-            sh.uniform_float("color", LINE_RGBA)
-            pos = [tuple(map(float, P[i])) for e in grid_edges(d["dims"]) for i in e]
-            batch_for_shader(sh, 'LINES', {"pos": pos}).draw(sh)
-        lk = d.get("locked") or []
+        lk = (d.get("locked") or []) if d.get("engaged") else crossing(ob, d, P)
+        edges = grid_edges(d["dims"])
+        red = [e for e in edges if max(e) < len(lk) and lk[e[0]] and lk[e[1]]]
+        sh = gpu.shader.from_builtin('POLYLINE_UNIFORM_COLOR')
+        vp = gpu.state.viewport_get()
+        sh.uniform_float("viewportSize", (vp[2], vp[3]))
+        sh.uniform_float("lineWidth", 2.0)
+        # Alias: solid lines when engaged (disengaged: Blender's wire), the locked ones red
+        for es, colour in ((set(edges) - set(red) if d.get("engaged") else (), LINE_RGBA), (red, LOCK_RGBA)):
+            pos = [tuple(map(float, P[i])) for e in es for i in e if max(e) < len(P)]
+            if pos:
+                sh.uniform_float("color", colour)
+                batch_for_shader(sh, 'LINES', {"pos": pos}).draw(sh)
         pts = [tuple(map(float, P[i])) for i, f in enumerate(lk) if f and i < len(P)]
         if pts:
             sh = gpu.shader.from_builtin('POINT_UNIFORM_COLOR')
@@ -410,7 +442,7 @@ def _redraw(context):
 
 # --------------------------------------------------------------------------- the toolbox
 
-def make_lattice(context, targets, tangent=0.0, name="Lattice Rig", min_degree=(3, 3), min_spans=(4, 4)):
+def make_lattice(context, targets, name="Lattice Rig", min_degree=(3, 3), min_spans=(4, 4)):
     from .rigs import _world_points, bbox
     lo, hi = bbox(targets)
     pad = PAD * float((hi - lo).max()) or 1e-3
@@ -423,7 +455,7 @@ def make_lattice(context, targets, tangent=0.0, name="Lattice Rig", min_degree=(
     ob.display_type = 'WIRE'
     ob.show_in_front = True
     orig = {t.name: _tuple_of(t) for t in targets}
-    _save(ob, {"targets": [t.name for t in targets], "dims": dims, "engaged": False, "tangent": float(tangent),
+    _save(ob, {"targets": [t.name for t in targets], "dims": dims, "engaged": False,
                "orig": orig, "start": None, "rest": None, "locked": None, "min_degree": list(min_degree),
                "min_spans": list(min_spans)})
     return ob
@@ -444,9 +476,6 @@ class SURFCORE_OT_lattice_rig(bpy.types.Operator):
     bl_idname = "surfcore.lattice_rig"
     bl_label = "Lattice Rig"
     bl_options = {'REGISTER', 'UNDO'}
-    scale_tangent: FloatProperty(name="Scale Tangent", default=0.0, min=0.0, soft_max=3.0,
-                                 description="Alias' Warp Control: the length of the tangent where targets cross from "
-                                             "outside to inside the lattice (0: tangent continuous)")
     min_degree_u: IntProperty(name="Minimum Degree U", default=3, min=1, max=9,
                               description="Alias' NURBS Control: when engaged, targets of lower degree are raised to "
                                           "it (exact) so they can follow the lattice (Alias' default is not known)")
@@ -464,7 +493,7 @@ class SURFCORE_OT_lattice_rig(bpy.types.Operator):
         if not obs:
             self.report({'INFO'}, "Lattice Rig: pick the surfaces and curves to deform")
             return {'CANCELLED'}
-        ob = make_lattice(context, obs, self.scale_tangent, min_degree=(self.min_degree_u, self.min_degree_v),
+        ob = make_lattice(context, obs, min_degree=(self.min_degree_u, self.min_degree_v),
                           min_spans=(self.min_spans_u, self.min_spans_v))
         for o in context.selected_objects:
             o.select_set(False)
@@ -494,6 +523,7 @@ class SURFCORE_OT_lattice_engage(_Pick, bpy.types.Operator):
         d = data(ob)
         if d.get("engaged"):
             d.update(engaged=False, rest=None, locked=None)
+            hide_locked(ob, None)
             state = "disengaged: reshape or split it; the targets keep their shape"
         else:
             R = points(ob)
@@ -510,6 +540,7 @@ class SURFCORE_OT_lattice_engage(_Pick, bpy.types.Operator):
             pts_of = lambda kind, T: np.array(T[6] if kind == "S" else T[2], dtype=float)
             lk = locked_nodes(R, d["dims"], [pts_of(k_, T_) for k_, T_ in start.values()])
             d.update(engaged=True, rest=[list(map(float, p)) for p in R], start=start, locked=[bool(x) for x in lk])
+            hide_locked(ob, lk)
             state = f"engaged: move its points ({int(lk.sum())} locked, red)"
         _save(ob, d)
         _redraw(context)

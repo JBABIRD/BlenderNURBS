@@ -277,7 +277,8 @@ def _object_segments(ob, vec, values):
     me = ob.data
     mw = ob.matrix_world
     key = (ob.name, len(me.vertices), len(me.loop_triangles), tuple(round(x, 9) for x in vec), tuple(values),
-           tuple(tuple(r) for r in mw), me.vertices[0].co.to_tuple(9) if len(me.vertices) else None, me.get("sc_opposite"))
+           tuple(tuple(r) for r in mw), me.vertices[0].co.to_tuple(9) if len(me.vertices) else None, me.get("sc_opposite"),
+           me.get("sc_made_from"))                         # (changes with every CV, see display_signature)
     hit = _cache.get(ob.name)
     if hit is not None and hit[0] == key:
         return hit[1]
@@ -346,7 +347,8 @@ def draw_lines():
     gpu.state.blend_set('ALPHA')
     sh.uniform_float("viewportSize", gpu.state.viewport_get()[2:])
     sh.uniform_float("lineWidth", 1.0)
-    sh.uniform_float("color", (*scene.surfcore_iso_stripe, 1.0))
+    from mathutils import Color                   # overlays are drawn in display values, the option is linear
+    sh.uniform_float("color", (*Color(scene.surfcore_iso_stripe).from_scene_linear_to_srgb(), 1.0))
     batch.draw(sh)
     gpu.state.depth_test_set('NONE')
     gpu.state.blend_set('NONE')

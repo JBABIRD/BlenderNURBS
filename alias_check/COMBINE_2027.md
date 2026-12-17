@@ -137,3 +137,15 @@ same pair seen from the side; and the tie of 0, 60, -60, 0 goes to 240 with a fl
   1/5 22 / 46 / 1, at 4/5 22 / 54 / 2. From the two ends is better on the whole but has the worse span count in 15 of the 56, so no
   fixed start is right throughout: the uniform fit stays for a curved first curve. All of them lie on both input curves within the
   tolerance; only the spans and CVs differ.
+
+### The start, third round (2026-12-17 night, offline on the 56 results; the fitting habits found on Blend Curve and Profile tried)
+- Confirmed: if the one point is the foot of a one-span cubic at 1/5 .. 4/5, that cubic's end directions are those of the interpolation through
+  the fifths, not the exact tangents: with them the length of its handles follows one law for a flat and a sloped elevation (the excess over a third of the chord
+  divides by 1 + slope^2 to 2e-4 of itself), with the exact tangents it does not.
+- What the handles must be, for small heights h (plan CVs 0, p h, q h, 0 over 300 mm; a0, a1 = the excess of their x parts over 100 mm, relative): p, q = 1, -1:
+  a0 = a1 = 2.5804e-5 h^2; p, q = 0, 1: 4 a0 - a1 = 9.87e-7 h^2. Any candidate can be tested on these two numbers.
+- Excluded with them: least squares with the directions kept through the fifths, or 6 to 101 samples of the exact curve or of the interpolation, with even, chord or
+  arc parameters, with 0 to 12 passes of closest points; the same with free CVs or with the ends weighted 10 (Profile's habit); every state of
+  the Fit Curve stages A and B (0 to 10 passes each) from three starts; the least of |C'|^2, |C''|^2, |C'''|^2 and Blend Curve's two mixes of them; equal speed at the ends and
+  the middle; the polygon, chord, arc and parabola lengths. The nearest (even least squares, two pulls of stage B) misses by 40 to 100 % of the excess.
+Unchanged: Alias' rule for a straight first curve, the uniform fit otherwise.

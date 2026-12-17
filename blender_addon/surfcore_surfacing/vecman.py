@@ -123,7 +123,7 @@ def nearest(name, p):
 
 def under_mouse(context, region, rv3d, mouse):
     """(surface, u, v) of the surface under the mouse, or None."""
-    from bpy_extras.view3d_utils import region_2d_to_origin_3d, region_2d_to_vector_3d
+    from .viewmath import region_2d_to_origin_3d, region_2d_to_vector_3d
     from . import is_surface
     from .borders import scene_ray_cast
     o = region_2d_to_origin_3d(region, rv3d, mouse)
@@ -257,6 +257,7 @@ def press(op, context, event):
             return {'CANCELLED'}
         return {'FINISHED'}
     op._pm = (ob.name, ob.matrix_world.copy(), ob.empty_display_size, bound(ob), key, stage, mouse, event.type)
+    op._lock = {}
     context.window_manager.modal_handler_add(op)
     return {'RUNNING_MODAL'}
 
@@ -317,9 +318,9 @@ def modal(op, context, event):
         m1 = (event.mouse_region_x, event.mouse_region_y)
         region, rv3d = context.region, context.region_data
         if key[0] == "center" and (event.alt or event.ctrl):
-            from .curves import snap
-            p, _what = snap(context, region, rv3d, m1, event.alt, event.ctrl,
-                            spacing=context.scene.surfcore_curve.grid_spacing)
+            from .curves import drag_point
+            p, _what = drag_point(context, region, rv3d, M0 @ Vector((0.0, 0.0, size)), m0, m1, event.alt, event.ctrl, op._lock,
+                                  exclude={name})
             hit = B0.get("end")
             hit = nearest(hit[0], p) if hit else None
             try:

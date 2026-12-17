@@ -66,6 +66,7 @@ V 0 1 3), z 61 mm high, e5 dome 80 x 120 (12 / 24), e6 dome 80 x 50 (16 / 8; the
 Surfcore v0.422.0 against Alias (100 points; in brackets the geodesic rule of v0.391 .. v0.421, turned the best way):
 d1 max 0.014 mm (1.22), d2 0.016 (1.93), d4 0.007 (1.15), d5 0.014 (1.79), e5 0.19 (1.22), e1 0.31 (3.95), e2 0.33
 (4.02), e3 0.31 (7.33), e6 0.33 (1.86), e4 4.3 (17.5); plates on d1 0.003, e5 0.014, e6 0.06, e1 .. e3 0.07 (p0) mm.
+Plates are refitted as the other rigs' targets since 2026-12-17 (TWIST_RIG_2027.md, "The refit"; on the hump 0.0006 mm, before 0.0009).
 Open: which vertices Alias pins and how it divides lopsided destinations. On e1 .. e4 its map is conformal too
 (Surfcore's flat followed by a polynomial of degree 4 fits it within 0.004 mm; e4 0.016), but no pair of boundary pins,
 diagonal, cell ratio, arc-length or curvature division, triangle weighting, spectral or angle-based flattening tried

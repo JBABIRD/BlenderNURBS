@@ -431,7 +431,7 @@ pub fn flange(c: &NurbsCurve, s: &NurbsSurface, angle_deg: f64, length: f64, sid
         let uv = project_uv(s, p, guess.get());
         guess.set(Some(uv));
         let dd = s.derivatives(uv.0, uv.1, 1);
-        let n = dd[1][0].cross(dd[0][1]).normalized(1e-300).unwrap_or(Vec3::new(0.0, 0.0, 1.0));
+        let n = s.unit_normal(uv.0, uv.1, dd[1][0], dd[0][1]).normalized(0.5).unwrap_or(Vec3::new(0.0, 0.0, 1.0));
         let out = n.cross(tg).normalized(1e-300).unwrap_or_else(|| any_perp(n)) * side;
         out * a.cos() + n * a.sin()
     }, length)
@@ -1317,8 +1317,7 @@ fn section_curve(section: &Section, a: &NurbsSurface, b: &NurbsSurface, c: Vec3,
 
 /// Unit normal of `s` at (u, v) (d/du x d/dv, the side `surface_offset` uses).
 pub(crate) fn unit_normal(s: &NurbsSurface, u: f64, v: f64) -> Option<Vec3> {
-    let d = s.derivatives(u, v, 1);
-    d[1][0].cross(d[0][1]).normalized(1e-300)
+    s.point_normal(u, v).1.normalized(0.5)
 }
 
 /// The point on the three planes n_i . x = d_i (None when they are nearly parallel).

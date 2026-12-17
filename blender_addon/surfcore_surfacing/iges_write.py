@@ -23,6 +23,7 @@ the u index outer: point (i, j) = points[i * nv + j].
 """
 import time
 import unicodedata
+from array import array
 
 DEFAULT_RESOLUTION = 1e-6
 
@@ -63,6 +64,26 @@ def _pack(tokens, width):
     if cur:
         lines.append(cur)
     return lines
+
+
+def _reals(values):
+    """A stretch of numbers among an entity's parameters, turned into text when the file is written."""
+    return array("d", values)
+
+
+def _flat(rows, n=3):
+    return [c for p in rows for c in p[:n]]
+
+
+def _tokens(params):
+    """An entity's parameters as text, its stretches of numbers included."""
+    out = []
+    for p in params:
+        if isinstance(p, array):
+            out += [_real(x) for x in p]
+        else:
+            out.append(p)
+    return out
 
 
 def _delims(values):
@@ -161,14 +182,7 @@ class _File:
         closed, periodic = _flags(deg, knots, [[tuple(p) for p in pts]])
         v = ["126", str(n - 1), str(deg), "1" if planar_normal else "0", closed,
              "0" if rational else "1", periodic]
-        v += [_real(k) for k in knots]
-        v += [_real(x) for x in weights]
-        for p in pts:
-            v += [_real(p[0]), _real(p[1]), _real(p[2])]
-        a, b = _domain(knots, deg)
-        v += [_real(a), _real(b)]
-        nrm = planar_normal or (0.0, 0.0, 1.0)
-        v += [_real(nrm[0]), _real(nrm[1]), _real(nrm[2])]
+        v.append(_reals([*knots, *weights, *_flat(pts), *_domain(knots, deg), *(planar_normal or (0.0, 0.0, 1.0))[:3]]))
         return self.add(126, v, status, label)
 
     def surface(self, srf, status="00000000", label=""):
@@ -178,18 +192,9 @@ class _File:
         cu, pu = _flags(du, ku, [[tuple(pts[i * nv + j]) for i in range(nu)] for j in range(nv)])
         cv, pv = _flags(dv, kv, [[tuple(pts[i * nv + j]) for j in range(nv)] for i in range(nu)])
         v = ["128", str(nu - 1), str(nv - 1), str(du), str(dv), cu, cv, "0" if rational else "1", pu, pv]
-        v += [_real(k) for k in ku]
-        v += [_real(k) for k in kv]
-        for j in range(nv):              # IGES: the first index (u) varies fastest
-            for i in range(nu):
-                v.append(_real(weights[i * nv + j]))
-        for j in range(nv):
-            for i in range(nu):
-                p = pts[i * nv + j]
-                v += [_real(p[0]), _real(p[1]), _real(p[2])]
-        u0, u1 = _domain(ku, du)
-        v0, v1 = _domain(kv, dv)
-        v += [_real(u0), _real(u1), _real(v0), _real(v1)]
+        order = [i * nv + j for j in range(nv) for i in range(nu)]      # IGES: the first index (u) varies fastest
+        v.append(_reals([*ku, *kv, *(weights[k] for k in order), *_flat(pts[k] for k in order),
+                         *_domain(ku, du), *_domain(kv, dv)]))
         return self.add(128, v, status, label)
 
     def polyline(self, pts, status, label=""):
@@ -278,7 +283,8 @@ class _File:
 
     # -- output ------------------------------------------------------------------------
     def text(self, file_name="surfcore.igs", author="surfcore", organization="surfcore",
-             timestamp=None, resolution=DEFAULT_RESOLUTION, max_coord=1.0, system="Surfcore IGES"):
+             timestamp=None, resolution=DEFAULT_RESOLUTION, max_coord=1.0, system="Surfcore IGES", section=None):
+        """The file's text. section: the core's iges_param_section (the same text as the loop here, on all cores)."""
         ts = timestamp or time.strftime("%Y%m%d.%H%M%S")
         out = []
         start = ["Exported by Surfcore (open-source, Blender). Units: mm."]
@@ -290,12 +296,19 @@ class _File:
              _hollerith(organization), "11", "0", _hollerith(ts)]
         g_lines = _pack(_delims(g), 72)
         out += [_line(s, "G", k + 1) for k, s in enumerate(g_lines)]
-        p_lines, de_recs = [], []
-        for n, (etype, params, status, label, form, _lv, _co) in enumerate(self.entities):
-            de = 2 * n + 1
-            lines = _pack(_delims(params), 64)
-            de_recs.append((etype, len(p_lines) + 1, len(lines), status, label, form, _lv, _co))
-            p_lines += [(ln, de) for ln in lines]
+        p_text, counts = [], []
+        if section is not None:
+            text, counts = section([[p.tobytes() if isinstance(p, array) else p for p in e[1]] for e in self.entities])
+            p_text = [text[:-1]] if text else []
+        else:
+            for n, e in enumerate(self.entities):
+                lines = _pack(_delims(_tokens(e[1])), 64)
+                p_text += [_line(f"{ln:<64} {2 * n + 1:>7}", "P", len(p_text) + k + 1) for k, ln in enumerate(lines)]
+                counts.append(len(lines))
+        de_recs, n_lines = [], 0
+        for (etype, _params, status, label, form, _lv, _co), n in zip(self.entities, counts):
+            de_recs.append((etype, n_lines + 1, n, status, label, form, _lv, _co))
+            n_lines += n
         f8 = lambda s: f"{str(s):>8}"
         for n, (etype, pstart, pcount, status, label, form, level, color) in enumerate(de_recs):
             seq = 2 * n + 1
@@ -303,13 +316,13 @@ class _File:
             l2 = "".join([f8(etype), f8(0), f8(color), f8(pcount), f8(form), f8(""), f8(""), f8(label), f8(0)])
             out.append(_line(l1, "D", seq))
             out.append(_line(l2, "D", seq + 1))
-        out += [_line(f"{data:<64} {de:>7}", "P", k + 1) for k, (data, de) in enumerate(p_lines)]
-        out.append(_line(f"S{len(start):>7}G{len(g_lines):>7}D{len(de_recs) * 2:>7}P{len(p_lines):>7}", "T", 1))
+        out += p_text
+        out.append(_line(f"S{len(start):>7}G{len(g_lines):>7}D{len(de_recs) * 2:>7}P{n_lines:>7}", "T", 1))
         return "\n".join(out) + "\n"
 
 
 def write_iges(path, curves=(), surfaces=(), trimmed=(), objects=(), groups=(), level_names=None,
-               evaluate=None, shell_tol=0.1, report=None, **header):
+               evaluate=None, shell_tol=0.1, report=None, section=None, **header):
     """curves: [(label, curve)], surfaces: [(label, surface)] (untrimmed),
     trimmed: [(label, surface, loops_uv, loops_3d or None)].
     objects: structured items, dicts with
@@ -320,6 +333,7 @@ def write_iges(path, curves=(), surfaces=(), trimmed=(), objects=(), groups=(), 
     evaluate(surface, uvs) -> (points, normals): given, the faces of each shell are written as one
     B-rep shell (brep_shell, topology from breptopo.build with gaps up to shell_tol); without it every
     face is a trimmed surface.
+    section: the core's iges_param_section, for speed (None: plain Python, the same text).
     report: a dict that receives "shells" [(name, closed, faces, edges, free edges)].
     Returns the number of entities written."""
     f = _File()
@@ -418,5 +432,5 @@ def write_iges(path, curves=(), surfaces=(), trimmed=(), objects=(), groups=(), 
     header.setdefault("file_name", os.path.basename(path))
     header.setdefault("max_coord", max(coords))
     with open(path, "w", encoding="ascii", newline="\n") as fh:
-        fh.write(f.text(**header))
+        fh.write(f.text(section=section, **header))
     return len(f.entities)

@@ -2,13 +2,15 @@
 """Twist Rig handles in the view (Alias: the Twist Rig's twist handles along its axis; Add Twist Angle, Remove Twist
 Angles).
 
-After Twist Rig runs from the palette (or its options window), a ring stands on the axis at its start, at its end and
-at every twist handle, with a spoke showing that place's twist angle and a label:
+After Twist Rig runs from the palette (or its options window), a ring stands on the axis at every twist handle (Alias: at 0,
+0.1, 0.9 and 1 of its length, each with its own angle), with a spoke showing that place's twist angle and a label:
 
-- LMB drag a ring horizontally: its angle (0.5 degree per pixel), the targets follow live;
-- click a ring and type an angle (degrees) + Enter;
+- click rings: they are picked (each click adds one, a click on empty space lets go of all);
+- LMB drag a ring horizontally: the angle of the picked handles (0.5 degree per pixel), the targets follow live;
+- MMB drag a ring along the axis: its position (not the two at the ends);
+- type an angle (degrees) + Enter, or Tab, a position (0 .. 1) + Enter for the picked handles;
 - Shift+click on the axis: a new twist handle there, at the angle the twist has there (Alias: Add Twist Angle);
-- Delete / X on a picked inner handle: removes it (Alias: Remove Twist Angles);
+- Delete / X: removes the picked handles between the ends (Alias: Remove Twist Angles);
 - Esc, Enter, or starting another tool ends the handles (the twist stays; undo goes back before the Twist Rig).
 
 Each change twists the targets again from their points before the Twist Rig and writes Start Angle, End Angle and
@@ -28,19 +30,20 @@ SEL_RGBA = (1.0, 1.0, 1.0, 1.0)
 AXIS_RGBA = (0.2, 0.85, 1.0, 0.6)
 
 _state = {"targets": None, "orig": None, "axis": None, "lo": None, "hi": None, "crv": None, "frames": None,
-          "a0": 0.0, "a1": 0.0, "handles": [], "sel": None, "typed": "", "drag": None, "handlers": [],
+          "handles": [], "bases": None, "fit": None, "sel": set(), "typed": "", "place": False, "drag": None, "handlers": [],
           "running": False, "note": "", "radius": 1.0}
 
 
-def setup(targets, orig, axis, lo, hi, crv, a0, a1, handles, fits=None):
+def setup(targets, orig, axis, lo, hi, crv, a0, a1, inner, bases=None, fit=None):
     """Remember a Twist Rig run: target names, their world points before it, the axis (X / Y / Z with the bounding
-    box, or the world axis curve), the angles (radians) and the handles [(position, radians)]."""
-    from .rigs import _curve_frames
-    _state.update(targets=list(targets), orig=[np.array(p, dtype=float) for p in orig], axis=axis, fits=fits,
+    box, or the world axis curve), the angles at the ends (radians) and the inner handles [(position, radians)] or None;
+    bases, fit: the targets' tuples before it and the minimums of rigs.twist_fit (None: only the CVs move)."""
+    from .rigs import _curve_frames, all_handles
+    _state.update(targets=list(targets), orig=[np.array(p, dtype=float) for p in orig], axis=axis, bases=bases, fit=fit,
                   lo=np.array(lo, dtype=float), hi=np.array(hi, dtype=float), crv=crv,
-                  frames=_curve_frames(crv) if crv is not None else None,
-                  a0=float(a0), a1=float(a1), handles=[(float(t), float(a)) for t, a in handles], sel=None,
-                  typed="", drag=None, note="")
+                  frames=_curve_frames(crv, 4000) if crv is not None else None,
+                  handles=[(float(t), float(a)) for t, a in all_handles(a0, a1, inner)], sel=set(),
+                  typed="", place=False, drag=None, note="")
     P = np.vstack(_state["orig"])
     if crv is None:
         k = "XYZ".index(axis)
@@ -55,12 +58,9 @@ def setup(targets, orig, axis, lo, hi, crv, a0, a1, handles, fits=None):
 # --------------------------------------------------------------------------- geometry of the handles
 
 def stations():
-    """[(label, position 0..1, angle)] for Start, the handles and End."""
-    from .rigs import TWIST_END, TWIST_START
-    out = [("Start", TWIST_START, _state["a0"])]
-    out += [(f"{t:.2f}", t, a) for t, a in _state["handles"]]
-    out.append(("End", TWIST_END, _state["a1"]))
-    return out
+    """[(label, position 0..1, angle)] of every handle."""
+    n = len(_state["handles"]) - 1
+    return [("Start" if i == 0 else "End" if i == n else f"{t:.3g}", t, a) for i, (t, a) in enumerate(_state["handles"])]
 
 
 def frame_at(t):
@@ -100,7 +100,7 @@ def ring(t, n=48):
 
 
 def _region_px(region, rv3d, p):
-    from bpy_extras.view3d_utils import location_3d_to_region_2d
+    from .viewmath import location_3d_to_region_2d
     from mathutils import Vector
     q = location_3d_to_region_2d(region, rv3d, Vector(tuple(map(float, p))))
     return None if q is None else np.array((q.x, q.y))
@@ -136,11 +136,11 @@ def axis_position(region, rv3d, mouse):
 # --------------------------------------------------------------------------- applying a change
 
 def twist_fn(X):
-    """Points X twisted with the current angles and handles."""
+    """Points X twisted with the current handles."""
     from .rigs import twist_about_curve, twist_points
     if _state["crv"] is not None:
-        return twist_about_curve(X, _state["crv"], _state["a0"], _state["a1"], _state["handles"])
-    return twist_points(X, _state["axis"], _state["lo"], _state["hi"], _state["a0"], _state["a1"], _state["handles"])
+        return twist_about_curve(X, _state["crv"], _state["handles"], _state["frames"])
+    return twist_points(X, _state["axis"], _state["lo"], _state["hi"], _state["handles"])
 
 
 def twisted(i):
@@ -149,7 +149,10 @@ def twisted(i):
 
 
 def handles_text():
-    return ", ".join(f"{t:.10g}:{math.degrees(a):.10g}" for t, a in _state["handles"])
+    """Twist Rig's option for the inner handles ('' for Alias' two)."""
+    from . import rigs
+    H = _state["handles"]
+    return "" if H == rigs.all_handles(H[0][1], H[-1][1]) else rigs.handles_text(H[1:-1])
 
 
 def _fingerprint():
@@ -173,56 +176,56 @@ def _same(a, b):
 
 def apply(context, write_options=True):
     """Twist the targets again with the current angles; write the operator's options."""
-    from .rigs import move_targets
+    from .rigs import move_targets, refined, twist_fit
     obs = [bpy.data.objects.get(n) for n in _state["targets"]]
     keep = [i for i, o in enumerate(obs) if o is not None]
-    fits = _state.get("fits")
-    if fits is None:                         # the CVs only: from their points before the Twist Rig
+    fit = twist_fit(_state["fit"], _state["handles"])
+    if fit is None:                          # the CVs only: from their points before the Twist Rig
         for i in keep:
             from .rigs import _write
             _write(obs[i], twisted(i))
     else:                                    # refitted from the refined targets before the Twist Rig
-        move_targets([obs[i] for i in keep], twist_fn, [fits[i] for i in keep])
+        move_targets([obs[i] for i in keep], twist_fn, refined([_state["bases"][i] for i in keep], fit))
+    context.view_layer.update()              # (a target built from another one follows it now, not after the next line)
     _state["seen"] = _fingerprint()
     if write_options:
         ops = context.window_manager.operators
         if ops and ops[-1].bl_idname == "SURFCORE_OT_twist_rig":
             p = ops[-1].properties
-            p.start_angle, p.end_angle, p.handles = _state["a0"], _state["a1"], handles_text()
+            p.start_angle, p.end_angle, p.handles = _state["handles"][0][1], _state["handles"][-1][1], handles_text()
             from .floatopts import accept_values
             accept_values(context.window_manager)        # written by code: no redo
 
 
 def set_angle(i, ang):
-    """Station i (index into stations()) to angle ang (radians)."""
-    st = stations()
-    if i == 0:
-        _state["a0"] = ang
-    elif i == len(st) - 1:
-        _state["a1"] = ang
-    else:
-        hs = list(_state["handles"])
-        hs[i - 1] = (hs[i - 1][0], ang)
-        _state["handles"] = hs
+    """Handle i to angle ang (radians)."""
+    _state["handles"][i] = (_state["handles"][i][0], ang)
+
+
+def slide(i, t):
+    """Handle i to position t, kept in order between its neighbours; the two at the ends stay. True if it moved."""
+    H = _state["handles"]
+    if not 0 < i < len(H) - 1:
+        return False
+    H[i] = (float(np.clip(t, H[i - 1][0] + 1e-3, H[i + 1][0] - 1e-3)), H[i][1])
+    return True
 
 
 def add_handle(t):
-    """A twist handle at t with the angle the twist has there (that angle stays; the easing on either side is now
-    its own); its station index."""
-    from .rigs import TWIST_END, TWIST_START, angle_profile
-    t = float(np.clip(t, TWIST_START + 0.001, TWIST_END - 0.001))
-    a = float(angle_profile(t, _state["a0"], _state["a1"], _state["handles"]))
-    hs = sorted(_state["handles"] + [(t, a)])
-    _state["handles"] = hs
-    return 1 + hs.index((t, a))
+    """A twist handle at t with the angle the twist has there (the twist between it and its neighbours is now its own);
+    its index."""
+    from .rigs import angle_profile
+    H = _state["handles"]
+    t = float(np.clip(t, 0.001, 0.999))
+    h = (t, float(angle_profile(t, H)))
+    _state["handles"] = sorted(H + [h], key=lambda q: q[0])
+    return _state["handles"].index(h)
 
 
 def remove_handle(i):
-    """Remove station i if it is an inner handle; True if removed."""
-    if 0 < i < len(stations()) - 1:
-        hs = list(_state["handles"])
-        del hs[i - 1]
-        _state["handles"] = hs
+    """Remove handle i if it is not at an end; True if removed."""
+    if 0 < i < len(_state["handles"]) - 1:
+        del _state["handles"][i]
         return True
     return False
 
@@ -242,7 +245,7 @@ def _draw_view():
     sh.uniform_float("color", AXIS_RGBA)
     batch_for_shader(sh, 'LINE_STRIP', {"pos": axis}).draw(sh)
     for i, (_lab, t, a) in enumerate(stations()):
-        sel = _state["sel"] == i
+        sel = i in _state["sel"]
         sh.uniform_float("lineWidth", 3.0 if sel else 2.0)
         sh.uniform_float("color", SEL_RGBA if sel else RING_RGBA)
         batch_for_shader(sh, 'LINE_STRIP', {"pos": [tuple(map(float, p)) for p in ring(t)]}).draw(sh)
@@ -264,10 +267,10 @@ def _draw_px():
         q = _region_px(region, rv3d, spoke(t, a))
         if q is None:
             continue
-        sel = _state["sel"] == i
+        sel = i in _state["sel"]
         txt = f"{lab}: {math.degrees(a):.4g}"
         if sel and _state["typed"]:
-            txt = f"{lab}: {_state['typed']}_"
+            txt = f"{lab}{' at' if _state['place'] else ':'} {_state['typed']}_"
         blf.color(font, *(SEL_RGBA if sel else RING_RGBA))
         blf.position(font, q[0] + 8, q[1] + 6, 0)
         blf.draw(font, txt)
@@ -281,8 +284,8 @@ def _tag_redraw(context):
 
 # --------------------------------------------------------------------------- the modal operator
 
-STATUS = ("Twist Rig: drag a ring sideways for its angle, or click it and type degrees + Enter; Shift+click the axis: "
-          "add a twist angle; Delete: remove the picked one; Esc: done")
+STATUS = ("Twist Rig: click rings to pick them; drag one sideways or type degrees + Enter: their angle; middle button or Tab, "
+          "0 .. 1 + Enter: their position; Shift+click the axis: add one; Delete: remove; Esc: done")
 
 
 class SURFCORE_OT_twist_rig_handles(bpy.types.Operator):
@@ -312,7 +315,7 @@ class SURFCORE_OT_twist_rig_handles(bpy.types.Operator):
 
     def _status(self, context):
         from .prompts import set_status
-        extra = f"   typing: {_state['typed']}" if _state["typed"] else ""
+        extra = f"   typing {'position' if _state['place'] else 'angle'}: {_state['typed']}" if _state["typed"] or _state["place"] else ""
         note = f"   ({_state['note']})" if _state["note"] else ""
         set_status(context, STATUS + extra + note)
 
@@ -343,15 +346,15 @@ class SURFCORE_OT_twist_rig_handles(bpy.types.Operator):
         at = _viewport_at(context, event)
         if _state["drag"] is not None:
             return self._dragging(context, event, at)
-        if event.value == 'PRESS' and event.type in {'ESC', 'RET', 'NUMPAD_ENTER'} and not _state["typed"]:
+        if event.value == 'PRESS' and event.type in {'ESC', 'RET', 'NUMPAD_ENTER'} and not _state["typed"] and not _state["place"]:
             self._end(context)
             return {'FINISHED'}
         if event.type == 'ESC' and event.value == 'PRESS':
-            _state["typed"] = ""
+            _state["typed"], _state["place"] = "", False
             self._status(context)
             _tag_redraw(context)
             return {'RUNNING_MODAL'}
-        if _state["sel"] is not None and event.value == 'PRESS' and self._typing(context, event):
+        if _state["sel"] and event.value == 'PRESS' and self._typing(context, event):
             return {'RUNNING_MODAL'}
         if at is None or event.alt or event.ctrl:
             return {'PASS_THROUGH'}
@@ -362,22 +365,33 @@ class SURFCORE_OT_twist_rig_handles(bpy.types.Operator):
             i = hit(region, rv3d, mouse)
             if event.shift:
                 t, d = axis_position(region, rv3d, mouse)
-                if (i is None or 0 < (i or 0) < len(stations()) - 1 or d < PICK_PX) and t is not None and d < 3 * PICK_PX:
+                if t is not None and d < 3 * PICK_PX:
                     if 0.001 < t < 0.999:
-                        _state["sel"] = add_handle(t)
+                        _state["sel"] = {add_handle(t)}
                         _state["typed"] = ""
                         apply(context)
                         self._status(context)
                         _tag_redraw(context)
                         return {'RUNNING_MODAL'}
             if i is None:
-                if _state["sel"] is not None:
-                    _state["sel"], _state["typed"] = None, ""
+                if _state["sel"]:
+                    _state["sel"], _state["typed"], _state["place"] = set(), "", False
                     _tag_redraw(context)
                 return {'PASS_THROUGH'}
-            _state["sel"], _state["typed"] = i, ""
-            _state["drag"] = {"i": i, "start": mouse, "a": stations()[i][2], "moved": False}
+            _state["sel"].add(i)
+            _state["typed"], _state["place"] = "", False
+            _state["drag"] = {"i": i, "start": mouse, "a": {j: stations()[j][2] for j in _state["sel"]}, "moved": False,
+                              "button": 'LEFTMOUSE'}
             self._status(context)
+            _tag_redraw(context)
+            return {'RUNNING_MODAL'}
+        if event.type == 'MIDDLEMOUSE' and event.value == 'PRESS' and not event.shift:
+            i = hit(region, rv3d, mouse)
+            if i is None:
+                return {'PASS_THROUGH'}
+            _state["sel"] = {i}
+            _state["typed"], _state["place"] = "", False
+            _state["drag"] = {"i": i, "start": mouse, "a": {}, "moved": False, "button": 'MIDDLEMOUSE'}
             _tag_redraw(context)
             return {'RUNNING_MODAL'}
         return {'PASS_THROUGH'}
@@ -391,11 +405,16 @@ class SURFCORE_OT_twist_rig_handles(bpy.types.Operator):
             if abs(dx) + abs(mouse[1] - d["start"][1]) > 3:
                 d["moved"] = True
             if d["moved"]:
-                set_angle(d["i"], d["a"] + math.radians(DEG_PER_PX * dx))
+                for j, a in d["a"].items():
+                    set_angle(j, a + math.radians(DEG_PER_PX * dx))
+                if d["button"] == 'MIDDLEMOUSE':
+                    t, _far = axis_position(region, area.spaces.active.region_3d, mouse)
+                    if t is None or not slide(d["i"], t):
+                        _state["note"] = "the handles at the ends stay there"
                 apply(context, write_options=False)
                 _tag_redraw(context)
             return {'RUNNING_MODAL'}
-        if event.type == 'LEFTMOUSE' and event.value == 'RELEASE':
+        if event.type == d["button"] and event.value == 'RELEASE':
             _state["drag"] = None
             if d["moved"]:
                 apply(context)
@@ -412,11 +431,13 @@ class SURFCORE_OT_twist_rig_handles(bpy.types.Operator):
         if event.ctrl or event.alt:
             return False
         if event.type in {'DEL', 'X'} and not _state["typed"]:
-            if remove_handle(_state["sel"]):
-                _state["sel"] = None
+            gone = [i for i in sorted(_state["sel"], reverse=True) if remove_handle(i)]
+            _state["note"] = "" if gone else "the handles at the ends stay"
+            if gone:
+                _state["sel"] = set()
                 apply(context)
-            else:
-                _state["note"] = "Start and End stay"
+        elif event.type == 'TAB' and not event.shift:
+            _state["place"], _state["typed"] = not _state["place"], ""
         elif event.type in keys:
             _state["typed"] += keys[event.type]
         elif event.type == 'BACK_SPACE' and _state["typed"]:
@@ -428,8 +449,12 @@ class SURFCORE_OT_twist_rig_handles(bpy.types.Operator):
             except ValueError:
                 _state["note"] = f"not a number: {text}"
             else:
-                set_angle(_state["sel"], math.radians(x))
-                _state["note"] = ""
+                for i in sorted(_state["sel"]):
+                    if _state["place"]:
+                        slide(i, x)
+                    else:
+                        set_angle(i, math.radians(x))
+                _state["note"], _state["place"] = "", False
                 apply(context)
         else:
             return False
@@ -440,7 +465,7 @@ class SURFCORE_OT_twist_rig_handles(bpy.types.Operator):
 
 def end(context):
     from .prompts import set_status
-    _state.update(running=False, sel=None, typed="", drag=None)
+    _state.update(running=False, sel=set(), place=False, typed="", drag=None)
     for h in _state["handlers"]:
         try:
             bpy.types.SpaceView3D.draw_handler_remove(h, 'WINDOW')
@@ -483,7 +508,7 @@ CLASSES = (SURFCORE_OT_twist_rig_handles,)
 @bpy.app.handlers.persistent
 def _on_load(*_args):
     """A file was loaded: the modal is gone; the handles' state and drawing must go too."""
-    _state.update(running=False, sel=None, typed="", drag=None, orig=None, targets=None, seen=None)
+    _state.update(running=False, sel=set(), place=False, typed="", drag=None, orig=None, targets=None, seen=None)
     for h in _state["handlers"]:
         try:
             bpy.types.SpaceView3D.draw_handler_remove(h, 'WINDOW')

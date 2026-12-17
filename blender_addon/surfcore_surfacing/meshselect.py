@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Picking on a mesh in the view: the region step of Mesh Subset (Normal Angle, Brush, Lasso, Grow, Invert; also the region
-Mesh Smooth works on) and the holes of Mesh Hole Fill, as Alias 2027's help pages describe the tools. `pick_*`, `hole_at` and
+"""Picking on a mesh in the view: the region step of Mesh Subset and Surface From Mesh (Normal Angle, Curvature, Brush, Lasso,
+Grow, Invert, Hide; also the region Mesh Smooth works on), the holes of Mesh Hole Fill and the borders of Mesh Stitch, as Alias 2027's help pages describe the tools. `pick_*`, `hole_at` and
 `Region` need no window. A picked region is kept as the mesh's face selection (the one Edit Mode shows)."""
 import base64
 import json
@@ -15,6 +15,8 @@ from . import meshcore as mc
 
 MODES = [("ANGLE", "Normal Angle", "A click picks the connected triangles whose normals turn less than Max Angle from the "
                                    "clicked one's; right-click takes them out"),
+         ("CURVATURE", "Curvature", "The mesh is green where its radius is at least the Minimum Radius Limit: a click picks the "
+                                    "connected green triangles, a right-click takes them out (Surface From Mesh)"),
          ("BRUSH", "Brush", "Drag over the mesh: the triangles within the Pick Radius; with the right button they go out"),
          ("LASSO", "Lasso", "Click the corners of an area, then Select")]
 STEP = {"op": None, "handles": []}
@@ -73,6 +75,38 @@ def _hanging(ok, pairs, seed):
     return out
 
 
+def least_radius(V, T, N=None):
+    """The smallest radius of curvature at each triangle (inf where it is flat): the curvature tensor that best explains how
+    the vertex normals turn along the triangle's three sides."""
+    N = mc.normals(V, T) if N is None else N
+    A, B, C = V[T[:, 0]], V[T[:, 1]], V[T[:, 2]]
+    vn = np.zeros((len(V), 3))
+    for a, b, c_, col in ((A, B, C, 0), (B, C, A, 1), (C, A, B, 2)):        # the normals weighted by the corner's angle
+        u, w = b - a, c_ - a
+        cosine = (u * w).sum(1) / np.maximum(np.linalg.norm(u, axis=1) * np.linalg.norm(w, axis=1), 1e-300)
+        np.add.at(vn, T[:, col], N * np.arccos(np.clip(cosine, -1.0, 1.0))[:, None])
+    vn /= np.maximum(np.linalg.norm(vn, axis=1), 1e-300)[:, None]
+    ex = B - A
+    ex /= np.maximum(np.linalg.norm(ex, axis=1), 1e-300)[:, None]
+    ey = np.cross(N, ex)
+    M, r = np.zeros((len(T), 6, 3)), np.zeros((len(T), 6))
+    for i, (p, q) in enumerate(((0, 1), (1, 2), (2, 0))):
+        d, dn = V[T[:, q]] - V[T[:, p]], vn[T[:, q]] - vn[T[:, p]]
+        x, y = (d * ex).sum(1), (d * ey).sum(1)
+        M[:, 2 * i, 0], M[:, 2 * i, 1] = x, y
+        M[:, 2 * i + 1, 1], M[:, 2 * i + 1, 2] = x, y
+        r[:, 2 * i], r[:, 2 * i + 1] = (dn * ex).sum(1), (dn * ey).sum(1)
+    Mt = M.transpose(0, 2, 1)
+    H, g = Mt @ M, (Mt @ r[..., None])[..., 0]
+    flat = np.abs(np.linalg.det(H)) < 1e-30 * np.maximum(np.trace(H, axis1=1, axis2=2), 1e-300) ** 3
+    H[flat] = np.eye(3)
+    e, f, g2 = np.linalg.solve(H, g[..., None])[..., 0].T
+    mid, dev = (e + g2) / 2, np.hypot((e - g2) / 2, f)
+    k = np.where(flat, 0.0, np.maximum(np.abs(mid + dev), np.abs(mid - dev)))
+    with np.errstate(divide="ignore"):
+        return np.where(k > 0.0, 1.0 / np.maximum(k, 1e-300), np.inf)
+
+
 class Region:
     """A mesh object's triangles and the picked ones among them."""
 
@@ -85,16 +119,49 @@ class Region:
         if self.n:
             ob.data.polygons.foreach_get("select", sel)
         self.mask = sel[self.F] if sel.any() and not sel.all() else np.zeros(len(self.T), bool)
+        self.hidden = np.zeros(len(self.T), bool)
+        self._tree = self._radius = None
+
+    def tree(self):
+        """The triangles that are not hidden, in world space (for rays): (tree, their numbers)."""
+        if self._tree is None:
+            from mathutils.bvhtree import BVHTree
+            shown = np.flatnonzero(~self.hidden)
+            self._tree = (BVHTree.FromPolygons(self.V.tolist(), self.T[shown].tolist(), all_triangles=True), shown)
+        return self._tree
+
+    def hide(self):
+        """Alias' Hide: the picked triangles out of sight and out of reach; they stay picked."""
+        self.hidden |= self.mask
+        self._tree = None
+
+    def unhide(self):
+        self.hidden[:] = False
+        self._tree = None
+
+    def wide(self, radius):
+        """The triangles where the mesh bends with at least this radius."""
+        if self._radius is None:
+            self._radius = least_radius(self.V, self.T, self.N)
+        return self._radius >= radius
+
+    def curvature(self, seed, radius, add=True):
+        """Alias' Curvature: the connected triangles that bend with at least this radius (none when the clicked one does not)."""
+        ok = self.wide(radius) & ~self.hidden
+        if ok[seed]:
+            self.set(_hanging(ok, self.pairs, seed), add)
 
     def seed(self, polygon):
         return int(np.flatnonzero(self.F == polygon)[0])
 
     def set(self, tris, add=True):
+        tris = tris & ~self.hidden
         self.mask = self.mask | tris if add else self.mask & ~tris
 
     def angle(self, seed, degrees, add=True):
         """Alias' Normal Angle."""
         ok = self.N @ self.N[seed] >= np.cos(np.radians(degrees)) - 1e-12
+        ok &= ~self.hidden
         ok[seed] = True
         self.set(_hanging(ok, self.pairs, seed), add)
 
@@ -183,7 +250,68 @@ def hole_at(outlines, mouse, reach=20.0):
     return best[1] if best else None
 
 
+def point_at(lines, mouse, reach=15.0):
+    """The point of the lines (region points, (n, 2) each) the mouse means: (line, segment, share of it), or None."""
+    m, best = np.array(mouse, float), None
+    for i, P in enumerate(lines):
+        a, d = P[:-1], np.diff(P, axis=0)
+        ok = np.isfinite(a).all(axis=1) & np.isfinite(d).all(axis=1)
+        if not ok.any():
+            continue
+        L2 = np.where(ok, (d * d).sum(axis=1), 1.0)
+        t = np.clip(np.where(ok, ((m - a) * d).sum(axis=1), 0.0) / np.maximum(L2, 1e-12), 0.0, 1.0)
+        r = np.where(ok, np.linalg.norm(a + t[:, None] * d - m, axis=1), np.inf)
+        j = int(r.argmin())
+        if r[j] <= reach and (best is None or r[j] < best[0]):
+            best = (float(r[j]), i, j, float(t[j]))
+    return best[1:] if best else None
+
+
+def stretch(P, a, b):
+    """The part of the polyline P between two points (segment, share of it); of a closed one (its last point the first again) the
+    shorter way."""
+    def at(x):
+        return P[x[0]] + x[1] * (P[x[0] + 1] - P[x[0]])
+
+    def way(x, y):                                        # from x on to y
+        n = len(P) - 1
+        inner = range(x[0] + 1, y[0] + 1) if x <= y else [i % n for i in range(x[0] + 1, n + y[0] + 1)]
+        Q = np.array([at(x), *(P[i] for i in inner), at(y)])
+        d = np.linalg.norm(np.diff(Q, axis=0), axis=1)
+        return Q[np.concatenate([[True], d > 1e-9 * max(float(d.sum()), 1e-300)])], float(d.sum())
+    if np.linalg.norm(P[0] - P[-1]) > 1e-9 * np.ptp(P, axis=0).max():
+        return way(a, b)[0] if a <= b else way(b, a)[0][::-1]
+    (one, l1), (two, l2) = way(a, b), way(b, a)
+    return one if l1 <= l2 else two[::-1]
+
+
+def outline_at(outlines, mouse, reach=20.0):
+    """The outline (region points) whose line runs nearest to the mouse, within reach; None: none does."""
+    from .meshtools import _dist_to_polygon
+    m, best = np.array([mouse], float), None
+    for i, P in enumerate(outlines):
+        if np.isfinite(P).all():
+            d = float(_dist_to_polygon(m, P)[0])
+            if d <= reach and (best is None or d < best[0]):
+                best = (d, i)
+    return best[1] if best else None
+
+
 # ---------------------------------------------------------------------------------------- the step in the view
+
+def start_in_view(op, **kw):
+    """Start a step's operator in a 3D view of the main window, wherever the call comes from (the options window too). False:
+    there is no view, or a step is running."""
+    if bpy.app.background or STEP["op"] is not None:
+        return False
+    for win in sorted(bpy.context.window_manager.windows, key=lambda w: w.parent is not None):
+        for area in win.screen.areas:
+            if area.type == 'VIEW_3D':
+                region = next(r for r in area.regions if r.type == 'WINDOW')
+                with bpy.context.temp_override(window=win, area=area, region=region):
+                    return op('INVOKE_DEFAULT', **kw) == {'RUNNING_MODAL'}
+    return False
+
 
 def _view(context):
     """The 3D view a step works in, and its window region."""
@@ -293,7 +421,7 @@ class _Step:
 
     def hit(self, context, mouse, anything=False):
         """(object, world point, polygon) under the mouse, or None."""
-        from bpy_extras import view3d_utils
+        from . import viewmath as view3d_utils
         rv = self.area.spaces.active.region_3d
         o = view3d_utils.region_2d_to_origin_3d(self.region, rv, mouse)
         d = view3d_utils.region_2d_to_vector_3d(self.region, rv, mouse)
@@ -301,6 +429,11 @@ class _Step:
             x for x in context.visible_objects if x.type == 'MESH' and not x.get("sc_display") and "sc_surface" not in x
             and "sc_curve" not in x and len(x.data.polygons)]
         best = None
+        r = getattr(self, "r", None)
+        if r is not None and not anything and r.hidden.any():
+            tree, shown = r.tree()
+            p, _n, i, _d = tree.ray_cast(o, d)
+            return None if i is None else (obs[0], p, int(r.F[shown[i]]))
         for ob in obs:
             if ob is None or abs(ob.matrix_world.determinant()) < 1e-30:
                 continue
@@ -362,12 +495,235 @@ class _Step:
         pass
 
 
-class SURFCORE_OT_mesh_subset(_Step, bpy.types.Operator):
+class _RegionStep(_Step):
+    """The part of a tool in which triangles are picked: modes, buttons, drawing. A tool gives TITLE, MODES, GO (its own buttons)
+    and `go(context, name)`, called with the region ready."""
+    TITLE, MODES, GO = "", ("ANGLE", "BRUSH", "LASSO"), ()
+    NAMES = {"ANGLE": "Normal Angle", "CURVATURE": "Curvature", "BRUSH": "Brush", "LASSO": "Lasso"}
+    VISIBLE = "surfcore_meshpick_visible"
+
+    def mode(self, scene):
+        m = scene.surfcore_meshpick_mode
+        return m if m in self.MODES else "ANGLE"
+
+    def picked(self, context):
+        """After every pick (Surface From Mesh's Auto Update builds here)."""
+        return {'RUNNING_MODAL'}
+
+    def end(self, context):
+        self.unveil(context)
+        _Step.end(self, context)
+
+    # hidden triangles: a copy without them stands in for the mesh while the step runs
+    def veil(self, context):
+        self.unveil(context)
+        ob = bpy.data.objects[self.mesh]
+        me = bpy.data.meshes.new("_sc_shown")
+        shown = self.r.T[~self.r.hidden]
+        mc.fill_mesh(me, self.r.V - self.r.V[0], shown, False)
+        tmp = bpy.data.objects.new("_sc_shown", me)
+        tmp.location = self.r.V[0]
+        tmp.hide_select = True
+        for col in ob.users_collection:
+            col.objects.link(tmp)
+        tmp.color = ob.color
+        for m in ob.data.materials:
+            me.materials.append(m)
+        ob.hide_set(True)
+        self.shown = tmp.name
+
+    def unveil(self, context):
+        tmp = bpy.data.objects.get(getattr(self, "shown", "") or "")
+        self.shown = ""
+        if tmp is None:
+            return
+        bpy.data.meshes.remove(tmp.data)
+        ob = bpy.data.objects.get(self.mesh)
+        if ob is not None:
+            ob.hide_set(False)
+            ob.select_set(True)
+            context.view_layer.objects.active = ob
+
+    def take(self, context, ob):
+        self.mesh = ob.name
+        self.r = Region(ob)
+        self.lasso_points, self.batch, self.green, self.mouse = [], None, None, None
+
+    def prompt(self, context):
+        what = {"ANGLE": "click: connected triangles within Max Angle; right-click takes them out",
+                "CURVATURE": "click a green area; right-click takes it out",
+                "BRUSH": "drag over the mesh; with the right button triangles go out; [ ] change the Pick Radius",
+                "LASSO": "click the corners of an area, then Select (Enter) or Deselect"}[self.mode(context.scene)]
+        context.workspace.status_text_set(f"{self.TITLE}: " + (f"{what}; then {' or '.join(self.GO)} (Esc ends)" if self.mesh else
+                                                               "select a mesh"))
+
+    def buttons(self):
+        mode = self.mode(bpy.context.scene)
+        names = [self.NAMES[m] for m in self.MODES] + (["Select", "Deselect"] if mode == "LASSO" else [])
+        hidden = bool(self.mesh and self.r.hidden.any())
+        return names + ["Grow Once", "Grow All", "Invert", "Clear", "Unhide" if hidden else "Hide", *self.GO], \
+            {self.NAMES[mode], self.GO[-1 if len(self.GO) == 1 else -2]}
+
+    def press(self, context, name):
+        modes = {v: k for k, v in self.NAMES.items()}
+        if name in modes:
+            context.scene.surfcore_meshpick_mode = modes[name]
+            self.lasso_points = []
+            self.prompt(context)
+            return {'RUNNING_MODAL'}
+        if not self.mesh:
+            return {'RUNNING_MODAL'}
+        self.batch = None
+        if name in {"Select", "Deselect"}:
+            return self.lasso(context, name == "Select")
+        if name == "Hide":
+            if self.r.mask.any() and not (self.r.hidden | self.r.mask).all():
+                self.r.hide()
+                self.veil(context)
+        elif name == "Unhide":
+            self.r.unhide()
+            self.unveil(context)
+        elif name in {"Grow Once", "Grow All"}:
+            self.r.grow(name == "Grow All")
+        elif name == "Invert":
+            self.r.invert()
+        elif name == "Clear":
+            self.r.mask[:] = False
+        else:
+            return self.go(context, name)
+        return {'RUNNING_MODAL'}
+
+    def flat(self):
+        """The vertices in region pixels, computed again when the view has moved."""
+        rv = self.area.spaces.active.region_3d
+        key = tuple(x for row in rv.perspective_matrix for x in row) + (self.region.width, self.region.height)
+        if getattr(self, "key", None) != (self.mesh, key):
+            self.key = (self.mesh, key)
+            self.P2 = project(self.r.V, rv.perspective_matrix, self.region.width, self.region.height)
+        return self.P2
+
+    def lasso(self, context, add=True):
+        done = len(self.lasso_points) >= 3
+        if done:
+            self.r.set(pick_lasso(self.flat(), self.r.T, self.lasso_points, getattr(context.scene, self.VISIBLE)), add)
+        self.lasso_points = []
+        self.batch = None
+        return self.picked(context) if done else {'RUNNING_MODAL'}
+
+    def brush(self, context, mouse, add):
+        h = self.hit(context, mouse)
+        if h is not None:
+            self.r.set(pick_brush(self.flat(), self.r.T, self.r.pairs, mouse, context.scene.surfcore_meshpick_radius,
+                                  self.r.seed(h[2])), add)
+            self.batch = None
+
+    def act(self, context, event, mouse):
+        self.mouse = mouse
+        sc = context.scene
+        press = event.value == 'PRESS'
+        if not self.mesh:
+            if event.type == 'LEFTMOUSE' and press:
+                h = self.hit(context, mouse, True)
+                if h is not None:
+                    self.take(context, h[0])
+                    self.prompt(context)
+                return {'RUNNING_MODAL'}
+            return {'PASS_THROUGH'}
+        if event.type in {'RET', 'NUMPAD_ENTER'} and press:
+            return self.press(context, "Select" if self.lasso_points else self.GO[-1 if len(self.GO) == 1 else -2])
+        if event.type in {'LEFT_BRACKET', 'RIGHT_BRACKET'} and press and self.mode(sc) == "BRUSH":
+            sc.surfcore_meshpick_radius = max(1, round(sc.surfcore_meshpick_radius * (0.8 if event.type == 'LEFT_BRACKET' else 1.25)))
+            return {'RUNNING_MODAL'}
+        if event.type not in {'LEFTMOUSE', 'RIGHTMOUSE'}:
+            return {'PASS_THROUGH'}
+        if not press:
+            return {'RUNNING_MODAL'}
+        add = event.type == 'LEFTMOUSE'
+        if self.mode(sc) == "LASSO":
+            if add:
+                self.lasso_points.append(mouse)
+            elif self.lasso_points:
+                self.lasso_points.pop()
+        elif self.mode(sc) == "BRUSH":
+            self.hold = event.type
+            self.brush(context, mouse, add)
+        else:
+            h = self.hit(context, mouse)
+            if h is not None:
+                if self.mode(sc) == "CURVATURE":
+                    self.r.curvature(self.r.seed(h[2]), sc.surfcore_meshpick_min_radius, add)
+                else:
+                    self.r.angle(self.r.seed(h[2]), np.degrees(sc.surfcore_meshpick_angle), add)
+                self.batch = None
+                return self.picked(context)
+        return {'RUNNING_MODAL'}
+
+    def drag(self, context, event, mouse):
+        self.mouse = mouse
+        if event.type == self.hold and event.value == 'RELEASE':
+            self.hold = None
+            return self.picked(context)
+        if event.type == 'MOUSEMOVE':
+            self.brush(context, mouse, self.hold == 'LEFTMOUSE')
+        return {'RUNNING_MODAL'}
+
+    def draw_3d(self):
+        if not self.mesh:
+            return
+        import gpu
+        from gpu_extras.batch import batch_for_shader
+        r, sc = self.r, bpy.context.scene
+        sh = gpu.shader.from_builtin('UNIFORM_COLOR')
+
+        def cover(which):
+            lift = 1e-4 * float(np.ptp(r.V, axis=0).max())
+            X = (r.V[r.T[which]] + lift * r.N[which][:, None]).reshape(-1, 3).astype(np.float32)
+            return batch_for_shader(sh, 'TRIS', {"pos": X})
+        show = []
+        if self.mode(sc) == "CURVATURE":
+            limit = sc.surfcore_meshpick_min_radius
+            if self.green is None or self.green[0] != (limit, int(r.hidden.sum())):
+                self.green = ((limit, int(r.hidden.sum())), cover(r.wide(limit) & ~r.hidden))
+            show.append((self.green[1], (0.1, 0.8, 0.2, 0.35)))
+        seen = r.mask & ~r.hidden
+        if seen.any():
+            if self.batch is None:
+                self.batch = cover(seen)
+            show.append((self.batch, (0.15, 0.4, 1.0, 0.55)))
+        gpu.state.depth_test_set('LESS_EQUAL')
+        gpu.state.blend_set('ALPHA')
+        sh.bind()
+        for b, colour in show:
+            sh.uniform_float("color", colour)
+            b.draw(sh)
+        gpu.state.depth_test_set('NONE')
+        gpu.state.blend_set('NONE')
+
+    def draw_2d(self, sh):
+        from gpu_extras.batch import batch_for_shader
+        if not self.mesh:
+            return
+        sc = bpy.context.scene
+        line = None
+        if self.mode(sc) == "BRUSH" and self.mouse is not None:
+            r = sc.surfcore_meshpick_radius
+            line = [(self.mouse[0] + r * np.cos(t), self.mouse[1] + r * np.sin(t)) for t in np.linspace(0.0, 2.0 * np.pi, 49)]
+        elif self.lasso_points:
+            line = list(self.lasso_points) + ([self.mouse] if self.mouse is not None else []) + [self.lasso_points[0]]
+        if line and len(line) > 1:
+            b = batch_for_shader(sh, 'LINE_STRIP', {"pos": line})
+            sh.bind()
+            sh.uniform_float("color", (0.15, 0.4, 1.0, 1.0))
+            b.draw(sh)
+
+
+class SURFCORE_OT_mesh_subset(_RegionStep, bpy.types.Operator):
     """Mesh Subset: pick triangles of a mesh (Normal Angle, Brush or Lasso), then make them a mesh of their own, `subset`, or
     delete them; in Edit Mode: the selected faces"""
     bl_idname = "surfcore.mesh_subset"
     bl_label = "Mesh Subset"
     bl_options = {'REGISTER', 'UNDO'}
+    TITLE, GO = "Mesh Subset", ("Keep Region", "Subset", "Delete")
     action: EnumProperty(name="Action", default="SUBSET", options={'SKIP_SAVE'}, items=[
         ("SUBSET", "Subset", "The picked triangles become a new mesh, the old one keeps the rest"),
         ("DELETE", "Delete", "The picked triangles go")])
@@ -428,161 +784,74 @@ class SURFCORE_OT_mesh_subset(_Step, bpy.types.Operator):
         self.report({'INFO'}, f"Mesh Subset: {k} of {n} faces " + (f"moved to {new.name}" if new else "deleted"))
         return {'FINISHED'}
 
-    # ---- the step
-    def take(self, context, ob):
-        self.mesh = ob.name
-        self.r = Region(ob)
-        self.corners, self.batch, self.mouse = [], None, None
-
-    def prompt(self, context):
-        what = {"ANGLE": "click: connected triangles within Max Angle; right-click takes them out",
-                "BRUSH": "drag over the mesh; with the right button triangles go out; [ ] change the Pick Radius",
-                "LASSO": "click the corners of an area, then Select (Enter)"}[context.scene.surfcore_meshpick_mode]
-        context.workspace.status_text_set("Mesh Subset: " + (f"{what}; then Subset or Delete (Esc ends)" if self.mesh else
-                                                             "select a mesh"))
-
-    def buttons(self):
-        mode = bpy.context.scene.surfcore_meshpick_mode
-        names = ["Normal Angle", "Brush", "Lasso"] + (["Select"] if mode == "LASSO" else [])
-        return names + ["Grow Once", "Grow All", "Invert", "Clear", "Keep Region", "Subset", "Delete"], \
-            {{"ANGLE": "Normal Angle", "BRUSH": "Brush", "LASSO": "Lasso"}[mode], "Subset"}
-
-    def press(self, context, name):
-        modes = {"Normal Angle": "ANGLE", "Brush": "BRUSH", "Lasso": "LASSO"}
-        if name in modes:
-            context.scene.surfcore_meshpick_mode = modes[name]
-            self.corners = []
-            self.prompt(context)
+    def go(self, context, name):
+        faces = self.r.faces()
+        if name != "Keep Region" and (not faces.any() or faces.all()):
+            self.report({'INFO'}, "Mesh Subset: pick a part of the mesh's triangles first")
             return {'RUNNING_MODAL'}
-        if not self.mesh:
-            return {'RUNNING_MODAL'}
-        if name == "Select":
-            self.lasso(context)
-        elif name in {"Grow Once", "Grow All"}:
-            self.r.grow(name == "Grow All")
-        elif name == "Invert":
-            self.r.invert()
-        elif name == "Clear":
-            self.r.mask[:] = False
-        else:
-            faces = self.r.faces()
-            if name != "Keep Region" and (not faces.any() or faces.all()):
-                self.report({'INFO'}, "Mesh Subset: pick a part of the mesh's triangles first")
-                return {'RUNNING_MODAL'}
-            ob = bpy.data.objects[self.mesh]
-            self.end(context)
-            if name == "Keep Region":
-                store(ob, faces)
-                self.report({'INFO'}, f"{int(faces.sum())} faces of {ob.name} stay picked: Mesh Smooth works on them only")
-                return {'FINISHED'}
-            self.action = name.upper()
-            self.target, self.region_data = ob.name, pack(faces)
+        ob = bpy.data.objects[self.mesh]
+        self.end(context)
+        if name == "Keep Region":
+            store(ob, faces)
+            self.report({'INFO'}, f"{int(faces.sum())} faces of {ob.name} stay picked: Mesh Smooth works on them only")
+            return {'FINISHED'}
+        self.action = name.upper()
+        self.target, self.region_data = ob.name, pack(faces)
+        return self.execute(context)
+
+
+class SurfaceStep(_RegionStep):
+    """Surface From Mesh's picking (the tool itself is in meshfit.py): its options `area_mode`, `auto_update`, `target`, `region_data`;
+    Build hands the picked triangles to the tool's execute."""
+    TITLE, MODES, GO = "Surface From Mesh", ("ANGLE", "CURVATURE", "BRUSH", "LASSO"), ("Build",)
+    VISIBLE = "surfcore_meshpick_visible_srf"
+    SETS = ("area_mode", "target", "region_data")      # the tool's own options written here; no other name may be one of them
+
+    def invoke(self, context, event):
+        self.area_mode = self.area_mode               # set from here on: started by hand it picks first, as Alias
+        if self.area_mode != "PICK" or self.region_data or context.mode != 'OBJECT':
             return self.execute(context)
-        self.batch = None
-        return {'RUNNING_MODAL'}
+        return self.begin(context)
 
-    def flat(self):
-        """The vertices in region pixels, computed again when the view has moved."""
-        rv = self.area.spaces.active.region_3d
-        key = tuple(x for row in rv.perspective_matrix for x in row) + (self.region.width, self.region.height)
-        if getattr(self, "key", None) != (self.mesh, key):
-            self.key = (self.mesh, key)
-            self.P2 = project(self.r.V, rv.perspective_matrix, self.region.width, self.region.height)
-        return self.P2
+    def whole_for_scripts(self):
+        """First in execute: a script's call (EXEC) that does not name the area takes the whole mesh."""
+        if not self.properties.is_property_set("area_mode"):
+            self.area_mode = "WHOLE"
 
-    def lasso(self, context):
-        if len(self.corners) >= 3:
-            self.r.set(pick_lasso(self.flat(), self.r.T, self.corners, context.scene.surfcore_meshpick_visible))
-        self.corners = []
-        self.batch = None
+    def pick_first(self, context):
+        """From execute (the options window's redo with Pick in the view chosen): start the picking. True when it runs."""
+        if self.area_mode != "PICK" or self.region_data or context.mode != 'OBJECT':
+            return False
+        keep = {p.identifier: getattr(self, p.identifier) for p in self.bl_rna.properties
+                if not (p.is_hidden or p.is_readonly or p.identifier == "rna_type") and p.type != 'POINTER'}
+        return start_in_view(bpy.ops.surfcore.surface_from_mesh, **keep)
 
-    def brush(self, context, mouse, add):
-        h = self.hit(context, mouse)
-        if h is not None:
-            self.r.set(pick_brush(self.flat(), self.r.T, self.r.pairs, mouse, context.scene.surfcore_meshpick_radius,
-                                  self.r.seed(h[2])), add)
-            self.batch = None
+    def picked(self, context):
+        return self.go(context, "Build") if self.auto_update and self.r.mask.any() else {'RUNNING_MODAL'}
 
-    def act(self, context, event, mouse):
-        self.mouse = mouse
-        sc = context.scene
-        press = event.value == 'PRESS'
-        if not self.mesh:
-            if event.type == 'LEFTMOUSE' and press:
-                h = self.hit(context, mouse, True)
-                if h is not None:
-                    self.take(context, h[0])
-                    self.prompt(context)
-                return {'RUNNING_MODAL'}
-            return {'PASS_THROUGH'}
-        if event.type in {'RET', 'NUMPAD_ENTER'} and press:
-            return self.press(context, "Select" if self.corners else "Subset")
-        if event.type in {'LEFT_BRACKET', 'RIGHT_BRACKET'} and press and sc.surfcore_meshpick_mode == "BRUSH":
-            sc.surfcore_meshpick_radius = max(1, round(sc.surfcore_meshpick_radius * (0.8 if event.type == 'LEFT_BRACKET' else 1.25)))
+    def go(self, context, name):
+        faces = self.r.faces()
+        if not faces.any():
+            self.report({'INFO'}, "Surface From Mesh: pick triangles first")
             return {'RUNNING_MODAL'}
-        if event.type not in {'LEFTMOUSE', 'RIGHTMOUSE'}:
-            return {'PASS_THROUGH'}
-        if not press:
-            return {'RUNNING_MODAL'}
-        add = event.type == 'LEFTMOUSE'
-        if sc.surfcore_meshpick_mode == "LASSO":
-            if add:
-                self.corners.append(mouse)
-            elif self.corners:
-                self.corners.pop()
-        elif sc.surfcore_meshpick_mode == "BRUSH":
-            self.hold = event.type
-            self.brush(context, mouse, add)
-        else:
-            h = self.hit(context, mouse)
-            if h is not None:
-                self.r.angle(self.r.seed(h[2]), np.degrees(sc.surfcore_meshpick_angle), add)
-                self.batch = None
-        return {'RUNNING_MODAL'}
+        self.end(context)
+        self.target, self.region_data = self.mesh, pack(faces)
+        return self.execute(context)
 
-    def drag(self, context, event, mouse):
-        self.mouse = mouse
-        if event.type == self.hold and event.value == 'RELEASE':
-            self.hold = None
-        elif event.type == 'MOUSEMOVE':
-            self.brush(context, mouse, self.hold == 'LEFTMOUSE')
-        return {'RUNNING_MODAL'}
-
-    def draw_3d(self):
-        if not self.mesh or not self.r.mask.any():
-            return
-        import gpu
-        from gpu_extras.batch import batch_for_shader
-        sh = gpu.shader.from_builtin('UNIFORM_COLOR')
-        if self.batch is None:
-            r = self.r
-            lift = 1e-4 * float(np.ptp(r.V, axis=0).max())
-            X = (r.V[r.T[r.mask]] + lift * r.N[r.mask][:, None]).reshape(-1, 3).astype(np.float32)
-            self.batch = batch_for_shader(sh, 'TRIS', {"pos": X})
-        gpu.state.depth_test_set('LESS_EQUAL')
-        gpu.state.blend_set('ALPHA')
-        sh.bind()
-        sh.uniform_float("color", (0.15, 0.4, 1.0, 0.55))
-        self.batch.draw(sh)
-        gpu.state.depth_test_set('NONE')
-        gpu.state.blend_set('NONE')
-
-    def draw_2d(self, sh):
-        from gpu_extras.batch import batch_for_shader
-        if not self.mesh:
-            return
-        sc = bpy.context.scene
-        line = None
-        if sc.surfcore_meshpick_mode == "BRUSH" and self.mouse is not None:
-            r = sc.surfcore_meshpick_radius
-            line = [(self.mouse[0] + r * np.cos(t), self.mouse[1] + r * np.sin(t)) for t in np.linspace(0.0, 2.0 * np.pi, 49)]
-        elif self.corners:
-            line = list(self.corners) + ([self.mouse] if self.mouse is not None else []) + [self.corners[0]]
-        if line and len(line) > 1:
-            b = batch_for_shader(sh, 'LINE_STRIP', {"pos": line})
-            sh.bind()
-            sh.uniform_float("color", (0.15, 0.4, 1.0, 1.0))
-            b.draw(sh)
+    def picked_area(self, context):
+        """(mesh object, polygon numbers or None for the whole mesh) a run works on; None: not a picked region."""
+        if self.area_mode != "PICK" or not self.region_data:
+            return None
+        ob = bpy.data.objects.get(self.target)
+        if ob is None or ob.type != 'MESH':
+            return None
+        try:
+            faces = unpack(self.region_data)
+        except (ValueError, zlib.error):
+            return None
+        if len(faces) != len(ob.data.polygons):
+            return None
+        return ob, None if faces.all() else np.flatnonzero(faces).tolist()
 
 
 class SURFCORE_OT_mesh_hole_click(_Step, bpy.types.Operator):
@@ -669,20 +938,445 @@ class SURFCORE_OT_mesh_hole_click(_Step, bpy.types.Operator):
         batch_for_shader(sh, 'LINES', {"pos": X.astype(np.float32)}).draw(sh)
 
 
+class SURFCORE_OT_mesh_stitch_click(_Step, bpy.types.Operator):
+    """Mesh Stitch, picking the borders: a click takes the nearest border that is not picked yet, a right-click puts it back;
+    Stitch closes the gaps between the picked ones"""
+    bl_idname = "surfcore.mesh_stitch_click"
+    bl_label = "Mesh Stitch"
+    bl_options = {'INTERNAL'}
+    tolerance: FloatProperty(default=0.0005)
+
+    @classmethod
+    def poll(cls, context):
+        return context.mode == 'OBJECT'
+
+    def invoke(self, context, event):
+        return self.begin(context)
+
+    def take(self, context, ob):
+        from . import meshholes as mh
+        self.mesh, self.on = ob.name, set()
+        V, T, _F = mc.arrays(ob)
+        self.V, self.borders = V, mh.borders(V, T)
+
+    def prompt(self, context):
+        context.workspace.status_text_set(
+            f"Mesh Stitch: {len(self.borders)} boundaries, {len(self.on)} selected: click the two or more to stitch, right-click "
+            "takes one out, then Stitch (Esc ends)" if self.mesh else "Mesh Stitch: select a mesh")
+
+    def buttons(self):
+        return ["All", "Clear", "Stitch"], {"Stitch"}
+
+    def press(self, context, name):
+        if not self.mesh:
+            return {'RUNNING_MODAL'}
+        if name in {"All", "Clear"}:
+            self.on = set(range(len(self.borders))) if name == "All" else set()
+            self.prompt(context)
+            return {'RUNNING_MODAL'}
+        if len(self.on) < 2:
+            self.report({'INFO'}, "Mesh Stitch: select two or more boundaries")
+            return {'RUNNING_MODAL'}
+        ob = bpy.data.objects[self.mesh]
+        self.end(context)
+        for o in context.selected_objects:
+            o.select_set(False)
+        ob.select_set(True)
+        context.view_layer.objects.active = ob
+        bpy.ops.surfcore.mesh_stitch('EXEC_DEFAULT', tolerance=self.tolerance,
+                                     borders=json.dumps([int(self.borders[i].verts[0]) for i in sorted(self.on)]))
+        bpy.ops.ed.undo_push(message="Mesh Stitch")
+        return {'FINISHED'}
+
+    def drag(self, context, event, mouse):
+        self.hold = None
+        return {'RUNNING_MODAL'}
+
+    def act(self, context, event, mouse):
+        if event.type in {'RET', 'NUMPAD_ENTER'} and event.value == 'PRESS':
+            return self.press(context, "Stitch")
+        if event.type not in {'LEFTMOUSE', 'RIGHTMOUSE'}:
+            return {'PASS_THROUGH'}
+        if event.value != 'PRESS':
+            return {'RUNNING_MODAL'}
+        if not self.mesh:
+            h = self.hit(context, mouse, True)
+            if h is not None:
+                self.take(context, h[0])
+                self.prompt(context)
+            return {'RUNNING_MODAL'}
+        add = event.type == 'LEFTMOUSE'
+        rv = self.area.spaces.active.region_3d
+        free = [i for i in range(len(self.borders)) if (i in self.on) != add]
+        k = outline_at([project(self.V[self.borders[i].verts], rv.perspective_matrix, self.region.width, self.region.height)
+                        for i in free], mouse)
+        if k is not None:
+            self.on ^= {free[k]}
+            self.prompt(context)
+        return {'RUNNING_MODAL'}
+
+    def draw_3d(self):
+        if not self.mesh or not self.borders:
+            return
+        import gpu
+        from gpu_extras.batch import batch_for_shader
+        sh = gpu.shader.from_builtin('UNIFORM_COLOR')
+        gpu.state.depth_test_set('NONE')
+        sh.bind()
+        for on, colour in ((False, (0.1, 0.9, 0.2, 1.0)), (True, (1.0, 0.9, 0.1, 1.0))):
+            X = [np.stack([self.V[b.verts], self.V[np.roll(b.verts, -1)]], axis=1).reshape(-1, 3)
+                 for i, b in enumerate(self.borders) if (i in self.on) == on]
+            if X:
+                sh.uniform_float("color", colour)
+                batch_for_shader(sh, 'LINES', {"pos": np.concatenate(X).astype(np.float32)}).draw(sh)
+
+
+class SURFCORE_OT_mesh_collar_click(_Step, bpy.types.Operator):
+    """Mesh Collar, Alias' way: the picked mesh's borders and the curves on it light up; two clicks on one of them give the
+    collar along the part between them"""
+    bl_idname = "surfcore.mesh_collar_click"
+    bl_label = "Mesh Collar"
+    bl_options = {'INTERNAL'}
+    options: StringProperty(default="{}")                 # the tool's options (JSON)
+
+    @classmethod
+    def poll(cls, context):
+        return context.mode == 'OBJECT'
+
+    def invoke(self, context, event):
+        return self.begin(context)
+
+    def take(self, context, ob):
+        from mathutils.bvhtree import BVHTree
+        from . import meshholes as mh, sc
+        from .curveedit import world
+        from .curves import is_sc_curve
+        self.mesh, self.first = ob.name, None
+        V, T, _F = mc.arrays(ob)
+        self.lines = [V[[*b.verts, b.verts[0]]] for b in mh.borders(V, T)]
+        tree, near = None, 1e-3 * float(np.ptp(V, axis=0).max())
+        for o in context.visible_objects:
+            if is_sc_curve(o) and not o.get("sc_display"):
+                P = np.array(sc.curve_polyline(world(o), 16), float)
+                if (P.min(axis=0) < V.min(axis=0) - near).any() or (P.max(axis=0) > V.max(axis=0) + near).any():
+                    continue
+                tree = tree or BVHTree.FromPolygons(V.tolist(), T.tolist())
+                if max(tree.find_nearest(p.tolist())[3] for p in P[::max(1, len(P) // 64)]) <= near:
+                    self.lines.append(P)
+
+    def prompt(self, context):
+        if not self.mesh:
+            say = "select a mesh"
+        elif not self.lines:
+            say = f"{self.mesh} has no border and no curve lies on it: project one onto it first (Esc ends)"
+        else:
+            say = "select two points on a boundary or curve" + (" (1 selected)" if self.first else "") + " (Esc ends)"
+        context.workspace.status_text_set("Mesh Collar: " + say)
+
+    def buttons(self):
+        return ["Done"], set()
+
+    def press(self, context, name):
+        self.end(context)
+        return {'FINISHED'}
+
+    def drag(self, context, event, mouse):
+        self.hold = None
+        return {'RUNNING_MODAL'}
+
+    def act(self, context, event, mouse):
+        if event.type != 'LEFTMOUSE':
+            return {'PASS_THROUGH'}
+        if event.value != 'PRESS':
+            return {'RUNNING_MODAL'}
+        if not self.mesh:
+            h = self.hit(context, mouse, True)
+            if h is not None:
+                self.take(context, h[0])
+                self.prompt(context)
+            return {'RUNNING_MODAL'}
+        rv = self.area.spaces.active.region_3d
+        at = point_at([project(P, rv.perspective_matrix, self.region.width, self.region.height) for P in self.lines], mouse)
+        if at is None or self.first and at == self.first:
+            return {'RUNNING_MODAL'}
+        if self.first is None or self.first[0] != at[0]:  # (on another line: that one starts anew)
+            self.first = at
+            self.prompt(context)
+            return {'RUNNING_MODAL'}
+        path = stretch(self.lines[at[0]], self.first[1:], at[1:])
+        self.end(context)
+        ob = bpy.data.objects[self.mesh]
+        for o in context.selected_objects:
+            o.select_set(False)
+        ob.select_set(True)
+        context.view_layer.objects.active = ob
+        # (True: an undo step of its own, and the last operation, so that its options window works)
+        bpy.ops.surfcore.mesh_collar('EXEC_DEFAULT', True, points=json.dumps(path.tolist()), **json.loads(self.options))
+        return {'FINISHED'}
+
+    def draw_3d(self):
+        if not self.mesh or not self.lines:
+            return
+        import gpu
+        from gpu_extras.batch import batch_for_shader
+        sh = gpu.shader.from_builtin('UNIFORM_COLOR')
+        gpu.state.depth_test_set('NONE')
+        sh.bind()
+        sh.uniform_float("color", (0.1, 0.9, 0.2, 1.0))
+        X = np.concatenate([np.stack([P[:-1], P[1:]], axis=1).reshape(-1, 3) for P in self.lines])
+        batch_for_shader(sh, 'LINES', {"pos": X.astype(np.float32)}).draw(sh)
+        if self.first:
+            i, j, t = self.first
+            P = self.lines[i]
+            gpu.state.point_size_set(9)
+            sh.uniform_float("color", (1.0, 0.85, 0.1, 1.0))
+            batch_for_shader(sh, 'POINTS', {"pos": [(P[j] + t * (P[j + 1] - P[j])).astype(np.float32).tolist()]}).draw(sh)
+
+
+class SURFCORE_OT_mesh_bridge_click(_Step, bpy.types.Operator):
+    """Mesh Bridge, Alias' way: the picked mesh's boundaries are green; a click on one sets the first endpoint, one on the opposite
+    boundary the second; the locators slide along the boundaries; Go builds the bridge between the two edges shown"""
+    bl_idname = "surfcore.mesh_bridge_click"
+    bl_label = "Mesh Bridge"
+    bl_options = {'INTERNAL'}
+
+    @classmethod
+    def poll(cls, context):
+        return context.mode == 'OBJECT'
+
+    def invoke(self, context, event):
+        return self.begin(context)
+
+    def take(self, context, ob):
+        from . import meshholes as mh
+        self.mesh, self.ends = ob.name, []                # ends: (boundary, edge, share of it) of either locator
+        V, T, _F = mc.arrays(ob)
+        self.lines = [V[[*b.verts, b.verts[0]]] for b in mh.borders(V, T)]
+
+    def prompt(self, context):
+        if not self.mesh:
+            say = "select a mesh"
+        elif not self.lines:
+            say = f"{self.mesh} has no boundary"
+        else:
+            say = ("click on a boundary: the first endpoint of the bridge", "click on the opposite boundary: the second endpoint",
+                   "move the locators along the boundaries, then Go (Enter)")[len(self.ends)]
+        context.workspace.status_text_set("Mesh Bridge: " + say + " (Esc ends)")
+
+    def buttons(self):
+        return ["Done", "Go"], {"Go"} if self.mesh and len(self.ends) == 2 else set()
+
+    def place(self, end):
+        i, j, t = end
+        P = self.lines[i]
+        return P[j] + t * (P[j + 1] - P[j])
+
+    def press(self, context, name):
+        if name != "Go":
+            self.end(context)
+            return {'FINISHED'}
+        if not self.mesh or len(self.ends) < 2:
+            return {'RUNNING_MODAL'}
+        if self.ends[0][:2] == self.ends[1][:2]:
+            self.report({'INFO'}, "Mesh Bridge: the two endpoints lie on the same edge")
+            return {'RUNNING_MODAL'}
+        ob = bpy.data.objects[self.mesh]
+        # (the middles of the edges: which edge is meant is certain there)
+        mid = [x for i, j, _t in self.ends for x in self.place((i, j, 0.5)).tolist()]
+        if bpy.ops.surfcore.mesh_bridge('EXEC_DEFAULT', mesh=ob.name, points=mid) == {'FINISHED'}:
+            bpy.ops.ed.undo_push(message="Mesh Bridge")
+            self.take(context, ob)                        # the next one
+        self.prompt(context)
+        return {'RUNNING_MODAL'}
+
+    def on_screen(self, P):
+        rv = self.area.spaces.active.region_3d
+        return project(np.asarray(P, float), rv.perspective_matrix, self.region.width, self.region.height)
+
+    def drag(self, context, event, mouse):
+        if event.type == 'LEFTMOUSE' and event.value == 'RELEASE':
+            self.hold = None
+        elif event.type == 'MOUSEMOVE':
+            at = point_at([self.on_screen(P) for P in self.lines], mouse, 60.0)
+            if at is not None:
+                self.ends[self.hold] = at
+        return {'RUNNING_MODAL'}
+
+    def act(self, context, event, mouse):
+        if event.type in {'RET', 'NUMPAD_ENTER'} and event.value == 'PRESS':
+            return self.press(context, "Go")
+        if event.type != 'LEFTMOUSE':
+            return {'PASS_THROUGH'}
+        if event.value != 'PRESS':
+            return {'RUNNING_MODAL'}
+        if not self.mesh:
+            h = self.hit(context, mouse, True)
+            if h is not None:
+                self.take(context, h[0])
+                self.prompt(context)
+            return {'RUNNING_MODAL'}
+        if self.ends:
+            d = np.linalg.norm(self.on_screen([self.place(e) for e in self.ends]) - np.array(mouse, float), axis=1)
+            if np.nanmin(d) <= 12.0:
+                self.hold = int(np.nanargmin(d))
+                return {'RUNNING_MODAL'}
+        at = point_at([self.on_screen(P) for P in self.lines], mouse)
+        if at is not None and len(self.ends) < 2:
+            self.ends.append(at)
+            self.hold = len(self.ends) - 1                # held down it slides at once
+            self.prompt(context)
+        return {'RUNNING_MODAL'}
+
+    def draw_3d(self):
+        if not self.mesh or not self.lines:
+            return
+        import gpu
+        from gpu_extras.batch import batch_for_shader
+        sh = gpu.shader.from_builtin('UNIFORM_COLOR')
+        gpu.state.depth_test_set('NONE')
+        sh.bind()
+        sh.uniform_float("color", (0.1, 0.9, 0.2, 1.0))
+        X = np.concatenate([np.stack([P[:-1], P[1:]], axis=1).reshape(-1, 3) for P in self.lines])
+        batch_for_shader(sh, 'LINES', {"pos": X.astype(np.float32)}).draw(sh)
+        if self.ends:
+            sh.uniform_float("color", (1.0, 0.85, 0.1, 1.0))
+            gpu.state.line_width_set(3.0)
+            E = np.concatenate([self.lines[i][j:j + 2] for i, j, _t in self.ends])
+            batch_for_shader(sh, 'LINES', {"pos": E.astype(np.float32)}).draw(sh)
+            gpu.state.line_width_set(1.0)
+            gpu.state.point_size_set(9)
+            batch_for_shader(sh, 'POINTS', {"pos": np.array([self.place(e) for e in self.ends], np.float32)}).draw(sh)
+
+
+class SURFCORE_OT_mesh_feature_click(_Step, bpy.types.Operator):
+    """Mesh Extract Theoretical Intersection, Alias' point method: points clicked along a rounded edge of the picked mesh, then
+    Update; a click on a curve takes that as the guide"""
+    bl_idname = "surfcore.mesh_feature_click"
+    bl_label = "Mesh Extract Theoretical Intersection"
+    bl_options = {'INTERNAL'}
+    options: StringProperty(default="{}")                 # the tool's options (JSON)
+
+    @classmethod
+    def poll(cls, context):
+        return context.mode == 'OBJECT'
+
+    def invoke(self, context, event):
+        return self.begin(context)
+
+    def take(self, context, ob):
+        self.mesh, self.clicked = ob.name, []
+
+    def prompt(self, context):
+        if not self.mesh:
+            say = "pick a mesh"
+        else:
+            say = "click on feature edge in mesh or pick a curve that approximates the feature curve"
+            if self.clicked:
+                say = f"{len(self.clicked)} point(s): click further along the edge, Backspace takes the last back" + (
+                    ", Update (Enter) builds" if len(self.clicked) > 1 else "")
+        context.workspace.status_text_set("Mesh Extract Theoretical Intersection: " + say + " (Esc ends)")
+
+    def buttons(self):
+        return ["Done", "Update"], {"Update"} if self.mesh and len(self.clicked) > 1 else set()
+
+    def press(self, context, name):
+        if name != "Update":
+            self.end(context)
+            return {'FINISHED'}
+        if self.mesh and len(self.clicked) > 1:
+            return self.build(context, None)
+        return {'RUNNING_MODAL'}
+
+    def build(self, context, curve):
+        self.end(context)
+        ob = bpy.data.objects[self.mesh]
+        for o in context.selected_objects:
+            o.select_set(False)
+        for o in (ob, curve):
+            if o is not None:
+                o.select_set(True)
+        context.view_layer.objects.active = ob
+        more = {} if curve is not None else {"points": json.dumps(self.clicked)}
+        # (True: an undo step of its own, and the last operation, so that its options window works)
+        bpy.ops.surfcore.mesh_theoretical('EXEC_DEFAULT', True, **more, **json.loads(self.options))
+        return {'FINISHED'}
+
+    def drag(self, context, event, mouse):
+        self.hold = None
+        return {'RUNNING_MODAL'}
+
+    def curve_at(self, context, mouse):
+        from . import sc
+        from .curveedit import world
+        from .curves import is_sc_curve
+        rv = self.area.spaces.active.region_3d
+        obs = [o for o in context.visible_objects if is_sc_curve(o) and not o.get("sc_display")]
+        at = point_at([project(np.array(sc.curve_polyline(world(o), 16), float), rv.perspective_matrix, self.region.width, self.region.height)
+                       for o in obs], mouse, 6.0)
+        return None if at is None else obs[at[0]]
+
+    def act(self, context, event, mouse):
+        if event.type in {'RET', 'NUMPAD_ENTER'} and event.value == 'PRESS':
+            return self.press(context, "Update")
+        if event.type in {'BACK_SPACE', 'DEL'} and event.value == 'PRESS' and self.mesh and self.clicked:
+            self.clicked.pop()
+            self.prompt(context)
+            return {'RUNNING_MODAL'}
+        if event.type != 'LEFTMOUSE':
+            return {'PASS_THROUGH'}
+        if event.value != 'PRESS':
+            return {'RUNNING_MODAL'}
+        if self.mesh and not self.clicked:
+            curve = self.curve_at(context, mouse)
+            if curve is not None:
+                return self.build(context, curve)
+        h = self.hit(context, mouse, not self.mesh)
+        if h is not None:
+            if not self.mesh:
+                self.take(context, h[0])
+            else:
+                self.clicked.append([float(x) for x in h[1]])
+            self.prompt(context)
+        return {'RUNNING_MODAL'}
+
+    def draw_3d(self):
+        """The points, joined, each with the tube's circle facing the viewer (Alias' blue radius manipulators)."""
+        if not self.mesh or not self.clicked:
+            return
+        import gpu
+        from gpu_extras.batch import batch_for_shader
+        sh = gpu.shader.from_builtin('UNIFORM_COLOR')
+        gpu.state.depth_test_set('NONE')
+        sh.bind()
+        P = np.array(self.clicked, np.float32)
+        right, up = (np.array(v, float) for v in self.area.spaces.active.region_3d.view_matrix.to_3x3()[:2])
+        r, w = json.loads(self.options).get("radius", 0.0), np.linspace(0.0, 2.0 * np.pi, 49)
+        ring = r * (np.cos(w)[:, None] * right + np.sin(w)[:, None] * up)
+        sh.uniform_float("color", (0.25, 0.55, 1.0, 1.0))
+        for p in P:
+            batch_for_shader(sh, 'LINE_STRIP', {"pos": (p + ring).astype(np.float32)}).draw(sh)
+        if len(P) > 1:
+            batch_for_shader(sh, 'LINE_STRIP', {"pos": P}).draw(sh)
+        gpu.state.point_size_set(8)
+        sh.uniform_float("color", (1.0, 0.85, 0.1, 1.0))
+        batch_for_shader(sh, 'POINTS', {"pos": P}).draw(sh)
+
+
 def draw_control(layout, context):
     """The options of the running region step at the top of the sidebar (Alias' control window)."""
-    if not isinstance(STEP["op"], SURFCORE_OT_mesh_subset):
+    op = STEP["op"]
+    if not isinstance(op, _RegionStep):
         return
     s = context.scene
     box = layout.box()
-    box.label(text="Mesh Subset Control", icon='RESTRICT_SELECT_OFF')
+    box.label(text=op.TITLE + " Control", icon='RESTRICT_SELECT_OFF')
     box.prop(s, "surfcore_meshpick_mode", text="")
-    box.prop(s, {"ANGLE": "surfcore_meshpick_angle", "BRUSH": "surfcore_meshpick_radius",
-                 "LASSO": "surfcore_meshpick_visible"}[s.surfcore_meshpick_mode])
+    box.prop(s, {"ANGLE": "surfcore_meshpick_angle", "CURVATURE": "surfcore_meshpick_min_radius",
+                 "BRUSH": "surfcore_meshpick_radius", "LASSO": op.VISIBLE}[op.mode(s)])
 
 
 def _mode_changed(self, context):
-    if isinstance(STEP["op"], SURFCORE_OT_mesh_subset):
+    if isinstance(STEP["op"], _RegionStep):
         STEP["op"].prompt(context)
 
 
@@ -695,17 +1389,24 @@ def _on_load(*_args):
     _step_overlay(False)
 
 
-CLASSES = (SURFCORE_OT_mesh_subset, SURFCORE_OT_mesh_hole_click)
+CLASSES = (SURFCORE_OT_mesh_subset, SURFCORE_OT_mesh_hole_click, SURFCORE_OT_mesh_stitch_click, SURFCORE_OT_mesh_collar_click,
+           SURFCORE_OT_mesh_feature_click, SURFCORE_OT_mesh_bridge_click)
 
 
 def register():
-    bpy.app.handlers.load_pre.append(_on_load)
     for c in CLASSES:
         bpy.utils.register_class(c)
+    bpy.app.handlers.load_pre.append(_on_load)
     S = bpy.types.Scene
     S.surfcore_meshpick_mode = EnumProperty(name="Selection Mode", items=MODES, default="ANGLE", update=_mode_changed)
     S.surfcore_meshpick_angle = FloatProperty(name="Max Angle to normal", default=float(np.radians(3.0)), min=0.0, max=float(np.pi),
                                               subtype='ANGLE', description="Alias: 3 degrees")
+    from .units import real_length_property
+    S.surfcore_meshpick_min_radius = real_length_property(
+        "surfcore_meshpick_min_radius_m", 0.005, name="Minimum Radius Limit", min=0.0, precision=4,
+        description="Curvature: triangles where the mesh bends with a smaller radius are left out (Alias: 5 mm)")
+    S.surfcore_meshpick_visible_srf = BoolProperty(name="Select Visible Only", default=True,
+                                                   description="Only the triangles that face the viewer (Alias: on)")
     S.surfcore_meshpick_radius = IntProperty(name="Pick Radius", default=25, min=1, max=1000, subtype='PIXEL',
                                              description="Alias: 25 pixels")
     S.surfcore_meshpick_visible = BoolProperty(name="Select Visible Only", default=False,
@@ -717,7 +1418,7 @@ def unregister():
         bpy.app.handlers.load_pre.remove(_on_load)
     STEP["op"] = None
     _overlay(False)
-    for p in ("mode", "angle", "radius", "visible"):
+    for p in ("mode", "angle", "radius", "visible", "visible_srf", "min_radius"):
         if hasattr(bpy.types.Scene, "surfcore_meshpick_" + p):
             delattr(bpy.types.Scene, "surfcore_meshpick_" + p)
     for c in reversed(CLASSES):

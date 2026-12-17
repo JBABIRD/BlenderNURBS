@@ -46,3 +46,21 @@ Test 3:
     [71.56971, 31.56615, 8.13046] [70.22946, 27.79631, 13.61764] [68.89031, 24.05825, 19.11467] [67.53619, 20.35516, 24.62411]
     [78.87142, 50.16385, 26.66218] [77.464, 45.52709, 31.25284] [76.06314, 40.90037, 35.8555] [74.6764, 36.28033, 40.4677]
     [72.23543, 68.26632, 44.44554] [70.94137, 63.40762, 48.8231] [69.64732, 58.54893, 53.20065] [68.35326, 53.69024, 57.5782]
+
+## Ten spans, Rotate, Scale (2026-12-17; CVs in bend_rig_2027.json)
+Target degree 3 x 1 with 10 spans (x 0 .. 100, y -10 / 10) on the planar axis (0,0,0) (40,0,0) (80,20,0) (100,60,0).
+- The result is degree 3 x 3 with the same 10 x 1 spans (same u knots) in every case; no spans added.
+- Rotate (prompt "Click-drag to rotate target, or type in rotation angle."): turns the target about the axis: its width direction becomes
+  cos(a) B - sin(a) N (B binormal, N = B x T), everywhere the same angle.
+- Scale (prompt "Click-drag to scale: Left = proportional scale, Middle = scale target along curve, Right = scale width of target.
+  (L=2.0000 W=1.0000)"): a typed 2 sets L only: lengths along the curve from the target's middle are doubled, the width stays. Past
+  either end the target goes straight on along the end tangent.
+- The rule (arc length translation + L (x - middle), frame as above) against Alias' surfaces, 164 points each, largest / mean distance:
+  translation 61.45 0.0013 / 0.0003 mm, the same with Rotate 30 0.0013 / 0.0003, translation 0 0.015 / 0.004, translation 0 with Rotate
+  61.45 0.054 / 0.006, translation 61.45 with L 2 0.066 / 0.022: Alias' own fit, larger where the target runs past the curve's start (the
+  curvature jumps there) or is stretched.
+- Built in Surfcore 2026-12-17: Rotate (it already turned that way), Scale Length (Alias' typed Scale, L) and Scale Width (W, not compared). The five
+  recorded surfaces: smoke check "Bend Rig rotate scale".
+- 2026-12-17, later: "Alias' own fit" is explained: least squares through 4 equal steps per span on the edges and 2 (few spans: 3) inside (TWIST_RIG_2027.md, "The refit"). With it all
+  five recorded surfaces agree CV by CV: 0.0001, 0.0002 (translation 0), 0.0011 (61.45), 0.0016 mm (L 2); the 2-span strips of the first tests 0.007 (planar) and 0.021 mm (in space;
+  the edges there 0.011: Alias' curve length differs from the exact one by 0.0003 to 0.0015 mm).
