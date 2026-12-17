@@ -1,16 +1,16 @@
 # Surfcore tool status
 
-Every tool of the Alias-style palette and the foundations, 276 in all, as of **v0.435.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
+Every tool of the Alias-style palette and the foundations, 276 in all, as of **v0.436.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
 
 ![status of all tools](status/summary.svg)
 
 | Scale | Meaning | Tools |
 |---|---|---|
 | 🟢 | Built and checked | 266 |
-| 🟩 | Prototype, smoke-tested | 9 |
+| 🟩 | Prototype, smoke-tested | 10 |
 | 🟨 | Built, not in the catalogue | 0 |
 | 🟧 | Partly built | 0 |
-| 🟥 | Not built | 1 |
+| 🟥 | Not built | 0 |
 
 207 tools are compared with Alias 2027 (the reference data is in [alias_check](../alias_check)).
 
@@ -34,7 +34,7 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟢 | IGES import | 0.431.0 |  | IGES import, in v0.12.0. Tested on a generated test part; a real engineering file is still needed. v0.309.0 (2026-12-13, user request: real files exported from Rhino, CATIA and other systems, 24 IGES files of 0.1 - 248 MB, kept local): the reader now reads surfaces of ... |
 | 🟢 | Structured IGES import | 0.90.0 | [STRUCTURED_IGES_2027.md](../alias_check/STRUCTURED_IGES_2027.md) | Structured IGES import (v0.90.0; checked in Alias, alias_check/STRUCTURED_IGES_2027.md). The structure follows Alias: |
 | 🟢 | Parity with the IGES add-on | 0.95.0 |  | Import / export on a par with the separate Surfcore IGES add-on (v0.95.0, user request; cadio.py, iges_write.py, iges_info.py, blender_nurbs.py taken from that add-on): |
-| 🟥 | Direct .wire import |  |  | Direct .wire import: not built. Alias ships Autodesk's OpenModel SDK (ODS/Common/include, libalias_api), which can read .wire files. The Learning Edition stamps its files "LearningEdition" and limits export to .wire. Wait for the user to check the licence before building ... |
+| 🟩 | Direct .wire import and export | 0.436.0 |  | Direct .wire import and export (v0.436.0, 2026-12-17, user decision; wireio.py and the helper program surfcore-wire/): File > Import / Export > Alias Wire, the palette's Import Wire / Export Wire, drag and drop. Windows with an installed Alias 2027.1 or newer: the helper uses ... |
 | 🟢 | STEP import | 0.431.0 |  | STEP import (v0.14.0): B-spline, plane, cylinder and cone faces with edge loops. v0.400.0 (2026-12-15): spheres and tori too (exact rational patches shared with IGES' B-rep faces, crate::analytic), and faces going round a full turn (sphere caps, cylinder bands between two ... |
 | 🟢 | Trimmed IGES export | 0.377.0 | [LOCATORS_2027.md](../alias_check/LOCATORS_2027.md) | Trimmed surfaces in our own IGES export (v0.19.2): IGES 144 with parameter-space trim curves; Alias 2027 reads them trimmed (alias_check/roundtrip). v0.377.0 (2026-12-15, alias_check/LOCATORS_2027.md): Alias builds the trim from the 3D trim curve, which went only through the ... |
 | 🟢 | Units | 0.18.7 |  | Units (v0.18.6): files are in mm like Alias. Export writes mm using the scene's Unit Scale (1 Blender unit = 1000 x Unit Scale mm: 1000 mm in a default scene, 1 mm with Unit Scale 0.001). Import converts the file's unit (IGES flags 1-11 and named units, STEP SI prefixes, ... |

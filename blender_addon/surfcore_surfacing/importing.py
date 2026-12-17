@@ -459,6 +459,37 @@ class _ImportCAD:
             return [os.path.join(self.directory, n) for n in names]
         return [self.filepath] if self.filepath else []
 
+    LABEL = "Surfcore IGES:"
+    FILE_GROUP = True       # the file's objects in a group named after it (as Alias imports IGES and STEP)
+
+    @staticmethod
+    def _kind(path):
+        return "STEP" if path.lower().endswith((".stp", ".step")) else "IGES"
+
+    def _read(self, path):
+        """(faces, curves, unit_mm, warnings, structure or None, colour names by entity) of one file."""
+        from . import iges_info
+        sc = _core()
+        structure, cnames = None, {}
+        if self._kind(path) == "STEP":
+            if hasattr(sc, "read_step_structured"):
+                # assembly instances as groups, solids as shells (v0.402.0)
+                faces, curves, unit_mm, warnings, structure = sc.read_step_structured(path)
+                cnames = {m[0]: (tuple(m[3]), m[4]) for m in structure[0] if m is not None and m[3] is not None}
+            else:
+                faces, curves, unit_mm, warnings = sc.read_step(path)
+        else:
+            faces, curves, unit_mm, warnings, structure = sc.read_iges_structured(path)
+            metas0 = [m for m in list(structure[0]) + list(structure[1]) if m is not None]
+            if metas0 and len(metas0[0]) > 4:     # the core names the colours (a second pass over the file took seconds)
+                cnames = {m[0]: (tuple(m[3]), m[4]) for m in metas0 if m[3] is not None}
+            else:
+                cnames = iges_info.colour_names(path)
+        return faces, curves, unit_mm, warnings, structure, cnames
+
+    def _finish(self, context, d):
+        """What only some formats have, after a file's objects are made (wireio.py)."""
+
     def execute(self, context):
         # Python's cyclic garbage collector paused: an import makes millions of small lists and tuples (none in
         # cycles), and its collections, each walking all live objects, took 4 of 38 s on 2614 faces
@@ -475,31 +506,18 @@ class _ImportCAD:
 
     def _execute(self, context):
         from . import REPORT_KEY, collections_of, create_cage, mm_per_unit, prepare_objects, rebuild_display, to_local
-        from . import cadio, construct, iges_info
+        from . import cadio, construct
         from . import curves as crv_mod
         sc = _core()
         totals, all_warn, made_all, hidden_all, mats = [0, 0, 0], [], [], [], {}
         for path in self._paths():
-            is_step = path.lower().endswith((".stp", ".step"))
-            structure = None
             try:
-                if is_step and hasattr(sc, "read_step_structured"):
-                    # assembly instances as groups, solids as shells (v0.402.0)
-                    faces, curves, unit_mm, warnings, structure = sc.read_step_structured(path)
-                    cnames = {m[0]: (tuple(m[3]), m[4]) for m in structure[0] if m is not None and m[3] is not None}
-                elif is_step:
-                    faces, curves, unit_mm, warnings = sc.read_step(path)
-                    cnames = {}
-                else:
-                    faces, curves, unit_mm, warnings, structure = sc.read_iges_structured(path)
-                    metas0 = [m for m in list(structure[0]) + list(structure[1]) if m is not None]
-                    if metas0 and len(metas0[0]) > 4:     # the core names the colours (a second pass over the
-                        cnames = {m[0]: (tuple(m[3]), m[4]) for m in metas0 if m[3] is not None}    # file took seconds)
-                    else:
-                        cnames = iges_info.colour_names(path)
+                faces, curves, unit_mm, warnings, structure, cnames = self._read(path)
             except Exception as e:  # malformed files must never end in a traceback
                 self.report({'ERROR'}, f"{os.path.basename(path)}: cannot read the file ({e})")
                 continue
+            # IGES: an entity without a colour takes its level's; STEP: what the file marks invisible is shown (as Alias 2027.1)
+            is_iges, is_step = self._kind(path) == "IGES", self._kind(path) == "STEP"
             warnings = list(warnings)
             scale = unit_mm / mm_per_unit(context.scene) if self.units == "SCENE" else 1.0
             name = os.path.splitext(os.path.basename(path))[0]
@@ -525,7 +543,7 @@ class _ImportCAD:
             # a layer's colour: that of a coloured entity on it (Alias), with the file's colour name (STEP's layers have
             # no colour: an item without one stays without)
             layer_col = {}
-            for m in metas if not is_step else ():
+            for m in metas if is_iges else ():
                 if m[1] > 0 and m[3] is not None and m[1] not in layer_col:
                     layer_col[m[1]] = cnames.get(m[0], (tuple(m[3]), ""))
             layers, group_of, file_group = {}, {}, None
@@ -540,17 +558,21 @@ class _ImportCAD:
                         layers[lv] = c
                 # Alias names the file's group with characters other than letters, digits and _ as _
                 # (a file "X-Part+1+.igs" gives X_Part_1_, Alias 2027.1)
-                file_group = new_group(context, "".join(c if c.isascii() and (c.isalnum() or c == "_") else "_"
-                                                        for c in name))
-                file_group[cadio.FILE_KEY] = True
+                if self.FILE_GROUP:
+                    file_group = new_group(context, "".join(c if c.isascii() and (c.isalnum() or c == "_") else "_"
+                                                            for c in name))
+                    file_group[cadio.FILE_KEY] = True
                 # subfigure instances nest (group_parents: the index of the group around each, parents first)
                 made = []
+                group_objects = made
                 for k, (gname, members) in enumerate(groups):
                     up = group_parents[k] if k < len(group_parents) else -1
                     g = new_group(context, gname, made[up] if 0 <= up < k else file_group)
                     made.append(g)
                     for de in members:
                         group_of.setdefault(de, g)
+            else:
+                group_objects = []
             hidden = []
 
             moved = set()        # pointers of objects moved from the import collection to a layer
@@ -587,7 +609,9 @@ class _ImportCAD:
                                     c.objects.unlink(o)
                             layers[lv].objects.link(o)
                             moved.add(o.as_pointer())
-                    _parent(ob, group_of.get(de, file_group))
+                    up = group_of.get(de, file_group)
+                    if up is not None:
+                        _parent(ob, up)
                 if hide and not is_step:        # (Alias 2027.1 shows what a STEP file marks INVISIBILITY)
                     hidden.append(ob)
 
@@ -651,6 +675,8 @@ class _ImportCAD:
                 place(ob, meta, None)
                 made.append(ob)
                 totals[2] += 1
+            self._finish(context, {"made": made, "layers": layers, "groups": group_objects, "place": place, "collection": coll,
+                                   "scale": scale, "name": name, "totals": totals, "warnings": warnings})
             # blanked entities: invisible, as Alias (after all linking: hide_set needs the view layer)
             for ob in hidden:
                 for o in _with_display(ob):
@@ -676,7 +702,7 @@ class _ImportCAD:
         sync_display_selection(context.view_layer)
         remember_selection(context.view_layer)
         for w in all_warn[:50]:
-            print("Surfcore IGES:", w)
+            print(self.LABEL, w)
         msg = f"Imported {totals[0]} surfaces and {totals[1]} curves"
         if totals[2]:
             msg = f"Imported {totals[0]} surfaces, {totals[1]} curves and {totals[2]} points"

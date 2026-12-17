@@ -5,7 +5,7 @@ names, option defaults, picking and mouse behaviour, so that Class-A style model
 like in Alias. Alias is used only as a reference (results compared side by side); no Alias code or
 files are part of this project.
 
-Status: v0.435.0, Windows x64 and macOS (Apple silicon, built on Windows; a user reports that it works on a Mac). Many tools are compared with Alias 2027.1 result by result (CVs,
+Status: v0.436.0, Windows x64 and macOS (Apple silicon, built on Windows; a user reports that it works on a Mac). Many tools are compared with Alias 2027.1 result by result (CVs,
 knots, degrees and spans read from both programs; the reference values are in `alias_check/`).
 
 - **Curves:** CV / EP, keypoint curves (lines, arcs, circles, rectangles ...), sketch, text, curve
@@ -23,7 +23,9 @@ knots, degrees and spans read from both programs; the reference values are in `a
   curvature evaluation and draft angle shades, gap check, locators, mass properties.
 - **Mesh palette:** NURBS to mesh, cut, merge, project, collar, patch, bridge, edge
   reconstruction, positioning, cloud to mesh.
-- **Exchange:** IGES / STEP import; IGES export with levels, groups, colours and shells as B-rep.
+- **Exchange:** IGES / STEP import; IGES export with levels, groups, colours and shells as B-rep. Alias `.wire`
+  import and export on Windows through an installed Alias (2027.1 or newer) and its licence; files saved by the
+  Learning Edition cannot be imported (Autodesk's interface refuses them).
 - **Working like Alias:** the palette, marking menus, picking while a tool waits, mouse transforms,
   snapping, Controls ON/OFF, status-bar prompts, a floating Tool Options window.
 
@@ -40,6 +42,7 @@ status of every tool as cards, green (built and checked against Alias) to red (n
 | `surfcore/` | Rust NURBS core, no dependencies: evaluation, fitting, surfaces, trimming, fillets, IGES / STEP reading, IGES writing; tests in `surfcore/tests/` | Apache-2.0 |
 | `surfcore-py/` | PyO3 bridge (`surfcore_py`) between the core and Python | Apache-2.0 |
 | `blender_addon/surfcore_surfacing/` | The Blender extension | GPL-3.0-or-later |
+| `surfcore-wire/` | Helper program for Alias `.wire` files; links the interface of the installed Alias at run time, contains none of it. Building it needs an installed Alias | Apache-2.0 |
 | `dev/` | Smoke tests run inside Blender, trim-region tests, UI test drivers | GPL-3.0-or-later |
 | `alias_check/` | Reference values recorded in Alias, IGES test parts | |
 | `docs/` | Tool catalogue, gap analysis, security review | |

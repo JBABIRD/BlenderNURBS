@@ -52,6 +52,7 @@ PUBLISH = [
     "surfcore/Cargo.toml", "surfcore/Cargo.lock", "surfcore/README.md", "surfcore/src/*.rs", "surfcore/src/*/*.rs", "surfcore/examples/*.rs",
     "surfcore/tests/*.rs", "surfcore/tests/data_*", "surfcore/tools/*.py",
     "surfcore-py/Cargo.toml", "surfcore-py/Cargo.lock", "surfcore-py/build.rs", "surfcore-py/src/*.rs",
+    "surfcore-wire/*.cpp", "surfcore-wire/*.cmd",
     "dev/*.py", "dev/uitools/*.py",
     "docs/*.md", "docs/status/*.svg",
     "alias_check/*.md", "alias_check/*.igs", "alias_check/*/*",
@@ -301,6 +302,8 @@ def st_build(a, local):
     run([cargo, "build", "--release"], cwd=ROOT / "surfcore-py", log=log)
     shutil.copyfile(ROOT / "surfcore-py" / "target" / "release" / "surfcore_py.dll", ADDON / "surfcore_py.pyd")
     say("  surfcore_py.pyd updated")
+    run(["cmd", "/c", str(ROOT / "surfcore-wire" / "build_wire.cmd")], cwd=ROOT / "surfcore-wire", log=log)
+    say("  surfcore_wire.exe updated")
     import build_macos
     try:
         lib = build_macos.build()
@@ -324,6 +327,8 @@ def st_security(a, local):
 def addon_files(system="windows-x64"):
     files = [p for p in ADDON.glob("*.py")] + [MANIFEST, ADDON / NATIVE[system]]
     files += sorted((ADDON / "icons").glob("*.png"))
+    if system.startswith("windows"):                 # the helper for Alias .wire files (surfcore-wire/; needs an installed Alias)
+        files.append(ADDON / "surfcore_wire.exe")
     return files
 
 
