@@ -243,6 +243,7 @@ def _give_back(ob):
 def colour_object(ob, scene, refs=None, d=None):
     """Colour the display of a surface, or a mesh, by its distance to the reference set (d: the distances, measured already).
     Returns the distances."""
+    from .cadio import show_material
     disp = _canvas(ob)
     if disp is None or disp.type != 'MESH' or not len(disp.data.vertices):
         return None
@@ -268,9 +269,8 @@ def colour_object(ob, scene, refs=None, d=None):
     if disp is ob:
         _own_slots(ob, mat)
         STATE["sig"][ob.name] = _signature(ob)
-    elif not (len(me.materials) == 1 and me.materials[0] == mat):
-        me.materials.clear()
-        me.materials.append(mat)
+    else:
+        show_material(disp, mat)
     me.update()
     return d
 
@@ -410,10 +410,8 @@ def remove(scene):
         if SLOTS_KEY in ob:
             _give_back(ob)
         if ob.get(DISPLAY_KEY) and ob.type == 'MESH':
-            me = ob.data
-            if any(m is not None and m.name == MAT_NAME for m in me.materials):
-                me.materials.clear()
-                me.materials.append(cadio.display_material_for(ob, zebra))
+            if cadio.shows(ob, MAT_NAME):
+                cadio.show_material(ob, cadio.display_material_for(ob, zebra))
     _drop_before()
     STATE["stats"], STATE["sig"] = None, {}
     _tag_redraw()

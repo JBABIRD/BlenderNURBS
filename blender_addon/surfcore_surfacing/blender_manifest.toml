@@ -1,9 +1,9 @@
 schema_version = "1.0.0"
 
 id = "surfcore_surfacing"
-version = "0.433.0"
+version = "0.434.0"
 name = "Surfcore Surfacing"
-tagline = "Class-A style NURBS surfacing: pick tools, marking menus, Align, blends, zebra, combs"
+tagline = "Class-A NURBS surfacing in the style of Alias"
 maintainer = "surfcore contributors"
 type = "add-on"
 

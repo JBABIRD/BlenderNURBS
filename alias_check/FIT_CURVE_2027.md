@@ -143,3 +143,20 @@ Open:
   not the rule; tried in the fitter it repaired 5, 8 and 25 but put eight recorded projections 0.2 to 22 mm further off. Not built. Largest distance measured from the
   fit to the source, 25 points per span: 11 of 147 wrong, no real gain. Also worse: means of order 1 to 10 in either direction, after A or after the blocks,
   a margin for a later start, length, bending, speed, the pull left over, the fit's end directions.
+
+## The choice among the starts, fourth round: a better measure found (2026-12-17, offline, built in v0.434.0)
+- Alias seems to measure a start's result, after its ten pulls, from closest points it looks for with only **two Newton steps from the samples' own even parameters** (Fit Curve: the source's; Project: those
+  of the curve on surface). A fit that runs unevenly along its source then counts as far although it lies near. Everything after the choice (0.1 mm, 0.005 %) keeps the true distance: with the new measure
+  there too, the recorded curves are missed by up to 60 mm.
+- Found on the 41 Fit Curve sources, where it repairs 39 and 40; then tested on the recorded projections, not used for the search: 150 planar ones unchanged, of the 94 made through a curve on surface three more
+  right (95.5 to 0.407, 8.10 to 0.237 and 86.5 to 0.008 mm). Of all 285 fits five change, all five for the better.
+| | fits | within 0.01 mm | 0.1 | 0.5 | 5 | largest |
+|---|---|---|---|---|---|---|
+| Fit Curve, before / after | 41 | 15 / 15 | 29 / 30 | 36 / 37 | 39 / 40 | 321 / 6.0 mm |
+| Project, planar strips | 150 | 95 / 95 | 115 / 115 | 135 / 135 | 149 / 149 | 23 / 23 mm |
+| Project, through a curve on surface | 94 | 23 / 24 | 32 / 33 | 40 / 43 | 72 / 75 | 158 / 158 mm |
+  (120 blocks at most in this table; Fit Curve itself allows 200: 38 of the 41 within 0.42 mm.)
+- Two steps are the best of 1 to 5; started from each start's own parameters instead of the even ones hardly anything is gained (13 of 147 clear cases wrong; true distance 14, the new measure 11). Gauss-Newton steps and other step limits are no better.
+- Still wrong: sources 5 (1.141 against 1.106 mm) and 8 (0.646 against 0.608), both near ties, and 25 (a block too many).
+- A trap: the distance after 8 instead of 10 pulls repairs 8 and 39, but makes a recorded projection wrong (0.005 to 5.6 mm). Also looked at: the distance after every one of the 20 passes, the least over the
+  passes, the pull left, 9 to 101 points from either side.

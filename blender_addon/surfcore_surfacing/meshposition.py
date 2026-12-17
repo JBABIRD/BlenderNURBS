@@ -79,8 +79,10 @@ def position_mesh(src, tree, iterations=5, cull_dist=2.0, cull_angle=30.0, trans
     cull_dist x the mean distance and pairs whose normals differ by more than cull_angle (0 turns a cull off), and solves the
     small move; locked axes stay. `pivot`: None, one world point (the rotation's centre) or two (its axis), then nothing is
     translated. `samples_pct`: percent of the vertices (None: up to 3000 of them). It ends early when the mean distance is
-    below `acceptable`. `closest`: Alias 2027.1's way (alias_check/MESH_TOOLS_2027.md): the move that brings the points nearest to
-    their closest points, at least one step, without the pairs farther apart than FAR x the median distance. Returns (matrix, (mean distance before, mean, standard deviation, maximum after), pairs used)."""
+    below `acceptable` (with `closest` the mean of the pairs that count). `closest`: Alias 2027.1's way
+    (alias_check/MESH_TOOLS_2027.md): the move that brings the points nearest to their closest points, at least one step, without the
+    pairs farther apart than FAR x the median distance. Returns (matrix, (mean distance before, mean, standard deviation, maximum
+    after), pairs used)."""
     from mathutils import Matrix, Vector
     me = src.data
     idx = region_verts(me)
@@ -116,15 +118,17 @@ def position_mesh(src, tree, iterations=5, cull_dist=2.0, cull_angle=30.0, trans
             raise ValueError("the destination has no faces")
         mean = float(d[ok].mean())
         before = mean if before is None else before
-        if it == max(1, iterations) or mean <= acceptable and (it or not closest) or k + move.shape[1] == 0:
-            break                                       # the last pass only measures
         keep = ok.copy()
-        if cull_dist > 0 and mean > 0:
-            keep &= d <= cull_dist * mean
         if closest:                 # (unless nearly all that is left lies on it already: a box slid along its faces)
             near = ok & (d <= FAR * float(np.median(d[ok])))
             if d[near].mean() > 0.01 * mean:
-                keep &= near
+                keep = near
+        # Alias goes one step also where the pairs left out keep the mean of all above the Acceptable Distance
+        enough = float(d[keep].mean()) <= acceptable and it > 0 if closest else mean <= acceptable
+        if it == max(1, iterations) or enough or k + move.shape[1] == 0:
+            break                                       # the last pass only measures
+        if cull_dist > 0 and mean > 0:
+            keep &= d <= cull_dist * mean
         if cull_angle > 0:
             keep &= np.abs((N * NQ).sum(axis=1)) >= cos_cut
         used = int(keep.sum())

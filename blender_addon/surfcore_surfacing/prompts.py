@@ -135,7 +135,6 @@ NEEDS = {
     "surfcore.surface_extend": (0, 1, False, "continue the surface across an edge", "pick one or more surfaces"),
     "surfcore.surface_close": (0, 1, False, "make the surface meet itself", "pick one or more surfaces"),
     "surfcore.smooth_hull": (0, 1, False, "relax the inner CVs", "pick one or more surfaces"),
-    "surfcore.mirror": (0, 1, False, "mirrored copies across a plane", "pick the surfaces"),
     "surfcore.mirror_display": (None, 1, False, "a live mirrored picture, no new surfaces (again: off)",
                                 "pick the surfaces and curves (and a construction plane to mirror across)"),
     "surfcore.wheel_instances": (None, 1, False, "live copies round an axis, no new surfaces (again: off)",
@@ -187,6 +186,7 @@ PICKS = {
                                   "pick two or more surfaces"),
     "surfcore.shell_boolean": (lambda c, s, m, p: s >= 2, "shells subtracted, intersected or joined",
                                "pick a surface of each of the two shells"),
+    "surfcore.mirror": (lambda c, s, m, p: c + s >= 1, "mirrored copies across a plane", "pick the surfaces and curves"),
     "surfcore.shell_unstitch": (lambda c, s, m, p: s >= 1, "a shell taken apart into its surfaces",
                                 "pick a surface of the shell"),
     "surfcore.geometry_mapping": (lambda c, s, m, p: s >= 1 and c >= 1, "curves mapped onto a surface",
@@ -228,7 +228,6 @@ PICKS = {
                                   "pick the mesh, then click points along the rounded edge (or pick a curve along it, then the mesh)"),
     "surfcore.mesh_edge_reconstruct": (lambda c, s, m, p: c >= 1 and m >= 1, "the sharp edge of a rounded mesh as surfaces",
                                        "pick a curve along the rounded edge and the mesh"),
-    "surfcore.mesh_patch": (lambda c, s, m, p: m >= 1, "holes of a mesh patched with its curvature", "pick one or more meshes"),
     "surfcore.cloud_to_mesh": (lambda c, s, m, p: m >= 1, "meshes from point clouds", "pick point clouds"),
     "surfcore.mesh_intersect": (lambda c, s, m, p: m >= 1 and m + s >= 2, "curves where meshes cross",
                                 "pick two meshes, or meshes and surfaces"),
@@ -368,7 +367,8 @@ class SURFCORE_OT_palette_tool(bpy.types.Operator):
             doc = ""
         n = need_of(op)
         need = f"\n\nInput: {n[4]}." if n else ""
-        return (doc or properties.label) + need
+        from .tips import named
+        return named(properties.label, doc) + need
 
     def _target(self, context):
         if self.op == "surfcore.alias_dispatch":
@@ -571,12 +571,7 @@ def ctrl_click_adds(context, event):
 def _picked_inputs(context):
     """The picked curves and surfaces, in pick order (display meshes map to their owner)."""
     from .surftools import _pick_order
-    obs = []
-    for o in context.selected_objects:
-        if o.get("sc_display") and o.parent is not None:
-            o = o.parent
-        if o not in obs:
-            obs.append(o)
+    obs = list(dict.fromkeys(o.parent if o.get("sc_display") and o.parent is not None else o for o in context.selected_objects))
     order = {n: i for i, n in enumerate(_pick_order)}
     obs.sort(key=lambda o: order.get(o.name, -1))
     act = context.view_layer.objects.active
@@ -636,8 +631,8 @@ def prepare(cls):
     """Prepare a tool for registration: the Alias start (_prepare), then real-length defaults
     for its length options (units.real_lengths, which must wrap the final invoke/execute)."""
     from .units import real_lengths
-    from . import checks
-    return _options_box(real_lengths(_prepare(checks.wrap(metadata.wrap(cls)))))
+    from . import checks, history
+    return _options_box(real_lengths(_prepare(history.wrap(checks.wrap(metadata.wrap(cls))))))
 
 
 # ---------------------------------------------------------------------------- option box (palette circle)
@@ -734,6 +729,69 @@ def _options_box(cls):
     return cls
 
 
+def _pick_keys(context):
+    """The picked inputs in pick order: object names and picked edges ("surface|edge")."""
+    from .edges import edge_key, picked
+    from .surftools import _pick_order
+    keys = [o.name for o in _picked_inputs(context)] + [edge_key(e) for e in picked(context.scene)]
+    order = {k: i for i, k in enumerate(_pick_order)}
+    return sorted(keys, key=lambda k: order.get(k, -1))
+
+
+def _not_itself(op, context, event, slots):
+    """Change Inputs: what the tool is building cannot be its input; a click goes past it (an input curve usually lies on the
+    edge of the surface that is built from it, and the click took the surface). Returns ctrl_click_adds' result."""
+    import json
+    from . import picking
+    from .history import family
+    ob = bpy.data.objects.get(json.loads(op.sc_reopen)["ob"]) if getattr(op, "sc_reopen", "") else None
+    own = [o for o in (family(ob) if ob is not None else ()) if o.name not in slots]
+    picking.out_of_reach.update(o.session_uid for o in own)
+    try:
+        used = ctrl_click_adds(context, event)
+    finally:
+        picking.out_of_reach.clear()
+    own = [o for o in own if o.select_get()]
+    if own:
+        picking.apply_pick(context, own, "REMOVE")
+    return used
+
+
+def _one_for_one(context, need, slots):
+    """Change Inputs, a tool that takes a fixed number: a new pick beyond it replaces the first of its kind that was there
+    (un-pick another with Shift+click to replace that one)."""
+    from . import is_surface
+    if need[0] is None or not need[2]:
+        return
+    keys = _pick_keys(context)
+    for kind, most in ((lambda o: not is_surface(o), need[0]), (is_surface, need[1])):
+        mine = [k for k in keys if k in bpy.data.objects and kind(bpy.data.objects[k])]
+        old = [k for k in mine if k in slots]
+        while len(mine) > most and old:
+            k = old.pop(0)
+            mine.remove(k)
+            from .picking import apply_pick
+            apply_pick(context, [bpy.data.objects[k]], "REMOVE")
+
+
+def _in_slots(context, slots):
+    """Change Inputs: each new pick takes the place of the input it replaces in the pick order (a path stays the path)."""
+    from .surftools import note_keys
+    now = _pick_keys(context)
+    new = [k for k in now if k not in slots]
+    out = []
+    for k in slots:
+        if k in now:
+            out.append(k)
+        elif new:
+            out.append(new.pop(0))
+    out += new
+    note_keys(out)
+    last = next((k for k in reversed(out) if k in bpy.data.objects), None)
+    if last is not None:
+        context.view_layer.objects.active = bpy.data.objects[last]
+
+
 def _second_step(op, context):
     """Start a tool's second pick step when it has one (op.sc_then_pick returns its prompt; Alias asks for one more
     input after Go, e.g. Rebuild Curve > Match knots' reference curve): the objects picked so far are the first
@@ -764,6 +822,9 @@ def _prepare(cls):
         return cls
     doc = (cls.__doc__ or cls.bl_label or "").strip()
     cls.bl_description = f"{doc}\n\nInput: {n[4]}."
+    ann = dict(cls.__dict__.get("__annotations__", {}))
+    ann["sc_repick"] = bpy.props.BoolProperty(default=False, options={'HIDDEN', 'SKIP_SAVE'})     # Query Edit > Change Inputs
+    cls.__annotations__ = ann
 
     edit_ok = getattr(cls, "sc_edit_mode", False)     # the tool also works on CVs / hulls picked in Edit Mode
 
@@ -778,7 +839,8 @@ def _prepare(cls):
         _keep_extra.clear()
         ok, _exact = satisfied(idn, context)
         self._sc_first = None
-        if ok:                                  # the right objects are already picked
+        self._sc_slots = _pick_keys(context) if self.sc_repick else None      # the inputs there are, waiting for others
+        if ok and not self.sc_repick:           # the right objects are already picked
             if not _second_step(self, context):
                 return self.execute(context)
         _session["id"] += 1
@@ -829,11 +891,16 @@ def _prepare(cls):
                 self.report({'INFO'}, f"{self.bl_label}: {self._sc_then}")
                 return {'RUNNING_MODAL'}
             return {'RUNNING_MODAL'} if handled else {'PASS_THROUGH'}
-        if ctrl_click_adds(context, event):
+        slots, click = self._sc_slots, event.type == 'LEFTMOUSE'
+        if _not_itself(self, context, event, slots) if slots is not None and click else ctrl_click_adds(context, event):
+            if slots is not None:
+                _one_for_one(context, n, self._sc_slots)
             set_status(context, prompt_text(self.bl_label, idn, context))
             _redraw_views(context)
             return {'RUNNING_MODAL'}
         ok, exact = satisfied(idn, context)
+        if self._sc_slots is not None and set(_pick_keys(context)) == set(self._sc_slots):
+            exact = False                       # still the old inputs
         released = event.value == 'RELEASE' or (_box_pick[0] and event.type == 'MOUSEMOVE')
         if released and _box_pick[0]:
             _box_done(context)
@@ -843,6 +910,8 @@ def _prepare(cls):
             if not ok:
                 self.report({'INFO'}, prompt_text(self.bl_label, idn, context).split("   Esc")[0])
                 return {'RUNNING_MODAL'}
+            if self._sc_slots is not None:
+                _in_slots(context, self._sc_slots)
             if _second_step(self, context):     # Alias: after Go the tool asks for one more input
                 return {'RUNNING_MODAL'}
             set_status(context, None)

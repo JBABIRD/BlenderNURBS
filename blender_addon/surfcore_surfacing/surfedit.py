@@ -4171,9 +4171,23 @@ def mirror_surface(s_world, plane, loops=None):
     return m, loops
 
 
+def same_look(ob, like):
+    """The materials and the colour of `like` for its mirror image."""
+    from . import display_child
+    from .cadio import COLOR_MAT_KEY
+    a, b = display_child(like), display_child(ob)
+    ob.color = like.color
+    if COLOR_MAT_KEY in like:
+        ob[COLOR_MAT_KEY] = like[COLOR_MAT_KEY]
+    if a is not None and b is not None:
+        b.data.materials.clear()
+        for mat in a.data.materials:
+            b.data.materials.append(mat)
+
+
 class SURFCORE_OT_mirror(_SEdit, bpy.types.Operator):
-    """Mirrored Copy: mirror images of the picked surfaces across a plane (their trims too); with history they follow
-    their originals live (Surfcore's own; Alias: Edit > Duplicate > Mirror, or Layer Symmetry)"""
+    """Mirrored Copy: mirror images of the picked surfaces and curves across a plane (trims, material and visual
+    orientation too); with history they follow their originals live (Surfcore's own; Alias: Edit > Duplicate > Mirror, or Layer Symmetry)"""
     bl_idname = "surfcore.mirror"
     bl_label = "Mirrored Copy"
     plane: EnumProperty(name="Plane", items=PLANES, default="Y")
@@ -4182,17 +4196,31 @@ class SURFCORE_OT_mirror(_SEdit, bpy.types.Operator):
                                              "plain copy")
 
     def execute(self, context):
+        from . import rebuild_display
+        from .curveedit import mirror_curve, new_curve, picked_curves, world
         from .importing import TRIM_KEY
+        from .surftools import BUILD_KEY
+        from .visual import OPPOSITE
         made = []
+        for o in picked_curves(context):
+            m = new_curve(context, o.name + " mirror", mirror_curve(world(o), self.plane), o)
+            if self.create_history:
+                m[BUILD_KEY] = json.dumps({"tool": "MIRROR", "curves": [o.name], "surfaces": [], "plane": self.plane})
+            m["sc_mirror_of"] = o.name
+            made.append(m)
         for o in picked_surfaces(context):
             if self.create_history:
                 from .surftools import make_or_update
                 spec = {"tool": "MIRROR", "curves": [], "surfaces": [o.name], "plane": self.plane}
                 m = make_or_update(None, spec, o.name + " mirror", o.users_collection)
+                if o.get(OPPOSITE):
+                    m[OPPOSITE] = 1
+                    rebuild_display(m)
             else:
                 loops = json.loads(o[TRIM_KEY])["loops"] if TRIM_KEY in o else None
                 S, loops = mirror_surface(sworld(o), self.plane, loops)
                 m = new_surface(context, o.name + " mirror", S, o, loops)
+            same_look(m, o)
             m["sc_mirror_of"] = o.name
             made.append(m)
         _select(context, made)
@@ -4240,16 +4268,20 @@ class SURFCORE_OT_duplicate_mirror(bpy.types.Operator):
         from . import is_surface
         from .arrays import duplicate
         from .curveedit import picked_curves, replace_curve, world
+        from . import symmodel
         k = {"YZ": 0, "XZ": 1, "XY": 2}[self.plane]
+        T = np.diag([-1.0 if i == k else 1.0 for i in range(4)])
         made = []
         for o in picked_surfaces(context) + picked_curves(context):
             cp = duplicate(o)
             cp.name = _alias_copy_name(o.name)
+            plane = symmodel.plane_of(o)
             if is_surface(o):
                 s = sworld(o)
                 P = np.array(s[6], dtype=np.float64)
                 P[:, k] *= -1.0
                 replace_surface(cp, (*s[:6], [tuple(p) for p in P], s[7]))
+                symmodel.carry(cp, T, plane, False)
                 if self.reverse != "NONE":
                     flip_surface(cp, self.reverse)
             else:
@@ -4257,6 +4289,7 @@ class SURFCORE_OT_duplicate_mirror(bpy.types.Operator):
                 P = np.array(pts, dtype=np.float64)
                 P[:, k] *= -1.0
                 replace_curve(cp, (deg, kn, [tuple(p) for p in P], w))
+                symmodel.carry(cp, T, plane, False)
             made.append(cp)
         if not made:
             self.report({'INFO'}, "Duplicate Mirror: pick curves or surfaces")

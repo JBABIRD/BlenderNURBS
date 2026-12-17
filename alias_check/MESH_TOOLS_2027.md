@@ -293,3 +293,88 @@ the scan was made: 3 x median and 2.4 x mean are 1.84 mm apart after the first G
 - **Grow All**: all triangles connected with the selection; the other layer, not connected, is not taken. **Invert**: all others of the whole mesh, hidden ones too, whatever the mode.
 - Not looked at: how Alias tells hidden (by the triangle's middle, its corners or its direction), partly hidden triangles, shaded display.
 - Surfcore takes these rules (check "Mesh Subset Brush Alias": the five selections, Invert, Grow All). Its own choice for hidden triangles, as Alias' is not recorded: covered when something of the same mesh lies before the triangle's middle.
+
+## Mesh Edge Reconstruct: how far the surfaces reach, what was tried (2026-12-17, offline)
+The width at the 33 (17) sections, taken apart: common part S = mean of outside and inside, A = half the difference (inside wider).
+| guide | S at the ends | loss of S at 1/8, 1/4, 3/8, 1/2 of the guide | A at the same places |
+|---|---|---|---|
+| 60 degrees, 10 | 9.942 | 0.339, 1.064, 1.751, 2.054 | 0.125, 0.218, 0.196, 0.175 |
+| 60 degrees, 8 | 7.947 | 0.273, 0.864, 1.448, 1.693 | 0.094, 0.151, 0.158, 0.139 |
+| 30 degrees, 10 | 9.925 | 0.011, 0.021, 0.031, 0.034 | 0.096, 0.147, 0.176, 0.181 |
+- The sections stand square to the guide: the border and the guide lie at the same angle within 0.001 degrees from the third section on (only the end ones are turned by 0.07 to 0.09 degrees). Near the ends of the 60 degree guide S falls
+  with the square of the distance from the end; the course is close to a smoothstep. It is a share of the distance (0.207 at 10, 0.213 at 8).
+- **S grows 40 to 60 times from 30 to 60 degrees** (the power 5.4 to 5.9 of the angle), or it sets in somewhere between. A does not grow at all. So all of these are out (mm, outside / inside in the middle):
+| rule | 60 degrees, 10 | 30 degrees, 10 |
+|---|---|---|
+| **Alias** | -2.22 / -1.89 | -0.22 / +0.15 |
+| distance from the guide's chord | none / +7.0 | -3.09 / +2.61 |
+| distance from a parabola with the guide's ends and tangents | +0.85 / -0.89 | +0.05 / -0.05 |
+| ruled surface between the end sections | -8.4 / +16 | -4.8 / +4.1 |
+| offset direction interpolated between the ends; borders as cubics with the guide's tangent lengths | -1.44 / -1.44 | -0.37 / -0.37 |
+| borders as parabolas with their true end tangents | +1.46 / -1.23 | +0.08 / -0.07 |
+| borders as least-squares parabolas / quartics | -0.04 / +0.03, 0 / 0 | 0 / 0 |
+| section planes parallel to the end ones / turned half as far | -1.34 / -1.56, -0.34 / -0.40 | -0.34 / -0.40, -0.09 / -0.10 |
+| borders smoothed over +-15 degrees | -1.60 / +1.35 | -1.60 / +1.35 |
+- Also out: the distance from any other fixed point of the section's plane (between distance 8 and 10 the border moves by 0.81 of what it moves at the ends; from any fixed point it would be 1 or more).
+- Two angles cannot tell a steep power from a limit: request mesh_12 asks for 45 and 75 degrees, the 60 degree arc in two spans, and a click at the guide's start.
+
+## Mesh Positioning: what was tried on all six steps (2026-12-17, offline)
+Each step computed from Alias' own last position; numbers are the farthest vertex from Alias' in mm, scan 1 Go 1 2 3 | scan 2 Go 1 2 3. Equal weights, pairs up to 3 medians: 0.011 0.018 0.019 | 0.146 0.079 0.077.
+- **One Go is one step also on scan 2**, though the mean of all pairs stays at 1.47, above the Acceptable Distance of 1: Go 2 and 3 move sideways by (-0.010, 0.020) mm, one step gives (-0.007, 0.019), five would give about five
+  times that. So the far pairs do not count in the mean that ends a Go. Surfcore does this now: its own three Go's are 0.146 0.114 0.112 off on scan 2 (before, with up to five steps per Go, 0.105 0.19 0.27), scan 1 as before.
+- **No weight that depends on the distance alone** explains the steps, whatever its shape: free weights at 8 and 14 supporting points over distance / median, / mean, plain or by rank leave 0.095 to 0.6 at the worst step, and jump up and down.
+  Without scan 2's Go 1 (if that were several steps) 12 free points still leave 0.02 to 0.08. The same for the normals' angle with and without the cut, the distance from the tangent plane and the rest after the step.
+- Limits: the best ones per step are 0.417 to 0.438 mm (scan 1 Go 2), 0.373 to 0.394 (Go 3), 0.346 to 0.364 (scan 2 Go 2), 0.345 to 0.360 (Go 3); as multiples of the median 2.9 and 2.1, of the mean 2.4 and 0.24. c x the mean or mean + c x the
+  deviation of the pairs kept, in 1 to 4 passes or until it stays, quantiles and deviations from the median: none below 0.146, and without Go 1 of scan 2 none below 0.039.
+- Normals' angle (30 degrees, on by default): with the 3 medians 0.011 0.018 0.019 | 0.134 0.057 0.056. A little better on scan 2 (there it drops pairs at the rim of the lifted part), not the rule. Angle alone: 0.011 0.130 0.210 | 4.55 4.52 4.52.
+- Only a sample of the vertices: about 290 000 tries (every n-th, m evenly spread, each with 17 limits): the best are 0.0087 over scan 1's and 0.0063 over scan 2's Go 2 and 3, what chance gives with so many; none exact, none good on both. Every 9th vertex
+  with Go 1 of scan 2 as two steps comes to 0.013 0.018 0.037 | 0.026 0.011 0.011: worth a look if Percentage of Vertices is recorded at 100. A random sample cannot be excluded.
+- Tangent planes: 2.4 2.4 2.4 | 1.5 1.5 1.5; mixed with the closest points 1 : 3: 0.029 0.022 0.021 | 0.125 0.079 0.078, with more of them worse on scan 1.
+- Turning first, then shifting (round the middle): 0.40 0.066 0.033 | 1.13 0.085 0.082. Shift alone: 1.02 0.109 0.074 | 1.33 **0.014 0.006**: Go 2 and 3 on scan 2 hardly turn. Only a part of the step: the best parts are 1, 1.05, 1.1 | 1.1, 0, 0.1,
+  no common one.
+- Pairs from the sheet's vertices to the scan: 0.107 0.024 0.030 | 0.317 0.052 0.051 (3 medians); both ways 0.024 0.019 0.021 | 0.173 0.074 0.072. The sheet's vertices or triangle middles as places: 0.12 0.15 0.16 | 1.22 0.51 0.57. Along the
+  scan's normal: 0.034 0.018 0.019 | 0.157 0.067 0.063.
+- Weights by area 0.026 0.015 0.014 | 0.170 0.100 0.098; by the normals' agreement, 1 - d / largest: no better. Without the border's vertices: 0.038 0.023 0.016 | 0.169 0.088 0.086.
+- To go on, recordings must separate the parts: one Go with Percentage of Vertices 100, and one with Sliding and Local Features at their lowest, both on scan 2.
+## Mesh Patch, solved (2026-12-17, second round)
+Build works. **The patch lives only while the tool is open: leaving the tool without Stitch removes it** (seen twice). Most probably that is why the earlier tries "made nothing": the scene was read after the tool had been ended.
+It worked at the first try on a mesh from NURBS to Mesh and also on meshes made over the API with and without normals.
+
+Steps (top view): click the mesh; first profile's two end points, second profile's two (in the mesh, outside the hole, longer than it; both drawn the same way); prompt "Move points or press Build"; Build -> a mesh `patch#2` beside the mesh; Stitch becomes active.
+The window has only Max edge length (10) and Stitch tolerance (0.5): **there is no Align Patch or Align Tolerance in 2027.1** in this tool's window.
+
+**Build**
+- The two sides are the mesh's own sections under the profiles, cut in the view's direction: a point where the section crosses a mesh edge, the profile's ends too.
+- Both sections get the same number of points, matched one to one, and each pair is joined by a row with equal parameter steps. Number of steps: 8 for 30.65 mm. The flat case (81 vertices, 128 triangles, cells 3.83 x 4.09, 8 x 8) fits "halve all cells until the longest edge, the
+  DIAGONAL included, is at most Max edge length": at 4 x 4 the cell is 7.66 x 8.18, diagonal 11.2 > 10. One case only. In the curved cases some rows have single extra points between the steps (291 and 281 vertices).
+- Mesh straight along the flow (A): the rows are straight lines between the matched points.
+- Mesh curved along the flow (C): every row is a cubic (8 rows looked at, 9 to 11 points each, all within 0.0006 mm), not a straight line and not the mesh's own slope at that point: **all rows start with nearly the slope at the profile's ENDS** (-0.364 to -0.402; mesh -0.25 in the middle, -0.39 at the ends).
+  So a section is carried along one flowline. End rows: start tangent length 31.40, end 31.43, chord 30.66, arc length 31.33. The exact rule of the inner rows' tangents is open (they are longer the higher the point lies: 33.3 at 12 mm).
+- Hence a ridge running through the hole is kept, as the help says.
+
+**Stitch**: the mesh is cut along the patch's border, everything inside goes away, also good triangles between the hole and the profiles, and the patch goes in. The patch's border vertices and the points where the border crosses the old edges are all used on both sides;
+one mesh without open seam remains (flat 564 -> 576 vertices, 1004 -> 1054 triangles; C 804 vertices, 1510 triangles; 96 border edges each = the plate's outline, no edge with three triangles). The name stays, `patch#2` is gone, the prompt returns to "Select a mesh.".
+
+Not looked at: dragging the flowline's points, another view direction than the top, other values of the two options, open gaps (the help asks for a closed hole). Numbers: mesh_patch_2027.json.
+
+## Cloud to Mesh, second round (2026-12-17): still no cloud, but the file format is named
+- The option box of File > Import > Cloud has one value, "Sample every nth pt" 1. The file dialog has no type filter (all files), so it names no format. The API has no cloud class or function.
+- Help (Import Cloud, 2024): "Alias can import Cyberware point cloud files"; no other format is named, no ASCII layout given. So plain x y z lists are not what it reads.
+- `.asc` and `.xyz` (196 points, x y z per line): accepted without a message, nothing in the scene. `.ply`, `.pts`, `.csv` not tried.
+- A file in the Cyberware Echo layout, written from memory (text header "Cyberware Digitizer Data", NAME, SPACE=CARTESIAN, NLG 14, NLT 14, LGINCR / LTINCR 5000, RSHIFT 2 ... DATA=, then 196 big-endian 16-bit radii; 653 bytes): **Alias did not refuse it but went on computing at full load and
+  did not answer any more** (from 10:48 on, still so at 10:54). **Never import such a self-written file again.** So the header is recognised or the file is taken as something huge; my layout is wrong somewhere.
+Closed until somebody has a real Cyberware scan: results with the defaults and another Grouping Tolerance could not be recorded.
+
+## Mesh Patch: the rows' rule, read offline from the eight rows of case C (2026-12-17)
+- Every row is a cubic; its end tangents are **linear in the heights of its two end points** (least squares over the eight rows: 0.006 left, the tangents being about 31 mm long). Per mm of height at the first / second profile:
+  start tangent x -0.749 / +0.674, z -1.025 / +0.759; end tangent x +0.660 / -0.764, z -0.735 / +1.000.
+- Those are the factors of one motion: **the sections carried along a flowline, turned with it, and blended evenly into one another**: row(u) = F(u) + (1 - u) R(u)(a - F0) + u R(u)(b - F1), as the cubic with that motion's end points and end
+  tangents: start = F0' + w0 x a - a + R(end to start) b, end = F1' + w1 x b + b - R(start to end) a (a, b seen from the flowline's ends; w = how fast it turns there; R = the turn between its end tangents, 42 degrees here).
+- The flowline F: between the middles of the profiles' END points (not the mesh under the middle of the profile), cubic, end tangents as long as the curve itself. With its two slopes and speeds fitted (four numbers) all 32 tangent
+  components are within 0.07 of Alias' (about 0.01 mm on the rows). Fitted slopes -0.403 and 0.361; the mesh's at the profiles' ends are -0.389 and 0.346 (3 to 4 % less): **where Alias takes its slope from is open** (not the triangle's own
+  slope, -0.367 and 0.353; not the vertices' normals).
+- Alias' sides are not the mesh's section exactly: up to 0.14 mm off it at the first and 0.31 mm at the second profile of case A (a fitted curve that swings about the corners).
+
+Surfcore (meshpatch.py): this motion, with the mesh's slope at the profiles' ends; rows at every bend of either section (matched by their share of the length), the rest halved; columns halved until no diagonal is over Max edge length.
+Against the recording: flat 81 vertices, 128 triangles, the same; A within 0.31 mm (mean 0.05), C within 0.24 at the profiles and 0.16 between them (mean 0.09). Number of rows not matched: A has 99 vertices (Alias 291), C 171 (281), because Alias adds
+rows round the bends of its fitted curve. Stitch: one part, 96 border sides, no overlap, as Alias; its vertex and triangle counts were not compared (another plate mesh).

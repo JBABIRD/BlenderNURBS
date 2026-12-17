@@ -131,21 +131,18 @@ def _targets(scene):
 
 
 def apply(scene):
+    from .cadio import show_material
     mat = material(scene)
     for d in _targets(scene):
-        if len(d.data.materials) != 1 or d.data.materials[0] is not mat:
-            d.data.materials.clear()
-            d.data.materials.append(mat)
+        show_material(d, mat)
 
 
 def remove(scene):
     from . import DISPLAY_KEY, cadio
     zebra = getattr(scene, "surfcore_zebra", False)
     for ob in scene.objects:
-        if ob.get(DISPLAY_KEY) and ob.type == 'MESH' and any(m is not None and m.name == MAT_NAME
-                                                              for m in ob.data.materials):
-            ob.data.materials.clear()
-            ob.data.materials.append(cadio.display_material_for(ob, zebra))
+        if ob.get(DISPLAY_KEY) and ob.type == 'MESH' and cadio.shows(ob, MAT_NAME):
+            cadio.show_material(ob, cadio.display_material_for(ob, zebra))
     if ON_KEY in scene:
         del scene[ON_KEY]
 
@@ -153,6 +150,7 @@ def remove(scene):
 def refresh_object(ob):
     """After a display was rebuilt or made: the texture again while the shade is on for its surface."""
     from . import display_child
+    from .cadio import show_material
     scene = bpy.context.scene
     if not active(scene):
         return
@@ -167,9 +165,7 @@ def refresh_object(ob):
     if disp is None or disp.type != 'MESH':
         return
     mat = bpy.data.materials.get(MAT_NAME) or material(scene)
-    if len(disp.data.materials) != 1 or disp.data.materials[0] is not mat:
-        disp.data.materials.clear()
-        disp.data.materials.append(mat)
+    show_material(disp, mat)
 
 
 def _views():

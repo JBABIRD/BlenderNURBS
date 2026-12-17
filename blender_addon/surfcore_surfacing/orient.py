@@ -18,6 +18,7 @@ from .borders import scene_ray_cast      # also meets surfaces drawn as their bo
 import numpy as np
 from bpy.props import EnumProperty
 from . import viewmath as view3d_utils
+from .tips import tip
 
 FRONT = (0.0, 0.59, 1.0)                                  # Alias' colours as factors of its grey shading
 BACK = {"GEOMETRIC": (0.75, 0.27, 0.27), "VISUAL": (1.25, 1.25, 0.0)}
@@ -195,6 +196,7 @@ class SURFCORE_OT_orient_normals(bpy.types.Operator):
     the camera, middle-click to turn it away; Esc, Enter or right click ends"""
     bl_idname = "surfcore.orient_normals"
     bl_label = "Set Surface Orientation"
+    description = classmethod(tip)
     bl_options = {'REGISTER'}                  # one undo step per click (undo_push)
     kind: EnumProperty(name="Orientation", items=[
         ("GEOMETRIC", "Geometric", "The surface's own normal: U and V are exchanged to turn it"),

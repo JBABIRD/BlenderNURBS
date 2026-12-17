@@ -16,8 +16,8 @@
     Mesh Smooth          Laplacian smoothing (Alias: 4 iterations, borders fixed)
     Mesh Reduce          fewer triangles (Alias: to 75 %)
     Mesh Hole Fill       closes holes up to a number of border edges
-    Mesh Patch           fills holes following the curvature around them (a quadratic fitted to the rings round the
-                         hole, corrected harmonically to meet the border; Alias' Tessellation Size, Stitch Patch)
+    Mesh Patch           in meshpatch.py: the section under a profile on one side of a hole carried over to the other (Alias);
+                         or whole holes (Surfcore's own)
     Mesh Collar          a NURBS strip (Width wide, Spans across) fitted to the mesh along a border or a curve on
                          it: into the mesh from a border, centred on an inner curve; with history
     Mesh Positioning     moves a scan onto a destination mesh or surface (point-to-plane ICP over the faces selected
@@ -47,7 +47,7 @@ import bpy
 import numpy as np
 from bpy.props import BoolProperty, BoolVectorProperty, EnumProperty, FloatProperty, IntProperty
 
-from . import meshedge, meshposition, meshselect
+from . import meshedge, meshpatch, meshposition, meshselect
 
 
 def _meshes(context):
@@ -314,6 +314,7 @@ class SURFCORE_OT_nurbs_to_mesh(bpy.types.Operator):
 # --------------------------------------------------------------------------- Displacement Map to Mesh
 
 LUMA = (0.2126, 0.7152, 0.0722)               # Blender's colour-to-value weights (Rec. 709, linear)
+LUMA_ALIAS = (0.30, 0.59, 0.11)               # Alias', on the values as stored in the file
 
 
 def _srgb_to_linear(c):
@@ -332,11 +333,13 @@ def surface_material(ob):
     return bpy.data.materials.get(ob.get(COLOR_MAT_KEY, "") or "")
 
 
-def displacement_spec(mat):
+def displacement_spec(mat, alias=False):
     """The material's displacement map: a Displacement node into the Material Output's Displacement, its Height from
     an Image Texture (Color as its value, or Alpha), optionally through a Mapping node (Point). Returns (sampler,
     midlevel, scale) or a reason (str) when there is none Surfcore can read. sampler(st) takes (n, 2) texture
-    coordinates (the surface's normalised parameters) and gives (n,) heights."""
+    coordinates (the surface's normalised parameters) and gives (n,) heights.
+    alias: the image read as Alias 2027.1 does (alias_check/DISPLACEMENT_2027.md): pixel column i at u = i / width, row r from the
+    top at v = 1 - r / height, bilinear, wrapped round, the stored value (not made linear), its own weights for colours."""
     if mat is None or not mat.use_nodes or mat.node_tree is None:
         return "no material with nodes"
     nt = mat.node_tree
@@ -369,9 +372,9 @@ def displacement_spec(mat):
         val = px[:, :, 3] if img.channels == 4 else np.ones((hh, w))
     else:
         rgb = px[:, :, :3] if img.channels >= 3 else np.repeat(px[:, :, :1], 3, axis=2)
-        if not img.is_float and img.colorspace_settings.name == "sRGB":
+        if not alias and not img.is_float and img.colorspace_settings.name == "sRGB":
             rgb = _srgb_to_linear(rgb)
-        val = rgb @ np.array(LUMA)
+        val = rgb @ np.array(LUMA_ALIAS if alias else LUMA)
     mapping = None
     vin = tex.inputs["Vector"]
     if vin.is_linked:
@@ -387,7 +390,8 @@ def displacement_spec(mat):
             src = mp
         if src is not None and src.type not in ('UVMAP', 'TEX_COORD'):
             return f"texture coordinates from a {src.bl_label} node (needs UV)"
-    ext, interp = tex.extension, tex.interpolation
+    ext, interp = ('REPEAT', 'Linear') if alias else (tex.extension, tex.interpolation)
+    shift = (0.0, 1.0) if alias else (0.5, 0.5)     # Blender: a pixel's value is at its middle
 
     def sample(st):
         v = np.column_stack([st, np.zeros(len(st))])
@@ -397,7 +401,7 @@ def displacement_spec(mat):
                 v = (v * sca) @ rot.T + loc
             else:                                   # Texture: the inverse
                 v = ((v - loc) @ rot) / np.where(sca == 0, 1e-30, sca)
-        x, y = v[:, 0] * w - 0.5, v[:, 1] * hh - 0.5
+        x, y = v[:, 0] * w - shift[0], v[:, 1] * hh - shift[1]
         if ext == 'REPEAT':
             wrap_x, wrap_y = (lambda i: i % w), (lambda j: j % hh)
         else:
@@ -418,33 +422,55 @@ def displacement_spec(mat):
     return sample, mid, scale
 
 
-def displacement_to_mesh(ob, spec, detail=40, tol=5e-4):
+def _speed(evaluate, surf, uv):
+    """Root of |S_u| |S_v| at the parameters uv, u and v running from 0 to 1 over the whole surface. On a knot the span before it
+    counts, as in Alias."""
+    out = np.ones(len(uv))
+    for i, (knots, deg) in enumerate(((surf[2], surf[0]), (surf[3], surf[1]))):
+        k = np.asarray(knots, float)
+        ks = np.unique(k[deg:len(k) - deg])
+        x = uv[:, i]
+        j = np.clip(np.searchsorted(ks, x - 1e-9 * (ks[-1] - ks[0])) - 1, 0, len(ks) - 2)
+        h = 1e-4 * (ks[j + 1] - ks[j]) * np.where(x - ks[j] > 0.5 * (ks[j + 1] - ks[j]), -1.0, 1.0)
+        q = [uv.copy() for _ in range(3)]
+        for n in (1, 2):
+            q[n][:, i] = x + n * h
+        p = evaluate(np.concatenate(q)).reshape(3, -1, 3)
+        out *= np.linalg.norm(-3.0 * p[0] + 4.0 * p[1] - p[2], axis=1) / np.abs(2.0 * h) * (ks[-1] - ks[0])
+    return np.sqrt(out)
+
+
+def displacement_to_mesh(ob, spec, detail=40, tol=5e-4, alias=False):
     """Displacement Map to Mesh for one surface: its cells by Alias' rule (`meshtess.displacement_cells`; the map plays no part in
-    it), joined by triangles, each vertex moved along the normal by (height - Midlevel) x Scale, as Blender's Displacement node does.
-    Trimmed surfaces keep the cells whose centres lie in the trimmed region. Returns (mesh object, its distance from the displaced
+    it), joined by triangles, each vertex moved along the normal by (height - Midlevel) x Scale, as Blender's Displacement node does,
+    or (alias) by Alias' 0.1 x height x root(|S_u| |S_v|). A trimmed surface is divided over the box round its trim loops, the trim's
+    border gets a point at every side of a cell it crosses, as in Alias. Returns (mesh object, its distance from the displaced
     surface)."""
     from . import master_trim_loops, meshcore, meshtess as mt, sc, surface_tuple
     sample, mid, scale = spec
     S, W = surface_tuple(ob), surface_tuple(ob, True)
     evaluate = mt.evaluator(W)                       # lengths are the world's, the mesh is made in the surface's own space
-    c = mt.displacement_cells(W, evaluate, tol, detail)
-    _P, T, st = mt.triangles(evaluate, c, tol)
-    lo = np.array([c[:, 0].min(), c[:, 2].min()])
-    size = np.array([c[:, 1].max(), c[:, 3].max()]) - lo
-    loops = master_trim_loops(ob)
+    (ulo, uhi, _k), (vlo, vhi, _k) = mt._inner_knots(W[2], W[0]), mt._inner_knots(W[3], W[1])
+    lo, size = np.array([ulo, vlo]), np.array([uhi - ulo, vhi - vlo])
+    loops = [np.clip(np.asarray(lp, float).reshape(-1, 2), lo, lo + size) for lp in master_trim_loops(ob)]
+    box = None
     if loops:
-        C = np.column_stack([c[:, :2].mean(axis=1), c[:, 2:].mean(axis=1)])
-        inside = np.zeros(len(C), dtype=int)
-        for lp in loops:
-            inside += _in_polygon(C, np.asarray(lp[:-1], dtype=np.float64)).astype(int)
-        T = T[inside[mt.cell_of(c, st[T].mean(axis=1) * size + lo)] % 2 == 1]
-        used, T = np.unique(T, return_inverse=True)
-        st, T = st[used], T.reshape(-1, 3)
+        q = np.concatenate(loops)
+        a, b = q.min(axis=0), q.max(axis=0)
+        if (b - a > 1e-9 * size).all():
+            box = (a[0], b[0], a[1], b[1])
+    c = mt.displacement_cells(W, evaluate, tol, detail, box)
+    _P, T, st = mt.triangles(evaluate, c, tol, mt.displacement_limit(W, detail), loops, True)
+    at = np.array([c[:, 0].min(), c[:, 2].min()])
+    st = (st * (np.array([c[:, 1].max(), c[:, 3].max()]) - at) + at - lo) / size     # 0..1 over the whole surface
+    own = mt.evaluator(S)
 
     def moved(st):
-        P, N = (np.asarray(x, float).reshape(-1, 3) for x in sc.surface_eval(S, list(map(tuple, (st * size + lo).tolist()))))
+        uv = st * size + lo
+        P, N = (np.asarray(x, float).reshape(-1, 3) for x in sc.surface_eval(S, list(map(tuple, uv.tolist()))))
         N /= np.maximum(np.linalg.norm(N, axis=1), 1e-30)[:, None]
-        return P + N * ((sample(st) - mid) * scale)[:, None]
+        h = 0.1 * sample(st) * _speed(own, S, uv) if alias else (sample(st) - mid) * scale
+        return P + N * h[:, None]
     P = moved(st)
     err = 0.0
     for corners in ((0, 1), (1, 2), (2, 0), (0, 1, 2)) if len(T) else ():
@@ -475,6 +501,11 @@ class SURFCORE_OT_disp_map_to_mesh(bpy.types.Operator):
     tolerance: FloatProperty(name="Mesh Tolerance", default=0.0005, min=0.0, unit='LENGTH', precision=5,
                              description="How far the tessellation may be from the surface before the displacement "
                                          "(Alias' Mesh Tolerance, 0.5 mm)")
+    height: EnumProperty(name="Height", default='ALIAS', items=[
+        ('ALIAS', "As Alias", "Alias 2027's height: 0.1 x map value x the surface's size (the root of its lengths in u and v, at that "
+                              "place); Midlevel and Scale are not used, and the image is read as Alias reads it"),
+        ('MATERIAL', "As Rendered", "(Map value - Midlevel) x Scale of the material's Displacement node, as Blender renders it")],
+        description="How high the map lifts the surface (the choice is Surfcore's own: Alias has only its own height)")
 
     @classmethod
     def poll(cls, context):
@@ -488,11 +519,11 @@ class SURFCORE_OT_disp_map_to_mesh(bpy.types.Operator):
             return {'CANCELLED'}
         made, skipped = [], []
         for o in surfs:
-            spec = displacement_spec(surface_material(o))
+            spec = displacement_spec(surface_material(o), self.height == 'ALIAS')
             if isinstance(spec, str):
                 skipped.append(f"{o.name}: {spec}")
                 continue
-            made.append(displacement_to_mesh(o, spec, self.detail, self.tolerance))
+            made.append(displacement_to_mesh(o, spec, self.detail, self.tolerance, self.height == 'ALIAS'))
         if not made:
             self.report({'WARNING'}, "Displacement Map to Mesh: nothing made (" + "; ".join(skipped) + ")")
             return {'CANCELLED'}
@@ -1460,74 +1491,6 @@ def _dist_to_polygon(P, poly):
     t = np.clip(((P[:, None, :] - a[None]) * ab[None]).sum(axis=2) / L2[None], 0.0, 1.0)
     q = a[None] + t[:, :, None] * ab[None]
     return np.sqrt(((P[:, None, :] - q) ** 2).sum(axis=2)).min(axis=1)
-
-
-class SURFCORE_OT_mesh_patch(_MeshOp, bpy.types.Operator):
-    """Mesh Patch: fill the holes of the picked meshes following the curvature round them (Alias 2027.1 asks for two profiles
-    across the hole and a rail between them instead)"""
-    bl_idname = "surfcore.mesh_patch"
-    bl_label = "Mesh Patch"
-    tessellation_size: FloatProperty(name="Max edge length", default=0.01, min=1e-7, unit='LENGTH', precision=4,
-                                     description="Distance between the patch's vertices (Alias: 10 mm)")
-    stitch_patch: BoolProperty(name="Stitch Patch", default=False,
-                               description="Make the patch part of the mesh (Alias' Stitch button; off: a new mesh)")
-    stitch_tolerance: FloatProperty(name="Stitch tolerance", default=0.0005, min=0.0, unit='LENGTH', precision=5,
-                                    description="Border vertices of the patch closer than this to others are welded "
-                                                "(Alias: 0.5 mm)")
-
-    def draw(self, context):
-        col = self.layout.column()
-        col.prop(self, "tessellation_size")
-        col.prop(self, "stitch_patch")
-        sub = col.row()
-        sub.enabled = self.stitch_patch
-        sub.prop(self, "stitch_tolerance")
-
-    def execute(self, context):
-        from . import meshcore as mc, meshholes as mh
-        ms = self.meshes(context)
-        if not ms:
-            return {'CANCELLED'}
-        out, made, total, left = [], [], 0, []
-        for ob in ms:
-            V, T, _F = mc.arrays(ob)
-            P, F, n, why = mh.fill(V, T, 10 ** 9, size=self.tessellation_size)
-            left += [f"{ob.name}: {w}" for w in why]
-            if len(T) and n > 1 and n == len(T):
-                self.report({'WARNING'}, f"Mesh Patch: {ob.name}: no two triangles are joined: Mesh Weld Vertices first")
-                continue
-            total += n
-            if not n:
-                continue
-            out.append(f"{ob.name}: {n} hole(s), {len(F)} triangles")
-            if self.stitch_patch:
-                try:
-                    mh.append(ob, P, F)
-                except ValueError as e:
-                    left.append(str(e))
-                    continue
-                if self.stitch_tolerance > 0.0:
-                    rim = np.unique(F[F < len(V)])
-                    S = abs(ob.matrix_world.determinant()) ** (1.0 / 3.0)
-
-                    def weld(bm, rim=rim, tol=self.stitch_tolerance / S):
-                        bm.verts.ensure_lookup_table()
-                        bmesh.ops.remove_doubles(bm, verts=[bm.verts[i] for i in rim if bm.verts[i].is_boundary], dist=tol)
-                    if rim.size and mc.boundaries(np.concatenate([T, F])) > 1:
-                        _bm_apply(ob, weld)
-            else:
-                used, t = np.unique(F, return_inverse=True)
-                made.append(mc.new_object(ob.name + " patch", np.concatenate([V, P])[used], t.reshape(-1, 3), ob,
-                                          ob.data.polygons[0].use_smooth))
-        if made:
-            for o in context.selected_objects:
-                o.select_set(False)
-            for o in made:
-                o.select_set(True)
-            context.view_layer.objects.active = made[-1]
-        self.report({'INFO'} if total and not left else {'WARNING'},
-                    "Mesh Patch: " + ("; ".join(out) if out else "no holes found") + ("; " + "; ".join(left) if left else ""))
-        return {'FINISHED'} if total else {'CANCELLED'}
 
 
 # --------------------------------------------------------------------------- Mesh Collar
@@ -3043,7 +3006,7 @@ class SURFCORE_OT_mesh_weld_vertices(_MeshOp, bpy.types.Operator):
 CLASSES = (SURFCORE_OT_mesh_intersect, SURFCORE_OT_mesh_cut, SURFCORE_OT_mesh_cut_components, SURFCORE_OT_mesh_weld_vertices, SURFCORE_OT_nurbs_to_mesh, SURFCORE_OT_subdiv_to_mesh, SURFCORE_OT_disp_map_to_mesh, SURFCORE_OT_mesh_boundaries,
            SURFCORE_OT_mesh_project_curve, SURFCORE_OT_mesh_project_normal, SURFCORE_OT_cloud_to_mesh,
            SURFCORE_OT_mesh_smooth, SURFCORE_OT_mesh_reduce,
-           SURFCORE_OT_mesh_hole_fill, SURFCORE_OT_mesh_patch, meshedge.SURFCORE_OT_mesh_collar, *meshposition.CLASSES,
+           SURFCORE_OT_mesh_hole_fill, *meshpatch.CLASSES, meshedge.SURFCORE_OT_mesh_collar, *meshposition.CLASSES,
            meshedge.SURFCORE_OT_mesh_theoretical, meshedge.SURFCORE_OT_mesh_edge_reconstruct, SURFCORE_OT_mesh_bridge,
            SURFCORE_OT_mesh_repair, SURFCORE_OT_mesh_offset, SURFCORE_OT_mesh_stitch,
            SURFCORE_OT_mesh_reverse)
@@ -3055,9 +3018,11 @@ def register():
     for c in CLASSES:
         bpy.utils.register_class(prepare(c) if c.bl_idname in PICKS else real_lengths(c))   # length options in real units
     meshselect.register()
+    meshpatch.register_scene()
 
 
 def unregister():
+    meshpatch.unregister_scene()
     meshselect.unregister()
     for c in reversed(CLASSES):
         bpy.utils.unregister_class(c)

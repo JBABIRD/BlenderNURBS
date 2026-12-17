@@ -23,6 +23,8 @@ import gpu
 import numpy as np
 from gpu_extras.batch import batch_for_shader
 
+from .system import command
+
 PICK_PX = 14.0
 DEG_PER_PX = 0.5
 RING_RGBA = (0.2, 0.85, 1.0, 1.0)
@@ -340,7 +342,7 @@ class SURFCORE_OT_twist_rig_handles(bpy.types.Operator):
         if not self._alive(context, event):
             self._end(context)
             return {'CANCELLED'}
-        if event.ctrl and event.type == 'Z' and event.value == 'PRESS':     # undo / redo: the handles end with it
+        if command(event) and event.type == 'Z' and event.value == 'PRESS':     # undo / redo: the handles end with it
             self._end(context)
             return {'PASS_THROUGH'}
         at = _viewport_at(context, event)

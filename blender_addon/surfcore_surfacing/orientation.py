@@ -126,15 +126,14 @@ def _front_colour(disp):
 
 
 def _put(disp, mat):
+    from .cadio import show_material
     if mat.name == RANDOM_MAT:
         owner = disp.parent if disp.parent is not None else disp
         sce = bpy.context.scene
         disp.color = random_colour(owner.name, sce.surfcore_random_saturation, sce.get(SEED_KEY, 0))
     else:
         disp.color = _front_colour(disp)
-    if len(disp.data.materials) != 1 or disp.data.materials[0] is not mat:
-        disp.data.materials.clear()
-        disp.data.materials.append(mat)
+    show_material(disp, mat)
 
 
 def _mat(scene):
@@ -151,10 +150,8 @@ def remove(scene):
     from . import cadio
     zebra = getattr(scene, "surfcore_zebra", False)
     for ob in _displays(scene):
-        me = ob.data
-        if any(m is not None and m.name in (MAT_NAME, RANDOM_MAT) for m in me.materials):
-            me.materials.clear()
-            me.materials.append(cadio.display_material_for(ob, zebra))
+        if cadio.shows(ob, MAT_NAME, RANDOM_MAT):
+            cadio.show_material(ob, cadio.display_material_for(ob, zebra))
 
 
 def refresh_object(ob):

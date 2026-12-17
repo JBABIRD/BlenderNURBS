@@ -8,7 +8,8 @@ The fit has fixed end points and uniform knots. Stages, each on 25 samples of th
  B  10 passes of a pull: at the peak of every inner basis function (rounded to 0.01 span) the curve is compared with
     the closest source point and the CV moves by 0.5 / (basis value) times the difference;
  A and B run from three sets of start parameters: the source's own, its arc length, and an arc length weighted with
- the turning (only for a source that turns by a degree or more). The result with the smallest largest distance wins.
+ the turning (only for a source that turns by a degree or more). The result with the smallest largest distance wins, measured
+ from the closest points that two Newton steps find from the samples' even parameters (far_seen).
  When the last start's result is farther than the tolerance (0.1 mm), blocks of 500 passes with all inner CVs free
  follow from the best B result, each followed by a B, until the distance is within the tolerance or a block lowers it
  by less than 0.005 %."""
@@ -221,6 +222,11 @@ class _Fitter:
     def far(self, F):
         return float(np.linalg.norm(self.B(self.closest(F)) @ F - self.Q, axis=1).max())
 
+    def far_seen(self, F):
+        """The largest distance as Alias takes it to choose between the starts (2026-12-17): the closest points are looked for by two
+        Newton steps from the samples' own even parameters, so a fit that runs unevenly along the source counts as far."""
+        return float(np.linalg.norm(self.B(self.feet(F, self.t, 2)) @ F - self.Q, axis=1).max())
+
     def on_source(self, c):
         """The source points closest to the points c."""
         t = self.T[((self.D[None] - c[:, None]) ** 2).sum(-1).argmin(1)]
@@ -352,7 +358,7 @@ class _Fitter:
         w = self.weighted_start()
         if w is not None:
             starts.append(w)
-        best, pulled = None, None
+        best, pulled, seen = None, None, None
         for p in starts:
             F = self.stage_a(p)
             e = self.far(F)
@@ -363,8 +369,9 @@ class _Fitter:
                 e = self.far(F)
                 if e < best[1]:
                     best = (F, e)
-            if pulled is None or e < pulled[1]:
-                pulled = (F, e)
+            x = e if one else self.far_seen(F)
+            if pulled is None or x < seen:
+                pulled, seen = (F, e), x
         if e <= tol or blocks <= 0:             # e: the last start's result after B, as Alias (not the best one)
             return best
         F, d = pulled

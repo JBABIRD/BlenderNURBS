@@ -31,8 +31,7 @@ Newton or nearest-point corrections of the parameters from the chord start (pass
 (5 points: 0.09 mm off at best with the default options, 0.87 mm with Tolerance 50 and one span). Not followed further: the iteration is Alias' own.
 
 As Alias since 2026-12-16: no curve from 2 or 3 points, 4 points interpolated at chord-length parameters (smoke test "Sketch").
-Surfcore fits longer strokes by least squares with the fewest uniform spans within the tolerance. Its CVs, knots and sometimes the number of spans
-differ from Alias'.
+Surfcore fitted longer strokes by least squares with the fewest uniform spans within the tolerance until v0.433; now: the end of this file.
 
 ### The raw strokes tried offline (2026-12-16 night, `sketch_2027.json`)
 - Stroke E (5 points, one span): the differences stroke point - curve at the points' chord-length parameters are exact multiples (1e-5) of
@@ -50,3 +49,20 @@ differ from Alias'.
 `sketch_2027.json`: five strokes (A - E, 5 to 31 points, in mm) with the resulting degree, knots and CVs, defaults and Tolerance 0.5 - 30, Maximum Spans 1 - 8,
 Curve Degree 1 and 5 (19 cases), for a fit to be tried without Alias. Stroke B: Tolerance 0.5, 1 and 10 give the same curve, 3 and 5 another, 30 a third;
 Maximum Spans 3, 4 and 8 the same three spans, the knot added half way between the 2-span knot and the end.
+
+## Found offline on the 21 fits (2026-12-17)
+- **One span:** least squares of all four CVs at chord-length parameters, the end CVs free too, and only then the end CVs put on the stroke's ends. Stroke E: the CVs to 7e-5 mm.
+- **The tolerance thins the stroke first.** Quarter circle C, one span: of all 32768 symmetric choices of its 31 points exactly one gives Alias' CVs, to 4e-5 mm (the next misses by 0.004): points
+  0 1 5 7 10 12 14 16 18 20 23 25 29 30. One rule keeps just these, with any limit from 2.40 to 3.05 mm, so with the Tolerance of 3: going along the stroke, point i stays when the step i .. i+1 leaves the
+  direction of the step after the last point kept by more than the tolerance (measured square to that direction). With Tolerance 500 fewer than 4 points stay: no curve, as recorded.
+  Checked on one thinned stroke only; on the others (tolerances 0.5 to 30) the rule drops nothing, so they do not test it. Also possible on this stroke: a limit on the angle between 3.7 and 4.8 degrees.
+- **Spans = points left / 3, rounded down, Maximum Spans at most:** right in all 21 (5 points 1; 6 and 7 points 2; 9 points 3, also with Maximum Spans 4 and 8; 14 points 4, also with 8), and in the table above for 4 to 8 points.
+- **Open: two and more spans, and stroke B with one span.** Ruled out:
+  - Fit Curve's fitter on the stroke as polyline, on the interpolating spline or on the one-span fit (stages A, B, blocks; 1 and 2 spans): 16 mm (C, one span) to some 100 mm off.
+  - D (6 points, 5 CVs) is not the least-squares fit of its 6 points for any increasing parameters found by a search from many starts, ends free or fixed, knot as recorded, at 0.5 or free (best: the normal equations miss by 1.5 to 4 mm);
+    degree 5 (7 points, 7 CVs) does not pass through the points, as every least-squares fit at different parameters would.
+  - B, one span: no choice of its points and no weights at chord-length parameters; not on the way of Newton, Gauss-Newton or nearest-point corrections (steps times 0.25 to 3, starts from lengths to the power 0 to 2 and Foley's) nor their end.
+  - Smooth strokes are changed too: C with 2 spans is 5 mm off the stroke where the least-squares fit is 0.4 mm off; C and D have nearly the same knot (0.5448, 0.5442), and all curves of two and more spans run about twice as fast at
+    the ends as in the middle.
+Surfcore since v0.434.0: the thinning, the number of spans and the one-span fit; two and more spans by least squares with uniform knots as before.
+Over the 21 fits: spans as Alias 14 before, 21 now; largest distance from Alias' curve, mean 53 before, 44 mm now (the strokes are about 1.1 m long); two curves exact (before none).

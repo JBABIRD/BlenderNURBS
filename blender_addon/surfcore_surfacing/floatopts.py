@@ -35,11 +35,11 @@ SKIP = {"SURFCORE_OT_pick_click", "SURFCORE_OT_mouse", "SURFCORE_OT_pick_mode", 
         "SURFCORE_OT_cos_key", "SURFCORE_OT_edit_point_drag", "SURFCORE_OT_edit_point_type", "SURFCORE_OT_handle_click",
         "SURFCORE_OT_handle_key", "SURFCORE_OT_handle_type", "SURFCORE_OT_drag_keypoint", "SURFCORE_OT_keypoint_type",
         "SURFCORE_OT_locator_click", "SURFCORE_OT_locator_drag", "SURFCORE_OT_construct_click", "SURFCORE_OT_construct_type",
-        "SURFCORE_OT_layer_select",
+        "SURFCORE_OT_layer_select", "SURFCORE_OT_history_edit", "SURFCORE_OT_history_inputs",
         "SURFCORE_OT_iso_vector", "SURFCORE_OT_isoang_vector", "SURFCORE_OT_draft_vector"}
 NO_SETTINGS = {"surfcore.pick_tool"}                  # its settings stay in the header: the window keeps the last tool's options
 CONTROL_WINDOWS = {"surfcore.transform_cv_tool"}      # tools whose settings open the window
-HIDE_PROPS = {"rna_type", "sc_options_only", "sc_inputs"}
+HIDE_PROPS = {"rna_type", "sc_options_only", "sc_inputs", "sc_reopen", "sc_repick"}
 
 _st = {"win": None,          # as_pointer() of the floating window
        "shown": None,        # key of the tool shown
@@ -152,9 +152,44 @@ ROW_ITEMS = {"prop", "label", "operator", "menu", "prop_enum", "prop_menu_enum",
              "template_ID", "prop_search"}
 
 
+def needed_width(p, text, k):
+    """The width in which name and value of property `p` can be read in one field (pixels at UI scale 1, as Blender 5.2 draws them)."""
+    from .palette import text_width
+    label = text_width(text)
+    if p.type == 'BOOLEAN':
+        return label + 30.0
+    if p.type in ('FLOAT', 'INT'):
+        return label + text_width("-0.0000 mm" if p.type == 'FLOAT' else "0000") + 24.0
+    if p.type == 'ENUM':                       # the name gets a third
+        return max((label + 8.0) * 3.0, 1.5 * (30.0 + max((text_width(i.name) for i in p.enum_items), default=40.0)))
+    return (label + 8.0) * 3.0
+
+
+def wrapped(text, room):
+    """The text in lines no wider than `room` where its words allow it."""
+    from .palette import text_width
+    lines = [""]
+    for word in text.split():
+        one = f"{lines[-1]} {word}".strip()
+        if lines[-1] and text_width(one) > room:
+            lines.append(word)
+        else:
+            lines[-1] = one
+    return lines
+
+
+def _room():
+    """The width of the options in the window (Blender gives a Text Editor's sidebar 160 px at UI scale 1, however wide the window is)."""
+    region = bpy.context.region
+    if region is None or region.width < 2:
+        return None
+    return region.width / bpy.context.preferences.system.ui_scale - 37.0
+
+
 class _Layout:
     """A UILayout whose prop(op_proxy, ...) calls go to the operator stored properties; it also
-    adds up the height drawn (vertical layouts: one row per item; a row(), split() ... is one row)."""
+    adds up the height drawn (vertical layouts: one row per item; a row(), split() ... is one row).
+    A name that does not fit beside its value gets a line of its own above it; a switch's name goes on below."""
 
     def __init__(self, lay, props, cnt=None, vertical=True, row=ROW_COLUMN):
         object.__setattr__(self, "_lay", lay)
@@ -173,6 +208,41 @@ class _Layout:
                 pass
         return 1
 
+    def _two_lines(self, data, name, k):
+        """Draws a property whose name does not fit; True when it was drawn here."""
+        room = _room()
+        if room is None or not self._vertical or any(k.get(q) for q in ("icon_only", "expand", "toggle", "index", "emboss")):
+            return False
+        room -= 12.0 if self._row == ROW_BOX else 0.0
+        p = data.bl_rna.properties.get(name) if hasattr(data, "bl_rna") else None
+        if p is None or p.type in ('POINTER', 'COLLECTION') or getattr(p, "is_enum_flag", False):
+            return False
+        text = k.get("text")
+        text = p.name if text is None else text
+        if getattr(p, "is_array", False):
+            if p.type != 'FLOAT' or p.subtype in ('COLOR', 'COLOR_GAMMA') or p.array_length > 4:
+                return False
+            if text:
+                self._lay.label(text=text)
+            col = self._lay.column(align=True)           # the components below each other
+            for i in range(p.array_length):
+                col.prop(data, name, **{**k, "text": "XYZW"[i], "index": i})
+            self._cnt.rows += (bool(text) + p.array_length) * self._row
+            return True
+        if not text or needed_width(p, text, k) <= room:
+            return False
+        if p.type == 'BOOLEAN':
+            first, *rest = wrapped(text, room - 30.0)
+            self._lay.prop(data, name, **{**k, "text": first})
+            for line in rest:
+                self._lay.label(text=line, icon='BLANK1')
+            self._cnt.rows += (1 + len(rest)) * self._row
+            return True
+        self._lay.label(text=text)
+        self._lay.prop(data, name, **{**k, "text": ""})
+        self._cnt.rows += 2 * self._row
+        return True
+
     def __getattr__(self, name):
         attr = getattr(self._lay, name)
         if not callable(attr):
@@ -180,6 +250,17 @@ class _Layout:
 
         def call(*a, **k):
             a = tuple(self._props if isinstance(x, _Op) else x for x in a)
+            if name in ("row", "grid_flow") and self._vertical and _room() is not None:
+                return _Row(self, {"align": bool(k.get("align"))} if name == "grid_flow" else k)
+            if name == "prop" and len(a) == 2 and self._two_lines(a[0], a[1], k):
+                return None
+            if name == "label" and self._vertical and k.get("text") and _room() is not None:
+                icon = k.get("icon", 'NONE') != 'NONE' or k.get("icon_value")
+                lines = wrapped(k["text"], _room() - (12.0 if self._row == ROW_BOX else 0.0) - (26.0 if icon else 8.0))
+                for i, line in enumerate(lines):
+                    attr(**({**k, "text": line} if i == 0 else {"text": line, "icon": 'BLANK1' if icon else 'NONE'}))
+                self._cnt.rows += len(lines) * self._row
+                return None
             r = attr(*a, **k)
             cnt = self._cnt
             if isinstance(r, bpy.types.UILayout):
@@ -201,7 +282,89 @@ class _Layout:
         return call
 
     def __setattr__(self, name, value):
-        setattr(self._lay, name, value)
+        if name != "use_property_split":       # (too narrow for a column of names)
+            setattr(self._lay, name, value)
+
+
+def _item_width(name, a, k):
+    """The width an item of a row needs, or None (not known: it stays in the row)."""
+    from .palette import text_width
+    icon = 18.0 if k.get("icon", 'NONE') != 'NONE' or k.get("icon_value") else 0.0
+    if name == "label":
+        return text_width(k.get("text") or "") + 8.0 + icon
+    if name == "operator":
+        text = k.get("text")
+        if text is None:
+            mod, _dot, fn = a[0].partition(".")
+            text = getattr(getattr(bpy.ops, mod), fn).get_rna_type().name
+        return (text_width(text) + 16.0 if text else 4.0) + icon
+    if name != "prop" or len(a) != 2 or not hasattr(a[0], "bl_rna"):
+        return None
+    p = a[0].bl_rna.properties.get(a[1])
+    if p is None or p.type in ('POINTER', 'COLLECTION'):
+        return None
+    if k.get("icon_only"):
+        return 22.0
+    if p.type == 'ENUM' and k.get("expand"):
+        return sum(text_width(i.name) + 14.0 for i in p.enum_items)
+    text = p.name if k.get("text") is None else k["text"]
+    if not text:
+        return 60.0 if p.type != 'BOOLEAN' else 22.0
+    return needed_width(p, text, k) if not getattr(p, "is_array", False) else 1000.0
+
+
+class _Row(_Layout):
+    """A row() of a tool's options: what does not fit beside the former items goes on in the next line."""
+
+    def __init__(self, up, k):
+        super().__init__(up._lay.column(align=bool(k.get("align"))), up._props, up._cnt, False, up._row)
+        for key, v in (("_k", k), ("_box", up._row == ROW_BOX), ("_now", None), ("_wide", 0.0)):
+            object.__setattr__(self, key, v)
+        self._cnt.rows += up._row
+
+    def _line(self, new=False):
+        if self._now is None or new:
+            if self._now is not None:
+                self._cnt.rows += ROW_COLUMN
+            object.__setattr__(self, "_now", self._lay.row(**self._k))
+            object.__setattr__(self, "_wide", 0.0)
+        return self._now
+
+    def __getattr__(self, name):
+        if not callable(getattr(self._lay, name)):
+            return getattr(self._lay, name)
+
+        def call(*a, **k):
+            a = tuple(self._props if isinstance(x, _Op) else x for x in a)
+            try:
+                w = _item_width(name, a, k)
+            except (AttributeError, KeyError, TypeError):
+                w = None
+            room = _room() - (12.0 if self._box else 0.0)
+            line = self._line(w is not None and self._wide > 0.0 and self._wide + w > room)
+            if w is not None and w > room and self._wide == 0.0 and name == "prop":      # too wide even alone
+                if k.get("expand"):
+                    n = len(a[0].bl_rna.properties[a[1]].enum_items)
+                    self._lay.column(align=True).prop(*a, **k)
+                    self._cnt.rows += (n - 1) * ROW_COLUMN
+                else:
+                    own = _Layout(self._lay, self._props, self._cnt, True, ROW_COLUMN)
+                    before = self._cnt.rows
+                    own.prop(*a, **k)
+                    self._cnt.rows = max(before, self._cnt.rows - ROW_COLUMN)
+                object.__setattr__(self, "_wide", room)
+                return None
+            object.__setattr__(self, "_wide", self._wide + (w or 0.0))
+            r = getattr(line, name)(*a, **k)
+            if isinstance(r, bpy.types.UILayout):
+                return _Layout(r, self._props, self._cnt, False, ROW_BOX if name == "box" else self._row)
+            return r
+        return call
+
+    def __setattr__(self, name, value):
+        super().__setattr__(name, value)
+        if self._now is not None and name not in ("enabled", "active", "use_property_split", "scale_x", "scale_y"):
+            setattr(self._now, name, value)
 
 
 class _Op:
@@ -265,7 +428,7 @@ def _draw_options(layout, context, cnt):
         dynmeasure.draw_control(_Layout(layout, None, cnt), context)
         return
     from . import meshselect
-    if isinstance(meshselect.STEP["op"], meshselect._RegionStep):
+    if isinstance(meshselect.STEP["op"], meshselect._RegionStep) or hasattr(meshselect.STEP["op"], "draw_options"):
         _st["title"] = meshselect.STEP["op"].TITLE + " Control"
         meshselect.draw_control(_Layout(layout, None, cnt), context)
         return
@@ -284,10 +447,11 @@ def _draw_options(layout, context, cnt):
         return
     _st["title"] = op.bl_label
     if not live:
-        layout.label(text="Fixed: picked since", icon='INFO')
-        cnt.rows += ROW_COLUMN
+        _Layout(layout, None, cnt).label(text="Fixed: picked since", icon='INFO')
     col = layout.column()
     col.enabled = live
+    from .history import draw_opened
+    cnt.rows += ROW_COLUMN * draw_opened(op, col)
     cls = bpy.types.Operator.bl_rna_get_subclass_py(op.bl_idname)
     if cls is not None and callable(getattr(cls, "draw", None)):
         try:
@@ -297,9 +461,9 @@ def _draw_options(layout, context, cnt):
             traceback.print_exc()
     col.use_property_split = False          # the window is narrow: the names inside the fields
     col.use_property_decorate = False
+    lay = _Layout(col, op.properties, cnt)
     for name in _visible(op):
-        col.prop(op.properties, name)
-        cnt.rows += ROW_COLUMN
+        lay.prop(op.properties, name)
 
 
 def is_float_area(area):
@@ -493,6 +657,26 @@ def _hwnd(wm, w):
 PAD = 22.0          # space above and below the options (pixels at UI scale 1)
 
 
+def _work_area(h, u32, ct, W):
+    """The usable part (left, top, right, bottom) of the monitor the window is on, or None."""
+    class Info(ct.Structure):
+        _fields_ = [("cbSize", W.DWORD), ("rcMonitor", W.RECT), ("rcWork", W.RECT), ("dwFlags", W.DWORD)]
+    m = Info()
+    m.cbSize = ct.sizeof(Info)
+    u32.MonitorFromWindow.restype = ct.c_void_p
+    if not u32.GetMonitorInfoW(ct.c_void_p(u32.MonitorFromWindow(h, 2)), ct.byref(m)):
+        return None
+    return m.rcWork.left, m.rcWork.top, m.rcWork.right, m.rcWork.bottom
+
+
+def _on_screen(top, height, area):
+    """Top and height of a window that must not end below the usable screen: moved up first, then shortened (its contents scroll)."""
+    if area is None:
+        return top, height
+    height = min(height, area[3] - area[1])
+    return max(area[1], min(top, area[3] - height)), height
+
+
 def _fit_height(h, u32, ct, W):
     """The outer window height whose client area holds the rows drawn."""
     ui = bpy.context.preferences.system.ui_scale
@@ -531,9 +715,9 @@ def _place(wm, w):
         rect = (r.left, r.top, r.right - r.left, r.bottom - r.top)
         if _st.get("fitted") != _st.get("rows"):          # other options: fit the height to them
             _st["fitted"] = _st.get("rows")
-            hh = _fit_height(h, u32, ct, W)
-            if hh != rect[3]:
-                u32.SetWindowPos(h, 0, rect[0], rect[1], rect[2], hh, flags)
+            y, hh = _on_screen(rect[1], _fit_height(h, u32, ct, W), _work_area(h, u32, ct, W))
+            if (y, hh) != (rect[1], rect[3]):
+                u32.SetWindowPos(h, 0, rect[0], y, rect[2], hh, flags)
                 u32.GetWindowRect(h, ct.byref(r))
                 rect = (r.left, r.top, r.right - r.left, r.bottom - r.top)
         if rect != _st["rect"]:
@@ -566,7 +750,11 @@ def _place(wm, w):
             side = next((rg.width for rg in a.regions if rg.type == 'UI'), 0)
             x = pt.x + a.x + a.width - side - int(230 * ui)
             y = pt.y + (cr.bottom - (a.y + a.height)) + int(60 * ui)
-    u32.SetWindowPos(h, 0, int(x), int(y), int(width), _fit_height(h, u32, ct, W), flags)
+    u32.SetWindowPos(h, 0, int(x), int(y), int(width), _fit_height(h, u32, ct, W), flags)      # (there first: its monitor counts)
+    yy, hh = _on_screen(int(y), _fit_height(h, u32, ct, W), _work_area(h, u32, ct, W))
+    u32.GetWindowRect(h, ct.byref(r))
+    if (yy, hh) != (r.top, r.bottom - r.top):
+        u32.SetWindowPos(h, 0, r.left, yy, r.right - r.left, hh, flags)
     _st["fitted"] = _st.get("rows")
     u32.GetWindowRect(h, ct.byref(r))
     _st["rect"] = (r.left, r.top, r.right - r.left, r.bottom - r.top)
@@ -660,8 +848,9 @@ def _update():
         return
     _st["win"] = w.as_pointer()
     a = w.screen.areas[0]
-    if _st["shown"] != key or trim != _st.get("trim"):
+    if _st["shown"] != key or trim != _st.get("trim") or live != _st.get("live"):      # (live: picked since, the options are fixed)
         a.tag_redraw()
+    _st["live"] = live
     if _st.get("drawn_rows") != _st.get("rows"):
         _st["drawn_rows"] = _st.get("rows")
         a.tag_redraw()

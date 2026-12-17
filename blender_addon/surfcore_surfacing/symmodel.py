@@ -233,6 +233,26 @@ def _enforce(ob, key):
     return bool(ch.any())
 
 
+def carry(ob, T, plane, reversed_u):
+    """A copy of a symmetric object whose CVs were taken through the world transform `T` (4 x 4): its own plane goes with it.
+    `plane`: the original's (origin, normal) in world space; `reversed_u`: its U was turned round. Symmetry Plane Align ends
+    (the copy stands somewhere else)."""
+    remove(ob, ALIGN_KEY)
+    if KEY not in ob:
+        return
+    o, n = plane
+    d = json.loads(ob[KEY])
+    m = np.linalg.inv(T[:3, :3]).T @ n
+    lo, ln = _plane_to_local(ob, T[:3, :3] @ o + T[:3, 3], m / np.linalg.norm(m))
+    side = not d["side"] if reversed_u and d["dir"] == "U" else d["side"]
+    _remember(ob, KEY, dict(d, origin=lo, normal=ln, side=side))
+
+
+def plane_of(ob):
+    """(origin, normal) of a symmetric object's plane in world space, None without one."""
+    return _plane_to_world(ob, json.loads(ob[KEY])) if KEY in ob else None
+
+
 def blocked(ob):
     """Why the object cannot take a link of its own, or None."""
     from . import BLEND_KEY, CORNER_KEY, LINK_KEY, SBLEND_KEY

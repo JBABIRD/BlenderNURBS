@@ -304,7 +304,7 @@ def _write_operator_options(context, spec, pts):
 
 def apply_points(context, pts):
     """Rebuild the fillet with these radius points. False (and the old points kept) when it fails."""
-    from .surftools import BUILD_KEY, make_or_update
+    from .surftools import BUILD_KEY, make_or_update, update_builds_using
     ob = bpy.data.objects.get(_state["fillet"] or "")
     if ob is None:
         return False
@@ -315,6 +315,7 @@ def apply_points(context, pts):
     try:
         st = stations_for(spec, pts)
         make_or_update(ob, spec, ob.name, ob.users_collection)
+        update_builds_using([], build=[ob.name])          # later fillets on the same surfaces cut them again
     except ValueError as e:
         _state["note"] = f"not changed: {e}"
         _state["points"] = old

@@ -150,6 +150,21 @@ if __name__ == "__main__":
         ui.click(int(a[1]), int(a[2]))
     elif c == "drag":
         ui.drag(int(a[1]), int(a[2]), int(a[3]), int(a[4]), a[5] if len(a) > 5 else "l", a[6] if len(a) > 6 else "")
+    elif c == "path":                       # path x1 y1 x2 y2 ... [ms per point]: press at the first point, along the others, release
+        q = [int(float(v)) for v in a[1:]]
+        wait = q.pop() / 1000.0 if len(q) % 2 else 0.008
+        ui.move(q[0], q[1])
+        i = ui.INPUT(type=ui.INPUT_MOUSE)
+        i.u.mi = ui.MI(0, 0, 0, 0x0002, 0, None)
+        ui._send(i)
+        for x, y in zip(q[2::2], q[3::2]):
+            u32.SetCursorPos(x, y)
+            i.u.mi = ui.MI(0, 0, 0, 0x0001, 0, None)
+            ui._send(i)
+            time.sleep(wait)
+        i.u.mi = ui.MI(0, 0, 0, 0x0004, 0, None)
+        ui._send(i)
+        time.sleep(0.2)
     elif c == "move":
         ui.move(int(a[1]), int(a[2]))
     elif c == "wheel":                      # wheel x y clicks (negative: down)

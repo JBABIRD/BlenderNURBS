@@ -3,11 +3,10 @@
 
 The stroke is drawn on the construction plane (the ground in perspective views, the view plane
 through the origin in orthographic views), as the other curve tools. On release it is fitted with
-a curve of the set degree (Alias: 3) and the fewest uniform spans, up to Maximum Spans (Alias: 2),
-that stays within the tolerance (Alias: 3 mm); if none does, Maximum Spans is used.
-Pivot Position as Alias (default First CV). Alias' option defaults are from its option window. Alias 2027.1's own fit
-(alias_check/SKETCH_2027.md) is an iteration that is not reproduced: on the test strokes it needs as many or more spans
-and is farther from the stroke than this least-squares fit.
+a curve of the set degree (Alias: 3). As Alias 2027.1 (alias_check/SKETCH_2027.md): the tolerance (3 mm) thins the stroke, every
+three points left give a span, up to Maximum Spans (2), and a fit of one span is Alias' (not on every zigzag).
+The fit of two and more spans is open: here least squares with uniform knots, mostly nearer to the stroke than Alias'.
+Pivot Position as Alias (default First CV). Alias' option defaults are from its option window.
 """
 import bpy
 import gpu
@@ -27,9 +26,52 @@ def _sc():
     return sc
 
 
-def fit_stroke(points, degree, tol, max_spans):
-    """(curve, spans, deviation): the fewest uniform spans within tol (max_spans at most)."""
+def thin(P, tol):
+    """Indices of the stroke's points Alias 2027.1 fits (alias_check/SKETCH_2027.md): one after the other, a point stays when the step
+    after it leaves the direction of the step after the last one kept by more than the tolerance, measured square to that direction."""
+    keep = [0]
+    for i in range(1, len(P) - 1):
+        d, r = P[keep[-1] + 1] - P[keep[-1]], P[i + 1] - P[i]
+        r = r - d * (float(r @ d) / max(float(d @ d), 1e-300))
+        if np.linalg.norm(r) > tol:
+            keep.append(i)
+    return keep + [len(P) - 1]
+
+
+def one_span(P, degree):
+    """Alias' one-span fit: least squares of all CVs at chord-length parameters, then the end CVs put on the stroke's ends."""
+    from .curvefit import Basis
+    t = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(P, axis=0), axis=1))]
+    knots = [0.0] * (degree + 1) + [1.0] * (degree + 1)
+    C = np.linalg.lstsq(Basis(degree, knots)(t / t[-1]), P, rcond=None)[0]
+    C[0], C[-1] = P[0], P[-1]
+    return degree, knots, [tuple(map(float, c)) for c in C], None
+
+
+def fewest_spans(P, degree, tol, max_spans, check):
+    """(curve, spans, deviation): least squares with the fewest uniform spans within tol, max_spans at most; None: too few points."""
+    sc, best = _sc(), None
+    for spans in range(1, max(max_spans, 1) + 1):
+        if len(P) < degree + spans:
+            break
+        crv = sc.curve_fit([tuple(p) for p in P], degree, spans)
+        best = (crv, spans, _off(crv, check))
+        if best[2] <= tol:
+            break
+    return best
+
+
+def _off(crv, points):
     sc = _sc()
+    return max(float(np.linalg.norm(np.array(sc.curve_closest(crv, tuple(p))[1]) - p)) for p in points)
+
+
+def fit_stroke(points, degree, tol, max_spans):
+    """(curve, spans, deviation). As Alias 2027.1: the stroke is thinned by the tolerance; a third as many spans as points are left
+    (rounded down), max_spans at most; one span as Alias, more by least squares with uniform knots (Alias' own rule is open).
+    The thinning was measured on strokes with 10 mm between the points. A finely drawn one (steps shorter than the tolerance) would lose
+    nearly all of them: where fewer than a third stay and give no curve or one farther off than the tolerance, the fewest spans within the
+    tolerance count. Alias gives no curve with a tolerance half as large as the stroke; here from a third."""
     P = np.asarray(points, dtype=np.float64)
     keep = [0]                                    # drop repeated points (a pause while dragging)
     scale = max(float(np.ptp(P, axis=0).max()), 1e-12)
@@ -39,19 +81,22 @@ def fit_stroke(points, degree, tol, max_spans):
     P = P[keep]
     if len(P) < 4:                                # as Alias 2027.1: no curve from a stroke of 2 or 3 points
         raise ValueError("the stroke is too short (at least 4 points)")
+    if 3.0 * tol >= scale:
+        raise ValueError("the tolerance is too large for a stroke of this size")
     check = P[np.linspace(0, len(P) - 1, min(len(P), 200)).astype(int)]
+    T = P[thin(P, tol)]
     best = None
-    for spans in range(1, max(max_spans, 1) + 1):
-        if len(P) < degree + spans:
-            break
-        crv = sc.curve_fit([tuple(p) for p in P], degree, spans)
-        dev = max(float(np.linalg.norm(np.array(sc.curve_closest(crv, tuple(p))[1]) - p)) for p in check)
-        best = (crv, spans, dev)
-        if dev <= tol:
-            break
-    if best is None:                              # very few points: a curve through them
-        d = min(degree, len(P) - 1)
-        return sc.curve_from_cvs([tuple(p) for p in P], d, "uniform"), 1, 0.0
+    if len(T) >= 4:
+        spans = max(1, min(max_spans, len(T) // 3, len(P) - degree))
+        crv = one_span(T, min(degree, len(T) - 1)) if spans == 1 else _sc().curve_fit([tuple(p) for p in P], degree, spans)
+        best = (crv, spans, _off(crv, check))
+    if best is None or 3 * len(T) < len(P) and best[2] > tol:
+        other = fewest_spans(P, degree, tol, max_spans, check)
+        if other is not None and (best is None or other[2] < best[2]):
+            best = other
+    if best is None:                              # very few points, thinned: a curve through them
+        crv = one_span(P, min(degree, len(P) - 1))
+        best = (crv, 1, _off(crv, check))
     return best
 
 

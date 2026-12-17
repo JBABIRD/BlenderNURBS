@@ -13,6 +13,7 @@ import math
 
 import bpy
 from .borders import scene_ray_cast      # also meets surfaces drawn as their border
+from .tips import tip
 import numpy as np
 from bpy.props import EnumProperty, FloatProperty, IntProperty
 
@@ -3741,8 +3742,10 @@ def mesh_inputs_used(names):
 _running = None                 # the history being rebuilt: {"plan": names, "cuts": {surface: [(order, loops)]}}
 
 
-def update_builds_using(names, force=False):
-    """Rebuild what was built from the object(s) `names`, and what was built from that in turn, each once and after its
+def update_builds_using(names, force=False, build=(), cuts=None):
+    """`build`: objects whose own history was changed, built again first (also while rebuilds are suspended); `cuts`:
+    {surface: (when, trims)} the trims it had before a tool that cuts it no longer (the later cuts come again).
+    Rebuild what was built from the object(s) `names`, and what was built from that in turn, each once and after its
     inputs (history_plan). Surfaces trimmed by several fillets or corners are cut again by the later ones too. Returns the
     names of what was built."""
     global _running
@@ -3757,11 +3760,18 @@ def update_builds_using(names, force=False):
         _quietly("curves on surface", n, follow_cos)  # a surface's curves on surface move with it (not history: always)
     if not force:                                 # Suspend Rebuilds: remembered until Resume Rebuilds
         names = [n for n in names if not defer(n)]
-    if not names:
+    if not names and not build:
         return []
-    plan = history_plan(names)
+    if build and not force and defer(build[0]):
+        for n in build[1:]:
+            defer(n)
+        plan = list(build)
+    else:
+        plan = history_plan(names, build, cuts)
     outer, _running = _running, {"plan": set(plan) | (_running["plan"] if _running else set()),
                                  "cuts": _running["cuts"] if _running else {}}
+    for t, (at, loops) in (cuts or {}).items():
+        _running["cuts"].setdefault(t, []).append((at - 0.5, loops))
     try:
         for n in plan:
             o = bpy.data.objects.get(n)
@@ -3785,8 +3795,13 @@ def _quietly(what, name, fn):
         print(f"surfcore: {what} of {name!r}: {e!r}")
 
 
+frozen = set()          # objects that keep their shape now: Query Edit's first run only looks (history.py)
+
+
 def _rebuild(o):
     """One object built again from its history; why it could not goes into its report."""
+    if o.name in frozen:
+        return
     from . import REPORT_KEY
     from .curves import is_sc_curve
     from .importing import TRIM_KEY
@@ -3819,7 +3834,7 @@ def _rebuild(o):
         print(f"surfcore: history of {o.name!r} failed: {e!r}")
 
 
-def history_plan(names):
+def history_plan(names, build=(), cuts=None):
     """The names of everything to build again when the objects `names` have changed, inputs before what is built from
     them. A fillet or corner that trims a surface begins with that surface's trims from before it, so the ones that trimmed
     the same surface later (retrim_at) are built again as well, in the order they were made."""
@@ -3851,7 +3866,13 @@ def history_plan(names):
     for c in cutters.values():
         for at, n in c:
             after[n] |= {m for at2, m in c if at2 < at}
-    plan, todo = set(), list(names)
+    plan = {n for n in build if n in specs}        # (their own history was changed)
+    todo = [*names, *plan]
+    for t, (at, _loops) in (cuts or {}).items():  # a surface a tool no longer cuts: the later cuts come again
+        for at2, m in cutters.get(t, ()):
+            if at2 > at and m not in plan:
+                plan.add(m)
+                todo.append(m)
     while todo:
         x = todo.pop()
         more = list(users.get(x, ()))
@@ -5009,6 +5030,7 @@ class SURFCORE_OT_draft(_CurveTool, bpy.types.Operator):
     """Draft: a surface leaving each picked curve at a draft angle to the pull direction"""
     bl_idname = "surfcore.draft"
     bl_label = "Draft"
+    description = classmethod(tip)
     draft_type: EnumProperty(name="Type", items=[
         ("DRAFT", "Draft", "Along the pull direction (Alias' default)"),
         ("NORMAL", "Normal", "Along the normal of the surface under a curve on surface or a picked surface edge; "

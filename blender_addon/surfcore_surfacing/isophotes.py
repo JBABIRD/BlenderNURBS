@@ -114,27 +114,24 @@ def _displays(scene):
 
 
 def apply(scene):
+    from .cadio import show_material
     mat = material(scene)
     for ob in _displays(scene):
-        me = ob.data
-        if len(me.materials) != 1 or me.materials[0] is not mat:
-            me.materials.clear()
-            me.materials.append(mat)
+        show_material(ob, mat)
 
 
 def remove(scene):
     from . import cadio
     zebra = getattr(scene, "surfcore_zebra", False)
     for ob in _displays(scene):
-        me = ob.data
-        if any(m is not None and m.name == MAT_NAME for m in me.materials):
-            me.materials.clear()
-            me.materials.append(cadio.display_material_for(ob, zebra))
+        if cadio.shows(ob, MAT_NAME):
+            cadio.show_material(ob, cadio.display_material_for(ob, zebra))
 
 
 def refresh_object(ob):
     """After a display was rebuilt or made: give it the Isophotes material while the shade is on."""
     from . import display_child
+    from .cadio import show_material
     scene = bpy.context.scene
     if not active(scene):
         return
@@ -142,9 +139,7 @@ def refresh_object(ob):
     if disp is None or disp.type != 'MESH':
         return
     mat = bpy.data.materials.get(MAT_NAME) or material(scene)
-    if len(disp.data.materials) != 1 or disp.data.materials[0] is not mat:
-        disp.data.materials.clear()
-        disp.data.materials.append(mat)
+    show_material(disp, mat)
 
 
 def _views():

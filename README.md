@@ -5,7 +5,7 @@ names, option defaults, picking and mouse behaviour, so that Class-A style model
 like in Alias. Alias is used only as a reference (results compared side by side); no Alias code or
 files are part of this project.
 
-Status: v0.433.0, Windows x64. Many tools are compared with Alias 2027.1 result by result (CVs,
+Status: v0.434.0, Windows x64 and macOS (Apple silicon, built but not yet tried on a Mac). Many tools are compared with Alias 2027.1 result by result (CVs,
 knots, degrees and spans read from both programs; the reference values are in `alias_check/`).
 
 - **Curves:** CV / EP, keypoint curves (lines, arcs, circles, rectangles ...), sketch, text, curve
@@ -51,7 +51,9 @@ status of every tool as cards, green (built and checked against Alias) to red (n
    `blender_addon/surfcore_surfacing/surfcore_py.pyd`.
 3. Zip the files of `blender_addon/surfcore_surfacing/` (at the zip root) and install the zip in
    Blender (Edit > Preferences > Get Extensions > Install from Disk).
-4. In Blender, run `dev/smoke_test.py` and `dev/smoke_test_mm.py` in the Python console or text editor;
+4. For macOS (Apple silicon; Blender 5 runs on no other Mac): `python dev/build_macos.py` builds
+   `surfcore_py.abi3.so` on Windows, Linux or a Mac (needs uv and `rustup target add aarch64-apple-darwin`).
+5. In Blender, run `dev/smoke_test.py` and `dev/smoke_test_mm.py` in the Python console or text editor;
    both must report 0 failed.
 
 ## Security

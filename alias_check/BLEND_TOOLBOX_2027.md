@@ -45,3 +45,28 @@ So the rule that fits all seven readings of tonight: **both ends attached -> pla
 at the mean of all blend points, attached points slide along their curve to it, and if their curve does not reach it, the Confirm.**
 The recording of 2026-12-16 (both ends G2, plane facing the view) stays unexplained; I could not repeat it. Neither the camera type nor tilted ends nor picking a point instead of the curve changes the plane.
 Also: moving b afterwards moves the attached end of a locked blend off the plane (its place ON b stays); the lock does not pull it back by itself. Not tested: one end attached and no inner point; both ends free.
+
+## Blend pt Make Master, solved (2026-12-17, 10:25)
+Help (Alias 2015 and 2019, "Attach or detach blend points"): reverses the attachment of two blend curves where two blend points overlap; pick the blend points, then Make Master. Last night's four tries could not work, see "when" below.
+
+Case (mm): a = line (0,0) -> (60,0); M = blend from a's end to a typed point (130, 40) (a FREE end); N = blend from M's end (clicked with Ctrl+Alt, curve snap) to the start of c = line (200,-40) -> (260,-40). Both degree 5, one span, G2.
+
+**When: both overlapping points picked (Pick > Blend Point, a box over them) AND the leading curve's point free.** Then "mk mst" in the toolbox is active and the prompt says **"Exchanged master and dependent points."**
+Grey, nothing happens and no message (also over the API, which still returns 0): only one of the two picked; both picked but M's end attached to a curve b of its own (last night's case).
+
+**What it does**
+- The dependent point becomes a free point (G0 by position, at the same place); the former master's point is attached to the other curve's end there. Which curve follows is reversed: before, moving a moves N; after, moving c changes N and M, moving a only M.
+- **The newly attached point always gets G2**, whatever either point had: M set to G3, exchanged, exchanged back -> N G2, M G2; N set to G1, exchanged twice -> G2. (Curve Continuity in Blend Curve Create stood at G2, the default; whether the tool
+  takes that option or a fixed G2 was not tested.) Pressing it again exchanges back, with the first curves' CVs.
+- The G buttons with both points picked act on the attached one only.
+- The CVs do not change at the press, only at the next update (here: an input moved over the API, then twice). Surfcore should rebuild at once.
+
+| | N | M |
+|---|---|---|
+| before (N on M) | (130,40) (106.1638,8.0453) (83.577,-4.8315) (111.8186,-40) (148.1874,-40) (200,-40) | (59.191,0) (73.3529,0) (87.5147,0) (101.6763,8.1726) (115.8381,21.0146) (130,40) |
+| after (M on N) | (130,40) (144.0001,2.0292) (158.0001,-23.6549) (171.9999,-40) (185.9999,-40) (200,-40) | (59.191,0) (93.3963,0) (119.2524,0) (140.293,14.2613) (135.8941,24.0142) (130,40) |
+| after, M's end G1 | the same | (59.191,0) (93.3963,0) (117.5835,0) (131.7539,11.2332) (135.8941,24.0142) (130,40) |
+| after, M's end G3 (degree as made by Alias, 7 CVs) | the same | (59.191,0) (76.254,0) (106.558,0) (141.467,12.114) (138.128,19.034) (132.935,32.039) (130,40) |
+
+(M starts at 59.191, not 60: the click fell 0.8 mm before a's end.) The attached end runs against the other curve: M arrives where N leaves, in N's opposite direction, as N did on M.
+

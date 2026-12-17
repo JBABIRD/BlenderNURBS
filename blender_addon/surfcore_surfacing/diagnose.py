@@ -1556,7 +1556,12 @@ class SURFCORE_OT_gap_check(bpy.types.Operator):
                               "over_g0": over0, "over_g1": over1, "sections": int(sample.sum())})
         if self.show_max:
             i = int(np.argmax(ang))
-            data["tags"].append([_r(0.5 * (P[i] + Q[i])), f"Max angle {ang[i]:.3f} deg"])
+            at, text = _r(0.5 * (P[i] + Q[i])), f"Max angle {ang[i]:.3f} deg"
+            same = next((g for g in data["tags"] if np.linalg.norm(np.subtract(g[0], at)) < 0.02 * res["length"]), None)
+            if same is not None:                # at the smallest or largest gap: one label, not two on each other
+                same[1] += ", " + text[0].lower() + text[1:]
+            else:
+                data["tags"].append([at, text])
         ob[LOC_KEY] = json.dumps(data)
         self.report({'WARNING' if over0 or over1 else 'INFO'},
                     f"Gap Check ({int(sample.sum())} sections): gap {summary.split(', mean')[0]}; angle max {ang.max():.3f} deg; "

@@ -149,3 +149,20 @@ same pair seen from the side; and the tie of 0, 60, -60, 0 goes to 240 with a fl
   the Fit Curve stages A and B (0 to 10 passes each) from three starts; the least of |C'|^2, |C''|^2, |C'''|^2 and Blend Curve's two mixes of them; equal speed at the ends and
   the middle; the polygon, chord, arc and parabola lengths. The nearest (even least squares, two pulls of stage B) misses by 40 to 100 % of the excess.
 Unchanged: Alias' rule for a straight first curve, the uniform fit otherwise.
+
+### The start, fourth round: no test on the shapes can decide it (2026-12-17, offline on the 56 results)
+- Two pairs of recorded cases have the same two curves and the same picking order but another start: plan 0, 60, 60, 0 with a flat elevation gives one point (181.712) at x 1500 and the fifths at x 0; plan 0, 6, -6, 0 with the curved
+  elevation gives one point (244.215) when clicked and the fifths when the result was rebuilt by history. So degree, spans, planarity, length ratio, deviation and picking order cannot separate them; tabulated all the same, for the
+  one-span curve and for the interpolation through the fifths, against both curves:
+  - the interpolation's largest distance from the first curve: fifths taken at 0.007 to 0.50 mm, one point at 0.007 to 1.13 mm; 0.1 mm does not separate them (0, 6, -6, 0: 0.097 and still one point);
+  - the mirrored pair 0, 6, 0, 0 (fifths) and 0, 0, 6, 0 (one point) differs in no such quantity at all.
+- New: the fifths were taken in 12 of the 48 results rebuilt by history and in **none of the 8 clicked ones** (7 one point, 1 plain ends). That may be chance (about one in ten), or the fifths come from the rebuild.
+- The one point itself is exact under mirroring (0, 60, 0, 0: 239.602581625; 0, 0, 60, 0: 60.397418375), so it follows from the shapes. If it is the foot of a one-span cubic with the end directions of the interpolation, the
+  handles of the symmetric cases must be longer than a third of the chord by (flat elevation): 0, h, -h, 0: 0.0022 (h = 6), 0.0241 (20), 0.1984 (60), 0.5998 (120); 0, h, h, 0: 0.0639 (60), 0.2680 (120).
+  Excluded with these: the least of the integrals of k^2 ds, (dk/ds)^2 ds, of the speed's variance, of the tangential acceleration, the least largest curvature, the most even speed, arc length nearest to the parameter.
+
+**One measurement would decide how to go on** (Alias, Create History on, 100 mm grid as before). Build by clicks, plan picked first, each pair new: a) plan 0, 60, 60, 0, flat elevation, at x 0 and at x 1500; b) plan 0, 6, 0, 0,
+flat elevation, at x 1500; c) plan 0, 60, 30, 0, flat elevation, at x 1500; d) plan 0, 6, -6, 0 with the elevation 0, 90, 40, 0 (x 0, 80, 250, 300), built twice. Then move one plan CV by 1 mm and back in each.
+- If the fifths come from the rebuild by history: no clicked result holds points at x = 60, 120, 180, 240 exactly; some do after moving and back.
+- If rounding decides: a) at x 0 and b), c) have those points at once, as recorded by history, and d) gives the same curve both times.
+In the first case only the one point is left to find for a fresh Combine Curves. In the second no rule on the shapes exists and the choice can be closed as rounding.

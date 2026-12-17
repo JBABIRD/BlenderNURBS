@@ -543,6 +543,83 @@ def _picked_kind(context):
     return "SURFACE" if "SURFACE" in kinds else ("CURVE" if "CURVE" in kinds else None)
 
 
+# Alias' short names (those under its palette icons), for buttons too narrow for the whole name; the last eight are Surfcore's own
+SHORT = {
+    "Component": "comp", "Template": "tmpl", "Selection Set": "selset", "Pick Reference": "ref", "Edit Point": "edit", "Blend Point": "blend",
+    "Face Loop": "facel", "Subdiv Edge Loop": "sel", "Subdiv Loop From Edge": "slfe", "Curve on Surface": "cos", "All Objects/Lights": "all",
+    "Pick by Shader": "byshdr", "Pick by Layer": "bylyr", "Surfaces": "rmsrf", "Pick Visible": "vis", "Pick Chain": "chain",
+    "Grow Current Selection": "grow", "Shrink Current Selection": "shrink", "Non-p Scale": "np scl", "Transform": "transfrm",
+    "Transform CV": "xfrmcv", "Soft Proportional Modification": "sfmod", "Proportional Mod": "p mod", "Move CV Normal": "cvnorm",
+    "Rotational Scale": "rot scl", "Set Pivot": "pivot", "Center Pivot": "cn pvt", "Set Local Axes": "lcl axs", "Zero Transforms": "zero",
+    "Path Array": "ptharr", "Surface Array": "srfarr", "New CV Curve": "cv crv", "New Edit Point Curve": "ep crv", "New Sketch Curve": "sk crv",
+    "Curve Fillet": "crvfil", "Freeform Curve Blend": "ffcbln", "New Curve on Surface": "nw cos", "Curve & COS Offset": "crvoff",
+    "Circular Arc": "circ", "Rectangle": "rect", "Arc (three Point)": "arc3pt", "Arc (two Point)": "arc2pt", "Arc Tangent to Curve": "arc tan",
+    "Concentric Arc": "arc con", "Polyline": "poly", "Parallel Line": "para", "Line at Angle": "ang", "Line Tangent to Curve": "lntan",
+    "Line Tangent From/to Curve": "lntanf", "Line Perpendicular": "lnperp", "Line-arc": "arc", "Break Curve at Keypoint": "break",
+    "Join Curves": "join", "Drag Keypoints": "drag", "Blend Curve Create": "new", "Blend Curve Edit": "edit",
+    "Blend Curve Shape Type Relaxed": "relax", "Blend Curve Shape Type Tight": "tight", "Blend Curve Chord": "chord",
+    "Blend Curve Uniform": "uniform", "Blend Constraint Dissociate": "detach", "Blend Pt Make Master": "mk mstr", "Blend Curve Add Points": "pt add",
+    "Blend Constraint Interp Location": "pt loc", "Blend Constraint Interp Direction": "pt xyz", "Blend Constraint Directed": "pt ray",
+    "Blend Constraint Parallel": "parallel", "Blend Curve Planarize": "planariz", "Duplicate Curve": "dupl", "Combine Curves": "cbcrv",
+    "Add Points": "addpts", "Transform Curve": "xfcrv", "Break Curve at Inflections": "brk inf", "Rebuild Curve": "rebcrv",
+    "Project Tangent": "prjtan", "Curve Planarize": "crvplnr", "Curve & COS Trim": "crvtrm", "Curve Section": "crvsct", "Fit Curve": "fit crv",
+    "Sort Sections": "srtsct", "Reverse Curve": "revcrv", "Symmetric Modeling": "symm", "Symmetry Plane Align": "symaln", "Query Edit": "qryed",
+    "Patch Precision": "ptprec", "Lattice Rig": "lattice", "Toggle Lattice Engage State": "engage", "Split Lattice Edge": "split",
+    "Delete Lattice Edge": "delete", "Twist Rig": "twist", "Bend Rig": "bend", "Conform Rig": "cnfrm", "Set Planar": "planar", "Rail Surface": "rail",
+    "Multi Blend": "mtblnd", "Surface Fillet": "srfillet", "Symmetric Fillet": "symflt", "Bridge Fillet": "brgflt", "Freeform Blend": "ffblnd",
+    "Profile Blend": "prfblnd", "Fillet Flange": "filflan", "Tube Flange": "tbflan", "Tubular Offset": "tuboff", "Panel Gap": "pnlgap",
+    "Multi-Surface Draft": "msdrft", "Combine Surfaces": "cmbsrf", "Ball Corner": "ballcrn", "Corner Blend": "crnblnd", "Stitch And Seam": "stnsm",
+    "Surface From Mesh": "srfmsh", "Surface Offset": "srfoff", "Variable Surface Offset": "varoff", "Accelerated Surface": "accsrf",
+    "Intersect": "isect", "Geometry Mapping": "gomap", "Trim Surface": "trim", "Trim Convert": "trmcvt", "Shell Stitch": "stch",
+    "Shell Unstitch": "unstch", "Shell Subtract": "sh sub", "Shell Intersect": "sh int", "Shell Union": "sh un", "Planarize Hull": "plhull",
+    "Rebuild Surface": "rebsrf", "Fit Scan": "fitscn", "Refit Surfaces": "refsrf", "Set Visual Surface Orientation": "visnrm",
+    "Set Geometric Surface Orientation": "geonrm", "Unify Surface Orientation": "unifor", "Reverse Visual Surface Orientation": "revor",
+    "Reverse Surface UV": "revuv", "NURBS to Bezier": "ntb", "NURBS to Mesh": "nrbtm", "Cloud to Mesh": "cldtm", "Displacement Map to Mesh": "dsptm",
+    "Subdiv to Mesh": "subdtm", "Mesh Subset": "msbset", "Mesh Merge": "mmerg", "Mesh Cut": "mcut", "Mesh Project Curve": "mpjcrv",
+    "Mesh Project Normal": "mpjnrm", "Mesh Intersect": "misct", "Mesh Extract Theoretical Intersection": "mtheor", "Mesh Boundaries": "mbndr",
+    "Mesh Smooth": "msmth", "Mesh Reduce": "mredu", "Mesh Hole Fill": "mhole", "Mesh Bridge": "mbridg", "Mesh Weld Vertices": "mweld",
+    "Mesh Repair": "mrepr", "Mesh Collar": "mcoll", "Mesh Offset": "moff", "Mesh Stitch": "mstch", "Reverse Mesh Orientation": "revmsh",
+    "Mesh Positioning": "mpos", "Mesh Edge Reconstruct": "medge", "Mesh Patch": "mptch", "Set Construction Plane": "set cp",
+    "Toggle Construction Plane": "tg cp", "Grid Preset": "preset", "Move Locator": "mvloc", "Annotate": "annot", "Distance": "dist",
+    "Diameter": "diam", "Arc Length": "arc", "Closest Point": "cls pt", "Deviation": "dev", "Curve to Curve": "crvcrv",
+    "Surface to Surface": "srfsrf", "Curve to Surface": "crvsrf", "Mesh to Surface": "mshsrf", "Object to Plane": "objpln",
+    "Curve Curvature": "crvcvtr", "Gap Check": "gapchk", "Surface Continuity": "srfcon", "Curve Continuity": "crvcon", "Highlights": "highlt",
+    "Curvature": "crvatr", "Dynamic Section": "dynsec", "Min/Max Curvature": "mxcrv", "Mass Properties": "mass", "Check Model": "ckmod",
+    "Deviation Map": "dvmap", "Dynamic Measurement": "dynms", "Visual Clip": "visclip", "Extend Free": "extfree", "Revert Lattice Rig": "revert",
+    "Commit Lattice Rig": "commit", "Mirror Display": "mirdsp", "Wheel Instances": "wheel", "Make Real Surfaces": "mkreal", "Mirrored Copy": "mircpy",
+    "4 Point Surface": "4ptsrf",
+}
+SHORT.update({f"Blend Constraint G{_g}": f"pt G{_g}" for _g in range(5)})
+SHORT.update({f"Blend Curve Degree {_d}": f"deg {_d}" for _d in (1, 2, 3, 5, 7)})
+_widths = {}
+
+
+def text_width(text):
+    """The width of a text on a button, in pixels at UI scale 1."""
+    import blf
+    prefs = bpy.context.preferences
+    key = (text, prefs.ui_styles[0].widget.points, prefs.system.ui_scale)
+    if key not in _widths:
+        blf.size(0, key[1] * key[2])
+        _widths[key] = blf.dimensions(0, text)[0] / key[2]
+    return _widths[key]
+
+
+def shown(label, room):
+    """The whole name where it fits into `room` (pixels at UI scale 1), else Alias' short one (the tooltip gives the whole name)."""
+    return label if room is None or text_width(label) <= room else SHORT.get(label, label)
+
+
+def _room(context, columns):
+    """The space for the text of a palette button without option box (measured in Blender 5.2: sidebar of 280 px)."""
+    region = getattr(context, "region", None)
+    if region is None or region.width < 2:
+        return None
+    w = region.width / context.preferences.system.ui_scale
+    return (w - 68.0 - 13.4 * (columns - 1)) / columns - 23.3
+
+
+OPTION_BOX = 17.4      # its width
 _options_cache = {}
 
 
@@ -566,6 +643,7 @@ def draw_entries(layout, context, entries, columns=None):
     grid = None
     kind = None
     nothing_picked = False
+    room = _room(context, columns)
     for e in entries:
         if e[0] == "-" or grid is None:
             if grid is not None:
@@ -576,7 +654,7 @@ def draw_entries(layout, context, entries, columns=None):
         label = e[0]
         ic = icon(label)
         if len(e) == 3 and e[1] == "MENU":
-            grid.menu("SURFCORE_MT_palette_enum", text=label, icon_value=ic)
+            grid.menu("SURFCORE_MT_palette_enum", text=shown(label, room), icon_value=ic)
             continue
         target = e[1]
         dispatch = False
@@ -592,23 +670,24 @@ def draw_entries(layout, context, entries, columns=None):
             if pick is None:
                 row = grid.row()
                 row.enabled = False
-                row.label(text=label, icon_value=ic)
+                row.label(text=shown(label, room), icon_value=ic)
                 continue
             op, props = pick
         elif target is None:                      # not built yet
             row = grid.row()
             row.enabled = False
-            row.label(text=label, icon_value=ic)
+            row.label(text=shown(label, room), icon_value=ic)
             continue
         else:
             op, props = target, e[2]
         if _has_options(op, props):
             row = grid.row(align=True)
+            text = shown(label, None if room is None else room - OPTION_BOX)
             if dispatch:
-                b = row.operator("surfcore.palette_tool", text=label, icon_value=ic)
+                b = row.operator("surfcore.palette_tool", text=text, icon_value=ic)
                 b.op, b.label, b.props = "surfcore.alias_dispatch", label, json.dumps({"name": label})
             else:
-                b = row.operator(op, text=label, icon_value=ic)
+                b = row.operator(op, text=text, icon_value=ic)
                 for k, v in props.items():
                     setattr(b, k, v)
             sub = row.row(align=True)
@@ -618,10 +697,10 @@ def draw_entries(layout, context, entries, columns=None):
                 setattr(ob, k, v)
             ob.sc_options_only = True
         elif dispatch:
-            b = grid.operator("surfcore.palette_tool", text=label, icon_value=ic)
+            b = grid.operator("surfcore.palette_tool", text=shown(label, room), icon_value=ic)
             b.op, b.label, b.props = "surfcore.alias_dispatch", label, json.dumps({"name": label})
         else:
-            b = grid.operator(op, text=label, icon_value=ic)
+            b = grid.operator(op, text=shown(label, room), icon_value=ic)
             for k, v in props.items():
                 setattr(b, k, v)
 

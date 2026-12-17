@@ -19,6 +19,8 @@ import bpy
 import numpy as np
 from bpy.props import EnumProperty, FloatProperty, FloatVectorProperty, StringProperty
 
+from .system import command
+
 PPEM = 400                                       # pixels per em the outlines are read at (Alias)
 MM_PER_POINT = 20.0                              # the em of a 1 pt text (Alias: 480 mm at 24 pt)
 CAP = 0.7158                                     # Blender's font reader: cap height / em (Arial's), to find its em
@@ -288,7 +290,7 @@ def build(context, text, font, style, size, origin, ex, ey):
 def _font_items(self, context):
     if not _items:
         names = windows_families() if sys.platform == "win32" else sorted(font_files(), key=str.lower)
-        first = next((i for i, n in enumerate(names) if n == "Arial"), None)
+        first = next((i for i, n in enumerate(names) if n.lower() in ("arial", "arial.ttf")), None)
         rows = [(n, n.rsplit(".", 1)[0] if sys.platform != "win32" else n, "", 'NONE', i + 1) for i, n in enumerate(names)]
         if first is not None:                     # number 0 is what a new tool starts with: Alias' default, Arial
             rows[first] = (*rows[first][:4], 0)
@@ -369,9 +371,9 @@ class SURFCORE_OT_text(bpy.types.Operator):
             return self.execute(context)
         if event.type == 'BACK_SPACE':
             self._typed = self._typed[:-1]
-        elif event.type == 'V' and event.ctrl:
+        elif event.type == 'V' and command(event):
             self._typed += " ".join(context.window_manager.clipboard.split())
-        elif event.unicode and event.unicode.isprintable() and not event.ctrl:
+        elif event.unicode and event.unicode.isprintable() and not command(event):
             self._typed += event.unicode
         else:
             return {'PASS_THROUGH'}

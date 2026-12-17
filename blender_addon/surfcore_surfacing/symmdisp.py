@@ -29,6 +29,7 @@ import numpy as np
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty
 from mathutils import Matrix
 
+from .cadio import PICTURED_KEY
 from .layersymm import OF_KEY, PLANES, holder_of, make_holder
 
 PIC_KEY = "sc_picture"
@@ -210,6 +211,7 @@ def show(context, ob, spec, axis_ob=None, plane_ob=None, pic=None):
     w, m = spec.get("wheel"), spec.get("mirror")
     s = _sockets(_modifier(pic))
     s["Original"].value = disp
+    _shade_in_mesh(disp)
     s["Number"].value = w["n"] if w else 1
     s["Step"].value = math.radians(step_of(w["n"], w["angle"])) if w else 0.0
     s["Mirror"].value = bool(m)
@@ -224,6 +226,14 @@ def show(context, ob, spec, axis_ob=None, plane_ob=None, pic=None):
     pic.hide_viewport = bool(getattr(scene, "surfcore_symm_suspend", False)) or not ob.visible_get()
     pic.update_tag()
     return pic
+
+
+def _shade_in_mesh(disp):
+    """The node group shows the mesh of a display: a diagnostic shade on it has to be in the mesh, not on the object."""
+    from .cadio import show_material
+    disp[PICTURED_KEY] = True
+    if disp.type == 'MESH' and len(disp.material_slots) and disp.material_slots[0].material is not None:
+        show_material(disp, disp.material_slots[0].material)
 
 
 def frame_objects(pic):
@@ -302,6 +312,8 @@ def sync(scene, view_layer):
                 _drop_later(pic)
                 continue
             _input(m, "Original").value = disp
+        if PICTURED_KEY not in disp:
+            _shade_in_mesh(disp)
         if pic.get(OF_KEY) != disp.parent.name:
             pic[OF_KEY] = disp.parent.name
         seen = disp.visible_get(view_layer=view_layer)
@@ -395,17 +407,20 @@ def make_real(context, obs):
     original's trims, material and layers. A mirrored surface has its U reversed, its trims with it, so that its
     normal is the mirrored one (as Symmetric Modeling and Create Symmetric Geometry make it) and is named
     <name>_symmetric; a turned one keeps the parametrisation and is named <name>#2, #3 ... as Alias' copies."""
-    from . import is_surface
+    from . import is_surface, rebuild_display, to_local
     from .arrays import _transform_input_points, duplicate
     from .curveedit import replace_curve, world
     from .importing import TRIM_KEY
-    from .surfedit import _alias_copy_name, domain, replace_surface, reverse_u, sworld
+    from . import symmodel
+    from .degree_ui import write_surface
+    from .surfedit import _alias_copy_name, reverse_u, sworld
     pics = pictures(context.scene)
     made, done = [], []
     for o in obs:
         pic = pics.get(o.session_uid)
         if pic is None:
             continue
+        plane = symmodel.plane_of(o)
         for T in transforms(pic):
             flip = np.linalg.det(T[:3, :3]) < 0.0
             cp = duplicate(o)
@@ -419,13 +434,15 @@ def make_real(context, obs):
                 replace_curve(cp, g)
             else:
                 if flip:
-                    (u0, u1), _v = domain(g)
+                    top = g[2][0] + g[2][-1]               # (as reverse_u turns the knots)
                     g = reverse_u(g)
                     if TRIM_KEY in cp:
                         trim = json.loads(cp[TRIM_KEY])
-                        trim["loops"] = [[(u0 + u1 - p[0], p[1]) for p in reversed(lp)] for lp in trim["loops"]]
+                        trim["loops"] = [[(top - p[0], p[1]) for p in reversed(lp)] for lp in trim["loops"]]
                         cp[TRIM_KEY] = json.dumps(trim)
-                replace_surface(cp, g)
+                write_surface(cp, (*g[:6], to_local(cp, g[6]), g[7]))       # (new: nothing is built from it yet)
+                rebuild_display(cp)
+            symmodel.carry(cp, T, plane, flip and is_surface(o))
             made.append(cp)
         done.append(pic)
     if done:

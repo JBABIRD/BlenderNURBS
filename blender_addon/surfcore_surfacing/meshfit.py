@@ -451,10 +451,10 @@ class SURFCORE_OT_surface_from_mesh(SurfaceStep, bpy.types.Operator):
 
 
 def register():
-    from . import metadata
+    from . import history, metadata
     from .prompts import _options_box
     from .units import real_lengths                  # length options in real units (metres declared)
-    bpy.utils.register_class(_options_box(real_lengths(metadata.wrap(SURFCORE_OT_surface_from_mesh))))   # Create Metadata
+    bpy.utils.register_class(_options_box(real_lengths(history.wrap(metadata.wrap(SURFCORE_OT_surface_from_mesh)))))   # Create Metadata
     from . import meshman
     meshman.register()
 

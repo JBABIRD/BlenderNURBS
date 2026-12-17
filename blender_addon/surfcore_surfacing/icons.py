@@ -22,6 +22,7 @@ def icon(label):
         if not os.path.isfile(path):
             return 0
         item = _pcoll.load(key, path, 'IMAGE')
+        item.icon_size[:]      # reads the picture now (under 1 ms): Blender's background reading can be cut short, the icon then stays blank
     return item.icon_id
 
 

@@ -15,6 +15,7 @@ copy per region. The result is one new shell (collection).
 import json
 
 from .nametable import objects_by_name
+from .tips import tip
 import bpy
 import numpy as np
 from bpy.props import BoolProperty, EnumProperty
@@ -289,6 +290,7 @@ class SURFCORE_OT_shell_boolean(bpy.types.Operator):
     the first picked shell is the one subtracted from)"""
     bl_idname = "surfcore.shell_boolean"
     bl_label = "Shell Boolean"
+    description = classmethod(tip)
     bl_options = {'REGISTER', 'UNDO'}
     op: EnumProperty(name="Operation", items=OPS, default="UNION")
     keep_originals: BoolProperty(name="Keep Originals", default=True,

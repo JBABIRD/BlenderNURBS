@@ -120,7 +120,7 @@ def create_geometry(context, coll):
     from .curves import curve_tuple, is_sc_curve
     from .curveedit import new_curve
     from .importing import TRIM_KEY
-    from .surfedit import mirror_surface, new_surface, sworld
+    from .surfedit import mirror_surface, new_surface, same_look, sworld
     import json
     plane = coll.get(SYMM_KEY, "Y")
     k = "XYZ".index(plane)
@@ -138,6 +138,8 @@ def create_geometry(context, coll):
             made.append(new_curve(context, o.name + "_symmetric", (deg, knots, pts, w), o))
         else:
             skipped += 1
+            continue
+        same_look(made[-1], o)
     symmetry_off(coll)
     return made, skipped
 

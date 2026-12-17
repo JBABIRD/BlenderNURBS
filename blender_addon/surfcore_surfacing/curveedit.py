@@ -4413,6 +4413,13 @@ def run_curve_align(op, context, slave, master):
     return {'FINISHED'}
 
 
+def mirror_curve(crv, plane):
+    """The mirror image of a world-space curve across the plane X, Y or Z = 0, its direction kept."""
+    deg, knots, pts, w = crv
+    k = "XYZ".index(plane)
+    return deg, knots, [tuple(-c if i == k else c for i, c in enumerate(p)) for p in pts], w
+
+
 def update_curve_build(ob, spec):
     """History for curves made by curve tools (sc_build on a curve): recompute and write."""
     if spec["tool"] == "TRIM":
@@ -4456,6 +4463,12 @@ def update_curve_build(ob, spec):
     if spec["tool"] == "TUBOFFCOS":            # Tubular Offset's offset curves on surface
         from .tuboffset import update_offset_cos
         update_offset_cos(ob, spec)
+        return
+    if spec["tool"] == "MIRROR":               # Mirrored Copy (surfedit.py)
+        src = bpy.data.objects.get(spec["curves"][0])
+        if src is None:
+            raise ValueError("the original curve is missing")
+        replace_curve(ob, mirror_curve(world(src), spec.get("plane", "Y")))
         return
     if spec["tool"] == "COMBINE":
         cs = [bpy.data.objects.get(n) for n in spec["curves"]]

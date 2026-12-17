@@ -168,25 +168,30 @@ def segments_on_screen(region, rv3d, A, B):
     return out[0], out[1], at
 
 
-def border_hits(context, mouse, accept, radius, region=None, rv3d=None):
+def border_hits(context, mouse, accept, radius, region=None, rv3d=None, near=None, order=None):
     """[(pixel distance, surface, world point)] of the surfaces whose border passes within `radius` pixels of
-    the mouse, nearest first; `accept(surface)` filters them. Hidden behind other surfaces or not."""
+    the mouse, nearest first; `accept(surface)` filters them. Hidden behind other surfaces or not. (`near`: _near_on_screen for
+    a radius at least one pixel larger, `order`: the places of context.visible_objects, when the caller has them.)"""
     from .nametable import objects_by_name
     with objects_by_name():          # every visible surface's display: one name table, not a search each
-        return _border_hits(context, mouse, accept, radius, region, rv3d)
+        return _border_hits(context, mouse, accept, radius, region, rv3d, near, order)
 
 
 _world_borders = {}         # surface pointer -> (generation, display pointer, mesh pointer, vertex count, points, pairs)
 _generation = [0]           # bumped by undo and file load (__init__.py): every cached border is rebuilt
 
 
-def invalidate(pointers=None):
+def invalidate(pointers=None, uids=()):
     """Forget the cached world borders of the objects `pointers` (as_pointer() of surfaces or their displays,
-    from the depsgraph's geometry / transform updates), or all of them."""
+    from the depsgraph's geometry / transform updates) and the boxes of the objects with the session ids `uids`, or all of
+    them."""
     if pointers is None:
         _generation[0] += 1
         _world_borders.clear()
+        _boxes.clear()
         return
+    if _boxes:
+        _boxes["moved"].update(uids)
     for p in pointers:
         _world_borders.pop(p, None)
 
@@ -213,21 +218,75 @@ def _world_border(ob, disp):
     return co, pairs
 
 
+_boxes = {}                 # the bounding boxes' corners of the view layer's objects: uids, C, moved (ids to read again)
+
+
+def _corners(objects):
+    """The world corners (n, 8, 3) of the objects' bounding boxes; kept, only those of changed objects are read again
+    (reading all took 0.2 s of every click at 60 000 objects)."""
+    from .selsync import _at, _uids
+    n, uids = len(objects), _uids(objects)
+
+    def world(B, M):                                # M: transposed, as foreach_get gives it
+        B, M = B.reshape(-1, 8, 3).astype(np.float64), M.reshape(-1, 4, 4).astype(np.float64)
+        return B @ M[:, :3, :3] + M[:, 3:4, :3]
+
+    def read(obs):
+        return world(np.array([[tuple(c) for c in o.bound_box] for o in obs], np.float32),
+                     np.array([o.matrix_world.transposed() for o in obs], np.float32))
+    if len(uids) != n:                              # objects deleted and not updated yet: foreach_get would crash (_uids)
+        _boxes.clear()
+        return read(_at(objects, len(uids), range(len(uids)))) if len(uids) else np.zeros((0, 8, 3))
+    C = todo = None
+    if _boxes:
+        last = _boxes["uids"]
+        if np.array_equal(uids, last):
+            C, todo = _boxes["C"], np.zeros(n, bool)
+        elif len(last):
+            order = np.argsort(last, kind="stable")
+            at = order[np.minimum(np.searchsorted(last, uids, sorter=order), len(last) - 1)]
+            C, todo = _boxes["C"][at], last[at] != uids
+        if C is not None and _boxes["moved"]:
+            todo |= np.isin(uids, np.fromiter(_boxes["moved"], np.int64))
+    if C is not None and todo.sum() <= 200 + n // 50:
+        obs = [objects[int(i)] for i in np.nonzero(todo)[0]]
+        if obs:
+            C[todo] = read(obs)
+    else:
+        B, M = np.empty(n * 24, np.float32), np.empty(n * 16, np.float32)
+        objects.foreach_get("bound_box", B)
+        objects.foreach_get("matrix_world", M)
+        C = world(B, M)
+        todo = None
+    if todo is None or todo.any() or C is not _boxes["C"]:
+        _boxes.clear()
+        _boxes.update(uids=uids, C=C, moved=set())
+    _boxes["moved"].clear()
+    return C
+
+
 def _near_on_screen(objects, region, rv3d, m, radius):
-    """The indices of the `objects` (a collection, e.g. view_layer.objects) whose bounding box, projected, reaches within
-    `radius` pixels of the mouse `m` (a box partly behind the viewer counts as near). Read in one go: a Python step per
-    object took most of a click on a large model."""
-    n = len(objects)
-    B, M = np.empty(n * 24, np.float32), np.empty(n * 16, np.float32)
-    objects.foreach_get("bound_box", B)
-    objects.foreach_get("matrix_world", M)
-    B, M = B.reshape(n, 8, 3).astype(np.float64), M.reshape(n, 4, 4).astype(np.float64)      # M: transposed
-    C = B @ M[:, :3, :3] + M[:, 3:4, :3]
-    xy = _to_screen(region, rv3d, Matrix.Identity(4), C.reshape(-1, 3)).reshape(n, 8, 2)
-    behind = np.isnan(xy).any(axis=(1, 2))
-    xy = np.where(np.isnan(xy), 0.0, xy)
-    near = behind | ((xy.min(axis=1) <= m + radius).all(1) & (xy.max(axis=1) >= m - radius).all(1))
-    return np.nonzero(near)[0]
+    """Those of the `objects` (a collection, e.g. view_layer.objects) whose world bounding box reaches into the viewing pyramid
+    of the square of `radius` pixels around the mouse `m` (a box partly behind the viewer counts as near; some too many may
+    come, never one too few). In one go: a Python step per object took most of a click on a large model."""
+    from .selsync import _at
+    C = _corners(objects)
+    mid, half = _boxes.get("mid"), _boxes.get("half")
+    if mid is None:
+        lo, hi = C.min(axis=1), C.max(axis=1)
+        mid, half = (lo + hi) / 2, (hi - lo) / 2
+        if _boxes:
+            _boxes.update(mid=mid, half=half)
+    P = np.array(rv3d.perspective_matrix, dtype=np.float64)
+
+    def most(h):                                    # the largest value of the plane h over each box
+        return mid @ h[:3] + half @ np.abs(h[:3]) + h[3]
+    behind = -most(-P[3]) <= 1e-9
+    inside = np.ones(len(mid), bool)
+    for row, size, at in ((P[0], region.width, m[0]), (P[1], region.height, m[1])):
+        low, high = (2.0 * (at + r) / size - 1.0 for r in (-radius, radius))
+        inside &= (most(row - low * P[3]) >= 0.0) & (most(high * P[3] - row) >= 0.0)
+    return _at(objects, len(C), np.nonzero(behind | inside)[0])
 
 
 _warm = {"names": set(), "all": False, "scheduled": False}
@@ -280,7 +339,12 @@ def _warm_step():
     return None
 
 
-def _border_hits(context, mouse, accept, radius, region, rv3d):
+def places_of(objects):
+    """{object: its place in the list}."""
+    return dict(zip(objects, range(len(objects))))
+
+
+def _border_hits(context, mouse, accept, radius, region, rv3d, close=None, order=None):
     """All surfaces' borders at once: one projection and one distance pass over every border segment (a click on
     a model of 20000 faces used to cost about a minute: one name search, one numpy pass per surface)."""
     from . import display_child, is_surface
@@ -289,17 +353,16 @@ def _border_hits(context, mouse, accept, radius, region, rv3d):
     m = np.array(mouse, dtype=np.float64)
     obs, pts, segs, owner_of = [], [], [], []
     base = 0
-    objects = context.view_layer.objects
     near = []
-    for i in _near_on_screen(objects, region, rv3d, m, radius + 1.0):
-        disp = objects[int(i)]
+    for disp in _near_on_screen(context.view_layer.objects, region, rv3d, m, radius + 1.0) if close is None else close:
         ob = disp.parent if disp is not None and disp.type == 'MESH' and disp.get("sc_display") else None
         if ob is not None and is_surface(ob) and disp.visible_get():
             near.append((ob, disp))
     if not near:
         return []
-    order = {o.as_pointer(): i for i, o in enumerate(context.visible_objects)}
-    near = sorted(((order[ob.as_pointer()], ob, disp) for ob, disp in near if ob.as_pointer() in order),
+    if order is None:
+        order = places_of(context.visible_objects)
+    near = sorted(((order[ob], ob, disp) for ob, disp in near if ob in order),
                   key=lambda t: t[0])
     for _i, ob, disp in near:
         if not accept(ob) or display_child(ob) != disp:

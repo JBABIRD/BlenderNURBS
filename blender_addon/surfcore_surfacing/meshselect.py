@@ -1436,6 +1436,9 @@ class SURFCORE_OT_mesh_feature_click(_Step, bpy.types.Operator):
 def draw_control(layout, context):
     """The options of the running region step at the top of the sidebar (Alias' control window)."""
     op = STEP["op"]
+    if hasattr(op, "draw_options"):
+        op.draw_options(layout, context)
+        return
     if not isinstance(op, _RegionStep):
         return
     s = context.scene

@@ -33,6 +33,7 @@ import gpu
 import numpy as np
 from bpy.props import EnumProperty, FloatProperty, IntProperty
 from gpu_extras.batch import batch_for_shader
+from .tips import tip
 
 KEY = "sc_lattice"
 PAD = 0.005                   # "slightly larger": 0.5 % of the longest side all round (Alias 2027.1: 0.41 of 80 mm)
@@ -727,6 +728,7 @@ class SURFCORE_OT_lattice_revert(_Pick, bpy.types.Operator):
     """Revert (Alias' Lattice Rig): the targets as they were before the Lattice Rig; the lattice is deleted"""
     bl_idname = "surfcore.lattice_revert"
     bl_label = "Revert Lattice Rig"
+    description = classmethod(tip)
     bl_options = {'REGISTER', 'UNDO'}
 
     def invoke(self, context, event):
@@ -751,6 +753,7 @@ class SURFCORE_OT_lattice_commit(_Pick, bpy.types.Operator):
     """Commit (Alias' Lattice Rig): keep the deformed targets and end the rig (the lattice is deleted)"""
     bl_idname = "surfcore.lattice_commit"
     bl_label = "Commit Lattice Rig"
+    description = classmethod(tip)
     bl_options = {'REGISTER', 'UNDO'}
 
     def invoke(self, context, event):

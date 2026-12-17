@@ -51,7 +51,7 @@ PUBLISH = [
     "blender_addon/surfcore_surfacing/icons/*.png",
     "surfcore/Cargo.toml", "surfcore/Cargo.lock", "surfcore/README.md", "surfcore/src/*.rs", "surfcore/src/*/*.rs", "surfcore/examples/*.rs",
     "surfcore/tests/*.rs", "surfcore/tests/data_*", "surfcore/tools/*.py",
-    "surfcore-py/Cargo.toml", "surfcore-py/Cargo.lock", "surfcore-py/src/*.rs",
+    "surfcore-py/Cargo.toml", "surfcore-py/Cargo.lock", "surfcore-py/build.rs", "surfcore-py/src/*.rs",
     "dev/*.py", "dev/uitools/*.py",
     "docs/*.md", "docs/status/*.svg",
     "alias_check/*.md", "alias_check/*.igs", "alias_check/*/*",
@@ -115,8 +115,11 @@ def read_version():
     return m.group(1)
 
 
-def zip_name(version):
-    return f"surfcore_surfacing-{version}-windows-x64.zip"
+NATIVE = {"windows-x64": "surfcore_py.pyd", "macos-arm64": "surfcore_py.abi3.so"}      # one package for each system
+
+
+def zip_name(version, system="windows-x64"):
+    return f"surfcore_surfacing-{version}-{system}.zip"
 
 
 def load_local():
@@ -298,6 +301,16 @@ def st_build(a, local):
     run([cargo, "build", "--release"], cwd=ROOT / "surfcore-py", log=log)
     shutil.copyfile(ROOT / "surfcore-py" / "target" / "release" / "surfcore_py.dll", ADDON / "surfcore_py.pyd")
     say("  surfcore_py.pyd updated")
+    import build_macos
+    try:
+        lib = build_macos.build()
+    except (RuntimeError, OSError) as e:
+        raise Failed(str(e))
+    bad = build_macos.check(lib)
+    if bad:
+        raise Failed("the macOS core: " + "; ".join(bad))
+    shutil.copyfile(lib, ADDON / NATIVE["macos-arm64"])
+    say("  surfcore_py.abi3.so (macOS, Apple silicon) updated")
 
 
 def st_security(a, local):
@@ -308,8 +321,8 @@ def st_security(a, local):
     run([uvx, "bandit", "-q", "-r", str(ADDON)])
 
 
-def addon_files():
-    files = [p for p in ADDON.glob("*.py")] + [MANIFEST, ADDON / "surfcore_py.pyd"]
+def addon_files(system="windows-x64"):
+    files = [p for p in ADDON.glob("*.py")] + [MANIFEST, ADDON / NATIVE[system]]
     files += sorted((ADDON / "icons").glob("*.png"))
     return files
 
@@ -353,12 +366,26 @@ def st_smoke(a, local):
 
 
 def st_package(a, local):
+    for system in NATIVE:
+        package(system)
+
+
+def manifest_for(system):
+    """The manifest naming the one system its package is for."""
+    text = MANIFEST.read_text(encoding="utf-8")
+    new, n = re.subn(r"^platforms = .*$", f'platforms = ["{system}"]', text, flags=re.M)
+    if n != 1:
+        raise Failed("blender_manifest.toml has no platforms line")
+    return new.replace(NATIVE["windows-x64"], NATIVE[system]).encode("utf-8")
+
+
+def package(system):
     v = read_version()
-    z = ROOT / zip_name(v)
+    z = ROOT / zip_name(v, system)
     strings = [s for s in (os.environ.get("USERNAME"), str(Path.home())) if s]
     with zipfile.ZipFile(z, "w", zipfile.ZIP_DEFLATED) as zf:
-        for f in addon_files():
-            data = f.read_bytes()
+        for f in addon_files(system):
+            data = f.read_bytes() if f != MANIFEST else manifest_for(system)
             hits = find_private(data, strings)
             if hits:
                 zf.close()
@@ -367,7 +394,7 @@ def st_package(a, local):
             zf.writestr(f.relative_to(ADDON).as_posix(), data)
     digest = hashlib.sha256(z.read_bytes()).hexdigest()
     (ROOT / (z.name + ".sha256")).write_text(f"{digest}  {z.name}\n", encoding="utf-8", newline="\n")
-    say(f"  {z.name} ({z.stat().st_size // 1024} KB, {len(addon_files())} files), sha256 {digest[:16]}...")
+    say(f"  {z.name} ({z.stat().st_size // 1024} KB, {len(addon_files(system))} files), sha256 {digest[:16]}...")
 
 
 def st_drive(a, local):
@@ -376,10 +403,11 @@ def st_drive(a, local):
         raise Failed('no "drive" folder in dev/release_local.json')
     if not Path(drive).is_dir():
         raise Failed("Drive folder not reachable (Google Drive running?)")
-    z = zip_name(read_version())
-    for name in (z, z + ".sha256"):
-        shutil.copyfile(ROOT / name, Path(drive) / name)
-    say("  package copied to the Drive folder")
+    for system in NATIVE:
+        z = zip_name(read_version(), system)
+        for name in (z, z + ".sha256"):
+            shutil.copyfile(ROOT / name, Path(drive) / name)
+    say("  packages copied to the Drive folder")
 
 
 def st_board(a, local):
@@ -431,17 +459,19 @@ def st_github(a, local):
         (changed if dst.exists() else new).append(rel)
         dst.parent.mkdir(parents=True, exist_ok=True)
         dst.write_bytes(data)
-    z = zip_name(v)
-    for name in (z, z + ".sha256"):
-        if not (clone / "releases" / name).exists():
-            shutil.copyfile(ROOT / name, clone / "releases" / name)
-            new.append("releases/" + name)
     readme = clone / "releases" / "README.md"
-    text = readme.read_text(encoding="utf-8")
-    if f"| {v} |" not in text:
-        digest = (ROOT / (z + ".sha256")).read_text(encoding="utf-8").split()[0]
-        row = f"| {v} | [{z}]({z}) | `{digest}` |"
-        text = text.replace("|---|---|---|\n", "|---|---|---|\n" + row + "\n", 1)
+    text = before = readme.read_text(encoding="utf-8")
+    for system in NATIVE:
+        z = zip_name(v, system)
+        for name in (z, z + ".sha256"):
+            if not (clone / "releases" / name).exists():
+                shutil.copyfile(ROOT / name, clone / "releases" / name)
+                new.append("releases/" + name)
+        if f"[{z}]" not in text:
+            digest = (ROOT / (z + ".sha256")).read_text(encoding="utf-8").split()[0]
+            row = f"| {v} | [{z}]({z}) | `{digest}` |"
+            text = text.replace("|---|---|---|\n", "|---|---|---|\n" + row + "\n", 1)
+    if text != before:
         readme.write_text(text, encoding="utf-8", newline="\n")
         changed.append("releases/README.md")
     gone = [rel for rel in git("ls-files", cwd=clone).splitlines()

@@ -133,18 +133,29 @@ def cells(surf, evaluate, tol, max_edge):
 TURN, TURN_WHOLE = 29.54, 11.478      # degrees; in Alias between 29.5 and 29.85, 11.2 and 11.7
 
 
-def displacement_cells(surf, evaluate, tol, detail):
+def displacement_limit(surf, detail):
+    """The longest side a cell of Displacement Map to Mesh may have: the longest side of the box round all CVs / `detail`."""
+    return float(np.ptp(np.asarray(surf[6], float).reshape(-1, 3), axis=0).max()) / max(detail, 1) * (1.0 + 1e-6)
+
+
+def displacement_cells(surf, evaluate, tol, detail, box=None):
     """Displacement Map to Mesh's cells ((n, 4) array of u0, u1, v0, v1) by Alias 2027.1's rule (alias_check/DISPLACEMENT_2027.md,
-    recorded on flat surfaces and on surfaces curved one way): one cell per span, halved while a side
-    - is longer than the longest side of the box round the CVs / `detail`,
+    recorded on flat surfaces, on surfaces curved one way and, at Detail 40, both ways): one cell per span, halved in u and / or v while a
+    side that way
+    - is longer than `displacement_limit`,
     - lies farther than `tol` from its chord, square to it,
     - turns by more than TURN degrees, or by more than TURN_WHOLE while the cell is the whole surface.
-    Surfcore's own, for surfaces curved both ways (not recorded): the same distance on the cell's middle lines, and its centre against
-    the triangles, so that the mesh stays within `tol` of the surface."""
-    C = np.asarray(surf[6], float).reshape(-1, 3)
-    limit = float(np.ptp(C, axis=0).max()) / max(detail, 1) * (1.0 + 1e-6)
+    `box` (u0, u1, v0, v1): the part to divide, for a trimmed surface the box round its trim loops.
+    Surfcore's own: the same distance on the cell's middle lines, and its centre against the triangles, so that the mesh stays within
+    `tol` of the surface. At Detail 40 neither adds a cell on the recorded surfaces."""
+    limit = displacement_limit(surf, detail)
+    if box is not None:
+        limit *= 1.0 - 1e-4                          # Alias' box is a hair larger than the trim: a side just as long as the limit is halved
     tol = tol * (1.0 + 1e-6)
     (ulo, uhi, ku), (vlo, vhi, kv) = _inner_knots(surf[2], surf[0]), _inner_knots(surf[3], surf[1])
+    if box is not None:
+        ulo, uhi, vlo, vhi = box
+        ku, kv = (k[(k > a + 1e-6 * (b - a)) & (k < b - 1e-6 * (b - a))] for k, a, b in ((ku, ulo, uhi), (kv, vlo, vhi)))
     us, vs = np.concatenate([[ulo], ku, [uhi]]), np.concatenate([[vlo], kv, [vhi]])
     todo = np.array([[a, b, c, d] for a, b in zip(us[:-1], us[1:]) for c, d in zip(vs[:-1], vs[1:])])
     deep = np.zeros((len(todo), 3), int)             # halvings in u and v; 1: what it was cut from is so flat that only lengths count
@@ -211,9 +222,10 @@ def _unique(uv, size):
     return uv[np.sort(first)]
 
 
-def _loop_points(lp, evaluate, tol, max_edge):
+def _loop_points(lp, evaluate, tol, max_edge, halve=False):
     """A trim loop (in 0..1 of the rectangle) with as few points as keep it within the tolerance in space, sides up to
-    max_edge. Points are put between its own first: an edge straight in u, v is mostly curved on the surface."""
+    max_edge. Points are put between its own first: an edge straight in u, v is mostly curved on the surface.
+    halve: the sides the tolerance leaves are cut into 2, 4, 8 .. equal parts for max_edge (Displacement Map to Mesh)."""
     lp = np.asarray(lp, float)
     if len(lp) > 1 and np.allclose(lp[0], lp[-1], atol=1e-12):
         lp = lp[:-1]
@@ -232,7 +244,11 @@ def _loop_points(lp, evaluate, tol, max_edge):
         if b - a < 2:
             continue
         q = p[a + 1:b]
-        k = a + 1 + int(np.argmax(_seg(q, np.broadcast_to(p[a], q.shape), np.broadcast_to(p[b], q.shape))))
+        d = _seg(q, np.broadcast_to(p[a], q.shape), np.broadcast_to(p[b], q.shape))
+        k = a + 1 + int(np.argmax(d))
+        if halve and d.max() < 1e-6 * np.linalg.norm(p[b] - p[a]):
+            stack.append((a, b))                     # a straight side stays whole
+            continue
         keep.add(k)
         stack += [(a, k), (k, b)]
     while stack:
@@ -243,12 +259,50 @@ def _loop_points(lp, evaluate, tol, max_edge):
         d = _seg(q, np.broadcast_to(p[a], q.shape), np.broadcast_to(p[b], q.shape))
         k = int(np.argmax(d))
         if d[k] <= tol:
-            if max_edge <= 0.0 or np.linalg.norm(p[b] - p[a]) <= max_edge:
+            if halve or max_edge <= 0.0 or np.linalg.norm(p[b] - p[a]) <= max_edge:
                 continue
             k = (b - a) // 2 - 1
         keep.add(a + 1 + k)
         stack += [(a, a + 1 + k), (a + 1 + k, b)]
+    if halve and max_edge > 0.0:
+        out, ring = [], np.concatenate([lp, lp[:1]])
+        ks = sorted(keep | {n})
+        for a, b in zip(ks[:-1], ks[1:]):
+            s = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(p[a:b + 1], axis=0), axis=1))])
+            m = 2 ** max(0, int(np.ceil(np.log2(max(s[-1] / max_edge, 1e-9)))))
+            t = np.arange(m) * s[-1] / m
+            out.append(np.column_stack([np.interp(t, s, ring[a:b + 1, i]) for i in (0, 1)]))
+        return np.concatenate(out)
     return lp[sorted(k for k in keep if k < n)]
+
+
+def _crossings(loops, c, lo, size):
+    """The loops (in 0..1 of the cells' rectangle) with a point wherever they cross a side of a cell."""
+    lines = [(np.unique(c[:, 2 * i:2 * i + 2]) - lo[i]) / size[i] for i in (0, 1)]
+    seg, ts, ax = [], [], []
+    a = np.concatenate(loops)
+    d = np.concatenate([np.roll(lp, -1, axis=0) for lp in loops]) - a
+    for i, x in enumerate(lines):
+        e = a[:, i] + d[:, i]
+        first, last = np.searchsorted(x, np.minimum(a[:, i], e), side="right"), np.searchsorted(x, np.maximum(a[:, i], e))
+        n = np.where(np.abs(d[:, i]) < 1e-12, 0, np.maximum(last - first, 0))
+        k = np.repeat(np.arange(len(a)), n)
+        at = np.repeat(first, n) + np.arange(len(k)) - np.repeat(np.cumsum(n) - n, n)
+        seg.append(k)
+        ts.append((x[at] - a[k, i]) / d[k, i])
+        ax.append(np.full(len(k), i))
+    seg, ts, ax = np.concatenate(seg), np.concatenate(ts), np.concatenate(ax)
+    # cells differ in size: a line counts only where it parts two cells
+    q = a[seg] + ts[:, None] * d[seg]
+    e = 1e-9 * np.eye(2)[ax]
+    ok = (cell_of(c, (q - e) * size + lo) != cell_of(c, (q + e) * size + lo)) & (ts > 1e-6) & (ts < 1.0 - 1e-6)
+    seg, ts = np.concatenate([np.arange(len(a)), seg[ok]]), np.concatenate([np.zeros(len(a)), ts[ok]])
+    o = np.lexsort((ts, seg))
+    seg, ts = seg[o], ts[o]
+    ok = np.concatenate([[True], (seg[1:] != seg[:-1]) | (np.diff(ts) > 1e-6)])
+    seg, ts = seg[ok], ts[ok]
+    q, of = a[seg] + ts[:, None] * d[seg], np.repeat(np.arange(len(loops)), [len(lp) for lp in loops])[seg]
+    return [q[of == i] for i in range(len(loops))]
 
 
 def evaluator(surf):
@@ -262,8 +316,10 @@ def tessellate(surf, tol, max_edge=0.0, loops=None):
     return triangles(evaluate, cells(surf, evaluate, tol, max_edge), tol, max_edge, loops)[:2]
 
 
-def triangles(evaluate, c, tol, max_edge=0.0, loops=None):
-    """The cells c as triangles that meet without gaps: (points, triangles, the points' parameters in 0..1)."""
+def triangles(evaluate, c, tol, max_edge=0.0, loops=None, cross=False):
+    """The cells c as triangles that meet without gaps: (points, triangles, the points' parameters in 0..1 of the cells' rectangle).
+    cross: the trim loops get a point at every side of a cell they cross and the cells alone say how fine the mesh is (Displacement
+    Map to Mesh); otherwise points are added where triangles at the trim are too far from the surface (NURBS to Mesh)."""
     from mathutils.geometry import delaunay_2d_cdt
     lo = np.array([c[:, 0].min(), c[:, 2].min()])
     size = np.array([c[:, 1].max(), c[:, 3].max()]) - lo
@@ -278,8 +334,10 @@ def triangles(evaluate, c, tol, max_edge=0.0, loops=None):
     asp = np.array([1.0, min(max(lv / lu, 0.02), 50.0) if lu > 0.0 and lv > 0.0 else 1.0])
     edges, rim, ls = [], np.zeros((0, 2)), []
     if loops:
-        ls = [_loop_points((np.asarray(lp, float).reshape(-1, 2) - lo) / size, at, 0.5 * tol, max_edge) for lp in loops]
+        ls = [_loop_points((np.asarray(lp, float).reshape(-1, 2) - lo) / size, at, 0.5 * tol, max_edge, cross) for lp in loops]
         ls = [lp for lp in ls if len(lp) >= 3]
+        if cross and ls:
+            ls = _crossings(ls, c, lo, size)
         n = 0
         for lp in ls:
             m = len(lp)
@@ -288,7 +346,7 @@ def triangles(evaluate, c, tol, max_edge=0.0, loops=None):
         rim = np.concatenate(ls) if ls else rim
         grid = grid[_inside_many(grid, ls)]
         # grid points right beside a trim edge only make slivers
-        step = 0.15 * np.array([np.min(c[:, 1] - c[:, 0]), np.min(c[:, 3] - c[:, 2])]) / size
+        step = (0.005 if cross else 0.15) * np.array([np.min(c[:, 1] - c[:, 0]), np.min(c[:, 3] - c[:, 2])]) / size
         near = np.zeros(len(grid), bool)
         for a, b in edges:
             near |= _seg(grid / step, np.broadcast_to(rim[a] / step, grid.shape),
@@ -309,7 +367,7 @@ def triangles(evaluate, c, tol, max_edge=0.0, loops=None):
             ok &= _inside_many((a + b + d) / 3.0, ls)
         T = T[ok]
         P = at(uv)
-        if not loops or not len(T) or again == 7 or len(T) > 2 * MOST_CELLS:
+        if not loops or cross or not len(T) or again == 7 or len(T) > 2 * MOST_CELLS:
             break
         # triangles at a trim can reach over more than one cell: points
         # on the sides that are too far from the surface

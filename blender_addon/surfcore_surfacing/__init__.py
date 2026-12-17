@@ -22,6 +22,7 @@ import contextlib
 import hashlib
 import json
 import os
+import sys
 import re
 
 import bmesh
@@ -62,6 +63,8 @@ from . import objoffset
 from . import symmodel, wrapcv
 from . import planeman
 from . import vecman
+from . import selsync
+from .tips import tip
 
 
 def _load_native():
@@ -76,7 +79,12 @@ def _load_native():
     import importlib.util
     import shutil
     import tempfile
-    src = os.path.join(os.path.dirname(__file__), "surfcore_py.pyd")
+    from .system import native_name, package_name
+    name = native_name()
+    src = os.path.join(os.path.dirname(__file__), name)
+    if not os.path.isfile(src):
+        raise ImportError(f"surfcore: this package has no core for this computer ({sys.platform}): install the package whose name ends in "
+                          + package_name())
 
     def digest(path):
         h = hashlib.sha256()
@@ -94,7 +102,7 @@ def _load_native():
         base = os.path.join(os.environ.get("LOCALAPPDATA") or tempfile.gettempdir(), "surfcore_native")
         os.makedirs(base, exist_ok=True)
     folder = os.path.join(base, want[:24])
-    dst = os.path.join(folder, "surfcore_py.pyd")
+    dst = os.path.join(folder, name)
     if not (os.path.isfile(dst) and digest(dst) == want):
         os.makedirs(folder, exist_ok=True)
         tmp = f"{dst}.{os.getpid()}.tmp"
@@ -108,7 +116,7 @@ def _load_native():
                 except OSError:
                     pass
         if not (os.path.isfile(dst) and digest(dst) == want):
-            raise ImportError("surfcore: could not make a verified copy of surfcore_py.pyd")
+            raise ImportError("surfcore: could not make a verified copy of " + name)
     # tidy: drop older copies that are not loaded (a locked file just fails and is left alone)
     try:
         for d in os.listdir(base):
@@ -368,14 +376,9 @@ def new_display_mesh(name, mats):
 
 
 def display_material_at_creation(material=None):
-    """The material a new display gets: the colour material it will carry (`material`, an import's colour),
-    unless a diagnostic shade is on; else the plain surface or Zebra material."""
-    from . import cadio
-    scene = bpy.context.scene
-    zebra = scene.surfcore_zebra if hasattr(scene, "surfcore_zebra") else False
-    if material is not None and not cadio.diagnostic_shade_on(scene):
-        return material
-    return surface_material(zebra)
+    """The material a new display gets: the colour material it will carry (`material`, an import's colour), else the plain
+    surface material (a diagnostic shade goes over it, see cadio.show_material)."""
+    return material if material is not None else surface_material(False)
 
 
 def remember_display(ob, disp):
@@ -437,6 +440,7 @@ def _clear_display_cache(_dummy=None):
     """A loaded file can reuse names and addresses: forget the cages of the file before."""
     _no_display_yet.clear()
     _no_display_ptr.clear()
+    selsync.forget()
     borders.invalidate()
     borders.reset_warm()
     old = [ob for ob in bpy.data.objects if BLEND_KEY in ob and BLEND_MADE_KEY not in ob and ob.library is None]
@@ -450,6 +454,7 @@ def _clear_display_cache(_dummy=None):
 
 @persistent
 def _after_undo(*_args):
+    selsync.forget()
     borders.invalidate()                    # undo and redo can put meshes back at the same addresses
 
 
@@ -562,30 +567,28 @@ def display_signature(ob, me):
     """A hash of everything the display mesh `me` of `ob` is made from (CVs, knots, weights, trim loops, orientation) and
     of the mesh's points as they are: kept on the mesh by each rebuild, so that an update that changed none of it (a
     moved object; an undo, which marks every object as changed) does not make the display again."""
-    h = hashlib.blake2b(digest_size=12)
-    h.update(cage_array(ob).tobytes())
-    h.update(ob[SURF_KEY].encode())
-    h.update(str(ob.get(importing.TRIM_KEY, "")).encode())
-    h.update(b"%d %d %d" % (TESS_STEPS, visual.opposite(ob), len(me.polygons)))
-    co = np.empty(3 * len(me.vertices), np.float32)
-    me.vertices.foreach_get("co", co)
-    h.update(co.tobytes())
-    return h.hexdigest()
+    points = me.vertices
+    co = np.empty(3 * len(points), np.float32)
+    points.foreach_get("co", co)
+    return hashlib.blake2b(b"".join((cage_array(ob).tobytes(), ob[SURF_KEY].encode(), str(ob.get(importing.TRIM_KEY, "")).encode(),
+                                     b"%d %d %d" % (TESS_STEPS, visual.opposite(ob), len(me.polygons)), co.tobytes())),
+                           digest_size=12).hexdigest()
 
 
 def sign_display(ob, me):
     me[SIG_KEY] = display_signature(ob, me)
 
 
-def refresh_display(ob, rebuild=True):
+def refresh_display(ob, rebuild=True, shaded=True):
     """rebuild_display, unless the display is up to date (then only a diagnostic shade on it is coloured again: some
-    depend on where the surface lies). Returns whether it was."""
+    depend on where the surface lies; `shaded`: False when the caller knows that none is on). Returns whether it was."""
     disp = display_child(ob)
     if disp is not None and disp.type == 'MESH' and disp.name == ob.name + " surface":
         sig = disp.data.get(SIG_KEY)
         if sig and sig == display_signature(ob, disp.data):
             _comb_cache.pop(ob.name, None)
-            curveval.refresh_object(ob)
+            if shaded:
+                curveval.refresh_object(ob)
             return True
     if rebuild:
         rebuild_display(ob)
@@ -1300,6 +1303,8 @@ def names_in_use():
     keys = (LINK_KEY, SBLEND_KEY, CORNER_KEY, BLEND_KEY, surftools.BUILD_KEY, "sc_trim_history", "sc_stitch", "sc_cos", planeman.ON_CURVE)
     names = set()
     for o in bpy.data.objects:
+        if DISPLAY_KEY in o:                          # half of all objects, with none of these
+            continue
         for key in keys:
             if key in o:
                 v = o[key]
@@ -1317,11 +1322,11 @@ def names_in_use():
 def refresh_quiet(obs, used):
     """The names of the surfaces among `obs` that need nothing: no link of their own, nothing that follows them, their
     display up to date. Read only, so that each display is found through one table (an undo marks every object)."""
-    done = set()
+    done, shaded = set(), curveval.shade_on(bpy.context.scene)
     for ob in obs:
         if ob.name not in used and LINK_KEY not in ob:
             try:
-                if refresh_display(ob, rebuild=False):
+                if refresh_display(ob, rebuild=False, shaded=shaded):
                     done.add(ob.name)
             except Exception as e:
                 print(f"surfcore: display of {ob.name!r}: {e!r}")
@@ -1380,51 +1385,57 @@ def refresh(ob, depth=0, used=None, touched=None):
                     q[REPORT_KEY] = f"Corner fill failed: {e}"
 
 
-_sel_state = {}
-
-
-def _sel_key(disp, cage):
-    """Key of the remembered selection state: the objects themselves, not their names (a deleted
-    object's name is soon reused, and its stale state then deselected the new object)."""
-    return (getattr(disp, "session_uid", disp.name), getattr(cage, "session_uid", cage.name))
-
-
 def sync_display_selection(view_layer):
     """A surface is picked through its cage; its displayed surface shows the highlight.
-    Whichever of the two changed since the last look decides the state of both."""
-    if bpy.context.mode != 'OBJECT':
-        return
-    n_disp = 0
-    for disp in view_layer.objects:
-        if disp is None:              # a just-deleted object, until Blender updates the view layer
+    Whichever of the two changed since the last look decides the state of both (selsync.py)."""
+    if bpy.context.mode == 'OBJECT':
+        selsync.sync(view_layer)
+
+
+def box_picked(view_layer, mode, how, old):
+    """After a box pick (Blender's, its mode `how`; `old`: the session ids picked before): drop what pick mode `mode` does not pick, and
+    take what belongs to the rest (whole groups with Pick Object, Pick Reference's levels). Returns the objects the box had added."""
+    from .picking import group_members, is_reference, matches, owner, reference_set, top_group
+
+    def objects():
+        return [o for o in view_layer.objects.selected if o is not None]      # (None: just deleted, until Blender updates the list)
+    sel = {o.session_uid for o in objects()}
+    new = sel if how == "SET" else sel - old     # a Set box cleared the pick first: all of it is the box's
+    if how not in {"SUB", "AND"}:   # Alias: a group is picked through its members (set again below)
+        for ob in [o for o in objects() if o.get("sc_group") and (o.session_uid in new or not is_reference(o))]:           # (a reference picked before stays picked)
+            ob.select_set(False, view_layer=view_layer)
+    added = [o for o in objects() if o.session_uid in new and not o.get("sc_group")]
+    new = {o.session_uid for o in added}
+    for ob in added:
+        o = owner(ob)
+        if o is None or matches(o, mode):
             continue
-        if not disp.get(DISPLAY_KEY) or disp.parent is None:
-            continue
-        n_disp += 1
-        cage = disp.parent
-        if disp.hide_select:
-            disp.hide_select = False
-        try:
-            c, d = cage.select_get(view_layer=view_layer), disp.select_get(view_layer=view_layer)
-        except RuntimeError:
-            continue
-        key = _sel_key(disp, cage)
-        if c == d:
-            _sel_state[key] = (c, d)
-            continue
-        last = _sel_state.get(key, (not c, d))           # unknown history: the cage decides
-        state = d if d != last[1] and c == last[0] else c
-        if c != state:
-            cage.select_set(state, view_layer=view_layer)
-        if d != state:
-            disp.select_set(state, view_layer=view_layer)
-        if state and view_layer.objects.active is disp:
-            view_layer.objects.active = cage
-        _sel_state[key] = (state, state)
-    if len(_sel_state) > 2 * n_disp + 4096:              # forget objects that are gone (not on every update)
-        live = {_sel_key(o, o.parent) for o in view_layer.objects if o.get(DISPLAY_KEY) and o.parent is not None}
-        for k in [k for k in _sel_state if k not in live]:
-            del _sel_state[k]
+        for x in with_display(o):
+            if x.select_get(view_layer=view_layer):
+                x.select_set(False, view_layer=view_layer)
+        if view_layer.objects.active is o:
+            view_layer.objects.active = None
+    level = bpy.context.scene.surfcore_pick_opts.ref_level if mode == "REFERENCE" else "OBJECT"
+    if mode == "OBJECT" or level != "OBJECT":
+        if how in {"SUB", "AND"}:
+            gone = old - {o.session_uid for o in objects()}
+            obs = [o for o in view_layer.objects if o is not None and o.session_uid in gone and not o.get("sc_group")] if gone else []
+            state = False
+        else:
+            obs = [o for o in objects() if (mode == "OBJECT" or o.session_uid in new) and not o.get("sc_group")]
+            state = True
+        if mode == "OBJECT":        # Alias' Pick Object takes whole top-level groups
+            more = {x for g in {top_group(owner(o)) for o in obs if not is_reference(o)} - {None} for x in group_members(g)}
+        else:
+            more, done = set(), set()
+            for o in {owner(o) for o in obs} - {None}:
+                if is_reference(o) and o not in done:
+                    got = reference_set(bpy.context, o, level)
+                    done.update(got)
+                    more.update(x for y in got for x in with_display(y))
+        for x in more:
+            x.select_set(state, view_layer=view_layer)
+    return added
 
 
 AREA_SELECT_OPS = {"VIEW3D_OT_select_box", "VIEW3D_OT_select_circle", "VIEW3D_OT_select_lasso"}
@@ -1457,60 +1468,18 @@ def filter_area_pick(scene, view_layer):
         # (else a box that re-picks an already picked surface, Set mode, left it unpicked: the box
         # cleared the cage and the selection sync then sided with the cage)
         how = getattr(last.properties, "mode", "SET")
-        for disp in view_layer.objects:
-            if disp is None:              # a just-deleted object, until Blender updates the view layer
-                continue
-            if not disp.get(DISPLAY_KEY) or disp.parent is None:
-                continue
-            cage = disp.parent
-            try:
-                c, d = cage.select_get(view_layer=view_layer), disp.select_get(view_layer=view_layer)
-            except RuntimeError:
-                continue
-            state = (c and d) if how in {"SUB", "AND"} else (c or d)
-            if c != state:
-                cage.select_set(state, view_layer=view_layer)
-            if d != state:
-                disp.select_set(state, view_layer=view_layer)
-            _sel_state[_sel_key(disp, cage)] = (state, state)
+        selsync.displays_decide(view_layer, how in {"SUB", "AND"})
         sel = picked()
         mode = getattr(scene, "surfcore_pick_mode", "OBJECT")
         if mode not in {"OBJECT", "CURVES", "SURFACES", "TEMPLATE", "COS", "LOCATOR", "COMPONENT", "CLOUD", "SHADER",
-                        "LAYER", "VISIBLE"}:
+                        "LAYER", "VISIBLE", "REFERENCE"}:
             return
-        from .picking import matches, owner
-        old = _area_pick["sel"]
-        new = sel if how == "SET" else sel - old     # a Set box cleared the pick first: all of it is the box's
-        if how not in {"SUB", "AND"}:   # Alias: a group is picked through its members (set again below)
-            for ob in [o for o in view_layer.objects if o.get("sc_group") and o.select_get(view_layer=view_layer)]:
-                ob.select_set(False, view_layer=view_layer)
-        new = {o.session_uid for o in view_layer.objects if o.session_uid in new and not o.get("sc_group")}
-        for ob in [o for o in view_layer.objects if o.session_uid in new]:
-            o = owner(ob)
-            if o is None or matches(o, mode):
-                continue
-            for x in with_display(o):
-                if x.select_get(view_layer=view_layer):
-                    x.select_set(False, view_layer=view_layer)
-            if view_layer.objects.active is o:
-                view_layer.objects.active = None
-        if mode == "OBJECT":            # Alias' Pick Object takes whole top-level groups
-            from .picking import group_members, top_group
-            sel = picked()
-            if how in {"SUB", "AND"}:
-                obs = [o for o in view_layer.objects if o.session_uid in old - sel and not o.get("sc_group")]
-                state = False
-            else:
-                obs = [o for o in view_layer.objects if o.session_uid in sel and not o.get("sc_group")]
-                state = True
-            for g in {top_group(owner(o)) for o in obs} - {None}:
-                for x in group_members(g):
-                    x.select_set(state, view_layer=view_layer)
+        added = box_picked(view_layer, mode, how, _area_pick["sel"])
         if mode == "VISIBLE" and how not in {"SUB", "AND"}:
             p = last.properties
             box = tuple(getattr(p, n, 0) for n in ("xmin", "ymin", "xmax", "ymax"))
             if box != (0, 0, 0, 0):
-                _visible_box[:] = [box, [o.name for o in view_layer.objects if o.session_uid in new]]
+                _visible_box[:] = [box, [o.name for o in added]]
                 bpy.app.timers.register(_drop_hidden_from_box, first_interval=0.0)
         sel = picked()
     finally:
@@ -1634,15 +1603,7 @@ def _box_all_cvs():
 
 def remember_selection(view_layer):
     """Take the current selection as the reference, so the next sync changes nothing."""
-    for disp in view_layer.objects:
-        if disp is None:              # a just-deleted object, until Blender updates the view layer
-            continue
-        if disp.get(DISPLAY_KEY) and disp.parent is not None:
-            try:
-                _sel_state[_sel_key(disp, disp.parent)] = (disp.parent.select_get(view_layer=view_layer),
-                                                           disp.select_get(view_layer=view_layer))
-            except RuntimeError:
-                pass
+    selsync.remember(view_layer)
 
 
 _fix_pending = False
@@ -1699,19 +1660,23 @@ def _alive(ob):
 @persistent
 def on_depsgraph_update(scene, depsgraph):
     global _busy, _fix_pending
-    moved, refill = [], []                   # their cached world borders (picking by the border) are out of date
+    moved, refill, uids = [], [], []         # their cached world borders (picking by the border) are out of date
+    updated = []
     for upd in depsgraph.updates:
         if (upd.is_updated_geometry or upd.is_updated_transform) and isinstance(upd.id, bpy.types.Object):
             ob = upd.id.original
+            updated.append(ob)
             moved.append(ob.as_pointer())
+            uids.append(ob.session_uid)
             if SURF_KEY in ob:
                 refill.append(ob.name)
             elif ob.parent is not None:      # a display changed: its surface's entry
                 moved.append(ob.parent.as_pointer())
+                selsync.changed(ob)
                 if ob.get(DISPLAY_KEY) and SURF_KEY in ob.parent:
                     refill.append(ob.parent.name)
     if moved:
-        borders.invalidate(moved)
+        borders.invalidate(moved, uids)
         borders.schedule_warm(refill)
     if _busy:
         return
@@ -1733,10 +1698,7 @@ def on_depsgraph_update(scene, depsgraph):
     finally:
         _busy = False
     changed, curves, others, lattices, planes = [], [], [], [], []
-    for upd in depsgraph.updates:
-        idb = upd.id.original if hasattr(upd.id, "original") else upd.id
-        if not isinstance(idb, bpy.types.Object) or not (upd.is_updated_geometry or upd.is_updated_transform):
-            continue
+    for idb in updated:
         if is_surface(idb):
             changed.append(idb)
         elif is_curve(idb):
@@ -2015,8 +1977,7 @@ def _set_zebra(self, context):
     zebra_shade.set_views(context.scene, zebra)
     for ob in context.scene.objects:
         if ob.get(DISPLAY_KEY) and ob.type == 'MESH':
-            ob.data.materials.clear()
-            ob.data.materials.append(cadio.display_material_for(ob, zebra))   # colour material back when off
+            cadio.show_material(ob, cadio.display_material_for(ob, zebra))    # colour material back when off
 
 
 # --------------------------------------------------------------------------- operators
@@ -2067,6 +2028,7 @@ class SURFCORE_OT_blend_curve(bpy.types.Operator):
     """Blend curve between the two selected curves, with G0-G2 continuity at each end"""
     bl_idname = "surfcore.blend_curve"
     bl_label = "Blend Curve"
+    description = classmethod(tip)
     bl_options = {'REGISTER', 'UNDO'}
 
     continuity_a: EnumProperty(name="Start continuity", items=LEVELS[:3], default="G2")
@@ -2123,6 +2085,7 @@ class SURFCORE_OT_blend_surface(bpy.types.Operator):
     """Blend surface between the closest edges of the two selected surfaces"""
     bl_idname = "surfcore.blend_surface"
     bl_label = "Blend Surface"
+    description = classmethod(tip)
     bl_options = {'REGISTER', 'UNDO'}
 
     continuity_a: EnumProperty(name="Continuity to first", items=LEVELS, default="G1",
@@ -2514,7 +2477,7 @@ class SURFCORE_AP_prefs(bpy.types.AddonPreferences):
         name="Marking menu set", default="Default_MMenus",
         description="Name of the marking-menu set in that file (e.g. Default_MMenus, modeling_MMenus)")
     float_options: bpy.props.BoolProperty(
-        name="Floating Tool Options", default=True,
+        name="Floating Tool Options", default=sys.platform == "win32",      # (only there it can be placed and sized)
         description="Show the options of the last Surfcore tool in a window of its own that floats over "
                     "Blender (as Alias' option windows) instead of the Adjust Last Operation panel")
     navigate: bpy.props.EnumProperty(

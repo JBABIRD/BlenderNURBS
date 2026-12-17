@@ -306,13 +306,13 @@ class SURFCORE_OT_dynamic_measurement(bpy.types.Operator):
         if event.type in {'ESC', 'RET', 'NUMPAD_ENTER'} and event.value == 'PRESS':
             self._end(context)
             return {'FINISHED'}
-        if event.type == 'C' and event.value == 'PRESS' and not (event.ctrl or event.alt or event.shift):
+        if event.type == 'C' and event.value == 'PRESS' and not (event.ctrl or event.alt or event.shift or event.oskey):
             _state["rulers"] = []
             _state["cross"] = None
             _prompt(context)
             _redraw(context)
             return {'RUNNING_MODAL'}
-        if event.type == 'G' and event.value == 'PRESS' and not (event.ctrl or event.alt or event.shift):
+        if event.type == 'G' and event.value == 'PRESS' and not (event.ctrl or event.alt or event.shift or event.oskey):
             context.scene.surfcore_measure_geometry = not context.scene.surfcore_measure_geometry
             _prompt(context)
             _redraw(context, every=True)

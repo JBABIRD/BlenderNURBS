@@ -2,16 +2,16 @@
 <rect width='1216' height='278' rx='10' fill='#f6f8fa' stroke='#d0d7de'/>
 <text x='12' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='15' font-weight='600' fill='#1f2328'>Mesh</text>
 <text x='202' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='12' fill='#59636e'>25 tools</text>
-<g transform='translate(904,12)'><rect x='0.0' y='0' width='240.0' height='12' fill='#1a9850'><title>Built and checked: 20</title></rect><rect x='240.0' y='0' width='48.0' height='12' fill='#91cf60'><title>Prototype, smoke-tested: 4</title></rect><rect x='288.0' y='0' width='12.0' height='12' fill='#fc8d59'><title>Partly built: 1</title></rect></g>
+<g transform='translate(904,12)'><rect x='0.0' y='0' width='252.0' height='12' fill='#1a9850'><title>Built and checked: 21</title></rect><rect x='252.0' y='0' width='48.0' height='12' fill='#91cf60'><title>Prototype, smoke-tested: 4</title></rect></g>
 <g><title>NURBS to Mesh: Built and checked, v0.430.0</title><rect x='12' y='34' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='22' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>NURBS to Mesh</text>
 <text x='22' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.430.0 · Alias</text></g>
 <g><title>Cloud to Mesh: Prototype, smoke-tested, v0.431.0</title><rect x='252' y='34' width='232' height='40' rx='6' fill='#91cf60'/>
 <text x='262' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Cloud to Mesh</text>
 <text x='262' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.431.0</text></g>
-<g><title>Displacement Map to Mesh: Prototype, smoke-tested, v0.433.0</title><rect x='492' y='34' width='232' height='40' rx='6' fill='#91cf60'/>
-<text x='502' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Displacement Map to Mesh</text>
-<text x='502' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.433.0</text></g>
+<g><title>Displacement Map to Mesh: Built and checked, v0.434.0</title><rect x='492' y='34' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='502' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Displacement Map to Mesh</text>
+<text x='502' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.434.0</text></g>
 <g><title>Subdiv to Mesh: Built and checked, v0.431.0</title><rect x='732' y='34' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='742' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Subdiv to Mesh</text>
 <text x='742' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.431.0</text></g>
@@ -69,13 +69,13 @@
 <g><title>Reverse Mesh Orientation: Built and checked, v0.418.0</title><rect x='252' y='226' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='262' y='243' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Reverse Mesh Orientation</text>
 <text x='262' y='258' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.418.0 · Alias</text></g>
-<g><title>Mesh Positioning: Prototype, smoke-tested, v0.433.0</title><rect x='492' y='226' width='232' height='40' rx='6' fill='#91cf60'/>
+<g><title>Mesh Positioning: Prototype, smoke-tested, v0.434.0</title><rect x='492' y='226' width='232' height='40' rx='6' fill='#91cf60'/>
 <text x='502' y='243' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Mesh Positioning</text>
-<text x='502' y='258' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.433.0</text></g>
+<text x='502' y='258' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.434.0</text></g>
 <g><title>Mesh Edge Reconstruct: Prototype, smoke-tested, v0.431.0</title><rect x='732' y='226' width='232' height='40' rx='6' fill='#91cf60'/>
 <text x='742' y='243' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Mesh Edge Reconstruct</text>
 <text x='742' y='258' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.431.0</text></g>
-<g><title>Mesh Patch: Partly built, v0.432.0</title><rect x='972' y='226' width='232' height='40' rx='6' fill='#fc8d59'/>
-<text x='982' y='243' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#3a1400'>Mesh Patch</text>
-<text x='982' y='258' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#3a1400' opacity='0.85'>Partly built · v0.432.0</text></g>
+<g><title>Mesh Patch: Prototype, smoke-tested, v0.434.0</title><rect x='972' y='226' width='232' height='40' rx='6' fill='#91cf60'/>
+<text x='982' y='243' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Mesh Patch</text>
+<text x='982' y='258' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.434.0</text></g>
 </svg>

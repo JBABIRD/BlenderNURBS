@@ -2,7 +2,7 @@
 <rect width='1216' height='278' rx='10' fill='#f6f8fa' stroke='#d0d7de'/>
 <text x='12' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='15' font-weight='600' fill='#1f2328'>Blend Curves</text>
 <text x='202' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='12' fill='#59636e'>24 tools</text>
-<g transform='translate(904,12)'><rect x='0.0' y='0' width='287.5' height='12' fill='#1a9850'><title>Built and checked: 23</title></rect><rect x='287.5' y='0' width='12.5' height='12' fill='#91cf60'><title>Prototype, smoke-tested: 1</title></rect></g>
+<g transform='translate(904,12)'><rect x='0.0' y='0' width='300.0' height='12' fill='#1a9850'><title>Built and checked: 24</title></rect></g>
 <g><title>Blend Curve Create: Built and checked, v0.431.0</title><rect x='12' y='34' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='22' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Blend Curve Create</text>
 <text x='22' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.431.0 · Alias</text></g>
@@ -54,9 +54,9 @@
 <g><title>Blend Constraint Dissociate: Built and checked, v0.286.0</title><rect x='252' y='178' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='262' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Blend Constraint Dissociate</text>
 <text x='262' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.286.0</text></g>
-<g><title>Blend Pt Make Master: Prototype, smoke-tested, v0.431.0</title><rect x='492' y='178' width='232' height='40' rx='6' fill='#91cf60'/>
-<text x='502' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Blend Pt Make Master</text>
-<text x='502' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.431.0 · Al…</text></g>
+<g><title>Blend Pt Make Master: Built and checked, v0.434.0</title><rect x='492' y='178' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='502' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Blend Pt Make Master</text>
+<text x='502' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.434.0 · Alias</text></g>
 <g><title>Blend Curve Add Points: Built and checked, v0.431.0</title><rect x='732' y='178' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='742' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Blend Curve Add Points</text>
 <text x='742' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.431.0 · Alias</text></g>

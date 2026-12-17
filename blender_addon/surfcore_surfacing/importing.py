@@ -29,6 +29,7 @@ from bpy.props import BoolProperty, CollectionProperty, EnumProperty, FloatPrope
 from mathutils import geometry
 
 from .units import real_length_property
+from .tips import tip
 
 TRIM_KEY = "sc_trim"
 GROUP_KEY = "sc_group"          # on empties: an Alias group (imported file or IGES 402 group)
@@ -819,6 +820,7 @@ class SURFCORE_OT_grow_shrink(bpy.types.Operator):
     Shrink: unpick the picked surfaces at the border of the selection"""
     bl_idname = "surfcore.grow_shrink"
     bl_label = "Grow / Shrink Selection"
+    description = classmethod(tip)
     bl_options = {'REGISTER', 'UNDO'}
 
     grow: BoolProperty(default=True)

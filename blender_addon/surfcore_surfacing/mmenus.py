@@ -144,7 +144,8 @@ TITLES = {"left": "Pick", "middle": "Transform", "right": "Display"}
 
 
 def default_pref_file():
-    base = os.path.join(os.environ.get("APPDATA", ""), "Autodesk", "Alias")
+    home = os.environ.get("APPDATA")                   # (Windows; elsewhere the file is chosen in the preferences)
+    base = os.path.join(home, "Autodesk", "Alias") if home else ""
     if not os.path.isdir(base):
         return ""
     for ver in sorted(os.listdir(base), reverse=True):

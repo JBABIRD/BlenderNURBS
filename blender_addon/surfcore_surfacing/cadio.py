@@ -28,6 +28,7 @@ from bpy.props import BoolProperty, EnumProperty, FloatProperty, StringProperty
 from . import blender_nurbs, iges_write
 
 COLOR_MAT_KEY = "sc_color_material"     # on a surface cage: its colour material (display child)
+PICTURED_KEY = "sc_pictured"            # on a display: a picture shows its mesh (symmdisp.py)
 FILE_KEY = "sc_iges_file"               # on the group empty made for an imported file
 LEVEL_KEY = "sc_iges_level"             # on layer collections: the IGES level they came from
 SURFCORE_MATERIALS = ("Surfcore Surface", "Surfcore Zebra", "Surfcore Isophotes", "Surfcore Iso Angle",
@@ -161,11 +162,45 @@ def set_display_material(ob, mat):
         return
     if diagnostic_shade_on(bpy.context.scene):
         return                                  # Zebra / Isophotes on: it shows when they are switched off
-    mats = disp.data.materials
-    if len(mats) == 1 and mats[0] == mat:       # already (an import builds the display with it): changing a
-        return                                  # mesh's materials walks every object of the file
-    mats.clear()
-    mats.append(mat)
+    show_material(disp, mat)
+
+
+def show_material(disp, mat):
+    """Draw a display with `mat`. A diagnostic shade is put on the object (its material slot linked to the object), the mesh keeps
+    its own material: changing a mesh's materials walks every object of the file (2.6 ms at 60 000 objects, Blender 5.2: a
+    shade took 83 s on 29 496 surfaces). The displays of pictures (symmdisp.py: a node group shows their mesh) carry the
+    shade in the mesh."""
+    mats, slots = disp.data.materials, disp.material_slots
+    own = mats[0] if len(mats) == 1 else None
+    if own is not None and own != mat and mat.name in SURFCORE_MATERIALS[1:] and len(slots) and PICTURED_KEY not in disp:
+        s = slots[0]
+        if s.link != 'OBJECT' or s.material != mat:
+            s.link = 'OBJECT'
+            s.material = mat
+        return
+    for s in slots:
+        if s.link == 'OBJECT':
+            s.material = None
+            s.link = 'DATA'
+    if own is not None:
+        if own != mat:
+            mats[0] = mat
+    else:
+        mats.clear()
+        mats.append(mat)
+
+
+def shows(disp, *names):
+    """Is the display drawn with one of the materials `names`?"""
+    return any(s.material is not None and s.material.name in names for s in disp.material_slots)
+
+
+def show_zebra(ob):
+    """A display was made (again) while Zebra is on."""
+    from . import display_child, surface_material
+    disp = ob if ob.get("sc_display") else display_child(ob)
+    if disp is not None and disp.type == 'MESH':
+        show_material(disp, surface_material(True))
 
 
 def display_material_for(disp, zebra):

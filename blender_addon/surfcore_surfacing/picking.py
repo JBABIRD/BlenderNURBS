@@ -24,6 +24,7 @@ from . import viewmath as view3d_utils
 from mathutils import Matrix, Vector
 
 from .nametable import block_memo, objects_by_name
+from .tips import tip
 
 PICK_MODES = [
     ("OBJECT", "Object", "Pick whole objects of any type"),
@@ -153,23 +154,44 @@ REFERENCE_LEVELS = [("ALTERNATIVE", "Alternative", "Every object of every refere
                      "alternatives: all linked files count as one)"),
                     ("FILE", "File", "Every object of the clicked object's reference file"),
                     ("LAYER", "Layer", "Every object of the reference on the clicked object's layer (collection)"),
-                    ("GROUP", "Object", "The clicked object's top-level group (Alias' object)"),
+                    ("GROUP", "Object", "The clicked object's top-level group with everything in it (Alias' object)"),
                     ("OBJECT", "Component", "The clicked object (Alias' default)")]
 
 
+def instance_parts(e):
+    """What an empty instancing a linked collection shows: [(object, its world matrix there)]."""
+    coll = e.instance_collection
+    M = e.matrix_world @ Matrix.Translation(-Vector(coll.instance_offset))
+    return [(o, M @ o.matrix_world) for o in coll.all_objects]
+
+
+def _linked_instances(context, mode):
+    """The visible empties instancing a linked collection (File > Link's Instance Collections, Blender's default) that `mode` picks."""
+    return [e for e in context.visible_objects if e.type == 'EMPTY' and e.instance_type == 'COLLECTION' and is_reference(e)
+            and matches(e, mode)]
+
+
 def reference_allowed(ob, scene):
-    """Pick Reference's option box: which types of the references it picks (the rest always)."""
+    """Pick Reference's option box: which types of the references it picks (the rest always). As Alias 2027.1 only at the level Component
+    (the types are grey at the other levels)."""
+    if scene.surfcore_pick_opts.ref_level != "OBJECT":
+        return True
     key = REFERENCE_TYPES.get(kind_of(ob) or "")
     return key is None or bool(getattr(scene.surfcore_pick_opts, key))
 
 
 def reference_set(context, ob, level):
-    """Pick Reference's Level: what a click on the reference object `ob` picks."""
+    """Pick Reference's Level: what a click on the reference object `ob` picks (as recorded, alias_check/PICK_REFERENCE_2027.md): Component it
+    alone, Object its whole group, Layer its layer's objects in its file only, File that file, Alternative all references."""
+    if level == "OBJECT":
+        return [ob]
     if level == "GROUP":
         g = top_group(ob)
-        return group_members(g) if g is not None else [ob]
+        if g is None or not is_reference(g):            # (a local group references were put in is not theirs)
+            return [ob]
+        return [c for c in g.children_recursive if not c.get("sc_display") and c.visible_get()] + [g]
     lib = reference_library(ob)
-    obs = [o for o in context.visible_objects if kind_of(o) is not None and reference_allowed(o, context.scene)
+    obs = [o for o in context.visible_objects if kind_of(o) is not None
            and ((reference_library(o) is not None) if level == "ALTERNATIVE" else reference_library(o) == lib)]
     if level == "LAYER":
         lay = layer_of(ob)
@@ -213,8 +235,13 @@ def is_templated(ob):
     return bool(ob.get(TEMPLATE_KEY))
 
 
+out_of_reach = set()        # session ids of objects that a click goes past (Change Inputs: the object that is built)
+
+
 def matches(ob, mode):
     api = _api()
+    if out_of_reach and ob.session_uid in out_of_reach:
+        return False
     if ob.get(api["DISPLAY_KEY"]) or ob.get("sc_symm_of") or on_reference_layer(ob):
         return False
     if mode == "REFERENCE":
@@ -358,13 +385,26 @@ def pick_object_at(context, mouse, mode):
         o = owner(hob.original if hasattr(hob, "original") else hob)
         if o is not None and matches(o, mode) and o.visible_get():
             shaded = o
+        if o is not None and mode == "REFERENCE" and o.library is not None:        # shown by an instance: its empty is the object
+            src = hob.original if hasattr(hob, "original") else hob
+            size = 1e-5 * max(1.0, max(map(abs, _m.translation)))
+            same = lambda M: max(abs(a - b) for r, s in zip(M, _m) for a, b in zip(r, s)) < size
+            if shaded is None or not same(src.matrix_world):
+                shaded = next((e for e in _linked_instances(context, mode) for x, M in instance_parts(e) if x == src and same(M)), shaded)
     if mode == "VISIBLE":
         return shaded                       # Pick Visible: only what is seen in front
     # 2. wires and curves: nearest edge in screen space (as Alias, a curve near the cursor wins over the
     #    surface under it, e.g. a curve on that surface, unless the curve lies behind the surface)
     mpos = Vector(mouse)
+    from .borders import _near_on_screen, places_of
     from .curves import is_sc_curve
-    for ob in context.visible_objects:
+    visible, close, order = context.visible_objects, None, None
+    some = visible
+    if bpy.context.mode == 'OBJECT':        # only the objects whose box reaches to the mouse (all of them: 0.15 s at 60 000)
+        close = _near_on_screen(context.view_layer.objects, region, rv3d, np.array(mouse, dtype=np.float64), PICK_RADIUS_PX + 1.0)
+        order = places_of(visible)
+        some = sorted((ob for ob in close if ob in order), key=order.get)
+    for ob in some:
         if ob.type == 'POINTCLOUD':
             if matches(ob, mode):
                 for p in _cloud_points(ob):
@@ -412,11 +452,22 @@ def pick_object_at(context, mouse, mode):
                         best, best_d, best_at = target, (p - mpos).length, mw @ me.vertices[i].co
         finally:
             ev.to_mesh_clear()
+    for e in _linked_instances(context, mode) if mode == "REFERENCE" else ():       # (an instance's curves: no faces to hit)
+        for x, M in instance_parts(e):
+            if x.type == 'MESH' and x.data.polygons or x.type not in {'MESH', 'CURVE'}:
+                continue
+            me = x.data if x.type == 'MESH' else x.to_mesh()
+            pts = [_screen(region, rv3d, M @ v.co) for v in me.vertices]
+            for a, b in (d.vertices for d in me.edges):
+                if pts[a] is not None and pts[b] is not None and _seg_dist(mpos, pts[a], pts[b]) < best_d:
+                    best, best_d, best_at = e, _seg_dist(mpos, pts[a], pts[b]), M @ me.vertices[a].co
+            if x.type == 'CURVE':
+                x.to_mesh_clear()
     # 2b. surface borders: as Alias, a surface is picked by its drawn border, also behind another surface or when
     #     drawn as wireframe; a border hidden behind the surface under the cursor needs a closer click unless the
     #     view is see-through (X-ray)
     from .borders import border_hits, choose_border
-    edge = choose_border(border_hits(context, mouse, lambda o: matches(o, mode), PICK_RADIUS_PX),
+    edge = choose_border(border_hits(context, mouse, lambda o: matches(o, mode), PICK_RADIUS_PX, near=close, order=order),
                          shaded, loc if shaded is not None else None, origin, direction, see_through(context),
                          HIDDEN_PICK_RADIUS_PX)
     if edge is not None and (best is None or edge[0] < best_d):
@@ -430,7 +481,7 @@ def pick_object_at(context, mouse, mode):
     # 3. locators: their points on screen
     if mode in ("OBJECT", "LOCATOR", "COMPONENT"):
         import json as _json
-        for ob in context.visible_objects:
+        for ob in visible:
             if "sc_locator" not in ob or not matches(ob, mode):
                 continue
             try:
@@ -615,9 +666,18 @@ def layer_of(ob):
     return cols[0] if cols else None
 
 
+def to_transform(context):
+    """The picked objects Move, Rotate and Scale change: not the members of a picked group (they go with it), not references (Alias 2027.1:
+    Move does nothing to them, without a message)."""
+    obs = [o for o in context.selected_objects if o.type in {'MESH', 'CURVE', 'EMPTY', 'SURFACE'} and not o.get("sc_display")
+           and not is_reference(o)]
+    sel = set(obs)
+    return [o for o in obs if not any(p in sel for p in _ancestors(o))]
+
+
 def same_set(context, ob, mode):
     """Pick by Shader / Pick by Layer: everything that shares the shader or the layer of `ob`."""
-    obs = [o for o in context.visible_objects if not is_templated(o) and kind_of(o) is not None]
+    obs = [o for o in context.visible_objects if not is_templated(o) and kind_of(o) is not None and not is_reference(o)]
     if mode == "SHADER":
         want = shader_of(ob)
         return [o for o in obs if kind_of(o) in ("SURFACE", "SHELL", "MESH") and shader_of(o) == want]
@@ -1040,6 +1100,7 @@ class SURFCORE_OT_pick_mode(bpy.types.Operator):
     """Switch the pick mode and make the Pick tool active"""
     bl_idname = "surfcore.pick_mode"
     bl_label = "Pick Mode"
+    description = classmethod(tip)
     bl_options = {'REGISTER', 'UNDO'}
 
     mode: EnumProperty(items=PICK_MODES, default="OBJECT")
@@ -1230,7 +1291,7 @@ class SURFCORE_OT_pick_cos(_OptionsOp, bpy.types.Operator):
 
 class SURFCORE_OT_pick_reference(_OptionsOp, bpy.types.Operator):
     """Pick Reference: pick the objects of reference files (in Blender: linked from other .blend files) of the
-    types set in the option box; no other pick tool picks them"""
+    level and types set in the option box; no other pick tool picks them, and Move, Rotate and Scale leave them where they are"""
     bl_idname = "surfcore.pick_reference"
     bl_label = "Pick Reference"
     bl_options = {'REGISTER', 'UNDO'}
@@ -1245,10 +1306,11 @@ class SURFCORE_OT_pick_reference(_OptionsOp, bpy.types.Operator):
 
     def draw(self, context):
         lay = self.layout
+        lay.prop(self, "ref_level")
         g = lay.grid_flow(columns=2, even_columns=True, row_major=True)
+        g.enabled = self.ref_level == "OBJECT"          # (Alias: grey unless the level is Component)
         for n in ("ref_curves", "ref_surfaces", "ref_shells", "ref_meshes"):
             g.prop(self, n)
-        lay.prop(self, "ref_level")
 
 
 class SURFCORE_OT_pick_all(bpy.types.Operator):
@@ -1260,7 +1322,7 @@ class SURFCORE_OT_pick_all(bpy.types.Operator):
     def execute(self, context):
         if context.mode != 'OBJECT':
             bpy.ops.object.mode_set(mode='OBJECT')
-        obs = [o for o in context.visible_objects if kind_of(o) is not None and not is_templated(o)]
+        obs = [o for o in context.visible_objects if kind_of(o) is not None and not is_templated(o) and not is_reference(o)]
         apply_pick(context, obs, "ADD")
         self.report({'INFO'}, f"All Objects/Lights: {len(obs)} object(s) picked")
         return {'FINISHED'}
@@ -1437,8 +1499,8 @@ class SURFCORE_OT_center_pivot(bpy.types.Operator):
 
 
 class SURFCORE_OT_query_edit(bpy.types.Operator):
-    """Query Edit (Alias): an object with construction history opens the tool it was built with (its options, or
-    the manipulators of Variable Surface Offset and variable Surface Fillet) and is rebuilt when they change; other
+    """Query Edit (Alias): an object with construction history opens the tool it was built with (its options in the
+    options window, its manipulators) and is rebuilt when they change; Change Inputs picks other inputs for it; other
     surfaces show their degree, spans and control points (edit one picked control point exactly)"""
     bl_idname = "surfcore.query_edit"
     bl_label = "Query Edit"
@@ -1459,9 +1521,33 @@ class SURFCORE_OT_query_edit(bpy.types.Operator):
         return ob, idx
 
     def invoke(self, context, event):
-        from .history import history_spec
+        if context.mode == 'OBJECT' and not context.selected_objects:       # Alias asks for the object first
+            from . import prompts
+            prompts._session["id"] += 1
+            self._sc_sid = prompts._session["id"]
+            prompts.waiting["tool"] = self.bl_idname
+            prompts.set_status(context, "Query Edit: click an object to edit its construction history (without history: its degree and "
+                                        "control points).   Esc: cancel")
+            context.window_manager.modal_handler_add(self)
+            return {'RUNNING_MODAL'}
+        return self._start(context)
+
+    def modal(self, context, event):
+        from . import prompts
+        if self._sc_sid != prompts._session["id"]:      # another tool was started
+            return {'CANCELLED'}
+        esc = event.type == 'ESC' and event.value == 'PRESS'
+        if not esc and not (prompts.ctrl_click_adds(context, event) and context.selected_objects):
+            return {'PASS_THROUGH'}
+        prompts.waiting["tool"] = None
+        prompts.set_status(context, None)
+        prompts._redraw_views(context)
+        return {'CANCELLED'} if esc else self._start(context)
+
+    def _start(self, context):
+        from .history import has_tool
         act = context.active_object
-        if act is not None and act.mode == 'OBJECT' and history_spec(act) is not None:
+        if act is not None and act.mode == 'OBJECT' and has_tool(act):
             # Alias: a left click on an object with history edits its construction history
             return bpy.ops.surfcore.history_edit('INVOKE_DEFAULT', target=act.name)
         ob, idx = self._target(context)
@@ -1745,12 +1831,10 @@ class SURFCORE_OT_type_transform(bpy.types.Operator):
             return {'CANCELLED'}
         if context.mode == 'EDIT_MESH':
             return self._cvs(context, rel, vals)
-        obs = [o for o in context.selected_objects if o.type in {'MESH', 'CURVE', 'EMPTY', 'SURFACE'}
-               and not o.get("sc_display")]
-        sel = set(obs)
-        obs = [o for o in obs if not any(p in sel for p in _ancestors(o))]
+        obs = to_transform(context)
         if not obs:
-            self.report({'INFO'}, "Nothing picked")
+            if not context.selected_objects:
+                self.report({'INFO'}, "Nothing picked")
             return {'CANCELLED'}
         pivot_only = self.kind == "MOVE" and context.scene.tool_settings.use_transform_data_origin
         for o in obs:
@@ -1975,12 +2059,10 @@ class SURFCORE_OT_mouse(bpy.types.Operator):
             self.pivot = allp.mean(axis=0)
         else:
             self.edit = False
-            obs = [o for o in context.selected_objects if o.type in {'MESH', 'CURVE', 'EMPTY', 'SURFACE'}
-                   and not o.get("sc_display")]
-            sel = set(obs)
-            obs = [o for o in obs if not any(p in sel for p in _ancestors(o))]
+            obs = to_transform(context)
             if not obs:
-                self.report({'INFO'}, "Nothing picked")
+                if not context.selected_objects:
+                    self.report({'INFO'}, "Nothing picked")
                 return False
             self.targets = [(o, o.matrix_world.copy()) for o in obs]
             self.pivot = np.mean([_np(o.matrix_world.translation) for o in obs], axis=0)
@@ -2221,6 +2303,7 @@ class SURFCORE_OT_use_tool(bpy.types.Operator):
     """Make one of the Surfcore tools active"""
     bl_idname = "surfcore.use_tool"
     bl_label = "Use Tool"
+    description = classmethod(tip)
 
     tool: bpy.props.StringProperty(default="surfcore.move_tool")
 

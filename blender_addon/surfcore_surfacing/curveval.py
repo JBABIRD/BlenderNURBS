@@ -170,6 +170,7 @@ def colour_object(ob, scene):
     """Colour the display of surface `ob` by its curvature."""
     from . import display_child, mm_per_unit, sc
     from .visual import shown_surface
+    from .cadio import show_material
     disp = display_child(ob)
     if disp is None or disp.type != 'MESH':
         return
@@ -179,7 +180,7 @@ def colour_object(ob, scene):
         return
     uv = np.empty(2 * len(me.vertices), dtype=np.float32)
     a.data.foreach_get("vector", uv)
-    S, uvs = shown_surface(ob, [tuple(p) for p in uv.reshape(-1, 2)])      # by the visual normal, as Alias
+    S, uvs = shown_surface(ob, list(map(tuple, uv.reshape(-1, 2).tolist())))      # by the visual normal, as Alias
     if active(scene) == "DRAFT":
         try:
             _pts, nrm = sc.surface_eval(S, uvs)
@@ -205,22 +206,28 @@ def colour_object(ob, scene):
         c = me.color_attributes.new(COLOR_ATTR, 'FLOAT_COLOR', 'POINT')
     c.data.foreach_set("color", rgba.reshape(-1))
     me.color_attributes.active_color = c
-    mat = _material()
-    if not (len(me.materials) == 1 and me.materials[0] == mat):
-        me.materials.clear()
-        me.materials.append(mat)
+    show_material(disp, _material())
     me.update()
+
+
+def shade_on(scene):
+    from . import DIAG_SHADES
+    return any(getattr(scene, p, False) for p in DIAG_SHADES)
 
 
 def refresh_object(ob):
     """Called after a display was rebuilt: colour it again while the evaluation is on."""
     scene = bpy.context.scene
+    if not shade_on(scene):
+        return
     if active(scene):
         try:
             colour_object(ob, scene)
         except (ReferenceError, AttributeError):
             pass
-    from . import clayshade, devmap, isoangle, isophotes, lighttunnel, orientation, usertexture
+    from . import cadio, clayshade, devmap, isoangle, isophotes, lighttunnel, orientation, usertexture
+    if getattr(scene, "surfcore_zebra", False):
+        cadio.show_zebra(ob)
     for mod in (isophotes, isoangle, lighttunnel, usertexture, orientation, devmap, clayshade):
         try:
             mod.refresh_object(ob)
@@ -234,10 +241,12 @@ def _surfaces(scene):
 
 
 def apply(scene):
+    from .nametable import objects_by_name
     from .shadetransp import set_transparency
     set_transparency(_material(), getattr(scene, "surfcore_eval_transp", 0.0))
-    for ob in _surfaces(scene):
-        colour_object(ob, scene)
+    with objects_by_name():                         # (each surface's display: one name table)
+        for ob in _surfaces(scene):
+            colour_object(ob, scene)
     _tag_redraw()
 
 
@@ -246,10 +255,8 @@ def remove(scene):
     zebra = getattr(scene, "surfcore_zebra", False)
     for ob in scene.objects:
         if ob.get(DISPLAY_KEY) and ob.type == 'MESH':
-            me = ob.data
-            if any(m is not None and m.name == MAT_NAME for m in me.materials):
-                me.materials.clear()
-                me.materials.append(cadio.display_material_for(ob, zebra))
+            if cadio.shows(ob, MAT_NAME):
+                cadio.show_material(ob, cadio.display_material_for(ob, zebra))
     _tag_redraw()
 
 

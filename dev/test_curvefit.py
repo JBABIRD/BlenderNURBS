@@ -38,6 +38,21 @@ def project_case(case):
     return float(np.abs(np.array(c[2]) - np.array(want)).max())
 
 
+def flat_cases():
+    """Two curves projected onto the plane z = 0 (project_curve_fit_3d_2027.json, 'flat c2'), fitted from Alias' curve on surface."""
+    with open(os.path.join(HERE, "..", "alias_check", "project_curve_fit_3d_2027.json"), encoding="utf-8") as f:
+        c = next(c for c in json.load(f)["cases"] if c["case"] == "flat c2")
+    d, k, uv = c["curve_on_surface"]
+    end = k[len(uv) - d]                        # the end knots are written once
+    src = (d, [k[0]] * (d + 1) + k[1:len(uv) - d] + [end] * (d + 1), [(-20 + 340 * u, -20 + 220 * v, 0.0) for u, v in uv], None)
+    out = []
+    for degree, spans, want in c["fits"]:
+        if (degree, spans) in ((3, 3), (5, 1)):
+            r, _e = curvefit.fit(curvefit.CurveSource(src), degree, spans, 0.1)
+            out.append(float(np.abs(np.array(r[2]) - np.array(want)).max()))
+    return out
+
+
 def main():
     with open(os.path.join(HERE, "..", "alias_check", "fit_curve_2027.json"), encoding="utf-8") as f:
         d = json.load(f)
@@ -47,15 +62,18 @@ def main():
     with Pool() as pool:
         e = pool.map(fit_case, cases, 1)
         p = pool.map(project_case, proj, 1)
-    # Fit Curve. Case 0 = the original test, n = 'smooth' n - 1. Alias went on from another start in 5, 8, 39 and 40,
+    # Fit Curve. Case 0 = the original test, n = 'smooth' n - 1. Alias went on from another start in 5 and 8,
     # and stopped a block earlier in 25 (open points, FIT_CURVE_2027.md)
-    open_cases = {5, 8, 25, 39, 40}
+    open_cases = {5, 8, 25}
     check("Fit Curve: the original test as Alias (2 um)", e[0] < 0.002, f"{e[0]:.4f} mm")
     rest = np.array([x for i, x in enumerate(e) if i not in open_cases])
-    check("Fit Curve: 36 of 41 recorded curves within 0.42 mm, 29 within 0.1 mm",
-          len(rest) == 36 and rest.max() < 0.42 and (rest < 0.1).sum() >= 29,
+    check("Fit Curve: 38 of 41 recorded curves within 0.42 mm, 30 within 0.1 mm",
+          len(rest) == 38 and rest.max() < 0.42 and (rest < 0.1).sum() >= 30,
           f"largest {rest.max():.3f}, {(rest < 0.1).sum()} < 0.1, {(rest < 0.01).sum()} < 0.01 mm")
     print("     open cases (mm):", {i: round(e[i], 3) for i in sorted(open_cases)})
+    flat = flat_cases()
+    check("Project Curve Fit on a plane (c2), the choice between the starts: cubic 3 spans and degree 5 1 span", len(flat) == 2 and
+          flat[0] < 0.5 and flat[1] < 0.3, f"{[round(x, 3) for x in flat]} mm")
     one = np.array([x for x, c in zip(p, proj) if c[1:3] == [3, 1]])
     check("Project Curve Fit, cubic 1 span: 78 recorded curves within 0.21 mm, 73 within 0.01 mm",
           len(one) == 78 and one.max() < 0.21 and (one < 0.01).sum() >= 73, f"largest {one.max():.4f} mm")
