@@ -3,21 +3,21 @@
 <text x='12' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='15' font-weight='600' fill='#1f2328'>Transform</text>
 <text x='202' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='12' fill='#59636e'>18 tools</text>
 <g transform='translate(904,12)'><rect x='0.0' y='0' width='300.0' height='12' fill='#1a9850'><title>Built and checked: 18</title></rect></g>
-<g><title>Move: Built and checked, v0.431.0</title><rect x='12' y='34' width='232' height='40' rx='6' fill='#1a9850'/>
+<g><title>Move: Built and checked, v0.432.0</title><rect x='12' y='34' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='22' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Move</text>
-<text x='22' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.431.0 · Alias</text></g>
-<g><title>Rotate: Built and checked, v0.431.0</title><rect x='252' y='34' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='22' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.432.0 · Alias</text></g>
+<g><title>Rotate: Built and checked, v0.432.0</title><rect x='252' y='34' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='262' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Rotate</text>
-<text x='262' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.431.0 · Alias</text></g>
-<g><title>Scale: Built and checked, v0.431.0</title><rect x='492' y='34' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='262' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.432.0 · Alias</text></g>
+<g><title>Scale: Built and checked, v0.432.0</title><rect x='492' y='34' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='502' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Scale</text>
-<text x='502' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.431.0 · Alias</text></g>
-<g><title>Non-p Scale: Built and checked, v0.431.0</title><rect x='732' y='34' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='502' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.432.0 · Alias</text></g>
+<g><title>Non-p Scale: Built and checked, v0.432.0</title><rect x='732' y='34' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='742' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Non-p Scale</text>
-<text x='742' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.431.0 · Alias</text></g>
-<g><title>Transform: Built and checked, v0.431.0</title><rect x='972' y='34' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='742' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.432.0 · Alias</text></g>
+<g><title>Transform: Built and checked, v0.432.0</title><rect x='972' y='34' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='982' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Transform</text>
-<text x='982' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.431.0 · Alias</text></g>
+<text x='982' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.432.0 · Alias</text></g>
 <g><title>Transform CV: Built and checked, v0.431.0</title><rect x='12' y='82' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='22' y='99' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Transform CV</text>
 <text x='22' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.431.0 · Alias</text></g>

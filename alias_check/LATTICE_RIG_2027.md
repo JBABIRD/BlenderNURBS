@@ -53,3 +53,24 @@ were box-picked and dragged on an X arrow to x 59 (read off the screen; the arro
 - 2026-12-17, later, with Alias' refit known (TWIST_RIG_2027.md): the inner CVs give the displacement at every 5 mm of x: 8.089 7.071 6.082 5.063 4.010 2.973 2.002 1.155 0.508 0.121
   -0.024 -0.026 0.003 0.006 0: straight, then rounded off, even a little past rest at x 50 to 55. The strip's edges (y -10, 10) moved up to 0.12 mm more than its inside (at x 50), so the
   lattice's displacement is not a function of x alone; not explained. Surfcore's rule stays within 0.1 mm of both.
+
+## The toolbox's commands (2026-12-17)
+(Alias 2027.1, 2026-12-17) Target: strip 60 x 20, degree 3 x 1, 6 x 1 spans.
+1. SPLIT WHILE ENGAGED: refused by the toolbox: split and delete are greyed out, a click on them does nothing (the Lattice Rig tool stays active, prompt "Use manips to translate selected vertices."). While engaged the target is drawn yellow-green.
+   The other way round, while split or delete runs, engage is greyed out.
+2. SPLIT (disengaged): prompt "Choose lattice edge to split by clicking on it". A click on an edge only sets a green preview belt through the whole lattice there (white X on the clicked edge, its edge yellow); prompt "Click and drag white X to
+   set position of split"; another click on the edge moves the preview. Buttons at the bottom right: **Accept Split** / Cancel; after accepting, Accept Split is grey, Cancel is called **Done**, and the next edge can be chosen.
+   DELETE: prompt "Choose lattice edge to delete by clicking on it." Buttons **Delete Edge** (grey until something is chosen) / Cancel. The edge under the cursor turns yellow. **One click on any edge of an inner belt marks the whole belt
+   orange, Delete Edge removes the whole belt**, then Cancel is called Done. An outer edge (x 0) and an edge along X are not taken: nothing is marked, Delete Edge stays grey, no message. Where two edges overlap on the screen a small list
+   "Lattice Edge 12-13 / 12-15" asks which one (points are numbered).
+3. ENGAGE AGAIN: yes, the target starts from its present, deformed shape and the changes add up. A point of a belt dragged up engaged (largest z of the CVs 1.907), disengaged, dragged back down (target unchanged), engaged again (unchanged),
+   dragged up by the same way: largest z 4.238. So each engaging takes the target as it is and the lattice as it is as the new rest. (At the first engaging the target becomes 3 x 3, the spans stay 6 x 1.)
+4. REVERT: Confirm "REVERT will remove all Lattice Rig output geometry and delete the current Lattice Rig history.  Do you want to continue?" Yes / No (No is the default). Yes: the lattice is gone, `df_la1` is deleted, the original is visible again
+   (3 x 1, 6 x 1 spans, z 0, not picked); the tool stays active and asks for new targets ("Select geometry. [Accept Targets] to add selected geometry as Targets of Lattice Rig."). Nothing of the lattice is kept.
+5. COMMIT: Confirm "COMMIT will remove all Lattice Rig input Target geometry and delete the current Lattice Rig history.  Do you want to continue?" Yes / No (No default). Yes: the lattice is gone, the original is deleted, **`df_la1` is renamed to `la1`**,
+   visible, not picked, without history, 3 x 3; the tool asks for new targets as after Revert.
+6. CENTER LATTICE PIVOT: moves the green pivot (at the start in the lattice's middle) to the middle of the picked points (one point picked: onto it); with nothing picked back to the lattice's middle. It only matters for Scale.
+   LATTICE CLEAR SELECTION: unpicks all lattice points, the pivot and the tool stay.
+- 2026-12-17: Surfcore against these: split and delete refused while engaged, an edge of an inner belt deletes the whole belt, outer edges and edges along X do not, Revert and Commit ask first and end
+  as recorded, engaging again adds up. The last needed a correction: the lattice of a flat target is now as high as the target is wide (before 0.5 % of its length, so a strip once moved had left it).
+  Not the same: after Revert / Commit Alias asks for new targets, Surfcore's tool has ended; the numbers 1.907 and 4.238 come from a mouse drag and were not reproduced.

@@ -102,9 +102,10 @@ def _values(op):
 
 
 def _trim_active():
-    """A modal tool with its own control window runs (Trim Surface, Dynamic Section): shown, never redone."""
-    from . import dynsection, trimtool
-    return trimtool.ACTIVE.get("op") is not None or dynsection.STATE.get("op") is not None
+    """A modal tool with its own control window runs (Trim Surface, Dynamic Section, Dynamic Measurement): shown, never redone."""
+    from . import dynmeasure, dynsection, trimtool
+    return (trimtool.ACTIVE.get("op") is not None or dynsection.STATE.get("op") is not None
+            or dynmeasure._state["handle"] is not None)
 
 
 _tool_classes = {}
@@ -257,6 +258,11 @@ def _draw_options(layout, context, cnt):
     if dynsection.STATE.get("op") is not None:
         _st["title"] = "Dynamic Section Control"
         dynsection.draw_control(_Layout(layout, None, cnt), context)
+        return
+    from . import dynmeasure
+    if dynmeasure._state["handle"] is not None:
+        _st["title"] = "Dynamic Measurement"
+        dynmeasure.draw_control(_Layout(layout, None, cnt), context)
         return
     from . import meshselect
     if isinstance(meshselect.STEP["op"], meshselect._RegionStep):

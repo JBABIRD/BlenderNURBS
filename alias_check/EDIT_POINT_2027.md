@@ -20,7 +20,7 @@ interpolates them again:
 5. A curve with one span has only its ends: it becomes the straight line between them with evenly spaced CVs.
 
 Not measured: degree 6 and above 7, multiple knots, rational and closed curves (Surfcore keeps the least change of the CVs for multiple
-knots and closed curves), several moved points on uneven knots, the values Alias stores for the new knots (Surfcore: the chords
+knots and closed curves), the values Alias stores for the new knots (Surfcore: the chords
 in cm). Surfcore: `editpoints.move_edit_points`; smoke test "Edit point". The recorded CVs: edit_point_2027.json.
 
 **New Edit Point Curve follows the same rule** (2026-12-17, `ep_curve_degree_2027.json`: 8 curves of degree 2, 3, 5 and 7, Chord and Uniform, through 3 or 4
@@ -113,3 +113,18 @@ Unequal knots: not the same rule, and not even independent of the knots' scale (
 The picks: Pick > Edit Point toggles with the left button, adds with the middle, unpicks with the right one; Move takes all
 picked ones, Top: left free, middle horizontal, right vertical; perspective: left X, middle Y, right Z.
 Surfcore v0.414.0: the same in the Edit Point tool (click picks, drag moves).
+
+## Found a second time, and 28 more moves (2026-12-17)
+The rule at the top was derived again from the recorded CVs without knowledge of it, with the same outcome (reference code in plain numpy with its own check: `edit_point_rule.py`, all 385 moves within
+6e-8 mm). It then had to predict new moves, measured afterwards (`edit_point_more_2027.json`, all by (5, -5, 8)): first inner point, last end, and both ends together; cubics on 0 1 2 3, 0 2 4 6, 0 1 2 4, 0 2 3 5, 0 1 3
+and 0 1 2, degree 2 on 0 2 3 5, degree 4 on 0 1 3: all 28 within 7e-9 mm. So several moved points on uneven knots follow the rule too (both ends; an end with its inner neighbour on 0 1 2 4, 0 2 3 5 and 0 1 2 3, moved by (-5, 8, 0): 5e-9 mm, see the next section).
+
+## Multiple knots and rational curves: Alias breaks them (2026-12-17)
+`edit_point_multiple_knots_2027.json` (CVs x y z w after a move of the start (mkS..) or the first inner point (mkI..) by (-5, 8, 0); null = NaN or beyond 1e6 mm; mkB = start and inner point together).
+- Cubic with a double inner knot (0 1 1 2 3; 0 1 1 2 2 3; 0 1 1 3): Alias' result is unusable: NaN or values like 1e17 mm in two CVs, weights of 1.6 to 1.9 in curves that were not rational. The knots are replaced by chord
+  lengths as usual, the double one stays double. Nothing to copy; Surfcore's least CV change is the better answer.
+- Triple inner knot (0 1 1 1 2; a corner): start point moved: only the first span changes (interpolated by itself, knots chord length), the rest keeps its CVs; corner moved: both sides follow.
+  The rule: a span beside the moved point keeps the directions of its end tangents from the old CVs, each inner CV a third of the new chord from its end; its knot step is the chord in cm, the other spans keep theirs.
+  Both curves within 1e-6 mm (built: `editpoints._corners`; only single spans between corners were recorded).
+- Degree 5 with a double inner knot: the CVs do not change at all, only the knots (the edit points do not move).
+- Rational cubic on 0 1 2 3 (weights 1 2 1 0.5 1 1): the weights change too (1 2 0.5333 1.1333 1 1). Rule not looked for.

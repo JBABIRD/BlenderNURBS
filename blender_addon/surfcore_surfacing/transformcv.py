@@ -341,7 +341,7 @@ class Motion:
         self.ref = P[int(np.argmin([np.inf if q is None else np.linalg.norm(q - self.start) for q in px]))]
         self.mean = P.mean(axis=0)                      # ref: the CV nearest to the press gives the scale on screen
         self.lock, self.info = {}, ""
-        self.dirs = self.axis = self.base = self.plane = self.size = None
+        self.dirs = self.axis = self.base = self.plane = self.grown = None
         if self.mode == "NUV":
             self._nuv()
         elif self.mode == "SLIDE":
@@ -506,12 +506,9 @@ class Motion:
         kind, k = self.mode if prop else self.st.transform, self.k
         uniform = kind == "SCALE" and (not self.flat or k == 0)
         if kind != "ROTATE":
-            from .picking import drag_way, scale_added
-            if self.size is None:                       # Alias' amount goes with the object's size (picking.SCALE_RATE)
-                from .picking import box_diagonal
-                self.size = max(box_diagonal(c.ob) * float(np.median(np.linalg.norm(c.M[:3, :3], axis=0))) for c in self.cages)
-            fx, fy = (max(1e-6, 1.0 + scale_added(x, self._pix(), self.size, not self.rv3d.is_perspective))
-                      for x in ((drag_way(d),) * 2 if uniform else d))
+            from .picking import StepScale, cvs_diagonal
+            self.grown = self.grown or StepScale()      # Alias: step by step, by the size of all CVs as they are (picking.SCALE_RATE)
+            fx, fy = self.grown.to(d, self._pix(), max(cvs_diagonal(c.bm, c.M) for c in self.cages), not self.rv3d.is_perspective, uniform)
         if kind == "ROTATE":
             def turn(w):
                 return _np(Matrix.Rotation(np.radians(d[0] * 0.1) * w, 3, "XYZ"[k]))

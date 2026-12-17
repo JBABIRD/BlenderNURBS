@@ -8,7 +8,9 @@ the first / last three edit points and are as long as the end chord. Degree 3: t
 put the neighbour on the knots used, and an end that moves itself first takes its second CV along (a third of the chord down the
 tangent). Degree 4 and higher: the second derivatives at the ends come from the cubic through the edit points, higher ones are
 zero. Degree 2 has the start tangent only, degree 4 the start's second derivative only. A curve with one span becomes the straight
-line, as in Alias. Curves with multiple knots and closed ones: the CVs change as little as possible (least squares; not compared).
+line, as in Alias. Cubics with corners (triple knots): the single spans beside a moved edit point keep their tangents' directions, each a
+third of the chord long, and get knots at the chord length, the rest stays (Alias, two curves). Other multiple knots and closed
+curves: the CVs change as little as possible (least squares; Alias gives unusable curves for double knots in cubics).
 
     click an edit point      pick / unpick it (middle: add, right: unpick), as Alias' Pick > Edit Point
     drag on empty space      with nothing picked, or with Shift: a box; left toggles, middle adds, right unpicks (Alias' box)
@@ -97,8 +99,35 @@ def move_edit_points(crv, targets, cm=None):
     eps = 1e-9 * (abs(us[-1]) + abs(us[0]))
     if deg >= 2 and n >= 2 and m == n + deg - 1 and chord.min() > 0 and abs(k[1] - us[0]) <= eps and abs(k[-2] - us[-1]) <= eps:
         return _interpolated(deg, k, P, us, new, {i % n for i in targets}, chord, cm)
+    if deg == 3 and n > 2 and m == 3 * n - 2 and chord.min() > 0:        # every inner edit point a corner, every span on its own
+        return _corners(P, us, new, {i % n for i in targets}, chord, cm)
     dP = np.linalg.pinv(B) @ (new - cur)             # minimum-norm solution of B dP = the moves
     return deg, list(k), [tuple(map(float, q)) for q in P + dP], None
+
+
+def _corners(P, us, new, moved, chord, cm):
+    """A cubic of single spans joined at triple knots with the edit points of `moved` at `new` (see the module text)."""
+    Q, steps = P.copy(), np.diff(us)
+    Q[::3] = new
+    for s in range(len(us) - 1):
+        if s in moved or s + 1 in moved:
+            steps[s] = chord[s] / _cm(cm)
+            for cv, end, way in ((3 * s + 1, 3 * s, P[3 * s + 1] - P[3 * s]), (3 * s + 2, 3 * s + 3, P[3 * s + 2] - P[3 * s + 3])):
+                size = float(np.linalg.norm(way))
+                if size > 0.0:
+                    Q[cv] = new[end // 3] + way / size * (chord[s] / 3.0)
+                else:                                                   # (no tangent: the CV stays on its end)
+                    Q[cv] = new[end // 3]
+    at = us[0] + np.r_[0.0, np.cumsum(steps)]
+    return 3, [float(at[0])] + [float(x) for x in np.repeat(at, 3)] + [float(at[-1])], [tuple(map(float, q)) for q in Q], None
+
+
+def _cm(cm):
+    """A centimetre in the curve's units (None: the scene's)."""
+    if cm is not None:
+        return cm
+    from .units import mm_per_unit
+    return 10.0 / mm_per_unit(bpy.context.scene)
 
 
 def edit_point_curve(points, degree, spacing, cm=None):
@@ -116,9 +145,7 @@ def edit_point_curve(points, degree, spacing, cm=None):
 def _interpolated(deg, k, P, us, new, moved, chord, cm, unit=None):
     """Alias' curve through its edit points `new` (chords `chord` apart) after a move of those in `moved` (None: a new curve)."""
     from .curveedit import basis_matrix
-    if cm is None:
-        from .units import mm_per_unit
-        cm = 10.0 / mm_per_unit(bpy.context.scene)
+    cm = _cm(cm)
     n, m = len(new), len(P)
     if unit is None:
         unit = bool(np.abs(np.diff(us) - 1.0).max() < 1e-9)

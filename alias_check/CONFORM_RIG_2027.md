@@ -72,8 +72,34 @@ Open: which vertices Alias pins and how it divides lopsided destinations. On e1 
 diagonal, cell ratio, arc-length or curvature division, triangle weighting, spectral or angle-based flattening tried
 gives better than 0.02 .. 0.1 mm. e4 is worst because of its turn (0.6 deg) and its steep sides.
 
-### Curve targets (not built)
+### Curve targets (first measurements; the rule is at the end)
 Alias gives a conformed one-span cubic back as the cubic with the exact ends and, as end tangents, the map's tangents
 pressed onto the plane across the contact point's normal (no height): CVs within 0.07 .. 0.15 mm on e1, e2, e5 (30 mm
 line), so a 30 mm line leaves the surface by 0.7 .. 1.8 mm in its middle and a 60 mm line by 3 .. 6.6 mm. Surfcore
-interpolates points of the mapped curve instead (it stays on the surface). Curves with more spans were not measured.
+does the same since 2026-12-17 (option Curves On Surface: it stays on the surface).
+
+## Change Contact Point, Revert, Commit, more curve targets (2026-12-17)
+Conform Rig (plate 30 x 20, bicubic, z 40, on the dome of CONFORM_RIG_2027.md test 2):
+7. CHANGE CONTACT POINT: prompt "Use the manipulator to translate the contact point or rotate the reference frame.  Click [Done] to finish, or [Reset] to use the default position and orientation."; buttons Reset / Done. Not a click: a manipulator
+   (three arrows, three balls) stands on the ORIGINAL plate at its middle. **The target jumps**: the point of the destination stays where it is, the plate slides so that the new contact point lies there. X arrow dragged to the right
+   by about 6 mm: the CVs' row y -10 went from x -15.4401 .. 15.4227 to x -21.2762 .. 9.5257 (z 24.1441, 26.2871, 26.9349, 25.9451), at once while dragging; Done changes nothing more and goes back to "Click-drag to slide target along surface.".
+8. REVERT: Confirm "REVERT will remove all Conform Rig output geometry and delete the current Conform Rig history.  Do you want to continue?" (Yes / No, No default): `df_cpl` deleted, original and destination as before; the tool asks for new targets.
+   COMMIT: Confirm "COMMIT will delete the current Conform Rig history.  Do you want to continue?": **the original STAYS** (other than Lattice Rig), the result is renamed to the original's name with a number (`cpl#2`), no history, not picked; the
+   tool asks for new targets. (While the rig is alive the original is visible too, not hidden as with Lattice Rig.)
+9. CURVE TARGETS (conform_rig_curves_2027.json: CVs and knots): all in ONE rig (so the contact point is the middle of their common box; a third line k1s1 at y -15 was added to centre the box on y 0), z 40, dome at the origin.
+   - **Yes, the end tangents are pressed flat in all of them**: the second CV has exactly the height of the end CV. Ends on the dome within 0.001 mm.
+   - Degree 1, one span comes back as **degree 3, one span** (so as the one-span cubic before); it leaves the dome by up to 4.66 mm in the middle.
+   - Degree 5, one span stays degree 5, 6 CVs; off the dome by -0.98 .. +0.57 mm. Degree 3 with 4 spans keeps its knots, 7 CVs; off by -0.67 .. +0.31 mm. The CVs' number never grows.
+   - Where the curves meet the dome besides the ends: degree 5 at t 0.3336 and 0.668 (two free CVs: near 1/3 and 2/3, not exactly), degree 3 with 4 spans at t 0.208, 0.402, 0.596, 0.791. No rule looked for.
+   - CVs, mm: k5s1_0 (-29.97945,0.03093,22.50616) (-18.2085,0.021,22.50616) (-5.80297,-0.03331,30.60776) (6.99195,0.03531,30.78346) (19.37008,-0.02505,22.16839) (31.08571,-0.03336,22.16839)
+     k3s4_0 (-29.97945,0.03093,22.50616) (-25.07475,0.02679,22.50616) (-14.99622,0.00557,27.58639) (0.59154,-0.00072,26.38022) (16.15788,-0.00534,27.42769) (26.20461,-0.0299,22.16839) (31.08571,-0.03336,22.16839)
+     k1s1_0 (-29.97945,0.03093,22.50616) (-10.39428,0.0144,22.50616) (11.59258,-0.01953,22.16839) (31.08571,-0.03336,22.16839); the y 15 ones in the JSON.
+
+### The rule for curves (found 2026-12-17 from conform_rig_curves_2027.json, built in conformrig.conform_curve)
+- The ends are the map's points. The end tangents' DIRECTION: the mapped curve's tangent pushed along the surface's normal at that end into the plane of the contact point (within 0.2 degree; a plain
+  projection is 3 degrees off at y 15). Their LENGTHS and the CVs between: least squares to the mapped curve at dense parameters (8 steps per span; 6 to 400 give nearly the same). Degree 1 becomes
+  one cubic span.
+- All seven lines (degree 1, 3 with 4 spans, 5; 60 mm on the dome) within 0.05 mm of Alias' CVs, most within 0.02.
+- The contact point: Alias' box round curves misses the last 1.9 % of each (0.566 mm beside the middle for 60 mm, 0.294 / 0.196 for 30 x 20, 0.038 for 4 mm): the middle of the parameters 0 to 0.981.
+  All these lines run towards + X and + Y; other directions were not recorded.
+- Change Contact Point: with the drag's length taken from one number the other seven agree within 0.02 mm.

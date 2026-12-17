@@ -1492,8 +1492,8 @@ def _dist_to_polygon(P, poly):
 
 
 class SURFCORE_OT_mesh_patch(_MeshOp, bpy.types.Operator):
-    """Mesh Patch: fill the holes of the picked meshes following the curvature round them (Alias: the boundary must
-    be closed)"""
+    """Mesh Patch: fill the holes of the picked meshes following the curvature round them (Alias 2027.1 asks for two profiles
+    across the hole and a rail between them instead)"""
     bl_idname = "surfcore.mesh_patch"
     bl_label = "Mesh Patch"
     tessellation_size: FloatProperty(name="Max edge length", default=0.01, min=1e-7, unit='LENGTH', precision=4,
@@ -1750,9 +1750,10 @@ def _loop_dir(e):
 
 
 def bridge_edges(bm, e1, e2):
-    """Alias' Mesh Bridge: border edges e1 and e2 joined by two triangles (one when they share a vertex), wound
-    like e1's face so the normals stay consistent; the quad is split along its shorter diagonal. Returns the new
-    faces; ValueError when the edges cannot be bridged."""
+    """Alias' Mesh Bridge (2027.1, alias_check/MESH_TOOLS_2027.md): border edges e1 and e2 joined by rows of two triangles (one
+    triangle when they share a vertex), as many rows as the mean length of the edges fits into the distance of their middles, new
+    vertices evenly on the two straight sides; wound like e1's face, every row cut from start to start of its two edges. Returns
+    the new faces; ValueError when the edges cannot be bridged."""
     if e1 is e2:
         raise ValueError("pick two different border edges")
     if not (e1.is_boundary and e2.is_boundary):
@@ -1767,10 +1768,11 @@ def bridge_edges(bm, e1, e2):
     else:
         if (a0.co - b1.co).length + (a1.co - b0.co).length > (a0.co - b0.co).length + (a1.co - b1.co).length:
             b0, b1 = b1, b0                     # the other side runs the other way (normals not unified): no twist
-        if (a1.co - b1.co).length <= (a0.co - b0.co).length:
-            tris = [(a1, a0, b1), (a1, b1, b0)]
-        else:
-            tris = [(a1, a0, b0), (a0, b1, b0)]
+        far = ((a0.co + a1.co - b0.co - b1.co) / 2).length
+        size = ((a0.co - a1.co).length + (b0.co - b1.co).length) / 2
+        rows = min(10000, max(1, int(far / size + 1e-4))) if size > 0.0 else 1
+        one, two = [[p, *(bm.verts.new(p.co.lerp(q.co, r / rows)) for r in range(1, rows)), q] for p, q in ((a1, b0), (a0, b1))]
+        tris = [t for r in range(rows) for t in ((one[r], two[r], two[r + 1]), (one[r], two[r + 1], one[r + 1]))]
     made = []
     for t in tris:
         if bm.faces.get(t) is not None:
@@ -1800,7 +1802,7 @@ def mesh_bridge(ob, p1, p2):
 
 
 class SURFCORE_OT_mesh_bridge(bpy.types.Operator):
-    """Mesh Bridge: join a border edge on each side of a gap in a mesh by two triangles: click a boundary of the mesh, then the
+    """Mesh Bridge: join a border edge on each side of a gap in a mesh by rows of triangles of the edges' size: click a boundary of the mesh, then the
     opposite one, slide the two points along them, Go (Alias: build two or more bridges across a gap, then close the holes
     left with Mesh Hole Fill)"""
     bl_idname = "surfcore.mesh_bridge"

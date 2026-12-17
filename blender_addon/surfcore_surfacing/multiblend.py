@@ -160,16 +160,26 @@ def _solve(sc, Q, masters, sides, w_g1=1e2, w_keep=1.0, w_fair=0.1, fade=0.1):
     return (du, dv, list(ku), list(kv), nu, nv, [tuple(map(float, q)) for q in P.reshape(-1, 3)], w)
 
 
-def normal_curvature(sc, S, uv, d):
-    """Normal curvature of S at (u, v) in the tangent direction d (3D, projected on the tangent plane)."""
-    D = sc.surface_derivs(S, float(uv[0]), float(uv[1]), 2)
-    Su, Sv = np.array(D[1][0]), np.array(D[0][1])
-    Suu, Suv, Svv = np.array(D[2][0]), np.array(D[1][1]), np.array(D[0][2])
-    n = np.cross(Su, Sv)
+def _bending(D):
+    """(first and second derivatives, unit normal) of a surface at a point from its derivatives D, for `_bend`."""
+    (Su, Sv), second = np.array((D[1][0], D[0][1])), np.array((D[2][0], D[1][1], D[0][2]))
+    n = np.array((Su[1] * Sv[2] - Su[2] * Sv[1], Su[2] * Sv[0] - Su[0] * Sv[2], Su[0] * Sv[1] - Su[1] * Sv[0]))
     n /= max(np.linalg.norm(n), 1e-300)
-    a, b = np.linalg.lstsq(np.stack([Su, Sv], 1), np.asarray(d, dtype=np.float64), rcond=None)[0]
-    den = float(np.dot(a * Su + b * Sv, a * Su + b * Sv))
-    return float(np.dot(n, a * a * Suu + 2 * a * b * Suv + b * b * Svv)) / max(den, 1e-300), n
+    return np.array((Su, Sv)), second @ n, n
+
+
+def _bend(b, d):
+    """Normal curvature in the direction d (3D, projected on the tangent plane)."""
+    T, second, _n = b
+    x, y = np.linalg.lstsq(T.T, np.asarray(d, dtype=np.float64), rcond=None)[0]
+    w = x * T[0] + y * T[1]
+    return float(x * x * second[0] + 2 * x * y * second[1] + y * y * second[2]) / max(float(w @ w), 1e-300)
+
+
+def normal_curvature(sc, S, uv, d):
+    """Normal curvature of S at (u, v) in the tangent direction d (3D, projected on the tangent plane), and the normal."""
+    b = _bending(sc.surface_derivs(S, float(uv[0]), float(uv[1]), 2))
+    return _bend(b, d), b[2]
 
 
 def _cross_rows(e, ku, kv, du, dv, nu, nv):
@@ -196,74 +206,100 @@ def _solve_g2(sc, Q, masters, sides, w_g1=1e4, w_g2=1e2, w_keep=1.0, w_fair=0.01
         return Q
     fixed = np.zeros((nu, nv), bool)
     fixed[0, :] = fixed[-1, :] = fixed[:, 0] = fixed[:, -1] = True
-    free = np.argwhere(~fixed)
-    nf = len(free)
+    nf = int((~fixed).sum())
     if nf == 0:
         return Q
-    idx = -np.ones((nu, nv), int)
-    for m, (i, j) in enumerate(free):
-        idx[i, j] = m
     spans = max(len(set(ku)) - 1, len(set(kv)) - 1)
     samples = 12 * spans + 30
     P0 = np.array(pts, dtype=np.float64).reshape(nu, nv, 3)
+    # Every row is a scalar row over the CVs times the master's normal, n . sum(C[a] P[a]), or the same for x, y and z
+    # (near the start, fair). So the normal equations are summed from such rows, inverted once (only the curvatures change
+    # between the passes) and the rounding is taken out with the rows themselves. The sides only reach the CVs next to them:
+    # the others, with the same equations in x, y and z, are eliminated first (Blender's numpy has no fast matrix products).
+    still = P0.reshape(-1, 3) * fixed.reshape(-1, 1)
+    feet, rows, sets = [], [], []
+    for side, e in zip(_sides(masters), sides):
+        if not side.on:
+            continue
+        kn, p, U, q, (r0, r1, r2), cp = _cross_rows(e, ku, kv, du, dv, nu, nv)
+        c1 = q / (U[q + 1] - U[1])
+        c2 = q * (q - 1) / (U[q + 1] - U[2])
+        e1, e2 = 1.0 / (U[q + 1] - U[1]), 1.0 / (U[q + 2] - U[2])
+        g = e1 / e2
+        line = [np.array([np.ravel_multi_index(cp(a, r), (nu, nv)) for a in range(nu if e in ("V0", "V1") else nv)])
+                for r in (r0, r1, r2)]
+        for t in np.linspace(kn[p], kn[-p - 1], samples):
+            N = basis(kn, p, t)
+            Sm, uu, vv = side.foot(sc, N @ P0.reshape(-1, 3)[line[0]])
+            tt = (t - kn[p]) / (kn[-p - 1] - kn[p])
+            f = min(1.0, min(tt, 1.0 - tt) / fade) if fade > 0 else 1.0
+            first, g1, g2 = np.zeros((3, nu * nv))
+            first[line[0]] -= c1 * N            # S_w
+            first[line[1]] += c1 * N
+            g1[line[0]] -= N                    # G1: n . (X1 - X0) = 0
+            g1[line[1]] += N
+            g2[line[0]] += g * N                # G2 (divided by c2 e2): n . X2 - (1 + g) n . X1 + g n . X0 = k |Sw|^2 / (c2 e2)
+            g2[line[1]] -= (1.0 + g) * N
+            g2[line[2]] += N
+            feet.append((sc.surface_derivs(Sm, float(uu), float(vv), 2), first, 1.0 / (c2 * e2), w_g2 * f))
+            rows += [w_g1 * f * g1, w_g2 * f * g2]
+        sets.append(len(rows))
+    fair = []
+    for i in range(nu):                         # fair: small second differences of the net
+        for j in range(nv):
+            for di, dj in ((1, 0), (0, 1)):
+                if not (0 < i < nu - 1 if di else 0 < j < nv - 1):
+                    continue
+                nb = [((i - di, j - dj), 1.0), ((i, j), -2.0), ((i + di, j + dj), 1.0)]
+                if not all(fixed[x] for x, _ in nb):
+                    row = np.zeros((nu, nv))
+                    for x, sgn in nb:
+                        row[x] = sgn * w_fair
+                    fair.append(row.reshape(-1))
+    here = ~fixed.reshape(-1)                   # (the free CVs, in the order of the net)
+    fair = np.array(fair).reshape(-1, nu * nv)
+    E = np.concatenate([w_keep * np.eye(nf), fair[:, here]])                                   # the same in x, y, z
+    h = np.concatenate([w_keep * P0.reshape(-1, 3)[here], -fair @ still])
+    K, near = E.T @ E, np.zeros(nf, bool)
+    if rows:
+        bend = [_bending(D) for D, *_ in feet]
+        nrm = np.repeat([x[2] for x in bend], 2, axis=0)
+        first, size, wgt = (np.array([x[c] for x in feet]) for c in (1, 2, 3))
+        rows = np.array(rows)
+        C = rows[:, here]
+        c0 = np.einsum("ij,ij->i", nrm, rows @ still)
+        near = C.any(axis=0)
+    far, no = ~near, int(near.sum())
+    Kf = np.linalg.inv(K[np.ix_(far, far)])
+    back = Kf @ K[np.ix_(far, near)]
+    G = np.kron(np.eye(3), K[np.ix_(near, near)] - K[np.ix_(near, far)] @ back).reshape(3, no, 3, no)
+    for m0, m1 in zip([0] + sets, sets):
+        on = np.flatnonzero(C[m0:m1].any(axis=0))
+        D, m, to = C[m0:m1, on], nrm[m0:m1], np.cumsum(near)[on] - 1
+        for c in range(3):
+            for d in range(3):
+                G[c, to[:, None], d, to] += (D * (m[:, c] * m[:, d])[:, None]).T @ D
+    inv = np.linalg.inv(G.reshape(3 * no, 3 * no))
+
+    def solved(r):
+        x, y = np.zeros((nf, 3)), Kf @ r[far]
+        x[near] = (inv @ (r[near] - K[np.ix_(near, far)] @ y).T.reshape(-1)).reshape(3, no).T
+        x[far] = y - back @ x[near]
+        return x
     Pk = P0.copy()
     for _pass in range(passes):
-        A, b = [], []
-
-        def add(coeffs, rhs, wgt):
-            row = np.zeros(3 * nf)
-            c0 = 0.0
-            for (i, j), vec in coeffs:
-                if fixed[i, j]:
-                    c0 += vec @ P0[i, j]
-                else:
-                    row[3 * idx[i, j]:3 * idx[i, j] + 3] += vec
-            A.append(row * wgt)
-            b.append((rhs - c0) * wgt)
-        for side, e in zip(_sides(masters), sides):
-            if not side.on:
-                continue
-            kn, p, U, q, (r0, r1, r2), cp = _cross_rows(e, ku, kv, du, dv, nu, nv)
-            c1 = q / (U[q + 1] - U[1])
-            c2 = q * (q - 1) / (U[q + 1] - U[2])
-            e1, e2 = 1.0 / (U[q + 1] - U[1]), 1.0 / (U[q + 2] - U[2])
-            for t in np.linspace(kn[p], kn[-p - 1], samples):
-                N = basis(kn, p, t)
-                act = [a for a in range(len(N)) if N[a]]
-                X0 = sum(N[a] * P0[cp(a, r0)] for a in act)
-                X1 = sum(N[a] * Pk[cp(a, r1)] for a in act)
-                Sw = c1 * (X1 - X0)
-                Sm, uu, vv = side.foot(sc, X0)
-                k, nM = normal_curvature(sc, Sm, (uu, vv), Sw)
-                tt = (t - kn[p]) / (kn[-p - 1] - kn[p])
-                f = min(1.0, min(tt, 1.0 - tt) / fade) if fade > 0 else 1.0
-                # G1: n . (X1 - X0) = 0
-                add([(cp(a, r1), N[a] * nM) for a in act] + [(cp(a, r0), -N[a] * nM) for a in act], 0.0, w_g1 * f)
-                # G2 (divided by c2 e2): n . X2 - (1 + e1 / e2) n . X1 + (e1 / e2) n . X0 = k |Sw|^2 / (c2 e2)
-                g = e1 / e2
-                add([(cp(a, r2), N[a] * nM) for a in act] + [(cp(a, r1), -(1.0 + g) * N[a] * nM) for a in act]
-                    + [(cp(a, r0), g * N[a] * nM) for a in act], k * float(Sw @ Sw) / (c2 * e2), w_g2 * f)
-        for (i, j) in free:                 # stay near the start surface
-            for c in range(3):
-                row = np.zeros(3 * nf)
-                row[3 * idx[i, j] + c] = w_keep
-                A.append(row)
-                b.append(w_keep * P0[i, j, c])
-        eye = np.eye(3)
-        for i in range(nu):                 # fair: small second differences of the net
-            for j in range(nv):
-                for di, dj in ((1, 0), (0, 1)):
-                    if not (0 < i < nu - 1 if di else 0 < j < nv - 1):
-                        continue
-                    nb = [((i - di, j - dj), 1.0), ((i, j), -2.0), ((i + di, j + dj), 1.0)]
-                    if all(fixed[x] for x, _ in nb):
-                        continue
-                    for c in range(3):
-                        add([(x, sgn * eye[c]) for x, sgn in nb], 0.0, w_fair)
-        X = np.linalg.lstsq(np.array(A), np.array(b), rcond=None)[0].reshape(nf, 3)
+        if len(rows):
+            Sw = first @ Pk.reshape(-1, 3)
+            r = -c0
+            r[1::2] += wgt * size * [_bend(b, x) * float(x @ x) for b, x in zip(bend, Sw)]
+        X = np.zeros((nf, 3))
+        for _ in range(4):
+            res = E.T @ (h - E @ X)
+            if len(rows):
+                res += C.T @ ((r - np.einsum("ij,ij->i", nrm, C @ X))[:, None] * nrm)
+            X += solved(res)
         Pk = P0.copy()
-        for m, (i, j) in enumerate(free):
-            Pk[i, j] = X[m]
+        Pk.reshape(-1, 3)[here] = X
     return (du, dv, list(ku), list(kv), nu, nv, [tuple(map(float, x)) for x in Pk.reshape(-1, 3)], w)
 
 

@@ -205,3 +205,31 @@ The point method (points clicked along the edge, "feature curve approximation" a
 1. CLOUD TO MESH: **not measured.** File > Import > Cloud accepted the 400 points as `.asc` (x y z per line) without any message, but no cloud came into the scene: Cloud to Mesh says "You must pick a cloud to convert to mesh.", Pick > Cloud
    with a box over the place finds nothing, nothing to see with the Clouds display toggled. The API cannot make or read clouds (`retrieve` of .asc: status 17). What the file would have to look like I do not know. The defaults in
    `tool_option_defaults.json` (recorded earlier): grouping tolerance 0.2, vertex tolerance 0, limit edge length off (max 0.5), max hole edges 30, unify normals on, estimate off.
+
+## Mesh Subset, Bridge, Patch, Positioning (second recording, 2026-12-17)
+(Alias 2027.1, 2026-12-17 03:55) Data: mesh_subset_bridge_2027.json. OBJ files: 1 unit = 1 cm in Alias, so I made the meshes ten times smaller over the API.
+1. MESH SUBSET, Normal Angle, Max angle 10 (default 3), click at (20, 10): `subset` 141 triangles, the mesh keeps 1059. **Within Max angle of the CLICKED place, connected; not of the neighbour** (the neighbour rule would take nearly
+   everything). My own flood over shared edges from the clicked triangle's face normal, comparing face normals: best 136 of 141, none too many (seed (8,4) (8,5) (9,5)); no face-normal or vertex-normal rule I tried gives all 141, so
+   Alias' exact reference is open (the click lay within 0.2 mm of a vertex). No Curvature mode: Normal Angle, Brush, Lasso. Buttons in the view: Select, Grow Once, Grow All, Invert, Hide, Delete, Subset; window: Make subsets invisible, Max angle. Grow not recorded.
+2. MESH BRIDGE: click the mesh (its borders turn green), prompt "Pick the first end point of the bridge.": a click picks the nearest **border edge** (yellow, the border it belongs to white), the same on the other side (the first edge turns green),
+   prompt "Press Go to build the bridge.", button **Go**; then the next bridge at once. No option window. Both edges may lie on the same border; borders made by earlier bridges can be used.
+   **The bridge is cut into rows: rows = floor(distance / mean length of the two edges), at least 1**: 12.5 mm between 2.56 mm edges: 4 rows; 35 mm between 10 and 10: 3; between 10 and 4: 5; 5.2 mm between 2.5 and 3.1: 1 (all four fit; distance =
+   between the edges' middles, not checked for skew ones). The new vertices lie evenly on the two straight lines between the edges' ends (z linear too, no curvature from around). Two triangles per row. It becomes part of the mesh, vertices shared.
+   Surfcore (since 2026-12-17) builds the same: the recorded 8 and 2 triangles, vertices within 0.002 mm. The diagonals: in every row from the start of one edge to the start of the
+   other, both taken in the new triangles' direction; so the order of the clicks does not matter.
+   SUBSET, looked at offline: the 141 triangles are exactly those whose THREE vertex normals lie within 10 degrees of the interpolated normal at (19, 8), connected; no other rule tried (face
+   normal, mean, two or any vertex normals) gives all of them from any reference direction. But the click was noted at (20, 10), and from there this rule gives 114 triangles (27 wrong) while the
+   face-normal rule gives 136 (5 missing). So either the click or the rule is not right: **not settled**, Surfcore keeps the face normals. Request mesh_11.
+3. MESH PATCH is another tool than we assume: **not "click the hole"**. Click the mesh, then "Place or move first profile end point", "... second profile end point": a green profile line across the hole; then the two end points of a second profile; then
+   a rail with 5 points appears between the two profiles' middles, prompt "Move points or press Build"; all points can be dragged. Buttons Patch View, Build, Stitch. Window "Mesh Patch Control": Max edge length 10 (as it stood, default not
+   known), Stitch tolerance 0.5. **Build did nothing** in three tries (profiles at x 28 and 47, y 15 to 37.5, round the hole; no message), so there are no patch vertices. Cause unknown.
+4. MESH POSITIONING: "Select a mesh to transform.", then Pick Destination ("Select destination mesh(es) and/or surface(s) ..."), Go; then the mode buttons Feature Points (click corresponding points on the mesh, then on the destination), Match Region (the
+   default), Select Region, Add Pivot Constraints, Go, Clear Input. Window: Deviation Average / Standard Deviation / Maximum, Transform Mode "Translate and rotate", Show Deviation Map off, Acceptable Distance 1.0; Advanced: Sample Density Automatic,
+   Percentage of Vertices 1.0, Increase Overlap by Sliding Low, Consider Local Features Medium; Go, Undo All.
+   One Go: the scan gets a transform on its node (vertices unchanged): turned -1.639, 1.026, -0.194 degrees, moved (-0.051, 0.148, 0.568) mm. Distance to the sheet: rms 0.915 -> **0.220 mm**, largest 1.72 -> 0.54. So one Go is far from the end
+   (an exact fit exists: 0); it stays 1.6 mm off along the sheet. The deviation fields stayed 0 with the map off. More Go's not recorded.
+- POSITIONING, the rule (found offline from the matrix): one Go was ONE step of the plain closest point method: every vertex paired with the closest place of the sheet, the best rigid move of all
+  pairs (no pairs left out). All 1271 vertices within 0.0113 mm of Alias' (the rest perhaps from its sampling). Two steps are 0.095 mm off, a step onto the tangent planes 2.4 mm. It stopped there, it
+  seems, because the average deviation was below the Acceptable Distance (1.0): read from one recording, the second Go and other distances were not recorded.
+  Surfcore: Fit > Closest points (default) does this, Tangent planes is its own way (0.015 mm rms left on this scan in two steps, Alias' Go 0.22).
+- PATCH: nothing to compare (Alias built nothing). Surfcore fills whole holes; the two defaults (10 and 0.5 mm) are the window's values.

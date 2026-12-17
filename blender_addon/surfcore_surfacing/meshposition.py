@@ -68,13 +68,14 @@ def _deviations(P, tree):
 
 
 def position_mesh(src, tree, iterations=5, cull_dist=2.0, cull_angle=30.0, translate=(True, True, True),
-                  rotate=(True, True, True), pivot=None, samples_pct=None, acceptable=0.0):
+                  rotate=(True, True, True), pivot=None, samples_pct=None, acceptable=0.0, closest=False):
     """The rigid move (a world matrix) that brings mesh object `src` (its selected faces' vertices, or all) onto the tree,
     point-to-plane ICP: each iteration pairs the samples with their closest destination points, drops pairs further than
     cull_dist x the mean distance and pairs whose normals differ by more than cull_angle (0 turns a cull off), and solves the
     small move; locked axes stay. `pivot`: None, one world point (the rotation's centre) or two (its axis), then nothing is
     translated. `samples_pct`: percent of the vertices (None: up to 3000 of them). It ends early when the mean distance is
-    below `acceptable`. Returns (matrix, (mean distance before, mean, standard deviation, maximum after), pairs used)."""
+    below `acceptable`. `closest`: Alias 2027.1's way (alias_check/MESH_TOOLS_2027.md): the move that brings the points nearest to
+    their closest points, at least one step. Returns (matrix, (mean distance before, mean, standard deviation, maximum after), pairs used)."""
     from mathutils import Matrix, Vector
     me = src.data
     idx = region_verts(me)
@@ -110,7 +111,7 @@ def position_mesh(src, tree, iterations=5, cull_dist=2.0, cull_angle=30.0, trans
             raise ValueError("the destination has no faces")
         mean = float(d[ok].mean())
         before = mean if before is None else before
-        if it == max(1, iterations) or mean <= acceptable or k + move.shape[1] == 0:
+        if it == max(1, iterations) or mean <= acceptable and (it or not closest) or k + move.shape[1] == 0:
             break                                       # the last pass only measures
         keep = ok.copy()
         if cull_dist > 0 and mean > 0:
@@ -122,6 +123,17 @@ def position_mesh(src, tree, iterations=5, cull_dist=2.0, cull_angle=30.0, trans
             break
         at = c if pivot is not None and len(pivot) else total[:3, :3] @ c + total[:3, 3]
         p, q, nq = P[keep], Q[keep], NQ[keep]
+        if closest and k == move.shape[1] == 3:              # (free: the exact turn)
+            a, b = p.mean(axis=0), q.mean(axis=0)
+            U, _s, Vt = np.linalg.svd((p - a).T @ (q - b))
+            step = np.eye(4)
+            step[:3, :3] = Vt.T @ np.diag([1.0, 1.0, np.sign(np.linalg.det(Vt.T @ U.T)) or 1.0]) @ U.T
+            step[:3, 3] = b - step[:3, :3] @ a
+            total = step @ total
+            continue
+        if closest:
+            nq = np.repeat(np.eye(3), len(p), axis=0)
+            p, q = np.tile(p, (3, 1)), np.tile(q, (3, 1))
         A = np.hstack([np.cross(p - at, nq) @ turn, nq @ move])
         x = np.linalg.lstsq(A, ((q - p) * nq).sum(axis=1), rcond=None)[0]
         w, t = turn @ x[:k], move @ x[k:]
@@ -189,9 +201,15 @@ class SURFCORE_OT_mesh_positioning(bpy.types.Operator):
     translate: BoolVectorProperty(name="Translate Direction", size=3, default=(True, True, True), subtype='XYZ')
     rotation_axis: EnumProperty(name="Rotational Axis", default="FREE", items=[
         ("X", "X", ""), ("Y", "Y", ""), ("Z", "Z", ""), ("FREE", "Free", "Round all three axes")])
+    fit: EnumProperty(name="Fit", default="CLOSEST", items=[
+        ("CLOSEST", "Closest points", "Alias: steps onto the closest places until the average deviation is below the Acceptable Distance; "
+                                      "run it again to go on"),
+        ("PLANE", "Tangent planes", "Goes all the way in a few iterations, also along the surface, and can leave places that do not "
+                                    "match out (Cull)")])
     iterations: IntProperty(name="Iterations", default=5, min=1, max=200, description="Alias: 5")
-    acceptable: FloatProperty(name="Acceptable Distance", default=0.0, min=0.0, unit='LENGTH', precision=4,
-                              description="The iterations end when the average deviation is below it (0: all of them)")
+    acceptable: FloatProperty(name="Acceptable Distance", default=0.001, min=0.0, unit='LENGTH', precision=4,
+                              description="Closest points: ends after the first step that brings the average deviation below it "
+                                          "(Alias: 1 mm); smaller goes on")
     sampling: EnumProperty(name="Sample density", default="AUTO", items=[
         ("AUTO", "Automatic", "Up to 3000 vertices"), ("PERCENT", "By percentage", "")])
     sampling_percent: FloatProperty(name="Percentage of vertices", default=1.0, min=0.01, max=100.0, subtype='PERCENTAGE',
@@ -223,12 +241,14 @@ class SURFCORE_OT_mesh_positioning(bpy.types.Operator):
             col.row().prop(self, "translate", toggle=True)
         if self.transform_mode != "TRANSLATE":
             col.prop(self, "rotation_axis")
+        col.prop(self, "fit")
         col.prop(self, "iterations")
-        col.prop(self, "acceptable")
+        if self.fit == "CLOSEST":
+            col.prop(self, "acceptable")
         col.prop(self, "sampling")
         if self.sampling == "PERCENT":
             col.prop(self, "sampling_percent")
-        for a, b in (("cull_by_distance", "cull_distance_factor"), ("cull_by_angle", "cull_angle")):
+        for a, b in (("cull_by_distance", "cull_distance_factor"), ("cull_by_angle", "cull_angle")) if self.fit == "PLANE" else ():
             row = col.row()
             row.prop(self, a)
             sub = row.row()
@@ -255,6 +275,7 @@ class SURFCORE_OT_mesh_positioning(bpy.types.Operator):
         pivot = pts.get("pivot") or None
         mode = "ROTATE" if pivot else self.transform_mode             # Alias sets Rotate Only with a pivot
         turn = mode != "TRANSLATE"
+        near = self.fit == "CLOSEST"
         k = _mm(context, 1.0)
         old = src.matrix_world.copy()
         try:
@@ -265,10 +286,11 @@ class SURFCORE_OT_mesh_positioning(bpy.types.Operator):
             src.matrix_world = move @ old
             M, (a, mean, dev, top), used = position_mesh(
                 src, tree, 1 if pts.get("mesh") else self.iterations,
-                self.cull_distance_factor if self.cull_by_distance else 0.0, self.cull_angle if self.cull_by_angle else 0.0,
+                self.cull_distance_factor if self.cull_by_distance and not near else 0.0,
+                self.cull_angle if self.cull_by_angle and not near else 0.0,
                 tuple(self.translate) if mode != "ROTATE" and not pts.get("mesh") else (False,) * 3,
                 tuple(self.rotation_axis in {"FREE", x} and turn and not pts.get("mesh") for x in "XYZ"), pivot,
-                self.sampling_percent if self.sampling == "PERCENT" else None, self.acceptable)
+                self.sampling_percent if self.sampling == "PERCENT" else None, self.acceptable if near else 0.0, near)
         except ValueError as e:
             src.matrix_world = old                        # (the points had moved it already)
             self.report({'WARNING'}, f"Mesh Positioning: {e}")

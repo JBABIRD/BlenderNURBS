@@ -22,3 +22,10 @@
 - Perspective: the same with K = 1.9291 (only one measurement, seen from straight above).
 - K could depend on the window's size in pixels (this window reaches down to y 1558, and 1.5588 x 1000 = 1558.8 is suspiciously near); I did not resize Alias' window, so take K as measured for this window.
 - This explains why the earlier numbers per 100 px differed (other sizes, other zooms). For picked CVs L was not measured.
+
+**Picked CVs (03:36), and the rule in its general form.** Curve of degree 3, CVs (0,0) (10,15) (30,15) (40,0), the two middle CVs picked, Scale, same view, pivot (0,0,0). Factors read from the CVs:
+50 px right 1.208335 (the same with the press at 400 px), 100 px right 1.446560, then 50 px more without undo 1.691796. Not linear, because:
+**every mouse step multiplies the scale by 1 + K x step / L, L = the diagonal of the box of ALL CVs of the object as it is at that moment** (unpicked ones too; world mm, K = 1.5588). Run step by step with whole pixels (20 steps per drag)
+this gives 1.208335, 1.446561, 1.691797: equal to the sixth digit. Not the curve's own box (1.4700 for 100 px), not the picked CVs' box (1.4905).
+For a whole object L grows with the scale, so the same rule gives the straight line "scale + K x d / L at the start" of the table above.
+Open: what K comes from (1.9291 in perspective, one measurement), whether it changes with the window's size; several objects picked at once.

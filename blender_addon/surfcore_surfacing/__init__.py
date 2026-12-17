@@ -2465,6 +2465,7 @@ class SURFCORE_PT_panel(bpy.types.Panel):
         if not floatopts.shown(context):
             trimtool.draw_control(lay, context)      # the running tool's option window first (Alias)
             dynsection.draw_control(lay, context)
+            dynmeasure.draw_control(lay, context)
             checkmodel.draw_control(lay, context)
             devmap.draw_control(lay, context)
             meshtools.meshselect.draw_control(lay, context)

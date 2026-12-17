@@ -150,3 +150,37 @@ fn straight_directions() {
     let (v, _) = prepare((0.0, 1.0, 0.0, 1.0), &[lp], 32, (surfcore::trimmesh::STRAIGHT, surfcore::trimmesh::STRAIGHT));
     assert_eq!(v.len(), 4);
 }
+
+/// A small face on a large curved surface gets more steps, so that its chords stay within FACE_SAG of its size; a face over
+/// most of the surface, and one on a plane, keep theirs.
+#[test]
+fn face_steps_of_small_faces() {
+    use surfcore::trimmesh::{face_steps, straightness, FACE_SAG, STRAIGHT};
+    let w = 0.5f64.sqrt();
+    let r = 1000.0;
+    // a quarter cylinder, radius 1000 about y, 1000 long
+    let mut p = Vec::new();
+    for (x, z) in [(r, 0.0), (r, r), (0.0, r)] {
+        for y in [0.0, r] {
+            p.push(Vec3::new(x, y, z));
+        }
+    }
+    let s = NurbsSurface::new(2, 1, vec![0., 0., 0., 1., 1., 1.], vec![0., 0., 1., 1.], 3, 2, p, Some(vec![1., 1., w, w, 1., 1.])).unwrap();
+    assert_eq!(straightness(&s), (false, true));
+    let d = (0.0, 1.0, 0.0, 1.0);
+    let rect = |a: f64, b: f64| vec![vec![(a, 0.4), (b, 0.4), (b, 0.401), (a, 0.401)]];
+    let n = face_steps(&s, d, &rect(0.48, 0.52), 32, (1.0, STRAIGHT));
+    assert!(n > 32, "{n}");
+    let size = s.point(0.48, 0.4).distance(s.point(0.52, 0.401));
+    for i in 0..n {
+        let (a, b) = (i as f64 / n as f64, (i + 1) as f64 / n as f64);
+        if a >= 0.48 && b <= 0.52 {
+            let m = (s.point(a, 0.4) + s.point(b, 0.4)) * 0.5;
+            let off = r - (m.x * m.x + m.z * m.z).sqrt();
+            assert!(off <= 1.05 * FACE_SAG * size, "{off} of {size}");
+        }
+    }
+    assert!(face_steps(&s, d, &rect(0.49, 0.51), 32, (1.0, STRAIGHT)) > 50);            // (shorter than a step: two chords at least)
+    assert_eq!(face_steps(&s, d, &[vec![(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]], 32, (1.0, STRAIGHT)), 32);
+    assert_eq!(face_steps(&s, d, &rect(0.48, 0.52), 32, (STRAIGHT, STRAIGHT)), 32);
+}

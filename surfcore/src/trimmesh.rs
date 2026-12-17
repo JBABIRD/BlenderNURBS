@@ -139,6 +139,60 @@ pub fn straightness(s: &NurbsSurface) -> (bool, bool) {
 /// added along it and the triangles lie along it.
 pub const STRAIGHT: f64 = 1.0 / 64.0;
 
+/// How far a chord of the display may lie off the surface, as a part of the face's size (`face_steps`).
+pub const FACE_SAG: f64 = 2e-3;
+/// The most steps `face_steps` gives.
+pub const FACE_STEPS: usize = 1024;
+
+/// The steps for the display of a trimmed face: `steps`, which go over the surface's whole domain, or more where the face is
+/// a small part of a large curved surface, so that a chord of the trim edge or of the inner points stays within FACE_SAG
+/// of the face's size. From the second derivatives at 16 points over the loops' box, with at most about as many inner
+/// points as a whole surface has.
+pub fn face_steps(s: &NurbsSurface, domain: Domain, loops: &[Vec<(f64, f64)>], steps: usize, scale: (f64, f64)) -> usize {
+    let (su, sv) = spans(domain);
+    let mut b = (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
+    for &(u, v) in loops.iter().flatten() {
+        b = (b.0.min(u), b.1.max(u), b.2.min(v), b.3.max(v));
+    }
+    let part = ((b.1 - b.0) / su).min(1.0) * ((b.3 - b.2) / sv).min(1.0);
+    // (both directions straight: a plane's parallelogram; a face over most of its surface: the steps are right)
+    if !(part >= 0.0) || part > 0.25 || (scale.0 < 1.0 && scale.1 < 1.0) {
+        return steps;
+    }
+    let (mut lo, mut hi, mut bend) = (Vec3::new(f64::MAX, f64::MAX, f64::MAX), Vec3::new(f64::MIN, f64::MIN, f64::MIN), (0.0f64, 0.0f64));
+    for i in 0..4 {
+        for j in 0..4 {
+            let at = |a: f64, z: f64, k: usize, d0: f64, d1: f64| (a + (z - a) * k as f64 / 3.0).clamp(d0, d1);
+            let d = s.derivatives(at(b.0, b.1, i, domain.0, domain.1), at(b.2, b.3, j, domain.2, domain.3), 2);
+            let p = d[0][0];
+            lo = Vec3::new(lo.x.min(p.x), lo.y.min(p.y), lo.z.min(p.z));
+            hi = Vec3::new(hi.x.max(p.x), hi.y.max(p.y), hi.z.max(p.z));
+            // the part of the second derivative across the line, for the domain scaled to 0..1
+            let across = |t: Vec3, c: Vec3, h: f64| {
+                let l = t.dot(t);
+                (if l > 0.0 { c - t * (c.dot(t) / l) } else { c }).norm() * h * h
+            };
+            if scale.0 >= 1.0 {
+                bend.0 = bend.0.max(across(d[1][0], d[2][0], su));
+            }
+            if scale.1 >= 1.0 {
+                bend.1 = bend.1.max(across(d[0][1], d[0][2], sv));
+            }
+        }
+    }
+    let most = FACE_SAG * hi.distance(lo);
+    if !(most > 0.0) {
+        return steps;
+    }
+    // a chord over h lies bend h^2 / 8 off: is one a step long (or as long as the face) too far off, how many steps then
+    let need = |bend: f64, long: f64| {
+        let h = long.min(1.0 / steps as f64);
+        if bend * h * h / 8.0 > most { (bend / (8.0 * most)).sqrt() } else { 0.0 }
+    };
+    let n = need(bend.0, (b.1 - b.0) / su).max(need(bend.1, (b.3 - b.2) / sv));
+    (n.min(steps as f64 / part.max(1e-12).sqrt()).ceil() as usize).clamp(steps, FACE_STEPS)
+}
+
 /// The loops as the display uses them: normalised to 0..1, simplified, thinned, scaled (see `STRAIGHT`), densified to
 /// 1 / steps.
 pub fn display_loops(domain: Domain, loops: &[Vec<(f64, f64)>], steps: usize, scale: (f64, f64)) -> Vec<Vec<(f64, f64)>> {

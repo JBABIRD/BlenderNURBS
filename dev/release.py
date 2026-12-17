@@ -410,6 +410,9 @@ def st_github(a, local):
     if git("status", "--porcelain", cwd=clone).strip():
         raise Failed(f"the clone has uncommitted changes: {clone}")
     git("pull", "--ff-only", "origin", BRANCH, cwd=clone)
+    if not git("config", "user.email", cwd=clone).strip().endswith("@users.noreply.github.com"):
+        raise Failed("the clone's commits would publish a private email address: set user.email in the clone to the GitHub "
+                     "noreply address (git config --local user.email ...)")
 
     # the README's status line names the version being published (it stood at v0.120.0 for 120 releases)
     rd = ROOT / "README.md"

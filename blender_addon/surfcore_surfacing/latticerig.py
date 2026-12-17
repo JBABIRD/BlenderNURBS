@@ -445,7 +445,12 @@ def _redraw(context):
 def make_lattice(context, targets, name="Lattice Rig", min_degree=(3, 3), min_spans=(4, 4)):
     from .rigs import _world_points, bbox
     lo, hi = bbox(targets)
-    pad = PAD * float((hi - lo).max()) or 1e-3
+    size = hi - lo
+    thin = size < 1e-4 * size.max()                      # Alias: the lattice of a flat strip is as high as the strip is wide
+    if thin.any() and not thin.all():
+        half = 0.5 * float(size[~thin].min()) * thin
+        lo, hi = lo - half, hi + half
+    pad = PAD * float(size.max()) or 1e-3
     lo, hi = lo - pad, hi + pad
     dims = [2, 2, 2]
     me = bpy.data.meshes.new(name)
@@ -676,13 +681,16 @@ class SURFCORE_OT_lattice_delete_edge(_Pick, bpy.types.Operator):
             sel = [v.index for v in bm.verts if v.select]
             if len(sel) >= 1:
                 nx, ny, _nz = d["dims"]
-                i = sel[0]
-                ijk = (i % nx, (i // nx) % ny, i // (nx * ny))
-                if not 0 < ijk[a] < d["dims"][a] - 1:
-                    self.report({'INFO'}, "Delete Lattice Edge: pick a point of a belt added by Split Lattice Edge "
-                                          "(not on the lattice's outer faces in that direction)")
+                ijk = [(i % nx, (i // nx) % ny, i // (nx * ny)) for i in sel]
+                # the belts all the picked points lie in: one for an edge of a belt (Alias), up to three for a point
+                on = [q for q in range(3) if len({t[q] for t in ijk}) == 1 and 0 < ijk[0][q] < d["dims"][q] - 1]
+                if not on:
+                    self.report({'INFO'}, "Delete Lattice Edge: pick an edge or a point of a belt added by Split Lattice Edge "
+                                          "(not an outer edge, nor one along the split direction)")
                     return {'CANCELLED'}
-                at = ijk[a] / (d["dims"][a] - 1)
+                a = a if a in on else on[0]
+                self.direction = DIRS[a][0]
+                at = ijk[0][a] / (d["dims"][a] - 1)
         try:
             dims = delete_belt(ob, a, at)
         except ValueError as err:
@@ -721,6 +729,10 @@ class SURFCORE_OT_lattice_revert(_Pick, bpy.types.Operator):
     bl_label = "Revert Lattice Rig"
     bl_options = {'REGISTER', 'UNDO'}
 
+    def invoke(self, context, event):
+        # (Alias asks first)
+        return context.window_manager.invoke_confirm(self, event, title="Confirm", confirm_text="Yes", message="REVERT will remove all Lattice Rig output geometry and delete the current Lattice Rig. Do you want to continue?")
+
     def execute(self, context):
         ob = self._lattice(context)
         if ob is None:
@@ -740,6 +752,10 @@ class SURFCORE_OT_lattice_commit(_Pick, bpy.types.Operator):
     bl_idname = "surfcore.lattice_commit"
     bl_label = "Commit Lattice Rig"
     bl_options = {'REGISTER', 'UNDO'}
+
+    def invoke(self, context, event):
+        # (Alias asks first)
+        return context.window_manager.invoke_confirm(self, event, title="Confirm", confirm_text="Yes", message="COMMIT will keep the changed targets, drop their original geometry and delete the current Lattice Rig. Do you want to continue?")
 
     def execute(self, context):
         ob = self._lattice(context)

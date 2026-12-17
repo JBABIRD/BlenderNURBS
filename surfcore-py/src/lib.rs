@@ -573,6 +573,14 @@ fn display_scale(surface: SurfT) -> PyResult<(f64, f64)> {
     Ok((c(u), c(v)))
 }
 
+/// The steps for trim_mesh_prepare / trim_mesh_finish of a trimmed face: more than `steps` where it is a small part of a
+/// large curved surface.
+#[pyfunction]
+fn face_steps(surface: SurfT, domain: (f64, f64, f64, f64), loops: Vec<Vec<[f64; 2]>>, steps: usize, scale: (f64, f64)) -> PyResult<usize> {
+    let loops: Vec<Vec<(f64, f64)>> = loops.into_iter().map(|l| l.into_iter().map(|p| (p[0], p[1])).collect()).collect();
+    Ok(surfcore::trimmesh::face_steps(&to_surface(surface)?, domain, &loops, steps.max(1), scale))
+}
+
 /// Trimmed display, first half: the points and edges for Blender's constrained triangulation (the trim loops in
 /// 0..1, thinned and densified, and the inner lattice points inside them). `domain` = (u0, u1, v0, v1); the loop
 /// points may be tuples or lists.
@@ -1181,6 +1189,7 @@ fn surfcore_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(loops_json, m)?)?;
     m.add_function(wrap_pyfunction!(trim_mesh_finish, m)?)?;
     m.add_function(wrap_pyfunction!(display_scale, m)?)?;
+    m.add_function(wrap_pyfunction!(face_steps, m)?)?;
     m.add_function(wrap_pyfunction!(surface_derivs, m)?)?;
     m.add_function(wrap_pyfunction!(face_contacts, m)?)?;
     m.add_function(wrap_pyfunction!(ellipse_periodic, m)?)?;

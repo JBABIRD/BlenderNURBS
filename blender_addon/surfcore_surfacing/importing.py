@@ -261,6 +261,16 @@ def _densify(lp, h):
     return [tuple(q) for q in out.tolist()]
 
 
+def face_steps(surf, loops, scale, steps=32):
+    """The steps of a trimmed face's display (trimmed_mesh_arrays): they go over the whole surface, so a small face on a
+    large curved surface gets more, else its edge is drawn with chords (1.1 mm off on a strip 32 mm long)."""
+    sc = _core()
+    if min(scale) < 1.0 and max(scale) < 1.0 or not hasattr(sc, "face_steps"):
+        return steps
+    du, dv, ku, kv = surf[0], surf[1], surf[2], surf[3]
+    return sc.face_steps(surf, (ku[du], ku[len(ku) - du - 1], kv[dv], kv[len(kv) - dv - 1]), loops, steps, scale)
+
+
 def trimmed_mesh_arrays(surf, loops, steps=32, scale=(1.0, 1.0)):
     """The trimmed display as numpy arrays: points (n, 3), unit normals (n, 3), triangles (t, 3) int32, uvs (n, 2).
     The steps around Blender's constrained triangulation run in the Rust core (surfcore/src/trimmesh.rs, a port of
@@ -376,7 +386,7 @@ def rebuild_trimmed_display(ob, loops=None, material=None, full=False):
         loops = json.loads(ob[TRIM_KEY])["loops"]
     surf = surface_tuple(ob)
     scale = display_scale(surf, full)
-    pts, nrm, tris, uvs = trimmed_mesh_arrays(surf, loops, scale=scale)
+    pts, nrm, tris, uvs = trimmed_mesh_arrays(surf, loops, face_steps(surf, loops, scale), scale)
     disp = display_child(ob)
     pre = _prepared.pop(ob.as_pointer(), None) if disp is None else None
     me = (pre.data if pre is not None else

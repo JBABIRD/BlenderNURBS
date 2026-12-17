@@ -13,7 +13,7 @@ left button in proportion, middle along the surface, right the thickness.
 Here it is a tool with those as options (the contact place on the destination as Contact U / V, 0 .. 1 of its
 domain), the CVs of the targets moved after they are raised to Minimum Degree and split to Minimum Spans (Alias'
 NURBS Control; its defaults are not known, here 3 and 4), then refitted as Alias does (mapped_surface:
-least squares through conformed points; rational targets: their CVs conformed). Not built: Mesh Output, the manipulators, the
+least squares through conformed points; curves: conform_curve; rational targets: their CVs conformed). Not built: Mesh Output, the manipulators, the
 contact point's turned reference plane, a curve or point as destination, live history. The mapping:
 
     the whole destination is flattened by a least-squares conformal map (free boundary) and scaled to keep its area; the
@@ -429,12 +429,76 @@ def mapped_surface(sc, T, fn):
     return C.reshape(-1, 3)
 
 
-def conform_curve(sc, S, C, *args):
-    return mapped_curve(sc, C, lambda X: conform_points(sc, S, X, *args))
+def conform_curve(sc, S, C, base, contact_uv=(0.5, 0.5), rotate=0.0, scale=1.0, elevate=0.0, flip=False, parallel=1.0, flat=None,
+                  thickness=1.0, on_surface=False):
+    """New CVs of curve C conformed, as Alias 2027.1 (alias_check/CONFORM_RIG_2027.md, Curve targets): the ends stand exactly, the end
+    tangents lie flat (pushed along the surface's normal there into the plane of the contact point), their lengths and the CVs between
+    are the least squares fit to the conformed curve, which a curve of few CVs leaves by some mm. on_surface: points interpolated."""
+    flat = flat or Flat(sc, S)
+
+    def at(X, up=elevate, share=parallel, thick=thickness):
+        return conform_points(sc, S, X, base, contact_uv, rotate, scale, up, flip, share, flat, thick)
+    deg, n = C[0], len(C[2])
+    if on_surface or n < 4 or deg < 2 or _rational(C[3]) or _unclamped(C[1], deg):
+        return mapped_curve(sc, C, at)
+    k = np.asarray(C[1], dtype=float)
+    br = np.unique(k[deg:n + 1])
+    u = np.interp(np.arange(8 * (len(br) - 1) + 1) / 8, np.arange(len(br)), br)
+    near = 0.04 * (br[-1] - br[0])
+    e = [br[0], br[0] + near, br[-1] - near, br[-1]]
+    X = np.array([sc.curve_eval(C, float(t), 0)[0] for t in (*u, *e)], dtype=float)
+    Y, X = at(X[:-4]), X[-4:]
+    foot, high = at(X, 0.0, parallel, 0.0), at(X)
+    size = float(np.linalg.norm(Y[-1] - Y[0])) or 1.0
+    ways = []
+    for i, (a, b) in enumerate(((0, 1), (2, 3))):
+        q = X[[0, 3][i]][None]
+        nl, nc = ((at(q, size, share, 0.0) - at(q, 0.0, share, 0.0))[0] / size for share in (0.0, 1.0))
+        t = foot[b] - foot[a]
+        t -= (t @ nl) * nl
+        if abs(nl @ nc) < 1e-3:
+            return mapped_curve(sc, C, at)
+        d = t - (t @ nc) / (nl @ nc) * nl
+        d *= np.linalg.norm(t - (t @ nc) * nc) / max(np.linalg.norm(d), 1e-300)
+        d += (high[b] - foot[b]) - (high[a] - foot[a])                  # (a curve's own rise stays)
+        ways.append(d / max(np.linalg.norm(d), 1e-300))
+    B = basis_matrix(k, deg, u)
+    R = Y - np.outer(B[:, 0] + B[:, 1], Y[0]) - np.outer(B[:, -1] + B[:, -2], Y[-1])
+    m, free = len(u), n - 4
+    A = np.zeros((3 * m, 2 + 3 * free))
+    for j in range(3):
+        rows = slice(j * m, (j + 1) * m)
+        A[rows, 0], A[rows, 1] = B[:, 1] * ways[0][j], -B[:, -2] * ways[1][j]
+        A[rows, 2 + j::3] = B[:, 2:-2]
+    x = np.linalg.lstsq(A, R.T.ravel(), rcond=None)[0]
+    if min(x[0], x[1]) <= 0.0:
+        return mapped_curve(sc, C, at)
+    return np.vstack([Y[0], Y[0] + x[0] * ways[0], x[2:].reshape(free, 3), Y[-1] - x[1] * ways[1], Y[-1]])
 
 
 def conform_surface(sc, S, T, *args):
     return mapped_surface(sc, T, lambda X: conform_points(sc, S, X, *args))
+
+
+SEEN = 1.0 - 0.0190           # Alias' box round the targets misses the last 1.9 % of every curve (measured 0.0189 .. 0.0196)
+
+
+def contact_base(sc, obs, seen=SEEN):
+    """The default contact point on the targets: the middle of their box's bottom, the box as Alias 2027.1 has it."""
+    from . import is_surface
+    from .curveedit import world
+    from .rigs import _world_points
+    P = []
+    for o in obs:
+        if is_surface(o) or seen >= 1.0:
+            P.append(_world_points(o))
+            continue
+        C = world(o)
+        a, b = C[1][C[0]], C[1][-C[0] - 1]
+        P.append(np.array([sc.curve_eval(C, float(a + (b - a) * t), 0)[0] for t in np.linspace(0.0, seen, 53)], dtype=float))
+    P = np.vstack(P)
+    lo, hi = P.min(axis=0), P.max(axis=0)
+    return np.array([(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, lo[2]])
 
 
 class SURFCORE_OT_conform_rig(bpy.types.Operator):
@@ -473,12 +537,19 @@ class SURFCORE_OT_conform_rig(bpy.types.Operator):
     parallel: FloatProperty(name="Parallel Normals", default=1.0, min=0.0, max=1.0,
                             description="Alias' Conform Control: 0 uses the destination's local normal for the "
                                         "heights, 1 (default) the normal at the contact point everywhere")
+    curves_on_surface: BoolProperty(name="Curves On Surface", default=False,
+                                    description="Curves go through conformed points, so they stay on the surface. Off: as Alias, with end "
+                                                "tangents flat against the contact point's plane (curves of few CVs then leave the surface) and the "
+                                                "default contact point some 1 % of a curve's length beside its middle")
+    keep_originals: BoolProperty(name="Keep Originals", default=True,
+                                 description="The targets stay where they are, copies of them are conformed (as Alias, also after its Commit). "
+                                             "Off: the targets themselves")
 
     def execute(self, context):
         import sys
         from . import is_surface
         from .prompts import _picked_inputs
-        from .rigs import _targets, bbox
+        from .rigs import _targets
         from .surfedit import sworld
         obs = _targets(_picked_inputs(context))
         if len(obs) < 2 or not is_surface(obs[-1]):
@@ -487,9 +558,8 @@ class SURFCORE_OT_conform_rig(bpy.types.Operator):
             return {'CANCELLED'}
         dest, obs = obs[-1], obs[:-1]
         S = sworld(dest)
-        lo, hi = bbox(obs)
-        base = np.array([(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, lo[2]]) + np.array(self.contact_point)
         sc = sys.modules[__package__].sc
+        base = contact_base(sc, obs, 1.0 if self.curves_on_surface else SEEN) + np.array(self.contact_point)
         from .curveedit import replace_curve, world
         from .surfedit import replace_surface
         try:
@@ -497,6 +567,21 @@ class SURFCORE_OT_conform_rig(bpy.types.Operator):
         except (ValueError, np.linalg.LinAlgError) as e:
             self.report({'ERROR'}, f"Conform Rig: {dest.name} cannot be flattened ({e})")
             return {'CANCELLED'}
+        if self.keep_originals:
+            from .arrays import duplicate
+            from .surfedit import _alias_copy_name
+            for o in obs:
+                o.select_set(False)
+            dest.select_set(False)
+            copies = []
+            for o in obs:
+                name = _alias_copy_name(o.name)
+                copies.append(duplicate(o))
+                copies[-1].name = name
+                copies[-1].select_set(True)
+            obs = copies
+            context.view_layer.objects.active = obs[-1]
+            context.view_layer.update()
         for o in obs:
             args = (base, (self.contact_u, self.contact_v), self.rotate, self.scale * self.scale_surface, self.elevate,
                     self.flip, self.parallel, flat, self.scale_thickness / self.scale_surface)
@@ -506,7 +591,7 @@ class SURFCORE_OT_conform_rig(bpy.types.Operator):
                 P = conform_surface(sc, S, T, *args)
             else:
                 T = refine_curve(sc, world(o), self.min_degree_u, self.min_spans_u)
-                P = conform_curve(sc, S, T, *args)
+                P = conform_curve(sc, S, T, *args, self.curves_on_surface)
             P = [tuple(map(float, p)) for p in P]
             if is_surface(o):
                 replace_surface(o, (*T[:6], P, T[7]))

@@ -1828,6 +1828,8 @@ def snapped_move(t, ortho, button, view_x, view_y):
 # Alias 2027.1 (alias_check/SCALE_RATE_2027.md): new scale = present scale + rate x drag / size, the drag as a length at the
 # pivot, the size the diagonal of the object's box without its scale; where the press is plays no part. The rates of one
 # Alias window (they may go with its size in pixels); perspective: one drag, seen from above.
+# Picked CVs: every mouse step multiplies the scale by 1 + rate x step / size, the size that of all the object's CVs as they are
+# at that moment (for a whole object, whose size grows with the scale, that is the sum above).
 SCALE_RATE = {"ORTHO": 1.5588, "PERSP": 1.9291}
 
 
@@ -1851,6 +1853,26 @@ def box_diagonal(ob):
 def scale_added(px, pix, size, ortho):
     """What a drag of px pixels adds to a scale (pix: world length per pixel at the pivot, size: see SCALE_RATE)."""
     return px * pix * SCALE_RATE["ORTHO" if ortho else "PERSP"] / size if size > 1e-9 * pix else px * 0.005
+
+
+class StepScale:
+    """The scale of picked CVs, mouse step by mouse step (Alias, see SCALE_RATE): the factors right / up so far."""
+
+    def __init__(self):
+        self.last, self.f = np.zeros(2), np.ones(2)
+
+    def to(self, d, pix, size, ortho, uniform):
+        """The factors after the mouse has come to d (pixels from the press); size: the CVs' box as they are now."""
+        s, self.last = np.asarray(d, dtype=np.float64) - self.last, np.array(d, dtype=np.float64)
+        for i, v in enumerate((drag_way(s),) * 2 if uniform else s):
+            self.f[i] *= min(10.0, max(0.1, 1.0 + scale_added(v, pix, size, ortho)))       # (one jump of the mouse stays in bounds)
+        return max(1e-6, float(self.f[0])), max(1e-6, float(self.f[1]))
+
+
+def cvs_diagonal(bm, M):
+    """The diagonal of the box of all CVs of a cage in Edit Mode, in its own axes, as a world length (M: its world matrix)."""
+    P = np.array([v.co[:] for v in bm.verts], dtype=np.float64).reshape(-1, 3)
+    return float(np.linalg.norm(np.ptp(P, axis=0))) * float(np.median(np.linalg.norm(np.asarray(M)[:3, :3], axis=0))) if len(P) else 0.0
 
 
 def drag_way(d):
@@ -1976,7 +1998,7 @@ class SURFCORE_OT_mouse(bpy.types.Operator):
         if self.kind in ("SCALE", "SCALE_NP"):
             size = lambda o: box_diagonal(o) * float(np.median(np.abs(_np(o.matrix_world.to_scale()))))
             if self.edit:
-                self.size = max(size(t[0]) for t in self.targets)
+                self.grown = StepScale()
             else:
                 # the object's own scale: the drag adds to it; several objects: one amount, by the largest
                 self.own = [np.where(s > 1e-12, s, 1.0) for s in (np.abs(_np(o.matrix_basis.to_scale())) for o, _M in self.targets)]
@@ -2046,16 +2068,20 @@ class SURFCORE_OT_mouse(bpy.types.Operator):
             A[:3, 3] = p - R @ p
             info = "Rotate %s  %.3f deg" % ("XYZ"[k], np.degrees(ang))
         else:
-            more = lambda v: scale_added(v, self.pix, self.size, self.ortho)
-            f = lambda v: max(1e-6, 1.0 + more(v))
-            if self.kind == "SCALE" and (not self.ortho or self.button == 'LEFTMOUSE'):
+            uniform = self.kind == "SCALE" and (not self.ortho or self.button == 'LEFTMOUSE')
+            if self.edit:                          # picked CVs: step by step, by the size of all CVs as they are now
+                at = self.grown.to(d, self.pix, max(cvs_diagonal(t[1], t[4]) for t in self.targets), self.ortho, uniform)
+                f = lambda v, i=0: at[i]
+            else:
+                f = lambda v, i=0: max(1e-6, 1.0 + scale_added(v, self.pix, self.size, self.ortho))
+            if uniform:
                 self.np_f = (f(drag_way(d)),) * 2
                 S = np.eye(3) * self.np_f[0]
             elif self.ortho:
                 hx = np.outer(self.view_x, self.view_x)
                 hy = np.outer(self.view_y, self.view_y)
                 fx = f(d[0]) if self.button in ('LEFTMOUSE', 'MIDDLEMOUSE') else 1.0
-                fy = f(d[1]) if self.button in ('LEFTMOUSE', 'RIGHTMOUSE') else 1.0
+                fy = f(d[1], 1) if self.button in ('LEFTMOUSE', 'RIGHTMOUSE') else 1.0
                 S = np.eye(3) + (fx - 1.0) * hx + (fy - 1.0) * hy
                 self.np_f = (fx, fy)
             else:
