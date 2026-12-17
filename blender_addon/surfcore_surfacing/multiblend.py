@@ -42,17 +42,26 @@ def basis(knots, p, t):
 
 def _edge_samples(sc, S, e, n):
     from .edges import edge_curve
-    c = edge_curve(S, e)
+    return _curve_samples(sc, edge_curve(S, e), n)
+
+
+def _curve_samples(sc, c, n):
     d, k = c[0], c[1]
     return np.array([sc.curve_eval(c, float(t), 0)[0] for t in np.linspace(k[d], k[-d - 1], n)])
 
 
+def _sides(masters):
+    """The surroundings as multiblend_n.Side: such sides, or (SurfT, edge) (edge None: only the surface matters)."""
+    from .multiblend_n import Side
+    return [Side.of(x) for x in masters]
+
+
 def match_sides(sc, Q, masters):
-    """For each (surface, edge) of the masters the edge of Q lying on it."""
+    """For each of the masters (multiblend_n.Side) the edge of Q lying on it."""
     out = []
     used = set()
-    for Sm, em in masters:
-        mp = _edge_samples(sc, Sm, em, 9)
+    for side in _sides(masters):
+        mp = _curve_samples(sc, side.curve, 9)
         cand = [e for e in EDGES if e not in used]
         best = min(cand, key=lambda e: max(np.min(np.linalg.norm(_edge_samples(sc, Q, e, 33) - p, axis=1)) for p in mp))
         used.add(best)
@@ -99,7 +108,9 @@ def _solve(sc, Q, masters, sides, w_g1=1e2, w_keep=1.0, w_fair=0.1, fade=0.1):
 
     spans = max(len(set(ku)) - 1, len(set(kv)) - 1)
     samples = 12 * spans + 30
-    for (Sm, _em), e in zip(masters, sides):
+    for side, e in zip(_sides(masters), sides):
+        if not side.on:                     # a free curve: only met
+            continue
         along_u = e in ("V0", "V1")
         kn, p = (ku, du) if along_u else (kv, dv)
         if along_u:
@@ -115,7 +126,7 @@ def _solve(sc, Q, masters, sides, w_g1=1e2, w_keep=1.0, w_fair=0.1, fade=0.1):
         for t in np.linspace(kn[p], kn[-p - 1], samples):
             N = basis(kn, p, t)
             pb = sum(N[a] * P0[cp(a, r0)] for a in range(len(N)) if N[a])
-            uu, vv, _d = sc.surface_closest(Sm, tuple(map(float, pb)))
+            Sm, uu, vv = side.foot(sc, pb)
             nrm = np.array(sc.surface_eval(Sm, [(uu, vv)])[1][0])
             tt = (t - kn[p]) / (kn[-p - 1] - kn[p])
             f = min(1.0, min(tt, 1.0 - tt) / fade) if fade > 0 else 1.0
@@ -209,7 +220,9 @@ def _solve_g2(sc, Q, masters, sides, w_g1=1e4, w_g2=1e2, w_keep=1.0, w_fair=0.01
                     row[3 * idx[i, j]:3 * idx[i, j] + 3] += vec
             A.append(row * wgt)
             b.append((rhs - c0) * wgt)
-        for (Sm, _em), e in zip(masters, sides):
+        for side, e in zip(_sides(masters), sides):
+            if not side.on:
+                continue
             kn, p, U, q, (r0, r1, r2), cp = _cross_rows(e, ku, kv, du, dv, nu, nv)
             c1 = q / (U[q + 1] - U[1])
             c2 = q * (q - 1) / (U[q + 1] - U[2])
@@ -220,7 +233,7 @@ def _solve_g2(sc, Q, masters, sides, w_g1=1e4, w_g2=1e2, w_keep=1.0, w_fair=0.01
                 X0 = sum(N[a] * P0[cp(a, r0)] for a in act)
                 X1 = sum(N[a] * Pk[cp(a, r1)] for a in act)
                 Sw = c1 * (X1 - X0)
-                uu, vv, _d = sc.surface_closest(Sm, tuple(map(float, X0)))
+                Sm, uu, vv = side.foot(sc, X0)
                 k, nM = normal_curvature(sc, Sm, (uu, vv), Sw)
                 tt = (t - kn[p]) / (kn[-p - 1] - kn[p])
                 f = min(1.0, min(tt, 1.0 - tt) / fade) if fade > 0 else 1.0
@@ -259,7 +272,10 @@ def side_curvatures(sc, F, masters, sides, n=41, skip=0.1):
     largest curvature found on either side of any edge (a flat master is judged against the others)."""
     du, dv, ku, kv = F[:4]
     pairs = []
-    for (Sm, _em), e in zip(masters, sides):
+    for side, e in zip(_sides(masters), sides):
+        if not side.on:
+            pairs.append([(0.0, 0.0)])
+            continue
         row = []
         for t in np.linspace(skip, 1.0 - skip, n):
             if e in ("V0", "V1"):
@@ -270,7 +286,7 @@ def side_curvatures(sc, F, masters, sides, n=41, skip=0.1):
                 D = sc.surface_derivs(F, uv[0], uv[1], 1)[1][0]
             kS, nS = normal_curvature(sc, F, uv, D)
             p = sc.surface_eval(F, [uv])[0][0]
-            uu, vv, _d = sc.surface_closest(Sm, tuple(p))
+            Sm, uu, vv = side.foot(sc, p)
             kM, nM = normal_curvature(sc, Sm, (uu, vv), D)
             row.append((kS, -kM if float(np.dot(nS, nM)) < 0 else kM))
         pairs.append(row)
@@ -283,7 +299,10 @@ def side_angles(sc, F, masters, sides, n=41, skip=0.03):
     the corners themselves."""
     du, dv, ku, kv = F[0], F[1], F[2], F[3]
     out, corner = [], 0.0
-    for (Sm, _em), e in zip(masters, sides):
+    for side, e in zip(_sides(masters), sides):
+        if not side.on:
+            out.append(0.0)
+            continue
         worst = 0.0
         for t in np.linspace(0.0, 1.0, n):
             if e in ("V0", "V1"):
@@ -291,7 +310,7 @@ def side_angles(sc, F, masters, sides, n=41, skip=0.03):
             else:
                 uv = (ku[du] if e == "U0" else ku[-du - 1], kv[dv] + (kv[-dv - 1] - kv[dv]) * t)
             p, nf = sc.surface_eval(F, [uv])
-            uu, vv, _d = sc.surface_closest(Sm, tuple(p[0]))
+            Sm, uu, vv = side.foot(sc, p[0])
             nm = sc.surface_eval(Sm, [(uu, vv)])[1][0]
             ang = float(np.degrees(np.arccos(min(1.0, abs(float(np.dot(nf[0], nm)))))))
             if skip <= t <= 1.0 - skip:
@@ -306,10 +325,10 @@ G2_TOL = 0.05                   # Edge Continuity G2: curvature difference relat
 
 
 def multi_blend(sc, masters, degree=3, tol_deg=0.1, max_spans=8, continuity="G1"):
-    """masters: four (SurfT, edge). Returns (surface, spans, worst side angle, corner angle, gap, sides,
+    """masters: four sides, (SurfT, edge) or multiblend_n.Side. Returns (surface, spans, worst side angle, corner angle, gap, sides,
     worst curvature difference or None). Edge Continuity G2 solves G1 and G2 together (_solve_g2)."""
-    from .edges import edge_curve
-    curves = [edge_curve(S, e) for S, e in masters]
+    masters = _sides(masters)
+    curves = [x.curve for x in masters]
     Q0, gap = sc.surface_square(curves, min(degree, 3))
     best = None
     for spans in range(1, max_spans + 1):

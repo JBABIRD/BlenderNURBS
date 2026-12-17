@@ -138,6 +138,37 @@ fn arcs2(u: (f64, f64), v: (f64, f64), f: impl Fn(f64, f64, f64, f64) -> Vec3) -
     NurbsSurface::new(2, 2, ku, kv, cu.len(), cv.len(), pts, Some(ww))
 }
 
+/// The part of an analytic surface over its own parameters: plane x, y; cylinder and cone the angle and the height along
+/// the axis; sphere longitude and latitude; torus the angle about the axis and the tube's.
+pub fn patch(a: &Analytic, u: (f64, f64), v: (f64, f64)) -> Result<NurbsSurface, Error> {
+    if !(u.0.is_finite() && u.1.is_finite() && v.0.is_finite() && v.1.is_finite()) {
+        return Err(Error::Invalid("analytic surface with a bad parameter range".into()));
+    }
+    match *a {
+        Analytic::Plane { o, x, y, .. } => {
+            let c = |u: f64, v: f64| o + x * u + y * v;
+            NurbsSurface::bezier(2, 2, vec![c(u.0, v.0), c(u.0, v.1), c(u.1, v.0), c(u.1, v.1)])
+        }
+        Analytic::Cone { o, x, y, z, r, semi } => {
+            let (ku, cs, w) = rational_arc(u.0, u.1);
+            let mut net = Vec::new();
+            let mut ww = Vec::new();
+            for (k, &(c, s)) in cs.iter().enumerate() {
+                for h in [v.0, v.1] {
+                    let rr = r + h * semi.tan();
+                    net.push(o + x * (rr * c) + y * (rr * s) + z * h);
+                    ww.push(w[k]);
+                }
+            }
+            NurbsSurface::new(2, 1, ku, vec![0.0, 0.0, 1.0, 1.0], cs.len(), 2, net, Some(ww))
+        }
+        Analytic::Sphere { o, x, y, z, r } => arcs2(u, v, |ci, si, cj, sj| o + (x * ci + y * si) * (r * cj) + z * (r * sj)),
+        Analytic::Torus { o, x, y, z, major, minor } => {
+            arcs2(u, v, |ci, si, cj, sj| o + (x * ci + y * si) * (major + minor * cj) + z * (minor * sj))
+        }
+    }
+}
+
 /// The surface as a NURBS patch covering the face's loops (model-space points; the outer loop first when the
 /// file says which it is).
 pub fn bounded(a: &Analytic, loops: &[Vec<Vec3>]) -> Result<NurbsSurface, Error> {
@@ -159,9 +190,7 @@ pub fn bounded(a: &Analytic, loops: &[Vec<Vec3>]) -> Result<NurbsSurface, Error>
         Analytic::Plane { o, x, y, .. } => {
             let xs: Vec<f64> = all.iter().map(|p| (*p - o).dot(x)).collect();
             let ys: Vec<f64> = all.iter().map(|p| (*p - o).dot(y)).collect();
-            let ((x0, x1), (y0, y1)) = (span(&xs), span(&ys));
-            let c = |u: f64, v: f64| o + x * u + y * v;
-            NurbsSurface::bezier(2, 2, vec![c(x0, y0), c(x0, y1), c(x1, y0), c(x1, y1)])
+            patch(a, span(&xs), span(&ys))
         }
         Analytic::Cone { o, x, y, z, r, semi } => {
             let angles: Vec<f64> = all.iter().map(|p| ((*p - o).dot(y)).atan2((*p - o).dot(x))).collect();
@@ -177,17 +206,7 @@ pub fn bounded(a: &Analytic, loops: &[Vec<Vec3>]) -> Result<NurbsSurface, Error>
                     h0 = h0.max(apex);
                 }
             }
-            let (ku, cs, w) = rational_arc(t0, t1);
-            let mut net = Vec::new();
-            let mut ww = Vec::new();
-            for (k, &(c, s)) in cs.iter().enumerate() {
-                for h in [h0, h1] {
-                    let rr = r + h * semi.tan();
-                    net.push(o + x * (rr * c) + y * (rr * s) + z * h);
-                    ww.push(w[k]);
-                }
-            }
-            NurbsSurface::new(2, 1, ku, vec![0.0, 0.0, 1.0, 1.0], cs.len(), 2, net, Some(ww))
+            patch(a, (t0, t1), (h0, h1))
         }
         Analytic::Sphere { o, x, y, z, r } => {
             let lon: Vec<f64> = all.iter().map(|p| ((*p - o).dot(y)).atan2((*p - o).dot(x))).collect();
@@ -208,9 +227,9 @@ pub fn bounded(a: &Analytic, loops: &[Vec<Vec3>]) -> Result<NurbsSurface, Error>
             if !(p1 > p0) {
                 return Err(Error::Invalid("sphere face: no latitude range".into()));
             }
-            arcs2((t0, t1), (p0, p1), |ci, si, cj, sj| o + (x * ci + y * si) * (r * cj) + z * (r * sj))
+            patch(a, (t0, t1), (p0, p1))
         }
-        Analytic::Torus { o, x, y, z, major, minor } => {
+        Analytic::Torus { o, x, y, z, major, .. } => {
             let th: Vec<f64> = all.iter().map(|p| ((*p - o).dot(y)).atan2((*p - o).dot(x))).collect();
             let ph: Vec<f64> = all
                 .iter()
@@ -222,7 +241,7 @@ pub fn bounded(a: &Analytic, loops: &[Vec<Vec3>]) -> Result<NurbsSurface, Error>
                 .collect();
             let (t0, t1) = widen(angle_range(&th));
             let (p0, p1) = widen(angle_range(&ph));
-            arcs2((t0, t1), (p0, p1), |ci, si, cj, sj| o + (x * ci + y * si) * (major + minor * cj) + z * (minor * sj))
+            patch(a, (t0, t1), (p0, p1))
         }
     }
 }
@@ -320,7 +339,7 @@ fn seam_loops_u(s: &NurbsSurface, loops: Vec<Vec<(f64, f64)>>, dir: usize) -> Ve
             } else {
                 let mut parts = 0;
                 // (slivers just past the seam, from points a hair across it, are dropped)
-                let least = (1e-9 * w * (v1 - v0).abs()).max(1e-6 * poly_area(&un).abs());
+                let least = (1e-9 * w * (v1 - v0).abs()).max(1e-5 * poly_area(&un).abs());
                 for k in k0..=k1 {
                     let a = u0 + k as f64 * w;
                     let part = clip_band(&un, a, a + w);

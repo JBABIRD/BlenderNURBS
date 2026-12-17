@@ -1739,19 +1739,28 @@ def _compute(spec):
             notes.insert(0, f"corner gap {gap:.3g}")
         return s, "; ".join(notes)
     if tool == "MULTIBLEND3":
-        from .multiblend_n import patches_of
-        patches, _star = patches_of(sc, list(zip(surfs, spec["edges"])), split=spec.get("split", "PARAMETER"),
+        from .multiblend_n import patches_of, sides_of
+        sides = (sides_of(sc, spec["items"], curves, surfs, spec.get("chain")) if "items" in spec
+                 else list(zip(surfs, spec["edges"])))
+        patches, _star = patches_of(sc, sides, split=spec.get("split", "PARAMETER"), tol=spec.get("gap"),
                                     star_height=spec.get("star_height", 0.0),
                                     star_shift=tuple(spec.get("star_shift", (0.0, 0.0))),
                                     star_view=spec.get("star_view"), split_at=spec.get("split_at"),
                                     seam_g2=bool(spec.get("seam_g2")), edge_g2=bool(spec.get("edge_g2")),
                                     inner_g2=bool(spec.get("inner_g2")), shape_factor=spec.get("shape", 1.0),
                                     cross_variation=bool(spec.get("cross_variation")))
+        if spec["piece"] >= len(patches):
+            raise ValueError("the hole has fewer sides now")
         return patches[spec["piece"]], ""
     if tool == "MULTIBLEND":
         from .multiblend import multi_blend
+        from .multiblend_n import sides_of
+        sides = (sides_of(sc, spec["items"], curves, surfs, spec.get("chain")) if "items" in spec
+                 else list(zip(surfs, spec["edges"])))
+        if len(sides) != 4:
+            raise ValueError(f"Single Surface needs four sides (here {len(sides)})")
         R, spans, worst, corner, gap, _sides, curv = multi_blend(
-            sc, list(zip(surfs, spec["edges"])), spec.get("degree", 3), spec.get("tol", 0.1),
+            sc, sides, spec.get("degree", 3), spec.get("tol", 0.1),
             spec.get("max_spans", 8), spec.get("continuity", "G1"))
         note = f"{len(set(R[2])) - 1} x {len(set(R[3])) - 1} spans, tangent within {worst:.3g} deg"
         if curv is not None:
@@ -3443,10 +3452,20 @@ def make_or_update(ob, spec, name, collections):
     return ob
 
 
-def record_retrim(fillet_ob, inputs):
-    """Remember the inputs' trim loops from before the fillet trims them (for history updates)."""
+def retrim_stamp():
+    """The next number in the order in which fillets, corners ... trimmed their inputs (spec key "retrim_at")."""
+    last = 0
+    for o in bpy.data.objects:
+        if BUILD_KEY in o and '"retrim_at"' in o[BUILD_KEY]:
+            last = max(last, json.loads(o[BUILD_KEY]).get("retrim_at") or 0)
+    return last + 1
+
+
+def record_retrim(fillet_ob, inputs, at=None):
+    """Remember the inputs' trim loops from before the fillet trims them (for history updates), and when that was."""
     from .importing import TRIM_KEY
     spec = json.loads(fillet_ob[BUILD_KEY])
+    spec["retrim_at"] = at or retrim_stamp()
     spec["retrim"] = {o.name: (json.loads(o[TRIM_KEY])["loops"] if TRIM_KEY in o else None) for o in inputs}
     fillet_ob[BUILD_KEY] = json.dumps(spec)
 
@@ -3530,41 +3549,137 @@ def mesh_inputs_used(names):
     return used
 
 
-def update_builds_using(name, force=False):
-    from . import REPORT_KEY
-    from .curves import is_sc_curve
+_running = None                 # the history being rebuilt: {"plan": names, "cuts": {surface: [(order, loops)]}}
+
+
+def update_builds_using(names, force=False):
+    """Rebuild what was built from the object(s) `names`, and what was built from that in turn, each once and after its
+    inputs (history_plan). Surfaces trimmed by several fillets or corners are cut again by the later ones too. Returns the
+    names of what was built."""
+    global _running
     from .history import defer
     from .surfedit import follow_cos
+    names = [names] if isinstance(names, str) else list(dict.fromkeys(names))
+    if _running is not None:                      # a rebuilt object reports its change: its builds are still to come
+        names = [n for n in names if n not in _running["plan"]]
+        if not names:
+            return []
+    for n in names:
+        _quietly("curves on surface", n, follow_cos)  # a surface's curves on surface move with it (not history: always)
+    if not force:                                 # Suspend Rebuilds: remembered until Resume Rebuilds
+        names = [n for n in names if not defer(n)]
+    if not names:
+        return []
+    plan = history_plan(names)
+    outer, _running = _running, {"plan": set(plan) | (_running["plan"] if _running else set()),
+                                 "cuts": _running["cuts"] if _running else {}}
     try:
-        follow_cos(name)                          # a surface's curves on surface move with it (not history: always)
+        for n in plan:
+            o = bpy.data.objects.get(n)
+            if o is not None and BUILD_KEY in o:
+                _rebuild(o)
+                _quietly("curves on surface", n, follow_cos)
+    finally:
+        _running = outer
+    from .stitchseam import update_history
+    from .trimtool import update_trim_history
+    for n in names + plan:
+        _quietly("trim history", n, update_trim_history)      # Trim Surface with Create History
+        _quietly("stitch and seam history", n, update_history)
+    return plan
+
+
+def _quietly(what, name, fn):
+    try:
+        fn(name)
     except (ValueError, KeyError) as e:
-        print(f"surfcore: curves on surface of {name!r}: {e!r}")
-    if not force and defer(name):                 # Suspend Rebuilds: remembered until Resume Rebuilds
-        return
-    for o in builds_using(name):
+        print(f"surfcore: {what} of {name!r}: {e!r}")
+
+
+def _rebuild(o):
+    """One object built again from its history; why it could not goes into its report."""
+    from . import REPORT_KEY
+    from .curves import is_sc_curve
+    from .importing import TRIM_KEY
+    try:
+        spec = json.loads(o[BUILD_KEY])
+        if spec.get("tool") == "ARRAYCOPY":       # a copy made by Array / Path Array / Surface Array (arrays.py)
+            from .arrays import update_copy
+            update_copy(o, spec)
+            return
+        if is_sc_curve(o):                        # a curve made by a curve tool (Combine Curves)
+            from .curveedit import update_curve_build
+            update_curve_build(o, spec)
+            return
+        at, cuts = spec.get("retrim_at"), _running["cuts"]
+        if at is not None:                        # the surfaces it trims as the earlier cuts of this run left them
+            for t in spec.get("retrim") or {}:
+                before = [c for c in cuts.get(t, ()) if c[0] < at]
+                if before:
+                    spec["retrim"][t] = max(before, key=lambda c: c[0])[1]
+        make_or_update(o, spec, o.name, o.users_collection)
+        if at is not None:
+            for t in spec.get("retrim") or {}:
+                T = bpy.data.objects.get(t)
+                if T is not None:
+                    cuts.setdefault(t, []).append((at, json.loads(T[TRIM_KEY])["loops"] if TRIM_KEY in T else None))
+    except ValueError as e:
+        o[REPORT_KEY] = f"History: {e}"
+    except Exception as e:                        # one bad object must not stop the others
+        o[REPORT_KEY] = f"History: {e}"
+        print(f"surfcore: history of {o.name!r} failed: {e!r}")
+
+
+def history_plan(names):
+    """The names of everything to build again when the objects `names` have changed, inputs before what is built from
+    them. A fillet or corner that trims a surface begins with that surface's trims from before it, so the ones that trimmed
+    the same surface later (retrim_at) are built again as well, in the order they were made."""
+    from .surfedit import COS_KEY
+    uses, specs, cos = {}, {}, {}
+    for o in bpy.data.objects:
         try:
-            spec = json.loads(o[BUILD_KEY])
-            if spec.get("tool") == "ARRAYCOPY":   # a copy made by Array / Path Array / Surface Array (arrays.py)
-                from .arrays import update_copy
-                update_copy(o, spec)
+            if COS_KEY in o:
+                cos[o.name] = json.loads(o[COS_KEY]).get("surface")
+            if BUILD_KEY not in o:
                 continue
-            if is_sc_curve(o):                    # a curve made by a curve tool (Combine Curves)
-                from .curveedit import update_curve_build
-                update_curve_build(o, json.loads(o[BUILD_KEY]))
-                continue
-            make_or_update(o, json.loads(o[BUILD_KEY]), o.name, o.users_collection)
-        except ValueError as e:
-            o[REPORT_KEY] = f"History: {e}"
-    try:                                          # Trim Surface with Create History
-        from .trimtool import update_trim_history
-        update_trim_history(name)
-    except (ValueError, KeyError) as e:
-        print(f"surfcore: trim history of {name!r}: {e!r}")
-    try:                                          # Stitch And Seam with Create History
-        from .stitchseam import update_history
-        update_history(name)
-    except (ValueError, KeyError) as e:
-        print(f"surfcore: stitch and seam history of {name!r}: {e!r}")
+            sp = json.loads(o[BUILD_KEY])
+        except (ValueError, AttributeError):
+            continue
+        specs[o.name] = sp
+        uses[o.name] = {*sp.get("curves", []), *sp.get("surfaces", [])} | ({sp["bound"]} if sp.get("bound") else set())
+        if sp.get("auto_update", True):           # Mesh Collar (Auto Update) / Fit Scan: they follow their meshes
+            uses[o.name] |= set(sp.get("meshes", []))
+    users, cutters = {}, {}
+    for n, u in uses.items():
+        u |= {cos[c] for c in u if cos.get(c)}    # a curve on surface goes with its surface
+        u.discard(n)
+        for x in u:
+            users.setdefault(x, []).append(n)
+        if specs[n].get("retrim_at") is not None:
+            for t in specs[n].get("retrim") or {}:
+                cutters.setdefault(t, []).append((specs[n]["retrim_at"], n))
+    after = {n: set() for n in uses}              # n: what must be built before it
+    for c in cutters.values():
+        for at, n in c:
+            after[n] |= {m for at2, m in c if at2 < at}
+    plan, todo = set(), list(names)
+    while todo:
+        x = todo.pop()
+        more = list(users.get(x, ()))
+        if x in plan:
+            at = specs[x].get("retrim_at")
+            more += [m for t in specs[x].get("retrim") or {} if at is not None for at2, m in cutters.get(t, ()) if at2 > at]
+        for m in more:
+            if m not in plan and m not in names:
+                plan.add(m)
+                todo.append(m)
+    out, rank = [], {n: i for i, n in enumerate(specs)}
+    left = sorted(plan, key=lambda n: (specs[n].get("retrim_at") or 0, rank[n]))
+    while left:
+        ready = next((n for n in left if not ((uses[n] | after[n]) & set(left) - {n})), left[0])     # (a ring: as it comes)
+        out.append(ready)
+        left.remove(ready)
+    return out
 
 
 # --------------------------------------------------------------------------- operators
@@ -4090,6 +4205,12 @@ class SURFCORE_OT_multi_blend(_CurveTool, bpy.types.Operator):
     star_height: FloatProperty(name="Star Height", default=0.0, unit='LENGTH',
                                description="Star Point Normal: how far the star point moves along its normal "
                                            "(toward the side the surrounding surfaces face; Alias drags it)")
+    chain_select: bpy.props.BoolProperty(
+        name="Chain Select", default=True,
+        description="Edges that run on into each other (tangent) are one side of the hole (Alias' pref "
+                    "mo_multiblend_chain_select: on)")
+    create_history: bpy.props.BoolProperty(
+        name="Create History", default=True, description="The surfaces follow the ones around the hole (Alias: on)")
     sc_sides: IntProperty(default=4, options={'HIDDEN', 'SKIP_SAVE'})
 
     def draw(self, context):
@@ -4121,68 +4242,97 @@ class SURFCORE_OT_multi_blend(_CurveTool, bpy.types.Operator):
             elif self.star_point in ("PLANAR", "VIEW"):
                 col.prop(self, "star_shift_a")
                 col.prop(self, "star_shift_b")
+            col.prop(self, "chain_select")
+        col.prop(self, "create_history")
 
     def execute(self, context):
+        from . import sc
         from .edges import picked
+        from .multiblend_n import corner_gap, sides_of
+        from .surfedit import COS_KEY
+        from .units import mm_per_unit
         edges = [e for e in picked(context.scene) if e[0] in bpy.data.objects]
-        if len(edges) == 4:
+        crvs = _input_curves(context)                        # (curves on surface: the hole may be a trimmed one)
+        if len(edges) + len(crvs) >= 3:
             obs = [bpy.data.objects[n] for n, _e in edges]
             eds = [e for _n, e in edges]
-        elif len(edges) >= 3:
-            obs = [bpy.data.objects[n] for n, _e in edges]
-            eds = [e for _n, e in edges]
+        elif edges or crvs:
+            self.report({'INFO'}, f"Multi Blend: {len(edges) + len(crvs)} edge(s) picked; the hole needs 3 or more")
+            return {'CANCELLED'}
         else:
             obs = _input_surfaces(context)
             if len(obs) < 3:
                 self.report({'INFO'}, "Multi Blend: pick the surfaces around the hole (3 or more), or their edges")
                 return {'CANCELLED'}
             eds = _hole_edges(obs)
-        self.sc_sides = len(obs)
-        if len(obs) != 4 or not self.single_surface:
-            return self._three_sided(context, obs, eds)
-        return self.run(context, lambda g: {"tool": "MULTIBLEND", "curves": [], "surfaces": [o.name for o in g],
-                                            "edges": eds, "degree": self.degree, "tol": self.tol,
-                                            "max_spans": self.max_spans,
-                                            **({"continuity": "G2"} if self.edge_continuity == "G2" else {})},
-                        "multiblend", [obs])
+        surfs, items = list(obs), [["E", i, e] for i, e in enumerate(eds)]
+        for i, c in enumerate(crvs):
+            on = bpy.data.objects.get(json.loads(c[COS_KEY]).get("surface", "")) if COS_KEY in c else None
+            if on is not None and on not in surfs:
+                surfs.append(on)
+            items.append(["C", i, surfs.index(on) if on is not None else -1])
+        try:
+            sides = sides_of(sc, items, [curve_world(c) for c in crvs], [surface_world(o.name) for o in surfs],
+                             self.chain_select)
+            gap, short = corner_gap(sides)
+            if gap > 0.1 * short:
+                raise ValueError(f"the edges do not go round a hole (a gap of {gap * mm_per_unit():.4g} mm between two "
+                                 f"of them)")
+        except ValueError as e:
+            self.report({'WARNING'}, f"Multi Blend: {e}")
+            return {'CANCELLED'}
+        self.sc_sides = len(sides)
+        base = {"curves": [o.name for o in crvs], "surfaces": [o.name for o in surfs], "items": items,
+                "chain": self.chain_select}
+        if self.sc_sides != 4 or not self.single_surface:
+            return self._patches(context, surfs, crvs, sides, base, gap)
+        r = self.run(context, lambda g: {"tool": "MULTIBLEND", **base, "degree": self.degree, "tol": self.tol,
+                                         "max_spans": self.max_spans,
+                                         **({"continuity": "G2"} if self.edge_continuity == "G2" else {})},
+                     "multiblend", [surfs or crvs])
+        if not self.create_history and 'FINISHED' in r:
+            del context.view_layer.objects.active[BUILD_KEY]
+        return r
 
 
-def _multi_blend_three(self, context, obs, eds):
-    """Holes with 3 or 5+ sides: one patch per corner around a star point (multiblend_n)."""
+def _multi_blend_patches(self, context, surfs, crvs, sides, base, gap):
+    """Patches around a star point, one per corner of the hole (multiblend_n). sides: multiblend_n.sides_of(base)."""
     from . import create_cage, rebuild_display, remember_selection, sc
-    from .multiblend_n import patches_of
+    from .multiblend_n import border_gap, patches_of
+    from .units import mm_per_unit
     h = self.star_height if self.star_point == "NORMAL" else 0.0
     sh = [self.star_shift_a, self.star_shift_b] if self.star_point in ("PLANAR", "VIEW") else [0.0, 0.0]
-    at = [float(x) for x in self.split_at[:len(obs)]] if self.split_type == "USER" else None
+    at = [float(x) for x in self.split_at[:len(sides)]] if self.split_type == "USER" else None
     vd = None
     if self.star_point == "VIEW":
         from .curveedit import view_axis
         vd = [float(x) for x in view_axis(self, context)]
+    mm = mm_per_unit()
     try:
         sg, eg = self.seam_continuity == "G2", self.edge_continuity == "G2"
         ig = self.inner_curvature and not sg
         cv = self.cross_variation and sg
-        patches, _star = patches_of(sc, [(surface_world(o.name), e) for o, e in zip(obs, eds)],
-                                    split=self.split_type, star_height=h, star_shift=tuple(sh), star_view=vd,
+        patches, _star = patches_of(sc, sides, split=self.split_type, star_height=h, star_shift=tuple(sh), star_view=vd,
                                     split_at=at, seam_g2=sg, edge_g2=eg, inner_g2=ig, shape_factor=self.shape_factor,
-                                    cross_variation=cv)
+                                    cross_variation=cv, tol=0.1 / mm)          # mo_multiblend_tolG0: 0.1 mm
+        off = border_gap(sc, sides, patches)
     except (ValueError, np.linalg.LinAlgError) as e:
         self.report({'WARNING'}, f"Multi Blend: {e}")
         return {'CANCELLED'}
     made = []
     for k, P in enumerate(patches):
-        ob = create_cage(f"multiblend {k}", P, list(obs[0].users_collection))
+        ob = create_cage(f"multiblend {k}", P, list((surfs or crvs)[0].users_collection))
         rebuild_display(ob)
-        # history: each patch follows the three surfaces
-        ob[BUILD_KEY] = json.dumps({"tool": "MULTIBLEND3", "curves": [], "surfaces": [o.name for o in obs],
-                                    "edges": list(eds), "piece": k, "split": self.split_type, "star_height": h,
-                                    **({"star_shift": sh} if any(sh) else {}),
-                                    **({"star_view": vd} if vd is not None and any(sh) else {}),
-                                    **({"split_at": at} if at is not None else {}),
-                                    **({"seam_g2": True} if sg else {}), **({"edge_g2": True} if eg else {}),
-                                    **({"inner_g2": True} if ig else {}),
-                                    **({"cross_variation": True} if cv else {}),
-                                    **({"shape": self.shape_factor} if self.shape_factor != 1.0 else {})})
+        if self.create_history:                              # each patch follows the surfaces and curves
+            ob[BUILD_KEY] = json.dumps({"tool": "MULTIBLEND3", **base, "gap": 0.1 / mm,
+                                        "piece": k, "split": self.split_type, "star_height": h,
+                                        **({"star_shift": sh} if any(sh) else {}),
+                                        **({"star_view": vd} if vd is not None and any(sh) else {}),
+                                        **({"split_at": at} if at is not None else {}),
+                                        **({"seam_g2": True} if sg else {}), **({"edge_g2": True} if eg else {}),
+                                        **({"inner_g2": True} if ig else {}),
+                                        **({"cross_variation": True} if cv else {}),
+                                        **({"shape": self.shape_factor} if self.shape_factor != 1.0 else {})})
         made.append(ob)
     for o in context.selected_objects:
         o.select_set(False)
@@ -4190,11 +4340,17 @@ def _multi_blend_three(self, context, obs, eds):
         o.select_set(True)
     context.view_layer.objects.active = made[0]
     remember_selection(context.view_layer)
-    self.report({'INFO'}, f"Multi Blend: {len(made)} surfaces around a star point (degree {patches[0][0]}, as Alias)")
+    msg = f"Multi Blend: {len(made)} surfaces around a star point (degree {patches[0][0]})"
+    bad = []
+    if off * mm > 0.1:
+        bad.append(f"their borders leave the edges by up to {off * mm:.3g} mm")
+    if gap * mm > 0.1:
+        bad.append(f"the edges do not meet at a corner ({gap * mm:.3g} mm)")
+    self.report({'WARNING'} if bad else {'INFO'}, "; ".join([msg] + bad))
     return {'FINISHED'}
 
 
-SURFCORE_OT_multi_blend._three_sided = _multi_blend_three
+SURFCORE_OT_multi_blend._patches = _multi_blend_patches
 
 
 def _hole_edges(obs):
@@ -5315,7 +5471,7 @@ _sets_cache = {"key": None, "res": None}
 
 def _fillet_sets_cached(sc, spec, surfs):
     """The pieces share one computation (creation and history update every piece one after another)."""
-    base = {k: v for k, v in spec.items() if k not in {"piece", "retrim", "retrim_sides"}}
+    base = {k: v for k, v in spec.items() if k not in {"piece", "retrim", "retrim_sides", "retrim_at"}}
     key = json.dumps(base, sort_keys=True) + repr(surfs) + json.dumps(set_input_loops(spec))
     if _sets_cache["key"] != key:
         _sets_cache["res"] = fillet_sets_call(sc, spec, surfs)
@@ -5375,11 +5531,11 @@ def make_fillet_sets(self, context, A, B, opts, flip_a, flip_b, trim):
     if trim:
         from .surfedit import trim_with_uv
         by_name = {o.name: o for o in A + B}
-        cuts = {}                              # input -> (contact, a point of a fillet touching it)
+        cuts, at = {}, retrim_stamp()          # input -> (contact, a point of a fillet touching it)
         for o in made:
             k = json.loads(o[BUILD_KEY])["piece"]
             touched = set_contacts(spec, res, k)
-            record_retrim(o, A + B)                # all inputs: the set is computed from all of them
+            record_retrim(o, A + B, at)            # all inputs: the set is computed from all of them
             F = surface_world(o.name)
             mid = sc.surface_eval(F, [(0.5 * (F[2][0] + F[2][-1]), 0.5 * (F[3][0] + F[3][-1]))])[0][0]
             for n, uv in touched.items():

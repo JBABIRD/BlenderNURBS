@@ -97,3 +97,9 @@ degrees from 17, the same curved surroundings). Seam Continuity G2:
 Surfcore: star point exact, the seams within 0.06 mm, the patches' insides its own solution: largest / mean distance to
 Alias' patches without Cross Variation 0.11 / 0.017 mm (three sides) and 0.14 / 0.022 (five; 0.31 / 0.062 before the seam rule), with
 it 1.74 / 0.32 and 0.84 / 0.11 mm on parts about 500 mm wide. Leaving the option out would be 4.1 and 6.4 mm off at the star point.
+
+## Surfcore's own rules where Alias is not measured (2026-12-16, night)
+- Chain Select (Alias' pref mo_multiblend_chain_select 1): edges that meet within 1 degree are one side, joined into one curve (each piece over its length); not when fewer than
+  three corners would be left. The side's frame is taken from the nearest of its surfaces.
+- A curve on surface as a side: tangent to that surface; a free curve: only met, the star point's height taken from the curves.
+- A side one Bezier of Alias' degree cannot follow within 0.1 mm (mo_multiblend_tolG0): the degree goes up, at most to 9; the gap left is reported.

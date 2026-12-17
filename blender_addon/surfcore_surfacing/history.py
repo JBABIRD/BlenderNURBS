@@ -50,10 +50,9 @@ def resume(scene=None):
     names = pending(scene)
     if PENDING_KEY in scene:
         del scene[PENDING_KEY]
-    for n in names:
-        if bpy.data.objects.get(n) is not None:
-            update_builds_using(n, force=True)
-    pkg.update_blends_from([n for n in names if bpy.data.objects.get(n) is not None])
+    there = [n for n in names if bpy.data.objects.get(n) is not None]
+    built = update_builds_using(there, force=True)
+    pkg.follow(there, [], pkg.names_in_use(), built)
     return len(names)
 
 

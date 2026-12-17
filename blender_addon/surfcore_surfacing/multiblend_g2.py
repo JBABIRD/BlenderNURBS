@@ -147,7 +147,7 @@ def _jacobian(fun, D):
 
 def refine(sc, patches, masters, borders, seam_g2=True, edge_g2=False, rounds=25, star=None, samples=25,
            deg=DEG, w_fair=W_FAIR, w_lay=W_LAY, info=None, ends=None, seams=None):
-    """patches: the G1 patches' CVs (each 5 x 5 x 3, multiblend_n's layout); masters: the surrounding surfaces in loop
+    """patches: the G1 patches' CVs (each 5 x 5 x 3, multiblend_n's layout); masters: the sides (multiblend_n.Side) in loop
     order; borders(deg): per side its first and second part's CVs in that degree. star: hold the star point there.
     ends: (the seams' tangents at the star point, where they leave the sides), kept nearly. seams: the seams' CVs from
     the sides to the star point, kept (the start patches' inside moves along with them).
@@ -216,8 +216,10 @@ def refine(sc, patches, masters, borders, seam_g2=True, edge_g2=False, rounds=25
         # its two border curves, and the surroundings' normals are turned toward it, less and less away from the corner
         corner = np.cross(Ps[i][1, 0] - Ps[i][0, 0], Ps[i][0, 1] - Ps[i][0, 0])
         corner /= np.linalg.norm(corner) or 1.0
-        for side, S in ((along_u, masters[i]), (along_v, masters[(i - 1) % n])):
-            u, v, _d = sc.surface_closest(S, tuple(map(float, Ps[i][0, 0] * size + o)))
+        for side, around in ((along_u, masters[i]), (along_v, masters[(i - 1) % n])):
+            if not around.on:                                               # a free curve: only met
+                continue
+            S, u, v = around.foot(sc, Ps[i][0, 0] * size + o)
             m = np.array(sc.surface_eval(S, [(u, v)])[1][0], dtype=np.float64)
             turn = (corner if float(corner @ m) >= 0 else -corner) - m
             if float(np.linalg.norm(turn)) > 0.2:                           # (a real edge there: left alone)
@@ -225,7 +227,7 @@ def refine(sc, patches, masters, borders, seam_g2=True, edge_g2=False, rounds=25
             for t in ts:
                 W = _ders(deg, t, 0.0) if side is along_u else _ders(deg, 0.0, t)
                 at = lambda q: np.tensordot(W[q], Ps[i], axes=([0, 1], [0, 1]))
-                u, v, _d = sc.surface_closest(S, tuple(map(float, at((0, 0)) * size + o)))
+                S, u, v = around.foot(sc, at((0, 0)) * size + o)
                 m = np.array(sc.surface_eval(S, [(u, v)])[1][0], dtype=np.float64)
                 m = m + (1.0 - t) ** CORNER_FADE * turn
                 m /= np.linalg.norm(m)
@@ -235,8 +237,8 @@ def refine(sc, patches, masters, borders, seam_g2=True, edge_g2=False, rounds=25
                 nr.append(m)
                 kr.append(k)
                 fr.append(min(1.0, min(t, 1.0 - t) / CORNER_WIDTH))
-    Lr, Cr = functional(rows)
-    nr, kr, fr = np.array(nr), np.array(kr), np.array(fr)
+    Lr, Cr = functional(rows) if rows else (np.zeros((0, 5, count)), np.zeros((0, 5, 3)))
+    nr, kr, fr, rows_r = np.array(nr), np.array(kr), np.array(fr), len(nr)
     rows = []
     for i in range(n):                                  # third differences: no pull toward flat
         for a in range(N):
@@ -249,8 +251,9 @@ def refine(sc, patches, masters, borders, seam_g2=True, edge_g2=False, rounds=25
                         rows.append([(i, w_fair * W)])
     Lf, Cf = functional(rows)
     Lf, Cf = Lf[:, 0], Cf[:, 0]
-    parts = [(Ls, Cs, lambda D: _seam_residuals(D, seam_g2)),
-             (Lr, Cr, lambda D: _rim_residuals(D, nr, kr, fr, edge_g2))]
+    parts = [(Ls, Cs, lambda D: _seam_residuals(D, seam_g2))]
+    if rows_r:
+        parts.append((Lr, Cr, lambda D: _rim_residuals(D, nr, kr, fr, edge_g2)))
     flat = Lf.T @ Lf
     # the CVs stay near the start's layout along the surface (across the start's normals): that leaves the shape free
     # and keeps the patches from folding over where the conditions alone would allow it

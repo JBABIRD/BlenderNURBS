@@ -460,6 +460,11 @@ fixed plane, see above).
 
 Test objects deleted; Offset Plane set back to Auto; Pick > Object active.
 
+**Auto found (2026-12-16, offline).** The normal is that of the best plane (least squares, through the centroid) of the
+curve's own points at the Greville abscissae: 0.0002 degrees from the measured one, the rounding of its five decimals. (Next
+best of some 2000 candidates: 0.27 degrees, three arbitrary points; uniform samples 0.5 to 6 degrees, CVs 48.) Built: both
+ends within 1e-4 mm of Alias' and 14 spans as Alias. One curve only.
+
 ## Min. Span Length (Alias 2027.1, 2026-12-12; UI, results over the MCP)
 
 Planar curve `opl`: cubic, real knots 0 1 2 3, CVs (60,-30) (80,-10) (105,-60) (130,0) (150,-40) (160,-20) mm, z = 0;

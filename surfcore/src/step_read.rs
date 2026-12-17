@@ -7,8 +7,10 @@
 
 use std::collections::HashMap;
 
+mod more;
+
 use crate::curve::NurbsCurve;
-use crate::iges_read::{IgesModel, ImportedCurve, ImportedFace};
+use crate::iges_read::{IgesModel, ImportedCurve, ImportedFace, ImportedPoint};
 use crate::surface::NurbsSurface;
 use crate::vec3::Vec3;
 use crate::Error;
@@ -150,7 +152,7 @@ impl<'a> Parser<'a> {
                     t.push(self.s[self.i]);
                     self.i += 1;
                 }
-                Val::Str(String::from_utf8_lossy(&t).into_owned())
+                Val::Str(more::decode(&String::from_utf8_lossy(&t)))
             }
             b'.' => {
                 self.i += 1;
@@ -196,10 +198,17 @@ impl<'a> Parser<'a> {
 }
 
 fn parse(text: &str) -> Result<HashMap<usize, Record>, Error> {
-    // strip comments
+    // strip comments (not inside strings)
     let mut clean = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(k) = rest.find("/*") {
+        // an odd number of quotes since the last cut: the sign is part of a string
+        if rest[..k].bytes().filter(|&c| c == b'\'').count() % 2 == 1 {
+            let e = rest[k..].find('\'').map_or(rest.len(), |e| k + e + 1);
+            clean.push_str(&rest[..e]);
+            rest = &rest[e..];
+            continue;
+        }
         clean.push_str(&rest[..k]);
         rest = match rest[k..].find("*/") {
             Some(e) => &rest[k + e + 2..],
@@ -207,8 +216,9 @@ fn parse(text: &str) -> Result<HashMap<usize, Record>, Error> {
         };
     }
     clean.push_str(rest);
-    let data = match clean.find("DATA;") {
-        Some(k) => &clean[k + 5..],
+    // (AP242 files may hold several data sections, each `DATA;` or `DATA(...);`)
+    let data = match clean.find("DATA;").into_iter().chain(clean.find("DATA(")).min() {
+        Some(k) => &clean[k + 4..],
         None => &clean[..],
     };
     let mut map = HashMap::new();
@@ -217,7 +227,7 @@ fn parse(text: &str) -> Result<HashMap<usize, Record>, Error> {
     loop {
         // find next '#'
         while p.i < b.len() && b[p.i] != b'#' {
-            if b[p.i..].starts_with(b"ENDSEC") {
+            if b[p.i..].starts_with(b"END-ISO") {
                 return Ok(map);
             }
             p.i += 1;
@@ -267,6 +277,9 @@ fn parse(text: &str) -> Result<HashMap<usize, Record>, Error> {
 
 struct Model {
     rec: HashMap<usize, Record>,
+    /// the file's main units, and how far an edge's points may cut a corner (model units)
+    units: more::Units,
+    chord: f64,
 }
 
 impl Model {
@@ -349,41 +362,43 @@ impl Model {
 
     fn bspline_curve(&self, id: usize) -> Result<NurbsCurve, Error> {
         let r = self.get(id).ok_or_else(|| Error::Invalid(format!("#{id} missing")))?;
-        let (deg, pts, mults, ks, w) = if r.len() == 1 {
-            let a = &r[0].1;
-            (Self::degree(at(a, 1))?, at(a, 2).list().to_vec(), at(a, 6).list().to_vec(), at(a, 7).list().to_vec(), None)
+        // (the complex form's parts leave out the name)
+        let (b, k, w, o) = if r.len() == 1 {
+            let a = r[0].1.as_slice();
+            (a, (r[0].0 == "B_SPLINE_CURVE_WITH_KNOTS").then(|| a.get(6..8)).flatten(), None, 1)
         } else {
             let b = self.part(id, "B_SPLINE_CURVE").ok_or_else(|| Error::Invalid("bad complex curve".into()))?;
-            let k = self.part(id, "B_SPLINE_CURVE_WITH_KNOTS").ok_or_else(|| Error::Invalid("curve without knots".into()))?;
             let w = self.part(id, "RATIONAL_B_SPLINE_CURVE").map(|a| at(a, 0).list().iter().map(|v| v.num()).collect::<Vec<f64>>());
-            (Self::degree(at(b, 0))?, at(b, 1).list().to_vec(), at(k, 0).list().to_vec(), at(k, 1).list().to_vec(), w)
+            (b, self.part(id, "B_SPLINE_CURVE_WITH_KNOTS").and_then(|k| k.get(0..2)), w, 0)
         };
-        let pts: Vec<Vec3> = pts.iter().filter_map(|v| v.r()).map(|r| self.point(r)).collect();
-        NurbsCurve::new(deg, Self::knots(&mults, &ks)?, pts, w)
+        let deg = Self::degree(at(b, o))?;
+        let pts: Vec<Vec3> = at(b, o + 1).list().iter().filter_map(|v| v.r()).map(|r| self.point(r)).collect();
+        let knots = match k {
+            Some(k) => Self::knots(k[0].list(), k[1].list())?,
+            None => self.implied_knots(id, deg, pts.len())?,
+        };
+        NurbsCurve::new(deg, knots, pts, w)
     }
 
     fn bspline_surface(&self, id: usize) -> Result<NurbsSurface, Error> {
         let r = self.get(id).ok_or_else(|| Error::Invalid(format!("#{id} missing")))?;
-        let (du, dv, rows, k, w) = if r.len() == 1 {
-            let a = &r[0].1;
-            if a.len() < 12 {
-                return Err(Error::Invalid("short B-spline surface record".into()));
-            }
-            (Self::degree(at(a, 1))?, Self::degree(at(a, 2))?, at(a, 3).list().to_vec(), a[8..12].to_vec(), None)
+        let (b, k, w, o) = if r.len() == 1 {
+            let a = r[0].1.as_slice();
+            (a, (r[0].0 == "B_SPLINE_SURFACE_WITH_KNOTS").then(|| a.get(8..12)).flatten(), None, 1)
         } else {
             let b = self.part(id, "B_SPLINE_SURFACE").ok_or_else(|| Error::Invalid("bad complex surface".into()))?;
-            let k = self.part(id, "B_SPLINE_SURFACE_WITH_KNOTS").ok_or_else(|| Error::Invalid("surface without knots".into()))?;
-            let w = self.part(id, "RATIONAL_B_SPLINE_SURFACE").map(|a| at(a, 0).list().iter().flat_map(|row| row.list().iter().map(|v| v.num()).collect::<Vec<_>>()).collect::<Vec<f64>>());
-            if k.len() < 4 {
-                return Err(Error::Invalid("short B-spline surface knots".into()));
-            }
-            (Self::degree(at(b, 0))?, Self::degree(at(b, 1))?, at(b, 2).list().to_vec(), k[0..4].to_vec(), w)
+            let w = self.part(id, "RATIONAL_B_SPLINE_SURFACE").map(|a| at(a, 0).list().iter().flat_map(|row| row.list().iter().map(|v| v.num())).collect::<Vec<f64>>());
+            (b, self.part(id, "B_SPLINE_SURFACE_WITH_KNOTS").and_then(|k| k.get(0..4)), w, 0)
         };
+        let (du, dv) = (Self::degree(at(b, o))?, Self::degree(at(b, o + 1))?);
+        let rows = at(b, o + 2).list();
         let nu = rows.len();
         let nv = rows.first().map_or(0, |r| r.list().len());
-        let pts: Vec<Vec3> = rows.iter().flat_map(|row| row.list().iter().filter_map(|v| v.r()).map(|r| self.point(r)).collect::<Vec<_>>()).collect();
-        let ku = Self::knots(k[0].list(), k[2].list())?;
-        let kv = Self::knots(k[1].list(), k[3].list())?;
+        let pts: Vec<Vec3> = rows.iter().flat_map(|row| row.list().iter().filter_map(|v| v.r()).map(|r| self.point(r))).collect();
+        let (ku, kv) = match k {
+            Some(k) => (Self::knots(k[0].list(), k[2].list())?, Self::knots(k[1].list(), k[3].list())?),
+            None => (self.implied_knots(id, du, nu)?, self.implied_knots(id, dv, nv)?),
+        };
         NurbsSurface::new(du, dv, ku, kv, nu, nv, pts, w)
     }
 
@@ -403,8 +418,22 @@ impl Model {
 
     /// Points along an edge curve from vertex a to vertex b (in that order).
     fn sample_edge(&self, geom: usize, pa: Vec3, pb: Vec3, same_sense: bool, n: usize, warnings: &mut Vec<String>) -> Vec<Vec3> {
-        let g = self.curve3d(geom);
-        let kind = self.simple(g).map(|r| r.0.to_string()).unwrap_or_default();
+        let (mut g, mut same_sense) = (self.curve3d(geom), same_sense);
+        for _ in 0..8 {
+            // a trimmed line or conic: between its vertices on the curve itself, in the trimmed curve's direction
+            match self.simple(g) {
+                Some(("TRIMMED_CURVE", a)) => {
+                    let b = self.curve3d(at(a, 1).r().unwrap_or(0));
+                    if !matches!(self.kind(b), "LINE" | "CIRCLE" | "ELLIPSE" | "TRIMMED_CURVE") {
+                        break;
+                    }
+                    same_sense ^= !a.get(4).map_or(true, |v| v.flag());
+                    g = b;
+                }
+                _ => break,
+            }
+        }
+        let kind = self.kind(g).to_string();
         let closed = pa.distance(pb) < 1e-9;
         match kind.as_str() {
             "LINE" => (0..=n).map(|k| pa + (pb - pa) * (k as f64 / n as f64)).collect(),
@@ -428,20 +457,26 @@ impl Model {
                 if closed {
                     t1 = t0 + if same_sense { std::f64::consts::TAU } else { -std::f64::consts::TAU };
                 }
-                (0..=n).map(|k| { let t = t0 + (t1 - t0) * k as f64 / n as f64; o + x * (r1 * t.cos()) + y * (r2 * t.sin()) }).collect()
+                more::along(&|t| o + x * (r1 * t.cos()) + y * (r2 * t.sin()), t0, t1, n, self.chord, &[])
             }
             _ => {
-                let c = if kind.starts_with("B_SPLINE") || self.part(g, "B_SPLINE_CURVE").is_some() {
-                    match self.bspline_curve(g) {
-                        Ok(c) => c,
-                        Err(e) => {
-                            warnings.push(format!("edge #{g}: {e}"));
-                            return vec![pa, pb];
-                        }
+                let built = match kind.as_str() {
+                    "PARABOLA" | "HYPERBOLA" => match (self.param_at(g, pa, 0), self.param_at(g, pb, 0)) {
+                        // run from the first vertex to the second whatever the sense says: it has one way only
+                        (Some(a), Some(b)) => self.curve_between(g, a, b, 0).map(|c| {
+                            same_sense = true;
+                            c
+                        }),
+                        _ => Err(Error::Invalid("vertices not on the curve".into())),
+                    },
+                    _ => self.whole_curve(g, 0),
+                };
+                let c = match built {
+                    Ok(c) => c,
+                    Err(e) => {
+                        warnings.push(format!("edge curve #{g} taken as a straight line: {e}"));
+                        return vec![pa, pb];
                     }
-                } else {
-                    warnings.push(format!("edge curve {kind} (#{g}) taken as a straight line"));
-                    return vec![pa, pb];
                 };
                 let (d0, d1) = c.domain();
                 // a closed curve (a ring split into edges at vertices off its seam): the edge runs from its start in
@@ -465,7 +500,18 @@ impl Model {
                 // through the seam only on a ring (elsewhere a rounding step past an end stays at that end); the last
                 // sample exactly at the end parameter
                 let wrap = |u: f64| if !ring { u.clamp(d0, d1) } else if u > d1 { u - period } else if u < d0 { u + period } else { u };
-                (0..=n).map(|k| c.point(wrap(if k == n { ub } else { ua + (ub - ua) * k as f64 / n as f64 }))).collect()
+                // its sharp knots (a polyline's corners) are points of the edge
+                let p = c.degree;
+                let mut corners: Vec<f64> = Vec::new();
+                if p == 1 || c.knots.len() < 4096 {
+                    let k = &c.knots[p + 1..c.points.len()];
+                    corners.extend((0..k.len()).filter(|&i| k[i..].iter().take_while(|x| **x == k[i]).count() >= p).map(|i| k[i]));
+                }
+                if ring {
+                    let m = corners.len();
+                    (0..m).for_each(|i| corners.extend([corners[i] + period, corners[i] - period]));
+                }
+                more::along(&|u| c.point(wrap(u)), ua, ub, n.max(c.span_count().min(24)), self.chord, &corners)
             }
         }
     }
@@ -491,7 +537,7 @@ impl Model {
             let vb = ea.get(2).and_then(|v| v.r()).map_or(Vec3::ZERO, |r| self.point(r));
             let geom = ea.get(3).and_then(|v| v.r()).unwrap_or(0);
             let same = ea.get(4).map_or(true, |v| v.flag());
-            let mut e = self.sample_edge(geom, va, vb, same, 24, warnings);
+            let mut e = self.sample_edge(geom, va, vb, same, 8, warnings);
             if !forward {
                 e.reverse();
             }
@@ -504,46 +550,40 @@ impl Model {
     }
 }
 
-/// Plane, cylinder, cone, sphere and torus faces as NURBS patches bounded by their loops (crate::analytic).
-fn analytic(m: &Model, sid: usize, loops3: &[(bool, Vec<Vec3>)], warnings: &mut Vec<String>) -> Option<NurbsSurface> {
-    use crate::analytic::{bounded, Analytic};
+/// A face's surface: B-splines whole; planes, cylinders, cones, spheres and tori as NURBS patches bounded by the face's
+/// loops (crate::analytic), swept surfaces likewise; offsets fitted; a rectangular trimmed surface is its basis (the face's
+/// loops bound it).
+fn analytic(m: &Model, sid: usize, loops3: &[(bool, Vec<Vec3>)], depth: usize, warnings: &mut Vec<String>) -> Option<NurbsSurface> {
+    use crate::analytic::bounded;
+    if let Some(surf) = more::analytic_kind(m, sid) {
+        // the outer loop first
+        let mut loops: Vec<Vec<Vec3>> = loops3.iter().filter(|l| l.0).map(|l| l.1.clone()).collect();
+        loops.extend(loops3.iter().filter(|l| !l.0).map(|l| l.1.clone()));
+        return bounded(&surf, &loops).map_err(|e| warnings.push(format!("surface #{sid}: {e}"))).ok();
+    }
+    if depth > 4 {
+        warnings.push(format!("surface #{sid}: nested too deep"));
+        return None;
+    }
+    if m.is_bspline_surface(sid) {
+        return m.bspline_surface(sid).map_err(|e| warnings.push(format!("surface #{sid}: {e}"))).ok();
+    }
     let (kind, a) = m.simple(sid)?;
-    let (o, x, y, z) = if kind.starts_with("SURFACE_OF_") || kind == "OFFSET_SURFACE" { (Vec3::ZERO, Vec3::ZERO, Vec3::ZERO, Vec3::ZERO) } else { m.frame(a.get(1)?.r()?) };
-    // semi-angles may be in degrees in files with degree plane-angle units
-    let rad = |v: f64| if v.abs() > std::f64::consts::FRAC_PI_2 { v.to_radians() } else { v };
-    let surf = match kind {
-        "PLANE" => Analytic::Plane { o, x, y, z },
-        "CYLINDRICAL_SURFACE" => Analytic::Cone { o, x, y, z, r: a.get(2)?.num(), semi: 0.0 },
-        "CONICAL_SURFACE" => Analytic::Cone { o, x, y, z, r: a.get(2)?.num(), semi: rad(a.get(3).map_or(0.0, |v| v.num())) },
-        "SPHERICAL_SURFACE" => Analytic::Sphere { o, x, y, z, r: a.get(2)?.num() },
-        "TOROIDAL_SURFACE" => Analytic::Torus { o, x, y, z, major: a.get(2)?.num(), minor: a.get(3)?.num() },
+    match kind {
         "OFFSET_SURFACE" => {
-            // the basis (B-spline or analytic, bounded by the same loops) offset along its normal, fitted to 0.01 mm
+            // the basis (bounded by the same loops; also an offset itself) moved along its normal, fitted to 0.01 mm
             let b = a.get(1)?.r()?;
             let d = a.get(2)?.num();
-            let is_bs = m.get(b).map_or(false, |r| r.iter().any(|(n, _)| n.starts_with("B_SPLINE_SURFACE")));
-            let basis = if is_bs {
-                match m.bspline_surface(b) {
-                    Ok(s) => s,
-                    Err(e) => {
-                        warnings.push(format!("surface #{sid}: {e}"));
-                        return None;
-                    }
-                }
-            } else if matches!(m.simple(b), Some(("OFFSET_SURFACE", _))) {
-                warnings.push(format!("surface #{sid}: offset of an offset surface not supported"));
-                return None;
-            } else {
-                analytic(m, b, loops3, warnings)?
-            };
+            let basis = analytic(m, b, loops3, depth + 1, warnings)?;
             if !d.is_finite() {
                 warnings.push(format!("surface #{sid}: bad offset distance"));
                 return None;
             }
-            return match crate::ops::surface_offset_tol(&basis, d, 0.01) {
+            let tol = 0.01 / m.units.mm;
+            match crate::ops::surface_offset_tol(&basis, d, tol) {
                 Ok((s, dev)) => {
-                    if dev > 0.01 {
-                        warnings.push(format!("offset surface #{sid}: fitted within {dev:.3} (more than 0.01)"));
+                    if dev > tol {
+                        warnings.push(format!("offset surface #{sid}: fitted within {:.3} mm (more than 0.01)", dev * m.units.mm));
                     }
                     Some(s)
                 }
@@ -551,29 +591,12 @@ fn analytic(m: &Model, sid: usize, loops3: &[(bool, Vec<Vec3>)], warnings: &mut 
                     warnings.push(format!("surface #{sid}: {e}"));
                     None
                 }
-            };
+            }
         }
-        "SURFACE_OF_REVOLUTION" | "SURFACE_OF_LINEAR_EXTRUSION" => {
-            return match swept(m, kind, a, loops3) {
-                Ok(s) => Some(s),
-                Err(e) => {
-                    warnings.push(format!("surface #{sid}: {e}"));
-                    None
-                }
-            };
-        }
+        "SURFACE_OF_REVOLUTION" | "SURFACE_OF_LINEAR_EXTRUSION" => swept(m, kind, a, loops3).map_err(|e| warnings.push(format!("surface #{sid}: {e}"))).ok(),
+        "RECTANGULAR_TRIMMED_SURFACE" | "CURVE_BOUNDED_SURFACE" => analytic(m, a.get(1)?.r()?, loops3, depth + 1, warnings),
         other => {
             warnings.push(format!("surface type {other} (#{sid}) not supported yet"));
-            return None;
-        }
-    };
-    // the outer loop first
-    let mut loops: Vec<Vec<Vec3>> = loops3.iter().filter(|l| l.0).map(|l| l.1.clone()).collect();
-    loops.extend(loops3.iter().filter(|l| !l.0).map(|l| l.1.clone()));
-    match bounded(&surf, &loops) {
-        Ok(s) => Some(s),
-        Err(e) => {
-            warnings.push(format!("surface #{sid}: {e}"));
             None
         }
     }
@@ -633,7 +656,7 @@ fn profile_ref(m: &Model, id: usize, depth: usize) -> Option<Vec<Vec3>> {
         return None;
     }
     let id = m.curve3d(id);
-    if m.part(id, "B_SPLINE_CURVE").is_some() || m.simple(id).map_or(false, |r| r.0.starts_with("B_SPLINE_CURVE")) {
+    if m.is_bspline_curve(id) {
         return m.bspline_curve(id).ok().map(|c| c.points);
     }
     let (kind, a) = m.simple(id)?;
@@ -649,7 +672,8 @@ fn profile_ref(m: &Model, id: usize, depth: usize) -> Option<Vec<Vec3>> {
             Some(vec![o + x * r, o - x * r, o + y * r, o - y * r])
         }
         "TRIMMED_CURVE" => profile_ref(m, at(a, 1).r()?, depth + 1),
-        _ => None,
+        "PARABOLA" | "HYPERBOLA" => m.curve_between(id, -1.0, 1.0, 0).ok().map(|c| c.points),
+        _ => m.whole_curve(id, depth + 1).ok().map(|c| c.points),
     }
 }
 
@@ -661,7 +685,7 @@ fn profile_curve(m: &Model, id: usize, pts: &[Vec3], along: Option<Vec3>, depth:
         return Err(Error::Invalid("profile curve nested too deep".into()));
     }
     let id = m.curve3d(id);
-    if m.part(id, "B_SPLINE_CURVE").is_some() || m.simple(id).map_or(false, |r| r.0.starts_with("B_SPLINE_CURVE")) {
+    if m.is_bspline_curve(id) {
         return m.bspline_curve(id);
     }
     let flat = |v: Vec3| along.map_or(v, |d| v - d * v.dot(d));
@@ -710,14 +734,39 @@ fn profile_curve(m: &Model, id: usize, pts: &[Vec3], along: Option<Vec3>, depth:
             NurbsCurve::new(2, kn, cvs, Some(w))
         }
         "TRIMMED_CURVE" => profile_curve(m, at(a, 1).r().unwrap_or(0), pts, along, depth + 1),
-        other => Err(Error::Invalid(format!("profile curve {other} not supported"))),
+        "PARABOLA" | "HYPERBOLA" if along.is_none() => {
+            // over the points' own parameters, with a margin
+            let ts: Vec<f64> = pts.iter().filter_map(|&p| m.param_at(id, p, 0)).collect();
+            let (lo, hi) = (ts.iter().cloned().fold(f64::MAX, f64::min), ts.iter().cloned().fold(f64::MIN, f64::max));
+            let pad = (hi - lo).max(1e-9) * 0.02;
+            m.curve_between(id, lo - pad, hi + pad, 0)
+        }
+        _ => m.whole_curve(id, depth + 1),
     }
 }
 
-/// Face colours from STYLED_ITEM / OVER_RIDING_STYLED_ITEM (surface styles: COLOUR_RGB or a pre-defined colour),
-/// given to faces directly or through their shell or solid (a face's own colour wins).
-fn styled_colours(m: &Model, ids: &[usize]) -> HashMap<usize, [f64; 3]> {
-    fn find(m: &Model, v: &Val, depth: usize, seen: &mut usize) -> Option<[f64; 3]> {
+/// A colour and its name in the file (empty when it has none).
+type Colour = ([f64; 3], String);
+
+/// What an entity is made of: solids of shells, surface models of shells, shells of faces, geometric sets of curves,
+/// points and surfaces.
+fn parts_of(m: &Model, id: usize) -> Vec<usize> {
+    let Some((kind, a)) = m.simple(id) else { return Vec::new() };
+    let list = |v: &Val| -> Vec<usize> { v.list().iter().filter_map(|x| x.r()).collect() };
+    match kind {
+        "CLOSED_SHELL" | "OPEN_SHELL" | "CONNECTED_FACE_SET" | "SHELL_BASED_SURFACE_MODEL" | "FACE_BASED_SURFACE_MODEL" | "GEOMETRIC_SET"
+        | "GEOMETRIC_CURVE_SET" => list(at(a, 1)),
+        "MANIFOLD_SOLID_BREP" | "FACETED_BREP" => at(a, 1).r().into_iter().collect(),
+        "BREP_WITH_VOIDS" => at(a, 1).r().into_iter().chain(list(at(a, 2))).collect(),
+        "ORIENTED_CLOSED_SHELL" | "ORIENTED_OPEN_SHELL" => at(a, 2).r().into_iter().collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Colours from STYLED_ITEM / OVER_RIDING_STYLED_ITEM (COLOUR_RGB or a pre-defined colour) by the item they are given
+/// to: faces, shells, solids (surface styles) and curves (curve styles).
+fn styled_colours(m: &Model, ids: &[usize]) -> HashMap<usize, Colour> {
+    fn find(m: &Model, v: &Val, curves: bool, depth: usize, seen: &mut usize) -> Option<Colour> {
         *seen += 1;
         if depth > MAX_REF_DEPTH || *seen > 4096 {
             return None;
@@ -725,14 +774,14 @@ fn styled_colours(m: &Model, ids: &[usize]) -> HashMap<usize, [f64; 3]> {
         match v {
             Val::Ref(r) => {
                 for (name, args) in m.get(*r)?.iter() {
+                    let label = if let Some(Val::Str(s)) = args.first() { s.trim() } else { "" };
                     match name.as_str() {
                         "COLOUR_RGB" => {
                             let c = [at(args, 1).num(), at(args, 2).num(), at(args, 3).num()];
-                            return c.iter().all(|x| x.is_finite()).then(|| c.map(|x| x.clamp(0.0, 1.0)));
+                            return c.iter().all(|x| x.is_finite()).then(|| (c.map(|x| x.clamp(0.0, 1.0)), label.to_string()));
                         }
-                        "DRAUGHTING_PRE_DEFINED_COLOUR" => {
-                            let n = if let Some(Val::Str(s)) = args.first() { s.to_lowercase() } else { String::new() };
-                            return match n.as_str() {
+                        "DRAUGHTING_PRE_DEFINED_COLOUR" | "PRE_DEFINED_COLOUR" => {
+                            return match label.to_lowercase().as_str() {
                                 "red" => Some([1.0, 0.0, 0.0]),
                                 "green" => Some([0.0, 1.0, 0.0]),
                                 "blue" => Some([0.0, 0.0, 1.0]),
@@ -742,31 +791,34 @@ fn styled_colours(m: &Model, ids: &[usize]) -> HashMap<usize, [f64; 3]> {
                                 "black" => Some([0.0, 0.0, 0.0]),
                                 "white" => Some([1.0, 1.0, 1.0]),
                                 _ => None,
-                            };
+                            }
+                            .map(|c| (c, label.to_string()));
                         }
-                        "CURVE_STYLE" | "POINT_STYLE" | "TEXT_STYLE" => return None,
+                        "CURVE_STYLE" if !curves => return None,
+                        "POINT_STYLE" | "TEXT_STYLE" => return None,
                         _ => {}
                     }
                     for a in args.iter() {
-                        if let Some(c) = find(m, a, depth + 1, seen) {
+                        if let Some(c) = find(m, a, curves, depth + 1, seen) {
                             return Some(c);
                         }
                     }
                 }
                 None
             }
-            Val::List(l) | Val::Typed(_, l) => l.iter().find_map(|x| find(m, x, depth + 1, seen)),
+            Val::List(l) | Val::Typed(_, l) => l.iter().find_map(|x| find(m, x, curves, depth + 1, seen)),
             _ => None,
         }
     }
-    let mut item_col: HashMap<usize, [f64; 3]> = HashMap::new();
+    let mut item_col: HashMap<usize, Colour> = HashMap::new();
     for &id in ids {
         let Some(rec) = m.get(id) else { continue };
         for (name, a) in rec.iter() {
             if name == "STYLED_ITEM" || name == "OVER_RIDING_STYLED_ITEM" {
                 let (Some(styles), Some(item)) = (a.get(1), a.get(2).and_then(|v| v.r())) else { continue };
+                let curves = m.is_free_curve(item) || m.kind(item).starts_with("GEOMETRIC_");
                 let mut seen = 0;
-                if let Some(c) = find(m, styles, 0, &mut seen) {
+                if let Some(c) = find(m, styles, curves, 0, &mut seen) {
                     if name == "OVER_RIDING_STYLED_ITEM" || !item_col.contains_key(&item) {
                         item_col.insert(item, c);
                     }
@@ -774,43 +826,7 @@ fn styled_colours(m: &Model, ids: &[usize]) -> HashMap<usize, [f64; 3]> {
             }
         }
     }
-    if item_col.is_empty() {
-        return item_col;
-    }
-    // solids -> shells -> faces
-    let mut out: HashMap<usize, [f64; 3]> = HashMap::new();
-    let mut shell_col: HashMap<usize, [f64; 3]> = HashMap::new();
-    for &id in ids {
-        let Some((kind, a)) = m.simple(id) else { continue };
-        let shells: Vec<usize> = match kind {
-            "MANIFOLD_SOLID_BREP" => a.get(1).and_then(|v| v.r()).into_iter().collect(),
-            "BREP_WITH_VOIDS" => a.get(1).and_then(|v| v.r()).into_iter().chain(a.get(2).map(|v| v.list()).unwrap_or(&[]).iter().filter_map(|v| v.r())).collect(),
-            "SHELL_BASED_SURFACE_MODEL" => a.get(1).map(|v| v.list()).unwrap_or(&[]).iter().filter_map(|v| v.r()).collect(),
-            _ => continue,
-        };
-        if let Some(&c) = item_col.get(&id) {
-            for s in shells {
-                shell_col.entry(s).or_insert(c);
-            }
-        }
-    }
-    for &id in ids {
-        let Some((kind, a)) = m.simple(id) else { continue };
-        if kind == "CLOSED_SHELL" || kind == "OPEN_SHELL" {
-            let c = item_col.get(&id).or_else(|| shell_col.get(&id)).copied();
-            if let Some(c) = c {
-                for f in a.get(1).map(|v| v.list()).unwrap_or(&[]).iter().filter_map(|v| v.r()) {
-                    out.insert(f, c);
-                }
-            }
-        }
-    }
-    for (&item, &c) in &item_col {
-        if matches!(m.simple(item), Some(("ADVANCED_FACE", _))) {
-            out.insert(item, c);
-        }
-    }
-    out
+    item_col
 }
 
 /// A rigid placement: p -> o + x p.x + y p.y + z p.z.
@@ -847,10 +863,35 @@ impl Place {
     }
 }
 
-/// The assembly's groups and the B-rep shells of the placed faces.
-type Placed = (Vec<ImportedFace>, Vec<(String, Vec<usize>)>, Vec<Option<usize>>, Vec<(String, Vec<usize>)>);
+/// What the file's items become.
+#[derive(Clone)]
+enum Geo {
+    Face(ImportedFace),
+    Curve(ImportedCurve),
+    Point(ImportedPoint),
+}
 
-/// Assembly placements: the faces of each part representation placed into the root's coordinates, one copy per
+impl Geo {
+    fn points_mut(&mut self) -> &mut [Vec3] {
+        match self {
+            Geo::Face(f) => &mut f.surface.points,
+            Geo::Curve(c) => &mut c.curve.points,
+            Geo::Point(p) => std::slice::from_mut(&mut p.point),
+        }
+    }
+    fn meta_mut(&mut self) -> &mut crate::iges_read::EntityMeta {
+        match self {
+            Geo::Face(f) => &mut f.meta,
+            Geo::Curve(c) => &mut c.meta,
+            Geo::Point(p) => &mut p.meta,
+        }
+    }
+}
+
+/// The assembly's groups and the B-rep shells of the placed faces.
+type Placed = (Vec<Geo>, Vec<(String, Vec<usize>)>, Vec<Option<usize>>, Vec<(String, Vec<usize>)>);
+
+/// Assembly placements: the faces, curves and points of each part representation placed into the root's coordinates, one copy per
 /// instance. Representations joined by a SHAPE_REPRESENTATION_RELATIONSHIP without a transformation share their
 /// coordinates; one with REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION (ITEM_DEFINED_TRANSFORMATION) places rep_1
 /// (the component) in rep_2: the component's placement item onto the assembly's (which item is in which
@@ -859,18 +900,30 @@ type Placed = (Vec<ImportedFace>, Vec<(String, Vec<usize>)>, Vec<Option<usize>>,
 /// (meta.de); each instance becomes a group (nested as the assembly), named by its NEXT_ASSEMBLY_USAGE_OCCURRENCE (id,
 /// else name) or its representation, as the IGES reader names subfigure instances; closed shells list their faces'
 /// numbers.
-fn place_instances(m: &Model, ids: &[usize], faces: Vec<ImportedFace>, face_ids: &[usize], warnings: &mut Vec<String>) -> Placed {
+#[allow(clippy::too_many_arguments)]
+fn place_instances(m: &Model, ids: &[usize], items: Vec<(Geo, usize)>, owner: &HashMap<usize, usize>, contexts: &HashMap<usize, more::Units>, composites: &HashMap<usize, String>, warnings: &mut Vec<String>) -> Placed {
     // representations and their items
     let mut rep_items: HashMap<usize, Vec<usize>> = HashMap::new();
+    let mut rep_mm: HashMap<usize, f64> = HashMap::new(); // mm per unit of a representation
     for &id in ids {
         let Some(rec) = m.get(id) else { continue };
         for (name, a) in rec.iter() {
             if name.ends_with("SHAPE_REPRESENTATION") || name == "REPRESENTATION" {
                 let items: Vec<usize> = a.get(1).map(|v| v.list()).unwrap_or(&[]).iter().filter_map(|v| v.r()).collect();
                 rep_items.entry(id).or_default().extend(items);
+                if let Some(u) = a.get(2).and_then(|v| v.r()).and_then(|c| contexts.get(&c)) {
+                    rep_mm.insert(id, u.mm);
+                }
             }
         }
     }
+    // a part given in other units than what it is placed in
+    let scale = |child: usize, parent: Option<usize>| -> Place {
+        let mm = |r: Option<usize>| r.and_then(|r| rep_mm.get(&r).copied()).unwrap_or(m.units.mm);
+        let s = mm(Some(child)) / mm(parent);
+        let i = Place::IDENT;
+        if (s - 1.0).abs() < 1e-12 { i } else { Place { o: i.o, x: i.x * s, y: i.y * s, z: i.z * s } }
+    };
     let str_arg = |id: usize, part: &str, k: usize| -> Option<String> {
         let a = m.part(id, part)?;
         match a.get(k) {
@@ -945,7 +998,7 @@ fn place_instances(m: &Model, ids: &[usize], faces: Vec<ImportedFace>, face_ids:
                     let child_has_1 = rep_items[&r1].contains(&i1) && !rep_items[&r1].contains(&i2);
                     let (fc, fp) = if child_has_1 { (f1, f2) } else { (f2, f1) };
                     let name = rel_name.get(&id).cloned().or_else(|| rep_name(r1)).unwrap_or_else(|| format!("part{r1}"));
-                    links.push((r1, r2, fp.after(&fc.inverse()), name));
+                    links.push((r1, r2, fp.after(&scale(r1, Some(r2))).after(&fc.inverse()), name));
                 }
                 Some(_) => warnings.push(format!("assembly placement #{id}: transformation not supported")),
                 None => {
@@ -965,10 +1018,14 @@ fn place_instances(m: &Model, ids: &[usize], faces: Vec<ImportedFace>, face_ids:
             if let Some(("MAPPED_ITEM", a)) = m.simple(it) {
                 let Some(("REPRESENTATION_MAP", rm)) = at(a, 1).r().and_then(|r| m.simple(r)) else { continue };
                 let (Some(org), Some(mrep), Some(tgt)) = (at(rm, 0).r(), at(rm, 1).r(), at(a, 2).r()) else { continue };
-                let (Some(fo), Some(ft)) = (frame(org), frame(tgt)) else { continue };
+                // (the target: a placement, or an operator that may scale or mirror)
+                let (Some(fo), Some(ft)) = (frame(org), frame(tgt).or_else(|| more::operator_3d(m, tgt))) else {
+                    warnings.push(format!("mapped item #{it}: placement not supported"));
+                    continue;
+                };
                 if rep_items.contains_key(&mrep) {
                     let name = str_arg(it, "MAPPED_ITEM", 0).or_else(|| rep_name(mrep)).unwrap_or_else(|| format!("part{mrep}"));
-                    links.push((mrep, rep, ft.after(&fo.inverse()), name));
+                    links.push((mrep, rep, ft.after(&scale(mrep, Some(rep))).after(&fo.inverse()), name));
                 }
             }
         }
@@ -1008,20 +1065,7 @@ fn place_instances(m: &Model, ids: &[usize], faces: Vec<ImportedFace>, face_ids:
         out
     }
     let mut memo: HashMap<usize, Paths> = HashMap::new();
-    // faces -> shells -> solids / surface models -> representations
-    let mut owner: HashMap<usize, usize> = HashMap::new();
-    for &id in ids {
-        let Some((kind, a)) = m.simple(id) else { continue };
-        let subs: Vec<usize> = match kind {
-            "CLOSED_SHELL" | "OPEN_SHELL" | "SHELL_BASED_SURFACE_MODEL" => a.get(1).map(|v| v.list()).unwrap_or(&[]).iter().filter_map(|v| v.r()).collect(),
-            "MANIFOLD_SOLID_BREP" => a.get(1).and_then(|v| v.r()).into_iter().collect(),
-            "BREP_WITH_VOIDS" => a.get(1).and_then(|v| v.r()).into_iter().chain(a.get(2).map(|v| v.list()).unwrap_or(&[]).iter().filter_map(|v| v.r())).collect(),
-            _ => continue,
-        };
-        for s in subs {
-            owner.entry(s).or_insert(id);
-        }
-    }
+    // faces -> shells -> solids / surface models -> representations (`owner`)
     let mut item_rep: HashMap<usize, usize> = HashMap::new();
     for &rep in &reps {
         for &it in &rep_items[&rep] {
@@ -1048,7 +1092,7 @@ fn place_instances(m: &Model, ids: &[usize], faces: Vec<ImportedFace>, face_ids:
         }))
         .unwrap_or_else(|| format!("shell{sh}"))
     };
-    let mut out = Vec::with_capacity(faces.len());
+    let mut out = Vec::with_capacity(items.len());
     let mut groups: Vec<(String, Vec<usize>)> = Vec::new();
     let mut gparents: Vec<Option<usize>> = Vec::new();
     let mut group_of: HashMap<Vec<usize>, usize> = HashMap::new();
@@ -1057,8 +1101,9 @@ fn place_instances(m: &Model, ids: &[usize], faces: Vec<ImportedFace>, face_ids:
     let mut shells: Vec<(String, Vec<usize>)> = Vec::new();
     let mut budget = 50_000_000usize;
     let mut de = 1usize;
-    for (f, &fid) in faces.into_iter().zip(face_ids) {
-        let places = match rep_of(fid) {
+    for (mut f, fid) in items {
+        let rep = rep_of(fid);
+        let places = match rep {
             Some(r) if !links.is_empty() => {
                 let c = root(&mut parent, r);
                 paths(c, &up, &links, &mut memo, 0)
@@ -1071,22 +1116,28 @@ fn place_instances(m: &Model, ids: &[usize], faces: Vec<ImportedFace>, face_ids:
             if budget == 0 {
                 break;
             }
-            budget = budget.saturating_sub(f.surface.points.len());
+            budget = budget.saturating_sub(f.points_mut().len());
+            // a representation in other units than the file's main ones: the topmost's scale comes last
+            let top = chain.last().map(|&k| links[k].1).or(rep);
+            let t = match top.map(|r| scale(r, None)) {
+                Some(s) if !s.is_ident() => s.after(&t),
+                _ => t,
+            };
             let mut g = f.clone();
             if !t.is_ident() {
-                g.surface.points.iter_mut().for_each(|p| *p = t.apply(*p));
+                g.points_mut().iter_mut().for_each(|p| *p = t.apply(*p));
             }
-            g.meta.de = de;
-            g.meta.color = g.color;
+            g.meta_mut().de = de;
             // the groups from the root down to this instance
             let top_down: Vec<usize> = chain.iter().rev().copied().collect();
             let mut up_group = None;
-            for d in 1..=top_down.len() {
-                let key = top_down[..d].to_vec();
+            for d in 1..=top_down.len() + usize::from(composites.contains_key(&fid)) {
+                // (a composite curve's parts: a group of their own inside, keyed by its number after a mark)
+                let key = if d <= top_down.len() { top_down[..d].to_vec() } else { [&top_down[..], &[usize::MAX, fid]].concat() };
                 let gi = match group_of.get(&key) {
                     Some(&gi) => gi,
                     None => {
-                        let raw = &links[top_down[d - 1]].3;
+                        let raw = if d <= top_down.len() { &links[top_down[d - 1]].3 } else { &composites[&fid] };
                         let base: String = raw.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }).collect();
                         let n = name_count.entry(base.clone()).or_insert(0);
                         *n += 1;
@@ -1128,12 +1179,11 @@ fn polygon_area(l: &[(f64, f64)]) -> f64 {
     a / 2.0
 }
 
-/// Read a STEP file's faces and free curves.
-/// One ADVANCED_FACE: its loops in model space, its surface (B-spline, analytic, swept or offset), the loops projected
+/// One ADVANCED_FACE (or FACE_SURFACE): its loops in model space, its surface (B-spline, analytic, swept or offset), the loops projected
 /// onto it (None for faces that cannot be read; the reason in `warnings`). The 3D curves of its edges go to
 /// `used_curves`. Run on several threads by read_step: it only reads the model.
-fn step_face(m: &Model, id: usize, colours: &HashMap<usize, [f64; 3]>, warnings: &mut Vec<String>, used_curves: &mut Vec<usize>) -> Option<ImportedFace> {
-    let Some(("ADVANCED_FACE", a)) = m.simple(id) else { return None };
+fn step_face(m: &Model, id: usize, warnings: &mut Vec<String>, used_curves: &mut Vec<usize>) -> Option<ImportedFace> {
+    let Some(("ADVANCED_FACE" | "FACE_SURFACE", a)) = m.simple(id) else { return None };
     let label = match a.first() {
         Some(Val::Str(s)) if !s.is_empty() => s.clone(),
         _ => format!("face{id}"),
@@ -1169,21 +1219,12 @@ fn step_face(m: &Model, id: usize, colours: &HashMap<usize, [f64; 3]>, warnings:
             loops3.push((bk == "FACE_OUTER_BOUND", pts));
         }
     }
-    let is_bspline = m.get(sid).map_or(false, |r| r.iter().any(|(n, _)| n.starts_with("B_SPLINE_SURFACE")));
-    let surface = if is_bspline {
-        match m.bspline_surface(sid) {
-            Ok(s) => s,
-            Err(e) => {
-                warnings.push(format!("face #{id}: {e}"));
-                return None;
-            }
-        }
-    } else {
-        match analytic(m, sid, &loops3, warnings) {
-            Some(s) => s,
-            None => return None,
-        }
-    };
+    face_on(m, label, sid, loops3, warnings)
+}
+
+/// A face on surface `sid` bounded by loops in model space (the outer one marked, if the file says which).
+fn face_on(m: &Model, label: String, sid: usize, loops3: Vec<(bool, Vec<Vec3>)>, warnings: &mut Vec<String>) -> Option<ImportedFace> {
+    let surface = analytic(m, sid, &loops3, 0, warnings)?;
     let mut loops: Vec<(bool, Vec<(f64, f64)>)> = Vec::new();
     let proj = crate::iges_read::Projector::new(&surface);
     for (outer, l) in loops3 {
@@ -1211,121 +1252,180 @@ fn step_face(m: &Model, id: usize, colours: &HashMap<usize, [f64; 3]>, warnings:
     ordered.extend(loops.into_iter().map(|l| l.1));
     // closed surfaces (B-spline tubes as well): loops unwrapped across the seam, full-turn loops paired into bands
     let ordered = crate::analytic::seam_loops(&surface, ordered);
-    let color = colours.get(&id).copied();
-    Some(ImportedFace { label, surface, loops: ordered, natural: false, color, meta: Default::default() })
+    Some(ImportedFace { label, surface, loops: ordered, natural: false, color: None, meta: Default::default() })
 }
 
+/// Read a STEP file: its faces (with their loops), free curves, points and surfaces, placed as its assembly says, with
+/// colours, layers and units.
 pub fn read_step(text: &str) -> Result<IgesModel, Error> {
     let rec = parse(text)?;
     if rec.is_empty() {
         return Err(Error::Invalid("no STEP data section".into()));
     }
-    let m = Model { rec };
+    let mut m = Model { rec, units: more::Units::DEFAULT, chord: 0.01 };
     let mut warnings = Vec::new();
-    // units
-    let mut unit_mm = 1.0;
-    for r in m.rec.values() {
-        for (name, a) in r {
-            if name == "SI_UNIT" && a.len() >= 2 {
-                if let Val::Enum(u) = &a[1] {
-                    if u == "METRE" {
-                        unit_mm = match &a[0] {
-                            Val::Enum(p) if p == "MILLI" => 1.0,
-                            Val::Enum(p) if p == "CENTI" => 10.0,
-                            Val::Enum(p) if p == "MICRO" => 1e-3,
-                            Val::Enum(p) if p == "DECI" => 100.0,
-                            Val::Enum(p) if p == "KILO" => 1e6,
-                            _ => 1000.0,
-                        };
-                    }
-                }
-            }
-            if name == "CONVERSION_BASED_UNIT" {
-                if let Some(Val::Str(s)) = a.first() {
-                    let s = s.to_uppercase();
-                    if s.contains("INCH") {
-                        unit_mm = 25.4;
-                    } else if s.contains("FOOT") || s.contains("FEET") {
-                        unit_mm = 304.8;
-                    }
-                }
-            }
-        }
-    }
     let mut ids: Vec<usize> = m.rec.keys().copied().collect();
     ids.sort();
+    // units: the first context's are the file's (other contexts' parts are scaled when they are placed)
+    let contexts = m.contexts(&ids);
+    if let Some(u) = contexts.iter().min_by_key(|c| c.0).map(|c| *c.1) {
+        m.units = u;
+        m.chord = 0.01 / u.mm;
+    } else if let Some(f) = ids.iter().find(|&&id| m.part(id, "LENGTH_UNIT").is_some()).and_then(|&id| m.unit_factor(id, 0)) {
+        // no context names a unit: the file's first length unit
+        m.units.mm = f * 1000.0;
+        m.chord = 0.01 / m.units.mm;
+    }
+    let m = m;
+    let unit_mm = m.units.mm;
     let colours = styled_colours(&m, &ids);
-    let mut faces = Vec::new();
-    let mut face_ids: Vec<usize> = Vec::new();
+    let (level_names, layer_of) = m.layers(&ids);
+    let mut owner: HashMap<usize, usize> = HashMap::new();
+    for &id in &ids {
+        for s in parts_of(&m, id) {
+            owner.entry(s).or_insert(id);
+        }
+    }
+    // what an item has itself, else its shell, solid or set
+    let up = |id: usize| {
+        let mut at = Some(id);
+        (0..8).map_while(|_| {
+            let x = at?;
+            at = owner.get(&x).copied();
+            Some(x)
+        }).collect::<Vec<usize>>()
+    };
+    let meta_of = |id: usize| {
+        let chain = up(id);
+        let mut e = crate::iges_read::EntityMeta::default();
+        if let Some((c, n)) = chain.iter().find_map(|x| colours.get(x)) {
+            e.color = Some(*c);
+            e.color_name = n.clone();
+        }
+        e.level = chain.iter().filter_map(|x| layer_of.get(x)).map(|l| l.0).find(|&l| l != 0).unwrap_or(0);
+        e.hidden = chain.iter().filter_map(|x| layer_of.get(x)).any(|l| l.1);
+        e
+    };
+    let mut items: Vec<(Geo, usize)> = Vec::new();
     let mut used_curves = std::collections::HashSet::new();
-    // the faces are independent: read on all cores, in chunks handed out in turn, put back in the file's order
-    let face_list: Vec<usize> = ids.iter().copied().filter(|&id| matches!(m.simple(id), Some(("ADVANCED_FACE", _)))).collect();
-    const CHUNK: usize = 64;
-    let n_chunks = face_list.len().div_ceil(CHUNK);
-    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, 16).min(n_chunks.max(1));
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    type Part = (usize, Vec<(usize, Option<ImportedFace>, Vec<String>, Vec<usize>)>);
-    let mut parts: Vec<Part> = std::thread::scope(|sc| {
-        let work = || {
-            let mut got: Vec<Part> = Vec::new();
-            loop {
-                let k = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                if k >= n_chunks {
-                    break;
-                }
-                let ch = &face_list[k * CHUNK..((k + 1) * CHUNK).min(face_list.len())];
-                got.push((k, ch.iter().map(|&id| {
-                    let (mut w, mut u) = (Vec::new(), Vec::new());
-                    let f = step_face(&m, id, &colours, &mut w, &mut u);
-                    (id, f, w, u)
-                }).collect()));
-            }
-            got
-        };
-        let hs: Vec<_> = (0..threads).map(|_| sc.spawn(work)).collect();
-        hs.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect()
+    // the faces are independent: read on all cores, put back in the file's order
+    let face_list: Vec<usize> = ids.iter().copied().filter(|&id| matches!(m.simple(id), Some(("ADVANCED_FACE" | "FACE_SURFACE", _)))).collect();
+    let read = crate::par::map(&face_list, 64, |&id| {
+        let (mut w, mut u) = (Vec::new(), Vec::new());
+        let f = step_face(&m, id, &mut w, &mut u);
+        (f, w, u)
     });
-    parts.sort_by_key(|p| p.0);
-    for (id, f, w, u) in parts.into_iter().flat_map(|p| p.1) {
+    for (&id, (f, w, u)) in face_list.iter().zip(read) {
         warnings.extend(w);
         used_curves.extend(u);
-        if let Some(f) = f {
-            face_ids.push(id);
-            faces.push(f);
+        if let Some(mut f) = f {
+            f.meta = meta_of(id);
+            f.color = f.meta.color;
+            items.push((Geo::Face(f), id));
         }
     }
-    // free curves: B-splines not used by any edge, and not part of surfaces' pcurves
-    let mut curves = Vec::new();
-    let mut pcurve_geoms = std::collections::HashSet::new();
+    // what stands by itself: the curves, points and surfaces of geometric sets and of the shape representations
+    let mut free: Vec<usize> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     for &id in &ids {
-        if let Some(("PCURVE", a)) = m.simple(id) {
-            if let Some(dr) = a.get(2).and_then(|v| v.r()) {
-                if let Some(("DEFINITIONAL_REPRESENTATION", d)) = m.simple(dr) {
-                    for it in d.get(1).map(|v| v.list()).unwrap_or(&[]) {
-                        if let Some(r) = it.r() {
-                            pcurve_geoms.insert(r);
-                        }
+        let Some(rec) = m.get(id) else { continue };
+        for (name, a) in rec.iter() {
+            if name.ends_with("SHAPE_REPRESENTATION") {
+                free.extend(a.get(1).map(|v| v.list()).unwrap_or(&[]).iter().filter_map(|v| v.r()).filter(|&r| m.kind(r) != "CARTESIAN_POINT"));
+            }
+        }
+        if m.kind(id).starts_with("GEOMETRIC_") {
+            free.extend(parts_of(&m, id));
+        }
+    }
+    let mut composites: HashMap<usize, String> = HashMap::new(); // composite curves of several parts: their names
+    let label_of = |id: usize, what: &str| match m.simple(id).and_then(|r| r.1.first()) {
+        Some(Val::Str(t)) if !t.trim().is_empty() => t.trim().to_string(),
+        _ => format!("{what}{id}"),
+    };
+    for id in free {
+        if !seen.insert(id) {
+            continue;
+        }
+        if m.is_free_curve(id) {
+            match m.curve_parts(id, 0) {
+                Ok(parts) => {
+                    let label = label_of(id, "curve");
+                    if parts.len() > 1 {
+                        composites.insert(id, label.clone());
+                    }
+                    for curve in parts {
+                        items.push((Geo::Curve(ImportedCurve { label: label.clone(), curve, meta: meta_of(id) }), id));
                     }
                 }
+                Err(e) => warnings.push(format!("curve {e}")),
+            }
+        } else if m.kind(id) == "CARTESIAN_POINT" {
+            items.push((Geo::Point(ImportedPoint { label: label_of(id, "point"), point: m.point(id), meta: meta_of(id) }), id));
+        } else if let Some(r) = m.free_surface(id) {
+            match r {
+                Ok(surface) => {
+                    let meta = meta_of(id);
+                    let f = ImportedFace { label: label_of(id, "surface"), loops: vec![crate::iges_read::natural_loop(&surface)], surface, natural: true, color: meta.color, meta };
+                    items.push((Geo::Face(f), id));
+                }
+                Err(e) => warnings.push(format!("surface {e}")),
+            }
+        } else if let Some(("CURVE_BOUNDED_SURFACE", a)) = m.simple(id) {
+            // (name, basis surface, boundary curves, whether the surface's own border is the outer boundary)
+            let mut loops3 = Vec::new();
+            for b in at(a, 2).list().iter().filter_map(|v| v.r()) {
+                let outer = m.kind(b) == "OUTER_BOUNDARY_CURVE";
+                match m.whole_curve(b, 0) {
+                    Ok(c) => {
+                        let (t0, t1) = c.domain();
+                        let k = &c.knots[c.degree + 1..c.points.len()];
+                        loops3.push((outer, more::along(&|t| c.point(t), t0, t1, (24 * c.span_count()).min(4096), m.chord, k)));
+                    }
+                    Err(e) => warnings.push(format!("surface #{id}: {e}")),
+                }
+            }
+            let f = at(a, 1).r().and_then(|s| face_on(&m, label_of(id, "surface"), s, loops3, &mut warnings));
+            if let Some(mut f) = f {
+                if at(a, 3).flag() && !f.natural {
+                    f.loops.insert(0, crate::iges_read::natural_loop(&f.surface)); // the curves are holes in it
+                }
+                f.meta = meta_of(id);
+                f.color = f.meta.color;
+                items.push((Geo::Face(f), id));
             }
         }
     }
-    if faces.is_empty() {
+    // a file without any of these: its B-spline curves that no edge and no parameter-space curve uses
+    if items.is_empty() {
+        let mut pcurve_geoms = std::collections::HashSet::new();
         for &id in &ids {
-            if used_curves.contains(&id) || pcurve_geoms.contains(&id) {
-                continue;
+            if let Some(("DEFINITIONAL_REPRESENTATION", d)) = m.simple(id) {
+                pcurve_geoms.extend(at(d, 1).list().iter().filter_map(|v| v.r()));
             }
-            let r = m.get(id).unwrap();
-            let is_curve = r.iter().any(|(n, _)| n == "B_SPLINE_CURVE_WITH_KNOTS");
-            if is_curve {
-                if let Ok(c) = m.bspline_curve(id) {
-                    curves.push(ImportedCurve { label: format!("curve{id}"), curve: c, meta: Default::default() });
+        }
+        for &id in &ids {
+            if m.is_bspline_curve(id) && !used_curves.contains(&id) && !pcurve_geoms.contains(&id) {
+                if let Ok(curve) = m.bspline_curve(id) {
+                    items.push((Geo::Curve(ImportedCurve { label: format!("curve{id}"), curve, meta: meta_of(id) }), id));
                 }
             }
         }
     }
-    let (faces, groups, group_parents, shells) = place_instances(&m, &ids, faces, &face_ids, &mut warnings);
-    let mut m = IgesModel { faces, curves, unit_mm, warnings, groups, group_parents, level_names: Vec::new(), shells };
+    let tess = ids.iter().filter(|&&id| m.kind(id).contains("TRIANGULATED_") || m.kind(id) == "TESSELLATED_CURVE_SET").count();
+    if tess > 0 {
+        warnings.push(format!("tessellated geometry: {tess} not read"));
+    }
+    let (placed, groups, group_parents, shells) = place_instances(&m, &ids, items, &owner, &contexts, &composites, &mut warnings);
+    let (mut faces, mut curves, mut points) = (Vec::new(), Vec::new(), Vec::new());
+    for g in placed {
+        match g {
+            Geo::Face(f) => faces.push(f),
+            Geo::Curve(c) => curves.push(c),
+            Geo::Point(p) => points.push(p),
+        }
+    }
+    let mut m = IgesModel { faces, curves, points, unit_mm, warnings, groups, group_parents, level_names, shells };
     crate::iges_read::sanitize(&mut m);
     Ok(m)
 }

@@ -74,7 +74,8 @@ NEEDS = {
                          "pick the profile curve(s), then the path curve(s)"),
     "surfcore.square": (4, 0, True, "a surface from four boundary curves", "pick the four boundary curves (or surface edges with Pick > Edge)"),
     "surfcore.multi_blend": (None, 3, False, "surfaces filling a hole (3 or more sides), tangent to the surfaces around it",
-                             "pick the surfaces around the hole (or their edges with Pick > Edge), Enter"),
+                             "pick the surfaces around the hole, or its edges (Pick > Edge, curves on surface, curves); "
+                             "Enter"),
     "surfcore.profile_blend": (1, 2, False, "a blend between two surfaces shaped by profile curves",
                                "pick the two surfaces and one or more profile curves"),
     "surfcore.symmetric_fillet_line": (1, 1, False, "a fillet along a tangent line on one surface, matching a second surface",
@@ -98,7 +99,7 @@ NEEDS = {
                                    "or the gap trimmed out", "pick the curve(s) on surface (and the surface)"),
     "surfcore.stitch_seam": (1, 0, False, "seams rolling into a curve on a surface, with bulges, grooves and "
                                           "stitches; the surface under the seam trimmed away",
-                             "pick the curve(s) on surface (and the surface)"),
+                             "pick the curve(s) on surface (and neighbouring surfaces the strip reaches: Add Primary)"),
     "surfcore.draft": (1, 0, False, "a surface leaving curves or surface edges at a draft angle",
                        "pick curves, or surface edges with Pick > Edge"),
     "surfcore.ball_corner": (0, 4, True, "one surface in the corner of three fillets, its 4th edge on the primary "
@@ -217,15 +218,20 @@ PICKS = {
     "surfcore.mesh_boundaries": (lambda c, s, m, p: m >= 1, "curves along the borders of meshes", "pick one or more meshes"),
     "surfcore.mesh_weld_vertices": (lambda c, s, m, p: m >= 1, "vertices of a mesh at one place joined", "pick one or more meshes"),
     "surfcore.subdiv_to_mesh": (lambda c, s, m, p: m >= 1, "meshes from subdivision objects", "pick one or more meshes"),
-    "surfcore.mesh_project_curve": (lambda c, s, m, p: c >= 1 and m >= 1, "curves projected onto a mesh along the view", "pick the curves and the mesh"),
+    "surfcore.mesh_project_curve": (lambda c, s, m, p: c >= 1 and m >= 1, "curves projected onto a mesh along the view or a vector",
+                                    "pick the curves or surface edges, the mesh and, if wanted, a vector"),
     "surfcore.mesh_project_normal": (lambda c, s, m, p: c >= 1 and m >= 1, "curves projected square onto meshes", "pick the curves and the meshes"),
     "surfcore.mesh_cut": (lambda c, s, m, p: c >= 1 and m >= 1, "a mesh cut along curves", "pick the mesh and the curves on it"),
     "surfcore.mesh_collar": (lambda c, s, m, p: c >= 1 and m >= 1, "a surface along curves on a mesh", "pick the curves on the mesh and the mesh"),
     "surfcore.mesh_theoretical": (lambda c, s, m, p: c >= 1 and m >= 1, "the theoretical edge of a rounded mesh", "pick a curve along the rounded edge and the mesh"),
+    "surfcore.mesh_edge_reconstruct": (lambda c, s, m, p: c >= 1 and m >= 1, "the sharp edge of a rounded mesh as surfaces",
+                                       "pick a curve along the rounded edge and the mesh"),
+    "surfcore.mesh_patch": (lambda c, s, m, p: m >= 1, "holes of a mesh patched with its curvature", "pick one or more meshes"),
+    "surfcore.cloud_to_mesh": (lambda c, s, m, p: m >= 1, "meshes from point clouds", "pick point clouds"),
     "surfcore.mesh_intersect": (lambda c, s, m, p: m >= 1 and m + s >= 2, "curves where meshes cross",
                                 "pick two meshes, or meshes and surfaces"),
     "surfcore.mesh_positioning": (lambda c, s, m, p: m >= 1 and m + s >= 2, "a scan moved onto a mesh or surface",
-                                  "pick the scanned mesh, then the destination mesh or surface"),
+                                  "pick the scanned mesh, then the destination meshes or surfaces"),
     "surfcore.disp_map_to_mesh": (lambda c, s, m, p: s >= 1, "meshes from displaced surfaces",
                                   "pick surfaces with a displacement map"),
 }
@@ -234,6 +240,9 @@ PICKS = {
 def _enough(op, context):
     """PICKS' test on what is picked."""
     c, s = picked_counts(context)
+    if op in EDGE_TOOLS:
+        from .edges import picked
+        c += len(picked(context.scene))
     m = p = 0
     for o in context.selected_objects:
         if o.get("sc_display") or any(k in o for k in ("sc_surface", "sc_curve")):
@@ -268,7 +277,8 @@ def need_of(op):
     return None
 
 
-EDGE_TOOLS = {"surfcore.draft", "surfcore.multi_blend", "surfcore.rail", "surfcore.curve_duplicate", "surfcore.square"}          # tools that also take picked surface edges as curves
+EDGE_TOOLS = {"surfcore.draft", "surfcore.multi_blend", "surfcore.rail", "surfcore.curve_duplicate", "surfcore.square",
+              "surfcore.mesh_project_curve", "surfcore.mesh_project_normal"}          # tools that also take picked surface edges as curves
 
 
 def satisfied(op, context):
@@ -869,7 +879,7 @@ TITLES = {"CV": "New CV Curve", "EP": "New Edit Point Curve", "LINE": "Line", "P
           "LINEARC": "Line-arc"}
 SNAP_HINT = "   Alt: grid  Ctrl: point  Ctrl+Alt: curve  Tab: type"
 OTHER_TOOLS = {
-    "surfcore.edit_point_tool": "Edit Point: click to pick / unpick edit points (squares), drag to move the picked "
+    "surfcore.edit_point_tool": "Edit Point: click to pick / unpick edit points (squares; Shift+drag: a box), drag to move the picked "
                                 "ones; the others stay   Alt: grid  Ctrl: point  Ctrl+Alt: curve  Tab: type",
     "surfcore.drag_keypoints_tool": "Drag Keypoints: pick and drag a keypoint (circles), or pick one and type "
                                     "its position (Tab)   Alt: grid  Ctrl: point  Ctrl+Alt: curve",
@@ -1002,8 +1012,10 @@ def _update_status():
                     with bpy.context.temp_override(window=win):
                         text = cos.prompt(bpy.context)
             if text != _shown["text"]:
-                with bpy.context.temp_override(window=win):
-                    ws.status_text_set(text)
+                from .meshselect import STEP
+                if STEP["op"] is None:         # a picking step on a mesh shows its own prompt
+                    with bpy.context.temp_override(window=win):
+                        ws.status_text_set(text)
                 _shown["text"] = text
     except (AttributeError, ReferenceError, RuntimeError):
         pass

@@ -174,12 +174,18 @@ def _start_binormal(crv, t0):
     return np.cross(t, n)
 
 
-def bend_points(P, axis, lo, hi, crv, fit_length=False, slide=0.0):
+def bend_points(P, axis, lo, hi, crv, fit_length=False, slide=0.0, rotate=0.0, scale=1.0):
     """Points of targets laid along `axis` bent onto the world curve `crv` (see the module docstring); `slide`: where
-    the targets' middle goes along the curve (its length from the start; Fit Length off)."""
+    the targets' middle goes along the curve (its length from the start; Fit Length off); before that they are scaled
+    about their middle and turned about the axis by rotate (radians)."""
     k = "XYZ".index(axis)
     i, j = [(1, 2), (2, 0), (0, 1)][k]
     c = (lo + hi) / 2
+    if rotate or scale != 1.0:
+        D, (cr, sr) = P - c, (math.cos(rotate), math.sin(rotate))
+        Q = D.copy()
+        Q[:, i], Q[:, j] = cr * D[:, i] - sr * D[:, j], sr * D[:, i] + cr * D[:, j]
+        P, lo, hi = c + scale * Q, c + scale * (lo - c), c + scale * (hi - c)
     L, C, T = _curve_frames(crv, 4000)                # fine: the lengths along it within ~1e-4 mm
     # the frame at the start, as Alias 2027.1's Bend Rig: the first cross direction along the curve's Frenet binormal
     # there (a straight start: along T x (T x Z)), the second against its normal; then carried rotation-minimising
@@ -323,21 +329,25 @@ class SURFCORE_OT_twist_rig(_Rig, bpy.types.Operator):
     end_angle: FloatProperty(name="End Angle", default=math.radians(90.0), subtype='ANGLE',
                              description="The angle from the End handle (90 % along the axis) on (Alias 2027.1: "
                                          "90 deg)")
-    axis_curve: BoolProperty(name="Axis Curve", default=False,
+    axis_curve: BoolProperty(name="Axis Curve", default=False, options={'SKIP_SAVE'},
                              description="Alias' twist axis curve: twist about the curve picked last (each point "
                                          "about the tangent at its closest curve point, the angle along its length) "
-                                         "instead of the X / Y / Z axis")
+                                         "instead of the X / Y / Z axis. On by itself when a curve was picked beside "
+                                         "the geometry")
     handles: bpy.props.StringProperty(name="Twist Handles", default="",
                                       description="Alias' twist handles between start and end: position:angle pairs "
                                                   "(position 0 .. 1 along the axis, angle in degrees), e.g. "
-                                                  "'0.5:90' or '0.3:20, 0.7:-20'; the angle runs linearly between")
+                                                  "'0.5:90' or '0.3:20, 0.7:-20'; between them the angle eases in "
+                                                  "and out")
 
     def execute(self, context):
         from .prompts import _picked_inputs
         obs = _targets(_picked_inputs(context))
         about = None
+        from .curves import is_sc_curve
+        if not self.properties.is_property_set("axis_curve"):     # Alias asks for the geometry, then for the axis curve
+            self.axis_curve = len(obs) > 1 and any(is_sc_curve(o) for o in obs)
         if self.axis_curve:
-            from .curves import is_sc_curve
             from .curveedit import world
             curves = [o for o in obs if is_sc_curve(o)]
             if not curves or len(obs) < 2:
@@ -392,6 +402,12 @@ class SURFCORE_OT_bend_rig(_Rig, bpy.types.Operator):
                                          "fewest equal parts giving at least this many (Alias 2027.1's Bend Rig "
                                          "keeps a 2 x 1-span strip: 1)")
     min_spans_v: IntProperty(name="Minimum Spans V", default=1, min=1, max=64)
+    rotate: FloatProperty(name="Rotate", default=0.0, subtype='ANGLE',
+                          description="The targets turned about their axis before they are bent (Alias' Rotate; which way "
+                                      "it turns there was not compared)")
+    scale: FloatProperty(name="Scale", default=1.0, min=1e-3, soft_max=10.0,
+                         description="The targets scaled about their middle before they are bent (Alias' Scale, not "
+                                     "compared)")
     sequence: BoolProperty(name="Bend Curve Sequence", default=False,
                            description="Alias' sequence of bend curves: the curves joined end to end and tangent "
                                        "with the bend curve continue it (one path)")
@@ -414,7 +430,8 @@ class SURFCORE_OT_bend_rig(_Rig, bpy.types.Operator):
             return {'CANCELLED'}
         lo, hi = bbox(obs)                        # the targets' box (not the picked bend sequence)
         fit = self._fit()
-        move_targets(obs, lambda X: bend_points(X, self.axis, lo, hi, crv, self.fit_length, self.slide),
+        move_targets(obs, lambda X: bend_points(X, self.axis, lo, hi, crv, self.fit_length, self.slide, self.rotate,
+                                                 self.scale),
                      refined(obs, fit) if fit else None)
         self.report({'INFO'}, f"Bend Rig: {len(obs)} object(s) bent onto {bend.name}"
                               + (f" and {n_bend - 1} curve(s) joined to it" if n_bend > 1 else ""))

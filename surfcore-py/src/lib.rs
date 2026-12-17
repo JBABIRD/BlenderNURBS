@@ -8,6 +8,8 @@
 //! Curve tuple: (degree, knots, points, weights)
 //! Edges: "U0", "U1", "V0", "V1". Ends: "start", "end". Levels: "G0".."G3".
 
+mod meshops_py;
+
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use surfcore::{AlignOptions, Edge, End, Level, NurbsCurve, NurbsSurface, Tolerances, Vec3};
@@ -440,25 +442,18 @@ fn read_iges(path: &str) -> PyResult<(Vec<(String, SurfT, Loops, bool, Option<[f
 
 type Meta = (usize, i64, bool, Option<[f64; 3]>, String);
 
-/// IGES structure as Alias reads it, next to the same faces and curves as read_iges:
-/// (faces, curves, unit_mm, warnings, (face_meta, curve_meta, groups, level_names, shells)).
-/// meta = (DE number, level, hidden, colour, colour name); groups = [(name, [DE numbers])], nested ones flattened;
-/// shells = [(name, [DE numbers of their faces])]; group_parents = per group the index of the group it is in, or -1
-/// (subfigure instances nest).
-#[pyfunction]
-#[allow(clippy::type_complexity)]
-fn read_iges_structured(
-    path: &str,
-) -> PyResult<(
+type Structured = (
     Vec<(String, SurfT, Loops, bool, Option<[f64; 3]>)>,
     Vec<(String, CurveT)>,
     f64,
     Vec<String>,
-    (Vec<Meta>, Vec<Meta>, Vec<(String, Vec<usize>)>, Vec<(i64, String)>, Vec<(String, Vec<usize>)>, Vec<i64>),
-)> {
+    (Vec<Meta>, Vec<Meta>, Vec<(String, Vec<usize>)>, Vec<(i64, String)>, Vec<(String, Vec<usize>)>, Vec<i64>, Vec<(String, P3, Meta)>),
+);
+
+fn structured(path: &str, read: fn(&str) -> Result<surfcore::iges_read::IgesModel, surfcore::Error>) -> PyResult<Structured> {
     let bytes = std::fs::read(path).map_err(|e| PyValueError::new_err(e.to_string()))?;
     let text = String::from_utf8_lossy(&bytes);
-    let m = std::panic::catch_unwind(|| surfcore::iges_read::read_iges(&text))
+    let m = std::panic::catch_unwind(|| read(&text))
         .map_err(|_| PyValueError::new_err("the file is malformed (reader failed internally)"))?
         .map_err(err)?;
     let meta = |x: &surfcore::iges_read::EntityMeta| (x.de, x.level, x.hidden, x.color, x.color_name.clone());
@@ -466,35 +461,26 @@ fn read_iges_structured(
     let curves = m.curves.iter().map(|c| (c.label.clone(), from_curve(&c.curve))).collect();
     let fm = m.faces.iter().map(|f| meta(&f.meta)).collect();
     let cm = m.curves.iter().map(|c| meta(&c.meta)).collect();
+    let pts = m.points.iter().map(|p| (p.label.clone(), p.point.to_array(), meta(&p.meta))).collect();
     let gp: Vec<i64> = m.group_parents.iter().map(|p| p.map_or(-1, |i| i as i64)).collect();
-    Ok((faces, curves, m.unit_mm, m.warnings, (fm, cm, m.groups, m.level_names, m.shells, gp)))
+    Ok((faces, curves, m.unit_mm, m.warnings, (fm, cm, m.groups, m.level_names, m.shells, gp, pts)))
+}
+
+/// IGES structure as Alias reads it, next to the same faces and curves as read_iges:
+/// (faces, curves, unit_mm, warnings, (face_meta, curve_meta, groups, level_names, shells, group_parents, points)).
+/// meta = (DE number, level, hidden, colour, colour name); groups = [(name, [DE numbers])], nested ones flattened;
+/// shells = [(name, [DE numbers of their faces])]; group_parents = per group the index of the group it is in, or -1
+/// (subfigure instances nest); points = [(label, (x, y, z), meta)].
+#[pyfunction]
+fn read_iges_structured(path: &str) -> PyResult<Structured> {
+    structured(path, surfcore::iges_read::read_iges)
 }
 
 /// Read a STEP file with its structure: same result shape as read_iges_structured (assembly instances as groups,
-/// B-rep shells; no levels).
+/// B-rep shells, layers as levels).
 #[pyfunction]
-#[allow(clippy::type_complexity)]
-fn read_step_structured(
-    path: &str,
-) -> PyResult<(
-    Vec<(String, SurfT, Loops, bool, Option<[f64; 3]>)>,
-    Vec<(String, CurveT)>,
-    f64,
-    Vec<String>,
-    (Vec<Meta>, Vec<Meta>, Vec<(String, Vec<usize>)>, Vec<(i64, String)>, Vec<(String, Vec<usize>)>, Vec<i64>),
-)> {
-    let bytes = std::fs::read(path).map_err(|e| PyValueError::new_err(e.to_string()))?;
-    let text = String::from_utf8_lossy(&bytes);
-    let m = std::panic::catch_unwind(|| surfcore::step_read::read_step(&text))
-        .map_err(|_| PyValueError::new_err("the file is malformed (reader failed internally)"))?
-        .map_err(err)?;
-    let meta = |x: &surfcore::iges_read::EntityMeta| (x.de, x.level, x.hidden, x.color, x.color_name.clone());
-    let faces = m.faces.iter().map(|f| (f.label.clone(), from_surface(&f.surface), f.loops.clone(), f.natural, f.color)).collect();
-    let curves = m.curves.iter().map(|c| (c.label.clone(), from_curve(&c.curve))).collect();
-    let fm = m.faces.iter().map(|f| meta(&f.meta)).collect();
-    let cm = m.curves.iter().map(|c| meta(&c.meta)).collect();
-    let gp: Vec<i64> = m.group_parents.iter().map(|p| p.map_or(-1, |i| i as i64)).collect();
-    Ok((faces, curves, m.unit_mm, m.warnings, (fm, cm, m.groups, m.level_names, m.shells, gp)))
+fn read_step_structured(path: &str) -> PyResult<Structured> {
+    structured(path, surfcore::step_read::read_step)
 }
 
 /// Points and unit normals of a surface at the given (u, v).
@@ -1141,6 +1127,7 @@ fn surfcore_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(edge_match, m)?)?;
     m.add_function(wrap_pyfunction!(section_curvature, m)?)?;
     m.add_function(wrap_pyfunction!(curve_curve_closest, m)?)?;
+    meshops_py::register(m)?;
     m.add_function(wrap_pyfunction!(curve_free_passes, m)?)?;
     Ok(())
 }

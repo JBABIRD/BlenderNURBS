@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Multi Blend for holes with 3 or more sides: one four-sided degree-4 Bezier patch per corner of the hole (Alias:
+"""Multi Blend for holes with 2 or more sides: one four-sided degree-4 Bezier patch per corner of the hole (Alias:
 degree 4), all meeting at a star point in the middle. The patches start as Coons patches between the hole's border and
 straight seams; multiblend_g2.refine then makes them tangent to the surroundings and to each other.
 
@@ -13,6 +13,155 @@ import numpy as np
 DEG = 4
 N = DEG + 1
 G2_DEG, INNER_DEG = 7, 5         # Alias: Seam Continuity G2; Inner Curvature with G1 seams
+MAX_DEG = 9
+CHAIN_ANGLE = 1.0                # Chain Select: edges that run on into each other within this angle are one side
+
+
+class Side:
+    """One side of the hole: its curve and the surfaces it lies on (none: a free curve, only met). edge: "U0" ... when
+    the side is one whole surface edge."""
+
+    def __init__(self, curve, on=(), edge=None):
+        self.curve, self.on, self.edge = curve, list(on), edge
+
+    @staticmethod
+    def of(x):
+        """x: a Side, or a (SurfT, edge) (edge None: no curve)."""
+        if isinstance(x, Side):
+            return x
+        if x[1] is None:
+            return Side(None, [x[0]])
+        from .edges import edge_curve
+        return Side(edge_curve(*x), [x[0]], x[1].upper())
+
+    def foot(self, sc, p):
+        """(surface, u, v) of the surface nearest to p, or None."""
+        best = None
+        for S in self.on:
+            u, v, d = sc.surface_closest(S, tuple(map(float, p)))
+            if best is None or d < best[3]:
+                best = (S, u, v, d)
+        return best[:3] if best else None
+
+
+def ends(crv):
+    return np.array(crv[2][0], dtype=np.float64), np.array(crv[2][-1], dtype=np.float64)
+
+
+def turned(c):
+    """The curve run the other way."""
+    return (c[0], [c[1][0] + c[1][-1] - x for x in reversed(c[1])], list(reversed(c[2])),
+            None if c[3] is None else list(reversed(c[3])))
+
+
+def end_tangent(sc, c, at_end):
+    d = np.array(sc.curve_eval(c, float(c[1][-c[0] - 1] if at_end else c[1][c[0]]), 1)[1], dtype=np.float64)
+    return d / (np.linalg.norm(d) or 1.0)
+
+
+def chain_curve(sc, crvs):
+    """Curves in order and direction, each starting where the one before ends, as one curve: the pieces exact, each
+    over its length in the parameter, joined with full knots."""
+    deg = max(c[0] for c in crvs)
+    size = sum(float(np.linalg.norm(np.ptp(np.array(c[2], dtype=np.float64), axis=0))) for c in crvs)
+    knots, pts, wts, at = [0.0] * (deg + 1), [], [], 0.0
+    for c in crvs:
+        if c[0] < deg:
+            c, _dev = sc.curve_change_degree(c, deg)
+        a, b = float(c[1][deg]), float(c[1][-deg - 1])
+        Q = np.array([sc.curve_eval(c, float(t), 0)[0] for t in np.linspace(a, b, 65)])
+        L = float(np.linalg.norm(np.diff(Q, axis=0), axis=1).sum()) / size
+        if L <= 0.0:
+            raise ValueError("an edge has no length")
+        w = [1.0] * len(c[2]) if c[3] is None else [float(x) for x in c[3]]
+        f = wts[-1] / w[0] if wts else 1.0
+        P, w = [np.array(q, dtype=np.float64) for q in c[2]], [x * f for x in w]
+        if pts:
+            pts[-1] = 0.5 * (pts[-1] + P[0])
+            P, w = P[1:], w[1:]
+        pts, wts = pts + P, wts + w
+        knots += [at + (float(x) - a) / (b - a) * L for x in c[1][deg + 1:-deg - 1]] + [at + L] * deg
+        at += L
+    knots.append(knots[-1])
+    flat = max(wts) - min(wts) <= 1e-12 * max(wts)
+    return deg, knots, [tuple(map(float, p)) for p in pts], None if flat else wts
+
+
+def loop_order(crvs):
+    """The curves as a loop round the hole, from the first one on: [(index, run the other way?)]."""
+    order, rest = [(0, False)], list(range(1, len(crvs)))
+    tail = ends(crvs[0])[1]
+    while rest:
+        near = lambda q: [float(np.linalg.norm(e - tail)) for e in ends(crvs[q])]
+        j = min(rest, key=lambda q: min(near(q)))
+        rev = near(j)[1] < near(j)[0]
+        tail = ends(crvs[j])[0 if rev else 1]
+        order.append((j, rev))
+        rest.remove(j)
+    if len(crvs) == 2 and np.linalg.norm(ends(crvs[0])[1] - tail) < np.linalg.norm(ends(crvs[0])[0] - tail):
+        order[1] = (order[1][0], not order[1][1])
+    return order
+
+
+def chained(sc, sides, angle=CHAIN_ANGLE):
+    """Alias' Chain Select: the sides (any order) with those that run on into each other (tangent) put together, in
+    loop order. The sides as they are when fewer than three corners would be left."""
+    sides = [Side.of(x) for x in sides]
+    if len(sides) < 4:
+        return sides
+    order = loop_order([x.curve for x in sides])
+    run = [turned(sides[j].curve) if rev else sides[j].curve for j, rev in order]
+    n = len(run)
+    cos = float(np.cos(np.radians(angle)))
+    smooth = [float(end_tangent(sc, run[i - 1], True) @ end_tangent(sc, run[i], False)) >= cos for i in range(n)]
+    corners = [i for i in range(n) if not smooth[i]]     # corner i: where side i starts
+    if len(corners) == n or len(corners) < 3:
+        return sides
+    out = []
+    for a, b in zip(corners, corners[1:] + [corners[0] + n]):
+        part = [q % n for q in range(a, b)]
+        if len(part) == 1:
+            out.append(sides[order[part[0]][0]])
+            continue
+        on = []
+        for q in part:
+            on += [S for S in sides[order[q][0]].on if S not in on]
+        out.append(Side(chain_curve(sc, [run[q] for q in part]), on))
+    return out
+
+
+def sides_of(sc, items, curves, surfs, chain=False):
+    """The sides from what was picked: ["E", surface index, edge] a surface's edge, ["C", curve index, surface index or
+    -1] a curve (on that surface, else free). chain: Chain Select."""
+    from .edges import edge_curve
+    out = []
+    for kind, i, x in items:
+        if kind == "E":
+            out.append(Side(edge_curve(surfs[i], x), [surfs[i]], x.upper()))
+        else:
+            out.append(Side(curves[i], [surfs[x]] if x >= 0 else []))
+    return chained(sc, out) if chain else out
+
+
+def corner_gap(sides):
+    """(the largest gap between a side's end and the next side, the shortest side's chord)."""
+    crvs = [Side.of(x).curve for x in sides]
+    run = [turned(crvs[j]) if rev else crvs[j] for j, rev in loop_order(crvs)]
+    gap = max(float(np.linalg.norm(ends(run[i - 1])[1] - ends(run[i])[0])) for i in range(len(run)))
+    return gap, min(float(np.linalg.norm(np.subtract(*ends(c)))) for c in run)
+
+
+def border_gap(sc, sides, patches, n=21):
+    """The largest distance between the patches' outer edges and the sides."""
+    worst = 0.0
+    crvs = [Side.of(x).curve for x in sides]
+    for P in patches:
+        for t in np.linspace(0.0, 1.0, n):
+            for uv in ((float(t), 0.0), (0.0, float(t))):
+                q = sc.surface_eval(P, [uv])[0][0]
+                worst = max(worst, min(float(np.linalg.norm(np.array(sc.curve_closest(c, tuple(q))[1]) - q))
+                                       for c in crvs))
+    return worst
 
 
 def split_param(sc, crv, split="PARAMETER", at=0.5):
@@ -42,13 +191,16 @@ def split_param(sc, crv, split="PARAMETER", at=0.5):
 def _split_half(sc, crv, first, split="PARAMETER", at=0.5, deg=DEG):
     """The first or second part (Edge Split Type: by parameter, arc length or a fraction of it) of a curve, as
     degree-deg Bezier CVs."""
-    lo, hi = sc.curve_split(crv, split_param(sc, crv, split, at)) if hasattr(sc, "curve_split") else (None, None)
-    half = lo if first else hi
+    a, b = float(crv[1][crv[0]]), float(crv[1][-crv[0] - 1])
+    u = (split_param(sc, crv, split, at) - a) / (b - a)
+    near = min(((float(x) - a) / (b - a) for x in crv[1]), key=lambda x: abs(x - u))      # (a knot there: exactly on it)
+    half = sc.curve_split(crv, near if abs(near - u) < 1e-9 else u)[0 if first else 1]
     if half[0] < deg:
         half, _dev = sc.curve_change_degree(half, deg)
     P = np.array(half[2], dtype=np.float64)
-    if len(P) != deg + 1:
-        # more than one span: refit as one Bezier through samples (approximate)
+    rational = half[3] is not None and max(half[3]) - min(half[3]) > 1e-12 * max(half[3])
+    if len(P) != deg + 1 or rational:
+        # more than one span (or rational): refit as one Bezier through samples (approximate)
         ts = np.linspace(half[1][half[0]], half[1][-half[0] - 1], 41)
         Q = np.array([sc.curve_eval(half, float(t), 0)[0] for t in ts])
         from math import comb
@@ -69,7 +221,7 @@ def _split_half(sc, crv, first, split="PARAMETER", at=0.5, deg=DEG):
 
 
 def star_rule(sc, around, first, second, cut, shape_factor=1.0, cross_variation=False):
-    """Alias' automatic star point and seams (measured, alias_check/MULTI_BLEND_2027.md). around: [(SurfT, edge)] in
+    """Alias' automatic star point and seams (measured, alias_check/MULTI_BLEND_2027.md). around: the sides (Side) in
     loop order; first / second: the sides' halves (C_i -> M_i -> C_(i+1)); cut: where M_i lies in side i's parameter
     range (0..1). Returns (star, M, out, into):
     into[i], the seam's tangent where it leaves side i at M_i: the neighbouring sides' tangents at the side's two ends,
@@ -79,19 +231,37 @@ def star_rule(sc, around, first, second, cut, shape_factor=1.0, cross_variation=
     n = len(around)
     s = min(1.9, float(shape_factor))
     M = np.array([f[-1] for f in first], dtype=np.float64)
-    deg = len(first[0]) - 1
     grow = 1.0 / (2.0 * np.sin(np.pi / n) ** 2)
     grow, grow_along = (1.0, grow) if cross_variation else (grow, 1.0)
     into = np.zeros((n, 3))
-    for i, (S, edge) in enumerate(around):
+    half_speed = []                                     # the sides' tangents at their ends, over half their parameter range
+    for x in around:
+        c = x.curve
+        a, b = float(c[1][c[0]]), float(c[1][-c[0] - 1])
+        d0, d1 = (np.array(sc.curve_eval(c, t, 1)[1], dtype=np.float64) * 0.5 * (b - a) for t in (a, b))
+        e0, e1 = (float(np.linalg.norm(e - first[len(half_speed)][0])) for e in ends(c))
+        fwd = e0 <= e1
+        half_speed.append((d0, d1) if fwd else (-d1, -d0))
+    plane = np.linalg.svd(M - M.mean(axis=0))[2][2]
+    for i, side in enumerate(around):
         def frame(p):
-            u, v, _d = sc.surface_closest(S, tuple(map(float, p)))
-            D = sc.surface_derivs(S, u, v, 1)
-            across, along = (D[1][0], D[0][1]) if edge.upper().startswith("U") else (D[0][1], D[1][0])
-            return np.array([across, along], dtype=np.float64).T
+            at = side.foot(sc, p)
+            if at and side.edge:
+                D = sc.surface_derivs(*at, 1)
+                across, along = (D[1][0], D[0][1]) if side.edge.startswith("U") else (D[0][1], D[1][0])
+                return np.array([across, along], dtype=np.float64).T
+            # several surfaces, a curve on a surface or a free curve: along the side, and square to it in the surface
+            # (a free curve: in the hole's plane)
+            along = np.array(sc.curve_eval(side.curve, sc.curve_closest(side.curve, tuple(map(float, p)))[0], 1)[1])
+            along = along / (np.linalg.norm(along) or 1.0)
+            if at:
+                nrm = np.array(sc.surface_eval(at[0], [at[1:]])[1][0])
+            else:
+                nrm = plane
+            across = np.cross(nrm, along)
+            return np.array([across / (np.linalg.norm(across) or 1.0), along]).T
         j = (i + 1) % n
-        back = deg * (second[i - 1][-2] - second[i - 1][-1]) / (2.0 * cut[i - 1])            # at C_i, the side before
-        on = deg * (first[j][1] - first[j][0]) / (2.0 * (1.0 - cut[j]))                      # at C_(i+1), the next side
+        back, on = -half_speed[i - 1][1], half_speed[j][0]       # at C_i the side before, at C_(i+1) the next side
         a, b = (np.linalg.lstsq(frame(p), w, rcond=None)[0] for p, w in ((first[i][0], back), (second[i][-1], on)))
         c = 0.5 * (a + b)
         into[i] = frame(M[i]) @ (grow * c[0], grow_along * (c[1] + (2.0 * cut[i] - 1.0) * (b - a)[1]))
@@ -116,11 +286,14 @@ def seam_curves(sc, around, star, M, out, into):
             F[q] = -c * (1.0 - 2.0 * c) / (1.0 - c) * T[q] if q in (1, n - 1) else 0.0
     bend = np.fft.ifft(F, axis=0).real
     res = []
-    for i, (S, _edge) in enumerate(around):
-        u, v, _d = sc.surface_closest(S, tuple(map(float, M[i])))
-        D = [[np.array(x, dtype=np.float64) for x in r] for r in sc.surface_derivs(S, u, v, 2)]
-        a, b = np.linalg.lstsq(np.stack([D[1][0], D[0][1]], 1), into[i], rcond=None)[0]
-        side = a * a * D[2][0] + 2.0 * a * b * D[1][1] + b * b * D[0][2]
+    for i, sd in enumerate(around):
+        at = sd.foot(sc, M[i])
+        if at:
+            D = [[np.array(x, dtype=np.float64) for x in r] for r in sc.surface_derivs(*at, 2)]
+            a, b = np.linalg.lstsq(np.stack([D[1][0], D[0][1]], 1), into[i], rcond=None)[0]
+            side = a * a * D[2][0] + 2.0 * a * b * D[1][1] + b * b * D[0][2]
+        else:                                           # a free curve: as the cubic with these ends
+            side = 6.0 * (star - M[i]) + 2.0 * start[i] + 4.0 * end[i]
         p1, p4 = star + start[i] / 5.0, M[i] - end[i] / 5.0
         res.append(np.array([star, p1, 2.0 * p1 - star + bend[i] / 20.0, 2.0 * p4 - M[i] + side / 20.0, p4, M[i]]))
     return res
@@ -131,16 +304,17 @@ _last = {}                       # the last solved hole: the history asks for it
 
 def patches_of(sc, masters, **options):
     """multi_blend_n, the last result kept."""
-    key = repr((masters, sorted(options.items())))
+    key = repr(([(x.curve, x.on, x.edge) if isinstance(x, Side) else x for x in masters], sorted(options.items())))
     if _last.get("key") != key:
         _last.update(key=key, value=multi_blend_n(sc, masters, **options))
     return _last["value"]
 
 
 def multi_blend_n(sc, masters, split="PARAMETER", star_height=0.0, star_shift=(0.0, 0.0), star_view=None, split_at=None,
-                  seam_g2=False, edge_g2=False, shape_factor=1.0, inner_g2=False, cross_variation=False):
-    """masters: [(SurfT, edge)] in loop order (side i ends where side i+1 starts). Returns the
-    patches (SurfT list) and the star point. split: Alias' Edge Split Type (PARAMETER / ARC_LENGTH);
+                  seam_g2=False, edge_g2=False, shape_factor=1.0, inner_g2=False, cross_variation=False, tol=None):
+    """masters: the sides ((SurfT, edge) or Side), in any order. Returns the patches (SurfT list) and the star point.
+    tol: the degree goes up (at most 9) until the patches' borders are within it of the sides.
+    split: Alias' Edge Split Type (PARAMETER / ARC_LENGTH);
     star_height: Alias' Star Point Modification Normal (the automatic star point moved this far along its normal,
     toward the side the surrounding surfaces' normals face; 0 = Automatic); star_shift: Star Point Modification
     Planar (the star point moved within its tangent plane: along the direction to the first side's middle, and
@@ -150,38 +324,33 @@ def multi_blend_n(sc, masters, split="PARAMETER", star_height=0.0, star_shift=(0
     seam_g2 / edge_g2: curvature continuous across the seams (multiblend_g2, degree 7 as Alias) / to the surroundings;
     inner_g2: Alias' Inner Curvature (degree 5); shape_factor: scales the star point's height (star_rule);
     cross_variation: Alias' Cross Variation, with G2 seams only (with G1 seams Alias' result changes by < 0.5 mm)."""
-    from .edges import edge_curve
     from .multiblend_g2 import elevate, refine
+    masters = [Side.of(x) for x in masters]
     n = len(masters)
-    # put the sides in loop order (each starts where the previous one ends, either direction)
-    curves = [edge_curve(S, e) for S, e in masters]
-    endp = [(np.array(c[2][0]), np.array(c[2][-1])) for c in curves]
-    order = [0]
-    tail = endp[0][1]
-    while len(order) < n:
-        rest = [k for k in range(n) if k not in order]
-        k = min(rest, key=lambda q: min(np.linalg.norm(endp[q][0] - tail), np.linalg.norm(endp[q][1] - tail)))
-        a_, b_ = endp[k]
-        tail = b_ if np.linalg.norm(a_ - tail) <= np.linalg.norm(b_ - tail) else a_
-        order.append(k)
-    masters = [masters[k] for k in order]
-    sides = [curves[k] for k in order]
-    at = [float(split_at[k]) if split_at is not None and k < len(split_at) else 0.5 for k in order]
-    # orient the sides as a loop
-    ends = lambda c: (np.array(c[2][0]), np.array(c[2][-1]))
-    rev = lambda c: (c[0], [c[1][0] + c[1][-1] - x for x in reversed(c[1])], list(reversed(c[2])),
-                     None if c[3] is None else list(reversed(c[3])))
-    a0, b0 = ends(sides[0])
-    a1, b1 = ends(sides[1])
-    if min(np.linalg.norm(a0 - a1), np.linalg.norm(a0 - b1)) < min(np.linalg.norm(b0 - a1), np.linalg.norm(b0 - b1)):
-        sides[0] = rev(sides[0])
-        at[0] = 1.0 - at[0]
-    for i in range(1, n):
-        prev_end = ends(sides[i - 1])[1]
-        a, b = ends(sides[i])
-        if np.linalg.norm(b - prev_end) < np.linalg.norm(a - prev_end):
-            sides[i] = rev(sides[i])
-            at[i] = 1.0 - at[i]
+    if n < 3:
+        raise ValueError("three or more sides are needed")
+    order = loop_order([x.curve for x in masters])
+    sides, at = [], []
+    for j, rev in order:
+        f = float(split_at[j]) if split_at is not None and j < len(split_at) else 0.5
+        sides.append(turned(masters[j].curve) if rev else masters[j].curve)
+        at.append(1.0 - f if rev else f)
+    masters = [masters[j] for j, _rev in order]
+    raised = 0                                          # the degree for sides a Bezier of the usual one cannot follow
+    if tol:
+        usual = (G2_DEG if n == 3 else G2_DEG - 1) if seam_g2 else INNER_DEG if inner_g2 else DEG
+        for c, f in zip(sides, at):
+            t = split_param(sc, c, split, f)
+            for half, (x, y) in ((True, (float(c[1][c[0]]), t)), (False, (t, float(c[1][-c[0] - 1])))):
+                q = max(usual, raised)
+                Q = [np.array(sc.curve_eval(c, float(x + (y - x) * r), 0)[0]) for r in np.linspace(0.0, 1.0, 41)]
+                while q < MAX_DEG:
+                    B = np.array(_split_half(sc, c, half, split, f, q))
+                    z = (q, [0.0] * (q + 1) + [1.0] * (q + 1), [tuple(map(float, p)) for p in B], None)
+                    if max(float(np.linalg.norm(np.array(sc.curve_closest(z, tuple(p))[1]) - p)) for p in Q) <= tol:
+                        break
+                    q += 1
+                raised = max(raised, q if q > usual else 0)
     first = [_split_half(sc, c, True, split, f) for c, f in zip(sides, at)]     # C_i -> M_i
     second = [_split_half(sc, c, False, split, f) for c, f in zip(sides, at)]   # M_i -> C_(i+1)
     cut = []
@@ -224,7 +393,7 @@ def multi_blend_n(sc, masters, split="PARAMETER", star_height=0.0, star_shift=(0
     def borders(deg):
         return ([_split_half(sc, c, True, split, f, deg) for c, f in zip(sides, at)],
                 [_split_half(sc, c, False, split, f, deg) for c, f in zip(sides, at)])
-    around = [S for S, _e in masters]
+    around = masters
     star_moved = abs(star_height) > 0 or any(abs(float(x)) > 0 for x in star_shift)
     Ps = P0
     if star_moved or not (seam_g2 or edge_g2 or inner_g2):          # (G2 from the start shape: nearer to Alias)
@@ -232,9 +401,10 @@ def multi_blend_n(sc, masters, split="PARAMETER", star_height=0.0, star_shift=(0
     if star_moved:
         nrm = star_normal(Ps)
         up = np.zeros(3)                        # the side the surrounding surfaces' normals face
-        for (S, _e), m in zip(masters, M):
-            uu, vv, _d = sc.surface_closest(S, tuple(map(float, m)))
-            up += np.array(sc.surface_eval(S, [(uu, vv)])[1][0])
+        for x, m in zip(masters, M):
+            f = x.foot(sc, m)
+            if f:
+                up += np.array(sc.surface_eval(f[0], [f[1:]])[1][0])
         if float(nrm @ up) < 0:
             nrm = -nrm
         star = Ps[0][DEG, DEG] + star_height * nrm
@@ -254,10 +424,11 @@ def multi_blend_n(sc, masters, split="PARAMETER", star_height=0.0, star_shift=(0
         Ps = refine(sc, Ps, around, borders, seam_g2=False, deg=DEG, star=star, ends=(out, into))
     hold = None
     if seam_g2 and not star_moved:
-        hold = [elevate(c[::-1], G2_DEG if n == 3 else G2_DEG - 1) for c in seam_curves(sc, masters, star, M, out, into)]
-    if seam_g2 or edge_g2 or inner_g2:
+        hold = [elevate(c[::-1], raised or (G2_DEG if n == 3 else G2_DEG - 1)) for c in seam_curves(sc, masters, star, M, out, into)]
+    if seam_g2 or edge_g2 or inner_g2 or raised:
         Ps = refine(sc, Ps, around, borders, seam_g2 or inner_g2, edge_g2, star=star, ends=(out, into),
-                    seams=hold, deg=(G2_DEG if n == 3 else G2_DEG - 1) if seam_g2 else INNER_DEG if inner_g2 else DEG)
+                    seams=hold, deg=raised or ((G2_DEG if n == 3 else G2_DEG - 1) if seam_g2 else INNER_DEG if inner_g2
+                                              else DEG))
     res = []
     for i in range(n):
         G = Ps[i]

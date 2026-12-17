@@ -43,3 +43,20 @@ fn short_records_are_no_panic() {
         #4=(B_SPLINE_CURVE() B_SPLINE_CURVE_WITH_KNOTS());\n#5=ADVANCED_FACE('',(),#2,.T.);";
     let _ = read_step(&wrap(data));
 }
+
+#[test]
+fn curves_that_refer_to_each_other_end() {
+    let free = "#20=CARTESIAN_POINT('',(0.,0.,0.));#21=CARTESIAN_POINT('',(1.,0.,0.));#30=GEOMETRIC_CURVE_SET('',(#1));";
+    // two surface curves, each the other's 3D curve
+    let _ = read_step(&wrap(&format!("{free}#1=SURFACE_CURVE('',#2,(),.CURVE_3D.);#2=SURFACE_CURVE('',#1,(),.CURVE_3D.);")));
+}
+
+#[test]
+fn trimmed_curves_that_refer_to_each_other_end() {
+    let free = "#20=CARTESIAN_POINT('',(0.,0.,0.));#21=CARTESIAN_POINT('',(1.,0.,0.));#30=GEOMETRIC_CURVE_SET('',(#1));";
+    // trimmed curves cut at points, each the other's basis; one that is its own basis
+    let _ = read_step(&wrap(&format!("{free}#1=TRIMMED_CURVE('',#2,(#20),(#21),.T.,.CARTESIAN.);#2=TRIMMED_CURVE('',#1,(#20),(#21),.T.,.CARTESIAN.);")));
+    let _ = read_step(&wrap(&format!("{free}#1=TRIMMED_CURVE('',#1,(#20),(#21),.T.,.CARTESIAN.);")));
+    // a composite curve of itself
+    let _ = read_step(&wrap(&format!("{free}#1=COMPOSITE_CURVE('',(#3,#3,#3),.F.);#3=COMPOSITE_CURVE_SEGMENT(.CONTINUOUS.,.T.,#1);")));
+}

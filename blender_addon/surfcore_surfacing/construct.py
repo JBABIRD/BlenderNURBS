@@ -81,6 +81,17 @@ def _new(context, kind, M, size):
     return ob
 
 
+def imported_point(context, name, p, coll):
+    """A construction Point read from a file (no selection change: the import selects what it made)."""
+    ob = bpy.data.objects.new(name, None)
+    ob.empty_display_type = 'PLAIN_AXES'
+    ob.empty_display_size = _units(context, POINT_SIZE)
+    ob.matrix_world = Matrix.Translation(p)
+    ob["sc_construction"] = "POINT"
+    coll.objects.link(ob)
+    return ob
+
+
 def _frame(z, x_hint=None):
     """A rotation whose Z is z (and X as near x_hint as it can be)."""
     z = Vector(z).normalized()

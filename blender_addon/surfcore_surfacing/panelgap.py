@@ -538,7 +538,7 @@ class SURFCORE_OT_panel_gap(bpy.types.Operator):
             self.report({'WARNING'}, f"Panel Gap: {e}")
             return {'CANCELLED'}
         made = []
-        from .surftools import BUILD_KEY
+        from .surftools import BUILD_KEY, retrim_stamp
         for i, (name, F) in enumerate(pieces):
             if F is None:
                 continue
@@ -562,7 +562,7 @@ class SURFCORE_OT_panel_gap(bpy.types.Operator):
             before = json.loads(so["sc_trim"])["loops"] if so.get("sc_trim") else None
             first = made[0]
             spec0 = json.loads(first[BUILD_KEY])
-            spec0["retrim"] = {so.name: before, other.name: before}
+            spec0["retrim"], spec0["retrim_at"] = {so.name: before, other.name: before}, retrim_stamp()
             spec0["retrim_sides"] = {so.name: 1.0, other.name: -1.0}
             first[BUILD_KEY] = json.dumps(spec0)
             ok1 = trim_with_uv(so, cuts[1.0], mid, keep_click=False)

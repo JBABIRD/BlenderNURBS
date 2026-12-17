@@ -646,7 +646,7 @@ class SURFCORE_OT_tube(bpy.types.Operator):
         from .curves import is_sc_curve
         from .importing import TRIM_KEY
         from .surfedit import COS_KEY, sworld
-        from .surftools import BUILD_KEY, curve_world
+        from .surftools import BUILD_KEY, curve_world, retrim_stamp
         from .units import to_units
         sel = [o for o in context.selected_objects if not o.get("sc_display")]
         crvs = [o for o in sel if is_sc_curve(o)]
@@ -707,7 +707,7 @@ class SURFCORE_OT_tube(bpy.types.Operator):
                         notes.append(f"{so.name}: the offset lines do not cross the surface's edges; not trimmed")
                     elif tube_ob is not None and self.history:
                         sp = json.loads(tube_ob[BUILD_KEY])
-                        sp["retrim"] = {so.name: before}
+                        sp["retrim"], sp["retrim_at"] = {so.name: before}, retrim_stamp()
                         tube_ob[BUILD_KEY] = json.dumps(sp)
             except (ValueError, ZeroDivisionError, FloatingPointError, np.linalg.LinAlgError) as e:
                 self.report({'WARNING'}, f"Tubular Offset: {crv.name}: {e}")

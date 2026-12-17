@@ -1,18 +1,17 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Edit points (Alias Pick > Edit Point, then Move): pick the points where a curve passes at a knot and move them.
 
-The curve keeps its degree and knots, the moved edit points go exactly where the mouse is and every other edit point
-stays where it was. Cubic curves with simple knots as Alias 2027.1 (alias_check/EDIT_POINT_2027.md): the edit points
-are interpolated again, the end tangents along the circle through the first / last three edit points. Their length
-is the end chord before the move divided by the knot step (exact on Alias' results); at an end that moves itself it
-is |13 c - D| / 12 with c the chord from the moved end to its neighbour before the move and D three times the step
-from the moved end to the curve's second CV (exact for straight curves on unit knots, else within 0.1 mm of Alias'
-tangent length there; unequal knots up to some mm off: Alias' rule is not known for them). Quintic curves with
-simple knots (Alias 2027.1, 2026-12-15): interpolated again too, the end tangents along the circles with the chords
-after the move, no second derivative at the ends (Alias' own end condition is not known: its CVs within 0.4 mm).
-Other curves: the CVs change as little as possible (least squares).
+The moved edit points go exactly where the mouse is and every other edit point stays where it was. Curves with simple knots
+as Alias 2027.1 (alias_check/EDIT_POINT_2027.md, exact on 385 of its results): the edit points are interpolated again, on the
+curve's own knots when these are one apart, else on new knots at the chord lengths. The end tangents run along the circle through
+the first / last three edit points and are as long as the end chord. Degree 3: that chord goes to where the old CVs would
+put the neighbour on the knots used, and an end that moves itself first takes its second CV along (a third of the chord down the
+tangent). Degree 4 and higher: the second derivatives at the ends come from the cubic through the edit points, higher ones are
+zero. Degree 2 has the start tangent only, degree 4 the start's second derivative only. A curve with one span becomes the straight
+line, as in Alias. Curves with multiple knots and closed ones: the CVs change as little as possible (least squares; not compared).
 
     click an edit point      pick / unpick it (middle: add, right: unpick), as Alias' Pick > Edit Point
+    drag on empty space      with nothing picked, or with Shift: a box; left toggles, middle adds, right unpicks (Alias' box)
     drag                     moves the picked edit points together as Move does: perspective views left = X,
                              middle = Y, right = Z; orthographic views left free, middle horizontal, right vertical.
                              A drag that starts on an edit point not picked moves that one
@@ -52,30 +51,30 @@ def _circle_tangent(a, b, c):
 
 
 def _end_rows(k, deg, m, order):
-    """Rows giving the first (order 1) or second (order 2) derivative at the start and at the end of a clamped
-    curve with m CVs, from its CVs."""
-    p, k = deg, [float(x) for x in k]
-    R = np.zeros((2, m))
-    a, b = p / (k[p + 1] - k[1]), p / (k[m + p - 1] - k[m - 1])
-    if order == 1:
-        R[0, 0], R[0, 1] = -a, a
-        R[1, m - 2], R[1, m - 1] = -b, b
-        return R
-    a1, b1 = p / (k[p + 2] - k[2]), p / (k[m + p - 2] - k[m - 2])
-    s, e = (p - 1) / (k[p + 1] - k[2]), (p - 1) / (k[m + p - 2] - k[m - 1])
-    R[0, 0], R[0, 1], R[0, 2] = s * a, -s * (a + a1), s * a1                  # (p-1)(Q1 - Q0) / (k[p+1] - k[2])
-    R[1, m - 3], R[1, m - 2], R[1, m - 1] = e * b1, -e * (b + b1), e * b      # (p-1)(Q[m-2] - Q[m-3]) / ...
-    return R
+    """Rows giving the derivative of the given order at the start and at the end of a clamped curve with m CVs, from its
+    CVs."""
+    D, t = np.eye(m), np.asarray(k, dtype=np.float64)
+    for r in range(order):                           # the CVs of the derivative: p (Q[i + 1] - Q[i]) / (k[i + p + 1] - k[i + 1])
+        p = deg - r
+        D = p * np.diff(D, axis=0) / (t[p + 1:p + len(D)] - t[1:len(D)])[:, None]
+        t = t[1:-1]
+    return D[[0, -1]]
 
 
-def move_edit_point(crv, index, target):
+def move_edit_point(crv, index, target, cm=None):
     """The curve with edit point `index` at `target` (see move_edit_points)."""
-    return move_edit_points(crv, {index: target})
+    return move_edit_points(crv, {index: target}, cm)
 
 
-def move_edit_points(crv, targets):
+def _clamped_knots(steps, deg):
+    k = np.r_[0.0, np.cumsum(steps)]
+    return [0.0] * deg + [float(x) for x in k] + [float(k[-1])] * deg
+
+
+def move_edit_points(crv, targets, cm=None):
     """The curve with the edit points of `targets` ({index: point}) there, the other edit points kept: Alias' rule for
-    cubic and quintic curves with simple knots (see the module text), otherwise the least CV change."""
+    curves with simple knots (see the module text), otherwise the least CV change. cm: a centimetre in the curve's units
+    (None: the scene's)."""
     from .curveedit import basis_matrix
     deg, k, P, w = crv
     if w is not None and any(abs(x - 1.0) > 1e-12 for x in w):
@@ -88,24 +87,68 @@ def move_edit_points(crv, targets):
     for i, p in targets.items():
         new[i] = np.asarray(p, dtype=np.float64)
     n, m = len(us), len(P)
-    if deg in (3, 5) and n >= 3 and m == n + deg - 1:   # as Alias: interpolate again with circle end tangents
-        def length(end, nb, cv):
-            if deg == 5:                             # degree 5: the chord after the move
-                return np.linalg.norm(new[nb] - new[end])
-            c = cur[nb] - new[end]                   # the neighbour before the move, also when it moves too
-            if end % n not in {i % n for i in targets}:
-                return np.linalg.norm(c)
-            return np.linalg.norm(13.0 * c - 3.0 * (P[cv] - new[end])) / 12.0
-        t0 = _circle_tangent(new[0], new[1], new[2]) * length(0, 1, 1) / (us[1] - us[0])
-        t1 = -_circle_tangent(new[-1], new[-2], new[-3]) * length(-1, -2, -2) / (us[-1] - us[-2])
-        rows, rhs = [B, _end_rows(k, deg, m, 1)], [new, np.vstack([t0, t1])]
-        if deg == 5:                                 # no second derivative at the ends (Alias: 0.4 mm off)
-            rows.append(_end_rows(k, deg, m, 2))
-            rhs.append(np.zeros((2, 3)))
-        Q = np.linalg.solve(np.vstack(rows), np.vstack(rhs))
-        return deg, list(k), [tuple(map(float, q)) for q in Q], None
+    chord = np.linalg.norm(np.diff(new, axis=0), axis=1)
+    eps = 1e-9 * (abs(us[-1]) + abs(us[0]))
+    if deg >= 2 and n >= 2 and m == n + deg - 1 and chord.min() > 0 and abs(k[1] - us[0]) <= eps and abs(k[-2] - us[-1]) <= eps:
+        return _interpolated(deg, k, P, us, new, {i % n for i in targets}, chord, cm)
     dP = np.linalg.pinv(B) @ (new - cur)             # minimum-norm solution of B dP = the moves
     return deg, list(k), [tuple(map(float, q)) for q in P + dP], None
+
+
+def _interpolated(deg, k, P, us, new, moved, chord, cm):
+    """Alias' curve through its edit points `new` (chords `chord` apart) after a move of those in `moved`."""
+    from .curveedit import basis_matrix
+    if cm is None:
+        from .units import mm_per_unit
+        cm = 10.0 / mm_per_unit(bpy.context.scene)
+    n, m = len(us), len(P)
+    unit = bool(np.abs(np.diff(us) - 1.0).max() < 1e-9)
+    steps = np.ones(n - 1) if unit else chord / cm
+    kn = _clamped_knots(steps, deg)
+    ks = np.r_[0.0, np.cumsum(steps)]
+    B = basis_matrix(kn, deg, ks)
+    if n > 2:
+        t0, t1 = _circle_tangent(new[0], new[1], new[2]), _circle_tangent(new[-1], new[-2], new[-3])
+    else:
+        t0 = (new[1] - new[0]) / chord[0]
+        t1 = -t0
+    l0, l1 = chord[0], chord[-1]
+    if deg == 3 and n > 2:
+        # the chords to the neighbours as the old CVs give them on the knots. A moved end first takes its first two CVs
+        # along: the end CV to the new place, the next one a third of the chord along the tangent; that shifts the edit
+        # points next to it (the last end goes first)
+        C = P.copy()
+        for end in [e for e in (n - 1, 0) if e in moved]:
+            a, b, c, cv0, cv1 = (0, 1, 2, 0, 1) if end == 0 else (-1, -2, -3, -1, -2)
+            C[cv0], E = new[a], B @ C
+            C[cv1] = new[a] + _circle_tangent(new[a], E[b], E[c]) * np.linalg.norm(E[b] - new[a]) / 3.0
+        l0 = np.linalg.norm((B @ C)[1] - new[0])
+        C[0], C[1] = new[0], new[0] + t0 * l0 / 3.0  # the start is settled first (it counts for the end with two spans)
+        l1 = np.linalg.norm((B @ C)[-2] - new[-1])
+    # conditions beside the edit points, start before end: tangents (degree 2: the start's only), second derivatives
+    # (degree 4: the start's only), then zero higher ones
+    tan = [t0 * l0 / steps[0], -t1 * l1 / steps[-1]]
+    order = [np.vstack(tan)]
+    if deg >= 4:
+        # the second derivatives of the cubic through the edit points on chord-length knots (cm) with unit end tangents; on
+        # unit knots times the end chord in cm (Alias' own lengths: the result depends on the curve's size)
+        kc = _clamped_knots(chord / cm, 3)
+        C3 = np.linalg.solve(np.vstack([basis_matrix(kc, 3, np.r_[0.0, np.cumsum(chord / cm)]), _end_rows(kc, 3, n + 2, 1)]),
+                             np.vstack([new, t0 * cm, -t1 * cm]))
+        d2 = _end_rows(kc, 3, n + 2, 2) @ C3
+        order.append(d2 * (np.array([[chord[0]], [chord[-1]]]) / cm if unit else 1.0))
+    rows, rhs = [B], [new]
+    left = deg - 1
+    for r in range(1, deg):
+        if left <= 0:
+            break
+        R = _end_rows(kn, deg, m, r)
+        v = order[r - 1] if r <= len(order) else np.zeros((2, 3))
+        rows.append(R[:left])
+        rhs.append(v[:left])
+        left -= 2
+    Q = np.linalg.solve(np.vstack(rows), np.vstack(rhs))
+    return deg, list(k) if unit else kn, [tuple(map(float, q)) for q in Q], None
 
 
 def _curves(context):
@@ -164,6 +207,31 @@ def edit_point_at(context, region, rv3d, mouse):
     return best
 
 
+def points_in_box(context, region, rv3d, a, b, project=view3d_utils.location_3d_to_region_2d):
+    """The edit points [(object, index)] whose place on screen lies in the box with the corners a, b."""
+    from .curveedit import world
+    sc = _sc()
+    lo, hi = (min(a[0], b[0]), min(a[1], b[1])), (max(a[0], b[0]), max(a[1], b[1]))
+    out = []
+    for ob in _curves(context):
+        crv = world(ob)
+        for i, u in enumerate(edit_params(crv)):
+            s = project(region, rv3d, Vector(sc.curve_eval(crv, u, 0)[0]))
+            if s is not None and lo[0] <= s[0] <= hi[0] and lo[1] <= s[1] <= hi[1]:
+                out.append((ob, i))
+    return out
+
+
+def picked_with(eps, hits, button):
+    """The picks after a click or box on `hits`: left toggles them, middle adds, right unpicks (Alias)."""
+    out = [e for e in eps if e not in hits]
+    if button == 'MIDDLEMOUSE':
+        out += hits
+    elif button == 'LEFTMOUSE':
+        out += [h for h in hits if h not in eps]
+    return out
+
+
 def _point(ob, i):
     from .curveedit import world
     crv = world(ob)
@@ -178,6 +246,9 @@ def move_by(bases, eps, t):
         us = edit_params(base)
         targets = {i: np.array(sc.curve_eval(base, us[i], 0)[0]) + np.array(t) for ob, i in eps if ob.name == name}
         replace_curve(bpy.data.objects[name], move_edit_points(base, targets))
+
+
+_box = []                        # the two corners of the box being dragged (region pixels)
 
 
 class SURFCORE_OT_edit_point_drag(bpy.types.Operator):
@@ -198,9 +269,7 @@ class SURFCORE_OT_edit_point_drag(bpy.types.Operator):
         self.eps = picks(context)
         self.dragging = False
         self.lock = {}
-        if self.hit is None and not self.eps:
-            self.report({'INFO'}, "Edit Point: click or drag an edit point (small square) of a curve")
-            return {'CANCELLED'}
+        self.box = self.hit is None and (event.shift or not self.eps)
         context.window_manager.modal_handler_add(self)
         return {'RUNNING_MODAL'}
 
@@ -244,10 +313,13 @@ class SURFCORE_OT_edit_point_drag(bpy.types.Operator):
 
     def _click(self, context):
         if self.hit is None:
+            if not self.eps:
+                self.report({'INFO'}, "Edit Point: click or drag an edit point (small square) of a curve")
             return {'CANCELLED'}
-        eps = [e for e in self.eps if e != self.hit]
-        if self.button == 'MIDDLEMOUSE' or (self.button == 'LEFTMOUSE' and len(eps) == len(self.eps)):
-            eps.append(self.hit)
+        return self._pick(context, [self.hit])
+
+    def _pick(self, context, hits):
+        eps = picked_with(self.eps, hits, self.button)
         set_picks(context, eps)
         context.area.tag_redraw()
         self.report({'INFO'}, f"Edit Point: {len(eps)} picked")
@@ -260,14 +332,27 @@ class SURFCORE_OT_edit_point_drag(bpy.types.Operator):
                 d = abs(event.mouse_region_x - self.start[0]) + abs(event.mouse_region_y - self.start[1])
                 if d < context.preferences.inputs.drag_threshold_mouse:
                     return {'RUNNING_MODAL'}
-                self._begin(context, event)
-            self._move(context, event)
+                if self.box:
+                    self.dragging = True
+                else:
+                    self._begin(context, event)
+            if self.box:
+                _box[:] = [self.start, (event.mouse_region_x, event.mouse_region_y)]
+                context.area.tag_redraw()
+            else:
+                self._move(context, event)
             return {'RUNNING_MODAL'}
         if event.type == self.button and event.value == 'RELEASE':
             context.area.header_text_set(None)
+            if self.dragging and self.box:
+                _box.clear()
+                end = (event.mouse_region_x, event.mouse_region_y)
+                return self._pick(context, points_in_box(context, context.region, context.region_data, self.start, end))
             return {'FINISHED'} if self.dragging else self._click(context)
         if event.type == 'ESC' and event.value == 'PRESS':
-            if self.dragging:
+            _box.clear()
+            context.area.tag_redraw()
+            if self.dragging and not self.box:
                 for name, base in self.bases.items():
                     replace_curve(bpy.data.objects[name], base)
             context.area.header_text_set(None)
@@ -321,7 +406,7 @@ class SURFCORE_TL_edit_point(bpy.types.WorkSpaceTool):
     bl_context_mode = 'OBJECT'
     bl_idname = "surfcore.edit_point_tool"
     bl_label = "Edit Point"
-    bl_description = ("Click edit points (squares) of curves to pick them, drag to move the picked ones: the curve passes "
+    bl_description = ("Click edit points (squares) of curves to pick them (Shift+drag: a box), drag to move the picked ones: the curve passes "
                       "through the new points, the other edit points stay. Perspective: left = X, middle = Y, right = "
                       "Z; orthographic: left free, middle horizontal, right vertical. Alt: grid, Ctrl: point, "
                       "Ctrl+Alt: curve snap, Tab: type")
@@ -330,7 +415,7 @@ class SURFCORE_TL_edit_point(bpy.types.WorkSpaceTool):
     bl_keymap = tuple(
         [("surfcore.edit_point_drag", {"type": b, "value": 'PRESS', **m}, {"properties": [("button", b)]})
          for b in ('LEFTMOUSE', 'MIDDLEMOUSE', 'RIGHTMOUSE')
-         for m in ({}, {"alt": True}, {"ctrl": True}, {"ctrl": True, "alt": True})]
+         for m in ({}, {"shift": True}, {"alt": True}, {"ctrl": True}, {"ctrl": True, "alt": True})]
         + [("surfcore.edit_point_type", {"type": 'TAB', "value": 'PRESS'}, None)])
 
 
@@ -361,12 +446,17 @@ def draw_edit_points():
                     [q[0], q[1], q[1], q[2], q[2], q[3], q[3], q[0]])
     except (ReferenceError, ValueError, KeyError, AttributeError):
         return
-    if not marks and not picked:
+    frame = []
+    if len(_box) == 2:
+        (x0, y0), (x1, y1) = _box
+        frame = [(x0, y0), (x1, y0), (x1, y0), (x1, y1), (x1, y1), (x0, y1), (x0, y1), (x0, y0)]
+    if not marks and not picked and not frame:
         return
     shader = gpu.shader.from_builtin('UNIFORM_COLOR')
     gpu.state.blend_set('ALPHA')
     gpu.state.line_width_set(1.5)
-    for pts, col in ((marks, (0.95, 0.35, 0.35, 1.0)), (picked, (1.0, 1.0, 0.0, 1.0))):      # picked: yellow, as Alias
+    for pts, col in ((marks, (0.95, 0.35, 0.35, 1.0)), (picked, (1.0, 1.0, 0.0, 1.0)), (frame, (1.0, 1.0, 1.0, 0.8))):
+        # picked: yellow, as Alias
         if pts:
             shader.uniform_float("color", col)
             batch_for_shader(shader, 'LINES', {"pos": pts}).draw(shader)

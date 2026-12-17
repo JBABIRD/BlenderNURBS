@@ -4,10 +4,10 @@
 They stand in the view after the tool was run from the palette (or redone from its options window) with Create History
 on; Query Edit on the surface brings them back.
 
-Surface From Mesh, Simple surface / Match mesh boundaries: a yellow dot at each corner of the patch; drag one over the
-mesh (Match: along the area's border). The blue lines show the patch's edges meanwhile.
-Surface From Mesh, Theoretical surface: the red (U) and the green (V) arrow lift that side of the plane, the blue arc
-between them turns it about its normal; a typed angle (degrees) + Enter sets the picked one.
+Surface From Mesh, Simple surface / Match mesh boundaries: a dot at each corner of the patch (the last dragged one yellow);
+drag one anywhere over the mesh, beside it along the border. The blue lines show the patch's edges meanwhile.
+Surface From Mesh, Theoretical surface: a frame with two arrows (U, V) and an arc between them: each of them turns the
+plane about its normal (a typed angle in degrees + Enter too); a click on the small square in the middle sets it back.
 Combine Surfaces: an arrow at the middle of each edge extends it (inwards: cuts it back), or type the value: as Alias'
 Extend a part of the parameter range, -0.25 .. 3; the U / V degree labels: drag sideways or type 2 .. 9; a click on the
 blue normal arrow turns the result round. A result from before v0.421.0 (its history without Alias' fit rule) keeps its
@@ -16,9 +16,9 @@ fit and its Extend lengths: no arrows at its edges, the degrees and the normal a
 Esc, Enter, right click, picking something else or another tool ends them. Every change is an undo step of its own,
 rebuilds the surface from its history and is written into the tool's options, so the options window and a redo keep it.
 
-What is known of Alias 2027.1: Surface From Mesh's corners can be dragged on the mesh, "arrows and an arc" turn the
-Theoretical plane (alias_check/SURFACE_FROM_MESH_2027.md); Combine Surfaces has extend and degree manipulators and its
-normal arrow flips by a click (Alias' help). How they look, the handles' places, the sideways drag for a degree and the
+As Alias 2027.1 (alias_check/SURFACE_FROM_MESH_2027.md): where Surface From Mesh's corners go and what each part of the
+Theoretical plane's handle does. Known of Combine Surfaces: it has extend and degree manipulators and its
+normal arrow flips by a click (Alias' help). How they look in detail, the handles' places, the sideways drag for a degree and the
 typed values are Surfcore's.
 
 The geometry and the hit tests take a region (width, height) and a region_3d (its matrices) and need no window.
@@ -35,6 +35,7 @@ DOT_PX = 11.0                  # how near (pixels) the mouse must be
 LINE_PX = 8.0
 ARROW_PX = 110.0               # the plane's arrows
 ARC_PX = 70.0                  # the plane's arc (radius)
+FRAME_PX, HOME_PX = 40.0, 6.0  # half the plane's frame and its small square
 EXT_PX = 46.0                  # the extend arrows
 BOX_PX = (30.0, 12.0)          # half a degree label
 DEG_PER_PX = 0.25              # a turning handle seen on edge, as Construction > Plane's
@@ -120,8 +121,7 @@ def _nearest(found):
 
 class Corners:
     """The corners of a Simple surface / Match mesh boundaries patch."""
-    status = ("Surface From Mesh: drag a corner of the patch over the mesh (Match mesh boundaries: along its border); "
-              "Esc, Enter or right click: done")
+    status = "Surface From Mesh: drag a corner of the patch over the mesh; Esc, Enter or right click: done"
     types = False
 
     def __init__(self, ob, spec):
@@ -138,16 +138,15 @@ class Corners:
         return _nearest([(("CORNER", i), float(np.hypot(*(q - mouse))), DOT_PX) for i, q in enumerate(Q)])
 
     def at(self, region, rv3d, mouse):
-        """The place for a corner under the mouse: on the mesh (Match, or beside it: on its border)."""
+        """The place for a corner under the mouse: on the mesh, beside it on its border."""
         from mathutils import Vector
         a = self.area
-        if self.mode != "MATCH":
-            o, v = view_ray(region, rv3d, mouse)
-            if not rv3d.is_perspective:                  # start in front of the mesh
-                o = o + v * (float((a.c - o) @ v) - 2.0 * a.size)
-            h = a.bvh.ray_cast(Vector(o - a.c), Vector(v))[0]
-            if h is not None:
-                return np.array(h, dtype=float) + a.c
+        o, v = view_ray(region, rv3d, mouse)
+        if not rv3d.is_perspective:                      # start in front of the mesh
+            o = o + v * (float((a.c - o) @ v) - 2.0 * a.size)
+        h = a.bvh.ray_cast(Vector(o - a.c), Vector(v))[0]
+        if h is not None:
+            return np.array(h, dtype=float) + a.c
         B = a.V[a.loops[0]]
         Q, w = to_px(region, rv3d, B)
         _d, i, s = seg_near(Q, mouse, closed=True)
@@ -159,8 +158,9 @@ class Corners:
         return {"P": self.P.copy(), "edges": self.edges}
 
     def move(self, drag, region, rv3d, mouse):
-        P = self.P.copy()
-        P[drag["key"][1]] = self.at(region, rv3d, mouse)
+        P, i = self.P.copy(), drag["key"][1]
+        grab = to_px(region, rv3d, drag["P"][i:i + 1])[0][0] - drag["from"]          # kept while dragging, as Alias
+        P[i] = self.at(region, rv3d, tuple(map(float, np.asarray(mouse) + grab)))
         self.edges = self.qs.patch_edges(self.area, self.mode, pts=P)        # ValueError: it stays where it was
         self.P = self.qs.place_corners(self.area, P, self.mode)[0]
 
@@ -178,18 +178,18 @@ class Corners:
     def picture(self, region, rv3d, sel, typed):
         out = [("line", to_px(region, rv3d, E)[0], BLUE, 1.5) for E in self.edges]
         for i, q in enumerate(to_px(region, rv3d, self.P)[0]):
-            out.append(("dot", q, 6.0, WHITE if sel == ("CORNER", i) else YELLOW))
+            out.append(("dot", q, 6.0, YELLOW if sel == ("CORNER", i) else GREEN))
         return out
 
 
 # --------------------------------------------------------------------------- Surface From Mesh: the Theoretical plane
 
 class Plane:
-    """The plane of a Theoretical surface: Turn, Tilt U, Tilt V (quicksrf.turn_matrix)."""
-    status = ("Surface From Mesh: drag the red / green arrow (tilt the plane) or the blue arc (turn it), or click one "
-              "and type degrees + Enter; Esc, Enter or right click: done")
+    """The plane of a Theoretical surface. As Alias every part of the handle turns it about its normal (Turn); Tilt U
+    and Tilt V (quicksrf.turn_matrix) are Surfcore's options, in the options window only."""
+    status = ("Surface From Mesh: drag the arrows, the frame or the arc to turn the plane, or click one and type degrees + "
+              "Enter; click the small square: back to the start; Esc, Enter or right click: done")
     types = True
-    NAMES = {"ARC": (0, "Turn"), "U": (1, "Tilt U"), "V": (2, "Tilt V")}
 
     def __init__(self, ob, spec):
         from . import meshfit, quicksrf
@@ -215,28 +215,41 @@ class Plane:
                                                    (lo[0], lo[1]))])
 
     def handles(self, px):
-        """The arrows' tips and the arc's points for a pixel size px."""
+        """The arrows' tips, the arc's points, the frame and the small square for a pixel size px."""
         a = self.area
-        w = np.radians(np.linspace(20, 70, 13))[:, None]
+        w = np.radians(np.linspace(0, 90, 19))[:, None]
+        square = lambda r: np.array([self.c + r * px * (x * a.a + y * a.b)
+                                     for x, y in ((-1, -1), (1, -1), (1, 1), (-1, 1), (-1, -1))])
         return {"U": self.c + ARROW_PX * px * a.a, "V": self.c + ARROW_PX * px * a.b,
-                "ARC": self.c + ARC_PX * px * (np.cos(w) * a.a + np.sin(w) * a.b)}
+                "ARC": self.c + ARC_PX * px * (np.cos(w) * a.a + np.sin(w) * a.b),
+                "FRAME": square(FRAME_PX), "HOME": square(HOME_PX)}
 
     def hit(self, region, rv3d, mouse):
         H = self.handles(px_size(region, rv3d, self.c))
+        c = to_px(region, rv3d, [self.c])[0][0]
+        if float(np.hypot(*(c - mouse))) < HOME_PX + 3:
+            return ("HOME", 0)
         found = []
         for k in ("U", "V"):
             Q = to_px(region, rv3d, [self.c + 0.3 * (H[k] - self.c), H[k]])[0]
             found.append(((k, 0), seg_near(Q, mouse)[0], LINE_PX))
-        found.append((("ARC", 0), seg_near(to_px(region, rv3d, H["ARC"])[0], mouse)[0], LINE_PX))
+        for k in ("ARC", "FRAME"):
+            found.append(((k, 0), seg_near(to_px(region, rv3d, H[k])[0], mouse)[0], LINE_PX))
         return _nearest(found)
+
+    def click(self, key):
+        """The small square: the plane as the tool takes it."""
+        if key[0] != "HOME":
+            return False
+        self.set((0.0, 0.0, 0.0))
+        return True
 
     def start(self, key, mouse):
         a = self.area
         return {"turn": self.turn, "axes": (a.a, a.b, a.n), "c": self.c, "mouse": mouse}
 
     def move(self, drag, region, rv3d, mouse):
-        a, b, n = drag["axes"]
-        e1, e2 = {"U": (a, n), "V": (b, n), "ARC": (a, b)}[drag["key"][0]]
+        e1, e2, _n = drag["axes"]
         w = math.radians(turned(region, rv3d, drag["c"], e1, e2, drag["mouse"], mouse))
         c, s = math.cos(w), math.sin(w)
         T = np.eye(3) + (c - 1) * (np.outer(e1, e1) + np.outer(e2, e2)) + s * (np.outer(e2, e1) - np.outer(e1, e2))
@@ -246,10 +259,9 @@ class Plane:
         self.set(drag["turn"])
 
     def typed(self, key, x):
-        i, name = self.NAMES[key[0]]
-        if abs(x) > (180.0, 89.0, 180.0)[i]:
-            raise ValueError(f"{name} goes from {-(180, 89, 180)[i]} to {(180, 89, 180)[i]} degrees")
-        self.set([x if k == i else t for k, t in enumerate(self.turn)])
+        if abs(x) > 180.0:
+            raise ValueError("Turn goes from -180 to 180 degrees")
+        self.set([x, *self.turn[1:]])
 
     def into(self, spec):
         out = {k: v for k, v in spec.items() if k != "turn"}
@@ -262,17 +274,15 @@ class Plane:
     def picture(self, region, rv3d, sel, typed):
         px = px_size(region, rv3d, self.c)
         H = self.handles(px)
+        pxs = {k: to_px(region, rv3d, [self.c, P] if k in "UV" else P)[0] for k, P in H.items()}
         out = [("line", to_px(region, rv3d, self.box)[0], GREY, 1.0)]
-        for k, rgba in (("U", RED), ("V", GREEN), ("ARC", BLUE)):
-            i, name = self.NAMES[k]
-            on = sel == (k, 0)
-            rgba = WHITE if on else rgba
-            Q = to_px(region, rv3d, H["ARC"] if k == "ARC" else [self.c, H[k]])[0]
-            out += [("line", Q, rgba, 2.5), ("head", Q[-2], Q[-1], rgba)]
-            if k == "ARC":
-                out.append(("head", Q[1], Q[0], rgba))
-            out.append(("text", Q[6 if k == "ARC" else 1], f"{name} {typed}_" if on and typed else
-                        f"{name} {self.turn[i]:.1f}°", rgba, to_px(region, rv3d, [self.c])[0][0]))
+        for k, rgba in (("FRAME", GREY), ("HOME", YELLOW), ("U", RED), ("V", GREEN), ("ARC", BLUE)):
+            rgba = WHITE if sel == (k, 0) else rgba
+            out.append(("line", pxs[k], rgba, 2.5))
+            if k in "UV":
+                out += [("head", pxs[k][0], pxs[k][1], rgba), ("text", pxs[k][1], k, rgba, pxs[k][0])]
+        out.append(("text", pxs["ARC"][9], f"Turn {typed}_" if sel and typed else f"Turn {self.turn[0]:.1f}°", BLUE,
+                    pxs["U"][0]))
         return out
 
 
@@ -617,7 +627,7 @@ def step(context, kind, value, mouse, region, rv3d, shift=False, ctrl=False, alt
         return 'PASS'
     if hasattr(model, "click") and model.click(key):
         _state["sel"] = None
-        apply(context, "Flip Normal")
+        apply(context, "Flip Normal" if key[0] == "NORMAL" else "Manipulator")
         return 'USED'
     _state["drag"] = {**model.start(key, mouse), "key": key, "from": mouse, "moved": False}
     return 'USED'

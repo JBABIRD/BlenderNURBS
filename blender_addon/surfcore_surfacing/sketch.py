@@ -37,10 +37,8 @@ def fit_stroke(points, degree, tol, max_spans):
         if np.linalg.norm(P[i] - P[keep[-1]]) > 1e-6 * scale:
             keep.append(i)
     P = P[keep]
-    if len(P) < 2:
-        raise ValueError("the stroke is too short")
-    if len(P) == 2 or float(np.linalg.norm(P[-1] - P[0])) < 1e-9 * scale and len(P) < 4:
-        return (1, [0.0, 0.0, 1.0, 1.0], [tuple(P[0]), tuple(P[-1])], None), 1, 0.0
+    if len(P) < 4:                                # as Alias 2027.1: no curve from a stroke of 2 or 3 points
+        raise ValueError("the stroke is too short (at least 4 points)")
     check = P[np.linspace(0, len(P) - 1, min(len(P), 200)).astype(int)]
     best = None
     for spans in range(1, max(max_spans, 1) + 1):

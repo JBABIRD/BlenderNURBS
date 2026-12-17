@@ -700,7 +700,10 @@ pub fn surface_offset(s: &NurbsSurface, distance: f64) -> Result<NurbsSurface, E
 
 /// Offset surface within `tol` of the exact offset (checked between the fitted points): fitted on the basis' own
 /// knots (scaled to 0..1, degree at least 3), each span split in 1, 2, 4 ... until it fits or a direction has 96
-/// spans. Returns the surface (on 0..1 x 0..1, the basis' parameters scaled) and the largest deviation found.
+/// spans. Where simple knots do not reach the tolerance, the basis' own knots also keep the basis' continuity less one
+/// (an offset is one order less smooth than its basis: circles made of rational pieces and surfaces with double knots
+/// are only once differentiable there, and no smooth fit follows them). Returns the surface (on 0..1 x 0..1, the
+/// basis' parameters scaled) and the largest deviation found.
 pub fn surface_offset_tol(s: &NurbsSurface, distance: f64, tol: f64) -> Result<(NurbsSurface, f64), Error> {
     let (u0, u1) = s.domain_u();
     let (v0, v1) = s.domain_v();
@@ -723,9 +726,23 @@ pub fn surface_offset_tol(s: &NurbsSurface, distance: f64, tol: f64) -> Result<(
         }
         out
     };
-    let knots_of = |br: &[f64], p: usize| -> Vec<f64> {
+    // multiplicities that keep the basis' continuity less one, per inner break
+    let mults = |k: &[f64], p: usize, d: usize, a: f64, b: f64, br: &[f64]| -> Vec<usize> {
+        br.iter()
+            .map(|&x| {
+                let m = k[p + 1..k.len() - p - 1].iter().filter(|&&t| ((t - a) / (b - a) - x).abs() < 1e-12).count();
+                if m == 0 { 1 } else { (d + m + 1).saturating_sub(p).clamp(1, d) }
+            })
+            .collect()
+    };
+    let (mu, mv) = (mults(&s.knots_u, s.degree_u, du, u0, u1, &bu), mults(&s.knots_v, s.degree_v, dv, v0, v1, &bv));
+    // knots on the split breaks; every `every`-th one is a break of the basis, with its multiplicity
+    let knots_of = |br: &[f64], p: usize, every: usize, m: Option<&[usize]>| -> Vec<f64> {
         let mut k = vec![0.0; p + 1];
-        k.extend(br[1..br.len() - 1].iter().copied());
+        for (i, &x) in br.iter().enumerate().take(br.len() - 1).skip(1) {
+            let n = m.filter(|_| i % every == 0).map_or(1, |m| m[i / every]);
+            k.extend(std::iter::repeat(x).take(n));
+        }
         k.extend(vec![1.0; p + 1]);
         k
     };
@@ -768,14 +785,25 @@ pub fn surface_offset_tol(s: &NurbsSurface, distance: f64, tol: f64) -> Result<(
                 grid.push(exact(a, b).unwrap_or_else(|| s.point(u0 + (u1 - u0) * a, v0 + (v1 - v0) * b)));
             }
         }
-        let (ku, kv) = (knots_of(&ru, du), knots_of(&rv, dv));
-        let f = fit_surface_knots(&grid, tu.len(), tv.len(), du, dv, ku, kv, &tu, &tv)?;
-        let mut dev = 0.0f64;
-        for w in tu.windows(2) {
-            for z in tv.windows(2) {
-                let (a, b) = ((w[0] + w[1]) / 2.0, (z[0] + z[1]) / 2.0);
-                if let Some(q) = exact(a, b) {
-                    dev = dev.max(f.point(a, b).distance(q));
+        let fit = |m: Option<(&[usize], &[usize])>| -> Result<(NurbsSurface, f64), Error> {
+            let (ku, kv) = (knots_of(&ru, du, k, m.map(|m| m.0)), knots_of(&rv, dv, k, m.map(|m| m.1)));
+            let f = fit_surface_knots(&grid, tu.len(), tv.len(), du, dv, ku, kv, &tu, &tv)?;
+            let mut dev = 0.0f64;
+            for w in tu.windows(2) {
+                for z in tv.windows(2) {
+                    let (a, b) = ((w[0] + w[1]) / 2.0, (z[0] + z[1]) / 2.0);
+                    if let Some(q) = exact(a, b) {
+                        dev = dev.max(f.point(a, b).distance(q));
+                    }
+                }
+            }
+            Ok((f, dev))
+        };
+        let (mut f, mut dev) = fit(None)?;
+        if !(dev <= tol) && (mu.iter().chain(&mv).any(|&m| m > 1)) {
+            if let Ok((f2, d2)) = fit(Some((&mu, &mv))) {
+                if d2 < dev || !dev.is_finite() {
+                    (f, dev) = (f2, d2);
                 }
             }
         }

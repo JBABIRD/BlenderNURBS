@@ -5,7 +5,8 @@ alias_check/BLEND_CURVE_2027.md, "Blend Curve Edit").
 The active end blend point shows, at fixed sizes on screen: an arrow along the blend's tangent with a square and a
 circle on it, the axis lines of the curve it sits on (U along the curve, the normal across it) and a dotted arc.
 - square: the tangent magnitude f (1 = Alias' default length), 1/1280 per pixel dragged right or up;
-- circle: the curvature magnitude c (1 = default), 1/1280 per pixel;
+- circle (G2 or more): the curvature magnitude c (1 = default), 1/1280 per pixel;
+- smaller circle behind it (G3, G4): the magnitude t of the curvature's change (1 = default), 1/1280 per pixel;
 - arc: the tangent turns to the mouse's direction from the point;
 - axis line: the tangent along that axis;
 - the point itself: slides along its curve.
@@ -13,13 +14,16 @@ A handle is grabbed on its outline and stays active (white): a drag that starts 
 its value (with the point itself active: its position 0 .. 1 along the curve).
 Shift+click picks the other end blend point too (again: unpicks it): the manipulator stays on the first one and its
 magnitudes change on both by the same ratio, as Alias. With the arc both tangents turn by the same angle, each from its own curve
-(Alias' arc gives no consistent result with two points picked).
+(Alias' arc gives no consistent result with two points picked). Shift+click on an end blend point of another blend picks it
+as well (MORE_PROP); it changes by the same rule.
 
-The blend between two G2 ends (degree 5, Relaxed or Tight) with these values, exact on Alias' results (1e-5 mm): the second CV
+The blend with these values: blendstage.py (Relaxed, degree 5, every pair of constraints). Here for Shape Type Tight:
+the blend between two G2 ends with these values, exact on Alias' results (1e-5 mm): the second CV
 from the end is f times its default distance away, the CV after it and its counterpart at the other end minimise the
 Relaxed form again with the second CVs held (GIVEN_TANGENTS), then the CV after the second moves (c - 1) / 4 of the
 tangent leg along the tangent. A turned tangent has the default length of its new direction and its third CV is free: no
-curvature is held there. Other constraint pairs: f as before (the continuity rule), c has no effect.
+curvature is held there. Tight with other constraints, other degrees and blends with inner points: f by the continuity rule,
+the circle and the third handle are not there (not measured).
 """
 import json
 import math
@@ -34,12 +38,16 @@ from mathutils import Vector
 
 HANDLE_PROP = "surfcore_blend_handle"        # scene: the active handle "square" / "circle" / "arc" / "point" or ""
 BOTH_PROP = "surfcore_blend_edit_both"       # scene: both end blend points are picked (Shift+click)
+MORE_PROP = "surfcore_blend_edit_more"       # scene: end blend points picked on other blends, JSON [[blend, "a" / "b"], ..]
 PER_PX = 1.0 / 1280.0
-SQUARE_PX, CIRCLE_PX, ARROW_PX = 149.0, 173.0, (248.0, 287.0)      # along the tangent from the point
-SQUARE_R, CIRCLE_R, ARROW_R = 15.0, 12.0, 13.0
+SQUARE_PX, CIRCLE_PX, THIRD_PX, ARROW_PX = 149.0, 173.0, 212.0, (248.0, 287.0)      # along the tangent from the point
+SQUARE_R, CIRCLE_R, THIRD_R, ARROW_R = 15.0, 12.0, 7.0, 13.0
+RINGS = {"circle": (CIRCLE_PX, CIRCLE_R), "third": (THIRD_PX, THIRD_R)}
+KEYS = {"square": "t", "circle": "c", "third": "j"}                # the link's keys (with "a" / "b")
 U_PX, V_PX, ARC_PX = (25.0, 124.0), (17.0, 92.0), (93.0, 65.0)
 HIT_PX = 7.0
-NAMES = {"square": "tangent magnitude", "circle": "curvature magnitude", "arc": "tangent angle", "point": "position on the curve"}
+NAMES = {"square": "tangent magnitude", "circle": "curvature magnitude", "third": "curvature change magnitude",
+         "arc": "tangent angle", "point": "position on the curve"}
 
 # The Relaxed G2 form's row for the third CV with the second one given (rows 1 and 2 of align.rs RELAXED_G2 combined:
 # row 2 - 0.06099692 row 1, scaled to 1 for the third CV itself); the other end's row is its mirror image.
@@ -127,6 +135,8 @@ def inner_rows(n, tight=False):
     return out
 
 
+# Curve Knot Spacing Chord (Relaxed, degree 5, G2 / G2; alias_check/BLEND_CURVE_2027.md): the form depends on the parameter
+# range L = sqrt(chord in cm). Fitted to 48 Alias 2027.1 blends (chords 25 mm to 2.4 m) and the Uniform form at L = 1, rows =
 def _basis5(n, u):
     """The n + 6 degree 5 basis functions on knots 0 x6, 1, .. n, n + 1 x6 at an inner knot u."""
     U = [0.0] * 6 + [float(i) for i in range(1, n + 1)] + [n + 1.0] * 6
@@ -149,7 +159,7 @@ def g2_through(pa, ta, ka, pb, tb, kb, inner, tight=False):
     pa, ta, ka, pb, tb, kb = (np.asarray(v, dtype=np.float64) for v in (pa, ta, ka, pb, tb, kb))
     Q = np.asarray(inner, dtype=np.float64).reshape(n, 3)
     m = n + 6
-    N = np.array([_basis5(n, float(i)) for i in range(1, n + 1)])
+    N = np.array([_basis5(n, float(i)) for i in range(1, n + 1)]).reshape(n, m)
     free = list(range(3, n + 3))
     inv = np.linalg.inv(N[:, free])
 
@@ -228,10 +238,36 @@ def turned(crv, end, rot):
     return crv[0], crv[1], [tuple(map(float, o + R @ (np.asarray(p, dtype=np.float64) - o))) for p in crv[2]], crv[3]
 
 
-def holds_g2(link):
-    """Whether the blend has the measured G2 / G2 form (both magnitudes as Alias)."""
-    return (link.get("kind") != "ffcurve" and link["la"] == "G2" and link["lb"] == "G2" and not link.get("inner")
-            and int(link.get("degree", 5)) == 5)
+def staged(link):
+    """Whether Alias' rule for the magnitudes is known for the blend: Relaxed with any constraints, Tight up to G2 and G3 / G3
+    (compared with Alias for G2 / G2 only)."""
+    from . import blendchord
+    return (link.get("kind") != "ffcurve" and not link.get("inner") and int(link.get("degree", 5)) == 5
+            and (link.get("shape") != "TIGHT" or blendchord.steps(5, int(link["la"][1]), int(link["lb"][1]), "TIGHT", 1.0) is not None))
+
+
+def changed(link, sides="ab"):
+    """Whether an end of the blend has a magnitude other than 1 or a turned tangent."""
+    return any(link.get("r" + s) or any(float(link.get(x + s, 1.0)) != 1.0 for x in "tcj") for s in sides)
+
+
+def levels(link):
+    """The continuities ("G0" ..) the blend is built with: a turned tangent counts as G1, as does a G0 end with a magnitude."""
+    return ["G1" if link.get("r" + s) or link["l" + s] == "G0" and changed(link, s) else link["l" + s] for s in "ab"]
+
+
+def edits(link, s):
+    """The edits of end `s` as blendstage.edited takes them."""
+    return {"f": float(link.get("t" + s, 1.0)), "c": float(link.get("c" + s, 1.0)), "t": float(link.get("j" + s, 1.0))}
+
+
+def handles(link, side):
+    """The magnitude handles of an end blend point (Alias: G2 square and circle, G3 and G4 a third one, else the square; a
+    turned tangent holds no curvature, so only the square then)."""
+    level = int(link["l" + side][1])
+    if link.get("r" + side) or not staged(link) or level < 2:
+        return ("square",)
+    return ("square", "circle") if level == 2 else ("square", "circle", "third")
 
 
 # --------------------------------------------------------------------------- the manipulator
@@ -284,6 +320,7 @@ def layout(context, ob, side):
         s = view3d_utils.location_3d_to_region_2d(region, rv3d, p + Vector(d) * (w * 10))
         e = None if s is None else (s - o) / 10
         out[name] = e.normalized() if e is not None and e.length > 0.05 else None
+    out["handles"] = handles(json.loads(ob["sc_blend"]), side)
     out["side"] = -1.0 if value(json.loads(ob["sc_blend"]), side, "arc") < 0 else 1.0     # the arc is on the angle's side
     return out
 
@@ -310,14 +347,14 @@ def _square(L):
 
 
 def hit(L, mouse):
-    """The handle under the mouse: "square", "circle", "arc", "u", "v" or None."""
+    """The handle under the mouse: "square", "circle", "third", "arc", "u", "v" or None."""
     m = Vector(mouse)
     if L is None or (m - L["o"]).length < 12.0:              # the point itself
         return None
     if L["t"] is not None:
         q = _square(L)
-        d = {"square": min(_seg_dist(m, q[i], q[(i + 1) % 4]) for i in range(4)),
-             "circle": abs((m - L["o"] - L["t"] * CIRCLE_PX).length - CIRCLE_R)}
+        d = {"square": min(_seg_dist(m, q[i], q[(i + 1) % 4]) for i in range(4))}
+        d.update({h: abs((m - L["o"] - L["t"] * RINGS[h][0]).length - RINGS[h][1]) for h in L["handles"] if h in RINGS})
         k = min(d, key=d.get)
         if d[k] < HIT_PX:
             return k
@@ -331,6 +368,26 @@ def hit(L, mouse):
     return None
 
 
+def inside(L, mouse):
+    """The handle whose shape the mouse is in ("square", "circle", "third") or None. Alias grabs a handle on its outline (hit); while no
+    handle is active the inside counts here too, where Alias does nothing."""
+    if L is None or L["t"] is None:
+        return None
+    m, q = Vector(mouse), _square(L)
+    mid = (q[0] + q[2]) / 2
+    r = {h: ((m - L["o"] - L["t"] * RINGS[h][0]).length, RINGS[h][1]) for h in L["handles"] if h in RINGS}
+    r["square"] = ((m - mid).length, (q[1] - q[0]).length / 2)
+    r = {h: d for h, (d, size) in r.items() if d < size}
+    return min(r, key=r.get) if r else None
+
+
+def bend(got, ob, side):
+    """1 or -1: whether the blend's other end point lies on the positive side of the tangents() `got` of end `side`."""
+    from .blendedit import blend_points
+    q = np.asarray(blend_points(ob)["ba".index(side)], dtype=np.float64) - got[0]
+    return -1.0 if float(q @ got[3]) < 0 else 1.0
+
+
 def value(link, side, kind):
     if kind == "point":
         p = link.get("p" + side)
@@ -338,7 +395,7 @@ def value(link, side, kind):
     if kind == "arc":
         r = link.get("r" + side)
         return float(r[3]) if r else 0.0
-    return float(link.get({"square": "t", "circle": "c"}[kind] + side, 1.0))
+    return float(link.get(KEYS[kind] + side, 1.0))
 
 
 def set_value(link, side, kind, x, L):
@@ -347,8 +404,8 @@ def set_value(link, side, kind, x, L):
         link["p" + side] = min(max(float(x), 0.0), 1.0)
     elif kind == "square":
         link["t" + side] = max(0.01, float(x))
-    elif kind == "circle":
-        link["c" + side] = float(x)
+    elif kind in RINGS:
+        link[KEYS[kind] + side] = float(x)
     elif abs(x) < 1e-9:
         link.pop("r" + side, None)
     else:
@@ -373,9 +430,55 @@ def set_picked(context, ob, link, side, kind, x, L, old):
         got = tangents(ob, other)
         if got is not None:
             set_value(link, other, kind, value(link, side, kind), {"u3": got[2], "v3": got[3]})
-    else:
+    elif kind in handles(link, other):
         v1 = value(link, side, kind)
         set_value(link, other, kind, w0 * v1 / v0 if abs(v0) > 1e-9 else v1, L)
+
+
+def more(context):
+    """The end blend points picked on other blends: [(blend object, "a" / "b"), ...]."""
+    from .blendedit import edited
+    try:
+        raw = json.loads(context.scene.get(MORE_PROP) or "[]")
+    except ValueError:
+        return []
+    own, out = edited(context), []
+    for name, side in raw:
+        ob = context.scene.objects.get(name)
+        if ob is not None and ob is not own and "sc_blend" in ob and json.loads(ob["sc_blend"]).get("kind") != "ffcurve":
+            out.append((ob, side))
+    return out
+
+
+def set_more(context, picks):
+    context.scene[MORE_PROP] = json.dumps([[ob.name, side] for ob, side in picks])
+
+
+def spread(context, side, kind, old, new, links):
+    """The links of the other blends with picked end points after the active point of the edited blend went from link `old`
+    to `new`: magnitudes by the same ratio, the arc by the same angle towards the blend's own other end point (Alias 2027.1: -30 and +30,
+    -90 and +90 degrees on two blends that bend to opposite sides). `links`: their
+    links before, {name: link}. Returns {name: link}."""
+    out = {}
+    if kind == "point":
+        return out
+    v0, v1 = value(old, side, kind), value(new, side, kind)
+    if kind == "arc":
+        from .blendedit import edited
+        own = edited(context)
+        got = None if own is None else tangents(own, side)
+        v1 *= 1.0 if got is None else bend(got, own, side)
+    for ob, s in more(context):
+        link = out.get(ob.name) or dict(links[ob.name])
+        if kind == "arc":
+            got = tangents(ob, s)
+            if got is not None:
+                set_value(link, s, kind, v1 * bend(got, ob, s), {"u3": got[2], "v3": got[3]})
+        elif kind in handles(link, s):
+            w0 = value(links[ob.name], s, kind)
+            set_value(link, s, kind, w0 * v1 / v0 if abs(v0) > 1e-9 else v1, None)
+        out[ob.name] = link
+    return out
 
 
 def mouse_angle(context, L, mouse):
@@ -404,26 +507,35 @@ def dragged(context, ob, link0, side, kind, L, m0, m1):
 
 
 class SURFCORE_OT_blend_edit_type(bpy.types.Operator):
-    """Type the value of the active handle: tangent magnitude, curvature magnitude or tangent angle in degrees"""
+    """Type the value of the active handle (tangent, curvature or curvature change magnitude, tangent angle in degrees), the place of an
+    inner or added blend point, or, while Blend Curve Add Points appends, the next point after the end (Alias: x y z)"""
     bl_idname = "surfcore.blend_edit_type"
     bl_label = "Blend Point Value"
     bl_options = {'REGISTER', 'UNDO'}
 
-    text: StringProperty(name="Value", description="The value, or r and the change (1 = Alias' default magnitude)")
+    text: StringProperty(name="Value", description="The value, or r and the change (1 = Alias' default magnitude); for a point "
+                                                    "x y z, or r dx dy dz from the last one")
 
     def _target(self, context):
-        from .blendedit import active_index, edited
+        """(blend, side or blend point index, handle / "append" / "place"), or None."""
+        from .blendedit import APPEND_PROP, active_index, edited
         ob, kind = edited(context), context.scene.get(HANDLE_PROP) or ""
         i = active_index(context)
+        if ob is not None and context.scene.get(APPEND_PROP) == ob.name:
+            return ob, i, "append"
+        if ob is not None and i > 1:
+            return ob, i, "place"
         return (ob, ("a", "b")[i], kind) if ob is not None and i < 2 and kind in NAMES else None
 
     def invoke(self, context, event):
         got = self._target(context)
         if got is None:
-            self.report({'WARNING'}, "Blend Curve Edit: click the square, the circle or the arc of a blend point first")
+            self.report({'WARNING'}, "Blend Curve Edit: click the square, a circle or the arc of a blend point first")
             return {'CANCELLED'}
         self.text = ""
-        return context.window_manager.invoke_props_dialog(self, title=f"Enter {NAMES[got[2]]}")
+        title = {"append": "Enter the next blend point: x y z, or r dx dy dz",
+                 "place": "Enter the blend point's position: x y z, or r dx dy dz"}.get(got[2])
+        return context.window_manager.invoke_props_dialog(self, title=title or f"Enter {NAMES[got[2]]}")
 
     def draw(self, context):
         from .prompts import draw_typed
@@ -436,13 +548,39 @@ class SURFCORE_OT_blend_edit_type(bpy.types.Operator):
             return {'CANCELLED'}
         ob, side, kind = got
         link = _link(ob)
+        if kind in ("append", "place"):
+            return self._point(context, ob, side, kind, link)
         t = self.text.strip().lower().replace(",", ".")
         try:
             x = float(t[1:]) + value(link, side, kind) if t.startswith("r") else float(t)
             p, t3, u3, v3 = tangents(ob, side)
-            set_picked(context, ob, link, side, kind, x, {"u3": u3, "v3": v3}, dict(link))
+            old = dict(link)
+            set_picked(context, ob, link, side, kind, x, {"u3": u3, "v3": v3}, old)
+            others = spread(context, side, kind, old, link, {o.name: _link(o) for o, _s in more(context)})
             _update(ob, link)
+            for name, other in others.items():
+                _update(bpy.data.objects[name], other)
         except (ValueError, TypeError) as e:
+            self.report({'WARNING'}, f"Blend Curve Edit: {e}")
+            return {'CANCELLED'}
+        return {'FINISHED'}
+
+
+    def _point(self, context, ob, i, kind, link):
+        """A typed point: appended after the end (Alias' prompt "Add a new constraint using the mouse OR entering an xyz
+        location."), or the new place of the active inner / added point."""
+        from .blendedit import ACTIVE_PROP, _update, append_point, blend_points, point_list
+        from .curves import _parse_point
+        pts = blend_points(ob)
+        try:
+            if kind == "append":
+                last = pts[-1] if link.get("after") else pts[1]
+                context.scene[ACTIVE_PROP] = append_point(ob, _parse_point(self.text, last))
+            else:
+                lst, j = point_list(link, i)
+                link[lst][j]["p"] = [float(x) for x in _parse_point(self.text, pts[i])]
+                _update(ob, link)
+        except (ValueError, TypeError, IndexError) as e:
             self.report({'WARNING'}, f"Blend Curve Edit: {e}")
             return {'CANCELLED'}
         return {'FINISHED'}
@@ -479,17 +617,17 @@ def draw(context, ob, side, shader):
     if L["t"] is not None:
         t = L["t"]
         n = Vector((-t.y, t.x))
-        round_ = holds_g2(link) and not link.get("r" + side)
-        far = CIRCLE_PX + CIRCLE_R if round_ else SQUARE_PX + SQUARE_R
+        rings = [h for h in L["handles"] if h in RINGS]
+        far = sum(RINGS[rings[-1]]) if rings else SQUARE_PX + SQUARE_R
         jobs.append(([o + t * 16, o + t * (SQUARE_PX - SQUARE_R), o + t * far, o + t * ARROW_PX[0]], blue))
         b0, b1, tip = o + t * ARROW_PX[0] + n * ARROW_R, o + t * ARROW_PX[0] - n * ARROW_R, o + t * ARROW_PX[1]
         jobs.append(([b0, b1, b1, tip, tip, b0], blue))
         q = _square(L)
         jobs.append(([x for i in range(4) for x in (q[i], q[(i + 1) % 4])], white if active == "square" else blue))
-        if round_:
-            c = o + t * CIRCLE_PX
-            ring = [c + Vector((math.cos(a), math.sin(a))) * CIRCLE_R for a in (2 * math.pi * i / 24 for i in range(25))]
-            jobs.append(([x for a, b in zip(ring, ring[1:]) for x in (a, b)], white if active == "circle" else blue))
+        for h in rings:
+            c = o + t * RINGS[h][0]
+            ring = [c + Vector((math.cos(a), math.sin(a))) * RINGS[h][1] for a in (2 * math.pi * i / 24 for i in range(25))]
+            jobs.append(([x for a, b in zip(ring, ring[1:]) for x in (a, b)], white if active == h else blue))
     for pts, col in jobs:
         if pts:
             shader.uniform_float("color", col)

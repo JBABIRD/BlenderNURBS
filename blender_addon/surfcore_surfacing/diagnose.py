@@ -507,6 +507,13 @@ def measure(context, live):
         Q = np.array([r[2] for r in res])
         d = np.array([r[3] for r in res])
         return P, Q, d, opts, float(np.linalg.norm(P.max(axis=0) - P.min(axis=0)))
+    if tool == "QS":                                 # Surface From Mesh's Deviation Check: the surface's lines to the mesh
+        from .meshfit import deviation_lines
+        res = deviation_lines(obs[0], obs[1], live.get("faces"), int(opts.get("samples", 25)), bool(opts.get("swap")))
+        if res is None:
+            return f"{obs[1].name} does not lie over {obs[0].name}"
+        P, Q, opts["_rows"] = res
+        return P, Q, np.linalg.norm(Q - P, axis=1), opts, float(np.linalg.norm(np.ptp(P, axis=0)))
     if tool == "CS":
         a = world(obs[0])
         u, P = curve_samples(a)
@@ -915,14 +922,19 @@ def measured(context, live):
         return res
     P, Q, d, opts, ext = res
     mean, rng, mp = opts.pop("_mean", None), opts.pop("_range", None), opts.pop("_min", None)
+    rows = opts.pop("_rows", None)
     comb = opts.get("comb", True)
-    if live["tool"] in ("SS", "MS"):
+    if live["tool"] in ("SS", "MS", "QS"):
         opts["comb"] = False
     data, summary = deviation_data(context, P, Q, d, opts, ext, mean=mean, minpair=mp)
     if rng is not None:
         data["range"] = [round(float(x), 6) for x in rng]
     if live["tool"] in ("SS", "MS") and comb:
         _surface_comb(data, P, Q, d, ext * float(opts.get("comb_scale", 1.0)))
+    elif rows is not None and comb:                  # a comb along each line, its tips joined
+        _surface_comb(data, P, Q, d, ext * float(opts.get("comb_scale", 1.0)))
+        tips = [s[1] for s in data["segs"]]
+        data["segs"] += [[tips[i], tips[i + 1]] for i in range(len(tips) - 1) if rows[i + 1] == rows[i]]
     data["live"] = live
     return data, summary
 

@@ -49,7 +49,7 @@ PUBLISH = [
     "README.md", "SECURITY.md", "build_release.cmd",
     "blender_addon/surfcore_surfacing/*.py", "blender_addon/surfcore_surfacing/blender_manifest.toml",
     "blender_addon/surfcore_surfacing/icons/*.png",
-    "surfcore/Cargo.toml", "surfcore/Cargo.lock", "surfcore/README.md", "surfcore/src/*.rs",
+    "surfcore/Cargo.toml", "surfcore/Cargo.lock", "surfcore/README.md", "surfcore/src/*.rs", "surfcore/src/*/*.rs", "surfcore/examples/*.rs",
     "surfcore/tests/*.rs", "surfcore/tests/data_*", "surfcore/tools/*.py",
     "surfcore-py/Cargo.toml", "surfcore-py/Cargo.lock", "surfcore-py/src/*.rs",
     "dev/*.py", "dev/uitools/*.py",
@@ -323,7 +323,12 @@ def st_deploy(a, local):
     for f in addon_files():
         target = dest / f.relative_to(ADDON)
         target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(f, target)
+        if not (target.is_file() and target.read_bytes() == f.read_bytes()):      # (a running Blender may hold the same .pyd)
+            try:
+                shutil.copyfile(f, target)
+            except PermissionError:            # a loaded library can be moved away, not overwritten
+                os.replace(target, Path(tempfile.mkdtemp(prefix="surfcore_old_")) / target.name)
+                shutil.copyfile(f, target)
         n += 1
     say(f"  {n} files copied to the extension folder")
     out = blender(RELOAD).strip()

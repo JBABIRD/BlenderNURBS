@@ -34,7 +34,8 @@ In place. Each iteration moves all vertices at once:
 - On: along the mean of its triangles' normals (equal weights), by the mean height h of the other vertices within the
   Radius r, weighted exp(-d^2 / 2r^2) exp(-h^2 / 2s^2), s the standard deviation of those heights. With no vertex within
   the Radius nothing moves (the default 5 mm on 10 mm edges).
-Surfcore's results are within 0.0001 mm of Alias' in every case. Not built: Restrict, the deviation map, regions.
+Surfcore's results are within 0.0001 mm of Alias' in every case. Restrict (the smoothing stops when a vertex has moved by
+Maximum Permitted) and regions are built from the help page, not compared. Not built: the deviation map.
 
 ## Mesh Boundaries
 Pick a mesh, then a boundary and Extract, or Extract All: curves `boundary`, degree 1 through the border's vertices in the
@@ -43,7 +44,9 @@ triangles' direction, closed by the first vertex again, knots 0, 1, 2 ... Surfco
 ## Mesh Hole Fill
 Alias fills the hole clicked; Fill All was not tried. Taut: 6 triangles between the border's vertices, the same six in
 Surfcore. Faired: 4 new vertices, 14 triangles. Surfcore also makes 4 and 14 (vertices 1 / sqrt 2 of the mean border edge
-apart on a patch following the mesh round the hole); Alias' four lie within 0.08 mm of it.
+apart on a patch following the mesh round the hole); Alias' four lie within 0.1 mm of it. The patch is a harmonic
+surface over the border; a thin plate (tangent to the mesh round the hole) was 0.77 mm off Alias' vertices, so it is used
+by Mesh Patch only, where it follows a sphere, a cylinder and a cubic 5 to 20 times more closely than the harmonic one.
 
 ## Mesh Intersect
 "Select meshes or surfaces to intersect.", Go after each of the two sets. Two meshes: the same curve twice, `meshCrv`, once
@@ -56,10 +59,7 @@ a surface together in one set: only the mesh was intersected. Not built: history
 ## NURBS to Mesh
 A single degree 3 patch, 150 x 90 mm (z of its CVs, rows along u: 0 12 12 0 / 6 30 24 4 / -4 10 16 8 / 0 2 0 6), Tolerance 1, Max
 edge length 50: `fromNurbs`, 58 vertices, 88 triangles; the surface stays. The vertices are corners of cells of the parameter
-rectangle halved again and again. All 32 cells of 37.5 x 22.5 mm of this and a wavier patch agree with: a cell is divided when its centre is farther
-than the Tolerance from one of its two diagonals. Cells are halved in u, in v or in both; which, is open (two surfaces
-only; no measure tried fits both). Surfcore halves once when that is enough, else both ways: 51 vertices, 77
-triangles, 0.94 mm off at most. Several
+rectangle halved again and again. The rule is in NURBS_TO_MESH_2027.md. Several
 surfaces give a mesh each, also when they share an edge (their vertices along it differ). Not compared: trimmed surfaces,
 stitched shells, the other options.
 
@@ -73,16 +73,32 @@ Alias put at the middle of the edge (y 15), Surfcore at its foot (y 13), both on
 Step by step with Repair, or Repair All: (1) degenerate and duplicate triangles deleted, (2) at an edge with three triangles
 the fin deleted with its vertex, (3) a vertex where two parts only touch doubled, the new one last, (4) "try to orient the
 mesh": each part follows its first triangle, not the majority. Nothing is welded; a vertex unused from the start stays.
-Surfcore gives the same vertices and triangles on both test meshes. Not built: the window's counts, the checks for
-self-intersections and folded edges.
+Surfcore gives the same vertices and triangles on both test meshes. The window's checks (Action Check only) and the two
+stereolithography checks (crossing triangles, folded edges under 15 degrees) are built from the help page, not compared: what
+Alias deletes then is not recorded.
 
 ## Mesh Subset
 Selection by Normal Angle (3 degrees), Brush or Lasso; Grow, Invert, Hide, Delete, Subset. Subset moves the triangles into a
-new mesh `subset`: the picked mesh keeps the rest (Surfcore left a copy behind until v0.418.0).
+new mesh `subset`: the picked mesh keeps the rest (Surfcore left a copy behind until v0.418.0). From the help page: Normal
+Angle takes the connected triangles within Max Angle of the clicked one's normal, a right-click takes them out; Brush 25
+pixels; Lasso: points, then Select, with Select Visible Only. Not built: Hide / Unhide.
 
 ## Reverse Mesh Orientation
 Reverse Component turns the clicked part only, Reverse Mesh all. The vertices stay.
 
 ## Mesh Reduce
 75 x 50 mm bumpy height field, 651 vertices, 1200 triangles, Chordal deviation 0.05: 457 vertices, 812 triangles, deviation
-0.049999, all kept vertices in place. Surfcore: 193 vertices, 337 triangles, 0.046 mm off (the vertices move).
+0.049999, all kept vertices in place. Surfcore (since 2026-12-17 the vertices stay in place too; a vertex goes when no vertex
+taken out ends up farther than Max Deviation from the new triangles): about half as many on a mesh of the same size (651 / 1200
+-> 244 / 442, 0.0493 mm). How Alias measures the deviation is open; a test is asked for.
+
+## From the help pages, not compared
+- Mesh Collar: degree 5 x 3, one segment per border, Spans Per Segment, Width 25; Theoretical Intersection: degree 1 curves,
+  Tangent line distance 20, Sampling factor 0.1; Edge Reconstruct: the rounding is taken out of the mesh, Surface edge distance
+  10, Create Fillet with a Constant Radius or Chordal.
+- Mesh Positioning: Transform Mode, Translate Direction, Rotational Axis, one pivot point or an axis of two (then Rotate Only),
+  Feature Points (pairs in order; everything else ignored), several destinations, average / standard deviation / maximum.
+- Cloud to Mesh: Vertex Tolerance 0 keeps every point; Grouping Tolerance is how far apart points of one cloud may be.
+- Displacement Map to Mesh: Mesh Tolerance is the tessellation's distance from the surface before the displacement.
+- Mesh Project Curve / Normal: degree 1 curves that follow their input; curves, isoparms and surface edges; along the view or
+  a vector.

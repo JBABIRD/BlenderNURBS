@@ -26,6 +26,20 @@ Observations:
   with Fast; 20 mm gave 12.5 mm steps. Not explained yet (halving to a power of two below the limit fits 20 mm but
   not 50 mm with Accurate).
 
-Surfcore (unchanged): NURBS to Mesh copies the surfaces' display tessellation and welds within 0.1 mm; its
-Tolerance option is the weld distance, not Alias' chordal tolerance. To match Alias it would need its own
-tessellation with the 1 mm / 50 mm defaults (open; mesh tools have the lowest priority).
+## The halving rule (2026-12-17)
+13 one-span surfaces meshed by Alias over the API (vertices: `nurbs_to_mesh_cells_2027.json`; smoke test "NURBS to Mesh
+cells Alias"). The cells of the parameter rectangle are halved by this rule, which gives exactly Alias' vertices on 12 of the 13
+(the cubic one: 51 of Alias' 58, two cells not explained):
+1. A cell is halved in u (v) when the middle of one of its sides along u (v) is farther than the Tolerance from the middle
+   of that side's chord, or when a side is as long as the Max edge length or longer (so 100 mm becomes 25 mm steps at 50).
+2. A cell halved equally often both ways is also tested at its centre: the distance to the planes of the two triangles on
+   either diagonal, the nearer plane for each diagonal, the larger of the two values. A cell halved more often one way is
+   not tested at the centre.
+3. A cell that fails the centre test is halved in the direction with the larger sag if that is enough, else (or when both
+   sags are equal) both ways.
+
+Tried and dropped: the centre's distance from the chords of the diagonals (fits two surfaces, not the others), always both
+ways, the direction by side length, the sag at quarter points.
+Fast: the window offers no edge length with it (help page), so Surfcore's Fast has no limit. The API's Fast with a limit of 50 mm
+made steps of exactly 50 mm (table above), where Accurate halves once more; what the window's Fast does is not recorded.
+Not compared: surfaces with several spans, trimmed surfaces, stitched shells, Merge Type Visualize.

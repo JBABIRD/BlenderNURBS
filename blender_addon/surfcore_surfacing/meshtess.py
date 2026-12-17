@@ -2,9 +2,12 @@
 """NURBS to Mesh: surfaces as triangles within a chordal tolerance and an edge length (Alias 2027.1,
 alias_check/MESH_TOOLS_2027.md).
 
-Alias halves cells of the parameter rectangle: a cell is divided when its centre lies farther than the Tolerance from one
-of its two diagonals, or when a side is longer than Max edge length. It halves in u, in v or in both; which, is known for
-two test surfaces only and not understood: here one halving when that is enough, otherwise both.
+Alias halves cells of the parameter rectangle (13 one-span test surfaces, 2026-12-16; 12 come out with Alias' vertices, of
+the cubic one 51 of 58): in u and / or v where the middle of a side lies farther than the Tolerance from the middle of its
+chord, or a side is longer than Max edge length. A cell whose sides pass and that was halved equally often both ways is
+also tested at its centre, against the triangles on either diagonal: where that fails it is halved in the direction with the
+larger sag when that is enough, in both otherwise or with equal sags. Cells halved more often one way are not tested at the
+centre (so Alias goes past the Tolerance on a twisted strip).
 The points are joined by a constrained Delaunay triangulation in the parameter plane, so cells of different sizes meet
 without gaps; trim loops are constraints, what lies outside them is dropped."""
 import numpy as np
@@ -21,8 +24,18 @@ def _seg(p, a, b):
     return np.linalg.norm(p - a - t[:, None] * d, axis=1)
 
 
-def _dev(c00, c10, c11, c01, m):
-    return np.maximum(_seg(m, c00, c11), _seg(m, c10, c01))
+def _off_plane(m, a, b, c):
+    """Distance of points from the planes of triangles (rows)."""
+    n = np.cross(b - a, c - a)
+    return np.abs(np.einsum("ij,ij->i", m - a, n)) / np.maximum(np.linalg.norm(n, axis=1), 1e-300)
+
+
+def _centre(c00, c10, c11, c01, m, both):
+    """The centre's distance from the triangles on each diagonal, the larger of the two diagonals'; of the two triangles on
+    one the farther (both False) or the nearer (True)."""
+    f = np.minimum if both else np.maximum
+    return np.maximum(f(_off_plane(m, c00, c10, c11), _off_plane(m, c11, c01, c00)),
+                      f(_off_plane(m, c10, c11, c01), _off_plane(m, c01, c00, c10)))
 
 
 def _inner_knots(knots, deg):
@@ -43,6 +56,7 @@ def cells(surf, evaluate, tol, max_edge):
     ulo, uhi, ku = _inner_knots(surf[2], surf[0])
     vlo, vhi, kv = _inner_knots(surf[3], surf[1])
     todo, done, count = np.array([[ulo, uhi, vlo, vhi]]), [], 0
+    deep = np.zeros((1, 2), int)                     # how often each cell was halved in u and in v
     g = np.linspace(0.0, 1.0, 5)
     for _level in range(24):
         n = len(todo)
@@ -53,29 +67,43 @@ def cells(surf, evaluate, tol, max_edge):
         uv = np.stack([np.repeat(us[:, :, None], 5, axis=2), np.repeat(vs[:, None, :], 5, axis=1)], axis=3)
         p = evaluate(uv.reshape(-1, 2)).reshape(n, 5, 5, 3)
 
-        def quad(i0, i1, j0, j1):
-            return _dev(p[:, i0, j0], p[:, i1, j0], p[:, i1, j1], p[:, i0, j1], p[:, (i0 + i1) // 2, (j0 + j1) // 2])
-        dev = quad(0, 4, 0, 4)
-        # a cell over several spans can be flat in its centre only: its quarters count as well
-        multi = _has_knot(ku, todo[:, 0], todo[:, 1]) | _has_knot(kv, todo[:, 2], todo[:, 3])
-        if multi.any():
-            q = np.max([quad(0, 2, 0, 2), quad(2, 4, 0, 2), quad(0, 2, 2, 4), quad(2, 4, 2, 4)], axis=0)
-            dev = np.where(multi, np.maximum(dev, q), dev)
-        hu = np.maximum(quad(0, 2, 0, 4), quad(2, 4, 0, 4))
-        hv = np.maximum(quad(0, 4, 0, 2), quad(0, 4, 2, 4))
-        bad = dev > tol
-        one = np.minimum(hu, hv) <= tol
-        du = bad & (~one | (hu <= hv))
-        dv = bad & (~one | (hv < hu))
+        def sag(a, m, b):
+            return np.linalg.norm(p[(slice(None), *m)] - 0.5 * (p[(slice(None), *a)] + p[(slice(None), *b)]), axis=1)
+
+        def centre(i0, i1, j0, j1, both=False):
+            return _centre(p[:, i0, j0], p[:, i1, j0], p[:, i1, j1], p[:, i0, j1], p[:, (i0 + i1) // 2, (j0 + j1) // 2], both)
+        su = np.maximum(sag((0, 0), (2, 0), (4, 0)), sag((0, 4), (2, 4), (4, 4)))
+        sv = np.maximum(sag((0, 0), (0, 2), (0, 4)), sag((4, 0), (4, 2), (4, 4)))
+        dev = centre(0, 4, 0, 4, True)
+        square = deep[:, 0] == deep[:, 1]
+        # a cell over several spans can be flat in its middle only: its quarters and middle lines count as well
+        mu, mv = _has_knot(ku, todo[:, 0], todo[:, 1]), _has_knot(kv, todo[:, 2], todo[:, 3])
+        if mu.any():
+            q = np.max([sag((i, j), (i + 1, j), (i + 2, j)) for i in (0, 2) for j in (0, 2, 4)]
+                       + [sag((0, 2), (2, 2), (4, 2))], axis=0)
+            su = np.where(mu, np.maximum(su, q), su)
+        if mv.any():
+            q = np.max([sag((j, i), (j, i + 1), (j, i + 2)) for i in (0, 2) for j in (0, 2, 4)]
+                       + [sag((2, 0), (2, 2), (2, 4))], axis=0)
+            sv = np.where(mv, np.maximum(sv, q), sv)
+        du, dv = su > tol, sv > tol
         if max_edge > 0.0:
+            most = max_edge * (1.0 - 1e-6)           # a side just as long as the limit is halved too
             du |= np.maximum(np.linalg.norm(p[:, 4, 0] - p[:, 0, 0], axis=1),
-                             np.linalg.norm(p[:, 4, 4] - p[:, 0, 4], axis=1)) > max_edge
+                             np.linalg.norm(p[:, 4, 4] - p[:, 0, 4], axis=1)) >= most
             dv |= np.maximum(np.linalg.norm(p[:, 0, 4] - p[:, 0, 0], axis=1),
-                             np.linalg.norm(p[:, 4, 4] - p[:, 4, 0], axis=1)) > max_edge
+                             np.linalg.norm(p[:, 4, 4] - p[:, 4, 0], axis=1)) >= most
+        bad = ~(du | dv) & (square | mu | mv) & (dev > tol)
+        if bad.any():
+            hu = np.maximum(centre(0, 2, 0, 4), centre(2, 4, 0, 4)) <= tol
+            hv = np.maximum(centre(0, 4, 0, 2), centre(0, 4, 2, 4)) <= tol
+            even = np.abs(su - sv) <= 1e-5 * tol
+            du |= bad & (even | (su > sv) | ~hv)
+            dv |= bad & (even | (sv > su) | ~hu)
         keep = ~(du | dv)
         done.append(todo[keep])
         count += int(keep.sum())
-        nxt = []
+        nxt, lev = [], []
         um, vm = us[:, 2], vs[:, 2]
         for mask, parts in ((du & ~dv, ((0, 0), (1, 0))), (dv & ~du, ((0, 0), (0, 1))),
                             (du & dv, ((0, 0), (1, 0), (0, 1), (1, 1)))):
@@ -89,7 +117,9 @@ def cells(surf, evaluate, tol, max_edge):
                 if both or parts[1] == (0, 1):
                     c[:, 3 - b] = vm[mask]
                 nxt.append(c)
+                lev.append(deep[mask] + [int(both or parts[1] == (1, 0)), int(both or parts[1] == (0, 1))])
         todo = np.concatenate(nxt) if nxt else np.zeros((0, 4))
+        deep = np.concatenate(lev) if lev else np.zeros((0, 2), int)
     if len(todo):
         done.append(todo)
     return np.concatenate(done)
@@ -193,9 +223,9 @@ def tessellate(surf, tol, max_edge=0.0, loops=None):
             ok &= _inside_many((a + b + d) / 3.0, ls)
         T = T[ok]
         P = at(uv)
-        if not len(T) or again == 7 or len(T) > 2 * MOST_CELLS:
+        if not loops or not len(T) or again == 7 or len(T) > 2 * MOST_CELLS:
             break
-        # the cells are tested at their centres only, and triangles at a trim can reach over more than one: points
+        # triangles at a trim can reach over more than one cell: points
         # on the sides that are too far from the surface
         e = np.sort(np.concatenate([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]]), axis=1)
         e, count = np.unique(e, axis=0, return_counts=True)

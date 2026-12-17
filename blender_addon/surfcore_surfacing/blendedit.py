@@ -5,11 +5,13 @@
     square / circle / arc     of the active blend point (Alias' manipulator, blendmanip.py): tangent magnitude,
                               curvature magnitude, tangent angle; an axis line sets the tangent along it; Tab types
                               the active handle's value
+    Shift+click               picks end blend points together, of this blend or others: they change together
     drag a blend point        it slides along its curve; the blend follows
     Shift+drag a blend point  the shape at that end: up = fuller, down = flatter (tangent scale)
-    0 / 1 / 2 / 3             continuity of the active blend point: G0 / G1 / G2 / G3
+    0 .. 4                    continuity of the picked end blend points: G0 .. G4
     inner blend points        (Blend Curve Add Points) drag in the view plane, Shift+drag turns the direction,
-                              Delete / X removes the active one
+                              Delete / X removes the active one; Tab types its position, or (Add Points with
+                              the blend picked) the next point after the end
     Enter                     done
 
 The blend keeps its links (history): moving the input curves still updates it.
@@ -72,6 +74,38 @@ def active_end(context):
     if i > 1:
         raise ValueError("the active blend point is an inner one (Blend Curve Add Points): it is always G1")
     return ("a", "b")[i]
+
+
+def other_blends(context, limit=50):
+    """The other visible blends whose end blend points can be picked too (Shift+click); at most `limit` of them."""
+    BLEND_KEY, _m, _sc = _root()
+    own = edited(context)
+    out = []
+    for ob in context.visible_objects:
+        if BLEND_KEY in ob and ob is not own and _link(ob).get("kind") != "ffcurve":
+            out.append(ob)
+            if len(out) >= limit:
+                break
+    return out
+
+
+def edit_tool_on(context):
+    """Whether Blend Curve Edit is the active tool (its picked blend points count then, not the picked curves)."""
+    ws = getattr(context, "workspace", None)
+    tool = ws.tools.from_space_view3d_mode(context.mode, create=False) if ws is not None else None
+    return tool is not None and tool.idname == "surfcore.blend_edit_tool"
+
+
+def picked_ends(context):
+    """The picked end blend points [(blend, "a" / "b"), ...], the active one first; empty with an inner one active."""
+    from . import blendmanip as bm
+    ob, i = edited(context), active_index(context)
+    if ob is None or i > 1:
+        return []
+    out = [(ob, "ab"[i])]
+    if bm.both(context, _link(ob)):
+        out.append((ob, "ab"[1 - i]))
+    return out + bm.more(context)
 
 
 def blend_points(ob):
@@ -269,11 +303,15 @@ class SURFCORE_OT_blend_edit_click(bpy.types.Operator):
             side, link = ("a", "b")[act], _link(ob)
             L = bm.layout(context, ob, side)
             kind = bm.hit(L, mouse)
-            if kind == "circle" and (not bm.holds_g2(link) or link.get("r" + side)):
-                kind = None
+            if kind is None and context.scene.get(bm.HANDLE_PROP) not in (*bm.handles(link, side), "arc"):
+                kind = bm.inside(L, mouse)
             if kind in ("u", "v"):                       # an axis line: the tangent along it
-                bm.set_picked(context, ob, link, side, "arc", 0.0 if kind == "u" else 90.0, L, dict(link))
+                old = dict(link)
+                bm.set_picked(context, ob, link, side, "arc", 0.0 if kind == "u" else 90.0, L, old)
+                others = bm.spread(context, side, "arc", old, link, {o.name: _link(o) for o, _s in bm.more(context)})
                 _update(ob, link)
+                for name, other in others.items():
+                    _update(bpy.data.objects[name], other)
                 context.scene[bm.HANDLE_PROP] = ""
                 return {'FINISHED'}
             if kind is not None:
@@ -285,14 +323,20 @@ class SURFCORE_OT_blend_edit_click(bpy.types.Operator):
                 s = view3d_utils.location_3d_to_region_2d(region, rv3d, Vector(p))
                 if s is not None and (s - mouse).length < best:
                     near, best = i, (s - mouse).length
+            got = None if adding else self._other_point(context, mouse, best)
+            if got is not None:                          # an end blend point of another blend
+                r = self._pick_other(context, ob, act, *got, event.shift)
+                if r is not None:
+                    return r
         if near is None and self.handle is None and ob is not None and act < 2 and not adding and \
-                context.scene.get(bm.HANDLE_PROP) in ("square", "circle", "arc") and _blend_under_mouse(context, mouse) in (None, ob):
+                context.scene.get(bm.HANDLE_PROP) in (*bm.handles(_link(ob), ("a", "b")[act]), "arc") and _blend_under_mouse(context, mouse) in (None, ob):
             side = ("a", "b")[act]                       # a drag anywhere goes on with the active handle (Alias)
             L = bm.layout(context, ob, side)
             if L is not None:
                 self.handle = (context.scene[bm.HANDLE_PROP], side, L)
         if self.handle is not None:
             self.link0, self.ob, self.m0 = _link(ob), ob, tuple(mouse)
+            self.links0 = {o.name: _link(o) for o, _s in bm.more(context)}
             context.window_manager.modal_handler_add(self)
             return {'RUNNING_MODAL'}
         context.scene[bm.HANDLE_PROP] = ""
@@ -333,6 +377,7 @@ class SURFCORE_OT_blend_edit_click(bpy.types.Operator):
             context.scene[EDIT_PROP] = hit.name
             context.scene[ACTIVE_PROP] = 1
             context.scene[bm.BOTH_PROP] = False
+            bm.set_more(context, [])
             for o in context.selected_objects:
                 o.select_set(False)
             hit.select_set(True)
@@ -342,6 +387,7 @@ class SURFCORE_OT_blend_edit_click(bpy.types.Operator):
         was_both = bool(context.scene.get(bm.BOTH_PROP))
         if near > 1 or act > 1 or (not event.shift and near != act and not was_both):
             context.scene[bm.BOTH_PROP] = False     # a plain click on a picked point keeps the picks (Alias)
+            bm.set_more(context, [])
         if near < 2 and (near == act or was_both and act < 2) and not event.shift:
             context.scene[bm.HANDLE_PROP] = "point"                     # Tab types its position
         context.scene[ACTIVE_PROP] = near
@@ -362,6 +408,40 @@ class SURFCORE_OT_blend_edit_click(bpy.types.Operator):
         self.t0 = float(self.link0.get("t" + self.side, 1.0))
         context.window_manager.modal_handler_add(self)
         return {'RUNNING_MODAL'}
+
+    def _other_point(self, context, mouse, best):
+        """(blend, "a" / "b") of the end blend point of another blend nearer to the mouse than `best` px, or None."""
+        region, rv3d, got = context.region, context.region_data, None
+        for o in other_blends(context):
+            for side, p in zip("ab", blend_points(o)):
+                s = view3d_utils.location_3d_to_region_2d(region, rv3d, Vector(p))
+                if s is not None and (s - mouse).length < best:
+                    got, best = (o, side), (s - mouse).length
+        return got
+
+    def _pick_other(self, context, ob, act, other, side, shift):
+        """A click on an end blend point of another blend: Shift picks / unpicks it beside the active one; a plain click on
+        a picked one keeps the picks and makes it the active one. None: an ordinary click on another blend."""
+        from . import blendmanip as bm
+        picks = bm.more(context)
+        if act > 1:
+            return None
+        if shift:
+            picks = [x for x in picks if x != (other, side)] if (other, side) in picks else picks + [(other, side)]
+            bm.set_more(context, picks)
+            return {'FINISHED'}
+        if (other, side) not in picks:
+            return None
+        picks = [x for x in picks if x != (other, side)] + [(ob, "ab"[act])]
+        if context.scene.get(bm.BOTH_PROP):
+            picks.append((ob, "ab"[1 - act]))
+        twin = (other, "b" if side == "a" else "a")
+        context.scene[EDIT_PROP] = other.name
+        context.scene[ACTIVE_PROP] = "ab".index(side)
+        context.scene[bm.BOTH_PROP] = twin in picks
+        context.scene[bm.HANDLE_PROP] = "point"
+        bm.set_more(context, [x for x in picks if x != twin])
+        return {'FINISHED'}
 
     def _apply_inner(self, context, event):
         import copy
@@ -395,6 +475,8 @@ class SURFCORE_OT_blend_edit_click(bpy.types.Operator):
             link = bm.dragged(context, self.ob, self.link0, side, kind, L, self.m0, (event.mouse_region_x, event.mouse_region_y))
             try:
                 _update(self.ob, link)
+                for name, other in bm.spread(context, side, kind, self.link0, link, self.links0).items():
+                    _update(bpy.data.objects[name], other)
             except (ValueError, np.linalg.LinAlgError) as e:
                 context.area.header_text_set(f"Blend Curve Edit: {e}")
                 return
@@ -423,10 +505,20 @@ class SURFCORE_OT_blend_edit_click(bpy.types.Operator):
 
     def _toggle(self, context):
         """Shift+click on an end blend point: pick it too, or unpick it (Alias)."""
-        from .blendmanip import BOTH_PROP
+        from .blendmanip import BOTH_PROP, more, set_more
         if self.near > 1 or self.act0 > 1:
             return
         on = bool(context.scene.get(BOTH_PROP))
+        picks = more(context)
+        if not on and self.near == self.act0 and picks:     # unpicked: the manipulator goes to another blend's point
+            ob, side = picks[0]
+            context.scene[EDIT_PROP] = ob.name
+            context.scene[ACTIVE_PROP] = "ab".index(side)
+            twin = (ob, "b" if side == "a" else "a")
+            context.scene[BOTH_PROP] = twin in picks
+            set_more(context, [x for x in picks[1:] if x != twin])
+            context.area.tag_redraw()
+            return
         if on:                                          # unpicked: the manipulator goes to the other one
             context.scene[ACTIVE_PROP] = 1 - self.near
         else:
@@ -449,6 +541,9 @@ class SURFCORE_OT_blend_edit_click(bpy.types.Operator):
             return {'FINISHED'}
         if event.type in {'ESC', 'RIGHTMOUSE'} and event.value == 'PRESS':
             _update(self.ob, self.link0)
+            if self.handle is not None:
+                for name, link in self.links0.items():
+                    _update(bpy.data.objects[name], link)
             context.area.header_text_set(None)
             return {'CANCELLED'}
         return {'RUNNING_MODAL'}
@@ -468,6 +563,7 @@ class SURFCORE_OT_blend_edit_key(bpy.types.Operator):
             context.scene[EDIT_PROP] = ""
             context.scene["surfcore_blend_handle"] = ""
             context.scene["surfcore_blend_edit_both"] = False
+            context.scene["surfcore_blend_edit_more"] = "[]"
             context.scene[ADD_PROP] = False
             context.scene[APPEND_PROP] = ""
             return {'FINISHED'}
@@ -488,19 +584,25 @@ class SURFCORE_OT_blend_edit_key(bpy.types.Operator):
         if i > 1:
             self.report({'INFO'}, "Blend Curve Edit: only the end blend points have a continuity")
             return {'CANCELLED'}
-        side = ("a", "b")[i]
-        old = link["l" + side]
         if self.action == "G4" and link.get("kind") == "ffcurve":
             self.report({'INFO'}, "Blend Curve Edit: a Freeform Curve Blend goes up to G3")
             return {'CANCELLED'}
-        link["l" + side] = self.action
-        try:
-            _update(ob, link)
-        except ValueError as e:
-            link["l" + side] = old
-            self.report({'WARNING'}, f"Blend Curve Edit: {e}")
+        done = []
+        for o, side in picked_ends(context):                # every picked end blend point, as Alias
+            link = _link(o)
+            old = dict(link)
+            link["l" + side] = self.action
+            link.pop("r" + side, None)                      # Alias: a new continuity puts a turned tangent back
+            try:
+                _update(o, link)
+            except ValueError as e:
+                _update(o, old)
+                self.report({'WARNING'}, f"Blend Curve Edit: {o.name}: {e}")
+                continue
+            done.append(f"{o.name} {side.upper()}")
+        if not done:
             return {'CANCELLED'}
-        self.report({'INFO'}, f"Blend point {side.upper()}: {self.action}")
+        self.report({'INFO'}, f"Blend point {', '.join(done)}: {self.action}")
         return {'FINISHED'}
 
 
@@ -511,7 +613,7 @@ class SURFCORE_TL_blend_edit(bpy.types.WorkSpaceTool):
     bl_label = "Blend Curve Edit"
     bl_description = ("Click a blend curve, then drag its blend points along the curves, or the active point's handles: "
                       "square = tangent magnitude, circle = curvature magnitude, arc = tangent angle, axis line = "
-                      "tangent along it; Tab types the value. Shift+click: both end points. 0-4: continuity G0-G4. Enter: done")
+                      "tangent along it; Tab types the value. Shift+click: more end points, of other blends too. 0-4: continuity G0-G4. Enter: done")
     bl_icon = "ops.curve.draw"
     bl_widget = None
     bl_keymap = tuple(
@@ -536,16 +638,19 @@ def prompt(context):
     link = _link(ob)
     i = active_index(context)
     lst, j = point_list(link, i)
+    more = len(json.loads(context.scene.get("surfcore_blend_edit_more") or "[]"))
     act = ("A + B" if context.scene.get("surfcore_blend_edit_both") else ("A", "B")[i]) if i < 2 else f"{lst} {j + 1}"
     add = "   click the blend curve: add a blend point" if context.scene.get(ADD_PROP) else ""
     if context.scene.get(APPEND_PROP) == ob.name:
         add = "   click (off the blend): add a blend point after the end"
     n = len(link.get("inner") or [])
     na = len(link.get("after") or [])
+    if more:
+        act += f" + {more} on other blends"
     return (f"Blend Curve Edit ({ob.name}): A {link['la']} on {link['a']}, B {link['lb']} on {link['b']}"
-            f"{f', {n} inner' if n else ''}{f', {na} appended' if na else ''}; active {act}   drag a blend point, Shift+click: pick both   "
+            f"{f', {n} inner' if n else ''}{f', {na} appended' if na else ''}; active {act}   drag a blend point, Shift+click: pick more   "
             f"square / circle / arc: tangent / curvature / angle (Tab: type)   "
-            f"0-3: G0-G3   Delete: inner point{add}   Enter: done")
+            f"0-4: G0-G4   Delete: inner point{add}   Enter: done")
 
 
 def draw_points():
@@ -563,13 +668,17 @@ def draw_points():
         pts = blend_points(ob)
         act = int(ctx.scene.get(ACTIVE_PROP, 1))
         both = bool(ctx.scene.get("surfcore_blend_edit_both"))
+        from .blendmanip import more
+        chosen = {(o.name, s) for o, s in more(ctx)}
+        rest = [((o.name, s) in chosen, p) for o in other_blends(ctx) for s, p in zip("ab", blend_points(o))] if act < 2 else []
     except (ReferenceError, ValueError, KeyError, AttributeError, TypeError):
         return
     shader = gpu.shader.from_builtin('UNIFORM_COLOR')
     gpu.state.blend_set('ALPHA')
     gpu.state.line_width_set(2.0)
     r = 7.0
-    for i, p in enumerate(pts):
+    marks = [(i == act or (i < 2 and act < 2 and both), p) for i, p in enumerate(pts)] + rest
+    for white, p in marks:
         s = view3d_utils.location_3d_to_region_2d(region, rv3d, Vector(p))
         if s is None:
             continue
@@ -577,7 +686,7 @@ def draw_points():
         for k in range(16):
             a0, a1 = 2 * math.pi * k / 16, 2 * math.pi * (k + 1) / 16
             ring += [(s.x + r * math.cos(a0), s.y + r * math.sin(a0)), (s.x + r * math.cos(a1), s.y + r * math.sin(a1))]
-        shader.uniform_float("color", (1.0, 1.0, 1.0, 1.0) if i == act or (i < 2 and act < 2 and both) else (0.3, 0.9, 0.6, 1.0))
+        shader.uniform_float("color", (1.0, 1.0, 1.0, 1.0) if white else (0.3, 0.9, 0.6, 1.0))
         batch_for_shader(shader, 'LINES', {"pos": ring}).draw(shader)
     if act < 2:
         from . import blendmanip
@@ -1096,6 +1205,11 @@ class SURFCORE_OT_blend_constraint_continuity(_BlendSetting, bpy.types.Operator)
                                                   ("ACTIVE", "Active", "Blend Curve Edit's active blend point")],
                        default="BOTH", options={'SKIP_SAVE'})
 
+    def execute(self, context):
+        if self.side == "BOTH" and edit_tool_on(context) and picked_ends(context):
+            return bpy.ops.surfcore.blend_edit_key('EXEC_DEFAULT', action=self.level)   # the picked blend points, as Alias
+        return super().execute(context)
+
     def change(self, link, from_edit, context):
         side = self.side
         if from_edit and side == "BOTH":
@@ -1105,6 +1219,7 @@ class SURFCORE_OT_blend_constraint_continuity(_BlendSetting, bpy.types.Operator)
             self.side = side
         for s in (("a", "b") if side == "BOTH" else (side.lower(),)):
             link["l" + s] = self.level
+            link.pop("r" + s, None)                         # Alias: a new continuity puts a turned tangent back
 
 
 class SURFCORE_OT_blend_curve_planarize(_BlendSetting, bpy.types.Operator):

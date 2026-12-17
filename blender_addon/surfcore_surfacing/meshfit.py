@@ -190,6 +190,31 @@ def srfmesh_area(spec):
     return ob, _area(ob, faces)
 
 
+def deviation_lines(mesh, surf, runs=None, samples=25, swap=False):
+    """Surface From Mesh's Deviation Check as Alias 2027.1: points of the surface on lines along U (swap: along V) and
+    the mesh points nearest them: (P, Q, the line of each point), None when none lies over the mesh. samples: along the
+    surface's longer side, the shorter one in proportion; its own edges and places without mesh are left out."""
+    from mathutils import Vector
+    from .surftools import surface_world
+    area = srfmesh_area({"meshes": [mesh.name], "faces": runs})[1]
+    S, sc = surface_world(surf.name), _sc()
+    (a, b), (c, d) = ((k[p], k[-p - 1]) for p, k in ((S[0], S[2]), (S[1], S[3])))
+    at = lambda uv: np.array(sc.surface_eval(S, [(float(u), float(v)) for u, v in uv])[0], dtype=float)
+    size = [float(np.linalg.norm(np.diff(at(uv), axis=0), axis=1).sum()) for uv in
+            ([(a + (b - a) * t, 0.5 * (c + d)) for t in np.linspace(0, 1, 33)],
+             [(0.5 * (a + b), c + (d - c) * t) for t in np.linspace(0, 1, 33)])]
+    nu, nv = (max(3, int(np.ceil(samples * x / max(size) - 1e-6))) for x in size)
+    us, vs = a + (b - a) * np.linspace(0, 1, nu)[1:-1], c + (d - c) * np.linspace(0, 1, nv)[1:-1]
+    uv = [(u, v, i) for i, u in enumerate(us) for v in vs] if swap else [(u, v, i) for i, v in enumerate(vs) for u in us]
+    P = at([x[:2] for x in uv])
+    on = ~np.isnan(area.on(area.plan(P), strict=True)[:, 0])
+    if not on.any():
+        return None
+    P = P[on]
+    Q = np.array([area.bvh.find_nearest(Vector(p - area.c))[0] for p in P], dtype=float) + area.c
+    return P, Q, [x[2] for x, o in zip(uv, on) if o]
+
+
 def srfmesh_corners(spec, ob):
     """The corners dragged in the view (kept in the mesh's own coordinates, so they follow it), or None."""
     if not spec.get("corners"):
@@ -232,8 +257,14 @@ class SURFCORE_OT_surface_from_mesh(bpy.types.Operator):
     smooth: BoolProperty(name="Smooth", default=False, description="Calms the CVs; the corners stay (Alias: off)")
     smooth_factor: FloatProperty(name="Smooth Factor", default=0.2, min=0.0, max=1.0, description="Alias' default 0.2")
     deviation_check: BoolProperty(name="Deviation Check", default=False,
-                                  description="A locator at the largest distance between the mesh and the surface "
-                                              "(Alias: off)")
+                                  description="Combs between the surface and the mesh, the largest and the smallest "
+                                              "distance (Alias: off)")
+    deviation_scale: FloatProperty(name="Deviation Scale", default=1.0, min=0.0, max=100.0,
+                                   description="The scale of the combs (Alias: 1)")
+    deviation_samples: IntProperty(name="Deviation Samples", default=25, min=3, max=200,
+                                   description="Samples along the surface's longer side, the other one in proportion "
+                                               "(Alias: 25)")
+    invert_uv: BoolProperty(name="Invert U/V", default=False, description="The combs along V (Alias: off, along U)")
     create_history: BoolProperty(name="Create History", default=True,
                                  description="The surface is built again when the mesh changes (Alias: on)")
     tolerance: FloatProperty(name="Tolerance", default=0.0001, min=1e-9, unit='LENGTH', precision=5,
@@ -244,12 +275,12 @@ class SURFCORE_OT_surface_from_mesh(bpy.types.Operator):
     trim: BoolProperty(name="Trim to the border", default=True)
     META_KEEP = ("turn", "tilt_u", "tilt_v")
     turn: FloatProperty(name="Turn", default=0.0, min=-180.0, max=180.0, options={'SKIP_SAVE'},
-                        description="Theoretical surface: the plane turned about its normal (degrees; the arc in the "
+                        description="Theoretical surface: the plane turned about its normal (degrees; the handles in the "
                                     "view)")
     tilt_u: FloatProperty(name="Tilt U", default=0.0, min=-89.0, max=89.0, options={'SKIP_SAVE'},
-                          description="Theoretical surface: the plane's U arrow lifted (degrees; the red arrow)")
+                          description="Theoretical surface: the plane's U side lifted (degrees; Surfcore's own)")
     tilt_v: FloatProperty(name="Tilt V", default=0.0, min=-180.0, max=180.0, options={'SKIP_SAVE'},
-                          description="Theoretical surface: the plane's V arrow lifted (degrees; the green arrow)")
+                          description="Theoretical surface: the plane's V side lifted (degrees; Surfcore's own)")
     corners: StringProperty(default="", options={'HIDDEN', 'SKIP_SAVE'})      # dragged in the view (meshman.py)
 
     @classmethod
@@ -279,6 +310,9 @@ class SURFCORE_OT_surface_from_mesh(bpy.types.Operator):
         row.enabled = self.smooth
         row.prop(self, "smooth_factor")
         lay.prop(self, "deviation_check")
+        if self.deviation_check:
+            for p in ("deviation_scale", "deviation_samples", "invert_uv"):
+                lay.prop(self, p)
         lay.prop(self, "create_history")
 
     def execute(self, context):
@@ -325,10 +359,9 @@ class SURFCORE_OT_surface_from_mesh(bpy.types.Operator):
         self._pick(context, surf)
         if self.deviation_check:
             from .diagnose import make_deviation
-            live = {"tool": "MS", "inputs": [ob.name, surf.name],
-                    "opts": {"min": False, "max": True, "mean": False, "comb": False}}
-            if faces is not None:
-                live["verts"] = _runs([v for f in faces for v in ob.data.polygons[f].vertices])
+            live = {"tool": "QS", "inputs": [ob.name, surf.name], "faces": spec["faces"],
+                    "opts": {"min": True, "max": True, "mean": False, "comb": True, "samples": self.deviation_samples,
+                             "swap": self.invert_uv, "comb_scale": self.deviation_scale}}
             make_deviation(context, f"{surf.name}_deviation", live)
             self._pick(context, surf)
         from . import meshman                    # Alias: the corners / the plane's arrows and arc

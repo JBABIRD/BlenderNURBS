@@ -28,7 +28,8 @@ import bpy
 import numpy as np
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, StringProperty
 
-from .tuboffset import TRIM_TYPES, _continue, _extended, _knots, _sample_curve, cut_strip, fit_along
+from .trimregions import inside_loops
+from .tuboffset import TRIM_TYPES, _continue, _extended, _knots, _sample_curve, fit_along
 
 STITCH_KEY = "sc_stitch"          # on the group empty: the build spec (history)
 
@@ -287,11 +288,127 @@ def strip_edge(sc, SX, C, T, Sd, N, W):
     return P, Nq
 
 
-# --------------------------------------------------------------------------- stations along the curve
+# --------------------------------------------------------------------------- the surfaces under the strip
 
 def _domain(S):
     du, dv, ku, kv = S[0], S[1], S[2], S[3]
     return (ku[du], ku[len(ku) - du - 1]), (kv[dv], kv[len(kv) - dv - 1])
+
+
+class Skin:
+    """What a strip lies on: [(surface, its trim loops (empty: untrimmed))], the seam's own surface first, then the
+    neighbours of Alias' Add Primary. Past the edge of them all the nearest one goes on (extended by amount)."""
+
+    def __init__(self, sc, parts, amount):
+        self.sc = sc
+        self.parts = [(S, [[tuple(map(float, p)) for p in lp] for lp in loops]) for S, loops in parts]
+        self.ext = [_extended(sc, S, amount) for S, _loops in parts]
+
+    def feet(self, Q, N_ref):
+        """The closest points (and normals, on the side of N_ref) for many points."""
+        Q = np.asarray(Q, dtype=np.float64)
+        pts = [tuple(map(float, q)) for q in Q]
+
+        def on(S, pts):
+            uv = [r[:2] for r in self.sc.face_closest_many(S, [], pts)]
+            P, N = (np.array(a, dtype=np.float64) for a in self.sc.surface_eval(S, uv))
+            return P, N, np.array(uv)
+        if len(self.parts) == 1:
+            P, N, _uv = on(self.ext[0], pts)
+        else:
+            near = []
+            for S, _loops in self.parts:
+                P, N, uv = on(S, pts)
+                near.append((np.linalg.norm(Q - P, axis=1), P, N, uv))
+            D = np.array([x[0] for x in near])
+            pick = np.argmin(D - 1e-9 * (1.0 + D.max()) * (np.arange(len(D)) == 0)[:, None], axis=0)
+            P = np.array([near[i][1][j] for j, i in enumerate(pick)])
+            N = np.array([near[i][2][j] for j, i in enumerate(pick)])
+            for i, (S, _loops) in enumerate(self.parts):       # past the edge of them all: the nearest one extended
+                (u0, u1), (v0, v1) = _domain(S)
+                e = 1e-9
+                uv = near[i][3]
+                out = [j for j in np.nonzero(pick == i)[0]
+                       if not (u0 + e * (u1 - u0) < uv[j][0] < u1 - e * (u1 - u0)
+                               and v0 + e * (v1 - v0) < uv[j][1] < v1 - e * (v1 - v0))]
+                if out:
+                    P[out], N[out] = on(self.ext[i], [pts[j] for j in out])[:2]
+        N /= np.linalg.norm(N, axis=1)[:, None]
+        N[(N * N_ref).sum(axis=1) < 0.0] *= -1.0
+        return P, N
+
+    def holds(self, p, e=1e-7):
+        """Does p's closest point lie inside one of the surfaces (its trimmed part), not on the edge?"""
+        for S, loops in self.parts:
+            cu, cv, _d = self.sc.surface_closest(S, tuple(map(float, p)))
+            (u0, u1), (v0, v1) = _domain(S)
+            if (u0 + e * (u1 - u0) < cu < u1 - e * (u1 - u0) and v0 + e * (v1 - v0) < cv < v1 - e * (v1 - v0)
+                    and (not loops or inside_loops((cu, cv), loops))):
+                return True
+        return False
+
+
+def off_surface(sc, S, crv, tol):
+    """Does the whole curve lie beside S (its closest points all on S's edge and away from it)?"""
+    (u0, u1), (v0, v1) = _domain(S)
+    for q in _sample_curve(sc, crv, 11)[0]:
+        cu, cv, d = sc.surface_closest(S, tuple(map(float, q)))
+        if d <= 10.0 * tol or (u0 < cu < u1 and v0 < cv < v1):
+            return False
+    return True
+
+
+def uv_beyond(sc, S, pts):
+    """Parameters of points on S; a point past S's edge gets parameters outside its domain (straight on along S's
+    derivatives at the edge)."""
+    (u0, u1), (v0, v1) = _domain(S)
+    out = []
+    for p in pts:
+        cu, cv, d = sc.surface_closest(S, tuple(map(float, p)))
+        if d > 0.0 and not (u0 < cu < u1 and v0 < cv < v1):
+            D = sc.surface_derivs(S, cu, cv, 1)
+            J = np.stack([D[1][0], D[0][1]], axis=1)
+            a, b = np.linalg.lstsq(J, np.asarray(p, dtype=np.float64) - np.array(D[0][0]), rcond=None)[0]
+            cu, cv = cu + float(a), cv + float(b)
+        out.append((cu, cv))
+    return out
+
+
+def cut_band(ob, A, B):
+    """Trim the band between the uv polylines A and B (the same stations, parameters outside the domain allowed) out
+    of ob's regions. False when nothing of the surface lies under it or nothing would be left."""
+    from . import rebuild_display
+    from .importing import TRIM_KEY, invalidate_contacts
+    from .surfedit import current_loops, domain, sworld
+    from .trimregions import Regions
+    dom = domain(sworld(ob))
+    A, B = np.asarray(A, dtype=np.float64), np.asarray(B, dtype=np.float64)
+    size = max(dom[0][1] - dom[0][0], dom[1][1] - dom[1][0])
+    if max(np.abs(A[0] - A[-1]).max(), np.abs(B[0] - B[-1]).max()) < 1e-6 * size:      # a ring
+        lines = [np.concatenate([X[:-1], X[:1]]) for X in (A, B)]
+    else:
+        lines = [np.concatenate([A, B[::-1], A[:1]])]
+    R = Regions(current_loops(ob), lines, dom)
+    quads = [(A[i], A[i + 1], B[i + 1], B[i]) for i in range(len(A) - 1)]
+
+    def under(p):
+        for q in quads:                                  # (a quad of a tight bend may cross itself: its two triangles)
+            for tri in ((q[0], q[1], q[2]), (q[0], q[2], q[3])):
+                s = [(b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]) for a, b in zip(tri, tri[1:] + tri[:1])]
+                if min(s) >= 0.0 or max(s) <= 0.0:
+                    return True
+        return False
+    faces = R.faces()
+    rest = [f for f in faces if not under(R.sample_uv(f))]
+    if not rest or len(rest) == len(faces):
+        return False
+    ob[TRIM_KEY] = json.dumps({"loops": [[list(map(float, p)) for p in lp] for lp in R.boundary(rest)]})
+    rebuild_display(ob)
+    invalidate_contacts()
+    return True
+
+
+# --------------------------------------------------------------------------- stations along the curve
 
 
 def stations(sc, S, crv, flow0, flow1, rng=(0.0, 1.0), n=41, SX=None, pad=0.0, width=0.0, sides=(1.0, -1.0)):
@@ -305,17 +422,27 @@ def stations(sc, S, crv, flow0, flow1, rng=(0.0, 1.0), n=41, SX=None, pad=0.0, w
     L = float(sl[-1])
     (u0, u1), (v0, v1) = _domain(S)
     tiny = 1e-7 * max(u1 - u0, v1 - v0)
+    skin = SX if isinstance(SX, Skin) and (len(SX.parts) > 1 or SX.parts[0][1]) else None      # trimmed, or neighbours
+    several = skin is not None and len(skin.parts) > 1
     Nn = []
     for q in P:
         cu, cv, _d = sc.surface_closest(S, tuple(map(float, q)))
         Nn.append(sc.surface_eval(S, [(cu, cv)])[1][0])
     Nn = np.array(Nn)
+    if several:                                          # the curve may run on over the neighbours
+        Nn = skin.feet(P, Nn)[1]
+        for i in range(1, len(Nn)):
+            if float(Nn[i] @ Nn[i - 1]) < 0.0:
+                Nn[i] = -Nn[i]
 
     ends_inside = []
     for q in (P[0], P[-1]):
         cu, cv, _d = sc.surface_closest(S, tuple(map(float, q)))
         a, b = (cu - u0) / (u1 - u0), (cv - v0) / (v1 - v0)
         ends_inside.append(1e-3 < a < 1.0 - 1e-3 and 1e-3 < b < 1.0 - 1e-3)
+        if skin and ends_inside[-1]:                     # at a trimmed edge: not inside
+            end = len(ends_inside) - 1
+            ends_inside[-1] = skin.holds(P[-end] + T[-end] * (2 * end - 1) * 2e-3 * L)
 
     def at(s):
         if 0.0 <= s <= L:
@@ -326,16 +453,14 @@ def stations(sc, S, crv, flow0, flow1, rng=(0.0, 1.0), n=41, SX=None, pad=0.0, w
         return [_continue(sl, A, s, end)[0] for A in (P, T, Nn)]
 
     def inside(s):
+        if skin:
+            return skin.holds(at(s)[0])
         cu, cv, _d = sc.surface_closest(S, tuple(map(float, at(s)[0])))
         return u0 + tiny < cu < u1 - tiny and v0 + tiny < cv < v1 - tiny
 
     def frame(s):
         p, t, nn = at(float(s))
-        on = S if SX is None or 0.0 <= s <= L else SX
-        cu, cv, _d = sc.surface_closest(on, tuple(map(float, p)))
-        (q,), (nq,) = sc.surface_eval(on, [(cu, cv)])
-        nn = np.array(nq) if float(np.dot(nq, nn)) >= 0.0 else -np.array(nq)
-        nn /= np.linalg.norm(nn)
+        q, nn = _foot(sc, S if SX is None or (0.0 <= s <= L and not several) else SX, p, nn)
         t = t - nn * float(t @ nn)
         t /= np.linalg.norm(t)
         return np.array(q), t, np.cross(nn, t), nn
@@ -346,8 +471,11 @@ def stations(sc, S, crv, flow0, flow1, rng=(0.0, 1.0), n=41, SX=None, pad=0.0, w
         n_in = 0
         for g in sides:
             p = strip_edge(sc, SX, c, t, g * sd, nn, width)[0][0] if g else c[0]
-            cu, cv, _d = sc.surface_closest(S, tuple(map(float, p)))
             e = 1e-6
+            if skin:
+                n_in += skin.holds(p, e)
+                continue
+            cu, cv, _d = sc.surface_closest(S, tuple(map(float, p)))
             n_in += u0 + e * (u1 - u0) < cu < u1 - e * (u1 - u0) and v0 + e * (v1 - v0) < cv < v1 - e * (v1 - v0)
         return n_in
 
@@ -386,12 +514,16 @@ def stations(sc, S, crv, flow0, flow1, rng=(0.0, 1.0), n=41, SX=None, pad=0.0, w
     a, b = sorted((min(max(rng[0], 0.0), 1.0) * L, min(max(rng[1], 0.0), 1.0) * L))
     if b - a <= 1e-9 * (1.0 + L):
         raise ValueError("the range along the curve is empty")
-    if a <= 0.0 and flow0 != "DEFAULT":
+    ring = (np.linalg.norm(P[0] - P[-1]) < 1e-5 * L and float(T[0] @ T[-1]) > math.cos(math.radians(1.0))
+            and b - a > (1.0 - 1e-9) * L)                # a closed curve: once round, no ends
+    if ring:
+        flow0 = flow1 = ""
+    if not ring and a <= 0.0 and flow0 != "DEFAULT":
         e = reach(0.0, -1.0)
         if flow0 == "EXTEND" and width > 0.0 and SX is not None:
             e += reach(-e, -1.0, corners_inside)
         a -= e + pad
-    if b >= L and flow1 != "DEFAULT":
+    if not ring and b >= L and flow1 != "DEFAULT":
         e = reach(L, 1.0)
         if flow1 == "EXTEND" and width > 0.0 and SX is not None:
             e += reach(L + e, 1.0, corners_inside)
@@ -404,7 +536,7 @@ def stations(sc, S, crv, flow0, flow1, rng=(0.0, 1.0), n=41, SX=None, pad=0.0, w
     ss = np.linspace(a, b, n)
     C, Tt, Sd, NN = [], [], [], []
     for s in ss:
-        for lst, x in zip((C, Tt, Sd, NN), frame(s)):
+        for lst, x in zip((C, Tt, Sd, NN), frame(ss[0] if ring and s == ss[-1] else s)):
             lst.append(x)
     return ss, np.array(C), np.array(Tt), np.array(Sd), np.array(NN)
 
@@ -415,18 +547,28 @@ def _inside_domain(S, uv):
     return u0 + e < uv[0] < u1 - e and v0 + e < uv[1] < v1 - e
 
 
-def strip_line(sc, S, pts):
-    """The strip's edge (its points at the stations) as a uv polyline on S: the stations whose point lies in S, with
-    the crossing of S's edge (the clamped closest point) at both ends. (uv, points)"""
+def strip_line(sc, S, pts, loops=()):
+    """The strip's edge (its points at the stations) as a uv polyline on S: the stations whose point lies in S (in its
+    trimmed part: loops), with the crossing of S's edge (the clamped closest point; a trimmed edge: bisected) at both
+    ends. (uv, points)"""
+    held = (lambda uv: _inside_domain(S, uv) and inside_loops(uv, loops)) if loops else (lambda uv: _inside_domain(S, uv))
     rows = []
     for p in pts:
-        cu, cv, _d = sc.surface_closest(S, tuple(map(float, p)))
-        rows.append(((cu, cv), _inside_domain(S, (cu, cv))))
+        uv = sc.surface_closest(S, tuple(map(float, p)))[:2]
+        rows.append((uv, held(uv)))
     ins = [i for i, (_uv, f) in enumerate(rows) if f]
     if not ins:
         return [], []
     i0, i1 = max(ins[0] - 1, 0), min(ins[-1] + 1, len(rows) - 1)
     uv = [rows[i][0] for i in range(i0, i1 + 1)]
+    if loops:
+        for end, i, j in ((0, i0, ins[0]), (-1, i1, ins[-1])):
+            a, b = np.array(rows[i][0]), np.array(rows[j][0])
+            for _ in range(40 if i != j else 0):
+                m = 0.5 * (a + b)
+                a, b = (a, m) if held(tuple(m)) else (m, b)
+            if i != j:
+                uv[end] = (float(b[0]), float(b[1]))
     return uv, [tuple(p) for p in sc.surface_eval(S, uv)[0]]
 
 
@@ -442,6 +584,9 @@ def _frame_at(fr, s):
 
 def _foot(sc, SX, q, n_ref):
     """The point of SX closest to q and SX's normal there, turned to the side of n_ref."""
+    if isinstance(SX, Skin):
+        P, N = SX.feet([q], np.array([n_ref]))
+        return P[0], N[0]
     cu, cv, _d = sc.surface_closest(SX, tuple(map(float, q)))
     (p,), (nq,) = sc.surface_eval(SX, [(cu, cv)])
     nq = np.array(nq)
@@ -452,6 +597,8 @@ def _foot(sc, SX, q, n_ref):
 
 def _feet(sc, SX, Q, N_ref):
     """_foot for many points: (points, normals)."""
+    if isinstance(SX, Skin):
+        return SX.feet(Q, N_ref)
     uv = [r[:2] for r in sc.face_closest_many(SX, [], [tuple(map(float, q)) for q in Q])]
     P, N = (np.array(a) for a in sc.surface_eval(SX, uv))
     N /= np.linalg.norm(N, axis=1)[:, None]
@@ -469,12 +616,14 @@ def meet_edges(sc, S, fr, ku, Q, ends, tol, across):
     """Flow Connect / Edge Align: the seam surface's ends (ends: start, end) moved onto S's edges: every CV row along
     the seam cut or continued where it leaves S. fit_along's result."""
     from .curveedit import basis_matrix
-    (u0, u1), (v0, v1) = _domain(S)
+    (u0, u1), (v0, v1) = _domain(S if not isinstance(S, Skin) else S.parts[0][0])
     ss = np.linspace(0.0, 1.0, len(fr[0]))
     eu, ev = 1e-7 * (u1 - u0), 1e-7 * (v1 - v0)
 
     def inside(j, t):
         p = basis_matrix(list(ku), 5, np.array([t]))[0] @ Q[:, j]
+        if isinstance(S, Skin):
+            return S.holds(p)
         cu, cv, _d = sc.surface_closest(S, tuple(map(float, p)))
         return u0 + eu < cu < u1 - eu and v0 + ev < cv < v1 - ev
     tracks = np.zeros((len(ss), Q.shape[1], 3))
@@ -845,16 +994,19 @@ def side_specs(spec):
     return out
 
 
-def compute(sc, crv, S, spec):
-    """Everything Stitch And Seam builds for one curve on S: {"seams": [(sigma, surface)], "stitches":
-    {sigma: [surfaces]}, "lines": {sigma: (uv, points)} (the strip's edges), "centre": a uv inside the strip,
+def compute(sc, crv, S, spec, loops=(), others=()):
+    """Everything Stitch And Seam builds for one curve on S (trimmed by loops; others: neighbouring surfaces and their
+    loops, Alias' Add Primary): {"seams": [(sigma, surface)], "stitches": {sigma: [surfaces]}, "lines": {sigma:
+    (uv, points)} (the strip's edges on S), "edges": {sigma: points} (the strip's edges, past the surfaces' ends),
     "notes": [...]}"""
     st = spec["seam_type"]
     sides = side_specs(spec)
     W = max([s["width"] for s in sides.values() if s] + [spec["seam_offset"]])
     g2 = 0.5 * spec["seam_gap"] if st != "DECK" else 0.0
     L0 = float(_sample_curve(sc, crv, 41)[2][-1])
-    SX = _extended(sc, S, 4.0 * (W + g2) + 0.2 * L0)
+    if off_surface(sc, S, crv, spec["tol"]):
+        raise ValueError("the curve does not lie on the surface")
+    SX = Skin(sc, [(S, loops), *others], 4.0 * (W + g2) + 0.2 * L0)
     rng = (spec["range_start"], spec["range_end"]) if spec["modify_range"] else (0.0, 1.0)
     corner_sides = (1.0, -1.0)
     if st == "DECK":                                     # the strip lies on one side only
@@ -879,23 +1031,24 @@ def compute(sc, crv, S, spec):
         return strip_edge(sc, SX, c, fr_lines[2], sig * fr_lines[3], fr_lines[4], off)[0]
     up = -1.0 if spec["flip_surface_side"] else 1.0
     tol = spec["tol"]
-    out = {"seams": [], "stitches": {}, "lines": {}, "notes": [], "centre": None}
+    out = {"seams": [], "stitches": {}, "lines": {}, "edges": {}, "notes": []}
+
+    def add_line(sig, off):
+        out["edges"][sig] = edge_points(sig, off)
+        uv, pts = strip_line(sc, S, out["edges"][sig], loops)
+        if len(uv) >= 2:
+            out["lines"][sig] = (uv, pts)
     for sig, side in sides.items():
         if side is None:
             continue
-        surf, _spans, dev = seam_surface(sc, SX, fr_seam, side, sig, g2, up, tol, S, meet)
+        surf, _spans, dev = seam_surface(sc, SX, fr_seam, side, sig, g2, up, tol,
+                                         SX if loops or others else S, meet)
         out["seams"].append((sig, surf))
         if dev > 10.0 * tol:
             out["notes"].append(f"seam {'A' if sig > 0 else 'B'}: deviation {dev:.3g}")
-        uv, pts = strip_line(sc, S, edge_points(sig, side["width"]))
-        if len(uv) >= 2:
-            out["lines"][sig] = (uv, pts)
+        add_line(sig, side["width"])
         if st == "DECK":                                 # Alias trims the strip of this side only, up to the seam
-            uv, pts = strip_line(sc, S, edge_points(sig, 0.0))
-            if len(uv) >= 2:
-                out["lines"][-sig] = (uv, pts)
-            m = len(fr[0]) // 2
-            out["centre"] = tuple(sc.surface_closest(S, tuple(map(float, fr[1][m] + 0.5 * sig * W * fr[3][m])))[:2])
+            add_line(-sig, 0.0)
 
     if st == "JOIN":
         return out
@@ -991,17 +1144,95 @@ def _clear_outputs(group):
             bpy.data.collections.remove(c)
 
 
-def realize(context, spec, crv_ob, so, group=None):
-    """Build the seam for one curve on surface so: the group with the seam surfaces and the stitch shells,
-    the strip trimmed out of so (Automatic) or curves on surface at its edges. (group, made objects, notes)"""
+def joined(sc, curves, tol):
+    """Curves that meet end to end (in any order and direction) as one; the curve itself when there is one."""
+    if len(curves) == 1:
+        return curves[0]
+    from .surfedit import cos_fit
+    rest = [_sample_curve(sc, c, 401)[0] for c in curves]
+    P = rest.pop(0)
+    while rest:
+        i, at_end, flip = min(((i, e, f) for i in range(len(rest)) for e in (True, False) for f in (False, True)),
+                              key=lambda x: np.linalg.norm(P[-1 if x[1] else 0] - rest[x[0]][-1 if x[2] == x[1] else 0]))
+        Q = rest.pop(i)
+        Q = Q[::-1] if flip else Q                       # (flip: so that it runs the way P does)
+        P = np.concatenate([P, Q[1:]]) if at_end else np.concatenate([Q[:-1], P])
+    return cos_fit(P, tol)
+
+
+def chains(context, curves):
+    """The picked curves grouped: those that run on into each other (tangent) make one seam."""
+    from .trimtool import chain_of
+    rest, out = list(curves), []
+    while rest:
+        c = rest.pop(0)
+        on = [x for x in chain_of(context, c) if x in rest]
+        rest = [x for x in rest if x not in on]
+        out.append([c] + on)
+    return out
+
+
+def _parts(so, others):
+    """[(surface, trim loops or [])] of the seam's surface and the neighbours."""
+    from .importing import TRIM_KEY
+    from .surfedit import current_loops, sworld
+    return [(sworld(o), current_loops(o) if TRIM_KEY in o else []) for o in [so, *others]]
+
+
+def cut_under(so, others, spec, edges):
+    """Trim Type Automatic: the strip between its two edges (points) trimmed out of every surface it lies on, what each
+    had before kept in the spec. The names of the surfaces nothing was cut out of."""
+    from . import sc
+    from .importing import TRIM_KEY
+    from .surfedit import sworld
+    before = spec.setdefault("befores", {})
+    spec["cuts"], missed = {}, []
+    for o in [so, *others]:
+        before.setdefault(o.name, json.loads(o[TRIM_KEY])["loops"] if TRIM_KEY in o else None)
+        S = sworld(o)
+        A, B = (uv_beyond(sc, S, edges[g]) for g in (1.0, -1.0))
+        if cut_band(o, A, B):
+            spec["cuts"][o.name] = [A, B]
+        else:
+            missed.append(o.name)
+    return missed
+
+
+def restore_trims(spec):
+    """The surfaces' trims from before this seam (history)."""
+    from . import rebuild_display
+    from .importing import TRIM_KEY
+    old = spec["befores"] if "befores" in spec else {spec["surfaces"][0]: spec["before"]} if "before" in spec else {}
+    for name, loops in old.items():
+        o = bpy.data.objects.get(name)
+        if o is None:
+            continue
+        if loops:
+            o[TRIM_KEY] = json.dumps({"loops": loops})
+        elif TRIM_KEY in o:
+            del o[TRIM_KEY]
+        rebuild_display(o)
+    return old
+
+
+def realize(context, spec, crvs, so, group=None, others=()):
+    """Build the seam for one curve, or curves running on into each other, on surface so (others: neighbouring surfaces the strip may reach, Alias' Add
+    Primary): the group with the seam surfaces and the stitch shells, the strip trimmed out of the surfaces (Automatic)
+    or curves on surface at its edges. (group, made objects, notes)"""
     from . import create_cage, fresh_displays, rebuild_display, sc
     from .importing import GROUP_KEY, TRIM_KEY, _parent
-    from .surfedit import sworld
     from .surftools import curve_world
-    from .tuboffset import make_offset_cos, mid_uv, on_surface
-    S = sworld(so)
-    cw = on_surface(sc, curve_world(crv_ob), S, spec["tol"])
-    res = compute(sc, cw, S, spec)
+    from .tuboffset import make_offset_cos, on_surface
+    parts = _parts(so, others)
+    S = parts[0][0]
+    cw = joined(sc, [curve_world(o) for o in crvs], spec["tol"])
+    if off_surface(sc, S, cw, spec["tol"]):
+        raise ValueError("the curve does not lie on the surface")
+    P = _sample_curve(sc, cw, 41)[0]
+    if len(parts) < 2 or (np.abs(Skin(sc, parts, spec["seam_offset"]).feet(P, np.zeros_like(P))[0] - P).max()
+                          > 10.0 * spec["tol"]):
+        cw = on_surface(sc, cw, S, spec["tol"])
+    res = compute(sc, cw, S, spec, parts[0][1], parts[1:])
     colls = list(so.users_collection) or [context.scene.collection]
     if group is None:
         group = bpy.data.objects.new("autostitch", None)
@@ -1041,28 +1272,45 @@ def realize(context, spec, crv_ob, so, group=None):
                 ob[TRIM_KEY] = json.dumps({"loops": [[list(map(float, p)) for p in lp] for lp in cap]})
             ob = add(ob)
             ob["sc_shell"] = coll.name
-    # the surface under the strip
-    if spec["seam_type"] != "NONE" and 1.0 in res["lines"] and -1.0 in res["lines"]:
+    # the surfaces under the strip
+    if spec["seam_type"] != "NONE" and 1.0 in res["edges"] and -1.0 in res["edges"]:
         if spec["trim_type"] == "AUTOMATIC":
-            if "before" not in spec:
-                spec["before"] = json.loads(so[TRIM_KEY])["loops"] if TRIM_KEY in so else None
-            ua, ub = res["lines"][1.0][0], res["lines"][-1.0][0]
-            if not cut_strip(so, ua, ub, res["centre"] or mid_uv(sc, S, cw)):
-                hole = [tuple(map(float, p)) for p in list(ua) + list(reversed(ub))]
-                if all(_inside_domain(S, p) for p in hole):      # the seam ends inside: cut a hole
-                    from .surfedit import current_loops
-                    so[TRIM_KEY] = json.dumps({"loops": [[list(p) for p in lp] for lp in current_loops(so) + [hole]]})
-                    rebuild_display(so)
-                else:
-                    notes.append(f"{so.name}: the strip under the seam does not lie in the surface; not trimmed")
+            missed = cut_under(so, others, spec, res["edges"])
+            if missed:
+                notes.append(f"{', '.join(missed)}: not trimmed (no part of it, or all of it, lies under the strip)")
         elif spec["trim_type"] == "COS" and not spec.get("cos_made"):
             for sig, tag in ((1.0, "A"), (-1.0, "B")):
-                uv, pts = res["lines"][sig]
-                made.append(make_offset_cos(context, f"{so.name} seam edge {tag}", sc, uv, pts, so))
+                for o, (So, lps) in zip([so, *others], parts):
+                    uv, pts = strip_line(sc, So, res["edges"][sig], lps)
+                    if len(uv) >= 2:
+                        made.append(make_offset_cos(context, f"{o.name} seam edge {tag}", sc, uv, pts, o))
             spec["cos_made"] = True
     spec["shells"] = shells
+    if "built" not in spec:                          # the order of the seams (several in one surface: _recut_later)
+        spec["built"] = 1 + max([json.loads(o[STITCH_KEY]).get("built", 0) for o in bpy.data.objects
+                                 if STITCH_KEY in o], default=0)
     group[STITCH_KEY] = json.dumps(spec)
     return group, made, notes
+
+
+def _recut_later(group, names):
+    """The seams built after this one in the same surfaces: their cuts again, on the surfaces' new trims (the history
+    of an earlier seam starts from the trims before it)."""
+    from .importing import TRIM_KEY
+    mine = json.loads(group[STITCH_KEY]).get("built", 0)
+    later = []
+    for g in [o for o in bpy.data.objects if STITCH_KEY in o and o != group]:
+        spec = json.loads(g[STITCH_KEY])
+        if spec.get("built", 0) > mine and set(names) & set(spec.get("cuts", {})):
+            later.append((spec["built"], g, spec))
+    for _n, g, spec in sorted(later, key=lambda x: x[0]):
+        for name in names:
+            o = bpy.data.objects.get(name)
+            if o is None or name not in spec["cuts"]:
+                continue
+            spec["befores"][name] = json.loads(o[TRIM_KEY])["loops"] if TRIM_KEY in o else None
+            cut_band(o, *spec["cuts"][name])
+        g[STITCH_KEY] = json.dumps(spec)
 
 
 _updating = set()
@@ -1082,21 +1330,19 @@ def update_history(name):
             continue
         if name not in spec["curves"] and name not in spec["surfaces"]:
             continue
-        crv_ob = bpy.data.objects.get(spec["curves"][0])
-        so = bpy.data.objects.get(spec["surfaces"][0])
-        if crv_ob is None or so is None:
+        crvs = [bpy.data.objects.get(n) for n in spec["curves"]]
+        so, *others = (bpy.data.objects.get(n) for n in spec["surfaces"])
+        if None in crvs or so is None:
             continue
+        others = [o for o in others if o is not None]
         _updating.add(g.name)
         try:
             _clear_outputs(g)
-            if spec.get("trim_type") == "AUTOMATIC" and "before" in spec:
-                before = spec["before"]
-                if before:
-                    so[TRIM_KEY] = json.dumps({"loops": before})
-                elif TRIM_KEY in so:
-                    del so[TRIM_KEY]
-                rebuild_display(so)
-            realize(bpy.context, spec, crv_ob, so, g)
+            touched = []
+            if spec.get("trim_type") == "AUTOMATIC":
+                touched = list(restore_trims(spec))
+            realize(bpy.context, spec, crvs, so, g, others)
+            _recut_later(g, touched)
         except (ValueError, ZeroDivisionError, FloatingPointError, np.linalg.LinAlgError) as e:
             g["sc_report"] = f"History: {e}"
         finally:
@@ -1104,6 +1350,17 @@ def update_history(name):
 
 
 # --------------------------------------------------------------------------- operator
+
+def _under(context, crv, surfs):
+    """The picked surface a plain curve lies on (the one nearest to it), or None."""
+    from . import sc
+    from .surfedit import sworld
+    from .surftools import curve_world
+    if len(surfs) < 2:
+        return surfs[0] if surfs else None
+    Q = [tuple(map(float, q)) for q in _sample_curve(sc, curve_world(crv), 11)[0]]
+    return min(surfs, key=lambda o: max(r[3] for r in sc.face_closest_many(sworld(o), [], Q)))
+
 
 def _offset_changed(self, _context):
     """Alias keeps Groove Size at most a quarter of Seam Offset: the one typed last moves the other."""
@@ -1196,7 +1453,7 @@ class SURFCORE_OT_stitch_seam(bpy.types.Operator):
     history: BoolProperty(name="Create History", default=True)
     chain_select: BoolProperty(name="Chain Select", default=False,
                                description="A picked curve on surface brings the curves on surface joined to it "
-                                           "tangent-continuously; each gets its seam (Alias' pref "
+                                           "tangent-continuously; one seam runs along them (Alias' pref "
                                            "mo_auto_stitch_pick_chain: off)")
     create_metadata: BoolProperty(name="Create Metadata", default=True,
                                   description="The seams and stitches keep the settings; picking one and starting "
@@ -1334,18 +1591,22 @@ class SURFCORE_OT_stitch_seam(bpy.types.Operator):
                         out.append(c)
             crvs = out
         made, groups, notes = [], [], []
-        for crv in crvs:
-            so = surfs[0] if surfs else None
-            if so is None and COS_KEY in crv:
-                so = bpy.data.objects.get(json.loads(crv[COS_KEY]).get("surface", ""))
+        for chain in chains(context, crvs):
+            names = " + ".join(c.name for c in chain)
+            own = [bpy.data.objects.get(json.loads(c[COS_KEY]).get("surface", "")) if COS_KEY in c else None for c in chain]
+            so = next((o for o in own if o is not None), None) or _under(context, chain[0], surfs)
             if so is None:
-                notes.append(f"{crv.name}: not a curve on surface (pick its surface too)")
+                notes.append(f"{names}: not a curve on surface (pick its surface too)")
                 continue
-            spec = dict(self.spec(context), curves=[crv.name], surfaces=[so.name])
+            others = []                                      # Alias' Add Primary, and the chain's other surfaces
+            for o in own + surfs:
+                if o is not None and o != so and o not in others:
+                    others.append(o)
+            spec = dict(self.spec(context), curves=[c.name for c in chain], surfaces=[so.name] + [o.name for o in others])
             try:
-                g, obs, nt = realize(context, spec, crv, so)
+                g, obs, nt = realize(context, spec, chain, so, others=others)
             except (ValueError, ZeroDivisionError, FloatingPointError, np.linalg.LinAlgError) as e:
-                self.report({'WARNING'}, f"Stitch And Seam: {crv.name}: {e}")
+                self.report({'WARNING'}, f"Stitch And Seam: {names}: {e}")
                 continue
             groups.append(g)
             made += obs

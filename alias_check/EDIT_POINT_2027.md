@@ -1,6 +1,28 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Edit point moves in Alias 2027.1 (2026-12-08)
 
+## The complete rule (2026-12-16; supersedes the open points further down)
+
+385 results (76 cubics in 3 moves, 42 to 43 curves of degree 2, 3, 4, 5, 7 in 4 moves; knots one apart and not; sizes 0.2 to 5; recorded
+by box picks and typed moves) all come out within 6e-8 mm. Alias takes the edit points after the move (even a move by 0 does this) and
+interpolates them again:
+1. **Knots.** When the old knots are exactly one apart they stay; otherwise (also 0, 2, 4, 6 or 0, 0.5, 1) the curve gets new knots at the
+   chord lengths between the edit points.
+2. **End tangents** along the circle through the first (last) three edit points, as long as the end chord (divided by the knot step).
+   Degree 2 takes the start's only.
+3. **Degree 3**: this end chord is not measured to the neighbouring edit point itself but to the place where the old CVs, on the knots of
+   step 1, put it. An end that moves first takes two CVs along: the end CV, and the next one by a third of the chord (measured
+   the same way) down its tangent; with both ends moved the last goes first. With two spans the start's final second CV counts for the
+   end. (On unit knots and an end that does not move this is just the old chord.)
+4. **Degree 4 and up**: second derivatives at the ends (degree 4: the start's only), taken from the cubic through the same edit points
+   on chord-length knots in cm with unit end tangents; on unit knots times the end chord in cm. That mixes up a length: the same
+   curve in another size gives another shape, as in Alias. Degree 7: third derivatives zero at both ends.
+5. A curve with one span has only its ends: it becomes the straight line between them with evenly spaced CVs.
+
+Not measured: degree 6 and above 7, multiple knots, rational and closed curves (Surfcore keeps the least change of the CVs for multiple
+knots and closed curves), several moved points on uneven knots, the values Alias stores for the new knots (Surfcore: the chords
+in cm). Surfcore: `editpoints.move_edit_points`; smoke test "Edit point". The recorded CVs: edit_point_2027.json.
+
 Setup: a cubic curve with 3 spans, uniform knots [0 0 0 1 2 3 3 3], built over the API (`ep_crv`, CVs in mm, moved
 by (261, -335, 0) mm to sit in the middle of the Persp view; the numbers below are moved back):
 (0, 0, 0) (30, 20, 5) (60, -10, 0) (90, 30, -5) (120, 0, 0) (150, 20, 0).

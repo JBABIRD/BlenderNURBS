@@ -91,10 +91,15 @@ VIEW_PROP = bpy.props.FloatVectorProperty(size=3, default=(0.0, 0.0, 0.0), optio
 
 
 def _plane_normal(crv, context, op=None):
-    """Normal of the curve's plane; for a straight curve the view direction. A best-fit normal has no sign of its own:
+    """Normal of the curve's plane; for a straight curve the view direction. A curve that is not planar: the best plane of its
+    points at the Greville abscissae (Alias 2027.1's Auto plane, 0.0002 degrees on the one twisted curve measured,
+    alias_check/OFFSET_2027.md). A best-fit normal has no sign of its own:
     the one with the largest component positive is taken, so that curves near the XY plane have +Z whatever their
     direction or the object's matrix (as Alias' offsets lie, alias_check/OFFSET_2027.md)."""
     pts = np.array(crv[2], dtype=np.float64)
+    if crv[0] > 1 and len(crv[1]) == len(pts) + crv[0] + 1 and len(pts) >= 3:
+        g = [sum(crv[1][i + 1:i + crv[0] + 1]) / crv[0] for i in range(len(pts))]
+        pts = np.array([_sc().curve_eval(crv, float(u), 0)[0] for u in g], dtype=np.float64)
     if len(pts) >= 3:
         c = pts - pts.mean(axis=0)
         _u, s, vt = np.linalg.svd(c)
@@ -855,8 +860,8 @@ LOOP_MIN_PARAM = 0.0974     # Cut Curve Loops: smallest loop cut (fitted to Alia
 
 
 def offset_cusps(crv, dist, normal, per_span=96):
-    """Parameters where the exact offset of a planar curve has a cusp: 1 - dist * k = 0, k the signed curvature
-    (positive when the curve turns toward the offset side n x t)."""
+    """Parameters where the exact offset of a curve has a cusp: 1 - dist * k = 0, k the signed curvature as seen along
+    the normal (positive when the curve turns toward the offset side n x t)."""
     sc = _sc()
     n = np.asarray(normal, dtype=np.float64)
     n = n / np.linalg.norm(n)
@@ -865,7 +870,7 @@ def offset_cusps(crv, dist, normal, per_span=96):
 
     def f(u):
         _p, d1, d2 = (np.asarray(x, dtype=np.float64) for x in sc.curve_eval(crv, float(u), 2)[:3])
-        sp = float(np.linalg.norm(d1))
+        sp = float(np.linalg.norm(np.cross(n, d1)))
         if sp < 1e-300:
             return 1.0
         return 1.0 - dist * float(np.dot(np.cross(d1, d2), n)) / sp ** 3
@@ -4444,6 +4449,10 @@ def update_curve_build(ob, spec):
         from .meshtools import update_project_normal
         update_project_normal(ob, spec)
         return
+    if spec["tool"] == "MESHPROJCURVE":        # Mesh Project Curve (likewise)
+        from .meshtools import update_project_curve
+        update_project_curve(ob, spec)
+        return
     if spec["tool"] == "TUBOFFCOS":            # Tubular Offset's offset curves on surface
         from .tuboffset import update_offset_cos
         update_offset_cos(ob, spec)
@@ -5071,52 +5080,56 @@ class SURFCORE_OT_curve_section(_Edit, bpy.types.Operator):
 
 # --------------------------------------------------------------------------- Sort Sections
 
-SECTION_LAYERS = ("X_sections", "Y_sections", "Z_sections", "Other_sections")
+# Alias 2027.1's layers and their colours (red, green, blue, dark purple)
+SECTION_LAYERS = (("X_sections", 'COLOR_01'), ("Y_sections", 'COLOR_04'), ("Z_sections", 'COLOR_05'),
+                  ("Other_sections", 'COLOR_06'))
+SECTION_COS = 0.99996                  # Alias: a section's normal up to 0.512 degrees off an axis counts as that axis
 
 
-def section_axis(crv, tol):
-    """0, 1, 2 when all CVs share that coordinate (the curve lies in a plane square to that axis,
-    e.g. a section cut across X), else 3."""
-    P = np.asarray(crv[2], dtype=np.float64)
-    spread = np.ptp(P, axis=0)
-    best = int(np.argmin(spread))
-    if spread[best] <= tol and (np.sort(spread)[1] > tol or len(P) < 2):
-        return best
-    return 3
+def section_axis(P):
+    """0, 1, 2 when the CVs `P` lie in a plane square to X, Y or Z (a section at constant x, y or z), else 3, as Alias
+    2027.1 (alias_check/SORT_SECTIONS_2027.md, 178 curves): by the normal of the best plane through the CVs, however flat the
+    curve is; a straight line: its direction x the axis of the direction's smallest component (the first of equal ones)."""
+    P = np.asarray(P, dtype=np.float64)
+    _u, s, v = np.linalg.svd(P - P.mean(axis=0), full_matrices=False)
+    if not s[0] > 0:
+        return 3
+    if len(s) < 2 or s[1] < 1e-7 * s[0]:
+        d = np.abs(v[0])
+        n = np.cross(v[0], np.eye(3)[int(np.argmax(d <= d.min() + 1e-7))])
+        n = n / np.linalg.norm(n)
+    else:
+        n = v[2] if len(v) > 2 else np.cross(v[0], v[1])
+    best = int(np.argmax(np.abs(n)))
+    return best if abs(n[best]) > SECTION_COS else 3
 
 
 class SURFCORE_OT_sort_sections(_Edit, bpy.types.Operator):
-    """Sort Sections: put section curves into the layers (collections) X_sections, Y_sections,
-    Z_sections and Other_sections by the axis they cut across"""
+    """Sort Sections: move section curves to the layers (collections) X_sections, Y_sections, Z_sections and
+    Other_sections by the axis their plane is square to"""
     bl_idname = "surfcore.sort_sections"
     bl_label = "Sort Sections"
-    tolerance: FloatProperty(name="Tolerance", default=0.00001, min=0.0, unit='LENGTH', precision=5,
-                             description="How far the CVs may be from the section plane (Alias' 0.01 mm)")
 
     def execute(self, context):
+        from .layers import move_to_layer
         cs = self.curves(context)
         if not cs:
             return {'CANCELLED'}
-        scene_coll = context.scene.collection
-        colls = {}
-        for name in SECTION_LAYERS:
-            c = bpy.data.collections.get(name)
-            if c is None:
-                c = bpy.data.collections.new(name)
-            if name not in scene_coll.children:
-                scene_coll.children.link(c)
-            colls[name] = c
-        count = dict.fromkeys(SECTION_LAYERS, 0)
-        from .curves import _display_child
+        top, colls, count = context.scene.collection, {}, {}
         for o in cs:
-            name = SECTION_LAYERS[section_axis(world(o), self.tolerance)]
-            for ob in [o] + ([_display_child(o)] if _display_child(o) else []):
-                for c in list(ob.users_collection):
-                    if c != colls[name]:
-                        c.objects.unlink(ob)
-                if ob.name not in colls[name].objects:
-                    colls[name].objects.link(ob)
-            count[name] += 1
+            name, colour = SECTION_LAYERS[section_axis(world(o)[2])]
+            if name not in colls:                         # Alias makes only the layers that get a curve
+                c = next((x for x in top.children_recursive if x.name == name), None)
+                if c is None:
+                    c = bpy.data.collections.get(name)
+                    if c is None:
+                        c = bpy.data.collections.new(name)
+                        c.color_tag = colour
+                    top.children.link(c)
+                colls[name] = c
+            move_to_layer([o], colls[name])
+            count[name] = count.get(name, 0) + 1
+        _select(context, [])                              # Alias unpicks the curves
         self.report({'INFO'}, "Sort Sections: " + ", ".join(f"{n} {k}" for n, k in count.items()))
         return {'FINISHED'}
 

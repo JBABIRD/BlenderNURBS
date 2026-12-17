@@ -277,7 +277,48 @@ always sqrt(chord / cm) (scaling by 4 doubles it). The CVs differ from Uniform's
 (148.762223,100) at 1x, about 80 mm at 16x (1.7 m blend): the form depends on the range. Fits tried: the form as a
 weighted sum of the derivative energies integral |C^(k)|^2 over the range (does not even give Uniform's form:
 29 % residual), and as G0 + L^-2 G1 + L^-4 G2 (held-out within 1.8 mm only; more terms not determined by
-these line cases). Not built: Surfcore's Chord blend has Uniform's CVs and Alias' parameter range.
+these line cases).
+
+**Chord's CVs as a measured form (2026-12-16, offline from these 48 blends; blend_chord_2027.json).** The blend comes in two
+steps (exact zeros in the form, Uniform's too; L = the range, d0, d1 = end tangents on 0 .. 1, D = the chord):
+1. The tangent lengths do not depend on P2 and P3: along each end's tangent d0 + b(L) d1 + g(L) D = 0, with d0 + d1 = 2 D for
+   L -> 0. That is the least |C'''|^2 of the cubic with these end tangents; its L^2 term is the cubic's |C''|^2.
+2. P2 (and P3): the end second derivatives less those of that cubic, u0 = t(L) u1 + s(L) 6 (d0 + d1 - 2 D) + q(L) (d1 - d0);
+   t = 0.1955 for L -> 0 (s and q are badly separated there, as d0 + d1 - 2 D is then nearly zero).
+Not explained: a part of b and g that grows with L^4 and would not leave an evenly spaced straight line as it is, and how t, s, q
+depend on L (no mix of the energies of derivatives 0 to 4 with weights in powers of L). So b, g, t, s, q are polynomials in L^2
+(degrees 5 and 6) fitted to the 48 blends and to the Uniform form at L = 1: all CVs within 1e-5 mm; each quarter predicted from the
+others within 1.1e-5 mm up to chords of 1 m and 2.4e-4 mm at 1.6 to 2.4 m. Built: `blendmanip.chord_rows` (Relaxed, degree 5,
+G2 / G2; smoke test). Curved ends use the same rule as Uniform (the curvature offsets held) and were not compared; longer than 2.4 m
+the form of 2.4 m is kept (not measured). (Replaced on 2026-12-17, next but one paragraph.)
+
+**The Relaxed and Tight forms as an energy (2026-12-16).** The measured rows with 0 to 6 inner points against the integrals of
+|C^(k)|^2 for k = 1 to 5, any form that is the same in every span, jump and boundary terms, also scaled by the span count: no common
+energy; one inner point alone already has no such form. P2's row with P1 and P4 held is a positive mix (Relaxed 0.00387, 1, 0.0238, 7e-6
+for k = 1 to 4), but four weights for four conditions prove nothing, and they do not give P1's row.
+
+**Chord: the form (2026-12-17; blend_chord_pairs_2027.json, 558 blends: nine settings x 5 sizes x 12 lines, and two curved ends).**
+Replaces the two paragraphs above ("Not explained", "no common energy"). With x = the square of the parameter range (Chord: the chord in
+cm; Uniform: the spans squared):
+- Degree 5, one span: one symmetric form of the 6 CVs, E = E0 + w1 x E1 + w2 x^2 E2 with the SAME three matrices for Relaxed and Tight
+  and for every pair G0 to G2; w = (0.001, 0.01) Relaxed, (1, 1) Tight (E0, E1, E2 scaled as in `blendchord.E6`). E0, E1, E2 are the
+  integrals of the squared third, second and first derivative under one even weight on the range, moments in v = t - 1/2 of v^0, v^2 .. v^8:
+  1, 0.0653571, 0.0079205, 0.0010491, 0.0001589 (an even weight gives 1, 0.0833, 0.0125 ..); what numerical integration Alias uses
+  was not found. The earlier search used an even weight.
+- It is solved in steps: CV 1 of both ends with all others free, then CV 2 with CV 1 held, and so on. At x = 1 this is the Uniform form
+  (Relaxed G0 / G1 to G2 / G2 within 2e-5 mm of the recorded rules), and the Tight row of CV 2 measured on moved magnitudes (below)
+  comes out within 2e-7, though it was not used.
+- Degree 5, G3 / G3 (three equal spans): the same with its own matrices (`E8`), w = (0.01, 0.01); at x = 9 the Uniform blend within
+  2e-6 mm. Not the one-span integral taken over each span (0.5 % off).
+- G3 / G2: two spans, the inner knot at 1/3 of the range (Uniform: 1/2). Degree 7, G2 / G2; degree 3, G2 / G2 (three spans, not
+  mirror-symmetric, as for Uniform). Here one symmetric matrix does not fit all steps, so the rows of each step are kept as
+  polynomials in x (degree 6 and 5). A size left out of the fit is met within 0.01 mm at 1.7 m, 0.009 mm at 0.8 m and 4e-4 mm
+  below; with all sizes every blend within 2e-6 mm. Longer chords than 1.75 m keep the last form (not measured).
+Surfcore (`blendchord.py`) against all 558: at most 1.2e-5 mm, Tight 2.7e-4 mm (1.7 m); curved ends included; knots equal.
+Concluded, not compared with Alias: Chord G2 / G3 as the mirror image of G3 / G2 (inner knot at 2/3), G2 / G1 and G2 / G0 as mirror
+images; Shape Type Tight with G0, G1, G2 in any pair and G3 / G3 (also with Uniform, where Surfcore raised a lower degree before); the
+magnitudes on Chord and on those Tight blends. Uniform's CVs are still used for Chord with G3 / G1, G3 / G0, G4, Curve Degree 2, the
+other pairs at degree 3 and 7, and inner points.
 
 ### Blend Constraint Dissociate (2026-12-11, Surfcore v0.286.0)
 
@@ -410,5 +451,64 @@ manipulator goes to the other; a plain click on a picked point keeps the picks a
 number is then its parameter on the curve (0.5 the middle, 1.2 clamped to the end). The arc with both picked: the
 manipulator's own point never turned, the other one's directions (129.23, 45.76, 160.20, 173.54 degrees) fit no single rule;
 Surfcore turns both by the same angle instead.
-Surfcore v0.414.0: the same (blendmanip.py); the normal axis line puts the tangent at 90 degrees. Not built: points of
-several blends at once, the third handle for G3 (curvature's rate of change), the circle for other pairs than G2 / G2.
+Surfcore v0.414.0: the same (blendmanip.py); the normal axis line puts the tangent at 90 degrees. Built since (2026-12-16, not
+compared with Alias): Shift+click also picks end points of other visible blends; magnitudes change on all of them by the same ratio, the
+angle by the same amount, the continuity keys act on each; typed places x y z and r dx dy dz for added points. The third handle and the
+circle on every pair: below.
+
+### Blend Curve Edit: third handle, circle on every pair, points of two blends (Alias 2027.1, 2026-12-16, evening)
+
+Start point edited, values typed, CVs read over the API; all numbers in `blend_edit_handles_2027.json` (31 blends between two
+lines at 90 degrees, 10 between two curved cubics). L1 = |P1 - P0| of the edited blend, T = its direction.
+
+- Handles by the point's continuity: G0 and G1 the square only; G2 square and circle; G3 and G4 also a **third handle**: a smaller
+  circle (radius about 9 px) on the arrow's line at about 268 px from the point in a view where the square is at 188 and the
+  circle at 221 (the same proportion as 149 / 173 / about 212; the arrow begins behind it). G4 has no fourth handle. Grabbed on the outline, turns white; the
+  prompt line stays "Move the active point or edit the tangent of the selected point(s)."
+- Square f: P1 = P0 + f (default P1 - P0) on every pair, the rest solved again with the pair's own form, P1 held.
+- Circle c: P2 moves by (c - 1) L1 m along T, then everything that is still free (P3 and on) is solved again with P0, P1, P2 and the far end's
+  held CVs. m = 1/4 for one span (G2 with G0, G1, G2), 1/2 for two or more spans (any side G3 or
+  G4). Exact to 1e-6 mm on G2 / G0, G1, G2, G3, G3 / G1, G3 / G3 (both pairs), G4 / G4. At G2 / G2 P3 does not move on these inputs
+  because it lies on the end's tangent line at right angles; at G2 / G1 and G2 / G0 P3 (and P4) do move.
+- Third handle t: P3 moves by (t - 1) L1 / 2 along T, after the square and the circle (L1 is the edited one); nothing else changes at
+  G3 (P4 and on stay; also with f 1.5 or c 1.5, and on the curved pair). At G4 P4 is solved again (+0.17528 L1 at t = 1.5 here).
+- The values belong to the point: they stay when the continuity of either end is changed afterwards (f 1.5 through G1, G2, G3, G4; c 1.5
+  with the end switched G0 .. G3), and a level without the handle ignores them. A point whose tangent was edited (square not 1, or the
+  arc used) keeps its tangent direction when it is set to G0: the blend is the G1 one.
+- Start points of two blends picked (Shift+click): one manipulator, on the point picked first. Square and circle act on both by the same
+  ratio, as with both ends of one blend (typed 1.5 -> 1 gives the other 1 -> 0.666667; 1 -> 2 gives 1.333333; a drag of 100 px right and
+  80 px up from 1.5 gives 1.640625 and 1.09375 = the rate 1 / 1280 px). Arc: both tangents turned by the same angle in opposite senses (first
+  point -30 and -90 degrees, second +30 and +90). Which typed number gives which angle was not clear: 60, 30, 20, -50 typed one after
+  the other gave 0, 90, 30, 0 degrees, and after 60 and -50 the manipulator pointed backwards (180) with the curve unchanged.
+- A turned tangent counts as G1 (G2 / G1 and G1 / G1 turned +30 degrees are the same curve, G3 / G3 turned has the 7 CVs of G1 / G3); changing the
+  continuity afterwards drops the turn and keeps f, c, t. Typed angle with the prompt in Abs: degrees from the curve's tangent, counter-clockwise
+  (30 gives +30; 45 and 60 typed next gave -135 and -120); the numbers of the two-point test above were typed in Rel.
+- A fresh G0 point changes the blend when it is only selected in the tool: its tangent becomes explicit, the blend's own start direction
+  mirrored at the curve's tangent, and the point acts as G1 with it (probably an Alias bug; at G0 / G0 at 90 degrees P1 falls on P0).
+
+### Knot Spacing Chord with other settings (2026-12-17, raw data)
+`blend_chord_pairs_2027.json`: 558 blends (9 settings x 62 positions; Tight G2 / G2; Relaxed degree 3, 5, 7; Relaxed degree 5 with G1 / G1, G3 / G3, G1 / G2,
+G0 / G2, G3 / G2). The range is the square root of the chord in cm in every setting; G3 / G2 has its inner knot at 1/3 of the range (Uniform:
+0 1 2), G3 / G3 and degree 3 have equal spans. The forms as functions of the range are not derived here.
+
+### One row per CV: every pair's edited blend (2026-12-16 night, offline from `blend_edit_handles_2027.json` and the recorded forms)
+
+The recorded default forms only fix the rows up to mixes. Together with the edited blends they give one row per CV for each number of CVs n
+(6 to 10), the same for every pair of constraints and also with a G0 end (`blendstage.ROWS`); only a CV that lies between a G3 / G4 end and a
+G1 or G0 end and is held by neither has a row of its own (`FREE`, from the default forms). Alias' order: CV 1 from its own row; f scales
+it; CVs 2 .. solved with CV 1 of both ends held; circle; CVs 3 .. solved with 1 and 2 held; third handle; CV 4 (G4).
+- Circle and third handle: the 2nd (3rd) derivative gains (value - 1) |C'| along the tangent, so CV 2 moves by a quarter (one span) or half
+  (more) of the first leg, CV 3 by a third (two spans) or half (three or more).
+- The offsets from the tangent line follow the input's derivatives (G1 .. G4 by arc length) after the square. Moving CV i (circle, third
+  handle) leaves CV i + 1's offset as it was (curved G3 / G3 with c 1.5: 3.9 mm off when it follows, 3e-6 mm when it stays);
+  CV 4 of a G4 end follows the fourth derivative again after the circle (curved G4 / G4: 37 mm off when it does not, 1e-4 mm when it does).
+- All 64 recorded blends (45 edited) within 2e-4 mm, one within 0.03 mm (G3 / G3 turned by +30 degrees, a wild blend with CVs 900 mm away).
+  The rows were found from the pair ab and the default forms, the last number (CV 3 with 9 CVs) from G4 / G3 with c 1.5; G3 / G4 gives
+  the same number to 3e-8. The curved blends were not used for the rows: G4 / G4, G3 / G0, G2 / G3, G1 / G3, G3 / G2 with both
+  ends edited (f 1.5 and 0.8) and the turned ones; the one thing taken from them are the offsets' rules above.
+- A turned tangent counts as G1; a new continuity drops the turn (Surfcore too since this night). A fresh G0 end that is only touched gets a mirrored
+  tangent in Alias; not followed: in Surfcore a G0 end with a magnitude is solved as G1 along its curve's tangent.
+- Two blends picked, the arc: by the same angle towards each blend's own other end point. This fits the two recorded angles on one pair of
+  blends (-30 / +30, -90 / +90), no more.
+Surfcore: `blendstage.py` (the forms), `blendmanip.py` (third handle, link key "ja" / "jb"). Tight with constraints other than G2 / G2: not
+measured with edits; built from the form of "Chord: the form".

@@ -27,6 +27,7 @@ SKIP = {"SURFCORE_OT_pick_click", "SURFCORE_OT_mouse", "SURFCORE_OT_pick_mode", 
         "SURFCORE_OT_use_tool", "SURFCORE_OT_palette_tool", "SURFCORE_OT_alias_dispatch", "SURFCORE_OT_pick_visible",
         "SURFCORE_OT_grow_shrink", "SURFCORE_OT_float_options", "SURFCORE_OT_pick_component",
         "SURFCORE_OT_pick_locator", "SURFCORE_OT_pick_all",
+        "SURFCORE_OT_blend_edit_key", "SURFCORE_OT_blend_edit_click", "SURFCORE_OT_blend_edit_type",
         "SURFCORE_OT_iso_vector", "SURFCORE_OT_isoang_vector", "SURFCORE_OT_draft_vector"}
 HIDE_PROPS = {"rna_type", "sc_options_only", "sc_inputs"}
 
@@ -221,6 +222,11 @@ def _draw_options(layout, context, cnt):
     if dynsection.STATE.get("op") is not None:
         _st["title"] = "Dynamic Section Control"
         dynsection.draw_control(_Layout(layout, None, cnt), context)
+        return
+    from . import meshselect
+    if isinstance(meshselect.STEP["op"], meshselect.SURFCORE_OT_mesh_subset):
+        _st["title"] = "Mesh Subset Control"
+        meshselect.draw_control(_Layout(layout, None, cnt), context)
         return
     op, live = current(context.window_manager)
     if op is None:

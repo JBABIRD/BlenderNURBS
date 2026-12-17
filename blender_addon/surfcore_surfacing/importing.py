@@ -399,6 +399,8 @@ def rebuild_trimmed_display(ob, loops=None, material=None):
     from .curveval import store_uv
     store_uv(me, uvs)
     me.update()
+    from . import sign_display
+    sign_display(ob, me)
     from . import curveval
     curveval.refresh_object(ob)
 
@@ -459,10 +461,10 @@ class _ImportCAD:
 
     def _execute(self, context):
         from . import REPORT_KEY, collections_of, create_cage, mm_per_unit, rebuild_display, to_local
-        from . import cadio, iges_info
+        from . import cadio, construct, iges_info
         from . import curves as crv_mod
         sc = _core()
-        totals, all_warn, made_all, hidden_all, mats = [0, 0], [], [], [], {}
+        totals, all_warn, made_all, hidden_all, mats = [0, 0, 0], [], [], [], {}
         for path in self._paths():
             is_step = path.lower().endswith((".stp", ".step"))
             structure = None
@@ -491,22 +493,25 @@ class _ImportCAD:
             if structure is not None:
                 fmeta, cmeta, groups, level_names = structure[:4]
                 shells = list(structure[4]) if len(structure) > 4 else []
+                points = list(structure[6]) if len(structure) > 6 else []
                 group_parents = list(structure[5]) if len(structure) > 5 else []
             else:
                 fmeta, cmeta, groups, level_names = [None] * len(faces), [None] * len(curves), [], []
+                points = []
             group_parents = group_parents if structure is not None else []
             if not self.curves:
-                curves, cmeta = [], []
+                curves, cmeta, points = [], [], []
             use_structure = structure is not None and self.structure
             if use_structure:
                 coll = context.collection          # level 0: the current collection (Alias: DefaultLayer)
             else:
                 coll = bpy.data.collections.new(name)
                 context.scene.collection.children.link(coll)
-            metas = [m for m in list(fmeta) + list(cmeta) if m is not None]
-            # a layer's colour: that of a coloured entity on it (Alias), with the file's colour name
+            metas = [m for m in list(fmeta) + list(cmeta) + [p[2] for p in points] if m is not None]
+            # a layer's colour: that of a coloured entity on it (Alias), with the file's colour name (STEP's layers have
+            # no colour: an item without one stays without)
             layer_col = {}
-            for m in metas:
+            for m in metas if not is_step else ():
                 if m[1] > 0 and m[3] is not None and m[1] not in layer_col:
                     layer_col[m[1]] = cnames.get(m[0], (tuple(m[3]), ""))
             layers, group_of, file_group = {}, {}, None
@@ -623,6 +628,12 @@ class _ImportCAD:
                 place(ob, cmeta[k] if k < len(cmeta) else None, None)
                 made.append(ob)
                 totals[1] += 1
+            # points (IGES 116, STEP points of geometric sets): construction Points
+            for k, (label, p, meta) in enumerate(points):
+                ob = construct.imported_point(context, label or f"{name} point {k + 1}", [x * scale for x in p], coll)
+                place(ob, meta, None)
+                made.append(ob)
+                totals[2] += 1
             # blanked entities: invisible, as Alias (after all linking: hide_set needs the view layer)
             for ob in hidden:
                 for o in _with_display(ob):
@@ -650,6 +661,8 @@ class _ImportCAD:
         for w in all_warn[:50]:
             print("Surfcore IGES:", w)
         msg = f"Imported {totals[0]} surfaces and {totals[1]} curves"
+        if totals[2]:
+            msg = f"Imported {totals[0]} surfaces, {totals[1]} curves and {totals[2]} points"
         files = self._paths()
         if len(files) == 1:
             msg += f" from {os.path.basename(files[0])}"
@@ -672,7 +685,7 @@ class SURFCORE_OT_import_iges(_ImportCAD, bpy.types.Operator):
 
 
 class SURFCORE_OT_import_step(_ImportCAD, bpy.types.Operator):
-    """Import a STEP file: B-spline, planar, cylindrical and conical faces with their edge loops"""
+    """Import a STEP file: trimmed surfaces, shells, curves and points with the file's assembly, layers and colours"""
     bl_idname = "surfcore.import_step"
     bl_label = "Import STEP (Surfcore)"
 

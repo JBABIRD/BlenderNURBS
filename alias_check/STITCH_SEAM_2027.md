@@ -193,3 +193,18 @@ Stitches (CV rows of four shells): rms 0.06 .. 0.10 mm, as on the flat plate. Su
 spans within the position tolerance). Seam Gap on the bent surface: 0.02 mm (Alias' base there is not exactly this one).
 Not compared: Baseball's stitches on curved surfaces, None on curved surfaces, Trim Type other than Automatic, Add Primary,
 Stitch Jitter, Flip Surface Side on curved surfaces, Connect / Edge Align with surface edges that are not straight.
+
+# Surfcore's own rules where Alias is not measured (2026-12-16, night)
+
+Built from geometry, not compared with Alias (requests for measurements are out):
+- **Neighbouring surfaces (Alias' Add Primary)**: picked beside the curve on surface. A point of the strip lies on the nearest of the surfaces;
+  past the edges of all of them on the nearest one extended. The strip is trimmed out of each. Exact on a test part: the strip's edge at
+  Seam Offset from the seam on a neighbour that bends down.
+- **Strip past the surface's edge**: the surface is cut up to its border (before: not trimmed at all, without a message).
+- **Trimmed surfaces**: Flow Extend, Default, Connect and Edge Align take the trimmed edges for the surface's edges (before: the edges of
+  the untrimmed surface, so a seam ran on past a trimmed panel).
+- **Curves that run on into each other** (Chain Select, or all picked; also one on each of several surfaces): one seam along them. Before,
+  each had its own seam, and Flow Extend ran both on to the surface's edges, one over the other.
+- **Closed curves**: the seam closes, no ends.
+- **Several seams in one surface**: when the first one's history runs, the later ones' cuts are made again.
+- A curve that lies beside the surface is refused with a message (before: a seam along the surface's edge).

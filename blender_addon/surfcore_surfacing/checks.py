@@ -12,6 +12,7 @@ TOOLS = {
     "surfcore.draft": "mo_draft_continuity_check",
     "surfcore.fillet_flange": "mo_fillet_flange_continuity_check",
     "surfcore.surface_fillet": "mo_fillet_srf_continuity_check",
+    "surfcore.multi_blend": "mo_multiblend_check_deviation",
     "surfcore.panel_gap": "mo_panel_gap_continuity_check",
     "surfcore.profile_blend": "mo_profile_blend_continuity_check",
     "surfcore.profile": "mo_profile_continuity_check",

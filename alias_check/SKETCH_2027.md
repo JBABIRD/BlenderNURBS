@@ -30,5 +30,23 @@ Tried and ruled out: least squares at chord-length, centripetal or uniform param
 Newton or nearest-point corrections of the parameters from the chord start (passes 16 mm beside the 5-point curve), least squares for any parameters
 (5 points: 0.09 mm off at best with the default options, 0.87 mm with Tolerance 50 and one span). Not followed further: the iteration is Alias' own.
 
-Surfcore fits by least squares with the fewest uniform spans within the tolerance. Its CVs, knots and sometimes the number of spans
+As Alias since 2026-12-16: no curve from 2 or 3 points, 4 points interpolated at chord-length parameters (smoke test "Sketch").
+Surfcore fits longer strokes by least squares with the fewest uniform spans within the tolerance. Its CVs, knots and sometimes the number of spans
 differ from Alias'.
+
+### The raw strokes tried offline (2026-12-16 night, `sketch_2027.json`)
+- Stroke E (5 points, one span): the differences stroke point - curve at the points' chord-length parameters are exact multiples (1e-5) of
+  one vector, so the fit is linear in the points at chord-length parameters, keeps the ends and reproduces cubics. It is not plain least
+  squares: as weighted least squares the three inner points would count 0.8137 : 1 : 0.7936.
+- Quarter circle (31 points, one span): 1.65 mm from plain least squares at chord-length parameters, nearer to the stroke in the middle, farther
+  near the ends. The weights of stroke E as a function of the parameter (0.41 + 0.59 x 4u(1-u)) do not give it.
+- Stroke B, one span: not from chord-length parameters (340 mm off), so the parameters were changed there.
+- Ruled out on both one-span strokes: least squares over every symmetric choice of the 31 points, weights by the chords' lengths, a dense
+  fit of the interpolating spline (not-a-knot, natural, pchip, Akima) or of the polyline, repeated nearest-point parameters (moves the other way).
+- Largest distance of a stroke point from the curve, Alias / Surfcore (defaults): A 118 / 40 mm, B 66 / 47, C 5.0 / 2.9, D 15 / 18, E 104 / 0.1 (2.4 mm
+  per pixel). Surfcore's curve mostly stays nearer to the stroke; Alias' stays smoother on zigzags.
+
+## Raw data (2026-12-16, night)
+`sketch_2027.json`: five strokes (A - E, 5 to 31 points, in mm) with the resulting degree, knots and CVs, defaults and Tolerance 0.5 - 30, Maximum Spans 1 - 8,
+Curve Degree 1 and 5 (19 cases), for a fit to be tried without Alias. Stroke B: Tolerance 0.5, 1 and 10 give the same curve, 3 and 5 another, 30 a third;
+Maximum Spans 3, 4 and 8 the same three spans, the knot added half way between the 2-span knot and the end.

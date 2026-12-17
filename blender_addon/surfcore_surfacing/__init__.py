@@ -19,9 +19,11 @@ The exact maths runs in the Rust core (``surfcore_py``); this file is UI only.
 """
 
 import contextlib
+import hashlib
 import json
 import math
 import os
+import re
 
 import bmesh
 import bpy
@@ -207,8 +209,8 @@ def set_controls(ob, show):
     return True
 
 
-def cage_points(ob):
-    """Control points in the cage's local space, in double precision.
+def cage_array(ob):
+    """Control points in the cage's local space, in double precision, as an array (n, 3).
 
     The doubles in obj["sc_cv"] are the truth. A vertex whose float32 mesh
     position no longer equals the rounded double was moved by the user, so
@@ -217,13 +219,17 @@ def cage_points(ob):
     m = _mesh_points(ob)
     stored = ob.get(CV_KEY)
     if m.size == 0 and stored is not None:          # controls off: the doubles are all there is
-        return [tuple(p) for p in np.array(stored, dtype=np.float64).reshape(-1, 3)]
+        return np.array(stored, dtype=np.float64).reshape(-1, 3)
     if stored is not None and len(stored) == m.size:
         s = np.array(stored, dtype=np.float64).reshape(-1, 3)
         same = np.all(s.astype(np.float32).astype(np.float64) == m, axis=1)
         m[same] = s[same]
-    return [tuple(p) for p in m]
+    return m
 
+
+def cage_points(ob):
+    """The control points of `cage_array` as a list of tuples."""
+    return [tuple(p) for p in cage_array(ob)]
 
 
 def _mat(ob):
@@ -471,6 +477,42 @@ def _grid_mesh(me, verts, n):
     me.update(calc_edges=True)
 
 
+SIG_KEY = "sc_made_from"       # on a display mesh: what it was made from (see display_signature)
+
+
+def display_signature(ob, me):
+    """A hash of everything the display mesh `me` of `ob` is made from (CVs, knots, weights, trim loops, orientation) and
+    of the mesh's points as they are: kept on the mesh by each rebuild, so that an update that changed none of it (a
+    moved object; an undo, which marks every object as changed) does not make the display again."""
+    h = hashlib.blake2b(digest_size=12)
+    h.update(cage_array(ob).tobytes())
+    h.update(ob[SURF_KEY].encode())
+    h.update(str(ob.get(importing.TRIM_KEY, "")).encode())
+    h.update(b"%d %d %d" % (TESS_STEPS, visual.opposite(ob), len(me.polygons)))
+    co = np.empty(3 * len(me.vertices), np.float32)
+    me.vertices.foreach_get("co", co)
+    h.update(co.tobytes())
+    return h.hexdigest()
+
+
+def sign_display(ob, me):
+    me[SIG_KEY] = display_signature(ob, me)
+
+
+def refresh_display(ob):
+    """rebuild_display, unless the display is up to date (then only a diagnostic shade on it is coloured again: some
+    depend on where the surface lies)."""
+    disp = display_child(ob)
+    if disp is not None and disp.type == 'MESH' and disp.name == ob.name + " surface":
+        sig = disp.data.get(SIG_KEY)
+        if sig and sig == display_signature(ob, disp.data):
+            _comb_cache.pop(ob.name, None)
+            curveval.refresh_object(ob)
+            return False
+    rebuild_display(ob)
+    return True
+
+
 def rebuild_display(ob, loops=None, material=None):
     """Re-tessellate the display child from the cage (`loops`: its trim loops when the caller has them;
     `material`: the colour material a new display is to carry, see display_material_at_creation)."""
@@ -512,6 +554,7 @@ def rebuild_display(ob, loops=None, material=None):
     gu, gv = np.meshgrid(np.linspace(u0_, u1_, r), np.linspace(v0_, v1_, r), indexing="ij")
     curveval.store_uv(disp.data, np.stack([gu.reshape(-1), gv.reshape(-1)], 1))
     disp.data.update()
+    sign_display(ob, disp.data)
     _comb_cache.pop(ob.name, None)
     curveval.refresh_object(ob)
 
@@ -861,10 +904,25 @@ def _blend_solve_main(ta, tb, link):
     inner = link.get("inner") or []
     from . import blendmanip as bm
     ta, tb = bm.turned(ta, link["end_a"], link.get("ra")), bm.turned(tb, link["end_b"], link.get("rb"))
-    if bm.holds_g2(link) and (link.get("ra") or link.get("rb")
-                              or any(float(link.get(x, 1.0)) != 1.0 for x in ("ta", "tb", "ca", "cb"))):
+    if not inner and (link.get("knots") == "CHORD" or tight and deg == 5 and link["la"] + link["lb"] != "G2G2"):
+        got = _form_solve(ta, tb, link)
+        if got is not None:
+            return got
+    if bm.staged(link) and bm.changed(link):
+        if not tight:                            # Blend Curve Edit's magnitudes and tangent angle (Alias 2027.1)
+            from . import blendg4, blendstage
+            # a turned tangent counts as G1, as does a G0 end with a magnitude (Alias)
+            la, lb = bm.levels(link)
+            if "G4" in (la, lb):
+                d, k, p = blendg4.blend(sc, ta, link["end_a"], tb, link["end_b"], la, lb, False)
+            else:
+                d, k, p, _ = sc.blend_curve(ta, link["end_a"], tb, link["end_b"], la, lb, 1.0, 1.0, tight=False, degree=5)
+            got = blendstage.blend(sc, ta, link["end_a"], tb, link["end_b"], la, lb, (d, k, p), bm.edits(link, "a"),
+                                   bm.edits(link, "b"))
+            if got is not None:
+                return got[0], got[1], [tuple(map(float, q)) for q in got[2]]
         d, k, p, _ = sc.blend_curve(ta, link["end_a"], tb, link["end_b"], "G2", "G2", 1.0, 1.0, tight=tight, degree=5)
-        if len(p) == 6:                          # Blend Curve Edit's magnitudes and tangent angle (Alias 2027.1)
+        if tight and len(p) == 6:
             a, b = [{"f": float(link.get("t" + s, 1.0)), "c": float(link.get("c" + s, 1.0)), "free": bool(link.get("r" + s)),
                      "k": bm.curvature(sc, t, link["end_" + s])} for s, t in (("a", ta), ("b", tb))]
             return d, k, [tuple(map(float, q)) for q in bm.edited_g2(p, a, b, tight)]
@@ -901,6 +959,28 @@ def _blend_solve_main(ta, tb, link):
     return cur[0], [float(x) for x in cur[1]], [tuple(map(float, q)) for q in cur[2]]
 
 
+def _form_solve(ta, tb, link):
+    """The blend without inner points from Alias' form over the parameter range (Curve Knot Spacing Chord, and Tight blends
+    other than G2 / G2), its knots on 0 .. 1; ta, tb: the inputs, turned. None where the form is not known (blendchord.steps)."""
+    from . import blendchord, blendmanip as bm
+    la, lb = bm.levels(link)
+    deg, shape = int(link.get("degree", 5)), "TIGHT" if link.get("shape") == "TIGHT" else "RELAXED"
+    if blendchord.steps(deg, int(la[1]), int(lb[1]), shape, 1.0) is None:
+        return None
+    d, k, p, _ = sc.blend_curve(ta, link["end_a"], tb, link["end_b"], la, lb, 1.0, 1.0, tight=shape == "TIGHT", degree=deg)
+    chord = float(np.linalg.norm(np.subtract(p[-1], p[0]))) * mm_per_unit(bpy.context.scene) / 10.0
+    if link.get("knots") != "CHORD":
+        chord = float(len(p) - deg) ** 2             # Uniform: a range of 1 for each span
+    try:
+        got = blendchord.blend(sc, ta, link["end_a"], tb, link["end_b"], la, lb, shape, (d, k, p), chord,
+                               bm.edits(link, "a"), bm.edits(link, "b"))
+    except (ValueError, np.linalg.LinAlgError):
+        if bm.changed(link):
+            raise ValueError("no blend found with these magnitudes")
+        return None
+    return None if got is None else (got[0], got[1], [tuple(map(float, q)) for q in got[2]])
+
+
 def blend_world(link):
     """(the blend's curve tuple in world space, the start input, the end input) for a link."""
     a, b = bpy.data.objects.get(link["a"]), bpy.data.objects.get(link["b"])
@@ -926,8 +1006,9 @@ def make_or_update_blend(blend, link):
         for coll in a.users_collection:
             coll.objects.link(blend)
     # Blender's NURBS splines stop at order 6 and have uniform knots: show a polyline for higher degrees and for
-    # blends with inner blend points (pieces joined at multiple knots)
-    high = deg > 5 or bool(link.get("inner")) or bool(link.get("after"))
+    # blends with inner blend points (pieces joined at multiple knots) or spans of different lengths (Chord, G3 / G2)
+    steps = np.diff(knots[deg:len(knots) - deg])
+    high = deg > 5 or bool(link.get("inner")) or bool(link.get("after")) or bool(np.ptp(steps) > 1e-6 * max(steps))
     shown = [tuple(p) for p in sc.curve_polyline((deg, knots, pts, None), 64)] if high else pts
     sp = blend.data.splines[0] if len(blend.data.splines) else None
     want_type = 'POLY' if high else 'NURBS'
@@ -981,8 +1062,8 @@ def _blends_using(name):
 def _knot_spacing(knots, pts, link):
     """Curve Knot Spacing (Alias): Uniform (the default) keeps the parameter range 0 .. 1 between the two blend
     points; Chord scales it to the square root of the chord between them in cm (Alias 2027.1, read over its MCP:
-    3.2688 for a 106.85 mm chord, doubling for a 4 times larger blend). Alias' Chord blend also has slightly
-    different CVs (0.14 mm on that blend; the rule is not known), not built: the CVs stay Uniform's."""
+    3.2688 for a 106.85 mm chord, doubling for a 4 times larger blend). Alias' Chord blend also has other CVs
+    (_form_solve)."""
     if link.get("knots") != "CHORD":
         return knots
     k0, k1 = float(knots[0]), float(knots[-1])
@@ -1169,8 +1250,35 @@ def _slaves_of(name):
             and json.loads(o[LINK_KEY]).get("master") == name]
 
 
-def refresh(ob, depth=0):
-    """Rebuild the display of `ob`, re-apply its own Align link, then update its slaves."""
+_STRINGS = re.compile(r'"((?:[^"\\]|\\.)*)"')
+
+
+def names_in_use():
+    """Every name in the links and history specs of the file (one pass over the objects): a surface or curve whose name
+    is not among them has nothing that follows it. Without it each changed object searched the whole file six times:
+    an undo, which marks every object as changed, took 66 s with 3600 surfaces."""
+    keys = (LINK_KEY, SBLEND_KEY, CORNER_KEY, BLEND_KEY, surftools.BUILD_KEY, "sc_trim_history", "sc_stitch", "sc_cos")
+    names = set()
+    for o in bpy.data.objects:
+        for key in keys:
+            if key in o:
+                v = o[key]
+                if isinstance(v, str):
+                    names.update(_STRINGS.findall(v))
+    for n in [n for n in names if "\\" in n]:         # JSON writes other letters as \\uXXXX
+        try:
+            names.add(json.loads(f'"{n}"'))
+        except ValueError:
+            pass
+    return names
+
+
+def refresh(ob, depth=0, used=None, touched=None):
+    """Bring the display of `ob` up to date, re-apply its own Align link, then update its slaves (`used`: the names
+    anything in the file depends on, see names_in_use; nothing to update when this one is not among them; `touched`: a list
+    that gets the names of the slaves, blend surfaces and corner surfaces that changed with it)."""
+    if touched is not None and depth:
+        touched.append(ob.name)
     if depth > 16:
         return
     link = json.loads(ob[LINK_KEY]) if LINK_KEY in ob else None
@@ -1186,9 +1294,11 @@ def refresh(ob, depth=0):
                     check(ob, master, link["master_edge"], link["slave_edge"], bpy.context.scene)
             except ValueError as e:
                 ob[REPORT_KEY] = f"Align failed: {e}"
-    rebuild_display(ob)
+    refresh_display(ob)
+    if used is not None and ob.name not in used:
+        return
     for s in _slaves_of(ob.name):
-        refresh(s, depth + 1)
+        refresh(s, depth + 1, touched=touched)
     fed = [ob.name]
     for bl in _sblends_using(ob.name):
         try:
@@ -1197,13 +1307,17 @@ def refresh(ob, depth=0):
             bl[REPORT_KEY] = f"Blend Surface failed: {e}"
         fed.append(bl.name)
         for s in _slaves_of(bl.name):
-            refresh(s, depth + 1)
+            refresh(s, depth + 1, touched=touched)
+    if touched is not None:
+        touched.extend(fed[1:])
     done = set()
     for name in fed:
         for key, quads in _corner_groups_using(name).items():
             if key in done:
                 continue
             done.add(key)
+            if touched is not None:
+                touched.extend(q.name for q in quads)
             try:
                 make_or_update_corner(list(key), quads)
             except ValueError as e:
@@ -1583,14 +1697,20 @@ def on_depsgraph_update(scene, depsgraph):
                 print(f"surfcore: symmetry of {o.name!r} failed: {e!r}")
             finally:
                 _busy = False
+    used = names_in_use() if changed or curves else set()     # nothing follows an object not named in any of these
     for c in curves:
         try:  # one bad object (e.g. malformed sc_* data from a .blend) must not stop the others
             _comb_cache.pop(c.name, None)
             if globals()["curves_mod"].is_sc_curve(c):
                 globals()["curves_mod"].refresh(c)
-            surftools.update_builds_using(c.name)
         except Exception as e:
             print(f"surfcore: update of curve {c.name!r} failed: {e!r}")
+    built = []
+    if curves:
+        try:
+            built = surftools.update_builds_using([c.name for c in curves if c.name in used or "sc_cos" in c])
+        except Exception as e:
+            print(f"surfcore: history of {[c.name for c in curves]} failed: {e!r}")
     if changed:
         importing.invalidate_contacts()
         visualclip.invalidate()
@@ -1621,51 +1741,78 @@ def on_depsgraph_update(scene, depsgraph):
     if planes and not history.suspended(scene):      # Blend Curve Planarize: the locked blends follow the plane
         _busy = True
         try:
-            update_blends_from(planes)
+            follow(update_blends_from(planes), [], names_in_use())
         except Exception as e:
             print(f"surfcore: blend plane update failed: {e!r}")
         finally:
             _busy = False
     if others and bpy.context.mode != 'EDIT_MESH' and not history.suspended(scene):
         try:                                  # Mesh Collar / Fit Scan follow their meshes (history)
-            used = surftools.mesh_inputs_used(others)
+            meshes = surftools.mesh_inputs_used(others)      # (not `used`: the surfaces below need that one)
         except Exception as e:
-            used = ()
+            meshes = ()
             print(f"surfcore: mesh input lookup failed: {e!r}")
-        if used:
+        if meshes:
             _busy = True
             try:
-                for n in sorted(used):
-                    try:
-                        surftools.update_builds_using(n)
-                    except Exception as e:
-                        print(f"surfcore: update of the builds using {n!r} failed: {e!r}")
+                follow_built(surftools.update_builds_using(sorted(meshes)), names_in_use())
+            except Exception as e:
+                print(f"surfcore: update of the builds using {sorted(meshes)} failed: {e!r}")
             finally:
                 _busy = False
     if not changed and not curves:
         return
     _busy = True
     try:
-        seen = set()
-        for ob in changed:
-            if ob.name not in seen:
-                seen.add(ob.name)
-                try:
-                    refresh(ob)
-                    surftools.update_builds_using(ob.name)      # offsets, fillets, flanges ... follow
-                except Exception as e:
-                    print(f"surfcore: update of {ob.name!r} failed: {e!r}")
-        if history.suspended(scene):           # Suspend Rebuilds: the blends wait for Resume Rebuilds
-            for c in curves:
-                history.defer(c.name, scene)
-        else:
-            update_blends_from([c.name for c in curves])
+        # the curves' builds were made above: what follows those, and the blends
+        follow([c.name for c in curves], [ob.name for ob in changed], used, built)
     finally:
         _busy = False
 
 
+def follow(curves, surfaces, used, built=()):
+    """Everything that depends on the changed curves and surfaces (names), in rounds, as one kind can lead to another: the
+    surfaces' Align slaves, blend and corner surfaces, the curves' blends, then what was built from any of these (history);
+    the next round starts from what was built. `used`: names_in_use; `built`: what was built from the curves already.
+    (Things that depend on each other in a ring stop after three times.)"""
+    surfaces, first, seen = list(dict.fromkeys(surfaces)), True, {}
+
+    def again(n):
+        seen[n] = seen.get(n, 0) + 1
+        return seen[n] <= 3
+    for _ in range(16):
+        touched = []
+        for n in surfaces:
+            try:
+                if first or n in used:
+                    refresh(bpy.data.objects[n], used=used, touched=touched)
+            except Exception as e:
+                print(f"surfcore: update of {n!r} failed: {e!r}")
+        curves = [n for n in curves if n in used]
+        if history.suspended():                # Suspend Rebuilds: the blends wait for Resume Rebuilds
+            for n in curves:
+                history.defer(n)
+        else:
+            touched += update_blends_from(curves)
+        names = [n for n in dict.fromkeys((surfaces if first else []) + touched) if n in used and again(n)]
+        try:                                   # offsets, fillets, flanges ... follow
+            built = list(built) + surftools.update_builds_using(names) if names else list(built)
+        except Exception as e:
+            print(f"surfcore: history of {names} failed: {e!r}")
+        obs = [bpy.data.objects.get(n) for n in dict.fromkeys(built) if n in used and again("> " + n)]
+        surfaces, curves = [o.name for o in obs if is_surface(o)], [o.name for o in obs if o is not None and is_curve(o)]
+        first, built = False, ()
+        if not surfaces and not curves:
+            return
+
+
+def follow_built(built, used):
+    """What follows the objects `built` from history (names)."""
+    follow([], [], used, built)
+
+
 def update_blends_from(names):
-    """Rebuild the blend surfaces using the curves `names` (and the blends using those, in turn)."""
+    """Rebuild the blend surfaces using the curves `names` (and the blends using those, in turn); the names of the blends."""
     todo = list(names)
     done = set()
     while todo:
@@ -1684,6 +1831,7 @@ def update_blends_from(names):
             except Exception as e:
                 bl[REPORT_KEY] = f"Blend failed: {e}"
             todo.append(bl.name)
+    return list(done)
 
 
 # --------------------------------------------------------------------------- comb overlay
@@ -2240,6 +2388,7 @@ class SURFCORE_PT_panel(bpy.types.Panel):
             dynsection.draw_control(lay, context)
             checkmodel.draw_control(lay, context)
             devmap.draw_control(lay, context)
+            meshtools.meshselect.draw_control(lay, context)
         lay.label(text="Alias palette (tabs below)")
         ob = context.active_object
         if ob is not None and BLEND_KEY in ob:

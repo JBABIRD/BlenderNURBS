@@ -126,3 +126,14 @@ straight plan first, elevation 0, 60, 0, 0).
 Looked at again for a straight first curve (2026-12-16): no condition on the shapes can decide it. A flat first curve with
 0, 60, 0, 0 as the second gives the two ends when the elevation is the flat one and the fifths when the plan is, the
 same pair seen from the side; and the tie of 0, 60, -60, 0 goes to 240 with a flat line and to 60 with a sloped one. Not built.
+
+### The start once more, and the choice of rule (2026-12-16 night, offline on the 56 results)
+- If the one point is the foot of the one-span test curve at 1/5 or 4/5, that curve's end tangents must be a little longer than the
+  polygon through the fifths in some cases and shorter in others: for a plan with inner CVs 0, h by -1.3e-5 h^2 of their length, for
+  h, -h by +6.1e-5 h^2. Not the chord, the polygon, the arc length, nor these times the length of the end parabola's
+  derivative (with the chord or the polygon to its third point; median misses 0.9 to 3.2 mm).
+- Surfcore's uniform fit against Alias' construction from one fixed start, over all 56 (number of spans equal to Alias' / sum of the differences
+  in spans / CVs within 0.01 mm): uniform fit 19 / 86 / 0; from the two ends 35 / 34 / 3; from the fifths 19 / 75 / 12; from the foot at
+  1/5 22 / 46 / 1, at 4/5 22 / 54 / 2. From the two ends is better on the whole but has the worse span count in 15 of the 56, so no
+  fixed start is right throughout: the uniform fit stays for a curved first curve. All of them lie on both input curves within the
+  tolerance; only the spans and CVs differ.
