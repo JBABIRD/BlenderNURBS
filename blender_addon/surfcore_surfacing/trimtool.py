@@ -1266,6 +1266,8 @@ class SURFCORE_OT_trim(bpy.types.Operator):
         except AttributeError:
             pass
         ACTIVE["op"] = self
+        from .prompts import running
+        running(self, self._finish)             # another tool chosen: Trim ends as with Esc
         _overlay(True)
         self._status(context)
         context.window_manager.modal_handler_add(self)
@@ -1456,8 +1458,8 @@ class SURFCORE_OT_trim(bpy.types.Operator):
     def modal(self, context, event):
         s = self.session
         st = settings(context)
-        if ACTIVE["op"] is not self:
-            return self._finish(context)
+        if ACTIVE["op"] is not self:            # ended elsewhere (another tool chosen: its _finish has run)
+            return {'FINISHED'} if self.session.done else {'CANCELLED'}
         if event.type == 'ESC' and event.value == 'PRESS':
             return self._finish(context)
         region = self._region(context, event)

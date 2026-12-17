@@ -348,6 +348,135 @@ ctrl_picked = set()          # names picked with Ctrl+click while the current to
                              # the cutters, as Alias' Ctrl-picked intersecting objects)
 
 
+# ---------------------------------------------------------------------------- one tool at a time, as in Alias
+# Choosing a tool (palette, marking menu, option box, Pick > Nothing ...) ends the tool that is still running:
+# its waiting for picks, its step in the view (Mesh Subset's triangle picking, Trim's regions ...), its
+# manipulators. Tools that run modally register themselves with `running`; `new_tool` stops them at once
+# (their modal then sees `stopped` and returns without touching the status bar the new tool has written).
+
+_running = []                # (operator, stop(context)) of the modal tools running now
+_internal = [0]              # > 0: an operator started by a tool itself (a step's own operator), not a new tool
+
+
+def running(op, stop):
+    """The modal tool op runs until Esc or until another tool is chosen; stop(context) then ends it (overlays,
+    status, temporary objects). Call in its invoke, after the start."""
+    _running.append((op, stop))
+
+
+def stopped(op):
+    """True when another tool was chosen since op started and its stop has run: its modal returns {'CANCELLED'}
+    at once (without clearing the status bar, which is the new tool's now)."""
+    return getattr(op, "_sc_stopped", False)
+
+
+class internal:
+    """with internal(): operators started inside it belong to the running tool (not a new tool)."""
+
+    def __enter__(self):
+        _internal[0] += 1
+
+    def __exit__(self, *exc):
+        _internal[0] -= 1
+        return False
+
+
+def new_tool(context):
+    """A tool was chosen: the running ones end, as in Alias (one active tool)."""
+    _session["id"] += 1
+    waiting["tool"] = None
+    ctrl_picked.clear()
+    stops, _running[:] = list(_running), []
+    live = set()                            # the modal operators running now (the others ended by themselves)
+    for win in context.window_manager.windows:
+        live |= {m.as_pointer() for m in win.modal_operators}
+    for op, stop in reversed(stops):
+        try:
+            if op.as_pointer() not in live:
+                continue
+            op._sc_stopped = True
+            stop(context)
+        except ReferenceError:              # the operator is gone already
+            pass
+        except Exception as e:              # noqa: BLE001  (one tool's cleanup must not keep the next from starting)
+            print(f"Surfcore: ending {getattr(type(op), 'bl_idname', op)}: {e}")
+    try:
+        from .curves import finish
+        finish(context)                     # a curve being drawn ends, as with use_tool
+    except Exception as e:                  # noqa: BLE001
+        print(f"Surfcore: ending the curve tool: {e}")
+    set_status(context, None)
+    _redraw_views(context)
+
+
+NOT_TOOLS = {"surfcore.toggle_cplane", "surfcore.visual_clip", "surfcore.mirror_display"}   # display switches
+
+
+def starts_tool(cls):
+    """Make a palette / marking menu operator end the running tool when the user starts it (not when the options
+    window re-runs it, nor when a tool starts it itself inside `internal`). Applied after registration: a class
+    with an invoke gets it wrapped, one without has its execute wrapped (Blender decides at registration whether
+    an operator has an invoke, so none can be added now)."""
+    if cls.__dict__.get("_sc_starts_tool"):
+        return
+    if hasattr(cls, "invoke"):
+        orig = cls.invoke
+
+        def invoke(self, context, event):
+            if not _internal[0]:
+                new_tool(context)
+            return orig(self, context, event)
+        invoke.__doc__ = orig.__doc__
+        cls.invoke = invoke
+    else:
+        orig = cls.execute
+
+        def execute(self, context):
+            if not _internal[0] and self.options.is_invoke and not self.options.is_repeat:
+                new_tool(context)
+            return orig(self, context)
+        execute.__doc__ = orig.__doc__
+        cls.execute = execute
+    cls._sc_starts_tool = True
+
+
+def hook_tools():
+    """starts_tool for every operator of the palette and the marking menus (after all classes are registered)."""
+    from . import mmenus, palette
+    ops = set()
+
+    def walk(x):
+        if isinstance(x, str):
+            if x.startswith("surfcore.") and x.count(".") == 1:
+                ops.add(x)
+        elif isinstance(x, dict):
+            for k, v in x.items():
+                walk(k)
+                walk(v)
+        elif isinstance(x, (list, tuple, set, frozenset)):
+            for v in x:
+                walk(v)
+    for mod in (palette, mmenus):
+        for k, v in vars(mod).items():
+            if k.isupper():
+                walk(v)
+    # the Pick palette's modes and selection helpers pick a waiting tool's inputs (Pick > Edge for Duplicate Curve,
+    # Square ...): they keep the tool; Pick > Nothing ends it (as Alias), and so do the tools there (Edit Point ...)
+    picking = {e[1] for e in palette.PICK if len(e) > 1} - {"surfcore.pick_nothing", palette.TOOL}
+    n = 0
+    for idn in sorted(ops - NOT_TOOLS - picking):
+        mod, fn = idn.split(".")
+        try:
+            rna = getattr(getattr(bpy.ops, mod), fn).get_rna_type()
+        except (AttributeError, KeyError):
+            continue                        # a workspace tool's id, not an operator
+        cls = getattr(bpy.types, rna.identifier, None)
+        if cls is not None and (hasattr(cls, "execute") or hasattr(cls, "invoke")):
+            starts_tool(cls)
+            n += 1
+    return n
+
+
 class SURFCORE_OT_palette_tool(bpy.types.Operator):
     """Run a palette tool the Alias way: show what it needs at the bottom, wait for the picks"""
     bl_idname = "surfcore.palette_tool"

@@ -348,7 +348,8 @@ def start_in_view(op, **kw):
         for area in win.screen.areas:
             if area.type == 'VIEW_3D':
                 region = next(r for r in area.regions if r.type == 'WINDOW')
-                with bpy.context.temp_override(window=win, area=area, region=region):
+                from .prompts import internal
+                with bpy.context.temp_override(window=win, area=area, region=region), internal():
                     return op('INVOKE_DEFAULT', **kw) == {'RUNNING_MODAL'}
     return False
 
@@ -442,6 +443,8 @@ class _Step:
         from .meshtools import _meshes
         ms = [o for o in _meshes(context) if len(o.data.polygons)]
         STEP["op"] = self
+        from .prompts import running
+        running(self, self.end)                 # another tool chosen: the step ends
         _overlay(True)
         if ms:
             self.take(context, ob if ob in ms else ms[-1])

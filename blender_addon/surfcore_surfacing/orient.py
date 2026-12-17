@@ -227,6 +227,8 @@ class SURFCORE_OT_orient_normals(bpy.types.Operator):
         shade_on(context, self.kind)
         _redraw_views(context)
         self._status(context)
+        from .prompts import running
+        running(self, self._end)                     # another tool chosen: ends as with Esc
         context.window_manager.modal_handler_add(self)
         return {'RUNNING_MODAL'}
 
@@ -234,7 +236,9 @@ class SURFCORE_OT_orient_normals(bpy.types.Operator):
         self._end(context)
 
     def modal(self, context, event):
-        from .prompts import _redraw_views, view_under_mouse
+        from .prompts import _redraw_views, stopped, view_under_mouse
+        if stopped(self):                            # another tool was chosen
+            return {'FINISHED'} if self.turned else {'CANCELLED'}
         if self.stale and event.type == 'MOUSEMOVE':      # after a key that went to Blender (undo, hide ...)
             self.stale = False
             shade_on(context, self.kind)

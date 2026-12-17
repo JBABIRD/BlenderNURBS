@@ -5565,6 +5565,7 @@ class SURFCORE_OT_surface_fillet(_CurveTool, bpy.types.Operator):
             self._next(context)
         prompts._session["id"] += 1
         self._sid = prompts._session["id"]
+        prompts.running(self, self._end)
         self._status(context)
         context.window_manager.modal_handler_add(self)
         return {'RUNNING_MODAL'}
@@ -5580,7 +5581,8 @@ class SURFCORE_OT_surface_fillet(_CurveTool, bpy.types.Operator):
     def modal(self, context, event):
         from . import prompts
         if getattr(self, "_sid", None) != prompts._session["id"]:     # another tool was started
-            self._end(context)
+            if not prompts.stopped(self):       # (new_tool has run _end; the status bar is the new tool's)
+                _show_set([])
             return {'CANCELLED'}
         if event.type == 'ESC' and event.value == 'PRESS':
             self._end(context)
@@ -6223,6 +6225,8 @@ class SURFCORE_OT_round(_CurveTool, bpy.types.Operator):
         if picked(context.scene):
             return self.execute(context)
         set_status(context, self._prompt(context))
+        from .prompts import running
+        running(self, lambda c: None)            # another tool chosen: ends (new_tool clears the status bar)
         context.window_manager.modal_handler_add(self)
         return {'RUNNING_MODAL'}
 
@@ -6233,7 +6237,9 @@ class SURFCORE_OT_round(_CurveTool, bpy.types.Operator):
 
     def modal(self, context, event):
         from .edges import edge_at, picked, set_picked
-        from .prompts import set_status
+        from .prompts import _viewport_at, set_status, stopped
+        if stopped(self):                        # another tool was chosen
+            return {'CANCELLED'}
         if event.type == 'ESC' and event.value == 'PRESS':
             set_status(context, None)
             return {'CANCELLED'}
@@ -6244,20 +6250,17 @@ class SURFCORE_OT_round(_CurveTool, bpy.types.Operator):
                 return {'CANCELLED'}
             return self.execute(context)
         if event.type == 'LEFTMOUSE' and event.value == 'PRESS':
-            for area in context.window.screen.areas:
-                if area.type != 'VIEW_3D':
-                    continue
-                for region in area.regions:
-                    if region.type == 'WINDOW' and region.x <= event.mouse_x < region.x + region.width \
-                            and region.y <= event.mouse_y < region.y + region.height:
-                        with context.temp_override(window=context.window, area=area, region=region):
-                            e = edge_at(bpy.context, (event.mouse_x - region.x, event.mouse_y - region.y))
-                        if e is not None:
-                            cur = picked(context.scene)
-                            cur = [x for x in cur if x != e] if e in cur else cur + [e]
-                            set_picked(context.scene, cur)
-                        set_status(context, self._prompt(context))
-                        return {'RUNNING_MODAL'}
+            hit = _viewport_at(context, event)   # not the sidebar lying over the view: the palette stays usable
+            if hit is not None:
+                win, area, region = hit
+                with context.temp_override(window=win, area=area, region=region):
+                    e = edge_at(bpy.context, (event.mouse_x - region.x, event.mouse_y - region.y))
+                if e is not None:
+                    cur = picked(context.scene)
+                    cur = [x for x in cur if x != e] if e in cur else cur + [e]
+                    set_picked(context.scene, cur)
+                set_status(context, self._prompt(context))
+                return {'RUNNING_MODAL'}
         return {'PASS_THROUGH'}
 
     def execute(self, context):

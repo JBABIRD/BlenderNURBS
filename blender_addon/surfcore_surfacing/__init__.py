@@ -2540,6 +2540,7 @@ def register():
     prompts.register()
     navigate.register()
     mmenus.register()
+    prompts.hook_tools()                    # choosing a tool ends the running one (Alias); after all registrations
     bpy.types.VIEW3D_MT_surface_add.append(menu_add)
     if on_depsgraph_update not in bpy.app.handlers.depsgraph_update_post:
         bpy.app.handlers.depsgraph_update_post.append(on_depsgraph_update)

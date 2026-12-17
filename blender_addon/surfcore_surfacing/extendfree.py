@@ -295,8 +295,15 @@ class SURFCORE_OT_extend_free(bpy.types.Operator):
         if _state["handle"] is None:
             _state["handle"] = bpy.types.SpaceView3D.draw_handler_add(_draw, (), 'WINDOW', 'POST_PIXEL')
         self._status(context)
+        from .prompts import running
+        running(self, self._stop)                    # another tool chosen: ends as with Esc
         context.window_manager.modal_handler_add(self)
         return {'RUNNING_MODAL'}
+
+    def _stop(self, context):
+        if self.drag is not None:
+            self._cancel_drag(context)
+        self._finish(context)
 
     def _status(self, context, text=None):
         context.workspace.status_text_set(text or "Extend Free: press near a curve's end or a surface's edge and "
@@ -393,7 +400,9 @@ class SURFCORE_OT_extend_free(bpy.types.Operator):
         g["area"].tag_redraw()
 
     def modal(self, context, event):
-        from .prompts import view_under_mouse
+        from .prompts import stopped, view_under_mouse
+        if stopped(self):                            # another tool was chosen
+            return {'CANCELLED'}
         if self.drag is None:
             if event.type in {'ESC', 'RET', 'NUMPAD_ENTER', 'RIGHTMOUSE'} and event.value == 'PRESS':
                 self._finish(context)

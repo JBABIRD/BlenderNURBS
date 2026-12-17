@@ -269,6 +269,8 @@ class SURFCORE_OT_dynamic_measurement(bpy.types.Operator):
         self.press = {}
         _prompt(context)
         _redraw(context)                             # the sidebar shows the setting
+        from .prompts import running
+        running(self, self._end)                     # another tool chosen: the rulers go as with Esc
         context.window_manager.modal_handler_add(self)
         return {'RUNNING_MODAL'}
 
@@ -303,6 +305,9 @@ class SURFCORE_OT_dynamic_measurement(bpy.types.Operator):
         return True
 
     def modal(self, context, event):
+        from .prompts import stopped
+        if stopped(self):                            # another tool was chosen
+            return {'CANCELLED'}
         if event.type in {'ESC', 'RET', 'NUMPAD_ENTER'} and event.value == 'PRESS':
             self._end(context)
             return {'FINISHED'}

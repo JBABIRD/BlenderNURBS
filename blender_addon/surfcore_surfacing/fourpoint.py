@@ -138,6 +138,7 @@ class SURFCORE_OT_four_point_surface(bpy.types.Operator):
         _state["points"], _state["hover"] = [], None
         prompts._session["id"] += 1
         self._sid = prompts._session["id"]
+        prompts.running(self, self._end)
         _overlay(True)
         self._status(context)
         context.window_manager.modal_handler_add(self)
@@ -156,7 +157,9 @@ class SURFCORE_OT_four_point_surface(bpy.types.Operator):
     def modal(self, context, event):
         from . import prompts
         if getattr(self, "_sid", None) != prompts._session["id"]:     # another tool was started
-            self._end(context)
+            if not prompts.stopped(self):       # (new_tool has run _end; the status bar is the new tool's)
+                _state["points"], _state["hover"] = [], None
+                _overlay(False)
             return {'CANCELLED'}
         if event.type == 'ESC' and event.value == 'PRESS':
             self._end(context)

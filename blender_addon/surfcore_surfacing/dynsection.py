@@ -454,6 +454,8 @@ class SURFCORE_OT_dynamic_section(bpy.types.Operator):
         self.area = context.area
         self.drag = None
         STATE["op"] = self
+        from .prompts import running
+        running(self, self._finish)              # another tool chosen: the sections end as with Esc
         invalidate()
         _clip(context)
         context.window_manager.modal_handler_add(self)
@@ -488,8 +490,8 @@ class SURFCORE_OT_dynamic_section(bpy.types.Operator):
 
     def modal(self, context, event):
         from .prompts import _viewport_at
-        if STATE["op"] is not self:
-            return self._finish(context)
+        if STATE["op"] is not self:              # replaced, or another tool chosen (its _finish has run)
+            return {'CANCELLED'}
         if event.type in {'ESC', 'RET', 'NUMPAD_ENTER'} and event.value == 'PRESS':
             return self._finish(context)
         hit = _viewport_at(context, event)

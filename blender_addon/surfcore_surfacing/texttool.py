@@ -340,11 +340,15 @@ class SURFCORE_OT_text(bpy.types.Operator):
             bpy.ops.object.mode_set(mode='OBJECT')
         self._typed = None
         self._prompt(context)
+        from .prompts import running
+        running(self, lambda c: None)            # another tool chosen: ends (new_tool clears the status bar)
         context.window_manager.modal_handler_add(self)
         return {'RUNNING_MODAL'}
 
     def modal(self, context, event):
-        from .prompts import view_under_mouse
+        from .prompts import stopped, view_under_mouse
+        if stopped(self):                        # another tool was chosen
+            return {'CANCELLED'}
         if event.type == 'ESC' and event.value == 'PRESS':
             context.workspace.status_text_set(None)
             return {'CANCELLED'}

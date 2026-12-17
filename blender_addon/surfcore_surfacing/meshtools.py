@@ -2893,6 +2893,8 @@ class SURFCORE_OT_mesh_cut_components(bpy.types.Operator):
             return {'CANCELLED'}
         self.picks, self.pts, self._tris, self.area = {}, [], None, context.area
         CUTSTEP["op"] = self
+        from .prompts import running
+        running(self, self._end)                 # another tool chosen: the step ends
         _step_overlay(True)
         self._prompt(context)
         context.window_manager.modal_handler_add(self)

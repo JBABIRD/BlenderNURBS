@@ -4374,6 +4374,8 @@ class SURFCORE_OT_move_cv_normal(bpy.types.Operator):
             return {'CANCELLED'}
         self.x0 = None                     # the drag starts at the next button press in the view
         self.distance = 0.0
+        from .prompts import running
+        running(self, self._stop)          # another tool chosen: the CVs go back, as with Esc
         context.window_manager.modal_handler_add(self)
         context.workspace.status_text_set("Move CV Normal: drag with the left (normal), middle (U) or right (V) "
                                           "mouse button; Esc: cancel")
@@ -4381,18 +4383,23 @@ class SURFCORE_OT_move_cv_normal(bpy.types.Operator):
 
     def modal(self, context, event):
         from .units import mm_per_unit
+        from .prompts import _viewport_at, stopped
         buttons = {"LEFTMOUSE": "N", "MIDDLEMOUSE": "U", "RIGHTMOUSE": "V"}
+        if stopped(self):                  # another tool was chosen
+            return {'CANCELLED'}
         if event.type == 'ESC' or (self.x0 is None and event.type in ('RET', 'NUMPAD_ENTER')):
             self._apply(self.targets, 0.0)
             self._end(context)
             return {'CANCELLED'}
         if self.x0 is None:
+            if event.type in buttons and event.value == 'PRESS' and _viewport_at(context, event) is None:
+                return {'PASS_THROUGH'}    # the palette, headers, other areas stay usable
             if event.type in buttons and event.value == 'PRESS':
                 self.x0 = event.mouse_x
                 self.direction = buttons[event.type]
                 self.button = event.type
                 return {'RUNNING_MODAL'}
-            return {'PASS_THROUGH'} if event.type in ('WHEELUPMOUSE', 'WHEELDOWNMOUSE') else {'RUNNING_MODAL'}
+            return {'RUNNING_MODAL'} if event.type in buttons else {'PASS_THROUGH'}
         if event.type == 'MOUSEMOVE':
             mm = (event.mouse_x - self.x0) * self.sensitivity * 10.0
             self.distance = mm / mm_per_unit(context.scene)
@@ -4409,6 +4416,13 @@ class SURFCORE_OT_move_cv_normal(bpy.types.Operator):
         context.workspace.status_text_set(None)
         if context.area:
             context.area.header_text_set(None)
+
+    def _stop(self, context):
+        try:
+            self._apply(self.targets, 0.0)
+        except (ReferenceError, ValueError):
+            pass
+        self._end(context)
 
     def execute(self, context):
         targets = self._targets(context)
@@ -5064,6 +5078,8 @@ class SURFCORE_OT_rotational_scale(bpy.types.Operator):
         self._orig = {o.name: (is_sc_curve(o), world(o) if is_sc_curve(o) else sworld(o)) for o in obs}
         self._stage, self._typed, self._drag, self._mouse = 0, "", None, None
         self._handle = bpy.types.SpaceView3D.draw_handler_add(_rs_draw, (self,), 'WINDOW', 'POST_PIXEL')
+        from .prompts import running
+        running(self, self._stop)          # another tool chosen: the objects go back, as with Esc
         context.window_manager.modal_handler_add(self)
         self._status(context)
         return {'RUNNING_MODAL'}
@@ -5107,6 +5123,10 @@ class SURFCORE_OT_rotational_scale(bpy.types.Operator):
             if o is not None:
                 (replace_curve(o, data) if is_c else replace_surface(o, data))
 
+    def _stop(self, context):
+        self._restore(context)
+        self._end(context)
+
     def _end(self, context):
         from .prompts import set_status
         if getattr(self, "_handle", None) is not None:
@@ -5132,6 +5152,9 @@ class SURFCORE_OT_rotational_scale(bpy.types.Operator):
 
     def modal(self, context, event):
         from .curves import snap, _parse_point
+        from .prompts import _viewport_at, stopped
+        if stopped(self):                   # another tool was chosen
+            return {'CANCELLED'}
         if event.type in {'MIDDLEMOUSE', 'WHEELUPMOUSE', 'WHEELDOWNMOUSE'} or \
                 (event.type == 'MOUSEMOVE' and self._drag is None and self._stage == 2 and not self._typed):
             self._mouse = self._mouse_region(event)
@@ -5153,8 +5176,9 @@ class SURFCORE_OT_rotational_scale(bpy.types.Operator):
             return {'RUNNING_MODAL'}
         if event.type == 'LEFTMOUSE':
             mx, my = self._mouse_region(event)
-            if event.value == 'PRESS' and not (0 <= mx < self._region.width and 0 <= my < self._region.height):
-                return {'PASS_THROUGH'}             # the sidebar, header, other areas
+            if event.value == 'PRESS' and (not (0 <= mx < self._region.width and 0 <= my < self._region.height)
+                                           or _viewport_at(context, event) is None):
+                return {'PASS_THROUGH'}             # the sidebar (over the view), header, other areas
             if self._stage < 2 and event.value == 'PRESS':
                 p, _w = snap(context, self._region, self._rv3d, self._mouse_region(event), event.alt, event.ctrl,
                              spacing=context.scene.surfcore_curve.grid_spacing)
