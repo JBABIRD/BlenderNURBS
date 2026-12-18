@@ -176,6 +176,9 @@ class ImportOptions:
     structure: BoolProperty(name="Layers and groups", default=True,
                             description="Levels become layer collections, groups become group empties "
                                         "(as Alias reads the file); off: one collection per file")
+    folders: BoolProperty(name="Layer folders from names", default=True,
+                          description="STEP: a layer named with a path (Body/Doors/Left) becomes collections in collections; "
+                                      "off: one collection of that name")
     materials: BoolProperty(name="Colours as materials", default=True,
                             description="Every IGES colour becomes a material on the surfaces of that colour")
 
@@ -191,6 +194,8 @@ class ImportOptions:
         col.use_property_split = True
         for p in ("units", "curves", "structure", "materials"):
             col.prop(self, p)
+            if p == "structure" and self.structure and any(self._kind(f) == "STEP" for f in self._paths()):
+                col.prop(self, "folders")
 
     def _paths(self):
         names = [f.name for f in self.files if f.name]
@@ -390,6 +395,21 @@ def collect_items(objects, scene, structure, entries_of, colour_of, collections_
     """(items for iges_write.write_iges(objects=...), skipped names, level names). entries_of(ob): its
     [(kind, geometry in world space, trim loops or None)], None for an object that is not data (a display, a group)."""
     items, skipped, levels = [], [], {}
+    for ob, entries, level, color, hidden in each_object(objects, scene, structure, entries_of, colour_of, collections_of, skipped, levels):
+        grp = _group_of(ob) if structure else None
+        for kind, geom, loops in entries:
+            regions = trim_regions(loops) if loops else []
+            for reg in (regions or [None]):
+                items.append({"kind": "trimmed" if reg else kind, "geom": geom,
+                              "loops": [reg[0]] + list(reg[1]) if reg else None,
+                              "name": ob.name, "label": ob.name, "level": level, "color": color,
+                              "hidden": hidden, "key": grp.name if grp is not None else None,
+                              "shell": ob.get("sc_shell")})
+    return items, skipped, LevelNames(levels)
+
+
+def each_object(objects, scene, structure, entries_of, colour_of, collections_of, skipped, levels):
+    """Yields (object, its entries, level, colour, hidden) for what has data; adds to `skipped` and `levels` (see collect_items)."""
     for ob in objects:
         try:
             entries = entries_of(ob)
@@ -402,25 +422,17 @@ def collect_items(objects, scene, structure, entries_of, colour_of, collections_
             skipped.append(ob.name)
             continue
         if structure:
-            level = _level_of(collections_of(ob), scene, levels)
+            shell = ob.get("sc_shell")            # (the collection of a shell is no layer)
+            level = _level_of([c for c in collections_of(ob) if c.name != shell], scene, levels)
             color = colour_of(ob)
             try:
                 hidden = ob.hide_get()
             except RuntimeError:
                 hidden = False
             hidden = hidden or ob.hide_viewport
-            grp = _group_of(ob)
         else:
-            level, color, hidden, grp = 0, None, False, None
-        for kind, geom, loops in entries:
-            regions = trim_regions(loops) if loops else []
-            for reg in (regions or [None]):
-                items.append({"kind": "trimmed" if reg else kind, "geom": geom,
-                              "loops": [reg[0]] + list(reg[1]) if reg else None,
-                              "name": ob.name, "label": ob.name, "level": level, "color": color,
-                              "hidden": hidden, "key": grp.name if grp is not None else None,
-                              "shell": ob.get("sc_shell")})
-    return items, skipped, LevelNames(levels)
+            level, color, hidden = 0, None, False
+        yield ob, entries, level, color, hidden
 
 
 def every_object(context):

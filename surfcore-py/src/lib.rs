@@ -564,6 +564,165 @@ fn read_step_structured(path: &str) -> PyResult<Structured> {
     structured(path, surfcore::step_read::read_step_owned)
 }
 
+/// A surface as it is stored on its object, read later (on all cores).
+struct Stored {
+    surface: String,
+    points: Vec<Vec3>,
+    trim: Option<String>,
+    item: surfcore::step_write::Item,
+    shell: Option<String>,
+}
+
+/// Collects the objects of a STEP export one by one (nothing of them stays in Python) and writes the file
+/// (surfcore::step_write). Points times `scale` are mm; layer and colour -1: none; node: the group's index.
+#[pyclass]
+struct StepWriter {
+    scale: f64,
+    items: Vec<surfcore::step_write::Item>,
+    shells: Vec<(String, Vec<usize>)>,
+    shell_at: std::collections::HashMap<String, usize>,
+    stored: Vec<Stored>,
+    waiting: usize,
+    skipped: Vec<(String, String)>,
+}
+
+impl StepWriter {
+    fn push(&mut self, item: surfcore::step_write::Item, shell: Option<String>) {
+        if let Some(s) = shell {
+            let at = *self.shell_at.entry(s.clone()).or_insert_with(|| {
+                self.shells.push((s, Vec::new()));
+                self.shells.len() - 1
+            });
+            self.shells[at].1.push(self.items.len());
+        }
+        self.items.push(item);
+    }
+
+    /// The stored texts read: one item for each region of a trim.
+    fn read(&mut self) {
+        use surfcore::step_write::{Item, Shape};
+        let stored = std::mem::take(&mut self.stored);
+        self.waiting = 0;
+        let read = surfcore::par::map(&stored, 16, |s| {
+            let surface = surfcore::stored::surface(&s.surface, s.points.clone()).ok_or("the stored surface cannot be read")?;
+            let mut regions = match &s.trim {
+                Some(t) => surfcore::stored::regions(surfcore::stored::loops(t).ok_or("the stored trim cannot be read")?),
+                None => Vec::new(),
+            };
+            if regions.is_empty() {
+                regions.push(Vec::new());
+            }
+            Ok::<_, &str>(regions.into_iter().map(|loops| Item { shape: Shape::Face { surface: surface.clone(), loops }, ..s.item.clone() }).collect::<Vec<_>>())
+        });
+        for (s, r) in stored.into_iter().zip(read) {
+            match r {
+                Ok(items) => items.into_iter().for_each(|i| self.push(i, s.shell.clone())),
+                Err(why) => self.skipped.push((s.item.name, why.into())),
+            }
+        }
+    }
+}
+
+#[pymethods]
+impl StepWriter {
+    #[new]
+    fn new(scale: f64) -> Self {
+        StepWriter { scale, items: Vec::new(), shells: Vec::new(), shell_at: Default::default(), stored: Vec::new(), waiting: 0, skipped: Vec::new() }
+    }
+
+    /// A surface (with its trim loops, none: whole) or a curve.
+    #[pyo3(signature = (name, layer, colour, node, hidden, surface=None, loops=None, curve=None, body=None))]
+    #[allow(clippy::too_many_arguments)]
+    fn add(&mut self, name: String, layer: i64, colour: i64, node: usize, hidden: bool, surface: Option<SurfT>, loops: Option<Loops>, curve: Option<CurveT>, body: Option<String>) -> PyResult<()> {
+        use surfcore::step_write::{Item, Shape};
+        self.read(); // (the objects' order)
+        let scale = self.scale;
+        let scaled = |pts: &mut [Vec3]| pts.iter_mut().for_each(|p| *p = *p * scale);
+        let (shape, shell) = match (surface, curve) {
+            (Some(s), _) => {
+                let mut surface = to_surface(s)?;
+                scaled(&mut surface.points);
+                (Shape::Face { surface, loops: loops.unwrap_or_default() }, body)
+            }
+            (None, Some(c)) => {
+                let mut c = to_curve(c)?;
+                scaled(&mut c.points);
+                (Shape::Curve(c), None)
+            }
+            _ => return Err(PyValueError::new_err("neither a surface nor a curve")),
+        };
+        self.push(Item { name, shape, layer: usize::try_from(layer).ok(), colour: usize::try_from(colour).ok(), node, hidden }, shell);
+        Ok(())
+    }
+
+    /// A surface as the add-on stores it: the surface's and the trim's JSON texts, its control points as doubles.
+    #[pyo3(signature = (name, layer, colour, node, hidden, surface, points, trim=None, shell=None))]
+    #[allow(clippy::too_many_arguments)]
+    fn add_stored(&mut self, py: Python<'_>, name: String, layer: i64, colour: i64, node: usize, hidden: bool, surface: String, points: &[u8], trim: Option<String>, shell: Option<String>) {
+        let x: Vec<f64> = points.chunks_exact(8).map(|b| f64::from_ne_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]) * self.scale).collect();
+        let points = x.chunks_exact(3).map(|p| Vec3::new(p[0], p[1], p[2])).collect();
+        self.waiting += surface.len() + trim.as_ref().map_or(0, |t| t.len());
+        // (the shape is filled in when the texts are read)
+        let shape = surfcore::step_write::Shape::Point(Vec3::ZERO);
+        let item = surfcore::step_write::Item { name, shape, layer: usize::try_from(layer).ok(), colour: usize::try_from(colour).ok(), node, hidden };
+        self.stored.push(Stored { surface, points, trim, item, shell });
+        if self.waiting > 64 << 20 {
+            py.detach(|| self.read());
+        }
+    }
+
+    /// Write what was added; the writer is empty then. groups = [(name, index of the group around it or -1)], the first one the
+    /// file's root. Faces of one shell become one body, with the edges shared that lie within `shell_tol` mm of each other
+    /// (shells off: every face by itself). Returns (faces, curves, shells, closed ones, edges, edges as polylines, [(name, why
+    /// it is left out)]).
+    #[pyo3(signature = (path, groups, layers, colours, ap214=false, system="", time="", shells=true, shell_tol=0.1))]
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    fn write(&mut self, py: Python<'_>, path: &str, groups: Vec<(String, i64)>, layers: Vec<String>, colours: Vec<([f64; 3], String)>, ap214: bool, system: &str, time: &str,
+             shells: bool, shell_tol: f64) -> PyResult<(usize, usize, usize, usize, usize, usize, Vec<(String, String)>)> {
+        use surfcore::step_write as st;
+        let work = || -> std::io::Result<_> {
+            self.read();
+            let mut doc = st::Document {
+                name: std::path::Path::new(path).file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned()),
+                system: system.into(), time: time.into(), schema: if ap214 { st::Schema::Ap214 } else { st::Schema::Ap242 },
+                nodes: groups.into_iter().map(|(n, p)| (n, usize::try_from(p).ok())).collect(), layers, colours,
+                items: std::mem::take(&mut self.items), shells: Vec::new(),
+            };
+            let members = std::mem::take(&mut self.shells);
+            self.shell_at.clear();
+            if shells {
+                doc.shells = st::Shell::join_all(&members, &doc.items, shell_tol);
+            }
+            let closed = doc.shells.iter().filter(|s| s.closed).count();
+            let mut out = std::io::BufWriter::with_capacity(1 << 20, std::fs::File::create(path)?);
+            let r = st::write_step(&doc, &mut out)?;
+            std::io::Write::flush(&mut out)?;
+            let mut left = std::mem::take(&mut self.skipped);
+            left.extend(r.skipped.iter().map(|(i, why)| (doc.items[*i].name.clone(), why.clone())));
+            Ok((r.faces, r.curves, r.shells, closed, r.edges, r.polylines, left))
+        };
+        Ok(py.detach(|| std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))).map_err(|_| PyValueError::new_err("the STEP writer failed internally"))??)
+    }
+}
+
+type ShellUse = (bool, usize, bool, Vec<(f64, f64)>);
+
+/// The shared edges of a shell (surfcore::shell_topology, the same as the add-on's breptopo.build): (vertices, edges (points, from,
+/// to), per face (flip, loops of (is a vertex, number, forward, (u, v))) or None, closed, number of free edges).
+#[pyfunction]
+#[allow(clippy::type_complexity)]
+fn shell_topology(py: Python<'_>, faces: Vec<(SurfT, Vec<Vec<(f64, f64)>>)>, tol: f64) -> PyResult<(Vec<P3>, Vec<(Vec<P3>, usize, usize)>, Vec<Option<(bool, Vec<Vec<ShellUse>>)>>, bool, usize)> {
+    let faces = faces.into_iter().map(|(s, l)| Ok((to_surface(s)?, l))).collect::<PyResult<Vec<_>>>()?;
+    let t = py.detach(|| {
+        let parts: Vec<_> = faces.iter().map(|(s, l)| (s, l.clone())).collect();
+        surfcore::shell_topology::build(&parts, tol)
+    });
+    let pts = |p: &[Vec3]| p.iter().map(|q| q.to_array()).collect::<Vec<P3>>();
+    Ok((pts(&t.vertices), t.edges.iter().map(|e| (pts(&e.0), e.1, e.2)).collect(),
+        t.faces.into_iter().map(|f| f.map(|f| (f.flip, f.loops.into_iter().map(|l| l.into_iter().map(|u| (u.vertex, u.index, u.forward, u.uv)).collect()).collect()))).collect(),
+        t.closed, t.free))
+}
+
 /// Points and unit normals of a surface at the given (u, v).
 #[pyfunction]
 fn surface_eval(surface: SurfT, uvs: Vec<(f64, f64)>) -> PyResult<(Vec<P3>, Vec<P3>)> {
@@ -1222,6 +1381,8 @@ fn surfcore_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(read_iges, m)?)?;
     m.add_function(wrap_pyfunction!(read_iges_structured, m)?)?;
     m.add_function(wrap_pyfunction!(read_step_structured, m)?)?;
+    m.add_class::<StepWriter>()?;
+    m.add_function(wrap_pyfunction!(shell_topology, m)?)?;
     m.add_function(wrap_pyfunction!(surface_eval, m)?)?;
     m.add_function(wrap_pyfunction!(trim_mesh_prepare, m)?)?;
     m.add_function(wrap_pyfunction!(loops_json, m)?)?;

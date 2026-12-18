@@ -15,9 +15,10 @@ if "bpy" not in sys.modules and __name__ == "__main__":
     import release
     if len(sys.argv) > 1:
         os.environ["SURFCORE_WIRE_SAMPLES"] = os.path.abspath(sys.argv[1])
-    print(release.smoke_in_window("test_wire.py", release.load_local()))
+    print(release.smoke_in_window("test_wire.py", release.load_local(), wire=True))
     sys.exit(0)
 
+import importlib
 import tempfile
 
 import bpy
@@ -25,6 +26,7 @@ import numpy as np
 
 M = "bl_ext.user_default.surfcore_surfacing"
 root = sys.modules[M]
+importlib.import_module(M + ".wireio").register()          # (not part of the add-on: surfcore-wire/README.md)
 wio, wf, cadio, imp, crv, visual, symm, lay = (sys.modules[M + "." + n] for n in
                                       ("wireio", "wirefile", "cadio", "importing", "curves", "visual", "layersymm", "layers"))
 sc = root.sc
@@ -280,6 +282,15 @@ def learning_edition():
     except RuntimeError as e:
         msg = str(e)
     check("A Learning Edition file is refused with its reason", "Learning Edition" in msg, msg)
+    real, wf.installs = wf.installs, lambda: []
+    try:
+        wf.run_helper("read", p, p + ".txt", cwd=os.path.dirname(p))
+        msg = "no error"
+    except wf.WireError as e:
+        msg = str(e)
+    finally:
+        wf.installs = real
+    check("Without a fitting Alias the message says what is needed", wf.NEEDS_ALIAS in msg, msg)
 
 
 def samples(folder):

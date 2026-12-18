@@ -3,7 +3,7 @@
 
 /// `f` of every item, in the items' order, on up to 16 threads that take `chunk` items at a time. A panic in `f` comes
 /// out here, as it would without threads.
-pub(crate) fn map<T: Sync, R: Send>(items: &[T], chunk: usize, f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+pub fn map<T: Sync, R: Send>(items: &[T], chunk: usize, f: impl Fn(&T) -> R + Sync) -> Vec<R> {
     let chunk = chunk.max(1);
     let n_chunks = items.len().div_ceil(chunk);
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, 16).min(n_chunks.max(1));
@@ -39,4 +39,9 @@ pub(crate) fn map<T: Sync, R: Send>(items: &[T], chunk: usize, f: impl Fn(&T) ->
         return items.iter().map(f).collect();
     }
     parts.into_iter().flat_map(|p| p.1).collect()
+}
+
+/// [`map`] when there is enough work (starting threads takes longer than a small job), else one after the other.
+pub(crate) fn map_if<T: Sync, R: Send>(many: bool, items: &[T], chunk: usize, f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    if many { map(items, chunk, f) } else { items.iter().map(f).collect() }
 }

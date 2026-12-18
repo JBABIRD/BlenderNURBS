@@ -293,10 +293,10 @@ fn step_assembly_placements() {
         boxes,
         vec![[-10.0, 0.0, 200.0, 210.0, 0.0, 0.0], [0.0, 10.0, 0.0, 10.0, 50.0, 50.0], [100.0, 110.0, 0.0, 10.0, 0.0, 0.0]]
     );
-    // one group per instance: the usage's id ('Panel-1' as Panel_1), else the part representation's name
+    // one group per instance: the usage's id ('Panel-1'), else the part representation's name
     let mut names: Vec<&str> = m.groups.iter().map(|g| g.0.as_str()).collect();
     names.sort();
-    assert_eq!(names, ["Panel_1", "part", "part#2"]);
+    assert_eq!(names, ["Panel-1", "part", "part#2"]);
     assert!(m.groups.iter().all(|g| g.1.len() == 1) && m.group_parents.iter().all(|p| p.is_none()));
     let des: std::collections::HashSet<usize> = m.faces.iter().map(|f| f.meta.de).collect();
     assert_eq!(des.len(), 3);

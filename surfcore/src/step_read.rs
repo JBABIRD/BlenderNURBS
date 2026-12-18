@@ -637,8 +637,16 @@ impl Model {
                 let tol = 1e-7 * (1.0 + e0.norm().max(e1.norm()));
                 let param = |p: Vec3| if p.distance(e0) <= tol { d0 } else if p.distance(e1) <= tol { d1 } else { c.closest_param(p) };
                 let ua = param(pa);
-                let mut ub = if closed { ua } else { param(pb) };
+                let ub = if closed { ua } else { param(pb) };
                 let period = d1 - d0;
+                // one vertex, but the curve's ends are a little apart (faces sewn within a tolerance): the whole curve
+                // Likewise a ring whose vertices both lie at its own start (the gap between them is another edge)
+                let near = 1e-5 * (1.0 + e0.norm());
+                let at_start = ring && !closed && pa.distance(e0) <= near && pb.distance(e0) <= near && {
+                    let d = (ub - ua).abs();
+                    d.min(period - d) <= 1e-3 * period
+                };
+                let (ua, mut ub) = if (closed && !ring) || at_start { if same_sense { (d0, d1) } else { (d1, d0) } } else { (ua, ub) };
                 if ring && period > 0.0 {
                     if same_sense && ub <= ua + 1e-12 * period.max(1.0) {
                         ub += period;
@@ -1050,7 +1058,7 @@ type Placed = (Vec<Geo>, Vec<(String, Vec<usize>)>, Vec<Option<usize>>, Vec<(Str
 /// else name) or its representation, as the IGES reader names subfigure instances; closed shells list their faces'
 /// numbers.
 #[allow(clippy::too_many_arguments)]
-fn place_instances(m: &Model, ids: &[usize], items: Vec<(Geo, usize)>, owner: &HashMap<usize, usize>, contexts: &HashMap<usize, more::Units>, composites: &HashMap<usize, String>, warnings: &mut Vec<String>) -> Placed {
+fn place_instances(m: &Model, ids: &[usize], items: Vec<(Geo, usize)>, owner: &HashMap<usize, usize>, contexts: &HashMap<usize, more::Units>, composites: &HashMap<usize, String>, file_groups: &HashMap<usize, Vec<(usize, String)>>, warnings: &mut Vec<String>) -> Placed {
     // representations and their items
     let mut rep_items: HashMap<usize, Vec<usize>> = HashMap::new();
     let mut rep_mm: HashMap<usize, f64> = HashMap::new(); // mm per unit of a representation
@@ -1246,6 +1254,7 @@ fn place_instances(m: &Model, ids: &[usize], items: Vec<(Geo, usize)>, owner: &H
     let mut gparents: Vec<Option<usize>> = Vec::new();
     let mut group_of: HashMap<Vec<usize>, usize> = HashMap::new();
     let mut name_count: HashMap<String, usize> = HashMap::new();
+    let mut taken: std::collections::HashSet<String> = Default::default();
     let mut shell_of: HashMap<(usize, Vec<usize>), usize> = HashMap::new();
     let mut shells: Vec<(String, Vec<usize>)> = Vec::new();
     let mut budget = 50_000_000usize;
@@ -1259,8 +1268,27 @@ fn place_instances(m: &Model, ids: &[usize], items: Vec<(Geo, usize)>, owner: &H
             }
             _ => vec![(Place::IDENT, Vec::new())],
         };
-        // closed shells (solids) only: CATIA writes every surface body as an open shell of a surface model
-        let shell = owner.get(&fid).copied().filter(|&s| matches!(m.simple(s), Some(("CLOSED_SHELL", _))));
+        // groups of the file inside the assembly's: its GROUPs, and a composite curve's parts (a group of their own), keyed by
+        // a mark and their numbers
+        let mut inner: Vec<(usize, &str)> = Vec::new();
+        if !file_groups.is_empty() {
+            let mut x = Some(fid);
+            for _ in 0..8 {
+                let Some(i) = x else { break };
+                if let Some(g) = file_groups.get(&i) {
+                    inner.extend(g.iter().map(|(id, n)| (*id, n.as_str())));
+                    break;
+                }
+                x = owner.get(&i).copied();
+            }
+        }
+        inner.extend(composites.get(&fid).map(|n| (fid, n.as_str())));
+        // closed shells, and open ones of several faces, as Alias 2027.1 (one face in an open shell is a surface)
+        let shell = owner.get(&fid).copied().filter(|&s| match m.simple(s) {
+            Some(("CLOSED_SHELL", _)) => true,
+            Some(("OPEN_SHELL", a)) => a.get(1).is_some_and(|l| l.list().len() > 1),
+            _ => false,
+        });
         for (t, chain) in places {
             if budget == 0 {
                 break;
@@ -1280,17 +1308,27 @@ fn place_instances(m: &Model, ids: &[usize], items: Vec<(Geo, usize)>, owner: &H
             // the groups from the root down to this instance
             let top_down: Vec<usize> = chain.iter().rev().copied().collect();
             let mut up_group = None;
-            for d in 1..=top_down.len() + usize::from(composites.contains_key(&fid)) {
-                // (a composite curve's parts: a group of their own inside, keyed by its number after a mark)
-                let key = if d <= top_down.len() { top_down[..d].to_vec() } else { [&top_down[..], &[usize::MAX, fid]].concat() };
+            for d in 1..=top_down.len() + inner.len() {
+                let key = if d <= top_down.len() {
+                    top_down[..d].to_vec()
+                } else {
+                    let mut k = top_down.clone();
+                    k.push(usize::MAX);
+                    k.extend(inner[..d - top_down.len()].iter().map(|g| g.0));
+                    k
+                };
                 let gi = match group_of.get(&key) {
                     Some(&gi) => gi,
                     None => {
-                        let raw = if d <= top_down.len() { &links[top_down[d - 1]].3 } else { &composites[&fid] };
-                        let base: String = raw.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }).collect();
-                        let n = name_count.entry(base.clone()).or_insert(0);
-                        *n += 1;
-                        let name = if *n == 1 { base } else { format!("{base}#{n}") };
+                        let raw = if d <= top_down.len() { links[top_down[d - 1]].3.as_str() } else { inner[d - 1 - top_down.len()].1 };
+                        // as the file has it (Alias keeps umlauts, # and the like too), numbered when it is taken
+                        let base = raw.trim().to_string();
+                        let mut name = base.clone();
+                        while !taken.insert(name.clone()) {
+                            let n = name_count.entry(base.clone()).or_insert(1);
+                            *n += 1;
+                            name = format!("{base}#{n}");
+                        }
                         groups.push((name, Vec::new()));
                         gparents.push(up_group);
                         group_of.insert(key, groups.len() - 1);
@@ -1371,12 +1409,41 @@ fn step_face(m: &Model, id: usize, warnings: &mut Vec<String>, used_curves: &mut
     face_on(m, label, sid, loops3, warnings)
 }
 
+/// Is the loop nothing but the seam of a closed surface, up and down again (a ball has no other edge): the whole surface.
+fn only_seam(s: &NurbsSurface, proj: &crate::iges_read::Projector, l: &[Vec3]) -> bool {
+    let (u0, v0) = (s.domain_u().0, s.domain_v().0);
+    let size = s.points.iter().fold(0.0f64, |m, p| m.max(p.distance(s.points[0])));
+    (0..2).filter(|&dir| crate::analytic::closed_in(s, dir)).any(|dir| {
+        let mut at = None;
+        l.iter().all(|&p| {
+            let q = proj.project(p, at);
+            at = Some(q);
+            p.distance(if dir == 0 { s.point(u0, q.1) } else { s.point(q.0, v0) }) <= 1e-6 * size
+        })
+    })
+}
+
+/// Does the loop run along the surface's whole border.
+fn is_border(s: &NurbsSurface, l: &[(f64, f64)]) -> bool {
+    let ((u0, u1), (v0, v1)) = (s.domain_u(), s.domain_v());
+    let (eu, ev) = (1e-6 * (u1 - u0), 1e-6 * (v1 - v0));
+    let on = |x: f64, a: f64, b: f64, e: f64| (x - a).abs() <= e || (x - b).abs() <= e;
+    l.iter().all(|p| on(p.0, u0, u1, eu) || on(p.1, v0, v1, ev)) && polygon_area(l).abs() >= (1.0 - 1e-5) * (u1 - u0) * (v1 - v0)
+}
+
 /// A face on surface `sid` bounded by loops in model space (the outer one marked, if the file says which).
 fn face_on(m: &Model, label: String, sid: usize, loops3: Vec<(bool, Vec<Vec3>)>, warnings: &mut Vec<String>) -> Option<ImportedFace> {
     let surface = analytic(m, sid, &loops3, 0, warnings)?;
     let mut loops: Vec<(bool, Vec<(f64, f64)>)> = Vec::new();
     let proj = crate::iges_read::Projector::new(&surface);
-    for (outer, l) in loops3 {
+    let seams: Vec<bool> = loops3.iter().map(|l| m.is_bspline_surface(sid) && only_seam(&surface, &proj, &l.1)).collect();
+    let whole = loops3.len() == 1 && seams[0];
+    for ((outer, l), seam) in loops3.into_iter().zip(seams) {
+        if seam && !whole {
+            // (a ball with holes: its own border, the holes in it)
+            loops.push((outer, crate::iges_read::natural_loop(&surface)));
+            continue;
+        }
         let mut uv = Vec::with_capacity(l.len());
         let mut g = None;
         for p in &l {
@@ -1389,7 +1456,7 @@ fn face_on(m: &Model, label: String, sid: usize, loops3: Vec<(bool, Vec<Vec3>)>,
         }
         loops.push((outer, uv));
     }
-    if loops.is_empty() {
+    if loops.is_empty() || whole {
         return Some(ImportedFace { label, loops: vec![crate::iges_read::natural_loop(&surface)], surface, natural: true, color: None, meta: Default::default() });
     }
     // outer loop first (flagged, else largest)
@@ -1401,7 +1468,10 @@ fn face_on(m: &Model, label: String, sid: usize, loops3: Vec<(bool, Vec<Vec3>)>,
     ordered.extend(loops.into_iter().map(|l| l.1));
     // closed surfaces (B-spline tubes as well): loops unwrapped across the seam, full-turn loops paired into bands
     let ordered = crate::analytic::seam_loops(&surface, ordered);
-    Some(ImportedFace { label, surface, loops: ordered, natural: false, color: None, meta: Default::default() })
+    // bounded by the surface's own border: not trimmed (as Alias 2027.1)
+    let natural = ordered.len() == 1 && m.is_bspline_surface(sid) && is_border(&surface, &ordered[0]);
+    let loops = if natural { vec![crate::iges_read::natural_loop(&surface)] } else { ordered };
+    Some(ImportedFace { label, surface, loops, natural, color: None, meta: Default::default() })
 }
 
 /// Read a STEP file: its faces (with their loops), free curves, points and surfaces, placed as its assembly says, with
@@ -1498,7 +1568,7 @@ fn read_data(Data { rec, points }: Data) -> Result<IgesModel, Error> {
         }
     }
     let mut composites: HashMap<usize, String> = HashMap::new(); // composite curves of several parts: their names
-    let label_of = |id: usize, what: &str| match m.simple(id).and_then(|r| r.1.first()) {
+    let label_of = |id: usize, what: &str| match m.simple(id).and_then(|r| r.1.first()).or_else(|| m.part(id, "REPRESENTATION_ITEM")?.first()) {
         Some(Val::Str(t)) if !t.trim().is_empty() => t.trim().to_string(),
         _ => format!("{what}{id}"),
     };
@@ -1582,7 +1652,7 @@ fn read_data(Data { rec, points }: Data) -> Result<IgesModel, Error> {
     if tess > 0 {
         warnings.push(format!("tessellated geometry: {tess} not read"));
     }
-    let (placed, groups, group_parents, shells) = place_instances(&m, &ids, items, &owner, &contexts, &composites, &mut warnings);
+    let (placed, groups, group_parents, shells) = place_instances(&m, &ids, items, &owner, &contexts, &composites, &more::groups(&m, &ids), &mut warnings);
     let (mut faces, mut curves, mut points) = (Vec::new(), Vec::new(), Vec::new());
     for g in placed {
         match g {

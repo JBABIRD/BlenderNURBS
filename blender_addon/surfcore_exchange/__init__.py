@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Surfcore Exchange: IGES, STEP and Alias wire files in and out of Blender, without Surfcore's modelling tools.
+"""Surfcore Exchange: IGES and STEP files in and out of Blender, without Surfcore's modelling tools.
 
 The readers, writers, the trimmed display and the operators' options are the same files as in Surfcore Surfacing: a package is
 put together from this folder and the modules SHARED in dev/release.py. Here is only what differs: an imported surface is one
@@ -9,7 +9,6 @@ background. Surfcore Surfacing turns such objects into its own surfaces when it 
 import gc
 import json
 import os
-import sys
 
 import bpy
 import numpy as np
@@ -26,8 +25,9 @@ def mm_per_unit(scene):
 
 
 from . import cadshare as cad  # noqa: E402 - these need `sc` above
+from . import stepfile as step  # noqa: E402
 from . import trimshow as show  # noqa: E402
-from . import wirefile as wire  # noqa: E402
+from .layertree import OPPOSITE_KEY  # noqa: E402
 
 PROGRAM = "Surfcore Exchange"
 SHELL_KEY = "sc_shell"                  # the shell a surface belongs to
@@ -86,7 +86,7 @@ def surface_object(name, surf, loops, density, coll, material=None, flip=False, 
     if loops:
         ob[cad.FOREIGN_TRIM] = sc.loops_json(loops)
     if flip:
-        ob[wire.OPPOSITE_KEY] = 1
+        ob[OPPOSITE_KEY] = 1
     cad.remember_points(ob, P)
     coll.objects.link(ob)
     return ob
@@ -108,13 +108,10 @@ def curve_object(name, crv, coll):
 
 # --------------------------------------------------------------------------- import
 
-class SURFCOREX_OT_import(cad.ImportOptions, bpy.types.Operator):
-    """Import IGES, STEP and Alias wire files: trimmed NURBS surfaces and curves with their layers, groups, names and colours.
-    Wire files need Windows and an installed Alias; files saved by its Learning Edition cannot be read"""
-    bl_idname = "surfcore_exchange.import_cad"
-    bl_label = "Import CAD"
+class ImportCAD(cad.ImportOptions):
+    """What an import operator does (a mixin: the methods after `_read` are for formats that say more than IGES and STEP)."""
+    FILE_GROUP = True           # as Alias: an imported file is a group (an opened one is not)
 
-    filter_glob: StringProperty(default="*.igs;*.iges;*.stp;*.step;*.wire", options={'HIDDEN'})
     density: IntProperty(name="Display Steps", default=32, min=4, max=128,
                          description="Steps of the displayed mesh along a surface (more for surfaces with many spans). Exports "
                                      "are not affected")
@@ -125,16 +122,16 @@ class SURFCOREX_OT_import(cad.ImportOptions, bpy.types.Operator):
         col.use_property_split = True
         col.prop(self, "density")
 
-    @staticmethod
-    def _kind(path):
-        return "WIRE" if path.lower().endswith(".wire") else cad.ImportOptions._kind(path)
+    def _file_layers(self, context):
+        """{layer number: collection} where the file says more about its layers than their names."""
+        return {}
 
-    def _read(self, path):
-        self._wire = None
-        if self._kind(path) == "WIRE":
-            self._wire = wire.read(path)
-            return wire.as_import(self._wire)
-        return cad.ImportOptions._read(self, path)
+    def _flipped(self, k):
+        """Is the file's surface number k shown from its other side."""
+        return False
+
+    def _rest(self, context, layers, home, place, scale, mats, warnings, count):
+        """What else the file has, after its surfaces and curves are made."""
 
     def execute(self, context):
         # an import makes millions of small tuples, none in cycles: without the pause the collector walks them again and again
@@ -189,7 +186,7 @@ class SURFCOREX_OT_import(cad.ImportOptions, bpy.types.Operator):
     def _build(self, context, path, data, warnings, made, hidden, mats, count):
         """The objects of one file."""
         faces, curves, unit_mm, _w, structure, cnames = data
-        kind, f = self._kind(path), self._wire
+        kind = self._kind(path)
         scale = unit_mm / mm_per_unit(context.scene) if self.units == "SCENE" else 1.0
         stem = os.path.splitext(os.path.basename(path))[0]
         fmeta, cmeta, groups, level_names, shells, parents, points = (list(x) for x in structure)
@@ -205,13 +202,14 @@ class SURFCOREX_OT_import(cad.ImportOptions, bpy.types.Operator):
         if self.structure:
             base = context.collection
             names = dict(level_names)
-            if f is not None:
-                layers.update(wire.make_layers(context, f)[0])
+            layers.update(self._file_layers(context))
+            if kind == "STEP" and self.folders:
+                layers.update(step.path_layers(context, {lv: names[lv] for lv in dict.fromkeys(m[1] for m in metas) if lv in names}))
             for lv in dict.fromkeys(m[1] for m in metas):
                 if lv > 0 and lv not in layers:
                     layers[lv] = cad.layer_collection(context, names.get(lv, f"LEVEL{lv}"), level_col.get(lv, (None,))[0])
                     layers[lv][cad.LEVEL_KEY] = int(lv)
-            if kind != "WIRE":                  # (as Alias: an imported file is a group, an opened one is not)
+            if self.FILE_GROUP:
                 file_group = cad.new_group(context, "".join(c if c.isascii() and (c.isalnum() or c == "_") else "_" for c in stem))
                 file_group[cad.FILE_KEY] = True
             nodes = []
@@ -253,7 +251,7 @@ class SURFCOREX_OT_import(cad.ImportOptions, bpy.types.Operator):
             mat = cad.color_material(col[0], col[1], mats) if col is not None and self.materials else None
             try:
                 ob = surface_object(label or f"{stem} {k + 1}", surf, None if natural else loops, self.density, home(m), mat,
-                                    f is not None and f["surfs"][k]["opposite"], shown)
+                                    self._flipped(k), shown)
             except Exception as e:              # one surface must not stop the import
                 warnings.append(f"{label}: surface skipped ({e})")
                 continue
@@ -287,45 +285,15 @@ class SURFCOREX_OT_import(cad.ImportOptions, bpy.types.Operator):
             home(m).objects.link(ob)
             place(ob, m, None)
             count["points"] += 1
-        if f is not None:
-            self._wire_rest(context, f, layers, home, place, scale, mats, warnings, count)
+        self._rest(context, layers, home, place, scale, mats, warnings, count)
 
-    def _wire_rest(self, context, f, layers, home, place, scale, mats, warnings, count):
-        """What only a wire file has: meshes, the layers' state, symmetry and visibility."""
-        for d in f["meshes"]:
-            me = bpy.data.meshes.new(d["name"] or "mesh")
-            me.from_pydata((d["verts"] * scale).tolist(), [], d["tris"].tolist())
-            me.validate()
-            me.shade_smooth()
-            col = f["shaders"].get(d["shader"])
-            if col is not None and self.materials:
-                me.materials.append(cad.color_material(col[0], col[1], mats))
-            ob = bpy.data.objects.new(d["name"] or "mesh", me)
-            m = (d["id"], d["layer"], not d["visible"], None, "")
-            home(m).objects.link(ob)
-            place(ob, m, None)
-            count["meshes"] += 1
-        if not self.structure:
-            return
-        for k, y in f["layers"].items():
-            c = layers.get(k)
-            if c is None or y["folder"]:
-                continue
-            if y["state"] != "PICKABLE":                # (Alias: neither a reference nor an inactive layer can be picked)
-                c[wire.STATE_KEY] = y["state"]
-                c.hide_select = True
-            if y["symmetric"]:                          # (kept for an export; the mirrored half is not shown)
-                plane = wire.plane_of(y)
-                if plane is None:
-                    warnings.append(f"layer {y['name']}: its symmetry plane is not a main plane through the origin")
-                else:
-                    c[wire.SYMM_KEY] = plane
-        context.view_layer.update()
-        for k, y in f["layers"].items():
-            if k in layers and not y["visible"]:
-                lc = wire.layer_of(context.view_layer.layer_collection, layers[k])
-                if lc is not None:
-                    lc.hide_viewport = True
+
+class SURFCOREX_OT_import(ImportCAD, bpy.types.Operator):
+    """Import IGES and STEP files: trimmed NURBS surfaces and curves with their layers, groups, names and colours"""
+    bl_idname = "surfcore_exchange.import_cad"
+    bl_label = "Import CAD"
+
+    filter_glob: StringProperty(default="*.igs;*.iges;*.stp;*.step", options={'HIDDEN'})
 
 
 # --------------------------------------------------------------------------- export
@@ -377,11 +345,14 @@ class _Collect:
     PROGRAM = PROGRAM
 
     def _collect(self, objects, scene):
+        return cad.collect_items(objects, scene, self.structure, *self._sources(objects, scene))
+
+    def _sources(self, objects, scene):
         at = {}                                 # (ob.users_collection walks every collection, for every object)
         for c in scene.collection.children_recursive:
             for o in c.objects:
                 at.setdefault(o.as_pointer(), []).append(c)
-        return cad.collect_items(objects, scene, self.structure, entries, colour_of, lambda o: at.get(o.as_pointer(), []))
+        return entries, colour_of, lambda o: at.get(o.as_pointer(), [])
 
     def _colour(self, ob):
         return colour_of(ob)
@@ -393,11 +364,10 @@ class SURFCOREX_OT_export_iges(_Collect, cad.ExportIGES, bpy.types.Operator):
     bl_label = "Export IGES"
 
 
-class SURFCOREX_OT_export_wire(_Collect, wire.ExportWire, bpy.types.Operator):
-    """Export an Alias .wire file: NURBS surfaces with their trims and curves, with layers, groups, names and colours. Uses the
-    Alias installed on this computer and its licence"""
-    bl_idname = "surfcore_exchange.export_wire"
-    bl_label = "Export Alias Wire"
+class SURFCOREX_OT_export_step(_Collect, step.ExportSTEP, bpy.types.Operator):
+    """Export STEP: NURBS surfaces (trimmed included), solids and curves, with groups in groups, layers, names and colours"""
+    bl_idname = "surfcore_exchange.export_step"
+    bl_label = "Export STEP"
 
 
 # --------------------------------------------------------------------------- menus
@@ -407,7 +377,7 @@ class SURFCOREX_FH_cad(bpy.types.FileHandler):
     bl_idname = "SURFCOREX_FH_cad"
     bl_label = "CAD (Surfcore Exchange)"
     bl_import_operator = "surfcore_exchange.import_cad"
-    bl_file_extensions = ".igs;.iges;.stp;.step;.wire"
+    bl_file_extensions = ".igs;.iges;.stp;.step"
 
     @classmethod
     def poll_drop(cls, context):
@@ -415,16 +385,15 @@ class SURFCOREX_FH_cad(bpy.types.FileHandler):
 
 
 def menu_import(self, context):
-    self.layout.operator(SURFCOREX_OT_import.bl_idname, text="CAD (Surfcore Exchange: IGES, STEP, Alias wire)")
+    self.layout.operator(SURFCOREX_OT_import.bl_idname, text="CAD (Surfcore Exchange: IGES, STEP)")
 
 
 def menu_export(self, context):
     self.layout.operator(SURFCOREX_OT_export_iges.bl_idname, text="IGES (Surfcore Exchange, .igs)")
-    if sys.platform == "win32":
-        self.layout.operator(SURFCOREX_OT_export_wire.bl_idname, text="Alias Wire (Surfcore Exchange, .wire)")
+    self.layout.operator(SURFCOREX_OT_export_step.bl_idname, text="STEP (Surfcore Exchange, .stp)")
 
 
-CLASSES = (SURFCOREX_OT_import, SURFCOREX_OT_export_iges, SURFCOREX_OT_export_wire, SURFCOREX_FH_cad)
+CLASSES = (SURFCOREX_OT_import, SURFCOREX_OT_export_iges, SURFCOREX_OT_export_step, SURFCOREX_FH_cad)
 
 
 def register():

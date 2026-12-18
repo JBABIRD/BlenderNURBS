@@ -5,6 +5,7 @@
 use super::*;
 use crate::analytic::{patch, Analytic};
 use crate::iges_read::{crop_curve, crop_surface, join_exact};
+use std::collections::BTreeMap;
 
 const MAX_PARTS: usize = 200_000;
 
@@ -27,7 +28,7 @@ fn text(v: &Val) -> &str {
     if let Val::Str(s) = v { s.trim() } else { "" }
 }
 
-/// A STEP string's characters: '' is read as ' by the parser; here \X2\..\X0\ (UTF-16), \X\hh (Latin 1) and \S\c.
+/// A STEP string's characters: '' is read as ' by the parser; here \X2\..\X0\ (UTF-16), \X4\..\X0\, \X\hh (Latin 1), \S\c and \\.
 pub(super) fn decode(s: &str) -> String {
     if !s.contains('\\') {
         return s.to_string();
@@ -43,6 +44,13 @@ pub(super) fn decode(s: &str) -> String {
             let u: Vec<u16> = t.as_bytes()[..end].chunks(4).filter_map(|c| std::str::from_utf8(c).ok()).filter_map(|c| u16::from_str_radix(c, 16).ok()).collect();
             out.push_str(&String::from_utf16_lossy(&u));
             rest = t[end..].strip_prefix("\\X0\\").unwrap_or("");
+        } else if let Some(t) = rest.strip_prefix("\\X4\\") {
+            let end = t.find("\\X0\\").unwrap_or(t.len());
+            out.extend(t.as_bytes()[..end].chunks(8).filter_map(|c| std::str::from_utf8(c).ok()).filter_map(|c| u32::from_str_radix(c, 16).ok()).filter_map(char::from_u32));
+            rest = t[end..].strip_prefix("\\X0\\").unwrap_or("");
+        } else if let Some(t) = rest.strip_prefix("\\\\") {
+            out.push('\\');
+            rest = t;
         } else if let Some(b) = rest.strip_prefix("\\X\\").and_then(hex) {
             out.push(b as char);
             rest = &rest[5..];
@@ -428,8 +436,8 @@ impl Model {
         };
         for &id in ids {
             if let Some(("PRESENTATION_LAYER_ASSIGNMENT", a)) = self.simple(id) {
-                let n = decode(text(at(a, 1)));
-                let n = if n.trim().is_empty() { decode(text(at(a, 0))) } else { n };
+                let n = text(at(a, 1)).to_string();
+                let n = if n.trim().is_empty() { text(at(a, 0)).to_string() } else { n };
                 let n = if n.is_empty() { format!("LAYER{id}") } else { n };
                 let next = names.len() as i64 + 1;
                 let l = *by_name.entry(n.clone()).or_insert_with(|| {
@@ -452,6 +460,70 @@ impl Model {
         }
         (names, of)
     }
+}
+
+/// The groups of the file (GROUP) that are given to geometry: item -> the groups around it, the outermost first, as (GROUP's
+/// number, name). Nested ones are tied by a GROUP_RELATIONSHIP (the relating one is around the related), listed in another
+/// group's assignment, or simply hold everything the inner one holds.
+pub(super) fn groups(m: &Model, ids: &[usize]) -> HashMap<usize, Vec<(usize, String)>> {
+    let mut members: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    let mut parent: HashMap<usize, usize> = HashMap::new();
+    for &id in ids {
+        match m.simple(id) {
+            Some((k, a)) if k.ends_with("GROUP_ASSIGNMENT") => {
+                let Some(g) = at(a, 0).r().filter(|&g| m.part(g, "GROUP").is_some()) else { continue };
+                for i in at(a, 1).list().iter().filter_map(|v| v.r()) {
+                    if m.part(i, "GROUP").is_some() {
+                        parent.entry(i).or_insert(g);
+                        members.entry(i).or_default();
+                    } else {
+                        members.entry(g).or_default().push(i);
+                    }
+                }
+                members.entry(g).or_default();
+            }
+            Some(("GROUP_RELATIONSHIP", a)) => {
+                if let (Some(p), Some(c)) = (at(a, 2).r(), at(a, 3).r()) {
+                    parent.insert(c, p);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut of: HashMap<usize, Vec<usize>> = HashMap::new(); // item -> its groups
+    for (&g, l) in members.iter_mut() {
+        l.sort_unstable();
+        l.dedup();
+        l.iter().for_each(|&i| of.entry(i).or_default().push(g));
+    }
+    // a group inside the smallest one that holds all of its items (of two alike the first one is around the other)
+    for (&g, l) in &members {
+        if parent.contains_key(&g) || l.is_empty() {
+            continue;
+        }
+        let mut shared: BTreeMap<usize, usize> = BTreeMap::new();
+        l.iter().flat_map(|i| &of[i]).for_each(|&h| *shared.entry(h).or_insert(0) += 1);
+        let around = shared.iter().filter(|&(&h, &n)| h != g && n == l.len() && (members[&h].len() > n || h < g)).map(|(&h, _)| (members[&h].len(), std::cmp::Reverse(h))).min();
+        if let Some((_, h)) = around {
+            parent.insert(g, h.0);
+        }
+    }
+    let chain = |g: usize| {
+        let mut c = vec![g];
+        while let Some(&p) = parent.get(&c[c.len() - 1]).filter(|p| !c.contains(p) && c.len() < 64) {
+            c.push(p);
+        }
+        c.reverse();
+        c
+    };
+    of.into_iter().map(|(i, gs)| {
+        let deepest = gs.into_iter().map(chain).max_by_key(|c| (c.len(), std::cmp::Reverse(c[c.len() - 1]))).unwrap_or_default();
+        let named = |g: usize| {
+            let n = m.part(g, "GROUP").map(|a| text(at(a, 0)).trim().to_string()).unwrap_or_default();
+            (g, if n.is_empty() { format!("group{g}") } else { n })
+        };
+        (i, deepest.into_iter().map(named).collect())
+    }).collect()
 }
 
 /// The analytic surface an entity is (STEP's parameters are the NURBS patches': see crate::analytic).

@@ -53,7 +53,7 @@ PUBLISH = [
     "surfcore/Cargo.toml", "surfcore/Cargo.lock", "surfcore/README.md", "surfcore/src/*.rs", "surfcore/src/*/*.rs", "surfcore/examples/*.rs",
     "surfcore/tests/*.rs", "surfcore/tests/data_*", "surfcore/tools/*.py",
     "surfcore-py/Cargo.toml", "surfcore-py/Cargo.lock", "surfcore-py/build.rs", "surfcore-py/src/*.rs",
-    "surfcore-wire/*.cpp", "surfcore-wire/*.cmd",
+    "surfcore-wire/*.cpp", "surfcore-wire/*.cmd", "surfcore-wire/README.md", "surfcore-wire/addon/*.py",
     "dev/*.py", "dev/uitools/*.py",
     "docs/*.md", "docs/status/*.svg",
     "alias_check/*.md", "alias_check/*.igs", "alias_check/*/*",
@@ -122,7 +122,11 @@ NATIVE = {"windows-x64": "surfcore_py.pyd", "macos-arm64": "surfcore_py.abi3.so"
 
 # Surfcore Exchange (import / export only): its own folder and these modules of Surfcore Surfacing
 EXCHANGE = ROOT / "blender_addon" / "surfcore_exchange"
-SHARED = ["blender_nurbs", "breptopo", "cadshare", "coreload", "iges_info", "iges_write", "system", "trimshow", "wirefile"]
+SHARED = ["blender_nurbs", "breptopo", "cadshare", "coreload", "iges_info", "iges_write", "layertree", "stepfile", "system", "trimshow"]
+# Alias .wire import / export: kept in the sources, not part of the add-ons (user decision 2026-12-18; surfcore-wire/README.md)
+WIRE = ROOT / "surfcore-wire" / "addon"
+WIRE_FILES = {"surfcore_surfacing": ["wirefile.py", "wireio.py", "surfcore_wire.exe"],
+              "surfcore_exchange": ["wirefile.py", "exchange_wireio.py", "surfcore_wire.exe"]}
 EDITIONS = ("surfcore_surfacing", "surfcore_exchange")
 
 
@@ -242,8 +246,9 @@ bpy.app.timers.register(go, first_interval=4.0)
 """
 
 
-def smoke_in_window(script, local, timeout=5400, edition="surfcore_surfacing"):
-    """Run a smoke test in a new Blender window with one of the add-ons; return what it printed."""
+def smoke_in_window(script, local, timeout=5400, edition="surfcore_surfacing", wire=False, own_temp=False):
+    """Run a smoke test in a new Blender window with one of the add-ons (wire: with the .wire files in it;
+    own_temp: a temp folder of its own, for runs side by side); return what it printed."""
     ver = local.get("blender", "5.2")
     exe = Path(local.get("blender_exe") or Path(os.environ.get("ProgramFiles", "C:/Program Files"))
                / "Blender Foundation" / f"Blender {ver}" / "blender.exe")
@@ -251,7 +256,8 @@ def smoke_in_window(script, local, timeout=5400, edition="surfcore_surfacing"):
         raise Failed(f"Blender not found: {exe} (set blender_exe in dev/release_local.json, or use --live-smoke)")
     with tempfile.TemporaryDirectory(prefix="surfcore_smoke_", ignore_cleanup_errors=True) as tmp:
         tmp = Path(tmp)
-        for name, f in package_files(edition).items():
+        parked = {n: WIRE / n for n in WIRE_FILES[edition]} if wire else {}
+        for name, f in {**package_files(edition), **parked}.items():
             target = tmp / "ext" / "user_default" / edition / name
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(f, target)
@@ -260,6 +266,9 @@ def smoke_in_window(script, local, timeout=5400, edition="surfcore_surfacing"):
         runner.write_text(WINDOW_RUNNER % {"module": MODULE.replace("surfcore_surfacing", edition), "path": (ROOT / "dev" / script).as_posix(),
                                            "script": script, "out": out.as_posix()}, encoding="utf-8")
         env = dict(os.environ, SURFCORE_ROOT=str(ROOT), BLENDER_USER_CONFIG=str(tmp / "cfg"), BLENDER_USER_EXTENSIONS=str(tmp / "ext"))
+        if own_temp:
+            (tmp / "t").mkdir()
+            env.update(TEMP=str(tmp / "t"), TMP=str(tmp / "t"))
         with open(tmp / "blender.log", "wb") as log:
             try:
                 code = subprocess.run([str(exe), "--no-window-focus", "--window-geometry", "100", "100", "1700", "1100",
@@ -274,14 +283,14 @@ def smoke_in_window(script, local, timeout=5400, edition="surfcore_surfacing"):
         return out.read_text(encoding="utf-8")
 
 
-def run_smoke(script, local, live=False, edition="surfcore_surfacing"):
+def run_smoke(script, local, live=False, edition="surfcore_surfacing", own_temp=False):
     t = time.time()
     if live:
         path = (ROOT / "dev" / script).as_posix()
         out = blender(f"_src = open({path!r}, encoding='utf-8').read()\n"
                       f"exec(compile(_src, {script!r}, 'exec'), {{'__name__': '__smoke__'}})\n")
     else:
-        out = smoke_in_window(script, local, edition=edition)
+        out = smoke_in_window(script, local, edition=edition, own_temp=own_temp)
     m = re.search(r"(\d+) passed, (\d+) failed; objects left: (\[.*?\])", out)
     fails = [ln for ln in out.splitlines() if ln.startswith("FAIL ")]
     if not m:
@@ -313,8 +322,6 @@ def st_build(a, local):
     run([cargo, "build", "--release"], cwd=ROOT / "surfcore-py", log=log)
     shutil.copyfile(ROOT / "surfcore-py" / "target" / "release" / "surfcore_py.dll", ADDON / "surfcore_py.pyd")
     say("  surfcore_py.pyd updated")
-    run(["cmd", "/c", str(ROOT / "surfcore-wire" / "build_wire.cmd")], cwd=ROOT / "surfcore-wire", log=log)
-    say("  surfcore_wire.exe updated")
     import build_macos
     try:
         lib = build_macos.build()
@@ -332,14 +339,12 @@ def st_security(a, local):
     env = dict(os.environ, SURFCORE_FUZZ_ITERS="5000")
     run([tool("cargo"), "test", "--release", "--test", "fuzz_readers"], cwd=ROOT / "surfcore", env=env)
     uvx = shutil.which("uvx") or str(Path.home() / ".local" / "bin" / "uvx.exe")
-    run([uvx, "bandit", "-q", "-r", str(ADDON), str(EXCHANGE)])
+    run([uvx, "bandit", "-q", "-r", str(ADDON), str(EXCHANGE), str(WIRE)])
 
 
 def addon_files(system="windows-x64"):
     files = [p for p in ADDON.glob("*.py")] + [MANIFEST, ADDON / NATIVE[system]]
     files += sorted((ADDON / "icons").glob("*.png"))
-    if system.startswith("windows"):                 # the helper for Alias .wire files (surfcore-wire/; needs an installed Alias)
-        files.append(ADDON / "surfcore_wire.exe")
     return files
 
 
@@ -348,8 +353,6 @@ def exchange_files(system="windows-x64"):
     out = {f.name: f for f in sorted(EXCHANGE.glob("*.py")) + [EXCHANGE / "blender_manifest.toml", EXCHANGE / "README.md"]}
     out.update({m + ".py": ADDON / (m + ".py") for m in SHARED})
     out[NATIVE[system]] = ADDON / NATIVE[system]
-    if system.startswith("windows"):
-        out["surfcore_wire.exe"] = ADDON / "surfcore_wire.exe"
     return out
 
 
@@ -375,6 +378,8 @@ def st_deploy(a, local):
                 os.replace(target, Path(tempfile.mkdtemp(prefix="surfcore_old_")) / target.name)
                 shutil.copyfile(f, target)
         n += 1
+    for name in WIRE_FILES["surfcore_surfacing"]:       # (v0.436.0 to v0.441.0 had them)
+        (dest / name).unlink(missing_ok=True)
     say(f"  {n} files copied to the extension folder")
     out = blender(RELOAD).strip()
     say("  " + out)
@@ -384,10 +389,15 @@ def st_deploy(a, local):
 
 def st_smoke(a, local):
     if not a.live_smoke:
-        say("  in a Blender window of its own (it closes by itself)")
-        run_smoke("test_exchange.py", local, edition="surfcore_exchange")
-        run_smoke("smoke_test.py", local)
-        run_smoke("smoke_test_mm.py", local)
+        say("  side by side, each in a Blender window of its own (they close by themselves)")
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(3) as pool:
+            runs = [pool.submit(run_smoke, "test_exchange.py", local, edition="surfcore_exchange", own_temp=True),
+                    pool.submit(run_smoke, "smoke_test.py", local),
+                    pool.submit(run_smoke, "smoke_test_mm.py", local, own_temp=True)]
+        errors = [str(r.exception()) for r in runs if r.exception() is not None]
+        if errors:
+            raise Failed("; ".join(errors))
         return
     info = blender(SCENE_INFO).strip()
     scene = info.split("|")[0].strip()

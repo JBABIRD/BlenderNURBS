@@ -97,15 +97,18 @@ def rebuild_trimmed_display(ob, loops=None, material=None, full=False, made=None
 
 # --------------------------------------------------------------------------- import
 
+from .stepfile import path_layers  # noqa: E402
+
+
 class _ImportCAD(ImportOptions):
     """Shared IGES/STEP import. A mixin, not an Operator: registering a subclass of a registered
     operator class makes Blender lose the parent's callbacks ("could not find function execute")."""
     def _make_layers(self, context):
-        """{layer number: collection} where the file says more about its layers than their names (wireio.py: folders)."""
+        """{layer number: collection} where the file says more about its layers than their names (folders)."""
         return {}
 
     def _finish(self, context, d):
-        """What only some formats have, after a file's objects are made (wireio.py)."""
+        """What only some formats have, after a file's objects are made."""
 
     def execute(self, context):
         # Python's cyclic garbage collector paused: an import makes millions of small lists and tuples (none in
@@ -167,6 +170,8 @@ class _ImportCAD(ImportOptions):
             if use_structure:
                 names = dict(level_names)
                 layers.update(self._make_layers(context))
+                if is_step and self.folders:
+                    layers.update(path_layers(context, {lv: names[lv] for lv in dict.fromkeys(m[1] for m in metas) if lv in names}))
                 for m in metas:
                     lv = m[1]
                     if lv > 0 and lv not in layers:

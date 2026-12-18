@@ -36,7 +36,6 @@ from mathutils import Matrix, Vector
 from . import corner
 from . import curves, degree_ui, importing, mmenus, picking, surftools
 from . import cadio
-from . import wireio
 from . import curveval
 from . import boxmode, clayshade, occlusion, floatopts, icons, isoangle, isophotes, layers, layersymm, lighttunnel, symmdisp
 from . import isocurves, orientation, subdivpick
@@ -2379,10 +2378,7 @@ class SURFCORE_PT_panel(bpy.types.Panel):
         row = lay.row(align=True)
         row.operator("surfcore.import_iges", text="Import IGES / STEP", icon='IMPORT')
         row.operator("surfcore.export_iges", text="Export IGES", icon='EXPORT')
-        if sys.platform == "win32":
-            row = lay.row(align=True)
-            row.operator("surfcore.import_wire", text="Import Wire", icon='IMPORT')
-            row.operator("surfcore.export_wire", text="Export Wire", icon='EXPORT')
+        row.operator("surfcore.export_step", text="Export STEP", icon='EXPORT')
 
 
 
@@ -2497,7 +2493,6 @@ def register():
     meshtools.register()
     degree_ui.register()
     importing.register()
-    wireio.register()
     surftools.register()
     curveedit.register()
     handles.register()
@@ -2611,7 +2606,6 @@ def unregister():
     handles.unregister()
     curveedit.unregister()
     surftools.unregister()
-    wireio.unregister()
     importing.unregister()
     degree_ui.unregister()
     meshtools.unregister()

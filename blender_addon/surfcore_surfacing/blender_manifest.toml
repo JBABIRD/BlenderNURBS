@@ -1,7 +1,7 @@
 schema_version = "1.0.0"
 
 id = "surfcore_surfacing"
-version = "0.441.0"
+version = "0.442.0"
 name = "Surfcore Surfacing"
 tagline = "Class-A NURBS surfacing in the style of Alias"
 maintainer = "surfcore contributors"
@@ -13,4 +13,4 @@ platforms = ["windows-x64"]
 
 # The native core (surfcore_py.pyd, Apache-2.0) ships inside the package.
 [permissions]
-files = "Import and export IGES, STEP and Alias wire files"
+files = "Import and export IGES and STEP files"

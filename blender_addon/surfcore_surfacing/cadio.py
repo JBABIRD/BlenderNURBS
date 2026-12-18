@@ -23,6 +23,7 @@ import bpy
 from bpy.app.handlers import persistent
 
 from . import iges_write  # noqa: F401 - used by others
+from .stepfile import ExportSTEP
 from .cadshare import (DEFAULT_COLLECTIONS, FILE_KEY, FOREIGN_CURVE, FOREIGN_CV, FOREIGN_SURF, FOREIGN_TRIM, LEVEL_KEY, ExportIGES,  # noqa: F401
                        _ensure_principled, _foreign_curve, _foreign_surface, _group_of, _level_of, _M, _native_curves, _native_surfaces,
                        _principled, _xform, collect_items, color_material, dense_loop, foreign_entries, groups_of, linear_to_srgb,
@@ -169,8 +170,29 @@ def _entries(ob):
 
 def collect(objects, scene, structure=True):
     """(items for iges_write.write_iges(objects=...), skipped names, level names)."""
-    from . import collections_of               # not ob.users_collection: it copies every collection's objects
-    return collect_items(objects, scene, structure, _entries, object_color, collections_of)
+    return collect_items(objects, scene, structure, _entries, object_color, _collections_of(len(objects)))
+
+
+def _collections_of(many):
+    """A function giving an object's collections (not ob.users_collection: it copies every collection's objects)."""
+    from . import collections_of
+    if many < 100:
+        return collections_of
+    at = {}                                    # many objects: go through the collections once, not for every object
+    for c in [*bpy.data.collections, *(s.collection for s in bpy.data.scenes)]:
+        for o in c.objects:
+            at.setdefault(o.as_pointer(), []).append(c)
+    return lambda o: at.get(o.as_pointer(), [])
+
+
+def _stored_entries(ob):
+    """As _entries, a surface as it is stored on the object: ("stored", (its text, control points, trim text), None)."""
+    from . import SURF_KEY, _mat, cage_array, is_surface
+    from .importing import TRIM_KEY
+    if ob.get("sc_display") or ob.get("sc_symm_of") or not is_surface(ob):
+        return _entries(ob)
+    m = _mat(ob)
+    return [("stored", (ob[SURF_KEY], cage_array(ob) @ m[:3, :3].T + m[:3, 3], ob.get(TRIM_KEY)), None)]
 
 
 class SURFCORE_OT_export_iges(ExportIGES, bpy.types.Operator):
@@ -180,6 +202,15 @@ class SURFCORE_OT_export_iges(ExportIGES, bpy.types.Operator):
 
     def _collect(self, objects, scene):
         return collect(objects, scene, self.structure)
+
+
+class SURFCORE_OT_export_step(ExportSTEP, bpy.types.Operator):
+    """Export STEP: NURBS surfaces (trimmed included), solids and curves, with groups in groups, layers, names and colours"""
+    bl_idname = "surfcore.export_step"
+    bl_label = "Export STEP"
+
+    def _sources(self, objects, scene):
+        return _stored_entries, object_color, _collections_of(len(objects))
 
 
 # --------------------------------------------------------------------------- objects of the Surfcore IGES add-on
@@ -360,10 +391,12 @@ def _on_load(_dummy):
 
 def menu_export(self, context):
     self.layout.operator(SURFCORE_OT_export_iges.bl_idname, text="IGES (Surfcore, .igs/.iges)")
+    self.layout.operator(SURFCORE_OT_export_step.bl_idname, text="STEP (Surfcore, .stp/.step)")
 
 
 def register():
     bpy.utils.register_class(SURFCORE_OT_export_iges)
+    bpy.utils.register_class(SURFCORE_OT_export_step)
     bpy.types.TOPBAR_MT_file_export.append(menu_export)
     if _on_load not in bpy.app.handlers.load_post:
         bpy.app.handlers.load_post.append(_on_load)
@@ -375,4 +408,5 @@ def unregister():
     if _on_load in bpy.app.handlers.load_post:
         bpy.app.handlers.load_post.remove(_on_load)
     bpy.types.TOPBAR_MT_file_export.remove(menu_export)
+    bpy.utils.unregister_class(SURFCORE_OT_export_step)
     bpy.utils.unregister_class(SURFCORE_OT_export_iges)

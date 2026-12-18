@@ -11,9 +11,12 @@ import sys
 if "bpy" not in sys.modules and __name__ == "__main__":
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import release
-    if len(sys.argv) > 1:
-        os.environ["SURFCORE_EXCHANGE_FILES"] = os.pathsep.join(os.path.abspath(a) for a in sys.argv[1:])
-    print(release.smoke_in_window("test_exchange.py", release.load_local(), edition="surfcore_exchange"))
+    files, with_wire = [a for a in sys.argv[1:] if a != "--wire"], "--wire" in sys.argv
+    if files:
+        os.environ["SURFCORE_EXCHANGE_FILES"] = os.pathsep.join(os.path.abspath(a) for a in files)
+    if with_wire:
+        os.environ["SURFCORE_WIRE"] = "1"
+    print(release.smoke_in_window("test_exchange.py", release.load_local(), edition="surfcore_exchange", wire=with_wire))
     sys.exit(0)
 
 import glob
@@ -26,7 +29,12 @@ from mathutils import Matrix
 
 M = "bl_ext.user_default.surfcore_exchange"
 x = sys.modules[M]
-cad, wire = x.cad, x.wire
+cad = x.cad
+WIRE = bool(os.environ.get("SURFCORE_WIRE"))                  # python dev/test_exchange.py --wire: with .wire, which the add-on does not have
+if WIRE:
+    import importlib
+    importlib.import_module(M + ".exchange_wireio").register()
+    wire = sys.modules[M + ".wirefile"]
 ROOT = os.environ["SURFCORE_ROOT"].replace("\\", "/")         # set by release.smoke_in_window
 RES = [0, 0]
 TMP = tempfile.mkdtemp(prefix="surfcore_exchange_test_")
@@ -44,7 +52,8 @@ def clear():
 
 
 def load(path, **kw):
-    return bpy.ops.surfcore_exchange.import_cad('EXEC_DEFAULT', filepath=path, **kw)
+    op = bpy.ops.surfcore_exchange.import_wire if path.lower().endswith(".wire") else bpy.ops.surfcore_exchange.import_cad
+    return op('EXEC_DEFAULT', filepath=path, **kw)
 
 
 def surfaces():
@@ -133,6 +142,34 @@ def t_iges():
     check("IGES shells as B-rep: written as solids or shells, the same faces in as many shells again",
           "     514 " in text and len(surfaces()) == n and len({o.get(x.SHELL_KEY) for o in surfaces()}) == len(shells) and None not in shells,
           (n, len(surfaces()), shells))
+
+
+def t_step():
+    """STEP out and in again: names, groups, colours, CVs and trims; layers in folders become collections in collections."""
+    for name in ("90_structured", "40_tray_trimmed_test_part"):
+        clear()
+        load(f"{ROOT}/alias_check/{name}.igs")
+        a = {o.name: (len(o[cad.FOREIGN_CV]), cad.FOREIGN_TRIM in o, o.parent.name if o.parent and o.parent.parent else "file") for o in surfaces()}
+        out = os.path.join(TMP, name + ".stp")
+        r = bpy.ops.surfcore_exchange.export_step('EXEC_DEFAULT', filepath=out, scope="ALL")
+        clear()
+        load(out)
+        b = {o.name: (len(o[cad.FOREIGN_CV]), cad.FOREIGN_TRIM in o, o.parent.name if o.parent and o.parent.parent else "file") for o in surfaces()}
+        check(f"STEP round trip of {name}: {len(a)} surfaces", r == {'FINISHED'} and len(a) > 0 and a.keys() == b.keys()
+              and all(a[n][0] == b[n][0] and a[n][2] == b[n][2] for n in a), {n: (a.get(n), b.get(n)) for n in a if a.get(n) != b.get(n)})
+    clear()
+    load(f"{ROOT}/alias_check/90_structured.igs")
+    up = bpy.data.collections.new("FOLDER")
+    bpy.context.scene.collection.children.link(up)
+    c = next(c for c in surfaces()[0].users_collection)
+    bpy.context.scene.collection.children.unlink(c)
+    up.children.link(c)
+    was, out = c.name, os.path.join(TMP, "folder.stp")
+    bpy.ops.surfcore_exchange.export_step('EXEC_DEFAULT', filepath=out, scope="ALL")
+    clear()
+    load(out)
+    up = bpy.data.collections.get("FOLDER")
+    check("STEP: a layer in a folder comes back in it", up is not None and [c.name for c in up.children] == [was], up and [c.name for c in up.children])
 
 
 def t_moved():
@@ -321,7 +358,8 @@ def files(paths):
 check("Only Surfcore Exchange is loaded, and it brings no panels or handlers", "bl_ext.user_default.surfcore_surfacing" not in sys.modules
       and not any(h.__module__.startswith(M) for k in ("depsgraph_update_post", "load_post") for h in getattr(bpy.app.handlers, k))
       and not any(c.__module__.startswith(M) for c in bpy.types.Panel.__subclasses__()))
-for fn in (t_test_files, t_iges, t_moved, t_blender_curves, t_options, t_wire):
+check("No Alias .wire in the add-on", WIRE or (not hasattr(bpy.types, "SURFCOREX_OT_export_wire") and not os.path.exists(os.path.join(os.path.dirname(x.__file__), "wirefile.py"))))
+for fn in (t_test_files, t_iges, t_step, t_moved, t_blender_curves, t_options) + ((t_wire,) if WIRE else ()):
     try:
         fn()
     except Exception as e:

@@ -124,7 +124,7 @@ RENAME = {"Options window at the bottom left changes the result": "Options windo
           "Prompt line in the status bar": "Status-bar prompts"}
 CORE = ["Snapping as in Alias", "Typed points", "Prompt line in the status bar", "Options window at the bottom left",
         "Option boxes", "Controls ON/OFF", "Box pick follows the pick mode", "IGES import", "Structured IGES import",
-        "Import / export on a par", "Direct .wire import", "Surfcore Exchange", "STEP import", "Trimmed surfaces in our own IGES export",
+        "Import / export on a par", "Surfcore Exchange", "STEP export", "STEP import", "Trimmed surfaces in our own IGES export",
         "Units", "Speed on large models", "Degree under the mouse", "Security"]
 for c in CORE:
     for st, name, full in entries:

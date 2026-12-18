@@ -12,5 +12,5 @@ rem /Brepro: no time stamp; no /DEBUG: no path of this machine in the program
 cl /nologo /std:c++17 /O2 /EHsc /MD /W3 /wd4996 /D_CRT_SECURE_NO_WARNINGS /I"%ALIAS_LOCATION%\ODS\Common\include" ^
    /Fobuild\ /Febuild\surfcore_wire.exe surfcore_wire.cpp ^
    /link /nologo /Brepro /SUBSYSTEM:CONSOLE /STACK:0xa00000 /LIBPATH:"%ALIAS_LOCATION%\lib" libalias_api.lib || exit /b 1
-copy /y build\surfcore_wire.exe ..\blender_addon\surfcore_surfacing\surfcore_wire.exe >nul || exit /b 1
+copy /y build\surfcore_wire.exe addon\surfcore_wire.exe >nul || exit /b 1
 echo === DONE ===
