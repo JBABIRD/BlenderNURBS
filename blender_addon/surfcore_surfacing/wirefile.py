@@ -14,11 +14,15 @@ import bpy
 import numpy as np
 from bpy.props import BoolProperty, EnumProperty, StringProperty
 
-from .cadshare import FILE_KEY
+from .cadshare import (_TAGS, DEFAULT_COLLECTIONS, FILE_KEY, FOLDER_NAME_KEY, LAYER_KEY, LEVEL_KEY, _color_tag, _level_of,
+                       layer_name)
 
 FOLDER_KEY = "sc_folder"            # on collections: a layer folder (layers.py)
 SYMM_KEY = "sc_symm"                # on collections: the symmetry plane of a layer (layersymm.py)
 OPPOSITE_KEY = "sc_opposite"        # on surfaces: shown from the other side (visual.py)
+STATE_KEY = "sc_layer_state"        # on collections: the layer's State (layers.py)
+STATES = ("PICKABLE", "REFERENCE", "INACTIVE")      # as the helper numbers them
+PICTURES = "Surfcore Symmetry"      # collections of this name hold Surfcore's mirrored pictures, not objects
 HELPER = "surfcore_wire.exe"
 TIMEOUT = 1800
 NEEDS_ALIAS = "Alias .wire files need Windows and an installed Alias (2027.1 or newer)"
@@ -189,7 +193,8 @@ def parse(path):
                 d["layers"][int(t[1])] = {
                     "parent": int(t[2]), "folder": t[3] == "1", "visible": t[4] == "1", "symmetric": t[5] == "1",
                     "origin": tuple(map(float, t[6:9])), "normal": tuple(map(float, t[9:12])),
-                    "color": tuple(int(x) / 255.0 for x in t[13:16]) if t[12] == "1" else None, "name": unquote(t[16])}
+                    "color": tuple(int(x) / 255.0 for x in t[13:16]) if t[12] == "1" else None, "name": unquote(t[16]),
+                    "state": STATES[int(t[17])]}
             elif tag == "SHADER":
                 d["shaders"][int(t[1])] = (tuple(min(1.0, max(0.0, float(x))) for x in t[2:5]), unquote(t[5]))
             elif tag == "SHELL":
@@ -226,6 +231,43 @@ def plane_of(layer):
         if size > 0 and abs(abs(n[i]) / size - 1.0) < 1e-9 and abs(o[i]) < 1e-6:
             return axis
     return None
+
+
+def holds_collections(c):
+    """Is the collection a layer folder: marked as one, or with collections in it."""
+    return bool(c.get(FOLDER_KEY)) or any(not ch.name.startswith(PICTURES) for ch in c.children)
+
+
+def make_layers(context, d):
+    """The file's layer folders, the folders and layers in them as collections in collections, empty ones too, in the order of
+    Alias' layer bar. A layer or folder that is already there in the same place is used again (a second import).
+    Returns ({layer number: collection}, the numbers of the new ones); objects of the DefaultLayer (0) get no collection."""
+    colls, new = {}, set()
+    for k, y in d["layers"].items():                     # (parents come first)
+        if k <= 0:
+            continue
+        up = colls.get(y["parent"], context.scene.collection)
+        tops = [up]
+        if up == context.scene.collection:               # (Blender's own "Collection" counts as the top level, as in an export)
+            tops += [c for c in up.children if c.name in DEFAULT_COLLECTIONS and LAYER_KEY not in c]
+        c = next((c for t in tops for c in t.children if layer_name(c) == y["name"] and holds_collections(c) == y["folder"]
+                  and c not in tops and not c.name.startswith(PICTURES)), None)
+        if c is None:
+            c = bpy.data.collections.new(y["name"])
+            if y["folder"]:
+                c[FOLDER_KEY] = True
+                c[FOLDER_NAME_KEY] = y["name"]
+            else:
+                c[LAYER_KEY] = y["name"]
+            up.children.link(c)
+            new.add(k)
+        if y["color"] is not None and "sc_layer_color" not in c:
+            c["sc_layer_color"] = list(y["color"])
+            c.color_tag = _color_tag(y["color"])
+        if not y["folder"]:
+            c[LEVEL_KEY] = int(k)
+        colls[k] = c
+    return colls, new
 
 
 def as_import(d):
@@ -276,47 +318,67 @@ def layer_of(lc, coll):
     return next((r for r in (layer_of(ch, coll) for ch in lc.children) if r is not None), None)
 
 
-def write_text(path, context, items, objects, level_names, structure, scale, meshes, colour_of):
+def layer_lines(context, levels, every):
+    """The LAYER records: collections as layers, collections holding collections as layer folders, nested as in the Outliner and
+    in its order. `levels`: {collection's name: (number, layer name)} of those with exported objects; `every`: also the rest
+    (empty layers and folders), else only these and the folders around them. A collection with objects and collections in it
+    becomes a folder with a layer of its name in it: an Alias folder holds no objects."""
+    scene, out, seen = context.scene, [], set()
+    shells = {o["sc_shell"] for o in bpy.data.objects if "sc_shell" in o} if every else set()
+    free = iter(range(1000000, 1 << 60))
+
+    def record(k, up, folder, c, name):
+        lc = layer_of(context.view_layer.layer_collection, c)
+        hidden = c.hide_viewport or (lc is not None and (lc.hide_viewport or lc.exclude))     # (its own, not its folder's)
+        plane = None if folder else c.get(SYMM_KEY)
+        n = [1 if a == (plane or "Y") else 0 for a in "XYZ"]
+        col = c.get("sc_layer_color") or _TAGS.get(c.color_tag)
+        rgb = [int(round(min(1.0, max(0.0, x)) * 255)) for x in col] if col is not None else [0, 0, 0]
+        state = c.get(STATE_KEY) or ("REFERENCE" if c.hide_select else "PICKABLE")
+        out.append(" ".join(map(str, ("LAYER", k, up, int(folder), int(not hidden), int(bool(plane)), 0, 0, 0, *n, int(col is not None), *rgb,
+                                      quote(name), STATES.index(state) if state in STATES and not folder else 0))) + "\n")
+        return k
+
+    def wanted(c):
+        return (every and c.name not in shells) or c.name in levels or any(wanted(ch) for ch in c.children)
+
+    def walk(parent, up):
+        for c in parent.children:
+            if c.name in seen or c.name.startswith(PICTURES):
+                continue
+            seen.add(c.name)
+            if up < 0 and parent == scene.collection and c.name in DEFAULT_COLLECTIONS and LAYER_KEY not in c:
+                walk(c, up)                              # Blender's own "Collection" is Alias' DefaultLayer
+                continue
+            if not wanted(c):
+                continue
+            name, folder = layer_name(c), holds_collections(c)
+            at = record(next(free), up, True, c, name) if folder else up
+            if c.name in levels or not folder:
+                record(levels[c.name][0] if c.name in levels else next(free), at, False, c, name)
+            if folder:
+                walk(c, at)
+    walk(scene.collection, -1)
+    for nm, (lv, name) in levels.items():                # collections outside this scene
+        c = bpy.data.collections.get(nm)
+        if nm not in seen and c is not None:
+            record(lv, -1, False, c, name)
+    return out
+
+
+def write_text(path, context, items, objects, level_names, structure, scale, meshes, colour_of, every=False):
     """Write the helper's text for `items` (cadshare.collect_items); returns the number of mesh objects written.
-    colour_of(ob): the colour of a mesh object, (rgb, name) or None."""
+    colour_of(ob): the colour of a mesh object, (rgb, name) or None. every: also layers and folders without exported objects."""
     scene = context.scene
     ids = iter(range(1, 1 << 60))
-    colls = {}
-    for c in scene.collection.children_recursive:
-        colls.setdefault(c.get("sc_layer") or c.name, c)
-
-    def view_hidden(c):
-        lc = layer_of(context.view_layer.layer_collection, c)
-        return lc is not None and (lc.hide_viewport or not lc.is_visible)
+    levels = level_names.levels if structure else {}
+    mesh_level = {ob.name: _level_of(ob.users_collection, scene, levels) for ob in objects if is_plain_mesh(ob)} \
+        if meshes and structure else {}                  # (before the layers are written: some hold meshes only)
 
     with open(path, "w", encoding="ascii", newline="\n") as f:
         f.write("SCW 1\nUNIT mm\n")
-        ups = {}                                         # collection -> the layer folder it lies in
-        for p in scene.collection.children_recursive:
-            if p.get(FOLDER_KEY):
-                ups.update((c.name, p) for c in p.children)
-        folders = {}
-
-        def folder(c):
-            """The id of the folder around a collection (written first, outermost before), -1 without one."""
-            p = ups.get(c.name) if c is not None else None
-            if p is None:
-                return -1
-            if p.name not in folders:
-                up = folder(p)
-                folders[p.name] = k = 1000000 + len(folders)
-                f.write(f"LAYER {k} {up} 1 {0 if view_hidden(p) else 1} 0 0 0 0 0 1 0 0 0 0 0 {quote(p.get('sc_layer') or p.name)}\n")
-            return folders[p.name]
-
-        for lv, name in sorted(level_names.items()):
-            c = colls.get(name)
-            up = folder(c)
-            plane = c.get(SYMM_KEY) if c is not None else None
-            n = tuple(1 if a == (plane or "Y") else 0 for a in "XYZ")
-            col = c.get("sc_layer_color") if c is not None else None
-            rgb = tuple(int(round(min(1.0, max(0.0, x)) * 255)) for x in col) if col is not None else (0, 0, 0)
-            f.write(f"LAYER {lv} {up} 0 {0 if c is not None and view_hidden(c) else 1} {1 if plane else 0} 0 0 0 "
-                    f"{n[0]} {n[1]} {n[2]} {1 if col is not None else 0} {rgb[0]} {rgb[1]} {rgb[2]} {quote(name)}\n")
+        if structure:
+            f.writelines(layer_lines(context, levels, every))
         shaders, groups = {}, {}
 
         def shader(color):
@@ -366,7 +428,6 @@ def write_text(path, context, items, objects, level_names, structure, scale, mes
                 for lp in loops:
                     f.write(_nums("LOOP", (float(c) for p in lp for c in p[:2])))
         n_mesh = 0
-        levels = {nm: lv for lv, nm in level_names.items()}
         deps = context.evaluated_depsgraph_get() if meshes else None
         for ob in objects if meshes else ():
             if not is_plain_mesh(ob):
@@ -383,7 +444,7 @@ def write_text(path, context, items, objects, level_names, structure, scale, mes
                 me.loop_triangles.foreach_get("vertices", T)
                 if np.linalg.det(M[:3, :3]) < 0:
                     T = T.reshape(-1, 3)[:, ::-1].ravel()
-                lv = next((levels[k] for k in (c.get("sc_layer") or c.name for c in ob.users_collection) if k in levels), 0)
+                lv = mesh_level.get(ob.name, 0)
                 up, sh = group(ob), shader(colour_of(ob)) if structure else -1
                 f.write(f"MESH {next(ids)} {up} {lv} {0 if ob.hide_get() or ob.hide_viewport else 1} {sh} {quote(ob.name)}\n")
                 f.write(_nums("V", V.ravel().tolist()))
@@ -409,12 +470,13 @@ class ExportWire:
     scope: EnumProperty(name="Objects", items=[
         ("SELECTED", "Selected", "The picked objects"),
         ("VISIBLE", "Visible", "Every visible object"),
-        ("ALL", "All", "Every object of the view layer; hidden ones are hidden in Alias too")], default="SELECTED")
+        ("ALL", "All", "Every object of the view layer, hidden ones are hidden in Alias too; also empty layers and folders")], default="SELECTED")
     units: EnumProperty(name="Units", items=[
         ("SCENE", "Scene units to mm", "Convert with the scene's Unit Scale: 1 m in a default scene becomes 1000 mm"),
         ("KEEP", "Keep numbers", "One Blender unit becomes one millimetre")], default="SCENE")
     structure: BoolProperty(name="Layers, groups, names, colours", default=True,
-                            description="Collections as layers, parent empties as groups, materials as shaders, hidden objects hidden")
+                            description="Collections as layers, collections in collections as layer folders, parent empties as groups, "
+                                        "materials as shaders, hidden objects hidden")
     meshes: BoolProperty(name="Meshes", default=False, description="Also write mesh objects (triangulated)")
 
     def invoke(self, context, event):
@@ -455,7 +517,7 @@ class ExportWire:
         try:
             with tempfile.TemporaryDirectory(prefix="surfcore_wire_") as tmp:
                 n_mesh = write_text(os.path.join(tmp, "in.scw"), context, items, objects, level_names, self.structure, scale,
-                                    self.meshes, self._colour)
+                                    self.meshes, self._colour, self.scope == "ALL")
                 out = run_helper("write", "in.scw", "out.wire", cwd=tmp)
                 shutil.copyfile(os.path.join(tmp, "out.wire"), self.filepath)     # (only a complete file replaces an older one)
         except (WireError, OSError) as e:

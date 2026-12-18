@@ -96,6 +96,10 @@ def rebuild_trimmed_display(ob, loops=None, material=None, full=False):
 class _ImportCAD(ImportOptions):
     """Shared IGES/STEP import. A mixin, not an Operator: registering a subclass of a registered
     operator class makes Blender lose the parent's callbacks ("could not find function execute")."""
+    def _make_layers(self, context):
+        """{layer number: collection} where the file says more about its layers than their names (wireio.py: folders)."""
+        return {}
+
     def _finish(self, context, d):
         """What only some formats have, after a file's objects are made (wireio.py)."""
 
@@ -158,6 +162,7 @@ class _ImportCAD(ImportOptions):
             layers, group_of, file_group = {}, {}, None
             if use_structure:
                 names = dict(level_names)
+                layers.update(self._make_layers(context))
                 for m in metas:
                     lv = m[1]
                     if lv > 0 and lv not in layers:

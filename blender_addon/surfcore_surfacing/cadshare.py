@@ -4,6 +4,7 @@ Shared with Surfcore Exchange (import / export only, blender_addon/surfcore_exch
 add-on, except `sc` (the native core) and `mm_per_unit` of the package."""
 import json
 import os
+import re
 
 import bpy
 import numpy as np
@@ -18,6 +19,7 @@ LEVEL_KEY = "sc_iges_level"             # on layer collections: the IGES level t
 FOREIGN_SURF, FOREIGN_CURVE, FOREIGN_CV, FOREIGN_TRIM = "sc_iges", "sc_iges_curve", "sc_iges_cv", "sc_iges_trim"
 GROUP_KEY = "sc_group"          # on empties: an Alias group (imported file or IGES 402 group)
 LAYER_KEY = "sc_layer"          # on collections: an Alias layer (IGES level)
+FOLDER_NAME_KEY = "sc_folder_name"      # on collections: an Alias layer folder's name in its file
 
 # Blender's collection colour tags, roughly as RGB, to pick the nearest for a layer colour
 _TAGS = {"COLOR_01": (0.9, 0.25, 0.2), "COLOR_02": (0.95, 0.6, 0.15), "COLOR_03": (0.95, 0.9, 0.2),
@@ -29,13 +31,20 @@ def _color_tag(rgb):
     return min(_TAGS, key=lambda t: sum((a - b) ** 2 for a, b in zip(_TAGS[t], rgb)))
 
 
+def layer_name(coll):
+    """A collection's name as an Alias layer or folder: the one from its file where Blender only added a number to it ("Hood.001",
+    two layers of that name), else the collection's own (renamed since)."""
+    key = coll.get(LAYER_KEY) or coll.get(FOLDER_NAME_KEY)
+    return key if key and re.fullmatch(re.escape(key) + r"(\.\d{3,})?", coll.name) else coll.name
+
+
 def layer_collection(context, name, color=None):
     """The Alias layer `name` as a collection under the scene (layers are global: reused by later imports)."""
-    coll = next((c for c in bpy.data.collections if c.get(LAYER_KEY) == name), None)
+    coll = next((c for c in bpy.data.collections if LAYER_KEY in c and layer_name(c) == name), None)
     if coll is None:
         coll = bpy.data.collections.new(name)
         coll[LAYER_KEY] = name
-    if coll.name not in context.scene.collection.children:
+    if coll not in context.scene.collection.children_recursive:      # (one in a folder stays there)
         context.scene.collection.children.link(coll)
     if color is not None and "sc_layer_color" not in coll:
         coll["sc_layer_color"] = list(color)
@@ -337,8 +346,16 @@ def _level_of(colls, scene, levels):
         lv = int(c.get(LEVEL_KEY, 0) or 0)
         if lv <= 0 or lv in used:
             lv = max(used | {0}) + 1
-        levels[c.name] = (lv, c.get(LAYER_KEY) or c.name)
+        levels[c.name] = (lv, layer_name(c))
     return levels[c.name][0]
+
+
+class LevelNames(dict):
+    """{level: layer name}; `levels`: {collection's name: (level, layer name)}, for exports that also write the folders."""
+
+    def __init__(self, levels):
+        super().__init__(levels.values())
+        self.levels = levels
 
 
 def _group_of(ob):
@@ -403,7 +420,7 @@ def collect_items(objects, scene, structure, entries_of, colour_of, collections_
                               "name": ob.name, "label": ob.name, "level": level, "color": color,
                               "hidden": hidden, "key": grp.name if grp is not None else None,
                               "shell": ob.get("sc_shell")})
-    return items, skipped, {lv: nm for lv, nm in levels.values()}
+    return items, skipped, LevelNames(levels)
 
 
 def groups_of(objects):

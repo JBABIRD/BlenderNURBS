@@ -17,8 +17,8 @@ import bpy
 from bpy.props import StringProperty
 
 from .importing import _ImportCAD
-from .wirefile import (LEARNING, NEEDS_ALIAS, ExportWire, WireError, _version, as_import, installs, is_plain_mesh, parse, plane_of,  # noqa: F401
-                       read, run_helper, stamp, write_text)
+from .wirefile import (LEARNING, NEEDS_ALIAS, ExportWire, WireError, _version, as_import, installs, is_plain_mesh, make_layers,  # noqa: F401
+                       parse, plane_of, read, run_helper, stamp, write_text)
 
 
 # --------------------------------------------------------------------------- import
@@ -42,15 +42,16 @@ class SURFCORE_OT_import_wire(_ImportCAD, bpy.types.Operator):
         self._file = read(path)
         return as_import(self._file)
 
+    def _make_layers(self, context):
+        colls, self._new_layers = make_layers(context, self._file)
+        return colls
+
     def _finish(self, context, d):
         from . import cadio, layers as lay, layersymm, visual
-        from .importing import _color_tag, layer_collection
         f, made = self._file, d["made"]
         for s, ob in zip(f["surfs"], made):
             if s["opposite"]:
                 visual.set_opposite(ob, True)
-        if self.structure:
-            self._layers(context, f, d, lay, layersymm, layer_collection, _color_tag)
         cache = {}
         for m in f["meshes"]:
             me = bpy.data.meshes.new(m["name"] or "mesh")
@@ -67,44 +68,29 @@ class SURFCORE_OT_import_wire(_ImportCAD, bpy.types.Operator):
             made.append(ob)
         if f["meshes"]:
             self.report({'INFO'}, f"{len(f['meshes'])} meshes imported")
+        if self.structure:
+            self._layers(context, f, d, lay, layersymm)
 
-    def _layers(self, context, f, d, lay, layersymm, layer_collection, color_tag):
-        """Every layer of the file (also empty ones), in its folder, with its colour, symmetry and visibility."""
-        colls = d["layers"]
-        info = f["layers"]
-        for k, y in info.items():
-            if k <= 0:
-                continue
-            if y["folder"]:
-                c = bpy.data.collections.new(y["name"])
-                c[lay.FOLDER_KEY] = True
-                context.scene.collection.children.link(c)
-                colls[k] = c
-            elif k not in colls:
-                colls[k] = layer_collection(context, y["name"])
+    def _layers(self, context, f, d, lay, layersymm):
+        """The layers' numbers, states, symmetry and visibility (after the objects are on them)."""
+        colls = {k: c for k, c in d["layers"].items() if k in f["layers"]}
+        used = {lay.layer_number(c) for c in bpy.data.collections}
+        for k in sorted(self._new_layers):
+            if k not in used:                               # (else layers.number_layers gives it a free one)
+                lay.give_number(colls[k], k)
         for k, c in colls.items():
-            y = info.get(k)
-            if y is None:
-                continue
-            lay.give_number(c, k)
-            if y["color"] is not None and "sc_layer_color" not in c:
-                c["sc_layer_color"] = list(y["color"])
-                c.color_tag = color_tag(y["color"])
-            up = colls.get(y["parent"])
-            if up is not None and up is not c:
-                lay.move_collection(context.scene, c, up)
-        context.view_layer.update()
-        for k, c in colls.items():
-            y = info.get(k)
-            if y is None:
-                continue
+            y = f["layers"][k]
+            if y["state"] != "PICKABLE" and not y["folder"]:
+                lay.set_state(context.scene, c, y["state"])
             if y["symmetric"] and not y["folder"]:
                 plane = plane_of(y)
                 if plane is None:
                     d["warnings"].append(f"layer {y['name']}: its symmetry plane is not a main plane through the origin")
                 else:
                     layersymm.symmetry_on(context.scene, c, plane)
-            if not y["visible"]:
+        context.view_layer.update()
+        for k, c in colls.items():
+            if not f["layers"][k]["visible"]:
                 lc = lay._layer_collection(context.view_layer, c)
                 if lc is not None:
                     lc.hide_viewport = True

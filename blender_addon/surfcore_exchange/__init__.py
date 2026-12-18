@@ -201,8 +201,10 @@ class SURFCOREX_OT_import(cad.ImportOptions, bpy.types.Operator):
         if self.structure:
             base = context.collection
             names = dict(level_names)
+            if f is not None:
+                layers.update(wire.make_layers(context, f)[0])
             for lv in dict.fromkeys(m[1] for m in metas):
-                if lv > 0:
+                if lv > 0 and lv not in layers:
                     layers[lv] = cad.layer_collection(context, names.get(lv, f"LEVEL{lv}"), level_col.get(lv, (None,))[0])
                     layers[lv][cad.LEVEL_KEY] = int(lv)
             if kind != "WIRE":                  # (as Alias: an imported file is a group, an opened one is not)
@@ -286,7 +288,7 @@ class SURFCOREX_OT_import(cad.ImportOptions, bpy.types.Operator):
             self._wire_rest(context, f, layers, home, place, scale, mats, warnings, count)
 
     def _wire_rest(self, context, f, layers, home, place, scale, mats, warnings, count):
-        """What only a wire file has: meshes, layer folders, the layers' own colours, symmetry and visibility."""
+        """What only a wire file has: meshes, the layers' state, symmetry and visibility."""
         for d in f["meshes"]:
             me = bpy.data.meshes.new(d["name"] or "mesh")
             me.from_pydata((d["verts"] * scale).tolist(), [], d["tris"].tolist())
@@ -302,32 +304,19 @@ class SURFCOREX_OT_import(cad.ImportOptions, bpy.types.Operator):
             count["meshes"] += 1
         if not self.structure:
             return
-        root = context.scene.collection
         for k, y in f["layers"].items():
-            if k <= 0:
+            c = layers.get(k)
+            if c is None or y["folder"]:
                 continue
-            if y["folder"]:
-                layers[k] = c = bpy.data.collections.new(y["name"])
-                c[wire.FOLDER_KEY] = True
-                root.children.link(c)
-            elif k not in layers:
-                layers[k] = cad.layer_collection(context, y["name"])
-            c = layers[k]
-            c[cad.LEVEL_KEY] = int(k)
-            if y["color"] is not None and "sc_layer_color" not in c:
-                c["sc_layer_color"] = list(y["color"])
-                c.color_tag = cad._color_tag(y["color"])
-            if y["symmetric"] and not y["folder"]:      # (kept for an export; the mirrored half is not shown)
+            if y["state"] != "PICKABLE":                # (Alias: neither a reference nor an inactive layer can be picked)
+                c[wire.STATE_KEY] = y["state"]
+                c.hide_select = True
+            if y["symmetric"]:                          # (kept for an export; the mirrored half is not shown)
                 plane = wire.plane_of(y)
                 if plane is None:
                     warnings.append(f"layer {y['name']}: its symmetry plane is not a main plane through the origin")
                 else:
                     c[wire.SYMM_KEY] = plane
-        for k, y in f["layers"].items():
-            c, up = layers.get(k), layers.get(y["parent"])
-            if c is not None and up is not None and up is not c and c.name in root.children:
-                up.children.link(c)
-                root.children.unlink(c)
         context.view_layer.update()
         for k, y in f["layers"].items():
             if k in layers and not y["visible"]:

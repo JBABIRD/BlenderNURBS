@@ -258,6 +258,44 @@ def t_wire():
         check(f"Wire round trip of {name}: {len(a)} objects, a symmetric layer, the visual orientation", r == r2 == {'FINISHED'} and not d
               and (lay is None or back is not None) and ob is not None and bool(ob.get(wire.OPPOSITE_KEY))
               and sum(bool(o.get(wire.OPPOSITE_KEY)) for o in bpy.data.objects) == 1, (r, r2, d, files))
+    # collections in collections: layer folders, subfolders, layers, also empty ones, in their order
+    clear()
+    load(f"{ROOT}/alias_check/40_tray_trimmed_test_part.igs")
+    one = surfaces()[0]
+    root_coll = bpy.context.scene.collection
+
+    def coll(name, up):
+        c = bpy.data.collections.new(name)
+        up.children.link(c)
+        return c
+
+    def tree(c):
+        return [(cad.layer_name(x), sum(cad.FOREIGN_SURF in o for o in x.objects), tree(x)) for x in c.children]
+    for c in list(bpy.data.collections):
+        bpy.data.collections.remove(c)
+    car = coll("Car", root_coll)
+    body = coll("Body", car)
+    roof, _empty, doors = coll("Roof", body), coll("Empty layer", body), coll("Doors", body)
+    left = coll("Left", doors)
+    for n, c in (("a", roof), ("b", left), ("c", coll("Alpha", root_coll))):
+        ob = one.copy()
+        ob.name = "tree_" + n
+        c.objects.link(ob)
+    for o in [o for o in bpy.data.objects if not o.name.startswith("tree_")]:
+        bpy.data.objects.remove(o)
+    bpy.context.view_layer.update()
+    want = tree(root_coll)
+    out = os.path.join(TMP, "tree.wire")
+    r = bpy.ops.surfcore_exchange.export_wire('EXEC_DEFAULT', filepath=out, scope="ALL")
+    clear()
+    r2 = load(out)
+    got = tree(root_coll)
+    n = len(bpy.data.collections)
+    load(out)
+    check("Wire: collections in collections come back as layer folders and layers; a second import uses them again",
+          r == r2 == {'FINISHED'} and got == want == [("Car", 0, [("Body", 0, [("Roof", 1, []), ("Empty layer", 0, []),
+                                                                               ("Doors", 0, [("Left", 1, [])])])]), ("Alpha", 1, [])]
+          and len(bpy.data.collections) == n, (want, got, n, len(bpy.data.collections)))
 
 
 def files(paths):

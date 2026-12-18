@@ -6,6 +6,7 @@ folder given (Autodesk's samples lie under "Dynamo/Sample Files" of every Alias)
 """
 import json
 import os
+import shutil
 import sys
 import time
 
@@ -24,8 +25,8 @@ import numpy as np
 
 M = "bl_ext.user_default.surfcore_surfacing"
 root = sys.modules[M]
-wio, cadio, imp, crv, visual, symm, lay = (sys.modules[M + "." + n] for n in
-                                      ("wireio", "cadio", "importing", "curves", "visual", "layersymm", "layers"))
+wio, wf, cadio, imp, crv, visual, symm, lay = (sys.modules[M + "." + n] for n in
+                                      ("wireio", "wirefile", "cadio", "importing", "curves", "visual", "layersymm", "layers"))
 sc = root.sc
 RES = [0, 0]
 LOG = os.path.join(tempfile.gettempdir(), "surfcore_wire_test.log")
@@ -164,6 +165,111 @@ def round_trip():
     return path
 
 
+def clear():
+    for o in list(bpy.data.objects):
+        bpy.data.objects.remove(o)
+    for c in list(bpy.data.collections):
+        bpy.data.collections.remove(c)
+
+
+def tree(coll=None, objects=True):
+    """The collections under `coll` in their order: [(name, the objects in it, what lies in it)]."""
+    coll = coll or bpy.context.scene.collection
+    return [(wf.layer_name(c), sorted(o.name.split(".")[0] for o in c.objects if "sc_display" not in o) if objects else [], tree(c, objects))
+            for c in coll.children if not c.name.startswith(wf.PICTURES)]
+
+
+def structure():
+    """Ordinary Blender collections in collections -> Alias' layer folders, subfolders and layers -> the same collections."""
+    ctx, sce = bpy.context, bpy.context.scene
+    clear()
+    k = 1.0 / root.mm_per_unit(sce)
+
+    def coll(name, up=None):
+        c = bpy.data.collections.new(name)
+        (up or sce.collection).children.link(c)
+        return c
+
+    def plate(name, c):
+        ob = root.create_cage(name, (1, 1, [0.0, 0, 1, 1], [0.0, 0, 1, 1], 2, 2,
+                                     [(x * k, y * k, 0.0) for x in (0, 100) for y in (0, 100)], None), [c])
+        root.rebuild_display(ob)
+        return ob
+    default = coll("Collection")
+    car = coll("Car")
+    body = coll("Body", car)
+    doors = coll("Doors", body)
+    outer, inner = coll("Outer", doors), coll("Inner", doors)
+    coll("Empty layer", doors)                            # (no objects and no collections: a layer)
+    roof = coll("Roof", body)
+    glass = coll("Glass", car)                             # objects and a collection in it
+    tint = coll("Tint", glass)
+    zeta, alpha = coll("Zeta"), coll("Alpha")              # not in alphabetical order
+    scan = coll("Scan", car)                               # only a mesh on it
+    nothing = coll("Nothing yet", car)
+    nothing["sc_folder"] = True                            # an empty folder (Layers > New Folder)
+    for n, c in (("p_default", default), ("p_outer", outer), ("p_inner", inner), ("p_roof", roof), ("p_glass", glass), ("p_tint", tint),
+                 ("p_zeta", zeta), ("p_alpha", alpha)):
+        plate(n, c)
+    me = bpy.data.meshes.new("p_scan")
+    me.from_pydata([(0, 0, 0), (k, 0, 0), (0, k, 0)], [], [(0, 1, 2)])
+    scan.objects.link(bpy.data.objects.new("p_scan", me))
+    outer.name = "Outer skin"                              # renamed in the Outliner after an import
+    outer["sc_layer"] = "Outer"
+    zeta.hide_select = True
+    ctx.view_layer.update()
+    lay._layer_collection(ctx.view_layer, doors).hide_viewport = True
+    lay._layer_collection(ctx.view_layer, alpha).hide_viewport = True
+    folder = tempfile.mkdtemp(prefix="wire_test_")
+    path, part, again = (os.path.join(folder, n) for n in ("tree.wire", "part.wire", "again.wire"))
+    res = bpy.ops.surfcore.export_wire('EXEC_DEFAULT', filepath=path, scope="ALL", meshes=True)
+    for o in ctx.view_layer.objects:
+        o.select_set(False)
+    bpy.data.objects["p_roof"].select_set(True)
+    res2 = bpy.ops.surfcore.export_wire('EXEC_DEFAULT', filepath=part, scope="SELECTED")
+    if os.environ.get("SURFCORE_WIRE_TREE"):             # keep the file, to open it in Alias
+        shutil.copyfile(path, os.environ["SURFCORE_WIRE_TREE"])
+    check("Structure: exports run", res == res2 == {'FINISHED'}, (res, res2))
+    want = [("Car", [], [("Body", [], [("Doors", [], [("Outer skin", ["p_outer"], []), ("Inner", ["p_inner"], []), ("Empty layer", [], [])]),
+                                       ("Roof", ["p_roof"], [])]),
+                         # an Alias folder holds no objects: those of "Glass" lie on a layer of its name in it (Alias numbers it)
+                         ("Glass", [], [("Glass#2", ["p_glass"], []), ("Tint", ["p_tint"], [])]),
+                         ("Scan", ["p_scan"], []), ("Nothing yet", [], [])]),
+            ("Zeta", ["p_zeta"], []), ("Alpha", ["p_alpha"], [])]
+    clear()
+    coll("Collection")
+    ctx.view_layer.active_layer_collection = ctx.view_layer.layer_collection.children[0]
+    bpy.ops.surfcore.import_wire('EXEC_DEFAULT', filepath=path)
+    got = tree()
+    check("Structure: collections in collections come back as they were, in their order, with empty layers and folders",
+          got == [("Collection", ["p_default"], [])] + want, got)
+    by = {wf.layer_name(c): c for c in bpy.data.collections}
+
+    def eye(n):
+        return not lay._layer_collection(ctx.view_layer, by[n]).hide_viewport
+    check("Structure: only the folder and the layer that were hidden are hidden, what lies in the folder is not marked itself",
+          [n for n in by if not eye(n)] == [n for n in by if n in ("Doors", "Alpha")], [n for n in by if not eye(n)])
+    check("Structure: folders and layers are told apart", {n for n, c in by.items() if lay.is_folder(c)} == {"Car", "Body", "Doors", "Glass", "Nothing yet"},
+          {n for n, c in by.items() if lay.is_folder(c)})
+    check("Structure: a layer that cannot be selected comes back as Reference", lay.layer_state(by["Zeta"]) == "REFERENCE" and by["Zeta"].hide_select
+          and lay.layer_state(by["Roof"]) == "PICKABLE", lay.layer_state(by["Zeta"]))
+    n_coll, shape = len(bpy.data.collections), tree(objects=False)
+    bpy.ops.surfcore.import_wire('EXEC_DEFAULT', filepath=path)
+    check("Structure: a second import goes onto the same layers", len(bpy.data.collections) == n_coll and tree(objects=False) == shape
+          and len(by["Roof"].objects) == 4, (len(bpy.data.collections), n_coll, tree(objects=False)))
+    clear()
+    bpy.ops.surfcore.import_wire('EXEC_DEFAULT', filepath=path)
+    bpy.ops.surfcore.export_wire('EXEC_DEFAULT', filepath=again, scope="ALL", meshes=True)
+    clear()
+    bpy.ops.surfcore.import_wire('EXEC_DEFAULT', filepath=again)
+    check("Structure: the same after a second round trip", tree() == want, tree())
+    clear()
+    bpy.ops.surfcore.import_wire('EXEC_DEFAULT', filepath=part)
+    check("Structure: Selected writes the object's layer and the folders around it only",
+          tree() == [("Car", [], [("Body", [], [("Roof", ["p_roof"], [])])])], tree())
+    clear()
+
+
 def learning_edition():
     p = os.path.join(tempfile.mkdtemp(prefix="wire_test_"), "le.wire")
     with open(p, "wb") as f:
@@ -202,6 +308,7 @@ def samples(folder):
 for o in list(bpy.data.objects):
     bpy.data.objects.remove(o)
 round_trip()
+structure()
 learning_edition()
 for o in list(bpy.data.objects):
     bpy.data.objects.remove(o)

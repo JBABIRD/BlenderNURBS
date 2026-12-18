@@ -13448,6 +13448,32 @@ def t_alias_wire():
                   and ly.get(sym.SYMM_KEY) == "Y" and cadio_.object_color(s2) is None and c2.users_collection[0] != ly)
             info = f"CVs {d} mm, loops {[len(x) for x in lp]}, parent {s2.parent}, layer {dict(ly.items())}"
         check("Alias wire export and import: surface, trim with a hole, curve, group, symmetric layer come back", ok, info)
+        clean()
+        # collections in collections <-> layer folders, subfolders and layers
+        up = ctx.scene.collection
+        for nm in ("SMOKE_car", "SMOKE_body", "SMOKE_roof"):
+            cc = bpy.data.collections.new(nm)
+            up.children.link(cc)
+            up = cc
+        ob = root.create_cage("SMOKE_wire_tree", (3, 3, bez, bez, 4, 4, P, None), [up])
+        root.rebuild_display(ob)
+        ctx.view_layer.update()
+        pick([ob])
+        bpy.ops.surfcore.export_wire('EXEC_DEFAULT', filepath=out, scope="SELECTED")
+        clean()
+
+        def path_of():
+            o = bpy.data.objects.get("SMOKE_wire_tree")
+            names, c0 = [], o.users_collection[0] if o is not None else None
+            while c0 is not None:
+                names.insert(0, c0.name)
+                c0 = next((q for q in bpy.data.collections if c0.name in q.children), None)
+            return names
+        bpy.ops.surfcore.import_wire('EXEC_DEFAULT', filepath=out)
+        got, n_c = path_of(), len(bpy.data.collections)
+        bpy.ops.surfcore.import_wire('EXEC_DEFAULT', filepath=out)
+        check("Alias wire: collections in collections come back as layer folders and layer; a second import adds no collections",
+              got == ["SMOKE_car", "SMOKE_body", "SMOKE_roof"] and len(bpy.data.collections) == n_c, (got, n_c, len(bpy.data.collections)))
     finally:
         clean()
         shutil.rmtree(tmp, ignore_errors=True)

@@ -14,7 +14,8 @@
 // Text format (one record per line, strings with %XX for everything but letters, digits and _.-):
 //   SCW 1
 //   UNIT mm
-//   LAYER id parent folder visible symmetric ox oy oz nx ny nz hascolour r g b name
+//   LAYER id parent folder visible symmetric ox oy oz nx ny nz hascolour r g b name state   (parents first, in the order of
+//        Alias' layer bar; state 0 pickable, 1 reference, 2 inactive)
 //   SHADER id r g b name                                        (0 to 1)
 //   GROUP id parent visible layer name
 //   SURF id group layer visible opposite shader shell name      then  D du dv nu nv / KU / KV / CV x y z w ... (u runs
@@ -327,14 +328,42 @@ struct Reader {
         l->symmetricNormal(n[0], n[1], n[2]);
         unsigned char r = 0, g = 0, b = 0, a = 0;
         bool own = l->customColor(r, g, b, a) == sSuccess;
-        line("LAYER %d %d %d %d %d %.17g %.17g %.17g %.17g %.17g %.17g %d %d %d %d %s", l->number(),
+        AlLayer::AlLayerPickType pick = AlLayer::kLayerPickable;
+        l->pickability(pick);
+        line("LAYER %d %d %d %d %d %.17g %.17g %.17g %.17g %.17g %.17g %d %d %d %d %s %d", l->number(),
              up ? up->number() : -1, l->isFolder() ? 1 : 0, l->invisible() ? 0 : 1, l->isSymmetric() ? 1 : 0,
              o[0] * CM_TO_MM, o[1] * CM_TO_MM, o[2] * CM_TO_MM, n[0], n[1], n[2], own ? 1 : 0, r, g, b,
-             enc(l->name()).c_str());
+             enc(l->name()).c_str(), pick == AlLayer::kLayerReference ? 1 : pick == AlLayer::kLayerInactive ? 2 : 0);
+    }
+
+    // A layer or folder, what lies in it, then its neighbours to the right: the only way to empty folders.
+    void layerTree(AlLayer* l, int depth)
+    {
+        std::set<int> met;                             // (never round in circles)
+        while (l && met.insert(l->number()).second) {
+            oneLayer(l);
+            if (l->isFolder() && depth < 200)
+                layerTree(l->childLayer(), depth + 1);
+            AlLayer* nx = l->nextLayer();
+            delete l;
+            l = nx;
+        }
+        delete l;
     }
 
     void allLayers()
     {
+        AlLayer* t = AlUniverse::firstLayer();
+        for (int i = 0; t && i < 100000; ++i) {        // up and to the left as far as it goes
+            AlLayer* b = t->parentLayer();
+            if (!b)
+                b = t->prevLayer();
+            if (!b)
+                break;
+            delete t;
+            t = b;
+        }
+        layerTree(t, 0);
         AlLayer* l = AlUniverse::firstLayer();
         while (l) {
             oneLayer(l);
@@ -987,6 +1016,8 @@ struct Writer {
                     y->setCustomColor((unsigned char)I(h, 12), (unsigned char)I(h, 13), (unsigned char)I(h, 14), 255);
                 if (!I(h, 3))
                     y->setInvisible(TRUE);
+                if (h.a.size() > 16 && I(h, 16) && !folder)
+                    y->setPickability(I(h, 16) == 1 ? AlLayer::kLayerReference : AlLayer::kLayerInactive);
                 delete y;
             } else if (h.tag == "SHADER" && ints(h, 5)) {
                 shaderFor(-1);

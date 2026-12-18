@@ -8,6 +8,10 @@ What changed in each version is in ../docs/alias-tool-catalogue.md.
 
 | Version | Package | SHA-256 |
 |---|---|---|
+| 0.440.0 | [surfcore_exchange-0.440.0-macos-arm64.zip](surfcore_exchange-0.440.0-macos-arm64.zip) | `f052de70ee4cc413d45a97863b1ae8971c11c3f61cef5a9d3b0b292c017251d8` |
+| 0.440.0 | [surfcore_exchange-0.440.0-windows-x64.zip](surfcore_exchange-0.440.0-windows-x64.zip) | `3794f3a2057929720fadca492694d3aa105148a7d1ab4fd2dc6867b7e04bffab` |
+| 0.440.0 | [surfcore_surfacing-0.440.0-macos-arm64.zip](surfcore_surfacing-0.440.0-macos-arm64.zip) | `6a199c8ab104fc1756e3c23612684eb200d01cfe515b800ceb2bae1efa75232a` |
+| 0.440.0 | [surfcore_surfacing-0.440.0-windows-x64.zip](surfcore_surfacing-0.440.0-windows-x64.zip) | `c8afd5084bf82f97cb0e43e8881fdf28694f2d993fd9d2e3f2a447b449b3f53f` |
 | 0.439.0 | [surfcore_exchange-0.439.0-macos-arm64.zip](surfcore_exchange-0.439.0-macos-arm64.zip) | `88ab490ccbc4026b680221b3f39846153f99d4c0540a915101dc7477cb84453a` |
 | 0.439.0 | [surfcore_exchange-0.439.0-windows-x64.zip](surfcore_exchange-0.439.0-windows-x64.zip) | `905dab042a5c9ad0a903b820db1adf1af11b618e56a1902f978167ce9e337f73` |
 | 0.439.0 | [surfcore_surfacing-0.439.0-macos-arm64.zip](surfcore_surfacing-0.439.0-macos-arm64.zip) | `5c126218548e57fa62f04dd410af97bb6ff78a398c7ae8d7cf6a1a3b38e815dd` |

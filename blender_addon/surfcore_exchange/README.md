@@ -14,6 +14,8 @@ Import and export of NURBS files for Blender 5.2, without the modelling tools of
   along. After edits of single points the surface is still written as it was imported.
 - Layers, groups, names, colours and hidden objects come along in both directions. Blender's own NURBS, Bezier and poly
   curves and NURBS surfaces are exported too.
+- Alias files keep the whole layer structure: layer folders, subfolders and layers are collections in collections, both ways,
+  in the same order. With Objects: All, empty layers and folders are exported too. IGES knows layers only, no folders.
 - Alias files are read and written by the installed Alias and need its licence. Files saved by the Alias Learning Edition
   cannot be imported: Autodesk's interface refuses them.
 - Surfcore Surfacing contains all of this. Use one of the two: with both enabled it turns the imported objects into its

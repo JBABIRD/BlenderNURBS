@@ -33,9 +33,9 @@
 <g><title>Parity with the IGES add-on: Built and checked, v0.95.0</title><rect x='972' y='82' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='982' y='99' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Parity with the IGES add-on</text>
 <text x='982' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.95.0</text></g>
-<g><title>Direct .wire import and export: Prototype, smoke-tested, v0.436.0</title><rect x='12' y='130' width='232' height='40' rx='6' fill='#91cf60'/>
+<g><title>Direct .wire import and export: Prototype, smoke-tested, v0.440.0</title><rect x='12' y='130' width='232' height='40' rx='6' fill='#91cf60'/>
 <text x='22' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Direct .wire import and ex…</text>
-<text x='22' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.436.0</text></g>
+<text x='22' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.440.0</text></g>
 <g><title>Surfcore Exchange: Built and checked, v0.437.0</title><rect x='252' y='130' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='262' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Surfcore Exchange</text>
 <text x='262' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.437.0</text></g>

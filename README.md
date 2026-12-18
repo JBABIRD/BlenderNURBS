@@ -5,7 +5,7 @@ names, option defaults, picking and mouse behaviour, so that Class-A style model
 like in Alias. Alias is used only as a reference (results compared side by side); no Alias code or
 files are part of this project.
 
-Status: v0.439.0, Windows x64 and macOS (Apple silicon, built on Windows; a user reports that it works on a Mac). Many tools are compared with Alias 2027.1 result by result (CVs,
+Status: v0.440.0, Windows x64 and macOS (Apple silicon, built on Windows; a user reports that it works on a Mac). Many tools are compared with Alias 2027.1 result by result (CVs,
 knots, degrees and spans read from both programs; the reference values are in `alias_check/`).
 
 - **Curves:** CV / EP, keypoint curves (lines, arcs, circles, rectangles ...), sketch, text, curve
@@ -24,7 +24,8 @@ knots, degrees and spans read from both programs; the reference values are in `a
 - **Mesh palette:** NURBS to mesh, cut, merge, project, collar, patch, bridge, edge
   reconstruction, positioning, cloud to mesh.
 - **Exchange:** IGES / STEP import; IGES export with levels, groups, colours and shells as B-rep. Alias `.wire`
-  import and export on Windows through an installed Alias (2027.1 or newer) and its licence; files saved by the
+  import and export on Windows through an installed Alias (2027.1 or newer) and its licence, with
+  layer folders, subfolders and layers as collections in collections; files saved by the
   Learning Edition cannot be imported (Autodesk's interface refuses them). Only need the file formats? **Surfcore Exchange**
   (`surfcore_exchange-*.zip`) imports and exports them without the tools: [its README](blender_addon/surfcore_exchange/README.md).
 - **Working like Alias:** the palette, marking menus, picking while a tool waits, mouse transforms,
