@@ -247,11 +247,14 @@ def displays_made_here():
     finally:
         if outer is None:
             _made_displays = None
-            for tpl in _old_templates:
-                try:
-                    bpy.data.meshes.remove(tpl)
-                except ReferenceError:
-                    pass
+            try:
+                bpy.data.batch_remove(_old_templates)       # (one by one each walks all objects: 4 s of a large import)
+            except (ReferenceError, TypeError):
+                for tpl in _old_templates:
+                    try:
+                        bpy.data.meshes.remove(tpl)
+                    except ReferenceError:
+                        pass
             for d in _prepared.values():             # of a surface whose display failed
                 try:
                     me = d.data
@@ -510,14 +513,15 @@ def refresh_display(ob, rebuild=True, shaded=True):
     return False
 
 
-def rebuild_display(ob, loops=None, material=None, full=None):
+def rebuild_display(ob, loops=None, material=None, full=None, made=None):
     """Re-tessellate the display child from the cage (`loops`: its trim loops when the caller has them;
     `material`: the colour material a new display is to carry, see display_material_at_creation; `full`: points along
-    straight directions too, see display_scale; by default only for a surface the Deviation Map measures)."""
+    straight directions too, see display_scale; by default only for a surface the Deviation Map measures; `made`: the
+    trimmed display made ahead with many others, see trimshow.trimmed_mesh_many)."""
     if full is None:
         full = devmap.measures(ob) or occlusion.KEY in ob
     if importing.TRIM_KEY in ob:
-        importing.rebuild_trimmed_display(ob, loops, material, full)
+        importing.rebuild_trimmed_display(ob, loops, material, full, made)
         _comb_cache.pop(ob.name, None)
         return
     surf = surface_tuple(ob)
@@ -1059,12 +1063,8 @@ def create_cage(name, surf_world, collections, ob=None):
     """New surface cage object (identity transform) from a world-space surface tuple (`ob`: made beforehand, see
     prepare_objects)."""
     du, dv, ku, kv, nu, nv, pts, weights = surf_world
-    me = bpy.data.meshes.new(name) if ob is None else ob.data
-    edges = [(i * nv + j, i * nv + j + 1) for i in range(nu) for j in range(nv - 1)] + \
-            [(i * nv + j, (i + 1) * nv + j) for i in range(nu - 1) for j in range(nv)]
-    me.from_pydata([tuple(p) for p in pts], edges, [])
     if ob is None:
-        ob = bpy.data.objects.new(name, me)
+        ob = bpy.data.objects.new(name, bpy.data.meshes.new(name))
     for coll in collections:
         coll.objects.link(ob)
     sdef = {"du": du, "dv": dv, "ku": list(ku), "kv": list(kv), "nu": nu, "nv": nv}
@@ -1072,8 +1072,8 @@ def create_cage(name, surf_world, collections, ob=None):
         sdef["w"] = list(weights)               # rational surface (exact fillets, cylinders ...)
     ob[SURF_KEY] = json.dumps(sdef)
     ob[CV_KEY] = [c for p in pts for c in p]
+    ob[CONTROLS_KEY] = False         # Alias default: surface CVs and hulls are off (the cage mesh stays empty, see set_controls)
     ob.show_in_front = True
-    set_controls(ob, False)          # Alias default: surface CVs and hulls are off
     if len(_no_display_yet) > 200000:           # cages never displayed (temporary ones): do not keep them forever
         _no_display_yet.clear()
         _no_display_ptr.clear()

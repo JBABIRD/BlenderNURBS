@@ -1,6 +1,6 @@
 # Surfcore tool status
 
-Every tool of the Alias-style palette and the foundations, 277 in all, as of **v0.440.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
+Every tool of the Alias-style palette and the foundations, 277 in all, as of **v0.441.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
 
 ![status of all tools](status/summary.svg)
 
@@ -39,7 +39,7 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟢 | STEP import | 0.431.0 |  | STEP import (v0.14.0): B-spline, plane, cylinder and cone faces with edge loops. v0.400.0 (2026-12-15): spheres and tori too (exact rational patches shared with IGES' B-rep faces, crate::analytic), and faces going round a full turn (sphere caps, cylinder bands between two ... |
 | 🟢 | Trimmed IGES export | 0.377.0 | [LOCATORS_2027.md](../alias_check/LOCATORS_2027.md) | Trimmed surfaces in our own IGES export (v0.19.2): IGES 144 with parameter-space trim curves; Alias 2027 reads them trimmed (alias_check/roundtrip). v0.377.0 (2026-12-15, alias_check/LOCATORS_2027.md): Alias builds the trim from the 3D trim curve, which went only through the ... |
 | 🟢 | Units | 0.18.7 |  | Units (v0.18.6): files are in mm like Alias. Export writes mm using the scene's Unit Scale (1 Blender unit = 1000 x Unit Scale mm: 1000 mm in a default scene, 1 mm with Unit Scale 0.001). Import converts the file's unit (IGES flags 1-11 and named units, STEP SI prefixes, ... |
-| 🟩 | Speed on large models | 0.434.0 |  | Speed on large models: 14 faces take 0.2 s. v0.309.0 (2026-12-13, user request, measured on the user's example IGES files in a background Blender 5.2): reading a 91 MB B-rep file (18299 faces) 230 s -> 21 s (the trim-curve projection onto the surfaces: Newton steps now start ... |
+| 🟩 | Speed on large models | 0.441.0 |  | Speed on large models: 14 faces take 0.2 s. v0.441.0 (2026-12-18, measured in a background Blender 5.2, one run each): the STEP reader reads the data section in stretches on all cores and keeps points without a name as three numbers (10.6 of the 11.5 million records of the 1 ... |
 | 🟢 | Degree under the mouse |  |  | Degree under the mouse: keys 1–9. |
 | 🟢 | Security | 0.89.0 |  | Security (v0.89.0): malformed STEP/IGES files give an error instead of crashing Blender (depth limits for entity references and nesting, counts checked before allocating, no panics on short records or non-ASCII bytes, panics caught in the bridge); the native module is loaded ... |
 | 🟩 | Floating Tool Options | 0.122.0 |  | The options of the last Surfcore tool float in a compact window of their own; changing one re-runs the tool; Trim Control shows there while Trim Surface runs. UI-tested on Surface Offset, Align, Rebuild Surface and Trim Surface. |

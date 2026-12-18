@@ -34,6 +34,7 @@ pub mod iges_read;
 pub mod meshops;
 pub mod occlusion;
 pub mod ops;
+mod cdt;
 mod par;
 pub mod step_read;
 pub mod surface;

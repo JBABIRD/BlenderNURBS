@@ -423,6 +423,23 @@ def collect_items(objects, scene, structure, entries_of, colour_of, collections_
     return items, skipped, LevelNames(levels)
 
 
+def every_object(context):
+    """All objects of the view layer, each where it belongs: Blender leaves out of its evaluation what is switched off with
+    the monitor icon (a collection's or an object's), so that after opening a file such objects lie at the origin, and they
+    do not follow a group that was moved. They are switched on for one update."""
+    off = [c for c in bpy.data.collections if c.hide_viewport] + [o for o in context.view_layer.objects
+                                                                    if o.hide_viewport and "sc_symm_of" not in o]
+    if off:
+        for x in off:
+            x.hide_viewport = False
+        try:
+            context.view_layer.update()
+        finally:
+            for x in off:
+                x.hide_viewport = True
+    return list(context.view_layer.objects)
+
+
 def groups_of(objects):
     seen = []
     for ob in objects:
@@ -518,7 +535,7 @@ class ExportIGES:
         elif self.scope == "VISIBLE":
             objects = [o for o in context.view_layer.objects if o.visible_get()]
         else:
-            objects = list(context.view_layer.objects)
+            objects = every_object(context)
         # a picked displayed surface stands for its surface
         objects = list(dict.fromkeys(o.parent if o.get("sc_display") and o.parent is not None else o for o in objects))
         items, skipped, level_names = self._collect(objects, context.scene)

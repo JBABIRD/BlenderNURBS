@@ -95,6 +95,53 @@ impl<'a> Parser<'a> {
         }
         String::from_utf8_lossy(&self.s[st..self.i]).to_uppercase()
     }
+    /// `CARTESIAN_POINT('', (x, y, z));` without a name, read whole; None (and nothing read) for anything else.
+    fn plain_point(&mut self) -> Option<[f64; 3]> {
+        let st = self.i;
+        let q = self.point_values();
+        if q.is_none() {
+            self.i = st;
+        }
+        q
+    }
+    fn point_values(&mut self) -> Option<[f64; 3]> {
+        const NAME: &[u8] = b"CARTESIAN_POINT";
+        self.ws();
+        if !self.s[self.i..].starts_with(NAME) {
+            return None;
+        }
+        self.i += NAME.len();
+        for c in *b"(''," {
+            if self.peek() != c {
+                return None;
+            }
+            self.i += 1;
+        }
+        if self.peek() != b'(' {
+            return None;
+        }
+        self.i += 1;
+        let mut q = [0.0; 3];
+        for k in 0..3 {
+            let c = self.peek();
+            if !(c == b'-' || c == b'+' || c.is_ascii_digit()) {
+                return None;
+            }
+            q[k] = self.value().num();
+            match self.peek() {
+                b',' if k < 2 => self.i += 1,
+                b')' => break,
+                _ => return None,
+            }
+        }
+        for c in *b"));" {
+            if self.peek() != c {
+                return None;
+            }
+            self.i += 1;
+        }
+        Some(q)
+    }
     fn args(&mut self) -> Vec<Val> {
         // expects '('
         let mut out = Vec::new();
@@ -197,9 +244,44 @@ impl<'a> Parser<'a> {
     }
 }
 
-fn parse(text: &str) -> Result<HashMap<usize, Record>, Error> {
+/// The points of a file without a name (nearly all of a large file's records): sorted by number, three numbers each.
+#[derive(Default)]
+struct Points(Vec<(usize, [f64; 3])>);
+
+impl Points {
+    fn get(&self, id: usize) -> Option<Vec3> {
+        let k = self.0.binary_search_by_key(&id, |p| p.0).ok()?;
+        Some(Vec3::from_array(self.0[k].1))
+    }
+}
+
+/// A file's records by their number, its plain points apart.
+#[derive(Default)]
+struct Data {
+    rec: HashMap<usize, Record>,
+    points: Points,
+}
+
+/// What one stretch of the data section holds.
+#[derive(Default)]
+struct Part {
+    rec: Vec<(usize, Record)>,
+    points: Vec<(usize, [f64; 3])>,
+    /// END-ISO was met: what comes after it does not count
+    ended: bool,
+    too_deep: bool,
+}
+
+/// Bytes of the data section that one thread reads at a time.
+const STRETCH: usize = 4 << 20;
+
+fn parse(text: &str) -> Result<Data, Error> {
+    parse_by(text, STRETCH)
+}
+
+fn parse_by(text: &str, stretch: usize) -> Result<Data, Error> {
     // strip comments (not inside strings)
-    let mut clean = String::with_capacity(text.len());
+    let mut clean = String::new();
     let mut rest = text;
     while let Some(k) = rest.find("/*") {
         // an odd number of quotes since the last cut: the sign is part of a string
@@ -215,20 +297,77 @@ fn parse(text: &str) -> Result<HashMap<usize, Record>, Error> {
             None => "",
         };
     }
-    clean.push_str(rest);
     // (AP242 files may hold several data sections, each `DATA;` or `DATA(...);`)
-    let data = match clean.find("DATA;").into_iter().chain(clean.find("DATA(")).min() {
-        Some(k) => &clean[k + 4..],
-        None => &clean[..],
+    let start = |t: &str| {
+        let k = t.find("DATA;");
+        t[..k.unwrap_or(t.len())].find("DATA(").or(k)
     };
-    let mut map = HashMap::new();
-    let b = data.as_bytes();
+    // comments only in the header, as usual: the data section is read where it is, else from a copy without them
+    let data = if start(&clean).is_none() && start(rest).is_some() {
+        rest
+    } else {
+        clean.push_str(rest);
+        &clean[..]
+    };
+    let data = &data.as_bytes()[start(data).map_or(0, |k| k + 4)..];
+    // each stretch begins after a `;` that is not part of a string (an even number of quotes before it)
+    let blocks: Vec<&[u8]> = data.chunks(stretch.max(1)).collect();
+    let quotes = crate::par::map(&blocks, 1, |b| b.iter().filter(|&&c| c == b'\'').count());
+    let (mut cuts, mut odd) = (vec![0], false);
+    for (k, n) in quotes.iter().enumerate() {
+        if k > 0 {
+            let mut inside = odd;
+            let from = k * stretch.max(1);
+            let end = data[from..].iter().position(|&c| {
+                inside ^= c == b'\'';
+                c == b';' && !inside
+            });
+            let Some(end) = end else { break };         // (a quote never closed: nothing more to cut)
+            if from + end + 1 > *cuts.last().unwrap() {
+                cuts.push(from + end + 1);
+            }
+        }
+        odd ^= n % 2 == 1;
+    }
+    if *cuts.last().unwrap() < data.len() || cuts.len() == 1 {
+        cuts.push(data.len());
+    }
+    let parts: Vec<&[u8]> = cuts.windows(2).map(|w| &data[w[0]..w[1]]).collect();
+    let mut out = Data::default();
+    for p in crate::par::map(&parts, 1, |b| parse_part(b)) {
+        if p.too_deep {
+            return Err(Error::Invalid("STEP data nested too deeply".into()));
+        }
+        out.rec.extend(p.rec);
+        out.points.0.extend(p.points);
+        if p.ended {
+            break;
+        }
+    }
+    // in the order of their numbers; of two with the same number the last one counts
+    let pts = &mut out.points.0;
+    pts.sort_by_key(|p| p.0);
+    pts.dedup_by(|later, kept| {
+        let same = later.0 == kept.0;
+        if same {
+            kept.1 = later.1;
+        }
+        same
+    });
+    pts.shrink_to_fit();
+    Ok(out)
+}
+
+/// The records of a stretch of the data section.
+fn parse_part(b: &[u8]) -> Part {
+    let mut out = Part::default();
     let mut p = Parser { s: b, i: 0, depth: 0, too_deep: false };
     loop {
         // find next '#'
         while p.i < b.len() && b[p.i] != b'#' {
-            if b[p.i..].starts_with(b"END-ISO") {
-                return Ok(map);
+            if b[p.i] == b'E' && b[p.i..].starts_with(b"END-ISO") {
+                out.ended = true;
+                return out;
             }
             p.i += 1;
         }
@@ -240,11 +379,15 @@ fn parse(text: &str) -> Result<HashMap<usize, Record>, Error> {
         while p.i < b.len() && b[p.i].is_ascii_digit() {
             p.i += 1;
         }
-        let id: usize = data[st..p.i].parse().unwrap_or(0);
+        let id: usize = std::str::from_utf8(&b[st..p.i]).unwrap_or("0").parse().unwrap_or(0);
         if p.peek() != b'=' {
             continue;
         }
         p.i += 1;
+        if let Some(q) = p.plain_point() {
+            out.points.push((id, q));
+            continue;
+        }
         let mut rec: Record = Vec::new();
         if p.peek() == b'(' {
             p.i += 1;
@@ -268,15 +411,18 @@ fn parse(text: &str) -> Result<HashMap<usize, Record>, Error> {
             p.i += 1;
         }
         if p.too_deep {
-            return Err(Error::Invalid("STEP data nested too deeply".into()));
+            out.too_deep = true;
+            return out;
         }
-        map.insert(id, rec);
+        out.rec.push((id, rec));
     }
-    Ok(map)
+    out
 }
 
 struct Model {
+    /// the records; plain points are in `points`, not here
     rec: HashMap<usize, Record>,
+    points: Points,
     /// the file's main units, and how far an edge's points may cut a corner (model units)
     units: more::Units,
     chord: f64,
@@ -300,6 +446,9 @@ impl Model {
     fn point_d(&self, id: usize, depth: usize) -> Vec3 {
         if depth > MAX_REF_DEPTH {
             return Vec3::ZERO;
+        }
+        if let Some(p) = self.points.get(id) {
+            return p;
         }
         match self.simple(id) {
             Some(("CARTESIAN_POINT", a)) => {
@@ -1258,11 +1407,21 @@ fn face_on(m: &Model, label: String, sid: usize, loops3: Vec<(bool, Vec<Vec3>)>,
 /// Read a STEP file: its faces (with their loops), free curves, points and surfaces, placed as its assembly says, with
 /// colours, layers and units.
 pub fn read_step(text: &str) -> Result<IgesModel, Error> {
-    let rec = parse(text)?;
-    if rec.is_empty() {
+    read_data(parse(text)?)
+}
+
+/// The same for a text that is not needed any more: its memory is free before the faces are made.
+pub fn read_step_owned(text: String) -> Result<IgesModel, Error> {
+    let data = parse(&text)?;
+    drop(text);
+    read_data(data)
+}
+
+fn read_data(Data { rec, points }: Data) -> Result<IgesModel, Error> {
+    if rec.is_empty() && points.0.is_empty() {
         return Err(Error::Invalid("no STEP data section".into()));
     }
-    let mut m = Model { rec, units: more::Units::DEFAULT, chord: 0.01 };
+    let mut m = Model { rec, points, units: more::Units::DEFAULT, chord: 0.01 };
     let mut warnings = Vec::new();
     let mut ids: Vec<usize> = m.rec.keys().copied().collect();
     ids.sort();
@@ -1435,4 +1594,50 @@ pub fn read_step(text: &str) -> Result<IgesModel, Error> {
     let mut m = IgesModel { faces, curves, points, unit_mm, warnings, groups, group_parents, level_names, shells };
     crate::iges_read::sanitize(&mut m);
     Ok(m)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{parse_by, read_step};
+
+    fn digest(text: &str, stretch: usize) -> String {
+        let d = parse_by(text, stretch).unwrap();
+        let mut r: Vec<_> = d.rec.iter().collect();
+        r.sort_by_key(|x| x.0);
+        format!("{r:?} {:?}", d.points.0)
+    }
+
+    /// Read in stretches on several threads a file gives the same records as in one go.
+    #[test]
+    fn stretches_change_nothing() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests");
+        let mut files = 0;
+        for f in std::fs::read_dir(dir).unwrap().flatten().filter(|f| f.path().extension().is_some_and(|e| e == "stp")) {
+            let text = std::fs::read_to_string(f.path()).unwrap();
+            let whole = digest(&text, usize::MAX);
+            for n in [1, 13, 200, 3000] {
+                assert!(digest(&text, n) == whole, "{:?} in stretches of {n}", f.path());
+            }
+            files += 1;
+        }
+        assert!(files >= 5);
+        // strings with semicolons, quotes and comment signs; a point with a name, of two numbers, given twice; the end sign
+        let t = "ISO-10303-21;/* a 'comment; */DATA;#1=CARTESIAN_POINT('',(1.,2.5E1,-3.));#2=CARTESIAN_POINT('a;''#9=b',(1.,2.,3.));\n\
+                 #3 = CARTESIAN_POINT ( '' , ( 4. , 5. ) ) ;#4=X('/* ; ',#1);#1=CARTESIAN_POINT('',(7.,8.,9.));#5=CARTESIAN_POINT($,(1.,2.,3.));\n\
+                 ENDSEC;END-ISO-10303-21;#6=CARTESIAN_POINT('',(1.,1.,1.));";
+        let whole = parse_by(t, usize::MAX).unwrap();
+        assert_eq!(whole.points.0, vec![(1, [7.0, 8.0, 9.0]), (3, [4.0, 5.0, 0.0])]);
+        let mut ids: Vec<usize> = whole.rec.keys().copied().collect();
+        ids.sort();
+        assert_eq!(ids, vec![2, 4, 5]);
+        for n in 1..80 {
+            assert_eq!(digest(t, n), digest(t, usize::MAX));
+        }
+        // a quote never closed
+        let open = "DATA;#1=X('a);#2=CARTESIAN_POINT('',(1.,2.,3.));#3=CARTESIAN_POINT('',(1.,2.,3.));";
+        for n in 1..40 {
+            assert_eq!(digest(open, n), digest(open, usize::MAX));
+        }
+        let _ = read_step(open);
+    }
 }

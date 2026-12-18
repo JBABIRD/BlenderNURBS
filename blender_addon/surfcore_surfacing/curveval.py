@@ -23,6 +23,7 @@ import gpu
 import numpy as np
 from gpu_extras.batch import batch_for_shader
 
+BATCH = 512                         # surfaces coloured at once
 UV_ATTR = "sc_uv"
 COLOR_ATTR = "sc_curvature"
 MAT_NAME = "Surfcore Curvature"
@@ -167,36 +168,76 @@ def _material():
 
 
 def colour_object(ob, scene):
-    """Colour the display of surface `ob` by its curvature."""
-    from . import display_child, mm_per_unit, sc
-    from .visual import shown_surface
-    from .cadio import show_material
+    """Colour the display of surface `ob` by its curvature or draft angle."""
+    colour_objects([ob], scene)
+
+
+def colour_objects(obs, scene):
+    """The same for many surfaces: the curvatures of BATCH at a time are computed together, on all cores."""
+    kind = None if active(scene) == "DRAFT" else scene.surfcore_curv_type
+    for a in range(0, len(obs), BATCH):
+        faces = [f for f in map(_samples, obs[a:a + BATCH]) if f is not None]
+        if not faces:
+            continue
+        if kind is None:
+            for disp, S, uv in faces:
+                try:
+                    _pts, nrm = sc_core().surface_eval(S, list(map(tuple, uv.tolist())))
+                except ValueError:
+                    continue
+                _paint(disp, draft_colors(draft_angles(nrm, tuple(scene.surfcore_draft_vector)), scene))
+            continue
+        try:
+            got = sc_core().surface_curvatures([(S, uv.tobytes()) for _d, S, uv in faces], kind)
+        except ValueError:                      # one bad surface: each by itself, so that only that one is left out
+            got = []
+            for _d, S, uv in faces:
+                try:
+                    got += sc_core().surface_curvatures([(S, uv.tobytes())], kind)
+                except ValueError:
+                    got.append(None)
+        faces, got = [f for f, b in zip(faces, got) if b is not None], [b for b in got if b is not None]
+        from . import mm_per_unit
+        mm = mm_per_unit(scene)                 # world units -> mm (curvature 1/length; Gaussian 1/length^2)
+        k = np.frombuffer(b"".join(got), dtype=np.float64)
+        rgb = ramp_colors(ramp_position(k / (mm * mm) if kind == "GAUSS" else k / mm, kind, scene.surfcore_curv_scale))
+        at = 0
+        for disp, _S, uv in faces:
+            _paint(disp, rgb[at:at + len(uv)])
+            at += len(uv)
+
+
+def sc_core():
+    from . import sc
+    return sc
+
+
+def _samples(ob):
+    """(display, surface by its visual normal, (u, v) of the display's points (n, 2)), or None without a display."""
+    from . import display_child
+    from .surfedit import domain
+    from .visual import opposite, shown_surface
     disp = display_child(ob)
     if disp is None or disp.type != 'MESH':
-        return
+        return None
     me = disp.data
     a = me.attributes.get(UV_ATTR)
     if a is None or len(me.vertices) == 0:
-        return
+        return None
     uv = np.empty(2 * len(me.vertices), dtype=np.float32)
     a.data.foreach_get("vector", uv)
-    S, uvs = shown_surface(ob, list(map(tuple, uv.reshape(-1, 2).tolist())))      # by the visual normal, as Alias
-    if active(scene) == "DRAFT":
-        try:
-            _pts, nrm = sc.surface_eval(S, uvs)
-        except ValueError:
-            return
-        rgb = draft_colors(draft_angles(nrm, tuple(scene.surfcore_draft_vector)), scene)
-    else:
-        kind = scene.surfcore_curv_type
-        try:
-            k = np.asarray(sc.surface_curvature(S, uvs, kind), dtype=np.float64)
-        except ValueError:
-            return
-        # world units -> mm (curvature 1/length; Gaussian 1/length^2)
-        mm = mm_per_unit(scene)
-        k = k / (mm * mm) if kind == "GAUSS" else k / mm
-        rgb = ramp_colors(ramp_position(k, kind, scene.surfcore_curv_scale))
+    uv = uv.reshape(-1, 2).astype(np.float64)
+    S = shown_surface(ob)[0]                    # by the visual normal, as Alias
+    if opposite(ob):                            # (U reversed: the parameters with it)
+        (u0, u1), _v = domain(S)
+        uv[:, 0] = u0 + u1 - uv[:, 0]
+    return disp, S, uv
+
+
+def _paint(disp, rgb):
+    """The colours (n, 3) of a display's points, and the material that shows them."""
+    from .cadio import show_material
+    me = disp.data
     rgba = np.concatenate([rgb, np.ones((len(rgb), 1))], axis=1).astype(np.float32)
     c = me.color_attributes.get(COLOR_ATTR)
     if c is not None and (c.domain != 'POINT' or c.data_type != 'FLOAT_COLOR'):
@@ -245,8 +286,7 @@ def apply(scene):
     from .shadetransp import set_transparency
     set_transparency(_material(), getattr(scene, "surfcore_eval_transp", 0.0))
     with objects_by_name():                         # (each surface's display: one name table)
-        for ob in _surfaces(scene):
-            colour_object(ob, scene)
+        colour_objects(_surfaces(scene), scene)
     _tag_redraw()
 
 

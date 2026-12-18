@@ -61,7 +61,7 @@ pub(super) fn decode(s: &str) -> String {
 impl Model {
     /// What an entity is: its type, for a complex one the B-spline curve / surface it holds, else its first part.
     pub(super) fn kind(&self, id: usize) -> &str {
-        let Some(r) = self.get(id) else { return "" };
+        let Some(r) = self.get(id) else { return if self.points.get(id).is_some() { "CARTESIAN_POINT" } else { "" } };
         if r.len() > 1 {
             for k in ["B_SPLINE_CURVE", "B_SPLINE_SURFACE"] {
                 if r.iter().any(|(n, _)| n == k) {

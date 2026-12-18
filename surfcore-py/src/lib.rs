@@ -117,9 +117,25 @@ fn tessellate(surface: SurfT, steps_u: usize, steps_v: usize) -> PyResult<(Vec<P
 /// "X", "Y", "Z". Signed: positive where the surface bends towards its normal (du x dv).
 #[pyfunction]
 fn surface_curvature(surface: SurfT, uvs: Vec<(f64, f64)>, kind: &str) -> PyResult<Vec<f64>> {
+    Ok(to_surface(surface)?.curvature_at(&uvs, curvature_kind(kind)?))
+}
+
+/// surface_curvature of many surfaces on all cores: faces = [(surface, (u, v) points as float64 bytes)]; float64 bytes each.
+#[pyfunction]
+fn surface_curvatures<'py>(py: Python<'py>, faces: Vec<(SurfT, Bound<'py, PyBytes>)>, kind: &str) -> PyResult<Vec<Bound<'py, PyBytes>>> {
+    let k = curvature_kind(kind)?;
+    let mut v = Vec::with_capacity(faces.len());
+    for (s, b) in faces {
+        let f = |b: &[u8]| f64::from_le_bytes(b.try_into().unwrap());
+        v.push((to_surface(s)?, b.as_bytes().chunks_exact(16).map(|c| (f(&c[..8]), f(&c[8..]))).collect()));
+    }
+    let out = py.detach(|| surfcore::surface::NurbsSurface::curvatures(&v, k));
+    Ok(out.iter().map(|x| raw_bytes(py, x)).collect())
+}
+
+fn curvature_kind(kind: &str) -> PyResult<surfcore::surface::CurvatureKind> {
     use surfcore::surface::CurvatureKind as K;
-    let s = to_surface(surface)?;
-    let k = match kind {
+    Ok(match kind {
         "PMAX" => K::PrincipalMax,
         "PMIN" => K::PrincipalMin,
         "GAUSS" => K::Gaussian,
@@ -130,10 +146,7 @@ fn surface_curvature(surface: SurfT, uvs: Vec<(f64, f64)>, kind: &str) -> PyResu
         "Y" => K::Axis(1),
         "Z" => K::Axis(2),
         _ => return Err(PyValueError::new_err("kind: PMAX, PMIN, GAUSS, MEAN, U, V, X, Y or Z")),
-    };
-    let (u0, u1) = s.domain_u();
-    let (v0, v1) = s.domain_v();
-    Ok(uvs.into_iter().map(|(u, v)| s.frame_in(u.clamp(u0, u1), v.clamp(v0, v1)).curvature(k)).collect())
+    })
 }
 
 /// Align `slave` to `master` across the given edges. Returns (new_slave, (b1, b2, b3), far_end_affected).
@@ -517,17 +530,18 @@ type Structured = (
     (Vec<Meta>, Vec<Meta>, Vec<(String, Vec<usize>)>, Vec<(i64, String)>, Vec<(String, Vec<usize>)>, Vec<i64>, Vec<(String, P3, Meta)>),
 );
 
-fn structured(path: &str, read: fn(&str) -> Result<surfcore::iges_read::IgesModel, surfcore::Error>) -> PyResult<Structured> {
+fn structured(path: &str, read: fn(String) -> Result<surfcore::iges_read::IgesModel, surfcore::Error>) -> PyResult<Structured> {
     let bytes = std::fs::read(path).map_err(|e| PyValueError::new_err(e.to_string()))?;
-    let text = String::from_utf8_lossy(&bytes);
-    let m = std::panic::catch_unwind(|| read(&text))
+    let text = String::from_utf8(bytes).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+    let m = std::panic::catch_unwind(move || read(text))
         .map_err(|_| PyValueError::new_err("the file is malformed (reader failed internally)"))?
         .map_err(err)?;
     let meta = |x: &surfcore::iges_read::EntityMeta| (x.de, x.level, x.hidden, x.color, x.color_name.clone());
-    let faces = m.faces.iter().map(|f| (f.label.clone(), from_surface(&f.surface), f.loops.clone(), f.natural, f.color)).collect();
-    let curves = m.curves.iter().map(|c| (c.label.clone(), from_curve(&c.curve))).collect();
     let fm = m.faces.iter().map(|f| meta(&f.meta)).collect();
     let cm = m.curves.iter().map(|c| meta(&c.meta)).collect();
+    // (moved, not copied: a large file's faces take gigabytes)
+    let faces = m.faces.into_iter().map(|f| (f.label, from_surface(&f.surface), f.loops, f.natural, f.color)).collect();
+    let curves = m.curves.iter().map(|c| (c.label.clone(), from_curve(&c.curve))).collect();
     let pts = m.points.iter().map(|p| (p.label.clone(), p.point.to_array(), meta(&p.meta))).collect();
     let gp: Vec<i64> = m.group_parents.iter().map(|p| p.map_or(-1, |i| i as i64)).collect();
     Ok((faces, curves, m.unit_mm, m.warnings, (fm, cm, m.groups, m.level_names, m.shells, gp, pts)))
@@ -540,14 +554,14 @@ fn structured(path: &str, read: fn(&str) -> Result<surfcore::iges_read::IgesMode
 /// (subfigure instances nest); points = [(label, (x, y, z), meta)].
 #[pyfunction]
 fn read_iges_structured(path: &str) -> PyResult<Structured> {
-    structured(path, surfcore::iges_read::read_iges)
+    structured(path, |t| surfcore::iges_read::read_iges(&t))
 }
 
 /// Read a STEP file with its structure: same result shape as read_iges_structured (assembly instances as groups,
 /// B-rep shells, layers as levels).
 #[pyfunction]
 fn read_step_structured(path: &str) -> PyResult<Structured> {
-    structured(path, surfcore::step_read::read_step)
+    structured(path, surfcore::step_read::read_step_owned)
 }
 
 /// Points and unit normals of a surface at the given (u, v).
@@ -602,6 +616,29 @@ fn raw_bytes<'py, T: Copy>(py: Python<'py>, v: &[T]) -> Bound<'py, pyo3::types::
     // SAFETY: T is f64 or u32 here (no padding, any bit pattern valid); the byte view lives only for the copy
     let b = unsafe { std::slice::from_raw_parts(v.as_ptr() as *const u8, std::mem::size_of_val(v)) };
     pyo3::types::PyBytes::new(py, b)
+}
+
+/// The displays of many trimmed faces at once, on all cores (an import): faces = [(surface, loops, steps)]; for each the buffers of
+/// trim_mesh_finish and the scale (display_scale) it was made with, or None for a face to be made with Blender's
+/// triangulation (its loops cross).
+#[pyfunction]
+#[allow(clippy::type_complexity)]
+fn trim_displays<'py>(
+    py: Python<'py>,
+    faces: Vec<(SurfT, Vec<Vec<[f64; 2]>>, usize)>,
+) -> PyResult<Vec<Option<(Bound<'py, PyBytes>, Bound<'py, PyBytes>, Bound<'py, PyBytes>, Bound<'py, PyBytes>, (f64, f64))>>> {
+    let mut v = Vec::with_capacity(faces.len());
+    for (s, l, steps) in faces {
+        v.push((to_surface(s)?, l.into_iter().map(|l| l.into_iter().map(|p| (p[0], p[1])).collect()).collect(), steps));
+    }
+    let out = py.detach(|| surfcore::trimmesh::displays(&v));
+    Ok(out.into_iter().map(|d| d.map(|d| {
+        let p: Vec<P3> = d.points.iter().map(|p| p.to_array()).collect();
+        let n: Vec<P3> = d.normals.iter().map(|p| p.to_array()).collect();
+        let t: Vec<[u32; 3]> = d.tris.iter().map(|t| t.map(|i| i as u32)).collect();
+        let uv: Vec<[f64; 2]> = d.uvs.iter().map(|q| [q.0, q.1]).collect();
+        (raw_bytes(py, &p), raw_bytes(py, &n), raw_bytes(py, &t), raw_bytes(py, &uv), d.scale)
+    })).collect())
 }
 
 /// Trimmed display, second half: from Blender's triangulation output (`vco` its points, `orig` the input points
@@ -1174,6 +1211,7 @@ fn surfcore_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(surface_fillet_width, m)?)?;
     m.add_function(wrap_pyfunction!(align_surface_face, m)?)?;
     m.add_function(wrap_pyfunction!(surface_curvature, m)?)?;
+    m.add_function(wrap_pyfunction!(surface_curvatures, m)?)?;
     m.add_function(wrap_pyfunction!(face_edge_continuity, m)?)?;
     m.add_function(wrap_pyfunction!(surface_fillet_bridge, m)?)?;
     m.add_function(wrap_pyfunction!(surface_fillet_sets, m)?)?;
@@ -1187,6 +1225,7 @@ fn surfcore_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(surface_eval, m)?)?;
     m.add_function(wrap_pyfunction!(trim_mesh_prepare, m)?)?;
     m.add_function(wrap_pyfunction!(loops_json, m)?)?;
+    m.add_function(wrap_pyfunction!(trim_displays, m)?)?;
     m.add_function(wrap_pyfunction!(trim_mesh_finish, m)?)?;
     m.add_function(wrap_pyfunction!(display_scale, m)?)?;
     m.add_function(wrap_pyfunction!(face_steps, m)?)?;

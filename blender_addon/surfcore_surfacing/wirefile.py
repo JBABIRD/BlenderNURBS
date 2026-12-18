@@ -14,7 +14,7 @@ import bpy
 import numpy as np
 from bpy.props import BoolProperty, EnumProperty, StringProperty
 
-from .cadshare import (_TAGS, DEFAULT_COLLECTIONS, FILE_KEY, FOLDER_NAME_KEY, LAYER_KEY, LEVEL_KEY, _color_tag, _level_of,
+from .cadshare import (_TAGS, every_object, DEFAULT_COLLECTIONS, FILE_KEY, FOLDER_NAME_KEY, LAYER_KEY, LEVEL_KEY, _color_tag, _level_of,
                        layer_name)
 
 FOLDER_KEY = "sc_folder"            # on collections: a layer folder (layers.py)
@@ -505,7 +505,7 @@ class ExportWire:
         elif self.scope == "VISIBLE":
             objects = [o for o in context.view_layer.objects if o.visible_get()]
         else:
-            objects = list(context.view_layer.objects)
+            objects = every_object(context)
         objects = list(dict.fromkeys(o.parent if o.get("sc_display") and o.parent is not None else o for o in objects))
         items, skipped, level_names = self._collect(objects, context.scene)
         meshes = [o for o in objects if is_plain_mesh(o)] if self.meshes else []

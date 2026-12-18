@@ -29,7 +29,8 @@ from bpy.props import BoolProperty, FloatProperty, StringProperty
 from .cadshare import (GROUP_KEY, LAYER_KEY, ImportOptions, _color_tag, _parent, layer_collection, new_group,  # noqa: F401 - used by others
                        warning_summary)
 from .trimshow import (DISPLAY_LOOP_POINTS, DISPLAY_LOOP_TOL, _core, _densify, _inside, _inside_many, _simplify, _thin,  # noqa: F401
-                       _trimmed_mesh_py, face_steps, fill_triangles, set_point_normals, trim_regions, trimmed_mesh, trimmed_mesh_arrays)
+                       _trimmed_mesh_py, face_steps, fill_triangles, set_point_normals, trim_regions, trimmed_mesh, trimmed_mesh_arrays,
+                       faces_with_displays)
 from .units import real_length_property
 from .tips import tip
 
@@ -49,17 +50,20 @@ def _with_display(ob):
     return [ob] if d is None else [ob, d]
 
 
-def rebuild_trimmed_display(ob, loops=None, material=None, full=False):
+def rebuild_trimmed_display(ob, loops=None, material=None, full=False, made=None):
     """Display mesh for a trimmed surface (called by rebuild_display). `loops`: the trim loops when the caller
-    has them (the import: no reading back of the JSON just stored); `material`: see rebuild_display."""
+    has them (the import: no reading back of the JSON just stored); `material`, `made`: see rebuild_display."""
     from . import DISPLAY_KEY, display_child, surface_tuple, collections_of, new_cage_collections
     from . import SPARSE_KEY, _prepared, display_scale, emptied_mesh, new_display_mesh, display_material_at_creation
     from mathutils import Matrix
-    if loops is None:
-        loops = json.loads(ob[TRIM_KEY])["loops"]
-    surf = surface_tuple(ob)
-    scale = display_scale(surf, full)
-    pts, nrm, tris, uvs = trimmed_mesh_arrays(surf, loops, face_steps(surf, loops, scale), scale)
+    if made is not None and not full:
+        pts, nrm, tris, uvs, scale = made
+    else:
+        if loops is None:
+            loops = json.loads(ob[TRIM_KEY])["loops"]
+        surf = surface_tuple(ob)
+        scale = display_scale(surf, full)
+        pts, nrm, tris, uvs = trimmed_mesh_arrays(surf, loops, face_steps(surf, loops, scale), scale)
     disp = display_child(ob)
     pre = _prepared.pop(ob.as_pointer(), None) if disp is None else None
     me = (pre.data if pre is not None else
@@ -235,15 +239,13 @@ class _ImportCAD(ImportOptions):
                 mat = cadio.color_material(col[0], col[1], mats) if col is not None and self.materials else None
                 items.append((label or f"{name} {k + 1}", mat))      # a mesh's materials later walks every object)
             objects = prepare_objects(items)
-            for k, (label, surf, loops, natural, color) in enumerate(faces):
-                if scale != 1.0:
-                    surf = (*surf[:6], [tuple(c * scale for c in p) for p in surf[6]], surf[7])
+            for k, (label, surf, loops, natural, color, shown) in enumerate(faces_with_displays(faces, scale)):
                 ob = create_cage(items[k][0], surf, [coll], objects[k])
                 if not natural:
                     ob[TRIM_KEY] = (sc.loops_json(loops) if hasattr(sc, "loops_json")      # json.dumps: seconds
                                     else json.dumps({"loops": loops}))
                 try:
-                    rebuild_display(ob, None if natural else loops, items[k][1])
+                    rebuild_display(ob, None if natural else loops, items[k][1], made=shown)
                 except Exception as e:      # one surface must not stop the import (it stays, without display)
                     ob[REPORT_KEY] = f"Display failed: {e}"
                     warnings.append(f"{label}: display failed ({e})")

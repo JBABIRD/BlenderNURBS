@@ -218,6 +218,41 @@ def trimmed_mesh_arrays(surf, loops, steps=32, scale=(1.0, 1.0)):
             np.frombuffer(t, dtype=np.uint32).astype(np.int32).reshape(-1, 3), np.frombuffer(uv, dtype=np.float64).reshape(-1, 2))
 
 
+BATCH = 512          # faces whose displays are made at once (an import): enough for all cores, little memory
+
+
+def trimmed_mesh_many(faces):
+    """The displays of many trimmed faces [(surf, loops, steps)], made on all cores: for each (points, normals, triangles, uvs,
+    scale) as trimmed_mesh_arrays gives them, or None for a face to be made by that one: its loops cross (Blender's
+    triangulation adds the crossing points), or the surface is no good. `steps` is raised as by face_steps."""
+    sc = _core()
+    if not hasattr(sc, "trim_displays") or not faces:
+        return [None] * len(faces)
+    try:
+        made = sc.trim_displays(faces)
+    except (ValueError, TypeError):             # one bad surface: each by itself, so that only that one fails
+        return [None] * len(faces)
+    return [None if d is None else
+            (np.frombuffer(d[0], dtype=np.float64).reshape(-1, 3), np.frombuffer(d[1], dtype=np.float64).reshape(-1, 3),
+             np.frombuffer(d[2], dtype=np.uint32).astype(np.int32).reshape(-1, 3), np.frombuffer(d[3], dtype=np.float64).reshape(-1, 2),
+             d[4]) for d in made]
+
+
+def faces_with_displays(faces, scale, steps=lambda surf: 32):
+    """The faces of a file (label, surface, loops, natural, colour) in the scene's units, each with the display of a trimmed
+    one made ahead (trimmed_mesh_many; None: to be made by itself), BATCH at a time."""
+    for a in range(0, len(faces), BATCH):
+        part = []
+        for label, surf, loops, natural, color in faces[a:a + BATCH]:
+            if scale != 1.0:
+                surf = (*surf[:6], [tuple(p) for p in (np.asarray(surf[6], dtype=np.float64) * scale).tolist()], surf[7])
+            part.append((label, surf, loops, natural, color))
+        cut = [k for k, f in enumerate(part) if not f[3]]
+        made = dict(zip(cut, trimmed_mesh_many([(part[k][1], part[k][2], steps(part[k][1])) for k in cut])))
+        for k, f in enumerate(part):
+            yield (*f, made.get(k))
+
+
 def trimmed_mesh(surf, loops, steps=32):
     """(verts, normals, triangles, uvs) of the surface cut to its trim loops, as lists."""
     P, N, T, UV = trimmed_mesh_arrays(surf, loops, steps)
@@ -233,7 +268,12 @@ def fill_triangles(me, P, T):
     me.loops.add(3 * nt)
     me.polygons.add(nt)
     me.polygons.foreach_set("loop_start", np.arange(0, 3 * nt, 3, dtype=np.int32))
-    me.polygons.foreach_set("vertices", np.ascontiguousarray(T, dtype=np.int32).reshape(-1))
+    corners = np.ascontiguousarray(T, dtype=np.int32).reshape(-1)
+    a = me.attributes.get(".corner_vert")           # (where Blender keeps them: half the time of the polygons' own setter)
+    if a is not None and a.data_type == 'INT' and len(a.data) == len(corners):
+        a.data.foreach_set("value", corners)
+    else:
+        me.polygons.foreach_set("vertices", corners)
     if nt:
         me.update(calc_edges=True)
 

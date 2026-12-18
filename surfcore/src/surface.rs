@@ -184,6 +184,17 @@ impl NurbsSurface {
         self.weights.as_ref().is_some_and(|w| w.iter().any(|&x| (x - 1.0).abs() > 1e-12))
     }
 
+    /// The curvature of many surfaces, each at its own (u, v) points, on all cores.
+    pub fn curvatures(faces: &[(NurbsSurface, Vec<(f64, f64)>)], kind: CurvatureKind) -> Vec<Vec<f64>> {
+        crate::par::map(faces, 8, |(s, uvs)| s.curvature_at(uvs, kind))
+    }
+
+    /// The curvature at (u, v) points (held inside the domain).
+    pub fn curvature_at(&self, uvs: &[(f64, f64)], kind: CurvatureKind) -> Vec<f64> {
+        let ((u0, u1), (v0, v1)) = (self.domain_u(), self.domain_v());
+        uvs.iter().map(|&(u, v)| self.frame_in(u.clamp(u0, u1), v.clamp(v0, v1)).curvature(kind)).collect()
+    }
+
     pub fn domain_u(&self) -> (f64, f64) {
         (self.knots_u[self.degree_u], self.knots_u[self.count_u])
     }

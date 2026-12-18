@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Display mesh of a trimmed surface, the parts around the constrained triangulation (which the Blender add-on
-//! leaves to Blender's `delaunay_2d_cdt`): the trim loops prepared for it (normalised to 0..1, thinned, densified)
+//! Display mesh of a trimmed surface: whole, for many faces at once (`displays`, an import), and the parts around the
+//! constrained triangulation, which for a single face the Blender add-on leaves to Blender's `delaunay_2d_cdt`: the trim loops prepared for it (normalised to 0..1, thinned, densified)
 //! with a lattice of inner points, and afterwards the triangles inside the trim, their vertices on the surface.
 //! A port of the add-on's Python `trimmed_mesh` (importing.py), whose numpy steps took most of an IGES import.
 
@@ -269,14 +269,51 @@ impl Inside {
     }
 }
 
+/// A finished display: points, unit normals, triangles, (u, v) of the points, and the scale it was made with.
+pub struct Display {
+    pub points: Vec<Vec3>,
+    pub normals: Vec<Vec3>,
+    pub tris: Vec<[usize; 3]>,
+    pub uvs: Vec<(f64, f64)>,
+    pub scale: (f64, f64),
+}
+
+/// The displays of many trimmed faces (surface, loops, steps), on all cores. None for a face whose loops cross themselves or each other (`cdt.rs`):
+/// the add-on makes that one with Blender's triangulation.
+#[allow(clippy::type_complexity)]
+pub fn displays(faces: &[(NurbsSurface, Vec<Vec<(f64, f64)>>, usize)]) -> Vec<Option<Display>> {
+    crate::par::map(faces, 4, |(s, loops, steps)| {
+        // (a face that breaks something is left to the other way, the rest are made)
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| display(s, loops, (*steps).max(1)))).ok().flatten()
+    })
+}
+
+fn display(s: &NurbsSurface, loops: &[Vec<(f64, f64)>], steps: usize) -> Option<Display> {
+    let (u, v) = straightness(s);
+    let scale = (if u { STRAIGHT } else { 1.0 }, if v { STRAIGHT } else { 1.0 });
+    let ((u0, u1), (v0, v1)) = (s.domain_u(), s.domain_v());
+    let domain = (u0, u1, v0, v1);
+    let steps = face_steps(s, domain, loops, steps, scale);
+    let nl = display_loops(domain, loops, steps, scale);
+    let inside = Inside::new(&nl);
+    let (verts, edges) = points_and_edges(&nl, &inside, steps, scale);
+    let tris = crate::cdt::triangulate(&verts, &edges)?;
+    let (points, normals, tris, uvs) = finish_in(s, domain, &inside, scale, &verts, &tris);
+    Some(Display { points, normals, tris, uvs, scale })
+}
+
 /// Points and edges for the constrained triangulation: the display loops (closing point dropped) and the
 /// lattice of inner points inside them (rows along u, every other one shifted half a step). With a scale other than
 /// (1, 1) (`STRAIGHT` in a straight direction) the points are in the scaled 0..1 and there is no lattice.
 pub fn prepare(domain: Domain, loops: &[Vec<(f64, f64)>], steps: usize, scale: (f64, f64)) -> (Vec<(f64, f64)>, Vec<(usize, usize)>) {
     let nl = display_loops(domain, loops, steps, scale);
+    points_and_edges(&nl, &Inside::new(&nl), steps, scale)
+}
+
+fn points_and_edges(nl: &[Vec<(f64, f64)>], inside: &Inside, steps: usize, scale: (f64, f64)) -> (Vec<(f64, f64)>, Vec<(usize, usize)>) {
     let mut verts = Vec::new();
     let mut edges = Vec::new();
-    for lp in &nl {
+    for lp in nl {
         let base = verts.len();
         let pts: &[(f64, f64)] = if lp.len() > 1 && lp[0] == lp[lp.len() - 1] { &lp[..lp.len() - 1] } else { lp };
         let n = pts.len();
@@ -286,7 +323,6 @@ pub fn prepare(domain: Domain, loops: &[Vec<(f64, f64)>], steps: usize, scale: (
     if scale != (1.0, 1.0) {
         return (verts, edges);
     }
-    let inside = Inside::new(&nl);
     let g: Vec<f64> = (0..=steps).map(|k| k as f64 / steps as f64).collect();
     let mid: Vec<f64> = (0..steps).map(|k| 0.5 * (g[k] + g[k + 1])).collect();
     for (j, &b) in g.iter().enumerate() {
@@ -313,8 +349,18 @@ pub fn finish(
     verts: &[(f64, f64)],
     tris: &[[usize; 3]],
 ) -> (Vec<Vec3>, Vec<Vec3>, Vec<[usize; 3]>, Vec<(f64, f64)>) {
-    let nl = display_loops(domain, loops, steps, scale);
-    let inside = Inside::new(&nl);
+    finish_in(s, domain, &Inside::new(&display_loops(domain, loops, steps, scale)), scale, verts, tris)
+}
+
+#[allow(clippy::type_complexity)]
+fn finish_in(
+    s: &NurbsSurface,
+    domain: Domain,
+    inside: &Inside,
+    scale: (f64, f64),
+    verts: &[(f64, f64)],
+    tris: &[[usize; 3]],
+) -> (Vec<Vec3>, Vec<Vec3>, Vec<[usize; 3]>, Vec<(f64, f64)>) {
     let least = 1e-14 * scale.0 * scale.1;
     let mut keep: Vec<[usize; 3]> = Vec::with_capacity(tris.len());
     for t in tris {

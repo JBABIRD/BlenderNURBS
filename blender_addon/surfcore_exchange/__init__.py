@@ -47,16 +47,20 @@ def _steps(surf, density):
     return out
 
 
-def surface_object(name, surf, loops, density, coll, material=None, flip=False):
-    """One mesh object that shows the surface (cut to its trim loops) and keeps its NURBS."""
+def surface_object(name, surf, loops, density, coll, material=None, flip=False, made=None):
+    """One mesh object that shows the surface (cut to its trim loops) and keeps its NURBS. `made`: its display made ahead
+    (trimshow.faces_with_displays)."""
     du, dv, ku, kv = surf[:4]
     dom = np.array([(ku[du], kv[dv]), (ku[len(ku) - du - 1], kv[len(kv) - dv - 1])], dtype=np.float64)
     scale = sc.display_scale(surf)
     nu, nv = _steps(surf, density)
     me = bpy.data.meshes.new(name)
     if loops:
-        steps = show.face_steps(surf, loops, scale, max(nu, nv))
-        P, N, T, uv = show.trimmed_mesh_arrays(surf, loops, steps, scale)
+        if made is not None:
+            P, N, T, uv, _scale = made
+        else:
+            steps = show.face_steps(surf, loops, scale, max(nu, nv))
+            P, N, T, uv = show.trimmed_mesh_arrays(surf, loops, steps, scale)
         show.fill_triangles(me, P, T[:, ::-1] if flip else T)
     else:
         nu, nv = (n if s == 1.0 else 1 for n, s in zip((nu, nv), scale))
@@ -242,15 +246,14 @@ class SURFCOREX_OT_import(cad.ImportOptions, bpy.types.Operator):
             made.append(ob)
 
         of_entity = {}
-        for k, (label, surf, loops, natural, own) in enumerate(faces):
+        for k, (label, surf, loops, natural, own, shown) in enumerate(show.faces_with_displays(
+                faces, scale, lambda s: max(_steps(s, self.density)))):
             m = fmeta[k] if k < len(fmeta) else None
             col = colour(m, own)
             mat = cad.color_material(col[0], col[1], mats) if col is not None and self.materials else None
-            if scale != 1.0:
-                surf = (*surf[:6], [tuple(c * scale for c in p) for p in surf[6]], surf[7])
             try:
                 ob = surface_object(label or f"{stem} {k + 1}", surf, None if natural else loops, self.density, home(m), mat,
-                                    f is not None and f["surfs"][k]["opposite"])
+                                    f is not None and f["surfs"][k]["opposite"], shown)
             except Exception as e:              # one surface must not stop the import
                 warnings.append(f"{label}: surface skipped ({e})")
                 continue
