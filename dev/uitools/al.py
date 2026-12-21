@@ -146,6 +146,18 @@ if __name__ == "__main__":
         done()
         sys.exit(0)
     guard()
+    if c in ("click", "dclick", "drag", "move", "wheel"):
+        # every point must lie on a window of the Alias process (2026-12-21: after Alias' window was restored to a smaller size, a
+        # click meant for its Go button fell on the user's Blender window behind it)
+        for x, y in zip(a[1::2][:2], a[2::2][:2]):
+            try:
+                pt = W.POINT(int(x), int(y))
+            except ValueError:
+                continue
+            h = u32.GetAncestor(u32.WindowFromPoint(pt), 2)
+            if not h or _exe(h) != "alias.exe":
+                print(f"ABORT: ({x}, {y}) is not on an Alias window")
+                sys.exit(3)
     if c == "click":
         ui.click(int(a[1]), int(a[2]), a[3] if len(a) > 3 else "l", a[4] if len(a) > 4 else "")
     elif c == "dclick":

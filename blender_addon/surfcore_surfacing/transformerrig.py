@@ -27,11 +27,19 @@ at least 8 each way of a surface; Alias' default and unit are not known), Maximu
 constraint here: 400; whether Alias counts per piece or in all is not known), Number of Samples and Status shown, Apply
 Trim-Shrink to Output (trimmed flexible surfaces cut to their trim's uv box before the rig changes them).
 
-Not built: the region of interest Alias estimates from the constraints (parts outside are clamped), Scale Tangent (the help
-says only "a value of zero gives tangent continuity"), Fitting Objective / Effort (the help: "optimizes fitting for hull
-shape / for accuracy", "the larger the number, the tighter the gap": no rule or values), Stress, the sample and clamp
-drawing, Show Pick Mask, meshes as targets, and the right-click menus (the rigid mode and continuity are
-options of Add Rigid Targets / Add Constraints).
+Built later (notes/l2_transformer_more.md; plain geometric rules, NOT compared with Alias): the region of interest (Alias:
+"the constraints delimit a region of interest (ROI). Parts of the targets that lie outside of the ROI are clamped"): control box
+setting Region of Interest, off by default so that results stay as before; on, each flexible target's CVs (a mesh's vertices)
+are the nodes of a graph (Greville points, grid neighbours; mesh edges), the region is what is reached from the nodes nearest
+the modifiers without crossing a constraint; CVs outside keep their exact place. Scale Tangent (Alias' Warp Control; "a value
+of zero gives tangent continuity"): the warp's slope at tangential constraints is Scale Tangent times the slope it has with
+positional continuity there (0, the default: none, as before). Meshes as flexible or rigid targets (their vertices moved by
+the warp; the rig keeps their coordinates for Revert / Remove). The right-click menus as plain menus (the Add tools' choices),
+in the control box and Blender's object context menu.
+
+Not built: Fitting Objective / Effort (the help: "optimizes fitting for hull shape / for accuracy", "the larger the number,
+the tighter the gap": no rule or values), Stress, the sample and clamp drawing, Show Pick Mask (the help does not say what
+it masks), clampers in the region of interest.
 """
 import json
 import sys
@@ -169,6 +177,201 @@ def _points_of(ob):
     return np.array([ob.matrix_world.translation], dtype=float)
 
 
+# --------------------------------------------------------------------------- meshes as targets
+
+def is_mesh_target(ob):
+    """A plain Blender mesh (Alias' flexible targets are "surfaces, curves, or meshes"): not a surface, curve, display, lattice
+    or construction object."""
+    return (ob is not None and ob.type == 'MESH' and not ob.get("sc_display") and len(ob.data.vertices) > 0
+            and not any(k in ob for k in ("sc_surface", "sc_curve", "sc_lattice", "sc_construction", KEY)))
+
+
+def _target_tuple(ob):
+    """What the rig keeps of a target: (kind, tuple) of a surface or curve; ("M", the vertices in the mesh's own space)."""
+    if is_mesh_target(ob):
+        from .meshcore import positions
+        return ["M", positions(ob.data).tolist()]
+    return _tuple(ob)
+
+
+def _world_of(name, kind, T):
+    """World points of a kept target: the CVs; a mesh's vertices through its object's matrix now."""
+    if kind == "M":
+        o = bpy.data.objects.get(name)
+        P = np.array(T, dtype=float).reshape(-1, 3)
+        if o is None:
+            return P
+        from .meshcore import world
+        return world(o, P)
+    return np.array(T[6] if kind == "S" else T[2], dtype=float)
+
+
+def _put(o, kind, T, P=None, keep=None):
+    """A target written: its kept shape (P None), or the world points P; keep: a mask of points that stay exactly as kept."""
+    from .latticerig import _write_tuple
+    if kind != "M":
+        T = _as(kind, T)
+        if P is not None and keep is not None and keep.any():
+            P = np.where(keep[:, None], np.array(T[6] if kind == "S" else T[2], dtype=float), P)
+        _write_tuple(o, kind, T, P)
+        return
+    from .meshcore import to_local
+    L = np.array(T, dtype=float).reshape(-1, 3)
+    if P is not None:
+        move = np.ones(len(L), bool) if keep is None else ~keep
+        if len(P) == len(L) and move.any():
+            L[move] = to_local(o, np.asarray(P, float)[move])
+    if len(o.data.vertices) == len(L):
+        o.data.vertices.foreach_set("co", L.astype(np.float32).ravel())
+        o.data.update()
+
+
+# --------------------------------------------------------------------------- region of interest
+
+def _segment_distance(A0, A1, B0, B1, chunk=200000):
+    """The least distance from each segment A0[i]-A1[i] to any segment B0[j]-B1[j] (clamped closest points, Ericson)."""
+    A0, A1, B0, B1 = (np.asarray(x, float).reshape(-1, 3) for x in (A0, A1, B0, B1))
+    out = np.full(len(A0), np.inf)
+    if not len(B0) or not len(A0):
+        return out
+    d2, step = B1 - B0, max(1, chunk // len(B0))
+    e = np.maximum(np.einsum("ij,ij->i", d2, d2), 1e-300)
+    for s0 in range(0, len(A0), step):
+        p1, d1 = A0[s0:s0 + step, None, :], (A1 - A0)[s0:s0 + step, None, :]
+        r = p1 - B0[None]
+        a = np.maximum(np.einsum("ijk,ijk->ij", d1, d1), 1e-300)
+        b, c, f = np.einsum("ijk,jk->ij", d1, d2), np.einsum("ijk,ijk->ij", d1, r), np.einsum("jk,ijk->ij", d2, r)
+        den = a * e - b * b
+        with np.errstate(invalid="ignore", divide="ignore"):
+            s = np.where(den > 1e-12 * a * e, np.clip((b * f - c * e) / den, 0, 1), 0.0)
+            t = (b * s + f) / e
+            s = np.where(t < 0, np.clip(-c / a, 0, 1), np.where(t > 1, np.clip((b - c) / a, 0, 1), s))
+        t = np.clip(t, 0, 1)
+        gap = p1 + d1 * s[..., None] - (B0[None] + d2[None] * t[..., None])
+        out[s0:s0 + step] = np.linalg.norm(gap, axis=2).min(axis=1)
+    return out
+
+
+def region(nodes, edges, paths, walls, seeds, tol):
+    """The region of interest on one target: nodes (n, 3), edges (m, 2) between them, paths (m, k, 3) the target between the
+    two nodes of each edge, walls (segments (A, B) of the constraints), seeds (node indices nearest the modifiers). Nodes within
+    tol of a constraint are on its wall: reached, but nothing is reached through them; an edge whose path comes within tol of a
+    constraint is crossed by it. The region: the nodes reached from the seeds. A boolean per node."""
+    n = len(nodes)
+    inside = np.zeros(n, bool)
+    if not len(walls[0]):
+        inside[:] = True
+        return inside
+    wall = _segment_distance(nodes, nodes, *walls) < tol
+    edges = np.asarray(edges, int).reshape(-1, 2)
+    open_ = ~(wall[edges[:, 0]] | wall[edges[:, 1]])
+    paths = np.asarray(paths, float)
+    if open_.any() and paths.shape[1] > 1:
+        P = paths[open_]
+        d = _segment_distance(P[:, :-1].reshape(-1, 3), P[:, 1:].reshape(-1, 3), *walls).reshape(len(P), -1).min(axis=1)
+        crossed = np.zeros(len(edges), bool)
+        crossed[np.flatnonzero(open_)[d < tol]] = True
+    else:
+        crossed = np.zeros(len(edges), bool)
+    nb = [[] for _ in range(n)]
+    for (a, b), x in zip(edges.tolist(), crossed.tolist()):
+        if not x:
+            nb[a].append(b)
+            nb[b].append(a)
+    todo = [int(s) for s in set(np.asarray(seeds, int).tolist())]
+    inside[todo] = True
+    while todo:
+        i = todo.pop()
+        if wall[i]:
+            continue
+        for j in nb[i]:
+            if not inside[j]:
+                inside[j] = True
+                todo.append(j)
+    return inside
+
+
+def _wall_segments(d, density, most):
+    """The constraints as segments: a curve's samples in a row, a surface's samples along both directions."""
+    A, B = [], []
+    for kind, T, _cont in d["constraints"].values():
+        P, fr = samples(kind, T, density=density)
+        P = _thin(P, most) if kind == "C" else P
+        if kind == "C":
+            A.append(P[:-1])
+            B.append(P[1:])
+            continue
+        nu = len({u for u, _v in fr})
+        G = P.reshape(nu, -1, 3)
+        A += [G[:-1].reshape(-1, 3), G[:, :-1].reshape(-1, 3)]
+        B += [G[1:].reshape(-1, 3), G[:, 1:].reshape(-1, 3)]
+    if not A:
+        return np.zeros((0, 3)), np.zeros((0, 3))
+    return np.vstack(A), np.vstack(B)
+
+
+def _modifier_points(d, density):
+    """Where the modifiers were: the free modifiers when added, the first shape of each predefined pair."""
+    out = [samples(kind, T, density=density)[0] for kind, T in d["free"].values()]
+    for a, _b in d["predefined"]:
+        oa = bpy.data.objects.get(a)
+        if oa is not None:
+            out.append(samples(*_tuple(oa), density=density)[0])
+    return np.vstack(out) if out else np.zeros((0, 3))
+
+
+def _graph(kind, T, ob=None, steps=4):
+    """(nodes, edges, paths) of a target for region(): a curve's or surface's Greville points (one per CV, in the CVs' order) with
+    the target between neighbours; a mesh's vertices (world) and edges."""
+    if kind == "M":
+        me = ob.data
+        E = np.empty(2 * len(me.edges), np.int32)
+        me.edges.foreach_get("vertices", E)
+        E = E.reshape(-1, 2).astype(int)
+        V = _world_of(ob.name, "M", T)
+        return V, E, np.stack([V[E[:, 0]], V[E[:, 1]]], axis=1)
+    from .conformrig import greville
+    sc = sys.modules[__package__].sc
+    f = np.linspace(0.0, 1.0, steps + 1)
+    if kind == "C":
+        g = greville(T[1], T[0])
+        nodes = np.array([sc.curve_eval(T, float(t), 0)[0] for t in g], dtype=float)
+        E = np.array([(i, i + 1) for i in range(len(g) - 1)], int).reshape(-1, 2)
+        paths = np.array([[sc.curve_eval(T, float(g[i] + s * (g[i + 1] - g[i])), 0)[0] for s in f] for i in range(len(g) - 1)], float)
+        return nodes, E, paths.reshape(-1, steps + 1, 3)
+    gu, gv = greville(T[2], T[0]), greville(T[3], T[1])
+    nu, nv = len(gu), len(gv)
+    nodes = np.array(sc.surface_eval(T, [(float(u), float(v)) for u in gu for v in gv])[0], dtype=float)
+    E, uv = [], []
+    for i in range(nu):
+        for j in range(nv):
+            if i + 1 < nu:
+                E.append((i * nv + j, (i + 1) * nv + j))
+                uv += [(float(gu[i] + s * (gu[i + 1] - gu[i])), float(gv[j])) for s in f]
+            if j + 1 < nv:
+                E.append((i * nv + j, i * nv + j + 1))
+                uv += [(float(gu[i]), float(gv[j] + s * (gv[j + 1] - gv[j]))) for s in f]
+    paths = np.array(sc.surface_eval(T, uv)[0], dtype=float).reshape(-1, steps + 1, 3) if uv else np.zeros((0, steps + 1, 3))
+    return nodes, np.array(E, int).reshape(-1, 2), paths
+
+
+def outside(d, kind, T, ob=None, density=None, most=None):
+    """Region of Interest: a mask of the target's CVs (a mesh's vertices) outside the region, which keep their place."""
+    density = float(setting("sampling_density", 1.0)) if density is None else density
+    most = int(setting("max_samples", MAX_SAMPLES)) if most is None else most
+    walls = _wall_segments(d, density, most)
+    nodes, E, paths = _graph(kind, T, ob)
+    if not len(walls[0]):
+        return np.zeros(len(nodes), bool)
+    M = _modifier_points(d, density)
+    if not len(M):
+        return np.zeros(len(nodes), bool)
+    seeds = [int(np.argmin(np.linalg.norm(nodes - p, axis=1))) for p in M]
+    every = np.vstack([nodes, M, walls[0], walls[1]])
+    tol = 1e-3 * float(np.linalg.norm(every.max(axis=0) - every.min(axis=0)) or 1.0)
+    return ~region(nodes, E, paths, walls, seeds, tol)
+
+
 # --------------------------------------------------------------------------- the warp
 
 def _dedupe(X, D, eps):
@@ -180,9 +383,10 @@ def _dedupe(X, D, eps):
     return X[keep], D[keep]
 
 
-def solve_warp(C, D, G, eps=1e-9):
+def solve_warp(C, D, G, eps=1e-9, J=None):
     """The smoothest displacement field (r^3 kernel, affine part) with value D at the points C and no change of slope at the
-    points G (Hermite conditions). Returns the field as a function of an (n, 3) array."""
+    points G (Hermite conditions; J: else these slopes, (m, 3, 3) with J[j, l] the change along axis l). Returns the field as a
+    function of an (n, 3) array."""
     C, D = _dedupe(np.asarray(C, float).reshape(-1, 3), np.asarray(D, float).reshape(-1, 3), eps)
     G = np.asarray(G, float).reshape(-1, 3)
     n, m = len(C), len(G)
@@ -210,6 +414,8 @@ def solve_warp(C, D, G, eps=1e-9):
     A[n + 3 * m:, :n + 3 * m] = P.T
     rhs = np.zeros((N, 3))
     rhs[:n] = D
+    if J is not None and m:
+        rhs[n:n + 3 * m] = np.asarray(J, float).reshape(3 * m, 3)
     sol = np.linalg.lstsq(A, rhs, rcond=1e-12)[0]
     a, b, aff = sol[:n], sol[n:n + 3 * m].reshape(m, 3, 3), sol[n + 3 * m:]
 
@@ -231,9 +437,9 @@ def box_corners(P):
     return np.array([mid + half * (2 * np.array(s) - 1) for s in np.ndindex(2, 2, 2)])
 
 
-def rig_field(d, density=None, most=None):
-    """The rig's displacement field now: (field, number of samples), or (None, 0) without modifiers. density, most: Sampling
-    Density and Maximum Number of Samples (None: the scene's settings)."""
+def rig_field(d, density=None, most=None, scale=None):
+    """The rig's displacement field now: (field, number of samples), or (None, 0) without modifiers. density, most, scale:
+    Sampling Density, Maximum Number of Samples and Scale Tangent (None: the scene's settings)."""
     density = float(setting("sampling_density", 1.0)) if density is None else density
     most = int(setting("max_samples", MAX_SAMPLES)) if most is None else most
     vals_c, vals_d, slopes, every = [], [], [], []
@@ -278,13 +484,23 @@ def rig_field(d, density=None, most=None):
         moved += 1
     if not moved:
         return None, 0
-    for kind, T in list(d["flexible"].values()) + [v[:2] for v in d["rigid"].values()]:
-        every.append(np.array(T[6] if kind == "S" else T[2], dtype=float))
+    for n, v in list(d["flexible"].items()) + list(d["rigid"].items()):
+        every.append(_world_of(n, v[0], v[1]))
     box = box_corners(np.vstack(every))
     C, D = np.vstack(vals_c + [box]), np.vstack(vals_d + [np.zeros((8, 3))])
     G = np.vstack(slopes + [box])
     size = float(np.linalg.norm(box.max(axis=0) - box.min(axis=0))) or 1.0
-    return solve_warp(C, D, G, eps=1e-7 * size), len(C) + len(G)
+    scale = float(setting("scale_tangent", 0.0)) if scale is None else scale
+    J = None
+    if scale and slopes:                 # Scale Tangent: the slopes at tangential constraints, scaled from the positional warp's
+        T_ = np.vstack(slopes)
+        free = solve_warp(C, D, box, eps=1e-7 * size)
+        h = 1e-6 * size
+        J = np.zeros((len(G), 3, 3))
+        for l_ in range(3):
+            e = np.eye(3)[l_] * h
+            J[:len(T_), l_] = scale * (free(T_ + e) - free(T_ - e)) / (2 * h)
+    return solve_warp(C, D, G, eps=1e-7 * size, J=J), len(C) + len(G)
 
 
 def rigid_motion(P, Q, mode):
@@ -320,22 +536,37 @@ def apply(rig):
         _stats[rig.name] = (0, f"Failed: {e}")
         raise
     _stats[rig.name] = (ns, "Done" if field is not None else "No modifiers")
-    flex = [(bpy.data.objects.get(n), (k, _as(k, T))) for n, (k, T) in d["flexible"].items()]
+    flex = [(bpy.data.objects.get(n), (k, T if k == "M" else _as(k, T))) for n, (k, T) in d["flexible"].items()]
     flex = [(o, b) for o, b in flex if o is not None]
+    meshes = [(o, T) for o, (k, T) in flex if k == "M"]
+    flex = [(o, b) for o, b in flex if b[0] != "M"]
+    roi = bool(setting("roi", False))
     if field is None:
         for o, (kind, T) in flex:
             _write_tuple(o, kind, T)
+        for o, T in meshes:
+            _put(o, "M", T)
     else:
         fn = lambda X: X + field(X)
         fit = (tuple(d["min_degree"]), tuple(d["min_spans"]))
-        move_from([o for o, _b in flex], fn, [b for _o, b in flex], fit)
+        if not roi:
+            move_from([o for o, _b in flex], fn, [b for _o, b in flex], fit)
+        else:                                     # Region of Interest: CVs outside the region keep their place
+            from .conformrig import mapped_curve, mapped_surface
+            from .rigs import refined
+            sc = sys.modules[__package__].sc
+            for o, (kind, T) in zip([o for o, _b in flex], refined([b for _o, b in flex], fit)):
+                C = mapped_surface(sc, T, fn) if kind == "S" else mapped_curve(sc, T, fn)
+                _put(o, kind, T, C, outside(d, kind, T))
+        for o, T in meshes:
+            V = _world_of(o.name, "M", T)
+            _put(o, "M", T, fn(V), outside(d, "M", T, o) if roi else None)
     for n, (kind, T, mode) in d["rigid"].items():
         o = bpy.data.objects.get(n)
         if o is None:
             continue
-        T = _as(kind, T)
-        P = np.array(T[6] if kind == "S" else T[2], dtype=float)
-        _write_tuple(o, kind, T, P if field is None else rigid_motion(P, P + field(P), mode))
+        P = _world_of(n, kind, T)
+        _put(o, kind, T, None if field is None else rigid_motion(P, P + field(P), mode))
     return ns
 
 
@@ -421,6 +652,11 @@ def _cv_targets(obs):
     return _targets(obs)
 
 
+def _any_targets(obs):
+    """Surfaces, curves and plain meshes (targets may be meshes, as Alias' help says)."""
+    return [o for o in obs if _cv_targets([o]) or is_mesh_target(o)]
+
+
 class _Tool:
     bl_options = {'REGISTER', 'UNDO'}
     go = False                                    # Go: evaluates also while Auto Update is off
@@ -450,8 +686,8 @@ class _Tool:
 
 
 class SURFCORE_OT_transformer_rig(_Tool, bpy.types.Operator):
-    """Transformer Rig (Alias: Object Edit): a rig on the picked surfaces and curves (flexible targets); add modifiers and
-    constraints, then move the modifiers: the targets follow"""
+    """Transformer Rig (Alias: Object Edit): a rig on the picked surfaces, curves and meshes (flexible targets); add modifiers
+    and constraints, then move the modifiers: the targets follow"""
     bl_idname = "surfcore.transformer_rig"
     bl_label = "Transformer Rig"
     min_degree_u: IntProperty(name="Minimum Degree U", default=3, min=1, max=9,
@@ -470,19 +706,20 @@ class SURFCORE_OT_transformer_rig(_Tool, bpy.types.Operator):
         draw_options(lay, context)
 
     def execute(self, context):
-        obs = _cv_targets(_picked(context))
+        obs = _any_targets(_picked(context))
         if not obs:
-            self.report({'INFO'}, "Transformer Rig: pick the surfaces and curves to change (flexible targets)")
+            self.report({'INFO'}, "Transformer Rig: pick the surfaces, curves or meshes to change (flexible targets)")
             return {'CANCELLED'}
         rig = bpy.data.objects.new("Transformer Rig", None)
         (context.collection or context.scene.collection).objects.link(rig)
-        from .rigs import bbox
-        lo, hi = bbox(obs)
+        d = {"flexible": {o.name: _target_tuple(o) for o in obs}}
+        P = np.vstack([_world_of(n, v[0], v[1]) for n, v in d["flexible"].items()])
+        lo, hi = P.min(axis=0), P.max(axis=0)
         rig.location = (lo + hi) / 2
         rig.empty_display_type = 'CUBE'
         rig.empty_display_size = float(max((hi - lo).max() / 2, 1e-3))
         rig.hide_render = True
-        d = {"flexible": {o.name: _tuple(o) for o in obs}, "rigid": {}, "free": {}, "predefined": [], "constraints": {},
+        d = {"flexible": d["flexible"], "rigid": {}, "free": {}, "predefined": [], "constraints": {},
              "clampers": {}, "min_degree": [self.min_degree_u, self.min_degree_v],
              "min_spans": [self.min_spans_u, self.min_spans_v]}
         _save(rig, d)
@@ -491,7 +728,7 @@ class SURFCORE_OT_transformer_rig(_Tool, bpy.types.Operator):
 
 
 class SURFCORE_OT_transformer_rig_flexible(_Tool, bpy.types.Operator):
-    """Add Flexible Targets (Alias): surfaces and curves whose shape the rig changes"""
+    """Add Flexible Targets (Alias): surfaces, curves or meshes whose shape the rig changes"""
     bl_idname = "surfcore.transformer_rig_flexible"
     bl_label = "Add Flexible Targets"
 
@@ -500,21 +737,21 @@ class SURFCORE_OT_transformer_rig_flexible(_Tool, bpy.types.Operator):
         if rig is None:
             return {'CANCELLED'}
         d = data(rig)
-        obs = [o for o in _cv_targets(_picked(context)) if o.name not in parts(d) or o.name in d["rigid"]]
+        obs = [o for o in _any_targets(_picked(context)) if o.name not in parts(d) or o.name in d["rigid"]]
         if not obs:
-            self.report({'INFO'}, "Add Flexible Targets: pick surfaces or curves not yet in the rig")
+            self.report({'INFO'}, "Add Flexible Targets: pick surfaces, curves or meshes not yet in the rig")
             return {'CANCELLED'}
         for o in obs:
             if o.name in d["rigid"]:                       # Alias' menu switches a target between rigid and flexible
                 kind, T, _mode = d["rigid"].pop(o.name)
                 d["flexible"][o.name] = [kind, T]
             else:
-                d["flexible"][o.name] = _tuple(o)
+                d["flexible"][o.name] = _target_tuple(o)
         return self._done(context, rig, d, f"{len(obs)} flexible target(s) added")
 
 
 class SURFCORE_OT_transformer_rig_rigid(_Tool, bpy.types.Operator):
-    """Add Rigid Targets (Alias): surfaces and curves that move with the modification but keep their shape"""
+    """Add Rigid Targets (Alias): surfaces, curves or meshes that move with the modification but keep their shape"""
     bl_idname = "surfcore.transformer_rig_rigid"
     bl_label = "Add Rigid Targets"
     mode: EnumProperty(name="Rigid", items=RIGID_MODES, default="RIGID",
@@ -525,9 +762,9 @@ class SURFCORE_OT_transformer_rig_rigid(_Tool, bpy.types.Operator):
         if rig is None:
             return {'CANCELLED'}
         d = data(rig)
-        obs = [o for o in _cv_targets(_picked(context)) if o.name not in parts(d) or o.name in d["flexible"] or o.name in d["rigid"]]
+        obs = [o for o in _any_targets(_picked(context)) if o.name not in parts(d) or o.name in d["flexible"] or o.name in d["rigid"]]
         if not obs:
-            self.report({'INFO'}, "Add Rigid Targets: pick surfaces or curves")
+            self.report({'INFO'}, "Add Rigid Targets: pick surfaces, curves or meshes")
             return {'CANCELLED'}
         for o in obs:
             if o.name in d["flexible"]:
@@ -535,7 +772,7 @@ class SURFCORE_OT_transformer_rig_rigid(_Tool, bpy.types.Operator):
             elif o.name in d["rigid"]:
                 kind, T = d["rigid"][o.name][:2]
             else:
-                kind, T = _tuple(o)
+                kind, T = _target_tuple(o)
             d["rigid"][o.name] = [kind, T, self.mode]
         return self._done(context, rig, d, f"{len(obs)} rigid target(s)")
 
@@ -631,7 +868,6 @@ class SURFCORE_OT_transformer_rig_remove(_Tool, bpy.types.Operator):
     bl_label = "Remove From Rig"
 
     def execute(self, context):
-        from .latticerig import _write_tuple
         rig = self._rig(context)
         if rig is None:
             return {'CANCELLED'}
@@ -645,7 +881,7 @@ class SURFCORE_OT_transformer_rig_remove(_Tool, bpy.types.Operator):
             o = bpy.data.objects.get(n)
             if base[0] is not None and o is not None:
                 if not _unshrink(d, n, o):
-                    _write_tuple(o, base[0], _as(base[0], base[1]))
+                    _put(o, base[0], base[1])
                 _show_again(context, [n])
             for key in ("free", "constraints", "clampers"):
                 d[key].pop(n, None)
@@ -698,7 +934,6 @@ class SURFCORE_OT_transformer_rig_revert(_Tool, bpy.types.Operator):
     description = classmethod(tip)
 
     def execute(self, context):
-        from .latticerig import _write_tuple
         rig = self._rig(context)
         if rig is None:
             return {'CANCELLED'}
@@ -707,7 +942,7 @@ class SURFCORE_OT_transformer_rig_revert(_Tool, bpy.types.Operator):
         for n, v in list(d["flexible"].items()) + list(d["rigid"].items()):
             o = bpy.data.objects.get(n)
             if o is not None and not _unshrink(d, n, o):
-                _write_tuple(o, v[0], _as(v[0], v[1]))
+                _put(o, v[0], v[1])
         self.report({'INFO'}, "Revert Transformer Rig: the original geometry is back")
         return {'FINISHED'}
 
@@ -737,7 +972,7 @@ class SURFCORE_OT_transformer_rig_commit(_Tool, bpy.types.Operator):
 
 SCENE_PROPS = ("surfcore_transformer_auto_update", "surfcore_transformer_show_original", "surfcore_transformer_show_all",
                "surfcore_transformer_sampling_density", "surfcore_transformer_max_samples", "surfcore_transformer_mesh_output",
-               "surfcore_transformer_trim_shrink")
+               "surfcore_transformer_trim_shrink", "surfcore_transformer_scale_tangent", "surfcore_transformer_roi")
 
 
 def draw_options(lay, context, title=False):
@@ -755,6 +990,54 @@ def draw_options(lay, context, title=False):
             lay.label(text=f"Status: {status}")
     if not auto_update(sc_):
         lay.operator("surfcore.transformer_rig_go")
+    _menus_for(lay, context.view_layer.objects.active)
+
+
+def _menus_for(lay, ob):
+    """Alias' right-click menus of a target or constraint, as plain menus."""
+    rig = rig_of(ob)
+    if rig is None or ob is rig:
+        return
+    d = data(rig)
+    if ob.name in d["flexible"] or ob.name in d["rigid"]:
+        lay.menu(SURFCORE_MT_transformer_target.bl_idname)
+    elif ob.name in d["constraints"]:
+        lay.menu(SURFCORE_MT_transformer_constraint.bl_idname)
+
+
+class SURFCORE_MT_transformer_target(bpy.types.Menu):
+    """Alias' right-click menu of a Transformer Rig target: rigid modes, flexible"""
+    bl_idname = "SURFCORE_MT_transformer_target"
+    bl_label = "Transformer Rig Target"
+
+    def draw(self, context):
+        lay = self.layout
+        lay.operator_context = 'EXEC_DEFAULT'
+        for mode, name, _desc in RIGID_MODES:
+            lay.operator(SURFCORE_OT_transformer_rig_rigid.bl_idname, text=name).mode = mode
+        lay.operator(SURFCORE_OT_transformer_rig_flexible.bl_idname, text="Flexible")
+        lay.operator(SURFCORE_OT_transformer_rig_remove.bl_idname)
+
+
+class SURFCORE_MT_transformer_constraint(bpy.types.Menu):
+    """Alias' right-click menu of a Transformer Rig constraint: its continuity"""
+    bl_idname = "SURFCORE_MT_transformer_constraint"
+    bl_label = "Transformer Rig Constraint"
+
+    def draw(self, context):
+        lay = self.layout
+        lay.operator_context = 'EXEC_DEFAULT'
+        for cont, name, _desc in CONTINUITY:
+            lay.operator(SURFCORE_OT_transformer_rig_constraint.bl_idname, text=name).continuity = cont
+        lay.operator(SURFCORE_OT_transformer_rig_remove.bl_idname)
+
+
+def _context_menu(self, context):
+    """Blender's object context menu (right click) on a part of a rig: Alias' menus."""
+    ob = context.view_layer.objects.active
+    if ob is not None and rig_of(ob) is not None and not is_rig(ob):
+        self.layout.separator()
+        _menus_for(self.layout, ob)
 
 
 def draw_control(layout, context):
@@ -835,8 +1118,23 @@ def original_lines(rig):
     if hit is None or hit[0] != raw:
         d = data(rig)
         whole = {n: ["S", v[0]] for n, v in d.get("shrunk", {}).items()}         # trim-shrunk: the whole surface as it was
-        hit = _lines[rig.name] = (raw, polylines([whole.get(n, v) for n, v in d["flexible"].items()] + [v[:2] for v in d["rigid"].values()]))
+        shapes = [whole.get(n, v) for n, v in d["flexible"].items()] + [v[:2] for v in d["rigid"].values()]
+        hit = _lines[rig.name] = (raw, polylines([v for v in shapes if v[0] != "M"]), _mesh_edges(d))
     return hit[1]
+
+
+def _mesh_edges(d):
+    """The mesh targets before the rig as pairs of points (one list of line ends)."""
+    out = []
+    for n, v in list(d["flexible"].items()) + list(d["rigid"].items()):
+        o = bpy.data.objects.get(n)
+        if v[0] == "M" and o is not None and o.type == 'MESH':
+            V = _world_of(n, "M", v[1])
+            E = np.empty(2 * len(o.data.edges), np.int32)
+            o.data.edges.foreach_get("vertices", E)
+            if len(V) == len(o.data.vertices):
+                out.append(V[E.astype(int)])
+    return np.vstack(out) if out else np.zeros((0, 3))
 
 
 _draw = {"handler": None}
@@ -864,6 +1162,9 @@ def _draw_view():
         for line in original_lines(ob):
             pos = [tuple(map(float, p)) for p in line]
             batch_for_shader(sh, 'LINES', {"pos": [q for a, b in zip(pos, pos[1:]) for q in (a, b)]}).draw(sh)
+        pairs = _lines[ob.name][2]
+        if len(pairs):
+            batch_for_shader(sh, 'LINES', {"pos": [tuple(map(float, p)) for p in pairs]}).draw(sh)
     gpu.state.blend_set('NONE')
 
 
@@ -912,12 +1213,21 @@ def _scene_props():
     S.surfcore_transformer_trim_shrink = BoolProperty(
         name="Apply Trim-Shrink to Output", default=False, update=_sampling_changed,
         description="Trimmed target surfaces are cut down to their trim's box before any shape change (Alias' default is not in the help)")
+    S.surfcore_transformer_scale_tangent = FloatProperty(
+        name="Scale Tangent", default=0.0, min=0.0, max=1.0, update=_sampling_changed,
+        description="Alias' Warp Control: zero gives tangent continuity at the tangential constraints; here the warp's slope there is "
+                    "this times the slope it has with positional continuity (1: as positional; Alias' rule is not known)")
+    S.surfcore_transformer_roi = BoolProperty(
+        name="Region of Interest", default=False, update=_sampling_changed,
+        description="Alias: the constraints delimit a region of interest, parts of the targets outside it are clamped (they will not "
+                    "move). Here: what is reached from the modifiers without crossing a constraint; off: the whole target follows")
 
 
 CLASSES = (SURFCORE_OT_transformer_rig, SURFCORE_OT_transformer_rig_flexible, SURFCORE_OT_transformer_rig_rigid,
            SURFCORE_OT_transformer_rig_free_modifier, SURFCORE_OT_transformer_rig_predefined_modifier,
            SURFCORE_OT_transformer_rig_constraint, SURFCORE_OT_transformer_rig_clamper, SURFCORE_OT_transformer_rig_remove,
-           SURFCORE_OT_transformer_rig_go, SURFCORE_OT_transformer_rig_revert, SURFCORE_OT_transformer_rig_commit)
+           SURFCORE_OT_transformer_rig_go, SURFCORE_OT_transformer_rig_revert, SURFCORE_OT_transformer_rig_commit,
+           SURFCORE_MT_transformer_target, SURFCORE_MT_transformer_constraint)
 
 
 def register():
@@ -925,6 +1235,7 @@ def register():
     for c in CLASSES:
         bpy.utils.register_class(prepare(c) if c.bl_idname in PICKS else c)
     _scene_props()
+    bpy.types.VIEW3D_MT_object_context_menu.append(_context_menu)
     if _draw["handler"] is None:
         _draw["handler"] = bpy.types.SpaceView3D.draw_handler_add(_draw_view, (), 'WINDOW', 'POST_VIEW')
 
@@ -936,6 +1247,7 @@ def unregister():
         except ValueError:
             pass
         _draw["handler"] = None
+    bpy.types.VIEW3D_MT_object_context_menu.remove(_context_menu)
     for c in reversed(CLASSES):
         bpy.utils.unregister_class(c)
     for p in SCENE_PROPS:

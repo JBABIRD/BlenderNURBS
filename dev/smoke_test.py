@@ -15073,6 +15073,206 @@ def t_transformer_rig_parts():
         _xfr_clean(before)
 
 
+def t_transformer_rig_roi():
+    """Transformer Rig Region of Interest and Scale Tangent (plain geometric rules, NOT compared with Alias): a 100 x 100 mm plate
+    (degree 3, 12 x 12 spans), a free modifier across it at y 50, x 40 .. 80, moved 10 mm up, tangential constraints along x 20
+    (inside the plate) and x 100. Region of Interest off: the plate left of x 20 moves too; on: its CVs there stay exactly on the
+    flat grid (z 0, x at 100 mm times their Greville abscissa), the surface's first span is exactly flat, the CVs right of x 20
+    are those of the run without it, the middle still rises 10 mm. With the x 20 constraint removed the region covers the whole
+    plate and the CVs equal the run without it bit for bit. Scale Tangent: the warp's slope across the x 20 constraint, measured
+    at its samples, is 0 at 0 and Scale Tangent times the slope with positional continuity (on both constraints) at 0.5 and 1."""
+    import importlib
+    tr = importlib.import_module(M + ".transformerrig")
+    rg = importlib.import_module(M + ".rigs")
+    sett = {p: getattr(ctx.scene, p) for p in tr.SCENE_PROPS}
+    before = set(bpy.data.objects.keys())
+    y0 = 11300
+    try:
+        plate = root.create_cage("SMOKE_xfroi_plate", (1, 1, [0, 0, 1, 1], [0, 0, 1, 1], 2, 2,
+                                                       [(x * k, (y0 + y) * k, 0.0) for x in (0, 100) for y in (0, 100)], None), [ctx.collection])
+        root.rebuild_display(plate)
+        mod = mk("xfroi_mod", [(40, y0 + 50, 0), (53, y0 + 50, 0), (67, y0 + 50, 0), (80, y0 + 50, 0)], 3)
+        cw = mk("xfroi_c20", [(20, y0, 0), (20, y0 + 100, 0)], 1)
+        c1 = mk("xfroi_c100", [(100, y0, 0), (100, y0 + 100, 0)], 1)
+        pick([plate])
+        bpy.ops.surfcore.transformer_rig('EXEC_DEFAULT', min_degree_u=3, min_degree_v=3, min_spans_u=12, min_spans_v=12)
+        rig = tr.current(ctx)
+        rig.name = "SMOKE_xfroi_rig"
+        pick([mod])
+        bpy.ops.surfcore.transformer_rig_free_modifier('EXEC_DEFAULT')
+        pick([cw, c1])
+        bpy.ops.surfcore.transformer_rig_constraint('EXEC_DEFAULT')
+        rg._write(mod, rg._world_points(mod) + np.array([0.0, 0.0, 10.0 * k]))
+        ctx.view_layer.update()
+        S_off = root.surface_tuple(plate, world=True)
+        C_off = np.array(S_off[6]) / k
+        left = C_off[:, 0] < 19.0
+        moved_off = float(np.abs(C_off[left, 2]).max())
+        ctx.scene.surfcore_transformer_roi = True                        # the setting's update evaluates the rig again
+        S_on = root.surface_tuple(plate, world=True)
+        C_on = np.array(S_on[6]) / k
+        kn = np.array(S_on[2], dtype=float)
+        gu = np.array([kn[i + 1:i + 4].mean() for i in range(len(kn) - 4)])
+        gx = np.repeat(gu, S_on[5]) * 100.0
+        out_z = float(np.abs(C_on[left, 2]).max())
+        out_x = float(np.abs(C_on[left, 0] - gx[left]).max())
+        first = float(np.abs(np.array(sc.surface_eval(S_on, [(u, v) for u in np.linspace(0, kn[4], 5) for v in np.linspace(0, 1, 7)])[0])[:, 2]).max()) / k
+        same_in = float(np.abs(C_on[~left] - C_off[~left]).max())
+        rise = abs(float(np.array(sc.surface_eval(S_on, [(0.6, 0.5)])[0])[0, 2]) / k - 10.0)      # 0.05: the refit of the steep rise
+        check("Transformer Rig Region of Interest: the CVs left of the x 20 constraint stay exactly on the flat grid (without it they move), "
+              "the first span stays flat, the CVs right of it are those without it, the middle rises 10 mm",
+              S_on[:6] == S_off[:6] and int(left.sum()) == 60 and moved_off > 0.05 and out_z == 0.0 and out_x < 1e-9 and first == 0.0
+              and same_in == 0.0 and rise < 0.1, (int(left.sum()), round(moved_off, 4), out_z, out_x, first, same_in, round(rise, 4)))
+        # Scale Tangent: the warp's slope across x 20 at the constraint's 33 samples
+        d = tr.data(rig)
+        E = np.array([[20 * k, (y0 + 100 * i / 32) * k, 0.0] for i in range(33)])
+        h = 1e-4 * k
+        slope = lambda f: (f(E + [h, 0, 0]) - f(E - [h, 0, 0]))[:, 2] / (2 * h)
+        s0, s5, s1 = (slope(tr.rig_field(d, scale=s_)[0]) for s_ in (0.0, 0.5, 1.0))
+        dp = json.loads(json.dumps(d))
+        for v_ in dp["constraints"].values():                             # positional continuity on both constraints
+            v_[2] = "POSITION"
+        sp = slope(tr.rig_field(dp)[0])
+        big = np.abs(sp) > 0.02
+        r5, r1 = (float(np.abs(s_[big] / sp[big] - f_).max()) for s_, f_ in ((s5, 0.5), (s1, 1.0)))
+        ctx.scene.surfcore_transformer_roi = False
+        tilt = {}
+        for s_ in (0.0, 1.0):
+            ctx.scene.surfcore_transformer_scale_tangent = s_
+            G = np.array(sc.surface_eval(root.surface_tuple(plate, world=True), [(0.2, 0.5), (0.21, 0.5)])[0]) / k
+            tilt[s_] = float(np.degrees(np.arctan2(G[1, 2] - G[0, 2], G[1, 0] - G[0, 0])))
+        ctx.scene.surfcore_transformer_scale_tangent = 0.0
+        check("Transformer Rig Scale Tangent: the warp's slope across a tangential constraint is 0 at Scale Tangent 0, 0.5 and 1 times "
+              "the slope with positional continuity at 0.5 and 1; the plate's slope there grows with it",
+              float(np.abs(s0).max()) < 0.01 and big.sum() >= 10 and r5 < 0.01 and r1 < 0.01 and abs(tilt[1.0]) > abs(tilt[0.0]) + 0.5,
+              (round(float(np.abs(s0).max()), 6), int(big.sum()), round(float(np.abs(sp).max()), 4), round(r5, 6), round(r1, 6),
+               {a: round(b, 3) for a, b in tilt.items()}))
+        # without the x 20 constraint the region is the whole plate: the same CVs as without it
+        pick([cw])
+        bpy.ops.surfcore.transformer_rig_remove('EXEC_DEFAULT')
+        A = np.array(root.surface_tuple(plate, world=True)[6])
+        ctx.scene.surfcore_transformer_roi = True
+        B = np.array(root.surface_tuple(plate, world=True)[6])
+        check("Transformer Rig Region of Interest covering the whole plate (constraint only along its edge): the CVs equal those without it",
+              A.shape == B.shape and float(np.abs(A - B).max()) == 0.0 and float(np.abs(A[:, 2]).max()) / k > 5.0,
+              (A.shape, float(np.abs(A - B).max())))
+    finally:
+        for p_, v in sett.items():
+            setattr(ctx.scene, p_, v)
+        _xfr_clean(before)
+
+
+def t_transformer_rig_mesh():
+    """Transformer Rig with meshes as targets (Alias: flexible targets are "surfaces, curves, or meshes"; the warp NOT compared
+    with Alias): an 11 x 11 vertex grid mesh 100 x 100 mm (flexible), a free modifier across its middle moved 10 mm up, tangential
+    constraints along x 0 and x 100, a 10 mm mesh square as rigid target. The vertices under the modifier rise 10 mm, those on the
+    constrained edges stay at z 0, the square keeps its shape (within 0.005 mm: Blender keeps vertices in single precision, 0.001 mm
+    at y 11500 mm) and moves; with Region of Interest and a constraint along x 20 the
+    vertices left of it keep their coordinates exactly; Query Edit on the mesh picks the rig; Revert gives both meshes back
+    exactly; the right-click menus show Alias' choices (Rigid, Rigid Translate, X, Y, Z, Flexible; Position, Tangent) on a target / constraint."""
+    import importlib
+    tr = importlib.import_module(M + ".transformerrig")
+    rg = importlib.import_module(M + ".rigs")
+    hi = importlib.import_module(M + ".history")
+    sett = {p: getattr(ctx.scene, p) for p in tr.SCENE_PROPS}
+    before = set(bpy.data.objects.keys())
+    meshes = []
+    y0 = 11500
+    try:
+        def grid(name, xs, ys, z=0.0):
+            me = bpy.data.meshes.new(name)
+            V = [(x * k, (y0 + y) * k, z * k) for x in xs for y in ys]
+            ny = len(ys)
+            F = [(i * ny + j, (i + 1) * ny + j, (i + 1) * ny + j + 1, i * ny + j + 1) for i in range(len(xs) - 1) for j in range(ny - 1)]
+            me.from_pydata(V, [], F)
+            meshes.append(me)
+            ob = bpy.data.objects.new(name, me)
+            ctx.collection.objects.link(ob)
+            return ob
+        net = grid("SMOKE_xfme_grid", np.linspace(0, 100, 11), np.linspace(0, 100, 11))
+        sq = grid("SMOKE_xfme_sq", (25, 35), (20, 30), 2.0)
+        local = lambda o: np.array([v.co[:] for v in o.data.vertices], dtype=np.float32)
+        L0, Q0L = local(net), local(sq)
+        W = lambda o: np.array([o.matrix_world @ v.co for v in o.data.vertices]) / k
+        Q0 = W(sq)
+        mod = mk("xfme_mod", [(20, y0 + 50, 0), (40, y0 + 50, 0), (60, y0 + 50, 0), (80, y0 + 50, 0)], 3)
+        c0 = mk("xfme_c0", [(0, y0, 0), (0, y0 + 100, 0)], 1)
+        c1 = mk("xfme_c1", [(100, y0, 0), (100, y0 + 100, 0)], 1)
+        pick([net])
+        r1 = bpy.ops.surfcore.transformer_rig('EXEC_DEFAULT')
+        rig = tr.current(ctx)
+        rig_name = rig.name
+        pick([sq])
+        r2 = bpy.ops.surfcore.transformer_rig_rigid('EXEC_DEFAULT')
+        pick([mod])
+        r3 = bpy.ops.surfcore.transformer_rig_free_modifier('EXEC_DEFAULT')
+        pick([c0, c1])
+        r4 = bpy.ops.surfcore.transformer_rig_constraint('EXEC_DEFAULT')
+        rg._write(mod, rg._world_points(mod) + np.array([0.0, 0.0, 10.0 * k]))
+        ctx.view_layer.update()
+        V = W(net)
+        under = (np.abs(V[:, 1] - (y0 + 50)) < 1e-6) & (V[:, 0] > 25) & (V[:, 0] < 75)
+        edges = (V[:, 0] < 1e-6) | (V[:, 0] > 100 - 1e-6)
+        rise = float(np.abs(V[under, 2] - 10.0).max())
+        edge_z = float(np.abs(V[edges, 2]).max())
+        Q1 = W(sq)
+        dist = lambda Q: np.linalg.norm(Q[:, None] - Q[None], axis=2)
+        shape = float(np.abs(dist(Q1) - dist(Q0)).max())
+        sq_moved = float(np.linalg.norm((Q1 - Q0).mean(axis=0)))
+        check("Transformer Rig mesh targets: the grid's vertices under the modifier rise 10 mm, those on the constrained edges stay at z 0, "
+              "the rigid mesh square moves with its shape kept",
+              [r1, r2, r3, r4] == [{'FINISHED'}] * 4 and int(under.sum()) == 5 and rise < 0.05 and edge_z < 0.01 and shape < 5e-3
+              and sq_moved > 0.3, (int(under.sum()), round(rise, 4), round(edge_z, 6), shape, round(sq_moved, 4)))
+        cw = mk("xfme_c20", [(20, y0, 0), (20, y0 + 100, 0)], 1)
+        pick([cw])
+        bpy.ops.surfcore.transformer_rig_constraint('EXEC_DEFAULT')
+        V_off = W(net)
+        ctx.scene.surfcore_transformer_roi = True
+        L_on, V_on = local(net), W(net)
+        left = L0[:, 0] / k < 19.0
+        moved_off = float(np.abs(V_off[left, 2]).max())
+        kept = bool(np.array_equal(L_on[left], L0[left]))
+        rise2 = float(np.abs(V_on[under, 2] - 10.0).max())
+        check("Transformer Rig mesh target with Region of Interest: the vertices left of a constraint along x 20 keep their coordinates "
+              "exactly (without it they move), those under the modifier still rise 10 mm",
+              kept and moved_off > 0.05 and rise2 < 0.05 and int(left.sum()) == 22, (kept, round(moved_off, 4), round(rise2, 4), int(left.sum())))
+        pick([net])
+        qe = hi.has_tool(net) and hi.reopen(ctx, net) and ctx.view_layer.objects.active == rig
+        from types import SimpleNamespace
+
+        class _Lay:                                               # a stand-in layout: what the menus would show
+            def __init__(self):
+                self.got = []
+
+            def menu(self, n):
+                self.got.append(n)
+
+            def operator(self, op, text=""):
+                self.got.append((op, text))
+                return SimpleNamespace()
+        la, lb, lc, ld = _Lay(), _Lay(), _Lay(), _Lay()
+        tr._menus_for(la, net)
+        tr._menus_for(lb, c0)
+        tr.SURFCORE_MT_transformer_target.draw(SimpleNamespace(layout=lc), ctx)
+        tr.SURFCORE_MT_transformer_constraint.draw(SimpleNamespace(layout=ld), ctx)
+        menus = (all(hasattr(bpy.types, n) for n in ("SURFCORE_MT_transformer_target", "SURFCORE_MT_transformer_constraint"))
+                 and la.got == ["SURFCORE_MT_transformer_target"] and lb.got == ["SURFCORE_MT_transformer_constraint"]
+                 and [t for _o, t in lc.got[:6]] == ["Rigid", "Rigid Translate", "X", "Y", "Z", "Flexible"]
+                 and [t for _o, t in ld.got[:2]] == ["Position", "Tangent"])
+        pick([rig])
+        r5 = bpy.ops.surfcore.transformer_rig_revert('EXEC_DEFAULT')
+        back = bool(np.array_equal(local(net), L0)) and bool(np.array_equal(local(sq), Q0L)) and rig_name not in bpy.data.objects
+        check("Transformer Rig mesh targets: Query Edit on the mesh picks the rig, Revert gives both meshes back exactly; the right-click "
+              "menus are there", qe and r5 == {'FINISHED'} and back and menus, (qe, r5, back, menus))
+    finally:
+        for p_, v in sett.items():
+            setattr(ctx.scene, p_, v)
+        _xfr_clean(before)
+        for me in meshes:
+            if me.users == 0:
+                bpy.data.meshes.remove(me)
+
+
 def t_lattice_rig_alias():
     """Lattice Rig's deformation against Alias 2027.1 (alias_check/LATTICE_RIG_2027.md): a 40 x 30 mm plate at z 20 in a
     box 80 x 60 x 40 (a curve along its diagonal): the corner point (x 0, y 60, z 40) up 8.81 mm; then a belt across X
@@ -40969,6 +41169,8 @@ for name, fn in (               # (one check a line: lines of several working co
     ("Transformer rig options", t_transformer_rig_options),
     ("Transformer rig parts", t_transformer_rig_parts),
     ("Transformer rig trim shrink", t_transformer_rig_trim_shrink),
+    ("Transformer rig region of interest", t_transformer_rig_roi),
+    ("Transformer rig mesh targets", t_transformer_rig_mesh),
     ("Lattice rig alias", t_lattice_rig_alias),
     ("Rig commands Alias", t_rig_commands_alias),
     ("Conform Rig curves Alias", t_conform_curves_alias),
