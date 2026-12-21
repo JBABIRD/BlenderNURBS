@@ -71,7 +71,7 @@ def is_variable_fillet(ob):
     except ValueError:
         return False
     if spec.get("tool") == "FILLETSET":            # several surfaces on a side: the points along the whole chain
-        return bool(spec.get("radii"))
+        return bool(spec.get("radii")) and not spec.get("constant")    # (constant Build Theoretical: a constant law)
     return spec.get("tool") == "FILLET" and bool(spec.get("end_radius"))
 
 

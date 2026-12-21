@@ -1164,7 +1164,7 @@ def _sblends_using(name):
     for o in bpy.data.objects:
         if SBLEND_KEY in o:
             l = json.loads(o[SBLEND_KEY])
-            if name in (l["a"], l["b"]):
+            if name in (l["a"], l["b"]) or any(name in (j["link"]["a"], j["link"]["b"]) for j in l.get("joint") or ()):
                 out.append(o)
     return out
 
@@ -1186,7 +1186,8 @@ def _crowned_g0_blend(A, ea, B, eb, crown):
     return crown_surface(sc.surface_skin([ca, cb]), crown)
 
 
-def make_or_update_sblend(ob, link):
+def _sblend_surface(link):
+    """Blend Surface's surface (world) from its link alone: (surface, part of edge a, part of edge b, notes)."""
     a, b = bpy.data.objects.get(link["a"]), bpy.data.objects.get(link["b"])
     if not (is_surface(a) and is_surface(b)):
         raise ValueError("a source surface of this blend is missing")
@@ -1204,6 +1205,51 @@ def make_or_update_sblend(ob, link):
     else:
         res = trimedge.blend_surface(a.name, link["edge_a"], b.name, link["edge_b"], link["la"], link["lb"], link.get("ta", 1.0),
                                      link.get("tb", 1.0))
+    return res, part_a, part_b, notes
+
+
+_ROWS = {"G0": 0, "G1": 1, "G2": 2, "G3": 3}
+
+
+def _sblend_joined(S, link):
+    """Freeform Blend's piece of a chain (Chain Select) with its joints made exact: at each joint (link "joint": [{"end": its end
+    along U, "their": the neighbour's end, "link": the neighbour's link}]) the two pieces share the end section and are tangent
+    (chainrun.meet_held: the edge rows stay, the rows that keep G1 / G2 / G3 to the surfaces move only in their tangent plane).
+    Both pieces of a joint work it out alike (the one whose first surface and edge come first is A), so they agree when each is
+    built again on its own."""
+    from .chainrun import meet_held, ready
+    S, me = ready(sc, S), (link["a"], link["edge_a"])
+    for j in link["joint"]:
+        other = j["link"]
+        N = ready(sc, _sblend_surface(other)[0])
+        held = tuple(max(_ROWS.get(x.get(k), 0) for x in (link, other)) for k in ("la", "lb"))
+        if me < (other["a"], other["edge_a"]):
+            S = meet_held(S, j["end"], N, j["their"], held)[0]
+        else:
+            S = meet_held(N, j["their"], S, j["end"], held)[1]
+    return S
+
+
+def sblend_joints(surfs, tol):
+    """[(i, its end, k, its end)] of Freeform Blend's pieces `surfs` (world tuples, U along the chain) whose end columns along U
+    meet within tol (each pair once)."""
+    out = []
+    cols = [(lambda P: (P[0], P[-1]))(np.array(S[6], dtype=np.float64).reshape(S[4], S[5], 3)) for S in surfs]
+    for i in range(len(surfs)):
+        for k in range(i + 1, len(surfs)):
+            for e in (0, 1):
+                for f in (0, 1):
+                    x, y = cols[i][e], cols[k][f]
+                    if x.shape == y.shape and min(np.abs(x - y).max(), np.abs(x - y[::-1]).max()) <= tol:
+                        out.append((i, e, k, f))
+    return out
+
+
+def make_or_update_sblend(ob, link):
+    a, b = bpy.data.objects.get(link["a"]), bpy.data.objects.get(link["b"])
+    res, part_a, part_b, notes = _sblend_surface(link)
+    if link.get("joint"):                       # Chain Select: the neighbouring pieces meet exactly
+        res = _sblend_joined(res, link)
     if ob is None:
         ob = create_cage("Blend Surface", res, a.users_collection)
     else:
@@ -2242,6 +2288,18 @@ class SURFCORE_OT_blend_surface(bpy.types.Operator):
         try:
             for (na, xa), (nb, xb) in pairs:
                 made.append(make_or_update_sblend(None, {**link, "a": na, "edge_a": xa, "b": nb, "edge_b": xb}))
+            if len(made) > 1:                   # Chain Select: neighbouring pieces made to meet exactly (gap 0, tangent)
+                links = [json.loads(bl[SBLEND_KEY]) for bl in made]
+                W = [_sblend_surface(l)[0] for l in links]
+                size = max(float(np.ptp(np.array(S[6], dtype=np.float64), axis=0).max()) for S in W)
+                for i, e, k, f in sblend_joints(W, 1e-4 * size):
+                    links[i].setdefault("joint", []).append({"end": e, "their": f, "link": {**links[k], "joint": []}})
+                    links[k].setdefault("joint", []).append({"end": f, "their": e, "link": {**links[i], "joint": []}})
+                for bl, l in zip(made, links):
+                    if l.get("joint"):
+                        for j in l["joint"]:
+                            j["link"].pop("joint", None)
+                        make_or_update_sblend(bl, l)
         except ValueError as e:
             self.report({'ERROR'}, str(e))
             for bl in made:                     # (all or nothing)

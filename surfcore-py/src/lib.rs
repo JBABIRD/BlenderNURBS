@@ -1240,13 +1240,15 @@ fn surface_fillet_variable(a: SurfT, b: SurfT, r0: f64, r1: f64, side_a: f64, si
     Ok((from_surface(&s), ua, ub))
 }
 
-/// "BALL", "CENTER", "CHORD", "TANGENT": what a variable fillet's radius points are.
+/// "BALL", "CENTER", "CHORD", "TANGENT", "THEO_CHORD", "THEO_TANGENT" (Build Theoretical): what a variable fillet's radius points are.
 fn variable_kind(kind: &str) -> surfcore::build::VariableKind {
     use surfcore::build::VariableKind as K;
     match kind {
         "CENTER" => K::Center,
         "CHORD" => K::Chord,
         "TANGENT" => K::Tangent,
+        "THEO_CHORD" => K::TheoChord,
+        "THEO_TANGENT" => K::TheoTangent,
         _ => K::Ball,
     }
 }

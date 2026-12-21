@@ -14,14 +14,27 @@ Alias (no recording of its results). The plain geometric meaning used here:
   * CV Mode moves the CVs themselves; otherwise the source is sampled, the samples placed and the original structure
     (its degree, knots and spans) fitted to them by least squares, the edges fitted first so that surfaces sharing an edge
     keep sharing it. Min. Degree raises lower degrees first (exact).
-The trims of a source surface keep their (u, v). Not built: Keep Continuity (G1 / G2), Shrink to Trim, curve references,
-Multiple Outputs off (targets as one quilt), several tangent source references, Vector Options View / Picked.
+The trims of a source surface keep their (u, v).
+Built later from the option names (k2, NOT compared with Alias either):
+  * Keep Continuity (Alias pref mo_feature_modifier_keep_continuity, off) with its highest continuity G1 / G2
+    (mo_feature_modifier_max_continuity 1, read as G1): an edge of a source surface that lies on the source reference
+    keeps on the target the continuity it had with the source reference (G0 always; G1 when its tangent plane was the
+    reference's within 0.1 deg; G2 when also the normal curvature across the edge was the reference's), up to the chosen one:
+    the edge row is fitted onto the target and the next one / two CV rows moved along the target's normals;
+  * Shrink to Trim (mo_feature_modifier_face_cropping, off, read as Shrink to Trim): trimmed source surfaces are cut down to
+    their trim's (u, v) box first (Trim Convert's shrink), the trims carried along;
+  * curve references (the help: Slide / Scale U with curves): a source reference curve and target curves; a point is read as
+    the arc length fraction of its closest point on the reference curve plus its offset from it, and put at that fraction of
+    the target curve with the offset turned as the tangent turns (the least turn);
+  * Multiple Outputs off: the target references joined into one surface (they must share edges), one copy per source object;
+  * Vector Options View (the view direction at the first run) and Picked (a construction vector).
+Not built: several tangent source references, vector presets (create / save / refresh), Check Continuity.
 """
 import json
 
 import bpy
 import numpy as np
-from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty, StringProperty
+from bpy.props import BoolProperty, EnumProperty, FloatProperty, FloatVectorProperty, IntProperty, StringProperty
 
 from .curveedit import basis_matrix
 
@@ -114,6 +127,241 @@ class Ref:
             D = np.asarray(n, dtype=np.float64) if V is None else V
             out.append(np.asarray(p, dtype=np.float64) + sign * c * D)
         return out
+
+
+def _least_turn(a, b):
+    """The rotation that takes the unit vector a to b about a x b."""
+    v, c = np.cross(a, b), float(np.dot(a, b))
+    if c < -1.0 + 1e-12:                        # opposite: half a turn about any perpendicular axis
+        x = np.cross(a, (1.0, 0.0, 0.0) if abs(a[0]) < 0.9 else (0.0, 1.0, 0.0))
+        x /= np.linalg.norm(x)
+        return 2.0 * np.outer(x, x) - np.eye(3)
+    K = np.array([[0.0, -v[2], v[1]], [v[2], 0.0, -v[0]], [-v[1], v[0], 0.0]])
+    return np.eye(3) + K + K @ K / (1.0 + c)
+
+
+class CurveRef:
+    """A reference curve: a point is (s, 0, offset) with s its closest point's arc length fraction (beyond the ends along
+    the end tangents) and the offset from that point (with the curve's tangent there)."""
+    is_curve = True
+
+    def __init__(self, C):
+        sc = _sc()
+        self.C = C
+        deg, k = C[0], C[1]
+        self.t0, self.t1 = float(k[deg]), float(k[len(k) - deg - 1])
+        br = np.unique(np.asarray(k[deg:len(k) - deg], dtype=np.float64))
+        self.ts = np.unique(np.concatenate([np.linspace(a, b, 65) for a, b in zip(br, br[1:])]))
+        P = np.array([sc.curve_eval(C, float(t), 0)[0] for t in self.ts])
+        self.cum = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(P, axis=0), axis=1))])
+        self.L = float(self.cum[-1])
+        if self.L <= 0:
+            raise ValueError("a reference curve has no length")
+        self.len_u = self.len_v = self.L
+
+    def frame(self, t):
+        P, D = (np.array(x, dtype=np.float64) for x in _sc().curve_eval(self.C, float(t), 1)[:2])
+        return P, D / max(np.linalg.norm(D), 1e-300)
+
+    def read(self, pts, vec):
+        out = []
+        span = self.t1 - self.t0
+        for p, (t, _q) in zip(pts, _sc().curve_closest_many(self.C, [tuple(map(float, p)) for p in pts])):
+            P, T = self.frame(t)
+            d = np.asarray(p, dtype=np.float64) - P
+            a = float(np.dot(d, T))
+            s = float(np.interp(t, self.ts, self.cum)) / self.L
+            if t <= self.t0 + 1e-9 * span or t >= self.t1 - 1e-9 * span:
+                s += a / self.L                 # beyond an end: along its tangent
+            out.append((s, 0.0, np.concatenate([d - a * T, T])))
+        return out
+
+    def place(self, stc, vec, flip):
+        out = []
+        for s, _t, x in stc:
+            sc_ = min(max(s, 0.0), 1.0)
+            P, T = self.frame(float(np.interp(sc_ * self.L, self.cum, self.ts)))
+            if s != sc_:
+                P = P + (s - sc_) * self.L * T
+            out.append(P + _least_turn(x[3:], T) @ x[:3])
+        return out
+
+
+def reference(R):
+    """A reference from a surface or a curve tuple."""
+    return CurveRef(R) if len(R) == 4 else Ref(R)
+
+
+def joined(Ss, tol):
+    """Multiple Outputs off: the target surfaces joined into one (each joined to the growing one at a shared edge)."""
+    sc = _sc()
+    cur, rest = Ss[0], list(Ss[1:])
+    while rest:
+        best = None
+        for i, S in enumerate(rest):
+            try:
+                J, gap = sc.surface_join(cur, S)
+            except ValueError:
+                continue
+            if best is None or gap < best[1]:
+                best = (i, gap, J)
+        if best is None or best[1] > tol:
+            raise ValueError("Multiple Outputs off: the target references do not share edges (they cannot be taken as "
+                             "one surface)")
+        cur = best[2]
+        rest.pop(best[0])
+    return _like(cur, Ss[0])
+
+
+def _flip(S, axis):
+    """S with its u (axis 0) or v (axis 1) direction reversed."""
+    du, dv, ku, kv, nu, nv, P, w = S
+    C = np.asarray(P, dtype=np.float64).reshape(nu, nv, 3)[::-1] if axis == 0 else \
+        np.asarray(P, dtype=np.float64).reshape(nu, nv, 3)[:, ::-1]
+    W = None if w is None else (np.asarray(w).reshape(nu, nv)[::-1] if axis == 0 else np.asarray(w).reshape(nu, nv)[:, ::-1])
+    k = ku if axis == 0 else kv
+    k = [k[0] + k[-1] - x for x in reversed(k)]
+    ku, kv = (k, kv) if axis == 0 else (ku, k)
+    return (du, dv, ku, kv, nu, nv, [tuple(x) for x in C.reshape(-1, 3)], None if W is None else W.ravel().tolist())
+
+
+def _like(J, S):
+    """The joined surface J turned so that its u, v run as those of S, the first target (the join may swap them)."""
+    sc = _sc()
+    a = Ref(S)
+    P, Su, Sv, _n = a.frame(a.u(0.5), a.v(0.5))
+    u, v, _d = sc.surface_closest(J, tuple(P))
+    D = sc.surface_derivs(J, u, v, 1)
+    Ju, Jv = np.array(D[1][0]), np.array(D[0][1])
+    cos = lambda x, y: float(np.dot(x, y) / max(np.linalg.norm(x) * np.linalg.norm(y), 1e-300))
+    if abs(cos(Ju, Su)) < abs(cos(Jv, Su)):     # u and v swapped
+        du, dv, ku, kv, nu, nv, Q, w = J
+        Q = np.asarray(Q, dtype=np.float64).reshape(nu, nv, 3).transpose(1, 0, 2)
+        w = None if w is None else np.asarray(w).reshape(nu, nv).T.ravel().tolist()
+        J = (dv, du, kv, ku, nv, nu, [tuple(x) for x in Q.reshape(-1, 3)], w)
+        Ju, Jv = Jv, Ju
+    if cos(Ju, Su) < 0:
+        J = _flip(J, 0)
+    if cos(Jv, Sv) < 0:
+        J = _flip(J, 1)
+    return J
+
+
+def _tol():
+    from .units import mm_per_unit
+    return 0.01 / mm_per_unit()
+
+
+# ---------------------------------------------------------------------------- Keep Continuity
+
+EDGES = ("U0", "U1", "V0", "V1")
+
+
+def _range(k, d):
+    return float(k[d]), float(k[len(k) - d - 1])
+
+
+def _edge_uv(g, e, n):
+    (u0, u1), (v0, v1) = _range(g[2], g[0]), _range(g[3], g[1])
+    xs = np.linspace(0.0, 1.0, n)
+    if e[0] == "U":
+        u = u0 if e == "U0" else u1
+        return [(u, v0 + x * (v1 - v0)) for x in xs]
+    v = v0 if e == "V0" else v1
+    return [(u0 + x * (u1 - u0), v) for x in xs]
+
+
+def _second_form(S, u, v, d):
+    """The normal, and the second fundamental form of S at (u, v) taken on the vector d (lying in its tangent plane)."""
+    D = _sc().surface_derivs(S, float(u), float(v), 2)
+    Tu, Tv = np.array(D[1][0]), np.array(D[0][1])
+    n = np.cross(Tu, Tv)
+    n /= max(np.linalg.norm(n), 1e-300)
+    if d is None:
+        return n, 0.0
+    a, b = np.linalg.lstsq(np.column_stack([Tu, Tv]), d, rcond=None)[0]
+    return n, float(a * a * np.dot(D[2][0], n) + 2 * a * b * np.dot(D[1][1], n) + b * b * np.dot(D[0][2], n))
+
+
+def _source_level(g, e, src, tol):
+    """The continuity of source surface g with the source reference along edge e: -1 (not on it), 0, 1 or 2."""
+    sc = _sc()
+    uv = _edge_uv(g, e, 17)
+    P = sc.surface_eval(g, uv)[0]
+    stc = src.read(P, None)
+    if max(abs(c) for _s, _t, c in stc) > tol:
+        return -1
+    level = 2
+    for (u, v), (s, t, _c) in zip(uv, stc):
+        D = sc.surface_derivs(g, float(u), float(v), 2)
+        X, XX = (np.array(D[1][0]), np.array(D[2][0])) if e[0] == "U" else (np.array(D[0][1]), np.array(D[0][2]))
+        ru, rv = src.clamp(src.u(s), src.v(t))
+        n, _ = _second_form(src.S, ru, rv, None)
+        lx = np.linalg.norm(X)
+        if lx < 1e-300 or abs(np.dot(X, n)) / lx > np.sin(np.radians(0.1)):
+            return 0
+        X0 = X - np.dot(X, n) * n
+        _n, ii = _second_form(src.S, ru, rv, X0)
+        if abs(np.dot(XX, n) - ii) / lx ** 2 > 1e-6 / tol:     # 1e-4 / mm (a radius of 10 m)
+            level = 1
+    return level
+
+
+def _edge_params(g, e):
+    """The sample parameters along edge e of surface g (as _keep fits them)."""
+    return _params(g[3], g[1], g[5]) if e[0] == "U" else _params(g[2], g[0], g[4])
+
+
+def _keep(g, e, tgt, level, F):
+    """Copy g with edge e on the target surface and G1 / G2 to it (level): the edge row fitted to F (the source edge's
+    samples at _edge_params placed on the target), then the next rows moved along the target's normals by least squares
+    over the samples. Returns (g, note)."""
+    sc = _sc()
+    du, dv, ku, kv, nu, nv, P, _w = g
+    C = np.asarray(P, dtype=np.float64).reshape(nu, nv, 3)
+    if e[0] == "V":
+        C = C.transpose(1, 0, 2)
+    p, kk, q, kq = (du, ku, dv, kv) if e[0] == "U" else (dv, kv, du, ku)
+    if e[1] == "1":
+        C = C[::-1]
+        h1, h2 = kk[-1] - kk[-p - 2], kk[-1] - kk[-p - 3] if len(kk) > p + 3 else 0.0
+    else:
+        h1, h2 = kk[p + 1] - kk[0], kk[p + 2] - kk[0] if len(kk) > p + 3 else 0.0
+    C = C.copy()
+    note = ""
+    if level >= 2 and (p < 2 or h2 <= 0):
+        level, note = 1, "G2 needs degree 2 or more across the edge"
+    if C.shape[0] < level + 2:
+        level, note = max(0, C.shape[0] - 2), "too few CV rows across the edge"
+    vs = _params(kq, q, C.shape[1])
+    B = basis_matrix(kq, q, vs)
+
+    def feet(X):
+        r = [sc.surface_closest(tgt.S, tuple(map(float, x))) for x in X]
+        return [(u, v) for u, v, _d in r]
+    C[0] = _held(B, np.asarray(F, dtype=np.float64))         # G0: the edge row fitted onto the target
+    E = B @ C[0]
+    fk = feet(E)
+    nk = np.array([_second_form(tgt.S, u, v, None)[0] for u, v in fk])
+    m = np.array(sc.surface_eval(tgt.S, feet(C[0]))[1], dtype=np.float64)
+    m /= np.maximum(np.linalg.norm(m, axis=1), 1e-300)[:, None]
+    if level >= 1:                              # G1: the cross derivative in the target's tangent plane
+        A = B * (m @ nk.T).T
+        r = -np.einsum("kj,kj->k", B @ (C[1] - C[0]), nk)
+        C[1] += np.linalg.lstsq(A, r, rcond=None)[0][:, None] * m
+    if level >= 2:                              # G2: the normal curvature across the edge the target's
+        X = p / h1 * (B @ (C[1] - C[0]))
+        ii = np.array([_second_form(tgt.S, u, v, x - np.dot(x, n) * n)[1] for (u, v), x, n in zip(fk, X, nk)])
+        f = p * (p - 1) / (h1 * h2)
+        A = f * B * (m @ nk.T).T
+        r = (ii - f * np.einsum("kj,kj->k", B @ (C[2] - C[1]), nk)
+             + p * (p - 1) / h1 ** 2 * np.einsum("kj,kj->k", B @ (C[1] - C[0]), nk))
+        C[2] += np.linalg.lstsq(A, r, rcond=None)[0][:, None] * m
+    if e[1] == "1":
+        C = C[::-1]
+    if e[0] == "V":
+        C = C.transpose(1, 0, 2)
+    return (du, dv, ku, kv, nu, nv, [tuple(x) for x in C.reshape(-1, 3)], g[7]), note
 
 
 def _turn(s, t, quarter):
@@ -223,14 +471,28 @@ def _samples(kind, g):
 
 
 def feature_modify(src_S, tgt_S, sources, opts):
-    """The placed copies of sources [(kind "C" / "S", world tuple)] from the source reference onto the target: a list of
-    (kind, tuple, note)."""
-    src, tgt = Ref(src_S), Ref(tgt_S)
+    """The placed copies of sources [(kind "C" / "S", world tuple[, trim loops])] from the source reference onto the
+    target (surfaces, or curves for curve references): a list of (kind, tuple, note, trim loops or None)."""
+    src, tgt = reference(src_S), reference(tgt_S)
+    if getattr(src, "is_curve", False) != getattr(tgt, "is_curve", False):
+        raise ValueError("the source reference and the targets must both be surfaces or both be curves")
+    if getattr(src, "is_curve", False):         # along a curve: only U (the help: Slide / Scale U with curves)
+        opts = dict(opts, rotation=0, keep_ratio=False, scale_v=1.0, slide_v=0.0, flip_side=False, keep_continuity=False)
     vec = VECTORS.get(opts.get("vector", "NORMAL"))
+    if opts.get("vector") in ("VIEW", "PICKED"):
+        vec = np.asarray(opts.get("dir") or (0.0, 0.0, -1.0), dtype=np.float64)
+        vec = vec / max(np.linalg.norm(vec), 1e-300)
     md = int(opts.get("min_degree", 3))
     cv_mode = bool(opts.get("cv_mode", False))
+    tol = opts.get("tol") or _tol()
     work = []
-    for kind, g in sources:
+    for kind, g, *rest in sources:
+        loops = rest[0] if rest else None
+        if kind == "S" and loops and opts.get("shrink_to_trim"):
+            from .surfedit import shrunk
+            g, loops = shrunk(g, loops)
+        else:
+            loops = None
         g = _raise(kind, g, md)
         notes = ""
         fit = None
@@ -242,17 +504,33 @@ def feature_modify(src_S, tgt_S, sources, opts):
         if fit is None:
             pts = np.asarray(g[2] if kind == "C" else g[6], dtype=np.float64)
         stc = [(*_pre(s, t, opts), c) for s, t, c in src.read(pts, vec)]
-        work.append((kind, g, fit, stc, notes))
+        keep = []
+        if kind == "S" and opts.get("keep_continuity"):
+            top = 2 if opts.get("continuity") == "G2" else 1
+            if g[7] is not None and np.ptp(np.asarray(g[7], dtype=np.float64)) > 1e-12:
+                notes = "Keep Continuity: rational surfaces are left as placed"
+            else:
+                keep = [(e, min(lv, top)) for e in EDGES for lv in [_source_level(g, e, src, tol)] if lv >= 0]
+        work.append((kind, g, fit, stc, notes, loops, keep))
     go = placement([x[:2] for w in work for x in w[3]], src, tgt, opts)
     out = []
-    for kind, g, fit, stc, notes in work:
+    for kind, g, fit, stc, notes, loops, keep in work:
         placed = np.array(tgt.place([(*go(s, t), c) for s, t, c in stc], vec, opts.get("flip_side", False)))
         if fit is not None:
-            out.append((kind, fit(placed), notes))
+            r = fit(placed)
         elif kind == "C":
-            out.append((kind, (g[0], list(g[1]), [tuple(p) for p in placed], g[3]), notes))
+            r = (g[0], list(g[1]), [tuple(p) for p in placed], g[3])
         else:
-            out.append((kind, (*g[:6], [tuple(p) for p in placed], g[7]), notes))
+            r = (*g[:6], [tuple(p) for p in placed], g[7])
+        for e, lv in keep:
+            ends = (g[2][g[0]], g[2][len(g[2]) - g[0] - 1]) if e[0] == "U" else (g[3][g[1]], g[3][len(g[3]) - g[1] - 1])
+            x = float(ends[0] if e[1] == "0" else ends[1])
+            uv = [(x, float(t)) if e[0] == "U" else (float(t), x) for t in _edge_params(g, e)]
+            F = tgt.place([(*go(s, t), 0.0) for s, t, _c in
+                           [(*_pre(s, t, opts), c) for s, t, c in src.read(_sc().surface_eval(g, uv)[0], vec)]], vec, False)
+            r, n = _keep(r, e, tgt, lv, F)
+            notes = "; ".join(x for x in (notes, f"Keep Continuity {e}: {n}" if n else "") if x)
+        out.append((kind, r, notes, loops))
     return out
 
 
@@ -260,18 +538,53 @@ def feature_modify(src_S, tgt_S, sources, opts):
 
 OPT_KEYS = ("keep_ratio", "cv_mode", "min_degree", "scale_u", "scale_v", "slide_u", "slide_v", "mirror", "rotation",
             "flip_side", "vector")
+NEW_DEFAULTS = {"keep_continuity": False, "continuity": "G1", "shrink_to_trim": False}    # stored only when set (k2)
+
+
+def _world(name):
+    """A reference's world tuple: a surface's, or a curve's (curve references)."""
+    from .surftools import curve_world, surface_world
+    o = bpy.data.objects.get(name)
+    if o is None:
+        raise ValueError(f"the reference {name} is missing")
+    return curve_world(o) if "sc_curve" in o else surface_world(name)
+
+
+def target_world(target):
+    """The target: one name, or a list of names joined into one (Multiple Outputs off)."""
+    if isinstance(target, list):
+        Ts = [_world(n) for n in target]
+        return Ts[0] if len(Ts) == 1 else joined(Ts, _tol())
+    return _world(target)
+
+
+def source_tuple(o, shrink):
+    """A source object as (kind, world tuple[, trim loops when Shrink to Trim]) for feature_modify."""
+    from .importing import TRIM_KEY
+    from .surftools import curve_world, surface_world
+    if "sc_curve" in o:
+        return ("C", curve_world(o))
+    if shrink and TRIM_KEY in o:
+        return ("S", surface_world(o.name), json.loads(o[TRIM_KEY])["loops"])
+    return ("S", surface_world(o.name))
 
 
 def compute(spec, own):
-    """The copy of spec["own"] (history): the whole feature placed again (its box depends on all of it)."""
-    from .surftools import curve_world, surface_world
-    ref, tgt = surface_world(spec["reference"]), surface_world(spec["target"])
+    """The copy of spec["own"] (history): the whole feature placed again (its box depends on all of it); (kind, tuple,
+    note, trim loops when Shrink to Trim cut the source, else None)."""
+    ref, tgt = _world(spec["reference"]), target_world(spec["target"])
     srcs = []
     for n in spec["feature"]:
         o = bpy.data.objects.get(n)
         if o is None:
             raise ValueError(f"the source object {n} is missing")
-        srcs.append(("C", curve_world(o)) if "sc_curve" in o else ("S", surface_world(n)))
+        srcs.append(source_tuple(o, spec.get("shrink_to_trim")))
+    if spec.get("vector") == "PICKED":          # the construction vector's present direction while it exists
+        from .curveedit import picked_vector_axis
+        try:
+            spec = dict(spec, dir=list(picked_vector_axis(spec.get("picked_vector"))))
+        except ValueError:
+            pass
     res = feature_modify(ref, tgt, srcs, spec)
     return res[spec["feature"].index(own)]
 
@@ -298,7 +611,14 @@ class SURFCORE_OT_feature_modifier(bpy.types.Operator):
                                          "objects are deformed to match the target)")
     multiple_outputs: BoolProperty(name="Multiple Outputs", default=True,
                                    description="The source object is applied to each separate surface selected for the "
-                                               "Target Reference (off, the targets as one surface quilt: not built)")
+                                               "Target Reference (off: the targets joined into one surface, one output)")
+    keep_continuity: BoolProperty(name="Keep Continuity", default=False,
+                                  description="An edge of a source surface lying on the source reference keeps its "
+                                              "continuity with it on the target (up to the continuity below)")
+    continuity: EnumProperty(name="Continuity", default="G1", items=[
+        ("G1", "G1", "Position and tangent"), ("G2", "G2", "Position, tangent and curvature")])
+    shrink_to_trim: BoolProperty(name="Shrink to Trim", default=False,
+                                 description="Trimmed source surfaces are shrunk to their trim boundary first")
     cv_mode: BoolProperty(name="CV Mode", default=False,
                           description="The structure of the original surface is used as input; each CV is moved (off: "
                                       "the structure fitted to the placed geometry)")
@@ -325,19 +645,26 @@ class SURFCORE_OT_feature_modifier(bpy.types.Operator):
     flip_side: BoolProperty(name="Flip Side", default=False,
                             description="Places the geometry on the opposite normal direction")
     vector: EnumProperty(name="Vector Options", default="NORMAL", items=[
-        ("X", "X", ""), ("Y", "Y", ""), ("Z", "Z", ""), ("NORMAL", "Normal", "The surfaces' normals (Alias default)")])
+        ("X", "X", ""), ("Y", "Y", ""), ("Z", "Z", ""), ("VIEW", "View", "The view direction"),
+        ("PICKED", "Picked", "A construction vector"), ("NORMAL", "Normal", "The surfaces' normals (Alias default)")])
+    picked_vector: StringProperty(name="Picked Vector", default="",
+                                  description="The construction vector (Construction > Vector) giving the direction")
+    sc_view: FloatVectorProperty(size=3, default=(0.0, 0.0, 0.0), options={'HIDDEN', 'SKIP_SAVE'})
+    reset_all: BoolProperty(name="Reset All", default=False, options={'SKIP_SAVE'},
+                            description="Sets every option back to its default")
     history: BoolProperty(name="Create History", default=True,
                           description="The copies follow when the sources or the references change (Alias default)")
 
     def sc_then_pick(self, context):
         if self.source_reference and self.targets:
             return None
-        return "pick the source reference (a surface), then Space"
+        return "pick the source reference (a surface or a curve), then Space"
 
     def sc_second_take(self, context, obs):
         from . import is_surface
+        from .curves import is_sc_curve
         from .prompts import set_status
-        surfs = [o for o in obs if is_surface(o)]
+        surfs = [o for o in obs if is_surface(o) or is_sc_curve(o)]
         if not self.source_reference:
             if len(surfs) != 1:
                 return False
@@ -345,7 +672,7 @@ class SURFCORE_OT_feature_modifier(bpy.types.Operator):
                 self.feature = json.dumps(sorted(self._sc_first))
             self.source_reference = surfs[0].name
             self._sc_first = set(self._sc_first) | {surfs[0].name}
-            self._sc_then = "pick the target references (surfaces), then Space"
+            self._sc_then = "pick the target references (surfaces, or curves for a curve reference), then Space"
             set_status(context, f"{self.bl_label}: {self._sc_then}.   Esc: cancel")
             return False
         if not surfs:
@@ -358,7 +685,12 @@ class SURFCORE_OT_feature_modifier(bpy.types.Operator):
         L.label(text="Options")
         L.prop(self, "keep_ratio")
         L.prop(self, "multiple_outputs")
+        L.prop(self, "keep_continuity")
+        row = L.row()
+        row.enabled = self.keep_continuity
+        row.prop(self, "continuity", expand=True)
         L.prop(self, "cv_mode")
+        L.prop(self, "shrink_to_trim")
         L.prop(self, "min_degree")
         L.label(text="Transform Options")
         L.prop(self, "lock_scale")
@@ -375,7 +707,10 @@ class SURFCORE_OT_feature_modifier(bpy.types.Operator):
         L.prop(self, "rotation")
         L.prop(self, "flip_side")
         L.prop(self, "vector")
+        if self.vector == "PICKED":
+            L.prop_search(self, "picked_vector", context.scene, "objects")
         L.prop(self, "history")
+        L.prop(self, "reset_all", toggle=True)
 
     def opts(self):
         o = {k: getattr(self, k) for k in OPT_KEYS}
@@ -384,7 +719,23 @@ class SURFCORE_OT_feature_modifier(bpy.types.Operator):
             o["scale_v"] = self.scale_u
         if self.lock_slide:
             o["slide_v"] = self.slide_u
+        for k in NEW_DEFAULTS:                      # only when set: older histories and their results stay as they were
+            if getattr(self, k) != NEW_DEFAULTS[k]:
+                o[k] = getattr(self, k)
+        if self.vector == "VIEW":
+            o["dir"] = list(self.sc_view) if any(self.sc_view) else [0.0, 0.0, -1.0]
+        elif self.vector == "PICKED":
+            from .curveedit import picked_vector_axis
+            o["dir"], o["picked_vector"] = list(picked_vector_axis(self.picked_vector)), self.picked_vector
         return o
+
+    def _reset(self):
+        """Reset All: every option at its default."""
+        keep = {"feature", "source_reference", "targets", "sc_view", "picked_vector"}
+        for name, d in SURFCORE_OT_feature_modifier.__annotations__.items():
+            kw = getattr(d, "keywords", {})
+            if name not in keep and "default" in kw:
+                setattr(self, name, kw["default"])
 
     def execute(self, context):
         from . import is_surface
@@ -393,20 +744,30 @@ class SURFCORE_OT_feature_modifier(bpy.types.Operator):
         from .importing import TRIM_KEY
         from .prompts import _picked_inputs
         from .surfedit import _select
-        from .surftools import BUILD_KEY, curve_world, make_or_update, surface_world
+        from .surftools import BUILD_KEY, make_or_update
         context.view_layer.update()
+        if self.reset_all:
+            self._reset()
+        rv3d = getattr(context, "region_data", None)
+        if self.vector == "VIEW" and rv3d is not None and not any(self.sc_view):
+            v = rv3d.view_rotation.to_matrix().col[2]
+            self.sc_view = (-v[0], -v[1], -v[2])
         ref = bpy.data.objects.get(self.source_reference)
+        curve_ref = ref is not None and is_sc_curve(ref)
+        kind_ok = is_sc_curve if curve_ref else is_surface
         tgts = [bpy.data.objects.get(n) for n in json.loads(self.targets or "[]")]
-        tgts = [o for o in tgts if o is not None and is_surface(o)]
-        if ref is None or not is_surface(ref) or not tgts:
+        tgts = [o for o in tgts if o is not None and kind_ok(o)]
+        if ref is None or not (curve_ref or is_surface(ref)) or not tgts:
             self.report({'INFO'}, "Feature Modifier: pick the source objects, Space, the source reference, Space, the "
                                   "target references, Space")
             return {'CANCELLED'}
         if TRIM_KEY in ref:
             self.report({'WARNING'}, "Feature Modifier: Trimmed surfaces cannot be used as a reference source.")
             return {'CANCELLED'}
-        if len(tgts) > 1 and not self.multiple_outputs:
-            self.report({'WARNING'}, "Feature Modifier: Multiple Outputs off (the targets as one quilt) is not built")
+        try:
+            opts = self.opts()
+        except ValueError as e:
+            self.report({'WARNING'}, f"Feature Modifier: {e}")
             return {'CANCELLED'}
         skip = {ref.name} | {o.name for o in tgts}
         names = json.loads(self.feature or "[]") or [o.name for o in _picked_inputs(context)]
@@ -416,19 +777,21 @@ class SURFCORE_OT_feature_modifier(bpy.types.Operator):
             self.report({'INFO'}, "Feature Modifier: pick the source objects (curves or surfaces) first")
             return {'CANCELLED'}
         self.feature = json.dumps([o.name for o in feature])
-        srcs = [("S", surface_world(o.name)) if is_surface(o) else ("C", curve_world(o)) for o in feature]
-        opts = self.opts()
+        srcs = [source_tuple(o, opts.get("shrink_to_trim")) for o in feature]
         made, notes = [], []
-        for t in tgts:
-            base = {"reference": ref.name, "target": t.name, "feature": [o.name for o in feature],
-                    "surfaces": [ref.name, t.name] + [o.name for o in feature if is_surface(o)],
-                    "curves": [o.name for o in feature if not is_surface(o)], **opts}
+        groups = [[t] for t in tgts] if self.multiple_outputs or len(tgts) == 1 else [tgts]
+        for grp in groups:                      # Multiple Outputs off: one output over all targets joined
+            target = grp[0].name if len(grp) == 1 else [t.name for t in grp]
+            refs = [ref.name] + [t.name for t in grp]
+            base = {"reference": ref.name, "target": target, "feature": [o.name for o in feature],
+                    "surfaces": ([] if curve_ref else refs) + [o.name for o in feature if is_surface(o)],
+                    "curves": (refs if curve_ref else []) + [o.name for o in feature if not is_surface(o)], **opts}
             try:
-                res = feature_modify(surface_world(ref.name), surface_world(t.name), srcs, opts)
+                res = feature_modify(_world(ref.name), target_world(target), srcs, opts)
             except (ValueError, np.linalg.LinAlgError) as e:
-                self.report({'WARNING'}, f"Feature Modifier: {t.name}: {e}")
+                self.report({'WARNING'}, f"Feature Modifier: {', '.join(t.name for t in grp)}: {e}")
                 continue
-            for o, (kind, g, note) in zip(feature, res):
+            for o, (kind, g, note, _loops) in zip(feature, res):
                 if note:
                     notes.append(f"{o.name}: {note}")
                 if kind == "C":

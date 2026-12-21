@@ -117,16 +117,28 @@ def _fillet(sp):
     if sp["tool"] == "FILLETSET":
         import json
         o.update(set_a=json.dumps(sp["set_a"]), set_b=json.dumps(sp["set_b"]))
+        if sp.get("radii") and sp.get("constant"):      # constant Build Theoretical with several surfaces on a side
+            kind = sp.get("kind", "THEO_CHORD")
+            o.update(variable=False, construction="BUILD_THEO", chordal_type=kind[5:], chord_distance=sp["radii"][0][1],
+                     section={"G1_CIRCULAR_ARC": "G1_CIRCULAR"}.get(sp.get("section"), "G1_TANGENT"), form=sp.get("form", 0.5))
+            if sp.get("surface_type"):
+                o["surface_type"] = sp["surface_type"]
+            return [o]
         if sp.get("radii"):                             # Variable with several surfaces on a side
             from .units import mm_per_unit
             pts = sorted(sp["radii"])
             kind = sp.get("kind")                       # what the points are (none: the ball's radius)
             o.update(variable=True, radius=pts[0][1], end_radius=pts[-1][1], mid_radius=0.0,
-                     construction="ARC_CHORD" if kind in ("CHORD", "TANGENT") else "RADIUS",
+                     construction="ARC_CHORD" if kind in ("CHORD", "TANGENT") else "BUILD_THEO" if kind in ("THEO_CHORD", "THEO_TANGENT") else "RADIUS",
                      variable_specify="CENTER" if kind == "CENTER" else "RADIUS",
                      radius_points=", ".join(f"{t!r} {r * mm_per_unit()!r}" for t, r in pts[1:-1]))
+            if kind in ("THEO_CHORD", "THEO_TANGENT"):
+                o["chordal_type"] = kind[5:]
             if kind in ("CHORD", "TANGENT"):
                 o["chordal_type"] = kind
+                o["use_min_radius"] = bool(sp.get("min_radius"))
+                if sp.get("min_radius"):
+                    o["min_radius"] = sp["min_radius"]
             if sp.get("surface_type"):
                 o["surface_type"] = sp["surface_type"]
             arc = {"G1_TANGENT_ARC": "G1_TANGENT", "G1_CIRCULAR_ARC": "G1_CIRCULAR"}      # Arc (Chord)'s G1 sections

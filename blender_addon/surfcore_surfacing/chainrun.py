@@ -638,6 +638,84 @@ def meet(A, ea, B, eb):
     return put(A, PA), put(B, PB)
 
 
+def coplanar_held(A, B, J, band, QA, QB):
+    """coplanar with each CV's change kept in its own directions: QA[c], QB[c] (3 x m arrays, m 0 .. 3) for the CVs across
+    of the two sides; rows of residuals scaled by the lengths, so that units do not matter."""
+    A, B = np.array(A), np.array(B)
+    cols, deg, knots = band
+    v = np.linspace(knots[deg], knots[-deg - 1], 4 * len(cols))
+    N, D = _across(deg, knots, v), _across(deg, knots, v, 1)
+    sv = D @ J[cols]
+    sv = sv / np.maximum(np.linalg.norm(sv, axis=1), 1e-300)[:, None]
+    at = np.cumsum([0] + [Q.shape[1] for Q in list(QA) + list(QB)])
+    if not at[-1]:
+        return A, B
+    for _ in range(40):
+        a, b = N @ A[cols], N @ B[cols]
+        s = np.maximum(np.linalg.norm(a, axis=1) * np.linalg.norm(b, axis=1), 1e-300)
+        g = np.einsum("ij,ij->i", sv, np.cross(a, b)) / s
+        if np.abs(g).max() < 1e-14:
+            break
+        ga, gb = np.cross(b, sv) / s[:, None], np.cross(sv, a) / s[:, None]
+        m = np.zeros((len(v), at[-1]))
+        for x, c in enumerate(cols):
+            m[:, at[c]:at[c + 1]] += N[:, x, None] * (ga @ QA[c])
+            m[:, at[len(QA) + c]:at[len(QA) + c + 1]] += N[:, x, None] * (gb @ QB[c])
+        step = np.linalg.lstsq(m, -g, rcond=1e-12)[0]
+        for c in range(len(QA)):
+            A[c] += QA[c] @ step[at[c]:at[c + 1]]
+            B[c] += QB[c] @ step[at[len(QA) + c]:at[len(QA) + c + 1]]
+    return A, B
+
+
+def meet_held(A, ea, B, eb, held):
+    """meet for surfaces whose edges across (V0, V1) lie on other surfaces (Freeform Blend's pieces along a chain): the edge rows
+    of the CVs beside the joint stay, held = (rows at V0, rows at V1) beyond the edge rows that keep the continuity: the first of
+    them (G1) moves only in the tangent plane at the joint, further ones (G2, G3) the first stays and the last moves in that
+    plane, so that position, tangent and curvature across are kept. (A, B); unchanged where their CVs across or their weights
+    differ."""
+    if A[1] != B[1] or A[5] != B[5] or not np.allclose(A[3], B[3], rtol=0.0, atol=1e-12) \
+            or any(S[7] is not None and any(abs(w - 1.0) > 1e-12 for w in S[7]) for S in (A, B)):
+        return A, B
+    PA = np.array(A[6], dtype=np.float64).reshape(A[4], A[5], 3)
+    PB = np.array(B[6], dtype=np.float64).reshape(B[4], B[5], 3)
+    ia, ib = (-1, -2) if ea else (0, 1)
+    ja, jb = (-1, -2) if eb else (0, 1)
+    across = slice(None, None, -1) if np.linalg.norm(PA[ia][0] - PB[ja][0]) > np.linalg.norm(PA[ia][0] - PB[ja][-1]) else slice(None)
+    J = 0.5 * (PA[ia] + PB[ja][across])
+    K = A[5]
+    if A[0] >= 2 and B[0] >= 2 and A[4] >= 4 and B[4] >= 4 and K >= 2:
+        a0, b0 = PA[ia] - PA[ib], PB[jb][across] - PB[ja][across]
+        free = {c: np.eye(3) for c in range(K)}
+        for row, step, n in ((0, 1, held[0]), (K - 1, -1, held[1])):
+            free[row] = np.zeros((3, 0))                # the edge rows stay
+            if n < 1 or K < 3:
+                continue
+            nrm = np.cross(J[row + step] - J[row], a0[row]) + np.cross(J[row + step] - J[row], b0[row])
+            if np.linalg.norm(nrm) < 1e-300:
+                continue
+            nrm = nrm / np.linalg.norm(nrm)
+            plane = np.linalg.svd(np.eye(3) - np.outer(nrm, nrm))[0][:, :2]
+            for x in range(1, n + 1):
+                r = row + step * x
+                if 0 < r < K - 1:
+                    Q = plane if x == n else np.zeros((3, 0))
+                    have = free[r]
+                    if have.shape[1] == 3:
+                        free[r] = Q
+                    elif have.shape[1] and Q.shape[1]:          # (claimed by both sides: along both planes' line)
+                        d = np.cross(np.cross(*have.T), np.cross(*Q.T))
+                        free[r] = (d / np.linalg.norm(d))[:, None] if np.linalg.norm(d) > 1e-12 else np.zeros((3, 0))
+                    else:
+                        free[r] = np.zeros((3, 0))
+        Q = [free[c] for c in range(K)]
+        a, b = coplanar_held(a0, b0, J, (list(range(K)), A[1], list(A[3])), Q, Q)
+        PA[ib], PB[jb] = J - a, (J + b)[across]
+    PA[ia], PB[ja] = J, J[across]
+    put = lambda S, P: (*S[:6], [tuple(map(float, q)) for q in P.reshape(-1, 3)], S[7])
+    return put(A, PA), put(B, PB)
+
+
 def joined(sc, S, name, joints, raw):
     """The piece S of the curve `name` with its joints made exact (Chain Select of pieces built one curve at a time: Draft Type
     Normal, Accelerated Surface). joints: the history's [{"end": its end, "their": the neighbour's end, "spec": the neighbour's

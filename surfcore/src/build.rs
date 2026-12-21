@@ -1475,6 +1475,10 @@ pub enum VariableKind {
     /// The width (Construction Type Arc (Chord)), as [`FilletWidth`].
     Chord,
     Tangent,
+    /// The length of Construction Type Build Theoretical (Chordal Length / Tangent Length), measured from the surfaces'
+    /// intersection (the sets' fillet: [`law_strip`] with `theo`); the ball that places each station is Arc (Chord)'s.
+    TheoChord,
+    TheoTangent,
 }
 
 /// The ball radius law of a variable fillet of this kind through the points `pts` (sorted), and the radii of the ball for
@@ -1484,8 +1488,8 @@ pub(crate) fn variable_law<'a>(pts: &'a [(f64, f64)], kind: VariableKind, sectio
         let x = radius_law(pts, s);
         match kind {
             VariableKind::Ball => x,
-            VariableKind::Chord => FilletWidth::Chord(x).radius(na, nb),
-            VariableKind::Tangent => FilletWidth::Tangent(x).radius(na, nb),
+            VariableKind::Chord | VariableKind::TheoChord => FilletWidth::Chord(x).radius(na, nb),
+            VariableKind::Tangent | VariableKind::TheoTangent => FilletWidth::Tangent(x).radius(na, nb),
             VariableKind::Center => {
                 // (as the sets' fillet: the contacts at d from the corner of the tangent lines, d from the section's middle radius)
                 let phi = na.dot(nb).clamp(-1.0, 1.0).acos();
@@ -1516,12 +1520,13 @@ pub(crate) struct CenterFix<'a> {
 
 /// The factor (ball radius for the section's own middle radius / the planar rule's) along s, solved at up to 13 stations
 /// spread over 0 .. 1 and joined as a radius law ([`radius_law`]); 1 where the solve finds nothing.
-fn center_factors(ae: &NurbsSurface, be: &NurbsSurface, fix: &CenterFix, sk: &[f64], moved: &[Vec3], radii: &[f64]) -> Vec<(f64, f64)> {
+fn center_factors(ae: &NurbsSurface, be: &NurbsSurface, fix: &CenterFix, sk: &[f64], moved: &[Vec3], radii: &[f64], inner: bool) -> Vec<(f64, f64)> {
     const M: usize = 12;
     let mut out: Vec<(f64, f64)> = Vec::with_capacity(M + 1);
     for m in 0..=M {
         let s = m as f64 / M as f64;
-        let Some(k) = (0..sk.len()).min_by(|&x, &y| (sk[x] - s).abs().total_cmp(&(sk[y] - s).abs())) else { continue };
+        // (inner: only stations between the ends, where the law runs on with its end slope beyond them and the points' law does not)
+        let Some(k) = (0..sk.len()).filter(|&x| !inner || (-1e-9..=1.0 + 1e-9).contains(&sk[x])).min_by(|&x, &y| (sk[x] - s).abs().total_cmp(&(sk[y] - s).abs())) else { continue };
         if out.last().is_some_and(|p: &(f64, f64)| (p.0 - sk[k]).abs() < 1e-9) {
             continue;
         }
@@ -1581,10 +1586,42 @@ pub fn fillet_variable_stations_kind(a: &NurbsSurface, b: &NurbsSurface, radii: 
     let (law, est) = variable_law(&pts, kind, section);
     let fix = CenterFix { section, pts: &pts };
     let st = law_stations(a, b, est.0, est.1, &law, side_a, side_b, if kind == VariableKind::Center { Some(&fix) } else { None })?;
-    Ok((0..st.moved.len())
+    Ok(stations_between_ends(&st, None))
+}
+
+/// The stations of `st` from s 0 to 1. The ends lie between the centre line's samples: there a station is put in between the
+/// two samples around the end (its radius `radius_at(s)` where given, else in between too), so that s 0 and 1 are stations.
+fn stations_between_ends(st: &LawStations, radius_at: Option<&dyn Fn(f64) -> f64>) -> Vec<FilletStation> {
+    let all: Vec<FilletStation> = (0..st.moved.len())
         .map(|k| ((st.t[k] - st.t0) / (st.t1 - st.t0), st.moved[k], st.contacts[k].0, st.contacts[k].1, st.radii[k]))
-        .filter(|x| x.0 >= -1e-9 && x.0 <= 1.0 + 1e-9)
-        .collect())
+        .collect();
+    let mut out: Vec<FilletStation> = all.iter().copied().filter(|x| x.0 >= -1e-9 && x.0 <= 1.0 + 1e-9).collect();
+    if st.ring || out.is_empty() {
+        return out;
+    }
+    let at = |p: &FilletStation, q: &FilletStation, s: f64| -> FilletStation {
+        let w = (s - p.0) / (q.0 - p.0);
+        let r = radius_at.map_or(p.4 + (q.4 - p.4) * w, |f| f(s));
+        let c = p.1 + (q.1 - p.1) * w;
+        // (the contacts one radius from the centre, along the directions in between)
+        let on = |x: Vec3, y: Vec3| -> Vec3 {
+            let d = (x - p.1) + ((y - q.1) - (x - p.1)) * w;
+            let n = d.norm();
+            if n > 0.0 { c + d * (r / n) } else { x + (y - x) * w }
+        };
+        (s, c, on(p.2, q.2), on(p.3, q.3), r)
+    };
+    if let Some(i) = all.iter().position(|x| x.0 >= -1e-9) {
+        if all[i].0 > 1e-9 && i > 0 {
+            out.insert(0, at(&all[i - 1], &all[i], 0.0));
+        }
+    }
+    if let Some(i) = all.iter().rposition(|x| x.0 <= 1.0 + 1e-9) {
+        if all[i].0 < 1.0 - 1e-9 && i + 1 < all.len() {
+            out.push(at(&all[i], &all[i + 1], 1.0));
+        }
+    }
+    out
 }
 
 /// The width of a fillet whose contact lines are given instead of its radius (Alias' Construction Type
@@ -1698,31 +1735,62 @@ fn law_stations_on(a: &NurbsSurface, b: &NurbsSurface, ae: NurbsSurface, be: Nur
     let t = crate::ops::chord_params(&centers);
     let (mut ga, mut gb) = (None, None);
     let mut inside = Vec::with_capacity(n);
+    let mut guesses = Vec::with_capacity(n);
     for c in &centers {
         let pa = project_wrap(&ae, *c, ga, ca);
         let pb = project_wrap(&be, *c, gb, cb);
         ga = Some(pa);
         gb = Some(pb);
+        guesses.push((pa, pb));
         inside.push(!outside(a, ae.point(pa.0, pa.1)) && !outside(b, be.point(pb.0, pb.1)));
     }
     let first = inside.iter().position(|&x| x).ok_or_else(|| Error::Invalid("the fillet does not touch both surfaces".into()))?;
     let last = inside.iter().rposition(|&x| x).unwrap();
-    let (t0, t1) = (t[first], t[last].max(t[first] + 1e-9));
-    // move every centre onto its own radius
+    // the ends between the samples of the centre line (the samples lie a few mm apart: counted from the samples, the law's 0 and
+    // 1 fell up to one step inside the fillet's ends, which put the middle radius of a 5 -> 15 fillet 0.6 % off)
+    let cross = |i: usize, o: usize| -> f64 {
+        let (mut lo, mut hi) = (0.0, 1.0); // lo: inside, hi: outside, as fractions from sample i toward sample o
+        for _ in 0..40 {
+            let m = 0.5 * (lo + hi);
+            let c = centers[i] + (centers[o] - centers[i]) * m;
+            let pa = project_wrap(&ae, c, Some(guesses[i].0), ca);
+            let pb = project_wrap(&be, c, Some(guesses[i].1), cb);
+            if !outside(a, ae.point(pa.0, pa.1)) && !outside(b, be.point(pb.0, pb.1)) {
+                lo = m;
+            } else {
+                hi = m;
+            }
+        }
+        t[i] + (t[o] - t[i]) * lo
+    };
+    let t0 = if first > 0 && !ring { cross(first, first - 1) } else { t[first] };
+    let t1 = if last + 1 < n && !ring { cross(last, last + 1) } else { t[last] };
+    let (t0, t1) = (t0, t1.max(t0 + 1e-9));
+    // move every centre onto its own radius; beyond the ends (on the inputs made longer, cut away afterwards) the law runs on
+    // with its slope at the end, so that the surface through the sections has no kink right at its cut ends
     let sk: Vec<f64> = t.iter().map(|tk| (tk - t0) / (t1 - t0)).collect();
-    let (moved, radii, contacts, uvs) = move_onto(&ae, &be, &centers, ring, &sk, law, rmin, side_a, side_b, fix)?;
+    let on = |s: f64, na: Vec3, nb: Vec3| -> f64 {
+        const H: f64 = 1e-3;
+        if ring || (0.0..=1.0).contains(&s) {
+            return law(s, na, nb);
+        }
+        let (e, f) = if s < 0.0 { (0.0, H) } else { (1.0, 1.0 - H) };
+        let (re, rf) = (law(e, na, nb), law(f, na, nb));
+        (re + (s - e) * (re - rf) / (e - f)).clamp(0.5 * re, 2.0 * re)
+    };
+    let (moved, radii, contacts, uvs) = move_onto(&ae, &be, &centers, ring, &sk, &on, rmin, side_a, side_b, fix, true)?;
     Ok(LawStations { ring, ae, be, t, t0, t1, moved, radii, contacts, uvs })
 }
 
 /// The ball centres `centers` (a centre line) each moved in its normal plane onto the ball of radius `law(sk[k], na, nb)` that
-/// touches `ae` and `be`: (centres, radii, contacts, their uv).
+/// touches `ae` and `be`: (centres, radii, contacts, their uv). `inner`: Center Radius is corrected from the stations between s 0 and 1 only.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn move_onto(ae: &NurbsSurface, be: &NurbsSurface, centers: &[Vec3], ring: bool, sk: &[f64], law: &dyn Fn(f64, Vec3, Vec3) -> f64, rmin: f64, side_a: f64, side_b: f64,
-             fix: Option<&CenterFix>) -> Result<(Vec<Vec3>, Vec<f64>, Vec<(Vec3, Vec3)>, Vec<((f64, f64), (f64, f64))>), Error> {
+             fix: Option<&CenterFix>, inner: bool) -> Result<(Vec<Vec3>, Vec<f64>, Vec<(Vec3, Vec3)>, Vec<((f64, f64), (f64, f64))>), Error> {
     let first = move_once(ae, be, centers, ring, sk, law, rmin, side_a, side_b)?;
     let Some(fix) = fix else { return Ok(first) };
     // Center Radius on curved inputs: the planar rule's balls, then every one scaled by its station's factor
-    let q = center_factors(ae, be, fix, sk, &first.0, &first.1);
+    let q = center_factors(ae, be, fix, sk, &first.0, &first.1, inner);
     if q.iter().all(|p| (p.1 - 1.0).abs() < 1e-12) {
         return Ok(first);
     }
@@ -1784,11 +1852,36 @@ fn move_once(ae: &NurbsSurface, be: &NurbsSurface, centers: &[Vec3], ring: bool,
 /// the surface and per station (centre, contact a, contact b, radius).
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub(crate) fn law_strip(ae: &NurbsSurface, be: &NurbsSurface, centers: &[Vec3], sk: &[f64], law: &dyn Fn(f64, Vec3, Vec3) -> f64, rmin: f64, section: &Section, side_a: f64, side_b: f64, tol: f64,
-                        fix: Option<&CenterFix>) -> Result<(NurbsSurface, Vec<(Vec3, Vec3, Vec3, f64)>), Error> {
+                        fix: Option<&CenterFix>, theo: Option<(bool, &[(f64, f64)])>) -> Result<(NurbsSurface, Vec<(Vec3, Vec3, Vec3, f64)>), Error> {
     if centers.len() < 6 || sk.len() != centers.len() {
         return Err(Error::Invalid("fillet spine too short".into()));
     }
-    let (moved, radii, contacts, uvs) = move_onto(ae, be, centers, false, sk, law, rmin, side_a, side_b, fix)?;
+    let (moved, radii, mut contacts, mut uvs) = move_onto(ae, be, centers, false, sk, law, rmin, side_a, side_b, fix, false)?;
+    if let Some((tangent, pts)) = theo {
+        // Build Theoretical: the ball only places the station; contacts and section measured from the surfaces' intersection
+        let n = moved.len();
+        let mut sections = Vec::with_capacity(n);
+        let mut proto = None;
+        for k in 0..n {
+            let tan = (centers[(k + 1).min(n - 1)] - centers[k.saturating_sub(1)]).normalized(1e-300).ok_or_else(|| Error::Invalid("degenerate fillet spine".into()))?;
+            let got = theo_station(ae, be, moved[k], tan, contacts[k], uvs[k], radius_law(pts, sk[k]), tangent, section, side_a, side_b, 1e-9 * (1.0 + moved[k].norm()));
+            let sec = match got {
+                Some((cvs, ca, cb, pa, pb)) => {
+                    contacts[k] = (ca, cb);
+                    uvs[k] = (pa, pb);
+                    NurbsCurve::bezier(cvs)?
+                }
+                // (far beyond the ends, on the inputs carried on, where it is cut away: the ball's section)
+                None if !(-0.02..=1.02).contains(&sk[k]) => section_curve(section, ae, be, moved[k], radii[k], contacts[k].0, contacts[k].1, uvs[k].0, uvs[k].1)?,
+                None => return Err(Error::Invalid("Build Theoretical: the surfaces' intersection or the contacts were not found".into())),
+            };
+            sections.push(sec.points.clone());
+            proto = Some(sec);
+        }
+        let stations = (0..n).map(|k| (moved[k], contacts[k].0, contacts[k].1, radii[k])).collect();
+        let f = loft_within(&sections, &proto.unwrap(), &moved, tol)?;
+        return Ok((f, stations));
+    }
     let stations = (0..moved.len()).map(|k| (moved[k], contacts[k].0, contacts[k].1, radii[k])).collect();
     let t = crate::ops::chord_params(&moved);
     let st = LawStations { ring: false, ae: ae.clone(), be: be.clone(), t, t0: 0.0, t1: 1.0, moved, radii, contacts, uvs };
@@ -1812,10 +1905,7 @@ pub fn fillet_variable_stations(a: &NurbsSurface, b: &NurbsSurface, radii: &[(f6
     let rmax = pts.iter().map(|p| p.1).fold(0.0, f64::max);
     let law = |s: f64, _na: Vec3, _nb: Vec3| radius_law(&pts, s);
     let st = law_stations(a, b, rmin, rmax, &law, side_a, side_b, None)?;
-    Ok((0..st.moved.len())
-        .map(|k| ((st.t[k] - st.t0) / (st.t1 - st.t0), st.moved[k], st.contacts[k].0, st.contacts[k].1, st.radii[k]))
-        .filter(|x| x.0 >= -1e-9 && x.0 <= 1.0 + 1e-9)
-        .collect())
+    Ok(stations_between_ends(&st, Some(&|s: f64| radius_law(&pts, s))))
 }
 
 /// The fillet whose ball radius at every station is `law(s, na, nb)` (s = 0..1 between the ends of the
@@ -1863,14 +1953,23 @@ fn law_surface(st: &LawStations, section: &Section, tol: f64) -> Result<(NurbsSu
         sections.push(sec.points.clone());
         proto = Some(sec);
     }
-    let proto = proto.unwrap();
+    let f = loft_within(&sections, &proto.unwrap(), moved, tol)?;
+    // the radii between the ends on the originals
+    let used: Vec<f64> = (0..n).filter(|&k| t[k] >= *t0 - 1e-12 && t[k] <= *t1 + 1e-12).map(|k| radii[k]).collect();
+    let rr = (used.iter().copied().fold(f64::MAX, f64::min), used.iter().copied().fold(0.0, f64::max));
+    Ok((f, rr))
+}
+
+/// The surface through the sections (CVs of `proto`'s form) at the stations `moved`, with the fewest spans along within `tol`.
+fn loft_within(sections: &[Vec<Vec3>], proto: &NurbsCurve, moved: &[Vec3], tol: f64) -> Result<NurbsSurface, Error> {
+    let n = moved.len();
     let tm = crate::ops::chord_params(moved);
     let deg = 5.min(n - 1);
     let max_spans = (n - deg).clamp(1, 24);
     let samples: Vec<f64> = (0..=8).map(|i| i as f64 / 8.0).collect();
     let mut best = None;
     for spans in 1..=max_spans {
-        let s = loft_sections(&sections, None, &proto, &tm, deg, spans)?;
+        let s = loft_sections(sections, None, proto, &tm, deg, spans)?;
         let mut dev: f64 = 0.0;
         for (k, sec) in sections.iter().enumerate() {
             let arc = NurbsCurve::new(proto.degree, proto.knots.clone(), sec.clone(), proto.weights.clone())?;
@@ -1883,11 +1982,115 @@ fn law_surface(st: &LawStations, section: &Section, tol: f64) -> Result<(NurbsSu
             break;
         }
     }
-    let f = best.unwrap();
-    // the radii between the ends on the originals
-    let used: Vec<f64> = (0..n).filter(|&k| t[k] >= *t0 - 1e-12 && t[k] <= *t1 + 1e-12).map(|k| radii[k]).collect();
-    let rr = (used.iter().copied().fold(f64::MAX, f64::min), used.iter().copied().fold(0.0, f64::max));
-    Ok((f, rr))
+    Ok(best.unwrap())
+}
+
+/// Build Theoretical at one station of a set fillet (Alias 2027.1, alias_check/FILLET_THEO_2027.md; the rule of theofillet.py):
+/// K, the surfaces' intersection point in the plane through `c` square to `tan`; in the plane through K square to the
+/// intersection both contacts at the same straight distance d from K (`tangent`: d = `len`, else the contacts `len` apart);
+/// the section drawn in the frame of the contacts' tangent lines (their corner by least squares). `ball` / `uv`: the ball's
+/// contacts there (the start). Returns (section CVs from a to b, contact a, contact b, their uv); None when nothing is found.
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
+fn theo_station(ae: &NurbsSurface, be: &NurbsSurface, c: Vec3, tan: Vec3, ball: (Vec3, Vec3), uv: ((f64, f64), (f64, f64)), len: f64, tangent: bool, section: &Section,
+                side_a: f64, side_b: f64, tol: f64) -> Option<(Vec<Vec3>, Vec3, Vec3, (f64, f64), (f64, f64))> {
+    let (cla, clb) = (closed_directions(ae), closed_directions(be));
+    let toward = |t: Vec3, to: Vec3| if t.dot(to) >= 0.0 { t } else { -t };
+    let corner = |pa: Vec3, ta: Vec3, pb: Vec3, tb: Vec3| {
+        // the middle of the shortest line between the lines pa + x ta and pb + y tb
+        let (aa, ab, bb, r) = (ta.dot(ta), ta.dot(tb), tb.dot(tb), pb - pa);
+        let det = aa * bb - ab * ab;
+        if det.abs() < 1e-14 {
+            return None;
+        }
+        let (ra, rb) = (ta.dot(r), tb.dot(r));
+        let (x, y) = ((ra * bb - ab * rb) / det, (ab * ra - aa * rb) / det);
+        Some(((pa + ta * x) + (pb + tb * y)) * 0.5)
+    };
+    // start: the corner of the ball contacts' tangent lines in the station's plane
+    let (na0, nb0) = (unit_normal(ae, uv.0 .0, uv.0 .1)?, unit_normal(be, uv.1 .0, uv.1 .1)?);
+    let q0 = corner(ball.0, toward(tan.cross(na0), ball.1 - ball.0), ball.1, toward(tan.cross(nb0), ball.0 - ball.1))?;
+    let (mut a, mut b) = (project_wrap(ae, q0, Some(uv.0), cla), project_wrap(be, q0, Some(uv.1), clb));
+    // K: A(a) = B(b) and on the station's plane
+    let mut found = false;
+    for _ in 0..50 {
+        let (da, db) = (ae.derivs2(a.0, a.1, 1), be.derivs2(b.0, b.1, 1));
+        let gap = da[0][0] - db[0][0];
+        let off = tan.dot(da[0][0] - c);
+        if gap.norm() < tol && off.abs() < tol {
+            found = true;
+            break;
+        }
+        let row = |i: usize| {
+            let g = |v: Vec3| [v.x, v.y, v.z][i];
+            [g(da[1][0]), g(da[0][1]), -g(db[1][0]), -g(db[0][1])]
+        };
+        let m = [row(0), row(1), row(2), [tan.dot(da[1][0]), tan.dot(da[0][1]), 0.0, 0.0]];
+        let x = solve4(m, [-gap.x, -gap.y, -gap.z, -off])?;
+        a = (a.0 + x[0], a.1 + x[1]);
+        b = (b.0 + x[2], b.1 + x[3]);
+    }
+    if !found {
+        return None;
+    }
+    let k = ae.point(a.0, a.1);
+    let (na, nb) = (unit_normal(ae, a.0, a.1)? * side_a, unit_normal(be, b.0, b.1)? * side_b);
+    let t = toward(na.cross(nb).normalized(1e-12)?, tan);
+    // A's contact runs from K toward B's ball side, and back
+    let (ta, tb) = (toward(t.cross(na).normalized(1e-12)?, nb), toward(t.cross(nb).normalized(1e-12)?, na));
+    let contact = |s: &NurbsSurface, cl: (bool, bool), start: (f64, f64), dir: Vec3, d: f64| -> Option<(Vec3, (f64, f64))> {
+        let mut p = project_wrap(s, k + dir * d, Some(start), cl);
+        for _ in 0..40 {
+            let ds = s.derivs2(p.0, p.1, 1);
+            let r = ds[0][0] - k;
+            let dist = r.norm().max(1e-300);
+            let f = [t.dot(r), dist - d];
+            if f[0].abs() < tol && f[1].abs() < tol {
+                return Some((ds[0][0], p));
+            }
+            let j = [[t.dot(ds[1][0]), t.dot(ds[0][1])], [r.dot(ds[1][0]) / dist, r.dot(ds[0][1]) / dist]];
+            let det = j[0][0] * j[1][1] - j[0][1] * j[1][0];
+            if det.abs() < 1e-300 {
+                return None;
+            }
+            p = (p.0 - (f[0] * j[1][1] - f[1] * j[0][1]) / det, p.1 - (j[0][0] * f[1] - j[1][0] * f[0]) / det);
+        }
+        None
+    };
+    let both = |d: f64| Some((contact(ae, cla, uv.0, ta, d)?, contact(be, clb, uv.1, tb, d)?));
+    let d = if tangent {
+        len
+    } else {
+        // Chordal Length: the contacts that far apart (secant from the planar rule)
+        let phi = ta.dot(tb).clamp(-1.0, 1.0).acos();
+        let g = |x: f64| both(x).map(|(p, q)| p.0.distance(q.0) - len);
+        let mut d0 = len / (2.0 * (0.5 * phi).sin()).max(1e-6);
+        let mut d1 = d0 * 1.01;
+        let (mut g0, mut g1) = (g(d0)?, g(d1)?);
+        for _ in 0..30 {
+            if g1.abs() < tol || (g1 - g0).abs() < 1e-300 {
+                break;
+            }
+            let next = d1 - g1 * (d1 - d0) / (g1 - g0);
+            (d0, g0, d1) = (d1, g1, next);
+            g1 = g(d1)?;
+        }
+        if g1.abs() > 1e3 * tol {
+            return None;
+        }
+        d1
+    };
+    let ((ca, pa), (cb, pb)) = both(d)?;
+    let tan_a = toward(t.cross(unit_normal(ae, pa.0, pa.1)?).normalized(1e-12)?, k - ca);
+    let tan_b = toward(t.cross(unit_normal(be, pb.0, pb.1)?).normalized(1e-12)?, k - cb);
+    let kt = corner(ca, tan_a, cb, tan_b)?;
+    let (la, lb) = (ca - kt, cb - kt);
+    let theta = (la.dot(lb) / (la.norm() * lb.norm()).max(1e-300)).clamp(-1.0, 1.0).acos();
+    let shape = section.shape(theta)?;
+    let mut cvs: Vec<Vec3> = shape.iter().map(|&(x, y)| kt + la * x + lb * y).collect();
+    if cvs[0].distance(ca) > cvs[cvs.len() - 1].distance(ca) {
+        cvs.reverse();
+    }
+    Some((cvs, ca, cb, pa, pb))
 }
 
 /// Round a pipe with a radius at the end other than at the start: the contact line ends beside its start; the step between

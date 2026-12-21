@@ -1763,6 +1763,8 @@ def _compute(spec):
         from .importing import TRIM_KEY
         o = bpy.data.objects.get(spec["own"])
         r = compute(spec, spec["own"])
+        if r[3] is not None:                              # Shrink to Trim: the trims in the shrunk surface's (u, v)
+            return r[1], r[2], r[3]
         return r[1], r[2], json.loads(o[TRIM_KEY])["loops"] if o is not None and TRIM_KEY in o else UNTRIM
     if tool == "OBJOFFSET":                               # Object Edit > Offset
         from .objoffset import offset_surface, offset_surface_nuv
@@ -6322,6 +6324,13 @@ class SURFCORE_OT_surface_fillet(FlowOptions, _CurveTool, bpy.types.Operator):
         """The section's shape value for the core: the Knee Ratio for Lead and Bias, else the Form Factor."""
         return self.knee_ratio if (name or self.section) in ("LEAD", "BIAS") else self.form
 
+    def _several(self):
+        """More than one surface on a side (as picked)."""
+        try:
+            return len(json.loads(self.set_a or "[]")) > 1 or len(json.loads(self.set_b or "[]")) > 1
+        except ValueError:
+            return False
+
     def draw(self, context):
         col = self.layout.column()
         col.prop(self, "variable")
@@ -6357,7 +6366,7 @@ class SURFCORE_OT_surface_fillet(FlowOptions, _CurveTool, bpy.types.Operator):
                 col.prop(self, "use_min_radius")
                 if self.use_min_radius:
                     col.prop(self, "min_radius")
-            if self.construction != "BUILD_THEO":
+            if self.construction != "BUILD_THEO" or self._several():    # (Build Theoretical: the sets' fillet then)
                 col.prop(self, "surface_type")
             if self.construction == "RADIUS":
                 if vs == "G0_CHAMFER":
@@ -6571,6 +6580,8 @@ class SURFCORE_OT_surface_fillet(FlowOptions, _CurveTool, bpy.types.Operator):
             return res
         if self.construction in ("ARC_CHORD", "BUILD_THEO"):
             what = "Arc (Chord)" if self.construction == "ARC_CHORD" else "Build Theoretical"
+            if not one_each and self.construction == "BUILD_THEO":
+                return self._variable_sets(context, A, B, trim, constant=True)
             if not one_each:
                 self.report({'WARNING'}, f"Surface Fillet: {what} needs one surface per side")
                 return {'CANCELLED'}
@@ -6601,57 +6612,86 @@ class SURFCORE_OT_surface_fillet(FlowOptions, _CurveTool, bpy.types.Operator):
             opts["crown"] = cr
         return make_fillet_sets(self, context, A, B, opts, self.flip_a, self.flip_b, trim)
 
-    def _variable_sets(self, context, A, B, trim):
+    def _variable_sets(self, context, A, B, trim, constant=False):
         """Variable with several surfaces on a side (or Surface Type Bezier): the sets' fillet with the ball's radius following
         the points along the whole chain (position 0 .. 1 from the chain's start to its end; plain geometry, not compared with
         Alias). The points are the ball's radius, the sections' Center Radius or Arc (Chord)'s widths, each at every station
-        from its own corner as with one surface per side."""
-        vs = self.variable_section
-        if self.construction == "BUILD_THEO":
-            self.report({'WARNING'}, "Surface Fillet: Variable Build Theoretical needs one surface per side")
+        from its own corner as with one surface per side, or Build Theoretical's lengths, each from the surfaces' intersection
+        there. constant: Build Theoretical (not Variable) with several surfaces on a side, the Length all along."""
+        vs = self.section if constant else self.variable_section
+        theo = self.construction == "BUILD_THEO"
+        if theo and vs not in ("G1_TANGENT", "G1_CIRCULAR"):
+            self.report({'WARNING'}, "Surface Fillet: Build Theoretical is built for the G1 Tangent and G1 Circular sections")
             return {'CANCELLED'}
         chord = self.construction == "ARC_CHORD"
-        if chord and self.use_min_radius and vs in FORM_SECTIONS:
-            self.report({'WARNING'}, "Surface Fillet: Variable Arc (Chord) with Use Minimum Radius needs one surface per side")
-            return {'CANCELLED'}
-        ex = self.explicit_control and not chord
+        ex = self.explicit_control and not (chord or theo)
         sec = self._section(vs) if ex else self._section(vs).split(":V")[0]
         kind = None
-        if chord:                              # Alias' G1 sections under Arc (Chord), as with one surface per side
+        if chord or theo:                      # Alias' G1 sections under Arc (Chord) and Build Theoretical, as with one surface per side
             sec = {"G1_TANGENT": "G1_TANGENT_ARC", "G1_CIRCULAR": "G1_CIRCULAR_ARC"}.get(sec, sec)
-            kind = self.chordal_type
+            kind = ("THEO_" if theo else "") + self.chordal_type
         elif vs not in BALL_SECTIONS and self.variable_specify == "CENTER":
             kind = "CENTER"
-        radii = [[0.0, self.radius]] + self._mids(context) + [[1.0, self.end_radius]]
-        opts = {"section": sec, "radius": self.radius, "center": False, "form": self._shape(vs),
+        if constant:
+            radii = [[0.0, self.chord_distance], [1.0, self.chord_distance]]
+        else:
+            radii = [[0.0, self.radius]] + self._mids(context) + [[1.0, self.end_radius]]
+        opts = {"section": sec, "radius": radii[0][1], "center": False, "form": self._shape(vs),
                 "surface_type": self.surface_type,
                 "degree_along": self.u_degree if ex else 5, "degree_across": self.v_degree if ex else 0,
                 "spans_along": self.spans if ex and self.uniform else 0,
                 "max_spans": self.max_spans if ex else 24, "flow": self.flow_spec(), "radii": radii}
         if kind:
             opts["kind"] = kind
+        if constant:
+            opts["constant"] = True
+        if chord and self.use_min_radius and vs in FORM_SECTIONS:   # one Form Factor for the whole set (fillet_sets_call)
+            opts["min_radius"] = self.min_radius
+            _sets_note["note"] = None
         cr = crown_spec(self) if vs == "G0_CHAMFER" and not chord else None
         if cr:
             opts["crown"] = cr
         res = make_fillet_sets(self, context, A, B, opts, self.flip_a, self.flip_b, trim)
+        note = _sets_note["note"] if opts.get("min_radius") else None
+        if res == {'FINISHED'} and note and (abs(note[0] - opts["form"]) > 1e-9 or not note[2]):
+            from .units import mm_per_unit
+            mm = mm_per_unit()
+            self.report({'INFO'} if note[2] else {'WARNING'},
+                        f"Surface Fillet: Required Form Factor {note[0]:.3f} (set {opts['form']:.3g}) for the Minimum Radius "
+                        f"{self.min_radius * mm:.3g} mm" if note[2] else
+                        f"Surface Fillet: Minimum Radius {self.min_radius * mm:.3g} mm not reached with Form Factor up to 2: "
+                        f"smallest radius {note[1] * mm:.3g} mm (Form Factor {note[0]:.3g}); a larger width helps")
         fil = context.view_layer.objects.active
-        if res == {'FINISHED'} and fil is not None and (self.options.is_invoke or self.options.is_repeat):
+        if res == {'FINISHED'} and fil is not None and not constant and (self.options.is_invoke or self.options.is_repeat):
             from .filletradius import start_later      # Alias: the radius manipulators along the fillet
             start_later(fil.name)
         return res
 
 
 def fillet_sets_call(sc, spec, surfs):
-    """All pieces of a set fillet [(surface, chain, contacts)] for a FILLETSET spec (surfs: set A then set B)."""
+    """All pieces of a set fillet [(surface, chain, contacts)] for a FILLETSET spec (surfs: set A then set B). With "min_radius"
+    (Variable Arc (Chord), Use Minimum Radius) the Form Factor is raised as with one surface per side (`min_radius_form`), one
+    Form Factor for all pieces, so that the smallest radius across all of them keeps the Minimum Radius (`_sets_note`)."""
     na = len(spec["set_a"])
     # trims of the inputs (as they were before the fillet trimmed them): the fillet runs to the trimmed edges
     loops = [[[tuple(q[:2]) for q in lp] for lp in lps] for lps in set_input_loops(spec)]
-    return sc.surface_fillet_sets(surfs[:na], surfs[na:], spec["sides_a"], spec["sides_b"], spec["section"],
-                                  spec["radius"], spec["center"], spec["form"], spec["degree_along"],
-                                  spec["degree_across"], spec["spans_along"], spec["max_spans"], 0.0,
-                                  spec["surface_type"], loops[:na], loops[na:], for_core(spec),
-                                  **({"radii": [tuple(x) for x in spec["radii"]]} if spec.get("radii") else {}),
-                                  **({"kind": spec["kind"]} if spec.get("radii") and spec.get("kind") else {}))
+
+    def build(fm):
+        return sc.surface_fillet_sets(surfs[:na], surfs[na:], spec["sides_a"], spec["sides_b"], spec["section"],
+                                      spec["radius"], spec["center"], fm, spec["degree_along"],
+                                      spec["degree_across"], spec["spans_along"], spec["max_spans"], 0.0,
+                                      spec["surface_type"], loops[:na], loops[na:], for_core(spec),
+                                      **({"radii": [tuple(x) for x in spec["radii"]]} if spec.get("radii") else {}),
+                                      **({"kind": spec["kind"]} if spec.get("radii") and spec.get("kind") else {}))
+    if not (spec.get("min_radius") and spec.get("radii") and spec["section"].startswith(FORM_SECTIONS)):
+        return build(spec["form"])
+    res, used, r, reached = min_radius_form(sc, lambda fm: (build(fm),), spec["form"], spec["min_radius"],
+                                            measure=lambda res: min(section_min_radius(sc, p[0]) for p in res[0]))
+    _sets_note["note"] = (used, r, reached)
+    return res[0]
+
+
+_sets_note = {"note": None}       # the last set fillet's Minimum Radius search: (Form Factor used, smallest radius, reached)
 
 
 def set_input_loops(spec):
@@ -6865,25 +6905,29 @@ def section_min_radius(sc, f):
     return 1.0 / max(max(abs(x) for x in sc.surface_curvature(F, uvs, "V")), 1e-300)
 
 
-def min_radius_form(sc, build, form, rmin, step=0.05):
+def min_radius_form(sc, build, form, rmin, step=0.05, measure=None):
     """Alias' Use Minimum Radius: the smallest Form Factor from `form` up to 2 whose section stays at or
     above rmin (bisected); if none does, the form in that range with the largest smallest radius.
-    build(form) -> (fillet, ...). Returns (result, form used, smallest radius, reached)."""
+    build(form) -> (fillet, ...); measure(result) -> its smallest radius (default: across the fillet).
+    Returns (result, form used, smallest radius, reached)."""
+    if measure is None:
+        def measure(res):
+            return section_min_radius(sc, res[0])
     res = build(form)
-    r = section_min_radius(sc, res[0])
+    r = measure(res)
     if r >= rmin:
         return res, form, r, True
     best = (r, form, res)
     lo = form
     for fm in [float(x) for x in np.arange(form + step, 2.0, step)] + [2.0]:
         res = build(fm)
-        r = section_min_radius(sc, res[0])
+        r = measure(res)
         if r >= rmin:
             hi, hres, hr = fm, res, r
             for _i in range(6):
                 mid = 0.5 * (lo + hi)
                 mres = build(mid)
-                mr = section_min_radius(sc, mres[0])
+                mr = measure(mres)
                 if mr >= rmin:
                     hi, hres, hr = mid, mres, mr
                 else:

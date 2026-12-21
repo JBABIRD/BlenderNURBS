@@ -13164,6 +13164,167 @@ def t_feature_modifier():
         _drop_new(seen)
 
 
+def t_feature_modifier_options():
+    """Feature Modifier's options built from their names (k2; NOT compared with Alias): Keep Continuity G1 / G2 (CV Mode
+    onto a doubly curved target, measured along the copy's edge), Shrink to Trim, curve references, Multiple Outputs off,
+    Vector Options View / Picked, Reset All."""
+    fm = sys.modules[M + ".featuremod"]
+    se = sys.modules[M + ".surfedit"]
+    ku = [0, 0, 0, 0, 1, 1, 1, 1]
+
+    def grid(name, f):
+        S = (3, 3, ku, ku, 4, 4, [tuple(c * k for c in f(a / 3, b / 3)) for a in range(4) for b in range(4)], None)
+        return root.create_cage("SMOKE_fmo_" + name, S, [ctx.collection])
+
+    def edge_continuity(S, T):
+        """Along the copy's edge u = 0: the largest distance to T (mm), angle between the normals (deg) and difference of
+        the normal curvatures across the edge (1/mm)."""
+        dist = ang = dk = 0.0
+        for v in np.linspace(0, 1, 13):
+            D = sc.surface_derivs(S, 0.0, float(v), 2)
+            P, Su, Sv, Suu = (np.array(x) for x in (D[0][0], D[1][0], D[0][1], D[2][0]))
+            n = np.cross(Su, Sv)
+            n /= np.linalg.norm(n)
+            u, w, d = sc.surface_closest(T, tuple(P))
+            E = sc.surface_derivs(T, u, w, 2)
+            Tu, Tv = np.array(E[1][0]), np.array(E[0][1])
+            m = np.cross(Tu, Tv)
+            m /= np.linalg.norm(m)
+            a, b = np.linalg.lstsq(np.column_stack([Tu, Tv]), Su - np.dot(Su, m) * m, rcond=None)[0]
+            ii = a * a * np.dot(E[2][0], m) + 2 * a * b * np.dot(E[1][1], m) + b * b * np.dot(E[0][2], m)
+            kc, kt = np.dot(Suu, m) / np.dot(Su, Su), ii / np.dot(Su, Su)
+            dist, ang = max(dist, d / k), max(ang, math.degrees(math.acos(min(1.0, abs(float(np.dot(n, m)))))))
+            dk = max(dk, abs(kc - kt) * k)
+        return dist, ang, dk
+    seen = {o.name for o in bpy.data.objects}
+    try:
+        ref = grid("ref", lambda a, b: (9000 + 100 * a, 500 + 60 * b, 0))
+        long = grid("long", lambda a, b: (9300 + 200 * a, 500 + 60 * b, 0))
+        h1 = grid("h1", lambda a, b: (9300 + 100 * a, 500 + 60 * b, 0))
+        h2 = grid("h2", lambda a, b: (9400 + 100 * a, 500 + 60 * b, 0))
+        arch = grid("arch", lambda a, b: (9600 + 200 * a, 500 + 60 * b, (0, 15, 15, 0)[round(b * 3)] + (0, 6, 6, 0)[round(a * 3)]))
+        patch = grid("patch", lambda a, b: (9040 + 20 * a, 520 + 20 * b, 5))
+        g2 = grid("g2", lambda a, b: (9040 + 20 * a, 520 + 20 * b, (0, 0, 0, 5)[round(a * 3)]))
+        g1 = grid("g1", lambda a, b: (9040 + 20 * a, 520 + 20 * b, (0, 0, 2, 5)[round(a * 3)]))
+        wide = grid("wide", lambda a, b: (9030 + 40 * a, 510 + 40 * b, 5))
+        line = ce.new_curve(ctx, "SMOKE_fmo_line", (1, [0.0, 0.0, 1.0, 1.0], [(9030 * k, 530 * k, 0.0), (9070 * k, 530 * k, 0.0)], None))
+        rc = ce.new_curve(ctx, "SMOKE_fmo_rc", (1, [0.0, 0.0, 1.0, 1.0], [(9000 * k, 700 * k, 0.0), (9100 * k, 700 * k, 0.0)], None))
+        tl = ce.new_curve(ctx, "SMOKE_fmo_tl", (1, [0.0, 0.0, 1.0, 1.0], [(9300 * k, 700 * k, 0.0), (9500 * k, 700 * k, 0.0)], None))
+        tr = ce.new_curve(ctx, "SMOKE_fmo_tr", (1, [0.0, 0.0, 1.0, 1.0], [(9300 * k, 700 * k, 0.0), (9300 * k, 900 * k, 0.0)], None))
+        tb = ce.new_curve(ctx, "SMOKE_fmo_tb", (3, [0.0] * 4 + [1.0] * 4, [(x * k, y * k, 0.0) for x, y in
+                                                                     ((9300, 700), (9370, 730), (9430, 730), (9500, 700))], None))
+        for o in (ref, long, h1, h2, arch, patch, g2, g1, wide):
+            root.rebuild_display(o)
+        ctx.view_layer.update()
+        R, L, A = se.sworld(ref), se.sworld(long), se.sworld(arch)
+        src = [("S", se.sworld(patch)), ("C", ce.world(line))]
+        aff = lambda P, x0=9300, sx=2.0: np.array([((p[0] / k - 9000) * sx + x0, p[1] / k, p[2] / k) for p in P])
+        box = lambda g: (np.array(g[6]) / k).min(axis=0).round(4).tolist() + (np.array(g[6]) / k).max(axis=0).round(4).tolist()
+        # Keep Continuity: CV Mode moves the CVs onto the curved target (the edge sinks, tangency and curvature lost)
+        for name, ob, lv in (("G2", g2, "G2"), ("G1", g1, "G1")):
+            S0 = fm.feature_modify(R, A, [("S", se.sworld(ob))], dict(cv_mode=True))[0][1]
+            S1 = fm.feature_modify(R, A, [("S", se.sworld(ob))], dict(cv_mode=True, keep_continuity=True, continuity=lv))[0][1]
+            c0, c1 = edge_continuity(S0, A), edge_continuity(S1, A)
+            ok = c1[0] < 0.01 and c1[1] < 0.01 and (lv == "G1" or c1[2] < 1e-4) and c0[1] > 0.1
+            check(f"Feature Modifier Keep Continuity {lv}: the source's edge on the source reference ({lv} with it) stays on "
+                  f"the curved target, G1{' and G2' if lv == 'G2' else ''} (CV Mode; off: off the target, kinked)",
+                  ok, (c0, c1))
+        S2 = fm.feature_modify(R, A, [("S", se.sworld(g1))], dict(cv_mode=True, keep_continuity=True, continuity="G2"))[0][1]
+        S1 = fm.feature_modify(R, A, [("S", se.sworld(g1))], dict(cv_mode=True, keep_continuity=True, continuity="G1"))[0][1]
+        e = float(np.abs(np.array(S2[6]) - np.array(S1[6])).max()) / k
+        check("Feature Modifier Keep Continuity G2 on a source that was only G1 with the reference: kept G1 (as G1)", e < 1e-9, e)
+        r0 = fm.feature_modify(R, L, src, {})
+        r1 = fm.feature_modify(R, L, src, dict(keep_continuity=True, continuity="G2"))
+        e = float(np.abs(np.array(r1[0][1][6]) - np.array(r0[0][1][6])).max()) / k
+        check("Feature Modifier Keep Continuity: a patch off the reference unchanged", e < 1e-9, e)
+        # Shrink to Trim: the trim's box (u, v 0.25 .. 0.75 of a 40 mm patch) is the copy
+        lp = [[[0.25, 0.25], [0.75, 0.25], [0.75, 0.75], [0.25, 0.75]]]
+        W = se.sworld(wide)
+        rs = fm.feature_modify(R, L, [("S", W, lp)], dict(shrink_to_trim=True))[0]
+        rn = fm.feature_modify(R, L, [("S", W, lp)], {})[0]
+        corners = np.array(sc.surface_eval(rs[1], [tuple(p) for p in rs[3][0]])[0]) / k
+        want = aff(np.array(sc.surface_eval(W, [tuple(p) for p in lp[0]])[0]))
+        ok = (box(rs[1]) == [9380, 520, 5, 9420, 540, 5] and box(rn[1]) == [9360, 510, 5, 9440, 550, 5] and rn[3] is None
+              and float(np.abs(corners - want).max()) < 1e-6)
+        check("Feature Modifier Shrink to Trim: the copy is the trim's box (x 9380 .. 9420; off: 9360 .. 9440), the trim "
+              "corners in place", ok, (box(rs[1]), box(rn[1]), rs[3]))
+        # curve references: arc length along the curve and the offset from it
+        C = [ce.world(o) for o in (rc, tl, tr, tb)]
+        r = fm.feature_modify(C[0], C[1], src, {})
+        e = max(float(np.abs(np.array(r[0][1][6]) / k - aff(src[0][1][6])).max()),
+                max(float(np.abs(np.array(sc.curve_eval(r[1][1], float(u), 0)[0]) / k
+                                 - aff([sc.curve_eval(src[1][1], float(u), 0)[0]])[0]).max()) for u in np.linspace(0, 1, 9)))
+        r = fm.feature_modify(C[0], C[2], src, dict(cv_mode=True))
+        want = np.array([(9300 + 700 - p[1] / k, 700 + 2 * (p[0] / k - 9000), p[2] / k) for p in src[0][1][6]])
+        e2 = float(np.abs(np.array(r[0][1][6]) / k - want).max())
+        check("Feature Modifier curve references: onto a line twice as long x' = 300 + 2 x; onto one turned 90 deg the "
+              "offsets turn with it", e < 1e-6 and e2 < 1e-6, (e, e2))
+        near = grid("near", lambda a, b: (9040 + 20 * a, 690 + 20 * b, 2 + 3 * a))
+        Nw = se.sworld(near)
+        r = fm.feature_modify(C[0], C[3], [("S", Nw)], dict(cv_mode=True))[0][1]
+        ts = np.linspace(0, 1, 4001)
+        Q = np.array([sc.curve_eval(C[3], float(t), 0)[0] for t in ts])
+        cum = np.concatenate([[0], np.cumsum(np.linalg.norm(np.diff(Q, axis=0), axis=1))])
+        ed = ef = 0.0
+        for p0, p1 in zip(Nw[6], r[6]):
+            d0 = math.hypot(p0[1] / k - 700, p0[2] / k)
+            t, q = sc.curve_closest(C[3], tuple(p1))
+            ed = max(ed, abs(np.linalg.norm(np.subtract(p1, q)) / k - d0))
+            ef = max(ef, abs(np.interp(t, ts, cum) / cum[-1] - (p0[0] / k - 9000) / 100))
+        check("Feature Modifier curve references: onto a bent curve every CV keeps its distance from the curve and its arc "
+              "length fraction", ed < 1e-4 and ef < 1e-4, (ed, ef))
+        # Vector Options View / Picked: along (1, 0, -1) the patch 5 mm up lands 5 mm further in x
+        d = (1 / math.sqrt(2), 0.0, -1 / math.sqrt(2))
+        b = box(fm.feature_modify(R, L, src, dict(vector="VIEW", dir=d))[0][1])
+        check("Feature Modifier Vector View along (1, 0, -1): the patch at x 9385 .. 9425 (Normal: 9380 .. 9420)",
+              np.abs(np.array(b) - [9385, 520, 5, 9425, 540, 5]).max() < 1e-4, b)
+        vec = bpy.data.objects.new("SMOKE_fmo_vec", None)
+        vec["sc_construction"] = "VECTOR"
+        vec.rotation_euler = (0.0, math.radians(135.0), 0.0)
+        ctx.collection.objects.link(vec)
+        ctx.view_layer.update()
+
+        def run(**o):
+            have = set(bpy.data.objects.keys())
+            pick([patch, line])
+            res = bpy.ops.surfcore.feature_modifier('EXEC_DEFAULT', **o)
+            return res, [x for x in bpy.data.objects if x.name not in have and ("sc_surface" in x or "sc_curve" in x)]
+        res, new = run(source_reference=ref.name, targets=json.dumps([long.name]), vector="PICKED", picked_vector=vec.name)
+        ns = [x for x in new if "sc_surface" in x]
+        b = box(se.sworld(ns[0])) if len(ns) == 1 else []
+        check("Feature Modifier Vector Picked (a construction vector along (1, 0, -1), operator): x 9385 .. 9425",
+              res == {'FINISHED'} and len(b) == 6 and np.abs(np.array(b) - [9385, 520, 5, 9425, 540, 5]).max() < 1e-4, (res, b))
+        res, new = run(source_reference=ref.name, targets=json.dumps([long.name]), slide_u=1.0, reset_all=True)
+        ns = [x for x in new if "sc_surface" in x]
+        b = box(se.sworld(ns[0])) if len(ns) == 1 else []
+        check("Feature Modifier Reset All: Slide in U +1 back at 0 (the patch in the middle, x 9380 .. 9420)",
+              res == {'FINISHED'} and len(b) == 6 and np.abs(np.array(b) - [9380, 520, 5, 9420, 540, 5]).max() < 1e-4, (res, b))
+        res, new = run(source_reference=ref.name, targets=json.dumps([h1.name, h2.name]), multiple_outputs=False)
+        ns = [x for x in new if "sc_surface" in x]
+        e = float(np.abs(np.array(se.sworld(ns[0])[6]) / k - aff(src[0][1][6])).max()) if len(ns) == 1 else 99.0
+        check("Feature Modifier Multiple Outputs off: two targets side by side taken as one, one patch across the joint "
+              "and one line (x' = 300 + 2 x)", res == {'FINISHED'} and len(new) == 2 and e < 1e-6, (res, len(new), e))
+        if len(ns) == 1:
+            P = [tuple(p) for p in src[0][1][6]]
+            P[5] = (P[5][0], P[5][1], P[5][2] + 2 * k)
+            se.replace_surface(patch, (*src[0][1][:6], P, None))
+            z = se.sworld(ns[0])[6][5][2] / k
+            check("Feature Modifier Multiple Outputs off: history, a source CV 2 mm up, the copy's CV follows", abs(z - 7) < 1e-6, z)
+            se.replace_surface(patch, src[0][1])
+            wrong = _qe([(ns[0], {"slide_u": 1.0})])
+            check("Feature Modifier Multiple Outputs off: Query Edit opens the copy unchanged; Slide U +1 changes it", not wrong, wrong)
+        res, new = run(source_reference=rc.name, targets=json.dumps([tl.name]))
+        ns = [x for x in new if "sc_surface" in x]
+        e = float(np.abs(np.array(se.sworld(ns[0])[6]) / k - aff(src[0][1][6])).max()) if len(ns) == 1 else 99.0
+        check("Feature Modifier curve references (operator): the patch and the line onto a target curve twice as long",
+              res == {'FINISHED'} and len(new) == 2 and e < 1e-6, (res, len(new), e))
+        if len(ns) == 1:
+            wrong = _qe([(ns[0], {"slide_u": 1.0})])
+            check("Feature Modifier curve references: Query Edit opens the copy unchanged; Slide U +1 changes it", not wrong, wrong)
+    finally:
+        _drop_new(seen)
+
+
 def t_detach_curves_on_surface():
     """Detach and Insert on trimmed surfaces with curves on surface against Alias 2027.1 (v0.423.0,
     alias_check/DETACH_2027.md, INSERT_2027.md)."""
@@ -18547,7 +18708,8 @@ def t_variable_fillet_options():
                 R = rows(st.surface_world(new[0].name))
                 row["off"] = round(max(max(abs(x[0][2]), wall_off(x[1], case)) for x in R), 5)
                 row["v"] = ends_mid([value(x, case) for x in R])
-                row["good"] = row["off"] < 0.01 and all(abs(a - b) < 0.1 for a, b in zip(row["v"], want))
+                # (Center Radius within 0.01 mm since the law's 0 and 1 lie at the fillet's ends, not at the nearest samples)
+                row["good"] = row["off"] < 0.01 and all(abs(a - b) < (0.01 if "Center" in name else 0.1) for a, b in zip(row["v"], want))
                 spec = json.loads(new[0]["sc_build"])
                 opts = hm._variable_more(spec)
                 row["map"] = all(opts.get(key, "RADIUS" if key == "variable_specify" else None) == v
@@ -18575,7 +18737,7 @@ def t_variable_fillet_options():
                     bpy.data.objects.remove(c)
                 bpy.data.objects.remove(o)
     ok = all(x["ok"] and x["good"] and x["map"] and x["manip"][0] and x["hist"] < 0.01 for x in res)
-    check("Surface Fillet Variable: Center Radius (section's middle radius 5 / 10 / 15 mm), Arc (Chord) Chordal / Tangent "
+    check("Surface Fillet Variable: Center Radius (section's middle radius 5 / 10 / 15 mm within 0.01 mm), Arc (Chord) Chordal / Tangent "
           "Length and Build Theoretical (widths 10 / 15 / 20) at the ends and in the middle within 0.1 mm, contacts on the "
           "surfaces (0.01 mm); manipulators' rebuild, history and the older-file map keep them", ok, res)
     # Explicit Control and Crown
@@ -18693,7 +18855,7 @@ def t_variable_fillet_more():
         ("Center G2 curved floor, 1 + 1", "c1", False, True, "center", (5, 15),
          dict(variable_section="G2_CURVATURE", variable_specify="CENTER"), 0.12),
         ("Center G1 Tangent curved floor, 1 + 1", "c2", False, True, "center", (5, 15),
-         dict(variable_section="G1_TANGENT", variable_specify="CENTER"), 0.12),
+         dict(variable_section="G1_TANGENT", variable_specify="CENTER"), 0.01),
         ("Center G2 curved floor, 2 + 2", "c3", True, True, "center", (5, 15),
          dict(variable_section="G2_CURVATURE", variable_specify="CENTER"), 0.12),
         ("Arc (Chord) Chordal Length G1 Tangent, 2 + 2", "c4", True, False, "chord", (10, 20),
@@ -18767,8 +18929,191 @@ def t_variable_fillet_more():
         fr._state["fillet"] = None
         clear(new + A + B)
     check("Surface Fillet Variable: Center Radius on a curved floor (section's middle radius on the law 5 -> 15 mm within "
-          "0.12 mm, 1 + 1 and 2 + 2 surfaces), Arc (Chord) Chordal / Tangent Length with 2 + 2 surfaces (10 -> 20 mm) within 0.05 mm, contacts on "
+          "0.12 mm, G1 Tangent 0.01 mm, 1 + 1 and 2 + 2 surfaces), Arc (Chord) Chordal / Tangent Length with 2 + 2 surfaces (10 -> 20 mm) within 0.05 mm, contacts on "
           "their surfaces (0.01 mm); Surface Type Bezier (one span per surface, manipulators' rebuild of all, history)", ok, res)
+
+def t_variable_fillet_sets_min_radius():
+    """Surface Fillet Variable, Arc (Chord) with Use Minimum Radius on two + two surfaces and with Surface Type Bezier (plain
+    geometry, not compared with Alias): G2 Curvature, Chordal Length 10 -> 20 mm on a right-angled corner. Form Factor 0.5 gives
+    2.78 mm at the 10 mm end (as the constant fillet in "Fillet min radius"); Minimum Radius 3.14 mm raises one Form Factor for
+    all surfaces so that the smallest radius across every surface keeps it, 2 mm leaves the fillet as without it. Measured: the
+    smallest radius of curvature across at 9 x 101 points of every surface, the contacts' distance against the law at y / 300."""
+    def plane(name, pts):
+        S = (1, 1, [0, 0, 1, 1], [0, 0, 1, 1], 2, 2, [tuple(c * k for c in q) for q in pts], None)
+        ob = root.create_cage(name, S, [ctx.collection])
+        root.rebuild_display(ob)
+        return ob
+
+    def inputs(tag, split):
+        if not split:
+            return ([plane(f"SMOKE_vmr_{tag}_f", [(500, 0, 0), (500, 300, 0), (800, 0, 0), (800, 300, 0)])],
+                    [plane(f"SMOKE_vmr_{tag}_w", [(700, 0, 100), (700, 300, 100), (700, 0, -50), (700, 300, -50)])])
+        return ([plane(f"SMOKE_vmr_{tag}_f1", [(500, 0, 0), (500, 120, 0), (800, 0, 0), (800, 120, 0)]),
+                 plane(f"SMOKE_vmr_{tag}_f2", [(500, 120, 0), (500, 300, 0), (800, 120, 0), (800, 300, 0)])],
+                [plane(f"SMOKE_vmr_{tag}_w1", [(700, 0, 100), (700, 200, 100), (700, 0, -50), (700, 200, -50)]),
+                 plane(f"SMOKE_vmr_{tag}_w2", [(700, 200, 100), (700, 300, 100), (700, 200, -50), (700, 300, -50)])])
+
+    def measure(obs):
+        """(smallest radius across over all surfaces, worst chord off the law 10 -> 20 at y / 300 (either way), worst contact off
+        its plane) in mm."""
+        rmin, chords, off = 1e9, [], 0.0
+        for o in obs:
+            F = st.surface_world(o.name)
+            ku, kv = F[2], F[3]
+            v0, v1 = kv[F[1]], kv[-F[1] - 1]
+            us = np.linspace(ku[F[0]], ku[-F[0] - 1], 9)
+            uvs = [(u, v) for u in us for v in np.linspace(v0, v1, 101)]
+            rmin = min(rmin, 1.0 / max(abs(x) for x in sc.surface_curvature(F, uvs, "V")) / k)
+            for u in us:
+                a, b = (np.array(p) / k for p in sc.surface_eval(F, [(u, v0), (u, v1)])[0])
+                fl, wa = (a, b) if abs(a[2]) < abs(b[2]) else (b, a)
+                chords.append((0.5 * (a[1] + b[1]), float(np.linalg.norm(a - b))))
+                off = max(off, abs(fl[2]), abs(wa[0] - 700))
+        worst = min(max(abs(c - (10 + 10 * (y / 300 if up else 1 - y / 300))) for y, c in chords) for up in (True, False))
+        return round(rmin, 3), round(worst, 4), round(off, 5)
+
+    names = lambda obs: json.dumps([o.name for o in obs])
+    res, ok = [], True
+    for tag, split, mr, more in (("off", True, None, {}), ("raise", True, 3.14, {}), ("keep", True, 2.0, {}),
+                                 ("bezier", False, 3.14, {"surface_type": "BEZIER"})):
+        A, B = inputs(tag, split)
+        new = []
+        try:
+            ctx.view_layer.update()
+            kw = dict(variable=True, construction="ARC_CHORD", chordal_type="CHORD", variable_section="G2_CURVATURE", form=0.5,
+                      radius=10 * k, end_radius=20 * k, trim_type="OFF", **more)
+            if mr:
+                kw.update(use_min_radius=True, min_radius=mr * k)
+            r, new = _new_surface(bpy.ops.surfcore.surface_fillet, set_a=names(A), set_b=names(B), **kw)
+            row = {"case": tag, "built": (r == {'FINISHED'}, len(new))}
+            if r == {'FINISHED'} and len(new) >= (3 if split else 2):
+                row["m"] = measure(new)
+                spec = json.loads(new[0]["sc_build"])
+                row["spec"] = (spec.get("tool"), round(spec.get("min_radius", 0) / k, 3))
+            res.append(row)
+        finally:
+            for o in new + A + B:
+                if o.name in bpy.data.objects:
+                    for ch in list(o.children):
+                        bpy.data.objects.remove(ch)
+                    bpy.data.objects.remove(o)
+    got = {x["case"]: x.get("m") for x in res}
+    ok = all(got.values())
+    if ok:
+        ok = (abs(got["off"][0] - 2.783) < 0.02 and 3.14 <= got["raise"][0] < 3.3 and got["keep"] == got["off"]
+              and 3.14 <= got["bezier"][0] < 3.3 and all(v[1] < 0.05 and v[2] < 0.01 for v in got.values())
+              and all(x["spec"][0] == "FILLETSET" for x in res) and res[1]["spec"][1] == 3.14)
+    check("Surface Fillet Variable Arc (Chord) with Use Minimum Radius on 2 + 2 surfaces and Bezier: one Form Factor raised so that "
+          "every surface keeps 3.14 mm (2.78 without), 2 mm changes nothing; chords on the law 10 -> 20 (0.05 mm), contacts on the planes", ok, res)
+
+
+def t_fillet_theoretical_sets():
+    """Surface Fillet Construction Type Build Theoretical with two + two surfaces (plain geometry: Alias' Build Theoretical over
+    several surfaces per side was never recorded). Floor z 0 of two plates (y 0..120, 120..300), wall of two ruled pieces
+    (y 0..200, 200..300) through the line x 700, z 0 leaning away with y: x = 700 + z tan(a), tan(a) = 0.57735 y / 300, so the
+    corner opens from 90 to 120 degrees along the run; the theoretical edge is x 700, z 0 and its square planes are y = const.
+    Measured independently of the fillet code at 41 points along every contact edge: the floor contact's distance from the edge
+    (700 - x) and the wall contact's (from (700, y, 0)) against the rule at its y: Chordal Length 10 (constant): d = 10 /
+    (2 sin(corner / 2)); Variable Tangent Length 10 -> 20: d = the law at y / 300 (either way); the floor contact's distance at
+    the wall contact's y equal to the wall contact's. Contacts on their surfaces; where two surfaces meet no gap and the same normal."""
+    import math as _m
+    c = 0.57735026919 / 300.0
+
+    def surf(name, pts):
+        S = (1, 1, [0, 0, 1, 1], [0, 0, 1, 1], 2, 2, [tuple(x * k for x in q) for q in pts], None)
+        ob = root.create_cage(name, S, [ctx.collection])
+        root.rebuild_display(ob)
+        return ob
+
+    wall = lambda y, z: (700 + z * c * y, y, z)
+
+    def inputs(tag):
+        A = [surf(f"SMOKE_ths_{tag}_f1", [(500, 0, 0), (500, 120, 0), (800, 0, 0), (800, 120, 0)]),
+             surf(f"SMOKE_ths_{tag}_f2", [(500, 120, 0), (500, 300, 0), (800, 120, 0), (800, 300, 0)])]
+        B = [surf(f"SMOKE_ths_{tag}_w1", [wall(0, 100), wall(200, 100), wall(0, -50), wall(200, -50)]),
+             surf(f"SMOKE_ths_{tag}_w2", [wall(200, 100), wall(300, 100), wall(200, -50), wall(300, -50)])]
+        return A, B
+
+    def corner(y):
+        return 0.5 * _m.pi + _m.atan(c * y)
+
+    def measure(obs, rule):
+        """(worst contact distance off the rule, worst contact off its surface, worst gap and normal angle (degrees) where
+        two surfaces meet, y range covered) in mm."""
+        off, onto, ys, ends, fl, wl = 0.0, 0.0, [], [], [], []
+        for o in obs:
+            F = st.surface_world(o.name)
+            ku, kv = F[2], F[3]
+            u0, u1, v0, v1 = ku[F[0]], ku[-F[0] - 1], kv[F[1]], kv[-F[1] - 1]
+            for v in (v0, v1):
+                for p in sc.surface_eval(F, [(u, v) for u in np.linspace(u0, u1, 41)])[0]:
+                    x, y, z = (q / k for q in p)
+                    ys.append(y)
+                    if abs(z) < 1e-3:                            # on the floor
+                        d = 700 - x
+                        fl.append((y, d))
+                    else:
+                        d = _m.hypot(x - 700, z)
+                        onto = max(onto, abs(x - (700 + z * c * y)))
+                        wl.append((y, d))
+                    off = max(off, abs(d - rule(y)))
+            for u in (u0, u1):                                   # the ends across, for the joints
+                vs = [(u, v) for v in np.linspace(v0, v1, 41)]
+                P, N = sc.surface_eval(F, vs)
+                ends.append((o.name, np.array(P) / k, np.array(N)))
+        gap, ang = 0.0, 0.0
+        for i in range(len(ends)):
+            for j in range(i + 1, len(ends)):
+                (ni, Pi, Ni), (nj, Pj, Nj) = ends[i], ends[j]
+                if ni == nj or np.linalg.norm(Pi.mean(0) - Pj.mean(0)) > 1.0:
+                    continue
+                for p, n in zip(Pi, Ni):
+                    m = int(np.argmin(np.linalg.norm(Pj - p, axis=1)))
+                    gap = max(gap, float(np.linalg.norm(Pj[m] - p)))
+                    ang = max(ang, _m.degrees(_m.acos(min(1.0, abs(float(np.dot(n, Nj[m]))) / (np.linalg.norm(n) * np.linalg.norm(Nj[m]))))))
+        # both contacts the same distance from the edge in its square plane (the floor's at the wall contact's y)
+        fl.sort()
+        same = max(abs(d - np.interp(y, [q[0] for q in fl], [q[1] for q in fl])) for y, d in wl)
+        return (round(off, 5), round(onto, 6), round(gap, 5), round(ang, 4), (round(min(ys), 2), round(max(ys), 2)),
+                round(float(same), 5))
+
+    names = lambda obs: json.dumps([o.name for o in obs])
+    chordal = lambda y: 10.0 / (2.0 * _m.sin(0.5 * corner(y)))
+    res, ok = [], True
+    cases = (("const", dict(variable=False, construction="BUILD_THEO", chordal_type="CHORD", section="G1_TANGENT",
+                            chord_distance=10 * k), [chordal]),
+             ("var", dict(variable=True, construction="BUILD_THEO", chordal_type="TANGENT", variable_section="G1_TANGENT",
+                          radius=10 * k, end_radius=20 * k), [lambda y: 10 + 10 * y / 300, lambda y: 20 - 10 * y / 300]))
+    for tag, kw, rules in cases:
+        A, B = inputs(tag)
+        new = []
+        try:
+            ctx.view_layer.update()
+            r, new = _new_surface(bpy.ops.surfcore.surface_fillet, set_a=names(A), set_b=names(B), trim_type="OFF", **kw)
+            row = {"case": tag, "built": (r == {'FINISHED'}, len(new))}
+            if r == {'FINISHED'} and len(new) == 3:
+                row["m"] = min((measure(new, rule) for rule in rules), key=lambda m: m[0])
+                spec = json.loads(new[0]["sc_build"])
+                row["spec"] = (spec.get("tool"), spec.get("kind"), bool(spec.get("constant")))
+            res.append(row)
+        finally:
+            for o in new + A + B:
+                if o.name in bpy.data.objects:
+                    for ch in list(o.children):
+                        bpy.data.objects.remove(ch)
+                    bpy.data.objects.remove(o)
+    got = {x["case"]: x.get("m") for x in res}
+    ok = all(got.values())
+    if ok:
+        # (constant: on the rule within 0.0001 mm, where Arc (Chord) is 0.0003 off; variable: the law's position counts along the
+        # chain's centre line as with every variable set fillet, 0.023 mm here, while both contacts stay equally far from the edge)
+        ok = (all(m[1] < 5e-4 and m[2] < 1e-3 and m[3] < 0.05 and m[4][0] < 0.5 and m[4][1] > 299.5 and m[5] < 1e-3 for m in got.values())
+              and got["const"][0] < 1e-4 and got["var"][0] < 0.03
+              and res[0]["spec"] == ("FILLETSET", "THEO_CHORD", True) and res[1]["spec"] == ("FILLETSET", "THEO_TANGENT", False))
+    check("Surface Fillet Build Theoretical on 2 + 2 surfaces, corner opening 90 -> 120 degrees: Chordal Length 10 and Variable "
+          "Tangent Length 10 -> 20 measured from the theoretical edge (0.0001 / 0.03 mm all along, both contacts equally far from "
+          "it within 0.001 mm), contacts on the surfaces, the three surfaces meet without gap and tangent", ok, res)
+
 
 def t_variable_fillet_points():
     def plane(name, pts):
@@ -24399,10 +24744,26 @@ def t_chain_freeform_blend():
                     rim = max(rim, min(float(np.abs(P[:, 1] - Y - 50).max() + np.abs(P[:, 2]).max()),
                                        float(np.abs(P[:, 1] - Y - 100).max() + np.abs(P[:, 2] - 40).max())))
         span = sorted(round(float(min(P[:, 0].min() for P in _a2_edges(o))), 3) for o in on)
+
+        def g1(obs):                                    # the largest angle between a blend and the plates along its long edges
+            w = 0.0
+            for o in obs:
+                S = st.surface_world(o.name)
+                for P in _a2_edges(o, 21):
+                    if np.ptp(P[:, 0]) > 50:
+                        for q in P:
+                            n = _a2_normal(S, q)
+                            w = max(w, math.degrees(math.acos(min(1.0, abs(float(n[2])) / float(np.linalg.norm(n))))))
+            return w
+        tan = (g1(on), g1(res["off"]))
         check("Freeform Blend Chain Select: one pick on each side, two blends (one per pair of edges, the leaning wall not taken), on the "
-              "plates' edges, meeting along one edge (gap < 1e-6 mm; each blend is built on its own: 0.2 deg between them here, under 0.5); the other pair picked: two as well; off: one",
-              len(on) == 2 and len(res["other"]) == 2 and len(res["off"]) == 1 and j is not None and j[0] == 1 and j[1] < 1e-6 and j[2] < 0.5
-              and rim < 1e-6 and span == [0.0, 100.0], ([len(v) for v in res.values()], j, rim, span))
+              "plates' edges, meeting along one edge with gap < 1e-6 mm and tangent within 1e-4 deg (the joint made exact; built each on its "
+              "own they were 0.196 deg apart), tangent to the plates as a blend alone (< 1e-5 deg); the other pair picked: two as well; off: one",
+              len(on) == 2 and len(res["other"]) == 2 and len(res["off"]) == 1 and j is not None and j[0] == 1 and j[1] < 1e-6 and j[2] < 1e-4
+              and rim < 1e-6 and span == [0.0, 100.0] and tan[0] < 1e-5 and tan[1] < 1e-5, ([len(v) for v in res.values()], j, rim, span, tan))
+        jo = _a2_joints(res["other"])
+        check("Freeform Blend Chain Select: the other pair picked meets as exactly (gap < 1e-6 mm, tangent within 1e-4 deg); off: no joint "
+              "key in the history (built as before)", jo[0] == 1 and jo[1] < 1e-6 and jo[2] < 1e-4 and "joint" not in json.loads(res["off"][0]["sc_sblend"]), jo)
         for o in res["other"] + res["off"]:
             made.remove(o)
             _ch_wipe([o])
@@ -24414,10 +24775,60 @@ def t_chain_freeform_blend():
         check("Freeform Blend Chain Select: sides of 2 and 3 edges refused, nothing built", r == {'CANCELLED'} and not new, (r, len(new)))
         made.remove(B3)
         _ch_wipe([B3])
+        for o in res["on"]:                             # (a curved side 1 below)
+            o.hide_set(True)
+
+        def bent(name, x0, x1, y0, rev=False):      # degree 2 across: z rises to 20 at the edge y + 50 (tangent where they meet)
+            xs = (x1, x0) if rev else (x0, x1)
+            pts = [tuple(c * k for c in (x, y, z)) for x in xs for y, z in ((y0, 0.0), (Y + 25, 0.0), (Y + 50, 20.0))]
+            o = root.create_cage("SMOKE_" + name, (1, 2, [0, 0, 1, 1], [0, 0, 0, 1, 1, 1], 2, 3, pts, None), [ctx.collection])
+            root.rebuild_display(o)
+            made.append(o)
+            return o
+        for o in (A1, A2):
+            o.hide_set(True)
+        C1, C2 = bent("a2fb_c1", 0, 100, Y), bent("a2fb_c2", 100, 250, Y - 30, True)
+        ctx.view_layer.update()
+        pick([C1, B1])
+        r, cur = _new_surface(bpy.ops.surfcore.blend_surface, chain_select=True)
+        made += cur
+        plain = [root.make_or_update_sblend(None, {x: v for x, v in json.loads(o["sc_sblend"]).items() if x != "joint"}) for o in cur]
+        made += plain
+
+        def side1(obs):                                 # the largest angle to the bent surfaces along side 1
+            w = 0.0
+            for o in obs:
+                S = st.surface_world(o.name)
+                for P in _a2_edges(o, 21):
+                    if np.ptp(P[:, 0]) > 50 and abs(P[:, 1].mean() - Y - 50) < 1:
+                        for q in P:
+                            T = min((st.surface_world(c.name) for c in (C1, C2)),
+                                    key=lambda T: sc.surface_closest(T, tuple(float(x) * k for x in q))[2])
+                            n, m = _a2_normal(S, q), _a2_normal(T, q)
+                            w = max(w, math.degrees(math.acos(min(1.0, abs(float(n @ m)) / float(np.linalg.norm(n) * np.linalg.norm(m))))))
+            return w
+        jc, jp = _a2_joints(cur), _a2_joints(plain)
+        sides = (side1(cur), side1(plain))
+        check("Freeform Blend Chain Select on a bent side 1: the joint exact (gap < 1e-6 mm, tangent within 1e-4 deg; each on its own 0.32 "
+              "deg), G1 to the bent surfaces as each blend alone (within 1e-5 deg)", len(cur) == 2 and jc[0] == 1 and jc[1] < 1e-6 and jc[2] < 1e-4
+              and jp[2] > 0.1 and sides[0] < sides[1] + 1e-5, (len(cur), jc, jp, sides))
+        gone = cur + plain + [C1, C2]
+        made[:] = [o for o in made if all(o is not x for x in gone)]
+        _ch_wipe(gone)
+        for o in [A1, A2] + res["on"]:
+            o.hide_set(False)
+        ctx.view_layer.update()
         if len(on) == 2:
+            names = [o.name for o in on]
             h = _ch_history(on, [A1, A2, B1, B2], continuity_a="G2")
-            check("Freeform Blend Chain Select: both blends follow the moved plates, Query Edit opens them unchanged, G2 goes into both",
-                  _ch_follows(h), h)
+            after = [bpy.data.objects[n] for n in names if n in bpy.data.objects]
+            jg = _a2_joints(after) if len(after) == 2 else None
+            rep = [o.get("sc_report", "") for o in after]
+            check("Freeform Blend Chain Select: both blends follow the moved plates, Query Edit opens them unchanged, G2 goes into both "
+                  "(both G2 to side 1, the joint gap < 1e-6 mm, tangent within 0.005 deg: 0.0021 here, with G2 the row beside the edge stays; built "
+                  "each on its own 0.48 deg)",
+                  _ch_follows(h) and jg is not None and jg[0] == 1 and jg[1] < 1e-6 and jg[2] < 0.005
+                  and all(r.split("   ")[0].endswith("G2 (curv 0.000%)") for r in rep), (h, jg, rep))
     finally:
         _ch_wipe(made)
         for o in [o for o in bpy.data.objects if o.name not in keep]:
@@ -40579,6 +40990,7 @@ for name, fn in (               # (one check a line: lines of several working co
     ("Detach curves on surface", t_detach_curves_on_surface),
     ("Object offset", t_object_offset),
     ("Feature modifier", t_feature_modifier),
+    ("Feature modifier options", t_feature_modifier_options),
     ("Curve offset corners", t_curve_offset_corners),
     ("Object offset corners", t_object_offset_corners),
     ("Object offset radius", t_object_offset_radius),
@@ -40657,7 +41069,9 @@ for name, fn in (               # (one check a line: lines of several working co
     ("Variable fillet sections", t_variable_fillet_sections),
     ("Variable fillet options", t_variable_fillet_options),
     ("Variable fillet more", t_variable_fillet_more),
+    ("Variable fillet sets min radius", t_variable_fillet_sets_min_radius),
     ("Variable fillet sets", t_variable_fillet_sets),
+    ("Fillet theoretical sets", t_fillet_theoretical_sets),
     ("Rotational scale", t_rotational_scale),
     ("Rotational scale Alias", t_rotational_scale_alias),
     ("Multi blend", t_multi_blend),

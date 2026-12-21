@@ -356,7 +356,12 @@ fn vary_chain(fa: &[Face], fb: &[Face], sides_a: &[f64], sides_b: &[f64], raws: 
             Some(x) => x.clone(),
             None => (extend_open(fa[i].s, 2.0 * rho).unwrap_or_else(|_| fa[i].s.clone()), extend_open(fb[j].s, 2.0 * rho).unwrap_or_else(|_| fb[j].s.clone())),
         };
-        let (f, st) = law_strip(&ae, &be, &centres[k], &sk, &law, rmin, section, sides_a[i], sides_b[j], tol, fix)?;
+        let theo = match kind {
+            VariableKind::TheoChord => Some((false, pts)),
+            VariableKind::TheoTangent => Some((true, pts)),
+            _ => None,
+        };
+        let (f, st) = law_strip(&ae, &be, &centres[k], &sk, &law, rmin, section, sides_a[i], sides_b[j], tol, fix, theo)?;
         let (t0, t1) = valid_run(&f, fa[i], fb[j], 120).ok_or_else(|| Error::Invalid("variable fillet: a piece does not lie on its surfaces".into()))?;
         raws[p] = Raw { i, j, f, t0, t1 };
         let mut mine: Vec<FilletStation> = (0..st.len()).filter(|&m| sk[m] >= -1e-9 && sk[m] <= 1.0 + 1e-9).map(|m| (sk[m], st[m].0, st[m].1, st[m].2, st[m].3)).collect();
