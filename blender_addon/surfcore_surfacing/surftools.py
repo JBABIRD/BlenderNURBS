@@ -1658,6 +1658,11 @@ def _compute(spec):
     if tool == "TUBOFF":                        # Tubular Offset (tuboffset.py)
         from .tuboffset import compute_build
         return compute_build(sc, curves[0], surfs[0] if surfs else None, spec)
+    if "joint" in spec:                         # Chain Select of Draft Type Normal, Accelerated Surface: the neighbours met exactly
+        from .chainrun import joined
+        out = list(_compute({k: v for k, v in spec.items() if k != "joint"}))
+        out[0] = joined(sc, out[0], spec["curves"][0], spec["joint"], lambda p: _compute(p)[0])
+        return tuple(out)
     if tool in ("DRAFT", "FLANGE") and "miter" in spec:      # Intersect Flanges: built without it, then ended at its neighbours
         from .draftcorner import intersect_flanges
         plain = {k: v for k, v in spec.items() if k not in ("miter", "miter_mode")}
@@ -1753,6 +1758,12 @@ def _compute(spec):
                                           edge_accuracy=spec.get("edge_accuracy", False),
                                           mode=spec.get("mode", "AUTOMATIC"), explicit=spec.get("explicit"))
         return offset_wall(sc, surfs[0], s, spec["edge"]), ""
+    if tool == "FEATUREMOD":                              # Object Edit > Feature Modifier (trims at the same (u, v))
+        from .featuremod import compute
+        from .importing import TRIM_KEY
+        o = bpy.data.objects.get(spec["own"])
+        r = compute(spec, spec["own"])
+        return r[1], r[2], json.loads(o[TRIM_KEY])["loops"] if o is not None and TRIM_KEY in o else UNTRIM
     if tool == "OBJOFFSET":                               # Object Edit > Offset
         from .objoffset import offset_surface, offset_surface_nuv
         s, _dev = (offset_surface_nuv if spec.get("normal_mode") == "NUV" else offset_surface)(surfs[0], spec["distance"])
@@ -1838,15 +1849,25 @@ def _compute(spec):
                                                        rng=spec.get("range"), explicit=spec.get("explicit"))
         return F, "", None, {spec["surfaces"][0]: uva, spec["surfaces"][1]: uvb}
     if tool == "PROFILEBLEND":
-        from .profileblend import continuity_note, profile_blend
+        from .profileblend import continuity_note, joined_profiles, profile_blend
         from .trimedge import is_trim, sides as blend_sides
         a, b = ((spec["surfaces"][i], spec["edge_" + x]) for i, x in ((0, "a"), (-1, "b")))
+        if spec.get("run_a") or spec.get("run_b"):         # Chain Select: a side of several surfaces joined tangentially
+            from .profileblend import run_note
+            from .trimedge import side as blend_side
+            runs = [[(surface_world(n), e, r) for n, e, r in spec[k]] if spec.get(k) else None for k in ("run_a", "run_b")]
+            A, B = ((rn, None) if rn else blend_side(*x) for rn, x in zip(runs, (a, b)))
+            S, su, _dev = profile_blend(sc, *A, *B, joined_profiles(sc, spec, curves), spec.get("ca", "G1"), spec.get("cb", "G1"),
+                                         spec.get("tol", 1e-5), 31 * max(len(rn or ()) for rn in runs), explicit=spec.get("explicit"))
+            note = [run_note(sc, [X for X, _e, _r in rn], S, side) if rn else continuity_note(sc, a, b, S, only=side)
+                    for rn, side in zip(runs, ("V0", "V1"))]
+            return S, f"{su} span(s) along, " + ", ".join(x for x in note if x)
         A, B = blend_sides(*a, *b)
         tol, stations = spec.get("tol", 1e-5), 31
         if is_trim(a[1]) or is_trim(b[1]):      # a trim edge may have many spans: closer stations, its tangents followed too
             most = max(len(set(M[2 if e[0] == "V" else 3])) - 1 for M, e in (A, B))
             tol, stations = 0.1 * tol, max(61, 8 * most + 5)
-        S, su, _dev = profile_blend(sc, *A, *B, list(curves), spec.get("ca", "G1"), spec.get("cb", "G1"), tol, stations,
+        S, su, _dev = profile_blend(sc, *A, *B, joined_profiles(sc, spec, curves), spec.get("ca", "G1"), spec.get("cb", "G1"), tol, stations,
                                      explicit=spec.get("explicit"))
         return S, f"{su} span(s) along, " + continuity_note(sc, a, b, S)
     if tool == "BRIDGEFILLET":
@@ -4030,7 +4051,8 @@ frozen = set()          # objects that keep their shape now: Query Edit's first 
 
 def _rebuild(o):
     """One object built again from its history; why it could not goes into its report."""
-    if o.name in frozen:
+    from .history import held
+    if o.name in frozen or held(o):               # (Suspend Selected: it waits for Resume Selected)
         return
     from . import REPORT_KEY
     from .curves import is_sc_curve
@@ -4435,9 +4457,11 @@ class SURFCORE_OT_revolve(_CurveTool, bpy.types.Operator):
                                      description="Weighted CVs: exact circles (degree 2 around, double knots); Periodic, Degree and Spans "
                                                  "do not apply (Alias: the Rational settings of Construction Options, off)")
     sc_axis: bpy.props.StringProperty(default="", options={'HIDDEN', 'SKIP_SAVE'})      # where the axis was: the curve may move later
+    __annotations__["chain_select"] = chain_props()["chain_select"]         # (Alias' mo_revolve_chain_select: off)
 
     def draw(self, context):
         col = self.layout.column()
+        col.prop(self, "chain_select")
         col.prop(self, "axis_space")
         if self.axis_space == "PICKED":
             col.prop_search(self, "picked_vector", context.scene, "objects")
@@ -4493,11 +4517,19 @@ class SURFCORE_OT_revolve(_CurveTool, bpy.types.Operator):
 
         key = f"{self.axis_space}|{self.axis}|{self.picked_vector if self.axis_space == 'PICKED' else ''}"
         known = json.loads(self.sc_axis).get(key, {}) if self.sc_axis else {}
-        used = {}
+        used, pivot = {}, {}
+        if self.chain_select:                   # Chain Select: every curve tangent-continuous with a picked one, revolved
+            from .curves import is_sc_curve     # about the same axis (Local: through the picked curve's pivot; not compared with Alias)
+            from .trimtool import chain_of
+            for c in [c for c in curves if is_sc_curve(c)]:
+                for o in chain_of(context, c):
+                    if o not in curves:
+                        curves.append(o)
+                        pivot[o.name] = c
 
         def spec_for(grp):
             o, k = grp[0], grp[1]
-            org = list(o.matrix_world.translation) if self.axis_space == "LOCAL" else [float(x) for x in origin0]
+            org = list(pivot.get(o.name, o).matrix_world.translation) if self.axis_space == "LOCAL" else [float(x) for x in origin0]
             org, ax = used[o.name] = known.get(o.name) or [org, [float(x) for x in axis]]
             self.sc_axis = json.dumps({key: used})
             seg = step if k < n - 1 else self.sweep - step * (n - 1)
@@ -5146,9 +5178,9 @@ class SURFCORE_OT_profile(_CurveTool, bpy.types.Operator):
                                      "leaves the path a little"),
         ("MULTIPLE", "Multiple surfaces", "One surface for each curve of the path (Alias' default)")],
         description="A path of several curves (Alias' Surface type)")
-    chain_select: bpy.props.BoolProperty(name="Chain Select", default=False,
+    chain_select: bpy.props.BoolProperty(name="Chain Select", default=True,      # (Alias' mo_profile_pick_chain: on)
                                          description="A set of tangent (G1) continuous curves is one input: picking one takes the curves "
-                                                     "that go on into it (Alias: off)")
+                                                     "that go on into it, for the profile and for the path (Alias: on)")
     bezier: bpy.props.BoolProperty(name="Bezier surfaces", default=False,
                                    description="The surfaces cut at their knots: one span each (Alias option, off)")
     touch_line: EnumProperty(name="Touch line type", default="NONE", items=[
@@ -5171,6 +5203,7 @@ class SURFCORE_OT_profile(_CurveTool, bpy.types.Operator):
             lay.prop(self, "transition")
             lay.prop(self, "frame_travel")
             lay.prop(self, "rebuild")
+            lay.prop(self, "chain_select")
             return
         for p in ("profiles", "orientation", "frame_travel", "transition", "explicit_control", "rebuild"):
             if p == "transition" and self.orientation != "NATURAL":    # it blends the manipulators
@@ -5196,6 +5229,7 @@ class SURFCORE_OT_profile(_CurveTool, bpy.types.Operator):
         if self.orientation != "RAIL2" and not self.explicit_control:
             lay.prop(self, "surface_type")
         lay.prop(self, "bezier")
+        lay.prop(self, "chain_select")
         box = lay.box()
         box.label(text="Modify Range")
         box.prop(self, "modify_range")
@@ -5235,8 +5269,24 @@ class SURFCORE_OT_profile(_CurveTool, bpy.types.Operator):
         from . import sync_display_selection
         sync_display_selection(context.view_layer)
 
+    def _chained(self, context, cs, nprof, tail):
+        """Chain Select: the profile curves (the first nprof picks; 0: none chained) and the path curves (the picks after them but the
+        last `tail`) with every visible curve tangent-continuous with them, each run in order (curveedit.chain_runs). Returns (curves,
+        number of profile curves). Not compared with Alias beyond its record (PROFILE_2027.md, Chains 7: one click takes both)."""
+        if not self._chain:
+            return cs, nprof
+        from .curveedit import chain_runs
+        rest = cs[len(cs) - tail:] if tail else []
+        prof = [x for run, _c in chain_runs(context, cs[:nprof]) for x, _r in run if x not in rest] if nprof else []
+        path = []
+        for run, _c in chain_runs(context, [o for o in cs[nprof:len(cs) - tail] if o not in prof]):
+            path += [x for x, _r in run if x not in prof and x not in rest and x not in path]
+        return [*(prof or cs[:nprof]), *path, *rest], len(prof) or nprof
+
     def execute(self, context):
         cs = _input_curves(context)
+        from .chainrun import chain_on
+        self._chain = chain_on(self)
         sc_ = context.scene
         reb = {}
         if self.rebuild:                        # the position tolerance (the setting is in scene units)
@@ -5249,6 +5299,7 @@ class SURFCORE_OT_profile(_CurveTool, bpy.types.Operator):
             if len(cs) < self.profile_sets + 1:
                 self.report({'INFO'}, f"Pick the {self.profile_sets} profile curves, then the path curve(s)")
                 return {'CANCELLED'}
+            cs = [*cs[:self.profile_sets], *self._chained(context, cs[self.profile_sets:], 0, 0)[0]]    # (the path only)
             spec = {"tool": "PROFILE", "rule": "ALIAS2027B", "curves": [o.name for o in cs], "profiles": 1, "sets": self.profile_sets,
                     "transition": self.transition, "frame": self.frame_travel, **reb}
             return self.run(context, lambda g: {**spec, "piece": [g[1], g[2]]}, "profile", self._groups(cs[0], spec, 1, 1))
@@ -5259,15 +5310,16 @@ class SURFCORE_OT_profile(_CurveTool, bpy.types.Operator):
                 self.report({'INFO'}, "Slide to Target: pick the profile curve(s), the path curve(s), the surface to "
                             "slide on, then the target " + ("curve" if on_curve else "surface"))
                 return {'CANCELLED'}
+            cs, nprof = self._chained(context, cs, self.profiles, int(on_curve))
             names = [o.name for o in cs]
-            npath = len(cs) - self.profiles - on_curve
+            npath = len(cs) - nprof - on_curve
             extra = {"orientation": "SLIDE", "target_kind": self.profile_target,
                      "surfaces": [o.name for o in ss[:2 - on_curve]]}
             if self.use_profile_point:
                 extra["profile_point"] = self.profile_point
-            spec = {**extra, "tool": "PROFILE", "rule": "ALIAS2027B", "curves": names, "profiles": self.profiles,
+            spec = {**extra, "tool": "PROFILE", "rule": "ALIAS2027B", "curves": names, "profiles": nprof,
                     "frame": self.frame_travel, **reb}
-            res = self.run(context, lambda g: {**spec, "piece": [g[1], g[2]]}, "profile", self._groups(cs[0], spec, self.profiles, npath))
+            res = self.run(context, lambda g: {**spec, "piece": [g[1], g[2]]}, "profile", self._groups(cs[0], spec, nprof, npath))
             if res == {'FINISHED'} and not on_curve and self.touch_line == "CURVE":
                 self._touch(context, spec)
             return res
@@ -5277,8 +5329,9 @@ class SURFCORE_OT_profile(_CurveTool, bpy.types.Operator):
             self.report({'INFO'}, "Pick the profile curve(s), then the path curve(s)"
                         + (", then the guide curve / 2nd rail" if guided else ""))
             return {'CANCELLED'}
+        cs, nprof = self._chained(context, cs, self.profiles, int(guided))
         names = [o.name for o in cs]
-        npath = len(cs) - self.profiles - guided
+        npath = len(cs) - nprof - guided
         ex = {}
         if self.explicit_control:
             sc_ = context.scene
@@ -5320,12 +5373,12 @@ class SURFCORE_OT_profile(_CurveTool, bpy.types.Operator):
                 m = None
             if m:
                 extra["manips"] = m
-        spec = {**extra, "tool": "PROFILE", "rule": "ALIAS2027B", "curves": names, "profiles": self.profiles,
+        spec = {**extra, "tool": "PROFILE", "rule": "ALIAS2027B", "curves": names, "profiles": nprof,
                 "frame": self.frame_travel, **ex, **reb}
-        res = self.run(context, lambda g: {**spec, "piece": [g[1], g[2]]}, "profile", self._groups(cs[0], spec, self.profiles, npath))
+        res = self.run(context, lambda g: {**spec, "piece": [g[1], g[2]]}, "profile", self._groups(cs[0], spec, nprof, npath))
         if res == {'FINISHED'} and to_srf and self.touch_line == "CURVE":
             self._touch(context, {**extra, "tool": "PROFILE", "rule": "ALIAS2027B", "curves": names,
-                                  "profiles": self.profiles, "frame": self.frame_travel})
+                                  "profiles": nprof, "frame": self.frame_travel})
         made = context.view_layer.objects.active
         if res == {'FINISHED'} and self.orientation == "NATURAL" and made is not None \
                 and (self.options.is_invoke or self.options.is_repeat):
@@ -5763,8 +5816,8 @@ class SURFCORE_OT_draft(_CurveTool, bpy.types.Operator):
         lay.prop(self, "intersect_flanges")
         if self.intersect_flanges:
             lay.row().prop(self, "miter_mode", expand=True)
+        lay.prop(self, "chain_select")
         if self.draft_type == "DRAFT":
-            lay.prop(self, "chain_select")
             draw_crown(self, lay)
 
     def execute(self, context):
@@ -5861,9 +5914,10 @@ def _draft_manips(self):
     return sorted(tuple(map(float, r)) for r in rows) if len(rows) > 1 else []
 
 
-def _draft_run(self, context, spec_for, groups):
+def _draft_run(self, context, spec_for, groups, joints=()):
     """Multi-Surface Draft's last step, for both types: the manipulators (or Variable: two at the ends), Modify Range and
-    Intersect Flanges go into the histories, then the surfaces are built."""
+    Intersect Flanges go into the histories, then the surfaces are built. joints: [(group, end, group, end)] of a chain
+    (Type Normal)."""
     specs = [spec_for(g) for g in groups]
     to_surface = any("bound" in sp for sp in specs)
     rows = self._manips()
@@ -5890,6 +5944,9 @@ def _draft_run(self, context, spec_for, groups):
         except ValueError as e:
             self.report({'WARNING'}, f"Draft: {e}")
             return {'CANCELLED'}
+    if joints:                                  # Chain Select of Type Normal: neighbours meet exactly (chainrun.joined)
+        from .chainrun import add_joints
+        add_joints(specs, joints)
     todo = iter(specs)
     res = self.run(context, lambda g: next(todo), "draft", groups)
     act = context.view_layer.objects.active
@@ -5915,7 +5972,7 @@ def _draft_corners(self, context, groups, specs):
             crvs = [curve_range(sc, c, self.range_start, self.range_end) for c in crvs]
         partner, turn = corner_partners(crvs, 2.0 * tol)
         for i, t in zip(idx, turn):             # one side along a chain (an edge's side is away from its surface already)
-            if "edge" not in specs[i]:
+            if "edge" not in specs[i] and not (self.chain_select and self.draft_type == "NORMAL"):    # (a chain's sides: _draft_normal)
                 specs[i]["side"] *= t
         plain = [{"surfaces": [], **{k: specs[i][k] for k in ("curves", "surfaces", "edge", "side") if k in specs[i]}} for i in idx]
         for i, ps in zip(idx, partner):
@@ -5937,8 +5994,25 @@ def _draft_normal(self, context, cs, edges, flip):
         length = self.length / max(math.cos(math.radians(ang)), 1e-6)
     signs = (1.0, -1.0) if self.double_sided else (1.0,)
     groups, free = [], []
+    turn, found, meets = {}, {}, []
+    if self.chain_select and cs:                # Chain Select: the tangent curves too, each drafted on its own, all on one side
+        from . import sc
+        from .chainrun import Run, joint_ends, picked_runs
+        from .surfedit import sworld
+        runs, _rest = picked_runs(context, [c for c in cs if COS_KEY in c], [], True)
+        for run in runs:
+            surfs = list(dict.fromkeys(s for _c, s in run))
+            R = Run(sc, [curve_world(c) for c, _s in run], [sworld(s) for s in surfs], [surfs.index(s) for _c, s in run],
+                    names=[c.name for c, _s in run])
+            for m in R.members:                 # (the run's side and normal: as most of its length says, chainrun.Run)
+                c, so = run[m.idx]
+                turn[c.name] = (m.sign, (-1.0 if m.rev else 1.0) * m.sign)
+                found[c.name] = so
+                if c not in cs:
+                    cs.append(c)
+            meets += [(run[a.idx][0].name, ea, run[b.idx][0].name, eb) for a, ea, b, eb in joint_ends(R)]
     for c in cs:
-        so = bpy.data.objects.get(json.loads(c[COS_KEY]).get("surface", "")) if COS_KEY in c else None
+        so = found.get(c.name) or (bpy.data.objects.get(json.loads(c[COS_KEY]).get("surface", "")) if COS_KEY in c else None)
         if so is None:
             free.append(c.name)
             continue
@@ -5950,10 +6024,15 @@ def _draft_normal(self, context, cs, edges, flip):
 
     def spec_for(g):
         sp = {"tool": "FLANGE", "angle": g[-1] * (90.0 - ang), "length": length, "side": flip}
+        if g[0].name in turn:                   # a member of a chain: along the run's normal, to the run's side
+            n_sign, s_sign = turn[g[0].name]
+            sp.update(angle=sp["angle"] * n_sign, side=flip * s_sign)
         if isinstance(g[1], str):
             return {**sp, "curves": [], "surfaces": [g[0].name], "edge": g[1]}
         return {**sp, "curves": [g[0].name], "surfaces": [g[1].name]}
-    r = _draft_run(self, context, spec_for, groups)
+    at = {(g[0].name, g[-1]): i for i, g in enumerate(groups) if not isinstance(g[1], str)}
+    pairs = [(at[a, sg], ea, at[b, sg], eb) for a, ea, b, eb in meets for sg in signs if (a, sg) in at and (b, sg) in at]
+    r = _draft_run(self, context, spec_for, groups, pairs)
     if free:
         self.report({'INFO'}, f"Draft Type Normal: free curves skipped ({', '.join(free)})")
     return r
@@ -6278,6 +6357,8 @@ class SURFCORE_OT_surface_fillet(FlowOptions, _CurveTool, bpy.types.Operator):
                 col.prop(self, "use_min_radius")
                 if self.use_min_radius:
                     col.prop(self, "min_radius")
+            if self.construction != "BUILD_THEO":
+                col.prop(self, "surface_type")
             if self.construction == "RADIUS":
                 if vs == "G0_CHAMFER":
                     draw_crown(self, col)
@@ -6452,10 +6533,10 @@ class SURFCORE_OT_surface_fillet(FlowOptions, _CurveTool, bpy.types.Operator):
             self.report({'WARNING'}, "Surface Fillet: a surface is in both sets")
             return {'CANCELLED'}
         one_each, trim = len(A) == 1 and len(B) == 1, trim_choice(self)
+        # (Surface Type Bezier: one surface per span, built by the sets' fillet as with several surfaces on a side)
+        if self.variable and (not one_each or (self.surface_type == "BEZIER" and self.construction != "BUILD_THEO")):
+            return self._variable_sets(context, A, B, trim)
         if self.variable:
-            if not one_each:
-                self.report({'WARNING'}, "Surface Fillet: Variable radius needs one surface per side")
-                return {'CANCELLED'}
             # the section between the contacts of the ball of the radius there (G1 Circular: as before; the others are
             # plain geometry, not compared with Alias). The other options as with a constant radius: Center Radius,
             # Explicit Control and Crown (Construction Type Radius), the widths of Arc (Chord) and Build Theoretical.
@@ -6520,6 +6601,45 @@ class SURFCORE_OT_surface_fillet(FlowOptions, _CurveTool, bpy.types.Operator):
             opts["crown"] = cr
         return make_fillet_sets(self, context, A, B, opts, self.flip_a, self.flip_b, trim)
 
+    def _variable_sets(self, context, A, B, trim):
+        """Variable with several surfaces on a side (or Surface Type Bezier): the sets' fillet with the ball's radius following
+        the points along the whole chain (position 0 .. 1 from the chain's start to its end; plain geometry, not compared with
+        Alias). The points are the ball's radius, the sections' Center Radius or Arc (Chord)'s widths, each at every station
+        from its own corner as with one surface per side."""
+        vs = self.variable_section
+        if self.construction == "BUILD_THEO":
+            self.report({'WARNING'}, "Surface Fillet: Variable Build Theoretical needs one surface per side")
+            return {'CANCELLED'}
+        chord = self.construction == "ARC_CHORD"
+        if chord and self.use_min_radius and vs in FORM_SECTIONS:
+            self.report({'WARNING'}, "Surface Fillet: Variable Arc (Chord) with Use Minimum Radius needs one surface per side")
+            return {'CANCELLED'}
+        ex = self.explicit_control and not chord
+        sec = self._section(vs) if ex else self._section(vs).split(":V")[0]
+        kind = None
+        if chord:                              # Alias' G1 sections under Arc (Chord), as with one surface per side
+            sec = {"G1_TANGENT": "G1_TANGENT_ARC", "G1_CIRCULAR": "G1_CIRCULAR_ARC"}.get(sec, sec)
+            kind = self.chordal_type
+        elif vs not in BALL_SECTIONS and self.variable_specify == "CENTER":
+            kind = "CENTER"
+        radii = [[0.0, self.radius]] + self._mids(context) + [[1.0, self.end_radius]]
+        opts = {"section": sec, "radius": self.radius, "center": False, "form": self._shape(vs),
+                "surface_type": self.surface_type,
+                "degree_along": self.u_degree if ex else 5, "degree_across": self.v_degree if ex else 0,
+                "spans_along": self.spans if ex and self.uniform else 0,
+                "max_spans": self.max_spans if ex else 24, "flow": self.flow_spec(), "radii": radii}
+        if kind:
+            opts["kind"] = kind
+        cr = crown_spec(self) if vs == "G0_CHAMFER" and not chord else None
+        if cr:
+            opts["crown"] = cr
+        res = make_fillet_sets(self, context, A, B, opts, self.flip_a, self.flip_b, trim)
+        fil = context.view_layer.objects.active
+        if res == {'FINISHED'} and fil is not None and (self.options.is_invoke or self.options.is_repeat):
+            from .filletradius import start_later      # Alias: the radius manipulators along the fillet
+            start_later(fil.name)
+        return res
+
 
 def fillet_sets_call(sc, spec, surfs):
     """All pieces of a set fillet [(surface, chain, contacts)] for a FILLETSET spec (surfs: set A then set B)."""
@@ -6529,7 +6649,9 @@ def fillet_sets_call(sc, spec, surfs):
     return sc.surface_fillet_sets(surfs[:na], surfs[na:], spec["sides_a"], spec["sides_b"], spec["section"],
                                   spec["radius"], spec["center"], spec["form"], spec["degree_along"],
                                   spec["degree_across"], spec["spans_along"], spec["max_spans"], 0.0,
-                                  spec["surface_type"], loops[:na], loops[na:], for_core(spec))
+                                  spec["surface_type"], loops[:na], loops[na:], for_core(spec),
+                                  **({"radii": [tuple(x) for x in spec["radii"]]} if spec.get("radii") else {}),
+                                  **({"kind": spec["kind"]} if spec.get("radii") and spec.get("kind") else {}))
 
 
 def set_input_loops(spec):
@@ -7493,11 +7615,19 @@ class SURFCORE_OT_set_planar(_CurveTool, bpy.types.Operator):
     bl_idname = "surfcore.set_planar"
     bl_label = "Set Planar"
 
+    chain_select: bpy.props.BoolProperty(name="Chain Select", default=True,     # (Alias' mo_planar_srf_chain_select: on)
+                                         description="A picked boundary curve brings every visible curve tangent-continuous with it "
+                                                     "as part of the boundary (Alias: on)")
+
     def execute(self, context):
         cs = _input_curves(context)
         if not cs:
             self.report({'INFO'}, "Pick closed planar curves")
             return {'CANCELLED'}
+        from .chainrun import chain_on
+        if chain_on(self):                      # the tangent runs through the picked curves (curveedit.chain_runs); not compared with Alias
+            from .curveedit import chained
+            cs = chained(context, cs)
         return self.run(context, lambda g: {"tool": "PLANAR", "curves": [o.name for o in g]}, "planar", [cs])
 
 

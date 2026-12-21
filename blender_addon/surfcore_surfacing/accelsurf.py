@@ -113,6 +113,8 @@ def accelerated_surface(sc, S, crv, opts, tol, stations=41):
     xa, xb = 0.0, 1.0
     for end in (0, 1):
         x0 = float(end)
+        if (opts.get("joints") or (False, False))[end]:
+            continue                             # a joint of a chain: the neighbour goes on from the curve's end
         if off_surface(x0) <= lim:
             continue
         x1 = 0.5 * (x0 + 0.5)
@@ -190,6 +192,33 @@ def compute_build(sc, curves, surfs, spec):
     return F, ""
 
 
+def chain_members(context, curves, surfs, opts):
+    """Chain Select: {curve: (its surface, its options)} of every run of tangent curves through the picked ones (chainrun.py).
+    Each member is built as one curve; where it runs against the run or its surface's normal is turned, Flip and the Normal
+    Distance's sign are turned for it, so that all surfaces leave on the run's side and end above it (the side and the normal
+    most of the run's length says: chainrun.Run). Neighbours on tangent surfaces then share the section at the joint. Not
+    compared with Alias. Also the joints [(curve, its end, curve, its end)], where the pieces are made to meet exactly
+    (chainrun.joined)."""
+    from . import sc
+    from .chainrun import Run, joint_ends, picked_runs
+    from .surfedit import sworld
+    from .surftools import curve_world
+    out, meets = {}, []
+    for run in picked_runs(context, curves, surfs, True)[0]:
+        on = list(dict.fromkeys(s for _c, s in run))
+        R = Run(sc, [curve_world(c) for c, _s in run], [sworld(s) for s in on], [on.index(s) for _c, s in run],
+                names=[c.name for c, _s in run])
+        last = len(R.members) - 1
+        for i, m in enumerate(R.members):
+            c, so = run[m.idx]
+            turn = (-1.0 if m.rev else 1.0) * m.sign < 0.0
+            joints = [i > 0 or R.closed, i < last or R.closed]     # (where the run goes on: no end slid to the surface's edge)
+            out[c] = (so, {**opts, "flip": bool(opts.get("flip")) != turn, "normal_distance": opts["normal_distance"] * m.sign,
+                           "joints": joints[::-1] if m.rev else joints})
+        meets += [(run[a.idx][0], ea, run[b.idx][0], eb) for a, ea, b, eb in joint_ends(R)]
+    return out, meets
+
+
 class SURFCORE_OT_accelerated_surface(bpy.types.Operator):
     """Accelerated Surface (Alias): a surface leaving the picked curve's surface tangent / curvature continuous a
     Length across from the curve and ending a Normal Distance above the curve"""
@@ -219,6 +248,9 @@ class SURFCORE_OT_accelerated_surface(bpy.types.Operator):
     u_degree: IntProperty(name="U Degree", default=5, min=1, max=9)
     u_spans: IntProperty(name="U Spans", default=1, min=1, max=100)
     history: BoolProperty(name="Create History", default=True)
+    chain_select: BoolProperty(name="Chain Select", default=False,          # (Alias' mo_accelerated_surface_chain_selection: off)
+                               description="The curves tangent-continuous with a picked one come too, also on neighbouring "
+                                           "surfaces: a surface along each, all to one side (Alias: off)")
 
     @classmethod
     def poll(cls, context):
@@ -241,9 +273,14 @@ class SURFCORE_OT_accelerated_surface(bpy.types.Operator):
         if self.explicit:
             opts["explicit"] = [self.u_degree, self.u_spans]
         made, notes = [], []
+        own, meets = {}, []                     # Chain Select: a run's members, each on its surface, to the run's side
+        if self.chain_select:
+            own, meets = chain_members(context, curves, surfs, opts)
+            curves += [c for c in own if c not in curves]
+        built = []                              # (curve, surface, history, surface built, offset points)
         for crv in curves:
-            so = None
-            if COS_KEY in crv:
+            so, opts_c = own.get(crv, (None, opts))
+            if so is None and COS_KEY in crv:
                 so = bpy.data.objects.get(json.loads(crv[COS_KEY]).get("surface", ""))
             if so is None and surfs:
                 so = surfs[0]
@@ -252,15 +289,26 @@ class SURFCORE_OT_accelerated_surface(bpy.types.Operator):
                 continue
             offs = [] if self.offset_cos else None
             try:
-                F, _uv, _p = accelerated_surface(sc, sworld(so), curve_world(crv), {**opts, "offset_points": offs},
+                F, _uv, _p = accelerated_surface(sc, sworld(so), curve_world(crv), {**opts_c, "offset_points": offs},
                                                  _tol())
             except (ValueError, ZeroDivisionError, FloatingPointError, np.linalg.LinAlgError) as e:
                 notes.append(f"{crv.name}: {e}")
                 continue
+            built.append((crv, so, {"tool": TOOL, "curves": [crv.name], "surfaces": [so.name], **opts_c}, F, offs))
+        at = {b[0]: i for i, b in enumerate(built)}
+        pairs = [(at[a], ea, at[b], eb) for a, ea, b, eb in meets if a in at and b in at]
+        if pairs:                               # the neighbours meet exactly, as their histories build them again
+            from .chainrun import add_joints, joined
+            specs = [b[2] for b in built]
+            add_joints(specs, pairs)
+            raw = {b[0].name: b[3] for b in built}
+            built = [(c, so, sp, joined(sc, F, c.name, sp["joint"], lambda p: raw[p["curves"][0]]) if "joint" in sp else F, offs)
+                     for (c, so, _s, F, offs), sp in zip(built, specs)]
+        for crv, so, spec, F, offs in built:
             ob = create_cage("AcceleratedSurface", F, list(so.users_collection))
             rebuild_display(ob)
             if self.history:
-                ob[BUILD_KEY] = json.dumps({"tool": TOOL, "curves": [crv.name], "surfaces": [so.name], **opts})
+                ob[BUILD_KEY] = json.dumps(spec)
             made.append(ob)
             if offs:
                 from .surfedit import _make_cos

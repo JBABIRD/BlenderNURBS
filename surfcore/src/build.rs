@@ -1461,7 +1461,7 @@ pub fn fillet_variable_section(a: &NurbsSurface, b: &NurbsSurface, radii: &[(f64
     let rmin = pts.iter().map(|p| p.1).fold(f64::MAX, f64::min);
     let rmax = pts.iter().map(|p| p.1).fold(0.0, f64::max);
     let law = |s: f64, _na: Vec3, _nb: Vec3| radius_law(&pts, s);
-    fillet_law(a, b, rmin, rmax, &law, section, side_a, side_b, 0.0, ends).map(|(f, ua, ub, _)| (f, ua, ub))
+    fillet_law(a, b, rmin, rmax, &law, section, side_a, side_b, 0.0, ends, None).map(|(f, ua, ub, _)| (f, ua, ub))
 }
 
 /// What the radius points of a variable fillet are (Alias' Variable Fillets under each Construction Type and Specify).
@@ -1479,7 +1479,7 @@ pub enum VariableKind {
 
 /// The ball radius law of a variable fillet of this kind through the points `pts` (sorted), and the radii of the ball for
 /// the smallest and the largest point in a right-angled corner (the first estimate).
-fn variable_law<'a>(pts: &'a [(f64, f64)], kind: VariableKind, section: &'a Section) -> (impl Fn(f64, Vec3, Vec3) -> f64 + 'a, (f64, f64)) {
+pub(crate) fn variable_law<'a>(pts: &'a [(f64, f64)], kind: VariableKind, section: &'a Section) -> (impl Fn(f64, Vec3, Vec3) -> f64 + 'a, (f64, f64)) {
     let law = move |s: f64, na: Vec3, nb: Vec3| -> f64 {
         let x = radius_law(pts, s);
         match kind {
@@ -1507,6 +1507,34 @@ fn variable_law<'a>(pts: &'a [(f64, f64)], kind: VariableKind, section: &'a Sect
     (law, est)
 }
 
+/// Center Radius of a variable fillet on curved inputs: the ball radius at each station corrected as the constant fillet
+/// corrects its one ball ([`ball_radius_for_center`]), so the section's own middle radius follows the points `pts`.
+pub(crate) struct CenterFix<'a> {
+    pub section: &'a Section,
+    pub pts: &'a [(f64, f64)],
+}
+
+/// The factor (ball radius for the section's own middle radius / the planar rule's) along s, solved at up to 13 stations
+/// spread over 0 .. 1 and joined as a radius law ([`radius_law`]); 1 where the solve finds nothing.
+fn center_factors(ae: &NurbsSurface, be: &NurbsSurface, fix: &CenterFix, sk: &[f64], moved: &[Vec3], radii: &[f64]) -> Vec<(f64, f64)> {
+    const M: usize = 12;
+    let mut out: Vec<(f64, f64)> = Vec::with_capacity(M + 1);
+    for m in 0..=M {
+        let s = m as f64 / M as f64;
+        let Some(k) = (0..sk.len()).min_by(|&x, &y| (sk[x] - s).abs().total_cmp(&(sk[y] - s).abs())) else { continue };
+        if out.last().is_some_and(|p: &(f64, f64)| (p.0 - sk[k]).abs() < 1e-9) {
+            continue;
+        }
+        let target = radius_law(fix.pts, sk[k]);
+        let q = ball_radius_for_center(ae, be, fix.section, target, moved[k], radii[k]).map(|r| r / radii[k]).unwrap_or(1.0);
+        out.push((sk[k], q));
+    }
+    if out.is_empty() {
+        out.push((0.0, 1.0));
+    }
+    out
+}
+
 fn sorted_radii(radii: &[(f64, f64)]) -> Result<Vec<(f64, f64)>, Error> {
     let mut pts: Vec<(f64, f64)> = radii.to_vec();
     pts.sort_by(|x, y| x.0.partial_cmp(&y.0).unwrap_or(std::cmp::Ordering::Equal));
@@ -1528,10 +1556,13 @@ pub fn fillet_variable_kind(a: &NurbsSurface, b: &NurbsSurface, radii: &[(f64, f
         return fillet_variable_section(a, b, &pts, section, side_a, side_b, ends).map(|(f, ua, ub)| (f, ua, ub, (rmin, rmax)));
     }
     let (law, mut est) = variable_law(&pts, kind, section);
+    // (Center Radius: on curved inputs the ball corrected per station as the constant fillet corrects its one ball)
+    let fix = CenterFix { section, pts: &pts };
+    let fix = if kind == VariableKind::Center { Some(&fix) } else { None };
     // (as fillet_width_flow: the radii found become the estimates)
     let mut last = Err(Error::Invalid("fillet: no result".into()));
     for _ in 0..3 {
-        last = fillet_law(a, b, est.0, est.1, &law, section, side_a, side_b, 0.0, ends);
+        last = fillet_law(a, b, est.0, est.1, &law, section, side_a, side_b, 0.0, ends, fix);
         match &last {
             Ok((_, _, _, r)) if r.0 >= 0.6 * est.0 && r.1 <= 1.6 * est.1 => break,
             Ok((_, _, _, r)) => est = *r,
@@ -1548,7 +1579,8 @@ pub fn fillet_variable_stations_kind(a: &NurbsSurface, b: &NurbsSurface, radii: 
     }
     let pts = sorted_radii(radii)?;
     let (law, est) = variable_law(&pts, kind, section);
-    let st = law_stations(a, b, est.0, est.1, &law, side_a, side_b)?;
+    let fix = CenterFix { section, pts: &pts };
+    let st = law_stations(a, b, est.0, est.1, &law, side_a, side_b, if kind == VariableKind::Center { Some(&fix) } else { None })?;
     Ok((0..st.moved.len())
         .map(|k| ((st.t[k] - st.t0) / (st.t1 - st.t0), st.moved[k], st.contacts[k].0, st.contacts[k].1, st.radii[k]))
         .filter(|x| x.0 >= -1e-9 && x.0 <= 1.0 + 1e-9)
@@ -1610,7 +1642,7 @@ pub fn fillet_width_flow(a: &NurbsSurface, b: &NurbsSurface, width: FilletWidth,
     };
     let mut last = Err(Error::Invalid("fillet: no result".into()));
     for _ in 0..3 {
-        last = fillet_law(a, b, est.0, est.1, &law, section, side_a, side_b, tol, ends);
+        last = fillet_law(a, b, est.0, est.1, &law, section, side_a, side_b, tol, ends, None);
         match &last {
             Ok((_, _, _, r)) if r.0 >= 0.6 * est.0 && r.1 <= 1.6 * est.1 => break,
             Ok((_, _, _, r)) => est = *r,
@@ -1638,17 +1670,18 @@ struct LawStations {
 }
 
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
-fn law_stations(a: &NurbsSurface, b: &NurbsSurface, rmin: f64, rmax: f64, law: &dyn Fn(f64, Vec3, Vec3) -> f64, side_a: f64, side_b: f64) -> Result<LawStations, Error> {
+fn law_stations(a: &NurbsSurface, b: &NurbsSurface, rmin: f64, rmax: f64, law: &dyn Fn(f64, Vec3, Vec3) -> f64, side_a: f64, side_b: f64, fix: Option<&CenterFix>) -> Result<LawStations, Error> {
     let (ae, be) = match (extend_open(a, 2.0 * rmax), extend_open(b, 2.0 * rmax)) {
         (Ok(x), Ok(y)) => (x, y),
         _ => (a.clone(), b.clone()),
     };
-    law_stations_on(a, b, ae, be, rmin, rmax, law, side_a, side_b)
+    law_stations_on(a, b, ae, be, rmin, rmax, law, side_a, side_b, fix)
 }
 
 /// [`law_stations`] with the inputs made longer by the caller (`ae`, `be`).
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
-fn law_stations_on(a: &NurbsSurface, b: &NurbsSurface, ae: NurbsSurface, be: NurbsSurface, rmin: f64, rmax: f64, law: &dyn Fn(f64, Vec3, Vec3) -> f64, side_a: f64, side_b: f64) -> Result<LawStations, Error> {
+fn law_stations_on(a: &NurbsSurface, b: &NurbsSurface, ae: NurbsSurface, be: NurbsSurface, rmin: f64, rmax: f64, law: &dyn Fn(f64, Vec3, Vec3) -> f64, side_a: f64, side_b: f64,
+                   fix: Option<&CenterFix>) -> Result<LawStations, Error> {
     let rm = 0.5 * (rmin + rmax);
     let oa = surface_offset(&ae, rm * side_a)?;
     let ob = surface_offset(&be, rm * side_b)?;
@@ -1676,13 +1709,39 @@ fn law_stations_on(a: &NurbsSurface, b: &NurbsSurface, ae: NurbsSurface, be: Nur
     let last = inside.iter().rposition(|&x| x).unwrap();
     let (t0, t1) = (t[first], t[last].max(t[first] + 1e-9));
     // move every centre onto its own radius
+    let sk: Vec<f64> = t.iter().map(|tk| (tk - t0) / (t1 - t0)).collect();
+    let (moved, radii, contacts, uvs) = move_onto(&ae, &be, &centers, ring, &sk, law, rmin, side_a, side_b, fix)?;
+    Ok(LawStations { ring, ae, be, t, t0, t1, moved, radii, contacts, uvs })
+}
+
+/// The ball centres `centers` (a centre line) each moved in its normal plane onto the ball of radius `law(sk[k], na, nb)` that
+/// touches `ae` and `be`: (centres, radii, contacts, their uv).
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
+fn move_onto(ae: &NurbsSurface, be: &NurbsSurface, centers: &[Vec3], ring: bool, sk: &[f64], law: &dyn Fn(f64, Vec3, Vec3) -> f64, rmin: f64, side_a: f64, side_b: f64,
+             fix: Option<&CenterFix>) -> Result<(Vec<Vec3>, Vec<f64>, Vec<(Vec3, Vec3)>, Vec<((f64, f64), (f64, f64))>), Error> {
+    let first = move_once(ae, be, centers, ring, sk, law, rmin, side_a, side_b)?;
+    let Some(fix) = fix else { return Ok(first) };
+    // Center Radius on curved inputs: the planar rule's balls, then every one scaled by its station's factor
+    let q = center_factors(ae, be, fix, sk, &first.0, &first.1);
+    if q.iter().all(|p| (p.1 - 1.0).abs() < 1e-12) {
+        return Ok(first);
+    }
+    let fixed = |s: f64, na: Vec3, nb: Vec3| law(s, na, nb) * radius_law(&q, s);
+    move_once(ae, be, centers, ring, sk, &fixed, rmin, side_a, side_b)
+}
+
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
+fn move_once(ae: &NurbsSurface, be: &NurbsSurface, centers: &[Vec3], ring: bool, sk: &[f64], law: &dyn Fn(f64, Vec3, Vec3) -> f64, rmin: f64, side_a: f64, side_b: f64)
+             -> Result<(Vec<Vec3>, Vec<f64>, Vec<(Vec3, Vec3)>, Vec<((f64, f64), (f64, f64))>), Error> {
+    let (ca, cb) = (closed_directions(ae), closed_directions(be));
+    let n = centers.len();
     let (mut ga, mut gb) = (None, None);
     let mut moved = Vec::with_capacity(n);
     let mut radii = Vec::with_capacity(n);
     let mut contacts = Vec::with_capacity(n);
     let mut uvs = Vec::with_capacity(n);
     for k in 0..n {
-        let sk = (t[k] - t0) / (t1 - t0);
+        let sk = sk[k];
         let mut r = law(sk, Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0)).max(0.05 * rmin);
         let (after, before) = if ring && (k == 0 || k == n - 1) { (1, n - 2) } else { ((k + 1).min(n - 1), k.saturating_sub(1)) };
         let tan = (centers[after] - centers[before]).normalized(1e-300)
@@ -1691,13 +1750,13 @@ fn law_stations_on(a: &NurbsSurface, b: &NurbsSurface, ae: NurbsSurface, be: Nur
         let (mut fa, mut fb) = (c, c);
         let (mut pa, mut pb) = ((0.0, 0.0), (0.0, 0.0));
         for _ in 0..60 {
-            pa = project_wrap(&ae, c, ga, ca);
-            pb = project_wrap(&be, c, gb, cb);
+            pa = project_wrap(ae, c, ga, ca);
+            pb = project_wrap(be, c, gb, cb);
             ga = Some(pa);
             gb = Some(pb);
             fa = ae.point(pa.0, pa.1);
             fb = be.point(pb.0, pb.1);
-            let (na, nb) = match (unit_normal(&ae, pa.0, pa.1), unit_normal(&be, pb.0, pb.1)) {
+            let (na, nb) = match (unit_normal(ae, pa.0, pa.1), unit_normal(be, pb.0, pb.1)) {
                 (Some(x), Some(y)) => (x * side_a, y * side_b),
                 _ => break,
             };
@@ -1717,7 +1776,24 @@ fn law_stations_on(a: &NurbsSurface, b: &NurbsSurface, ae: NurbsSurface, be: Nur
         contacts.push((fa, fb));
         uvs.push((pa, pb));
     }
-    Ok(LawStations { ring, ae, be, t, t0, t1, moved, radii, contacts, uvs })
+    Ok((moved, radii, contacts, uvs))
+}
+
+/// A strip of a variable fillet along the ball centres `centers` of a constant ball (the sets' fillet with Variable: each centre
+/// moved onto the ball of radius `law(sk[k])`, `sk` its position along the whole chain), with the sections of `section`. Returns
+/// the surface and per station (centre, contact a, contact b, radius).
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
+pub(crate) fn law_strip(ae: &NurbsSurface, be: &NurbsSurface, centers: &[Vec3], sk: &[f64], law: &dyn Fn(f64, Vec3, Vec3) -> f64, rmin: f64, section: &Section, side_a: f64, side_b: f64, tol: f64,
+                        fix: Option<&CenterFix>) -> Result<(NurbsSurface, Vec<(Vec3, Vec3, Vec3, f64)>), Error> {
+    if centers.len() < 6 || sk.len() != centers.len() {
+        return Err(Error::Invalid("fillet spine too short".into()));
+    }
+    let (moved, radii, contacts, uvs) = move_onto(ae, be, centers, false, sk, law, rmin, side_a, side_b, fix)?;
+    let stations = (0..moved.len()).map(|k| (moved[k], contacts[k].0, contacts[k].1, radii[k])).collect();
+    let t = crate::ops::chord_params(&moved);
+    let st = LawStations { ring: false, ae: ae.clone(), be: be.clone(), t, t0: 0.0, t1: 1.0, moved, radii, contacts, uvs };
+    let (f, _) = law_surface(&st, section, tol)?;
+    Ok((f, stations))
 }
 
 /// One station of a variable fillet for its radius manipulators: (s = 0 .. 1 along the fillet as its radius
@@ -1735,7 +1811,7 @@ pub fn fillet_variable_stations(a: &NurbsSurface, b: &NurbsSurface, radii: &[(f6
     let rmin = pts.iter().map(|p| p.1).fold(f64::MAX, f64::min);
     let rmax = pts.iter().map(|p| p.1).fold(0.0, f64::max);
     let law = |s: f64, _na: Vec3, _nb: Vec3| radius_law(&pts, s);
-    let st = law_stations(a, b, rmin, rmax, &law, side_a, side_b)?;
+    let st = law_stations(a, b, rmin, rmax, &law, side_a, side_b, None)?;
     Ok((0..st.moved.len())
         .map(|k| ((st.t[k] - st.t0) / (st.t1 - st.t0), st.moved[k], st.contacts[k].0, st.contacts[k].1, st.radii[k]))
         .filter(|x| x.0 >= -1e-9 && x.0 <= 1.0 + 1e-9)
@@ -1747,14 +1823,15 @@ pub fn fillet_variable_stations(a: &NurbsSurface, b: &NurbsSurface, radii: &[(f6
 /// `rmax` estimate the radii (extension of the inputs, the starting centre line, the tolerance).
 /// Returns the fillet cut to the edges, the contact polylines and the smallest and largest radius used.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
-fn fillet_law(a: &NurbsSurface, b: &NurbsSurface, rmin: f64, rmax: f64, law: &dyn Fn(f64, Vec3, Vec3) -> f64, section: &Section, side_a: f64, side_b: f64, tol: f64, ends: Option<Ends>) -> Result<(NurbsSurface, Vec<(f64, f64)>, Vec<(f64, f64)>, (f64, f64)), Error> {
+fn fillet_law(a: &NurbsSurface, b: &NurbsSurface, rmin: f64, rmax: f64, law: &dyn Fn(f64, Vec3, Vec3) -> f64, section: &Section, side_a: f64, side_b: f64, tol: f64, ends: Option<Ends>,
+              fix: Option<&CenterFix>) -> Result<(NurbsSurface, Vec<(f64, f64)>, Vec<(f64, f64)>, (f64, f64)), Error> {
     let tol = if tol > 0.0 { tol } else { FILLET_TOL_PER_RADIUS * rmin };
     if let Some((loops, flows)) = ends {
         let (fa, fb) = faces(a, b, loops);
         let mut why = std::cell::RefCell::new(None);
         let used = std::cell::Cell::new((0.0, 0.0));
         let ball = |ae: &NurbsSurface, be: &NurbsSurface| {
-            let r = law_stations_on(a, b, ae.clone(), be.clone(), rmin, rmax, law, side_a, side_b).and_then(|st| law_surface(&st, section, tol));
+            let r = law_stations_on(a, b, ae.clone(), be.clone(), rmin, rmax, law, side_a, side_b, fix).and_then(|st| law_surface(&st, section, tol));
             r.map(|(f, rr)| { used.set(rr); f }).map_err(|e| why.replace(Some(e))).ok()
         };
         let f = reach(fa, fb, 2.0 * rmax, flows, [true, true], &ball);
@@ -1765,7 +1842,7 @@ fn fillet_law(a: &NurbsSurface, b: &NurbsSurface, rmin: f64, rmax: f64, law: &dy
         }
         return Ok((g, ua, ub, used.get()));
     }
-    let st = law_stations(a, b, rmin, rmax, law, side_a, side_b)?;
+    let st = law_stations(a, b, rmin, rmax, law, side_a, side_b, fix)?;
     let (f, rr) = law_surface(&st, section, tol)?;
     let (g, mut ua, mut ub) = fillet_to_edges(&f, a, b, tol, 1).ok_or_else(|| Error::Invalid("variable fillet: could not cut it to the surface edges".into()))?;
     if st.ring {

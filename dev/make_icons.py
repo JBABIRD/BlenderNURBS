@@ -2039,6 +2039,19 @@ def _(ic):
     ic.arrow((44, 14), (58, 4), EDT, 3, 7)
 
 
+@icon("Feature Modifier")
+def _(ic):
+    q = [(2, 24), (12, 30), (24, 22), (14, 16)]               # the flat source reference with the feature on it
+    ic.patch(q, iso=0, alpha=40)
+    ic.poly([bilin(q, a, b) for a, b in ((0.3, 0.3), (0.7, 0.3), (0.7, 0.7), (0.3, 0.7))], EDT, 2.4, fill=EDT, alpha=60)
+    top = bez((30, 44), (40, 30), (52, 30), (62, 40))         # the curved target with the feature placed on it
+    low = [(x, y + 16) for x, y in top]
+    ic.poly(top + low[::-1], SRF, 2.4, fill=SRF, alpha=40)
+    f = [top[i] for i in (12, 28)]
+    ic.poly([f[0], f[1], (f[1][0], f[1][1] + 9), (f[0][0], f[0][1] + 9)], EDT, 2.4, fill=EDT, alpha=60)
+    ic.arrow((16, 40), (30, 52), FG, 3, 7)
+
+
 @icon("Object to Plane")
 def _(ic):
     ic.poly([(4, 50), (40, 60), (60, 44), (24, 34)], EVL, 3, fill=EVL, alpha=35)
@@ -2102,6 +2115,91 @@ def _lattice_box(ic, col=FG, dash=(4, 3), bulge=0):
     for p, r in zip(f, b):
         ic.line([p, r], col, 2.2, dash=dash)
     return f, b
+
+
+def _xf_target(ic, col=SRF, w=4):
+    """Transformer Rig: a target surface's section with a modifier curve over it."""
+    ic.line(bez((6, 46), (22, 46), (40, 46), (58, 46)), col, w)
+
+
+@icon("Transformer Rig")
+def _(ic):
+    ic.line(bez((6, 50), (22, 50), (24, 34), (32, 34)) + bez((32, 34), (40, 34), (42, 50), (58, 50)), SRF, 4)
+    ic.line(bez((14, 30), (24, 22), (40, 22), (50, 30)), CRV, 3)
+    ic.arrow((32, 42), (32, 12), EDT, 3, 8)
+    ic.dot((6, 50), 4.5, RED)
+    ic.dot((58, 50), 4.5, RED)
+
+
+@icon("Add Flexible Targets")
+def _(ic):
+    ic.line(bez((6, 46), (22, 46), (24, 26), (32, 26)) + bez((32, 26), (40, 26), (42, 46), (58, 46)), SRF, 4)
+    ic.line([(48, 8), (48, 24)], EDT, 3)
+    ic.line([(40, 16), (56, 16)], EDT, 3)
+
+
+@icon("Add Rigid Targets")
+def _(ic):
+    _xf_target(ic)
+    ic.poly([(20, 22), (36, 22), (36, 38), (20, 38)], CRV, 3, fill=CRV, alpha=70)
+    ic.line([(48, 8), (48, 24)], EDT, 3)
+    ic.line([(40, 16), (56, 16)], EDT, 3)
+
+
+@icon("Add Free Modifiers")
+def _(ic):
+    _xf_target(ic, DIM, 3)
+    ic.line(bez((8, 34), (20, 20), (36, 20), (46, 34)), CRV, 4)
+    ic.line([(52, 8), (52, 24)], EDT, 3)
+    ic.line([(44, 16), (60, 16)], EDT, 3)
+
+
+@icon("Add Predefined Modifiers")
+def _(ic):
+    ic.line(bez((6, 50), (20, 50), (36, 50), (50, 50)), CRV, 3)
+    ic.line(bez((6, 50), (20, 26), (36, 26), (50, 50)), CRV, 3, dash=(4, 3))
+    ic.arrow((28, 48), (28, 30), EDT, 3, 7)
+    ic.line([(52, 8), (52, 24)], EDT, 3)
+    ic.line([(44, 16), (60, 16)], EDT, 3)
+
+
+@icon("Add Constraints")
+def _(ic):
+    _xf_target(ic)
+    for x in (10, 22):
+        ic.line([(x, 36), (x, 56)], RED, 3)
+    ic.line([(48, 8), (48, 24)], EDT, 3)
+    ic.line([(40, 16), (56, 16)], EDT, 3)
+
+
+@icon("Add Clampers")
+def _(ic):
+    _xf_target(ic)
+    for x in (10, 20, 30):
+        ic.dot((x, 46), 4.2, RED)
+    ic.dot((44, 46), 4.2, EDT)
+    ic.line([(48, 8), (48, 24)], EDT, 3)
+    ic.line([(40, 16), (56, 16)], EDT, 3)
+
+
+@icon("Remove From Rig")
+def _(ic):
+    _xf_target(ic)
+    ic.line(bez((8, 34), (20, 20), (36, 20), (46, 34)), CRV, 3)
+    ic.line([(42, 8), (58, 24)], RED, 3)
+    ic.line([(58, 8), (42, 24)], RED, 3)
+
+
+@icon("Revert Transformer Rig")
+def _(ic):
+    ic.line(bez((6, 40), (22, 40), (24, 24), (32, 24)) + bez((32, 24), (40, 24), (42, 40), (58, 40)), SRF, 4)
+    ic.curve_arrow(bez((50, 58), (36, 64), (20, 60), (12, 50)), YEL, 3, 8)
+
+
+@icon("Commit Transformer Rig")
+def _(ic):
+    ic.line(bez((6, 40), (22, 40), (24, 24), (32, 24)) + bez((32, 24), (40, 24), (42, 40), (58, 40)), SRF, 4)
+    ic.line([(30, 50), (38, 60), (56, 40)], EDT, 4)
 
 
 @icon("Lattice Rig")

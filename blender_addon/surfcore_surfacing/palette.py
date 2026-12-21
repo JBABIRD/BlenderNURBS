@@ -174,7 +174,18 @@ OBJECT_EDIT = [
     ("Query Edit", "surfcore.query_edit", {}),
     ("Smooth", {"CURVE": ("surfcore.curve_smooth", {}), "SURFACE": ("surfcore.smooth_hull", {})}),
     ("Patch Precision", "surfcore.patch_precision", {}),
+    ("Feature Modifier", "surfcore.feature_modifier", {}),
     ("-",),
+    ("Transformer Rig", "surfcore.transformer_rig", {}),
+    ("Add Flexible Targets", "surfcore.transformer_rig_flexible", {}),
+    ("Add Rigid Targets", "surfcore.transformer_rig_rigid", {}),
+    ("Add Free Modifiers", "surfcore.transformer_rig_free_modifier", {}),
+    ("Add Predefined Modifiers", "surfcore.transformer_rig_predefined_modifier", {}),
+    ("Add Constraints", "surfcore.transformer_rig_constraint", {}),
+    ("Add Clampers", "surfcore.transformer_rig_clamper", {}),
+    ("Remove From Rig", "surfcore.transformer_rig_remove", {}),
+    ("Revert Transformer Rig", "surfcore.transformer_rig_revert", {}),
+    ("Commit Transformer Rig", "surfcore.transformer_rig_commit", {}),
     ("Lattice Rig", "surfcore.lattice_rig", {}),
     ("Toggle Lattice Engage State", "surfcore.lattice_engage", {}),
     ("Split Lattice Edge", "surfcore.lattice_split", {}),
@@ -443,6 +454,16 @@ ALIAS_IDS["CrossSectionManager"] = "Cross Section Editor"
 ALIAS_IDS["Contour"] = "Contour"
 ALIAS_IDS["Horizon"] = "Horizon"
 ALIAS_IDS["TwistRig"] = "Twist Rig"
+ALIAS_IDS["TransformerRig"] = "Transformer Rig"
+ALIAS_IDS["TransformerRigFlexible"] = "Add Flexible Targets"
+ALIAS_IDS["TransformerRigRigid"] = "Add Rigid Targets"
+ALIAS_IDS["TransformerRigFreeModifier"] = "Add Free Modifiers"
+ALIAS_IDS["TransformerRigPreDefinedModifier"] = "Add Predefined Modifiers"
+ALIAS_IDS["TransformerRigConstraint"] = "Add Constraints"
+ALIAS_IDS["TransformerRigClamper"] = "Add Clampers"
+ALIAS_IDS["TransformerRigRemoveFromRig"] = "Remove From Rig"
+ALIAS_IDS["TransformerRigRevert"] = "Revert Transformer Rig"
+ALIAS_IDS["TransformerRigCommit"] = "Commit Transformer Rig"
 ALIAS_IDS["LatticeRig"] = "Lattice Rig"
 ALIAS_IDS["LatticeRigToggleEngage"] = "Toggle Lattice Engage State"
 ALIAS_IDS["LatticeRigSplitEdge"] = "Split Lattice Edge"
@@ -456,6 +477,7 @@ ALIAS_IDS["ConformRig"] = "Conform Rig"
 ALIAS_IDS["MinMaxDevMeshSrf"] = "Mesh to Surface"
 ALIAS_IDS["VisualClip"] = "Visual Clip"
 ALIAS_IDS["PatchPrecision"] = "Patch Precision"
+ALIAS_IDS["FeatureModifier"] = "Feature Modifier"
 ALIAS_IDS["CurveCurvature"] = "Curve Curvature"
 ALIAS_IDS["DynamicMeasurement"] = "Dynamic Measurement"
 ALIAS_IDS["OrientVisualNormals"] = "Set Visual Surface Orientation"
@@ -581,7 +603,7 @@ SHORT = {
     "Add Points": "addpts", "Transform Curve": "xfcrv", "Break Curve at Inflections": "brk inf", "Rebuild Curve": "rebcrv",
     "Project Tangent": "prjtan", "Curve Planarize": "crvplnr", "Curve & COS Trim": "crvtrm", "Curve Section": "crvsct", "Fit Curve": "fit crv",
     "Sort Sections": "srtsct", "Reverse Curve": "revcrv", "Symmetric Modeling": "symm", "Symmetry Plane Align": "symaln", "Query Edit": "qryed",
-    "Patch Precision": "ptprec", "Lattice Rig": "lattice", "Toggle Lattice Engage State": "engage", "Split Lattice Edge": "split",
+    "Patch Precision": "ptprec", "Feature Modifier": "ftmod", "Lattice Rig": "lattice", "Toggle Lattice Engage State": "engage", "Split Lattice Edge": "split",
     "Delete Lattice Edge": "delete", "Center Lattice Pivot": "pivot", "Lattice Clear Selection": "clear", "Twist Rig": "twist", "Bend Rig": "bend", "Conform Rig": "cnfrm", "Set Planar": "planar", "Rail Surface": "rail",
     "Multi Blend": "mtblnd", "Surface Fillet": "srfillet", "Symmetric Fillet": "symflt", "Bridge Fillet": "brgflt", "Freeform Blend": "ffblnd",
     "Profile Blend": "prfblnd", "Fillet Flange": "filflan", "Tube Flange": "tbflan", "Tubular Offset": "tuboff", "Panel Gap": "pnlgap",
@@ -604,7 +626,9 @@ SHORT = {
     "Curvature": "crvatr", "Contour": "contur", "Horizon": "hrzon", "Dynamic Section": "dynsec", "Cross Section Editor": "xsedit", "Min/Max Curvature": "mxcrv", "Mass Properties": "mass", "Check Model": "ckmod",
     "Deviation Map": "dvmap", "Contact Analysis": "cntct", "Dynamic Measurement": "dynms", "Visual Clip": "visclip", "Extend Free": "extfree", "Revert Lattice Rig": "revert",
     "Commit Lattice Rig": "commit", "Mirror Display": "mirdsp", "Wheel Instances": "wheel", "Make Real Surfaces": "mkreal", "Mirrored Copy": "mircpy",
-    "4 Point Surface": "4ptsrf",
+    "4 Point Surface": "4ptsrf", "Transformer Rig": "xfrig", "Add Flexible Targets": "flex", "Add Rigid Targets": "rigid",
+    "Add Free Modifiers": "freemod", "Add Predefined Modifiers": "predef", "Add Constraints": "constr", "Add Clampers": "clamp",
+    "Remove From Rig": "remove", "Revert Transformer Rig": "trrevert", "Commit Transformer Rig": "trcommit",
 }
 SHORT.update({f"Blend Constraint G{_g}": f"pt G{_g}" for _g in range(5)})
 SHORT.update({f"Blend Curve Degree {_d}": f"deg {_d}" for _d in (1, 2, 3, 5, 7)})

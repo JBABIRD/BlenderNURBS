@@ -204,6 +204,9 @@ PICKS = {
                                   "pick the objects to copy"),
     "surfcore.shell_unstitch": (lambda c, s, m, p: s >= 1, "a shell taken apart into its surfaces",
                                 "pick a surface of the shell"),
+    "surfcore.feature_modifier": (lambda c, s, m, p: c + s >= 1, "deformed copies of the source objects placed from a source "
+                                  "reference onto target references", "pick the source objects (curves, surfaces), Space; the "
+                                  "source reference, Space; the target references, Space"),
     "surfcore.geometry_mapping": (lambda c, s, m, p: s >= 1 and c >= 1, "curves mapped onto a surface",
                                   "pick the surface and the curves to map onto it"),
     "surfcore.bevel": (lambda c, s, m, p: c >= 1, "a solid with bevelled edges from planar curves", "pick planar curves"),
@@ -213,6 +216,20 @@ PICKS = {
                           "pick the surfaces and curves to bend, then the bend curve"),
     "surfcore.conform_rig": (lambda c, s, m, p: s >= 1 and c + s >= 2, "flat geometry laid onto a surface",
                              "pick the surfaces and curves to conform, then the destination surface"),
+    "surfcore.transformer_rig": (lambda c, s, m, p: c + s >= 1, "a rig whose modifiers change the targets",
+                                 "pick the surfaces and curves to change (flexible targets)"),
+    "surfcore.transformer_rig_flexible": (lambda c, s, m, p: c + s >= 1, "targets the rig changes", "pick surfaces or curves"),
+    "surfcore.transformer_rig_rigid": (lambda c, s, m, p: c + s >= 1, "targets that move with the rig but keep their shape",
+                                       "pick surfaces or curves"),
+    "surfcore.transformer_rig_free_modifier": (lambda c, s, m, p: c + s >= 1, "modifiers: move them and the targets follow",
+                                               "pick curves or surfaces"),
+    "surfcore.transformer_rig_predefined_modifier": (lambda c, s, m, p: c + s >= 2, "pairs of shapes: the targets go from the first to the second",
+                                                     "pick the origin, then the destination of each pair"),
+    "surfcore.transformer_rig_constraint": (lambda c, s, m, p: c + s >= 1, "parts of the targets that must not change",
+                                            "pick curves or surfaces"),
+    "surfcore.transformer_rig_clamper": (lambda c, s, m, p: c + s + m + p >= 1, "regions that must not change",
+                                         "pick points, curves or surfaces outside the region to change"),
+    "surfcore.transformer_rig_remove": (lambda c, s, m, p: c + s + m + p >= 1, "parts taken out of the rig", "pick parts of the rig"),
     "surfcore.lattice_rig": (lambda c, s, m, p: c + s >= 1, "geometry deformed by a lattice of points",
                              "pick the surfaces and curves to deform"),
     "surfcore.object_to_plane": (lambda c, s, m, p: c + s + m >= 1, "the distance of objects to a plane",
@@ -328,6 +345,12 @@ def satisfied(op, context):
             from .evaluate import cplane       # one curve: the construction plane cuts it
             return cplane(context.scene) is not None, False
         return total >= n[1], total == n[1]
+    if op == "surfcore.curve_attach" and c == 1 and not s:
+        try:                                   # Chain Select: one curve is all it takes (its chain is attached)
+            if context.window_manager.operator_properties_last(op).chain_select:
+                return True, False
+        except (AttributeError, RuntimeError, TypeError):
+            pass
     if op == "surfcore.intersect" and s == 1 and any(o.get("sc_construction") == "PLANE"
                                                      for o in context.selected_objects):
         return True, False                 # a surface and a construction plane

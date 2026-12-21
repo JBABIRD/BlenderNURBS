@@ -59,6 +59,21 @@ def resume(scene=None):
     return len(names)
 
 
+# History Visualizer > Suspend Selected / Resume Selected (Alias 2027 help: "Suspends construction history updates for picked
+# objects", "Resumes construction history updates for selected nodes"): an object with this key keeps its shape when its
+# inputs change; 1 = suspended, 2 = suspended and an input changed meanwhile (Resume Selected then builds it again).
+HELD_KEY = "sc_suspended"
+
+
+def held(ob):
+    """True when `ob`'s own history is suspended (Suspend Selected); notes that an update was asked for."""
+    if ob is None or HELD_KEY not in ob:
+        return False
+    if ob[HELD_KEY] != 2:
+        ob[HELD_KEY] = 2
+    return True
+
+
 class SURFCORE_OT_history_rebuilds(bpy.types.Operator):
     """Suspend / Resume / Toggle Rebuilds (Alias: Construction History Functions): while suspended, objects with
     history do not follow their inputs; Resume rebuilds them from the inputs changed meanwhile"""
@@ -1026,6 +1041,9 @@ def reopen(context, ob):
             _last["refused"] = str(e).strip().splitlines()[-1]
             return False
         return 'RUNNING_MODAL' in r
+    from . import transformerrig
+    if transformerrig.rig_of(ob) is not None:           # a part of a Transformer Rig: the rig is picked, its control box shown
+        return transformerrig.reopen(bpy.context, ob)
     if rigrecord.valid(ob):                             # Twist, Bend, Conform Rig: what they changed, not what built it before
         return rigrecord.reopen(ob)
     for idname, options, picks in candidates(ob):
@@ -1072,6 +1090,9 @@ def has_tool(ob):
     if ob is None or ob.get("sc_display"):
         return False
     if "sc_softmod" in ob or rigrecord.valid(ob):       # Soft Proportional Modification, a rig
+        return True
+    from . import transformerrig
+    if transformerrig.rig_of(ob) is not None:
         return True
     return bool(link_of(built_object(ob))[0]) or _json(ob, "sc_align") is not None or opens_trim(ob)
 

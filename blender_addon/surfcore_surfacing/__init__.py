@@ -60,8 +60,8 @@ from . import mmedit
 from . import extendfree
 from . import navigate
 from . import zebra as zebra_shade
-from . import accelsurf, angdev, ballcorner, bendman, blendedit, cornerblend, cos, curveedit, diagnose, edges, editpoints, evaluate, fflange, fourpoint, handles, keypoints, measure, meshfit, meshtools, palette, panelgap, place, profileblend, prompts, shellbool, sketch, stitchseam, filletradius, profileman, varoffman, twistman, latticerig, conformrig, surfedit, symfillet, transformcv, trimtool, tuboffset, units
-from . import objoffset, trimedge
+from . import accelsurf, angdev, ballcorner, bendman, blendedit, cornerblend, cos, curveedit, diagnose, edges, editpoints, evaluate, fflange, fourpoint, handles, keypoints, measure, meshfit, meshtools, palette, panelgap, place, profileblend, prompts, shellbool, sketch, stitchseam, filletradius, profileman, varoffman, twistman, latticerig, transformerrig, conformrig, surfedit, symfillet, transformcv, trimtool, tuboffset, units
+from . import featuremod, objoffset, trimedge
 from . import softmod, symmodel, wrapcv, conformman, rigrecord, tubeman, draftman
 from . import planeman
 from . import vecman
@@ -1339,7 +1339,7 @@ def refresh(ob, depth=0, used=None, touched=None):
     if depth > 16:
         return
     link = json.loads(ob[LINK_KEY]) if LINK_KEY in ob else None
-    if link and ob.mode != 'EDIT':
+    if link and ob.mode != 'EDIT' and not history.held(ob):        # (Suspend Selected: it keeps its shape)
         master = bpy.data.objects.get(link["master"])
         if is_surface(master):
             try:
@@ -1362,6 +1362,8 @@ def refresh(ob, depth=0, used=None, touched=None):
         refresh(s, depth + 1, touched=touched)
     fed = [ob.name]
     for bl in _sblends_using(ob.name):
+        if history.held(bl):
+            continue
         try:
             make_or_update_sblend(bl, json.loads(bl[SBLEND_KEY]))
         except ValueError as e:
@@ -1374,7 +1376,7 @@ def refresh(ob, depth=0, used=None, touched=None):
     done = set()
     for name in fed:
         for key, quads in _corner_groups_using(name).items():
-            if key in done:
+            if key in done or any([history.held(q) for q in quads]):
                 continue
             done.add(key)
             if touched is not None:
@@ -1792,6 +1794,14 @@ def on_depsgraph_update(scene, depsgraph):
             latticerig.on_lattice_changed(lattices)
         finally:
             _busy = False
+    if (changed or curves) and not history.suspended(scene):     # Transformer Rig: the targets follow moved modifiers
+        _busy = True
+        try:
+            transformerrig.on_changed([o.name for o in changed + curves])
+        except Exception as e:
+            print(f"surfcore: transformer rig update failed: {e!r}")
+        finally:
+            _busy = False
     if planes and not history.suspended(scene):      # Blend Curve Planarize: the locked blends follow the plane
         _busy = True
         try:
@@ -1878,7 +1888,7 @@ def update_blends_from(names):
             print(f"surfcore: blend lookup for {name!r} failed: {e!r}")
             continue
         for bl in users:
-            if bl.name in done:
+            if bl.name in done or history.held(bl):
                 continue
             made = bl.get(BLEND_MADE_KEY)
             if made and made == _made_now(bl):      # touched, not changed (an undo brought input and blend back)
@@ -2153,6 +2163,9 @@ class SURFCORE_OT_blend_surface(bpy.types.Operator):
     crown_position: FloatProperty(name="Crown Position", default=0.0, min=-1.0, max=1.0,
                                   description="Moves the crown from the middle (0, Alias' default) toward either edge "
                                               "(-1 .. 1: the middle at (1 + Position) / 2 of the width; Alias)")
+    chain_select: BoolProperty(name="Chain Select", default=False,      # (Alias' mo_freeform_blend_pick_chain: off)
+                               description="A picked edge brings the edges of other surfaces that go on into it tangentially: "
+                                           "one blend for each pair of edges along the two sides (Alias: off)")
 
     @classmethod
     def poll(cls, context):
@@ -2172,6 +2185,7 @@ class SURFCORE_OT_blend_surface(bpy.types.Operator):
         if self.explicit_control:
             lay.prop(self, "u_degree")
             lay.prop(self, "max_spans")
+        lay.prop(self, "chain_select")
         lay.prop(self, "live")
         if self.continuity_a == self.continuity_b == "G0":
             from .surftools import draw_crown
@@ -2215,17 +2229,36 @@ class SURFCORE_OT_blend_surface(bpy.types.Operator):
                 self.report({'INFO'}, "Freeform Blend: Form Factor needs the same continuity, G1 to G3, on both sides")
         if self.explicit_control:
             link["explicit"] = {"deg_u": self.u_degree, "max_spans": self.max_spans}
+        pairs = [((a.name, ea), (b.name, eb))]
+        if self.chain_select and not (trimedge.is_trim(ea) or trimedge.is_trim(eb)):
+            from .freeform import paired_runs   # each side the run of tangent edges through the picked one (trim edges: not followed)
+            pairs = paired_runs(context, a.name, ea, b.name, eb)
+            if isinstance(pairs, str):
+                self.report({'WARNING'}, f"Freeform Blend Chain Select: {pairs}")
+                return {'CANCELLED'}
         global _busy
         _busy = True
+        made = []
         try:
-            bl = make_or_update_sblend(None, link)
+            for (na, xa), (nb, xb) in pairs:
+                made.append(make_or_update_sblend(None, {**link, "a": na, "edge_a": xa, "b": nb, "edge_b": xb}))
         except ValueError as e:
             self.report({'ERROR'}, str(e))
+            for bl in made:                     # (all or nothing)
+                d = display_child(bl)
+                if d is not None:
+                    bpy.data.objects.remove(d)
+                bpy.data.objects.remove(bl)
             return {'CANCELLED'}
         finally:
             _busy = False
         if not self.live:
-            del bl[SBLEND_KEY]
+            for bl in made:
+                del bl[SBLEND_KEY]
+        bl = made[-1]
+        if len(made) > 1:
+            self.report({'INFO'}, f"Blend Surface: {len(made)} blends along the chains; {bl[REPORT_KEY]}")
+            return {'FINISHED'}
         self.report({'INFO'}, f"Blend Surface {a.name} {trimedge.label(ea)} -> {b.name} {trimedge.label(eb)}: {bl[REPORT_KEY]}")
         return {'FINISHED'}
 
@@ -2596,6 +2629,7 @@ class SURFCORE_PT_panel(bpy.types.Panel):
             contact.draw_control(lay, context)
             meshtools.meshselect.draw_control(lay, context)
             latticerig.draw_control(lay, context)
+            transformerrig.draw_control(lay, context)
         xsections.draw_control(lay, context)         # (windows of their own in Alias: they stay beside a tool's options)
         devtable.draw_control(lay, context)
         lay.label(text="Alias palette (tabs below)")
@@ -2730,6 +2764,7 @@ def register():
     bendman.register()
     conformman.register()
     latticerig.register()
+    transformerrig.register()
     conformrig.register()
     profileblend.register()
     shellbool.register()
@@ -2750,6 +2785,7 @@ def register():
     handles.register()
     surfedit.register()
     objoffset.register()
+    featuremod.register()
     symmodel.register()
     trimtool.register()
     curveval.register()
@@ -2865,6 +2901,7 @@ def unregister():
     isophotes.unregister()
     curveval.unregister()
     trimtool.unregister()
+    featuremod.unregister()
     objoffset.unregister()
     surfedit.unregister()
     handles.unregister()
@@ -2885,6 +2922,7 @@ def unregister():
     shellbool.unregister()
     profileblend.unregister()
     conformrig.unregister()
+    transformerrig.unregister()
     latticerig.unregister()
     twistman.unregister()
     bendman.unregister()

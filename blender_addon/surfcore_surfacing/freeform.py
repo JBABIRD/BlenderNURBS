@@ -192,3 +192,91 @@ def freeform_blend(sc, MA, ea, MB, eb, link, tol):
     P = C.reshape(-1, n + 1, 3)
     S = (deg, n, kn, [0.0] * (n + 1) + [1.0] * (n + 1), len(P), n + 1, [tuple(map(float, q)) for q in P.reshape(-1, 3)], None)
     return S, ra, rb, notes
+
+
+# --------------------------------------------------------------------------- Chain Select
+
+def _inward(sc, S, e, c, p):
+    """The direction into the surface S across its edge e, at the end of the edge curve c that lies at p."""
+    a, b = c[1][c[0]], c[1][-c[0] - 1]
+    t = a if np.linalg.norm(np.array(sc.curve_eval(c, float(a), 0)[0]) - p) <= np.linalg.norm(np.array(sc.curve_eval(c, float(b), 0)[0]) - p) else b
+    du, dv, ku, kv = S[0], S[1], S[2], S[3]
+    if e[0] == "U":
+        G = sc.surface_derivs(S, float(ku[du] if e[1] == "0" else ku[-du - 1]), float(t), 1)
+        d = np.array(G[1][0], dtype=np.float64)
+    else:
+        G = sc.surface_derivs(S, float(t), float(kv[dv] if e[1] == "0" else kv[-dv - 1]), 1)
+        d = np.array(G[0][1], dtype=np.float64)
+    return d if e[1] == "0" else -d
+
+
+def edge_run(context, name, edge):
+    """Chain Select (Alias' mo_freeform_blend_pick_chain): the natural edges of visible surfaces that go on from `name`'s `edge` end to
+    end and tangent (chainrun's tolerances: 1 degree), in run order, the picked edge running its own way: ([(surface, edge, reversed)],
+    closed). Only surfaces on the same side of the run count (not a blend or fillet leaving the next edge); trim edges are not followed."""
+    from mathutils import Vector
+    from . import display_child, is_surface, sc
+    from .chainrun import _ends, link
+    from .edges import EDGES, edge_curve
+    from .surftools import surface_world
+    S0 = surface_world(name)
+    first = edge_curve(S0, edge)
+    tol = 1e-4 * max(1e-6, float(np.ptp(np.array(first[2], dtype=np.float64), axis=0).max()))
+    boxes = {}
+    for o in context.view_layer.objects:
+        if o.name != name and is_surface(o) and o.visible_get():
+            d = display_child(o) or o
+            B = np.array([d.matrix_world @ Vector(c) for c in d.bound_box], dtype=np.float64)
+            boxes[o.name] = (B.min(axis=0), B.max(axis=0))
+    pool, seen, todo = [(name, edge, first, S0)], {(name, edge)}, [0]
+    while todo:
+        _n0, e0, c0, T = pool[todo.pop()]
+        for p, _d in _ends(sc, c0):
+            into = None
+            for n, (lo, hi) in boxes.items():
+                if (p < lo - 10 * tol).any() or (p > hi + 10 * tol).any():
+                    continue
+                S = surface_world(n)
+                for e in EDGES:
+                    if (n, e) in seen:
+                        continue
+                    try:
+                        c = edge_curve(S, e)
+                    except ValueError:
+                        continue
+                    if not any(np.linalg.norm(q - p) <= tol for q, _e in _ends(sc, c)):
+                        continue
+                    into = _inward(sc, T, e0, c0, p) if into is None else into
+                    if float(_inward(sc, S, e, c, p) @ into) <= 0.0:
+                        continue                # (the other side of the run: a blend, fillet or flange on the next edge)
+                    seen.add((n, e))
+                    pool.append((n, e, c, S))
+                    todo.append(len(pool) - 1)
+    members, closed = next((r, cl) for r, cl in link(sc, [x[2] for x in pool]) if any(i == 0 for i, _r in r))
+    return [(pool[i][0], pool[i][1], bool(r)) for i, r in members], closed
+
+
+def paired_runs(context, a, ea, b, eb):
+    """Chain Select: the two sides' runs of edges paired member by member in run order (side 2's run turned to run along side 1's):
+    [((surface, edge), (surface, edge))], or a message why not (not as many edges on both sides). One blend per pair; not compared with
+    Alias."""
+    from . import sc
+    from .edges import edge_curve
+    from .surftools import surface_world
+    ra, _ca = edge_run(context, a, ea)
+    rb, _cb = edge_run(context, b, eb)
+    if len(ra) != len(rb):
+        return f"side 1 runs over {len(ra)} edge(s), side 2 over {len(rb)}: one blend per pair needs as many on both"
+
+    def tip(member, last):
+        n, e, r = member
+        c = edge_curve(surface_world(n), e)
+        t = c[1][-c[0] - 1] if last != r else c[1][c[0]]           # (the run's start / end on this member)
+        return np.array(sc.curve_eval(c, float(t), 0)[0])
+
+    def tips(run):
+        return tip(run[0], False), tip(run[-1], True)
+    (a0, a1), (b0, b1) = tips(ra), tips(rb)
+    if np.linalg.norm(a0 - b0) + np.linalg.norm(a1 - b1) > np.linalg.norm(a0 - b1) + np.linalg.norm(a1 - b0):
+        rb = rb[::-1]
+    return [((x[0], x[1]), (y[0], y[1])) for x, y in zip(ra, rb)]

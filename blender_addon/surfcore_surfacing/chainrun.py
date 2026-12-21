@@ -40,6 +40,16 @@ def draw_props(layout, op):
         layout.prop(op, "surface_type")
 
 
+def chain_on(op):
+    """Chain Select of the tools where Alias has it on (Planar Surface, Profile): it counts in a run from the UI and its options
+    window, and where the caller gives it (Query Edit, scripts); a scripted call that leaves it out builds as before, and so does a
+    history written before the option was there. Where it does not count it is set off, so that the options record says what was built."""
+    on = bool(op.chain_select) and (op.options.is_invoke or op.options.is_repeat or op.properties.is_property_set("chain_select"))
+    if op.chain_select and not on:
+        op.chain_select = False
+    return on
+
+
 # --------------------------------------------------------------------------- the curves of a run
 
 def _ends(sc, c):
@@ -583,6 +593,73 @@ def bezier(cols):
     cols = list(cols)
     d = len(cols) - 1
     return cols, d, [0.0] * (d + 1) + [1.0] * (d + 1)
+
+
+# --------------------------------------------------------------------------- joints of pieces built one by one
+
+def joint_ends(R):
+    """[(member, its end, member, its end)] of the run R's joints (ends of the curves: 0 start, 1 end): the first member's
+    forward end meets the next one's back end."""
+    ms, out = R.members, []
+    for i in range(len(ms) if R.closed else len(ms) - 1):
+        a, b = ms[i], ms[(i + 1) % len(ms)]
+        out.append((a, 0 if a.rev else 1, b, 1 if b.rev else 0))
+    return out
+
+
+def ready(sc, S):
+    """S with at least 4 CVs along U (degree 2 or more), so that the joints at its two ends change other columns."""
+    while S[0] >= 2 and S[4] < 4:
+        ku = S[2]
+        i = max(range(S[0], S[4]), key=lambda j: ku[j + 1] - ku[j])
+        S = sc.surface_insert_knot(S, "u", 0.5 * (ku[i] + ku[i + 1]))
+    return S
+
+
+def meet(A, ea, B, eb):
+    """Two surfaces along a run (U along) whose ends ea of A and eb of B (0: U0, 1: U1) meet, changed so that they share the
+    section there and are tangent: the end columns become their mean, the next columns' directions along the run are made to
+    lie in one plane with the section's (coplanar). Only those two columns of each change. (A, B); unchanged where their CVs
+    across or their weights differ."""
+    if A[1] != B[1] or A[5] != B[5] or not np.allclose(A[3], B[3], rtol=0.0, atol=1e-12) \
+            or any(S[7] is not None and any(abs(w - 1.0) > 1e-12 for w in S[7]) for S in (A, B)):
+        return A, B
+    PA = np.array(A[6], dtype=np.float64).reshape(A[4], A[5], 3)
+    PB = np.array(B[6], dtype=np.float64).reshape(B[4], B[5], 3)
+    ia, ib = (-1, -2) if ea else (0, 1)
+    ja, jb = (-1, -2) if eb else (0, 1)
+    across = slice(None, None, -1) if np.linalg.norm(PA[ia][0] - PB[ja][0]) > np.linalg.norm(PA[ia][0] - PB[ja][-1]) else slice(None)
+    J = 0.5 * (PA[ia] + PB[ja][across])
+    if A[0] >= 2 and B[0] >= 2 and A[4] >= 4 and B[4] >= 4:
+        a, b = coplanar(PA[ia] - PA[ib], PB[jb][across] - PB[ja][across], J, [(list(range(A[5])), A[1], list(A[3]))])
+        PA[ib], PB[jb] = J - a, (J + b)[across]
+    PA[ia], PB[ja] = J, J[across]
+    put = lambda S, P: (*S[:6], [tuple(map(float, q)) for q in P.reshape(-1, 3)], S[7])
+    return put(A, PA), put(B, PB)
+
+
+def joined(sc, S, name, joints, raw):
+    """The piece S of the curve `name` with its joints made exact (Chain Select of pieces built one curve at a time: Draft Type
+    Normal, Accelerated Surface). joints: the history's [{"end": its end, "their": the neighbour's end, "spec": the neighbour's
+    history}], raw(spec): the neighbour's surface built alone. Both pieces of a joint work it out alike (the one whose curve
+    name comes first is A), so that they agree when each is built again on its own."""
+    S = ready(sc, S)
+    for j in joints:
+        N = ready(sc, raw(j["spec"]))
+        other = j["spec"]["curves"][0]
+        S = meet(S, j["end"], N, j["their"])[0] if name < other else meet(N, j["their"], S, j["end"])[1]
+    return S
+
+
+def add_joints(specs, pairs):
+    """Write the joints into the histories `specs`: pairs [(i, end, k, end)] of their indices. The neighbours' inputs become
+    inputs too (after the own ones), so that the piece follows them."""
+    plain = [{k: v for k, v in sp.items() if k not in ("joint", "miter", "miter_mode")} for sp in specs]
+    for i, e, k, f in pairs:
+        for x, ex, y, ey in ((i, e, k, f), (k, f, i, e)):
+            specs[x].setdefault("joint", []).append({"end": ex, "their": ey, "spec": plain[y]})
+            for key in ("curves", "surfaces"):
+                specs[x][key] = list(dict.fromkeys([*specs[x].get(key, []), *plain[y].get(key, [])]))
 
 
 # --------------------------------------------------------------------------- history

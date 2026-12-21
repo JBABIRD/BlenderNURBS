@@ -117,6 +117,20 @@ def _fillet(sp):
     if sp["tool"] == "FILLETSET":
         import json
         o.update(set_a=json.dumps(sp["set_a"]), set_b=json.dumps(sp["set_b"]))
+        if sp.get("radii"):                             # Variable with several surfaces on a side
+            from .units import mm_per_unit
+            pts = sorted(sp["radii"])
+            kind = sp.get("kind")                       # what the points are (none: the ball's radius)
+            o.update(variable=True, radius=pts[0][1], end_radius=pts[-1][1], mid_radius=0.0,
+                     construction="ARC_CHORD" if kind in ("CHORD", "TANGENT") else "RADIUS",
+                     variable_specify="CENTER" if kind == "CENTER" else "RADIUS",
+                     radius_points=", ".join(f"{t!r} {r * mm_per_unit()!r}" for t, r in pts[1:-1]))
+            if kind in ("CHORD", "TANGENT"):
+                o["chordal_type"] = kind
+            if sp.get("surface_type"):
+                o["surface_type"] = sp["surface_type"]
+            arc = {"G1_TANGENT_ARC": "G1_TANGENT", "G1_CIRCULAR_ARC": "G1_CIRCULAR"}      # Arc (Chord)'s G1 sections
+            o.update(_variable_section({**sp, "section": arc.get(sp.get("section"), sp.get("section"))}))
         return [o]
     if sp.get("end_radius"):                            # a variable fillet: the radii its manipulators set
         from .units import mm_per_unit

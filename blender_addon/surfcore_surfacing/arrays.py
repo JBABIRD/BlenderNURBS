@@ -43,7 +43,9 @@ Placement:
                    Direction U, else U) through the middle of the other, and from each of them Secondary rows of
                    Number Per Side copies going out along Direction (U, V, or Perpendicular to the primary row in
                    the surface) on the Positive / Negative / Both sides, reaching Positive / Negative End of the
-                   way to the surface's edge (default 3 x (1 + 2 x 3) = 21 copies); world Z onto the normal
+                   way to the surface's edge (default 3 x (1 + 2 x 3) = 21 copies); world Z onto the normal;
+                   Chain Select: a picked curve on surface with the curves on the same surface going on into it
+                   tangentially is one primary row (not compared with Alias)
 
 Create History: each copy keeps a link (sc_build tool "ARRAYCOPY") to its original, the reference object and the
 paths / surfaces; when one of them changes the copy follows (new CVs from the original, new place from the array).
@@ -750,6 +752,41 @@ def nearest_edge(S, w):
     return code_best
 
 
+def cos_chain(context, ob):
+    """Surface Array's Chain Select (not compared with Alias): the curve on surface ob with the visible curves on the same surface going
+    on into it tangentially (trimtool.chain_of, 1 degree), in run order, as [[name, reversed], ...] (one member: ob alone)."""
+    from .chainrun import link
+    from .curveedit import world
+    from .trimtool import chain_of
+    cos = _cos_of(ob)
+    if cos is None:
+        return [[ob.name, False]]
+    group = [ob] + [c for c in chain_of(context, ob) if (_cos_of(c) or (None,))[0] == cos[0]]
+    members, _closed = link(_sc(), [world(c) for c in group])[0]          # (the first run holds ob)
+    return [[group[i].name, bool(r)] for i, r in members]
+
+
+def chain_uv(chain):
+    """The uv polylines of a run of curves on surface [[name, reversed], ...] joined end to end (each turned where its ends say so),
+    or None when a member is missing."""
+    lines = []
+    for n, _r in chain:
+        c = _cos_of(bpy.data.objects.get(n))
+        if c is None:
+            return None
+        lines.append(np.array(c[1], dtype=float)[:, :2])
+    if len(lines) > 1:                                # the first one runs toward the second
+        a, b = lines[0], lines[1]
+        if min(np.linalg.norm(a[0] - b[0]), np.linalg.norm(a[0] - b[-1])) < min(np.linalg.norm(a[-1] - b[0]), np.linalg.norm(a[-1] - b[-1])):
+            lines[0] = a[::-1]
+    out = lines[0]
+    for q in lines[1:]:
+        if np.linalg.norm(q[-1] - out[-1]) < np.linalg.norm(q[0] - out[-1]):
+            q = q[::-1]
+        out = np.vstack([out, q[1:]])
+    return out.tolist()
+
+
 def _lin(i, n, f):
     """Alias' scale along a row: 1 at the first copy, f at the last, linear in between."""
     return 1.0 + (f - 1.0) * i / (n - 1) if n > 1 else 1.0
@@ -770,6 +807,8 @@ def surface_placements(o, pivot, surface_names):
     out = []
     for si, name in enumerate(surface_names):
         cos = _cos_of(bpy.data.objects.get(name))
+        if cos and (o.get("chains") or {}).get(name):     # Chain Select: the run of curves on surface as one row
+            cos = (cos[0], chain_uv(o["chains"][name]) or cos[1])
         sname = cos[0] if cos else name
         S = surface_world(sname)
         ob = bpy.data.objects.get(sname)
@@ -984,7 +1023,7 @@ def _stamp(names):
 
 
 def _placements_cached(spec):
-    names = [spec["ref"]] + spec.get("inputs", [])
+    names = [spec["ref"]] + spec.get("inputs", []) + [n for ch in (spec["opts"].get("chains") or {}).values() for n, _r in ch]
     key = spec.get("group", "")
     stamp = json.dumps(spec["opts"], sort_keys=True) + _stamp(names)
     hit = _cache.get(key)
@@ -1090,7 +1129,8 @@ def make_copies(context, op, kind, originals, inputs, opts, history):
             if history and _is_geometry(src):
                 from . import is_surface
                 names = list(dict.fromkeys([src.name, ref.name] + [o.name for o in inputs]
-                                           + [c[0] for c in map(_cos_of, inputs) if c]))
+                                           + [c[0] for c in map(_cos_of, inputs) if c]
+                                           + [n for ch in (opts.get("chains") or {}).values() for n, _r in ch]))
                 cur = [n for n in names if not is_surface(bpy.data.objects[n])]
                 srf = [n for n in names if is_surface(bpy.data.objects[n])]
                 cp[BUILD_KEY] = json.dumps({"tool": TOOL, "kind": kind, "source": src.name, "ref": ref.name,
@@ -1346,7 +1386,7 @@ SURF_NAMES = ("pos_n", "pos_u", "pos_v", "rot_x", "rot_y", "rot_z", "specify_1",
               "end_1", "scale_1", "offset_1", "stagger_1", "rotation_1", "inc_x_1", "inc_y_1", "inc_z_1", "direction",
               "perp_space", "side", "specify_2", "number_2", "spacing_2", "range_fit_2", "positive_end",
               "negative_end", "scale_2", "offset_2", "stagger_2", "rotation_2", "inc_x_2", "inc_y_2", "inc_z_2",
-              "orientation", "ignore_internal_trim", "edge", "iso_value")
+              "orientation", "ignore_internal_trim", "edge", "iso_value", "chain_select")
 SPECIFY_N = [("NUMBER", "Number", "A set number of copies"), ("SPACING", "Spacing", "Copies a set distance apart")]
 SPECIFY_2 = [("SPACING", "Spacing", "Rows a set distance apart, to the End"),
              ("NUMBER", "Number", "Rows from the primary row to the End, the primary row counted"),
@@ -1482,6 +1522,10 @@ class SURFCORE_OT_surface_array(bpy.types.Operator):
                                  description="The copies follow when the original or the surface changes")
     ignore_internal_trim: BoolProperty(name="Ignore Internal Trim", default=False,
                                        description="Also place copies where the surface is trimmed away")
+    # Alias' mo_surfacearr_chainselect (off)
+    chain_select: BoolProperty(name="Chain Select", default=False,
+                               description="Alias: off. A picked curve on surface brings the curves on the same surface going on "
+                                           "into it tangentially: the primary row runs along all of them")
 
     def draw(self, context):
         lay = self.layout
@@ -1526,6 +1570,7 @@ class SURFCORE_OT_surface_array(bpy.types.Operator):
                     row.prop(self, f"inc_{a}_{sfx}")
         col = _section(lay, "Control Options")
         col.prop(self, "orientation")
+        col.prop(self, "chain_select")
         col.prop(self, "create_history")
         col.prop(self, "ignore_internal_trim")
 
@@ -1539,6 +1584,18 @@ class SURFCORE_OT_surface_array(bpy.types.Operator):
                                   "follow (or a curve on surface)")
             return {'CANCELLED'}
         opts = _opts(self, SURF_NAMES)
+        if self.chain_select:
+            chains, seen = {}, set()
+            for t in list(targets):
+                if t.name in seen:                        # (a member of an earlier pick's run)
+                    targets.remove(t)
+                    continue
+                if _cos_of(t):
+                    ch = cos_chain(context, t)
+                    seen.update(n for n, _r in ch)
+                    if len(ch) > 1:
+                        chains[t.name] = ch
+            opts["chains"] = chains
         edges = {}
         for t in targets:
             if _cos_of(t):                                # a curve on surface: the row itself

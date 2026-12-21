@@ -4,7 +4,8 @@
 Option names and defaults as read in Alias 2027 (alias_check/DIAGNOSTICS_2027.md).
 
     Curve to Curve       pick the curve to measure from, then the curve to measure to: min / max /
-                         mean deviation locators and a comb (Length True / Projected, Modify Range)
+                         mean deviation locators and a comb (Length True / Projected, Modify Range;
+                         Chain Select: each side the run of tangent curves of the picked one, joined exactly)
     Curve to Surface     pick the curve, then the surface (the surface's trim is respected)
     Surface to Surface   pick the surface to measure from, then the reference surface
     Surface Continuity   pick surfaces: every edge that meets another picked surface is checked
@@ -465,7 +466,7 @@ def _set_min(opts, d, mp):
 
 def measure(context, live):
     """A deviation from its spec: (P, Q, d, opts, extent) or a reason (str). live = {"tool": "CC" / "CS" / "SS",
-    "inputs": [names], "opts": {...}, and for CC "length", "t0", "t1", "view"}."""
+    "inputs": [names], "opts": {...}, and for CC "length", "t0", "t1", "view", "chains"}."""
     from .curveedit import world
     obs = [bpy.data.objects.get(n) for n in live["inputs"]]
     if any(o is None for o in obs):
@@ -474,6 +475,10 @@ def measure(context, live):
     sc = _sc()
     if tool == "CC":
         a, b = world(obs[0]), world(obs[1])
+        if live.get("chains"):                       # Chain Select: each side a run of tangent curves, joined exactly
+            a, b = (_chain_curve(sc, ch) for ch in live["chains"])
+            if a is None or b is None:
+                return "a chain lost a curve or no longer runs on end to end"
         t0, t1 = live.get("t0", 0.0), live.get("t1", 1.0)
         if live.get("length") != "PROJECTED" and live.get("feet", False):
             t0, t1 = _cc_range(sc, a, b, t0, t1)  # Alias: only where the foot on the other curve is inside it
@@ -1163,6 +1168,38 @@ def _length(P):
     return float(np.sum(np.linalg.norm(np.diff(P, axis=0), axis=1))) if len(P) > 1 else 0.0
 
 
+def _chain_curve(sc, chain):
+    """A run [[name, reversed], ...] of tangent curves as one curve (shapes kept exactly: surfopts.join_exact), or None."""
+    from .curveedit import _reverse_curve, world
+    from .surfopts import join_exact
+    obs = [bpy.data.objects.get(n) for n, _r in chain]
+    if any(o is None for o in obs):
+        return None
+    cs = [_reverse_curve(world(o)) if r else world(o) for o, (_n, r) in zip(obs, chain)]
+    size = max(float(np.ptp(np.array(c[2], dtype=float), axis=0).max()) for c in cs) or 1.0
+    if any(np.linalg.norm(np.array(a[2][-1], dtype=float) - np.array(b[2][0], dtype=float)) > 1e-4 * size for a, b in zip(cs, cs[1:])):
+        return None                                  # (torn apart since)
+    return join_exact(sc, cs)
+
+
+def cc_chains(context, picked):
+    """Curve to Curve's Chain Select (not compared with Alias): the first picked curve with every visible curve going on into it
+    tangentially (curveedit.chain_runs, 1 degree) is the side measured from; the first later pick outside that run, with its run, the
+    side measured to. Returns ([[name, reversed], ...], [...]) or None."""
+    from .curveedit import chain_runs
+    if not picked:
+        return None
+    run_a = chain_runs(context, [picked[0]])[0][0]
+    names_a = {o.name for o, _r in run_a}
+    rest = [o for o in picked[1:] if o.name not in names_a]
+    if not rest:
+        return None
+    run_b = chain_runs(context, [rest[0]])[0][0]
+    if names_a & {o.name for o, _r in run_b}:
+        return None
+    return [[o.name, bool(r)] for o, r in run_a], [[o.name, bool(r)] for o, r in run_b]
+
+
 class SURFCORE_OT_dev_curve_curve(_DeviationShow, bpy.types.Operator):
     """Curve to Curve: deviation from the first picked curve to the second (min, max, mean, comb)"""
     bl_idname = "surfcore.dev_curve_curve"
@@ -1175,11 +1212,15 @@ class SURFCORE_OT_dev_curve_curve(_DeviationShow, bpy.types.Operator):
     start: FloatProperty(name="Start", default=0.0, min=0.0, max=1.0, precision=4, subtype='FACTOR')
     end: FloatProperty(name="End", default=1.0, min=0.0, max=1.0, precision=4, subtype='FACTOR')
     sc_view: bpy.props.FloatVectorProperty(size=3, default=(0.0, 0.0, 0.0), options={'HIDDEN', 'SKIP_SAVE'})
+    # Alias' mo_deviation_crvcrv_chain_select (off)
+    chain_select: BoolProperty(name="Chain Select", default=False,
+                               description="Alias: off. A picked curve brings the curves going on into it tangentially: each side "
+                                           "measured as one curve")
 
     def draw(self, context):
         L = self.layout
         L.prop(self, "length", expand=True)
-        for p in ("show_min", "show_max", "show_mean", "show_comb", "modify_range"):
+        for p in ("show_min", "show_max", "show_mean", "show_comb", "chain_select", "modify_range"):
             L.prop(self, p)
         col = L.column()
         col.enabled = self.modify_range
@@ -1188,7 +1229,16 @@ class SURFCORE_OT_dev_curve_curve(_DeviationShow, bpy.types.Operator):
 
     def execute(self, context):
         from .curveedit import view_axis
+        from .curves import is_sc_curve
+        from .prompts import _picked_inputs
         obs = _inputs(context, "CC")
+        chains = None
+        if self.chain_select:
+            chains = cc_chains(context, [o for o in _picked_inputs(context) if is_sc_curve(o)])
+            if chains is None:
+                self.report({'INFO'}, "Curve to Curve: Chain Select needs a curve of each chain (the second not in the first one's chain)")
+                return {'CANCELLED'}
+            obs = [bpy.data.objects[chains[0][0][0]], bpy.data.objects[chains[1][0][0]]]
         if obs is None:
             self.report({'INFO'}, "Curve to Curve: pick the curve to measure from, then the other curve")
             return {'CANCELLED'}
@@ -1198,6 +1248,9 @@ class SURFCORE_OT_dev_curve_curve(_DeviationShow, bpy.types.Operator):
             return {'CANCELLED'}
         live = {"tool": "CC", "inputs": [obs[0].name, obs[1].name], "opts": self._opts(), "length": self.length,
                 "t0": t0, "t1": t1, "feet": bool(self.modify_range)}
+        if chains is not None:
+            live["chains"] = chains
+            live["inputs"] += [n for ch in chains for n, _r in ch if n not in live["inputs"]]
         if self.length == "PROJECTED":
             live["view"] = [float(x) for x in view_axis(self, context)]
         _ob, summary = make_deviation(context, "curve_curve_deviation", live)

@@ -1657,29 +1657,35 @@ class SURFCORE_OT_trim_convert(bpy.types.Operator):
 
     def _shrink(self, ob, S, loops):
         from .importing import TRIM_KEY
-        sc = _sc()
-        (u0, u1), (v0, v1) = domain(S)
-        lo = np.min(np.array(loops[0]), axis=0)
-        hi = np.max(np.array(loops[0]), axis=0)
-        nu = lambda x: (x - u0) / (u1 - u0)
-        nv = lambda x: (x - v0) / (v1 - v0)
-        a, b = nu(lo[0]), nu(hi[0])
-        c, d = nv(lo[1]), nv(hi[1])
-        part = S
-        if b < 0.999:
-            part = sc.surface_split(part, "u", b)[0]
-        if a > 0.001:
-            part = sc.surface_split(part, "u", a / max(b, 1e-9))[1]
-        if d < 0.999:
-            part = sc.surface_split(part, "v", d)[0]
-        if c > 0.001:
-            part = sc.surface_split(part, "v", c / max(d, 1e-9))[1]
-        (pu0, pu1), (pv0, pv1) = domain(part)
-        remap = lambda p: (pu0 + (nu(p[0]) - a) / (b - a) * (pu1 - pu0), pv0 + (nv(p[1]) - c) / (d - c) * (pv1 - pv0))
+        part, loops = shrunk(S, loops)
         replace_surface(ob, part)
-        ob[TRIM_KEY] = json.dumps({"loops": [[list(remap(p)) for p in lp] for lp in loops]})
+        ob[TRIM_KEY] = json.dumps({"loops": loops})
         from . import rebuild_display
         rebuild_display(ob)
+
+
+def shrunk(S, loops):
+    """A trimmed surface cut down to its first trim loop's uv bounding box (trim-shrink): (the part, the loops in its parameters)."""
+    sc = _sc()
+    (u0, u1), (v0, v1) = domain(S)
+    lo = np.min(np.array(loops[0]), axis=0)
+    hi = np.max(np.array(loops[0]), axis=0)
+    nu = lambda x: (x - u0) / (u1 - u0)
+    nv = lambda x: (x - v0) / (v1 - v0)
+    a, b = nu(lo[0]), nu(hi[0])
+    c, d = nv(lo[1]), nv(hi[1])
+    part = S
+    if b < 0.999:
+        part = sc.surface_split(part, "u", b)[0]
+    if a > 0.001:
+        part = sc.surface_split(part, "u", a / max(b, 1e-9))[1]
+    if d < 0.999:
+        part = sc.surface_split(part, "v", d)[0]
+    if c > 0.001:
+        part = sc.surface_split(part, "v", c / max(d, 1e-9))[1]
+    (pu0, pu1), (pv0, pv1) = domain(part)
+    remap = lambda p: (pu0 + (nu(p[0]) - a) / (b - a) * (pu1 - pu0), pv0 + (nv(p[1]) - c) / (d - c) * (pv1 - pv0))
+    return part, [[list(remap(p)) for p in lp] for lp in loops]
 
 
 # --------------------------------------------------------------------------- surface edits

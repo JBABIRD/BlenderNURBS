@@ -7,16 +7,30 @@ applied to each copy"; with several copies "each one is moved, rotated, and scal
 negative scaling reflects across the pivot; Group: "whether the copy is a child of the same parent as the original".
 Defaults from Alias' preferences: Number 1, Translation 0, Rotation 0, Scaling 1, Group on, Geometry Type Copy. Here
 the copy's own transformation (about its pivot, the object origin) gets i times the translation and rotation and the
-scaling to the power i. Not built: Geometry Type Instance, Transform in Geometry (copies along a curve or surface),
-Copy Animation. Not compared with Alias: the names of the copies (name#2 ..., as Duplicate > Mirror) and what is
-picked afterwards (the copies).
+scaling to the power i. Geometry Type Instance ("a lightweight reference to the original. When the original is changed,
+the instance is automatically updated"): a mesh object holding no geometry of its own, with a Geometry Nodes modifier
+that shows the original's display mesh (Object Info, as Wheel Instances in symmdisp.py) under the instance's own
+transformation; it follows the original's CVs and trims, not moves of the original as an object (an instance node has
+its own transformation); key `sc_instance` = {"of": original}; Expand Instances makes it real geometry (a copy with the
+CVs moved, under the instance's name). Not built: Copy Animation and its Animation Parameters (Surfcore keeps no
+animation), Auto Update and Return to Last Active Tool (the options window applies each change at once). Alias 2027's
+Duplicate Object has no option "Transform in Geometry" (neither its help page nor the stored mo_dup_obj_* preferences).
+Not compared with Alias: the names of the copies (name#2 ..., as Duplicate > Mirror), what is picked afterwards (the
+copies), Instance (not recordable over the API), Group off.
 
 Alias' help: Delete Construction History "breaks the links between the picked object and any objects that you used to
 create it"; only the history goes, the geometry stays (a question comes first). Delete Construction Metadata removes the
 metadata (the stored tool settings, `sc_metadata`) from an object. Edit Comment edits a text kept with the picked object.
 The Information Window "displays information about the currently picked objects, and allows you to edit different
 properties" (several objects under headings with their names). The History Visualizer shows what an object was built
-from and what was built from it; its More menu has Pick Inputs, Pick Outputs, Query Edit and Delete Selected History.
+from and what was built from it; its More menu has Pick Inputs, Pick Outputs, Query Edit and Delete Selected History, and
+Suspend / Resume Selected ("Suspends construction history updates for picked objects": history.HELD_KEY, honoured by
+every rebuild of tool histories, Align, blend surfaces and curves, corner fills, Trim Surface's and Stitch And Seam's
+history; Resume Selected builds again what changed meanwhile), Replace Selected Inputs ("replace one or more inputs to a
+tool node": the history then names another object of the same kind and is built again) and Revert History ("undo and
+remove history from selected tool nodes and revert any edits applied to the input geometry by the tool node": the
+trims a tool made on its inputs are put back as they were before it, then the history is deleted). Built from the help's
+words, not compared with Alias.
 
 Not compared with Alias: which keys count as history here (every link that makes an object follow others: tool history,
 Align, live blends and corner fills, trim history, Symmetric Modeling, Soft Proportional Modification), the layout of the
@@ -29,14 +43,17 @@ import math
 import re
 
 from bpy.props import BoolProperty, EnumProperty, FloatVectorProperty, IntProperty, StringProperty
-from mathutils import Matrix
+from mathutils import Matrix, Vector
 
 COMMENT_KEY = "sc_comment"
 # history kept on an object: removed by Delete Construction History (the geometry stays)
-HISTORY_KEYS = ("sc_build", "sc_tool", "sc_sblend", "sc_corner", "sc_align", "sc_blend", "sc_trim_history", "sc_trim_tool")
+HISTORY_KEYS = ("sc_build", "sc_tool", "sc_sblend", "sc_corner", "sc_align", "sc_blend", "sc_trim_history", "sc_trim_tool",
+                "sc_suspended")
 # where the names of an object's inputs are written
 INPUT_KEYS = ("sc_build", "sc_sblend", "sc_corner", "sc_align", "sc_blend", "sc_trim_history", "sc_stitch",
-              "sc_symmodel", "sc_symalign")
+              "sc_symmodel", "sc_symalign", "sc_instance")
+INSTANCE_KEY = "sc_instance"           # Duplicate Object's Geometry Type Instance: {"of": the original's name}
+INSTANCE_GROUP = "Surfcore Instance"
 
 
 def _picked(context):
@@ -183,39 +200,143 @@ def _step(W0, i, translation, rotation, scaling):
     return M
 
 
-def duplicate_objects(context, obs, number=1, translation=(0.0, 0.0, 0.0), rotation=(0.0, 0.0, 0.0),
-                      scaling=(1.0, 1.0, 1.0), group=True):
-    """Edit > Duplicate > Object: `number` copies of each of `obs` (their outermost groups), copy i with i times the
-    translation and rotation (radians) and the scaling to the power i on top of the original's own transformation.
-    Returns the copies."""
+def _baked_copy(o, M, group=True):
+    """A copy of the surface or curve `o` with its CVs taken by the world 4x4 `M` (double precision); the copy keeps the
+    original's own transformation."""
     import numpy as np
     from .arrays import _transform_input_points, duplicate
     from . import is_surface
     from .curveedit import replace_curve, world
-    from .curves import is_sc_curve
     from .surfedit import _alias_copy_name, replace_surface, sworld
+    cp = duplicate(o)
+    cp.name = _alias_copy_name(o.name)
+    if not group and cp.parent is not None:
+        cp.parent = None
+        cp.matrix_world = o.matrix_world.copy()
+    if is_surface(o):
+        s = sworld(o)
+        P = np.array(s[6], dtype=np.float64) @ M[:3, :3].T + M[:3, 3]
+        replace_surface(cp, (*s[:6], [tuple(p) for p in P], s[7]))
+    else:
+        deg, kn, pts, w = world(o)
+        P = np.array(pts, dtype=np.float64) @ M[:3, :3].T + M[:3, 3]
+        replace_curve(cp, (deg, kn, [tuple(p) for p in P], w))
+    _transform_input_points(cp, M)
+    return cp
+
+
+def _instance_group():
+    """The node group of Duplicate Object's instances: the Original's geometry (in its own space), as an instance."""
+    for ng in bpy.data.node_groups:
+        if ng.name.startswith(INSTANCE_GROUP) and ng.library is None and ng.get("sc_version") == 1 and len(ng.nodes) == 3:
+            return ng
+    ng = bpy.data.node_groups.new(INSTANCE_GROUP, 'GeometryNodeTree')
+    ng.is_modifier = True
+    ng.interface.new_socket("Geometry", in_out='INPUT', socket_type='NodeSocketGeometry')
+    ng.interface.new_socket("Original", in_out='INPUT', socket_type='NodeSocketObject')
+    ng.interface.new_socket("Geometry", in_out='OUTPUT', socket_type='NodeSocketGeometry')
+    gi = ng.nodes.new('NodeGroupInput')
+    info = ng.nodes.new('GeometryNodeObjectInfo')
+    info.transform_space = 'ORIGINAL'
+    info.inputs["As Instance"].default_value = True
+    ng.links.new(gi.outputs["Original"], info.inputs["Object"])
+    ng.links.new(info.outputs["Geometry"], ng.nodes.new('NodeGroupOutput').inputs[0])
+    ng["sc_version"] = 1
+    return ng
+
+
+def shown_by(inst):
+    """The object an instance of Duplicate Object shows (the original's display mesh), or None."""
+    from .symmdisp import _sockets
+    m = inst.modifiers.get(INSTANCE_GROUP)
+    return _sockets(m)["Original"].value if m is not None and m.node_group is not None else None
+
+
+def make_instance(o, M, parent=None):
+    """Geometry Type Instance: an object that shows the geometry of `o` (a surface's or curve's display mesh, else `o`'s own)
+    taken by the world 4x4 `M`, and follows it; in the original's collections, under `parent` (a group) if given."""
+    from . import display_child
+    from .arrays import _home_collections
+    from .cadshare import _parent
+    from .surfedit import _alias_copy_name
+    from .symmdisp import _sockets
+    src = display_child(o) or o
+    ob = bpy.data.objects.new(_alias_copy_name(o.name), bpy.data.meshes.new(o.name + " instance"))
+    for c in _home_collections(o):
+        c.objects.link(ob)
+    mod = ob.modifiers.new(INSTANCE_GROUP, 'NODES')
+    mod.node_group = _instance_group()
+    _sockets(mod)["Original"].value = src
+    ob.matrix_world = Matrix(M.tolist()) @ src.matrix_world
+    ob[INSTANCE_KEY] = json.dumps({"of": o.name})
+    if parent is not None:
+        _parent(ob, parent)
+    return ob
+
+
+def expand_copy_instance(inst):
+    """Expand Instances on an instance of Duplicate Object: a real copy of what it shows, where it shows it, under its
+    name (the instance goes). Returns the copy, or None when its original is gone."""
+    import numpy as np
+    from . import is_surface
+    from .arrays import duplicate
+    from .cadshare import _parent
+    from .curves import is_sc_curve
+    try:
+        o = bpy.data.objects.get(json.loads(inst[INSTANCE_KEY])["of"])
+    except (KeyError, TypeError, ValueError):
+        o = None
+    src = shown_by(inst)
+    if o is None or src is None:
+        return None
+    M = np.array(inst.matrix_world, dtype=np.float64) @ np.linalg.inv(np.array(src.matrix_world, dtype=np.float64))
+    if is_surface(o) or is_sc_curve(o):
+        cp = _baked_copy(o, M, group=False)
+    else:
+        cp = duplicate(o)
+        cp.parent = None
+        cp.matrix_world = Matrix(M.tolist()) @ o.matrix_world
+    name, parent, mesh = inst.name, inst.parent, inst.data
+    bpy.data.objects.remove(inst)
+    if mesh is not None and mesh.users == 0:
+        bpy.data.meshes.remove(mesh)
+    cp.name = name
+    if parent is not None:
+        _parent(cp, parent)
+    return cp
+
+
+def duplicate_objects(context, obs, number=1, translation=(0.0, 0.0, 0.0), rotation=(0.0, 0.0, 0.0),
+                      scaling=(1.0, 1.0, 1.0), group=True, instance=False):
+    """Edit > Duplicate > Object: `number` copies of each of `obs` (their outermost groups), copy i with i times the
+    translation and rotation (radians) and the scaling to the power i on top of the original's own transformation;
+    `instance`: Geometry Type Instance (make_instance). Returns the copies."""
+    import numpy as np
+    from .arrays import _transform_input_points, duplicate
+    from . import is_surface
+    from .cadshare import new_group
+    from .curves import is_sc_curve
+    from .picking import group_members
+    from .surfedit import _alias_copy_name
     made = []
     for o in _units(obs):
         W0 = np.array(o.matrix_world, dtype=np.float64)
         bake = is_surface(o) or is_sc_curve(o)          # CVs moved in double precision, the copy's own transformation kept
         for i in range(1, number + 1):
-            if bake:
-                cp = duplicate(o)
-                cp.name = _alias_copy_name(o.name)
-                if not group and cp.parent is not None:
-                    cp.parent = None
-                    cp.matrix_world = o.matrix_world.copy()
-                M = _step(W0, i, translation, rotation, scaling)
-                if is_surface(o):
-                    s = sworld(o)
-                    P = np.array(s[6], dtype=np.float64) @ M[:3, :3].T + M[:3, 3]
-                    replace_surface(cp, (*s[:6], [tuple(p) for p in P], s[7]))
+            M = _step(W0, i, translation, rotation, scaling)
+            if instance:
+                up = o.parent if group and o.parent is not None and not o.get("sc_display") else None
+                if o.get("sc_group"):                   # a group: a group of instances of its members
+                    g = new_group(context, _alias_copy_name(o.name), up)
+                    for m in group_members(o):
+                        if not m.get("sc_group"):
+                            make_instance(m, M, g)
+                    made.append(g)
                 else:
-                    deg, kn, pts, w = world(o)
-                    P = np.array(pts, dtype=np.float64) @ M[:3, :3].T + M[:3, 3]
-                    replace_curve(cp, (deg, kn, [tuple(p) for p in P], w))
-                _transform_input_points(cp, M)
-                made.append(cp)
+                    made.append(make_instance(o, M, up))
+                continue
+            if bake:
+                made.append(_baked_copy(o, M, group))
                 continue
             cp = duplicate(o)
             cp.name = _alias_copy_name(o.name)
@@ -251,6 +372,10 @@ class SURFCORE_OT_duplicate_object(bpy.types.Operator):
                                   description="Rotates each copy from the previous one (about its pivot)")
     scaling: FloatVectorProperty(name="Scaling", size=3, default=(1.0, 1.0, 1.0),
                                  description="Scales each copy from the previous one (about its pivot); negative values reflect")
+    geometry_type: EnumProperty(name="Geometry Type", default="COPY",
+                                items=[("COPY", "Copy", "Create real geometry"),
+                                       ("INSTANCE", "Instance", "Create a lightweight reference to the original. When the "
+                                        "original is changed, the instance is automatically updated")])
     group: BoolProperty(name="Group", default=True,
                         description="The copy is a child of the same parent as the original")
 
@@ -266,7 +391,7 @@ class SURFCORE_OT_duplicate_object(bpy.types.Operator):
             self.report({'INFO'}, "Duplicate Object: pick the objects first")
             return {'CANCELLED'}
         made = duplicate_objects(context, obs, self.number, tuple(self.translation), tuple(self.rotation),
-                                 tuple(self.scaling), self.group)
+                                 tuple(self.scaling), self.group, self.geometry_type == "INSTANCE")
         _select(context, [x for o in made for x in ([o] if not o.get("sc_group") else _group_picks(o))])
         remember_selection(context.view_layer)
         self.report({'INFO'}, f"Duplicate Object: {len(made)} copy(ies)")
@@ -480,7 +605,276 @@ class SURFCORE_OT_history_viz_pick(bpy.types.Operator):
         return {'FINISHED'}
 
 
-def _tree(col, name, table, depth, seen, icon):
+# --------------------------------------------------------------------------- History Visualizer: More menu
+
+def has_history(ob):
+    return ob is not None and not ob.get("sc_display") and any(k in ob for k in INPUT_KEYS if k != INSTANCE_KEY)
+
+
+def _sys_pkg():
+    import sys
+    return sys.modules[__package__]
+
+
+def suspend_selected(obs):
+    """Suspend Selected: the objects' own histories stop updating. Returns the names suspended."""
+    from .history import HELD_KEY
+    done = []
+    for o in obs:
+        if has_history(o):
+            if HELD_KEY not in o:
+                o[HELD_KEY] = 1
+            done.append(o.name)
+    return done
+
+
+def _follow_inputs(obs, built=()):
+    """Bring `obs` (with history other than a tool's) up to date: their inputs are treated as changed."""
+    pkg = _sys_pkg()
+    ins = sorted({n for o in obs for n in inputs_of(o)})
+    there = [bpy.data.objects[n] for n in ins if n in bpy.data.objects]
+    pkg.follow([o.name for o in there if pkg.is_curve(o)], [o.name for o in there if pkg.is_surface(o)],
+               pkg.names_in_use(), built)
+
+
+def resume_selected(obs):
+    """Resume Selected: the objects' histories update again; those whose inputs changed meanwhile are built again (and
+    what was built from them). Returns (names resumed, names built again)."""
+    from .history import HELD_KEY
+    from .surftools import BUILD_KEY, update_builds_using
+    back = [o for o in obs if HELD_KEY in o]
+    changed = [o for o in back if o[HELD_KEY] == 2]
+    for o in back:
+        del o[HELD_KEY]
+    builds = [o.name for o in changed if BUILD_KEY in o]
+    built = update_builds_using([], force=True, build=builds) if builds else []
+    rest = [o for o in changed if BUILD_KEY not in o]
+    if rest or built:
+        _follow_inputs(rest, built)
+    return [o.name for o in back], [o.name for o in changed]
+
+
+def _kind(ob):
+    from .picking import kind_of
+    k = kind_of(ob)
+    return "SURFACE" if k == "SHELL" else k
+
+
+def _trim_now(ob):
+    """What a tool keeps of an input it cuts ("retrim"): a surface's trim loops, a curve's shape."""
+    if "sc_curve" in ob:
+        from .curveedit import curve_state
+        return curve_state(ob)
+    return json.loads(ob["sc_trim"])["loops"] if "sc_trim" in ob else None
+
+
+def replace_inputs(ob, pairs):
+    """Replace Selected Inputs: in the history of `ob` the inputs `pairs` {old: new} are replaced by objects of the same
+    kind, and it is built again. An old input the tool had cut gets its trims from before back; the new one is cut.
+    Returns an error text, or ""."""
+    from .history import TOOL_KEY, _rename, _set_loops
+    from .surftools import BUILD_KEY, history_plan, update_builds_using
+    if not has_history(ob):
+        return f"{ob.name} has no construction history"
+    ins = inputs_of(ob)
+    after = set(history_plan([ob.name]))
+    for old, new in pairs.items():
+        O, N = bpy.data.objects.get(old), bpy.data.objects.get(new)
+        if old not in ins:
+            return f"{old} is not an input of {ob.name}"
+        if N is None or N is ob or N.get("sc_display"):
+            return f"{new} cannot be an input of {ob.name}"
+        if _kind(N) != _kind(O):
+            return f"{new} is not of the same kind as {old}"
+        if new in after:
+            return f"{new} is built from {ob.name}"
+    for key in [k for k in INPUT_KEYS if k in ob and k != INSTANCE_KEY]:
+        v = ob[key]
+        try:
+            spec = json.loads(v)
+        except (TypeError, ValueError):
+            if v in pairs:
+                ob[key] = pairs[v]
+            continue
+        rt = spec.get("retrim") if isinstance(spec, dict) else None
+        if isinstance(rt, dict):
+            for old, new in pairs.items():
+                if old in rt:
+                    _set_loops(old, rt.pop(old))          # the old input as before the tool cut it
+                    rt[new] = _trim_now(bpy.data.objects[new])
+        ob[key] = json.dumps(_rename(spec, pairs))
+    if TOOL_KEY in ob:                                    # Query Edit picks the new inputs
+        try:
+            rec = json.loads(ob[TOOL_KEY])
+            for k in ("obs", "edges", "where"):
+                if k in rec:
+                    rec[k] = _rename(rec[k], pairs)
+            if "order" in rec:
+                rec["order"] = ["|".join([pairs.get(x.split("|")[0], x.split("|")[0])] + x.split("|")[1:]) for x in rec["order"]]
+            ob[TOOL_KEY] = json.dumps(rec)
+        except (TypeError, ValueError, AttributeError):
+            pass
+    pkg = _sys_pkg()
+    if BUILD_KEY in ob:
+        pkg.follow_built(update_builds_using([], force=True, build=[ob.name]), pkg.names_in_use())
+    else:
+        _follow_inputs([ob])
+    return ""
+
+
+def revert_history(obs):
+    """Revert History: what the tools that built `obs` cut of their inputs (trims, curves cut by Curve Fillet) as it was
+    before them, then their history deleted (the objects stay). Returns {name: [inputs given back]}."""
+    from .history import TOOL_KEY, _json, _set_loops, link_of
+    from .surftools import BUILD_KEY, update_builds_using
+    done, back = {}, {}
+    at = None
+    for o in obs:
+        key, spec = link_of(o)
+        given = []
+        if key == BUILD_KEY and spec:
+            for n, loops in (spec.get("retrim") or {}).items():
+                _set_loops(n, loops)
+                given.append(n)
+                if spec.get("retrim_at") is not None:
+                    back[n] = (spec["retrim_at"], loops)
+                    at = spec["retrim_at"]
+        rec = _json(o, TOOL_KEY) or {}
+        for n, (was, now) in (rec.get("cuts") or {}).items():         # inputs it cut without keeping that in its history
+            t = bpy.data.objects.get(n)
+            if t is not None and n not in given and t.get("sc_trim") == now:
+                _set_loops(n, json.loads(was)["loops"] if was else None)
+                given.append(n)
+        if delete_history([o]) or given:
+            done[o.name] = given
+    names = sorted({n for g in done.values() for n in g})
+    if names:                                             # the later cuts and what was built from them come again
+        pkg = _sys_pkg()
+        built = update_builds_using(names, cuts=back if at is not None else None)
+        pkg.follow([n for n in names if pkg.is_curve(bpy.data.objects.get(n))],
+                   [n for n in names if pkg.is_surface(bpy.data.objects.get(n))], pkg.names_in_use(), built)
+    return done
+
+
+def _nearest_pairs(ob, news):
+    """Replace without a named input: each new object replaces the input of its kind whose centre is nearest."""
+    import numpy as np
+
+    def centre(o):
+        return np.mean([o.matrix_world @ Vector(c) for c in o.bound_box], axis=0)
+    left = [bpy.data.objects[n] for n in inputs_of(ob)]
+    pairs = {}
+    for N in news:
+        cands = [O for O in left if _kind(O) == _kind(N)]
+        if not cands:
+            continue
+        O = min(cands, key=lambda O: float(np.linalg.norm(centre(O) - centre(N))))
+        left.remove(O)
+        pairs[O.name] = N.name
+    return pairs
+
+
+class SURFCORE_OT_history_suspend(bpy.types.Operator):
+    """Suspend Selected / Resume Selected (Alias: History Visualizer): suspends or resumes construction history updates
+    for the picked objects"""
+    bl_idname = "surfcore.history_suspend"
+    bl_label = "Suspend Selected"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    action: EnumProperty(name="Action", default="SUSPEND",
+                         items=[("SUSPEND", "Suspend Selected", "Suspends construction history updates for picked objects"),
+                                ("RESUME", "Resume Selected", "Resumes construction history updates for selected nodes")])
+
+    @classmethod
+    def description(cls, context, props):
+        return {"SUSPEND": "Suspend Selected (Alias): suspends construction history updates for picked objects",
+                "RESUME": "Resume Selected (Alias): resumes construction history updates for the picked objects; "
+                          "those whose inputs changed meanwhile are built again"}[props.action]
+
+    def execute(self, context):
+        obs = _picked(context)
+        if self.action == "SUSPEND":
+            done = suspend_selected(obs)
+            self.report({'INFO'}, f"Suspend Selected: {len(done)} object(s) with history suspended" if done
+                        else "Suspend Selected: pick objects with construction history")
+        else:
+            done, built = resume_selected(obs)
+            self.report({'INFO'}, f"Resume Selected: {len(done)} object(s) resumed, {len(built)} built again" if done
+                        else "Resume Selected: none of the picked objects is suspended")
+        return {'FINISHED'} if done else {'CANCELLED'}
+
+
+class SURFCORE_OT_history_replace(bpy.types.Operator):
+    """Replace Selected Inputs (Alias: History Visualizer): replace one or more inputs of the picked object's
+    construction history by other objects of the same kind; it is built again"""
+    bl_idname = "surfcore.history_replace"
+    bl_label = "Replace Selected Inputs"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    target: StringProperty(name="Object", default="", options={'SKIP_SAVE'},
+                           description="The object whose history is changed (empty: the picked object with history)")
+    old: StringProperty(name="Input", default="", options={'SKIP_SAVE'},
+                        description="The input to replace (empty: each other picked object replaces the input of its "
+                                    "kind nearest to it)")
+    new: StringProperty(name="Replace with", default="", options={'SKIP_SAVE'}, description="The new input")
+
+    def invoke(self, context, event):
+        if self.target and self.old:
+            if not self.new:
+                self.new = next((o.name for o in _picked(context) if o.name not in (self.target, self.old)
+                                 and _kind(o) == _kind(bpy.data.objects.get(self.old) or o)), "")
+            return context.window_manager.invoke_props_dialog(self)
+        return self.execute(context)
+
+    def draw(self, context):
+        lay = self.layout
+        lay.label(text=f"{self.target}: replace {self.old}")
+        lay.prop_search(self, "new", bpy.data, "objects")
+
+    def execute(self, context):
+        picks = _picked(context)
+        ob = bpy.data.objects.get(self.target) if self.target else None
+        if ob is None:
+            act = context.view_layer.objects.active
+            act = act.parent if act is not None and act.get("sc_display") and act.parent is not None else act
+            withh = [o for o in picks if has_history(o)]
+            ob = act if act in withh else (withh[0] if len(withh) == 1 else None)
+        if ob is None:
+            self.report({'INFO'}, "Replace Selected Inputs: pick the object with history (active) and the new inputs")
+            return {'CANCELLED'}
+        if self.old:
+            pairs = {self.old: self.new}
+        else:
+            pairs = _nearest_pairs(ob, [o for o in picks if o is not ob])
+        if not pairs:
+            self.report({'INFO'}, f"Replace Selected Inputs: nothing picked to replace an input of {ob.name}")
+            return {'CANCELLED'}
+        err = replace_inputs(ob, pairs)
+        if err:
+            self.report({'WARNING'}, f"Replace Selected Inputs: {err}")
+            return {'CANCELLED'}
+        self.report({'INFO'}, "Replace Selected Inputs: " + ", ".join(f"{a} -> {b}" for a, b in pairs.items()))
+        return {'FINISHED'}
+
+
+class SURFCORE_OT_history_revert(bpy.types.Operator):
+    """Revert History (Alias: History Visualizer): undo and remove history from the picked objects and revert any edits
+    applied to the input geometry by the tool (the trims it made on its inputs); no object is deleted"""
+    bl_idname = "surfcore.history_revert"
+    bl_label = "Revert History"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def execute(self, context):
+        done = revert_history(_picked(context))
+        if not done:
+            self.report({'INFO'}, "Revert History: the picked objects have no construction history")
+            return {'CANCELLED'}
+        given = sorted({n for g in done.values() for n in g})
+        self.report({'INFO'}, f"Revert History: {len(done)} object(s)" + (f", inputs given back: {', '.join(given)}" if given else ""))
+        return {'FINISHED'}
+
+
+def _tree(col, name, table, depth, seen, icon, replace=False):
     if depth > 6 or name in seen:
         return
     seen.add(name)
@@ -490,6 +884,9 @@ def _tree(col, name, table, depth, seen, icon):
             r.label(text="", icon='BLANK1')
         op = r.operator("surfcore.history_viz_pick", text=n, icon=icon, emboss=False)
         op.what, op.name = "ONE", n
+        if replace and depth == 0:
+            op = r.operator("surfcore.history_replace", text="Replace")
+            op.target, op.old = name, n
         _tree(col, n, table, depth + 1, seen, icon)
 
 
@@ -517,6 +914,12 @@ class SURFCORE_OT_history_visualizer(bpy.types.Operator):
         row = lay.row(align=True)
         row.operator("surfcore.query_edit")
         row.operator("surfcore.delete_construction_history", text="Delete Selected History")
+        row = lay.row(align=True)
+        row.operator("surfcore.history_suspend", text="Suspend Selected").action = "SUSPEND"
+        row.operator("surfcore.history_suspend", text="Resume Selected").action = "RESUME"
+        row = lay.row(align=True)
+        row.operator("surfcore.history_replace", text="Replace Selected Inputs")
+        row.operator("surfcore.history_revert", text="Revert History")
         if not obs:
             lay.label(text=f"Nothing picked: {len(ins)} object(s) in the file have construction history")
             for n in sorted(ins)[:20]:
@@ -525,10 +928,10 @@ class SURFCORE_OT_history_visualizer(bpy.types.Operator):
             return
         for ob in obs[:8]:
             box = lay.box()
-            box.label(text=ob.name, icon='OBJECT_DATA')
+            box.label(text=ob.name + (" (suspended)" if "sc_suspended" in ob else ""), icon='OBJECT_DATA')
             col = box.column(align=True)
             col.label(text="Inputs" if ob.name in ins else "Inputs: none")
-            _tree(col, ob.name, ins, 0, set(), 'BACK')
+            _tree(col, ob.name, ins, 0, set(), 'BACK', replace=True)
             col = box.column(align=True)
             col.label(text="Outputs" if ob.name in outs else "Outputs: none")
             _tree(col, ob.name, outs, 0, set(), 'FORWARD')
@@ -702,6 +1105,7 @@ def draw_box(layout, context):
 
 CLASSES = (SURFCORE_OT_duplicate_object, SURFCORE_OT_delete_construction_history, SURFCORE_OT_delete_construction_metadata, SURFCORE_OT_edit_comment,
            SURFCORE_OT_clean_up, SURFCORE_OT_information_window, SURFCORE_OT_history_viz_pick, SURFCORE_OT_history_visualizer,
+           SURFCORE_OT_history_suspend, SURFCORE_OT_history_replace, SURFCORE_OT_history_revert,
            SURFCORE_MT_edit, SURFCORE_MT_delete, SURFCORE_MT_windows)
 
 

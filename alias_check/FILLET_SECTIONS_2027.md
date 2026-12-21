@@ -51,6 +51,11 @@ ends (planar sides), q >= 0.1. q at 90 degrees, Side 2 (E on the unmatched side)
 0.46994 / 0.58737; 60 degrees b 0.1 / 0.3: Side 1 0.22714 / 0.10061, Side 2 0.1 / 0.30993; 120 degrees: Side 2 0.1 / 0.29428, b 0.5: 0.52102.
 The exception: 60 degrees, b 0.5: q = 0.68522 and P4, P5 at 0.54061 (not 1/2) of P3, P6 from the corner. 120 degrees Side 1 below b 0.5: Alias builds
 nothing (status 11). Rule for q still not found.
+2026-12-21, from the rows (scripts not kept; E = 2 P3 - P4 on Side 2, q = |P1 - E| / |P0 - E|, rebuilt within 3e-5 mm): also **not** the rule:
+the least of the integral of |B'|^2, |B''|^2, |B'''|^2 or |B''''|^2 over q (minima 0.55 .. 1.05, flat in b); the edge of the range of q where the section
+stays outside the ball (Alias' q lies inside that range, e.g. 90 degrees b 0.3: outside for 0.15 .. 0.65, q 0.2999). Nearest so far: on Side 2 the section
+crosses C's normal through E at 0.573 .. 0.588 of the way from E to C(b) (90 degrees b 0.2 .. 0.5, 60 and 120 degrees b 0.3), but 0.553 at 120 degrees b 0.5
+and 0.629 at 60 degrees b 0.5 (the exception row): close, not exact.
 
 ## Explicit degrees (rule found for the recorded ones)
 - Circular 3: the cubic (4/3 tan(sweep / 4) r). 6: legs sweep / 6 r x the degree-5 arc's series, curvature 1 / r at the ends and the middle, middle on

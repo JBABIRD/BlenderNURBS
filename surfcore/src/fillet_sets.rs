@@ -12,7 +12,9 @@
 //! edge of the B surface. A chain is fitted as one surface (knots at the joins), then split at the
 //! joins (Multiple) or at every knot (Bezier).
 
-use crate::build::{extend_open, ball_radius_for_center, fillet_core_ex, shape_mid_radius, unit_normal, Section, FILLET_TOL_PER_RADIUS};
+use crate::arc::circle_through;
+use crate::build::{extend_open, ball_radius_for_center, fillet_core_ex, law_strip, shape_mid_radius, unit_normal, variable_law, CenterFix, FilletStation, Section, VariableKind,
+                   FILLET_TOL_PER_RADIUS};
 use crate::diagnose::Loops;
 use crate::fillet_flow::{at, leave, reach, valid_run, Face, Flow, Flows, Part, Track, ROWS};
 use crate::iges_read::project_uv;
@@ -105,14 +107,57 @@ fn faces<'a>(srfs: &'a [NurbsSurface], trims: &'a [Loops]) -> Vec<Face<'a>> {
 /// Fillet between the surface sets `a` and `b`; `sides_a[i]` / `sides_b[j]` (+1 / -1) choose the
 /// side of each surface (along its normal) the ball rolls on.
 pub fn fillet_sets(a: &[NurbsSurface], b: &[NurbsSurface], sides_a: &[f64], sides_b: &[f64], o: &FilletOptions) -> Result<Vec<FilletPiece>, Error> {
+    sets(a, b, sides_a, sides_b, o, None).map(|x| x.0)
+}
+
+/// [`fillet_sets`] with a variable radius (Alias' Variable Fillets with several surfaces on a side): the ball's radius
+/// follows the radius points `radii` (position 0 .. 1 along the whole chain, radius; [`crate::build::radius_law`]). The chains are found
+/// with a ball of the mean radius (circular sections); then every piece is built again along that ball's centre line with each
+/// centre moved onto the radius of its place along the chain (the arc length of the centre line, 0 where both contacts of
+/// the chain's first piece start to lie on their faces, 1 where those of its last end), with the sections of `o.section`;
+/// the chain is then joined and cut (Flow Control) as with a constant radius. `o.radius` and `o.center` are not used (the
+/// points are the ball's radius). Plain geometry, not compared with Alias. Returns also the stations of every chain
+/// (chain, (position, centre, contact a, contact b, radius)) for the radius manipulators.
+#[allow(clippy::type_complexity)]
+pub fn fillet_sets_variable(a: &[NurbsSurface], b: &[NurbsSurface], sides_a: &[f64], sides_b: &[f64], o: &FilletOptions, radii: &[(f64, f64)]) -> Result<(Vec<FilletPiece>, Vec<(usize, FilletStation)>), Error> {
+    fillet_sets_variable_kind(a, b, sides_a, sides_b, o, radii, VariableKind::Ball)
+}
+
+/// [`fillet_sets_variable`] whose points are what `kind` says, at every station from its own corner (the one-surface
+/// [`crate::build::fillet_variable_kind`]'s rule along the whole chain): Center Radius (the section's middle radius, on curved
+/// inputs corrected per station as the constant fillet corrects its ball), Chordal Length / Tangent Length (Arc (Chord)). The
+/// chains are found with the ball such a point gives in a right-angled corner. Plain geometry, not compared with Alias.
+#[allow(clippy::type_complexity)]
+pub fn fillet_sets_variable_kind(a: &[NurbsSurface], b: &[NurbsSurface], sides_a: &[f64], sides_b: &[f64], o: &FilletOptions, radii: &[(f64, f64)], kind: VariableKind)
+                                 -> Result<(Vec<FilletPiece>, Vec<(usize, FilletStation)>), Error> {
+    let mut pts: Vec<(f64, f64)> = radii.to_vec();
+    pts.sort_by(|x, y| x.0.total_cmp(&y.0));
+    if pts.is_empty() || pts.iter().any(|p| !(p.1 > 0.0)) {
+        return Err(Error::Invalid("fillet radii must be positive".into()));
+    }
+    sets(a, b, sides_a, sides_b, o, Some((&pts, kind)))
+}
+
+/// [`fillet_sets`]; `law`: the sorted radius points of [`fillet_sets_variable_kind`] and what they are (None: one radius, as before).
+#[allow(clippy::type_complexity)]
+fn sets(a: &[NurbsSurface], b: &[NurbsSurface], sides_a: &[f64], sides_b: &[f64], o: &FilletOptions, law: Option<(&[(f64, f64)], VariableKind)>) -> Result<(Vec<FilletPiece>, Vec<(usize, FilletStation)>), Error> {
     if a.is_empty() || b.is_empty() || sides_a.len() != a.len() || sides_b.len() != b.len() {
         return Err(Error::Invalid("fillet: give at least one surface on each side".into()));
     }
     let (fa, fb) = (faces(a, &o.trims_a), faces(b, &o.trims_b));
     let shaped = !matches!(o.section, Section::Circular);
-    let tol = if o.tol > 0.0 { o.tol } else { FILLET_TOL_PER_RADIUS * o.radius };
+    // a variable radius: the smallest and largest point; the chains are found with circular sections
+    // (other kinds than the ball's radius: the balls their smallest and largest point give in a right-angled corner)
+    let span = law.map(|(p, kind)| match kind {
+        VariableKind::Ball => (p.iter().map(|x| x.1).fold(f64::MAX, f64::min), p.iter().map(|x| x.1).fold(0.0, f64::max)),
+        _ => variable_law(p, kind, &o.section).1,
+    });
+    let tol = if o.tol > 0.0 { o.tol } else if let Some((rmin, _)) = span { FILLET_TOL_PER_RADIUS * rmin } else { FILLET_TOL_PER_RADIUS * o.radius };
+    let first = if law.is_some() { Section::Circular } else { o.section.clone() };
     // the ball radius: with Center Radius from the corner angle in the middle (as G1 Tangent)
-    let rho = if shaped && o.center {
+    let rho = if let Some((rmin, rmax)) = span {
+        0.5 * (rmin + rmax)
+    } else if shaped && o.center {
         let raws = pieces(&fa, &fb, sides_a, sides_b, o.radius, &Section::Circular, tol, 5)?;
         let r = raws
             .iter()
@@ -135,7 +180,7 @@ pub fn fillet_sets(a: &[NurbsSurface], b: &[NurbsSurface], sides_a: &[f64], side
     } else {
         o.radius
     };
-    let mut raws = pieces(&fa, &fb, sides_a, sides_b, rho, &o.section, tol, 5)?;
+    let mut raws = pieces(&fa, &fb, sides_a, sides_b, rho, &first, tol, 5)?;
     if raws.is_empty() {
         return Err(Error::Invalid("the ball does not fit between the surfaces (try the other sides)".into()));
     }
@@ -203,11 +248,15 @@ pub fn fillet_sets(a: &[NurbsSurface], b: &[NurbsSurface], sides_a: &[f64], side
     let du = if o.section.knots_across().is_empty() { o.degree_across.max(o.section.degree()).min(9) } else { o.section.degree() };
     let dv = o.degree_along.clamp(1, 9);
     let mut out = Vec::new();
+    let mut stations = Vec::new();
+    // (variable radius: the inputs as the flows carried them on, per piece)
+    let mut carried: Vec<Option<(NurbsSurface, NurbsSurface)>> = vec![None; raws.len()];
     for (ci, chain) in chains.iter().enumerate() {
         // a chain that runs back into its start (round a pipe of several surfaces) has no free ends
-        let ((first, rev0), (last, rev1)) = (chain[0], chain[chain.len() - 1]);
-        let ring = chain.len() > 1 && link[last][if rev1 { 0 } else { 1 }] == Some((first, if rev0 { 1 } else { 0 }));
-        if let Some(flows) = o.flows.filter(|_| !ring) {
+        let ((p0, rev0), (p1, rev1)) = (chain[0], chain[chain.len() - 1]);
+        let ring = chain.len() > 1 && link[p1][if rev1 { 0 } else { 1 }] == Some((p0, if rev0 { 1 } else { 0 }));
+        let flows = o.flows.filter(|_| !ring);
+        if let Some(flows) = flows {
             // the free ends: the inputs carried on as far as the flow needs
             for (n, &(p, rev)) in [(0, &chain[0]), (1, &chain[chain.len() - 1])] {
                 let mut wanted = [false, false];
@@ -219,22 +268,102 @@ pub fn fillet_sets(a: &[NurbsSurface], b: &[NurbsSurface], sides_a: &[f64], side
                     wanted = [true, true];
                 }
                 let Raw { i, j, t0, .. } = raws[p];
+                let made = std::cell::RefCell::new(Vec::new());
                 let ball = |ae: &NurbsSurface, be: &NurbsSurface| {
-                    fillet_core_ex(ae, be, rho, sides_a[i], sides_b[j], tol, 1, &o.section, 5, Some(&|p, q| fa[i].holds(p) && fb[j].holds(q))).ok().map(|r| r.0)
+                    let f = fillet_core_ex(ae, be, rho, sides_a[i], sides_b[j], tol, 1, &first, 5, Some(&|p, q| fa[i].holds(p) && fb[j].holds(q))).ok().map(|r| r.0);
+                    if let (Some(f), true) = (&f, law.is_some()) {
+                        made.borrow_mut().push((f.clone(), ae.clone(), be.clone()));
+                    }
+                    f
                 };
                 let Some(mut f) = reach(fa[i], fb[j], 2.0 * rho, &flows, wanted, &ball) else { continue };
                 let Some((r0, r1)) = valid_run(&f, fa[i], fb[j], 480) else { continue };
                 let was = at(&raws[p].f, 0.5, t0);
                 let turned = at(&f, 0.5, r1).distance(was) < at(&f, 0.5, r0).distance(was);
+                if law.is_some() {
+                    carried[p] = made.borrow().iter().find(|m| m.0 == f).map(|m| (m.1.clone(), m.2.clone()));
+                }
                 if turned {
                     f = f.reversed_v();
                 }
                 raws[p] = Raw { i, j, f, t0: if turned { 1.0 - r1 } else { r0 }, t1: if turned { 1.0 - r0 } else { r1 } };
             }
+        }
+        if let (Some((pts, kind)), Some((rmin, _))) = (law, span) {
+            let st = vary_chain(&fa, &fb, sides_a, sides_b, &mut raws, &carried, chain, rho, pts, kind, rmin, &o.section, tol)?;
+            stations.extend(st.into_iter().map(|x| (ci, x)));
+        }
+        if let Some(flows) = flows {
             out.extend(flow_chain(&fa, &fb, &raws, chain, ci, du, dv, tol, o, &flows)?);
             continue;
         }
         out.extend(fit_chain(a, b, &raws, chain, ring, ci, du, dv, tol, o)?);
+    }
+    Ok((out, stations))
+}
+
+/// Variable radius: every piece of `chain` built again along the centre line of its ball of radius `rho` (circular sections),
+/// each centre moved onto the radius of the law `pts` at its place along the whole chain (see [`fillet_sets_variable`]); the
+/// pieces' usable runs are found again. `carried`: the inputs as the flows carried them on (else extended by 2 `rho` as
+/// [`pieces`] does). Returns the stations between the chain's ends in its order.
+#[allow(clippy::too_many_arguments)]
+fn vary_chain(fa: &[Face], fb: &[Face], sides_a: &[f64], sides_b: &[f64], raws: &mut [Raw], carried: &[Option<(NurbsSurface, NurbsSurface)>], chain: &[(usize, bool)], rho: f64,
+              pts: &[(f64, f64)], kind: VariableKind, rmin: f64, section: &Section, tol: f64) -> Result<Vec<FilletStation>, Error> {
+    let (law, _) = variable_law(pts, kind, section);
+    let fix = CenterFix { section, pts };
+    let fix = if kind == VariableKind::Center { Some(&fix) } else { None };
+    const N: usize = 120;
+    let ts: Vec<f64> = (0..=N).map(|m| m as f64 / N as f64).collect();
+    // the ball centres of each piece (its sections are circular) and the arc length along them
+    let mut centres: Vec<Vec<Vec3>> = Vec::with_capacity(chain.len());
+    let mut lens: Vec<Vec<f64>> = Vec::with_capacity(chain.len());
+    for &(p, _) in chain {
+        let f = &raws[p].f;
+        let cs = ts
+            .iter()
+            .map(|&t| circle_through(at(f, 0.0, t), at(f, 0.5, t), at(f, 1.0, t)).map(|c| c.0.center))
+            .collect::<Result<Vec<Vec3>, Error>>()?;
+        let mut l = vec![0.0];
+        for m in 1..cs.len() {
+            l.push(l[m - 1] + cs[m].distance(cs[m - 1]));
+        }
+        centres.push(cs);
+        lens.push(l);
+    }
+    let len_at = |l: &[f64], t: f64| {
+        let x = (t * N as f64).clamp(0.0, N as f64);
+        let m = (x.floor() as usize).min(N - 1);
+        l[m] + (l[m + 1] - l[m]) * (x - m as f64)
+    };
+    // where each piece starts along the chain (its usable run, in the chain's direction)
+    let runs: Vec<(f64, f64)> = chain
+        .iter()
+        .enumerate()
+        .map(|(k, &(p, rev))| {
+            let (from, to) = if rev { (raws[p].t1, raws[p].t0) } else { (raws[p].t0, raws[p].t1) };
+            (len_at(&lens[k], from), len_at(&lens[k], to))
+        })
+        .collect();
+    let total: f64 = runs.iter().map(|r| (r.1 - r.0).abs()).sum::<f64>().max(1e-300);
+    let mut base = 0.0;
+    let mut out = Vec::new();
+    for (k, &(p, rev)) in chain.iter().enumerate() {
+        let sign = if rev { -1.0 } else { 1.0 };
+        let sk: Vec<f64> = lens[k].iter().map(|&l| (base + sign * (l - runs[k].0)) / total).collect();
+        base += (runs[k].1 - runs[k].0).abs();
+        let (i, j) = (raws[p].i, raws[p].j);
+        let (ae, be) = match &carried[p] {
+            Some(x) => x.clone(),
+            None => (extend_open(fa[i].s, 2.0 * rho).unwrap_or_else(|_| fa[i].s.clone()), extend_open(fb[j].s, 2.0 * rho).unwrap_or_else(|_| fb[j].s.clone())),
+        };
+        let (f, st) = law_strip(&ae, &be, &centres[k], &sk, &law, rmin, section, sides_a[i], sides_b[j], tol, fix)?;
+        let (t0, t1) = valid_run(&f, fa[i], fb[j], 120).ok_or_else(|| Error::Invalid("variable fillet: a piece does not lie on its surfaces".into()))?;
+        raws[p] = Raw { i, j, f, t0, t1 };
+        let mut mine: Vec<FilletStation> = (0..st.len()).filter(|&m| sk[m] >= -1e-9 && sk[m] <= 1.0 + 1e-9).map(|m| (sk[m], st[m].0, st[m].1, st[m].2, st[m].3)).collect();
+        if rev {
+            mine.reverse();
+        }
+        out.extend(mine);
     }
     Ok(out)
 }

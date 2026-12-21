@@ -143,6 +143,36 @@ class _Edit:
         return cs
 
 
+def chain_select_prop():
+    """Alias' Chain Select of the curve tools (mo_rebuild_crv_chain_select, mo_extend_chain, mo_attach_chain_select,
+    mo_curve_offset_chain_selection: off)."""
+    return BoolProperty(name="Chain Select", default=False,
+                        description="The picked curve and every curve tangent-continuous with it are taken (Alias: off)")
+
+
+def chain_runs(context, cs):
+    """Chain Select: the runs of the picked curves [([(object, reversed)], closed)], every visible curve tangent-continuous
+    with a picked one added (trimtool.chain_of, 1 degree), in run order and running the picked curve's way
+    (chainrun.link); every curve once. A picked curve that meets none is a run of its own."""
+    from .chainrun import link
+    from .trimtool import chain_of
+    out, used = [], set()
+    for o in cs:
+        if o.name in used:
+            continue
+        group = [o] + [x for x in chain_of(context, o) if x.name not in used]
+        members, closed = link(_sc(), [world(x) for x in group])[0]      # (the first run holds the picked curve)
+        run = [(group[i], r) for i, r in members]
+        used.update(x.name for x, _r in run)
+        out.append((run, closed))
+    return out
+
+
+def chained(context, cs):
+    """The picked curves with what Chain Select adds, each once."""
+    return [x for run, _closed in chain_runs(context, cs) for x, _r in run]
+
+
 def basis_matrix(k, p, ts):
     """B-spline basis values N_i,p(t) for each t (rows) on the knot vector k (clamped)."""
     k = np.asarray(k, dtype=np.float64)
@@ -481,6 +511,7 @@ class SURFCORE_OT_curve_rebuild(_Edit, bpy.types.Operator):
         ("RELATIVE", "Relative", "At most Max Spans Factor times the curve's spans"),
         ("ABSOLUTE", "Absolute", "At most Max Spans Factor spans")])
     max_spans_factor: FloatProperty(name="Max Spans Factor", default=5.0, min=1.0, max=1000.0)
+    chain_select: chain_select_prop()
 
     def sc_then_pick(self, context):
         """The pick wait's second step (prompts._prepare): after Enter, Match knots waits for the reference curve and
@@ -514,12 +545,13 @@ class SURFCORE_OT_curve_rebuild(_Edit, bpy.types.Operator):
             if self.change_degree:
                 lay.prop(self, "degree")
         lay.prop(self, "keep_originals")
+        lay.prop(self, "chain_select")
 
     def execute(self, context):
         cs = self.curves(context)
         if not cs:
             return {'CANCELLED'}
-        ref = None
+        ref = rob = None
         if self.rebuild_type == "MATCH":
             rob = bpy.data.objects.get(self.reference) if self.reference else None
             if rob is not None:          # Alias 2027.1: the curves, Go, then the reference (alias_check/REBUILD_2027.md)
@@ -534,7 +566,10 @@ class SURFCORE_OT_curve_rebuild(_Edit, bpy.types.Operator):
                                          "they take")
                 return {'CANCELLED'}
             else:
-                ref, cs = world(cs[-1]), cs[:-1]
+                rob = cs[-1]
+                ref, cs = world(rob), cs[:-1]
+        if self.chain_select:            # each curve of the run rebuilt as if picked one by one
+            cs = [o for o in chained(context, cs) if o != rob]
         made, msgs = [], []
         for o in cs:
             c = world(o)
@@ -663,20 +698,73 @@ class SURFCORE_OT_curve_extend(_Edit, bpy.types.Operator):
                                                                         "(the curve's end if unknown)"),
                                          ("END", "End", ""), ("START", "Start", ""), ("BOTH", "Both", "")],
                       default="PICKED")
+    chain_select: chain_select_prop()
 
     def draw(self, context):
         lay = self.layout
         lay.prop(self, "extend_type")
         lay.prop(self, "merge")
+        lay.prop(self, "chain_select")
         lay.prop(self, "measurement")
         lay.prop(self, "length" if self.measurement == "DISTANCE" else "percentage")
         lay.prop(self, "end")
+
+    def _extend(self, context, o, c, at_end, made):
+        """One end of a curve extended; returns the curve."""
+        # Alias: Percentage of the end span's arc length
+        L = self.length if self.measurement == "DISTANCE" else end_span_length(c, at_end) * self.percentage / 100.0
+        c, extra = extend_curve(c, at_end, L, self.extend_type, self.merge)
+        if extra is not None:
+            made.append(new_curve(context, o.name + " extension", extra, o))
+        return c
+
+    def _execute_chain(self, context, cs):
+        """Chain Select: the run's free ends are extended, not its inner joints. End: Start / End of the run (it runs the
+        picked curve's way), Both, or the free end nearer the pick (the run's end if unknown). Plain geometric
+        meaning, not compared with Alias."""
+        from .surftools import _pick_where
+        sc = _sc()
+        made = []
+        for run, closed in chain_runs(context, cs):
+            o0 = run[0][0]
+            if closed or (len(run) == 1 and _is_periodic(world(o0))):
+                self.report({'WARNING'}, f"{o0.name}: the chain is closed and has no end to extend")
+                continue
+            tips = [(run[0][0], run[0][1]), (run[-1][0], not run[-1][1])]      # (curve, at its end?) at the run's start, end
+            pick = {"START": [0], "END": [1], "BOTH": [0, 1]}.get(self.end)
+            if pick is None:
+                where = next((_pick_where[x.name] for x, _r in run if x in cs and x.name in _pick_where), None)
+                pick = [1]
+                if where is not None:
+                    pts = []
+                    for x, at_end in tips:
+                        c = world(x)
+                        pts.append(np.array(sc.curve_eval(c, _domain(c)[1 if at_end else 0], 0)[0]))
+                    w = np.array(where)
+                    pick = [1 if np.linalg.norm(w - pts[1]) <= np.linalg.norm(w - pts[0]) else 0]
+            todo = {}
+            for i in pick:
+                x, at_end = tips[i]
+                todo.setdefault(x, []).append(at_end)
+            for x, ends in todo.items():
+                c = world(x)
+                try:
+                    for at_end in ends:
+                        c = self._extend(context, x, c, at_end, made)
+                    replace_curve(x, c)
+                except ValueError as e:
+                    self.report({'WARNING'}, f"{x.name}: {e}")
+        if made:
+            _select(context, made)
+        return {'FINISHED'}
 
     def execute(self, context):
         from .surftools import _pick_where
         cs = self.curves(context)
         if not cs:
             return {'CANCELLED'}
+        if self.chain_select:
+            return self._execute_chain(context, cs)
         made = []
         for o in cs:
             c = world(o)
@@ -1588,6 +1676,7 @@ class SURFCORE_OT_curve_offset(_Edit, bpy.types.Operator):
                                  description="After building, a deviation locator on each offset curve: how far its "
                                              "distance from the original (within the offset plane) differs from the "
                                              "offset distance (Alias' pref mo_curve_offset_show_deviation: off)")
+    chain_select: chain_select_prop()
     sc_view: VIEW_PROP
 
     def execute(self, context):
@@ -1617,14 +1706,22 @@ class SURFCORE_OT_curve_offset(_Edit, bpy.types.Operator):
                 return {'CANCELLED'}
         made, info = [], []
         d0 = -self.distance if self.flip else self.distance
+        turned = set()
+        if self.chain_select:
+            # Chain Select: the run offset as connected curves (offset_chain turns them to run on, so all go to one side
+            # and the pieces meet); curves on surface of a run drawn the other way get the other side
+            runs = chain_runs(context, cs)
+            cs = [o for run, _closed in runs for o in sorted((x for x, _r in run), key=lambda x: x not in cs)]
+            turned = {o.name for run, _closed in runs for o, r in run if r}
         plain = [o for o in cs if _cos_surface(o) is None]
-        if len(plain) > 1 and (self.restore or self.attach):
+        together = len(plain) > 1 and (self.restore or self.attach or self.chain_select)
+        if together:
             made += self._offset_connected(context, plain, d0)
         for o in cs:
             if _cos_surface(o) is not None:           # a curve on surface: offset along the surface
-                made += self._offset_cos(context, o, d0)
+                made += self._offset_cos(context, o, -d0 if o.name in turned else d0)
                 continue
-            if len(plain) > 1 and (self.restore or self.attach):
+            if together:
                 continue
             c = world(o)
             nrm = self._normal(c, context)
@@ -2358,6 +2455,7 @@ class SURFCORE_OT_curve_attach(_Edit, bpy.types.Operator):
     insert_spans: BoolProperty(name="Insert Spans", default=False,
                                description="Insert a knot in each end span first, so less of the curves changes")
     keep: BoolProperty(name="Keep Originals", default=False)
+    chain_select: chain_select_prop()
 
     def draw(self, context):
         col = self.layout.column()
@@ -2368,18 +2466,40 @@ class SURFCORE_OT_curve_attach(_Edit, bpy.types.Operator):
         r.prop(self, "blend_bias")
         col.prop(self, "insert_spans")
         col.prop(self, "keep")
+        col.prop(self, "chain_select")
 
     def execute(self, context):
-        cs = self.curves(context)
-        if not cs:
-            return {'CANCELLED'}
-        crv = world(cs[0])
-        for o in cs[1:]:
-            try:
-                crv = attach_curves(crv, world(o), self.mode, self.position, self.blend_bias, self.insert_spans)
-            except ValueError as e:
-                self.report({'WARNING'}, str(e))
+        if self.chain_select:            # one picked curve is enough: its chain is attached
+            cs = picked_curves(context)
+            if not cs:
+                self.report({'INFO'}, f"{self.bl_label}: pick a curve first")
                 return {'CANCELLED'}
+        else:
+            cs = self.curves(context)
+            if not cs:
+                return {'CANCELLED'}
+        # Chain Select: each run attached in run order (running the picked curve's way), then the runs as single
+        # curves are (plain geometric meaning, not compared with Alias)
+        units = [[(o, False)] for o in cs] if not self.chain_select else [run for run, _closed in chain_runs(context, cs)]
+        if len(units) == 1 and len(units[0]) == 1:
+            self.report({'INFO'}, f"{self.bl_label}: no curve runs on from {cs[0].name} tangentially")
+            return {'CANCELLED'}
+        crvs = []
+        try:
+            for run in units:
+                part = None
+                for o, rev in run:
+                    c = _reverse_curve(world(o)) if rev else world(o)
+                    part = c if part is None else attach_curves(part, c, self.mode, self.position, self.blend_bias,
+                                                                self.insert_spans, orient=False)
+                crvs.append(part)
+            crv = crvs[0]
+            for c in crvs[1:]:
+                crv = attach_curves(crv, c, self.mode, self.position, self.blend_bias, self.insert_spans)
+        except ValueError as e:
+            self.report({'WARNING'}, str(e))
+            return {'CANCELLED'}
+        cs = [cs[0]] + [o for run in units for o, _r in run if o != cs[0]]       # (the result keeps the first pick's name)
         name = cs[0].name
         ob = new_curve(context, name + " attached", crv, cs[0])
         if not self.keep:
@@ -4662,6 +4782,10 @@ def update_curve_build(ob, spec, cuts=None):
         return
     if spec["tool"] == "OBJOFFSET_CURVE":        # Object Edit > Offset
         from .objoffset import update_curve
+        update_curve(ob, spec)
+        return
+    if spec["tool"] == "FEATUREMOD_CURVE":       # Object Edit > Feature Modifier
+        from .featuremod import update_curve
         update_curve(ob, spec)
         return
     if spec["tool"] == "OFFSET_CHAIN":           # offsets of connected curves (Restore Connection)

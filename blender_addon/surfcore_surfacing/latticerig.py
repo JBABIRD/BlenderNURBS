@@ -507,14 +507,21 @@ _orig_lines = {}              # lattice name: (its stored text, polylines of the
 
 def original_lines(ob, n=33, iso=5):
     """The targets as they were before the rig: curves, and `iso` isoparms each way of the surfaces (polylines)."""
-    import sys
     raw = ob[KEY]
     hit = _orig_lines.get(ob.name)
     if hit is not None and hit[0] == raw:
         return hit[1]
+    out = polylines(data(ob)["orig"].values(), n, iso)
+    _orig_lines[ob.name] = (raw, out)
+    return out
+
+
+def polylines(shapes, n=33, iso=5):
+    """Polylines of stored (kind, tuple) shapes: curves, and `iso` isoparms each way of the surfaces."""
+    import sys
     sc = sys.modules[__package__].sc
     out = []
-    for kind, T in data(ob)["orig"].values():
+    for kind, T in shapes:
         T = _as_tuple(kind, T)
         if kind == "C":
             a, b = T[1][T[0]], T[1][-T[0] - 1]
@@ -525,7 +532,6 @@ def original_lines(ob, n=33, iso=5):
             u, v = u0 + (u1 - u0) * f, v0 + (v1 - v0) * f
             out.append(sc.surface_eval(T, [(float(u), float(x)) for x in np.linspace(v0, v1, n)])[0])
             out.append(sc.surface_eval(T, [(float(x), float(v)) for x in np.linspace(u0, u1, n)])[0])
-    _orig_lines[ob.name] = (raw, out)
     return out
 
 
@@ -714,9 +720,10 @@ class SURFCORE_OT_lattice_go(_Pick, bpy.types.Operator):
         return {'FINISHED'}
 
 
-def mesh_output(context, ob):
+def mesh_output(context, ob, names=None):
     """Mesh Output (Alias: "NURBS are tessellated and output as mesh surfaces"): each surface target replaced by a mesh of the same
-    name, tessellated as NURBS to Mesh does with its defaults (tolerance 1 mm, edges up to 50 mm). Curves stay. The meshes' names."""
+    name, tessellated as NURBS to Mesh does with its defaults (tolerance 1 mm, edges up to 50 mm). Curves stay. The meshes' names.
+    names: the targets (None: the lattice's)."""
     from types import SimpleNamespace
     from . import display_child, is_surface
     from .meshtools import SURFCORE_OT_nurbs_to_mesh
@@ -724,7 +731,7 @@ def mesh_output(context, ob):
     opts = SimpleNamespace(use_existing=False, tessellator="ACCURATE", tolerance=0.001 * per_m, limit_edge=True, max_edge=0.05 * per_m,
                            merge_type="MODELING")
     out = []
-    for n in data(ob)["targets"]:
+    for n in data(ob)["targets"] if names is None else names:
         t = bpy.data.objects.get(n)
         if t is None or not is_surface(t):
             continue

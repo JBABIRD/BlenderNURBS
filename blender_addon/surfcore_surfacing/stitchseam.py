@@ -1524,6 +1524,7 @@ def rebuild(g, spec):
 def update_history(name):
     """History: rebuild every Stitch And Seam whose curve or surface is `name` (called with the other history
     updates when an input changes)."""
+    from .history import held
     for g in [o for o in bpy.data.objects if STITCH_KEY in o]:
         try:
             spec = json.loads(g[STITCH_KEY])
@@ -1532,6 +1533,8 @@ def update_history(name):
         if not spec.get("history") or g.name in _updating:
             continue
         if name not in spec["curves"] and name not in spec["surfaces"]:
+            continue
+        if held(g):                                     # (Suspend Selected)
             continue
         if any(bpy.data.objects.get(n) is None for n in [*spec["curves"], spec["surfaces"][0]]):
             continue

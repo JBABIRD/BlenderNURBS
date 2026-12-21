@@ -11,7 +11,7 @@ members move up to the group's parent, staying where they are); Delete Null Node
 Expand Instances ("Creates real geometry in place of instanced objects"): an instance is an empty instancing a
 collection; its objects are copied where it shows them (one level) and, as in Alias 2027.1, the instance stays as a
 plain group holding the copies (Alias: the instance group node is no longer an instance and holds copies of its
-children, named #2).
+children, named #2). Duplicate Object's instances (menutools.py) become real copies under their own names.
 """
 import bpy
 
@@ -193,20 +193,25 @@ class SURFCORE_OT_ungroup(bpy.types.Operator):
 
 class SURFCORE_OT_expand_instances(bpy.types.Operator):
     """Expand Instances (Alias: Edit): real geometry in place of the picked instances (empties instancing a
-    collection)"""
+    collection, Duplicate Object's instances)"""
     bl_idname = "surfcore.expand_instances"
     bl_label = "Expand Instances"
     bl_options = {'REGISTER', 'UNDO'}
 
     def execute(self, context):
         from . import remember_selection
+        from .menutools import INSTANCE_KEY, expand_copy_instance
         insts = [o for o in context.selected_objects if is_instance(o)]
-        if not insts:
+        dups = [o for o in context.selected_objects if INSTANCE_KEY in o]     # Duplicate Object's Instances
+        if not insts and not dups:
             self.report({'INFO'}, "Expand Instances: pick instances (empties instancing a collection)")
             return {'CANCELLED'}
         made = []
         for e in insts:
             made += expand_instance(e)
+        for e in dups:
+            cp = expand_copy_instance(e)
+            made += [cp] if cp is not None else []
         for o in made:
             if not o.get("sc_display"):
                 o.select_set(True)

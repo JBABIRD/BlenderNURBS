@@ -12,35 +12,58 @@ tangent (G1) to both surfaces. All sections share the profile's knots, so the bl
 tolerance).
 """
 
+import math
+
 import numpy as np
 
 import bpy
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty
 
 
-def _edge_dirs(sc, S, e, ts):
-    """Points, edge tangents, surface normals and outward cross directions along edge e at
-    normalized parameters ts."""
+def _middle(sc, S):
+    du, dv, ku, kv = S[0], S[1], S[2], S[3]
+    return np.array(sc.surface_eval(S, [(0.5 * (ku[du] + ku[-du - 1]), 0.5 * (kv[dv] + kv[-dv - 1]))])[0][0])
+
+
+def _side(sc, S, e):
+    """(edge curve, surfaces, joints in 0 .. 1) of a side. A side of several surfaces (Chain Select): S is
+    [(SurfT, edge, reversed)] in order along the run and e None; the edges are joined into one curve."""
     from .edges import edge_curve
-    c = edge_curve(S, e)
+    if e is not None:
+        return edge_curve(S, e), [S], []
+    from .multiblend_n import chain_curve, turned
+    c = chain_curve(sc, [turned(edge_curve(X, x)) if r else edge_curve(X, x) for X, x, r in S])
+    d, k = c[0], c[1]
+    inner = sorted({x for x in k[d + 1:-d - 1] if list(k).count(x) >= d})
+    return c, [X for X, _e, _r in S], [(x - k[d]) / (k[-d - 1] - k[d]) for x in inner]
+
+
+def _edge_dirs(sc, S, e, ts, back=False):
+    """Points, edge tangents, surface normals and outward cross directions along edge e at
+    normalized parameters ts (back: at 1 - ts), and the surface under each station (the nearest of a run's)."""
+    c, parts, _j = _side(sc, S, e)
     d, k = c[0], c[1]
     a, b = k[d], k[-d - 1]
-    du, dv, ku, kv = S[0], S[1], S[2], S[3]
-    mid = np.array(sc.surface_eval(S, [(0.5 * (ku[du] + ku[-du - 1]), 0.5 * (kv[dv] + kv[-dv - 1]))])[0][0])
-    P, T, N, O = [], [], [], []
+    if back:
+        ts = [1.0 - float(t) for t in ts]
+    mids = [_middle(sc, X) for X in parts]
+    P, T, N, O, U = [], [], [], [], []
     for t in ts:
         p, tg = (np.array(x) for x in sc.curve_eval(c, a + (b - a) * float(t), 1)[:2])
-        u, v, _d = sc.surface_closest(S, tuple(map(float, p)))
-        n = np.array(sc.surface_eval(S, [(u, v)])[1][0])
+        near = [sc.surface_closest(X, tuple(map(float, p))) for X in parts]
+        j = min(range(len(parts)), key=lambda i: near[i][2])
+        u, v, _d = near[j]
+        n = np.array(sc.surface_eval(parts[j], [(u, v)])[1][0])
         tg = tg / np.linalg.norm(tg)
         o = np.cross(tg, n)
-        if float(np.dot(o, mid - p)) > 0:
+        if float(np.dot(o, mids[j] - p)) > 0:
             o = -o
         P.append(p)
         T.append(tg)
         N.append(n)
         O.append(o / np.linalg.norm(o))
-    return np.array(P), np.array(T), np.array(N), np.array(O)
+        U.append(parts[j])
+    return np.array(P), np.array(T), np.array(N), np.array(O), U
 
 
 def _frame(pa, pb, ta, tb):
@@ -119,10 +142,25 @@ def profile_blend(sc, SA, ea, SB, eb, prof, cont_a="G1", cont_b="G1", tol=1e-5, 
     need = {1: 6, 2: 7}[g3] if g3 else {0: 1, 1: 4, 2: 5}[g2]
     profs = [sc.curve_change_degree(q, need)[0] if q[0] < need else q for q in profs]
     ts = np.linspace(0.0, 1.0, stations)
-    PA, TA, NA, OA = _edge_dirs(sc, SA, ea, ts)
-    PB, TB, NB, OB = _edge_dirs(sc, SB, eb, ts)
-    if np.linalg.norm(PA[0] - PB[0]) + np.linalg.norm(PA[-1] - PB[-1]) >             np.linalg.norm(PA[0] - PB[-1]) + np.linalg.norm(PA[-1] - PB[0]):
-        PB, TB, NB, OB = PB[::-1], -TB[::-1], NB[::-1], OB[::-1]
+    joints = []
+    if ea is None or eb is None:                # Chain Select, a side of several surfaces: stations and knots at its joints
+        side_a, side_b = _side(sc, SA, ea), _side(sc, SB, eb)
+        (ca, ja), (cb, jb) = (side_a[0], side_a[2]), (side_b[0], side_b[2])
+        ends = [[np.array(sc.curve_eval(c, float(t), 0)[0]) for t in (c[1][c[0]], c[1][-c[0] - 1])] for c in (ca, cb)]
+        back = np.linalg.norm(ends[0][0] - ends[1][0]) + np.linalg.norm(ends[0][1] - ends[1][1]) > \
+            np.linalg.norm(ends[0][0] - ends[1][1]) + np.linalg.norm(ends[0][1] - ends[1][0])
+        joints = sorted({round(x, 12) for x in ja + [1.0 - x if back else x for x in jb]})
+        ts = np.array(sorted(set(np.round(np.linspace(0.0, 1.0, stations), 12)) | set(joints)))
+        stations = len(ts)
+        PA, TA, NA, OA, UA = _edge_dirs(sc, SA, ea, ts)
+        PB, TB, NB, OB, UB = _edge_dirs(sc, SB, eb, ts, back)
+        if back:
+            TB = -TB
+    else:
+        PA, TA, NA, OA, UA = _edge_dirs(sc, SA, ea, ts)
+        PB, TB, NB, OB, UB = _edge_dirs(sc, SB, eb, ts)
+        if np.linalg.norm(PA[0] - PB[0]) + np.linalg.norm(PA[-1] - PB[-1]) >             np.linalg.norm(PA[0] - PB[-1]) + np.linalg.norm(PA[-1] - PB[0]):
+            PB, TB, NB, OB, UB = PB[::-1], -TB[::-1], NB[::-1], OB[::-1], UB[::-1]
     shapes = []                                 # (station, CVs in the chord frame)
     deg = knots = None
     for p in profs:
@@ -180,14 +218,14 @@ def profile_blend(sc, SA, ea, SB, eb, prof, cont_a="G1", cont_b="G1", tol=1e-5, 
         if cont_b != "G0" and len(cv) > 2:
             cv[-2] = _into_plane(cv[-1], cv[-2], NB[i])
         if cont_a in ("G2", "G3") and len(cv) > 4:
-            cv = _g2_cv(sc, SA, cv, knots, deg, NA[i])
+            cv = _g2_cv(sc, UA[i], cv, knots, deg, NA[i])
             if cont_a == "G3":
-                cv = _g3_cv(sc, SA, cv, knots, deg, NA[i])
+                cv = _g3_cv(sc, UA[i], cv, knots, deg, NA[i])
         if cont_b in ("G2", "G3") and len(cv) > 4:
             rk = [knots[0] + knots[-1] - x for x in reversed(knots)]
-            cv = _g2_cv(sc, SB, cv[::-1], rk, deg, NB[i])
+            cv = _g2_cv(sc, UB[i], cv[::-1], rk, deg, NB[i])
             if cont_b == "G3":
-                cv = _g3_cv(sc, SB, cv, rk, deg, NB[i])
+                cv = _g3_cv(sc, UB[i], cv, rk, deg, NB[i])
             cv = cv[::-1]
         grid.append(cv)
     grid = np.array(grid)                       # stations x CVs
@@ -195,6 +233,8 @@ def profile_blend(sc, SA, ea, SB, eb, prof, cont_a="G1", cont_b="G1", tol=1e-5, 
     pts = [tuple(map(float, p)) for row in grid for p in row]
     best = None
     du, most = (explicit["deg_u"], explicit["max_spans"]) if explicit else (5, 100)
+    if joints:
+        return _fit_with_joints(sc, ts, grid, joints, du, most, deg, knots, tol)
     for su in range(1, min(most, max(1, (stations - 5) // 2)) + 1):
         F = sc.surface_fit_grid(pts, stations, ncv, du, 1, su, ncv - 1)
         C = np.array(F[6]).reshape(F[4], F[5], 3)
@@ -207,6 +247,32 @@ def profile_blend(sc, SA, ea, SB, eb, prof, cont_a="G1", cont_b="G1", tol=1e-5, 
         dev = float(np.max(np.linalg.norm(np.transpose(np.array(cols), (1, 0, 2)) - grid, axis=2)))
         S = (F[0], deg, list(F[2]), list(knots), F[4], ncv, [tuple(map(float, p)) for p in C.reshape(-1, 3)], None)
         best = (S, su, dev)
+        if dev <= tol:
+            break
+    return best
+
+
+def _fit_with_joints(sc, ts, grid, joints, du, most, deg, knots, tol):
+    """The sections (stations ts x CVs) fitted along by degree du with knots of multiplicity du - 1 at the joints of a side of
+    several surfaces (the curvature of the edges may jump there) and n uniform spans in every stretch between them, n the
+    fewest within tol at the stations (at most `most`). (surface, spans, largest CV deviation)."""
+    from .fflange import _basis, _fit_tracks
+    cuts = [0.0, *joints, 1.0]
+    best = None
+    for n in range(1, most + 1):
+        inner = []
+        for a, b in zip(cuts, cuts[1:]):
+            inner += [a + (b - a) * i / n for i in range(1, n)]
+            if b < 1.0:
+                inner += [b] * max(du - 1, 1)
+        if len(ts) < len(inner) + du + 1:
+            break
+        kn, C = _fit_tracks(np.asarray(ts, dtype=np.float64), grid, inner, du)
+        C = np.asarray(C, dtype=np.float64)
+        dev = float(np.max(np.linalg.norm(np.einsum("sk,kcx->scx", _basis(kn, du, ts), C) - grid, axis=2)))
+        ncv = grid.shape[1]
+        S = (du, deg, list(map(float, kn)), list(knots), C.shape[0], ncv, [tuple(map(float, p)) for p in C.reshape(-1, 3)], None)
+        best = (S, n * (len(cuts) - 1), dev)
         if dev <= tol:
             break
     return best
@@ -231,13 +297,16 @@ class SURFCORE_OT_profile_blend(bpy.types.Operator):
     max_spans: IntProperty(name="Max. Spans", default=100, min=1, max=100, description="Most spans along the blend (Alias: 100)")
     tol: FloatProperty(name="Tolerance", default=1e-5, min=1e-9, unit='LENGTH',
                        description="Fit along the edges (Alias: 0.01 mm)")
+    chain_select: BoolProperty(name="Chain Select", default=False,          # (Alias' mo_profile_blend_pick_chain: off)
+                               description="A profile's curves that go on into each other tangentially are one profile: one "
+                                           "pick takes them all (Alias: off)")
 
     @classmethod
     def poll(cls, context):
         return context.mode == 'OBJECT'
 
     def draw(self, context):
-        for p in ("continuity_a", "continuity_b", "explicit_control") + (("u_degree", "max_spans") if self.explicit_control else ()) + ("tol",):
+        for p in ("chain_select", "continuity_a", "continuity_b", "explicit_control") + (("u_degree", "max_spans") if self.explicit_control else ()) + ("tol",):
             self.layout.prop(self, p)
 
     def execute(self, context):
@@ -264,6 +333,16 @@ class SURFCORE_OT_profile_blend(bpy.types.Operator):
             return {'CANCELLED'}
         spec = {"tool": "PROFILEBLEND", "curves": [c.name for c in curves], "surfaces": [a.name, b.name],
                 "edge_a": ea, "edge_b": eb, "ca": self.continuity_a, "cb": self.continuity_b, "tol": self.tol}
+        if self.chain_select:                   # each profile the run of tangent curves through a picked one, joined exactly
+            chains = profile_chains(context, curves)
+            if any(len(ch) > 1 for ch in chains):
+                spec.update(curves=[n for ch in chains for n, _r in ch], chains=chains)
+            runs = [edge_run(context, x, e, {a.name, b.name}) for x, e in ((a, ea), (b, eb))]
+            for key, rn in zip(("run_a", "run_b"), runs):     # a side of several surfaces joined tangentially: the whole run
+                if len(rn) > 1:
+                    spec[key] = rn
+            more = [n for rn in runs if len(rn) > 1 for n, _e, _r in rn if n not in (a.name, b.name)]
+            spec["surfaces"] = [a.name, *dict.fromkeys(more), b.name]
         if self.explicit_control:
             spec["explicit"] = {"deg_u": self.u_degree, "max_spans": self.max_spans}
         try:
@@ -280,14 +359,117 @@ class SURFCORE_OT_profile_blend(bpy.types.Operator):
         return {'FINISHED'}
 
 
-def continuity_note(sc, a, b, S):
-    """'G1 (0 deg), G1 (0 deg)': the blend's continuity to both sides (surface name, edge)."""
+def profile_chains(context, curves):
+    """Chain Select: for each picked profile the visible curves that go on into it end to end and tangent (trimtool.chain_of),
+    as [[name, reversed], ...] in order (surfopts.skin_chains); picked curves of one run give one profile. Not compared with Alias."""
+    from . import sc
+    from .surftools import curve_world
+    from .surfopts import skin_chains
+    from .trimtool import chain_of
+    pool = {c.name: c for c in curves}
+    for c in curves:
+        pool.update((o.name, o) for o in chain_of(context, c))
+    world = {n: curve_world(o) for n, o in pool.items()}
+    return skin_chains(sc, [c.name for c in curves], world)
+
+
+def edge_run(context, ob, edge, skip):
+    """Chain Select of a side: the natural edges of the visible surfaces that go on from `edge` of `ob` end to end and tangent
+    (1 degree), the surfaces tangent there and on the same side of the joint, in order along the run: [[surface name, edge,
+    reversed]], the picked edge not reversed; surfaces in `skip` (the other side) are left out, each surface counts once. A
+    trim edge is not chained. Not compared with Alias."""
+    from . import is_surface, sc
+    from .edges import EDGES, edge_curve
+    from .surftools import surface_world
+    from .trimedge import is_trim
+    if is_trim(edge):
+        return [[ob.name, edge, False]]
+    cos = math.cos(math.radians(1.0))
+
+    def ends(S, e):
+        """[(point, unit direction out of the edge, surface normal, direction into the surface)] at its start and end."""
+        c = edge_curve(S, e)
+        out = []
+        for t, sgn in ((c[1][c[0]], -1.0), (c[1][-c[0] - 1], 1.0)):
+            p, d = (np.array(x, dtype=np.float64) for x in sc.curve_eval(c, float(t), 1)[:2])
+            u, v, _d = sc.surface_closest(S, tuple(map(float, p)))
+            D = sc.surface_derivs(S, u, v, 1)
+            su, sv = np.array(D[1][0], dtype=np.float64), np.array(D[0][1], dtype=np.float64)
+            n = np.cross(su, sv)
+            w = (su if e[0] == "U" else sv) * (1.0 if e[1] == "0" else -1.0)
+            out.append((p, sgn * d / (np.linalg.norm(d) or 1.0), n / (np.linalg.norm(n) or 1.0), w / (np.linalg.norm(w) or 1.0)))
+        return out
+    S0 = surface_world(ob.name)
+    first = ends(S0, edge)
+    gap = 1e-4 * max(float(np.linalg.norm(first[0][0] - first[1][0])), 1e-9)
+    pool = [(o.name, e, ends(W, e)) for o in context.visible_objects
+            if is_surface(o) and not o.get("sc_display") and o.name not in skip and o.name != ob.name
+            for W in [surface_world(o.name)] for e in EDGES]
+    run, used = [[ob.name, edge, False, first]], {ob.name}
+
+    def step(at):
+        p, d, n, w = at
+        for name, e, E in pool:
+            if name in used:
+                continue
+            for k, (q, f, m, x) in enumerate(E):
+                if np.linalg.norm(p - q) <= gap and float(d @ -f) >= cos and abs(float(n @ m)) >= cos and float(w @ x) > 0.0:
+                    used.add(name)
+                    return [name, e, k == 1, E]
+        return None
+    while True:                                         # on from the run's forward end
+        last = run[-1]
+        nxt = step(last[3][0 if last[2] else 1])
+        if nxt is None:
+            break
+        run.append(nxt)
+    while True:                                         # and back from its start
+        head = run[0]
+        prv = step(head[3][1 if head[2] else 0])
+        if prv is None:
+            break
+        prv[2] = not prv[2]
+        run.insert(0, prv)
+    return [x[:3] for x in run]
+
+
+def run_note(sc, parts, S, side):
+    """'G1 (0.01 deg)' of the blend's edge `side` (V0, V1) on a run of surfaces [SurfT]: the largest gap and angle to the
+    surface under it, by the scene's tolerances."""
+    scn = bpy.context.scene
+    du, dv, ku, kv = S[0], S[1], S[2], S[3]
+    v = kv[dv] if side == "V0" else kv[-dv - 1]
+    P, N = sc.surface_eval(S, [(float(u), v) for u in np.linspace(ku[du], ku[-du - 1], 101)])
+    gap = ang = 0.0
+    for p, n in zip(P, N):
+        near = min(((sc.surface_closest(X, tuple(p)), X) for X in parts), key=lambda x: x[0][2])
+        m = np.array(sc.surface_eval(near[1], [near[0][:2]])[1][0])
+        gap = max(gap, near[0][2])
+        ang = max(ang, math.degrees(math.asin(min(1.0, float(np.linalg.norm(np.cross(n, m)))))))
+    lv = "G1" if gap <= scn.surfcore_tol_position and ang <= scn.surfcore_tol_angle else "G0" if gap <= scn.surfcore_tol_position else "-"
+    return f"{lv} ({ang:.3g} deg)"
+
+
+def joined_profiles(sc, spec, curves):
+    """The profile curves of a PROFILEBLEND history (world CurveT in spec["curves"]' order): each chain joined into one."""
+    if not spec.get("chains"):
+        return list(curves)
+    from .curveedit import _reverse_curve
+    from .surfopts import join_exact
+    cmap = dict(zip(spec["curves"], curves))
+    return [join_exact(sc, [_reverse_curve(cmap[n]) if r else cmap[n] for n, r in ch]) for ch in spec["chains"]]
+
+
+def continuity_note(sc, a, b, S, only=None):
+    """'G1 (0 deg), G1 (0 deg)': the blend's continuity to both sides (surface name, edge); only: that side (V0 / V1)."""
     from .surftools import surface_world
     from .trimedge import is_trim, level
     out = []
     scn = bpy.context.scene                     # the scene's tolerances (the core's default gap is a number of units)
     tol = (scn.surfcore_tol_position, scn.surfcore_tol_angle, scn.surfcore_tol_curv / 100.0)
     for (name, e), side in ((a, "V0"), (b, "V1")):
+        if only and side != only:
+            continue
         try:
             lv = level(name, e, S, side) if is_trim(e) else sc.surface_continuity(surface_world(name), e, S, side, 50, *tol)
             out.append(f"{lv[0]} ({lv[2]:.3g} deg)")

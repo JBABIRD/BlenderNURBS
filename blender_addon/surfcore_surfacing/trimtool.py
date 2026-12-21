@@ -343,12 +343,15 @@ def update_trim_history(name):
     from .curveedit import world
     from .importing import TRIM_KEY
     from .surfedit import cos_uv, domain, intersection_lines, natural_loop, sworld, trim_followers
+    from .history import held
     for ob in [o for o in bpy.data.objects if HISTORY_KEY in o]:
         try:
             h = json.loads(ob[HISTORY_KEY])
         except ValueError:
             continue
         if name not in [p[0] for p in h["proj"]] and name not in h["isect"] and name not in h["cos"]:
+            continue
+        if held(ob):                                    # (Suspend Selected)
             continue
         S = sworld(ob)
         curves = []

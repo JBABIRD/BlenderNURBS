@@ -11,6 +11,8 @@ its stored defaults, alias_ref/ui; no result compared with Alias).
 - Apply: the active group to the picked objects. Clear: the sections away from the picked objects (none picked, or All Objects: from all);
   the groups stay. Delete: the group itself.
 - Per group: shown or not, curvature combs with their Curvature Scale and Curvature Samples.
+- Chain Select (Radial, Picked Reference; Alias' mo_radXSec_chain, mo_xsection_pick_chain, off): a picked curve brings the curves going on
+  into it tangentially (Radial: one path over the run; Picked Reference: each plane of the run once). Not compared with Alias.
 - Promote: the sections as curves of degree 1 within Tolerance of the objects (Alias' section data; Fit Curve makes smooth curves of
   them). Sort Sections: into the layers X_sections ... (as the tool Sort Sections); Merge Sections: pieces that touch in the same plane
   (Position tolerance) become one curve.
@@ -28,7 +30,7 @@ from mathutils import Euler, Matrix, Vector
 
 from . import dynsection
 
-STATE = {"handle": None, "cuts": {}, "boxes": {}, "drawn": {}}        # kept results: per object (session uid)
+STATE = {"handle": None, "cuts": {}, "boxes": {}, "drawn": {}, "chains": {}}        # kept results: per object (session uid)
 MOST = 2000                             # planes of a group at most (a step far too small for the model must not stop Blender)
 KINDS = [("INCREMENT", "Axis Increment", "Across X, Y and Z every Step"),
          ("DISCRETE", "Axis Discrete", "Across one axis at the places of a list"),
@@ -144,6 +146,24 @@ def radial_planes(curves, number):
     return out
 
 
+def chained(group, obs):
+    """Chain Select (Alias' mo_radXSec_chain / mo_xsection_pick_chain, not compared with Alias): the picked curves with every visible
+    curve going on into them tangentially (curveedit.chain_runs, 1 degree), in run order; kept until something changes."""
+    from .curveedit import chain_runs
+    from .curves import is_sc_curve
+    if not group.chain:
+        return obs
+    key = tuple(o.name for o in obs)
+    hit = STATE["chains"].get(group.as_pointer())
+    if hit is None or hit[0] != key:
+        curves = [o for o in obs if is_sc_curve(o)]
+        out = [o for o in obs if not is_sc_curve(o)]
+        out += [x for run, _closed in chain_runs(bpy.context, curves) for x, _r in run] if curves else []
+        hit = STATE["chains"][group.as_pointer()] = (key, [o.name for o in out])
+    scene = bpy.context.scene
+    return [o for n in hit[1] for o in [scene.objects.get(n)] if o is not None]
+
+
 def planes(group, obs=None):
     """[(origin, rotation)] of the group's section planes, the normal the rotation's third column."""
     obs = objects_of(group) if obs is None else obs
@@ -162,14 +182,22 @@ def planes(group, obs=None):
         R = _axis_frame("XYZ".index(group.axis))
         out = [(R.col[2] * v.at, R) for v in group.values]
     elif group.kind == "REFERENCE":
-        for o in _alive(group.refs):
+        seen = set()
+        for o in chained(group, _alive(group.refs)):
             if o.get("sc_construction") == "PLANE":
                 M = o.matrix_world.normalized()
                 out.append((M.translation.copy(), M.to_3x3()))
             else:
                 pl = curve_plane(o)
-                if pl is not None:
-                    out.append((Vector(pl[0]), _frame_of(pl[1])))
+                if pl is None:
+                    continue
+                n = Vector(pl[1]).normalized()
+                n = -n if max(n, key=abs) < 0 else n
+                k = tuple(round(float(x), 6) for x in (*n, n.dot(Vector(pl[0]))))
+                if group.chain and k in seen:              # (a chain in one plane: that plane once)
+                    continue
+                seen.add(k)
+                out.append((Vector(pl[0]), _frame_of(pl[1])))
     elif group.kind == "PLANAR":
         ref = _alive(group.refs)
         if ref:
@@ -181,7 +209,7 @@ def planes(group, obs=None):
         out = [(o + R.col[2] * (group.step * k), R) for k in ks]
     elif group.kind == "RADIAL":
         from .curveedit import world
-        curves = [world(o) for o in _alive(group.refs)]
+        curves = [world(o) for o in chained(group, _alive(group.refs))]
         out = radial_planes(curves, group.radial) if curves else []
     return out[:3 * MOST]
 
@@ -211,6 +239,7 @@ def sections(group, obs=None, pl=None):
 
 def invalidate(names=None):
     """Objects changed or moved (None: everything anew)."""
+    STATE["chains"].clear()
     if names is None:
         for k in ("cuts", "boxes", "drawn"):
             STATE[k].clear()
@@ -682,6 +711,7 @@ def draw_control(layout, context):
         else:
             if g.kind == "RADIAL":
                 col.prop(g, "radial")
+            col.prop(g, "chain")
             col.label(text=f"{'Driving curves' if g.kind == 'RADIAL' else 'Number of References'}: {n}")
         col.operator("surfcore.xsec_refs", text="Use Picked Plane" if g.kind == "PLANAR" else "Set References")
     if g.curvature:
@@ -741,6 +771,8 @@ class SurfcoreXsecGroup(bpy.types.PropertyGroup):
     tz: _axis_prop("sc_tz", 0.0, "Translate Z", "A point of the plane")
     rotate: FloatVectorProperty(name="Rotate", size=3, subtype='EULER', unit='ROTATION', update=_changed,
                                 description="0 0 0 is a horizontal plane; X first, then Y, then Z")
+    chain: BoolProperty(name="Chain Select", default=False, update=_changed,
+                        description="Alias: off. A driving or reference curve brings the curves going on into it tangentially")
     radial: IntProperty(name="Number of Planes", default=10, min=1, soft_max=100, max=MOST, update=_changed,
                         description="Alias: 10. Evenly spaced by length over the driving curves")
     curv_scale: FloatProperty(name="Curvature Scale", default=1.0, min=0.0, soft_max=100.0, update=_changed, description="Length of the combs")

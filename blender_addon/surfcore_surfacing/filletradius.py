@@ -70,11 +70,15 @@ def is_variable_fillet(ob):
         spec = json.loads(ob[BUILD_KEY])
     except ValueError:
         return False
+    if spec.get("tool") == "FILLETSET":            # several surfaces on a side: the points along the whole chain
+        return bool(spec.get("radii"))
     return spec.get("tool") == "FILLET" and bool(spec.get("end_radius"))
 
 
 def spec_points(spec):
     """The radius points [(s, r)] of a variable fillet spec, sorted."""
+    if spec.get("radii"):
+        return sorted((float(s), float(r)) for s, r in spec["radii"])
     pts = [(0.0, float(spec["radius"]))] + [(float(s), float(r)) for s, r in spec.get("mids", [])]
     return sorted(pts + [(1.0, float(spec["end_radius"]))])
 
@@ -84,6 +88,8 @@ def stations_for(spec, pts):
     (the theoretical intersection: where the tangent lines at the two contacts meet in the section)."""
     from . import sc
     from .surftools import surface_world
+    if spec.get("tool") == "FILLETSET":
+        return _set_stations(sc, spec, pts)
     A, B = surface_world(spec["surfaces"][0]), surface_world(spec["surfaces"][1])
     mids = [tuple(p) for p in pts[1:-1]]
     # what the points are: the ball's radius, the sections' Center Radius or the widths of Arc (Chord) / Build Theoretical
@@ -103,6 +109,74 @@ def stations_for(spec, pts):
     # the ball's radius / the point's value: the arc drawn for a value is the ball's scaled by it (1 for the ball's radius)
     K = R / np.maximum([radius_law(pts, x) for x in s], 1e-300) if kind != "BALL" else np.ones_like(R)
     return {"s": s, "c": C, "fa": FA, "fb": FB, "r": R, "guide": G, "k": K}
+
+
+def _set_stations(sc, spec, pts):
+    """stations_for a piece of a set fillet (several surfaces on a side): the stations of its chain, position 0 .. 1 along
+    the whole chain."""
+    from .filletflow import for_core
+    from .surftools import _fillet_sets_cached, set_input_loops, surface_world
+    surfs = [surface_world(n) for n in spec["surfaces"]]
+    na = len(spec["set_a"])
+    chain = _fillet_sets_cached(sc, {**spec, "radii": [list(p) for p in pts]}, surfs)[spec["piece"]][1]
+    loops = [[[tuple(q[:2]) for q in lp] for lp in lps] for lps in set_input_loops(spec)]
+    st = sc.surface_fillet_sets_stations(surfs[:na], surfs[na:], spec["sides_a"], spec["sides_b"], spec["section"],
+                                         [tuple(p) for p in pts], spec["form"], spec["degree_along"], spec["degree_across"],
+                                         spec["spans_along"], spec["max_spans"], 0.0, spec["surface_type"], loops[:na],
+                                         loops[na:], for_core(spec), **({"kind": spec["kind"]} if spec.get("kind") else {}))
+    st = sorted((x for x in st if x[0] == chain), key=lambda x: x[1])
+    if len(st) < 2:
+        raise ValueError("no stations along the fillet")
+    s = np.array([x[1] for x in st])
+    C, FA, FB = (np.array([x[k] for x in st]) for k in (2, 3, 4))
+    R = np.array([x[5] for x in st])
+    na_, nb_ = (C - FA) / R[:, None], (C - FB) / R[:, None]
+    cos = np.einsum("ij,ij->i", na_, nb_)
+    G = np.where((1.0 + cos)[:, None] > 1e-3, C - R[:, None] * (na_ + nb_) / np.maximum(1.0 + cos, 1e-3)[:, None],
+                 0.5 * (FA + FB))
+    # (the points are the sections' Center Radius or Arc (Chord)'s widths: the arc drawn for a value is the ball's scaled by it)
+    K = R / np.maximum([radius_law(pts, x) for x in s], 1e-300) if spec.get("kind") else np.ones_like(R)
+    return {"s": s, "c": C, "fa": FA, "fb": FB, "r": R, "guide": G, "k": K}
+
+
+def set_pieces(spec):
+    """The objects of the set fillet a piece with this spec belongs to (same sets, same options but the piece)."""
+    from .surftools import BUILD_KEY
+    skip = {"piece", "retrim", "retrim_sides", "retrim_at", "open_cut"}
+    base = {k: v for k, v in spec.items() if k not in skip}
+    out = []
+    for ob in bpy.data.objects:
+        if BUILD_KEY not in ob:
+            continue
+        try:
+            sp = json.loads(ob[BUILD_KEY])
+        except ValueError:
+            continue
+        if sp.get("tool") == "FILLETSET" and {k: v for k, v in sp.items() if k not in skip} == base:
+            out.append(ob)
+    return out
+
+
+def _pieces_for(spec, obs):
+    """The surfaces of a set fillet for its new radius points: as many as the new law gives (Surface Type Bezier: one per span,
+    and the spans change with the radii). Surplus surfaces are deleted, missing ones made like the first (the caller
+    builds them)."""
+    from . import sc
+    from .surftools import BUILD_KEY, _fillet_sets_cached, make_or_update, surface_world
+    n = len(_fillet_sets_cached(sc, spec, [surface_world(x) for x in spec["surfaces"]]))
+    obs = sorted(obs, key=lambda o: json.loads(o[BUILD_KEY]).get("piece", 0))
+    if n == len(obs) or not obs:
+        return obs
+    for o in obs[n:]:
+        for ch in list(o.children):
+            bpy.data.objects.remove(ch)
+        bpy.data.objects.remove(o)
+    keep = obs[:n]
+    first = keep[0]
+    sp = json.loads(first[BUILD_KEY])
+    for k in range(len(keep), n):
+        keep.append(make_or_update(None, {**sp, "radii": spec["radii"], "piece": k}, first.name, first.users_collection))
+    return keep
 
 
 def _at(st, s, key):
@@ -300,7 +374,8 @@ def _write_operator_options(context, spec, pts):
         names = json.loads(p.set_a or "[]") + json.loads(p.set_b or "[]")
     except ValueError:
         return
-    if not p.variable or names[:2] != list(spec["surfaces"][:2]):
+    many = spec.get("tool") == "FILLETSET"
+    if not p.variable or (names != list(spec["surfaces"]) if many else names[:2] != list(spec["surfaces"][:2])):
         return
     per_mm = _per_mm(context)
     p.radius = pts[0][1]
@@ -319,12 +394,28 @@ def apply_points(context, pts):
         return False
     spec = json.loads(ob[BUILD_KEY])
     old = spec_points(spec)
-    spec["radius"], spec["end_radius"] = pts[0][1], pts[-1][1]
-    spec["mids"] = [[s, r] for s, r in pts[1:-1]]
+    many = spec.get("tool") == "FILLETSET"
+    if many:                                  # every surface of the set fillet takes the points
+        obs = set_pieces(spec) or [ob]
+        spec["radii"] = [[s, r] for s, r in pts]
+    else:
+        obs = [ob]
+        spec["radius"], spec["end_radius"] = pts[0][1], pts[-1][1]
+        spec["mids"] = [[s, r] for s, r in pts[1:-1]]
     try:
         st = stations_for(spec, pts)
-        make_or_update(ob, spec, ob.name, ob.users_collection)
-        update_builds_using([], build=[ob.name])          # later fillets on the same surfaces cut them again
+        if many:
+            obs = _pieces_for(spec, obs)
+            if _state["fillet"] not in bpy.data.objects and obs:       # (its surface was one too many now)
+                _state["fillet"] = obs[0].name
+        for o in obs:
+            sp = json.loads(o[BUILD_KEY])
+            if many:
+                sp["radii"] = spec["radii"]
+            else:
+                sp = spec
+            make_or_update(o, sp, o.name, o.users_collection)
+        update_builds_using([], build=[o.name for o in obs])          # later fillets on the same surfaces cut them again
     except ValueError as e:
         _state["note"] = f"not changed: {e}"
         _state["points"] = old
