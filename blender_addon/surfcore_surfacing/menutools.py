@@ -29,8 +29,9 @@ every rebuild of tool histories, Align, blend surfaces and curves, corner fills,
 history; Resume Selected builds again what changed meanwhile), Replace Selected Inputs ("replace one or more inputs to a
 tool node": the history then names another object of the same kind and is built again) and Revert History ("undo and
 remove history from selected tool nodes and revert any edits applied to the input geometry by the tool node": the
-trims a tool made on its inputs are put back as they were before it, then the history is deleted). Built from the help's
-words, not compared with Alias.
+trims a tool made on its inputs are put back as they were before it, then the history is deleted). The node graph, the
+Settings menu, Suspend / Resume Global and the presets are in histviz.py. Built from the help's words, not compared with
+Alias.
 
 Not compared with Alias: which keys count as history here (every link that makes an object follow others: tool history,
 Align, live blends and corner fills, trim history, Symmetric Modeling, Soft Proportional Modification), the layout of the
@@ -477,6 +478,15 @@ class SURFCORE_OT_edit_comment(bpy.types.Operator):
         return {'FINISHED'}
 
 
+def _spans(knots, deg, n):
+    """The spans between distinct knots inside the range (a double knot makes no span of its own, as Check Model counts them);
+    n - deg where the knots are not there."""
+    if not knots or len(knots) != n + deg + 1:
+        return n - deg
+    lo, hi = knots[deg], knots[-deg - 1]
+    return max(1, len({float(x) for x in knots if lo <= x <= hi}) - 1)
+
+
 def _closed(pts, tol=1e-9):
     return len(pts) > 2 and sum((a - b) ** 2 for a, b in zip(pts[0], pts[-1])) <= tol * tol
 
@@ -491,7 +501,7 @@ def geometry_info(ob):
         nu, nv, du, dv = d["nu"], d["nv"], d["du"], d["dv"]
         pts = [tuple(p) for p in cage_points(ob)]
         out.append(("Degree", f"{du} x {dv}"))
-        out.append(("Spans", f"{nu - du} x {nv - dv}"))
+        out.append(("Spans", f"{_spans(d.get('ku'), du, nu)} x {_spans(d.get('kv'), dv, nv)}"))
         out.append(("CVs", f"{nu} x {nv}  ({nu * nv})"))
         if len(pts) == nu * nv:
             cu = all(_closed([pts[i * nv + j] for i in range(nu)], 1e-7) for j in range(nv))
@@ -504,7 +514,7 @@ def geometry_info(ob):
         d = curve_def(ob)
         pts = [tuple(p) for p in cage_points(ob)]
         out.append(("Degree", str(d["degree"])))
-        out.append(("Spans", str(len(pts) - d["degree"])))
+        out.append(("Spans", str(_spans(d.get("knots"), d["degree"], len(pts)))))
         out.append(("CVs", str(len(pts))))
         out.append(("Form", "closed" if _closed(pts, 1e-7) else "open"))
         if "sc_cos" in ob:
@@ -579,13 +589,23 @@ class SURFCORE_OT_history_viz_pick(bpy.types.Operator):
 
     what: EnumProperty(items=[("INPUTS", "Pick Inputs", "Pick the objects the picked objects were built from"),
                               ("OUTPUTS", "Pick Outputs", "Pick the objects built from the picked objects"),
-                              ("ONE", "Pick", "Pick this object")], default="INPUTS")
+                              ("ONE", "Pick", "Pick this object"),
+                              ("CONNECTED", "Pick Connected", "Pick this object and the nodes connected to it")],
+                       default="INPUTS")
     name: StringProperty(default="", options={'SKIP_SAVE'})
+
+    def invoke(self, context, event):
+        if self.what == "ONE" and event.shift:          # Alias: Shift-click selects a node and all connected nodes
+            self.what = "CONNECTED"
+        return self.execute(context)
 
     def execute(self, context):
         from . import remember_selection
         if self.what == "ONE":
             names = [self.name]
+        elif self.what == "CONNECTED":
+            ins, outs = dependency_map()
+            names = [self.name] + ins.get(self.name, []) + outs.get(self.name, [])
         else:
             ins, outs = dependency_map()
             table = ins if self.what == "INPUTS" else outs
@@ -874,67 +894,37 @@ class SURFCORE_OT_history_revert(bpy.types.Operator):
         return {'FINISHED'}
 
 
-def _tree(col, name, table, depth, seen, icon, replace=False):
-    if depth > 6 or name in seen:
-        return
-    seen.add(name)
-    for n in table.get(name, []):
-        r = col.row(align=True)
-        for _ in range(depth):
-            r.label(text="", icon='BLANK1')
-        op = r.operator("surfcore.history_viz_pick", text=n, icon=icon, emboss=False)
-        op.what, op.name = "ONE", n
-        if replace and depth == 0:
-            op = r.operator("surfcore.history_replace", text="Replace")
-            op.target, op.old = name, n
-        _tree(col, n, table, depth + 1, seen, icon)
-
-
 class SURFCORE_OT_history_visualizer(bpy.types.Operator):
-    """History Visualizer (Alias: Windows): what the picked objects were built from (inputs) and what was built from
-    them (outputs); pick inputs or outputs, Query Edit, delete the history"""
+    """History Visualizer (Alias: Windows): the construction history of the objects as a node graph of input geometry,
+    tool nodes and outputs, left to right; a node picks its object, a tool node's button opens Query Edit"""
     bl_idname = "surfcore.history_visualizer"
     bl_label = "History Visualizer"
     bl_options = {'REGISTER'}
 
     def invoke(self, context, event):
-        return context.window_manager.invoke_popup(self, width=420)
+        from .histviz import width_for
+        return context.window_manager.invoke_popup(self, width=width_for(context))
 
     def execute(self, context):
         return {'FINISHED'}
 
     def draw(self, context):
+        from .histviz import draw_graph, settings
+        from .history import suspended
+        s = settings(context)
         lay = self.layout
-        lay.label(text="History Visualizer", icon='NODETREE')
-        ins, outs = dependency_map()
-        obs = _picked(context)
-        row = lay.row(align=True)
-        row.operator("surfcore.history_viz_pick", text="Pick Inputs").what = "INPUTS"
-        row.operator("surfcore.history_viz_pick", text="Pick Outputs").what = "OUTPUTS"
-        row = lay.row(align=True)
-        row.operator("surfcore.query_edit")
-        row.operator("surfcore.delete_construction_history", text="Delete Selected History")
-        row = lay.row(align=True)
-        row.operator("surfcore.history_suspend", text="Suspend Selected").action = "SUSPEND"
-        row.operator("surfcore.history_suspend", text="Resume Selected").action = "RESUME"
-        row = lay.row(align=True)
-        row.operator("surfcore.history_replace", text="Replace Selected Inputs")
-        row.operator("surfcore.history_revert", text="Revert History")
-        if not obs:
-            lay.label(text=f"Nothing picked: {len(ins)} object(s) in the file have construction history")
-            for n in sorted(ins)[:20]:
-                op = lay.operator("surfcore.history_viz_pick", text=n, icon='MOD_BUILD', emboss=False)
-                op.what, op.name = "ONE", n
-            return
-        for ob in obs[:8]:
-            box = lay.box()
-            box.label(text=ob.name + (" (suspended)" if "sc_suspended" in ob else ""), icon='OBJECT_DATA')
-            col = box.column(align=True)
-            col.label(text="Inputs" if ob.name in ins else "Inputs: none")
-            _tree(col, ob.name, ins, 0, set(), 'BACK', replace=True)
-            col = box.column(align=True)
-            col.label(text="Outputs" if ob.name in outs else "Outputs: none")
-            _tree(col, ob.name, outs, 0, set(), 'FORWARD')
+        lay.label(text="History Visualizer" + ("   (Suspend Global)" if suspended(context.scene) else ""), icon='NODETREE')
+        row = lay.row(align=True)                       # Alias' icon bar
+        row.operator("surfcore.history_suspend", text="", icon='PAUSE').action = "SUSPEND"
+        row.operator("surfcore.delete_construction_history", text="", icon='X')
+        row.separator()
+        row.prop(s, "show", expand=True)
+        row.separator()
+        row.prop(s, "filter", text="", icon='FILTER')
+        row.separator()
+        row.menu("SURFCORE_MT_histviz_settings", text="Settings")
+        row.menu("SURFCORE_MT_histviz_more", text="More")
+        draw_graph(lay, context)
 
 
 # --------------------------------------------------------------------------- Delete > Clean Up
@@ -1110,7 +1100,9 @@ CLASSES = (SURFCORE_OT_duplicate_object, SURFCORE_OT_delete_construction_history
 
 
 def register():
+    from . import histviz
     from .prompts import prepare
+    histviz.register()
     for c in CLASSES:
         bpy.utils.register_class(prepare(c) if c is SURFCORE_OT_duplicate_object else c)
     bpy.types.VIEW3D_MT_editor_menus.append(_header_menu)
@@ -1120,3 +1112,5 @@ def unregister():
     bpy.types.VIEW3D_MT_editor_menus.remove(_header_menu)
     for c in reversed(CLASSES):
         bpy.utils.unregister_class(c)
+    from . import histviz
+    histviz.unregister()

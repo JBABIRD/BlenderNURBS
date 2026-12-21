@@ -263,6 +263,9 @@ def _tangent(S, n, p, hint):
     return t if t @ hint >= 0 else -t
 
 
+SPLITS = 60                             # section_curve: splits between two section points at most
+
+
 def section_curve(S, o, n, pts, tol):
     """A degree-3 curve through the section points `pts` (exact, in order): cubic pieces with the section's tangents
     (tangent continuous, knots of multiplicity 3 at the chord lengths), split until each piece's middle lies within
@@ -286,12 +289,16 @@ def section_curve(S, o, n, pts, tol):
     if closed:
         T[-1] = T[0]
     pieces = []                                       # (p0, c1, c2, p1, chord)
+    # splits of one step between section points at most: where the plane meets a saddle (the section crosses itself, its
+    # tangent there is no direction) the middles jump between the branches and every half was split again (Blender hung)
+    budget = [0]
 
     def piece(a, ta, b, tb, depth):
         L = float(np.linalg.norm(b - a))
         c1, c2 = a + ta * (L / 3.0), b - tb * (L / 3.0)
         mid = 0.125 * (a + 3 * c1 + 3 * c2 + b)
-        if depth < 14 and L > 0:
+        if depth < 14 and L > 0 and budget[0] < SPLITS:
+            budget[0] += 1
             q, _uv = _onto_section(S, o, n, mid)
             if np.linalg.norm(q - mid) > tol:
                 tq = _tangent(S, n, q, b - a)
@@ -301,6 +308,7 @@ def section_curve(S, o, n, pts, tol):
         pieces.append((a, c1, c2, b, L))
 
     for i in range(len(P) - 1):
+        budget[0] = 0
         piece(P[i], T[i], P[i + 1], T[i + 1], 0)
     cvs = [pieces[0][0]]
     knots = [0.0] * 4

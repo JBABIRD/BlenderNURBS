@@ -37,9 +37,14 @@ positional continuity there (0, the default: none, as before). Meshes as flexibl
 the warp; the rig keeps their coordinates for Revert / Remove). The right-click menus as plain menus (the Add tools' choices),
 in the control box and Blender's object context menu.
 
-Not built: Fitting Objective / Effort (the help: "optimizes fitting for hull shape / for accuracy", "the larger the number,
-the tighter the gap": no rule or values), Stress, the sample and clamp drawing, Show Pick Mask (the help does not say what
-it masks), clampers in the region of interest.
+NURBS Control (notes/q2_transformer_fitting.md; Alias' defaults from DefaultPrefs.json, the rule plain geometry, NOT compared with
+Alias): Fitting Objective Hull Shape (Explicit) = the refit above (Boundary on: edges fitted by themselves; off: one least squares
+fit) / Accurate (Adaptive) = Minimum Degree 5, spans halved where the fit is farther from the warp than Fitting Effort's tolerance;
+settings of each rig (rigs saved before: Hull Shape with Boundary, as built).
+
+Draw Modifier Sampling / Draw Clamp Visualization: dots at the samples (sampling_points) and at the targets' CVs (red clamped,
+green free, as the help's dots), as last written. Not built: Stress, Show Pick Mask (the help does not say what it masks), clampers in the region of
+interest.
 """
 import json
 import sys
@@ -62,7 +67,9 @@ CONTINUITY = [("POSITION", "Position", "The constrained parts stay where they ar
 CURVE_SAMPLES = 4             # samples per span of a curve at Sampling Density 1 (Alias' default is not known)
 SURFACE_SAMPLES = 3           # per span and direction of a surface
 MIN_CURVE, MIN_SURFACE = 32, 8   # at least so many intervals along a curve, along each direction of a surface
-MAX_SAMPLES = 400             # Maximum Number of Samples' default: per modifier or constraint, the rest dropped evenly
+MAX_SAMPLES = 400             # Maximum Number of Samples of rigs saved before v0.449.0: per modifier or constraint, the rest dropped evenly
+NEW_MAX_SAMPLES = 1000        # new rigs: Alias' default (DefaultPrefs.json TransformerRig_*)
+NEW_AUTO_UPDATE = False       # new rigs: Alias' default (TransformerRig_AutoRecalc 0)
 
 
 def is_rig(ob):
@@ -118,8 +125,32 @@ def setting(name, default, scene=None):
         return default
 
 
-def auto_update(scene=None):
-    return bool(setting("auto_update", True, scene))
+def _before(name, default, scene=None):
+    """A rig saved before v0.449.0 (no key of its own): the scene's stored control box value, else the old default."""
+    try:
+        v = (scene or bpy.context.scene).get("surfcore_transformer_" + name)
+    except (AttributeError, TypeError):
+        v = None
+    return default if v is None else v
+
+
+def rig_auto_update(d, scene=None):
+    """Auto Update of a rig (new rigs: off, as Alias; rigs saved before v0.449.0: the scene's setting, on by default)."""
+    v = d.get("auto_update")
+    return bool(_before("auto_update", True, scene) if v is None else v)
+
+
+def rig_max_samples(d, scene=None):
+    """Maximum Number of Samples of a rig (new rigs: 1000, as Alias; rigs saved before v0.449.0: the scene's setting, 400 by default)."""
+    v = d.get("max_samples")
+    return int(_before("max_samples", MAX_SAMPLES, scene) if v is None else v)
+
+
+def auto_update(scene=None, rig=None):
+    """Auto Update of `rig` (None: the current rig; with no rig: what a new rig gets)."""
+    if rig is None:
+        rig = _current_rig()
+    return NEW_AUTO_UPDATE if rig is None else rig_auto_update(data(rig), scene)
 
 
 def _thin(P, most=MAX_SAMPLES):
@@ -213,6 +244,8 @@ def _put(o, kind, T, P=None, keep=None):
         T = _as(kind, T)
         if P is not None and keep is not None and keep.any():
             P = np.where(keep[:, None], np.array(T[6] if kind == "S" else T[2], dtype=float), P)
+        if P is not None and keep is not None and len(keep) == len(P):
+            _clamp_view[o.name] = (np.array(P, dtype=float), np.array(keep, bool))
         _write_tuple(o, kind, T, P)
         return
     from .meshcore import to_local
@@ -221,6 +254,8 @@ def _put(o, kind, T, P=None, keep=None):
         move = np.ones(len(L), bool) if keep is None else ~keep
         if len(P) == len(L) and move.any():
             L[move] = to_local(o, np.asarray(P, float)[move])
+        if keep is not None and len(keep) == len(P):
+            _clamp_view[o.name] = (np.asarray(P, float), np.array(keep, bool))
     if len(o.data.vertices) == len(L):
         o.data.vertices.foreach_set("co", L.astype(np.float32).ravel())
         o.data.update()
@@ -358,7 +393,7 @@ def _graph(kind, T, ob=None, steps=4):
 def outside(d, kind, T, ob=None, density=None, most=None):
     """Region of Interest: a mask of the target's CVs (a mesh's vertices) outside the region, which keep their place."""
     density = float(setting("sampling_density", 1.0)) if density is None else density
-    most = int(setting("max_samples", MAX_SAMPLES)) if most is None else most
+    most = rig_max_samples(d) if most is None else most
     walls = _wall_segments(d, density, most)
     nodes, E, paths = _graph(kind, T, ob)
     if not len(walls[0]):
@@ -441,7 +476,7 @@ def rig_field(d, density=None, most=None, scale=None):
     """The rig's displacement field now: (field, number of samples), or (None, 0) without modifiers. density, most, scale:
     Sampling Density, Maximum Number of Samples and Scale Tangent (None: the scene's settings)."""
     density = float(setting("sampling_density", 1.0)) if density is None else density
-    most = int(setting("max_samples", MAX_SAMPLES)) if most is None else most
+    most = rig_max_samples(d) if most is None else most
     vals_c, vals_d, slopes, every = [], [], [], []
     for name, (kind, T, cont) in d["constraints"].items():
         P = _thin(samples(kind, T, density=density)[0], most)
@@ -503,6 +538,41 @@ def rig_field(d, density=None, most=None, scale=None):
     return solve_warp(C, D, G, eps=1e-7 * size, J=J), len(C) + len(G)
 
 
+def sampling_points(d, density=None, most=None):
+    """Draw Modifier Sampling (Alias: "visualize the sampling of the modifiers and constraints"): the samples rig_field uses, the
+    modifiers' where they are now, constraints', clampers' and the eight box corners."""
+    density = float(setting("sampling_density", 1.0)) if density is None else density
+    most = rig_max_samples(d) if most is None else most
+    out = {"modifier": [], "constraint": [], "clamper": [], "box": []}
+    for kind, T, _cont in d["constraints"].values():
+        out["constraint"].append(_thin(samples(kind, T, density=density)[0], most))
+    for P in d["clampers"].values():
+        out["clamper"].append(np.array(P, dtype=float).reshape(-1, 3))
+    every = []
+    pairs = [(name, name, kind, T) for name, (kind, T) in d["free"].items()]
+    for a, b in d["predefined"]:
+        oa = bpy.data.objects.get(a)
+        if oa is not None:
+            pairs.append((a, b) + tuple(_tuple(oa)))
+    for a, b, kind, T in pairs:
+        ob = bpy.data.objects.get(b)
+        if ob is None:
+            continue
+        P0, fr = samples(kind, T, density=density)
+        k2, T2 = _tuple(ob)
+        P1 = samples(k2, T2, fr)[0] if k2 == kind else P0
+        idx = np.linspace(0, len(P0) - 1, min(len(P0), most)).round().astype(int)
+        out["modifier"].append(P1[idx])
+        every.append(P0)
+    if every:
+        for n, v in list(d["flexible"].items()) + list(d["rigid"].items()):
+            every.append(_world_of(n, v[0], v[1]))
+        for P in out["constraint"] + out["clamper"]:
+            every.append(P)
+        out["box"].append(box_corners(np.vstack(every)))
+    return {key: (np.vstack(v) if v else np.zeros((0, 3))) for key, v in out.items()}
+
+
 def rigid_motion(P, Q, mode):
     """P moved as a whole to follow Q (its points moved by the warp)."""
     t = (Q - P).mean(axis=0)
@@ -520,6 +590,152 @@ def rigid_motion(P, Q, mode):
 
 _stats = {}                   # rig name: (Number of Samples, Status)
 _waiting = set()              # Auto Update off: rigs changed since the last Go
+_clamp_view = {}              # Draw Clamp Visualization: target name: (world points, clamped mask) as last written
+_sample_view = {}             # Draw Modifier Sampling: rig name: {"modifier", "constraint", "clamper", "box"} world points
+
+
+# --------------------------------------------------------------------------- NURBS Control: Fitting Objective, Fitting Effort
+
+# Alias' NURBS Control (help: Hull Shape (Explicit) "optimizes fitting for hull shape ... explicit control of minimum degree and
+# spans. If the boundary field is checked, the fitting is optimized for patch boundaries"; Accurate (Adaptive) "optimizes fitting
+# for accuracy ... determines the minimum number of spans necessary for an accurate representation of the modified shape";
+# Fitting Effort Low / Medium / High / Custom: "the larger the number, the tighter the gap ... inserts more spans"). Defaults from
+# Alias 2027's DefaultPrefs.json: MinDegreeExplicit 3, MinDegreeAdaptive 5, MinSpans 1, FitBoundary 1, FittingEffort 3.0,
+# FittingEffortCategory 2 (read here as the third entry, High = 3, with Low = 1, Medium = 2: a guess), NurbsWarpMethod 1 (which
+# objective that is, is not known: Hull Shape stays the default so that rigs keep their results). The rule below is plain
+# geometry, NOT compared with Alias: Accurate refits through the warped shape, measures the fit against the warp of the shape before
+# the rig and halves the spans that are farther off than the effort's tolerance (1 mm at effort 1, ten times tighter per step).
+OBJECTIVES = [("EXPLICIT", "Hull Shape (Explicit)", "Optimizes fitting for hull shape: the targets keep the Minimum Degree and "
+               "Spans given (Alias' default degree 3)"),
+              ("ADAPTIVE", "Accurate (Adaptive)", "Optimizes fitting for accuracy: as many spans as an accurate representation of "
+               "the modified shape needs (Fitting Effort), Alias' default degree 5")]
+EFFORTS = [("LOW", "Low", "Fitting Effort 1"), ("MEDIUM", "Medium", "Fitting Effort 2"), ("HIGH", "High", "Fitting Effort 3"),
+           ("CUSTOM", "Custom", "The value of the slider")]
+EFFORT_VALUES = {"LOW": 1.0, "MEDIUM": 2.0, "HIGH": 3.0}
+MIN_DEGREE_EXPLICIT, MIN_DEGREE_ADAPTIVE = 3, 5
+MAX_FIT_SPANS = 64            # Accurate stops splitting a direction at so many spans (Minimum Spans' largest value)
+
+
+def fitting(d):
+    """The rig's NURBS Control: (objective, boundary, (degree u, v), (spans u, v), effort value). Rigs saved before have no keys:
+    Hull Shape with Boundary, as they were built."""
+    obj = d.get("objective", "EXPLICIT")
+    deg = d.get("min_degree_adaptive", [MIN_DEGREE_ADAPTIVE] * 2) if obj == "ADAPTIVE" else d["min_degree"]
+    cat = d.get("effort", "HIGH")
+    return obj, bool(d.get("boundary", True)), tuple(deg), tuple(d["min_spans"]), \
+        float(d.get("effort_value", 3.0)) if cat == "CUSTOM" else EFFORT_VALUES[cat]
+
+
+def effort_tolerance(effort, scene=None):
+    """Accurate's tolerance (scene units) at a Fitting Effort: 1 mm at 1, 0.1 mm at 2, 0.01 mm (Alias' default positional
+    tolerance) at 3; Surfcore's own scale."""
+    from .units import mm_per_unit
+    return 10.0 ** (1.0 - float(effort)) / mm_per_unit(scene or bpy.context.scene)
+
+
+def _test_params(knots, deg, q=4, least=32):
+    """Parameters to measure a fit at: q inside every span (between the fit's samples), at least `least` along the direction, and
+    the two ends."""
+    k = np.asarray(knots, dtype=float)
+    br = np.unique(k[deg:len(k) - deg])
+    q = max(q, -(-least // max(len(br) - 1, 1)))
+    t = [br[0], br[-1]]
+    for a, b in zip(br[:-1], br[1:]):
+        t += [a + (b - a) * (2 * j + 1) / (2 * q) for j in range(q)]
+    return np.array(sorted(t))
+
+
+def _spans_over(knots, deg, t, err, tol):
+    """Fractions of the domain at the middles of the spans in which err (at parameters t) exceeds tol."""
+    k = np.asarray(knots, dtype=float)
+    br = np.unique(k[deg:len(k) - deg])
+    a, b = br[0], br[-1]
+    if len(br) - 1 >= MAX_FIT_SPANS:
+        return []
+    i = np.clip(np.searchsorted(br, t, side="right") - 1, 0, len(br) - 2)
+    bad = sorted(set(int(j) for j in i[err > tol]))
+    return [((br[j] + br[j + 1]) / 2 - a) / (b - a) for j in bad]
+
+
+def _plain_surface(sc, T, fn):
+    """Hull Shape without Boundary: one least squares fit of every CV (edges included) to the moved points of a grid."""
+    from .conformrig import _rational, _samples, _unclamped, basis_matrix, mapped_surface
+    if _rational(T[7]) or _unclamped(T[2], T[0]) or _unclamped(T[3], T[1]):
+        return mapped_surface(sc, T, fn)
+    u, v = _samples(T[2], T[0]), _samples(T[3], T[1])
+    X = np.array(sc.surface_eval(T, [(float(a), float(b)) for a in u for b in v])[0], dtype=float)
+    Y = fn(X).reshape(len(u), len(v), 3)
+    Pu, Pv = np.linalg.pinv(basis_matrix(T[2], T[0], u)), np.linalg.pinv(basis_matrix(T[3], T[1], v))
+    return np.einsum("ia,abk,jb->ijk", Pu, Y, Pv).reshape(-1, 3)
+
+
+def adaptive_fit(sc, kind, T, fn, tol, keep=None, rounds=12):
+    """Accurate (Adaptive): the target (world tuple, already at the minimums) refitted through its warped shape; spans farther off
+    than tol from the warp of the shape before the rig are halved and the fit made again. keep(T): a mask of CVs that stay where
+    they are (Region of Interest), measured as written. Returns (tuple, CVs, largest error)."""
+    from .conformrig import _rational, _to_domain, _unclamped, mapped_curve, mapped_surface
+    surf = kind == "S"
+    err = 0.0
+    for _round in range(rounds):
+        C = mapped_surface(sc, T, fn) if surf else mapped_curve(sc, T, fn)
+        if (_rational(T[7]) or _unclamped(T[2], T[0]) or _unclamped(T[3], T[1])) if surf else \
+                (_rational(T[3]) or _unclamped(T[1], T[0])):
+            return T, C, None                                  # rational / periodic: the CVs are mapped, nothing to refine
+        if keep is not None:
+            m = keep(T)
+            if m is not None and m.any():
+                C = np.where(m[:, None], np.array(T[6] if surf else T[2], dtype=float), C)
+        if surf:
+            F = T[:6] + ([tuple(map(float, p)) for p in C], T[7])
+            us, vs = _test_params(T[2], T[0], 8), _test_params(T[3], T[1], 8)
+            uv = [(float(a), float(b)) for a in us for b in vs]
+            want = fn(np.array(sc.surface_eval(T, uv)[0], dtype=float))
+            E = np.linalg.norm(np.array(sc.surface_eval(F, uv)[0], dtype=float) - want, axis=1).reshape(len(us), len(vs))
+            err = float(E.max())
+            if err <= tol:
+                break
+            fu = _spans_over(T[2], T[0], us, E.max(axis=1), tol)
+            fv = _spans_over(T[3], T[1], vs, E.max(axis=0), tol)
+            if not fu and not fv:
+                break
+            dom = [(T[2][T[0]], T[2][len(T[2]) - T[0] - 1]), (T[3][T[1]], T[3][len(T[3]) - T[1] - 1])]
+            for d_, fr in (("u", fu), ("v", fv)):
+                for f in sorted(fr, reverse=True):              # (fractions of the domain as it was: inserting keeps the others)
+                    T = sc.surface_insert_knot(T, d_, float(f))
+            T = (T[0], T[1], _to_domain(T[2], T[0], *dom[0]), _to_domain(T[3], T[1], *dom[1]), T[4], T[5], T[6], T[7])
+        else:
+            F = (T[0], T[1], [tuple(map(float, p)) for p in C], T[3])
+            ts = _test_params(T[1], T[0], 16)
+            want = fn(np.array([sc.curve_eval(T, float(t), 0)[0] for t in ts], dtype=float))
+            e = np.linalg.norm(np.array([sc.curve_eval(F, float(t), 0)[0] for t in ts], dtype=float) - want, axis=1)
+            err = float(e.max())
+            if err <= tol:
+                break
+            fr = _spans_over(T[1], T[0], ts, e, tol)
+            if not fr:
+                break
+            a, b = T[1][T[0]], T[1][len(T[1]) - T[0] - 1]
+            for f in sorted(fr, reverse=True):
+                T = sc.curve_insert_knot(T, float(f))
+            T = (T[0], _to_domain(T[1], T[0], a, b), T[2], T[3])
+    return T, C, err
+
+
+def _fit_targets(d, flex, fn, roi):
+    """The flexible NURBS targets refitted after the rig's NURBS Control; roi: CVs outside the region of interest keep their place."""
+    from .conformrig import mapped_curve, mapped_surface
+    from .rigs import refined
+    sc = sys.modules[__package__].sc
+    objective, boundary, deg, spans, effort = fitting(d)
+    tol = effort_tolerance(effort)
+    for o, (kind, T) in zip([o for o, _b in flex], refined([b for _o, b in flex], (deg, spans))):
+        if objective == "ADAPTIVE":
+            T, C, _err = adaptive_fit(sc, kind, T, fn, tol, (lambda T_, k_=kind: outside(d, k_, T_)) if roi else None)
+        elif kind == "S":
+            C = mapped_surface(sc, T, fn) if boundary else _plain_surface(sc, T, fn)
+        else:
+            C = mapped_curve(sc, T, fn)
+        _put(o, kind, T, C, outside(d, kind, T) if roi else None)
 
 
 def apply(rig):
@@ -536,6 +752,9 @@ def apply(rig):
         _stats[rig.name] = (0, f"Failed: {e}")
         raise
     _stats[rig.name] = (ns, "Done" if field is not None else "No modifiers")
+    _sample_view[rig.name] = sampling_points(d)
+    for n in d["flexible"]:
+        _clamp_view.pop(n, None)
     flex = [(bpy.data.objects.get(n), (k, T if k == "M" else _as(k, T))) for n, (k, T) in d["flexible"].items()]
     flex = [(o, b) for o, b in flex if o is not None]
     meshes = [(o, T) for o, (k, T) in flex if k == "M"]
@@ -549,7 +768,9 @@ def apply(rig):
     else:
         fn = lambda X: X + field(X)
         fit = (tuple(d["min_degree"]), tuple(d["min_spans"]))
-        if not roi:
+        if fitting(d)[:2] != ("EXPLICIT", True):  # NURBS Control other than Hull Shape with Boundary (rigs saved before: that one)
+            _fit_targets(d, flex, fn, roi)
+        elif not roi:
             move_from([o for o, _b in flex], fn, [b for _o, b in flex], fit)
         else:                                     # Region of Interest: CVs outside the region keep their place
             from .conformrig import mapped_curve, mapped_surface
@@ -630,7 +851,7 @@ def on_changed(names):
     todo = {r for n in names for r in m.get(n, ())}
     for r in todo:
         rig = bpy.data.objects.get(r)
-        if is_rig(rig) and not auto_update():
+        if is_rig(rig) and not auto_update(rig=rig):
             _waiting.add(r)
             _stats[r] = (_stats.get(r, (0, ""))[0], "Waiting for Go")
         elif is_rig(rig):
@@ -671,7 +892,7 @@ class _Tool:
         _save(rig, d)
         if setting("show_original", False, context.scene) and not setting("show_all", False, context.scene):
             hide_changed(context.scene)               # new targets hidden too
-        if not auto_update(context.scene) and not self.go:
+        if not auto_update(context.scene, rig) and not self.go:
             _waiting.add(rig.name)
             _stats[rig.name] = (_stats.get(rig.name, (0, ""))[0], "Waiting for Go")
             self.report({'INFO'}, f"{self.bl_label}: {what}; Auto Update is off: Go updates the targets")
@@ -698,12 +919,35 @@ class SURFCORE_OT_transformer_rig(_Tool, bpy.types.Operator):
                              description="Alias' NURBS Control: every span of the targets is split evenly into the fewest "
                                          "equal parts giving at least this many")
     min_spans_v: IntProperty(name="Minimum Spans V", default=1, min=1, max=64)
+    fitting_objective: EnumProperty(name="Fitting Objective", items=OBJECTIVES, default="EXPLICIT",
+                                    description="Alias' NURBS Control: how the changed targets are fitted back to NURBS (Hull Shape "
+                                                "is the default here so that results stay as before; Alias' default is not known)")
+    boundary: BoolProperty(name="Boundary", default=True,
+                           description="Hull Shape: the fitting is optimized for patch boundaries (the edges fitted by "
+                                       "themselves; Alias' default on); off: one least squares fit of every CV")
+    adaptive_degree_u: IntProperty(name="Minimum Degree U", default=MIN_DEGREE_ADAPTIVE, min=1, max=9,
+                                   description="Accurate's minimum degree (Alias' default 5)")
+    adaptive_degree_v: IntProperty(name="Minimum Degree V", default=MIN_DEGREE_ADAPTIVE, min=1, max=9)
+    fitting_effort: EnumProperty(name="Fitting Effort", items=EFFORTS, default="HIGH",
+                                 description="Accurate: the larger the effort, the tighter the gap (more spans) and the longer a "
+                                             "modification takes (here 1 mm at Low, 0.1 mm at Medium, 0.01 mm at High)")
+    effort_value: FloatProperty(name="Effort", default=3.0, min=1.0, max=5.0,
+                                description="Custom Fitting Effort (1 = 1 mm, ten times tighter per step)")
 
     def draw(self, context):
         lay = self.layout
-        for p in ("min_degree_u", "min_degree_v", "min_spans_u", "min_spans_v"):
+        lay.prop(self, "fitting_objective")
+        adaptive = self.fitting_objective == "ADAPTIVE"
+        for p in (("adaptive_degree_u", "adaptive_degree_v") if adaptive else ("min_degree_u", "min_degree_v")) \
+                + ("min_spans_u", "min_spans_v"):
             lay.prop(self, p)
-        draw_options(lay, context)
+        if adaptive:
+            lay.prop(self, "fitting_effort")
+            if self.fitting_effort == "CUSTOM":
+                lay.prop(self, "effort_value")
+        else:
+            lay.prop(self, "boundary")
+        draw_options(lay, context, nurbs=False)
 
     def execute(self, context):
         obs = _any_targets(_picked(context))
@@ -721,7 +965,11 @@ class SURFCORE_OT_transformer_rig(_Tool, bpy.types.Operator):
         rig.hide_render = True
         d = {"flexible": d["flexible"], "rigid": {}, "free": {}, "predefined": [], "constraints": {},
              "clampers": {}, "min_degree": [self.min_degree_u, self.min_degree_v],
-             "min_spans": [self.min_spans_u, self.min_spans_v], "roi": True}
+             "min_spans": [self.min_spans_u, self.min_spans_v], "roi": True,
+             "auto_update": NEW_AUTO_UPDATE, "max_samples": NEW_MAX_SAMPLES,
+             "objective": self.fitting_objective, "boundary": self.boundary,
+             "min_degree_adaptive": [self.adaptive_degree_u, self.adaptive_degree_v],
+             "effort": self.fitting_effort, "effort_value": self.effort_value}
         _save(rig, d)
         self.report({'INFO'}, f"Transformer Rig: {len(obs)} flexible target(s); add modifiers (Add Free Modifiers)")
         return {'FINISHED'}
@@ -972,17 +1220,35 @@ class SURFCORE_OT_transformer_rig_commit(_Tool, bpy.types.Operator):
 
 SCENE_PROPS = ("surfcore_transformer_auto_update", "surfcore_transformer_show_original", "surfcore_transformer_show_all",
                "surfcore_transformer_sampling_density", "surfcore_transformer_max_samples", "surfcore_transformer_mesh_output",
-               "surfcore_transformer_trim_shrink", "surfcore_transformer_scale_tangent", "surfcore_transformer_roi")
+               "surfcore_transformer_trim_shrink", "surfcore_transformer_scale_tangent", "surfcore_transformer_roi",
+               "surfcore_transformer_draw_sampling", "surfcore_transformer_draw_clamp",
+               "surfcore_transformer_fitting_objective", "surfcore_transformer_boundary", "surfcore_transformer_min_degree",
+               "surfcore_transformer_min_spans", "surfcore_transformer_fitting_effort", "surfcore_transformer_effort_value")
+NURBS_PROPS = SCENE_PROPS[-6:]
 
 
-def draw_options(lay, context, title=False):
+def draw_options(lay, context, title=False, nurbs=True):
     """Alias' Transformer Rig control box (scene settings): Go while Auto Update is off, Number of Samples and Status of the rig."""
     sc_ = context.scene
     if title:
         lay.label(text="Transformer Rig", icon='MOD_MESHDEFORM')
     for p in SCENE_PROPS:
+        if p in NURBS_PROPS:
+            continue
         lay.prop(sc_, p)
     rig = current(context)
+    if rig is not None and nurbs:                     # NURBS Control: the current rig's (Transformer Rig's options have their own)
+        col = lay.column(align=True)
+        col.label(text="NURBS Control")
+        col.prop(sc_, "surfcore_transformer_fitting_objective", text="")
+        col.prop(sc_, "surfcore_transformer_min_degree")
+        col.prop(sc_, "surfcore_transformer_min_spans")
+        if sc_.surfcore_transformer_fitting_objective == "ADAPTIVE":
+            col.prop(sc_, "surfcore_transformer_fitting_effort")
+            if sc_.surfcore_transformer_fitting_effort == "CUSTOM":
+                col.prop(sc_, "surfcore_transformer_effort_value")
+        else:
+            col.prop(sc_, "surfcore_transformer_boundary")
     if rig is not None:
         ns, status = _stats.get(rig.name, (0, "Waiting for Go" if rig.name in _waiting else ""))
         lay.label(text=f"Number of Samples: {ns}")
@@ -1140,12 +1406,43 @@ def _mesh_edges(d):
 _draw = {"handler": None}
 
 
+SAMPLE_RGBA = {"modifier": (1.0, 0.85, 0.1, 1.0), "constraint": (0.2, 0.55, 1.0, 1.0), "clamper": (1.0, 0.4, 0.8, 1.0),
+               "box": (0.6, 0.6, 0.6, 1.0)}          # (Surfcore's colours; Alias' clampers are pink markers)
+CLAMP_RGBA = ((0.3, 0.9, 0.3, 1.0), (0.95, 0.15, 0.15, 1.0))   # Alias' help: green free, red clamped
+
+
+def _draw_points(scene, obs):
+    """Draw Modifier Sampling and Draw Clamp Visualization: dots at the samples and at the targets' CVs."""
+    sampling, clamp = setting("draw_sampling", False, scene), setting("draw_clamp", False, scene)
+    if not (sampling or clamp):
+        return
+    sh = gpu.shader.from_builtin('POINT_UNIFORM_COLOR')
+    gpu.state.depth_test_set('NONE')
+    gpu.state.point_size_set(6.0)
+    for ob in obs:
+        if sampling:
+            for key, P in _sample_view.get(ob.name, {}).items():
+                if len(P):
+                    sh.uniform_float("color", SAMPLE_RGBA[key])
+                    batch_for_shader(sh, 'POINTS', {"pos": [tuple(map(float, p)) for p in P]}).draw(sh)
+        if clamp and data(ob).get("roi", False):
+            for n in data(ob)["flexible"]:
+                P, keep = _clamp_view.get(n, (None, None))
+                for flag in (False, True):
+                    if P is not None and (keep == flag).any():
+                        sh.uniform_float("color", CLAMP_RGBA[flag])
+                        batch_for_shader(sh, 'POINTS', {"pos": [tuple(map(float, p)) for p in P[keep == flag]]}).draw(sh)
+    gpu.state.point_size_set(1.0)
+
+
 def _draw_view():
     try:
         scene = bpy.context.scene
+        obs = [o for o in scene.objects if is_rig(o)]
+        if obs:
+            _draw_points(scene, obs)
         if not show_original(scene):
             return
-        obs = [o for o in scene.objects if is_rig(o)]
     except (AttributeError, ReferenceError):
         return
     if not obs:
@@ -1204,10 +1501,70 @@ def _roi_set(scene, value):
     _sampling_changed(scene, bpy.context)
 
 
+def _current_rig():
+    try:
+        return current(bpy.context)
+    except Exception:
+        return None
+
+
+def _rig_get(key, default):
+    """A NURBS Control setting of the current rig (with no rig: what a new rig gets)."""
+    rig = _current_rig()
+    return default if rig is None else data(rig).get(key, default)
+
+
+def _rig_put(key, value):
+    """A NURBS Control setting of the current rig changed; the rig follows (Auto Update) or waits for Go."""
+    rig = _current_rig()
+    if rig is None:
+        return
+    d = data(rig)
+    if d.get(key) == value:
+        return
+    d[key] = value
+    _save(rig, d)
+    _sampling_changed(bpy.context.scene, bpy.context)
+
+
+def _degree_key():
+    return "min_degree_adaptive" if _rig_get("objective", "EXPLICIT") == "ADAPTIVE" else "min_degree"
+
+
+def _nurbs_props(S):
+    """Alias' NURBS Control in the control box: settings of the current rig (as Region of Interest)."""
+    names = [i[0] for i in OBJECTIVES]
+    S.surfcore_transformer_fitting_objective = EnumProperty(
+        name="Fitting Objective", items=OBJECTIVES,
+        get=lambda _s: names.index(_rig_get("objective", "EXPLICIT")), set=lambda _s, i: _rig_put("objective", names[i]),
+        description="The current rig's fitting of the changed targets back to NURBS (rigs saved before: Hull Shape)")
+    S.surfcore_transformer_boundary = BoolProperty(
+        name="Boundary", get=lambda _s: bool(_rig_get("boundary", True)), set=lambda _s, v: _rig_put("boundary", bool(v)),
+        description="Hull Shape: the fitting is optimized for patch boundaries (the edges fitted by themselves)")
+    S.surfcore_transformer_min_degree = bpy.props.IntVectorProperty(
+        name="Minimum Degree", size=2, min=1, max=9,
+        get=lambda _s: tuple(_rig_get(_degree_key(), [MIN_DEGREE_ADAPTIVE if _degree_key() != "min_degree" else MIN_DEGREE_EXPLICIT] * 2)),
+        set=lambda _s, v: _rig_put(_degree_key(), [int(v[0]), int(v[1])]),
+        description="Minimum Degree (u, v) of the targets after the rig (Hull Shape and Accurate each keep their own: 3 and 5)")
+    S.surfcore_transformer_min_spans = bpy.props.IntVectorProperty(
+        name="Minimum Spans", size=2, min=1, max=64,
+        get=lambda _s: tuple(_rig_get("min_spans", [1, 1])), set=lambda _s, v: _rig_put("min_spans", [int(v[0]), int(v[1])]),
+        description="Minimum Spans (u, v): if necessary, existing spans are subdivided")
+    efforts = [i[0] for i in EFFORTS]
+    S.surfcore_transformer_fitting_effort = EnumProperty(
+        name="Fitting Effort", items=EFFORTS,
+        get=lambda _s: efforts.index(_rig_get("effort", "HIGH")), set=lambda _s, i: _rig_put("effort", efforts[i]),
+        description="Accurate: the larger the effort, the tighter the gap between surfaces (more spans) and the longer a modification takes")
+    S.surfcore_transformer_effort_value = FloatProperty(
+        name="Effort", min=1.0, max=5.0,
+        get=lambda _s: float(_rig_get("effort_value", 3.0)), set=lambda _s, v: _rig_put("effort_value", float(v)),
+        description="Custom Fitting Effort: 1 = 1 mm, ten times tighter per step (Surfcore's scale)")
+
+
 def _sampling_changed(scene, context):
     """Any change in the control box updates the rigs (Auto Update) or waits for Go."""
     for r in [o for o in scene.objects if is_rig(o)]:
-        if auto_update(scene):
+        if auto_update(scene, r):
             try:
                 apply(r)
             except Exception as e:
@@ -1217,11 +1574,17 @@ def _sampling_changed(scene, context):
     _redraw(context)
 
 
+def _max_samples_get(scene):
+    rig = _current_rig()
+    return NEW_MAX_SAMPLES if rig is None else rig_max_samples(data(rig), scene)
+
+
 def _scene_props():
     S = bpy.types.Scene
     S.surfcore_transformer_auto_update = BoolProperty(
-        name="Auto Update", default=True,
-        description="Any change updates the targets at once (as Lattice Rig's; Alias' default is not in the help); off: they wait for Go")
+        name="Auto Update", get=lambda _s: auto_update(_s), set=lambda _s, v: _rig_put("auto_update", bool(v)),
+        description="The current rig's setting: any change updates the targets at once; off: they wait for Go (off for new rigs, "
+                    "as Alias; rigs made before v0.449.0 keep the scene's setting, on by default)")
     S.surfcore_transformer_show_original = BoolProperty(name="Show Original Geometry", default=False, update=_shown_changed,
                                                         description="The geometry as it was before the Transformer Rig")
     S.surfcore_transformer_show_all = BoolProperty(name="Show All Geometry", default=False, update=_shown_changed,
@@ -1231,8 +1594,9 @@ def _scene_props():
         description="The number of samples on the modifier and constraint geometry: 1 = 4 per span of a curve (at least 32), "
                     "3 per span each way of a surface (at least 8); Alias' scale is not known")
     S.surfcore_transformer_max_samples = IntProperty(
-        name="Maximum Number of Samples", default=MAX_SAMPLES, min=4, max=5000, update=_sampling_changed,
-        description="The most samples used on one modifier or constraint (the rest dropped evenly)")
+        name="Maximum Number of Samples", min=4, max=5000, get=_max_samples_get, set=lambda _s, v: _rig_put("max_samples", int(v)),
+        description="The current rig's most samples used on one modifier or constraint, the rest dropped evenly (1000 for new rigs, "
+                    "as Alias; rigs made before v0.449.0 keep the scene's setting, 400 by default)")
     S.surfcore_transformer_mesh_output = BoolProperty(name="Mesh Output", default=False,
                                                       description="Commit gives the NURBS targets as meshes (tessellated)")
     S.surfcore_transformer_trim_shrink = BoolProperty(
@@ -1247,6 +1611,15 @@ def _scene_props():
         description="The current rig's setting (on for new rigs, as Alias; rigs made before v0.448.0 keep it off). Alias: the "
                     "constraints delimit a region of interest, parts of the targets outside it are clamped (they will not move). "
                     "Here: what is reached from the modifiers without crossing a constraint; off: the whole target follows")
+    S.surfcore_transformer_draw_sampling = BoolProperty(
+        name="Draw Modifier Sampling", default=False, update=lambda _s, c: _redraw(c),
+        description="Visualize the sampling of the modifiers and constraints (dots: modifiers yellow, constraints blue, clampers "
+                    "pink, the box corners grey; Alias' default is not known)")
+    S.surfcore_transformer_draw_clamp = BoolProperty(
+        name="Draw Clamp Visualization", default=False, update=lambda _s, c: _redraw(c),
+        description="Draws the clamp regions: the targets' CVs red where clamped (outside the region of interest), green where "
+                    "free (Alias' default is not known)")
+    _nurbs_props(S)
 
 
 CLASSES = (SURFCORE_OT_transformer_rig, SURFCORE_OT_transformer_rig_flexible, SURFCORE_OT_transformer_rig_rigid,

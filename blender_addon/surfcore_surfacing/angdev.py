@@ -80,7 +80,8 @@ class Edge:
         """Parameters at equal arc lengths, at most `step` apart."""
         t = self.even(64)
         s = self.lengths(self.points(t))
-        n = min(max(1, math.ceil(s[-1] / max(step, 1e-300) - 1e-9)), 5000)
+        # (the distance is a single precision option: 10 mm in metres is 0.0099999998, which must not make 100 mm 11 steps)
+        n = min(max(1, math.ceil(s[-1] / max(step, 1e-300) - 1e-6)), 5000)
         return np.interp(np.linspace(0.0, s[-1], n + 1), s, t)
 
     def at(self, t):

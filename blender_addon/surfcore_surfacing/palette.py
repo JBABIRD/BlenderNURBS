@@ -197,6 +197,7 @@ OBJECT_EDIT = [
     ("Twist Rig", "surfcore.twist_rig", {}),
     ("Bend Rig", "surfcore.bend_rig", {}),
     ("Conform Rig", "surfcore.conform_rig", {}),
+    ("Object Editor", "surfcore.object_editor", {}),
 ]
 
 # under the Layer Symmetry box (not in Alias' palette: its symmetry display works on whole layers)
@@ -603,7 +604,7 @@ SHORT = {
     "Add Points": "addpts", "Transform Curve": "xfcrv", "Break Curve at Inflections": "brk inf", "Rebuild Curve": "rebcrv",
     "Project Tangent": "prjtan", "Curve Planarize": "crvplnr", "Curve & COS Trim": "crvtrm", "Curve Section": "crvsct", "Fit Curve": "fit crv",
     "Sort Sections": "srtsct", "Reverse Curve": "revcrv", "Symmetric Modeling": "symm", "Symmetry Plane Align": "symaln", "Query Edit": "qryed",
-    "Patch Precision": "ptprec", "Feature Modifier": "ftmod", "Lattice Rig": "lattice", "Toggle Lattice Engage State": "engage", "Split Lattice Edge": "split",
+    "Patch Precision": "ptprec", "Feature Modifier": "ftmod", "Object Editor": "objed", "Lattice Rig": "lattice", "Toggle Lattice Engage State": "engage", "Split Lattice Edge": "split",
     "Delete Lattice Edge": "delete", "Center Lattice Pivot": "pivot", "Lattice Clear Selection": "clear", "Twist Rig": "twist", "Bend Rig": "bend", "Conform Rig": "cnfrm", "Set Planar": "planar", "Rail Surface": "rail",
     "Multi Blend": "mtblnd", "Surface Fillet": "srfillet", "Symmetric Fillet": "symflt", "Bridge Fillet": "brgflt", "Freeform Blend": "ffblnd",
     "Profile Blend": "prfblnd", "Fillet Flange": "filflan", "Tube Flange": "tbflan", "Tubular Offset": "tuboff", "Panel Gap": "pnlgap",

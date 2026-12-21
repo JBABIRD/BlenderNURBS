@@ -132,6 +132,8 @@ def border_lines(S, how, lines):
     f, dom = value_of(S, how), ends(S)
     none = 1e3 * how["snap"]
     out = list(lines)
+    size = float(np.ptp(np.asarray(S[6], dtype=np.float64), axis=0).max())
+    taken = []                                          # the borders' points: a closed surface's two seam borders are one line
     for c in (0, 1):
         lo, hi = dom[c]
         t = np.linspace(*dom[1 - c], 65)
@@ -143,6 +145,10 @@ def border_lines(S, how, lines):
             if np.abs(f(uv)).max() > none or np.abs(f(inner)).max() <= none:
                 continue                                # (the second: the whole surface lies on it there)
             out = [q for q in out if np.abs(np.asarray(q)[:, c] - fixed).max() > 1e-3 * (hi - lo)]
+            P = np.asarray(_sc().surface_eval(S, [tuple(x) for x in uv.tolist()])[0], dtype=np.float64)
+            if any(np.abs(P - Q).max() <= 1e-9 * size for Q in taken):
+                continue
+            taken.append(P)
             out.append([tuple(x) for x in uv.tolist()])
     return out
 

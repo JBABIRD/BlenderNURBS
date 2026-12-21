@@ -216,6 +216,8 @@ PICKS = {
                           "pick the surfaces and curves to bend, then the bend curve"),
     "surfcore.conform_rig": (lambda c, s, m, p: s >= 1 and c + s >= 2, "flat geometry laid onto a surface",
                              "pick the surfaces and curves to conform, then the destination surface"),
+    "surfcore.object_editor": (lambda c, s, m, p: c + s >= 1, "a curve or surface reshaped by dragging handles attached to it",
+                               "click the curve or surface"),
     "surfcore.transformer_rig": (lambda c, s, m, p: c + s + m >= 1, "a rig whose modifiers change the targets",
                                  "pick the surfaces, curves and meshes to change (flexible targets)"),
     "surfcore.transformer_rig_flexible": (lambda c, s, m, p: c + s + m >= 1, "targets the rig changes", "pick surfaces, curves or meshes"),
@@ -329,6 +331,9 @@ def satisfied(op, context):
     n = need_of(op)
     if n is None:
         return True, True
+    if op == "surfcore.object_editor":     # Alias: it starts on the click on the curve or surface
+        c, s = input_counts(op, context)
+        return c + s >= 1, c + s == 1
     if op in PICKS:
         return _enough(op, context), False
     c, s = input_counts(op, context)

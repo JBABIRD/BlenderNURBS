@@ -18,4 +18,24 @@ Copies (mm), E: #2 (20, 0, 5) (23.320086, 24.518313, 8.581813) (47.19622, 26.521
 #3 (30, 0, 10) (12.885734, 38.478572, 17.176444) (10.047643, 75.151006, -10.298824) (-3.32313, 113.605175, -9.740397).
 The original's CVs in the world: (10, 0, 0) (20.287794, 14.772116, -0.972563) (30.032539, -8.254299, -3.437139) (41.55902, -1.736482, -1.006439).
 
-Not recorded (the API's copy has no pick and no option window): what is picked afterwards, Group off, Geometry Type Instance.
+## Geometry Type Instance (2026-12-21, AlCopyOptions.set_instance_copy(True))
+
+The same curve, Number 2, Translation (10, 0, 5) mm, Rotation (30, 0, 45) deg, Scaling (2, 1, 0.5); pivots at the origin (a),
+at (25, 3, -4) (b) and at the first CV (c).
+- Alias puts the original into a new group that takes the original's name (`dupi_a`); the curve node itself is renamed `node`
+  (`node#2`, `node#3` for the next originals). Each instance is a group `dupi_a#2`, `dupi_a#3` whose only child is that same
+  curve node (is_instanced 1). The copy's transformation is on the instance group: translation i x T, rotation i x R,
+  scale S^i, pivots moved along by i x T.
+- The instances are placed by the same rule as copies (b: copy 1's first CV (16.331021, -20.757428, 1.232051) mm =
+  c + R(30, 0, 45) S (P - c) + T, worked by hand).
+- (c), the instances' CVs: #2 (20, 0, 5) (28.018411, 20.26586, 10) (52.230017, 24.338526, 4.665064) (64.194174, 40.65864, 9.330127);
+  #3 (30, 0, 10) (25, 40, 18.660254) (33.582532, 80, 6.294873) (32.165064, 120, 11.25).
+- CV 2 of the shared curve moved to (20, 10, 7): both instances follow (#2's CV 2 (29.255848, 19.028423, 13.031089),
+  #3's (26.515544, 40, 19.535254)); moving the original's group would not move them (separate groups), moving the shared
+  curve node would move all.
+
+Surfcore (smoke test "Duplicate Object Instance as Alias"): its instances draw the original's display taken by Alias' maps within
+1e-4 mm (float32 options), before and after the CV move, in metres and millimetres. Difference kept on purpose: Surfcore does not wrap the
+original in a group or rename it to `node` (histories refer to objects by name); the instance is an object of its own.
+
+Not recorded (the API's copy has no pick and no option window): what is picked afterwards, Group off.

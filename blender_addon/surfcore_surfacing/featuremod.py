@@ -28,7 +28,12 @@ Built later from the option names (k2, NOT compared with Alias either):
     the target curve with the offset turned as the tangent turns (the least turn);
   * Multiple Outputs off: the target references joined into one surface (they must share edges), one copy per source object;
   * Vector Options View (the view direction at the first run) and Picked (a construction vector).
-Not built: several tangent source references, vector presets (create / save / refresh), Check Continuity.
+Built later (o2, from Alias 2027's help page and the Surface Tool Common Parameters page, NOT compared with Alias):
+  * Keep Continuity between the copies (curves end to end, surfaces edge to edge: where the sources meet G0 / G1 / G2
+    and the copies do not, the CVs next to the joint are moved; G2 between surfaces is not built);
+  * several tangent continuous source references (and target curves as one chain with Multiple Outputs off), joined;
+  * Vector Options' Refresh Vector and Retain Vector; Control Options' Auto Update and Continuity Check.
+Not built: Create Vector (two points picked in the view), the Manip vector.
 """
 import json
 
@@ -213,6 +218,44 @@ def joined(Ss, tol):
     return _like(cur, Ss[0])
 
 
+def joined_curves(Cs, tol):
+    """A chain of reference curves (the help: "a group of tangent continuous curves") joined into one curve running as
+    the first one (each joined to the growing one at a meeting end)."""
+    sc = _sc()
+    first = Cs[0]
+    cur, rest = Cs[0], list(Cs[1:])
+    while rest:
+        best = None
+        for i, C in enumerate(rest):
+            try:
+                J, gap = sc.curve_join(cur, C)
+            except ValueError:
+                continue
+            if best is None or gap < best[1]:
+                best = (i, gap, J)
+        if best is None or best[1] > tol:
+            raise ValueError("the reference curves do not meet end to end (they cannot be taken as one chain)")
+        cur = best[2]
+        rest.pop(best[0])
+    a, b = _range(first[1], first[0])
+    P0 = np.array(sc.curve_eval(first, a, 0)[0])
+    P1 = np.array(sc.curve_eval(first, b, 0)[0])
+    t, _q = sc.curve_closest(cur, tuple(P0))
+    t1, _q = sc.curve_closest(cur, tuple(P1))
+    if t1 < t:                                  # the join turned the first curve round: back to its direction
+        deg, k, P, w = cur
+        cur = (deg, [k[0] + k[-1] - x for x in reversed(k)], list(reversed(P)), None if w is None else list(reversed(w)))
+    return cur
+
+
+def group_world(names, kind_curve):
+    """Several references taken as one: surfaces joined into one surface, curves into one chain."""
+    Ws = [_world(n) for n in names]
+    if len(Ws) == 1:
+        return Ws[0]
+    return joined_curves(Ws, _tol()) if kind_curve else joined(Ws, _tol())
+
+
 def _flip(S, axis):
     """S with its u (axis 0) or v (axis 1) direction reversed."""
     du, dv, ku, kv, nu, nv, P, w = S
@@ -362,6 +405,197 @@ def _keep(g, e, tgt, level, F):
     if e[0] == "V":
         C = C.transpose(1, 0, 2)
     return (du, dv, ku, kv, nu, nv, [tuple(x) for x in C.reshape(-1, 3)], g[7]), note
+
+
+# Keep Continuity between the copies (o2; Alias 2027's help: "The Feature Modifier evaluates the input source topology and
+# determines the continuity at surface boundaries ... Selecting Keep Continuity On will evaluate the resulting surfaces, and
+# if continuity fails, then further calculation will be attempted"; G1 "between patches"). How Alias calculates is not
+# described: here, where two sources meet G0 / G1 / G2 (curves end to end, surfaces edge to edge) and their copies do not,
+# the copies' CVs next to the joint are moved (the plain geometric meaning, NOT compared with Alias). Spec key "between".
+TANGENT_DEG = 0.1                               # a joint counts as tangent within this (as _source_level)
+CURVATURE_REL = 0.01
+
+
+def _ends(C):
+    return _range(C[1], C[0])
+
+
+def _curve_level(a, ea, b, eb, tol):
+    """The continuity where curve a (end ea "start" / "end") meets curve b: -1 (apart), 0, 1 or 2."""
+    lv, _gap, _ang, _k = _sc().curve_continuity(a, ea, b, eb, tol, TANGENT_DEG, CURVATURE_REL)
+    return {"G0": 0, "G1": 1, "G2": 2, "G3": 2}.get(lv, -1)
+
+
+def curve_joints(curves, tol):
+    """Where source curves meet end to end: [(i, end_i, j, end_j, level)]."""
+    out = []
+    for i in range(len(curves)):
+        for j in range(i + 1, len(curves)):
+            for ea in ("start", "end"):
+                for eb in ("start", "end"):
+                    lv = _curve_level(curves[i], ea, curves[j], eb, tol)
+                    if lv >= 0:
+                        out.append((i, ea, j, eb, lv))
+    return out
+
+
+def _end_rows(C, e):
+    """The indices of the CVs at end e, then the next two inward."""
+    n = len(C[2])
+    return [0, 1, 2] if e == "start" else [n - 1, n - 2, n - 3]
+
+
+def _end_state(C, e):
+    """(point, unit tangent into the curve, curvature vector, |C'|, the weight of the third CV in C'') at end e."""
+    sc = _sc()
+    a, b = _ends(C)
+    u = a if e == "start" else b
+    p, d1, d2 = (np.array(x, dtype=np.float64) for x in sc.curve_eval(C, float(u), 2)[:3])
+    s = max(np.linalg.norm(d1), 1e-300)
+    t = d1 / s * (1.0 if e == "start" else -1.0)
+    kv = (d2 - d1 / s * np.dot(d2, d1 / s)) / s ** 2
+    i2 = _end_rows(C, e)[2]
+    P = [tuple(x) for x in C[2]]
+    P[i2] = tuple(np.add(P[i2], (1.0, 0.0, 0.0)))
+    alpha = float(np.array(sc.curve_eval((C[0], C[1], P, C[3]), float(u), 2)[2])[0] - d2[0])
+    return p, t, kv, s, alpha
+
+
+def keep_curve_joints(placed, joints, top, tol):
+    """Placed curves (a list, changed in place) made to meet again with the continuity their sources had (at most top)
+    where they do not; returns notes."""
+    notes = []
+    for i, ea, j, eb, lv in joints:
+        lv = min(lv, top)
+        if _curve_level(placed[i], ea, placed[j], eb, tol) >= lv:
+            continue
+        if any(placed[x][3] is not None and np.ptp(np.asarray(placed[x][3], dtype=np.float64)) > 1e-12 for x in (i, j)):
+            notes.append("Keep Continuity: rational curves are left as placed")
+            continue
+        A, B = [np.array(placed[i][2], dtype=np.float64), np.array(placed[j][2], dtype=np.float64)]
+        ra, rb = _end_rows(placed[i], ea), _end_rows(placed[j], eb)
+        if lv >= 1 and (len(A) < 2 or len(B) < 2):
+            continue
+        J = 0.5 * (A[ra[0]] + B[rb[0]])            # G0: the ends half way
+        A[ra[0]] = B[rb[0]] = J
+        if lv >= 1:                                 # G1: the second CVs on one line through the joint, lengths kept
+            da, db = A[ra[1]] - J, B[rb[1]] - J
+            la, lb = np.linalg.norm(da), np.linalg.norm(db)
+            if la > 0 and lb > 0:
+                t = da / la - db / lb
+                t /= max(np.linalg.norm(t), 1e-300)
+                A[ra[1]], B[rb[1]] = J + la * t, J - lb * t
+        placed[i] = (placed[i][0], placed[i][1], [tuple(x) for x in A], placed[i][3])
+        placed[j] = (placed[j][0], placed[j][1], [tuple(x) for x in B], placed[j][3])
+        if lv >= 2:                                 # G2: the third CVs moved across so that both curvatures are the mean
+            if min(placed[i][0], placed[j][0]) < 2 or len(A) < 3 or len(B) < 3:
+                notes.append("Keep Continuity G2 needs degree 2 or more and 3 CVs: kept G1")
+                continue
+            sa, sb = _end_state(placed[i], ea), _end_state(placed[j], eb)
+            km = 0.5 * (sa[2] + sb[2])
+            for x, e, (p, t, kv, s, alpha), r in ((i, ea, sa, ra), (j, eb, sb, rb)):
+                if abs(alpha) < 1e-300:
+                    continue
+                d = km - kv
+                d = d - np.dot(d, t) * t
+                P = np.array(placed[x][2], dtype=np.float64)
+                P[r[2]] += d * s * s / alpha
+                placed[x] = (placed[x][0], placed[x][1], [tuple(y) for y in P], placed[x][3])
+    return notes
+
+
+def _edge_rows(g, e):
+    """The CV rows of surface g at edge e: the edge row, the next one inward (arrays (n, 3)), and the knots along it."""
+    du, dv, ku, kv, nu, nv, P, _w = g
+    C = np.asarray(P, dtype=np.float64).reshape(nu, nv, 3)
+    if e[0] == "V":
+        C = C.transpose(1, 0, 2)
+    if e[1] == "1":
+        C = C[::-1]
+    return C, (kv, dv) if e[0] == "U" else (ku, du)
+
+
+def _put_rows(g, e, C):
+    if e[1] == "1":
+        C = C[::-1]
+    if e[0] == "V":
+        C = C.transpose(1, 0, 2)
+    return (*g[:6], [tuple(x) for x in C.reshape(-1, 3)], g[7])
+
+
+def _norm_knots(k):
+    k = np.asarray(k, dtype=np.float64)
+    return (k - k[0]) / max(k[-1] - k[0], 1e-300)
+
+
+def _edge_measure(a, ea, b, eb, flip, n=9):
+    """Along the shared edge of surfaces a and b: the largest gap and angle between the normals (deg)."""
+    sc = _sc()
+    ua, ub = _edge_uv(a, ea, n), _edge_uv(b, eb, n)
+    if flip:
+        ub = ub[::-1]
+    Pa, Na = (np.array(x) for x in sc.surface_eval(a, ua))
+    Pb, Nb = (np.array(x) for x in sc.surface_eval(b, ub))
+    gap = float(np.linalg.norm(Pa - Pb, axis=1).max())
+    c = np.abs(np.einsum("ij,ij->i", Na, Nb)) / np.maximum(np.linalg.norm(Na, axis=1) * np.linalg.norm(Nb, axis=1), 1e-300)
+    return gap, float(np.degrees(np.arccos(np.clip(c, 0.0, 1.0))).max())
+
+
+def patch_joints(surfs, tol):
+    """Where source surfaces share an edge (end to end): [(i, edge_i, j, edge_j, reversed, level 0 / 1)]."""
+    out = []
+    box = [(np.min(g[6], axis=0) - tol, np.max(g[6], axis=0) + tol) for g in surfs]
+    for i in range(len(surfs)):
+        for j in range(i + 1, len(surfs)):
+            if np.any(box[i][0] > box[j][1]) or np.any(box[j][0] > box[i][1]):
+                continue
+            for ea in EDGES:
+                P = np.array(_sc().surface_eval(surfs[i], _edge_uv(surfs[i], ea, 5))[0])
+                if np.linalg.norm(np.diff(P, axis=0), axis=1).sum() <= 10 * tol:
+                    continue                    # a collapsed edge (a pole) shares nothing
+                for eb in EDGES:
+                    for flip in (False, True):
+                        gap, ang = _edge_measure(surfs[i], ea, surfs[j], eb, flip)
+                        if gap <= tol:
+                            out.append((i, ea, j, eb, flip, 1 if ang <= TANGENT_DEG else 0))
+    return out
+
+
+def keep_patch_joints(placed, joints, top, tol):
+    """Placed surfaces (a list, changed in place) made to share their edges again, and G1 where their sources were,
+    when they do not: the edge rows put half way, the next rows across in one constant ratio along one line through
+    each edge CV (exact G1 when both sides have the same knots along the edge). G2 between patches is not built."""
+    notes = []
+    for i, ea, j, eb, flip, lv in joints:
+        if top >= 2 and lv >= 1:
+            notes.append("Keep Continuity G2 between patches is not built: kept G1")
+        gap, ang = _edge_measure(placed[i], ea, placed[j], eb, flip)
+        if gap <= tol and (lv == 0 or ang <= TANGENT_DEG):
+            continue
+        a, b = placed[i], placed[j]
+        if any(g[7] is not None and np.ptp(np.asarray(g[7], dtype=np.float64)) > 1e-12 for g in (a, b)):
+            notes.append("Keep Continuity: rational surfaces are left as placed")
+            continue
+        A, (ka, pa) = _edge_rows(a, ea)
+        B, (kb, pb) = _edge_rows(b, eb)
+        if flip:
+            B = B[:, ::-1]
+            kb = [kb[0] + kb[-1] - x for x in reversed(kb)]
+        if A.shape[1] != B.shape[1] or pa != pb or np.abs(_norm_knots(ka) - _norm_knots(kb)).max() > 1e-9:
+            notes.append("Keep Continuity: patches with other CVs along their shared edge are left as placed")
+            continue
+        A, B = A.copy(), B.copy()
+        E = 0.5 * (A[0] + B[0])
+        A[0] = B[0] = E
+        if lv >= 1 and A.shape[0] > 1 and B.shape[0] > 1:
+            da, db = A[1] - E, B[1] - E
+            r = float(np.linalg.norm(da, axis=1).mean() / max(np.linalg.norm(db, axis=1).mean(), 1e-300))
+            m = 0.5 * (da - r * db)
+            A[1], B[1] = E + m, E - m / r
+        if flip:
+            B = B[:, ::-1]
+        placed[i], placed[j] = _put_rows(a, ea, A), _put_rows(b, eb, B)
+    return notes
 
 
 def _turn(s, t, quarter):
@@ -531,6 +765,20 @@ def feature_modify(src_S, tgt_S, sources, opts):
             r, n = _keep(r, e, tgt, lv, F)
             notes = "; ".join(x for x in (notes, f"Keep Continuity {e}: {n}" if n else "") if x)
         out.append((kind, r, notes, loops))
+    if opts.get("keep_continuity") and opts.get("between"):    # between the copies (o2)
+        top = 2 if opts.get("continuity") == "G2" else 1
+        for kind, keep_fn, joints_fn in (("C", keep_curve_joints, curve_joints), ("S", keep_patch_joints, patch_joints)):
+            idx = [i for i, w in enumerate(work) if w[0] == kind]
+            if len(idx) < 2:
+                continue
+            joints = joints_fn([work[i][1] for i in idx], tol)
+            if not joints:
+                continue
+            placed = [out[i][1] for i in idx]
+            extra = "; ".join(sorted(set(keep_fn(placed, joints, top, tol))))
+            for i, g in zip(idx, placed):
+                k_, _g, note, loops = out[i]
+                out[i] = (k_, g, "; ".join(x for x in (note, extra) if x), loops)
     return out
 
 
@@ -550,11 +798,22 @@ def _world(name):
     return curve_world(o) if "sc_curve" in o else surface_world(name)
 
 
+def _names(ref):
+    """The source reference's names: one name, or a JSON list (several tangent continuous references)."""
+    if ref.startswith("["):
+        try:
+            return [str(n) for n in json.loads(ref)]
+        except ValueError:
+            pass
+    return [ref] if ref else []
+
+
 def target_world(target):
-    """The target: one name, or a list of names joined into one (Multiple Outputs off)."""
+    """The target: one name, or a list of names joined into one (Multiple Outputs off: a surface quilt or a curve
+    chain). The source reference likewise (several tangent continuous references)."""
     if isinstance(target, list):
-        Ts = [_world(n) for n in target]
-        return Ts[0] if len(Ts) == 1 else joined(Ts, _tol())
+        o = bpy.data.objects.get(target[0]) if target else None
+        return group_world(target, o is not None and "sc_curve" in o)
     return _world(target)
 
 
@@ -572,7 +831,7 @@ def source_tuple(o, shrink):
 def compute(spec, own):
     """The copy of spec["own"] (history): the whole feature placed again (its box depends on all of it); (kind, tuple,
     note, trim loops when Shrink to Trim cut the source, else None)."""
-    ref, tgt = _world(spec["reference"]), target_world(spec["target"])
+    ref, tgt = target_world(spec["reference"]), target_world(spec["target"])
     srcs = []
     for n in spec["feature"]:
         o = bpy.data.objects.get(n)
@@ -650,15 +909,31 @@ class SURFCORE_OT_feature_modifier(bpy.types.Operator):
     picked_vector: StringProperty(name="Picked Vector", default="",
                                   description="The construction vector (Construction > Vector) giving the direction")
     sc_view: FloatVectorProperty(size=3, default=(0.0, 0.0, 0.0), options={'HIDDEN', 'SKIP_SAVE'})
+    refresh_vector: BoolProperty(name="Refresh Vector", default=False, options={'SKIP_SAVE'},
+                                 description="Update the vector if the view has been modified (View)")
+    retain_vector: BoolProperty(name="Retain Vector", default=False, options={'SKIP_SAVE'},
+                                description="Converts the selected X, Y, Z or View direction to an independent vector in "
+                                            "the scene; the tool then uses it as Picked")
+    sc_retained: StringProperty(options={'HIDDEN', 'SKIP_SAVE'})
     reset_all: BoolProperty(name="Reset All", default=False, options={'SKIP_SAVE'},
                             description="Sets every option back to its default")
+    auto_update: BoolProperty(name="Auto Update", default=True,
+                              description="Automatically updates the copies as you change settings; off: only when "
+                                          "Update is pressed (Alias' pref mo_feature_modifier_auto_recalc: on)")
+    update: BoolProperty(name="Update", default=False, options={'SKIP_SAVE'},
+                         description="Apply the changed options (with Auto Update off)")
+    sc_applied: StringProperty(options={'HIDDEN', 'SKIP_SAVE'})
     history: BoolProperty(name="Create History", default=True,
                           description="The copies follow when the sources or the references change (Alias default)")
+    continuity_check: BoolProperty(name="Continuity Check", default=False,
+                                   description="After building, continuity locators where the new surfaces meet each "
+                                               "other and the targets (Alias' pref "
+                                               "mo_feature_modifier_check_continuity: off)")
 
     def sc_then_pick(self, context):
         if self.source_reference and self.targets:
             return None
-        return "pick the source reference (a surface or a curve), then Space"
+        return "pick the source reference (a surface or a curve, or several tangent continuous ones), then Space"
 
     def sc_second_take(self, context, obs):
         from . import is_surface
@@ -666,12 +941,13 @@ class SURFCORE_OT_feature_modifier(bpy.types.Operator):
         from .prompts import set_status
         surfs = [o for o in obs if is_surface(o) or is_sc_curve(o)]
         if not self.source_reference:
-            if len(surfs) != 1:
+            if not surfs or len({is_sc_curve(o) for o in surfs}) != 1:
                 return False
             if not self.feature:
                 self.feature = json.dumps(sorted(self._sc_first))
-            self.source_reference = surfs[0].name
-            self._sc_first = set(self._sc_first) | {surfs[0].name}
+            # one reference by its name; several (tangent continuous, taken as one) as a JSON list
+            self.source_reference = surfs[0].name if len(surfs) == 1 else json.dumps([o.name for o in surfs])
+            self._sc_first = set(self._sc_first) | {o.name for o in surfs}
             self._sc_then = "pick the target references (surfaces, or curves for a curve reference), then Space"
             set_status(context, f"{self.bl_label}: {self._sc_then}.   Esc: cancel")
             return False
@@ -706,11 +982,23 @@ class SURFCORE_OT_feature_modifier(bpy.types.Operator):
         L.prop(self, "mirror")
         L.prop(self, "rotation")
         L.prop(self, "flip_side")
+        L.prop(self, "reset_all", toggle=True)
+        L.label(text="Vector Options")
         L.prop(self, "vector")
         if self.vector == "PICKED":
             L.prop_search(self, "picked_vector", context.scene, "objects")
+        row = L.row()
+        if self.vector == "VIEW":
+            row.prop(self, "refresh_vector", toggle=True)
+        if self.vector in ("X", "Y", "Z", "VIEW"):
+            row.prop(self, "retain_vector", toggle=True)
+        L.label(text="Control Options")
+        row = L.row()
+        row.prop(self, "auto_update")
+        if not self.auto_update:
+            row.prop(self, "update", toggle=True)
         L.prop(self, "history")
-        L.prop(self, "reset_all", toggle=True)
+        L.prop(self, "continuity_check")
 
     def opts(self):
         o = {k: getattr(self, k) for k in OPT_KEYS}
@@ -722,6 +1010,8 @@ class SURFCORE_OT_feature_modifier(bpy.types.Operator):
         for k in NEW_DEFAULTS:                      # only when set: older histories and their results stay as they were
             if getattr(self, k) != NEW_DEFAULTS[k]:
                 o[k] = getattr(self, k)
+        if self.keep_continuity:                    # also between the copies (o2): only new runs, older histories unchanged
+            o["between"] = True
         if self.vector == "VIEW":
             o["dir"] = list(self.sc_view) if any(self.sc_view) else [0.0, 0.0, -1.0]
         elif self.vector == "PICKED":
@@ -731,13 +1021,71 @@ class SURFCORE_OT_feature_modifier(bpy.types.Operator):
 
     def _reset(self):
         """Reset All: every option at its default."""
-        keep = {"feature", "source_reference", "targets", "sc_view", "picked_vector"}
+        keep = {"feature", "source_reference", "targets", "sc_view", "picked_vector", "sc_retained", "sc_applied"}
         for name, d in SURFCORE_OT_feature_modifier.__annotations__.items():
             kw = getattr(d, "keywords", {})
             if name not in keep and "default" in kw:
                 setattr(self, name, kw["default"])
 
+    OPTIONS = ("keep_ratio", "multiple_outputs", "keep_continuity", "continuity", "shrink_to_trim", "cv_mode", "min_degree",
+               "lock_scale", "scale_u", "scale_v", "lock_slide", "slide_u", "slide_v", "mirror", "rotation", "flip_side",
+               "vector", "picked_vector", "history", "continuity_check")
+
     def execute(self, context):
+        """Auto Update off: changed options wait for Update (as Ball Corner)."""
+        now = {k: getattr(self, k) for k in self.OPTIONS}
+        hold = None
+        if not self.auto_update and not self.update and self.sc_applied and not self.reset_all:
+            try:
+                hold = json.loads(self.sc_applied)
+            except ValueError:
+                hold = None
+        if hold:
+            for k, v in hold.items():
+                if k in now:
+                    setattr(self, k, v)
+        try:
+            res = self._execute(context)
+        finally:
+            if hold:
+                for k, v in now.items():
+                    setattr(self, k, v)
+        if not hold:
+            self.sc_applied = json.dumps({k: getattr(self, k) for k in self.OPTIONS})
+        self.update = False
+        if hold and now != hold:
+            self.report({'INFO'}, "Feature Modifier: options changed; press Update to apply them (Auto Update off)")
+        return res
+
+    def _vector_setup(self, context):
+        """Refresh Vector (View: the present view) and Retain Vector (the direction as a construction vector, then
+        Picked; made again after the options window's undo)."""
+        rv3d = getattr(context, "region_data", None)
+        if self.vector == "VIEW" and rv3d is not None and (self.refresh_vector or not any(self.sc_view)):
+            v = rv3d.view_rotation.to_matrix().col[2]
+            self.sc_view = (-v[0], -v[1], -v[2])
+        self.refresh_vector = False
+        if self.retain_vector and self.vector in ("X", "Y", "Z", "VIEW"):
+            d = VECTORS.get(self.vector) or (tuple(self.sc_view) if any(self.sc_view) else (0.0, 0.0, -1.0))
+            refs = [bpy.data.objects.get(n) for n in _names(self.source_reference)]
+            at = refs[0].matrix_world.translation if refs and refs[0] is not None else (0.0, 0.0, 0.0)
+            self.sc_retained = json.dumps({"at": [float(x) for x in at], "dir": [float(x) for x in d]})
+            self.vector = "PICKED"
+        self.retain_vector = False
+        if self.vector == "PICKED" and self.sc_retained:
+            info = json.loads(self.sc_retained)
+            ob = bpy.data.objects.get(info.get("name", ""))
+            if ob is None or ob.get("sc_construction") != "VECTOR":
+                from .construct import build
+                from .units import mm_per_unit
+                a = np.array(info["at"])
+                d = np.array(info["dir"]) / max(np.linalg.norm(info["dir"]), 1e-300)
+                ob = build(context, "VECTOR", [tuple(a), tuple(a + d * 100.0 / mm_per_unit())])
+                info["name"] = ob.name
+                self.sc_retained = json.dumps(info)
+            self.picked_vector = ob.name
+
+    def _execute(self, context):
         from . import is_surface
         from .curves import is_sc_curve
         from .curveedit import new_curve
@@ -748,29 +1096,34 @@ class SURFCORE_OT_feature_modifier(bpy.types.Operator):
         context.view_layer.update()
         if self.reset_all:
             self._reset()
-        rv3d = getattr(context, "region_data", None)
-        if self.vector == "VIEW" and rv3d is not None and not any(self.sc_view):
-            v = rv3d.view_rotation.to_matrix().col[2]
-            self.sc_view = (-v[0], -v[1], -v[2])
-        ref = bpy.data.objects.get(self.source_reference)
+        names = json.loads(self.feature or "[]") or [o.name for o in _picked_inputs(context)]
+        self._vector_setup(context)                 # (Retain Vector changes the selection)
+        rnames = _names(self.source_reference)
+        rs = [bpy.data.objects.get(n) for n in rnames]
+        ref = rs[0] if rs and all(o is not None for o in rs) else None
         curve_ref = ref is not None and is_sc_curve(ref)
         kind_ok = is_sc_curve if curve_ref else is_surface
         tgts = [bpy.data.objects.get(n) for n in json.loads(self.targets or "[]")]
         tgts = [o for o in tgts if o is not None and kind_ok(o)]
-        if ref is None or not (curve_ref or is_surface(ref)) or not tgts:
+        if ref is None or not all(kind_ok(o) for o in rs) or not tgts:
             self.report({'INFO'}, "Feature Modifier: pick the source objects, Space, the source reference, Space, the "
                                   "target references, Space")
             return {'CANCELLED'}
-        if TRIM_KEY in ref:
+        if any(TRIM_KEY in o for o in rs):
             self.report({'WARNING'}, "Feature Modifier: Trimmed surfaces cannot be used as a reference source.")
+            return {'CANCELLED'}
+        ref_spec = rnames[0] if len(rnames) == 1 else list(rnames)
+        try:
+            ref_world = target_world(ref_spec)
+        except ValueError as e:
+            self.report({'WARNING'}, f"Feature Modifier: source references: {e}")
             return {'CANCELLED'}
         try:
             opts = self.opts()
         except ValueError as e:
             self.report({'WARNING'}, f"Feature Modifier: {e}")
             return {'CANCELLED'}
-        skip = {ref.name} | {o.name for o in tgts}
-        names = json.loads(self.feature or "[]") or [o.name for o in _picked_inputs(context)]
+        skip = set(rnames) | {o.name for o in tgts}
         feature = [bpy.data.objects[n] for n in names if n in bpy.data.objects and n not in skip]
         feature = [o for o in feature if is_surface(o) or is_sc_curve(o)]
         if not feature:
@@ -782,12 +1135,12 @@ class SURFCORE_OT_feature_modifier(bpy.types.Operator):
         groups = [[t] for t in tgts] if self.multiple_outputs or len(tgts) == 1 else [tgts]
         for grp in groups:                      # Multiple Outputs off: one output over all targets joined
             target = grp[0].name if len(grp) == 1 else [t.name for t in grp]
-            refs = [ref.name] + [t.name for t in grp]
-            base = {"reference": ref.name, "target": target, "feature": [o.name for o in feature],
+            refs = list(rnames) + [t.name for t in grp]
+            base = {"reference": ref_spec, "target": target, "feature": [o.name for o in feature],
                     "surfaces": ([] if curve_ref else refs) + [o.name for o in feature if is_surface(o)],
                     "curves": (refs if curve_ref else []) + [o.name for o in feature if not is_surface(o)], **opts}
             try:
-                res = feature_modify(_world(ref.name), target_world(target), srcs, opts)
+                res = feature_modify(ref_world, target_world(target), srcs, opts)
             except (ValueError, np.linalg.LinAlgError) as e:
                 self.report({'WARNING'}, f"Feature Modifier: {', '.join(t.name for t in grp)}: {e}")
                 continue
@@ -804,6 +1157,13 @@ class SURFCORE_OT_feature_modifier(bpy.types.Operator):
                     if not self.history:
                         del ob[BUILD_KEY]
                 made.append(ob)
+        if made and self.continuity_check:      # Control Options > Continuity Check: between the copies and the targets
+            from .diagnose import continuity_locator
+            new_s = [o for o in made if "sc_surface" in o]
+            summary = continuity_locator(context, new_s + [t for t in tgts if is_surface(t)],
+                                         "G2" if self.keep_continuity and self.continuity == "G2" else "G1") \
+                if new_s else None
+            notes.append("Continuity Check: " + (summary or "the new surfaces meet nothing"))
         if made:
             _select(context, made)
         self.report({'INFO'}, f"Feature Modifier: {len(made)} object(s) on {len(tgts)} target(s)"

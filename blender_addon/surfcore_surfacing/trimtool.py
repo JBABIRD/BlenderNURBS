@@ -244,34 +244,41 @@ def _redraw(context):
 
 
 def chain_of(context, cob, angle=1.0):
-    """Curves joined end to end with cob, tangent within `angle` degrees (Chain Select), in chain order."""
+    """Curves joined end to end with cob, tangent within `angle` degrees (Chain Select), in chain order. Two ends meet within
+    1e-4 of the larger of the two curves (as chainrun.link: the CVs' extent; or the chord where that is longer), so the chain is
+    the same whichever of its curves is picked."""
     from .curves import is_sc_curve
     from .curveedit import world
     sc = _sc()
+    memo = {}
 
     def ends(o):
-        c = world(o)
-        a, b = c[1][c[0]], c[1][-c[0] - 1]
-        out = []
-        for t, sgn in ((a, -1.0), (b, 1.0)):
-            r = sc.curve_eval(c, t, 1)
-            d = np.array(r[1], dtype=np.float64)
-            out.append((np.array(r[0], dtype=np.float64), sgn * d / (np.linalg.norm(d) or 1.0)))
-        return out
+        """([(point, unit direction out of the curve)] at its start and end, its size)."""
+        if o.name not in memo:
+            c = world(o)
+            a, b = c[1][c[0]], c[1][-c[0] - 1]
+            out = []
+            for t, sgn in ((a, -1.0), (b, 1.0)):
+                r = sc.curve_eval(c, t, 1)
+                d = np.array(r[1], dtype=np.float64)
+                out.append((np.array(r[0], dtype=np.float64), sgn * d / (np.linalg.norm(d) or 1.0)))
+            size = max(1e-6, float(np.ptp(np.array(c[2], dtype=np.float64), axis=0).max()), float(np.linalg.norm(out[0][0] - out[1][0])))
+            memo[o.name] = (out, size)
+        return memo[o.name]
     others = [o for o in context.view_layer.objects if o is not None and o is not cob and is_sc_curve(o)
               and o.visible_get()]
-    size = 1e-6
     found, todo = [cob], [cob]
     while todo:
         cur = todo.pop()
-        ce_ = ends(cur)
-        size = max(size, float(np.linalg.norm(ce_[0][0] - ce_[1][0])))
+        ce_, size_a = ends(cur)
         for o in others:
             if o in found:
                 continue
+            eo, size_b = ends(o)
+            tol = 1e-4 * max(size_a, size_b)
             for p, d in ce_:
-                for q, e in ends(o):
-                    if np.linalg.norm(p - q) <= 1e-4 * size and float(np.dot(d, -e)) >= math.cos(math.radians(angle)):
+                for q, e in eo:
+                    if np.linalg.norm(p - q) <= tol and float(np.dot(d, -e)) >= math.cos(math.radians(angle)):
                         found.append(o)
                         todo.append(o)
                         break

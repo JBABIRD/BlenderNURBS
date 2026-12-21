@@ -4078,6 +4078,10 @@ def _rebuild(o):
                 before = [c for c in cuts.get(t, ()) if c[0] < at]
                 if before:
                     spec["retrim"][t] = max(before, key=lambda c: c[0])[1]
+        if spec.get("tool") == "FILLETSET":       # a set fillet: as many surfaces as the chain crosses now
+            spec = sync_set_pieces(o, spec)
+            if spec is None:                      # (this one is gone: the fillet has fewer surfaces now)
+                return
         make_or_update(o, spec, o.name, o.users_collection)
         if at is not None:
             for t in spec.get("retrim") or {}:
@@ -6743,6 +6747,100 @@ def set_contacts(spec, res, k):
                 uv = uv[1:]
             line.extend(uv)
     return out
+
+
+def sync_set_pieces(o, spec):
+    """History of a set fillet whose chain crosses another number of surfaces now (an input moved, so that a surface no longer
+    touches the ball or another one does, or a joint came or went): the fillet's surfaces there are now are matched to the old
+    ones by the nearness of their middles, so a surface that goes on keeps its name; missing ones are made beside the others
+    (with the tool's record, so Query Edit opens them with the rest), surplus ones are deleted, and inputs that no surface
+    touches any more get their trims from before the fillet back. Done once per history run for all surfaces of the fillet (by
+    the first one built again). Returns the spec of `o` (its piece number may have changed), None when `o` was deleted.
+    Plain geometry, not compared with Alias."""
+    from . import rebuild_display, sc
+    from .filletradius import set_pieces
+    from .importing import TRIM_KEY
+    skip = {"piece", "retrim", "retrim_sides", "retrim_at", "open_cut"}
+    key = json.dumps({k: v for k, v in spec.items() if k not in skip}, sort_keys=True)
+    done = _running.setdefault("sets", set()) if _running is not None else set()
+    if key in done:
+        return spec
+    done.add(key)
+    obs = set_pieces(spec)
+    if o not in obs:
+        obs.append(o)
+    try:
+        res = _fillet_sets_cached(sc, spec, [surface_world(n) for n in spec["surfaces"]])
+    except ValueError:
+        return spec                               # (its rebuild reports why)
+    n = len(res)
+    if not n or n == len(obs):
+        return spec
+
+    def middle(F):
+        return np.asarray(sc.surface_eval(F, [(0.5 * (F[2][0] + F[2][-1]), 0.5 * (F[3][0] + F[3][-1]))])[0][0], dtype=np.float64)
+    inputs = {nm: surface_world(nm) for nm in spec["surfaces"]}
+    names = list(spec["set_a"]) + list(spec["set_b"])
+    na = len(spec["set_a"])
+
+    def touches(F):
+        """The inputs an old surface (U along, V across) still lies on along its edges across (those that did not move)."""
+        P = np.asarray(F[6], dtype=np.float64)
+        tol = 1e-5 * float(np.linalg.norm(P.max(axis=0) - P.min(axis=0)))
+        out = set()
+        for e in (F[3][0], F[3][-1]):
+            pts = sc.surface_eval(F, [(F[2][0] + t * (F[2][-1] - F[2][0]), e) for t in (0.25, 0.5, 0.75)])[0]
+            for nm, S in inputs.items():
+                if any(sc.surface_closest(S, tuple(p))[2] < tol for p in pts):
+                    out.add(nm)
+        return out
+    olds = {ob.name: (middle(surface_world(ob.name)), touches(surface_world(ob.name)), json.loads(ob[BUILD_KEY]).get("piece", 0))
+            for ob in obs}
+    news = [(middle(r[0]), {names[i if on_a else na + i] for on_a, i, _uv in r[2]}) for r in res]
+    # the same inputs touched first, then the same place along the chain, then the nearest middles
+    pairs = sorted((-len(t & u), abs(j - k), float(np.linalg.norm(p - q)), name, k) for name, (p, t, j) in olds.items()
+                   for k, (q, u) in enumerate(news))
+    piece_of = {}
+    for _same, _place, _d, name, k in pairs:
+        if name not in piece_of and k not in piece_of.values():
+            piece_of[name] = k
+    kept = sorted((ob for ob in obs if ob.name in piece_of), key=lambda ob: piece_of[ob.name])
+    first, mine = kept[0], piece_of.get(o.name)
+    for ob in kept:
+        sp = json.loads(ob[BUILD_KEY])
+        if sp.get("piece") != piece_of[ob.name]:
+            ob[BUILD_KEY] = json.dumps({**sp, "piece": piece_of[ob.name]})
+    rec = json.loads(first["sc_tool"]) if "sc_tool" in first else None
+    last_i = max([json.loads(ob["sc_tool"]).get("i", 0) for ob in kept if "sc_tool" in ob] or [0])
+    name, collections, meta = first.name, list(first.users_collection), first.get("sc_metadata")
+    for ob in [ob for ob in obs if ob.name not in piece_of]:
+        for ch in list(ob.children):
+            bpy.data.objects.remove(ch, do_unlink=True)
+        bpy.data.objects.remove(ob, do_unlink=True)
+    for k in sorted(set(range(n)) - set(piece_of.values())):
+        ob = make_or_update(None, {**spec, "piece": k}, name, collections)
+        if rec is not None:
+            last_i += 1
+            ob["sc_tool"] = json.dumps({**rec, "i": last_i})
+        if meta:
+            ob["sc_metadata"] = meta
+        if _running is not None:
+            _running["plan"].add(ob.name)
+        contacts = set_contacts(spec, res, k) if spec.get("retrim") else None
+        if contacts:
+            retrim_inputs(ob, spec["retrim"], contacts)
+    if spec.get("retrim"):                        # inputs the fillet no longer touches: their trims from before it
+        touched = set().union(*(set_contacts(spec, res, k).keys() for k in range(n)))
+        for t, loops in spec["retrim"].items():
+            T = bpy.data.objects.get(t)
+            if T is None or t in touched:
+                continue
+            if loops:
+                T[TRIM_KEY] = json.dumps({"loops": loops})
+            elif TRIM_KEY in T:
+                del T[TRIM_KEY]
+            rebuild_display(T)
+    return None if mine is None else {**spec, "piece": mine}
 
 
 def make_fillet_sets(self, context, A, B, opts, flip_a, flip_b, trim):
