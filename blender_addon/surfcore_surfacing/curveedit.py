@@ -2477,9 +2477,9 @@ def _polyline_distance(p, P):
     return float(np.min(np.linalg.norm(a + ab * t[:, None] - p, axis=1))) if len(P) > 1 else float(np.linalg.norm(P[0] - p))
 
 
-def trim_edges(sc, S, uv, corner_deg=20.0):
+def trim_edges(sc, S, uv, corner_deg=20.0, also=None):
     """A trim loop (uv polyline of S) split into its edges at the corners (3D turns above corner_deg): a list
-    of uv polylines. A loop without corners is one closed edge."""
+    of uv polylines. A loop without corners is one closed edge. also(q): further points that are corners."""
     uv = list(uv)
     if len(uv) > 2 and np.allclose(uv[0], uv[-1]):
         uv = uv[:-1]
@@ -2492,7 +2492,7 @@ def trim_edges(sc, S, uv, corner_deg=20.0):
     for i in range(n):
         d0, d1 = P[i] - P[i - 1], P[(i + 1) % n] - P[i]
         l0, l1 = np.linalg.norm(d0), np.linalg.norm(d1)
-        if l0 > 0 and l1 > 0 and float(d0 @ d1) / (l0 * l1) < cos_lim:
+        if l0 > 0 and l1 > 0 and float(d0 @ d1) / (l0 * l1) < cos_lim or also is not None and also(uv[i]):
             corners.append(i)
     if not corners:
         return [uv + [uv[0]]]
@@ -2763,8 +2763,9 @@ class SURFCORE_OT_curve_duplicate(bpy.types.Operator):
 
     def _execute(self, context):
         from . import is_surface, mm_per_unit, surface_tuple
-        from .edges import edge_curve, picked
+        from .edges import picked
         from .surfedit import COS_KEY, sworld
+        from .trimedge import is_trim, label, outline
         made, notes = [], []
         sources = []                    # (new curve, what it was made from: a curve or a surface) for MinMax Display
         curves = picked_curves(context)
@@ -2814,7 +2815,8 @@ class SURFCORE_OT_curve_duplicate(bpy.types.Operator):
         edges = [e for e in picked(context.scene) if e[0] in bpy.data.objects]
         for name, e in edges:
             ob = bpy.data.objects[name]
-            add(f"{name} {e}", edge_curve(surface_tuple(ob, world=True), e), ob, kind=f"edge {e}")
+            crv, pts = outline(name, e, self.fit_tol)
+            add(f"{name} {label(e)}", crv, ob, pts, kind="trim edge" if is_trim(e) else f"edge {e}")
         edged = {name for name, _e in edges}
         for ob in context.selected_objects:
             if is_surface(ob) and not ob.get("sc_display") and ob.name not in edged:
@@ -3276,7 +3278,8 @@ def fillet_near(cs, crvs):
 def trim_to_fillet(a, b, ua, ub, nrm):
     """Curve Fillet's Trim: each curve cut at its contact, the part towards the corner removed. The corner is the crossing
     nearest to the contacts (seen along the plane's normal), where the curves do not cross their closest points. A closed
-    curve loses only its part between the contact and the corner. Returns the two curves (None: not cut)."""
+    curve loses only its part between the contact and the corner. Returns for each curve (the part that stays, which of its
+    ends is the contact (0 / 1), the part that goes), or None: not cut."""
     sc = _sc()
     pa, pb = (np.array(sc.curve_eval(c, u, 0)[0]) for c, u in ((a, ua), (b, ub)))
     hits = curve_curve_hits(a, b, nrm, both=True)
@@ -3302,10 +3305,186 @@ def trim_to_fillet(a, b, ua, ub, nrm):
             tc = 0.0 if t < 0.5 else 1.0           # (it starts and ends at the corner now: the near part goes)
         if 1e-4 < t < 1 - 1e-4:
             p0, p1 = sc.curve_split(c, t)
-            out.append(p0 if tc > t else p1)       # keep the piece away from the corner
+            out.append((p0, 1, p1) if tc > t else (p1, 0, p0))       # keep the piece away from the corner
         else:
             out.append(None)
     return out
+
+
+def fillet_curve(a, b, opts, nrm, near):
+    """Curve Fillet between the curves a and b with the tool's options (a dict: an operator's or a history's).
+    Returns (fillet, parameter of the contact on a, on b)."""
+    sec = opts["section"]
+
+    def build(r):
+        if sec in ("G2", "G3"):
+            return curve_fillet_g2(a, b, r, nrm, opts["form"], (opts["curvature_side"] != "SIDE2", opts["curvature_side"] != "SIDE1"),
+                                   3 if sec == "G3" else 2, near)
+        return _sc().curve_fillet(a, b, r, nrm, sec != "TANGENT", near)
+    if opts["construction"] == "CHORD":          # the radius scaled until the contacts are Chord Length apart
+        r = chord = opts["chord"]
+        out = build(r)
+        for _ in range(30):
+            got = (_tangent_offset(a, b, out) if opts["specify"] == "TANGENT_OFFSET" else
+                   float(np.linalg.norm(np.array(out[0][2][0]) - np.array(out[0][2][-1]))))
+            if got < 1e-12 or abs(got - chord) <= 1e-9 * chord:
+                break
+            r *= chord / got
+            out = build(r)
+    else:
+        out = build(opts["radius"])
+    arc, ua, ub = out
+    if sec == "CHAMFER":
+        arc = (1, [0.0, 0.0, 1.0, 1.0], [tuple(arc[2][0]), tuple(arc[2][-1])], None)
+    return arc, ua, ub
+
+
+# ---- Curve Fillet's history. With Trim the picked curves themselves are cut, so the fillet keeps each one's shape from
+# before it ("retrim", as fillets keep the trims of their surfaces; "retrim_at": the order of the cuts) and a curve its
+# shape after the last cut (CUT_KEY). An update starts from the uncut shapes. A curve whose shape is not the one after
+# the cut was edited since: its uncut shape is then the edited one carried on past the contact by the length that went
+# ("cut_ends"). A curve cut by several fillets is written once, by the last of them.
+
+CUT_KEY = "sc_cut_curve"
+
+
+def curve_state(ob):
+    from .curves import curve_tuple
+    deg, knots, pts, _w = curve_tuple(ob)
+    return {"degree": deg, "knots": [float(x) for x in knots], "cv": [float(c) for p in pts for c in p]}
+
+
+def _state_curve(st):
+    cv = st["cv"]
+    return (st["degree"], list(st["knots"]), [tuple(cv[i:i + 3]) for i in range(0, len(cv), 3)], None)
+
+
+def _local_state(ob, crv_world):
+    from . import to_local
+    from .curves import polynomial
+    deg, knots, pts, _w = polynomial(crv_world)
+    return {"degree": deg, "knots": [float(x) for x in knots], "cv": [float(c) for p in to_local(ob, pts) for c in p]}
+
+
+def _state_world(ob, st):
+    from . import to_world
+    deg, knots, pts, _w = _state_curve(st)
+    return deg, knots, to_world(ob, pts), None
+
+
+def same_state(a, b):
+    if a["degree"] != b["degree"] or len(a["knots"]) != len(b["knots"]) or len(a["cv"]) != len(b["cv"]):
+        return False
+    size = max(max(map(abs, a["cv"])), 1e-300)
+    return (max(abs(x - y) for x, y in zip(a["cv"], b["cv"])) <= 1e-9 * size
+            and max(abs(x - y) for x, y in zip(a["knots"], b["knots"])) <= 1e-9 * max(abs(a["knots"][-1] - a["knots"][0]), 1e-300))
+
+
+def put_state(ob, st, cut=False):
+    """Give a curve this shape (local), if it has another one (writing the same again would be a change that its history
+    follows, without end). cut: what a fillet left of it."""
+    from .curves import rebuild_display, write_curve
+    if ob.mode != 'EDIT':
+        if curve_state(ob) != st:
+            write_curve(ob, _state_curve(st))
+            rebuild_display(ob)
+        if cut:
+            ob[CUT_KEY] = json.dumps(st)
+
+
+def _cutters(name):
+    """The fillets that trimmed the curve `name`: [(when, the end they cut and the length that went)], the first one first."""
+    from .surftools import BUILD_KEY
+    out = {}                                     # (by time: a copy of a fillet is no second cut)
+    for o in bpy.data.objects:
+        if BUILD_KEY in o and '"CURVEFILLET"' in o[BUILD_KEY]:
+            sp = json.loads(o[BUILD_KEY])
+            if sp.get("tool") == "CURVEFILLET" and name in (sp.get("retrim") or {}):
+                out[sp["retrim_at"]] = sp["cut_ends"].get(name)
+    return sorted(out.items())
+
+
+def _uncut(ob, st, at, frac):
+    """A trimmed curve's shape before the cut `at` (local) and the place of the pick on it. st: the one kept then, which
+    holds unless the curve was edited since."""
+    now, last = curve_state(ob), json.loads(ob[CUT_KEY]) if CUT_KEY in ob else None
+    if last is None or same_state(now, last):
+        return st, frac
+    sc = _sc()
+    old, was, crv = _state_curve(st), _state_curve(last), _state_curve(now)
+    P, Q = np.array(crv[2]), np.array(was[2])
+    turned = (np.linalg.norm(P[0] - Q[-1]) + np.linalg.norm(P[-1] - Q[0])
+              < np.linalg.norm(P[0] - Q[0]) + np.linalg.norm(P[-1] - Q[-1]))        # (Reverse: its ends changed places)
+    f = _norm_param(was, sc.curve_closest(was, tuple(sc.curve_eval(old, _at(old, frac), 0)[0]))[0])
+    p = sc.curve_eval(crv, _at(crv, 1.0 - f if turned else f), 0)[0]
+    for when, cut in reversed(_cutters(ob.name)):
+        if cut and when >= at:
+            crv = sc.curve_extend(crv, bool(cut[0]) != bool(turned), cut[1])
+    return ({"degree": crv[0], "knots": [float(x) for x in crv[1]], "cv": [float(c) for q in crv[2] for c in q]},
+            float(_norm_param(crv, sc.curve_closest(crv, tuple(p))[0])))
+
+
+def _at(crv, frac):
+    lo, hi = _domain(crv)
+    return lo + frac * (hi - lo)
+
+
+def update_fillet_build(ob, spec, cuts):
+    """History of Curve Fillet: the fillet again and, with Trim, the curves cut again (cuts: {curve: [(when, shape)]}, what
+    was rebuilt or cut earlier in this update)."""
+    from types import SimpleNamespace
+    from . import REPORT_KEY
+    from .surftools import BUILD_KEY
+    cs = [bpy.data.objects.get(n) for n in spec["curves"]]
+    if any(c is None for c in cs):
+        raise ValueError("an input curve is missing")
+    rt, at = spec.get("retrim"), spec.get("retrim_at")
+    base, given, last = [], {}, {}
+    for i, c in enumerate(cs):
+        if not rt:
+            base.append(world(c))
+            continue
+        before = [x for x in cuts.get(c.name, ()) if x[0] < at]
+        if before:
+            st = given[c.name] = max(before, key=lambda x: x[0])[1]
+        else:
+            st, spec["near"][i] = _uncut(c, rt[c.name], at, spec["near"][i])
+        rt[c.name] = st
+        last[c.name] = _cutters(c.name)[-1][0] <= at
+        base.append(_state_world(c, st))
+    a, b = base
+    nrm = _plane_normal((1, [], list(a[2]) + list(b[2]), None), bpy.context, SimpleNamespace(sc_view=tuple(spec["view"])))
+    near = tuple(tuple(map(float, _sc().curve_eval(q, _at(q, f), 0)[0])) for q, f in zip(base, spec["near"]))
+    try:
+        arc, ua, ub = fillet_curve(a, b, spec, nrm, near)
+    except ValueError:
+        for c in cs:                             # no fillet: the curve as it came to this tool, not cut here
+            if c.name in given:
+                spec["cut_ends"][c.name] = None
+                if last[c.name]:
+                    put_state(c, given[c.name], cut=True)
+        if given:
+            ob[BUILD_KEY] = json.dumps(spec)
+        raise
+    put_state(ob, _local_state(ob, arc))
+    if rt and all(c.mode != 'EDIT' for c in cs):
+        cut_curves(cs, spec, trim_to_fillet(a, b, ua, ub, nrm), cuts, last)
+        ob[BUILD_KEY] = json.dumps(spec)
+    if str(ob.get(REPORT_KEY, "")).startswith("History: "):
+        del ob[REPORT_KEY]
+
+
+def cut_curves(cs, spec, pieces, cuts, last):
+    """The trimmed curves written, and into the history which end went by how much."""
+    for c, got in zip(cs, pieces):
+        st, end = spec["retrim"][c.name], None
+        if got is not None:
+            st = _local_state(c, got[0])
+            end = [got[1], _length(_state_curve(_local_state(c, got[2])))]
+        spec["cut_ends"][c.name] = end
+        cuts.setdefault(c.name, []).append((spec["retrim_at"], st))
+        if last[c.name]:
+            put_state(c, st, cut=True)
 
 
 class SURFCORE_OT_curve_fillet(_Edit, bpy.types.Operator):
@@ -3345,48 +3524,55 @@ class SURFCORE_OT_curve_fillet(_Edit, bpy.types.Operator):
                           description="G1 Tangent: the Center Radius, the fillet's radius of curvature in its middle; "
                                       "G1 Circular / G0 Chamfer: the circle's radius (Alias' default 5 mm)")
     trim: BoolProperty(name="Trim", default=False)        # Alias: originals are not trimmed
+    history: BoolProperty(name="Create History", default=True,
+                          description="The fillet follows when one of the two curves changes (Alias default); with Trim the "
+                                      "curves are trimmed again")
     sc_view: VIEW_PROP
+
+    OPTIONS = ("section", "form", "curvature_side", "construction", "chord", "specify", "radius")
 
     def execute(self, context):
         cs = self.curves(context)
         if not cs:
             return {'CANCELLED'}
+        cs = cs[:2]
         a, b = world(cs[0]), world(cs[1])
         nrm = _plane_normal((1, [], list(a[2]) + list(b[2]), None), context, self)
         near = fillet_near(cs, (a, b))
-
-        def build(r):
-            if self.section in ("G2", "G3"):
-                return curve_fillet_g2(a, b, r, nrm, self.form,
-                                       (self.curvature_side != "SIDE2", self.curvature_side != "SIDE1"),
-                                       3 if self.section == "G3" else 2, near)
-            return _sc().curve_fillet(a, b, r, nrm, self.section != "TANGENT", near)
+        opts = {k: getattr(self, k) for k in self.OPTIONS}
         try:
-            if self.construction == "CHORD":     # the radius scaled until the contacts are Chord Length apart
-                r = self.chord
-                out = build(r)
-                for _ in range(30):
-                    got = (_tangent_offset(a, b, out) if self.specify == "TANGENT_OFFSET" else
-                           float(np.linalg.norm(np.array(out[0][2][0]) - np.array(out[0][2][-1]))))
-                    if got < 1e-12 or abs(got - self.chord) <= 1e-9 * self.chord:
-                        break
-                    r *= self.chord / got
-                    out = build(r)
-                arc, ua, ub = out
-            else:
-                arc, ua, ub = build(self.radius)
+            arc, ua, ub = fillet_curve(a, b, opts, nrm, near)
         except ValueError as e:
             self.report({'WARNING'}, str(e))
             return {'CANCELLED'}
-        if self.section == "CHAMFER":
-            arc = (1, [0.0, 0.0, 1.0, 1.0], [tuple(arc[2][0]), tuple(arc[2][-1])], None)
         made = [new_curve(context, "fillet", arc, cs[0])]
-        if self.trim:
-            for o, c in zip(cs, trim_to_fillet(a, b, ua, ub, nrm)):
-                if c is not None:
-                    replace_curve(o, c)
+        pieces = trim_to_fillet(a, b, ua, ub, nrm) if self.trim else [None, None]
+        history = self.history
+        if history and self.trim and self._ring(cs):
+            history = False
+            self.report({'INFO'}, "Curve Fillet: no history: with Trim, a curve on surface or a curve built from the other "
+                                  "one cannot be trimmed again")
+        if history:
+            from .surftools import BUILD_KEY, retrim_stamp
+            spec = {"tool": "CURVEFILLET", "curves": [o.name for o in cs], "surfaces": [], **opts, "view": list(self.sc_view),
+                    "near": [float(_norm_param(c, _sc().curve_closest(c, p)[0])) for c, p in zip((a, b), near)]}
+            if self.trim:
+                spec.update(retrim={o.name: curve_state(o) for o in cs}, retrim_at=retrim_stamp(), cut_ends={})
+                cut_curves(cs, spec, pieces, {}, {o.name: True for o in cs})
+            made[0][BUILD_KEY] = json.dumps(spec)
+        else:
+            for o, got in zip(cs, pieces):
+                if got is not None:
+                    replace_curve(o, got[0])
         _select(context, made)
         return {'FINISHED'}
+
+    @staticmethod
+    def _ring(cs):
+        """Would cutting these curves again change what one of them is made from?"""
+        from .surftools import history_plan
+        names = [o.name for o in cs]
+        return any(COS_KEY_ in o for o in cs) or any(set(history_plan([n])) & set(names) for n in names)
 
 
 class SURFCORE_OT_curve_trim(_Edit, bpy.types.Operator):
@@ -3519,6 +3705,9 @@ class SURFCORE_OT_curve_trim(_Edit, bpy.types.Operator):
                                              "cutters": [], "range": [a, b]})
         self._show_original(o)
         _select(context, made)
+        if history:                              # Alias: arrow manipulators at both ends of the kept part
+            from .meshman import made as start_manipulators
+            start_manipulators(self, made[0])
         self.report({'INFO'}, f"Curve & COS Trim (Range {a:.4g} .. {b:.4g}): {len(made)} curve(s)")
         return {'FINISHED'}
 
@@ -4037,6 +4226,72 @@ def _denorm(c, t):
     return a + (b - a) * t
 
 
+def project_tangent(crv, S, opts, crossing=False):
+    """Project Tangent (the operator's options as a dict): the end of the curve nearest the surface S gets its tangent there; crossing:
+    S is the plane of two curves. Returns (curve, {"p": the end, "dir": its tangent into the curve, "length": for Scale 1, "n":
+    the normal, "u": the U direction, "stats": Alias' Tangent Stats}) or None: the tangent has no direction in the plane."""
+    sc = _sc()
+    d, k, p, w = crv
+    p = [np.array(q, dtype=float) for q in p]
+    ends = []
+    for i0, i1, i2 in ((0, 1, 2), (len(p) - 1, len(p) - 2, len(p) - 3)):
+        u, v, dist = sc.surface_closest(S, tuple(p[i0]))
+        ends.append((dist, i0, i1, i2, u, v))
+    dist, i0, i1, i2, u, v = min(ends)
+    D = [[np.array(x, dtype=float) for x in row] for row in sc.surface_derivs(S, u, v, 2)]
+    su, sv = D[1][0], D[0][1]
+    n = np.cross(su, sv)
+    if np.linalg.norm(n) < 1e-300:
+        pts, nrms = sc.surface_eval(S, [(u, v)])
+        n = np.array(nrms[0], dtype=float)
+    n /= max(np.linalg.norm(n), 1e-300)
+    t = p[i1] - p[i0]
+    length = float(np.linalg.norm(t))
+    if opts["align"] == "NORMAL":
+        tp = t - n * np.dot(t, n)
+    elif opts["align"] == "ALONG_NORMAL":          # Alias 2027.1: the forward tangent along +(Su x Sv)
+        tp = -n
+    elif crossing:                          # two curves, as Alias 2027.1 (2026-12-13, three cases): Align U
+        e = (su if opts["align"] == "U" else sv)  # along the first curve with the old tangent's sense, Align V
+        e = e / max(np.linalg.norm(e), 1e-300)  # the end tangent along the second curve as it runs
+        if opts["align"] == "U":
+            tp = e if np.dot(t, e) > 0 else -e
+        else:
+            tp = -e
+    else:                                   # as Alias (two cases): the curve leaves along +U or -V
+        tp = -su if opts["align"] == "U" else sv  # (tp points from the end into the curve)
+    if np.linalg.norm(tp) < 1e-300:
+        return None                            # the tangent is along the normal: no direction in the plane
+    tp = tp / np.linalg.norm(tp)
+    if opts["reverse"] and opts["align"] not in ("U", "V"):  # Alias: Reverse leaves Align U / V
+        tp = -tp
+    if abs(opts["rotation"]) > 0:
+        a = math.radians(opts["rotation"])
+        tp = tp * math.cos(a) + np.cross(n, tp) * math.sin(a)
+    if abs(opts["tangent_angle"]) > 0:          # as Alias: a right-handed turn about the U direction
+        a = math.radians(opts["tangent_angle"])
+        ax = su / max(np.linalg.norm(su), 1e-300)
+        tp = tp * math.cos(a) + np.cross(ax, tp) * math.sin(a) + ax * np.dot(ax, tp) * (1.0 - math.cos(a))
+    proj = np.linalg.norm(t - n * np.dot(t, n))
+    ln = length if opts["keep_length"] or opts["align"] != "NORMAL" else float(proj)
+    p[i0] = np.array(D[0][0])
+    p[i1] = p[i0] + tp * ln * opts["scale"]
+    if opts["control"] == "CURVATURE" and d >= 2 and len(p) >= 3 and i2 not in (i0, i1):
+        p = _match_normal_curvature(d, k, p, w, i0, i2, D, n)
+    new = (d, k, [tuple(map(float, q)) for q in p], w)
+    at = {"p": p[i0], "dir": tp, "length": float(ln), "n": n, "u": su / max(np.linalg.norm(su), 1e-300), "stats": ""}
+    try:                                    # Tangent Stats as Alias: the end point and the derivative C'(t) there
+        from .units import mm_per_unit
+        mm = mm_per_unit(bpy.context.scene)
+        ta, tb = _domain(new)
+        pos, der = sc.curve_eval(new, float(ta if i0 == 0 else tb), 1)
+        at["stats"] = ("Position  %s\nVector  %s" % (" ".join("%.4f" % (x * mm) for x in pos),
+                                                     " ".join("%.4f" % (x * mm) for x in der)))
+    except Exception:
+        at["stats"] = ""
+    return new, at
+
+
 class SURFCORE_OT_curve_project_tangent(bpy.types.Operator):
     """Project Tangent: make the curve's end tangent lie in the tangent plane of a picked surface, or of the plane
     of two curves that intersect at its end (pick the curve, then the two intersecting curves)"""
@@ -4106,66 +4361,19 @@ class SURFCORE_OT_curve_project_tangent(bpy.types.Operator):
             return {'CANCELLED'}
         else:
             S = surface_tuple(ss[0], world=True)
-        sc = _sc()
+        opts = {n: getattr(self, n) for n in ("control", "align", "reverse", "scale", "rotation", "tangent_angle", "keep_length")}
         for o in cs:
-            d, k, p, w = world(o)
-            p = [np.array(q, dtype=float) for q in p]
-            ends = []
-            for i0, i1, i2 in ((0, 1, 2), (len(p) - 1, len(p) - 2, len(p) - 3)):
-                u, v, dist = sc.surface_closest(S, tuple(p[i0]))
-                ends.append((dist, i0, i1, i2, u, v))
-            dist, i0, i1, i2, u, v = min(ends)
-            D = [[np.array(x, dtype=float) for x in row] for row in sc.surface_derivs(S, u, v, 2)]
-            su, sv = D[1][0], D[0][1]
-            n = np.cross(su, sv)
-            if np.linalg.norm(n) < 1e-300:
-                pts, nrms = sc.surface_eval(S, [(u, v)])
-                n = np.array(nrms[0], dtype=float)
-            n /= max(np.linalg.norm(n), 1e-300)
-            t = p[i1] - p[i0]
-            length = float(np.linalg.norm(t))
-            if self.align == "NORMAL":
-                tp = t - n * np.dot(t, n)
-            elif self.align == "ALONG_NORMAL":          # Alias 2027.1: the forward tangent along +(Su x Sv)
-                tp = -n
-            elif crossing:                          # two curves, as Alias 2027.1 (2026-12-13, three cases): Align U
-                e = (su if self.align == "U" else sv)  # along the first curve with the old tangent's sense, Align V
-                e = e / max(np.linalg.norm(e), 1e-300)  # the end tangent along the second curve as it runs
-                if self.align == "U":
-                    tp = e if np.dot(t, e) > 0 else -e
-                else:
-                    tp = -e
-            else:                                   # as Alias (two cases): the curve leaves along +U or -V
-                tp = -su if self.align == "U" else sv  # (tp points from the end into the curve)
-            if np.linalg.norm(tp) < 1e-300:
+            crv = world(o)
+            got = project_tangent(crv, S, opts, crossing)
+            if got is None:
                 continue                            # the tangent is along the normal: no direction in the plane
-            tp = tp / np.linalg.norm(tp)
-            if self.reverse and self.align not in ("U", "V"):  # Alias: Reverse leaves Align U / V
-                tp = -tp
-            if abs(self.rotation) > 0:
-                a = math.radians(self.rotation)
-                tp = tp * math.cos(a) + np.cross(n, tp) * math.sin(a)
-            if abs(self.tangent_angle) > 0:          # as Alias: a right-handed turn about the U direction
-                a = math.radians(self.tangent_angle)
-                ax = su / max(np.linalg.norm(su), 1e-300)
-                tp = tp * math.cos(a) + np.cross(ax, tp) * math.sin(a) + ax * np.dot(ax, tp) * (1.0 - math.cos(a))
-            proj = np.linalg.norm(t - n * np.dot(t, n))
-            ln = length if self.keep_length or self.align != "NORMAL" else float(proj)
-            p[i0] = np.array(D[0][0])
-            p[i1] = p[i0] + tp * ln * self.scale
-            if self.control == "CURVATURE" and d >= 2 and len(p) >= 3 and i2 not in (i0, i1):
-                p = _match_normal_curvature(d, k, p, w, i0, i2, D, n)
-            new = (d, k, [tuple(map(float, q)) for q in p], w)
+            new, at = got
             replace_curve(o, new)
-            try:                                    # Tangent Stats as Alias: the end point and the derivative C'(t) there
-                from .units import mm_per_unit
-                mm = mm_per_unit(context.scene)
-                ta, tb = _domain(new)
-                pos, der = sc.curve_eval(new, float(ta if i0 == 0 else tb), 1)
-                self.stats = ("Position  %s\nVector  %s" % (" ".join("%.4f" % (x * mm) for x in pos),
-                                                            " ".join("%.4f" % (x * mm) for x in der)))
-            except Exception:
-                self.stats = ""
+            self.stats = at["stats"]
+            if len(cs) == 1:                        # Alias: "Select a handle to adjust"
+                from . import curveman, meshman
+                curveman.note_tangent(o, crv, S, opts, crossing)
+                meshman.made(self, o)
         return {'FINISHED'}
 
 
@@ -4417,8 +4625,15 @@ def mirror_curve(crv, plane):
     return deg, knots, [tuple(-c if i == k else c for i, c in enumerate(p)) for p in pts], w
 
 
-def update_curve_build(ob, spec):
+def update_curve_build(ob, spec, cuts=None):
     """History for curves made by curve tools (sc_build on a curve): recompute and write."""
+    if spec["tool"] == "CURVEFILLET":
+        update_fillet_build(ob, spec, {} if cuts is None else cuts)
+        return
+    if spec["tool"] == "FILLETCOS":              # a fillet's contact line (Trim Type Curves on Surface)
+        from .surftools import update_contact_curve
+        update_contact_curve(ob, spec)
+        return
     if spec["tool"] == "TRIM":
         update_trim_build(ob, spec)
         return
@@ -4448,6 +4663,14 @@ def update_curve_build(ob, spec):
         if master is None:
             raise ValueError("the master curve is missing")
         align_curve_to(ob, master, spec["slave_end"], spec["master_end"], spec["level"], spec.get("tangent_scale", 1.0))
+        return
+    if spec["tool"] in ("PROJECT", "INTERSECT"):     # Project, Intersect with Create History
+        from .curvehist import update
+        update(ob, spec)
+        return
+    if spec["tool"] == "SURFEVAL":             # Highlights, Curvature, Contour, Horizon
+        from .surfeval import update
+        update(ob, spec)
         return
     if spec["tool"] == "MESHPROJNORMAL":       # Mesh Project Normal (Alias: follows the input curve)
         from .meshtools import update_project_normal
@@ -5114,6 +5337,26 @@ def section_axis(P):
     return best if abs(n[best]) > SECTION_COS else 3
 
 
+def sort_sections(context, cs):
+    """The curves to the layer of the axis their plane is square to; {layer: how many}."""
+    from .layers import move_to_layer
+    top, colls, count = context.scene.collection, {}, {}
+    for o in cs:
+        name, colour = SECTION_LAYERS[section_axis(world(o)[2])]
+        if name not in colls:                         # Alias makes only the layers that get a curve
+            c = next((x for x in top.children_recursive if x.name == name), None)
+            if c is None:
+                c = bpy.data.collections.get(name)
+                if c is None:
+                    c = bpy.data.collections.new(name)
+                    c.color_tag = colour
+                top.children.link(c)
+            colls[name] = c
+        move_to_layer([o], colls[name])
+        count[name] = count.get(name, 0) + 1
+    return count
+
+
 class SURFCORE_OT_sort_sections(_Edit, bpy.types.Operator):
     """Sort Sections: move section curves to the layers (collections) X_sections, Y_sections, Z_sections and
     Other_sections by the axis their plane is square to"""
@@ -5121,24 +5364,10 @@ class SURFCORE_OT_sort_sections(_Edit, bpy.types.Operator):
     bl_label = "Sort Sections"
 
     def execute(self, context):
-        from .layers import move_to_layer
         cs = self.curves(context)
         if not cs:
             return {'CANCELLED'}
-        top, colls, count = context.scene.collection, {}, {}
-        for o in cs:
-            name, colour = SECTION_LAYERS[section_axis(world(o)[2])]
-            if name not in colls:                         # Alias makes only the layers that get a curve
-                c = next((x for x in top.children_recursive if x.name == name), None)
-                if c is None:
-                    c = bpy.data.collections.get(name)
-                    if c is None:
-                        c = bpy.data.collections.new(name)
-                        c.color_tag = colour
-                    top.children.link(c)
-                colls[name] = c
-            move_to_layer([o], colls[name])
-            count[name] = count.get(name, 0) + 1
+        count = sort_sections(context, cs)
         _select(context, [])                              # Alias unpicks the curves
         self.report({'INFO'}, "Sort Sections: " + ", ".join(f"{n} {k}" for n, k in count.items()))
         return {'FINISHED'}

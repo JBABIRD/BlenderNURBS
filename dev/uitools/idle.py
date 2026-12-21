@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 import ctypes, ctypes.wintypes as W
 class LII(ctypes.Structure):
     _fields_ = [("cbSize", W.UINT), ("dwTime", W.DWORD)]

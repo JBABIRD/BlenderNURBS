@@ -33,7 +33,7 @@ COLOR_MAT_KEY = "sc_color_material"     # on a surface cage: its colour material
 PICTURED_KEY = "sc_pictured"            # on a display: a picture shows its mesh (symmdisp.py)
 SURFCORE_MATERIALS = ("Surfcore Surface", "Surfcore Zebra", "Surfcore Isophotes", "Surfcore Iso Angle",
                       "Surfcore Light Tunnel", "Surfcore User Texture",
-                      "Surfcore Curvature", "Surfcore Orientation", "Surfcore Random Color",
+                      "Surfcore Curvature", "Surfcore Draft Angle", "Surfcore Orientation", "Surfcore Random Color",
                       "Surfcore Deviation")   # display and diagnostic-shade materials
 
 # --------------------------------------------------------------------------- colours
@@ -65,7 +65,8 @@ def apply_color(ob, rgb, name="", material=True, cache=None):
 
 
 DIAG_SHADE_PROPS = ("surfcore_zebra", "surfcore_iso_eval", "surfcore_isoang_eval", "surfcore_tunnel",
-                    "surfcore_usertex", "surfcore_orient", "surfcore_random_color", "surfcore_devmap")
+                    "surfcore_usertex", "surfcore_orient", "surfcore_random_color", "surfcore_devmap",
+                    "surfcore_draft_eval")
 
 
 def diagnostic_shade_on(scene):

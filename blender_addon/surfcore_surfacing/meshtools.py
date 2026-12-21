@@ -757,24 +757,23 @@ def projected_inputs(context):
     """What Mesh Project Curve / Normal project: the picked curves, then the picked surface edges; as [(name of the
     object, its edge or None, curve in world space)]."""
     from .curveedit import picked_curves, world
-    from .edges import edge_curve, picked
-    from .surftools import surface_world
+    from .edges import picked
+    from .trimedge import curve
     return [(c, None, world(c)) for c in picked_curves(context)] + [
-        (ob, e, edge_curve(surface_world(n), e)) for n, e in picked(context.scene)
+        (ob, e, curve(n, e)) for n, e in picked(context.scene)
         for ob in [bpy.data.objects.get(n)] if ob is not None and "sc_surface" in ob]
 
 
 def projected_again(spec):
     """(curve in world space, meshes) of a projection's history."""
     from .curveedit import world
-    from .edges import edge_curve
-    from .surftools import surface_world
+    from .trimedge import curve
     name = (spec["curves"] or spec["surfaces"])[0]
     ms = [bpy.data.objects.get(n) for n in spec.get("meshes", [])]
     ms = [m for m in ms if m is not None and m.type == 'MESH']
     if bpy.data.objects.get(name) is None or not ms:
         raise ValueError("the curve or the meshes are missing")
-    return (world(bpy.data.objects[name]) if spec["curves"] else edge_curve(surface_world(name), spec["edge"])), ms
+    return (world(bpy.data.objects[name]) if spec["curves"] else curve(name, spec["edge"])), ms
 
 
 def _projection_spec(tool, ob, edge, ms, samples):

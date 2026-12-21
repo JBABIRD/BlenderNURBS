@@ -1981,12 +1981,52 @@ def _(ic):
     ic.line(list(q) + [q[0]], SRF, 3)
 
 
+@icon("Contour")
+def _(ic):
+    ic.patch(PATCH, iso=0, alpha=40)
+    ic.poly([(26, 4), (40, 12), (40, 62), (26, 54)], EVL, 2.4, fill=EVL, alpha=45)
+    ic.line([bilin(PATCH, 0.5, 0), bilin(PATCH, 0.5, 1)], CRV, W)
+
+
+@icon("Horizon")
+def _(ic):
+    ic.ring((34, 36), 22, SRF, 3)
+    ic.line(bez((34, 14), (22, 22), (22, 50), (34, 58)), CRV, W)
+    ic.arrow((2, 36), (16, 36), EVL, 3.4, 8)
+
+
 @icon("Dynamic Section")
 def _(ic):
     ic.patch(PATCH, iso=0, alpha=40)
     for t in (0.25, 0.5, 0.75):
         ic.line([bilin(PATCH, t, 0), bilin(PATCH, t, 1)], EVL, 3)
     ic.arrow((44, 8), (58, 8), EDT, 3, 7)
+
+
+@icon("Cross Section Editor")
+def _(ic):
+    ic.patch(PATCH, iso=0, alpha=40)
+    for t in (0.3, 0.7):
+        ic.line([bilin(PATCH, t, 0), bilin(PATCH, t, 1)], EVL, 3)
+        ic.line([bilin(PATCH, 0, t), bilin(PATCH, 1, t)], EVL, 3)
+
+
+@icon("Deviation Table")
+def _(ic):
+    ic.poly([(6, 10), (58, 10), (58, 54), (6, 54)], FG, 3)
+    for y in (21, 32, 43):
+        ic.line([(6, y), (58, y)], DIM, 2.4)
+    ic.line([(26, 10), (26, 54)], DIM, 2.4)
+    ic.arrow((56, 26), (32, 37.5), RED, 3.6, 9)
+
+
+@icon("Edit Comment")
+def _(ic):
+    q = [(4, 50), (24, 62), (44, 48), (24, 36)]
+    ic.patch(q, iso=0, alpha=40)
+    ic.poly([(22, 4), (60, 4), (60, 28), (36, 28), (28, 36), (30, 28), (22, 28)], YEL, 3, fill=YEL, alpha=30)
+    for y in (11, 17, 23):
+        ic.line([(28, y), (54 if y < 23 else 44, y)], FG, 2.4)
 
 
 @icon("Patch Precision")
@@ -2024,6 +2064,15 @@ def _(ic):
     ic.line([(8, 16), (56, 16)], FG, 2.6)
     ic.line([(8, 10), (8, 22)], FG, 2.6)
     ic.line([(56, 10), (56, 22)], FG, 2.6)
+
+
+@icon("Angular Deviation")
+def _(ic):
+    ic.patch([(2, 50), (24, 58), (28, 34), (6, 26)], iso=0)
+    ic.patch([(36, 58), (60, 38), (58, 12), (34, 32)], iso=0)
+    ic.line([(26, 46), (26, 20)], EVL, 3)
+    ic.line([(26, 46), (44, 24)], EVL, 3)
+    ic.line(bez((26, 28), (31, 27), (35, 29), (38, 32)), EVL, 2.6)
 
 
 @icon("Mesh to Surface")
@@ -2082,6 +2131,23 @@ def _(ic):
     ic.poly([(25, 22), (39, 10), (39, 42), (25, 54)], RED, 3, dash=(3, 3))
     ic.line([(46, 48), (60, 62)], RED, 3)
     ic.line([(60, 48), (46, 62)], RED, 3)
+
+
+@icon("Center Lattice Pivot")
+def _(ic):
+    _lattice_box(ic)
+    ic.line([(22, 32), (42, 32)], EDT, 3)
+    ic.line([(32, 22), (32, 42)], EDT, 3)
+    ic.dot((32, 32), 5, YEL)
+
+
+@icon("Lattice Clear Selection")
+def _(ic):
+    f, b = _lattice_box(ic)
+    for p in f + b:
+        ic.dot(p, 3.4, FG)
+    ic.line([(46, 48), (60, 62)], YEL, 3)
+    ic.line([(60, 48), (46, 62)], YEL, 3)
 
 
 @icon("Revert Lattice Rig")

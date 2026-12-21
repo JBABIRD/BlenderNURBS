@@ -10,6 +10,8 @@ import sys
 
 import bpy
 
+from . import rigrecord
+
 PENDING_KEY = "sc_history_pending"
 
 
@@ -204,7 +206,7 @@ class SURFCORE_OT_history_edit(bpy.types.Operator):
         return bpy.data.objects.get(self.target) if self.target else context.active_object
 
     def invoke(self, context, event):
-        ob = self._object(context)
+        ob = built_object(self._object(context))
         if not has_tool(ob):
             self.report({'WARNING'}, "Pick an object with construction history")
             return {'CANCELLED'}
@@ -258,10 +260,11 @@ class SURFCORE_OT_history_edit(bpy.types.Operator):
 
 TOOL_KEY = "sc_tool"
 BUILD = "sc_build"
-LINK_KEYS = (BUILD, "sc_sblend", "sc_corner")
+STITCH = "sc_stitch"                                    # Stitch And Seam: on the group of its pieces
+LINK_KEYS = (BUILD, "sc_sblend", "sc_corner", STITCH)
 PICK_KEYS = ("sc_build", "sc_align")                    # (Align: the history is on the picked object itself)
-_CUTS = ("retrim", "retrim_at", "retrim_sides")
-_NOT_OPTIONS = {"rna_type", "sc_options_only", "sc_inputs", "sc_applied", "sc_reopen", "sc_repick", "update"}
+_CUTS = ("retrim", "retrim_at", "retrim_sides", "cut_ends")
+_NOT_OPTIONS = {"rna_type", "sc_options_only", "sc_inputs", "sc_applied", "sc_reopen", "sc_repick", "sc_again", "update"}
 CHANGE_MESHES = ("surfcore.mesh_edge_reconstruct", "surfcore.mesh_theoretical")     # run again they would find other meshes
 MANY = 20                                               # objects of one run that are opened together
 _depth = [0]                                            # a tool run by another tool is not written down
@@ -280,21 +283,40 @@ def link_of(ob):
     """(key, history) of what a tool built: sc_build, or the links of Blend Surface and the corner fill."""
     for key in LINK_KEYS:
         v = _json(ob, key)
-        if v is not None and v.get("tool") != "ARRAYCOPY":
+        if v is not None and (key != STITCH or v.get("history")):
             return key, v
     return None, None
 
 
+def built_object(ob):
+    """The object that holds the history of `ob`: itself, or the group of a seam's or a stitch's Stitch And Seam."""
+    o = ob
+    while o is not None and not link_of(o)[0]:
+        o = o.parent
+    return o if o is not None and STITCH in o else ob
+
+
+def history_kind(ob):
+    """What history an object has: the tool in sc_build, or the key of another link; None without."""
+    key, v = link_of(ob)
+    return v.get("tool") or key if v else next((k for k in ("sc_build", "sc_align") if k in ob), None)
+
+
 def tool_options(op):
-    """All options of a tool, the hidden ones (view direction, sets) as well, as JSON values; lengths in metres."""
+    """All options of a tool, the hidden ones (view direction, sets) as well, as JSON values; lengths in metres. With Auto
+    Update off: the ones it built with, not the ones that still wait for Update."""
     from .units import to_metres
+    try:
+        applied = json.loads(getattr(op, "sc_applied", "") or "{}")
+    except ValueError:
+        applied = {}
     lengths = getattr(getattr(op, "_cls", type(op)), "_sc_length_defaults", {})
     out = {}
     for p in op.properties.bl_rna.properties:
         n = p.identifier
         if n in _NOT_OPTIONS or p.is_readonly or p.type in {'POINTER', 'COLLECTION'}:
             continue
-        v = getattr(op, n)
+        v = applied[n] if n in applied else getattr(op, n)
         if p.type == 'ENUM' and p.is_enum_flag:
             v = sorted(v)
         elif not isinstance(v, (str, bool, int, float)):
@@ -405,9 +427,11 @@ def wrap(cls):
             if 'FINISHED' in r:
                 new = [o for o in bpy.data.objects if o.name not in before and not o.get("sc_display")]
                 made = [o for o in new if link_of(o)[0]]
-                made += [o for o in _named(mine) if any(k in o and o.get(k) != v for k, v in zip(PICK_KEYS, mine[o.name]))]
+                own = [o for o in _named(mine) if any(k in o and o.get(k) != v for k, v in zip(PICK_KEYS, mine[o.name]))]
+                made += own
                 _write(self, made, idname, picks, also=[o.name for o in new if not link_of(o)[0]],
                        cuts=_cut_by(trims, made))
+                _follow(own)
             return r
         finally:
             _depth[0] -= 1
@@ -415,6 +439,13 @@ def wrap(cls):
     execute.__doc__ = orig.__doc__
     cls.execute = execute
     return cls
+
+
+def _follow(obs):
+    """What is built from objects that a tool changed itself (Align): the depsgraph does not tell of a cage without its controls."""
+    if obs:
+        from . import follow, is_surface, names_in_use
+        follow([o.name for o in obs if not is_surface(o)], [o.name for o in obs if is_surface(o)], names_in_use())
 
 
 def _named(names):
@@ -452,7 +483,8 @@ def _write(op, obs, idname, picks, run=None, gone=(), also=(), cuts=None):
     if not obs:
         return
     import uuid
-    if run is None and len(obs) > MANY:                 # (hundreds of offsets in one run: each one opens for itself)
+    if run is None and len(obs) > MANY and not all((link_of(o)[1] or {}).get("tool") == "ARRAYCOPY" for o in obs):
+        # (hundreds of offsets in one run: each one opens for itself; an array is one thing)
         for o in obs:
             mine = _strings(link_of(o)[1] or _json(o, "sc_align") or {}) | {o.name}
             one = {"obs": [n for n in picks["obs"] if n in mine], "edges": [e for e in picks["edges"] if e[0] in mine],
@@ -486,14 +518,17 @@ def _difference(a, b):
     """What differs between the stored history `a` and the new one `b` (text; empty: nothing)."""
     a, b = _bare(a), _bare(b)
     a.pop("rule", None)                                 # a tool of an older version built by its older rule
+    a.pop("group", None)                                # (the name of an array's run)
     return ", ".join(k for k, v in a.items() if k not in b or not _same(v, b[k]))
 
 
 def _piece(spec):
     """Which of one run's objects this is."""
+    if spec.get("tool") == "ARRAYCOPY":
+        return json.dumps([spec["source"], spec["key"]])
     return json.dumps([spec.get("tool"), spec.get("piece"), spec.get("part"), spec.get("idx"), spec.get("k"),
                        spec.get("curves") if spec.get("tool") != "COPYSURF" else None,
-                       spec.get({"OFFSETWALL": "edge", "TUBOFFCOS": "side"}.get(spec.get("tool"), ""))], sort_keys=True)
+                       spec.get({"OFFSETWALL": "edge", "TUBOFFCOS": "side"}.get(spec.get("tool"), "")), spec.get("seg")], sort_keys=True)
 
 
 def family(ob):
@@ -501,6 +536,13 @@ def family(ob):
     key, spec = link_of(ob)
     if key is None:
         return [ob]
+    if spec.get("tool") == "ARRAYCOPY":                 # (the copies of one array know each other by its name)
+        out = {}
+        for o in bpy.data.objects:
+            s2 = _json(o, BUILD) if BUILD in o and spec["group"] in o[BUILD] else None
+            if s2 and s2.get("group") == spec["group"] and (_piece(s2) not in out or o == ob):
+                out[_piece(s2)] = o
+        return list(out.values())
     rec, out = _json(ob, TOOL_KEY), {}
     if rec and rec.get("run"):
         for o in bpy.data.objects:
@@ -571,6 +613,10 @@ def _restore_all(context, keep, quiet):
 def _set_loops(name, loops):
     from . import rebuild_display
     o = bpy.data.objects.get(name)
+    if o is not None and "sc_curve" in o:               # Curve Fillet with Trim: the curve's shape from before
+        from .curveedit import put_state
+        put_state(o, loops, cut=True)
+        return
     if o is None or _json(o, "sc_trim") == ({"loops": loops} if loops else None):
         return
     if loops:
@@ -649,6 +695,8 @@ def _run_on(op, context, orig, idname, data):
         op.report({'WARNING'}, f"{op.bl_label}: {data['ob']} has no construction history")
         return {'CANCELLED'}
     picks = _picks(op, context)
+    if key == STITCH:
+        return _run_stitch(op, context, orig, idname, data, ob, picks)
     own = ob.name in picks["obs"]                       # Align: the tool changes the picked object
     olds = [ob] if own else family(ob)
     from .surftools import history_plan
@@ -699,6 +747,7 @@ def _run_on(op, context, orig, idname, data):
             _remove(news)
             _restore_all(context, keep, data["first"])
             return _opened(op, context, idname, data, [ob], picks, error, (), also=rec.get("also"), cuts=rec.get("cuts"))
+        _follow([ob])
         return _opened(op, context, idname, data, [ob], picks, "", (), also=_replace_also(rec.get("also") or [], news))
     pairs, left = _pair(olds, built) if not error else ([], built)
     if not error and not built and data["first"]:
@@ -728,6 +777,11 @@ def _run_on(op, context, orig, idname, data):
             cut.setdefault(n, loops)
             if at is not None:
                 s["retrim_at"] = at
+    if _spec.get("tool") == "ARRAYCOPY":                # one array still
+        for s in new_specs.values():
+            s["group"] = _spec["group"]
+        for o in extra:
+            o[BUILD] = json.dumps({**link_of(o)[1], "group": _spec["group"]})
     metas = {o.name: n.get("sc_metadata") for o, n in pairs}
     cuts = _cut_by(trims, [*(n for _o, n in pairs), *extra])
     also = _replace_also(rec.get("also") or [], [o for o in news if o not in built])
@@ -735,6 +789,10 @@ def _run_on(op, context, orig, idname, data):
     for n in cut:                                       # as before the tool; the rebuild cuts them again
         s = keep.get(n)
         if s is None or n in names.values():
+            continue
+        if "sc_curve" in s["keys"]:
+            _restore(n, s)
+            _set_loops(n, cut[n])
             continue
         st = dict(s, keys={**s["keys"], "sc_trim": json.dumps({"loops": cut[n]})} if cut[n]
                   else {k: v for k, v in s["keys"].items() if k != "sc_trim"})
@@ -756,6 +814,26 @@ def _run_on(op, context, orig, idname, data):
     for o in [o for o in olds if BUILD not in o]:
         _relink(o, link_of(o)[1])
     return _opened(op, context, idname, data, olds + extra, picks, "", gone, problems, also, cuts)
+
+
+def _run_stitch(op, context, orig, idname, data, group, picks):
+    """Stitch And Seam opened again: it fills the pieces there are itself (stitchseam.rebuild). The first run only plans."""
+    from . import stitchseam
+    groups = family(group)
+    stitchseam.reopened = {"groups": [g.name for g in groups], "first": data["first"], "error": "", "done": []}
+    try:
+        r = orig(op, context)
+        error = stitchseam.reopened["error"] or ("" if 'FINISHED' in r else "the tool builds nothing with these inputs and options")
+        done = [o for o in (bpy.data.objects.get(n) for n in stitchseam.reopened["done"]) if o is not None]
+    except Exception as e:
+        error, done = str(e), []
+    finally:
+        stitchseam.reopened = None
+    rec = _json(group, TOOL_KEY) or {}
+    r = _opened(op, context, idname, data, groups if data["first"] or error else done, picks, error, (), also=rec.get("also"))
+    if not error:
+        stitchseam.pick_pieces(context, done or groups)
+    return r
 
 
 class _Shown:
@@ -872,13 +950,13 @@ def _replace_also(old, new):
 
 def _relink(o, link):
     """Blend Surface's and the corner fill's history, and what is built from them."""
-    from . import follow_built, make_or_update_corner, make_or_update_sblend, names_in_use
+    from . import follow, make_or_update_corner, make_or_update_sblend, names_in_use
     if "sc_sblend" in o:
         make_or_update_sblend(o, link)
     elif link.get("k") == 0:                            # (one call for the three surfaces)
         make_or_update_corner(link["blends"], [q for q in bpy.data.objects
                                                if (_json(q, "sc_corner") or {}).get("blends") == link["blends"]])
-    follow_built([o.name], names_in_use())
+    follow([], [o.name], names_in_use())                # (the offsets ... of it, not only its neighbours)
 
 
 def _opened(op, context, idname, data, obs, picks, error, gone, problems=(), also=(), cuts=None):
@@ -936,11 +1014,29 @@ def candidates(ob):
 
 def reopen(context, ob):
     """Open the tool that built `ob` with its options and picks. True, or False (why: _last["refused"])."""
+    ob = built_object(ob)
     _last.update(refused="no tool is known for it", tool="")
+    if "sc_softmod" in ob:                              # the newest thing done to it; after Discard All Changes its own tool opens
+        return bool({'RUNNING_MODAL', 'FINISHED'} & bpy.ops.surfcore.soft_mod('INVOKE_DEFAULT', True, edits=ob.name))
+    if opens_trim(ob):
+        from .trimtool import record_of
+        try:
+            r = bpy.ops.surfcore.trim('INVOKE_DEFAULT', sc_reopen=record_of(ob)[0].name)
+        except RuntimeError as e:
+            _last["refused"] = str(e).strip().splitlines()[-1]
+            return False
+        return 'RUNNING_MODAL' in r
+    if rigrecord.valid(ob):                             # Twist, Bend, Conform Rig: what they changed, not what built it before
+        return rigrecord.reopen(ob)
     for idname, options, picks in candidates(ob):
         if _cls(idname) is None or not hasattr(_cls(idname), "sc_reopen") and "sc_reopen" not in _props(idname):
             continue
         missing = [n for n in [*(picks["obs"] or []), *(e[0] for e in picks["edges"] or [])] if n not in bpy.data.objects]
+        unused = {n for n in missing if n not in _strings(link_of(ob)[1] or {}) and n not in json.dumps(options)}
+        if unused:                                      # something else was picked as well when the tool ran
+            missing = [n for n in missing if n not in unused]
+            picks = {"obs": [n for n in picks["obs"] if n not in unused], "edges": [e for e in picks["edges"] or [] if e[0] not in unused],
+                     "order": [k for k in picks["order"] or [] if k.split("|")[0] not in unused], "where": picks["where"]}
         if missing:
             _last["refused"] = f"its input {missing[0]} is missing"
             continue
@@ -962,19 +1058,29 @@ def _props(idname):
     return getattr(getattr(bpy.ops, mod), fn).get_rna_type().properties
 
 
+def opens_trim(ob):
+    """Trim Surface is what Query Edit opens on `ob`: a surface that it cut with history and no other tool built, or a piece that
+    Divide made."""
+    from .trimtool import record_of
+    key, spec = link_of(ob)
+    return (key is None and _json(ob, "sc_align") is None or bool(spec) and spec.get("tool") == "COPYSURF" and TOOL_KEY not in ob) \
+        and record_of(ob)[0] is not None
+
+
 def has_tool(ob):
     """Construction history that Query Edit can open (also a curve's, a blend surface's, Align's)."""
     if ob is None or ob.get("sc_display"):
         return False
-    spec = _json(ob, BUILD)
-    return bool(link_of(ob)[0]) or (_json(ob, "sc_align") is not None and not (spec and spec.get("tool") == "ARRAYCOPY"))
+    if "sc_softmod" in ob or rigrecord.valid(ob):       # Soft Proportional Modification, a rig
+        return True
+    return bool(link_of(built_object(ob))[0]) or _json(ob, "sc_align") is not None or opens_trim(ob)
 
 
 def manipulators(ob):
     """Start the manipulators in the view of a tool that has them, on `ob`. True: it has."""
-    from . import filletradius, meshman, profileman, varoffman
+    from . import filletradius, meshman, profileman, tubeman, varoffman
     for mod, test in ((varoffman, lambda o: (history_spec(o) or {}).get("tool") == "VAROFFSET"),
-                      (filletradius, filletradius.is_variable_fillet), (profileman, profileman.is_profile),
+                      (filletradius, filletradius.is_variable_fillet), (tubeman, tubeman.is_tubular), (profileman, profileman.is_profile),
                       (meshman, meshman.has_manips)):
         if test(ob):
             mod.start_later(ob.name)
@@ -998,7 +1104,8 @@ def _open_later(name):
     with over:
         try:
             if reopen(bpy.context, ob):
-                manipulators(bpy.data.objects.get(name))
+                if "sc_softmod" not in ob and not rigrecord.valid(ob):
+                    manipulators(bpy.data.objects.get(name))
             else:
                 print(f"surfcore: Query Edit {name!r}: {_last['refused']}")
                 bpy.ops.surfcore.history_edit('INVOKE_DEFAULT', target=name, window=True)

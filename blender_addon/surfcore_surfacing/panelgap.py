@@ -17,6 +17,8 @@ import bpy
 import numpy as np
 from bpy.props import BoolProperty, EnumProperty, FloatProperty
 
+from .chainrun import chain_props, draw_props
+
 
 def g1_tangent_shape(form):
     """Alias' G1 Tangent section as six Bezier CVs in the frame of the two tangent lines (corner at
@@ -184,7 +186,7 @@ def clearance(P, S):
 
 
 def panel_gap(sc, S, uv, gap, center_radius, form, length, down=1.0, stations=41, center=False, flip_gap=False,
-              closeout=False, sides=None):
+              closeout=False, sides=None, run=None, single=False):
     """The two fillet + flange pairs of a panel gap along the uv polyline `uv` on surface S, as Alias 2027.1
     (alias_check/PANEL_GAP_2027.md). sides: {"primary": ..., "secondary": ...}, each with kind (G1_CIRCULAR /
     G1_TANGENT / G2_CURVATURE, Fillet Flange's sections), radius, center_radius, form, sweep (degrees), length,
@@ -199,7 +201,9 @@ def panel_gap(sc, S, uv, gap, center_radius, form, length, down=1.0, stations=41
     on the curve. Each side runs exactly to the panel's edges (the centre line is extended past its ends and each
     side cut where its contact leaves the panel). closeout (Alias' Closeout Flanges): a ruled surface joining the
     two flanges' far edges is added as the fifth piece. Returns ([(name, surface or None)], {side: uv polyline of
-    the cut on S}, largest fit deviation); pieces fillet A, flange A (side +1, along n x t), fillet B, flange B."""
+    the cut on S}, largest fit deviation); pieces fillet A, flange A (side +1, along n x t), fillet B, flange B.
+    run: a chain of curves (chainrun.Run) in place of S and uv (single: one surface along all of it); returns
+    ({(member, piece number): surface}, {side: [(surface, uv polyline, points)]}, largest fit deviation)."""
     from .fflange import Section
     if sides is None:
         sides = legacy_sides(center_radius, form, length)
@@ -212,22 +216,33 @@ def panel_gap(sc, S, uv, gap, center_radius, form, length, down=1.0, stations=41
     lens = {sd: float(o.get("length", length)) for sd, o in role.items()}
     big = max(d90.values()) + max(lens.values())
     tol = 1e-3 * min(min(o.get("center_radius", center_radius), o.get("radius", center_radius)) for o in role.values())
-    X = S
-    for e in ("U0", "U1", "V0", "V1"):
-        try:
-            X = sc.surface_extend(X, e, 3.0 * (gap + big))
-        except ValueError:
-            pass
-    uvc, P = _resample(sc, S, uv, 201)
-    sl = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(P, axis=0), axis=1))])
-    L = float(sl[-1])
     ext = 2.0 * (gap + big)
-    t0 = (P[1] - P[0]) / np.linalg.norm(P[1] - P[0])
-    t1 = (P[-1] - P[-2]) / np.linalg.norm(P[-1] - P[-2])
+    if run is not None:
+        run.grow(3.0 * (gap + big))
+        L = run.length
+    else:
+        X = S
+        for e in ("U0", "U1", "V0", "V1"):
+            try:
+                X = sc.surface_extend(X, e, 3.0 * (gap + big))
+            except ValueError:
+                pass
+        uvc, P = _resample(sc, S, uv, 201)
+        sl = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(P, axis=0), axis=1))])
+        L = float(sl[-1])
+        t0 = (P[1] - P[0]) / np.linalg.norm(P[1] - P[0])
+        t1 = (P[-1] - P[-2]) / np.linalg.norm(P[-1] - P[-2])
     pulls = {"X": np.array([1.0, 0.0, 0.0]), "Y": np.array([0.0, 1.0, 0.0]), "Z": np.array([0.0, 0.0, 1.0])}
 
     def centre(s):
         """Point, unit tangent and unit normal of the (extended) centre line at arc length s."""
+        if run is not None:
+            run.here = min(max(s, 0.0), L)
+            p, t = (np.array(x, dtype=np.float64) for x in run.at(run.here)[:2])
+            t /= np.linalg.norm(t)
+            q, n = run.foot(p + t * (s - run.here), own=True)
+            t = t - n * float(t @ n)
+            return q, t / np.linalg.norm(t), n
         if s < 0.0:
             p = P[0] + t0 * s
         elif s > L:
@@ -250,8 +265,11 @@ def panel_gap(sc, S, uv, gap, center_radius, form, length, down=1.0, stations=41
         o, D = role[side], d90[side]
         off = corner + side * D
         for _ in range(6):
-            cu, cv, _d = sc.surface_closest(X, tuple(map(float, Pc + off * dvec)))
-            q, nq = (np.array(a[0]) for a in sc.surface_eval(X, [(cu, cv)]))
+            if run is not None:
+                q, nq = run.foot(Pc + off * dvec)
+            else:
+                cu, cv, _d = sc.surface_closest(X, tuple(map(float, Pc + off * dvec)))
+                q, nq = (np.array(a[0]) for a in sc.surface_eval(X, [(cu, cv)]))
             w = -side * dvec
             w = w - nq * float(w @ nq)
             w /= np.linalg.norm(w)              # in the surface, toward the gap
@@ -278,6 +296,9 @@ def panel_gap(sc, S, uv, gap, center_radius, form, length, down=1.0, stations=41
         if Ls > 0.0:
             e = np.asarray(cvs[-1], dtype=np.float64)
             fl = (e, e + (math.cos(th) * w + math.sin(th) * e2) * Ls)
+        if run is not None:
+            key, dS = run.onto(q)
+            return key, dS < 1e-6 * L, _Geo(cvs, fl)
         u0, v0, dS = sc.surface_closest(S, tuple(map(float, q)))
         return (u0, v0), dS < 1e-7 * L, _Geo(cvs, fl)
 
@@ -318,8 +339,18 @@ def panel_gap(sc, S, uv, gap, center_radius, form, length, down=1.0, stations=41
                 flo *= 0.5
         return 0.5 * (lo + hi)
 
+    memo = {}
+
     def station(s):
         """Both sides at arc length s: {side: (uv on S, on S?, _Geo)}."""
+        if run is None:
+            return both(s)
+        key = (run.member(min(max(s, 0.0), L)).idx, s)
+        if key not in memo:
+            memo[key] = both(s)
+        return memo[key]
+
+    def both(s):
         Pc, T, Nn = centre(s)
         dvec = np.cross(Nn, T)
         dvec /= np.linalg.norm(dvec)
@@ -351,8 +382,8 @@ def panel_gap(sc, S, uv, gap, center_radius, form, length, down=1.0, stations=41
                 s_out = m
         return s_in
 
-    out, cuts, worst = [], {}, 0.0
-    probe = np.linspace(-ext, L + ext, 81)
+    out, cuts, worst, chain = [], {}, 0.0, {}
+    probe = np.linspace(0.0, L, 81) if run is not None and run.closed else np.linspace(-ext, L + ext, 81)
     probe_st = [station(float(s)) for s in probe]
     for side in (1.0, -1.0):
         flags = [st[side][1] for st in probe_st]
@@ -370,6 +401,26 @@ def panel_gap(sc, S, uv, gap, center_radius, form, length, down=1.0, stations=41
                 sb = min(sb, float(rg[1]) * L)
             if sb <= sa:
                 raise ValueError("the range is empty")
+        if run is not None:
+            from .chainrun import bezier
+            bands = [bezier(range(6))] + ([bezier([5, 6])] if lens[side] > 0.0 else [])
+
+            def row(s):
+                g = station(s)[side][2]
+                return np.vstack([g.cvs, g.flange[1]]) if g.flange is not None else g.cvs
+
+            def contact(s):
+                key, on, g = station(s)[side]
+                return key, g.cvs[0], on
+            at = 0 if side > 0 else 2
+            for p in run.build(row, sa, sb, bands, tol, single=single):
+                k = None if p.member is None else p.member.idx
+                chain[k, at] = p.surface(range(6), 5)
+                if lens[side] > 0.0:
+                    chain[k, at + 1] = p.surface([5, 6], 1)
+                worst = max(worst, p.dev)
+            cuts[side] = run.lines(contact, sa, sb)
+            continue
         fil_rows, fl_rows, cut = [], [], []
         for s in np.linspace(sa, sb, stations):
             uvq, _ok, g = station(float(s))[side]
@@ -383,10 +434,34 @@ def panel_gap(sc, S, uv, gap, center_radius, form, length, down=1.0, stations=41
         tag = "A" if side > 0 else "B"
         out += [(f"fillet {tag}", F), (f"flange {tag}", G)]
         cuts[side] = cut
+    if run is not None:
+        from .edges import edge_curve
+        for k in {k for k, _i in chain} if closeout else ():
+            if (k, 1) in chain and (k, 3) in chain:
+                chain[k, 4] = sc.surface_skin([edge_curve(chain[k, 1], "V1"), edge_curve(chain[k, 3], "V1")])
+        return chain, cuts, worst
     if closeout and out[1][1] is not None and out[3][1] is not None:
         from .edges import edge_curve
         out.append(("closeout", sc.surface_skin([edge_curve(out[1][1], "V1"), edge_curve(out[3][1], "V1")])))
     return out, cuts, worst
+
+
+PIECES = ("fillet A", "flange A", "fillet B", "flange B", "closeout")
+
+
+def run_build(sc, run, spec, _more, _loops):
+    """Panel Gap along a chain of curves (chainrun.result). Cuts: per surface the line of side A and of side B."""
+    pieces, lines, worst = panel_gap(sc, None, None, spec["gap"], spec["center_radius"], spec["form"], spec["length"], spec["down"],
+                                     center=spec["center"], flip_gap=spec["flip_gap"], closeout=spec["closeout"],
+                                     sides=spec["sides"], run=run, single=spec.get("surface_type") == "SINGLE")
+    C = np.array([run.at(s)[0] for s in np.linspace(0.0, run.length, 40 * len(run.members) + 1)])
+    cuts = {}
+    for side, tag in ((1.0, "A"), (-1.0, "B")):
+        for j, uv, pts in lines[side]:                          # the side holding the gap's curve goes
+            c = C[int(np.argmin(np.linalg.norm(C - pts[len(pts) // 2], axis=1)))]
+            away = sc.surface_closest(run.set.S[j], tuple(map(float, c)))[:2]
+            cuts.setdefault(spec["surfaces"][j], {}).setdefault(tag, []).append((uv, tuple(away)))
+    return {"pieces": pieces, "cuts": cuts, "dev": worst}
 
 
 def _side_props(prefix, label):
@@ -447,6 +522,7 @@ class SURFCORE_OT_panel_gap(bpy.types.Operator):
     closeout: BoolProperty(name="Closeout Flanges", default=False,
                            description="A ruled surface joining the bottom edges of the two flanges (Alias option, "
                                        "off; needs both flanges)")
+    __annotations__.update(chain_props())       # Chain Select, Surface Type
 
     @classmethod
     def poll(cls, context):
@@ -490,6 +566,7 @@ class SURFCORE_OT_panel_gap(bpy.types.Operator):
             if getattr(self, f"{prefix}_modify_range"):
                 box.prop(self, f"{prefix}_range_start")
                 box.prop(self, f"{prefix}_range_end")
+        draw_props(lay, self)
 
     def sides(self):
         out = {}
@@ -508,6 +585,54 @@ class SURFCORE_OT_panel_gap(bpy.types.Operator):
                                      if getattr(self, f"{prefix}_modify_range") else None)}
         return out
 
+    def _chain(self, context, run, others):
+        """The gap along a run of curves [(curve, surface)]; `others`: surfaces beside them it may reach."""
+        from . import create_cage, rebuild_display, remember_selection, sc
+        from .chainrun import base_spec, make, members, record_cuts, result
+        from .surfedit import sworld
+        from .surftools import BUILD_KEY
+        try:
+            spec = base_spec("PANELGAP", run, others, gap=self.gap, center_radius=self.center_radius, form=self.form, length=self.length,
+                             down=-1.0 if self.flip else 1.0, center=self.center, flip_gap=self.flip_gap,
+                             closeout=self.closeout and self.flange_a and self.flange_b, sides=self.sides(),
+                             surface_type=self.surface_type, chain_select=self.chain_select)
+            made, res = make(context, spec, [(k, "piece", i, f"{run[0][1].name} {n}") for k in members(spec, result(sc, spec))
+                                             for i, n in enumerate(PIECES)], self.bl_label)
+        except (ValueError, ZeroDivisionError, FloatingPointError, np.linalg.LinAlgError) as e:
+            self.report({'WARNING'}, f"Panel Gap: {e}")
+            return {'CANCELLED'}
+        n_srf, missed = len(made), []
+        if self.trim:
+            sides = {}
+            for name in spec["surfaces"]:
+                tags = sorted(res["cuts"].get(name, {}))
+                if not tags:
+                    if name in {s.name for _c, s in run}:
+                        missed.append(name)
+                    continue
+                so = bpy.data.objects[name]
+                sides[name] = [name, tags[0]]
+                if len(tags) == 2:                              # the half on the other side: a surface of its own, with history
+                    other = create_cage(f"{name} B", sworld(so), list(so.users_collection))
+                    rebuild_display(other)
+                    if so.get("sc_trim"):
+                        other["sc_trim"] = so["sc_trim"]
+                    other[BUILD_KEY] = json.dumps({"tool": "COPYSURF", "curves": [], "surfaces": [name]})
+                    sides[other.name] = [name, tags[1]]
+                    made.append(other)
+            if sides:
+                missed += record_cuts(made[0], list(sides), sides)
+        for o in context.selected_objects:
+            o.select_set(False)
+        for o in made:
+            o.select_set(True)
+        context.view_layer.objects.active = made[0]
+        remember_selection(context.view_layer)
+        mm = 1000.0 * context.scene.unit_settings.scale_length
+        self.report({'WARNING'} if missed else {'INFO'}, f"Panel Gap: {n_srf} surfaces along {len(run)} curves (fit within {res['dev'] * mm:.3g} mm)"
+                    + (f"; not trimmed: {', '.join(missed)}" if missed else ""))
+        return {'FINISHED'}
+
     def execute(self, context):
         from . import create_cage, is_surface, rebuild_display, sc
         from .curves import is_sc_curve
@@ -515,8 +640,14 @@ class SURFCORE_OT_panel_gap(bpy.types.Operator):
         sel = [o for o in context.selected_objects if not o.get("sc_display")]
         curves = [o for o in sel if is_sc_curve(o)]
         surfs = [o for o in sel if is_surface(o)]
+        if curves and (self.chain_select or len(curves) > 1):
+            from .chainrun import picked_runs
+            runs, rest = picked_runs(context, curves, surfs, self.chain_select)
+            if len(runs) == 1 and not rest:
+                own = {s for _c, s in runs[0]}
+                return self._chain(context, runs[0], [o for o in surfs if o not in own])
         if len(curves) != 1:
-            self.report({'INFO'}, "Panel Gap: pick one curve on a surface (and the surface)")
+            self.report({'INFO'}, "Panel Gap: pick one curve on a surface (and the surface), or curves that run on into each other")
             return {'CANCELLED'}
         crv = curves[0]
         if not surfs and COS_KEY in crv:

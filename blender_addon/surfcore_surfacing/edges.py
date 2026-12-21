@@ -2,8 +2,8 @@
 """Surface edges as picks (Alias: Round and Multi-Surface Draft pick edges, not objects).
 
 An edge is (surface object name, "U0" | "U1" | "V0" | "V1"): one of the four natural edges of a
-surface. The picked edges of a scene are kept in the scene property `surfcore_edges` (JSON) and
-drawn highlighted. Trim boundaries are not edges yet.
+surface, or (surface object name, "T..."): an edge of its trims (trimedge.py). The picked edges of a scene
+are kept in the scene property `surfcore_edges` (JSON) and drawn highlighted.
 """
 
 import json
@@ -64,7 +64,9 @@ def _open_edge_curve(S, edge):
 
 
 def edge_curve(S, edge):
-    """The exact boundary curve (CurveT) of a SurfT along one of its natural edges."""
+    """The exact boundary curve (CurveT) of a SurfT along one of its natural edges (trim edges: trimedge.curve)."""
+    if edge not in EDGES:
+        raise ValueError("this tool does not take trim edges")
     du, dv, ku, kv, nu, nv, pts, w = S
     d, k = (du, ku) if edge[0] == "U" else (dv, kv)
     if k[-d - 1] != k[-1] if edge[1] == "1" else k[0] != k[d]:
@@ -95,7 +97,7 @@ def _seg_dist(p, a, b):
 
 def edge_at(context, mouse):
     """(surface name, edge) nearest to the mouse in screen space, or None."""
-    from . import is_surface, surface_tuple
+    from . import is_surface, sc, surface_tuple, trimedge
     region, rv3d = context.region, context.region_data
     m = Vector(mouse)
     best, best_d = None, PICK_RADIUS_PX
@@ -103,8 +105,10 @@ def edge_at(context, mouse):
         if not is_surface(ob):
             continue
         S = surface_tuple(ob, world=True)
-        for e in EDGES:
-            pts = [view3d_utils.location_3d_to_region_2d(region, rv3d, Vector(p)) for p in edge_points(S, e, 25)]
+        trims = trimedge.stretches(ob, S)               # a trimmed surface: what the trims leave of its edges, and theirs
+        for e, line in ([(e, sc.surface_eval(S, trimedge.polyline(uv, 25))[0]) for e, uv in trims] if trims else
+                        [(e, edge_points(S, e, 25)) for e in EDGES]):
+            pts = [view3d_utils.location_3d_to_region_2d(region, rv3d, Vector(p)) for p in line]
             for a, b in zip(pts, pts[1:]):
                 if a is None or b is None:
                     continue
@@ -116,9 +120,8 @@ def edge_at(context, mouse):
 
 def neighbour(context, name, edge, tol):
     """The other visible surface on which this edge lies (within tol), or None."""
-    from . import is_surface, sc, surface_tuple
-    S = surface_tuple(bpy.data.objects[name], world=True)
-    pts = edge_points(S, edge, 9)
+    from . import is_surface, sc, surface_tuple, trimedge
+    pts = trimedge.points(name, edge, 9)
     for ob in context.visible_objects:
         if ob.name == name or not is_surface(ob):
             continue
@@ -138,14 +141,14 @@ def _draw():
     edges = picked(scene)
     if not edges:
         return
-    from . import surface_tuple
+    from . import trimedge
     coords = []
     for name, e in edges:
         ob = bpy.data.objects.get(name)
         if ob is None:
             continue
         try:
-            pts = edge_points(surface_tuple(ob, world=True), e, 33)
+            pts = trimedge.points(name, e, 33)
         except (ValueError, IndexError):
             continue
         for a, b in zip(pts, pts[1:]):

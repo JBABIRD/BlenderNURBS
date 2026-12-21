@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Write a test engineering part as IGES: a U-shaped tray (thin wall, 3 mm) with
 tangent fillets, sharp rims, trimmed end caps and a round hole in the inner floor.
 B side (inside): floor, two fillets, two walls. A side (outside): the same, offset 3 mm.

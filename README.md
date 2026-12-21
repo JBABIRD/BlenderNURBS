@@ -5,7 +5,7 @@ names, option defaults, picking and mouse behaviour, so that Class-A style model
 like in Alias. Alias is used only as a reference (results compared side by side); no Alias code or
 files are part of this project.
 
-Status: v0.442.0, Windows x64 and macOS (Apple silicon, built on Windows; a user reports that it works on a Mac). Many tools are compared with Alias 2027.1 result by result (CVs,
+Status: v0.443.0, Windows x64 and macOS (Apple silicon, built on Windows; a user reports that it works on a Mac). Many tools are compared with Alias 2027.1 result by result (CVs,
 knots, degrees and spans read from both programs; the reference values are in `alias_check/`).
 
 - **Curves:** CV / EP, keypoint curves (lines, arcs, circles, rectangles ...), sketch, text, curve
@@ -18,9 +18,11 @@ knots, degrees and spans read from both programs; the reference values are in `a
 - **Surface and object edit:** trim surface as in Alias (projection, intersection, Keep / Discard /
   Divide), untrim, trim convert, intersect, project, surface offset (walls, continuity, explicit
   control), extend, rebuild, align, attach / detach, planarize hull, geometry mapping, arrays,
-  shell stitch and shell booleans, place, mirror.
+  shell stitch and shell booleans, place, mirror, soft proportional modification, twist / bend /
+  lattice / conform rigs, query edit, history visualizer, information window, duplicate object.
 - **Evaluation:** continuity, deviation, curvature combs, zebra, isophotes, iso-angle, orientation,
-  curvature evaluation and draft angle shades, gap check, locators, mass properties.
+  curvature evaluation and draft angle shades, gap check, locators, mass properties, angular
+  deviation, deviation table, cross section editor, contour / horizon / highlight / curvature curves.
 - **Mesh palette:** NURBS to mesh, cut, merge, project, collar, patch, bridge, edge
   reconstruction, positioning, cloud to mesh.
 - **Exchange:** IGES and STEP import and export with layers, groups, names, colours and shells. STEP (AP242 / AP214) keeps

@@ -30,6 +30,9 @@ import math
 import numpy as np
 from bpy.props import IntProperty, BoolProperty, EnumProperty, FloatProperty
 
+from .surftools import TRIM_TYPE_ITEMS
+from .chainrun import chain_props, draw_props
+
 
 def _closest(sc, S, p):
     u, v, d = sc.surface_closest(S, tuple(map(float, p)))
@@ -37,12 +40,13 @@ def _closest(sc, S, p):
     return (u, v), np.array(q[0]), np.array(n[0]), d
 
 
-def _ball(sc, B, pa, na, side, rmax):
-    """Radius r and contact on B of the circle tangent to the first surface at pa (centre
+def _ball(sc, B, pa, na, side, rmax, near=None):
+    """(near: the closest point on several surfaces instead of B, as _closest.) Radius r and contact on B of the circle tangent to the first surface at pa (centre
     pa + side * r * na) and tangent to B. None when there is none within rmax."""
+    near = near or (lambda c: _closest(sc, B, c))
+
     def g(r):
-        c = pa + side * r * na
-        return _closest(sc, B, c)[3] - r
+        return near(pa + side * r * na)[3] - r
     lo, hi = 0.0, None
     r = rmax / 64.0
     while r <= rmax:
@@ -60,7 +64,7 @@ def _ball(sc, B, pa, na, side, rmax):
             hi = m
     r = 0.5 * (lo + hi)
     c = pa + side * r * na
-    uvb, pb, nb, _d = _closest(sc, B, c)
+    uvb, pb, _nb, _d = near(c)
     return r, c, pb, uvb
 
 
@@ -139,7 +143,13 @@ def _elevate(P, to):
 
 
 def section_points(pa, pb, c, r, section, form, n=11, ka=None, kb=None, deg=None):
-    """Points of one fillet section from pa (first surface) to pb (second surface). ka / kb: curvature
+    """Points of one fillet section (section_poly)."""
+    P = section_poly(pa, pb, c, r, section, form, ka, kb, deg)
+    return [_bezier(P, t) for t in np.linspace(0.0, 1.0, n)]
+
+
+def section_poly(pa, pb, c, r, section, form, ka=None, kb=None, deg=None):
+    """The CVs of one fillet section from pa (first surface) to pb (second surface). ka / kb: curvature
     vectors of the surfaces at the contacts along the section (Curvature Side 1 / Side 2), or None."""
     ra, rb = (pa - c) / r, (pb - c) / r
     mid = ra + rb
@@ -152,7 +162,7 @@ def section_points(pa, pb, c, r, section, form, n=11, ka=None, kb=None, deg=None
         P = np.array(g1_circular_cvs(pa, pb, c, r, form))
         if deg is not None and deg > 5:
             P = _elevate(P, deg)
-        return [_bezier(P, t) for t in np.linspace(0.0, 1.0, n)]
+        return P
     K = c + mid * (r / np.cos(half))           # the corner of the two tangent lines
     d = r * np.tan(half)                       # contact distance from the corner (equal on both sides)
     ea, eb = (K - pa) / d, (K - pb) / d        # unit, from the contacts toward the corner
@@ -164,7 +174,7 @@ def section_points(pa, pb, c, r, section, form, n=11, ka=None, kb=None, deg=None
         P = np.array(section_cvs_n(pa, pb, ea, eb, form, deg, 3))
     else:
         P = np.array(section_cvs(pa, pb, ea, eb, d, form, 2, ka, kb))
-    return [_bezier(P, t) for t in np.linspace(0.0, 1.0, n)]
+    return P
 
 
 # Alias' G1 Circular end arm a = r T / 5 * (1 + C2 T^2 + C4 T^4 + C6 T^6) (T: the turn angle); fitted through
@@ -350,6 +360,85 @@ def symmetric_fillet_line(sc, A, uv_line, B, section="G2_CURVATURE", form=0.5, f
     return F, uvb, [tuple(map(float, x)) for x in uvc], (min(radii), max(radii))
 
 
+def run_build(sc, run, spec, more, loops):
+    """The fillet along a chain of tangent lines `run` (also over several surfaces) against the set `more` of second
+    surfaces (chainrun.result): the ball rolls on the surface whose (trimmed) region is nearest."""
+    from .chainrun import SurfaceSet, bezier
+    B = SurfaceSet(sc, more, loops if len(more) > 1 else None)
+    section, form, curvature = spec["section"], spec["form"], spec["curvature"]
+    side = -1.0 if spec["flip"] else 1.0
+    size = run.set.size + B.size + run.length
+    du, dv, max_su = spec.get("explicit") or (5, None, 100)
+    if dv is not None:
+        dv = max(int(dv), 7 if section == "G3_CURVATURE" else 5)
+    match = [section == "G2_CURVATURE" and dv in (None, 5) and curvature in ("BOTH", x) for x in ("SIDE1", "SIDE2")]
+    size = min(size, 4.0 * (run.set.size + B.size))
+
+    def near(c):
+        j = B.which(c)
+        uv, p, n, d = _closest(sc, B.S[j], c)
+        if not B.inside(j, *uv) and B.X[j] is not B.S[j]:       # past B's edges: on B carried on
+            uv, p, n, d = _closest(sc, B.X[j], c)
+        return (uv, j), p, n, d
+    memo = {}
+
+    def ball(s):
+        m = run.member(s)
+        key = (m.idx, s)
+        if key not in memo:
+            run.here = s
+            p, n = run.foot(run.at(s)[0], own=True)
+            q = _ball(sc, None, p, n, side, size, near)
+            if q is None:
+                raise ValueError("no fillet from this line to the second surface (try Flip Fillet)")
+            memo[key] = (p, *q)
+        return memo[key]
+    probe = [ball(float(s))[1] for s in np.linspace(0.0, run.length, 4 * len(run.members) + 1)]
+    B.grow(2.0 * max(probe))
+    memo.clear()
+
+    def row(s):
+        p, rad, c, pb, (uvb, j) = ball(s)
+        ka = kb = None
+        if any(match):
+            ra, rb = (p - c) / rad, (pb - c) / rad
+            mid = ra + rb
+            nm = float(np.linalg.norm(mid))
+            if nm > 1e-12:
+                K = c + mid / nm * (rad / np.cos(0.5 * np.arccos(np.clip(ra @ rb, -1.0, 1.0))))
+                if match[0]:
+                    (u, v, i), _d = run.onto(p, own=True)
+                    ka = normal_curvature(sc, run.set.S[i], (u, v), (K - p) / np.linalg.norm(K - p))
+                if match[1]:
+                    kb = normal_curvature(sc, B.S[j], B.onto(pb, j=j)[0][:2], (K - pb) / np.linalg.norm(K - pb))
+        return np.array(section_poly(p, pb, c, rad, section, form, ka, kb, dv))
+    rng = spec.get("range") or (0.0, 1.0)
+    sa, sb = (min(max(float(x), 0.0), 1.0) * run.length for x in rng)
+    n = len(row(0.5 * (sa + sb)))
+    ps = run.build(row, sa, sb, [bezier(range(n))], 1e-3 * min(probe), int(du), int(max_su), spec.get("surface_type") == "SINGLE")
+    eps = 1e-6 * (1.0 + run.length)
+
+    def on_b(s):
+        _p, _r, _c, pb, (_uv, j) = ball(s)
+        key, d = B.onto(pb, j=j)
+        return key, pb, d < eps
+    la = run.lines(lambda s: (run.onto(ball(s)[0], own=True)[0], ball(s)[0], True), sa, sb)
+    lb = run.lines(on_b, sa, sb)
+    mids = []
+    for m, a, b in run.parts(sa, sb):
+        run.only = m
+        mids += [_bezier(row(float(s)), 0.5) for s in np.linspace(a, b, 9)]
+    run.only = None
+    names, cuts = spec["surfaces"], {}
+    for S, ls, at in ((run.set.S, la, 0), (B.S, lb, spec["n_a"])):
+        for j, uv, pts in ls:                                   # what lies on the fillet's side of the contact goes
+            q = min(mids, key=lambda x: float(np.linalg.norm(x - pts[len(pts) // 2])))
+            away = sc.surface_closest(S[j], tuple(map(float, q)))[:2]
+            cuts.setdefault(names[at + j], []).append((uv, tuple(away)))
+    return {"pieces": {(None if p.member is None else p.member.idx, 0): p.surface(range(n), n - 1) for p in ps}, "cuts": cuts,
+            "radii": (min(x[1] for x in memo.values()), max(x[1] for x in memo.values())), "dev": max(p.dev for p in ps)}
+
+
 class SURFCORE_OT_symmetric_fillet_line(bpy.types.Operator):
     """Symmetric Fillet (Alias): a fillet that touches the first surface exactly along a tangent line (a curve on
     that surface) and matches a second surface, the contacts symmetric about the corner. Pick the curve on
@@ -369,7 +458,8 @@ class SURFCORE_OT_symmetric_fillet_line(bpy.types.Operator):
         ("SIDE2", "Side 2", "Only the second surface's curvature")], default="BOTH")
     flip: BoolProperty(name="Flip Fillet", default=False,
                        description="Build the fillet on the other side of the first surface (default: along its normal, as Alias)")
-    trim: BoolProperty(name="Trim", default=True, description="Trim both surfaces at the contact lines (Alias: automatic)")
+    trim_type: EnumProperty(name="Trim Type", items=TRIM_TYPE_ITEMS, default="AUTOMATIC")       # Alias: automatic
+    trim: BoolProperty(name="Trim", default=True, options={'HIDDEN', 'SKIP_SAVE'})              # (older scripts: trim_choice)
     explicit: BoolProperty(name="Explicit Control", default=False,
                            description="Set the fillet's degrees and the most spans along (Alias: off)")
     u_degree: IntProperty(name="(Length) U Degree", default=5, min=1, max=9)
@@ -380,6 +470,7 @@ class SURFCORE_OT_symmetric_fillet_line(bpy.types.Operator):
                                description="Build the fillet over part of the tangent line only (Alias: off)")
     range_start: FloatProperty(name="Start", default=0.0, min=0.0, max=1.0, description="Fraction of the line's length")
     range_end: FloatProperty(name="End", default=1.0, min=0.0, max=1.0, description="Fraction of the line's length")
+    __annotations__.update(chain_props())       # Chain Select, Surface Type
 
     def draw(self, context):
         col = self.layout.column()
@@ -400,7 +491,40 @@ class SURFCORE_OT_symmetric_fillet_line(bpy.types.Operator):
         if self.modify_range:
             box.prop(self, "range_start")
             box.prop(self, "range_end")
-        col.prop(self, "trim")
+        col.prop(self, "trim_type")
+        draw_props(col, self)
+
+    def _chain(self, context, run, others):
+        """The fillet along a run of tangent lines [(curve, surface)] against the surfaces `others`."""
+        from . import remember_selection
+        from .chainrun import base_spec, make, members, record_cuts, result
+        from .surftools import contact_curves, trim_choice
+        from . import sc
+        rng, ex = self._flow()
+        n_a = len({s for _c, s in run})
+        try:
+            spec = base_spec("SYMFILLETLINE", run, others, n_a=n_a, section=self.section, form=self.form, flip=self.flip,
+                             curvature=self.curvature, range=list(rng) if rng else None, explicit=list(ex) if ex else None,
+                             surface_type=self.surface_type, chain_select=self.chain_select)
+            made, res = make(context, spec, [(k, "piece", 0, f"symfillet {run[0][1].name}") for k in members(spec, result(sc, spec))], self.bl_label)
+        except (ValueError, ZeroDivisionError, np.linalg.LinAlgError) as e:
+            self.report({'WARNING'}, f"Symmetric Fillet: {e}")
+            return {'CANCELLED'}
+        trim, missed = trim_choice(self), []
+        if trim == "COS":
+            contact_curves(context, [made[0]])
+        elif trim:
+            missed = record_cuts(made[0], spec["surfaces"])
+        for o in context.selected_objects:
+            o.select_set(False)
+        for o in made:
+            o.select_set(True)
+        context.view_layer.objects.active = made[0]
+        remember_selection(context.view_layer)
+        k = 1000.0 * context.scene.unit_settings.scale_length
+        msg = f"Symmetric Fillet: {len(made)} surface(s), radius {res['radii'][0] * k:.4g} .. {res['radii'][1] * k:.4g} mm"
+        self.report({'WARNING'} if missed else {'INFO'}, msg + (f"; not trimmed: {', '.join(missed)}" if missed else ""))
+        return {'FINISHED'}
 
     def _flow(self):
         rng = (self.range_start, self.range_end) if self.modify_range else None
@@ -419,6 +543,19 @@ class SURFCORE_OT_symmetric_fillet_line(bpy.types.Operator):
         sel = [o for o in context.selected_objects if not o.get("sc_display")]
         curves = [o for o in sel if is_sc_curve(o)]
         surfs = [o for o in sel if is_surface(o)]
+        if curves and (self.chain_select or len(curves) > 1):
+            from .chainrun import picked_runs
+            runs, rest = picked_runs(context, curves, surfs, self.chain_select)
+            if len(runs) == 1 and not rest:
+                first = {s for _c, s in runs[0]}
+                second = [o for o in surfs if o not in first]
+                if not second:
+                    self.report({'INFO'}, "Symmetric Fillet: pick the second surface")
+                    return {'CANCELLED'}
+                return self._chain(context, runs[0], second)
+            if len(curves) > 1:
+                self.report({'INFO'}, "Symmetric Fillet: the tangent lines must run on into each other tangentially")
+                return {'CANCELLED'}
         if len(curves) != 1:
             self.report({'INFO'}, "Symmetric Fillet: pick the tangent line (a curve on surface) and the second surface")
             return {'CANCELLED'}
@@ -431,6 +568,8 @@ class SURFCORE_OT_symmetric_fillet_line(bpy.types.Operator):
                 self.report({'INFO'}, "Symmetric Fillet: pick a curve on surface, or the curve and both surfaces")
                 return {'CANCELLED'}
             A, others = surfs[0], surfs[1:]
+        if len(others) > 1 and a_name:          # several second surfaces: a set, as Alias' second set
+            return self._chain(context, [(crv, A)], others)
         if len(others) != 1:
             self.report({'INFO'}, "Symmetric Fillet: pick the second surface")
             return {'CANCELLED'}
@@ -452,8 +591,11 @@ class SURFCORE_OT_symmetric_fillet_line(bpy.types.Operator):
                                     "section": self.section, "form": self.form, "flip": self.flip,
                                     "curvature": self.curvature, "range": list(rng) if rng else None,
                                     "explicit": list(ex) if ex else None})
-        if self.trim:
-            from .surftools import record_retrim
+        from .surftools import contact_curves, record_retrim, trim_choice
+        trim = trim_choice(self)
+        if trim == "COS":
+            contact_curves(context, [ob])
+        elif trim:
             record_retrim(ob, [A, Bo])
             centre = np.array(sc.surface_eval(F, [(0.5 * (F[2][0] + F[2][-1]), 0.5 * (F[3][0] + F[3][-1]))])[0][0])
             for o, S_, line in ((A, SA, uva), (Bo, SB, uvb)):

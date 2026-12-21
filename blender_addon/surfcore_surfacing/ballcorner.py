@@ -71,21 +71,22 @@ def _size(sc, S):
 
 
 def contact_edge(sc, F, P, tol):
-    """The edge of F that lies on P with F tangent to P there (a fillet's contact line), or None."""
+    """The edge of F that lies on P with F tangent to P there (a fillet's contact line), or None. A fillet that runs on
+    past P (its end is the longer surface's, as with Alias' Flow Control Extend) counts with the part on P, at least
+    half of the edge."""
     best = None
     for e in EDGES:
-        q = _pts(sc, F, [_edge_uv(F, e, t) for t in np.linspace(0.05, 0.95, 7)])
-        d = []
-        for k, p in enumerate(q):
-            u, v, dist = sc.surface_closest(P, tuple(map(float, p)))
-            d.append(dist)
-        if max(d) > tol:
+        ts = np.linspace(0.05, 0.95, 13)
+        d = [_closest_dist(sc, P, p) for p in _pts(sc, F, [_edge_uv(F, e, t) for t in ts])]
+        on = [i for i, x in enumerate(d) if x <= tol]
+        if 2 * len(on) <= len(ts):
             continue
-        uv = _edge_uv(F, e, 0.5)
+        uv = _edge_uv(F, e, ts[on[len(on) // 2]])
         u, v, _d = sc.surface_closest(P, tuple(map(float, _pts(sc, F, [uv])[0])))
         c = abs(float(np.dot(_nrm(sc, F, uv), _nrm(sc, P, (u, v)))))
-        if c > math.cos(math.radians(2.0)) and (best is None or max(d) < best[1]):
-            best = (e, max(d))
+        rank = (len(ts) - len(on), max(d[i] for i in on))
+        if c > math.cos(math.radians(2.0)) and (best is None or rank < best[1]):
+            best = (e, rank)
     return best[0] if best else None
 
 
@@ -296,6 +297,8 @@ def top_curve(sc, F3, e3, A_a, A_b, n=61, arms=(TOP_A, TOP_B), heads=None):
     instead (Corner Blend: the two blends' lines on the walls, which are not level on a curved base). (uv polyline,
     points, a uv in the piece between it and e3)."""
     s3 = _Side(sc, F3, e3)
+    if _slanted(s3):
+        return _top_slanted(sc, s3, A_a, A_b, n, arms, heads)
     ua = (s3.station(A_a), s3.ac(sc.surface_closest(F3, tuple(map(float, A_a)))[:2])[1])
     ub = (s3.station(A_b), s3.ac(sc.surface_closest(F3, tuple(map(float, A_b)))[:2])[1])
     sgn = 1.0 if ub[0] >= ua[0] else -1.0
@@ -327,6 +330,75 @@ def top_curve(sc, F3, e3, A_a, A_b, n=61, arms=(TOP_A, TOP_B), heads=None):
     xm, ym = xs[len(xs) // 2]
     away = s3.uv(float(np.interp(xm, s_al, t_al)), float(np.interp(0.5 * ym, s_ac, t_ac)))
     return [tuple(map(float, q)) for q in uv], pts, tuple(map(float, away))
+
+
+def _slanted(s3):
+    """Whether the third fillet's end edge (s3: the _Side along it) runs askew to the fillet by more than a degree: Flow
+    Control Edge Align, Connect Ends."""
+    a = 0.5 * (s3.al[0] + s3.al[1])
+    D = s3.sc.surface_derivs(s3.F, *map(float, s3._raw(a, s3.cP)), 1)
+    x, y = np.array(D[1][0]), np.array(D[0][1])
+    return abs(float(x @ y)) > math.sin(math.radians(1.0)) * float(np.linalg.norm(x) * np.linalg.norm(y))
+
+
+def _top_slanted(sc, s3, A_a, A_b, n, arms, heads):
+    """top_curve on a fillet with a slanted end: the same cubic, x along the fillet's section square to it through A_a, y the
+    height above that section."""
+    F3 = s3.F
+
+    def frame(p):
+        a, c = s3.ac(sc.surface_closest(F3, tuple(map(float, p)))[:2])
+        D = sc.surface_derivs(F3, *map(float, s3._raw(a, c)), 1)
+        x, y = (D[1][0], D[0][1]) if s3.along_u else (D[0][1], D[1][0])
+        y = np.sign(s3.cW - s3.cP) * np.array(y)
+        y = y / np.linalg.norm(y)
+        x = np.array(x) - (np.array(x) @ y) * y
+        return a, c, x / np.linalg.norm(x), y
+
+    a0, c0, x0, T = frame(A_a)
+    a1, c1, x1, y1 = frame(A_b)
+    lo, hi = min(s3.cP, s3.cW), max(s3.cP, s3.cW)
+    size = np.linalg.norm(A_b - A_a)
+
+    def at(a, y, c):
+        """The across parameter at the section parameter a and the height y, from c on."""
+        for _ in range(40):
+            h = 1e-6 * (hi - lo) * (1 if c < 0.5 * (lo + hi) else -1)
+            p, q = _pts(sc, F3, [s3._raw(a, c), s3._raw(a, c + h)])
+            f, df = float((p - A_a) @ T) - y, float((q - p) @ T) / h
+            step = f / df if abs(df) > 1e-12 else 0.0
+            c = min(max(c - step, lo), hi)
+            if abs(f) < 1e-10 * size:
+                break
+        return c
+
+    sgn = 1.0 if a1 >= a0 else -1.0
+    t_al, cs = np.linspace(a0, a1, 400), [c0]
+    for a in t_al[1:]:
+        cs.append(at(a, 0.0, cs[-1]))
+    sec = _pts(sc, F3, [s3._raw(a, c) for a, c in zip(t_al, cs)])
+    s_al = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(sec, axis=0), axis=1))])
+    W, yb = float(s_al[-1]), float((A_b - A_a) @ T)
+    al, bl = arms if sgn > 0 else arms[::-1]
+    slope = [0.0, 0.0]
+    for m, (h, x, y) in enumerate(zip(heads or (), (x0, x1), (T, y1))):
+        gx, gy = sgn * float(np.dot(h, x)), float(np.dot(h, y))
+        slope[m] = float(np.clip(gy / gx, -1.0, 1.0)) if abs(gx) > 1e-9 else 0.0
+    xs = _bezier(np.array([[0.0, 0.0], [al * W, al * W * slope[0]], [W - bl * W, yb - bl * W * slope[1]], [W, yb]]),
+                 np.linspace(0.0, 1.0, n))
+    ac = []
+    for x, y in xs:
+        a = float(np.interp(x, s_al, t_al))
+        ac.append((a, at(a, float(y), ac[-1][1] if ac else c0)))
+    uv = [s3._raw(a, c) for a, c in ac]
+    pts = _pts(sc, F3, uv)
+    for i, (a, c) in ((0, ac[0]), (-1, ac[-1])):             # an end on the end edge leaves diagonally (as top_curve)
+        if abs(c - s3.cP) < 1e-6 * (hi - lo):
+            da = 0.02 * (s3.al[1] - s3.al[0]) * (-sgn if i == 0 else sgn)
+            o = s3._raw(a + da, c + 0.02 * (s3.cP - s3.cW))
+            uv = [o] + uv if i == 0 else uv + [o]
+    am, cm = ac[len(ac) // 2]
+    return [tuple(map(float, q)) for q in uv], pts, tuple(map(float, s3._raw(am, 0.5 * (cm + s3.cP))))
 
 
 def side_curve(sc, side, P, A, other_A, ratio, R=None, K=None, n=61, arms=HELPER, down=None):
@@ -371,7 +443,8 @@ def side_curve(sc, side, P, A, other_A, ratio, R=None, K=None, n=61, arms=HELPER
     H = np.array([A + f * (foot - A) for f in (0.0, *arms)] + [B + f * (foot - B) for f in (*arms[::-1], 0.0)])
     uv = [tuple(sc.surface_closest(side.F, tuple(map(float, p)))[:2]) for p in _bezier(H, np.linspace(0.0, 1.0, n))]
     uv[0], uv[-1] = side.uv(aA, side.cW), side.uv(aB, side.cP)
-    am, cm = side.ac(uv[n // 2])                   # inside the piece cut away: between the curve and the station
+    cm = side.ac(uv[n // 2])[1]                    # inside the piece cut away: between the curve and the station (on a
+    am = side.station(_pts(sc, side.F, [uv[n // 2]])[0])       # slanted fillet the parameters of the two edges differ)
     away = side.uv(0.5 * (am + aA), cm)
     pts = _pts(sc, side.F, uv)
     toward = side.at(aB - sgn * eps, side.cP) - B  # along the contact line toward the corner

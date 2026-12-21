@@ -712,6 +712,19 @@ def torsion_at(crv, u):
     return float(c @ d[3]) / n2, d[0], c / np.sqrt(n2)
 
 
+def _along_normals(ob, P, dirs):
+    """Surface Relative: the normals of the curve on surface's surface at the points P, each on the side its tooth would lie on (dirs); a
+    curve that bends only within the surface: the geometric normal."""
+    sc, host = _sc(), bpy.data.objects.get(json.loads(ob["sc_cos"]).get("surface", ""))
+    if host is None or "sc_surface" not in host:
+        return dirs
+    S = face_of(host)[0]
+    uv = [sc.surface_closest(S, tuple(map(float, p)))[:2] for p in P]
+    N = np.array(sc.surface_eval(S, uv)[1], dtype=float)
+    side = np.array([0.0 if d is None else float(d @ n) for d, n in zip(dirs, N)])
+    return [n if s > -1e-6 else -n for n, s in zip(N, side)]
+
+
 def curvature_data(context, live):
     """Curve Curvature locator data, as Alias 2027.1 draws it: Samples intervals evenly in the curve's parameter
     (over the range when Modify Range is on), teeth on the convex side (Invert Comb: the other) as long as
@@ -755,6 +768,8 @@ def curvature_data(context, live):
             tm = float(np.abs(taus).max())
             S = 0.25 * ext / tm if tm > 1e-12 else 0.0
         ks = np.abs(taus)
+    if o.get("surface_relative", False) and "sc_cos" in ob and plot != "TORSION":
+        dirs = _along_normals(ob, P, dirs)
     valid = [i for i, d in enumerate(dirs) if d is not None]
     for i, d in enumerate(dirs):                          # straight samples take the nearest curved one's side
         if d is None:
@@ -769,6 +784,9 @@ def curvature_data(context, live):
         L = np.full(len(ks), S * mm / 10.0) if valid else np.zeros(len(ks))
     else:
         L = ks * S
+    if o.get("cutoff_on", False):                          # Enable Comb Cutoff: no tooth longer than the Cutoff Value
+        top = max(float(o.get("cutoff", 0.1)), 0.0) * 1000.0 / mm
+        L = np.clip(L, -top, top)
     tips = [p + sgn * d * li for p, d, li in zip(P, dirs, L)]
     out = []
     if o.get("threshold", False):
@@ -1032,12 +1050,30 @@ def to_plane_data(context, live):
     return data, summary
 
 
+def to_plane_samples(context, live):
+    """(points, their feet on the plane, distances) of an Object to Plane locator, or a reason (str)."""
+    ob = bpy.data.objects.get(live["inputs"][0])
+    if ob is None:
+        return "the object is missing"
+    P, kind = object_samples(ob)
+    if not len(P):
+        return f"nothing to measure on {ob.name}"
+    o, n, _label = plane_of(context, live.get("plane"))
+    sd = (P - o) @ n
+    if kind == "CURVE":
+        P, sd = _plane_curve_extremes(ob, P, sd, o, n)
+    return P, P - np.outer(sd, n), np.abs(sd)
+
+
 def measured(context, live):
     """(data, summary) of a deviation spec, or a reason (str)."""
     if live["tool"] == "CURV":
         return curvature_data(context, live)
     if live["tool"] == "PLANE":
         return to_plane_data(context, live)
+    if live["tool"] == "ANG":
+        from .angdev import angular_data
+        return angular_data(context, live)
     res = measure(context, live)
     if isinstance(res, str):
         return res
@@ -1299,6 +1335,35 @@ def match_runs(Sa, uvs, fb, near):
     return [r for r in runs if len(r) >= 2]
 
 
+def interior_runs(S, loops, spacing, near):
+    """Check Interior (Alias: also along the multiple-knot isoparametric curves inside a surface): the surface split at every
+    inner knot of multiplicity 2 or more and its two sides matched there, inside the trim. Not compared with Alias."""
+    from .surfedit import domain
+    sc = _sc()
+    out = []
+    for c, way in ((0, "U"), (1, "V")):
+        deg, knots = S[c], [float(x) for x in S[2 + c]]
+        a, b = domain(S)[c]
+        eps = 1e-9 * (b - a)
+        inner = [x for x in knots if a + eps < x < b - eps]
+        for t in sorted({x for x in inner if sum(abs(y - x) <= eps for y in inner) >= min(2, deg)}):
+            if any(t - eps <= x < t for x in inner):
+                continue
+            try:
+                A, Z = sc.surface_split(S, way, (t - a) / (b - a))
+            except ValueError:
+                continue
+            uvs = boundary_uv(A, [], spacing, SURF_CHECKS)[1 if c == 0 else 2]          # A's end in that direction
+            (p0, p1), (q0, q1) = domain(A)[1 - c], domain(S)[1 - c]
+            w = q0 + (uvs[:, 1 - c] - p0) / (p1 - p0) * (q1 - q0)
+            on = inside(loops, np.stack([np.full_like(w, t), w] if c == 0 else [w, np.full_like(w, t)], axis=1))
+            cuts = np.nonzero(np.diff(on.astype(int)))[0] + 1
+            for part in np.split(np.arange(len(uvs)), cuts):
+                if len(part) >= 2 and on[part[0]]:
+                    out += match_runs(A, uvs[part], (Z, []), near)
+    return out
+
+
 class SURFCORE_OT_surface_continuity(bpy.types.Operator):
     """Surface Continuity: check G0 / G1 / G2 along every edge where the picked surfaces meet"""
     bl_idname = "surfcore.surface_continuity"
@@ -1308,6 +1373,8 @@ class SURFCORE_OT_surface_continuity(bpy.types.Operator):
                                           ("G2", "G2 Curvature", "")], default="G2")
     spacing: EnumProperty(name="Check Spacing By", items=[("LENGTH", "Arc Length", ""), ("SPAN", "# Per Span", "")],
                           default="SPAN")
+    interior: BoolProperty(name="Check Interior", default=False,
+                           description="Alias: off. Also along the multiple-knot isoparametric curves inside each surface, not only its boundaries")
     persistence: BoolProperty(name="Locator Persistence", default=True)
     max_labels: BoolProperty(name="Show Max. Labels", default=False)
     edge_labels: BoolProperty(name="Show Edge Labels", default=False)
@@ -1317,29 +1384,32 @@ class SURFCORE_OT_surface_continuity(bpy.types.Operator):
         from . import is_surface
         from .prompts import _picked_inputs
         obs = [o for o in _picked_inputs(context) if is_surface(o)]
-        if len(obs) < 2:
+        if len(obs) < (1 if self.interior else 2):
             self.report({'INFO'}, "Surface Continuity: pick the surfaces that meet (2 or more)")
             return {'CANCELLED'}
         summary = continuity_locator(context, obs, self.find, self.spacing, self.persistence, self.max_labels,
-                                     self.edge_labels, self.comb)
+                                     self.edge_labels, self.comb, interior=self.interior)
         if summary is None:
-            self.report({'INFO'}, "Surface Continuity: the picked surfaces do not meet")
+            self.report({'INFO'}, "Surface Continuity: the picked surfaces do not meet"
+                        + (" and have no multiple knots inside" if self.interior else ""))
             return {'CANCELLED'}
         self.report({'INFO'}, f"Surface Continuity: {summary}")
         return {'FINISHED'}
 
 
 def continuity_locator(context, obs, find="G2", spacing="SPAN", persistence=True, max_labels=False,
-                       edge_labels=False, comb=False, only=None):
+                       edge_labels=False, comb=False, only=None, interior=False):
     """Surface Continuity's locator for the surfaces obs (only: just the pairs with this one, as a tool's
     Continuity Check). Returns its summary, or None where no two meet."""
+    from .devtable import stored
     scene = context.scene
     faces = {o.name: face_of(o) for o in obs}
     near = max(50 * scene.surfcore_tol_position, 0.5 / _mm(scene))
     want = LEVELS.index(find) + 1
     mm = _mm(scene)
-    dots, tags, segs, seg_cols = [], [], [], []
+    dots, tags, segs, seg_cols, table = [], [], [], [], []
     edges, worst = 0, 3
+    found = []                                          # (runs of samples, names)
     for i, a in enumerate(obs):
         for b in obs[i + 1:]:
             if only is not None and only not in (a.name, b.name):
@@ -1358,30 +1428,34 @@ def continuity_locator(context, obs, find="G2", spacing="SPAN", persistence=True
                     best = (n, x, y, runs)
             if best is None:
                 continue
-            _n, x, y, runs = best
-            for run in runs:
-                edges += 1
-                lv = [_level(r[2], r[3], r[6], scene) for r in run]
-                for r, l in zip(run, lv):
-                    dots.append([_r(r[0]), list(_colour(l, want))])
-                elev = min(lv)
-                worst = min(worst, elev)
-                P = np.array([r[0] for r in run])
-                mid = run[len(run) // 2][0]
-                if edge_labels:
-                    tags.append([_r(mid), ("gap" if elev == 0 else LEVELS[elev - 1]) + f"  {x.name} / {y.name}"])
-                q = {"G0": 2, "G1": 3, "G2": 6}[find]
-                vals = np.array([r[q] for r in run])
-                k = int(np.argmax(vals))
-                if max_labels:
-                    txt = {"G0": f"{vals[k] * mm:.4f} mm", "G1": f"{vals[k]:.4f} deg",
-                           "G2": f"{vals[k] * 100:.3f} %"}[find]
-                    tags.append([_r(run[k][0]), f"max {txt}"])
-                if comb and vals.max() > 0:
-                    sc_ = 0.1 * _length(P) / vals.max()
-                    tips = [np.array(r[0]) + np.array(r[7]) * v * sc_ for r, v in zip(run, vals)]
-                    segs += [[_r(r[0]), _r(t)] for r, t in zip(run, tips)]
-                    segs += [[_r(t0), _r(t1)] for t0, t1 in zip(tips[:-1], tips[1:])]
+            found.append((best[3], f"{best[1].name} / {best[2].name}"))
+        if interior:
+            found.append((interior_runs(*faces[a.name], spacing, near), f"{a.name} inside"))
+    for runs, names in found:
+        for run in runs:
+            edges += 1
+            lv = [_level(r[2], r[3], r[6], scene) for r in run]
+            for r, l in zip(run, lv):
+                dots.append([_r(r[0]), list(_colour(l, want))])
+                table.append((r[0], r[2], r[3], r[6]))
+            elev = min(lv)
+            worst = min(worst, elev)
+            P = np.array([r[0] for r in run])
+            mid = run[len(run) // 2][0]
+            if edge_labels:
+                tags.append([_r(mid), ("gap" if elev == 0 else LEVELS[elev - 1]) + f"  {names}"])
+            q = {"G0": 2, "G1": 3, "G2": 6}[find]
+            vals = np.array([r[q] for r in run])
+            k = int(np.argmax(vals))
+            if max_labels:
+                txt = {"G0": f"{vals[k] * mm:.4f} mm", "G1": f"{vals[k]:.4f} deg",
+                       "G2": f"{vals[k] * 100:.3f} %"}[find]
+                tags.append([_r(run[k][0]), f"max {txt}"])
+            if comb and vals.max() > 0:
+                sc_ = 0.1 * _length(P) / vals.max()
+                tips = [np.array(r[0]) + np.array(r[7]) * v * sc_ for r, v in zip(run, vals)]
+                segs += [[_r(r[0]), _r(t)] for r, t in zip(run, tips)]
+                segs += [[_r(t0), _r(t1)] for t0, t1 in zip(tips[:-1], tips[1:])]
     if not edges:
         return None
     anchor = dots[0][0]
@@ -1389,7 +1463,8 @@ def continuity_locator(context, obs, find="G2", spacing="SPAN", persistence=True
     summary = f"{edges} edge{'s' if edges != 1 else ''}, lowest {res} (asked {find})"
     new_locator(context, "CONTINUITY", "surface_continuity",
                 {"pts": [anchor], "label": "", "summary": summary, "dots": dots, "tags": tags,
-                 "segs": segs, "seg_color": list(COMB), "find": find, "lowest": res},
+                 "segs": segs, "seg_color": list(COMB), "find": find, "lowest": res,
+                 "table": stored([t[0] for t in table], mm, g0=[t[1] for t in table], g1=[t[2] for t in table], g2=[t[3] for t in table])},
                 transient=not persistence)
     return summary
 
@@ -1430,7 +1505,7 @@ class SURFCORE_OT_curve_continuity(bpy.types.Operator):
         want = LEVELS.index(self.find) + 1
         mm = _mm(scene)
         ends = [(o, e, *_end_frame(world(o), e)) for o in obs for e in (0, 1)]
-        dots, tags, lines, worst = [], [], [], 3
+        dots, tags, lines, worst, table = [], [], [], 3, []
         for i, (oa, ea, pa, ta, ka) in enumerate(ends):
             for ob_, eb, pb, tb, kb in ends[i + 1:]:
                 if ob_ is oa:
@@ -1442,6 +1517,7 @@ class SURFCORE_OT_curve_continuity(bpy.types.Operator):
                 d2 = curvature_ratio(ka, kb, mm)
                 lv = _level(gap, ang, d2, scene)
                 worst = min(worst, lv)
+                table.append((pa, pb, gap, ang, d2))
                 dots.append([_r(pa), list(_colour(lv, want))])
                 txt = "gap" if lv == 0 else LEVELS[lv - 1]
                 tags.append([_r(pa), f"{txt}  gap {gap * mm:.4f} mm, {ang:.4f} deg, curvature {d2 * 100:.3f} %"])
@@ -1450,9 +1526,11 @@ class SURFCORE_OT_curve_continuity(bpy.types.Operator):
             self.report({'INFO'}, "Curve Continuity: no ends of the picked curves meet")
             return {'CANCELLED'}
         res = "gap" if worst == 0 else LEVELS[worst - 1]
+        from .devtable import stored
+        A, B, g0, g1, g2 = zip(*table)
         new_locator(context, "CONTINUITY", "curve_continuity",
                     {"pts": [dots[0][0]], "label": "", "summary": "; ".join(lines), "dots": dots, "tags": tags,
-                     "find": self.find, "lowest": res}, transient=not self.persistence)
+                     "find": self.find, "lowest": res, "table": stored(A, mm, B, g0=g0, g1=g1, g2=g2)}, transient=not self.persistence)
         self.report({'INFO'}, f"Curve Continuity: {'; '.join(lines)}")
         return {'FINISHED'}
 
@@ -1547,6 +1625,8 @@ class SURFCORE_OT_gap_check(bpy.types.Operator):
                                         mean=float(np.mean(d[sample] if sample.any() else d)))
         data = json.loads(ob[LOC_KEY])
         mm = _mm(context.scene)
+        from .devtable import stored
+        data["table"] = stored(P, mm, Q, g0=d, g1=ang)
         over0 = int((d[sample] > self.tol_g0).sum())
         over1 = int((np.radians(ang[sample]) > self.tol_g1).sum())
         if data["segs"]:                        # no comb line from one part of the guide to the next
@@ -1587,6 +1667,8 @@ class SURFCORE_OT_curve_curvature(bpy.types.Operator):
                                          "of the most curved one a quarter of its CV box")
     scale: FloatProperty(name="Comb Scale", default=1.0, min=0.001, soft_max=100.0,
                          description="Used when Auto Scale is off: a tooth is curvature * 100 mm^2 * Comb Scale")
+    surface_relative: BoolProperty(name="Surface Relative", default=False,
+                                   description="Alias: off. Curves on surface: the teeth point along the surface normals. No effect on free curves")
     invert: BoolProperty(name="Invert Comb", default=False, description="Teeth on the concave side")
     samples: bpy.props.IntProperty(name="Samples", default=20, min=1, max=1000,
                                    description="Alias: 20. Intervals over the curve (or the range), even in parameter")
@@ -1601,6 +1683,9 @@ class SURFCORE_OT_curve_curvature(bpy.types.Operator):
                               description="Alias: 10000 mm")
     show_min_radius: BoolProperty(name="Radius Min", default=False, description="Alias: off. Label the smallest radius")
     show_max_radius: BoolProperty(name="Max", default=False, description="Alias: off. Label the largest radius")
+    enable_cutoff: BoolProperty(name="Enable Comb Cutoff", default=False,
+                                description="Alias: off. Limits the teeth to the Cutoff Value (a radius may be infinite)")
+    cutoff: FloatProperty(name="Cutoff Value", default=0.1, min=0.0, unit='LENGTH', precision=4, description="The longest tooth")
     modify_range: BoolProperty(name="Modify Range", default=True, description="Alias: on")
     start: FloatProperty(name="Start", default=0.0, min=0.0, max=1.0, precision=4, subtype='FACTOR')
     end: FloatProperty(name="End", default=1.0, min=0.0, max=1.0, precision=4, subtype='FACTOR')
@@ -1608,6 +1693,7 @@ class SURFCORE_OT_curve_curvature(bpy.types.Operator):
     def draw(self, context):
         L = self.layout
         L.prop(self, "plot", expand=True)
+        L.prop(self, "surface_relative")
         L.prop(self, "auto_scale")
         r = L.row()
         r.enabled = not self.auto_scale
@@ -1624,6 +1710,10 @@ class SURFCORE_OT_curve_curvature(bpy.types.Operator):
         r = L.row()
         r.prop(self, "show_min_radius")
         r.prop(self, "show_max_radius")
+        L.prop(self, "enable_cutoff")
+        r = L.row()
+        r.enabled = self.enable_cutoff
+        r.prop(self, "cutoff")
         L.prop(self, "modify_range")
         col = L.column()
         col.enabled = self.modify_range
@@ -1647,10 +1737,12 @@ class SURFCORE_OT_curve_curvature(bpy.types.Operator):
                 "show_min_radius": self.show_min_radius, "show_max_radius": self.show_max_radius,
                 "modify_range": self.modify_range, "start": self.start, "end": self.end,
                 "threshold": self.threshold, "min_radius": self.min_radius * to_m,
-                "max_radius": self.max_radius * to_m, "group": [c.name for c in crvs]}
+                "max_radius": self.max_radius * to_m, "cutoff_on": self.enable_cutoff, "cutoff": self.cutoff * to_m,
+                "surface_relative": self.surface_relative, "group": [c.name for c in crvs]}
         out = []
         for c in crvs:
-            ob, summary = make_deviation(context, f"curve_curvature_{c.name}", {"tool": "CURV", "inputs": [c.name],
+            host = json.loads(c["sc_cos"]).get("surface") if self.surface_relative and "sc_cos" in c else None
+            ob, summary = make_deviation(context, f"curve_curvature_{c.name}", {"tool": "CURV", "inputs": [c.name] + [host] * bool(host),
                                                                              "opts": opts}, kind="CURVATURE")
             if ob is not None:
                 out.append(f"{c.name}: {summary}")

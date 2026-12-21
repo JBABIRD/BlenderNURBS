@@ -147,3 +147,26 @@ outward normals, not compared). On the curved floor (a curve on surface along th
 are within 0.071 (tube) / 0.081 mm (groove) of Alias', both off along the surface normal (Alias' separate extension
 spans, presumably); the tube's du x dv at the middle CV equals Alias' direction (smoke test "Tube curved Alias").
 
+
+## Variable radius (Alias 2027.1 over the API, 2026-12-18)
+
+`AlTubularOffsetParams.variable_radii` = [(position 0..1 along the rail, radius in cm)]; flat plate 200 x 200, rail = the U 0.5 isoparam (200 mm), Trim Off, history
+off. One point: constant radius. Works for Tube and Groove; the sections are the constant-radius ones scaled. The radius at the stations 0, 0.05 .. 1 (read from
+the surface, noise up to 0.0004, 0.0009 at the joints of the third row):
+- [(0, 1), (0.5, 3), (1, 1)]: 1.0000 1.2947 1.5875 1.8641 2.1175 2.3450 2.5462 2.7197 2.8613 2.9610 2.9998 2.9610 2.8613 2.7197 2.5462 2.3450 2.1175 1.8641 1.5875 1.2947 1.0000
+- [(0, 1), (0.25, 2), (1, 1)]: 0.9999 1.3104 1.6005 1.8352 1.9695 2.0003 1.9908 1.9668 1.9306 1.8855 1.8325 1.7731 1.7075 1.6360 1.5588 1.4757 1.3871 1.2937 1.1967 1.0978 1.0000
+- [(0.3, 1), (0.7, 2)]: 1.0001 0.9999 1.0001 0.9999 0.9999 1.0004 0.9992 1.0168 1.1029 1.2757 1.4999 1.7244 1.8972 1.9831 2.0009 1.9996 2.0001 2.0001 1.9999 2.0001 1.9999
+- [(0, 1), (0.5, 1), (1, 2)]: 1.0000 1.0000 1.0000 1.0000 1.0000 1.0000 1.0000 1.0000 1.0000 1.0001 0.9999 1.0037 1.0257 1.0760 1.1568 1.2650 1.3944 1.5374 1.6874 1.8411 2.0000
+- [(0, 1), (0.3, 2), (0.6, 1.5), (1, 2.5)]: 1.0000 1.2513 1.4887 1.6921 1.8516 1.9592 1.9996 1.9598 1.8605 1.7371 1.6187 1.5322 1.5004 1.5290 1.6012 1.7000 1.8222 1.9661 2.1319 2.3147 2.5001
+- [(0, 1), (0.3, 1.5), (0.6, 2), (1, 2.2)]: 1.0000 1.0814 1.1634 1.2468 1.3309 1.4143 1.5002 1.5909 1.6812 1.7669 1.8495 1.9294 1.9996 2.0528 2.0918 2.1241 2.1505 2.1705 2.1842 2.1923 2.2000
+- [(0.2, 1), (1, 2)]: 1.0000 1.0000 1.0000 1.0000 1.0000 1.0009 1.0069 1.0215 1.0470 1.0844 1.1338 1.1944 1.2650 1.3439 1.4292 1.5190 1.6118 1.7065 1.8024 1.8998 2.0000
+- [(0.2, 1), (0.5, 1.5), (0.8, 2.5)]: 0.9999 1.0001 0.9999 1.0001 0.9999 1.0048 1.0327 1.0941 1.1920 1.3256 1.5001 1.7226 1.9757 2.2153 2.3937 2.4835 2.5005 2.4997 2.5003 2.4998 2.5002
+
+Found:
+- Two points at the ends (0 and 1): linear.
+- Outside the outer points the radius is constant, and the law leaves them with slope and curvature 0. Two inner points: exactly the quintic step 10 t^3 - 15 t^4 + 6 t^5.
+- Between points: one polynomial of degree 5 per stretch, slope and curvature continuous at the points. The slope is 0 at a point that is the highest or lowest of its
+  neighbours (or level with one). A stretch from a level point to the open end (rows 4 and 7): end slope 1.638 x the mean slope.
+Not found: the slopes and curvatures at the other points. Tried without success: least integral of the square of the 1st / 2nd / 3rd derivative and mixtures, with and
+without the zero slopes (2nd derivative, zero slopes: 0.003 .. 0.09 off). Surfcore's fillet law (`radius_law` in build.rs: cubic with Catmull-Rom slopes) is a different one; whether
+Alias' Variable Fillets use this law is unknown (the API can switch them on but takes no radii).

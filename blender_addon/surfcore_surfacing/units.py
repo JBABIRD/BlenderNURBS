@@ -27,10 +27,14 @@ def mm_per_unit(scene=None):
 
 
 def to_units(metres, scene=None):
+    if hasattr(metres, "__len__"):                  # (a point, see sc_length_vectors)
+        return tuple(x / scale(scene) for x in metres)
     return metres / scale(scene)
 
 
 def to_metres(units, scene=None):
+    if hasattr(units, "__len__"):
+        return tuple(x * scale(scene) for x in units)
     return units * scale(scene)
 
 
@@ -51,11 +55,12 @@ def real_length_property(key, default_m, **kw):
 
 
 def _length_options(cls):
-    out = {}
+    """The length options of a tool; points only where the class names them in sc_length_vectors."""
+    out, vectors = {}, getattr(cls, "sc_length_vectors", ())
     for name, ann in cls.__dict__.get("__annotations__", {}).items():
         fn = getattr(ann, "function", None)
         kw = getattr(ann, "keywords", None)
-        if fn is bpy.props.FloatProperty and kw and kw.get("unit") == 'LENGTH' and "get" not in kw:
+        if fn is bpy.props.FloatProperty and kw and kw.get("unit") == 'LENGTH' and "get" not in kw or name in vectors:
             out[name] = (ann, kw)
     return out
 

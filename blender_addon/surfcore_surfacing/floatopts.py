@@ -39,7 +39,7 @@ SKIP = {"SURFCORE_OT_pick_click", "SURFCORE_OT_mouse", "SURFCORE_OT_pick_mode", 
         "SURFCORE_OT_iso_vector", "SURFCORE_OT_isoang_vector", "SURFCORE_OT_draft_vector"}
 NO_SETTINGS = {"surfcore.pick_tool"}                  # its settings stay in the header: the window keeps the last tool's options
 CONTROL_WINDOWS = {"surfcore.transform_cv_tool"}      # tools whose settings open the window
-HIDE_PROPS = {"rna_type", "sc_options_only", "sc_inputs", "sc_reopen", "sc_repick"}
+HIDE_PROPS = {"rna_type", "sc_options_only", "sc_inputs", "sc_reopen", "sc_repick", "sc_again"}
 
 _st = {"win": None,          # as_pointer() of the floating window
        "shown": None,        # key of the tool shown
@@ -103,8 +103,8 @@ def _values(op):
 
 def _trim_active():
     """A modal tool with its own control window runs (Trim Surface, Dynamic Section, Dynamic Measurement): shown, never redone."""
-    from . import dynmeasure, dynsection, trimtool
-    return (trimtool.ACTIVE.get("op") is not None or dynsection.STATE.get("op") is not None
+    from . import dynmeasure, dynsection, softmod, trimtool
+    return (trimtool.ACTIVE.get("op") is not None or softmod.ACTIVE["op"] is not None or dynsection.STATE.get("op") is not None
             or dynmeasure._state["handle"] is not None)
 
 
@@ -416,6 +416,11 @@ def _draw_options(layout, context, cnt):
     if trimtool.ACTIVE.get("op") is not None:
         _st["title"] = "Trim Control"
         trimtool.draw_control(_Layout(layout, None, cnt), context)
+        return
+    from . import softmod
+    if softmod.ACTIVE["op"] is not None:
+        _st["title"] = "Soft Proportional Modification"
+        softmod.draw_control(_Layout(layout, None, cnt), context)
         return
     from . import dynsection
     if dynsection.STATE.get("op") is not None:

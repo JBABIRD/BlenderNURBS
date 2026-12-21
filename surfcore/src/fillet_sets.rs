@@ -12,8 +12,9 @@
 //! edge of the B surface. A chain is fitted as one surface (knots at the joins), then split at the
 //! joins (Multiple) or at every knot (Bezier).
 
-use crate::build::{extend_open, ball_radius_for_center, fillet_core_ex, outside, shape_mid_radius, unit_normal, Section, FILLET_TOL_PER_RADIUS};
-use crate::diagnose::{inside_loops, Loops};
+use crate::build::{extend_open, ball_radius_for_center, fillet_core_ex, shape_mid_radius, unit_normal, Section, FILLET_TOL_PER_RADIUS};
+use crate::diagnose::Loops;
+use crate::fillet_flow::{at, leave, reach, valid_run, Face, Flow, Flows, Part, Track, ROWS};
 use crate::iges_read::project_uv;
 use crate::ops::{closed_directions, fit_curve_knots, project_wrap, seam_ends, surface_split, surface_to_bezier};
 use crate::surface::NurbsSurface;
@@ -53,6 +54,8 @@ pub struct FilletOptions {
     /// counts only inside its surface's trim (Alias: the fillet runs to the trimmed edges).
     pub trims_a: Vec<Loops>,
     pub trims_b: Vec<Loops>,
+    /// Flow Control and Modify Range; None: the ends and joints of before v0.443.0.
+    pub flows: Option<Flows>,
 }
 
 impl Default for FilletOptions {
@@ -69,6 +72,7 @@ impl Default for FilletOptions {
             surface_type: FilletSurfaceType::Multiple,
             trims_a: Vec::new(),
             trims_b: Vec::new(),
+            flows: None,
         }
     }
 }
@@ -91,91 +95,11 @@ struct Raw {
     t1: f64,
 }
 
-fn at(f: &NurbsSurface, s: f64, t: f64) -> Vec3 {
-    let (u0, u1) = f.domain_u();
-    let (v0, v1) = f.domain_v();
-    f.point(u0 + (u1 - u0) * s, v0 + (v1 - v0) * t)
-}
-
-/// An input surface with its trim (empty loops: untrimmed).
-#[derive(Clone, Copy)]
-struct Face<'a> {
-    s: &'a NurbsSurface,
-    loops: &'a [Vec<(f64, f64)>],
-}
-
-impl Face<'_> {
-    /// Does point `p` (on or near the surface) lie on the face: inside the natural edges and the trim?
-    fn holds(&self, p: Vec3) -> bool {
-        if outside(self.s, p) {
-            return false;
-        }
-        if self.loops.iter().all(|l| l.len() < 3) {
-            return true;
-        }
-        inside_loops(&self.loops.to_vec(), project_uv(self.s, p, None))
-    }
-}
-
 fn faces<'a>(srfs: &'a [NurbsSurface], trims: &'a [Loops]) -> Vec<Face<'a>> {
     srfs.iter()
         .enumerate()
         .map(|(k, s)| Face { s, loops: trims.get(k).map(|l| l.as_slice()).unwrap_or(&[]) })
         .collect()
-}
-
-fn bisect(ok: &dyn Fn(f64) -> bool, mut good: f64, mut bad: f64) -> f64 {
-    for _ in 0..50 {
-        let m = 0.5 * (good + bad);
-        if ok(m) {
-            good = m
-        } else {
-            bad = m
-        }
-    }
-    good
-}
-
-/// The longest run of `f` (normalized along) where both contacts lie on `a` and `b`.
-fn valid_run(f: &NurbsSurface, a: Face, b: Face) -> Option<(f64, f64)> {
-    let ok = |t: f64| a.holds(at(f, 0.0, t)) && b.holds(at(f, 1.0, t));
-    let n = 120usize;
-    let ts: Vec<f64> = (0..=n).map(|k| k as f64 / n as f64).collect();
-    let flags: Vec<bool> = ts.iter().map(|&t| ok(t)).collect();
-    let mut best: Option<(usize, usize)> = None;
-    let mut k = 0;
-    while k <= n {
-        if flags[k] {
-            let s = k;
-            while k < n && flags[k + 1] {
-                k += 1;
-            }
-            if k > s && best.is_none_or(|(a0, a1)| k - s > a1 - a0) {
-                best = Some((s, k));
-            }
-        }
-        k += 1;
-    }
-    let (k0, k1) = best?;
-    let t0 = if k0 == 0 { 0.0 } else { bisect(&ok, ts[k0], ts[k0 - 1]) };
-    let t1 = if k1 == n { 1.0 } else { bisect(&ok, ts[k1], ts[k1 + 1]) };
-    (t1 > t0).then_some((t0, t1))
-}
-
-/// Where the contact on side `s01` (0 = A at u0, 1 = B at u1) leaves its surface, going from `from`
-/// toward `to` (normalized along); `to` when it stays on.
-fn leave(f: &NurbsSurface, srf: Face, s01: f64, from: f64, to: f64) -> f64 {
-    let inside = |t: f64| srf.holds(at(f, s01, t));
-    let n = 100;
-    let mut last = from;
-    for k in 1..=n {
-        let t = from + (to - from) * k as f64 / n as f64;
-        if !inside(t) {
-            return bisect(&inside, last, t);
-        }
-        last = t;
-    }
-    to
 }
 
 /// Fillet between the surface sets `a` and `b`; `sides_a[i]` / `sides_b[j]` (+1 / -1) choose the
@@ -211,7 +135,7 @@ pub fn fillet_sets(a: &[NurbsSurface], b: &[NurbsSurface], sides_a: &[f64], side
     } else {
         o.radius
     };
-    let raws = pieces(&fa, &fb, sides_a, sides_b, rho, &o.section, tol, 5)?;
+    let mut raws = pieces(&fa, &fb, sides_a, sides_b, rho, &o.section, tol, 5)?;
     if raws.is_empty() {
         return Err(Error::Invalid("the ball does not fit between the surfaces (try the other sides)".into()));
     }
@@ -275,13 +199,41 @@ pub fn fillet_sets(a: &[NurbsSurface], b: &[NurbsSurface], sides_a: &[f64], side
         }
         chains.push(chain);
     }
-    let du = o.degree_across.max(o.section.degree()).min(9);
+    // (a section with inner knots keeps its degree: raised it would need them twice)
+    let du = if o.section.knots_across().is_empty() { o.degree_across.max(o.section.degree()).min(9) } else { o.section.degree() };
     let dv = o.degree_along.clamp(1, 9);
     let mut out = Vec::new();
     for (ci, chain) in chains.iter().enumerate() {
         // a chain that runs back into its start (round a pipe of several surfaces) has no free ends
         let ((first, rev0), (last, rev1)) = (chain[0], chain[chain.len() - 1]);
         let ring = chain.len() > 1 && link[last][if rev1 { 0 } else { 1 }] == Some((first, if rev0 { 1 } else { 0 }));
+        if let Some(flows) = o.flows.filter(|_| !ring) {
+            // the free ends: the inputs carried on as far as the flow needs
+            for (n, &(p, rev)) in [(0, &chain[0]), (1, &chain[chain.len() - 1])] {
+                let mut wanted = [false, false];
+                wanted[if rev { 1 - n } else { n }] = true;
+                if chain.len() == 1 {
+                    if n == 1 {
+                        break;
+                    }
+                    wanted = [true, true];
+                }
+                let Raw { i, j, t0, .. } = raws[p];
+                let ball = |ae: &NurbsSurface, be: &NurbsSurface| {
+                    fillet_core_ex(ae, be, rho, sides_a[i], sides_b[j], tol, 1, &o.section, 5, Some(&|p, q| fa[i].holds(p) && fb[j].holds(q))).ok().map(|r| r.0)
+                };
+                let Some(mut f) = reach(fa[i], fb[j], 2.0 * rho, &flows, wanted, &ball) else { continue };
+                let Some((r0, r1)) = valid_run(&f, fa[i], fb[j], 480) else { continue };
+                let was = at(&raws[p].f, 0.5, t0);
+                let turned = at(&f, 0.5, r1).distance(was) < at(&f, 0.5, r0).distance(was);
+                if turned {
+                    f = f.reversed_v();
+                }
+                raws[p] = Raw { i, j, f, t0: if turned { 1.0 - r1 } else { r0 }, t1: if turned { 1.0 - r0 } else { r1 } };
+            }
+            out.extend(flow_chain(&fa, &fb, &raws, chain, ci, du, dv, tol, o, &flows)?);
+            continue;
+        }
         out.extend(fit_chain(a, b, &raws, chain, ring, ci, du, dv, tol, o)?);
     }
     Ok(out)
@@ -298,7 +250,7 @@ fn pieces(fa: &[Face], fb: &[Face], sides_a: &[f64], sides_b: &[f64], rho: f64, 
     for i in 0..a.len() {
         for j in 0..b.len() {
             let Ok((f, _, _)) = fillet_core_ex(&ae[i], &be[j], rho, sides_a[i], sides_b[j], tol, 1, section, deg, Some(&|p, q| fa[i].holds(p) && fb[j].holds(q))) else { continue };
-            let Some((t0, t1)) = valid_run(&f, fa[i], fb[j]) else { continue };
+            let Some((t0, t1)) = valid_run(&f, fa[i], fb[j], 120) else { continue };
             // the ball must not cut into another input (in the middle of the piece)
             let tm = 0.5 * (t0 + t1);
             let pa = at(&f, 0.0, tm);
@@ -328,7 +280,6 @@ fn pieces(fa: &[Face], fb: &[Face], sides_a: &[f64], sides_b: &[f64], rho: f64, 
 /// Fit one chain of pieces as one surface with knots at the joins, then split it as asked.
 #[allow(clippy::too_many_arguments)]
 fn fit_chain(a: &[NurbsSurface], b: &[NurbsSurface], raws: &[Raw], chain: &[(usize, bool)], ring: bool, ci: usize, du: usize, dv: usize, tol: f64, o: &FilletOptions) -> Result<Vec<FilletPiece>, Error> {
-    let rows = 21usize;
     let np = chain.len();
     let (fa, fb) = (faces(a, &o.trims_a), faces(b, &o.trims_b));
     // end lines of each piece in its own along parameter: (t on A at s = 0, t on B at s = 1)
@@ -336,7 +287,7 @@ fn fit_chain(a: &[NurbsSurface], b: &[NurbsSurface], raws: &[Raw], chain: &[(usi
     for (k, &(p, rev)) in chain.iter().enumerate() {
         let r = &raws[p];
         let (ts, te) = if rev { (r.t1, r.t0) } else { (r.t0, r.t1) };
-        let outer_end = |t: f64, beyond: f64| (leave(&r.f, fa[r.i], 0.0, t, beyond), leave(&r.f, fb[r.j], 1.0, t, beyond));
+        let outer_end = |t: f64, beyond: f64| (leave(&|t| fa[r.i].holds(at(&r.f, 0.0, t)), t, beyond), leave(&|t| fb[r.j].holds(at(&r.f, 1.0, t)), t, beyond));
         let start = if k == 0 && !ring { outer_end(ts, if rev { 1.0 } else { 0.0 }) } else { (ts, ts) };
         let end = if k + 1 == np && !ring { outer_end(te, if rev { 0.0 } else { 1.0 }) } else { (te, te) };
         lines.push((start, end));
@@ -348,7 +299,34 @@ fn fit_chain(a: &[NurbsSurface], b: &[NurbsSurface], raws: &[Raw], chain: &[(usi
         let (t0, t1) = (tp(st, s), tp(en, s));
         at(&r.f, s, t0 + (t1 - t0) * w)
     };
+    let (g, bounds) = fit_strip(&|k, s, w| sample(k, s, w), np, du, dv, tol, o)?;
+    // the contact polylines of each piece on its inputs
+    let mut contacts_of: Vec<Vec<(bool, usize, Vec<(f64, f64)>)>> = Vec::with_capacity(np);
+    for k in 0..np {
+        let r = &raws[chain[k].0];
+        let poly = |srf: &NurbsSurface, s: f64| -> Vec<(f64, f64)> {
+            let mut guess = None;
+            let closed = closed_directions(srf);
+            let mut line: Vec<(f64, f64)> = (0..=60)
+                .map(|m| {
+                    let uv = project_wrap(srf, sample(k, s, m as f64 / 60.0), guess, closed);
+                    guess = Some(uv);
+                    uv
+                })
+                .collect();
+            seam_ends(srf, &mut line, closed);
+            line
+        };
+        contacts_of.push(vec![(true, r.i, poly(&a[r.i], 0.0)), (false, r.j, poly(&b[r.j], 1.0))]);
+    }
+    split_strip(g, &bounds, contacts_of, ci, o)
+}
+
+/// Fit the `np` pieces given by `sample(piece, s across, w along)` (0 .. 1) as one surface with knots where they meet.
+/// Returns it with the pieces' bounds along it.
+fn fit_strip(sample: &dyn Fn(usize, f64, f64) -> Vec3, np: usize, du: usize, dv: usize, tol: f64, o: &FilletOptions) -> Result<(NurbsSurface, Vec<f64>), Error> {
     // length of each piece along its middle, for the parameters and the sample density
+    let rows = ROWS;
     let lens: Vec<f64> = (0..np)
         .map(|k| (1..=40).map(|m| sample(k, 0.5, m as f64 / 40.0).distance(sample(k, 0.5, (m - 1) as f64 / 40.0))).sum::<f64>().max(1e-300))
         .collect();
@@ -395,7 +373,7 @@ fn fit_chain(a: &[NurbsSurface], b: &[NurbsSurface], raws: &[Raw], chain: &[(usi
     };
     let fit = |spans: &[usize]| -> Result<NurbsSurface, Error> {
         let kv = knots_for(spans);
-        // along each row, then across each CV column (1 span across: Bezier sections)
+        // along each row, then across each CV column (1 span across except Curvature-Arc)
         let mut along: Vec<Vec<Vec3>> = Vec::with_capacity(rows);
         for i in 0..rows {
             let pts: Vec<Vec3> = colpts.iter().map(|c| c[i]).collect();
@@ -403,16 +381,18 @@ fn fit_chain(a: &[NurbsSurface], b: &[NurbsSurface], raws: &[Raw], chain: &[(usi
         }
         let nv = along[0].len();
         let mut ku = vec![0.0; du + 1];
+        ku.extend(o.section.knots_across());
         ku.extend(std::iter::repeat_n(1.0, du + 1));
-        let mut cvs = vec![Vec3::ZERO; (du + 1) * nv];
+        let nu = ku.len() - du - 1;
+        let mut cvs = vec![Vec3::ZERO; nu * nv];
         for jv in 0..nv {
             let col: Vec<Vec3> = (0..rows).map(|i| along[i][jv]).collect();
             let c = fit_curve_knots(&col, du, ku.clone(), &tu)?;
-            for iu in 0..=du {
+            for iu in 0..nu {
                 cvs[iu * nv + jv] = c.points[iu];
             }
         }
-        NurbsSurface::new(du, dv, ku, kv, du + 1, nv, cvs, None)
+        NurbsSurface::new(du, dv, ku, kv, nu, nv, cvs, None)
     };
     let dev_of = |g: &NurbsSurface, k: usize| -> f64 {
         let mut dev: f64 = 0.0;
@@ -444,25 +424,13 @@ fn fit_chain(a: &[NurbsSurface], b: &[NurbsSurface], raws: &[Raw], chain: &[(usi
             g = fit(&spans)?;
         }
     }
-    // the contact polylines of each piece on its inputs
-    let mut contacts_of: Vec<Vec<(bool, usize, Vec<(f64, f64)>)>> = Vec::with_capacity(np);
-    for k in 0..np {
-        let r = &raws[chain[k].0];
-        let poly = |srf: &NurbsSurface, s: f64| -> Vec<(f64, f64)> {
-            let mut guess = None;
-            let closed = closed_directions(srf);
-            let mut line: Vec<(f64, f64)> = (0..=60)
-                .map(|m| {
-                    let uv = project_wrap(srf, sample(k, s, m as f64 / 60.0), guess, closed);
-                    guess = Some(uv);
-                    uv
-                })
-                .collect();
-            seam_ends(srf, &mut line, closed);
-            line
-        };
-        contacts_of.push(vec![(true, r.i, poly(&a[r.i], 0.0)), (false, r.j, poly(&b[r.j], 1.0))]);
-    }
+    Ok((g, bounds))
+}
+
+/// The surfaces a fitted chain is given as (Surface Type), split at `bounds`.
+#[allow(clippy::type_complexity)]
+fn split_strip(g: NurbsSurface, bounds: &[f64], contacts_of: Vec<Vec<(bool, usize, Vec<(f64, f64)>)>>, ci: usize, o: &FilletOptions) -> Result<Vec<FilletPiece>, Error> {
+    let np = contacts_of.len();
     let mut out = Vec::new();
     match o.surface_type {
         FilletSurfaceType::Single => {
@@ -487,7 +455,7 @@ fn fit_chain(a: &[NurbsSurface], b: &[NurbsSurface], raws: &[Raw], chain: &[(usi
                 if o.surface_type == FilletSurfaceType::Multiple {
                     out.push(FilletPiece { surface: part, chain: ci, contacts: contacts_of[k].clone() });
                 } else {
-                    // only along: across the sections are single spans already
+                    // (across too for Curvature-Arc, 3 spans; the other sections are single spans already)
                     for (m, bz) in surface_to_bezier(&part)?.into_iter().enumerate() {
                         let contacts = if m == 0 { contacts_of[k].clone() } else { Vec::new() };
                         out.push(FilletPiece { surface: bz, chain: ci, contacts });
@@ -495,6 +463,45 @@ fn fit_chain(a: &[NurbsSurface], b: &[NurbsSurface], raws: &[Raw], chain: &[(usi
                 }
             }
         }
+    }
+    Ok(out)
+}
+
+/// A chain with Flow Control: the lines at its ends and joints, a surface between each two of them.
+#[allow(clippy::too_many_arguments)]
+fn flow_chain(fa: &[Face], fb: &[Face], raws: &[Raw], chain: &[(usize, bool)], ci: usize, du: usize, dv: usize, tol: f64, o: &FilletOptions, flows: &Flows) -> Result<Vec<FilletPiece>, Error> {
+    let parts = chain.iter().map(|&(p, rev)| {
+        let r = &raws[p];
+        let (from, to) = if rev { (r.t1, r.t0) } else { (r.t0, r.t1) };
+        Part { f: &r.f, a: fa[r.i], b: fb[r.j], ids: [r.i, r.j], from, to }
+    }).collect();
+    let track = Track::new(parts);
+    let single = o.surface_type == FilletSurfaceType::Single;
+    let lines = track.lines(&if single { Flows { interior: Flow::Default, ..*flows } } else { *flows }, true)?;
+    let n = lines.len() - 1;
+    let row = |s: f64| (s * (ROWS - 1) as f64).round() as usize;
+    let sample = |k: usize, s: f64, w: f64| {
+        let (y0, y1) = (lines[k][row(s)], lines[k + 1][row(s)]);
+        track.point(s, y0 + (y1 - y0) * w)
+    };
+    let contacts_of: Vec<Vec<(bool, usize, Vec<(f64, f64)>)>> = (0..n)
+        .map(|k| {
+            let side = |side: usize| {
+                let r = side * (ROWS - 1);
+                track.contacts(side, lines[k][r], lines[k + 1][r], 61).into_iter().map(move |(i, l)| (side == 0, i, l))
+            };
+            side(0).chain(side(1)).collect()
+        })
+        .collect();
+    // square lines: one smooth surface split there; else each surface by itself (its rows run at their own pace)
+    if single || lines.iter().all(|l| l.iter().all(|&y| y == l[0])) {
+        let (g, bounds) = fit_strip(&sample, n, du, dv, tol, o)?;
+        return split_strip(g, &bounds, contacts_of, ci, o);
+    }
+    let mut out = Vec::new();
+    for (k, contacts) in contacts_of.into_iter().enumerate() {
+        let (g, bounds) = fit_strip(&|_, s, w| sample(k, s, w), 1, du, dv, tol, o)?;
+        out.extend(split_strip(g, &bounds, vec![contacts], ci, o)?);
     }
     Ok(out)
 }

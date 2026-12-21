@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""In-canvas manipulators of Surface From Mesh and Combine Surfaces.
+"""In-canvas manipulators of Surface From Mesh and Combine Surfaces (and, through curveman.py, of two curve tools).
 
 They stand in the view after the tool was run from the palette (or redone from its options window) with Create History
 on; Query Edit on the surface brings them back.
@@ -511,12 +511,22 @@ def _model_of(spec):
 
 
 def has_manips(ob):
+    if _is_curve(ob):
+        from .curveman import stamp
+        return stamp(ob) is not None
     return _model_of(_spec(ob)) is not None
+
+
+def _is_curve(ob):
+    return ob is not None and "sc_curve" in ob
 
 
 def _stamp(ob):
     """What the manipulators were set up from: the history and where its inputs stand (None: something is gone)."""
     from .surftools import BUILD_KEY
+    if _is_curve(ob):
+        from .curveman import stamp
+        return stamp(ob)
     spec = _spec(ob)
     if _model_of(spec) is None:
         return None
@@ -532,8 +542,13 @@ def load(name):
     stamp = _stamp(ob)
     if stamp is None:
         return False
-    spec = _spec(ob)
-    _state.update(name=ob.name, model=_model_of(spec)(ob, spec), stamp=stamp, sel=None, typed="", drag=None, note="")
+    if _is_curve(ob):
+        from .curveman import model
+        made_ = model(ob)
+    else:
+        spec = _spec(ob)
+        made_ = _model_of(spec)(ob, spec)
+    _state.update(name=ob.name, model=made_, stamp=stamp, sel=None, typed="", drag=None, note="")
     return True
 
 
@@ -561,6 +576,11 @@ def write_options(context, ob, values):
     return True
 
 
+def _options(ob):
+    """The tool's options as the manipulators on ob stand."""
+    return _state["model"].options() if _is_curve(ob) else _state["model"].options(_spec(ob))
+
+
 def apply(context, what="Manipulator"):
     """Rebuild the surface with the manipulators' values: its history, the tool's options, an undo step. False (and
     the old values back) when it fails."""
@@ -571,7 +591,10 @@ def apply(context, what="Manipulator"):
         return False
     note = ""
     try:
-        make_or_update(ob, model.into(_spec(ob)), ob.name, ob.users_collection)
+        if _is_curve(ob):
+            model.write(ob)
+        else:
+            make_or_update(ob, model.into(_spec(ob)), ob.name, ob.users_collection)
     except (ValueError, np.linalg.LinAlgError) as e:     # nothing was written
         note = f"not changed: {e}"
     load(ob.name)
@@ -579,7 +602,7 @@ def apply(context, what="Manipulator"):
     if note:
         return False
     update_builds_using(ob.name)
-    write_options(context, ob, model.options(_spec(ob)))
+    write_options(context, ob, _options(ob))
     try:
         bpy.ops.ed.undo_push(message=what)
     except RuntimeError:                                 # (no undo in this context)
@@ -598,7 +621,7 @@ def follow(context):
             load(ob.name)
         except (ValueError, np.linalg.LinAlgError):
             return False
-        write_options(context, ob, _state["model"].options(_spec(ob)))
+        write_options(context, ob, _options(ob))
     return True
 
 
@@ -754,7 +777,8 @@ def render(picture, size):
 # --------------------------------------------------------------------------- the modal operator
 
 class SURFCORE_OT_mesh_manip(bpy.types.Operator):
-    """Manipulators of Surface From Mesh (corners, plane) and Combine Surfaces (extend, degree, normal arrow)"""
+    """Manipulators of Surface From Mesh (corners, plane), Combine Surfaces (extend, degree, normal arrow), Curve & COS Trim
+    (Range) and Project Tangent"""
     bl_idname = "surfcore.mesh_manip"
     bl_label = "Surface Manipulators"
     bl_options = {'INTERNAL'}                  # not the last operation: the options window keeps the tool
@@ -864,6 +888,8 @@ def made(op, ob):
 def _on_load(*_args):
     stop()                                     # a file was loaded: the modal operator is gone
     _made.clear()
+    from .curveman import _tangent
+    _tangent.clear()
 
 
 CLASSES = (SURFCORE_OT_mesh_manip,)

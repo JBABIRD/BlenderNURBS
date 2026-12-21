@@ -36,7 +36,7 @@ PICK_MODES = [
     ("CV", "CV", "Pick control points"),
     ("HULL", "Hull", "Pick whole hull lines (rows or columns of control points)"),
     ("CHAIN", "Chain", "Pick Chain: a surface and every surface reached over edges within the G0/G1 tolerances"),
-    ("EDGE", "Edge", "Pick surface edges (for Round and Multi-Surface Draft); picked edges are drawn yellow"),
+    ("EDGE", "Edge", "Pick surface edges and trim edges (for the tools that take edges); picked edges are drawn yellow"),
     ("COS", "Curve on Surface", "Pick curves on surface only"),
     ("LOCATOR", "Locator", "Pick locators (distance, angle, radius ...) only"),
     ("COMPONENT", "Component", "Pick Component: the types set in its option box (Curves, Surfaces, Shells ...), "

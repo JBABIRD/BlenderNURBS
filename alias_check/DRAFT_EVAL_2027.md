@@ -31,3 +31,7 @@ boundary is blended across one display triangle; Alias draws it sharp), Create C
 curves on surface at the draft limits), Show Manip, Show Pull Direction As Rotation, Update From Selection
 (Surfcore: X / Y / Z / View buttons and the typed vector), Transparency, the other Surface Evaluation types
 (Deviation Map, Contact Analysis).
+
+2026-12-18: the borders between the colours are sharp in Surfcore too: the display's points keep their exact angle, a material compares it with the limits at
+every pixel (Material Preview while the shade is on, as Isophotes and Iso Angle; before, the Solid view's vertex colours). On a half cylinder the colours change
+at the right place within one pixel (`python dev/run_checks.py --events dev/events_draft_angle.py`). Another limit changes only the material.

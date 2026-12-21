@@ -13,8 +13,8 @@ left button in proportion, middle along the surface, right the thickness.
 Here it is a tool with those as options (the contact place on the destination as Contact U / V, 0 .. 1 of its
 domain), the CVs of the targets moved after they are raised to Minimum Degree and split to Minimum Spans (Alias'
 NURBS Control; its defaults are not known, here 3 and 4), then refitted as Alias does (mapped_surface:
-least squares through conformed points; curves: conform_curve; rational targets: their CVs conformed). Not built: Mesh Output, the manipulators, the
-contact point's turned reference plane, a curve or point as destination, live history. The mapping:
+least squares through conformed points; curves: conform_curve; rational targets: their CVs conformed). The handles in the view:
+conformman.py. Not built: Mesh Output, a curve or point as destination, live history. The mapping:
 
     the whole destination is flattened by a least-squares conformal map (free boundary) and scaled to keep its area; the
     targets' plane lies on that flat, their contact point on the destination's contact point, their X along the flat's
@@ -29,6 +29,8 @@ import math
 import bpy
 import numpy as np
 from bpy.props import BoolProperty, FloatProperty, FloatVectorProperty, IntProperty
+
+from . import rigrecord
 
 CELLS = 48                    # the grid the destination is flattened on (Alias' results: 48 .. 100 alike)
 
@@ -480,6 +482,27 @@ def conform_surface(sc, S, T, *args):
     return mapped_surface(sc, T, lambda X: conform_points(sc, S, X, *args))
 
 
+VALUES = ("contact_u", "contact_v", "contact_point", "contact_turn", "rotate", "scale", "scale_surface", "scale_thickness", "elevate", "flip")
+
+
+def turn_matrix(turn):
+    """The reference plane's axes (columns) from its X Y Z angles."""
+    from mathutils import Euler
+    return np.array(Euler(tuple(turn), 'XYZ').to_matrix(), dtype=float)
+
+
+def conformed(sc, S, kind, T, base, v, parallel, flat, on_surface):
+    """The target's (tuple, new CVs) conformed onto S with the rig's values v (VALUES); base: the default contact point."""
+    p = np.array(base, dtype=float) + np.array(v["contact_point"], dtype=float)
+    i = 6 if kind == "S" else 2
+    if any(v["contact_turn"]):                  # the turned reference plane: the target laid back onto X-Y about the contact point
+        Q = p + (np.array(T[i], dtype=float) - p) @ turn_matrix(v["contact_turn"])
+        T = (*T[:i], [tuple(map(float, q)) for q in Q], *T[i + 1:])
+    args = (p, (v["contact_u"], v["contact_v"]), v["rotate"], v["scale"] * v["scale_surface"], v["elevate"], v["flip"], parallel, flat,
+            v["scale_thickness"] / v["scale_surface"])
+    return T, conform_surface(sc, S, T, *args) if kind == "S" else conform_curve(sc, S, T, *args, on_surface)
+
+
 SEEN = 1.0 - 0.0190           # Alias' box round the targets misses the last 1.9 % of every curve (measured 0.0189 .. 0.0196)
 
 
@@ -511,9 +534,12 @@ class SURFCORE_OT_conform_rig(bpy.types.Operator):
     contact_u: FloatProperty(name="Contact U", default=0.5, min=0.0, max=1.0, subtype='FACTOR',
                              description="Where on the destination the targets' contact point goes (U, 0 .. 1)")
     contact_v: FloatProperty(name="Contact V", default=0.5, min=0.0, max=1.0, subtype='FACTOR')
-    contact_point: FloatVectorProperty(name="Contact Point", size=3, default=(0.0, 0.0, 0.0), unit='LENGTH', options={'SKIP_SAVE'},
+    contact_point: FloatVectorProperty(name="Contact Point", size=3, default=(0.0, 0.0, 0.0), subtype='XYZ', unit='LENGTH', options={'SKIP_SAVE'},
                                        description="Alias' Change Contact Point: the contact point on the targets, measured from "
                                                    "its default place, the middle of their box's bottom; Rotate and Scale turn about it")
+    contact_turn: FloatVectorProperty(name="Reference Plane", size=3, default=(0.0, 0.0, 0.0), subtype='EULER', options={'SKIP_SAVE'},
+                                      description="Alias' Change Contact Point: the plane the targets stand on, turned about the contact point "
+                                                  "(0: parallel to the X-Y plane)")
     rotate: FloatProperty(name="Rotate", default=0.0, subtype='ANGLE',
                           description="Alias' rotate: about the contact point (0: the targets' X along the "
                                       "destination's long direction)")
@@ -544,9 +570,19 @@ class SURFCORE_OT_conform_rig(bpy.types.Operator):
     keep_originals: BoolProperty(name="Keep Originals", default=True,
                                  description="The targets stay where they are, copies of them are conformed (as Alias, also after its Commit). "
                                              "Off: the targets themselves")
+    sc_again: rigrecord.again_property()                # Query Edit: a target of the rig that is opened again
 
     def execute(self, context):
         import sys
+        if self.sc_again:
+            from .latticerig import _as_tuple
+            try:
+                obs, bases, shared = rigrecord.load(self.sc_again)
+            except ValueError as e:
+                self.report({'WARNING'}, f"Conform Rig: {e}")
+                return {'CANCELLED'}
+            rigrecord.picks(obs)
+            return self._conform(context, obs, bases, _as_tuple("S", shared["path"]), np.array(shared["contact"]), shared["about"])
         from . import is_surface
         from .prompts import _picked_inputs
         from .rigs import _targets
@@ -559,15 +595,22 @@ class SURFCORE_OT_conform_rig(bpy.types.Operator):
         dest, obs = obs[-1], obs[:-1]
         S = sworld(dest)
         sc = sys.modules[__package__].sc
-        base = contact_base(sc, obs, 1.0 if self.curves_on_surface else SEEN) + np.array(self.contact_point)
-        from .curveedit import replace_curve, world
-        from .surfedit import replace_surface
+        from .rigs import bases_of
+        base = contact_base(sc, obs, 1.0 if self.curves_on_surface else SEEN)
+        return self._conform(context, obs, bases_of(obs), S, base, dest.name, dest)
+
+    def _conform(self, context, obs, bases, S, base, about, dest=None):
+        """dest: the destination at the first run (None: opened again, the targets are the copies already)."""
+        import sys
+        from .latticerig import _write_tuple
+        from .rigs import refined
+        sc = sys.modules[__package__].sc
         try:
             flat = Flat(sc, S)
         except (ValueError, np.linalg.LinAlgError) as e:
-            self.report({'ERROR'}, f"Conform Rig: {dest.name} cannot be flattened ({e})")
+            self.report({'ERROR'}, f"Conform Rig: {about} cannot be flattened ({e})")
             return {'CANCELLED'}
-        if self.keep_originals:
+        if dest is not None and self.keep_originals:
             from .arrays import duplicate
             from .surfedit import _alias_copy_name
             for o in obs:
@@ -582,22 +625,16 @@ class SURFCORE_OT_conform_rig(bpy.types.Operator):
             obs = copies
             context.view_layer.objects.active = obs[-1]
             context.view_layer.update()
-        for o in obs:
-            args = (base, (self.contact_u, self.contact_v), self.rotate, self.scale * self.scale_surface, self.elevate,
-                    self.flip, self.parallel, flat, self.scale_thickness / self.scale_surface)
-            if is_surface(o):
-                T = refine_surface(sc, sworld(o), (self.min_degree_u, self.min_degree_v),
-                                   (self.min_spans_u, self.min_spans_v))
-                P = conform_surface(sc, S, T, *args)
-            else:
-                T = refine_curve(sc, world(o), self.min_degree_u, self.min_spans_u)
-                P = conform_curve(sc, S, T, *args, self.curves_on_surface)
-            P = [tuple(map(float, p)) for p in P]
-            if is_surface(o):
-                replace_surface(o, (*T[:6], P, T[7]))
-            else:
-                replace_curve(o, (T[0], T[1], P, T[3]))
-        self.report({'INFO'}, f"Conform Rig: {len(obs)} object(s) conformed onto {dest.name}")
+        v = {k: list(x) if hasattr(x, "__len__") else x for k, x in ((k, getattr(self, k)) for k in VALUES)}
+        fits = refined(bases, ((self.min_degree_u, self.min_degree_v), (self.min_spans_u, self.min_spans_v)))
+        for o, (kind, T) in zip(obs, fits):
+            _write_tuple(o, kind, *conformed(sc, S, kind, T, base, v, self.parallel, flat, self.curves_on_surface))
+        rigrecord.write(self, "surfcore.conform_rig", obs, bases, {"path": S, "contact": base.tolist(), "about": about})
+        if self.options.is_invoke or self.options.is_repeat or self.sc_again:     # Alias: Translate / Rotate / Scale / Elevate / Flip in the view
+            from . import conformman
+            conformman.setup([o.name for o in obs], fits, S, flat, base, v, self.parallel, self.curves_on_surface)
+            conformman.start_later()
+        self.report({'INFO'}, f"Conform Rig: {len(obs)} object(s) conformed onto {about}")
         return {'FINISHED'}
 
 

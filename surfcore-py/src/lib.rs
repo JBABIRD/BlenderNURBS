@@ -160,6 +160,41 @@ fn align_surface(master: SurfT, master_edge: &str, slave: SurfT, slave_edge: &st
     Ok((from_surface(&r.result), (r.betas[0], r.betas[1], r.betas[2]), r.far_end_affected))
 }
 
+/// Object Edit > Align with Alias' rule and options (align_alias.rs). `data`: the (u, v) polyline of a trim edge or a
+/// curve on surface of the master instead of `master_edge` ("TRIM"), with the master's trim loops. Returns (new slave,
+/// betas, far end affected, contact (u, v) polyline, gap).
+#[pyfunction]
+#[pyo3(signature = (master, master_edge, slave, slave_edge, continuity="G0", tangent_scale=1.0, influence=0.0, tangent_balance=false,
+                    partial=false, lock_position=false, blend_rows=0, blend_factor=1.0, skew_start=false, skew_end=false, vector=None,
+                    refine_tol=0.0, data=Vec::new(), trims=Vec::new()))]
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
+fn align_alias(master: SurfT, master_edge: &str, slave: SurfT, slave_edge: &str, continuity: &str, tangent_scale: f64, influence: f64,
+               tangent_balance: bool, partial: bool, lock_position: bool, blend_rows: usize, blend_factor: f64, skew_start: bool,
+               skew_end: bool, vector: Option<P3>, refine_tol: f64, data: Vec<(f64, f64)>, trims: Loops)
+               -> PyResult<(SurfT, (f64, f64, f64), bool, Vec<(f64, f64)>, f64)> {
+    let (m, s) = (to_surface(master)?, to_surface(slave)?);
+    let o = surfcore::align_alias::AliasAlign {
+        continuity: level(continuity)?,
+        tangent_scale,
+        influence,
+        tangent_balance,
+        partial,
+        lock_position,
+        blend_rows,
+        blend_factor,
+        skew: (skew_start, skew_end),
+        vector: vector.map(v3),
+        refine_tol: if refine_tol > 0.0 { Some(refine_tol) } else { None },
+    };
+    let (r, contact, gap) = if master_edge == "TRIM" {
+        let f = surfcore::align_face::align_surface_to_trim(&m, &data, &trims, &s, edge(slave_edge)?, &o).map_err(err)?;
+        (f.align, f.contact, f.gap)
+    } else {
+        (surfcore::align_alias::align_surface_alias(&m, edge(master_edge)?, &s, edge(slave_edge)?, &o).map_err(err)?, Vec::new(), 0.0)
+    };
+    Ok((from_surface(&r.result), (r.betas[0], r.betas[1], r.betas[2]), r.far_end_affected, contact, gap))
+}
+
 /// Align the slave's edge to a curve on `master` (Alias Align to a trimmed edge, or Alignment Type
 /// Project): kind "TRIM" (data = the trim edge's (u, v) polyline), "PROJECT" (vector = direction) or
 /// "NORMAL". `trims`: the master's trim loops (which side it continues on). refine_tol > 0 adds spans to
@@ -708,14 +743,15 @@ impl StepWriter {
 type ShellUse = (bool, usize, bool, Vec<(f64, f64)>);
 
 /// The shared edges of a shell (surfcore::shell_topology, the same as the add-on's breptopo.build): (vertices, edges (points, from,
-/// to), per face (flip, loops of (is a vertex, number, forward, (u, v))) or None, closed, number of free edges).
+/// to), per face (flip, loops of (is a vertex, number, forward, (u, v))) or None, closed, number of free edges). tight: build_tight.
 #[pyfunction]
+#[pyo3(signature = (faces, tol, tight=false))]
 #[allow(clippy::type_complexity)]
-fn shell_topology(py: Python<'_>, faces: Vec<(SurfT, Vec<Vec<(f64, f64)>>)>, tol: f64) -> PyResult<(Vec<P3>, Vec<(Vec<P3>, usize, usize)>, Vec<Option<(bool, Vec<Vec<ShellUse>>)>>, bool, usize)> {
+fn shell_topology(py: Python<'_>, faces: Vec<(SurfT, Vec<Vec<(f64, f64)>>)>, tol: f64, tight: bool) -> PyResult<(Vec<P3>, Vec<(Vec<P3>, usize, usize)>, Vec<Option<(bool, Vec<Vec<ShellUse>>)>>, bool, usize)> {
     let faces = faces.into_iter().map(|(s, l)| Ok((to_surface(s)?, l))).collect::<PyResult<Vec<_>>>()?;
     let t = py.detach(|| {
         let parts: Vec<_> = faces.iter().map(|(s, l)| (s, l.clone())).collect();
-        surfcore::shell_topology::build(&parts, tol)
+        if tight { surfcore::shell_topology::build_tight(&parts, tol).0 } else { surfcore::shell_topology::build(&parts, tol) }
     });
     let pts = |p: &[Vec3]| p.iter().map(|q| q.to_array()).collect::<Vec<P3>>();
     Ok((pts(&t.vertices), t.edges.iter().map(|e| (pts(&e.0), e.1, e.2)).collect(),
@@ -1129,31 +1165,70 @@ fn surface_draft(curve: CurveT, pull: P3, angle: f64, length: f64, side: f64) ->
 fn surface_flange(curve: CurveT, surface: SurfT, angle: f64, length: f64, side: f64) -> PyResult<SurfT> {
     Ok(from_surface(&surfcore::build::flange(&to_curve(curve)?, &to_surface(surface)?, angle, length, side).map_err(err)?))
 }
+/// Alias' Flow Control from Python: (start, interior, end, range start, range end, the start is where the surface begins).
+type FlowT = (String, String, String, f64, f64, bool);
+type LoopsT = Vec<Vec<(f64, f64)>>;
+
+fn to_flows(f: &FlowT) -> surfcore::fillet_flow::Flows {
+    use surfcore::fillet_flow::{Flow, Flows};
+    let of = |n: &str| match n {
+        "DEFAULT" => Flow::Default,
+        "EXTEND" | "FREE" | "IGNORE" => Flow::Extend,
+        "CONNECT" => Flow::Connect,
+        "EDGE_ALIGN" => Flow::EdgeAlign,
+        _ => Flow::Auto,
+    };
+    Flows { start: of(&f.0), interior: of(&f.1), end: of(&f.2), range: (f.3, f.4), own_start: f.5 }
+}
+
+/// A fillet `f` made elsewhere on inputs made longer (U across, V along), cut as Flow Control asks: (fillet, contacts on a, on b).
+#[pyfunction]
+#[pyo3(signature = (f, a, b, flow, trims_a = None, trims_b = None, tol = 0.0))]
+#[allow(clippy::type_complexity)]
+fn surface_fillet_ends(f: SurfT, a: SurfT, b: SurfT, flow: FlowT, trims_a: Option<LoopsT>, trims_b: Option<LoopsT>, tol: f64) -> PyResult<(SurfT, Vec<(f64, f64)>, Vec<(f64, f64)>)> {
+    let (f, a, b) = (to_surface(f)?, to_surface(a)?, to_surface(b)?);
+    let (la, lb) = (trims_a.unwrap_or_default(), trims_b.unwrap_or_default());
+    let (s, ua, ub) = surfcore::fillet_flow::fillet_ends(&f, (&a, &la), (&b, &lb), &to_flows(&flow), tol).map_err(err)?;
+    Ok((from_surface(&s), ua, ub))
+}
+
 /// Surface fillet. section "G1_CIRCULAR" (radius = ball radius) or "G1_TANGENT"
 /// (radius = Alias' center radius, form = Alias' form factor).
 #[pyfunction]
-#[pyo3(signature = (a, b, radius, side_a, side_b, section = "G1_CIRCULAR", form = 0.5))]
-#[allow(clippy::type_complexity)]
-fn surface_fillet(a: SurfT, b: SurfT, radius: f64, side_a: f64, side_b: f64, section: &str, form: f64) -> PyResult<(SurfT, Vec<(f64, f64)>, Vec<(f64, f64)>)> {
+#[pyo3(signature = (a, b, radius, side_a, side_b, section = "G1_CIRCULAR", form = 0.5, flow = None, trims_a = None, trims_b = None))]
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
+fn surface_fillet(a: SurfT, b: SurfT, radius: f64, side_a: f64, side_b: f64, section: &str, form: f64, flow: Option<FlowT>, trims_a: Option<LoopsT>, trims_b: Option<LoopsT>) -> PyResult<(SurfT, Vec<(f64, f64)>, Vec<(f64, f64)>)> {
     let (a, b) = (to_surface(a)?, to_surface(b)?);
-    let (s, ua, ub) = match section {
-        "G1_TANGENT" => surfcore::build::fillet_g1_tangent(&a, &b, radius, form, side_a, side_b),
+    let (la, lb) = (trims_a.unwrap_or_default(), trims_b.unwrap_or_default());
+    let flows = flow.as_ref().map(to_flows);
+    let (s, ua, ub) = match (section, &flows) {
+        ("G1_TANGENT", _) => surfcore::build::fillet_g1_tangent_flow(&a, &b, radius, form, side_a, side_b, flows.as_ref().map(|f| ([&la, &lb], f))),
+        (_, Some(f)) => surfcore::build::fillet_flow(&a, &b, radius, side_a, side_b, [&la, &lb], f),
         _ => surfcore::build::fillet(&a, &b, radius, side_a, side_b),
     }
     .map_err(err)?;
     Ok((from_surface(&s), ua, ub))
 }
 
-/// Variable radius fillet (circular sections), radius r0 at the start edge to r1 at the end.
+/// Variable radius fillet, radius r0 at the start edge to r1 at the end; `section` (as [`section_of`], with `form`) drawn between
+/// the contacts of the ball of the radius there (default: circular).
 #[pyfunction]
-#[pyo3(signature = (a, b, r0, r1, side_a, side_b, mids = Vec::new()))]
-#[allow(clippy::type_complexity)]
-fn surface_fillet_variable(a: SurfT, b: SurfT, r0: f64, r1: f64, side_a: f64, side_b: f64, mids: Vec<(f64, f64)>) -> PyResult<(SurfT, Vec<(f64, f64)>, Vec<(f64, f64)>)> {
+#[pyo3(signature = (a, b, r0, r1, side_a, side_b, mids = Vec::new(), flow = None, trims_a = None, trims_b = None, section = "G1_CIRCULAR", form = 0.5))]
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
+fn surface_fillet_variable(a: SurfT, b: SurfT, r0: f64, r1: f64, side_a: f64, side_b: f64, mids: Vec<(f64, f64)>, flow: Option<FlowT>, trims_a: Option<LoopsT>, trims_b: Option<LoopsT>, section: &str, form: f64) -> PyResult<(SurfT, Vec<(f64, f64)>, Vec<(f64, f64)>)> {
     let (a, b) = (to_surface(a)?, to_surface(b)?);
     let mut pts = vec![(0.0, r0)];
     pts.extend(mids);
     pts.push((1.0, r1));
-    let (s, ua, ub) = surfcore::build::fillet_variable_points(&a, &b, &pts, side_a, side_b).map_err(err)?;
+    let (la, lb) = (trims_a.unwrap_or_default(), trims_b.unwrap_or_default());
+    let flows = flow.as_ref().map(to_flows);
+    let ends = flows.as_ref().map(|f| ([&la, &lb], f));
+    let (s, ua, ub) = if section == "G1_CIRCULAR" {
+        surfcore::build::fillet_variable_flow(&a, &b, &pts, side_a, side_b, ends)
+    } else {
+        surfcore::build::fillet_variable_section(&a, &b, &pts, &section_of(section, form), side_a, side_b, ends)
+    }
+    .map_err(err)?;
     Ok((from_surface(&s), ua, ub))
 }
 
@@ -1170,9 +1245,25 @@ fn surface_fillet_variable_stations(a: SurfT, b: SurfT, r0: f64, r1: f64, side_a
     Ok(st.into_iter().map(|(s, c, fa, fb, r)| (s, a3(c), a3(fa), a3(fb), r)).collect())
 }
 
-/// A fillet section by Alias' Section Type name.
+/// A fillet section by Alias' Section Type name. Sections with a second value carry it after a colon:
+/// "CURVATURE_ARC:range" (form = Form Factor), "BIAS:factor" (form = Knee Ratio); "G1_CIRCULAR:V6", "G1_TANGENT:V3",
+/// "G2_CURVATURE_SIDE1:V6": Explicit Control's V Degree as Alias builds it.
 fn section_of(name: &str, form: f64) -> surfcore::build::Section {
     use surfcore::build::Section;
+    if let Some((base, value)) = name.split_once(':') {
+        let sec = section_of(base, form);
+        let x = value.parse::<f64>();
+        let n = value.strip_prefix('V').and_then(|s| s.parse::<usize>().ok()).unwrap_or(0);
+        let (kind, f, match_a, match_b) = match (base, &sec) {
+            ("CURVATURE_ARC", _) => return Section::CurvatureArc { form: form.clamp(0.1, 2.0), range: x.unwrap_or(1.0).clamp(0.1, 1.0) },
+            ("BIAS", _) => return Section::Bias { bias: x.unwrap_or(0.5).clamp(0.01, 0.99), knee: form.clamp(0.1, 100.0) },
+            (_, Section::Circular) => ("CIRCULAR", 1.0, false, false),
+            (_, Section::G1Tangent { form }) => ("TANGENT", form.clamp(0.1, 2.0), false, false),
+            (_, Section::Curvature { form, m: 2, match_a, match_b }) => ("CURVATURE", *form, *match_a, *match_b),
+            _ => return sec,
+        };
+        return if surfcore::fillet_sections::has_degree(kind, n) { Section::Degree { kind, n, form: f, match_a, match_b } } else { sec };
+    }
     match name {
         "G1_TANGENT" => Section::G1Tangent { form },
         // under Construction Type Arc (Chord) / Build Theoretical
@@ -1197,17 +1288,19 @@ fn section_of(name: &str, form: f64) -> surfcore::build::Section {
 /// between the contact lines) or "TANGENT" (from each contact to the corner of the tangent lines); the
 /// radius follows at every station. Returns (fillet, contacts on a, contacts on b, smallest radius, largest).
 #[pyfunction]
-#[pyo3(signature = (a, b, width, kind, side_a, side_b, section = "G1_CIRCULAR", form = 0.5, tol = 0.0))]
+#[pyo3(signature = (a, b, width, kind, side_a, side_b, section = "G1_CIRCULAR", form = 0.5, tol = 0.0, flow = None, trims_a = None, trims_b = None))]
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
-fn surface_fillet_width(a: SurfT, b: SurfT, width: f64, kind: &str, side_a: f64, side_b: f64, section: &str, form: f64, tol: f64)
+fn surface_fillet_width(a: SurfT, b: SurfT, width: f64, kind: &str, side_a: f64, side_b: f64, section: &str, form: f64, tol: f64, flow: Option<FlowT>, trims_a: Option<LoopsT>, trims_b: Option<LoopsT>)
                         -> PyResult<(SurfT, Vec<(f64, f64)>, Vec<(f64, f64)>, f64, f64)> {
     use surfcore::build::FilletWidth;
     let (a, b) = (to_surface(a)?, to_surface(b)?);
+    let (la, lb) = (trims_a.unwrap_or_default(), trims_b.unwrap_or_default());
+    let flows = flow.as_ref().map(to_flows);
     let w = match kind {
         "TANGENT" => FilletWidth::Tangent(width),
         _ => FilletWidth::Chord(width),
     };
-    let (s, ua, ub, (r0, r1)) = surfcore::build::fillet_width(&a, &b, w, &section_of(section, form), side_a, side_b, tol).map_err(err)?;
+    let (s, ua, ub, (r0, r1)) = surfcore::build::fillet_width_flow(&a, &b, w, &section_of(section, form), side_a, side_b, tol, flows.as_ref().map(|f| ([&la, &lb], f))).map_err(err)?;
     Ok((from_surface(&s), ua, ub, r0, r1))
 }
 
@@ -1215,12 +1308,12 @@ fn surface_fillet_width(a: SurfT, b: SurfT, width: f64, kind: &str, side_a: f64,
 #[pyfunction]
 #[pyo3(signature = (a, b, sides_a, sides_b, section, radius, center = false, form = 0.5, degree_along = 5,
                     degree_across = 0, spans_along = 0, max_spans = 24, tol = 0.0, surface_type = "MULTIPLE",
-                    trims_a = None, trims_b = None))]
+                    trims_a = None, trims_b = None, flow = None))]
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn surface_fillet_sets(a: Vec<SurfT>, b: Vec<SurfT>, sides_a: Vec<f64>, sides_b: Vec<f64>, section: &str, radius: f64,
                        center: bool, form: f64, degree_along: usize, degree_across: usize, spans_along: usize,
                        max_spans: usize, tol: f64, surface_type: &str,
-                       trims_a: Option<Vec<Vec<Vec<(f64, f64)>>>>, trims_b: Option<Vec<Vec<Vec<(f64, f64)>>>>)
+                       trims_a: Option<Vec<Vec<Vec<(f64, f64)>>>>, trims_b: Option<Vec<Vec<Vec<(f64, f64)>>>>, flow: Option<FlowT>)
                        -> PyResult<Vec<(SurfT, usize, Vec<(bool, usize, Vec<(f64, f64)>)>)>> {
     use surfcore::fillet_sets::{fillet_sets, FilletOptions, FilletSurfaceType};
     let a: Vec<_> = a.into_iter().map(to_surface).collect::<PyResult<_>>()?;
@@ -1232,7 +1325,7 @@ fn surface_fillet_sets(a: Vec<SurfT>, b: Vec<SurfT>, sides_a: Vec<f64>, sides_b:
         _ => FilletSurfaceType::Multiple,
     };
     let o = FilletOptions { section, radius, center, degree_along, degree_across, spans_along, max_spans, tol, surface_type,
-                            trims_a: trims_a.unwrap_or_default(), trims_b: trims_b.unwrap_or_default() };
+                            trims_a: trims_a.unwrap_or_default(), trims_b: trims_b.unwrap_or_default(), flows: flow.as_ref().map(to_flows) };
     let res = fillet_sets(&a, &b, &sides_a, &sides_b, &o).map_err(err)?;
     Ok(res.into_iter().map(|p| (from_surface(&p.surface), p.chain, p.contacts)).collect())
 }
@@ -1366,9 +1459,11 @@ fn surfcore_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(surface_draft, m)?)?;
     m.add_function(wrap_pyfunction!(surface_flange, m)?)?;
     m.add_function(wrap_pyfunction!(surface_fillet, m)?)?;
+    m.add_function(wrap_pyfunction!(surface_fillet_ends, m)?)?;
     m.add_function(wrap_pyfunction!(surface_fillet_variable, m)?)?;
     m.add_function(wrap_pyfunction!(surface_fillet_width, m)?)?;
     m.add_function(wrap_pyfunction!(align_surface_face, m)?)?;
+    m.add_function(wrap_pyfunction!(align_alias, m)?)?;
     m.add_function(wrap_pyfunction!(surface_curvature, m)?)?;
     m.add_function(wrap_pyfunction!(surface_curvatures, m)?)?;
     m.add_function(wrap_pyfunction!(face_edge_continuity, m)?)?;

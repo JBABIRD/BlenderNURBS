@@ -24,6 +24,8 @@ import bpy
 import numpy as np
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty
 
+from . import rigrecord
+
 AXES = [("X", "X", ""), ("Y", "Y", ""), ("Z", "Z", "")]
 
 
@@ -363,6 +365,11 @@ class _Rig:
                              description="Alias' NURBS Control: every span of the targets is split evenly into the "
                                          "fewest equal parts giving at least this many (Alias 2027.1's Twist Rig: 3)")
     min_spans_v: IntProperty(name="Minimum Spans V", default=3, min=1, max=64)
+    sc_again: rigrecord.again_property()                # Query Edit: a target of the rig that is opened again
+
+    def _again(self):
+        """(targets, their (kind, tuple) before the rig, shared) when Query Edit opened it again, else None."""
+        return rigrecord.load(self.sc_again) if self.sc_again else None
 
     def _fit(self):
         """(min degree, min spans), or None for the CVs-only mode (all four 1); spans 0: by the twist (twist_fit)."""
@@ -409,6 +416,26 @@ def move_targets(obs, fn, fits=None):
         _write_tuple(o, kind, T, C)
 
 
+def base_points(base):
+    """The world CVs of a (kind, world tuple)."""
+    kind, T = base
+    return np.array(T[6] if kind == "S" else T[2], dtype=float)
+
+
+def move_from(obs, fn, bases, fit):
+    """The targets moved by the point map fn from their shapes `bases` before the rig; fit: the minimums, None: only the CVs move."""
+    from .latticerig import _write_tuple
+    if fit:
+        return move_targets(obs, fn, refined(bases, fit))
+    for o, (kind, T) in zip(obs, bases):
+        _write_tuple(o, kind, T, fn(base_points((kind, T))))
+
+
+def _as_curve(c):
+    """A curve tuple from a rig's record."""
+    return (c[0], list(c[1]), [tuple(p) for p in c[2]], c[3])
+
+
 class SURFCORE_OT_twist_rig(_Rig, bpy.types.Operator):
     """Twist Rig (Alias: Object Edit): twist the picked surfaces and curves about an axis curve, or an axis through the
     middle of their bounding box, by the angles of twist handles along it"""
@@ -434,9 +461,20 @@ class SURFCORE_OT_twist_rig(_Rig, bpy.types.Operator):
                                                   "none: the ends only, the angle grows evenly")
 
     def execute(self, context):
+        try:
+            again = self._again()
+            inner = parse_handles(self.handles)
+        except ValueError as e:
+            self.report({'WARNING'}, f"Twist Rig: {e}")
+            return {'CANCELLED'}
+        if again:
+            obs, bases, shared = again
+            rigrecord.picks(obs)
+            crv = None if shared["path"] is None else _as_curve(shared["path"])
+            return self._twist(context, obs, bases, crv, *(np.array(v) for v in shared["box"]), inner, shared["about"])
         from .prompts import _picked_inputs
         obs = _targets(_picked_inputs(context))
-        about = None
+        about = crv = None
         from .curves import is_sc_curve
         if not self.properties.is_property_set("axis_curve"):     # Alias asks for the geometry, then for the axis curve
             self.axis_curve = len(obs) > 1 and any(is_sc_curve(o) for o in obs)
@@ -452,27 +490,25 @@ class SURFCORE_OT_twist_rig(_Rig, bpy.types.Operator):
         if not obs:
             self.report({'INFO'}, "Twist Rig: pick the surfaces and curves to twist")
             return {'CANCELLED'}
-        try:
-            inner = parse_handles(self.handles)
-        except ValueError as e:
-            self.report({'WARNING'}, f"Twist Rig: {e}")
-            return {'CANCELLED'}
-        lo, hi = bbox(obs)
-        hd, bases = all_handles(self.start_angle, self.end_angle, inner), bases_of(obs)
+        return self._twist(context, obs, bases_of(obs), crv, *bbox(obs), inner, about.name if about is not None else "")
+
+    def _twist(self, context, obs, bases, crv, lo, hi, inner, about):
+        hd = all_handles(self.start_angle, self.end_angle, inner)
         fit = twist_fit(self._fit(), hd)
-        orig = [_world_points(o) for o in obs]
-        if about is not None:
+        orig = [base_points(b) for b in bases]
+        if crv is not None:
             fn = lambda X: twist_about_curve(X, crv, hd)
         else:
             fn = lambda X: twist_points(X, self.axis, lo, hi, hd)
-        move_targets(obs, fn, refined(bases, fit) if fit else None)
-        if self.options.is_invoke or self.options.is_repeat:     # Alias: the twist handles in the view
+        move_from(obs, fn, bases, fit)
+        rigrecord.write(self, "surfcore.twist_rig", obs, bases, {"path": crv, "box": [lo.tolist(), hi.tolist()], "about": about})
+        if self.options.is_invoke or self.options.is_repeat or self.sc_again:     # Alias: the twist handles in the view
             from . import twistman
-            twistman.setup([o.name for o in obs], orig, self.axis, lo, hi, crv if about is not None else None,
+            twistman.setup([o.name for o in obs], orig, self.axis, lo, hi, crv,
                            self.start_angle, self.end_angle, inner, bases=bases, fit=self._fit())
             twistman.start_later()
         self.report({'INFO'}, f"Twist Rig: {len(obs)} object(s) twisted about "
-                              f"{about.name if about is not None else self.axis}, handles "
+                              f"{about or self.axis}, handles "
                               + ", ".join(f"{p:g}: {math.degrees(a):g}" for p, a in hd) + " deg")
         return {'FINISHED'}
 
@@ -507,6 +543,15 @@ class SURFCORE_OT_bend_rig(_Rig, bpy.types.Operator):
                                        "with the bend curve continue it (one path)")
 
     def execute(self, context):
+        try:
+            again = self._again()
+        except ValueError as e:
+            self.report({'WARNING'}, f"Bend Rig: {e}")
+            return {'CANCELLED'}
+        if again:
+            obs, bases, shared = again
+            rigrecord.picks(obs)
+            return self._bend(context, obs, bases, _as_curve(shared["path"]), *(np.array(v) for v in shared["box"]), shared["about"], 1)
         from .curves import is_sc_curve
         from .curveedit import world
         from .prompts import _picked_inputs
@@ -522,12 +567,20 @@ class SURFCORE_OT_bend_rig(_Rig, bpy.types.Operator):
         if not obs:
             self.report({'INFO'}, "Bend Rig: pick the surfaces and curves to bend, then the bend curve")
             return {'CANCELLED'}
-        lo, hi = bbox(obs)                        # the targets' box (not the picked bend sequence)
-        fit = self._fit()
-        move_targets(obs, lambda X: bend_points(X, self.axis, lo, hi, crv, self.fit_length, self.slide, self.rotate,
-                                                self.scale, self.scale_width),
-                     refined(bases_of(obs), fit) if fit else None)
-        self.report({'INFO'}, f"Bend Rig: {len(obs)} object(s) bent onto {bend.name}"
+        # (the targets' box, not the picked bend sequence)
+        return self._bend(context, obs, bases_of(obs), crv, *bbox(obs), bend.name, n_bend)
+
+    def _bend(self, context, obs, bases, crv, lo, hi, about, n_bend):
+        fit, orig = self._fit(), [base_points(b) for b in bases]
+        move_from(obs, lambda X: bend_points(X, self.axis, lo, hi, crv, self.fit_length, self.slide, self.rotate, self.scale, self.scale_width),
+                  bases, fit)
+        rigrecord.write(self, "surfcore.bend_rig", obs, bases, {"path": crv, "box": [lo.tolist(), hi.tolist()], "about": about})
+        if self.options.is_invoke or self.options.is_repeat or self.sc_again:     # Alias: Translate / Rotate / Scale in the view
+            from . import bendman
+            bendman.setup([o.name for o in obs], bases, orig, fit, self.axis, lo, hi, crv, self.fit_length, self.slide, self.rotate,
+                          self.scale, self.scale_width)
+            bendman.start_later()
+        self.report({'INFO'}, f"Bend Rig: {len(obs)} object(s) bent onto {about}"
                               + (f" and {n_bend - 1} curve(s) joined to it" if n_bend > 1 else ""))
         return {'FINISHED'}
 

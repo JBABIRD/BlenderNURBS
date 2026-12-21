@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Guarded Alias driver. Every action checks first that Alias is the foreground window and that the
 mouse is where the previous action left it (otherwise the user is using the computer: abort, exit 3).
 Usage: python al.py <cmd> args   (commands as ui.py: front, shot out.png [scale], click x y [btn] [mods],

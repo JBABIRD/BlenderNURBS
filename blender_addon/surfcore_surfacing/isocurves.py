@@ -33,8 +33,10 @@ def _spans(knots, deg):
     return max(len(set(round(k, 12) for k in inner)) - 1, 1)
 
 
-def contour_uv(S, field, tol, depth=6, per_span=8, most=256):
-    """The lines where field(points, normals) = 0 on the world-space surface S, as (u, v) polylines."""
+def contour_uv(S, field, tol, depth=6, per_span=8, most=256, value=None, snap=0.0):
+    """The lines where field(points, normals) = 0 on the world-space surface S, as (u, v) polylines. `value`: a function of
+    the (u, v) points (an array) instead of the field; it may jump (a curvature over a knot), a jump over 0 is no line.
+    `snap`: values up to it count as 0 (noise on a part of the surface where the value is 0)."""
     sc = _sc()
     du, dv, ku, kv = S[0], S[1], S[2], S[3]
     u0, u1, v0, v1 = ku[du], ku[len(ku) - du - 1], kv[dv], kv[len(kv) - dv - 1]
@@ -45,10 +47,14 @@ def contour_uv(S, field, tol, depth=6, per_span=8, most=256):
     def f_at(uv):
         if not len(uv):
             return np.zeros(0)
+        if value is not None:
+            f = np.nan_to_num(np.asarray(value(np.asarray(uv, dtype=np.float64)), dtype=np.float64))
+            return np.where(np.abs(f) <= snap, 0.0, f)
         P, N = sc.surface_eval(S, [(float(a), float(b)) for a, b in uv])
         N = np.asarray(N, dtype=np.float64)
         N /= np.maximum(np.linalg.norm(N, axis=1), 1e-300)[:, None]
-        return np.asarray(field(np.asarray(P, dtype=np.float64), N), dtype=np.float64)
+        f = np.asarray(field(np.asarray(P, dtype=np.float64), N), dtype=np.float64)
+        return np.where(np.abs(f) <= snap, 0.0, f) if snap else f
 
     G = np.array([(a, b) for a in us for b in vs])
     F = f_at(G).reshape(nu + 1, nv + 1)
@@ -70,6 +76,7 @@ def contour_uv(S, field, tol, depth=6, per_span=8, most=256):
         return []
     A, B = np.array(A), np.array(B)
     fa = f_at(A)
+    f0 = np.abs(fa - f_at(B))
     for _ in range(40):                                 # bisection on every crossing edge at once
         M = (A + B) / 2
         fm = f_at(M)
@@ -77,7 +84,10 @@ def contour_uv(S, field, tol, depth=6, per_span=8, most=256):
         A = np.where(same[:, None], M, A)
         fa = np.where(same, fm, fa)
         B = np.where(same[:, None], B, M)
-    point = {e: tuple((A[k] + B[k]) / 2) for k, e in enumerate(edges)}
+    good = np.ones(len(edges), dtype=bool)
+    if value is not None:                               # across a jump the two sides stay apart
+        good = np.abs(fa - f_at(B)) <= np.maximum(1e-3 * f0, 2.0 * snap)
+    point = {e: tuple((A[k] + B[k]) / 2) for k, e in enumerate(edges) if good[k]}
 
     # segments per cell
     links = {}
@@ -120,43 +130,48 @@ def contour_uv(S, field, tol, depth=6, per_span=8, most=256):
     # refine between points: a point on the contour wherever the chord is farther than tol from it
     du_, dv_ = (u1 - u0) / nu, (v1 - v0) / nv
 
-    def on_contour(a, b):
-        m = (np.asarray(a) + np.asarray(b)) / 2
-        t = np.asarray(b) - np.asarray(a)
-        nrm = np.array((-t[1] / dv_, t[0] / du_))       # normal to the chord, in cell units
-        nrm = nrm / (np.linalg.norm(nrm) or 1.0) * np.array((du_, dv_))
-        lo, hi = m - nrm, m + nrm
-        lo, hi = np.clip(lo, (u0, v0), (u1, v1)), np.clip(hi, (u0, v0), (u1, v1))
-        fl, fh = f_at([lo, hi])
-        if fl * fh > 0:
-            return None
+    def on_contour(A, B):
+        """The places on the contour beside the middles of the chords A -> B (nan: none there), all at once: the nearest
+        ones, looked for up to a cell away (farther off, at a tight bend, lies another part of the line)."""
+        m, t = (A + B) / 2, B - A
+        nrm = np.stack([-t[:, 1] / dv_, t[:, 0] / du_], axis=1)     # normal to the chord, in cell units
+        ln = np.linalg.norm(nrm, axis=1)
+        nrm = nrm / np.where(ln > 0, ln, 1.0)[:, None] * np.array((du_, dv_))
+        lo, hi, fl, fh = m.copy(), m.copy(), np.ones(len(m)), np.ones(len(m))
+        todo = np.arange(len(m))
+        for x in (0.125, 0.25, 0.5, 1.0, None):
+            w = (np.minimum(x * ln[todo], 1.0) if x else np.ones(len(todo)))[:, None] * nrm[todo]
+            lo[todo], hi[todo] = np.clip(m[todo] - w, (u0, v0), (u1, v1)), np.clip(m[todo] + w, (u0, v0), (u1, v1))
+            fl[todo], fh[todo] = f_at(lo[todo]), f_at(hi[todo])
+            todo = todo[fl[todo] * fh[todo] > 0]
+            if not len(todo):
+                break
+        ok, f0 = fl * fh <= 0, np.abs(fl - fh)
         for _ in range(40):
             mid = (lo + hi) / 2
-            fm = f_at([mid])[0]
-            if np.sign(fm) == np.sign(fl):
-                lo, fl = mid, fm
-            else:
-                hi = mid
-        return tuple((lo + hi) / 2)
+            fm = f_at(mid)
+            same = np.sign(fm) == np.sign(fl)
+            lo, hi = np.where(same[:, None], mid, lo), np.where(same[:, None], hi, mid)
+            fl = np.where(same, fm, fl)
+        if value is not None:
+            ok &= np.abs(fl - f_at(hi)) <= np.maximum(1e-3 * f0, 2.0 * snap)
+        return np.where(ok[:, None], (lo + hi) / 2, np.nan)
 
     out = []
     for line in lines:
-        pts = list(line)
-        for _ in range(depth):
-            P = np.asarray(sc.surface_eval(S, pts)[0])
-            new, added = [pts[0]], False
-            for k in range(len(pts) - 1):
-                q = on_contour(pts[k], pts[k + 1])
-                if q is not None:
-                    Q = np.asarray(sc.surface_eval(S, [q])[0][0])
-                    if np.linalg.norm(Q - (P[k] + P[k + 1]) / 2) > tol:
-                        new.append(q)
-                        added = True
-                new.append(pts[k + 1])
-            pts = new
-            if not added:
+        pts = np.asarray(line, dtype=np.float64)
+        for _ in range(depth if len(line) > 1 else 0):
+            P = np.asarray(sc.surface_eval(S, [tuple(p) for p in pts.tolist()])[0])
+            q = on_contour(pts[:-1], pts[1:])
+            ok = np.isfinite(q[:, 0])
+            if ok.any():
+                Q = np.asarray(sc.surface_eval(S, [tuple(p) for p in q[ok].tolist()])[0])
+                ok[ok] = np.linalg.norm(Q - ((P[:-1] + P[1:]) / 2)[ok], axis=1) > tol
+            if not ok.any():
                 break
-        out.append(pts)
+            at = np.nonzero(ok)[0] + 1
+            pts = np.insert(pts, at, q[ok], axis=0)
+        out.append([tuple(p) for p in pts.tolist()])
     return out
 
 

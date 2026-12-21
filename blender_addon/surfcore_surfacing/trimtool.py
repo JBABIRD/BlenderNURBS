@@ -30,6 +30,9 @@ from . import trimregions as tr
 USED_KEY = "sc_cos_used"          # a curve on surface that became a trim edge (Alias: no longer a free COS)
 HISTORY_KEY = "sc_trim_history"      # Create History: what to project / intersect again when an input moves
 STAGE_COS_KEY = "sc_trim_stage_cos"   # per trim stage: the curves on surface it used (Untrim Last frees them)
+TOOL_KEY = "sc_trim_tool"             # Query Edit: what the last trim with history used (curves, selectors, options, pieces)
+OPTIONS = ("three_d", "method", "create_history", "extend", "vector", "picked_vector", "limit_projection", "positive_distance",
+           "negative_distance", "divide_history")
 TYPES = ("KEEP", "DISCARD", "DIVIDE")
 TYPE_COLOR = {"KEEP": (0.30, 0.85, 1.0, 1.0), "DISCARD": (0.62, 0.05, 0.20, 1.0), "DIVIDE": (0.25, 0.80, 0.35, 1.0)}
 ACTIVE = {"op": None}
@@ -304,6 +307,35 @@ def construction_vector(context, d):
     return ob
 
 
+def record_of(ob):
+    """(surface, record) of the Trim Surface with history that cut `ob`, or that divided `ob` off it, when it was not trimmed again
+    since; else (None, None). The surface's own name is not in the record: it may be renamed."""
+    from .surftools import BUILD_KEY
+    if ob is None:
+        return None, None
+    of = ob
+    if TOOL_KEY not in ob:
+        try:
+            spec = json.loads(ob.get(BUILD_KEY, "{}"))
+        except (TypeError, ValueError):
+            return None, None
+        of = bpy.data.objects.get(spec["surfaces"][0]) if spec.get("tool") == "COPYSURF" else None
+        if of is None or TOOL_KEY not in of:
+            return None, None
+    rec = json.loads(of[TOOL_KEY])
+    if _stamp(of) != rec["trim"] or (of != ob and ob.name not in rec["pieces"]) \
+            or any(n in bpy.data.objects and _stamp(bpy.data.objects[n]) != v for n, v in rec["pieces"].items()):
+        return None, None
+    return of, rec
+
+
+def _stamp(ob):
+    """The trims of a surface in one number."""
+    from zlib import crc32
+    from .importing import TRIM_KEY
+    return crc32(ob.get(TRIM_KEY, "").encode())
+
+
 def update_trim_history(name):
     """Create History: surfaces trimmed with curve `name` (projected) or surface `name` (intersected) are
     trimmed again from their loops before that trim."""
@@ -343,7 +375,10 @@ def update_trim_history(name):
         rest = by["KEEP"] or [f for f in R.faces() if f not in by["DISCARD"]]
         if not any(by.values()) or not rest:
             continue
+        mine = record_of(ob)[1]
         ob[TRIM_KEY] = json.dumps({"loops": [[list(map(float, p)) for p in lp] for lp in R.boundary(rest)]})
+        if mine:
+            ob[TOOL_KEY] = json.dumps({**mine, "trim": _stamp(ob)})
         rebuild_display(ob)
         trim_followers(ob.name)
 
@@ -471,6 +506,80 @@ class TrimSession:
         self._regions = {}
         self._geo = {}           # cached 3D drawing data
         self.message = ""
+        self.opened = None       # Query Edit: {"ob", "pieces", "keys" as they were, "hidden"}
+
+    def open(self, context, ob):
+        """Query Edit: the trim that cut `ob` (or divided it off) to be done again: the surface as before it, its curves and region
+        selectors picked, its options set. The next Keep / Discard / Divide goes into the pieces there are. False: it cannot."""
+        from . import rebuild_display
+        from .importing import TRIM_KEY
+        from .surfedit import STAGES_KEY
+        from .units import to_units
+        of, rec = record_of(ob)
+        if of is None:
+            return False
+        if any(c["kind"] != "COS" and c["src"] not in bpy.data.objects or c["kind"] == "COS" and c["obj"] not in bpy.data.objects
+               for c in rec["curves"]):
+            self.message = "a trimming curve or surface is missing"
+            return False
+        st = settings(context)
+        for n, v in rec["options"].items():
+            setattr(st, n, to_units(v, context.scene) if n.endswith("_distance") else v)
+        st.picked_vector_object = bpy.data.objects.get(rec.get("vector_object") or "")
+        st.trim_type = rec["selectors"][-1][1]
+        pieces = [o for o in (bpy.data.objects.get(n) for n in rec["pieces"]) if o is not None]
+        self.opened = {"ob": of.name, "pieces": [o.name for o in pieces], "hidden": {o.name: o.hide_get() for o in pieces},
+                       "keys": {o.name: {k: o.get(k) for k in (TRIM_KEY, STAGES_KEY, STAGE_COS_KEY, HISTORY_KEY, TOOL_KEY)} for o in [of, *pieces]}}
+        free = (json.loads(of.get(STAGE_COS_KEY, "[]")) or [[]])[-1]
+        self.opened["used"] = [n for n in free if n in bpy.data.objects and bpy.data.objects[n].get(USED_KEY)]
+        for n in self.opened["used"]:
+            del bpy.data.objects[n][USED_KEY]
+        for key in (STAGES_KEY, STAGE_COS_KEY):            # (the trim is taken back: its stage goes)
+            of[key] = json.dumps(json.loads(of.get(key, "[]"))[:-1])
+        if rec["before"]:
+            of[TRIM_KEY] = json.dumps({"loops": rec["before"]})
+        else:
+            del of[TRIM_KEY]
+        for key in (HISTORY_KEY, TOOL_KEY):
+            if key in of:
+                del of[key]
+        rebuild_display(of)
+        for o in pieces:
+            o.hide_set(True)
+        self.surfs = [of.name]
+        for c in rec["curves"]:
+            if c["kind"] == "COS":
+                self._add_cos(bpy.data.objects[c["obj"]], of)
+                continue
+            c = {"label": c["src"], **c, "per": {}}
+            (self._project_one(context, c, of) if c["kind"] == "PROJ" else self._intersect_one(c, of))
+            self.curves.append(c)
+        self.selectors = [[of.name, tuple(uv), t] for uv, t in rec["selectors"]]
+        self.undo = None
+        self._dirty()
+        return True
+
+    def close(self, context):
+        """The opened trim not done again: everything as it was."""
+        was, self.opened = self.opened, None
+        if was is None:
+            return
+        from . import rebuild_display
+        for n in was["used"]:
+            if n in bpy.data.objects:
+                bpy.data.objects[n][USED_KEY] = True
+        for name, keys in was["keys"].items():
+            o = bpy.data.objects.get(name)
+            if o is None:
+                continue
+            for k, v in keys.items():
+                if v is not None:
+                    o[k] = v
+                elif k in o:
+                    del o[k]
+            if name in was["hidden"]:
+                o.hide_set(was["hidden"][name])
+            rebuild_display(o)
 
     def opt(self, context, key):
         """An option of the running tool (Trim Convert has its own set, as in Alias)."""
@@ -642,6 +751,7 @@ class TrimSession:
             self._geo.pop("lines", None)
 
     def restart(self):
+        self.close(bpy.context)
         self.surfs, self.curves, self.selectors = [], [], []
         self.undo = None
         self.last_convert = None
@@ -709,7 +819,18 @@ class TrimSession:
             push_stage(ob, before or "")
             rebuild_display(ob)
             S = sworld(ob)
+            again = self.opened if self.opened and self.opened["ob"] == name else None
+            left = [n for n in again["pieces"] if n in bpy.data.objects] if again else []
+            pieces = []
             for loops in news:
+                if left and st.divide_history:   # opened by Query Edit: into the pieces there are
+                    o = bpy.data.objects[left.pop(0)]
+                    o[TRIM_KEY] = json.dumps({"loops": [[list(map(float, p)) for p in lp] for lp in loops]})
+                    o.hide_set(again["hidden"].get(o.name, False))
+                    rebuild_display(o)
+                    trim_followers(o.name)
+                    pieces.append(o.name)
+                    continue
                 k = 1
                 while bpy.data.objects.get(f"{name}#{k}_trimdivide") is not None:
                     k += 1
@@ -720,6 +841,10 @@ class TrimSession:
                     new[BUILD_KEY] = json.dumps({"tool": "COPYSURF", "curves": [], "surfaces": [name]})
                 snap["new"].append(new.name)
                 made.append(new.name)
+                pieces.append(new.name)
+            self.pending_delete += left          # fewer pieces now (hidden; they go when the tool ends, Revert brings them back)
+            if again:
+                snap["opened"], self.opened = again, None
             stage_cos = []
             for c in self.curves:
                 if c["kind"] == "COS" and name in c["per"]:
@@ -745,6 +870,11 @@ class TrimSession:
                     "extend": 0.5 if st.extend else 0.01})
             elif HISTORY_KEY in ob:
                 del ob[HISTORY_KEY]
+            snap.setdefault("tool", {})[name] = ob.get(TOOL_KEY)
+            if self.mode == "TRIM" and (pieces and st.divide_history or HISTORY_KEY in ob):      # Query Edit opens it again
+                self._write(context, ob, before, sels, pieces)
+            elif TOOL_KEY in ob:
+                del ob[TOOL_KEY]
             trim_followers(name)
             trimmed += 1
         if trimmed:
@@ -758,6 +888,20 @@ class TrimSession:
             except ImportError:
                 pass
         return trimmed, made
+
+    def _write(self, context, ob, before, sels, pieces):
+        """Write down on the surface what its trim used (record_of, open). Lengths in metres."""
+        from .units import to_metres
+        st = settings(context)
+        opts = {n: list(getattr(st, n)) if n == "picked_vector" else getattr(st, n) for n in OPTIONS}
+        for n in ("positive_distance", "negative_distance"):
+            opts[n] = to_metres(opts[n], context.scene)
+        ob[TOOL_KEY] = json.dumps({
+            "before": json.loads(before)["loops"] if before else None, "trim": _stamp(ob),
+            "pieces": {n: _stamp(bpy.data.objects[n]) for n in pieces}, "options": opts,
+            "vector_object": st.picked_vector_object.name if st.picked_vector_object else "",
+            "curves": [{q: c[q] for q in ("kind", "obj", "src", "dir")} for c in self.curves if ob.name in c["per"]],
+            "selectors": [[list(uv), t] for uv, t in sels]})
 
     # ----------------------------------------------------------------- Trim Convert
     def _convert_values(self, context):
@@ -916,6 +1060,19 @@ class TrimSession:
             self.done = max(0, self.done - 1)
             self._dirty()
             return True
+        if snap.get("opened"):                   # a trim that Query Edit opened: the one there was, opened again
+            for name in snap["new"]:
+                _delete_surface(name)
+            for name in snap["used"]:
+                if name in bpy.data.objects and USED_KEY in bpy.data.objects[name]:
+                    del bpy.data.objects[name][USED_KEY]
+            self.opened = snap["opened"]
+            self.pending_delete = [n for n in self.pending_delete if n not in self.opened["pieces"]]
+            ob = bpy.data.objects[self.opened["ob"]]
+            self.close(context)
+            self.surfs, self.curves, self.selectors, self.undo = [], [], [], None
+            self.done = max(0, self.done - 1)
+            return self.open(context, ob)
         for name in snap["new"]:
             o = bpy.data.objects.get(name)
             if o is not None:
@@ -964,6 +1121,10 @@ class TrimSession:
                     del o[HISTORY_KEY]
             else:
                 o[HISTORY_KEY] = hv
+            if snap["tool"].get(name) is not None:
+                o[TOOL_KEY] = snap["tool"][name]
+            elif TOOL_KEY in o:
+                del o[TOOL_KEY]
         self.surfs, self.curves, self.selectors = snap["state"]
         self.undo = None
         self.done = max(0, self.done - 1)
@@ -1241,6 +1402,7 @@ class SURFCORE_OT_trim(bpy.types.Operator):
     bl_options = {'REGISTER', 'UNDO'}
     mode: EnumProperty(items=[("TRIM", "Trim Surface", ""), ("CONVERT", "Trim Convert", "")], default="TRIM",
                        options={'HIDDEN', 'SKIP_SAVE'})
+    sc_reopen: bpy.props.StringProperty(default="", options={'HIDDEN', 'SKIP_SAVE'})      # Query Edit: the surface whose trim is opened
 
     def invoke(self, context, event):
         if ACTIVE["op"] is not None:
@@ -1261,6 +1423,9 @@ class SURFCORE_OT_trim(bpy.types.Operator):
         for o in context.selected_objects:
             o.select_set(False)
         remember_selection(context.view_layer)
+        if self.sc_reopen and not self.session.open(context, bpy.data.objects.get(self.sc_reopen)):
+            self.report({'WARNING'}, f"Trim Surface: {self.sc_reopen}: {self.session.message or 'it was trimmed again since'}")
+            return {'CANCELLED'}
         try:
             area.spaces.active.show_region_ui = True         # the Trim Control panel
         except AttributeError:
@@ -1295,6 +1460,7 @@ class SURFCORE_OT_trim(bpy.types.Operator):
 
     def _finish(self, context):
         from .prompts import set_status
+        self.session.close(context)                 # a trim opened by Query Edit and not done again
         for nm in self.session.pending_delete:      # Keep Originals off
             _delete_surface(nm)
         self.session.pending_delete = []

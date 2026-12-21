@@ -322,7 +322,7 @@ class _File:
 
 
 def write_iges(path, curves=(), surfaces=(), trimmed=(), objects=(), groups=(), level_names=None,
-               evaluate=None, shell_tol=0.1, report=None, section=None, **header):
+               evaluate=None, shell_tol=0.1, report=None, section=None, topology=None, **header):
     """curves: [(label, curve)], surfaces: [(label, surface)] (untrimmed),
     trimmed: [(label, surface, loops_uv, loops_3d or None)].
     objects: structured items, dicts with
@@ -380,7 +380,10 @@ def write_iges(path, curves=(), surfaces=(), trimmed=(), objects=(), groups=(), 
                 else:
                     (u0, u1), (v0, v1) = _domain(g[2], g[0]), _domain(g[3], g[1])
                     loops.append([[(u0, v0), (u1, v0), (u1, v1), (u0, v1)]])
-            topo = breptopo.build(loops, lambda i, uv: evaluate(obs[i]["geom"], uv), shell_tol)
+            if topology is not None:            # (the core's shell_topology)
+                topo = breptopo.native(topology, [ob["geom"] for ob in obs], loops, shell_tol, True)
+            else:
+                topo = breptopo.build(loops, lambda i, uv: evaluate(obs[i]["geom"], uv), shell_tol)
             if not topo["edges"]:
                 raise ValueError("no edges")
         except Exception as e:  # the faces are written as trimmed surfaces instead

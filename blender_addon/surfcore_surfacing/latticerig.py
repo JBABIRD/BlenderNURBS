@@ -22,9 +22,13 @@ Blender's tools in Edit Mode (G, the Surfcore Move tool, typed values). The defo
 
 When engaged the targets are raised to Minimum Degree and split to Minimum Spans (Alias' NURBS Control; its
 defaults are not known, here 3 and 4) and then refitted after every change as Alias does (conformrig.mapped_surface; rational
-targets: their CVs deformed). Not built: Fitting Objective / Effort, Mesh Output, Show Original / All Geometry, Auto Update (always on here),
-Center Lattice Pivot / Clear Selection (Blender's pivot and Alt+A do that) and alignment to a construction plane are not
-built.
+targets: their CVs deformed). The lattice object's origin is its pivot (green), the point about which the Scale tool scales its
+points, at the start in the lattice's middle; Center Lattice Pivot puts it to the middle of the picked points, with none picked back
+to the lattice's middle. Lattice Clear Selection unpicks the points. After Revert or Commit (from the palette) the tool asks for new
+targets, as recorded.
+
+Not built: Fitting Objective / Effort, Mesh Output, Show Original / All Geometry, Auto Update (always on here), Show Labels and
+alignment to a construction plane.
 """
 import json
 
@@ -42,6 +46,7 @@ DIRS = [("U", "U", "the lattice's first direction (along X when made)"),
         ("W", "W", "the lattice's third direction (along Z when made)")]
 LOCK_RGBA = (1.0, 0.15, 0.1, 1.0)
 LINE_RGBA = (0.95, 0.75, 0.2, 1.0)
+PIVOT_RGBA = (0.2, 0.9, 0.3, 1.0)
 
 
 _parsed = {}
@@ -117,15 +122,47 @@ def points(ob):
     return co @ mw[:3, :3].T + mw[:3, 3]
 
 
-def set_mesh(ob, P, dims):
-    """Replace the lattice mesh (object at identity) by points P on a dims grid."""
+def set_mesh(ob, P, dims, pivot=None):
+    """Replace the lattice mesh by points P (world) on a dims grid; pivot: the object's origin (None: it stays)."""
+    from mathutils import Matrix
     me = ob.data
     if ob.mode == 'EDIT':
         bpy.ops.object.mode_set(mode='OBJECT')
+    M = Matrix.Translation(ob.matrix_world.translation if pivot is None else tuple(map(float, pivot)))
+    c = np.array(M.translation)                  # (as stored, in single precision)
     me.clear_geometry()
-    me.from_pydata([tuple(map(float, p)) for p in P], grid_edges(dims), [])
+    me.from_pydata([tuple(map(float, p)) for p in np.asarray(P, dtype=float) - c], grid_edges(dims), [])
     me.update()
-    ob.matrix_world = ((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1))
+    ob.matrix_world = M
+
+
+def middle(P):
+    return (P.min(axis=0) + P.max(axis=0)) / 2
+
+
+def picked_points(ob):
+    """The indices of the lattice points picked in Edit Mode."""
+    if ob.mode != 'EDIT':
+        return []
+    import bmesh
+    return [v.index for v in bmesh.from_edit_mesh(ob.data).verts if v.select and not v.hide]
+
+
+def set_pivot(ob, p):
+    """The lattice's pivot (the object's origin) to the world point p; the lattice points stay."""
+    from mathutils import Matrix, Vector
+    M = ob.matrix_world.copy()
+    N = Matrix.Translation(Vector(tuple(map(float, p))) - M.translation) @ M
+    T = N.inverted() @ M
+    if ob.mode == 'EDIT':
+        import bmesh
+        bm = bmesh.from_edit_mesh(ob.data)
+        bm.transform(T)
+        bmesh.update_edit_mesh(ob.data)
+    else:
+        ob.data.transform(T)
+        ob.data.update()
+    ob.matrix_world = N
 
 
 # --------------------------------------------------------------------------- the deformation
@@ -426,12 +463,13 @@ def _draw_view():
                 sh.uniform_float("color", colour)
                 batch_for_shader(sh, 'LINES', {"pos": pos}).draw(sh)
         pts = [tuple(map(float, P[i])) for i, f in enumerate(lk) if f and i < len(P)]
-        if pts:
-            sh = gpu.shader.from_builtin('POINT_UNIFORM_COLOR')
-            gpu.state.point_size_set(9.0)
-            sh.uniform_float("color", LOCK_RGBA)
-            batch_for_shader(sh, 'POINTS', {"pos": pts}).draw(sh)
-            gpu.state.point_size_set(1.0)
+        for dots, rgba in ((pts, LOCK_RGBA), ([tuple(ob.matrix_world.translation)], PIVOT_RGBA)):
+            if dots:
+                sh = gpu.shader.from_builtin('POINT_UNIFORM_COLOR')
+                gpu.state.point_size_set(9.0)
+                sh.uniform_float("color", rgba)
+                batch_for_shader(sh, 'POINTS', {"pos": dots}).draw(sh)
+                gpu.state.point_size_set(1.0)
     gpu.state.blend_set('NONE')
 
 
@@ -457,7 +495,7 @@ def make_lattice(context, targets, name="Lattice Rig", min_degree=(3, 3), min_sp
     me = bpy.data.meshes.new(name)
     ob = bpy.data.objects.new(name, me)
     context.scene.collection.objects.link(ob) if context.collection is None else context.collection.objects.link(ob)
-    set_mesh(ob, box_points(lo, hi, dims), dims)
+    set_mesh(ob, box_points(lo, hi, dims), dims, (lo + hi) / 2)
     ob.display_type = 'WIRE'
     ob.show_in_front = True
     orig = {t.name: _tuple_of(t) for t in targets}
@@ -703,6 +741,66 @@ class SURFCORE_OT_lattice_delete_edge(_Pick, bpy.types.Operator):
         return {'FINISHED'}
 
 
+class SURFCORE_OT_lattice_center_pivot(_Pick, bpy.types.Operator):
+    """Center Lattice Pivot (Alias): the pivot, the point about which the lattice points are scaled, goes to the middle of the picked
+    lattice points; with none picked to the middle of the lattice"""
+    bl_idname = "surfcore.lattice_center_pivot"
+    bl_label = "Center Lattice Pivot"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def execute(self, context):
+        ob = self._lattice(context)
+        if ob is None:
+            return {'CANCELLED'}
+        P, sel = points(ob), picked_points(ob)
+        set_pivot(ob, middle(P[sel] if sel else P))
+        _redraw(context)
+        self.report({'INFO'}, f"Center Lattice Pivot: the middle of {f'{len(sel)} picked point(s)' if sel else 'the lattice'}")
+        return {'FINISHED'}
+
+
+class SURFCORE_OT_lattice_clear(_Pick, bpy.types.Operator):
+    """Lattice Clear Selection (Alias): clears the selection of the lattice points"""
+    bl_idname = "surfcore.lattice_clear"
+    bl_label = "Lattice Clear Selection"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def execute(self, context):
+        ob = self._lattice(context)
+        if ob is None:
+            return {'CANCELLED'}
+        n = len(picked_points(ob))
+        if ob.mode == 'EDIT':
+            import bmesh
+            bm = bmesh.from_edit_mesh(ob.data)
+            for q in (*bm.verts, *bm.edges):
+                q.select_set(False)
+            bm.select_history.clear()
+            bmesh.update_edit_mesh(ob.data)
+        self.report({'INFO'}, f"Lattice Clear Selection: {n} point(s) unpicked")
+        return {'FINISHED'}
+
+
+def _ask_again(op, context):
+    """Alias: after Revert and Commit nothing is picked and the tool asks for new targets (only when started from the UI)."""
+    if not op.options.is_invoke:
+        return
+    from . import remember_selection
+    for o in context.selected_objects:
+        o.select_set(False)
+    remember_selection(context.view_layer)
+    bpy.app.timers.register(_start_rig, first_interval=0.05)
+
+
+def _start_rig():
+    from .history import _view_override
+    over = _view_override(bpy.context)
+    if over is not None and not bpy.context.selected_objects:
+        with over:
+            bpy.ops.surfcore.lattice_rig('INVOKE_DEFAULT')
+    return None
+
+
 def _edit_mode():
     """Back into Edit Mode with the selection sync held (it would pull display meshes into Edit Mode too)."""
     import sys
@@ -745,6 +843,7 @@ class SURFCORE_OT_lattice_revert(_Pick, bpy.types.Operator):
             t = bpy.data.objects.get(n)
             if t is not None:
                 _write_tuple(t, kind, T)
+        _ask_again(self, context)
         self.report({'INFO'}, f"Lattice Rig reverted: {len(d['orig'])} target(s) restored")
         return {'FINISHED'}
 
@@ -766,12 +865,13 @@ class SURFCORE_OT_lattice_commit(_Pick, bpy.types.Operator):
             return {'CANCELLED'}
         n = len(data(ob)["targets"])
         _end(context, ob)
+        _ask_again(self, context)
         self.report({'INFO'}, f"Lattice Rig committed: {n} target(s)")
         return {'FINISHED'}
 
 
 CLASSES = (SURFCORE_OT_lattice_rig, SURFCORE_OT_lattice_engage, SURFCORE_OT_lattice_split,
-           SURFCORE_OT_lattice_delete_edge, SURFCORE_OT_lattice_revert, SURFCORE_OT_lattice_commit)
+           SURFCORE_OT_lattice_delete_edge, SURFCORE_OT_lattice_center_pivot, SURFCORE_OT_lattice_clear, SURFCORE_OT_lattice_revert, SURFCORE_OT_lattice_commit)
 
 
 def register():

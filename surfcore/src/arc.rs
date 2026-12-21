@@ -220,7 +220,7 @@ pub fn fit_arc_span(c: &Circle, a0: f64, a1: f64, n: usize) -> Vec<Vec3> {
     build(&x)
 }
 
-fn solve_small(mut a: Vec<Vec<f64>>, mut b: Vec<f64>) -> Option<Vec<f64>> {
+pub(crate) fn solve_small(mut a: Vec<Vec<f64>>, mut b: Vec<f64>) -> Option<Vec<f64>> {
     let n = b.len();
     for c in 0..n {
         let piv = (c..n).max_by(|&i, &j| a[i][c].abs().partial_cmp(&a[j][c].abs()).unwrap())?;
@@ -407,18 +407,9 @@ pub fn arc_three_points(a: Vec3, b: Vec3, c: Vec3, degree: usize, spans: usize) 
     NurbsCurve::new(degree, knots, pts, None)
 }
 
-/// Alias' fillet section (Surface Fillet, G1 Circular; measured in Alias 2027.1 between planes at
-/// 5 .. 175 degrees, alias_check/FILLET_ARC_2027.md): one degree-5 Bezier span from `a` through `b`
-/// to `c` with curvature 1/r at both ends (P2 off the tangent line by 5/4 a^2 / r), the middle of
-/// the curve on the circle, symmetric about the bisector, and the tangent leg a = r theta / 5
-/// (1 + theta^2/96 + ...): a series fitted to Alias' 35 sections (within 1.1e-8 r of them).
-/// Outside 0 .. 185 degrees (or for a degenerate input) the general fit `arc_three_points`.
-pub fn fillet_arc(a: Vec3, b: Vec3, c: Vec3) -> Result<NurbsCurve, Error> {
+/// The series in the tangent leg of [`fillet_arc`]: 1 + theta^2/96 + ...
+pub(crate) fn fillet_leg_factor(th: f64) -> f64 {
     const K: [f64; 5] = [0.01041665354622463, 8.681204519259337e-05, 1.4218209987857017e-06, 1.4268188549960943e-09, 6.919645510067036e-10];
-    let (circle, th) = circle_through(a, b, c)?;
-    if !(th > 1e-6 && th < 185f64.to_radians()) {
-        return arc_three_points(a, b, c, 5, 1);
-    }
     let t2 = th * th;
     let mut g = 1.0;
     let mut tp = 1.0;
@@ -426,7 +417,21 @@ pub fn fillet_arc(a: Vec3, b: Vec3, c: Vec3) -> Result<NurbsCurve, Error> {
         tp *= t2;
         g += k * tp;
     }
-    let leg = th / 5.0 * g; // unit radius
+    g
+}
+
+/// Alias' fillet section (Surface Fillet, G1 Circular; measured in Alias 2027.1 between planes at
+/// 5 .. 175 degrees, alias_check/FILLET_ARC_2027.md): one degree-5 Bezier span from `a` through `b`
+/// to `c` with curvature 1/r at both ends (P2 off the tangent line by 5/4 a^2 / r), the middle of
+/// the curve on the circle, symmetric about the bisector, and the tangent leg a = r theta / 5
+/// (1 + theta^2/96 + ...): a series fitted to Alias' 35 sections (within 1.1e-8 r of them).
+/// Outside 0 .. 185 degrees (or for a degenerate input) the general fit `arc_three_points`.
+pub fn fillet_arc(a: Vec3, b: Vec3, c: Vec3) -> Result<NurbsCurve, Error> {
+    let (circle, th) = circle_through(a, b, c)?;
+    if !(th > 1e-6 && th < 185f64.to_radians()) {
+        return arc_three_points(a, b, c, 5, 1);
+    }
+    let leg = th / 5.0 * fillet_leg_factor(th); // unit radius
     let h = 1.25 * leg * leg;
     let (ch, sh) = ((0.5 * th).cos(), (0.5 * th).sin());
     // the middle of the curve on the circle: (2 P0 + 10 P1 + 20 P2) . m = 32 (m the bisector)

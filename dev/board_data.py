@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Tool status for the status board (Data artifact "Surfcore Tool Status"): every palette entry (by palette
 group) with its status from docs/alias-tool-catalogue.md, plus the foundations and diagnostic shades.
     python dev/board_data.py      -> dev/board_rows.json (not published; uploaded to the board after each release)"""
@@ -46,7 +47,7 @@ ALIAS = {
     "Transform CV": "Transform CV, compared", "Distance": LOCX, "Angle": LOCX, "Radius": LOCX, "Diameter": LOCX, "Arc Length": LOCX, "Closest Point": LOC,
     "Move Locator": LOC, "Annotate": LOC, "Curve to Curve": DEVX, "Curve to Surface": DEVX, "Surface to Surface": DEVX,
     "Surface Continuity": DEV, "Curve Continuity": DEV,
-    "Highlights": "Diagnostic Shade > Horizontal/Vertical", "Curvature": "Surface and Curve Continuity, Highlights",
+    "Highlights": "Highlights, Curvature, Contour, Horizon", "Curvature": "Highlights, Curvature, Contour, Horizon",
     "Gap Check": "Surface and Curve Continuity, Highlights",
     "Min/Max Curvature": "Min/Max Curvature and Mass Properties", "Mass Properties": "Min/Max Curvature and Mass Properties",
     "Point": "Construction", "Vector": "Construction", "Plane": "Construction", "Set Construction Plane": "Construction",
@@ -60,9 +61,9 @@ ALIAS = {
                                                         "Blend Constraint Interp Location", "Blend Constraint Interp Direction", "Blend Constraint Directed",
                                                         "Blend Constraint Parallel"]},
     **{n: "Lattice Rig, Toggle" for n in ["Lattice Rig", "Toggle Lattice Engage State", "Split Lattice Edge"]},
-    **{n: "Twist Rig / Bend Rig" for n in [                                              "Delete Lattice Edge", "Revert Lattice Rig", "Commit Lattice Rig",
+    **{n: "Twist Rig / Bend Rig" for n in [                                              "Delete Lattice Edge", "Center Lattice Pivot", "Lattice Clear Selection", "Revert Lattice Rig", "Commit Lattice Rig",
                                               "Conform Rig"]},
-    "Pick Visible": "Pick Mask", "Soft Proportional Modification": XFORM, "Proportional Mod": XFORM,
+    "Pick Visible": "Pick Mask", "Soft Proportional Modification": "Soft Proportional Modification", "Proportional Mod": XFORM,
     "Move CV Normal": XFORM, "Set Pivot": XFORM, "Center Pivot": XFORM, "Zero Transforms": XFORM,
 }
 PICK_MODES = {"Nothing", "Object", "Component", "Template", "CV", "Hull", "Edge", "Face", "Face Loop", "Curve on Surface", "Cloud",
@@ -151,6 +152,17 @@ for gname, var in GROUPS:
         for st, name, full in entries:
             if name.startswith("Diagnostic Shade > "):
                 rows.append(row(gname, re.sub(r"\s*\(.*", "", name).split(" > ")[-1], LEVEL[st], full))
+
+# Alias' menu commands (Delete, Windows menus: not on the palette)
+MENUS = [("Menus", "Duplicate Object"), ("Menus", "Delete Construction History"), ("Menus", "Delete Construction Metadata"),
+         ("Menus", "Information Window"), ("Menus", "History Visualizer")]
+for gname, label in MENUS:
+    hit = find(label)
+    if hit is None:
+        unmatched.append(label)
+        rows.append(row(gname, label, "untracked", "Built (Alias menu command); no entry in the tool catalogue yet."))
+    else:
+        rows.append(row(gname, label, LEVEL[hit[0]], hit[1]))
 
 rows.insert(len([r for r in rows if r["group"] == "Foundations"]), {
     "group": "Foundations", "tool": "Floating Tool Options", "status": "tested", "version": "0.122.0", "alias_ref": "",

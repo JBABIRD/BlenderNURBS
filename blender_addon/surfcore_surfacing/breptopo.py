@@ -515,6 +515,17 @@ def build(face_loops, evaluate, tol, diag=None):
     return {"vertices": V, "edges": edges, "faces": faces, "closed": closed, "free": free}
 
 
+def native(shell_topology, geoms, face_loops, tol, tight=False):
+    """build() by the core's shell_topology (sc.shell_topology; surfcore/src/shell_topology.rs: the same steps, on all cores),
+    for surfaces instead of a callback. tight: sewn with 1/100, 1/10 or all of `tol`, the next one only when it leaves fewer
+    edges open (a wide tolerance joins what is apart on small faces)."""
+    v, e, f, closed, free = shell_topology([(g, [[(float(p[0]), float(p[1])) for p in lp] for lp in loops or ()])
+                                            for g, loops in zip(geoms, face_loops)], tol, tight)
+    return {"vertices": v, "edges": e, "closed": closed, "free": free,
+            "faces": [None if x is None else {"flip": x[0], "loops": [[{"vertex": u[0], "index": u[1], "forward": u[2], "uv": u[3]}
+                                                                       for u in lp] for lp in x[1]]} for x in f]}
+
+
 def _inside(p, poly):
     x, y = p
     c = False

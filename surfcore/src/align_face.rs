@@ -12,6 +12,7 @@
 //! the master surface itself across the curve.
 
 use crate::align::{align_surface, AlignOptions, AlignResult};
+use crate::align_alias::{align_surface_alias, AliasAlign};
 use crate::fit::{basis_row, solve};
 use crate::iges_read::project_uv;
 use crate::ops::{ray_surface, surface_insert_knot};
@@ -225,7 +226,68 @@ pub fn align_surface_to_face(
         FaceTarget::Normal => return align_surface_project(master, None, slave, slave_edge, opts.continuity, refine_tol),
         FaceTarget::Trim(_) => {}
     }
-    let mut s = slave.with_edge_at_v0(slave_edge);
+    let (strip, s, uv, gap) = strip_along(master, target, trims, slave.with_edge_at_v0(slave_edge), refine_tol)?;
+    let mut align = align_surface(&strip, Edge::V1, &s, Edge::V0, opts)?;
+    align.result = align.result.undo_edge_at_v0(slave_edge);
+    Ok(FaceAlign { align, contact: uv, gap })
+}
+
+/// The same for a trim edge or a curve on surface with Alias' rule and options (align_alias.rs).
+pub fn align_surface_to_trim(
+    master: &NurbsSurface,
+    trim: &[(f64, f64)],
+    trims: &[Vec<(f64, f64)>],
+    slave: &NurbsSurface,
+    slave_edge: Edge,
+    o: &AliasAlign,
+) -> Result<FaceAlign, Error> {
+    if master.is_rational() {
+        return Err(Error::Invalid("Align needs a non-rational master surface".into()));
+    }
+    let s = slave.with_edge_at_v0(slave_edge);
+    let (a, b) = s.domain_u();
+    let size = s.edge_curve(Edge::V0).points.windows(2).map(|w| w[0].distance(w[1])).sum::<f64>().max(1e-12);
+    // the strip follows the curve closely, whatever the slave's own structure (the slave is fitted to it later)
+    let mut guide = NurbsSurface { weights: None, ..s.clone() };
+    while guide.count_u - guide.degree_u < 8 {
+        let mut ks = guide.knots_u.clone();
+        ks.retain(|k| *k >= a && *k <= b);
+        ks.dedup_by(|x, y| (*x - *y).abs() < 1e-12);
+        for w in ks.windows(2) {
+            guide = surface_insert_knot(&guide, true, 0.5 * (w[0] + w[1]))?;
+        }
+    }
+    let (strip, _, uv, _) = strip_along(master, &FaceTarget::Trim(trim.to_vec()), trims, guide, Some(1e-9 * size))?;
+    let align = align_surface_alias(&strip, Edge::V1, slave, slave_edge, o)?;
+    let r = align.result.with_edge_at_v0(slave_edge);
+    let v0 = r.domain_v().0;
+    let gap = (0..=40)
+        .map(|i| {
+            let q = r.point(a + (b - a) * i as f64 / 40.0, v0);
+            uv.windows(2)
+                .map(|w| {
+                    let (p0, p1) = (master.point(w[0].0, w[0].1), master.point(w[1].0, w[1].1));
+                    let d = p1 - p0;
+                    let f = if d.norm2() > 0.0 { ((q - p0).dot(d) / d.norm2()).clamp(0.0, 1.0) } else { 0.0 };
+                    master.point(w[0].0 + (w[1].0 - w[0].0) * f, w[0].1 + (w[1].1 - w[0].1) * f).distance(q)
+                })
+                .fold(f64::MAX, f64::min)
+        })
+        .fold(0.0, f64::max);
+    Ok(FaceAlign { align, contact: uv, gap })
+}
+
+/// The strip of the master along the curve (see the module text), in the structure of the slave `s` (its edge at
+/// v0) along the edge; with `refine_tol` knots are added to `s` until the strip follows the curve within it, or 64
+/// spans. Returns (strip, s, contact curve, gap).
+#[allow(clippy::type_complexity)]
+fn strip_along(
+    master: &NurbsSurface,
+    target: &FaceTarget,
+    trims: &[Vec<(f64, f64)>],
+    mut s: NurbsSurface,
+    refine_tol: Option<f64>,
+) -> Result<(NurbsSurface, NurbsSurface, Vec<(f64, f64)>, f64), Error> {
     let trim_pts: Option<(Vec<(f64, f64)>, Vec<Vec3>)> = match target {
         FaceTarget::Trim(uv) => {
             if uv.len() < 2 {
@@ -345,10 +407,7 @@ pub fn align_surface_to_face(
             }
             continue;
         }
-        let align = align_surface(&strip, Edge::V1, &s, Edge::V0, opts)?;
-        let mut align = align;
-        align.result = align.result.undo_edge_at_v0(slave_edge);
-        return Ok(FaceAlign { align, contact: uv, gap });
+        return Ok((strip, s, uv, gap));
     }
     Err(Error::Invalid("Align: the slave's edge could not follow the curve within the tolerance".into()))
 }

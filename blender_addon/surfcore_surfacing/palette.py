@@ -170,6 +170,7 @@ OBJECT_EDIT = [
     ("Offset", "surfcore.object_offset", {}),
     ("-",),
     ("Close", {"CURVE": ("surfcore.curve_close", {}), "SURFACE": ("surfcore.surface_close", {})}),
+    ("Edit Comment", "surfcore.edit_comment", {}),
     ("Query Edit", "surfcore.query_edit", {}),
     ("Smooth", {"CURVE": ("surfcore.curve_smooth", {}), "SURFACE": ("surfcore.smooth_hull", {})}),
     ("Patch Precision", "surfcore.patch_precision", {}),
@@ -178,6 +179,8 @@ OBJECT_EDIT = [
     ("Toggle Lattice Engage State", "surfcore.lattice_engage", {}),
     ("Split Lattice Edge", "surfcore.lattice_split", {}),
     ("Delete Lattice Edge", "surfcore.lattice_delete_edge", {}),
+    ("Center Lattice Pivot", "surfcore.lattice_center_pivot", {}),
+    ("Lattice Clear Selection", "surfcore.lattice_clear", {}),
     ("Revert Lattice Rig", "surfcore.lattice_revert", {}),
     ("Commit Lattice Rig", "surfcore.lattice_commit", {}),
     ("Twist Rig", "surfcore.twist_rig", {}),
@@ -310,6 +313,8 @@ LOCATORS = [
     ("Curve to Surface", "surfcore.dev_curve_surface", {}),
     ("Mesh to Surface", "surfcore.dev_mesh_surface", {}),
     ("Object to Plane", "surfcore.object_to_plane", {}),
+    ("Angular Deviation", "surfcore.angular_deviation", {}),
+    ("Deviation Table", "surfcore.deviation_table", {}),
     ("-",),
     ("Curve Curvature", "surfcore.curve_curvature", {}),
     ("Gap Check", "surfcore.gap_check", {}),
@@ -318,10 +323,13 @@ LOCATORS = [
 EVALUATE = [
     ("Surface Continuity", "surfcore.surface_continuity", {}),
     ("Curve Continuity", "surfcore.curve_continuity", {}),
-    ("Highlights", "wm.context_toggle", {"data_path": "scene.surfcore_zebra"}),
-    ("Curvature", "wm.context_toggle", {"data_path": "scene.surfcore_combs"}),
+    ("Highlights", "surfcore.highlights", {}),
+    ("Curvature", "surfcore.curvature_curves", {}),
+    ("Contour", "surfcore.contour", {}),
+    ("Horizon", "surfcore.horizon", {}),
     ("-",),
     ("Dynamic Section", "surfcore.dynamic_section", {}),
+    ("Cross Section Editor", "surfcore.cross_section_editor", {}),
     ("Min/Max Curvature", "surfcore.minmax_curvature", {}),
     ("Mass Properties", "surfcore.mass_properties", {}),
     ("Check Model", "surfcore.check_model", {}),
@@ -360,6 +368,7 @@ ALIAS_IDS = {
 }
 # tools added in v0.21-0.56 (names from Alias' Menus.json)
 ALIAS_IDS["AddPoints"] = "Add Points"
+ALIAS_IDS["EditComment"] = "Edit Comment"
 ALIAS_IDS["Bevel"] = "Bevel"
 ALIAS_IDS["BlendCurveEditTangent"] = "Blend Curve Edit"
 for _g in ("G0", "G1", "G2", "G3", "G4"):
@@ -427,11 +436,18 @@ ALIAS_IDS["MeshReduce"] = "Mesh Reduce"
 ALIAS_IDS["MeshRepair"] = "Mesh Repair"
 ALIAS_IDS["MeshReverseNormals"] = "Reverse Mesh Orientation"
 ALIAS_IDS["MeasureToPlane"] = "Object to Plane"
+ALIAS_IDS["AngularDeviation"] = "Angular Deviation"
+ALIAS_IDS["DeviationTable"] = "Deviation Table"
+ALIAS_IDS["CrossSectionManager"] = "Cross Section Editor"
+ALIAS_IDS["Contour"] = "Contour"
+ALIAS_IDS["Horizon"] = "Horizon"
 ALIAS_IDS["TwistRig"] = "Twist Rig"
 ALIAS_IDS["LatticeRig"] = "Lattice Rig"
 ALIAS_IDS["LatticeRigToggleEngage"] = "Toggle Lattice Engage State"
 ALIAS_IDS["LatticeRigSplitEdge"] = "Split Lattice Edge"
 ALIAS_IDS["LatticeRigSimplify"] = "Delete Lattice Edge"
+ALIAS_IDS["LatticeRigCenterPivot"] = "Center Lattice Pivot"
+ALIAS_IDS["LatticeRigClearSelection"] = "Lattice Clear Selection"
 ALIAS_IDS["LatticeRigRevert"] = "Revert Lattice Rig"
 ALIAS_IDS["LatticeRigCommit"] = "Commit Lattice Rig"
 ALIAS_IDS["BendRig"] = "Bend Rig"
@@ -545,7 +561,7 @@ def _picked_kind(context):
 
 # Alias' short names (those under its palette icons), for buttons too narrow for the whole name; the last eight are Surfcore's own
 SHORT = {
-    "Component": "comp", "Template": "tmpl", "Selection Set": "selset", "Pick Reference": "ref", "Edit Point": "edit", "Blend Point": "blend",
+    "Edit Comment": "edcmt", "Component": "comp", "Template": "tmpl", "Selection Set": "selset", "Pick Reference": "ref", "Edit Point": "edit", "Blend Point": "blend",
     "Face Loop": "facel", "Subdiv Edge Loop": "sel", "Subdiv Loop From Edge": "slfe", "Curve on Surface": "cos", "All Objects/Lights": "all",
     "Pick by Shader": "byshdr", "Pick by Layer": "bylyr", "Surfaces": "rmsrf", "Pick Visible": "vis", "Pick Chain": "chain",
     "Grow Current Selection": "grow", "Shrink Current Selection": "shrink", "Non-p Scale": "np scl", "Transform": "transfrm",
@@ -565,7 +581,7 @@ SHORT = {
     "Project Tangent": "prjtan", "Curve Planarize": "crvplnr", "Curve & COS Trim": "crvtrm", "Curve Section": "crvsct", "Fit Curve": "fit crv",
     "Sort Sections": "srtsct", "Reverse Curve": "revcrv", "Symmetric Modeling": "symm", "Symmetry Plane Align": "symaln", "Query Edit": "qryed",
     "Patch Precision": "ptprec", "Lattice Rig": "lattice", "Toggle Lattice Engage State": "engage", "Split Lattice Edge": "split",
-    "Delete Lattice Edge": "delete", "Twist Rig": "twist", "Bend Rig": "bend", "Conform Rig": "cnfrm", "Set Planar": "planar", "Rail Surface": "rail",
+    "Delete Lattice Edge": "delete", "Center Lattice Pivot": "pivot", "Lattice Clear Selection": "clear", "Twist Rig": "twist", "Bend Rig": "bend", "Conform Rig": "cnfrm", "Set Planar": "planar", "Rail Surface": "rail",
     "Multi Blend": "mtblnd", "Surface Fillet": "srfillet", "Symmetric Fillet": "symflt", "Bridge Fillet": "brgflt", "Freeform Blend": "ffblnd",
     "Profile Blend": "prfblnd", "Fillet Flange": "filflan", "Tube Flange": "tbflan", "Tubular Offset": "tuboff", "Panel Gap": "pnlgap",
     "Multi-Surface Draft": "msdrft", "Combine Surfaces": "cmbsrf", "Ball Corner": "ballcrn", "Corner Blend": "crnblnd", "Stitch And Seam": "stnsm",
@@ -582,9 +598,9 @@ SHORT = {
     "Mesh Positioning": "mpos", "Mesh Edge Reconstruct": "medge", "Mesh Patch": "mptch", "Set Construction Plane": "set cp",
     "Toggle Construction Plane": "tg cp", "Grid Preset": "preset", "Move Locator": "mvloc", "Annotate": "annot", "Distance": "dist",
     "Diameter": "diam", "Arc Length": "arc", "Closest Point": "cls pt", "Deviation": "dev", "Curve to Curve": "crvcrv",
-    "Surface to Surface": "srfsrf", "Curve to Surface": "crvsrf", "Mesh to Surface": "mshsrf", "Object to Plane": "objpln",
+    "Surface to Surface": "srfsrf", "Curve to Surface": "crvsrf", "Mesh to Surface": "mshsrf", "Object to Plane": "objpln", "Angular Deviation": "angdev", "Deviation Table": "dvtbl",
     "Curve Curvature": "crvcvtr", "Gap Check": "gapchk", "Surface Continuity": "srfcon", "Curve Continuity": "crvcon", "Highlights": "highlt",
-    "Curvature": "crvatr", "Dynamic Section": "dynsec", "Min/Max Curvature": "mxcrv", "Mass Properties": "mass", "Check Model": "ckmod",
+    "Curvature": "crvatr", "Contour": "contur", "Horizon": "hrzon", "Dynamic Section": "dynsec", "Cross Section Editor": "xsedit", "Min/Max Curvature": "mxcrv", "Mass Properties": "mass", "Check Model": "ckmod",
     "Deviation Map": "dvmap", "Dynamic Measurement": "dynms", "Visual Clip": "visclip", "Extend Free": "extfree", "Revert Lattice Rig": "revert",
     "Commit Lattice Rig": "commit", "Mirror Display": "mirdsp", "Wheel Instances": "wheel", "Make Real Surfaces": "mkreal", "Mirrored Copy": "mircpy",
     "4 Point Surface": "4ptsrf",
@@ -787,6 +803,8 @@ class TabObjectEdit(_Tab):
         draw_entries(self.layout, context, SYMMETRY_DISPLAY)
         from .groups import draw_box as _groups_box
         _groups_box(self.layout, context)
+        from .menutools import draw_box as _menu_box
+        _menu_box(self.layout, context)
 
 
 class TabSurfaces(_Tab):
@@ -850,7 +868,17 @@ class TabEvaluate(_Tab):
             box = col.box()
             box.prop(sc_, "surfcore_curv_type")
             box.prop(sc_, "surfcore_curv_scale")
+            limit = {"PMAX": "min", "PMIN": "max"}.get(sc_.surfcore_curv_type)          # (Alias: each for its own type only)
+            if limit:
+                row = box.row(align=True)
+                row.prop(sc_, f"surfcore_curv_{limit}_on")
+                sub = row.row(align=True)
+                sub.active = getattr(sc_, f"surfcore_curv_{limit}_on")
+                sub.prop(sc_, f"surfcore_curv_{limit}_radius", text="")
             box.prop(sc_, "surfcore_curv_ramp")
+            sub = box.row()
+            sub.active = not (limit and getattr(sc_, f"surfcore_curv_{limit}_on"))
+            sub.prop(sc_, "surfcore_curv_bands")
             box.prop(sc_, "surfcore_eval_transp")
         col.prop(sc_, "surfcore_draft_eval", icon_value=icon("Draft Angle"))
         if sc_.surfcore_draft_eval:
@@ -869,6 +897,7 @@ class TabEvaluate(_Tab):
             row = box.row(align=True)
             for ax in ("X", "Y", "Z", "VIEW"):
                 row.operator("surfcore.draft_vector", text=ax.title() if ax == "VIEW" else ax).axis = ax
+            box.operator("surfcore.draft_vector", text="Update From Selection").axis = "SELECTION"
             box.prop(sc_, "surfcore_eval_transp")
             box.operator("surfcore.draft_curves")
         col.prop(sc_, "surfcore_iso_eval", icon_value=icon("Isophotes"))
@@ -902,6 +931,7 @@ class TabEvaluate(_Tab):
             row = sub.row(align=True)
             for ax in ("X", "Y", "Z"):
                 row.operator("surfcore.isoang_vector", text=ax).axis = ax
+            sub.operator("surfcore.isoang_vector", text="Update From Selection").axis = "SELECTION"
             box.operator("surfcore.isoangle_curves")
         col.prop(sc_, "surfcore_tunnel", icon_value=icon("Light Tunnel"))
         if sc_.surfcore_tunnel:

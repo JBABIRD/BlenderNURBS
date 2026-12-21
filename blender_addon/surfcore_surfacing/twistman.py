@@ -191,6 +191,8 @@ def apply(context, write_options=True):
     context.view_layer.update()              # (a target built from another one follows it now, not after the next line)
     _state["seen"] = _fingerprint()
     if write_options:
+        from . import rigrecord
+        rigrecord.update(_state["targets"], start_angle=_state["handles"][0][1], end_angle=_state["handles"][-1][1], handles=handles_text())
         ops = context.window_manager.operators
         if ops and ops[-1].bl_idname == "SURFCORE_OT_twist_rig":
             p = ops[-1].properties

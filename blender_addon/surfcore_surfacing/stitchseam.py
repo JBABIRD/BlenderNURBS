@@ -1467,11 +1467,63 @@ def _recut_later(group, names):
 _updating = set()
 
 
+def _before_later(group, name):
+    """The trims of a surface from before the first seam built in it after this one: (there is one, loops)."""
+    mine = json.loads(group[STITCH_KEY]).get("built", 0)
+    later = [s for s in (json.loads(g[STITCH_KEY]) for g in bpy.data.objects if STITCH_KEY in g and g != group)
+             if s.get("built", 0) > mine and name in s.get("befores", {}) and name in s.get("cuts", {})]
+    return (True, min(later, key=lambda s: s["built"])["befores"][name]) if later else (False, None)
+
+
+def rebuild(g, spec):
+    """The seam of the group `g` built again in the pieces there are, with the history `spec` (its own, or one with other options
+    or inputs). An error's text (the seam then stays as it was, with its cuts), or None."""
+    from .importing import TRIM_KEY
+    from . import rebuild_display
+    old = json.loads(g[STITCH_KEY])
+    crvs = [bpy.data.objects.get(n) for n in spec["curves"]]
+    so, *others = (bpy.data.objects.get(n) for n in spec["surfaces"])
+    if None in crvs or so is None:
+        return "an input is missing"
+    others = [o for o in others if o is not None]
+    under = [o for o in (bpy.data.objects.get(n) for n in dict.fromkeys([*spec["surfaces"], *old["surfaces"]])) if o is not None]
+    _updating.add(g.name)
+    was = {o.name: o.get(TRIM_KEY) for o in under}
+    try:
+        touched = []
+        if old.get("trim_type") == "AUTOMATIC":
+            touched = list(restore_trims(old))
+        if spec.get("trim_type") == "AUTOMATIC":
+            for o in [so, *others]:                      # a surface it did not cut before: from before the later seams
+                later, loops = _before_later(g, o.name) if o.name not in touched else (False, None)
+                if later:
+                    restore_trims({"befores": {o.name: loops}})
+                    touched.append(o.name)
+        realize(bpy.context, spec, crvs, so, g, others, _outputs(g))
+        _recut_later(g, touched)
+        for n in touched:
+            if n not in spec["surfaces"] or spec.get("trim_type") != "AUTOMATIC":
+                rebuild_display(bpy.data.objects[n])
+        from . import follow, names_in_use
+        used = names_in_use()
+        follow([], [o.name for o in g.children if o.name in used and "sc_surface" in o], used)      # (an offset of a seam ...)
+    except (ValueError, ZeroDivisionError, FloatingPointError, np.linalg.LinAlgError) as e:
+        for o in under:
+            if o.get(TRIM_KEY) != was[o.name]:
+                if was[o.name] is None:
+                    del o[TRIM_KEY]
+                else:
+                    o[TRIM_KEY] = was[o.name]
+                rebuild_display(o)
+        return str(e)
+    finally:
+        _updating.discard(g.name)
+    return None
+
+
 def update_history(name):
     """History: rebuild every Stitch And Seam whose curve or surface is `name` (called with the other history
     updates when an input changes)."""
-    from .importing import TRIM_KEY
-    from . import rebuild_display
     for g in [o for o in bpy.data.objects if STITCH_KEY in o]:
         try:
             spec = json.loads(g[STITCH_KEY])
@@ -1481,30 +1533,60 @@ def update_history(name):
             continue
         if name not in spec["curves"] and name not in spec["surfaces"]:
             continue
-        crvs = [bpy.data.objects.get(n) for n in spec["curves"]]
-        so, *others = (bpy.data.objects.get(n) for n in spec["surfaces"])
-        if None in crvs or so is None:
+        if any(bpy.data.objects.get(n) is None for n in [*spec["curves"], spec["surfaces"][0]]):
             continue
-        others = [o for o in others if o is not None]
-        _updating.add(g.name)
-        was = {o.name: o.get(TRIM_KEY) for o in [so, *others]}
-        try:
-            touched = []
-            if spec.get("trim_type") == "AUTOMATIC":
-                touched = list(restore_trims(spec))
-            realize(bpy.context, spec, crvs, so, g, others, _outputs(g))
-            _recut_later(g, touched)
-        except (ValueError, ZeroDivisionError, FloatingPointError, np.linalg.LinAlgError) as e:
-            g["sc_report"] = f"History: {e}"              # (the seam stays as it was, with its cuts)
-            for o in [so, *others]:
-                if o.get(TRIM_KEY) != was[o.name]:
-                    if was[o.name] is None:
-                        del o[TRIM_KEY]
-                    else:
-                        o[TRIM_KEY] = was[o.name]
-                    rebuild_display(o)
-        finally:
-            _updating.discard(g.name)
+        error = rebuild(g, spec)
+        if error:
+            g["sc_report"] = f"History: {error}"
+
+
+reopened = None         # Query Edit has opened the tool: {"groups", "first"}; it gives back "error" and the groups "done"
+_OF_A_BUILD = ("built", "before", "befores", "cuts", "shells", "cos_made", "tol")
+
+
+def _reopen(plan):
+    """The seams there are built with the tool's plan [(history, curves)] (the first time only compared)."""
+    groups = [bpy.data.objects[n] for n in reopened["groups"]]
+    specs = {g.name: json.loads(g[STITCH_KEY]) for g in groups}
+    left, pairs = list(plan), []
+    for g in groups:
+        sp = next((p for p in left if p["curves"] == specs[g.name]["curves"]), None) or (left[0] if left else None)
+        if sp is None:
+            reopened["error"] = f"{len(plan)} of {len(groups)} seams"
+            return
+        left.remove(sp)
+        pairs.append((g, sp))
+    if reopened["first"]:
+        from .history import _same
+        off = sorted({k for g, sp in pairs for k, v in specs[g.name].items() if k not in _OF_A_BUILD and not _same(v, sp.get(k))})
+        reopened["error"] = f"differs in {', '.join(off)}" if off else ""
+        return
+    for g, sp in pairs:
+        old = specs[g.name]
+        for k in ("built", *(("befores",) if sp["trim_type"] == old["trim_type"] == "AUTOMATIC" else ()),
+                  *(("cos_made",) if sp["trim_type"] == "COS" else ())):
+            if k in old:
+                sp[k] = old[k]
+        if "befores" in sp:
+            sp["befores"] = {n: v for n, v in old["befores"].items() if n in sp["surfaces"]}
+        error = rebuild(g, sp)
+        if error:
+            reopened["error"] = error
+            return
+        reopened["done"].append(g.name)
+
+
+def pick_pieces(context, groups):
+    """The seams and stitches of these groups picked, as after the tool's first run."""
+    from . import remember_selection
+    for o in context.selected_objects:
+        o.select_set(False)
+    pieces = [o for g in groups for o in g.children if STITCH_KEY not in o and o.name in context.view_layer.objects]
+    for o in pieces:
+        o.select_set(True)
+    if pieces:
+        context.view_layer.objects.active = pieces[0]
+    remember_selection(context.view_layer)
 
 
 # --------------------------------------------------------------------------- operator
@@ -1748,7 +1830,7 @@ class SURFCORE_OT_stitch_seam(bpy.types.Operator):
                     if c not in out:
                         out.append(c)
             crvs = out
-        made, groups, notes = [], [], []
+        made, groups, notes, plan = [], [], [], []
         for chain in chains(context, crvs):
             names = " + ".join(c.name for c in chain)
             own = [bpy.data.objects.get(json.loads(c[COS_KEY]).get("surface", "")) if COS_KEY in c else None for c in chain]
@@ -1761,6 +1843,9 @@ class SURFCORE_OT_stitch_seam(bpy.types.Operator):
                 if o is not None and o != so and o not in others:
                     others.append(o)
             spec = dict(self.spec(context), curves=[c.name for c in chain], surfaces=[so.name] + [o.name for o in others])
+            if reopened is not None:
+                plan.append(spec)
+                continue
             try:
                 g, obs, nt = realize(context, spec, chain, so, others=others)
             except (ValueError, ZeroDivisionError, FloatingPointError, np.linalg.LinAlgError) as e:
@@ -1769,6 +1854,9 @@ class SURFCORE_OT_stitch_seam(bpy.types.Operator):
             groups.append(g)
             made += obs
             notes += nt
+        if reopened is not None and plan:
+            _reopen(plan)
+            return {'CANCELLED'} if reopened["error"] else {'FINISHED'}
         if not groups:
             if notes:
                 self.report({'WARNING'}, "Stitch And Seam: " + "; ".join(notes))

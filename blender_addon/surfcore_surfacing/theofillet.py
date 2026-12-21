@@ -95,10 +95,12 @@ def _tangent_toward(n, T, toward):
     return t if float(t @ toward) >= 0.0 else -t
 
 
-def fillet_theoretical(sc, A, B, spec, sa, sb):
+def fillet_theoretical(sc, A, B, spec, sa, sb, ends=None):
     """Build Theoretical between surfaces A and B (world SurfT), ball sides sa / sb (the normals times them point
     into the corner the fillet fills). spec: "theoretical" ("TANGENT" / "CHORD"), "radius" (the length), "section",
-    "form". Returns (fillet SurfT with U across and V along, contact uv on A, contact uv on B)."""
+    "form". ends: Flow Control and the trims (filletflow.core_args): the fillet runs on over the longer surfaces and is cut
+    there; without them it ends where one surface does. Returns (fillet SurfT with U across and V along, contact uv on A,
+    contact uv on B)."""
     from .fflange import _fit_tracks, halving_spans, _tol
     from .surfedit import closed_directions
     mode = spec.get("theoretical", "CHORD")
@@ -112,7 +114,8 @@ def fillet_theoretical(sc, A, B, spec, sa, sb):
     size = float(np.linalg.norm(np.ptp(np.array(A[6]), axis=0)) + np.linalg.norm(np.ptp(np.array(B[6]), axis=0)))
     tol = 1e-9 * (1.0 + size)
     reach = 4.0 * length
-    Ae, Be = _extended(sc, A, reach), _extended(sc, B, reach)
+    # (flat surfaces are carried on as far as the longer one goes: Alias' Extend; curved ones by four lengths)
+    Ae, Be = (_extended(sc, S, max(reach, size) if ends and (S[0], S[1]) == (1, 1) else reach) for S in (A, B))
     chains = sc.intersect_surfaces(Ae, Be, 60)
     if not chains:
         raise ValueError("the surfaces do not meet: there is no theoretical edge")
@@ -194,7 +197,8 @@ def fillet_theoretical(sc, A, B, spec, sa, sb):
         da = sc.surface_closest(A, tuple(map(float, ca)))
         db = sc.surface_closest(B, tuple(map(float, cb)))
         inside = da[2] < 1e-6 * (1.0 + size) and db[2] < 1e-6 * (1.0 + size)
-        return cvs, (da[0], da[1]), (db[0], db[1]), inside
+        return cvs, (da[0], da[1]), (db[0], db[1]), inside, all(
+            S[2][S[0]] <= q[0] <= S[2][-S[0] - 1] and S[3][S[1]] <= q[1] <= S[3][-S[1] - 1] for S, q in ((Ae, uva), (Be, uvb)))
 
     probe = np.linspace(0.0, Ltot, 41)
     flags = [station(float(s))[3] for s in probe]
@@ -216,6 +220,13 @@ def fillet_theoretical(sc, A, B, spec, sa, sb):
     k0, k1 = ins[0], ins[-1]
     s0 = crossing(float(probe[k0]), float(probe[k0 - 1])) if k0 > 0 else 0.0
     s1 = crossing(float(probe[k1]), float(probe[k1 + 1])) if k1 < len(probe) - 1 else Ltot
+    if ends and not ring:                       # as far as the longer surfaces go
+        good = [station(float(s))[4] for s in probe]
+        while k0 > 0 and good[k0 - 1]:
+            k0 -= 1
+        while k1 < len(probe) - 1 and good[k1 + 1]:
+            k1 += 1
+        s0, s1 = min(s0, float(probe[k0])), max(s1, float(probe[k1]))
     span = max(s1 - s0, 1e-300)
     table = {}
 
@@ -252,4 +263,6 @@ def fillet_theoretical(sc, A, B, spec, sa, sb):
     ksec = [0.0] * nsec + [1.0] * nsec
     G = C.transpose(1, 0, 2)                    # U across (the section), V along
     f = (dsec, du, ksec, list(knots), nsec, C.shape[0], [tuple(map(float, q)) for q in G.reshape(-1, 3)], None)
+    if ends and not ring:
+        return sc.surface_fillet_ends(f, A, B, tol=5.0 * _tol(), **ends)
     return f, ua, ub

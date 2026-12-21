@@ -14,6 +14,7 @@
 
 pub mod adjacency;
 pub mod align;
+pub mod align_alias;
 pub mod analytic;
 pub mod align_face;
 pub mod arc;
@@ -27,6 +28,8 @@ pub mod curve_passes;
 pub mod diagnose;
 pub mod degree;
 pub mod fit;
+pub mod fillet_flow;
+pub mod fillet_sections;
 pub mod fillet_sets;
 pub mod iges;
 pub mod iges_params;

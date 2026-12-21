@@ -15,7 +15,7 @@ tolerance).
 import numpy as np
 
 import bpy
-from bpy.props import EnumProperty, FloatProperty
+from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty
 
 
 def _edge_dirs(sc, S, e, ts):
@@ -85,14 +85,38 @@ def _g2_cv(sc, S, cv, knots, deg, n_s):
     return cv
 
 
-def profile_blend(sc, SA, ea, SB, eb, prof, cont_a="G1", cont_b="G1", tol=1e-5, stations=31):
+def _g3_cv(sc, S, cv, knots, deg, n_s):
+    """G3 on the start of a section that is G2 there (`_g2_cv`): the fourth CV moved along the surface normal n_s so the section stays on the
+    surface to the third order. The surface curve with the section's own first two derivatives in the tangent plane is followed
+    (parameter steps w1, w2); its third derivative's normal part is the section's."""
+    P0 = tuple(map(float, cv[0]))
+    u, v, _d = sc.surface_closest(S, P0)
+    D = [[np.array(x) for x in row] for row in sc.surface_derivs(S, u, v, 3)]
+    J = np.stack([D[1][0], D[0][1]], axis=1)
+    k = list(knots)
+    c1, c2, c3 = (np.array(x) for x in sc.curve_eval((deg, k, [tuple(map(float, q)) for q in cv], None), k[deg], 3)[1:4])
+    two = lambda a, b: a[0] * b[0] * D[2][0] + (a[0] * b[1] + a[1] * b[0]) * D[1][1] + a[1] * b[1] * D[0][2]      # noqa: E731
+    w1 = np.linalg.lstsq(J, c1, rcond=None)[0]
+    w2 = np.linalg.lstsq(J, c2 - two(w1, w1), rcond=None)[0]
+    three = w1[0] ** 3 * D[3][0] + 3 * w1[0] ** 2 * w1[1] * D[2][1] + 3 * w1[0] * w1[1] ** 2 * D[1][2] + w1[1] ** 3 * D[0][3]
+    want = float(n_s @ (three + 3 * two(w1, w2)))
+    unit = [(1.0 if j == 3 else 0.0, 0.0, 0.0) for j in range(len(cv))]
+    per = float(sc.curve_eval((deg, k, unit, None), k[deg], 3)[3][0])       # c''' per unit of the fourth CV
+    cv = cv.copy()
+    cv[3] = cv[3] + n_s * ((want - float(n_s @ c3)) / per)
+    return cv
+
+
+def profile_blend(sc, SA, ea, SB, eb, prof, cont_a="G1", cont_b="G1", tol=1e-5, stations=31, explicit=None):
     """prof: one profile curve or a list of them (same degree and number of CVs; the shape is
     interpolated between them along the edges). Returns (surface, along spans, largest CV fit
     deviation)."""
     profs = prof if isinstance(prof, list) else [prof]
     # Alias 2027 help: the degree across is raised so the surface has enough CVs: G2 on one side 4, on both 5
-    g2 = (cont_a == "G2") + (cont_b == "G2")
-    need = {0: 1, 1: 4, 2: 5}[g2]
+    # (G3 on one side 6, on both 7)
+    g2 = (cont_a in ("G2", "G3")) + (cont_b in ("G2", "G3"))
+    g3 = (cont_a == "G3") + (cont_b == "G3")
+    need = {1: 6, 2: 7}[g3] if g3 else {0: 1, 1: 4, 2: 5}[g2]
     profs = [sc.curve_change_degree(q, need)[0] if q[0] < need else q for q in profs]
     ts = np.linspace(0.0, 1.0, stations)
     PA, TA, NA, OA = _edge_dirs(sc, SA, ea, ts)
@@ -151,22 +175,28 @@ def profile_blend(sc, SA, ea, SB, eb, prof, cont_a="G1", cont_b="G1", tol=1e-5, 
     for i in range(stations):
         L, f1, f2, f3 = _frame(PA[i], PB[i], TA[i], TB[i])
         cv = np.array([PA[i] + L * (x * f1 + y * f2 + z * f3) for x, y, z in loc_at(float(ts[i]))])
-        if cont_a in ("G1", "G2") and len(cv) > 2:      # second CV turned into A's tangent plane
+        if cont_a != "G0" and len(cv) > 2:      # second CV turned into A's tangent plane
             cv[1] = _into_plane(cv[0], cv[1], NA[i])
-        if cont_b in ("G1", "G2") and len(cv) > 2:
+        if cont_b != "G0" and len(cv) > 2:
             cv[-2] = _into_plane(cv[-1], cv[-2], NB[i])
-        if cont_a == "G2" and len(cv) > 4:
+        if cont_a in ("G2", "G3") and len(cv) > 4:
             cv = _g2_cv(sc, SA, cv, knots, deg, NA[i])
-        if cont_b == "G2" and len(cv) > 4:
+            if cont_a == "G3":
+                cv = _g3_cv(sc, SA, cv, knots, deg, NA[i])
+        if cont_b in ("G2", "G3") and len(cv) > 4:
             rk = [knots[0] + knots[-1] - x for x in reversed(knots)]
-            cv = _g2_cv(sc, SB, cv[::-1], rk, deg, NB[i])[::-1]
+            cv = _g2_cv(sc, SB, cv[::-1], rk, deg, NB[i])
+            if cont_b == "G3":
+                cv = _g3_cv(sc, SB, cv, rk, deg, NB[i])
+            cv = cv[::-1]
         grid.append(cv)
     grid = np.array(grid)                       # stations x CVs
     ncv = grid.shape[1]
     pts = [tuple(map(float, p)) for row in grid for p in row]
     best = None
-    for su in range(1, max(1, (stations - 5) // 2) + 1):
-        F = sc.surface_fit_grid(pts, stations, ncv, 5, 1, su, ncv - 1)
+    du, most = (explicit["deg_u"], explicit["max_spans"]) if explicit else (5, 100)
+    for su in range(1, min(most, max(1, (stations - 5) // 2)) + 1):
+        F = sc.surface_fit_grid(pts, stations, ncv, du, 1, su, ncv - 1)
         C = np.array(F[6]).reshape(F[4], F[5], 3)
         # the fitted CV columns evaluated at the stations, against the exact section CVs
         cols = []
@@ -184,7 +214,8 @@ def profile_blend(sc, SA, ea, SB, eb, prof, cont_a="G1", cont_b="G1", tol=1e-5, 
 
 LEVELS = [("G0", "G0", "Position only: the profile as it is"), ("G1", "G1", "Tangent (Alias default)"),
           ("G2", "G2", "Curvature: the degree across is raised to 4 (5 with G2 on both sides), the third CV takes "
-                       "the surface's normal curvature (Alias 2027 help; not compared in Alias)")]
+                       "the surface's normal curvature (Alias 2027 help; not compared in Alias)"),
+          ("G3", "G3", "Rate of change of curvature: the degree across is raised to 6 (7 with G3 on both sides)")]
 
 
 class SURFCORE_OT_profile_blend(bpy.types.Operator):
@@ -195,6 +226,9 @@ class SURFCORE_OT_profile_blend(bpy.types.Operator):
     bl_options = {'REGISTER', 'UNDO'}
     continuity_a: EnumProperty(name="Continuity first", items=LEVELS, default="G1")
     continuity_b: EnumProperty(name="Continuity second", items=LEVELS, default="G1")
+    explicit_control: BoolProperty(name="Explicit Control", default=False, description="Set the degree along the blend (Alias: off)")
+    u_degree: IntProperty(name="U Degree", default=5, min=2, max=9, description="Degree along the blend (Alias: 5)")
+    max_spans: IntProperty(name="Max. Spans", default=100, min=1, max=100, description="Most spans along the blend (Alias: 100)")
     tol: FloatProperty(name="Tolerance", default=1e-5, min=1e-9, unit='LENGTH',
                        description="Fit along the edges (Alias: 0.01 mm)")
 
@@ -202,21 +236,36 @@ class SURFCORE_OT_profile_blend(bpy.types.Operator):
     def poll(cls, context):
         return context.mode == 'OBJECT'
 
+    def draw(self, context):
+        for p in ("continuity_a", "continuity_b", "explicit_control") + (("u_degree", "max_spans") if self.explicit_control else ()) + ("tol",):
+            self.layout.prop(self, p)
+
     def execute(self, context):
-        from . import auto_edges, is_surface, remember_selection
+        from . import is_surface, remember_selection
         from .curves import is_sc_curve
         from .surftools import _pick_order, make_or_update
         sel = [o for o in context.selected_objects if not o.get("sc_display")]
         order = {n: i for i, n in enumerate(_pick_order)}
         surfs = sorted([o for o in sel if is_surface(o)], key=lambda o: order.get(o.name, -1))
         curves = [o for o in sel if is_sc_curve(o)]
-        if len(surfs) != 2 or not curves:
-            self.report({'INFO'}, "Profile Blend: pick two surfaces and one or more profile curves")
+        from . import edges, trimedge
+        ends = trimedge.last_two(context, surfs)
+        by_edge = any(e for _n, e in ends)      # picked edges (Pick > Edge), also trim edges
+        if len(ends) != 2 or not by_edge and len(surfs) != 2 or not curves:
+            self.report({'INFO'}, "Profile Blend: pick two surfaces (or two edges) and one or more profile curves")
             return {'CANCELLED'}
-        a, b = surfs
-        eb, ea = auto_edges(b, a)
+        (a, ea), (b, eb) = ((bpy.data.objects[n], e or "AUTO") for n, e in ends)
+        if by_edge:
+            edges.set_picked(context.scene, [])
+        try:
+            ea, eb = trimedge.facing(a, b, ea, eb)
+        except ValueError as e:
+            self.report({'WARNING'}, f"Profile Blend: {e}")
+            return {'CANCELLED'}
         spec = {"tool": "PROFILEBLEND", "curves": [c.name for c in curves], "surfaces": [a.name, b.name],
                 "edge_a": ea, "edge_b": eb, "ca": self.continuity_a, "cb": self.continuity_b, "tol": self.tol}
+        if self.explicit_control:
+            spec["explicit"] = {"deg_u": self.u_degree, "max_spans": self.max_spans}
         try:
             ob = make_or_update(None, spec, f"profileblend {a.name}-{b.name}", list(a.users_collection))
         except (ValueError, ZeroDivisionError) as e:
@@ -227,18 +276,20 @@ class SURFCORE_OT_profile_blend(bpy.types.Operator):
         ob.select_set(True)
         context.view_layer.objects.active = ob
         remember_selection(context.view_layer)
-        self.report({'INFO'}, f"Profile Blend {a.name} {ea} -> {b.name} {eb}: {ob.get('sc_report', '')}")
+        self.report({'INFO'}, f"Profile Blend {a.name} {trimedge.label(ea)} -> {b.name} {trimedge.label(eb)}: {ob.get('sc_report', '')}")
         return {'FINISHED'}
 
 
-def continuity_note(sc, SA, ea, SB, eb, S):
-    """'G1 (0 deg), G1 (0 deg)': the blend's continuity to both surfaces."""
+def continuity_note(sc, a, b, S):
+    """'G1 (0 deg), G1 (0 deg)': the blend's continuity to both sides (surface name, edge)."""
+    from .surftools import surface_world
+    from .trimedge import is_trim, level
     out = []
     scn = bpy.context.scene                     # the scene's tolerances (the core's default gap is a number of units)
     tol = (scn.surfcore_tol_position, scn.surfcore_tol_angle, scn.surfcore_tol_curv / 100.0)
-    for M, e, side in ((SA, ea, "V0"), (SB, eb, "V1")):
+    for (name, e), side in ((a, "V0"), (b, "V1")):
         try:
-            lv = sc.surface_continuity(M, e, S, side, 50, *tol)
+            lv = level(name, e, S, side) if is_trim(e) else sc.surface_continuity(surface_world(name), e, S, side, 50, *tol)
             out.append(f"{lv[0]} ({lv[2]:.3g} deg)")
         except ValueError:
             pass

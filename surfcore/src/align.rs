@@ -51,7 +51,7 @@ pub struct AlignResult<T> {
 }
 
 /// k-th derivative at the clamped start, from the first k+1 control points.
-fn start_derivative(points: &[Vec3], knots: &[f64], p: usize, k: usize) -> Result<Vec3, Error> {
+pub(crate) fn start_derivative(points: &[Vec3], knots: &[f64], p: usize, k: usize) -> Result<Vec3, Error> {
     let mut q: Vec<Vec3> = points[..=k].to_vec();
     for m in 1..=k {
         let mut next = Vec::with_capacity(q.len() - 1);
@@ -69,7 +69,7 @@ fn start_derivative(points: &[Vec3], knots: &[f64], p: usize, k: usize) -> Resul
 
 /// Solve control points 0..=k of a clamped-start control polygon so that its
 /// derivatives at the start equal `targets[0..=k]` (targets[0] is the point).
-fn solve_start_rows(points: &mut [Vec3], knots: &[f64], p: usize, targets: &[Vec3]) -> Result<(), Error> {
+pub(crate) fn solve_start_rows(points: &mut [Vec3], knots: &[f64], p: usize, targets: &[Vec3]) -> Result<(), Error> {
     points[0] = targets[0];
     for k in 1..targets.len() {
         let saved = points[k];
@@ -180,7 +180,7 @@ fn slave_frame_betas(m: &[Vec3], s: &[Vec3], k: usize, opts: &AlignOptions) -> R
     Ok(b)
 }
 
-fn check_slave(degree: usize, count: usize, knots: &[f64], rational: bool, k: usize) -> Result<bool, Error> {
+pub(crate) fn check_slave(degree: usize, count: usize, knots: &[f64], rational: bool, k: usize) -> Result<bool, Error> {
     if rational {
         return Err(Error::Invalid("the slave must be non-rational (all weights 1)".into()));
     }

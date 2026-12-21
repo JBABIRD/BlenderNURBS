@@ -53,8 +53,9 @@ def replace_surface(ob, s_world):
 
 
 def trim_followers(name):
-    """After the user trims or untrims a surface: its offsets (Create Trim) take the new trim. Only
-    offsets: other history (fillets re-trimming their inputs) must not run on a trim edit."""
+    """After the user trims or untrims a surface: its offsets (Create Trim) take the new trim, and what was built
+    on its trim edges follows them. Only these: other history (fillets re-trimming their inputs) must not run on a
+    trim edit."""
     from .surftools import BUILD_KEY, builds_using, make_or_update
     from . import REPORT_KEY
     for o in builds_using(name):
@@ -64,6 +65,8 @@ def trim_followers(name):
                 make_or_update(o, spec, o.name, o.users_collection)
             except ValueError as e:
                 o[REPORT_KEY] = f"History: {e}"
+    from .trimedge import follow_trims
+    follow_trims([name])
 
 
 def new_surface(context, name, s_world, like=None, loops=None):
@@ -623,6 +626,35 @@ def project_match_original(sc, src, S, d):
     return out
 
 
+def project_pieces(src, S, d, create="COS", method="MATCH", degree=3, spans=1, samples=120):
+    """What Project makes of one curve (world tuple) on one surface: [("COS", points, uv) or ("CURVE", curve)], in the
+    tool's order (also its history, curvehist.py)."""
+    from .curveedit import project_curve_fit
+    out = []
+    if create == "CURVES" and method == "MATCH":        # Alias 2027.1
+        crvs = project_match_original(_sc(), src, S, d)
+        out += [("CURVE", crv) for crv in crvs]
+        if crvs or src[3] is None:
+            return out
+    fit = create == "CURVES" and method == "FIT"
+    # a piece for each stretch over the surface; a curve on surface is also cut at the seam of a pipe
+    for uv, pts in _sc().project_curve_pieces(src, S, d, max(samples, 1000) if fit else samples):
+        if len(pts) < 4:
+            continue
+        if fit:     # the fitter of Fit Curve, as Alias 2027.1 (alias_check/PROJECT_2027.md)
+            crv, _far = project_curve_fit([tuple(map(float, q)) for q in pts], degree, spans, uv=uv)
+            out.append(("CURVE", crv))
+            continue
+        if create == "COS":
+            out += [("COS", p, q) for p, q in seam_pieces(S, pts, uv) if len(p) >= 4]
+            continue
+        deg = src[0]        # Match Original, a rational source: fitted with its degree and spans
+        n = max(1, len(set(src[1][deg:len(src[1]) - deg])) - 1)
+        n = max(1, min(n, (len(pts) - deg - 1) // 2))
+        out.append(("CURVE", _sc().curve_fit([tuple(map(float, q)) for q in pts], deg, n)))
+    return out
+
+
 class SURFCORE_OT_project(bpy.types.Operator):
     """Project: curves onto surfaces, creating curves on surface (pick curves and surfaces)"""
     bl_idname = "surfcore.project"
@@ -638,6 +670,8 @@ class SURFCORE_OT_project(bpy.types.Operator):
     degree: IntProperty(name="Degree", default=3, min=1, max=9, description="Curve Fit (Alias' default 3)")
     spans: IntProperty(name="Spans", default=1, min=1, max=128, description="Curve Fit (Alias' default 1)")
     samples: IntProperty(name="Samples", default=120, min=8, max=2000)
+    history: BoolProperty(name="Create History", default=True,
+                          description="The projections follow when the curve or the surface changes (Alias: on)")
     sc_view: bpy.props.FloatVectorProperty(size=3, default=(0.0, 0.0, 0.0), options={'HIDDEN', 'SKIP_SAVE'})
 
     def draw(self, context):
@@ -650,9 +684,11 @@ class SURFCORE_OT_project(bpy.types.Operator):
                 lay.prop(self, "degree")
                 lay.prop(self, "spans")
         lay.prop(self, "samples")
+        lay.prop(self, "history")
 
     def execute(self, context):
-        from .curveedit import new_curve, picked_curves, project_curve_fit, world
+        from .curveedit import new_curve, picked_curves, world
+        from .curvehist import write_spec
         cs, ss = picked_curves(context), picked_surfaces(context)
         if not cs or not ss:
             self.report({'INFO'}, "Pick curves and the surfaces to project onto")
@@ -666,32 +702,14 @@ class SURFCORE_OT_project(bpy.types.Operator):
         made = []
         for c in cs:
             for s in ss:
-                src = world(c)
-                if self.create == "CURVES" and self.curve_method == "MATCH":    # Alias 2027.1
-                    crvs = project_match_original(_sc(), src, sworld(s), d)
-                    made += [new_curve(context, f"{c.name} proj", crv) for crv in crvs]
-                    if crvs or src[3] is None:
-                        continue
-                fit = self.create == "CURVES" and self.curve_method == "FIT"
-                S = sworld(s)
-                # a piece for each stretch over the surface; a curve on surface is also cut at the seam of a pipe
-                for uv, pts in _sc().project_curve_pieces(src, S, d, max(self.samples, 1000) if fit else self.samples):
-                    if len(pts) < 4:
-                        continue
-                    if fit:     # the fitter of Fit Curve, as Alias 2027.1 (alias_check/PROJECT_2027.md)
-                        crv, _far = project_curve_fit([tuple(map(float, q)) for q in pts], self.degree, self.spans,
-                                                      uv=uv)
-                        made.append(new_curve(context, f"{c.name} proj", crv))
-                        continue
-                    if self.create == "COS":
-                        made += [_make_cos(context, f"{c.name} on {s.name}", p, q, s)
-                                 for p, q in seam_pieces(S, pts, uv) if len(p) >= 4]
-                        continue
-                    deg = src[0]        # Match Original, a rational source: fitted with its degree and spans
-                    spans = max(1, len(set(src[1][deg:len(src[1]) - deg])) - 1)
-                    spans = max(1, min(spans, (len(pts) - deg - 1) // 2))
-                    crv = _sc().curve_fit([tuple(map(float, q)) for q in pts], deg, spans)
-                    made.append(new_curve(context, f"{c.name} proj", crv))
+                got = project_pieces(world(c), sworld(s), d, self.create, self.curve_method, self.degree, self.spans, self.samples)
+                obs = [_make_cos(context, f"{c.name} on {s.name}", g[1], g[2], s) if g[0] == "COS" else
+                       new_curve(context, f"{c.name} proj", g[1]) for g in got]
+                if self.history:            # Alias: Create History (on): the pieces follow the curve and the surface
+                    write_spec(obs, {"tool": "PROJECT", "curves": [c.name], "surfaces": [s.name], "part": s.name,
+                                     "dir": list(d) if d else None, "create": self.create, "curve_method": self.curve_method,
+                                     "degree": self.degree, "spans": self.spans, "samples": self.samples})
+                made += obs
         _select(context, made)
         self.report({'INFO'}, f"Project: {len(made)} " + ("curve(s) on surface" if self.create == "COS" else "curve(s)"))
         return {'FINISHED'} if made else {'CANCELLED'}
@@ -1161,8 +1179,11 @@ class SURFCORE_OT_intersect(bpy.types.Operator):
         ("BOTH", "On Both Surfaces", "A curve on surface on each of the two"),
         ("FIRST", "On First Surface", "Only on the first picked surface (Alias: the surfaces picked first)")],
         default="BOTH")
+    history: BoolProperty(name="Create History", default=True,
+                          description="The curves follow when the surfaces change (Alias: on)")
 
     def execute(self, context):
+        from .curvehist import write_spec
         from .importing import TRIM_KEY
         ss = picked_surfaces(context)
         planes = [o for o in context.selected_objects if o.get("sc_construction") == "PLANE"]
@@ -1171,18 +1192,32 @@ class SURFCORE_OT_intersect(bpy.types.Operator):
             return {'CANCELLED'}
         made = []
         tol = max(float(getattr(context.scene, "surfcore_tol_position", 1e-5)), 1e-9)
+        was = {}                                        # opened again: the trims from when the curves were made
+        if getattr(self, "sc_reopen", ""):
+            from .history import family
+            for o in family(bpy.data.objects[json.loads(self.sc_reopen)["ob"]]):
+                sp = json.loads(o.get("sc_build", "{}"))
+                if sp.get("tool") == "INTERSECT":
+                    was.update(sp["loops"])
+
+        def loops(o):
+            return was[o.name] if o.name in was else current_loops(o) if TRIM_KEY in o else None
         for i in range(1 if self.on == "FIRST" else len(ss)):
             for j in range(i + 1, len(ss)):
                 Sa, Sb = sworld(ss[i]), sworld(ss[j])
-                faces = [(m, current_loops(o), domain(S)) for m, o, S in ((1, ss[i], Sa), (2, ss[j], Sb)) if TRIM_KEY in o]
+                faces = [(m, loops(o), domain(S)) for m, o, S in ((1, ss[i], Sa), (2, ss[j], Sb)) if loops(o)]
                 on_a, on_b = intersection_curves(Sa, Sb, self.steps, tol, faces)
-                for pts, part in on_a:
-                    made.append(_make_cos(context, f"{ss[i].name} x {ss[j].name}", pts, [p[1] for p in part], ss[i],
-                                          line=True))
-                for pts, part in on_b if self.on == "BOTH" else []:
-                    made.append(_make_cos(context, f"{ss[j].name} x {ss[i].name}", pts, [p[2] for p in part], ss[j],
-                                          line=True))
-        for o in ss if planes else []:                  # Alias: "Only creating curves on first surface!"
+                obs = ([_make_cos(context, f"{ss[i].name} x {ss[j].name}", pts, [p[1] for p in part], ss[i], line=True)
+                        for pts, part in on_a],
+                       [_make_cos(context, f"{ss[j].name} x {ss[i].name}", pts, [p[2] for p in part], ss[j], line=True)
+                        for pts, part in (on_b if self.on == "BOTH" else [])])
+                if self.history:            # Alias: Create History (on); the trims are the ones of now
+                    for m, got in ((1, obs[0]), (2, obs[1])):
+                        write_spec(got, {"tool": "INTERSECT", "curves": [], "surfaces": [ss[i].name, ss[j].name],
+                                         "part": [ss[i].name, ss[j].name, m], "steps": self.steps,
+                                         "loops": {o.name: loops(o) for o in (ss[i], ss[j])}})
+                made += obs[0] + obs[1]
+        for o in ss if planes else []:                  # Alias: "Only creating curves on first surface!" (no history in Surfcore)
             for pl in planes:
                 Sa = sworld(o)
                 Sb = plane_surface(pl, Sa)
@@ -2126,6 +2161,17 @@ def surface_extend_linear(S, edge, length):
             None if QW is None else [float(x) for x in QW.reshape(-1)])
 
 
+def end_span_across(S, edge, n=400):
+    """The length of the surface's span at an edge, across it: the mean over the edge's two corners, where Alias' Extend takes
+    its step too. Percentage is measured on it as on a curve's end span (surfaces: not compared with Alias)."""
+    c = 0 if edge[0] == "U" else 1
+    (a, b), w = domain(S)[c], domain(S)[1 - c]
+    ks = sorted({float(x) for x in S[2 + c] if a <= x <= b})
+    t = np.linspace(*(ks[-2:] if edge[1] == "1" else ks[:2]), n)
+    rows = [[(float(x), v) if c == 0 else (v, float(x)) for x in t] for v in w]
+    return float(np.mean([np.linalg.norm(np.diff(np.array(_sc().surface_eval(S, r)[0]), axis=0), axis=1).sum() for r in rows]))
+
+
 class SURFCORE_OT_surface_extend(_SEdit, bpy.types.Operator):
     """Extend: continue the surface across an edge, as Alias' Object Edit > Extend (Extrapolate: the rows carried on
     as the same polynomials; Linear: a straight span along the edge's tangents)"""
@@ -2135,19 +2181,29 @@ class SURFCORE_OT_surface_extend(_SEdit, bpy.types.Operator):
     extend_type: EnumProperty(name="Extend Type", items=[
         ("EXTRAPOLATE", "Extrapolate", "Carry the surface on (Alias' default)"),
         ("LINEAR", "Linear", "A new straight span along the tangents at the edge")], default="EXTRAPOLATE")
+    measurement: EnumProperty(name="Measurement", items=[("DISTANCE", "Distance", ""), ("PERCENTAGE", "Percentage", "")],
+                              default="DISTANCE")
     length: FloatProperty(name="Length", default=0.05, min=0.0, unit='LENGTH')
+    percentage: FloatProperty(name="Percentage", default=10.0, min=0.0, max=1000.0, subtype='PERCENTAGE',
+                              description="Of the length of the surface's span at the edge, across it")
     merge: BoolProperty(name="Merge", default=True,
                         description="The extension is part of the surface (Alias' default); off: a surface of its own "
                                     "and the original unchanged")
+
+    def draw(self, context):
+        L = self.layout
+        for p in ("edge", "extend_type", "measurement", "length" if self.measurement == "DISTANCE" else "percentage", "merge"):
+            L.prop(self, p)
 
     def execute(self, context):
         made = []
 
         def fn(o):
             S = sworld(o)
+            length = self.length if self.measurement == "DISTANCE" else 0.01 * self.percentage * end_span_across(S, self.edge)
             try:
-                R = (surface_extend_linear(S, self.edge, self.length) if self.extend_type == "LINEAR"
-                     else _sc().surface_extend(S, self.edge, self.length))
+                R = (surface_extend_linear(S, self.edge, length) if self.extend_type == "LINEAR"
+                     else _sc().surface_extend(S, self.edge, length))
                 if not self.merge:
                     R = extension_piece(S, R, self.edge)
             except ValueError as e:
@@ -3264,12 +3320,12 @@ def flip_surface(o, op="REVERSE_U"):
 UNIFY_GAP_MM = 0.2      # Alias 2027.1: edges closer than 0.2 mm connect (0.19 did, 0.2 did not; a corner alone does not)
 
 
-def edge_sets(faces, evaluate, tol):
+def edge_sets(faces, geoms, tol):
     """Alias' sets of surfaces connected by shared edges (gaps below `tol`; touching at a corner is not enough;
-    alias_check/UNIFY_2027.md, SHELL_STITCH_2027.md). faces: per face its (u, v) loops, outer first.
-    Returns (set number per face, numbered by each set's first face, topology from breptopo.build)."""
+    alias_check/UNIFY_2027.md, SHELL_STITCH_2027.md). faces: per face its (u, v) loops, outer first;
+    geoms: the surfaces. Returns (set number per face, numbered by each set's first face, topology as from breptopo.build)."""
     from . import breptopo
-    topo = breptopo.build(faces, evaluate, tol)
+    topo = breptopo.native(_sc().shell_topology, geoms, faces, tol)
     n = len(faces)
     parent = list(range(n))
 
@@ -3292,11 +3348,11 @@ def edge_sets(faces, evaluate, tol):
     return [root(i) for i in range(n)], topo
 
 
-def unify_flips(faces, evaluate, tol):
+def unify_flips(faces, geoms, tol):
     """Alias' Unify Surface Orientation (alias_check/UNIFY_2027.md): in every set of faces connected by shared edges
     (edge_sets) the first face (pick order) keeps its orientation and the others are turned to agree with it across
     the shared edges. Returns the indices of the faces to turn round."""
-    sets, topo = edge_sets(faces, evaluate, tol)
+    sets, topo = edge_sets(faces, geoms, tol)
     flip = [bool(f and f["flip"]) for f in topo["faces"]]
     return [i for i in range(len(faces)) if topo["faces"][i] is not None and flip[i] != flip[sets[i]]]
 
@@ -3331,8 +3387,7 @@ class SURFCORE_OT_unify_normals(_SEdit, bpy.types.Operator):
         geo = [sworld(o) for o in ss]
         faces = [[list(map(tuple, lp)) for lp in current_loops(o)] for o in ss]
         tol = UNIFY_GAP_MM / mm_per_unit(context.scene)
-        turn = set(unify_flips(faces, lambda i, uv: _sc().surface_eval(geo[i], [tuple(map(float, p)) for p in uv]),
-                               tol))
+        turn = set(unify_flips(faces, geo, tol))
         from .visual import set_opposite
         n = 0
         for i, o in enumerate(ss):
@@ -3486,8 +3541,7 @@ class SURFCORE_OT_shell_stitch(_SEdit, bpy.types.Operator):
             context.view_layer.update()             # the copies' world matrices
         geo = [sworld(o) for o in ss]
         faces = [[list(map(tuple, lp)) for lp in current_loops(o)] for o in ss]
-        sets, topo = edge_sets(faces, lambda i, uv: _sc().surface_eval(geo[i], [tuple(map(float, p)) for p in uv]),
-                               max(self.gap, 1e-9))
+        sets, topo = edge_sets(faces, geo, max(self.gap, 1e-9))
         groups = {}
         for i, r in enumerate(sets):
             groups.setdefault(r, []).append(ss[i])
@@ -4300,11 +4354,15 @@ class SURFCORE_OT_duplicate_mirror(bpy.types.Operator):
 
 
 def cv_frames(ob, idx, nearest=False):
-    """Unit normal, U and V tangent (object space) of a surface at the Greville points of its CVs `idx` (nearest: at the surface points
+    """surface_frames of a surface object, in its own space."""
+    from . import surface_tuple
+    return surface_frames(surface_tuple(ob), idx, nearest)
+
+
+def surface_frames(s, idx, nearest=False):
+    """Unit normal, U and V tangent of the surface tuple `s` at the Greville points of its CVs `idx` (nearest: at the surface points
     nearest to these CVs)."""
-    from . import surf_def, surface_tuple
-    d = surf_def(ob)
-    s = surface_tuple(ob)
+    d = dict(zip(("du", "dv", "ku", "kv", "nu", "nv"), s))
     gu = [sum(d["ku"][i + 1:i + d["du"] + 1]) / d["du"] for i in range(d["nu"])]
     gv = [sum(d["kv"][j + 1:j + d["dv"] + 1]) / d["dv"] for j in range(d["nv"])]
     uvs = [(gu[i // d["nv"]], gv[i % d["nv"]]) for i in idx] if not nearest else [_sc().surface_closest(s, tuple(s[6][i]))[:2] for i in idx]
@@ -4531,23 +4589,6 @@ class SURFCORE_OT_prop_mod(bpy.types.Operator):
             done += 1
         if not done:
             self.report({'INFO'}, "Proportional Mod: pick the primary CV (one CV)")
-        return {'FINISHED'}
-
-
-class SURFCORE_OT_soft_mod(bpy.types.Operator):
-    """Soft Proportional Modification: CV moves drag every CV within a radius along, by distance, with a smooth
-    falloff (toggle; mouse wheel while moving changes the radius)"""
-    bl_idname = "surfcore.soft_mod"
-    bl_label = "Soft Proportional Modification"
-
-    def execute(self, context):
-        ts = context.scene.tool_settings
-        on = not (ts.use_proportional_edit and not ts.use_proportional_connected)
-        ts.use_proportional_edit = on
-        ts.use_proportional_connected = False         # by distance in space, across objects' hulls
-        ts.use_proportional_projected = False
-        ts.proportional_edit_falloff = 'SMOOTH'        # Alias: smooth step falloff
-        self.report({'INFO'}, "Soft Proportional Modification " + ("on (by distance)" if on else "off"))
         return {'FINISHED'}
 
 
@@ -5274,7 +5315,7 @@ CLASSES = (SURFCORE_OT_rotational_scale, SURFCORE_OT_text, SURFCORE_OT_bevel, SU
            SURFCORE_OT_surface_detach, SURFCORE_OT_surface_attach, SURFCORE_OT_planarize_hull,
            SURFCORE_OT_smooth_hull, SURFCORE_OT_surface_reverse, SURFCORE_OT_reverse_visual, SURFCORE_OT_reverse_surface_uv, SURFCORE_OT_unify_normals, SURFCORE_OT_to_bezier,
            SURFCORE_OT_surface_close, SURFCORE_OT_shell_stitch, SURFCORE_OT_duplicate_mirror, SURFCORE_OT_mirror,
-           SURFCORE_OT_move_cv_normal, SURFCORE_OT_prop_mod, SURFCORE_OT_soft_mod, SURFCORE_OT_set_pivot, SURFCORE_OT_zero_transforms)
+           SURFCORE_OT_move_cv_normal, SURFCORE_OT_prop_mod, SURFCORE_OT_set_pivot, SURFCORE_OT_zero_transforms)
 
 SURFACE_BUTTONS = [("surfcore.project", "Project"), ("surfcore.intersect", "Intersect"), ("surfcore.trim", "Trim"),
                    ("surfcore.untrim", "Untrim"), ("surfcore.trim_convert", "Trim Convert"),

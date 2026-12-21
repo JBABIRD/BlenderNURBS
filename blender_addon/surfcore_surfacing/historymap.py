@@ -8,7 +8,7 @@ import math
 
 TOOLS = {
     "ACCEL": "accelerated_surface", "ALIGN": "curve_align", "BALLCORNER": "ball_corner", "BRIDGEFILLET": "bridge_fillet",
-    "COMBINE": "combine_surfaces", "CORNERBLEND": "corner_blend", "DRAFT": "draft", "EXTRUDE": "extrude", "EXTRUDEPATH": "extrude",
+    "COMBINE": "combine_surfaces", "CURVEFILLET": "curve_fillet", "CORNERBLEND": "corner_blend", "DRAFT": "draft", "EXTRUDE": "extrude", "EXTRUDEPATH": "extrude",
     "FILLET": "surface_fillet", "FILLETSET": "surface_fillet", "FILLETFLANGE": "fillet_flange", "FIT": "curve_fit",
     "FITSCAN": "fit_scan", "FLANGE": "flange", "GEOMAP": "geometry_mapping", "MESHCOLLAR": "mesh_collar",
     "MESHPROJCURVE": "mesh_project_curve", "MESHPROJNORMAL": "mesh_project_normal", "MIRROR": "mirror",
@@ -50,14 +50,33 @@ def _extrude(sp):
     return out + ([{"direction": k, "distance": d, "flip": s < 0}] if k else [])
 
 
+def _array(ob, sp):
+    """(tool, options in scene units, picks) of an array copy: every original of the array in order, then the paths or surfaces."""
+    import bpy
+    import json
+    tool = {"ARRAY": "array_tool", "PATH": "path_array", "SURFACE": "surface_array"}[sp["kind"]]
+    first = [sp["ref"]]
+    for o in bpy.data.objects:
+        if "sc_build" in o and sp["group"] in o["sc_build"]:
+            s = json.loads(o["sc_build"])
+            if s.get("group") == sp["group"] and s["source"] not in first:
+                first.append(s["source"])
+    o = dict(sp["opts"])
+    if o.get("edges"):                                  # (the edge that was clicked, also when the surface has moved since)
+        o["edge"] = next(iter(o["edges"].values()))
+    return "surfcore." + tool, {**o, "direction_set": True, "side_set": True, "half_gap_2": False}, first + [n for n in sp["inputs"] if n not in first]
+
+
 def _revolve(sp):
+    import json
     k, _s = _axis(sp["axis"])
     if k is None or sp.get("start"):
         return []
     o = {"axis": k, "sweep": sp["sweep"], "degree": sp["degree"], "spans": sp["spans"], "pitch": sp.get("pitch", 0.0)}
     if sp.get("periodic"):
         o.update(periodic=True, periodic_degree=sp["periodic"][0], periodic_spans=sp["periodic"][1])
-    return [{**o, "axis_space": a} for a in ("LOCAL", "GLOBAL")]
+    at = json.dumps({"LOCAL|" + k + "|": {sp["curves"][0]: [sp["origin"], sp["axis"]]}})
+    return [{**o, "axis_space": a} for a in ("LOCAL", "GLOBAL")] + [{**o, "axis_space": "LOCAL", "sc_axis": at}]     # (the curve moved since)
 
 
 def _multi_blend(sp):
@@ -80,8 +99,21 @@ def _multi_blend(sp):
     return [o]
 
 
+def _trim_type(sp):
+    return {"trim_type": "COS" if sp.get("cos") else "AUTOMATIC" if sp.get("retrim") else "OFF"}
+
+
+def _range_explicit(sp):
+    """Bridge Fillet and Symmetric Fillet: Modify range and Explicit Control."""
+    o, r, e = _trim_type(sp), sp.get("range"), sp.get("explicit")
+    o.update({"modify_range": True, "range_start": r[0], "range_end": r[1]} if r else {"modify_range": False})
+    o.update({"explicit": True, "u_degree": e[0], "v_degree": e[1], "max_spans": e[2]} if e else {"explicit": False})
+    return [o]
+
+
 def _fillet(sp):
-    o = {"trim": bool(sp.get("retrim"))}
+    from .filletflow import from_spec
+    o = {**_trim_type(sp), **from_spec(sp)}
     if sp["tool"] == "FILLETSET":
         import json
         o.update(set_a=json.dumps(sp["set_a"]), set_b=json.dumps(sp["set_b"]))
@@ -90,7 +122,27 @@ def _fillet(sp):
         from .units import mm_per_unit
         o.update(variable=True, radius=sp["radius"], end_radius=sp["end_radius"], mid_radius=0.0,
                  radius_points=", ".join(f"{t!r} {r * mm_per_unit()!r}" for t, r in sp.get("mids") or []))
+        o.update(_variable_section(sp))
     return [{**o, "flip_a": a, "flip_b": b} for a, b in ((False, False), (True, False), (False, True), (True, True))] + [o]
+
+
+def _variable_section(sp):
+    """A variable fillet's section (spec "section", "form" as fillet_call takes them) as the operator's options."""
+    name, _c, value = str(sp.get("section") or "G1_CIRCULAR").partition(":")
+    o = {}
+    for side in ("_SIDE1", "_SIDE2"):
+        if name.endswith(side):
+            name, o["curvature"] = name[:-len(side)], side[1:]
+    o["variable_section"] = name
+    if name in ("LEAD", "BIAS"):
+        o["knee_ratio"] = sp.get("form", 1.0)
+    elif name != "G1_CIRCULAR":
+        o["form"] = sp.get("form", 0.5)
+    if value and name == "BIAS":
+        o["bias_factor"] = float(value)
+    if value and name == "CURVATURE_ARC":
+        o["range_factor"] = float(value)
+    return o
 
 
 def _profile(sp):
@@ -100,8 +152,8 @@ def _profile(sp):
 
 def _sym_fillet(sp):
     r = "center_radius" if sp["section"] == "G1_TANGENT" else "radius"
-    return [{r: sp["radius"], "plane": sp["plane"], "section": sp["section"], "form": sp["form"], "flip": f, "trim": t}
-            for f in (False, True) for t in (False,)]
+    return [{r: sp["radius"], "plane": sp["plane"], "section": sp["section"], "form": sp["form"], "flip": f, **_trim_type(sp)}
+            for f in (False, True)]
 
 
 def _corner_blend(sp):
@@ -129,16 +181,43 @@ def _trim(sp):
     return [{**o, "where": {sp["source"]: list(_sc().curve_eval(world(src), float(sp["keep_param"]), 0)[0])}}]
 
 
+def _curve_fillet(sp):
+    import bpy
+    from . import to_world
+    from .curveedit import _at, _sc, _state_curve, world
+    o, rt = {"trim": bool(sp.get("retrim")), "sc_view": sp["view"]}, sp.get("retrim") or {}
+    where = {}                                          # (the pick's place on the curve as it is now, uncut)
+    for n, f in zip(sp["curves"], sp["near"]):
+        src = bpy.data.objects.get(n)
+        if src is None:
+            return [o]
+        c = _state_curve(rt[n]) if n in rt else world(src)
+        p = _sc().curve_eval(c, _at(c, f), 0)[0]
+        where[n] = list(to_world(src, [p])[0]) if n in rt else list(p)
+    return [{**o, "where": where}]
+
+
 def _curve_offset(sp):
     d = sp["distance"]
     o = {"distance": abs(d), "flip": d < 0}
     return [{**o, "both": b, "sc_view": sp.get("normal") or (0.0, 0.0, 1.0)} for b in (False, True)]
 
 
+def _tubular(sp):
+    import bpy
+    from .tuboffset import points_text
+    per = sp.get("periodic")
+    o = {"tangent_offset": sp.get("toff", 0.0), "normal_offset": sp.get("noff", 0.0),
+         "radius_points": points_text(sp.get("radii") or [], bpy.context.scene)}
+    if sp["tool"] == "TUBOFF":
+        o.update(surface=sp["kind"], periodic=bool(per), **({"v_degree": per[0], "v_spans": per[1], "seam_angle": per[2]} if per else {}))
+    return [o]
+
+
 def _cos_offset(sp):
     if "measure" in sp:
         return [{"distance": sp["radius"], "flip": sp["side"] < 0, "both": b, "measure": sp["measure"]} for b in (False, True)]
-    return [{"tangent_offset": sp.get("toff", 0.0), "normal_offset": sp.get("noff", 0.0)}]
+    return _tubular(sp)
 
 
 def _surface_offset(sp):
@@ -178,6 +257,15 @@ def _from_mesh(sp):
 
 def _align(ln):
     mode = ln.get("mode", "EDGE")
+    if ln.get("rule") == "ALIAS":
+        o = ln["opts"]
+        return [{"continuity": ln["level"], "tangent_scale": ln.get("tangent_scale", 1.0), "slave_edge": ln["slave_edge"], "alignment_type": "EDGE",
+                 "master_edge": "AUTO" if mode == "COS" else ln["master_edge"], "explicit_control": not ln.get("refine_tol"),
+                 "lock_position": o["lock_position"], "tangent_balance": o["tangent_balance"], "partial": o["partial"],
+                 "use_influence": True, "influence": o["influence"], "blending": o["blend_rows"] > 0, "blend_rows": o["blend_rows"],
+                 "blend_factor": o["blend_factor"], "start_mode": ln["ends"][0], "end_mode": ln["ends"][1],
+                 "vector_constraint": bool(ln.get("vector")), "vector": ln.get("vector") or "VIEW", "picked_vector": ln.get("picked_vector", ""),
+                 "sc_view": ln["dir"] if ln.get("vector") == "VIEW" else (0.0, 0.0, -1.0)}]
     return [{"continuity": ln["level"], "tangent_scale": ln.get("tangent_scale", 1.0), "slave_edge": ln["slave_edge"],
              "master_edge": "AUTO" if mode in ("PROJECT", "COS") else ln["master_edge"],
              "alignment_type": "PROJECT" if mode == "PROJECT" else "EDGE", "vector": ln.get("vector", "VIEW"),
@@ -193,11 +281,12 @@ def _blend_surface(ln):
 SPECIAL = {
     "EXTRUDE": _extrude, "EXTRUDEPATH": _extrude, "REVOLVE": _revolve, "MULTIBLEND": _multi_blend, "MULTIBLEND3": _multi_blend,
     "FILLET": _fillet, "FILLETSET": _fillet, "PROFILE": _profile, "PROFILETOUCH": _profile, "SYMFILLET": _sym_fillet,
+    "SYMFILLETLINE": _range_explicit, "BRIDGEFILLET": _range_explicit,
     "SKIN": lambda sp: [{"multiple": len(sp["curves"]) < 3, **_crown(sp)}],
     "ALIGN": lambda sp: [{"continuity": sp["level"], "sc_ends": f'["{sp["slave_end"]}", "{sp["master_end"]}"]'}],
     "VAROFFSET": lambda sp: [dict(zip(("d00", "d10", "d01", "d11"), sp["corners"]))],
-    "CORNERBLEND": _corner_blend, "DRAFT": _draft, "TRIM": _trim, "OFFSET_CURVE": _curve_offset, "OFFSET_CHAIN": _curve_offset,
-    "TUBOFFCOS": _cos_offset, "OFFSET": _surface_offset, "OFFSETWALL": _surface_offset, "COMBINE": _combine,
+    "CORNERBLEND": _corner_blend, "DRAFT": _draft, "TRIM": _trim, "CURVEFILLET": _curve_fillet, "OFFSET_CURVE": _curve_offset, "OFFSET_CHAIN": _curve_offset,
+    "TUBOFF": _tubular, "TUBOFFCOS": _cos_offset, "OFFSET": _surface_offset, "OFFSETWALL": _surface_offset, "COMBINE": _combine,
     "SRFMESH": _from_mesh, "MESHPROJCURVE": lambda sp: [{"direction": "VIEW", "sc_view": [s * x for x in sp["dir"]]} for s in (-1.0, 1.0)],
     "FIT": lambda sp: [{"start": sp.get("range", [0.0, 1.0])[0], "end": sp.get("range", [0.0, 1.0])[1]}],
     "GEOMAP": lambda sp: [{"surface_u": "XYZ"[sp["iu"]], "surface_v": "XYZ"[sp["iv"]], "mapping_type": sp["type"],
@@ -223,6 +312,7 @@ def _edges(sp):
 
 def from_history(ob, key, spec):
     """[(tool, options in metres, picked objects, picked edges, where they were clicked)] that may have built `ob` from its history `spec`."""
+    from .history import _cls, _props
     from .units import to_metres
     if key == "sc_sblend":
         tool, guesses = "surfcore.blend_surface", _blend_surface(spec)
@@ -232,8 +322,16 @@ def from_history(ob, key, spec):
         obs = [ob.name, spec.get("cos") if spec.get("mode") == "COS" else spec["master"]]
     elif key == "sc_corner":
         tool, guesses, obs, edges = "surfcore.corner_fill", [{}], list(spec["blends"]), []
+    elif key == "sc_stitch":
+        props, lengths = _props("surfcore.stitch_seam"), getattr(_cls("surfcore.stitch_seam"), "_sc_length_defaults", {})
+        return [("surfcore.stitch_seam", {k: to_metres(v) if k in lengths else v for k, v in spec.items() if k in props},
+                 [*spec["curves"], *spec["surfaces"]], [], {})]
     else:
         name = spec.get("tool")
+        if name == "ARRAYCOPY":
+            tool, o, obs = _array(ob, spec)
+            lengths, props = getattr(_cls(tool), "_sc_length_defaults", {}), _props(tool)
+            return [(tool, {k: to_metres(v) if k in lengths else v for k, v in {"create_history": True, **o}.items() if k in props}, obs, [], {})]
         if name not in TOOLS:
             return []
         tool = "surfcore." + ("combine_curves" if name == "COMBINE" and "sc_curve" in ob else TOOLS[name])
@@ -250,7 +348,14 @@ def from_history(ob, key, spec):
             guesses = SPECIAL[name](spec) if name in SPECIAL else [{}]
         except (KeyError, IndexError, TypeError):
             return []
-    from .history import _cls, _props
+    from .trimedge import is_trim
+    ends = [spec.get("edge_a"), spec.get("edge_b")]
+    if any(isinstance(e, str) and is_trim(e) for e in ends):      # trim edges are picked, they are no choice in the options
+        srf = [spec["a"], spec["b"]] if key == "sc_sblend" else [spec["surfaces"][0], spec["surfaces"][-1]]
+        edges = [list(x) for x in zip(srf, ends)]
+        obs = [n for n in obs if n not in srf]
+        spec = {k: v for k, v in spec.items() if k not in ("edge_a", "edge_b")}
+        guesses = [{k: v for k, v in g.items() if k not in ("edge_a", "edge_b")} for g in guesses]
     cls = _cls(tool)
     if cls is None:
         return []

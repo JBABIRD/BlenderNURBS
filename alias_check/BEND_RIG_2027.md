@@ -64,3 +64,8 @@ Target degree 3 x 1 with 10 spans (x 0 .. 100, y -10 / 10) on the planar axis (0
 - 2026-12-17, later: "Alias' own fit" is explained: least squares through 4 equal steps per span on the edges and 2 (few spans: 3) inside (TWIST_RIG_2027.md, "The refit"). With it all
   five recorded surfaces agree CV by CV: 0.0001, 0.0002 (translation 0), 0.0011 (61.45), 0.0016 mm (L 2); the 2-span strips of the first tests 0.007 (planar) and 0.021 mm (in space;
   the edges there 0.011: Alias' curve length differs from the exact one by 0.0003 to 0.0015 mm).
+
+## Handles in the view (Surfcore 2026-12-18, bendman.py)
+Translate / Rotate / Scale as buttons beside the targets' middle, dragged with Alias' mouse buttons or typed. Checked with simulated input in a Blender window
+(`python dev/run_checks.py --events dev/events_bend_rig.py`). Not compared with Alias: how far a drag moves (0.5 degree per pixel, a factor 2 per 200 pixels; sliding
+follows the mouse along the curve) and where the buttons stand (Alias has them in the prompt line).

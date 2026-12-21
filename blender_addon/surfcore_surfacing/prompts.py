@@ -65,9 +65,9 @@ NEEDS = {
     "surfcore.set_planar": (1, 0, False, "a trimmed plane bounded by closed planar curves",
                             "pick the boundary curves (outer and holes)"),
     "surfcore.revolve": (1, 0, False, "the curve turned about an axis through its pivot", "pick the profile curve(s)"),
-    "surfcore.skin": (2, 0, False, "surfaces through curves", "pick 2 or more curves in order"),
+    "surfcore.skin": (2, 0, False, "surfaces through curves", "pick 2 or more curves in order (or surface edges with Pick > Edge)"),
     "surfcore.rail": (2, 0, False, "generation curve(s) swept along one or two rails",
-                      "pick the generation curve, then one or two rails"),
+                      "pick the generation curve, then one or two rails (curves, or surface edges with Pick > Edge)"),
     "surfcore.extrude": (1, 0, False, "the curve moved along a direction (Along Path: swept along the curve picked "
                                       "last)", "pick one or more curves (Along Path: the profiles, then the path)"),
     "surfcore.profile": (2, 0, False, "profile curve(s) swept along a chain of path curves",
@@ -77,14 +77,14 @@ NEEDS = {
                              "pick the surfaces around the hole (3 or more), or its edges (2 or more: Pick > Edge, curves on surface, curves); "
                              "Enter"),
     "surfcore.profile_blend": (1, 2, False, "a blend between two surfaces shaped by profile curves",
-                               "pick the two surfaces and one or more profile curves"),
+                               "pick the two surfaces (or their edges with Pick > Edge) and one or more profile curves"),
     "surfcore.symmetric_fillet_line": (1, 1, False, "a fillet along a tangent line on one surface, matching a second surface",
                                        "pick the tangent line (curve on surface) and the second surface"),
     "surfcore.panel_gap": (1, 0, False, "a gap along a curve on a surface, with fillets and flanges on both sides",
                            "pick the curve on the surface (and the surface)"),
     "surfcore.bridge_fillet": (0, 3, True, "a round tangent to three surfaces (its radius follows from them)",
                                "pick the first wall, the top, then the other wall"),
-    "surfcore.blend_surface": (0, 2, True, "a blend between the closest edges of two surfaces", "pick the two surfaces"),
+    "surfcore.blend_surface": (0, 2, True, "a blend between the closest edges of two surfaces", "pick the two surfaces (or two edges with Pick > Edge)"),
     "surfcore.flange": (1, 1, True, "a flange (with fillet) leaving a curve on a surface",
                         "pick the curve on the surface, then the surface"),
     "surfcore.accelerated_surface": (1, 0, False, "a surface leaving a curve on a surface (tangent / curvature "
@@ -164,6 +164,15 @@ NEEDS = {
                                      "pick the surface to measure from, then the reference"),
     "surfcore.surface_continuity": (0, 2, False, "G0 / G1 / G2 along the edges where surfaces meet",
                                     "pick the surfaces; Enter: check"),
+    "surfcore.highlights": (0, 1, False, "curves on surface along the highlight lines of lights",
+                            "pick the surfaces (and a construction point, vector or plane for the light); Enter: go"),
+    "surfcore.curvature_curves": (0, 1, False, "curves on surface along lines of constant curvature", "pick the surfaces; Enter: go"),
+    "surfcore.contour": (0, 1, False, "curves on surface where a plane cuts surfaces",
+                         "pick the surfaces (and a construction point, vector or plane for the plane); Enter: go"),
+    "surfcore.horizon": (0, 1, False, "curves on surface along the horizon line seen from a point or a direction",
+                         "pick the surfaces (and a construction point or vector to see them from); Enter: go"),
+    "surfcore.angular_deviation": (2, 0, False, "the angle between the surfaces along two edge sets, also across a gap",
+                                   "pick two connected edge sets: edges (Pick > Edge) or curves on surface; Enter: check"),
     "surfcore.curve_continuity": (2, 0, False, "G0 / G1 / G2 where curve ends meet", "pick the curves; Enter: check"),
     "surfcore.gap_check": (1, 2, False, "gap and angle between the surfaces along a guide curve",
                            "pick the guide curve, then the surfaces on both sides; Enter: check"),
@@ -187,6 +196,8 @@ PICKS = {
     "surfcore.shell_boolean": (lambda c, s, m, p: s >= 2, "shells subtracted, intersected or joined",
                                "pick a surface of each of the two shells"),
     "surfcore.mirror": (lambda c, s, m, p: c + s >= 1, "mirrored copies across a plane", "pick the surfaces and curves"),
+    "surfcore.duplicate_object": (lambda c, s, m, p: c + s + m + p >= 1, "copies of the picked objects (Edit > Duplicate > Object)",
+                                  "pick the objects to copy"),
     "surfcore.shell_unstitch": (lambda c, s, m, p: s >= 1, "a shell taken apart into its surfaces",
                                 "pick a surface of the shell"),
     "surfcore.geometry_mapping": (lambda c, s, m, p: s >= 1 and c >= 1, "curves mapped onto a surface",
@@ -279,7 +290,18 @@ def need_of(op):
 
 
 EDGE_TOOLS = {"surfcore.draft", "surfcore.multi_blend", "surfcore.rail", "surfcore.curve_duplicate", "surfcore.square",
-              "surfcore.mesh_project_curve", "surfcore.mesh_project_normal"}          # tools that also take picked surface edges as curves
+              "surfcore.mesh_project_curve", "surfcore.mesh_project_normal", "surfcore.skin", "surfcore.angular_deviation"}          # tools that also take picked surface edges as curves
+EDGE_SIDES = {"surfcore.blend_surface", "surfcore.profile_blend"}       # tools that take a picked edge for its surface
+
+
+def input_counts(op, context):
+    """picked_counts with the picked edges, for the tools that take them."""
+    c, s = picked_counts(context)
+    if op in EDGE_TOOLS or op in EDGE_SIDES and s < 2:
+        from .edges import picked
+        n = len(picked(context.scene))
+        return (c + n, s) if op in EDGE_TOOLS else (c, s + n)
+    return c, s
 
 
 def satisfied(op, context):
@@ -288,10 +310,7 @@ def satisfied(op, context):
         return True, True
     if op in PICKS:
         return _enough(op, context), False
-    c, s = picked_counts(context)
-    if op in EDGE_TOOLS:
-        from .edges import picked
-        c += len(picked(context.scene))
+    c, s = input_counts(op, context)
     if n[0] is None:                       # any two objects
         total = c + s
         if op == "surfcore.multi_blend" and c == 2 and not s:
@@ -316,7 +335,7 @@ def prompt_text(label, op, context):
     n = need_of(op)
     if n is None:
         return label
-    c, s = picked_counts(context)
+    c, s = input_counts(op, context)
     if op in PICKS:
         have = "Enter/Space: run" if _enough(op, context) else f"{len([o for o in context.selected_objects if not o.get('sc_display')])} picked"
         return f"{label}: {n[3]}.   ► {n[4][0].upper() + n[4][1:]} ({have})   Esc: cancel"

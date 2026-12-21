@@ -577,7 +577,8 @@ class ExportIGES:
             iges_write.write_iges(self.filepath, objects=items, groups=groups,
                                   level_names=level_names if self.structure else {},
                                   evaluate=sc.surface_eval if self.shells else None, shell_tol=self.shell_tol,
-                                  report=rep, section=getattr(sc, "iges_param_section", None), author=os.environ.get("USERNAME", ""), organization="",
+                                  report=rep, section=getattr(sc, "iges_param_section", None),
+                                  topology=sc.shell_topology, author=os.environ.get("USERNAME", ""), organization="",
                                   system=f"Blender {bpy.app.version_string} {self.PROGRAM}")
         except OSError as e:
             self.report({'ERROR'}, f"Could not write {self.filepath}: {e}")

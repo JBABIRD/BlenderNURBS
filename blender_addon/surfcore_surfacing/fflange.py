@@ -29,12 +29,15 @@ picked: Z) tilted by the Draft Angle toward the wall; the sweep at each station 
 part of the curve from Start to End (fractions of its length).
 """
 
+import functools
 import json
 import math
 
 import bpy
 import numpy as np
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty
+
+from .chainrun import chain_props, draw_props
 
 TOOL = "FILLETFLANGE"
 
@@ -47,6 +50,31 @@ def _bezier(P, t, d=0):
         n -= 1
     B = np.array([math.comb(n, i) * t ** i * (1 - t) ** (n - i) for i in range(n + 1)])
     return B @ P
+
+
+@functools.lru_cache(maxsize=4096)
+def _arc5_b(theta):
+    """arc5's second arm's excess at radius 1 (it only depends on the angle)."""
+    a = theta / 5.0
+    h = a * a / 0.8
+    x0, z0 = math.sin(theta), 1.0 - math.cos(theta)         # the arc's end, from its start (tau, nu)
+    c, s = math.cos(theta), math.sin(theta)
+
+    def g(b):
+        x = 5.0 * a + 10.0 * (a + b) + 10.0 * (x0 - (a + b) * c - h * s) + 5.0 * (x0 - a * c) + x0
+        z = 10.0 * h + 10.0 * (z0 - (a + b) * s + h * c) + 5.0 * (z0 - a * s) + z0
+        return math.hypot(x / 32.0, z / 32.0 - 1.0) - 1.0
+
+    lo, hi = -a, 3.0 * a
+    glo = g(lo)
+    for _ in range(100):
+        m = 0.5 * (lo + hi)
+        gm = g(m)
+        if (gm < 0) == (glo < 0):
+            lo, glo = m, gm
+        else:
+            hi = m
+    return 0.5 * (lo + hi)
 
 
 def arc5(c, tau, nu, r, theta):
@@ -64,19 +92,7 @@ def arc5(c, tau, nu, r, theta):
     def mk(b):
         return np.array([c, c + a * tau, c + (a + b) * tau + h * nu, E - (a + b) * t1 + h * n1, E - a * t1, E])
 
-    def g(b):
-        return float(np.linalg.norm(_bezier(mk(b), 0.5) - C)) - r
-
-    lo, hi = -a, 3.0 * a
-    glo = g(lo)
-    for _ in range(100):
-        m = 0.5 * (lo + hi)
-        gm = g(m)
-        if (gm < 0) == (glo < 0):
-            lo, glo = m, gm
-        else:
-            hi = m
-    return mk(0.5 * (lo + hi))
+    return mk(_arc5_b(float(theta)) * r)
 
 
 def arc_n(c, tau, nu, r, theta, n):
@@ -365,11 +381,45 @@ def resolve_vector(op, context, choice):
     return None
 
 
-def fillet_flange(sc, S, crv, opts, tol, stations=81):
+class _OnSurface:
+    """One curve on one surface, what fillet_flange asks of it (chainrun.Run: the same for a chain of curves)."""
+
+    def __init__(self, sc, S, crv):
+        self.sc, self.S, self.X, self.crv, self.here = sc, S, S, crv, 0.0
+        deg, kn = crv[0], crv[1]
+        self.tp = np.linspace(kn[deg], kn[-deg - 1], 2001)      # arc length of the curve -> its parameter
+        P = np.array([sc.curve_eval(crv, float(x), 0)[0] for x in self.tp])
+        self.sl = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(P, axis=0), axis=1))])
+        self.length = float(self.sl[-1])
+
+    def grow(self, length):
+        for e in ("U0", "U1", "V0", "V1"):      # contacts are solved on the surface extended past its edges
+            try:
+                self.X = self.sc.surface_extend(self.X, e, length)
+            except ValueError:
+                pass
+
+    def at(self, s):
+        return self.sc.curve_eval(self.crv, float(np.interp(s, self.sl, self.tp)), 1)
+
+    def foot(self, q, own=False):
+        """(point, normal) closest to q on the extended surface."""
+        cu, cv, _d = self.sc.surface_closest(self.X, tuple(map(float, q)))
+        return tuple(np.array(a[0]) for a in self.sc.surface_eval(self.X, [(cu, cv)]))
+
+    def onto(self, q, own=False):
+        """(uv, distance) of the closest point on the surface itself."""
+        u, v, d = self.sc.surface_closest(self.S, tuple(map(float, q)))
+        return (u, v), d
+
+
+def fillet_flange(sc, S, crv, opts, tol, stations=81, run=None):
     """Fillet Flange along the curve `crv` (CurveT, lying on surface S). opts: continuity (G1_CIRCULAR /
     G1_TANGENT / G2_CURVATURE), radius, center_radius, form, sweep (degrees), length, flange (bool), shift (OFF /
     FILLET / FLANGE_FILLET), fillet_flip, wall_flip. Returns {"fillet": SurfT, "flange": SurfT or None,
-    "contact_uv": [...], "contact_pts": [...], "spans": n, "dev": d}."""
+    "contact_uv": [...], "contact_pts": [...], "spans": n, "dev": d}.
+    run: a chain of curves (chainrun.Run) in place of S and crv; returns {"pieces": {(member, "fillet" / "flange"): SurfT},
+    "lines": [(surface, uv, points)] the contact, "dev"}."""
     kind = opts.get("continuity", "G1_CIRCULAR")
     sec = Section(sc, kind, opts.get("radius", 10.0), opts.get("center_radius", 5.0), opts.get("form", 0.5))
     theta = math.radians(opts.get("sweep", 90.0))
@@ -409,7 +459,7 @@ def fillet_flange(sc, S, crv, opts, tol, stations=81):
             flats[key] = (P, E, E + L * np.array([math.cos(th), math.sin(th)]))
         return flats[key]
 
-    def shift_delta(alpha, th=theta):
+    def shift_delta(alpha, th):
         """The contact's shift from the Off position for a wall tilted by alpha away from the fillet (flat
         profile: a point (x, z) clears the wall when contact distance >= x - z tan(alpha))."""
         if shift == "OFF":
@@ -428,28 +478,52 @@ def fillet_flange(sc, S, crv, opts, tol, stations=81):
             return 0.0                          # the section would cross the wall: Off
         return target - off
 
-    delta = shift_delta(wall_angle)
+    delta = shift_delta(wall_angle, theta)
     reach = 4.0 * (d90 + abs(delta) + L + sec.distance(theta))
-    X = S                                       # contacts are solved on the surface extended past its edges
-    for e in ("U0", "U1", "V0", "V1"):
-        try:
-            X = sc.surface_extend(X, e, reach)
-        except ValueError:
-            pass
-    deg, kn = crv[0], crv[1]
-    ta, tb = kn[deg], kn[-deg - 1]
-    tp = np.linspace(ta, tb, 2001)               # arc length of the curve -> its parameter
-    P = np.array([sc.curve_eval(crv, float(x), 0)[0] for x in tp])
-    sl = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(P, axis=0), axis=1))])
-    Lc = float(sl[-1])
+    variable, has_flange = opts.get("variable"), L > 0.0
+    v0 = {"RADIUS": opts.get("radius", 10.0), "LENGTH": L,
+          "ANGLE": opts.get("sweep", 90.0) if pull_vec is None else opts.get("parting_angle", 0.0)}.get(variable)
+    if variable:
+        v1 = float(opts["end_value"])
+        if variable == "RADIUS" and kind != "G1_CIRCULAR":
+            raise ValueError("a variable radius is built for the G1 Circular section")
+        if variable == "LENGTH":
+            has_flange = max(v0, v1) > 0.0
+            reach += 4.0 * v1
+        elif variable == "RADIUS":
+            reach *= max(1.0, v1 / v0)
+
+    def vary(s):
+        """Variable: the radius, flange angle or flange length at the station s, linear in the curve's length from the start of the
+        range to its end (how Alias goes from one value to the next is not recorded)."""
+        nonlocal sec, theta, L, part_draft, d90, CV90, delta
+        f0, f1 = sorted(min(max(float(opts.get(key, d)), 0.0), 1.0) if opts.get("range") else d
+                        for key, d in (("range_start", 0.0), ("range_end", 1.0)))
+        x = v0 + (v1 - v0) * min(max((s / Lc - f0) / max(f1 - f0, 1e-12), 0.0), 1.0)
+        if variable == "LENGTH":
+            L = x
+        elif variable == "RADIUS":
+            sec = Section(sc, kind, x, opts.get("center_radius", 5.0), opts.get("form", 0.5))
+            d90 = sec.distance(0.5 * math.pi)
+            CV90 = sec.cvs(np.zeros(3), np.array([1.0, 0.0, 0.0]), np.array([0.0, 0.0, 1.0]), 0.5 * math.pi)
+        elif pull_vec is None:
+            theta = math.radians(min(max(x, 1.0), 180.0 if tube else 179.0))
+        else:
+            part_draft = math.radians(x)
+        flats.clear()
+        if not tube:
+            delta = shift_delta(wall_angle, theta)
+    site = run or _OnSurface(sc, S, crv)
+    site.grow(reach)
+    Lc = site.length
     if Lc <= 0.0:
         raise ValueError("the curve has no length")
     eps = 1e-9 * (1.0 + Lc + reach)
 
     def frame(s):
-        d = sc.curve_eval(crv, float(np.interp(s, sl, tp)), 1)
-        cu, cv, _d = sc.surface_closest(X, tuple(map(float, d[0])))
-        p, n = (np.array(a[0]) for a in sc.surface_eval(X, [(cu, cv)]))
+        site.here = s
+        d = site.at(s)
+        p, n = site.foot(d[0], own=True)
         t = np.array(d[1])
         t = t - n * float(t @ n)
         t /= np.linalg.norm(t)
@@ -459,8 +533,7 @@ def fillet_flange(sc, S, crv, opts, tol, stations=81):
     def contact(p, t, sd, sigma, guess=None):
         q = p + sigma * sd
         for _ in range(12):
-            cu, cv, _d = sc.surface_closest(X, tuple(map(float, q)))
-            c, nc = (np.array(a[0]) for a in sc.surface_eval(X, [(cu, cv)]))
+            c, nc = site.foot(q)
             off = float((c - p) @ t)
             q = q - off * t
             if abs(off) < eps:
@@ -512,6 +585,8 @@ def fillet_flange(sc, S, crv, opts, tol, stations=81):
         return min(max(math.atan2(float(d0 @ up), -float(d0 @ sd)) - part_draft, 1e-3), math.pi - 1e-3)
 
     def station(s):
+        if variable:
+            vary(s)
         p, t, n, sd = frame(s)
         if tube:
             up = n * upsign
@@ -520,8 +595,8 @@ def fillet_flange(sc, S, crv, opts, tol, stations=81):
             cv = sec.cvs(p, tau, up, th)
             e = cv[-1]
             d2 = math.cos(th) * tau + math.sin(th) * up
-            u0, v0, _dS = sc.surface_closest(S, tuple(map(float, p)))
-            return sec.out(cv, p, tau, up, th, dv), (e, e + d2 * L), (u0, v0), p, True
+            uv0, _dS = site.onto(p, own=True)
+            return sec.out(cv, p, tau, up, th, dv), (e, e + d2 * L), uv0, p, True
         alpha, m = wall(t, n, sd)
         th = sweep_at(t, n, sd)
         dl = delta if (draft_vec is None and th == theta) else shift_delta(alpha, th)
@@ -537,8 +612,8 @@ def fillet_flange(sc, S, crv, opts, tol, stations=81):
         c, tau, nu, cv = profile_at(p, t, n, sd, s1 + dl, th)
         e = cv[-1]
         d2 = math.cos(th) * tau + math.sin(th) * nu
-        u0, v0, dS = sc.surface_closest(S, tuple(map(float, c)))
-        return sec.out(cv, c, tau, nu, th, dv), (e, e + d2 * L), (u0, v0), c, dS < 1e-6 * (1.0 + Lc)
+        uv0, dS = site.onto(c)
+        return sec.out(cv, c, tau, nu, th, dv), (e, e + d2 * L), uv0, c, dS < 1e-6 * (1.0 + Lc)
 
     def crossing(s_in, s_out):
         for _ in range(40):
@@ -563,6 +638,22 @@ def fillet_flange(sc, S, crv, opts, tol, stations=81):
         sa, sb = max(sa, r0 * Lc), min(sb, r1 * Lc)
         if sb - sa <= eps:
             raise ValueError("the range is empty")
+    if run is not None:
+        from .chainrun import bezier
+        bands = [bezier(range(dv + 1))] + ([bezier([dv, dv + 1])] if L > 0.0 else [])
+
+        def row(s):
+            r = station(s)
+            return np.vstack([r[0], r[1][1:]]) if L > 0.0 else r[0]
+        ps = run.build(row, sa, sb, bands, 5.0 * tol, du, max_spans, opts.get("surface_type") == "SINGLE")
+        out = {}
+        for p in ps:
+            k = None if p.member is None else p.member.idx
+            out[k, "fillet"] = p.surface(range(dv + 1), dv)
+            if L > 0.0:
+                out[k, "flange"] = p.surface([dv, dv + 1], 1)
+        return {"pieces": out, "lines": [] if tube else run.lines(lambda s: station(s)[2:], sa, sb, stations),
+                "dev": max(p.dev for p in ps)}
     span = max(sb - sa, 1e-300)
     table = {}                                  # station parameter (0..1) -> row
 
@@ -592,7 +683,7 @@ def fillet_flange(sc, S, crv, opts, tol, stations=81):
         pts = np.array([[_bezier(cv, x) for x in xs] for cv in got])
         dev = np.max(np.linalg.norm(pts - exact, axis=2), axis=1)
         G = None
-        if L > 0.0:
+        if has_flange:
             _k, G = _fit_tracks(params, fl, inner, du)
             dev = np.maximum(dev, np.max(np.linalg.norm(np.einsum('ij,jkl->ikl', A, G) - fl, axis=2), axis=1))
         idx = np.clip(np.searchsorted(bounds, params, side="right") - 1, 0, len(bounds) - 2)
@@ -636,8 +727,22 @@ def opts_of(spec):
                                  "fillet_flip", "wall_flip", "explicit", "u_degree", "v_degree", "max_spans",
                                  "wall_type", "wall_angle", "draft_angle", "draft_vector", "flange_type",
                                  "parting_angle", "pull_vector", "range", "range_start", "range_end",
-                                 "draft_dir", "pull_dir")
+                                 "draft_dir", "pull_dir", "variable", "end_value")
             if k in spec}
+
+
+def run_build(sc, run, spec, _more, _loops):
+    """A chain's Fillet Flange or Tube Flange (chainrun.result)."""
+    if spec["tool"] == "TFLANGE":
+        o = {"continuity": "G1_CIRCULAR", "radius": spec["radius"], "sweep": spec["sweep"], "length": spec["length"],
+             "flange": spec["length"] > 0, "tube": True, "fillet_flip": spec["tube_side"] < 0, "wall_flip": spec.get("flip", False),
+             **(spec.get("explicit") or {}), **{k: v for k, v in opts_of(spec).items() if k.startswith(("flange_type", "parting", "pull", "range"))}}
+    else:
+        o = opts_of(spec)
+    r = fillet_flange(sc, None, None, {**o, "surface_type": spec.get("surface_type")}, _tol(), run=run)
+    if spec["tool"] == "TFLANGE":
+        r["pieces"] = {(k, "tube" if p == "fillet" else p): S for (k, p), S in r["pieces"].items()}
+    return {**r, "cuts": {}}
 
 
 def compute_build(sc, curves, surfs, spec):
@@ -647,6 +752,20 @@ def compute_build(sc, curves, surfs, spec):
     if S is None:
         raise ValueError("the flange is off")
     return S, ""
+
+
+VARIABLE_ITEMS = [("OFF", "Off", "The same section along the curve"),
+                  ("RADIUS", "Radius", "From Radius at the curve's start to End Radius at its end (G1 Circular)"),
+                  ("ANGLE", "Flange Angle", "From the flange's angle at the curve's start to End Angle at its end"),
+                  ("LENGTH", "Flange Length", "From the flange length at the curve's start to End Length at its end")]
+
+
+def variable_opts(op):
+    """Tube Flange's and Fillet Flange's Variable (Alias' help: the Flange Length, the Flange Angle or the Radius, one of the three)
+    for the history ({}: off)."""
+    if op.variable == "OFF" or op.variable == "LENGTH" and not op.flange:
+        return {}
+    return {"variable": op.variable, "end_value": getattr(op, "end_" + op.variable.lower())}
 
 
 class SURFCORE_OT_fillet_flange(bpy.types.Operator):
@@ -700,11 +819,17 @@ class SURFCORE_OT_fillet_flange(bpy.types.Operator):
                                description="Build along only part of the curve (Alias' Range)")
     range_start: FloatProperty(name="Start", default=0.0, min=0.0, max=1.0, description="Fraction of the curve's length")
     range_end: FloatProperty(name="End", default=1.0, min=0.0, max=1.0, description="Fraction of the curve's length")
+    variable: EnumProperty(name="Variable", default="OFF", items=VARIABLE_ITEMS)
+    end_radius: FloatProperty(name="End Radius", default=0.01, min=1e-6, unit='LENGTH', description="Variable: the radius at the curve's end")
+    end_angle: FloatProperty(name="End Angle", default=90.0, min=-89.0, max=179.0,
+                             description="Variable: the Sweep Angle (Parting line: the Draft Angle) at the curve's end")
+    end_length: FloatProperty(name="End Length", default=0.01, min=0.0, unit='LENGTH', description="Variable: the flange length at the curve's end")
     u_degree: IntProperty(name="(Length) U Degree", default=5, min=1, max=9, description="Degree along the curve")
     v_degree: IntProperty(name="(Section) V Degree", default=5, min=3, max=6,
                           description="Degree of the sections (Alias: 3 to 6)")
     max_spans: IntProperty(name="Max. Spans", default=100, min=1, max=1000,
                            description="Most spans along: spans are halved until within tolerance or this many")
+    __annotations__.update(chain_props())       # Chain Select, Surface Type
 
     @classmethod
     def poll(cls, context):
@@ -743,6 +868,9 @@ class SURFCORE_OT_fillet_flange(bpy.types.Operator):
         col.prop(self, "flange")
         if self.flange:
             col.prop(self, "length")
+        col.prop(self, "variable")
+        if self.variable != "OFF":
+            col.prop(self, "end_" + self.variable.lower())
         col.prop(self, "modify_range")
         if self.modify_range:
             col.prop(self, "range_start")
@@ -752,6 +880,21 @@ class SURFCORE_OT_fillet_flange(bpy.types.Operator):
             col.prop(self, "u_degree")
             col.prop(self, "v_degree")
             col.prop(self, "max_spans")
+        draw_props(col, self)
+
+    def _chain(self, context, run, opts):
+        """The surfaces along a run of curves and the contact lines on its surfaces (the objects)."""
+        from .chainrun import base_spec, make, members, result
+        from . import sc
+        from .surfedit import _make_cos
+        spec = base_spec(TOOL, run, surface_type=self.surface_type, chain_select=True, **opts)
+        ks = members(spec, result(sc, spec))
+        made, res = make(context, spec, [(k, "piece", p, n) for k in ks for p, n in (("fillet", "Fillet_srf"), ("flange", "Flange_srf"))],
+                         self.bl_label)
+        for j, uv, pts in res["lines"]:
+            so = bpy.data.objects[spec["surfaces"][j]]
+            made.append(_make_cos(context, f"{so.name} contact", [tuple(map(float, p)) for p in pts], uv, so))
+        return made
 
     def execute(self, context):
         from . import create_cage, is_surface, rebuild_display, remember_selection, sc
@@ -769,7 +912,7 @@ class SURFCORE_OT_fillet_flange(bpy.types.Operator):
                 "shift": self.shift, "fillet_flip": self.fillet_flip, "wall_flip": self.wall_flip,
                 "wall_type": self.wall_type, "wall_angle": self.wall_angle, "draft_angle": self.draft_angle,
                 "draft_vector": self.draft_vector, "flange_type": self.flange_type,
-                "parting_angle": self.parting_angle, "pull_vector": self.pull_vector}
+                "parting_angle": self.parting_angle, "pull_vector": self.pull_vector, **variable_opts(self)}
         try:
             for key, choice, used in (("draft_dir", self.draft_vector, self.wall_type == "DRAFT"),
                                       ("pull_dir", self.pull_vector, self.flange_type == "PARTING")):
@@ -784,6 +927,14 @@ class SURFCORE_OT_fillet_flange(bpy.types.Operator):
         if self.explicit:
             opts.update(explicit=True, u_degree=self.u_degree, v_degree=self.v_degree, max_spans=self.max_spans)
         made, notes = [], []
+        if self.chain_select:
+            from .chainrun import picked_runs
+            runs, curves = picked_runs(context, curves, surfs, True)
+            for run in runs:
+                try:
+                    made += self._chain(context, run, opts)
+                except (ValueError, ZeroDivisionError, FloatingPointError, np.linalg.LinAlgError) as e:
+                    notes.append(f"{run[0][0].name} ...: {e}")
         for crv in curves:
             so = None
             if COS_KEY in crv:

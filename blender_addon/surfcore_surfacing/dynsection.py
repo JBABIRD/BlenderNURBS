@@ -17,16 +17,21 @@ As in Alias:
 - Geom: a group xsec_group (#2 ...) at the top with one curve per section piece, xsec (#2 ...): degree 3, cubic pieces
   (interior knots of multiplicity 3, tangent continuous), on the section within 1e-5 mm (Alias' curves: 1e-5 mm).
 - Leaving the tool (Esc, Enter, right click) removes the sections unless Persistent Sections is on.
-The manipulator: the origin with the plane's x (red), y (green) and normal (blue) axes; drag the normal's tip (or the
-origin) to move the plane along its normal.
-Not built: Alias' rotation handles, Visual Clip inside this control (Surfcore's Visual Clip is its own tool), meshes.
+- The manipulator (Alias' help): drag an arrow to move the plane along it, a ball to turn the plane about its axis; a click on a small
+  square puts the plane across that axis; the centre moves freely, or turns freely after a click on a ball (a click on an arrow: moves
+  again). With Clip Offset the second plane has an arrow of its own. A number typed after a click or a drag is the amount from where
+  the handle was (mm or degrees). Its looks, sizes and 0.25 degree per pixel are those of the construction plane's (planeman.py,
+  compared in Alias); Dynamic Section's own drags were not compared.
+- Meshes are cut too: polylines through the cut edges; Geom gives curves of degree 1 for them, the combs leave them out.
 """
 import json
 import math
+from types import SimpleNamespace
 
 import bpy
 import numpy as np
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, FloatVectorProperty, IntProperty, StringProperty
+from . import planeman
 from . import viewmath as view3d_utils
 from mathutils import Euler, Matrix, Vector
 
@@ -34,7 +39,7 @@ SECTION_COLOR = (0.95, 0.12, 0.12, 1.0)
 CURVATURE_COLOR = (0.9, 0.25, 0.9, 1.0)
 GEOM_TOL_MM = 1e-5                    # Alias' section curves meet the section within 1e-5 mm
 COMB_MM2 = 100.0                      # comb length = curvature x Curvature Scale x 100 mm^2 (not compared with Alias)
-STATE = {"op": None, "lines": None, "combs": None, "key": None, "version": 0, "handle": None, "fits": {}}
+STATE = {"op": None, "lines": None, "combs": None, "key": None, "version": 0, "handle": None, "handle_px": None, "fits": {}}
 
 
 def _sc():
@@ -46,13 +51,26 @@ def settings(context=None):
     return (context or bpy.context).scene.surfcore_dynsec
 
 
-def surfaces(ds):
+def can_cut(ob):
+    """A surface, or a mesh with faces that is not a part of Surfcore's own objects."""
     from . import is_surface
+    from .devmap import plain_mesh
+    return ob is not None and (is_surface(ob) or plain_mesh(ob) and len(ob.data.polygons) > 0)
+
+
+def picked(context):
+    """The picked surfaces and meshes, in the order of the picks."""
+    from .surftools import _pick_order
+    order = {n: i for i, n in enumerate(_pick_order)}
+    return sorted((o for o in context.selected_objects if can_cut(o)), key=lambda o: order.get(o.name, -1))
+
+
+def surfaces(ds):
     try:
         names = json.loads(ds.surfaces or "[]")
     except ValueError:
         names = []
-    return [o for o in (bpy.data.objects.get(n) for n in names) if o is not None and is_surface(o)]
+    return [o for o in (bpy.data.objects.get(n) for n in names) if can_cut(o)]
 
 
 def set_surfaces(ds, obs):
@@ -72,9 +90,18 @@ def planes(ds):
     return [(o + n * (ds.step * k), R) for k in range(max(1, ds.number))]
 
 
+def hull_points(ob):
+    """The CVs of a surface, the vertices of a mesh, in the world."""
+    from . import is_surface
+    if is_surface(ob):
+        from .surfedit import sworld
+        return np.array(sworld(ob)[6], dtype=float)
+    from . import meshcore as mc
+    return np.asarray(mc.world(ob, mc.positions(ob.data)), dtype=float)
+
+
 def cv_centre(obs):
-    from .surfedit import sworld
-    P = np.vstack([np.array(sworld(o)[6], dtype=float) for o in obs])
+    P = np.vstack([hull_points(o) for o in obs])
     return 0.5 * (P.min(axis=0) + P.max(axis=0))
 
 
@@ -84,31 +111,81 @@ def _plane_surface(o, R, half):
     return _sc().bezier_surface(2, 2, pts)
 
 
-def sections(ds, obs=None):
-    """[(surface name, plane index, world points)]: the section pieces inside the trims."""
+def mesh_section(V, T, o, n):
+    """The polylines (closed ones end where they start) along which the plane (o, n) cuts the triangles T of the points V."""
+    d = (np.asarray(V, dtype=float) - o) @ n
+    up = d >= 0.0                                        # (a vertex on the plane counts as above it)
+    T = np.asarray(T)
+    T = T[up[T].any(axis=1) & ~up[T].all(axis=1)]
+    if not len(T):
+        return []
+    E = np.sort(np.stack([T, np.roll(T, -1, axis=1)], axis=2), axis=2)           # triangles x 3 edges x 2
+    cut = up[E[:, :, 0]] != up[E[:, :, 1]]                # two edges of every triangle
+    uniq, ids = np.unique(E[cut], axis=0, return_inverse=True)
+    a, b = uniq[:, 0], uniq[:, 1]
+    t = (d[a] / (d[a] - d[b]))[:, None]
+    P = V[a] + t * (V[b] - V[a])
+    links = [[] for _ in range(len(uniq))]
+    for i, j in ids.reshape(-1, 2).tolist():
+        links[i].append(j)
+        links[j].append(i)
+    out, seen = [], set()
+    for s in sorted(range(len(links)), key=lambda i: len(links[i]) == 2):          # ends (and forks) first, then the closed ones
+        for first in links[s]:
+            if (s, first) in seen:
+                continue
+            line, i, j = [s], s, first
+            while True:
+                seen.update({(i, j), (j, i)})
+                line.append(j)
+                on = [q for q in links[j] if (j, q) not in seen] if len(links[j]) == 2 else []
+                if not on:
+                    break
+                i, j = j, on[0]
+            pts = P[line]
+            keep = np.concatenate([[True], np.linalg.norm(np.diff(pts, axis=0), axis=1) > 0.0])
+            if keep.sum() >= 2:
+                out.append([tuple(map(float, p)) for p in pts[keep]])
+    return out
+
+
+def cut(ob, planes_):
+    """[(plane index, world points)]: where the planes (origin, rotation) cut a surface (inside its trim) or a mesh."""
+    from . import is_surface
+    out = []
+    if not is_surface(ob):
+        from . import meshcore as mc
+        V, T, _F = mc.arrays(ob)
+        V = np.asarray(V, dtype=float)
+        for k, (org, R) in enumerate(planes_):
+            out += [(k, pts) for pts in mesh_section(V, T, np.array(org), np.array(R.col[2]))]
+        return out
     from .diagnose import face_of
     from .evaluate import clip_chain
     sc = _sc()
-    out = []
-    obs = surfaces(ds) if obs is None else obs
-    for o in obs:
-        S, loops = face_of(o)
-        P = np.array(S[6], dtype=float)
-        for k, (org, R) in enumerate(planes(ds)):
-            n = np.array(R.col[2])
-            d = (P - np.array(org)) @ n
-            if d.min() > 1e-12 or d.max() < -1e-12:      # the CV hull is on one side: no section
-                continue
-            half = 1.2 * float(np.max(np.linalg.norm(P - np.array(org), axis=1))) + 1e-9
-            for ch in sc.intersect_surfaces(S, _plane_surface(org, R, half), 32):
-                for pts in clip_chain(S, loops, ch):
-                    if len(pts) >= 2:
-                        pts = [tuple(map(float, p)) for p in pts]
-                        if np.linalg.norm(np.subtract(pts[0], pts[-1])) > 1e-9 * (1.0 + np.linalg.norm(pts[0])):
-                            pts[0] = _snap_end(S, np.array(org), n, pts[0])     # open: ends exactly on the edge
-                            pts[-1] = _snap_end(S, np.array(org), n, pts[-1])
-                        out.append((o.name, k, pts))
+    S, loops = face_of(ob)
+    P = np.array(S[6], dtype=float)
+    for k, (org, R) in enumerate(planes_):
+        n = np.array(R.col[2])
+        d = (P - np.array(org)) @ n
+        if d.min() > 1e-12 or d.max() < -1e-12:      # the CV hull is on one side: no section
+            continue
+        half = 1.2 * float(np.max(np.linalg.norm(P - np.array(org), axis=1))) + 1e-9
+        for ch in sc.intersect_surfaces(S, _plane_surface(org, R, half), 32):
+            for pts in clip_chain(S, loops, ch):
+                if len(pts) >= 2:
+                    pts = [tuple(map(float, p)) for p in pts]
+                    if np.linalg.norm(np.subtract(pts[0], pts[-1])) > 1e-9 * (1.0 + np.linalg.norm(pts[0])):
+                        pts[0] = _snap_end(S, np.array(org), n, pts[0])     # open: ends exactly on the edge
+                        pts[-1] = _snap_end(S, np.array(org), n, pts[-1])
+                    out.append((k, pts))
     return out
+
+
+def sections(ds, obs=None):
+    """[(object name, plane index, world points)]: the section pieces inside the trims."""
+    pl = planes(ds)
+    return [(o.name, k, pts) for o in (surfaces(ds) if obs is None else obs) for k, pts in cut(o, pl)]
 
 
 def _snap_end(S, o, n, p):
@@ -235,9 +312,16 @@ def section_curve(S, o, n, pts, tol):
     return (3, knots, [tuple(map(float, c)) for c in cvs], None)
 
 
+def polyline_curve(pts):
+    """A curve of degree 1 through the points, its parameter the length along them."""
+    P = np.asarray(pts, dtype=float)
+    s = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(P, axis=0), axis=1))])
+    return (1, [0.0, *map(float, s), float(s[-1])], [tuple(map(float, p)) for p in P], None)
+
+
 def make_geom(context, ds):
     """Geom: the sections as curves in a new group xsec_group (Alias). Returns the curve objects."""
-    from . import to_local
+    from . import is_surface, to_local
     from .curves import new_curve_object, rebuild_display, write_curve
     from .diagnose import face_of
     from .groups import alias_name
@@ -252,10 +336,14 @@ def make_geom(context, ds):
     pl = planes(ds)
     faces = {}
     for name, k, pts in secs:
-        S = faces.setdefault(name, face_of(bpy.data.objects[name]))[0]
         org, R = pl[k]
         try:
-            crv = section_curve(S, np.array(org), np.array(R.col[2]), pts, tol)
+            if is_surface(bpy.data.objects[name]):
+                if name not in faces:
+                    faces[name] = face_of(bpy.data.objects[name])
+                crv = section_curve(faces[name][0], np.array(org), np.array(R.col[2]), pts, tol)
+            else:
+                crv = polyline_curve(pts)
         except (ValueError, RuntimeError):
             continue
         ob = new_curve_object(context, alias_name("xsec"), "CV", crv[2][0])
@@ -271,11 +359,10 @@ def make_geom(context, ds):
 def make_planes(context, ds):
     """Create Planes: a construction plane at every section plane."""
     from .groups import alias_name
-    from .surfedit import sworld
     obs = surfaces(ds)
     size = 0.2
     if obs:
-        P = np.vstack([np.array(sworld(o)[6], dtype=float) for o in obs])
+        P = np.vstack([hull_points(o) for o in obs])
         size = 0.5 * float(np.linalg.norm(P.max(axis=0) - P.min(axis=0))) or size
     made = []
     for org, R in planes(ds):
@@ -294,10 +381,12 @@ def make_planes(context, ds):
 
 # --------------------------------------------------------------------------- display
 
-def invalidate(names=None):
-    """Sections measured again (a surface changed, or an option)."""
+def invalidate(geometry=True):
+    """Sections measured again (an object changed, or, geometry False, an option)."""
     STATE["key"] = None
     STATE["version"] += 1
+    if geometry:
+        STATE["fits"].clear()
 
 
 def _redraw():
@@ -311,7 +400,7 @@ def _redraw():
 
 
 def _changed(self, context):
-    invalidate()
+    invalidate(False)
     _clip(context)
     _redraw()
 
@@ -329,23 +418,44 @@ def _clip(context=None):
 
 
 def _comb_lines(ds, secs):
-    """Curvature combs on the sections: Curvature Samples quills per section, Curvature Scale x 100 mm^2 per 1/mm."""
+    return comb_lines(secs, planes(ds), ds.curv_samples, ds.curv_scale)
+
+
+def _apart(pts, least):
+    """The points without those nearer than `least` to the one before (a plane along an edge gives points 1e-6 mm apart, whose directions
+    are noise: the comb had quills of kilometres there). The ends stay."""
+    P = [np.asarray(p, dtype=float) for p in pts]
+    keep = [P[0]]
+    for p in P[1:-1]:
+        if np.linalg.norm(p - keep[-1]) > least:
+            keep.append(p)
+    if len(keep) > 1 and np.linalg.norm(P[-1] - keep[-1]) <= least:
+        keep.pop()
+    return [*keep, P[-1]]
+
+
+def comb_lines(secs, pl, samples, scale):
+    """Curvature combs on the sections: Curvature Samples quills per section, Curvature Scale x 100 mm^2 per 1/mm (pl: the planes)."""
+    from . import is_surface
     from .diagnose import face_of
     from .measure import curvature_at
     from .units import mm_per_unit
     mm = mm_per_unit(bpy.context.scene)
     unit = COMB_MM2 / (mm * mm)                       # scene units^2
-    pl = planes(ds)
     out = []
     faces = {}
     for name, k, pts in secs:
-        key = (name, k, len(pts), tuple(round(c, 9) for c in pts[0]), tuple(round(c, 9) for c in pts[-1]))
+        if not is_surface(bpy.data.objects.get(name)):   # (a mesh's section has corners, no curvature)
+            continue
+        key = (name, k, len(pts), tuple(round(float(c), 9) for c in (*pl[k][0], *pl[k][1].col[2])), tuple(round(c, 9) for c in pts[0]), tuple(round(c, 9) for c in pts[-1]))
         crv = STATE["fits"].get(key)
         if crv is None:
-            S = faces.setdefault(name, face_of(bpy.data.objects[name]))[0]
+            if name not in faces:
+                faces[name] = face_of(bpy.data.objects[name])
+            S = faces[name][0]
             org, R = pl[k]
             try:
-                crv = section_curve(S, np.array(org), np.array(R.col[2]), pts, 1e-3 / mm)
+                crv = section_curve(S, np.array(org), np.array(R.col[2]), _apart(pts, 1e-3 / mm), 1e-3 / mm)
             except (ValueError, RuntimeError):
                 continue
             if len(STATE["fits"]) > 400:
@@ -353,13 +463,13 @@ def _comb_lines(ds, secs):
             STATE["fits"][key] = crv
         a, b = crv[1][0], crv[1][-1]
         tips = []
-        for t in np.linspace(a, b, max(2, ds.curv_samples)):
+        for t in np.linspace(a, b, max(2, samples)):
             kk, p, c = curvature_at(crv, float(t))
             if c is None:
                 tip = p
             else:
                 d = p - c
-                tip = p + d / np.linalg.norm(d) * kk * ds.curv_scale * unit
+                tip = p + d / np.linalg.norm(d) * kk * scale * unit
             out += [tuple(p), tuple(tip)]
             tips.append(tuple(tip))
         for t0, t1 in zip(tips[:-1], tips[1:]):
@@ -405,45 +515,161 @@ def _draw():
             batch_for_shader(shader, 'LINES', {"pos": coords}).draw(shader)
     lines(STATE["lines"], CURVATURE_COLOR if ds.curvature else SECTION_COLOR, 2.0)
     lines(STATE["combs"], CURVATURE_COLOR, 1.0)
-    if STATE["op"] is not None:                      # the manipulator while the tool runs
+    if STATE["op"] is not None:                      # the section plane while the tool runs
         o, R = frame(ds)
-        s = _handle_size(ds)
-        lines([tuple(o), tuple(o + R.col[0] * s)], (0.95, 0.15, 0.15, 1.0), 2.5)
-        lines([tuple(o), tuple(o + R.col[1] * s)], (0.2, 0.85, 0.2, 1.0), 2.5)
-        lines([tuple(o), tuple(o + R.col[2] * s)], (0.25, 0.45, 1.0, 1.0), 2.5)
-        q = [o + (R.col[0] * a + R.col[1] * b) * (0.5 * s) for a, b in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
-        lines([tuple(x) for i in range(4) for x in (q[i], q[(i + 1) % 4])], (1.0, 0.9, 0.2, 1.0), 1.5)
+        s = _plane_size(ds)
+        for at in (o, offset_origin(ds)):
+            if at is not None:
+                q = [at + (R.col[0] * a + R.col[1] * b) * (0.5 * s) for a, b in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
+                lines([tuple(x) for i in range(4) for x in (q[i], q[(i + 1) % 4])], (1.0, 0.9, 0.2, 1.0), 1.5)
     gpu.state.blend_set('NONE')
 
 
-def _handle_size(ds):
-    from .surfedit import sworld
+def _plane_size(ds):
     obs = surfaces(ds)
     if not obs:
         return 0.05
-    P = np.vstack([np.array(sworld(o)[6], dtype=float) for o in obs])
+    P = np.vstack([hull_points(o) for o in obs])
     return 0.2 * float(np.linalg.norm(P.max(axis=0) - P.min(axis=0))) or 0.05
+
+
+# --------------------------------------------------------------------------- the manipulator
+
+REACH = {"center": 8.0, "circle": 12.0, "arrow": 15.0, "icon": 10.0, "offset": 12.0}      # pixels, as planeman.hit
+CLICK_PX = 3.0                                       # a press that moves less is a click
+
+
+def _plane(ds):
+    """What the construction plane's manipulator asks of a plane."""
+    o, R = frame(ds)
+    return SimpleNamespace(matrix_world=Matrix.LocRotScale(o, R, None))
+
+
+def offset_origin(ds):
+    """Where the second clipping plane lies (Clip Offset), or None."""
+    if not (ds.vclip and ds.vclip_use_offset):
+        return None
+    o, R = frame(ds)
+    return o + R.col[2] * (-ds.vclip_offset if ds.vclip_flip else ds.vclip_offset)
+
+
+def layout(ds, region, rv3d):
+    """{(kind, axis): place in the region}: the centre, per axis an arrow (move) and a ball (turn), on X and Y a small square (the plane
+    across that axis), the second clipping plane's arrow. Empty behind the view."""
+    L = planeman.layout(_plane(ds), region, rv3d)
+    if L is None:
+        return {}
+    L = {k: p for k, p in L.items() if k[0] != "square"}
+    at = offset_origin(ds)
+    q = view3d_utils.location_3d_to_region_2d(region, rv3d, at) if at is not None else None
+    if q is not None and ("arrow", 2) in L:
+        L[("offset", 2)] = q
+    return L
+
+
+def hit(ds, region, rv3d, mouse):
+    """The handle (kind, axis) under the mouse, or None."""
+    m = Vector(mouse)
+    near = [((p - m).length / REACH[key[0]], key[0] == "center", key) for key, p in layout(ds, region, rv3d).items()]
+    near = [x for x in near if x[0] <= 1.0]
+    return min(near, key=lambda x: x[:2])[2] if near else None
+
+
+def place(ds, o, R):
+    """The section plane at o with the rotation R (the Euler angles nearest the ones it has)."""
+    ds.tx, ds.ty, ds.tz = o
+    ds.rotate = R.to_euler('XYZ', Euler(tuple(ds.rotate), 'XYZ'))
+
+
+def state_of(ds):
+    """What a drag changes: (origin, rotation, Clip Offset)."""
+    return (*frame(ds), ds.vclip_offset)
+
+
+def put_back(ds, start):
+    place(ds, *start[:2])
+    ds.vclip_offset = start[2]
+
+
+def drag(ds, key, start, region, rv3d, m0, m1, turn=False, to=None):
+    """The plane after the handle `key` went from m0 to m1 (region pixels); start: state_of before the drag; turn: the centre turns the
+    plane instead of moving it; to: the point the centre goes to (a snap)."""
+    o, R, off = start
+    kind, i = key
+    if kind == "offset":
+        n = R.col[2] * (-1.0 if ds.vclip_flip else 1.0)
+        ds.vclip_offset = max(0.0, off + planeman._axis_param(region, rv3d, m1, o, n) - planeman._axis_param(region, rv3d, m0, o, n))
+    elif kind == "center" and turn:                   # as a ball under the mouse: about the view's own axes
+        V = rv3d.view_matrix.to_3x3().normalized()
+        a = math.radians(planeman.DEG_PER_PX)
+        place(ds, o, Matrix.Rotation(a * (m1[0] - m0[0]), 3, V.row[1]) @ Matrix.Rotation(-a * (m1[1] - m0[1]), 3, V.row[0]) @ R)
+    elif kind == "center":
+        at = view3d_utils.region_2d_to_location_3d
+        place(ds, to if to is not None else o + at(region, rv3d, m1, o) - at(region, rv3d, m0, o), R)
+    else:
+        M = planeman.dragged(Matrix.LocRotScale(o, R, None), 1.0, key, region, rv3d, m0, m1)
+        place(ds, M.translation, M.to_3x3())
+
+
+def click(ds, key):
+    """A click on a handle: a square puts the plane across its axis."""
+    if key[0] == "icon":
+        o, R = frame(ds)
+        place(ds, o, planeman.make_normal(Matrix.LocRotScale(o, R, None), key[1]).to_3x3())
+
+
+def typed(ds, key, start, value):
+    """The handle `key` moved by `value` (mm, degrees) from `start`."""
+    from .units import mm_per_unit
+    o, R, off = start
+    d = value / mm_per_unit(bpy.context.scene)
+    if key[0] == "arrow":
+        place(ds, o + R.col[key[1]] * d, R)
+    elif key[0] == "circle":
+        place(ds, o, Matrix.Rotation(math.radians(value), 3, R.col[key[1]]) @ R)
+    elif key[0] == "offset":
+        ds.vclip_offset = max(0.0, off + d)
+
+
+def _draw_px():
+    """The manipulator, at one size on the screen."""
+    op, ctx = STATE["op"], bpy.context
+    region, rv3d = ctx.region, ctx.region_data
+    ds = getattr(ctx.scene, "surfcore_dynsec", None)
+    if op is None or ds is None or region is None or rv3d is None:
+        return
+    L = layout(ds, region, rv3d)
+    if not L:
+        return
+    import blf
+    sel, turn = getattr(op, "sel", None), getattr(op, "turn", False)
+    planeman.draw_handles(_plane(ds), L, region, rv3d, sel, "Free rotate" if turn else "Free move")
+    if sel is not None and op.typed:
+        q = L.get(sel, L[("center", None)])
+        blf.size(0, 13)
+        blf.color(0, 1.0, 1.0, 1.0, 1.0)
+        blf.position(0, q.x + 14, q.y - 18, 0)
+        blf.draw(0, f"{op.typed} {'deg' if sel[0] == 'circle' else 'mm'}")
 
 
 # --------------------------------------------------------------------------- the tool
 
-PROMPT = "Dynamic Section: use the manipulator (drag the blue normal) to move the sections, or click surfaces to " \
-         "select / unselect them   Esc / Enter: done"
+PROMPT = "Dynamic Section: use the manipulator to define sections (arrows move, balls turn, squares: across that axis; then type an " \
+         "amount), or click surfaces / meshes to select or unselect them   Esc / Enter: done"
 
 
 class SURFCORE_OT_dynamic_section(bpy.types.Operator):
-    """Dynamic Section (Alias: Evaluate): live sections of the picked surfaces by a plane (or several, Step Size
-    apart); click surfaces to add or remove them, drag the manipulator's normal; Geom makes curves"""
+    """Dynamic Section (Alias: Evaluate): live sections of the picked surfaces and meshes by a plane (or several, Step Size
+    apart); click objects to add or remove them, drag the manipulator's handles; Geom makes curves"""
     bl_idname = "surfcore.dynamic_section"
     bl_label = "Dynamic Section"
     bl_options = {'REGISTER'}
 
     def invoke(self, context, event):
-        from .surfedit import picked_surfaces
         ds = settings(context)
         if STATE["op"] is not None:
             STATE["op"] = None                       # a second start replaces the first
-        obs = picked_surfaces(context)
+        obs = picked(context)
         set_surfaces(ds, obs)
         if obs and not ds.started:                   # Alias: the first start centres the plane on the picks
             c = cv_centre(obs)
@@ -452,7 +678,7 @@ class SURFCORE_OT_dynamic_section(bpy.types.Operator):
         ds.rotate = (0.0, 0.0, 0.0)                  # Alias: Rotate back to 0 at every start
         ds.shown = True
         self.area = context.area
-        self.drag = None
+        self.reset()
         STATE["op"] = self
         from .prompts import running
         running(self, self._finish)              # another tool chosen: the sections end as with Esc
@@ -464,10 +690,14 @@ class SURFCORE_OT_dynamic_section(bpy.types.Operator):
         _redraw()
         return {'RUNNING_MODAL'}
 
+    def reset(self):
+        self.drag = None                             # {"key", "from": state_of, "mouse", "moved", "lock"}
+        self.sel, self.base, self.typed = None, None, ""        # the handle last used, the plane before that, the amount typed
+        self.turn = False                            # the centre turns the plane (a ball was clicked last)
+
     def execute(self, context):                      # scripted: the sections of the picked surfaces, no modal
-        from .surfedit import picked_surfaces
         ds = settings(context)
-        obs = picked_surfaces(context)
+        obs = picked(context)
         set_surfaces(ds, obs)
         if obs and not ds.started:
             ds.tx, ds.ty, ds.tz = map(float, cv_centre(obs))
@@ -492,33 +722,27 @@ class SURFCORE_OT_dynamic_section(bpy.types.Operator):
         from .prompts import _viewport_at
         if STATE["op"] is not self:              # replaced, or another tool chosen (its _finish has run)
             return {'CANCELLED'}
+        vp = _viewport_at(context, event)
+        ds = settings(context)
+        if self.drag is not None:                    # (a drag goes on in the view it began in)
+            region, rv3d = self.drag["view"]
+            return self.step(context, ds, region, rv3d, (event.mouse_x - region.x, event.mouse_y - region.y), event.type, event.value,
+                             alt=event.alt, ctrl=event.ctrl) or {'RUNNING_MODAL'}
+        if vp is not None and self.key_in(ds, event.type, event.value, event.unicode):
+            _redraw()
+            return {'RUNNING_MODAL'}
         if event.type in {'ESC', 'RET', 'NUMPAD_ENTER'} and event.value == 'PRESS':
             return self._finish(context)
-        hit = _viewport_at(context, event)
-        if hit is None:
+        if vp is None:
             return {'PASS_THROUGH'}                  # sidebar (the control), headers, other areas
-        _win, area, region = hit
+        _win, area, region = vp
         rv3d = area.spaces.active.region_3d
         mouse = Vector((event.mouse_x - region.x, event.mouse_y - region.y))
-        ds = settings(context)
-        if event.type in {'MOUSEMOVE', 'INBETWEEN_MOUSEMOVE', 'LEFTMOUSE'} and self.drag is not None:
-            o0, n, t0 = self.drag                    # the plane follows the mouse along its normal
-            t = _along_normal_from(o0, n, region, rv3d, mouse)
-            if t is not None:
-                p = o0 + n * (t - t0)
-                ds.tx, ds.ty, ds.tz = p.x, p.y, p.z
-            if event.type == 'LEFTMOUSE' and event.value == 'RELEASE':
-                self.drag = None
-            return {'RUNNING_MODAL'}
         if event.type == 'RIGHTMOUSE' and event.value == 'PRESS':
             return self._finish(context)
         if event.type == 'LEFTMOUSE' and event.value == 'PRESS':
-            if _near_handle(ds, region, rv3d, mouse):
-                t = _along_normal(ds, region, rv3d, mouse)
-                if t is not None:
-                    o, R = frame(ds)
-                    self.drag = (o.copy(), R.col[2].copy(), t)
-                    return {'RUNNING_MODAL'}
+            if self.step(context, ds, region, rv3d, mouse, 'LEFTMOUSE', 'PRESS'):
+                return {'RUNNING_MODAL'}
             ob = _surface_under(context, region, rv3d, mouse)
             if ob is not None:
                 obs = surfaces(ds)
@@ -535,40 +759,57 @@ class SURFCORE_OT_dynamic_section(bpy.types.Operator):
             return {'RUNNING_MODAL'}
         return {'PASS_THROUGH'}
 
+    def step(self, context, ds, region, rv3d, mouse, kind, value, alt=False, ctrl=False):
+        """One mouse event at `mouse` (region pixels) for the manipulator (needs no window); None: not its business."""
+        g = self.drag
+        if g is None:
+            key = hit(ds, region, rv3d, mouse) if kind == 'LEFTMOUSE' and value == 'PRESS' else None
+            if key is None:
+                return None
+            self.drag = {"key": key, "from": state_of(ds), "mouse": tuple(mouse), "moved": False, "lock": {}, "view": (region, rv3d)}
+            return {'RUNNING_MODAL'}
+        if kind in {'ESC', 'RIGHTMOUSE'} and value == 'PRESS':
+            put_back(ds, g["from"])
+            self.drag = None
+        elif kind in {'MOUSEMOVE', 'INBETWEEN_MOUSEMOVE'} or kind == 'LEFTMOUSE' and value == 'RELEASE':
+            g["moved"] |= (Vector(mouse) - Vector(g["mouse"])).length >= CLICK_PX
+            if g["moved"] and g["key"][0] != "icon":
+                to = None
+                if g["key"][0] == "center" and not self.turn and (alt or ctrl):       # Alt / Ctrl: the grid, points, curves
+                    from .curves import drag_point
+                    to = Vector(drag_point(context, region, rv3d, g["from"][0], g["mouse"], tuple(mouse), alt, ctrl, g["lock"])[0])
+                drag(ds, g["key"], g["from"], region, rv3d, g["mouse"], tuple(mouse), self.turn, to)
+            if kind == 'LEFTMOUSE':
+                if not g["moved"]:
+                    click(ds, g["key"])
+                    if g["key"][0] in ("arrow", "circle"):       # Alias: then the centre moves / turns freely
+                        self.turn = g["key"][0] == "circle"
+                self.sel, self.base, self.typed = (g["key"], g["from"], "") if g["key"][0] in ("arrow", "circle", "offset") else (None, None, "")
+                self.drag = None
+        _redraw()
+        return {'RUNNING_MODAL'}
 
-def _near_handle(ds, region, rv3d, mouse, px=10.0):
-    """The mouse is on the manipulator's normal (the blue line, its origin included)."""
-    o, R = frame(ds)
-    s = _handle_size(ds)
-    a = view3d_utils.location_3d_to_region_2d(region, rv3d, o)
-    b = view3d_utils.location_3d_to_region_2d(region, rv3d, o + R.col[2] * s)
-    if a is None or b is None:
+    def key_in(self, ds, kind, value, char):
+        """A key for the amount of the handle last used; False: not its business."""
+        if self.sel is None or value != 'PRESS':
+            return False
+        if char and char in "0123456789.-" or kind == 'BACK_SPACE' and self.typed:
+            self.typed = self.typed[:-1] if kind == 'BACK_SPACE' else self.typed + char
+            try:
+                x = float(self.typed or 0.0)
+            except ValueError:                       # "-", "." or not a number yet
+                return True
+            typed(ds, self.sel, self.base, x)
+            return True
+        if self.typed and kind in {'RET', 'NUMPAD_ENTER', 'ESC'}:
+            if kind == 'ESC':
+                put_back(ds, self.base)
+            self.sel, self.base, self.typed = None, None, ""
+            return True
         return False
-    ab = b - a
-    L2 = ab.length_squared
-    f = 0.0 if L2 == 0 else max(0.0, min(1.0, (mouse - a).dot(ab) / L2))
-    return (a + ab * f - mouse).length < px
-
-
-def _along_normal(ds, region, rv3d, mouse):
-    """Parameter t of the point o + t n of the normal line nearest the mouse ray."""
-    o, R = frame(ds)
-    return _along_normal_from(o, R.col[2], region, rv3d, mouse)
-
-
-def _along_normal_from(o, n, region, rv3d, mouse):
-    ro = view3d_utils.region_2d_to_origin_3d(region, rv3d, mouse)
-    rd = view3d_utils.region_2d_to_vector_3d(region, rv3d, mouse).normalized()
-    w = o - ro
-    b = n.dot(rd)
-    den = 1.0 - b * b
-    if den < 1e-9:
-        return None
-    return float((b * w.dot(rd) - w.dot(n)) / den)
 
 
 def _surface_under(context, region, rv3d, mouse):
-    from . import is_surface
     from .borders import scene_ray_cast
     org = view3d_utils.region_2d_to_origin_3d(region, rv3d, mouse)
     d = view3d_utils.region_2d_to_vector_3d(region, rv3d, mouse)
@@ -576,7 +817,7 @@ def _surface_under(context, region, rv3d, mouse):
     if not hit or ob is None:
         return None
     owner = ob.parent if ob.get("sc_display") and ob.parent is not None else ob
-    return owner if is_surface(owner) else None
+    return owner if can_cut(owner) else None
 
 
 class SURFCORE_OT_dynamic_section_action(bpy.types.Operator):
@@ -673,7 +914,7 @@ def draw_control(layout, context):
     col.operator("surfcore.dynamic_section_action", text="Geom").action = "GEOM"
     col.operator("surfcore.dynamic_section_action", text="Create Planes").action = "PLANES"
     col.operator("surfcore.dynamic_section_action", text="Rotation Reset").action = "RESET"
-    L.label(text=f"{len(surfaces(ds))} surface(s); Esc / Enter: done")
+    L.label(text=f"{len(surfaces(ds))} surface(s) / mesh(es); Esc / Enter: done")
     return True
 
 
@@ -722,13 +963,15 @@ def register():
         bpy.utils.register_class(c)
     bpy.types.Scene.surfcore_dynsec = bpy.props.PointerProperty(type=SurfcoreDynSection)
     STATE["handle"] = bpy.types.SpaceView3D.draw_handler_add(_draw, (), 'WINDOW', 'POST_VIEW')
+    STATE["handle_px"] = bpy.types.SpaceView3D.draw_handler_add(_draw_px, (), 'WINDOW', 'POST_PIXEL')
 
 
 def unregister():
     STATE["op"] = None
-    if STATE["handle"] is not None:
-        bpy.types.SpaceView3D.draw_handler_remove(STATE["handle"], 'WINDOW')
-        STATE["handle"] = None
+    for h in ("handle", "handle_px"):
+        if STATE[h] is not None:
+            bpy.types.SpaceView3D.draw_handler_remove(STATE[h], 'WINDOW')
+            STATE[h] = None
     if hasattr(bpy.types.Scene, "surfcore_dynsec"):
         del bpy.types.Scene.surfcore_dynsec
     for c in reversed(CLASSES):

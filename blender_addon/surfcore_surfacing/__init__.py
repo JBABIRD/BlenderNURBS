@@ -38,17 +38,19 @@ from . import curves, degree_ui, importing, mmenus, picking, surftools
 from . import cadio
 from . import curveval
 from . import boxmode, clayshade, occlusion, floatopts, icons, isoangle, isophotes, layers, layersymm, lighttunnel, symmdisp
-from . import isocurves, orientation, subdivpick
+from . import isocurves, orientation, subdivpick, surfeval
 from . import usertexture
 from . import history
 from . import arrays
 from . import visualclip
 from . import dynsection
+from . import devtable, xsections
 from . import checkmodel
 from . import devmap
 from . import borders
 from . import isoparms
 from . import groups
+from . import menutools
 from . import orient, visual
 from . import dynmeasure
 from . import construct
@@ -57,9 +59,9 @@ from . import mmedit
 from . import extendfree
 from . import navigate
 from . import zebra as zebra_shade
-from . import accelsurf, ballcorner, blendedit, cornerblend, cos, curveedit, diagnose, edges, editpoints, evaluate, fflange, fourpoint, handles, keypoints, measure, meshfit, meshtools, palette, panelgap, place, profileblend, prompts, shellbool, sketch, stitchseam, filletradius, profileman, varoffman, twistman, latticerig, conformrig, surfedit, symfillet, transformcv, trimtool, tuboffset, units
-from . import objoffset
-from . import symmodel, wrapcv
+from . import accelsurf, angdev, ballcorner, bendman, blendedit, cornerblend, cos, curveedit, diagnose, edges, editpoints, evaluate, fflange, fourpoint, handles, keypoints, measure, meshfit, meshtools, palette, panelgap, place, profileblend, prompts, shellbool, sketch, stitchseam, filletradius, profileman, varoffman, twistman, latticerig, conformrig, surfedit, symfillet, transformcv, trimtool, tuboffset, units
+from . import objoffset, trimedge
+from . import softmod, symmodel, wrapcv, conformman, rigrecord, tubeman
 from . import planeman
 from . import vecman
 from . import selsync
@@ -397,6 +399,7 @@ def _clear_display_cache(_dummy=None):
 def _after_undo(*_args):
     selsync.forget()
     borders.invalidate()                    # undo and redo can put meshes back at the same addresses
+    xsections.invalidate()
 
 
 def with_display(ob):
@@ -606,6 +609,73 @@ def do_align(slave, master, master_edge, slave_edge, level, tangent_scale):
     return moved, betas, far
 
 
+def _write_aligned(slave, old, new):
+    """Write an aligned surface (world) into the slave `old` was read from. True when something moved."""
+    if tuple(new[:2]) != tuple(old[:2]) or new[4:6] != old[4:6] or list(new[2]) != list(old[2]) or list(new[3]) != list(old[3]):
+        from .degree_ui import write_surface
+        write_surface(slave, (*new[:6], to_local(slave, new[6]), new[7]))
+        return True
+    return set_cage_points(slave, to_local(slave, new[6]))
+
+
+def align_start(slave, link):
+    """The slave as it was before the alignment in `link` (world), if its CVs are still those the alignment made;
+    else as it is now."""
+    cur = surface_tuple(slave, False)
+    b, made = link.get("before"), link.get("made")
+    if b and made and len(made) == len(cur[6]):
+        P = np.array(cur[6])
+        if np.abs(P - np.array(made)).max() <= 1e-6 * max(1e-9, float(np.ptp(P, axis=0).max())):
+            return (b[0], b[1], b[2], b[3], b[4], b[5], to_world(slave, [tuple(p) for p in b[6]]), b[7])
+    link.pop("before", None)
+    return surface_tuple(slave, True)
+
+
+def do_align_alias(slave, master, link):
+    """Align with Alias' rule and options (link["rule"] == "ALIAS") and write the slave; `link` gets the slave's CVs
+    from before and after, so that the next update starts from the same ones. Returns (betas, far, contact uv, gap)."""
+    from .surfedit import polynomial_surface
+    M, loops, data, edge = polynomial_surface(surface_tuple(master, True)), [], [], link["master_edge"]
+    if link.get("mode") == "COS":
+        c = bpy.data.objects.get(link.get("cos", ""))
+        if c is None or "sc_cos" not in c:
+            raise ValueError("the curve on surface is gone")
+        edge, data = "TRIM", [(float(q[0]), float(q[1])) for q in json.loads(c["sc_cos"])["uv"]]
+    elif link.get("mode") == "TRIM":
+        loops = master_trim_loops(master)
+        if not loops:
+            raise ValueError("the master is not trimmed")
+        edge, data = "TRIM", loops[min(link.get("loop", 0), len(loops) - 1)]
+    S = align_start(slave, link)
+    o = dict(link.get("opts") or {})
+    if link.get("vector"):                       # Vector: its direction now
+        o["vector"] = tuple(link["dir"])
+        if link["vector"] == "PICKED":
+            from .curveedit import picked_vector_axis
+            try:
+                o["vector"] = tuple(picked_vector_axis(link.get("picked_vector")))
+            except ValueError:
+                pass
+    new, betas, far, contact, gap = sc.align_alias(M, edge, S, link["slave_edge"], link["level"], link.get("tangent_scale", 1.0),
+                                                   data=data, trims=loops, refine_tol=link.get("refine_tol", 0.0), **o)
+    link["before"] = [S[0], S[1], list(S[2]), list(S[3]), S[4], S[5], [list(p) for p in to_local(slave, S[6])],
+                      None if S[7] is None else list(S[7])]
+    _write_aligned(slave, surface_tuple(slave, True), new)
+    link["made"] = [list(p) for p in surface_tuple(slave, False)[6]]
+    return betas, far, contact, gap
+
+
+def check_alias(slave, master, link, scene):
+    """Continuity at the place the slave was aligned to (its edge row stays off it with Lock Position Row)."""
+    if link.get("opts", {}).get("lock_position"):
+        slave[REPORT_KEY] = text = "Lock Position Row: the edge row stays where it was"
+        return "", text
+    lv, text = check_face(slave, master, link["slave_edge"], scene)
+    if lv == "G2" and link["level"] == "G3":      # (the third order is not measured here; it is built in)
+        text = slave[REPORT_KEY] = text + "  (G3 not measured)"
+    return lv, text
+
+
 def check(slave, master, master_edge, slave_edge, scene):
     m = surface_tuple(master, world=True)
     s = surface_tuple(slave, world=True)
@@ -627,6 +697,9 @@ ALIGN_VECTORS = [("X", "X", ""), ("Y", "Y", ""), ("Z", "Z", ""),
                  ("NORMAL", "Normal", "Along the master's normals (the closest points)"),
                  ("PICKED", "Picked", "Along a construction vector (Picked Vector; Trim's Retain Vector or Curve "
                                       "Trim's Create Vector make one)")]
+ALIGN_ENDS = [("AUTO", "Automatic", "Edge at a natural edge, Skew at a trimmed edge or a curve on surface (as Alias)"),
+              ("EDGE", "Edge", "The slave's rows leave the edge in the master's direction across it"),
+              ("SKEW", "Skew", "They keep the slave's own direction, laid into the master's tangent plane")]
 MASTER_EDGES = EDGES + [("TRIM", "Trim edge", "The master's trimmed edge nearest the slave")]
 
 
@@ -1116,14 +1189,20 @@ def make_or_update_sblend(ob, link):
     a, b = bpy.data.objects.get(link["a"]), bpy.data.objects.get(link["b"])
     if not (is_surface(a) and is_surface(b)):
         raise ValueError("a source surface of this blend is missing")
+    part_a = part_b = (0.0, 1.0)                # the parts of the two edges the blend uses
+    notes = []
     if link.get("crown") and link["la"] == link["lb"] == "G0":
-        res = _crowned_g0_blend(surface_tuple(a, True), link["edge_a"], surface_tuple(b, True), link["edge_b"],
-                                link["crown"])
-    else:
+        (A, ea), (B, eb) = trimedge.sides(a.name, link["edge_a"], b.name, link["edge_b"])
+        res = _crowned_g0_blend(A, ea, B, eb, link["crown"])
+    elif any(x in link for x in ("flow", "range", "form_factor", "explicit")):      # the options beyond Alias' defaults
+        from .freeform import freeform_blend
+        from .fflange import _tol
         from .surfedit import polynomial_surface
-        res = sc.blend_surface(polynomial_surface(surface_tuple(a, True)), link["edge_a"],
-                               polynomial_surface(surface_tuple(b, True)), link["edge_b"],
-                               link["la"], link["lb"], link.get("ta", 1.0), link.get("tb", 1.0))
+        (A, ea), (B, eb) = trimedge.sides(a.name, link["edge_a"], b.name, link["edge_b"])
+        res, part_a, part_b, notes = freeform_blend(sc, polynomial_surface(A), ea, polynomial_surface(B), eb, link, _tol())
+    else:
+        res = trimedge.blend_surface(a.name, link["edge_a"], b.name, link["edge_b"], link["la"], link["lb"], link.get("ta", 1.0),
+                                     link.get("tb", 1.0))
     if ob is None:
         ob = create_cage("Blend Surface", res, a.users_collection)
     else:
@@ -1147,9 +1226,12 @@ def make_or_update_sblend(ob, link):
     sc_ = bpy.context.scene
     tol = (sc_.surfcore_tol_position, sc_.surfcore_tol_angle, sc_.surfcore_tol_curv / 100.0)
     bw = surface_tuple(ob, True)
-    ra = sc.surface_continuity(surface_tuple(a, True), link["edge_a"], bw, "V0", 40, *tol)
-    rb = sc.surface_continuity(surface_tuple(b, True), link["edge_b"], bw, "V1", 40, *tol)
-    ob[REPORT_KEY] = f"{link['a']}: {ra[0]} (curv {ra[3] * 100:.3f}%)   {link['b']}: {rb[0]} (curv {rb[3] * 100:.3f}%)"
+    from .surfopts import surface_part
+    ra, rb = (trimedge.level(o.name, e, bw, edge) if trimedge.is_trim(e) else
+              sc.surface_continuity(surface_part(sc, surface_tuple(o, True), e, *part), e, bw, edge, 40, *tol)
+              for o, e, edge, part in ((a, link["edge_a"], "V0", part_a), (b, link["edge_b"], "V1", part_b)))
+    ob[REPORT_KEY] = f"{link['a']}: {ra[0]} (curv {ra[3] * 100:.3f}%)   {link['b']}: {rb[0]} (curv {rb[3] * 100:.3f}%)" \
+        + "".join("; " + x for x in notes)
     rebuild_display(ob)
     return ob
 
@@ -1260,7 +1342,11 @@ def refresh(ob, depth=0, used=None, touched=None):
         master = bpy.data.objects.get(link["master"])
         if is_surface(master):
             try:
-                if link.get("mode") in ("TRIM", "PROJECT", "COS"):
+                if link.get("rule") == "ALIAS":
+                    do_align_alias(ob, master, link)
+                    ob[LINK_KEY] = json.dumps(link)
+                    check_alias(ob, master, link, bpy.context.scene)
+                elif link.get("mode") in ("TRIM", "PROJECT", "COS"):
                     do_align_face(ob, master, link)
                     check_face(ob, master, link["slave_edge"], bpy.context.scene)
                 else:
@@ -1646,6 +1732,11 @@ def on_depsgraph_update(scene, depsgraph):
                 print(f"surfcore: symmetry of {o.name!r} failed: {e!r}")
             finally:
                 _busy = False
+        if softmod.KEY in o:                  # CVs moved by something else after Soft Proportional Modification
+            try:
+                softmod.follow(o)
+            except Exception as e:
+                print(f"surfcore: soft modification history of {o.name!r} failed: {e!r}")
     used = names_in_use() if changed or curves else set()     # nothing follows an object not named in any of these
     for c in curves:
         try:  # one bad object (e.g. malformed sc_* data from a .blend) must not stop the others
@@ -1670,8 +1761,11 @@ def on_depsgraph_update(scene, depsgraph):
     if changed:
         importing.invalidate_contacts()
         visualclip.invalidate()
-        dynsection.invalidate()
         isoparms.invalidate([o.name for o in changed])
+    if changed or others:
+        dynsection.invalidate()               # (meshes are cut too)
+    if changed or curves or others:
+        xsections.invalidate([o.name for o in changed + curves] + others)
     if changed:
         try:                                  # construction points on a surface go with it (Alias' SrfPoint)
             vecman.follow([o.name for o in changed])
@@ -1686,6 +1780,10 @@ def on_depsgraph_update(scene, depsgraph):
             devmap.changed([o.name for o in changed] + others)       # the deviation map follows its sets
         except Exception as e:
             print(f"surfcore: deviation map update failed: {e!r}")
+    try:                                      # the Deviation Table shows the picked locator, measured again just now
+        devtable.follow(bpy.context)
+    except Exception as e:
+        print(f"surfcore: deviation table update failed: {e!r}")
     if lattices and not history.suspended(scene):      # Lattice Rig (engaged): the targets follow the lattice
         _busy = True
         try:
@@ -1995,6 +2093,11 @@ class SURFCORE_OT_blend_curve(bpy.types.Operator):
 
 
 
+BLEND_FLOW = [("EDGE", "Edge Align", "In line with the surfaces' own edges (Alias' default)"),
+              ("CONNECT", "Connect Ends", "From end point to end point, toward each other"),
+              ("DEFAULT", "Default", "At a right angle to the boundaries, where the shorter one ends")]
+
+
 class SURFCORE_OT_blend_surface(bpy.types.Operator):
     """Blend surface between the closest edges of the two selected surfaces"""
     bl_idname = "surfcore.blend_surface"
@@ -2008,8 +2111,28 @@ class SURFCORE_OT_blend_surface(bpy.types.Operator):
                                description="Side 2 Continuity (Alias' Freeform Blend default: G1 Tangent)")
     edge_a: EnumProperty(name="First edge", items=EDGES, default="AUTO")
     edge_b: EnumProperty(name="Active edge", items=EDGES, default="AUTO")
-    tangent_a: FloatProperty(name="Tangent scale first", default=1.0, min=0.05, max=20.0)
-    tangent_b: FloatProperty(name="Tangent scale active", default=1.0, min=0.05, max=20.0)
+    blend_control: EnumProperty(name="Blend Control", default="SHAPE", items=[
+        ("SHAPE", "Shape", "Side 1 and Side 2 Shape set how tightly the blend fits into the corner (Alias' default)"),
+        ("FORM_FACTOR", "Form Factor", "One value for both sides; needs the same continuity, G1 to G3, on both")])
+    form_factor: FloatProperty(name="Form Factor", default=1.0, min=0.1, max=2.0,
+                               description="Length of the innermost over the outermost CV arm across the blend, at both its ends; "
+                                           "lower bends more sharply (Alias: 1.0)")
+    tangent_a: FloatProperty(name="Side 1 Shape", default=1.0, min=0.05, max=20.0,
+                             description="Above 1 tighter into the corner, below 1 rounder toward the edge (Alias: 1.0)")
+    tangent_b: FloatProperty(name="Side 2 Shape", default=1.0, min=0.05, max=20.0,
+                             description="Above 1 tighter into the corner, below 1 rounder toward the edge (Alias: 1.0)")
+    flow_start: EnumProperty(name="Start", items=BLEND_FLOW, default="EDGE", description="How the blend's start edge meets the boundaries")
+    flow_end: EnumProperty(name="End", items=BLEND_FLOW, default="EDGE", description="How the blend's end edge meets the boundaries")
+    modify_range: BoolProperty(name="Modify Range", default=False,
+                               description="Use only a part of the boundaries (not with Edge Align at Start or End)")
+    primary_start: FloatProperty(name="Primary Start", default=0.0, min=0.0, max=1.0, description="Start on side 1 (Alias: 0)")
+    primary_end: FloatProperty(name="Primary End", default=1.0, min=0.0, max=1.0, description="End on side 1 (Alias: 1)")
+    secondary_start: FloatProperty(name="Secondary Start", default=0.0, min=0.0, max=1.0, description="Start on side 2 (Alias: 0)")
+    secondary_end: FloatProperty(name="Secondary End", default=1.0, min=0.0, max=1.0, description="End on side 2 (Alias: 1)")
+    explicit_control: BoolProperty(name="Explicit Control", default=False, description="Set the degree along the blend (Alias: off)")
+    u_degree: IntProperty(name="U Degree", default=5, min=2, max=9, description="Degree along the blend (Alias: 5)")
+    max_spans: IntProperty(name="Max. Spans", default=100, min=1, max=100,
+                           description="Most spans along the blend; the fewest that follow the boundaries are taken (Alias: 100)")
     live: BoolProperty(name="Keep live (history)", default=True)
     crown_mode: EnumProperty(name="Crown Mode", default="OFF", items=[
         ("OFF", "Off", "No crown (Alias' default)"),
@@ -2034,21 +2157,42 @@ class SURFCORE_OT_blend_surface(bpy.types.Operator):
 
     def draw(self, context):
         lay = self.layout
-        for p in ("continuity_a", "continuity_b", "edge_a", "edge_b", "tangent_a", "tangent_b", "live"):
+        for p in ("continuity_a", "continuity_b", "edge_a", "edge_b", "blend_control") \
+                + (("form_factor",) if self.blend_control == "FORM_FACTOR" else ("tangent_a", "tangent_b")) + ("flow_start", "flow_end"):
             lay.prop(self, p)
+        if "EDGE" not in (self.flow_start, self.flow_end):
+            lay.prop(self, "modify_range")
+            if self.modify_range:
+                for p in ("primary_start", "primary_end", "secondary_start", "secondary_end"):
+                    lay.prop(self, p)
+        lay.prop(self, "explicit_control")
+        if self.explicit_control:
+            lay.prop(self, "u_degree")
+            lay.prop(self, "max_spans")
+        lay.prop(self, "live")
         if self.continuity_a == self.continuity_b == "G0":
             from .surftools import draw_crown
             draw_crown(self, lay)
 
     def execute(self, context):
-        b = context.active_object
-        a = next(o for o in context.selected_objects if is_surface(o) and o != b)
+        surfs = [o for o in context.selected_objects if is_surface(o)]
+        ends = trimedge.last_two(context, surfs)
         ea, eb = self.edge_a, self.edge_b
+        if any(e for _n, e in ends):            # picked edges (Pick > Edge), also trim edges
+            if len(ends) < 2:
+                self.report({'INFO'}, "Blend Surface: pick two surfaces or two edges")
+                return {'CANCELLED'}
+            (a, pa), (b, pb) = ((bpy.data.objects[n], e) for n, e in ends)
+            ea, eb = pa or ea, pb or eb
+            edges.set_picked(context.scene, [])
+        else:
+            if len(surfs) < 2:
+                self.report({'INFO'}, "Blend Surface: pick two surfaces or two edges")
+                return {'CANCELLED'}
+            b = context.active_object
+            a = next(o for o in surfs if o != b)
         if "AUTO" in (ea, eb):
-            # auto_edges(master, slave) returns (master edge, slave edge)
-            xb, xa = auto_edges(b, a)
-            ea = xa if ea == "AUTO" else ea
-            eb = xb if eb == "AUTO" else eb
+            ea, eb = trimedge.facing(a, b, ea, eb)
         link = {"a": a.name, "edge_a": ea, "b": b.name, "edge_b": eb, "la": self.continuity_a,
                 "lb": self.continuity_b, "ta": self.tangent_a, "tb": self.tangent_b}
         if self.continuity_a == self.continuity_b == "G0":
@@ -2056,6 +2200,18 @@ class SURFCORE_OT_blend_surface(bpy.types.Operator):
             cr = crown_spec(self)
             if cr:
                 link["crown"] = cr
+        if (self.flow_start, self.flow_end) != ("EDGE", "EDGE"):
+            link["flow"] = [self.flow_start, self.flow_end]
+        rng = [[round(self.primary_start, 6), round(self.primary_end, 6)], [round(self.secondary_start, 6), round(self.secondary_end, 6)]]
+        if self.modify_range and "EDGE" not in (self.flow_start, self.flow_end) and rng != [[0.0, 1.0], [0.0, 1.0]]:
+            link["range"] = rng
+        if self.blend_control == "FORM_FACTOR":
+            if self.continuity_a == self.continuity_b != "G0":
+                link["form_factor"] = round(self.form_factor, 6)
+            else:
+                self.report({'INFO'}, "Freeform Blend: Form Factor needs the same continuity, G1 to G3, on both sides")
+        if self.explicit_control:
+            link["explicit"] = {"deg_u": self.u_degree, "max_spans": self.max_spans}
         global _busy
         _busy = True
         try:
@@ -2067,7 +2223,7 @@ class SURFCORE_OT_blend_surface(bpy.types.Operator):
             _busy = False
         if not self.live:
             del bl[SBLEND_KEY]
-        self.report({'INFO'}, f"Blend Surface {a.name} {ea} -> {b.name} {eb}: {bl[REPORT_KEY]}")
+        self.report({'INFO'}, f"Blend Surface {a.name} {trimedge.label(ea)} -> {b.name} {trimedge.label(eb)}: {bl[REPORT_KEY]}")
         return {'FINISHED'}
 
 
@@ -2118,7 +2274,28 @@ class SURFCORE_OT_align(bpy.types.Operator):
                          description="Project without creating a curve on surface on the master (Alias: off)")
     explicit_control: BoolProperty(name="Explicit Control", default=True,
                                    description="Keep the slave's degree and spans along the edge (Alias: on); off adds "
-                                               "spans until the edge follows a trimmed or projected curve")
+                                               "spans until the edge follows the master's")
+    lock_position: BoolProperty(name="Lock Position Row", default=False,
+                                description="The edge row stays where it is; only the rows behind it are aligned, as if the master "
+                                            "had been moved to it")
+    vector_constraint: BoolProperty(name="Vector", default=False,
+                                    description="The aligned rows move only along the vector below; the edge row goes onto the "
+                                                "master's edge")
+    tangent_balance: BoolProperty(name="Tangent Balance", default=False,
+                                  description="The same tangent factor along the whole edge, the one at its start, instead of every "
+                                              "place keeping its own tangent length")
+    blending: BoolProperty(name="Blending", default=False, description="More CV rows behind the aligned ones move along, less and less")
+    blend_rows: IntProperty(name="Extra CV Rows", default=0, min=0, max=20, description="How many rows more move along")
+    blend_factor: FloatProperty(name="Blend factor", default=1.0, min=0.0, max=1.0,
+                                description="1: the movement runs out evenly over the extra rows; less: they follow more")
+    partial: BoolProperty(name="Partial", default=False,
+                          description="Only to the part of the master's edge that lies beside the slave; off: the slave's edge runs "
+                                      "over the whole edge")
+    use_influence: BoolProperty(name="Position Influence", default=True, description="Use the value below")
+    influence: FloatProperty(name="Position Influence", default=0.0, min=0.0, max=1.0,
+                             description="0: the CVs along the edge keep the slave's own spacing; 1: the master's parameters")
+    start_mode: EnumProperty(name="Start", items=ALIGN_ENDS, default="AUTO")
+    end_mode: EnumProperty(name="End", items=ALIGN_ENDS, default="AUTO")
     master_edge: EnumProperty(name="Master edge", items=MASTER_EDGES, default="AUTO")
     slave_edge: EnumProperty(name="Slave edge", items=EDGES, default="AUTO")
     sc_view: bpy.props.FloatVectorProperty(size=3, default=(0.0, 0.0, 0.0), options={'HIDDEN', 'SKIP_SAVE'})
@@ -2135,18 +2312,45 @@ class SURFCORE_OT_align(bpy.types.Operator):
     def draw(self, context):
         lay = self.layout
         lay.prop(self, "continuity", expand=True)
-        if not self.sc_ends:
+        surfs, edge = not self.sc_ends, self.alignment_type == "EDGE"
+        if surfs:
+            if edge:
+                lay.prop(self, "lock_position")
             lay.prop(self, "alignment_type")
-            if self.alignment_type == "PROJECT":
+            if edge:
+                row = lay.row()
+                row.prop(self, "vector_constraint")
+                sub = row.row()
+                sub.enabled = not self.vector_constraint
+                sub.prop(self, "tangent_balance")
+                row = lay.row()
+                row.prop(self, "blending")
+                sub = row.row()
+                sub.enabled = not self.lock_position
+                sub.prop(self, "partial")
+                lay.prop(self, "use_influence")
+                if self.use_influence:
+                    lay.prop(self, "influence", slider=True)
+                if self.blending:
+                    lay.prop(self, "blend_rows")
+                    sub = lay.row()
+                    sub.enabled = self.blend_rows > 0
+                    sub.prop(self, "blend_factor", slider=True)
+                if not self.vector_constraint:
+                    row = lay.row()
+                    row.prop(self, "start_mode")
+                    row.prop(self, "end_mode")
+            if not edge or self.vector_constraint:
                 lay.prop(self, "vector")
                 if self.vector == "PICKED":
                     lay.prop_search(self, "picked_vector", context.scene, "objects")
+            if not edge:
                 lay.prop(self, "no_cos")
         lay.prop(self, "tangent_scale")
         lay.prop(self, "live")
-        if not self.sc_ends:                     # surfaces: the edges (curves pick their ends by the pick)
+        if surfs:                                # the edges (curves pick their ends by the pick)
             lay.prop(self, "explicit_control")
-            if self.alignment_type == "EDGE":
+            if edge:
                 lay.prop(self, "master_edge")
             lay.prop(self, "slave_edge")
 
@@ -2188,14 +2392,41 @@ class SURFCORE_OT_align(bpy.types.Operator):
             ame, ase = auto_edges(master, slave)
             me = ame if me == "AUTO" else me
             se = ase if se == "AUTO" else se
+        return self._run_alias(context, master, slave, {"mode": "EDGE", "master_edge": me, "slave_edge": se})
+
+    def _run_alias(self, context, master, slave, where):
+        """Align by Alias' rule with the options, to a natural edge, a trim edge or a curve on surface (`where`)."""
+        ends = [self.start_mode, self.end_mode]
+        skew = [m == "SKEW" or m == "AUTO" and where["mode"] != "EDGE" for m in ends]
+        tol = float(getattr(context.scene, "surfcore_tol_position", 1e-5))
+        link = {"rule": "ALIAS", "master": master.name, **where, "level": self.continuity, "tangent_scale": self.tangent_scale,
+                "ends": ends, "refine_tol": 0.0 if self.explicit_control else tol,
+                "opts": {"influence": self.influence if self.use_influence else 0.0, "tangent_balance": self.tangent_balance,
+                         "partial": self.partial and not self.lock_position, "lock_position": self.lock_position,
+                         "blend_rows": self.blend_rows if self.blending else 0, "blend_factor": self.blend_factor,
+                         "skew_start": skew[0], "skew_end": skew[1]}}
+        if self.vector_constraint:
+            if self.vector == "NORMAL":
+                self.report({'WARNING'}, "Align: Vector Normal belongs to Alignment Type Project")
+                return {'CANCELLED'}
+            try:
+                link.update(vector=self.vector, dir=list(self._vector_dir()), picked_vector=self.picked_vector)
+            except ValueError as e:
+                self.report({'WARNING'}, f"Align: {e}")
+                return {'CANCELLED'}
+        try:                                      # run again on its own result: from the slave as it was before
+            old = json.loads(slave.get(LINK_KEY, "{}"))
+        except ValueError:
+            old = {}
+        if all(old.get(x) == link.get(x) for x in ("rule", "master", "slave_edge", "mode")):
+            link.update({x: old[x] for x in ("before", "made") if x in old})
         global _busy
         _busy = True
         try:
-            moved, betas, far = do_align(slave, master, me, se, self.continuity, self.tangent_scale)
-            lv, text = check(slave, master, me, se, context.scene)
+            betas, far, contact, gap = do_align_alias(slave, master, link)
+            lv, text = check_alias(slave, master, link, context.scene)
             if self.live:
-                slave[LINK_KEY] = json.dumps({"master": master.name, "master_edge": me, "slave_edge": se,
-                                              "level": self.continuity, "tangent_scale": self.tangent_scale})
+                slave[LINK_KEY] = json.dumps(link)
             elif LINK_KEY in slave:
                 del slave[LINK_KEY]
             rebuild_display(slave)
@@ -2204,7 +2435,10 @@ class SURFCORE_OT_align(bpy.types.Operator):
             return {'CANCELLED'}
         finally:
             _busy = False
-        msg = f"Align {self.continuity} ({me} -> {se}): {text}"
+        at = {"TRIM": "the trim edge", "COS": f"the curve on surface {where.get('cos')}"}.get(where["mode"], where["master_edge"])
+        msg = f"Align {self.continuity} ({at} of {master.name} -> {where['slave_edge']}): {text}"
+        if self.explicit_control and lv == "none":
+            msg += "  [the slave's spans do not follow the edge; Explicit Control off adds spans]"
         if far:
             msg += "  [slave has too few rows: its far edge moved too]"
         self.report({'INFO'}, msg)
@@ -2250,6 +2484,9 @@ class SURFCORE_OT_align(bpy.types.Operator):
             except ValueError as e:
                 self.report({'WARNING'}, f"Align: {e}")
                 return {'CANCELLED'}
+        if face[0] != "PROJECT":
+            return self._run_alias(context, master, slave, {"mode": face[0], "loop": face[1], "master_edge": face[0], "slave_edge": face[2],
+                                                            "cos": cos})
         mode, loop, se = face
         tol = float(getattr(context.scene, "surfcore_tol_position", 1e-5))
         spec = {"master": master.name, "mode": mode, "loop": loop, "slave_edge": se, "master_edge": mode, "cos": cos,
@@ -2308,7 +2545,7 @@ class SURFCORE_OT_check(bpy.types.Operator):
 
 
 class SURFCORE_OT_unlink(bpy.types.Operator):
-    """Stop re-applying Align, Symmetric Modeling or Symmetry Plane Align on the active object (its shape stays)"""
+    """Stop re-applying Align, Symmetric Modeling, Symmetry Plane Align or Soft Proportional Modification on the active object (its shape stays)"""
     bl_idname = "surfcore.unlink"
     bl_label = "Freeze (remove history)"
     bl_options = {'REGISTER', 'UNDO'}
@@ -2317,13 +2554,15 @@ class SURFCORE_OT_unlink(bpy.types.Operator):
     def poll(cls, context):
         ob = context.active_object
         return (is_surface(ob) and (LINK_KEY in ob or SBLEND_KEY in ob or CORNER_KEY in ob)) or \
-            (ob is not None and (symmodel.KEY in ob or symmodel.ALIGN_KEY in ob))
+            (ob is not None and (symmodel.KEY in ob or symmodel.ALIGN_KEY in ob or softmod.KEY in ob or rigrecord.KEY in ob))
 
     def execute(self, context):
         for k in (LINK_KEY, SBLEND_KEY, CORNER_KEY):
             if k in context.active_object:
                 del context.active_object[k]
         symmodel.remove(context.active_object)
+        softmod.drop(context.active_object)
+        rigrecord.drop(context.active_object)
         return {'FINISHED'}
 
 
@@ -2346,11 +2585,14 @@ class SURFCORE_PT_panel(bpy.types.Panel):
         lay = self.layout
         if not floatopts.shown(context):
             trimtool.draw_control(lay, context)      # the running tool's option window first (Alias)
+            softmod.draw_control(lay, context)
             dynsection.draw_control(lay, context)
             dynmeasure.draw_control(lay, context)
             checkmodel.draw_control(lay, context)
             devmap.draw_control(lay, context)
             meshtools.meshselect.draw_control(lay, context)
+        xsections.draw_control(lay, context)         # (windows of their own in Alias: they stay beside a tool's options)
+        devtable.draw_control(lay, context)
         lay.label(text="Alias palette (tabs below)")
         ob = context.active_object
         if ob is not None and BLEND_KEY in ob:
@@ -2473,11 +2715,14 @@ def register():
     fflange.register()
     accelsurf.register()
     tuboffset.register()
+    tubeman.register()
     stitchseam.register()
     filletradius.register()
     profileman.register()
     varoffman.register()
     twistman.register()
+    bendman.register()
+    conformman.register()
     latticerig.register()
     conformrig.register()
     profileblend.register()
@@ -2488,6 +2733,7 @@ def register():
     fourpoint.register()
     editpoints.register()
     transformcv.register()
+    softmod.register()
     place.register()
     arrays.register()
     meshtools.register()
@@ -2509,11 +2755,14 @@ def register():
     history.register()
     visualclip.register()
     dynsection.register()
+    xsections.register()
+    devtable.register()
     checkmodel.register()
     devmap.register()
     borders.register()
     isoparms.register()
     groups.register()
+    menutools.register()
     orient.register()
     dynmeasure.register()
     construct.register()
@@ -2523,6 +2772,8 @@ def register():
     layers.register()
     subdivpick.register()
     isocurves.register()
+    angdev.register()
+    surfeval.register()
     usertexture.register()
     boxmode.register()
     zebra_shade.register()
@@ -2574,6 +2825,8 @@ def unregister():
     clayshade.unregister()
     orientation.unregister()
     zebra_shade.unregister()
+    surfeval.unregister()
+    angdev.unregister()
     isocurves.unregister()
     subdivpick.unregister()
     layers.unregister()
@@ -2583,12 +2836,15 @@ def unregister():
     construct.unregister()
     dynmeasure.unregister()
     orient.unregister()
+    menutools.unregister()
     groups.unregister()
     isoparms.unregister()
     borders.unregister()
     visualclip.unregister()
     devmap.unregister()
     checkmodel.unregister()
+    devtable.unregister()
+    xsections.unregister()
     dynsection.unregister()
     history.unregister()
     symmdisp.unregister()
@@ -2611,6 +2867,7 @@ def unregister():
     meshtools.unregister()
     arrays.unregister()
     place.unregister()
+    softmod.unregister()
     transformcv.unregister()
     editpoints.unregister()
     fourpoint.unregister()
@@ -2622,10 +2879,13 @@ def unregister():
     conformrig.unregister()
     latticerig.unregister()
     twistman.unregister()
+    bendman.unregister()
+    conformman.unregister()
     varoffman.unregister()
     profileman.unregister()
     filletradius.unregister()
     stitchseam.unregister()
+    tubeman.unregister()
     tuboffset.unregister()
     accelsurf.unregister()
     fflange.unregister()

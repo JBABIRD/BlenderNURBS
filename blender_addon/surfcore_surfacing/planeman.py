@@ -430,7 +430,6 @@ def draw_buttons(context, row):
 # --------------------------------------------------------------------------- drawing
 
 def _draw_px():
-    import blf
     import gpu
     from gpu_extras.batch import batch_for_shader
     ctx = bpy.context
@@ -444,6 +443,30 @@ def _draw_px():
     L = layout(ob, region, rv3d)
     if L is None:
         return
+    draw_handles(ob, L, region, rv3d)
+    on = on_curve(ob)
+    if on is not None:                                # Alias: two short dark lines, the curve's tangent and normal
+        sh = gpu.shader.from_builtin('UNIFORM_COLOR')
+        c = ob.matrix_world.translation
+        w = _units_per_px(region, rv3d, c)
+        _p, d1, d2 = _eval(on, 2)
+        if d1.length > 0.0:
+            t = d1.normalized()
+            n = d2 - t * d2.dot(t)
+            if n.length < 1e-9 * d1.length:
+                n = t.cross(rv3d.view_rotation @ Vector((0.0, 0.0, 1.0)))
+            for v in (t, n):
+                ends = [_px(region, rv3d, c + v.normalized() * (s * TICK_PX * w)) for s in (-1, 1)] if v.length > 0.0 else [None]
+                if None not in ends:
+                    sh.uniform_float("color", DARK)
+                    batch_for_shader(sh, 'LINES', {"pos": [(p[0], p[1], 0.0) for p in ends]}).draw(sh)
+
+
+def draw_handles(ob, L, region, rv3d, sel=None, centre="Center"):
+    """The handles of `layout` of a plane (also Dynamic Section's); sel: the one to show white; centre: the name at the centre."""
+    import blf
+    import gpu
+    from gpu_extras.batch import batch_for_shader
     sh = gpu.shader.from_builtin('UNIFORM_COLOR')
     gpu.state.blend_set('ALPHA')
 
@@ -469,36 +492,25 @@ def _draw_px():
             lines([q, p], LINE_RGBA)
     for (kind, i), p in L.items():
         d = (p - q).normalized() if i is not None else None
+        rgba = (1.0, 1.0, 1.0, 1.0) if (kind, i) == sel else COLORS[i] if i is not None else LINE_RGBA
         if kind == "circle":
-            fill([p + Vector((math.cos(t), math.sin(t))) * 8 for t in (math.pi / 8 * j for j in range(16))], COLORS[i])
+            fill([p + Vector((math.cos(t), math.sin(t))) * 8 for t in (math.pi / 8 * j for j in range(16))], rgba)
         elif kind == "square":
-            fill([p + Vector(v) * 6 for v in ((-1, -1), (1, -1), (1, 1), (-1, 1))], COLORS[i])
-        elif kind == "arrow":
+            fill([p + Vector(v) * 6 for v in ((-1, -1), (1, -1), (1, 1), (-1, 1))], rgba)
+        elif kind in ("arrow", "offset"):
             n = Vector((-d.y, d.x))
-            fill([p + d * 12, p - d * 12 + n * 8, p - d * 12 - n * 8], COLORS[i])
+            fill([p + d * 12, p - d * 12 + n * 8, p - d * 12 - n * 8], rgba)
         elif kind == "icon":                          # a small square across the axis: the plane a click gives
             a, b = ax[(i + 1) % 3] * (9 * w), ax[(i + 2) % 3] * (9 * w)
             m = c + ax[i] * (ICON_PX * w)
             r = [_px(region, rv3d, m + a * x + b * y) for x, y in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
             if all(v is not None for v in r):
                 lines([v for j in range(4) for v in (r[j - 1], r[j])], LINE_RGBA)
-    on = on_curve(ob)
-    if on is not None:                                # Alias: two short dark lines, the curve's tangent and normal
-        _p, d1, d2 = _eval(on, 2)
-        if d1.length > 0.0:
-            t = d1.normalized()
-            n = d2 - t * d2.dot(t)
-            if n.length < 1e-9 * d1.length:
-                n = t.cross(rv3d.view_rotation @ Vector((0.0, 0.0, 1.0)))
-            for v in (t, n):
-                ends = [_px(region, rv3d, c + v.normalized() * (s * TICK_PX * w)) for s in (-1, 1)] if v.length > 0.0 else [None]
-                if None not in ends:
-                    lines(ends, DARK)
     fill([q + Vector(v) * 4 for v in ((-1, 0), (0, -1), (1, 0), (0, 1))], LINE_RGBA)
     blf.size(0, 13)
     blf.color(0, *LINE_RGBA)
     blf.position(0, q.x + 10, q.y + 6, 0)
-    blf.draw(0, "Center")
+    blf.draw(0, centre)
     gpu.state.blend_set('NONE')
 
 

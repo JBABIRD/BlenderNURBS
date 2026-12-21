@@ -275,15 +275,20 @@ def on_settings(self, context):
 
 
 class SURFCORE_OT_isoang_vector(bpy.types.Operator):
-    """Set the vector of the Iso Angle shade (X / Y / Z, as Alias' buttons)"""
+    """Set the vector of the Iso Angle shade (X / Y / Z or a picked construction vector or plane, as Alias' buttons)"""
     bl_idname = "surfcore.isoang_vector"
     bl_label = "Iso Angle Vector"
     bl_options = {'REGISTER', 'UNDO'}
-    axis: bpy.props.EnumProperty(items=[("X", "X", ""), ("Y", "Y", ""), ("Z", "Z", "")], default="Z")
+    axis: bpy.props.EnumProperty(items=[("X", "X", ""), ("Y", "Y", ""), ("Z", "Z", ""),
+                                        ("SELECTION", "Update From Selection", "From the picked construction vector or plane")], default="Z")
 
     def execute(self, context):
-        context.scene.surfcore_isoang_vector = {"X": (1.0, 0.0, 0.0), "Y": (0.0, 1.0, 0.0),
-                                                "Z": (0.0, 0.0, 1.0)}[self.axis]
+        from .curveval import NO_VECTOR, picked_direction
+        v = {"X": (1.0, 0.0, 0.0), "Y": (0.0, 1.0, 0.0), "Z": (0.0, 0.0, 1.0)}.get(self.axis) or picked_direction(context)
+        if v is None:
+            self.report({'INFO'}, f"Iso Angle: {NO_VECTOR}")
+            return {'CANCELLED'}
+        context.scene.surfcore_isoang_vector = v
         return {'FINISHED'}
 
 

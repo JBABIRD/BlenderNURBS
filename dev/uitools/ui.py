@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """UI driving helpers: windows, screenshots, SendInput mouse/keys (DPI aware).
 Usage: python ui.py <cmd> args...
   wins [filter]                 list top-level windows (title, rect)

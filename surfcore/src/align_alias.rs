@@ -1,0 +1,645 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Object Edit > Align of two surfaces with Alias' own rule and options (alias_check/ALIGN_OPTIONS_2027.md).
+//!
+//! The slave keeps its degree and spans. At places along its edge the aligned rows are worked out from the
+//! master, then CVs are fitted to them. With one span along the edge: as many places as CVs (at their Greville
+//! parameters), the rows pass through. With more: the rows keep their tangents at both ends, least squares
+//! between (measured with degree 2, 2 spans and degree 3, 4 spans). The rows:
+//! - The edge point lies on the master's edge at the same fraction of the arc length as on the slave's own
+//!   edge (Position Influence 0), at the same parameter (1), or in between (linear in the parameter).
+//! - G1: the first derivative across keeps its length and turns into the master's direction across the edge
+//!   (end mode Edge) or into the slave's own direction projected into the master's tangent plane (Skew).
+//! - G2, G3: the derivatives keep their component along the slave's own tangent; the rest follows from the
+//!   master.
+//! Between the two ends the differences a Skew end makes run out linearly along the edge.
+
+use crate::align::{align_surface, check_slave, solve_start_rows, start_derivative, AlignOptions, AlignResult};
+use crate::basis::{clamped_end, clamped_start};
+use crate::continuity::Level;
+use crate::fit::{basis_row, solve};
+use crate::ops::surface_insert_knot;
+use crate::surface::{Edge, NurbsSurface};
+use crate::{Error, Vec3};
+
+#[derive(Clone, Copy, Debug)]
+pub struct AliasAlign {
+    pub continuity: Level,
+    /// Multiplier on the slave's tangent length (1: kept; Surfcore's own option).
+    pub tangent_scale: f64,
+    /// Position Influence: 0 the slave's own spacing along the edge, 1 the master's.
+    pub influence: f64,
+    /// Tangent Balance: the factors on the master's derivatives at the start along the whole edge.
+    pub tangent_balance: bool,
+    /// Partial: only the stretch of the master's edge beside the slave (cut by the planes at the slave's two
+    /// corners that hold its tangent across the edge and its normal).
+    pub partial: bool,
+    /// Lock Position Row: the edge row stays where it is, the aligned rows move with it.
+    pub lock_position: bool,
+    /// Blending > Extra CV Rows and Blend factor: so many rows more move along, row i of n by
+    /// (1 - i / (n + 1)) ^ factor of what the last aligned row moved.
+    pub blend_rows: usize,
+    pub blend_factor: f64,
+    /// The slave's own direction at the start / end of its edge instead of the master's.
+    pub skew: (bool, bool),
+    /// Vector: the aligned rows move only along this direction (the edge row goes onto the edge).
+    pub vector: Option<Vec3>,
+    /// Explicit Control off: the slave gets the master's degree along the edge if its own is lower, and every span is
+    /// halved until the edge follows the master's within this.
+    pub refine_tol: Option<f64>,
+}
+
+impl Default for AliasAlign {
+    fn default() -> Self {
+        AliasAlign {
+            continuity: Level::G0,
+            tangent_scale: 1.0,
+            influence: 0.0,
+            tangent_balance: false,
+            partial: false,
+            lock_position: false,
+            blend_rows: 0,
+            blend_factor: 1.0,
+            skew: (false, false),
+            vector: None,
+            refine_tol: None,
+        }
+    }
+}
+
+/// Arc length along a parameter range and back (five-point Gauss in cells).
+struct ArcMap<F: Fn(f64) -> f64> {
+    speed: F,
+    us: Vec<f64>,
+    acc: Vec<f64>,
+}
+
+const GAUSS: [(f64, f64); 5] = [
+    (0.0, 0.568_888_888_888_888_9),
+    (0.538_469_310_105_683_1, 0.478_628_670_499_366_5),
+    (-0.538_469_310_105_683_1, 0.478_628_670_499_366_5),
+    (0.906_179_845_938_664, 0.236_926_885_056_189_1),
+    (-0.906_179_845_938_664, 0.236_926_885_056_189_1),
+];
+
+impl<F: Fn(f64) -> f64> ArcMap<F> {
+    fn new(speed: F, knots: &[f64], a: f64, b: f64) -> Self {
+        let mut ks: Vec<f64> = vec![a];
+        ks.extend(knots.iter().copied().filter(|&k| k > a && k < b));
+        ks.push(b);
+        ks.dedup_by(|x, y| (*x - *y).abs() <= 1e-13 * (b - a).abs());
+        let cells = 16usize;
+        let mut us = vec![a];
+        for w in ks.windows(2) {
+            us.extend((1..=cells).map(|i| w[0] + (w[1] - w[0]) * i as f64 / cells as f64));
+        }
+        let mut map = ArcMap { speed, us, acc: vec![0.0] };
+        for i in 1..map.us.len() {
+            let d = map.piece(map.us[i - 1], map.us[i]);
+            map.acc.push(map.acc[i - 1] + d);
+        }
+        map
+    }
+
+    fn piece(&self, a: f64, b: f64) -> f64 {
+        let (c, h) = (0.5 * (a + b), 0.5 * (b - a));
+        GAUSS.iter().map(|&(x, w)| w * (self.speed)(c + h * x)).sum::<f64>() * h
+    }
+
+    fn total(&self) -> f64 {
+        *self.acc.last().unwrap()
+    }
+
+    fn length_at(&self, u: f64) -> f64 {
+        let k = self.us.partition_point(|&x| x <= u).clamp(1, self.us.len() - 1);
+        self.acc[k - 1] + self.piece(self.us[k - 1], u.min(self.us[self.us.len() - 1]))
+    }
+
+    fn at_length(&self, s: f64) -> f64 {
+        if s <= 0.0 {
+            return self.us[0];
+        }
+        if s >= self.total() {
+            return self.us[self.us.len() - 1];
+        }
+        let k = self.acc.partition_point(|&x| x <= s).clamp(1, self.us.len() - 1);
+        let (mut lo, mut hi) = (self.us[k - 1], self.us[k]);
+        let want = s - self.acc[k - 1];
+        let start = lo;
+        let mut u = lo + (hi - lo) * want / (self.acc[k] - self.acc[k - 1]).max(1e-300);
+        for _ in 0..60 {
+            let f = self.piece(start, u) - want;
+            if f > 0.0 {
+                hi = u
+            } else {
+                lo = u
+            }
+            let v = (self.speed)(u);
+            let next = if v > 0.0 { u - f / v } else { 0.5 * (lo + hi) };
+            let next = if next >= lo && next <= hi { next } else { 0.5 * (lo + hi) };
+            if (next - u).abs() <= 1e-15 * (1.0 + u.abs()) {
+                return next;
+            }
+            u = next;
+        }
+        u
+    }
+}
+
+/// Where the plane through `q` with the normal `n` cuts the edge v = `v` of `m` (the cut nearest `q`; none: the
+/// end of the edge nearer to the plane).
+fn cut_edge(m: &NurbsSurface, v: f64, q: Vec3, n: Vec3) -> f64 {
+    let (a, b) = m.domain_u();
+    let cells = 64 * (m.count_u - m.degree_u);
+    let at = |i: usize| a + (b - a) * i as f64 / cells as f64;
+    let f = |u: f64| (m.point(u, v) - q).dot(n);
+    let fs: Vec<f64> = (0..=cells).map(|i| f(at(i))).collect();
+    let mut best: Option<(f64, f64)> = None;
+    for i in 0..cells {
+        if fs[i] * fs[i + 1] > 0.0 || (fs[i] == 0.0 && fs[i + 1] == 0.0) {
+            continue;
+        }
+        let (mut lo, mut hi, up) = (at(i), at(i + 1), fs[i + 1] > fs[i]);
+        for _ in 0..60 {
+            let mid = 0.5 * (lo + hi);
+            if (f(mid) > 0.0) == up {
+                hi = mid
+            } else {
+                lo = mid
+            }
+        }
+        let u = 0.5 * (lo + hi);
+        let d = m.point(u, v).distance(q);
+        if best.map_or(true, |x| d < x.0) {
+            best = Some((d, u));
+        }
+    }
+    best.map_or(if fs[0].abs() <= fs[cells].abs() { a } else { b }, |x| x.1)
+}
+
+/// The parameter of the point of the edge v = `v` of `m` closest to `q`.
+fn closest_on_edge(m: &NurbsSurface, v: f64, q: Vec3) -> f64 {
+    let (a, b) = m.domain_u();
+    let n = 64 * (m.count_u - m.degree_u);
+    let at = |i: usize| a + (b - a) * i as f64 / n as f64;
+    let mut best = (f64::MAX, a);
+    for i in 0..=n {
+        let d = m.point(at(i), v).distance(q);
+        if d < best.0 {
+            best = (d, at(i));
+        }
+    }
+    let mut u = best.1;
+    for _ in 0..30 {
+        let d = m.derivatives(u, v, 2);
+        let r = d[0][0] - q;
+        let (f, g) = (r.dot(d[1][0]), d[1][0].norm2() + r.dot(d[2][0]));
+        let step = if g > 0.0 { f / g } else { 0.0 };
+        let next = (u - step).clamp(a, b);
+        if (next - u).abs() <= 1e-15 * (b - a) {
+            break;
+        }
+        u = next;
+    }
+    u
+}
+
+/// x, y with r = x a + y b in the plane of a and b (least squares).
+fn in_plane(a: Vec3, b: Vec3, r: Vec3) -> (f64, f64) {
+    let (g11, g12, g22) = (a.norm2(), a.dot(b), b.norm2());
+    let det = g11 * g22 - g12 * g12;
+    if det.abs() < 1e-300 {
+        return (if g11 > 0.0 { r.dot(a) / g11 } else { 0.0 }, 0.0);
+    }
+    let (p, q) = (r.dot(a), r.dot(b));
+    ((g22 * p - g12 * q) / det, (g11 * q - g12 * p) / det)
+}
+
+/// The master and the slave's own derivatives at one place of the edge.
+struct Place {
+    /// Where along the used stretch of the master's edge (0 start, 1 end).
+    w: f64,
+    /// d[a][b]: a times along the edge, b times across it (out of the master).
+    d: Vec<Vec<Vec3>>,
+    n: Vec3,
+    /// The slave's CVs across, at this place.
+    col: Vec<Vec3>,
+    /// The slave's own derivatives across.
+    own: Vec<Vec3>,
+}
+
+impl Place {
+    /// Second derivative across for the coefficients `c` (across, along), without those of the second order.
+    fn n2(&self, c: (f64, f64)) -> Vec3 {
+        self.d[0][2] * (c.0 * c.0) + self.d[1][1] * (2.0 * c.0 * c.1) + self.d[2][0] * (c.1 * c.1)
+    }
+    /// The third, for first order `c` and second order `e`.
+    fn n3(&self, c: (f64, f64), e: (f64, f64)) -> Vec3 {
+        let d = &self.d;
+        d[0][3] * c.0.powi(3)
+            + d[1][2] * (3.0 * c.1 * c.0 * c.0)
+            + d[2][1] * (3.0 * c.1 * c.1 * c.0)
+            + d[3][0] * c.1.powi(3)
+            + (d[0][2] * (c.0 * e.0) + d[1][1] * (c.1 * e.0 + e.1 * c.0) + d[2][0] * (c.1 * e.1)) * 3.0
+    }
+    fn tangent(&self, c: (f64, f64)) -> Vec3 {
+        self.d[0][1] * c.0 + self.d[1][0] * c.1
+    }
+    fn flat(&self, v: Vec3) -> Vec3 {
+        v - self.n * v.dot(self.n)
+    }
+}
+
+/// A difference at the two ends spread over the edge.
+fn lerp(e: &[(f64, f64); 2], w: f64) -> (f64, f64) {
+    (e[0].0 * (1.0 - w) + e[1].0 * w, e[0].1 * (1.0 - w) + e[1].1 * w)
+}
+
+/// The coefficients (across, along) of the first to third derivative on the master's tangents.
+fn coefficients(places: &[Place], k: usize, o: &AliasAlign) -> Result<Vec<[(f64, f64); 3]>, Error> {
+    let np = places.len();
+    let mut out = vec![[(0.0, 0.0); 3]; np];
+    if k == 0 {
+        return Ok(out);
+    }
+    if places.iter().any(|p| p.d[0][1].norm() < 1e-150) {
+        return Err(Error::Invalid("master has no tangent at the joint".into()));
+    }
+    let skews = [o.skew.0, o.skew.1];
+    let any = o.skew.0 || o.skew.1;
+    let ends = [0usize, np - 1];
+    let len = |p: &Place| p.own[1].norm() * o.tangent_scale;
+    let own_dir = |p: &Place| p.own[1].normalized(1e-300);
+
+    // first derivative
+    let balance = len(&places[0]) / places[0].d[0][1].norm();
+    let mean = places.iter().map(len).sum::<f64>() / places.iter().map(|p| p.d[0][1].norm()).sum::<f64>();
+    let base: Vec<f64> = places
+        .iter()
+        .map(|p| {
+            let b = if o.tangent_balance { balance } else { len(p) / p.d[0][1].norm() };
+            if b > 0.0 {
+                b
+            } else if mean > 0.0 {
+                mean
+            } else {
+                1.0
+            }
+        })
+        .collect();
+    let mut diff = [(0.0, 0.0); 2];
+    for e in 0..2 {
+        let p = &places[ends[e]];
+        if !skews[e] {
+            continue;
+        }
+        let flat = p.flat(p.own[1]);
+        if flat.norm() > 1e-9 * p.own[1].norm() && flat.norm() > 1e-150 {
+            let l = base[ends[e]] * p.d[0][1].norm();
+            let c = in_plane(p.d[0][1], p.d[1][0], flat * (l / flat.norm()));
+            if c.0 > 1e-9 * base[ends[e]] {
+                // (not back into the master)
+                diff[e] = (c.0 - base[ends[e]], c.1);
+            }
+        }
+    }
+    for (i, p) in places.iter().enumerate() {
+        let x = lerp(&diff, p.w);
+        out[i][0] = (base[i] + x.0, x.1);
+    }
+    if k < 2 {
+        return Ok(out);
+    }
+
+    // higher derivatives: the component along the tangent as the slave's own along its own tangent
+    let along = |p: &Place, c: (f64, f64), rest: Vec3, side: f64, order: usize| -> f64 {
+        let dir = p.tangent(c).normalized(1e-300).unwrap_or(Vec3::ZERO);
+        let own = own_dir(p).map_or(0.0, |t| p.own[order].dot(t));
+        (own - (rest + p.d[1][0] * side).dot(dir)) / p.d[0][1].dot(dir)
+    };
+    let own2: Vec<f64> = places
+        .iter()
+        .enumerate()
+        .map(|(i, p)| if any { in_plane(p.d[0][1], p.d[1][0], p.flat(p.own[2]) - p.flat(p.n2(out[i][0]))).1 } else { 0.0 })
+        .collect();
+    let mut gone = [(0.0, 0.0); 2];
+    for e in 0..2 {
+        if !skews[e] {
+            gone[e].1 = own2[ends[e]];
+        }
+    }
+    let even = |b: Vec<f64>| if o.tangent_balance { vec![b[0]; b.len()] } else { b };
+    let base2: Vec<f64> = places.iter().zip(&base).map(|(p, &b)| along(p, (b, 0.0), p.n2((b, 0.0)), 0.0, 2)).collect();
+    let base2 = even(base2);
+    let mut diff2 = [(0.0, 0.0); 2];
+    for e in 0..2 {
+        let i = ends[e];
+        if skews[e] {
+            let p = &places[i];
+            diff2[e].0 = along(p, out[i][0], p.n2(out[i][0]), own2[i], 2) - base2[i];
+        }
+    }
+    for (i, p) in places.iter().enumerate() {
+        out[i][1] = (base2[i] + lerp(&diff2, p.w).0, if any { own2[i] - lerp(&gone, p.w).1 } else { 0.0 });
+    }
+    if k < 3 {
+        return Ok(out);
+    }
+
+    // third derivative: the same along the tangent, nothing beside it
+    let base3: Vec<f64> = (0..np)
+        .map(|i| {
+            let b = (base[i], 0.0);
+            along(&places[i], b, places[i].n3(b, (base2[i], 0.0)), 0.0, 3)
+        })
+        .collect();
+    let base3 = even(base3);
+    let mut diff3 = [(0.0, 0.0); 2];
+    for e in 0..2 {
+        let i = ends[e];
+        if skews[e] {
+            let p = &places[i];
+            let rest = p.flat(p.n3(out[i][0], out[i][1]));
+            let dir = p.tangent(out[i][0]).normalized(1e-300).unwrap_or(Vec3::ZERO);
+            let own = own_dir(p).map_or(0.0, |d| p.own[3].dot(d));
+            let c = in_plane(p.d[0][1], p.d[1][0], dir * own - rest);
+            diff3[e] = (c.0 - base3[i], c.1);
+        }
+    }
+    for (i, p) in places.iter().enumerate() {
+        let x = lerp(&diff3, p.w);
+        out[i][2] = (base3[i] + x.0, x.1);
+    }
+    Ok(out)
+}
+
+/// Where along the slave's edge the rows are worked out: the Greville parameters with one span; with more, four to
+/// a span, and at each end two close ones for the tangent (see `fit_places`).
+fn places_along(knots: &[f64], p: usize, n: usize) -> Vec<f64> {
+    let (a, b) = (knots[p], knots[n]);
+    if n == p + 1 {
+        return (0..n).map(|i| (knots[i + 1..=i + p].iter().sum::<f64>() / p as f64).clamp(a, b)).collect();
+    }
+    let mut ks = knots[p..=n].to_vec();
+    ks.dedup_by(|x, y| (*x - *y).abs() <= 1e-12 * (b - a));
+    let mut ts: Vec<f64> = ks.windows(2).flat_map(|w| (0..4 * p).map(move |i| w[0] + (w[1] - w[0]) * i as f64 / (4 * p) as f64)).collect();
+    ts.push(b);
+    let (h0, h1) = (NEAR * (ks[1] - ks[0]), NEAR * (ks[ks.len() - 1] - ks[ks.len() - 2]));
+    ts.splice(1..1, [h0, 2.0 * h0, 3.0 * h0].map(|h| a + h));
+    let last = ts.len() - 1;
+    ts.splice(last..last, [3.0 * h1, 2.0 * h1, h1].map(|h| b - h));
+    ts
+}
+
+/// Distance of the places for the end tangents, as part of the end span.
+const NEAR: f64 = 1e-3;
+
+/// The CVs along the edge (degree `p`, `n` CVs) for the values at the places.
+fn fit_places(knots: &[f64], p: usize, n: usize, ts: &[f64], rows: &[Vec<f64>], vals: Vec<Vec3>) -> Result<Vec<Vec3>, Error> {
+    if n == p + 1 {
+        return solve(rows.iter().cloned().zip(vals).collect(), n);
+    }
+    let l = vals.len() - 1;
+    // the end tangents from four values each
+    let slope = |v: [Vec3; 4], h: f64| (v[0] * -11.0 + v[1] * 18.0 - v[2] * 9.0 + v[3] * 2.0) / (6.0 * h);
+    let d0 = slope([vals[0], vals[1], vals[2], vals[3]], ts[1] - ts[0]);
+    let d1 = slope([vals[l], vals[l - 1], vals[l - 2], vals[l - 3]], ts[l] - ts[l - 1]);
+    let mut cv = vec![Vec3::ZERO; n];
+    let fixed = |i: usize| i == 0 || i == 1 || i + 2 >= n;
+    cv[0] = vals[0];
+    cv[n - 1] = vals[l];
+    if n == 3 {
+        // (not with more than one span of a degree above 1)
+        cv[1] = (vals[0] + vals[l]) * 0.5;
+    } else {
+        cv[1] = vals[0] + d0 * ((knots[p + 1] - knots[1]) / p as f64);
+        cv[n - 2] = vals[l] + d1 * ((knots[n + p - 1] - knots[n - 1]) / p as f64);
+    }
+    let free: Vec<usize> = (0..n).filter(|&i| !fixed(i)).collect();
+    if p == 1 {
+        // a polyline: its corners
+        for i in 1..n - 1 {
+            let k = ts.iter().position(|t| (t - knots[i + 1]).abs() < 1e-9).unwrap_or(0);
+            cv[i] = vals[k];
+        }
+        return Ok(cv);
+    }
+    if free.is_empty() {
+        return Ok(cv);
+    }
+    let m = free.len();
+    let mut normal: Vec<(Vec<f64>, Vec3)> = vec![(vec![0.0; m], Vec3::ZERO); m];
+    for (row, v) in rows.iter().zip(&vals) {
+        let rest = (0..n).filter(|&i| fixed(i)).fold(*v, |r, i| r - cv[i] * row[i]);
+        for a in 0..m {
+            for b in 0..m {
+                normal[a].0[b] += row[free[a]] * row[free[b]];
+            }
+            normal[a].1 = normal[a].1 + rest * row[free[a]];
+        }
+    }
+    for (i, v) in free.iter().zip(solve(normal, m)?) {
+        cv[*i] = v;
+    }
+    Ok(cv)
+}
+
+/// One place's CVs across when the rows may move only along `v`, and what each aligned row moved by.
+fn along_vector(p: &Place, s: &NurbsSurface, k: usize, v: Vec3) -> Result<(Vec<Vec3>, Vec<Vec3>), Error> {
+    let (q, knots) = (s.degree_v, &s.knots_v);
+    let mut col = p.col.clone();
+    col[0] = p.d[0][0];
+    let mut moved = vec![col[0] - p.col[0]];
+    let (mut c, mut e) = ((0.0, 0.0), (0.0, 0.0));
+    for j in 1..=k {
+        let want = match j {
+            1 => 0.0,
+            2 => p.n2(c).dot(p.n),
+            _ => p.n3(c, e).dot(p.n),
+        };
+        let at = start_derivative(&col, knots, q, j)?.dot(p.n);
+        let mut one = vec![Vec3::ZERO; col.len()];
+        one[j] = v;
+        let step = start_derivative(&one, knots, q, j)?;
+        if step.dot(p.n).abs() < 1e-6 * step.norm() {
+            return Err(Error::Invalid("the vector lies in the master's tangent plane".into()));
+        }
+        let by = v * ((want - at) / step.dot(p.n));
+        col[j] = col[j] + by;
+        moved.push(by);
+        let now = start_derivative(&col, knots, q, j)?;
+        if j == 1 {
+            c = in_plane(p.d[0][1], p.d[1][0], now);
+        } else if j == 2 {
+            e = in_plane(p.d[0][1], p.d[1][0], now - p.n2(c));
+        }
+    }
+    Ok((col, moved))
+}
+
+/// Align `slave_edge` of `slave` to `master_edge` of `master` (see the module text).
+pub fn align_surface_alias(
+    master: &NurbsSurface,
+    master_edge: Edge,
+    slave: &NurbsSurface,
+    slave_edge: Edge,
+    o: &AliasAlign,
+) -> Result<AlignResult<NurbsSurface>, Error> {
+    let k = o.continuity.order().ok_or_else(|| Error::Invalid("choose G0, G1, G2 or G3".into()))?;
+    if !(o.tangent_scale > 0.0) {
+        return Err(Error::Invalid("tangent scale must be positive".into()));
+    }
+    let vector = match o.vector {
+        Some(v) => Some(v.normalized(1e-300).ok_or_else(|| Error::Invalid("the vector is zero".into()))?),
+        None => None,
+    };
+    let mut m = master.with_edge_at_v1(master_edge);
+    let mut s = slave.with_edge_at_v0(slave_edge);
+    if !clamped_start(&s.knots_u, s.degree_u) || !clamped_end(&s.knots_u, s.degree_u) {
+        // closed along the edge: the master's parameters, as before
+        let opts = AlignOptions { continuity: o.continuity, tangent_scale: o.tangent_scale, ..Default::default() };
+        return align_surface(master, master_edge, slave, slave_edge, &opts);
+    }
+    let far = check_slave(s.degree_v, s.count_v, &s.knots_v, s.is_rational(), k)?;
+    s.weights = None;
+    let vm = m.domain_v().1;
+    let vs = s.domain_v().0;
+    let (su0, su1) = s.domain_u();
+    let (p0, p1) = (s.point(su0, vs), s.point(su1, vs));
+    {
+        let (a, b) = m.domain_u();
+        let (q0, q1) = (m.point(a, vm), m.point(b, vm));
+        if q0.distance(p1) + q1.distance(p0) < q0.distance(p0) + q1.distance(p1) {
+            m = m.reversed_u();
+        }
+    }
+    let m = m;
+    let (mu0, mu1) = m.domain_u();
+    let map = ArcMap::new(|u| m.derivatives(u, vm, 1)[1][0].norm(), &m.knots_u, mu0, mu1);
+    let (ra, rb) = if o.partial {
+        // the plane at the slave's corner that holds its tangent across the edge and its normal
+        let cut = |u: f64, q: Vec3| -> f64 {
+            let d = s.derivatives(u, vs, 1);
+            let (e, t) = (d[1][0], d[0][1].normalized(1e-300).unwrap_or(Vec3::ZERO));
+            cut_edge(&m, vm, q, e - t * e.dot(t))
+        };
+        let (a, b) = (cut(su0, p0), cut(su1, p1));
+        if (b - a).abs() < 1e-9 * (mu1 - mu0) {
+            return Err(Error::Invalid("Partial: the slave's edge does not run along the master's edge".into()));
+        }
+        (a, b)
+    } else {
+        (mu0, mu1)
+    };
+    let (la, lb) = (map.length_at(ra), map.length_at(rb));
+
+    if o.refine_tol.is_some() && s.degree_u < m.degree_u {
+        s = crate::degree::surface_with_degree(&s, true, m.degree_u)?.0;
+        s.weights = None;
+    }
+    let mut round = 0;
+    loop {
+        let (pu, nu, nv) = (s.degree_u, s.count_u, s.count_v);
+        let ts = places_along(&s.knots_u, pu, nu);
+        let rows: Vec<Vec<f64>> = ts.iter().map(|&t| basis_row(&s.knots_u, pu, nu, t, 0)).collect();
+        let mut places = Vec::with_capacity(ts.len());
+        {
+            let own = ArcMap::new(|u| s.derivatives(u, vs, 1)[1][0].norm(), &s.knots_u, su0, su1);
+            for (&t, row) in ts.iter().zip(&rows) {
+                // where on the master's edge the slave's parameter goes
+                let f = (t - su0) / (su1 - su0);
+                let g = if own.total() > 0.0 { own.length_at(t) / own.total() } else { f };
+                let u = map.at_length(la + (lb - la) * g) * (1.0 - o.influence) + (ra + (rb - ra) * f) * o.influence;
+                let d = m.derivatives(u, vm, 3);
+                let n = d[0][1].cross(d[1][0]).normalized(1e-300).unwrap_or(Vec3::ZERO);
+                if k > 0 && n.norm() == 0.0 {
+                    return Err(Error::Invalid("the master has no normal at the joint".into()));
+                }
+                let col: Vec<Vec3> =
+                    (0..nv).map(|j| (0..nu).fold(Vec3::ZERO, |a, i| a + s.cp(i, j) * row[i])).collect();
+                let own = (0..=k).map(|r| start_derivative(&col, &s.knots_v, s.degree_v, r)).collect::<Result<Vec<_>, _>>()?;
+                places.push(Place { w: ((u - ra) / (rb - ra)).clamp(0.0, 1.0), d, n, col, own });
+            }
+        }
+        // the rows at the places, then the CVs through them
+        let mut values: Vec<Vec<Vec3>> = Vec::with_capacity(ts.len());
+        let mut moves: Vec<Vec<Vec3>> = Vec::new();
+        let cs = if vector.is_none() { coefficients(&places, k, o)? } else { Vec::new() };
+        for (i, p) in places.iter().enumerate() {
+            if let Some(v) = vector {
+                let (col, moved) = along_vector(p, &s, k, v)?;
+                values.push(col);
+                moves.push(moved);
+                continue;
+            }
+            let c = cs[i];
+            let mut targets = vec![p.d[0][0]];
+            if k >= 1 {
+                targets.push(p.tangent(c[0]));
+            }
+            if k >= 2 {
+                targets.push(p.n2(c[0]) + p.tangent(c[1]));
+            }
+            if k >= 3 {
+                targets.push(p.n3(c[0], c[1]) + p.tangent(c[2]));
+            }
+            let mut col = p.col.clone();
+            solve_start_rows(&mut col, &s.knots_v, s.degree_v, &targets)?;
+            values.push(col);
+        }
+        let through = |vals: Vec<Vec3>| fit_places(&s.knots_u, pu, nu, &ts, &rows, vals);
+        let mut out = s.clone();
+        for j in 0..=k {
+            let by_vector = vector.is_some() && j > 0;
+            let cv = through(if by_vector { &moves } else { &values }.iter().map(|x| x[j]).collect())?;
+            for i in 0..nu {
+                let idx = s.idx(i, j);
+                out.points[idx] = if by_vector { s.points[idx] + cv[i] } else { cv[i] };
+            }
+        }
+        if let Some(tol) = o.refine_tol {
+            let n = 10 * (nu - pu);
+            let (mut gap, mut angle): (f64, f64) = (0.0, 0.0);
+            for i in 0..n {
+                let d = out.derivatives(su0 + (su1 - su0) * (i as f64 + 0.5) / n as f64, vs, 1);
+                let e = m.derivatives(closest_on_edge(&m, vm, d[0][0]), vm, 1);
+                gap = gap.max(e[0][0].distance(d[0][0]));
+                let (x, y) = (d[1][0].cross(d[0][1]), e[1][0].cross(e[0][1]));
+                angle = angle.max(x.cross(y).norm().atan2(x.dot(y).abs()));
+            }
+            // (with Vector and Lock Position Row the normals are not asked for)
+            let turned = k > 0 && vector.is_none() && !o.lock_position && angle > 0.05f64.to_radians();
+            if (gap > tol || turned) && round < 6 && nu - pu < 64 {
+                let mut ks = s.knots_u.clone();
+                ks.dedup_by(|x, y| (*x - *y).abs() < 1e-12);
+                // (the insertion works on lines normalised to 0..1: the knots are put back on the slave's own domain)
+                let (a0, b0) = (ks[0], ks[ks.len() - 1]);
+                for w in ks.windows(2) {
+                    s = surface_insert_knot(&s, true, (0.5 * (w[0] + w[1]) - a0) / (b0 - a0))?;
+                }
+                for x in s.knots_u.iter_mut() {
+                    *x = a0 + *x * (b0 - a0);
+                }
+                s.weights = None;
+                round += 1;
+                continue;
+            }
+        }
+        for i in 0..nu {
+            if o.lock_position {
+                let by = out.cp(i, 0) - s.cp(i, 0);
+                for j in 0..=k {
+                    let idx = s.idx(i, j);
+                    out.points[idx] = out.points[idx] - by;
+                }
+            }
+            let last = out.cp(i, k) - s.cp(i, k);
+            for x in 1..=o.blend_rows.min(nv - 1 - k) {
+                let w = (1.0 - x as f64 / (o.blend_rows + 1) as f64).powf(o.blend_factor);
+                let idx = s.idx(i, k + x);
+                out.points[idx] = s.points[idx] + last * w;
+            }
+        }
+        let betas = cs.first().map_or([0.0; 3], |c| [c[0].0, c[1].0, c[2].0]);
+        return Ok(AlignResult { result: out.undo_edge_at_v0(slave_edge), betas, far_end_affected: far });
+    }
+}

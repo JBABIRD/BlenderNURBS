@@ -265,7 +265,7 @@ def smoke_in_window(script, local, timeout=5400, edition="surfcore_surfacing", w
         out, runner = tmp / "out.txt", tmp / "runner.py"
         runner.write_text(WINDOW_RUNNER % {"module": MODULE.replace("surfcore_surfacing", edition), "path": (ROOT / "dev" / script).as_posix(),
                                            "script": script, "out": out.as_posix()}, encoding="utf-8")
-        env = dict(os.environ, SURFCORE_ROOT=str(ROOT), BLENDER_USER_CONFIG=str(tmp / "cfg"), BLENDER_USER_EXTENSIONS=str(tmp / "ext"))
+        env = dict(os.environ, SURFCORE_ROOT=str(ROOT), SC_TREE=str(ROOT), BLENDER_USER_CONFIG=str(tmp / "cfg"), BLENDER_USER_EXTENSIONS=str(tmp / "ext"))
         if own_temp:
             (tmp / "t").mkdir()
             env.update(TEMP=str(tmp / "t"), TMP=str(tmp / "t"))

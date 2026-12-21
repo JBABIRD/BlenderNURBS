@@ -1,0 +1,177 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Construction history of the curve tools that make several pieces in one run: Project ("PROJECT") and Intersect
+("INTERSECT"), after Alias' Create History option (on by default: tro_proj_create_trim_history, tro_isect_create_trim_history).
+
+Every piece holds the run's spec (sc_build) with its number ("piece", "of"). When an input changes, the first piece that is
+rebuilt computes all of them again and gives each old piece the new one nearest to it; a piece that has nothing left (the curve
+now misses that part of the surface) is hidden and says so in its report, and comes back when it has a piece again. New
+pieces beyond the run's first count get new curves. How Alias matches the pieces after such a change was not compared.
+"""
+import json
+
+import bpy
+import numpy as np
+
+HIDDEN = "sc_hist_gone"     # a piece the inputs no longer give (hidden until they give it again)
+SIG = "sc_hist_sig"         # the inputs and options the pieces were last computed for
+GONE = "History: the inputs give no such piece any more"
+
+
+def _sc():
+    from . import sc
+    return sc
+
+
+def write_spec(obs, spec):
+    """Write one run's spec on its pieces (`obs`, in order)."""
+    from .surftools import BUILD_KEY
+    sig = _signature(spec)
+    for i, o in enumerate(obs):
+        o[BUILD_KEY] = json.dumps({**spec, "piece": i, "of": len(obs)})
+        o[SIG] = sig
+
+
+def _object(name, what):
+    o = bpy.data.objects.get(name)
+    if o is None:
+        raise ValueError(f"the {what} {name!r} is missing")
+    return o
+
+
+def _key(*arrays):
+    import hashlib
+    h = hashlib.blake2b(digest_size=8)
+    for a in arrays:
+        h.update(np.asarray(a if a is not None else (), dtype=np.float64).tobytes())
+    return h.hexdigest()
+
+
+def _signature(spec):
+    from .curveedit import world
+    from .surfedit import sworld
+    keys = []
+    for n in spec.get("curves", []):
+        c = world(_object(n, "curve"))
+        keys.append(_key(c[1], c[2], c[3]))
+    for n in spec.get("surfaces", []):
+        S = sworld(_object(n, "surface"))
+        keys.append(_key(S[6], S[2], S[3], S[7]))
+    return json.dumps([keys, {k: v for k, v in spec.items() if k not in ("piece", "of")}], sort_keys=True)
+
+
+def pieces(spec):
+    """The pieces the inputs give now: [(kind, ...)] as surfedit.project_pieces; Intersect: ("LINE", points, uv)."""
+    from .curveedit import world
+    from .surfedit import domain, intersection_curves, project_pieces, sworld
+    if spec["tool"] == "PROJECT":
+        c, s = _object(spec["curves"][0], "curve"), _object(spec["surfaces"][0], "surface")
+        d = tuple(spec["dir"]) if spec.get("dir") else None
+        return project_pieces(world(c), sworld(s), d, spec["create"], spec["curve_method"], spec["degree"], spec["spans"],
+                              spec["samples"])
+    a, b = (_object(n, "surface") for n in spec["surfaces"])
+    Sa, Sb = sworld(a), sworld(b)
+    loops = spec.get("loops") or {}
+    faces = [(m, loops[o.name], domain(S)) for m, o, S in ((1, a, Sa), (2, b, Sb)) if loops.get(o.name)]
+    tol = max(float(getattr(bpy.context.scene, "surfcore_tol_position", 1e-5)), 1e-9)
+    m = spec["part"][2]
+    return [("LINE", pts, [p[m] for p in part]) for pts, part in intersection_curves(Sa, Sb, spec["steps"], tol, faces)[m - 1]]
+
+
+def _surface_of(spec):
+    if spec["tool"] == "PROJECT":
+        return spec["surfaces"][0]
+    return spec["part"][spec["part"][2] - 1]
+
+
+def _points(g):
+    """Points along a piece, for matching."""
+    if g[0] != "CURVE":
+        P = np.asarray(g[1], dtype=np.float64)
+        return P[np.linspace(0, len(P) - 1, min(len(P), 33)).astype(int)]
+    crv = g[1]
+    a, b = crv[1][crv[0]], crv[1][-crv[0] - 1]
+    return np.array([_sc().curve_eval(crv, float(t), 0)[0] for t in np.linspace(a, b, 33)], dtype=np.float64)
+
+
+def _apart(a, b):
+    return float(np.sqrt(((a[:, None] - b[None]) ** 2).sum(2)).min(1).max())
+
+
+def _show(ob, on):
+    from . import display_child
+    for o in (ob, display_child(ob)):
+        if o is not None:
+            try:
+                o.hide_set(not on)
+            except RuntimeError:                        # (not in this view layer)
+                pass
+
+
+def _write(ob, g, so):
+    from .curveedit import replace_curve
+    from .surfedit import COS_KEY, cos_fit, straight
+    if g[0] == "CURVE":
+        replace_curve(ob, g[1])
+        return
+    tol = max(float(getattr(bpy.context.scene, "surfcore_tol_position", 1e-5)), 1e-9)
+    P = [tuple(map(float, p)) for p in g[1]]
+    replace_curve(ob, (straight(P, 1e-3 * tol) if g[0] == "LINE" else None) or cos_fit(P, tol))
+    ob[COS_KEY] = json.dumps({"surface": so.name, "uv": [list(p) for p in g[2]]})
+
+
+def _new(ob, g, so):
+    from .curveedit import new_curve
+    from .surfedit import _make_cos
+    if g[0] == "CURVE":
+        return new_curve(bpy.context, ob.name, g[1])
+    return _make_cos(bpy.context, ob.name, [tuple(map(float, p)) for p in g[1]], g[2], so, line=g[0] == "LINE")
+
+
+def update(ob, spec):
+    """History: the pieces of this run computed again. The first one that is rebuilt does it for all."""
+    from . import REPORT_KEY
+    from .curveedit import world
+    from .history import TOOL_KEY, family
+    from .surftools import BUILD_KEY
+    sig = _signature(spec)
+    if ob.get(SIG) == sig:
+        return
+    so = _object(_surface_of(spec), "surface")
+    base = {k: v for k, v in spec.items() if k not in ("piece", "of")}
+    mates = []
+    for o in family(ob):
+        s = json.loads(o[BUILD_KEY]) if BUILD_KEY in o else {}
+        if o != ob and {k: v for k, v in s.items() if k not in ("piece", "of")} == base:
+            mates.append(o)
+    mates.append(ob)
+    got = pieces(spec)
+    pts = [_points(g) for g in got]
+    old = {o.name: _points(("CURVE", world(o))) for o in mates}
+    near = sorted((_apart(old[o.name], p) + _apart(p, old[o.name]), o.name, i) for o in mates for i, p in enumerate(pts))
+    to, used = {}, set()
+    for _d, n, i in near:
+        if n not in to and i not in used:
+            to[n] = i
+            used.add(i)
+    for o in mates:
+        i = to.get(o.name)
+        o[SIG] = sig
+        if i is None:                                   # nothing left of this piece: reported, hidden
+            o[HIDDEN] = True
+            o[REPORT_KEY] = GONE
+            _show(o, False)
+            o[BUILD_KEY] = json.dumps({**spec, "piece": json.loads(o[BUILD_KEY]).get("piece", 0), "of": len(got)})
+            continue
+        if HIDDEN in o:
+            del o[HIDDEN]
+            _show(o, True)
+        if str(o.get(REPORT_KEY, "")).startswith("History:"):
+            del o[REPORT_KEY]
+        _write(o, got[i], so)
+        o[BUILD_KEY] = json.dumps({**spec, "piece": i, "of": len(got)})
+    new = [i for i in range(len(got)) if i not in used][:max(0, len(got) - spec["of"])]     # (not those the user deleted)
+    for i in new:
+        c = _new(ob, got[i], so)
+        c[BUILD_KEY], c[SIG] = json.dumps({**spec, "piece": i, "of": len(got)}), sig
+        if TOOL_KEY in ob:
+            c[TOOL_KEY] = json.dumps({**json.loads(ob[TOOL_KEY]), "i": 1 + max(json.loads(o[TOOL_KEY])["i"] for o in family(ob))})
