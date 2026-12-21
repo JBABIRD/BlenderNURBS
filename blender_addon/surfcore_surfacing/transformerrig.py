@@ -540,7 +540,7 @@ def apply(rig):
     flex = [(o, b) for o, b in flex if o is not None]
     meshes = [(o, T) for o, (k, T) in flex if k == "M"]
     flex = [(o, b) for o, b in flex if b[0] != "M"]
-    roi = bool(setting("roi", False))
+    roi = bool(d.get("roi", False))         # (new rigs: on, as Alias; rigs saved before v0.448.0 have no key: off, as they were built)
     if field is None:
         for o, (kind, T) in flex:
             _write_tuple(o, kind, T)
@@ -721,7 +721,7 @@ class SURFCORE_OT_transformer_rig(_Tool, bpy.types.Operator):
         rig.hide_render = True
         d = {"flexible": d["flexible"], "rigid": {}, "free": {}, "predefined": [], "constraints": {},
              "clampers": {}, "min_degree": [self.min_degree_u, self.min_degree_v],
-             "min_spans": [self.min_spans_u, self.min_spans_v]}
+             "min_spans": [self.min_spans_u, self.min_spans_v], "roi": True}
         _save(rig, d)
         self.report({'INFO'}, f"Transformer Rig: {len(obs)} flexible target(s); add modifiers (Add Free Modifiers)")
         return {'FINISHED'}
@@ -1179,6 +1179,31 @@ def _shown_changed(scene, context):
     _redraw(context)
 
 
+def _roi_get(scene):
+    """Region of Interest of the current rig (with no rig: on, as a new rig gets it)."""
+    try:
+        rig = current(bpy.context)
+    except Exception:
+        rig = None
+    return True if rig is None else bool(data(rig).get("roi", False))
+
+
+def _roi_set(scene, value):
+    """Region of Interest of the current rig; the rig follows (Auto Update) or waits for Go."""
+    try:
+        rig = current(bpy.context)
+    except Exception:
+        rig = None
+    if rig is None:
+        return
+    d = data(rig)
+    if bool(d.get("roi", False)) == bool(value):
+        return
+    d["roi"] = bool(value)
+    _save(rig, d)
+    _sampling_changed(scene, bpy.context)
+
+
 def _sampling_changed(scene, context):
     """Any change in the control box updates the rigs (Auto Update) or waits for Go."""
     for r in [o for o in scene.objects if is_rig(o)]:
@@ -1218,9 +1243,10 @@ def _scene_props():
         description="Alias' Warp Control: zero gives tangent continuity at the tangential constraints; here the warp's slope there is "
                     "this times the slope it has with positional continuity (1: as positional; Alias' rule is not known)")
     S.surfcore_transformer_roi = BoolProperty(
-        name="Region of Interest", default=False, update=_sampling_changed,
-        description="Alias: the constraints delimit a region of interest, parts of the targets outside it are clamped (they will not "
-                    "move). Here: what is reached from the modifiers without crossing a constraint; off: the whole target follows")
+        name="Region of Interest", get=_roi_get, set=_roi_set,
+        description="The current rig's setting (on for new rigs, as Alias; rigs made before v0.448.0 keep it off). Alias: the "
+                    "constraints delimit a region of interest, parts of the targets outside it are clamped (they will not move). "
+                    "Here: what is reached from the modifiers without crossing a constraint; off: the whole target follows")
 
 
 CLASSES = (SURFCORE_OT_transformer_rig, SURFCORE_OT_transformer_rig_flexible, SURFCORE_OT_transformer_rig_rigid,

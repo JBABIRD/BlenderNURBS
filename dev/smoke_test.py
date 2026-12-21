@@ -15098,6 +15098,12 @@ def t_transformer_rig_roi():
         bpy.ops.surfcore.transformer_rig('EXEC_DEFAULT', min_degree_u=3, min_degree_v=3, min_spans_u=12, min_spans_v=12)
         rig = tr.current(ctx)
         rig.name = "SMOKE_xfroi_rig"
+        new_on = bool(tr.data(rig).get("roi")) and ctx.scene.surfcore_transformer_roi
+        d_old = tr.data(rig)
+        d_old.pop("roi")
+        tr._save(rig, d_old)                                              # a rig saved before v0.448.0: no key
+        check("Transformer Rig Region of Interest: a new rig has it on (as Alias), a rig saved without the key reads off",
+              new_on and not ctx.scene.surfcore_transformer_roi, (new_on, ctx.scene.surfcore_transformer_roi))
         pick([mod])
         bpy.ops.surfcore.transformer_rig_free_modifier('EXEC_DEFAULT')
         pick([cw, c1])
@@ -15202,6 +15208,7 @@ def t_transformer_rig_mesh():
         r1 = bpy.ops.surfcore.transformer_rig('EXEC_DEFAULT')
         rig = tr.current(ctx)
         rig_name = rig.name
+        ctx.scene.surfcore_transformer_roi = False                       # (new rigs have it on: these parts measure the rig without)
         pick([sq])
         r2 = bpy.ops.surfcore.transformer_rig_rigid('EXEC_DEFAULT')
         pick([mod])
