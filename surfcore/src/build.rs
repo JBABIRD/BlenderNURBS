@@ -1464,6 +1464,97 @@ pub fn fillet_variable_section(a: &NurbsSurface, b: &NurbsSurface, radii: &[(f64
     fillet_law(a, b, rmin, rmax, &law, section, side_a, side_b, 0.0, ends).map(|(f, ua, ub, _)| (f, ua, ub))
 }
 
+/// What the radius points of a variable fillet are (Alias' Variable Fillets under each Construction Type and Specify).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VariableKind {
+    /// The rolling ball's radius (Specify Radius; G1 Circular, Chamfer, Lead, Bias).
+    Ball,
+    /// The section's radius of curvature in its middle (Specify Center Radius), as [`fillet_g1_tangent`] and the sets'
+    /// fillet turn it into the ball's radius, here at every station from its own corner angle.
+    Center,
+    /// The width (Construction Type Arc (Chord)), as [`FilletWidth`].
+    Chord,
+    Tangent,
+}
+
+/// The ball radius law of a variable fillet of this kind through the points `pts` (sorted), and the radii of the ball for
+/// the smallest and the largest point in a right-angled corner (the first estimate).
+fn variable_law<'a>(pts: &'a [(f64, f64)], kind: VariableKind, section: &'a Section) -> (impl Fn(f64, Vec3, Vec3) -> f64 + 'a, (f64, f64)) {
+    let law = move |s: f64, na: Vec3, nb: Vec3| -> f64 {
+        let x = radius_law(pts, s);
+        match kind {
+            VariableKind::Ball => x,
+            VariableKind::Chord => FilletWidth::Chord(x).radius(na, nb),
+            VariableKind::Tangent => FilletWidth::Tangent(x).radius(na, nb),
+            VariableKind::Center => {
+                // (as the sets' fillet: the contacts at d from the corner of the tangent lines, d from the section's middle radius)
+                let phi = na.dot(nb).clamp(-1.0, 1.0).acos();
+                if !(phi > 1e-3 && phi < std::f64::consts::PI - 1e-3) {
+                    return x;
+                }
+                let theta = std::f64::consts::PI - phi;
+                match section.shape(theta) {
+                    Some(shape) => x / shape_mid_radius(&shape, theta) / (phi / 2.0).tan(),
+                    None => x,
+                }
+            }
+        }
+    };
+    let (z, xa) = (Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0));
+    let vmin = pts.iter().map(|p| p.1).fold(f64::MAX, f64::min);
+    let vmax = pts.iter().map(|p| p.1).fold(0.0, f64::max);
+    let est = (vmin * law(0.0, z, xa) / radius_law(pts, 0.0).max(1e-300), vmax * law(0.0, z, xa) / radius_law(pts, 0.0).max(1e-300));
+    (law, est)
+}
+
+fn sorted_radii(radii: &[(f64, f64)]) -> Result<Vec<(f64, f64)>, Error> {
+    let mut pts: Vec<(f64, f64)> = radii.to_vec();
+    pts.sort_by(|x, y| x.0.partial_cmp(&y.0).unwrap_or(std::cmp::Ordering::Equal));
+    if pts.is_empty() || pts.iter().any(|p| !(p.1 > 0.0)) {
+        return Err(Error::Invalid("fillet radii must be positive".into()));
+    }
+    Ok(pts)
+}
+
+/// [`fillet_variable_section`] whose points give the ball radius as `kind` says (Center Radius, Arc (Chord) widths: plain
+/// geometry, not compared with Alias). `Ball` is [`fillet_variable_section`] itself. Returns also the smallest and the largest
+/// ball radius.
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
+pub fn fillet_variable_kind(a: &NurbsSurface, b: &NurbsSurface, radii: &[(f64, f64)], kind: VariableKind, section: &Section, side_a: f64, side_b: f64, ends: Option<Ends>) -> Result<(NurbsSurface, Vec<(f64, f64)>, Vec<(f64, f64)>, (f64, f64)), Error> {
+    let pts = sorted_radii(radii)?;
+    if kind == VariableKind::Ball {
+        let rmin = pts.iter().map(|p| p.1).fold(f64::MAX, f64::min);
+        let rmax = pts.iter().map(|p| p.1).fold(0.0, f64::max);
+        return fillet_variable_section(a, b, &pts, section, side_a, side_b, ends).map(|(f, ua, ub)| (f, ua, ub, (rmin, rmax)));
+    }
+    let (law, mut est) = variable_law(&pts, kind, section);
+    // (as fillet_width_flow: the radii found become the estimates)
+    let mut last = Err(Error::Invalid("fillet: no result".into()));
+    for _ in 0..3 {
+        last = fillet_law(a, b, est.0, est.1, &law, section, side_a, side_b, 0.0, ends);
+        match &last {
+            Ok((_, _, _, r)) if r.0 >= 0.6 * est.0 && r.1 <= 1.6 * est.1 => break,
+            Ok((_, _, _, r)) => est = *r,
+            Err(_) => break,
+        }
+    }
+    last
+}
+
+/// [`fillet_variable_stations`] for the points of [`fillet_variable_kind`] (the radius is the ball's).
+pub fn fillet_variable_stations_kind(a: &NurbsSurface, b: &NurbsSurface, radii: &[(f64, f64)], kind: VariableKind, section: &Section, side_a: f64, side_b: f64) -> Result<Vec<FilletStation>, Error> {
+    if kind == VariableKind::Ball {
+        return fillet_variable_stations(a, b, radii, side_a, side_b);
+    }
+    let pts = sorted_radii(radii)?;
+    let (law, est) = variable_law(&pts, kind, section);
+    let st = law_stations(a, b, est.0, est.1, &law, side_a, side_b)?;
+    Ok((0..st.moved.len())
+        .map(|k| ((st.t[k] - st.t0) / (st.t1 - st.t0), st.moved[k], st.contacts[k].0, st.contacts[k].1, st.radii[k]))
+        .filter(|x| x.0 >= -1e-9 && x.0 <= 1.0 + 1e-9)
+        .collect())
+}
+
 /// The width of a fillet whose contact lines are given instead of its radius (Alias' Construction Type
 /// Arc (Chord), Specify Chord Length or Tangent Length).
 #[derive(Clone, Copy, Debug)]

@@ -65,6 +65,7 @@ def alias_table():
         "ExpandInstances": _cmd("Expand Instances", "surfcore.expand_instances"),
         "CreateSelectionSet": _cmd("Create Selection Set", "surfcore.create_selection_set"),
         "DelNullNodes": _cmd("Delete Null Nodes", "surfcore.delete_null_nodes"),
+        "CleanUp": _cmd("Clean Up", "surfcore.clean_up"),
         "InfoWindow": _cmd("Information", "surfcore.query_edit"),
         "CurveCurvature": _cmd("Curve Curvature", "surfcore.curve_curvature"),
         "Trim": _cmd("Trim", "surfcore.trim"),

@@ -105,6 +105,22 @@ def fillet_theoretical(sc, A, B, spec, sa, sb, ends=None):
     from .surfedit import closed_directions
     mode = spec.get("theoretical", "CHORD")
     length = float(spec["radius"])
+    # Variable: the length runs through the points (0, Start) .. (1, End) along the fillet, as the variable radius does
+    # (filletradius.radius_law); the positions count between the fillet's ends, found again once the lengths are set
+    pts = None
+    if spec.get("end_radius"):
+        from .filletradius import radius_law
+        pts = sorted([(0.0, length)] + [(float(t), float(r)) for t, r in spec.get("mids", [])] +
+                     [(1.0, float(spec["end_radius"]))])
+        if not all(r > 0.0 for _t, r in pts):
+            raise ValueError("the length must be positive")
+        length = max(r for _t, r in pts)
+    frame = [0.0, 1.0]
+
+    def length_at(s):
+        if pts is None:
+            return length
+        return radius_law(pts, (s - frame[0]) / max(frame[1] - frame[0], 1e-300))
     section = spec.get("section", "G1_TANGENT")
     form = float(spec.get("form", 0.5))
     if section not in SECTIONS:
@@ -141,6 +157,7 @@ def fillet_theoretical(sc, A, B, spec, sa, sb, ends=None):
                 break
     if Ltot <= 0.0:
         raise ValueError("the theoretical edge has no length")
+    frame[:] = [0.0, Ltot]
     span_dir = (P[-1] - P[0]) / max(np.linalg.norm(P[-1] - P[0]), 1e-300)
 
     def station(s):
@@ -167,12 +184,13 @@ def fillet_theoretical(sc, A, B, spec, sa, sb, ends=None):
             ca, uva = _contact(sc, Ae, K, T, d, ta, tol, ca_)
             cb, uvb = _contact(sc, Be, K, T, d, tb, tol, cb_)
             return ca, uva, cb, uvb
+        L = length_at(s)
         if mode == "TANGENT":
-            d = length
+            d = L
         else:                                   # Chordal Length: the contacts that far apart, equally far from K
             phi = math.acos(float(np.clip(ta @ tb, -1.0, 1.0)))
-            d0 = length / max(2.0 * math.sin(0.5 * phi), 1e-6)
-            g = lambda x: float(np.linalg.norm(contacts(x)[0] - contacts(x)[2])) - length
+            d0 = L / max(2.0 * math.sin(0.5 * phi), 1e-6)
+            g = lambda x: float(np.linalg.norm(contacts(x)[0] - contacts(x)[2])) - L
             d1 = d0 * 1.01
             g0, g1 = g(d0), g(d1)
             for _ in range(30):
@@ -205,9 +223,6 @@ def fillet_theoretical(sc, A, B, spec, sa, sb, ends=None):
     if ring and flags[0] and not all(flags):    # the ring leaves the surfaces somewhere: it starts there
         turn(int(np.argmin(np.abs(sl - probe[flags.index(False)]))))
         flags = [station(float(s))[3] for s in probe]
-    ins = [k for k, f in enumerate(flags) if f]
-    if not ins:
-        raise ValueError("the fillet's contacts do not lie on the surfaces")
 
     def crossing(s_in, s_out):
         for _ in range(40):
@@ -217,9 +232,16 @@ def fillet_theoretical(sc, A, B, spec, sa, sb, ends=None):
             else:
                 s_out = m
         return s_in
-    k0, k1 = ins[0], ins[-1]
-    s0 = crossing(float(probe[k0]), float(probe[k0 - 1])) if k0 > 0 else 0.0
-    s1 = crossing(float(probe[k1]), float(probe[k1 + 1])) if k1 < len(probe) - 1 else Ltot
+    for _again in range(3 if pts is not None and not ring else 1):
+        ins = [k for k, f in enumerate(flags) if f]
+        if not ins:
+            raise ValueError("the fillet's contacts do not lie on the surfaces")
+        k0, k1 = ins[0], ins[-1]
+        s0 = crossing(float(probe[k0]), float(probe[k0 - 1])) if k0 > 0 else 0.0
+        s1 = crossing(float(probe[k1]), float(probe[k1 + 1])) if k1 < len(probe) - 1 else Ltot
+        if pts is not None and not ring and _again < 2:     # the lengths counted between these ends
+            frame[:] = [s0, s1]
+            flags = [station(float(s))[3] for s in probe]
     if ends and not ring:                       # as far as the longer surfaces go
         good = [station(float(s))[4] for s in probe]
         while k0 > 0 and good[k0 - 1]:

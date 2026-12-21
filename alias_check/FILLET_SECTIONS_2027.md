@@ -35,8 +35,8 @@ Degree 7, 1 span, every CV on the triangle E, contacts; also on the curved floor
 ball's arc (legs l = 4/3 tan(sweep / 4) r); b = Bias Factor <= 0.5 (1 - b: the mirror image); k = Knee Ratio.
 - E = where C's normal at t = b meets the first tangent line (b = 0.5: the corner).
 - P1 = where C's normal at t = u b meets it; u = 0.1 + 8/9 (1 - k), not below 0.1 (measured: k 0.5: 0.54444 = 49/90, k >= 1: 0.1).
-- P6: as far from its contact as P1 at b = 0.3, 0.4, 0.5; at b = 0.05, 0.1, 0.2 it is 3/7 l (C raised to degree 7). Where it changes between 0.2
-  and 0.3 is not measured: 0.25 is taken.
+- P6: as far from its contact as P1 for b > 0.2; up to b = 0.2 it is 3/7 l (C raised to degree 7). Run 5: 0.201 already takes P1's distance,
+  at 60 / 90 / 120 degrees and Knee 0.5 / 1 / 2 (21 more rows within 1e-4 mm).
 - P3 = E + s (P1 - E), P4 = E + s (P6 - E); P2 and P5 the same with min(2 s, (1 + s) / 2).
 - s >= 0.05 so that the radius of curvature at t = 0.5 is k x C's radius of curvature at t = b.
 Rows: all 60 of run 2 within 8e-5 mm but 60 / 0.1 / 2.0 (4e-4), the 18 of run 4 within their 4 decimals, the curved floor's three within 2e-5.
@@ -44,6 +44,13 @@ Rows: all 60 of run 2 within 8e-5 mm but 60 / 0.1 / 2.0 (4e-4), the 18 of run 4 
 Side 1: P3, P4 = E + q (P2 - E), E + q / 2 (P2 - E), P5, P6 = E + q / 2 (P7 - E), E + q (P7 - E); Side 2 mirrored; q >= 0.1. Exact to 5e-5 mm with q read from
 the rows (90 degrees: Side 1 b 0.1 / 0.3 / 0.5: 0.27472 / 0.1 / 0.58737, Side 2: 0.1 / 0.2999 / 0.58737). **The rule for q is not found**: the radius at
 t = 0.5 is not k x C's (4.161 mm at b 0.5); also tried: at t = b and 1 - b, the smallest radius, least bending, least change of curvature, even speed.
+Run 5 (2026-12-21, rows in the data file): **Knee Ratio has no effect** on Side 1 / 2 (0.5 .. 5, same CVs). Side 1 at b > 0.5 = Side 2 at 1 - b mirrored
+(and the other way round). With E from the rule above (computed, not read back) the structure holds in 20 of 21 rows, the curvature is 0 at both
+ends (planar sides), q >= 0.1. q at 90 degrees, Side 2 (E on the unmatched side) b 0.1 / 0.15 / 0.2 / 0.25 / 0.3 / 0.4 / 0.45 / 0.5: 0.1 / 0.1 / 0.12412 /
+0.21434 / 0.2999 / 0.45871 / 0.52798 / 0.58737; Side 1 (E beyond the matched arm, the section doubles back): 0.27472 / ? / 0.1 / 0.1 / 0.1 / 0.3451 /
+0.46994 / 0.58737; 60 degrees b 0.1 / 0.3: Side 1 0.22714 / 0.10061, Side 2 0.1 / 0.30993; 120 degrees: Side 2 0.1 / 0.29428, b 0.5: 0.52102.
+The exception: 60 degrees, b 0.5: q = 0.68522 and P4, P5 at 0.54061 (not 1/2) of P3, P6 from the corner. 120 degrees Side 1 below b 0.5: Alias builds
+nothing (status 11). Rule for q still not found.
 
 ## Explicit degrees (rule found for the recorded ones)
 - Circular 3: the cubic (4/3 tan(sweep / 4) r). 6: legs sweep / 6 r x the degree-5 arc's series, curvature 1 / r at the ends and the middle, middle on

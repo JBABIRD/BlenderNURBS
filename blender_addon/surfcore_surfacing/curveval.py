@@ -376,10 +376,10 @@ def refresh_object(ob):
             colour_object(ob, scene)
         except (ReferenceError, AttributeError):
             pass
-    from . import cadio, clayshade, devmap, isoangle, isophotes, lighttunnel, orientation, usertexture
+    from . import cadio, clayshade, contact, devmap, isoangle, isophotes, lighttunnel, orientation, usertexture
     if getattr(scene, "surfcore_zebra", False):
         cadio.show_zebra(ob)
-    for mod in (isophotes, isoangle, lighttunnel, usertexture, orientation, devmap, clayshade):
+    for mod in (isophotes, isoangle, lighttunnel, usertexture, orientation, devmap, contact, clayshade):
         try:
             mod.refresh_object(ob)
         except (ReferenceError, AttributeError):

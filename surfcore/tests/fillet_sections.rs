@@ -56,6 +56,28 @@ fn bias_as_alias() {
     }
 }
 
+/// Run 5: where the floor's arm changes (just above b = 0.2), at 60 / 90 / 120 degrees, and Knee Ratio 0.6 .. 0.9 at b = 0.5.
+#[test]
+fn bias_switch_as_alias() {
+    let all = rows("== bias switch: angle", "== bias switch, floor");
+    assert_eq!(all.len(), 21);
+    for (n, want) in all {
+        let e = off(&bias_shape(n[1], n[2], n[0].to_radians()), want[0].1, &want);
+        assert!(e < 1e-4, "{n:?}: {e} mm");
+    }
+    // the floor's CV next to its contact at b = 0.201 .. 0.209 (Knee 1)
+    let part = DATA.split("== bias switch, floor").nth(1).unwrap();
+    for (angle, d) in [(90.0f64, 10.0), (60.0, 17.32051), (120.0, 5.7735)] {
+        let line = part.lines().find(|l| l.starts_with(&format!("{angle}:"))).unwrap();
+        for (i, w) in line.split_whitespace().skip(1).enumerate() {
+            let b = 0.201 + 0.001 * i as f64;
+            let sh = bias_shape(b, 1.0, angle.to_radians());
+            let got = sh[6].1 * d;
+            assert!((got - w.parse::<f64>().unwrap()).abs() < 1e-4, "{angle} {b}: {got} / {w}");
+        }
+    }
+}
+
 /// The later run with small Bias Factors and Knee Ratio 0.5 / 1 (90 degrees, 4 decimals).
 #[test]
 fn small_bias_as_alias() {

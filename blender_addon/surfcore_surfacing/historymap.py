@@ -123,7 +123,28 @@ def _fillet(sp):
         o.update(variable=True, radius=sp["radius"], end_radius=sp["end_radius"], mid_radius=0.0,
                  radius_points=", ".join(f"{t!r} {r * mm_per_unit()!r}" for t, r in sp.get("mids") or []))
         o.update(_variable_section(sp))
+        o.update(_variable_more(sp))
     return [{**o, "flip_a": a, "flip_b": b} for a, b in ((False, False), (True, False), (False, True), (True, True))] + [o]
+
+
+def _variable_more(sp):
+    """A variable fillet's Construction Type, Specify, Explicit Control and Crown (spec keys as fillet_call takes them)."""
+    o = {"construction": "BUILD_THEO" if sp.get("theoretical") else "ARC_CHORD" if sp.get("width") else "RADIUS",
+         "variable_specify": "CENTER" if sp.get("kind") == "CENTER" else "RADIUS"}
+    if sp.get("theoretical") or sp.get("width"):
+        o["chordal_type"] = sp.get("theoretical") or sp.get("width")
+        o["use_min_radius"] = bool(sp.get("min_radius"))
+        if sp.get("min_radius"):
+            o["min_radius"] = sp["min_radius"]
+    e = sp.get("explicit")
+    o["explicit_control"] = bool(e)
+    if e:
+        o.update(u_degree=e[0], v_degree=e[1], uniform=e[2] > 0, max_spans=e[3])
+        if e[2] > 0:
+            o["spans"] = e[2]
+    if sp.get("crown"):
+        o.update({k: v for k, v in _crown(sp).items() if k != "crown_type"})
+    return o
 
 
 def _variable_section(sp):

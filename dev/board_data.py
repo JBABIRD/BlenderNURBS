@@ -154,7 +154,7 @@ for gname, var in GROUPS:
                 rows.append(row(gname, re.sub(r"\s*\(.*", "", name).split(" > ")[-1], LEVEL[st], full))
 
 # Alias' menu commands (Delete, Windows menus: not on the palette)
-MENUS = [("Menus", "Duplicate Object"), ("Menus", "Delete Construction History"), ("Menus", "Delete Construction Metadata"),
+MENUS = [("Menus", "Duplicate Object"), ("Menus", "Delete Construction History"), ("Menus", "Delete Construction Metadata"), ("Menus", "Clean Up"),
          ("Menus", "Information Window"), ("Menus", "History Visualizer")]
 for gname, label in MENUS:
     hit = find(label)

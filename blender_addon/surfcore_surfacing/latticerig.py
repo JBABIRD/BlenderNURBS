@@ -27,8 +27,17 @@ points, at the start in the lattice's middle; Center Lattice Pivot puts it to th
 to the lattice's middle. Lattice Clear Selection unpicks the points. After Revert or Commit (from the palette) the tool asks for new
 targets, as recorded.
 
-Not built: Fitting Objective / Effort, Mesh Output, Show Original / All Geometry, Auto Update (always on here), Show Labels and
-alignment to a construction plane.
+Control Options and Lattice Rig Options (Alias help, Lattice Rig; scene settings, drawn with the tool's options and at the top of the
+Surfacing sidebar while a lattice is active): Auto Update (on: every change of the lattice updates the targets; off: they wait for Go),
+Mesh Output (Commit gives the targets' surfaces as meshes, tessellated with NURBS to Mesh's defaults), Show Original Geometry (the
+targets as they were before the rig, drawn instead of the changed ones), Show All Geometry (both). Not compared with Alias: the look
+of the original geometry (grey lines: curves, and isoparms of the surfaces).
+
+Not built: Fitting Objective / Effort (Alias' help names Hull Shape (Explicit) / Accurate (Adaptive) and Low / Medium / High / Custom,
+not what they change in the fit), Show Labels and Preview Size (not in Alias' help, defaults not recorded), Split's preview (green
+lines moved before Accept Split: an interactive step not recorded; Split Lattice Edge takes its position as an option), Show Pick
+Mask (the help says only that it is usable when first entering the rig), Apply Trim-Shrink to Output, the light proxy shown while
+dragging, and alignment to a construction plane.
 """
 import json
 
@@ -47,6 +56,7 @@ DIRS = [("U", "U", "the lattice's first direction (along X when made)"),
 LOCK_RGBA = (1.0, 0.15, 0.1, 1.0)
 LINE_RGBA = (0.95, 0.75, 0.2, 1.0)
 PIVOT_RGBA = (0.2, 0.9, 0.3, 1.0)
+ORIG_RGBA = (0.6, 0.6, 0.6, 0.8)
 
 
 _parsed = {}
@@ -384,11 +394,20 @@ def apply(ob):
     return n
 
 
+def auto_update(scene=None):
+    return bool(getattr(scene or bpy.context.scene, "surfcore_lattice_auto_update", True))
+
+
+_waiting = set()              # Auto Update off: lattices changed since the last Go
+
+
 def on_lattice_changed(names):
     """Called from the depsgraph handler with the names of changed plain meshes."""
     for name in names:
         ob = bpy.data.objects.get(name)
-        if is_lattice(ob):
+        if is_lattice(ob) and not auto_update():
+            _waiting.add(name)
+        elif is_lattice(ob):
             try:
                 apply(ob)
             except Exception as e:
@@ -470,7 +489,66 @@ def _draw_view():
                 sh.uniform_float("color", rgba)
                 batch_for_shader(sh, 'POINTS', {"pos": dots}).draw(sh)
                 gpu.state.point_size_set(1.0)
+    if show_original(bpy.context.scene):
+        sh = gpu.shader.from_builtin('POLYLINE_UNIFORM_COLOR')
+        vp = gpu.state.viewport_get()
+        sh.uniform_float("viewportSize", (vp[2], vp[3]))
+        sh.uniform_float("lineWidth", 1.0)
+        sh.uniform_float("color", ORIG_RGBA)
+        for ob in obs:
+            for line in original_lines(ob):
+                pos = [tuple(map(float, p)) for p in line]
+                batch_for_shader(sh, 'LINES', {"pos": [q for a, b in zip(pos, pos[1:]) for q in (a, b)]}).draw(sh)
     gpu.state.blend_set('NONE')
+
+
+_orig_lines = {}              # lattice name: (its stored text, polylines of the original targets)
+
+
+def original_lines(ob, n=33, iso=5):
+    """The targets as they were before the rig: curves, and `iso` isoparms each way of the surfaces (polylines)."""
+    import sys
+    raw = ob[KEY]
+    hit = _orig_lines.get(ob.name)
+    if hit is not None and hit[0] == raw:
+        return hit[1]
+    sc = sys.modules[__package__].sc
+    out = []
+    for kind, T in data(ob)["orig"].values():
+        T = _as_tuple(kind, T)
+        if kind == "C":
+            a, b = T[1][T[0]], T[1][-T[0] - 1]
+            out.append([sc.curve_eval(T, float(t), 0)[0] for t in np.linspace(a, b, 4 * n)])
+            continue
+        (u0, u1), (v0, v1) = (T[2][T[0]], T[2][-T[0] - 1]), (T[3][T[1]], T[3][-T[1] - 1])
+        for f in np.linspace(0.0, 1.0, iso):
+            u, v = u0 + (u1 - u0) * f, v0 + (v1 - v0) * f
+            out.append(sc.surface_eval(T, [(float(u), float(x)) for x in np.linspace(v0, v1, n)])[0])
+            out.append(sc.surface_eval(T, [(float(x), float(v)) for x in np.linspace(u0, u1, n)])[0])
+    _orig_lines[ob.name] = (raw, out)
+    return out
+
+
+def show_original(scene):
+    """Show Original Geometry or Show All Geometry is on."""
+    return bool(getattr(scene, "surfcore_lattice_show_original", False) or getattr(scene, "surfcore_lattice_show_all", False))
+
+
+def hide_changed(scene):
+    """Show Original Geometry (without Show All): the changed targets hidden while the originals are drawn; else shown again."""
+    from . import display_child
+    hide = bool(getattr(scene, "surfcore_lattice_show_original", False)) and not getattr(scene, "surfcore_lattice_show_all", False)
+    for ob in [o for o in scene.objects if is_lattice(o)]:
+        for n in data(ob)["targets"]:
+            t = bpy.data.objects.get(n)
+            for o in (t, display_child(t) if t is not None else None):
+                if o is not None and o.name in bpy.context.view_layer.objects:
+                    o.hide_set(hide)
+
+
+def _settings_changed(scene, context):
+    hide_changed(scene)
+    _redraw(context)
 
 
 def _redraw(context):
@@ -529,6 +607,12 @@ class SURFCORE_OT_lattice_rig(bpy.types.Operator):
                                          "into the fewest equal parts giving at least this many (Alias 2027.1 keeps a "
                                          "2 x 1-span strip when engaged: 1)")
     min_spans_v: IntProperty(name="Minimum Spans V", default=1, min=1, max=64)
+
+    def draw(self, context):
+        lay = self.layout
+        for p in ("min_degree_u", "min_degree_v", "min_spans_u", "min_spans_v"):
+            lay.prop(self, p)
+        draw_options(lay, context)
 
     def execute(self, context):
         from .prompts import _picked_inputs
@@ -590,6 +674,72 @@ class SURFCORE_OT_lattice_engage(_Pick, bpy.types.Operator):
         _redraw(context)
         self.report({'INFO'}, f"Lattice Rig {state}")
         return {'FINISHED'}
+
+
+def draw_options(lay, context, title=False):
+    """Alias' Control Options and Lattice Rig Options (scene settings); Go while Auto Update is off."""
+    sc_ = context.scene
+    if title:
+        lay.label(text="Lattice Rig", icon='MOD_LATTICE')
+    for p in SCENE_PROPS:
+        lay.prop(sc_, p)
+    if not auto_update(sc_):
+        lay.operator("surfcore.lattice_go")
+
+
+def draw_control(layout, context):
+    """The Lattice Rig's options at the top of the Surfacing sidebar while a lattice is the active object (Alias keeps the tool's
+    control box open while the rig runs). True when drawn."""
+    if not is_lattice(context.view_layer.objects.active):
+        return False
+    draw_options(layout.box(), context, title=True)
+    return True
+
+
+class SURFCORE_OT_lattice_go(_Pick, bpy.types.Operator):
+    """Go (Alias' Lattice Rig with Auto Update off): update the targets after the lattice's changes"""
+    bl_idname = "surfcore.lattice_go"
+    bl_label = "Go"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def execute(self, context):
+        ob = self._lattice(context)
+        if ob is None:
+            return {'CANCELLED'}
+        if ob.mode == 'EDIT':
+            ob.update_from_editmode()
+        n = apply(ob)
+        _waiting.discard(ob.name)
+        self.report({'INFO'}, f"Lattice Rig: {n} target(s) updated" if data(ob).get("engaged") else "Lattice Rig: disengaged, nothing to update")
+        return {'FINISHED'}
+
+
+def mesh_output(context, ob):
+    """Mesh Output (Alias: "NURBS are tessellated and output as mesh surfaces"): each surface target replaced by a mesh of the same
+    name, tessellated as NURBS to Mesh does with its defaults (tolerance 1 mm, edges up to 50 mm). Curves stay. The meshes' names."""
+    from types import SimpleNamespace
+    from . import display_child, is_surface
+    from .meshtools import SURFCORE_OT_nurbs_to_mesh
+    per_m = 1.0 / (context.scene.unit_settings.scale_length or 1.0)
+    opts = SimpleNamespace(use_existing=False, tessellator="ACCURATE", tolerance=0.001 * per_m, limit_edge=True, max_edge=0.05 * per_m,
+                           merge_type="MODELING")
+    out = []
+    for n in data(ob)["targets"]:
+        t = bpy.data.objects.get(n)
+        if t is None or not is_surface(t):
+            continue
+        m = SURFCORE_OT_nurbs_to_mesh._mesh(opts, [t])
+        if m is None:
+            continue
+        for o in [display_child(t), t]:
+            if o is not None:
+                me = o.data if o.type == 'MESH' else None
+                bpy.data.objects.remove(o)
+                if me is not None and me.users == 0:
+                    bpy.data.meshes.remove(me)
+        m.name = m.data.name = n
+        out.append(m.name)
+    return out
 
 
 def _axis_index(direction):
@@ -813,6 +963,8 @@ def _edit_mode():
 
 
 def _end(context, ob):
+    _waiting.discard(ob.name)
+    _orig_lines.pop(ob.name, None)
     if ob.mode == 'EDIT':
         bpy.ops.object.mode_set(mode='OBJECT')
     me = ob.data
@@ -820,6 +972,16 @@ def _end(context, ob):
     if me.users == 0:
         bpy.data.meshes.remove(me)
     _redraw(context)
+
+
+def _show_all_again(context, ob):
+    """The rig ends: targets hidden by Show Original Geometry are shown again."""
+    from . import display_child
+    for n in data(ob)["targets"]:
+        t = bpy.data.objects.get(n)
+        for o in (t, display_child(t) if t is not None else None):
+            if o is not None and o.name in context.view_layer.objects and o.hide_get():
+                o.hide_set(False)
 
 
 class SURFCORE_OT_lattice_revert(_Pick, bpy.types.Operator):
@@ -838,6 +1000,7 @@ class SURFCORE_OT_lattice_revert(_Pick, bpy.types.Operator):
         if ob is None:
             return {'CANCELLED'}
         d = data(ob)
+        _show_all_again(context, ob)
         _end(context, ob)
         for n, (kind, T) in d["orig"].items():
             t = bpy.data.objects.get(n)
@@ -863,21 +1026,44 @@ class SURFCORE_OT_lattice_commit(_Pick, bpy.types.Operator):
         ob = self._lattice(context)
         if ob is None:
             return {'CANCELLED'}
+        if ob.mode == 'EDIT':
+            ob.update_from_editmode()
+        if ob.name in _waiting:                     # Auto Update off: the last changes still wait for Go
+            apply(ob)
         n = len(data(ob)["targets"])
+        _show_all_again(context, ob)
+        meshes = mesh_output(context, ob) if getattr(context.scene, "surfcore_lattice_mesh_output", False) else []
         _end(context, ob)
         _ask_again(self, context)
-        self.report({'INFO'}, f"Lattice Rig committed: {n} target(s)")
+        self.report({'INFO'}, f"Lattice Rig committed: {n} target(s)" + (f", {len(meshes)} as meshes" if meshes else ""))
         return {'FINISHED'}
 
 
 CLASSES = (SURFCORE_OT_lattice_rig, SURFCORE_OT_lattice_engage, SURFCORE_OT_lattice_split,
-           SURFCORE_OT_lattice_delete_edge, SURFCORE_OT_lattice_center_pivot, SURFCORE_OT_lattice_clear, SURFCORE_OT_lattice_revert, SURFCORE_OT_lattice_commit)
+           SURFCORE_OT_lattice_delete_edge, SURFCORE_OT_lattice_center_pivot, SURFCORE_OT_lattice_clear, SURFCORE_OT_lattice_revert, SURFCORE_OT_lattice_commit,
+           SURFCORE_OT_lattice_go)
+SCENE_PROPS = ("surfcore_lattice_auto_update", "surfcore_lattice_mesh_output", "surfcore_lattice_show_original", "surfcore_lattice_show_all")
+
+
+def _scene_props():
+    from bpy.props import BoolProperty
+    S = bpy.types.Scene
+    S.surfcore_lattice_auto_update = BoolProperty(
+        name="Auto Update", default=True,
+        description="Any change of the lattice updates the targets at once (Alias' default); off: they wait for Go")
+    S.surfcore_lattice_mesh_output = BoolProperty(name="Mesh Output", default=False,
+                                                  description="Commit gives the target surfaces as meshes (tessellated)")
+    S.surfcore_lattice_show_original = BoolProperty(name="Show Original Geometry", default=False, update=_settings_changed,
+                                                    description="The geometry as it was before the Lattice Rig")
+    S.surfcore_lattice_show_all = BoolProperty(name="Show All Geometry", default=False, update=_settings_changed,
+                                               description="Both the original and the changed geometry")
 
 
 def register():
     from .prompts import PICKS, prepare
     for c in CLASSES:
         bpy.utils.register_class(prepare(c) if c.bl_idname in PICKS else c)
+    _scene_props()
     if _draw["handler"] is None:
         _draw["handler"] = bpy.types.SpaceView3D.draw_handler_add(_draw_view, (), 'WINDOW', 'POST_VIEW')
 
@@ -891,3 +1077,6 @@ def unregister():
         _draw["handler"] = None
     for c in reversed(CLASSES):
         bpy.utils.unregister_class(c)
+    for p in SCENE_PROPS:
+        if hasattr(bpy.types.Scene, p):
+            delattr(bpy.types.Scene, p)

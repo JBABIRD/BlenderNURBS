@@ -2227,6 +2227,16 @@ def _(ic):
     ic.line(list(q) + [q[0]], FG, 2.6)
 
 
+@icon("Contact Analysis")
+def _(ic):
+    q = PATCH
+    ic.fill([bilin(q, 0, 0), bilin(q, 0.5, 0), bilin(q, 0.5, 1), bilin(q, 0, 1)], (0, 255, 0), 230)
+    ic.fill([bilin(q, 0.5, 0), bilin(q, 1, 0), bilin(q, 1, 1), bilin(q, 0.5, 1)], (112, 128, 160), 230)
+    ic.line([bilin(q, 0.5, 0), bilin(q, 0.5, 1)], (255, 0, 0), 3.4)
+    ic.line(list(q) + [q[0]], FG, 2.6)
+    ic.ring((24, 16), 10, FG, 3.2)
+
+
 @icon("Draft Angle")
 def _(ic):
     ic.fill([(4, 58), (20, 58), (26, 10), (14, 10)], (0, 0, 250), 255)

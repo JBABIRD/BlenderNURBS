@@ -529,7 +529,8 @@ def draft_alias(sc, crv, pull, angle, length, side, ang_tol=DRAFT_ANGLE_TOL, max
     is at the angle to the plane normal to the pull, the ruling its steepest direction (also at the angle to the
     pull). Both are the same for a curve in a plane normal to the pull.
     Variable (not compared with Alias): vary = {"angle", "length"}: the values at the curve's end, linear in its arc length from
-    `angle` / `length` at its start ("projected", a function of the angle that gives the tilt: the lengths are along the direction).
+    `angle` / `length` at its start ("projected", a function of the angle that gives the tilt: the lengths are along the direction);
+    or "angle_at" / "length_at": the value as a function of the fraction of the arc length (the manipulators, draftman.py).
     direction(point, tangent, angle in radians): other rulings than the pull's (Type Normal)."""
     from .curveedit import basis_matrix
     pc, kn, cps, w = crv
@@ -551,7 +552,10 @@ def draft_alias(sc, crv, pull, angle, length, side, ang_tol=DRAFT_ANGLE_TOL, max
         sl = np.cumsum(np.r_[0.0, np.linalg.norm(np.diff([sc.curve_eval(crv, float(t), 0)[0] for t in tt], axis=0), axis=1)])
 
     def value(t, v0, key):
-        return v0 + (vary.get(key, v0) - v0) * np.interp(t, tt, sl) / sl[-1]
+        f = np.interp(t, tt, sl) / sl[-1]
+        if key + "_at" in vary:
+            return vary[key + "_at"](f)
+        return v0 + (vary.get(key, v0) - v0) * f
 
     def lengths(ts):
         if not vary:
@@ -635,17 +639,23 @@ def draft_alias(sc, crv, pull, angle, length, side, ang_tol=DRAFT_ANGLE_TOL, max
 
 def _draft_input(sc, crv, spec, tilt):
     """Multi-Surface Draft's Modify Range and Variable: (the part of the curve, draft_alias' vary or None). tilt: the angle from the
-    draft direction for the history's angle."""
+    draft direction for the history's angle. Variable: the manipulators ("points", draftman.py; the older end_angle / end_length are
+    two points at the ends, the same straight change)."""
     if spec.get("range"):
         from .draftcorner import curve_range
         crv = curve_range(sc, crv, *spec["range"])
-    vary = {k: spec["end_" + k] for k in ("angle", "length") if "end_" + k in spec}
-    if vary:
-        from .curves import polynomial
-        crv = polynomial(crv, 3e-5)
-        if spec.get("projected"):
-            vary["projected"] = tilt
-    return crv, vary or None
+    from .draftman import draft_points, value_law
+    pts = draft_points(spec)
+    if len(pts) < 2:
+        return crv, None
+    from .curves import polynomial
+    crv = polynomial(crv, 3e-5)
+    vary = {"angle_at": value_law([(p[0], p[1]) for p in pts])}
+    if "bound" not in spec:                     # (To Surface: the length comes from the surface)
+        vary["length_at"] = value_law([(p[0], p[2]) for p in pts])
+    if spec.get("projected"):
+        vary["projected"] = tilt
+    return crv, vary
 
 
 def along_dir(sc, S, crv):
@@ -1772,6 +1782,8 @@ def _compute(spec):
         if not spec.get("flow"):                # (the core ends it at the trims otherwise)
             f, ua, ub = clip_to_trims(sc, f, ua, ub, input_loops(spec, 0), input_loops(spec, 1))
         f = _transposed(f)                      # as Alias: U along the fillet, V across
+        if spec.get("crown"):                   # Crown Options (G0 Chamfer, variable): as the sets' fillet
+            f = crown_surface(f, spec["crown"], inside=_ball_side(sc, f, surfs[:2], [spec["side_a"], spec["side_b"]]))
         if spec.get("along_degree") and spec["along_degree"] < f[0]:
             g, dev = sc.surface_change_degree(f, "u", spec["along_degree"])   # Round: the edge's degree
             if dev <= spec.get("tol", 0.0):
@@ -4032,7 +4044,7 @@ def _rebuild(o):
         if is_sc_curve(o):                        # a curve made by a curve tool (Combine Curves)
             from .curveedit import curve_state, update_curve_build
             update_curve_build(o, spec, _running["cuts"])
-            if spec.get("tool") not in ("CURVEFILLET", "ALIGN"):       # made anew: not cut yet (Curve Fillet with Trim)
+            if spec.get("tool") not in ("CURVEFILLET", "ALIGN", "PROJTAN"):       # made anew: not cut yet (Curve Fillet with Trim)
                 _running["cuts"].setdefault(o.name, []).append((0, curve_state(o)))
             _soft_again(o)
             return
@@ -5645,6 +5657,10 @@ class SURFCORE_OT_draft(_CurveTool, bpy.types.Operator):
         ("LENGTH", "Length", "From Length at the curve's start to End Length at its end")])
     end_angle: FloatProperty(name="End Angle", default=0.0, min=-89.0, max=89.0, description="Variable: the angle at the curve's end")
     end_length: FloatProperty(name="End Length", default=0.01, unit='LENGTH', description="Variable: the length at the curve's end")
+    # the manipulators set in the view (draftman.py): [[position 0 .. 1, Draft angle, Length], ...] as JSON; two or more replace
+    # Variable (belongs to one result: the next run starts with one angle and length)
+    draft_points: bpy.props.StringProperty(name="Manipulators", default="", options={'HIDDEN', 'SKIP_SAVE'})
+    META_KEEP = ("draft_points",)
     modify_range: bpy.props.BoolProperty(name="Modify Range", default=False, description="Build along only part of the curve")
     range_start: FloatProperty(name="Start", default=0.0, min=0.0, max=1.0, description="Fraction of the curve's length")
     range_end: FloatProperty(name="End", default=1.0, min=0.0, max=1.0, description="Fraction of the curve's length")
@@ -5733,9 +5749,13 @@ class SURFCORE_OT_draft(_CurveTool, bpy.types.Operator):
             for p in ("u_degree", "v_degree", "span_mode"):
                 lay.prop(self, p)
             lay.prop(self, "spans" if self.span_mode == "EXPLICIT" else "max_spans")
-        lay.prop(self, "variable")
-        if self.variable != "OFF" and not (self.variable == "LENGTH" and self.to_surface):
-            lay.prop(self, "end_angle" if self.variable == "ANGLE" else "end_length")
+        n = len(self._manips())
+        if n > 1:
+            lay.label(text=f"{n} manipulators along the curve (set in the view)")
+        else:
+            lay.prop(self, "variable")
+            if self.variable != "OFF" and not (self.variable == "LENGTH" and self.to_surface):
+                lay.prop(self, "end_angle" if self.variable == "ANGLE" else "end_length")
         lay.prop(self, "modify_range")
         if self.modify_range:
             lay.prop(self, "range_start")
@@ -5832,19 +5852,33 @@ class SURFCORE_OT_draft(_CurveTool, bpy.types.Operator):
         return _draft_run(self, context, sp, groups)
 
 
+def _draft_manips(self):
+    """The manipulators of the options (draft_points), [] for one angle and length."""
+    try:
+        rows = json.loads(self.draft_points or "[]")
+    except ValueError:
+        return []
+    return sorted(tuple(map(float, r)) for r in rows) if len(rows) > 1 else []
+
+
 def _draft_run(self, context, spec_for, groups):
-    """Multi-Surface Draft's last step, for both types: Variable, Modify Range and Intersect Flanges go into the histories, then
-    the surfaces are built."""
+    """Multi-Surface Draft's last step, for both types: the manipulators (or Variable: two at the ends), Modify Range and
+    Intersect Flanges go into the histories, then the surfaces are built."""
     specs = [spec_for(g) for g in groups]
     to_surface = any("bound" in sp for sp in specs)
+    rows = self._manips()
+    if not rows and self.variable != "OFF" and not (self.variable == "LENGTH" and to_surface):
+        rows = [(0.0, self.angle, self.length), (1.0, self.end_angle if self.variable == "ANGLE" else self.angle,
+                                                 self.end_length if self.variable == "LENGTH" else self.length)]
     for sp in specs:
-        if self.variable == "ANGLE":
-            a = -self.end_angle if self.flip_angle else self.end_angle
-            sp["end_angle"] = a if sp["tool"] == "DRAFT" else math.copysign(90.0 - a, sp["angle"])
-        elif self.variable == "LENGTH" and not to_surface:
-            sp["end_length"] = self.end_length
-        if self.length_mode == "PROJECTED" and not to_surface and ("end_angle" in sp or "end_length" in sp):
-            sp.update(length=self.length, projected=True)       # divided by the cosine of the angle at each place
+        if rows:
+            def angle_of(a):
+                a = -a if self.flip_angle else a
+                return a if sp["tool"] == "DRAFT" else math.copysign(90.0 - a, sp["angle"])
+            sp["points"] = [[s, angle_of(a), ln] for s, a, ln in rows]
+            sp["angle"], sp["length"] = sp["points"][0][1], rows[0][2]
+            if self.length_mode == "PROJECTED" and not to_surface:
+                sp["projected"] = True                          # divided by the cosine of the angle at each place
         if self.modify_range:
             sp["range"] = [self.range_start, self.range_end]
     if self.intersect_flanges and len(groups) > 1:
@@ -5857,7 +5891,13 @@ def _draft_run(self, context, spec_for, groups):
             self.report({'WARNING'}, f"Draft: {e}")
             return {'CANCELLED'}
     todo = iter(specs)
-    return self.run(context, lambda g: next(todo), "draft", groups)
+    res = self.run(context, lambda g: next(todo), "draft", groups)
+    act = context.view_layer.objects.active
+    if res == {'FINISHED'} and act is not None and (self.options.is_invoke or self.options.is_repeat):
+        from .draftman import is_draft, start_later         # Alias: the angle / length manipulators on the curve
+        if is_draft(act):
+            start_later(act.name)
+    return res
 
 
 def _draft_corners(self, context, groups, specs):
@@ -5939,6 +5979,7 @@ def _draft_single(Sa, Sb):
 
 
 SURFCORE_OT_draft._normal = _draft_normal
+SURFCORE_OT_draft._manips = _draft_manips
 
 
 def _edge_draft_side(ob, edge, pull):
@@ -6135,6 +6176,10 @@ class SURFCORE_OT_surface_fillet(FlowOptions, _CurveTool, bpy.types.Operator):
     # Variable's own Section Type: G1 Circular as the variable fillet had before (scripts and stored options without it)
     variable_section: EnumProperty(name="Section Type", items=SECTIONS, default="G1_CIRCULAR",
                                    description="Variable: the section between the contacts of the ball of the radius there")
+    # Variable's own Specify: Radius as the variable fillet had before (Alias' window shows Center Radius for G1 Tangent)
+    variable_specify: EnumProperty(name="Specify", items=[
+        ("CENTER", "Center Radius", "The radii are the section's radius of curvature in its middle"),
+        ("RADIUS", "Radius", "The radii are the rolling ball's")], default="RADIUS")
     end_radius: FloatProperty(name="End Radius", default=0.02, min=1e-6, unit='LENGTH')
     mid_radius: FloatProperty(name="Mid Radius", default=0.0, min=0.0, unit='LENGTH',
                               description="Above 0: the radius at Mid Position along the fillet (smooth in between)")
@@ -6202,14 +6247,23 @@ class SURFCORE_OT_surface_fillet(FlowOptions, _CurveTool, bpy.types.Operator):
         col = self.layout.column()
         col.prop(self, "variable")
         if self.variable:
+            col.prop(self, "construction")
             col.prop(self, "variable_section")
-            col.prop(self, "radius", text="Start Radius")
-            col.prop(self, "end_radius")
-            col.prop(self, "mid_radius")
+            vs = self.variable_section
+            if self.construction != "RADIUS":
+                col.prop(self, "chordal_type")
+                word = "Chordal Length" if self.chordal_type == "CHORD" else "Tangent Length"
+            elif vs not in BALL_SECTIONS:
+                col.prop(self, "variable_specify")
+                word = "Center Radius" if self.variable_specify == "CENTER" else "Radius"
+            else:
+                word = "Tangent Offset" if vs == "G0_CHAMFER" else "Radius"
+            col.prop(self, "radius", text="Start " + word)
+            col.prop(self, "end_radius", text="End " + word)
+            col.prop(self, "mid_radius", text="Mid " + word)
             if self.mid_radius > 0:
                 col.prop(self, "mid_position")
             col.prop(self, "radius_points")
-            vs = self.variable_section
             if vs in ("G2_CURVATURE", "G3_CURVATURE"):
                 col.prop(self, "curvature")
             if vs == "BIAS":
@@ -6220,6 +6274,20 @@ class SURFCORE_OT_surface_fillet(FlowOptions, _CurveTool, bpy.types.Operator):
                 col.prop(self, "form")
             if vs == "CURVATURE_ARC":
                 col.prop(self, "range_factor")
+            if self.construction == "ARC_CHORD" and vs in FORM_SECTIONS:
+                col.prop(self, "use_min_radius")
+                if self.use_min_radius:
+                    col.prop(self, "min_radius")
+            if self.construction == "RADIUS":
+                if vs == "G0_CHAMFER":
+                    draw_crown(self, col)
+                col.prop(self, "explicit_control")
+                if self.explicit_control:
+                    box = col.box()
+                    box.prop(self, "u_degree")
+                    box.prop(self, "v_degree")
+                    box.prop(self, "uniform")
+                    box.prop(self, "spans" if self.uniform else "max_spans")
         else:
             col.prop(self, "construction")
             col.prop(self, "section")
@@ -6389,13 +6457,32 @@ class SURFCORE_OT_surface_fillet(FlowOptions, _CurveTool, bpy.types.Operator):
                 self.report({'WARNING'}, "Surface Fillet: Variable radius needs one surface per side")
                 return {'CANCELLED'}
             # the section between the contacts of the ball of the radius there (G1 Circular: as before; the others are
-            # plain geometry, not compared with Alias; Center Radius, Explicit Control and Crown are not used here)
+            # plain geometry, not compared with Alias). The other options as with a constant radius: Center Radius,
+            # Explicit Control and Crown (Construction Type Radius), the widths of Arc (Chord) and Build Theoretical.
             vs = self.variable_section
-            sec = self._section(vs).split(":V")[0]
+            extra = {"end_radius": self.end_radius, "mids": self._mids(context), "flow": self.flow_spec()}
+            ex = self.explicit_control and self.construction == "RADIUS"
+            sec = self._section(vs) if ex else self._section(vs).split(":V")[0]
+            if self.construction == "BUILD_THEO":
+                if vs not in ("G1_TANGENT", "G1_CIRCULAR"):
+                    self.report({'WARNING'}, "Surface Fillet: Build Theoretical is built for the G1 Tangent and G1 Circular sections")
+                    return {'CANCELLED'}
+                extra["theoretical"] = self.chordal_type
+            elif self.construction == "ARC_CHORD":
+                extra["width"] = self.chordal_type
+                if self.use_min_radius and vs in FORM_SECTIONS:
+                    extra["min_radius"] = self.min_radius
+            else:
+                if vs not in BALL_SECTIONS and self.variable_specify == "CENTER":
+                    extra["kind"] = "CENTER"
+                if ex:
+                    extra["explicit"] = [self.u_degree, self.v_degree, self.spans if self.uniform else 0, self.max_spans]
+                cr = crown_spec(self) if vs == "G0_CHAMFER" else None
+                if cr:
+                    extra["crown"] = cr
             res = make_fillet(self, context, [A[0], B[0]], sec, self.radius,
                               self._shape(vs) if sec != "G1_CIRCULAR" else self.form, self.flip_a,
-                              self.flip_b, trim, {"end_radius": self.end_radius, "mids": self._mids(context),
-                                                       "flow": self.flow_spec()})
+                              self.flip_b, trim, extra)
             fil = context.view_layer.objects.active
             if res == {'FINISHED'} and fil is not None and (self.options.is_invoke or self.options.is_repeat):
                 from .filletradius import start_later      # Alias: the radius manipulators along the fillet
@@ -6705,6 +6792,10 @@ def fillet_call(sc, A, B, spec, sa, sb, notes=None):
         sec = {"G1_TANGENT": "G1_TANGENT_ARC", "G1_CIRCULAR": "G1_CIRCULAR_ARC"}.get(sec, sec)
 
         def build(fm):
+            if spec.get("end_radius"):          # Variable: the widths along the fillet (plain geometry, not compared with Alias)
+                return sc.surface_fillet_variable(A, B, spec["radius"], spec["end_radius"], sa, sb,
+                                                  [tuple(m) for m in spec.get("mids", [])], **ends, section=sec, form=fm,
+                                                  kind=spec["width"])
             return sc.surface_fillet_width(A, B, spec["radius"], spec["width"], sa, sb, sec, fm, **ends)
         form = spec.get("form", 0.5)
         if spec.get("min_radius") and sec.startswith(FORM_SECTIONS):
@@ -6722,8 +6813,13 @@ def fillet_call(sc, A, B, spec, sa, sb, notes=None):
     if spec.get("end_radius"):
         mids = [tuple(m) for m in spec.get("mids", [])]
         sec = spec.get("section", "G1_CIRCULAR")
-        if sec != "G1_CIRCULAR":                                    # another section along the variable radius
-            ends = {**ends, "section": sec, "form": spec.get("form", 0.5)}
+        more = {}
+        if spec.get("kind"):                                        # Center Radius: the radii are the sections' middle radii
+            more["kind"] = spec["kind"]
+        if spec.get("explicit"):                                    # Explicit Control: fitted again as the sets' fillet
+            more["explicit"] = tuple(int(x) for x in spec["explicit"])
+        if sec != "G1_CIRCULAR" or more:                            # another section along the variable radius
+            ends = {**ends, "section": sec, "form": spec.get("form", 0.5), **more}
         return sc.surface_fillet_variable(A, B, spec["radius"], spec["end_radius"], sa, sb, mids, **ends)
     return sc.surface_fillet(A, B, spec["radius"], sa, sb, spec.get("section", "G1_CIRCULAR"), spec.get("form", 0.5), **ends)
 

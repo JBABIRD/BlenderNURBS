@@ -20,7 +20,7 @@ import math
 
 import bpy
 import numpy as np
-from bpy.props import BoolProperty, FloatProperty, IntProperty
+from bpy.props import BoolProperty, FloatProperty, FloatVectorProperty, IntProperty
 
 
 def _sc():
@@ -175,11 +175,11 @@ def contour_uv(S, field, tol, depth=6, per_span=8, most=256, value=None, snap=0.
     return out
 
 
-def _inside_trim(ob, uv):
-    """Which (u, v) points lie in the trimmed region (all when untrimmed)."""
+def _inside_trim(ob, uv, loops=None):
+    """Which (u, v) points lie in the trimmed region (all when untrimmed); loops: these trims instead of the surface's own."""
     from . import master_trim_loops
     from .meshtools import _in_polygon
-    loops = master_trim_loops(ob)
+    loops = master_trim_loops(ob) if loops is None else loops
     P = np.asarray(uv, dtype=np.float64)
     if not loops:
         return np.ones(len(P), dtype=bool)
@@ -189,8 +189,8 @@ def _inside_trim(ob, uv):
     return k % 2 == 1
 
 
-def _split_trimmed(ob, line):
-    ins = _inside_trim(ob, line)
+def _split_trimmed(ob, line, loops=None):
+    ins = _inside_trim(ob, line, loops)
     out, cur = [], []
     for p, ok in zip(line, ins):
         if ok:
@@ -203,22 +203,36 @@ def _split_trimmed(ob, line):
     return [c for c in out if len(c) >= 2]
 
 
-def make_curves(context, ob, field, tol, depth, label):
-    """Curves on the surface `ob` where field = 0. Returns the curve objects."""
-    from .surfedit import _make_cos, sworld
-    S = sworld(ob)
+def curve_pieces(ob, S, field, tol, depth, loops=None):
+    """The lines on the surface `ob` (world tuple S) where field = 0, inside its trims (or `loops`): [("COS", points, uv)]."""
     size = float(np.ptp(np.asarray(S[6], dtype=np.float64), axis=0).max())
-    made = []
+    out = []
     for line in contour_uv(S, field, tol, depth):
-        for piece in _split_trimmed(ob, line):
+        for piece in _split_trimmed(ob, line, loops):
             P = np.asarray(_sc().surface_eval(S, piece)[0], dtype=np.float64)
             if float(np.linalg.norm(np.diff(P, axis=0), axis=1).sum()) < max(10 * tol, 1e-6 * size):
                 continue                                # collapsed (a degenerate edge, e.g. a pole)
-            pts = [tuple(p) for p in P]
-            c = _make_cos(context, f"{ob.name} {label}", pts, piece, ob)
-            c["sc_eval_curve"] = label
-            made.append(c)
+            out.append(("COS", [tuple(p) for p in P], piece))
+    return out
+
+
+def make_curves(context, ob, field, tol, depth, label):
+    """Curves on the surface `ob` where field = 0. Returns the curve objects."""
+    from .surfedit import _make_cos, sworld
+    made = []
+    for _kind, pts, piece in curve_pieces(ob, sworld(ob), field, tol, depth):
+        c = _make_cos(context, f"{ob.name} {label}", pts, piece, ob)
+        c["sc_eval_curve"] = label
+        made.append(c)
     return made
+
+
+def isoangle_pieces(ob, S, spec):
+    """Iso Angle's history (curvehist.py, "ISOANGLE"): the pieces of one level on the surface `ob` now, inside the trims it
+    had when they were made."""
+    from .units import to_units
+    tol = to_units(spec["tolerance"], bpy.context.scene)
+    return curve_pieces(ob, S, iso_field(spec["vector"], spec["level"]), tol, spec["depth"], spec.get("loops") or [])
 
 
 def draft_field(pull, angle_deg):
@@ -292,9 +306,18 @@ class SURFCORE_OT_isoangle_curves(bpy.types.Operator):
     tolerance: FloatProperty(name="Tolerance", default=0.000001, min=1e-9, unit='LENGTH', precision=6,
                              description="Largest distance of the chords from the line")
     depth: IntProperty(name="Subdivision Depth", default=6, min=0, max=12)
+    history: BoolProperty(name="Create History", default=True,
+                          description="The curves follow when the surface changes (Alias: on, mo_isoangle_history)")
+    sc_vector: FloatVectorProperty(size=3, default=(0.0, 0.0, 0.0), options={'HIDDEN', 'SKIP_SAVE'},
+                                   description="The Iso Angle vector the curves were made with (0: the shade's vector now)")
 
     def execute(self, context):
-        vec = tuple(context.scene.surfcore_isoang_vector)
+        from . import master_trim_loops
+        from .curvehist import write_spec
+        from .units import to_metres
+        if not any(self.sc_vector):                     # (Query Edit and the options window keep the vector of the run)
+            self.sc_vector = tuple(context.scene.surfcore_isoang_vector)
+        vec = tuple(self.sc_vector)
         c = math.cos(math.radians(self.angle))
         levels = [c] if abs(c) < 1e-12 else [c, -c]   # the shade is mirrored about n . v = 0
         surfs = _surfaces(context)
@@ -303,9 +326,14 @@ class SURFCORE_OT_isoangle_curves(bpy.types.Operator):
             return {'CANCELLED'}
         made = []
         for ob in surfs:
-            for lv in levels:
-                made += make_curves(context, ob, iso_field(vec, lv), self.tolerance, self.depth,
-                                    f"iso angle {self.angle:g}")
+            for li, lv in enumerate(levels):
+                got = make_curves(context, ob, iso_field(vec, lv), self.tolerance, self.depth, f"iso angle {self.angle:g}")
+                if self.history and got:                # one run per surface and level: its pieces follow the surface
+                    write_spec(got, {"tool": "ISOANGLE", "curves": [], "surfaces": [ob.name], "part": [ob.name, li],
+                                     "vector": [float(x) for x in vec], "level": float(lv), "angle": float(self.angle),
+                                     "tolerance": to_metres(self.tolerance, context.scene), "depth": int(self.depth),
+                                     "loops": master_trim_loops(ob) or None})
+                made += got
         _finish(context, made)
         self.report({'INFO'}, f"Iso Angle Curves: {len(made)} curve(s) on {len(surfs)} surface(s)")
         return {'FINISHED'}
@@ -315,9 +343,10 @@ CLASSES = (SURFCORE_OT_draft_curves, SURFCORE_OT_isoangle_curves)
 
 
 def register():
+    from .prompts import prepare
     from .units import real_lengths
-    for c in CLASSES:
-        bpy.utils.register_class(real_lengths(c))       # length options in real units (metres declared)
+    bpy.utils.register_class(real_lengths(SURFCORE_OT_draft_curves))   # length options in real units (metres declared)
+    bpy.utils.register_class(prepare(SURFCORE_OT_isoangle_curves))      # (prepare: real lengths too)
 
 
 def unregister():

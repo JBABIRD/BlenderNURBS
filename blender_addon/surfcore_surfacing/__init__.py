@@ -47,6 +47,7 @@ from . import dynsection
 from . import devtable, xsections
 from . import checkmodel
 from . import devmap
+from . import contact
 from . import borders
 from . import isoparms
 from . import groups
@@ -61,7 +62,7 @@ from . import navigate
 from . import zebra as zebra_shade
 from . import accelsurf, angdev, ballcorner, bendman, blendedit, cornerblend, cos, curveedit, diagnose, edges, editpoints, evaluate, fflange, fourpoint, handles, keypoints, measure, meshfit, meshtools, palette, panelgap, place, profileblend, prompts, shellbool, sketch, stitchseam, filletradius, profileman, varoffman, twistman, latticerig, conformrig, surfedit, symfillet, transformcv, trimtool, tuboffset, units
 from . import objoffset, trimedge
-from . import softmod, symmodel, wrapcv, conformman, rigrecord, tubeman
+from . import softmod, symmodel, wrapcv, conformman, rigrecord, tubeman, draftman
 from . import planeman
 from . import vecman
 from . import selsync
@@ -521,7 +522,7 @@ def rebuild_display(ob, loops=None, material=None, full=None, made=None):
     straight directions too, see display_scale; by default only for a surface the Deviation Map measures; `made`: the
     trimmed display made ahead with many others, see trimshow.trimmed_mesh_many)."""
     if full is None:
-        full = devmap.measures(ob) or occlusion.KEY in ob
+        full = devmap.measures(ob) or contact.measures(ob) or occlusion.KEY in ob
     if importing.TRIM_KEY in ob:
         importing.rebuild_trimmed_display(ob, loops, material, full, made)
         _comb_cache.pop(ob.name, None)
@@ -1778,6 +1779,7 @@ def on_depsgraph_update(scene, depsgraph):
             print(f"surfcore: locator update failed: {e!r}")
         try:
             devmap.changed([o.name for o in changed] + others)       # the deviation map follows its sets
+            contact.changed([o.name for o in changed] + others)      # so does Contact Analysis
         except Exception as e:
             print(f"surfcore: deviation map update failed: {e!r}")
     try:                                      # the Deviation Table shows the picked locator, measured again just now
@@ -1970,7 +1972,8 @@ def _invalidate_combs(self, context):
 # cadio.SURFCORE_MATERIALS.
 DIAG_SHADES = ("surfcore_zebra", "surfcore_curv_eval", "surfcore_draft_eval", "surfcore_iso_eval",
                "surfcore_isoang_eval", "surfcore_tunnel", "surfcore_usertex", "surfcore_boxmode",
-               "surfcore_orient", "surfcore_random_color", "surfcore_clay", "surfcore_devmap")
+               "surfcore_orient", "surfcore_random_color", "surfcore_clay", "surfcore_devmap",
+               "surfcore_contact")
 
 
 def shades_off(scene, keep):
@@ -2590,7 +2593,9 @@ class SURFCORE_PT_panel(bpy.types.Panel):
             dynmeasure.draw_control(lay, context)
             checkmodel.draw_control(lay, context)
             devmap.draw_control(lay, context)
+            contact.draw_control(lay, context)
             meshtools.meshselect.draw_control(lay, context)
+            latticerig.draw_control(lay, context)
         xsections.draw_control(lay, context)         # (windows of their own in Alias: they stay beside a tool's options)
         devtable.draw_control(lay, context)
         lay.label(text="Alias palette (tabs below)")
@@ -2716,6 +2721,7 @@ def register():
     accelsurf.register()
     tuboffset.register()
     tubeman.register()
+    draftman.register()
     stitchseam.register()
     filletradius.register()
     profileman.register()
@@ -2759,6 +2765,7 @@ def register():
     devtable.register()
     checkmodel.register()
     devmap.register()
+    contact.register()
     borders.register()
     isoparms.register()
     groups.register()
@@ -2841,6 +2848,7 @@ def unregister():
     isoparms.unregister()
     borders.unregister()
     visualclip.unregister()
+    contact.unregister()
     devmap.unregister()
     checkmodel.unregister()
     devtable.unregister()
@@ -2885,6 +2893,7 @@ def unregister():
     profileman.unregister()
     filletradius.unregister()
     stitchseam.unregister()
+    draftman.unregister()
     tubeman.unregister()
     tuboffset.unregister()
     accelsurf.unregister()

@@ -4327,6 +4327,8 @@ class SURFCORE_OT_curve_project_tangent(bpy.types.Operator):
                                  description="Turn the tangent out of the tangent plane about the surface's U "
                                              "direction (degrees, as Alias)")
     keep_length: BoolProperty(name="Keep tangent length", default=True)
+    history: BoolProperty(name="Create History", default=True,
+                          description="The curve's end follows when the surface changes (Alias: on, mo_tanproj_create_history)")
     stats: StringProperty(default="", options={'HIDDEN', 'SKIP_SAVE'},
                           description="Alias' Tangent Stats of the last curve: end position and end derivative (mm)")
 
@@ -4335,7 +4337,7 @@ class SURFCORE_OT_curve_project_tangent(bpy.types.Operator):
         lay.prop(self, "control", expand=True)
         lay.prop(self, "align", expand=True)
         lay.prop(self, "reverse")
-        for p in ("scale", "rotation", "tangent_angle", "keep_length"):
+        for p in ("scale", "rotation", "tangent_angle", "keep_length", "history"):
             lay.prop(self, p)
         if self.stats:                              # Alias' Tangent Stats (Position, Vector), in mm as Alias
             box = lay.box()
@@ -4361,15 +4363,33 @@ class SURFCORE_OT_curve_project_tangent(bpy.types.Operator):
             return {'CANCELLED'}
         else:
             S = surface_tuple(ss[0], world=True)
+        import json
+        from .curvehist import TAN_KEY, tangent_made, tangent_start
+        from .history import _json
+        from .surftools import BUILD_KEY
         opts = {n: getattr(self, n) for n in ("control", "align", "reverse", "scale", "rotation", "tangent_angle", "keep_length")}
+        inputs = {"curves": [c.name for c in picked_curves(context)[-2:]], "surfaces": []} if crossing else \
+            {"curves": [], "surfaces": [ss[0].name]}
         for o in cs:
-            crv = world(o)
+            old = _json(o, BUILD_KEY) or {}
+            # opened again by Query Edit (its own history, the same inputs): from the curve as it was before the tool, as Align;
+            # a plain second run starts from the curve as it is (as before there was history)
+            again = bool(getattr(self, "sc_reopen", "")) and (BUILD_KEY not in o or old.get("tool") == "PROJTAN"
+                                                              and all(old.get(x) == v for x, v in inputs.items()))
+            crv = tangent_start(o) if again else world(o)
             got = project_tangent(crv, S, opts, crossing)
             if got is None:
                 continue                            # the tangent is along the normal: no direction in the plane
             new, at = got
             replace_curve(o, new)
             self.stats = at["stats"]
+            if self.history and (BUILD_KEY not in o or old.get("tool") == "PROJTAN"):
+                o[BUILD_KEY] = json.dumps({"tool": "PROJTAN", **inputs, "crossing": crossing, **opts})
+                tangent_made(o, crv)
+            elif not self.history and old.get("tool") == "PROJTAN":
+                del o[BUILD_KEY]
+                if TAN_KEY in o:
+                    del o[TAN_KEY]
             if len(cs) == 1:                        # Alias: "Select a handle to adjust"
                 from . import curveman, meshman
                 curveman.note_tangent(o, crv, S, opts, crossing)
@@ -4664,9 +4684,13 @@ def update_curve_build(ob, spec, cuts=None):
             raise ValueError("the master curve is missing")
         align_curve_to(ob, master, spec["slave_end"], spec["master_end"], spec["level"], spec.get("tangent_scale", 1.0))
         return
-    if spec["tool"] in ("PROJECT", "INTERSECT"):     # Project, Intersect with Create History
+    if spec["tool"] in ("PROJECT", "INTERSECT", "ISOANGLE"):     # Project, Intersect, Iso Angle curves with Create History
         from .curvehist import update
         update(ob, spec)
+        return
+    if spec["tool"] == "PROJTAN":              # Project Tangent with Create History (on the curve itself)
+        from .curvehist import update_tangent
+        update_tangent(ob, spec)
         return
     if spec["tool"] == "SURFEVAL":             # Highlights, Curvature, Contour, Horizon
         from .surfeval import update

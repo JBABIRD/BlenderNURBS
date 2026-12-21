@@ -86,7 +86,12 @@ def stations_for(spec, pts):
     from .surftools import surface_world
     A, B = surface_world(spec["surfaces"][0]), surface_world(spec["surfaces"][1])
     mids = [tuple(p) for p in pts[1:-1]]
-    st = sc.surface_fillet_variable_stations(A, B, pts[0][1], pts[-1][1], spec["side_a"], spec["side_b"], mids)
+    # what the points are: the ball's radius, the sections' Center Radius or the widths of Arc (Chord) / Build Theoretical
+    # (Build Theoretical's stations are those of the ball with that width between the tangent lines' contacts)
+    kind = spec.get("width") or spec.get("theoretical") or spec.get("kind") or "BALL"
+    more = {} if kind == "BALL" else {"kind": kind, "section": str(spec.get("section", "G1_CIRCULAR")).split(":V")[0],
+                                      "form": float(spec.get("form", 0.5))}
+    st = sc.surface_fillet_variable_stations(A, B, pts[0][1], pts[-1][1], spec["side_a"], spec["side_b"], mids, **more)
     s = np.array([x[0] for x in st])
     C, FA, FB = (np.array([x[k] for x in st]) for k in (1, 2, 3))
     R = np.array([x[4] for x in st])
@@ -95,7 +100,9 @@ def stations_for(spec, pts):
     cos = np.einsum("ij,ij->i", na, nb)
     G = np.where((1.0 + cos)[:, None] > 1e-3, C - R[:, None] * (na + nb) / np.maximum(1.0 + cos, 1e-3)[:, None],
                  0.5 * (FA + FB))
-    return {"s": s, "c": C, "fa": FA, "fb": FB, "r": R, "guide": G}
+    # the ball's radius / the point's value: the arc drawn for a value is the ball's scaled by it (1 for the ball's radius)
+    K = R / np.maximum([radius_law(pts, x) for x in s], 1e-300) if kind != "BALL" else np.ones_like(R)
+    return {"s": s, "c": C, "fa": FA, "fb": FB, "r": R, "guide": G, "k": K}
 
 
 def _at(st, s, key):
@@ -110,6 +117,8 @@ def manipulator(st, s, r):
     fillet's circular section (the short way between the contacts)."""
     c, fa, fb = _at(st, s, "c"), _at(st, s, "fa"), _at(st, s, "fb")
     r0 = max(_at(st, s, "r"), 1e-12)
+    if "k" in st:
+        r = r * _at(st, s, "k")
     ua, ub = (fa - c) / r0, (fb - c) / r0
     ua /= np.linalg.norm(ua)
     ub /= np.linalg.norm(ub)

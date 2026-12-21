@@ -1,16 +1,18 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Evaluate > Surface Evaluate, after Alias 2027: Highlights, Curvature, Contour and Horizon create curves on surface.
 
-Defaults: Alias' mo_surface_cos_eval_* (alias_ref/ui/tool_option_defaults.json), the options' meaning: Alias' help. Nothing here
-was compared with Alias' results. The conditions (P a surface point, N its normal):
+Defaults: Alias' mo_surface_cos_eval_* (alias_ref/ui/tool_option_defaults.json), the options' meaning: Alias' help. Highlights'
+lights and where the tools start were compared with Alias 2027.1; the rest was not. The conditions (P a surface point, N its normal):
 
     Contour     the section with the plane through Plane Origin: (P - O) . n = 0
     Horizon     Orthogonal: N . d = 0; Perspective: N . (P - V) = 0 (V the View Point)
     Curvature   the curvature (Mean, Gaussian, Princ. Min / Max as the Curvature Evaluation shade has them) = Curvature Value
     Highlights  the highlight lines of line lights: the surface normal, as a line, meets the light. With a Light Width the two
                 lines where it passes the light at half the width. Open with Alias: how the light lies to its Light Direction.
-                Built so that it points along it (Alias' words) and runs along the X axis of the manipulator's frame; more
-                lights lie side by side along the frame's Y
+                Alias 2027.1 (2026-12-21, alias_check/SURFACE_EVALUATE_2027.md): the light is the line through Light Origin
+                along Light Direction; more lights lie beside it, Light Spacing apart, along -X of the least turn that takes
+                Z onto Light Direction (histories made before keep the light along the frame's X)
+    Light Origin, Plane Origin and View Point start at the centre of the picked surfaces' CV box (Alias)
 
 isocurves.contour_uv traces the lines; here their ends are put on the trim's edges. With Create History (Alias: on) the curves
 follow their surface (history "SURFEVAL"): traced again, matched with the lines there are; a line that is gone hides its curve,
@@ -34,6 +36,18 @@ SIG = "sc_eval_sig"         # the surface and settings the curves were last trac
 def _sc():
     from . import sc
     return sc
+
+
+def _least_turn(z):
+    """The rotation (columns X, Y, Z) that takes Z onto z by the least turn (Alias' light frame, 2027.1); z = -Z: half a
+    turn about X."""
+    z = np.asarray(z, dtype=np.float64) / np.linalg.norm(z)
+    c = z[2]
+    if c < -1.0 + 1e-12:
+        return np.diag([1.0, -1.0, -1.0])
+    a = np.array([-z[1], z[0], 0.0])                 # Z x z (length sin)
+    K = np.array([[0.0, -a[2], a[1]], [a[2], 0.0, -a[0]], [-a[1], a[0], 0.0]])
+    return np.eye(3) + K + K @ K / (1.0 + c)
 
 
 def _unit(v):
@@ -385,11 +399,18 @@ class _Evaluate:
     sc_place = {}               # the options a picked point, vector or plane fills in: {"at": option, "along": option}
     SETS = ("sc_placed", "direction_type")     # options of every subclass, set here on purpose
 
-    def _construction(self, context):
-        """Alias: a point, vector or plane picked with the surfaces puts the manipulator there."""
+    def _construction(self, context, surfs=()):
+        """Alias: the manipulator starts at the centre of the picked surfaces' CV box (Alias 2027.1); a point, vector or
+        plane picked with the surfaces puts it there. Only on the first run, and not where the caller set the option."""
         if self.sc_placed:
             return
         self.sc_placed = True
+        at = self.sc_place.get("at")
+        from .units import filled
+        if at and surfs and (filled(self, at) or not self.properties.is_property_set(at)):
+            from .surfedit import sworld
+            P = np.concatenate([np.asarray(sworld(o)[6], dtype=np.float64).reshape(-1, 3) for o in surfs])
+            setattr(self, at, tuple(0.5 * (P.min(axis=0) + P.max(axis=0))))
         for o in context.selected_objects:
             if o.get("sc_construction") not in ("POINT", "VECTOR", "PLANE"):
                 continue
@@ -413,7 +434,7 @@ class _Evaluate:
         if not surfs:
             self.report({'INFO'}, f"{self.bl_label}: pick the surfaces")
             return {'CANCELLED'}
-        self._construction(context)
+        self._construction(context, surfs)
         trims = {}                                      # opened again: the trims from when the curves were made
         if getattr(self, "sc_reopen", ""):
             from .history import family
@@ -504,9 +525,9 @@ class SURFCORE_OT_highlights(_Evaluate, bpy.types.Operator):
     bl_label = "Highlights"
     sc_length_vectors = ("origin",)
     sc_place = {"at": "origin", "along": "direction"}
-    origin: _point("Light Origin", "The centre of the first light", (0.0, 0.0, 0.1))      # Alias: 0 0 100 mm
+    origin: _point("Light Origin", "A point of the first light (starts at the centre of the picked surfaces' CV box)", (0.0, 0.0, 0.1))
     direction_type: EnumProperty(name="Direction Type", items=TYPES, default="VECTOR")
-    direction: _vector("Light Direction", "The direction in which the lights point; they run along the X axis of its frame (Rotation turns them about it)")
+    direction: _vector("Light Direction", "The direction of the lights (lines along it); more lights lie beside the first along -X of its frame")
     rotation: _rotation()
     count: IntProperty(name="Number of Lights", default=1, min=1, max=100, description="Alias: 1")
     width: FloatProperty(name="Light Width", default=0.0, min=0.0, unit='LENGTH', precision=3,
@@ -528,7 +549,10 @@ class SURFCORE_OT_highlights(_Evaluate, bpy.types.Operator):
 
     def _spec(self):
         F = self._frame(self.direction, self.rotation)
-        return {"kind": "HIGHLIGHTS", "origin": list(self.origin), "along": [float(x) for x in F[:, 0]], "beside": [float(x) for x in F[:, 1]],
+        if self.direction_type != "ROTATION":
+            F = _least_turn(F[:, 2])
+        # Alias 2027.1: the light along its direction, more lights along -X (histories before 2026-12-21: X / Y)
+        return {"kind": "HIGHLIGHTS", "origin": list(self.origin), "along": [float(x) for x in F[:, 2]], "beside": [float(-x) for x in F[:, 0]],
                 "count": self.count, "width": self.width, "spacing": self.spacing, "depth": self.depth}
 
 
@@ -548,7 +572,7 @@ class SURFCORE_OT_curvature_curves(_Evaluate, bpy.types.Operator):
         for p in ("curvature_type", "value", "depth", "history"):
             self.layout.prop(self, p)
 
-    def _construction(self, context):
+    def _construction(self, context, surfs=()):
         pass
 
     def _spec(self):

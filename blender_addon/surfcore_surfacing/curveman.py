@@ -157,7 +157,9 @@ class Tangent:
 
     def write(self, ob):
         from .curveedit import replace_curve
+        from .curvehist import tangent_edited
         replace_curve(ob, self.new)
+        tangent_edited(ob, self.o)
         self.d["seen"].append((_shape(ob), dict(self.o)))
 
     def options(self):

@@ -219,7 +219,7 @@ pub fn curvature_arc_section(form: f64, range: f64, fa: Vec3, fb: Vec3, ta: Vec3
 /// the ball's arc. Bias Factor b (0 .. 1; small: toward the first contact; 1 - b mirrors b), Knee Ratio k:
 /// - E: where C's normal at t = b meets the first tangent line (b = 0.5: the corner);
 /// - P1: the same at t = u b, u = 0.1 + 8/9 (1 - k) within 0.1 .. 0.9; P6 as far from its contact as P1, for small b as
-///   in C raised to degree 7 (measured at b = 0.2 and 0.3: the change is taken at 0.25);
+///   in C raised to degree 7 up to b = 0.2 (measured: 0.201 already takes P1's distance, at every angle and Knee Ratio);
 /// - P3, P4 at s from E toward P1, P6, and P2, P5 at min(2 s, (1 + s) / 2); s (at least 0.05) so that the radius of
 ///   curvature at t = 0.5 is k x C's radius of curvature at t = b.
 pub fn bias_shape(bias: f64, knee: f64, theta: f64) -> Vec<P2> {
@@ -246,7 +246,7 @@ pub fn bias_shape(bias: f64, knee: f64, theta: f64) -> Vec<P2> {
     let e = (foot(b), 0.0);
     let e = if b >= 0.5 { (0.0, 0.0) } else { e };
     let p1 = foot((0.1 + (1.0 - knee) * 8.0 / 9.0).clamp(0.1, 0.9) * b);
-    let p6 = if b < 0.25 { 1.0 - 3.0 / 7.0 * leg } else { p1 };
+    let p6 = if b <= 0.2 + 1e-9 { 1.0 - 3.0 / 7.0 * leg } else { p1 };
     let cvs = |s: f64| {
         let m = (2.0 * s).min(0.5 * (1.0 + s));
         let (a, f) = ((p1, 0.0), (0.0, p6));

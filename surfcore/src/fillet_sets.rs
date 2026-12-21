@@ -427,6 +427,17 @@ fn fit_strip(sample: &dyn Fn(usize, f64, f64) -> Vec3, np: usize, du: usize, dv:
     Ok((g, bounds))
 }
 
+/// A fillet of two surfaces (U across, V along) fitted again as Explicit Control asks, the same way as a chain of the sets'
+/// fillet ([`fit_strip`]: degree along, degree across (at least the section's), uniform spans along or the fewest within `tol`
+/// up to `max_spans`). Used by the variable fillet.
+pub fn refit_explicit(f: &NurbsSurface, section: &Section, degree_along: usize, degree_across: usize, spans_along: usize, max_spans: usize, tol: f64) -> Result<NurbsSurface, Error> {
+    let o = FilletOptions { section: section.clone(), degree_along, degree_across, spans_along, max_spans, tol, ..FilletOptions::default() };
+    let du = if o.section.knots_across().is_empty() { o.degree_across.max(o.section.degree()).min(9) } else { o.section.degree() };
+    let dv = o.degree_along.clamp(1, 9);
+    let (g, _) = fit_strip(&|_k, s, w| at(f, s, w), 1, du, dv, tol, &o)?;
+    Ok(g)
+}
+
 /// The surfaces a fitted chain is given as (Surface Type), split at `bounds`.
 #[allow(clippy::type_complexity)]
 fn split_strip(g: NurbsSurface, bounds: &[f64], contacts_of: Vec<Vec<(bool, usize, Vec<(f64, f64)>)>>, ci: usize, o: &FilletOptions) -> Result<Vec<FilletPiece>, Error> {

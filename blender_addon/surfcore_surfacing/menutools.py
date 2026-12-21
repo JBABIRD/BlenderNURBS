@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Alias 2027 menu commands: Edit > Duplicate > Object, Delete > Delete Construction History / Delete Construction
-Metadata, Object Edit > Edit Comment, Windows > Information Window and History Visualizer.
+Metadata / Clean Up, Object Edit > Edit Comment, Windows > Information Window and History Visualizer.
 
 Duplicate > Object (Alias' help): "creates one or more copies of the picked objects, with optional transformations
 applied to each copy"; with several copies "each one is moved, rotated, and scaled relative to the previous copy";
@@ -29,7 +29,7 @@ import math
 import re
 
 from bpy.props import BoolProperty, EnumProperty, FloatVectorProperty, IntProperty, StringProperty
-from mathutils import Euler, Vector
+from mathutils import Matrix
 
 COMMENT_KEY = "sc_comment"
 # history kept on an object: removed by Delete Construction History (the geometry stays)
@@ -167,14 +167,16 @@ def _euler_xyz(a):
 
 def _step(W0, i, translation, rotation, scaling):
     """The world 4x4 (double) that takes the original to copy i: about the pivot (the object's origin) scaled by
-    scaling**i, turned by i * rotation (Euler XYZ in the pivot's axes), moved by i * translation."""
+    scaling**i in the object's own axes, turned by i * rotation (Euler XYZ about the world axes), moved by
+    i * translation. As Alias 2027.1 (alias_check/DUPLICATE_2027.md: a node turned 10 / 20 / 0 and scaled 1 / 1.5 / 1,
+    its copies within 1e-6 mm)."""
     import numpy as np
     R0 = W0[:3, :3] / np.linalg.norm(W0[:3, :3], axis=0)          # the pivot's axes (without its scale)
     S = np.diag([s ** i for s in scaling])
     deg = [round(math.degrees(a), 6) for a in rotation]               # (typed in degrees; the option holds float32 radians)
     R = _euler_xyz([math.radians(d * i) for d in deg])
     c = W0[:3, 3]
-    A = R0 @ R @ S @ R0.T
+    A = R @ R0 @ S @ R0.T
     M = np.eye(4)
     M[:3, :3] = A
     M[:3, 3] = c - A @ c + np.asarray(translation, dtype=np.float64) * i
@@ -194,7 +196,6 @@ def duplicate_objects(context, obs, number=1, translation=(0.0, 0.0, 0.0), rotat
     from .surfedit import _alias_copy_name, replace_surface, sworld
     made = []
     for o in _units(obs):
-        loc, rot, scl = o.location.copy(), Euler(o.rotation_euler), o.scale.copy()
         W0 = np.array(o.matrix_world, dtype=np.float64)
         bake = is_surface(o) or is_sc_curve(o)          # CVs moved in double precision, the copy's own transformation kept
         for i in range(1, number + 1):
@@ -222,9 +223,7 @@ def duplicate_objects(context, obs, number=1, translation=(0.0, 0.0, 0.0), rotat
                 m = re.match(r"^(.*)\.\d{3}$", c.name)
                 c.name = _alias_copy_name(m.group(1) if m and m.group(1) in bpy.data.objects else c.name)
             cp.rotation_mode = o.rotation_mode
-            cp.location = loc + Vector(translation) * i
-            cp.rotation_euler = Euler([rot[j] + rotation[j] * i for j in range(3)], rot.order)
-            cp.scale = Vector([scl[j] * scaling[j] ** i for j in range(3)])
+            cp.matrix_world = Matrix((_step(W0, i, translation, rotation, scaling) @ W0).tolist())
             context.view_layer.update()
             if not group and cp.parent is not None:
                 Mw = cp.matrix_world.copy()
@@ -535,6 +534,109 @@ class SURFCORE_OT_history_visualizer(bpy.types.Operator):
             _tree(col, ob.name, outs, 0, set(), 'FORWARD')
 
 
+# --------------------------------------------------------------------------- Delete > Clean Up
+
+def _mentioned(skip=()):
+    """Every name written in a text key of an object, collection or scene (links, histories, locators, layer and colour
+    keys): what is named there is in use. `skip`: objects whose own keys do not count."""
+    from . import _STRINGS, names_in_use
+    names = set(names_in_use())
+    for idb in list(bpy.data.objects) + list(bpy.data.collections) + list(bpy.data.scenes):
+        if idb.name in skip:
+            continue
+        for k in idb.keys():
+            v = idb[k]
+            if isinstance(v, str):
+                names.add(v)
+                names.update(_STRINGS.findall(v))
+    return names
+
+
+def clean_up(scene, null_nodes=True, layers=True, shaders=True, cos=True, locators=True, sets=True):
+    """Delete > Clean Up: remove only what the options name. Returns {kind: [names removed]}."""
+    from .cadio import SURFCORE_MATERIALS
+    from .importing import GROUP_KEY
+    from .layers import all_layers
+    from .measure import LOC_KEY
+    from .picking import _exclusive, _sets, _store_sets
+    out = {}
+    if locators:                                   # all locators of the scene (hidden ones too)
+        obs = [o for o in scene.objects if LOC_KEY in o]
+        out["locators"] = [o.name for o in obs]
+        for o in obs:
+            for ch in list(o.children):
+                bpy.data.objects.remove(ch)
+            bpy.data.objects.remove(o)
+    if cos:                                        # curves on surface that nothing refers to
+        cs = [o for o in scene.objects if "sc_cos" in o and not o.get("sc_display")]
+        used = _mentioned(skip={o.name for o in cs} | {ch.name for o in cs for ch in o.children})
+        gone = [o for o in cs if o.name not in used]
+        out["curves on surface"] = [o.name for o in gone]
+        for o in gone:
+            for ch in list(o.children_recursive):
+                bpy.data.objects.remove(ch)
+            bpy.data.objects.remove(o)
+    if null_nodes:                                 # groups holding nothing (a group of empty groups goes too)
+        out["null nodes"] = []
+        while True:
+            empty = [o for o in scene.objects if o.get(GROUP_KEY) and not o.children]
+            if not empty:
+                break
+            for o in empty:
+                out["null nodes"].append(o.name)
+                bpy.data.objects.remove(o)
+    if layers:                                     # innermost first: a folder of empty layers goes too
+        out["layers and folders"] = []
+        for c in reversed(all_layers(scene, folders=True)):
+            if not c.objects and not c.children:
+                out["layers and folders"].append(c.name)
+                bpy.data.collections.remove(c)
+    if shaders:                                    # materials no object uses (Surfcore's own shade materials stay)
+        named = _mentioned()
+        gone = [m for m in bpy.data.materials if m.users == 0 and m.library is None and m.name not in SURFCORE_MATERIALS
+                and m.name not in named]
+        out["shaders"] = [m.name for m in gone]
+        for m in gone:
+            bpy.data.materials.remove(m)
+    if sets:                                       # selection sets without an object of the file
+        ss, excl = _sets(scene), _exclusive(scene)
+        gone = [k for k, v in ss.items() if not any(bpy.data.objects.get(n) is not None for n in v)]
+        out["sets"] = gone
+        if gone:
+            _store_sets(scene, {k: v for k, v in ss.items() if k not in gone}, excl)
+    return out
+
+
+class SURFCORE_OT_clean_up(bpy.types.Operator):
+    """Clean Up (Alias: Delete): delete unused items (null nodes, empty layers and folders, unused shaders, unused
+    curves on surface, locators, empty sets) as the options say; reports what it removed"""
+    bl_idname = "surfcore.clean_up"
+    bl_label = "Clean Up"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    # Alias' option box (help 2022 / 2023; defaults from its prefs mo_dellayers, mo_delshaders, mo_delcos, mo_dellocators,
+    # mo_delemptysets: all on; Delete Null Nodes has no saved default that could be told apart: on, as the others)
+    null_nodes: BoolProperty(name="Delete Null Nodes", default=True, description="Delete all unused null nodes in the current scene")
+    layers: BoolProperty(name="Delete Empty Layers and Folders", default=True,
+                         description="Delete all empty layers and folders in the current scene")
+    shaders: BoolProperty(name="Delete Unused Shaders", default=True, description="Delete all unused shaders in the current scene")
+    cos: BoolProperty(name="Delete Unused Curves on Surface", default=True,
+                      description="Delete all unused curves on surface in the current scene")
+    locators: BoolProperty(name="Delete Locators", default=True, description="Delete all locators in the current scene")
+    sets: BoolProperty(name="Delete Empty Sets", default=True,
+                       description="Delete all selection sets that do not contain objects or object components")
+
+    def execute(self, context):
+        got = clean_up(context.scene, self.null_nodes, self.layers, self.shaders, self.cos, self.locators, self.sets)
+        parts = [f"{len(v)} {k}" + (" (" + ", ".join(v[:4]) + (" ..." if len(v) > 4 else "") + ")" if v else "")
+                 for k, v in got.items()]
+        if not any(got.values()):
+            self.report({'INFO'}, "Clean Up: nothing to remove" + ("" if got else " (every option is off)"))
+            return {'CANCELLED'}
+        self.report({'INFO'}, "Clean Up: removed " + "; ".join(parts))
+        return {'FINISHED'}
+
+
 class SURFCORE_MT_edit(bpy.types.Menu):
     """Alias' Edit menu (the commands Surfcore has)"""
     bl_label = "Edit"
@@ -563,6 +665,7 @@ class SURFCORE_MT_delete(bpy.types.Menu):
         lay.operator("surfcore.delete_construction_metadata")
         lay.operator("surfcore.delete_locators", text="Delete Locators")
         lay.operator("surfcore.delete_null_nodes")
+        lay.operator("surfcore.clean_up")
 
 
 class SURFCORE_MT_windows(bpy.types.Menu):
@@ -598,7 +701,7 @@ def draw_box(layout, context):
 
 
 CLASSES = (SURFCORE_OT_duplicate_object, SURFCORE_OT_delete_construction_history, SURFCORE_OT_delete_construction_metadata, SURFCORE_OT_edit_comment,
-           SURFCORE_OT_information_window, SURFCORE_OT_history_viz_pick, SURFCORE_OT_history_visualizer,
+           SURFCORE_OT_clean_up, SURFCORE_OT_information_window, SURFCORE_OT_history_viz_pick, SURFCORE_OT_history_visualizer,
            SURFCORE_MT_edit, SURFCORE_MT_delete, SURFCORE_MT_windows)
 
 

@@ -83,6 +83,20 @@ def filling():
     return _filling[0] > 0
 
 
+_filled = {}            # bl_idname -> the length options real_lengths filled in for the running call (not given by the caller)
+_invoking = set()
+
+
+def filled(op, name):
+    """True when the running call of `op` got its length option `name` from real_lengths (remembered or declared default),
+    not from its caller."""
+    idname = op.bl_idname
+    if "_OT_" in idname:                            # (an operator instance reads SURFCORE_OT_name)
+        head, tail = idname.split("_OT_", 1)
+        idname = head.lower() + "." + tail
+    return name in _filled.get(idname, ())
+
+
 def real_lengths(cls):
     """Give an operator class real-length defaults (see the module docstring). Call last, after
     every other change to the class's invoke/execute, before registration."""
@@ -102,22 +116,32 @@ def real_lengths(cls):
     orig_execute = cls.execute
 
     def invoke(self, context, event):
+        got = set()
         with filling_defaults():
             for name, d in defaults.items():
                 if not self.properties.is_property_set(name):
                     setattr(self, name, to_units(_memory.get((idname, name), d), context.scene))
-        if orig_invoke is not None:
-            return orig_invoke(self, context, event)
-        return self.execute(context)
+                    got.add(name)
+        _filled[idname] = got
+        _invoking.add(idname)
+        try:
+            if orig_invoke is not None:
+                return orig_invoke(self, context, event)
+            return self.execute(context)
+        finally:
+            _invoking.discard(idname)
 
     def execute(self, context):
         # called from a script with EXEC (invoke skipped) and the option not given: its declared
         # default (metres) in scene units, as invoke would set it (invoke and the options window's
         # redo always have the option set, so they are not touched)
+        got = set(_filled.get(idname, ())) if idname in _invoking else set()
         with filling_defaults():
             for name, d in defaults.items():
                 if not self.properties.is_property_set(name):
                     setattr(self, name, to_units(d, context.scene))
+                    got.add(name)
+        _filled[idname] = got
         res = orig_execute(self, context)
         if 'FINISHED' in res:
             for name in defaults:

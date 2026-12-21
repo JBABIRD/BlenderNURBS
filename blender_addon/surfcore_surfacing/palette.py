@@ -334,6 +334,7 @@ EVALUATE = [
     ("Mass Properties", "surfcore.mass_properties", {}),
     ("Check Model", "surfcore.check_model", {}),
     ("Deviation Map", "surfcore.deviation_map", {}),
+    ("Contact Analysis", "surfcore.contact_analysis", {}),
     ("Dynamic Measurement", "surfcore.dynamic_measurement", {}),
     ("Visual Clip", "surfcore.visual_clip", {}),
 ]
@@ -364,7 +365,7 @@ ALIAS_IDS = {
     "MinMaxDevSrfSrf": "Surface to Surface", "MinMaxDevCrvSrf": "Curve to Surface", "GapCheck": "Gap Check",
     "SurfaceContinuity": "Surface Continuity", "CurveContinuity": "Curve Continuity", "Highlights": "Highlights",
     "Curvature": "Curvature", "DynamicCrossSection": "Dynamic Section", "ModelCheckCmd": "Check Model",
-    "DeviationMap": "Deviation Map", "Project": "Project", "Intersect": "Intersect", "Trim": "Trim Surface",
+    "DeviationMap": "Deviation Map", "ContactAnalysis": "Contact Analysis", "Project": "Project", "Intersect": "Intersect", "Trim": "Trim Surface",
 }
 # tools added in v0.21-0.56 (names from Alias' Menus.json)
 ALIAS_IDS["AddPoints"] = "Add Points"
@@ -601,7 +602,7 @@ SHORT = {
     "Surface to Surface": "srfsrf", "Curve to Surface": "crvsrf", "Mesh to Surface": "mshsrf", "Object to Plane": "objpln", "Angular Deviation": "angdev", "Deviation Table": "dvtbl",
     "Curve Curvature": "crvcvtr", "Gap Check": "gapchk", "Surface Continuity": "srfcon", "Curve Continuity": "crvcon", "Highlights": "highlt",
     "Curvature": "crvatr", "Contour": "contur", "Horizon": "hrzon", "Dynamic Section": "dynsec", "Cross Section Editor": "xsedit", "Min/Max Curvature": "mxcrv", "Mass Properties": "mass", "Check Model": "ckmod",
-    "Deviation Map": "dvmap", "Dynamic Measurement": "dynms", "Visual Clip": "visclip", "Extend Free": "extfree", "Revert Lattice Rig": "revert",
+    "Deviation Map": "dvmap", "Contact Analysis": "cntct", "Dynamic Measurement": "dynms", "Visual Clip": "visclip", "Extend Free": "extfree", "Revert Lattice Rig": "revert",
     "Commit Lattice Rig": "commit", "Mirror Display": "mirdsp", "Wheel Instances": "wheel", "Make Real Surfaces": "mkreal", "Mirrored Copy": "mircpy",
     "4 Point Surface": "4ptsrf",
 }

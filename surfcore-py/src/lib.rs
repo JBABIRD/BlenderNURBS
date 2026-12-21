@@ -1213,9 +1213,10 @@ fn surface_fillet(a: SurfT, b: SurfT, radius: f64, side_a: f64, side_b: f64, sec
 /// Variable radius fillet, radius r0 at the start edge to r1 at the end; `section` (as [`section_of`], with `form`) drawn between
 /// the contacts of the ball of the radius there (default: circular).
 #[pyfunction]
-#[pyo3(signature = (a, b, r0, r1, side_a, side_b, mids = Vec::new(), flow = None, trims_a = None, trims_b = None, section = "G1_CIRCULAR", form = 0.5))]
+#[pyo3(signature = (a, b, r0, r1, side_a, side_b, mids = Vec::new(), flow = None, trims_a = None, trims_b = None, section = "G1_CIRCULAR", form = 0.5, kind = "BALL", explicit = None))]
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
-fn surface_fillet_variable(a: SurfT, b: SurfT, r0: f64, r1: f64, side_a: f64, side_b: f64, mids: Vec<(f64, f64)>, flow: Option<FlowT>, trims_a: Option<LoopsT>, trims_b: Option<LoopsT>, section: &str, form: f64) -> PyResult<(SurfT, Vec<(f64, f64)>, Vec<(f64, f64)>)> {
+fn surface_fillet_variable(a: SurfT, b: SurfT, r0: f64, r1: f64, side_a: f64, side_b: f64, mids: Vec<(f64, f64)>, flow: Option<FlowT>, trims_a: Option<LoopsT>, trims_b: Option<LoopsT>, section: &str, form: f64,
+                           kind: &str, explicit: Option<(usize, usize, usize, usize)>) -> PyResult<(SurfT, Vec<(f64, f64)>, Vec<(f64, f64)>)> {
     let (a, b) = (to_surface(a)?, to_surface(b)?);
     let mut pts = vec![(0.0, r0)];
     pts.extend(mids);
@@ -1223,25 +1224,43 @@ fn surface_fillet_variable(a: SurfT, b: SurfT, r0: f64, r1: f64, side_a: f64, si
     let (la, lb) = (trims_a.unwrap_or_default(), trims_b.unwrap_or_default());
     let flows = flow.as_ref().map(to_flows);
     let ends = flows.as_ref().map(|f| ([&la, &lb], f));
-    let (s, ua, ub) = if section == "G1_CIRCULAR" {
-        surfcore::build::fillet_variable_flow(&a, &b, &pts, side_a, side_b, ends)
+    let kind = variable_kind(kind);
+    let sec = section_of(section, form);
+    let (mut s, ua, ub, (rmin, _)) = if section == "G1_CIRCULAR" && kind == surfcore::build::VariableKind::Ball {
+        surfcore::build::fillet_variable_flow(&a, &b, &pts, side_a, side_b, ends).map(|(s, ua, ub)| (s, ua, ub, (r0.min(r1), 0.0)))
     } else {
-        surfcore::build::fillet_variable_section(&a, &b, &pts, &section_of(section, form), side_a, side_b, ends)
+        surfcore::build::fillet_variable_kind(&a, &b, &pts, kind, &sec, side_a, side_b, ends)
     }
     .map_err(err)?;
+    // Explicit Control (U degree along, V degree across, spans along, maximum spans): fitted again as the sets' fillet does
+    if let Some((du, dv, spans, max_spans)) = explicit {
+        let tol = surfcore::build::FILLET_TOL_PER_RADIUS * rmin;
+        s = surfcore::fillet_sets::refit_explicit(&s, &sec, du, dv, spans, max_spans, tol).map_err(err)?;
+    }
     Ok((from_surface(&s), ua, ub))
+}
+
+/// "BALL", "CENTER", "CHORD", "TANGENT": what a variable fillet's radius points are.
+fn variable_kind(kind: &str) -> surfcore::build::VariableKind {
+    use surfcore::build::VariableKind as K;
+    match kind {
+        "CENTER" => K::Center,
+        "CHORD" => K::Chord,
+        "TANGENT" => K::Tangent,
+        _ => K::Ball,
+    }
 }
 
 /// The stations of a variable fillet (radius manipulators): list of (s 0..1, centre, contact a, contact b, radius).
 #[pyfunction]
-#[pyo3(signature = (a, b, r0, r1, side_a, side_b, mids = Vec::new()))]
-#[allow(clippy::type_complexity)]
-fn surface_fillet_variable_stations(a: SurfT, b: SurfT, r0: f64, r1: f64, side_a: f64, side_b: f64, mids: Vec<(f64, f64)>) -> PyResult<Vec<(f64, P3, P3, P3, f64)>> {
+#[pyo3(signature = (a, b, r0, r1, side_a, side_b, mids = Vec::new(), kind = "BALL", section = "G1_CIRCULAR", form = 0.5))]
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
+fn surface_fillet_variable_stations(a: SurfT, b: SurfT, r0: f64, r1: f64, side_a: f64, side_b: f64, mids: Vec<(f64, f64)>, kind: &str, section: &str, form: f64) -> PyResult<Vec<(f64, P3, P3, P3, f64)>> {
     let (a, b) = (to_surface(a)?, to_surface(b)?);
     let mut pts = vec![(0.0, r0)];
     pts.extend(mids);
     pts.push((1.0, r1));
-    let st = surfcore::build::fillet_variable_stations(&a, &b, &pts, side_a, side_b).map_err(err)?;
+    let st = surfcore::build::fillet_variable_stations_kind(&a, &b, &pts, variable_kind(kind), &section_of(section, form), side_a, side_b).map_err(err)?;
     Ok(st.into_iter().map(|(s, c, fa, fb, r)| (s, a3(c), a3(fa), a3(fb), r)).collect())
 }
 

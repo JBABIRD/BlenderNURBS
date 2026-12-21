@@ -156,6 +156,8 @@ NEEDS = {
     # Evaluate / Locators
     "surfcore.deviation_map": (0, 1, False, "the distance to meshes or surfaces as a colour map on surfaces or meshes",
                                "pick the surfaces or meshes to colour, Enter (Accept); then the meshes or surfaces to measure to, Enter (Go)"),
+    "surfcore.contact_analysis": (0, 1, False, "where a head (sphere) can touch the surfaces, and sharp places there",
+                                  "pick the surfaces or meshes to examine"),
     "surfcore.dev_curve_curve": (2, 0, True, "min / max deviation between two curves",
                                  "pick the curve to measure from, then the other curve"),
     "surfcore.dev_curve_surface": (1, 1, True, "min / max deviation from a curve to a surface",
@@ -171,6 +173,8 @@ NEEDS = {
                          "pick the surfaces (and a construction point, vector or plane for the plane); Enter: go"),
     "surfcore.horizon": (0, 1, False, "curves on surface along the horizon line seen from a point or a direction",
                          "pick the surfaces (and a construction point or vector to see them from); Enter: go"),
+    "surfcore.isoangle_curves": (0, 1, False, "curves on surface where the normal makes the Angle with the Iso Angle vector",
+                                 "pick the surfaces; Enter: go"),
     "surfcore.angular_deviation": (2, 0, False, "the angle between the surfaces along two edge sets, also across a gap",
                                    "pick two connected edge sets: edges (Pick > Edge) or curves on surface; Enter: check"),
     "surfcore.curve_continuity": (2, 0, False, "G0 / G1 / G2 where curve ends meet", "pick the curves; Enter: check"),
