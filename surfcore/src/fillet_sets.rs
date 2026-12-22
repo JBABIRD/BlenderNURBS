@@ -294,6 +294,32 @@ fn sets(a: &[NurbsSurface], b: &[NurbsSurface], sides_a: &[f64], sides_b: &[f64]
             link[p][e] = best.map(|x| (x.1, x.2));
         }
     }
+    // two pieces on a common input that end at a crease between their other inputs: their balls there are apart (by the radius x
+    // the crease's angle), but the two fillets run through each other. They go on in one chain, each fitted by itself up to that line
+    let mut creased = vec![[false, false]; raws.len()];
+    if law.is_none() {
+        for p in 0..raws.len() {
+            for e in 0..2 {
+                let mut best: Option<(f64, usize, usize)> = None;
+                for q in 0..raws.len() {
+                    for e2 in 0..2 {
+                        if q == p || link[p][e].is_some() || link[q][e2].is_some() || (raws[p].i != raws[q].i && raws[p].j != raws[q].j) {
+                            continue;
+                        }
+                        let (x, y) = (end_pts(&raws[p], e), end_pts(&raws[q], e2));
+                        let d = x.0.distance(y.0).max(x.1.distance(y.1));
+                        if d < rho && best.is_none_or(|b| d < b.0) && crossing(&raws[p], e, &raws[q], e2, rho, near, &[0.0, 0.5, 1.0]).is_some() {
+                            best = Some((d, q, e2));
+                        }
+                    }
+                }
+                if let Some((_, q, e2)) = best {
+                    (link[p][e], link[q][e2]) = (Some((q, e2)), Some((p, e)));
+                    (creased[p][e], creased[q][e2]) = (true, true);
+                }
+            }
+        }
+    }
     // walk the chains from their free ends (then any closed loops)
     let mut used = vec![false; raws.len()];
     let mut chains: Vec<Vec<(usize, bool)>> = Vec::new(); // (piece, reversed)
@@ -377,13 +403,73 @@ fn sets(a: &[NurbsSurface], b: &[NurbsSurface], sides_a: &[f64], sides_b: &[f64]
             let st = vary_chain(&fa, &fb, sides_a, sides_b, &mut raws, &carried, chain, rho, pts, kind, rmin, &o.section, tol)?;
             stations.extend(st.into_iter().map(|x| (ci, x)));
         }
-        if let Some(flows) = flows {
-            out.extend(flow_chain(&fa, &fb, &raws, chain, ci, du, dv, tol, o, &flows)?);
-            continue;
+        // (at a crease a new surface starts: each part of the chain by itself, up to the line where the two run through each other)
+        let cut_after = |c: &(usize, bool)| creased[c.0][if c.1 { 0 } else { 1 }];
+        let mut chain = chain.clone();
+        let cuts = chain.iter().filter(|c| cut_after(c)).count();
+        if ring && cuts > 0 {
+            while !cut_after(&chain[chain.len() - 1]) {
+                chain.rotate_left(1);
+            }
         }
-        out.extend(fit_chain(a, b, &raws, chain, ring, ci, du, dv, tol, o)?);
+        let rows: Vec<f64> = (0..ROWS).map(|i| i as f64 / (ROWS - 1) as f64).collect();
+        let mut ends: Creases = vec![[None, None]; raws.len()];
+        for c in chain.iter().filter(|c| cut_after(c)) {
+            let (p, e) = (c.0, if c.1 { 0 } else { 1 });
+            if let Some((q, e2)) = link[p][e] {
+                let (lp, lq) = crossing(&raws[p], e, &raws[q], e2, rho, near, &rows).ok_or_else(|| Error::Invalid("the fillets do not meet at the crease of their surfaces".into()))?;
+                (ends[p][e], ends[q][e2]) = (Some(lp), Some(lq));
+            }
+        }
+        for part in chain.split_inclusive(cut_after) {
+            match flows.or(o.flows.filter(|_| cuts > 0)) {
+                Some(flows) => out.extend(flow_chain(&fa, &fb, &raws, part, ci, du, dv, tol, o, &flows, &ends)?),
+                None => out.extend(fit_chain(a, b, &raws, part, ring && cuts == 0, ci, du, dv, tol, o, &ends)?),
+            }
+        }
     }
     Ok((out, stations))
+}
+
+/// Where a piece ends at a crease: per piece and end its along parameter at every row across.
+type Creases = Vec<[Option<Vec<f64>>; 2]>;
+
+/// The line where two pieces run through each other near their ends `e` and `e2`: for each its along parameters at the places `rows`
+/// across (0 .. 1); None when they do not come within `near` of each other there.
+#[allow(clippy::type_complexity)]
+fn crossing(p: &Raw, e: usize, q: &Raw, e2: usize, rho: f64, near: f64, rows: &[f64]) -> Option<(Vec<f64>, Vec<f64>)> {
+    let mut out = (Vec::with_capacity(rows.len()), Vec::with_capacity(rows.len()));
+    let (t0, u0) = (if e == 0 { p.t0 } else { p.t1 }, if e2 == 0 { q.t0 } else { q.t1 });
+    for &s in rows {
+        // a window of twice the radius along each, made smaller round the nearest pair
+        let width = |f: &NurbsSurface, t: f64| {
+            let h = if t > 0.5 { -1e-3 } else { 1e-3 };
+            2.0 * rho * 1e-3 / at(f, s, t).distance(at(f, s, t + h)).max(1e-300)
+        };
+        let (mut t, mut u, mut wt, mut wu, mut best) = (t0, u0, width(&p.f, t0), width(&q.f, u0), f64::MAX);
+        while wt > 1e-10 || wu > 1e-10 {
+            let pts = |f: &NurbsSurface, t: f64, w: f64| -> Vec<(f64, Vec3)> {
+                (-4..=4).map(|m| (t + w * m as f64 / 4.0).clamp(0.0, 1.0)).map(|x| (x, at(f, s, x))).collect()
+            };
+            let (a, b) = (pts(&p.f, t, wt), pts(&q.f, u, wu));
+            for x in &a {
+                for y in &b {
+                    let d = x.1.distance(y.1);
+                    if d < best {
+                        (best, t, u) = (d, x.0, y.0);
+                    }
+                }
+            }
+            wt *= 0.6;
+            wu *= 0.6;
+        }
+        if best > near {
+            return None;
+        }
+        out.0.push(t);
+        out.1.push(u);
+    }
+    Some(out)
 }
 
 /// Variable radius: every piece of `chain` built again along the centre line of its ball of radius `rho` (circular sections),
@@ -497,7 +583,7 @@ fn pieces(fa: &[Face], fb: &[Face], sides_a: &[f64], sides_b: &[f64], rho: f64, 
 
 /// Fit one chain of pieces as one surface with knots at the joins, then split it as asked.
 #[allow(clippy::too_many_arguments)]
-fn fit_chain(a: &[NurbsSurface], b: &[NurbsSurface], raws: &[Raw], chain: &[(usize, bool)], ring: bool, ci: usize, du: usize, dv: usize, tol: f64, o: &FilletOptions) -> Result<Vec<FilletPiece>, Error> {
+fn fit_chain(a: &[NurbsSurface], b: &[NurbsSurface], raws: &[Raw], chain: &[(usize, bool)], ring: bool, ci: usize, du: usize, dv: usize, tol: f64, o: &FilletOptions, ends: &Creases) -> Result<Vec<FilletPiece>, Error> {
     let np = chain.len();
     let (fa, fb) = (faces(a, &o.trims_a), faces(b, &o.trims_b));
     // end lines of each piece in its own along parameter: (t on A at s = 0, t on B at s = 1)
@@ -506,8 +592,9 @@ fn fit_chain(a: &[NurbsSurface], b: &[NurbsSurface], raws: &[Raw], chain: &[(usi
         let r = &raws[p];
         let (ts, te) = if rev { (r.t1, r.t0) } else { (r.t0, r.t1) };
         let outer_end = |t: f64, beyond: f64| (leave(&|t| fa[r.i].holds(at(&r.f, 0.0, t)), t, beyond), leave(&|t| fb[r.j].holds(at(&r.f, 1.0, t)), t, beyond));
-        let start = if k == 0 && !ring { outer_end(ts, if rev { 1.0 } else { 0.0 }) } else { (ts, ts) };
-        let end = if k + 1 == np && !ring { outer_end(te, if rev { 0.0 } else { 1.0 }) } else { (te, te) };
+        let crease = |last: bool| ends[p][if last != rev { 1 } else { 0 }].as_ref().map(|l| (l[0], l[l.len() - 1]));
+        let start = if let Some(l) = crease(false).filter(|_| k == 0) { l } else if k == 0 && !ring { outer_end(ts, if rev { 1.0 } else { 0.0 }) } else { (ts, ts) };
+        let end = if let Some(l) = crease(true).filter(|_| k + 1 == np) { l } else if k + 1 == np && !ring { outer_end(te, if rev { 0.0 } else { 1.0 }) } else { (te, te) };
         lines.push((start, end));
     }
     let tp = |l: (f64, f64), s: f64| l.0 + (l.1 - l.0) * s;
@@ -729,7 +816,7 @@ fn split_strip(g: NurbsSurface, bounds: &[f64], contacts_of: Vec<Vec<(bool, usiz
 
 /// A chain with Flow Control: the lines at its ends and joints, a surface between each two of them.
 #[allow(clippy::too_many_arguments)]
-fn flow_chain(fa: &[Face], fb: &[Face], raws: &[Raw], chain: &[(usize, bool)], ci: usize, du: usize, dv: usize, tol: f64, o: &FilletOptions, flows: &Flows) -> Result<Vec<FilletPiece>, Error> {
+fn flow_chain(fa: &[Face], fb: &[Face], raws: &[Raw], chain: &[(usize, bool)], ci: usize, du: usize, dv: usize, tol: f64, o: &FilletOptions, flows: &Flows, ends: &Creases) -> Result<Vec<FilletPiece>, Error> {
     let parts = chain.iter().map(|&(p, rev)| {
         let r = &raws[p];
         let (from, to) = if rev { (r.t1, r.t0) } else { (r.t0, r.t1) };
@@ -739,8 +826,14 @@ fn flow_chain(fa: &[Face], fb: &[Face], raws: &[Raw], chain: &[(usize, bool)], c
     let (a, b): (Vec<NurbsSurface>, Vec<NurbsSurface>) = (fa.iter().map(|f| f.s.clone()).collect(), fb.iter().map(|f| f.s.clone()).collect());
     let single = o.surface_type == FilletSurfaceType::Single;
     let apart = o.surface_type == FilletSurfaceType::Strips;
-    let lines = track.lines(&if single || apart { Flows { interior: Flow::Default, ..*flows } } else { *flows }, true)?;
+    let mut lines = track.lines(&if single || apart { Flows { interior: Flow::Default, ..*flows } } else { *flows }, true)?;
     let n = lines.len() - 1;
+    for (last, k) in [(false, 0), (true, chain.len() - 1)] {
+        let (p, rev) = chain[k];
+        if let Some(l) = &ends[p][if last != rev { 1 } else { 0 }] {
+            lines[if last { n } else { 0 }] = l.iter().map(|&t| track.place(k, t)).collect();
+        }
+    }
     let row = |s: f64| (s * (ROWS - 1) as f64).round() as usize;
     let sample = |k: usize, s: f64, w: f64| {
         let (y0, y1) = (lines[k][row(s)], lines[k + 1][row(s)]);

@@ -458,7 +458,7 @@ def position(scene):
     return max(float(scene.surfcore_tol_position), 1e-12)
 
 
-_TOOLS = ("FILLET", "FILLETSET", "SYMFILLET", "SYMFILLETLINE", "FILLETFLANGE")
+_TOOLS = ("FILLET", "FILLETSET", "SYMFILLET", "SYMFILLETLINE", "FILLETFLANGE", "BRIDGEFILLET", "PANELGAP", "TFLANGE")
 
 
 def _family(ob, mine=()):
@@ -481,7 +481,10 @@ def _family(ob, mine=()):
     elif tool == "SYMFILLETLINE":
         na = spec.get("n_a", 1)
         sides = (every[:na], every[na:])
-    elif tool == "SYMFILLET" or (tool == "FILLETFLANGE" and spec.get("piece") == "fillet"):
+    elif tool == "BRIDGEFILLET":                                     # (from the first to the third surface, over the second)
+        sides = ([0], [2])
+    elif tool == "SYMFILLET" or (tool == "FILLETFLANGE" and spec.get("piece") == "fillet") or (tool == "PANELGAP" and spec.get("piece") in (0, 2)) \
+            or (tool == "TFLANGE" and spec.get("part") == "tube" and spec.get("rule") == "STATIONS"):
         sides = (every, None)
     else:
         return None
@@ -491,7 +494,7 @@ def _family(ob, mine=()):
         obs = []
         for o in bpy.data.objects:
             sp = json.loads(o[BUILD_KEY]) if BUILD_KEY in o and '"run"' in o[BUILD_KEY] else {}
-            if sp.get("piece") == spec.get("piece") and {k: v for k, v in sp.items() if k not in own} == base:
+            if all(sp.get(x) == spec.get(x) for x in ("piece", "part")) and {k: v for k, v in sp.items() if k not in own} == base:
                 obs.append(o)
         obs = _one_each(obs, ob, mine, "k")
     return obs, names, sides, not str(spec.get("section", "")).startswith("G0_CHAMFER")

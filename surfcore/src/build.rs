@@ -2673,6 +2673,7 @@ fn fillet_bridge_once(a: &NurbsSurface, b: &NurbsSurface, c: &NurbsSurface, side
     let foot = |s: &NurbsSurface, k: usize, x: Vec3, guess: Option<(f64, f64)>| if ring { project_wrap(s, x, guess, closed[k]) } else { project_uv(s, x, guess) };
     let (mut ga, mut gb, mut gc) = (None, None, None);
     let mut sections = Vec::with_capacity(n);
+    let mut planes: Vec<[Option<Vec3>; 2]> = Vec::with_capacity(n);
     let mut moved = Vec::with_capacity(n);
     let mut proto = None;
     let (mut rmin, mut rmax) = (f64::MAX, 0.0_f64);
@@ -2721,6 +2722,8 @@ fn fillet_bridge_once(a: &NurbsSurface, b: &NurbsSurface, c: &NurbsSurface, side
             rmax = rmax.max(r);
         }
         let sec = bridge_arc_degree(fa, fb, fc, dv.max(5))?;
+        // (the tangent planes at the contacts: beyond the walls' borders nothing is kept)
+        planes.push([(a, fa, &ae, ga), (c, fc, &ce, gc)].map(|(s, p, e, uv)| if outside(s, p) { None } else { uv.and_then(|q| unit_normal(e, q.0, q.1)) }));
         sections.push(sec.points.clone());
         proto = Some(sec);
         moved.push(x);
@@ -2746,8 +2749,10 @@ fn fillet_bridge_once(a: &NurbsSurface, b: &NurbsSurface, c: &NurbsSurface, side
                 dev = dev.max(s.point(u, tm[k]).distance(arc.point(u)));
             }
         }
+        // (built once more: tangent to the walls as well, before the cut to their edges follows it)
+        let tangent = !is_closer() || edge_angle(&s, tm.iter().copied().zip(planes.iter().copied())) <= 0.5 * FILLET_ANGLE_TOL_DEG;
         best = Some(s);
-        if dev <= tol {
+        if dev <= tol && tangent {
             break;
         }
     }
@@ -2790,8 +2795,11 @@ pub(crate) fn contact_normals(grid: &[Vec3], rows: usize, cols: usize, lines: [(
 /// from `min_spans` that meet [`fewest_spans`]' tolerances (`normals`: the inputs' at each column, rows 0 and last, [`contact_normals`]).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn fit_along(grid: &[Vec3], rows: usize, cols: usize, du: usize, dv: usize, su: usize, min_spans: usize, tol: f64, normals: &[[Option<Vec3>; 2]]) -> Result<NurbsSurface, Error> {
-    let fit = |sv: usize| -> Result<(NurbsSurface, f64), Error> {
-        let g = crate::ops::fit_surface_params(grid, rows, cols, du, dv, su, sv)?;
+    let fit = |sv: usize, level: bool| -> Result<(NurbsSurface, f64), Error> {
+        let mut g = crate::ops::fit_surface_params(grid, rows, cols, du, dv, su, sv)?;
+        if level {
+            level_edges(&mut g, normals)?;
+        }
         let mut dev: f64 = 0.0;
         for i in (0..rows).step_by(2) {
             for j in (0..cols).step_by(3) {
@@ -2802,7 +2810,40 @@ pub(crate) fn fit_along(grid: &[Vec3], rows: usize, cols: usize, du: usize, dv: 
         Ok((g, dev))
     };
     let turned = |g: &NurbsSurface| edge_angle(g, normals.iter().enumerate().map(|(j, n)| (j as f64 / (cols - 1) as f64, *n)));
-    fewest_spans(min_spans.max(1)..=most_spans().min((cols - 1) / 2), tol, fit, turned, true)
+    let range = min_spans.max(1)..=most_spans().min((cols - 1) / 2);
+    let g = fewest_spans(range.clone(), tol, |sv| fit(sv, false), turned, true)?;
+    if !is_closer() || du < 3 || turned(&g) <= FILLET_ANGLE_TOL_DEG {
+        return Ok(g);
+    }
+    // built once more and still turned at the contacts, however many spans along (an end that runs obliquely over the sections is
+    // more than the spans across follow): the CVs beside the contacts moved into the inputs' tangent planes
+    let h = fewest_spans(range, tol, |sv| fit(sv, true), turned, true)?;
+    Ok(if turned(&h) < turned(&g) { h } else { g })
+}
+
+/// Moves the CV rows beside the edges u0 and u1 of `s` along `normals` (at even places along v, as [`fit_along`]'s; None: left as it
+/// is) so that the surface leaves both edges in the planes of these normals.
+fn level_edges(s: &mut NurbsSurface, normals: &[[Option<Vec3>; 2]]) -> Result<(), Error> {
+    let ((u0, u1), (v0, v1)) = (s.domain_u(), s.domain_v());
+    let (p, nu, nv) = (s.degree_u, s.count_u, s.count_v);
+    let ts: Vec<f64> = (0..normals.len()).map(|j| j as f64 / (normals.len() - 1) as f64).collect();
+    // (the derivative at an edge is `rate` x the difference of the two rows there)
+    let rates = [p as f64 / (s.knots_u[p + 1] - s.knots_u[p]), p as f64 / (s.knots_u[nu] - s.knots_u[nu - 1])];
+    let mut moves = Vec::with_capacity(2);
+    for side in 0..2 {
+        let u = if side == 0 { u0 } else { u1 };
+        let sign = if side == 0 { -1.0 } else { 1.0 };
+        let off: Vec<Vec3> = normals.iter().zip(&ts)
+            .map(|(n, &t)| n[side].map_or(Vec3::ZERO, |n| n * (sign * s.derivatives(u, v0 + (v1 - v0) * t, 1)[1][0].dot(n) / rates[side])))
+            .collect();
+        moves.push(crate::ops::fit_curve(&off, s.degree_v, nv - s.degree_v, Some(&ts))?.points);
+    }
+    for (row, by) in [1, nu - 2].into_iter().zip(moves) {
+        for (j, d) in by.into_iter().enumerate() {
+            s.points[row * nv + j] = s.points[row * nv + j] + d;
+        }
+    }
+    Ok(())
 }
 
 /// The largest angle in degrees between the normals of `s` (u across, v along) at its edges u0 and u1 and the given normals

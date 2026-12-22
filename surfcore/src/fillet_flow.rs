@@ -288,6 +288,11 @@ impl<'a> Track<'a> {
         (self.parts[k].from + (y - self.starts[k]) * self.rate(k)).clamp(0.0, 1.0)
     }
 
+    /// The place of the along parameter `t` of part `k`.
+    pub fn place(&self, k: usize, t: f64) -> f64 {
+        self.starts[k] + (t - self.parts[k].from) / self.rate(k)
+    }
+
     /// The ends of what is there of the first and the last part.
     fn limits(&self) -> (f64, f64) {
         let n = self.parts.len() - 1;

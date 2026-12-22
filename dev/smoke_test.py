@@ -30595,6 +30595,63 @@ def t_fillet_check():
         r, new = _new_surface(bpy.ops.surfcore.fillet_flange)
         said["flange"] = [n["ok"] for n in map(fc.numbers, new) if n]
         check("Fillet check: Round and Fillet Flange hold their numbers", said == {"round": [True], "flange": [True]}, said)
+        # Bridge Fillet, Panel Gap (its two fillets) and Tube Flange (its tube): the numbers against those measured here, on a wavy panel /
+        # bent walls; one span along is too few
+        y0, xs = 21700, [24.0 * i for i in range(6)]
+        zz = lambda i, j: 3 * math.sin(1.3 * i + 0.4 * j)
+        panel = surf("panel", (5, 5, [0] * 6 + [1] * 6, [0] * 6 + [1] * 6, 6, 6, [(x, y0 + y, zz(i, j)) for i, x in enumerate(xs) for j, y in enumerate(xs)], None))
+        S = se.sworld(panel)
+        pts = sc.surface_eval(S, [(0.5 + 0.08 * math.sin(5 * t), t) for t in np.linspace(0, 1, 7)])[0]
+        seam = ce.new_curve(ctx, "SMOKE_fck_seam", sc.curve_through_points([tuple(map(float, p)) for p in pts], 3)) if hasattr(sc, "curve_through_points") \
+            else ce.new_curve(ctx, "SMOKE_fck_seam", sc.curve_from_cvs([tuple(map(float, p)) for p in pts], 3, "uniform"))
+        bend = lambda i: 3 * math.sin(1.2 * i)
+        wallz = lambda name, x: surf(name, (5, 1, [0] * 6 + [1] * 6, [0, 0, 1, 1], 6, 2,
+                                            [(x + bend(i) * (1 if x else -0.6), y0 + 200 + 20 * i, z) for i in range(6) for z in (-40, 10)], None))
+        w1, w2 = wallz("w1", 0), wallz("w2", 30)
+        lid = surf("lid", (1, 1, [0, 0, 1, 1], [0, 0, 1, 1], 2, 2, [(x, y, 0) for x in (-20, 50) for y in (y0 + 200, y0 + 300)], None))
+        said, ok = {}, True
+        for what, op, obs, kw, inputs in (
+                ("bridge", bpy.ops.surfcore.bridge_fillet, [w1, lid, w2], {}, [w1, w2]),
+                ("bridge, 1 span", bpy.ops.surfcore.bridge_fillet, [w1, lid, w2], {"explicit": True, "max_spans": 1}, [w1, w2]),
+                ("gap", bpy.ops.surfcore.panel_gap, [seam, panel], {"gap": 4 * k, "trim": False}, [panel]),
+                ("tube", bpy.ops.surfcore.tube_flange, [seam, panel], {"radius": 5 * k, "length": 5 * k}, [panel]),
+                ("tube, 1 span", bpy.ops.surfcore.tube_flange, [seam, panel], {"radius": 5 * k, "length": 5 * k, "explicit_control": True, "max_spans": 1}, [panel])):
+            pick(obs)
+            r, new = _new_surface(op, **kw)
+            rows = []
+            for o in new:
+                m = fc.numbers(o)
+                if m is None:
+                    continue
+                F = se.sworld(o)
+                near = []
+                for v in (F[3][0], F[3][-1]):                        # each long edge by itself: the ones on the inputs count
+                    w = [0.0, 0.0]
+                    for u in np.linspace(F[2][0], F[2][-1], 161):
+                        d = sc.surface_derivs(F, float(u), v, 1)
+                        (a_, b_, g), I = min(((sc.surface_closest(se.sworld(q_), tuple(d[0][0])), se.sworld(q_)) for q_ in inputs), key=lambda h: h[0][2])
+                        e = sc.surface_derivs(I, a_, b_, 1)
+                        x, y = np.cross(d[1][0], d[0][1]), np.cross(e[1][0], e[0][1])
+                        w = [max(w[0], g / k), max(w[1], math.degrees(math.asin(min(1.0, np.linalg.norm(np.cross(x, y)) / np.linalg.norm(x) / np.linalg.norm(y)))))]
+                    near.append(w)
+                near = [max(near[0][i], near[1][i]) for i in (0, 1)] if len(inputs) == 2 else min(near)
+                rows.append([m["ok"], round(m["gap_mm"], 4), round(m["angle"], 3), round(near[0], 4), round(near[1], 3), "Out of tolerance" in o.get("sc_report", "")])
+            said[what] = rows
+            ok = ok and len(rows) == (2 if what == "gap" else 1) and all(
+                abs(x[1] - x[3]) < 0.05 * x[3] + 5e-4 and abs(x[2] - x[4]) < 0.05 * x[4] + 5e-3 and x[5] == (not x[0]) for x in rows)
+        check("Fillet check: Bridge Fillet, Panel Gap and Tube Flange hold numbers as measured here, one span along is reported",
+              ok and not said["bridge, 1 span"][0][0] and not said["tube, 1 span"][0][0] and said["bridge"][0][0], said)
+        S = se.sworld(w1)
+        pick([w1, lid, w2])
+        r, new = _new_surface(bpy.ops.surfcore.bridge_fillet, explicit=True, max_spans=2)
+        first = fc.numbers(new[0])["gap_mm"]
+        se.replace_surface(w1, (*S[:6], [(p[0] + (6 * k if i // 2 in (1, 4) else -6 * k if i // 2 in (2, 3) else 0), *p[1:]) for i, p in enumerate(S[6])], S[7]))
+        ctx.view_layer.update()
+        fc.settle()
+        if fc._open:
+            fc._run(list(fc._open))
+        check("Fillet check: a Bridge Fillet is measured again when its wall changes", fc.KEY in new[0] and json.loads(new[0][fc.KEY])["gap_mm"] > 3 * first,
+              [first, new[0].get(fc.KEY, "")[:120]])
     finally:
         for o in [o for o in bpy.data.objects if o.name not in before]:
             bpy.data.objects.remove(o, do_unlink=True)
@@ -35991,6 +36048,87 @@ def t_fillet_uneven_wall():
         drop([o for o in bpy.data.objects if o.name not in before and "sc_surface" in o])
 
 
+def t_fillet_sets_crease():
+    """Surface Fillet with a set of floors that meet in a crease (4 and 12 deg, up and down; three floors with two creases) against one long wall
+    (plain geometry, not compared with Alias): a surface over each floor that ends where it meets the next one, not running on to the end of
+    the wall; the contacts on the floors, the wall and the floors trimmed along all of them; followed when the second floor moves."""
+    se = sys.modules[M + ".surfedit"]
+    before, y0 = {o.name for o in bpy.data.objects}, 12000.0
+
+    def quad(name, pts):
+        ob = root.create_cage("SMOKE_cr_" + name, (1, 1, [0, 0, 1, 1], [0, 0, 1, 1], 2, 2, [(x * k, (y + y0) * k, z * k) for x, y, z in pts], None),
+                              [ctx.collection])
+        root.rebuild_display(ob)
+        return ob
+
+    def edges(ob, n=1001):                                 # the two long edges (mm), the end edges
+        F = se.sworld(ob)
+        us, vs = np.linspace(F[2][0], F[2][-1], n), np.linspace(F[3][0], F[3][-1], n)
+        P = lambda uv: np.array(sc.surface_eval(F, [tuple(map(float, q)) for q in uv])[0]) / k - (0, y0, 0)
+        return [P([(u, F[3][i]) for u in us]) for i in (0, -1)], [P([(F[2][i], v) for v in vs]) for i in (0, -1)]
+
+    def trims(ob):                                       # the points of the trim edges that are not on the surface's border (mm)
+        S, out = se.sworld(ob), []
+        for L in root.master_trim_loops(ob) or []:
+            L = [tuple(q[:2]) for q in L]
+            for a, b in zip(L, L[1:] + L[:1]):
+                q = ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)
+                if min(q[0], 1 - q[0], q[1], 1 - q[1]) > 1e-6:
+                    out.append(q)
+        return np.array(sc.surface_eval(S, out)[0]) / k - (0, y0, 0) if out else np.zeros((0, 3))
+    near = lambda A, B: float(max(np.linalg.norm(B - a, axis=1).min() for a in A)) if len(A) and len(B) else 9e9
+
+    def measure(fillets, floors, wall):
+        longs, spans, gap = [], [], []
+        ends = []
+        for o in fillets:
+            a, b = edges(o)
+            long_, end = (a, b) if abs(a[0][-1][1] - a[0][0][1]) > abs(b[0][-1][1] - b[0][0][1]) else (b, a)
+            longs += long_
+            spans.append(tuple(round(float(x), 2) for x in (min(e[:, 1].min() for e in long_), max(e[:, 1].max() for e in long_))))
+            ends.append(sorted(end, key=lambda e: e[:, 1].mean()))
+        order = sorted(range(len(fillets)), key=lambda i: spans[i])
+        for i, j in zip(order, order[1:]):
+            A, B = ends[i][1], ends[j][0]
+            gap.append(min(np.abs(A - B).max(), np.abs(A - B[::-1]).max()))
+        W = [se.sworld(o) for o in floors + [wall]]
+        off = max(min(sc.surface_closest(S, tuple((p + (0, y0, 0)) * k))[2] for S in W) / k for e in longs for p in e[::25])
+        dense = np.concatenate(longs)
+        cut = [near(trims(o), dense) for o in floors + [wall]]
+        whole = near(np.concatenate([e for e in longs if np.abs(e[:, 0] - 80).max() < 0.05]), np.concatenate([trims(wall), dense[:0]]))
+        return [spans[i] for i in order], max(gap, default=9.0), off, max(cut), whole
+    try:
+        rows, moved = [], None
+        for case, bends in (("4 down", (-4,)), ("4 up", (4,)), ("12 down", (-12,)), ("12 up", (12,)), ("4 down, 4 up", (-4, 0))):
+            floors, y, z = [quad(case + "0", [(0, 0, 0), (0, 100, 0), (100, 0, 0), (100, 100, 0)])], 100, 0.0
+            for i, d in enumerate(bends):
+                z2 = z + 100 * math.tan(math.radians(d))
+                floors.append(quad(f"{case}{i + 1}", [(0, y, z), (0, y + 100, z2), (100, y, z), (100, y + 100, z2)]))
+                y, z = y + 100, z2
+            wall = quad(case + "w", [(80, 0, -40), (80, y, -40), (80, 0, 90), (80, y, 90)])
+            ctx.view_layer.update()
+            r, new = _new_surface(bpy.ops.surfcore.surface_fillet, set_a=json.dumps([o.name for o in floors]), set_b=json.dumps([wall.name]), section="G1_CIRCULAR",
+                                  specify="RADIUS", radius=8 * k, trim_type="AUTOMATIC")
+            rows.append((case, len(new), *measure(new, floors, wall)))
+            if case == "4 down":
+                S = se.sworld(floors[1])
+                sys.modules[M + ".latticerig"]._write_tuple(floors[1], "S", S, [(p[0], p[1], p[2] - (5 * k if p[1] > (y0 + 150) * k else 0)) for p in S[6]])
+                keep = [o.name for o in new]
+                ctx.view_layer.update()
+                st.update_builds_using({floors[1].name})
+                obs = [bpy.data.objects[n] for n in keep if n in bpy.data.objects]
+                moved = (len(obs), *measure(obs, floors, wall))
+        show = lambda r: (*r[:-4], *(round(float(x), 5) for x in r[-4:]))
+        good = lambda n, spans, gap, off, cut, whole, m: (n == m and all(abs(a - 100 * i) < 1.5 and abs(b - 100 * (i + 1)) < 1.5 for i, (a, b) in enumerate(spans))
+                                                          and gap < 0.01 and off < 0.01 and cut < 0.1 and whole < 3.0)
+        check("Surface Fillet over floors that meet in a crease of 4 and 12 deg (R 8 mm; also two creases): a surface over each floor, meeting at the crease "
+              "(0.01 mm), on its floors and the wall (0.01 mm), wall and floors trimmed along all of them",
+              all(good(*r[1:], 3 if "," in r[0] else 2) for r in rows), [show(r) for r in rows])
+        check("... the second floor's far edge 5 mm lower: the fillet follows, still meeting at the crease", moved is not None and good(*moved, 2) and moved[1][0][1] > 100.4, moved and show(moved))
+    finally:
+        _drop_new(before)
+
+
 def t_fillet_close_fit():
     """Fillets that missed their surfaces are built once more, closer: every way over a closed wall with uneven spans (24 spans on a
     disordered centre line: up to 11 deg) and at large radii (a thousandth of the radius was too wide). What the tool says about the
@@ -36069,6 +36207,24 @@ def t_fillet_close_fit():
             drop(new)
         check("Surface Fillet round a closed wall with uneven spans, variable / Arc (Chord) / Build Theoretical / variable in sets: within 0.01 mm and 0.1 deg",
               all(n == (4 if "4" in w else 1) and a < 0.01 and t < 0.1 for w, n, a, t in got), text(got))
+
+        # Bridge Fillet: a rib between two bent walls, and closed ribs under a crowned plate
+        lid = surf("SMOKE_cf_lid", (1, 1, [0, 0, 1, 1], [0, 0, 1, 1], 2, 2, [(x, y, 200.0) for x in (-20, 50) for y in (0, 100)], None))
+        side = [surf(f"SMOKE_cf_rib{x}", (5, 1, bez(6), [0, 0, 1, 1], 6, 2,
+                                          [(x + 3 * np.sin(1.2 * i) * (1 if x else -0.6), 20.0 * i, z) for i in range(6) for z in (160, 210)], None)) for x in (0, 30)]
+        crown = surf("SMOKE_cf_crown", (2, 2, bez(3), bez(3), 3, 3, [(x, y, 303.0 - 1.5 * bool(x) - 1.5 * bool(y)) for x in q for y in q], None))
+        w = 0.5 ** 0.5
+        loop = ((1, 0, 1), (1, 1, w), (0, 1, 1), (-1, 1, w), (-1, 0, 1), (-1, -1, w), (0, -1, 1), (1, -1, w), (1, 0, 1))
+        pipe = lambda n, a, b: surf("SMOKE_cf_" + n, (2, 1, [0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 4], [0, 0, 1, 1], 9, 2,
+                                                     [(a * x, b * y, z) for x, y, _w in loop for z in (280, 310)], [r[2] for r in loop for _z in (0, 1)]))
+        inner, got = pipe("in", 40, 25), []
+        for what, walls, over in (("open", side, lid), ("closed, 1 mm", [inner, pipe("out1", 41, 26)], crown), ("closed, 4 mm", [inner, pipe("out4", 44, 29)], crown)):
+            pick([walls[0], over, walls[1]])
+            _r, new = _new_surface(bpy.ops.surfcore.bridge_fillet)
+            got.append((what, len(new), *worst(new, walls, 241)))
+            drop(new)
+        check("Bridge Fillet on an open rib between bent walls and on closed ribs 1 and 4 mm wide: within 0.01 mm and 0.1 deg of both walls",
+              all(n == 1 and a < 0.01 and t < 0.1 for _w, n, a, t in got), text(got))
 
         # two wavy surfaces crossing: the fit's thousandth of the radius is over the position tolerance from 10 mm on
         xs = np.linspace(-150, 150, 6)
@@ -45948,6 +46104,7 @@ for name, fn in (               # (one check a line: lines of several working co
     ("Fillet sets", t_fillet_sets),
     ("Fillet uneven wall", t_fillet_uneven_wall),
     ("Fillet close fit", t_fillet_close_fit),
+    ("Fillet sets crease", t_fillet_sets_crease),
     ("4 Point Surface", t_four_point_surface),
     ("Diagnostics", t_diagnostics),
     ("Diagnostics exact", t_diagnostics_exact),

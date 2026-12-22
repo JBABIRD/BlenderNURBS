@@ -5757,7 +5757,10 @@ class SURFCORE_OT_tube_flange(_CurveTool, bpy.types.Operator):
                 specs.update({(run[0][0], p, k): {**spec, "part": p, "k": k} for k in members(spec, result(sc, spec)) for p in parts})
             except (ValueError, ZeroDivisionError, np.linalg.LinAlgError) as e:
                 self.report({'WARNING'}, f"Tube Flange: {run[0][0].name} ...: {e}")
-        return self.run(context, lambda g: specs[tuple(g)], "tube flange", list(specs))
+        res = self.run(context, lambda g: specs[tuple(g)], "tube flange", list(specs))
+        if res == {'FINISHED'}:
+            filletcheck.warn(self, context.selected_objects)
+        return res
 
 
 class SURFCORE_OT_draft(_CurveTool, bpy.types.Operator):
@@ -7484,8 +7487,8 @@ class SURFCORE_OT_bridge_fillet(_CurveTool, bpy.types.Operator):
             for o, uv in ((ss[0], ua), (ss[2], uc)):
                 S = surface_world(o.name)
                 trim_with_uv(o, uv, goes_at(sc, o, S, uv, centre), keep_click=False)
-        if res == {'FINISHED'} and note:
-            self.report({'WARNING'}, f"Bridge Fillet: {note}")
+        if res == {'FINISHED'}:
+            filletcheck.warn(self, [context.view_layer.objects.active], note)
         return res
 
 

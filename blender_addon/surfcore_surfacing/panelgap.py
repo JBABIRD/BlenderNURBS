@@ -17,6 +17,7 @@ import bpy
 import numpy as np
 from bpy.props import BoolProperty, EnumProperty, FloatProperty
 
+from . import filletcheck
 from .chainrun import chain_props, draw_props
 
 
@@ -634,6 +635,7 @@ class SURFCORE_OT_panel_gap(bpy.types.Operator):
         mm = 1000.0 * context.scene.unit_settings.scale_length
         self.report({'WARNING'} if missed else {'INFO'}, f"Panel Gap: {n_srf} surfaces along {len(run)} curves (fit within {res['dev'] * mm:.3g} mm)"
                     + (f"; not trimmed: {', '.join(missed)}" if missed else ""))
+        filletcheck.warn(self, made)
         return {'FINISHED'}
 
     def execute(self, context):
@@ -713,6 +715,7 @@ class SURFCORE_OT_panel_gap(bpy.types.Operator):
         remember_selection(context.view_layer)
         nfl = sum(1 for i in (1, 3) if pieces[i][1] is not None)
         self.report({'INFO'}, f"Panel Gap: 2 fillets, {nfl} flange(s)" + (", closeout" if closeout else "") + f" (fit within {worst * 1000 * context.scene.unit_settings.scale_length:.3g} mm)")
+        filletcheck.warn(self, made)
         return {'FINISHED'}
 
 
