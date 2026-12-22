@@ -1677,7 +1677,8 @@ def _compute(spec):
         loops = None
         try:
             near = [p and (_compute({**{k: v for k, v in plain.items() if k != "edge"}, **p})[0], p["end"]) for p in spec["miter"]]
-            S, loops, more = intersect_flanges(sc, S, near, spec.get("miter_mode") == "TRIM_CONVERT", spec.get("tol", 1e-5))
+            S, loops, more = intersect_flanges(sc, S, near, spec.get("miter_mode") == "TRIM_CONVERT", spec.get("tol", 1e-5),
+                                               bool(spec.get("single")))
         except ValueError as e:
             more = f"Intersect Flanges: {e}"
         return S, "; ".join(x for x in (note, more) if x), loops or UNTRIM
@@ -6017,9 +6018,6 @@ def _draft_run(self, context, spec_for, groups, joints=()):
         if self.modify_range:
             sp["range"] = [self.range_start, self.range_end]
     if self.intersect_flanges and len(groups) > 1:
-        if any(sp.get("crown") or sp.get("single") for sp in specs):
-            self.report({'WARNING'}, "Draft: Intersect Flanges is not built with a crown or Single Surface")
-            return {'CANCELLED'}
         try:
             _draft_corners(self, context, groups, specs)
         except ValueError as e:
@@ -6653,6 +6651,8 @@ class SURFCORE_OT_surface_fillet(FlowOptions, _CurveTool, bpy.types.Operator):
                 self.report({'WARNING'}, f"Surface Fillet: {why}")
                 return {'CANCELLED'}
         one_each, trim = len(A) == 1 and len(B) == 1, trim_choice(self)
+        if one_each and self._over_ridge(A[0], B[0]):    # over a sharp ridge in one of them: as over two floors meeting in a crease
+            one_each = False
         # (Surface Type Bezier: one surface per span, built by the sets' fillet as with several surfaces on a side)
         if self.variable and (not one_each or self.single_span or (self.surface_type == "BEZIER" and self.construction != "BUILD_THEO")):
             return self._variable_sets(context, A, B, trim)
@@ -6690,12 +6690,8 @@ class SURFCORE_OT_surface_fillet(FlowOptions, _CurveTool, bpy.types.Operator):
                 start_later(fil.name)
             return res
         if self.construction in ("ARC_CHORD", "BUILD_THEO"):
-            what = "Arc (Chord)" if self.construction == "ARC_CHORD" else "Build Theoretical"
-            if self.construction == "BUILD_THEO" and not one_each or self.single_span and one_each:
+            if not one_each or self.single_span or (self.construction == "ARC_CHORD" and self.surface_type == "BEZIER"):
                 return self._variable_sets(context, A, B, trim, constant=True)
-            if not one_each:
-                self.report({'WARNING'}, f"Surface Fillet: {what} needs one surface per side")
-                return {'CANCELLED'}
             if self.construction == "BUILD_THEO" and self.section not in ("G1_TANGENT", "G1_CIRCULAR"):
                 self.report({'WARNING'}, "Surface Fillet: Build Theoretical is built for the G1 Tangent and G1 Circular sections")
                 return {'CANCELLED'}
@@ -6723,18 +6719,27 @@ class SURFCORE_OT_surface_fillet(FlowOptions, _CurveTool, bpy.types.Operator):
             opts["crown"] = cr
         return make_fillet_sets(self, context, A, B, opts, self.flip_a, self.flip_b, trim)
 
+    def _over_ridge(self, a, b):
+        from . import sc
+        from .filletkink import over_ridge
+        loops = [[[tuple(q[:2]) for q in lp] for lp in input_loops({"surfaces": [o.name]}, 0) or []] for o in (a, b)]
+        r = [self.chord_distance] if self.construction != "RADIUS" else [self.center_radius if self.specify == "CENTER" else self.radius]
+        if self.variable:
+            r = [self.radius, self.end_radius]
+        return over_ridge(sc, surface_world(a.name), surface_world(b.name), loops, r)
+
     def _variable_sets(self, context, A, B, trim, constant=False):
         """Variable with several surfaces on a side (or Surface Type Bezier): the sets' fillet with the ball's radius following
         the points along the whole chain (position 0 .. 1 from the chain's start to its end; plain geometry, not compared with
         Alias). The points are the ball's radius, the sections' Center Radius or Arc (Chord)'s widths, each at every station
         from its own corner as with one surface per side, or Build Theoretical's lengths, each from the surfaces' intersection
-        there. constant: Build Theoretical (not Variable) with several surfaces on a side, the Length all along."""
+        there. constant: Arc (Chord) or Build Theoretical (not Variable) with several surfaces on a side, the Length all along."""
         vs = self.section if constant else self.variable_section
         theo = self.construction == "BUILD_THEO"
         if theo and vs not in ("G1_TANGENT", "G1_CIRCULAR"):
             self.report({'WARNING'}, "Surface Fillet: Build Theoretical is built for the G1 Tangent and G1 Circular sections")
             return {'CANCELLED'}
-        chord = self.construction == "ARC_CHORD"          # (constant only with Single Span)
+        chord = self.construction == "ARC_CHORD"
         ex = self.explicit_control and not (chord or theo)
         sec = self._section(vs) if ex else self._section(vs).split(":V")[0]
         kind = None
@@ -6805,14 +6810,16 @@ def fillet_sets_call(sc, spec, surfs):
         spec = strips_spec(spec)
     # trims of the inputs (as they were before the fillet trimmed them): the fillet runs to the trimmed edges
     loops = [[[tuple(q[:2]) for q in lp] for lp in lps] for lps in set_input_loops(spec)]
+    from .filletkink import Parts                   # (an input with a sharp ridge: its smooth parts)
+    P = Parts(sc, surfs, na, spec["sides_a"], spec["sides_b"], loops)
 
     def build(fm, spec=spec):
-        return sc.surface_fillet_sets(surfs[:na], surfs[na:], spec["sides_a"], spec["sides_b"], spec["section"],
+        return P.back(sc.surface_fillet_sets(*P.surfs, *P.sides, spec["section"],
                                       spec["radius"], spec["center"], fm, spec["degree_along"],
                                       spec["degree_across"], spec["spans_along"], spec["max_spans"], spec.get("tol", 0.0),
-                                      spec["surface_type"], loops[:na], loops[na:], for_core(spec),
+                                      spec["surface_type"], *P.loops, for_core(spec),
                                       **({"radii": [tuple(x) for x in spec["radii"]]} if spec.get("radii") else {}),
-                                      **({"kind": spec["kind"]} if spec.get("radii") and spec.get("kind") else {}), **held(spec))
+                                      **({"kind": spec["kind"]} if spec.get("radii") and spec.get("kind") else {}), **held(spec)))
     if not (spec.get("min_radius") and spec.get("radii") and spec["section"].startswith(FORM_SECTIONS)):
         return build(spec["form"])
     res, used, r, reached = min_radius_form(sc, lambda fm: (build(fm, plain),), spec["form"], spec["min_radius"],

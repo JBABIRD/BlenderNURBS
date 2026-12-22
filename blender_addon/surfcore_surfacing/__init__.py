@@ -65,6 +65,7 @@ from . import featuremod, featman, objoffset, trimedge, objeditor, objeditman
 from . import softmod, symmodel, wrapcv, conformman, rigrecord, tubeman, draftman
 from . import planeman
 from . import vecman
+from . import renames
 from . import selsync
 from .coreload import load_native as _load_native
 from .tips import tip
@@ -1713,6 +1714,11 @@ def on_depsgraph_update(scene, depsgraph):
     global _busy, _fix_pending
     moved, refill, uids = [], [], []         # their cached world borders (picking by the border) are out of date
     updated = []
+    try:                                      # a renamed object keeps its history
+        ids = [upd.id.original for upd in depsgraph.updates if isinstance(upd.id, (bpy.types.Object, bpy.types.Collection))]
+        renames.seen([x for x in ids if isinstance(x, bpy.types.Object)], [x for x in ids if isinstance(x, bpy.types.Collection)])
+    except Exception as e:
+        print(f"surfcore: links of renamed objects failed: {e!r}")
     for upd in depsgraph.updates:
         if (upd.is_updated_geometry or upd.is_updated_transform) and isinstance(upd.id, bpy.types.Object):
             ob = upd.id.original
@@ -2917,10 +2923,12 @@ def register():
             hl.remove(h)
         hl.append(_after_undo)
     _draw_handle = bpy.types.SpaceView3D.draw_handler_add(draw_combs, (), 'WINDOW', 'POST_VIEW')
+    renames.register()
     borders.reset_warm()                    # a timer: bpy.data cannot be read in register()
 
 
 def unregister():
+    renames.unregister()
     edges.unregister()
     units.unregister()
     global _draw_handle

@@ -173,16 +173,18 @@ def stations_for(spec, pts):
 def _set_stations(sc, spec, pts):
     """stations_for a piece of a set fillet (several surfaces on a side): the stations of its chain, position 0 .. 1 along
     the whole chain."""
+    from .filletkink import Parts
     from .filletflow import for_core
     from .surftools import _fillet_sets_cached, set_input_loops, surface_world
     surfs = [surface_world(n) for n in spec["surfaces"]]
     na = len(spec["set_a"])
     chain = _fillet_sets_cached(sc, {**spec, "radii": [list(p) for p in pts]}, surfs)[spec["piece"]][1]
     loops = [[[tuple(q[:2]) for q in lp] for lp in lps] for lps in set_input_loops(spec)]
-    st = sc.surface_fillet_sets_stations(surfs[:na], surfs[na:], spec["sides_a"], spec["sides_b"], spec["section"],
+    P = Parts(sc, surfs, na, spec["sides_a"], spec["sides_b"], loops)
+    st = sc.surface_fillet_sets_stations(*P.surfs, *P.sides, spec["section"],
                                          [tuple(p) for p in pts], spec["form"], spec["degree_along"], spec["degree_across"],
-                                         spec["spans_along"], spec["max_spans"], 0.0, spec["surface_type"], loops[:na],
-                                         loops[na:], for_core(spec), **({"kind": spec["kind"]} if spec.get("kind") else {}))
+                                         spec["spans_along"], spec["max_spans"], 0.0, spec["surface_type"], *P.loops,
+                                         for_core(spec), **({"kind": spec["kind"]} if spec.get("kind") else {}))
     st = sorted((x for x in st if x[0] == chain), key=lambda x: x[1])
     if len(st) < 2:
         raise ValueError("no stations along the fillet")

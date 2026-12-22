@@ -106,8 +106,12 @@ def main(args):
         show = ["--no-window-focus", "--window-geometry", "100", "100", "1700", "1100"] if flags & {"--window", "--events"} else ["-b"]
         show += ["--enable-event-simulate"] if "--events" in flags else []
         out = subprocess.run([str(exe), *show, "--python", str(run)], env=env, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        log = tmp / "t" / "surfcore_smoke.log"                  # the checks as they were started
+        last = log.read_text(encoding="utf-8", errors="replace").splitlines()[-1:] if log.exists() else []
     text = out.stdout + out.stderr
     print(text)
+    if "RUN ENDED" not in text and last:
+        print("BLENDER ENDED DURING:", last[0])
     ok = "RUN ENDED" in text and "RUN FAILED" not in text and "\nFAIL " not in text
     return 0 if ok else 1
 

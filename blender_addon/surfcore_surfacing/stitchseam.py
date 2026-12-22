@@ -1319,19 +1319,45 @@ def _base(name):
     return name.rpartition(".")[0] if name.rpartition(".")[2].isdigit() else name
 
 
+PIECE_KEY = "sc_piece"           # on a seam or stitch: "seam#2/0", which one of the build it is (it may have another name)
+
+
+def piece_of(ob, name=None):
+    """(what a piece is: seam, stitch, seam#2, stitch#2; its place among those) - by its name in files from before the key."""
+    role, _s, i = str(ob.get(PIECE_KEY, "")).rpartition("/")
+    if role:
+        return role, (0, int(i), "")
+    name = name or ob.name
+    return _base(name), (1, len(name), name)
+
+
+def renamed(ob, old):
+    """A piece without the key gets another name (`old`: the one before): it is still that piece."""
+    g = ob.parent
+    if g is None or STITCH_KEY not in g or PIECE_KEY in ob or ob.get("sc_display"):
+        return
+    rows = {}
+    for o in g.children:
+        if not o.get("sc_display") and "sc_surface" in o and PIECE_KEY not in o:
+            role, at = piece_of(o, old if o == ob else None)
+            rows.setdefault(role, []).append((at, o))
+    for role, obs in rows.items():
+        for i, (_at, o) in enumerate(sorted(obs, key=lambda q: q[0])):
+            o[PIECE_KEY] = f"{role}/{i}"
+
+
 def _outputs(group):
     """What a build made under its group, by the piece's name without its number: the surfaces and the shells'
     collections. A rebuild fills them again (Blender's undo history does not know objects that a rebuild after an undo
     makes or removes: the next undo would leave their collections with lost objects, a crash)."""
     from . import is_surface
     obs, colls = {}, {}
-    for o in sorted(group.children, key=lambda o: (len(o.name), o.name)):
-        if is_surface(o):
-            obs.setdefault(_base(o.name), []).append(o)
+    for role, _i, o in sorted(((*piece_of(o), o) for o in group.children if is_surface(o)), key=lambda q: q[:2]):
+        obs.setdefault(role, []).append(o)
     for name in json.loads(group[STITCH_KEY]).get("shells", []):
         c = bpy.data.collections.get(name)
         if c is not None:
-            colls.setdefault(_base(name), []).append(c)
+            colls.setdefault(c.get(PIECE_KEY) or _base(name), []).append(c)
     return obs, colls
 
 
@@ -1537,11 +1563,17 @@ def realize(context, spec, crvs, so, group=None, others=(), reuse=None):
 
     old, old_colls = reuse or ({}, {})
 
+    count = {}
+
     def cage(name, surf, to):
         if old.get(name):
-            return _refill(old[name].pop(0), surf, to, group)
-        _recount[0] = _recount[0] or reuse is not None
-        return create_cage(name, surf, to)
+            ob = _refill(old[name].pop(0), surf, to, group)
+        else:
+            _recount[0] = _recount[0] or reuse is not None
+            ob = create_cage(name, surf, to)
+        ob[PIECE_KEY] = f"{name}/{count.setdefault(name, 0)}"
+        count[name] += 1
+        return ob
 
     def add(ob):
         rebuild_display(ob)
@@ -1573,6 +1605,7 @@ def realize(context, spec, crvs, so, group=None, others=(), reuse=None):
         else:
             coll = bpy.data.collections.new(names[sig][1])
             colls[0].children.link(coll)
+        coll[PIECE_KEY] = names[sig][1]
         shells.append(coll.name)
         trims = res.get("stitch_trims", {}).get(sig) or [None] * len(surfs)
         for surf, cap in zip(surfs, trims):

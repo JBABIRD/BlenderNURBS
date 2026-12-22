@@ -11,9 +11,9 @@
 
     python dev/release.py --smoke-parts 3      in how many Blenders each smoke test (metres, millimetres) is split
 
-Stages: check, build, security, deploy, smoke, package, drive, board, github, prune.
-A published release replaces the ones before it (user decision 2026-12-22): github takes their packages out of releases/, prune
-moves those in the project folder and the Drive folder to the bin. Only after a push, and only files named as packages are.
+Stages: check, build, security, deploy, smoke, package, drive, board, github.
+On GitHub a published release replaces the ones before it (user decision 2026-12-22): github takes their packages out of releases/.
+The packages in the project folder and the Drive folder are all kept.
 Afterwards the status board's card data (dev/board_rows.json) still has to be uploaded to the Data
 artifact (CLAUDE.md step 9); the script prints that reminder.
 
@@ -46,7 +46,7 @@ CATALOGUE = ROOT / "docs" / "alias-tool-catalogue.md"
 MODULE = "bl_ext.user_default.surfcore_surfacing"
 REPO_URL = "https://github.com/JBABIRD/BlenderNURBS.git"
 BRANCH = "surfcore"
-STAGES = ["check", "build", "security", "deploy", "smoke", "package", "drive", "board", "github", "prune"]
+STAGES = ["check", "build", "security", "deploy", "smoke", "package", "drive", "board", "github"]
 
 # What goes to GitHub: local files matching these patterns (relative to ROOT). Anything else
 # (CLAUDE.md, alias_ref/, .blend, logs, local build scripts, dev/*.json, dev/*.md) stays local.
@@ -651,38 +651,6 @@ def old_packages(folder, version):
     name = re.compile(rf"(?:{'|'.join(EDITIONS)})-(\d+\.\d+\.\d+)-(?:{'|'.join(NATIVE)})\.zip(?:\.sha256)?")
     return sorted(f for f in Path(folder).iterdir()
                   if f.is_file() and (m := name.fullmatch(f.name)) and number(m.group(1)) < number(version))
-
-
-def to_bin(files):
-    """Move files to the recycle bin (those on the Drive disk go to Google Drive's own bin)."""
-    import ctypes
-    from ctypes import wintypes
-
-    class Op(ctypes.Structure):
-        _fields_ = [("hwnd", wintypes.HWND), ("func", wintypes.UINT), ("src", wintypes.LPCWSTR), ("dst", wintypes.LPCWSTR),
-                    ("flags", ctypes.c_ushort), ("aborted", wintypes.BOOL), ("names", wintypes.LPVOID), ("title", wintypes.LPCWSTR)]
-    names = ctypes.create_unicode_buffer("\0".join(str(f) for f in files) + "\0")      # (one more 0 at the end of the buffer)
-    op = Op(None, 3, ctypes.cast(names, wintypes.LPCWSTR), None, 0x40 | 0x10 | 0x4 | 0x400, False, None, None)   # FO_DELETE; undo, no questions
-    code = ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op))
-    left = [f for f in files if f.exists()]
-    if code or op.aborted or left:
-        raise Failed(f"{len(left)} of {len(files)} old package files are still there (code {code})")
-
-
-def st_prune(a, local):
-    v = read_version()
-    if not a.push:
-        say("  not published (--push): earlier packages kept")
-        return
-    folders = [ROOT] + ([Path(local["drive"])] if local.get("drive") else [])
-    for folder in folders:
-        missing = [n for z in all_packages(v) for n in (z, z + ".sha256") if not (folder / n).is_file()]
-        if missing:
-            raise Failed(f"the packages of {v} are not all there, nothing deleted: {missing[0]}")
-        old = old_packages(folder, v)
-        if old:
-            to_bin(old)
-        say(f"  {len(old)} package file(s) of earlier versions moved to the bin from the {'project' if folder == ROOT else 'Drive'} folder")
 
 
 # ---------------------------------------------------------------- main

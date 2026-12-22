@@ -269,8 +269,11 @@ def _joint(sc, pieces, ins, sides, a, b, tangent, keep):
     allowed = 0.0
     if tangent and x[0] == "U":
         for p, side in ((P[0], sides[0]), (P[-1], sides[1])):
-            N = [h[1] for h in ins.at(p, side)] if side else []
+            hits = ins.at(p, side) if side else []                    # (two inputs that meet at an angle, or a ridge inside one)
+            N = [h[1] for h in hits] + [m for h in hits for m in ins.beside(h[2], *h[3]) or ()]
             allowed = max([allowed] + [_angle(m, n) for m in N for n in N])
+            if any(np.dot(m, n) < 0 for h in hits for b in [ins.beside(h[2], *h[3]) or ()] for m in b for n in b):
+                allowed = 90.0                                       # (a ridge that turns by more than a right angle)
     size = max(float(np.linalg.norm(np.ptp(P, axis=0))), 1e-300)
     other = np.asarray(sc.surface_eval(B, [_edge_uv(B, y, t) for t in np.linspace(0.0, 1.0, 9)])[0])
     turned = np.linalg.norm(P[0] - other[0]) + np.linalg.norm(P[-1] - other[-1]) > np.linalg.norm(P[0] - other[-1]) + np.linalg.norm(P[-1] - other[0])

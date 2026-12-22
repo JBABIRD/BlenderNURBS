@@ -383,7 +383,7 @@ def xs_cases():
         except Exception as e:
             res[g.name] = f"{type(e).__name__}: {e}"
     ok = all(isinstance(v, list) for v in res.values())
-    zs = res.get("Z") if isinstance(res.get("Z"), list) else []
+    zs = next((v for n, v in res.items() if n.startswith("Z ") and isinstance(v, list)), [])     # (the group is named as Alias')
     case("Cross Section Editor on closed, rational, degree 1 / 7, tiny and huge parts: no exception; the cylinder cut across Z",
          ok and cy.name in zs, res)
     xs.groups.clear()

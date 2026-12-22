@@ -117,10 +117,16 @@ def _fillet(sp):
     if sp["tool"] == "FILLETSET":
         import json
         o.update(set_a=json.dumps(sp["set_a"]), set_b=json.dumps(sp["set_b"]))
-        if sp.get("radii") and sp.get("constant"):      # constant Build Theoretical with several surfaces on a side
+        if sp.get("radii") and sp.get("constant"):      # Arc (Chord) or Build Theoretical (not Variable) with several surfaces on a side
             kind = sp.get("kind", "THEO_CHORD")
-            o.update(variable=False, construction="BUILD_THEO" if kind.startswith("THEO_") else "ARC_CHORD", chordal_type=kind.split("_")[-1], chord_distance=sp["radii"][0][1],
-                     section={"G1_CIRCULAR_ARC": "G1_CIRCULAR"}.get(sp.get("section"), "G1_TANGENT"), form=sp.get("form", 0.5))
+            sec = _variable_section({**sp, "section": str(sp.get("section") or "G1_TANGENT").replace("_ARC", "")
+                                     if str(sp.get("section")).startswith("G1_") else sp.get("section")})
+            o.update(variable=False, construction="BUILD_THEO" if kind.startswith("THEO_") else "ARC_CHORD", chordal_type=kind.split("_")[-1],
+                     chord_distance=sp["radii"][0][1], section=sec.pop("variable_section"), **sec)
+            if not kind.startswith("THEO_"):
+                o["use_min_radius"] = bool(sp.get("min_radius"))
+                if sp.get("min_radius"):
+                    o["min_radius"] = sp["min_radius"]
             if sp.get("surface_type"):
                 o["surface_type"] = sp["surface_type"]
             return [o]
