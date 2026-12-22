@@ -161,6 +161,10 @@ the surface, noise up to 0.0004, 0.0009 at the joints of the third row):
 - [(0, 1), (0.3, 1.5), (0.6, 2), (1, 2.2)]: 1.0000 1.0814 1.1634 1.2468 1.3309 1.4143 1.5002 1.5909 1.6812 1.7669 1.8495 1.9294 1.9996 2.0528 2.0918 2.1241 2.1505 2.1705 2.1842 2.1923 2.2000
 - [(0.2, 1), (1, 2)]: 1.0000 1.0000 1.0000 1.0000 1.0000 1.0009 1.0069 1.0215 1.0470 1.0844 1.1338 1.1944 1.2650 1.3439 1.4292 1.5190 1.6118 1.7065 1.8024 1.8998 2.0000
 - [(0.2, 1), (0.5, 1.5), (0.8, 2.5)]: 0.9999 1.0001 0.9999 1.0001 0.9999 1.0048 1.0327 1.0941 1.1920 1.3256 1.5001 1.7226 1.9757 2.2153 2.3937 2.4835 2.5005 2.4997 2.5003 2.4998 2.5002
+- [(0, 1), (0.2, 2), (1, 2.1)] (2026-12-22, the B-spline evaluated in Alias' Python, mean radius of 24 points per section; the degree 7 section is round within 0.006):
+  1.0009 1.2578 1.5099 1.7583 1.9999 2.2104 2.3831 2.5203 2.6241 2.6966 2.7399 2.7561 2.7476 2.7167 2.6657 2.5974 2.5145 2.4199 2.3170 2.2093 2.1002;
+  it overshoots the end radius: highest 2.7564 at 0.5575. Surfcore's law since o3 (filletradius._law_coefficients, two_linear False): 2.7564 at 0.557, all stations
+  within 0.0002 (0.0009 at the ends, the section's roundness), so the law has no clamp.
 
 Found:
 - Two points at the ends (0 and 1): linear.

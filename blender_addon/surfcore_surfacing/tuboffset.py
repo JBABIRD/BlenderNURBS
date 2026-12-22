@@ -131,23 +131,14 @@ TRIM_TYPES = [("OFF", "Off", "Neither curves on surface nor trimming"),
 
 # --------------------------------------------------------------------------- the variable radius
 
-# One stretch between two radius points: (slope, curvature) at its start and end for a rise and length of 1, as a
-# quadratic form; measured, see radius_law.
-_LAW_M = np.array([[1.0, 0.18017, 0.58768, -0.08758], [0.18017, 0.03865, 0.08758, -0.01771],
-                   [0.58768, 0.08758, 1.0, -0.18017], [-0.08758, -0.01771, -0.18017, 0.03865]])
-_LAW_H = 1.85589                                    # the stretch's weight: its length to this power
-_LAW_END = np.array([[-0.637918, 0.04397], [1.340727, -0.540308]])
-
-
 def radius_law(points):
     """Alias 2027.1's radius along the rail through the radius points [(position 0 .. 1, radius)] (alias_check/
-    TUBULAR_OFFSET_2027.md): a function of the position (array). Known: constant beyond the outer points, which it
-    leaves with slope and curvature 0; two points at the ends: linear; two inner points: the quintic step
-    10 t^3 - 15 t^4 + 6 t^5; one polynomial of degree 5 per stretch, slope and curvature continuous, slope 0 at a highest or
-    lowest point. The open ends (a point at 0 or 1) follow from the next point's slope and curvature by _LAW_END (the least
-    sum of squared second derivatives at the middles of fifths of the stretch). Alias' rule for the slopes and curvatures
-    of the points between is NOT known: _LAW_M is fitted to the eight recorded laws (largest difference 0.0007 for
-    radii 1 .. 3 with one highest or lowest point between, 0.007 with rising points or four points)."""
+    TUBULAR_OFFSET_2027.md): a function of the position (array). The law is Surface Fillet Variable's (filletradius.
+    _law_coefficients, the copy of surfcore::build::RadiusLaw, notes/m3_variable_law.md; all eight recorded tube laws within
+    0.0009 cm, the recording's noise, notes/o3_tube_law.md): one polynomial of degree 5 per stretch, slope and curvature
+    continuous, slope 0 at a highest or lowest point, constant beyond the outer points, which it leaves flat; two points at
+    the ends: linear; two points with an inner end: as more points (two inner points: the quintic step 10 t^3 - 15 t^4 + 6 t^5)."""
+    from .filletradius import _law_coefficients
     pts = sorted((float(a), float(b)) for a, b in points)
     u, f = np.array([p[0] for p in pts]), np.array([p[1] for p in pts])
     n = len(pts)
@@ -156,36 +147,7 @@ def radius_law(points):
     h, R = np.diff(u), np.diff(f)
     if h.min() < 1e-6:
         raise ValueError("two radius points at one position")
-    fixed = set()
-    for i in range(n):
-        if i in (0, n - 1):
-            if 0.0 < u[i] < 1.0:
-                fixed |= {i, n + i}
-        elif R[i - 1] * R[i] <= 0.0:
-            fixed |= {i, n + i} if R[i - 1] * R[i] == 0.0 else {i}
-    A, B, line = np.zeros((2 * n, 2 * n)), np.zeros(2 * n), np.array([1.0, 0.0, 1.0, 0.0])
-    for k in range(n - 1):
-        idx, sc_ = [k, n + k, k + 1, n + k + 1], np.array([h[k], h[k] ** 2, h[k], h[k] ** 2])
-        A[np.ix_(idx, idx)] += h[k] ** _LAW_H * _LAW_M * np.outer(sc_, sc_)
-        B[idx] += h[k] ** _LAW_H * sc_ * (_LAW_M @ line) * R[k]
-    free = [i for i in range(2 * n) if i not in fixed]
-    y = np.zeros(2 * n)                             # slopes, then curvatures at the points
-    if free:
-        y[free] = np.linalg.solve(A[np.ix_(free, free)], B[free])
-    for i in range(1, n - 1):                       # very uneven points: no overshoot (none of the recorded laws reaches these)
-        (a, b), up = (R[i - 1], R[i]), np.sign(R[i])
-        if a * b > 0.0:
-            y[i] = up * np.clip(up * y[i], 0.0, 2.5 * min(abs(a) / h[i - 1], abs(b) / h[i]))
-        if a * b != 0.0:
-            y[n + i] = np.clip(y[n + i], *sorted((up * 20.0 / 3.0 * min(abs(a) / h[i - 1] ** 2, abs(b) / h[i] ** 2),
-                                                  -up * 20.0 / 3.0 * min(abs(a) / h[i - 1] ** 2, abs(b) / h[i] ** 2) if a * b > 0.0 else 0.0)))
-    turn = np.array([1.0, -1.0])
-    old = y.copy()
-    for e, o, k, sg in ((0, 1, 0, np.ones(2)), (n - 1, n - 2, n - 2, turn)):
-        if e not in fixed:
-            far = np.array([old[o] * h[k] - R[k], old[n + o] * h[k] ** 2]) if n > 2 or o in fixed else np.zeros(2)
-            z = sg * (_LAW_END @ (sg * far))
-            y[e], y[n + e] = (R[k] + z[0]) / h[k], z[1] / h[k] ** 2
+    y = np.array(_law_coefficients(pts, two_linear=False)[2])     # slopes, then curvatures at the points
 
     def at(x):
         x = np.asarray(x, dtype=np.float64)

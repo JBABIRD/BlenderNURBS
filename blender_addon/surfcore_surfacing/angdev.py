@@ -2,10 +2,10 @@
 """Angular Deviation (Alias: Locators > Deviation): the angle between two connected sets of edges, measured on their surfaces
 across a gap as well ("checks G1 continuity between surfaces, even when they lack positional continuity").
 
-Window, defaults and prompt: alias_check/DIAGNOSTICS_2027.md; the values were not compared with Alias. Built in the plain
-geometric sense: at check points along the first set (the one picked first) the angle between its surface's tangent plane and
-the one at the closest point of the second set's edges. The side of a surface does not count (as in Surface Continuity), points
-beyond the ends of the other set are left out.
+Window, defaults and prompt: alias_check/DIAGNOSTICS_2027.md; values, labels and drawing compared with Alias 2027.1 on plates
+(alias_check/ANGULAR_DEVIATION_2027.md). Built in the plain geometric sense: at check points along the first set (the one
+picked first) the angle between its surface's tangent plane and the one at the closest point of the second set's edges. The
+side of a surface does not count (as in Surface Continuity), points beyond the ends of the other set are left out.
 
 An edge is ["E", surface, "U0" .. "V1"] (a natural edge) or ["C", curve] (a curve on surface, e.g. along a trim).
 The locator is live (diagnose.measured, tool "ANG").
@@ -209,7 +209,7 @@ def chained(context, edges, gap, angle):
 
 
 def deviations(first, second, per_span=20, step=None):
-    """Rows (point, normal, closest point on the second set, angle in degrees, edge number) along the first set."""
+    """Rows (point, normal, closest point on the second set, angle in degrees, edge number, normal there) along the first set."""
     rows = []
     for m, e in enumerate(first):
         t = e.by_length(step) if step else e.even(per_span)
@@ -227,11 +227,12 @@ def deviations(first, second, per_span=20, step=None):
             ang = np.degrees(np.arctan2(np.linalg.norm(np.cross(N, M), axis=1), np.abs((N * M).sum(1))))
             d = np.where(lost, np.inf, d)
             if best is None:
-                best = [d, Q, ang]
+                best = [d, Q, ang, M]
             else:
                 nearer = d < best[0]
-                best = [np.where(nearer, d, best[0]), np.where(nearer[:, None], Q, best[1]), np.where(nearer, ang, best[2])]
-        rows += [(P[i], N[i], best[1][i], float(best[2][i]), m) for i in range(len(P)) if np.isfinite(best[0][i])]
+                best = [np.where(nearer, d, best[0]), np.where(nearer[:, None], Q, best[1]), np.where(nearer, ang, best[2]),
+                        np.where(nearer[:, None], M, best[3])]
+        rows += [(P[i], N[i], best[1][i], float(best[2][i]), m, best[3][i]) for i in range(len(P)) if np.isfinite(best[0][i])]
     return rows
 
 
@@ -246,6 +247,21 @@ def rows_of(context, live):
     return deviations(first, second, o.get("per_span", 20), o["step"] * 1000.0 / _mm(context.scene) if o.get("step") else None)
 
 
+def largest_ends(ang, part):
+    """The rows labelled with the largest angle: the ends of every run of largest values along an edge (Alias 2027.1, the same
+    angle everywhere: the two end points, not the ones between), one row where a single point is the largest."""
+    ang = np.asarray(ang, dtype=np.float64)
+    top = ang >= ang.max() * (1.0 - 1e-9) - 1e-12
+    out, start = [], None
+    for i in range(len(ang)):
+        if top[i] and start is None:
+            start = i
+        if start is not None and (i + 1 == len(ang) or not top[i + 1] or part[i + 1] != part[i]):
+            out += [start] if i == start else [start, i]
+            start = None
+    return out
+
+
 def angular_data(context, live):
     """The locator's data and its summary (diagnose.measured), or why it could not be measured."""
     from .diagnose import COMB, _mm, _r
@@ -258,7 +274,7 @@ def angular_data(context, live):
     rows = deviations(first, second, o.get("per_span", 20), o["step"] * 1000.0 / mm if o.get("step") else None)
     if not rows:
         return "the two edge sets do not lie beside each other"
-    P, N, Q = (np.array([r[i] for r in rows]) for i in range(3))
+    P, N, Q, M = (np.array([r[i] for r in rows]) for i in (0, 1, 2, 5))
     ang, part = np.array([r[3] for r in rows]), [r[4] for r in rows]
     tol = float(context.scene.surfcore_tol_angle)
     hi, lo = int(np.argmax(ang)), int(np.argmin(ang))
@@ -267,18 +283,33 @@ def angular_data(context, live):
     data = {"pts": [_r(P[mid])], "label": "", "seg_color": list(COMB), "segs": [], "marks": [],
             "dots": [[_r(P[mid]), list(GREEN if good else YELLOW)]], "tags": [[_r(P[mid]), "T"]]}
     if o.get("comb", True):
-        # Auto Scale: the longest tooth a tenth of the checked length (a set within the tolerance stays small)
+        # Alias 2027.1: a comb on each edge set, the teeth of both parallel and leaning the same way, their tips joined. The
+        # direction is not recorded beyond that: here the mean of the two surfaces' normals (the first one's side), the same
+        # tooth at a check point and at its closest point on the second set.
+        # Auto Scale: the longest tooth a tenth of the checked length (a set within the tolerance stays small; not compared)
         k = 0.1 * sum(e.length for e in first) / max(float(ang[hi]), tol, 1e-9) if o.get("auto", True) else o.get("scale", 1.0) / mm
-        tips = P + N * (ang * k)[:, None]
-        data["segs"] = [[_r(p), _r(t)] for p, t in zip(P, tips)]
-        data["segs"] += [[_r(a), _r(b)] for a, b, i, j in zip(tips, tips[1:], part, part[1:]) if i == j]
-    elif o.get("edge_labels", True):                    # (Alias hides them while the comb is shown)
-        for i, c in ((lo, BLUE), (hi, RED)):
-            data["dots"].append([_r(P[i]), list(c)])
-            data["tags"].append([_r(P[i]), "T"])
+        sign = np.where((N * M).sum(1) < 0.0, -1.0, 1.0)
+        tooth = _unit(N + M * sign[:, None]) * (ang * k)[:, None]
+        for base in (P, Q):
+            tips = base + tooth
+            data["segs"] += [[_r(p), _r(t)] for p, t in zip(base, tips)]
+            data["segs"] += [[_r(a), _r(b)] for a, b, i, j in zip(tips, tips[1:], part, part[1:]) if i == j]
+    elif o.get("edge_labels", True):
+        # (Alias 2027.1: greyed while the comb is shown) a T at every check point of the second set, a small cross where
+        # it is tangent within the angle tolerance
+        for q, a in zip(Q, ang):
+            if a <= tol:
+                data["marks"].append([_r(q), _r(q)])
+            else:
+                data["tags"].append([_r(q), "T"])
     if o.get("max_labels", True) and not good:          # (Alias: only where the tolerance is exceeded)
-        data["marks"].append([_r(P[hi]), _r(Q[hi])])
-        data["tags"].append([_r(P[hi]), f"max {ang[hi]:.4f} deg"])
+        done = []
+        for i in largest_ends(ang, part):
+            if any(np.linalg.norm(P[i] - P[j]) <= 1e-9 * max(first[0].length, 1e-300) for j in done):
+                continue                                # (two edges of a set ending in one point)
+            done.append(i)
+            data["marks"].append([_r(P[i]), _r(Q[i])])
+            data["tags"].append([_r(P[i]), f"max angle={math.radians(ang[i]):.5f} rad"])
     data["value"] = {"max": float(ang[hi]), "min": float(ang[lo]), "mean": float(ang.mean()), "points": len(rows)}
     data["summary"] = f"max {ang[hi]:.4f} deg, min {ang[lo]:.4f} deg, {len(rows)} points, " + \
         (f"tangent within {tol:g} deg" if good else f"not tangent ({tol:g} deg)")
@@ -298,7 +329,7 @@ class SURFCORE_OT_angular_deviation(bpy.types.Operator):
     per_span: IntProperty(name="Number Per Span", default=20, min=1, max=1000, description="Alias: 20")
     max_labels: BoolProperty(name="Show Max. Labels", default=True, description="The largest angle, where it exceeds the tolerance")
     edge_labels: BoolProperty(name="Show Edge Labels", default=True,
-                              description="A red T at the largest and a blue T at the smallest angle (hidden while the comb is shown)")
+                              description="A T at every check point of the second edge set, a cross where it is tangent (greyed while the comb is shown)")
     comb: BoolProperty(name="Show Comb", default=True)
     chain_select: BoolProperty(name="Chain Select", default=False, description="The edges that go on tangent from the picked ones count too")
     auto_scale: BoolProperty(name="Auto Scale", default=True, description="The comb in proportion to the edges' length")

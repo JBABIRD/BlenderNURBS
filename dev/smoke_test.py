@@ -20300,6 +20300,74 @@ def t_variable_fillet_alias_cvs():
           "Alias' CVs within 1e-4 mm, degree 5 x 5, one span", ok, res)
 
 
+
+def t_variable_fillet_radius_law_alias():
+    """Surface Fillet Variable's radius law as Alias 2027.1 (notes/m3_variable_law.md; alias_check/fillet_variable_explicit64_2027.json:
+    six 4-point laws read off Alias' floor-contact edge built with Explicit Control, 64 uniform spans of degree 5; floor z 0, wall
+    x 700, 90 degrees, so the contact offset 700 - x is the radius). The law function (filletradius.radius_law, the copy of
+    build.rs' RadiusLaw) against Alias' edge at 201 stations, and two fillets built with Explicit Control (64 spans along):
+    their floor contact measured at 61 stations of the built surface against Alias' edge at the same y (the build itself stays
+    0.02 mm from its own law: the tolerance here)."""
+    import json
+    fr = sys.modules[M + ".filletradius"]
+    tree = os.environ.get("SC_TREE") or os.path.join(os.path.expanduser("~"), "Documents", "surfcore")
+    with open(os.path.join(tree, "alias_check", "fillet_variable_explicit64_2027.json"), encoding="utf-8") as fh:
+        data = json.load(fh)
+    knots = [0.0] * 5 + [i / 64 for i in range(65)] + [1.0] * 5
+
+    def bspline(c, x):
+        """Alias' edge (degree 5, clamped knots i / 64, coefficients c) at x (de Boor)."""
+        j = min(max(int(x * 64), 0), 63) + 5
+        d = [c[j - 5 + i] for i in range(6)]
+        for r in range(1, 6):
+            for i in range(5, r - 1, -1):
+                a = (x - knots[j - 5 + i]) / (knots[j + 1 + i - r] - knots[j - 5 + i])
+                d[i] = (1 - a) * d[i - 1] + a * d[i]
+        return d[5]
+    res = {"law": [], "built": {}}
+    for case in data["cases"]:
+        pts, c = [tuple(p) for p in case["points"]], case["cv_offsets"]
+        res["law"].append(round(max(abs(fr.radius_law(pts, x) - bspline(c, x)) for x in np.linspace(0, 1, 201)), 6))
+
+    def plane(name, q):
+        S = (1, 1, [0, 0, 1, 1], [0, 0, 1, 1], 2, 2, [tuple(v * k for v in p) for p in q], None)
+        ob = root.create_cage(name, S, [ctx.collection])
+        root.rebuild_display(ob)
+        return ob
+    for ci in (0, 5):
+        pts, c = data["cases"][ci]["points"], data["cases"][ci]["cv_offsets"]
+        floor = plane("SMOKE_vrl_floor", [(500, 0, 0), (500, 300, 0), (800, 0, 0), (800, 300, 0)])
+        wall = plane("SMOKE_vrl_wall", [(700, 0, 100), (700, 300, 100), (700, 0, -50), (700, 300, -50)])
+        new = []
+        try:
+            pick([floor, wall])
+            r, new = _new_surface(bpy.ops.surfcore.surface_fillet, variable=True, radius=pts[0][1] * k, end_radius=pts[-1][1] * k,
+                                  radius_points=", ".join("%g %g" % tuple(p) for p in pts[1:-1]), trim_type="OFF",
+                                  explicit_control=True, uniform=True, spans=64)
+            row = {"ok": r == {'FINISHED'} and len(new) == 1}
+            if row["ok"]:
+                F = st.surface_world(new[0].name)
+                ku, kv = F[2], F[3]
+                u0, u1, v0, v1 = ku[F[0]], ku[-F[0] - 1], kv[F[1]], kv[-F[1] - 1]
+                worst, own = (0.0, 0.0), 0.0
+                for u in np.linspace(u0, u1, 61):
+                    P = np.array(sc.surface_eval(F, [(u, v0), (u, v1)])[0]) / k
+                    q = P[0] if abs(P[0][2]) < abs(P[1][2]) else P[1]           # the floor's contact
+                    y = min(max(q[1] / 300.0, 0.0), 1.0)
+                    worst = max(worst, (abs((700.0 - q[0]) - bspline(c, y)), y))
+                    own = max(own, abs((700.0 - q[0]) - fr.radius_law([tuple(p) for p in pts], y)))
+                row["off"], row["at"], row["off_own_law"] = round(worst[0], 5), round(worst[1], 4), round(own, 5)
+            res["built"][ci + 1] = row
+        finally:
+            for o in new + [floor, wall]:
+                for ch in list(o.children):
+                    bpy.data.objects.remove(ch)
+                bpy.data.objects.remove(o)
+    ok = max(res["law"]) < 3e-4 and all(x["ok"] and x["off"] < 0.025 for x in res["built"].values())
+    check("Surface Fillet Variable's radius law as Alias 2027.1: six recorded 4-point laws within 3e-4 mm (law function), "
+          "two built fillets (Explicit Control, 64 spans) their floor contact within 0.025 mm of Alias' (Surfcore's build follows its "
+          "own law only that closely: 0.020 / 0.010 mm measured, the same off Alias' edge)", ok, res)
+
 def t_variable_fillet_sets():
     """Surface Fillet Variable with several surfaces on a side (plain geometry, not compared with Alias): a floor of two
     plates meeting edge to edge (y 0..120, 120..300) and a wall of two (y 0..200, 200..300); radius 5 -> 15 mm along the
@@ -22473,6 +22541,32 @@ def tub_law(text, x):
     import importlib
     law = importlib.import_module(M + ".tuboffset").radius_law
     return law([tuple(float(v) for v in p.split()) for p in text.split(",")])(x)
+
+
+def t_tube_radius_law_alias():
+    """Tubular Offset's radius law (tuboffset.radius_law: Surface Fillet Variable's law, filletradius._law_coefficients, with two
+    points with an inner end held flat there) against all eight laws read in Alias 2027.1 (alias_check/TUBULAR_OFFSET_2027.md, cm,
+    stations 0, 0.05 .. 1, 4 decimals, noise up to 0.0004 / 0.0009 at the joints of the quintic step): largest difference per law;
+    two points at the ends exactly linear, the stretch from an inner end to the open end leaves it at 1.638 x the mean slope (Alias)."""
+    import importlib
+    law = importlib.import_module(M + ".tuboffset").radius_law
+    table = [([(0, 1), (0.5, 3), (1, 1)], "1.0000 1.2947 1.5875 1.8641 2.1175 2.3450 2.5462 2.7197 2.8613 2.9610 2.9998 2.9610 2.8613 2.7197 2.5462 2.3450 2.1175 1.8641 1.5875 1.2947 1.0000"),
+             ([(0, 1), (0.25, 2), (1, 1)], "0.9999 1.3104 1.6005 1.8352 1.9695 2.0003 1.9908 1.9668 1.9306 1.8855 1.8325 1.7731 1.7075 1.6360 1.5588 1.4757 1.3871 1.2937 1.1967 1.0978 1.0000"),
+             ([(0.3, 1), (0.7, 2)], "1.0001 0.9999 1.0001 0.9999 0.9999 1.0004 0.9992 1.0168 1.1029 1.2757 1.4999 1.7244 1.8972 1.9831 2.0009 1.9996 2.0001 2.0001 1.9999 2.0001 1.9999"),
+             ([(0, 1), (0.5, 1), (1, 2)], "1.0000 1.0000 1.0000 1.0000 1.0000 1.0000 1.0000 1.0000 1.0000 1.0001 0.9999 1.0037 1.0257 1.0760 1.1568 1.2650 1.3944 1.5374 1.6874 1.8411 2.0000"),
+             ([(0, 1), (0.3, 2), (0.6, 1.5), (1, 2.5)], "1.0000 1.2513 1.4887 1.6921 1.8516 1.9592 1.9996 1.9598 1.8605 1.7371 1.6187 1.5322 1.5004 1.5290 1.6012 1.7000 1.8222 1.9661 2.1319 2.3147 2.5001"),
+             ([(0, 1), (0.3, 1.5), (0.6, 2), (1, 2.2)], "1.0000 1.0814 1.1634 1.2468 1.3309 1.4143 1.5002 1.5909 1.6812 1.7669 1.8495 1.9294 1.9996 2.0528 2.0918 2.1241 2.1505 2.1705 2.1842 2.1923 2.2000"),
+             ([(0.2, 1), (1, 2)], "1.0000 1.0000 1.0000 1.0000 1.0000 1.0009 1.0069 1.0215 1.0470 1.0844 1.1338 1.1944 1.2650 1.3439 1.4292 1.5190 1.6118 1.7065 1.8024 1.8998 2.0000"),
+             ([(0.2, 1), (0.5, 1.5), (0.8, 2.5)], "0.9999 1.0001 0.9999 1.0001 0.9999 1.0048 1.0327 1.0941 1.1920 1.3256 1.5001 1.7226 1.9757 2.2153 2.3937 2.4835 2.5005 2.4997 2.5003 2.4998 2.5002")]
+    st_ = np.linspace(0.0, 1.0, 21)
+    errs = [round(float(np.abs(law(pts)(st_) - np.array(vals.split(), float)).max()), 5) for pts, vals in table]
+    x = np.linspace(0.0, 1.0, 101)
+    linear = float(np.abs(law([(0.0, 10 * k), (1.0, 20 * k)])(x) - (10 + 10 * x) * k).max()) / k
+    f = law([(0.2, 1.0), (1.0, 2.0)])
+    slope = float((f(1.0) - f(1.0 - 1e-6)) / 1e-6) / (1.0 / 0.8)
+    check("Tube radius law Alias: the eight recorded laws within the recording's noise (largest 0.0009 cm, the quintic step's joint; "
+          "the others 0.0005), two end points linear, end slope 1.638 x the mean after an inner end",
+          max(errs) <= 0.0009 and max(errs[:2] + errs[3:]) <= 0.0005 and linear < 1e-9 and abs(slope - 1.638) < 1e-3, (errs, linear, round(slope, 5)))
 
 
 def t_tubular_radius_handles():
@@ -34739,18 +34833,41 @@ def t_angular_deviation():
     a = plate("a", 0, 100, 0, 100, lambda y: 0.0)
     b = plate("b", 110, 210, 0, 100, lambda y: t10)
     tw = plate("tw", 110, 210, 0, 100, lambda y: 0.1 * y)
+    def maxima(d):
+        """(text, y in mm) of the max labels"""
+        return sorted((t, round(p[1] / k, 6)) for p, t in d["tags"] if t.startswith("max")) if d else None
     d, _o = run([(a, "U1"), (b, "U0")])
     v = d and d["value"]
-    check("Angular Deviation: 10 degrees across a 10 mm gap, 21 points, the largest labelled", v and abs(v["max"] - 10) < 1e-9
-          and abs(v["min"] - 10) < 1e-9 and v["points"] == 21 and "max 10.0000 deg" in [t[1] for t in d["tags"]], v)
+    check("Angular Deviation: 10 degrees across a 10 mm gap, 21 points, the same everywhere: both ends labelled 'max angle=0.17453 rad' "
+          "(Alias 2027.1)", v and abs(v["max"] - 10) < 1e-9 and abs(v["min"] - 10) < 1e-9 and v["points"] == 21
+          and maxima(d) == [("max angle=0.17453 rad", 0.0), ("max angle=0.17453 rad", 100.0)], (v, d and maxima(d)))
+    # two combs (Alias 2027.1): 21 teeth and 20 tip lines on each edge, the teeth at a point and at its partner the same,
+    # 5 degrees off either normal (between the plates' normals), leaning toward plate a, the longest a tenth of 100 mm
+    S = np.array(d["segs"]) / k if d else np.zeros((0, 2, 3))
+    tA, tB = S[:21], S[41:62]
+    va, vb = tA[:, 1] - tA[:, 0], tB[:, 1] - tB[:, 0]
+    lean = [math.degrees(math.acos(min(1.0, abs(x[2]) / np.linalg.norm(x)))) for x in va]
+    check("Angular Deviation: two combs, parallel teeth leaning toward the first plate, tips joined", len(S) == 82
+          and np.allclose(tA[:, 0, 0], 100) and np.allclose(tB[:, 0, 0], 110) and np.allclose(va, vb, atol=1e-6)
+          and np.allclose(lean, 5, atol=1e-6) and all(x[0] * x[2] < 0 and abs(x[1]) < 1e-9 for x in va)
+          and np.allclose(np.linalg.norm(va, axis=1), 10, atol=1e-6)
+          and np.allclose(S[21:41, 0], tA[:-1, 1]) and np.allclose(S[62:82, 1], tB[1:, 1]), (len(S), lean[:2]))
     d, _o = run([(a, "U1"), (tw, "U0")], comb=False, per_span=7)
     v = d and d["value"]
     want = math.degrees(math.atan(0.1))
-    check("Angular Deviation: a twisted plate 0 .. atan(0.1), 8 points, T marks instead of the comb", v and abs(v["max"] - want) < 1e-9
-          and v["min"] < 1e-9 and v["points"] == 8 and not d["segs"] and len(d["dots"]) == 3, v)
+    tees = d and sorted(round(p[1] / k, 6) for p, t in d["tags"] if t == "T" and abs(p[0] - 110 * k) < 1e-9 * k)
+    cross = d and [round(a_[1] / k, 6) for a_, b_ in d["marks"] if a_ == b_]
+    check("Angular Deviation: a twisted plate 0 .. atan(0.1), 8 points, no comb: a T at every point of the second edge, a cross where "
+          "tangent (y 0), one max label at y 100", v and abs(v["max"] - want) < 1e-9 and v["min"] < 1e-9 and v["points"] == 8
+          and not d["segs"] and len(d["dots"]) == 1 and tees == [round(100 * i / 7, 6) for i in range(1, 8)] and cross == [0.0]
+          and maxima(d) == [("max angle=0.09967 rad", 100.0)], (v, tees, cross, d and maxima(d)))
+    d, _o = run([(a, "U1"), (tw, "U0")], comb=False, edge_labels=False, max_labels=False)
+    check("Angular Deviation: Show Edge Labels and Show Max. Labels off: only the middle T", d and [t for _p, t in d["tags"]] == ["T"]
+          and not d["marks"], d and (d["tags"], d["marks"]))
     d, _o = run([(a, "U1"), (tw, "U0")], spacing="LENGTH", distance=30 * k)
     v = d and d["value"]
-    check("Angular Deviation, Arc Length 30 mm on a 100 mm edge: 5 points", v and v["points"] == 5 and abs(v["max"] - want) < 1e-9, v)
+    check("Angular Deviation, Arc Length 30 mm on a 100 mm edge: 5 points, one max label", v and v["points"] == 5 and abs(v["max"] - want) < 1e-9
+          and maxima(d) == [("max angle=0.09967 rad", 100.0)] and len(d["segs"]) == 2 * (5 + 4), (v, d and maxima(d)))
     # four plates that meet in (500, 50): two sets, whatever the order of the picks
     q = [plate("q1", 400, 500, 0, 50, lambda y: 0.0), plate("q2", 400, 500, 50, 100, lambda y: 0.0),
          plate("q3", 500, 600, 0, 50, lambda y: t10), plate("q4", 500, 600, 50, 100, lambda y: t10)]
@@ -34815,7 +34932,8 @@ def t_angular_deviation_step():
         seen = {o.name for o in bpy.data.objects}
         r = bpy.ops.surfcore.angular_deviation('EXEC_DEFAULT', spacing="LENGTH", distance=10 * k)
         made += [o for o in bpy.data.objects if o.name not in seen and "sc_locator" in o]
-        v = json.loads(made[2]["sc_locator"])["value"] if len(made) > 2 else None
+        d = json.loads(made[2]["sc_locator"]) if len(made) > 2 else None
+        v = d and d["value"]
     finally:
         ed.set_picked(ctx.scene, [])
         for o in made:
@@ -34823,6 +34941,9 @@ def t_angular_deviation_step():
                 bpy.data.objects.remove(ch)
             bpy.data.objects.remove(o)
     check("Angular Deviation, Arc Length 10 mm on a 100 mm edge: 11 points", r == {'FINISHED'} and v and v["points"] == 11, (r, v))
+    tags = d and sorted((t, round(p[1] / k, 6)) for p, t in d["tags"] if t.startswith("max"))
+    check("Angular Deviation, Arc Length 10 mm, atan(0.1) everywhere: two labels 'max angle=0.09967 rad' at the ends, two combs (Alias 2027.1)",
+          tags == [("max angle=0.09967 rad", 0.0), ("max angle=0.09967 rad", 100.0)] and len(d["segs"]) == 2 * (11 + 10), (tags, d and len(d["segs"])))
 
 
 def t_diagnostics_exact():
@@ -43425,6 +43546,7 @@ for name, fn in (               # (one check a line: lines of several working co
     ("Variable fillet points", t_variable_fillet_points),
     ("Variable fillet sections", t_variable_fillet_sections),
     ("Variable fillet Alias CVs", t_variable_fillet_alias_cvs),
+    ("Variable fillet radius law Alias", t_variable_fillet_radius_law_alias),
     ("Variable fillet options", t_variable_fillet_options),
     ("Variable fillet more", t_variable_fillet_more),
     ("Variable fillet sets min radius", t_variable_fillet_sets_min_radius),
@@ -43488,6 +43610,7 @@ for name, fn in (               # (one check a line: lines of several working co
     ("Tubular offset groove", t_tubular_offset_groove),
     ("Tubular offset flip", t_tubular_offset_flip),
     ("Tubular variable radius", t_tubular_variable_radius),
+    ("Tube radius law Alias", t_tube_radius_law_alias),
     ("Tubular radius handles", t_tubular_radius_handles),
     ("Stitch And Seam Alias", t_stitch_seam_alias),
     ("Stitch And Seam trims", t_stitch_seam_trims),

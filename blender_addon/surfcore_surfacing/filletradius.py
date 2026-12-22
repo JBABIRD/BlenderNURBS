@@ -38,26 +38,85 @@ _state = {"fillet": None, "stations": None, "points": None, "sel": None, "typed"
 
 # --------------------------------------------------------------------------- the radius law (as surfcore::build::radius_law)
 
-def radius_law(pts, s):
-    """The radius at s through the points [(s, r)] sorted by s: cubic Hermite with Catmull-Rom slopes,
-    constant beyond the outer points (the same law the fillet is built with)."""
-    n = len(pts)
-    if n == 1:
-        return pts[0][1]
-    if s <= pts[0][0]:
-        return pts[0][1]
-    if s >= pts[-1][0]:
-        return pts[-1][1]
+def _law_coefficients(pts, two_linear=True):
+    """Positions, radii and the slopes, then curvatures at the points of the law through pts (see radius_law). two_linear
+    False (Tubular Offset, alias_check/TUBULAR_OFFSET_2027.md): two points with an inner end follow the rule like more points
+    (an inner end held flat: two inner points give the quintic step) instead of the straight line."""
+    p = sorted((float(a), float(b)) for a, b in pts)
+    n = len(p)
+    u, f = [a for a, b in p], [b for a, b in p]
+    y = [0.0] * (2 * n)
+    if n < 2:
+        return u, f, y
+    h = [max(u[k + 1] - u[k], 1e-12) for k in range(n - 1)]
+    rise = [f[k + 1] - f[k] for k in range(n - 1)]
+    if n == 2 and (two_linear or not 0.0 < u[0] and not u[1] < 1.0):
+        y[0] = y[1] = rise[0] / h[0]
+        return u, f, y
+    fixed = [None] * (2 * n)
+    for i in range(n):
+        level = rise[0] == 0.0 if i == 0 else rise[n - 2] == 0.0 if i == n - 1 else rise[i - 1] * rise[i] == 0.0
+        inner_end = i in (0, n - 1) and 0.0 < u[i] < 1.0
+        if level or inner_end:
+            fixed[i] = fixed[n + i] = 0.0
+        elif 0 < i < n - 1 and rise[i - 1] * rise[i] < 0.0:
+            fixed[i] = 0.0
 
-    def slope(k):
-        i, j = max(k - 1, 0), min(k + 1, n - 1)
-        return (pts[j][1] - pts[i][1]) / max(pts[j][0] - pts[i][0], 1e-12)
-    k = next((k for k in range(n - 1) if s <= pts[k + 1][0]), n - 2)
-    h = max(pts[k + 1][0] - pts[k][0], 1e-12)
-    f = (s - pts[k][0]) / h
-    h00, h10 = 2 * f ** 3 - 3 * f * f + 1, f ** 3 - 2 * f * f + f
-    h01, h11 = -2 * f ** 3 + 3 * f * f, f ** 3 - f * f
-    return h00 * pts[k][1] + h10 * h * slope(k) + h01 * pts[k + 1][1] + h11 * h * slope(k + 1)
+    def estimate(j):
+        if fixed[j] is not None:
+            return 0.0
+        if j in (0, n - 1):
+            return 5.0 / 3.0 * (rise[0] / h[0] if j == 0 else rise[n - 2] / h[n - 2])
+        a, b = rise[j - 1] / h[j - 1], rise[j] / h[j]
+        return 2.0 * a * b / (a + b) if a * b > 0.0 else 0.0
+    for i in range(1, n - 1):
+        if rise[i - 1] * rise[i] < 0.0:
+            def side(j, hh, dd):
+                return 20.0 / 3.0 * (1.0 - estimate(j) * hh / dd / 5.0) * abs(dd) / (hh * hh)
+            fixed[n + i] = math.copysign(min(side(i - 1, h[i - 1], rise[i - 1]), side(i + 1, h[i], rise[i])), rise[i])
+    stretches = (n - 1) + (u[0] > 0.0) + (u[n - 1] < 1.0)
+    parts = 5 if stretches <= 2 else 4
+    m = 2 * n
+    A, g = np.zeros((m, m)), np.zeros(m)
+    for k in range(n - 1):
+        hk = h[k]
+        for j in range(parts):
+            t = (j + 0.5) / parts
+            row = np.array([(-36 * t + 96 * t ** 2 - 60 * t ** 3) / hk, 1 - 9 * t + 18 * t ** 2 - 10 * t ** 3,
+                            (-24 * t + 84 * t ** 2 - 60 * t ** 3) / hk, 3 * t - 12 * t ** 2 + 10 * t ** 3])
+            b = rise[k] * (60 * t - 180 * t ** 2 + 120 * t ** 3) / (hk * hk)
+            idx = [k, n + k, k + 1, n + k + 1]
+            A[np.ix_(idx, idx)] += np.outer(row, row)
+            g[idx] += row * b
+    free = [j for j in range(m) if fixed[j] is None]
+    fx = np.array([0.0 if v is None else v for v in fixed])
+    y = fx.copy()
+    if free:
+        try:
+            y[free] = np.linalg.solve(A[np.ix_(free, free)], -g[free] - A[np.ix_(free, range(m))] @ fx)
+        except np.linalg.LinAlgError:
+            pass
+    return u, f, [float(v) for v in y]
+
+
+def radius_law(pts, s):
+    """The radius at s through the points [(s, r)], as surfcore::build::RadiusLaw (Alias 2027.1's Variable Fillets law,
+    notes/m3_variable_law.md): one quintic per stretch, slope and curvature continuous at the points, the least sum of the
+    squared second derivative at the middles of the quarters of every stretch (fifths with two stretches), slope 0 at a
+    highest / lowest point (its curvature by the rule in build.rs), slope and curvature 0 at a level point and an inner end;
+    two points: linear; constant beyond the outer points (the same law the fillet is built with)."""
+    u, f, y = _law_coefficients(pts)
+    n = len(u)
+    if n == 1 or s <= u[0]:
+        return f[0]
+    if s >= u[-1]:
+        return f[-1]
+    k = next((k for k in range(n - 1) if s <= u[k + 1]), n - 2)
+    h = max(u[k + 1] - u[k], 1e-12)
+    t = min(max((s - u[k]) / h, 0.0), 1.0)
+    return (f[k] + (f[k + 1] - f[k]) * t ** 3 * (10 - 15 * t + 6 * t * t) + h * y[k] * (t - 6 * t ** 3 + 8 * t ** 4 - 3 * t ** 5)
+            + h * y[k + 1] * (-4 * t ** 3 + 7 * t ** 4 - 3 * t ** 5) + 0.5 * h * h * y[n + k] * (t * t - 3 * t ** 3 + 3 * t ** 4 - t ** 5)
+            + 0.5 * h * h * y[n + k + 1] * (t ** 3 - 2 * t ** 4 + t ** 5))
 
 
 # --------------------------------------------------------------------------- the fillet's data

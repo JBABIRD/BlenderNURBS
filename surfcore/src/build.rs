@@ -1437,10 +1437,177 @@ pub fn fillet_variable(a: &NurbsSurface, b: &NurbsSurface, r0: f64, r1: f64, sid
     fillet_variable_points(a, b, &[(0.0, r0), (1.0, r1)], side_a, side_b)
 }
 
-/// The radius law of a variable fillet through (position 0..1 along, radius) points: cubic Hermite
-/// with Catmull-Rom slopes (linear for two points), constant beyond the outer points (the fillet's
-/// cut ends can lie a little beyond them).
+/// The radius law of a variable fillet through (position 0..1 along, radius) points, as Alias 2027.1's Variable Fillets
+/// (and Tubular Offset's radius points; alias_check/FILLET_VARIABLE_2027.md, notes/m3_variable_law.md): one quintic per
+/// stretch between the points, slope and curvature continuous at them, chosen for the least sum of the squared second
+/// derivative at the middles of the quarters of every stretch (fifths when the law has two stretches; a stretch to an
+/// inner end point counts). Slope 0 at a highest or lowest point, slope and curvature 0 at a point level with a
+/// neighbour and at an end point inside 0 .. 1; the curvature at a highest or lowest point is
+/// 20/3 (1 - a / 5) |rise| / length^2 of the steeper-curving one of its two stretches, a = the far point's slope (relative
+/// to the stretch's rise / length) estimated as: 0 at a fixed point, 5/3 at an open end, else the harmonic mean of its two
+/// rises per length. Two points: linear. Constant beyond the outer points (the fillet's cut ends can lie a little beyond them).
+#[derive(Clone, Debug)]
+pub struct RadiusLaw {
+    u: Vec<f64>,
+    f: Vec<f64>,
+    /// Slopes, then curvatures at the points.
+    y: Vec<f64>,
+}
+
+impl RadiusLaw {
+    pub fn new(pts: &[(f64, f64)]) -> RadiusLaw {
+        let mut p: Vec<(f64, f64)> = pts.to_vec();
+        p.sort_by(|x, y| x.0.total_cmp(&y.0));
+        let n = p.len();
+        let u: Vec<f64> = p.iter().map(|q| q.0).collect();
+        let f: Vec<f64> = p.iter().map(|q| q.1).collect();
+        let mut y = vec![0.0; 2 * n];
+        if n < 2 {
+            return RadiusLaw { u, f, y };
+        }
+        let h: Vec<f64> = (0..n - 1).map(|k| (u[k + 1] - u[k]).max(1e-12)).collect();
+        let rise: Vec<f64> = (0..n - 1).map(|k| f[k + 1] - f[k]).collect();
+        if n == 2 {
+            y[0] = rise[0] / h[0];
+            y[1] = y[0];
+            return RadiusLaw { u, f, y };
+        }
+        // fixed slopes / curvatures
+        let mut fixed: Vec<Option<f64>> = vec![None; 2 * n];
+        for i in 0..n {
+            let level = if i == 0 { rise[0] == 0.0 } else if i == n - 1 { rise[n - 2] == 0.0 } else { rise[i - 1] * rise[i] == 0.0 };
+            let inner_end = (i == 0 || i == n - 1) && u[i] > 0.0 && u[i] < 1.0;
+            if level || inner_end {
+                fixed[i] = Some(0.0);
+                fixed[n + i] = Some(0.0);
+            } else if i > 0 && i < n - 1 && rise[i - 1] * rise[i] < 0.0 {
+                fixed[i] = Some(0.0);
+            }
+        }
+        let estimate = |j: usize, fixed: &[Option<f64>]| -> f64 {
+            if fixed[j].is_some() {
+                0.0
+            } else if j == 0 {
+                5.0 / 3.0 * rise[0] / h[0]
+            } else if j == n - 1 {
+                5.0 / 3.0 * rise[n - 2] / h[n - 2]
+            } else {
+                let (a, b) = (rise[j - 1] / h[j - 1], rise[j] / h[j]);
+                if a * b > 0.0 { 2.0 * a * b / (a + b) } else { 0.0 }
+            }
+        };
+        for i in 1..n - 1 {
+            if rise[i - 1] * rise[i] < 0.0 {
+                let side = |j: usize, hh: f64, dd: f64| 20.0 / 3.0 * (1.0 - estimate(j, &fixed) * hh / dd / 5.0) * dd.abs() / (hh * hh);
+                let bound = side(i - 1, h[i - 1], rise[i - 1]).min(side(i + 1, h[i], rise[i]));
+                fixed[n + i] = Some(rise[i].signum() * bound);
+            }
+        }
+        // least sum of squared second derivatives at the middles of quarters (fifths) of the stretches
+        let stretches = (n - 1) + usize::from(u[0] > 0.0) + usize::from(u[n - 1] < 1.0);
+        let parts = if stretches <= 2 { 5 } else { 4 };
+        let m = 2 * n;
+        let mut a = vec![vec![0.0; m]; m];
+        let mut g = vec![0.0; m];
+        for k in 0..n - 1 {
+            let hk = h[k];
+            for j in 0..parts {
+                let t = (j as f64 + 0.5) / parts as f64;
+                let (t2, t3) = (t * t, t * t * t);
+                // f'' = sum of row . (m_k, c_k, m_k+1, c_k+1) + b
+                let row = [(-36.0 * t + 96.0 * t2 - 60.0 * t3) / hk, 1.0 - 9.0 * t + 18.0 * t2 - 10.0 * t3, (-24.0 * t + 84.0 * t2 - 60.0 * t3) / hk, 3.0 * t - 12.0 * t2 + 10.0 * t3];
+                let b = rise[k] * (60.0 * t - 180.0 * t2 + 120.0 * t3) / (hk * hk);
+                let idx = [k, n + k, k + 1, n + k + 1];
+                for (r, &ir) in idx.iter().enumerate() {
+                    g[ir] += row[r] * b;
+                    for (c, &ic) in idx.iter().enumerate() {
+                        a[ir][ic] += row[r] * row[c];
+                    }
+                }
+            }
+        }
+        let free: Vec<usize> = (0..m).filter(|&j| fixed[j].is_none()).collect();
+        for j in 0..m {
+            if let Some(v) = fixed[j] {
+                y[j] = v;
+            }
+        }
+        if !free.is_empty() {
+            let nf = free.len();
+            let mut sys = vec![vec![0.0; nf + 1]; nf];
+            for (r, &ir) in free.iter().enumerate() {
+                for (c, &ic) in free.iter().enumerate() {
+                    sys[r][c] = a[ir][ic];
+                }
+                sys[r][nf] = -g[ir] - (0..m).filter_map(|j| fixed[j].map(|v| a[ir][j] * v)).sum::<f64>();
+            }
+            if let Some(sol) = solve_augmented(sys) {
+                for (r, &ir) in free.iter().enumerate() {
+                    y[ir] = sol[r];
+                }
+            }
+        }
+        RadiusLaw { u, f, y }
+    }
+
+    /// The radius at s (0 .. 1).
+    pub fn at(&self, s: f64) -> f64 {
+        let n = self.u.len();
+        if n == 0 {
+            return 0.0;
+        }
+        if n == 1 || s <= self.u[0] {
+            return self.f[0];
+        }
+        if s >= self.u[n - 1] {
+            return self.f[n - 1];
+        }
+        let k = (0..n - 1).find(|&k| s <= self.u[k + 1]).unwrap_or(n - 2);
+        let h = (self.u[k + 1] - self.u[k]).max(1e-12);
+        let t = ((s - self.u[k]) / h).clamp(0.0, 1.0);
+        let (t2, t3) = (t * t, t * t * t);
+        let (t4, t5) = (t3 * t, t3 * t2);
+        let y = &self.y;
+        self.f[k] + (self.f[k + 1] - self.f[k]) * (10.0 * t3 - 15.0 * t4 + 6.0 * t5) + h * y[k] * (t - 6.0 * t3 + 8.0 * t4 - 3.0 * t5)
+            + h * y[k + 1] * (-4.0 * t3 + 7.0 * t4 - 3.0 * t5) + 0.5 * h * h * y[n + k] * (t2 - 3.0 * t3 + 3.0 * t4 - t5)
+            + 0.5 * h * h * y[n + k + 1] * (t3 - 2.0 * t4 + t5)
+    }
+}
+
+/// Gaussian elimination with partial pivoting of the augmented rows (None when singular).
+fn solve_augmented(mut a: Vec<Vec<f64>>) -> Option<Vec<f64>> {
+    let n = a.len();
+    for c in 0..n {
+        let p = (c..n).max_by(|&i, &j| a[i][c].abs().total_cmp(&a[j][c].abs()))?;
+        if a[p][c].abs() < 1e-300 {
+            return None;
+        }
+        a.swap(c, p);
+        for r in c + 1..n {
+            let q = a[r][c] / a[c][c];
+            if q != 0.0 {
+                for k in c..=n {
+                    a[r][k] -= q * a[c][k];
+                }
+            }
+        }
+    }
+    let mut x = vec![0.0; n];
+    for r in (0..n).rev() {
+        let s: f64 = (r + 1..n).map(|k| a[r][k] * x[k]).sum();
+        x[r] = (a[r][n] - s) / a[r][r];
+    }
+    Some(x)
+}
+
+/// The radius at s of the law through `pts` ([`RadiusLaw`]; build it once where many stations are evaluated).
 pub fn radius_law(pts: &[(f64, f64)], s: f64) -> f64 {
+    RadiusLaw::new(pts).at(s)
+}
+
+/// Cubic Hermite with Catmull-Rom slopes through (s, value) points, constant beyond the outer ones: joins solver factors
+/// between stations (Surfcore's own, not Alias' radius law).
+fn catmull_law(pts: &[(f64, f64)], s: f64) -> f64 {
     let n = pts.len();
     if n == 1 {
         return pts[0].1;
@@ -1486,7 +1653,8 @@ pub fn fillet_variable_section(a: &NurbsSurface, b: &NurbsSurface, radii: &[(f64
     }
     let rmin = pts.iter().map(|p| p.1).fold(f64::MAX, f64::min);
     let rmax = pts.iter().map(|p| p.1).fold(0.0, f64::max);
-    let law = |s: f64, _na: Vec3, _nb: Vec3| radius_law(&pts, s);
+    let rl = RadiusLaw::new(&pts);
+    let law = |s: f64, _na: Vec3, _nb: Vec3| rl.at(s);
     fillet_law(a, b, rmin, rmax, &law, section, side_a, side_b, 0.0, ends, None).map(|(f, ua, ub, _)| (f, ua, ub))
 }
 
@@ -1510,8 +1678,9 @@ pub enum VariableKind {
 /// The ball radius law of a variable fillet of this kind through the points `pts` (sorted), and the radii of the ball for
 /// the smallest and the largest point in a right-angled corner (the first estimate).
 pub(crate) fn variable_law<'a>(pts: &'a [(f64, f64)], kind: VariableKind, section: &'a Section) -> (impl Fn(f64, Vec3, Vec3) -> f64 + 'a, (f64, f64)) {
+    let rl = RadiusLaw::new(pts);
     let law = move |s: f64, na: Vec3, nb: Vec3| -> f64 {
-        let x = radius_law(pts, s);
+        let x = rl.at(s);
         match kind {
             VariableKind::Ball => x,
             VariableKind::Chord | VariableKind::TheoChord => FilletWidth::Chord(x).radius(na, nb),
@@ -1820,7 +1989,7 @@ fn move_onto(ae: &NurbsSurface, be: &NurbsSurface, centers: &[Vec3], ring: bool,
     if q.iter().all(|p| (p.1 - 1.0).abs() < 1e-12) {
         return Ok(first);
     }
-    let fixed = |s: f64, na: Vec3, nb: Vec3| law(s, na, nb) * radius_law(&q, s);
+    let fixed = |s: f64, na: Vec3, nb: Vec3| law(s, na, nb) * catmull_law(&q, s);
     move_once(ae, be, centers, ring, sk, &fixed, rmin, side_a, side_b)
 }
 
@@ -1929,9 +2098,10 @@ pub fn fillet_variable_stations(a: &NurbsSurface, b: &NurbsSurface, radii: &[(f6
     }
     let rmin = pts.iter().map(|p| p.1).fold(f64::MAX, f64::min);
     let rmax = pts.iter().map(|p| p.1).fold(0.0, f64::max);
-    let law = |s: f64, _na: Vec3, _nb: Vec3| radius_law(&pts, s);
+    let rl = RadiusLaw::new(&pts);
+    let law = |s: f64, _na: Vec3, _nb: Vec3| rl.at(s);
     let st = law_stations(a, b, rmin, rmax, &law, side_a, side_b, None)?;
-    Ok(stations_between_ends(&st, Some(&|s: f64| radius_law(&pts, s))))
+    Ok(stations_between_ends(&st, Some(&|s: f64| rl.at(s))))
 }
 
 /// The fillet whose ball radius at every station is `law(s, na, nb)` (s = 0..1 between the ends of the
