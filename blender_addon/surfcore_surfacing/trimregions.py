@@ -73,6 +73,17 @@ def _intersections(A, B):
     return out_i, out_j, out_t, out_s
 
 
+def _near_curves(S, idx, cid):
+    """Pairs (segment indices of one curve, of another or the same) whose boxes meet, the lower indices first; S:
+    segments (n, 2, 2), idx: the curves' segment indices (each curve's run unbroken), cid: their curve per index."""
+    runs = [idx[cid == c] for c in dict.fromkeys(cid.tolist())]
+    runs.sort(key=lambda r: int(r[0]))
+    lo = np.array([S[r].reshape(-1, 2).min(axis=0) for r in runs]) - 1e-9
+    hi = np.array([S[r].reshape(-1, 2).max(axis=0) for r in runs]) + 1e-9
+    meet = ((lo[:, None, :] <= hi[None, :, :]) & (lo[None, :, :] <= hi[:, None, :])).all(axis=2)
+    return [(runs[p], runs[q]) for p, q in zip(*np.nonzero(np.triu(meet)))]
+
+
 def extend_open(P, amount, ends=(True, True)):
     """An open polyline lengthened straight on at both ends (or those of `ends`) by `amount`."""
     P = np.asarray(P, dtype=np.float64)
@@ -244,9 +255,12 @@ class Regions:
             ii, jj, tt, ss = _intersections(S[ci_idx], S[lo_idx])
             pairs += [(ci_idx[i], lo_idx[j], t, s) for i, j, t, s in zip(ii, jj, tt, ss)]
         if len(ci_idx) > 1:
-            ii, jj, tt, ss = _intersections(S[ci_idx], S[ci_idx])
-            for i, j, t, s in zip(ii, jj, tt, ss):
-                a, b = ci_idx[i], ci_idx[j]
+            found = []                          # only curves whose boxes meet (many curves: Stitch And Seam's holes)
+            for ga, gb in _near_curves(S, ci_idx, np.array([segs[x][2] for x in ci_idx])):
+                ii, jj, tt, ss = _intersections(S[ga], S[gb])
+                found += [(ga[i], gb[j], t, s) for i, j, t, s in zip(ii, jj, tt, ss)]
+            found.sort(key=lambda x: (x[0], x[1]))   # (the order of one test of all against all)
+            for a, b, t, s in found:
                 if a >= b:
                     continue
                 sa, sb = segs[a], segs[b]

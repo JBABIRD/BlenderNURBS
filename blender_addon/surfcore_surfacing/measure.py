@@ -825,7 +825,9 @@ def _curvatures(Su, Sv, Suu, Suv, Svv):
     E, F, G = (Su * Su).sum(-1), (Su * Sv).sum(-1), (Sv * Sv).sum(-1)
     L, M_, N = (Suu * n).sum(-1), (Suv * n).sum(-1), (Svv * n).sum(-1)
     den = E * G - F * F
-    ok = (den > 0) & (ln[..., 0] > 1e-300)
+    # a pole (a sphere's, a revolved surface's on its axis): S_u x S_v vanishes against the derivatives' size, and the curvatures from
+    # its round-off came out as 1e13 .. 1e30 (Gaussian on a sphere R 50: -2.7e30 instead of 1/2500); such points are left out
+    ok = (den > 0) & (ln[..., 0] > 1e-8 * (E + G)) & (ln[..., 0] > 1e-300)
     den = np.where(ok, den, 1.0)
     K = (L * N - M_ * M_) / den
     H = (E * N - 2 * F * M_ + G * L) / (2 * den)

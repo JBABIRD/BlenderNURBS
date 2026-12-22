@@ -188,7 +188,7 @@ def _links(ob, D, P):
         _o, n = sm._plane_to_world(ob, d)
         hit = np.abs(D).max(axis=1) > 0.0
         if key == sm.KEY:
-            a, b, mid = sm.halves(shape, d["dir"])
+            a, b, mid = sm.halves(shape, d["dir"], d.get("wrap", 0))
             if d["side"]:
                 a, b = b, a
             fwd = hit[a]

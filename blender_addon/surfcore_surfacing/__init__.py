@@ -61,7 +61,7 @@ from . import extendfree
 from . import navigate
 from . import zebra as zebra_shade
 from . import accelsurf, angdev, ballcorner, bendman, blendedit, cornerblend, cos, curveedit, diagnose, edges, editpoints, evaluate, fflange, fourpoint, handles, keypoints, measure, meshfit, meshtools, palette, panelgap, place, profileblend, prompts, shellbool, sketch, stitchseam, filletradius, profileman, varoffman, twistman, latticerig, transformerrig, conformrig, surfedit, symfillet, transformcv, trimtool, tuboffset, units
-from . import featuremod, objoffset, trimedge, objeditor, objeditman
+from . import featuremod, featman, objoffset, trimedge, objeditor, objeditman
 from . import softmod, symmodel, wrapcv, conformman, rigrecord, tubeman, draftman
 from . import planeman
 from . import vecman
@@ -2844,6 +2844,7 @@ def register():
     surfedit.register()
     objoffset.register()
     featuremod.register()
+    featman.register()
     objeditor.register()
     objeditman.register()
     symmodel.register()
@@ -2963,6 +2964,7 @@ def unregister():
     trimtool.unregister()
     objeditman.unregister()
     objeditor.unregister()
+    featman.unregister()
     featuremod.unregister()
     objoffset.unregister()
     surfedit.unregister()

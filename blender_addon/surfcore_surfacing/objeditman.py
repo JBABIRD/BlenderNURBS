@@ -6,16 +6,23 @@ After Object Editor runs from the palette (or its options window, or Query Edit)
 
 - Shift + middle button on the object: a new control point there; Shift + right button on a control point removes it;
 - left button on a control point: it is the current one; drag it: it moves in the view plane (Ctrl, Alt: Blender's);
-- the tangent handle (a line from the current point, on surfaces along the normal): drag its end to turn the tangent
-  (curves: and to scale it, by its length);
-- surfaces: left button on an edge cycles it Free, Position, Tangent, Curvature (drawn grey, yellow, green, magenta);
+- the current point's handles (the help's): the tangent scale handle (the end of a line from the point, on surfaces along
+  the normal: drag it along the line to scale the tangent), the tangent slide handle (along the tangent; surfaces: along U:
+  drag it to move the point along its tangent line), the parameter handle (on the tangent line behind the point: drag it
+  to move the point along the object; the object keeps its shape at the new place), the dotted rotation arc (in the view
+  plane: drag along it to turn the tangent, surfaces the normal, about the view direction) and the axis lines X Y Z
+  (click one: the tangent snapped to that axis);
+- surfaces: left button on an edge cycles it Free, Position, Tangent, Curvature (drawn grey, yellow, green, magenta; red:
+  the continuity is not met); curves: the end CVs likewise;
 - the buttons beside the current point: U- U+ V- V+ (curves: -Influence +Influence) how many CVs it controls; X Y Z: the
   tangent snapped to that axis (surfaces: the normal); Free: the tangent no longer held;
-- typed numbers + Enter: how far the current point is moved, "dx dy dz" in mm;
+- "Click any of the handles and type exact values" + Enter: the point "dx dy dz" (mm, how far it is moved), the parameter
+  handle "u" or "u v" (0 .. 1), the slide handle the slide (mm), the scale handle the scale, the rotation arc an angle
+  (degrees about the view direction) or a direction "x y z";
+- Simple Mode: only the control points (and the edges);
 - Esc, Enter or another tool ends it (the edit stays; undo goes back before the Object Editor).
 
-Not built: Alias' parameter handle and tangent slide handle in the view (their values are U / V and Tangent Slide in the
-options window), the dotted rotation arc (the tangent end handle turns it), typing into a handle other than the point.
+How far a drag moves, where the handles stand and how they look were not compared with Alias.
 Every change solves the object again from its shape before the Object Editor (objeditor.solve) and writes the control points
 into the operator's options, so the options window and a redo give the same result.
 """
@@ -31,20 +38,41 @@ from .system import command
 PICK_PX = 10.0
 EDGE_RGBA = {0: (0.6, 0.6, 0.6, 0.8), 1: (1.0, 0.85, 0.2, 1.0), 2: (0.3, 0.9, 0.35, 1.0), 3: (0.95, 0.35, 0.9, 1.0)}
 POINT_RGBA, ACTIVE_RGBA, TANGENT_RGBA = (0.2, 0.85, 1.0, 1.0), (1.0, 1.0, 1.0, 1.0), (1.0, 0.55, 0.15, 1.0)
+NOT_MET_RGBA, SLIDE_RGBA, PARAM_RGBA = (1.0, 0.1, 0.1, 1.0), (0.4, 1.0, 0.4, 1.0), (1.0, 0.9, 0.2, 1.0)
+AXIS_RGBA = {"X": (1.0, 0.25, 0.25, 1.0), "Y": (0.35, 1.0, 0.35, 1.0), "Z": (0.35, 0.5, 1.0, 1.0)}
+ARC_DEG = 40.0                  # the rotation arc: this far to each side of the tangent
 EDGE_NAMES = {"u0": "U Start", "u1": "U End", "v0": "V Start", "v1": "V End"}
 
 _state = {"name": None, "kind": None, "base": None, "points": [], "edges": {}, "active": 0, "drag": None, "typed": "",
-          "note": "", "handlers": [], "running": False, "seen": None, "size": 1.0}
+          "note": "", "handlers": [], "running": False, "seen": None, "size": 1.0, "links": {}, "nbdata": {}, "met": {},
+          "focus": "POINT", "axis": None, "simple": False}
 
 
-def setup(name, kind, base, points, edges, active=0):
-    """Remember an Object Editor run: the object, its (kind, world tuple) before it, the control points, the edge levels."""
+def setup(name, kind, base, points, edges, active=0, links=None, simple=False):
+    """Remember an Object Editor run: the object, its (kind, world tuple) before it, the control points, the edge levels,
+    the neighbours edges follow ({edge: {"name", "t"}})."""
+    from .objeditor import edge_names, neighbour_data
     T = tuple(base[1])
     P = np.asarray(T[6] if kind == "S" else T[2], dtype=float)
     size = float(np.linalg.norm(P.max(axis=0) - P.min(axis=0))) or 1.0
-    _state.update(name=name, kind=kind, base=(kind, T), points=[dict(p) for p in points], edges=dict(edges),
-                  active=active if 0 < active <= len(points) else len(points), drag=None, typed="", note="", size=size)
+    names = edge_names(kind, T)
+    links = {e: dict(v) for e, v in (links or {}).items()}
+    _state.update(name=name, kind=kind, base=(kind, T), points=[dict(p) for p in points],
+                  edges={e: int(L) for e, L in edges.items() if e in names}, links=links, nbdata=neighbour_data(links),
+                  active=active if 0 < active <= len(points) else len(points), drag=None, typed="", note="", size=size,
+                  focus="POINT", axis=None, simple=bool(simple))
+    _state["met"] = measure()
     _state["seen"] = _fingerprint()
+
+
+def measure(per_mm=None):
+    """{edge: met} of the edges with a continuity on the current shape."""
+    from .objeditor import edge_report
+    if per_mm is None:
+        from .units import mm_per_unit
+        per_mm = 1.0 / mm_per_unit(bpy.context.scene)
+    kind, T, _m = current()
+    return {e: r[0] for e, r in edge_report(kind, T, _state["base"][1], _state["edges"], _state["nbdata"], per_mm).items()}
 
 
 def _fingerprint():
@@ -57,7 +85,7 @@ def current():
     """The object's (kind, tuple) now: the base with the solved CVs."""
     from .objeditor import solve
     kind, T = _state["base"]
-    P, miss, _n = solve(kind, T, _state["points"], _state["edges"])
+    P, miss, _n = solve(kind, T, _state["points"], _state["edges"], _state["nbdata"])
     T = list(T)
     T[6 if kind == "S" else 2] = [tuple(map(float, p)) for p in P]
     return kind, tuple(T), miss
@@ -103,30 +131,82 @@ def handle_length():
     return 0.15 * _state["size"]
 
 
+def slide_dir(pt):
+    """The unit direction the tangent slide moves along (objeditor.requests: the tangent, surfaces the U direction, of the
+    shape before the Object Editor)."""
+    from .objeditor import _unit, curve_rows, surface_rows
+    kind, T = _state["base"]
+    P = np.asarray(T[6] if kind == "S" else T[2], dtype=float)
+    if kind == "C":
+        return _unit(curve_rows(T, pt["u"])[1] @ P)
+    return _unit(surface_rows(T, pt["u"], pt.get("v", 0.5))[1] @ P)
+
+
+def view_axis(rv3d):
+    """The unit direction toward the viewer."""
+    from .objeditor import _unit
+    return _unit(np.array(rv3d.view_matrix)[2, :3])
+
+
+def arc_points(p, d, z, n=17):
+    """The rotation arc around p in the view plane (z: toward the viewer), ARC_DEG to each side of d."""
+    from .objeditor import _perp, _unit
+    dv = d - (d @ z) * z
+    dv = _unit(dv) if float(np.linalg.norm(dv)) > 1e-9 else _perp(z)[0]
+    w = np.cross(z, dv)
+    r = 0.75 * handle_length()
+    return [p + r * (np.cos(a) * dv + np.sin(a) * w) for a in np.radians(np.linspace(-ARC_DEG, ARC_DEG, n))]
+
+
+def handle_places(kind, T, pt, z):
+    """World places of a point's handles: {"POINT", "TANGENT" (scale), "SLIDE", "PARAM": point; "ROTATE": [points],
+    "X", "Y", "Z": (start, end)}."""
+    p, d, _L = frame(kind, T, pt)
+    h, sd = handle_length(), slide_dir(pt)
+    out = {"POINT": p, "TANGENT": p + d * h, "SLIDE": p + sd * 0.45 * h, "PARAM": p - sd * 0.45 * h, "ROTATE": arc_points(p, d, z)}
+    for a, e in zip("XYZ", np.eye(3)):
+        out[a] = (p + e * 0.12 * h, p + e * 0.35 * h)
+    return out
+
+
 def handles(region, rv3d):
-    """Screen places: {("POINT", i): px, ("TANGENT", active): px}; and the current shape's (kind, tuple)."""
+    """Screen places: {("POINT", i): px, and of the current point ("TANGENT" | "SLIDE" | "PARAM", i): px, ("ROTATE", i):
+    [px], ("AXIS", "X" ..): [px, px]}; and the current shape's (kind, tuple). Simple Mode: only the points."""
     kind, T, _m = current()
     out = {}
+    z = view_axis(rv3d)
     for i, pt in enumerate(_state["points"]):
-        p, d, _L = frame(kind, T, pt)
-        q = _px(region, rv3d, p)
-        if q is not None:
-            out[("POINT", i)] = q
-        if i == _state["active"] - 1:
-            q = _px(region, rv3d, p + d * handle_length())
+        if i != _state["active"] - 1 or _state["simple"]:
+            q = _px(region, rv3d, frame(kind, T, pt)[0])
             if q is not None:
-                out[("TANGENT", i)] = q
+                out[("POINT", i)] = q
+            continue
+        hp = handle_places(kind, T, pt, z)
+        for what in ("POINT", "TANGENT", "SLIDE", "PARAM"):
+            q = _px(region, rv3d, hp[what])
+            if q is not None:
+                out[(what, i)] = q
+        arc = [_px(region, rv3d, x) for x in hp["ROTATE"]]
+        out[("ROTATE", i)] = [q for q in arc if q is not None]
+        for a in "XYZ":
+            ab = [_px(region, rv3d, x) for x in hp[a]]
+            if all(q is not None for q in ab):
+                out[("AXIS", a)] = ab
     return out, (kind, T)
 
 
 def edges_px(region, rv3d, kind, T, n=40):
-    """{edge: [px]} of a surface's four edges."""
+    """{edge: [px]} of a surface's edges (a closed direction has none)."""
+    from .objeditor import edge_names
     if kind != "S":
         return {}
     s = np.linspace(0, 1, n)
     rows = {"u0": [(0.0, t) for t in s], "u1": [(1.0, t) for t in s], "v0": [(t, 0.0) for t in s], "v1": [(t, 1.0) for t in s]}
     out = {}
+    names = edge_names(kind, T)
     for e, uv in rows.items():
+        if e not in names:
+            continue
         q = [_px(region, rv3d, p) for p in evaluate(kind, T, uv)]
         out[e] = [x for x in q if x is not None]
     return out
@@ -139,13 +219,18 @@ def _seg_dist(p, a, b):
 
 
 def hit(region, rv3d, mouse):
-    """What is under the mouse: ("POINT", i), ("TANGENT", i), ("EDGE", name) or None."""
+    """What is under the mouse: ("POINT" | "TANGENT" | "SLIDE" | "PARAM" | "ROTATE", i), ("AXIS", "X" ..), ("EDGE", name)
+    or None."""
     m = np.asarray(mouse, dtype=float)
     hs, (kind, T) = handles(region, rv3d)
-    for what in ("POINT", "TANGENT"):                   # a point before a tangent end seen over it
+    for what in ("POINT", "TANGENT", "SLIDE", "PARAM"):           # a point before a handle seen over it
         near = [(float(np.linalg.norm(q - m)), key) for key, q in hs.items() if key[0] == what]
         if near and min(near)[0] <= PICK_PX:
             return min(near)[1]
+    for what in ("AXIS", "ROTATE"):
+        for key, q in hs.items():
+            if key[0] == what and any(_seg_dist(m, a, b) <= PICK_PX / 2 for a, b in zip(q, q[1:])):
+                return key
     for e, q in edges_px(region, rv3d, kind, T).items():
         if any(_seg_dist(m, a, b) <= PICK_PX / 2 for a, b in zip(q, q[1:])):
             return ("EDGE", e)
@@ -186,8 +271,18 @@ def remove_point(i):
     _state["active"] = min(_state["active"], len(_state["points"]))
 
 
-def cycle_edge(e):
+def cycle_edge(e, per_mm=None):
+    """Free, Position, Tangent, Curvature in turn; an edge given a continuity looks for the neighbour it lies on (once)."""
+    from .objeditor import link_edges, neighbour_data
     _state["edges"][e] = (int(_state["edges"].get(e, 0)) + 1) % 4
+    ob = bpy.data.objects.get(_state["name"] or "")
+    if _state["edges"][e] and e not in _state["links"] and ob is not None:
+        if per_mm is None:
+            from .units import mm_per_unit
+            per_mm = 1.0 / mm_per_unit(bpy.context.scene)
+        kind, T = _state["base"]
+        link_edges(ob, kind, T, {e: _state["edges"][e]}, _state["links"], per_mm)
+        _state["nbdata"] = neighbour_data(_state["links"])
     return _state["edges"][e]
 
 
@@ -226,17 +321,84 @@ def drag_point(i, start_move, start_px, mouse, region, rv3d, depth):
     _state["points"][i]["move"] = list(np.asarray(start_move, dtype=float) + (b - a))
 
 
-def drag_tangent(i, mouse, region, rv3d, origin, start_scale, start_len):
-    """The tangent end handle under the mouse: the new direction; curves: the scale by the handle's length."""
-    end = _under(region, rv3d, mouse, origin + start_len)
-    v = end - origin
-    n = float(np.linalg.norm(v))
-    if n < 1e-12:
-        return
+def along(region, rv3d, mouse, origin, d):
+    """How far along the line origin + t d (d a unit vector) the mouse is: the place on it nearest the mouse on screen
+    (exact in orthographic views)."""
+    q = _under(region, rv3d, mouse, origin)
+    z = view_axis(rv3d)
+    dv = d - (d @ z) * z
+    return float((q - origin) @ dv) / max(float(dv @ dv), 1e-12)
+
+
+def drag_scale(i, t0, t1, start_scale):
+    """The tangent scale handle moved from t0 to t1 along its line: the tangent scaled by t1 / t0 (the help: "Drag the
+    tangent scale handle to scale the tangent at the current point"; held from then on)."""
     pt = _state["points"][i]
-    pt["tangent"], pt["hold_tangent"] = list(v / n), True
-    if _state["kind"] == "C":
-        pt["scale"] = max(start_scale * n / handle_length(), 1e-3)
+    pt["scale"], pt["hold_tangent"] = max(start_scale * t1 / max(t0, 1e-12), 1e-3), True
+
+
+def drag_slide(i, t0, t1, start_slide):
+    """The tangent slide handle moved along the tangent line: the point slides as far ("move the control point along its
+    current tangent line")."""
+    _state["points"][i]["slide"] = float(start_slide + t1 - t0)
+
+
+def set_param(i, prm, T_now):
+    """The parameter handle: the control point moved along the object to prm ((u,) or (u, v), 0 .. 1); the object keeps the
+    shape T_now there (Surfcore's reading of "move the control point along the object": its move is what lies between the
+    shape before the Object Editor and T_now at the new place)."""
+    from .objeditor import _unit, curve_rows, surface_rows
+    pt = _state["points"][i]
+    kind, Tb = _state["base"]
+    pt["u"] = min(max(float(prm[0]), 0.0), 1.0)
+    if kind == "S":
+        pt["v"] = min(max(float(prm[1]), 0.0), 1.0)
+    Pb = np.asarray(Tb[6] if kind == "S" else Tb[2], dtype=float)
+    Pn = np.asarray(T_now[6] if kind == "S" else T_now[2], dtype=float)
+    if kind == "C":
+        (Rb, Db), Rn = curve_rows(Tb, pt["u"]), curve_rows(T_now, pt["u"])[0]
+    else:
+        Rb, Db, _r = surface_rows(Tb, pt["u"], pt["v"])
+        Rn = surface_rows(T_now, pt["u"], pt["v"])[0]
+    pt["move"] = list(map(float, Rn @ Pn - Rb @ Pb - float(pt.get("slide", 0.0)) * _unit(Db @ Pb)))
+
+
+def param_jacobian(region, rv3d, kind, T, pt):
+    """Pixels per unit of u (and v) at the point on the shape T: (2, 1) or (2, 2) (the derivatives taken to the screen over a
+    handle's length: the view's single-precision matrices make a short difference useless)."""
+    from .objeditor import curve_rows, surface_rows
+    P = np.asarray(T[6] if kind == "S" else T[2], dtype=float)
+    prm = [pt["u"]] + ([pt.get("v", 0.5)] if kind == "S" else [])
+    rows = curve_rows(T, pt["u"]) if kind == "C" else surface_rows(T, pt["u"], pt.get("v", 0.5))
+    p, cols = rows[0] @ P, []
+    for r in rows[1:]:
+        d = r @ P
+        s = handle_length() / max(float(np.linalg.norm(d)), 1e-300)
+        cols.append((_px(region, rv3d, p + d * s) - _px(region, rv3d, p)) / s)
+    return np.column_stack(cols), prm
+
+
+def drag_param(i, d, mouse):
+    """The parameter handle dragged: the pixels moved taken back to parameters by the Jacobian at the press."""
+    dp = np.linalg.lstsq(d["J"], np.asarray(mouse, dtype=float) - d["from"], rcond=None)[0]
+    set_param(i, np.asarray(d["prm"]) + dp, d["T"])
+
+
+def rotate(v, axis, ang):
+    from .objeditor import _unit
+    a = _unit(axis)
+    return v * np.cos(ang) + np.cross(a, v) * np.sin(ang) + a * (a @ v) * (1 - np.cos(ang))
+
+
+def turn_tangent(i, d0, z, ang):
+    """The tangent (surfaces: normal) d0 turned by ang (radians) about the view direction z ("Drag a dotted rotation arc to
+    rotate the control point's tangent direction")."""
+    pt = _state["points"][i]
+    pt["tangent"], pt["hold_tangent"] = list(map(float, rotate(np.asarray(d0, dtype=float), z, ang))), True
+
+
+def screen_angle(c, m):
+    return float(np.arctan2(m[1] - c[1], m[0] - c[0]))
 
 
 def typed_move(text, per_mm):
@@ -247,9 +409,39 @@ def typed_move(text, per_mm):
     _state["points"][_state["active"] - 1]["move"] = [x * per_mm for x in xs]
 
 
+TYPE_HINT = {"POINT": "dx dy dz (mm)", "PARAM": "u, or u v (0 .. 1)", "SLIDE": "the slide (mm)", "TANGENT": "the scale",
+             "ROTATE": "an angle (deg), or a direction x y z"}
+
+
+def typed(text, per_mm):
+    """Typed values into the handle clicked last ("Click any of the handles and type exact values"); ValueError."""
+    i = _state["active"] - 1
+    pt, focus = _state["points"][i], _state["focus"]
+    xs = [float(x) for x in text.replace(",", " ").split()]
+    n = len(xs)
+    if focus == "POINT":
+        return typed_move(text, per_mm)
+    if focus == "PARAM" and n in ((1, 2) if _state["kind"] == "S" else (1,)):
+        kind, T, _m = current()
+        return set_param(i, xs + [pt.get("v", 0.5)] if n == 1 and kind == "S" else xs, T)
+    if focus == "SLIDE" and n == 1:
+        pt["slide"] = xs[0] * per_mm
+        return None
+    if focus == "TANGENT" and n == 1 and xs[0] > 0:
+        pt["scale"], pt["hold_tangent"] = max(xs[0], 1e-3), True
+        return None
+    if focus == "ROTATE" and n == 3 and float(np.linalg.norm(xs)) > 0:
+        pt["tangent"], pt["hold_tangent"] = list(xs), True
+        return None
+    if focus == "ROTATE" and n == 1 and _state["axis"] is not None:
+        kind, T, _m = current()
+        return turn_tangent(i, frame(kind, T, pt)[1], _state["axis"], np.radians(xs[0]))
+    raise ValueError("type " + TYPE_HINT.get(focus, ""))
+
+
 def buttons(region, rv3d):
     """[(name, x, y, w, h)] beside the current control point."""
-    if not _state["active"]:
+    if not _state["active"] or _state["simple"]:
         return []
     hs, _s = handles(region, rv3d)
     q = hs.get(("POINT", _state["active"] - 1))
@@ -294,8 +486,11 @@ def apply(context, write_options=True):
     context.view_layer.update()
     _state["seen"] = _fingerprint()
     from .units import mm_per_unit
+    _state["met"] = measure(1.0 / mm_per_unit(context.scene))
+    unmet = [EDGE_NAMES.get(e, e) for e, ok in _state["met"].items() if not ok]
     _state["note"] = (f"the control points miss by {miss * mm_per_unit(context.scene):.4g} mm: remove constraints, or add spans or degree"
-                      if miss * mm_per_unit(context.scene) > 1e-6 else "")
+                      if miss * mm_per_unit(context.scene) > 1e-6 else
+                      f"continuity not met: {', '.join(unmet)}" if unmet else "")
     if write_options:
         write_options_now(context)
 
@@ -305,7 +500,8 @@ def write_options_now(context):
     from .objeditor import EDGES
     names = {0: "FREE", 1: "POSITION", 2: "TANGENT", 3: "CURVATURE"}
     pts, a = _state["points"], _state["active"]
-    vals = {"control_points": json.dumps(pts), "point": a, **{"edge_" + e: names[L] for e, L in _state["edges"].items() if e in EDGES}}
+    vals = {"control_points": json.dumps(pts), "point": a, "neighbours": json.dumps(_state["links"]),
+            **{"edge_" + e: names[L] for e, L in _state["edges"].items() if e in EDGES}}
     if a:
         p = pts[a - 1]
         vals.update(u=p["u"], v=p.get("v", 0.5), move=p.get("move", [0, 0, 0]), slide=p.get("slide", 0.0),
@@ -330,10 +526,17 @@ def step(context, kind, value, mouse, region, rv3d, shift=False):
         if kind == 'MOUSEMOVE' and mouse is not None:
             d["moved"] = d["moved"] or float(np.abs(np.asarray(mouse) - d["from"]).sum()) > 3
             if d["moved"]:
-                if d["what"] == "POINT":
-                    drag_point(d["i"], d["move"], d["from"], mouse, region, rv3d, d["depth"])
+                what, i = d["what"], d["i"]
+                if what == "POINT":
+                    drag_point(i, d["move"], d["from"], mouse, region, rv3d, d["depth"])
+                elif what == "TANGENT":
+                    drag_scale(i, d["t0"], along(region, rv3d, mouse, d["depth"], d["dir"]), d["scale"])
+                elif what == "SLIDE":
+                    drag_slide(i, d["t0"], along(region, rv3d, mouse, d["depth"], d["dir"]), d["slide"])
+                elif what == "PARAM":
+                    drag_param(i, d, mouse)
                 else:
-                    drag_tangent(d["i"], mouse, region, rv3d, d["depth"], d["scale"], d["dir"] * handle_length())
+                    turn_tangent(i, d["dir"], d["z"], screen_angle(d["c"], mouse) - screen_angle(d["c"], d["from"]))
                 apply(context, write_options=False)
             return 'USED'
         if kind == 'ESC' and value == 'PRESS':
@@ -378,17 +581,35 @@ def step(context, kind, value, mouse, region, rv3d, shift=False):
     if h is None:
         return 'PASS'
     if h[0] == "EDGE":
-        cycle_edge(h[1])
+        from .units import mm_per_unit
+        cycle_edge(h[1], 1.0 / mm_per_unit(context.scene))
         apply(context)
         return 'USED'
-    i = h[1]
-    _state["active"] = i + 1
+    if h[0] == "AXIS":                                  # "Click one of the axis lines to snap the tangent direction to an axis"
+        _state["focus"] = "ROTATE"
+        snap_tangent(h[1])
+        apply(context)
+        return 'USED'
+    what, i = h
+    _state["active"], _state["focus"], _state["typed"] = i + 1, what, ""
+    _state["axis"] = view_axis(rv3d)
     kind_, T, _m = current()
-    p, dirn, _L = frame(kind_, T, _state["points"][i])
     pt = _state["points"][i]
-    _state["drag"] = {"what": h[0], "i": i, "from": np.asarray(mouse, dtype=float), "moved": False, "depth": p, "dir": dirn,
-                      "move": list(pt.get("move", [0, 0, 0])), "scale": float(pt.get("scale", 1.0)),
-                      "was": {k_: (list(v) if isinstance(v, list) else v) for k_, v in pt.items()}}
+    p, dirn, _L = frame(kind_, T, pt)
+    m = np.asarray(mouse, dtype=float)
+    d = {"what": what, "i": i, "from": m, "moved": False, "depth": p, "dir": dirn, "move": list(pt.get("move", [0, 0, 0])),
+         "scale": float(pt.get("scale", 1.0)), "slide": float(pt.get("slide", 0.0)),
+         "was": {k_: (list(v) if isinstance(v, list) else v) for k_, v in pt.items()}}
+    if what == "SLIDE":
+        d["dir"] = slide_dir(pt)
+    if what in {"TANGENT", "SLIDE"}:
+        d["t0"] = along(region, rv3d, m, p, d["dir"])
+    elif what == "PARAM":
+        d["J"], d["prm"] = param_jacobian(region, rv3d, kind_, T, pt)
+        d["T"] = T
+    elif what == "ROTATE":
+        d["z"], d["c"] = _state["axis"], _px(region, rv3d, p)
+    _state["drag"] = d
     write_options_now(context)
     return 'USED'
 
@@ -411,10 +632,10 @@ def _typing(context, kind):
         from .units import mm_per_unit
         text, _state["typed"] = _state["typed"], ""
         try:
-            typed_move(text, 1.0 / mm_per_unit(context.scene))
+            typed(text, 1.0 / mm_per_unit(context.scene))
             apply(context)
         except ValueError:
-            _state["note"] = f"type dx dy dz (mm), not {text}"
+            _state["note"] = f"type {TYPE_HINT.get(_state['focus'], '')}, not {text}"
     else:
         return False
     return True
@@ -436,26 +657,40 @@ def _draw_view():
     sh.uniform_float("viewportSize", (vp[2], vp[3]))
     sh.uniform_float("lineWidth", 3.0)
     if kind == "S":
+        from .objeditor import edge_names
         s = np.linspace(0, 1, 40)
         rows = {"u0": [(0.0, t) for t in s], "u1": [(1.0, t) for t in s], "v0": [(t, 0.0) for t in s], "v1": [(t, 1.0) for t in s]}
-        for e, uv in rows.items():
-            sh.uniform_float("color", EDGE_RGBA[int(_state["edges"].get(e, 0))])
-            batch_for_shader(sh, 'LINE_STRIP', {"pos": [tuple(map(float, p)) for p in evaluate(kind, T, uv)]}).draw(sh)
+        for e in edge_names(kind, T):
+            L = int(_state["edges"].get(e, 0))
+            sh.uniform_float("color", EDGE_RGBA[L] if not L or _state["met"].get(e, True) else NOT_MET_RGBA)
+            batch_for_shader(sh, 'LINE_STRIP', {"pos": [tuple(map(float, p)) for p in evaluate(kind, T, rows[e])]}).draw(sh)
     sh.uniform_float("lineWidth", 2.0)
-    sh.uniform_float("color", TANGENT_RGBA)
     a = _state["active"]
-    if a:
-        p, d, _L = frame(kind, T, _state["points"][a - 1])
-        batch_for_shader(sh, 'LINES', {"pos": [tuple(map(float, p)), tuple(map(float, p + d * handle_length()))]}).draw(sh)
+    rv3d = bpy.context.region_data
+    hp = None
+    if a and not _state["simple"] and rv3d is not None:
+        hp = handle_places(kind, T, _state["points"][a - 1], view_axis(rv3d))
+        tup = lambda x: tuple(map(float, x))
+        sh.uniform_float("color", TANGENT_RGBA)
+        batch_for_shader(sh, 'LINES', {"pos": [tup(hp["POINT"]), tup(hp["TANGENT"])]}).draw(sh)
+        sh.uniform_float("color", SLIDE_RGBA)
+        batch_for_shader(sh, 'LINES', {"pos": [tup(hp["PARAM"]), tup(hp["SLIDE"])]}).draw(sh)
+        arc = hp["ROTATE"]                              # dotted: every other piece
+        sh.uniform_float("color", TANGENT_RGBA)
+        batch_for_shader(sh, 'LINES', {"pos": [tup(x) for j in range(0, len(arc) - 1, 2) for x in (arc[j], arc[j + 1])]}).draw(sh)
+        for ax in "XYZ":
+            sh.uniform_float("color", AXIS_RGBA[ax])
+            batch_for_shader(sh, 'LINES', {"pos": [tup(x) for x in hp[ax]]}).draw(sh)
     pts = gpu.shader.from_builtin('POINT_UNIFORM_COLOR')
     gpu.state.point_size_set(9.0)
     for i, pt in enumerate(_state["points"]):
         p, d, _L = frame(kind, T, pt)
         pts.uniform_float("color", ACTIVE_RGBA if i == a - 1 else POINT_RGBA)
         batch_for_shader(pts, 'POINTS', {"pos": [tuple(map(float, p))]}).draw(pts)
-        if i == a - 1:
-            pts.uniform_float("color", TANGENT_RGBA)
-            batch_for_shader(pts, 'POINTS', {"pos": [tuple(map(float, p + d * handle_length()))]}).draw(pts)
+    if hp is not None:
+        for what, rgba in (("TANGENT", TANGENT_RGBA), ("SLIDE", SLIDE_RGBA), ("PARAM", PARAM_RGBA)):
+            pts.uniform_float("color", rgba)
+            batch_for_shader(pts, 'POINTS', {"pos": [tuple(map(float, hp[what]))]}).draw(pts)
     gpu.state.point_size_set(1.0)
     gpu.state.blend_set('NONE')
 
@@ -481,9 +716,12 @@ def _draw_px():
         tw, _th = blf.dimensions(font, n)
         blf.position(font, x + (w - tw) / 2, y + 6, 0)
         blf.draw(font, n)
-    if row:
-        blf.position(font, row[0][1], row[0][2] - 16, 0)
-        blf.draw(font, _state["typed"] + "_" if _state["typed"] else _value_text(ctx))
+    if row or _state["typed"]:
+        hs, _s = handles(region, rv3d)
+        q = hs.get(("POINT", _state["active"] - 1))
+        x, y = (row[0][1], row[0][2] - 16) if row else ((q[0] + 20, q[1] - 20) if q is not None else (20, 60))
+        blf.position(font, x, y, 0)
+        blf.draw(font, f"{_state['focus'].lower()}: {_state['typed']}_" if _state["typed"] else _value_text(ctx))
     gpu.state.blend_set('NONE')
 
 
@@ -495,8 +733,8 @@ def _value_text(context):
     p = _state["points"][a - 1]
     mv = np.asarray(p.get("move", [0, 0, 0])) * mm_per_unit(context.scene)
     infl = p.get("influence", [0, 0])
-    return (f"move {mv[0]:.3f} {mv[1]:.3f} {mv[2]:.3f} mm, influence {infl[0] or 'most'}"
-            + (f" / {infl[1] or 'most'}" if _state["kind"] == "S" else ""))
+    return (f"move {mv[0]:.3f} {mv[1]:.3f} {mv[2]:.3f} mm, slide {p.get('slide', 0.0) * mm_per_unit(context.scene):.3f} mm, "
+            f"scale {p.get('scale', 1.0):.3f}, influence {infl[0] or 'most'}" + (f" / {infl[1] or 'most'}" if _state["kind"] == "S" else ""))
 
 
 def _tag_redraw(context):
@@ -539,7 +777,8 @@ class SURFCORE_OT_object_editor_handles(bpy.types.Operator):
         note = f"   ({_state['note']})" if _state["note"] else ""
         edge = "; click an edge: Free / Position / Tangent / Curvature" if _state["kind"] == "S" else ""
         set_status(context, "Object Editor: Shift + middle button on the object adds a control point, Shift + right button removes one; "
-                            f"drag a control point or its tangent handle; type dx dy dz + Enter{edge}; Esc: done{note}")
+                            "drag a control point or its handles (tangent scale, slide, parameter, rotation arc; click an axis line); "
+                            f"click a handle and type values + Enter{edge}; Esc: done{note}")
 
     def _end(self, context):
         end(context)

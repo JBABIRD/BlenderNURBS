@@ -1068,15 +1068,22 @@ fn surface_to_bezier(surface: SurfT) -> PyResult<Vec<SurfT>> {
 #[pyo3(signature = (surface, points, direction, guesses=None))]
 fn surface_ray_many(surface: SurfT, points: Vec<P3>, direction: P3, guesses: Option<Vec<(f64, f64)>>) -> PyResult<Vec<Option<(f64, f64, f64)>>> {
     let s = to_surface(surface)?;
-    let d = v3(direction);
-    Ok(points
-        .iter()
-        .enumerate()
-        .map(|(i, p)| {
-            let g = guesses.as_ref().and_then(|g| g.get(i).copied());
-            surfcore::ops::ray_surface(&s, v3(*p), d, g).map(|(u, v, q)| (u, v, q.distance(v3(*p))))
-        })
-        .collect())
+    let pts: Vec<Vec3> = points.iter().map(|p| v3(*p)).collect();
+    let hits = surfcore::ops::ray_surface_many(&s, &pts, v3(direction), guesses.as_deref());
+    Ok(hits.into_iter().zip(&pts).map(|(h, p)| h.map(|(u, v, q)| (u, v, q.distance(*p)))).collect())
+}
+/// surface_ray_many with a direction for each point (rays of many stitches at once: Stitch And Seam).
+#[pyfunction]
+#[pyo3(signature = (surface, points, directions, guesses=None))]
+fn surface_ray_each(surface: SurfT, points: Vec<P3>, directions: Vec<P3>, guesses: Option<Vec<(f64, f64)>>) -> PyResult<Vec<Option<(f64, f64, f64)>>> {
+    let s = to_surface(surface)?;
+    let pts: Vec<Vec3> = points.iter().map(|p| v3(*p)).collect();
+    let dirs: Vec<Vec3> = directions.iter().map(|d| v3(*d)).collect();
+    if dirs.is_empty() {
+        return Ok(vec![None; pts.len()]);
+    }
+    let hits = surfcore::ops::ray_surface_each(&s, &pts, &dirs, guesses.as_deref());
+    Ok(hits.into_iter().zip(&pts).map(|(h, p)| h.map(|(u, v, q)| (u, v, q.distance(*p)))).collect())
 }
 #[pyfunction]
 fn surface_closest(surface: SurfT, point: P3) -> PyResult<(f64, f64, f64)> {
@@ -1498,6 +1505,7 @@ fn surfcore_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(surface_to_bezier, m)?)?;
     m.add_function(wrap_pyfunction!(surface_closest, m)?)?;
     m.add_function(wrap_pyfunction!(surface_ray_many, m)?)?;
+    m.add_function(wrap_pyfunction!(surface_ray_each, m)?)?;
     m.add_function(wrap_pyfunction!(surface_fillet_variable_stations, m)?)?;
     m.add_function(wrap_pyfunction!(project_curve, m)?)?;
     m.add_function(wrap_pyfunction!(project_curve_pieces, m)?)?;

@@ -123,6 +123,11 @@ fn collapsed(su: Vec3, sv: Vec3) -> bool {
     su.cross(sv).norm() <= 1e-9 * (su.norm2() + sv.norm2())
 }
 
+/// So near a collapsed edge that the curvature there is mostly rounding (the rule of measure._curvatures).
+fn thin(su: Vec3, sv: Vec3) -> bool {
+    su.cross(sv).norm() < 1e-8 * (su.norm2() + sv.norm2())
+}
+
 impl NurbsSurface {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
@@ -356,14 +361,44 @@ impl NurbsSurface {
 
     /// The frame at (u, v); on a collapsed edge, where no curvature can be read, the one a ten-thousandth of the range
     /// further in (with the point itself).
+    ///
+    /// Curvature needs a wider test than the normal: within about 1e-8 of a collapsed edge (|S_u x S_v| below
+    /// 1e-8 (|S_u|^2 + |S_v|^2), the rule of measure._curvatures) the second fundamental form is mostly rounding (a sphere
+    /// R 50 gave Gaussian -6400 1/m^2 there). And a point a float rounding away from a collapsed edge (the display's (u, v)
+    /// are single precision: 0.1 is 0.10000000149) is read on that edge. Elsewhere the frame is the plain one, bit for bit.
     pub fn frame_in(&self, u: f64, v: f64) -> SurfaceFrame {
         let f = self.frame(u, v);
-        if !collapsed(f.su, f.sv) {
+        let (u, v, e) = match self.on_near_edge(u, v) {
+            Some((a, b)) => {
+                let g = self.frame(a, b);
+                if thin(g.su, g.sv) { (a, b, g) } else { (u, v, f) }
+            }
+            None => (u, v, f),
+        };
+        if !thin(e.su, e.sv) {
             return f;
         }
         let (a, b) = self.further_in(u, v, 1e-4);
         let g = self.frame(a, b);
-        if collapsed(g.su, g.sv) { f } else { SurfaceFrame { point: f.point, ..g } }
+        if thin(g.su, g.sv) { f } else { SurfaceFrame { point: f.point, ..g } }
+    }
+
+    /// (u, v) moved onto the domain's edge when it lies within a single-precision rounding of it (None when not near one).
+    fn on_near_edge(&self, u: f64, v: f64) -> Option<(f64, f64)> {
+        let snap = |t: f64, (t0, t1): (f64, f64)| {
+            let tol = 1e-6 * ((t1 - t0).abs() + t0.abs().max(t1.abs()));
+            if (t - t0).abs() <= tol && t != t0 {
+                Some(t0)
+            } else if (t - t1).abs() <= tol && t != t1 {
+                Some(t1)
+            } else {
+                None
+            }
+        };
+        match (snap(u, self.domain_u()), snap(v, self.domain_v())) {
+            (None, None) => None,
+            (a, b) => Some((a.unwrap_or(u), b.unwrap_or(v))),
+        }
     }
 
     fn further_in(&self, u: f64, v: f64, part: f64) -> (f64, f64) {

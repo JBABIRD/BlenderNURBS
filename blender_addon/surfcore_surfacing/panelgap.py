@@ -232,6 +232,8 @@ def panel_gap(sc, S, uv, gap, center_radius, form, length, down=1.0, stations=41
         L = float(sl[-1])
         t0 = (P[1] - P[0]) / np.linalg.norm(P[1] - P[0])
         t1 = (P[-1] - P[-2]) / np.linalg.norm(P[-1] - P[-2])
+        # a closed curve (a circle on the panel) has no ends to run on past: both sides go once round it
+        ring = bool(np.linalg.norm(P[-1] - P[0]) <= 1e-6 * L)
     pulls = {"X": np.array([1.0, 0.0, 0.0]), "Y": np.array([0.0, 1.0, 0.0]), "Z": np.array([0.0, 0.0, 1.0])}
 
     def centre(s):
@@ -252,8 +254,9 @@ def panel_gap(sc, S, uv, gap, center_radius, form, length, down=1.0, stations=41
         cu, cv, _d = sc.surface_closest(X, tuple(map(float, p)))
         q, n = (np.array(a[0]) for a in sc.surface_eval(X, [(cu, cv)]))
         h = 1e-4 * max(L, 1e-12)
-        a = np.array([np.interp(min(max(s - h, 0.0), L), sl, P[:, k]) for k in range(3)])
-        b = np.array([np.interp(min(max(s + h, 0.0), L), sl, P[:, k]) for k in range(3)])
+        at = (lambda x: x % L) if ring else (lambda x: min(max(x, 0.0), L))      # (a ring: the same tangent at both ends)
+        a = np.array([np.interp(at(s - h), sl, P[:, k]) for k in range(3)])
+        b = np.array([np.interp(at(s + h), sl, P[:, k]) for k in range(3)])
         t = b - a if np.linalg.norm(b - a) > 0 else (t0 if s < 0 else t1)
         t = t - n * float(t @ n)
         return q, t / np.linalg.norm(t), n
@@ -383,7 +386,7 @@ def panel_gap(sc, S, uv, gap, center_radius, form, length, down=1.0, stations=41
         return s_in
 
     out, cuts, worst, chain = [], {}, 0.0, {}
-    probe = np.linspace(0.0, L, 81) if run is not None and run.closed else np.linspace(-ext, L + ext, 81)
+    probe = np.linspace(0.0, L, 81) if (run.closed if run is not None else ring) else np.linspace(-ext, L + ext, 81)
     probe_st = [station(float(s)) for s in probe]
     for side in (1.0, -1.0):
         flags = [st[side][1] for st in probe_st]

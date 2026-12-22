@@ -3,9 +3,9 @@
 <text x='12' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='15' font-weight='600' fill='#1f2328'>Blend Curves</text>
 <text x='202' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='12' fill='#59636e'>24 tools</text>
 <g transform='translate(904,12)'><rect x='0.0' y='0' width='300.0' height='12' fill='#1a9850'><title>Built and checked: 24</title></rect></g>
-<g><title>Blend Curve Create: Built and checked, v0.431.0</title><rect x='12' y='34' width='232' height='40' rx='6' fill='#1a9850'/>
+<g><title>Blend Curve Create: Built and checked, v0.450.0</title><rect x='12' y='34' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='22' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Blend Curve Create</text>
-<text x='22' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.431.0 · Alias</text></g>
+<text x='22' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.450.0 · Alias</text></g>
 <g><title>Blend Curve Edit: Built and checked, v0.431.0</title><rect x='252' y='34' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='262' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Blend Curve Edit</text>
 <text x='262' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.431.0 · Alias</text></g>

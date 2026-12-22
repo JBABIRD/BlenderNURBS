@@ -980,16 +980,45 @@ pub fn surface_min_degree(s: &NurbsSurface, min: usize) -> Result<NurbsSurface, 
 /// the hit nearest to p.
 pub fn ray_surface(s: &NurbsSurface, p: Vec3, dir: Vec3, guess: Option<(f64, f64)>) -> Option<(f64, f64, Vec3)> {
     let d = dir.normalized(1e-300)?;
-    let closed = closed_directions(s);
+    ray_one(s, p, d, guess, closed_directions(s), cv_size(s))
+}
+
+/// [`ray_surface`] of many points along one direction (`guesses[i]` for point i, none past its end): the same results,
+/// the surface's closed directions and size found once and the points shared out among the cores.
+pub fn ray_surface_many(s: &NurbsSurface, pts: &[Vec3], dir: Vec3, guesses: Option<&[(f64, f64)]>) -> Vec<Option<(f64, f64, Vec3)>> {
+    ray_surface_each(s, pts, &[dir], guesses)
+}
+
+/// [`ray_surface_many`] with a direction for each point (`dirs[i]`, the last one past its end).
+pub fn ray_surface_each(s: &NurbsSurface, pts: &[Vec3], dirs: &[Vec3], guesses: Option<&[(f64, f64)]>) -> Vec<Option<(f64, f64, Vec3)>> {
+    let (closed, size) = (closed_directions(s), cv_size(s));
+    let idx: Vec<usize> = (0..pts.len()).collect();
+    // (starting a thread costs about as much as 10 rays: only for large batches)
+    crate::par::map_if(pts.len() >= 1024, &idx, 64, |&i| {
+        let d = dirs.get(i).or(dirs.last()).and_then(|d| d.normalized(1e-300))?;
+        ray_one(s, pts[i], d, guesses.and_then(|g| g.get(i).copied()), closed, size)
+    })
+}
+
+fn ray_one(s: &NurbsSurface, p: Vec3, d: Vec3, guess: Option<(f64, f64)>, closed: (bool, bool), size: f64) -> Option<(f64, f64, Vec3)> {
     match guess {
-        Some(g) => ray_from(s, p, d, g, closed),
-        None => ray_hits(s, p, d, closed).into_iter().min_by(|x, y| x.2.distance(p).total_cmp(&y.2.distance(p))),
+        Some(g) => ray_from_sized(s, p, d, g, closed, size),
+        None => ray_hits_sized(s, p, d, closed, size).into_iter().min_by(|x, y| x.2.distance(p).total_cmp(&y.2.distance(p))),
     }
+}
+
+/// The largest distance of a CV from the first one (the scale of [`ray_from`]'s miss test).
+fn cv_size(s: &NurbsSurface) -> f64 {
+    s.points.iter().fold(0.0f64, |m, x| m.max(x.distance(s.points[0])))
 }
 
 /// The hits of the line p + t*d with the surface, each found from a place of a 20 x 20 grid that lies closer to the line
 /// than its neighbours (both walls of a pipe).
 fn ray_hits(s: &NurbsSurface, p: Vec3, d: Vec3, closed: (bool, bool)) -> Vec<(f64, f64, Vec3)> {
+    ray_hits_sized(s, p, d, closed, cv_size(s))
+}
+
+fn ray_hits_sized(s: &NurbsSurface, p: Vec3, d: Vec3, closed: (bool, bool), size: f64) -> Vec<(f64, f64, Vec3)> {
     const N: usize = 20;
     let ((u0, u1), (v0, v1)) = (s.domain_u(), s.domain_v());
     let at = |i: usize, j: usize| (u0 + (u1 - u0) * i as f64 / N as f64, v0 + (v1 - v0) * j as f64 / N as f64);
@@ -1019,7 +1048,7 @@ fn ray_hits(s: &NurbsSurface, p: Vec3, d: Vec3, closed: (bool, bool)) -> Vec<(f6
     starts.sort_by(|x, y| x.0.total_cmp(&y.0));
     let mut out: Vec<(f64, f64, Vec3)> = Vec::new();
     for &(_, g) in starts.iter().take(12) {
-        if let Some(h) = ray_from(s, p, d, g, closed) {
+        if let Some(h) = ray_from_sized(s, p, d, g, closed, size) {
             if !out.iter().any(|x| x.2.distance(h.2) <= 1e-7 * (1.0 + h.2.distance(p))) {
                 out.push(h);
             }
@@ -1030,6 +1059,10 @@ fn ray_hits(s: &NurbsSurface, p: Vec3, d: Vec3, closed: (bool, bool)) -> Vec<(f6
 
 /// The hit of the line p + t*d (d a unit vector) found from the parameters `guess`; a closed direction runs on over its seam.
 fn ray_from(s: &NurbsSurface, p: Vec3, d: Vec3, guess: (f64, f64), closed: (bool, bool)) -> Option<(f64, f64, Vec3)> {
+    ray_from_sized(s, p, d, guess, closed, cv_size(s))
+}
+
+fn ray_from_sized(s: &NurbsSurface, p: Vec3, d: Vec3, guess: (f64, f64), closed: (bool, bool), size: f64) -> Option<(f64, f64, Vec3)> {
     let (u0, u1) = s.domain_u();
     let (v0, v1) = s.domain_v();
     let (mut u, mut v) = guess;
@@ -1063,7 +1096,6 @@ fn ray_from(s: &NurbsSurface, p: Vec3, d: Vec3, guess: (f64, f64), closed: (bool
     let q = s.point(u, v);
     let off = q - p;
     let miss = (off - d * off.dot(d)).norm();
-    let size = s.points.iter().fold(0.0f64, |m, x| m.max(x.distance(s.points[0])));
     if miss <= 1e-6 * size.max(1.0) {
         Some((u, v, q))
     } else {

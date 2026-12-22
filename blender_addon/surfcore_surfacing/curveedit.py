@@ -296,7 +296,7 @@ def _reduce_spans_fitted(crv, tol):
     """Reduce spans of a rational curve: remove interior knots (refitted) while the curve stays within tol
     (the knot whose removal moves the curve least goes first)."""
     deg = crv[0]
-    cur = (crv[0], [float(x) for x in crv[1]], crv[2], None)
+    cur = (crv[0], [float(x) for x in crv[1]], crv[2], crv[3])     # (its weights kept: nothing removed gives the curve back)
     while True:
         k = cur[1]
         inner = sorted(set(k[deg + 1:len(k) - deg - 1]))
@@ -599,8 +599,9 @@ class SURFCORE_OT_curve_rebuild(_Edit, bpy.types.Operator):
             else:
                 replace_curve(o, r)
                 made.append(o)
-        if made:
-            _select(context, made)
+        if not made:                     # every curve refused (warned above): no result, no undo step
+            return {'CANCELLED'}
+        _select(context, made)
         self.report({'INFO'}, "Rebuild: " + "; ".join(msgs))
         return {'FINISHED'}
 
@@ -617,6 +618,11 @@ class SURFCORE_OT_curve_reverse(_Edit, bpy.types.Operator):
         for o in cs:
             d, k, p, w = world(o)
             top = k[-1] + k[0]
+            if COS_KEY_ in o:                  # a curve on surface: its (u, v) polyline turns with it
+                import json
+                cos = json.loads(o[COS_KEY_])
+                cos["uv"] = cos.get("uv", [])[::-1]
+                o[COS_KEY_] = json.dumps(cos)
             replace_curve(o, (d, [top - x for x in reversed(k)], list(reversed(p)), None if w is None else list(reversed(w))))
         return {'FINISHED'}
 
@@ -2343,12 +2349,12 @@ class SURFCORE_OT_curve_join_keypoint(_Edit, bpy.types.Operator):
         tol = max(self.tolerance, 1e-9)
         others = cs[1:] or [ob for ob in context.visible_objects
                             if ob is not o and is_sc_curve(ob) and not ob.get("sc_display")]
-        partner = None
+        partner = joint = None
         for i in order:
             for ob in others:
                 oc = world(ob)
                 if min(np.linalg.norm(np.array(oc[2][0]) - ends[i]), np.linalg.norm(np.array(oc[2][-1]) - ends[i])) <= tol:
-                    partner = ob
+                    partner, joint = ob, ends[i]          # (the end where the other curve is, not always the clicked one)
                     break
             if partner is not None:
                 break
@@ -2356,7 +2362,7 @@ class SURFCORE_OT_curve_join_keypoint(_Edit, bpy.types.Operator):
             self.report({'WARNING'}, "Join Curves: no other curve ends at that point")
             return {'CANCELLED'}
         try:
-            crv = keypoint_join(c, world(partner), ends[order[0]])
+            crv = keypoint_join(c, world(partner), joint)
         except ValueError as e:
             self.report({'WARNING'}, str(e))
             return {'CANCELLED'}

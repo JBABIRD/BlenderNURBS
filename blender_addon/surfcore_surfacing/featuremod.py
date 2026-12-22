@@ -33,7 +33,9 @@ Built later (o2, from Alias 2027's help page and the Surface Tool Common Paramet
     and the copies do not, the CVs next to the joint are moved; G2 between surfaces is not built);
   * several tangent continuous source references (and target curves as one chain with Multiple Outputs off), joined;
   * Vector Options' Refresh Vector and Retain Vector; Control Options' Auto Update and Continuity Check.
-Not built: Create Vector (two points picked in the view), the Manip vector.
+Built later (g3, NOT compared with Alias): Keep Continuity G2 between patches and all joints of the copies solved together
+(corners where several patches meet stay consistent; spec key "joints"); the Manip vector and Create Vector in the view
+(featman.py).
 """
 import json
 
@@ -541,8 +543,41 @@ def _edge_measure(a, ea, b, eb, flip, n=9):
     return gap, float(np.degrees(np.arccos(np.clip(c, 0.0, 1.0))).max())
 
 
-def patch_joints(surfs, tol):
-    """Where source surfaces share an edge (end to end): [(i, edge_i, j, edge_j, reversed, level 0 / 1)]."""
+def _across(g, e):
+    """Across edge e of g (the parameter running inward): the degree and the first two knot steps from the edge
+    (as _keep)."""
+    p, kk = (g[0], g[2]) if e[0] == "U" else (g[1], g[3])
+    if e[1] == "1":
+        return p, kk[-1] - kk[-p - 2], kk[-1] - kk[-p - 3] if len(kk) > p + 3 else 0.0
+    return p, kk[p + 1] - kk[0], kk[p + 2] - kk[0] if len(kk) > p + 3 else 0.0
+
+
+def _cross_curvature(a, ea, b, eb, flip, n=9):
+    """Along the shared edge of a and b: the largest difference of the normal curvatures across it (in the direction of
+    a's cross derivative, measured on both sides with a's normal), and the largest of them."""
+    sc = _sc()
+    ua, ub = _edge_uv(a, ea, n), _edge_uv(b, eb, n)
+    if flip:
+        ub = ub[::-1]
+    worst = top = 0.0
+    for (u, v), (s, t) in zip(ua, ub):
+        D = sc.surface_derivs(a, float(u), float(v), 1)
+        X = np.array(D[1][0]) if ea[0] == "U" else np.array(D[0][1])
+        na, ka = _second_form(a, u, v, X)
+        nb, kb = _second_form(b, s, t, X)             # (X taken into b's tangent plane)
+        x2 = max(float(np.dot(X, X)), 1e-300)
+        ka, kb = ka / x2, kb / x2 * (1.0 if np.dot(na, nb) >= 0 else -1.0)
+        worst, top = max(worst, abs(ka - kb)), max(top, abs(ka), abs(kb))
+    return worst, top
+
+
+def _g2_ok(dk, kmax, tol):
+    return dk <= max(1e-6 / tol, CURVATURE_REL * kmax)      # 1e-4 / mm (as _source_level) or 1 %
+
+
+def patch_joints(surfs, tol, g2=False):
+    """Where source surfaces share an edge (end to end): [(i, edge_i, j, edge_j, reversed, level 0 / 1)]; g2 (g3): level
+    2 where also the normal curvature across the edge is the same on both sides."""
     out = []
     box = [(np.min(g[6], axis=0) - tol, np.max(g[6], axis=0) + tol) for g in surfs]
     for i in range(len(surfs)):
@@ -557,8 +592,21 @@ def patch_joints(surfs, tol):
                     for flip in (False, True):
                         gap, ang = _edge_measure(surfs[i], ea, surfs[j], eb, flip)
                         if gap <= tol:
-                            out.append((i, ea, j, eb, flip, 1 if ang <= TANGENT_DEG else 0))
+                            lv = 1 if ang <= TANGENT_DEG else 0
+                            if g2 and lv and _g2_ok(*_cross_curvature(surfs[i], ea, surfs[j], eb, flip), tol):
+                                lv = 2
+                            out.append((i, ea, j, eb, flip, lv))
     return out
+
+
+def patch_joint_ok(placed, joint, top, tol):
+    """Whether the placed surfaces meet at this joint as their sources did (at most top)."""
+    i, ea, j, eb, flip, lv = joint
+    lv = min(lv, top)
+    gap, ang = _edge_measure(placed[i], ea, placed[j], eb, flip)
+    if gap > tol or lv >= 1 and ang > TANGENT_DEG:
+        return False
+    return lv < 2 or _g2_ok(*_cross_curvature(placed[i], ea, placed[j], eb, flip), tol)
 
 
 def keep_patch_joints(placed, joints, top, tol):
@@ -595,6 +643,162 @@ def keep_patch_joints(placed, joints, top, tol):
         if flip:
             B = B[:, ::-1]
         placed[i], placed[j] = _put_rows(a, ea, A), _put_rows(b, eb, B)
+    return notes
+
+
+# g3: corners where several patches (or curve ends) meet, made consistent. All joints of the copies are solved together:
+# per joint and per CV column across it, G0 (the edge CVs the same), G1 (A1 - A0 = -r (B1 - B0), one ratio r for the
+# edge) and G2 (B'' = b1^2 A'' - b2 A' across, b1 and b2 one for the edge: exact G2) are linear in the CVs once r, b1, b2
+# are taken from the copies; the smallest CV moves (least squares) meeting all of them at once are made, and r, b1, b2
+# taken again, a few times. Joints whose edges run on through a corner (one seam line) share r, as they must. The plain
+# geometric meaning, NOT compared with Alias. Spec key "joints": 2 (with "between"); older histories keep o2's one pass.
+ROUNDS = 12
+
+
+def _cv_index(kind, g, e, off):
+    """The global CV indices at edge (surface) or end (curve) e, as _edge_rows lays them out: rows inward, columns along."""
+    if kind == "C":
+        I = off + np.arange(len(g[2]))[:, None]
+        return I[::-1] if e == "end" else I
+    I = off + np.arange(g[4] * g[5]).reshape(g[4], g[5])
+    if e[0] == "V":
+        I = I.T
+    return I[::-1] if e[1] == "1" else I
+
+
+def _across_any(kind, g, e):
+    if kind == "C":
+        p, kk = g[0], g[1]
+        if e == "end":
+            return p, kk[-1] - kk[-p - 2], kk[-1] - kk[-p - 3] if len(kk) > p + 3 else 0.0
+        return p, kk[p + 1] - kk[0], kk[p + 2] - kk[0] if len(kk) > p + 3 else 0.0
+    return _across(g, e)
+
+
+def _cvs(kind, gs):
+    return np.concatenate([np.asarray(g[2] if kind == "C" else g[6], dtype=np.float64).reshape(-1, 3) for g in gs])
+
+
+def solve_joints(kind, placed, sources, joints, top, tol):
+    """Placed curves ("C") or surfaces ("S") (a list, changed in place) made continuous at all their joints together where
+    any of them fails (see above); returns notes."""
+    notes = []
+    if kind == "C":
+        ok = lambda jt: _curve_level(placed[jt[0]], jt[1], placed[jt[2]], jt[3], tol) >= min(jt[-1], top)
+        joints = [(i, ea, j, eb, False, lv) for i, ea, j, eb, lv in joints]
+    else:
+        ok = lambda jt: patch_joint_ok(placed, jt, top, tol)
+    if all(ok(jt) for jt in joints):
+        return notes
+    w = (lambda g: g[3]) if kind == "C" else (lambda g: g[7])
+    if any(w(g) is not None and np.ptp(np.asarray(w(g), dtype=np.float64)) > 1e-12 for g in placed):
+        return ["Keep Continuity: rational " + ("curves" if kind == "C" else "surfaces") + " are left as placed"]
+    offs = np.cumsum([0] + [len(g[2]) if kind == "C" else g[4] * g[5] for g in placed])
+    use = []                                    # (A index rows, B index rows, level, (qa, a1, a2), (qb, b1, b2))
+    for i, ea, j, eb, flip, lv in joints:
+        a, b = placed[i], placed[j]
+        IA, IB = _cv_index(kind, a, ea, offs[i]), _cv_index(kind, b, eb, offs[j])
+        if flip:
+            IB = IB[:, ::-1]
+        if kind == "S":
+            _A, (ka, pa) = _edge_rows(a, ea)
+            _B, (kb, pb) = _edge_rows(b, eb)
+            if flip:
+                kb = [kb[0] + kb[-1] - x for x in reversed(kb)]
+            if IA.shape[1] != IB.shape[1] or pa != pb or np.abs(_norm_knots(ka) - _norm_knots(kb)).max() > 1e-9:
+                notes.append("Keep Continuity: patches with other CVs along their shared edge are left as placed")
+                continue
+        lv = min(lv, top)
+        ca, cb = _across_any(kind, a, ea), _across_any(kind, b, eb)
+        if lv >= 2 and (min(ca[0], cb[0]) < 2 or min(IA.shape[0], IB.shape[0]) < 3 or min(ca[2], cb[2]) <= 0):
+            notes.append("Keep Continuity G2 needs degree 2 or more and 3 CVs across: kept G1")
+            lv = 1
+        if lv >= 1 and min(IA.shape[0], IB.shape[0]) < 2:
+            lv = 0
+        use.append((IA, IB, lv, ca, cb))
+    # joints on one seam line (their end columns the same CVs in the sources, either way round) share the ratio r
+    S0 = _cvs(kind, sources)
+    key = lambda P: tuple(np.round(P / max(tol, 1e-300)).astype(np.int64).ravel())
+    ends = {}
+    group = list(range(len(use)))
+    sign = [1.0] * len(use)
+
+    def root(x):
+        while group[x] != x:
+            x = group[x]
+        return x
+    for n, (IA, IB, lv, _ca, _cb) in enumerate(use):
+        if lv < 1:
+            continue
+        for c in (0, -1):
+            fw, bw = key(S0[[IA[1, c], IA[0, c], IB[1, c]]]), key(S0[[IB[1, c], IB[0, c], IA[1, c]]])
+            for m, s_ in ((ends.get(fw), 1.0), (ends.get(bw), -1.0)):
+                if m is not None and root(m) != root(n):
+                    if s_ * sign[m] != sign[n]:         # n's group turned round to match m's
+                        rn = root(n)
+                        for x in range(len(use)):
+                            if root(x) == rn:
+                                sign[x] = -sign[x]
+                    group[root(n)] = root(m)
+            ends.setdefault(fw, n)
+    X = _cvs(kind, placed)
+    for _round in range(ROUNDS):
+        logs = {}
+        for n, (IA, IB, lv, _ca, _cb) in enumerate(use):
+            if lv >= 1:
+                la, lb = (float(np.linalg.norm(X[I[1]] - X[I[0]], axis=1).sum()) for I in (IA, IB))
+                logs.setdefault(root(n), []).append(sign[n] * np.log(max(la, 1e-300) / max(lb, 1e-300)))
+        rows, beta, b2s = [], {}, {}
+        d2 = lambda I, f, h1, h2: f * ((X[I[2]] - X[I[1]]) / h2 - (X[I[1]] - X[I[0]]) / h1)
+        for n, (IA, IB, lv, (qa, a1, a2), (qb, b1, b2)) in enumerate(use):
+            if lv >= 2:
+                # X' = q / h1 (X1 - X0), X'' = q (q - 1) / h1 ((X2 - X1) / h2 - (X1 - X0) / h1) inward; G2: B'' - b1^2 A''
+                # + b2 A' = 0; b2 shared along a seam line (seen the other way round: b1 -> 1 / b1, b2 -> b2 / b1^3)
+                r = float(np.exp(sign[n] * np.mean(logs[root(n)])))
+                fa, fb = qa * (qa - 1) / a1, qb * (qb - 1) / b1
+                b1_ = (qb / b1) / (r * qa / a1)
+                dA1 = qa / a1 * (X[IA[1]] - X[IA[0]])
+                D = d2(IB, fb, b1, b2) - b1_ ** 2 * d2(IA, fa, a1, a2)
+                b2_ = -float(np.einsum("ij,ij->", D, dA1) / max(np.einsum("ij,ij->", dA1, dA1), 1e-300))
+                beta[n] = (r, fa, fb, b1_)
+                b2s.setdefault(root(n), []).append(b2_ if sign[n] > 0 else b2_ / b1_ ** 3)
+        for n, (IA, IB, lv, (qa, a1, a2), (qb, b1, b2)) in enumerate(use):
+            for k in range(IA.shape[1]):
+                rows.append({IA[0, k]: 1.0, IB[0, k]: -1.0})
+            if lv < 1:
+                continue
+            r = float(np.exp(sign[n] * np.mean(logs[root(n)])))
+            for k in range(IA.shape[1]):            # A1 - A0 + r (B1 - B0) = 0
+                rows.append({IA[1, k]: 1.0, IA[0, k]: -1.0, IB[1, k]: r, IB[0, k]: -r})
+            if lv < 2:
+                continue
+            r, fa, fb, b1_ = beta[n]
+            b2_ = float(np.mean(b2s[root(n)]))
+            b2_ = b2_ if sign[n] > 0 else b2_ * b1_ ** 3
+            for k in range(IA.shape[1]):
+                row = {}
+                for I, f, h1, h2, s_ in ((IB, fb, b1, b2, 1.0), (IA, fa, a1, a2, -b1_ ** 2)):
+                    for idx, c in ((I[2, k], f / h2), (I[1, k], -f / h2 - f / h1), (I[0, k], f / h1)):
+                        row[idx] = row.get(idx, 0.0) + s_ * c
+                for idx, c in ((IA[1, k], b2_ * qa / a1), (IA[0, k], -b2_ * qa / a1)):
+                    row[idx] = row.get(idx, 0.0) + c
+                rows.append(row)
+        cols = sorted({x for r_ in rows for x in r_})
+        at = {x: n for n, x in enumerate(cols)}
+        C = np.zeros((len(rows), len(cols)))
+        for m, r_ in enumerate(rows):
+            for x, c in r_.items():
+                C[m, at[x]] += c
+        Z = np.linalg.lstsq(C, C @ X[cols], rcond=None)[0]     # the smallest moves that meet every condition
+        X[cols] -= Z
+        if np.abs(Z).max() <= 1e-6 * tol:
+            break
+    for n, g in enumerate(placed):
+        P = [tuple(x) for x in X[offs[n]:offs[n + 1]]]
+        placed[n] = (g[0], g[1], P, g[3]) if kind == "C" else (*g[:6], P, g[7])
+    left = [jt for jt in joints if not ok(jt)]
+    if left:
+        notes.append(f"Keep Continuity: {len(left)} joint(s) where several copies meet could not all be made continuous")
     return notes
 
 
@@ -713,7 +917,7 @@ def feature_modify(src_S, tgt_S, sources, opts):
     if getattr(src, "is_curve", False):         # along a curve: only U (the help: Slide / Scale U with curves)
         opts = dict(opts, rotation=0, keep_ratio=False, scale_v=1.0, slide_v=0.0, flip_side=False, keep_continuity=False)
     vec = VECTORS.get(opts.get("vector", "NORMAL"))
-    if opts.get("vector") in ("VIEW", "PICKED"):
+    if opts.get("vector") in ("VIEW", "PICKED", "MANIP"):
         vec = np.asarray(opts.get("dir") or (0.0, 0.0, -1.0), dtype=np.float64)
         vec = vec / max(np.linalg.norm(vec), 1e-300)
     md = int(opts.get("min_degree", 3))
@@ -771,11 +975,14 @@ def feature_modify(src_S, tgt_S, sources, opts):
             idx = [i for i, w in enumerate(work) if w[0] == kind]
             if len(idx) < 2:
                 continue
-            joints = joints_fn([work[i][1] for i in idx], tol)
+            v2 = int(opts.get("joints", 1)) >= 2         # g3: G2 between patches, corners made consistent
+            joints = joints_fn([work[i][1] for i in idx], tol, g2=True) if v2 and kind == "S" else \
+                joints_fn([work[i][1] for i in idx], tol)
             if not joints:
                 continue
             placed = [out[i][1] for i in idx]
-            extra = "; ".join(sorted(set(keep_fn(placed, joints, top, tol))))
+            extra = "; ".join(sorted(set(solve_joints(kind, placed, [work[i][1] for i in idx], joints, top, tol) if v2 else
+                                         keep_fn(placed, joints, top, tol))))
             for i, g in zip(idx, placed):
                 k_, _g, note, loops = out[i]
                 out[i] = (k_, g, "; ".join(x for x in (note, extra) if x), loops)
@@ -855,6 +1062,11 @@ def update_curve(ob, spec):
 
 # ---------------------------------------------------------------------------- the operator
 
+def _plain(v):
+    """An option's value for JSON (vectors as lists)."""
+    return [float(x) for x in v] if hasattr(v, "__len__") and not isinstance(v, str) else v
+
+
 class SURFCORE_OT_feature_modifier(bpy.types.Operator):
     """Feature Modifier: takes a source object, either curves or surfaces, and makes one or more deformed copies based on
     the difference in shape and CV distribution between a source surface and a target surface(s)"""
@@ -905,7 +1117,8 @@ class SURFCORE_OT_feature_modifier(bpy.types.Operator):
                             description="Places the geometry on the opposite normal direction")
     vector: EnumProperty(name="Vector Options", default="NORMAL", items=[
         ("X", "X", ""), ("Y", "Y", ""), ("Z", "Z", ""), ("VIEW", "View", "The view direction"),
-        ("PICKED", "Picked", "A construction vector"), ("NORMAL", "Normal", "The surfaces' normals (Alias default)")])
+        ("PICKED", "Picked", "A construction vector"), ("NORMAL", "Normal", "The surfaces' normals (Alias default)"),
+        ("MANIP", "Manip", "Selected automatically when you manually modify a manipulator in the view")])
     picked_vector: StringProperty(name="Picked Vector", default="",
                                   description="The construction vector (Construction > Vector) giving the direction")
     sc_view: FloatVectorProperty(size=3, default=(0.0, 0.0, 0.0), options={'HIDDEN', 'SKIP_SAVE'})
@@ -915,6 +1128,10 @@ class SURFCORE_OT_feature_modifier(bpy.types.Operator):
                                 description="Converts the selected X, Y, Z or View direction to an independent vector in "
                                             "the scene; the tool then uses it as Picked")
     sc_retained: StringProperty(options={'HIDDEN', 'SKIP_SAVE'})
+    sc_manip: FloatVectorProperty(size=3, default=(0.0, 0.0, 1.0), options={'HIDDEN', 'SKIP_SAVE'})
+    create_vector: BoolProperty(name="Create Vector", default=False, options={'SKIP_SAVE'},
+                                description="Create a vector by selecting two points, or select an existing vector, "
+                                            "followed by Accept (Enter)")
     reset_all: BoolProperty(name="Reset All", default=False, options={'SKIP_SAVE'},
                             description="Sets every option back to its default")
     auto_update: BoolProperty(name="Auto Update", default=True,
@@ -992,6 +1209,7 @@ class SURFCORE_OT_feature_modifier(bpy.types.Operator):
             row.prop(self, "refresh_vector", toggle=True)
         if self.vector in ("X", "Y", "Z", "VIEW"):
             row.prop(self, "retain_vector", toggle=True)
+        row.prop(self, "create_vector", toggle=True)
         L.label(text="Control Options")
         row = L.row()
         row.prop(self, "auto_update")
@@ -1012,16 +1230,19 @@ class SURFCORE_OT_feature_modifier(bpy.types.Operator):
                 o[k] = getattr(self, k)
         if self.keep_continuity:                    # also between the copies (o2): only new runs, older histories unchanged
             o["between"] = True
+            o["joints"] = 2                         # g3: G2 between patches, corners consistent
         if self.vector == "VIEW":
             o["dir"] = list(self.sc_view) if any(self.sc_view) else [0.0, 0.0, -1.0]
         elif self.vector == "PICKED":
             from .curveedit import picked_vector_axis
             o["dir"], o["picked_vector"] = list(picked_vector_axis(self.picked_vector)), self.picked_vector
+        elif self.vector == "MANIP":                # g3: set with the manipulator in the view
+            o["dir"] = list(self.sc_manip) if any(self.sc_manip) else [0.0, 0.0, 1.0]
         return o
 
     def _reset(self):
         """Reset All: every option at its default."""
-        keep = {"feature", "source_reference", "targets", "sc_view", "picked_vector", "sc_retained", "sc_applied"}
+        keep = {"feature", "source_reference", "targets", "sc_view", "picked_vector", "sc_retained", "sc_applied", "sc_manip"}
         for name, d in SURFCORE_OT_feature_modifier.__annotations__.items():
             kw = getattr(d, "keywords", {})
             if name not in keep and "default" in kw:
@@ -1029,11 +1250,11 @@ class SURFCORE_OT_feature_modifier(bpy.types.Operator):
 
     OPTIONS = ("keep_ratio", "multiple_outputs", "keep_continuity", "continuity", "shrink_to_trim", "cv_mode", "min_degree",
                "lock_scale", "scale_u", "scale_v", "lock_slide", "slide_u", "slide_v", "mirror", "rotation", "flip_side",
-               "vector", "picked_vector", "history", "continuity_check")
+               "vector", "picked_vector", "sc_manip", "history", "continuity_check")
 
     def execute(self, context):
         """Auto Update off: changed options wait for Update (as Ball Corner)."""
-        now = {k: getattr(self, k) for k in self.OPTIONS}
+        now = {k: _plain(getattr(self, k)) for k in self.OPTIONS}
         hold = None
         if not self.auto_update and not self.update and self.sc_applied and not self.reset_all:
             try:
@@ -1051,7 +1272,7 @@ class SURFCORE_OT_feature_modifier(bpy.types.Operator):
                 for k, v in now.items():
                     setattr(self, k, v)
         if not hold:
-            self.sc_applied = json.dumps({k: getattr(self, k) for k in self.OPTIONS})
+            self.sc_applied = json.dumps({k: _plain(getattr(self, k)) for k in self.OPTIONS})
         self.update = False
         if hold and now != hold:
             self.report({'INFO'}, "Feature Modifier: options changed; press Update to apply them (Auto Update off)")
@@ -1166,6 +1387,11 @@ class SURFCORE_OT_feature_modifier(bpy.types.Operator):
             notes.append("Continuity Check: " + (summary or "the new surfaces meet nothing"))
         if made:
             _select(context, made)
+        if made and self.history and (self.options.is_invoke or self.options.is_repeat) \
+                and (self.create_vector or self.vector != "NORMAL"):
+            from .featman import start_later            # the vector's manipulator (Manip) / Create Vector in the view
+            start_later(made[0].name, self.create_vector)
+        self.create_vector = False
         self.report({'INFO'}, f"Feature Modifier: {len(made)} object(s) on {len(tgts)} target(s)"
                     + ("; " + "; ".join(sorted(set(notes))) if notes else ""))
         return {'FINISHED'} if made else {'CANCELLED'}

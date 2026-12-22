@@ -11,7 +11,7 @@
 use crate::build::{edge_tangent, extend_by, outside, unit_normal};
 use crate::diagnose::inside_loops;
 use crate::iges_read::project_uv;
-use crate::ops::{closed_directions, fit_surface_params, project_wrap, seam_ends};
+use crate::ops::{closed_directions, project_wrap, seam_ends};
 use crate::surface::NurbsSurface;
 use crate::vec3::Vec3;
 use crate::Error;
@@ -611,25 +611,31 @@ pub(crate) fn cut(f: &NurbsSurface, a: Face, b: Face, flows: &Flows, tol: f64, m
         grid.extend((0..cols).map(|j| track.point(s, y0 + (y1 - y0) * j as f64 / (cols - 1) as f64)));
     }
     let su = f.knots_u.len() - 2 * f.degree_u - 1;
-    let mut best = None;
-    for sv in min_spans.max(1)..=24 {
-        let g = fit_surface_params(&grid, ROWS, cols, f.degree_u, f.degree_v, su.max(1), sv)?;
-        let mut dev: f64 = 0.0;
-        for (i, s) in rows().enumerate().step_by(2) {
-            for j in (0..cols).step_by(3) {
-                dev = dev.max(g.point(s, j as f64 / (cols - 1) as f64).distance(grid[i * cols + j]));
-            }
-        }
-        best = Some(g);
-        if dev <= tol {
-            break;
-        }
-    }
+    // the inputs' normals along the fillet's two contact rows, for the angle test of the fit
+    let project = |srf: &NurbsSurface, row: usize| -> Vec<(f64, f64)> {
+        let closed = closed_directions(srf);
+        let mut guess = None;
+        (0..cols)
+            .map(|j| {
+                let uv = project_wrap(srf, grid[row * cols + j], guess, closed);
+                guess = Some(uv);
+                uv
+            })
+            .collect()
+    };
+    let (pa, pb) = (project(a.s, 0), project(b.s, ROWS - 1));
+    let own = |side: usize, j: usize| {
+        let r = side * (ROWS - 1);
+        let (_, ds, dy) = track.frame(side as f64, lines[0][r] + (lines[1][r] - lines[0][r]) * j as f64 / (cols - 1) as f64);
+        Some(ds.cross(dy))
+    };
+    let normals = crate::build::contact_normals(&grid, ROWS, cols, [(a.s, &pa), (b.s, &pb)], tol, &own);
+    let best = crate::build::fit_along(&grid, ROWS, cols, f.degree_u, f.degree_v, su.max(1), min_spans, tol, &normals)?;
     let contact = |side: usize| {
         let r = side * (ROWS - 1);
         track.contacts(side, lines[0][r], lines[1][r], cols).pop().map(|x| x.1).ok_or_else(|| Error::Invalid("the fillet does not touch both surfaces".into()))
     };
-    Ok((best.unwrap(), contact(0)?, contact(1)?))
+    Ok((best, contact(0)?, contact(1)?))
 }
 
 /// [`cut`] for a fillet made elsewhere (Build Theoretical) on the inputs made longer.

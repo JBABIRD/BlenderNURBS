@@ -1099,10 +1099,10 @@ def has_tool(ob):
 
 def manipulators(ob):
     """Start the manipulators in the view of a tool that has them, on `ob`. True: it has."""
-    from . import draftman, filletradius, meshman, profileman, tubeman, varoffman
+    from . import draftman, featman, filletradius, meshman, profileman, tubeman, varoffman
     for mod, test in ((varoffman, lambda o: (history_spec(o) or {}).get("tool") == "VAROFFSET"), (draftman, draftman.is_draft),
                       (filletradius, filletradius.is_variable_fillet), (tubeman, tubeman.is_tubular), (profileman, profileman.is_profile),
-                      (meshman, meshman.has_manips)):
+                      (meshman, meshman.has_manips), (featman, featman.is_feature)):
         if test(ob):
             mod.start_later(ob.name)
             return True

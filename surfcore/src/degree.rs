@@ -90,20 +90,29 @@ pub fn degree_map(knots: &[f64], p: usize, count: usize, new_p: usize) -> Result
     if new_p == 0 {
         return Err(Error::Invalid("degree must be at least 1".into()));
     }
-    let dk = distinct(knots);
     let (a, b) = (knots[p], knots[count]);
-    let raise = new_p >= p;
-    let mut new_knots = Vec::new();
-    for &(v, m) in &dk {
-        if v <= a {
-            new_knots.extend(std::iter::repeat(a).take(new_p + 1));
-        } else if v >= b {
-            new_knots.extend(std::iter::repeat(b).take(new_p + 1));
-        } else {
-            let mm = if raise { m + (new_p - p) } else { m.saturating_sub(p - new_p).max(1) }.min(new_p);
-            new_knots.extend(std::iter::repeat(v).take(mm));
+    // The new space is clamped on the domain [a, b]: knots outside it (an unclamped end) and knots a rounding away from
+    // an end or from each other (a split leaves 0.4999999999999999 next to 0.5) do not make knots of their own. Before,
+    // every distinct value at or beyond an end added a whole clamp, so such a knot vector had too many knots for its
+    // points and the collocation was singular.
+    let tol = 1e-12 * (b - a).abs().max(a.abs()).max(b.abs()).max(1e-300);
+    let mut dk: Vec<(f64, usize)> = Vec::new();
+    for (v, m) in distinct(knots) {
+        if v <= a + tol || v >= b - tol {
+            continue;
+        }
+        match dk.last_mut() {
+            Some((w, mm)) if v - *w <= tol => *mm += m,
+            _ => dk.push((v, m)),
         }
     }
+    let raise = new_p >= p;
+    let mut new_knots: Vec<f64> = std::iter::repeat(a).take(new_p + 1).collect();
+    for &(v, m) in &dk {
+        let mm = if raise { m + (new_p - p) } else { m.saturating_sub(p - new_p).max(1) }.min(new_p);
+        new_knots.extend(std::iter::repeat(v).take(mm));
+    }
+    new_knots.extend(std::iter::repeat(b).take(new_p + 1));
     let n_new = new_knots.len() - new_p - 1;
     if n_new < new_p + 1 {
         return Err(Error::Invalid("too few control points for that degree".into()));
@@ -119,7 +128,7 @@ pub fn degree_map(knots: &[f64], p: usize, count: usize, new_p: usize) -> Result
         return Ok(DegreeMap { degree: new_p, knots: new_knots, matrix, exact: true });
     }
     // lowering: least squares on dense samples, end control points kept
-    let spans = dk.len().saturating_sub(1).max(1);
+    let spans = dk.len() + 1;
     let s = 24 * spans + 2;
     let samples: Vec<f64> = (0..s).map(|k| a + (b - a) * k as f64 / (s - 1) as f64).collect();
     let mut ata = vec![vec![0.0; n_new]; n_new];

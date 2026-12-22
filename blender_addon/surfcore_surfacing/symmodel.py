@@ -38,13 +38,46 @@ def grid(shape):
     return np.arange(shape[0] * shape[1]).reshape(shape)
 
 
-def halves(shape, direction):
-    """(first half's CVs, their partners, the middle row) of the symmetry along U (or a curve) or V."""
+def halves(shape, direction, wrap=0):
+    """(first half's CVs, their partners, the middle row) of the symmetry along U (or a curve) or V. `wrap`: rows that come
+    again at the end in a closed direction (1: closed with clamped knots, the degree: periodic); the partners then go round
+    the ring (row i with row wrap - 1 - i), so that it stays closed, and the rows that are their own partners lie on the plane
+    (not compared with Alias)."""
     G = grid(shape)
     if direction == "V":
         G = G.T
-    h = len(G) // 2
-    return G[:h].ravel(), G[::-1][:h].ravel(), G[h] if len(G) % 2 else G[:0].ravel()
+    if wrap <= 0 or len(G) - wrap < 2:
+        h = len(G) // 2
+        return G[:h].ravel(), G[::-1][:h].ravel(), G[h] if len(G) % 2 else G[:0].ravel()
+    n = len(G)
+    m = n - wrap
+    a, b, mid = [], [], []
+    for i in range(m):
+        s = (2 * i - (wrap - 1)) % (2 * m)
+        if s in (0, m):
+            mid += [G[i]] + ([G[i + m]] if i + m < n else [])
+        elif s < m:
+            j = (wrap - 1 - i) % m
+            for c in [i] + ([i + m] if i + m < n else []):          # (every copy of a doubled row)
+                for e in [j] + ([j + m] if j + m < n else []):
+                    a.append(G[c])
+                    b.append(G[e])
+    cat = lambda rows: np.concatenate(rows) if rows else G[:0].ravel()
+    return cat(a), cat(b), cat(mid)
+
+
+def closed_wrap(deg, knots, P, shape, direction):
+    """Rows that come again at the end of a closed direction (see halves): the degree for a periodic one, 1 when the first
+    and last rows are the same with clamped knots, else 0."""
+    from .wrapcv import _wraps
+    count = shape[0] if direction == "U" else shape[1]
+    if _wraps(deg, knots, count):
+        return deg
+    G = np.asarray(P, dtype=np.float64).reshape(*shape, 3)
+    if direction == "V":
+        G = G.transpose(1, 0, 2)
+    size = float(np.ptp(G.reshape(-1, 3), axis=0).max()) or 1.0
+    return 1 if count > 2 and float(np.abs(G[0] - G[-1]).max()) <= 1e-9 * size else 0
 
 
 def auto_direction(P, shape, n):
@@ -58,9 +91,9 @@ def auto_direction(P, shape, n):
     return "U" if a < b else "V"
 
 
-def symmetrize(P, shape, direction, side, o, n):
+def symmetrize(P, shape, direction, side, o, n, wrap=0):
     """Symmetric CVs: the half `side` (0 the first) is kept, the other one mirrored, the middle row on the plane."""
-    a, b, mid = halves(shape, direction)
+    a, b, mid = halves(shape, direction, wrap)
     if side:
         a, b = b, a
     Q = np.array(P, dtype=np.float64)
@@ -195,13 +228,13 @@ def _enforce(ob, key):
         W = np.array(to_world(ob, L), dtype=np.float64)
         size = float(np.ptp(W, axis=0).max()) or 1.0
         if key == KEY:
-            good = symmetrize(W, shape, d["dir"], d["side"], o, n)
+            good = symmetrize(W, shape, d["dir"], d["side"], o, n, _wrap_now(ob, W, shape, d["dir"]))
         else:
             good = align_rows(W, *edge_rows(shape, d["edge"]), o, n, False)
         if np.abs(good - W).max() > 1e-6 * size:
             remove(ob, key)
             return False
-        _remember(ob, key, dict(d, shape=list(shape)))
+        _remember(ob, key, dict(d, shape=list(shape), wrap=_wrap_now(ob, W, shape, d["dir"])) if key == KEY else dict(d, shape=list(shape)))
         return False
     size = float(np.ptp(L, axis=0).max()) or 1.0
     moved = np.abs(L - last).max(axis=1) > 1e-12 * size
@@ -210,7 +243,7 @@ def _enforce(ob, key):
     W = np.array(to_world(ob, L), dtype=np.float64)
     Q = W.copy()
     if key == KEY:
-        a, b, mid = halves(shape, d["dir"])
+        a, b, mid = halves(shape, d["dir"], d.get("wrap", 0))
         if d["side"]:
             a, b = b, a
         back = moved[b] & ~moved[a]                         # the other side was moved: it drives (Alias)
@@ -305,24 +338,40 @@ def make_symmetric(ob, o, n, side=0, direction="AUTO", show=True):
         d = auto_direction(P, shape, n)
     else:
         d = direction
-    Q = symmetrize(P, shape, d, side, o, n)
+    wrap = 0
+    if srf:
+        wrap = closed_wrap(S[0], S[2], P, shape, "U") if d == "U" else closed_wrap(S[1], S[3], P, shape, "V")
+    elif len(P) > 2:
+        wrap = closed_wrap(S[0], S[1], P, shape, "U")
+    Q = symmetrize(P, shape, d, side, o, n, wrap)
     w = None
     if srf:
-        knots = (symmetric_knots(S[2], side) if d == "U" else list(S[2]),
-                 symmetric_knots(S[3], side) if d == "V" else list(S[3]))
+        per = wrap > 1                                  # (periodic: the knots stay)
+        knots = (symmetric_knots(S[2], side) if d == "U" and not per else list(S[2]),
+                 symmetric_knots(S[3], side) if d == "V" and not per else list(S[3]))
         if S[7] is not None:
-            a, b, _mid = halves(shape, d)
+            a, b, _mid = halves(shape, d, wrap)
             w = np.array(S[7], dtype=np.float64)
             w[a if side else b] = w[b if side else a]
             w = list(map(float, w))
         _move_trim(ob, (S[2], S[3]), knots)
     else:
-        knots = symmetric_knots(S[1], side)
+        knots = list(S[1]) if wrap > 1 else symmetric_knots(S[1], side)
     _store(ob, Q, knots, w)
     lo, ln = _plane_to_local(ob, o, n)
-    _remember(ob, KEY, {"dir": d, "side": side, "shape": list(shape), "origin": lo, "normal": ln, "show": bool(show)})
+    _remember(ob, KEY, {"dir": d, "side": side, "shape": list(shape), "origin": lo, "normal": ln, "show": bool(show), "wrap": wrap})
     off = float(np.linalg.norm(Q - P, axis=1).max())
     return off, off < 1e-9 * (float(np.ptp(P, axis=0).max()) or 1.0), d
+
+
+def _wrap_now(ob, W, shape, direction):
+    from . import is_surface, surf_def
+    from .curves import curve_def
+    if is_surface(ob):
+        sd = surf_def(ob)
+        return closed_wrap(sd["du"], sd["ku"], W, shape, "U") if direction == "U" else closed_wrap(sd["dv"], sd["kv"], W, shape, "V")
+    cd = curve_def(ob)
+    return closed_wrap(cd["degree"], cd["knots"], W, shape, "U") if len(W) > 2 else 0
 
 
 def _move_trim(ob, old, new):
@@ -525,7 +574,7 @@ def _draw_view():
             pos = [tuple(map(float, q[i % 4])) for k in range(4) for i in (k, k + 1)]
             batch_for_shader(sh, 'LINES', {"pos": pos}).draw(sh)
         if ob.mode == 'EDIT' and len(P) == d["shape"][0] * d["shape"][1]:
-            a, b, _mid = halves(d["shape"], d["dir"])
+            a, b, _mid = halves(d["shape"], d["dir"], d.get("wrap", 0))
             bm = bmesh.from_edit_mesh(ob.data)
             bm.verts.ensure_lookup_table()
             sel = np.array([v.select for v in bm.verts])

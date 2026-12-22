@@ -36,9 +36,9 @@
 <g><title>Surfcore Exchange: Built and checked, v0.442.0</title><rect x='12' y='130' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='22' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Surfcore Exchange</text>
 <text x='22' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.442.0</text></g>
-<g><title>STEP export: Built and checked, v0.442.0</title><rect x='252' y='130' width='232' height='40' rx='6' fill='#1a9850'/>
+<g><title>STEP export: Built and checked, v0.450.0</title><rect x='252' y='130' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='262' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>STEP export</text>
-<text x='262' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.442.0 · Alias</text></g>
+<text x='262' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.450.0 · Alias</text></g>
 <g><title>STEP import: Built and checked, v0.431.0</title><rect x='492' y='130' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='502' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>STEP import</text>
 <text x='502' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.431.0</text></g>
@@ -51,9 +51,9 @@
 <g><title>Speed on large models: Prototype, smoke-tested, v0.441.0</title><rect x='12' y='178' width='232' height='40' rx='6' fill='#91cf60'/>
 <text x='22' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Speed on large models</text>
 <text x='22' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.441.0</text></g>
-<g><title>Degree under the mouse: Built and checked</title><rect x='252' y='178' width='232' height='40' rx='6' fill='#1a9850'/>
+<g><title>Degree under the mouse: Built and checked, v0.450.0</title><rect x='252' y='178' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='262' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Degree under the mouse</text>
-<text x='262' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked</text></g>
+<text x='262' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.450.0</text></g>
 <g><title>Security: Built and checked, v0.89.0</title><rect x='492' y='178' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='502' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Security</text>
 <text x='502' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.89.0</text></g>

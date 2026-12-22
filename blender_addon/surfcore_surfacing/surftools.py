@@ -1022,9 +1022,15 @@ def surface_offset_fit(S, dist, tol, per_span=6, max_spans=64, edge_accuracy=Fal
         acc = np.concatenate([[0.0], np.cumsum(np.diff(ts) * r)])
         return a + (b - a) * acc / (acc[-1] or 1.0)
 
+    def steps(d, p):
+        # Alias' 6 per span; from degree 6 on that is not more samples than CVs (the fit then passes through them all
+        # and the deviation there is always 0: a degree 7 offset stayed 1 span, 0.19 mm off at tolerance 0.1): 2 x degree
+        # as the curve offset (offsetrule.sample_count; not compared with Alias)
+        return 1 if d == 1 else per_span if p < per_span else 2 * p
+
     def fit(fu, fv, pu=du, pv=dv, nsu=None, nsv=None):
-        us, su, bu = params(fu, pu, nsu or (per_span if du > 1 else 1))
-        vs, sv, bv = params(fv, pv, nsv or (per_span if dv > 1 else 1))
+        us, su, bu = params(fu, pu, nsu or steps(du, pu))
+        vs, sv, bv = params(fv, pv, nsv or steps(dv, pv))
         Pu, Ou = both(us, [0.5 * (v0 + v1)])
         Pv, Ov = both([0.5 * (u0 + u1)], vs)
         mu = chord_map(us, Pu[:, 0], Ou[:, 0], u0, u1)
@@ -2029,6 +2035,8 @@ def _join_chain(sc, cs):
 def _path_chain(sc, cs):
     """Profile's path: (curve, joint parameters). Each curve keeps its own parameter length in the chain (Alias 2027.1: two one-span
     curves run 0 .. 2, also for Modify range); rational curves are joined by _join_chain."""
+    from .blender_nurbs import clamp_curve      # a periodic path (a closed circle): the fits need clamped knots
+    cs = [c if c[1][0] == c[1][c[0]] and c[1][-1] == c[1][-c[0] - 1] else clamp_curve(c) for c in cs]
     if len(cs) == 1 or any(c[3] is not None for c in cs):
         return _join_chain(sc, cs)
     deg = max(c[0] for c in cs)
@@ -4405,11 +4413,14 @@ class SURFCORE_OT_extrude(_CurveTool, bpy.types.Operator):
 
     def _caps(self, context, curves, vectors):
         """Planar caps (with history) at both ends of each closed planar profile's extrusion."""
+        from . import sc
         made, skipped = [], 0
         for c, v in zip(curves, vectors):
             crv = curve_world(c)
             P = np.array(crv[2], dtype=np.float64)
-            if np.linalg.norm(P[0] - P[-1]) > 1e-6 * max(float(np.ptp(P, axis=0).max()), 1e-12):
+            kn, d = crv[1], crv[0]               # the ends on the curve (a periodic curve's first and last CVs differ)
+            ends = [np.array(sc.curve_eval(crv, float(t), 0)[0]) for t in (kn[d], kn[len(kn) - d - 1])]
+            if np.linalg.norm(ends[0] - ends[1]) > 1e-6 * max(float(np.ptp(P, axis=0).max()), 1e-12):
                 skipped += 1
                 continue
             for spec in ({"tool": "PLANAR", "curves": [c.name]},

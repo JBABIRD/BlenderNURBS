@@ -653,24 +653,50 @@ fn faces<'a>(a: &'a NurbsSurface, b: &'a NurbsSurface, loops: [&'a Loops; 2]) ->
     (Face { s: a, loops: loops[0] }, Face { s: b, loops: loops[1] })
 }
 
-/// [`fillet_spans`] with a [`Section`].
+thread_local! {
+    /// Whether the ball's own fit along ([`fillet_core_ex`]) takes more spans for the angle tolerance (see [`fillet_shaped`]).
+    static SEEK_CORE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Set by [`fewest_spans`] and [`contact_normals`] when a fit misses the angle tolerance at the contacts.
+    static MISSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// [`fillet_spans`] with a [`Section`]. Where the result's normals at the contacts miss Alias' angle tolerance
+/// ([`FILLET_ANGLE_TOL_DEG`]; seen at the start / end of a ring where a pipe leaves a pipe), it is built once more with the ball's
+/// own fit taking more spans for it too; fillets that meet both tolerances come out as before.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn fillet_shaped(a: &NurbsSurface, b: &NurbsSurface, radius: f64, side_a: f64, side_b: f64, tol: f64, min_spans: usize, shape: &Section, ends: Option<Ends>) -> Result<(NurbsSurface, Vec<(f64, f64)>, Vec<(f64, f64)>), Error> {
+    let first = fillet_shaped_once(a, b, radius, side_a, side_b, tol, min_spans, shape, ends);
+    if first.is_ok() && MISSED.get() && !SEEK_CORE.get() {
+        SEEK_CORE.set(true);
+        let again = fillet_shaped_once(a, b, radius, side_a, side_b, tol, min_spans, shape, ends);
+        SEEK_CORE.set(false);
+        if again.is_ok() {
+            return again;
+        }
+    }
+    first
+}
+
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
+fn fillet_shaped_once(a: &NurbsSurface, b: &NurbsSurface, radius: f64, side_a: f64, side_b: f64, tol: f64, min_spans: usize, shape: &Section, ends: Option<Ends>) -> Result<(NurbsSurface, Vec<(f64, f64)>, Vec<(f64, f64)>), Error> {
     if let Some((loops, flows)) = ends {
         let (fa, fb) = faces(a, b, loops);
         let on = |p: Vec3, q: Vec3| fa.holds(p) && fb.holds(q);
         let ball = |ae: &NurbsSurface, be: &NurbsSurface| fillet_core_ex(ae, be, radius, side_a, side_b, tol, 1, shape, 5, Some(&on)).ok().map(|r| r.0);
         if let Some(f) = reach(fa, fb, 2.0 * radius, flows, [true, true], &ball) {
+            MISSED.set(false);
             return cut(&f, fa, fb, flows, tol, min_spans);
         }
     }
     if let (Ok(ae), Ok(be)) = (extend_open(a, 2.0 * radius), extend_open(b, 2.0 * radius)) {
         if let Ok((f, _, _)) = fillet_core_ex(&ae, &be, radius, side_a, side_b, tol, 1, shape, 5, Some(&|p, q| !outside(a, p) && !outside(b, q))) {
+            MISSED.set(false);
             if let Some(r) = fillet_to_edges(&f, a, b, tol, min_spans) {
                 return Ok(r);
             }
         }
     }
+    MISSED.set(false);
     fillet_core(a, b, radius, side_a, side_b, tol, min_spans, shape)
 }
 
@@ -917,22 +943,6 @@ fn fillet_to_edges(f: &NurbsSurface, a: &NurbsSurface, b: &NurbsSurface, tol: f6
     }
     let (du, dv) = (f.degree_u, f.degree_v);
     let su = f.knots_u.len() - 2 * du - 1;
-    let mut best = None;
-    for sv in min_spans.max(1)..=24 {
-        let g = crate::ops::fit_surface_params(&grid, rows, cols, du, dv, su.max(1), sv).ok()?;
-        let mut dev: f64 = 0.0;
-        for i in (0..rows).step_by(2) {
-            for j in (0..cols).step_by(3) {
-                let (uu, vv) = (i as f64 / (rows - 1) as f64, j as f64 / (cols - 1) as f64);
-                dev = dev.max(g.point(uu, vv).distance(grid[i * cols + j]));
-            }
-        }
-        best = Some(g);
-        if dev <= tol {
-            break;
-        }
-    }
-    let g = best?;
     // contact polylines on the original surfaces, for trimming
     let poly = |s: &NurbsSurface, row: usize| -> Vec<(f64, f64)> {
         let mut guess = None;
@@ -947,7 +957,16 @@ fn fillet_to_edges(f: &NurbsSurface, a: &NurbsSurface, b: &NurbsSurface, tol: f6
         seam_ends(s, &mut line, closed);
         line
     };
-    Some((g.clone(), poly(a, 0), poly(b, rows - 1)))
+    let (line_a, line_b) = (poly(a, 0), poly(b, rows - 1));
+    let own = |side: usize, j: usize| {
+        let (u, w) = if side == 0 { (u0, 0) } else { (u1, rows - 1) };
+        let t = starts[w] + (stops[w] - starts[w]) * j as f64 / (cols - 1) as f64;
+        let d = f.derivatives(u, v0 + (v1 - v0) * t, 1);
+        Some(d[1][0].cross(d[0][1]))
+    };
+    let normals = contact_normals(&grid, rows, cols, [(a, &line_a), (b, &line_b)], tol, &own);
+    let g = fit_along(&grid, rows, cols, du, dv, su.max(1), min_spans, tol, &normals).ok()?;
+    Some((g, line_a, line_b))
 }
 
 /// Section of a rolling-ball fillet, drawn between the ball's two contacts.
@@ -1301,8 +1320,18 @@ pub(crate) fn fillet_core_ex(a: &NurbsSurface, b: &NurbsSurface, radius: f64, si
     let deg = degree_along.clamp(1, 9).min(centers.len() - 1);
     let max_spans = (centers.len() - deg).clamp(1, 24);
     let samples: Vec<f64> = (0..=8).map(|i| i as f64 / 8.0).collect();
-    let mut best = None;
-    for spans in min_spans.min(max_spans)..=max_spans {
+    // the inputs' normals at the contacts, where the section leaves them within the angle tolerance (not a G0 section)
+    let tangent_to = |s: &NurbsSurface, uv: (f64, f64), d: Vec3| unit_normal(s, uv.0, uv.1).filter(|n| (90.0 - n.angle_deg(d)).abs() <= FILLET_ANGLE_TOL_DEG);
+    let normals: Vec<[Option<Vec3>; 2]> = sections
+        .iter()
+        .enumerate()
+        .map(|(k, sec)| {
+            let m = sec.len() - 1;
+            [tangent_to(a, uva[k], sec[1] - sec[0]), tangent_to(b, uvb[k], sec[m - 1] - sec[m])]
+        })
+        .collect();
+    let turned = |s: &NurbsSurface| edge_angle(s, normals.iter().zip(&t).map(|(n, &v)| (v, *n)));
+    let fit = |spans: usize| -> Result<(NurbsSurface, f64), Error> {
         let s = loft_sections(&sections, None, &proto, &t, deg, spans)?;
         let mut dev: f64 = 0.0;
         for (k, sec) in sections.iter().enumerate() {
@@ -1311,12 +1340,9 @@ pub(crate) fn fillet_core_ex(a: &NurbsSurface, b: &NurbsSurface, radius: f64, si
                 dev = dev.max(s.point(u, t[k]).distance(arc.point(u)));
             }
         }
-        best = Some(s);
-        if dev <= tol {
-            break;
-        }
-    }
-    Ok((best.unwrap(), uva, uvb))
+        Ok((s, dev))
+    };
+    Ok((fewest_spans(min_spans.min(max_spans)..=max_spans, tol, fit, turned, SEEK_CORE.get())?, uva, uvb))
 }
 
 /// One section of a rolling-ball fillet: ball centre `c`, radius `radius`, contacts `fa` on `a` (at
@@ -2264,6 +2290,99 @@ pub fn fillet_bridge_explicit(a: &NurbsSurface, b: &NurbsSurface, c: &NurbsSurfa
 /// Fit tolerance of the fillet surface, relative to the radius (0.01 for radius 10, as Alias'
 /// default 0.01 mm construction tolerance with its default 10 mm radius).
 pub const FILLET_TOL_PER_RADIUS: f64 = 1e-3;
+
+/// Alias' construction tolerance for tangent angles, degrees (Preferences > Construction Options, mo_tol_continuity_angle 0.1).
+pub const FILLET_ANGLE_TOL_DEG: f64 = 0.1;
+
+/// The input surfaces' normals at the fillet's contact rows (row 0 on the first, the last row on the second; `lines`: the rows'
+/// points projected on them, uv), for [`fit_along`]; None where the point lies more than 2 `tol` off the surface (beyond its edge)
+/// or where the fillet `own` (its normal at side 0 / 1, column j) is not within the angle tolerance of it there (G0 sections; a
+/// near miss of up to 5 deg is noted in [`MISSED`]).
+pub(crate) fn contact_normals(grid: &[Vec3], rows: usize, cols: usize, lines: [(&NurbsSurface, &[(f64, f64)]); 2], tol: f64, own: &dyn Fn(usize, usize) -> Option<Vec3>) -> Vec<[Option<Vec3>; 2]> {
+    let at = |side: usize, j: usize| {
+        let (s, line) = lines[side];
+        let (u, v) = *line.get(j)?;
+        let p = grid[side * (rows - 1) * cols + j];
+        if s.point(u, v).distance(p) > 2.0 * tol {
+            return None;
+        }
+        let n = unit_normal(s, u, v)?;
+        let a = own(side, j)?.angle_deg(n);
+        let a = a.min(180.0 - a);
+        if a > FILLET_ANGLE_TOL_DEG && a <= 5.0 {
+            MISSED.set(true); // the fillet itself is a little off there (its own fit), not a G0 section
+        }
+        (a <= FILLET_ANGLE_TOL_DEG).then_some(n)
+    };
+    (0..cols).map(|j| [at(0, j), at(1, j)]).collect()
+}
+
+/// A fillet fitted to `grid` (`rows` x `cols`, row 0 and the last on the contacts) with `su` spans across and the fewest spans along
+/// from `min_spans` that meet [`fewest_spans`]' tolerances (`normals`: the inputs' at each column, rows 0 and last, [`contact_normals`]).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn fit_along(grid: &[Vec3], rows: usize, cols: usize, du: usize, dv: usize, su: usize, min_spans: usize, tol: f64, normals: &[[Option<Vec3>; 2]]) -> Result<NurbsSurface, Error> {
+    let fit = |sv: usize| -> Result<(NurbsSurface, f64), Error> {
+        let g = crate::ops::fit_surface_params(grid, rows, cols, du, dv, su, sv)?;
+        let mut dev: f64 = 0.0;
+        for i in (0..rows).step_by(2) {
+            for j in (0..cols).step_by(3) {
+                let (uu, vv) = (i as f64 / (rows - 1) as f64, j as f64 / (cols - 1) as f64);
+                dev = dev.max(g.point(uu, vv).distance(grid[i * cols + j]));
+            }
+        }
+        Ok((g, dev))
+    };
+    let turned = |g: &NurbsSurface| edge_angle(g, normals.iter().enumerate().map(|(j, n)| (j as f64 / (cols - 1) as f64, *n)));
+    fewest_spans(min_spans.max(1)..=24, tol, fit, turned, true)
+}
+
+/// The largest angle in degrees between the normals of `s` (u across, v along) at its edges u0 and u1 and the given normals
+/// there (v, [at u0, at u1]; None: not measured).
+fn edge_angle(s: &NurbsSurface, normals: impl Iterator<Item = (f64, [Option<Vec3>; 2])>) -> f64 {
+    let (u0, u1) = s.domain_u();
+    let mut worst: f64 = 0.0;
+    for (v, ns) in normals {
+        for (side, n) in ns.iter().enumerate() {
+            let Some(n) = n else { continue };
+            let d = s.derivatives(if side == 0 { u0 } else { u1 }, v, 1);
+            let a = d[1][0].cross(d[0][1]).angle_deg(*n);
+            worst = worst.max(a.min(180.0 - a));
+        }
+    }
+    worst
+}
+
+/// The fewest spans along in `range` whose fit (`fit`: the surface and its largest distance from what it fits) lies within `tol`.
+/// Where that fit's normals at the contacts lie more than [`FILLET_ANGLE_TOL_DEG`] from the inputs' (`turned`: the largest angle),
+/// more spans (with `seek`) until both hold; when no count in `range` does, the first within `tol` (fits that meet both
+/// tolerances keep the spans of the position test alone; a miss is noted in [`MISSED`]), and when none is within `tol`, the last.
+fn fewest_spans(range: std::ops::RangeInclusive<usize>, tol: f64, mut fit: impl FnMut(usize) -> Result<(NurbsSurface, f64), Error>, turned: impl Fn(&NurbsSurface) -> f64, seek: bool) -> Result<NurbsSurface, Error> {
+    let (mut last, mut first_in) = (None, None);
+    for spans in range {
+        let (g, dev) = match fit(spans) {
+            Ok(x) => x,
+            Err(_) if first_in.is_some() => break,
+            Err(e) => return Err(e),
+        };
+        if dev <= tol {
+            if turned(&g) <= FILLET_ANGLE_TOL_DEG {
+                return Ok(g);
+            }
+            if !seek {
+                MISSED.set(true);
+                return Ok(g);
+            }
+            if first_in.is_none() {
+                first_in = Some(g.clone());
+            }
+        }
+        last = Some(g);
+    }
+    if first_in.is_some() {
+        MISSED.set(true);
+    }
+    first_in.or(last).ok_or_else(|| Error::Invalid("fillet fit: no span count".into()))
+}
 
 /// Ruled surface between two curves.
 pub fn ruled(a: &NurbsCurve, b: &NurbsCurve) -> Result<NurbsSurface, Error> {

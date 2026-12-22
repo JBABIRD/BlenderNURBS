@@ -873,12 +873,84 @@ def _bilinear(H, a, b):
             + H[i + 1, j + 1] * fx * fy)
 
 
-def visible_cap(sc, T, seams, n_up, nu=41, nv=29, rays=96, closed=False):
+def visible_cap(sc, T, seams, n_up, nu=41, nv=29, rays=96, closed=False, over=False):
     """Alias' Trim Stitches / Trim Seams: the part of the stitch T above its seam surface(s), seen along n_up (the
     seam side's normal). Returns (loop in T's uv, {seam index: loop in that seam's uv, or None where the boundary
     leaves it}) or None when T lies wholly above or wholly below. The region is found from its middle along rays
     in T's (normalised) uv: the seam surfaces meet T where the height above them changes sign. closed: T closes in
-    v (the stitches are open below, as Alias')."""
+    v (the stitches are open below, as Alias'). over: only the part over the seam surfaces counts (a point whose
+    ray misses them is outside; the boundary then also runs where T passes over a seam's edge)."""
+    return visible_caps(sc, [(T, seams, n_up)], nu, nv, rays, closed, over)[0]
+
+
+def visible_caps(sc, jobs, nu=41, nv=29, rays=96, closed=False, over=False, batch=64):
+    """visible_cap of many stitches, jobs [(T, seams, n_up)]: the same results, their steps taken side by side, so the
+    surfaces are measured for up to `batch` stitches in one call (the rays of all of them at once, on all cores)."""
+    out = []
+    for at in range(0, len(jobs), batch):
+        steps = [_cap_steps(sc, T, seams, n_up, nu, nv, rays, closed, over) for T, seams, n_up in jobs[at:at + batch]]
+        res, want = [None] * len(steps), {}
+        for i, g in enumerate(steps):
+            try:
+                want[i] = next(g)
+            except StopIteration as e:
+                res[i] = e.value
+        while want:
+            got, want = _heights(sc, want), {}
+            for i, r in got.items():
+                try:
+                    want[i] = steps[i].send(r)
+                except StopIteration as e:
+                    res[i] = e.value
+        out += res
+    return out
+
+
+def _heights(sc, want):
+    """The heights asked for by visible_caps' steps {i: (T, uv, seams, n_up, n_dir, seeds, over)}: {i: (h, hit)}, each
+    point measured on its own as before (the same numbers), the rays to one seam surface in one call."""
+    pts = {i: sc.surface_eval(w[0], w[1])[0] for i, w in want.items()}
+    per = {}                                     # seam surface (by identity): [(i, k)]
+    for i, w in want.items():
+        for k, Sm in enumerate(w[2]):
+            per.setdefault(id(Sm), (Sm, []))[1].append((i, k))
+    found = {}
+    for Sm, users in per.values():
+        allp, dirs, gs = [], [], []
+        for i, k in users:
+            allp += pts[i]
+            dirs += [want[i][4]] * len(pts[i])
+            gs += [want[i][5][k]] * len(pts[i])
+        r_all = sc.surface_ray_each(Sm, allp, dirs, gs)
+        Q_all = sc.surface_eval(Sm, [x[:2] for x in r_all if x is not None])[0]
+        at = q = 0
+        for i, k in users:
+            r = r_all[at:at + len(pts[i])]
+            ok = [j for j, x in enumerate(r) if x is not None]
+            found[i, k] = (r, ok, Q_all[q:q + len(ok)])
+            at, q = at + len(pts[i]), q + len(ok)
+    out = {}
+    for i, (_T, _uv, seams, n_up, _d, _s, over) in want.items():
+        P = np.array(pts[i])
+        h = np.full(len(P), np.inf)
+        hit = [None] * len(P)
+        for k in range(len(seams)):
+            r, ok, Q = found[i, k]
+            if not ok:
+                continue
+            hh = (P[ok] - np.array(Q)) @ n_up
+            for j, idx in enumerate(ok):
+                if hh[j] < h[idx]:
+                    h[idx], hit[idx] = hh[j], (k, (float(r[idx][0]), float(r[idx][1])))
+        if over:
+            h[~np.isfinite(h)] = -np.inf
+        out[i] = (h, hit)
+    return out
+
+
+def _cap_steps(sc, T, seams, n_up, nu, nv, rays, closed, over):
+    """visible_cap's work for one stitch, a generator: it yields what it wants measured (_heights) and is sent the
+    heights; its return value is visible_cap's."""
     n_up = np.asarray(n_up, dtype=float)
     n_up = n_up / np.linalg.norm(n_up)
     du, dv, ku, kv = T[0], T[1], T[2], T[3]
@@ -891,33 +963,21 @@ def visible_cap(sc, T, seams, n_up, nu=41, nv=29, rays=96, closed=False):
         seeds.append((g[0], g[1]) if g is not None else tuple(sc.surface_closest(Sm, tuple(map(float, mid)))[:2]))
 
     shift = [0.0]                                # closed in v: b counted from T's most hidden row
+    n_dir = tuple(map(float, n_up))
 
-    def height(ab):
-        uv = [(u0 + (u1 - u0) * a, v0 + (v1 - v0) * ((b + shift[0]) % 1.0 if closed else min(max(b, 0.0), 1.0)))
-              for a, b in ab]
-        P = np.array(sc.surface_eval(T, uv)[0])
-        h = np.full(len(P), np.inf)
-        hit = [None] * len(P)
-        pts = [tuple(map(float, q)) for q in P]
-        for k, Sm in enumerate(seams):
-            r = sc.surface_ray_many(Sm, pts, tuple(map(float, n_up)), [seeds[k]] * len(pts))
-            ok = [i for i, x in enumerate(r) if x is not None]
-            if not ok:
-                continue
-            Q = np.array(sc.surface_eval(Sm, [r[i][:2] for i in ok])[0])
-            hh = (P[ok] - Q) @ n_up
-            for j, i in enumerate(ok):
-                if hh[j] < h[i]:
-                    h[i], hit[i] = hh[j], (k, (float(r[i][0]), float(r[i][1])))
-        return h, hit
+    def height(ab):                              # what is asked: T's points at ab (normalised uv), measured by _heights
+        ab = np.asarray(ab, dtype=float)          # (the same numbers as point by point, as whole arrays)
+        b = (ab[:, 1] + shift[0]) % 1.0 if closed else np.clip(ab[:, 1], 0.0, 1.0)
+        uv = list(zip((u0 + (u1 - u0) * ab[:, 0]).tolist(), (v0 + (v1 - v0) * b).tolist()))
+        return T, uv, seams, n_up, n_dir, seeds, over
 
     A, B = np.meshgrid(np.linspace(0, 1, nu), np.linspace(0, 1, nv), indexing="ij")
-    H, _ = height(np.stack([A.ravel(), B.ravel()], axis=1))
+    H, _ = yield height(np.stack([A.ravel(), B.ravel()], axis=1))
     H = H.reshape(nu, nv)
     if not np.isfinite(H).any() or (H > 0).all() or (H <= 0).all():
         return None
     big = 10.0 * float(np.abs(H[np.isfinite(H)]).max())
-    H = np.where(np.isfinite(H), H, big)
+    H = np.where(np.isfinite(H), H, -big if over else big)
     if closed:
         js = int(np.argmin(H[:, :-1].max(axis=0)))
         shift[0] = js / (nv - 1)
@@ -934,28 +994,51 @@ def visible_cap(sc, T, seams, n_up, nu=41, nv=29, rays=96, closed=False):
         lim = np.min(np.where(D > 0, (1.0 - c) / np.where(D > 0, D, 1), np.where(D < 0, -c / np.where(D < 0, D, 1),
                                                                                     np.inf)), axis=1)
     ts = np.linspace(0.0, 1.0, 201)
-    lo, hi, edge = np.zeros(rays), lim.copy(), np.ones(rays, bool)
-    for r in range(rays):
-        t = ts * lim[r]
-        hv = _bilinear(H, c[0] + t * D[r, 0], c[1] + t * D[r, 1])
-        neg = np.nonzero(hv <= 0)[0]
-        if len(neg):
-            k = int(neg[0])
-            lo[r], hi[r], edge[r] = t[max(k - 1, 0)], t[k], False
+    t = ts[None, :] * lim[:, None]               # every ray's 201 steps at once
+    hv = _bilinear(H, c[0] + t * D[:, :1], c[1] + t * D[:, 1:])
+    neg = hv <= 0
+    edge = ~neg.any(axis=1)
+    k = np.argmax(neg, axis=1)
+    ii = np.arange(rays)
+    lo = np.where(edge, 0.0, t[ii, np.maximum(k - 1, 0)])
+    hi = np.where(edge, lim, t[ii, k])
     act = ~edge
     if act.any():                                # the crossing refined on the surfaces themselves
-        lo2, hi2 = np.maximum(lo[act] - 0.02 * lim[act], 0.0), np.minimum(hi[act] + 0.02 * lim[act], lim[act])
-        for _ in range(16):
-            m = 0.5 * (lo2 + hi2)
-            h, _ = height(c + m[:, None] * D[act])
-            up = h > 0
-            lo2, hi2 = np.where(up, m, lo2), np.where(up, hi2, m)
-        tt = lim.copy()
-        tt[act] = 0.5 * (lo2 + hi2)
+        if over:                                 # a seam's edge lies anywhere within a grid cell (no height to interpolate):
+            ia = np.nonzero(act)[0]              # from the last point inside (checked) on, a cell at a time
+            step = 1.5 / (min(nu, nv) - 1)
+            h, _ = yield height(c + lo[ia, None] * D[ia])
+            lo2 = np.where(h > 0, lo[ia], 0.0)
+            hi2 = np.minimum(np.maximum(hi[ia], lo2) + step, lim[ia])
+            todo = np.ones(len(ia), bool)
+            for _round in range(int(np.ceil(2.0 / step)) + 1):
+                w = np.nonzero(todo)[0]              # (the rays done keep their bracket: only the others are measured)
+                for _ in range(30):
+                    m = 0.5 * (lo2 + hi2)
+                    up = np.zeros(len(ia), bool)
+                    up[w] = (yield height(c + m[w, None] * D[ia[w]]))[0] > 0
+                    lo2, hi2 = np.where(up, m, lo2), np.where(up | ~todo, hi2, m)
+                h[w] = (yield height(c + hi2[w, None] * D[ia[w]]))[0]
+                todo = (h > 0) & (hi2 < lim[ia]) & todo          # still inside at the bracket's end: on to the next cell
+                if not todo.any():
+                    break
+                lo2 = np.where(todo, hi2, lo2)
+                hi2 = np.where(todo, np.minimum(hi2 + step, lim[ia]), hi2)
+            tt = lim.copy()
+            tt[ia] = np.where((h > 0) & (hi2 >= lim[ia]), lim[ia], lo2)   # over: the last point inside, still over the seam
+        else:
+            lo2, hi2 = np.maximum(lo[act] - 0.02 * lim[act], 0.0), np.minimum(hi[act] + 0.02 * lim[act], lim[act])
+            for _ in range(16):
+                m = 0.5 * (lo2 + hi2)
+                h, _ = yield height(c + m[:, None] * D[act])
+                up = h > 0
+                lo2, hi2 = np.where(up, m, lo2), np.where(up, hi2, m)
+            tt = lim.copy()
+            tt[act] = 0.5 * (lo2 + hi2)
     else:
         tt = lim.copy()
     ab = c + tt[:, None] * D
-    _h, hits = height(ab)
+    _h, hits = yield height(ab)
     cut = 1.0 - shift[0]                         # where b + shift passes T's own seam (v1 -> v0)
     pieces = [(ab, 0.0)]                         # (polygon, offset): v at b + shift + offset
     if shift[0] > 0.0 and (ab[:, 1] > cut).any() and (ab[:, 1] < cut).any():
@@ -1143,10 +1226,11 @@ def compute(sc, crv, S, spec, loops=(), others=()):
         for sig, lst in out["stitches"].items():
             under = seam_of.get(sig, S)                  # None: the picked surface itself
             trims = []
-            for T, n_up in zip(lst, ups[sig]):
-                cap = visible_cap(sc, T, [under], n_up)
+            seam_too = trim_se and sig in seam_of and st != "BASEBALL"
+            caps = visible_caps(sc, [(T, [under], n_up) for T, n_up in zip(lst, ups[sig])]) if trim_st or seam_too else [None] * len(lst)
+            for cap in caps:
                 trims.append(cap[0] if cap and trim_st else None)   # loops
-                if cap and trim_se and sig in seam_of:
+                if cap and trim_se and sig in seam_of and st != "BASEBALL":
                     if cap[1].get(0) is not None:
                         out["seam_holes"][sig].append(cap[1][0])
                     else:
@@ -1154,6 +1238,78 @@ def compute(sc, crv, S, spec, loops=(), others=()):
             out["stitch_trims"][sig] = trims
         if skipped:
             out["notes"].append(f"Trim Seams: {skipped} stitch(es) reach past the seam surface; not cut out")
+        if trim_se and st == "BASEBALL" and seam_of:     # both sides' stitches cross the seam line: holes merged
+            out["seam_trims"] = seam_cutouts(sc, seam_of, [(T, n) for sig in out["stitches"]
+                                                           for T, n in zip(out["stitches"][sig], ups[sig])])
+    return out
+
+
+def _across_edge(q, reach, past):
+    """A closed polygon q (n x 2, normalised uv) whose runs along the unit square's edge (within reach of it) are taken
+    out across it by past: the run's ends on the edge, its points beyond (a hole there opens the outer loop)."""
+    on = ((q < reach) | (q > 1.0 - reach)).any(axis=1)
+    if not on.any() or on.all():
+        return q
+    clamp = np.where(q < reach, 0.0, np.where(q > 1.0 - reach, 1.0, q))
+    out_ = np.where(q < reach, -past, np.where(q > 1.0 - reach, 1.0 + past, q))
+    s0 = int(np.nonzero(~on)[0][0])
+    idx = list(range(s0, len(q))) + list(range(s0))
+    res, run = [], []
+    for i in idx + [None]:
+        if i is not None and on[i]:
+            run.append(i)
+            continue
+        if len(run) == 1:
+            res.append(out_[run[0]])
+        elif run:
+            res += [clamp[run[0]], *out_[run], clamp[run[-1]]]
+        run = []
+        if i is not None:
+            res.append(q[i])
+    return np.array(res)
+
+
+def seam_cutouts(sc, seams, stitches, reach=1e-4, past=0.02):
+    """Trim Seams where stitches of both sides pass through each seam (Baseball: they start together on the seam
+    line). seams: {sigma: surface}, stitches: [(surface, n_up)]. Per seam the stitches' footprints (the part of a
+    stitch over the seam and above it, its boundary found on the surfaces by visible_cap) are merged in the seam's uv
+    (trimregions' planar arrangement): {sigma: trim loops (outer first, then holes)}, where a footprint reaches the
+    seam's edge the outer loop gives way. Not compared with Alias (Alias' help: "Trim Seams: the reverse")."""
+    from .trimregions import Regions, inside_poly
+    out = {}
+    for sig, Sm in seams.items():
+        du, dv, ku, kv = Sm[0], Sm[1], Sm[2], Sm[3]
+        o = np.array([ku[du], kv[dv]], dtype=float)
+        w = np.array([ku[-du - 1] - ku[du], kv[-dv - 1] - kv[dv]], dtype=float)
+        feet, rims = [], []                      # rims: each footprint's boundary on its stitch, and the direction
+        for (T, n_up), cap in zip(stitches, visible_caps(sc, [(T, [Sm], n) for T, n in stitches], over=True)):
+            if not cap:
+                continue
+            n = np.asarray(n_up, dtype=float)
+            n = tuple(map(float, n / np.linalg.norm(n)))
+            for lp in cap[0]:
+                rims.append((sc.surface_eval(T, [tuple(x) for x in lp])[0], n))
+        every = sc.surface_ray_each(Sm, [p for P, _n in rims for p in P], [n for P, n in rims for _p in P]) if rims else []
+        at = 0
+        for P, n in rims:                        # (all rays in one call: the same hits, on all cores)
+            hits, at = every[at:at + len(P)], at + len(P)
+            uv = np.array([x[:2] if x is not None else sc.surface_closest(Sm, p)[:2] for x, p in zip(hits, P)])
+            q = _across_edge((uv - o) / w, reach, past)
+            if len(q) >= 3 and (np.abs(q - 0.5) < 0.5).any():
+                feet.append(np.vstack([q, q[:1]]) * w + o)
+        if not feet:
+            continue
+        rect = [tuple(o), (o[0] + w[0], o[1]), tuple(o + w), (o[0], o[1] + w[1])]
+        R = Regions([rect], [[tuple(map(float, p)) for p in F] for F in feet], ((o[0], o[0] + w[0]), (o[1], o[1] + w[1])))
+        Fn = [R._n(F) for F in feet]
+        box = np.array([np.concatenate([F.min(axis=0), F.max(axis=0)]) for F in Fn])
+        keep = []
+        for f in R.faces():
+            x, y = R.sample[f]
+            near = np.nonzero((box[:, 0] <= x) & (x <= box[:, 2]) & (box[:, 1] <= y) & (y <= box[:, 3]))[0]
+            if not any(inside_poly((x, y), Fn[i]) for i in near):
+                keep.append(f)
+        out[sig] = {"loops": R.boundary(keep), "cut": len(feet)}
     return out
 
 
@@ -1400,7 +1556,10 @@ def realize(context, spec, crvs, so, group=None, others=(), reuse=None):
     holes = res.get("seam_holes", {})
     for sig, surf in res["seams"]:
         ob = cage(names[sig][0], surf, colls)
-        if holes.get(sig):                       # Trim Seams: the seam cut where the stitches pass through it
+        if res.get("seam_trims", {}).get(sig):   # Trim Seams, Baseball: the merged footprints of both sides
+            ob[TRIM_KEY] = json.dumps({"loops": [[list(map(float, p)) for p in lp]
+                                                 for lp in res["seam_trims"][sig]["loops"]]})
+        elif holes.get(sig):                     # Trim Seams: the seam cut where the stitches pass through it
             from .surfedit import current_loops
             ob[TRIM_KEY] = json.dumps({"loops": [[list(map(float, p)) for p in lp]
                                                  for lp in current_loops(ob) + holes[sig]]})
