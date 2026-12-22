@@ -39,7 +39,7 @@ import numpy as np
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty
 
 from . import filletcheck
-from .chainrun import chain_props, draw_props
+from .chainrun import ANGLE, chain_props, draw_props
 
 TOOL = "FILLETFLANGE"
 
@@ -318,9 +318,10 @@ def _basis(knots, deg, xs):
     return out
 
 
-def _fit_tracks(params, tracks, inner, deg=5):
+def _fit_tracks(params, tracks, inner, deg=5, closed=False):
     """CV tracks (stations x K x 3) fitted along by degree `deg` with the interior knots `inner` (in 0..1), first
-    and last rows exact: (knots, CV rows)."""
+    and last rows exact: (knots, CV rows). closed: the first and last row are the same, and so is the derivative there
+    (two spans or more)."""
     knots = [0.0] * (deg + 1) + [float(x) for x in inner] + [1.0] * (deg + 1)
     A = _basis(knots, deg, params)
     T = np.asarray(tracks, dtype=np.float64)
@@ -328,6 +329,13 @@ def _fit_tracks(params, tracks, inner, deg=5):
     flat = T.reshape(N, -1)
     first, last = flat[0], flat[-1]
     R = flat - np.outer(A[:, 0], first) - np.outer(A[:, -1], last)
+    if closed and inner and deg > 1 and A.shape[1] > 4:   # (P1 - P0) / h0 = (Pn - Pn-1) / h1: P1 follows Pn-1
+        h = (knots[deg + 1] - knots[1]) / (knots[-2] - knots[-deg - 2])
+        B = A[:, 2:-1].copy()
+        B[:, -1] -= h * A[:, 1]
+        P1 = first + h * last
+        X = np.linalg.lstsq(B, R - np.outer(A[:, 1], P1), rcond=None)[0]
+        return knots, np.vstack([first, P1 - h * X[-1], X, last]).reshape(-1, K, 3)
     inner_cv = np.linalg.lstsq(A[:, 1:-1], R, rcond=None)[0] if A.shape[1] > 2 else np.zeros((0, flat.shape[1]))
     C = np.vstack([first, inner_cv, last]).reshape(-1, K, 3)
     return knots, C
@@ -409,6 +417,9 @@ class _OnSurface:
         """(point, normal) closest to q on the extended surface."""
         cu, cv, _d = self.sc.surface_closest(self.X, tuple(map(float, q)))
         return tuple(np.array(a[0]) for a in self.sc.surface_eval(self.X, [(cu, cv)]))
+
+    def point(self, uv):
+        return self.sc.surface_eval(self.S, [tuple(uv)])[0][0]
 
     def onto(self, q, own=False):
         """(uv, distance) of the closest point on the surface itself."""
@@ -675,18 +686,35 @@ def fillet_flange(sc, S, crv, opts, tol, stations=81, run=None, loops=None, ends
 
     rows_at(np.linspace(0.0, 1.0, stations))
     xs = np.linspace(0.0, 1.0, 11)
+    # a curve that runs back into its start without a corner (chainrun's angle): the surfaces do as well. A smaller kink of the
+    # curve there turns its first and last section against each other: both are moved onto their middle, the others less and less
+    d0, d1 = (site.at(s) for s in (0.0, Lc))
+    turn = float(np.dot(d0[1], d1[1])) / max(float(np.linalg.norm(d0[1]) * np.linalg.norm(d1[1])), 1e-300)
+    closed = (not variable and span >= Lc * (1.0 - 1e-9) and float(np.linalg.norm(np.subtract(d0[0], d1[0]))) <= 1e-6 * Lc
+              and turn >= math.cos(math.radians(ANGLE)))
+    move = None
+    if closed:
+        a, b = ([np.asarray(x, dtype=np.float64) for x in table[q][:2]] for q in (0.0, 1.0))
+        move = [0.5 * (y - x) for x, y in zip(a, b)]
 
     def tracks():
         ps = sorted(table)
         rows = [table[q] for q in ps]
-        return np.array(ps), np.array([r[0] for r in rows]), np.array([r[1] for r in rows]), rows
+        out = [np.array([r[i] for r in rows], dtype=np.float64) for i in (0, 1)]
+        if closed:
+            x = np.array(ps)
+            w = (1.0 - 2.0 * x * x * (3.0 - 2.0 * x))[:, None, None]             # 1 at the start, -1 at the end
+            out = [T + w * m for T, m in zip(out, move)]
+            for T in out:
+                T[-1] = T[0]
+        return np.array(ps), *out, rows
 
     def fit(inner):
         bounds = [0.0] + list(inner) + [1.0]
         for b0, b1 in zip(bounds[:-1], bounds[1:]):   # enough stations in every span
             rows_at(np.linspace(b0, b1, du + 4))
         params, fil, fl, _rows = tracks()
-        knots, C = _fit_tracks(params, fil, inner, du)
+        knots, C = _fit_tracks(params, fil, inner, du, closed)
         A = _basis(knots, du, params)
         got = np.einsum('ij,jkl->ikl', A, C)
         exact = np.array([[_bezier(cv, x) for x in xs] for cv in fil])
@@ -694,7 +722,7 @@ def fillet_flange(sc, S, crv, opts, tol, stations=81, run=None, loops=None, ends
         dev = np.max(np.linalg.norm(pts - exact, axis=2), axis=1)
         G = None
         if has_flange:
-            _k, G = _fit_tracks(params, fl, inner, du)
+            _k, G = _fit_tracks(params, fl, inner, du, closed)
             dev = np.maximum(dev, np.max(np.linalg.norm(np.einsum('ij,jkl->ikl', A, G) - fl, axis=2), axis=1))
         idx = np.clip(np.searchsorted(bounds, params, side="right") - 1, 0, len(bounds) - 2)
         errs = [float(dev[idx == i].max()) if np.any(idx == i) else 0.0 for i in range(len(bounds) - 1)]
@@ -711,10 +739,14 @@ def fillet_flange(sc, S, crv, opts, tol, stations=81, run=None, loops=None, ends
          [tuple(map(float, q)) for row in C for q in row], None)
     Fl = None if G is None else (du, 1, list(knots), [0.0, 0.0, 1.0, 1.0], nu_, 2,
                                  [tuple(map(float, q)) for row in G for q in row], None)
-    return {"fillet": F, "flange": Fl, "contact_uv": [r[2] for r in rows], "contact_pts": [tuple(map(float, r[3]))
-                                                                                         for r in rows],
-            "spans": spans, "dev": max(errs), "split_log": log, "gaps": len(inside) < k1 - k0 + 1,
-            "ends": ends}
+    line, pts = [r[2] for r in rows], [tuple(map(float, r[3])) for r in rows]
+    if closed:                                  # (the contact line closes too)
+        uv, _d = site.onto(0.5 * (np.asarray(pts[0]) + pts[-1]))
+        if max(math.dist(uv, line[0]), math.dist(uv, line[-1])) <= max(math.dist(line[0], line[1]), math.dist(line[-1], line[-2])):
+            line[0] = line[-1] = uv
+            pts[0] = pts[-1] = tuple(map(float, site.point(uv)))
+    return {"fillet": F, "flange": Fl, "contact_uv": line, "contact_pts": pts, "spans": spans,
+            "dev": max(errs), "split_log": log, "gaps": len(inside) < k1 - k0 + 1, "ends": ends}
 
 
 def tube_flange(sc, S, crv, radius, sweep, length, flange, flip, side, tol, explicit=None, extra=None):

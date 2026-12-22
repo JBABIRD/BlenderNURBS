@@ -198,11 +198,14 @@ def _set_stations(sc, spec, pts):
     return {"s": s, "c": C, "fa": FA, "fb": FB, "r": R, "guide": G, "k": K}
 
 
-def set_pieces(spec):
-    """The objects of the set fillet a piece with this spec belongs to (same sets, same options but the piece)."""
+def set_pieces(spec, piece=None):
+    """The objects of the set fillet a piece with this spec belongs to (same sets, same options but the piece, made in the same
+    run: another fillet of the same surfaces with the same options is not this one). piece: the object with the spec; then one
+    object for each piece number, itself first (copies of the fillet stay out)."""
     from .surftools import BUILD_KEY
-    skip = {"piece", "retrim", "retrim_sides", "retrim_at", "open_cut"}
+    skip = {"piece", "retrim", "retrim_sides", "open_cut"}
     base = {k: v for k, v in spec.items() if k not in skip}
+    run = _run_of(piece)
     out = []
     for ob in bpy.data.objects:
         if BUILD_KEY not in ob:
@@ -211,9 +214,23 @@ def set_pieces(spec):
             sp = json.loads(ob[BUILD_KEY])
         except ValueError:
             continue
-        if sp.get("tool") == "FILLETSET" and {k: v for k, v in sp.items() if k not in skip} == base:
+        if sp.get("tool") == "FILLETSET" and {k: v for k, v in sp.items() if k not in skip} == base \
+                and (piece is None or _run_of(ob) == run):
             out.append(ob)
-    return out
+    if piece is None:
+        return out
+    found = {}
+    for ob in sorted(out, key=lambda o: o != piece):
+        found.setdefault(json.loads(ob[BUILD_KEY]).get("piece") or 0, ob)
+    return [found[i] for i in sorted(found)]
+
+
+def _run_of(ob):
+    """The run of the tool that made an object (history.py), None when it is not written down."""
+    try:
+        return json.loads(ob["sc_tool"]).get("run") if ob is not None and "sc_tool" in ob else None
+    except ValueError:
+        return None
 
 
 def _pieces_for(spec, obs):
@@ -455,7 +472,7 @@ def apply_points(context, pts):
     old = spec_points(spec)
     many = spec.get("tool") == "FILLETSET"
     if many:                                  # every surface of the set fillet takes the points
-        obs = set_pieces(spec) or [ob]
+        obs = set_pieces(spec, ob) or [ob]
         spec["radii"] = [[s, r] for s, r in pts]
     else:
         obs = [ob]

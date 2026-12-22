@@ -13,8 +13,8 @@
 //! joins (Multiple) or at every knot (Bezier).
 
 use crate::arc::circle_through;
-use crate::build::{extend_open, ball_radius_for_center, fillet_core_ex, law_strip, more_spans, most_spans, shape_mid_radius, unit_normal, variable_law, CenterFix, FilletStation, Section, VariableKind,
-                   FILLET_ANGLE_TOL_DEG, FILLET_TOL_PER_RADIUS, SEEK_CORE, SHORT};
+use crate::build::{close_tol, closer, contact_miss, extend_open, is_closer, ball_radius_for_center, fillet_core_ex, law_strip, more_spans, most_spans, shape_mid_radius, unit_normal, variable_law, CenterFix, FilletStation, Section, VariableKind,
+                   FILLET_ANGLE_TOL_DEG, FILLET_TOL_PER_RADIUS, CLOSE_COLS, SEEK_CORE, SHORT};
 use crate::diagnose::Loops;
 use crate::fillet_flow::{at, leave, reach, valid_run, Face, Flow, Flows, Part, Track, ROWS};
 use crate::iges_read::project_uv;
@@ -115,7 +115,7 @@ pub fn fillet_sets(a: &[NurbsSurface], b: &[NurbsSurface], sides_a: &[f64], side
     }
     TURNED.set(0.0);
     SHORT.set(false);
-    let first = sets(a, b, sides_a, sides_b, o, None).map(|x| x.0);
+    let mut first = sets(a, b, sides_a, sides_b, o, None).map(|x| x.0);
     let turned = TURNED.get();
     if first.is_ok() && SHORT.get() && turned > FILLET_ANGLE_TOL_DEG && !SEEK_CORE.get() {
         // the usual most spans did not do: built once more with more of them and the angle tolerance looked for too
@@ -125,10 +125,29 @@ pub fn fillet_sets(a: &[NurbsSurface], b: &[NurbsSurface], sides_a: &[f64], side
         SEEK_CORE.set(false);
         // (a kink between or in the inputs stays, however many spans)
         if again.is_ok() && TURNED.get() < 0.5 * turned {
-            return again;
+            first = again;
         }
     }
-    first
+    first.map(|f| closer(f, &|f| miss(f, a, b, o), &|| sets(a, b, sides_a, sides_b, o, None).map(|x| x.0)))
+}
+
+/// [`contact_miss`] over the pieces of a set fillet, each against the inputs it touches (the largest of all).
+fn miss(pieces: &[FilletPiece], a: &[NurbsSurface], b: &[NurbsSurface], o: &FilletOptions) -> (f64, f64) {
+    if o.surface_type == FilletSurfaceType::Bezier && !o.section.knots_across().is_empty() {
+        return (0.0, 0.0);              // (their long edges lie on each other)
+    }
+    let near = FILLET_TOL_PER_RADIUS * o.radius;
+    let mut on: (Vec<&NurbsSurface>, Vec<&NurbsSurface>) = (Vec::new(), Vec::new());
+    let mut worst: (f64, f64) = (0.0, 0.0);
+    for p in pieces {
+        if !p.contacts.is_empty() {     // (Bezier: given with the first surface of each piece)
+            let of = |set_a: bool, s: &'_ [NurbsSurface]| -> Vec<usize> { p.contacts.iter().filter(|c| c.0 == set_a && c.1 < s.len()).map(|c| c.1).collect() };
+            on = (of(true, a).into_iter().map(|i| &a[i]).collect(), of(false, b).into_iter().map(|i| &b[i]).collect());
+        }
+        let m = contact_miss(&p.surface, &on.0, &on.1, !matches!(o.section, Section::Fixed(_)), near);
+        worst = (worst.0.max(m.0), worst.1.max(m.1));
+    }
+    worst
 }
 
 thread_local! {
@@ -194,7 +213,11 @@ pub fn fillet_sets_variable_kind(a: &[NurbsSurface], b: &[NurbsSurface], sides_a
     if pts.is_empty() || pts.iter().any(|p| !(p.1 > 0.0)) {
         return Err(Error::Invalid("fillet radii must be positive".into()));
     }
-    finely_for(o, || sets(a, b, sides_a, sides_b, o, Some((&pts, kind))))
+    let first = finely_for(o, || sets(a, b, sides_a, sides_b, o, Some((&pts, kind))));
+    if o.surface_type == FilletSurfaceType::Strips {
+        return first;
+    }
+    first.map(|f| closer(f, &|f| miss(&f.0, a, b, o), &|| sets(a, b, sides_a, sides_b, o, Some((&pts, kind)))))
 }
 
 /// [`fillet_sets`]; `law`: the sorted radius points of [`fillet_sets_variable_kind`] and what they are (None: one radius, as before).
@@ -213,7 +236,7 @@ fn sets(a: &[NurbsSurface], b: &[NurbsSurface], sides_a: &[f64], sides_b: &[f64]
     });
     let tol = if o.tol > 0.0 { o.tol } else if let Some((rmin, _)) = span { FILLET_TOL_PER_RADIUS * rmin } else { FILLET_TOL_PER_RADIUS * o.radius };
     // (built again for the angle tolerance: the fits along test positions only)
-    let tol = if SEEK_CORE.get() { 0.2 * tol } else { tol };
+    let tol = close_tol(if SEEK_CORE.get() { 0.2 * tol } else { tol });
     let first = if law.is_some() { Section::Circular } else { o.section.clone() };
     // the ball radius: with Center Radius from the corner angle in the middle (as G1 Tangent)
     let rho = if let Some((rmin, rmax)) = span {
@@ -373,8 +396,8 @@ fn vary_chain(fa: &[Face], fb: &[Face], sides_a: &[f64], sides_b: &[f64], raws: 
     let (law, _) = variable_law(pts, kind, section);
     let fix = CenterFix { section, pts };
     let fix = if kind == VariableKind::Center { Some(&fix) } else { None };
-    const N: usize = 120;
-    let ts: Vec<f64> = (0..=N).map(|m| m as f64 / N as f64).collect();
+    let steps: usize = if is_closer() { 360 } else { 120 };
+    let ts: Vec<f64> = (0..=steps).map(|m| m as f64 / steps as f64).collect();
     // the ball centres of each piece (its sections are circular) and the arc length along them
     let mut centres: Vec<Vec<Vec3>> = Vec::with_capacity(chain.len());
     let mut lens: Vec<Vec<f64>> = Vec::with_capacity(chain.len());
@@ -392,8 +415,8 @@ fn vary_chain(fa: &[Face], fb: &[Face], sides_a: &[f64], sides_b: &[f64], raws: 
         lens.push(l);
     }
     let len_at = |l: &[f64], t: f64| {
-        let x = (t * N as f64).clamp(0.0, N as f64);
-        let m = (x.floor() as usize).min(N - 1);
+        let x = (t * steps as f64).clamp(0.0, steps as f64);
+        let m = (x.floor() as usize).min(steps - 1);
         l[m] + (l[m + 1] - l[m]) * (x - m as f64)
     };
     // where each piece starts along the chain (its usable run, in the chain's direction)
@@ -548,7 +571,7 @@ fn fit_strip(sample: &dyn Fn(usize, f64, f64) -> Vec3, np: usize, du: usize, dv:
     }
     *bounds.last_mut().unwrap() = 1.0;
     let fine = o.surface_type == FilletSurfaceType::Strips;
-    let most = if fine { 361.0 } else { 121.0 * np as f64 };
+    let most = if fine { 361.0 } else if is_closer() { CLOSE_COLS as f64 * np as f64 } else { 121.0 * np as f64 };
     let cols_of: Vec<usize> = lens.iter().map(|l| ((l / total * most).round() as usize).clamp(31, 361)).collect();
     // the grid: piece by piece, the join columns shared (averaged)
     let mut tv: Vec<f64> = Vec::new();
@@ -623,11 +646,23 @@ fn fit_strip(sample: &dyn Fn(usize, f64, f64) -> Vec3, np: usize, du: usize, dv:
     let max_sp = |k: usize| ((cols_of[k] - 1) / 2).clamp(1, most);
     let mut spans: Vec<usize> = (0..np).map(|k| if o.spans_along > 0 { o.spans_along.min(max_sp(k)) } else { 1 }).collect();
     let mut g = fit(&spans)?;
+    let mut tried: Vec<(f64, Vec<usize>)> = Vec::new();
     if o.spans_along == 0 {
         for _ in 0..64 {
+            let devs: Vec<f64> = (0..np).map(|k| dev_of(&g, k)).collect();
+            // (built once more, see `closer`: where, from 24 on, the last quarter of the spans did not bring it nearer, more do not help)
+            if is_closer() {
+                let (n, dev) = (spans.iter().sum::<usize>(), devs.iter().copied().fold(0.0, f64::max));
+                let near = |t: &(f64, Vec<usize>)| 4 * t.1.iter().sum::<usize>() <= 3 * n && t.0 <= 1.05 * dev;
+                if let Some(was) = tried.iter().find(|t| near(t)).filter(|_| dev > tol && n >= 24 * np) {
+                    g = fit(&was.1)?;
+                    break;
+                }
+                tried.push((dev, spans.clone()));
+            }
             let mut more = false;
             for k in 0..np {
-                if spans[k] < max_sp(k) && dev_of(&g, k) > tol {
+                if spans[k] < max_sp(k) && devs[k] > tol {
                     spans[k] = if fine { spans[k] + 1 + spans[k] / 3 } else { more_spans(spans[k]) }.min(max_sp(k));
                     more = true;
                 }

@@ -136,7 +136,7 @@ def steps():
     wm.surfcore_devtab_sort, wm.surfcore_devtab_reverse, wm.surfcore_devtab_index = 'G0', True, 0
     wm.surfcore_devtab_g0_min = 18.0
     yield 0.6
-    ok("table", wm.surfcore_devtab_shown and len(wm.surfcore_devtab_rows) > 20 and wm.surfcore_devtab_rows[0].mark)
+    ok("table", wm.surfcore_devtab_shown and len(wm.surfcore_devtab_rows) > 20 and wm.surfcore_devtab_rows[0].mark_g0)
     shot("_table")
     yield 0.2
     print(f"{sum(out)} of {len(out)} ok")

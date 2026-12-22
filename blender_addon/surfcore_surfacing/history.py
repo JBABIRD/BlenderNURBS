@@ -656,7 +656,11 @@ def _rename(v, names):
 
 
 def _remove(obs):
-    for o in obs:
+    """Delete objects (or the ones with these names) with their displays; one that is gone already is no error."""
+    for n in [o if isinstance(o, str) else o.name for o in obs]:
+        o = bpy.data.objects.get(n)
+        if o is None:
+            continue
         for ch in [c for c in o.children if c.get("sc_display")]:
             bpy.data.objects.remove(ch, do_unlink=True)
         bpy.data.objects.remove(o, do_unlink=True)
@@ -717,8 +721,9 @@ def _run_on(op, context, orig, idname, data):
         return _run_stitch(op, context, orig, idname, data, ob, picks)
     own = ob.name in picks["obs"]                       # Align: the tool changes the picked object
     olds = [ob] if own else family(ob)
-    from .surftools import history_plan
-    after = {o.name for o in olds} | set(history_plan([o.name for o in olds]))
+    from .surftools import frozen, history_plan
+    was = [o.name for o in olds]                        # (names: what runs below may remove objects, a held one is then no more)
+    after = {*was, *history_plan(was)}
     ring = [n for n in [*picks["obs"], *(e[0] for e in picks["edges"])] if n in after and n != ob.name]
     if not own and ob.name in {e[0] for e in picks["edges"]}:
         ring.append(ob.name)
@@ -743,6 +748,8 @@ def _run_on(op, context, orig, idname, data):
         _set_loops(n, loops)
     trims = {**_trims(picks), **{n: bpy.data.objects[n].get("sc_trim") for n in free}}
     news, error = [], ""
+    still = set() if own else set(was) - frozen         # what is opened is not built again (or deleted) by the way: it gets the
+    frozen.update(still)                                # new run's result, or stays as it was
     try:
         if own:
             for k in PICK_KEYS:
@@ -755,6 +762,9 @@ def _run_on(op, context, orig, idname, data):
     except Exception as e:
         error = str(e)
         news = [o for o in bpy.data.objects if o.name not in before and not o.get("sc_display")]
+    finally:
+        frozen.difference_update(still)
+    olds, ob = _named(was), bpy.data.objects.get(data["ob"])
     built = [o for o in news if link_of(o)[0]]
     if own:
         if not error and data["first"]:
@@ -787,6 +797,7 @@ def _run_on(op, context, orig, idname, data):
     if not built:                                       # Create History switched off
         return _without_history(op, context, data, olds, news)
     names = {n.name: o.name for o, n in pairs}
+    kept = [o.name for o, _n in pairs]
     new_specs = {o.name: _rename(link_of(n)[1], names) for o, n in pairs}
     extra = [o for o in left if _piece(link_of(o)[1]) not in gone]
     drop = [o for o in left if o not in extra]
@@ -802,8 +813,10 @@ def _run_on(op, context, orig, idname, data):
             o[BUILD] = json.dumps({**link_of(o)[1], "group": _spec["group"]})
     metas = {o.name: n.get("sc_metadata") for o, n in pairs}
     cuts = _cut_by(trims, [*(n for _o, n in pairs), *extra])
+    more = [o.name for o in extra]
+    gone_now = [*names, *(o.name for o in drop)]
     also = _replace_also(rec.get("also") or [], [o for o in news if o not in built])
-    _remove([n for _o, n in pairs] + drop)
+    _remove(gone_now)
     for n in cut:                                       # as before the tool; the rebuild cuts them again
         s = keep.get(n)
         if s is None or n in names.values():
@@ -816,39 +829,47 @@ def _run_on(op, context, orig, idname, data):
                   else {k: v for k, v in s["keys"].items() if k != "sc_trim"})
         _restore(n, st)
     from .surftools import update_builds_using
-    for o, _n in pairs:
+    for o in _named(kept):
         o[link_of(o)[0]] = json.dumps(new_specs[o.name])
         if metas[o.name]:
             o["sc_metadata"] = metas[o.name]
-    for o in extra:                                     # (it cuts its inputs together with the others, not after them)
+    for i, o in enumerate(_named(more)):                # (it cuts its inputs together with the others, not after them)
         s = _rename(link_of(o)[1], names)
         o[link_of(o)[0]] = json.dumps({**s, "retrim_at": at} if at is not None and s.get("retrim") else s)
-    if len(pairs) < len(olds):                          # fewer pieces now: the others have nothing to show
-        done = {o.name for o, _n in pairs}
-        _remove([o for o in olds if o.name not in done])
-        olds = [o for o, _n in pairs]
-    build = [o for o in olds if BUILD in o]
-    update_builds_using([], build=[o.name for o in build], cuts={n: (at, v) for n, v in cut.items()} if at is not None else None)
-    problems = [o["sc_report"][9:] for o in build if str(o.get("sc_report", "")).startswith("History: ")]
-    for o in [o for o in olds if BUILD not in o]:
-        _relink(o, link_of(o)[1])
-    return _opened(op, context, idname, data, olds + extra, picks, "", gone, problems, also, cuts)
+        if rec.get("run"):                              # (one of them already while they are built)
+            o[TOOL_KEY] = json.dumps({**rec, "i": MANY + i})
+    if len(kept) < len(was):                            # fewer pieces now: the others have nothing to show
+        _remove([n for n in was if n not in kept])
+    build = [o.name for o in _named(kept) if BUILD in o]
+    began = {**cut, **{n: loops for s in new_specs.values() if s.get("tool") in ("FILLET", "FILLETSET")          # (an old cut opened)
+                       for n, loops in (s.get("retrim") or {}).items() if n in cut}}
+    there = set(bpy.data.objects.keys())
+    update_builds_using([], build=build, cuts={n: (at, v) for n, v in began.items()} if at is not None else None)
+    # (a set fillet deletes and makes surfaces itself when their number is another one now: surftools.sync_set_pieces)
+    more += [o.name for o in bpy.data.objects if o.name not in there and TOOL_KEY in o and rec.get("run")
+             and (_json(o, TOOL_KEY) or {}).get("run") == rec["run"]]
+    problems = [o["sc_report"][9:] for o in _named(build) if str(o.get("sc_report", "")).startswith("History: ")]
+    for n in kept:
+        o = bpy.data.objects.get(n)
+        if o is not None and BUILD not in o:
+            _relink(o, link_of(o)[1])
+    return _opened(op, context, idname, data, _named(kept + more), picks, "", gone, problems, also, cuts)
 
 
 def _run_stitch(op, context, orig, idname, data, group, picks):
     """Stitch And Seam opened again: it fills the pieces there are itself (stitchseam.rebuild). The first run only plans."""
     from . import stitchseam
-    groups = family(group)
-    stitchseam.reopened = {"groups": [g.name for g in groups], "first": data["first"], "error": "", "done": []}
+    names, rec = [g.name for g in family(group)], _json(group, TOOL_KEY) or {}
+    stitchseam.reopened = {"groups": list(names), "first": data["first"], "error": "", "done": []}
     try:
         r = orig(op, context)
         error = stitchseam.reopened["error"] or ("" if 'FINISHED' in r else "the tool builds nothing with these inputs and options")
-        done = [o for o in (bpy.data.objects.get(n) for n in stitchseam.reopened["done"]) if o is not None]
+        done = _named(stitchseam.reopened["done"])
     except Exception as e:
         error, done = str(e), []
     finally:
         stitchseam.reopened = None
-    rec = _json(group, TOOL_KEY) or {}
+    groups = _named(names)
     r = _opened(op, context, idname, data, groups if data["first"] or error else done, picks, error, (), also=rec.get("also"))
     if not error:
         stitchseam.pick_pieces(context, done or groups)
@@ -991,6 +1012,8 @@ def _opened(op, context, idname, data, obs, picks, error, gone, problems=(), als
     run = (_json(obs[0], TOOL_KEY) or {}).get("run")
     _write(op, obs, idname, picks, run, gone, also or (), cuts)
     first = data["first"]
+    if data["ob"] not in bpy.data.objects:              # (the fillet has fewer surfaces now: it goes on with one there is)
+        data = {**data, "ob": obs[0].name}
     op.sc_reopen = json.dumps({"ob": data["ob"], "first": False, "gone": list(gone), **picks})
     _repick(context, obs)
     from . import meshman

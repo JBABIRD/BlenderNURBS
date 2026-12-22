@@ -508,7 +508,7 @@ def ensure_presets(xs):
         return
     for i, a in enumerate("xyz"):
         g = xs.groups.add()
-        g.name, g.kind, g.preset = a.upper(), "INCREMENT", True
+        g.name, g.kind, g.preset = f"{a.upper()} axis aligned 100.00 mm", "INCREMENT", True
         for b in "xyz":
             setattr(g, "use_" + b, a == b)
         xs.groups.move(len(xs.groups) - 1, i)
@@ -553,12 +553,16 @@ def references(context, kind, isoparms=False):
     return {"REFERENCE": pl + [o for o in curves if curve_plane(o) is not None], "PLANAR": pl[:1]}.get(kind, [])
 
 
+# (alias_check/CROSS_SECTIONS_2027.md)
+NAMES = {"INCREMENT": "Axis Group", "DISCRETE": "{} Group", "REFERENCE": "Picked Reference Group", "PLANAR": "Planar Group", "RADIAL": "Radial Group"}
+
+
 def new_group(context, kind, axis="X"):
     """A group of sections, applied to the picked objects (All Objects: to every visible one)."""
     xs = settings(context)
     ensure_presets(xs)
     obs = targets(context, xs)
-    name = _free_name(xs, "My XSections")                    # Alias' stored name
+    name = _free_name(xs, NAMES[kind].format(axis))
     g = xs.groups.add()
     g.name, g.kind, g.axis = name, kind, axis
     add_refs(g.objects, obs)
@@ -771,12 +775,128 @@ def merged(lines, gap):
     return out
 
 
-def promote(context, group, tol, sort=True, merge=True):
-    """The group's sections as curves of degree 1 within tol of them. Returns the curve objects."""
+def halved(S, o, n, pts, tol):
+    """A surface's section as Alias' section data: halved, by the surface parameter that runs along it, until each chord lies within
+    tol / 2 of the section. None where neither parameter runs one way (a closed section, one that turns back)."""
+    sc = dynsection._sc()
+    uv = np.array([sc.surface_closest(S, tuple(map(float, p)))[:2] for p in pts], dtype=float)
+    size = np.array([S[2][-S[0] - 1] - S[2][S[0]], S[3][-S[1] - 1] - S[3][S[1]]])
+    runs = np.abs(uv[-1] - uv[0]) / size
+    for a in np.argsort(-runs):
+        d = np.diff(uv[:, a]) * np.sign(uv[-1, a] - uv[0, a])
+        if runs[a] > 1e-6 and (d > -1e-9 * size[a]).all():     # (a point may come twice)
+            break
+    else:
+        return None
+    along, across = uv[:, a], uv[:, 1 - a]
+    if along[0] > along[-1]:
+        along, across, pts = along[::-1], across[::-1], pts[::-1]
+    lo = np.array([S[2][S[0]], S[3][S[1]]])[1 - a]
+    ends = [np.asarray(pts[0], dtype=float), np.asarray(pts[-1], dtype=float)]
+
+    def at(t):
+        """The section where the running parameter is t: the other one by the secant rule."""
+        def f(w):
+            q = np.array(sc.surface_eval(S, [(t, w) if a == 0 else (w, t)])[0][0], dtype=float)
+            return q, float((q - o) @ n)
+        w0 = float(np.interp(t, along, across))
+        h = 1e-4 * size[1 - a]
+        w1 = w0 + (h if w0 + h <= lo + size[1 - a] else -h)
+        (q0, f0), (q1, f1) = f(w0), f(w1)
+        for _ in range(30):
+            if abs(f0) < 1e-12 * (1.0 + np.linalg.norm(q0)) or f1 == f0:
+                break
+            w = min(max(w0 - f0 * (w1 - w0) / (f1 - f0), lo), lo + size[1 - a])
+            w1, q1, f1 = w0, q0, f0
+            w0 = w
+            q0, f0 = f(w)
+        if abs(f0) > 1e-3 * tol:
+            raise ValueError("no section there")
+        return q0
+
+    def far(p, q, m):
+        d = q - p
+        return float(np.linalg.norm(m - p - d * min(max(float((m - p) @ d) / max(float(d @ d), 1e-300), 0.0), 1.0)))
+
+    out = [ends[0]]
+
+    def go(t0, p0, t1, p1, depth):
+        tm = 0.5 * (t0 + t1)
+        m = at(tm)
+        if depth < 12 and max(far(p0, p1, x) for x in (m, at(0.5 * (t0 + tm)), at(0.5 * (tm + t1)))) > 0.5 * tol:
+            go(t0, p0, tm, m, depth + 1)
+            go(tm, m, t1, p1, depth + 1)
+        else:
+            out.append(p1)
+
+    go(along[0], ends[0], along[-1], ends[1], 0)
+    return np.array(out)
+
+
+def promote_nurbs(context, group, tol, sort=True):
+    """The group's sections as curves of degree 3 (cubic pieces, their middles within tol), one for each piece of each surface: Alias
+    does not merge these. A mesh's sections are polylines, they stay of degree 1."""
     from . import is_surface
-    from .curveedit import new_curve, sort_sections
     from .diagnose import face_of
+    pl, faces, rows = planes(group), {}, []
+    for name, k, pts in sections(group):
+        ob = bpy.data.objects[name]
+        if not is_surface(ob):
+            rows.append((k, dynsection.polyline_curve(pts)))
+            continue
+        if name not in faces:
+            faces[name] = face_of(ob)[0]
+        o, n = np.array(pl[k][0]), np.array(pl[k][1].col[2])
+        crv = None
+        # from its ends alone where that follows the section (few pieces), else through more of its points
+        for few in ([pts[0], pts[-1]], [pts[i] for i in np.unique(np.linspace(0, len(pts) - 1, 5).astype(int))], pts):
+            try:
+                c = dynsection.section_curve(faces[name], o, n, few, tol)
+            except (ValueError, RuntimeError):
+                continue
+            if few is pts or _follows(c, pts, tol):
+                crv = c
+                break
+        if crv is not None:
+            rows.append((k, crv))
+    return _build(context, [c for _k, c in sorted(rows, key=lambda r: r[0])], sort)
+
+
+def _follows(crv, pts, tol):
+    """Whether a curve lies within tol of all the points."""
+    from . import sc
+    P = np.array([sc.curve_eval(crv, float(t), 0)[0] for t in np.linspace(crv[1][0], crv[1][-1], 257)], dtype=float)
+    A, d = P[:-1], np.diff(P, axis=0)
+    dd = np.maximum((d * d).sum(1), 1e-300)
+    for q in np.asarray(pts, dtype=float):
+        t = np.clip(((q - A) * d).sum(1) / dd, 0.0, 1.0)[:, None]
+        if np.linalg.norm(q - A - t * d, axis=1).min() > tol:
+            return False
+    return True
+
+
+def _build(context, curves, sort):
+    """The promoted curves in a group xsec_group (Alias: one for each run), with sort in the section layers."""
+    from .curveedit import new_curve, sort_sections
     from .groups import alias_name
+    from .importing import _parent, new_group
+    if not curves:
+        return []
+    g = new_group(context, alias_name("xsec_group"))
+    made = []
+    for c in curves:
+        ob = new_curve(context, alias_name("xsec"), c)
+        _parent(ob, g)
+        made.append(ob)
+    if sort:
+        sort_sections(context, made)
+    return made
+
+
+def promote(context, group, tol, sort=True, merge=True):
+    """The group's sections as curves of degree 1 within tol of them (Alias: Section Data). Returns the curve objects."""
+    from . import is_surface
+    from .diagnose import face_of
     pl, faces, by_plane = planes(group), {}, {}
     for name, k, pts in sections(group):
         P = np.array(pts, dtype=float)
@@ -784,29 +904,39 @@ def promote(context, group, tol, sort=True, merge=True):
         if is_surface(ob):
             if name not in faces:
                 faces[name] = face_of(ob)[0]
+            o, n = np.array(pl[k][0]), np.array(pl[k][1].col[2])
             try:
-                P = chords(dynsection.section_curve(faces[name], np.array(pl[k][0]), np.array(pl[k][1].col[2]), pts, 0.2 * tol), 0.4 * tol)
+                H = halved(faces[name], o, n, pts, tol)
+            except (ValueError, RuntimeError):
+                H = None
+            if H is not None:
+                by_plane.setdefault(k, []).append((H, True))
+                continue
+            try:
+                P = chords(dynsection.section_curve(faces[name], o, n, pts, 0.2 * tol), 0.4 * tol)
             except (ValueError, RuntimeError):
                 continue
-        by_plane.setdefault(k, []).append(P)
-    made = []
+        by_plane.setdefault(k, []).append((thin(P, 0.4 * tol), False))
+    out = []
     for k in sorted(by_plane):
-        lines = merged(by_plane[k], context.scene.surfcore_tol_position) if merge else by_plane[k]
-        for P in lines:
-            P = thin(P, 0.4 * tol)
+        lines = [P for P, _exact in by_plane[k]]
+        for P in merged(lines, context.scene.surfcore_tol_position) if merge else lines:
+            if not all(exact for _P, exact in by_plane[k]):
+                P = thin(P, 0.4 * tol)
             if len(P) >= 2 and np.linalg.norm(np.diff(P, axis=0), axis=1).sum() > 0.0:
-                made.append(new_curve(context, alias_name("xsec"), dynsection.polyline_curve(P)))
-    if sort and made:
-        sort_sections(context, made)
-    return made
+                out.append(dynsection.polyline_curve(P))
+    return _build(context, out, sort)
 
 
 class SURFCORE_OT_xsec_promote(bpy.types.Operator):
-    """Promote (Cross Section Editor, Tools): the sections of the active group as section curves of degree 1; Fit Curve makes smooth
-    curves of them"""
+    """Promote (Cross Section Editor, Tools): the sections of the active group as curves, in a group xsec_group: section data (degree 1) or
+    NURBS (degree 3)"""
     bl_idname = "surfcore.xsec_promote"
     bl_label = "Promote"
     bl_options = {'REGISTER', 'UNDO'}
+    kind: EnumProperty(name="Sections Type", default="DATA", description="Alias: Section Data",
+                       items=[("DATA", "Section Data", "Curves of degree 1; Fit Curve makes smooth curves of them"),
+                              ("NURBS", "NURBS", "Curves of degree 3, one for each piece of each surface (not merged)")])
     sort: BoolProperty(name="Sort Sections", default=True,
                        description="Alias: on. Into the layers X_sections, Y_sections, Z_sections and Other_sections")
     merge: BoolProperty(name="Merge Sections", default=True,
@@ -814,10 +944,21 @@ class SURFCORE_OT_xsec_promote(bpy.types.Operator):
     tolerance: FloatProperty(name="Tolerance", default=0.0001, min=1e-8, unit='LENGTH', precision=4,
                              description="Alias: 0.1 mm. How far the curves may lie from the sections")
 
+    def draw(self, _context):
+        col = self.layout.column()
+        col.use_property_split = True
+        col.prop(self, "kind", expand=True)
+        col.prop(self, "sort")
+        row = col.row()
+        row.active = self.kind == "DATA"
+        row.prop(self, "merge")
+        col.prop(self, "tolerance")
+
     def execute(self, context):
         xs = settings(context)
         g = xs.groups[xs.index] if 0 <= xs.index < len(xs.groups) else None
-        made = promote(context, g, self.tolerance, self.sort, self.merge) if g is not None else []
+        made = [] if g is None else promote_nurbs(context, g, 0.01 * self.tolerance, self.sort) if self.kind == "NURBS" else \
+            promote(context, g, self.tolerance, self.sort, self.merge)
         if not made:
             self.report({'INFO'}, "Promote: the active group has no sections; pick surfaces or meshes and Apply it")
             return {'CANCELLED'}
@@ -931,7 +1072,8 @@ def draw_control(layout, context):
         else:
             if g.kind == "RADIAL":
                 col.prop(g, "radial")
-            col.prop(g, "chain")
+            if g.kind == "RADIAL" or g.chain:                    # (Alias: Radial only)
+                col.prop(g, "chain")
             col.label(text=f"{'Driving curves' if g.kind == 'RADIAL' else 'Number of References'}: {n}")
         col.operator("surfcore.xsec_refs", text="Use Picked Plane" if g.kind == "PLANAR" else "Set References")
     if not g.preset:

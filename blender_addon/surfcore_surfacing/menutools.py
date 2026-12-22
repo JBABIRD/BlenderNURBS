@@ -640,8 +640,7 @@ def _layer(ob):
 # --------------------------------------------------------------------------- Information Window as Alias 2027.1
 # Laid out as Alias 2027.1's (alias_check/DELETE_HISTORY_2027.md, "Information Window"): a header per object (name, pin;
 # Name, Bounding Box, Invisible, Layer, Layer Name), then the foldable sections Transform Info, Pivot Info, Bounding Box Info,
-# Surf Geometry Info, Metadata. Curve Geometry Info (Form, Degree, Spans, Param. Min / Max) was not recorded: built like the
-# surface's. Surfcore's own rows (type, group, CVs, rational, trimmed, curve on surface, history, comment) come last.
+# Surf Geometry Info, Metadata. Curve Geometry Info: alias_check/INFORMATION_WINDOW_2027.md. Surfcore's own rows (type, group, CVs, rational, trimmed, curve on surface, history, comment) come last.
 
 BBOX_KEY = "sc_info_bbox"       # Bounding Box on: the display's draw type before (restored when off)
 _PINNED = []                    # objects whose information stays shown when the pick changes (this session)
@@ -697,17 +696,17 @@ def pivot_info(ob, scene=None):
 
 
 def world_points(ob):
-    """The points the bounding box is taken from, in world space: the display mesh (the trimmed surface, the curve's polyline),
-    else the CVs, else an object's own mesh; None for objects without geometry."""
+    """The points the bounding box is taken from, in world space: a curve's or surface's CVs (as Alias 2027.1, also where the shape
+    stays inside them; alias_check/INFORMATION_WINDOW_2027.md), else the display mesh or an object's own mesh; None without geometry."""
     import numpy as np
     from . import display_child, cage_array, to_world
     from .curves import is_sc_curve
     from . import is_surface
-    d = display_child(ob)
-    src = d if d is not None and d.type == 'MESH' and len(d.data.vertices) else None
-    if src is None and (is_surface(ob) or is_sc_curve(ob)):
+    if is_surface(ob) or is_sc_curve(ob):
         P = np.array(to_world(ob, cage_array(ob)), dtype=np.float64).reshape(-1, 3)
         return P if len(P) else None
+    d = display_child(ob)
+    src = d if d is not None and d.type == 'MESH' and len(d.data.vertices) else None
     src = src or (ob if ob.type == 'MESH' and len(ob.data.vertices) else None)
     if src is None:
         return None
@@ -725,6 +724,21 @@ def bbox_info(ob, scene=None):
     k = mm_per_unit(scene or bpy.context.scene)
     lo, hi = P.min(axis=0) * k, P.max(axis=0) * k
     return [("Min", _xyz(lo)), ("Max", _xyz(hi)), ("Size", _xyz(hi - lo))]
+
+
+def _curve_ends(ob):
+    """Tangent (unit, at the start), First / Last CV Position, Distance (first to last), ABS Length (its size) and Arc Length, in world mm."""
+    from . import sc
+    from .curveedit import world
+    from .measure import arc_length
+    from .units import mm_per_unit
+    k = mm_per_unit(bpy.context.scene)
+    c = world(ob)
+    a, b = Vector(c[2][0]), Vector(c[2][-1])
+    t = Vector(sc.curve_eval(c, float(c[1][c[0]]), 1)[1])
+    t = t.normalized() if t.length > 0.0 else next((Vector(q) - a for q in c[2] if (Vector(q) - a).length > 0.0), t).normalized()
+    return [("Tangent", _xyz(t)), ("First CV Position", _xyz(a * k)), ("Last CV Position", _xyz(b * k)), ("Distance", _xyz((b - a) * k)),
+            ("ABS Length", (_num((b - a).length * k),)), ("Arc Length", (_num(arc_length(c) * k),))]
 
 
 def alias_geometry(ob):
@@ -757,12 +771,9 @@ def alias_geometry(ob):
         d = curve_def(ob)
         pts = [tuple(p) for p in cage_points(ob)]
         deg, kn, n = d["degree"], d.get("knots"), len(pts)
-        r = _knot_range(kn, deg, n)
-        rows = [("Form", (_form(_closed(pts, 1e-7), bool(kn) and _wraps(deg, kn, n)),)), ("Degree", (str(deg),)),
-                ("Spans", (str(_spans(kn, deg, n)),))]
-        if r:
-            rows += [("Param. Min", (_num(r[0]),)), ("Param. Max", (_num(r[1]),))]
-        return "Curve Geometry Info", rows
+        rows = [("Degree", (str(deg),)), ("Spans", (str(_spans(kn, deg, n)),)),
+                ("Form", (_form(_closed(pts, 1e-7), bool(kn) and _wraps(deg, kn, n)),))]
+        return "Curve Geometry Info", rows + _curve_ends(ob)
     return None, []
 
 
@@ -855,10 +866,12 @@ def info_sections(ob, scene=None):
 
 
 def shown_objects(context):
-    """The pinned objects that still exist, then the picked ones."""
+    """The pinned objects that still exist, then the picked ones, the last picked first (as Alias)."""
+    from .surftools import _pick_order
     _PINNED[:] = [n for n in _PINNED if n in bpy.data.objects]
     obs = [bpy.data.objects[n] for n in _PINNED]
-    return obs + [o for o in _picked(context) if o not in obs]
+    at = {n: i for i, n in enumerate(_pick_order)}
+    return obs + sorted((o for o in _picked(context) if o not in obs), key=lambda o: -at.get(o.name, -1))
 
 
 def _draw_rows(lay, rows):
@@ -1373,7 +1386,36 @@ def _mentioned(skip=()):
     return names
 
 
-def clean_up(scene, null_nodes=True, layers=True, shaders=True, cos=True, locators=True, sets=True):
+def _zero_all(scene):
+    """Clean Up's Zero Transforms: rotation and scale out of every group, curve and surface of the scene; everything stays where it is.
+    Returns the names of what was turned or scaled."""
+    from mathutils import Matrix
+    from .importing import GROUP_KEY
+    from .surfedit import zero_transforms
+    layer = next((v for v in scene.view_layers if v == bpy.context.view_layer), scene.view_layers[0])
+    layer.update()
+    done = []
+    groups = [o for o in scene.objects if GROUP_KEY in o and max(abs(o.matrix_world[i][j] - (i == j)) for i in range(3) for j in range(3)) > 1e-7]
+    for g in sorted(groups, key=lambda o: len(_parents(o))):              # the outer ones first
+        kids = [(c, c.matrix_world.copy()) for c in g.children]
+        g.matrix_world = Matrix.Translation(g.matrix_world.translation)
+        layer.update()
+        for c, M in kids:
+            c.matrix_world = M
+        layer.update()
+        done.append(g.name)
+    return done + zero_transforms(list(scene.objects))
+
+
+def _parents(o):
+    out = []
+    while o.parent is not None:
+        o = o.parent
+        out.append(o)
+    return out
+
+
+def clean_up(scene, null_nodes=False, layers=True, shaders=True, cos=True, locators=True, sets=True, history=False, zero=False):
     """Delete > Clean Up: remove only what the options name. Returns {kind: [names removed]}."""
     from .cadio import SURFCORE_MATERIALS
     from .importing import GROUP_KEY
@@ -1425,30 +1467,47 @@ def clean_up(scene, null_nodes=True, layers=True, shaders=True, cos=True, locato
         out["sets"] = gone
         if gone:
             _store_sets(scene, {k: v for k, v in ss.items() if k not in gone}, excl)
+    if history:
+        out["construction histories"] = list(delete_history([o for o in scene.objects if history_found(o)]))
+    if zero:
+        out["zeroed transforms"] = _zero_all(scene)
     return out
 
 
 class SURFCORE_OT_clean_up(bpy.types.Operator):
     """Clean Up (Alias: Delete): delete unused items (null nodes, empty layers and folders, unused shaders, unused
-    curves on surface, locators, empty sets) as the options say; reports what it removed"""
+    curves on surface, locators, empty sets; construction history, transforms) as the options say; asks first, reports what it removed"""
     bl_idname = "surfcore.clean_up"
     bl_label = "Clean Up"
     bl_options = {'REGISTER', 'UNDO'}
 
-    # Alias' option box (help 2022 / 2023; defaults from its prefs mo_dellayers, mo_delshaders, mo_delcos, mo_dellocators,
-    # mo_delemptysets: all on; Delete Null Nodes has no saved default that could be told apart: on, as the others)
-    null_nodes: BoolProperty(name="Delete Null Nodes", default=True, description="Delete all unused null nodes in the current scene")
+    # Alias 2027.1's option box, its order and defaults (alias_check/CLEAN_UP_2027.md)
+    null_nodes: BoolProperty(name="Delete Null Nodes", default=False, description="Delete all unused null nodes in the current scene")
     layers: BoolProperty(name="Delete Empty Layers and Folders", default=True,
                          description="Delete all empty layers and folders in the current scene")
     shaders: BoolProperty(name="Delete Unused Shaders", default=True, description="Delete all unused shaders in the current scene")
     cos: BoolProperty(name="Delete Unused Curves on Surface", default=True,
                       description="Delete all unused curves on surface in the current scene")
     locators: BoolProperty(name="Delete Locators", default=True, description="Delete all locators in the current scene")
-    sets: BoolProperty(name="Delete Empty Sets", default=True,
+    sets: BoolProperty(name="Delete Empty Selection Sets", default=True,
                        description="Delete all selection sets that do not contain objects or object components")
+    history: BoolProperty(name="Delete Construction History", default=False,
+                          description="Alias: off. Delete the construction history of every object in the current scene")
+    zero: BoolProperty(name="Zero Transforms", default=False,
+                       description="Alias: off. Take rotation and scale out of every group, curve and surface; the shapes stay where they are")
+    ORDER = ("null_nodes", "layers", "shaders", "sets", "cos", "locators", "history", "zero")
+
+    def draw(self, _context):
+        col = self.layout.column()
+        for p in self.ORDER:
+            col.prop(self, p)
+
+    def invoke(self, context, _event):
+        # Alias asks "Are you sure you want to clean up the following items?" after its options: here both in one dialog
+        return context.window_manager.invoke_props_dialog(self, width=360, title="Clean up the following items?", confirm_text="Yes")
 
     def execute(self, context):
-        got = clean_up(context.scene, self.null_nodes, self.layers, self.shaders, self.cos, self.locators, self.sets)
+        got = clean_up(context.scene, self.null_nodes, self.layers, self.shaders, self.cos, self.locators, self.sets, self.history, self.zero)
         parts = [f"{len(v)} {k}" + (" (" + ", ".join(v[:4]) + (" ..." if len(v) > 4 else "") + ")" if v else "")
                  for k, v in got.items()]
         if not any(got.values()):

@@ -4649,6 +4649,26 @@ def _refresh(ob):
         crv_display(ob)
 
 
+def zero_transforms(obs):
+    """Alias: translation, rotation and scale go to zero, the CVs keep their world positions and the pivot stays where it was
+    (alias_check/TRANSFORM_2027.md). Returns the names of the curves and surfaces it changed."""
+    from mathutils import Matrix
+    from . import cage_points, is_surface, set_cage_points, to_local, to_world
+    from .curves import is_sc_curve
+    done = []
+    for ob in obs:
+        if not (is_surface(ob) or is_sc_curve(ob)):
+            continue
+        M = ob.matrix_world.copy()
+        pts_w = to_world(ob, cage_points(ob))
+        ob.matrix_world = Matrix.Translation(M.translation)
+        set_cage_points(ob, to_local(ob, pts_w))
+        _refresh(ob)
+        if max(abs(M[i][j] - (i == j)) for i in range(3) for j in range(3)) > 1e-7:
+            done.append(ob.name)
+    return done
+
+
 class SURFCORE_OT_zero_transforms(bpy.types.Operator):
     """Zero Transforms: keep the shape and the pivot, reset rotate and scale (the CVs carry the transform)"""
     bl_idname = "surfcore.zero_transforms"
@@ -4656,18 +4676,7 @@ class SURFCORE_OT_zero_transforms(bpy.types.Operator):
     bl_options = {'REGISTER', 'UNDO'}
 
     def execute(self, context):
-        from mathutils import Matrix
-        from . import cage_points, is_surface, set_cage_points, to_local, to_world
-        from .curves import is_sc_curve
-        for ob in context.selected_objects:
-            if not (is_surface(ob) or is_sc_curve(ob)):
-                continue
-            # Alias: translation, rotation and scale go to zero, the CVs keep their world positions and the
-            # pivot stays where it was (alias_check/TRANSFORM_2027.md)
-            pts_w = to_world(ob, cage_points(ob))
-            ob.matrix_world = Matrix.Translation(ob.matrix_world.translation)
-            set_cage_points(ob, to_local(ob, pts_w))
-            _refresh(ob)
+        zero_transforms(context.selected_objects)
         return {'FINISHED'}
 
 

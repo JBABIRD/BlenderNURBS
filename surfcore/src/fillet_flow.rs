@@ -604,7 +604,7 @@ pub(crate) fn cut(f: &NurbsSurface, a: Face, b: Face, flows: &Flows, tol: f64, m
     // a ring (round a pipe) that lies on both surfaces all the way has no ends to cut
     let ring = t0 == 0.0 && t1 == 1.0 && [0.0, 0.5, 1.0].iter().all(|&s| at(f, s, 0.0).distance(at(f, s, 1.0)) < 1e-6 * at(f, s, 0.0).distance(at(f, s, 0.5)));
     let lines = if ring { vec![vec![0.0; ROWS], vec![track.starts[1]; ROWS]] } else { track.lines(flows, false)? };
-    let cols = 121usize;
+    let cols = if crate::build::is_closer() { crate::build::CLOSE_COLS } else { 121 };
     let mut grid = Vec::with_capacity(ROWS * cols);
     for (i, s) in rows().enumerate() {
         let (y0, y1) = (lines[0][i], lines[1][i]);

@@ -662,12 +662,126 @@ thread_local! {
     static FINE_CORE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Set by [`fewest_spans`] and [`contact_normals`] when a fit misses the angle tolerance at the contacts.
     pub(crate) static MISSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The position tolerance the fillets are held to ([`within`]); infinite: none given.
+    static LIMIT: std::cell::Cell<f64> = const { std::cell::Cell::new(f64::INFINITY) };
+    /// Built once more because the result missed its surfaces ([`closer`]): the share of the tolerance to aim at, 0 otherwise.
+    static CLOSER: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) };
+}
+
+/// Sets a thread's value and puts the old one back at the end.
+struct Held<T: Copy + 'static>(&'static std::thread::LocalKey<std::cell::Cell<T>>, T);
+
+impl<T: Copy + 'static> Held<T> {
+    fn new(key: &'static std::thread::LocalKey<std::cell::Cell<T>>, value: T) -> Self {
+        Held(key, key.replace(value))
+    }
+}
+
+impl<T: Copy + 'static> Drop for Held<T> {
+    fn drop(&mut self) {
+        self.0.set(self.1);
+    }
+}
+
+/// Run `f` with a position tolerance: a fillet that comes out farther than `limit` from its surfaces (large radii: its own
+/// tolerance goes with the radius) is built once more closer to its sections. Alias stays within 0.004 mm at a radius of 50 mm
+/// (alias_check/FILLET_ACCURACY_2027.md). None: no such limit.
+pub fn within<T>(limit: Option<f64>, f: impl FnOnce() -> T) -> T {
+    let _held = Held::new(&LIMIT, limit.filter(|x| *x > 0.0).unwrap_or(f64::INFINITY));
+    f()
+}
+
+/// Run `f` as [`closer`]'s second build aiming at this `share` of the tolerance (Build Theoretical, whose sections the add-on makes).
+pub fn built_closer<T>(share: f64, f: impl FnOnce() -> T) -> T {
+    let _held = Held::new(&CLOSER, share);
+    f()
+}
+
+/// Whether this is the second build of [`closer`].
+pub(crate) fn is_closer() -> bool {
+    CLOSER.get() > 0.0
+}
+
+/// The tolerance of a fit: `tol`, in [`closer`]'s second build no more than half the limit, times its share.
+pub(crate) fn close_tol(tol: f64) -> f64 {
+    if is_closer() { tol.min(0.5 * LIMIT.get()) * CLOSER.get() } else { tol }
+}
+
+/// The fillet `first`, or where it misses its surfaces (`miss`: gap and angle in degrees at the contacts; over [`LIMIT`] or
+/// [`FILLET_ANGLE_TOL_DEG`]) the one of `again`: the ball's centre line traced on true offsets and at even steps, more sections, up to
+/// [`MORE_SPANS`] spans. Taken only when it is within both or misses by less than half as much (a kink of the inputs stays).
+pub(crate) fn closer<R>(first: R, miss: &dyn Fn(&R) -> (f64, f64), again: &dyn Fn() -> Result<R, Error>) -> R {
+    if is_closer() || FINE_CORE.get() {
+        return first;
+    }
+    let over = |r: &R| { let m = miss(r); (m.0 / LIMIT.get()).max(m.1 / FILLET_ANGLE_TOL_DEG) };
+    let was = over(&first);
+    if was <= 1.0 {
+        return first;
+    }
+    let mut best: Option<(R, f64)> = None;
+    let mut before = f64::MAX;
+    for share in [1.0, 0.5, 0.2] {
+        let got = { let _held = Held::new(&CLOSER, share); again() };
+        let Ok(r) = got else { break };
+        let x = over(&r);
+        if best.as_ref().is_none_or(|b| x < b.1) {
+            best = Some((r, x));
+        }
+        // (within, or a kink that no closer fit takes away)
+        if x <= 1.0 || (x - before).abs() < 0.01 * x {
+            break;
+        }
+        before = x;
+    }
+    match best {
+        Some((r, x)) if x <= 1.0 || x < 0.5 * was => r,
+        _ => first,
+    }
+}
+
+/// How far the long edges of the fillet `g` (u0 on one of `a`, u1 on one of `b`) lie from those surfaces: the largest gap and, with
+/// `tangent`, the largest angle in degrees between the tangent planes. Between the stations of the fit too; points beyond the
+/// surfaces' borders do not count. Where two surfaces meet the better one counts.
+pub fn contact_miss(g: &NurbsSurface, a: &[&NurbsSurface], b: &[&NurbsSurface], tangent: bool, near: f64) -> (f64, f64) {
+    let ((u0, u1), (v0, v1)) = (g.domain_u(), g.domain_v());
+    let mut worst: (f64, f64) = (0.0, 0.0);
+    let mut breaks: Vec<f64> = g.knots_v[g.degree_v..g.knots_v.len() - g.degree_v].to_vec();
+    breaks.dedup_by(|x, y| (*x - *y).abs() < 1e-12 * (v1 - v0));
+    let each = (24 / (breaks.len() - 1).max(1)).max(4);
+    let vs: Vec<f64> = breaks.windows(2).flat_map(|w| (0..each).map(|k| w[0] + (w[1] - w[0]) * k as f64 / each as f64)).chain([v1]).collect();
+    for (u, on) in [(u0, a), (u1, b)] {
+        let closed: Vec<(bool, bool)> = on.iter().map(|s| closed_directions(s)).collect();
+        for &v in &vs {
+            let p = g.point(u, v);
+            let hits: Vec<(f64, f64, f64)> = on.iter().map(|s| surface_closest(s, p)).collect();
+            let Some(k) = (0..on.len()).min_by(|&x, &y| hits[x].2.total_cmp(&hits[y].2)) else { continue };
+            let ((ua, ub), (va, vb)) = (on[k].domain_u(), on[k].domain_v());
+            let h = hits[k];
+            if !closed[k].0 && (h.0 == ua || h.0 == ub) || !closed[k].1 && (h.1 == va || h.1 == vb) {
+                continue;
+            }
+            worst.0 = worst.0.max(h.2);
+            let Some(n) = unit_normal(g, u, v).filter(|_| tangent) else { continue };
+            let angle = (0..on.len())
+                .filter(|&x| hits[x].2 <= h.2 + near)
+                .filter_map(|x| unit_normal(on[x], hits[x].0, hits[x].1))
+                .map(|m| { let w = n.angle_deg(m); w.min(180.0 - w) })
+                .fold(f64::MAX, f64::min);
+            if angle < f64::MAX {
+                worst.1 = worst.1.max(angle);
+            }
+        }
+    }
+    worst
 }
 
 /// Spans along a fillet when none are asked for; [`MORE_SPANS`] where it is built once more because it missed the angle tolerance
 /// (inside a tight bend, where the ball's centre line bends almost as tightly as the ball, 24 even spans left 1.5 deg).
 const SPANS: usize = 24;
 const MORE_SPANS: usize = 96;
+/// Stations along the fillet in [`closer`]'s second build.
+pub(crate) const CLOSE_COLS: usize = 361;
 
 /// The number of spans to try after `n`: one more, above the usual number an eighth more.
 pub(crate) fn more_spans(n: usize) -> usize {
@@ -676,7 +790,7 @@ pub(crate) fn more_spans(n: usize) -> usize {
 
 /// The most spans along a fillet nobody asked a number for.
 pub(crate) fn most_spans() -> usize {
-    if SEEK_CORE.get() && SHORT.get() { MORE_SPANS } else { SPANS }
+    if is_closer() || SEEK_CORE.get() && SHORT.get() { MORE_SPANS } else { SPANS }
 }
 
 /// Run `f` with the ball's own fit ([`fillet_core_ex`]) not held to its few spans: a third of its stations, up to 160.
@@ -689,20 +803,21 @@ pub(crate) fn finely<T>(f: impl FnOnce() -> T) -> T {
 
 /// [`fillet_spans`] with a [`Section`]. Where the result's normals at the contacts miss Alias' angle tolerance
 /// ([`FILLET_ANGLE_TOL_DEG`]; seen at the start / end of a ring where a pipe leaves a pipe), it is built once more with the ball's
-/// own fit taking more spans for it too; fillets that meet both tolerances come out as before.
+/// own fit taking more spans for it too; fillets that meet both tolerances come out as before. What still misses goes to [`closer`].
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn fillet_shaped(a: &NurbsSurface, b: &NurbsSurface, radius: f64, side_a: f64, side_b: f64, tol: f64, min_spans: usize, shape: &Section, ends: Option<Ends>) -> Result<(NurbsSurface, Vec<(f64, f64)>, Vec<(f64, f64)>), Error> {
     SHORT.set(false);
-    let first = fillet_shaped_once(a, b, radius, side_a, side_b, tol, min_spans, shape, ends);
+    let mut first = fillet_shaped_once(a, b, radius, side_a, side_b, tol, min_spans, shape, ends);
     if first.is_ok() && MISSED.get() && !SEEK_CORE.get() {
         SEEK_CORE.set(true);
         let again = fillet_shaped_once(a, b, radius, side_a, side_b, tol, min_spans, shape, ends);
         SEEK_CORE.set(false);
         if again.is_ok() {
-            return again;
+            first = again;
         }
     }
-    first
+    let tangent = !matches!(shape, Section::Fixed(_));
+    first.map(|f| closer(f, &|f| contact_miss(&f.0, &[a], &[b], tangent, tol), &|| fillet_shaped_once(a, b, radius, side_a, side_b, close_tol(tol), min_spans, shape, ends)))
 }
 
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
@@ -910,7 +1025,7 @@ fn fillet_to_edges(f: &NurbsSurface, a: &NurbsSurface, b: &NurbsSurface, tol: f6
     // (alias_check/FILLET_2027.md, curved test part) each end lies in the plane of the two input edges
     // there; where the edges are not (nearly) in one plane, the end runs straight in the fillet's
     // parameters from one contact to the other.
-    let (rows, cols) = (21usize, 121usize);
+    let (rows, cols) = (21usize, if is_closer() { CLOSE_COLS } else { 121 });
     let ends = |ta: f64, tb: f64| -> Vec<f64> {
         let lin: Vec<f64> = (0..rows).map(|i| { let s = i as f64 / (rows - 1) as f64; ta * (1.0 - s) + tb * s }).collect();
         let (pa, pb) = (at(u0, ta), at(u1, tb));
@@ -1299,7 +1414,7 @@ fn fillet_core(a: &NurbsSurface, b: &NurbsSurface, radius: f64, side_a: f64, sid
 pub(crate) fn fillet_core_ex(a: &NurbsSurface, b: &NurbsSurface, radius: f64, side_a: f64, side_b: f64, tol: f64, min_spans: usize, section: &Section, degree_along: usize, on: Option<OnBoth>) -> Result<(NurbsSurface, Vec<(f64, f64)>, Vec<(f64, f64)>), Error> {
     let mut centers = ball_line(a, b, radius, side_a, side_b, on)?;
     start_ring(&mut centers, a, b, on);
-    if FINE_CORE.get() {
+    if FINE_CORE.get() || is_closer() {
         return fillet_along(a, b, radius, &evenly(&centers, a, b, radius), tol, min_spans, section, degree_along);
     }
     let first = fillet_along(a, b, radius, &centers, tol, min_spans, section, degree_along);
@@ -1390,7 +1505,7 @@ fn fillet_along(a: &NurbsSurface, b: &NurbsSurface, radius: f64, centers: &[Vec3
         }
         Ok((s, dev))
     };
-    if FINE_CORE.get() {
+    if FINE_CORE.get() || is_closer() {
         let most = (centers.len() / 3).clamp(1, 160);
         let mut best: Option<(NurbsSurface, f64)> = None;
         for n in [6, 12, 24, 48, 96, 160] {
@@ -1901,21 +2016,11 @@ pub fn fillet_variable_kind(a: &NurbsSurface, b: &NurbsSurface, radii: &[(f64, f
         let rmax = pts.iter().map(|p| p.1).fold(0.0, f64::max);
         return fillet_variable_section(a, b, &pts, section, side_a, side_b, ends).map(|(f, ua, ub)| (f, ua, ub, (rmin, rmax)));
     }
-    let (law, mut est) = variable_law(&pts, kind, section);
+    let (law, est) = variable_law(&pts, kind, section);
     // (Center Radius: on curved inputs the ball corrected per station as the constant fillet corrects its one ball)
     let fix = CenterFix { section, pts: &pts };
     let fix = if kind == VariableKind::Center { Some(&fix) } else { None };
-    // (as fillet_width_flow: the radii found become the estimates)
-    let mut last = Err(Error::Invalid("fillet: no result".into()));
-    for _ in 0..3 {
-        last = fillet_law(a, b, est.0, est.1, &law, section, side_a, side_b, 0.0, ends, fix);
-        match &last {
-            Ok((_, _, _, r)) if r.0 >= 0.6 * est.0 && r.1 <= 1.6 * est.1 => break,
-            Ok((_, _, _, r)) => est = *r,
-            Err(_) => break,
-        }
-    }
-    last
+    fillet_law_from(a, b, est, &law, section, side_a, side_b, 0.0, ends, fix)
 }
 
 /// [`fillet_variable_stations`] for the points of [`fillet_variable_kind`] (the radius is the ball's).
@@ -2014,20 +2119,11 @@ pub fn fillet_width_flow(a: &NurbsSurface, b: &NurbsSurface, width: FilletWidth,
     }
     let law = |_s: f64, na: Vec3, nb: Vec3| width.radius(na, nb);
     // the first guess: a right-angled corner; then the radii found there
-    let mut est = match width {
+    let est = match width {
         FilletWidth::Chord(c) => (c / 2f64.sqrt(), c / 2f64.sqrt()),
         FilletWidth::Tangent(t) => (t, t),
     };
-    let mut last = Err(Error::Invalid("fillet: no result".into()));
-    for _ in 0..3 {
-        last = fillet_law(a, b, est.0, est.1, &law, section, side_a, side_b, tol, ends, None);
-        match &last {
-            Ok((_, _, _, r)) if r.0 >= 0.6 * est.0 && r.1 <= 1.6 * est.1 => break,
-            Ok((_, _, _, r)) => est = *r,
-            Err(_) => break,
-        }
-    }
-    last
+    fillet_law_from(a, b, est, &law, section, side_a, side_b, tol, ends, None)
 }
 
 /// The ball stations of a fillet whose radius follows `law` (see [`fillet_law`]): the inputs extended, the
@@ -2061,12 +2157,18 @@ fn law_stations(a: &NurbsSurface, b: &NurbsSurface, rmin: f64, rmax: f64, law: &
 fn law_stations_on(a: &NurbsSurface, b: &NurbsSurface, ae: NurbsSurface, be: NurbsSurface, rmin: f64, rmax: f64, law: &dyn Fn(f64, Vec3, Vec3) -> f64, side_a: f64, side_b: f64,
                    fix: Option<&CenterFix>) -> Result<LawStations, Error> {
     let rm = 0.5 * (rmin + rmax);
-    let oa = surface_offset(&ae, rm * side_a)?;
-    let ob = surface_offset(&be, rm * side_b)?;
-    let spine = intersect_surfaces(&oa, &ob, 40).into_iter().max_by_key(|c| c.len())
-        .ok_or_else(|| Error::Invalid("the ball does not fit between the surfaces (try the other sides)".into()))?;
-    let mut centers: Vec<Vec3> = spine.iter().map(|x| x.0).collect();
-    let ring = start_ring(&mut centers, &ae, &be, Some(&|p, q| !outside(a, p) && !outside(b, q)));
+    let on = |p: Vec3, q: Vec3| !outside(a, p) && !outside(b, q);
+    let mut centers: Vec<Vec3> = if is_closer() {
+        ball_line(&ae, &be, rm, side_a, side_b, Some(&on))?
+    } else {
+        let spine = intersect_surfaces(&surface_offset(&ae, rm * side_a)?, &surface_offset(&be, rm * side_b)?, 40).into_iter().max_by_key(|c| c.len())
+            .ok_or_else(|| Error::Invalid("the ball does not fit between the surfaces (try the other sides)".into()))?;
+        spine.iter().map(|x| x.0).collect()
+    };
+    let ring = start_ring(&mut centers, &ae, &be, Some(&on));
+    if is_closer() {
+        centers = evenly(&centers, &ae, &be, rm);
+    }
     let (ca, cb) = (closed_directions(&ae), closed_directions(&be));
     let n = centers.len();
     if n < 6 {
@@ -2256,8 +2358,38 @@ pub fn fillet_variable_stations(a: &NurbsSurface, b: &NurbsSurface, radii: &[(f6
 /// Returns the fillet cut to the edges, the contact polylines and the smallest and largest radius used.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn fillet_law(a: &NurbsSurface, b: &NurbsSurface, rmin: f64, rmax: f64, law: &dyn Fn(f64, Vec3, Vec3) -> f64, section: &Section, side_a: f64, side_b: f64, tol: f64, ends: Option<Ends>,
-              fix: Option<&CenterFix>) -> Result<(NurbsSurface, Vec<(f64, f64)>, Vec<(f64, f64)>, (f64, f64)), Error> {
-    let tol = if tol > 0.0 { tol } else { FILLET_TOL_PER_RADIUS * rmin };
+              fix: Option<&CenterFix>) -> Result<LawFillet, Error> {
+    let first = fillet_law_once(a, b, rmin, rmax, law, section, side_a, side_b, tol, ends, fix)?;
+    let (tangent, near) = (!matches!(section, Section::Fixed(_)), FILLET_TOL_PER_RADIUS * rmin);
+    Ok(closer(first, &|f| contact_miss(&f.0, &[a], &[b], tangent, near), &|| fillet_law_once(a, b, rmin, rmax, law, section, side_a, side_b, tol, ends, fix)))
+}
+
+/// A fillet, its contact polylines and the smallest and largest radius used.
+type LawFillet = (NurbsSurface, Vec<(f64, f64)>, Vec<(f64, f64)>, (f64, f64));
+
+/// [`fillet_law`] from the estimates `est` of the radii: up to three times, the radii found becoming the estimates.
+#[allow(clippy::too_many_arguments)]
+fn fillet_law_from(a: &NurbsSurface, b: &NurbsSurface, mut est: (f64, f64), law: &dyn Fn(f64, Vec3, Vec3) -> f64, section: &Section, side_a: f64, side_b: f64, tol: f64, ends: Option<Ends>,
+                   fix: Option<&CenterFix>) -> Result<LawFillet, Error> {
+    let mut used = est;
+    let mut last = Err(Error::Invalid("fillet: no result".into()));
+    for _ in 0..3 {
+        used = est;
+        last = fillet_law_once(a, b, est.0, est.1, law, section, side_a, side_b, tol, ends, fix);
+        match &last {
+            Ok((_, _, _, r)) if r.0 >= 0.6 * est.0 && r.1 <= 1.6 * est.1 => break,
+            Ok((_, _, _, r)) => est = *r,
+            Err(_) => break,
+        }
+    }
+    let (tangent, near) = (!matches!(section, Section::Fixed(_)), FILLET_TOL_PER_RADIUS * used.0);
+    last.map(|f| closer(f, &|f| contact_miss(&f.0, &[a], &[b], tangent, near), &|| fillet_law_once(a, b, used.0, used.1, law, section, side_a, side_b, tol, ends, fix)))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn fillet_law_once(a: &NurbsSurface, b: &NurbsSurface, rmin: f64, rmax: f64, law: &dyn Fn(f64, Vec3, Vec3) -> f64, section: &Section, side_a: f64, side_b: f64, tol: f64, ends: Option<Ends>,
+                   fix: Option<&CenterFix>) -> Result<LawFillet, Error> {
+    let tol = close_tol(if tol > 0.0 { tol } else { FILLET_TOL_PER_RADIUS * rmin });
     if let Some((loops, flows)) = ends {
         let (fa, fb) = faces(a, b, loops);
         let mut why = std::cell::RefCell::new(None);
@@ -2307,10 +2439,10 @@ fn loft_within(sections: &[Vec<Vec3>], proto: &NurbsCurve, moved: &[Vec3], tol: 
     let n = moved.len();
     let tm = crate::ops::chord_params(moved);
     let deg = 5.min(n - 1);
-    let max_spans = (n - deg).clamp(1, 24);
+    let max_spans = (n - deg).clamp(1, if is_closer() { (n / 3).clamp(24, 160) } else { 24 });
     let samples: Vec<f64> = (0..=8).map(|i| i as f64 / 8.0).collect();
     let mut best = None;
-    for spans in 1..=max_spans {
+    for spans in std::iter::successors(Some(1), |&m| Some(more_spans(m))).take_while(|&m| m <= max_spans) {
         let s = loft_sections(sections, None, proto, &tm, deg, spans)?;
         let mut dev: f64 = 0.0;
         for (k, sec) in sections.iter().enumerate() {
@@ -2489,6 +2621,14 @@ pub fn fillet_bridge(a: &NurbsSurface, b: &NurbsSurface, c: &NurbsSurface, side_
 /// section degree `dv` (`bridge_arc_degree`).
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub fn fillet_bridge_explicit(a: &NurbsSurface, b: &NurbsSurface, c: &NurbsSurface, side_a: f64, side_b: f64, side_c: f64, tol: f64, du: usize, dv: usize, max_spans: usize) -> Result<(NurbsSurface, Vec<(f64, f64)>, Vec<(f64, f64)>, f64, f64), Error> {
+    let build = || fillet_bridge_once(a, b, c, side_a, side_b, side_c, tol, du, dv, max_spans);
+    let first = build()?;
+    let near = FILLET_TOL_PER_RADIUS * first.3;
+    Ok(closer(first, &|f| contact_miss(&f.0, &[a], &[c], true, near), &build))
+}
+
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
+fn fillet_bridge_once(a: &NurbsSurface, b: &NurbsSurface, c: &NurbsSurface, side_a: f64, side_b: f64, side_c: f64, tol: f64, du: usize, dv: usize, max_spans: usize) -> Result<(NurbsSurface, Vec<(f64, f64)>, Vec<(f64, f64)>, f64, f64), Error> {
     // the starting radius: half the distance between a and c at the middle of b
     let (bu0, bu1) = b.domain_u();
     let (bv0, bv1) = b.domain_v();
@@ -2500,6 +2640,9 @@ pub fn fillet_bridge_explicit(a: &NurbsSurface, b: &NurbsSurface, c: &NurbsSurfa
         return Err(Error::Invalid("the first and third surfaces touch: no bridge fillet".into()));
     }
     let ext = |s: &NurbsSurface, len: f64| -> NurbsSurface {
+        if is_closer() {
+            return extend_open(s, len).unwrap_or_else(|_| s.clone());        // (a closed wall not over its seam)
+        }
         let mut e = s.clone();
         for edge in ["U0", "U1", "V0", "V1"] {
             match crate::ops::surface_extend(&e, edge, len) {
@@ -2511,30 +2654,39 @@ pub fn fillet_bridge_explicit(a: &NurbsSurface, b: &NurbsSurface, c: &NurbsSurfa
     };
     let (ae, be, ce) = (ext(a, 2.0 * r0), ext(b, 2.0 * r0), ext(c, 2.0 * r0));
     // the centre line of a ball of that radius between a and b (a and c may be parallel, as rib walls)
-    let oa = surface_offset(&ae, r0 * side_a)?;
-    let ob = surface_offset(&be, r0 * side_b)?;
-    let spine = intersect_surfaces(&oa, &ob, 40).into_iter().max_by_key(|x| x.len())
-        .ok_or_else(|| Error::Invalid("no ball fits between the surfaces (try the other sides)".into()))?;
-    let centers: Vec<Vec3> = spine.iter().map(|x| x.0).collect();
+    let mut ring = false;
+    let centers: Vec<Vec3> = if is_closer() {
+        let mut line = ball_line(&ae, &be, r0, side_a, side_b, None)?;
+        ring = start_ring(&mut line, &ae, &be, Some(&|p, _| !outside(a, p)));
+        evenly(&line, &ae, &be, r0)
+    } else {
+        let spine = intersect_surfaces(&surface_offset(&ae, r0 * side_a)?, &surface_offset(&be, r0 * side_b)?, 40).into_iter().max_by_key(|x| x.len())
+            .ok_or_else(|| Error::Invalid("no ball fits between the surfaces (try the other sides)".into()))?;
+        spine.iter().map(|x| x.0).collect()
+    };
     let n = centers.len();
     if n < 6 {
         return Err(Error::Invalid("bridge fillet spine too short".into()));
     }
+    let closed = [&ae, &be, &ce].map(closed_directions);
+    // (over the seam of a closed wall: only where the ring is followed)
+    let foot = |s: &NurbsSurface, k: usize, x: Vec3, guess: Option<(f64, f64)>| if ring { project_wrap(s, x, guess, closed[k]) } else { project_uv(s, x, guess) };
     let (mut ga, mut gb, mut gc) = (None, None, None);
     let mut sections = Vec::with_capacity(n);
     let mut moved = Vec::with_capacity(n);
     let mut proto = None;
     let (mut rmin, mut rmax) = (f64::MAX, 0.0_f64);
     for k in 0..n {
-        let tan = (centers[(k + 1).min(n - 1)] - centers[k.saturating_sub(1)]).normalized(1e-300)
+        let (after, before) = if ring && (k == 0 || k == n - 1) { (1, n - 2) } else { ((k + 1).min(n - 1), k.saturating_sub(1)) };
+        let tan = (centers[after] - centers[before]).normalized(1e-300)
             .ok_or_else(|| Error::Invalid("degenerate bridge fillet spine".into()))?;
         let (mut x, mut r) = (centers[k], r0);
         let (mut fa, mut fb, mut fc) = (x, x, x);
         let mut ok = false;
         for _ in 0..60 {
-            let pa = project_uv(&ae, x, ga);
-            let pbb = project_uv(&be, x, gb);
-            let pc = project_uv(&ce, x, gc);
+            let pa = foot(&ae, 0, x, ga);
+            let pbb = foot(&be, 1, x, gb);
+            let pc = foot(&ce, 2, x, gc);
             ga = Some(pa);
             gb = Some(pbb);
             gc = Some(pc);
@@ -2579,12 +2731,13 @@ pub fn fillet_bridge_explicit(a: &NurbsSurface, b: &NurbsSurface, c: &NurbsSurfa
     let proto = proto.unwrap();
     let tm = crate::ops::chord_params(&moved);
     let deg = du.clamp(1, 9).min(n - 1);
-    let max_spans = (n - deg).clamp(1, 24).min(max_spans.max(1));
+    let most = if is_closer() && max_spans >= SPANS { (n / 3).clamp(SPANS, 160) } else { SPANS.min(max_spans.max(1)) };
+    let max_spans = (n - deg).clamp(1, most);
     // the fit tolerance: given (Alias: the construction tolerance, 0.01 mm), else relative to the radius
-    let tol = if tol > 0.0 { tol } else { FILLET_TOL_PER_RADIUS * rmin };
+    let tol = close_tol(if tol > 0.0 { tol } else { FILLET_TOL_PER_RADIUS * rmin });
     let samples: Vec<f64> = (0..=8).map(|i| i as f64 / 8.0).collect();
     let mut best = None;
-    for spans in 1..=max_spans {
+    for spans in std::iter::successors(Some(1), |&m| Some(more_spans(m))).take_while(|&m| m <= max_spans) {
         let s = loft_sections(&sections, None, &proto, &tm, deg, spans)?;
         let mut dev: f64 = 0.0;
         for (k, sec) in sections.iter().enumerate() {

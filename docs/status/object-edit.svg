@@ -2,7 +2,7 @@
 <rect width='1216' height='470' rx='10' fill='#f6f8fa' stroke='#d0d7de'/>
 <text x='12' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='15' font-weight='600' fill='#1f2328'>Object Edit</text>
 <text x='202' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='12' fill='#59636e'>41 tools</text>
-<g transform='translate(904,12)'><rect x='0.0' y='0' width='197.6' height='12' fill='#1a9850'><title>Built and checked: 27</title></rect><rect x='197.6' y='0' width='102.4' height='12' fill='#91cf60'><title>Prototype, smoke-tested: 14</title></rect></g>
+<g transform='translate(904,12)'><rect x='0.0' y='0' width='204.9' height='12' fill='#1a9850'><title>Built and checked: 28</title></rect><rect x='204.9' y='0' width='95.1' height='12' fill='#91cf60'><title>Prototype, smoke-tested: 13</title></rect></g>
 <g><title>Attach: Built and checked, v0.449.0</title><rect x='12' y='34' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='22' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Attach</text>
 <text x='22' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.449.0 · Alias</text></g>
@@ -111,9 +111,9 @@
 <g><title>Conform Rig: Built and checked, v0.445.0</title><rect x='12' y='370' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='22' y='387' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Conform Rig</text>
 <text x='22' y='402' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.445.0 · Alias</text></g>
-<g><title>Object Editor: Prototype, smoke-tested, v0.455.0</title><rect x='252' y='370' width='232' height='40' rx='6' fill='#91cf60'/>
-<text x='262' y='387' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Object Editor</text>
-<text x='262' y='402' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.455.0</text></g>
+<g><title>Object Editor: Built and checked, v0.457.0</title><rect x='252' y='370' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='262' y='387' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Object Editor</text>
+<text x='262' y='402' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.457.0 · Alias</text></g>
 <g><title>Mirror Display: Built and checked, v0.434.0</title><rect x='492' y='370' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='502' y='387' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Mirror Display</text>
 <text x='502' y='402' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.434.0</text></g>

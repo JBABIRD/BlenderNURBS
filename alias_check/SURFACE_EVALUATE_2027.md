@@ -101,3 +101,12 @@ Tested on the 13 Alias curves of sev_e: on which side of the run the condition g
 N . (P - V), the highlight's signed distance less the offset, K - value; N = S_u x S_v). Left in 10, right in 3 (Perspective
 Horizon, one of the two Light Width curves, one Gaussian curve); with N . (V - P) for Perspective it would be 11 of 13. No rule
 found that fits all; Surfcore's direction (the same as Alias' in 8 of 13) left as it is.
+
+## Curvature's window and types (2026-12-22)
+Curvature Control (as the tool runs): Curvature Type Principal max / Principal min / Gaussian (default) / Mean, Curvature Value 0, Subdivisions 6, Auto
+Update and Create History on, Reset, Update, Undo All, Next. Bicubic dome, CVs x, y -60 / -20 / 20 / 60 mm, z 0 / 20 / 20 / 0, 20 / 50 / 50 / 20 and
+back, its normal up (all curvatures negative, 1/mm: mean -0.0115 .. -0.0065, Gaussian 0.0000135 .. 0.000131, principal -0.0119 .. -0.0011):
+- **The value is per cm (Gaussian per cm2), also with mm as the unit**: Mean -0.009 draws nothing, -0.09 one ring; +0.09 nothing.
+- **Principal max is the one larger in size**: max -0.04 nothing, min -0.04 four curves at the corners; max -0.1 four curves, min -0.1 one ring.
+- Gaussian 0.005: one ring.
+Surfcore: the same sign, order by size and numbers of curves; its value is in 1/mm (Alias' number / 10, Gaussian / 100), as its curvature shade.

@@ -273,18 +273,40 @@ def fillet_theoretical(sc, A, B, spec, sa, sb, ends=None):
         idx = np.clip(np.searchsorted(bounds, ps, side="right") - 1, 0, len(bounds) - 2)
         errs = [float(dev[idx == i].max()) if np.any(idx == i) else 0.0 for i in range(len(bounds) - 1)]
         return knots, C, errs
-    inner, _log = halving_spans(lambda inn: fit(inn)[2], 5.0 * _tol(), 100)
-    knots, C, _errs = fit(inner)
-    ps = sorted(table)
-    ua = [tuple(map(float, table[q][1])) for q in ps]
-    ub = [tuple(map(float, table[q][2])) for q in ps]
-    if ring:
-        ua, ub = _seam_ends(ua, dom[0], ca_), _seam_ends(ub, dom[1], cb_)
-    nsec = C.shape[1]
-    dsec = nsec - 1
-    ksec = [0.0] * nsec + [1.0] * nsec
-    G = C.transpose(1, 0, 2)                    # U across (the section), V along
-    f = (dsec, du, ksec, list(knots), nsec, C.shape[0], [tuple(map(float, q)) for q in G.reshape(-1, 3)], None)
-    if ends and not ring:
-        return sc.surface_fillet_ends(f, A, B, tol=5.0 * _tol(), **ends)
-    return f, ua, ub
+
+    def built(tol, closer):
+        """The fillet fitted within `tol`: (fillet, contact uv on A, on B)."""
+        inner, _log = halving_spans(lambda inn: fit(inn)[2], tol, 100)
+        knots, C, _errs = fit(inner)
+        ps = sorted(table)
+        ua = [tuple(map(float, table[q][1])) for q in ps]
+        ub = [tuple(map(float, table[q][2])) for q in ps]
+        if ring:
+            ua, ub = _seam_ends(ua, dom[0], ca_), _seam_ends(ub, dom[1], cb_)
+        nsec = C.shape[1]
+        dsec = nsec - 1
+        ksec = [0.0] * nsec + [1.0] * nsec
+        G = C.transpose(1, 0, 2)                # U across (the section), V along
+        f = (dsec, du, ksec, list(knots), nsec, C.shape[0], [tuple(map(float, q)) for q in G.reshape(-1, 3)], None)
+        if ends and not ring:
+            return sc.surface_fillet_ends(f, A, B, tol=tol, **ends, **({"closer": True} if closer else {}))
+        return f, ua, ub
+    # where the result misses its surfaces it is fitted once more, closer (as the core's fillets; `within`: surftools.held)
+    limit = spec.get("within") or math.inf
+
+    def over(res):
+        gap, angle = sc.surface_fillet_miss(res[0], A, B)
+        return max(gap / limit, angle / 0.1)
+    best = built(5.0 * _tol(), False)
+    was = least = over(best)
+    for share in (0.5, 0.1):
+        if least <= 1.0:
+            break
+        try:
+            new = built(share * _tol(), True)
+        except ValueError:
+            break
+        x = over(new)
+        if x <= 1.0 or x < 0.5 * was and x < least:
+            best, least = new, x
+    return best

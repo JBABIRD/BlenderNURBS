@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Object Edit > Object Editor, after Alias 2027's help (NOT compared with Alias).
+"""Object Edit > Object Editor, after Alias 2027's help; the CV solve compared with Alias 2027.1 (alias_check/OBJECT_EDITOR_2027.md).
 
 Alias' tool clip: "Allows you to reshape curves and surfaces by dragging handles attached to the object." The help page
 names the options (Initial boundary constraints: Free / Position / Position and tangent; Create History), control points
@@ -8,9 +8,9 @@ Curvature, a manipulator per control point (move it, slide it along its tangent,
 axis, type values) and the influence buttons (U+ / U- and V+ / V-, curves -Influence / +Influence): "at an edge or curve
 end, a control point can affect at most 2 CVs in each direction. In the interior, the limit is the object's degree + 1".
 
-It does not say how the CVs are solved for. Surfcore's own rule (minimum change, as Fowler and Bartels' direct
-manipulation of B-splines): every control point asks for its place on the object (and, when its tangent is held, for its
-first derivatives there); these are linear in the CVs (rational objects: with their weights kept). The CVs a control point
+It does not say how the CVs are solved for. The rule (minimum change, as Fowler and Bartels' direct manipulation of
+B-splines; Alias' CVs follow it exactly): every control point asks for its place on the object and, unless Hold Tangent is
+switched off (Surfcore's own), for its first derivatives there; these are linear in the CVs (rational objects: with their weights kept). The CVs a control point
 may move are those whose basis function or its first derivative is not zero at the point (degree + 1 inside, 2 at an edge,
 as the help's limits), cut to the influence count (the ones whose Greville abscissae lie nearest), less those an edge
 constraint holds. Of all moves of these CVs that meet every request, the one with the smallest sum of squared CV moves is
@@ -582,8 +582,9 @@ class SURFCORE_OT_object_editor(bpy.types.Operator):
                               description="How far the control point is dragged in space")
     slide: FloatProperty(name="Tangent Slide", default=0.0, unit='LENGTH', options={'SKIP_SAVE'},
                          description="Moves the point along its tangent line (surfaces: along the U direction)")
-    hold_tangent: BoolProperty(name="Hold Tangent", default=False, options={'SKIP_SAVE'},
-                               description="The tangent at the control point stays as it is (on by itself when it is turned or scaled)")
+    hold_tangent: BoolProperty(name="Hold Tangent", default=True, options={'SKIP_SAVE'},
+                               description="The tangent at the control point stays as it is, in direction and length (surfaces: both directions); Alias: "
+                                           "always. Off: only the place is asked for (on by itself when the tangent is turned or scaled)")
     tangent: FloatVectorProperty(name="Tangent", default=(0.0, 0.0, 0.0), size=3, options={'SKIP_SAVE'},
                                  description="The tangent's new direction (surfaces: the tangent plane's new normal); 0 0 0: as it was")
     tangent_scale: FloatProperty(name="Tangent Scale", default=1.0, min=1e-3, soft_max=10.0, options={'SKIP_SAVE'},

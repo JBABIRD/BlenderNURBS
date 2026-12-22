@@ -744,10 +744,12 @@ class SURFCORE_OT_curvature_curves(_Evaluate, bpy.types.Operator):
     bl_label = "Curvature"
     OPTIONS = ("curvature_type", "value", "depth", "history")
     curvature_type: EnumProperty(name="Curvature Type", default="GAUSS", items=[
-        ("MEAN", "Mean", "The average of the two principal curvatures"), ("GAUSS", "Gaussian", "The product of the two principal curvatures"),
-        ("PMIN", "Princ. Min", "The smaller principal curvature"), ("PMAX", "Princ. Max", "The larger principal curvature")])
+        ("PMAX", "Principal max", "The principal curvature that is larger in size, with its sign"),
+        ("PMIN", "Principal min", "The principal curvature that is smaller in size, with its sign"),
+        ("GAUSS", "Gaussian", "The product of the two principal curvatures"), ("MEAN", "Mean", "The average of the two principal curvatures")])
     value: FloatProperty(name="Curvature Value", default=0.0, precision=6, step=0.01,
-                         description="1/mm (Gaussian: 1/mm²), positive where the surface bends towards its normal; 0: along the inflection lines")
+                         description="1/mm (Gaussian: 1/mm²), positive where the surface bends towards its normal; 0: along the inflection lines. "
+                         "Alias takes it per cm: its -0.09 is -0.009 here, its Gaussian 0.005 is 0.00005")
     depth: _depth_prop()
     auto_update: _auto_update_prop()
     update: _update_prop()

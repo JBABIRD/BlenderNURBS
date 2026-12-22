@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Locators > Deviation > Deviation Table (Alias: also Windows > Information): the values at the samples of the picked deviation locator.
 
-As Alias' public help describes it: a row for every sample; a click on a row shows the place in the model with a red arrow; Gap Band Min /
-Max mark the values in a range (its stored defaults: the gap 0 to no limit, the tangent 0 to 90 degrees, the curvature 0 to 1), Clip to
-Band shows only these, Reset Band puts the range back; Save writes a file for a spreadsheet (here .csv); the table follows the model.
+As Alias 2027.1 (alias_check/DEVIATION_TABLE_2027.md): a row for every sample with the point, the point it is measured to and the values; a
+value within its band is marked (Gap G0 from 0.001 mm, Angle G1 from 0.1 degrees, Curvature G2 from 0.1), the largest and smallest of a column
+say MAX and min; Clip to Band shows only the marked rows, Reset Band puts the bands back; Save writes a file (here .csv); a click on a row shows
+the place in the model with a red arrow; the table follows the model.
 Surfcore's own: sorting by a column, Look At (the views go to the place), and the samples of a Deviation Map while one is shown and no
-deviation locator is picked. Not compared with Alias.
+deviation locator is picked.
 
 Locators: Curve to Curve, Curve to Surface, Surface to Surface, Mesh to Surface, Object to Plane, Angular Deviation (measured again at
 their samples), Gap Check, Surface Continuity, Curve Continuity (their samples are stored in the locator, key "table"; those made by
@@ -21,13 +22,14 @@ from mathutils import Vector
 
 LOC_KEY = "sc_locator"
 COLUMNS = ("g0", "g1", "g2")
-TITLES = {"g0": "Gap", "g1": "Tangent", "g2": "Curvature"}
+TITLES = {"g0": "Gap G0", "g1": "Angle G1", "g2": "Curvature G2"}
 UNITS = {"g0": "mm", "g1": "deg", "g2": ""}
-BAND = {"g0": (0.0, 1.0e15), "g1": (0.0, 90.0), "g2": (0.0, 1.0)}          # Alias' stored bands (mm, degrees, a ratio)
+BAND = {"g0": (0.001, 1.0e15), "g1": (0.1, 90.0), "g2": (0.1, 1.0)}        # as Alias' Reset Band (mm, degrees, a ratio)
+WIDE = 620                         # from this width on the list shows the points too (X1 .. Z2)
 MOST = 5000                        # rows in the list (Save writes all)
 RED = (1.0, 0.1, 0.1, 1.0)
 # what is shown: "name" the locator's, "raw" its data, "table" {"P": n x 3 in scene units, "Q": the closest points or None, "g0" ...}
-STATE = {"handle": None, "name": "", "raw": None, "table": None, "filling": False}
+STATE = {"handle": None, "name": "", "raw": None, "table": None, "filling": False, "ends": {}}
 
 
 def _mm(scene):
@@ -125,18 +127,28 @@ def band(wm, col):
     return getattr(wm, f"surfcore_devtab_{col}_min"), getattr(wm, f"surfcore_devtab_{col}_max")
 
 
-def in_band(wm, table):
-    """A mask of the samples whose values all lie in their bands (a map's signed distances by their size)."""
-    on = np.ones(len(table["P"]), dtype=bool)
+def marks(wm, table):
+    """{column: mask of the samples whose value lies in the column's band} (a map's signed distances by their size)."""
+    out = {}
     for c in columns(table):
         lo, hi = band(wm, c)
         v = np.abs(table[c])
-        on &= (v >= lo * (1.0 - 1e-6)) & (v <= hi * (1.0 + 1e-6))      # (the fields hold single precision)
+        out[c] = (v >= lo * (1.0 - 1e-6)) & (v <= hi * (1.0 + 1e-6))      # (the fields hold single precision)
+    return out
+
+
+def in_band(wm, table):
+    """A mask of the samples with a value in its band."""
+    on = np.zeros(len(table["P"]), dtype=bool)
+    for m in marks(wm, table).values():
+        on |= m
     return on
 
 
-def narrowed(wm, table):
-    return any(abs(a - b) > 1e-5 * max(1.0, abs(b)) for c in columns(table) for a, b in zip(band(wm, c), BAND[c]))
+def ends(table, col):
+    """The samples with the largest and the smallest value of a column (by size); None twice where all are the same."""
+    v = np.abs(table[col])
+    return (int(np.argmax(v)), int(np.argmin(v))) if len(v) and np.ptp(v) > 1e-9 else (None, None)
 
 
 def order(wm, table):
@@ -160,11 +172,14 @@ def fill(context):
         t = STATE["table"]
         if t is None:
             return
-        mark = in_band(wm, t) if narrowed(wm, t) else None
+        mark = marks(wm, t)
+        STATE["ends"] = {c: ends(t, c) for c in mark}
         idx = order(wm, t)[:MOST]
         for i in idx:
             r = rows.add()
-            r.sample, r.mark = int(i), bool(mark is not None and mark[i])
+            r.sample = int(i)
+            for c in mark:
+                setattr(r, "mark_" + c, bool(mark[c][i]))
         wm.surfcore_devtab_index = int(np.nonzero(idx == old)[0][0]) if old is not None and old in idx else -1
     finally:
         STATE["filling"] = False
@@ -325,19 +340,27 @@ class SURFCORE_OT_deviation_table_save(bpy.types.Operator):
 
 class SurfcoreDevtabRow(bpy.types.PropertyGroup):
     sample: IntProperty()
-    mark: BoolProperty()
+    mark_g0: BoolProperty()
+    mark_g1: BoolProperty()
+    mark_g2: BoolProperty()
 
 
 class SURFCORE_UL_devtab_rows(bpy.types.UIList):
-    def draw_item(self, _context, layout, _data, item, _icon, _active_data, _active_prop, _index=0):
+    def draw_item(self, context, layout, _data, item, _icon, _active_data, _active_prop, _index=0):
         t = STATE["table"]
         if t is None or item.sample >= len(t["P"]):
             return
-        row = layout.row(align=True)
-        row.alert = item.mark
-        row.label(text=str(item.sample + 1))
+        i, row = item.sample, layout.row(align=True)
+        row.label(text=str(i + 1))
+        if context.region.width >= WIDE:
+            for q in ("P", "Q"):
+                for x in t[q][i] if q in t else ():
+                    row.label(text=f"{float(x) * _mm(context.scene):.3f}")
         for c in columns(t):
-            row.label(text=f"{t[c][item.sample]:.4f}")
+            big, small = STATE["ends"].get(c, (None, None))
+            cell = row.row(align=True)
+            cell.alert = getattr(item, "mark_" + c)
+            cell.label(text=f"{t[c][i]:.4f}" + (" MAX" if i == big else " min" if i == small else ""))
 
 
 _SORTS = [("SAMPLE", "Sample", "In the order of the samples"), ("G0", "Gap", "By the size of the gap"),
@@ -380,6 +403,9 @@ def draw_control(layout, context):
     row.prop(wm, "surfcore_devtab_reverse", text="", icon='SORT_DESC' if wm.surfcore_devtab_reverse else 'SORT_ASC')
     row = b.row(align=True)
     row.label(text="Sample")
+    if context.region.width >= WIDE:
+        for h in ("X1", "Y1", "Z1") + (("X2", "Y2", "Z2") if "Q" in t else ()):
+            row.label(text=h)
     for c in cols:
         row.label(text=f"{TITLES[c]} {UNITS[c]}")
     b.template_list("SURFCORE_UL_devtab_rows", "", wm, "surfcore_devtab_rows", wm, "surfcore_devtab_index", rows=8)
@@ -446,7 +472,7 @@ def register():
         for end, v in (("min", lo), ("max", hi)):
             setattr(W, f"surfcore_devtab_{c}_{end}", FloatProperty(
                 name=f"{TITLES[c]} Band {end.title()}", default=v, min=0.0, precision=4, update=_refill,
-                description=f"{UNITS[c] or 'ratio'}; the values within the band are marked"))
+                description=f"{UNITS[c] or 'ratio'}; the values within the band are marked; Alias: from {lo:g}"))
     STATE["handle"] = bpy.types.SpaceView3D.draw_handler_add(_draw, (), 'WINDOW', 'POST_PIXEL')
 
 

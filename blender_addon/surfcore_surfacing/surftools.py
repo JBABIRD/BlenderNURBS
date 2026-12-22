@@ -1885,7 +1885,7 @@ def _compute(spec):
     if tool == "BRIDGEFILLET":
         ex = spec.get("explicit") or (5, 5, 24)
         f, ua, uc, r0, r1 = sc.surface_fillet_bridge(surfs[0], surfs[1], surfs[2], *spec["sides"], spec.get("tol", 0.0),
-                                                       int(ex[0]), int(ex[1]), int(ex[2]))
+                                                       int(ex[0]), int(ex[1]), int(ex[2]), **held(spec))
         F = _transposed(f)
         if spec.get("range"):
             F = clip_along_u(sc, F, *spec["range"])
@@ -1893,7 +1893,7 @@ def _compute(spec):
                 {spec["surfaces"][0]: ua, spec["surfaces"][2]: uc})
     if tool == "SYMFILLET":
         half, ua = symmetric_fillet(sc, surfs[0], spec["plane"], spec["radius"], spec["side"], spec["side_m"],
-                                    spec.get("section", "G1_TANGENT"), spec.get("form", 0.5))
+                                    spec.get("section", "G1_TANGENT"), spec.get("form", 0.5), spec.get("within"))
         return half, "", None, {spec["surfaces"][0]: ua}
     if tool == "PLANAR":
         if spec.get("offset"):                  # Extrude's end cap: the profile moved by the extrusion vector
@@ -4033,7 +4033,7 @@ def update_builds_using(names, force=False, build=(), cuts=None):
     else:
         plan = history_plan(names, build, cuts)
     outer, _running = _running, {"plan": set(plan) | (_running["plan"] if _running else set()),
-                                 "cuts": _running["cuts"] if _running else {}}
+                                 "cuts": _running["cuts"] if _running else {}, "sides": _running["sides"] if _running else {}}
     for t, (at, loops) in (cuts or {}).items():
         _running["cuts"].setdefault(t, []).append((at - 0.5, loops))
     try:
@@ -4070,7 +4070,8 @@ frozen = set()          # objects that keep their shape now: Query Edit's first 
 def _rebuild(o):
     """One object built again from its history; why it could not goes into its report."""
     from .history import held
-    if o.name in frozen or held(o):               # (Suspend Selected: it waits for Resume Selected)
+    name = o.name
+    if name in frozen or held(o):                 # (Suspend Selected: it waits for Resume Selected)
         return
     from . import REPORT_KEY
     from .curves import is_sc_curve
@@ -4094,27 +4095,69 @@ def _rebuild(o):
             return
         at, cuts = spec.get("retrim_at"), _running["cuts"]
         if at is not None:                        # the surfaces it trims as the earlier cuts of this run left them
+            earlier = set()
             for t in spec.get("retrim") or {}:
                 before = [c for c in cuts.get(t, ()) if c[0] < at]
-                if before:
-                    spec["retrim"][t] = max(before, key=lambda c: c[0])[1]
+                if before:                        # (of the surfaces of one fillet the last: the first have not cut them all yet)
+                    when, spec["retrim"][t] = max(reversed(before), key=lambda c: c[0])
+                    earlier.add(when)
+            mine = _sides(spec)
+            if mine and any(all(x & y for x, y in zip(mine, s)) or all(x & y for x, y in zip(mine, s[::-1]))
+                            for s in (_running["sides"].get(c) for c in earlier) if s):
+                _open_earlier_cuts(spec, at)
         if spec.get("tool") == "FILLETSET":       # a set fillet: as many surfaces as the chain crosses now
             spec = sync_set_pieces(o, spec)
             if spec is None:                      # (this one is gone: the fillet has fewer surfaces now)
                 return
         make_or_update(o, spec, o.name, o.users_collection)
         if at is not None:
-            for t in spec.get("retrim") or {}:
+            _running["sides"][at] = _sides(spec)
+            never = _never_cut(spec)              # (their trims of now may be a later fillet's)
+            for t, was in (spec.get("retrim") or {}).items():
                 T = bpy.data.objects.get(t)
                 if T is not None:
-                    cuts.setdefault(t, []).append((at, json.loads(T[TRIM_KEY])["loops"] if TRIM_KEY in T else None))
-    except ValueError as e:
-        o[REPORT_KEY] = f"History: {e}"
-        filletcheck.forget(o)                     # (it stayed where it was, its inputs did not)
+                    cuts.setdefault(t, []).append((at, was if t in never else json.loads(T[TRIM_KEY])["loops"] if TRIM_KEY in T else None))
     except Exception as e:                        # one bad object must not stop the others
-        o[REPORT_KEY] = f"History: {e}"
-        filletcheck.forget(o)
-        print(f"surfcore: history of {o.name!r} failed: {e!r}")
+        o = bpy.data.objects.get(name)            # (a set fillet with fewer surfaces may have deleted it before)
+        if o is not None:
+            o[REPORT_KEY] = f"History: {e}"
+            filletcheck.forget(o)                 # (it stayed where it was, its inputs did not)
+        if not isinstance(e, ValueError):
+            print(f"surfcore: history of {name!r} failed: {e!r}")
+
+
+def _sides(spec):
+    """The names on both sides of a Surface Fillet, None for everything else."""
+    if spec.get("tool") == "FILLETSET":
+        return set(spec["set_a"]), set(spec["set_b"])
+    return ({spec["surfaces"][0]}, {spec["surfaces"][1]}) if spec.get("tool") == "FILLET" else None
+
+
+def _open_earlier_cuts(spec, at):
+    """The trims `spec` begins with are those of an earlier fillet between the same surfaces: their edge lies along this one's contact
+    lines, on them (the same radius: it is chance what counts as inside) or before them (a larger one). Opened to just beyond them as
+    when the fillet was made (filletcut.py), once in a history run for all surfaces of the fillet."""
+    from . import sc
+    known = _running.setdefault("opened", {})
+    if at not in known:
+        surfs, one = [surface_world(n) for n in spec["surfaces"]], dict(spec)
+        if spec["tool"] == "FILLETSET":
+            known[at] = _open_old_set_cuts(sc, one, surfs, spec["sides_a"], spec["sides_b"])
+        else:
+            known[at] = _open_old_cuts(sc, *surfs[:2], [bpy.data.objects[n] for n in spec["surfaces"][:2]], one)
+    for n, loops in known[at].items():
+        if n in spec["retrim"]:
+            spec["retrim"][n] = loops
+
+
+def _never_cut(spec):
+    """The inputs of a set fillet that none of its surfaces touches: they are in its history, but it does not trim them."""
+    if spec.get("tool") != "FILLETSET" or not spec.get("retrim"):
+        return []
+    from . import sc
+    res = _fillet_sets_cached(sc, spec, [surface_world(n) for n in spec["surfaces"]])
+    touched = {n for i in range(len(res)) for n in set_contacts(spec, res, i)}
+    return [n for n in spec["retrim"] if n not in touched]
 
 
 def history_plan(names, build=(), cuts=None):
@@ -6585,9 +6628,10 @@ class SURFCORE_OT_surface_fillet(FlowOptions, _CurveTool, bpy.types.Operator):
         return [], []
 
     def execute(self, context):
+        self.side_note = ""
         res = self._build(context)
         if res == {'FINISHED'}:
-            filletcheck.warn(self, [context.view_layer.objects.active, *context.selected_objects])
+            filletcheck.warn(self, [context.view_layer.objects.active, *context.selected_objects], self.side_note)
         return res
 
     def _build(self, context):
@@ -6732,6 +6776,21 @@ class SURFCORE_OT_surface_fillet(FlowOptions, _CurveTool, bpy.types.Operator):
         return res
 
 
+def held(spec):
+    """{within} for the core: the position tolerance (scene units) this fillet is held to, noted when it was made; {}: a history from
+    before (its own tolerance alone, a thousandth of the radius: over 10 mm wider than Alias' 0.01 mm)."""
+    return {"within": spec["within"]} if spec.get("within") else {}
+
+
+def other_side(names, asked, used):
+    """What a fillet tool says when the ball fits only on other sides than the asked ones; "" when they are the asked ones."""
+    names = [n for n, a, u in zip(names, asked, used) if a != u]
+    if not names:
+        return ""
+    one = len(names) == 1
+    return (f"the ball does not fit on th{'is side' if one else 'ese sides'} of {' and '.join(names)}; built on the other side{'' if one else 's'}")
+
+
 def fillet_sets_call(sc, spec, surfs):
     """All pieces of a set fillet [(surface, chain, contacts)] for a FILLETSET spec (surfs: set A then set B). With "min_radius"
     (Variable Arc (Chord), Use Minimum Radius) the Form Factor is raised as with one surface per side (`min_radius_form`), one
@@ -6750,7 +6809,7 @@ def fillet_sets_call(sc, spec, surfs):
                                       spec["degree_across"], spec["spans_along"], spec["max_spans"], spec.get("tol", 0.0),
                                       spec["surface_type"], loops[:na], loops[na:], for_core(spec),
                                       **({"radii": [tuple(x) for x in spec["radii"]]} if spec.get("radii") else {}),
-                                      **({"kind": spec["kind"]} if spec.get("radii") and spec.get("kind") else {}))
+                                      **({"kind": spec["kind"]} if spec.get("radii") and spec.get("kind") else {}), **held(spec))
     if not (spec.get("min_radius") and spec.get("radii") and spec["section"].startswith(FORM_SECTIONS)):
         return build(spec["form"])
     res, used, r, reached = min_radius_form(sc, lambda fm: (build(fm, plain),), spec["form"], spec["min_radius"],
@@ -6826,15 +6885,15 @@ def sync_set_pieces(o, spec):
     the first one built again). Returns the spec of `o` (its piece number may have changed), None when `o` was deleted.
     Plain geometry, not compared with Alias."""
     from . import rebuild_display, sc
-    from .filletradius import set_pieces
+    from .filletradius import _run_of, set_pieces
     from .importing import TRIM_KEY
-    skip = {"piece", "retrim", "retrim_sides", "retrim_at", "open_cut"}
-    key = json.dumps({k: v for k, v in spec.items() if k not in skip}, sort_keys=True)
+    skip = {"piece", "retrim", "retrim_sides", "open_cut"}
+    key = json.dumps([_run_of(o), {k: v for k, v in spec.items() if k not in skip}], sort_keys=True)
     done = _running.setdefault("sets", set()) if _running is not None else set()
     if key in done:
         return spec
     done.add(key)
-    obs = set_pieces(spec)
+    obs = set_pieces(spec, o)
     if o not in obs:
         obs.append(o)
     try:
@@ -6918,7 +6977,7 @@ def make_fillet_sets(self, context, A, B, opts, flip_a, flip_b, trim):
     sa = [(-1.0 if flip_a else 1.0) * _side_toward_set(sc, S, SB) for S in SA]
     sb = [(-1.0 if flip_b else 1.0) * _side_toward_set(sc, S, SA) for S in SB]
     spec = {"tool": "FILLETSET", "curves": [], "surfaces": [o.name for o in A + B],
-            "set_a": [o.name for o in A], "set_b": [o.name for o in B], **opts}
+            "set_a": [o.name for o in A], "set_b": [o.name for o in B], "within": filletcheck.position(context.scene), **opts}
     if self.single_span:
         from .singlespan import options
         spec["single"] = options(self, context.scene)
@@ -6928,6 +6987,7 @@ def make_fillet_sets(self, context, A, B, opts, flip_a, flip_b, trim):
         spec["sides_a"], spec["sides_b"] = [fa * x for x in sa], [fb * x for x in sb]
         try:
             res = _fillet_sets_cached(sc, spec, SA + SB)
+            self.side_note = other_side(("set 1", "set 2"), (1, 1), (fa, fb))
             break
         except ValueError as e:
             err = str(e)
@@ -7123,6 +7183,7 @@ def fillet_call(sc, A, B, spec, sa, sb, notes=None):
     if spec.get("theoretical"):
         from .theofillet import fillet_theoretical
         return fillet_theoretical(sc, A, B, spec, sa, sb, ends)
+    ends.update(held(spec))
     if spec.get("width"):
         sec = spec.get("section", "G1_CIRCULAR")
         # Alias' G1 sections under Arc (Chord) (alias_check/FILLET_THEO_2027.md): the cubic circle raised to degree 5
@@ -7252,7 +7313,8 @@ def make_fillet(self, context, ss, section, r, form, flip_a, flip_b, trim, extra
         sa0, sb0 = _side_toward_most(sc, A, B), _side_toward_most(sc, B, A)
         spec = {"tool": "FILLET", "curves": [], "surfaces": [ss[0].name, ss[1].name], "radius": r,
                 "section": section, "form": form,
-                "side_a": -sa0 if flip_a else sa0, "side_b": -sb0 if flip_b else sb0, **(extra or {})}
+                "side_a": -sa0 if flip_a else sa0, "side_b": -sb0 if flip_b else sb0,
+                "within": filletcheck.position(context.scene), **(extra or {})}
         opened = _open_old_cuts(sc, A, B, ss, spec)
         # the ball must fit on the chosen sides; when it does not, take the first side pair where it does
         found = None
@@ -7264,6 +7326,8 @@ def make_fillet(self, context, ss, section, r, form, flip_a, flip_b, trim, extra
                     found = clip_to_trims(sc, *found, input_loops(spec, 0), input_loops(spec, 1))
             except ValueError:
                 continue
+            rnd = self.bl_idname.endswith("round")               # (Round has no sets: the surfaces' names)
+            self.side_note = other_side([o.name for o in ss] if rnd else ("set 1", "set 2"), (spec["side_a"], spec["side_b"]), (sa, sb))
             spec["side_a"], spec["side_b"] = sa, sb
             break
         res = self.run(context, lambda g: spec, "fillet", [ss])
@@ -7390,16 +7454,17 @@ class SURFCORE_OT_bridge_fillet(_CurveTool, bpy.types.Operator):
         for flips in itertools.product((1.0, -1.0), repeat=3):      # the chosen sides first
             trial = [x * f for x, f in zip(sides, flips)]
             try:
-                found = sc.surface_fillet_bridge(A, B, C, *trial, 1e-5 / _unit_m())   # Alias: 0.01 mm
+                found = sc.surface_fillet_bridge(A, B, C, *trial, 1e-5 / _unit_m(), within=1e-5 / _unit_m())   # Alias: 0.01 mm
             except ValueError:
                 continue
+            note = other_side(("surface 1", "surface 2", "surface 3"), sides, trial)
             sides = trial
             break
         if found is None:
             self.report({'WARNING'}, "Bridge Fillet: no ball touches all three surfaces")
             return {'CANCELLED'}
         spec = {"tool": "BRIDGEFILLET", "curves": [], "surfaces": [o.name for o in ss], "sides": sides,
-                "tol": 1e-5 / _unit_m(),
+                "tol": 1e-5 / _unit_m(), "within": 1e-5 / _unit_m(),
                 "range": [self.range_start, self.range_end] if self.modify_range else None,
                 "explicit": [self.u_degree, self.v_degree, min(self.max_spans, 24)] if self.explicit else None}
         trim = trim_choice(self, False)
@@ -7419,6 +7484,8 @@ class SURFCORE_OT_bridge_fillet(_CurveTool, bpy.types.Operator):
             for o, uv in ((ss[0], ua), (ss[2], uc)):
                 S = surface_world(o.name)
                 trim_with_uv(o, uv, goes_at(sc, o, S, uv, centre), keep_click=False)
+        if res == {'FINISHED'} and note:
+            self.report({'WARNING'}, f"Bridge Fillet: {note}")
         return res
 
 
@@ -7433,11 +7500,11 @@ def mirror_surface(S, plane):
     return (du, dv, ku, kv, nu, nv, q, w)
 
 
-def symmetric_fillet(sc, S, plane, r, side_s, side_m, section, form):
+def symmetric_fillet(sc, S, plane, r, side_s, side_m, section, form, within=None):
     """Half of the fillet between S and its mirror image: the half on S's side of the symmetry plane
     (by symmetry the fillet's middle lies on the plane). Returns (half fillet SurfT, uv contact on S)."""
     M = mirror_surface(S, plane)
-    f, ua, _ub = sc.surface_fillet(S, M, r, side_s, side_m, section, form)
+    f, ua, _ub = sc.surface_fillet(S, M, r, side_s, side_m, section, form, within=within)
     f = _transposed(f)                                      # U along, V across (as Alias)
     a, b = sc.surface_split(f, "v", 0.5)
     ax = _SYM_AXIS[plane]
@@ -7502,7 +7569,7 @@ class SURFCORE_OT_symmetric_fillet(_CurveTool, bpy.types.Operator):
             found, side = None, (sa0, sb0)
             for sd in ((sa0, sb0), (-sa0, sb0), (sa0, -sb0), (-sa0, -sb0)):
                 try:
-                    found = symmetric_fillet(sc, S, self.plane, r, sd[0], sd[1], self.section, self.form)
+                    found = symmetric_fillet(sc, S, self.plane, r, sd[0], sd[1], self.section, self.form, filletcheck.position(context.scene))
                     side = sd
                     break
                 except ValueError:
@@ -7511,13 +7578,13 @@ class SURFCORE_OT_symmetric_fillet(_CurveTool, bpy.types.Operator):
                 self.report({'WARNING'}, f"{o.name}: no fillet of this radius fits against the mirror image")
                 continue
             spec = {"tool": "SYMFILLET", "curves": [], "surfaces": [o.name], "radius": r, "plane": self.plane,
-                    "section": self.section, "form": self.form, "side": side[0], "side_m": side[1]}
+                    "section": self.section, "form": self.form, "side": side[0], "side_m": side[1], "within": filletcheck.position(context.scene)}
             res = self.run(context, lambda g: spec, "symfillet", [[o]])
             if res != {'FINISHED'}:
                 continue
             fil = context.view_layer.objects.active
             made.append(fil)
-            filletcheck.warn(self, [fil])
+            filletcheck.warn(self, [fil], other_side([o.name, "its mirror image"], (sa0, sb0), side))
             if trim == "COS":
                 contact_curves(context, [fil])
             elif trim:
@@ -7614,7 +7681,7 @@ class SURFCORE_OT_round(_CurveTool, bpy.types.Operator):
             edges = picked(context.scene)
             self.edges_json = json.dumps([list(e) for e in edges])
         tol = to_units(ROUND_TOL_M, context.scene)
-        made, missing, fillets = 0, [], []
+        made, missing, fillets, notes = 0, [], [], []
         for name, e in edges:
             nb = neighbour(context, name, e, tol)
             if nb is None or name not in bpy.data.objects:
@@ -7627,13 +7694,15 @@ class SURFCORE_OT_round(_CurveTool, bpy.types.Operator):
             extra = {"along_degree": deg, "tol": context.scene.surfcore_tol_position}
             trim = "OFF" if not self.trim else self.trim_type
             trim = {"AUTOMATIC": True, "OFF": False}.get(trim, trim)
+            self.side_note = ""
             if make_fillet(self, context, ss, self.section, self.radius, self.form, False, False, trim, extra) == {'FINISHED'}:
+                notes += [self.side_note] * bool(self.side_note)
                 made += 1
                 fillets.append(context.view_layer.objects.active)
         set_picked(context.scene, [])
         self.report({'INFO'} if made else {'WARNING'}, f"Round: {made} fillet(s)"
                     + (f"; no neighbouring surface along {', '.join(missing)}" if missing else ""))
-        filletcheck.warn(self, fillets)
+        filletcheck.warn(self, fillets, "; ".join(notes))
         return {'FINISHED'} if made else {'CANCELLED'}
 
 

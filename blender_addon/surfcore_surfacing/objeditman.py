@@ -5,14 +5,15 @@ with Alias).
 After Object Editor runs from the palette (or its options window, or Query Edit) the object's control points stand on it:
 
 - Shift + middle button on the object: a new control point there; Shift + right button on a control point removes it;
-- left button on a control point: it is the current one; drag it: it moves in the view plane (Ctrl, Alt: Blender's);
+- left button on a control point: it is the current one; drag it: it moves, in perspective views along X, Y or Z
+  with the left, middle or right button, in orthographic views freely, across or up and down (as Move);
 - the current point's handles (the help's): the tangent scale handle (the end of a line from the point, on surfaces along
   the normal: drag it along the line to scale the tangent), the tangent slide handle (along the tangent; surfaces: along U:
   drag it to move the point along its tangent line), the parameter handle (on the tangent line behind the point: drag it
   to move the point along the object; the object keeps its shape at the new place), the dotted rotation arc (in the view
   plane: drag along it to turn the tangent, surfaces the normal, about the view direction) and the axis lines X Y Z
   (click one: the tangent snapped to that axis);
-- surfaces: left button on an edge cycles it Free, Position, Tangent, Curvature (drawn grey, yellow, green, magenta; red:
+- surfaces: left button on an edge cycles it Free, Position, Tangent, Curvature (drawn grey, blue, green, red, as Alias; orange:
   the continuity is not met); curves: the end CVs likewise;
 - the buttons beside the current point: U- U+ V- V+ (curves: -Influence +Influence) how many CVs it controls; X Y Z: the
   tangent snapped to that axis (surfaces: the normal); Free: the tangent no longer held;
@@ -39,9 +40,10 @@ from gpu_extras.batch import batch_for_shader
 from .system import command
 
 PICK_PX = 10.0
-EDGE_RGBA = {0: (0.6, 0.6, 0.6, 0.8), 1: (1.0, 0.85, 0.2, 1.0), 2: (0.3, 0.9, 0.35, 1.0), 3: (0.95, 0.35, 0.9, 1.0)}
+EDGE_RGBA = {0: (0.6, 0.6, 0.6, 0.8), 1: (0.0, 0.0, 1.0, 1.0), 2: (0.3, 1.0, 0.6, 1.0), 3: (0.8, 0.0, 0.0, 1.0)}   # as Alias 2027.1
+EDGE_WORDS = {0: "Free", 1: "Position", 2: "Tangent", 3: "Curvature"}
 POINT_RGBA, ACTIVE_RGBA, TANGENT_RGBA = (0.2, 0.85, 1.0, 1.0), (1.0, 1.0, 1.0, 1.0), (1.0, 0.55, 0.15, 1.0)
-NOT_MET_RGBA, SLIDE_RGBA, PARAM_RGBA = (1.0, 0.1, 0.1, 1.0), (0.4, 1.0, 0.4, 1.0), (1.0, 0.9, 0.2, 1.0)
+NOT_MET_RGBA, SLIDE_RGBA, PARAM_RGBA = (1.0, 0.5, 0.0, 1.0), (0.4, 1.0, 0.4, 1.0), (1.0, 0.9, 0.2, 1.0)
 AXIS_RGBA = {"X": (1.0, 0.25, 0.25, 1.0), "Y": (0.35, 1.0, 0.35, 1.0), "Z": (0.35, 0.5, 1.0, 1.0)}
 ARC_DEG = 40.0                  # the rotation arc: this far to each side of the tangent
 EDGE_NAMES = {"u0": "U Start", "u1": "U End", "v0": "V Start", "v1": "V End"}
@@ -314,7 +316,7 @@ def place_on(region, rv3d, mouse, n=None):
 
 def add_point(prm):
     pt = {"u": float(prm[0]), "v": float(prm[1]) if len(prm) > 1 else 0.5, "move": [0.0, 0.0, 0.0], "slide": 0.0,
-          "hold_tangent": False, "tangent": [0.0, 0.0, 0.0], "scale": 1.0, "influence": [0, 0]}
+          "hold_tangent": True, "tangent": [0.0, 0.0, 0.0], "scale": 1.0, "influence": [0, 0]}         # held, as Alias
     _state["points"].append(pt)
     _state["active"] = len(_state["points"])
     return pt
@@ -369,10 +371,14 @@ def free_tangent():
     pt.update(tangent=[0.0, 0.0, 0.0], scale=1.0, hold_tangent=False)
 
 
-def drag_point(i, start_move, start_px, mouse, region, rv3d, depth):
-    """The point i dragged from start_px to mouse in the view plane through `depth` (its place when the drag began)."""
-    a, b = _under(region, rv3d, start_px, depth), _under(region, rv3d, mouse, depth)
-    _state["points"][i]["move"] = list(np.asarray(start_move, dtype=float) + (b - a))
+def drag_point(i, start_move, start_px, mouse, region, rv3d, depth, button='LEFTMOUSE'):
+    """The point i dragged from start_px to mouse; `depth`: its place when the drag began. As Move: in perspective views the
+    left / middle / right button moves along X / Y / Z (Alias 2027.1: left and middle seen), in orthographic views the left
+    one freely in the view plane, the middle one across, the right one up and down."""
+    from mathutils import Vector
+    from .planeman import _move
+    t = _move(Vector(map(float, depth)), region, rv3d, tuple(map(float, start_px)), tuple(map(float, mouse)), button)
+    _state["points"][i]["move"] = list(np.asarray(start_move, dtype=float) + np.array(t, dtype=float))
 
 
 def along(region, rv3d, mouse, origin, d):
@@ -583,7 +589,7 @@ def step(context, kind, value, mouse, region, rv3d, shift=False):
             if d["moved"]:
                 what, i = d["what"], d["i"]
                 if what == "POINT":
-                    drag_point(i, d["move"], d["from"], mouse, region, rv3d, d["depth"])
+                    drag_point(i, d["move"], d["from"], mouse, region, rv3d, d["depth"], d["button"])
                 elif what == "TANGENT":
                     drag_scale(i, d["t0"], along(region, rv3d, mouse, d["depth"], d["dir"]), d["scale"])
                 elif what == "SLIDE":
@@ -599,7 +605,7 @@ def step(context, kind, value, mouse, region, rv3d, shift=False):
             _state["drag"] = None
             apply(context)
             return 'USED'
-        if kind == 'LEFTMOUSE' and value == 'RELEASE':
+        if kind == d["button"] and value == 'RELEASE':
             _state["drag"] = None
             if d["moved"]:
                 apply(context)
@@ -629,7 +635,7 @@ def step(context, kind, value, mouse, region, rv3d, shift=False):
             apply(context)
             return 'USED'
         return 'PASS'
-    if kind != 'LEFTMOUSE' or shift:
+    if shift or kind != 'LEFTMOUSE' and not (kind in {'MIDDLEMOUSE', 'RIGHTMOUSE'} and h is not None and h[0] == "POINT"):
         return 'PASS'
     b = button_at(region, rv3d, mouse)
     if b is not None:
@@ -655,7 +661,7 @@ def step(context, kind, value, mouse, region, rv3d, shift=False):
     pt = _state["points"][i]
     p, dirn, _L = frame(kind_, T, pt)
     m = np.asarray(mouse, dtype=float)
-    d = {"what": what, "i": i, "from": m, "moved": False, "depth": p, "dir": dirn, "move": list(pt.get("move", [0, 0, 0])),
+    d = {"what": what, "i": i, "button": kind, "from": m, "moved": False, "depth": p, "dir": dirn, "move": list(pt.get("move", [0, 0, 0])),
          "scale": float(pt.get("scale", 1.0)), "slide": float(pt.get("slide", 0.0)),
          "was": {k_: (list(v) if isinstance(v, list) else v) for k_, v in pt.items()}}
     if what == "SLIDE":
@@ -774,6 +780,18 @@ def _draw_px():
         tw, _th = blf.dimensions(font, n)
         blf.position(font, x + (w - tw) / 2, y + 6, 0)
         blf.draw(font, n)
+    if _state["base"][0] == "S":                         # each edge's constraint in words at its middle, as Alias
+        from .objeditor import edge_names
+        T = current()[1]
+        mid = {"u0": (0.0, 0.5), "u1": (1.0, 0.5), "v0": (0.5, 0.0), "v1": (0.5, 1.0)}
+        es = list(edge_names("S", T))
+        blf.color(font, 1.0, 1.0, 0.0, 1)
+        for e, p in zip(es, evaluate("S", T, [mid[e] for e in es]) if es else ()):
+            q = _px(region, rv3d, p)
+            if q is not None:
+                blf.position(font, float(q[0]) + 6, float(q[1]) + 4, 0)
+                blf.draw(font, EDGE_WORDS[int(_state["edges"].get(e, 0))])
+        blf.color(font, 1, 1, 1, 1)
     if row or _state["typed"]:
         hs, _s = handles(region, rv3d)
         q = hs.get(("POINT", _state["active"] - 1))

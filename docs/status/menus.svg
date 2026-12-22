@@ -2,7 +2,7 @@
 <rect width='1216' height='134' rx='10' fill='#f6f8fa' stroke='#d0d7de'/>
 <text x='12' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='15' font-weight='600' fill='#1f2328'>Menus</text>
 <text x='202' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='12' fill='#59636e'>6 tools</text>
-<g transform='translate(904,12)'><rect x='0.0' y='0' width='150.0' height='12' fill='#1a9850'><title>Built and checked: 3</title></rect><rect x='150.0' y='0' width='150.0' height='12' fill='#91cf60'><title>Prototype, smoke-tested: 3</title></rect></g>
+<g transform='translate(904,12)'><rect x='0.0' y='0' width='250.0' height='12' fill='#1a9850'><title>Built and checked: 5</title></rect><rect x='250.0' y='0' width='50.0' height='12' fill='#91cf60'><title>Prototype, smoke-tested: 1</title></rect></g>
 <g><title>Duplicate Object: Built and checked, v0.449.0</title><rect x='12' y='34' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='22' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Duplicate Object</text>
 <text x='22' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.449.0 · Alias</text></g>
@@ -12,12 +12,12 @@
 <g><title>Delete Construction Metadata: Built and checked, v0.452.0</title><rect x='492' y='34' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='502' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Delete Construction Metada…</text>
 <text x='502' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.452.0 · Alias</text></g>
-<g><title>Clean Up: Prototype, smoke-tested, v0.444.0</title><rect x='732' y='34' width='232' height='40' rx='6' fill='#91cf60'/>
-<text x='742' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Clean Up</text>
-<text x='742' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.444.0</text></g>
-<g><title>Information Window: Prototype, smoke-tested, v0.453.0</title><rect x='972' y='34' width='232' height='40' rx='6' fill='#91cf60'/>
-<text x='982' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Information Window</text>
-<text x='982' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.453.0 · Al…</text></g>
+<g><title>Clean Up: Built and checked, v0.457.0</title><rect x='732' y='34' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='742' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Clean Up</text>
+<text x='742' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.457.0 · Alias</text></g>
+<g><title>Information Window: Built and checked, v0.457.0</title><rect x='972' y='34' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='982' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Information Window</text>
+<text x='982' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.457.0 · Alias</text></g>
 <g><title>History Visualizer: Prototype, smoke-tested, v0.449.0</title><rect x='12' y='82' width='232' height='40' rx='6' fill='#91cf60'/>
 <text x='22' y='99' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>History Visualizer</text>
 <text x='22' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.449.0</text></g>

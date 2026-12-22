@@ -28,6 +28,38 @@ class _Inputs:
         P = [np.asarray(s[6], dtype=np.float64) for s in surfs]
         self.lo, self.hi = np.array([p.min(axis=0) for p in P]), np.array([p.max(axis=0) for p in P])
         self.longer = {}
+        self.seen = set()                                            # the inputs a fillet's edge lies on
+        self.lines = {}
+
+    def _creases(self, i, S):
+        """Input i's seam (where it closes on itself) and the knot lines it may have a crease on: [(0 for u / 1 for v, parameter)]."""
+        if i not in self.lines:
+            from .surfedit import closed_directions
+            out = []
+            for c, closed in enumerate(closed_directions(self.sc, S)):
+                p, K = S[c], S[2 + c]
+                lo, hi = K[p], K[-p - 1]
+                out += [(c, k) for k in sorted(set(K)) if lo < k < hi and list(K).count(k) >= p] + [(c, k) for k in (lo, hi) if closed]
+            self.lines[i] = out
+        return self.lines[i]
+
+    def beside(self, i, S, u, v):
+        """The normals on both sides of the seam or crease of input i that (u, v) lies on (within `near`); [] elsewhere. There the
+        nearest point may be the one across the line, with that side's normal."""
+        out, foot = [], None
+        for c, k in self._creases(i, S):
+            lo, hi = S[2 + c][S[c]], S[2 + c][-S[c] - 1]
+            w = (u, v)[c]
+            if min(abs(w - k), hi - lo - abs(w - k) if k in (lo, hi) else math.inf) > 0.05 * (hi - lo):
+                continue
+            at = lambda x: (x, v) if c == 0 else (u, x)
+            if foot is None:
+                foot = np.asarray(self.sc.surface_eval(S, [(u, v)])[0][0])
+            if np.linalg.norm(np.asarray(self.sc.surface_eval(S, [at(k)])[0][0]) - foot) > self.near:
+                continue
+            e = 1e-6 * (hi - lo)
+            out += [np.asarray(n) for n in self.sc.surface_eval(S, [at(lo + e if k == hi else k + e), at(hi - e if k == lo else k - e)])[1]]
+        return out
 
     def _extended(self, i, by):
         """Input i carried on beyond its open borders by at least `by`, as the fillet's core does: a fillet's end may lie there
@@ -50,8 +82,8 @@ class _Inputs:
         return u in (S[2][0], S[2][-1]) or v in (S[3][0], S[3][-1])
 
     def at(self, p, side):
-        """[(gap, unit normal)] of the inputs in `side` as near to p as the nearest one (within `near`), nearest first. Several
-        where they meet: which of them the closest point belongs to is chance there."""
+        """[(gap, unit normal, input, (its surface, u, v))] of the inputs in `side` as near to p as the nearest one (within `near`),
+        nearest first. Several where they meet: which of them the closest point belongs to is chance there."""
         q = tuple(map(float, p))
         box = np.linalg.norm(np.maximum(0.0, np.maximum(self.lo[side] - p, p - self.hi[side])), axis=1)     # (a surface lies within its CVs)
         best, found = math.inf, []
@@ -73,7 +105,8 @@ class _Inputs:
                     found.append((d, E, u, v, side[k]))
                     best = min(best, d)
         found = sorted((f for f in found if f[0] <= best + self.near), key=lambda f: f[0])
-        return [(d, np.asarray(self.sc.surface_eval(S, [(u, v)])[1][0]), i) for d, S, u, v, i in found]
+        self.seen.update(f[4] for f in found)
+        return [(d, np.asarray(self.sc.surface_eval(S, [(u, v)])[1][0]), i, (S, u, v)) for d, S, u, v, i in found]
 
 
 def _angle(a, b):
@@ -128,6 +161,8 @@ def measure(pieces, inputs, joints=True, sides=None, tangent=True, near=1e-5, li
     An edge is compared with the nearest input and the tangent plane there. Beyond the inputs' borders their natural extension counts
     (a fillet's end with Flow Control Extend).
     Where two inputs meet in a crease the fillet's surfaces may meet in one as well: only what is over it is "joint_angle".
+    At a seam or crease of an input the fillet is compared just before and after it, each with the input's own side there.
+    "touched": the inputs the edges lie on. "ends": the pieces' ends that meet no other piece, [(piece, "U0" / "U1")].
     The inputs' trims are not looked at."""
     if sc is None:
         from . import sc
@@ -136,6 +171,7 @@ def measure(pieces, inputs, joints=True, sides=None, tangent=True, near=1e-5, li
     out = {}
     for k in _KINDS:
         out.update({k: 0.0, k + "_at": None, k + "_piece": None})
+    out.update(touched=[], ends=[])
 
     def keep(what, value, p, who):
         if out[what + "_at"] is None or value > out[what]:
@@ -153,6 +189,9 @@ def measure(pieces, inputs, joints=True, sides=None, tangent=True, near=1e-5, li
     if joints:
         ends = [(i, x, e[x], 0.5 * min(ln, w)) for i, (e, ln, w) in enumerate(shape) for x in ("U0", "U1")]
         pairs = _joints(ends)
+        met = {(e[0], e[1]) for a, b in pairs if min(np.linalg.norm(a[2][0] - b[2][q]) + np.linalg.norm(a[2][-1] - b[2][-1 - q]) for q in (0, -1))
+               < 0.1 * width for e in (a, b)}
+        out["ends"] = [(i, x) for i, x, _P, _r in ends if (i, x) not in met]
         if len(pieces) > 1:
             lines = [(i, x, e[x], 0.02 * w) for i, (e, _l, w) in enumerate(shape) for x in ("V0", "V1")]
             longs = [p for p in _joints(lines) if p[0][0] != p[1][0]]
@@ -166,12 +205,13 @@ def measure(pieces, inputs, joints=True, sides=None, tangent=True, near=1e-5, li
             if not side or (i, x) in inner:
                 continue
             _edge(sc, S, x, ins, side, tangent, near, limit, lambda what, v, p, i=i: keep(what, v, p, i), shape[i])
+    out["touched"] = sorted(ins.seen)
     return out
 
 
 def _edge(sc, S, x, ins, side, tangent, near, limit, keep, shape):
     """One long edge against its inputs: three points per span, and closer ones round the largest values."""
-    e, _length, width = shape
+    e, length, width = shape
     u0, u1 = _domain(S)[:2]
     knots = [(k - u0) / (u1 - u0) for k in sorted(set(S[2])) if u0 <= k <= u1]
     knots = [knots[0]] + [b for a, b in zip(knots, knots[1:]) if b - a > 1e-9]
@@ -180,6 +220,16 @@ def _edge(sc, S, x, ins, side, tangent, near, limit, keep, shape):
     other = "V1" if x == "V0" else "V0"
     got = {}
 
+    def beside(t, by):
+        """The angle just before and after the edge's place t (on a seam or crease of an input), the larger one."""
+        out = []
+        for w in (t - by, t + by):
+            if 0.0 <= w <= 1.0:
+                (p, _q), (n, _m) = sc.surface_eval(S, [_edge_uv(S, x, w), _edge_uv(S, other, w)])
+                # (along the crease: either side's normal)
+                out.append(min(_angle(np.asarray(n), m) for h in ins.at(np.asarray(p), side) for m in (ins.beside(h[2], *h[3]) or [h[1]])))
+        return max(out)
+
     def look(new):
         P, N = sc.surface_eval(S, [_edge_uv(S, x, t) for t in new])
         Q = sc.surface_eval(S, [_edge_uv(S, other, t) for t in new])[0] if tangent else P
@@ -187,7 +237,10 @@ def _edge(sc, S, x, ins, side, tangent, near, limit, keep, shape):
             p = np.asarray(p)
             hits = ins.at(p, side)
             flat = tangent and np.linalg.norm(p - np.asarray(q)) > 1e-3 * width          # (no section there: no tangent either)
-            got[t] = (hits[0][0], min(_angle(np.asarray(nr), h[1]) for h in hits) if flat else 0.0, p)
+            an = min(_angle(np.asarray(nr), h[1]) for h in hits) if flat else 0.0
+            if an > 0.4 * limit and any(ins.beside(h[2], *h[3]) for h in hits):
+                an = beside(t, min(0.01, 3.0 * max(near, hits[0][0]) / max(length, 1e-300)))
+            got[t] = (hits[0][0], an, p)
     look(ts)
     for step in range(5):
         order, new = sorted(got), set()
@@ -233,7 +286,177 @@ def _joint(sc, pieces, ins, sides, a, b, tangent, keep):
             keep("angle", an, p)
 
 
+# ------------------------------------------------------------------------------------------------ where it is not whole
+
+def _outside(sc, S, loops, u, v, q):
+    """How far the point q (at u, v on S) lies outside the trimmed region of S; 0 inside, and without trims."""
+    from .importing import _inside
+    if not loops or _inside((u, v), loops):
+        return 0.0
+    best = math.inf
+    for lp in loops:
+        P = np.asarray(sc.surface_eval(S, [tuple(map(float, x)) for x in lp])[0])
+        A, B = P, np.roll(P, -1, axis=0)
+        d = B - A
+        t = np.clip(np.einsum("ij,ij->i", q - A, d) / np.maximum(np.einsum("ij,ij->i", d, d), 1e-300), 0.0, 1.0)
+        best = min(best, float(np.linalg.norm(A + d * t[:, None] - q, axis=1).min()))
+    return best
+
+
+class _Ball:
+    """A ball rolling on two sets of surfaces, also a little beyond their borders (carried on there)."""
+    def __init__(self, ins, sides, loops):
+        self.ins, self.sides, self.loops, self.r = ins, sides, loops, 0.0
+
+    def foot(self, c, side):
+        """(input, contact, unit normal toward c, how far the contact lies outside the input)"""
+        ins, sc, q = self.ins, self.ins.sc, tuple(map(float, c))
+        i, (u, v, _d) = min(((i, sc.surface_closest(ins.surfs[i], q)) for i in side), key=lambda x: x[1][2])
+        S, out = ins.surfs[i], 0.0
+        if ins._on_border(0, S, u, v):
+            E = ins._extended(i, 2.0 * self.r)
+            u, v, _d = sc.surface_closest(E, q)
+            p, n = (np.asarray(x[0]) for x in sc.surface_eval(E, [(u, v)]))
+            a, b, out = sc.surface_closest(S, tuple(p))
+            out = 0.0 if out < 1e-3 * ins.near else out
+            out = max(out, _outside(sc, S, self.loops[i], a, b, p)) if out == 0.0 else out
+        else:
+            p, n = (np.asarray(x[0]) for x in sc.surface_eval(S, [(u, v)]))
+            out = _outside(sc, S, self.loops[i], u, v, p)
+        return i, p, n if (np.asarray(c) - p) @ n > 0 else -n, out
+
+    def onto(self, q, d):
+        """The ball touching both sets with its centre in the plane through q square to d: (centre, both feet), or None."""
+        c = q
+        for _ in range(12):
+            feet = [self.foot(c, s) for s in self.sides]
+            M = np.array([feet[0][2], feet[1][2], d])
+            if abs(np.linalg.det(M)) < 1e-6:
+                return None
+            x = np.linalg.solve(M, [feet[0][2] @ feet[0][1] + self.r, feet[1][2] @ feet[1][1] + self.r, d @ q])
+            step, c = float(np.linalg.norm(x - c)), x
+            if step > self.r:
+                return None
+            if step < 1e-4 * self.r:
+                return c, feet
+        return None
+
+
+def stops(pieces, inputs, sides, loops, ends, near, sc=None):
+    """Where a fillet's surfaces stop although the ball could roll on to where they go on (or to their own other end), were the
+    inputs a little longer: [(end, end reached, {input: (missing distance, contact)})]. `ends`: as `measure` gives them; loops: each
+    input's trims. From every end the ball is rolled on over the inputs carried on; an ordinary end is one where it gets farther than
+    its radius beyond one of them. The radius is that at the end; an end it changes toward is not found."""
+    if sc is None:
+        from . import sc
+    out, starts = [], {}
+    if not ends or not all(sides):
+        return out
+    lens = [float(np.linalg.norm(np.diff(np.asarray(sc.surface_eval(S, [_edge_uv(S, "V0", t) for t in np.linspace(0, 1, 9)])[0]), axis=0),
+                                 axis=1).sum()) for S in pieces]
+    ball = _Ball(_Inputs(sc, inputs, near, 0.0, math.inf), sides, loops)
+
+    def centre(S, t):
+        """The ball at t along: touching the first set where the fillet does."""
+        (p, q), (n, m) = (np.asarray(x) for x in sc.surface_eval(S, [_edge_uv(S, e, t) for e in ("V0", "V1")]))
+        n, m = n if (q - p) @ n > 0 else -n, m if (p - q) @ m > 0 else -m
+        r = float(np.linalg.norm(q - p) / max(np.linalg.norm(n - m), 1e-9))
+        for _ in range(20):                                          # (the contacts across may lie at another place along)
+            k = ball.foot(p + r * n, sides[1])
+            g = float((p + r * n - k[1]) @ k[2]) - r                 # its distance from the second set less the radius
+            slope = float(n @ k[2]) - 1.0
+            if abs(g) < 1e-6 * r or abs(slope) < 1e-6:
+                break
+            r = max(r - g / slope, 0.1 * r)
+        return p + r * n, r
+    for i, x in ends:
+        S = pieces[i]
+        w = float(np.linalg.norm(np.subtract(*sc.surface_eval(S, [_edge_uv(S, e, 0.5) for e in ("V0", "V1")])[0])))
+        by = min(0.25, 0.5 * w / max(lens[i], 1e-300))
+        t = (by, 1.5 * by) if x == "U0" else (1.0 - by, 1.0 - 1.5 * by)
+        ball.r = w
+        (c, r), c1 = centre(S, t[0]), centre(S, t[1])[0]
+        n = float(np.linalg.norm(c - c1))
+        if n > 0.0 and np.isfinite(c).all():
+            starts[i, x] = c, (c - c1) / n, r
+    edge = [np.asarray(sc.surface_eval(S, [_edge_uv(S, "V0", t) for t in np.linspace(0.0, 1.0, 201)])[0]) for S in pieces] if starts else []
+
+    def covered(p):
+        """Whether the contact p on the first set lies on a surface's edge already."""
+        for P in edge:
+            a, b = P[:-1], np.diff(P, axis=0)
+            t = np.clip(np.einsum("ij,ij->i", p - a, b) / np.maximum(np.einsum("ij,ij->i", b, b), 1e-300), 0.0, 1.0)
+            if np.linalg.norm(a + b * t[:, None] - p, axis=1).min() < 0.2 * r:
+                return True
+        return False
+    done = set()
+    for e, (c, d, r) in starts.items():
+        if e in done:
+            continue
+        ball.r, missing, h = r, {}, 0.5 * r
+        total, over = sum(lens), 0.0
+        for _step in range(min(400, int(2.0 * total / h) + 4)):
+            got = ball.onto(c + h * d, d)
+            if got is None or not 0.2 * h < np.linalg.norm(got[0] - c) < 3.0 * h:
+                break
+            d, c = (got[0] - c) / np.linalg.norm(got[0] - c), got[0]
+            for i, p, _n, by in got[1]:
+                if by > missing.get(i, (near,))[0]:
+                    missing[i] = by, p
+            if any(m[0] > r for m in missing.values()):
+                break
+            # (the other end's ball is started a little inside its surface: met going into it)
+            hit = next((f for f, (g, k, q) in starts.items() if f != e and np.linalg.norm(g - c) < h and d @ k < -0.5 and abs(q - r) < 0.05 * r), None)
+            if hit:
+                if missing or over <= 3.0 * r:                       # (else surfaces carried on over each other, nothing missing)
+                    out.append((e, hit, missing))
+                done |= {e, hit}
+                break
+            if over <= 3.0 * r:                                      # (the balls start less than half a width inside)
+                over = over + h if covered(got[1][0][1]) else 0.0
+    return out
+
+
+def _whole(r, pieces, inputs, names, sides, loops, near):
+    """Notes in the numbers `r` which picked surfaces a Surface Fillet leaves out ("untouched") and where it could go on ("open")."""
+    from . import sc
+    from .units import mm_per_unit
+    mm = mm_per_unit()
+    left = [i for i in range(len(inputs)) if i not in r["touched"]]
+    if left:                                                         # looked at closely: a short contact between the measured places
+        P = [tuple(p) for S in pieces for e in ("V0", "V1") for p in sc.surface_eval(S, [_edge_uv(S, e, t) for t in np.linspace(0.0, 1.0, 201)])[0]]
+        left = [i for i in left if min(sc.surface_closest(inputs[i], p)[2] for p in P) > max(5.0 * near, 2.0 * r["gap"])]
+    found = stops(pieces, inputs, sides, loops, r["ends"], near)
+    most = {}
+    for _a, _b, missing in found:
+        for i, (by, p) in missing.items():
+            if by > most.get(i, (0.0,))[0]:
+                most[i] = by, p
+    r["untouched"] = [names[i] for i in left]
+    r["open"] = {"round": bool(found) and 2 * len(found) == len(r["ends"]), "places": len(found),
+                 "short": [[names[i], by * mm, [float(x) for x in p]] for i, (by, p) in sorted(most.items(), key=lambda x: -x[1][0])]}
+
+
+def missing_text(r):
+    """What `_whole` found, in words; "" for a fillet with nothing missing."""
+    if r is None:
+        return ""
+    o, left = r.get("open") or {}, list(r.get("untouched") or ())
+    out = []
+    if o.get("places"):
+        short = ", ".join(f"{n} ends {by:.2g} mm before the ball's contact" for n, by, _p in o["short"])
+        out.append(("the fillet does not go all the way round" if o["round"] else "the fillet is interrupted") + (f": {short}" if short else ""))
+    if left:
+        out.append(f"{', '.join(left)} {'is' if len(left) == 1 else 'are'} not touched by the fillet")
+    return "; ".join(out)
+
+
 # ------------------------------------------------------------------------------------------------ a fillet's objects
+
+def position(scene):
+    """The scene's position tolerance (scene units)."""
+    return max(float(scene.surfcore_tol_position), 1e-12)
+
 
 _TOOLS = ("FILLET", "FILLETSET", "SYMFILLET", "SYMFILLETLINE", "FILLETFLANGE")
 
@@ -299,7 +522,7 @@ def _measured(ob, mine=()):
     obs, names, sides, tangent = fam
     pieces, inputs = [surface_world(o.name) for o in obs], [surface_world(n) for n in names]
     scene, mm = bpy.context.scene, mm_per_unit()
-    tol = (max(float(scene.surfcore_tol_position), 1e-12), float(scene.surfcore_tol_angle))
+    tol = (position(scene), float(scene.surfcore_tol_angle))
     state = _state((pieces, inputs, tol, mm))
     if KEY in ob:
         old = json.loads(ob[KEY])
@@ -313,6 +536,15 @@ def _measured(ob, mine=()):
         if far("V1") < far("V0"):
             sides = (None, sides[0])
     r = measure(pieces, inputs, sides=sides, tangent=tangent, near=tol[0], limit=tol[1])
+    spec = json.loads(ob["sc_build"])
+    if spec["tool"] in ("FILLET", "FILLETSET") and tuple(spec.get("flow") or (0, 0, 0, 0.0, 1.0))[3:5] == (0.0, 1.0):   # (not a part of it)
+        from .surftools import input_loops
+        try:
+            _whole(r, pieces, inputs, names, sides, [input_loops(spec, i) or [] for i in range(len(names))], tol[0])
+        except (ValueError, ZeroDivisionError, np.linalg.LinAlgError) as e:
+            print(f"surfcore: the fillet {ob.name!r} could not be followed: {e!r}")
+    for k in ("touched", "ends"):
+        del r[k]
     for k in _KINDS:
         if k.endswith("gap"):
             r[k + "_mm"] = r[k] * mm
@@ -331,7 +563,9 @@ def _over(r, kind, position, angle):
 def numbers(ob):
     """What a script reads: the numbers of the fillet the surface `ob` belongs to (all its surfaces hold the same), None for other
     objects. `measure`'s dictionary with "gap_mm", "joint_gap_mm", "seam_gap_mm", "pieces" (the names the piece numbers count), "tolerance"
-    [mm, degrees] and "ok". Measured again when the fillet, its inputs or the tolerances are others than then."""
+    [mm, degrees] and "ok"; Surface Fillet and Round: "untouched" (names of picked surfaces it does not touch) and "open" ({"round",
+    "places", "short": [[name, mm, point]]}: where it stops although the ball could roll on were these surfaces that much longer).
+    Measured again when the fillet, its inputs or the tolerances are others than then."""
     return _measured(ob)
 
 
@@ -366,7 +600,7 @@ def text_of(r):
 
 def check(obs):
     """Measure the fillets the objects `obs` are surfaces of, note the misses in their reports (`sc_report`), and return the
-    warnings' text ("" when all are within tolerance)."""
+    warnings' text ("" when all are within tolerance and whole)."""
     from . import REPORT_KEY
     out, done, names = [], set(), {o.name for o in obs}
     for ob in obs:
@@ -380,22 +614,22 @@ def check(obs):
         if r is None:
             continue
         done.update(r["pieces"])
-        text = text_of(r)
+        text, gone = text_of(r), missing_text(r)
         for n in r["pieces"]:
             o = bpy.data.objects[n]
-            note = str(o.get(REPORT_KEY, "")).split(_MARK)[0].rstrip("; ")
-            o[REPORT_KEY] = "; ".join(x for x in (note, _MARK + text if text else "") if x)
-        if text:
-            out.append(text)
+            note = str(o.get(REPORT_KEY, "")).split(_MARK)[0].split(_GONE)[0].rstrip("; ")
+            o[REPORT_KEY] = "; ".join(x for x in (note, _GONE + gone if gone else "", _MARK + text if text else "") if x)
+        out += [x for x in (gone, text) if x]
     return "; ".join(out)
 
 
-_MARK = "Out of tolerance: "
+_MARK, _GONE = "Out of tolerance: ", "Not whole: "
 
 
-def warn(op, obs):
-    """The operator's WARNING report when the fillets `obs` it built miss (the last report is the one the status bar shows)."""
-    text = check([o for o in obs if o is not None])
+def warn(op, obs, note=""):
+    """The operator's WARNING report when the fillets `obs` it built miss, or are not whole (the last report is the one the status
+    bar shows). note: what the tool itself has to say (the ball on another side than asked)."""
+    text = "; ".join(x for x in (note, check([o for o in obs if o is not None])) if x)
     if text:
         op.report({'WARNING'}, f"{op.bl_label}: built, but {text}")
 

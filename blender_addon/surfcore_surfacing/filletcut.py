@@ -32,11 +32,14 @@ def reopen(sc, S, loops, uv, reach):
     l2 = np.maximum((D * D).sum(1), 1e-300)
     feet, dist = [], np.empty(n)
     for i, p in enumerate(P3):
-        s = np.clip(((p - A) * D).sum(1) / l2, 0.0, 1.0)
+        t = ((p - A) * D).sum(1) / l2
+        s = np.clip(t, 0.0, 1.0)
         dd = np.linalg.norm(A + D * s[:, None] - p, axis=1)
         j = int(dd.argmin())
         dist[i] = dd[j]
-        feet.append((j, float(s[j])))
+        # past an end of the line: the foot on its extension (all on the end point would run back over the next line's part)
+        past = (j == 0 and t[j] < 0.0) or (j == len(l2) - 1 and t[j] > 1.0)
+        feet.append((j, float(t[j] if past and l2[j] > 1e-12 * reach * reach else s[j])))
     along = np.zeros(n, dtype=bool)                          # edge i -> i + 1 runs along the contact line
     for i in range(n):
         i2 = (i + 1) % n
