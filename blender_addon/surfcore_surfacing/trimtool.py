@@ -10,7 +10,7 @@ afterwards the tool stays, and Revert undoes the last trim with the picks and se
 Restart clears the picks. Options: the Trim Control panel in the sidebar while the tool runs.
 
 The session logic is in TrimSession (scriptable, used by the smoke test); SURFCORE_OT_trim is the
-modal tool around it.
+modal tool around it, and its execute runs it from a script (trimscript.py).
 """
 import json
 import math
@@ -345,7 +345,8 @@ def _stamp(ob):
 
 def update_trim_history(name):
     """Create History: surfaces trimmed with curve `name` (projected) or surface `name` (intersected) are
-    trimmed again from their loops before that trim."""
+    trimmed again from their loops before that trim. "own" (a script's trim): also when the surface itself changed; one trimmed in
+    the view takes its trim along then (in Alias not compared)."""
     from . import rebuild_display
     from .curveedit import world
     from .importing import TRIM_KEY
@@ -356,7 +357,7 @@ def update_trim_history(name):
             h = json.loads(ob[HISTORY_KEY])
         except ValueError:
             continue
-        if name not in [p[0] for p in h["proj"]] and name not in h["isect"] and name not in h["cos"]:
+        if name not in [p[0] for p in h["proj"]] and name not in h["isect"] and name not in h["cos"] and not (h.get("own") and name == ob.name):
             continue
         if held(ob):                                    # (Suspend Selected)
             continue
@@ -517,6 +518,7 @@ class TrimSession:
         self._geo = {}           # cached 3D drawing data
         self.message = ""
         self.opened = None       # Query Edit: {"ob", "pieces", "keys" as they were, "hidden"}
+        self.own = False         # Create History: trimmed again also when the surface itself changes (scripts)
 
     def open(self, context, ob):
         """Query Edit: the trim that cut `ob` (or divided it off) to be done again: the surface as before it, its curves and region
@@ -540,6 +542,7 @@ class TrimSession:
         pieces = [o for o in (bpy.data.objects.get(n) for n in rec["pieces"]) if o is not None]
         self.opened = {"ob": of.name, "pieces": [o.name for o in pieces], "hidden": {o.name: o.hide_get() for o in pieces},
                        "keys": {o.name: {k: o.get(k) for k in (TRIM_KEY, STAGES_KEY, STAGE_COS_KEY, HISTORY_KEY, TOOL_KEY)} for o in [of, *pieces]}}
+        self.own = bool(json.loads(of.get(HISTORY_KEY, "{}")).get("own"))
         free = (json.loads(of.get(STAGE_COS_KEY, "[]")) or [[]])[-1]
         self.opened["used"] = [n for n in free if n in bpy.data.objects and bpy.data.objects[n].get(USED_KEY)]
         for n in self.opened["used"]:
@@ -877,7 +880,7 @@ class TrimSession:
                     "isect": [c["src"] for c in self.curves if c["kind"] == "ISECT" and name in c["per"]],
                     "cos": [c["obj"] for c in self.curves if c["kind"] == "COS" and name in c["per"]],
                     "selectors": [[list(uv), t] for uv, t in sels],
-                    "extend": 0.5 if st.extend else 0.01})
+                    "extend": 0.5 if st.extend else 0.01, **({"own": True} if self.own else {})})
             elif HISTORY_KEY in ob:
                 del ob[HISTORY_KEY]
             snap.setdefault("tool", {})[name] = ob.get(TOOL_KEY)
@@ -1413,6 +1416,47 @@ class SURFCORE_OT_trim(bpy.types.Operator):
     mode: EnumProperty(items=[("TRIM", "Trim Surface", ""), ("CONVERT", "Trim Convert", "")], default="TRIM",
                        options={'HIDDEN', 'SKIP_SAVE'})
     sc_reopen: bpy.props.StringProperty(default="", options={'HIDDEN', 'SKIP_SAVE'})      # Query Edit: the surface whose trim is opened
+    # From a script (EXEC_DEFAULT, trimscript.py); the tool in the view has its options in Trim Control
+    surfaces: bpy.props.StringProperty(default="", options={'HIDDEN', 'SKIP_SAVE'},
+                                       description="Scripts: the surface to trim, or a JSON list of names; empty: the first picked surface, cut by the "
+                                                   "other picks")
+    cutters: bpy.props.StringProperty(default="", options={'HIDDEN', 'SKIP_SAVE'},
+                                      description="Scripts: name or JSON list of names of what trims: surfaces (intersected), curves (projected), curves "
+                                                  "on surface; empty: the surface's own curves on surface")
+    trim_type: EnumProperty(items=[(t, t.title(), "") for t in TYPES], default="KEEP", options={'HIDDEN', 'SKIP_SAVE'},
+                            description="Scripts: what happens to the regions at the points")
+    point: FloatVectorProperty(size=3, options={'HIDDEN', 'SKIP_SAVE'},
+                               description="Scripts: a point in space (scene units); the region closest to it is selected")
+    points: bpy.props.StringProperty(default="", options={'HIDDEN', 'SKIP_SAVE'},
+                                     description="Scripts: several points as JSON, [[x, y, z], ...]; each selects a region of the surface closest to it")
+    create_history: BoolProperty(default=False, options={'HIDDEN', 'SKIP_SAVE'},
+                                 description="Scripts: the trim follows when a cutter or the surface changes (Keep and Discard)")
+    extend: BoolProperty(default=False, options={'HIDDEN', 'SKIP_SAVE'}, description="Scripts: lengthen curves that stop short of an edge or another curve")
+    vector: EnumProperty(items=VECTORS, default="VIEW", options={'HIDDEN', 'SKIP_SAVE'},
+                         description="Scripts: the direction curves are projected along; View without a view: Z")
+    picked_vector: FloatVectorProperty(size=3, default=(0.0, 0.0, 1.0), options={'HIDDEN', 'SKIP_SAVE'},
+                                       description="Scripts: the direction for Picked (Picked is taken when only this is given)")
+    picked_vector_object: bpy.props.StringProperty(default="", options={'HIDDEN', 'SKIP_SAVE'}, description="Scripts: a construction vector for Picked")
+    limit_projection: BoolProperty(default=False, options={'HIDDEN', 'SKIP_SAVE'}, description="Scripts: project only within the distances below")
+    positive_distance: bpy.props.FloatProperty(default=0.0, min=0.0, unit='LENGTH', options={'HIDDEN', 'SKIP_SAVE'})
+    negative_distance: bpy.props.FloatProperty(default=0.0, min=0.0, unit='LENGTH', options={'HIDDEN', 'SKIP_SAVE'})
+    chain_select: BoolProperty(default=False, options={'HIDDEN', 'SKIP_SAVE'}, description="Scripts: also the curves joined tangentially to the cutters")
+    divide_history: BoolProperty(default=True, options={'HIDDEN', 'SKIP_SAVE'}, description="Scripts: divided pieces follow the original surface")
+
+    def execute(self, context):
+        """From a script: names and points in place of the picks (trimscript.py)."""
+        from .trimscript import Refused, run
+        try:
+            if self.mode != "TRIM" or self.sc_reopen:
+                raise Refused("a script calls surfcore.trim_convert for Trim Convert" if self.mode != "TRIM" else "Query Edit opens it in the view")
+            names, made, notes = run(context, self)
+        except Refused as e:
+            self.report({'WARNING'}, f"Trim Surface: nothing trimmed: {e}")
+            return {'CANCELLED'}
+        self.report({'WARNING'} if notes else {'INFO'}, f"Trim Surface: {self.trim_type.title()}: {', '.join(names)}"
+                    + (f", new: {', '.join(made)}" if made else "") + (f" ({'; '.join(notes)})" if notes else ""))
+        _redraw(context)
+        return {'FINISHED'}
 
     def invoke(self, context, event):
         if ACTIVE["op"] is not None:

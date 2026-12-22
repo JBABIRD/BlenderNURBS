@@ -1353,6 +1353,8 @@ def names_in_use():
                 v = o[key]
                 if isinstance(v, str):
                     names.update(_STRINGS.findall(v))
+                    if key == "sc_trim_history" and '"own": true' in v:      # its trim follows the surface itself (a script's trim)
+                        names.add(o.name)
     for n in [n for n in names if "\\" in n]:         # JSON writes other letters as \\uXXXX
         try:
             names.add(json.loads(f'"{n}"'))

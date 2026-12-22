@@ -331,6 +331,9 @@ def tool_options(op):
         n = p.identifier
         if n in _NOT_OPTIONS or p.is_readonly or p.type in {'POINTER', 'COLLECTION'}:
             continue
+        switch = getattr(getattr(op, "_cls", type(op)), "ONLY_WITH", {}).get(n)
+        if switch and not applied.get(switch, getattr(op, switch)):          # (an option of a switch that is off)
+            continue
         v = applied[n] if n in applied else getattr(op, n)
         if p.type == 'ENUM' and p.is_enum_flag:
             v = sorted(v)
@@ -817,8 +820,9 @@ def _run_on(op, context, orig, idname, data):
         o[link_of(o)[0]] = json.dumps(new_specs[o.name])
         if metas[o.name]:
             o["sc_metadata"] = metas[o.name]
-    for o in extra:
-        o[link_of(o)[0]] = json.dumps(_rename(link_of(o)[1], names))
+    for o in extra:                                     # (it cuts its inputs together with the others, not after them)
+        s = _rename(link_of(o)[1], names)
+        o[link_of(o)[0]] = json.dumps({**s, "retrim_at": at} if at is not None and s.get("retrim") else s)
     if len(pairs) < len(olds):                          # fewer pieces now: the others have nothing to show
         done = {o.name for o, _n in pairs}
         _remove([o for o in olds if o.name not in done])

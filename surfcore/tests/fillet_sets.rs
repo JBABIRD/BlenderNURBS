@@ -365,3 +365,36 @@ fn curvature_sides_on_a_curved_floor_as_alias() {
         assert!(worst < tol, "{label}: {worst} mm from Alias ({diffs:?})");
     }
 }
+
+/// The strips the add-on's Single Span fits its patches to: one for each stretch between two joints, by itself, and closer to
+/// the ball's sections along a wall that winds than the fillet itself is.
+#[test]
+fn strips_follow_their_sections() {
+    let line = [(700.0, 0.0), (700.0, 60.0), (640.0, 120.0), (760.0, 180.0), (700.0, 240.0), (700.0, 300.0)];
+    let pts = line.iter().flat_map(|&(x, y)| [v(x, y, 100.0), v(x, y, -50.0)]).collect();
+    let wall = NurbsSurface::bezier(6, 2, pts).unwrap();
+    let floors = [floor(0.0, 120.0), floor(120.0, 300.0)];
+    let of = |surface_type, tol| {
+        let o = FilletOptions { section: Section::Circular, radius: 8.0, surface_type, tol, max_spans: 100, ..Default::default() };
+        let mut best = Vec::new();
+        for (sa, sb) in [(1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)] {
+            if let Ok(ps) = fillet_sets(&floors, &[wall.clone()], &[sa; 2], &[sb], &o) {
+                if ps.iter().all(|p| p.surface.point(0.5, 0.5).z > 0.0 && p.surface.point(1.0, 0.5).x > p.surface.point(0.0, 0.5).x) {
+                    best = ps;
+                }
+            }
+        }
+        best
+    };
+    // the wall's contact row off the wall, and the distance of the section's ends (the ball's sections: both on their surfaces)
+    let off = |ps: &[FilletPiece]| {
+        ps.iter().flat_map(|p| (0..=60).map(move |k| p.surface.point(1.0, k as f64 / 60.0))).map(|q| surfcore::ops::surface_closest(&wall, q).2).fold(0.0, f64::max)
+    };
+    let (plain, strips) = (of(FilletSurfaceType::Multiple, 0.0), of(FilletSurfaceType::Strips, 1e-5));
+    assert_eq!((plain.len(), strips.len()), (2, 2));
+    assert!(off(&strips) < 1e-4 && off(&strips) < off(&plain), "{} {}", off(&strips), off(&plain));
+    let (a, b) = (&strips[0].surface, &strips[1].surface);
+    let gap = [(1.0, 0.0), (0.0, 1.0), (0.0, 0.0), (1.0, 1.0)].iter().map(|&(x, y)| (0..=4).map(|i| a.point(i as f64 / 4.0, x).distance(b.point(i as f64 / 4.0, y))).fold(0.0, f64::max)).fold(f64::MAX, f64::min);
+    assert!(gap < 1e-5, "{gap}");
+    assert!(strips.iter().all(|p| p.contacts.len() == 2));
+}

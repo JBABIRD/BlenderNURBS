@@ -13,8 +13,8 @@
 //! joins (Multiple) or at every knot (Bezier).
 
 use crate::arc::circle_through;
-use crate::build::{extend_open, ball_radius_for_center, fillet_core_ex, law_strip, shape_mid_radius, unit_normal, variable_law, CenterFix, FilletStation, Section, VariableKind,
-                   FILLET_TOL_PER_RADIUS};
+use crate::build::{extend_open, ball_radius_for_center, fillet_core_ex, law_strip, more_spans, most_spans, shape_mid_radius, unit_normal, variable_law, CenterFix, FilletStation, Section, VariableKind,
+                   FILLET_ANGLE_TOL_DEG, FILLET_TOL_PER_RADIUS, SEEK_CORE, SHORT};
 use crate::diagnose::Loops;
 use crate::fillet_flow::{at, leave, reach, valid_run, Face, Flow, Flows, Part, Track, ROWS};
 use crate::iges_read::project_uv;
@@ -32,6 +32,9 @@ pub enum FilletSurfaceType {
     Multiple,
     /// One single-span (Bezier) surface per span along.
     Bezier,
+    /// Not a choice of the tool: every stretch between two joints fitted by itself, joints square to the fillet, so that each
+    /// follows its sections as closely as `tol` asks (the add-on's Single Span fits its patches to them).
+    Strips,
 }
 
 /// Options of [`fillet_sets`].
@@ -107,7 +110,63 @@ fn faces<'a>(srfs: &'a [NurbsSurface], trims: &'a [Loops]) -> Vec<Face<'a>> {
 /// Fillet between the surface sets `a` and `b`; `sides_a[i]` / `sides_b[j]` (+1 / -1) choose the
 /// side of each surface (along its normal) the ball rolls on.
 pub fn fillet_sets(a: &[NurbsSurface], b: &[NurbsSurface], sides_a: &[f64], sides_b: &[f64], o: &FilletOptions) -> Result<Vec<FilletPiece>, Error> {
-    sets(a, b, sides_a, sides_b, o, None).map(|x| x.0)
+    if o.surface_type == FilletSurfaceType::Strips {
+        return finely_for(o, || sets(a, b, sides_a, sides_b, o, None)).map(|x| x.0);
+    }
+    TURNED.set(0.0);
+    SHORT.set(false);
+    let first = sets(a, b, sides_a, sides_b, o, None).map(|x| x.0);
+    let turned = TURNED.get();
+    if first.is_ok() && SHORT.get() && turned > FILLET_ANGLE_TOL_DEG && !SEEK_CORE.get() {
+        // the usual most spans did not do: built once more with more of them and the angle tolerance looked for too
+        SEEK_CORE.set(true);
+        TURNED.set(0.0);
+        let again = sets(a, b, sides_a, sides_b, o, None).map(|x| x.0);
+        SEEK_CORE.set(false);
+        // (a kink between or in the inputs stays, however many spans)
+        if again.is_ok() && TURNED.get() < 0.5 * turned {
+            return again;
+        }
+    }
+    first
+}
+
+thread_local! {
+    /// The largest angle (degrees) between the fitted chains and their inputs along the contacts, see [`contact_angle`].
+    static TURNED: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) };
+}
+
+/// The largest angle in degrees between the normals of a fitted chain `g` (its pieces between `bounds`) and of the inputs at the
+/// contacts `contacts_of`; a G0 section (more than 5 deg) and contacts beyond the inputs' edges do not count.
+#[allow(clippy::type_complexity)]
+fn contact_angle(g: &NurbsSurface, bounds: &[f64], contacts_of: &[Vec<(bool, usize, Vec<(f64, f64)>)>], a: &[NurbsSurface], b: &[NurbsSurface]) -> f64 {
+    let ((u0, u1), (v0, v1)) = (g.domain_u(), g.domain_v());
+    let mut worst: f64 = 0.0;
+    for (k, contacts) in contacts_of.iter().enumerate() {
+        for (on_a, i, line) in contacts {
+            let (s, u) = if *on_a { (&a[*i], u0) } else { (&b[*i], u1) };
+            for (m, &uv) in line.iter().enumerate() {
+                let t = bounds[k] + (bounds[k + 1] - bounds[k]) * m as f64 / (line.len() - 1).max(1) as f64;
+                let v = v0 + (v1 - v0) * t;
+                if crate::build::outside(s, g.point(u, v)) {
+                    continue;
+                }
+                if let (Some(x), Some(y)) = (unit_normal(g, u, v), unit_normal(s, uv.0, uv.1)) {
+                    let w = x.angle_deg(y);
+                    let w = w.min(180.0 - w);
+                    if w <= 5.0 {
+                        worst = worst.max(w);
+                    }
+                }
+            }
+        }
+    }
+    worst
+}
+
+/// `Strips`: the balls' own fits as close as their sections stand too.
+fn finely_for<T>(o: &FilletOptions, f: impl FnOnce() -> T) -> T {
+    if o.surface_type == FilletSurfaceType::Strips { crate::build::finely(f) } else { f() }
 }
 
 /// [`fillet_sets`] with a variable radius (Alias' Variable Fillets with several surfaces on a side): the ball's radius
@@ -135,7 +194,7 @@ pub fn fillet_sets_variable_kind(a: &[NurbsSurface], b: &[NurbsSurface], sides_a
     if pts.is_empty() || pts.iter().any(|p| !(p.1 > 0.0)) {
         return Err(Error::Invalid("fillet radii must be positive".into()));
     }
-    sets(a, b, sides_a, sides_b, o, Some((&pts, kind)))
+    finely_for(o, || sets(a, b, sides_a, sides_b, o, Some((&pts, kind))))
 }
 
 /// [`fillet_sets`]; `law`: the sorted radius points of [`fillet_sets_variable_kind`] and what they are (None: one radius, as before).
@@ -153,6 +212,8 @@ fn sets(a: &[NurbsSurface], b: &[NurbsSurface], sides_a: &[f64], sides_b: &[f64]
         _ => variable_law(p, kind, &o.section).1,
     });
     let tol = if o.tol > 0.0 { o.tol } else if let Some((rmin, _)) = span { FILLET_TOL_PER_RADIUS * rmin } else { FILLET_TOL_PER_RADIUS * o.radius };
+    // (built again for the angle tolerance: the fits along test positions only)
+    let tol = if SEEK_CORE.get() { 0.2 * tol } else { tol };
     let first = if law.is_some() { Section::Circular } else { o.section.clone() };
     // the ball radius: with Center Radius from the corner angle in the middle (as G1 Tangent)
     let rho = if let Some((rmin, rmax)) = span {
@@ -433,7 +494,6 @@ fn fit_chain(a: &[NurbsSurface], b: &[NurbsSurface], raws: &[Raw], chain: &[(usi
         let (t0, t1) = (tp(st, s), tp(en, s));
         at(&r.f, s, t0 + (t1 - t0) * w)
     };
-    let (g, bounds) = fit_strip(&|k, s, w| sample(k, s, w), np, du, dv, tol, o)?;
     // the contact polylines of each piece on its inputs
     let mut contacts_of: Vec<Vec<(bool, usize, Vec<(f64, f64)>)>> = Vec::with_capacity(np);
     for k in 0..np {
@@ -453,7 +513,23 @@ fn fit_chain(a: &[NurbsSurface], b: &[NurbsSurface], raws: &[Raw], chain: &[(usi
         };
         contacts_of.push(vec![(true, r.i, poly(&a[r.i], 0.0)), (false, r.j, poly(&b[r.j], 1.0))]);
     }
+    if o.surface_type == FilletSurfaceType::Strips {
+        return strips(&|k, s, w| sample(k, s, w), contacts_of, ci, du, dv, tol, o);
+    }
+    let (g, bounds) = fit_strip(&|k, s, w| sample(k, s, w), np, du, dv, tol, o)?;
+    TURNED.set(TURNED.get().max(contact_angle(&g, &bounds, &contacts_of, a, b)));
     split_strip(g, &bounds, contacts_of, ci, o)
+}
+
+/// Every piece of a chain fitted by itself.
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
+fn strips(sample: &dyn Fn(usize, f64, f64) -> Vec3, contacts_of: Vec<Vec<(bool, usize, Vec<(f64, f64)>)>>, ci: usize, du: usize, dv: usize, tol: f64, o: &FilletOptions) -> Result<Vec<FilletPiece>, Error> {
+    let mut out = Vec::new();
+    for (k, contacts) in contacts_of.into_iter().enumerate() {
+        let (g, bounds) = fit_strip(&|_, s, w| sample(k, s, w), 1, du, dv, tol, o)?;
+        out.extend(split_strip(g, &bounds, vec![contacts], ci, o)?);
+    }
+    Ok(out)
 }
 
 /// Fit the `np` pieces given by `sample(piece, s across, w along)` (0 .. 1) as one surface with knots where they meet.
@@ -471,7 +547,9 @@ fn fit_strip(sample: &dyn Fn(usize, f64, f64) -> Vec3, np: usize, du: usize, dv:
         bounds.push(last + l / total);
     }
     *bounds.last_mut().unwrap() = 1.0;
-    let cols_of: Vec<usize> = lens.iter().map(|l| ((l / total * 121.0 * np as f64).round() as usize).clamp(31, 361)).collect();
+    let fine = o.surface_type == FilletSurfaceType::Strips;
+    let most = if fine { 361.0 } else { 121.0 * np as f64 };
+    let cols_of: Vec<usize> = lens.iter().map(|l| ((l / total * most).round() as usize).clamp(31, 361)).collect();
     // the grid: piece by piece, the join columns shared (averaged)
     let mut tv: Vec<f64> = Vec::new();
     let mut colpts: Vec<Vec<Vec3>> = Vec::new(); // per column, the rows
@@ -540,7 +618,9 @@ fn fit_strip(sample: &dyn Fn(usize, f64, f64) -> Vec3, np: usize, du: usize, dv:
         }
         dev
     };
-    let max_sp = |k: usize| ((cols_of[k] - 1) / 2).clamp(1, o.max_spans.max(1));
+    // (Explicit Control's Max Spans, given together with its degree across, stays as asked)
+    let most = if o.degree_across == 0 { o.max_spans.max(most_spans()) } else { o.max_spans.max(1) };
+    let max_sp = |k: usize| ((cols_of[k] - 1) / 2).clamp(1, most);
     let mut spans: Vec<usize> = (0..np).map(|k| if o.spans_along > 0 { o.spans_along.min(max_sp(k)) } else { 1 }).collect();
     let mut g = fit(&spans)?;
     if o.spans_along == 0 {
@@ -548,7 +628,7 @@ fn fit_strip(sample: &dyn Fn(usize, f64, f64) -> Vec3, np: usize, du: usize, dv:
             let mut more = false;
             for k in 0..np {
                 if spans[k] < max_sp(k) && dev_of(&g, k) > tol {
-                    spans[k] += 1;
+                    spans[k] = if fine { spans[k] + 1 + spans[k] / 3 } else { more_spans(spans[k]) }.min(max_sp(k));
                     more = true;
                 }
             }
@@ -581,7 +661,7 @@ fn split_strip(g: NurbsSurface, bounds: &[f64], contacts_of: Vec<Vec<(bool, usiz
         FilletSurfaceType::Single => {
             out.push(FilletPiece { surface: g, chain: ci, contacts: contacts_of.into_iter().flatten().collect() });
         }
-        FilletSurfaceType::Multiple | FilletSurfaceType::Bezier => {
+        FilletSurfaceType::Multiple | FilletSurfaceType::Bezier | FilletSurfaceType::Strips => {
             let mut rest = g;
             let mut done = 0.0;
             let mut parts = Vec::with_capacity(np);
@@ -597,7 +677,7 @@ fn split_strip(g: NurbsSurface, bounds: &[f64], contacts_of: Vec<Vec<(bool, usiz
                 done = bounds[k + 1];
             }
             for (k, part) in parts.into_iter().enumerate() {
-                if o.surface_type == FilletSurfaceType::Multiple {
+                if o.surface_type != FilletSurfaceType::Bezier {
                     out.push(FilletPiece { surface: part, chain: ci, contacts: contacts_of[k].clone() });
                 } else {
                     // (across too for Curvature-Arc, 3 spans; the other sections are single spans already)
@@ -621,8 +701,10 @@ fn flow_chain(fa: &[Face], fb: &[Face], raws: &[Raw], chain: &[(usize, bool)], c
         Part { f: &r.f, a: fa[r.i], b: fb[r.j], ids: [r.i, r.j], from, to }
     }).collect();
     let track = Track::new(parts);
+    let (a, b): (Vec<NurbsSurface>, Vec<NurbsSurface>) = (fa.iter().map(|f| f.s.clone()).collect(), fb.iter().map(|f| f.s.clone()).collect());
     let single = o.surface_type == FilletSurfaceType::Single;
-    let lines = track.lines(&if single { Flows { interior: Flow::Default, ..*flows } } else { *flows }, true)?;
+    let apart = o.surface_type == FilletSurfaceType::Strips;
+    let lines = track.lines(&if single || apart { Flows { interior: Flow::Default, ..*flows } } else { *flows }, true)?;
     let n = lines.len() - 1;
     let row = |s: f64| (s * (ROWS - 1) as f64).round() as usize;
     let sample = |k: usize, s: f64, w: f64| {
@@ -639,13 +721,18 @@ fn flow_chain(fa: &[Face], fb: &[Face], raws: &[Raw], chain: &[(usize, bool)], c
         })
         .collect();
     // square lines: one smooth surface split there; else each surface by itself (its rows run at their own pace)
+    if apart {
+        return strips(&sample, contacts_of, ci, du, dv, tol, o);
+    }
     if single || lines.iter().all(|l| l.iter().all(|&y| y == l[0])) {
         let (g, bounds) = fit_strip(&sample, n, du, dv, tol, o)?;
+        TURNED.set(TURNED.get().max(contact_angle(&g, &bounds, &contacts_of, &a, &b)));
         return split_strip(g, &bounds, contacts_of, ci, o);
     }
     let mut out = Vec::new();
     for (k, contacts) in contacts_of.into_iter().enumerate() {
         let (g, bounds) = fit_strip(&|_, s, w| sample(k, s, w), 1, du, dv, tol, o)?;
+        TURNED.set(TURNED.get().max(contact_angle(&g, &bounds, std::slice::from_ref(&contacts), &a, &b)));
         out.extend(split_strip(g, &bounds, vec![contacts], ci, o)?);
     }
     Ok(out)

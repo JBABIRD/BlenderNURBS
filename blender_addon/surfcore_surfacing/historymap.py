@@ -119,7 +119,7 @@ def _fillet(sp):
         o.update(set_a=json.dumps(sp["set_a"]), set_b=json.dumps(sp["set_b"]))
         if sp.get("radii") and sp.get("constant"):      # constant Build Theoretical with several surfaces on a side
             kind = sp.get("kind", "THEO_CHORD")
-            o.update(variable=False, construction="BUILD_THEO", chordal_type=kind[5:], chord_distance=sp["radii"][0][1],
+            o.update(variable=False, construction="BUILD_THEO" if kind.startswith("THEO_") else "ARC_CHORD", chordal_type=kind.split("_")[-1], chord_distance=sp["radii"][0][1],
                      section={"G1_CIRCULAR_ARC": "G1_CIRCULAR"}.get(sp.get("section"), "G1_TANGENT"), form=sp.get("form", 0.5))
             if sp.get("surface_type"):
                 o["surface_type"] = sp["surface_type"]

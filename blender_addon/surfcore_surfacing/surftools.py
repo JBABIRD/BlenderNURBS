@@ -12,6 +12,7 @@ import json
 import math
 
 import bpy
+from . import filletcheck
 from .chainrun import chain_props, draw_props
 from .filletflow import FlowOptions, core_args, for_core
 from .borders import scene_ray_cast      # also meets surfaces drawn as their border
@@ -1821,7 +1822,7 @@ def _compute(spec):
         if spec.get("crown"):                   # Crown Options (G0 Chamfer): a ruled chamfer gets its crown,
             sides = list(spec.get("sides_a", [])) + list(spec.get("sides_b", []))     # toward the corner (Alias)
             piece = crown_surface(piece, spec["crown"], inside=_ball_side(sc, piece, surfs, sides))
-        return piece, "", None, set_contacts(spec, res, k)
+        return piece, _sets_cache["notes"].get(k, ""), None, set_contacts(spec, res, k)
     if tool == "COPYSURF":
         return surfs[0], ""
     if tool == "BALLCORNER":                    # Ball Corner (ballcorner.py)
@@ -3887,6 +3888,8 @@ def make_or_update(ob, spec, name, collections):
         _soft_again(ob)
     ob[BUILD_KEY] = json.dumps(spec)
     ob[REPORT_KEY] = note
+    if updating:
+        filletcheck.rebuilt(ob, spec)
     if loops == UNTRIM:
         if TRIM_KEY in ob:
             del ob[TRIM_KEY]
@@ -4047,6 +4050,8 @@ def update_builds_using(names, force=False, build=(), cuts=None):
     for n in names + plan:
         _quietly("trim history", n, update_trim_history)      # Trim Surface with Create History
         _quietly("stitch and seam history", n, update_history)
+    if outer is None:
+        filletcheck.settle()
     if cut and outer is None:                     # surfaces trimmed again: Freeform Blends on their trim edges
         _quietly("blends on trim edges", cut, lambda names: follow_trims(names, blends_only=True))
     return plan
@@ -4105,8 +4110,10 @@ def _rebuild(o):
                     cuts.setdefault(t, []).append((at, json.loads(T[TRIM_KEY])["loops"] if TRIM_KEY in T else None))
     except ValueError as e:
         o[REPORT_KEY] = f"History: {e}"
+        filletcheck.forget(o)                     # (it stayed where it was, its inputs did not)
     except Exception as e:                        # one bad object must not stop the others
         o[REPORT_KEY] = f"History: {e}"
+        filletcheck.forget(o)
         print(f"surfcore: history of {o.name!r} failed: {e!r}")
 
 
@@ -4301,7 +4308,7 @@ class _CurveTool:
         context.view_layer.objects.active = made[-1]
         from . import sync_display_selection
         sync_display_selection(context.view_layer)
-        notes = [o.get("sc_report", "") for o in made if o.get("sc_report")]
+        notes = [o.get("sc_report", "") for o in made if o.get("sc_report") and not o["sc_report"].startswith("Single Span")]
         self.report({'INFO'}, f"{self.bl_label}: {len(made)} surface(s)" + (f" ({'; '.join(notes)})" if notes else ""))
         return {'FINISHED'}
 
@@ -6308,6 +6315,18 @@ class SURFCORE_OT_surface_fillet(FlowOptions, _CurveTool, bpy.types.Operator):
                                     description="A fixed number of spans along each surface instead of the fewest within tolerance")
     spans: IntProperty(name="Spans", default=1, min=1, max=100)
     max_spans: IntProperty(name="Maximum Spans", default=100, min=1, max=100)
+    # Surfcore's own, not in Alias (singlespan.py)
+    single_span: bpy.props.BoolProperty(name="Single Span", default=False,
+                                        description="Not in Alias: patches of one span each way (at most degree 7), G2 to each other; where one cannot "
+                                                    "follow the fillet within the scene's tolerances the edge is divided into more patches")
+    single_most: IntProperty(name="Maximum Patches", default=24, min=1, max=200, description="Single Span: the most patches along one fillet")
+    single_at: bpy.props.StringProperty(name="Patches End At", default="", options={'SKIP_SAVE'},
+                                        description="Single Span: points in space (scene units) where a patch ends: 'x y z, x y z'")
+    single_avoid: bpy.props.StringProperty(name="No Patch Ends At", default="", options={'SKIP_SAVE'},
+                                           description="Single Span: points where no patch ends: 'x y z, x y z'; a fourth number is the distance to keep "
+                                                       "along the fillet (none: the fillet's width)")
+    META_KEEP = ("single_at", "single_avoid")
+    ONLY_WITH = {n: "single_span" for n in ("single_span", "single_most", "single_at", "single_avoid")}    # (stored only with it on)
     crown_mode: EnumProperty(name="Crown Mode", items=CROWN_MODES, default="OFF")
     crown_proportional: FloatProperty(name="Crown Height", default=0.0, min=-1.0, max=1.0, precision=3,
                                       description="Proportional: the crown height as a fraction of the width "
@@ -6402,8 +6421,9 @@ class SURFCORE_OT_surface_fillet(FlowOptions, _CurveTool, bpy.types.Operator):
                     box = col.box()
                     box.prop(self, "u_degree")
                     box.prop(self, "v_degree")
-                    box.prop(self, "uniform")
-                    box.prop(self, "spans" if self.uniform else "max_spans")
+                    if not self.single_span:
+                        box.prop(self, "uniform")
+                        box.prop(self, "spans" if self.uniform else "max_spans")
         else:
             col.prop(self, "construction")
             col.prop(self, "section")
@@ -6442,8 +6462,14 @@ class SURFCORE_OT_surface_fillet(FlowOptions, _CurveTool, bpy.types.Operator):
                 box = col.box()
                 box.prop(self, "u_degree")
                 box.prop(self, "v_degree")
-                box.prop(self, "uniform")
-                box.prop(self, "spans" if self.uniform else "max_spans")
+                if not self.single_span:
+                    box.prop(self, "uniform")
+                    box.prop(self, "spans" if self.uniform else "max_spans")
+        col.prop(self, "single_span")
+        if self.single_span:
+            box = col.box()
+            for n in ("single_most", "single_at", "single_avoid"):
+                box.prop(self, n)
         self.draw_flow(col, interior=self.surface_type != "SINGLE" and not self.variable and self.construction == "RADIUS")
         col.prop(self, "flip_a")
         col.prop(self, "flip_b")
@@ -6559,6 +6585,12 @@ class SURFCORE_OT_surface_fillet(FlowOptions, _CurveTool, bpy.types.Operator):
         return [], []
 
     def execute(self, context):
+        res = self._build(context)
+        if res == {'FINISHED'}:
+            filletcheck.warn(self, [context.view_layer.objects.active, *context.selected_objects])
+        return res
+
+    def _build(self, context):
         A, B = self._sets(context)
         if not A or not B:
             self.report({'INFO'}, "Surface Fillet: pick the surfaces of set 1, Enter, then those of set 2, Enter")
@@ -6567,9 +6599,15 @@ class SURFCORE_OT_surface_fillet(FlowOptions, _CurveTool, bpy.types.Operator):
         if set(o.name for o in A) & set(o.name for o in B):
             self.report({'WARNING'}, "Surface Fillet: a surface is in both sets")
             return {'CANCELLED'}
+        if self.single_span:
+            from .singlespan import refused
+            why = refused(self)
+            if why:
+                self.report({'WARNING'}, f"Surface Fillet: {why}")
+                return {'CANCELLED'}
         one_each, trim = len(A) == 1 and len(B) == 1, trim_choice(self)
         # (Surface Type Bezier: one surface per span, built by the sets' fillet as with several surfaces on a side)
-        if self.variable and (not one_each or (self.surface_type == "BEZIER" and self.construction != "BUILD_THEO")):
+        if self.variable and (not one_each or self.single_span or (self.surface_type == "BEZIER" and self.construction != "BUILD_THEO")):
             return self._variable_sets(context, A, B, trim)
         if self.variable:
             # the section between the contacts of the ball of the radius there (G1 Circular: as before; the others are
@@ -6606,7 +6644,7 @@ class SURFCORE_OT_surface_fillet(FlowOptions, _CurveTool, bpy.types.Operator):
             return res
         if self.construction in ("ARC_CHORD", "BUILD_THEO"):
             what = "Arc (Chord)" if self.construction == "ARC_CHORD" else "Build Theoretical"
-            if not one_each and self.construction == "BUILD_THEO":
+            if self.construction == "BUILD_THEO" and not one_each or self.single_span and one_each:
                 return self._variable_sets(context, A, B, trim, constant=True)
             if not one_each:
                 self.report({'WARNING'}, f"Surface Fillet: {what} needs one surface per side")
@@ -6621,7 +6659,7 @@ class SURFCORE_OT_surface_fillet(FlowOptions, _CurveTool, bpy.types.Operator):
             return make_fillet(self, context, [A[0], B[0]], self._section(), self.chord_distance, self._shape(), self.flip_a,
                                self.flip_b, trim, extra)
         classic = self.section == "G1_CIRCULAR" or (self.section == "G1_TANGENT" and self.specify == "CENTER")
-        if one_each and classic and not self.explicit_control and self.surface_type != "BEZIER":
+        if one_each and classic and not self.explicit_control and not self.single_span and self.surface_type != "BEZIER":
             # the fillet checked in Alias (alias_check/FILLET_2027.md)
             r = self.center_radius if self.section == "G1_TANGENT" else self.radius
             return make_fillet(self, context, [A[0], B[0]], self.section, r, self.form, self.flip_a, self.flip_b, trim,
@@ -6649,7 +6687,7 @@ class SURFCORE_OT_surface_fillet(FlowOptions, _CurveTool, bpy.types.Operator):
         if theo and vs not in ("G1_TANGENT", "G1_CIRCULAR"):
             self.report({'WARNING'}, "Surface Fillet: Build Theoretical is built for the G1 Tangent and G1 Circular sections")
             return {'CANCELLED'}
-        chord = self.construction == "ARC_CHORD"
+        chord = self.construction == "ARC_CHORD"          # (constant only with Single Span)
         ex = self.explicit_control and not (chord or theo)
         sec = self._section(vs) if ex else self._section(vs).split(":V")[0]
         kind = None
@@ -6699,22 +6737,26 @@ def fillet_sets_call(sc, spec, surfs):
     (Variable Arc (Chord), Use Minimum Radius) the Form Factor is raised as with one surface per side (`min_radius_form`), one
     Form Factor for all pieces, so that the smallest radius across all of them keeps the Minimum Radius (`_sets_note`)."""
     na = len(spec["set_a"])
+    plain = spec
+    if spec.get("single"):                    # Single Span: the strips its patches are fitted to
+        from .singlespan import strips_spec
+        spec = strips_spec(spec)
     # trims of the inputs (as they were before the fillet trimmed them): the fillet runs to the trimmed edges
     loops = [[[tuple(q[:2]) for q in lp] for lp in lps] for lps in set_input_loops(spec)]
 
-    def build(fm):
+    def build(fm, spec=spec):
         return sc.surface_fillet_sets(surfs[:na], surfs[na:], spec["sides_a"], spec["sides_b"], spec["section"],
                                       spec["radius"], spec["center"], fm, spec["degree_along"],
-                                      spec["degree_across"], spec["spans_along"], spec["max_spans"], 0.0,
+                                      spec["degree_across"], spec["spans_along"], spec["max_spans"], spec.get("tol", 0.0),
                                       spec["surface_type"], loops[:na], loops[na:], for_core(spec),
                                       **({"radii": [tuple(x) for x in spec["radii"]]} if spec.get("radii") else {}),
                                       **({"kind": spec["kind"]} if spec.get("radii") and spec.get("kind") else {}))
     if not (spec.get("min_radius") and spec.get("radii") and spec["section"].startswith(FORM_SECTIONS)):
         return build(spec["form"])
-    res, used, r, reached = min_radius_form(sc, lambda fm: (build(fm),), spec["form"], spec["min_radius"],
+    res, used, r, reached = min_radius_form(sc, lambda fm: (build(fm, plain),), spec["form"], spec["min_radius"],
                                             measure=lambda res: min(section_min_radius(sc, p[0]) for p in res[0]))
     _sets_note["note"] = (used, r, reached)
-    return res[0]
+    return build(used) if spec is not plain else res[0]
 
 
 _sets_note = {"note": None}       # the last set fillet's Minimum Radius search: (Form Factor used, smallest radius, reached)
@@ -6734,7 +6776,7 @@ def set_input_loops(spec):
     return out
 
 
-_sets_cache = {"key": None, "res": None}
+_sets_cache = {"key": None, "res": None, "notes": {}}       # notes: what a piece's report says (Single Span)
 
 
 def _fillet_sets_cached(sc, spec, surfs):
@@ -6742,8 +6784,12 @@ def _fillet_sets_cached(sc, spec, surfs):
     base = {k: v for k, v in spec.items() if k not in {"piece", "retrim", "retrim_sides", "retrim_at"}}
     key = json.dumps(base, sort_keys=True) + repr(surfs) + json.dumps(set_input_loops(spec))
     if _sets_cache["key"] != key:
-        _sets_cache["res"] = fillet_sets_call(sc, spec, surfs)
-        _sets_cache["key"] = key
+        res, notes = fillet_sets_call(sc, spec, surfs), {}
+        if spec.get("single"):
+            from .singlespan import for_spec
+            from .units import mm_per_unit
+            res, notes = for_spec(sc, spec, surfs, res, mm_per_unit())
+        _sets_cache.update(key=key, res=res, notes=notes)
     return _sets_cache["res"]
 
 
@@ -6873,6 +6919,9 @@ def make_fillet_sets(self, context, A, B, opts, flip_a, flip_b, trim):
     sb = [(-1.0 if flip_b else 1.0) * _side_toward_set(sc, S, SA) for S in SB]
     spec = {"tool": "FILLETSET", "curves": [], "surfaces": [o.name for o in A + B],
             "set_a": [o.name for o in A], "set_b": [o.name for o in B], **opts}
+    if self.single_span:
+        from .singlespan import options
+        spec["single"] = options(self, context.scene)
     res, err = None, ""
     opened = _open_old_set_cuts(sc, spec, SA + SB, sa, sb)
     for fa, fb in ((1, 1), (-1, 1), (1, -1), (-1, -1)):
@@ -6889,6 +6938,9 @@ def make_fillet_sets(self, context, A, B, opts, flip_a, flip_b, trim):
     ret = self.run(context, lambda g: {**spec, "piece": g[1]}, "fillet", groups)
     if ret != {'FINISHED'}:
         return ret
+    if spec.get("single"):
+        note = _sets_cache["notes"]
+        self.report({'WARNING'} if len(note) > 1 else {'INFO'}, f"Surface Fillet: {note[-1]}")
     made = list(context.selected_objects)
     made = [o for o in made if BUILD_KEY in o and json.loads(o[BUILD_KEY]).get("tool") == "FILLETSET"]
     if trim == "COS":
@@ -7465,6 +7517,7 @@ class SURFCORE_OT_symmetric_fillet(_CurveTool, bpy.types.Operator):
                 continue
             fil = context.view_layer.objects.active
             made.append(fil)
+            filletcheck.warn(self, [fil])
             if trim == "COS":
                 contact_curves(context, [fil])
             elif trim:
@@ -7561,7 +7614,7 @@ class SURFCORE_OT_round(_CurveTool, bpy.types.Operator):
             edges = picked(context.scene)
             self.edges_json = json.dumps([list(e) for e in edges])
         tol = to_units(ROUND_TOL_M, context.scene)
-        made, missing = 0, []
+        made, missing, fillets = 0, [], []
         for name, e in edges:
             nb = neighbour(context, name, e, tol)
             if nb is None or name not in bpy.data.objects:
@@ -7576,9 +7629,11 @@ class SURFCORE_OT_round(_CurveTool, bpy.types.Operator):
             trim = {"AUTOMATIC": True, "OFF": False}.get(trim, trim)
             if make_fillet(self, context, ss, self.section, self.radius, self.form, False, False, trim, extra) == {'FINISHED'}:
                 made += 1
+                fillets.append(context.view_layer.objects.active)
         set_picked(context.scene, [])
         self.report({'INFO'} if made else {'WARNING'}, f"Round: {made} fillet(s)"
                     + (f"; no neighbouring surface along {', '.join(missing)}" if missing else ""))
+        filletcheck.warn(self, fillets)
         return {'FINISHED'} if made else {'CANCELLED'}
 
 
@@ -8021,5 +8076,6 @@ def register():
 
 
 def unregister():
+    filletcheck.stop()
     for c in reversed(CLASSES):
         bpy.utils.unregister_class(c)

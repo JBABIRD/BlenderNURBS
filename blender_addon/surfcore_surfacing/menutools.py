@@ -157,6 +157,7 @@ def delete_history(obs):
         gone = [k for k in HISTORY_KEYS if k in o]
         for k in gone:
             del o[k]
+        o.pop("sc_fillet_check", None)                   # (filletcheck.py: the numbers of a fillet that is none now)
         if "sc_stitch" in found:                         # the group keeps its pieces, not their history
             st = json.loads(o["sc_stitch"])
             st["history"] = False

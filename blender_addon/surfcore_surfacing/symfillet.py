@@ -30,6 +30,7 @@ import math
 import numpy as np
 from bpy.props import IntProperty, BoolProperty, EnumProperty, FloatProperty
 
+from . import filletcheck
 from .surftools import TRIM_TYPE_ITEMS
 from .chainrun import chain_props, draw_props
 
@@ -524,6 +525,7 @@ class SURFCORE_OT_symmetric_fillet_line(bpy.types.Operator):
         k = 1000.0 * context.scene.unit_settings.scale_length
         msg = f"Symmetric Fillet: {len(made)} surface(s), radius {res['radii'][0] * k:.4g} .. {res['radii'][1] * k:.4g} mm"
         self.report({'WARNING'} if missed else {'INFO'}, msg + (f"; not trimmed: {', '.join(missed)}" if missed else ""))
+        filletcheck.warn(self, made)
         return {'FINISHED'}
 
     def _flow(self):
@@ -608,6 +610,7 @@ class SURFCORE_OT_symmetric_fillet_line(bpy.types.Operator):
         remember_selection(context.view_layer)
         k = 1000.0 * context.scene.unit_settings.scale_length
         self.report({'INFO'}, f"Symmetric Fillet: radius {r0 * k:.4g} .. {r1 * k:.4g} mm")
+        filletcheck.warn(self, [ob])
         return {'FINISHED'}
 
 

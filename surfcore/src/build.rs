@@ -8,7 +8,7 @@ use crate::diagnose::Loops;
 use crate::fillet_flow::{at, cut, reach, Face, Flows};
 use crate::arc::{bridge_arc_degree, fillet_arc};
 use crate::curve::NurbsCurve;
-use crate::ops::{closed_directions, project_wrap, seam_ends, surface_closest, best_plane, fit_curve, intersect_surfaces, surface_offset};
+use crate::ops::{closed_directions, project_wrap, seam_ends, surface_closest, best_plane, fit_curve, intersect_surfaces, surface_offset, surface_offset_tol};
 use crate::surface::NurbsSurface;
 use crate::surfaces::{make_compatible, normalized};
 use crate::vec3::Vec3;
@@ -655,9 +655,36 @@ fn faces<'a>(a: &'a NurbsSurface, b: &'a NurbsSurface, loops: [&'a Loops; 2]) ->
 
 thread_local! {
     /// Whether the ball's own fit along ([`fillet_core_ex`]) takes more spans for the angle tolerance (see [`fillet_shaped`]).
-    static SEEK_CORE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static SEEK_CORE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Set where [`SPANS`] spans along did not bring a fit within its tolerance: only then is the ceiling lifted when it is built again.
+    pub(crate) static SHORT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The ball's own fit follows its sections as closely as they stand ([`finely`]).
+    static FINE_CORE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Set by [`fewest_spans`] and [`contact_normals`] when a fit misses the angle tolerance at the contacts.
-    static MISSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static MISSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Spans along a fillet when none are asked for; [`MORE_SPANS`] where it is built once more because it missed the angle tolerance
+/// (inside a tight bend, where the ball's centre line bends almost as tightly as the ball, 24 even spans left 1.5 deg).
+const SPANS: usize = 24;
+const MORE_SPANS: usize = 96;
+
+/// The number of spans to try after `n`: one more, above the usual number an eighth more.
+pub(crate) fn more_spans(n: usize) -> usize {
+    if n < SPANS { n + 1 } else { n + n / 8 }
+}
+
+/// The most spans along a fillet nobody asked a number for.
+pub(crate) fn most_spans() -> usize {
+    if SEEK_CORE.get() && SHORT.get() { MORE_SPANS } else { SPANS }
+}
+
+/// Run `f` with the ball's own fit ([`fillet_core_ex`]) not held to its few spans: a third of its stations, up to 160.
+pub(crate) fn finely<T>(f: impl FnOnce() -> T) -> T {
+    let was = FINE_CORE.replace(true);
+    let out = f();
+    FINE_CORE.set(was);
+    out
 }
 
 /// [`fillet_spans`] with a [`Section`]. Where the result's normals at the contacts miss Alias' angle tolerance
@@ -665,6 +692,7 @@ thread_local! {
 /// own fit taking more spans for it too; fillets that meet both tolerances come out as before.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn fillet_shaped(a: &NurbsSurface, b: &NurbsSurface, radius: f64, side_a: f64, side_b: f64, tol: f64, min_spans: usize, shape: &Section, ends: Option<Ends>) -> Result<(NurbsSurface, Vec<(f64, f64)>, Vec<(f64, f64)>), Error> {
+    SHORT.set(false);
     let first = fillet_shaped_once(a, b, radius, side_a, side_b, tol, min_spans, shape, ends);
     if first.is_ok() && MISSED.get() && !SEEK_CORE.get() {
         SEEK_CORE.set(true);
@@ -1269,37 +1297,57 @@ fn fillet_core(a: &NurbsSurface, b: &NurbsSurface, radius: f64, side_a: f64, sid
 /// cut to afterwards (where `a` and `b` are those made longer), see [`start_ring`].
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub(crate) fn fillet_core_ex(a: &NurbsSurface, b: &NurbsSurface, radius: f64, side_a: f64, side_b: f64, tol: f64, min_spans: usize, section: &Section, degree_along: usize, on: Option<OnBoth>) -> Result<(NurbsSurface, Vec<(f64, f64)>, Vec<(f64, f64)>), Error> {
-    let oa = surface_offset(a, radius * side_a)?;
-    let ob = surface_offset(b, radius * side_b)?;
-    let chains = intersect_surfaces(&oa, &ob, 40);
-    // several centre lines (a pipe made longer comes out of the other side of the one it stands on): the one with the
-    // most contacts on the surfaces the fillet is cut to
-    let several = chains.len() > 1;
-    let spine = chains.into_iter()
-        .max_by_key(|c| (match on { Some(on) if several => c.iter().filter(|x| on(a.point(x.1.0, x.1.1), b.point(x.2.0, x.2.1))).count(), _ => 0 }, c.len()))
-        .ok_or_else(|| Error::Invalid("the ball does not fit between the surfaces (try the other sides)".into()))?;
-    let mut centers: Vec<Vec3> = spine.iter().map(|x| x.0).collect();
-    if centers.len() < 4 {
-        return Err(Error::Invalid("fillet spine too short".into()));
+    let mut centers = ball_line(a, b, radius, side_a, side_b, on)?;
+    start_ring(&mut centers, a, b, on);
+    if FINE_CORE.get() {
+        return fillet_along(a, b, radius, &evenly(&centers, a, b, radius), tol, min_spans, section, degree_along);
     }
-    // the offset surfaces are approximations: move each centre until it lies one radius from both
-    // surfaces along their normals (else the sections' tangent lines miss the surfaces' tangents on
-    // curved inputs: 0.2 mm on a floor curved like the fillet, 2026-12-06)
-    for c in centers.iter_mut() {
-        if let Some((cc, _, _)) = ball_at(a, b, *c, radius) {
-            if cc.distance(*c) < 0.25 * radius {
-                *c = cc;
-            }
+    let first = fillet_along(a, b, radius, &centers, tol, min_spans, section, degree_along);
+    // more spans than the traced centres (some bunched together, some far apart) carry: again on even ones
+    if first.as_ref().is_ok_and(|f| f.0.knots_v.len() > SPANS + 2 * f.0.degree_v + 1) {
+        let again = even_line(a, b, radius, &centers, 3 * MORE_SPANS).and_then(|c| fillet_along(a, b, radius, &c, tol, min_spans.max(SPANS), section, degree_along));
+        return again.or(first);
+    }
+    first
+}
+
+/// The ball centres `centers` with about `n` even steps: those nearer to the one before than a third of a step left out, balls put
+/// between those further apart. The ends stay.
+fn even_line(a: &NurbsSurface, b: &NurbsSurface, radius: f64, centers: &[Vec3], n: usize) -> Result<Vec<Vec3>, Error> {
+    let step = centers.windows(2).map(|w| w[0].distance(w[1])).sum::<f64>() / n as f64;
+    let end = centers[centers.len() - 1];
+    let mut kept = vec![centers[0]];
+    for &c in &centers[1..centers.len() - 1] {
+        if c.distance(kept[kept.len() - 1]) > step / 3.0 && c.distance(end) > step / 3.0 {
+            kept.push(c);
         }
     }
-    start_ring(&mut centers, a, b, on);
+    kept.push(end);
+    let mut out = vec![kept[0]];
+    for w in kept.windows(2) {
+        let m = (w[0].distance(w[1]) / step).round().max(1.0) as usize;
+        for k in 1..m {
+            let c = w[0] + (w[1] - w[0]) * (k as f64 / m as f64);
+            match ball_at(a, b, c, radius) {
+                Some((x, _, _)) if x.distance(c) < 0.25 * radius => out.push(x),
+                _ => return Err(Error::Invalid("no ball between two centres".into())),
+            }
+        }
+        out.push(w[1]);
+    }
+    Ok(out)
+}
+
+/// The fillet through the sections at the ball centres `centers`, see [`fillet_core_ex`].
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
+fn fillet_along(a: &NurbsSurface, b: &NurbsSurface, radius: f64, centers: &[Vec3], tol: f64, min_spans: usize, section: &Section, degree_along: usize) -> Result<(NurbsSurface, Vec<(f64, f64)>, Vec<(f64, f64)>), Error> {
     let (ca, cb) = (closed_directions(a), closed_directions(b));
     let mut sections = Vec::new();
     let mut uva = Vec::new();
     let mut uvb = Vec::new();
     let (mut ga, mut gb) = (None, None);
     let mut proto: Option<NurbsCurve> = None;
-    for c in &centers {
+    for c in centers {
         let pa = project_wrap(a, *c, ga, ca);
         let pb = project_wrap(b, *c, gb, cb);
         ga = Some(pa);
@@ -1315,10 +1363,10 @@ pub(crate) fn fillet_core_ex(a: &NurbsSurface, b: &NurbsSurface, radius: f64, si
     seam_ends(b, &mut uvb, cb);
     // chord-length stations along the spine; as in Alias, degree 5 along the fillet with the
     // fewest spans that keep the surface within `tol` of the exact ball sections
-    let t = crate::ops::chord_params(&centers);
+    let t = crate::ops::chord_params(centers);
     let proto = proto.unwrap();
     let deg = degree_along.clamp(1, 9).min(centers.len() - 1);
-    let max_spans = (centers.len() - deg).clamp(1, 24);
+    let max_spans = (centers.len() - deg).clamp(1, most_spans());
     let samples: Vec<f64> = (0..=8).map(|i| i as f64 / 8.0).collect();
     // the inputs' normals at the contacts, where the section leaves them within the angle tolerance (not a G0 section)
     let tangent_to = |s: &NurbsSurface, uv: (f64, f64), d: Vec3| unit_normal(s, uv.0, uv.1).filter(|n| (90.0 - n.angle_deg(d)).abs() <= FILLET_ANGLE_TOL_DEG);
@@ -1342,7 +1390,105 @@ pub(crate) fn fillet_core_ex(a: &NurbsSurface, b: &NurbsSurface, radius: f64, si
         }
         Ok((s, dev))
     };
+    if FINE_CORE.get() {
+        let most = (centers.len() / 3).clamp(1, 160);
+        let mut best: Option<(NurbsSurface, f64)> = None;
+        for n in [6, 12, 24, 48, 96, 160] {
+            let got = fit(n.min(most))?;
+            if best.as_ref().is_none_or(|b| got.1 < b.1) {
+                best = Some(got);
+            }
+            if n >= most || best.as_ref().is_some_and(|b| b.1 <= tol) {
+                break;
+            }
+        }
+        return Ok((best.unwrap().0, uva, uvb));
+    }
     Ok((fewest_spans(min_spans.min(max_spans)..=max_spans, tol, fit, turned, SEEK_CORE.get())?, uva, uvb))
+}
+
+/// The ball's centre line at even stations (the traced ones lie closer in some places than in others, and a close fit would swing
+/// between them): each on the chords of `centers`, then moved until the ball touches both surfaces there.
+fn evenly(centers: &[Vec3], a: &NurbsSurface, b: &NurbsSurface, radius: f64) -> Vec<Vec3> {
+    let mut run = vec![0.0];
+    for w in centers.windows(2) {
+        run.push(run[run.len() - 1] + w[0].distance(w[1]));
+    }
+    let (last, n) = (centers.len() - 1, (2 * centers.len()).clamp(241, 601));
+    let mut k = 0;
+    (0..n)
+        .map(|m| {
+            let x = run[last] * m as f64 / (n - 1) as f64;
+            while k + 2 < run.len() && run[k + 1] < x {
+                k += 1;
+            }
+            let f = ((x - run[k]) / (run[k + 1] - run[k]).max(1e-300)).clamp(0.0, 1.0);
+            let c = centers[k] + (centers[k + 1] - centers[k]) * f;
+            if m == 0 || m + 1 == n {
+                return if m == 0 { centers[0] } else { centers[last] };
+            }
+            ball_at(a, b, c, radius).map(|r| r.0).filter(|r| r.distance(c) < 0.25 * radius).unwrap_or(c)
+        })
+        .collect()
+}
+
+/// The centre line of a ball of `radius` rolling on `a` and `b`: where their offsets meet, each centre then moved until it
+/// lies one radius from both along their normals. The offsets are fits on uniform spans; on a surface with uneven spans (a
+/// closed wall round a rim) they missed the true offset by up to the whole radius, so that no ball was found near the traced
+/// centre and the sections met the surfaces at an angle (2026-12-22). Where a centre whose contacts count (`on`), or whose
+/// ball's do, is off, the line is traced again on offsets within a tolerance; lines that were right come out as before.
+fn ball_line(a: &NurbsSurface, b: &NurbsSurface, radius: f64, side_a: f64, side_b: f64, on: Option<OnBoth>) -> Result<Vec<Vec3>, Error> {
+    let trace = |oa: &NurbsSurface, ob: &NurbsSurface| -> Result<(Vec<Vec3>, usize), Error> {
+        let chains = intersect_surfaces(oa, ob, 40);
+        // (the offsets run over 0 .. 1)
+        let point = |s: &NurbsSurface, uv: (f64, f64)| {
+            let ((u0, u1), (v0, v1)) = (s.domain_u(), s.domain_v());
+            s.point(u0 + (u1 - u0) * uv.0, v0 + (v1 - v0) * uv.1)
+        };
+        // several centre lines (a pipe made longer comes out of the other side of the one it stands on): the one with the
+        // most contacts on the surfaces the fillet is cut to
+        let several = chains.len() > 1;
+        let spine = chains.into_iter()
+            .max_by_key(|c| (match on { Some(on) if several => c.iter().filter(|x| on(point(a, x.1), point(b, x.2))).count(), _ => 0 }, c.len()))
+            .ok_or_else(|| Error::Invalid("the ball does not fit between the surfaces (try the other sides)".into()))?;
+        let mut centers: Vec<Vec3> = spine.iter().map(|x| x.0).collect();
+        if centers.len() < 4 {
+            return Err(Error::Invalid("fillet spine too short".into()));
+        }
+        // the offset surfaces are approximations: move each centre until it lies one radius from both
+        // surfaces along their normals (else the sections' tangent lines miss the surfaces' tangents on
+        // curved inputs: 0.2 mm on a floor curved like the fillet, 2026-12-06)
+        // (a ball over an edge touches nothing there: its nearest point on the edge is not a contact)
+        let square = |s: &NurbsSurface, q: (f64, f64, f64), c: Vec3| {
+            let (p, n) = s.point_normal(q.0, q.1);
+            (c - p).dot(n).abs() > 0.999 * q.2
+        };
+        let counts = |c: Vec3| {
+            let (qa, qb) = (surface_closest(a, c), surface_closest(b, c));
+            square(a, qa, c) && square(b, qb, c) && on.is_none_or(|on| on(a.point(qa.0, qa.1), b.point(qb.0, qb.1)))
+        };
+        // (where the surfaces meet at a small angle a good centre moves far too)
+        let astray = |c: Vec3| [a, b].iter().any(|s| (surface_closest(s, c).2 - radius).abs() > 0.02 * radius);
+        let mut off = 0;
+        for c in centers.iter_mut() {
+            match ball_at(a, b, *c, radius) {
+                Some((cc, _, _)) if cc.distance(*c) < 0.25 * radius => *c = cc,
+                Some((cc, _, _)) if astray(*c) && (counts(cc) || counts(*c)) => off += 1,
+                _ => {}
+            }
+        }
+        Ok((centers, off))
+    };
+    let first = trace(&surface_offset(a, radius * side_a)?, &surface_offset(b, radius * side_b)?);
+    if matches!(first, Ok((_, 0))) {
+        return first.map(|x| x.0);
+    }
+    let again = surface_offset_tol(a, radius * side_a, 0.01 * radius).and_then(|oa| trace(&oa.0, &surface_offset_tol(b, radius * side_b, 0.01 * radius)?.0));
+    match (first, again) {
+        (Ok(x), Ok(y)) => Ok(if y.1 < x.1 { y.0 } else { x.0 }),
+        (Err(_), Ok(y)) if y.1 == 0 => Ok(y.0),
+        (x, _) => x.map(|x| x.0),
+    }
 }
 
 /// One section of a rolling-ball fillet: ball centre `c`, radius `radius`, contacts `fa` on `a` (at
@@ -2503,7 +2649,7 @@ pub(crate) fn fit_along(grid: &[Vec3], rows: usize, cols: usize, du: usize, dv: 
         Ok((g, dev))
     };
     let turned = |g: &NurbsSurface| edge_angle(g, normals.iter().enumerate().map(|(j, n)| (j as f64 / (cols - 1) as f64, *n)));
-    fewest_spans(min_spans.max(1)..=24, tol, fit, turned, true)
+    fewest_spans(min_spans.max(1)..=most_spans().min((cols - 1) / 2), tol, fit, turned, true)
 }
 
 /// The largest angle in degrees between the normals of `s` (u across, v along) at its edges u0 and u1 and the given normals
@@ -2528,10 +2674,14 @@ fn edge_angle(s: &NurbsSurface, normals: impl Iterator<Item = (f64, [Option<Vec3
 /// tolerances keep the spans of the position test alone; a miss is noted in [`MISSED`]), and when none is within `tol`, the last.
 fn fewest_spans(range: std::ops::RangeInclusive<usize>, tol: f64, mut fit: impl FnMut(usize) -> Result<(NurbsSurface, f64), Error>, turned: impl Fn(&NurbsSurface) -> f64, seek: bool) -> Result<NurbsSurface, Error> {
     let (mut last, mut first_in) = (None, None);
-    for spans in range {
+    let ceiling = *range.end() == SPANS;
+    let mut least = f64::MAX;
+    // (above the usual number in steps of an eighth)
+    let counts = std::iter::successors(Some(*range.start()), |&n| Some(more_spans(n))).take_while(|n| n <= range.end());
+    for spans in counts {
         let (g, dev) = match fit(spans) {
             Ok(x) => x,
-            Err(_) if first_in.is_some() => break,
+            Err(_) if first_in.is_some() || (spans > SPANS && last.is_some()) => break,
             Err(e) => return Err(e),
         };
         if dev <= tol {
@@ -2546,9 +2696,15 @@ fn fewest_spans(range: std::ops::RangeInclusive<usize>, tol: f64, mut fit: impl 
                 first_in = Some(g.clone());
             }
         }
-        last = Some(g);
+        if spans <= SPANS || dev < least {
+            last = Some(g);
+        }
+        least = least.min(dev);
     }
     if first_in.is_some() {
+        MISSED.set(true);
+    } else if ceiling && last.as_ref().is_some_and(|g| turned(g) > FILLET_ANGLE_TOL_DEG) {
+        SHORT.set(true);
         MISSED.set(true);
     }
     first_in.or(last).ok_or_else(|| Error::Invalid("fillet fit: no span count".into()))

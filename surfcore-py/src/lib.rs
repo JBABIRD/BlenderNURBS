@@ -1381,6 +1381,7 @@ fn sets_options(a: Vec<SurfT>, b: Vec<SurfT>, section: &str, radius: f64, center
     let surface_type = match surface_type {
         "SINGLE" => FilletSurfaceType::Single,
         "BEZIER" => FilletSurfaceType::Bezier,
+        "STRIPS" => FilletSurfaceType::Strips,
         _ => FilletSurfaceType::Multiple,
     };
     let o = FilletOptions { section, radius, center, degree_along, degree_across, spans_along, max_spans, tol, surface_type,

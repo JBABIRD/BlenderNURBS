@@ -38,6 +38,7 @@ import bpy
 import numpy as np
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty
 
+from . import filletcheck
 from .chainrun import chain_props, draw_props
 
 TOOL = "FILLETFLANGE"
@@ -1033,6 +1034,7 @@ class SURFCORE_OT_fillet_flange(bpy.types.Operator):
         context.view_layer.objects.active = made[0]
         remember_selection(context.view_layer)
         self.report({'INFO'}, f"Fillet Flange: {len(made)} object(s)" + (f" ({'; '.join(notes)})" if notes else ""))
+        filletcheck.warn(self, [o for o in made if is_surface(o)])
         return {'FINISHED'}
 
 

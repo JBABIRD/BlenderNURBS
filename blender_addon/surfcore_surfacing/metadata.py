@@ -48,6 +48,8 @@ def option_values(op):
                 or (p.is_skip_save and n not in lengths      # lengths are SKIP_SAVE (units.real_lengths)
                     and n not in getattr(type(op), "META_KEEP", ())):      # start anew, yet belong to the result
             continue
+        if n in getattr(type(op), "ONLY_WITH", {}) and not getattr(op, type(op).ONLY_WITH[n]):     # (a switch that is off)
+            continue
         v = getattr(op, n)
         if p.type == 'ENUM' and p.is_enum_flag:
             v = sorted(v)
