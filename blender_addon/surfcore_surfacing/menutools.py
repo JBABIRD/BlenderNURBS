@@ -554,34 +554,75 @@ class SURFCORE_OT_delete_construction_metadata(bpy.types.Operator):
         return {'FINISHED'}
 
 
+def put_comment(obs, text):
+    """Keep `text` (several lines) with the objects; empty: no comment."""
+    text = "\n".join(line.rstrip() for line in text.splitlines()).strip("\n")
+    for o in obs:
+        if text:
+            o[COMMENT_KEY] = text
+        elif COMMENT_KEY in o:
+            del o[COMMENT_KEY]
+
+
+def _comment_typed(self, context):
+    """The last line of the dialog got a text: an empty one below it."""
+    lines = context.window_manager.surfcore_comment_lines
+    if len(lines) and lines[-1].text:
+        lines.add()
+
+
+class SurfcoreCommentLine(bpy.types.PropertyGroup):
+    text: StringProperty(name="", description="A line of the comment", update=_comment_typed)
+
+
 class SURFCORE_OT_edit_comment(bpy.types.Operator):
     """Edit Comment (Alias: Object Edit): edit the text comment kept with the picked object"""
     bl_idname = "surfcore.edit_comment"
     bl_label = "Edit Comment"
     bl_options = {'REGISTER', 'UNDO'}
 
-    comment: StringProperty(name="Comment", default="", options={'SKIP_SAVE'},
+    comment: StringProperty(name="Comment", default="", options={'SKIP_SAVE', 'HIDDEN'},
                             description="The text kept with the picked objects (empty: no comment)")
-
-    def invoke(self, context, event):
-        obs = _picked(context)
-        if not obs:
-            self.report({'INFO'}, "Edit Comment: pick an object first")
-            return {'CANCELLED'}
-        act = context.active_object if context.active_object in obs else obs[0]
-        self.comment = act.get(COMMENT_KEY, "")
-        return context.window_manager.invoke_props_dialog(self, width=420, title=f"Edit Comment: {act.name}")
 
     def execute(self, context):
         obs = _picked(context)
         if not obs:
             self.report({'INFO'}, "Edit Comment: pick an object first")
             return {'CANCELLED'}
-        for o in obs:
-            if self.comment:
-                o[COMMENT_KEY] = self.comment
-            elif COMMENT_KEY in o:
-                del o[COMMENT_KEY]
+        if self.properties.is_property_set("comment"):   # (from a script)
+            put_comment(obs, self.comment)
+            return {'FINISHED'}
+        bpy.ops.surfcore.edit_comment_text('INVOKE_DEFAULT')
+        return {'CANCELLED'}                             # (the dialog is the operation to undo)
+
+
+class SURFCORE_OT_edit_comment_text(bpy.types.Operator):
+    """The comment of the picked objects, line by line (Alias opens the system's text editor)"""
+    bl_idname = "surfcore.edit_comment_text"
+    bl_label = "Edit Comment"
+    bl_options = {'UNDO', 'INTERNAL'}
+
+    def invoke(self, context, event):
+        obs = _picked(context)
+        if not obs:
+            return {'CANCELLED'}
+        act = context.active_object if context.active_object in obs else obs[0]
+        lines = context.window_manager.surfcore_comment_lines
+        lines.clear()
+        for text in [*str(act.get(COMMENT_KEY, "")).splitlines(), ""]:
+            lines.add()["text"] = text
+        return context.window_manager.invoke_props_dialog(self, width=420, title=f"Edit Comment: {act.name}")
+
+    def check(self, _context):
+        return True                                      # (a new line appears below a filled one)
+
+    def draw(self, context):
+        col = self.layout.column(align=True)
+        for line in context.window_manager.surfcore_comment_lines:
+            col.prop(line, "text", text="")
+
+    def execute(self, context):
+        put_comment(_picked(context), "\n".join(line.text for line in context.window_manager.surfcore_comment_lines))
         return {'FINISHED'}
 
 
@@ -849,7 +890,7 @@ def surfcore_info(ob):
     rows.append(("Construction history", (str(k) if k else "none",)))
     c = ob.get(COMMENT_KEY)
     if c:
-        rows.append(("Comment", (str(c),)))
+        rows += [("Comment" if n == 0 else "", (line,)) for n, line in enumerate(str(c).splitlines())]
     return rows
 
 
@@ -1361,7 +1402,8 @@ class SURFCORE_OT_history_visualizer(bpy.types.Operator):
         row.separator()
         row.prop(s, "show", expand=True)
         row.separator()
-        row.prop(s, "filter", text="", icon='FILTER')
+        row.prop(s, "filter", text="", icon='VIEWZOOM')
+        row.menu("SURFCORE_MT_histviz_filter", text="Filter", icon='FILTER')
         row.separator()
         row.menu("SURFCORE_MT_histviz_settings", text="Settings")
         row.menu("SURFCORE_MT_histviz_more", text="More")
@@ -1580,7 +1622,8 @@ def draw_box(layout, context):
     row.operator("surfcore.history_visualizer", text="History Visualizer", icon='NODETREE')
 
 
-CLASSES = (SURFCORE_OT_duplicate_object, SURFCORE_OT_delete_construction_history, SURFCORE_OT_delete_construction_metadata, SURFCORE_OT_edit_comment,
+CLASSES = (SURFCORE_OT_duplicate_object, SURFCORE_OT_delete_construction_history, SURFCORE_OT_delete_construction_metadata, SurfcoreCommentLine, SURFCORE_OT_edit_comment,
+           SURFCORE_OT_edit_comment_text,
            SURFCORE_OT_clean_up, SURFCORE_OT_information_window, SURFCORE_OT_info_pin, SURFCORE_OT_info_toggle,
            SURFCORE_OT_history_viz_pick, SURFCORE_OT_history_visualizer,
            SURFCORE_OT_history_suspend, SURFCORE_OT_history_replace, SURFCORE_OT_history_revert,
@@ -1592,12 +1635,15 @@ def register():
     from .prompts import prepare
     histviz.register()
     for c in CLASSES:
-        bpy.utils.register_class(prepare(c) if c is SURFCORE_OT_duplicate_object else c)
+        bpy.utils.register_class(prepare(c) if c in (SURFCORE_OT_duplicate_object, SURFCORE_OT_edit_comment) else c)
+    bpy.types.WindowManager.surfcore_comment_lines = bpy.props.CollectionProperty(type=SurfcoreCommentLine)
     bpy.types.VIEW3D_MT_editor_menus.append(_header_menu)
 
 
 def unregister():
     bpy.types.VIEW3D_MT_editor_menus.remove(_header_menu)
+    if hasattr(bpy.types.WindowManager, "surfcore_comment_lines"):
+        del bpy.types.WindowManager.surfcore_comment_lines
     for c in reversed(CLASSES):
         bpy.utils.unregister_class(c)
     from . import histviz

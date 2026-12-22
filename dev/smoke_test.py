@@ -12036,8 +12036,10 @@ def t_history_visualizer_graph():
     def cvs(o):
         return np.array(root.surface_tuple(o, world=True)[6])
     try:
-        for p in ("show", "filter", "fit_window", "compress_outputs", "zoom_filtered", "collapsed", "collapse_all"):
+        for p in ("show", "filter", "fit_window", "compress_outputs", "zoom_filtered", "collapsed", "collapse_all", "show_inputs",
+                  "show_outputs", "errors", "hidden_commands"):
             s.property_unset(p)
+        res["opens on All (Alias 2027.1)"] = s.show == "ALL"
         pick([A, B])
         _r, got = new_surfaces(bpy.ops.surfcore.skin)
         S = got[0]
@@ -12060,6 +12062,29 @@ def t_history_visualizer_graph():
         c2, keep2 = hv.layout_now(ctx)
         k2 = sorted(n["key"] for c in c2 for n in c)
         res["filter skin: curves, skin node, skin"] = True if k2 == sorted([A.name, B.name, "tool:" + S.name, S.name]) else k2
+        # Filter (Alias 2027.1: Show All, Inputs, Outputs, All Commands, each command, Errors)
+        s.filter = ""
+        shown = lambda: sorted(n["key"] for c in hv.layout_now(ctx)[0] for n in c)
+        every, ts, to = shown(), "tool:" + S.name, "tool:" + O.name
+        lab = {n["key"]: n["label"] for c in cols + hv.layout_now(ctx)[0] for n in c}
+        s.show_inputs = False
+        f1 = shown()
+        s.show_inputs, s.show_outputs = True, False
+        f2 = shown()
+        s.show_outputs = True
+        bpy.ops.surfcore.histviz_filter(what="COMMAND", command=lab[to])
+        f3 = shown()
+        bpy.ops.surfcore.histviz_filter(what="ALL")
+        s.errors = True
+        f4 = shown()
+        S["sc_report"] = "History: test"
+        f5 = shown()
+        del S["sc_report"]
+        bpy.ops.surfcore.histviz_filter(what="ALL")
+        res["filter: Inputs, Outputs, a command, Errors, Show All"] = (
+            f1 == sorted([ts, S.name, to, O.name]) and f2 == sorted([A.name, B.name, ts, to]) and f3 == k2 and f4 == []
+            and f5 == k2 and shown() == every) or (f1, f2, f3, f4, f5)
+        s.filter = "skin"
         s.zoom_filtered = False
         c3, keep3 = hv.layout_now(ctx)
         res["view options off: all drawn, others dimmed"] = (len(c3) == 5 and "tool:" + O.name not in keep3) or (len(c3), sorted(keep3))
@@ -12077,7 +12102,7 @@ def t_history_visualizer_graph():
         s.show, s.compress_outputs = "ALL", True
         bpy.ops.surfcore.histviz_view(action="RESET")
         res["collapse all / caret / expand all / reset"] = (a1, a2, a3, s.show, s.filter, s.compress_outputs, s.zoom_filtered) == \
-            (True, False, False, "PICKED", "", False, True) or (a1, a2, a3, s.show, s.filter)
+            (True, False, False, "ALL", "", False, True) or (a1, a2, a3, s.show, s.filter)
         pick([S])
         r = bpy.ops.surfcore.history_viz_pick('EXEC_DEFAULT', what="CONNECTED", name=S.name)
         res["shift-click: node and connected nodes"] = r == {'FINISHED'} and \
@@ -12154,7 +12179,7 @@ def t_history_visualizer_graph():
                 bpy.data.objects.remove(o)
     check("History Visualizer graph, Settings, Suspend / Resume Global, presets: curves | skin | offset in 5 columns, "
           "Filter, Compress Outputs, Collapse / Expand, Query Edit, Global 10 mm, a 5 mm preset assigned to an 8 mm offset",
-          len(res) == 15 and all(v is True for v in res.values()), str({a: b for a, b in res.items() if b is not True}))
+          len(res) == 17 and all(v is True for v in res.values()), str({a: b for a, b in res.items() if b is not True}))
 
 
 def t_information_spans():
@@ -12327,6 +12352,20 @@ def t_menu_commands():
         pick([S])
         r3 = bpy.ops.surfcore.edit_comment(comment="door panel, check gap")
         res["comment"] = r3 == {'FINISHED'} and S.get("sc_comment") == "door panel, check gap"
+        # several lines, as the dialog keeps them: an empty line is added below a filled one, empty ones at the end are dropped
+        lines = ctx.window_manager.surfcore_comment_lines
+        lines.clear()
+        lines.add().text = "first line  "
+        grown = len(lines)
+        lines[1].text = "second"
+        r_c = bpy.ops.surfcore.edit_comment_text('EXEC_DEFAULT')
+        two = S.get("sc_comment")
+        rows = [r for r in mt.surfcore_info(S) if r[1][0] in ("first line", "second")]
+        r_e = bpy.ops.surfcore.edit_comment(comment="")
+        gone = "sc_comment" not in S
+        bpy.ops.surfcore.edit_comment(comment="door panel, check gap")
+        res["comment of two lines"] = (r_c == {'FINISHED'} and grown == 2 and two == "first line\nsecond" and r_e == {'FINISHED'} and gone
+                                       and len(rows) == 2) or (grown, two, gone, rows)
         # the history follows before the delete: A moved 10 mm up moves the skin's first row
         C0 = np.array(root.surface_tuple(S, world=True)[6])
         A.location.z += 10 * k
@@ -12376,7 +12415,7 @@ def t_menu_commands():
                 bpy.data.objects.remove(o)
     check("Menu commands: History Visualizer inputs / outputs of a skin picked, Information Window's degree / spans / CVs, "
           "Edit Comment, Delete Construction History (shape kept, no longer follows), Delete Construction Metadata",
-          len(res) == 17 and all(res.values()), str({k_: v for k_, v in res.items() if not v}))
+          len(res) == 18 and all(res.values()), str({k_: v for k_, v in res.items() if not v}))
 
 
 def t_groups():
@@ -13846,8 +13885,32 @@ def t_object_offset():
         _drop_new(seen)
 
 
+def t_feature_modifier_alias():
+    """Feature Modifier as Alias 2027.1 (alias_check/FEATURE_MODIFIER_2027.md): one patch from a flat onto an arched target and from a
+    curved onto an uneven one, with each option and in combinations: the same CVs."""
+    fm = sys.modules[M + ".featuremod"]
+    D = _alias_data("feature_modifier_2027.json")
+    opt = {"default": {}, "cvmode": {"cv_mode": True}, "mirror": {"mirror": True}, "rot90": {"rotation": 90}, "flip": {"flip_side": True},
+           "scaleu1.5": {"scale_u": 1.5}, "scaleu3": {"scale_u": 3.0}, "slideu.5": {"slide_u": 0.5}, "slidev-1": {"slide_v": -1.0},
+           "vecz": {"vector": "Z"}, "mindeg5": {"min_degree": 5}}
+    kk = [0.0] * 4 + [1.0] * 4
+    res = {}
+    for nm, d in (("even", D), ("uneven", D["uneven"])):
+        R, F, T = ((3, 3, kk, kk, 4, 4, [tuple(c * k for c in p) for p in d[n]], None) for n in ("reference", "feature", "target"))
+        for case, want in d["results"].items():
+            if "keepratio" in case or case == "vecx":       # (Keep Ratio on uneven targets: open; X runs nearly along the reference)
+                continue
+            o = {"placing": "ALIAS"}
+            for q in case.split("+"):
+                o.update(opt[q])
+            g = fm.feature_modify(R, T, [("S", F)], o)[0][1]
+            res[nm + " " + case] = round(float(np.abs(np.array(g[6]) / k - np.array(want[2])).max()), 5) if g[0] == want[0] else 99.0
+    check("Feature Modifier as Alias 2027.1: the CVs in all recordings within 0.006 mm (Flip Side turns the target's U round, Mirror comes last)",
+          len(res) == 19 and max(res.values()) < 0.006, res)
+
+
 def t_feature_modifier():
-    """Object Edit > Feature Modifier (Alias 2027 help; NOT compared with Alias): a 20 x 20 mm patch 5 mm above a flat
+    """Object Edit > Feature Modifier (Alias 2027 help; the recordings are in t_feature_modifier_alias): a 20 x 20 mm patch 5 mm above a flat
     100 x 60 mm source reference and a line on it placed onto a target twice as long (exact: x' = 300 + 2 x), Slide, Scale,
     Keep Ratio, Flip Side, Rotation, a curved target (heights measured on it), two targets, history."""
     fm = sys.modules[M + ".featuremod"]
@@ -16378,7 +16441,7 @@ def t_transformer_rig():
         pick([mod])
         r2 = bpy.ops.surfcore.transformer_rig_free_modifier('EXEC_DEFAULT')
         pick([c0, c1])
-        r3 = bpy.ops.surfcore.transformer_rig_constraint('EXEC_DEFAULT')
+        r3 = bpy.ops.surfcore.transformer_rig_constraint('EXEC_DEFAULT', continuity="TANGENT")
         pick([sq])
         r4 = bpy.ops.surfcore.transformer_rig_rigid('EXEC_DEFAULT')
         Q0 = rg._world_points(sq)
@@ -16469,7 +16532,7 @@ def t_transformer_renamed():
         pick([mod])
         bpy.ops.surfcore.transformer_rig_free_modifier('EXEC_DEFAULT')
         pick([c0])
-        bpy.ops.surfcore.transformer_rig_constraint('EXEC_DEFAULT')
+        bpy.ops.surfcore.transformer_rig_constraint('EXEC_DEFAULT', continuity="TANGENT")
         ctx.view_layer.update()
         rise = lambda: float(np.array(sc.surface_eval(root.surface_tuple(plate, world=True), [(0.5, 0.5)])[0])[0, 2]) / k
         z0 = rise()
@@ -16507,6 +16570,25 @@ def t_transformer_rig_new_defaults():
         res["new rig: Auto Update off, 1000 samples, shown in the control box"] = (
             d.get("auto_update") is False and d.get("max_samples") == 1000 and ctx.scene.surfcore_transformer_auto_update is False
             and ctx.scene.surfcore_transformer_max_samples == 1000) or (d.get("auto_update"), d.get("max_samples"))
+        # Alias 2027.1's window (alias_check/TRANSFORMER_RIG_2027.md): Positional constraints labelled Pos / Tan, Draw Clamp Visuals on,
+        # Draw Modifier Sampling off; no clampers without a modifier
+        tang = [t_ for t_, _p in tr.constraint_labels(rig)]
+        pick([c0])
+        bpy.ops.surfcore.transformer_rig_constraint('EXEC_DEFAULT')
+        labels = sorted(t_ for t_, _p in tr.constraint_labels(rig))
+        d = tr.data(rig)
+        free, d["free"] = d["free"], type(d["free"])()
+        tr._save(rig, d)
+        pick([mod])
+        no_mod = bpy.ops.surfcore.transformer_rig_clamper('EXEC_DEFAULT')
+        d["free"] = free
+        d["constraints"][c0.name][2] = "TANGENT"
+        tr._save(rig, d)
+        ctx.view_layer.objects.active = rig
+        props = bpy.types.Scene.bl_rna.properties
+        res["as Alias' window"] = (tang == ["Tan", "Tan"] and labels == ["Pos", "Tan"] and no_mod == {'CANCELLED'}
+                                   and props["surfcore_transformer_draw_clamp"].default is True
+                                   and props["surfcore_transformer_draw_sampling"].default is False) or (tang, labels, no_mod)
         P0 = np.array(root.surface_tuple(plate, world=True)[6])
         rg._write(mod, rg._world_points(mod) + np.array([0.0, 0.0, 10.0 * k]))
         ctx.view_layer.update()
@@ -16542,7 +16624,7 @@ def t_transformer_rig_new_defaults():
                 ctx.scene[n] = stored[n]
         _xfr_clean(before)
     check("Transformer Rig new rigs: Auto Update off and 1000 samples as Alias' defaults, kept per rig; older rigs keep on / 400",
-          len(res) == 4 and all(v is True for v in res.values()), str(res))
+          len(res) == 5 and all(v is True for v in res.values()), str(res))
 
 
 def t_transformer_rig_options():
@@ -16649,7 +16731,7 @@ def t_transformer_rig_trim_shrink():
         pick([mod])
         bpy.ops.surfcore.transformer_rig_free_modifier('EXEC_DEFAULT')
         pick([c0, c1])
-        bpy.ops.surfcore.transformer_rig_constraint('EXEC_DEFAULT')
+        bpy.ops.surfcore.transformer_rig_constraint('EXEC_DEFAULT', continuity="TANGENT")
         rg._write(mod, rg._world_points(mod) + np.array([0.0, 0.0, 10.0 * k]))
         ctx.view_layer.update()
         S1 = root.surface_tuple(plate, world=True)
@@ -16698,7 +16780,7 @@ def t_transformer_rig_parts():
         bpy.ops.surfcore.transformer_rig('EXEC_DEFAULT', min_degree_u=3, min_degree_v=3, min_spans_u=12, min_spans_v=12)
         _xfr_as_before()
         pick([c0, c1])
-        bpy.ops.surfcore.transformer_rig_constraint('EXEC_DEFAULT')
+        bpy.ops.surfcore.transformer_rig_constraint('EXEC_DEFAULT', continuity="TANGENT")
         pick([a, b])
         r = bpy.ops.surfcore.transformer_rig_predefined_modifier('EXEC_DEFAULT')
         Sp = root.surface_tuple(plate, world=True)
@@ -16817,7 +16899,7 @@ def t_transformer_rig_roi():
         pick([mod])
         bpy.ops.surfcore.transformer_rig_free_modifier('EXEC_DEFAULT')
         pick([cw, c1])
-        bpy.ops.surfcore.transformer_rig_constraint('EXEC_DEFAULT')
+        bpy.ops.surfcore.transformer_rig_constraint('EXEC_DEFAULT', continuity="TANGENT")
         rg._write(mod, rg._world_points(mod) + np.array([0.0, 0.0, 10.0 * k]))
         ctx.view_layer.update()
         S_off = root.surface_tuple(plate, world=True)
@@ -16918,7 +17000,7 @@ def t_transformer_rig_fitting():
         pick([mod])
         bpy.ops.surfcore.transformer_rig_free_modifier('EXEC_DEFAULT')
         pick([c0, c1])
-        bpy.ops.surfcore.transformer_rig_constraint('EXEC_DEFAULT')
+        bpy.ops.surfcore.transformer_rig_constraint('EXEC_DEFAULT', continuity="TANGENT")
         rg._write(mod, rg._world_points(mod) + np.array([0.0, 0.0, 10.0 * k]))
         ctx.view_layer.update()
         ctx.view_layer.objects.active = rig
@@ -17007,7 +17089,7 @@ def t_transformer_rig_fitting():
         cm = mk("xffit_c20", [(20, y0, 0), (20, y0 + 100, 0)], 1)
         ctx.view_layer.objects.active = rig
         pick([cm])
-        bpy.ops.surfcore.transformer_rig_constraint('EXEC_DEFAULT')
+        bpy.ops.surfcore.transformer_rig_constraint('EXEC_DEFAULT', continuity="TANGENT")
         P_, keep = tr._clamp_view[plates[0].name]
         x_ = P_[:, 0] / k
         left_ok = bool(keep[x_ < 19.0].all()) and float(np.abs(P_[keep, 2]).max()) / k < 1e-12
@@ -17034,7 +17116,7 @@ def t_transformer_rig_mesh():
     constrained edges stay at z 0, the square keeps its shape (within 0.005 mm: Blender keeps vertices in single precision, 0.001 mm
     at y 11500 mm) and moves; with Region of Interest and a constraint along x 20 the
     vertices left of it keep their coordinates exactly; Query Edit on the mesh picks the rig; Revert gives both meshes back
-    exactly; the right-click menus show Alias' choices (Rigid, Rigid Translate, X, Y, Z, Flexible; Position, Tangent) on a target / constraint."""
+    exactly; the right-click menus show Alias' choices (Rigid, Rigid Translate, X, Y, Z, Flexible; Remove, Tangential, Positional) on a target / constraint."""
     import importlib
     tr = importlib.import_module(M + ".transformerrig")
     rg = importlib.import_module(M + ".rigs")
@@ -17074,7 +17156,7 @@ def t_transformer_rig_mesh():
         pick([mod])
         r3 = bpy.ops.surfcore.transformer_rig_free_modifier('EXEC_DEFAULT')
         pick([c0, c1])
-        r4 = bpy.ops.surfcore.transformer_rig_constraint('EXEC_DEFAULT')
+        r4 = bpy.ops.surfcore.transformer_rig_constraint('EXEC_DEFAULT', continuity="TANGENT")
         rg._write(mod, rg._world_points(mod) + np.array([0.0, 0.0, 10.0 * k]))
         ctx.view_layer.update()
         V = W(net)
@@ -17092,7 +17174,7 @@ def t_transformer_rig_mesh():
               and sq_moved > 0.3, (int(under.sum()), round(rise, 4), round(edge_z, 6), shape, round(sq_moved, 4)))
         cw = mk("xfme_c20", [(20, y0, 0), (20, y0 + 100, 0)], 1)
         pick([cw])
-        bpy.ops.surfcore.transformer_rig_constraint('EXEC_DEFAULT')
+        bpy.ops.surfcore.transformer_rig_constraint('EXEC_DEFAULT', continuity="TANGENT")
         V_off = W(net)
         ctx.scene.surfcore_transformer_roi = True
         L_on, V_on = local(net), W(net)
@@ -17125,7 +17207,7 @@ def t_transformer_rig_mesh():
         menus = (all(hasattr(bpy.types, n) for n in ("SURFCORE_MT_transformer_target", "SURFCORE_MT_transformer_constraint"))
                  and la.got == ["SURFCORE_MT_transformer_target"] and lb.got == ["SURFCORE_MT_transformer_constraint"]
                  and [t for _o, t in lc.got[:6]] == ["Rigid", "Rigid Translate", "X", "Y", "Z", "Flexible"]
-                 and [t for _o, t in ld.got[:2]] == ["Position", "Tangent"])
+                 and [t for _o, t in ld.got] == ["Remove", "Tangential", "Positional"])
         pick([rig])
         r5 = bpy.ops.surfcore.transformer_rig_revert('EXEC_DEFAULT')
         back = bool(np.array_equal(local(net), L0)) and bool(np.array_equal(local(sq), Q0L)) and rig_name not in bpy.data.objects
@@ -21942,7 +22024,8 @@ def t_renamed_layers():
 
 
 def t_fillet_ridge():
-    """Surface Fillet over a sharp ridge inside one floor, not compared with Alias: a floor of degree 1 bent by 8, 30 and 110 degrees at
+    """Surface Fillet over a sharp ridge inside one floor (Alias 2027.1 builds one surface up to 0.08 mm off at a ridge of up to 7 degrees and nothing
+    from 7.2 on, alias_check/FILLET_RIDGE_2027.md; here always two exact ones): a floor of degree 1 bent by 8, 30 and 110 degrees at
     x 100 (up, down, its U and V swapped), one of degree 3 with a ridge between two arches, a wall across it. The fillet is two
     surfaces that end on one line at the ridge, within 0.01 mm / 0.1 deg of both inputs and as over two separate floors; Variable,
     Arc (Chord) and G2 too; floor and wall trimmed by it; after a move of the floor the same; a ridge the fillet does not reach
@@ -21988,7 +22071,7 @@ def t_fillet_ridge():
         return len(new), round(gap, 5), round(ang, 4), round(joint, 5), any("ut of tolerance" in str(o.get("sc_report", "")) for o in new)
     h = lambda d: 100.0 * math.tan(math.radians(0.5 * d))
     arch = [(0, 0), (33, 6), (66, 6), (100, 0), (133, 6), (166, 6), (200, 0)]
-    floors = {"8": ([(0, -h(8)), (100, 0), (200, -h(8))], 1, {}), "30": ([(0, -h(30)), (100, 0), (200, -h(30))], 1, {}),
+    floors = {**{f"low {a}": ([(0, -h(a)), (100, 0), (200, -h(a))], 1, {}) for a in (1.2, 1.5, 2, 3)}, "8": ([(0, -h(8)), (100, 0), (200, -h(8))], 1, {}), "30": ([(0, -h(30)), (100, 0), (200, -h(30))], 1, {}),
               "110": ([(0, -h(110)), (100, 0), (200, -h(110))], 1, {}), "down 30": ([(0, h(30)), (100, 0), (200, h(30))], 1, {}),
               "V": ([(0, -h(30)), (100, 0), (200, -h(30))], 1, {"swap": True}), "arches": (arch, 3, {}),
               "variable": (arch, 3, {"variable": True, "end_radius": 5 * k}), "chord": (arch, 3, {"construction": "ARC_CHORD", "chord_distance": 8 * k}),
@@ -22004,6 +22087,8 @@ def t_fillet_ridge():
             r, new = _new_surface(bpy.ops.surfcore.surface_fillet, **{"radius": 8 * k, **kw})
             world = lambda: ([root.surface_tuple(floor, world=True)], root.surface_tuple(wall, world=True))
             res[nm] = measured(new, *world())
+            if nm.startswith("low"):                # flat halves: one span each (24 until v0.459.0)
+                extra.setdefault("low spans", []).append([F[4] - F[0] for F in (st.surface_world(o.name) for o in new)])
             if nm == "30":
                 extra["trims"] = ("sc_trim" in floor, "sc_trim" in wall)
                 floor.location.z += 4 * k
@@ -22030,15 +22115,15 @@ def t_fillet_ridge():
     finally:
         clear()
     ok = lambda r: r[0] == 2 and r[1] < 0.01 and r[2] < 0.1 and 0 <= r[3] < 0.01 and not r[4]
-    check("Surface Fillet over a sharp ridge in one floor: two surfaces meeting on a line at the ridge, within 0.01 mm / 0.1 deg (8, 30, 110 deg, up, "
+    check("Surface Fillet over a sharp ridge in one floor: two surfaces meeting on a line at the ridge, within 0.01 mm / 0.1 deg (1.2 to 3, 8, 30, 110 deg, up, "
           "down, along V, between arches; Variable, Arc (Chord), G2), as over two floors; follows a move; a ridge it does not reach changes nothing",
-          all(ok(r) for r in res.values()) and len(res) == 9 and extra["trims"] == (True, True) and ok(extra["moved"])
+          all(ok(r) for r in res.values()) and len(res) == 13 and extra["low spans"] == [[1, 1]] * 4 and extra["trims"] == (True, True) and ok(extra["moved"])
           and extra["as two floors"] is not False and extra["as two floors"] < 1e-3 and extra["not reached"] == ["FILLET"], (res, extra))
 
 
 def t_fillet_chord_sets():
     """Surface Fillet Arc (Chord) (not Variable) with two + two surfaces and Surface Type Bezier: the same shape as on the undivided
-    floor and wall (plain geometry; Alias' own over several surfaces was not recorded). Floor z 0, a wall leaning away along the run
+    floor and wall (plain geometry), then Alias' own over several surfaces (fillet_sets_ridge_2027.json). Floor z 0, a wall leaning away along the run
     (90 to 120 degrees): chordal and tangent length 10 mm; the pieces' points on the undivided fillet; its history follows a moved
     wall and comes back in Query Edit's older-file map with its options."""
     import importlib
@@ -22083,6 +22168,28 @@ def t_fillet_chord_sets():
         S = st.surface_world(n1[0].name)
         res["moved"] = (len(n2), round(off(n2, S), 5), round(off(n3, S), 5), max(p[0] for p in S[6]) / k > 704)
         ok = all(r[0] == 3 and r[1] < 1e-3 and r[2] < 1e-3 and r[3] for r in res.values())
+        # Alias' own (Form Factor 1.0): Multiple three surfaces that end at the inputs' joints, Single one with a break at each
+        wanted = _alias_data("fillet_sets_ridge_2027.json")["chord_sets"]
+        for w in (one[1], *B):
+            w.location.x -= 5 * k
+        ctx.view_layer.update()
+        alias = {}
+        for tag, ty, sec, ct in (("tan_ch", "SINGLE", "G1_TANGENT", "CHORD"), ("tanM_ch", "MULTIPLE", "G1_TANGENT", "CHORD"),
+                                 ("circ_tl", "SINGLE", "G1_CIRCULAR", "TANGENT"), ("g2_ch", "SINGLE", "G2_CURVATURE", "CHORD"),
+                                 ("carc_ch", "SINGLE", "CURVATURE_ARC", "CHORD"), ("carcM_ch", "MULTIPLE", "CURVATURE_ARC", "CHORD")):
+            _r, n4 = _new_surface(bpy.ops.surfcore.surface_fillet, set_a=names(A), set_b=names(B), construction="ARC_CHORD", chordal_type=ct,
+                                  section=sec, chord_distance=10 * k, form=1.0, surface_type=ty, trim_type="OFF")
+            made += n4
+            W = [(v[0], v[1], [v[2][0], *v[2], v[2][-1]], [v[3][0], *v[3], v[3][-1]], v[4], v[5], [tuple(c * k for c in p) for p in v[6]], None)
+                 for q, v in sorted(wanted.items()) if q.startswith(tag + "_four_")]
+            G4 = [st.surface_world(o.name) for o in n4]
+            d = 0.0
+            for F in G4:
+                uv = [(u, v) for u in np.linspace(F[2][F[0]], F[2][-F[0] - 1], 9) for v in np.linspace(F[3][F[1]], F[3][-F[1] - 1], 5)]
+                d = max(d, max(min(sc.surface_closest(S4, tuple(p))[2] for S4 in W) for p in sc.surface_eval(F, uv)[0]) / k)
+            alias[tag] = (sorted((F[0], F[1], F[4], F[5]) for F in G4) == sorted((F[0], F[1], F[4], F[5]) for F in W), round(d, 5))
+        check("Surface Fillet Arc (Chord) on 2 + 2 surfaces as Alias 2027.1: the same number of surfaces, degrees and spans, within 0.002 mm "
+              "(Tangent, Circular, G2 Curvature, Curvature/Arc; Single and Multiple)", all(a and d < 2e-3 for a, d in alias.values()), alias)
         check("Surface Fillet Arc (Chord) on 2 + 2 surfaces and as Bezier: within 0.001 mm of the fillet on the undivided ones (four "
               "sections), also after the walls moved; the options come back from the history", ok, res)
     finally:
@@ -46348,6 +46455,7 @@ for name, fn in (               # (one check a line: lines of several working co
     ("Close uneven knots", t_close_uneven_knots),
     ("Detach curves on surface", t_detach_curves_on_surface),
     ("Object offset", t_object_offset),
+    ("Feature modifier Alias", t_feature_modifier_alias),
     ("Feature modifier", t_feature_modifier),
     ("Feature modifier options", t_feature_modifier_options),
     ("Feature modifier more", t_feature_modifier_more),

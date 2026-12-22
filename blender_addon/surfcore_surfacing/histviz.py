@@ -6,7 +6,7 @@ Alias' help: the window "displays the construction history of objects in your sc
 geometry, tool commands, and output nodes", left to right. Selecting an input node picks the input geometry, selecting a
 tool node picks the object it created, double-clicking a tool node opens Query Edit, Shift-click selects a node and all
 connected nodes. Icon bar: Suspend History, Delete Selected, Show All / Show Picked / Show By Layer, Filter (shows or
-hides nodes by type, by tool type), Settings, More. Settings: Fit Window, Reset, Compress Outputs ("each tool's outputs as
+hides nodes: Inputs, Outputs, each command, Errors), Search, Settings, More. Settings: Fit Window, Reset, Compress Outputs ("each tool's outputs as
 one compressed node"), Collapse All / Expand All (a node's connections collapsed to one, "Multiple connections"), View
 Options (zoom to the filtered nodes and dim the others), Pan With MMB, Hide Window on Replace. More: Suspend Global /
 Resume Global ("suspends or resumes history updates for all objects": here Surfcore's Suspend / Resume Rebuilds of the
@@ -17,10 +17,10 @@ flagged).
 
 Here the graph is drawn in the popup as columns by depth: input geometry in the first column, each object with history
 as a tool node (its tool's name, its inputs listed) and its geometry in the next columns, an object built from it further
-right. The depth of an object is one more than the deepest of its inputs. Built from the help's words, not compared with
-Alias: the layout (Alias draws free nodes with lines and lets them be dragged; here columns of boxes, the links written in
+right. The depth of an object is one more than the deepest of its inputs. Seen in Alias 2027.1 (2026-12-22,
+alias_check/HISTORY_VISUALIZER_2027.md): All / Picked / By Layer, Search and Filter, the menus' entries. Different here: the layout (Alias draws free nodes with lines and lets them be dragged; here columns of boxes, the links written in
 the tool nodes), what Show By Layer shows (the objects of the active layer and what they are connected to), the defaults
-of Show, View Options and Compress Outputs, the preset file's contents (JSON, extension .hpreset) and its folder (Presets
+of View Options and Compress Outputs, the preset file's contents (JSON, extension .hpreset) and its folder (Presets
 in Surfcore's config folder). Not built: Pan With MMB, zoom and pan, dragging and aligning nodes, Node Tree Transparency
 (a popup can only draw a node dimmed or not), Hide Window on Replace (the popup closes when a button runs anyway).
 """
@@ -138,17 +138,43 @@ def graph(roots, ins, outs, compress=False, labels=None, runs=None, depth=8):
     return [sorted(cols.get(c, []), key=lambda d: d["label"]) for c in range(max(cols) + 1)] if cols else []
 
 
-def filtered(columns, text):
-    """Filter: the tool nodes whose tool name holds `text`, the geometry linked to them and the tool nodes' outputs.
-    Returns the set of keys that pass (all of them when `text` is empty)."""
-    keys = {n["key"] for c in columns for n in c}
-    text = text.strip().lower()
-    if not text:
-        return keys
-    tools = [n for c in columns for n in c if n["kind"] == "TOOL" and text in n["label"].lower()]
-    out = {t["key"] for t in tools} | {k for t in tools for k in t["inputs"]}
-    out |= {n["key"] for c in columns for n in c if n["kind"] != "TOOL" and set(n["inputs"]) & out}
+def filtered(columns, text, inputs=True, outputs=True, hidden=(), errors=False):
+    """Search and Filter: the tool nodes whose tool name holds `text` and is not in `hidden` (Errors: only those with an error in
+    their history), the geometry linked to them and the tool nodes' outputs; without the nodes that are only inputs, or without
+    the outputs. Returns the set of keys that pass (all of them when nothing is filtered)."""
+    nodes = [n for c in columns for n in c]
+    text, hidden = text.strip().lower(), set(hidden)
+    out = {n["key"] for n in nodes}
+    if text or hidden or errors:
+        tools = [n for n in nodes if n["kind"] == "TOOL" and text in n["label"].lower() and n["label"] not in hidden
+                 and (not errors or any(has_error(m) for m in n["names"]))]
+        out = {t["key"] for t in tools} | {k for t in tools for k in t["inputs"]}
+        out |= {n["key"] for n in nodes if n["kind"] != "TOOL" and set(n["inputs"]) & out}
+    if not inputs:
+        out -= {n["key"] for n in nodes if n["kind"] != "TOOL" and not n["inputs"]}
+    if not outputs:
+        out -= {n["key"] for n in nodes if n["kind"] != "TOOL" and n["inputs"]}
     return out
+
+
+def has_error(name):
+    """An object whose history failed (its report says so) or names an input that is gone."""
+    from .menutools import dependency_map
+    ob = bpy.data.objects.get(name)
+    if ob is not None and str(ob.get("sc_report", "")).startswith("History:"):
+        return True
+    return any(i not in bpy.data.objects for i in dependency_map()[0].get(name, []))
+
+
+def hidden_commands(s):
+    try:
+        return set(json.loads(s.hidden_commands))
+    except ValueError:
+        return set()
+
+
+def is_filtered(s):
+    return bool(s.filter.strip() or not s.show_inputs or not s.show_outputs or hidden_commands(s) or s.errors)
 
 
 def roots_of(context, show):
@@ -167,12 +193,16 @@ def roots_of(context, show):
 # --------------------------------------------------------------------------- Settings (kept for the session)
 
 class SurfcoreHistVizSettings(bpy.types.PropertyGroup):
-    show: EnumProperty(name="Show", default="PICKED",
-                       items=[("ALL", "Show All", "Show the construction history of every object"),
-                              ("PICKED", "Show Picked", "Show the construction history of the picked objects"),
-                              ("LAYER", "Show By Layer", "Show the construction history of the objects on the current layer")])
-    filter: StringProperty(name="Filter", default="", description="Show only the tool nodes of this tool type (and their "
+    show: EnumProperty(name="Show", default="ALL",
+                       items=[("ALL", "All", "Show the construction history of every object"),
+                              ("PICKED", "Picked", "Show the construction history of the picked objects"),
+                              ("LAYER", "By Layer", "Show the construction history of the objects on the current layer")])
+    filter: StringProperty(name="Search", default="", description="Show only the tool nodes with this name (and their "
                            "inputs and outputs)")
+    show_inputs: BoolProperty(name="Inputs", default=True, description="Show the input geometry")
+    show_outputs: BoolProperty(name="Outputs", default=True, description="Show the geometry the tools made")
+    errors: BoolProperty(name="Errors", default=False, description="Show only the tools whose history has an error")
+    hidden_commands: StringProperty(default="[]", options={'HIDDEN'})    # Filter: the tool names switched off (JSON)
     fit_window: BoolProperty(name="Fit Window", default=True,
                              description="Widen the window so that all left-to-right connections are visible")
     compress_outputs: BoolProperty(name="Compress Outputs", default=False,
@@ -217,7 +247,8 @@ class SURFCORE_OT_histviz_view(bpy.types.Operator):
     def execute(self, context):
         s = settings(context)
         if self.action == "RESET":
-            for p in ("show", "filter", "fit_window", "compress_outputs", "zoom_filtered", "collapsed", "collapse_all"):
+            for p in ("show", "filter", "fit_window", "compress_outputs", "zoom_filtered", "collapsed", "collapse_all",
+                      "show_inputs", "show_outputs", "errors", "hidden_commands"):
                 s.property_unset(p)
         elif self.action in ("COLLAPSE_ALL", "EXPAND_ALL"):
             s.collapsed, s.collapse_all = "[]", self.action == "COLLAPSE_ALL"
@@ -595,6 +626,59 @@ class SURFCORE_MT_histviz_settings(bpy.types.Menu):
         lay.prop(s, "zoom_filtered")
 
 
+class SURFCORE_OT_histviz_filter(bpy.types.Operator):
+    """History Visualizer > Filter: show or hide the nodes of a tool, of every tool, or everything"""
+    bl_idname = "surfcore.histviz_filter"
+    bl_label = "Filter"
+    bl_options = {'INTERNAL'}
+    what: EnumProperty(items=[("COMMAND", "Command", ""), ("COMMANDS", "All Commands", ""), ("ALL", "Show All", "")], default="COMMAND")
+    command: StringProperty()
+
+    def execute(self, context):
+        s = settings(context)
+        off = hidden_commands(s)
+        if self.what == "ALL":
+            s.show_inputs, s.show_outputs, s.errors, off = True, True, False, set()
+        elif self.what == "COMMANDS":
+            off = set() if off else set(commands(context))
+        else:
+            off ^= {self.command}
+        s.hidden_commands = json.dumps(sorted(off))
+        return {'FINISHED'}
+
+
+def commands(context):
+    """The tool names in the graph shown now (before any filter)."""
+    s = settings(context)
+    roots, ins, outs = roots_of(context, s.show)
+    return sorted({n["label"] for c in graph(roots, ins, outs) for n in c if n["kind"] == "TOOL"}) if roots else []
+
+
+class SURFCORE_MT_histviz_filter(bpy.types.Menu):
+    """History Visualizer > Filter (Alias 2027.1's entries)"""
+    bl_label = "Filter"
+    bl_idname = "SURFCORE_MT_histviz_filter"
+
+    def draw(self, context):
+        s = settings(context)
+        lay = self.layout
+        off, names = hidden_commands(s), commands(context)
+        box = lambda on: 'CHECKBOX_HLT' if on else 'CHECKBOX_DEHLT'
+        every = s.show_inputs and s.show_outputs and not s.errors and not off
+        lay.operator("surfcore.histviz_filter", text="Show All", icon=box(every)).what = "ALL"
+        lay.separator()
+        lay.prop(s, "show_inputs")
+        lay.prop(s, "show_outputs")
+        lay.separator()
+        lay.operator("surfcore.histviz_filter", text="All Commands", icon=box(not off)).what = "COMMANDS"
+        lay.separator()
+        for n in names:
+            op = lay.operator("surfcore.histviz_filter", text=n, icon=box(n not in off))
+            op.what, op.command = "COMMAND", n
+        lay.separator()
+        lay.prop(s, "errors")
+
+
 # --------------------------------------------------------------------------- drawing the graph in the popup
 
 _ICON = {"CURVE": 'CURVE_DATA', "SURFACE": 'SURFACE_DATA', "SHELL": 'SURFACE_DATA', "MESH": 'MESH_DATA'}
@@ -611,8 +695,8 @@ def layout_now(context):
     s = settings(context)
     roots, ins, outs = roots_of(context, s.show)
     cols = graph(roots, ins, outs, compress=s.compress_outputs) if roots else []
-    keep = filtered(cols, s.filter)
-    if s.filter.strip() and s.zoom_filtered:
+    keep = filtered(cols, s.filter, s.show_inputs, s.show_outputs, hidden_commands(s), s.errors)
+    if is_filtered(s) and s.zoom_filtered:
         cols = [[n for n in c if n["key"] in keep] for c in cols]
         cols = [c for c in cols if c]
     return cols, keep
@@ -630,7 +714,7 @@ def draw_graph(lay, context):
     s = settings(context)
     cols, keep = layout_now(context)
     if not cols:
-        lay.label(text={"PICKED": "Pick objects to show their construction history (or Show All)",
+        lay.label(text={"PICKED": "Pick objects to show their construction history (or All)",
                         "LAYER": "No construction history on the current layer"}.get(s.show, "No construction history in the file"))
         return
     picked = {o.name for o in context.selected_objects}
@@ -684,11 +768,12 @@ def draw_graph(lay, context):
                     op.what, op.name = "ONE", n
     total = sum(len(c) for c in cols)
     if total > MAX_NODES:
-        lay.label(text=f"... {total - MAX_NODES} more node(s) not drawn: Show Picked or Filter")
+        lay.label(text=f"... {total - MAX_NODES} more node(s) not drawn: Picked, Search or Filter")
 
 
 CLASSES = (SurfcoreHistVizSettings, SURFCORE_OT_histviz_view, SURFCORE_OT_history_global, SURFCORE_OT_history_preset_create,
-           SURFCORE_OT_history_preset_assign, SURFCORE_OT_history_preset_dirs, SURFCORE_MT_histviz_more, SURFCORE_MT_histviz_settings)
+           SURFCORE_OT_history_preset_assign, SURFCORE_OT_history_preset_dirs, SURFCORE_MT_histviz_more, SURFCORE_MT_histviz_settings,
+           SURFCORE_OT_histviz_filter, SURFCORE_MT_histviz_filter)
 
 
 def register():

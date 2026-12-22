@@ -3,14 +3,14 @@
 
     python dev/sync_tree.py FOLDER [--dry]
 
-Compares all files, not a git diff. Left alone: the version, the built libraries, what a release writes itself, notes, CLAUDE.md."""
+Compares all files, not a git diff. Left alone: the version, the built libraries, what a release writes itself, notes, CLAUDE.md, dev/UI_TESTING.md (edited in the project)."""
 import subprocess
 import sys
 from fnmatch import fnmatch
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SKIP = ["notes/*", "AGENT_BRIEF.md", "CLAUDE.md", "*/blender_manifest.toml", "*surfcore_py.abi3.so", "*surfcore_py.pyd", "dev/uitools/al_state.json",
+SKIP = ["notes/*", "AGENT_BRIEF.md", "CLAUDE.md", "dev/UI_TESTING.md", "*/blender_manifest.toml", "*surfcore_py.abi3.so", "*surfcore_py.pyd", "dev/uitools/al_state.json",
         "README.md", "dev/board_rows.json", "docs/tool_status.md", "docs/status/*"]
 
 

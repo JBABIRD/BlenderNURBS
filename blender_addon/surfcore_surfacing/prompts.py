@@ -190,6 +190,7 @@ ANY_TWO = {"surfcore.deviation": ("distance between two objects (max, mean)",
 
 # tools whose input is more than curves and surfaces by number: (enough picked?, what the tool does, what to pick); the
 # test gets the numbers of picked curves, surfaces, meshes and construction points. Enter runs them (Alias' Go / Build)
+ONE_PICK = {"surfcore.edit_comment"}       # of these the ones that go on with the first pick, without Enter (as Alias)
 PICKS = {
     "surfcore.fit_scan": (lambda c, s, m, p: m >= 1 and (s >= 1 or p == 4), "a surface moved onto a scan",
                           "pick the surface, then the scan mesh (or four construction points on the scan and the mesh)"),
@@ -202,6 +203,7 @@ PICKS = {
     "surfcore.mirror": (lambda c, s, m, p: c + s >= 1, "mirrored copies across a plane", "pick the surfaces and curves"),
     "surfcore.duplicate_object": (lambda c, s, m, p: c + s + m + p >= 1, "copies of the picked objects (Edit > Duplicate > Object)",
                                   "pick the objects to copy"),
+    "surfcore.edit_comment": (lambda c, s, m, p: c + s + m + p >= 1, "a text kept with the picked object", "pick the object to comment"),
     "surfcore.shell_unstitch": (lambda c, s, m, p: s >= 1, "a shell taken apart into its surfaces",
                                 "pick a surface of the shell"),
     "surfcore.feature_modifier": (lambda c, s, m, p: c + s >= 1, "deformed copies of the source objects placed from a source "
@@ -308,7 +310,7 @@ def need_of(op):
         what, pick = ANY_TWO[op]
         return (None, 2, True, what, pick)
     if op in PICKS:
-        return (None, 1, False) + PICKS[op][1:]
+        return (None, 1, op in ONE_PICK) + PICKS[op][1:]
     return None
 
 
@@ -338,7 +340,7 @@ def satisfied(op, context):
         c, s = input_counts(op, context)
         return c + s >= 1, c + s == 1
     if op in PICKS:
-        return _enough(op, context), False
+        return _enough(op, context), op in ONE_PICK
     c, s = input_counts(op, context)
     if n[0] is None:                       # any two objects
         total = c + s

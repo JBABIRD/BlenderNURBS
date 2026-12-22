@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Surface Fillet over a sharp ridge inside one surface: the set fillet takes the surface as its smooth parts, so its surfaces end at
-the ridge and meet there, as over two floors that meet in a crease. Plain geometry, not compared with Alias."""
+the ridge and meet there, as over two floors that meet in a crease. Plain geometry: Alias 2027.1
+builds one surface over a ridge of up to 7 degrees and nothing over a steeper one (alias_check/FILLET_RIDGE_2027.md)."""
 import numpy as np
 
 SHARP = 1.0                     # degrees: a smaller kink is left to the fit (its report says when that leaves the tolerance)

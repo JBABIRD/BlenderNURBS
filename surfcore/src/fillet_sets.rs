@@ -297,6 +297,19 @@ fn sets(a: &[NurbsSurface], b: &[NurbsSurface], sides_a: &[f64], sides_b: &[f64]
     // two pieces on a common input that end at a crease between their other inputs: their balls there are apart (by the radius x
     // the crease's angle), but the two fillets run through each other. They go on in one chain, each fitted by itself up to that line
     // (1.75 x radius: a crease of up to about 120 degrees; past that the line is farther off than the pieces run on)
+    // (a low crease leaves the ends nearer than `near`: from about 0.7 degrees on it is one too, not a smooth joint)
+    for p in 0..raws.len() {
+        for e in 0..2 {
+            let Some((q, e2)) = link[p][e] else { continue };
+            if link[q][e2] != Some((p, e)) || (raws[p].i != raws[q].i && raws[p].j != raws[q].j) {
+                continue;
+            }
+            let (x, y) = (end_pts(&raws[p], e), end_pts(&raws[q], e2));
+            if x.0.distance(y.0).max(x.1.distance(y.1)) > 0.012 * rho && crossing(&raws[p], e, &raws[q], e2, rho, near, &[0.0, 0.5, 1.0]).is_some() {
+                (link[p][e], link[q][e2]) = (None, None);
+            }
+        }
+    }
     let mut creased = vec![[false, false]; raws.len()];
     for p in 0..raws.len() {
         for e in 0..2 {

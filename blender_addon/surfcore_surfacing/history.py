@@ -1240,10 +1240,14 @@ def draw_opened(op, layout):
         return 0
     col = layout.column(align=True)                     # (two lines: side by side both texts were cut off)
     col.label(text=f"Edits {at[0].name}", icon='FILE_REFRESH')
+    rows = 1
+    for line in str(at[0].get("sc_comment", "")).splitlines():      # (Alias shows the object's comment here)
+        col.label(text=line, icon='TEXT')
+        rows += 1
     if not takes_inputs(at[1]):
-        return 1
+        return rows
     col.operator("surfcore.history_inputs")
-    return 2
+    return rows + 1
 
 
 def draw_box(layout, context):

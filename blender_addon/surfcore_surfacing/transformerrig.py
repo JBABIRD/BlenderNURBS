@@ -62,8 +62,8 @@ RIGID_MODES = [("RIGID", "Rigid", "Free translation and rotation"),
                ("X", "X", "Translation along world X only"),
                ("Y", "Y", "Translation along world Y only"),
                ("Z", "Z", "Translation along world Z only")]
-CONTINUITY = [("POSITION", "Position", "The constrained parts stay where they are"),
-              ("TANGENT", "Tangent", "The constrained parts stay where they are, with their tangents")]
+CONTINUITY = [("POSITION", "Positional", "The constrained parts stay where they are"),
+              ("TANGENT", "Tangential", "The constrained parts stay where they are, with their tangents")]
 CURVE_SAMPLES = 4             # samples per span of a curve at Sampling Density 1 (Alias' default is not known)
 SURFACE_SAMPLES = 3           # per span and direction of a surface
 MIN_CURVE, MIN_SURFACE = 32, 8   # at least so many intervals along a curve, along each direction of a surface
@@ -626,8 +626,8 @@ _sample_view = {}             # Draw Modifier Sampling: rig name: {"modifier", "
 # for accuracy ... determines the minimum number of spans necessary for an accurate representation of the modified shape";
 # Fitting Effort Low / Medium / High / Custom: "the larger the number, the tighter the gap ... inserts more spans"). Defaults from
 # Alias 2027's DefaultPrefs.json: MinDegreeExplicit 3, MinDegreeAdaptive 5, MinSpans 1, FitBoundary 1, FittingEffort 3.0,
-# FittingEffortCategory 2 (read here as the third entry, High = 3, with Low = 1, Medium = 2: a guess), NurbsWarpMethod 1 (which
-# objective that is, is not known: Hull Shape stays the default so that rigs keep their results). The rule below is plain
+# FittingEffortCategory 2 (read here as the third entry, High = 3, with Low = 1, Medium = 2: a guess), NurbsWarpMethod 1
+# (Hull Shape: Alias 2027.1's window shows it for a new rig). The rule below is plain
 # geometry, NOT compared with Alias: Accurate refits through the warped shape, measures the fit against the warp of the shape before
 # the rig and halves the spans that are farther off than the effort's tolerance (1 mm at effort 1, ten times tighter per step).
 OBJECTIVES = [("EXPLICIT", "Hull Shape (Explicit)", "Optimizes fitting for hull shape: the targets keep the Minimum Degree and "
@@ -938,7 +938,7 @@ class SURFCORE_OT_transformer_rig(_Tool, bpy.types.Operator):
     bl_label = "Transformer Rig"
     min_degree_u: IntProperty(name="Minimum Degree U", default=3, min=1, max=9,
                               description="Alias' NURBS Control: targets of lower degree are raised to it (exact) so they can "
-                                          "follow the rig (Alias' default is not known)")
+                                          "follow the rig")
     min_degree_v: IntProperty(name="Minimum Degree V", default=3, min=1, max=9)
     min_spans_u: IntProperty(name="Minimum Spans U", default=1, min=1, max=64,
                              description="Alias' NURBS Control: every span of the targets is split evenly into the fewest "
@@ -946,7 +946,7 @@ class SURFCORE_OT_transformer_rig(_Tool, bpy.types.Operator):
     min_spans_v: IntProperty(name="Minimum Spans V", default=1, min=1, max=64)
     fitting_objective: EnumProperty(name="Fitting Objective", items=OBJECTIVES, default="EXPLICIT",
                                     description="Alias' NURBS Control: how the changed targets are fitted back to NURBS (Hull Shape "
-                                                "is the default here so that results stay as before; Alias' default is not known)")
+                                                "is the default, as in Alias 2027.1)")
     boundary: BoolProperty(name="Boundary", default=True,
                            description="Hull Shape: the fitting is optimized for patch boundaries (the edges fitted by "
                                        "themselves; Alias' default on); off: one least squares fit of every CV")
@@ -1097,8 +1097,8 @@ class SURFCORE_OT_transformer_rig_constraint(_Tool, bpy.types.Operator):
     """Add Constraints (Alias): curves or surfaces where the targets must not change; they delimit the modification"""
     bl_idname = "surfcore.transformer_rig_constraint"
     bl_label = "Add Constraints"
-    continuity: EnumProperty(name="Continuity", items=CONTINUITY, default="TANGENT",
-                             description="Alias: continuity along a constraint, positional or tangential (the default)")
+    continuity: EnumProperty(name="Continuity", items=CONTINUITY, default="POSITION",
+                             description="Alias: continuity along a constraint, positional (Alias 2027.1's Default Constraint Type) or tangential")
 
     def execute(self, context):
         rig = self._rig(context)
@@ -1127,8 +1127,9 @@ class SURFCORE_OT_transformer_rig_clamper(_Tool, bpy.types.Operator):
             return {'CANCELLED'}
         d = data(rig)
         obs = [o for o in _picked(context) if o.name not in parts(d)]
-        if not (d["constraints"] and (d["flexible"] or d["rigid"])):      # Alias: only with targets and constraints
-            self.report({'INFO'}, "Add Clampers: the rig needs targets and constraints first")
+        # (Alias 2027.1: the button is grey until the rig has targets, constraints and a modifier)
+        if not (d["constraints"] and (d["flexible"] or d["rigid"]) and (d["free"] or d["predefined"])):
+            self.report({'INFO'}, "Add Clampers: the rig needs targets, modifiers and constraints first")
             return {'CANCELLED'}
         if not obs:
             self.report({'INFO'}, "Add Clampers: pick points, curves or surfaces outside the region to change")
@@ -1322,9 +1323,9 @@ class SURFCORE_MT_transformer_constraint(bpy.types.Menu):
     def draw(self, context):
         lay = self.layout
         lay.operator_context = 'EXEC_DEFAULT'
-        for cont, name, _desc in CONTINUITY:
+        lay.operator(SURFCORE_OT_transformer_rig_remove.bl_idname, text="Remove")          # (Alias 2027.1's order)
+        for cont, name, _desc in reversed(CONTINUITY):
             lay.operator(SURFCORE_OT_transformer_rig_constraint.bl_idname, text=name).continuity = cont
-        lay.operator(SURFCORE_OT_transformer_rig_remove.bl_idname)
 
 
 def _context_menu(self, context):
@@ -1432,11 +1433,12 @@ def _mesh_edges(d):
     return np.vstack(out) if out else np.zeros((0, 3))
 
 
-_draw = {"handler": None}
+_draw = {"handler": None, "labels": None}
+LABEL_RGBA = (0.85, 0.05, 0.05, 1.0)       # Alias' red
 
 
-SAMPLE_RGBA = {"modifier": (1.0, 0.85, 0.1, 1.0), "constraint": (0.2, 0.55, 1.0, 1.0), "clamper": (1.0, 0.4, 0.8, 1.0),
-               "box": (0.6, 0.6, 0.6, 1.0)}          # (Surfcore's colours; Alias' clampers are pink markers)
+SAMPLE_RGBA = {"modifier": (0.0, 0.0, 0.0, 1.0), "constraint": (0.0, 0.0, 0.0, 1.0), "clamper": (1.0, 0.4, 0.8, 1.0),
+               "box": (0.6, 0.6, 0.6, 1.0)}          # (black as Alias 2027.1, whose clampers are pink markers; the box is Surfcore's)
 CLAMP_RGBA = ((0.3, 0.9, 0.3, 1.0), (0.95, 0.15, 0.15, 1.0))   # Alias' help: green free, red clamped
 
 
@@ -1462,6 +1464,38 @@ def _draw_points(scene, obs):
                         sh.uniform_float("color", CLAMP_RGBA[flag])
                         batch_for_shader(sh, 'POINTS', {"pos": [tuple(map(float, p)) for p in P[keep == flag]]}).draw(sh)
     gpu.state.point_size_set(1.0)
+
+
+def constraint_labels(rig):
+    """Alias' labels on a rig's constraints: [("Pos" or "Tan", the middle of the constraint)]."""
+    out = []
+    for name, (kind, T, cont) in ((n, c[:3]) for n, c in data(rig)["constraints"].items()):
+        ob = bpy.data.objects.get(name)
+        if ob is not None and ob.visible_get():
+            out.append(("Tan" if cont == "TANGENT" else "Pos", samples(kind, T, [0.5] if kind == "C" else [(0.5, 0.5)])[0][0]))
+    return out
+
+
+def _draw_labels():
+    try:
+        context = bpy.context
+        rig = current(context)
+        if rig is None or not data(rig)["constraints"]:
+            return
+        labels = constraint_labels(rig)
+        region, rv3d = context.region, context.region_data
+    except (AttributeError, ReferenceError, KeyError):
+        return
+    import blf
+    from mathutils import Vector
+    from .viewmath import location_3d_to_region_2d
+    blf.size(0, 14 * context.preferences.system.ui_scale)
+    blf.color(0, *LABEL_RGBA)
+    for text, p in labels:
+        q = location_3d_to_region_2d(region, rv3d, Vector(tuple(map(float, p))))
+        if q is not None:
+            blf.position(0, q[0], q[1], 0)
+            blf.draw(0, text)
 
 
 def _draw_view():
@@ -1621,7 +1655,7 @@ def _scene_props():
     S.surfcore_transformer_sampling_density = FloatProperty(
         name="Sampling Density", default=1.0, min=0.1, max=10.0, update=_sampling_changed,
         description="The number of samples on the modifier and constraint geometry: 1 = 4 per span of a curve (at least 32), "
-                    "3 per span each way of a surface (at least 8); Alias' scale is not known")
+                    "3 per span each way of a surface (at least 8). Alias' 0.5 spaces them evenly by the size of the whole rig")
     S.surfcore_transformer_max_samples = IntProperty(
         name="Maximum Number of Samples", min=4, max=5000, get=_max_samples_get, set=lambda _s, v: _rig_put("max_samples", int(v)),
         description="The current rig's most samples used on one modifier or constraint, the rest dropped evenly (1000 for new rigs, "
@@ -1642,12 +1676,12 @@ def _scene_props():
                     "Here: what is reached from the modifiers without crossing a constraint; off: the whole target follows")
     S.surfcore_transformer_draw_sampling = BoolProperty(
         name="Draw Modifier Sampling", default=False, update=lambda _s, c: _redraw(c),
-        description="Visualize the sampling of the modifiers and constraints (dots: modifiers yellow, constraints blue, clampers "
-                    "pink, the box corners grey; Alias' default is not known)")
+        description="Visualize the sampling of the modifiers and constraints (dots: modifiers and constraints black, clampers "
+                    "pink, the box corners grey; off, as Alias 2027.1)")
     S.surfcore_transformer_draw_clamp = BoolProperty(
-        name="Draw Clamp Visualization", default=False, update=lambda _s, c: _redraw(c),
+        name="Draw Clamp Visualization", default=True, update=lambda _s, c: _redraw(c),
         description="Draws the clamp regions: the targets' CVs red where clamped (outside the region of interest), green where "
-                    "free (Alias' default is not known)")
+                    "free (on, as Alias 2027.1)")
     _nurbs_props(S)
 
 
@@ -1666,15 +1700,17 @@ def register():
     bpy.types.VIEW3D_MT_object_context_menu.append(_context_menu)
     if _draw["handler"] is None:
         _draw["handler"] = bpy.types.SpaceView3D.draw_handler_add(_draw_view, (), 'WINDOW', 'POST_VIEW')
+        _draw["labels"] = bpy.types.SpaceView3D.draw_handler_add(_draw_labels, (), 'WINDOW', 'POST_PIXEL')
 
 
 def unregister():
-    if _draw["handler"] is not None:
-        try:
-            bpy.types.SpaceView3D.draw_handler_remove(_draw["handler"], 'WINDOW')
-        except ValueError:
-            pass
-        _draw["handler"] = None
+    for key, h in list(_draw.items()):
+        if h is not None:
+            try:
+                bpy.types.SpaceView3D.draw_handler_remove(h, 'WINDOW')
+            except ValueError:
+                pass
+            _draw[key] = None
     bpy.types.VIEW3D_MT_object_context_menu.remove(_context_menu)
     for c in reversed(CLASSES):
         bpy.utils.unregister_class(c)

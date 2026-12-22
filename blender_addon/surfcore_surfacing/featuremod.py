@@ -2,15 +2,16 @@
 """Object Edit > Feature Modifier (Alias 2024 and later): deformed copies of source objects (curves and surfaces), placed
 from a source reference surface onto target reference surfaces.
 
-From Alias 2027's help page (Tool Palette Reference > Object Edit > Feature Modifier) and its pictures; NOT compared with
-Alias (no recording of its results). The plain geometric meaning used here:
+From Alias 2027's help page (Tool Palette Reference > Object Edit > Feature Modifier) and its pictures. Compared with
+Alias 2027.1 on 24 recordings (alias_check/FEATURE_MODIFIER_2027.md; not matched: Keep Ratio). The meaning used here (older
+histories, without the spec key "placing", have Mirror first and Flip Side only on the distance):
   * every point of the feature is written as (u, v) on the source reference, normalized to 0..1, plus its distance from it
     along the Vector Options direction (Normal: the surface normal; X / Y / Z: that axis); points beyond the reference's
     edge carry on along its tangents;
-  * Mirror (s -> 1 - s), Rotation (quarter turns about the middle of the range), then the feature's box in (s, t) is scaled
+  * Rotation (quarter turns about the middle of the range), then the feature's box in (s, t) is scaled
     by Keep Ratio and Scale in U / V about its middle (at most the whole range; past an edge it slides back in, as the
-    help's pictures show), then Slide in U / V moves it: -1 to the low edge, +1 to the high edge;
-  * the point is put at (s, t) on the target with the same distance along the target's normal (Flip Side: the other side).
+    help's pictures show), then Slide in U / V moves it: -1 to the low edge, +1 to the high edge; Mirror (s -> 1 - s) last;
+  * the point is put at (s, t) on the target with the same distance along the target's normal (Flip Side: the target's U turned round, so its normal too).
   * CV Mode moves the CVs themselves; otherwise the source is sampled, the samples placed and the original structure
     (its degree, knots and spans) fitted to them by least squares, the edges fitted first so that surfaces sharing an edge
     keep sharing it. Min. Degree raises lower degrees first (exact).
@@ -829,14 +830,16 @@ def placement(boxes, src, tgt, opts):
     nlo = nlo + np.where(slide < 0, slide * nlo, slide * (1.0 - nhi))
     ratio = np.where(size > 1e-12, new / np.maximum(size, 1e-12), scale)
 
+    last = opts.get("placing") == "ALIAS" and opts.get("mirror")    # Alias mirrors last: the turned, scaled, slid feature
+
     def go(s, t):
         p = (np.array([s, t]) - lo) * ratio + nlo
-        return float(p[0]), float(p[1])
+        return float(1.0 - p[0] if last else p[0]), float(p[1])
     return go
 
 
 def _pre(s, t, opts):
-    if opts.get("mirror"):
+    if opts.get("mirror") and opts.get("placing") != "ALIAS":
         s = 1.0 - s
     return _turn(s, t, int(opts.get("rotation", 0)) // 90)
 
@@ -911,6 +914,11 @@ def _samples(kind, g):
 def feature_modify(src_S, tgt_S, sources, opts):
     """The placed copies of sources [(kind "C" / "S", world tuple[, trim loops])] from the source reference onto the
     target (surfaces, or curves for curve references): a list of (kind, tuple, note, trim loops or None)."""
+    side = bool(opts.get("flip_side", False))
+    if side and opts.get("placing") == "ALIAS" and len(tgt_S) == 8:
+        # Flip Side as Alias 2027.1 (alias_check/FEATURE_MODIFIER_2027.md): the target with its U reversed, so its normal too
+        tgt_S = _flip(tgt_S, 0)
+        side = opts.get("vector", "NORMAL") != "NORMAL"
     src, tgt = reference(src_S), reference(tgt_S)
     if getattr(src, "is_curve", False) != getattr(tgt, "is_curve", False):
         raise ValueError("the source reference and the targets must both be surfaces or both be curves")
@@ -953,7 +961,7 @@ def feature_modify(src_S, tgt_S, sources, opts):
     go = placement([x[:2] for w in work for x in w[3]], src, tgt, opts)
     out = []
     for kind, g, fit, stc, notes, loops, keep in work:
-        placed = np.array(tgt.place([(*go(s, t), c) for s, t, c in stc], vec, opts.get("flip_side", False)))
+        placed = np.array(tgt.place([(*go(s, t), c) for s, t, c in stc], vec, side and not getattr(tgt, "is_curve", False)))
         if fit is not None:
             r = fit(placed)
         elif kind == "C":
@@ -1220,6 +1228,7 @@ class SURFCORE_OT_feature_modifier(bpy.types.Operator):
 
     def opts(self):
         o = {k: getattr(self, k) for k in OPT_KEYS}
+        o["placing"] = "ALIAS"                      # Mirror and Flip Side as Alias 2027.1; older histories keep their own
         o["rotation"] = int(self.rotation)
         if self.lock_scale:
             o["scale_v"] = self.scale_u
