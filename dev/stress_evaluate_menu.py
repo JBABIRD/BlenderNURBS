@@ -428,6 +428,9 @@ class Lay:
     def __getattr__(self, n):
         return lambda *a, **kw: self
 
+    def panel(self, *a, **kw):
+        return self, self
+
 
 def menu_cases():
     imp = sys.modules[M + ".importing"]

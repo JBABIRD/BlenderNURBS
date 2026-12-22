@@ -369,6 +369,19 @@ def _seg_dist(p, a, b):
     return (a + ab * t - p).length
 
 
+def construction_lines(ob):
+    """The world segments a construction object is drawn with: a point its cross, a vector its arrow (origin to end), a
+    plane its square."""
+    M, s = ob.matrix_world, ob.empty_display_size
+    kind = ob.get("sc_construction")
+    if kind == "VECTOR":
+        return [(M.translation.copy(), M @ Vector((0.0, 0.0, s)))]
+    if kind == "PLANE":
+        c = [M @ Vector((x * s / 2, y * s / 2, 0.0)) for x, y in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
+        return [(c[i - 1], c[i]) for i in range(4)]
+    return [(M @ Vector(a), M @ Vector(b)) for a, b in (((-s, 0, 0), (s, 0, 0)), ((0, -s, 0), (0, s, 0)), ((0, 0, -s), (0, 0, s)))]
+
+
 @objects_by_name()
 def pick_object_at(context, mouse, mode):
     """Closest pickable object under the mouse, or None."""
@@ -452,6 +465,18 @@ def pick_object_at(context, mouse, mode):
                         best, best_d, best_at = target, (p - mpos).length, mw @ me.vertices[i].co
         finally:
             ev.to_mesh_clear()
+    # 2a. construction points, vectors and planes by their drawn lines (empties: no mesh, a box of one point; as curves, they win
+    #     over the surface under them, e.g. a point on a surface)
+    for ob in visible:
+        if ob.type != 'EMPTY' or not ob.get("sc_construction") or not matches(ob, mode):
+            continue
+        for a, b in construction_lines(ob):
+            sa, sb = _screen(region, rv3d, a), _screen(region, rv3d, b)
+            if sa is None or sb is None:
+                continue
+            d = _seg_dist(mpos, sa, sb)
+            if d < best_d:
+                best, best_d, best_at = ob, d, a if (sa - mpos).length <= (sb - mpos).length else b
     for e in _linked_instances(context, mode) if mode == "REFERENCE" else ():       # (an instance's curves: no faces to hit)
         for x, M in instance_parts(e):
             if x.type == 'MESH' and x.data.polygons or x.type not in {'MESH', 'CURVE'}:
@@ -1778,6 +1803,8 @@ def parse_typed(kind, text):
         vals.append(0.0 if kind in ("MOVE", "ROTATE") else 1.0)
     if len(vals) != 3:
         raise ValueError("type three numbers: x y z (r x y z for relative)")
+    if not np.isfinite(vals).all():                 # (float() takes "nan" and "inf": they would wreck the object)
+        raise ValueError("type numbers, not nan or inf")
     if kind in ("SCALE", "SCALE_NP") and any(abs(v) < 1e-12 for v in vals):
         raise ValueError("a scale of 0 is not allowed")
     return rel, tuple(vals)

@@ -36,8 +36,9 @@ Settings menu, Suspend / Resume Global and the presets are in histviz.py. Built 
 Alias.
 
 Not compared with Alias: which keys count as history here (every link that makes an object follow others: tool history,
-Align, live blends and corner fills, trim history, Symmetric Modeling, Soft Proportional Modification), the layout of the
-two windows (popups listing what Surfcore keeps), and the comment's display (Alias opens a text editor; here a field).
+Align, live blends and corner fills, trim history, Symmetric Modeling, Soft Proportional Modification), the History
+Visualizer's window, and the comment's display (Alias opens a text editor; here a field). The Information Window follows
+Alias 2027.1's sections as recorded (alias_check/DELETE_HISTORY_2027.md), seen there only for a surface; not compared in a window.
 """
 import json
 
@@ -623,60 +624,370 @@ def geometry_info(ob):
     return out
 
 
-def _history_line(ob):
-    from .history import history_kind
-    from .metadata import META_KEY
-    k = history_kind(ob)
-    return [("Construction history", str(k) if k else "none"), ("Metadata", "yes" if META_KEY in ob else "no")]
-
-
 def _layer(ob):
     cs = [c.name for c in ob.users_collection]
     return ", ".join(cs) if cs else "-"
 
 
+# --------------------------------------------------------------------------- Information Window as Alias 2027.1
+# Laid out as Alias 2027.1's (alias_check/DELETE_HISTORY_2027.md, "Information Window"): a header per object (name, pin;
+# Name, Bounding Box, Invisible, Layer, Layer Name), then the foldable sections Transform Info, Pivot Info, Bounding Box Info,
+# Surf Geometry Info, Metadata. Curve Geometry Info (Form, Degree, Spans, Param. Min / Max) was not recorded: built like the
+# surface's. Surfcore's own rows (type, group, CVs, rational, trimmed, curve on surface, history, comment) come last.
+
+BBOX_KEY = "sc_info_bbox"       # Bounding Box on: the display's draw type before (restored when off)
+_PINNED = []                    # objects whose information stays shown when the pick changes (this session)
+
+
+def _num(x):
+    s = f"{x:.4f}"
+    return "0.0000" if s == "-0.0000" else s           # no negative zero for rounding noise
+
+
+def _xyz(v):
+    return tuple(_num(float(a)) for a in v)
+
+
+def _form(closed, periodic):
+    return "PERIODIC" if periodic else "CLOSED" if closed else "OPEN"
+
+
+def _knot_range(knots, deg, n):
+    """First and last parameter of the range (knots[deg], knots[n]); None without knots."""
+    if not knots or len(knots) != n + deg + 1:
+        return None
+    return float(knots[deg]), float(knots[n])
+
+
+def header_info(ob):
+    """The header's rows: Bounding Box and Invisible (on / off), Layer (Alias' number; the DefaultLayer 0) and Layer Name."""
+    from .layers import layer_number
+    from .picking import layer_of
+    lay = layer_of(ob)
+    deflt = lay is None or lay == bpy.context.scene.collection
+    num = 0 if deflt else layer_number(lay)
+    return {"Bounding Box": BBOX_KEY in ob,
+            "Invisible": ob.hide_get(), "Layer": "" if num is None else str(num),
+            "Layer Name": "DefaultLayer" if deflt else lay.name}
+
+
+def _rotation(scene, angles):
+    if scene.unit_settings.system_rotation == 'RADIANS':
+        return tuple(_num(a) for a in angles)
+    return tuple(_num(math.degrees(a)) for a in angles)
+
+
+def pivot_info(ob, scene=None):
+    """Pivot Info: Rotate Pivot, Local Axes, Scale Pivot. Surfcore has one pivot, the object's origin (both pivots), in world mm;
+    Local Axes are the world rotation of the object's axes, in the scene's rotation unit."""
+    from .units import mm_per_unit
+    scene = scene or bpy.context.scene
+    k = mm_per_unit(scene)
+    mw = ob.matrix_world
+    p = _xyz(Vector(mw.translation) * k)
+    return [("Rotate Pivot", p), ("Local Axes", _rotation(scene, mw.to_3x3().normalized().to_euler())), ("Scale Pivot", p)]
+
+
+def world_points(ob):
+    """The points the bounding box is taken from, in world space: the display mesh (the trimmed surface, the curve's polyline),
+    else the CVs, else an object's own mesh; None for objects without geometry."""
+    import numpy as np
+    from . import display_child, cage_array, to_world
+    from .curves import is_sc_curve
+    from . import is_surface
+    d = display_child(ob)
+    src = d if d is not None and d.type == 'MESH' and len(d.data.vertices) else None
+    if src is None and (is_surface(ob) or is_sc_curve(ob)):
+        P = np.array(to_world(ob, cage_array(ob)), dtype=np.float64).reshape(-1, 3)
+        return P if len(P) else None
+    src = src or (ob if ob.type == 'MESH' and len(ob.data.vertices) else None)
+    if src is None:
+        return None
+    co = np.zeros(len(src.data.vertices) * 3, dtype=np.float64)
+    src.data.vertices.foreach_get("co", co)
+    return np.array(to_world(src, co.reshape(-1, 3)), dtype=np.float64)
+
+
+def bbox_info(ob, scene=None):
+    """Bounding Box Info: Min, Max, Size in world mm ([] without geometry)."""
+    from .units import mm_per_unit
+    P = world_points(ob)
+    if P is None:
+        return []
+    k = mm_per_unit(scene or bpy.context.scene)
+    lo, hi = P.min(axis=0) * k, P.max(axis=0) * k
+    return [("Min", _xyz(lo)), ("Max", _xyz(hi)), ("Size", _xyz(hi - lo))]
+
+
+def alias_geometry(ob):
+    """(title, rows) of Surf Geometry Info / Curve Geometry Info with Alias' labels; rows (label, values), a value per direction.
+    Form: PERIODIC (a periodic knot vector, the first CVs repeated), CLOSED (the ends meet), OPEN. Curves(U,V): the surface's
+    patch precision (Surfcore keeps one for both directions). Param. Min / Max: the first and last knot of the range, as stored
+    (Surfcore's knots, not Alias' parametrisation: Alias' fillet had 0 to 30 along)."""
+    from . import cage_points, is_surface, surf_def
+    from .curves import curve_def, is_sc_curve
+    from .wrapcv import _wraps
+    if is_surface(ob):
+        from .isoparms import precision_of
+        d = surf_def(ob)
+        nu, nv, du, dv = d["nu"], d["nv"], d["du"], d["dv"]
+        ku, kv = d.get("ku"), d.get("kv")
+        pts = [tuple(p) for p in cage_points(ob)]
+        cu = cv = False
+        if len(pts) == nu * nv:
+            cu = all(_closed([pts[i * nv + j] for i in range(nu)], 1e-7) for j in range(nv))
+            cv = all(_closed(pts[i * nv:(i + 1) * nv], 1e-7) for i in range(nu))
+        pu, pv = bool(ku) and _wraps(du, ku, nu), bool(kv) and _wraps(dv, kv, nv)
+        ru, rv = _knot_range(ku, du, nu), _knot_range(kv, dv, nv)
+        pp = str(precision_of(ob))
+        rows = [("Form(U,V)", (_form(cu, pu), _form(cv, pv))), ("Degree(U,V)", (str(du), str(dv))),
+                ("Spans(U,V)", (str(_spans(ku, du, nu)), str(_spans(kv, dv, nv)))), ("Curves(U,V)", (pp, pp))]
+        if ru and rv:
+            rows += [("Param. Min(U,V)", (_num(ru[0]), _num(rv[0]))), ("Param. Max(U,V)", (_num(ru[1]), _num(rv[1])))]
+        return "Surf Geometry Info", rows
+    if is_sc_curve(ob):
+        d = curve_def(ob)
+        pts = [tuple(p) for p in cage_points(ob)]
+        deg, kn, n = d["degree"], d.get("knots"), len(pts)
+        r = _knot_range(kn, deg, n)
+        rows = [("Form", (_form(_closed(pts, 1e-7), bool(kn) and _wraps(deg, kn, n)),)), ("Degree", (str(deg),)),
+                ("Spans", (str(_spans(kn, deg, n)),))]
+        if r:
+            rows += [("Param. Min", (_num(r[0]),)), ("Param. Max", (_num(r[1]),))]
+        return "Curve Geometry Info", rows
+    return None, []
+
+
+def _op_rna(idname):
+    """The operator's RNA (its option names), None when it is not there."""
+    try:
+        mod, fn = idname.split(".", 1)
+        return getattr(getattr(bpy.ops, mod), fn).get_rna_type()
+    except (AttributeError, ValueError, KeyError, RuntimeError):
+        return None
+
+
+def _option_value(p, v, length_m, scene):
+    """A stored option as Alias' options window shows it: On / Off, the choice's name, numbers with 4 decimals, lengths in mm,
+    angles in degrees."""
+    from .units import mm_per_unit
+    if p is None:
+        return str(v)
+    if p.type == 'BOOLEAN' and not isinstance(v, list):
+        return "On" if v else "Off"
+    if p.type == 'ENUM':
+        names = {e.identifier: e.name for e in p.enum_items}
+        vs = v if isinstance(v, list) else [v]
+        return ", ".join(names.get(x, str(x)) for x in vs)
+    vs = v if isinstance(v, list) else [v]
+    if p.type == 'FLOAT':
+        if length_m:
+            vs = [x * 1000.0 for x in vs]
+        elif p.unit == 'LENGTH':
+            vs = [x * mm_per_unit(scene) for x in vs]
+        elif p.unit == 'ROTATION':
+            vs = [math.degrees(x) for x in vs]
+        return "  ".join(_num(float(x)) for x in vs)
+    return "  ".join(str(x) for x in vs)
+
+
+def metadata_info(ob, scene=None):
+    """Metadata: Command (the tool's palette name), then each stored option by its options-window name and value; [] without
+    metadata."""
+    from types import SimpleNamespace
+    from .metadata import read
+    from .tips import entry
+    m = read(ob)
+    if m is None:
+        return []
+    scene = scene or bpy.context.scene
+    idn, opts = m.get("tool", ""), m.get("options", {})
+    cmd = entry(idn, SimpleNamespace(**opts)) if idn else None
+    rows = [("Command", (cmd or m.get("label") or idn,))]
+    rna = _op_rna(idn)
+    props = rna.properties if rna is not None else {}
+    cls = getattr(bpy.types, "%s_OT_%s" % (idn.split(".", 1)[0].upper(), idn.split(".", 1)[-1]), None) if "." in idn else None
+    lengths = getattr(cls, "_sc_length_defaults", {}) if cls is not None else {}
+    for key, v in opts.items():
+        p = props.get(key) if rna is not None else None
+        rows.append((p.name if p is not None and p.name else key, (_option_value(p, v, key in lengths, scene),)))
+    return rows
+
+
+def surfcore_info(ob):
+    """Surfcore's own rows, which Alias' window does not have: type, group, CVs, rational, trimmed, curve on surface, construction
+    history, comment."""
+    from .picking import kind_of
+    from .history import history_kind
+    rows = [("Type", ((kind_of(ob) or ob.type).title(),))]
+    if ob.parent is not None:
+        rows.append(("Group", (ob.parent.name,)))
+    geo = dict(geometry_info(ob))
+    for key in ("CVs", "Rational", "Trimmed", "Curve on surface"):
+        if key in geo:
+            rows.append((key, (geo[key],)))
+    k = history_kind(ob)
+    rows.append(("Construction history", (str(k) if k else "none",)))
+    c = ob.get(COMMENT_KEY)
+    if c:
+        rows.append(("Comment", (str(c),)))
+    return rows
+
+
+def info_sections(ob, scene=None):
+    """The read-only sections in Alias' order: [(title, rows)] (Transform Info is drawn from the object's own values); sections
+    with nothing to show are left out."""
+    scene = scene or bpy.context.scene
+    gt, gr = alias_geometry(ob)
+    out = [("Pivot Info", pivot_info(ob, scene)), ("Bounding Box Info", bbox_info(ob, scene))]
+    if gt:
+        out.append((gt, gr))
+    out += [("Metadata", metadata_info(ob, scene)), ("Surfcore Info", surfcore_info(ob))]
+    return [(t, r) for t, r in out if r]
+
+
+def shown_objects(context):
+    """The pinned objects that still exist, then the picked ones."""
+    _PINNED[:] = [n for n in _PINNED if n in bpy.data.objects]
+    obs = [bpy.data.objects[n] for n in _PINNED]
+    return obs + [o for o in _picked(context) if o not in obs]
+
+
+def _draw_rows(lay, rows):
+    col = lay.column(align=True)
+    for a, vals in rows:
+        r = col.split(factor=0.36)
+        r.label(text=a)
+        rr = r.row(align=True)
+        for v in vals:
+            rr.label(text=v)
+
+
+def _section(lay, ident, title, closed=False):
+    """A foldable section (a layout panel; always open where the layout has none)."""
+    if hasattr(lay, "panel"):
+        head, body = lay.panel(ident, default_closed=closed)
+        head.label(text=title)
+        return body
+    lay.label(text=title)
+    return lay
+
+
+def draw_object(lay, context, ob):
+    """One object's part of the Information Window, as Alias 2027.1's."""
+    box = lay.box()
+    hd = box.row(align=True)
+    hd.label(text=ob.name, icon='OBJECT_DATA')
+    pin = hd.operator("surfcore.info_pin", text="", icon='PINNED' if ob.name in _PINNED else 'UNPINNED', emboss=False)
+    pin.name = ob.name
+    h = header_info(ob)
+    col = box.column(align=True)
+    col.prop(ob, "name", text="Name")
+    r = col.row(align=True)
+    for what, label in (("BOX", "Bounding Box"), ("INVISIBLE", "Invisible")):
+        t = r.operator("surfcore.info_toggle", text=label, icon='CHECKBOX_HLT' if h[label] else 'CHECKBOX_DEHLT', emboss=False)
+        t.name, t.what = ob.name, what
+    _draw_rows(col, [("Layer", (h["Layer"],)), ("Layer Name", (h["Layer Name"],))])
+    key = f"sc_info_{ob.name}"
+    body = _section(box, key + "_transform", "Transform Info")
+    if body is not None:
+        c = body.column(align=True)
+        for prop, label in (("location", "Translate"), ("rotation_euler", "Rotate"), ("scale", "Scale")):
+            r = c.row(align=True)                       # X / Y / Z in one row, as Alias
+            r.label(text=label)
+            for i in range(3):
+                r.prop(ob, prop, index=i, text="")
+        c.operator("wm.tool_set_by_id", text="Manipulate").name = "builtin.transform"
+    for title, rows in info_sections(ob, context.scene):
+        body = _section(box, key + "_" + title.split()[0].lower(), title)
+        if body is not None:
+            _draw_rows(body, rows)
+
+
 class SURFCORE_OT_information_window(bpy.types.Operator):
-    """Information Window (Alias: Windows): information about the picked objects (type, layer, transformation,
-    degree, spans, CVs, construction history, comment); name and transformation can be edited"""
+    """Information Window (Alias: Windows): information about the picked objects, laid out as Alias' (name, layer, Transform
+    Info, Pivot Info, Bounding Box Info, Surf / Curve Geometry Info, Metadata); name and transformation can be edited"""
     bl_idname = "surfcore.information_window"
     bl_label = "Information Window"
     bl_options = {'REGISTER'}
 
     def invoke(self, context, event):
-        return context.window_manager.invoke_popup(self, width=440)
+        return context.window_manager.invoke_popup(self, width=460)
 
     def execute(self, context):
         return {'FINISHED'}
 
     def draw(self, context):
-        from .picking import kind_of
         lay = self.layout
         lay.label(text="Information Window", icon='INFO')
-        obs = _picked(context)
+        obs = shown_objects(context)
         if not obs:
             lay.label(text="Nothing picked")
             return
         for ob in obs[:12]:
-            box = lay.box()
-            box.prop(ob, "name", text="", icon='OBJECT_DATA')
-            col = box.column(align=True)
-            rows = [("Type", (kind_of(ob) or ob.type).title()), ("Layer", _layer(ob))]
-            if ob.parent is not None:
-                rows.append(("Group", ob.parent.name))
-            rows += geometry_info(ob) + _history_line(ob)
-            for a, b in rows:
-                r = col.split(factor=0.38)
-                r.label(text=a)
-                r.label(text=b)
-            col = box.column(align=True)
-            col.prop(ob, "location", text="Translate")
-            col.prop(ob, "rotation_euler", text="Rotate")
-            col.prop(ob, "scale", text="Scale")
-            c = ob.get(COMMENT_KEY)
-            if c:
-                box.label(text="Comment: " + c, icon='TEXT')
+            draw_object(lay, context, ob)
         if len(obs) > 12:
             lay.label(text=f"... and {len(obs) - 12} more")
+
+
+class SURFCORE_OT_info_pin(bpy.types.Operator):
+    """Pin: the object stays in the Information Window when the pick changes"""
+    bl_idname = "surfcore.info_pin"
+    bl_label = "Pin"
+    bl_options = {'INTERNAL'}
+
+    name: StringProperty(options={'SKIP_SAVE'})
+
+    def execute(self, context):
+        if self.name in _PINNED:
+            _PINNED.remove(self.name)
+        elif self.name in bpy.data.objects:
+            _PINNED.append(self.name)
+        return {'FINISHED'}
+
+
+def set_bounding_box(ob, on):
+    """Bounding Box (the Information Window's check box): the object drawn as its bounding box; off gives the draw type back
+    (a border-drawn surface its border again). Not compared with Alias."""
+    from . import display_child
+    from .borders import set_wire
+    d = display_child(ob)
+    tgt = d if d is not None else ob
+    if on and BBOX_KEY not in ob:
+        ob[BBOX_KEY] = tgt.display_type
+        tgt.display_type = 'BOUNDS'
+    elif not on and BBOX_KEY in ob:
+        was = str(ob[BBOX_KEY])
+        del ob[BBOX_KEY]
+        if was == 'WIRE' and d is not None:
+            set_wire(d, True)
+        else:
+            tgt.display_type = was if was in {'BOUNDS', 'WIRE', 'SOLID', 'TEXTURED'} else 'TEXTURED'
+
+
+class SURFCORE_OT_info_toggle(bpy.types.Operator):
+    """The Information Window's check boxes: Bounding Box (drawn as its bounding box), Invisible (hidden)"""
+    bl_idname = "surfcore.info_toggle"
+    bl_label = "Information Window"
+    bl_options = {'INTERNAL', 'UNDO'}
+
+    name: StringProperty(options={'SKIP_SAVE'})
+    what: EnumProperty(items=[("BOX", "Bounding Box", ""), ("INVISIBLE", "Invisible", "")], default="BOX", options={'SKIP_SAVE'})
+
+    def execute(self, context):
+        from . import with_display
+        ob = bpy.data.objects.get(self.name)
+        if ob is None:
+            return {'CANCELLED'}
+        if self.what == "BOX":
+            set_bounding_box(ob, BBOX_KEY not in ob)
+        else:
+            hide = not ob.hide_get()
+            if hide and ob.name not in _PINNED:        # a hidden object is no longer picked: it stays shown pinned
+                _PINNED.append(ob.name)
+            for x in with_display(ob):
+                x.hide_set(hide)
+        return {'FINISHED'}
 
 
 class SURFCORE_OT_history_viz_pick(bpy.types.Operator):
@@ -1192,7 +1503,8 @@ def draw_box(layout, context):
 
 
 CLASSES = (SURFCORE_OT_duplicate_object, SURFCORE_OT_delete_construction_history, SURFCORE_OT_delete_construction_metadata, SURFCORE_OT_edit_comment,
-           SURFCORE_OT_clean_up, SURFCORE_OT_information_window, SURFCORE_OT_history_viz_pick, SURFCORE_OT_history_visualizer,
+           SURFCORE_OT_clean_up, SURFCORE_OT_information_window, SURFCORE_OT_info_pin, SURFCORE_OT_info_toggle,
+           SURFCORE_OT_history_viz_pick, SURFCORE_OT_history_visualizer,
            SURFCORE_OT_history_suspend, SURFCORE_OT_history_replace, SURFCORE_OT_history_revert,
            SURFCORE_MT_edit, SURFCORE_MT_delete, SURFCORE_MT_windows)
 

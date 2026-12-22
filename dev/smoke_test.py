@@ -12021,13 +12021,114 @@ def t_information_spans():
                                                                         for x, y in rnd for a, b in rnd], [p * q for p in rw for q in rw]), [ctx.collection])
     try:
         ic, it = dict(mt.geometry_info(c)), dict(mt.geometry_info(to))
+        at = dict(mt.alias_geometry(to)[1])
     finally:
         for o in (c, to):
             for ch in list(o.children):
                 bpy.data.objects.remove(ch)
             bpy.data.objects.remove(o)
     check("Information Window: spans between distinct knots (a double knot: 2 spans; the torus 4 x 4, closed both ways)", ic.get("Spans") == "2"
-          and ic.get("CVs") == "5" and it.get("Spans") == "4 x 4" and it.get("CVs") == "9 x 9  (81)" and it.get("Form") == "U closed, V closed", (ic, it))
+          and ic.get("CVs") == "5" and it.get("Spans") == "4 x 4" and it.get("CVs") == "9 x 9  (81)" and it.get("Form") == "U closed, V closed"
+          and at.get("Form(U,V)") == ("CLOSED", "CLOSED") and at.get("Spans(U,V)") == ("4", "4"), (ic, it, at))
+
+
+def t_information_window():
+    """Information Window laid out as Alias 2027.1's (alias_check/DELETE_HISTORY_2027.md): the sections in Alias' order with Alias'
+    labels and values measured on known geometry: a flat 3 x 2-degree plate (2 x 2 spans, knots to 2 and 1) moved by (20, 30, 40) mm,
+    its Surface Offset at 7 mm (metadata: Command Surface Offset, Offset Distance 7.0000, Flip Offset Off), a periodic cubic
+    (PERIODIC, 4 spans, range 3 to 7); the check boxes Bounding Box and Invisible switch and come back."""
+    from types import SimpleNamespace
+    mt = sys.modules[M + ".menutools"]
+    there = set(bpy.data.objects.keys())
+    ku, kv = [0.0] * 4 + [1.0] + [2.0] * 4, [0.0] * 3 + [0.5] + [1.0] * 3
+    xs, ys = [0, 50 / 3, 50, 250 / 3, 100], [0, 20, 60, 80]
+    res = {}
+    try:
+        S = root.create_cage("SMOKE_infowin_plate", (3, 2, ku, kv, 5, 4, [(x * k, y * k, 12 * k) for x in xs for y in ys], None),
+                             [ctx.collection])
+        S.location = (20 * k, 30 * k, 40 * k)
+        ctx.view_layer.update()
+        root.rebuild_display(S)
+        sq = [(0, 0), (40, 0), (40, 40), (0, 40)]
+        C = ce.new_curve(ctx, "SMOKE_infowin_periodic", (3, [float(i) for i in range(11)],
+                                                          [(x * k, y * k, 0.0) for x, y in sq + sq[:3]], None))
+        pick([S])
+        r = bpy.ops.surfcore.surface_offset('EXEC_DEFAULT', distance=7 * k)
+        O = next((o for o in bpy.data.objects if o.name not in there and root.is_surface(o) and o not in (S, C)), None)
+        ctx.view_layer.update()
+        gt, g = mt.alias_geometry(S)
+        g = dict(g)
+        res["plate geometry"] = (gt == "Surf Geometry Info" and g.get("Form(U,V)") == ("OPEN", "OPEN") and g.get("Degree(U,V)") == ("3", "2")
+                                 and g.get("Spans(U,V)") == ("2", "2") and g.get("Curves(U,V)") == ("2", "2")
+                                 and g.get("Param. Min(U,V)") == ("0.0000", "0.0000") and g.get("Param. Max(U,V)") == ("2.0000", "1.0000"))
+        b = dict(mt.bbox_info(S))
+        res["plate bounding box (world, mm)"] = (b.get("Min") == ("20.0000", "30.0000", "52.0000") and b.get("Max") == ("120.0000", "110.0000", "52.0000")
+                                                 and b.get("Size") == ("100.0000", "80.0000", "0.0000"))
+        p = dict(mt.pivot_info(S))
+        res["pivot at the origin (mm)"] = p.get("Rotate Pivot") == ("20.0000", "30.0000", "40.0000") == p.get("Scale Pivot")
+        ct, c = mt.alias_geometry(C)
+        c = dict(c)
+        res["periodic curve"] = (ct == "Curve Geometry Info" and c.get("Form") == ("PERIODIC",) and c.get("Degree") == ("3",)
+                                 and c.get("Spans") == ("4",) and c.get("Param. Min") == ("3.0000",) and c.get("Param. Max") == ("7.0000",))
+        res["offset made"] = r == {'FINISHED'} and O is not None
+        if O is not None:
+            ob_ = dict(mt.bbox_info(O))
+            zs = [float(v) for v in (ob_["Min"][2], ob_["Max"][2])] if ob_ else [0, 1]
+            res["offset 7 mm off the plate, flat"] = (abs(abs(zs[0] - 52) - 7) < 1e-3 and abs(zs[1] - zs[0]) < 1e-3
+                                                     and ob_["Size"][:2] == ("100.0000", "80.0000"))
+            md = dict(mt.metadata_info(O))
+            res["metadata rows"] = (md.get("Command") == ("Surface Offset",) and md.get("Offset Distance") == ("7.0000",)
+                                    and md.get("Flip Offset") == ("Off",))
+            # the drawing: every section in Alias' order, Name, Manipulate
+            got = []
+
+            class _Rec:
+                def __getattr__(self, n):
+                    return lambda *a, **kw: self
+
+                def label(self, text="", **kw):
+                    got.append(("label", text))
+
+                def prop(self, ob, p, text="", **kw):
+                    got.append(("prop", p, text))
+
+                def operator(self, op, text="", **kw):
+                    got.append(("op", op, text))
+                    return SimpleNamespace()
+
+                def panel(self, ident, default_closed=False):
+                    return self, self
+            pick([O, C])
+            mt.SURFCORE_OT_information_window.draw(SimpleNamespace(layout=_Rec()), ctx)
+            titles = {"Transform Info", "Pivot Info", "Bounding Box Info", "Surf Geometry Info", "Curve Geometry Info", "Metadata",
+                      "Surfcore Info"}
+            order = [t for kind, t, *_ in got if kind == "label" and t in titles]
+            ws = ["Transform Info", "Pivot Info", "Bounding Box Info", "Surf Geometry Info", "Metadata", "Surfcore Info"]
+            wc = ["Transform Info", "Pivot Info", "Bounding Box Info", "Curve Geometry Info", "Surfcore Info"]
+            res["sections drawn in Alias' order"] = True if order in (ws + wc, wc + ws) else order      # objects in Blender's pick order
+            res["Name, Manipulate, check boxes drawn"] = (("prop", "name", "Name") in got and ("op", "wm.tool_set_by_id", "Manipulate") in got
+                                                          and ("op", "surfcore.info_toggle", "Bounding Box") in got
+                                                          and ("op", "surfcore.info_toggle", "Invisible") in got)
+            # the check boxes
+            d = root.display_child(O)
+            was = d.display_type
+            bpy.ops.surfcore.info_toggle(name=O.name, what="BOX")
+            on = d.display_type == 'BOUNDS' and mt.header_info(O)["Bounding Box"]
+            bpy.ops.surfcore.info_toggle(name=O.name, what="BOX")
+            res["Bounding Box on / off"] = on and d.display_type == was and not mt.header_info(O)["Bounding Box"]
+            bpy.ops.surfcore.info_toggle(name=O.name, what="INVISIBLE")
+            hid = O.hide_get() and d.hide_get() and mt.header_info(O)["Invisible"] and O in mt.shown_objects(ctx)
+            bpy.ops.surfcore.info_toggle(name=O.name, what="INVISIBLE")
+            res["Invisible on / off (stays shown, pinned)"] = hid and not O.hide_get() and not d.hide_get()
+    finally:
+        mt._PINNED.clear()
+        for n in [n for n in bpy.data.objects.keys() if n not in there]:
+            o = bpy.data.objects.get(n)
+            if o is not None:
+                bpy.data.objects.remove(o)
+    check("Information Window as Alias 2027.1: Surf / Curve Geometry Info (Form, Degree, Spans, Curves, Param. Min / Max), Bounding Box "
+          "Info and Pivot Info in world mm, Metadata (Command, options by name), sections in Alias' order, Bounding Box / Invisible",
+          len(res) == 11 and all(v is True for v in res.values()), str({a: v for a, v in res.items() if v is not True}))
 
 
 def t_menu_commands():
@@ -35934,6 +36035,77 @@ def t_transform_alias():
         bpy.data.objects.remove(o, do_unlink=True)
 
 
+def t_transform_typed_finite():
+    """Typed amounts (Tab) of Move / Rotate / Scale / Non-p Scale: nan and inf are refused (float() takes them; they made the
+    object's transform nan, its CVs lost); found by dev/stress_transform.py."""
+    a = mk("tr_fin", [(0, 0, 0), (10, 5, 0), (20, 0, 0), (30, 5, 0)])
+    try:
+        M0 = np.array(a.matrix_world)
+        got = {}
+        for kind, text in (("MOVE", "nan 0 0"), ("MOVE", "r inf 0 0"), ("ROTATE", "r 0 0 nan"), ("SCALE", "inf"), ("SCALE_NP", "1 nan 1")):
+            pick([a])
+            r = bpy.ops.surfcore.type_transform('EXEC_DEFAULT', kind=kind, text=text)
+            got[kind, text] = (sorted(r)[0], bool(np.isfinite(np.array(a.matrix_world)).all()))
+        pick([a])
+        r = bpy.ops.surfcore.type_transform('EXEC_DEFAULT', kind="MOVE", text="r %r 0 0" % (5 * k))
+        moved = float(np.array(a.matrix_world)[0, 3] - M0[0, 3]) / k
+        check("Typed amounts nan / inf: refused, the object stays; a plain amount still moves it",
+              all(v == ('CANCELLED', True) for v in got.values()) and r == {'FINISHED'} and abs(moved - 5) < 1e-4, (got, moved))
+    finally:
+        for ch in list(a.children):
+            bpy.data.objects.remove(ch, do_unlink=True)
+        bpy.data.objects.remove(a, do_unlink=True)
+
+
+def t_move_cv_normal_scaled():
+    """Move CV Normal on a surface scaled unevenly (Non-p Scale) and turned: the CV goes the distance along the world surface's
+    normal (it went along the surface's own normal mapped by the scale, 1.39 mm for 3 mm); found by dev/stress_transform.py."""
+    from types import SimpleNamespace as NS
+    import bmesh
+    from mathutils import Matrix
+    se = sys.modules[M + ".surfedit"]
+    kn = [0, 0, 0, 0, 1, 1, 1, 1]
+    P = [(i * 30 * k, j * 30 * k, 5 * k * np.sin(i + 0.7 * j)) for i in range(4) for j in range(4)]
+    so = root.create_cage("SMOKE_cvn_srf", (3, 3, kn, kn, 4, 4, P, None), [ctx.collection])
+    so.matrix_world = Matrix.Rotation(0.4, 4, 'Z') @ Matrix.Diagonal((1.0, 2.0, 0.5, 1.0))
+    ctx.view_layer.update()
+    root.rebuild_display(so)
+    held = root._busy
+    try:
+        res = {}
+        for scaled in (True, False):
+            if not scaled:
+                so.matrix_world = Matrix.Rotation(0.4, 4, 'Z')
+                ctx.view_layer.update()
+            S0 = se.sworld(so)
+            i = 5
+            N = np.array(se.surface_frames(S0, [i])[0][0])
+            W0 = np.array(S0[6][i])
+            pick([so])
+            root._busy = True
+            bpy.ops.surfcore.controls(show=True, scope="ACTIVE")
+            bpy.ops.object.mode_set(mode='EDIT')
+            bm = bmesh.from_edit_mesh(so.data)
+            bm.verts.ensure_lookup_table()
+            for v in bm.verts:
+                v.select_set(v.index == i)
+            root._busy = held
+            me = NS(direction="N", report=lambda *a: None)
+            se.SURFCORE_OT_move_cv_normal._apply(me, se.SURFCORE_OT_move_cv_normal._targets(me, NS(objects_in_mode=[so])), 3 * k)
+            bpy.ops.object.mode_set(mode='OBJECT')
+            ctx.view_layer.update()
+            d = (np.array(se.sworld(so)[6][i]) - W0) / k
+            res[scaled] = round(float(np.linalg.norm(d - 3 * N * np.sign(d @ N))), 6)
+        check("Move CV Normal 3 mm on a turned surface, scaled 1 x 2 x 0.5 and not scaled: 3 mm along the world normal", max(res.values()) < 1e-4, res)
+    finally:
+        root._busy = held
+        if so.mode == 'EDIT':
+            bpy.ops.object.mode_set(mode='OBJECT')
+        for ch in list(so.children):
+            bpy.data.objects.remove(ch, do_unlink=True)
+        bpy.data.objects.remove(so, do_unlink=True)
+
+
 def t_line_arc_alias():
     """Line-arc as Alias 2027.1 (alias_check/KEYPOINT_LINES_2027.md): start, then line and arc ends in turn; one
     degree-5 curve, lines of parameter width 1, arcs of 8 C2 pieces over their angle; Alias' knots and CVs."""
@@ -40101,6 +40273,95 @@ def t_grid_preset_alias():
           res == [[100.0, -500.0, 300.0], [25.0, -475.0, 300.0]], res)
 
 
+def t_pick_construction_click():
+    """A click of the Pick tool on a construction point, vector or plane picks it (before: never, as an empty has no mesh and pick_object_at
+    looked at meshes and curves only), on its drawn lines (the vector's arrow, the plane's square), also a point lying on a surface; nothing
+    beside them; with Pick Component's Construction Objects off nothing."""
+    from types import SimpleNamespace as NS
+    pk, cs = sys.modules[M + ".picking"], sys.modules[M + ".construct"]
+    V = mathutils.Vector
+    X, Y = -37000.0, 23000.0                    # mm: away from the other checks' objects
+    seen = {o.name for o in bpy.data.objects}
+    o = ctx.scene.surfcore_pick_opts
+    keep = o.construction
+    got = {}
+    try:
+        p = cs.build(ctx, "POINT", [V((X, Y, 0)) * k])
+        v = cs.build(ctx, "VECTOR", [V((X + 200, Y, 0)) * k, V((X + 260, Y, 0)) * k])
+        pl = cs.build(ctx, "PLANE", [V((X + 400, Y, 0)) * k])
+        sf = root.create_cage("SMOKE_pcc_srf", (1, 1, [0.0, 0.0, 1.0, 1.0], [0.0, 0.0, 1.0, 1.0], 2, 2,
+                                                [(x * k, y * k, 10 * k) for x in (X + 550, X + 650) for y in (Y - 50, Y + 50)], None),
+                              [ctx.collection])
+        root.rebuild_display(sf)
+        sp = cs.build(ctx, "POINT", [V((X + 600, Y, 10)) * k])
+        ctx.view_layer.update()
+
+        def click(at, mode="OBJECT"):
+            region, rv = _manip_view((at[0], at[1], 1000), (at[0], at[1], at[2]), half=100.0)
+            c = NS(region=region, region_data=rv, scene=ctx.scene, visible_objects=list(ctx.visible_objects), view_layer=ctx.view_layer,
+                   evaluated_depsgraph_get=ctx.evaluated_depsgraph_get, space_data=None, preferences=ctx.preferences, mode='OBJECT')
+            h = pk.pick_object_at(c, (400.0, 300.0), mode)
+            return h.name if h is not None else None
+        got["point"] = click((X, Y, 0)) == p.name
+        got["vector's arrow"] = click((X + 240, Y, 0)) == v.name
+        got["plane's edge"] = click((X + 425, Y + 10, 0)) == pl.name           # (the square is 50 mm)
+        got["point on a surface"] = click((X + 600, Y, 10)) == sp.name
+        got["the surface beside it"] = click((X + 620, Y + 20, 10)) == sf.name
+        got["nothing beside them"] = click((X + 100, Y + 60, 0)) is None
+        o.construction = False
+        got["Component without Construction Objects"] = click((X, Y, 0), "COMPONENT") is None
+        o.construction = True
+        got["Component with Construction Objects"] = click((X, Y, 0), "COMPONENT") == p.name
+    finally:
+        o.construction = keep
+        for x in [x for x in bpy.data.objects if x.name not in seen]:
+            bpy.data.objects.remove(x)
+    check("Pick: a click picks construction points, vectors (their arrow) and planes (their square), a point on a surface over the surface",
+          all(got.values()), got)
+
+
+def t_point_surface_renamed():
+    """A construction point bound to a surface (SrfPoint) whose surface is deleted stays where it was, also when a new surface gets the
+    deleted one's name and moves (before: it jumped onto the new surface at its u, v, 76 m in the stress run); one on a surface that is
+    still there follows it."""
+    cs, vm = sys.modules[M + ".construct"], sys.modules[M + ".vecman"]
+    seen = {o.name for o in bpy.data.objects}
+    had = vm.ANY in ctx.scene
+    one = [0.0, 0.0, 1.0, 1.0]
+
+    def plate(name, x0, z):
+        ob = root.create_cage(name, (1, 1, one, one, 2, 2, [(x * k, y * k, z * k) for x in (x0, x0 + 100) for y in (-21000, -20900)], None),
+                              [ctx.collection])
+        root.rebuild_display(ob)
+        return ob
+    try:
+        a, b = plate("SMOKE_psr_a", -21000, 0), plate("SMOKE_psr_b", -20800, 0)
+        ctx.view_layer.update()
+        pa = cs.add_point(ctx, "POINT", tuple(vm.surface_point([a.name, 0.3, 0.6])), hit=[a.name, 0.3, 0.6])
+        pb = cs.add_point(ctx, "POINT", tuple(vm.surface_point([b.name, 0.5, 0.5])), hit=[b.name, 0.5, 0.5])
+        vm.finish(ctx.scene)
+        at = pa.matrix_world.translation.copy()
+        bpy.data.objects.remove(root.display_child(a))
+        bpy.data.objects.remove(a)
+        ctx.view_layer.update()
+        c = plate("SMOKE_psr_c", -20500, 300)
+        c.name = "SMOKE_psr_a"
+        ctx.view_layer.update()
+        c.location.z += 5 * k
+        b.location.z += 7 * k
+        ctx.view_layer.update()
+        stays = (pa.matrix_world.translation - at).length / k
+        follows = (pb.matrix_world.translation - vm.surface_point([b.name, 0.5, 0.5])).length / k
+    finally:
+        vm.finish(ctx.scene)
+        if not had:
+            ctx.scene.pop(vm.ANY, None)
+        for x in [x for x in bpy.data.objects if x.name not in seen]:
+            bpy.data.objects.remove(x)
+    check("A point bound to a deleted surface stays where it was when a new surface takes the deleted one's name; one on a surface still there "
+          "follows it", stays < 1e-6 and follows < 1e-6, (stays, follows))
+
+
 def t_vector_manipulator():
     """Vector as Alias 2027.1 (2026-12-16, alias_check/CONSTRUCTION_2027.md): 8 mm along X from the origin's click on, a
     circle at the origin turns it, the next point is the end, which then has a move manipulator until Next Vector; points
@@ -43926,6 +44187,7 @@ for name, fn in (               # (one check a line: lines of several working co
     ("Construction plane modes", t_construction_plane_modes),
     ("Plane mode reset", t_plane_mode_reset),
     ("Vector manipulator", t_vector_manipulator),
+    ("Point on a renamed surface", t_point_surface_renamed),
     ("Plane manipulator", t_plane_manipulator),
     ("Plane on curve", t_plane_on_curve),
     ("Grid Preset Alias", t_grid_preset_alias),
@@ -44047,6 +44309,7 @@ for name, fn in (               # (one check a line: lines of several working co
     ("Tool window", t_tool_window),
     ("Isophotes", t_isophotes),
     ("Pick tools", t_pick_tools),
+    ("Pick construction click", t_pick_construction_click),
     ("Iso Angle", t_iso_angle),
     ("Zebra", t_zebra),
     ("Shade on the object", t_shade_on_object),
@@ -44086,6 +44349,7 @@ for name, fn in (               # (one check a line: lines of several working co
     ("Groups", t_groups),
     ("Menu commands", t_menu_commands),
     ("Information Window spans", t_information_spans),
+    ("Information Window", t_information_window),
     ("History Visualizer More", t_history_visualizer_more),
     ("History Visualizer Graph", t_history_visualizer_graph),
     ("Clean Up", t_clean_up),
@@ -44129,6 +44393,8 @@ for name, fn in (               # (one check a line: lines of several working co
     ("Pick CV box", t_cv_box),
     ("Arrays", t_arrays),
     ("Transform Alias", t_transform_alias),
+    ("Typed transform finite", t_transform_typed_finite),
+    ("Move CV Normal scaled", t_move_cv_normal_scaled),
     ("Gap Check radius Alias", t_gap_check_radius_alias),
     ("Gap Check rule Alias", t_gap_check_rule_alias),
     ("Gap check chain", t_gap_check_chain),

@@ -4416,17 +4416,18 @@ class SURFCORE_OT_move_cv_normal(bpy.types.Operator):
             sel = [v for v in bm.verts if v.select]
             if not sel:
                 continue
-            N, TU, TV = cv_frames(ob, [v.index for v in sel])
-            dirs = {"N": N, "U": np.array(TU), "V": np.array(TV)}
+            # the directions of the world surface (a Non-p Scale of the object turns its own normals), as local steps
+            # that move the CVs one unit in the world
+            N, TU, TV = surface_frames(sworld(ob), [v.index for v in sel])
+            Mi = np.linalg.inv(np.array(ob.matrix_world, dtype=np.float64)[:3, :3])
+            dirs = {"N": np.array(N) @ Mi.T, "U": np.array(TU) @ Mi.T, "V": np.array(TV) @ Mi.T}
             out.append((ob, bm, sel, np.array([tuple(v.co) for v in sel]), dirs))
         return out
 
     def _apply(self, targets, dist_world):
         import bmesh
         for ob, bm, sel, co0, dirs in targets:
-            sc = ob.matrix_world.to_scale()
-            d = dist_world / max(1e-12, (abs(sc[0]) + abs(sc[1]) + abs(sc[2])) / 3.0)
-            D = co0 + dirs[self.direction] * d
+            D = co0 + dirs[self.direction] * dist_world
             for v, c in zip(sel, D):
                 v.co = c
             bmesh.update_edit_mesh(ob.data, loop_triangles=True, destructive=False)

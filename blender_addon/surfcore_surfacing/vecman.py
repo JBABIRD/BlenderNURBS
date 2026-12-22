@@ -17,6 +17,7 @@ the handles are those of the plane's manipulator.
 import json
 
 import bpy
+from bpy.app.handlers import persistent
 from mathutils import Matrix, Vector
 
 from .planeman import (ARROW_PX, CIRCLE_PX, COLORS, HIDE_PX, LINE_RGBA, _axis_param, _move, _px, _redraw, _seg_dist,
@@ -29,6 +30,8 @@ TOOL = "surfcore.cons_vector_tool"
 START_LENGTH = 0.008                   # metres: the vector a first click makes, along X
 
 _draw = {"handler": None}
+_surface_of = {}                       # session uid of a bound object -> {"origin" / "end": session uid of its surface (None: not in the
+#                                        file)}: a new surface that gets the name of a deleted one is not followed (as planeman._curve_of)
 
 
 # --------------------------------------------------------------------------- the state
@@ -89,9 +92,19 @@ def bind(ob, which, hit):
     """Bind the point `which` ("origin" / "end") of a construction point or vector to (surface, u, v); None: free it."""
     d = bound(ob)
     d.pop(which, None)
+    _surface_of.setdefault(ob.session_uid, {}).pop(which, None)
     if hit is not None:
         d[which] = [hit[0], float(hit[1]), float(hit[2])]
+        s = bpy.data.objects.get(hit[0])
+        if s is not None:
+            _surface_of[ob.session_uid][which] = s.session_uid
     _store(ob, d)
+
+
+def _same_surface(ob, which, name):
+    """Whether the surface named `name` is the one the point `which` was bound to (not another one given its name since)."""
+    s = bpy.data.objects.get(name)
+    return s is not None and _surface_of.setdefault(ob.session_uid, {}).setdefault(which, s.session_uid) == s.session_uid
 
 
 def _store(ob, d):
@@ -170,7 +183,27 @@ def follow(names):
         if len(at) == len(now) and max(abs(x - y) for x, y in zip(at, now)) > 1e-5 * max(1.0, max(map(abs, now))):
             del ob[BOUND]                             # moved by hand since: no longer on the surface
             continue
+        other = [w_ for w_ in ("origin", "end") if d.get(w_) and d[w_][0] in names and not _same_surface(ob, w_, d[w_][0])]
+        if other:                                     # its surface was deleted and another one has its name now: free
+            for w_ in other:
+                d.pop(w_)
+                _surface_of[ob.session_uid].pop(w_, None)
+            _store(ob, d)
+            if BOUND not in ob:
+                continue
         place(ob, d)
+
+
+@persistent
+def _on_load(*_):
+    _surface_of.clear()
+    for ob in bpy.data.objects:
+        if ob.type == 'EMPTY' and BOUND in ob:
+            d = bound(ob)
+            for w_ in ("origin", "end"):
+                if d.get(w_):
+                    s = bpy.data.objects.get(d[w_][0])
+                    _surface_of.setdefault(ob.session_uid, {})[w_] = s.session_uid if s is not None else None
 
 
 # --------------------------------------------------------------------------- the manipulators
@@ -455,9 +488,12 @@ def _draw_px():
 def register():
     bpy.utils.register_class(SURFCORE_OT_vector_next)
     _draw["handler"] = bpy.types.SpaceView3D.draw_handler_add(_draw_px, (), 'WINDOW', 'POST_PIXEL')
+    bpy.app.handlers.load_post.append(_on_load)
 
 
 def unregister():
+    if _on_load in bpy.app.handlers.load_post:
+        bpy.app.handlers.load_post.remove(_on_load)
     if _draw["handler"] is not None:
         bpy.types.SpaceView3D.draw_handler_remove(_draw["handler"], 'WINDOW')
         _draw["handler"] = None
