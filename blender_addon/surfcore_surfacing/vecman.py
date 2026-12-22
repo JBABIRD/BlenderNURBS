@@ -28,6 +28,9 @@ BOUND = "sc_on_surface"                # object key: JSON {"origin" | "end": [su
 ANY = "sc_has_bound_points"             # scene key: some point was bound here (else no search when a surface changes)
 TOOL = "surfcore.cons_vector_tool"
 START_LENGTH = 0.008                   # metres: the vector a first click makes, along X
+LENGTH = "sc_length"                   # object key: the vector's length in scene units, as its matrix (Blender keeps an empty's
+#                                        display size within 0.0001 .. 1000 scene units: that is only the drawn arrow then)
+MIN_SIZE, MAX_SIZE = 1e-4, 1000.0       # those limits (Object.empty_display_size hard_min / hard_max in Blender 5.2)
 
 _draw = {"handler": None}
 _surface_of = {}                       # session uid of a bound object -> {"origin" / "end": session uid of its surface (None: not in the
@@ -57,10 +60,31 @@ def finish(scene):
         del scene[MODIFY]
 
 
+def length(ob):
+    """The vector's length in its own (unscaled) frame, scene units: its key `sc_length`; the display size for vectors of
+    older files, and when the display size was changed by hand since (it no longer is the stored length's clamped size)."""
+    s = ob.empty_display_size
+    L = ob.get(LENGTH)
+    if L is None:
+        return s
+    try:
+        L = float(L)
+    except (TypeError, ValueError):
+        return s
+    shown = min(max(L, MIN_SIZE), MAX_SIZE)
+    return L if L > 0 and abs(shown - s) <= 1e-5 * shown else s
+
+
+def set_length(ob, L):
+    """The vector's length (scene units); the drawn arrow is as long as Blender allows."""
+    ob.empty_display_size = L
+    ob[LENGTH] = float(L)
+
+
 def ends(ob):
     """The vector's origin and end in the world."""
     M = ob.matrix_world
-    return M.translation.copy(), M @ Vector((0.0, 0.0, ob.empty_display_size))
+    return M.translation.copy(), M @ Vector((0.0, 0.0, length(ob)))
 
 
 def set_ends(ob, a, b):
@@ -72,7 +96,7 @@ def set_ends(ob, a, b):
     M = _frame(b - a, ob.matrix_world.to_3x3().col[0]).to_4x4()
     M.translation = a
     ob.matrix_world = M
-    ob.empty_display_size = (b - a).length
+    set_length(ob, (b - a).length)
 
 
 # --------------------------------------------------------------------------- points on a surface
@@ -110,7 +134,7 @@ def _same_surface(ob, which, name):
 def _store(ob, d):
     d.pop("at", None)
     if d:
-        d["at"] = _matrix_list(ob) + [ob.empty_display_size]
+        d["at"] = _matrix_list(ob) + [length(ob)]
         ob[BOUND] = json.dumps(d)
         for sce in ob.users_scene:
             if ANY not in sce:
@@ -179,7 +203,7 @@ def follow(names):
         d = bound(ob)
         if not names & {d[w][0] for w in ("origin", "end") if d.get(w)}:
             continue
-        now, at = _matrix_list(ob) + [ob.empty_display_size], d.get("at") or []
+        now, at = _matrix_list(ob) + [length(ob)], d.get("at") or []
         if len(at) == len(now) and max(abs(x - y) for x, y in zip(at, now)) > 1e-5 * max(1.0, max(map(abs, now))):
             del ob[BOUND]                             # moved by hand since: no longer on the surface
             continue
@@ -289,7 +313,7 @@ def press(op, context, event):
             op.report({'WARNING'}, f"Vector: {e}")
             return {'CANCELLED'}
         return {'FINISHED'}
-    op._pm = (ob.name, ob.matrix_world.copy(), ob.empty_display_size, bound(ob), key, stage, mouse, event.type)
+    op._pm = (ob.name, ob.matrix_world.copy(), length(ob), bound(ob), key, stage, mouse, event.type)
     op._lock = {}
     context.window_manager.modal_handler_add(op)
     return {'RUNNING_MODAL'}
@@ -309,7 +333,8 @@ def clicked(context, region, rv3d, mouse, event):
 
 def drag(context, ob, M0, size, B0, key, stage, region, rv3d, m0, m1, button='LEFTMOUSE'):
     """Put the vector where dragging the handle `key` from m0 to m1 takes it."""
-    ob.matrix_world, ob.empty_display_size = M0, size
+    ob.matrix_world = M0
+    set_length(ob, size)
     _store(ob, dict(B0))
     if key[0] == "circle":
         ob.matrix_world = turned(M0, size, key[1], region, rv3d, m0, m1)
@@ -344,7 +369,8 @@ def modal(op, context, event):
     if ob is None:
         return {'CANCELLED'}
     if event.type == 'ESC' and event.value == 'PRESS':
-        ob.matrix_world, ob.empty_display_size = M0, size
+        ob.matrix_world = M0
+        set_length(ob, size)
         _store(ob, dict(B0))
         return {'CANCELLED'}
     if event.type == 'MOUSEMOVE':
@@ -365,7 +391,7 @@ def modal(op, context, event):
             drag(context, ob, M0, size, B0, key, stage, region, rv3d, m0, m1, button)
         context.area.tag_redraw()
     elif event.type == button and event.value == 'RELEASE':
-        return {'FINISHED'} if ob.matrix_world != M0 or ob.empty_display_size != size else {'CANCELLED'}
+        return {'FINISHED'} if ob.matrix_world != M0 or length(ob) != size else {'CANCELLED'}
     return {'RUNNING_MODAL'}
 
 

@@ -375,7 +375,8 @@ def construction_lines(ob):
     M, s = ob.matrix_world, ob.empty_display_size
     kind = ob.get("sc_construction")
     if kind == "VECTOR":
-        return [(M.translation.copy(), M @ Vector((0.0, 0.0, s)))]
+        from .vecman import ends
+        return [ends(ob)]
     if kind == "PLANE":
         c = [M @ Vector((x * s / 2, y * s / 2, 0.0)) for x, y in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
         return [(c[i - 1], c[i]) for i in range(4)]

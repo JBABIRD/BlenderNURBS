@@ -7,9 +7,15 @@
 //! both boundaries, not just a corner), the result reports the largest gap along the shared edge and the largest
 //! angle between the two surface normals there (orientation ignored, so 0..90 degrees).
 //! Pick Chain then spreads over pairs within its G0 / G1 tolerances.
+//!
+//! The samples' polylines only find the candidates: a polyline's chord error on a large curved face
+//! (about step^2 / 8R, 0.1 mm on a R 4 m cylinder) would count as gap. The gap is the distance from a
+//! sample to the other face's true boundary (the surface along its uv loop), found by Gauss-Newton steps
+//! near the closest polyline segment.
 
 use std::collections::HashMap;
 
+use crate::basis::SMALL_DEGREE;
 use crate::surface::NurbsSurface;
 use crate::vec3::Vec3;
 
@@ -30,10 +36,19 @@ pub struct Contact {
 struct Sample {
     p: Vec3,
     n: Vec3,
+    uv: (f64, f64),
+    /// how far the boundary runs from the chord to the next sample (at the middle)
+    sag: f64,
 }
 
-fn normal_at(s: &NurbsSurface, u: f64, v: f64) -> Vec3 {
-    s.point_normal(u, v).1
+/// Point and first derivatives (without allocating where the degrees allow).
+fn derivs1(s: &NurbsSurface, u: f64, v: f64) -> (Vec3, Vec3, Vec3) {
+    if s.degree_u <= SMALL_DEGREE && s.degree_v <= SMALL_DEGREE {
+        let d = s.derivs2(u, v, 1);
+        return (d[0][0], d[1][0], d[0][1]);
+    }
+    let d = s.derivatives(u, v, 1);
+    (d[0][0], d[1][0], d[0][1])
 }
 
 /// Dense 3D samples of all loops of a face (each loop closed).
@@ -50,18 +65,63 @@ fn sample_face(f: &FaceBoundary, step: f64) -> Vec<Vec<Sample>> {
         let mut samples = Vec::new();
         for k in 0..uv.len() - 1 {
             let (a, b) = (uv[k], uv[k + 1]);
-            let pa = f.surface.point(a.0, a.1);
-            let pb = f.surface.point(b.0, b.1);
-            let n = ((pa.distance(pb) / step).ceil() as usize).clamp(1, 400);
+            // the length along the surface, not between the ends only (a uv line once round a closed
+            // surface ends where it starts)
+            let at = |t: f64| f.surface.point(a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t);
+            let (pa, pm, pb) = (at(0.0), at(0.5), at(1.0));
+            let len = pa.distance(pm) + pm.distance(pb);
+            let n = ((len / step).ceil() as usize).clamp(1, 400);
             for j in 0..n {
                 let t = j as f64 / n as f64;
-                let (u, v) = (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t);
-                samples.push(Sample { p: f.surface.point(u, v), n: normal_at(f.surface, u, v) });
+                let uv = (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t);
+                let (p, su, sv) = derivs1(f.surface, uv.0, uv.1);
+                let nn = f.surface.unit_normal(uv.0, uv.1, su, sv);
+                // one sample on the uv segment: its sag from the middle point already found
+                let sag = if n == 1 { pm.distance((pa + pb) * 0.5) } else { -1.0 };
+                samples.push(Sample { p, n: nn, uv, sag });
             }
+        }
+        let m = samples.len();
+        for k in 0..m {
+            if samples[k].sag >= 0.0 {
+                continue;
+            }
+            let (a, b) = (&samples[k], &samples[(k + 1) % m]);
+            let mid = f.surface.point(0.5 * (a.uv.0 + b.uv.0), 0.5 * (a.uv.1 + b.uv.1));
+            samples[k].sag = mid.distance((a.p + b.p) * 0.5);
         }
         out.push(samples);
     }
     out
+}
+
+/// Distance from `p` to a face's true boundary near segment `k` of its samples `lp` (at `t` along it):
+/// Gauss-Newton steps on the surface along the uv loop, within the segments before and after.
+fn boundary_distance(s: &NurbsSurface, lp: &[Sample], k: usize, t: f64, p: Vec3, eps: f64) -> f64 {
+    let m = lp.len() as i64;
+    let (lo, hi) = (-1.0, 2.0);
+    let mut x = t;
+    let mut best = f64::MAX;
+    for _ in 0..8 {
+        let seg = x.floor().clamp(lo, hi - 1.0);
+        let i0 = (k as i64 + seg as i64).rem_euclid(m) as usize;
+        let (a, b) = (lp[i0].uv, lp[(i0 + 1) % m as usize].uv);
+        let (du, dv) = (b.0 - a.0, b.1 - a.1);
+        let (q, su, sv) = derivs1(s, a.0 + du * (x - seg), a.1 + dv * (x - seg));
+        let r = p - q;
+        best = best.min(r.norm());
+        let tq = su * du + sv * dv;
+        let l2 = tq.norm2();
+        if !(l2 > 0.0) {
+            break;
+        }
+        let nx = (x + r.dot(tq) / l2).clamp(lo, hi);
+        if (nx - x).abs() * l2.sqrt() < eps {
+            break;
+        }
+        x = nx;
+    }
+    best
 }
 
 fn seg_closest(p: Vec3, a: Vec3, b: Vec3) -> (f64, f64) {
@@ -112,7 +172,8 @@ pub fn face_contacts(faces: &[FaceBoundary], search: f64) -> Vec<Contact> {
                     let pb = a + (b - a) * ((j + 1) as f64 / pieces as f64);
                     // the cells of the piece's box grown by the search distance: a sample within
                     // `search` of the segment lies in one of them
-                    let r = Vec3::new(search, search, search);
+                    let g = search + 1.5 * lp[k].sag;
+                    let r = Vec3::new(g, g, g);
                     let lo = Vec3::new(pa.x.min(pb.x), pa.y.min(pb.y), pa.z.min(pb.z)) - r;
                     let hi = Vec3::new(pa.x.max(pb.x), pa.y.max(pb.y), pa.z.max(pb.z)) + r;
                     let (ka, kb) = (key(lo), key(hi));
@@ -134,7 +195,7 @@ pub fn face_contacts(faces: &[FaceBoundary], search: f64) -> Vec<Contact> {
     }
     // per ordered pair: matched length, max gap, max angle
     let mut acc: HashMap<(usize, usize), (f64, f64, f64)> = HashMap::new();
-    let mut best: Vec<(usize, f64, Vec3)> = Vec::new();
+    let mut best: Vec<(usize, f64, Vec3, usize, usize, f64)> = Vec::new();
     for (fi, loops) in samples.iter().enumerate() {
         for lp in loops {
             let n = lp.len();
@@ -159,16 +220,27 @@ pub fn face_contacts(faces: &[FaceBoundary], search: f64) -> Vec<Contact> {
                     };
                     // past the end of the other boundary (beyond a corner) is not along it
                     let inside = (t > 0.0 && t < 1.0) || d <= 1e-9 * cell;
-                    if d <= search && along && inside {
+                    // the true boundary runs up to its sag away from the polyline
+                    if d <= search + 1.5 * a.sag && along && inside {
                         let nn = (a.n * (1.0 - t) + b.n * t).normalized(1e-300).unwrap_or(a.n);
                         match best.iter_mut().find(|e| e.0 == fj) {
-                            Some(e) if d < e.1 => *e = (fj, d, nn),
+                            Some(e) if d < e.1 => *e = (fj, d, nn, lj, kj, t),
                             Some(_) => {}
-                            None => best.push((fj, d, nn)),
+                            None => best.push((fj, d, nn, lj, kj, t)),
                         }
                     }
                 }
-                for &(fj, d, nn) in &best {
+                for &(fj, d, nn, lj, kj, t) in &best {
+                    // the distance to the true boundary where the polyline's chord error matters
+                    let other = &samples[fj][lj];
+                    // (about 4 sag t (1 - t) between the chord and the boundary: nothing to gain at the samples
+                    // themselves, which lie on it)
+                    let sag = other[kj].sag;
+                    let dev = 6.0 * sag * t * (1.0 - t);
+                    let d = if dev > 1e-3 * search { boundary_distance(faces[fj].surface, other, kj, t, s.p, 1e-6 * search).min(d + sag) } else { d };
+                    if d > search {
+                        continue;
+                    }
                     let ang = if s.n.norm2() > 0.0 && nn.norm2() > 0.0 {
                         let c = s.n.dot(nn).abs().min(1.0);
                         c.acos().to_degrees()

@@ -507,9 +507,8 @@ def t_chain():
             gp = sorted(o.name for o in imp.chain_from(ctx, F["pipe"])[0])
             case("Pick Chain from a periodic pipe: the periodic pipe on it (circular edge)" + tag, gp == nm(("cyl", "pipe")), gp)
             gp = sorted(o.name for o in imp.chain_from(ctx, F["rc1"])[0])
-            (open_issue if s > 1 else case)("Pick Chain from a closed rational cylinder: the one on it (circular edge, seam at u 0)" + tag
-                                            + (" (R 4 m: the contacts' gap is measured against a polyline of the other edge, its chord "
-                                               "error 0.098 mm is over the 0.01 mm tolerance)" if s > 1 else ""), gp == nm(("rc1", "rc2")), gp)
+            case("Pick Chain from a closed rational cylinder: the one on it (circular edge, seam at u 0; at R 4 m the gap is measured "
+                 "on the true edges, not the chord of their samples)" + tag, gp == nm(("rc1", "rc2")), gp)
             # Grow from a, step by step; then Shrink
             pick([F["a"]])
             steps = []
@@ -557,11 +556,8 @@ def t_construct():
             v = cs.build(ctx, "VECTOR", [Vector(a) * k, Vector(b) * k])
             e0, e1 = vm.ends(v)
             ok = (e1 - Vector(b) * k).length < 1e-6 * max(1.0, Vector(b).length) * k and (e0 - Vector(a) * k).length < 1e-12
-            if label == "300 mm":
-                case(f"Vector of {label}: its end where given", ok, (e0 / k, e1 / k))
-            else:              # Blender keeps empty_display_size within 0.0001 .. 1000 scene units
-                open_issue(f"Vector of {label}: its end where given (Blender keeps an empty's display size within 0.0001 .. 1000 scene "
-                           "units: under 0.1 mm in a metre scene, over 1 m in a millimetre scene the end is off)", ok, (e0 / k, e1 / k))
+            # its length is the key sc_length: Blender keeps the display size within 0.0001 .. 1000 scene units (fixed in d4)
+            case(f"Vector of {label}: its end where given", ok, (e0 / k, e1 / k))
         try:
             cs.build(ctx, "VECTOR", [Vector((1, 1, 1)) * k, Vector((1, 1, 1)) * k])
             ok = False

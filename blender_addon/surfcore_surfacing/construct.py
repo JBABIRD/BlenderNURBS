@@ -181,7 +181,10 @@ def build(context, kind, pts, view_rot=None):
             raise ValueError("the end is the origin")
         M = _frame(d).to_4x4()
         M.translation = P[0]
-        return _new(context, kind, M, d.length)
+        ob = _new(context, kind, M, d.length)
+        from .vecman import set_length
+        set_length(ob, d.length)                  # the true length: Blender keeps the display size within 0.0001 .. 1000
+        return ob
     mode = context.scene.surfcore_plane_mode
     if len(P) == 3:
         n = (P[1] - P[0]).cross(P[2] - P[0])

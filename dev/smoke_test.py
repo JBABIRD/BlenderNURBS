@@ -12804,7 +12804,7 @@ def t_construction_alias():
         p1 = cs.prompt(ctx, "surfcore.cons_vector_tool")
         vec = cs.add_point(ctx, "VECTOR", (30 * k, 40 * k, 0))
         res["vector"] = (first is vec, vec.name.split(".")[0], [round(x, 6) for x in vec.matrix_world.col[2][:3]],
-                         round(vec.empty_display_size / k, 4), "origin" in p0 and "end" in p1)
+                         round(sys.modules[M + ".vecman"].length(vec) / k, 4), "origin" in p0 and "end" in p1)
         sys.modules[M + ".vecman"].finish(sce)
         front = mathutils.Euler((math.pi / 2, 0.0, 0.0)).to_quaternion()      # Blender's Front view
         pl = cs.build(ctx, "PLANE", [(5 * k, 0, 7 * k)], front)
@@ -37594,6 +37594,53 @@ def t_pick_chain_far_part():
             bpy.data.objects.remove(o, do_unlink=True)
 
 
+def t_pick_chain_large_cylinder():
+    """Pick Chain on a closed rational cylinder of R 4 m on another (circular edge, the two 8 m and 10 m high, so their
+    edge samples do not fall on each other): the contact's gap is measured on the true edges, not on the chord of the
+    samples (0.098 mm before, over the 0.01 mm tolerance, so they did not chain); a third one 0.05 mm above a fourth stays
+    out at 0.05 mm."""
+    imp = sys.modules[M + ".importing"]
+    made = []
+    w = math.sqrt(0.5)
+    ring = [0.0] * 3 + [0.25] * 2 + [0.5] * 2 + [0.75] * 2 + [1.0] * 3
+    rnd = [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1), (1, 0)]
+    rw = [1, w, 1, w, 1, w, 1, w, 1]
+
+    def cyl(name, x0, z0, z1):
+        S = (2, 1, ring, [0, 0, 1, 1], 9, 2, [((x0 + 4000 * x) * k, (60000 + 4000 * y) * k, z * k) for x, y in rnd for z in (z0, z1)],
+             [a for a in rw for _ in range(2)])
+        ob = root.create_cage(name, S, [ctx.collection])
+        root.rebuild_display(ob)
+        made.append(ob)
+        return ob
+
+    sv = (ctx.scene.surfcore_chain.tangent, ctx.scene.surfcore_chain.use_construction)
+    try:
+        lo = cyl("SMOKE_chcyl_lo", 0, 0, 8000)
+        cyl("SMOKE_chcyl_up", 0, 8000, 18000)
+        lo2 = cyl("SMOKE_chcyl_lo2", 20000, 0, 8000)
+        cyl("SMOKE_chcyl_up2", 20000, 8000.05, 18000)
+        ctx.view_layer.update()
+        imp.invalidate_contacts()
+        ctx.scene.surfcore_chain.use_construction = False
+        ctx.scene.surfcore_chain.tangent = True
+        g = sorted(o.name for o in imp.chain_from(ctx, lo)[0])
+        g2 = sorted(o.name for o in imp.chain_from(ctx, lo2)[0])
+        names, lst = imp.contacts(ctx, imp.chain_tolerances(ctx.scene)[0])
+        gap = {tuple(sorted((names[a], names[b]))): d / k for a, b, d, _ang, _l in lst}
+        g_up = gap.get(("SMOKE_chcyl_lo", "SMOKE_chcyl_up"), -1.0)
+        g_up2 = gap.get(("SMOKE_chcyl_lo2", "SMOKE_chcyl_up2"), -1.0)
+        check("Pick Chain on R 4 m rational cylinders: the one on it chains (gap measured on the true edges), the one 0.05 mm "
+              "above another does not", g == ["SMOKE_chcyl_lo", "SMOKE_chcyl_up"] and g2 == ["SMOKE_chcyl_lo2"]
+              and 0 <= g_up < 0.001 and abs(g_up2 - 0.05) < 0.001, (g, g2, g_up, g_up2))
+    finally:
+        ctx.scene.surfcore_chain.tangent, ctx.scene.surfcore_chain.use_construction = sv
+        imp.invalidate_contacts()
+        for o in made:
+            for ch in list(o.children):
+                bpy.data.objects.remove(ch, do_unlink=True)
+            bpy.data.objects.remove(o, do_unlink=True)
+
 def t_reverse_curve_alias():
     """Reverse Curve as Alias 2027.1 (alias_check/REVERSE_CURVE_2027.md): CVs reversed, knots mirrored about the
     domain, in place (uneven knots 0 1 2.5 4 became 0 1.5 3 4)."""
@@ -40391,13 +40438,13 @@ def t_vector_manipulator():
         res["start"] = (ends(v), vm.state(ctx)[1], "end position" in cs.prompt(ctx, "surfcore.cons_vector_tool"))
         ctx.view_layer.update()
         res["hit"] = [vm.hit_handle(v, "end", reg, rv, px(100 + x, 50 + y)) for x, y in ((84, 0), (0, 84), (40, 40))]
-        vm.drag(ctx, v, v.matrix_world.copy(), v.empty_display_size, {}, ("circle", 1), "end", reg, rv, px(0, 0), px(-120, 0))
+        vm.drag(ctx, v, v.matrix_world.copy(), vm.length(v), {}, ("circle", 1), "end", reg, rv, px(0, 0), px(-120, 0))
         res["turned"] = ends(v)                                    # 30 degrees about Y, upwards
         same = cs.add_point(ctx, "VECTOR", (130 * k, 90 * k, 0))
         res["end"] = (same is v, ends(v), vm.state(ctx)[1])
         for key, d, b in ((("arrow", 0), (20, 7), 'LEFTMOUSE'), (("center", None), (20, 7), 'LEFTMOUSE'),
                           (("center", None), (20, 7), 'MIDDLEMOUSE')):
-            M0, s0 = v.matrix_world.copy(), v.empty_display_size
+            M0, s0 = v.matrix_world.copy(), vm.length(v)
             vm.drag(ctx, v, M0, s0, {}, key, "adjust", reg, rv, px(0, 0), px(*d), b)
             res.setdefault("moved", []).append(ends(v)[1])
             vm.set_ends(v, (100 * k, 50 * k, 0), (130 * k, 90 * k, 0))
@@ -40416,7 +40463,7 @@ def t_vector_manipulator():
         w = cs.add_point(ctx, "VECTOR", tuple(vm.surface_point(hit)), hit=hit)
         cs.add_point(ctx, "VECTOR", (75 * k, 80 * k, 10 * k), hit=vm.nearest(sf.name, (75 * k, 80 * k, 10 * k)))
         res["bound"] = (pt.name.split(".")[0], ends(w), "u=0.7500, v=0.8000" in cs.prompt(ctx, "surfcore.cons_vector_tool"))
-        M0, s0, B0 = w.matrix_world.copy(), w.empty_display_size, vm.bound(w)
+        M0, s0, B0 = w.matrix_world.copy(), vm.length(w), vm.bound(w)
         vm.drag(ctx, w, M0, s0, B0, ("arrow", 1), "adjust", reg, rv, px(75, 80), px(60, 60))
         res["dv"] = ends(w)[1]
         r = bpy.ops.surfcore.construct_type('EXEC_DEFAULT', kind="VECTOR", text="0.5 0.25")
@@ -40455,6 +40502,89 @@ def t_vector_manipulator():
     check("Construction Vector as Alias 2027.1: 8 mm along X with the origin, turned by its circles, then the end with its "
           "arrows until Next Vector; points on a surface bound at u, v, following it, freed when moved by hand",
           all(close(res.get(n), want[n]) for n in want), {n: res.get(n) for n in want if not close(res.get(n), want[n])})
+
+
+def t_vector_length():
+    """Construction vectors keep their true length (key sc_length, scene units) beside the display size, which Blender keeps
+    within 0.0001 .. 1000 scene units: a 2 m and a 0.05 mm vector (one of them outside that range in a metre or a millimetre
+    scene) end exactly where given, also after set_ends, the manipulator's Esc, the click lines, a save and reload; Extrude
+    along the 2 m vector by its length reaches its end; a vector of an older file (no key) and one whose display size was
+    changed by hand read the display size."""
+    from types import SimpleNamespace
+    from mathutils import Vector
+    cs, vm, pk = sys.modules[M + ".construct"], sys.modules[M + ".vecman"], sys.modules[M + ".picking"]
+    seen = {o.name for o in bpy.data.objects}
+    res, bad = {}, {}
+    path = os.path.join(tempfile.gettempdir(), "surfcore_smoke_vector_length.blend")
+
+    def off(o, a, b):
+        e0, e1 = vm.ends(o)
+        return max((e0 - Vector(a) * k).length, (e1 - Vector(b) * k).length) / k      # mm
+
+    try:
+        vm.finish(ctx.scene)
+        org = (40, 9300, 0)
+        for label, b in (("2 m", (40, 9300, 2000)), ("0.05 mm", (40.03, 9300.04, 0))):
+            v = cs.build(ctx, "VECTOR", [Vector(org) * k, Vector(b) * k])
+            v.name = "SMOKE_veclen_" + label.replace(" ", "")
+            L = (Vector(b) - Vector(org)).length
+            res[label + " build"] = off(v, org, b) < 1e-9 * max(L, 1.0)
+            res[label + " lines"] = (pk.construction_lines(v)[0][1] - Vector(b) * k).length / k < 1e-9 * max(L, 1.0)
+            vm.set_ends(v, Vector(org) * k, Vector(org) * k + (Vector(b) - Vector(org)) * (k * 0.5))
+            M0, s0, half = v.matrix_world.copy(), vm.length(v), vm.ends(v)
+            vm.set_ends(v, Vector(org) * k, Vector(b) * k)
+            res[label + " set_ends"] = off(v, org, b) < 1e-9 * max(L, 1.0)
+            op = SimpleNamespace(_pm=(v.name, M0, s0, {}, ("center", None), "adjust", (0, 0), 'LEFTMOUSE'), _lock={})
+            vm.modal(op, ctx, SimpleNamespace(type='ESC', value='PRESS'))           # Esc: back to the half vector
+            res[label + " Esc"] = (vm.ends(v)[0] - half[0]).length < 1e-12 and (vm.ends(v)[1] - half[1]).length < 1e-12
+            vm.set_ends(v, Vector(org) * k, Vector(b) * k)
+        big = bpy.data.objects["SMOKE_veclen_2m"]
+        # the first click of the tool, then its end typed: 2 m
+        vm.finish(ctx.scene)
+        t = cs.add_point(ctx, "VECTOR", Vector((80, 9300, 0)) * k)
+        res["tool 2 m"] = cs.add_point(ctx, "VECTOR", Vector((80, 9300, 2000)) * k) is t and off(t, (80, 9300, 0), (80, 9300, 2000)) < 1e-9 * 2000
+        vm.finish(ctx.scene)
+        t.name = "SMOKE_veclen_typed"
+        # Extrude a 20 mm line along the picked 2 m vector by the vector's length: the far edge 2 m up
+        ln = mk("veclen_line", [(0, 9350, 0), (20, 9350, 0)], 1)
+        ctx.view_layer.update()
+        pick([ln])
+        r, new = _new_surface(bpy.ops.surfcore.extrude, direction="PICKED", picked_vector=big.name, distance=vm.length(big))
+        top = None
+        if r == {'FINISHED'} and len(new) == 1:
+            P = np.array(se_mod().sworld(new[0])[6]) / k
+            top = round(float(P[:, 2].max()), 6)
+        res["extrude"] = top is not None and abs(top - 2000) < 1e-6 * 2000
+        # save and reload (appended from the written file)
+        bpy.data.libraries.write(path, {big, bpy.data.objects["SMOKE_veclen_0.05mm"]})
+        with bpy.data.libraries.load(path, link=False) as (src, dst):
+            dst.objects = ["SMOKE_veclen_2m", "SMOKE_veclen_0.05mm"]
+        for o, (label, b) in zip(dst.objects, (("2 m", (40, 9300, 2000)), ("0.05 mm", (40.03, 9300.04, 0)))):
+            ctx.collection.objects.link(o)
+            ctx.view_layer.update()
+            res[label + " reload"] = o is not None and off(o, org, b) < 1e-9 * 2000
+        # an older file's vector (no key) and a display size changed by hand: the display size
+        old = cs.build(ctx, "VECTOR", [Vector(org) * k, Vector((40, 9300, 300)) * k])
+        old.name = "SMOKE_veclen_old"
+        del old[vm.LENGTH]
+        res["old file"] = off(old, org, (40, 9300, 300)) < 1e-6
+        hand = cs.build(ctx, "VECTOR", [Vector(org) * k, Vector((40, 9300, 300)) * k])
+        hand.name = "SMOKE_veclen_hand"
+        hand.empty_display_size = 100 * k
+        res["by hand"] = off(hand, org, (40, 9300, 100)) < 1e-6
+        res["display clamped"] = round(big.empty_display_size, 4) == round(min(2000 * k, 1000.0), 4)
+    finally:
+        vm.finish(ctx.scene)
+        for n in [o.name for o in bpy.data.objects if o.name not in seen]:
+            if n in bpy.data.objects:
+                bpy.data.objects.remove(bpy.data.objects[n])
+        if os.path.exists(path):
+            os.remove(path)
+    bad = {n: v for n, v in res.items() if v is not True}
+    check("Construction Vector: its true length beside Blender's display size (0.0001 .. 1000 scene units): 2 m and 0.05 mm "
+          "vectors end where given (build, tool, set_ends, Esc, click lines, save / reload); Extrude along it by its length "
+          "reaches its end; older files and a display size set by hand read the display size", len(res) == 15 and not bad,
+          bad or res)
 
 
 def t_plane_manipulator():
@@ -44187,6 +44317,7 @@ for name, fn in (               # (one check a line: lines of several working co
     ("Construction plane modes", t_construction_plane_modes),
     ("Plane mode reset", t_plane_mode_reset),
     ("Vector manipulator", t_vector_manipulator),
+    ("Vector length", t_vector_length),
     ("Point on a renamed surface", t_point_surface_renamed),
     ("Plane manipulator", t_plane_manipulator),
     ("Plane on curve", t_plane_on_curve),
@@ -44436,6 +44567,7 @@ for name, fn in (               # (one check a line: lines of several working co
     ("Offset loops Alias", t_offset_loops_alias),
     ("COS COS trim", t_cos_cos_trim),
     ("Pick Chain far part", t_pick_chain_far_part),
+    ("Pick Chain large cylinder", t_pick_chain_large_cylinder),
     ("Unify Alias", t_unify_alias),
     ("Shell Stitch Alias", t_shell_stitch_alias),
     ("Duplicate Mirror Alias", t_duplicate_mirror_alias),

@@ -170,6 +170,9 @@ class SURFCORE_OT_construction(bpy.types.Operator):
         if self.kind == "PLANE":
             ob.scale = (1.0, 1.0, 0.001)
         ob["sc_construction"] = self.kind
+        if self.kind == "VECTOR":
+            from .vecman import set_length
+            set_length(ob, self.size)                   # the true length (the display size is kept within 0.0001 .. 1000)
         context.collection.objects.link(ob)
         for o in context.selected_objects:
             o.select_set(False)
