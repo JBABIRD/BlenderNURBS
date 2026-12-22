@@ -2753,7 +2753,7 @@ def _start_components_step(context, name):
 
 def _step_buttons(context, region, area):
     """[(label, action, x, y, w, h)] at the bottom right of the view (as Trim's)."""
-    s = context.preferences.system.ui_scale
+    s = context.preferences.system.ui_scale or 1.0      # 0 in a background Blender (no window)
     w, h, gap = int(64 * s), int(24 * s), int(6 * s)
     right = region.width - int(12 * s)
     for r in area.regions:

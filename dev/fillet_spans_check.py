@@ -139,6 +139,16 @@ def main():
         n, tol, same = max(best, key=lambda r: r[0])
         print("  %-6s fit: best %d of %d at tol %.4f mm; missed: %s" % (weight, n, len(data), tol,
                                                                        ", ".join(str(d[0]) for d, ok in zip(data, same) if not ok)))
+    print("4. Alias' own fits (automatic and Explicit Control, fillet_variable_explicit_spans_2027.json): largest deviation from the law")
+    expl = [(c["points"], np.unique(np.array(c["knots"], float)), np.array(c["cv_offsets"], float))
+            for c in json.loads((ROOT / "alias_check" / "fillet_variable_explicit_spans_2027.json").read_text())["cases"]]
+    x = np.linspace(0.0, 1.0, 100001)
+    for tag, rows in (("automatic", data), ("explicit", expl)):
+        for pts, br, cv in rows:
+            if len(br) <= 3 and pts[1][0] == 0.5:
+                err = np.abs(BSpline(knots(br), cv, 5)(x) - law(pts, x))
+                print("  %-9s %-28s %d spans: %.6f mm at s %.4f; span-weighted least squares %.6f" % (
+                    tag, pts, len(br) - 1, err.max(), x[err.argmax()], max(span_errors(pts, br))))
 
 
 if __name__ == "__main__":

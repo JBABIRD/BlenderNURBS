@@ -1242,7 +1242,7 @@ class TrimSession:
 # --------------------------------------------------------------------------- canvas buttons
 
 def _ui_scale(context):
-    return context.preferences.system.ui_scale
+    return context.preferences.system.ui_scale or 1.0     # 0 in a background Blender (no window)
 
 
 def button_rects(context, region, area, session):

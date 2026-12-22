@@ -12075,6 +12075,9 @@ def t_menu_commands():
         res["followed"] = abs((C1 - C0)[:, 2].max() - 10 * k) < 1e-6 * k
         S["sc_metadata"] = json.dumps({"tool": "surfcore.skin"})
         pick([S])
+        # Alias 2027.1 (alias_check/DELETE_HISTORY_2027.md): the question only with history; the report names its type
+        res["history found: question, type Skin"] = (mt.refusal(mt.history_targets(ctx)) is None and mt.history_types(S) == ["Skin"]
+                                                     and "sc_build" in S)
         r4 = bpy.ops.surfcore.delete_construction_history()
         gone = not any(key in S for key in ("sc_build", "sc_tool"))
         C2 = np.array(root.surface_tuple(S, world=True)[6])
@@ -12085,9 +12088,25 @@ def t_menu_commands():
         res["history deleted, shape kept, no longer follows"] = (r4 == {'FINISHED'} and gone and np.abs(C2 - C1).max() < 1e-12
                                                                 and np.abs(C3 - C2).max() < 1e-12 and mt.inputs_of(S) == [])
         res["metadata stays with Delete Construction History"] = "sc_metadata" in S and S.get("sc_comment") == "door panel, check gap"
+        res["metadata found: question"] = mt.refusal([S], "metadata") is None
         r5 = bpy.ops.surfcore.delete_construction_metadata()
         res["metadata deleted"] = r5 == {'FINISHED'} and "sc_metadata" not in S and gone
         res["nothing left to delete"] = bpy.ops.surfcore.delete_construction_history() == {'CANCELLED'}
+        # Alias' messages: picked objects without history / metadata, nothing picked (no question in either case)
+        res["picked, no history: Alias' message"] = (mt.refusal(mt.history_targets(ctx)) == "No active objects have construction history."
+                                                     and mt.refusal([S], "metadata") == "No active objects have construction metadata."
+                                                     and bpy.ops.surfcore.delete_construction_metadata() == {'CANCELLED'})
+        pick([])
+        res["nothing picked: Alias' message"] = (mt.refusal(mt.history_targets(ctx)) == "No active objects to delete construction history for."
+                                                 and mt.refusal([], "metadata") == "No active objects to delete construction metadata for."
+                                                 and bpy.ops.surfcore.delete_construction_history() == {'CANCELLED'})
+        # the report after Yes: "Construction history of type 'SurfaceFillet' removed", Soft Mod's link as 'SoftMod'
+        S["sc_softmod"] = "{}"
+        sm = mt.history_types(S)
+        del S["sc_softmod"]
+        res["removed: Alias' type names"] = (mt.removed_message([mt._op_type("surfcore.surface_fillet")])
+                                             == "Construction history of type 'SurfaceFillet' removed" and sm == ["SoftMod"]
+                                             and mt.removed_message(["Skin", "SoftMod"]) == "Construction history of types 'Skin' and 'SoftMod' removed")
     finally:
         for o in made:
             if bpy.data.objects.get(o.name) is not None:
@@ -12096,7 +12115,7 @@ def t_menu_commands():
                 bpy.data.objects.remove(o)
     check("Menu commands: History Visualizer inputs / outputs of a skin picked, Information Window's degree / spans / CVs, "
           "Edit Comment, Delete Construction History (shape kept, no longer follows), Delete Construction Metadata",
-          len(res) == 12 and all(res.values()), str({k_: v for k_, v in res.items() if not v}))
+          len(res) == 17 and all(res.values()), str({k_: v for k_, v in res.items() if not v}))
 
 
 def t_groups():
@@ -23333,13 +23352,26 @@ def t_stitch_seam_metadata_chain():
     r, so3, c3, seams3, sts3, grp3 = _stitch_run(stitch_spacing=3 * k, trim_stitch=False, history=False)
     area, region = _view3d()
     res = {}
+    bg = bpy.app.background         # Blender runs execute for INVOKE_DEFAULT there (no window events): the tool cannot start
+    if bg:                          # and wait; its start's metadata.load is called on a stand-in for the operator instead
+        from types import SimpleNamespace as NS
+        cls = sys.modules[M + ".stitchseam"].SURFCORE_OT_stitch_seam
+        stand = type("Stand", (), {"bl_label": cls.bl_label, "_sc_length_defaults": getattr(cls, "_sc_length_defaults", {}),
+                                   "properties": NS(bl_rna=bpy.ops.surfcore.stitch_seam.get_rna_type()),
+                                   "report": lambda self, a, b: None})
     for key, src in (("history", seams[0]), ("none", seams3[0] if seams3 else None)):
         if src is None:
             continue
         md._last_loaded.clear()
         pick([src])
-        with ctx.temp_override(window=ctx.window, area=area, region=region):
-            r2 = bpy.ops.surfcore.stitch_seam('INVOKE_DEFAULT', trim_stitch=False)
+        if bg:
+            op = stand()
+            got = md.load(op, bpy.context, "surfcore.stitch_seam")
+            r2 = ["no window: " + ("loaded 3 mm" if got and abs(getattr(op, "stitch_spacing", 0.0) - 3 * k) < 1e-6 * k else
+                                   "nothing loaded")]
+        else:
+            with ctx.temp_override(window=ctx.window, area=area, region=region):
+                r2 = sorted(bpy.ops.surfcore.stitch_seam('INVOKE_DEFAULT', trim_stitch=False))
         if pr.waiting.get("tool"):              # it waits for the curves: end it (a timer event ends its modal)
             pr._session["id"] += 1
             pr.waiting["tool"] = None
@@ -23347,12 +23379,14 @@ def t_stitch_seam_metadata_chain():
             wm = ctx.window_manager
             tm = wm.event_timer_add(0.05, window=ctx.window)
             bpy.app.timers.register(lambda: wm.event_timer_remove(tm), first_interval=0.5)
-        res[key] = (sorted(r2), md._last_loaded.get("surfcore.stitch_seam", {}).get("stitch_spacing"),
-                    src.select_get())
-    ok = (len(res) == 2 and res["history"][1] is None and res["none"][0] == ['RUNNING_MODAL']
+        res[key] = (r2, md._last_loaded.get("surfcore.stitch_seam", {}).get("stitch_spacing"), src.select_get())
+    started = ["no window: loaded 3 mm"] if bg else ['RUNNING_MODAL']
+    ok = (len(res) == 2 and res["history"][1] is None and res["none"][0] == started
           and abs((res["none"][1] or 0.0) - 0.003) < 1e-9 and not res["none"][2])
     check("Stitch And Seam Create Metadata: a seam without history picked alone lends its settings at the start "
           "(Stitch Spacing 3 mm), is un-picked and the tool waits for curves; one with history lends nothing", ok, res)
+    if bg:
+        print("  (background: the start's metadata load only; that the tool waits for curves needs a window)")
     pts = [(0.0, 9700 * k, 0.0), (0.0, 9710 * k, 0.0), (10 * k, 9700 * k, 0.0), (10 * k, 9710 * k, 0.0)]
     pl = root.create_cage("SMOKE_mdoff", (1, 1, [0, 0, 1, 1], [0, 0, 1, 1], 2, 2, pts, None), [ctx.collection])
     root.rebuild_display(pl)
@@ -23667,20 +23701,34 @@ def t_variable_fillet_manipulators():
               ok, f"{applied} {spec['mids']} r {r_mid:.4f} {fr._state['note']}")
         area, region = _view3d()
         hit_ok, hinfo = None, "no 3D view"
-        if area is not None:
+        loc, rot, dist = Vector(((X + 690) * k, 150 * k, 10 * k)), Quaternion((0.6, 0.35, 0.35, 0.6)).normalized(), 500 * k
+
+        def hits_in(region, r3d):
+            arc, c, a, _b = fr.manipulator(fr._state["stations"], 0.5, 12 * k)
+            q = fr._to_px(region, r3d, [arc[8], (c + a) / 2, fr._at(fr._state["stations"], 0.25, "guide")])
+            hits = [fr.hit(region, r3d, p) for p in q]
+            return (hits[0] == ("R", 1) and hits[1] == ("P", 1) and hits[2] is not None and hits[2][0] == "G"
+                    and abs(hits[2][1] - 0.25) < 0.01), str(hits)
+        if bpy.app.background:          # no GPU there: region_3d.update() would crash Blender; the same view made up
+            from types import SimpleNamespace as NS
+            from mathutils import Matrix
+            w_, h_, near, far = 1400, 1000, 0.01 * k, 10000 * k
+            f_ = 2 * 50 / 72                                 # Blender's default lens 50 mm, sensor 72 mm (fitted to the width)
+            Wm = Matrix(((f_, 0, 0, 0), (0, f_ * w_ / h_, 0, 0), (0, 0, (far + near) / (near - far), 2 * far * near / (near - far)),
+                         (0, 0, -1, 0)))
+            Vm = (Matrix.Translation(loc) @ rot.to_matrix().to_4x4() @ Matrix.Translation((0, 0, dist))).inverted()
+            r3d = NS(view_matrix=Vm, window_matrix=Wm, perspective_matrix=Wm @ Vm, is_perspective=True, view_perspective='PERSP',
+                     view_location=loc, view_rotation=rot, view_distance=dist)
+            hit_ok, hinfo = hits_in(NS(x=0, y=0, width=w_, height=h_, type='WINDOW'), r3d)
+            hinfo += " (background: a made-up view)"
+        elif area is not None:
             r3d = area.spaces.active.region_3d
             view = (r3d.view_perspective, r3d.view_rotation.copy(), r3d.view_location.copy(), r3d.view_distance)
             try:
                 r3d.view_perspective = 'PERSP'
-                r3d.view_location = Vector(((X + 690) * k, 150 * k, 10 * k))
-                r3d.view_rotation = Quaternion((0.6, 0.35, 0.35, 0.6)).normalized()
-                r3d.view_distance = 500 * k
+                r3d.view_location, r3d.view_rotation, r3d.view_distance = loc, rot, dist
                 r3d.update()
-                arc, c, a, _b = fr.manipulator(fr._state["stations"], 0.5, 12 * k)
-                q = fr._to_px(region, r3d, [arc[8], (c + a) / 2, fr._at(fr._state["stations"], 0.25, "guide")])
-                hits = [fr.hit(region, r3d, p) for p in q]
-                hit_ok = hits[0] == ("R", 1) and hits[1] == ("P", 1) and hits[2][0] == "G" and abs(hits[2][1] - 0.25) < 0.01
-                hinfo = str(hits)
+                hit_ok, hinfo = hits_in(region, r3d)
             finally:
                 r3d.view_perspective, r3d.view_rotation, r3d.view_location, r3d.view_distance = view
         check("Variable fillet manipulators: the hit test finds the arc, the radius lines and the guide line", hit_ok, hinfo)
@@ -38284,20 +38332,23 @@ def t_prop_mod_alias():
 
 
 def t_soft_weights():
-    """Soft Proportional Modification's weights (softweights.py; formulas not compared with Alias): a row of CVs with known distances for every
-    falloff type and Proportionality Method, the border of the region, closed hulls, against a plain equation solver for Diffusion."""
+    """Soft Proportional Modification's weights (softweights.py; Alias 2027.1's formulas, "Soft Proportional Modification Alias" compares
+    them with Alias): a row of CVs with known distances for every falloff type and Proportionality Method, the border of the region,
+    closed hulls, Diffusion against a plain Jacobi loop; the older formulas (stages without "rule", older histories) as they were."""
     sw = sys.modules[M + ".softweights"]
-    base = dict(falloff_type="EXPONENTIAL", exponent=1.0, start=0.1, end=0.9, method="DISTANCE", auto_minimum=True, minimum_weight=0.0,
-                max_iterations=300, edge_weighted=True)
+    old = dict(falloff_type="EXPONENTIAL", exponent=1.0, start=0.1, end=0.9, method="DISTANCE", auto_minimum=True, minimum_weight=0.0,
+               max_iterations=300, edge_weighted=True)
+    base = {**old, "rule": sw.RULE}
     row = lambda xs: np.array([(x * k, 0.0, 0.0) for x in xs], dtype=float)
     line, P = sw.Net(9, 1), row(range(0, 90, 10))
 
     def w(net=line, P=P, a=(0,), p=(1, 2, 3, 4), **o):
         return sw.weights([(net, P, a, p)], {**base, **o})[0]
-    s = lambda t: 3 * t * t - 2 * t ** 3
+    s3 = lambda t: 3 * t * t - 2 * t ** 3
+    s5 = lambda t: 6 * t ** 5 - 15 * t ** 4 + 10 * t ** 3
     near = lambda a, b, tol=1e-12: np.abs(np.asarray(a) - np.asarray(b)).max() < tol
     got = {}
-    for m in ("DISTANCE", "VOLUME"):                 # even row: Proportional Mod's law 1 - k / (n + 1); 0 one leg behind the region
+    for m in ("DISTANCE", "VOLUME"):                 # even row: 0 at the CV behind the region that takes no part
         got[m] = near(w(method=m), [1, .8, .6, .4, .2, 0, 0, 0, 0])
         got[m + " exponent 2"] = near(w(method=m, exponent=2.0), [1, .64, .36, .16, .04, 0, 0, 0, 0])
         got[m + " exponent 0"] = near(w(method=m, exponent=0.0), [1, 1, 1, 1, 1, 0, 0, 0, 0])
@@ -38305,28 +38356,57 @@ def t_soft_weights():
         got[m + " minimum 0.2"] = near(w(method=m, auto_minimum=False, minimum_weight=0.2), [1, .8, .6, .4, .2, 0, 0, 0, 0])
         got[m + " minimum 1"] = near(w(method=m, auto_minimum=False, minimum_weight=1.0), [1, 1, 1, 1, 1, 0, 0, 0, 0])
         x = (np.array([.25, .5, .75]) - .1) / .8
-        got[m + " smooth"] = near(w(method=m, falloff_type="SMOOTHSTEP", auto_minimum=False), [1, *(1 - s(x)), 0, 0, 0, 0, 0])
-        got[m + " smooth auto"] = near(w(method=m, falloff_type="SMOOTHSTEP"), [1, *(.2 + .8 * (1 - s(x))), .2, 0, 0, 0, 0])
-    # uneven row: by length, not by number; the distance goes round a corner of the hull, Volume straight across
+        got[m + " smooth"] = near(w(method=m, falloff_type="SMOOTHSTEP", auto_minimum=False), [1, *(1 - s5(x)), 0, 0, 0, 0, 0])
+        got[m + " smooth auto"] = near(w(method=m, falloff_type="SMOOTHSTEP"), [1, *(.2 + .8 * (1 - s5(x))), .2, 0, 0, 0, 0])
+        got[m + " older smooth"] = near(sw.weights([(line, P, (0,), (1, 2, 3, 4))], {**old, "method": m, "falloff_type": "SMOOTHSTEP",
+                                                                                      "auto_minimum": False})[0], [1, *(1 - s3(x)), 0, 0, 0, 0, 0])
+    # uneven row, all CVs taking part: by length, not by number; 0 at the farthest (Alias), older: one leg behind it
     U = row([0, 5, 20, 40])
     got["uneven"] = near(w(sw.Net(4, 1), U, p=(1, 2, 3), auto_minimum=False), [1, 1 - 5 / 40, 1 - 20 / 40, 0])
-    got["uneven auto"] = near(w(sw.Net(4, 1), U, p=(1, 2, 3)), [1, 1 - 5 / 60, 1 - 20 / 60, 1 - 40 / 60])
+    got["uneven auto"] = near(w(sw.Net(4, 1), U, p=(1, 2, 3)), [1, 1 - 5 / 40, 1 - 20 / 40, 0])
+    got["older uneven auto"] = near(sw.weights([(sw.Net(4, 1), U, (0,), (1, 2, 3))], old)[0], [1, 1 - 5 / 60, 1 - 20 / 60, 1 - 40 / 60])
+    # the CV that takes no part beyond the region counts by its own distance: an uneven last leg
+    V = row([0, 10, 20, 50, 60])
+    got["beyond"] = near(w(sw.Net(5, 1), V, p=(1, 2)), [1, 1 - 10 / 50, 1 - 20 / 50, 0, 0]) \
+        and near(w(sw.Net(5, 1), V, p=(1, 2), method="VOLUME"), [1, 1 - 10 / 50, 1 - 20 / 50, 0, 0])
     bent = np.array([(0, 0, 0), (10, 0, 0), (10, 10, 0), (0, 10, 0)], dtype=float) * k
     got["bent"] = (near(w(sw.Net(4, 1), bent, p=(1, 2, 3), auto_minimum=False), [1, 2 / 3, 1 / 3, 0])
                    and near(w(sw.Net(4, 1), bent, p=(1, 2, 3), auto_minimum=False, method="VOLUME"), [1, 1 - 1 / math.sqrt(2), 0, 1 - 1 / math.sqrt(2)]))
+    # Volume: the straight distance of the CV beyond, not the way to it (a hull bent back: the CV behind lies near the active one)
+    hook = np.array([(0, 0, 0), (10, 0, 0), (20, 0, 0), (20, 10, 0), (5, 10, 0)], dtype=float) * k
+    got["beyond straight"] = near(w(sw.Net(5, 1), hook, p=(1, 2, 3), method="VOLUME"), [1, 1 - 10 / math.hypot(20, 10), 1 - 20 / math.hypot(20, 10), 0, 0])
     # a CV that is not reached over the hull does not move (Distance, Diffusion), with Volume it does, on another object as well
-    got["gap"] = near(w(p=(1, 2, 5)), [1, 2 / 3, 1 / 3, 0, 0, 0, 0, 0, 0]) and w(p=(1, 2, 5), method="VOLUME")[5] > 0
+    got["gap"] = near(w(p=(1, 2, 5)), [1, 2 / 3, 1 / 3, 0, 0, 0, 0, 0, 0]) and near(w(p=(1, 2, 5), method="VOLUME")[[0, 1, 2, 5]], [1, 5 / 6, 4 / 6, 1 / 6])
     two = [(line, P, (0,), (1, 2)), (sw.Net(2, 1), row([15, 30]) + (0, 0, 0), (), (0, 1))]
     a, b = sw.weights(two, {**base, "method": "VOLUME", "auto_minimum": False})
     got["other object"] = near(a[:3], [1, 2 / 3, 1 / 3]) and near(b, [.5, 0]) and near(sw.weights(two, base)[1], [0, 0])
-    # Diffusion: the solution of the linear equations; on an even row with a free CV behind the region the straight line
-    got["diffusion even"] = near(w(method="DIFFUSION"), [1, .8, .6, .4, .2, 0, 0, 0, 0], 1e-9)
-    got["diffusion uneven"] = near(w(sw.Net(5, 1), row([0, 5, 20, 40, 50]), p=(1, 2, 3), method="DIFFUSION"), [1, .9, .6, .2, 0], 1e-9) \
-        and near(w(sw.Net(5, 1), row([0, 5, 20, 40, 50]), p=(1, 2, 3), method="DIFFUSION", edge_weighted=False), [1, .75, .5, .25, 0], 1e-9)
+
+    # Diffusion: Jacobi steps from 0.5 (active 1, the CVs that take no part 0) until Max Iterations or a step below 2e-4
+    def jacobi(G, Q, act, pas, n, weighted=True):
+        h = np.zeros(G.n)
+        h[pas], h[act] = 0.5, 1.0
+        for _ in range(n):
+            new = h.copy()
+            for i in pas:
+                js = [j for j in G.next[i] if j >= 0]
+                c = [1 / np.linalg.norm(Q[i] - Q[j]) if weighted else 1.0 for j in js]
+                new[i] = sum(ci * h[j] for ci, j in zip(c, js)) / sum(c)
+            stop = np.abs(new - h).max() < 2e-4
+            h = new
+            if stop:
+                break
+        return h
     G = sw.Net(7, 6)
     rnd = np.random.default_rng(3)
     Q = np.array([(i * 10, j * 8, 0) for i in range(7) for j in range(6)], dtype=float) + rnd.uniform(-2, 2, (42, 3))
     act, pas = [20, 21], [i * 6 + j for i in range(1, 6) for j in range(0, 5) if i * 6 + j not in (20, 21)]
+    got["diffusion row"] = near(w(method="DIFFUSION", max_iterations=3), jacobi(line, P, [0], [1, 2, 3, 4], 3), 1e-12) \
+        and near(w(method="DIFFUSION"), [1, .8, .6, .4, .2, 0, 0, 0, 0], 2e-3)
+    got["diffusion net"] = near(w(G, Q * k, act, pas, method="DIFFUSION", max_iterations=5000), jacobi(G, Q, act, pas, 5000), 1e-12) \
+        and near(w(G, Q * k, act, pas, method="DIFFUSION", edge_weighted=False, max_iterations=7), jacobi(G, Q, act, pas, 7, False), 1e-12)
+    few = w(G, Q * k, act, pas, method="DIFFUSION", max_iterations=1)
+    got["few iterations"] = few[act].min() == 1.0 and few.max() <= 1.0 and 0.2 < few[pas].min() < 0.5
+    # older: the solution of the linear equations, from 0
     A, r = np.zeros((42, 42)), np.zeros(42)
     for i in range(42):
         if i in pas:
@@ -38336,14 +38416,15 @@ def t_soft_weights():
                 A[i, j] -= c
         else:
             A[i, i], r[i] = 1.0, float(i in act)
-    got["diffusion net"] = near(w(G, Q * k, act, pas, method="DIFFUSION", max_iterations=5000), np.linalg.solve(A, r), 1e-9)
-    few = w(G, Q * k, act, pas, method="DIFFUSION", max_iterations=2)
-    got["few iterations"] = few[act].min() == 1.0 and few.max() <= 1.0 and few[pas].min() == 0.0 and few[pas].max() > 0.2
+    got["older diffusion"] = near(sw.weights([(G, Q * k, act, pas)], {**old, "method": "DIFFUSION", "max_iterations": 5000})[0],
+                                  np.linalg.solve(A, r), 1e-9)
     # a closed hull goes round the seam, the doubled rows have their firsts' weights; distances by another algorithm (Floyd)
     ring = sw.Net(11, 1, (3, 0))
     C = np.array([(math.cos(2 * math.pi * (i % 8) / 8), math.sin(2 * math.pi * (i % 8) / 8), 0) for i in range(11)]) * 10 * k
     v = w(ring, C, (0,), (1, 2, 7, 6))
     got["closed"] = near(v, [1, 2 / 3, 1 / 3, 0, 0, 0, 1 / 3, 2 / 3, 1, 2 / 3, 1 / 3]) and len(ring.edges()) == 8
+    # Alias' hook: the leg from the farthest passive CV to the one beyond counts, though that one lies next to the active CV
+    got["hook"] = near(w(ring, C, (0,), (1, 2, 3, 4, 5, 6))[:8], [1, 6 / 7, 5 / 7, 4 / 7, 3 / 7, 2 / 7, 1 / 7, 0])
     d, _leg = sw.path_distances(G, Q, act, pas)
     F, part = np.full((42, 42), np.inf), set(act + pas)
     for i in part:
@@ -38356,12 +38437,12 @@ def t_soft_weights():
     got["paths"] = np.allclose(d, F[act].min(axis=0), rtol=0, atol=1e-9)
     bad = [n for n, ok in got.items() if not ok]
     check("Soft Proportional Modification weights: Exponential, SmoothStep, Minimum Weight, Distance, Volume and Diffusion at known distances, "
-          "0 outside, closed hulls", not bad, bad)
+          "0 outside, closed hulls, older formulas", not bad, bad)
 
 
 def t_soft_mod():
-    """Soft Proportional Modification (softmod.py): the steps and drags without a window, results measured on the objects. The result is not
-    compared with Alias."""
+    """Soft Proportional Modification (softmod.py): the steps and drags without a window, results measured on the objects. The weights are
+    Alias 2027.1's (worked out apart here); the steps and drags were not compared with Alias."""
     from types import SimpleNamespace as NS
     from mathutils import Matrix, Vector
     sm, sy = sys.modules[M + ".softmod"], sys.modules[M + ".symmodel"]
@@ -38397,6 +38478,25 @@ def t_soft_mod():
         made.append(ob)
         return ob
     cvs = lambda ob: np.array(root.to_world(ob, root.cage_points(ob))) / k
+    nbrs = lambda q: [q + x for x, ok in ((-7, q >= 7), (7, q < 42), (-1, q % 7 > 0), (1, q % 7 < 6)) if ok]
+
+    def alias_w(P, act, pas, nu=7, nv=7):
+        """Distance weights of a nu x nv plate by Alias' rule, worked out apart: shortest ways over the CVs taking part (Floyd), 0 at the
+        farthest of the passive CVs and of the ways one leg on from a CV taking part to one that does not."""
+        n, part = nu * nv, set(act) | set(pas)
+        nb = lambda q: [q + x for x, ok in ((-nv, q >= nv), (nv, q < n - nv), (-1, q % nv > 0), (1, q % nv < nv - 1)) if ok]
+        F = np.full((n, n), np.inf)
+        for i in part:
+            F[i, i] = 0.0
+            for j in nb(i):
+                if j in part:
+                    F[i, j] = np.linalg.norm(P[i] - P[j])
+        for m in range(n):
+            F = np.minimum(F, F[:, m:m + 1] + F[m:m + 1])
+        d = F[list(act)].min(axis=0)
+        ways = [d[j] + np.linalg.norm(P[q] - P[j]) for q in range(n) if q not in part for j in nb(q) if j in part and np.isfinite(d[j])]
+        full = max([d[q] for q in pas] + ways)
+        return np.where(np.isfinite(d), 1 - np.where(np.isfinite(d), d, 0) / full, 0)
 
     def px(s, rv, name, i):
         return s.pixels(region, rv)[name][i]
@@ -38434,9 +38534,10 @@ def t_soft_mod():
         way = lambda i, j: min(sum(q) for q in [[L[3, "v"]] * abs(j - 3) + [L[j, "u"]] * abs(i - 3), [L[3, "u"]] * abs(i - 3) + [L[i, "v"]] * abs(j - 3)])
         dist = np.array([way(i, j) if abs(i - 3) + abs(j - 3) <= 2 else np.inf for i in range(7) for j in range(7)])
         far = dist[np.isfinite(dist)].max()
-        last = max(dist[q] - min(dist[q + x] for x in (-7, 7, -1, 1) if np.isfinite(dist[q + x])) for q in range(49) if dist[q] == far)
-        want = np.where(np.isfinite(dist), 1 - np.where(np.isfinite(dist), dist, 0) / (far + last), 0)
-        got["drag"] = np.abs(D - want[:, None] * (10.0, 5.0, 0.0)).max() < 2e-6 and 0.3 < want[10] < 0.35
+        beyond = max(dist[n] + np.linalg.norm(base[q] - base[n]) for q in range(49) if not np.isfinite(dist[q]) for n in nbrs(q) if np.isfinite(dist[n]))
+        want = np.where(np.isfinite(dist), 1 - np.where(np.isfinite(dist), dist, 0) / max(far, beyond), 0)
+        got["drag"] = np.abs(D - want[:, None] * (10.0, 5.0, 0.0)).max() < 2e-6 and 0.3 < want[10] < 0.35 \
+            and np.abs(want - alias_w(base, [24], [q for q in range(49) if np.isfinite(dist[q]) and q != 24])).max() < 1e-9
         got["outside exact"] = all(root.cage_points(ob)[q] == exact[q] for q in range(49) if not want[q])
         # ---- the options change the result; typed ABS and REL; precise drag
         st_.falloff_type = "SMOOTHSTEP"
@@ -38518,7 +38619,8 @@ def t_soft_mod():
             n = np.array(sc.surface_eval(S0, [(u, v)])[1][0])
             rows.append((float(D[q] @ n), float(np.linalg.norm(np.cross(D[q], n)))))
         amt = rows[0][0]
-        got["nuv"] = amt > 1 and max(r_[1] for r_ in rows) < 1e-4 and np.abs(np.array([r_[0] for r_ in rows[1:]]) / amt - 0.5).max() < 1e-4 \
+        wr = alias_w(bowl, [24], [17, 31, 23, 25])[[17, 31, 23, 25]]
+        got["nuv"] = amt > 1 and max(r_[1] for r_ in rows) < 1e-4 and np.abs(np.array([r_[0] for r_ in rows[1:]]) / amt - wr).max() < 1e-4 \
             and np.abs(D[[24, 17], :2]).max() > 0.5
         s.discard()
         got["discard exact"] = [tuple(p) for p in root.cage_points(ob)] == [tuple(p) for p in np.array(S0[6])] or np.abs(cvs(ob) - bowl).max() < 1e-9
@@ -38529,13 +38631,13 @@ def t_soft_mod():
         drag(s, top, mid, unit(ar[0][4] - ar[0][3]) * 30)
         D = cvs(ob) - bowl
         got["slide"] = len(s.arrows(region, top)) == 4 and np.linalg.norm(np.cross(D[24], bowl[31] - bowl[24])) < 1e-4 \
-            and np.linalg.norm(np.cross(D[17], bowl[24] - bowl[17])) < 1e-4 and abs(np.linalg.norm(D[17]) / np.linalg.norm(D[24]) - .5) < 1e-6 and D[24, 0] > 4
+            and np.linalg.norm(np.cross(D[17], bowl[24] - bowl[17])) < 1e-4 and abs(np.linalg.norm(D[17]) / np.linalg.norm(D[24]) - wr[0]) < 1e-6 and D[24, 0] > 4
         s.discard()
         st_.mode = "PARALLEL"
         a, b = px(s, tilted, ob.name, 0), px(s, tilted, ob.name, 1)
         drag(s, tilted, (a + b) / 2, (b - a) * 0.5)
         D = cvs(ob) - bowl
-        got["parallel"] = np.linalg.norm(D[24]) > 1 and np.linalg.norm(np.cross(unit(D[24]), unit(bowl[1] - bowl[0]))) < 1e-5 and np.abs(D[17] - D[24] / 2).max() < 1e-5
+        got["parallel"] = np.linalg.norm(D[24]) > 1 and np.linalg.norm(np.cross(unit(D[24]), unit(bowl[1] - bowl[0]))) < 1e-5 and np.abs(D[17] - D[24] * wr[0]).max() < 1e-5
         s.discard()
         st_.mode = "XYZ"
         three = []
@@ -38585,10 +38687,9 @@ def t_soft_mod():
         t = sm.opened(op, ob)
         t.options_changed()
         redo = cvs(ob)
-        want2 = np.zeros(49)
-        z = [np.linalg.norm(base[a] - base[b]) for a, b in ((24, 17), (17, 10))]
-        want2[[24, 17, 31, 10, 38]] = [1, (1 - z[0] / (3 * z[0])) ** 2, (1 - 1 / 3) ** 2, (1 / 3) ** 2, (1 / 3) ** 2]
-        got["redo"] = abs(first[17, 2] - base[17, 2] - 4) < 1e-5 and np.abs(redo - base - want2[:, None] * (0, 0, 6)).max() < 1e-5 and len(rec.stages) == 1
+        want1 = alias_w(base, [24], [17, 10, 31, 38])               # (0 at 37, 39 beyond 38: a little farther than 3 and 45)
+        want2 = want1 ** 2
+        got["redo"] = abs(first[17, 2] - base[17, 2] - 6 * want1[17]) < 1e-5 and np.abs(redo - base - want2[:, None] * (0, 0, 6)).max() < 1e-5 and len(rec.stages) == 1
         t.discard()
         got["exact back"] = [tuple(p) for p in root.cage_points(ob)] == C0
         # the operator run again with its record, as the options window does: from the CVs before the tool, whatever they are now
@@ -38599,12 +38700,25 @@ def t_soft_mod():
         got["run again"] = r == again == {'FINISHED'} and np.abs(cvs(ob) - base - want2[:, None] * (0, 0, 3)).max() < 1e-5
         bpy.ops.surfcore.soft_mod(record=t.record(), move=(0, 0, 0))
         got["amount 0"] = [tuple(p) for p in root.cage_points(ob)] == C0 and sm.KEY not in ob
+        # an older history (stages without "rule") is computed again by the older formulas: 0 one leg behind the farthest passive CV
+        ob_old = plate("older")
+        bpy.ops.surfcore.soft_mod(active=json.dumps({ob_old.name: [24]}), passive=json.dumps({ob_old.name: [17, 10, 31, 38]}), move=(0, 0, 6 * k),
+                                  method="DISTANCE", falloff_type="EXPONENTIAL", exponent=1.0, auto_minimum=True)
+        h = json.loads(ob_old[sm.KEY])
+        for stg in h["stages"]:
+            stg["o"].pop("rule", None)
+        ob_old[sm.KEY] = json.dumps(h)
+        sm.opened(st_, ob_old).write()
+        ctx.view_layer.update()
+        older = np.zeros(49)
+        older[[24, 17, 31, 10, 38]] = [1, 2 / 3, 2 / 3, 1 / 3, 1 / 3]
+        got["older history"] = np.abs(cvs(ob_old) - base - older[:, None] * (0, 0, 6)).max() < 1e-5 and "rule" not in json.loads(ob_old[sm.KEY])["stages"][0]["o"]
         # Volume over two objects, one opened again with both
         o2 = plate("second", P=base + (70, 0, 0))
         bpy.ops.surfcore.soft_mod(active=json.dumps({nm: [45]}), passive=json.dumps({nm: [38], o2.name: [3, 10]}), method="VOLUME", move=(0, 0, 4 * k))
         b2 = base + (70, 0, 0)
         ds = [np.linalg.norm(q - base[45]) for q in (base[38], b2[3], b2[10])]
-        full = max(ds) + min(np.linalg.norm(b2[10] - q) for q in (b2[3], base[45], base[38]))
+        full = max(ds + [np.linalg.norm(q - base[45]) for q in [base[n] for n in (44, 46, 31, 37, 39)] + [b2[n] for n in (2, 4, 9, 11, 17)]])
         vol = [(cvs(ob) - base)[38, 2], (cvs(o2) - b2)[3, 2], (cvs(o2) - b2)[10, 2]]
         got["two objects"] = np.abs(np.array(vol) - [4 * (1 - d / full) for d in ds]).max() < 1e-5 and set(sm.opened(st_, o2).parts) == {nm, o2.name}
         # ---- a surface with history of its own: rebuilt from its curves it is modified again
@@ -38624,8 +38738,10 @@ def t_soft_mod():
         ctx.view_layer.update()
         D = cvs(sk_) - C0
         lift = np.where(np.abs(C0[:, 1] - 400) < 1e-3, 10.0, 0.0)
+        sd = json.loads(sk_["sc_surface"])
+        w1 = alias_w(C0 + lift[:, None] * (0, 0, 1), [0], [1], sd["nu"], sd["nv"])[1]       # (on the surface built again)
         lift[0] += 8
-        lift[1] += 8 * 0.5
+        lift[1] += 8 * w1
         got["follows"] = n >= 4 and np.abs(D[:, 2] - lift).max() < 1e-4
         s = sm.opened(st_, sk_)
         s.discard()
@@ -38672,6 +38788,59 @@ def t_soft_mod():
         for o in made:
             for c in list(o.children):
                 bpy.data.objects.remove(c, do_unlink=True)
+            bpy.data.objects.remove(o, do_unlink=True)
+
+
+def t_soft_alias():
+    """Soft Proportional Modification as Alias 2027.1 (alias_check/soft_mod_2027.json): the recorded plate (degree 3, 9 x 9 CVs on a 20 mm
+    grid), the middle CV (or [3][0]) moved 10 mm in z by the operator with every recorded case's options; dz / 10 against Alias' weights.
+    The 5 x 5 block's cases were a second move: their plate is built as the first move left it (the recording's distance_exp1)."""
+    import json
+    st_ = ctx.scene.surfcore_softmod
+    keep = {p.identifier: getattr(st_, p.identifier) for p in st_.bl_rna.properties if p.identifier not in {"rna_type", "name"}}
+    path = os.path.join(os.environ.get("SC_TREE") or os.path.join(os.path.expanduser("~"), "Documents", "surfcore"), "alias_check", "soft_mod_2027.json")
+    with open(path, encoding="utf-8") as f:
+        rec = json.load(f)
+    cases = {c["name"]: c for c in rec["cases"]}
+    kn = [0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 6, 6, 6]
+    names = {"Distance": "DISTANCE", "Volume": "VOLUME", "Diffusion": "DIFFUSION", "Exponential": "EXPONENTIAL", "SmoothStep": "SMOOTHSTEP"}
+    made, diff = [], {}
+    try:
+        for c in rec["cases"]:
+            o = c["options"]
+            z = np.array(cases["distance_exp1"]["dz_mm"], dtype=float) if c["passive"].startswith("block") else np.zeros((9, 9))
+            P = [((1500.0 + 20.0 * i) * k, 20.0 * j * k, z[i, j] * k) for i in range(9) for j in range(9)]
+            ob = root.create_cage("SMOKE_softalias_" + c["name"], (3, 3, kn, kn, 9, 9, P, None), [ctx.collection])
+            made.append(ob)
+            ctx.view_layer.update()
+            root.rebuild_display(ob)
+            act = c["active"][0] * 9 + c["active"][1]
+            pas = {"all": [q for q in range(81) if q != act], "all but corner": [q for q in range(81) if q not in (act, 80)]}.get(
+                c["passive"], [i * 9 + j for i in range(2, 7) for j in range(2, 7) if i * 9 + j != act])
+            if c["passive"].startswith("hook"):                                 # "hook [1][6] [2][6] ...": the CVs named
+                pas = [int(i) * 9 + int(j) for i, j in re.findall(r"\[(\d+)\]\[(\d+)\]", c["passive"])]
+            before = np.array(root.to_world(ob, root.cage_points(ob))) / k
+            r = bpy.ops.surfcore.soft_mod(active=json.dumps({ob.name: [act]}), passive=json.dumps({ob.name: pas}), move=(0, 0, 10 * k),
+                                          method=names[o.get("method", "Distance")], falloff_type=names[o.get("falloff", "Exponential")],
+                                          exponent=float(o.get("exponent", 1.0)), start=float(o.get("start", 0.1)), end=float(o.get("end", 0.9)),
+                                          auto_minimum=bool(o.get("auto_minimum", True)), minimum_weight=float(o.get("minimum_weight", 0.0)),
+                                          max_iterations=int(o.get("max_iterations", 300)), edge_weighted=bool(o.get("edge_weighted", True)))
+            ctx.view_layer.update()
+            dz = (np.array(root.to_world(ob, root.cage_points(ob))) / k - before)[:, 2].reshape(9, 9)
+            diff[c["name"]] = float(np.abs(dz / 10.0 - np.array(c["dz_mm"], dtype=float) / 10.0).max()) if r == {'FINISHED'} else 1.0
+        bad = {n: round(e, 7) for n, e in diff.items() if e > 1e-5}
+        check(f"Soft Proportional Modification Alias: the weights of {len(diff)} recorded cases (Distance, Volume, Diffusion, SmoothStep, Minimum "
+              f"Weight, 5 x 5 block, all but a corner, active CV on the edge, hook) within 1e-5 (largest {max(diff.values()):.1e})",
+              len(diff) == len(rec["cases"]) and not bad, bad)
+    finally:
+        for n, v in keep.items():
+            try:
+                setattr(st_, n, v)
+            except (AttributeError, TypeError):
+                pass
+        for o in made:
+            for ch in list(o.children):
+                bpy.data.objects.remove(ch, do_unlink=True)
             bpy.data.objects.remove(o, do_unlink=True)
 
 
@@ -43810,6 +43979,7 @@ for name, fn in (               # (one check a line: lines of several working co
     ("Transform CV", t_transform_cv),
     ("Soft Proportional Modification weights", t_soft_weights),
     ("Soft Proportional Modification", t_soft_mod),
+    ("Soft Proportional Modification Alias", t_soft_alias),
     ("Rig review fixes", t_rig_review_fixes),
     ("Bend sequence", t_bend_sequence),
     ("Fillet flange vectors", t_fillet_flange_vectors),

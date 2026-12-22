@@ -20,7 +20,9 @@ copies), Instance (not recordable over the API), Group off.
 
 Alias' help: Delete Construction History "breaks the links between the picked object and any objects that you used to
 create it"; only the history goes, the geometry stays (a question comes first). Delete Construction Metadata removes the
-metadata (the stored tool settings, `sc_metadata`) from an object. Edit Comment edits a text kept with the picked object.
+metadata (the stored tool settings, `sc_metadata`) from an object. Both as Alias 2027.1 (alias_check/DELETE_HISTORY_2027.md):
+the question only when a picked object has history / metadata, else Alias' message; the report names the history's type.
+Edit Comment edits a text kept with the picked object.
 The Information Window "displays information about the currently picked objects, and allows you to edit different
 properties" (several objects under headings with their names). The History Visualizer shows what an object was built
 from and what was built from it; its More menu has Pick Inputs, Pick Outputs, Query Edit and Delete Selected History, and
@@ -117,23 +119,46 @@ def dependency_map():
     return ins, {k: sorted(v) for k, v in outs.items()}
 
 
+# the link keys that are history besides HISTORY_KEYS' own tools: the tool that makes the link (Alias' type name below)
+LINK_TOOLS = {"sc_sblend": "surfcore.blend_surface", "sc_corner": "surfcore.corner_fill", "sc_align": "surfcore.align",
+              "sc_blend": "surfcore.blend_curve", "sc_trim_history": "surfcore.trim", "sc_trim_tool": "surfcore.trim",
+              "sc_stitch": "surfcore.stitch_seam", "sc_symmodel": "surfcore.symmetric_modeling",
+              "sc_symalign": "surfcore.symmetry_align"}
+# Alias' type names in "Construction history of type '...' removed" where they are not the tool's name without spaces
+ALIAS_TYPES = {"sc_softmod": "SoftMod"}                  # (recorded in Alias 2027.1, alias_check/DELETE_HISTORY_2027.md)
+
+
+def history_found(o):
+    """The history keys Delete Construction History would take off `o` (nothing is changed)."""
+    from . import softmod, symmodel
+    found = [k for k in HISTORY_KEYS if k in o]
+    if "sc_stitch" in o:                                 # Stitch And Seam: only a group with history on
+        try:
+            st = json.loads(o["sc_stitch"])
+        except (TypeError, ValueError):
+            st = None
+        if isinstance(st, dict) and st.get("history"):
+            found.append("sc_stitch")
+    found += [k for k in (symmodel.KEY, symmodel.ALIGN_KEY) if k in o or k + "_cv" in o]
+    if softmod.KEY in o:
+        found.append("sc_softmod")
+    return found
+
+
 def delete_history(obs):
     """Delete Construction History: the history keys taken off `obs` (the shapes stay). Returns {name: [what went]}."""
     from . import softmod, symmodel
     done = {}
     for o in obs:
+        found = history_found(o)
         gone = [k for k in HISTORY_KEYS if k in o]
         for k in gone:
             del o[k]
-        if "sc_stitch" in o:                             # Stitch And Seam: the group keeps its pieces, not their history
-            try:
-                st = json.loads(o["sc_stitch"])
-            except (TypeError, ValueError):
-                st = None
-            if isinstance(st, dict) and st.get("history"):
-                st["history"] = False
-                o["sc_stitch"] = json.dumps(st)
-                gone.append("sc_stitch")
+        if "sc_stitch" in found:                         # the group keeps its pieces, not their history
+            st = json.loads(o["sc_stitch"])
+            st["history"] = False
+            o["sc_stitch"] = json.dumps(st)
+            gone.append("sc_stitch")
         if symmodel.remove(o):
             gone.append("sc_symmodel")
         if softmod.drop(o):
@@ -141,6 +166,52 @@ def delete_history(obs):
         if gone:
             done[o.name] = gone
     return done
+
+
+def _op_type(idname):
+    """Alias' way of naming a history's type: the tool's name without spaces ("Surface Fillet": SurfaceFillet)."""
+    try:
+        mod, fn = idname.split(".", 1)
+        label = getattr(getattr(bpy.ops, mod), fn).get_rna_type().name
+    except (AttributeError, KeyError, ValueError, TypeError):
+        return None
+    label = re.sub(r"\s*\(.*?\)", "", label)                # "Corner Fill (3-sided)": CornerFill
+    return "".join(w[:1].upper() + w[1:] for w in re.split(r"[^A-Za-z0-9]+", label) if w) or None
+
+
+def history_types(o):
+    """The types of the history on `o` as Alias names them in its report (SurfaceFillet, SoftMod); nothing is changed.
+    Only SurfaceFillet and SoftMod are recorded in Alias; the others follow the same rule (the tool's name without
+    spaces), not compared with Alias."""
+    from .history import _json
+    from .historymap import TOOLS
+    out = []
+    for k in history_found(o):
+        t = ALIAS_TYPES.get(k)
+        if t is None and k in ("sc_build", "sc_tool"):
+            op = (_json(o, "sc_tool") or {}).get("op")
+            code = (_json(o, "sc_build") or {}).get("tool")
+            t = _op_type(op) if op else None
+            if t is None and code:
+                t = _op_type("surfcore." + TOOLS[code]) if code in TOOLS else str(code).title().replace("_", "")
+        elif t is None and k in LINK_TOOLS:
+            t = _op_type(LINK_TOOLS[k])
+        if t and t not in out:
+            out.append(t)
+    return out
+
+
+def _listed(names):
+    q = [f"'{n}'" for n in names]
+    return q[0] if len(q) == 1 else ", ".join(q[:-1]) + " and " + q[-1]
+
+
+def removed_message(types, what="history"):
+    """Alias' report after Delete Construction History: "Construction history of type 'SurfaceFillet' removed"; several
+    types in one sentence (not compared with Alias)."""
+    if not types:
+        return f"Construction {what} removed"
+    return f"Construction {what} of type{'s' if len(types) > 1 else ''} {_listed(types)} removed"
 
 
 def delete_metadata(obs):
@@ -399,6 +470,25 @@ class SURFCORE_OT_duplicate_object(bpy.types.Operator):
         return {'FINISHED'}
 
 
+def history_targets(context):
+    """The objects Delete Construction History works on: the picked ones and the objects holding their history."""
+    from .history import built_object
+    obs = _picked(context)
+    return obs + [b for b in (built_object(o) for o in obs) if b not in obs]
+
+
+def refusal(obs, what="history"):
+    """Alias' message when there is nothing to delete (no question then), or None: nothing picked, or no picked object
+    with construction history / metadata (alias_check/DELETE_HISTORY_2027.md)."""
+    if not obs:
+        return f"No active objects to delete construction {what} for."
+    from .metadata import META_KEY
+    has = (lambda o: bool(history_found(o))) if what == "history" else (lambda o: META_KEY in o)
+    if not any(has(o) for o in obs):
+        return f"No active objects have construction {what}."
+    return None
+
+
 class SURFCORE_OT_delete_construction_history(bpy.types.Operator):
     """Delete Construction History (Alias: Delete): break the links between the picked objects and the objects used to
     create them; the geometry stays"""
@@ -407,22 +497,25 @@ class SURFCORE_OT_delete_construction_history(bpy.types.Operator):
     bl_options = {'REGISTER', 'UNDO'}
 
     def invoke(self, context, event):
-        if not _picked(context):
-            self.report({'INFO'}, "Delete Construction History: pick the objects first")
+        # as Alias 2027.1: the question only when there is history to delete
+        msg = refusal(history_targets(context))
+        if msg:
+            self.report({'INFO'}, msg)
             return {'CANCELLED'}
         return context.window_manager.invoke_confirm(self, event, title="Confirm", confirm_text="Yes",
-                                                     message="Delete construction history of the picked objects?")
+                                                     message="Delete construction history for active objects ?")
 
     def execute(self, context):
-        obs = _picked(context)
-        from .history import built_object
-        obs += [b for b in (built_object(o) for o in obs) if b not in obs]
-        done = delete_history(obs)
-        if not done:
-            self.report({'INFO'}, "Delete Construction History: the picked objects have no construction history")
+        obs = history_targets(context)
+        msg = refusal(obs)
+        if msg:
+            self.report({'INFO'}, msg)
             return {'CANCELLED'}
-        names = ", ".join(list(done)[:6]) + (" ..." if len(done) > 6 else "")
-        self.report({'INFO'}, f"Delete Construction History: removed from {len(done)} object(s): {names}")
+        types = []
+        for o in obs:
+            types += [t for t in history_types(o) if t not in types]
+        delete_history(obs)
+        self.report({'INFO'}, removed_message(types))
         return {'FINISHED'}
 
 
@@ -433,17 +526,22 @@ class SURFCORE_OT_delete_construction_metadata(bpy.types.Operator):
     bl_label = "Delete Construction Metadata"
     bl_options = {'REGISTER', 'UNDO'}
 
+    def invoke(self, context, event):
+        # as Alias 2027.1: the question only when some picked object has metadata
+        msg = refusal(_picked(context), "metadata")
+        if msg:
+            self.report({'INFO'}, msg)
+            return {'CANCELLED'}
+        return context.window_manager.invoke_confirm(self, event, title="Confirm", confirm_text="Yes",
+                                                     message="Delete construction metadata for active objects ?")
+
     def execute(self, context):
         obs = _picked(context)
-        if not obs:
-            self.report({'INFO'}, "Delete Construction Metadata: pick the objects first")
+        msg = refusal(obs, "metadata")
+        if msg:
+            self.report({'INFO'}, msg)
             return {'CANCELLED'}
-        done = delete_metadata(obs)
-        if not done:
-            self.report({'INFO'}, "Delete Construction Metadata: the picked objects have no metadata")
-            return {'CANCELLED'}
-        self.report({'INFO'}, f"Delete Construction Metadata: removed from {len(done)} object(s): "
-                              + ", ".join(done[:6]) + (" ..." if len(done) > 6 else ""))
+        delete_metadata(obs)                             # (Alias 2027.1 shows no message after Yes)
         return {'FINISHED'}
 
 

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Transform > Soft Proportional Modification after Alias 2027's help, option box and stored defaults (mo_soft_mod_*;
-alias_check/TRANSFORM_2027.md). Nothing here was compared with results of Alias; the weights' formulas are in softweights.py.
+alias_check/TRANSFORM_2027.md). The weights' formulas are in softweights.py: Alias 2027.1's, recorded on a flat plate
+(alias_check/soft_mod_2027.json), for every stage made since (its options hold "rule"); the steps and modes were not compared with Alias.
 
 The tool works on the picked curves and surfaces in three steps, as Alias:
     1  pick the active CVs (the ones moved directly), Accept Active CVs (or the space bar)
@@ -72,7 +73,9 @@ def _options(update=None):
                                       description="How often Diffusion evens out the weights", **kw),
         "edge_weighted": BoolProperty(name="Edge Weighted", default=True,
                                       description="Diffusion counts the distances between the CVs; off: all CVs as equally far apart", **kw),
-        "auto_minimum": BoolProperty(name="Auto Minimum Weight", default=True, description="All passive CVs get a weight above 0", **kw),
+        "auto_minimum": BoolProperty(name="Auto Minimum Weight", default=True,
+                                     description="The weights come to 0 one leg beyond the passive CVs where CVs that take no part lie "
+                                                 "next to them, else at the farthest passive CV", **kw),
         "minimum_weight": FloatProperty(name="Minimum Weight", default=0.0, min=0.0, max=1.0,
                                         description="The smallest weight of a passive CV; 1: no falloff", **kw),
         "pick_type": EnumProperty(name="Pick Type", items=PICK_TYPES, default="CV", **kw),
@@ -229,7 +232,7 @@ class Session:
 
     # ------------------------------------------------------- the result
     def options(self):
-        return {k: getattr(self.st, k) for k in FALLOFF_KEYS}
+        return {**{k: getattr(self.st, k) for k in FALLOFF_KEYS}, "rule": softweights.RULE}
 
     def stage_weights(self, sets, opts, P):
         return dict(zip(P, softweights.weights([(p.net, P[n], sets["a"].get(n, ()), sets["p"].get(n, ())) for n, p in self.parts.items()],

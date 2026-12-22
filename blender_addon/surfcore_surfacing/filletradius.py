@@ -729,6 +729,8 @@ def start(name):
 
 
 def start_later(name):
+    if bpy.app.background:              # no window to draw or drag in (a script run with -b)
+        return
     bpy.app.timers.register(lambda: start(name), first_interval=0.05)
 
 

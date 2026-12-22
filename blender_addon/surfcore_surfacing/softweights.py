@@ -2,26 +2,37 @@
 """The weights of Soft Proportional Modification (softmod.py): plain numpy, no Blender.
 
 A hull is a `Net`: the neighbours of every CV along U and V. Alias' help says what the three Proportionality Methods do, not
-the formulas. The formulas here are Surfcore's and are not compared with Alias:
+the formulas. Since the stages carry "rule": RULE in their options, the formulas are the ones recorded in Alias 2027.1 on a flat
+9 x 9 plate (alias_check/soft_mod_2027.json, dev/soft_weights_check.py); a stage without that key (histories of older versions)
+keeps the older, Surfcore's own formulas (marked "older" below), so that it is rebuilt as it was.
 
     Distance   the way along the hull from the nearest active CV, over active and passive CVs only
     Volume     the straight distance in world space from the nearest active CV, also one of another object
-    Diffusion  every passive CV is the mean of its hull neighbours, again and again (Max Iterations), with the active CVs at 1
-               and the CVs that take no part at 0; Edge Weighted: the nearer neighbour counts more (1 / length)
+    Diffusion  Jacobi steps: every passive CV becomes the mean of its hull neighbours (along U and V, the ones that exist), the active
+               CVs at 1, the CVs that take no part at 0; the passive CVs start at 0.5 and the steps stop after Max Iterations or
+               when no CV changes by more than DIFFUSION_STOP. Edge Weighted: the nearer neighbour counts more (1 / length; on Alias'
+               even plate this gave the same as off, so the weighting itself is not compared). Older: start 0, run until settled.
 
 Both falloff types work on x, 0 at the active CVs and 1 at the farthest passive one (Diffusion: 1 - the mean above):
 
     Exponential  (1 - x) ^ Exponent                 (0: no falloff)
-    SmoothStep   1 up to Start, 0 from End on, 1 - (3 t^2 - 2 t^3) between them
+    SmoothStep   1 up to Start, 0 from End on, 1 - (6 t^5 - 15 t^4 + 10 t^3) between them (older: 1 - (3 t^2 - 2 t^3))
 
-Minimum Weight m lifts the weights to m .. 1. Auto Minimum Weight: the falloff would come to 0 one hull leg behind the farthest
-passive CV, so that no passive CV has the weight 0; n evenly spaced CVs then have 1 - k / (n + 1), to the power of Exponent,
-which is the law measured for Alias' Proportional Mod (TRANSFORM_2027.md)."""
+Minimum Weight m lifts the weights to m .. 1. Auto Minimum Weight (Distance, Volume): the falloff comes to 0 at the farther of the
+farthest passive CV and the CVs that take no part but lie one hull leg from one that does. Distance: the distance of the CV taking
+part plus that leg (even where the CV beyond is nearer the other way round: Alias' hook, active [0][6], passive [1][6] .. [0][8],
+gives 1 - s / 7 although [0][7] next to the corner lies one leg from the active CV); Volume: the straight distance of the CV beyond
+from the nearest active CV. With all other CVs passive the farthest one gets 0 (Alias: 1 - s / 8 on the plate); a 5 x 5 passive
+block gives 1 - s / 5 by Distance and 1 - r / sqrt(13) legs by Volume, sqrt(13) being the CV that takes no part next to the block's
+corner. (Whether Alias counts only the legs from the farthest passive CVs is not known: on the recorded plates it is the same.) Older: 0 one hull leg (Volume: the step to the nearest CV taking part) behind the farthest
+passive CV, the law measured for Alias' Proportional Mod (TRANSFORM_2027.md)."""
 import heapq
 
 import numpy as np
 
 WAYS = ((0, -1), (0, 1), (1, -1), (1, 1))           # (0 along U / 1 along V, before / after)
+RULE = "ALIAS2027"                                  # a stage's options with "rule": RULE are computed by Alias 2027.1's formulas
+DIFFUSION_START, DIFFUSION_STOP = 0.5, 2e-4         # (Alias' 5 x 5 block: 27 steps of Max Iterations 300, the 27th changed 1.93e-4)
 
 
 class Net:
@@ -124,28 +135,76 @@ def diffuse(net, P, active, passive, iterations, edge_weighted):
     return h
 
 
-def smoothstep(x, start, end):
+def diffuse_alias(parts, iterations, edge_weighted):
+    """Alias' Diffusion for all parts [(net, world CVs, active, passive)] at once: Jacobi steps from 0.5, active 1, CVs that take no part
+    0, until Max Iterations or no CV changes by more than DIFFUSION_STOP. Passive CVs not reached over the hull from an active CV stay 0."""
+    hs, runs = [], []
+    for net, P, active, passive in parts:
+        h = np.zeros(net.n)
+        h[net.first(active)] = 1.0
+        d, _leg = path_distances(net, P, active, passive)
+        idx = np.array([i for i in sorted(set(net.first(passive)) - set(net.first(active))) if np.isfinite(d[i])], dtype=int)
+        hs.append(h)
+        if not len(idx):
+            continue
+        nb = net.next[idx]
+        W = (nb >= 0).astype(float)
+        if edge_weighted:
+            L = net.legs(P)[idx]
+            W[nb >= 0] = 1.0 / np.maximum(L[nb >= 0], 1e-9 * (float(np.ptp(P, axis=0).max()) or 1.0))
+        total = W.sum(axis=1)
+        W, idx, nb = W[total > 0] / total[total > 0][:, None], idx[total > 0], nb[total > 0]
+        h[idx] = DIFFUSION_START
+        runs.append((h, idx, nb, W))
+    for _ in range(max(1, int(iterations))):
+        new = [(W * h[nb]).sum(axis=1) for h, idx, nb, W in runs]      # (h[-1] of a missing neighbour has the weight 0)
+        step = max((float(np.abs(v - h[idx]).max(initial=0.0)) for v, (h, idx, _nb, _W) in zip(new, runs)), default=0.0)
+        for v, (h, idx, _nb, _W) in zip(new, runs):
+            h[idx] = v
+        if step < DIFFUSION_STOP:
+            break
+    return hs
+
+
+def smoothstep(x, start, end, quintic=False):
     t = np.clip((np.asarray(x, dtype=float) - start) / max(end - start, 1e-9), 0.0, 1.0)
-    return t * t * (3.0 - 2.0 * t)
+    return t * t * t * (t * (6.0 * t - 15.0) + 10.0) if quintic else t * t * (3.0 - 2.0 * t)
 
 
-def falloff(x, kind, exponent=1.0, start=0.1, end=0.9, minimum=0.0):
-    """The weight at x (0 at the active CVs, 1 at the farthest passive one), lifted to minimum .. 1."""
+def falloff(x, kind, exponent=1.0, start=0.1, end=0.9, minimum=0.0, quintic=False):
+    """The weight at x (0 at the active CVs, 1 at the farthest passive one), lifted to minimum .. 1. quintic: Alias' SmoothStep."""
     x = np.clip(np.asarray(x, dtype=float), 0.0, 1.0)
-    f = 1.0 - smoothstep(x, start, end) if kind == "SMOOTHSTEP" else (1.0 - x) ** max(exponent, 0.0)
+    f = 1.0 - smoothstep(x, start, end, quintic) if kind == "SMOOTHSTEP" else (1.0 - x) ** max(exponent, 0.0)
     return minimum + (1.0 - minimum) * f
+
+
+def beyond(net, part, d, L=None):
+    """The CVs that take no part one hull leg from a CV that does (part: mask; d: their distances, inf: not reached) and, with the
+    legs L, the ways over those legs (the distance of the CV taking part plus the leg; not the shortest way to the CV beyond, which
+    may be shorter round the other side: Alias' hook): (CVs, ways), one way for each such leg."""
+    i = np.flatnonzero(part & np.isfinite(d))
+    j = net.next[i]
+    ok = (j >= 0) & ~part[np.maximum(j, 0)]
+    if L is None:
+        return np.unique(j[ok]), None
+    return j[ok], (d[i][:, None] + L[i])[ok]
 
 
 def weights(parts, o):
     """The weights of all CVs. parts: [(net, world CVs, active CVs, passive CVs)]; o: the options (a dict with falloff_type, exponent,
-    start, end, method, auto_minimum, minimum_weight, max_iterations, edge_weighted). A list of arrays; 0: stays where it is."""
+    start, end, method, auto_minimum, minimum_weight, max_iterations, edge_weighted and, for Alias 2027.1's formulas, "rule": RULE).
+    A list of arrays; 0: stays where it is."""
+    alias = o.get("rule") == RULE
     nets = [p[0] for p in parts]
     act = [n.first(a) for n, _P, a, _p in parts]
     pas = [sorted(set(n.first(p)) - set(a)) for (n, _P, _a, p), a in zip(parts, act)]
     out = [np.zeros(n.n) for n in nets]
     kind, e, smooth = o["falloff_type"], o["exponent"], (o["start"], o["end"])
     if o["method"] == "DIFFUSION":
-        h = [diffuse(n, P, a, p, o["max_iterations"], o["edge_weighted"]) for (n, P, _a, _p), a, p in zip(parts, act, pas)]
+        if alias:
+            h = diffuse_alias([(n, P, a, p) for (n, P, _a, _p), a, p in zip(parts, act, pas)], o["max_iterations"], o["edge_weighted"])
+        else:
+            h = [diffuse(n, P, a, p, o["max_iterations"], o["edge_weighted"]) for (n, P, _a, _p), a, p in zip(parts, act, pas)]
         near = [1.0 - v[p] for v, p in zip(h, pas)]
         take = [v[p] > 0.0 for v, p in zip(h, pas)]
         lows = [v[p][t] for v, p, t in zip(h, pas, take) if t.any()]
@@ -160,24 +219,39 @@ def weights(parts, o):
             dist = [d[p] for (d, _leg), p in zip(ways, pas)]
         take = [np.isfinite(d) for d in dist]
         far = max((float(d[t].max()) for d, t in zip(dist, take) if t.any()), default=0.0)
-        leg = 0.0
-        for q, (d, t, p) in enumerate(zip(dist, take, pas)):
-            if t.any() and float(d[t].max()) == far:
+        if alias:
+            full = far
+            for q, (n, P, a, p) in enumerate(zip(nets, (x[1] for x in parts), act, pas)):
+                part = np.zeros(n.n, dtype=bool)
+                part[a], part[p] = True, True
                 if o["method"] == "VOLUME":
-                    ends = parts[q][1][p][d == far]
-                    L = last_steps(ends, np.vstack([P[a + b] for (_n, P, _a, _p), a, b in zip(parts, act, pas)]))
+                    d = np.full(n.n, np.inf)
+                    d[a], d[p] = 0.0, dist[q]
+                    cvs, _ = beyond(n, part, d)
+                    reach = nearest(P[cvs], A)
                 else:
-                    L = ways[q][1][p][d == far]
-                leg = max(leg, float(L.max()))
-        full = (far + leg) or 1.0
+                    cvs, reach = beyond(n, part, ways[q][0], n.legs(P))
+                full = max(full, float(np.max(reach, initial=0.0)))
+            full = full or 1.0
+        else:
+            leg = 0.0
+            for q, (d, t, p) in enumerate(zip(dist, take, pas)):
+                if t.any() and float(d[t].max()) == far:
+                    if o["method"] == "VOLUME":
+                        ends = parts[q][1][p][d == far]
+                        L = last_steps(ends, np.vstack([P[a + b] for (_n, P, _a, _p), a, b in zip(parts, act, pas)]))
+                    else:
+                        L = ways[q][1][p][d == far]
+                    leg = max(leg, float(L.max()))
+            full = (far + leg) or 1.0
         near = [np.where(t, d, 0.0) / (far or 1.0) for d, t in zip(dist, take)]
         raw = [1.0 - np.where(t, d, 0.0) / full for d, t in zip(dist, take)]
         low = 1.0 - far / full
     for w, a, p, x, r, t in zip(out, act, pas, near, raw, take):
         if o["auto_minimum"]:
-            v = falloff(1.0 - r, kind, e) if kind != "SMOOTHSTEP" else falloff(x, kind, e, *smooth, low)
+            v = falloff(1.0 - r, kind, e) if kind != "SMOOTHSTEP" else falloff(x, kind, e, *smooth, low, alias)
         else:
-            v = falloff(x, kind, e, *smooth, o["minimum_weight"])
+            v = falloff(x, kind, e, *smooth, o["minimum_weight"], alias)
         w[p] = np.where(t, v, 0.0)
         w[a] = 1.0
     return [w[n.same] for n, w in zip(nets, out)]
